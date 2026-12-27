@@ -17986,7 +17986,6 @@
           "autoReviewUnavailable": "Peninjauan otomatis tidak selesai. Konfirmasi apakah tindakan ini diizinkan.",
           "autoReviewReason": "Peninjauan otomatis butuh keputusanmu: {{reason}}",
           "previewUnserializable": "<tidak dapat diserialisasi>",
-          "previewTruncated": "…(dipotong)",
           "choiceReceived": "Pilihanmu sudah diterima.",
           "allowedSession": "✅ Diizinkan (tugas ini)",
           "allowedAlways": "✅ Diizinkan (selalu)",
@@ -19611,6 +19610,14 @@
       "defer": "Jangan sekarang"
     },
     "permissionPrompt": {
+      "fileCount": "File: {{total}}",
+      "fileAdd": "Tambah",
+      "fileUpdate": "Ubah",
+      "fileDelete": "Hapus",
+      "hiddenFiles": "File yang tidak tercantum: {{hidden}}",
+      "hiddenCharacters": "Karakter yang tidak ditampilkan: {{hidden}}",
+      "viewAll": "Lihat semua",
+      "showLess": "Tampilkan lebih sedikit",
       "titleStdin": "Izinkan input ke terminal ini?",
       "titleMcpUrl": "Selesaikan permintaan dari {{server}}",
       "mcpComplete": "Selesai",

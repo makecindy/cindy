@@ -18235,7 +18235,6 @@
           "autoReviewUnavailable": "La revue automatique n'a pas abouti. Confirmez si vous autorisez cette action.",
           "autoReviewReason": "La revue automatique a besoin de votre décision : {{reason}}",
           "previewUnserializable": "<sérialisation impossible>",
-          "previewTruncated": "…(tronqué)",
           "choiceReceived": "Votre choix a bien été reçu.",
           "allowedSession": "✅ Autorisé (cette tâche)",
           "allowedAlways": "✅ Autorisé (toujours)",
@@ -19873,6 +19872,14 @@
       "defer": "Pas maintenant"
     },
     "permissionPrompt": {
+      "fileCount": "Fichiers : {{total}}",
+      "fileAdd": "Ajouter",
+      "fileUpdate": "Modifier",
+      "fileDelete": "Supprimer",
+      "hiddenFiles": "Fichiers non listés : {{hidden}}",
+      "hiddenCharacters": "Caractères non affichés : {{hidden}}",
+      "viewAll": "Tout voir",
+      "showLess": "Afficher moins",
       "titleStdin": "Autoriser la saisie dans ce terminal ?",
       "titleMcpUrl": "Terminer la demande de {{server}}",
       "mcpComplete": "Terminé",

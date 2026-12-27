@@ -3,10 +3,16 @@ import { ShieldCheck } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
   describePermissionAction,
+  formatPermissionPreview,
   hasPluginInstallAlwaysAllowForge,
+  permissionActionShownWhole,
+  permissionHiddenNotice,
   permissionTitle,
   PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE,
+  type PermissionPreview,
 } from '@cindy/maker-shared/interaction';
+
+import type { PresentationLocalizer } from '@cindy/maker-shared/presentation-localization';
 
 import { BotAvatar } from '@/features/bots/BotAvatar';
 import type { BotChatIdentity } from '@/features/bots/BotSessionContentHeader';
@@ -65,14 +71,31 @@ function unwrapOrcaSavedTeamBatchInput(toolName: string, input: Record<string, u
   return null;
 }
 
-export function formatToolInput(toolName: string, input: Record<string, unknown>): string {
-  if (toolName.toLowerCase() === 'cindy.media.download' && typeof input.source === 'string') return input.source;
+const COLLAPSED_PREVIEW_MAX = 500;
+
+export function previewToolInput(
+  toolName: string,
+  input: Record<string, unknown>,
+  options: { showAll?: boolean; localizer?: PresentationLocalizer } = {},
+): PermissionPreview {
+  const whole = (text: string) => ({ text, hiddenCharacters: 0, hiddenFiles: 0 });
+  if (toolName.toLowerCase() === 'cindy.media.download' && typeof input.source === 'string') return whole(input.source);
   const savedTeamBatch = unwrapOrcaSavedTeamBatchInput(toolName, input);
-  if (savedTeamBatch) return JSON.stringify(savedTeamBatch, null, 2);
+  if (savedTeamBatch) return whole(JSON.stringify(savedTeamBatch, null, 2));
   const action = describePermissionAction(toolName, input);
-  if (action.kind !== 'tool') return action.preview;
-  const text = JSON.stringify(input, null, 2);
-  return text.length > 500 ? text.slice(0, 500) + '...' : text;
+  return formatPermissionPreview(
+    action.kind === 'tool' ? { preview: JSON.stringify(input, null, 2) } : action,
+    {
+      maxLength: options.showAll || permissionActionShownWhole(action) ? Number.POSITIVE_INFINITY : COLLAPSED_PREVIEW_MAX,
+      listAllFiles: true,
+      localizer: options.localizer,
+    },
+  );
+}
+
+export function formatToolInput(toolName: string, input: Record<string, unknown>): string {
+  const { text, hiddenCharacters } = previewToolInput(toolName, input);
+  return hiddenCharacters ? `${text}...` : text;
 }
 
 function filterSessionScopedSuggestions(suggestions?: unknown[]): unknown[] {
@@ -92,7 +115,7 @@ const secondaryActionClass = cn(
 );
 const allowActionClass = cn(actionClass, '[--button-face-border:var(--chat-input-border)]');
 
-const initialInteraction = { pointerId: null as number | null, spaceDown: false, reviewed: false, linkOpenFailed: false };
+const initialInteraction = { pointerId: null as number | null, spaceDown: false, reviewed: false, showAll: false, linkOpenFailed: false };
 
 export function PermissionPrompt({
   permission,
@@ -108,7 +131,7 @@ export function PermissionPrompt({
   const cardRef = useRef<HTMLDivElement>(null);
   const { requestId } = permission;
   const [interaction, setInteraction] = useState({ ...initialInteraction, requestId, generation: 0 });
-  const { pointerId, spaceDown, linkOpenFailed } = interaction;
+  const { pointerId, spaceDown, showAll, linkOpenFailed } = interaction;
   const pressing = pointerId !== null || spaceDown;
   if (interaction.requestId !== requestId) {
     setInteraction({ ...initialInteraction, requestId, generation: interaction.generation + (pressing ? 1 : 0) });
@@ -156,9 +179,16 @@ export function PermissionPrompt({
       ? t('agentIsland.native.permissionPromptTitleWithTool', { toolName: values?.tool })
       : t(key.replace('interaction.presentation.permission.', 'newChat.permissionPrompt.'), { defaultValue: fallback, ...values }),
   });
-  const codeContent = isPluginInstallConsent
-    ? consentBody.join('\n')
-    : formatToolInput(toolName, input);
+  const { codeContent, hiddenNotice } = useMemo(() => {
+    const localizer: PresentationLocalizer = {
+      translate: (key, fallback, values) =>
+        t(key.replace('interaction.presentation.permission.', 'newChat.permissionPrompt.'), { defaultValue: fallback, ...values }),
+    };
+    const collapsed = previewToolInput(toolName, input, { localizer });
+    const notice = permissionHiddenNotice(collapsed, localizer);
+    const shown = notice && showAll ? previewToolInput(toolName, input, { showAll, localizer }) : collapsed;
+    return { codeContent: notice && !showAll ? `${shown.text}…` : shown.text, hiddenNotice: notice };
+  }, [toolName, input, showAll, t]);
   const sessionSuggestions = useMemo(() => filterSessionScopedSuggestions(suggestions), [suggestions]);
   const canAlwaysAllowForSession = !isPluginInstallConsent && sessionSuggestions.length > 0;
   const canAlwaysAllowForgePlugin =
@@ -301,7 +331,7 @@ export function PermissionPrompt({
           'border-[var(--perm-code-border)] bg-[var(--perm-code-bg)]',
           isPluginInstallConsent
             ? 'max-h-[240px] text-13 leading-relaxed text-[var(--chat-input-text)]'
-            : 'max-h-[120px] font-mono text-[length:calc(var(--app-code-font-size)_-_1px)] leading-relaxed text-[var(--chat-input-text)]',
+            : cn(showAll ? 'max-h-[360px]' : 'max-h-[120px]', 'font-mono text-[length:calc(var(--app-code-font-size)_-_1px)] leading-relaxed text-[var(--chat-input-text)]'),
         )}
       >
         {isMcpUrl ? (
@@ -313,11 +343,20 @@ export function PermissionPrompt({
             }).catch(() => updateInteraction({ linkOpenFailed: true }));
           }}>{String(input.url)}</a>
         ) : isPluginInstallConsent ? (
-          <p className="whitespace-pre-wrap break-words">{codeContent}</p>
+          <p className="whitespace-pre-wrap break-words">{consentBody.join('\n')}</p>
         ) : (
           <pre className="whitespace-pre-wrap break-all">{codeContent}</pre>
         )}
       </div>}
+      {hiddenNotice && !isPluginInstallConsent && !isMcpUrl && (
+        <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-12 text-[var(--status-bar-meta)]">
+          <span>{showAll ? null : hiddenNotice}</span>
+          <button type="button" className="min-h-6 underline" aria-expanded={showAll}
+            onClick={() => updateInteraction({ showAll: !showAll })}>
+            {t(showAll ? 'newChat.permissionPrompt.showLess' : 'newChat.permissionPrompt.viewAll')}
+          </button>
+        </div>
+      )}
 
       {sharedProviderTrust && (
         <div
