@@ -175,9 +175,11 @@ export function useWechatBot(override?: WechatBotApi): UseWechatBotReturn {
     try {
       const result = await api().chooseWorkingDirectory();
       if (!isDataOwnerGenerationCurrent(requestOwner)) return;
-      const next = preserveSyncDesktopReplies(result.state, channelSettings);
-      if (!override) cachedChannelSettings = next;
-      setChannelSettings(next);
+      if (result.state) {
+        const next = preserveSyncDesktopReplies(result.state, channelSettings);
+        if (!override) cachedChannelSettings = next;
+        setChannelSettings(next);
+      }
       if (!result.canceled) toast.success(t('settings.wechatBot.toasts.workingDirSaved'));
     } catch {
       log.error('failed to choose personal WeChat working directory');
