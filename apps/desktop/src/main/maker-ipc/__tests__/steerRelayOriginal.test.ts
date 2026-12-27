@@ -17,7 +17,7 @@ import { createMakerSteerTransaction, type MakerSteerTransactionDeps } from '../
 import { createAttachmentNormalizer } from '../normalizeAttachments.js';
 import { createWireNoteMemory } from '../wireNoteMemory.js';
 
-const register = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
+const register = readFileSync(new URL('../register.ts', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 const prepareStart = register.indexOf('async function prepareUserMessageForAgent(');
 const prepareSource = register.slice(prepareStart, register.indexOf('\n}\n', prepareStart) + 3);
 const steerStart = register.indexOf('createMakerSteerTransaction({');
