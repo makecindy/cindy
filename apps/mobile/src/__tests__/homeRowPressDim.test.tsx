@@ -56,7 +56,7 @@ const companion = (props: object = {}) => act(() => root.render(<CompanionListRo
 const task = (props: object = {}) => act(() => root.render(<DimmingReadingRow testID="row" rowStyle={null} {...props} />));
 
 function homeSessionRow() {
-  const source = readFileSync(resolve(process.cwd(), 'src/session/HomeSurface.tsx'), 'utf8');
+  const source = readFileSync(resolve(process.cwd(), 'src/session/HomeSurface.tsx'), 'utf8').replace(/\r\n/g, '\n');
   const start = source.indexOf('function HomeSessionRowInner(');
   const compiled = ts.transpileModule(source.slice(start, source.indexOf('\n}\n', start) + 2), {
     compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },

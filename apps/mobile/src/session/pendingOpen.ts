@@ -120,6 +120,7 @@ export function usePendingOpenArrival(params: object, focused: boolean, beside =
     const value = (params as Record<string, unknown>)[key];
     return [key, Array.isArray(value) ? value[0] : value];
   })));
+  useLayoutEffect(() => focused ? cancelWaitingOpen : undefined, [focused]);
   useLayoutEffect(() => {
     if (!focused) return;
     listBeside = beside;
