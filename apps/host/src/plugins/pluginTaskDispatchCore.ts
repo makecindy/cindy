@@ -149,7 +149,10 @@ export function createPluginTaskDispatch() {
         check();
         if (id !== pluginId) throw new PluginTaskError('PERMISSION_DENIED', 'Plugin changed');
       },
-      readPermissionMode: () => clampPluginTaskPermissionMode(defaults()?.permissionMode),
+      readPermissionMode: () => {
+        const current = defaults();
+        return current ? clampPluginTaskPermissionMode(current.permissionMode) : undefined;
+      },
       readModelPreference: () => defaults() ?? {},
       ...(invocations ? {
         prepareInvocation(id: string, operationId: string, parentId?: string, operation?: string, sessionId?: string) {

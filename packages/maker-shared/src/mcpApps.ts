@@ -34,6 +34,13 @@ export interface McpAppFileBlock {
   data: string;
 }
 
+const fileMimeType = /^[a-z0-9.+-]+\/[a-z0-9.+-]+(?:\s*;\s*[a-z0-9.+-]+\s*=\s*[a-z0-9.+-]+)*$/i;
+export function mcpAppFileMimeType(value: string): string {
+  return fileMimeType.test(value)
+    ? value.replace(/\s*;\s*/g, '; ').replace(/\s*=\s*/g, '=')
+    : 'application/octet-stream';
+}
+
 export function mcpAppFileUrlPrefix(viewId: string): string {
   return `cindy-mcp-app://${viewId}-view/__cindy/files/`;
 }

@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { fork } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import sync from 'node:fs';
@@ -26,13 +25,21 @@ import { addTaskImage, taskImage, taskImageContent, taskImageHash, taskImagePath
 import { checkTaskGit, prepareIndexRefresh, refreshTaskIndex, replaceStagedEntry, setupLocalTaskGit } from '../test-support/taskGitFixture.js';
 import { taskCopyHost, type TaskCopyHostOptions } from '../test-support/taskCopyHost.js';
 import { captureLinkLogs, copyMaintenance, startCopyLink, startCopyRelay, until } from '../test-support/taskCopyLive.js';
+import { createTaskCopyPeerPool } from '../test-support/taskCopyPeerBundle.js';
 
 let linkLogs = '';
+const peerPool = createTaskCopyPeerPool();
 test.before(async () => {
   linkLogs = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-task-copy-link-log-'));
   captureLinkLogs(linkLogs);
 });
-test.after(() => fs.rm(linkLogs, { recursive: true, force: true }));
+test.after(async () => {
+  try {
+    await peerPool.dispose();
+  } finally {
+    await fs.rm(linkLogs, { recursive: true, force: true });
+  }
+});
 
 type Receive = Extract<TaskMigrationRequest, { action: 'receive' }>;
 
@@ -200,15 +207,7 @@ async function liveCopy(context: TestContext, mode = 'copy') {
   const holder: { link?: Awaited<ReturnType<typeof startCopyLink>> } = {};
   const f = await sourceHost(t, await taskCopyHost(t, {}, { taskLink: () => holder.link, bindings: mode.split('+').includes('bound') }));
   const relay = await startCopyRelay(step => t.after(step));
-  const child = fork(new URL('../test-support/task-copy-peer.ts', import.meta.url), [relay.url, mode], {
-    cwd: new URL('../../', import.meta.url),
-    execArgv: [
-      ...(process.env.CINDY_TEST_SLOW_FS === '1' ? ['--import', './src/loaders/test-slow-fs.ts'] : []),
-      '--import', './src/loaders/test-region.mjs', '--import', 'tsx', '--import', './src/loaders/register-raw.mjs',
-    ],
-    stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
-  });
-  const exit = once(child, 'exit');
+  const { child, exit } = await peerPool.acquire(relay.url, mode);
   t.after(async () => {
     if (child.connected) child.disconnect();
     // real-wait: bound the forked peer Host's shutdown so a stuck child is killed instead of orphaned

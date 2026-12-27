@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { createInterface, type Interface as ReadlineInterface } from 'node:readline';
+import type { Readable } from 'node:stream';
 import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -122,9 +122,41 @@ export interface SearcherLogger {
   error(msg: string, meta?: Record<string, unknown>): void;
 }
 
+export function readLfLines(input: Readable, onLine: (line: string) => void): { close(): void } {
+  let parts: string[] = [];
+  let closed = false;
+  const onData = (chunk: string) => {
+    let start = 0;
+    for (let end = chunk.indexOf('\n'); end >= 0 && !closed; end = chunk.indexOf('\n', start)) {
+      parts.push(chunk.slice(start, end));
+      const line = parts.join('');
+      parts = [];
+      start = end + 1;
+      onLine(line);
+    }
+    if (!closed && start < chunk.length) parts.push(chunk.slice(start));
+  };
+  const onEnd = () => {
+    if (closed || parts.length === 0) return;
+    const line = parts.join('');
+    parts = [];
+    onLine(line);
+  };
+  input.setEncoding('utf8');
+  input.on('data', onData);
+  input.on('end', onEnd);
+  return {
+    close() {
+      closed = true;
+      input.off('data', onData);
+      input.off('end', onEnd);
+    },
+  };
+}
+
 interface ActiveSearch {
   child: ChildProcessWithoutNullStreams;
-  reader: ReadlineInterface;
+  reader: { close(): void };
   query: SearchQuery;
   matchCount: number;
   fileCount: number;
@@ -187,12 +219,11 @@ export class RipgrepSearcher extends EventEmitter {
       return searchId;
     }
 
-    const reader = createInterface({ input: child.stdout });
     const seenFiles = new Set<string>();
 
     const state: ActiveSearch = {
       child,
-      reader,
+      reader: { close: () => {} },
       query,
       matchCount: 0,
       fileCount: 0,
@@ -200,7 +231,7 @@ export class RipgrepSearcher extends EventEmitter {
     };
     this.active.set(searchId, state);
 
-    reader.on('line', (line) => {
+    state.reader = readLfLines(child.stdout, (line) => {
       if (state.ended) return;
       if (!line) return;
       let parsed: RgJsonLine;

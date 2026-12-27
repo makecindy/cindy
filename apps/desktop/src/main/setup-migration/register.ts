@@ -1,6 +1,7 @@
 import { dispatchSetupApply, installSetupWindow, type SetupApplyContinuation } from './setupWindowCore.js';
 import {
-  setupGlobalSkills, setupLocalSkillImporter, setupLocalSkillState, setupSkillEnabledSetter, setupSkillLookup, setupTransferClient,
+  setupGlobalSkills, setupLocalSkillImporter, setupLocalSkillState, setupScannedSkills, setupSkillScanOptions,
+  setupSkillEnabledSetter, setupSkillLookup, setupTransferClient,
 } from './setupLocalSkillPortsCore.js';
 import { createSetupApplyFence } from './setupApplyWriterCore.js';
 import { createFileCallerCapture } from '../cindy-files/localFileActionsCore.js';
@@ -435,22 +436,17 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
   const scanSkills = async (): Promise<Skill[]> => {
     if (options.hostClient) {
       const result = await options.scanHostSkills?.() as (Partial<ScanResult> & { success?: boolean }) | undefined;
-      if (result?.success !== true || !Array.isArray(result.skills) || result.sources?.some(
-        source => source.scope === 'global' && source.kind === 'skill' && source.status.state === 'error',
-      )) {
-        throw Object.assign(new Error('Host skill scan failed'), { code: 'SKILL_SCAN_FAILED' });
-      }
-      return result.skills;
+      return setupScannedSkills(result?.success === true ? result : undefined, 'Host');
     }
     await joinSharedSkillPreparation(options.prepareSharedSkills, 'setup-migration');
     const result = await scanAllSkills(
-      { projects: [] },
+      setupSkillScanOptions(),
       options.getMaker(),
       options.getManagedSkillRoots(),
       options.getBuiltInSkills(),
       projectSkillList,
     );
-    return result.skills;
+    return setupScannedSkills(result, 'Desktop');
   };
   const globalSkills = async (requireUnique?: string) => setupGlobalSkills(await scanSkills(), requireUnique);
 

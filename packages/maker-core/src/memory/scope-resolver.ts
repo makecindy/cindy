@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
 
-import { buildMemoryScopeKey, SSH_SCOPE_KEY_PREFIX } from './storage.js';
+import { buildMemoryScopeKey, localMemoryPathIdentity, normalizeLocalMemoryPath, SSH_SCOPE_KEY_PREFIX } from './storage.js';
 
 const BOT_SCOPE_KEY_PREFIX = 'bot:';
 const USER_SCOPE_KEY_PREFIX = 'user:';
@@ -302,13 +302,7 @@ async function resolveMainWorktreeRoot(
   return resolveGitDirOutput(line.slice('worktree '.length), cwd);
 }
 
-export function normalizeLocalMemoryPath(value: string): string {
-  return process.platform === 'win32' && path.isAbsolute(value) ? path.resolve(value) : value;
-}
-
-export function localMemoryPathIdentity(value: string): string {
-  return process.platform === 'win32' && path.isAbsolute(value) ? normalizeLocalMemoryPath(value).toLowerCase() : value;
-}
+export { localMemoryPathIdentity, normalizeLocalMemoryPath };
 
 function isWindowsProjectPath(key: string): boolean {
   return path.isAbsolute(key) && path.parse(key).root.length > 1;

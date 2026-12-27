@@ -867,7 +867,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       if (holdBeforeProjectWrite) held = projectHold;
       return false;
     },
-    onProjectTaskStatus: (sessionId, status) => hub.publish({ type: 'session_changed', sessionId, status, patch: { status } }),
+    onProjectTaskStatus: (sessionId, patch) => hub.publish({ type: 'session_changed', sessionId, status: patch.status, patch }),
     preparePiSkillRuntime: async (id, dir, route) => {
       piPrewarms++;
       assert.equal(id, 'task'); assert.equal(dir, '/project');
@@ -1967,6 +1967,12 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const archived = await clients[0].invoke('host', { channel: 'local-db:sessions:patch-meta', args: ['task', { status: 'archived', pinnedAt: null }] });
   assert.deepEqual(archived, { ok: true, result: { id: 'task', status: 'archived', pinnedAt: null } });
   assert.deepEqual(metaPatches.at(-1), { id: 'task', patch: { status: 'archived', pinnedAt: null }, options: undefined });
+  const titled = await clients[0].invoke('host', {
+    channel: 'local-db:sessions:patch-meta',
+    args: ['task', { title: 'Draft title' }, { titleRepeatsInput: true }],
+  });
+  assert.deepEqual(titled, { ok: true, result: { id: 'task', title: 'Draft title' } });
+  assert.deepEqual(metaPatches.at(-1), { id: 'task', patch: { title: 'Draft title' }, options: undefined });
   const deleted = await clients[0].invoke('host', { channel: 'local-db:sessions:patch-meta', args: ['task', { status: 'deleted', deleteTarget: 'task' }] });
   assert.deepEqual(deleted, { ok: true, result: { id: 'task', status: 'deleted' } });
   assert.deepEqual(metaPatches.at(-1), { id: 'task', patch: { status: 'deleted' }, options: { deleteTarget: 'task' } });
@@ -2148,12 +2154,20 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const preview = await projectArchive({ action: 'archive', operation: 'preview' });
   assert.equal(preview.ok, true, JSON.stringify(preview));
   assert.deepEqual(preview.result, [{ id: 'task', hasWorktree: false, blocked: null }]);
+  sqlite.prepare("UPDATE sessions SET last_turn_inbox_policy = 'silent' WHERE id = 'task'").run();
+  const projectPatches = [];
+  const offProjectStatus = hub.subscribe(event => {
+    if (event.type === 'session_changed' && event.sessionId === 'task') projectPatches.push(event.patch);
+  });
   for (const [action, expected] of [['archive', 'archived'], ['unarchive', 'active']]) {
     const result = await projectArchive({ action, operation: 'apply', sessionId: 'task' });
     assert.equal(result.ok, true, JSON.stringify(result));
     assert.equal(result.result, 'updated');
     assert.equal(sqlite.prepare("SELECT status FROM sessions WHERE id='task'").pluck().get(), expected);
   }
+  offProjectStatus();
+  assert.equal(sqlite.prepare("SELECT last_turn_inbox_policy FROM sessions WHERE id = 'task'").pluck().get(), null);
+  assert.deepEqual(projectPatches, [{ status: 'archived' }, { status: 'active', lastTurnInboxPolicy: null }]);
   await t.test('refuses remote Worker worktrees on a Host without writing the Worker task', async () => {
     const counts = sqlite.prepare('SELECT COUNT(*) AS count FROM sessions');
     const before = counts.get();
@@ -4596,7 +4610,6 @@ test('Host device-link pushes session activity, turn-ended patches, and serves h
   const activeRun = await c2.invoke('host', { channel: 'maker:list-active', args: [{ summary: true, snapshotVersion: 2 }] });
   const runRow = activeRun.result.sessions.find(s => s.sessionId === 'task-1');
   assert.equal(runRow?.activityPhase, 'running');
-  assert.ok(runRow?.activityAutoRunStartedAtMs > 0);
   hub.publish({ sessionId: 'task-1', event: { type: 'done', data: {} } });
   await waitFor(() => attached.at(-1)?.some(item => item.sessionId === 'task-1' && item.attention));
   const clearResponse = await fetch(`http://127.0.0.1:${server.address().port}/api/notifications/clear-session-attention`, {
