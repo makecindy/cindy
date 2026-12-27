@@ -230,7 +230,9 @@ function rootsResult(value: unknown, request: DiscoveryRequest, authorize: Autho
       const skills = present(listOf(root.skills).map((entry) => {
         const skill = recordOf(entry);
         const instructions = files.file(skill.instructions);
-        return instructions && { instructions, metadata: files.file(skill.metadata) };
+        const metadata = files.file(skill.metadata);
+        const complete = metadata !== null || skill.metadata === null || skill.metadata === undefined;
+        return instructions && complete ? { instructions, metadata } : null;
       }));
       const namespaceManifests = present(listOf(root.namespaceManifests).map((entry) => files.file(entry)));
       return {
@@ -251,17 +253,16 @@ function capabilitiesResult(value: unknown, request: DiscoveryRequest, authorize
   const files = new DiscoveredFiles(request, authorize);
   const readSkills = (items: unknown) => present(listOf(items).map((entry) => {
     const skill = recordOf(entry);
-    if (!files.allows(skill.path)) return null;
+    if (!files.allows(skill.path) || !files.allows(new URL('agents/openai.yaml', textOf(skill.path)).href)) return null;
     const root = skill.discoveryRoot === null || skill.discoveryRoot === undefined ? null : recordOf(skill.discoveryRoot);
-    const metadata = files.allows(new URL('agents/openai.yaml', textOf(skill.path)).href);
     return {
       name: textOf(skill.name),
       description: textOf(skill.description),
       shortDescription: optionalText(skill.shortDescription),
       path: skill.path,
       ...(root ? { discoveryRoot: { id: textOf(root.id), path: textOf(root.path) } } : {}),
-      dependencies: metadata ? skill.dependencies : null,
-      policy: metadata ? skill.policy : null,
+      dependencies: skill.dependencies,
+      policy: skill.policy,
     };
   }));
   const plugins = present(listOf(result.plugins).map((entry) => {

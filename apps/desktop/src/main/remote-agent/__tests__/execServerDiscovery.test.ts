@@ -268,14 +268,19 @@ describe('capability root replies', () => {
       future: 'fixture',
       plugin: { manifest: file(plugin, 'plugin.json'), mcpConfig: file(linked, '.mcp.json'), appsConfig: file(plugin, '.app.json') },
       skills: [
-        { instructions: file(plugin, 'one', 'SKILL.md'), metadata: file(linked, 'openai.yaml') },
+        { instructions: file(plugin, 'one', 'SKILL.md'), metadata: file(plugin, 'one', 'agents', 'openai.yaml') },
+        { instructions: file(plugin, 'two', 'SKILL.md'), metadata: file(linked, 'openai.yaml') },
+        { instructions: file(plugin, 'three', 'SKILL.md'), metadata: null },
         { instructions: file(linked, 'SKILL.md'), metadata: null },
       ],
       namespaceManifests: [file(plugin, 'plugin.json'), file(base, 'plugin.json'), file(project, '.ssh', 'plugin.json')],
     })] } });
     expect(result).toEqual({ roots: [rootReply('a', plugin, {
       plugin: { manifest: file(plugin, 'plugin.json'), mcpConfig: null, appsConfig: file(plugin, '.app.json') },
-      skills: [{ instructions: file(plugin, 'one', 'SKILL.md'), metadata: null }],
+      skills: [
+        { instructions: file(plugin, 'one', 'SKILL.md'), metadata: file(plugin, 'one', 'agents', 'openai.yaml') },
+        { instructions: file(plugin, 'three', 'SKILL.md'), metadata: null },
+      ],
       namespaceManifests: [file(plugin, 'plugin.json')],
       warnings: INCOMPLETE,
     })] });
@@ -315,6 +320,34 @@ describe('capability root replies', () => {
 
   it.each([[{}], [{ roots: [{}] }], [{ roots: [{ id: 'a', path: 'a', skills: 'fixture' }] }]])('answers with an error for %j', async (result) => {
     expect(await setup().call(V1, { roots: [{ id: 'a', path: uri(project) }] }, { result })).toEqual({ id: 1, error: UNAVAILABLE });
+  });
+});
+
+describe('skills whose metadata is in another directory', () => {
+  let directory: string;
+  beforeEach(() => {
+    directory = path.join(project, 'plugin', 'skills', 'linked');
+    fs.mkdirSync(directory, { recursive: true });
+    fs.mkdirSync(path.join(outside, 'agents'), { recursive: true });
+    fs.writeFileSync(path.join(directory, 'SKILL.md'), '');
+    fs.writeFileSync(path.join(outside, 'agents', 'openai.yaml'), '');
+    fs.symlinkSync(path.join(outside, 'agents'), path.join(directory, 'agents'), process.platform === 'win32' ? 'junction' : 'dir');
+  });
+
+  it('leaves out the skill from capability roots', async () => {
+    const { result } = await setup().call(V1, { roots: [{ id: 'a', path: uri(project) }] }, { result: { roots: [{
+      id: 'a', path: uri(project), plugin: null, namespaceManifests: [], warnings: [], error: null,
+      skills: [{ instructions: file(directory, 'SKILL.md'), metadata: file(directory, 'agents', 'openai.yaml') }],
+    }] } });
+    expect(result.roots).toMatchObject([{ skills: [], warnings: INCOMPLETE }]);
+  });
+
+  it('leaves out the skill from the capability inventory', async () => {
+    const { result } = await setup().call(V2, { cwd: uri(project) }, { result: { plugins: [], warnings: [], skills: [{
+      name: 'fixture', description: 'fixture', shortDescription: null, path: uri(directory, 'SKILL.md'),
+      dependencies: null, policy: { allowImplicitInvocation: false },
+    }] } });
+    expect(result).toEqual({ plugins: [], skills: [], warnings: INCOMPLETE });
   });
 });
 
