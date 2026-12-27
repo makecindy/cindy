@@ -153,12 +153,6 @@ export interface IMMessageEvent {
     unavailableAttachments?: string[];
   };
   imessageReplyGuid?: string;
-  imessageReaction?: {
-    targetMessageId: string;
-    reaction: string;
-    emoji: string;
-    removed: boolean;
-  };
   feishuTopicParentId?: string;
   feishuReplyAttachments?: AttachmentRef[];
   replyThread?: { rootMessageId: string; threadId: string; parentMessageId?: string };

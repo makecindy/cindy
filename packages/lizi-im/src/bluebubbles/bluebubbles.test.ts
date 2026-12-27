@@ -1574,6 +1574,22 @@ describe('BlueBubbles local ingress', () => {
     expect(f.im.health().uncertainSends).toBe(0);
   });
 
+  it.each([false, true])('ignores a self-chat tapback without a send receipt (reconnect=%s)', async reconnect => {
+    const f = await fixture();
+    const config = f.im.getEditableConfig();
+    await f.im.updateCredentials({ ...config, selfAccountAddresses: { [f.chat.guid]: config.ownerAddress } });
+    vi.mocked(f.api.info).mockResolvedValue({ private_api: true, helper_connected: true });
+    await f.im.reconcile();
+    if (reconnect) await f.im.dispose();
+    f.message('own', {
+      isFromMe: true, handle: undefined, associatedMessageType: 2001, associatedMessageGuid: 'p:0/target',
+    });
+    if (reconnect) await f.im.init();
+    await f.im.reconcile();
+    expect(f.state().inbox.own?.state).toBe('ignored');
+    expect(f.received).toHaveLength(0);
+  });
+
   it('drops own echoes, unrelated chats, reactions and bad callback tokens', async () => {
     const f = await fixture();
     f.message('own', { isFromMe: true });
@@ -1724,21 +1740,6 @@ describe('BlueBubbles local ingress', () => {
     expect(f.state().inbox['new-yes'].state).toBe('accepted');
   });
 
-  it.each([2001, 'like'])('keeps tapback %s in context while waiting for a text answer', async associatedMessageType => {
-    const f = await fixture();
-    const answer = f.im.requestTextReply(f.chat.guid, 'Which one?', text => text.trim() || null);
-    await vi.waitFor(() => expect(f.api.sendText).toHaveBeenCalled());
-    f.advance(100);
-    f.message('tapback', { associatedMessageType, associatedMessageGuid: 'outbound', text: 'Liked "Which one?"' });
-    await f.webhook('tapback');
-    await f.im.reconcile();
-    f.message('answer', { text: 'the blue one' });
-    await f.webhook('answer');
-    await f.im.reconcile();
-    await expect(answer).resolves.toBe('the blue one');
-    expect(f.received.map(event => event.messageId)).toEqual(['tapback']);
-  });
-
   it.each(['/stop', '!stop'])('passes owner %s to the handler and cancels its waiting question', async text => {
     const f = await fixture();
     const parse = vi.fn((value: string) => value.trim() || null);
@@ -1822,44 +1823,6 @@ describe('BlueBubbles local ingress', () => {
     expect(f.received).toHaveLength(1);
     expect(f.im.health()).toMatchObject({ uncertainInputs: 1, uncertainSends: 1 });
     expect(f.send).toHaveBeenCalledTimes(1);
-  });
-
-  it('exposes capabilities in health and skips enhanced operations when Private API is unavailable', async () => {
-    const f = await fixture();
-    expect(f.im.health().capabilities).toEqual({ privateApi: false, helperConnected: false, enhanced: false });
-    const setTyping = vi.spyOn(f.api, 'setTyping');
-    const react = vi.spyOn(f.api, 'react');
-    await expect(f.im.setTyping(f.chat.guid, true)).resolves.toBeUndefined();
-    await expect(f.im.react(f.chat.guid, 'target', 'like')).resolves.toBe(false);
-    expect(setTyping).not.toHaveBeenCalled();
-    expect(react).not.toHaveBeenCalled();
-    await expect(f.im.sendText(f.chat.guid, 'hello', { replyToMessageId: 'target' })).resolves.toEqual({ messageId: 'outbound' });
-    expect(f.send.mock.calls[0]).toHaveLength(3);
-
-    vi.mocked(f.api.info).mockResolvedValue({ private_api: true, helper_connected: false });
-    await f.im.reconcile();
-    expect(f.im.health().capabilities).toEqual({ privateApi: true, helperConnected: false, enhanced: false });
-    await f.im.setTyping(f.chat.guid, true);
-    await expect(f.im.react(f.chat.guid, 'target', 'like')).resolves.toBe(false);
-    expect(setTyping).not.toHaveBeenCalled();
-    expect(react).not.toHaveBeenCalled();
-
-    vi.mocked(f.api.info).mockResolvedValue({ private_api: true, helper_connected: true });
-    await f.im.reconcile();
-    expect(f.im.health().capabilities).toEqual({ privateApi: true, helperConnected: true, enhanced: true });
-    setTyping.mockResolvedValue(true);
-    react.mockResolvedValue(true);
-    await f.im.setTyping(f.chat.guid, true);
-    expect(setTyping).toHaveBeenLastCalledWith(f.chat.guid, true);
-    await f.im.setTyping(f.chat.guid, false);
-    expect(setTyping).toHaveBeenLastCalledWith(f.chat.guid, false);
-    await expect(f.im.react(f.chat.guid, 'target', 'like')).resolves.toBe(true);
-    expect(react).toHaveBeenLastCalledWith(f.chat.guid, 'target', 'like', false, expect.any(Function));
-    await expect(f.im.react(f.chat.guid, 'target', 'like', true)).resolves.toBe(true);
-    expect(react).toHaveBeenLastCalledWith(f.chat.guid, 'target', 'like', true, expect.any(Function));
-    f.send.mockClear();
-    await f.im.sendText(f.chat.guid, 'hello', { replyToMessageId: 'target' });
-    expect(f.send).toHaveBeenLastCalledWith(f.chat.guid, 'hello', expect.any(String), { selectedMessageGuid: 'target' });
   });
 
   it('serializes typing stop after a delayed start and clears it on disconnect', async () => {
@@ -1958,187 +1921,6 @@ describe('BlueBubbles local ingress', () => {
     await f.im.dispose();
     expect(setTyping).toHaveBeenCalledWith(f.chat.guid, false);
   });
-
-  it.each([
-    [2001, 3000, 'target', 'target', undefined],
-    ['like', '-love', 'target', 'target', 'Liked "report ready"'],
-    [2001, 3000, 'p:0/target', 'bp:target', undefined],
-    ['like', '-love', 'p:12/target', 'bp:target', 'Liked "report ready"'],
-  ] as const)('delivers inbound reactions as ambient context without marking them ignored (%s, %s, %s)', async (add, remove, addTarget, removeTarget, text) => {
-    const f = await fixture();
-    f.message('target', { text: 'report ready' });
-    await f.webhook('target');
-    await vi.waitFor(() => expect(f.received).toHaveLength(1));
-    f.received.length = 0;
-    f.message('reaction-add', { associatedMessageType: add, associatedMessageGuid: addTarget, text });
-    f.message('reaction-remove', { associatedMessageType: remove, associatedMessageGuid: removeTarget, text: undefined });
-    await f.webhook('reaction-add');
-    await f.webhook('reaction-remove');
-    await vi.waitFor(() => expect(f.received).toHaveLength(2));
-    expect(f.received.map(event => [event.messageId, event.ambient, event.invoked, event.imessageReaction])).toEqual([
-      ['reaction-add', true, false, { targetMessageId: 'target', reaction: 'like', emoji: '👍', removed: false }],
-      ['reaction-remove', true, false, { targetMessageId: 'target', reaction: 'love', emoji: '❤️', removed: true }],
-    ]);
-    expect(f.received.every(event => event.text.includes('target'))).toBe(true);
-    expect(f.state().inbox['reaction-add']?.state).toBe('accepted');
-    expect(f.state().inbox['reaction-remove']?.state).toBe('accepted');
-  });
-
-  it('ignores echoed own tapbacks in self-account chats while keeping user tapbacks', async () => {
-    const f = await fixture();
-    const config = f.im.getEditableConfig();
-    await f.im.updateCredentials({ ...config, selfAccountAddresses: { [f.chat.guid]: config.ownerAddress } });
-    vi.mocked(f.api.info).mockResolvedValue({ private_api: true, helper_connected: true });
-    await f.im.reconcile();
-    f.message('target', { text: 'hello' });
-    await f.im.reconcile();
-    await vi.waitFor(() => expect(f.received).toHaveLength(1));
-    f.received.length = 0;
-
-    const request = vi.spyOn(f.api, 'request')
-      .mockResolvedValueOnce({ guid: 'own-tapback' })
-      .mockResolvedValueOnce({ guid: 'own-remove-tapback' });
-    await expect(f.im.react(f.chat.guid, 'target', 'like')).resolves.toBe(true);
-    f.message('own-tapback', {
-      isFromMe: true, handle: undefined, associatedMessageType: 2001, associatedMessageGuid: 'p:0/target',
-    });
-    f.message('user-tapback', {
-      isFromMe: true, handle: undefined, associatedMessageType: 2000, associatedMessageGuid: 'p:0/target',
-    });
-    await f.im.reconcile();
-    expect(f.state().inbox['own-tapback']?.state).toBe('ignored');
-    expect(f.state().inbox['user-tapback']?.state).toBe('accepted');
-    expect(f.received).toHaveLength(1);
-    expect(f.received[0]).toMatchObject({
-      messageId: 'user-tapback',
-      ambient: true,
-      invoked: false,
-      speaker: { id: config.ownerAddress, isOwner: true },
-      imessageReaction: { targetMessageId: 'target', reaction: 'love', emoji: '❤️', removed: false },
-    });
-    expect(f.im.health().uncertainSends).toBe(0);
-
-    f.received.length = 0;
-    await expect(f.im.react(f.chat.guid, 'target', 'like', true)).resolves.toBe(true);
-    expect(request).toHaveBeenCalledTimes(2);
-    await f.im.dispose();
-    await f.im.init();
-    vi.mocked(f.api.info).mockResolvedValue({ private_api: true, helper_connected: true });
-    f.message('own-remove-tapback', {
-      isFromMe: true, handle: undefined, associatedMessageType: 3001, associatedMessageGuid: 'p:0/target',
-    });
-    await f.im.reconcile();
-    expect(f.state().inbox['own-remove-tapback']?.state).toBe('ignored');
-    expect(f.received).toHaveLength(0);
-    expect(f.im.health().uncertainSends).toBe(0);
-  });
-
-  it('parks a matching in-flight tapback echo until react settles and does not block unrelated self input', async () => {
-    const f = await fixture();
-    const config = f.im.getEditableConfig();
-    await f.im.updateCredentials({ ...config, selfAccountAddresses: { [f.chat.guid]: config.ownerAddress } });
-    vi.mocked(f.api.info).mockResolvedValue({ private_api: true, helper_connected: true });
-    await f.im.reconcile();
-
-    let resolveReact!: (value: { guid: string }) => void;
-    vi.spyOn(f.api, 'request').mockImplementationOnce(() => new Promise(resolve => { resolveReact = resolve; }));
-    const reacting = f.im.react(f.chat.guid, 'target', 'like');
-    f.message('own-tapback', {
-      isFromMe: true, handle: undefined, associatedMessageType: 2001, associatedMessageGuid: 'p:0/target',
-    });
-    f.message('other-reaction', {
-      isFromMe: true, handle: undefined, associatedMessageType: 2000, associatedMessageGuid: 'p:0/target',
-    });
-    await f.im.reconcile();
-    await vi.waitFor(() => expect(f.received.map(event => event.messageId)).toEqual(['other-reaction']));
-    f.message('manual-text', { isFromMe: true, handle: undefined, text: 'still works' });
-    await f.im.reconcile();
-    await vi.waitFor(() => expect(f.received.map(event => event.messageId)).toEqual(['other-reaction', 'manual-text']));
-    expect(f.state().inbox['own-tapback']?.state).toBe('pending');
-
-    resolveReact({ guid: 'own-tapback' });
-    await expect(reacting).resolves.toBe(true);
-    await vi.waitFor(() => expect(f.state().inbox['own-tapback']?.state).toBe('ignored'));
-    expect(f.received.map(event => event.messageId)).toEqual(['other-reaction', 'manual-text']);
-  });
-
-  it('releases a parked matching tapback if the in-flight react request fails', async () => {
-    const f = await fixture();
-    const config = f.im.getEditableConfig();
-    await f.im.updateCredentials({ ...config, selfAccountAddresses: { [f.chat.guid]: config.ownerAddress } });
-    vi.mocked(f.api.info).mockResolvedValue({ private_api: true, helper_connected: true });
-    await f.im.reconcile();
-
-    let rejectReact!: (error: Error) => void;
-    vi.spyOn(f.api, 'request').mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectReact = reject; }));
-    const reacting = f.im.react(f.chat.guid, 'target', 'like');
-    f.message('user-like', {
-      isFromMe: true, handle: undefined, associatedMessageType: 2001, associatedMessageGuid: 'p:0/target',
-    });
-    await f.im.reconcile();
-    expect(f.received).toHaveLength(0);
-
-    rejectReact(new Error('network error'));
-    await expect(reacting).rejects.toThrow('network error');
-    await vi.waitFor(() => expect(f.state().inbox['user-like']?.state).toBe('accepted'));
-    expect(f.received.map(event => event.messageId)).toEqual(['user-like']);
-    expect(f.im.health().uncertainSends).toBe(0);
-  });
-});
-
-it('gates typing, reactions and quoted replies on Private API availability', async () => {
-  const calls: Array<{ method: string; path: string; body?: unknown }> = [];
-  let info: { private_api?: boolean; helper_connected?: boolean } = { private_api: false, helper_connected: true };
-  const fetcher = vi.fn<typeof fetch>(async (input, init) => {
-    const url = new URL(String(input));
-    const method = init?.method ?? 'GET';
-    const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
-    calls.push({ method, path: url.pathname, ...(body === undefined ? {} : { body }) });
-    if (url.pathname === '/api/v1/server/info') return Response.json({ status: 200, data: info });
-    if (url.pathname === '/api/v1/message/text') return Response.json({ status: 200, data: { guid: 'sent' } });
-    if (url.pathname === '/api/v1/message/react') return Response.json({ status: 200, data: { guid: 'reacted' } });
-    return Response.json({ status: 200, message: 'ok' });
-  });
-  const api = new BlueBubblesApi('http://127.0.0.1:1234', 'test-only', fetcher);
-  const chat = 'any;-;owner@example.test';
-  const typingPath = `/api/v1/chat/${encodeURIComponent(chat)}/typing`;
-  await api.info();
-  expect(api.capabilities).toEqual({ privateApi: false, helperConnected: true, enhanced: false });
-  await expect(api.setTyping(chat, true)).resolves.toBe(false);
-  await expect(api.react(chat, 'target', 'like')).resolves.toBe(false);
-  await expect(api.sendText(chat, 'hello', 'temp', { selectedMessageGuid: 'target' })).resolves.toEqual({ guid: 'sent' });
-  expect(calls).toEqual([
-    { method: 'GET', path: '/api/v1/server/info' },
-    { method: 'POST', path: '/api/v1/message/text', body: { chatGuid: chat, message: 'hello', tempGuid: 'temp', method: 'apple-script' } },
-  ]);
-
-  calls.length = 0;
-  info = { private_api: true, helper_connected: false };
-  await api.info();
-  expect(api.capabilities).toEqual({ privateApi: true, helperConnected: false, enhanced: false });
-  await expect(api.setTyping(chat, true)).resolves.toBe(false);
-  await expect(api.react(chat, 'target', 'like')).resolves.toBe(false);
-  expect(calls).toEqual([{ method: 'GET', path: '/api/v1/server/info' }]);
-
-  calls.length = 0;
-  info = { private_api: true, helper_connected: true };
-  await api.info();
-  expect(api.capabilities).toEqual({ privateApi: true, helperConnected: true, enhanced: true });
-  await expect(api.setTyping(chat, true)).resolves.toBe(true);
-  await expect(api.setTyping(chat, false)).resolves.toBe(true);
-  await expect(api.react(chat, 'target', 'love')).resolves.toBe(true);
-  await expect(api.react(chat, 'target', 'love', true)).resolves.toBe(true);
-  await api.sendText(chat, 'hello', 'temp', { selectedMessageGuid: 'target' });
-  await api.sendText(chat, 'plain', 'temp2');
-  expect(calls).toEqual([
-    { method: 'GET', path: '/api/v1/server/info' },
-    { method: 'POST', path: typingPath },
-    { method: 'DELETE', path: typingPath },
-    { method: 'POST', path: '/api/v1/message/react', body: { chatGuid: chat, selectedMessageGuid: 'target', reaction: 'love' } },
-    { method: 'POST', path: '/api/v1/message/react', body: { chatGuid: chat, selectedMessageGuid: 'target', reaction: '-love' } },
-    { method: 'POST', path: '/api/v1/message/text', body: { chatGuid: chat, message: 'hello', tempGuid: 'temp', method: 'private-api', selectedMessageGuid: 'target' } },
-    { method: 'POST', path: '/api/v1/message/text', body: { chatGuid: chat, message: 'plain', tempGuid: 'temp2', method: 'apple-script' } },
-  ]);
 });
 
 it('does not follow credential-bearing redirects or expose failed request URLs', async () => {

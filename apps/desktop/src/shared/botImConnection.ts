@@ -137,21 +137,8 @@ export interface BotImConnectionGroupsPayload {
   groups: BotImConnectionGroup[];
 }
 
-export interface BotImConnectionHealth {
-  lastCatchUpAt: number | null;
-  lastWebhookAt: number | null;
-  uncertainInputs: number;
-  uncertainSends: number;
-  automationDenied?: boolean;
-  capabilities?: {
-    privateApi: boolean;
-    helperConnected: boolean;
-    enhanced: boolean;
-  };
-}
-
 export interface BotImConnectionView extends BotImConnectionRecord {
-  health?: BotImConnectionHealth;
+  health?: { lastCatchUpAt: number | null; lastWebhookAt: number | null; uncertainInputs: number; uncertainSends: number; automationDenied?: boolean };
   status: BotImConnectionStatus;
   identity: {
     username: string | null;

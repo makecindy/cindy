@@ -36,7 +36,6 @@ export interface ChannelGroupContextArgs {
   reservedChars?: number;
   reservedMessages?: number;
   historyMediaToolsAvailable?: boolean;
-  contextKind?: 'group' | 'reactions';
 }
 
 export interface ChannelGroupRecentMessage {
@@ -64,7 +63,7 @@ export interface ChannelGroupWindow {
   }): Promise<ChannelGroupRecentMessage[]>;
 }
 
-const neutralizeFenceTags = createFenceNeutralizer(['group_chat_context', 'reaction_context', 'reply_context']);
+const neutralizeFenceTags = createFenceNeutralizer(['group_chat_context', 'reply_context']);
 
 export function createChannelGroupWindow(options: {
   providerPrefix: string;
@@ -109,7 +108,6 @@ export function createChannelGroupWindow(options: {
         reservedChars: args.reservedChars,
         reservedMessages: args.reservedMessages,
         historyMediaToolsAvailable: args.historyMediaToolsAvailable,
-        ...(args.contextKind ? { contextKind: args.contextKind } : {}),
         neutralize: neutralizeFenceTags,
         log,
       });

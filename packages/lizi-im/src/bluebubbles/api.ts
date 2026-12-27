@@ -29,17 +29,9 @@ export interface BlueBubblesMessage {
   attachments?: BlueBubblesAttachment[];
   threadOriginatorGuid?: string;
   associatedMessageGuid?: string;
-  associatedMessageType?: number | string;
+  associatedMessageType?: number;
   replyToGuid?: string | null;
   attributedBody?: unknown;
-}
-
-export const BLUEBUBBLES_REACTIONS = ['love', 'like', 'dislike', 'laugh', 'emphasize', 'question'] as const;
-export type BlueBubblesReaction = (typeof BLUEBUBBLES_REACTIONS)[number];
-export interface BlueBubblesCapabilities {
-  privateApi: boolean;
-  helperConnected: boolean;
-  enhanced: boolean;
 }
 
 const WITH_MESSAGE = 'chats,chats.participants,attachments,attributed-body';
@@ -97,14 +89,9 @@ async function sendHttpError(response: Response, path: string): Promise<BlueBubb
 export class BlueBubblesApi {
   readonly origin: string;
   private groupSendMethod: 'apple-script' | 'private-api' = 'apple-script';
-  private privateApi = false;
-  private helperConnected = false;
   constructor(origin: string, private readonly password: string, private readonly fetcher: typeof fetch = fetch) {
     this.origin = blueBubblesOrigin(origin);
     if (!password) throw new BlueBubblesApiError('BLUEBUBBLES_PASSWORD_REQUIRED');
-  }
-  get capabilities(): BlueBubblesCapabilities {
-    return { privateApi: this.privateApi, helperConnected: this.helperConnected, enhanced: this.privateApi && this.helperConnected };
   }
 
   async request<T>(method: string, path: string, body?: unknown, binary = false, timeoutMs = 30_000, allowMissingData = false): Promise<T> {
@@ -133,10 +120,11 @@ export class BlueBubblesApi {
     }
   }
 
+  get typingAvailable(): boolean {
+    return this.groupSendMethod === 'private-api';
+  }
   recordServerInfo(info: { private_api?: boolean; helper_connected?: boolean }): void {
-    this.privateApi = info.private_api === true;
-    this.helperConnected = info.helper_connected === true;
-    this.groupSendMethod = this.capabilities.enhanced ? 'private-api' : 'apple-script';
+    this.groupSendMethod = info.private_api === true && info.helper_connected === true ? 'private-api' : 'apple-script';
   }
   async info(): Promise<{ server_version?: string; private_api?: boolean; helper_connected?: boolean }> {
     const info = await this.request<{server_version?: string; private_api?: boolean; helper_connected?: boolean}>('GET', '/api/v1/server/info');
@@ -196,31 +184,15 @@ export class BlueBubblesApi {
       throw new BlueBubblesApiError('BLUEBUBBLES_REQUEST_FAILED');
     }
   }
-  sendText(chatGuid: string, message: string, tempGuid: string, opts?: { selectedMessageGuid?: string }): Promise<{ guid: string }> {
-    const selectedMessageGuid = this.capabilities.enhanced && typeof opts?.selectedMessageGuid === 'string' && opts.selectedMessageGuid
-      ? opts.selectedMessageGuid : undefined;
-    const group = chatGuid.split(';')[1] === '+';
-    return this.request('POST', '/api/v1/message/text', {
-      chatGuid, message, tempGuid,
-      method: selectedMessageGuid ? 'private-api' : group ? this.groupSendMethod : 'apple-script',
-      ...(selectedMessageGuid ? { selectedMessageGuid } : {}),
-    });
-  }
   async setTyping(chatGuid: string, typing: boolean): Promise<boolean> {
-    if (!this.capabilities.enhanced) return false;
+    if (!this.typingAvailable) return false;
     const path = `/api/v1/chat/${encodeURIComponent(chatGuid)}/typing`;
     if (typing) await this.request('POST', path, undefined, false, 5_000, true);
     else await this.request('DELETE', path, undefined, false, 5_000, true);
     return true;
   }
-  async react(chatGuid: string, selectedMessageGuid: string, reaction: BlueBubblesReaction, remove = false,
-    onSent?: (guid: string) => void): Promise<boolean> {
-    if (!this.capabilities.enhanced || !BLUEBUBBLES_REACTIONS.includes(reaction)) return false;
-    const result = await this.request<{ guid?: unknown } | null>('POST', '/api/v1/message/react', {
-      chatGuid, selectedMessageGuid, reaction: remove ? `-${reaction}` : reaction,
-    });
-    if (typeof result?.guid === 'string' && result.guid) onSent?.(result.guid);
-    return true;
+  sendText(chatGuid: string, message: string, tempGuid: string): Promise<{ guid: string }> {
+    return this.request('POST', '/api/v1/message/text', { chatGuid, message, tempGuid, method: chatGuid.split(';')[1] === '+' ? this.groupSendMethod : 'apple-script' });
   }
   sendFile(chatGuid: string, data: Blob | Uint8Array, name: string, tempGuid: string): Promise<{ guid: string }> {
     const form = new FormData();
