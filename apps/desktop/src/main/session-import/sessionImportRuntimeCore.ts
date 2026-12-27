@@ -3,6 +3,7 @@ import {
   getNewMakerModelTuning, getRemoteNewMakerDefaults, getSelectedNewMakerPluginEngine, getSelectedNewMakerRoute,
 } from '../maker-host/newMakerDefaultsCache.js';
 import type { PluginEngineView } from '../../shared/pluginEngines.js';
+import { listImportPluginEngineViews } from './pluginEngineSelection.js';
 import type { ImportTargetHarness, NativeHarness, SourceAdapter, ImportJobView } from './types.js';
 
 type Agent = Parameters<typeof getRemoteNewMakerDefaults>[0];
@@ -11,7 +12,7 @@ type Stamp = ReturnType<typeof getActiveDataOwnerPushStamp>;
 type AppPath = 'userData' | 'appData';
 
 interface RuntimePorts<Codex, Media> {
-  listPluginEngineViews(providerId?: string, model?: string): Promise<PluginEngineView[]>;
+  listPluginEngineViews: typeof import('../maker-ipc/pluginEnginesIpc.js').listPluginEngineViewsForAdmission;
   preferred(agent: Agent, providerId: string | null, model: string): Promise<Route>;
   fallback(agent: Agent): Promise<Route>;
   codex(): Codex;
@@ -45,10 +46,9 @@ export function createSessionImportRuntimeCore<Codex, Media>(ports: RuntimePorts
     if (!native) {
       const lifetime = getDataOwnerLifetime();
       const selected = getSelectedNewMakerPluginEngine(owner);
-      const local = selected?.deviceId ? undefined : selected;
       let views: PluginEngineView[] = [];
       try {
-        views = await ports.listPluginEngineViews(local?.providerId, local?.modelId);
+        views = await listImportPluginEngineViews(ports.listPluginEngineViews, preferredPluginEngine, selected);
       } catch {
         views = [];
       }

@@ -387,7 +387,8 @@ function refreshListedPluginEngines(engines: readonly PluginEngineView[], fullCa
 export type PluginModelTarget = { providerId: string | null; model: string; requireEfforts?: boolean };
 
 export async function listPluginEngineViewsForAdmission(
-  target?: string | null | { selection: 'all' | readonly PluginModelTarget[]; providerId?: string },
+  target?: string | null | { selection: 'all'; providerId?: string }
+    | { selection: readonly PluginModelTarget[]; includeCatalog?: (view: PluginEngineView) => boolean },
   model?: string | null,
 ): Promise<PluginEngineView[]> {
   if (target === undefined) {
@@ -403,12 +404,15 @@ export async function listPluginEngineViewsForAdmission(
       const engines = listPluginEngineViews();
       return refreshListedPluginEngines(engines, true) ?? engines;
     }
-    if (target.selection.length) {
-      await Promise.all(target.selection.map(route => refreshAccountModels(route.providerId, {
-        model: route.model,
-        ...(route.requireEfforts !== undefined ? { requireEfforts: route.requireEfforts } : {}),
-      })));
-    }
+    const engines = target.includeCatalog ? listPluginEngineViews() : undefined;
+    const catalogs = engines && target.includeCatalog ? engines.filter(target.includeCatalog) : [];
+    const pending = [
+      ...catalogs.map(view => refreshAccountModels(view.providerId, 'full')),
+      ...target.selection.filter(route => !catalogs.some(view => view.providerId === route.providerId))
+        .map(route => refreshAccountModels(route.providerId, route)),
+    ].filter(Boolean);
+    if (!pending.length && engines) return engines;
+    if (pending.length) await Promise.all(pending);
     return listPluginEngineViews();
   }
   const refresh = refreshPluginEngineModelsForAdmission(target, model);

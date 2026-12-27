@@ -6,6 +6,7 @@ import { createCodexLocalSessions } from '../../../desktop/src/main/maker-host/c
 import { getNewMakerModelTuning, getSelectedNewMakerPluginEngine, getSelectedNewMakerRoute } from '../../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
 import { resolveDefaultScheduleRouteFromProviders } from '../../../desktop/src/main/maker-host/schedulerModelRouteCore.js';
 import { listPluginEngineViewsForAdmission } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
+import { listImportPluginEngineViews } from '../../../desktop/src/main/session-import/pluginEngineSelection.js';
 import { importExecution, type DirectoryPorts, type ImportRuntime } from '../../../desktop/src/main/session-import/sessionImportOwnership.js';
 import { hostChatAttachments, hostMediaIngest, hostMediaJournal } from '../media-store.js';
 import { resolveHostAppDataDir } from '../profile-path.mjs';
@@ -34,8 +35,7 @@ export function createHostImportRuntime(profile: string, assertOwner: () => void
       check();
       if (!native) {
         const selected = getSelectedNewMakerPluginEngine(owner);
-        const local = selected?.deviceId ? undefined : selected;
-        const engines = await listPluginEngineViewsForAdmission(local?.providerId, local?.modelId);
+        const engines = await listImportPluginEngineViews(listPluginEngineViewsForAdmission, preferred, selected);
         check();
         const plugin = pickPluginRoute(preferred, selected, engines);
         if (plugin) return plugin;
