@@ -2,6 +2,8 @@ import {
   isPreconditionFailedRemoteError,
   patchSessionWithDeleteTarget,
 } from '@cindy/maker-shared/device-link-contract';
+import { mobileDebugLog } from '@/debug/mobileDebugLog';
+import { classifySyncErrorCode, type SyncErrorCode } from '@/debug/syncErrorCode';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { isMissingRemoteSessionRow } from './newSessionWorktree';
 import type { RemoteSession } from './types';
@@ -59,17 +61,45 @@ function matchesSideChat(
   );
 }
 
+interface CloseProgress {
+  stage: 'local' | 'confirm' | 'read' | 'write';
+  recheckFailure?: SyncErrorCode;
+}
+const closeFailures = new WeakMap<CloseMobileSideChatParams['maker'], Map<string, number>>();
+
 export async function closeMobileSideChat(
   params: CloseMobileSideChatParams,
+): Promise<SideChatCloseOutcome> {
+  const progress: CloseProgress = { stage: 'local' };
+  try {
+    return await closeSelection(params, progress);
+  } catch (error) {
+    if (params.isCurrent()) {
+      const code = progress.recheckFailure ?? classifySyncErrorCode(error);
+      const stage = progress.stage;
+      const key = `${stage}:${code}`;
+      const logTimes = closeFailures.get(params.maker) ?? new Map<string, number>();
+      const last = logTimes.get(key);
+      const now = Date.now();
+      if (last === undefined || now < last || now - last >= 60_000) {
+        logTimes.set(key, now);
+        closeFailures.set(params.maker, logTimes);
+        mobileDebugLog('warn', 'device-link', 'side chat close failed', { stage, code });
+      }
+    }
+    throw error;
+  }
+}
+
+async function closeSelection(
+  params: CloseMobileSideChatParams,
+  progress: CloseProgress,
 ): Promise<SideChatCloseOutcome> {
   const {
     row: selection,
     parentId,
     shardId,
-    maker,
     readLocalSession,
-    invokePatchMeta,
-    confirm,
     isCurrent,
     deferCommit,
     cancelOutbox,
@@ -79,6 +109,18 @@ export async function closeMobileSideChat(
     applyClosedStatus,
   } = params;
   const childId = selection.id;
+  const confirm = (kind: SideChatCloseConfirmKind) => {
+    progress.stage = 'confirm';
+    return params.confirm(kind);
+  };
+  const readSession = () => {
+    progress.stage = 'read';
+    return params.maker.getSession(childId);
+  };
+  const patchSession = (patch: Record<string, unknown>) => {
+    progress.stage = 'write';
+    return params.invokePatchMeta(childId, patch);
+  };
   let row = selection.pendingLocalCreation ? (readLocalSession(childId) ?? selection) : selection;
   if (!matchesSideChat(row, childId, parentId)) return 'cancelled';
 
@@ -92,6 +134,7 @@ export async function closeMobileSideChat(
   };
 
   const finalizeClosed = async (status: 'deleted' | 'archived') => {
+    progress.stage = 'local';
     await removePendingId(shardId, parentId, childId).catch(() => {});
     if (status === 'deleted' && cancelOutbox) {
       await cancelOutbox(childId, shardId);
@@ -104,6 +147,7 @@ export async function closeMobileSideChat(
 
   if (row.pendingLocalCreation) {
     if (!(await confirm('pending')) || !isCurrent()) return 'cancelled';
+    progress.stage = 'local';
     row = readLocalSession(childId) ?? row;
     if (!matchesSideChat(row, childId, parentId)) return 'cancelled';
     if (row.pendingLocalCreation) {
@@ -134,7 +178,7 @@ export async function closeMobileSideChat(
     if (snapshot.status !== 'archived' && !warnsAboutWorkers) {
       let fresh: RemoteSession | null;
       try {
-        fresh = await maker.getSession(childId);
+        fresh = await readSession();
       } catch (err) {
         if (isMissingRemoteSessionRow(err)) return finalizeClosed('deleted');
         throw err;
@@ -149,7 +193,7 @@ export async function closeMobileSideChat(
         if (!(await confirm('promoted-running')) || !isCurrent()) return 'cancelled';
       }
     }
-    await invokePatchMeta(childId, {
+    await patchSession({
       status: 'archived',
       archiveSideChatParentId: parentId,
     });
@@ -164,7 +208,7 @@ export async function closeMobileSideChat(
 
   let latest: RemoteSession | null;
   try {
-    latest = await maker.getSession(childId);
+    latest = await readSession();
   } catch (err) {
     if (isMissingRemoteSessionRow(err)) return finalizeClosed('deleted');
     throw err;
@@ -181,9 +225,7 @@ export async function closeMobileSideChat(
   }
 
   try {
-    await patchSessionWithDeleteTarget({ status: 'deleted' }, 'side-chat', (body) =>
-      invokePatchMeta(childId, body),
-    );
+    await patchSessionWithDeleteTarget({ status: 'deleted' }, 'side-chat', patchSession);
   } catch (err) {
     if (!isCurrent()) return 'cancelled';
     if (isMissingRemoteSessionRow(err)) {
@@ -192,9 +234,10 @@ export async function closeMobileSideChat(
     if (isPreconditionFailedRemoteError(err)) {
       let linked: RemoteSession | null;
       try {
-        linked = await maker.getSession(childId);
+        linked = await readSession();
       } catch (readErr) {
         if (isMissingRemoteSessionRow(readErr)) return finalizeClosed('deleted');
+        progress.recheckFailure = classifySyncErrorCode(readErr);
         throw err;
       }
       if (
@@ -206,6 +249,7 @@ export async function closeMobileSideChat(
         return archivePromoted(linked);
       }
     }
+    progress.stage = 'write';
     throw err;
   }
 

@@ -24,6 +24,11 @@ sources:
   - "apps/mobile/src/remote-desktop/RemoteDesktopChrome.tsx"
   - "apps/mobile/src/remote-desktop/RemoteDesktopChrome.ios.tsx"
   - "apps/mobile/src/session/HomeSurface.tsx"
+  - "apps/mobile/src/session/SideChatMainPane.tsx"
+  - "apps/mobile/src/session/SideChatTabs.tsx"
+  - "apps/mobile/src/session/useSideChatPanel.ts"
+  - "apps/mobile/src/session/sideChatSplit.ts"
+  - "apps/mobile/src/session/MessageRenderer.tsx"
   - "apps/mobile/src/session/BotGroupMessageAttachments.tsx"
   - "apps/mobile/src/session/DeliveredFiles.tsx"
   - "apps/mobile/src/session/shareDeliveredFiles.ts"
@@ -47,8 +52,8 @@ sources:
   - "apps/mobile/src/voice-call/MobileVoiceCallHost.tsx"
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
-verified: 2026-12-22
-verifiedRevision: 07596cb1a05ef54ec2cffe6b4c86c6b347803464
+verified: 2026-12-27
+verifiedRevision: 674b303603182060a1c41f351a1711677e046901
 ---
 
 1. Sign in on the computer. Open **Settings** → **General** and click the QR code icon **My QR code** on the right of your account card to open **Control Cindy Remotely**.
@@ -78,6 +83,16 @@ If you see ↘ above the message field after a reply, tap the text beside it to 
 The suggestion stays hidden while you have a draft. Clear the draft and dismiss the keyboard to see it again. Swipe left or right on the suggestion to dismiss it for this reply, even if you reopen the keyboard.
 
 If the task has linked pull requests (PRs), tap the rings above the message field to see the list. Tap a PR for details. A red cross inside a ring means a check failed.
+
+## View the main session and a side chat together on iPhone
+
+Open a task with a side chat, or tap **New side chat**, then turn your iPhone sideways. When there’s enough space, the main session appears on the left and a side chat appears on the right. Scroll each side independently or drag the divider to resize the panes. Double-tap the main title or a side chat tab to focus on that pane. Double-tap again or tap **Restore split view** to return.
+
+- Tap a tab to switch side chats. A spinner means work is in progress, a dot marks an unread reply, and an exclamation mark means the chat needs your input. Press and hold a tab to rename, pin, or close it. Names and pins apply only to the tabs cached on this phone.
+- Both panes share one message field. Check the name on its left before typing. Tap the arrows at the far right to switch destinations and see the draft for that conversation. The other pane previews recent messages. Switch to that pane to read earlier messages.
+- Tap **Quote in main session** below a side chat reply to add it as a quote to your main draft. Your existing text stays in place. Review the quote, then tap Send. If the main session needs your input, respond to the prompt first and check the draft. If the quote is missing, return to the side chat and tap the action again.
+
+Turn your phone upright to return to a single conversation.
 
 ## Get task and chat notifications on HarmonyOS
 

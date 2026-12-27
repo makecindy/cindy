@@ -765,6 +765,7 @@ interface MessageActions {
   onCopyMessageLink?: (clientId: string) => void;
   onAddMessageToComposer?: (clientId: string) => void;
   onSideChatMessage?: (text: string) => void;
+  onReturnToMain?: (text: string, sourceId: string) => void;
   onDiagnoseError?: (error: ErrorDiagnosisSource) => void;
   onQuoteSelection?: (quote: { text: string }) => void;
   onForkMessage?: (clientId: string, draft?: MobileMessageDraft) => void;
@@ -927,6 +928,7 @@ export function MessageRenderer(incomingProps: {
   onCopyMessageLink,
   onAddMessageToComposer,
   onSideChatMessage,
+  onReturnToMain,
   onDiagnoseError,
   retryErrorClientId,
   onRetryError,
@@ -2511,6 +2513,7 @@ export function MessageRenderer(incomingProps: {
   );
   const stableAddMessageToComposer = useLatestHandler(onAddMessageToComposer);
   const stableSideChatMessage = useLatestHandler(onSideChatMessage);
+  const stableReturnToMain = useLatestHandler(onReturnToMain);
   const stableDiagnoseError = useLatestHandler(onDiagnoseError);
   const stableRetryError = useLatestHandler(onRetryError);
   const stableCopyMessageLink = useLatestHandler(onCopyMessageLink);
@@ -2547,6 +2550,7 @@ export function MessageRenderer(incomingProps: {
     remoteDeviceId,
     onAddMessageToComposer: stableAddMessageToComposer,
     onSideChatMessage: stableSideChatMessage,
+    onReturnToMain: stableReturnToMain,
     onDiagnoseError: stableDiagnoseError,
     retryErrorClientId,
     onRetryError: stableRetryError,
@@ -2616,6 +2620,7 @@ export function MessageRenderer(incomingProps: {
     stableCopyMessageLink,
     stableAddMessageToComposer,
     stableSideChatMessage,
+    stableReturnToMain,
     stableDiagnoseError,
     retryErrorClientId,
     stableRetryError,
@@ -5583,6 +5588,9 @@ function MessageBubble({
   );
   const canCopyLink = !!(showCompletedActionBar && clientId && actions.onCopyMessageLink);
   const canAddToChat = !!(showCompletedActionBar && clientId && actions.onAddMessageToComposer);
+  const canReturnToMain = !!(showCompletedActionBar && clientId && item.message.kind === 'assistant'
+    && !isStreamingAssistant && !item.message.systemCardType && !actions.intermediateProcess
+    && copyText.trim() && actions.onReturnToMain);
   const canSideChat = !!(showCompletedActionBar && copyText.trim() && actions.onSideChatMessage);
   const canShare = !!(
     showCompletedActionBar
@@ -5642,13 +5650,13 @@ function MessageBubble({
     if (isReadingThisMessage && readAction !== 'stopReadAloud') readAloudStopRef.current?.();
   }, [isReadingThisMessage, readAction]);
   const messageMenu = useMemo(() => buildMobileMessageMenu({
-    readAction, canSideChat,
+    readAction, canSideChat, canReturnToMain,
     canAddToChat,
     canCopyLink,
     canDelete,
     canEditInMenu: editInMenu && !editing,
     canRewind,
-  }), [readAction, canSideChat, canAddToChat, canCopyLink, canDelete, editInMenu, editing, canRewind, i18nInstance.language]);
+  }), [readAction, canSideChat, canReturnToMain, canAddToChat, canCopyLink, canDelete, editInMenu, editing, canRewind, i18nInstance.language]);
   const isBotLetter = Boolean(actions.companion && !editing && isCompanionTaskLetterOrigin(item.message));
   const isCollapsedAutomation = Boolean(
     item.message.kind === 'user'
@@ -5777,8 +5785,9 @@ function MessageBubble({
     if (id === 'delete') return selectControlAction('delete');
     if (id === 'add-to-chat') return actions.onAddMessageToComposer?.(clientId);
     if (id === 'side-chat') return actions.onSideChatMessage?.(copyText);
+    if (id === 'return-to-main') return actions.onReturnToMain?.(copyText, item.message.source.sessionId);
     actions.onCopyMessageLink?.(clientId);
-  }, [actions, clientId, copyText, readAloud, selectControlAction]);
+  }, [actions, clientId, copyText, item.message.source.sessionId, readAloud, selectControlAction]);
   const openMessageActionMenu = useCallback(() => {
     playHaptic('selection');
     if (usesSystemActionMenu()) {
@@ -6119,6 +6128,15 @@ function MessageBubble({
       ]}
       testID={hasActions ? 'message.actionBar' : 'message.actionSlot'}
     >
+      {hasActions && canReturnToMain ? (
+        <Pressable testID="message.returnToMain" accessibilityRole="button"
+          accessibilityLabel={t('session.sideChat.bringBack')} disabled={disabled || actionBusy}
+          hitSlop={MESSAGE_CONTROL_HIT_SLOP} onPress={() => selectMenuAction('return-to-main')}
+          style={({ pressed }) => [styles.returnToMain, { backgroundColor: pressed ? colors.border : colors.surfaceChip }]}>
+          <Undo2 color={colors.textSecondary} size={actionBar.iconSize} strokeWidth={iconStroke.regular} />
+          <Text numberOfLines={1} style={styles.returnToMainLabel}>{t('session.sideChat.bringBack')}</Text>
+        </Pressable>
+      ) : null}
       {hasActions ? actionBar.items.map((id) => {
         if (id === 'time') return timeText;
         if (id === 'cost') return costText;
@@ -12414,6 +12432,11 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     gap: 2,
     marginTop: 0,
   },
+  returnToMain: {
+    alignItems: 'center', flexDirection: 'row', gap: spacing.xs, maxWidth: '100%',
+    minHeight: MESSAGE_CONTROL_TOUCH_SIZE, paddingHorizontal: spacing.sm, borderRadius: radius.pill,
+  },
+  returnToMainLabel: { flexShrink: 1, color: colors.textSecondary, fontSize: typeScale.footnote, fontWeight: fontWeight.semibold },
   messageActionSlot: { minHeight: MESSAGE_CONTROL_TOUCH_SIZE },
   userMessageActionBar: { justifyContent: 'flex-end' },
   agentMessageActionBar: { justifyContent: 'flex-start' },

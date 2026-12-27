@@ -24,6 +24,11 @@ sources:
   - "apps/mobile/src/remote-desktop/RemoteDesktopChrome.tsx"
   - "apps/mobile/src/remote-desktop/RemoteDesktopChrome.ios.tsx"
   - "apps/mobile/src/session/HomeSurface.tsx"
+  - "apps/mobile/src/session/SideChatMainPane.tsx"
+  - "apps/mobile/src/session/SideChatTabs.tsx"
+  - "apps/mobile/src/session/useSideChatPanel.ts"
+  - "apps/mobile/src/session/sideChatSplit.ts"
+  - "apps/mobile/src/session/MessageRenderer.tsx"
   - "apps/mobile/src/session/BotGroupMessageAttachments.tsx"
   - "apps/mobile/src/session/DeliveredFiles.tsx"
   - "apps/mobile/src/session/shareDeliveredFiles.ts"
@@ -47,8 +52,8 @@ sources:
   - "apps/mobile/src/voice-call/MobileVoiceCallHost.tsx"
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
-verified: 2026-12-22
-verifiedRevision: 07596cb1a05ef54ec2cffe6b4c86c6b347803464
+verified: 2026-12-27
+verifiedRevision: 674b303603182060a1c41f351a1711677e046901
 ---
 
 1. 在电脑上登录 Cindy。打开 **设置** → **通用**，点账号卡片右侧的二维码图标 **我的二维码**，打开 **远程控制 Cindy**。
@@ -78,6 +83,16 @@ verifiedRevision: 07596cb1a05ef54ec2cffe6b4c86c6b347803464
 有草稿时，建议会暂时隐藏。清空草稿并收起键盘后，原建议会再次出现。想跳过这条建议，在文字上向左或向右滑动即可。本轮再打开输入框时，它会保持隐藏。
 
 如果任务关联了拉取请求（PR），点输入框上方的圆环可以查看列表，再点其中一项查看详情。圆环里的红叉表示检查失败。
+
+## 在 iPhone 横屏时对照主任务和追问
+
+打开已有追问的任务，或先点「新建追问」，再把 iPhone 横过来。空间足够时，左边显示主任务，右边显示追问。两边可以分别滚动。拖动中间的分隔条可以调宽度，双击主任务标题或追问标签可以单独查看这一栏。再双击一次或点「恢复双栏」即可返回。
+
+- 点追问标签切换对话。转圈表示正在处理，圆点提示有未读回复，感叹号表示需要你确认。长按标签可以重命名、置顶或关闭追问。改名和置顶只影响手机上当前缓存的标签。
+- 两边共用一个输入框。输入前看一下左侧的名称，点最右侧的双向箭头切换发送对象。切换后会显示对应对话的草稿。另一栏只预览最近的消息，要看更早的记录，先切换到那一栏。
+- 要把一条追问回复交给主任务，点回复下方的「带回主任务」。回复会作为引用加入主任务草稿，原有文字会保留。检查引用后点发送。如果主任务正在等待确认，先处理提示，再检查草稿。若没有看到引用，回到该追问再点一次。
+
+把手机转回竖屏，即可继续使用单栏对话。
 
 ## 在鸿蒙手机上接收任务和聊天通知
 
