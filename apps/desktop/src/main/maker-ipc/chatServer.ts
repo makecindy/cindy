@@ -1621,9 +1621,9 @@ function createChatServer(
       ...(host.removeRetiredCompanion ? { onRetiredCopy: handleRetiredCopy } : {}),
       drainActorRegistration: async () => { await groupIdentity.pending()?.catch(() => undefined); },
       onShadowChanged: signalBotProfilesChanged,
-      media: { upload: async (room, source, files, author) => {
+      media: { upload: async (room, source, files, author, assertCurrent) => {
         for (const file of files) if (file.path && (await fsp.stat(file.path)).size > MIRROR_ATTACHMENT_MAX_BYTES) throw new Error('ATTACHMENT_TOO_LARGE');
-        return media.upload(room, source, files, author);
+        return media.upload(room, source, files, author, assertCurrent);
       }, download: (room, mediaId) => media.download(room, mediaId) },
       deleteDisposition: () => companionDeleteDisposition,
       store: { enabled: () => companionStore, transfer: media.companionTransfer } });
