@@ -18,6 +18,33 @@ function isSameOrInside(parent: string, child: string): boolean {
   return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
+type ContainmentPathOps = Pick<typeof path, 'resolve' | 'parse' | 'sep'>;
+
+function normalizeForContainment(value: string, pathOps: ContainmentPathOps): string {
+  const resolved = pathOps.resolve(value);
+  const root = pathOps.parse(resolved).root;
+  const normalizedRoot = /^[A-Za-z]:/.test(root) ? root[0].toLowerCase() + root.slice(1) : root;
+  return normalizedRoot + resolved.slice(root.length);
+}
+
+function isChildPath(normalizedParent: string, normalizedChild: string, pathOps: ContainmentPathOps): boolean {
+  const prefix = normalizedParent.endsWith(pathOps.sep)
+    ? normalizedParent
+    : `${normalizedParent}${pathOps.sep}`;
+  return normalizedChild.startsWith(prefix);
+}
+
+export function isContainedPath(
+  parent: string,
+  child: string,
+  pathOps: ContainmentPathOps = path,
+): boolean {
+  if (!parent || !child) return false;
+  const normalizedParent = normalizeForContainment(parent, pathOps);
+  const normalizedChild = normalizeForContainment(child, pathOps);
+  return normalizedParent === normalizedChild || isChildPath(normalizedParent, normalizedChild, pathOps);
+}
+
 function isGitMetadata(root: string, target: string): boolean {
   return path.relative(root, target).split(path.sep).some(segment => segment.toLowerCase() === '.git');
 }
@@ -89,7 +116,7 @@ export function assertInsideWorkdir(workdir: string, relPath: string): string {
   if (cleaned === '' || cleaned === '.') return '';
   const abs = path.resolve(workdir, cleaned);
   const wdAbs = path.resolve(workdir);
-  if (abs !== wdAbs && !abs.startsWith(wdAbs + path.sep)) {
+  if (!isContainedPath(wdAbs, abs)) {
     throw new Error(`path escapes workdir: ${relPath}`);
   }
   return cleaned;
@@ -107,7 +134,7 @@ async function resolveRealPathInsideWorkdir(
     fs.realpath(workdir),
     fs.realpath(absPath),
   ]);
-  if (targetReal !== wdReal && !targetReal.startsWith(wdReal + path.sep)) {
+  if (!isContainedPath(wdReal, targetReal)) {
     throw new Error(`path escapes workdir via symlink: ${path.relative(workdir, absPath)}`);
   }
   return { realRoot: wdReal, realTarget: targetReal };
@@ -128,7 +155,7 @@ async function assertRealParentInsideWorkdir(
     fs.realpath(workdir),
     fs.realpath(path.dirname(absPath)),
   ]);
-  if (parentReal !== wdReal && !parentReal.startsWith(wdReal + path.sep)) {
+  if (!isContainedPath(wdReal, parentReal)) {
     throw new Error(`path escapes workdir via symlink: ${path.relative(workdir, absPath)}`);
   }
 }
@@ -697,6 +724,7 @@ export async function deleteEntry(workdir: string, relPath: string, assertCurren
   const sub = assertInsideWorkdir(workdir, relPath);
   if (sub === '') throw new Error('cannot delete workdir root');
   const abs = path.join(workdir, sub);
+  if (path.relative(workdir, abs) === '') throw new Error('cannot delete workdir root');
   await assertRealPathInsideWorkdir(workdir, abs);
   const entryAbs = path.join(await assertRealPathInsideWorkdir(workdir, path.dirname(abs)), path.basename(abs));
   assertCurrent?.();
