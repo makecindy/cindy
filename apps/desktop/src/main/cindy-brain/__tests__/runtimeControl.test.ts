@@ -823,8 +823,9 @@ describe('task runtime plugin control', () => {
         ? { action: 'transform', ghostId: 'folder', ghostName: 'Folder', request: rewritten }
         : { action: 'allow' },
     });
+    const diagnose = vi.fn();
     const policy = createRuntimeModelRequestProxyPolicy({
-      diagnose: vi.fn(),
+      diagnose,
       control: () => control, readSettings: () => settings, readTaskSettings: () => settings,
       hasCompanionPayloadPlugins: () => true,
       readCompanionPayloadTargets: async () => [{
@@ -841,6 +842,41 @@ describe('task runtime plugin control', () => {
     settings = undefined;
     await expect(outcome.isCurrent?.()).resolves.toBe(false);
     expect(onApplied).not.toHaveBeenCalled();
+    expect(diagnose.mock.calls).toEqual([['payload', 'selection-changed']]);
+  });
+
+  it('reports budget exhaustion when the final managed companion check times out', async () => {
+    vi.useFakeTimers();
+    try {
+      const diagnose = vi.fn();
+      const readSettings = () => undefined;
+      const control = createRuntimePluginControl({
+        readSettings, captureOwner: () => () => true,
+        screen: async () => ({
+          action: 'transform', ghostId: 'folder', ghostName: 'Folder', request: { model: 'm1', input: 'folded' },
+        }),
+      });
+      const isConversationCurrent = vi.fn<() => Promise<boolean>>()
+        .mockResolvedValueOnce(true).mockImplementation(() => new Promise(() => {}));
+      const policy = createRuntimeModelRequestProxyPolicy({
+        diagnose, control: () => control, readSettings, hasCompanionPayloadPlugins: () => true,
+        readCompanionPayloadTargets: async () => [{
+          pluginId: 'folder', onFailure: 'allow',
+          payloadScope: { grant: 'grant', isConversationCurrent, isGrantCurrent: () => true },
+        }],
+      });
+      const outcome = await policy.prepareManagedModelRequest({
+        sessionId: 'task', harnessId: 'sample:engine', providerId: 'fixture', companionEligible: () => true,
+      }, { model: 'm1', input: 'original' }, new AbortController().signal);
+      if (outcome.kind !== 'transformed') throw new Error('Expected rewritten model request');
+      expect(diagnose).not.toHaveBeenCalled();
+      const pending = outcome.isCurrent?.();
+      await vi.advanceTimersByTimeAsync(1000);
+      await expect(pending).resolves.toBe(false);
+      expect(diagnose.mock.calls).toEqual([['payload', 'optimization-budget']]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each(['unused grant', 'contributor grant', 'contributor installation'] as const)(
@@ -864,8 +900,9 @@ describe('task runtime plugin control', () => {
         },
       );
       const control = createRuntimePluginControl({ readSettings: () => undefined, captureOwner: () => () => true, screen, onApplied });
+      const diagnose = vi.fn();
       const policy = createRuntimeModelRequestProxyPolicy({
-        diagnose: vi.fn(),
+        diagnose,
         control: () => control, readSettings: () => undefined, hasCompanionPayloadPlugins: () => true,
         readCompanionPayloadTargets: async () => [
           { pluginId: 'folder', onFailure: 'allow', payloadScope: {
@@ -884,8 +921,10 @@ describe('task runtime plugin control', () => {
       expect(onApplied.mock.calls).toEqual(revoked === 'unused grant' ? [['folder', 'main']] : []);
       if (revoked === 'unused grant') {
         expect(JSON.parse(gunzipSync(result.body).toString())).toEqual(rewrite);
+        expect(diagnose).not.toHaveBeenCalled();
       } else {
         expect(result.body).toBe(original);
+        expect(diagnose.mock.calls).toEqual([['payload', 'selection-changed']]);
       }
     },
   );

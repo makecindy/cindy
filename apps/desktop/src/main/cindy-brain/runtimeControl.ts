@@ -334,9 +334,13 @@ export function createRuntimePluginControl(deps: {
             };
             if (scope?.onCompanionRewrite) {
               scope.onCompanionRewrite(async () => {
-                const current = !await recheckFailure();
-                if (current) noteScopedApplied();
-                return current;
+                const deferredFailure = await recheckFailure();
+                if (deferredFailure) {
+                  scope.onDiagnostic?.(deferredFailure);
+                  return false;
+                }
+                noteScopedApplied();
+                return true;
               });
             } else {
               noteScopedApplied();

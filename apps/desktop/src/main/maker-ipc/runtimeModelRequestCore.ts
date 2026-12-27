@@ -337,7 +337,10 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
           try {
             return await check();
           } catch (error) {
-            if (isModelRequestSelectionChanged(error)) return false;
+            if (isModelRequestSelectionChanged(error)) {
+              diagnose(input.sessionId, 'selection-changed');
+              return false;
+            }
             throw error;
           }
         })),
