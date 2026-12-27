@@ -107,7 +107,7 @@ import { createHostRuntimeSession } from './create-runtime-session.ts';
 import { createHostProviderExecutionCheck } from './send-preflight.ts';
 import { bindHostSessionRuntimeHooks, createHostRuntimeSelection, hostRuntimeSelectionQueueHooks, HOST_RUNTIME_SELECTION_QUEUE_MEMBERS, HOST_RUNTIME_START_PORTS } from './runtime-selection.ts';
 import { Session } from '../../../../packages/maker-core/src/session.ts';
-import { acceptSessionRuntimeMutation, getSessionRuntimeControlSnapshot } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.ts';
+import { acceptSessionRuntimeMutation, clearSessionRuntimeControlState, getSessionRuntimeControlSnapshot } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.ts';
 import { readHostSession } from '../session-reads.ts';
 import { createHostSessionUpdate } from './session-update.ts';
 import { createHostTaskRestore } from './task-restore.ts';
@@ -5525,7 +5525,8 @@ async function modelChangeRuntime(t, { agent = 'claude-code', queue = {}, log = 
       return { id, status: stored.status, agentKind: stored.agent_kind === 'cc' ? 'claude-code' : stored.agent_kind, model: stored.model, workingDir: db.root,
         providerId: stored.provider_id, effort: stored.effort, permissionMode: 'ask', planModeEnabled: false,
         fastMode: stored.fast_mode === 'ultrafast' ? 'ultrafast' : stored.fast_mode === 1, sdkSessionId: stored.sdk_session_id,
-        source: stored.source, remoteHostId: stored.remote_host_id, agentDeviceId: stored.agent_device_id, orcaRole: stored.orca_role };
+        source: stored.source, companionReady: stored.source === 'bot', remoteHostId: stored.remote_host_id,
+        agentDeviceId: stored.agent_device_id, orcaRole: stored.orca_role };
     },
     ...queueHooks,
     applyPendingAgentSwitch: (id, options) => { landings.push(id); return queueHooks.applyPendingAgentSwitch(id, options); },
@@ -5554,8 +5555,13 @@ async function modelChangeRuntime(t, { agent = 'claude-code', queue = {}, log = 
   const createTask = id => new OwnerSessionStorage({ db: () => getCurrentDbClientSnapshot().client }).create({
     id, title: 'Model change fixture', agentKind: agent, model: 'big', providerId: 'prov-a', workDir: db.root });
   const runTurn = async (id, clientId, usage) => {
+    const previous = h.maker.getSession(id);
+    const sent = previous?.sent.length ?? 0;
     await h.queue.enqueue(id, { clientId, text: `work ${clientId}` });
-    await waitFor(() => h.maker.sessions.get(id)?.sent.length >= 1);
+    await waitFor(() => {
+      const live = h.maker.getSession(id);
+      return live && live.sent.length > (live === previous ? sent : 0);
+    });
     const session = h.maker.sessions.get(id);
     db.db.prepare('UPDATE sessions SET sdk_session_id = ? WHERE id = ?').run(`native-${clientId}`, id);
     const stamp = { sessionTurnGeneration: session.generation, sessionInstanceId: session.instanceId };
@@ -11772,6 +11778,72 @@ const startedOn = async (r, id, clientId) => {
   const { model, providerId } = r.h.maker.sessions.get(id).options;
   return { model, providerId };
 };
+
+test('runtime override: a Codex tool choice survives a handle rebuild, reuse and a cold start', async t => {
+  const r = await modelChangeRuntime(t, { agent: 'codex' });
+  const id = 'codex-tool-choice';
+  await r.createTask(id);
+  r.db.db.prepare("UPDATE sessions SET source = 'bot' WHERE id = ?").run(id);
+  r.db.db.prepare("INSERT INTO bot_profiles (id, display_name, canonical_session_id, created_at, updated_at) VALUES ('bot', 'Bot', ?, 1, 1)").run(id);
+  r.db.db.prepare("INSERT INTO bot_session_links (id, bot_id, session_id, role, created_at) VALUES ('link', 'bot', ?, 'canonical', 1)").run(id);
+  const original = await r.runTurn(id, 'initial');
+  r.h.maker.requiresCodexThreadHostTransfer = async () => false;
+  original.requiresModelSwitchRebuild = model => model !== original.model;
+
+  const result = await r.selection.setSessionRuntimeForControl({
+    targetSessionId: id, expectedGeneration: getSessionRuntimeControlSnapshot(id).generation,
+    patch: { model: 'small' },
+  }, () => {});
+  assert.equal(result.status, 'applied');
+  assert.equal(r.row(id).model, 'small');
+  const next = await r.runTurn(id, 'next');
+  assert.notEqual(next, original);
+  assert.equal(next.model, 'small');
+  next.setModel = async () => { throw new Error('Codex model switch requires rebuilding the current session handle'); };
+  const following = await r.runTurn(id, 'following');
+  assert.equal(following, next);
+  assert.equal(following.model, 'small');
+  assert.equal(r.h.queue.projection(id).recovery ?? null, null);
+
+  await r.h.maker.closeSession(id);
+  clearSessionRuntimeControlState(id);
+  r.restart();
+  assert.equal((await r.runTurn(id, 'cold')).model, 'small');
+});
+
+test('runtime override: reusing a Codex fallback keeps the saved model for a cold start', async t => {
+  const r = await modelChangeRuntime(t, { agent: 'codex' });
+  const id = 'codex-fallback';
+  await r.createTask(id);
+  acceptSessionRuntimeMutation({ sessionId: id, source: 'fallback', deferred: false,
+    profile: { ...FALLBACK_ROUTE, agentKind: 'codex', model: 'small', providerId: 'prov-a' } });
+  const first = await r.runTurn(id, 'first');
+  assert.equal(first.model, 'small');
+  const second = await r.runTurn(id, 'second');
+  assert.equal(second, first);
+  assert.equal(second.model, 'small');
+  assert.equal(r.row(id).model, 'big');
+  await r.h.maker.closeSession(id);
+  clearSessionRuntimeControlState(id);
+  r.restart();
+  assert.equal((await r.runTurn(id, 'cold')).model, 'big');
+});
+
+test('runtime override: a provider-only update on a live Codex handle keeps its fallback model', async t => {
+  const r = await modelChangeRuntime(t, { agent: 'codex' });
+  const id = 'codex-fallback-provider';
+  r.views.current.push({ ...switchViews('codex')[0], id: 'prov-b' });
+  await r.createTask(id);
+  const live = await r.runTurn(id, 'initial');
+  await live.setModel('small', { providerId: 'prov-b' });
+  acceptSessionRuntimeMutation({ sessionId: id, source: 'fallback', deferred: false,
+    profile: { ...FALLBACK_ROUTE, agentKind: 'codex', model: 'small' } });
+
+  const next = await r.runTurn(id, 'next');
+  assert.equal(next, live);
+  assert.deepEqual([next.model, next.options.providerId], ['small', 'prov-b']);
+  assert.deepEqual([r.row(id).model, r.row(id).provider_id], ['big', 'prov-a']);
+});
 
 test('runtime override: a model the user picks after an automatic fallback is what the next start uses', { timeout: 30_000 }, async t => {
   const r = await fallenBackTask(t, 'pick');

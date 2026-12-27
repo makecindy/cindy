@@ -294,19 +294,22 @@ describe('Pi model changes under the session lock', () => {
 });
 
 describe('remembering a local model', () => {
-  it.each(['explicit', 'fallback'] as const)('remembers a same-provider Claude model only for an applied tool choice (%s)', async reason => {
+  it.each([
+    ['claude-code', 'explicit'], ['claude-code', 'fallback'],
+    ['codex', 'explicit'], ['codex', 'fallback'],
+  ] as const)('remembers a same-provider %s model only for an applied tool choice (%s)', async (agent, reason) => {
     const f = await selectPoolModel('hot', 'local');
     const { id } = f.row;
-    const providerId = 'anthropic';
-    const before = 'claude-sonnet-4-6';
-    const after = 'claude-opus-4-6';
+    const providerId = agent === 'codex' ? 'openai' : 'anthropic';
+    const before = agent === 'codex' ? 'gpt-a' : 'claude-sonnet-4-6';
+    const after = agent === 'codex' ? 'gpt-b' : 'claude-opus-4-6';
     const provider: ProviderView = Object.assign(f.catalog.providers.find(item => item.id === providerId)!, { connected: true });
-    provider.models['claude-code'] = [before, after].map(model => ({
+    provider.models[agent] = [before, after].map(model => ({
       id: model, name: model, contextWindow: 250_000, contextWindowVerified: true,
       efforts: ['high'], defaultEffort: 'high',
     }));
-    Object.assign(f.row, { agentKind: 'cc', providerId, model: before, effort: 'high' });
-    Object.assign(f.live, { agentKind: 'claude-code', model: before });
+    Object.assign(f.row, { agentKind: agent === 'claude-code' ? 'cc' : agent, providerId, model: before, effort: 'high' });
+    Object.assign(f.live, { agentKind: agent, model: before });
     setSessionProvider(id, providerId);
     const result = await f.select(id, after, providerId, undefined, { effort: 'high', fastMode: false }, {
       source: 'agent', routeExplicit: true, routeChangeAttribution: { by: 'agent', reason },

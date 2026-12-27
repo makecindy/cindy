@@ -17,6 +17,7 @@ export async function applyQueuedSessionSettings(live, options, stored) {
   for (const key of ['model', 'providerId', 'permissionMode', 'effort', 'fastMode']) {
     if (desired[key] !== undefined && desired[key] !== current[key]) patch[key] = desired[key];
   }
+  if (Object.hasOwn(patch, 'providerId') && typeof desired.model === 'string') patch.model = desired.model;
   await applyLiveSessionSettings(live, patch, stored);
 }
 

@@ -1733,6 +1733,9 @@ export function createTurnExecutor(deps) {
       }
       if (session) {
         if (stored.remoteHostId || session.remoteHostId) assertHostTaskExecutionSupported(session, stored);
+        else if (!turn.group && createOpts.agentKind === 'codex' && applySessionRuntimeOverrideForStart(createOpts, false)) {
+          assertLocalProvider(sessionId, createOpts);
+        }
         setSendToSessionLockStage(sessionId, 'host-apply-queued-settings');
         await applyQueuedSessionSettings(session, createOpts, stored);
         check();
