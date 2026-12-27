@@ -16946,6 +16946,8 @@
       "feishuReply": {
         "reactions": "絵文字リアクション",
         "reactionsHint": "メッセージを受信したときに絵文字で自動的に反応します。",
+        "directTopics": "ダイレクトメッセージのスレッド",
+        "directTopicsHint": "新しいダイレクトメッセージごとにスレッドを作成します。会話を続けるにはスレッド内で返信してください。",
         "progressCard": "進捗カード",
         "progressCardHint": "オフにすると進捗を表示しません。返信は通常、タスク完了後に新しいメッセージで届きます。質問や確認の依頼の前に、返信の一部の文章が先に送信される場合があります。",
         "saveFailed": "保存できませんでした。もう一度お試しください。"
@@ -17698,7 +17700,8 @@
           "formDone": "処理済み",
           "formSubmit": "回答を送信",
           "thinking": "考え中…",
-          "uploadedImageAlt": "画像"
+          "uploadedImageAlt": "画像",
+          "imagesUndelivered_other": "⚠️ {{count}} 枚の画像を送信していません（1 回の上限超過、画像を読み込めない、またはアップロード/送信に失敗しました）。"
         },
         "common": {
           "cardExpired": "このカードは期限切れです",
@@ -19572,6 +19575,8 @@
       "mcpCancel": "キャンセル",
       "alwaysAllowScoped": "このタスクでは {{scope}} を常に許可",
       "alwaysAllowScopedHint": "このタスク全体に適用され、ここに挙げた範囲にのみ及びます。",
+      "scopeEditFolder": "「{{path}}」内のファイルの編集",
+      "scopeAccessFolder": "「{{path}}」内のファイルへのアクセス（編集は現在の権限に従う）",
       "alwaysAllowSessionHint": "この 1 回のリクエストだけでなく、このタスク全体に適用されます。",
       "alwaysAllowForgePlugin": "常に許可",
       "alwaysAllowForgePluginHint": "今後、同じフォルダからこのローカル開発プラグインを更新するときは確認を省略します。",
@@ -25183,6 +25188,28 @@
       "importPickerSubtitle": "{{name}} · {{description}}",
       "importSuccess": "{{name}} をインポートしました{{suffix}}",
       "importFailed": "スキルのインポートに失敗しました"
+    },
+    "idle": {
+      "notice_one": "しばらく使っていないスキルが {{count}} 件あります",
+      "notice_other": "しばらく使っていないスキルが {{count}} 件あります",
+      "noticeDescription": "このコンピュータでは直近 {{days}} 日間の使用記録がありません。",
+      "review": "確認する",
+      "dismiss": "これらのスキルを今後通知しない",
+      "title": "しばらく使っていないスキル",
+      "description": "このコンピュータでは直近 {{days}} 日間の使用記録がありません。それ以前の使用は記録されていない場合があります。無効にしてもスキルは削除されず、スキルの詳細からいつでも有効に戻せます。",
+      "lastUsed": "最終使用：{{date}}",
+      "noRecord": "直近 {{days}} 日は記録なし",
+      "selectAll": "すべて選択",
+      "disable": "無効にする",
+      "disableSelected_one": "{{count}} 件を無効にする",
+      "disableSelected_other": "{{count}} 件を無効にする",
+      "disabled_one": "{{count}} 件のスキルを無効にしました。Agent の起動または再起動後に反映されます",
+      "disabled_other": "{{count}} 件のスキルを無効にしました。Agent の起動または再起動後に反映されます",
+      "undo": "元に戻す",
+      "disableFailed_one": "{{count}} 件のスキルを無効にできませんでした。もう一度お試しください",
+      "disableFailed_other": "{{count}} 件のスキルを無効にできませんでした。もう一度お試しください",
+      "enableFailed_one": "{{count}} 件のスキルを有効に戻せませんでした。もう一度お試しください",
+      "enableFailed_other": "{{count}} 件のスキルを有効に戻せませんでした。もう一度お試しください"
     },
     "builtIn": {
       "official": "公式",

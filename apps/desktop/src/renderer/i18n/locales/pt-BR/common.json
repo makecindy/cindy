@@ -17232,6 +17232,8 @@
       "feishuReply": {
         "reactions": "Reações com emoji",
         "reactionsHint": "Reagir automaticamente às mensagens recebidas com um emoji.",
+        "directTopics": "Conversas em mensagens diretas",
+        "directTopicsHint": "Cada nova mensagem direta inicia uma conversa separada. Responda na conversa para continuar.",
         "progressCard": "Cartão de progresso",
         "progressCardHint": "Desative para ocultar o progresso. A resposta geralmente chega em uma nova mensagem quando a tarefa termina. Antes de fazer uma pergunta ou pedir confirmação, parte do texto da resposta ainda pode ser enviada.",
         "saveFailed": "Não foi possível salvar. Tente novamente."
@@ -18006,7 +18008,10 @@
           "formDone": "Concluído",
           "formSubmit": "Enviar resposta",
           "thinking": "Pensando…",
-          "uploadedImageAlt": "Imagem"
+          "uploadedImageAlt": "Imagem",
+          "imagesUndelivered_one": "⚠️ {{count}} imagem não foi enviada (acima do limite por mensagem, ilegível ou falha no upload/envio).",
+          "imagesUndelivered_other": "⚠️ {{count}} imagens não foram enviadas (acima do limite por mensagem, ilegíveis ou falha no upload/envio).",
+          "imagesUndelivered_many": "⚠️ {{count}} imagens não foram enviadas (acima do limite por mensagem, ilegíveis ou falha no upload/envio)."
         },
         "common": {
           "cardExpired": "Este cartão expirou",
@@ -19903,6 +19908,8 @@
       "mcpCancel": "Cancelar",
       "alwaysAllowScoped": "Sempre permitir {{scope}} nesta tarefa",
       "alwaysAllowScopedHint": "Aplica-se à tarefa inteira e apenas ao que está listado aqui.",
+      "scopeEditFolder": "editar arquivos em “{{path}}”",
+      "scopeAccessFolder": "acessar arquivos em “{{path}}” (as alterações seguem as permissões atuais)",
       "alwaysAllowSessionHint": "Aplica-se à tarefa inteira, não apenas a esta solicitação.",
       "alwaysAllowForgePlugin": "Sempre permitir",
       "alwaysAllowForgePluginHint": "Ignorar confirmações futuras ao atualizar este plugin desenvolvido localmente a partir da mesma pasta.",
@@ -25665,6 +25672,33 @@
       "importPickerSubtitle": "{{name}} · {{description}}",
       "importSuccess": "{{name}} importada{{suffix}}",
       "importFailed": "Falha ao importar Skill"
+    },
+    "idle": {
+      "notice_one": "{{count}} Skill não é usada há algum tempo",
+      "notice_many": "{{count}} Skills não são usadas há algum tempo",
+      "notice_other": "{{count}} Skills não são usadas há algum tempo",
+      "noticeDescription": "Nenhum uso registrado neste computador nos últimos {{days}} dias.",
+      "review": "Revisar",
+      "dismiss": "Não lembrar mais destas Skills",
+      "title": "Skills sem uso há algum tempo",
+      "description": "Nenhum uso registrado neste computador nos últimos {{days}} dias. O uso anterior pode não ter sido registrado. Desativar não exclui a Skill; você pode ativá-la novamente a qualquer momento nos detalhes.",
+      "lastUsed": "Último uso: {{date}}",
+      "noRecord": "Sem registro em {{days}} dias",
+      "selectAll": "Selecionar tudo",
+      "disable": "Desativar",
+      "disableSelected_one": "Desativar {{count}} Skill",
+      "disableSelected_many": "Desativar {{count}} Skills",
+      "disableSelected_other": "Desativar {{count}} Skills",
+      "disabled_one": "{{count}} Skill desativada. Inicie ou reinicie o Agent para aplicar.",
+      "disabled_many": "{{count}} Skills desativadas. Inicie ou reinicie o Agent para aplicar.",
+      "disabled_other": "{{count}} Skills desativadas. Inicie ou reinicie o Agent para aplicar.",
+      "undo": "Desfazer",
+      "disableFailed_one": "Não foi possível desativar {{count}} Skill. Tente novamente.",
+      "disableFailed_many": "Não foi possível desativar {{count}} Skills. Tente novamente.",
+      "disableFailed_other": "Não foi possível desativar {{count}} Skills. Tente novamente.",
+      "enableFailed_one": "Não foi possível reativar {{count}} Skill. Tente novamente.",
+      "enableFailed_many": "Não foi possível reativar {{count}} Skills. Tente novamente.",
+      "enableFailed_other": "Não foi possível reativar {{count}} Skills. Tente novamente."
     },
     "builtIn": {
       "official": "Oficial",

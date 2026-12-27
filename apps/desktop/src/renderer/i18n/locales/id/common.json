@@ -16990,6 +16990,8 @@
       "feishuReply": {
         "reactions": "Reaksi emoji",
         "reactionsHint": "Otomatis tanggapi pesan masuk dengan emoji.",
+        "directTopics": "Utas pesan langsung",
+        "directTopicsHint": "Setiap pesan langsung baru memulai utas terpisah. Balas di dalam utas untuk melanjutkan percakapan.",
         "progressCard": "Kartu progres",
         "progressCardHint": "Nonaktifkan untuk menyembunyikan progres. Balasan biasanya dikirim dalam pesan baru setelah tugas selesai. Sebelum mengajukan pertanyaan atau meminta konfirmasi, sebagian teks balasan masih mungkin dikirim.",
         "saveFailed": "Gagal menyimpan. Coba lagi."
@@ -17762,7 +17764,9 @@
           "formDone": "Selesai",
           "formSubmit": "Kirim jawaban",
           "thinking": "Sedang berpikir…",
-          "uploadedImageAlt": "Gambar"
+          "uploadedImageAlt": "Gambar",
+          "imagesUndelivered_one": "⚠️ {{count}} gambar tidak dikirim (melebihi batas per pesan, tidak bisa dibaca, atau gagal diunggah/dikirim).",
+          "imagesUndelivered_other": "⚠️ {{count}} gambar tidak terkirim (melebihi batas per pesan, tidak bisa dibaca, atau gagal diunggah/dikirim)."
         },
         "common": {
           "cardExpired": "Kartu ini sudah kedaluwarsa",
@@ -19641,6 +19645,8 @@
       "mcpCancel": "Batal",
       "alwaysAllowScoped": "Selalu izinkan {{scope}} untuk tugas ini",
       "alwaysAllowScopedHint": "Berlaku untuk seluruh tugas, dan hanya untuk cakupan yang tercantum di sini.",
+      "scopeEditFolder": "mengubah file di “{{path}}”",
+      "scopeAccessFolder": "mengakses file di “{{path}}” (perubahan mengikuti izin saat ini)",
       "alwaysAllowSessionHint": "Berlaku untuk seluruh tugas, bukan hanya permintaan kali ini.",
       "alwaysAllowForgePlugin": "Selalu izinkan",
       "alwaysAllowForgePluginHint": "Lewati konfirmasi berikutnya saat memperbarui plugin pengembangan lokal ini dari folder yang sama.",
@@ -25284,6 +25290,28 @@
       "importPickerSubtitle": "{{name}} · {{description}}",
       "importSuccess": "Berhasil mengimpor {{name}}{{suffix}}",
       "importFailed": "Gagal mengimpor Skill"
+    },
+    "idle": {
+      "notice_one": "{{count}} Skill sudah lama tidak digunakan",
+      "notice_other": "{{count}} Skill sudah lama tidak digunakan",
+      "noticeDescription": "Tidak ada catatan penggunaan di komputer ini dalam {{days}} hari terakhir.",
+      "review": "Lihat",
+      "dismiss": "Jangan ingatkan lagi tentang Skill ini",
+      "title": "Skill yang lama tidak digunakan",
+      "description": "Tidak ada catatan penggunaan di komputer ini dalam {{days}} hari terakhir. Penggunaan sebelumnya mungkin tidak tercatat. Menonaktifkan tidak menghapus Skill; aktifkan kembali kapan saja dari detail Skill.",
+      "lastUsed": "Terakhir digunakan: {{date}}",
+      "noRecord": "Tidak ada catatan dalam {{days}} hari",
+      "selectAll": "Pilih semua",
+      "disable": "Nonaktifkan",
+      "disableSelected_one": "Nonaktifkan {{count}} Skill",
+      "disableSelected_other": "Nonaktifkan {{count}} Skill",
+      "disabled_one": "{{count}} Skill dinonaktifkan; berlaku setelah Agent baru dijalankan atau dijalankan ulang.",
+      "disabled_other": "{{count}} Skill dinonaktifkan; berlaku setelah Agent baru dijalankan atau dijalankan ulang.",
+      "undo": "Urungkan",
+      "disableFailed_one": "{{count}} Skill gagal dinonaktifkan; coba lagi.",
+      "disableFailed_other": "{{count}} Skill gagal dinonaktifkan; coba lagi.",
+      "enableFailed_one": "{{count}} Skill gagal diaktifkan kembali; coba lagi.",
+      "enableFailed_other": "{{count}} Skill gagal diaktifkan kembali; coba lagi."
     },
     "builtIn": {
       "official": "Resmi",

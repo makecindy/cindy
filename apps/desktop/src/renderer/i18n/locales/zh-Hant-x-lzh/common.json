@@ -16946,6 +16946,8 @@
       "feishuReply": {
         "reactions": "表情回應",
         "reactionsHint": "收訊即以表情應之。",
+        "directTopics": "私談分題",
+        "directTopicsHint": "私談每發新言，另立一題。題中作答，則續前談。",
         "progressCard": "工作進度卡",
         "progressCardHint": "關之則不示進度。常俟事畢，另發新訊以覆。發問或請確認之前，猶或先發覆文之一部。",
         "saveFailed": "未能存之，請再試。"
@@ -17698,7 +17700,8 @@
           "formDone": "已理",
           "formSubmit": "呈",
           "thinking": "思索中…",
-          "uploadedImageAlt": "圖"
+          "uploadedImageAlt": "圖",
+          "imagesUndelivered_other": "⚠️ 有 {{count}} 幅圖未遣（逾單次上限、圖不可讀，或上傳/遣送未成）。"
         },
         "common": {
           "cardExpired": "此卡已逾期",
@@ -19572,6 +19575,8 @@
       "mcpCancel": "罷",
       "alwaysAllowScoped": "此差事恆許 {{scope}}",
       "alwaysAllowScopedHint": "及於整個差事，且僅限此處所列之範圍。",
+      "scopeEditFolder": "改「{{path}}」內之文件",
+      "scopeAccessFolder": "取用「{{path}}」內之文件（改動循現行權限）",
       "alwaysAllowSessionHint": "及於整個差事，不止此一請求。",
       "alwaysAllowForgePlugin": "恆許",
       "alwaysAllowForgePluginHint": "此後由同址續更此機自造之法器，不再復詢。",
@@ -25183,6 +25188,28 @@
       "importPickerSubtitle": "{{name}} · {{description}}",
       "importSuccess": "{{name}} 已納{{suffix}}",
       "importFailed": "納技藝未成"
+    },
+    "idle": {
+      "notice_one": "有技藝 {{count}} 項久未用",
+      "notice_other": "有技藝 {{count}} 項久未用",
+      "noticeDescription": "此機近 {{days}} 日無其用錄。",
+      "review": "覽之",
+      "dismiss": "勿復提此諸技藝",
+      "title": "久未用之技藝",
+      "description": "此機近 {{days}} 日無用錄，更早之用或未入錄。停之不刪，隨時可於技藝詳情復啟。",
+      "lastUsed": "末用：{{date}}",
+      "noRecord": "近 {{days}} 日無錄",
+      "selectAll": "全選",
+      "disable": "停之",
+      "disableSelected_one": "停 {{count}} 項技藝",
+      "disableSelected_other": "停 {{count}} 項技藝",
+      "disabled_one": "已停技藝 {{count}} 項，啟或重啟 Agent 後生效",
+      "disabled_other": "已停技藝 {{count}} 項，啟或重啟 Agent 後生效",
+      "undo": "撤回",
+      "disableFailed_one": "有技藝 {{count}} 項未能停，請再試",
+      "disableFailed_other": "有技藝 {{count}} 項未能停，請再試",
+      "enableFailed_one": "有技藝 {{count}} 項未能復啟，請再試",
+      "enableFailed_other": "有技藝 {{count}} 項未能復啟，請再試"
     },
     "builtIn": {
       "official": "官方",

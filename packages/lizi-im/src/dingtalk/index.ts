@@ -644,9 +644,13 @@ export class DingTalkIM extends BaseIM implements RichChannelIM {
     const api = this.requireApi();
     const target = this.resolveTarget(output.userId);
     const uploadedMedia: Array<{ mediaId: string; fallbackUrl?: string }> = [];
+    let undeliveredImages = 0;
 
     for (const absPath of Array.from(new Set(output.mediaAbsPaths ?? []))) {
-      if (uploadedMedia.length >= MAX_OUTBOUND_IMAGES) break;
+      if (uploadedMedia.length >= MAX_OUTBOUND_IMAGES) {
+        undeliveredImages += 1;
+        continue;
+      }
       try {
         const stat = await fs.promises.stat(absPath);
         if (!stat.isFile() || stat.size > MAX_DINGTALK_IMAGE_BYTES) {
@@ -658,6 +662,7 @@ export class DingTalkIM extends BaseIM implements RichChannelIM {
         });
       } catch {
         this.log.warn("dingtalk outbound managed image upload failed");
+        undeliveredImages += 1;
       }
     }
 
@@ -709,10 +714,25 @@ export class DingTalkIM extends BaseIM implements RichChannelIM {
       } catch {
         this.log.warn("dingtalk outbound image send failed");
         if (media.fallbackUrl) failedRemoteUrls.push(media.fallbackUrl);
+        else undeliveredImages += 1;
       }
     }
     if (failedRemoteUrls.length > 0) {
       await this.sendText(output.userId, failedRemoteUrls.join("\n"));
+    }
+    if (undeliveredImages > 0) {
+      try {
+        await this.sendText(
+          output.userId,
+          tt(
+            "imBot.text.transport.dingtalk.imagesUndelivered",
+            "⚠️ 有 {{count}} 张图片未发送（超出单次上限、图片无法读取，或上传/发送失败）。",
+            { count: undeliveredImages },
+          ),
+        );
+      } catch (error) {
+        this.log.warn(`dingtalk outbound undelivered image notice failed: ${safeConnectionError(error)}`);
+      }
     }
   }
 

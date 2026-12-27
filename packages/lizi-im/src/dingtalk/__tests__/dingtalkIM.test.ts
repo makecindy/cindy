@@ -1968,3 +1968,136 @@ describe("DingTalkIM rich output", () => {
     } finally { await im.dispose(); }
   });
 });
+
+describe("DingTalkIM undelivered image notice", () => {
+  async function writeImages(count: number): Promise<{ dir: string; paths: string[] }> {
+    const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "dingtalk-undelivered-"));
+    const paths: string[] = [];
+    for (let i = 0; i < count; i += 1) {
+      const file = path.join(dir, `image-${i}.png`);
+      await fs.promises.writeFile(file, Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+      paths.push(file);
+    }
+    return { dir, paths };
+  }
+
+  it("reports images beyond the four-image limit once after sending the rest", async () => {
+    const { host } = ownerHost();
+    const api = richApi();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher: api.fetcher });
+    const { dir, paths } = await writeImages(6);
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text: "done", terminal: "done", mediaAbsPaths: paths });
+      const sent = api.sent();
+      expect(sent.filter((m) => m.msgKey === "sampleImageMsg")).toHaveLength(4);
+      const notices = sent.filter((m) => m.msgKey === "sampleText" && String(m.msgParam.content).includes("未发送"));
+      expect(notices).toHaveLength(1);
+      expect(String(notices[0]?.msgParam.content)).toContain("2 张图片未发送");
+    } finally {
+      await im.dispose();
+      await fs.promises.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("counts missing, unreadable, and unsent local images in one notice", async () => {
+    const { host } = ownerHost();
+    const { dir, paths } = await writeImages(3);
+    const missing = path.join(dir, "missing.png");
+    let uploads = 0;
+    const api = richApi({
+      upload: () => (++uploads === 2 ? new Response(JSON.stringify({ errcode: 40004 })) : null),
+      send: (body) => (body.msgKey === "sampleImageMsg" && String(body.msgParam).includes("@media-1") && ++sendFailures === 2
+        ? new Response("{}", { status: 500 })
+        : null),
+    });
+    let sendFailures = 0;
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher: api.fetcher });
+    try {
+      await im.init();
+      await im.commitFinal({
+        userId: "owner-1",
+        text: "done",
+        terminal: "done",
+        mediaAbsPaths: [...paths, missing],
+      });
+      const notices = api.sent().filter((m) => m.msgKey === "sampleText" && String(m.msgParam.content).includes("未发送"));
+      expect(notices).toHaveLength(1);
+      expect(String(notices[0]?.msgParam.content)).toContain("3 张图片未发送");
+    } finally {
+      await im.dispose();
+      await fs.promises.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps remote image failures represented only by their markdown URL", async () => {
+    const { host } = ownerHost();
+    host.media = {
+      getCachedImage: vi.fn(async () => null),
+      cacheImage: vi.fn(async () => { throw new Error("unexpected cache write"); }),
+      resolveMediaUrl: vi.fn(() => null),
+      fetchRemoteImage: vi.fn(async () => { throw new Error("unavailable"); }),
+    };
+    const api = richApi();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher: api.fetcher });
+    try {
+      await im.init();
+      const text = "done\n\n![remote](https://cdn.example/image.png)";
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      expect(api.sent()).toHaveLength(1);
+      expect(JSON.stringify(api.sent()[0])).toContain("https://cdn.example/image.png");
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it("logs only the stage and a controlled code when the notice fails", async () => {
+    const { host } = ownerHost();
+    const warn = vi.fn();
+    host.createLogger = () => ({ trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn, error: vi.fn(), fatal: vi.fn() });
+    const { dir, paths } = await writeImages(5);
+    const api = richApi({
+      send: (body) => {
+        if (body.msgKey === "sampleText" && String(body.msgParam).includes("未发送")) {
+          throw new Error(`[DINGTALK_NETWORK_FAILED] private notice error ${paths[0]}`);
+        }
+        return null;
+      },
+    });
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher: api.fetcher });
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text: "done", terminal: "done", mediaAbsPaths: paths });
+      expect(warn.mock.calls).toEqual([["dingtalk outbound undelivered image notice failed: DINGTALK_NETWORK_FAILED"]]);
+    } finally {
+      await im.dispose();
+      await fs.promises.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps a failed notice from failing or resending the reply", async () => {
+    const { host } = ownerHost();
+    const { dir, paths } = await writeImages(5);
+    const api = richApi({
+      send: (body) => (body.msgKey === "sampleText" && String(body.msgParam).includes("未发送")
+        ? new Response("{}", { status: 500 })
+        : null),
+    });
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher: api.fetcher });
+    try {
+      await im.init();
+      await expect(im.commitFinal({
+        userId: "owner-1",
+        text: "done",
+        terminal: "done",
+        mediaAbsPaths: paths,
+      })).resolves.toBeUndefined();
+      const sent = api.sent();
+      expect(sent.filter((m) => m.msgKey === "sampleText" && m.msgParam.content === "done")).toHaveLength(1);
+      expect(sent.filter((m) => m.msgKey === "sampleImageMsg")).toHaveLength(4);
+    } finally {
+      await im.dispose();
+      await fs.promises.rm(dir, { recursive: true, force: true });
+    }
+  });
+});
