@@ -19,14 +19,13 @@ import {
 } from '../pluginHarnessModelProxy.js';
 
 describe('pluginHarnessModelProxy', () => {
-  it('offers text continuation only for a local Gemini body limit explained by confirmed inline media', async () => {
+  async function openGeminiTestProxy() {
     const outboundFetch = vi.fn<typeof fetch>().mockImplementation(async () => new Response('{}'));
     const proxy = await openPluginHarnessModelProxy({
       providerId: 'fixture-google', protocol: 'google-generative-ai',
       upstreamBaseUrl: 'https://fixture.example/v1beta', upstreamModelId: 'gemini-fixture',
       resolveUpstreamHeaders: async () => ({}),
     }, { outboundFetch });
-    const media = { role: 'user', parts: [{ inlineData: { mimeType: 'image/jpeg', data: 'A'.repeat(1024 * 1024) } }] };
     const request = (contents: unknown[], chunked = false) => new Promise<Response>((resolve, reject) => {
       const body = JSON.stringify({ contents });
       const req = httpRequest(`${proxy.url}/v1beta/models/gemini-fixture:generateContent`, {
@@ -42,6 +41,32 @@ describe('pluginHarnessModelProxy', () => {
       req.on('error', reject);
       req.end(body);
     });
+    return { proxy, request, outboundFetch };
+  }
+
+  it('delivers the media rejection while a closing Gemini connection is still uploading history', async () => {
+    const { proxy, request, outboundFetch } = await openGeminiTestProxy();
+    const image = { inlineData: { mimeType: 'image/jpeg', data: 'A'.repeat(299_500) } };
+    const turn = { role: 'user', parts: Array.from({ length: 5 }, () => image) };
+    const history = Array.from({ length: 22 }, () => turn);
+    try {
+      expect((await request(history)).status).toBe(200);
+      history.push(turn);
+      for (const contents of [history, [...history, { role: 'user', parts: [{ text: 'continue' }] }]]) {
+        const response = await request(contents);
+        expect(response.status).toBe(413);
+        const body = await response.json() as { error: { message: string } };
+        expect(isAcpInlineMediaLimit(`ACP session/prompt failed (-32603): agent executor error: generating and executing: Error 0, Message: ${body.error.message}, Status: , Details: []`)).toBe(true);
+      }
+      expect(outboundFetch).toHaveBeenCalledOnce();
+    } finally {
+      await proxy.close();
+    }
+  });
+
+  it('offers text continuation only for a local Gemini body limit explained by confirmed inline media', async () => {
+    const { proxy, request, outboundFetch } = await openGeminiTestProxy();
+    const media = { role: 'user', parts: [{ inlineData: { mimeType: 'image/jpeg', data: 'A'.repeat(1024 * 1024) } }] };
     try {
       const response = await request([...Array.from({ length: 33 }, () => media), { role: 'user', parts: [{ text: 'continue' }] }]);
       expect(response.status).toBe(413);

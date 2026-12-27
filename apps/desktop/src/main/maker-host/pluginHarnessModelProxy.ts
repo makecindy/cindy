@@ -24,6 +24,7 @@ import {
 } from './provider-route.js';
 
 const MAX_REQUEST_BODY_BYTES = 32 * 1024 * 1024;
+const REJECTED_BODY_DRAIN_MS = 500;
 const DEFAULT_XAI_OAUTH_UPSTREAM_BASE = 'https://cli-chat-proxy.grok.com/v1';
 
 const FORWARDABLE_REQUEST_HEADERS = new Set([
@@ -465,6 +466,22 @@ export async function openPluginHarnessModelProxy(
           rejectedBodies.add(req);
           req.once('close', () => rejectedBodies.delete(req));
           req.resume();
+          // Ending a non-persistent response mid-upload can give the harness EPIPE
+          // instead of the 413. Discard the tail without waiting on a stalled sender.
+          if (!res.shouldKeepAlive) {
+            await new Promise<void>(resolve => {
+              const finish = () => {
+                clearTimeout(timer);
+                req.off('end', finish);
+                req.off('close', finish);
+                resolve();
+              };
+              const timer = setTimeout(finish, REJECTED_BODY_DRAIN_MS);
+              req.once('end', finish);
+              req.once('close', finish);
+            });
+            if (closed || controller.signal.aborted || res.destroyed) return;
+          }
         }
         sendJson(res, 413, { error: { message: error instanceof Error ? error.message : 'Payload too large' } });
         return;
