@@ -501,6 +501,8 @@ import {
   type SessionFavoriteAnchor,
 } from '@/state/favoriteAnchorMemory';
 import {
+  clearSkipDraftMoveOnStorageKeyChange,
+  consumeSkipDraftMoveOnStorageKeyChange,
   getDraft,
   patchVendorPrefs,
   patchVendorPrefsFromTaskModelSwitch,
@@ -3826,6 +3828,9 @@ export function ChatInput({
     const storageKeyFocusAnchor = document.activeElement;
     if (prevEditorKey === storageKey) {
       storageKeyTransitionRecoveryRef.current = null;
+      if (!hasHydratedRef.current && moveDraftOnStorageKeyChangeRef.current) {
+        clearSkipDraftMoveOnStorageKeyChange();
+      }
       if (storageKey !== undefined) {
         const draft = getComposerDraft(storageKey);
         const draftDocument = draft?.text && tiptapDocHasContent(draft.text) ? draft.text : null;
@@ -3948,6 +3953,7 @@ export function ChatInput({
 
     const movedToNextDraft =
       moveDraftOnStorageKeyChangeRef.current &&
+      !consumeSkipDraftMoveOnStorageKeyChange() &&
       !pendingStopAndSend &&
       !voiceInputBusyRef.current &&
       prevEditorKey !== undefined &&
