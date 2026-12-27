@@ -9,6 +9,8 @@ sources:
   - "apps/desktop/src/renderer/components/settings/AddProviderWizard.tsx"
   - "apps/desktop/src/main/maker-host/pi-google-ai-ultra.desktop.ts"
   - "apps/desktop/src/main/maker-host/pi-host.ts"
+  - "apps/desktop/src/main/maker-host/pi-native-catalog.ts"
+  - "apps/desktop/src/main/maker-host/model-plane/localCatalogOverrides.ts"
   - "packages/maker-core/src/agents/pi/index.ts"
   - "apps/desktop/src/renderer/components/settings/ProviderConnectionDialog.tsx"
   - "packages/model-providers/src/providerPresetOAuth.ts"
@@ -53,6 +55,25 @@ Open **Settings → Model Providers** and choose a source you have access to.
 Return to a new task, pick a model from this connection and send “Reply with OK.” If the connection is saved but the model is missing, check that the model is enabled and supported by the task's selected engine. [Troubleshoot model errors](/docs/en/troubleshooting/overview/)
 
 To see the latest models from another computer signed in to your account, select its provider in **Settings → Model Providers**. In **Available Models**, click **Refresh Model List**. If the refresh fails, select **Retry** in the notification.
+
+## Limit thinking on a self-hosted vLLM model
+
+If the model exhausts its output allowance before returning an answer, first check that the service accepts `thinking_token_budget`. Services without support may reject the request. This setting applies to custom reasoning models using Chat Completions in Pi.
+
+Quit Cindy and open `model-catalog-overrides.json` in the current account's data directory. Under `patches`, find the `provider ID:model ID` entry and add `"thinkingTokenBudget": 8192` to `perAgent.pi`, keeping other settings intact. URL-encode the connection's internal provider ID and keep the model ID unchanged. A new file can look like this.
+
+```json
+{
+  "version": 1,
+  "patches": {
+    "local-reasoner:qwen/test": {
+      "perAgent": { "pi": { "thinkingTokenBudget": 8192 } }
+    }
+  }
+}
+```
+
+Save and restart Cindy. All reasoning levels use the same positive integer limit. Pi reduces the budget to leave 1024 tokens for the answer and omits it when the output limit is 1024 or less. Remove `thinkingTokenBudget` and restart to restore defaults. Generic custom connections omit the budget by default, and the vLLM preset calculates it from the reasoning level.
 
 ## Check your organization’s model group quotas on desktop
 

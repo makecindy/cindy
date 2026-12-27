@@ -5951,6 +5951,14 @@ export default async function cindyBridge(piApi: any) {
       return;
     }
     next = fitted;
+    if (model?.api === 'openai-completions' && model.samplingParams?.thinking_token_budget !== undefined) {
+      const ceiling = next.max_tokens ?? next.max_completion_tokens ?? model.maxTokens;
+      if (Number.isSafeInteger(ceiling) && next.thinking_token_budget > ceiling - 1024) {
+        next = { ...next };
+        if (ceiling > 1024) next.thinking_token_budget = ceiling - 1024;
+        else delete next.thinking_token_budget;
+      }
+    }
     // A one-way native notification adds no host round trip. This is the payload
     // preparation hook, not proof that HTTP was sent or accepted upstream.
     const token = process.env.CINDY_PI_TURN_TOOL_POLICY;

@@ -2605,6 +2605,26 @@ describe('cindy-bridge extension source', () => {
     expect(ctx.abort).not.toHaveBeenCalled();
   });
 
+  it('reserves answer room for fixed thinking budgets after a tool continuation shrinks the output limit', async () => {
+    const { fire } = await loadRejectedRequestHooks();
+    const model = { api: 'openai-completions', contextWindow: 8192, samplingParams: { thinking_token_budget: 7000 } };
+    const ctx = { model, abort: vi.fn(), ui: { setStatus: vi.fn() } };
+    const messages = [
+      { role: 'assistant', tool_calls: [{ id: 'a', type: 'function', function: { name: 'read', arguments: '{}' } }] },
+      { role: 'tool', tool_call_id: 'a', content: '界'.repeat(1500) },
+    ];
+    for (const field of ['max_tokens', 'max_completion_tokens']) {
+      const payload = { messages, [field]: 8192, thinking_token_budget: 7000 };
+      const next = await fire('before_provider_request', { payload }, ctx);
+      expect(next[field]).toBeLessThan(7000);
+      expect(next.thinking_token_budget).toBe(next[field] - 1024);
+      expect(payload.thinking_token_budget).toBe(7000);
+      expect(await fire('before_provider_request', { payload: { ...payload, [field]: 1024 } }, ctx))
+        .not.toHaveProperty('thinking_token_budget');
+    }
+    expect(ctx.abort).not.toHaveBeenCalled();
+  });
+
   it('keeps all results when only the output ceiling and JSON separators exceed the window', async () => {
     const { fire } = await loadRejectedRequestHooks();
     const ctx = { model: { api: 'openai-completions', contextWindow: 65536 }, abort: vi.fn(), ui: { setStatus: vi.fn() } };

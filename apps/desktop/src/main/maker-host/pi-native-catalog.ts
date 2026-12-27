@@ -7,6 +7,7 @@ import { matchesManagedOllamaFingerprint } from '../../shared/localModelRuntime.
 import { applyQwen38NativeOverlay, shouldApplyQwen38Overlay } from '../local-model-runtime/qwenProfile.js';
 import { hostCredentialEndpointAllowed } from './pi-provider-transport.js';
 import { withProviderAppAttribution } from './provider-app-attribution.js';
+import type { ModelCatalogOverrides } from './model-plane/localCatalogOverrides.js';
 
 export const PI_PROVIDER_HEADER = 'x-cindy-pi-provider-id';
 
@@ -290,6 +291,7 @@ export function buildPiNativeProvidersFromConfigs(
   bundledModelsByProvider?: PiBundledModelCatalog,
   resolvedCatalog?: Catalog,
   oauthProxyEndpoint?: string,
+  patches?: ModelCatalogOverrides['patches'],
 ): PiNativeProvidersResult {
   const providers: PiNativeProviderSpec[] = [];
   const env: Record<string, string> = {};
@@ -682,7 +684,12 @@ export function buildPiNativeProvidersFromConfigs(
           (modelApi === 'openai-completions' || modelApi === 'anthropic-messages')) {
           spec.compat = { ...spec.compat, sendSessionAffinityHeaders: true };
         }
-        if (
+        const budget = resolvedProvider?.source === 'user' && resolved?.userModelConfig
+          ? patches?.[encodeURIComponent(resolvedProvider.id) + ':' + m.id]?.perAgent?.pi?.thinkingTokenBudget
+          : undefined;
+        if (budget !== undefined && modelApi === 'openai-completions' && spec.reasoning) {
+          spec.samplingParams = { ...spec.samplingParams, thinking_token_budget: budget };
+        } else if (
           savedRuntime.catalogPresetId === 'vllm' &&
           modelApi === 'openai-completions' &&
           spec.reasoning &&

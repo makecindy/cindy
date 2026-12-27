@@ -78,7 +78,7 @@ vi.mock('../../local-model-runtime/preflight.js', () => ({
 import { desktopClaudeAuthAdapter } from '../auth-adapters.js';
 import { resolvePiNativeProviders, resolvePiCindyGatewayModelApi, resolvePiCindyGatewayModelSpec } from '../pi-host.js';
 import { getActiveCatalog, getBaseOfficialCatalog, setActiveCatalog, setCustomProviderConfigs, setLocalCatalogOverrides } from '../active-catalog.js';
-import { EMPTY_MODEL_CATALOG_OVERRIDES } from '../model-plane/localCatalogOverrides.js';
+import { EMPTY_MODEL_CATALOG_OVERRIDES, sanitizeModelCatalogOverrides } from '../model-plane/localCatalogOverrides.js';
 import { configureSessionModelInterfaceStorage, sessionModelInterface } from '../session-model-interface.js';
 import { MANAGED_OLLAMA_PROVIDER_ID } from '../../../shared/localModelRuntime.js';
 import { MANAGED_LLAMACPP_PROVIDER_ID } from '../../../shared/llamaCpp.js';
@@ -272,6 +272,77 @@ describe('Host and desktop Pi native providers', () => {
     expect(differences).toEqual(ALLOWED_DIFFERENCES);
     expect(shapes).toEqual(EXPECTED_SHAPES);
     if (fakePiRuns) expect(probes().filter(line => line === '--list-models')).toHaveLength(2);
+  });
+
+  it.each([undefined, 'vllm'])('applies a fixed thinking budget per custom chat model (preset %s)', async catalogPresetId => {
+    const cfg = {
+      id: 'local-reasoner', name: 'Local', auth: { method: 'none' as const },
+      runtimes: { pi: {
+        catalogPresetId, wireProtocol: 'openai-chat' as const, baseUrl: 'http://127.0.0.1/v1',
+        models: ['qwen/test', 'sibling', 'disabled', 'responses'].map(id => ({
+          id, name: id, ...(id === 'responses' ? { piApi: 'openai-responses' as const } : {}),
+          ...(id === 'disabled' ? { reasoning: false } : {
+            reasoning: true, reasoningEfforts: ['low' as const, 'medium' as const, 'high' as const],
+          }),
+        })),
+      } },
+    };
+    const previous = h.customs;
+    const base = getBaseOfficialCatalog();
+    const resolve = async (resumeSessionId?: string) => {
+      const ctx = { workingDir: workingDir(), providerId: cfg.id, model: 'qwen/test', resumeSessionId };
+      const desktop = (await resolvePiNativeProviders(ctx)).providers.find(p => p.id === cfg.id)!;
+      const remote = await host.resolvePiNativeProviders!(ctx);
+      expect(remote?.providers.find(p => p.id === cfg.id)).toEqual(desktop);
+      return desktop;
+    };
+    const request = async (provider: Awaited<ReturnType<typeof resolve>>, reasoning: 'low' | 'medium' | 'high') => {
+      const spec = provider.models[0]!;
+      expect(spec.api ?? provider.api).toBe('openai-completions');
+      const model: Model<'openai-completions'> = {
+        ...spec, api: 'openai-completions', provider: provider.id, name: spec.id, baseUrl: provider.baseUrl,
+        reasoning: spec.reasoning!, contextWindow: spec.contextWindow!, input: ['text'], maxTokens: 32768,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      };
+      const requests: Request[] = [];
+      const reply = await streamSimple(model, { messages: [{ role: 'user', content: 'Hello', timestamp: 0 }] }, {
+        reasoning, apiKey: 'fixture', fetch: async (input, init) => {
+          requests.push(new Request(input, init));
+          return new Response('data: {"choices":[{"index":0,"delta":{"content":"answer"}}]}\n\ndata: [DONE]\n\n',
+            { headers: { 'Content-Type': 'text/event-stream' } });
+        },
+      }).result();
+      expect(reply.content).toMatchObject([{ type: 'text', text: 'answer' }]);
+      expect(requests).toHaveLength(1);
+      expect(new URL(requests[0]!.url).pathname).toBe('/v1/chat/completions');
+      const body = await requests[0]!.json();
+      expect(body.reasoning_effort).toBe(reasoning);
+      return body;
+    };
+    try {
+      h.customs = [cfg];
+      setCustomProviderConfigs([cfg]);
+      const patch = { perAgent: { pi: { thinkingTokenBudget: 512 } } };
+      setLocalCatalogOverrides(sanitizeModelCatalogOverrides({ version: 1, patches: {
+        'local-reasoner:qwen/test': patch, 'local-reasoner:disabled': patch, 'local-reasoner:responses': patch,
+      } }).overrides);
+      const provider = await resolve();
+      for (const reasoning of ['low', 'medium', 'high'] as const) {
+        expect(await request(provider, reasoning)).toHaveProperty('thinking_token_budget', 512);
+      }
+      for (const other of provider.models.slice(1)) {
+        expect(other.samplingParams ?? {}).not.toHaveProperty('thinking_token_budget');
+      }
+      setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
+      const reset = await request(await resolve('native-resume'), 'medium');
+      if (catalogPresetId) expect(reset.thinking_token_budget).toBe(8192);
+      else expect(reset).not.toHaveProperty('thinking_token_budget');
+    } finally {
+      h.customs = previous;
+      setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
+      setCustomProviderConfigs([]);
+      setActiveCatalog(base);
+    }
   });
 
   it('applies current reasoning settings to new and resumed Pi sessions on both launchers', async () => {
