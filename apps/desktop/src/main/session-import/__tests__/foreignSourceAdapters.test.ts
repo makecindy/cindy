@@ -863,6 +863,97 @@ describe('foreign source adapters', () => {
       });
       expect(alreadyImported.result.candidates.map((item) => item.key)).toEqual(['t3:th-unique']);
       expect(alreadyImported.imported).toEqual(new Set(['paseo:paseo-1', 't3:th-native', 'claude:claude-u1']));
+
+      const dialogueRoot = path.join(home, 'Library', 'Application Support', 'CindyGlobal', 'owners', 'other', 'dialogues');
+      const dialogueWrapper: SourceSession = {
+        source: 't3',
+        sourceSessionId: 'th-dialogue',
+        title: 'Wrapper dialogue',
+        cwd: path.join(dialogueRoot, '2026-12-20', 'chat-9'),
+        dialogue: false,
+        createdAt: 10,
+        updatedAt: 20,
+        archived: false,
+        sizeBytes: 50,
+        locator: 'th-dialogue',
+        underlyingNativeKey: 'claude:missing-native',
+      };
+      const recoveredWrapper = mergeScannedSessions({
+        env: defaultClassifyEnv({
+          appDataDir: null,
+          dialogueRoots: [],
+          peerEditionDirs: [path.join(home, 'Library', 'Application Support', 'CindyGlobal')],
+        }),
+        settled: [{ adapter: { id: 't3', label: 'T3 Code' }, result: { sessions: [dialogueWrapper], internalCount: 0 }, error: null }],
+        existing: { imported: new Set(['t3:th-dialogue']), nativeDeleted: new Set() },
+      });
+      expect(recoveredWrapper.sessions.get('t3:th-dialogue')?.dialogue).toBe(true);
+
+      const customRoot = path.join(home, 'CustomDialogues');
+      const customManaged: SourceSession = {
+        source: 'pi',
+        sourceSessionId: 'pi-custom-dialogue',
+        title: 'Custom root dialogue',
+        cwd: path.join(customRoot, '2026-12-20', 'chat-1'),
+        dialogue: false,
+        createdAt: 10,
+        updatedAt: 20,
+        archived: false,
+        sizeBytes: 50,
+        locator: 'pi-custom-dialogue',
+      };
+      const customProject: SourceSession = {
+        source: 'pi',
+        sourceSessionId: 'pi-custom-project',
+        title: 'Ordinary project',
+        cwd: path.join(customRoot, 'my-repo'),
+        dialogue: false,
+        createdAt: 10,
+        updatedAt: 20,
+        archived: false,
+        sizeBytes: 50,
+        locator: 'pi-custom-project',
+      };
+      const customMerged = mergeScannedSessions({
+        env: defaultClassifyEnv({ appDataDir: null, dialogueRoots: [customRoot] }),
+        settled: [{ adapter: { id: 'pi', label: 'Pi' }, result: { sessions: [customManaged, customProject], internalCount: 0 }, error: null }],
+        existing: { imported: new Set(), nativeDeleted: new Set() },
+      });
+      expect(customMerged.sessions.get('pi:pi-custom-dialogue')?.dialogue).toBe(true);
+      expect(customMerged.sessions.get('pi:pi-custom-project')?.dialogue).toBe(false);
+
+      const worktreeRoot = path.join(home, 'repo', '.worktrees', 'feature', 'dialogues', 'user');
+      const worktreeManaged: SourceSession = {
+        source: 'pi',
+        sourceSessionId: 'pi-worktree-dialogue',
+        title: 'Worktree root dialogue',
+        cwd: path.join(worktreeRoot, '2026-12-20', 'chat-2'),
+        dialogue: false,
+        createdAt: 10,
+        updatedAt: 20,
+        archived: false,
+        sizeBytes: 50,
+        locator: 'pi-worktree-dialogue',
+      };
+      const worktreeProject: SourceSession = {
+        source: 'pi',
+        sourceSessionId: 'pi-worktree-project',
+        title: 'Worktree ordinary project',
+        cwd: path.join(worktreeRoot, 'my-project'),
+        dialogue: false,
+        createdAt: 10,
+        updatedAt: 20,
+        archived: false,
+        sizeBytes: 50,
+        locator: 'pi-worktree-project',
+      };
+      const worktreeMerged = mergeScannedSessions({
+        env: defaultClassifyEnv({ appDataDir: null, dialogueRoots: [worktreeRoot] }),
+        settled: [{ adapter: { id: 'pi', label: 'Pi' }, result: { sessions: [worktreeManaged, worktreeProject], internalCount: 0 }, error: null }],
+        existing: { imported: new Set(), nativeDeleted: new Set() },
+      });
+      expect(worktreeMerged.sessions.get('pi:pi-worktree-dialogue')?.dialogue).toBe(true);
+      expect(worktreeMerged.sessions.get('pi:pi-worktree-project')?.dialogue).toBe(false);
     } finally {
       if (prevT3 === undefined) delete process.env.T3CODE_HOME; else process.env.T3CODE_HOME = prevT3;
       if (prevOrca === undefined) delete process.env.ORCA_DATA_DIR; else process.env.ORCA_DATA_DIR = prevOrca;
