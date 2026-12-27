@@ -240,7 +240,6 @@ export function createMobileHybridHoldToTalkDriver(
         }
         void hydrateMobileVoiceDictionary(deviceId).catch(() => undefined);
         void hydrateMobileSpokenLocale();
-        // Keep prewarm cancellable via discardPendingPrewarm until the sound setting is ready.
         await hydrateMobileVoiceInteractionSounds().catch(() => undefined);
         if (runSeq !== seq || abortSignal.aborted) return null;
 
