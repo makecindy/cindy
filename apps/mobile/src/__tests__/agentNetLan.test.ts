@@ -1,16 +1,18 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { randomBytes } from 'node:crypto';
 import { certificatePayload, delegationPayload, type Delegation, type DeviceCertificate } from '@cindy/agent-net-protocol';
-import { toBase64Url, utf8 } from '@cindy/agent-net/portable';
+import { decodeUtf8, fromBase64Url, toBase64Url, utf8 } from '@cindy/agent-net/portable';
+import { BACKGROUND_STOP_GRACE_MS } from '@/device-link/backgroundConnection';
 import { mobileRelayAuthCrypto as crypto } from '@/device-link/relayAuthCrypto';
 import { mobileAgentNetDiscovery } from '@/device-link/agentNetLan';
 import { verifyMobileAgentNetDelegation } from '@/device-link/agentNetProtocol';
 import type { MobileAgentNetEngine } from '@/device-link/agentNetNative';
 vi.mock('expo-crypto', () => ({ getRandomBytes: (size: number) => new Uint8Array(randomBytes(size)) }));
+vi.mock('react-native', () => ({ Platform: { OS: 'android' } }));
 
 const bridge = vi.hoisted(() => ({
   listener: undefined as ((event: any) => void) | undefined,
-  startLan: vi.fn<(...args: any[]) => Promise<string>>(), updateLan: vi.fn(async () => undefined),
+  startLan: vi.fn(async (_port: number, _txt: string) => 'unit-lan-handle'), updateLan: vi.fn(async () => undefined),
   stopLan: vi.fn(async () => undefined), remove: vi.fn(),
 }));
 const appState = vi.hoisted(() => ({
@@ -37,7 +39,7 @@ const close: (() => void)[] = [];
 afterEach(() => {
   close.splice(0).forEach(off => off());
   vi.useRealTimers();
-  vi.clearAllMocks();
+  vi.resetAllMocks();
   bridge.listener = undefined;
   appState.current = 'active';
   appState.listeners.clear();
@@ -61,11 +63,11 @@ it('verifies the host delegation and rejects changed membership, expiry and an u
   expect(verifyMobileAgentNetDelegation(trusted, grant, grant.expiresAt)).toBe(false);
   expect(verifyMobileAgentNetDelegation(plain.signingKey, grant)).toBe(false);
 });
-function start(guard = () => undefined, signImpl?: (text: string) => Promise<string>) {
+function start(guard = () => undefined, random = async () => 'A'.repeat(43)) {
   const onCandidate = vi.fn();
-  const sign = vi.fn(signImpl ?? (async (text: string) => toBase64Url(crypto.ed25519Sign(seed, utf8(text)))));
+  const sign = vi.fn(async (text: string) => toBase64Url(crypto.ed25519Sign(seed, utf8(text))));
   const signer = { identity: { deviceId: 'local', signingKey, transportKey: toBase64Url(new Uint8Array(32).fill(20)) },
-    random: async () => 'A'.repeat(43), sign } as unknown as MobileAgentNetEngine;
+    random, sign } as unknown as MobileAgentNetEngine;
   const discovery = mobileAgentNetDiscovery({ networkId: plain.networkId, port: 3333,
     certificateFor: device => device === 'remote' ? certificate : undefined, onCandidate }, signer, guard);
   close.push(discovery.close); discovery.start(); return { discovery, onCandidate, sign };
@@ -80,7 +82,6 @@ function event(patch: object = {}) {
   return { id: 'unit-lan-handle', port: 4444, addresses: ['198.51.100.1', '192.168.20.3'], txt };
 }
 it('accepts a signed paired device once and rejects unknown, expired and wrong-key beacons', async () => {
-  bridge.startLan.mockResolvedValue('unit-lan-handle');
   const fixture = start();
   await vi.waitFor(() => expect(bridge.startLan).toHaveBeenCalled(), { interval: 1, timeout: 80 });
   await Promise.resolve();
@@ -201,4 +202,74 @@ it('stops an in-flight startLan handle if backgrounded before it resolves and ig
   expect(bridge.startLan).toHaveBeenCalledTimes(3);
   await vi.advanceTimersByTimeAsync(5_000);
   expect(bridge.updateLan).toHaveBeenCalledTimes(1);
+});
+it('stops Android discovery immediately and coalesces rapid returns without a background timer', async () => {
+  vi.useFakeTimers();
+  const { discovery, sign } = start();
+  await vi.advanceTimersByTimeAsync(0);
+  for (let i = 0; i < 3; i++) {
+    emitAppState('background');
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(200);
+    emitAppState('active');
+    await vi.advanceTimersByTimeAsync(200);
+  }
+  expect(sign).toHaveBeenCalledTimes(1);
+  expect(bridge.stopLan).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(BACKGROUND_STOP_GRACE_MS - 1200);
+  expect(bridge.startLan).toHaveBeenCalledTimes(2);
+  emitAppState('background');
+  emitAppState('active');
+  discovery.close();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(sign).toHaveBeenCalledTimes(2);
+  expect(vi.getTimerCount()).toBe(0);
+});
+it('advertises the latest bound port in both the service and signed record across pause and rebind', async () => {
+  vi.useFakeTimers();
+  const { discovery, sign } = start();
+  await vi.advanceTimersByTimeAsync(0);
+  emitAppState('background');
+  discovery.updatePort!(4100);
+  discovery.updatePort!(4200);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(sign).toHaveBeenCalledTimes(1);
+  emitAppState('active');
+  await vi.advanceTimersByTimeAsync(0);
+  discovery.updatePort!(4200);
+  discovery.updatePort!(0);
+  expect(bridge.stopLan).toHaveBeenCalledTimes(1);
+  discovery.updatePort!(4300);
+  await vi.advanceTimersByTimeAsync(BACKGROUND_STOP_GRACE_MS);
+  expect(bridge.startLan.mock.calls.map(([port, raw]) => {
+    const record = JSON.parse(decodeUtf8(fromBase64Url(Object.values(JSON.parse(raw)).join(''))));
+    return [port, record.port];
+  })).toEqual([[3333, 3333], [4200, 4200], [4300, 4300]]);
+  expect(sign.mock.calls.map(([text]) => JSON.parse(text)[4])).toEqual([3333, 4200, 4300]);
+});
+it('retries a failed native start on the next activation without retrying while idle', async () => {
+  vi.useFakeTimers();
+  bridge.startLan.mockRejectedValueOnce(new Error('unavailable'));
+  start();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(bridge.startLan).toHaveBeenCalledTimes(1);
+  emitAppState('background');
+  emitAppState('active');
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(bridge.updateLan).toHaveBeenCalledWith('unit-lan-handle', expect.any(String));
+});
+it.each(['event', 'snapshot'])('cancels pending signing on background %s and can resume', async source => {
+  vi.useFakeTimers();
+  let finish!: (nonce: string) => void;
+  const random = vi.fn(async () => 'B'.repeat(43))
+    .mockImplementationOnce(() => new Promise<string>(resolve => { finish = resolve; }));
+  const { sign } = start(undefined, random);
+  if (source === 'event') emitAppState('background');
+  else appState.current = 'background';
+  finish('A'.repeat(43));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(sign).not.toHaveBeenCalled();
+  emitAppState('active');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(bridge.startLan).toHaveBeenCalledTimes(1);
 });
