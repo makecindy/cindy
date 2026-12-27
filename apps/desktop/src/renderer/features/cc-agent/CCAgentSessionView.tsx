@@ -36,6 +36,7 @@ import {
   isQueueEffectivelyPaused,
   mapVisibleQueueTargetIndex,
 } from '@cindy/maker-shared/queue';
+import { codexCompactProxyLimit } from '@cindy/maker-shared/context-overflow-error';
 import { canContinueFailedTurn } from '@cindy/maker-shared/synthetic-trigger';
 
 import {
@@ -6132,11 +6133,14 @@ function CCAgentSessionContent({
   const continueWithText = localTaskComposer && pluginEngineTask && session.source === 'desktop' &&
     !session.agentDeviceId && !window.electronAPI?.hostClientMode && !queueHeadRetry && !inputNotDispatched &&
     isAcpInlineMediaLimit(error, errorReason);
+  const continueAfterCompact = localTaskComposer && session?.agentKind === 'codex' && session.source === 'desktop'
+    && !session.agentDeviceId && !queueHeadRetry && !inputNotDispatched && !liveErrorReason
+    && !!error && !!codexCompactProxyLimit(error);
   const canContinueError = canContinueFailedTurn({
     error,
-    retryText: continueWithText ? null : errorRetryText,
+    retryText: continueWithText || continueAfterCompact ? null : errorRetryText,
     running: isAgentBusy || errorIsRecoverable || !!credentialSwitchWait || syntheticContinuationPending,
-    hostCanContinue: errorCanContinue === true || (continueWithText && Boolean(errorRetryText)),
+    hostCanContinue: errorCanContinue === true || ((continueWithText || continueAfterCompact) && Boolean(errorRetryText)),
   });
   const handleContinueAfterError = useCallback(async () => {
     if (!sessionId || !canContinueError || isHistoryRecoveryPending()) return;

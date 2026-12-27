@@ -168,3 +168,37 @@ describe('companion 413 request_too_large ErrorBanner recovery action', () => {
     expect(onCompactAndRecover).not.toHaveBeenCalled();
   });
 });
+
+describe('Codex remote compact proxy limit', () => {
+  it.each([['zh-CN', '>258724529'], ['en', '322142586']] as const)(
+    'offers continuation instead of replay on live and persisted failures in %s', async (language, observed) => {
+      const i18n = await makeI18n(language);
+      const error = 'Error running remote compact task: unexpected status 413 Payload Too Large: ' +
+        `request body too large: ${observed} bytes exceeds proxy limit of 44040192 bytes`;
+      const onRetry = vi.fn();
+      const onContinue = vi.fn(async () => undefined);
+      const { rerender } = render(
+        <MemoryRouter><I18nextProvider i18n={i18n}>
+          <ErrorBanner error={error} agentKind="codex" sessionSource="desktop"
+            retryText="repeat action" onRetry={onRetry} onContinueAfterError={onContinue} />
+        </I18nextProvider></MemoryRouter>,
+      );
+      const check = () => {
+        expect(screen.getByText(text => text.includes(observed) && text.includes('44040192'))).toBeTruthy();
+        expect(screen.queryByTitle(i18n.t('chat.errorBanner.retryTitle'))).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: i18n.t('chat.interruptedBanner.continueAction') }));
+      };
+      check();
+      await waitFor(() => expect(onContinue).toHaveBeenCalledOnce());
+      rerender(
+        <MemoryRouter><I18nextProvider i18n={i18n}>
+          <ErrorTailErrorBanner errorText={error} agentKind="codex" sessionSource="desktop"
+            onContinue={onContinue} onDismiss={vi.fn()} />
+        </I18nextProvider></MemoryRouter>,
+      );
+      check();
+      await waitFor(() => expect(onContinue).toHaveBeenCalledTimes(2));
+      expect(onRetry).not.toHaveBeenCalled();
+    },
+  );
+});

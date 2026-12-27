@@ -11876,7 +11876,7 @@ assertRouteCurrent();
       completedTurnIds.add(turn.id);
       asyncQuestionItemsByTurn.delete(turn.id);
       blockedAsyncQuestionItemsByTurn.delete(turn.id);
-      compactingTurnIds.delete(turn.id);
+      const wasCompacting = compactingTurnIds.delete(turn.id);
       normalModelWorkTurnIds.delete(turn.id);
       completedSummaryRecoveryTurnIds.delete(turn.id);
       abandonPendingCapabilitySteersForTurn(turn.id);
@@ -12049,7 +12049,7 @@ assertRouteCurrent();
           const classified = classifyCodexError(turn.error, downshiftRejection,
             turn.status === 'failed' && observedUpstreamServerError(params.threadId, turn.id),
             turn.status === 'failed' && observedRequestBudgetExceeded(params.threadId, turn.id, turn.error),
-            turn.status === 'failed');
+            turn.status === 'failed', wasCompacting);
           eventQueue.push({
             type: 'error',
             data: {
@@ -13681,6 +13681,7 @@ assertRouteCurrent();
         translateErrorNotification(effectiveParams, errorEventQueue, {
           rt: translatorRt,
           log,
+          compacting: compactingTurnIds.has(effectiveParams.turnId || currentTurnId || ''),
           observedUpstreamServerError: !effectiveParams.willRetry && observedUpstreamServerError(params.threadId, params.turnId),
           observedRequestBudgetExceeded: !effectiveParams.willRetry && !isTransportError
             && observedRequestBudgetExceeded(params.threadId, params.turnId, effectiveParams.error),

@@ -14353,6 +14353,37 @@ describe('CodexAgent MCP thread context hooks', () => {
       expect(host.request.mock.calls.filter(([m]) => m === Method.ThreadFork)).toHaveLength(1);
       await handle.close();
     });
+    it.each([false, true])('keeps the measured proxy limit when summary compaction also fails (completed only=%s)', async completedOnly => {
+      const { host, handle, events } = await start();
+      try {
+        compact(host);
+        fail(host, 'turn-1', {
+          message: 'Error running remote compact task: unexpected status 413 Payload Too Large: ' +
+            'request body too large: >258724529 bytes exceeds proxy limit of 44040192 bytes',
+          codexErrorInfo: 'other',
+        });
+        await waitForExpectation(() => expect(handle.getCurrentTurnId?.()).toBe('turn-2'));
+        const threadId = 'fork-thread-id';
+        compact(host, 'turn-2', threadId);
+        const error = {
+          message: 'unexpected status 413 Payload Too Large',
+          additionalDetails: JSON.stringify({ error: { type: 'proxy_error', reason: 'attachment_recovery_unavailable',
+            message: 'request body too large: >322142586 bytes exceeds proxy limit of 44040192 bytes' } }) + ', url: http://127.0.0.1:50626/responses',
+          codexErrorInfo: 'other' as const,
+        };
+        if (completedOnly) {
+          host.getThreadHandlers()!.turnCompleted!({ threadId, turn: { id: 'turn-2', status: 'failed', error } });
+        } else fail(host, 'turn-2', error, threadId);
+        await waitForExpectation(() => expect(handle.isTurnRunning?.()).toBe(false));
+        const terminal = () => events.filter(e => e.type === 'error' && (e.data as { isTerminal?: boolean }).isTerminal);
+        await waitForExpectation(() => expect(terminal()).toHaveLength(1));
+        expect(terminal()[0].data).toMatchObject({
+          message: 'Error running remote compact task: unexpected status 413 Payload Too Large: ' +
+            'request body too large: >322142586 bytes exceeds proxy limit of 44040192 bytes',
+        });
+        expect(host.request.mock.calls.filter(([m]) => m === Method.ThreadFork)).toHaveLength(1);
+      } finally { await handle.close(); }
+    });
     it.each([
       { compacting: true, message: 'unexpected status 413 Payload Too Large' },
       { compacting: true, message: 'HTTP 413: {"reason":"request_body_too_large"}' },

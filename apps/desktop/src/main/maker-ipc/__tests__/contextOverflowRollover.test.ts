@@ -3398,6 +3398,56 @@ describe('createContextOverflowRollover', () => {
     expect(deps.commitRebuild).not.toHaveBeenCalled();
   });
 
+  const compact413 = 'Error running remote compact task: unexpected status 413 Payload Too Large: ' +
+    'request body too large: >258724529 bytes exceeds proxy limit of 44040192 bytes, url: http://127.0.0.1:50626/responses';
+
+  it('continues a terminal Codex proxy 413 from retained tool progress only once', async () => {
+    const data = { message: compact413, isTerminal: true };
+    expect(holdsContextRecoveryBroadcast({ remoteHostId: null }, { type: 'error', data, source: 'codex' })).toBe(true);
+    const deps = makeDeps([
+      msg('user', 'Adjust vocals then verify', 'u1'),
+      { ...msg('tool_result', 'Saved vocals.wav', 'r1'), toolUseId: 't1' },
+      msg('assistant', 'Checking levels', 'a1'),
+    ], 'codex');
+    const rollover = createContextOverflowRollover(deps);
+    await expect(rollover.tryRecover('s1', data)).resolves.toBe(true);
+    expect(deps.commitRebuild).toHaveBeenCalledWith('s1', expect.stringContaining('Saved vocals.wav'),
+      expect.objectContaining({ sourceUserClientId: 'u1' }), expect.any(AbortSignal));
+    expect(deps.replayUserMessage).toHaveBeenCalledWith('s1', CODEX_HISTORY_CONTINUE_MESSAGE, undefined,
+      expect.objectContaining({ continueFromHistory: true, sourceUserClientId: 'u1' }));
+    await expect(rollover.tryRecover('s1', data)).resolves.toBe(false);
+    expect(deps.replayUserMessage).toHaveBeenCalledOnce();
+  });
+
+  it('rebuilds before continuing a persisted compact 413 even when the image history is healthy', async () => {
+    const deps = makeDeps([
+      msg('user', 'Verify mix', 'u1'),
+      msg('assistant', 'Mix saved', 'a1'),
+      msg('error', { sdkError: compact413 }, 'e1', 2),
+      msg('user', 'Continue', 'u2', 3),
+    ], 'codex');
+    const rollover = createContextOverflowRollover({ ...deps, classifyCodexHistory: async () => 'healthy' });
+    await expect(rollover.prepareUnhealthySession('s1', 'u2')).resolves.toBe(true);
+    expect(deps.setPendingHandoff).toHaveBeenCalledWith('s1', expect.stringContaining('Mix saved'), 3);
+    expect(deps.replayUserMessage).not.toHaveBeenCalled();
+    deps.findLatestRebuildMeta.mockResolvedValue({ reason: 'context-overflow', sourceUserClientId: 'u2', createdAt: 4 });
+    await expect(rollover.prepareUnhealthySession('s1', 'u2')).resolves.toBe(false);
+    expect(deps.commitRebuild).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['pi', compact413],
+    ['codex', compact413.replace('413', '507')],
+    ['codex', compact413.split('task: ')[1]],
+    ['codex', compact413.replace('413', '403 HTTP 413')],
+  ])('does not rebuild unrelated %s errors: %s', async (agent, message) => {
+    const deps = makeDeps([msg('user', 'verify', 'u1'), msg('error', { message }, 'e1')], agent);
+    const rollover = createContextOverflowRollover(deps);
+    await expect(rollover.tryRecover('s1', { message })).resolves.toBe(false);
+    await expect(rollover.prepareUnhealthySession('s1')).resolves.toBe(false);
+    expect(deps.closeSession).not.toHaveBeenCalled();
+  });
+
   it('rebuilds oversized history after tool execution and continues without replaying the request', async () => {
     const deps = makeDeps([
       msg('user', 'Send the report once, then check delivery', 'u1'),
