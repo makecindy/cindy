@@ -17,6 +17,8 @@ const h = vi.hoisted(() => ({
   },
 }));
 vi.mock('react-native', () => ({ AppState: { get currentState() { return h.appState.currentState; }, addEventListener: (_: string, callback: (state: string) => void) => { h.appState.listeners.add(callback); return { remove: () => h.appState.listeners.delete(callback) }; } } }));
+vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: (name: string) => name === 'CindyBackgroundWork'
+  ? { getForegroundState: async () => ({ appState: 'active', windowSceneState: 'foregroundActive' }) } : null }));
 vi.mock('expo-router', async () => { const { useEffect } = await import('react'); return { useFocusEffect: (effect: () => void) => useEffect(() => h.focused ? effect() : undefined, [effect, h.focused]) }; });
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'zh-CN' } }) }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 'owner' }, accountGeneration: h.accountGeneration }) }));
@@ -48,6 +50,7 @@ vi.mock('@/session/remoteHistoryDiskCache', () => ({
 vi.mock('@/device-link/remoteStatus', async () => ({ formatRemoteError: (await import('@cindy/maker-shared/device-link-contract')).formatRemoteError }));
 
 import { useBotGroupChat } from '@/session/useBotGroupChat';
+import { reconcileForegroundStateFromNative, resetAppForegroundStateForTests } from '@/platform/appForegroundState';
 import { useMobileRemoteReadRecovery } from '@/session/useMobileRemoteReadRecovery';
 import { localNetworkStore } from '@/device-link/localNetworkStatus';
 import { readConversationDisk } from '@/session/remoteHistoryDiskCache';
@@ -96,6 +99,21 @@ beforeEach(() => {
   h.link.invoke.mockImplementation(async (_deviceId: string, channel: string) => channel === 'maker:remote-resources:get' ? resource('官网') : { effects: [] });
 });
 afterEach(() => { act(() => root?.unmount()); root = undefined; vi.useRealTimers(); });
+
+it('loads the computer group when iOS confirms foreground after a background launch', async () => {
+  h.appState.currentState = 'background';
+  try {
+    await render();
+    expect(reads()).toHaveLength(0);
+    await act(async () => {
+      expect(await reconcileForegroundStateFromNative('device-link-init', { force: true })).toBe(true);
+    });
+    expect(reads()).toHaveLength(1);
+    expect(result.state).toMatchObject({ kind: 'ready', group: { id: 'g1' } });
+  } finally {
+    resetAppForegroundStateForTests();
+  }
+});
 
 it('reads the group with the chat primitive and follows its change pushes', async () => {
   await render();
