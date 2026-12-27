@@ -53,7 +53,10 @@ export interface StandbyRemoteDesktopRouterDeps {
   stopEmbeddedForTakeover: () => Promise<void>;
   stopEmbeddedForCancel: (peer: string) => Promise<void>;
   preflightHandoff: (requestId: string) => Promise<void>;
-  preflightScreen: (target: { plugin: string; id: string; pluginIdentity?: string }) => Promise<void>;
+  preflightScreen: (
+    target: { plugin: string; id: string; pluginIdentity?: string },
+    options?: { resume?: boolean },
+  ) => Promise<void>;
   onOverlaySync: () => void;
   now?: () => number;
 }
@@ -718,7 +721,10 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
               if (daemonActive) {
                 if (!parsed.takeover) throw new Error('DESKTOP_BUSY');
                 if (parsed.handoff !== undefined) await deps.preflightHandoff(parsed.handoff);
-                if (parsed.screen !== undefined) await deps.preflightScreen(parsed.screen);
+                if (parsed.screen !== undefined) {
+                  if (isResume) await deps.preflightScreen(parsed.screen, { resume: true });
+                  else await deps.preflightScreen(parsed.screen);
+                }
                 assertStartCurrent(token);
                 await stopDaemonForTakeover(service!, daemonActive);
                 assertStartCurrent(token);

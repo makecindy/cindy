@@ -1090,8 +1090,10 @@ it('reads again on save when an earlier successful share response is still in fl
 it.each([
   { failure: 'empty', warm: false, blocked: true },
   { failure: 'REMOTE_AGENT_SHARE_REMOVED', warm: false, blocked: true },
+  { failure: 'REMOTE_AGENT_SHARE_LEGACY_DISABLED', warm: false, blocked: true },
   { failure: 'REMOTE_AGENT_SHARE_PAUSED', warm: true, blocked: true },
   { failure: 'REMOTE_AGENT_SHARE_REMOVED', warm: true, blocked: true },
+  { failure: 'REMOTE_AGENT_SHARE_LEGACY_DISABLED', warm: true, blocked: true },
   { failure: 'DEVICE_LINK_TIMEOUT', warm: true, blocked: false },
   { failure: 'MODEL_VISIBILITY_NOT_READY', warm: false, blocked: false },
   { failure: 'PRECONDITION_FAILED', warm: false, blocked: false },
