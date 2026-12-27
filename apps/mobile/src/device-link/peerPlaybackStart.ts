@@ -14,6 +14,7 @@ const MAX_EXPECTED_SPEEDUP = 1.5;
 const PREVIEW_WORTH_WAITING_MS = 8000;
 const PREVIEW_PREPARE_BASE_MS = 2000;
 const PREVIEW_PREPARE_PER_SECOND_MS = 60;
+const START_ESTIMATE_AFTER_MS = 2500;
 const PREVIEW_MIN_BYTES = 4 * 1024 * 1024;
 const PREVIEW_MAX_BYTES = 128 * 1024 * 1024;
 const PREVIEW_MIN_SECONDS = 3;
@@ -141,8 +142,14 @@ export function watchPeerPlaybackStart(
     if (contiguous === 0) return 'none';
     return contiguous <= openingBytes ? 'opening' : 'beyond';
   };
+  const startsInMs = () => {
+    if (!watching() || complete || pausedAt !== undefined || elapsed() < START_ESTIMATE_AFTER_MS || !seconds()) return null;
+    const value = waitMs(overallRate(elapsed())) / PLAY_THROUGH_MARGIN;
+    return Number.isFinite(value) && value > 0 ? value : null;
+  };
   return {
-    check, stop, sync, stage,
+    check, stop, sync, stage, startsInMs,
+    received: () => total > 0 ? { loaded: contiguous, total } : null,
     waitingLong: () => watching() && !complete && waitMs(expectedRate(true)) > PREVIEW_WORTH_WAITING_MS,
   };
 }

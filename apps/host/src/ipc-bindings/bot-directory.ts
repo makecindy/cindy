@@ -78,6 +78,7 @@ export const BOT_DIRECTORY_RESULT_FIELDS = {
       slowmodeSeconds: 'optional',
       topicPostSlowmodeSeconds: 'optional',
       supportsTopicLock: 'optional',
+      supportsTopicRename: 'optional',
       supportsJoinControl: 'optional',
       joinScope: 'optional',
       joinVerification: 'optional',

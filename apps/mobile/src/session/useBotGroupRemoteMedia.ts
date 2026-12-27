@@ -16,6 +16,7 @@ export function useBotGroupRemoteMedia(deviceId: string): ResolveRemoteMediaFn {
   const cached = useMemo(() => createCachedRemoteMediaQueue(() => {
     const { apiFetch, invoke: send, userId } = depsRef.current;
     return {
+      deviceId,
       apiFetch,
       fetchRemoteMedia: (url, options) => createMobileMakerTransport({ deviceId, invoke: send }).fetchRemoteMedia(url, options),
       diskSource: (url) => remoteMediaDiskSource(userId, deviceId, url),

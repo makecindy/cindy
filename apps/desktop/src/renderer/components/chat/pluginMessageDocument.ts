@@ -151,8 +151,9 @@ export function visibleReadingBlock(root: HTMLElement | null) {
   const top = Math.max(body.top, viewport.top);
   for (const offset of [12, 36, 64]) {
     if (top + offset >= viewport.bottom) break;
-    const anchor = document.elementsFromPoint(x, top + offset).find(element =>
-      element.matches('p, li, tr, pre, h1, h2, h3, h4, h5, h6') && root.contains(element));
-    if (anchor) return anchor;
+    for (const element of document.elementsFromPoint(x, top + offset)) {
+      const anchor = element.closest('p, li, tr, pre, h1, h2, h3, h4, h5, h6');
+      if (anchor && root.contains(anchor)) return anchor;
+    }
   }
 }

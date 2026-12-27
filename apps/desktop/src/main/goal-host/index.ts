@@ -37,7 +37,7 @@ import { readClaudeAccountUsageSnapshot } from '../usage/claudeAccountUsage.js';
 import { onCodexAutoResetRestored } from '../maker-ipc/usage.js';
 import { GoalController, GoalControllerDisposedError } from './controller';
 import { createMakerStartupGate } from '../maker-host/startup-gate.js';
-import { readTurnUsageResetAt } from './usageLimit.js';
+import { OVERLOAD_RESUME_DELAY_MS, readTurnUsageResetAt } from './usageLimit.js';
 import { restoreSessionForGoal } from './sessionRestore.js';
 import { GoalStorage, type GoalDrizzleDb } from './storage';
 import { agentHandoffPending } from '../maker-ipc/agentHandoffPendingSingleton.js';
@@ -145,7 +145,9 @@ export function startGoalController(deps: StartGoalControllerDeps): GoalControll
           const fromError = readTurnUsageResetAt(turnError, Date.now(), {
             localTimeZoneTrusted: !otherMachineAccount,
           });
-          if (fromError !== null) return { limited: true, resetAtMs: fromError };
+          if (fromError !== null) {
+            return { limited: true, resetAtMs: Math.max(fromError, Date.now() + OVERLOAD_RESUME_DELAY_MS) };
+          }
         }
         if (otherMachineAccount) return null;
       }

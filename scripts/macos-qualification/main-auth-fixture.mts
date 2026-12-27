@@ -29,6 +29,7 @@ export function openRuntime(renew: () => Promise<{ sessionToken: string }>, init
   const reasons: string[] = [];
   const ownerBoundary = { begin: () => noop }, disposeOwnerRuntime = noop, beginHostOwnerHandoff = () => noop;
   const server = { freezeOwnerRequests: noop, pauseOwnerRequests: noop }, fileConfirmation = { cleanupAll: noop };
+  const cloudGuestCommands = { stop: noop };
   const interactionBroker = { dispose: noop }, eventHub = { clear: noop, publish: noop };
   let stopPluginAuthorization = null, plugins = null, pluginGateway = null;
 

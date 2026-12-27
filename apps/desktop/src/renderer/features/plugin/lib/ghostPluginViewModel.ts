@@ -132,8 +132,12 @@ const LEGACY_SCAFFOLD_ICON_DATA_URL =
 const LEGACY_SCAFFOLD_ICON_SHA256 =
   'd4b6d2997b1472f9bdfd48a034aec12d341b5a0d541a9d19122dcb79015bf3ee';
 
+export function isLegacyScaffoldIcon(source?: string, sha256?: string): boolean {
+  return source === LEGACY_SCAFFOLD_ICON_DATA_URL || sha256 === LEGACY_SCAFFOLD_ICON_SHA256;
+}
+
 export function ghostPluginIconSource(source?: string, sha256?: string): string | undefined {
-  if (source === LEGACY_SCAFFOLD_ICON_DATA_URL || sha256 === LEGACY_SCAFFOLD_ICON_SHA256) {
+  if (isLegacyScaffoldIcon(source, sha256)) {
     return undefined;
   }
   return source;

@@ -11,7 +11,7 @@ import { extractIpcError } from '@/utils/ipcError';
 import { isLiveBlackCatAvatar, LIVE_BLACK_CAT_AVATAR } from './botAvatarIdentity';
 import { createBotCanonicalSessionWithRetry } from './botNavigation';
 import { galleryPortrait } from './BotPortraitPicker';
-import type { BotCapabilityEntry, BotCapabilityKind } from './botSettingsTarget';
+import type { BotCapabilityCatalog, BotCapabilityEntry, BotCapabilityKind } from './botSettingsTarget';
 import {
   addBotProfileAndWait,
   BotModelSelectionRequiredError,
@@ -190,7 +190,7 @@ export interface PartitionedCapabilitiesResult {
 
 export function partitionCapabilitiesForTarget(
   desired: CompanionProfileConfigCapabilities,
-  catalog: Partial<Record<BotCapabilityKind, BotCapabilityEntry[]>> | null,
+  catalog: BotCapabilityCatalog | null,
   options: {
     filterUnavailableForUpdate: boolean;
     allowSystemSkillsOff?: boolean;
@@ -199,7 +199,7 @@ export function partitionCapabilitiesForTarget(
 ): PartitionedCapabilitiesResult {
   const availableIds = (kind: BotCapabilityKind): Set<string> | null => {
     const entries = catalog?.[kind];
-    if (!entries) return null;
+    if (!entries || catalog?.unconfirmed?.[kind]) return null;
     return new Set(entries.filter((entry) => entry.available && !entry.personal).map((entry) => entry.id));
   };
   const availableSkills = availableIds('skill');

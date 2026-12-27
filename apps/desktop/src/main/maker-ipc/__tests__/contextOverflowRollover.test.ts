@@ -1845,13 +1845,18 @@ describe('createContextOverflowRollover', () => {
   const mediaFailure = 'ACP session/prompt failed (-32603): resolving message[340] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824';
   const unreadable = 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.';
 
-  it.each([false, true])('continues an ACP inline media failure with text and completed work, never replaying images (cold=%s)', async cold => {
+  it.each([
+    { cold: false, failure: mediaFailure },
+    { cold: true, failure: mediaFailure },
+    { cold: false, failure: 'ACP session/prompt failed (-32603): agent executor error: generating and executing: Error0, Message: Request inline media budget exceeded: local model proxy request body exceeds maximum allowed size, Status, Details[]' },
+    { cold: true, failure: 'ACP session/prompt failed (-32603): agent executor error: generating and executing: Error0, Message: Request inline media budget exceeded: local model proxy request body exceeds maximum allowed size, Status, Details[]' },
+  ])('continues an ACP inline media failure with text and completed work, never replaying images (%o)', async ({ cold, failure }) => {
     const source = [
       msg('user', 'Check both pages', 'first'),
       msg('assistant', 'Page one is complete', 'progress'),
       msg('tool_result', { output: [{ type: 'image', data: 'previous-image-bytes' }] }, 'tool'),
       msg('user', { text: 'Finish page two', images: [{ url: 'data:image/jpeg;base64,last-image-bytes' }], files: [] }, 'last'),
-      msg('error', JSON.stringify({ message: mediaFailure, reason: 'acp-request-failed' }), 'failure'),
+      msg('error', JSON.stringify({ message: failure, reason: 'acp-request-failed' }), 'failure'),
     ];
     const deps = makeDeps(source, 'acp');
     deps.getLiveSession.mockReturnValue(cold ? undefined : { isTurnRunning: () => false });
@@ -2739,6 +2744,9 @@ describe('createContextOverflowRollover', () => {
     '400 InvalidParameter: ' + piItemLimitText,
     'OpenAI API error (400): ' + JSON.stringify({ message: piItemLimitText }),
     'Azure OpenAI API error (400): ' + JSON.stringify({ message: piItemLimitText }),
+    'API Error: 400 Invalid input: Maximum of 256 items allowed in input.',
+    'API Error: 400 Invalid input: maximum of 32 items allowed in input.',
+    JSON.stringify({ message: 'Gateway - ' + JSON.stringify({ error: { message: 'Invalid input: maximum of 91 items allowed in input.' } }) }),
   ])('hands off a Pi input item limit to the next fresh input once: %s', async sdkError => {
     const source = [
       msg('user', 'Continue the dense tool task', 'failed'),

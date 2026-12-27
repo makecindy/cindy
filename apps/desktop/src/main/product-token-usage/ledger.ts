@@ -212,7 +212,13 @@ function classifiedFamily(family: string | undefined): ModelFamily | undefined {
 }
 
 function knownFamily(resolver: ModelIdentityResolver, name: string): ModelFamily | undefined {
-  return classifiedFamily(resolver.familyOf(name)) ?? classifiedFamily(resolver.familyOf(name.split(/[._-]/)[0]));
+  const exact = classifiedFamily(resolver.familyOf(name));
+  if (exact) return exact;
+  for (const separator of [...name.matchAll(/[._-]/g)].reverse()) {
+    const family = classifiedFamily(resolver.familyOf(name.slice(0, separator.index)));
+    if (family) return family;
+  }
+  return undefined;
 }
 
 function magpieOwnersFamily(resolver: ModelIdentityResolver, owners: readonly string[]): ModelFamily | undefined {

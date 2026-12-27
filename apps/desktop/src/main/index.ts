@@ -82,6 +82,7 @@ import {
 } from './devKeychainName.js';
 import { createKeychainMarkerIo } from './devKeychainMarkerIo.js';
 import { isPackagedNativeAbiSmoke, runPackagedNativeAbiSmoke } from './packagedNativeAbiSmoke.js';
+import { enableBaselineCodeFlushing } from './process-monitor/v8-code-flushing.js';
 
 if (isPackagedNativeAbiSmoke()) {
   void runPackagedNativeAbiSmoke();
@@ -112,6 +113,7 @@ function forwardTaskbarActivation(lockScopeDir: string): boolean {
 }
 
 async function startDesktop(): Promise<void> {
+  const baselineCodeFlushing = enableBaselineCodeFlushing(app.commandLine);
   const windowsTaskbarLaunch = process.platform === 'win32' && app.isPackaged && process.argv.length === 1;
   bufferCindyVersionOpenEvents();
   clearInheritedServiceAttachment(process.env);
@@ -508,6 +510,7 @@ async function startDesktop(): Promise<void> {
   } else if (gpuPolicy.skiaGraphiteDisabled) {
     log.info('macOS SkiaGraphite disabled for GPU compositor stability (set XDT_ENABLE_SKIA_GRAPHITE=1 to opt in)');
   }
+  if (baselineCodeFlushing) log.info('V8 baseline machine code flushing requested on arm64');
   configureProjectionBoundaryPassive(() => !app.isPackaged && process.env.XDT_PASSIVE_SHARED_USER_DATA === '1');
   if (attachedClientData) {
     applyAttachedClientElectronPaths(app, attachedClientData);
