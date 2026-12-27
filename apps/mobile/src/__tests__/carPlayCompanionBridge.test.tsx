@@ -242,6 +242,7 @@ vi.mock('expo-router', () => ({
   useRouter: () => ({ push: vi.fn() }),
 }));
 vi.mock('react-i18next', () => ({
+  initReactI18next: { type: '3rdParty', init: () => undefined },
   useTranslation: () => ({ i18n: { language: 'zh-CN' }, t: (key: string) => key }),
 }));
 vi.mock('@/carplay/native', () => ({ native }));

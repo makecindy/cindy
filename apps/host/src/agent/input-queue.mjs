@@ -649,6 +649,7 @@ export function createInputQueue(deps) {
       onGroupRecoveryFailed: finishGroupInput,
       groupCardsActive: deps.groupCardsActive,
       handTerminal: (id, type, error, signals, meta) => coordinator.onTurnEvent(id, type, error, signals, meta),
+      staleTerminals: { isFencedStaleTerminal: (id, meta) => coordinator.isFencedStaleTerminal(id, meta) },
       onImReservationReleased: id => coordinator.wakeSession(id, 'im-reservation-released'),
       onContinuationBoundary: id => coordinator.wakeSession(id, 'turn-continuation-boundary'),
       isSessionErrorSuppressed: (id, event) => isSessionErrorSuppressed(coordinator, id, event),
@@ -2042,6 +2043,10 @@ export function createInputQueue(deps) {
             }
             if (deps.isWorktreeProvisioningBlocked?.(id)) {
               coordinator.setInteractionLock(id, WORKTREE_PROVISIONING_LOCK_ID, true, { preserveOnStop: true });
+            }
+            if (handoff?.delivery === 'steer' && !handoffSteerFallbackReason
+              && (coordinator.shouldQueueNewTurn(id) || !mayStartQueuedDispatch(id))) {
+              handoffSteerFallbackReason = 'INPUT_BOUNDARY_BUSY';
             }
             pausedBeforeWrite = pauseForWrite(id);
             handoff?.onQueueAcceptanceStarted?.();

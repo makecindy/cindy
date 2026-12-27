@@ -485,6 +485,12 @@
       "submitting": "Envoi en cours"
     },
     "permission": {
+      "fileCount": "Fichiers : {{total}}",
+      "fileAdd": "Ajouter",
+      "fileUpdate": "Modifier",
+      "fileDelete": "Supprimer",
+      "hiddenFiles": "Fichiers non listés : {{hidden}}",
+      "hiddenCharacters": "Caractères non affichés : {{hidden}}",
       "titleStdin": "Autoriser la saisie dans ce terminal ?",
       "titleMcpUrl": "Terminer la demande de {{server}}",
       "highRiskTitle": "Autorisation à haut risque à confirmer",

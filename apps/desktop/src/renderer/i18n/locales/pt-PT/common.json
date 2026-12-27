@@ -18235,7 +18235,6 @@
           "autoReviewUnavailable": "A revisão automática não terminou. Confirme se pretende permitir esta ação.",
           "autoReviewReason": "A revisão automática precisa da sua decisão: {{reason}}",
           "previewUnserializable": "<não é possível serializar>",
-          "previewTruncated": "…(truncado)",
           "choiceReceived": "A sua escolha foi recebida.",
           "allowedSession": "✅ Permitido (esta tarefa)",
           "allowedAlways": "✅ Permitido (sempre)",
@@ -19873,6 +19872,14 @@
       "defer": "Agora não"
     },
     "permissionPrompt": {
+      "fileCount": "Ficheiros: {{total}}",
+      "fileAdd": "Adicionar",
+      "fileUpdate": "Modificar",
+      "fileDelete": "Eliminar",
+      "hiddenFiles": "Ficheiros não listados: {{hidden}}",
+      "hiddenCharacters": "Caracteres não apresentados: {{hidden}}",
+      "viewAll": "Ver tudo",
+      "showLess": "Mostrar menos",
       "titleStdin": "Permitir entrada neste terminal?",
       "titleMcpUrl": "Concluir o pedido de {{server}}",
       "mcpComplete": "Concluído",
@@ -21148,6 +21155,25 @@
       "oversizeBody": "Este ficheiro tem {{size}}, excedendo o limite de pré-visualização de {{limit}}MB. Abra-o com a aplicação predefinida do sistema.",
       "openInSystem": "Abrir no sistema",
       "closeHint": "ou clique no fundo para fechar"
+    },
+    "remoteWebPage": {
+      "opening": "A abrir uma página web em {{device}}…",
+      "expiredTitle": "Esta página foi fechada",
+      "expiredBody": "Volte à tarefa e clique novamente na ligação.",
+      "unreachableTitle": "A página não está a responder",
+      "unreachableBody": "Verifique se o serviço web ainda está em execução no outro computador e recarregue a página.",
+      "movedTitle": "Esta página mudou de endereço",
+      "movedBody": "Agora aponta para outra porta local do outro computador. Abra esse endereço a partir da tarefa.",
+      "unsupported": "Atualize o Cindy em {{device}} para abrir aqui as respetivas páginas web locais",
+      "runsElsewhere": "Esta tarefa é executada noutro anfitrião ligado a {{device}}. Ainda não é possível abrir as respetivas páginas web locais",
+      "taskUnavailable": "Esta tarefa já não está aberta em {{device}}, pelo que não é possível abrir a página",
+      "notInTask": "Este endereço não consta das mensagens da tarefa em {{device}}. Se a resposta ainda estiver a ser escrita, tente novamente quando terminar",
+      "portBlocked": "Esta porta é utilizada pelo Cindy em {{device}} e não pode ser aberta",
+      "unreachable": "Nenhum serviço web responde neste endereço em {{device}}. Verifique se ainda está em execução",
+      "limit": "Há demasiadas páginas de {{device}} abertas. Feche algumas e tente novamente",
+      "disconnected": "{{device}} não está ligado. Tente novamente quando a ligação for restabelecida",
+      "controlDisabled": "O controlo remoto de {{device}} está desativado, pelo que não é possível abrir a página",
+      "failed": "Não foi possível abrir a página web em {{device}}. Tente novamente"
     },
     "remoteFile": {
       "previewFailed": "Não foi possível preparar a pré-visualização Web. Verifique o diretório e a ligação e tente novamente.",
@@ -23685,6 +23711,7 @@
         "selectFile": "Selecione um ficheiro para pré-visualizar",
         "readFailed": "Falha ao ler o ficheiro: {{message}}",
         "truncatedNotice": "O ficheiro é grande; apenas os primeiros 2 MB são apresentados — abra-o no sistema para ver o conteúdo completo",
+        "notUtf8Notice": "O ficheiro não está codificado em UTF-8 e foi aberto só para leitura para preservar o conteúdo. Alguns carateres podem não aparecer corretamente",
         "editLabel": "Editar",
         "editAriaLabel": "Editar ficheiro",
         "saveLabel": "Guardar",
@@ -24389,6 +24416,7 @@
         "silentRunTooltip": "Nas execuções silenciosas, por predefinição os resultados bem-sucedidos não geram notificação nem são enviados automaticamente para o Feishu, WeCom ou grupos. Se o prompt da tarefa pedir aviso em condições específicas, a IA pode solicitar uma notificação. As falhas continuam a ser notificadas de acordo com as definições de notificação; o mesmo erro pode não voltar a ser notificado até ser resolvido.",
         "finishSendToFeishu": "Enviar para FeishuBot ao terminar",
         "finishSendToWecomGroup": "Enviar resultado para o grupo WeCom",
+        "hostChatNotifyPaused": "O serviço em segundo plano do Cindy ainda não envia mensagens do Feishu nem do WeCom. As automatizações continuam a ser executadas conforme o agendamento",
         "configWecomGroup": "Configurar notificações de grupo WeCom",
         "configFeishu": "Configurar FeishuBot",
         "finishSendToGroup": "Enviar para o grupo da Cindy",
@@ -26335,6 +26363,12 @@
       "scheduleRemoteAgentLocationUnsupported": "Este dispositivo ainda não pode executar o agente de uma tarefa agendada noutro dispositivo.",
       "scheduleDesktopNotificationUnsupported": "Este dispositivo ainda não suporta notificações no ambiente de trabalho",
       "scheduleBoundModelSelectionUnsupported": "Este dispositivo ainda não pode substituir o modelo, o fornecedor ou as definições de raciocínio de uma tarefa agendada associada a uma tarefa existente.",
+      "schedulePluginEngineUnsupported": "Este dispositivo ainda não pode executar automatizações com um motor de plugin",
+      "scheduleScriptCapabilityUnsupported": "Este dispositivo ainda não pode executar scripts de automatização que iniciem tarefas ou leiam definições",
+      "schedulePluginAccountUnsupported": "Este dispositivo ainda não pode executar a automatização deste plugin",
+      "scheduleEventTriggerUnsupported": "Este dispositivo ainda não pode iniciar automatizações a partir de um webhook ou de uma alteração num PR",
+      "scheduleLegacyRoutineUnsupported": "Este dispositivo ainda não pode executar rotinas de amigos de uma versão anterior",
+      "schedulePluginNotReady": "O plugin que verifica esta automatização não estava pronto, por isso esta execução não começou",
       "hostProfileInUseByDesktop": "Estes dados estão a ser usados pela aplicação de computador da Cindy, que está a ser executada sozinha. Fecha-a e envia novamente.",
       "hostProfileInUseByDesktopAtStart": "Estes dados estão a ser usados pela aplicação de computador da Cindy, que está a ser executada sozinha, por isso o serviço em segundo plano da Cindy não arrancou. Fecha-a, reinicia o serviço em segundo plano da Cindy e volta a abrir esta janela da Cindy.",
       "hostProfileInUseByDesktopRetry": "Estes dados estão a ser usados pela aplicação de computador da Cindy, que está a ser executada sozinha, por isso não é possível alterar agora. Fecha-a e tenta novamente.",
@@ -29900,6 +29934,10 @@
     "rendererCrashed": {
       "title": "O processo da interface do Cindy falhou",
       "description": "O processo da interface da janela principal falhou, fechando o Cindy. Quer diagnosticar a causa? Vamos preparar um rascunho de tarefa com os detalhes do encerramento e registos sem dados sensíveis para rever antes de enviar."
+    },
+    "rendererOom": {
+      "title": "O processo da interface do Cindy ficou sem memória",
+      "description": "Um processo da interface foi encerrado por falta de memória, fechando o Cindy. Quer diagnosticar a causa? Vamos preparar um rascunho de tarefa com os detalhes do encerramento e registos sem dados sensíveis para rever antes de enviar."
     },
     "diagnose": "Diagnosticar problema",
     "later": "Agora não",
