@@ -2,6 +2,7 @@ import {
   isCodexResumeNotReadyProjectionError,
   isWorkdirMissingProjectionError,
   readAgentInputTailRecovery,
+  readRemoteModelWindowRefusal,
 } from '@cindy/maker-shared/agent-input-projection';
 import { isAcpModelNotOfferedStartupError } from '@cindy/maker-shared/error-redaction';
 import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
@@ -9,31 +10,6 @@ import type { InputProjection } from './types';
 
 export const PI_IMAGE_INPUT_UNSUPPORTED_MARKER = '[PI_IMAGE_INPUT_UNSUPPORTED]';
 export const MODEL_IMAGE_INPUT_UNSUPPORTED_MARKER = '[MODEL_IMAGE_INPUT_UNSUPPORTED]';
-const TARGET_MODEL_WINDOW_UNVERIFIED_RE =
-  /^(?:\[PRECONDITION_FAILED\]\s*|PRECONDITION_FAILED:\s*)?target context window could not be verified(?: \([^()]*\))?; runtime selection was not changed(?!\w)/;
-const DIAGNOSTIC_MODEL = String.raw`(?:\[redacted\]|[A-Za-z0-9][\w.-]*(?:/[A-Za-z0-9][\w.-]*)*(?::[A-Za-z0-9][\w.-]*)?)`;
-const REMOTE_MODEL_WINDOW_REFUSAL_RE = new RegExp(
-  String.raw`^(?:\[PRECONDITION_FAILED\]\s*|PRECONDITION_FAILED:\s*)?Cannot switch (?:from (${DIAGNOSTIC_MODEL}) )?to (${DIAGNOSTIC_MODEL})\. `
-    + String.raw`(?:(The remote model catalog is stale)\. Select the previous model or retry after the catalog refreshes\.`
-    + String.raw`|(?:The target context window could not be verified in the remote catalog|(The remote catalog could not be checked))\. `
-    + String.raw`Select the previous model or one with a known context window\.)$`,
-);
-
-function modelWindowRefusal(error: string) {
-  const text = error.trim();
-  if (TARGET_MODEL_WINDOW_UNVERIFIED_RE.test(text)) {
-    return { key: 'message.queue.targetModelWindowUnverified', from: null, to: null } as const;
-  }
-  const match = REMOTE_MODEL_WINDOW_REFUSAL_RE.exec(text);
-  if (!match) return null;
-  const [, from, to, stale, unchecked] = match;
-  return {
-    key: stale ? 'message.queue.remoteModelCatalogStale'
-      : unchecked ? 'message.queue.remoteModelCatalogUnchecked' : 'message.queue.targetModelWindowUnverified',
-    from: from === '[redacted]' ? null : from,
-    to: to === '[redacted]' ? null : to,
-  } as const;
-}
 
 export function isPiImageInputUnsupportedProjectionError(error: string): boolean {
   return error.includes(PI_IMAGE_INPUT_UNSUPPORTED_MARKER);
@@ -79,14 +55,14 @@ export function inputProjectionErrorI18nKey(error: string, projection?: QueueErr
 
 export function inputProjectionErrorNotice(error: string, projection?: QueueErrorProjection): {
   key: InputProjectionErrorI18nKey | null;
-  windowRefusal?: ReturnType<typeof modelWindowRefusal>;
+  windowRefusal?: ReturnType<typeof readRemoteModelWindowRefusal>;
 } {
   if (isWorkdirMissingProjectionError(error)) return { key: 'message.queue.workdirMissing' };
   if (isCodexResumeNotReadyProjectionError(error)) return { key: 'message.queue.codexResumeNotReady' };
   if (isPiImageInputUnsupportedProjectionError(error)) return { key: 'message.queue.piImageInputUnsupported' };
   if (isModelImageInputUnsupportedProjectionError(error)) return { key: 'message.queue.modelImageInputUnsupported' };
-  const windowRefusal = modelWindowRefusal(error);
-  if (windowRefusal) return { key: windowRefusal.key, windowRefusal };
+  const windowRefusal = readRemoteModelWindowRefusal(error);
+  if (windowRefusal) return { key: `message.queue.${windowRefusal.reason}`, windowRefusal };
   if (isAcpModelNotOfferedStartupError(error)) return { key: 'message.queue.acpModelNotOffered' };
   const piCatalogMiss = /^LAZY_CREATE_FAILED: Model '[A-Za-z0-9][\w.-]*(?:\/[A-Za-z0-9][\w.-]*)*' is unavailable in the current Pi catalog\.(?: Choose a different model for this task\.)?(?![\s\S])/.test(error);
   const recovery = projection?.recovery;

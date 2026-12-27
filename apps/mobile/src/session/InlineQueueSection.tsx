@@ -1,3 +1,4 @@
+import { remoteModelWindowPair } from '@cindy/maker-shared/agent-input-projection';
 import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
 import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import { useDeadlineNow } from '@/hooks/useDeadlineNow';
@@ -157,9 +158,7 @@ export function InlineQueueSection({
   const { key: projectionErrorKey, windowRefusal } = projection.errorReason !== ACP_ACTION_REQUIRED_REASON && projection.error
     ? inputProjectionErrorNotice(projection.error, projection)
     : { key: null, windowRefusal: null };
-  const modelPair = windowRefusal && currentModel && pendingModel
-    && windowRefusal.from === currentModel && windowRefusal.to === pendingModel
-    ? `${currentModel} → ${pendingModel}\n` : '';
+  const modelPair = remoteModelWindowPair(windowRefusal, currentModel, pendingModel);
   const usageLimitResumeAt = projection.error && projection.usageLimitWait
     ? formatUsageLimitResumeAt(projection.usageLimitWait.resumeAt, i18n.resolvedLanguage || i18n.language)
     : null;
