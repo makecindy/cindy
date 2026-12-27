@@ -90,7 +90,7 @@ describe('reapproved member cleanup admission', () => {
     const startGate = new Promise<void>(resolve => { releaseStart = resolve; });
     let startEntered!: () => void;
     const starting = new Promise<void>(resolve => { startEntered = resolve; });
-    const makeHost = () => createRemoteAgentHost({
+    const makeHost = () => createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true, startHosted: async (input) => {
         startEntered();
         await startGate;
@@ -860,7 +860,7 @@ describe('shadow on the other computer', () => {
     write(path.join(first, file), 'first');
     write(path.join(second, file), 'second');
     const inputs: HostedStartInput[] = [];
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async (input) => {
         inputs.push(input);
@@ -914,7 +914,7 @@ describe('shadow on the other computer', () => {
     write(path.join(root, 'work', 'CLAUDE.md'), 'work rules');
 
     const inputs: HostedStartInput[] = [];
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async (input) => {
         inputs.push(input);
@@ -1018,7 +1018,7 @@ describe('shadow on the other computer', () => {
     const inputs: HostedStartInput[] = [];
     let stop!: () => void;
     const stopped = new Promise<void>((resolve) => { stop = resolve; });
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async (input) => {
         inputs.push(input);
@@ -1146,7 +1146,7 @@ describe('shadow on the other computer', () => {
     const inputs: HostedStartInput[] = [];
     let stop!: () => void;
     const stopped = new Promise<void>((resolve) => { stop = resolve; });
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async (input) => {
         inputs.push(input);
@@ -1307,7 +1307,7 @@ describe('shadow on the other computer', () => {
     const inputs: HostedStartInput[] = [];
     let stop!: () => void;
     const stopped = new Promise<void>((resolve) => { stop = resolve; });
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async (input) => {
         inputs.push(input);
@@ -1452,7 +1452,7 @@ describe('shadow on the other computer', () => {
     let releaseSend!: () => void;
     const sendGate = new Promise<void>((resolve) => { releaseSend = resolve; });
     let clock = 10_000;
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       now: () => clock,
       isAgentAvailable: () => true,
       startHosted: async (input) => {

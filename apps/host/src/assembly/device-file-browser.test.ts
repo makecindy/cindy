@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import fs from 'node:fs';
+import http from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,10 +13,11 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import WebSocket from 'ws';
 import { DeviceLinkClient, DL_SUBSCRIBE_CHANNEL, DL_UNSUBSCRIBE_CHANNEL, FILE_BROWSER_EVENT_CHANNEL,
   FILE_BROWSER_REMOTE_OP_CHANNEL as channel, fsWatchTopic, PROTOCOL_VERSION, sharedTaskGuestPeer } from '@cindy/device-link';
-import { commitVolatileAppSession, dataOwnerStorageKey, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
+import { activeOwnerScopeKey, commitVolatileAppSession, dataOwnerStorageKey, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { createInvokeRegistry } from '../../../desktop/src/main/device-link/invokeRegistryCore.js';
 import { setSharedTaskDispatchHost } from '../../../desktop/src/main/device-link/sharedTaskDispatch.js';
+import { flushMainLogSync, initLogger } from '../../../desktop/src/main/logger.js';
 import * as subscriptions from '../../../desktop/src/main/device-link/subscriptions.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
@@ -23,6 +25,7 @@ import { sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { normalizeWorkingDirForStorage } from '../../../desktop/src/shared/workingDir.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
+import { readAuthEndpoints } from '../auth/endpoints.mjs';
 import { holdError } from '../agent/profile-hold.js';
 import { createHostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
 import { createHostDeviceLink } from '../device-link.js';
@@ -31,9 +34,15 @@ import { startClassicDeviceLinkRelay } from '../test-support/classic-device-link
 import { registerDeviceFileBrowser, wireDeviceFileSource } from './device-file-browser.js';
 
 const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'device-files-')));
+const logDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'device-files-logs-')));
 const home = path.join(base, 'home');
 process.env.HOME = process.env.USERPROFILE = home;
-process.once('exit', () => fs.rmSync(base, { recursive: true, force: true }));
+process.once('exit', () => {
+  try { flushMainLogSync({ enterSyncMode: true }); } catch {}
+  try { fs.rmSync(base, { recursive: true, force: true }); } catch {}
+  try { fs.rmSync(logDir, { recursive: true, force: true }); } catch {}
+});
+initLogger({ logDir, level: 'debug', isPackaged: true, version: 'device-files' });
 
 const PRIVATE = 'marker-d3-private';
 const guestPeer = sharedTaskGuestPeer('shared', 'member', 'guest');
@@ -105,33 +114,86 @@ function fakeWatch(t: TestContext) {
   return watchers;
 }
 
-function routed(t: TestContext, w: World, rg = 'rg') {
+async function cloud(t: TestContext) {
+  const state = { reject: false, redirect: '', servers: [] as string[], gate: Promise.resolve() as Promise<unknown>, puts: [] as { key: string; body: Buffer }[],
+    issued: [] as string[], removed: [] as string[], aborted: [] as string[], owners: [] as string[], onBytes: () => {} };
+  const server = http.createServer(async (request, response) => {
+    const key = request.url!.slice(1);
+    const chunks: Buffer[] = [];
+    let aborted = false;
+    try {
+      for await (const chunk of request) { chunks.push(chunk); state.onBytes(); }
+    } catch { aborted = true; }
+    if (aborted || !request.complete) {
+      state.aborted.push(key);
+      return;
+    }
+    state.puts.push({ key, body: Buffer.concat(chunks) });
+    await state.gate;
+    if (state.redirect && request.method === 'PUT') return response.writeHead(303, { location: state.redirect }).end();
+    response.writeHead(state.reject ? 403 : 200).end(state.reject ? `<Error><Code>AccessDenied</Code><Key>${key}</Key></Error>` : '');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
+  const { port } = server.address() as { port: number };
+  const serverApi = async (_path: string, { method, body, baseUrl }: { method: string; body: { key: string }; baseUrl: string }) => {
+    assert.match(baseUrl, /^https:/);
+    state.owners.push(activeOwnerScopeKey());
+    state.servers.push(baseUrl);
+    if (method === 'DELETE') { state.removed.push(body.key); return { deleted: true }; }
+    const key = 'marker-d3-key-' + state.issued.length;
+    state.issued.push(key);
+    return { key, putUrl: `http://127.0.0.1:${port}/${key}`, expiresAt: '' };
+  };
+  return { account: { realm: resolveHostRegion() as string | null }, serverApi, state };
+}
+
+function pause(state: { gate: Promise<unknown> }) {
+  let resume = () => {};
+  state.gate = new Promise<void>(resolve => { resume = resolve; });
+  return () => resume();
+}
+
+type Transfer = { ok: boolean; state?: string; key?: string; message?: string; size?: number; uploaded?: number };
+async function settled(status: () => Promise<unknown>) {
+  for (let turn = 0; turn < 200_000; turn++) {
+    const reply = await status() as Transfer;
+    if (!reply.ok || reply.state !== 'uploading') return reply;
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  throw new Error('The upload did not settle');
+}
+
+function routed(t: TestContext, w: World, rg = 'rg', transfer: { account?: object; serverApi?: unknown } = {}) {
   const registry = createInvokeRegistry();
   const pushes: { payload: unknown; owner: unknown }[] = [];
   const state = { connection: {}, epoch: '1', held: null as string | null, generation: 0, enabled: true, trusted: true,
-    live: true, share: true, canWrite: true };
+    live: true, share: true, canWrite: true, settings: { status: 'ready', value: {} } as { status: string; value?: object } };
   const guest = { author: { sharedTaskId: 'shared', memberId: 'member', sessionId: 'task', accountId: 'other', displayName: 'Member' },
     isCurrent: () => state.share,
     authorize: (permission: string) => state.share && (permission === 'file.read' || (permission === 'file.write' && state.canWrite)) };
   setSharedTaskDispatchHost({ capturePeer: (id: string) => id === guestPeer ? guest : null } as never);
   const hold = () => state.held;
-  wireDeviceFileSource({ hostWriteRefusal: hold, agentGraph: { getRipgrepBinaryPath: () => rg } } as never);
+  wireDeviceFileSource({ hostWriteRefusal: hold, agentGraph: { getRipgrepBinaryPath: () => rg },
+    get account() { return transfer.account; }, serverApi: transfer.serverApi } as never);
   const files = registerDeviceFileBrowser({
     registry, profileDir: w.profileDir, hostWriteRefusal: hold, current: () => state.live,
     authority: {
-      controllerAllowed: id => id === 'phone' && state.trusted,
+      controllerAllowed: id => ['phone', 'tablet'].includes(id) && state.trusted,
       readDeviceLinkSettings: () => ({ remoteControlEnabled: state.enabled }),
       access: { deviceAccessGeneration: () => 0, isControllerAccessAllowed: () => true, remoteControlAccessGeneration: () => 0 },
       dispatch: {
         captureInboundController(id) {
           const link = state.connection;
-          return () => link === state.connection && (id === 'phone' || id === guestPeer);
+          return () => link === state.connection && ['phone', 'tablet', guestPeer].includes(id);
         },
         remoteInvokeEpoch: () => state.epoch,
       },
     },
     assertWritable() { if (state.held) throw holdError(state.held); },
     holdGeneration: () => state.generation,
+    inspectDeviceLinkSettings: () => state.settings as never,
     push: (_channel, payload, owner) => { pushes.push({ payload, owner }); },
   });
   t.after(files.dispose);
@@ -174,7 +236,7 @@ test('a paired phone browses, reads and edits a workspace, and nothing is served
   fs.writeFileSync(path.join(w.repo, 'logo.png'), Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'));
   await ok(call('thumbnail', { relPath: 'logo.png' }));
-  for (const op of ['fileUrl', 'exportFileStart', 'exportDirStart']) await refused(call(op), /REMOTE_UNSUPPORTED/);
+  for (const op of ['fileUrl', 'exportDirStart', 'exportDirStatus']) await refused(call(op), /REMOTE_UNSUPPORTED/);
   await refused(call('constructor'), /unknown op/);
   await refused(registry.dispatch(channel, [{ op: 'readFile', workdir: w.repo, relPath: 'note.txt' }]));
   await refused(call('readFile', {}, 'stranger'));
@@ -256,7 +318,7 @@ test('path escapes, sensitive files, the Cindy profile and hidden companion fold
   const w = setup(t);
   const { call } = routed(t, w);
   for (const relPath of ['../note.txt', 'outside/note.txt']) {
-    await refused(call('readFile', { relPath }), /escape|outside|READ_FAILED/i);
+    for (const op of ['readFile', 'exportFileStart']) await refused(call(op, { relPath }), /escape|outside|READ_FAILED/i);
     await refused(call('writeFile', { relPath, content: 'late' }), /escape|outside/i);
     await refused(call('deleteEntry', { relPath }), /escape|outside/i);
   }
@@ -276,7 +338,7 @@ test('path escapes, sensitive files, the Cindy profile and hidden companion fold
   }
   w.sql.prepare("INSERT INTO sessions(id,status,working_dir,source) VALUES('wide','idle',stored(?),'desktop')").run(w.root);
   for (const [workdir, relPath] of blocked) {
-    for (const op of ['readFile', 'stat', 'thumbnail', 'deleteEntry']) await refused(call(op, { workdir, relPath }));
+    for (const op of ['readFile', 'stat', 'thumbnail', 'exportFileStart', 'deleteEntry']) await refused(call(op, { workdir, relPath }));
     await refused(call('writeFile', { workdir, relPath, content: 'late' }));
     await refused(call('createFile', { workdir, relPath: relPath + '.new' }));
   }
@@ -308,6 +370,259 @@ test('path escapes, sensitive files, the Cindy profile and hidden companion fold
   assert.deepEqual(await names(w.root, 'team'), ['companion']);
 });
 
+test('a large or binary file is uploaded for the device that asked, and only that device can follow it', async t => {
+  const w = setup(t);
+  commitVolatileAppSession('cloud', 'A', true);
+  const { state: remote, ...transfer } = await cloud(t);
+  const region = resolveHostRegion() === 'cn' ? 'global' : 'cn';
+  transfer.account = { realm: null };
+  const { call, state } = routed(t, w, 'rg', transfer);
+  transfer.account = { realm: region };
+  const bytes = Buffer.from([0, 255, 13, 10, 0]);
+  fs.writeFileSync(path.join(w.repo, 'photo.png'), bytes);
+  const input = { relPath: 'photo.png', maxBytes: bytes.length, reusable: true };
+  const start = async (peer = 'phone', more: object = {}) => (await ok(call('exportFileStart', { ...input, ...more }, peer)) as never as { transferId: string }).transferId;
+  const follow = (transferId: string, peer = 'phone') => settled(() => call('exportFileStatus', { transferId }, peer));
+
+  const resume = pause(remote);
+  const first = await start();
+  assert.equal(await start(), first);
+  resume();
+  const done = await follow(first);
+  assert.deepEqual([done.state, done.key, done.size, done.uploaded], ['done', 'marker-d3-key-0', bytes.length, bytes.length]);
+  assert.deepEqual(remote.puts, [{ key: 'marker-d3-key-0', body: bytes }]);
+  await refused(call('exportFileStatus', { transferId: first }, 'tablet'), /unknown transfer/);
+  assert.equal((await follow(await start())).key, 'marker-d3-key-0');
+  assert.equal((await follow(await start('tablet'), 'tablet')).key, 'marker-d3-key-1');
+  assert.equal((await follow(await start('phone', { reusable: false }))).key, 'marker-d3-key-2');
+
+  await refused(call('exportFileStart', { ...input, maxBytes: bytes.length - 1 }), /REMOTE_FILE_TOO_LARGE/);
+  await refused(call('exportFileStart', { relPath: 'missing.png' }), /ENOENT/);
+  await refused(call('exportFileStart', input, 'stranger'));
+  for (const canWrite of [true, false]) {
+    state.canWrite = canWrite;
+    for (const op of ['exportFileStart', 'exportFileStatus']) await refused(call(op, { ...input, transferId: first }, guestPeer), /REMOTE_UNSUPPORTED/);
+  }
+  assert.equal(remote.issued.length, 3);
+  assert.notEqual(readAuthEndpoints(region).deviceLinkApiBaseUrl, readAuthEndpoints(resolveHostRegion()).deviceLinkApiBaseUrl);
+  assert.deepEqual([...new Set(remote.servers)], [readAuthEndpoints(region).deviceLinkApiBaseUrl]);
+
+  state.connection = {};
+  await refused(call('exportFileStatus', { transferId: first }), /unknown transfer/);
+  remote.reject = true;
+  const failed = await follow(await start());
+  assert.equal(failed.state, 'error');
+  assert.deepEqual(remote.removed, ['marker-d3-key-3']);
+  flushMainLogSync();
+  const logs = fs.readdirSync(logDir, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile())
+    .map(entry => fs.readFileSync(path.join(entry.parentPath, entry.name), 'utf8')).join('');
+  assert.match(logs, /uploaded size=5[^]*code=AccessDenied[^]*removed[^]*device file upload failed/);
+  assert.doesNotMatch(logs, /marker-d3/);
+});
+
+test('an upload rechecks maxBytes on the actual file, never follows redirects, and rejects protected symlinks or backslash bypasses', async t => {
+  const w = setup(t);
+  commitVolatileAppSession('cloud', 'A', true);
+  const { state: remote, ...transfer } = await cloud(t);
+  const { call } = routed(t, w, 'rg', transfer);
+  const send = async (input: object) => {
+    const started = await ok(call('exportFileStart', input)) as never as { transferId: string };
+    return settled(() => call('exportFileStatus', started));
+  };
+  fs.writeFileSync(path.join(w.repo, 'src', 'note.txt'), 'nested');
+  if (process.platform !== 'win32') {
+    fs.symlinkSync(path.join(w.companion, 'note.txt'), path.join(w.repo, 'src\\note.txt'));
+    fs.symlinkSync(path.join(w.companion, 'note.txt'), path.join(w.repo, 'direct-companion.txt'));
+    fs.symlinkSync(path.join(w.ssh, 'note.txt'), path.join(w.repo, 'direct-ssh.txt'));
+    await refused(call('exportFileStart', { relPath: 'direct-companion.txt' }));
+    await refused(call('exportFileStart', { relPath: 'direct-ssh.txt' }));
+  }
+  assert.equal((await send({ relPath: 'src\\note.txt' })).state, 'done');
+  assert.equal(String(remote.puts[0]?.body), 'nested');
+
+  const pub = path.join(w.root, 'public');
+  fs.mkdirSync(pub, { recursive: true });
+  fs.writeFileSync(path.join(pub, 'open.txt'), 'visible');
+  const { root: fsRoot } = path.parse(w.companion);
+  const fromRoot = path.relative(fsRoot, w.companion).split(path.sep).join('/');
+  fs.mkdirSync(path.join(w.root, fromRoot), { recursive: true });
+  fs.writeFileSync(path.join(w.root, fromRoot, 'open.txt'), 'visible-drive');
+  for (const [relPath, expected] of [
+    ['team/companion/..\\..\\public\\x/../open.txt', 'visible'],
+    [`./${fsRoot[0] === '/' ? 'C' : fsRoot[0]}:/../${fromRoot}/open.txt`, 'visible-drive'],
+  ] as const) {
+    const before = remote.puts.length;
+    assert.equal((await send({ workdir: w.root, relPath })).state, 'done', relPath);
+    assert.equal(String(remote.puts[before]?.body), expected, relPath);
+  }
+  await refused(call('exportFileStart', { workdir: w.root, relPath: 'team\\companion\\note.txt' }));
+
+  const growing = path.join(w.repo, 'growing.bin');
+  fs.writeFileSync(growing, '1234');
+  const origStat = fs.promises.stat;
+  let grew = false;
+  const issuedBefore = remote.issued.length;
+  fs.promises.stat = (async (...args: Parameters<typeof origStat>) => {
+    const st = await origStat(...args);
+    if (!grew && String(args[0]) === growing) {
+      grew = true;
+      fs.writeFileSync(growing, '0123456789abcdef');
+    }
+    return st;
+  }) as never;
+  syncBuiltinESMExports();
+  try {
+    const grown = await send({ relPath: 'growing.bin', maxBytes: 6 });
+    assert.equal(grown.state, 'error');
+    assert.match(grown.message ?? '', /REMOTE_FILE_TOO_LARGE/);
+    assert.equal(grown.key, undefined);
+    assert.equal(grew, true);
+    assert.equal(remote.issued.length, issuedBefore);
+  } finally {
+    fs.promises.stat = origStat;
+    syncBuiltinESMExports();
+  }
+
+  remote.redirect = '/elsewhere';
+  assert.equal((await send({ relPath: 'note.txt' })).state, 'error');
+});
+
+test('uploads are refused and running ones stop when encryption or a private relay is required', async t => {
+  const w = setup(t);
+  commitVolatileAppSession('cloud', 'A', true);
+  const { state: remote, ...transfer } = await cloud(t);
+  const { call, state } = routed(t, w, 'rg', transfer);
+  const relay = ownerScopedUserDataPath('device-link-relay', 'config.json');
+  const using = (text: string) => { fs.mkdirSync(path.dirname(relay), { recursive: true }); fs.writeFileSync(relay, text); };
+  const ready = state.settings;
+  for (const [refuse, reason] of [
+    [() => { state.settings = { status: 'ready', value: { agentNetEnabled: true, agentNetOnlyEncrypted: true } }; }, /encrypted-only-required/],
+    [() => { state.settings = { status: 'unavailable' }; }, /settings-unavailable/],
+    [() => using('{"active":{"relayId":"own"}}'), /private-relay-active/],
+    [() => using('{'), /private-relay-unreadable/],
+  ] as const) {
+    const resume = pause(remote);
+    const issued = remote.issued.length;
+    const { transferId } = await ok(call('exportFileStart')) as never as { transferId: string };
+    await until(() => remote.puts.length === remote.issued.length && remote.issued.length > issued);
+    refuse();
+    await refused(call('exportFileStart'), reason);
+    await refused(call('exportFileStatus', { transferId }), /unknown transfer/);
+    await ok(call('readFile'));
+    resume();
+    await until(() => remote.removed.at(-1) === remote.issued.at(-1));
+    assert.equal(remote.issued.length, issued + 1);
+    state.settings = ready;
+    fs.rmSync(relay, { force: true });
+  }
+  state.settings = { status: 'ready', value: { agentNetEnabled: false, agentNetOnlyEncrypted: true } };
+  remote.gate = Promise.resolve();
+  const allowed = await ok(call('exportFileStart'));
+  assert.equal((await settled(() => call('exportFileStatus', allowed))).state, 'done');
+});
+
+test('an upload is discarded when its link, sign-in, account or hold generation ends', async t => {
+  const w = setup(t);
+  commitVolatileAppSession('cloud', 'A', true);
+  const { state: remote, ...transfer } = await cloud(t);
+  const { call, state, files } = routed(t, w, 'rg', transfer);
+  state.held = 'handing over';
+  await refused(call('exportFileStart'), /handing over/);
+  state.held = null;
+  await refused(call('exportFileStart', {}, 'phone', () => { state.generation++; }), /PRECONDITION_FAILED/);
+  assert.deepEqual(remote.issued, []);
+  const begin = async () => {
+    const resume = pause(remote);
+    const { transferId } = await ok(call('exportFileStart')) as never as { transferId: string };
+    await until(() => remote.puts.length === remote.issued.length && remote.issued.length > remote.removed.length);
+    return { transferId, resume, key: remote.issued.at(-1)! };
+  };
+  for (const change of [
+    () => { state.connection = {}; },
+    () => { state.epoch += '1'; },
+    () => { state.enabled = false; },
+    () => { state.trusted = false; },
+    () => { state.live = false; },
+    () => { state.held = 'handing over'; },
+    () => { state.generation++; },
+    () => { setCurrentDbClient(createDbClientForHandle({ db: w.sql, drizzle: drizzle(w.sql) as never }), 'A'); },
+  ]) {
+    const { transferId, resume, key } = await begin();
+    change();
+    await refused(call('exportFileStatus', { transferId }), /unknown transfer|PERMISSION_DENIED/);
+    resume();
+    await until(() => remote.removed.at(-1) === key);
+    state.enabled = state.trusted = state.live = true;
+    state.held = null;
+    setCurrentDbClient(w.db, 'A');
+    assert.notEqual((await settled(() => call('exportFileStatus', { transferId }))).state, 'done');
+  }
+  const closing = await begin();
+  files.dispose();
+  closing.resume();
+  await until(() => remote.removed.at(-1) === closing.key);
+  assert.equal(remote.removed.length, remote.issued.length);
+});
+
+test('an upload from the previous account never reaches the server as the next one', async t => {
+  const w = setup(t);
+  commitVolatileAppSession('cloud', 'A', true);
+  const { state: remote, ...transfer } = await cloud(t);
+  const { call } = routed(t, w, 'rg', transfer);
+  const owner = activeOwnerScopeKey();
+  const resume = pause(remote);
+  const { transferId } = await ok(call('exportFileStart')) as never as { transferId: string };
+  await until(() => remote.puts.length === 1);
+  commitVolatileAppSession('cloud', 'B', true);
+  setCurrentDbClient(w.db, 'B');
+  await refused(call('exportFileStatus', { transferId }), /unknown transfer/);
+  resume();
+  remote.gate = Promise.resolve();
+  const next = await ok(call('exportFileStart')) as never as { transferId: string };
+  assert.equal((await settled(() => call('exportFileStatus', next))).key, 'marker-d3-key-1');
+  assert.deepEqual(remote.owners, [owner, activeOwnerScopeKey()]);
+  assert.deepEqual(remote.removed, []);
+});
+
+test('a small file upload stops mid-stream when encryption becomes required, held or the account changes', async t => {
+  const w = setup(t);
+  commitVolatileAppSession('cloud', 'A', true);
+  const ownerA = activeOwnerScopeKey();
+  const { state: remote, ...transfer } = await cloud(t);
+  const { call, state } = routed(t, w, 'rg', transfer);
+  const ready = state.settings;
+  const small = path.join(w.repo, 'small.bin');
+  fs.writeFileSync(small, Buffer.alloc(16 << 20));
+
+  remote.onBytes = () => { state.settings = { status: 'ready', value: { agentNetEnabled: true, agentNetOnlyEncrypted: true } }; };
+  const encrypted = await ok(call('exportFileStart', { relPath: 'small.bin' })) as never as { transferId: string };
+  await until(() => remote.removed.includes('marker-d3-key-0'));
+  assert.equal(remote.puts.some(entry => entry.key === 'marker-d3-key-0'), false, 'small upload finished instead of stopping mid-stream');
+  await refused(call('exportFileStatus', encrypted), /unknown transfer/);
+
+  state.settings = ready;
+  remote.onBytes = () => { state.held = 'handing over'; };
+  const held = await ok(call('exportFileStart', { relPath: 'small.bin' })) as never as { transferId: string };
+  await until(() => remote.removed.includes('marker-d3-key-1'));
+  assert.equal(remote.puts.some(entry => entry.key === 'marker-d3-key-1'), false, 'held small upload finished instead of stopping mid-stream');
+  await refused(call('exportFileStatus', held), /unknown transfer/);
+
+  state.held = null;
+  remote.onBytes = () => {
+    commitVolatileAppSession('cloud', 'B', true);
+    setCurrentDbClient(w.db, 'B');
+  };
+  const switched = await ok(call('exportFileStart', { relPath: 'small.bin' })) as never as { transferId: string };
+  await until(() => remote.aborted.includes('marker-d3-key-2'));
+  assert.equal(remote.puts.some(entry => entry.key === 'marker-d3-key-2'), false, 'account-switched small upload finished instead of stopping mid-stream');
+  await refused(call('exportFileStatus', switched), /unknown transfer/);
+  remote.onBytes = () => {};
+  const next = await ok(call('exportFileStart', { relPath: 'note.txt' })) as never as { transferId: string };
+  assert.equal((await settled(() => call('exportFileStatus', next))).key, 'marker-d3-key-3');
+  assert.deepEqual(remote.owners, [ownerA, ownerA, ownerA, ownerA, ownerA, activeOwnerScopeKey()]);
+  assert.deepEqual(remote.removed, ['marker-d3-key-0', 'marker-d3-key-1']);
+});
+
 test('a thumbnail shows the image that was checked, however its path is written', async t => {
   const w = setup(t);
   const { call } = routed(t, w);
@@ -325,15 +640,22 @@ test('a thumbnail shows the image that was checked, however its path is written'
     image(path.join(workdir, fromRoot), 8);
     const up = relative.split('/').map(() => '..').join('\\');
     await refused(call('thumbnail', { workdir, relPath: `${relative}/photo.svg` }, peer));
-    for (const relPath of ['public/photo.svg', `${relative}/${up}\\public\\x/../photo.svg`, `./${root[0] === '/' ? 'C' : root[0]}:/../${fromRoot}/photo.svg`]) {
+    const mixed = `${relative}/${up}\\public\\x/../photo.svg`;
+    for (const relPath of ['public/photo.svg', ...(process.platform === 'win32' ? [mixed] : []), `./${root[0] === '/' ? 'C' : root[0]}:/../${fromRoot}/photo.svg`]) {
       const { width } = await ok(call('thumbnail', { workdir, relPath }, peer)) as unknown as { width: number };
       assert.equal(width, 8, relPath);
     }
     if (process.platform === 'win32') continue;
-    fs.rmSync(path.join(workdir, 'public\\photo.svg'), { force: true });
-    fs.symlinkSync(path.join(dir, 'photo.svg'), path.join(workdir, 'public\\photo.svg'));
-    const { width } = await ok(call('thumbnail', { workdir, relPath: 'public\\photo.svg' }, peer)) as unknown as { width: number };
-    assert.equal(width, 8, 'a file whose own name has a backslash');
+    await refused(call('thumbnail', { workdir, relPath: mixed }, peer));
+    const relPath = 'public\\photo.svg';
+    const literal = path.join(workdir, relPath);
+    fs.writeFileSync(literal, '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="4"><rect width="16" height="4"/></svg>');
+    const { width } = await ok(call('thumbnail', { workdir, relPath }, peer)) as unknown as { width: number };
+    assert.equal(width, 16, relPath);
+    fs.unlinkSync(literal);
+    fs.symlinkSync(path.join(dir, 'photo.svg'), literal);
+    await refused(call('thumbnail', { workdir, relPath }, peer));
+    fs.unlinkSync(literal);
   }
 });
 
@@ -397,7 +719,7 @@ test('protected symlinks neither consume maxEntries nor leak docMode across phon
 test('RIPGREP_CONFIG_PATH with --follow cannot traverse workspace symlinks into protected folders across phone, writable guest and read-only guest', { skip: !REAL_RG }, async t => {
   const w = setup(t);
   const { call, state } = routed(t, w, REAL_RG!);
-  fs.rmSync(path.join(w.repo, 'outside'), { force: true });
+  fs.unlinkSync(path.join(w.repo, 'outside'));
   const leak = 'marker-rg-follow-secret-99123';
   const inner = path.join(w.repo, 'inner');
   fs.mkdirSync(inner, { recursive: true });
@@ -560,6 +882,7 @@ test('every known Cindy profile dir is blocked across phone, writable guest and 
       const rel = name.split(path.sep).join('/');
       const fileRel = `${rel}/cindy-A.db`;
       await refused(call('readFile', { workdir: w.root, relPath: fileRel }, peer));
+      await refused(call('exportFileStart', { workdir: w.root, relPath: fileRel }, peer), peer === guestPeer ? /REMOTE_UNSUPPORTED/ : /PERMISSION_DENIED/);
       await refused(call('writeFile', { workdir: w.root, relPath: fileRel, content: 'overwrite' }, peer));
       await refused(call('createFile', { workdir: w.root, relPath: `${rel}/injected.txt` }, peer));
       await refused(call('renameEntry', { workdir: w.root, fromRel: fileRel, toRel: 'plain/stolen.db' }, peer));
@@ -660,6 +983,7 @@ test('inside a profile only the four workspace layouts for the active owner are 
     fs.writeFileSync(path.join(dir, 'secret.txt'), PRIVATE);
     add.run(id, dir);
     await refused(call('readFile', { workdir: dir, relPath: 'secret.txt' }));
+    await refused(call('exportFileStart', { workdir: dir, relPath: 'secret.txt' }));
     await refused(call('writeFile', { workdir: dir, relPath: 'secret.txt', content: 'tampered' }));
     await refused(call('createFile', { workdir: dir, relPath: 'new.txt' }));
     await refused(call('renameEntry', { workdir: dir, fromRel: 'secret.txt', toRel: 'moved.txt' }));
@@ -736,7 +1060,8 @@ test('file lists and searches leave out sensitive, profile and hidden files belo
   fs.mkdirSync(accented);
   w.sql.prepare("INSERT INTO sessions(id,status,working_dir,source) VALUES('accented','idle',stored(?),'bot')").run(accented);
   const names = ['home/.ssh/note.txt', ...[accented, w.companion, w.profileDir, w.plain].map(dir => path.join(path.relative(base, dir), 'note.txt'))];
-  const search = (honours: boolean) => fs.writeFileSync(rg, `#!${process.execPath}
+  fs.writeFileSync(rg, `#!/bin/sh\nexec '${process.execPath.replaceAll("'", "'\\''")}' "$0.cjs" "$@"\n`, { mode: 0o755 });
+  const search = (honours: boolean) => fs.writeFileSync(`${rg}.cjs`, `
 const args = process.argv.slice(2);
 const ascii = text => text.replace(/[A-Z]/g, letter => letter.toLowerCase());
 const left = ${honours} ? args.filter(arg => arg.startsWith('!/')).map(arg => ascii(arg.slice(2))) : [];
@@ -744,7 +1069,7 @@ require('node:fs').writeFileSync(${JSON.stringify(rg)} + '.left', args.filter(ar
 const names = ${JSON.stringify(names)}.filter(name => !left.some(dir => (ascii(name) + '/').startsWith(dir + '/')));
 process.stdout.write(args[0] === '--files' ? names.map(name => './' + name + '\\0').join('') : names.map(name =>
   JSON.stringify({ type: 'match', data: { path: { text: ${JSON.stringify(base)} + '/' + name }, lines: { text: 'hit' }, line_number: 1, submatches: [] } }) + '\\n').join(''));
-`, { mode: 0o755 });
+`);
   const { call } = routed(t, w, rg);
   for (const honours of [false, true]) {
     search(honours);
@@ -872,7 +1197,9 @@ test('a real phone link reads, is refused while held, receives changes and relea
   const watchers = fakeWatch(t);
   let held: string | null = null;
   const hold = () => held;
-  wireDeviceFileSource({ hostWriteRefusal: hold, agentGraph: { getRipgrepBinaryPath: () => 'rg' } } as never);
+  commitVolatileAppSession('cloud', 'A', true);
+  const { state: remote, ...transfer } = await cloud(t);
+  wireDeviceFileSource({ hostWriteRefusal: hold, agentGraph: { getRipgrepBinaryPath: () => 'rg' }, ...transfer } as never);
   const relay = await startClassicDeviceLinkRelay({ devices: ['host', 'phone'] } as never);
   const unused = async () => { throw new Error('Not part of this test'); };
   const host = createHostDeviceLink({
@@ -901,6 +1228,13 @@ test('a real phone link reads, is refused while held, receives changes and relea
   await refused(invoke('writeFile', { content: 'late' }), /handing over/);
   held = null;
   assert.equal(fs.readFileSync(w.note, 'utf8'), PRIVATE);
+  const unwrapped = async (op: string, input?: object) => (await invoke(op, input) as { result: unknown }).result;
+  const exported = await ok(unwrapped('exportFileStart')) as never as { transferId: string };
+  assert.equal((await settled(() => unwrapped('exportFileStatus', exported))).key, 'marker-d3-key-0');
+  assert.equal(remote.puts[0].body.toString(), PRIVATE);
+  const resume = pause(remote);
+  await ok(unwrapped('exportFileStart'));
+  await until(() => remote.puts.length === 2);
   const events: unknown[] = [];
   phone.onFrame(env => {
     const push = env.payload as { channel?: string; payload?: unknown };
@@ -918,4 +1252,6 @@ test('a real phone link reads, is refused while held, receives changes and relea
   await until(() => watchers.length === 2);
   phone.closeLink('host', 'user');
   await until(() => watchers[1].closed);
+  resume();
+  await until(() => remote.removed.length === 1);
 });

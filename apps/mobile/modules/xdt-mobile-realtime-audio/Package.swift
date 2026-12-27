@@ -23,5 +23,10 @@ let package = Package(
       dependencies: ["XdtRealtimeAudioRecovery"],
       path: "tests"
     ),
+    .testTarget(
+      name: "XdtAudioCaptureTests",
+      path: "capture-tests",
+      linkerSettings: [.linkedFramework("AVFoundation")]
+    ),
   ]
 )

@@ -869,21 +869,25 @@ function botsReplaceCanonicalSession(
   return db.transaction(() => {
     const bot = db
       .prepare(
-        `SELECT status, current_version AS currentVersion
+        `SELECT status, current_version AS currentVersion, canonical_session_id AS canonicalSessionId
       FROM bot_profiles WHERE id = ?`,
       )
-      .get(botId) as { status: string; currentVersion: number } | undefined;
+      .get(botId) as { status: string; currentVersion: number; canonicalSessionId: string | null } | undefined;
     if (!bot) throw Object.assign(new Error('Bot 不存在'), { code: 'NOT_FOUND' });
     if (bot.status !== 'active')
       throw Object.assign(new Error('Bot 已暂停，不能创建新的任务'), {
         code: 'PRECONDITION_FAILED',
       });
-    const canonicalLink = db
+    const canonicalLinks = db
       .prepare(
-        `SELECT session_id AS sessionId FROM bot_session_links
-      WHERE bot_id = ? AND role = 'canonical'`,
+        `SELECT session_id AS sessionId, profile_version AS profileVersion, archived_at AS archivedAt
+      FROM bot_session_links WHERE bot_id = ? AND role = 'canonical' LIMIT 2`,
       )
-      .get(botId) as { sessionId: string } | undefined;
+      .all(botId) as Array<{ sessionId: string; profileVersion: number; archivedAt: number | null }>;
+    if (canonicalLinks.length > 1) {
+      throw Object.assign(new Error('Bot 存在多个 canonical link，拒绝自动选择'), { code: 'PRECONDITION_FAILED' });
+    }
+    const [canonicalLink] = canonicalLinks;
     const canonicalSessionId = canonicalLink?.sessionId ?? null;
     if (canonicalSessionId !== expectedCanonical) {
       return { created: false, canonicalSessionId, archivedCanonicalSessionId: null };
@@ -907,6 +911,20 @@ function botsReplaceCanonicalSession(
           .get(canonicalSessionId) as { source: string; status: string } | undefined)
       : undefined;
     if (previousSession && previousSession.status !== 'deleted') {
+      if (previousSession.status === 'archived') {
+        if (bot.canonicalSessionId !== canonicalSessionId || canonicalLink?.archivedAt !== null
+          || canonicalLink.profileVersion !== expectedVersion) {
+          throw Object.assign(new Error('Bot 主任务关联已变化，请刷新后重试'), { code: 'PRECONDITION_FAILED' });
+        }
+        const restored = db.prepare(`UPDATE sessions SET status = 'active', archived_at = NULL,
+          snoozed_until = NULL, snoozed_at = NULL, updated_at = ?
+          WHERE id = ? AND status = 'archived' AND source = 'bot'
+            AND orca_role IS NOT 'worker' AND orca_remote_lead IS NULL AND side_chat_close_pending = 0`)
+          .run(now, canonicalSessionId);
+        if (!restored.changes) {
+          throw Object.assign(new Error('Bot 主任务无法恢复'), { code: 'PRECONDITION_FAILED' });
+        }
+      }
       return { created: false, canonicalSessionId, archivedCanonicalSessionId: null };
     }
     insertBotSession(db, { ...s, id: sessionId, parentSessionId: null });
@@ -4483,6 +4501,12 @@ function embeddingRecordFailures(db: Database.Database, args: unknown): { failCo
   const errMsg = truncate(expectString(payload.errMsg, 'errMsg'), 2000);
   const now = expectNumber(payload.now, 'now');
   const terminal = payload.terminal === true;
+  const deferOffline = !terminal && payload.offline === true ? db.prepare(
+    `UPDATE embedding_jobs
+        SET scheduled_at = ? + CASE WHEN instr(last_error, '[NETWORK_ERROR]') = 1 THEN 300000 ELSE 30000 END,
+            last_error = ?
+      WHERE rowid = ? AND status = 'pending'`,
+  ) : null;
   const updReschedule = db.prepare(
     `UPDATE embedding_jobs
         SET attempts = ?, last_error = ?, scheduled_at = ?
@@ -4498,6 +4522,10 @@ function embeddingRecordFailures(db: Database.Database, args: unknown): { failCo
     for (const rawJob of jobs) {
       const job = asRecord(rawJob, 'failure job');
       const rowid = expectNumber(job.rowid, 'job.rowid');
+      if (deferOffline) {
+        deferOffline.run(now, errMsg, rowid);
+        continue;
+      }
       const nextAttempts = expectNumber(job.attempts, 'job.attempts') + 1;
       if (terminal || nextAttempts >= MAX_ATTEMPTS) {
         updFail.run(nextAttempts, errMsg, rowid);

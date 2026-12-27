@@ -881,7 +881,7 @@ function estimateMobileItemLead(
     return { heightPx: 48 + Math.max(1, childCount) * 48, reliable: false };
   }
 
-  if (item.type === 'fork_origin') {
+  if (item.type === 'fork_origin' || item.type === 'history_gap') {
     return { heightPx: 32, reliable: true };
   }
 

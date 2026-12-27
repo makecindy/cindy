@@ -364,7 +364,7 @@ describe('delivery-path wiring (source contract)', () => {
     expect(pluginDispatch).toContain(
       'sourcePlugin: { pluginId, ...(pluginName ? { name: pluginName } : {}), ...(sourceRelay ? { relay: sourceRelay } : {}) }',
     );
-    expect(pluginDispatch).toContain('const sourceRelay = readMessageSourcePluginRelay(relay);');
+    expect(pluginDispatch).toContain('const sourceRelay = readMessageSourcePluginRelay(relay)');
     expect(pluginDispatch).toContain('sanitizeSourceName(getInstalledGhostName(pluginId))');
     expect(pluginDispatch).not.toContain('origin:');
   });

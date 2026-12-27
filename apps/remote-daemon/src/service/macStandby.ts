@@ -200,6 +200,20 @@ async function readyInstance(paths: RemoteDaemonPaths, versionDir: string) {
   }
 }
 
+export async function bootstrapAfterMacBootout({ runCommand, domain, spec }: MacJob, authorized: () => boolean) {
+  for (const backoff of [0, 100, 300, 600, 1000]) {
+    if (backoff) await delay(backoff);
+    if (!authorized()) return false;
+    try {
+      await runCommand('launchctl', ['bootstrap', domain, spec.unitPath]);
+      return true;
+    } catch (error) {
+      if (!(error instanceof Error && 'code' in error && error.code === 5) || backoff === 1000) throw error;
+    }
+  }
+  return false;
+}
+
 export async function migrateMacStandby(options: {
   daemonRoot: string;
   homeDir: string;
@@ -223,19 +237,7 @@ export async function migrateMacStandby(options: {
   if (!authorized()) return 'retry';
   const status = await inspectJob(job);
   if (status.state !== 'running') return 'retry';
-  const bootstrap = async () => {
-    for (const backoff of [0, 100, 300, 600, 1000]) {
-      if (backoff) await delay(backoff);
-      if (!authorized()) return false;
-      try {
-        await runCommand('launchctl', ['bootstrap', domain, spec.unitPath]);
-        return true;
-      } catch (error) {
-        if (!(error instanceof Error && 'code' in error && error.code === 5) || backoff === 1000) throw error;
-      }
-    }
-    return false;
-  };
+  const bootstrap = () => bootstrapAfterMacBootout(job, authorized);
   if (!status.nodeJob) {
     if (await hasPermissionIcon(path.join(paths.stateDir, BUNDLE)) ||
         !await hasPermissionIcon(path.join(paths.currentLink, BUNDLE))) return 'current';

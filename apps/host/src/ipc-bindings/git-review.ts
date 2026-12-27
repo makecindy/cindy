@@ -50,6 +50,7 @@ import type {
   ReviewData,
   ReviewDirtySummary,
   ReviewFileDiffData,
+  ReviewFileDiffRequest,
   ReviewImagePreviewData,
   ReviewImagePreviewSide,
   ReviewMarkdownPreviewData,
@@ -76,6 +77,19 @@ export interface GitReviewReadDeps extends GitReadOwnerChecks {
   getWorktree(): Pick<GitWorktreeLifecycleReads, 'getForSession'>;
   getSshPool?(): GitReviewSshPool | null;
   bindReviewRoot?(dir: string): void;
+  filterStatus?(status: ReviewStatus, ctx: HostIpcHandlerContext): Promise<ReviewStatus>;
+  filterDiffs?(
+    scope: ReviewScope,
+    status: ReviewStatus,
+    diffs: ReviewData['diffs'],
+    ctx: HostIpcHandlerContext,
+  ): Promise<ReviewData['diffs']>;
+  canReadFileDiff?(scope: ReviewScope, request: ReviewFileDiffRequest, ctx: HostIpcHandlerContext): Promise<boolean>;
+  filterFileDiff?(
+    result: ReviewFileDiffData,
+    request: ReviewFileDiffRequest,
+    ctx: HostIpcHandlerContext,
+  ): Promise<ReviewFileDiffData>;
 }
 
 type Fields = Readonly<Record<string, 'optional' | 'required'>>;
@@ -333,9 +347,15 @@ export function createGitReviewReadOperation(deps: GitReviewReadDeps, sources: G
             sessionId === input.sessionId ? row : await readSessionRow(admission, sessionId),
             sessionId, supportedVcs, admission, ctx, deadlineAtMs,
             sessionId === input.sessionId ? extraRoots : undefined),
-          readStatus: scope => scope.vcs === 'svn' ? readSvnStatus(scope) : readStatus(scope),
-          readDiffs: (scope, status, options) => scope.vcs === 'svn'
-            ? readSvnDiffs(scope, status, options) : readDiffs(scope, status, options),
+          readStatus: async scope => {
+            const status = scope.vcs === 'svn' ? await readSvnStatus(scope) : await readStatus(scope);
+            return deps.filterStatus ? deps.filterStatus(status, ctx) : status;
+          },
+          readDiffs: async (scope, status, options) => {
+            const diffs = scope.vcs === 'svn'
+              ? await readSvnDiffs(scope, status, options) : await readDiffs(scope, status, options);
+            return deps.filterDiffs ? deps.filterDiffs(scope, status, diffs, ctx) : diffs;
+          },
         };
         if (row?.remoteHostId && remoteRefusal) throwIpcError('PRECONDITION_FAILED', remoteRefusal);
         if (row?.remoteHostId) {
@@ -375,7 +395,21 @@ export function gitReviewIpcBindings(deps: GitReviewReadDeps, sources: GitReview
     'git-review:commits': (args, ctx) => review(ctx, 'git', () => parseCommitsPayload(args[0]),
       ({ sessionId, baseRef }, reviewDeps) => readReviewCommits(sessionId, baseRef, reviewDeps)),
     'git-review:file-diff': (args, ctx) => review(ctx, 'git-and-svn', () => parseFileDiffPayload(args[0]),
-      ({ sessionId, request }, reviewDeps) => readReviewFileDiff(sessionId, request, reviewDeps)),
+      async ({ sessionId, request }, reviewDeps) => {
+        if (!deps.canReadFileDiff && !deps.filterFileDiff) {
+          return readReviewFileDiff(sessionId, request, reviewDeps);
+        }
+        const scope = await reviewDeps.resolveScope(sessionId);
+        if (scope.disabledReason || !scope.repoRoot) return { scope, diff: null };
+        if (deps.canReadFileDiff && !(await deps.canReadFileDiff(scope, request, ctx))) {
+          return { scope, diff: null };
+        }
+        const result = await readReviewFileDiff(sessionId, request, {
+          ...reviewDeps,
+          resolveScope: async resolvedId => resolvedId === sessionId ? scope : reviewDeps.resolveScope(resolvedId),
+        });
+        return deps.filterFileDiff ? deps.filterFileDiff(result, request, ctx) : result;
+      }),
     'git-review:get': (args, ctx) => review(ctx, 'git-and-svn', () => parseReviewDataPayload(args[0]),
       ({ sessionId, options }, reviewDeps) => readReviewData(sessionId, options, reviewDeps)),
     'git-review:image-preview': (args, ctx) => review(ctx, 'git', () => parseImagePreviewPayload(args[0]),

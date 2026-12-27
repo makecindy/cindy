@@ -690,7 +690,9 @@
     "cameraNeeded": "スキャンにはカメラが必要です",
     "grantCamera": "カメラを許可",
     "openSettings": "設定を開く",
-    "wrongCode": "Cindy のログインコードではありません"
+    "wrongCode": "Cindy のログインコードではありません",
+    "switchMessage": "続けると、このスマホはその PC でログイン中のアカウントに切り替わります。自分の PC で始めた操作でなければ、キャンセルしてください。",
+    "switchDevice": "リンクに記載された PC 名（未確認）：{{name}}"
   },
   "voice": {
     "sectionTitle": "音声",

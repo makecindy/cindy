@@ -5,12 +5,19 @@ import { listMessagesFor } from '@/lib/makerTransport';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { emitPatch as emitSessionPatch } from '@/lib/sessionsBus';
 import {
-  saveDraft as saveComposerDraft,
+  areAttachedFileSnapshotsEqual,
+  captureDraftRecoveryScope,
+  draftHasContent,
   plainTextToTiptapDoc,
-  clearComposerVoiceDictation,
+  tiptapDocHasContent,
+  type ComposerDraft,
 } from '@/lib/composerDraftStore';
 import { parseChatQuoteSegments } from '@/lib/chatQuotes';
-import { quoteSegmentsToComposerDocument } from '@/lib/composerQuoteDocument';
+import { insertComposerDocumentForRestore } from '@/lib/composerListDocument';
+import {
+  prependLegacyQuotesToComposerDocument,
+  quoteSegmentsToComposerDocument,
+} from '@/lib/composerQuoteDocument';
 import type { JSONContent } from '@tiptap/core';
 import { expandGhostCommand } from '@/cindy-brain/ghostCommand';
 import { filterGhostsForWorkdir } from '@/cindy-brain/ghostWorkdirFilter';
@@ -41,6 +48,8 @@ export interface CommitEditAndResendOptions {
   onSessionRunning?: () => void;
 }
 
+export type DraftRecoveryScope = ReturnType<typeof captureDraftRecoveryScope>;
+
 export interface CommitEditAndResendDeps {
   rewindCommit: (
     sessionId: string,
@@ -50,15 +59,77 @@ export interface CommitEditAndResendDeps {
   emitPatch: typeof emitSessionPatch;
   dropMessagesFromClientId: (sessionId: string, clientId: string) => void;
   sendMessage: typeof makerChatStore.sendMessage;
+  captureDraftRecovery?: (sessionId: string) => DraftRecoveryScope;
   saveDraftFallback: (
     sessionId: string,
     document: JSONContent | null,
     attachments: AttachedFile[],
+    recoveryScope?: DraftRecoveryScope,
   ) => void;
   hasPendingQueue: (sessionId: string) => boolean;
   isMessagePendingPersist?: (sessionId: string, clientId: string) => boolean;
   fetchLatestUserMessageClientId: (sessionId: string) => Promise<string | null>;
   expandForSend?: (text: string, workingDir?: string | null) => string;
+}
+
+function mergeAttachmentsForFallback(
+  existing: readonly AttachedFile[],
+  restored: readonly AttachedFile[],
+): AttachedFile[] {
+  if (existing.length === 0) return [...restored];
+  if (restored.length === 0) return [...existing];
+  const merged = [...existing];
+  for (const file of restored) {
+    if (
+      merged.some(
+        (item) =>
+          item.id === file.id ||
+          areAttachedFileSnapshotsEqual(item, file) ||
+          (JSON.stringify(item.annotationStrokes ?? null) === JSON.stringify(file.annotationStrokes ?? null) &&
+            ((Boolean(file.path) &&
+              item.path === file.path &&
+              item.name === file.name &&
+              item.base64 === file.base64) ||
+              (Boolean(file.url) && item.url === file.url))),
+      )
+    ) {
+      continue;
+    }
+    merged.push(file);
+  }
+  return merged;
+}
+
+function mergeComposerDraftForFallback(
+  existing: ComposerDraft | undefined,
+  document: JSONContent | null,
+  attachments: readonly AttachedFile[],
+): ComposerDraft {
+  const existingText = prependLegacyQuotesToComposerDocument(
+    existing?.text ?? null,
+    existing?.quotes ?? [],
+  );
+  const hasExistingText = tiptapDocHasContent(existingText);
+  const hasRestoredText = tiptapDocHasContent(document);
+
+  let nextText: JSONContent | null;
+  if (hasExistingText && hasRestoredText) {
+    nextText =
+      JSON.stringify(existingText) === JSON.stringify(document)
+        ? existingText
+        : insertComposerDocumentForRestore(existingText!, document!).document;
+  } else if (hasRestoredText) {
+    nextText = document;
+  } else {
+    nextText = existingText;
+  }
+
+  return {
+    ...(existing ?? {}),
+    text: nextText,
+    attachments: mergeAttachmentsForFallback(existing?.attachments ?? [], attachments),
+    ...(existing?.quotes?.length ? { quotes: [] } : {}),
+  };
 }
 
 function defaultExpandForSend(text: string, workingDir?: string | null): string {
@@ -80,12 +151,15 @@ const defaultDeps: CommitEditAndResendDeps = {
   dropMessagesFromClientId: (sessionId, clientId) =>
     makerChatStore.dropMessagesFromClientId(sessionId, clientId),
   sendMessage: (...args) => makerChatStore.sendMessage(...args),
-  saveDraftFallback: (sessionId, document, attachments) => {
-    clearComposerVoiceDictation(sessionId);
-    saveComposerDraft(sessionId, {
-      text: document,
-      attachments,
-    });
+  captureDraftRecovery: (sessionId) => captureDraftRecoveryScope(sessionId),
+  saveDraftFallback: (sessionId, document, attachments, recoveryScope) => {
+    const scope = recoveryScope ?? captureDraftRecoveryScope(sessionId);
+    scope.flush();
+    const existing = scope.get();
+    if (!draftHasContent(existing)) {
+      scope.clearVoiceDictation();
+    }
+    scope.save(mergeComposerDraftForFallback(existing, document, attachments));
   },
   hasPendingQueue: (sessionId) =>
     makerChatStore.getSnapshot(sessionId).pendingQueue.some(
@@ -152,6 +226,7 @@ export async function commitEditAndResend(
   opts: CommitEditAndResendOptions,
   deps: CommitEditAndResendDeps = defaultDeps,
 ): Promise<boolean> {
+  const draftRecovery = deps.captureDraftRecovery?.(opts.sessionId);
   const images =
     opts.images && hasRestorableAnnotationSources(opts.images)
       ? await dropMissingAnnotationSources(opts.images)
@@ -221,7 +296,11 @@ export async function commitEditAndResend(
       : opts.text.trim()
         ? plainTextToTiptapDoc(opts.text)
         : null;
-    deps.saveDraftFallback(opts.sessionId, document, attachments);
+    if (draftRecovery) {
+      deps.saveDraftFallback(opts.sessionId, document, attachments, draftRecovery);
+    } else {
+      deps.saveDraftFallback(opts.sessionId, document, attachments);
+    }
     return false;
   }
   return true;

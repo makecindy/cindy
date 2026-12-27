@@ -64,6 +64,29 @@ void mountPage({
     let personalFeishuReply = {};
     const connectionList = () => ({ connections, personalFeishuReply });
     let telegramCompanion: string | null = ctx.data.telegramCompanion ?? null;
+    const listedProjects: Record<string, string> = {
+      'demo-shop': '/Users/me/Projects/demo-shop',
+      notes: '/Users/me/Projects/notes',
+      'Buddy 小美': '/Users/me/Cindy/owners/demo/bots/bot-mei/workspace',
+    };
+    const removedProjects: Record<string, string> = {};
+    let defaultProject: string | null = 'demo-shop';
+    const projectsHook = () => {
+      const lane = { enabled: false, url: '', status: 'disabled', lastError: null, available: true, capabilityPending: false, binding: null, defaultWorkspace: null };
+      return { hook: {
+        enabled: false, lifecycleAnnouncement: false, url: '', status: 'disabled', lastError: null, binding: null, bindings: [],
+        pendingBind: null, serverMultiTeam: false, workspaces: { ...listedProjects }, removedProjects: { ...removedProjects },
+        telegram: { ...lane, enabled: true, defaultWorkspace: defaultProject }, x: lane, feishu: lane, discord: lane, wecom: lane, dingtalk: lane,
+      } };
+    };
+    const moveProject = (from: Record<string, string>, to: Record<string, string>, directory: string) => {
+      const name = Object.keys(from).find((key) => from[key] === directory);
+      if (!name) throw new Error('Unknown fixture project');
+      to[name] = directory;
+      delete from[name];
+      if (from === listedProjects && defaultProject === name) defaultProject = null;
+      return projectsHook();
+    };
     const projects = [{ dir: '/Users/me/Projects/demo-shop', name: 'demo-shop' }, { dir: '/Users/me/Projects/notes', name: 'notes' }];
     const channelProject: Record<string, string | null> = { telegram: ctx.data.telegramProject ?? null };
     const channelState = (channel: string) => ({
@@ -114,7 +137,7 @@ void mountPage({
       maker: {
         imDefaultSettingsGet: async () => settings,
         imDefaultSettingsSet: async () => settings,
-        imExistingTasksList: async () => ({ tasks: existingTasks }),
+        imExistingTasksList: async () => ({ tasks: existingTasks, projectUses: ctx.data.projectUses ?? [] }),
         imExistingTasksFollowDefault: async (sessionIds: string[]) => {
           existingTasks = existingTasks.map((task: { sessionId: string }) =>
             sessionIds.includes(task.sessionId) ? { ...task, followsDefault: true } : task);
@@ -220,7 +243,11 @@ void mountPage({
       hookControl: {
         getSharedProjectPrefs: async () => ({ prefs: { prefs } }),
         onSharedProjectPrefsChanged: subscription('hook-shared-prefs'),
-        get: async () => ({ hook: { workspaces: Object.fromEntries(projects.map(({ dir, name }) => [name, dir])) } }),
+        get: async () => ctx.data.projectsPage ? projectsHook()
+          : { hook: { workspaces: Object.fromEntries(projects.map(({ dir, name }) => [name, dir])) } },
+        onStatusChanged: subscription('hook-status'),
+        removeProject: async (directory: string) => moveProject(listedProjects, removedProjects, directory),
+        addProject: async (directory: string) => moveProject(removedProjects, listedProjects, directory),
         setSharedProjectPrefs: async (workspace: string, patch: Record<string, unknown>) => {
           const index = prefs.findIndex((row) => row.workspace === workspace);
           prefs[index] = { ...prefs[index], ...patch };

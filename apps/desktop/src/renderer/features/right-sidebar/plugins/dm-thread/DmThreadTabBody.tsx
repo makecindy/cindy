@@ -421,6 +421,7 @@ function LocalDmThreadTabBody({
       focusNonce={state.focusNonce}
       mentions={mentions}
       replyCount={openThread?.replyCount}
+      lastAssistantAt={panelState.kind === 'ready' && openThread?.sessionId === panelState.sessionId ? openThread.lastAssistantAt : undefined}
       onRetry={ensureThread}
       onClose={handleClose}
     />

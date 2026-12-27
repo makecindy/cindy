@@ -423,7 +423,7 @@ async function setup(allowed: Set<string>, guest?: { sharedProviderId: string },
   const binds: Array<{ hostSessionId: string; providerId: string }> = [];
   const releases = { count: 0 };
   const views = guest ? [view('xd', ['opus', 'haiku']), view('spark', ['opus', 'sonnet'])] : [view('xd', ['opus']), view('spark', ['opus'])];
-  const host = createRemoteAgentHost({
+  const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
     isAgentAvailable: () => true,
     startHosted: async (input) => {
       inputs.push(input);

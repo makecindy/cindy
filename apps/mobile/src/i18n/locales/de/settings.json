@@ -690,7 +690,9 @@
     "cameraNeeded": "Zum Scannen braucht Cindy die Kamera",
     "grantCamera": "Kamera erlauben",
     "openSettings": "Einstellungen öffnen",
-    "wrongCode": "Das ist kein Cindy-Anmeldecode"
+    "wrongCode": "Das ist kein Cindy-Anmeldecode",
+    "switchMessage": "Wenn du fortfährst, wechselt dieses Handy zu dem Konto, das auf diesem Computer angemeldet ist. Brich ab, wenn du das nicht selbst an deinem Computer gestartet hast.",
+    "switchDevice": "Computername im Link (nicht überprüft): {{name}}"
   },
   "voice": {
     "sectionTitle": "Sprache",
