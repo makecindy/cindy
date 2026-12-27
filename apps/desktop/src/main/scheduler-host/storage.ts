@@ -1158,11 +1158,13 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
 
   private static async buildSidebarIndexRuns(db: SchedulerDrizzleDb, compact: boolean): Promise<ScheduleSidebarIndexRun[]> {
     let indexedRuns: ScheduleSidebarIndexRun[];
+    // Keep the query variant visible before the worker truncates the SQL fingerprint.
+    const sidebarName = (variant: string) => sql<string>`${schedules.name}`.as(`sidebar_${variant}_name`);
     if (compact) {
-      const compactProjection = {
+      const compactProjection = (variant: string) => ({
         runId: scheduleRuns.id,
         scheduleId: schedules.id,
-        scheduleName: schedules.name,
+        scheduleName: sidebarName(`compact_${variant}`),
         scheduleStatus: schedules.status,
         scheduleSource: schedules.source,
         nextFireAt: schedules.nextFireAt,
@@ -1186,11 +1188,11 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
           THEN json_extract(schedule_runs.pre_run_hook_result, '$.prCheckDiagnosis') END END`,
         missingPlugin: sql<string | null>`CASE WHEN json_valid(schedule_runs.pre_run_hook_result)
           THEN json_extract(schedule_runs.pre_run_hook_result, '$.missingPlugin') END`,
-      };
+      });
       const compactArchivedProjection = {
         runId: scheduleRuns.id,
         scheduleId: schedules.id,
-        scheduleName: schedules.name,
+        scheduleName: sidebarName('compact_archived'),
         scheduleStatus: schedules.status,
         scheduleSource: schedules.source,
         sessionId: scheduleRuns.sessionId,
@@ -1201,7 +1203,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         preRunTransientQuiet: quietPrecheckFailureSql('schedule_runs'),
       };
       const activeLatestRows = await db
-        .select(compactProjection)
+        .select(compactProjection('latest'))
         .from(scheduleSessionLatestRuns)
         .innerJoin(sessions, eq(scheduleSessionLatestRuns.sessionId, sessions.id))
         .innerJoin(scheduleRuns, eq(scheduleSessionLatestRuns.runId, scheduleRuns.id))
@@ -1218,7 +1220,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         .orderBy(desc(scheduleSessionLatestRuns.firedAt), desc(scheduleSessionLatestRuns.sessionId))
         .limit(COMPACT_SIDEBAR_INDEX_RECENT_ARCHIVED_LIMIT);
       const unreadRows = await db
-        .select(compactProjection)
+        .select(compactProjection('unread'))
         .from(scheduleRuns)
         .innerJoin(sessions, eq(scheduleRuns.sessionId, sessions.id))
         .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
@@ -1230,13 +1232,13 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         ))
         .orderBy(desc(scheduleRuns.firedAt), desc(scheduleRuns.id));
       const runningRows = await db
-        .select(compactProjection)
+        .select(compactProjection('running'))
         .from(scheduleRuns)
         .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
         .where(and(eq(scheduleRuns.status, 'running'), publicScheduleRunWhere()))
         .orderBy(asc(scheduleRuns.id));
       const failureRows = await db
-        .select(compactProjection)
+        .select(compactProjection('failure'))
         .from(unresolvedFailures(compact))
         .crossJoin(scheduleRuns)
         .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
@@ -1314,10 +1316,10 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       ];
       indexedRuns = mapped.filter((run): run is ScheduleSidebarIndexRun => run !== null);
     } else {
-      const projection = {
+      const projection = (variant: string) => ({
         runId: scheduleRuns.id,
         scheduleId: schedules.id,
-        scheduleName: schedules.name,
+        scheduleName: sidebarName(`full_${variant}`),
         scheduleStatus: schedules.status,
         scheduleSource: schedules.source,
         nextFireAt: schedules.nextFireAt,
@@ -1345,26 +1347,26 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
           THEN json_extract(schedule_runs.pre_run_hook_result, '$.prCheckDiagnosis') END END`,
         missingPlugin: sql<string | null>`CASE WHEN json_valid(schedule_runs.pre_run_hook_result)
           THEN json_extract(schedule_runs.pre_run_hook_result, '$.missingPlugin') END`,
-      };
+      });
       const latestSessionRows = await db
-        .select(projection)
+        .select(projection('latest'))
         .from(scheduleSessionLatestRuns)
         .innerJoin(scheduleRuns, eq(scheduleSessionLatestRuns.runId, scheduleRuns.id))
         .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
         .where(and(isNotNull(scheduleRuns.sessionId), publicScheduleRunWhere()));
       const unreadRows = await db
-        .select(projection)
+        .select(projection('unread'))
         .from(scheduleRuns)
         .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
         .where(inArray(scheduleRuns.id, recentUnreadRunIds))
         .orderBy(desc(scheduleRuns.firedAt), desc(scheduleRuns.id));
       const runningRows = await db
-        .select(projection)
+        .select(projection('running'))
         .from(scheduleRuns)
         .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
         .where(and(eq(scheduleRuns.status, 'running'), publicScheduleRunWhere()));
       const failureRows = await db
-        .select(projection)
+        .select(projection('failure'))
         .from(unresolvedFailures(compact))
         .crossJoin(scheduleRuns)
         .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
@@ -2017,30 +2019,43 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     return row.scheduleId;
   }
 
-  async markAllUnreadRuns(): Promise<number> {
-    this.admitWrite();
-    const db = this.getDb();
-    const result = await db
-      .update(scheduleRuns)
-      .set({ readAt: Date.now() })
-      .where(and(unreadTerminalRunWhere(), publicScheduleRunWhere()))
-      .run();
-    const changes = (result as unknown as { changes?: number }).changes;
-    const updated = typeof changes === 'number' ? changes : 0;
-    return updated;
+  async markAllUnreadRuns(onChanged?: () => void): Promise<number> {
+    return this.markUnreadBatches(publicScheduleRunWhere(), onChanged);
   }
 
-  async markAllRunsRead(scheduleId: string): Promise<number> {
+  async markAllRunsRead(scheduleId: string, onChanged?: () => void): Promise<number> {
+    return this.markUnreadBatches(eq(scheduleRuns.scheduleId, scheduleId), onChanged);
+  }
+
+  private async markUnreadBatches(scope: SQL, onChanged?: () => void): Promise<number> {
     this.admitWrite();
     const db = this.getDb();
-    const result = await db
-      .update(scheduleRuns)
-      .set({ readAt: Date.now() })
-      .where(and(eq(scheduleRuns.scheduleId, scheduleId), unreadTerminalRunWhere()))
-      .run();
-    const changes = (result as unknown as { changes?: number }).changes;
-    const updated = typeof changes === 'number' ? changes : 0;
-    return updated;
+    const readAt = Date.now();
+    // Snapshot membership once. SQLite can reuse rowids after a deletion,
+    // and an existing failure can become unread while other batches commit.
+    const [snapshot] = await db.select({ ids: sql<string>`json_group_array(schedule_runs.id)` })
+      .from(scheduleRuns).where(and(scope, unreadTerminalRunWhere()));
+    const ids: string[] = JSON.parse(snapshot.ids);
+    const batchSize = 256;
+    let updated = 0;
+    try {
+      for (let offset = 0; offset < ids.length; offset += batchSize) {
+        if (offset > 0) await new Promise<void>(resolve => setImmediate(resolve));
+        this.admitWrite();
+        const batch = JSON.stringify(ids.slice(offset, offset + batchSize));
+        const result = await db.update(scheduleRuns).set({ readAt })
+          .where(sql`schedule_runs.rowid IN (
+            SELECT schedule_runs.rowid FROM json_each(${batch}) AS batch
+            CROSS JOIN schedule_runs ON schedule_runs.id = batch.value
+            WHERE ${scope} AND ${unreadTerminalRunWhere()}
+          )`).run();
+        updated += result.changes;
+      }
+      return updated;
+    } finally {
+      // Earlier batches are already committed even if a later write fails.
+      if (updated > 0) onChanged?.();
+    }
   }
 
   private async listLegacySessionRuns(
