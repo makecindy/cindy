@@ -14,6 +14,7 @@ import { stampMobileClientOrigin } from '../mobileClientPromptNote.js';
 import { createImageCacheStore } from '../../imageCacheStore.js';
 import { createBlobStore } from '../../cindy-media/blobStore.js';
 import { isRemoteAttachmentRef, parseRemoteAttachmentRef } from '../../device-link/remoteAttachment.js';
+import { AttachmentIntegrityError } from '../../device-link/mediaTransfer.js';
 import { createRemoteAttachmentCore } from '../../device-link/remoteAttachmentCore.js';
 import { buildAttachmentOssRef } from '../../../shared/attachmentOssRef.js';
 import { throwIpcError } from '../../utils/ipcValidate.js';
@@ -46,6 +47,7 @@ async function queuedRelayImage(onTestFinished: (cleanup: () => Promise<void>) =
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-rejected-edit-')));
   onTestFinished(() => fs.rm(root, { recursive: true, force: true, maxRetries: 3 }));
   const relay = new Map<string, Buffer>();
+  const beforeDownload = vi.fn(async () => {});
   const upload = (key: string, data = bytes) => {
     relay.set(key, data);
     return buildAttachmentOssRef({
@@ -76,6 +78,7 @@ async function queuedRelayImage(onTestFinished: (cleanup: () => Promise<void>) =
     materializeRemoteAttachment: createRemoteAttachmentCore({
       copyPeerAttachment: async () => { throw new Error('unexpected direct download'); },
       downloadToFile: async (key, destination) => {
+        await beforeDownload();
         const data = relay.get(key);
         if (!data) throw new Error('relay file is gone');
         await fs.writeFile(destination, data);
@@ -148,7 +151,7 @@ async function queuedRelayImage(onTestFinished: (cleanup: () => Promise<void>) =
   const pending = () => queue.getProjection(sid).pendingQueue;
   expect(pending()[0]?.files?.[0]?.url).toBe(ref);
   return {
-    queue, relay, upload, staged, message, edit, pending, delivered, beforeSend, steerToAgent, ref,
+    queue, relay, upload, staged, message, edit, pending, delivered, beforeDownload, beforeSend, steerToAgent, ref,
     steer: () => createInputSteerHarness(queue, { remote: false }).steer({}, sid, pending()[0]!, { removeFromQueue: true }),
     finishTurn: async () => {
       busy = false;
@@ -200,6 +203,15 @@ describe('a queued edit that is not applied', () => {
       .rejects.toThrow('reference lookup failed');
     expect(h.pending()[0]?.files?.[0]?.url).toBe(h.ref);
     expect(h.staged.size).toBe(0);
+    await h.finishTurn();
+    expect(h.delivered).toEqual([[bytes]]);
+  });
+
+  it('keeps the original image when the download for the edit arrives incomplete', async ({ onTestFinished }) => {
+    const h = await queuedRelayImage(onTestFinished);
+    h.beforeDownload.mockRejectedValueOnce(new AttachmentIntegrityError());
+    await expect(h.edit(h.message(h.ref, 'Look closer'))).rejects.toThrow('Attachment transfer failed');
+    expect(h.pending()[0]?.files?.[0]?.url).toBe(h.ref);
     await h.finishTurn();
     expect(h.delivered).toEqual([[bytes]]);
   });
