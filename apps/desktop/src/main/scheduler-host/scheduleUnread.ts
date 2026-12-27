@@ -65,7 +65,10 @@ function failedPrecheckSourceSql(alias: RunTable) {
   return sql`CASE
     WHEN ${precheckSourceSql(alias)} IS NOT NULL THEN COALESCE(CASE WHEN json_valid(${row}.pre_run_hook_result)
       THEN json_extract(${row}.pre_run_hook_result, '$.checkSource') END, 'script')
-    WHEN ${row}.status = 'failed' AND ${row}.pre_run_hook_result IS NULL THEN CASE
+    WHEN ${row}.status = 'failed' AND (${row}.pre_run_hook_result IS NULL
+      OR (json_valid(${row}.pre_run_hook_result)
+        AND json_extract(${row}.pre_run_hook_result, '$.automationHost.hostOnly') = 1
+        AND json_extract(${row}.pre_run_hook_result, '$.decision') = 'run')) THEN CASE
       WHEN ${row}.error_msg LIKE 'Stopped by plugin "%'
         OR (${row}.error_msg LIKE 'Plugin "%'
           AND ${row}.error_msg LIKE '%" was unavailable or did not answer; handled by this task''s failure setting')
@@ -75,7 +78,11 @@ function failedPrecheckSourceSql(alias: RunTable) {
     END
     WHEN ${row}.status = 'interrupted' AND ${row}.error_msg = 'app restarted'
       AND (${row}.session_id IS NULL OR trim(${row}.session_id) = '')
-      AND ${row}.pre_run_hook_result IS NULL AND ${row}.cost_attribution = 'unavailable' THEN 'any'
+      AND (${row}.pre_run_hook_result IS NULL
+        OR (json_valid(${row}.pre_run_hook_result)
+          AND json_extract(${row}.pre_run_hook_result, '$.automationHost.hostOnly') = 1
+          AND json_extract(${row}.pre_run_hook_result, '$.decision') = 'run'))
+      AND ${row}.cost_attribution = 'unavailable' THEN 'any'
   END`;
 }
 

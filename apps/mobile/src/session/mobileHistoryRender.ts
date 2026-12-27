@@ -35,8 +35,9 @@ export function buildMobileHistoryRenderItems(options: {
   taskUpdates?: ReadonlyMap<string, AgentTaskUpdate>;
   cacheKey?: string;
   cacheOwner?: object;
+  retainSyntheticTriggers?: boolean;
 }): MobileMessageRenderItem[] {
-  const key = JSON.stringify([options.sessionId, options.sessionSource, options.cacheKey]);
+  const key = JSON.stringify([options.sessionId, options.sessionSource, options.cacheKey, options.retainSyntheticTriggers]);
   const cacheOwner = options.cacheOwner ?? options.view;
   let cache = historyPrefixes.get(cacheOwner);
   if (!cache || cache.key !== key) {
@@ -52,7 +53,7 @@ export function buildMobileHistoryRenderItems(options: {
     staleTail: options.staleTail,
     isLocalUser: (row) => options.localUserClientIds?.has(row.clientId) === true,
     streaming: options.streaming,
-    build: (rows, streaming) => buildMobileStreamingRenderWindow({
+    build: (rows, streaming, _artifacts, partialWorkBySourceId) => buildMobileStreamingRenderWindow({
       messages: rows, cacheKey: key, prefixCache: renderCache.prefix, allowTruncatedTurn: false,
       options: {
         isSessionStreaming: streaming,
@@ -61,6 +62,8 @@ export function buildMobileHistoryRenderItems(options: {
         pendingQuestionIds: options.pendingQuestionIds,
         keepHiddenTurnBoundaries: options.keepHiddenTurnBoundaries,
         preserveSourceOrder: true,
+        retainSyntheticTriggers: options.retainSyntheticTriggers,
+        ...(partialWorkBySourceId.size ? { partialWorkBySourceId } : {}),
       }, taskUpdates: options.taskUpdates,
     }).items,
     structure: {

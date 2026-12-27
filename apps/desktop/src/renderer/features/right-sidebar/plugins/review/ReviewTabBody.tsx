@@ -1,4 +1,5 @@
 import { LocalMerge } from './LocalMerge';
+import { ReviewComments, useAddReviewComment } from './ReviewComments';
 import { Badge } from '@/components/ui/badge';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { SearchInput } from '@/components/ui/search-input';
@@ -1474,6 +1475,7 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--panel-bg)]">
+      <ReviewComments sessionId={crossSession ? '' : sessionId} deviceId={deviceLinkDeviceId}>
       <header
         ref={setHeaderEl}
         className={cn(
@@ -1942,6 +1944,7 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
           }
         />
       )}
+      </ReviewComments>
     </div>
   );
 }
@@ -4924,8 +4927,10 @@ function FileRow({
         ]
       : []),
   ];
+  const onComment = useAddReviewComment();
   const plainDiffBody = (
     <PlainUnifiedDiff
+      onComment={onComment}
       diff={diff}
       viewMode={viewMode}
       wordWrap={wordWrap}

@@ -7,13 +7,14 @@ const MAX_PEERS = 256;
 
 interface GoalSupport {
   offer?: string;
+  appVersion?: string;
   refused: boolean;
   successes: number;
 }
 
 const byClient = new WeakMap<PeerLinks, Map<string, GoalSupport>>();
 
-function supportFor(client: PeerLinks, deviceId: string, offer?: string): GoalSupport {
+function supportFor(client: PeerLinks, deviceId: string, offer?: string, appVersion?: string): GoalSupport {
   let peers = byClient.get(client);
   if (!peers) {
     peers = new Map();
@@ -21,7 +22,7 @@ function supportFor(client: PeerLinks, deviceId: string, offer?: string): GoalSu
   }
   let support = peers.get(deviceId);
   if (!support || (offer !== undefined && offer !== support.offer)) {
-    support = { offer, refused: false, successes: 0 };
+    support = { offer, appVersion, refused: false, successes: 0 };
     peers.set(deviceId, support);
     if (peers.size > MAX_PEERS) {
       const oldest = peers.keys().next().value;
@@ -33,7 +34,19 @@ function supportFor(client: PeerLinks, deviceId: string, offer?: string): GoalSu
 
 export function observeGoalStatusOffer(client: PeerLinks, deviceId: string, accepted: LinkAcceptPayload): void {
   if (isScopedPeer(deviceId)) return;
-  supportFor(client, deviceId, JSON.stringify([accepted.appVersion, accepted.allowlistHash]));
+  const appVersion = typeof accepted.appVersion === 'string' && accepted.appVersion.length > 0
+    ? accepted.appVersion
+    : undefined;
+  supportFor(client, deviceId, JSON.stringify([accepted.appVersion, accepted.allowlistHash]), appVersion);
+}
+
+export function observeGoalStatusPresence(client: PeerLinks, deviceId: string, appVersion?: string): void {
+  if (isScopedPeer(deviceId) || typeof appVersion !== 'string' || appVersion.length === 0) return;
+  const peers = byClient.get(client);
+  const support = peers?.get(deviceId);
+  if (support?.appVersion && support.appVersion !== appVersion) {
+    peers?.set(deviceId, { appVersion, refused: false, successes: 0 });
+  }
 }
 
 export async function readGoalStatus<T, F = never>(

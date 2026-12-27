@@ -247,7 +247,7 @@ const PLAN_ACTION_FAILED: Record<MobilePlanAction, string> = {
 
 type PlanPending = { planId: string; action: MobilePlanAction | 'edit' };
 const STICK_TO_BOTTOM_PX = 48;
-const THREAD_TAIL_MEASURE_ATTEMPTS = 8;
+const TAIL_MEASURE_ATTEMPTS = 8;
 const THREAD_ENTRY_CONTEXT_PX = 64;
 const THREAD_ENTRY_BACKFILL_RETRIES = 2;
 const REPLY_AVATAR_GAP = 10;
@@ -906,11 +906,11 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     if (at > 0) void markRemoteResourceRead(user?.id ?? '', deviceId, groupId, at);
     if (chat.markRead) void chat.markRead(incoming.map(message => message.id));
   }, [canAcknowledge, group, user?.id, deviceId, groupId, viewportOwner, latestSequence, chat.server, chat.markRead, threadRootId]);
-  const confirmThreadTail = useCallback(async () => {
+  const confirmTail = useCallback(async () => {
     const generation = ++tailConfirmation.current;
-    const pending = () => generation === tailConfirmation.current && !!threadRootId && !!group && canAcknowledge()
+    const pending = () => generation === tailConfirmation.current && !readingModeRef.current && !!group && canAcknowledge()
       && viewport.current.owner === viewportOwner && viewport.current.group === group && viewport.current.measuredGroup !== group;
-    for (let attempt = 0; attempt < THREAD_TAIL_MEASURE_ATTEMPTS && pending(); attempt++) {
+    for (let attempt = 0; attempt < TAIL_MEASURE_ATTEMPTS && pending(); attempt++) {
       await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
       if (!pending()) return;
       const distance = await measureGroupTailDistance(activeScroll());
@@ -920,13 +920,13 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       viewport.current.measuredGroup = group;
       acknowledge();
     }
-  }, [acknowledge, canAcknowledge, group, threadRootId, viewportOwner]);
-  const confirmThreadTailRef = useRef(confirmThreadTail);
-  confirmThreadTailRef.current = confirmThreadTail;
+  }, [acknowledge, canAcknowledge, group, viewportOwner]);
+  const confirmTailRef = useRef(confirmTail);
+  confirmTailRef.current = confirmTail;
   useEffect(() => {
-    void confirmThreadTail();
+    void confirmTail();
     return () => { tailConfirmation.current++; };
-  }, [confirmThreadTail, verifyingThreadEntry, foreground]);
+  }, [confirmTail, verifyingThreadEntry, foreground]);
   useEffect(() => {
     const frame = requestAnimationFrame(acknowledge);
     const subscription = AppState.addEventListener('change', state => {
@@ -1391,7 +1391,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       }
     }
     if (jumpTarget === id && personalLocate.current !== id) positionAtMessage(id, y);
-    void confirmThreadTailRef.current();
+    void confirmTailRef.current();
   }, [previewVisibility, group?.messages, threadRootId, viewportOwner, jumpTarget, positionAtMessage]);
   const messageUnmount = useCallback((id: string) => {
     messagePositions.current.delete(id); messageHeights.current.delete(id);
@@ -1575,7 +1575,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   };
 
   const sendRichAnswer = useCallback(async (text: string, sourceMessage?: Pick<BotGroupMessageView, 'authorKind' | 'authorBotId'>) => {
-    if (!group || group.archived || group.dissolvedAt || (!chat.online && !chat.canQueue)) return false;
+    if (!group || rootLocked || group.archived || group.dissolvedAt || (!chat.online && !chat.canQueue)) return false;
     settleThreadEntry();
     stickToBottom.current = true;
     try {
@@ -1584,7 +1584,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
         skipRootAuthorInference: true });
       return true;
     } catch { return false; }
-  }, [group?.archived, group?.dissolvedAt, group?.members, group?.assistantEnabled, direct, chat.online, chat.canQueue, chat.act, settleThreadEntry]);
+  }, [group?.archived, group?.dissolvedAt, group?.members, group?.assistantEnabled, direct, rootLocked, chat.online, chat.canQueue, chat.act, settleThreadEntry]);
 
   const stop = async (scope?: 'all') => {
     if (stopOwnerRef.current !== stopOwner || stopPendingRef.current?.owner === stopOwner) return;
@@ -1936,6 +1936,8 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     </View>;
   } else {
     const groupExecutionAvailable = group.supportsGroupExecution !== false;
+    const richSender = groupExecutionAvailable && !imageSelectionActive && !rootLocked && !group.archived && !group.dissolvedAt
+      && (chat.online || chat.canQueue) ? sendRichAnswer : undefined;
     const postingRestricted = !threadRootId && topicMode && !canPostTopic;
     const composerEditable = !postingRestricted && !rootLocked && groupExecutionAvailable && (chat.online || !!chat.canQueue) && !group.archived && !group.dissolvedAt
       && (!threadRootId || group.messages.some(message => message.id === threadRootId && !message.deleted));
@@ -2047,7 +2049,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       onPlanAction: runPlanAction,
       onEditStep: editPlanStep,
       onInspectFailures: setInlineFailures,
-      onRichSend: sendRichAnswer,
+      onRichSend: richSender,
     };
     const showLatestPane = !waitingForEntryPosition && (!isReading || showWarmLatest);
     const showReadingPane = isReading || dismissedReadingOwner === viewportOwner;
@@ -2068,7 +2070,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       <View style={[styles.flex, floatingHeader && { minHeight: headerBlurHeight + HEADER_BLUR_FADE_OUTSIDE }]} testID="botGroup.timelineViewport">
       <ProcessDisclosureViewport.Provider value={processViewport.inspect}>
       <ChatMediaTintColor.Provider value={colors.textPrimary}>
-        <SessionQuickSendProvider value={groupExecutionAvailable && !imageSelectionActive && !group.archived && !group.dissolvedAt && (chat.online || chat.canQueue) ? sendRichAnswer : null}>
+        <SessionQuickSendProvider value={richSender ?? null}>
         <BotGroupWorkArea enabled={groupExecutionAvailable && !imageSelectionActive} onMentionMember={onMentionMember} onStop={stop} stopping={stopping} group={group} deviceId={deviceId} online={chat.online} identityFor={identityFor}
           onError={message => { if (message) presentNativeInformationalAlert(message); }}>
         {workRows => <View style={styles.flex}>

@@ -1312,6 +1312,61 @@ describe('agent-facing managed app update check', () => {
       }
     });
 
+    it('puts an unattended confirmed install off instead of stopping a subagent that just started', async () => {
+      download.mockImplementation(async ({ targetPath }: { targetPath: string }) => {
+        fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+        fs.writeFileSync(targetPath, 'update');
+        return { path: targetPath, size: 123 };
+      });
+      const service = await freshUpdateService('darwin');
+      hasActivePiSubagentRunsSyncSpy.mockReturnValue(true);
+      const options = { expectedVersion: '0.0.65', beforeRelaunch: vi.fn(async () => true) };
+      try {
+        await expect(service.applyConfirmedAppUpdateForAgent({ ...options, unattended: true }))
+          .resolves.toMatchObject({ status: 'failed', errorCode: 'relaunch_not_started' });
+        expect(options.beforeRelaunch).toHaveBeenCalledOnce();
+        expect(stopAllPiSubagentRunsForExitSpy).not.toHaveBeenCalled();
+        expect(spawnProcess).not.toHaveBeenCalled();
+        expect(service.getUpdateStatus()).toBe('ready');
+        await expect(service.readIdleInstallBlockReasonForPeer()).resolves.toBe('recent-busy');
+      } finally {
+        hasActivePiSubagentRunsSyncSpy.mockReturnValue(false);
+        service.stopUpdateService();
+      }
+    });
+
+    it('judges a requested idle install by use of the computer, not by its automatic-update setting', async () => {
+      readAutoUpdateSettings.mockReturnValue({
+        autoRelaunchOnIdle: false,
+        autoUpdateWindow: { startHour: (new Date().getHours() + 12) % 24, durationHours: 1 },
+      });
+      powerMonitorGetSystemIdleState.mockReturnValue('idle');
+      powerMonitorGetSystemIdleTime.mockReturnValue(600);
+      const service = await freshUpdateService('darwin');
+      let busy = false;
+      const probe = vi.fn<(ignoredViewerDeviceId?: string) => boolean>(() => busy);
+      service.setUpdateAutoRelaunchBusyProbe(probe);
+      try {
+        await expect(service.readIdleInstallBlockReasonForPeer('studio')).resolves.toBeNull();
+        expect(probe).toHaveBeenLastCalledWith('studio');
+
+        service.notifyUpdateAutoRelaunchBusyStateChanged('remote');
+        await expect(service.readIdleInstallBlockReasonForPeer('studio')).resolves.toBeNull();
+
+        busy = true;
+        await expect(service.readIdleInstallBlockReasonForPeer('studio')).resolves.toBe('busy');
+        busy = false;
+        await expect(service.readIdleInstallBlockReasonForPeer('studio')).resolves.toBe('recent-busy');
+        await vi.advanceTimersByTimeAsync(60_000);
+        await expect(service.readIdleInstallBlockReasonForPeer('studio')).resolves.toBeNull();
+
+        powerMonitorGetSystemIdleTime.mockReturnValue(599);
+        await expect(service.readIdleInstallBlockReasonForPeer('studio')).resolves.toBe('user-active');
+      } finally {
+        service.stopUpdateService();
+      }
+    });
+
     it('reads and writes the existing idle auto-install switch', async () => {
       const { writeAutoRelaunchOnIdle } = await import('../auto-update-settings-store');
       const service = await freshUpdateService('darwin');

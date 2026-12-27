@@ -474,6 +474,76 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
     },
   );
 
+  it('reports a failed defaults read as not sent before any Host write', async () => {
+    const bus = new MockWatchConnectivityBus();
+    const id = 'watch-11111111-2222-4333-8444-555555555555';
+    const create = { type: 'create_session', deviceId: 'pc', clientRequestId: id, initialMessage: 'Test' } as const;
+    const receipts: Array<{ ok: boolean; error?: string }> = [];
+    const writes: string[] = [];
+    bus.onWatchEvent((event) => { if (event.type === 'session_created') receipts.push(event); });
+    h.invoke.mockImplementation(async (_device, channel, args, options) => {
+      if (channel === 'maker:get-new-maker-defaults') {
+        const error = new DeviceLinkError('INVOKE_TIMEOUT', 'defaults timed out');
+        error.inFlight = true;
+        throw error;
+      }
+      if (channel === 'maker:create-session' || channel === 'maker:input:enqueue') {
+        writes.push(channel === 'maker:create-session' ? args[0].id : args[1].clientId);
+        options?.onRequestWritten?.();
+        return channel === 'maker:create-session' ? { id } : { accepted: true };
+      }
+      return {};
+    });
+    render(<WatchVoiceBridge nativeModule={bus.phoneNativeModule} />);
+    await act(async () => {});
+    await act(async () => { bus.sendCommandFromWatch(create); });
+    expect(writes).toEqual([]);
+    expect(receipts).toEqual([expect.objectContaining({ ok: false, error: 'create_failed' })]);
+  });
+
+  it('reports a failed session lookup after create as a message failure, not unconfirmed', async () => {
+    const bus = new MockWatchConnectivityBus();
+    const id = 'watch-11111111-2222-4333-8444-555555555555';
+    const create = { type: 'create_session', deviceId: 'pc', clientRequestId: id, initialMessage: 'Test' } as const;
+    const receipts: Array<{ ok: boolean; error?: string; session?: { id: string; status?: string } }> = [];
+    const writes: string[] = [];
+    let lookupFailed = true;
+    bus.onWatchEvent((event) => { if (event.type === 'session_created') receipts.push(event); });
+    h.invoke.mockImplementation(async (_device, channel, args, options) => {
+      if (channel === 'maker:get-new-maker-defaults') return { model: 'default' };
+      if (channel === 'maker:create-session') {
+        writes.push(args[0].id);
+        options?.onRequestWritten?.();
+        return { id };
+      }
+      if (channel === 'local-db:sessions:get') {
+        if (lookupFailed) {
+          const error = new DeviceLinkError('INVOKE_TIMEOUT', 'lookup timed out');
+          error.inFlight = true;
+          throw error;
+        }
+        return { id, agentKind: 'cc', workingDir: '/repo', model: 'default' };
+      }
+      if (channel === 'maker:input:enqueue') {
+        writes.push(args[1].clientId);
+        options?.onRequestWritten?.();
+        return { accepted: true };
+      }
+      return {};
+    });
+    render(<WatchVoiceBridge nativeModule={bus.phoneNativeModule} />);
+    await act(async () => {});
+    await act(async () => { bus.sendCommandFromWatch(create); });
+    expect(writes).toEqual([id]);
+    expect(receipts).toEqual([expect.objectContaining({
+      ok: false, error: 'send_failed', session: expect.objectContaining({ id, deviceId: 'pc', status: 'idle' }),
+    })]);
+    lookupFailed = false;
+    await act(async () => { bus.sendCommandFromWatch(create); });
+    expect(receipts.at(-1)).toMatchObject({ ok: true, session: { id, status: 'running' } });
+    expect(writes).toEqual([id, 'watch-init-' + id]);
+  });
+
   it('finishes an accepted dispatch when the watch becomes unreachable while reading defaults', async () => {
     const bus = new MockWatchConnectivityBus();
     const id = 'watch-11111111-2222-4333-8444-555555555555';

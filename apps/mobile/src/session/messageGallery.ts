@@ -150,6 +150,8 @@ export function collectMobileMessageGalleryImages(
         break;
       case 'bot_started_tasks':
         break;
+      case 'turn_changes':
+        break;
       case 'pending_send':
         item.thumbs.forEach((thumb, slot) => {
           const image = pendingSendGalleryImage(thumb, undefined, slot);

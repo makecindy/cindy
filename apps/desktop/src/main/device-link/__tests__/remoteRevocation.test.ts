@@ -59,7 +59,7 @@ function setup(daemon: boolean, supportsOutboundPreSendCheck = true) {
     invalidateProviderMetadataContinuity() {}, remoteControlConsent: { peerRevoked() {} },
     remotePluginCallService: { onPeerRevoked() {} }, linkedShareUpgrade: null,
     sshAccessController: null, pluginSyncAccess: { invalidate() {} }, notifyRemotePushChannel() {}, refreshRemoteStatus: vi.fn(), broadcast: vi.fn(),
-    DEVICE_LINK_PUSH: { PEER_LINK_REOPENED: 'device-link:peer-link-reopened' }, notifyRemoteLinkClosed() {}, transportTimeoutReopen: { cancel: vi.fn() }, cancelSubscriptionReplay() {},
+    DEVICE_LINK_PUSH: { PEER_LINK_REOPENED: 'device-link:peer-link-reopened', ACCESS_REVOKED: 'device-link:access-revoked' }, notifyRemoteLinkClosed() {}, transportTimeoutReopen: { cancel: vi.fn() }, cancelSubscriptionReplay() {},
   };
   const api = new Function(...Object.keys(deps), compiled + ';return { remoteBackgroundInvoke, remoteInvoke, remoteSubscribe, remoteUnsubscribe, openRemoteLink, hasOutboundControlIntent, handleInboundControlFrame };')(...Object.values(deps));
   const read = (id = 'host') => api.remoteBackgroundInvoke(id, 'local-db:sessions:list', []);
@@ -284,6 +284,33 @@ it.each([false, true])('ignores a delayed probe denial after a newer grant (daem
     expect(h.revoked.has('host')).toBe(false);
     await expect(h.read()).resolves.toMatchObject({ ok: true });
   }
+});
+
+it.each([false, true])('keeps an in-flight explicit reconnect alive when a probe denial arrives first (daemon=%s)', async daemon => {
+  const h = setup(daemon);
+  h.revoke();
+  h.deps.broadcast.mockClear();
+  const probeSent = Promise.withResolvers<void>();
+  const probeReply = Promise.withResolvers<InvokeResultPayload>();
+  const openSent = Promise.withResolvers<void>();
+  const openReply = Promise.withResolvers<{ appVersion: string; allowlistHash: string }>();
+  h.invoke.mockImplementationOnce(() => { probeSent.resolve(); return probeReply.promise; });
+  h.open.mockImplementationOnce(() => { openSent.resolve(); return openReply.promise; });
+
+  const probing = h.subscribe();
+  await probeSent.promise;
+  const reopening = h.api.openRemoteLink('host', { explicit: true });
+  await openSent.promise;
+
+  probeReply.resolve(denied);
+  await expect(probing).resolves.toEqual(denied);
+
+  openReply.resolve({ appVersion: '1', allowlistHash: 'test' });
+  await expect(reopening).resolves.toMatchObject({ allowlistHash: 'test' });
+  expect(h.deps.broadcast).not.toHaveBeenCalledWith(h.deps.DEVICE_LINK_PUSH.ACCESS_REVOKED, { deviceId: 'host' });
+  expect(h.deps.broadcast).toHaveBeenCalledWith(h.deps.DEVICE_LINK_PUSH.PEER_LINK_REOPENED, { deviceId: 'host' });
+  expect(h.revoked.has('host')).toBe(false);
+  await expect(h.read()).resolves.toMatchObject({ ok: true });
 });
 
 it.each([false, true])('rejects stale grants and queued writes after revocation (daemon=%s)', async daemon => {

@@ -566,3 +566,171 @@ test('group detail and direct read keep their own room kind checks', async t => 
   group.finish();
   assert.deepEqual(f.writes, []);
 });
+
+test('leave grant allows committed transfer followed by leave and single uncommitted leave retry', async t => {
+  const f = await fixture(t);
+  const successor = randomUUID();
+  const transferPayload = {
+    groupId,
+    action: { type: 'member', action: 'leave', actorId: self, transferToActorId: successor },
+  };
+  const r = f.window().request();
+  const grant = await r.prepare('maker:chat-server:manage', transferPayload);
+  assert.ok('onDispatch' in grant);
+  const { onDispatch } = grant;
+  grant.run(() => {
+    const transferId = randomUUID();
+    const commitTransfer = onDispatch(`/conversations/${groupId}/transfer`, 'POST', {
+      operationId: transferId,
+      actorId: successor,
+    });
+    assert.throws(() => onDispatch(`/conversations/${groupId}/members`, 'POST', {
+      operationId: randomUUID(),
+      actorId: self,
+      action: 'leave',
+    }), /Original room authorization/);
+    commitTransfer();
+    f.raw({ type: 'membership.changed', entityId: successor, data: { operationId: transferId, role: 'owner' } }, 'conversation:' + groupId);
+    f.raw({ type: 'membership.changed', data: { operationId: transferId, actorId: self, role: 'admin', state: 'joined' } });
+    assert.throws(() => onDispatch(`/conversations/${groupId}/transfer`, 'POST', {
+      operationId: randomUUID(),
+      actorId: successor,
+    }), /Original room authorization/);
+    assert.throws(() => onDispatch(`/conversations/${groupId}/members`, 'POST', {
+      operationId: transferId,
+      actorId: self,
+      action: 'leave',
+    }), /Original room authorization/);
+    assert.throws(() => onDispatch(`/conversations/${groupId}/members`, 'POST', {
+      operationId: randomUUID(),
+      actorId: self,
+      action: 'leave',
+      transferOwnerTo: successor,
+    }), /Original room authorization/);
+    const leaveId = randomUUID();
+    onDispatch(`/conversations/${groupId}/members`, 'POST', {
+      operationId: leaveId,
+      actorId: self,
+      action: 'leave',
+    });
+    assert.throws(() => onDispatch(`/conversations/${groupId}/members`, 'POST', {
+      operationId: randomUUID(),
+      actorId: self,
+      action: 'leave',
+    }), /Original room authorization/);
+    const commitLeave = onDispatch(`/conversations/${groupId}/members`, 'POST', {
+      operationId: leaveId,
+      actorId: self,
+      action: 'leave',
+    });
+    assert.throws(() => onDispatch(`/conversations/${groupId}/members`, 'POST', {
+      operationId: leaveId,
+      actorId: self,
+      action: 'leave',
+    }), /Original room authorization/);
+    commitLeave();
+    f.raw({ type: 'membership.changed', data: { operationId: leaveId, actorId: self, state: 'left' } });
+    assert.throws(() => onDispatch(`/conversations/${groupId}/members`, 'POST', {
+      operationId: leaveId,
+      actorId: self,
+      action: 'leave',
+    }), /Original room authorization/);
+  });
+  assert.ok(r.valid());
+  r.finish();
+});
+
+test('leave grant supports atomic transferOwnerTo and rejects abuse or forged echoes', async t => {
+  const f = await fixture(t);
+  const successor = randomUUID();
+  const transferPayload = {
+    groupId,
+    action: { type: 'member', action: 'leave', actorId: self, transferToActorId: successor },
+  };
+  const atomic = f.window().request();
+  const atomicGrant = await atomic.prepare('maker:chat-server:manage', transferPayload);
+  assert.ok('onDispatch' in atomicGrant);
+  atomicGrant.run(() => {
+    const leaveId = randomUUID();
+    const commit = atomicGrant.onDispatch(`/conversations/${groupId}/members`, 'POST', {
+      operationId: leaveId,
+      actorId: self,
+      action: 'leave',
+      transferOwnerTo: successor,
+    });
+    commit();
+    f.raw({ type: 'membership.changed', data: { operationId: leaveId, actorId: successor, role: 'owner' } });
+    f.raw({ type: 'membership.changed', data: { operationId: leaveId, actorId: self, state: 'left' } });
+    assert.throws(() => atomicGrant.onDispatch(`/conversations/${groupId}/members`, 'POST', {
+      operationId: randomUUID(),
+      actorId: self,
+      action: 'leave',
+    }), /Original room authorization/);
+  });
+  assert.ok(atomic.valid());
+  atomic.finish();
+
+  const plainLeave = f.window().request();
+  const plainGrant = await plainLeave.prepare('maker:chat-server:manage', {
+    groupId,
+    action: { type: 'member', action: 'leave', actorId: self },
+  });
+  assert.ok('onDispatch' in plainGrant);
+  plainGrant.run(() => {
+    assert.throws(() => plainGrant.onDispatch(`/conversations/${groupId}/transfer`, 'POST', {
+      operationId: randomUUID(),
+      actorId: successor,
+    }), /Original room authorization/);
+    assert.throws(() => plainGrant.onDispatch(`/conversations/${groupId}`, 'PATCH', {
+      operationId: randomUUID(),
+      archived: true,
+    }), /Original room authorization/);
+    assert.throws(() => plainGrant.onDispatch(`/conversations/${groupId}/members`, 'POST', {
+      operationId: randomUUID(),
+      actorId: successor,
+      action: 'leave',
+    }), /Original room authorization/);
+    const leaveId = randomUUID();
+    plainGrant.onDispatch(`/conversations/${groupId}/members`, 'POST', {
+      operationId: leaveId,
+      actorId: self,
+      action: 'leave',
+    });
+    f.raw({ type: 'membership.changed', data: { operationId: leaveId, actorId: self, state: 'left' } });
+    assert.throws(() => plainGrant.onDispatch(`/conversations/${groupId}/members`, 'POST', {
+      operationId: leaveId,
+      actorId: self,
+      action: 'leave',
+    }), /Original room authorization/);
+  });
+  assert.equal(plainLeave.valid(), false);
+  plainLeave.finish();
+
+  for (const departure of [
+    { state: 'removed' },
+    { state: 'left' },
+    { action: 'removed' },
+    { action: 'banned' },
+    { state: 'joined', action: 'removed' },
+  ]) {
+    const forgedEcho = f.window().request();
+    const forgedGrant = await forgedEcho.prepare('maker:chat-server:manage', transferPayload);
+    assert.ok('onDispatch' in forgedGrant);
+    forgedGrant.run(() => {
+      const transferId = randomUUID();
+      const commitTransfer = forgedGrant.onDispatch(`/conversations/${groupId}/transfer`, 'POST', {
+        operationId: transferId,
+        actorId: successor,
+      });
+      commitTransfer();
+      f.raw({ type: 'membership.changed', data: { operationId: transferId, actorId: self, ...departure } });
+      assert.throws(() => forgedGrant.onDispatch(`/conversations/${groupId}/members`, 'POST', {
+        operationId: randomUUID(),
+        actorId: self,
+        action: 'leave',
+      }), /Original room authorization/);
+    });
+    assert.equal(forgedEcho.valid(), false);
+    forgedEcho.finish();
+  }
+});

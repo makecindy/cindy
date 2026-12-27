@@ -11,6 +11,7 @@ export interface NativeToolMedia {
 export interface ProcessMediaRef {
   kind: "image" | "video";
   url: string;
+  source?: "command";
 }
 
 const record = (v: unknown): Record<string, unknown> | null =>
@@ -69,7 +70,7 @@ export function readToolProcessMedia(
         (item.kind === "image" || item.kind === "video") &&
         typeof item.url === "string" &&
         isProcessMediaUrl(item.url)
-        ? [{ kind: item.kind, url: item.url }]
+        ? [{ kind: item.kind, url: item.url, ...(item.source === "command" ? { source: "command" as const } : {}) }]
         : [];
     });
   } catch {
@@ -86,6 +87,17 @@ export function generatedImageStepImages(
   if (toolName !== GENERATE_IMAGE_TOOL_NAME || !result) return [];
   if (extractPayloadToolResultMedia(result).length > 0) return [];
   return readToolProcessMedia(result).filter((media) => media.kind === "image");
+}
+
+export const WORK_FOLD_IMAGE_LIMIT = 4;
+
+export function commandStepImages(result: string | undefined): ProcessMediaRef[] {
+  return readToolProcessMedia(result).filter((media) => media.kind === "image" && media.source === "command");
+}
+
+export function latestWorkFoldImages(images: readonly ProcessMediaRef[]): ProcessMediaRef[] {
+  const newestFirst = new Map([...images].reverse().map((image) => [image.url, image]));
+  return [...newestFirst.values()].slice(0, WORK_FOLD_IMAGE_LIMIT).reverse();
 }
 
 export function importedImageStepImages(
