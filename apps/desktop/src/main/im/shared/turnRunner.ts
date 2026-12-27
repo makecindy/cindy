@@ -2439,9 +2439,6 @@ export function createTurnRunner(
         ...autoReviewSend.sendOptions,
         ...(effectiveTurnPolicy ? { turnPermissionPolicy: effectiveTurnPolicy } : {}),
         afterTurnReserved: async () => {
-          if (resolveTurnRequesterIsOwner(item.requesterIsOwner, item.channelToolScope)) {
-            try { getAgentIslandService()?.noteUserInput(rowId); } catch (err) { log.warn(`restored question reminder update failed: ${err instanceof Error ? err.message : String(err)}`); }
-          }
           const limit = companionGroupPermission(userId, item, effectiveTurnPolicy);
           if (!effectiveTurnPolicy && !limit) return;
           await beginTemporaryImPermission(state.makerSession, cleanup => {
@@ -2606,6 +2603,9 @@ export function createTurnRunner(
       if (sendResult.accepted) {
         flushPreWireSourceSwitchNotice(state, item);
         autoReviewSend.markSeededIfAccepted?.();
+        if (resolveTurnRequesterIsOwner(item.requesterIsOwner, item.channelToolScope)) {
+          try { getAgentIslandService()?.noteAcceptedUserInput(rowId); } catch (err) { log.warn(`restored question reminder update failed: ${err instanceof Error ? err.message : String(err)}`); }
+        }
       }
       if (pendingHandoff && sendResult.accepted) {
         agentHandoffPending.consume(rowId);

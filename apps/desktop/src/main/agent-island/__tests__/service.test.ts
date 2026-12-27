@@ -111,7 +111,6 @@ const mocks = vi.hoisted(() => ({
     source?: string | null;
   } | null>>(() => Promise.resolve(null)),
   readSessionInboxFacts: vi.fn<(sessionId: string) => Promise<import('../../localDb/sessionInboxFacts.js').SessionInboxFacts | null>>(() => Promise.resolve(null)),
-  hasAnswerableAsyncQuestion: vi.fn<(sessionId: string) => Promise<boolean>>(() => Promise.resolve(true)),
   isSessionNotificationsMutedSync: vi.fn((_sessionId: string) => false),
   isSessionHiddenSync: vi.fn((_sessionId: string) => false),
   readAgentIslandCompanion: vi.fn<(sessionId: string) => Promise<AgentIslandCompanionIdentity | null>>(() => Promise.resolve(null)),
@@ -192,10 +191,6 @@ vi.mock('../../localDb/ipc/sessions.js', () => ({
   patchSessionMetaInDb: mocks.patchSessionMetaInDb,
 }));
 
-vi.mock('../../localDb/answerableAsyncQuestions.js', () => ({
-  hasAnswerableAsyncQuestion: mocks.hasAnswerableAsyncQuestion,
-}));
-
 vi.mock('../../localDb/sessionInboxFacts.js', () => ({
   readSessionInboxFacts: mocks.readSessionInboxFacts,
   readSessionInboxFactsBatch: async (ids: readonly string[]) => new Map(
@@ -267,8 +262,6 @@ beforeEach(async () => {
   mocks.getSessionRowSnapshot.mockResolvedValue(null);
   mocks.readSessionInboxFacts.mockReset();
   mocks.readSessionInboxFacts.mockResolvedValue(null);
-  mocks.hasAnswerableAsyncQuestion.mockReset();
-  mocks.hasAnswerableAsyncQuestion.mockResolvedValue(true);
   mocks.readAgentIslandCompanion.mockReset();
   mocks.readAgentIslandCompanion.mockResolvedValue(null);
   mocks.companionAvatarThumbnail.mockReset();
@@ -10588,22 +10581,49 @@ describe('async questions handed off across a restart', () => {
     expect(service.listRestoredAwaitingQuestions()).toEqual(['s1']);
   });
 
-  it('clears on any input from the user, also while the task is running', async () => {
+  it('clears once the user\'s own input is accepted, also while the task is running', async () => {
     const idle = await restart(await quitAsking());
-    idle.noteUserInput('s1');
+    idle.noteUserInput('s1', 'user-1');
+    expect(view(idle)).toMatchObject({ waitingCount: 1, restored: ['s1'] });
+    idle.noteInputAccepted('s1', 'user-1');
     expect(view(idle)).toMatchObject({ waitingCount: 0, restored: [] });
     const running = await restart(await quitAsking());
     running.handleUserPrompt(meta, 'keep going');
-    running.noteUserInput('s1');
+    running.noteUserInput('s1', 'user-2');
+    running.noteInputAccepted('s1', 'user-2');
     expect(view(running)).toMatchObject({ waitingCount: 0, runningCount: 1, restored: [] });
   });
 
-  it('clears after the restart when an ordinary message is sent, and the next restart does not bring it back', async () => {
+  it('keeps the dot when the input fails or its result is unknown, and clears on a later accepted one', async () => {
+    const service = await restart(await quitAsking());
+    service.noteUserInput('s1', 'failed-1');
+    service.noteUserInput('s1', 'unknown-1');
+    expect(view(service)).toMatchObject({ waitingCount: 1, restored: ['s1'] });
+    service.noteUserInput('s1', 'user-3');
+    service.noteInputAccepted('s1', 'user-3');
+    expect(view(service)).toMatchObject({ waitingCount: 0, restored: [] });
+  });
+
+  it('does not clear for accepted input that was never the user\'s own', async () => {
+    const service = await restart(await quitAsking());
+    service.noteInputAccepted('s1', 'guest-1');
+    service.noteInputAccepted('s1', 'scheduler-run-1');
+    expect(view(service)).toMatchObject({ waitingCount: 1, restored: ['s1'] });
+  });
+
+  it('clears on an accepted message from the owner over IM', async () => {
+    const service = await restart(await quitAsking());
+    service.noteAcceptedUserInput('s1');
+    expect(view(service)).toMatchObject({ waitingCount: 0, restored: [] });
+  });
+
+  it('clears after the restart when an ordinary message is accepted, and the next restart does not bring it back', async () => {
     const dir = await quitAsking({ minutes: 0 });
     const service = await restart(dir);
     expect(view(service)).toMatchObject({ waitingCount: 1, restored: ['s1'] });
+    service.noteUserInput('s1', 'user-1');
     service.handleUserPrompt(meta, 'I cannot see your question cards', { clientId: 'user-1' });
-    service.noteUserInput('s1');
+    service.noteInputAccepted('s1', 'user-1');
     service.handleAgentEvent(meta, textEvent('Asking again.', true));
     service.handleAgentEvent(meta, doneEvent());
     service.handleSessionAttentionCleared('s1', 'explicit');
@@ -10615,43 +10635,24 @@ describe('async questions handed off across a restart', () => {
 
   it('hands the dot to new cards asked after the restart and reaches zero once they are answered', async () => {
     const service = await restart(await quitAsking({ minutes: 0 }));
-    service.handleUserPrompt(meta, 'ask again', { clientId: 'user-1' });
     handleInteractionRequestForTest(service, meta, { kind: 'ask_user_question', requestId: 'q2', questions: [{ question: 'Which month?' }], delivery: 'async' } as InteractionRequest);
     service.handleAgentEvent(meta, doneEvent());
     service.handleSessionAttentionCleared('s1', 'explicit');
-    expect(view(service).waitingCount).toBe(1);
+    expect(view(service)).toMatchObject({ waitingCount: 1, restored: ['s1'] });
     service.handleInteractionDismissed('s1', 'q2');
-    service.noteUserInput('s1');
+    service.noteUserInput('s1', 'question-reply:answered:q2:abc');
+    service.noteInputAccepted('s1', 'question-reply:answered:q2:abc');
     service.handleUserPrompt(meta, 'Which month? -> March', { clientId: 'question-reply:answered:q2:abc' });
     service.handleAgentEvent(meta, doneEvent());
     service.handleSessionAttentionCleared('s1', 'explicit');
     expect(view(service)).toEqual({ waitingCount: 0, unreadCount: 0, runningCount: 0, restored: [] });
   });
 
-  it('keeps the restored dot until the user answers while a new card is still pending', async () => {
+  it('keeps the restored dot while a new card is pending and nothing was answered', async () => {
     const service = await restart(await quitAsking());
     handleInteractionRequestForTest(service, meta, { kind: 'ask_user_question', requestId: 'q2', questions: [{ question: 'Which month?' }], delivery: 'async' } as InteractionRequest);
     service.handleAgentEvent(meta, doneEvent());
-    service.noteAskUserQuestionSettled('s1');
-    await settleAsyncReads();
     expect(view(service)).toMatchObject({ waitingCount: 1, restored: ['s1'] });
-  });
-
-  it('clears at launch when no restored card can still be answered', async () => {
-    const dir = await quitAsking();
-    mocks.hasAnswerableAsyncQuestion.mockResolvedValue(false);
-    const service = await restart(dir);
-    expect(mocks.hasAnswerableAsyncQuestion).toHaveBeenCalledWith('s1');
-    expect(view(service)).toEqual({ waitingCount: 0, unreadCount: 0, runningCount: 0, restored: [] });
-  });
-
-  it('clears once the last restored card is withdrawn or answered after launch', async () => {
-    const service = await restart(await quitAsking());
-    expect(view(service)).toMatchObject({ waitingCount: 1, restored: ['s1'] });
-    mocks.hasAnswerableAsyncQuestion.mockResolvedValue(false);
-    service.noteAskUserQuestionSettled('s1');
-    await settleAsyncReads();
-    expect(view(service)).toEqual({ waitingCount: 0, unreadCount: 0, runningCount: 0, restored: [] });
   });
 
   it('clears when archived or deleted, and drops tasks that are no longer active at launch', async () => {
@@ -10686,7 +10687,8 @@ describe('async questions handed off across a restart', () => {
     const sounds = { native: vi.fn(() => true), helper: vi.fn() };
     mocks.tapWindowBroadcast.mockClear();
     const service = await restart(dir, sounds);
-    service.noteUserInput('s1');
+    service.noteUserInput('s1', 'user-1');
+    service.noteInputAccepted('s1', 'user-1');
     expect(sounds.native).not.toHaveBeenCalled();
     expect(sounds.helper).not.toHaveBeenCalled();
     expect(mocks.tapWindowBroadcast.mock.calls.filter(([, payload]) => (payload as { sessionId?: string })?.sessionId === 's1')).toEqual([]);
@@ -10697,9 +10699,9 @@ describe('async questions handed off across a restart', () => {
     const changed = vi.fn();
     service.subscribeTaskOverview(changed);
     const before = service.getForegroundTaskActivity();
-    service.noteUserInput('s1');
-    service.noteAskUserQuestionSettled('s1');
-    await settleAsyncReads();
+    service.noteUserInput('s1', 'user-1');
+    service.noteInputAccepted('s1', 'user-1');
+    service.noteAcceptedUserInput('s1');
     expect(changed).not.toHaveBeenCalled();
     expect(service.getForegroundTaskActivity()).toEqual(before);
   });
@@ -10721,7 +10723,7 @@ describe('async questions handed off across a restart', () => {
     expect(service.listRestoredActiveSessions()).toEqual([expect.objectContaining({
       sessionId: 's1', isTurnRunning: false, activityPhase: 'needs-interaction', activityAttention: true,
     })]);
-    service.noteUserInput('s1');
+    service.noteAcceptedUserInput('s1');
     expect(service.listRestoredActiveSessions().some((row) => row.sessionId === 's1')).toBe(false);
 
     const both = await restart(await quitAsking({ unread: true }));

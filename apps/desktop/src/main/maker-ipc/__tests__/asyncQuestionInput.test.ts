@@ -66,17 +66,22 @@ it.each(['steered', 'queued'])('does not replay or unpause a %s answer', async (
     'q1',
     expect.stringMatching(/^question-reply:answered:q1:/),
   );
-  expect(h.noteUserAnswer).toHaveBeenCalledWith('task');
+  expect(h.noteUserAnswer).toHaveBeenCalledWith('task', expect.stringMatching(/^question-reply:answered:q1:/));
 });
 
-it('reports an accepted answer as user input of its task, and a refused one not at all', async () => {
-  const queued = harness();
-  await queued.run();
-  expect(queued.noteUserAnswer.mock.calls).toEqual([['task']]);
-  const refused = harness();
-  refused.coordinator.steerControlInput.mockImplementation(async () => 'rejected');
-  await expect(refused.run()).rejects.toThrow('Question answer was not accepted');
-  expect(refused.noteUserAnswer).not.toHaveBeenCalled();
+it('tracks the owner\'s answer for its task before delivery, and never a guest IM answer', async () => {
+  const own = harness();
+  await own.run();
+  expect(own.noteUserAnswer.mock.calls).toEqual([['task', own.coordinator.enqueue.mock.calls[0][1].clientId]]);
+  const telegramOwner = harness();
+  await telegramOwner.run('Answer', telegramQuestionOrigin(() => {}));
+  expect(telegramOwner.noteUserAnswer).toHaveBeenCalledTimes(1);
+  const guest = harness();
+  await guest.run('Answer', guestImQuestionOrigin());
+  expect(guest.noteUserAnswer).not.toHaveBeenCalled();
+  const channel = harness();
+  await channel.run('Answer', channelQuestionAnswerOrigin({ kind: 'user', surface: 'im' }, () => {}));
+  expect(channel.noteUserAnswer).not.toHaveBeenCalled();
 });
 
 it('enqueues an idle answer with stable identity and the task execution settings', async () => {

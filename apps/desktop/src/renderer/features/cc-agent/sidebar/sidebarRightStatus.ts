@@ -72,6 +72,7 @@ export function projectSidebarSessionActivity({
   const doneAttention = !pluginPageHasActivePhase &&
     hasAttentionNotification && !errorAttention && !awaitingAttention;
   const awaitingAnswer = isInterruptedAwaitingAnswer(sessionId) && hasPendingSessionInterruption(interruption);
+  const running = isRunning || liveActivity?.currentTurnActive === true;
   return projectSessionActivity({
     interruption: awaitingAnswer ? undefined : interruption,
     sessionId,
@@ -79,8 +80,8 @@ export function projectSidebarSessionActivity({
     title,
     source: liveActivity?.source ?? 'fallback',
     livePhase: liveActivity?.phase ?? null,
-    running: isRunning || liveActivity?.currentTurnActive === true,
-    waitingForUser: awaitingAttention || pendingIssueConfirm === true || awaitingAnswer || restoredAwaitingQuestion === true,
+    running,
+    waitingForUser: awaitingAttention || pendingIssueConfirm === true || awaitingAnswer || (restoredAwaitingQuestion === true && !running),
     terminal: errorAttention ? 'error' : doneAttention ? 'completed' : null,
     startedAtMs: liveActivity?.startedAtMs,
     lastActivityAtMs: liveActivity?.lastActivityAtMs,

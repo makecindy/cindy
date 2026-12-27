@@ -10,7 +10,6 @@ import { taskInboxWakeAt } from '@cindy/maker-shared/live-task-priority';
 import { keepInboxCountedTasks, projectHostTaskActivity, type StartupInterruptedTask } from '../device-link/taskActivity.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { readSessionInboxFacts, readSessionInboxFactsBatch } from '../localDb/sessionInboxFacts.js';
-import { hasAnswerableAsyncQuestion } from '../localDb/answerableAsyncQuestions.js';
 import { InboxFactsCache } from './inboxFactsCache.js';
 import { SESSION_ACTIVITY_CHANNEL, type SessionActivityPayload } from '@cindy/device-link';
 import {
@@ -510,6 +509,7 @@ export class AgentIslandService {
   private hydratedManualUnreadScopeKey: string | null = null;
   private readonly handedOffUnreadIds = new Set<string>();
   private readonly restoredAwaitingQuestions = new Map<string, number>();
+  private readonly restoredAwaitingInputs = new Map<string, Set<string>>();
   private readonly orcaWorkerLeads = new Map<string, string | null>();
   private readonly orcaWorkerLeadsLoading = new Set<string>();
   private restoredAwaitingTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1199,6 +1199,7 @@ export class AgentIslandService {
     this.manualUnreadEntries.clear();
     this.hydratedManualUnreadScopeKey = null;
     this.restoredAwaitingQuestions.clear();
+    this.restoredAwaitingInputs.clear();
     clearTimeout(this.restoredAwaitingTimer);
     this.orcaWorkerLeads.clear();
     this.userPromptRollbackTokens.clear();
@@ -1893,13 +1894,11 @@ export class AgentIslandService {
     this.handedOffUnreadIds.clear();
     const handoff = takeUnreadHandoff(scope.userDataDir, scope.ownerId, now);
     this.restoredAwaitingQuestions.clear();
+    this.restoredAwaitingInputs.clear();
     for (const { sessionId, until } of handoff.awaitingQuestions) {
       if (this.archivedSessionIds.has(sessionId)) continue;
       this.restoredAwaitingQuestions.set(sessionId, until);
-      void readSessionInboxFacts(sessionId).then((facts) => {
-        if (facts?.status !== 'active') this.forgetRestoredAwaitingQuestion(sessionId);
-        else this.noteAskUserQuestionSettled(sessionId);
-      }, () => undefined);
+      void readSessionInboxFacts(sessionId).then((facts) => { if (facts?.status !== 'active') this.forgetRestoredAwaitingQuestion(sessionId); }, () => undefined);
     }
     this.scheduleRestoredAwaitingExpiry();
     for (const { sessionId, completionToken, completedAt } of handoff.entries) {
@@ -1942,6 +1941,7 @@ export class AgentIslandService {
   }
 
   forgetRestoredAwaitingQuestion(sessionId: string): void {
+    this.restoredAwaitingInputs.delete(sessionId);
     if (!this.restoredAwaitingQuestions.delete(sessionId)) return;
     this.scheduleRestoredAwaitingExpiry();
     this.notifyTaskOverview();
@@ -1950,15 +1950,19 @@ export class AgentIslandService {
     }
   }
 
-  noteUserInput(sessionId: string): void {
-    this.forgetRestoredAwaitingQuestion(sessionId);
+  noteUserInput(sessionId: string, clientId: string): void {
+    if (!this.restoredAwaitingQuestions.has(sessionId)) return;
+    const inputs = this.restoredAwaitingInputs.get(sessionId) ?? new Set<string>();
+    inputs.add(clientId);
+    this.restoredAwaitingInputs.set(sessionId, inputs);
   }
 
-  noteAskUserQuestionSettled(sessionId: string): void {
-    if (!this.restoredAwaitingQuestions.has(sessionId)) return;
-    void hasAnswerableAsyncQuestion(sessionId).then((answerable) => {
-      if (!answerable) this.forgetRestoredAwaitingQuestion(sessionId);
-    }, (error) => log.warn('restored question check failed', { sessionId, error: String(error) }));
+  noteInputAccepted(sessionId: string, clientId: string): void {
+    if (this.restoredAwaitingInputs.get(sessionId)?.has(clientId)) this.forgetRestoredAwaitingQuestion(sessionId);
+  }
+
+  noteAcceptedUserInput(sessionId: string): void {
+    this.forgetRestoredAwaitingQuestion(sessionId);
   }
 
   listRestoredAwaitingQuestions(): string[] {

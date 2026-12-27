@@ -57,6 +57,11 @@ export function channelQuestionAnswerOrigin(source: SendOrigin, activate: Questi
   return answerOrigin;
 }
 
+export function isOwnerChannelQuestionAnswer(origin: SendOrigin | null | undefined): boolean {
+  const route = origin ? routes.get(origin) : undefined;
+  return route?.kind === 'telegram' && route.guest !== true;
+}
+
 export function questionSourceTurn(origin: SendOrigin): SendOrigin {
   return routes.get(origin)?.source ?? origin;
 }

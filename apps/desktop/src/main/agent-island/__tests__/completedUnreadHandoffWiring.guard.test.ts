@@ -25,31 +25,42 @@ describe('completed unread handoff wiring', () => {
     expect(handler.indexOf('listRestoredActiveSessions()', restored + 1)).toBe(-1);
   });
 
-  it('clears a restored question on every input from the user and never throws or blocks it', () => {
+  it('tracks only the user\'s own input at the entry and clears it only once the input is accepted', () => {
     const source = readFileSync(new URL('../../maker-ipc/register.ts', import.meta.url), 'utf8');
-    const helperStart = source.indexOf('function noteRestoredQuestionUserInput(sessionId: string): void {');
-    const helper = source.slice(helperStart, source.indexOf('\n}\n', helperStart));
-    expect(helperStart).toBeGreaterThan(0);
-    expect(helper.split('\n')[1]).toBe("  try { getAgentIslandService()?.noteUserInput(sessionId); } catch (error) { log.warn('restored question reminder update failed', { error: String(error) }); }");
     const start = source.indexOf('function noteStartupUserInput(sessionId: string, text: string, clientId?: unknown): void {');
     const body = source.slice(start, source.indexOf('\n}\n', start));
-    expect(body.split('\n')[1]).toBe('  noteRestoredQuestionUserInput(sessionId);');
+    expect(start).toBeGreaterThan(0);
+    expect(body.split('\n').slice(1, 3).join('\n')).toBe(
+      "  if (typeof clientId === 'string' && clientId && !isSyntheticTriggerText(text) && !isRemoteExecBackgroundWakeupClientId(clientId)\n"
+      + '    && !getDeviceLinkInvokeContext()?.sharedTask) trackRestoredQuestionInput(sessionId, clientId);',
+    );
     expect(body).toContain('const runner = activeStartupAutoResumeRunner;');
-    expect(source).toContain('noteAsyncQuestionReplyClientId, noteUserAnswer: noteRestoredQuestionUserInput,');
-    expect(source).toContain('if (!channelGuestInput && !toolsDisabled) noteRestoredQuestionUserInput(targetSessionId);');
-    expect(source.match(/noteRestoredQuestionUserInput\(/g)).toHaveLength(3);
+    for (const hook of ['onSteerAccepted: async (sessionId, item) => {', 'onDispatchedUserTurn: async (sessionId, item, preVendorDispatchAt, queueHeadAttemptToken): Promise<void> => {']) {
+      const at = source.indexOf(hook);
+      expect(at, hook).toBeGreaterThan(0);
+      expect(source.slice(at).split('\n')[1]).toBe('      noteRestoredQuestionInputAccepted(sessionId, item.clientId);');
+    }
+    expect(source).toContain('noteAsyncQuestionReplyClientId, noteUserAnswer: trackRestoredQuestionInput,');
+    expect(source.match(/trackRestoredQuestionInput\(/g)).toHaveLength(2);
+    expect(source.match(/noteRestoredQuestionInputAccepted\(/g)).toHaveLength(3);
+    expect(source).not.toContain('noteAskUserFollowUp');
   });
 
-  it('clears on the owner\'s IM messages only, and rechecks after an async card settles', () => {
+  it('tracks a card answer only when the owner gives it, before it is delivered', () => {
+    const dispatcher = readFileSync(new URL('../../maker-ipc/asyncQuestionInput.ts', import.meta.url), 'utf8');
+    const track = dispatcher.indexOf('if (!sharedTask && (!channelAnswer || isOwnerChannelQuestionAnswer(origin))) noteUserAnswer(session.id, item.clientId);');
+    expect(track).toBeGreaterThan(0);
+    expect(track).toBeLessThan(dispatcher.indexOf('inputCoordinator.steerControlInput('));
+    expect(dispatcher.match(/noteUserAnswer\(/g)).toHaveLength(2);
+  });
+
+  it('clears on an accepted IM message only when it comes from the owner', () => {
     const runner = readFileSync(new URL('../../im/shared/turnRunner.ts', import.meta.url), 'utf8');
-    const first = runner.indexOf('afterTurnReserved: async () => {');
-    const retry = runner.indexOf('afterTurnReserved: async () => {', first + 1);
-    const owner = runner.indexOf('if (resolveTurnRequesterIsOwner(item.requesterIsOwner, item.channelToolScope)) {', first);
-    expect(owner).toBeGreaterThan(first);
-    expect(owner).toBeLessThan(retry);
-    expect(runner.indexOf('getAgentIslandService()?.noteUserInput(rowId)')).toBeGreaterThan(owner);
-    expect(runner.match(/noteUserInput\(/g)).toHaveLength(1);
-    const broadcaster = readFileSync(new URL('../../messagePersistBroadcaster.ts', import.meta.url), 'utf8');
-    expect(broadcaster).toContain("if (updated && request.delivery === 'async') getAgentIslandService()?.noteAskUserQuestionSettled(sessionId);");
+    const accepted = runner.indexOf('      if (sendResult.accepted) {');
+    const owner = runner.indexOf('if (resolveTurnRequesterIsOwner(item.requesterIsOwner, item.channelToolScope)) {', accepted);
+    expect(accepted).toBeGreaterThan(0);
+    expect(owner - accepted).toBeLessThan(200);
+    expect(runner.indexOf('getAgentIslandService()?.noteAcceptedUserInput(rowId)')).toBeGreaterThan(owner);
+    expect(runner.match(/noteAcceptedUserInput\(/g)).toHaveLength(1);
   });
 });

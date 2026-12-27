@@ -82,7 +82,6 @@ import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation
 import { getSessionProvider } from './maker-host/session-provider-store.js';
 import type { AgentMeta, Message } from '../renderer/lib/ccAgent.types';
 import { parseToolLoopErrorDetails, type ToolLoopErrorDetails } from '@cindy/maker-core';
-import { getAgentIslandService } from './agent-island/current.js';
 
 function stripNulChars(text: string): string {
   return text.includes('\u0000') ? text.replace(/\u0000/g, '') : text;
@@ -2586,7 +2585,6 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
           },
         );
         if (updated) broadcastMessageRow(sessionId, updated, ownerScope);
-        if (updated && request.delivery === 'async') getAgentIslandService()?.noteAskUserQuestionSettled(sessionId);
       });
       return;
     }

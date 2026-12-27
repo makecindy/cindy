@@ -8,7 +8,7 @@ import { stampSharedTaskInput } from './sharedTaskInput.js';
 import { stampMobileClientOrigin } from './mobileClientPromptNote.js';
 import { stampTrustedDesktopQueuedOrigin, stampTrustedDeviceLinkQueuedOrigin } from './queuedInputOrigin.js';
 import type { AgentInputCoordinator } from './agent-input-coordinator.js';
-import { hasChannelQuestionRoute, questionSourceTurn, stampTelegramQuestionAnswer } from './telegramQuestionReply.js';
+import { hasChannelQuestionRoute, isOwnerChannelQuestionAnswer, questionSourceTurn, stampTelegramQuestionAnswer } from './telegramQuestionReply.js';
 
 type Input = { targetSessionId: string; message: string; persistedContent: string; clientId: string;
   meta: NonNullable<Awaited<ReturnType<Maker['getSessionMeta']>>>; inheritTargetPlanMode: true;
@@ -26,7 +26,7 @@ export function createAsyncQuestionInputDispatcher({ maker, inputCoordinator, bu
     'isExecutionPaused' | 'steerControlInput' | 'enqueue' | 'isPausedForUncertainDelivery' | 'resume'>;
   buildSessionControlInputItem(input: Input): Promise<AgentInputQueuedMessage>;
   noteAsyncQuestionReplyClientId(requestId: string, clientId: string): void;
-  noteUserAnswer(sessionId: string): void;
+  noteUserAnswer(sessionId: string, clientId: string): void;
 }) {
   return async (session: Session, text: string, signal: AbortSignal, requestId: string, displayText: string, origin: SendOrigin | null, attachments?: AskUserQuestionImageAttachment[]) => {
     const sharedTask = getDeviceLinkInvokeContext()?.sharedTask;
@@ -70,13 +70,13 @@ export function createAsyncQuestionInputDispatcher({ maker, inputCoordinator, bu
     assertCurrent();
     const channelAnswer = !sharedTask && hasChannelQuestionRoute(origin);
     if (channelAnswer) stampTelegramQuestionAnswer(item, origin);
+    if (!sharedTask && (!channelAnswer || isOwnerChannelQuestionAnswer(origin))) noteUserAnswer(session.id, item.clientId);
     if (!pausedBeforeAnswer && (!channelAnswer || session.getCurrentTurnOrigin() === questionSourceTurn(origin))) {
       const outcome = await inputCoordinator.steerControlInput(session.id, { item, touchUserSend: true }, {
         session, turnGeneration: session.getTurnGeneration(), beforeMutation: async () => assertCurrent(),
       });
       if (outcome === 'steered' || outcome === 'queued') {
         noteAsyncQuestionReplyClientId(requestId, item.clientId);
-        noteUserAnswer(session.id);
         return;
       }
       if (outcome === 'rejected') throw new Error('Question answer was not accepted');
@@ -84,7 +84,6 @@ export function createAsyncQuestionInputDispatcher({ maker, inputCoordinator, bu
     assertCurrent();
     inputCoordinator.enqueue(session.id, item);
     noteAsyncQuestionReplyClientId(requestId, item.clientId);
-    noteUserAnswer(session.id);
     if (pausedBeforeAnswer && inputCoordinator.getProjection(session.id).queuePaused &&
       !inputCoordinator.isPausedForUncertainDelivery(session.id)) inputCoordinator.resume(session.id);
   };
