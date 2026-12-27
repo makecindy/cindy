@@ -108,7 +108,8 @@ export function createProjectWorkspaceSync(deps: ProjectWorkspaceSyncDeps): Proj
     run,
     setProjectRemoved(directory, removed, assertCurrent) {
       return enqueue(async () => {
-        if (disposed || !(await syncOnce(assertCurrent, { directory, removed }))) {
+        const ready = !disposed && (!removed || await syncOnce(assertCurrent));
+        if (!ready || !(await syncOnce(assertCurrent, { directory, removed }))) {
           throw new Error('IM project list is not ready');
         }
       });

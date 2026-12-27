@@ -424,6 +424,16 @@ describe('createProjectWorkspaceSync', () => {
     expect(f.released()).toEqual(['app']);
   });
 
+  it('同一目录有多个旧别名: 先并成一个名称并搬走配置, 再移除', async () => {
+    const f = removalFixture({ workspaces: { first: '/app', restricted: '/app' } }, [{ path: '/app', name: 'app' }]);
+    const retired: unknown[] = [];
+    f.onSynced.mockImplementation(() => { retired.push(f.mem.state().retiredWorkspaces); });
+    await f.sync.setProjectRemoved('/app', true);
+    expect(retired[0]).toEqual({ first: '/app', restricted: '/app' });
+    expect(f.onSynced.mock.calls[0]![0].releasedNames).toEqual([]);
+    expect(f.mem.state()).toMatchObject({ workspaces: {}, removedProjects: { app: '/app' } });
+  });
+
   it('排队期间换了账号: 移除报错, 新账号里同一个目录不受影响', async () => {
     const f = removalFixture({ workspaces: { app: '/app' } }, [{ path: '/app', name: 'app' }]);
     let owner = 'a';

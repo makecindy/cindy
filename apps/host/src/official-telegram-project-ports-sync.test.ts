@@ -279,6 +279,20 @@ test('removing a project before migration keeps the other legacy workspace and i
   assert.equal((await client.drizzle.select().from(recentWorkdirs)).length, 2);
 });
 
+test('removing an unmigrated project with two aliases keeps the settings saved on either one', async t => {
+  const { projectDir, runtime, installed } = await createProjectSyncFixture(t, 'project-remove-two-aliases', {
+    initialAliases: ['first', 'restricted'], alias: 'alpha',
+  });
+  setSharedProjectPref('restricted', { permissionMode: 'plan' });
+
+  await runtime.setProjectRemoved(projectDir, true);
+  assert.deepEqual(installed.projectWorkspaces(), {});
+  await runtime.setProjectRemoved(projectDir, false);
+
+  assert.deepEqual(installed.projectWorkspaces(), { alpha: projectDir });
+  assert.equal(getSharedProjectPref('alpha').permissionMode, 'plan');
+});
+
 test('personal bots on the Host skip a project removed from IM until it is added back', async t => {
   const { client, projectDir, runtime } = await createProjectSyncFixture(t, 'project-removed-personal', { alias: 'alpha' });
   const now = Date.now();
