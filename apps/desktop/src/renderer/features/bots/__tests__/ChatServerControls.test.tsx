@@ -2180,6 +2180,18 @@ describe('chat interaction controls', () => {
       expect(saveBtn.disabled).toBe(true);
       expect(screen.getByRole('alert').textContent).toBe('bots.groupChat.timeline.renameTopicEmpty');
 
+      fireEvent.compositionStart(input);
+      fireEvent.change(input, { target: { value: 'zhong' } });
+      expect(input.value).toBe('zhong');
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(input.hasAttribute('aria-invalid')).toBe(false);
+      expect(screen.getByText('5/80')).toBeTruthy();
+      expect(saveBtn.disabled).toBe(true);
+      fireEvent.compositionEnd(input, { target: { value: '中' } });
+      expect(input.value).toBe('中');
+      expect(screen.getByText('1/80')).toBeTruthy();
+      expect(saveBtn.disabled).toBe(false);
+
       fireEvent.change(input, { target: { value: '  2026-正式采购合同  ' } });
       expect(saveBtn.disabled).toBe(false);
       fireEvent.click(saveBtn);

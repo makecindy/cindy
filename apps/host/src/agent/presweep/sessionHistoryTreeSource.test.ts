@@ -44,9 +44,10 @@ async function fixture(t: TestContext, mode = 'guarded') {
     });
   }
   const state = {
-    held: false, epoch: 1, retired: false, document: 'original', writable: true,
+    held: false, epoch: 1, retired: false, document: 'original', writable: true, cancelled: false,
     sends: 0, starts: 0, closes: 0, reads: 0, notices: 0, deleted: 0, caches: 0, derived: 0,
-    onRead() {}, onStart() {}, beforeDispatch() {}, afterDispatch() {}, onTx() {}, afterCommit() {}, onDerived() {},
+    onRead: (): void | Promise<void> => {}, onStart() {}, beforeDispatch: (): void | Promise<void> => {},
+    afterDispatch: (): void | Promise<void> => {}, onTx() {}, afterCommit() {}, onDerived() {},
     delivery: () => false, onCheck() {},
   };
   const occupancy = await admitHostProfile(profile, profile, {
@@ -113,7 +114,7 @@ async function fixture(t: TestContext, mode = 'guarded') {
         async getSessionTree() {
           state.reads++;
           await Promise.resolve();
-          state.onRead();
+          await state.onRead();
           return tree;
         },
         navigationDispatchGuard: mode !== 'unguarded',
@@ -125,11 +126,11 @@ async function fixture(t: TestContext, mode = 'guarded') {
           assert.equal(entry, 'entry');
           assert.equal(options.summarize, true);
           await session.getSessionTree();
-          state.beforeDispatch();
+          await state.beforeDispatch();
           guard();
           state.sends++;
-          state.afterDispatch();
-          return { tree, messages: [], contextTokens: 3, contextWindow: 100, draftText: 'draft' };
+          await state.afterDispatch();
+          return { tree, messages: [], contextTokens: 3, contextWindow: 100, draftText: 'draft', ...(state.cancelled ? { cancelled: true } : {}) };
         },
         async close() {
           state.closes++;
@@ -212,11 +213,15 @@ async function fixture(t: TestContext, mode = 'guarded') {
       default: assert.fail(cut);
     }
   };
+  const makeCtx = (overrides?: Partial<typeof ctx & { onReplyFinished?: (cb: () => void) => void }>) => ({
+    ...ctx,
+    ...overrides,
+  });
   return {
-    f, state, maker, original, repo, visible, refs, change,
-    get: () => bindings['maker:get-session-tree'](['source'], ctx),
-    navigate: () => bindings['maker:navigate-session-tree'](['source', 'entry', { summarize: true }], ctx),
-    preview: () => bindings['maker:rewind:preview'](['source', 'q'], ctx),
+    f, state, maker, original, repo, visible, refs, change, makeCtx,
+    get: (override?: Parameters<typeof makeCtx>[0]) => bindings['maker:get-session-tree'](['source'], makeCtx(override)),
+    navigate: (override?: Parameters<typeof makeCtx>[0]) => bindings['maker:navigate-session-tree'](['source', 'entry', { summarize: true }], makeCtx(override)),
+    preview: (override?: Parameters<typeof makeCtx>[0]) => bindings['maker:rewind:preview'](['source', 'q'], makeCtx(override)),
   };
 }
 
@@ -442,4 +447,405 @@ test('hold after native navigation prevents a new SQLite transaction', async t =
   f.state.onTx = () => attempts++;
   await assert.rejects(f.navigate(), (error: { code?: string; cause?: { code?: string } }) => error.code === 'RESULT_UNKNOWN' && error.cause?.code === 'WRITER_STILL_RUNNING');
   assert.deepEqual([f.state.sends, attempts, f.visible(), f.state.notices], [1, 0, 2, 0]);
+});
+
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>(r => { resolve = r; });
+  return { promise, resolve };
+}
+
+test('a queued concurrent navigate rejects with RESULT_UNKNOWN when the first live navigate fails after dispatch', async t => {
+  const f = await fixture(t);
+  const paused = deferred();
+  const entered = deferred();
+  f.state.afterDispatch = async () => {
+    entered.resolve();
+    await paused.promise;
+    f.change('hold');
+  };
+  const first = f.navigate();
+  await entered.promise;
+  const second = f.navigate();
+  paused.resolve();
+  await assert.rejects(first, { code: 'RESULT_UNKNOWN' });
+  await assert.rejects(second, { code: 'RESULT_UNKNOWN' });
+  assert.equal(f.state.sends, 1);
+  f.state.held = false;
+  f.state.afterDispatch = () => {};
+  assert.deepEqual(await f.get(), tree);
+  assert.deepEqual(await f.navigate(), { tree, draftText: 'draft', cancelled: false });
+  assert.equal(f.state.sends, 2);
+});
+
+test('a queued concurrent navigate rejects with RESULT_UNKNOWN on cold Pi post-dispatch failure', async t => {
+  const f = await fixture(t, 'cold');
+  const paused = deferred();
+  const entered = deferred();
+  f.state.afterDispatch = async () => {
+    entered.resolve();
+    await paused.promise;
+    f.change('hold');
+  };
+  const first = f.navigate();
+  await entered.promise;
+  const second = f.navigate();
+  paused.resolve();
+  await assert.rejects(first, { code: 'RESULT_UNKNOWN' });
+  await assert.rejects(second, { code: 'RESULT_UNKNOWN' });
+  assert.deepEqual([f.state.starts, f.state.sends], [1, 1]);
+});
+
+test('a queued concurrent navigate proceeds when the first succeeds and preserves the first reply check', async t => {
+  const f = await fixture(t);
+  const firstPause = deferred();
+  const firstEntered = deferred();
+  const secondPause = deferred();
+  const secondEntered = deferred();
+  let call = 0;
+  f.state.afterDispatch = async () => {
+    call++;
+    if (call === 1) {
+      firstEntered.resolve();
+      await firstPause.promise;
+    } else {
+      secondEntered.resolve();
+      await secondPause.promise;
+    }
+  };
+  let firstReplyCheck = () => false;
+  let secondReplyCheck = () => false;
+  const first = f.navigate({ registerReplyCheck: check => { firstReplyCheck = check; } });
+  await firstEntered.promise;
+  const second = f.navigate({ registerReplyCheck: check => { secondReplyCheck = check; } });
+  firstPause.resolve();
+  assert.deepEqual(await first, { tree, draftText: 'draft', cancelled: false });
+  await secondEntered.promise;
+  assert.equal(firstReplyCheck(), true);
+  secondPause.resolve();
+  assert.deepEqual(await second, { tree, draftText: 'draft', cancelled: false });
+  assert.equal(secondReplyCheck(), true);
+  assert.equal(f.state.sends, 2);
+});
+
+test('a queued concurrent navigate proceeds when the first fails before dispatch', async t => {
+  const f = await fixture(t);
+  const paused = deferred();
+  const entered = deferred();
+  let blocked = true;
+  f.state.beforeDispatch = async () => {
+    if (!blocked) return;
+    blocked = false;
+    entered.resolve();
+    await paused.promise;
+    throw Error('pre-dispatch failure');
+  };
+  const first = f.navigate();
+  await entered.promise;
+  const second = f.navigate();
+  paused.resolve();
+  await assert.rejects(first, /pre-dispatch failure/);
+  assert.deepEqual(await second, { tree, draftText: 'draft', cancelled: false });
+  assert.equal(f.state.sends, 1);
+});
+
+test('a stale tree read cannot clear uncertainty from a later failing navigate and an undelivered tree restores it', async t => {
+  const f = await fixture(t);
+  const readPaused = deferred();
+  const readEntered = deferred();
+  let pauseRead = true;
+  f.state.onRead = async () => {
+    if (!pauseRead) return;
+    pauseRead = false;
+    readEntered.resolve();
+    await readPaused.promise;
+  };
+  const staleTree = f.get();
+  await readEntered.promise;
+  f.state.afterDispatch = () => f.change('hold');
+  const nav = f.navigate();
+  readPaused.resolve();
+  assert.deepEqual(await staleTree, tree);
+  await assert.rejects(nav, { code: 'RESULT_UNKNOWN' });
+  f.state.held = false;
+  f.state.afterDispatch = () => {};
+  await assert.rejects(f.navigate(), { code: 'RESULT_UNKNOWN' });
+  assert.equal(f.state.sends, 1);
+  let treeReplyCheck = () => false;
+  const treeAbort = new AbortController();
+  assert.deepEqual(await f.get({ signal: treeAbort.signal, registerReplyCheck: check => { treeReplyCheck = check; } }), tree);
+  treeAbort.abort();
+  assert.equal(treeReplyCheck(), false);
+  await assert.rejects(f.navigate(), { code: 'RESULT_UNKNOWN' });
+  assert.equal(f.state.sends, 1);
+  assert.deepEqual(await f.get(), tree);
+  assert.deepEqual(await f.navigate(), { tree, draftText: 'draft', cancelled: false });
+  assert.equal(f.state.sends, 2);
+});
+
+test('late navigate reply check failure poisons only until a tree reload and never clobbers an in-flight navigate', async t => {
+  const f = await fixture(t);
+  let firstReplyCheck = () => false;
+  const firstAbort = new AbortController();
+  assert.deepEqual(await f.navigate({ signal: firstAbort.signal, registerReplyCheck: check => { firstReplyCheck = check; } }),
+    { tree, draftText: 'draft', cancelled: false });
+  assert.deepEqual(await f.get(), tree);
+  assert.equal(f.state.delivery(), true);
+  firstAbort.abort();
+  assert.equal(firstReplyCheck(), false);
+  let secondReplyCheck = () => false;
+  const secondAbort = new AbortController();
+  assert.deepEqual(await f.navigate({ signal: secondAbort.signal, registerReplyCheck: check => { secondReplyCheck = check; } }),
+    { tree, draftText: 'draft', cancelled: false });
+  const thirdPause = deferred();
+  const thirdEntered = deferred();
+  f.state.afterDispatch = async () => {
+    thirdEntered.resolve();
+    await thirdPause.promise;
+  };
+  const third = f.navigate();
+  await thirdEntered.promise;
+  secondAbort.abort();
+  assert.equal(secondReplyCheck(), false);
+  thirdPause.resolve();
+  assert.deepEqual(await third, { tree, draftText: 'draft', cancelled: false });
+  assert.equal(f.state.sends, 3);
+});
+
+test('a cancelled branch switch does not mark uncertainty and preview does not clear uncertainty', async t => {
+  const f = await fixture(t);
+  const cancelledAbort = new AbortController();
+  f.state.cancelled = true;
+  f.state.afterDispatch = () => cancelledAbort.abort();
+  await assert.rejects(f.navigate({ signal: cancelledAbort.signal }), { name: 'AbortError' });
+  f.state.cancelled = false;
+  f.state.afterDispatch = () => f.change('hold');
+  await assert.rejects(f.navigate(), { code: 'RESULT_UNKNOWN' });
+  f.state.held = false;
+  f.state.afterDispatch = () => {};
+  assert.deepEqual(await f.preview(), { canRewind: true, conversationOnly: true, filesChanged: [], insertions: 0, deletions: 0 });
+  await assert.rejects(f.navigate(), { code: 'RESULT_UNKNOWN' });
+  assert.equal(f.state.sends, 2);
+});
+
+test('short-circuited reply cleanup preserves uncertainty for navigate and recovery tree reads', async t => {
+  const f = await fixture(t);
+  let finishNavigate = () => {};
+  assert.deepEqual(await f.navigate({
+    registerReplyCheck: () => {},
+    onReplyFinished: cb => { finishNavigate = cb; },
+  }), { tree, draftText: 'draft', cancelled: false });
+  finishNavigate();
+  await assert.rejects(f.navigate(), { code: 'RESULT_UNKNOWN' });
+  assert.equal(f.state.sends, 1);
+
+  let finishTreeShortCircuited = () => {};
+  assert.deepEqual(await f.get({
+    registerReplyCheck: () => {},
+    onReplyFinished: cb => { finishTreeShortCircuited = cb; },
+  }), tree);
+  finishTreeShortCircuited();
+  await assert.rejects(f.navigate(), { code: 'RESULT_UNKNOWN' });
+  assert.equal(f.state.sends, 1);
+
+  let validateTree = () => false;
+  let finishTree = () => {};
+  assert.deepEqual(await f.get({
+    registerReplyCheck: check => { validateTree = check; },
+    onReplyFinished: cb => { finishTree = cb; },
+  }), tree);
+  assert.equal(validateTree(), true);
+  finishTree();
+  assert.deepEqual(await f.navigate(), { tree, draftText: 'draft', cancelled: false });
+  assert.equal(f.state.sends, 2);
+});
+
+test('overlapping recovery tree reads preserve uncertainty if both replies fail validation', async t => {
+  const f = await fixture(t);
+  f.state.afterDispatch = () => f.change('hold');
+  await assert.rejects(f.navigate(), { code: 'RESULT_UNKNOWN' });
+  f.state.held = false;
+  f.state.afterDispatch = () => {};
+
+  const abort1 = new AbortController();
+  const abort2 = new AbortController();
+  let check1 = () => false;
+  let check2 = () => false;
+  assert.deepEqual(await f.get({ signal: abort1.signal, registerReplyCheck: check => { check1 = check; } }), tree);
+  assert.deepEqual(await f.get({ signal: abort2.signal, registerReplyCheck: check => { check2 = check; } }), tree);
+  abort1.abort();
+  abort2.abort();
+  assert.equal(check1(), false);
+  assert.equal(check2(), false);
+  await assert.rejects(f.navigate(), { code: 'RESULT_UNKNOWN' });
+  assert.equal(f.state.sends, 1);
+
+  let check3 = () => false;
+  let finish3 = () => {};
+  let check4 = () => false;
+  let finish4 = () => {};
+  assert.deepEqual(await f.get({
+    registerReplyCheck: check => { check3 = check; },
+    onReplyFinished: cb => { finish3 = cb; },
+  }), tree);
+  assert.deepEqual(await f.get({
+    registerReplyCheck: check => { check4 = check; },
+    onReplyFinished: cb => { finish4 = cb; },
+  }), tree);
+  finish3();
+  await assert.rejects(f.navigate(), { code: 'RESULT_UNKNOWN' });
+  assert.equal(check3(), true);
+  assert.equal(check4(), true);
+  finish4();
+  assert.deepEqual(await f.navigate(), { tree, draftText: 'draft', cancelled: false });
+  assert.equal(f.state.sends, 2);
+});
+
+test('archiving and restoring a task retains navigation uncertainty until tree reload', async t => {
+  const f = await fixture(t);
+  f.state.afterDispatch = () => f.change('hold');
+  await assert.rejects(f.navigate(), { code: 'RESULT_UNKNOWN' });
+  f.state.held = false;
+  f.state.afterDispatch = () => {};
+  f.f.raw.exec("UPDATE sessions SET status='archived'");
+  await assert.rejects(f.preview(), { code: 'NOT_FOUND' });
+  await assert.rejects(f.get(), { code: 'NOT_FOUND' });
+  f.f.raw.exec("UPDATE sessions SET status='active'");
+  await assert.rejects(f.navigate(), { code: 'RESULT_UNKNOWN' });
+  assert.equal(f.state.sends, 1);
+  assert.deepEqual(await f.get(), tree);
+  assert.deepEqual(await f.navigate(), { tree, draftText: 'draft', cancelled: false });
+  assert.equal(f.state.sends, 2);
+});
+
+test('a cancelled follow-up navigate preserves an earlier reply failure that arrived while it was in flight', async t => {
+  const f = await fixture(t);
+  let firstReplyCheck = () => false;
+  const firstAbort = new AbortController();
+  assert.deepEqual(await f.navigate({ signal: firstAbort.signal, registerReplyCheck: check => { firstReplyCheck = check; } }),
+    { tree, draftText: 'draft', cancelled: false });
+  const secondPause = deferred();
+  const secondEntered = deferred();
+  f.state.cancelled = true;
+  f.state.afterDispatch = async () => {
+    secondEntered.resolve();
+    await secondPause.promise;
+  };
+  const second = f.navigate();
+  await secondEntered.promise;
+  firstAbort.abort();
+  assert.equal(firstReplyCheck(), false);
+  secondPause.resolve();
+  assert.deepEqual(await second, { tree, draftText: 'draft', cancelled: true });
+  f.state.cancelled = false;
+  f.state.afterDispatch = () => {};
+  await assert.rejects(f.navigate(), { code: 'RESULT_UNKNOWN' });
+  assert.equal(f.state.sends, 2);
+  assert.deepEqual(await f.get(), tree);
+  assert.deepEqual(await f.navigate(), { tree, draftText: 'draft', cancelled: false });
+  assert.equal(f.state.sends, 3);
+});
+
+test('a delivered tree clears a pending navigation failure reported before tree delivery', async t => {
+  const f = await fixture(t);
+  let navCheck = () => false;
+  let finishNav = () => {};
+  const navAbort = new AbortController();
+  assert.deepEqual(await f.navigate({
+    signal: navAbort.signal,
+    registerReplyCheck: check => { navCheck = check; },
+    onReplyFinished: cb => { finishNav = cb; },
+  }), { tree, draftText: 'draft', cancelled: false });
+
+  let treeCheck = () => false;
+  let finishTree = () => {};
+  assert.deepEqual(await f.get({
+    registerReplyCheck: check => { treeCheck = check; },
+    onReplyFinished: cb => { finishTree = cb; },
+  }), tree);
+
+  navAbort.abort();
+  assert.equal(navCheck(), false);
+  finishNav();
+  await assert.rejects(f.navigate(), { code: 'RESULT_UNKNOWN' });
+  assert.equal(f.state.sends, 1);
+
+  assert.equal(treeCheck(), true);
+  finishTree();
+  assert.deepEqual(await f.navigate(), { tree, draftText: 'draft', cancelled: false });
+  assert.equal(f.state.sends, 2);
+});
+
+test('without onReplyFinished, a failing tree reply does not retire an unchecked navigation reply failure', async t => {
+  const f = await fixture(t);
+  let navCheck = () => false;
+  const navAbort = new AbortController();
+  assert.deepEqual(await f.navigate({
+    signal: navAbort.signal,
+    registerReplyCheck: check => { navCheck = check; },
+  }), { tree, draftText: 'draft', cancelled: false });
+
+  let treeCheck = () => false;
+  const treeAbort = new AbortController();
+  assert.deepEqual(await f.get({
+    signal: treeAbort.signal,
+    registerReplyCheck: check => { treeCheck = check; },
+  }), tree);
+
+  treeAbort.abort();
+  navAbort.abort();
+  assert.equal(treeCheck(), false);
+  assert.equal(navCheck(), false);
+  await assert.rejects(f.navigate(), { code: 'RESULT_UNKNOWN' });
+  assert.equal(f.state.sends, 1);
+});
+
+test('overlapping recovery reads retire later siblings once the first validates and clear recovered fallback tokens on cancelled navigate', async t => {
+  const f = await fixture(t);
+  f.state.afterDispatch = () => f.change('hold');
+  await assert.rejects(f.navigate(), { code: 'RESULT_UNKNOWN' });
+  f.state.held = false;
+  f.state.afterDispatch = () => {};
+
+  let check1 = () => false;
+  let check2 = () => false;
+  const abort2 = new AbortController();
+  assert.deepEqual(await f.get({ registerReplyCheck: check => { check1 = check; } }), tree);
+  assert.deepEqual(await f.get({ signal: abort2.signal, registerReplyCheck: check => { check2 = check; } }), tree);
+  assert.equal(check1(), true);
+  abort2.abort();
+  assert.equal(check2(), false);
+  assert.deepEqual(await f.navigate(), { tree, draftText: 'draft', cancelled: false });
+  assert.equal(f.state.sends, 2);
+
+  let navCheck = () => false;
+  const navAbort = new AbortController();
+  assert.deepEqual(await f.navigate({ signal: navAbort.signal, registerReplyCheck: check => { navCheck = check; } }),
+    { tree, draftText: 'draft', cancelled: false });
+  let treeCheck = () => false;
+  let finishTree = () => {};
+  assert.deepEqual(await f.get({
+    registerReplyCheck: check => { treeCheck = check; },
+    onReplyFinished: cb => { finishTree = cb; },
+  }), tree);
+
+  const cancelledPause = deferred();
+  const cancelledEntered = deferred();
+  f.state.cancelled = true;
+  f.state.afterDispatch = async () => {
+    cancelledEntered.resolve();
+    await cancelledPause.promise;
+  };
+  const cancelledNav = f.navigate();
+  await cancelledEntered.promise;
+  navAbort.abort();
+  assert.equal(navCheck(), false);
+  assert.equal(treeCheck(), true);
+  finishTree();
+  cancelledPause.resolve();
+  assert.deepEqual(await cancelledNav, { tree, draftText: 'draft', cancelled: true });
+  f.state.cancelled = false;
+  f.state.afterDispatch = () => {};
+  assert.deepEqual(await f.navigate(), { tree, draftText: 'draft', cancelled: false });
+  assert.equal(f.state.sends, 5);
 });
