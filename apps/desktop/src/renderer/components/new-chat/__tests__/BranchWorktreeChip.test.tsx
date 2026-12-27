@@ -2411,6 +2411,14 @@ describe('worktree workspace UX (P0+P1+P2)', () => {
       expect(cleanupIdle).not.toHaveBeenCalled();
     });
 
+    it('marks partial sizes in the cleanup list and the selected total', async () => {
+      const listed = { ...empty, candidateCount: 1, measuredCount: 1, safeReclaimableBytes: 2048,
+        items: [{ ...item, category: 'safe', sizeBytes: 2048, sizeApproximate: true, sizeMeasuredAt: Date.now() }] };
+      await openCleanup(vi.fn().mockResolvedValue(listed));
+      await screen.findByText(item.name);
+      expect(screen.queryAllByText(/^≥ 2(\.0)? KB$/).length).toBeGreaterThanOrEqual(2);
+    });
+
     it('keeps known sizes on open and measures them again only after an explicit rescan', async () => {
       const listed = { ...empty, candidateCount: 1, measuredCount: 1,
         items: [{ ...item, category: 'safe', sizeBytes: 42, sizeMeasuredAt: Date.now() - 60_000 }] };

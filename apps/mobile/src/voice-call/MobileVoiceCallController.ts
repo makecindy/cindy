@@ -60,6 +60,7 @@ export type MobileVoiceCallSnapshot = {
   transcript: string;
   callRecord: RemoteVoiceCallRecord | null;
   modelName: string;
+  serverModel?: string;
   voice: string;
   reconnecting: { attempt: number; maxAttempts: number } | null;
   speakerFiltered: boolean;
@@ -140,6 +141,12 @@ const INITIAL_SNAPSHOT: MobileVoiceCallSnapshot = {
   exitCountdown: null,
   error: null,
 };
+
+function normalizeServerModel(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 && trimmed.length <= 128 ? trimmed : undefined;
+}
 
 function encodeBytesBase64(bytes: Uint8Array): string {
   const table = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
@@ -356,6 +363,7 @@ export class MobileVoiceCallController {
       muted: false,
       level: 0,
       transcript: '',
+      serverModel: undefined,
       reconnecting: null,
       speakerFiltered: false,
       exitCountdown: null,
@@ -459,6 +467,7 @@ export class MobileVoiceCallController {
       callId,
       mode: started.mode ?? 'realtime',
       modelName: started.modelName,
+      serverModel: normalizeServerModel(started.serverModel),
       voice: started.voice,
     });
     if (!isCurrent()) return;
@@ -981,6 +990,7 @@ export class MobileVoiceCallController {
         if (ev.attempt === 1) this.playCue('disconnect');
         this.patch({
           phase: 'connecting',
+          serverModel: undefined,
           reconnecting: { attempt: ev.attempt, maxAttempts: ev.maxAttempts },
           level: 0,
         });
@@ -997,6 +1007,7 @@ export class MobileVoiceCallController {
         return;
       }
       case 'realtime-model':
+        this.patch({ serverModel: normalizeServerModel(ev.serverModel) });
         return;
       case 'speaker-filtered':
         this.showSpeakerFiltered();
@@ -1149,6 +1160,7 @@ export class MobileVoiceCallController {
     ++this.epoch;
     this.patch({
       phase: 'paused',
+      serverModel: undefined,
       level: 0,
       reconnecting: null,
       exitCountdown: null,
@@ -1179,6 +1191,7 @@ export class MobileVoiceCallController {
       muted: false,
       level: 0,
       transcript: '',
+      serverModel: undefined,
       reconnecting: null,
       speakerFiltered: false,
       exitCountdown: null,
@@ -1243,6 +1256,7 @@ export class MobileVoiceCallController {
     void this.teardownResources(code === 'microphone');
     this.patch({
       phase: 'error',
+      serverModel: undefined,
       level: 0,
       reconnecting: null,
       exitCountdown: null,

@@ -1466,4 +1466,88 @@ describe('MobileVoiceCallController', () => {
       expect(sink).not.toHaveBeenCalled();
     });
   });
+
+  it('tracks serverModel from start and realtime-model push events and clears it on disconnect transitions', async () => {
+    const h = makeHarness();
+    h.invokeImpl.mockImplementationOnce(async (deviceId: string, channel: string, args?: unknown[]) => {
+      h.invokes.push({ deviceId, channel, args });
+      return {
+        callId: 'call-1',
+        inputGeneration: 1,
+        modelName: 'Cindy Realtime',
+        serverModel: 'gpt-realtime-2-2026-09-01',
+        voice: 'marin',
+        sampleRate: 16_000,
+        playbackSampleRate: 24_000,
+      };
+    });
+
+    await h.controller.start();
+    expect(h.controller.getSnapshot().serverModel).toBe('gpt-realtime-2-2026-09-01');
+
+    h.emitPush({
+      callId: 'call-1',
+      event: { type: 'realtime-model', serverModel: 'gpt-realtime-2-2026-10-01' },
+    });
+    expect(h.controller.getSnapshot().serverModel).toBe('gpt-realtime-2-2026-10-01');
+
+    h.emitPush({ callId: 'call-1', event: { type: 'realtime-model' } });
+    expect(h.controller.getSnapshot().serverModel).toBeUndefined();
+
+    h.emitPush({
+      callId: 'call-1',
+      event: { type: 'realtime-model', serverModel: 'gpt-realtime-2-2026-10-02' },
+    });
+    expect(h.controller.getSnapshot().serverModel).toBe('gpt-realtime-2-2026-10-02');
+
+    h.emitPush({
+      callId: 'call-1',
+      event: { type: 'realtime-reconnecting', attempt: 1, maxAttempts: 3 },
+    });
+    expect(h.controller.getSnapshot().serverModel).toBeUndefined();
+
+    h.emitPush({
+      callId: 'call-1',
+      event: { type: 'realtime-model', serverModel: 'gpt-realtime-2-2026-10-03' },
+    });
+    expect(h.controller.getSnapshot().serverModel).toBe('gpt-realtime-2-2026-10-03');
+
+    await h.controller.pauseForBackground();
+    expect(h.controller.getSnapshot().serverModel).toBeUndefined();
+
+    await h.controller.start();
+    h.emitPush({
+      callId: 'call-1',
+      event: { type: 'realtime-model', serverModel: 'gpt-realtime-2-2026-10-04' },
+    });
+    expect(h.controller.getSnapshot().serverModel).toBe('gpt-realtime-2-2026-10-04');
+
+    await h.controller.end();
+    expect(h.controller.getSnapshot().serverModel).toBeUndefined();
+  });
+
+  it('ignores blank or oversized serverModel values', async () => {
+    const h = makeHarness();
+    h.invokeImpl.mockImplementationOnce(async (deviceId: string, channel: string, args?: unknown[]) => {
+      h.invokes.push({ deviceId, channel, args });
+      return {
+        callId: 'call-1',
+        inputGeneration: 1,
+        modelName: 'Cindy Realtime',
+        serverModel: '   ',
+        voice: 'marin',
+        sampleRate: 16_000,
+        playbackSampleRate: 24_000,
+      };
+    });
+
+    await h.controller.start();
+    expect(h.controller.getSnapshot().serverModel).toBeUndefined();
+
+    h.emitPush({
+      callId: 'call-1',
+      event: { type: 'realtime-model', serverModel: 'a'.repeat(129) },
+    });
+    expect(h.controller.getSnapshot().serverModel).toBeUndefined();
+  });
 });
