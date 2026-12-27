@@ -22395,7 +22395,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     withLock: withSendToSessionLock,
     close: createIdleReleaseRuntimeClose(maker, withRehydrateCloseSuppressed),
     now: Date.now,
-    released: (sessionId, idleMs) => log.info('claudeIdleWatcher: released idle runtime', { sessionId, idleMs }),
+    released: (sessionId, idleMs, pressure) => log.info('claudeIdleWatcher: released idle runtime', { sessionId, idleMs, ...pressure }),
     warn: (message) => log.warn(message),
   });
   claudeIdleReleaseWatcher.start();
@@ -22429,7 +22429,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     withLock: withSendToSessionLock,
     close: createIdleReleaseRuntimeClose(maker, withRehydrateCloseSuppressed),
     now: Date.now,
-    released: (sessionId, idleMs) => log.info('codexIdleWatcher: released idle runtime', { sessionId, idleMs }),
+    released: (sessionId, idleMs, pressure) => log.info('codexIdleWatcher: released idle runtime', { sessionId, idleMs, ...pressure }),
     warn: (message) => log.warn(message),
   });
   codexIdleReleaseWatcher.start();
@@ -22451,7 +22451,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     withLock: withSendToSessionLock,
     close: createIdleReleaseRuntimeClose(maker, withRehydrateCloseSuppressed),
     now: Date.now,
-    released: (sessionId, idleMs) => log.info('pluginEngineIdleWatcher: released idle runtime', { sessionId, idleMs }),
+    released: (sessionId, idleMs, pressure) => log.info('pluginEngineIdleWatcher: released idle runtime', { sessionId, idleMs, ...pressure }),
     warn: (message) => log.warn(message),
   });
   pluginEngineIdleReleaseWatcher.start();
