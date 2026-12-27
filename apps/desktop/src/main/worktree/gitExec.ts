@@ -312,10 +312,11 @@ async function execFileOnce(
   args: readonly string[],
   cwd?: string,
   opts?: GitExecOpts,
+  isVersionProbe = false,
 ): Promise<GitExecResult> {
   const env = opts?.extraEnv ? { ...process.env, ...opts.extraEnv } : undefined;
   if (process.platform !== 'darwin' || !opts?.avoidMacGitInstallPrompt) {
-    return execSelectedGit('git', args, cwd, env, opts);
+    return execSelectedGit('git', args, cwd, env, opts, isVersionProbe);
   }
   let offset = 0;
   let developerToolsUnavailable = false;
@@ -347,7 +348,7 @@ async function execFileOnce(
     }
     attempted = true;
     try {
-      return await execSelectedGit(selected.file, args, cwd, probeEnv, budget);
+      return await execSelectedGit(selected.file, args, cwd, probeEnv, budget, isVersionProbe);
     } catch (error) {
       if (!(error instanceof MissingGitExecutable)) throw error;
     }
@@ -362,6 +363,7 @@ function execSelectedGit(
   cwd: string | undefined,
   env: NodeJS.ProcessEnv | undefined,
   opts: GitExecOpts | undefined,
+  isVersionProbe = false,
 ): Promise<GitExecResult> {
   const pending = new Promise<GitExecResult>((resolve, reject) => {
     opts?.signal?.throwIfAborted();
@@ -430,7 +432,7 @@ function execSelectedGit(
     let child: ChildProcess;
     try {
       const bind = worktreeAdmission.getStore()?.bindCwd;
-      if (bind && (cwd || !(args.length === 1 && args[0] === '--version'))) {
+      if (bind && (cwd || !isVersionProbe)) {
         if (!cwd) throw new Error('Missing authorized Git directory');
         const bound = bind(cwd);
         const opened = statSync(bound, { bigint: true });
@@ -851,6 +853,7 @@ export async function gitExec(
       deadlineAtMs: Math.min(opts?.deadlineAtMs ?? Infinity, operation.deadlineAtMs),
     };
   }
+  const isVersionProbe = !cwd && args.length === 1 && args[0] === '--version';
   const prefixArgs: string[] = [];
   if (opts?.disableAutoMaintenance) {
     prefixArgs.push('-c', 'gc.auto=0', '-c', 'maintenance.auto=false');
@@ -864,7 +867,7 @@ export async function gitExec(
     prefixArgs.push('-c', 'core.fsmonitor=true');
   }
   const command = prefixArgs.length > 0 ? [...prefixArgs, ...args] : args;
-  const execute = () => execFileOnce(command, cwd, opts);
+  const execute = () => execFileOnce(command, cwd, opts, isVersionProbe);
   try {
     return await execute();
   } catch (err) {

@@ -93,7 +93,7 @@ import { parseTerminalRateLimitRetryProgress } from '@/utils/rateLimitRetry';
 import type { UsageLimitRecoveryHint } from '@/lib/usageLimitRecovery';
 import { errorReasonI18nKey as resolveErrorReasonI18nKey, isInputLimitGuidance, localizeReconnectStall, localizeSafetyRefusal, requiresDifferentModel } from './errorReasonI18n';
 import { isCodexSharedAuthLinkUnavailableError } from '../../../shared/codexAuthReason';
-import { getToolLoopI18nKey } from './toolLoopI18n';
+import { getToolLoopFailureDetails, getToolLoopI18nKey } from './toolLoopI18n';
 import {
   CLAUDE_GATEWAY_OPUS_PLAN_MISMATCH_REASON,
   CLAUDE_SUBSCRIPTION_OPUS_PLAN_MISMATCH_REASON,
@@ -455,6 +455,8 @@ export function ErrorBanner({
       : undefined;
   const toolLoopI18nKey =
     errorReason === 'tool_use_loop_detected' ? getToolLoopI18nKey(toolLoop) : undefined;
+  const toolLoopFailureDetails =
+    errorReason === 'tool_use_loop_detected' ? getToolLoopFailureDetails(toolLoop, t) : undefined;
   const localizedReasonError =
     errorReason === 'output-limit'
       ? localizeOutputLimit(t, outputLimit)
@@ -957,6 +959,9 @@ export function ErrorBanner({
         displayError = t(hasInvalidMcpTransport || hasMissingResumeProvider
           ? 'chat.errorBanner.messageNotSent' : 'newChat.pendingQueue.queued');
         showQueuedSendRecovery = true;
+      } else if (!localizedReasonError && preconditionMessage?.replace(/^\[PRECONDITION_FAILED\]\s*/, '').trim()
+        === '工作区检出未完成，已停止本轮任务。Git 无法读取检出所需的对象，请先补全本地仓库再重试。如果使用了部分克隆，请确认目标分支的文件内容已下载到本地') {
+        displayError = t('chat.errorBanner.checkoutMissingObject');
       } else {
         displayError = localizedReasonError ?? t(inputNotDispatched && !isRecoverable
           ? 'chat.errorBanner.messageNotSent'
@@ -1171,7 +1176,9 @@ export function ErrorBanner({
                 : !pluginManagedSignIn && renderProviderErrorExplanation(error, displayError, t)
       }
       explain={!isAttachmentAccessDenied ? explain : undefined}
-      details={!isAttachmentSourceUnavailable && !pluginManagedSignIn && canShowErrorDetails && preconditionMessage !== displayError ? preconditionMessage ?? error : undefined}
+      details={!isAttachmentSourceUnavailable && !pluginManagedSignIn && canShowErrorDetails && preconditionMessage !== displayError
+        ? toolLoopFailureDetails ?? preconditionMessage ?? error
+        : undefined}
       onDiagnose={
         onDiagnose && !pluginManagedSignIn
           ? () => onDiagnose({ message: displayError, details: error, reason: errorReason })

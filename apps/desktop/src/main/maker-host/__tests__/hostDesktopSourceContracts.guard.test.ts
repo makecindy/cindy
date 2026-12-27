@@ -766,7 +766,7 @@ describe('shared turn files moved out of register.ts', () => {
   it('routes silent-stop continuation through the Desktop owner binding', () => {
     const registerSource = read(path.join(desktopMain, 'maker-ipc/register.ts'));
     const start = registerSource.indexOf('async function handleSilentStopTurnEnd(');
-    const end = registerSource.indexOf('function isFencedStaleProductTerminal(', start);
+    const end = registerSource.indexOf('function isFencedStaleSessionTerminal(', start);
     expect(registerSource.slice(start, end)).toContain(
       'await handleDesktopSilentStopTurnEnd(session, doneAt, turnLeaseId, turnOrigin, {',
     );

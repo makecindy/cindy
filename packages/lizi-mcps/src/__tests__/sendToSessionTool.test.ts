@@ -1645,6 +1645,35 @@ describe('send_to_session · sessionUrl receipt', () => {
     expect(receivedSignals).toEqual([active.signal]);
   });
 
+  it.each([
+    ['desk-a', undefined, 1],
+    ['local', 'desk-a', 1],
+    ['desk-a', 'desk-b', 2],
+    ['desk-b', 'desk-c', 2],
+  ] as const)('scopes create retries from %s to %s by destination computer', async (first, retry, count) => {
+    const registry = new XdtHelperToolRegistry();
+    let created = 0;
+    const sendToSession = vi.fn<SendToSessionCallback>(async () => ({
+      ok: true,
+      targetSessionId: `task-${++created}`,
+      agentKind: 'claude-code',
+      wakeKind: 'created',
+      targetTitle: null,
+      targetLastUserSendAt: null,
+    }));
+    registerSendToSessionTool(registry, {
+      getSessionContext: () => ({ sessionId: 'disp-a', agentKind: 'claude-code', workingDir: '/repo' }),
+      isLocalDevice: device => device === 'desk-a',
+      sendToSession,
+    });
+    const input = { message: 'run', idempotency_key: 'same-task' };
+    const create = async (device?: string) =>
+      parse(await registry.call('send_to_session', { ...input, device })).target_session_id;
+    expect(await create(first)).toBe('task-1');
+    expect(await create(retry)).toBe(`task-${count}`);
+    expect(sendToSession).toHaveBeenCalledTimes(count);
+  });
+
   it('deduplicates completed create retries by dispatcherSessionId and idempotency_key', async () => {
     let nextId = 1;
     const sendToSession = vi.fn<SendToSessionCallback>(async ({ message }) => ({
@@ -1818,6 +1847,42 @@ describe('send_to_session · sessionUrl receipt', () => {
     const otherOwner = parse(await reg1.call('send_to_session', { message: 'try', idempotency_key: 'idem-recover' }));
     expect(otherOwner).toMatchObject({ ok: true, target_session_id: 'recovered-5' });
     expect(sendToSession).toHaveBeenCalledTimes(5);
+  });
+
+  it.each([
+    [undefined, 'desk-a', 1],
+    ['desk-a', 'local', 1],
+    [undefined, 'desk-b', 2],
+    ['desk-b', 'desk-c', 2],
+  ] as const)('matches aborted creates by physical target when retrying %s as %s', async (device, retryDevice, expectedCalls) => {
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    let calls = 0;
+    const sendToSession = vi.fn<SendToSessionCallback>(async () => {
+      const id = ++calls;
+      await pending;
+      return {
+        ok: true, targetSessionId: `task-${id}`, agentKind: 'codex', wakeKind: 'created',
+        targetTitle: 'deploy', targetLastUserSendAt: null,
+      };
+    });
+    const registry = new XdtHelperToolRegistry();
+    registerSendToSessionTool(registry, {
+      getSessionContext: () => ({ sessionId: 'disp', agentKind: 'codex', workingDir: '/repo' }),
+      isLocalDevice: (id) => id === 'desk-a',
+      sendToSession,
+    });
+    const args = { message: 'deploy', idempotency_key: 'deploy-once' };
+    const controller = new AbortController();
+    const first = registry.call('send_to_session', { ...args, device }, controller.signal);
+    await Promise.resolve();
+    expect(sendToSession).toHaveBeenCalledTimes(1);
+    controller.abort();
+    expect(parse(await first)).toMatchObject({ errorCode: 'REQUEST_CANCELLED' });
+    const retry = registry.call('send_to_session', { ...args, device: retryDevice });
+    finish();
+    expect(parse(await retry)).toMatchObject({ ok: true, target_session_id: `task-${expectedCalls}` });
+    expect(sendToSession).toHaveBeenCalledTimes(expectedCalls);
   });
 
   it('retains the in-flight create slot after full abort until execution settles and reuses late success or recovery receipts', async () => {

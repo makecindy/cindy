@@ -35,6 +35,7 @@ interface PairRequest {
   expiresAt: number;
   status: PairStatus;
   cert?: RelayDeviceCert;
+  latestPoll?: symbol;
 }
 
 export interface PairRequestView {
@@ -169,23 +170,18 @@ export class Pairing {
     this.wake(requestId);
   }
 
-  async poll(requestId: string, pollToken: unknown, waitMs: number): Promise<PollResult> {
+  async poll(requestId: string, pollToken: unknown, waitMs: number, signal?: AbortSignal): Promise<PollResult> {
     const request = this.authorizePoll(requestId, pollToken);
     if (!request) return { status: 'expired' };
+    if (signal?.aborted) return { status: 'pending' };
+    const poll = Symbol('poll');
+    request.latestPoll = poll;
     if (request.status === 'pending' && waitMs > 0) {
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(done, waitMs);
-        const set = this.waiters.get(requestId) ?? new Set();
-        this.waiters.set(requestId, set);
-        function done() {
-          clearTimeout(timer);
-          set.delete(done);
-          resolve();
-        }
-        set.add(done);
-      });
+      const untilExpiry = request.expiresAt - this.now() + 1;
+      await this.waitForWake(requestId, Math.min(waitMs, untilExpiry), signal);
     }
     this.expire();
+    if (signal?.aborted || request.latestPoll !== poll) return { status: 'pending' };
     const current = this.requests.get(requestId);
     if (!current) return { status: 'expired' };
     if (current.status === 'pending') return { status: 'pending' };
@@ -220,10 +216,24 @@ export class Pairing {
   }
 
   private wake(requestId: string): void {
-    const set = this.waiters.get(requestId);
-    if (!set) return;
-    this.waiters.delete(requestId);
-    for (const done of [...set]) done();
+    for (const done of this.waiters.get(requestId) ?? []) done();
+  }
+
+  private waitForWake(requestId: string, waitMs: number, signal?: AbortSignal): Promise<void> {
+    return new Promise((resolve) => {
+      const waiting = this.waiters.get(requestId) ?? new Set<() => void>();
+      this.waiters.set(requestId, waiting);
+      const done = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', done);
+        waiting.delete(done);
+        if (!waiting.size) this.waiters.delete(requestId);
+        resolve();
+      };
+      const timer = setTimeout(done, waitMs);
+      signal?.addEventListener('abort', done, { once: true });
+      waiting.add(done);
+    });
   }
 
   private limitSource(source: string): void {

@@ -1604,6 +1604,9 @@ describe('new-task team submission', () => {
       },
       revealOrcaWorkersTab: async () => undefined, log: { warn: vi.fn(), error: errors },
       deliverRecoverableHandoff: async (_id: string, deliver: () => Promise<boolean>) => deliver(),
+      createRecoveredRemoteOptimisticFailureHandler: vi.fn(() => vi.fn()),
+      remoteProjectsStore,
+      flushComposerDraft: vi.fn(),
       sendMessage: send, dispatchDeferredUiAssignment: vi.fn(), startReviewOnDevice: startReview,
       PI_RUNTIME_SKILL_RETRY_DELAYS_MS: [], dbToMakerAgentKind, remoteDeviceId: deviceId,
       window: { electronAPI: {} }, CINDY_MAKE_ENABLED: true,
@@ -5147,6 +5150,9 @@ describe('plugin engine draft collaboration', () => {
       consumePendingRemoteCollab: enable, sessionsStore: { refreshInBackground: vi.fn() },
       revealOrcaWorkersTab: async () => undefined, log: { warn: vi.fn(), error: errors },
       deliverRecoverableHandoff: async (_id: string, deliver: () => Promise<boolean>) => deliver(),
+      createRecoveredRemoteOptimisticFailureHandler: vi.fn(() => vi.fn()),
+      remoteProjectsStore,
+      flushComposerDraft: vi.fn(),
       sendMessage: send, dispatchDeferredUiAssignment: async () => undefined,
       readSendFollowCancelGeneration: () => 0, requestFollowLatest: vi.fn(),
       restoreRemoteOptimisticDraft: vi.fn(), plainTextToTiptapDoc, rebaseInlineRangesAfterSlashCommandRewrite,
@@ -5168,6 +5174,197 @@ describe('plugin engine draft collaboration', () => {
     expect(send.mock.calls[0].slice(0, 5)).toEqual([message, syntheticPluginEngine.modelId,
       syntheticPluginEngine.effort, 'default', '/fixture/repo']);
     expect(enable.mock.invocationCallOrder[0]).toBeLessThan(send.mock.invocationCallOrder[0]);
+  });
+
+  it('flushes draft, preserves attachments, and consumes recoverable handoff when local team pending send is rejected', async () => {
+    const sessionId = 'local-team-rejected-handoff';
+    const croppedFile: AttachedFile = {
+      id: 'crop-handoff-1',
+      name: 'secret.png',
+      path: '/tmp/secret.png',
+      ext: '.png',
+      size: 120,
+      category: 'image',
+      mimeType: 'image/png',
+      annotationStrokes: [
+        { kind: 'rect', points: [{ x: 0.4, y: 0.4 }, { x: 0.5, y: 0.6 }] },
+        { kind: 'crop', points: [{ x: 0.3, y: 0.2 }, { x: 0.7, y: 0.8 }] },
+      ],
+    };
+    const pending = {
+      text: 'inspect cropped area',
+      files: [croppedFile],
+      createdAt: 1730000000000,
+      newTaskTeam: { hostDeviceId: null, members: [], draft: { members: [] } },
+    };
+    const finished = Promise.withResolvers<void>();
+    const flushComposerDraft = vi.fn();
+    const restoreRemoteOptimisticDraft = vi.fn();
+    const deliverRecoverableHandoff = vi.fn(
+      async (_id: string, deliver: () => Promise<boolean> | boolean) => deliver(),
+    );
+    const restoreRecoverableHandoff = vi.fn();
+    const releaseLeadInput = vi.fn();
+    const send = vi.fn(async () => false);
+    const errors = vi.fn();
+    const env = {
+      sessionId,
+      session: {
+        id: sessionId,
+        agentKind: 'codex',
+        workingDir: '/fixture/repo',
+        model: 'gpt-5.4',
+        effort: 'medium',
+        permissionMode: 'default',
+      },
+      awaitingCreation: false,
+      creationPreview: null,
+      historyLoaded: true,
+      pendingConsumedRef: { current: false },
+      consumePending: () => pending,
+      getDataOwnerGeneration: () => 1,
+      isDataOwnerGenerationCurrent: () => true,
+      worktreeCreationStore,
+      restoreRecoverableHandoff,
+      setRemoteHandoffPreparing: (preparing: boolean) => { if (!preparing) finished.resolve(); },
+      startNewTaskTeam: vi.fn(async () => ({ workerSessionId: 'worker-1' })),
+      orcaTeamEnableRuns: {
+        captureLeadInputAcceptance: () => vi.fn(),
+        captureLeadInputRejection: () => releaseLeadInput,
+      },
+      revealOrcaWorkersTab: async () => undefined,
+      log: { warn: vi.fn(), error: errors },
+      deliverRecoverableHandoff,
+      createRecoveredRemoteOptimisticFailureHandler: vi.fn(() => vi.fn()),
+      remoteProjectsStore,
+      flushComposerDraft,
+      restoreRemoteOptimisticDraft,
+      plainTextToTiptapDoc,
+      rebaseInlineRangesAfterSlashCommandRewrite,
+      sendMessage: send,
+      dispatchDeferredUiAssignment: vi.fn(),
+      readSendFollowCancelGeneration: () => 0,
+      requestFollowLatest: vi.fn(),
+      PI_RUNTIME_SKILL_RETRY_DELAYS_MS: [],
+      dbToMakerAgentKind,
+      remoteDeviceId: null,
+      window: { electronAPI: {} },
+      CINDY_MAKE_ENABLED: true,
+      allCommandsRef: { current: [] },
+      allCommandsSessionIdRef: { current: sessionId },
+      getHelpCommandsSnapshot: async () => [],
+      reconcilePiRuntimeCommandForDispatch,
+      reconcilePiRuntimeCommandForSessionDispatch,
+      rewriteAgentSkillInvocationForDispatch,
+      t: (key: string) => key,
+      toast: { error: errors },
+    };
+    const context = {
+      ...env,
+      maybeDispatchDesktopSlashCommand: runInNewContext(sessionExecutable('dispatch'), env),
+    };
+    runInNewContext(sessionExecutable('pending'), context)();
+    await finished.promise;
+
+    expect(errors).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledOnce();
+    expect(flushComposerDraft).toHaveBeenCalledExactlyOnceWith(sessionId);
+    expect(restoreRemoteOptimisticDraft).toHaveBeenCalledExactlyOnceWith(
+      sessionId,
+      expect.objectContaining({
+        clientId: `pending-handoff:${pending.createdAt}`,
+        attachments: [croppedFile],
+      }),
+    );
+    expect(flushComposerDraft.mock.invocationCallOrder[0]).toBeLessThan(
+      restoreRemoteOptimisticDraft.mock.invocationCallOrder[0],
+    );
+    expect(deliverRecoverableHandoff).toHaveBeenCalledTimes(2);
+    expect(await deliverRecoverableHandoff.mock.results[1]!.value).toBe(true);
+  });
+
+  it('defers remote non-team collaboration assignment until onRemoteAccepted fires', async () => {
+    const sessionId = 'remote-collab-defer-assignment';
+    const deferredUiAssignment = {
+      workerSessionId: 'worker-remote-1',
+      initialTask: 'Inspect remote output',
+      snapshotBeforeMs: 1_000,
+      deviceId: 'task-computer',
+    };
+    const pending = {
+      text: 'check cropped image',
+      files: [],
+      createdAt: 1730000000001,
+      remoteCollab: {
+        deviceId: 'task-computer',
+        options: { workerAgent: 'codex', deferDelegateTask: true, delegateTask: 'Inspect remote output' },
+      },
+    };
+    const finished = Promise.withResolvers<void>();
+    const dispatchDeferredUiAssignment = vi.fn(async () => undefined);
+    const send = vi.fn(async (..._args: unknown[]) => true);
+    const errors = vi.fn();
+    const env = {
+      sessionId,
+      session: {
+        id: sessionId,
+        agentKind: 'codex',
+        workingDir: '/fixture/repo',
+        model: 'gpt-5.4',
+        effort: 'medium',
+        permissionMode: 'default',
+      },
+      awaitingCreation: false,
+      creationPreview: null,
+      historyLoaded: true,
+      pendingConsumedRef: { current: false },
+      consumePending: () => pending,
+      getDataOwnerGeneration: () => 1,
+      isDataOwnerGenerationCurrent: () => true,
+      setRemoteHandoffPreparing: (preparing: boolean) => { if (!preparing) finished.resolve(); },
+      consumePendingRemoteCollab: vi.fn(async () => ({ ok: true, deferredUiAssignment })),
+      sessionsStore: { refreshInBackground: vi.fn() },
+      revealOrcaWorkersTab: async () => undefined,
+      log: { warn: vi.fn(), error: errors },
+      deliverRecoverableHandoff: async (_id: string, deliver: () => Promise<boolean>) => deliver(),
+      createRecoveredRemoteOptimisticFailureHandler: vi.fn(() => vi.fn()),
+      remoteProjectsStore,
+      flushComposerDraft: vi.fn(),
+      restoreRemoteOptimisticDraft: vi.fn(),
+      plainTextToTiptapDoc,
+      rebaseInlineRangesAfterSlashCommandRewrite,
+      sendMessage: send,
+      dispatchDeferredUiAssignment,
+      readSendFollowCancelGeneration: () => 0,
+      requestFollowLatest: vi.fn(),
+      PI_RUNTIME_SKILL_RETRY_DELAYS_MS: [],
+      dbToMakerAgentKind,
+      remoteDeviceId: 'task-computer',
+      window: { electronAPI: {} },
+      CINDY_MAKE_ENABLED: true,
+      allCommandsRef: { current: [] },
+      allCommandsSessionIdRef: { current: sessionId },
+      getHelpCommandsSnapshot: async () => [],
+      reconcilePiRuntimeCommandForDispatch,
+      reconcilePiRuntimeCommandForSessionDispatch,
+      rewriteAgentSkillInvocationForDispatch,
+      t: (key: string) => key,
+      toast: { error: errors },
+    };
+    const context = {
+      ...env,
+      maybeDispatchDesktopSlashCommand: runInNewContext(sessionExecutable('dispatch'), env),
+    };
+    runInNewContext(sessionExecutable('pending'), context)();
+    await finished.promise;
+
+    expect(errors).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledOnce();
+    expect(dispatchDeferredUiAssignment).not.toHaveBeenCalled();
+    const sendOpts = send.mock.calls[0]?.[7] as { onRemoteAccepted?: () => void } | undefined;
+    expect(typeof sendOpts?.onRemoteAccepted).toBe('function');
+    sendOpts?.onRemoteAccepted?.();
+    expect(dispatchDeferredUiAssignment).toHaveBeenCalledExactlyOnceWith(sessionId, deferredUiAssignment);
   });
   it('exposes the existing collaboration control for an eligible plugin engine', () => {
     const patchCollab = vi.fn();

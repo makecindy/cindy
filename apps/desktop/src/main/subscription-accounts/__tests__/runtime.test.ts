@@ -655,6 +655,38 @@ it.each(['paused', 'active', 'mixed', 'anthropic'])('keeps the saved pool order 
   }
 });
 
+it('deletes a subscription provider without hiding the API key merged into it', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'cindy-pool-remove-'));
+  h.apiKeyMembersDir = dir;
+  const providerId = 'openai-sub-11111111';
+  const membership = await vi.importActual<typeof import('../apiKeyMembers.js')>('../apiKeyMembers.js');
+  try {
+    h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
+    h.created[providerId] = { kind: 'openai', name: 'Second', account: 'second' };
+    h.placement['openai:second'] = providerId;
+    await membership.saveApiKeyPoolMembers(providerId, [{ connectionId: 'fixture-key' }], () => {});
+    h.apiMembers = membership.apiKeyPoolMembers(providerId);
+    setCustomProviderKeyReader(id => id === 'fixture-key' ? 'synthetic-key' : null);
+    h.pools.openai.accounts[1].paused = true;
+    const lease = await acquireSubscriptionAccount(providerId, 'gpt-6', [], false, { includeApiKeys: true });
+    expect(lease?.accountId).toBe(h.apiMembers[0].id);
+    h.pools.openai.accounts[1].paused = false;
+    const remove = () => runSubscriptionAccountCommand({ action: 'remove-provider', providerId });
+    await expect(remove()).rejects.toThrow('Account is in use');
+    expect(membership.apiKeyMemberForConnection('fixture-key')?.providerId).toBe(providerId);
+    expect(h.pools.openai.accounts).toHaveLength(2);
+    lease?.release();
+    await remove();
+    expect(membership.apiKeyMemberForConnection('fixture-key')?.providerId).toBe('fixture-key');
+    expect(h.pools.openai.accounts.map(entry => entry.id)).toEqual(['default']);
+    expect(h.created).toEqual({});
+  } finally {
+    setCustomProviderKeyReader(() => null);
+    h.apiKeyMembersDir = undefined;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 it('reserves one API key slot across local, paired and shared starts with live admission', async () => {
   const model = 'gpt-6';
   const connection = 'fixture-openai-key';
@@ -4002,6 +4034,69 @@ describe('pooled Codex model discovery', () => {
     await expect(acquireSubscriptionAccount('openai', 'healthy-model', [])).rejects.toThrow('No subscription account');
     h.owner = 'other-owner';
     expect(readSubscriptionPoolCodexModels()).toEqual([]);
+  });
+
+  it('preserves supportsAudioInput from cache fallback, live model/list overrides, and snapshot restore', async () => {
+    h.pools.openai = { strategy: 'order', accounts: [account('second')] };
+    h.rpc.mockResolvedValue({
+      data: [
+        { id: 'cache-audio' },
+        { id: 'live-audio-only', inputModalities: ['text', 'audio'] },
+        { id: 'live-no-audio', inputModalities: ['text', 'image'] },
+      ],
+      nextCursor: null,
+    });
+    h.modelCacheRead.mockResolvedValue(JSON.stringify({
+      models: [
+        { slug: 'cache-audio', visibility: 'list', supported_in_api: true, input_modalities: ['text', 'image', 'audio'] },
+        { slug: 'live-no-audio', visibility: 'list', supported_in_api: true, input_modalities: ['text', 'image', 'audio'] },
+      ],
+    }));
+
+    await refreshSubscriptionPool('openai');
+    await refreshSubscriptionPoolCodexModels();
+
+    const live = new Map(readSubscriptionPoolCodexModels()?.map(model => [model.id, model]));
+    expect(live.get('cache-audio')).toMatchObject({
+      supportsImageInput: true,
+      supportsAudioInput: true,
+      discoveredMetadata: { supportsImageInput: true, supportsAudioInput: true },
+    });
+    expect(live.get('live-audio-only')).toMatchObject({
+      supportsImageInput: false,
+      supportsAudioInput: true,
+      discoveredMetadata: { supportsImageInput: false, supportsAudioInput: true },
+    });
+    expect(live.get('live-no-audio')).toMatchObject({
+      supportsImageInput: true,
+      supportsAudioInput: false,
+      discoveredMetadata: { supportsImageInput: true, supportsAudioInput: false },
+    });
+
+    const owner = h.owner;
+    h.owner = 'another-owner';
+    readSubscriptionPoolCodexModels();
+    h.owner = owner;
+    h.rpc.mockRejectedValueOnce(new Error('offline'));
+    await refreshSubscriptionPool('openai');
+    await refreshSubscriptionPoolCodexModels();
+
+    const restored = new Map(readSubscriptionPoolCodexModels()?.map(model => [model.id, model]));
+    expect(restored.get('cache-audio')).toMatchObject({
+      supportsImageInput: true,
+      supportsAudioInput: true,
+      discoveredMetadata: { supportsImageInput: true, supportsAudioInput: true },
+    });
+    expect(restored.get('live-audio-only')).toMatchObject({
+      supportsImageInput: false,
+      supportsAudioInput: true,
+      discoveredMetadata: { supportsImageInput: false, supportsAudioInput: true },
+    });
+    expect(restored.get('live-no-audio')).toMatchObject({
+      supportsImageInput: true,
+      supportsAudioInput: false,
+      discoveredMetadata: { supportsImageInput: true, supportsAudioInput: false },
+    });
   });
 
   it('discovers only each provider models and keeps independent discovery alive when OpenAI is disconnected', async () => {
