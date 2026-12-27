@@ -19,6 +19,7 @@ export interface AcpLineTransport {
   write(line: string): void;
   onLine(listener: (line: string) => void): () => void;
   onClose(listener: (info: AcpTransportClosed) => void): () => void;
+  exited?: Promise<void>;
   close(): Promise<void>;
 }
 

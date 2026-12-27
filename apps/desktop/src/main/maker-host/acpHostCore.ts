@@ -223,25 +223,24 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
             proc.hostStopReason = 'byok-model-relay-revoked';
             if (activeProxy.byokRelay.bindingRemoved?.()) proc.byokBindingRemoved = true;
             const ref = parsePluginEngineProviderId(`acp-plugin:${key}`);
-            const exited = new Promise<void>(resolve => { transport.onClose(() => resolve()); });
             const stop = transport.close();
-            if (ref) trackRevokedByokEngineStop(ref.ghostId, stop, exited);
+            if (ref) trackRevokedByokEngineStop(ref.ghostId, stop, transport.exited);
             void stop.catch(() => {});
           } else void transport.close().catch(() => {});
         });
-        transport.onClose(() => {
+        const releaseProxy = () => {
           detachRevoked?.();
-          void closeProxyOnce();
-        });
+          return closeProxyOnce();
+        };
+        void transport.exited.then(releaseProxy);
         return {
           ...transport,
           ...(activeProxy.byokModelEffort ? { byokModelEffort: activeProxy.byokModelEffort } : {}),
           async close() {
-            detachRevoked?.();
             try {
               await transport.close();
             } finally {
-              await closeProxyOnce();
+              await releaseProxy();
             }
           },
         };

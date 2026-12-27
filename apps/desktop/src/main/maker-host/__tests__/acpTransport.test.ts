@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  AcpAgent, AcpConnectionClosedError, AgentStartupStoppedError, createConsoleLogger, openAcpSession, type AgentEvent,
+  AcpAgent, AcpConnectionClosedError, AgentStartupCleanupPendingError, AgentStartupStoppedError, createConsoleLogger, openAcpSession, type AgentEvent,
 } from '@cindy/maker-core';
 import type { NodeWorkerProcess } from '../../cindy-brain/nodeRuntimeBroker.js';
 import { createAcpProcessTransport } from '../acp-transport.js';
@@ -304,6 +304,41 @@ describe('ACP stdout EOF', () => {
     expect(fake.kills).toEqual([undefined, 'SIGKILL']);
     expect(fake.controls).toHaveLength(1);
     fake.exit(null);
+    expect(closed).toHaveBeenCalledOnce();
+  });
+
+  it('confirms a startup process that exits only after the close deadline', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    const fake = fakeProcess({ exitOnKill: 'never' });
+    const transport = createAcpProcessTransport(fake.proc, logger);
+    const closed = vi.fn();
+    transport.onClose(closed);
+    const agent = new AcpAgent({
+      auth: {
+        getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }),
+        logout: async () => {}, getAuthEnv: async () => ({}),
+      },
+      runtimeConfig: {}, binaryPath: '', logger,
+      clientInfo: { name: 'cindy', version: 'test' },
+      endpoints: { connect: async () => transport },
+    });
+    const opening = agent.startSession({ workingDir: '/work', model: '', providerId: 'acp-plugin:fixture:agent' })
+      .catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(0);
+    fake.stdout.emit('end');
+    await vi.advanceTimersByTimeAsync(10 * 60 * 1_000);
+    const failure = await opening;
+    expect(failure).toBeInstanceOf(AgentStartupCleanupPendingError);
+    expect(fake.kills).toEqual([undefined, 'SIGKILL']);
+    const stopped = vi.fn();
+    void (failure as AgentStartupCleanupPendingError).whenStopped.then(stopped);
+    await vi.advanceTimersByTimeAsync(10 * 60 * 1_000);
+    expect(stopped).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+    fake.exit(null);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(stopped).toHaveBeenCalledOnce();
     expect(closed).toHaveBeenCalledOnce();
   });
 

@@ -185,6 +185,7 @@ function trackClose(transport: AcpLineTransport): {
   const detach = transport.onClose((info) => {
     if (info.reason !== 'protocol-error') markStopped();
   });
+  void transport.exited?.then(markStopped);
   void whenStopped.then(detach);
   return {
     stopped: () => stopped,

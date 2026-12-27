@@ -25,7 +25,9 @@ function failureKind(error: unknown): { errorType: string; errorCode?: string } 
   };
 }
 
-export function createAcpProcessTransport(proc: NodeWorkerProcess, logger: Logger, harnessKey?: string): AcpLineTransport {
+export function createAcpProcessTransport(
+  proc: NodeWorkerProcess, logger: Logger, harnessKey?: string,
+): AcpLineTransport & { exited: Promise<void> } {
   const lineListeners = new Set<(line: string) => void>();
   const closeListeners = new Set<(info: AcpTransportClosed) => void>();
   let closingByClient = false;
@@ -139,6 +141,7 @@ export function createAcpProcessTransport(proc: NodeWorkerProcess, logger: Logge
   }
 
   return {
+    exited,
     setSessionOpening(value) { opening = value; },
     write(line) {
       if (closedInfo || closingByClient) throw new Error('ACP endpoint is not running');

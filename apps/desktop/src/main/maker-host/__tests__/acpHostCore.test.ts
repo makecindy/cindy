@@ -11,6 +11,7 @@ import {
   getPluginHarnessRegistry,
   hasRunningPluginEngineTurn,
   resetPluginEngineSessionsForTests,
+  waitForRevokedByokEngineExits,
 } from '../../cindy-brain/pluginHarnesses.js';
 import {
   _resetCodexProcessRegistryForTests,
@@ -67,6 +68,7 @@ vi.mock('@cindy/maker-core', async (importOriginal) => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   fakeSessions.length = 0;
   capturedDeps.length = 0;
   startGate.wait = null;
@@ -435,6 +437,86 @@ describe('plugin engine turn tracking', () => {
       hostModelRoute: { providerId: 'xai', model: 'grok-4.6' },
     })).rejects.toThrow('spawn failed');
     expect(closeFailedProxy).toHaveBeenCalledTimes(1);
+  });
+
+  async function connectHostRouted() {
+    const closeProxy = vi.fn(async () => {});
+    const revocation: { listener: (() => void) | null } = { listener: null };
+    const child = Object.assign(new EventEmitter(), {
+      stdin: { destroyed: false, write: vi.fn(() => true) },
+      stdout: new EventEmitter(),
+      stderr: new EventEmitter(),
+      sendControl: vi.fn(),
+      kill: vi.fn(() => true),
+    });
+    buildAcpAgentCore({
+      logger: { child: () => ({ warn: () => {} }) } as never,
+      appVersion: '0.0.0',
+      preparePiExtraSpawnConfig: vi.fn() as never,
+      spawnHarness: vi.fn(async () => child as never),
+      openHostModelProxy: async (): Promise<PluginHarnessModelProxyHandle> => ({
+        url: 'http://127.0.0.1:43213',
+        token: 'ephemeral-token',
+        protocol: 'openai-responses',
+        modelId: 'grok-4.6',
+        byokRelay: { current: () => true, bindingRemoved: () => false, revoke: () => {} },
+        close: closeProxy,
+        onRevoked: (listener) => {
+          revocation.listener = listener;
+          return () => { revocation.listener = null; };
+        },
+      }),
+    });
+    const transport = await capturedDeps[0]!.endpoints.connect('grok-acp:grok', {
+      hostModelRoute: { providerId: 'xai', model: 'grok-4.6' },
+    });
+    return { transport, child, closeProxy, revocation };
+  }
+
+  it.each(['exits while stopping', 'never exits'] as const)(
+    'keeps the host model proxy watched after stdout ends until the stop settles (%s)',
+    async (outcome) => {
+      vi.useFakeTimers();
+      const { transport, child, closeProxy, revocation } = await connectHostRouted();
+      const reported = vi.fn();
+      transport.onClose(reported);
+      child.stdout.emit('end');
+      await vi.advanceTimersByTimeAsync(250);
+      expect(reported).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ reason: 'protocol-error' }));
+      expect(closeProxy).not.toHaveBeenCalled();
+
+      const closing = transport.close().catch((error: unknown) => error);
+      expect(revocation.listener).not.toBeNull();
+      revocation.listener!();
+      const exitConfirmed = vi.fn();
+      void waitForRevokedByokEngineExits('grok-acp').then(exitConfirmed);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(closeProxy).not.toHaveBeenCalled();
+      expect(exitConfirmed).not.toHaveBeenCalled();
+
+      if (outcome === 'never exits') {
+        await vi.advanceTimersByTimeAsync(9_000);
+        expect(await closing).toBeInstanceOf(Error);
+        expect(closeProxy).toHaveBeenCalledOnce();
+        expect(exitConfirmed).not.toHaveBeenCalled();
+        expect(vi.getTimerCount()).toBe(0);
+      }
+      child.emit('exit', 0, null);
+      await vi.advanceTimersByTimeAsync(0);
+      await closing;
+      expect(exitConfirmed).toHaveBeenCalledOnce();
+      expect(closeProxy).toHaveBeenCalledOnce();
+      expect(revocation.listener).toBeNull();
+      expect(reported).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('releases the host model proxy when the process exits on its own', async () => {
+    const { child, closeProxy, revocation } = await connectHostRouted();
+    child.emit('exit', 1, null);
+    await Promise.resolve();
+    expect(closeProxy).toHaveBeenCalledOnce();
+    expect(revocation.listener).toBeNull();
   });
 
   it('keeps a harness that only pairs with Cindy providers local, even with remote use saved on', async () => {
