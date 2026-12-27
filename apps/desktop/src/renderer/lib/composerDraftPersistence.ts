@@ -268,6 +268,7 @@ export function clearMigratedComposerDraft(
   through: number,
   importedText?: JSONContent,
   exactUpdatedAt = false,
+  byGestureAt = false,
 ): void {
   const store = storage();
   if (!store) return;
@@ -275,7 +276,8 @@ export function clearMigratedComposerDraft(
     const key = storageKeyFor(ownerScopedKey);
     const raw = store.getItem(key);
     const draft = raw && parseStored(raw);
-    if (!draft || (exactUpdatedAt ? draft.updatedAt !== through : draft.updatedAt > through)) return;
+    const draftTime = draft ? (byGestureAt ? (draft.gestureAt ?? draft.updatedAt) : draft.updatedAt) : undefined;
+    if (!draft || draftTime === undefined || (exactUpdatedAt ? draft.updatedAt !== through : draftTime > through)) return;
     if (importedText && draft.updatedAt === through && JSON.stringify(draft.text) !== JSON.stringify(importedText)) return;
     store.removeItem(key);
   } catch {
@@ -315,6 +317,7 @@ export function updateMissingHostDraft(
   key: string,
   text?: JSONContent | null,
   through?: number,
+  byGestureAt = false,
 ): { updatedAt: number; gestureAt?: number } | undefined {
   try {
     const store = storage();
@@ -323,7 +326,8 @@ export function updateMissingHostDraft(
     const staged = raw && parseStored(raw);
     if (!store || !staged) return undefined;
     if (text === undefined) {
-      if (staged.missingHostHandler && (through === undefined || staged.updatedAt <= through)) store.removeItem(storageKey);
+      const stagedTime = byGestureAt ? (staged.gestureAt ?? staged.updatedAt) : staged.updatedAt;
+      if (staged.missingHostHandler && (through === undefined || stagedTime <= through)) store.removeItem(storageKey);
       return undefined;
     }
     if (JSON.stringify(staged.text) === JSON.stringify(text)) {

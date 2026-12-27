@@ -14780,4 +14780,184 @@ describe('composerDraftSyncBridge', () => {
       }
     },
   );
+
+  it.each([
+    ['restart-covered', 'restart', true],
+    ['restart-deferred-ownership-covered', 'restart-deferred-ownership', true],
+    ['live-clear-covered', 'live-clear', true],
+    ['reconnect-list-clear-covered', 'reconnect-list-clear', true],
+    ['reconciliation-settext-clear-covered', 'reconciliation-settext-clear', true],
+    ['control-restart-edit-after-clear', 'restart', false],
+    ['control-restart-deferred-edit-after-clear', 'restart-deferred-ownership', false],
+    ['control-live-clear-edit-after-clear', 'live-clear', false],
+  ] as const)(
+    'compares local recovery tombstones against gestureAt after clock rollback: %s',
+    async (mode, delivery, clearedAfterGesture) => {
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      setDataOwnerGeneration(ownerId, 1);
+      const sessionKey = `local-recovery-rollback-tombstone-${mode}`;
+      const key = ownerPrefix + sessionKey;
+      const missingHandlerError = new Error(
+        "Error invoking remote method 'composerDraft:mutate': No handler registered for 'composerDraft:mutate'",
+      );
+      const rolledBackNow = Date.now();
+      const futureSeedAt = rolledBackNow + 60_000;
+      const clearedAt = clearedAfterGesture ? rolledBackNow + 5_000 : rolledBackNow - 5_000;
+      const seedDoc = plainTextToComposerDocument('future local replay before rollback');
+      const editedDoc = plainTextToComposerDocument('rolled-back local recovery body');
+
+      expect(writePersistedLocalComposerDraftReplay(ownerPrefix, key, {
+        v: 1,
+        text: seedDoc,
+        updatedAt: futureSeedAt,
+        missingHostHandler: true,
+      })).toBe(true);
+
+      localList.mockRejectedValue(missingHandlerError);
+      localMutate.mockRejectedValue(missingHandlerError);
+
+      const firstBridge = createBridge({ isKnownLocalSession: () => true });
+      await firstBridge.hydrateOwner(ownerId, ownerPrefix);
+      expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe(
+        'future local replay before rollback',
+      );
+
+      activeText.set(sessionKey, editedDoc);
+      firstBridge.stageLocalTextEdit(sessionKey, editedDoc);
+      await firstBridge.pushText(sessionKey, editedDoc);
+
+      const stagedAfterRollback = readMissingHostDrafts(ownerPrefix).filter(
+        (draft) => draft.sessionId === sessionKey,
+      );
+      expect(stagedAfterRollback).toHaveLength(1);
+      expect(stagedAfterRollback[0]!.updatedAt).toBeGreaterThan(futureSeedAt);
+      expect(stagedAfterRollback[0]!.gestureAt).toBeDefined();
+      expect(stagedAfterRollback[0]!.gestureAt!).toBeLessThan(futureSeedAt);
+      const gestureAt = stagedAfterRollback[0]!.gestureAt!;
+      if (clearedAfterGesture) {
+        expect(clearedAt).toBeGreaterThanOrEqual(gestureAt);
+        expect(clearedAt).toBeLessThan(stagedAfterRollback[0]!.updatedAt);
+      } else {
+        expect(clearedAt).toBeLessThan(gestureAt);
+      }
+      firstBridge.resetForTest();
+
+      if (delivery === 'restart' || delivery === 'restart-deferred-ownership') {
+        resetComposerDraftSyncForTest();
+        localList.mockResolvedValue({
+          drafts: [],
+          revision: 2,
+          clearedBySessionKey: { [sessionKey]: clearedAt },
+        });
+        localMutate.mockResolvedValue({ applied: true, draft: null, revision: 2 });
+
+        if (delivery === 'restart') {
+          setComposerDraftRemoteSessionResolver(undefined, (sid) => sid === sessionKey);
+        } else {
+          setComposerDraftRemoteSessionResolver(undefined, () => false);
+        }
+        setComposerDraftOwner(ownerId);
+        await waitForComposerDraftHydration();
+        if (delivery === 'restart-deferred-ownership') {
+          setComposerDraftRemoteSessionResolver(undefined, (sid) => sid === sessionKey);
+          await Promise.resolve();
+          await Promise.resolve();
+        }
+
+        const restored = getDraft(sessionKey);
+        const remainingReplays = readMissingHostDrafts(ownerPrefix).filter(
+          (draft) => draft.sessionId === sessionKey,
+        );
+        if (clearedAfterGesture) {
+          expect(restored).toBeUndefined();
+          expect(remainingReplays).toEqual([]);
+        } else {
+          expect(composerDocumentToPlainText(restored?.text ?? null)).toBe('rolled-back local recovery body');
+          expect(remainingReplays).toHaveLength(1);
+        }
+        setComposerDraftRemoteSessionResolver(undefined, undefined);
+        resetComposerDraftSyncForTest();
+        return;
+      }
+
+      activeText.clear();
+      localList.mockRejectedValue(missingHandlerError);
+      localMutate.mockRejectedValue(missingHandlerError);
+      const liveBridge = createBridge({ isKnownLocalSession: () => true });
+      await liveBridge.hydrateOwner(ownerId, ownerPrefix);
+      expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe(
+        'rolled-back local recovery body',
+      );
+
+      if (delivery === 'live-clear') {
+        expect(localPushCb).not.toBeNull();
+        localPushCb!(
+          {
+            op: 'clear',
+            sessionKey,
+            revision: 2,
+            updatedAt: clearedAt,
+            clearedAt,
+          },
+          { dataOwnerId: ownerId, ownerGeneration: 1 },
+        );
+        const remainingReplays = readMissingHostDrafts(ownerPrefix).filter(
+          (draft) => draft.sessionId === sessionKey,
+        );
+        if (clearedAfterGesture) {
+          expect(activeText.get(sessionKey) ?? null).toBeNull();
+          expect(remainingReplays).toEqual([]);
+        } else {
+          expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe(
+            'rolled-back local recovery body',
+          );
+          expect(remainingReplays).toHaveLength(1);
+        }
+      } else if (delivery === 'reconnect-list-clear') {
+        localList.mockResolvedValue({
+          drafts: [],
+          revision: 2,
+          clearedBySessionKey: { [sessionKey]: clearedAt },
+        });
+        localMutate.mockResolvedValue({ applied: true, draft: null, revision: 2 });
+        await liveBridge.hydrateOwner(ownerId, ownerPrefix);
+        expect(activeText.get(sessionKey) ?? null).toBeNull();
+        expect(readMissingHostDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey)).toEqual([]);
+      } else {
+        const attachmentOnlyDraft: ComposerDraftRecord = {
+          sessionKey,
+          text: '',
+          attachments: [
+            {
+              id: 'att-1',
+              name: 'note.png',
+              mimeType: 'image/png',
+              size: 12,
+              ext: '.png',
+              category: 'image',
+              mediaUrl: `cindy-media://blobs/${'d'.repeat(64)}.png`,
+              addedAt: rolledBackNow,
+            },
+          ],
+          revision: 1,
+          updatedAt: rolledBackNow,
+        };
+        localList.mockResolvedValue({
+          drafts: [attachmentOnlyDraft],
+          revision: 1,
+          clearedBySessionKey: {},
+        });
+        localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+          if (mutation.op === 'setText') {
+            return { applied: false, draft: null, revision: 2, clearedAt };
+          }
+          return { applied: true, draft: null, revision: 2 };
+        });
+        await liveBridge.hydrateOwner(ownerId, ownerPrefix);
+        expect(activeText.get(sessionKey) ?? null).toBeNull();
+        expect(readMissingHostDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey)).toEqual([]);
+      }
+      liveBridge.resetForTest();
+    },
+  );
 });
