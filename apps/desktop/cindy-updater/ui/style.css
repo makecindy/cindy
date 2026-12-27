@@ -86,10 +86,8 @@ body {
 
 .header {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
   cursor: default;
 }
 
@@ -104,6 +102,7 @@ body {
 .chip {
   display: inline-flex;
   align-items: center;
+  margin-inline-start: auto;
   padding: 4px 12px;
   border-radius: 9999px;
   background: var(--chip-bg);
@@ -228,4 +227,19 @@ body {
 .btn:disabled {
   cursor: default;
   opacity: 0.6;
+}
+
+.btn-minimize {
+  flex: 0 0 36px;
+  min-height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+}
+
+.btn-minimize::before {
+  content: "";
+  width: 12px;
+  border-top: 1px solid currentColor;
 }

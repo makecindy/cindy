@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 const source = fs.readFileSync(
   new URL('../../../cindy-updater/ui/app.js', import.meta.url),
@@ -14,6 +14,8 @@ function createUi(language = 'en-US') {
       hidden: boolean;
       disabled: boolean;
       textContent: string;
+      title: string;
+      ariaLabel: string;
       className: string;
       dataset: Record<string, string>;
       style: Record<string, string>;
@@ -26,6 +28,8 @@ function createUi(language = 'en-US') {
   let rejectRetry: (error: Error) => void = () => {};
   let resolveRetry: () => void = () => {};
   let retryCalls = 0;
+  const minimize = vi.fn(async () => {});
+  const commands: string[] = [];
   const context = vm.createContext({
     console,
     navigator: { language },
@@ -36,6 +40,8 @@ function createUi(language = 'en-US') {
           hidden: false,
           disabled: false,
           textContent: '',
+          title: '',
+          ariaLabel: '',
           className: '',
           dataset: {},
           style: {},
@@ -50,8 +56,10 @@ function createUi(language = 'en-US') {
     },
     window: {
       __TAURI__: {
+        window: { getCurrentWindow: () => ({ minimize }) },
         core: {
           invoke(command: string) {
+            commands.push(command);
             if (command === 'get_status') return Promise.resolve({ phase: 'waiting' });
             if (command === 'retry_update') {
               retryCalls++;
@@ -86,12 +94,47 @@ function createUi(language = 'en-US') {
   vm.runInContext(source, context);
   return {
     elements,
+    minimize,
+    commands,
     status: (payload: Record<string, unknown>) => statusListener({ payload }),
     retryCalls: () => retryCalls,
     resolveRetry: () => resolveRetry(),
     rejectRetry: (message = 'spawn failed') => rejectRetry(new Error(message)),
   };
 }
+
+describe('updater window', () => {
+  it('allows the main window to minimize to the taskbar without staying on top', () => {
+    const readConfig = (path: string) => JSON.parse(
+      fs.readFileSync(new URL(`../../../cindy-updater/src-tauri/${path}`, import.meta.url), 'utf8'),
+    );
+    expect(readConfig('tauri.conf.json').app.windows).toContainEqual(
+      expect.objectContaining({ label: 'main', alwaysOnTop: false, skipTaskbar: false }),
+    );
+    const capability = readConfig('capabilities/default.json');
+    expect(capability.windows).toEqual(['main']);
+    expect(capability.permissions).toContain('core:window:allow-minimize');
+  });
+
+  it('minimizes during file replacement without closing or interrupting status updates', async () => {
+    const ui = createUi('zh-CN');
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    ui.status({ phase: 'replacing', progress: 84 });
+    const button = ui.elements.get('btn-minimize')!;
+    expect(button.title).toBe('最小化');
+    expect(button.ariaLabel).toBe('最小化');
+    expect(button.hidden).toBe(false);
+    await button.click!();
+    expect(ui.minimize).toHaveBeenCalledTimes(1);
+    expect(ui.commands).toEqual(['get_status']);
+    expect(ui.elements.get('btn-quit')!.hidden).toBe(true);
+    ui.status({ phase: 'replacing', progress: 92 });
+    expect(ui.elements.get('progress-fill')!.style.width).toBe('92%');
+    ui.status({ phase: 'failed', can_retry: true });
+    expect(ui.elements.get('btn-retry')!.hidden).toBe(false);
+    expect(ui.elements.get('btn-quit')!.hidden).toBe(false);
+  });
+});
 
 describe('updater failure retry UI', () => {
   it('localizes progress and failures while preserving native diagnostics', async () => {
@@ -113,29 +156,35 @@ describe('updater failure retry UI', () => {
       expect(classical.elements.get('btn-retry')!.textContent).toBe(retry);
     }
   });
-  it('provides retry copy for all supported languages with English fallback', () => {
+  it('provides localized retry and minimize labels with English fallback', () => {
     const context = vm.createContext({});
     vm.runInContext(
       fs.readFileSync(new URL('../../../cindy-updater/ui/retry-copy.js', import.meta.url), 'utf8'),
       context,
     );
-    for (const [locale, label] of [
-      ['zh-CN', '重试'],
-      ['zh-Hant-HK', '重試'],
-      ['en-US', 'Retry'],
-      ['ja-JP', '再試行'],
-      ['ko-KR', '다시 시도'],
-      ['es-MX', 'Reintentar'],
-      ['fr-CA', 'Réessayer'],
-      ['de-AT', 'Wiederholen'],
-      ['pt-PT', 'Repetir'],
-      ['pt-Latn-BR', 'Tentar novamente'],
-      ['pt-AO', 'Repetir'],
-      ['pt', 'Repetir'],
-      ['it-IT', 'Retry'],
+    vm.runInContext(
+      fs.readFileSync(new URL('../../../cindy-updater/ui/copy.js', import.meta.url), 'utf8'),
+      context,
+    );
+    for (const [locale, label, minimize] of [
+      ['zh-CN', '重试', '最小化'],
+      ['zh-Hant-HK', '重試', '最小化'],
+      ['en-US', 'Retry', 'Minimize'],
+      ['ja-JP', '再試行', '最小化'],
+      ['ko-KR', '다시 시도', '최소화'],
+      ['es-MX', 'Reintentar', 'Minimizar'],
+      ['fr-CA', 'Réessayer', 'Réduire'],
+      ['de-AT', 'Wiederholen', 'Minimieren'],
+      ['pt-PT', 'Repetir', 'Minimizar'],
+      ['pt-Latn-BR', 'Tentar novamente', 'Minimizar'],
+      ['pt-AO', 'Repetir', 'Minimizar'],
+      ['pt', 'Repetir', 'Minimizar'],
+      ['id-ID', 'Coba lagi', 'Minimalkan'],
+      ['it-IT', 'Retry', 'Minimize'],
     ]) {
       const copy = context.retryCopy(locale);
       expect(copy.retry).toBe(label);
+      expect(context.updaterCopy(locale).minimize).toBe(minimize);
       expect(Object.values(copy).every((text) => typeof text === 'string' && text.length > 0)).toBe(
         true,
       );
