@@ -2,7 +2,7 @@ import { stat } from 'node:fs/promises';
 
 import { createDrizzleProxy } from '../../localDb/client/drizzleProxy.js';
 import { listRecentWorkdirs } from '../../localDb/ipc/recentWorkdirsCore.js';
-import type { CatalogModel, Provider } from '@cindy/model-providers';
+import { buildUserProvider, connectedProvidersForAgent, type CatalogModel, type Provider, type ProviderView } from '@cindy/model-providers';
 import * as activeCatalog from '../../maker-host/active-catalog.js';
 import * as pluginEngines from '../../maker-ipc/pluginEnginesIpc.js';
 import * as byokCredentials from '../../model-access/byokCredentials.js';
@@ -22,6 +22,7 @@ import {
   SHARED_TASK_CAPABILITY,
   DeviceLinkError,
   DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+  DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT,
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
   CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
   CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
@@ -35,6 +36,7 @@ import {
   DL_SUBSCRIBE_CHANNEL,
   DL_UNSUBSCRIBE_CHANNEL,
   INVOKE_TIMEOUT_OVERRIDES_MS,
+  MAX_FRAME_BYTES,
   MAX_TRANSPORT_PENDING_MESSAGES,
   PROTOCOL_VERSION,
   ORCA_REMOTE_WORKER_MODELS_CHANNEL,
@@ -3992,3 +3994,100 @@ it('negotiates installed enterprise plugin models only with a current same-accou
     invokeRegistry.reset();
   }
 });
+
+describe.each([{ count: 450, fits: true }, { count: 1200, fits: false }])(
+  'legacy Android link with $count visible catalog models',
+  ({ count, fits }) => {
+    it('enforces the relay frame limit', async ({ annotate }) => {
+      vi.useRealTimers();
+      const catalogText = ('General-purpose chat model for coding, mathematical reasoning, long document analysis, and multilingual input. Supports tool calls and structured outputs. ').repeat(12);
+      const modelNames = Array.from({ length: count }, (_, index) => ({ id: 'example/chat-' + index, name: 'Example ' + index }));
+      const configuredModel = (model: Pick<CatalogModel, 'id' | 'name'>) => ({
+        ...model,
+        defaultEnabled: true,
+        discoveredMetadata: {
+          description: model.name + ' — ' + catalogText,
+          contextWindow: 128_000,
+          maxOutputTokens: 8192,
+          supportsToolCalls: true,
+        },
+      });
+      const sampleProvider = buildUserProvider({
+        id: 'large-catalog',
+        name: 'Example catalog',
+        runtimes: {
+          pi: {
+            baseUrl: 'https://catalog.example.invalid/api/v1',
+            wireProtocol: 'openai-chat',
+            models: [configuredModel(modelNames[0]!), configuredModel(modelNames.at(-1)!)],
+          },
+        },
+      });
+      const [template, expectedModel] = sampleProvider.models.pi!;
+      const models = modelNames.map(model => {
+        const config = configuredModel(model);
+        return {
+          ...template!,
+          ...model,
+          description: config.discoveredMetadata.description,
+          discoveredMetadata: config.discoveredMetadata,
+          userModelConfig: config,
+        };
+      });
+      expect(models.at(-1)).toStrictEqual(expectedModel);
+      const provider: ProviderView = {
+        ...sampleProvider,
+        connected: true,
+        models: { ...sampleProvider.models, pi: models },
+      };
+      const relay = new DispatchTestRelay(true);
+      const host = makeDispatchTestClient(relay, 'catalog-host');
+      const phone = makeDispatchTestClient(relay, 'legacy-android');
+      const open = { controllerName: 'legacy-android', protocolVersion: PROTOCOL_VERSION, appVersion: '0.1.86' };
+      const route = relay.route.bind(relay);
+      vi.spyOn(relay, 'route').mockImplementation((sender, socket, envelope) => {
+        route(sender, socket, sender === 'legacy-android' && envelope.kind === 'link-open'
+          ? { ...envelope, payload: open }
+          : envelope);
+      });
+      const unbind = wireInboundDispatch(host);
+      invokeRegistry.register('maker:provider:list', () => ({ providers: [provider] }));
+      const sendResult = vi.spyOn(host, 'sendInvokeResult');
+      setControllerPlatform('legacy-android', 'android');
+      try {
+        host.start();
+        phone.start();
+        await vi.waitFor(() => expect([host.getStatus(), phone.getStatus()]).toEqual(['online', 'online']));
+        const accept = await phone.openLink('catalog-host', open);
+        expect(accept.capabilities ?? []).not.toContain(DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT);
+        const received = await phone.invoke('catalog-host', { channel: 'maker:provider:list', args: [] });
+        const sentCatalogs = sendResult.mock.calls.filter(([dst, , payload]) => dst === 'legacy-android' && payload.ok);
+        expect(sentCatalogs).toHaveLength(1);
+        const [dst, id, payload] = sentCatalogs[0]!;
+        const frameBytes = Buffer.byteLength(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'invoke-result', dst, id, payload }));
+        const modelBytes = Buffer.byteLength(JSON.stringify(payload.ok ? payload.result : null));
+        const measurements = 'catalog=' + modelBytes + ' bytes, frame=' + frameBytes + ' bytes, received=' + (received.ok ? 'ok' : received.error?.code);
+        await annotate(measurements);
+        if (!fits) {
+          expect(frameBytes).toBeGreaterThan(MAX_FRAME_BYTES);
+          expect(received).toMatchObject({ ok: false, error: { code: 'PAYLOAD_TOO_LARGE' } });
+          return;
+        }
+        expect(received.ok, measurements).toBe(true);
+        expect(frameBytes).toBeLessThanOrEqual(MAX_FRAME_BYTES);
+        if (!received.ok) return;
+        const catalog = received.result as { providers: ProviderView[] };
+        const connected = connectedProvidersForAgent(catalog.providers, 'pi');
+        expect(connected.map(({ id }) => id)).toEqual([provider.id]);
+        const offered = connected[0]?.models.pi ?? [];
+        expect(offered.map(({ id, name }) => ({ id, name }))).toEqual(modelNames);
+        expect(offered[0]?.contextWindow).toBe(128_000);
+      } finally {
+        unbind();
+        phone.stop();
+        host.stop();
+        invokeRegistry.reset();
+      }
+    });
+  },
+);

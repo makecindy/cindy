@@ -1112,11 +1112,12 @@ function projectModelsForController(
   models: unknown,
   providerId: string,
   visibility: Record<string, boolean>,
+  compactMobilePicker: boolean,
 ): unknown {
   if (!models || typeof models !== 'object' || Array.isArray(models)) return models;
   return Object.fromEntries(
     Object.entries(models as Record<string, unknown>).map(([agent, value]) => [
-      agent, projectVisibleModelList(value, providerId, agent, visibility),
+      agent, projectVisibleModelList(value, providerId, agent, visibility, compactMobilePicker),
     ]),
   );
 }
@@ -1126,6 +1127,7 @@ function projectVisibleModelList(
   providerId: string,
   agent: string,
   visibility: Record<string, boolean>,
+  compactMobilePicker = false,
 ): unknown {
   if (!Array.isArray(value)) return value;
   return value.flatMap((model) => {
@@ -1136,7 +1138,12 @@ function projectVisibleModelList(
       typeof legacyModel.defaultEnabled === 'boolean' ? legacyModel.defaultEnabled : undefined,
     );
     visibility[`${agent}:${providerId}:${legacyModel.id}`] = visible;
-    return availability === 'requires_payment' || !visible ? [] : [legacyModel];
+    if (availability === 'requires_payment' || !visible) return [];
+    if (compactMobilePicker) {
+      delete legacyModel.userModelConfig;
+      delete legacyModel.discoveredMetadata;
+    }
+    return [legacyModel];
   });
 }
 
@@ -1250,6 +1257,7 @@ function projectInvokeResultForTunnel(
   args: readonly unknown[] = [],
   sameAccountController = false,
   ignoreOwnerModelVisibility = false,
+  controllerPlatform?: string,
 ): unknown {
   result = encodeModelSpeedPayload(channel, result);
   const options = args[0];
@@ -1372,6 +1380,7 @@ function projectInvokeResultForTunnel(
   const r = result as { providers?: unknown; modelVisibilityOverrides?: unknown; providerOrder?: unknown;
     providerContinuity?: unknown; deferredProviderIds?: string[] };
   if (!Array.isArray(r.providers)) return result;
+  const compactMobilePicker = sameAccountController && (controllerPlatform === 'android' || controllerPlatform === 'ios');
   const modelVisibilityOverrides = r.modelVisibilityOverrides
     && typeof r.modelVisibilityOverrides === 'object'
     && !Array.isArray(r.modelVisibilityOverrides)
@@ -1418,7 +1427,7 @@ function projectInvokeResultForTunnel(
     const visibility = ignoreOwnerModelVisibility ? {} : (modelVisibilityOverrides ?? {});
     rest.models = ignoreOwnerModelVisibility
       ? projectModelsForShareSource(p.models)
-      : projectModelsForController(p.models, providerId, visibility);
+      : projectModelsForController(p.models, providerId, visibility, compactMobilePicker);
     if (Array.isArray(p.byokPluginModels)) {
       rest.byokPluginModels = p.byokPluginModels.flatMap(model => {
         if (!model || typeof model !== 'object' || Array.isArray(model)) return [model];
@@ -8401,6 +8410,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
         args,
         isSameAccountController(src),
         isProviderSharePeer(src),
+        getControllerPlatform(src),
       ));
     const ownList = payload.channel === 'maker:provider:list' && isSameAccountController(src);
     const decorated = ownList && providerGroupRemoteHandler

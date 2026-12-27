@@ -255,6 +255,40 @@ describe('projectInvokeResultForTunnel — maker:provider:list 投影', () => {
     expect(projected.source).toBe('user');
     expect(projected.models.pi).toEqual(models);
   });
+  it('keeps ordinary picker choices and preserves the full model data for desktop remote control', () => {
+    const selectedInterface = { profileId: 'chat-interface', api: 'openai-chat', wireModelId: 'upstream-chat',
+      defaults: { maxOutputTokens: 8192 } };
+    const pickerModel = { id: 'chat', name: 'Chat', defaultEnabled: true, contextWindow: 128000,
+      contextWindowOverride: 200000, efforts: ['low', 'high'], defaultEffort: 'high',
+      selectedInterface, availableInterfaces: [selectedInterface] };
+    const discoveredMetadata = { description: 'Discovered model', contextWindow: 128000 };
+    const model = { ...pickerModel, discoveredMetadata, userModelConfig: { id: 'chat', discoveredMetadata } };
+    const input = { providers: [{ id: 'catalog', name: 'Catalog', connected: true, agents: ['pi'],
+      routing: { pi: { wireProtocol: 'openai-chat' } }, models: { pi: [model, { id: 'hidden', defaultEnabled: false }] },
+      imageModels: [{ ...model, id: 'image' }],
+    }] };
+    const catalogFor = (platform?: string) => (__testing.projectInvokeResultForTunnel(
+      'maker:provider:list', input, true, [], true, false, platform,
+    ) as { providers: ProviderView[] }).providers[0]!;
+    const desktop = catalogFor('win32');
+    expect(desktop).toEqual(catalogFor());
+    expect(desktop.models.pi).toEqual([model]);
+    const choices = (provider: ProviderView) => connectedProvidersForAgent([provider], 'pi').map(candidate => ({
+      providerId: candidate.id,
+      models: remoteInvocationModels(candidate).models.pi?.map(({ id, name, contextWindow, efforts, defaultEffort }) => (
+        { id, name, contextWindow, efforts, defaultEffort }
+      )),
+    }));
+    expect(choices(desktop)).toEqual([{ providerId: 'catalog', models: [{
+      id: 'chat', name: 'Chat', contextWindow: 200000, efforts: ['low', 'high'], defaultEffort: 'high',
+    }] }]);
+    for (const platform of ['android', 'ios']) {
+      const mobile = catalogFor(platform);
+      expect(mobile).toEqual({ ...desktop, models: { pi: [pickerModel] } });
+      expect(choices(mobile)).toEqual(choices(desktop));
+    }
+  });
+
   it('advertises the bounded directory budget and keeps a shorter upstream remainder', () => {
     expect(project({ providers: [] }).providerContinuity)
       .toEqual({ stale: false, remainingMs: PROVIDER_METADATA_TRUST_MS });
