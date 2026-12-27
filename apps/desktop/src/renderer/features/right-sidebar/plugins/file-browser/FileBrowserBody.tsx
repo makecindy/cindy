@@ -43,6 +43,7 @@ import {
   filterFiles,
 } from '@/features/cc-agent/workdir-browse/lib/filterFiles';
 import { basename, dirname, toOsAbsolutePath } from '@/features/cc-agent/workdir-browse/lib/fileMeta';
+import { isPdfPath } from '@/features/cc-agent/workdir-browse/lib/pdfExt';
 import { normalizeRelFilePath } from '@/features/right-sidebar/lib/openInSidebarFileBrowser';
 import { setFileTabUnsaved } from '@/features/right-sidebar/lib/unsavedFileTabs';
 import { addTab, ensureHydrated } from '@/features/right-sidebar/store';
@@ -93,14 +94,20 @@ export function FileBrowserBody(props: FileBrowserBodyProps) {
   );
 }
 
+function normalizePdfSelection(path: string | null): string | null {
+  return path && isPdfPath(path) ? normalizeRelFilePath(path) : path;
+}
+
 function FileBrowserBodyWithWorkdir({
-  state,
+  state: tabState,
   ctx,
   workdir,
   active,
   shellVisible,
 }: FileBrowserBodyProps & { workdir: string }) {
   const { t } = useTranslation();
+  const selectedFilePath = normalizePdfSelection(tabState.selectedFilePath);
+  const state = selectedFilePath === tabState.selectedFilePath ? tabState : { ...tabState, selectedFilePath };
   const registeredDeviceId = useSyncExternalStore(remoteProjectsStore.subscribe, () =>
     ctx.sessionId ? getSessionDeviceId(ctx.sessionId) ?? null : null,
   );
@@ -248,7 +255,7 @@ function FileBrowserBodyWithWorkdir({
     };
   }, [visible, revealDirPath, revealDirNonce]);
 
-  const revealFilePath = state.revealFilePath ?? null;
+  const revealFilePath = normalizePdfSelection(state.revealFilePath ?? null);
   const revealFileNonce = state.revealFileNonce ?? 0;
   useEffect(() => {
     if (!visible || !revealFilePath) return;
@@ -263,14 +270,9 @@ function FileBrowserBodyWithWorkdir({
       setMode('tree');
       setFilterQuery('');
       setExternalFile(null);
-      const nextSelectedFilePath =
-        state.selectedFilePath &&
-        normalizeRelFilePath(state.selectedFilePath) === normalizeRelFilePath(revealFilePath)
-          ? state.selectedFilePath
-          : revealFilePath;
       ctx.patchState({
-        selectedFilePath: nextSelectedFilePath,
-        currentDirectory: dirname(nextSelectedFilePath),
+        selectedFilePath: revealFilePath,
+        currentDirectory: dirname(revealFilePath),
         previewHtmlPath: null,
       });
       await revealFileInTree(revealFilePath);

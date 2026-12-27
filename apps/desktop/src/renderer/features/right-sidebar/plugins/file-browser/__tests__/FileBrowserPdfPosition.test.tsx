@@ -211,7 +211,11 @@ describe('FileBrowserBody PDF reading position across tab switches', () => {
     view.unmount();
   });
 
-  it('preserves reading position when re-revealing the same PDF with a normalized-equivalent path', async () => {
+  it.each([
+    ['docs/c.pdf', './docs//c.pdf'],
+    ['./docs/c.pdf', 'docs/c.pdf'],
+    ['docs\\c.pdf', 'docs/c.pdf'],
+  ])('preserves reading position when re-revealing %s as %s', async (selectedFilePath, revealFilePath) => {
     const readFileBytes = vi.fn(async () => ({ bytes: new Uint8Array([1, 2, 3]) }));
     vi.stubGlobal('electronAPI', {
       readFileBytes,
@@ -221,8 +225,8 @@ describe('FileBrowserBody PDF reading position across tab switches', () => {
         stopWatch: vi.fn(),
         onEvent: () => () => {},
         readFile: async () => ({ ok: false, code: 'BINARY_FILE' }),
-        stat: async ({ relPath }: { relPath: string }) => ({
-          relPath,
+        stat: async () => ({
+          relPath: 'docs/c.pdf',
           type: 'file' as const,
           size: 2048,
           mtimeMs: 100,
@@ -234,7 +238,7 @@ describe('FileBrowserBody PDF reading position across tab switches', () => {
 
     let updateState!: (next: FileBrowserState) => void;
     function Harness() {
-      const [state, setState] = useState<FileBrowserState>({ selectedFilePath: 'docs/c.pdf' });
+      const [state, setState] = useState<FileBrowserState>({ selectedFilePath });
       const [active, setActive] = useState(true);
       updateState = (next) => {
         setState(next);
@@ -277,9 +281,10 @@ describe('FileBrowserBody PDF reading position across tab switches', () => {
 
     fireEvent.click(view.getByText('hide'));
     await act(async () => {
-      updateState({ selectedFilePath: 'docs/c.pdf', revealFilePath: './docs//c.pdf', revealFileNonce: 2 });
+      updateState({ selectedFilePath, revealFilePath, revealFileNonce: 2 });
     });
 
+    expect(view.container.querySelectorAll('[data-pdf-page]')).toHaveLength(5);
     expect(view.container.querySelector<HTMLElement>('.overflow-auto')).toBe(scroller);
     expect(pdfMocks.getDocument).toHaveBeenCalledTimes(1);
     expect((view.getByLabelText(i18n.t('attachmentPreview.pageNumber')) as HTMLInputElement).value).toBe('3');
