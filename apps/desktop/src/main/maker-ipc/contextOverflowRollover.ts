@@ -1321,7 +1321,6 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       pressure ||
       compactFailed ||
       (botChat && isCompanionCompactFailure(lastError));
-    // The persisted image check cannot establish whether serialized tool output fits.
     const oversized = (lastError as { reason?: unknown } | null)?.reason === CODEX_HISTORY_OVERSIZED_REASON;
     const historyHealth = oversized && sessionRow.agentKind === 'codex' && sessionRow.sdkSessionId
       ? await deps.classifyCodexHistory?.(sessionRow.sdkSessionId)

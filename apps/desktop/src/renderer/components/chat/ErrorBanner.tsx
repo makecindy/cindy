@@ -683,7 +683,6 @@ export function ErrorBanner({
   } else if (piCloudContextRecovery) {
     displayError = piCloudContextRecovery;
   } else if (compactLimit) {
-    // The parser returns only digits and the optional lower-bound sign.
     displayError = t('chat.errorBanner.codexCompactProxyLimit', { ...compactLimit, interpolation: { escapeValue: false } });
     hasSpecialGuidance = false;
   } else if (isCompanionRequestStillTooLarge) {

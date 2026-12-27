@@ -959,7 +959,6 @@ export function classifyCodexError(
             && errorStatus === undefined && !usageLimit && !hasMissingBearer && !hasAuthErrorMarker
             ? UPSTREAM_STREAM_INTERRUPTED_REASON
             : undefined;
-  // Only carry the byte counts across the error boundary. Details can include request headers.
   const proxyLimit = terminal && !reason && !usageLimit && (gatewayStatus == null || gatewayStatus === 413)
     && (!errorInfoTag || errorInfoTag === 'other' || errorInfoTag === 'httpConnectionFailed')
     ? codexCompactProxyLimit(compactClassifyText, compacting) : undefined;
