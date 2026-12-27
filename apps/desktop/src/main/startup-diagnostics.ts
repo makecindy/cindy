@@ -657,23 +657,22 @@ export function formatAbnormalExitDiagnosis(
   const beatIntervalSec = marker.heartbeatIntervalMs > 0 ? Math.round(marker.heartbeatIntervalMs / 1000) : null;
   const evidenceHint =
     platform === 'win32'
-      ? 'Check the crash dumps listed below, Windows WER (AppHang) records, and ' +
-        'Event Viewer -> Windows Logs -> System for Microsoft-Windows-Resource-Exhaustion-Detector Event 2004 ' +
-        '(system commit/virtual memory exhaustion and top memory consumers); ' +
-        'align timestamps against lastHeartbeatAt and the observed freeze/disappearance time rather than the restart time. ' +
-        'If no matching evidence is found, the exit cause remains unknown.'
-      : 'Check the crash dumps listed below and OS crash/system logs, ' +
-        'aligning timestamps against lastHeartbeatAt and the observed freeze/disappearance time rather than the restart time. ' +
-        'If no matching evidence is found, the exit cause remains unknown.';
+      ? 'A matching Windows WER (AppHang) report confirms the app stopped responding'
+      : 'Check the crash dumps listed below and OS crash/system logs';
+  const memoryHint = platform === 'win32'
+    ? 'Check the crash dumps listed below and Event Viewer -> Windows Logs -> System for Microsoft-Windows-Resource-Exhaustion-Detector Event 2004 ' +
+      '(system commit/virtual memory exhaustion and top memory consumers). '
+    : '';
   return (
     `[exit-diagnosis] previous run exited abnormally with NO exit record: pid=${marker.pid} ` +
     `v=${marker.version} startedAt=${marker.startedAt} lastHeartbeatAt=${marker.heartbeatAt} ` +
     `(${aliveSec !== null ? `alive at least ${aliveSec}s` : 'alive duration unknown'}` +
     `${beatIntervalSec !== null ? `, heartbeat interval ${beatIntervalSec}s` : ''}) — ` +
-    `no graceful shutdown was recorded; ` +
-    `likely native crash, external kill, or main-process hang. ` +
-    `If lastHeartbeatAt is much earlier than the disappearance time, the main event loop was hung. ` +
-    evidenceHint
+    `cause unknown. ${evidenceHint}. Always align timestamps against lastHeartbeatAt and the observed ` +
+    'freeze/disappearance time rather than the restart time. ' +
+    memoryHint +
+    'A long heartbeat gap may indicate a main-process hang. Other possibilities include a native crash or external kill. ' +
+    'If no matching evidence is found, the exit cause remains unknown.'
   );
 }
 

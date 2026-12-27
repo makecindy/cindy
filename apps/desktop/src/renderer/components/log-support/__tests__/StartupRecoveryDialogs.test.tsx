@@ -78,6 +78,7 @@ it('keeps the dialog open for retry when preparation fails', async () => {
 });
 
 it('explains an externally killed window process while keeping diagnosis and dismissal available', async () => {
+  Object.assign(window.electronAPI, { platform: 'win32' });
   mocks.get.mockResolvedValue({ count: 1, details: 'exit summary', cause: 'window-process-killed' });
   render(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);
   await screen.findByText(zhCN.crashDiagnosis.windowProcessKilled.title);
@@ -93,6 +94,7 @@ it('explains an externally killed window process while keeping diagnosis and dis
 });
 
 it('explains a main renderer crash while keeping diagnosis and dismissal available', async () => {
+  Object.assign(window.electronAPI, { platform: 'win32' });
   mocks.get.mockResolvedValue({ count: 1, details: 'exit summary', cause: 'renderer-crashed' });
   render(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);
   await screen.findByText('Cindy 上次的界面进程崩溃了');
@@ -109,6 +111,7 @@ it('explains a main renderer crash while keeping diagnosis and dismissal availab
 });
 
 it('explains a renderer out-of-memory exit without assuming which window closed while keeping diagnosis and dismissal available', async () => {
+  Object.assign(window.electronAPI, { platform: 'win32' });
   mocks.get.mockResolvedValue({ count: 1, details: 'exit summary', cause: 'renderer-oom' });
   render(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);
   await screen.findByText('Cindy 上次的界面进程内存不足了');
@@ -123,6 +126,20 @@ it('explains a renderer out-of-memory exit without assuming which window closed 
   expect(mocks.prefill.mock.calls[0][0]).toContain('Cindy 上次的界面进程内存不足了');
   expect(mocks.prefill.mock.calls[0][0]).toContain('redacted evidence');
   expect(mocks.dismiss).toHaveBeenCalledTimes(1);
+});
+
+it('explains how to verify a hang on Windows without diagnosing one from a missing exit record', async () => {
+  Object.assign(window.electronAPI, { platform: 'win32' });
+  mocks.get.mockResolvedValue({ count: 1, details: JSON.stringify({
+    kind: 'abnormal', version: '0.1.202', startedAt: '2026-12-24T01:13:06.023Z',
+    lastHeartbeatAt: '2026-12-25T02:14:31.001Z', aliveAtLeastSec: 90084, heartbeatIntervalSec: 30,
+  }) });
+  render(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);
+  await screen.findByText(zhCN.crashDiagnosis.title);
+  const dialog = screen.getByRole('alertdialog');
+  expect(dialog.textContent).toContain('如果 Windows 事件查看器中有与此次退出时间相符的 Cindy AppHang 记录，说明应用当时无响应。');
+  expect(dialog.textContent).toContain(zhCN.crashDiagnosis.description);
+  expect(mocks.prepare).not.toHaveBeenCalled();
 });
 
 it('keeps the generic unexpected exit copy for other exit reasons', async () => {
