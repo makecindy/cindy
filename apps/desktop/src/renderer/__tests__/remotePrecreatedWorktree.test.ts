@@ -164,6 +164,17 @@ describe('remote precreated worktree response parsers', () => {
       ok: true,
       meta: withoutRecoveryKey,
     }, request)).toBeNull();
+    expect(parseRemoteWorktreeCreateResult({
+      ok: true,
+      meta: { ...meta, baseRepo: '/srv/project' },
+    }, { ...request, baseRepo: '/srv/project ' })).toBeNull();
+    expect(parseRemoteWorktreeCreateResult({
+      ok: true,
+      meta: { ...meta, baseRepo: '/srv/project ' },
+    }, { ...request, baseRepo: '/srv/project ' })).toEqual({
+      ok: true,
+      meta: { ...meta, baseRepo: '/srv/project ' },
+    });
   });
 
   it('accepts only the strict discard acknowledgement shape', () => {
