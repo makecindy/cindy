@@ -124,7 +124,7 @@ export function remoteDesktopAvailabilityError(error: unknown): string {
   if (code.includes('DESKTOP_DISABLED')) return 'remoteDesktop.disabled';
   if (code.includes('PEER_OFFLINE') || code.includes('DEVICE_OFFLINE')) return OFFLINE;
   if (
-    isTransientRemoteError(code) ||
+    isTransientRemoteError(error) ||
     code.includes('DEVICE_UNRESPONSIVE') ||
     code.includes('DEVICE_LINK_BUSY')
   )
