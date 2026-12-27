@@ -579,7 +579,7 @@ export class DesktopInputHost {
             if (startToken.cancelled || generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
             let lockState: DesktopLockState | undefined;
             const readLockState = async (): Promise<DesktopLockState> => {
-              if (lockState === undefined)
+              if (lockState === undefined || lockState === 'unavailable')
                 lockState = await (this.runtime.readLockState ?? readDesktopLockState)();
               return lockState;
             };
@@ -616,7 +616,9 @@ export class DesktopInputHost {
               }
             }
             if (failure) {
+              if (startToken.cancelled || generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
               const lockState = await readLockState();
+              if (startToken.cancelled || generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
               if (lockState !== 'unlocked') {
                 log.warn('Windows lock-screen input needs the system service', {
                   path: 'service',

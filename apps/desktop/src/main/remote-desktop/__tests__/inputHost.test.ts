@@ -385,6 +385,37 @@ describe('native input lifecycle', () => {
       await host.release();
     }
   });
+  it('rechecks an inconclusive Windows lock probe after the missing service fails', async () => {
+    vi.stubGlobal('process', Object.create(process, {
+      platform: { value: 'win32' }, resourcesPath: { value: '/test-resources' },
+    }));
+    vi.mocked(readWindowsDesktopSupport).mockResolvedValueOnce('missing');
+    vi.mocked(openWindowsDesktopConnection).mockImplementationOnce(async () => {
+      probe.mockResolvedValueOnce({ stdout: 'unlocked\r\n' });
+      throw new Error('DESKTOP_SYSTEM_SERVICE_UNAVAILABLE');
+    });
+    probe.mockResolvedValueOnce({ stdout: 'unavailable\r\n' });
+    const before = probe.mock.calls.length;
+    const c = childProcess();
+    const spawn = vi.fn(() => {
+      queueMicrotask(() => c.child.stdout.emit('data', Buffer.from('ready\n')));
+      return c.typed;
+    });
+    const host = new DesktopInputHost(vi.fn(), { resolveBinary: async () => '/test/helper', spawn });
+    try {
+      await expect(host.start('1', undefined, 'lease')).resolves.toBeUndefined();
+      expect(probe.mock.calls.slice(before).map((args) => args[1])).toEqual([
+        ['--lock-state'], ['--lock-state'],
+      ]);
+      expect(spawn).toHaveBeenCalledTimes(1);
+    } finally {
+      host.stop();
+      c.exit();
+      await host.release();
+      probe.mockReset();
+      vi.unstubAllGlobals();
+    }
+  });
   it('never falls back to an unelevated helper when the lock state cannot be read', async () => {
     Object.defineProperty(process, 'platform', { value: 'win32' });
     vi.mocked(readWindowsDesktopSupport).mockResolvedValueOnce('missing');
@@ -395,7 +426,7 @@ describe('native input lifecycle', () => {
       value: 'C:\\Cindy\\resources',
       configurable: true,
     });
-    probe.mockResolvedValueOnce({ stdout: 'unavailable' });
+    probe.mockResolvedValue({ stdout: 'unavailable' });
     const spawn = vi.fn();
     const host = new DesktopInputHost(vi.fn(), {
       resolveBinary: async () => '/test/helper',
@@ -407,6 +438,7 @@ describe('native input lifecycle', () => {
       expect(vi.mocked(openWindowsDesktopConnection).mock.calls.length - before).toBe(1);
       expect(spawn).not.toHaveBeenCalled();
     } finally {
+      probe.mockReset();
       vi.mocked(openWindowsDesktopConnection).mockReset();
       Object.defineProperty(process, 'resourcesPath', { value: undefined, configurable: true });
       host.stop();
