@@ -209,6 +209,7 @@ test('stored media stays with the account that has it, also by path and after an
   w.a.signIn();
   state.onPut = async () => w.b.signIn();
   await assert.rejects(phone({ url: byPath(w.large) }), /SCOPE_CHANGED|OWNER_CHANGED|another account/);
+  assert.deepEqual(state.removed, [], 'the other account was asked to remove the copy');
 });
 
 test('a phone cannot read sign-ins, unowned caches or a hidden companion by path', async t => {
@@ -280,7 +281,7 @@ test('no Cindy profile on this computer opens because a task was started in or a
   const files = [path.join(hosts, 'cn'), path.join(hosts, 'global'), path.join(w.root, 'Cindy'), path.join(w.root, 'CindyGlobal')]
     .flatMap(profile => [put(profile, 'cindy-A.db'), put(profile, 'codex-home', 'auth.json'), put(ownerScopedPath(profile, 'B', 'dialogues', '2026-12-27', 'theirs'), 'plan.txt')]);
   const owned = ownerScopedPath(w.profile, 'A');
-  files.push(put(owned, 'bots', 'one', 'environment.json'), put(owned, 'bot-groups', 'group', 'state.json'), put(w.profile, 'bot-groups', 'group', 'attachments', 'one', 'plan.pdf'),
+  files.push(put(owned, 'bots', 'one', 'environment.json'), put(owned, 'bot-groups', 'group', 'state.json'), put(w.profile, 'bot-groups', 'group', 'attachments', 'one', 'plan.pdf'), put(w.profile, 'dialogues', '2026-12-27', 'plan.txt'),
     ...['records', 'receipts', 'receiving-one'].map(name => put(owned, 'task-copies', name, 'task.json')));
   w.a.insert('sessions', { id: 'wide', working_dir: w.root, source: 'desktop', status: 'idle' });
   for (const file of files) for (let dir = path.dirname(file); dir !== w.root; dir = path.dirname(dir))
@@ -346,7 +347,8 @@ test('a failure never names a path on this computer, and files of an SSH task an
   for (const ask of [phone, visitor]) {
     for (const url of [w.video, w.blob, byPath(missing), byPath(path.join(w.repo, 'dangling'))])
       for (const options of [{}, { prepareOnly: true }]) assert.match(await failure(ask({ url, ...options })), /MEDIA_SOURCE_MISSING|不可读/, url);
-    for (const options of [{}, { prepareOnly: true }, { thumbnail: true }]) await failure(ask({ url: byPath(w.repo), ...options }));
+    for (const options of [{}, { prepareOnly: true }, { thumbnail: true }])
+      for (const file of [w.repo, path.join(w.attachment, 'inner.pdf')]) await failure(ask({ url: byPath(file), ...options }));
   }
   const origin = new URLSearchParams({ sessionId: 'remote', remoteHostId: 'ssh-1', workdir: '/srv/project', path: '/srv/project/plot.png' });
   assert.match(await failure(phone({ url: 'xdt-file://open?' + origin })), /REMOTE_UNSUPPORTED/);
