@@ -7,21 +7,30 @@ import {
   type ComposerDraftChangedEvent,
   type ComposerDraftMutation,
 } from '@cindy/device-link';
+import { Editor } from '@tiptap/core';
+import Document from '@tiptap/extension-document';
+import Paragraph from '@tiptap/extension-paragraph';
+import Text from '@tiptap/extension-text';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { composerDocIsEmpty } from '@/components/new-chat/composerDocState';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
 import { useAttachments } from '@/hooks/useAttachments';
 import { materializeAnnotatedAttachmentsForSend } from '@/lib/annotationBurnIn';
+import { createComposerDraftSaveScheduler } from '@/lib/composerDraftSaveScheduler';
 import {
   clearDraft,
-  discardDraft,
   getDraft,
   plainTextToTiptapDoc,
+  registerDraftFlush,
   resetComposerDraftSyncForTest,
   saveDraft,
+  setComposerDraftImeComposing,
   setComposerDraftOwner,
+  subscribeDraft,
   syncDraftAttachments,
+  tiptapDocHasContent,
   waitForComposerDraftHydration,
 } from '@/lib/composerDraftStore';
 import { buildRewindDraftAttachments } from '@/lib/rewindDraftAttachments';
@@ -75,8 +84,6 @@ describe('composer draft local legacy xdt-image:// migration', () => {
   });
 
   afterEach(() => {
-    discardDraft('session-266');
-    discardDraft(NEW_MAKER_DRAFT_KEY);
     resetComposerDraftSyncForTest();
     vi.unstubAllGlobals();
     localStorage.clear();
@@ -138,6 +145,61 @@ describe('composer draft local legacy xdt-image:// migration', () => {
     });
     return { store, mutations, mutateErrors, mutateSpy, cacheMediaForSession, emitChanged: (event: ComposerDraftChangedEvent) => onChangedListener?.(event) };
   }
+
+  it.each(['typing', 'clearing', 'composing'])('keeps a pending editor save when migrating while %s', async mode => {
+    const key = 'session-266';
+    const gate = deferred<{ url: string; name: string; ext: string; mimeType: string; size: number }>();
+    const host = attachRealHostDraftStore({ cacheMediaForSession: vi.fn(() => gate.promise) });
+    setComposerDraftOwner('owner-a');
+    await waitForComposerDraftHydration();
+    const text = plainTextToTiptapDoc('ab');
+    const attachments = buildRewindDraftAttachments({
+      images: [{ url: LEGACY_XDT_URL, mimeType: 'image/png', originalName: 'legacy.png' }],
+    });
+    saveDraft(key, { text, attachments });
+    await waitFor(() => expect(host.cacheMediaForSession).toHaveBeenCalledOnce());
+
+    const scheduler = createComposerDraftSaveScheduler();
+    const editor = new Editor({ extensions: [Document, Paragraph, Text], content: text });
+    const unregister = registerDraftFlush(key, scheduler.flush);
+    const restore = vi.fn();
+    const unsubscribe = subscribeDraft(key, () => {
+      const next = getDraft(key)?.text;
+      const live = composerDocIsEmpty(editor.state.doc) ? null : editor.getJSON();
+      if (JSON.stringify(tiptapDocHasContent(next) ? next : null) === JSON.stringify(live)) return;
+      restore();
+      if (next) editor.commands.setContent(next);
+      else editor.commands.clearContent();
+    });
+    try {
+      if (mode === 'composing') setComposerDraftImeComposing(true, key);
+      if (mode === 'clearing') editor.commands.clearContent();
+      else editor.chain().setTextSelection(2).insertContent('中').run();
+      const cursor = editor.state.selection.from;
+      scheduler.schedule(() => saveDraft(key, {
+        text: editor.getJSON(), attachments: getDraft(key)?.attachments ?? [],
+      }, { silent: true }));
+      gate.resolve({ url: MIGRATED_BLOB_URL, name: 'legacy.png', ext: '.png', mimeType: 'image/png', size: 64 });
+      await waitFor(() => expect(getDraft(key)?.attachments[0]?.url).toBe(MIGRATED_BLOB_URL));
+      scheduler.flush();
+      expect(editor.getText()).toBe(mode === 'clearing' ? '' : 'a中b');
+      expect(editor.state.selection.from).toBe(cursor);
+      expect(restore).not.toHaveBeenCalled();
+      expect(tiptapDocHasContent(getDraft(key)?.text)).toBe(mode !== 'clearing');
+      if (mode === 'composing') setComposerDraftImeComposing(false, key, 'confirmed', editor.getJSON());
+      await waitFor(async () => {
+        const { draft } = await host.store.get(key);
+        expect(draft?.attachments.map((file) => file.mediaUrl)).toEqual([MIGRATED_BLOB_URL]);
+        expect(draft?.text).toBe(editor.getText());
+      });
+      expect(host.cacheMediaForSession).toHaveBeenCalledOnce();
+    } finally {
+      unsubscribe();
+      unregister();
+      scheduler.cancel();
+      editor.destroy();
+    }
+  });
 
   it('migrates rewound xdt-image:// to cindy-media://blobs/, persists across restart, and never deletes original file on removal', async () => {
     const firstBoot = attachRealHostDraftStore();

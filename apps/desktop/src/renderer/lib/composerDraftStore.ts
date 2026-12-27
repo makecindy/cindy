@@ -469,6 +469,7 @@ const syncBridge = createComposerDraftSyncBridge({
     return current?.url === url ? current : startImageGeneration(key, id, url);
   },
   migrateLocalImageUrl: (localKey, id, info) => {
+    flushDraft(localKey);
     const key = draftKey(localKey);
     const existing = drafts.get(key);
     if (!existing) return null;
