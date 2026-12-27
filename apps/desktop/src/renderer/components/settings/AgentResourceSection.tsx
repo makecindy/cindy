@@ -99,7 +99,7 @@ const FALLBACK_WIRE: Wire = {
   },
 };
 
-type WriteQueue = { tail: Promise<void>; confirmed: Wire | null; completed: number };
+type WriteQueue = { tail: Promise<void>; confirmed: Wire | null; completed: number; reread?: () => void };
 const writes = new Map<string, WriteQueue>();
 
 export function AgentResourceSection() {
@@ -169,7 +169,11 @@ function ResourceEditor({ target, owner, device }: {
     queue.current.tail = tail;
     writes.set(target, queue.current);
     void tail.then(() => {
-      if (writes.get(target)?.tail === tail) writes.delete(target);
+      const queued = writes.get(target);
+      if (queued?.tail !== tail) return;
+      writes.delete(target);
+      queued.reread?.();
+      queued.reread = undefined;
     });
     return next;
   };
@@ -198,7 +202,9 @@ function ResourceEditor({ target, owner, device }: {
 
   useEffect(() => {
     void refresh(writeGenerationRef.current);
-  }, [refresh, settingsRevision]);
+    const queued = settingsRevision ? writes.get(target) : undefined;
+    if (queued) queued.reread = () => void refresh(writeGenerationRef.current);
+  }, [refresh, settingsRevision, target]);
 
   const activePreset = useMemo(() => (settings ? matchPreset(settings) : null), [settings]);
 

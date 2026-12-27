@@ -701,12 +701,17 @@ describe('AgentResourceSection', () => {
       expect(api.settingsGet).toHaveBeenCalledTimes(2);
       expect(toggle.getAttribute('aria-checked')).toBe('true');
 
+      const saved: WireShape = mode === 'preset'
+        ? { ...partial, processPriority: 'lowest', capToolchainThreads: true }
+        : afterBoth;
+      api.settingsGet.mockResolvedValueOnce({ ...saved, maxDelegationDepth: 6 });
       await act(async () => {
         second.resolve(
           mode === 'preset' ? { ...partial, processPriority: 'lowest' } : afterBoth,
         );
       });
       expect(toggle.getAttribute('aria-checked')).toBe('true');
+      expect(delegationDepthInput().value).toBe('6');
     },
   );
 
@@ -720,7 +725,7 @@ describe('AgentResourceSection', () => {
     const toggle = await screen.findByRole('switch');
 
     fireEvent.click(toggle);
-    api.settingsGet.mockReturnValueOnce(read.promise);
+    api.settingsGet.mockReturnValueOnce(read.promise).mockRejectedValueOnce(new Error('offline'));
     await api.emitRevision();
     expect(api.settingsGet).toHaveBeenCalledTimes(2);
 
@@ -888,5 +893,139 @@ describe('AgentResourceSection', () => {
       });
     });
     expect(delegationDepthInput().value).toBe('7');
+  });
+
+  async function holdSave(api: ReturnType<typeof installRevisionApi>) {
+    const reply = Promise.withResolvers<'saved' | 'failed'>();
+    const persist = api.settingsSet.getMockImplementation()!;
+    api.settingsSet.mockImplementationOnce(async (key, value) => {
+      const snapshot = await persist(key, value);
+      if (await reply.promise === 'failed') throw new Error('offline');
+      return snapshot;
+    });
+    const page = render(<AgentResourceSection />);
+    const toggle = await screen.findByRole('switch');
+    fireEvent.click(toggle);
+    const changeElsewhere = () => persist('maxDelegationDepth', 6);
+    const finishSave = (result: 'saved' | 'failed' = 'saved') => act(async () => { reply.resolve(result); });
+    return { page, toggle, changeElsewhere, finishSave };
+  }
+
+  it.each(['read-first', 'save-first'] as const)(
+    'reads again after a save when an outside change was announced meanwhile (%s)',
+    async order => {
+      const api = installRevisionApi();
+      const { toggle, changeElsewhere, finishSave } = await holdSave(api);
+      const announced = Promise.withResolvers<WireShape>();
+      const changed = await changeElsewhere();
+      api.settingsGet.mockReturnValueOnce(announced.promise);
+      await api.emitRevision();
+      const finishRead = () => act(async () => { announced.resolve(changed); });
+      if (order === 'read-first') await finishRead();
+      await finishSave();
+      if (order === 'save-first') await finishRead();
+
+      expect(delegationDepthInput().value).toBe('6');
+      expect(toggle.getAttribute('aria-checked')).toBe('true');
+      expect(api.settingsGet).toHaveBeenCalledTimes(3);
+    },
+  );
+
+  it('reads once after all queued saves however many changes were announced', async () => {
+    const api = installRevisionApi();
+    const { toggle, changeElsewhere, finishSave } = await holdSave(api);
+    fireEvent.click(screen.getByText('settings.agentResource.priorityOptions.low'));
+    await changeElsewhere();
+    await api.emitRevision();
+    await api.emitRevision();
+    await api.emitRevision();
+    expect(api.settingsGet).toHaveBeenCalledTimes(4);
+    await finishSave();
+
+    expect(api.settingsGet).toHaveBeenCalledTimes(5);
+    expect(delegationDepthInput().value).toBe('6');
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByText('settings.agentResource.priorityOptions.low').getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('keeps the saved value and confirms nothing new when the read after a save fails', async () => {
+    const api = installRevisionApi();
+    const { toggle, changeElsewhere, finishSave } = await holdSave(api);
+    await changeElsewhere();
+    await api.emitRevision();
+    api.settingsGet.mockRejectedValueOnce(new Error('offline'));
+    await finishSave();
+
+    expect(api.settingsGet).toHaveBeenCalledTimes(3);
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    expect(delegationDepthInput().value).toBe('4');
+    api.settingsGet.mockRejectedValueOnce(new Error('offline'));
+    api.settingsSet.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => { fireEvent.click(toggle); });
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    expect(delegationDepthInput().value).toBe('4');
+  });
+
+  it.each(['succeeds', 'fails'] as const)(
+    'rolls back a failed save and then %s reading an announced change',
+    async result => {
+      const api = installRevisionApi();
+      const { toggle, finishSave } = await holdSave(api);
+      const changed: WireShape = { ...DEFAULT_WIRE, maxDelegationDepth: 6 };
+      api.settingsGet.mockResolvedValueOnce(changed).mockRejectedValueOnce(new Error('offline'));
+      if (result === 'succeeds') api.settingsGet.mockResolvedValueOnce(changed);
+      else api.settingsGet.mockRejectedValueOnce(new Error('offline'));
+      await api.emitRevision();
+      await finishSave('failed');
+
+      expect(api.settingsGet).toHaveBeenCalledTimes(4);
+      expect(toggle.getAttribute('aria-checked')).toBe('false');
+      expect(delegationDepthInput().value).toBe('6');
+    },
+  );
+
+  it('keeps a newer edit made while reading after a save', async () => {
+    const api = installRevisionApi();
+    const { toggle, changeElsewhere, finishSave } = await holdSave(api);
+    const changed = await changeElsewhere();
+    await api.emitRevision();
+    const later = Promise.withResolvers<WireShape>();
+    api.settingsGet.mockReturnValueOnce(later.promise);
+    await finishSave();
+    expect(api.settingsGet).toHaveBeenCalledTimes(3);
+    await act(async () => {
+      fireEvent.click(screen.getByText('settings.agentResource.priorityOptions.low'));
+    });
+    await act(async () => { later.resolve(changed); });
+
+    expect(screen.getByText('settings.agentResource.priorityOptions.low').getAttribute('aria-checked')).toBe('true');
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    expect(delegationDepthInput().value).toBe('6');
+  });
+
+  it('does not read after a save once the page is gone', async () => {
+    const api = installRevisionApi();
+    const { page, changeElsewhere, finishSave } = await holdSave(api);
+    await changeElsewhere();
+    await api.emitRevision();
+    page.unmount();
+    await finishSave();
+
+    expect(api.settingsGet).toHaveBeenCalledTimes(2);
+  });
+
+  it('reads an announced change after a save started before the page was reopened', async () => {
+    const api = installRevisionApi();
+    const { page, changeElsewhere, finishSave } = await holdSave(api);
+    page.unmount();
+    render(<AgentResourceSection />);
+    await screen.findByRole('switch');
+    fireEvent.click(screen.getByText('settings.agentResource.priorityOptions.low'));
+    await changeElsewhere();
+    await api.emitRevision();
+    await finishSave();
+
+    expect(delegationDepthInput().value).toBe('6');
+    expect(screen.getByText('settings.agentResource.priorityOptions.low').getAttribute('aria-checked')).toBe('true');
   });
 });
