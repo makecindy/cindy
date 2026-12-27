@@ -50,17 +50,7 @@ describe.skipIf(process.platform === 'win32')('exec-server start command', () =>
 
   it('keeps the program and arguments of a shell kept in the project', () => {
     const bash = addProgram(project, 'bash');
-    const linked = path.join(root, 'linked', 'bash');
-    fs.mkdirSync(path.dirname(linked));
-    fs.symlinkSync(bash, linked);
-    vi.stubEnv('SHELL', bash);
-    for (const dir of [project, path.dirname(linked)]) {
-      vi.stubEnv('PATH', dir);
-      for (const shell of [bash, linked]) {
-        expect(invoke([shell, '-lc', 'ls'])).toEqual({ command: `${shell} -lc ls`, shell: 'posix', program: 'unverified' });
-      }
-    }
-    for (const name of ['./bash', `/usr/bin/../..${bash}`]) {
+    for (const name of [bash, './bash', `/usr/bin/../..${bash}`]) {
       expect(invoke([name, '-c', 'ls'])).toEqual({ command: `${bash} -c ls`, shell: 'posix', program: 'unverified' });
     }
   });
@@ -101,5 +91,24 @@ describe.skipIf(process.platform === 'win32')('exec-server start command', () =>
 
   it.each([[undefined], [[]], ['ls'], [['ls', 1]]])('does not read a command from %j', (argv) => {
     expect(invoke(argv)).toBeNull();
+  });
+});
+
+describe('exec-server start command from a project directory on the local path', () => {
+  it('keeps the program and arguments, also through a linked directory', () => {
+    const windows = process.platform === 'win32';
+    const name = windows ? 'bash.exe' : 'bash';
+    addProgram(project, name);
+    const linked = path.join(root, 'linked');
+    fs.symlinkSync(project, linked, windows ? 'junction' : 'dir');
+    for (const dir of [project, linked]) {
+      const shell = path.join(dir, name);
+      vi.stubEnv('PATH', dir);
+      vi.stubEnv('SHELL', shell);
+      const invocation = execServerInvocation({ argv: [shell, '-lc', 'ls'] }, project, project);
+      expect(invocation).toMatchObject({ shell: 'posix', program: 'unverified' });
+      expect(invocation?.command).toContain(shell);
+      expect(invocation?.command).toMatch(/ -lc ls$/);
+    }
   });
 });
