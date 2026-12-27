@@ -28,7 +28,8 @@ function Specimen() {
   const collapseAuto = window.__uiPage.ctx.case === 'collapse-auto';
   const resetManual = window.__uiPage.ctx.case === 'reset-manual';
   const autoShrink = window.__uiPage.ctx.case === 'auto-shrink';
-  const multiple = resetManual || collapsedSibling || collapseAuto || stackedOverflow || autoShrink || ['multiple', 'restored', 'collapse-restored'].includes(window.__uiPage.ctx.case);
+  const dragReturn = window.__uiPage.ctx.case === 'drag-return';
+  const multiple = resetManual || collapsedSibling || collapseAuto || stackedOverflow || autoShrink || dragReturn || ['multiple', 'restored', 'collapse-restored'].includes(window.__uiPage.ctx.case);
   const [mount, setMount] = useState(0);
   const [alternate, setAlternate] = useState(false);
   const entries = headersOverflow ? collapsedEntries : stackedOverflow ? [entry, secondEntry, tallEntry]
@@ -49,7 +50,7 @@ function Specimen() {
       window.removeEventListener('fixture-remount-sidebar', remount);
       window.removeEventListener('fixture-switch-sidebar-view', switchView);
     };
-  }, [multiple, headersOverflow, stackedOverflow, collapsedSibling, collapseAuto, resetManual, autoShrink, alternate]);
+  }, [multiple, headersOverflow, stackedOverflow, collapsedSibling, collapseAuto, resetManual, autoShrink, dragReturn, alternate]);
   return <FeatureSidebarSlotProvider isCollapsed={false}>
     <div data-sidebar-mount={mount} className="relative flex h-screen text-foreground" style={{ background: 'var(--surface)' }}>
       <Sidebar key={mount} isCollapsed={false} width={360} pluginSessionId={null} pluginSections={entries} />

@@ -11,7 +11,7 @@ export default {
       export function PluginUiView({ sidebarHeight, sidebarViewportRef, composerPlacement, viewId }) {
         const fixtureCase = window.__uiPage.ctx.case;
         const details = composerPlacement === JSON.stringify(['details']);
-        const tall = fixtureCase === 'clipped' || fixtureCase === 'reset-manual' || (details && ['multiple', 'collapse-restored', 'collapsed-sibling'].includes(fixtureCase))
+        const tall = fixtureCase === 'clipped' || fixtureCase === 'reset-manual' || (details && ['multiple', 'collapse-restored', 'collapsed-sibling', 'drag-return'].includes(fixtureCase))
           || (composerPlacement === JSON.stringify(['tall']) && fixtureCase === 'stacked-overflow');
         const [approvalPending, setApprovalPending] = useState(fixtureCase === 'approval');
         const [shrunk, setShrunk] = useState(false);
@@ -56,6 +56,7 @@ export default {
     'collapse-auto': { about: 'Collapsing an automatic sibling releases its old clipping', viewport: { width: 900, height: 900 } },
     'reset-manual': { about: 'Returning the last manual section to automatic starts a fresh clipping baseline', viewport: { width: 900, height: 900 } },
     'auto-shrink': { about: 'An automatic sibling reporting a smaller height releases its old clipping', viewport: { width: 900, height: 600 } },
+    'drag-return': { about: 'Dragging a section back to its origin restores the original list height', viewport: { width: 900, height: 900 } },
   },
   async check(page, ui) {
     const separator = page.getByRole('separator', { name: 'Weekly plan' });
@@ -111,6 +112,25 @@ export default {
       const after = await list();
       assert.equal(after.height, shrunkList.height);
       assert.equal(Math.round((await pageEl.boundingBox()).height), 124);
+      return;
+    }
+    if (ui.case === 'drag-return') {
+      const details = page.getByRole('separator', { name: 'Plan details' });
+      await details.waitFor();
+      const listHeight = () => separator.evaluate(el => el.closest('[data-sidebar-plugin-sections]').clientHeight);
+      await separator.press('ArrowDown');
+      const shrunk = await listHeight();
+      const box = await details.boundingBox();
+      const x = box.x + box.width / 2;
+      const y = box.y + box.height / 2;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x, y + 8);
+      await page.waitForFunction(previous => document.querySelector('[data-sidebar-plugin-sections]').clientHeight < previous, shrunk);
+      await page.mouse.move(x, y);
+      await page.waitForFunction(expected => document.querySelector('[data-sidebar-plugin-sections]').clientHeight === expected, shrunk);
+      await page.mouse.up();
+      assert.equal(await listHeight(), shrunk);
       return;
     }
     if (ui.case === 'stacked-overflow') {

@@ -172,20 +172,25 @@ export function useSidebarSectionSize(key: string, available: number, limit: num
   const [measured, setMeasured] = useState(0);
   const [viewViewport, setViewViewport] = useState<HTMLDivElement | null>(null);
   const drag = useRef<{ pointer: number; start: number; height: number; hidden: number } | null>(null);
+  const previewRef = useRef(preview);
+  previewRef.current = preview;
   const renderedHeightRef = useRef<number | undefined>(undefined);
   const renderedAvailableRef = useRef(available);
   const wasManualRef = useRef(false);
   const skipSyncRef = useRef(false);
   const sidebarSpace = space;
-  const cancel = useCallback(() => {
-    drag.current = null;
+  const clearPreview = useCallback(() => {
+    if (previewRef.current !== undefined) skipSyncRef.current = true;
     setPreview(undefined);
     sidebarSpace?.cancelBaseline();
   }, [sidebarSpace]);
+  const cancel = useCallback(() => {
+    drag.current = null;
+    clearPreview();
+  }, [clearPreview]);
   const abort = useCallback(() => {
-    if (preview !== undefined) skipSyncRef.current = true;
     cancel();
-  }, [cancel, preview]);
+  }, [cancel]);
   useLayoutEffect(() => {
     setRatio(readRatio(key));
     cancel();
@@ -307,8 +312,12 @@ export function useSidebarSectionSize(key: string, available: number, limit: num
       onPointerMove={event => {
         const origin = drag.current;
         if (origin?.pointer === event.pointerId) {
-          if (origin.start !== event.clientY) sidebarSpace?.stageBaseline(origin.hidden);
-          setPreview(origin.start === event.clientY ? undefined : clamp(origin.height + origin.start - event.clientY));
+          if (origin.start === event.clientY) {
+            clearPreview();
+            return;
+          }
+          sidebarSpace?.stageBaseline(origin.hidden);
+          setPreview(clamp(origin.height + origin.start - event.clientY));
         }
       }}
       onPointerUp={event => {
