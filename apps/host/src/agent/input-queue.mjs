@@ -558,6 +558,7 @@ export function createInputQueue(deps) {
       maybeApplySessionRuntimeFallback: deps.maybeApplySessionRuntimeFallback,
       pendingSessionRuntimeFallbackRebuilds: deps.pendingSessionRuntimeFallbackRebuilds,
       rearmScheduledModelPreparation: (id, item) => scheduleBridge.rearmModelPreparation(id, item),
+      onScheduledStartupRejected: (id, item, message) => scheduleBridge.rejectStartup(id, item, message),
       readModelGroupInputMode: deps.readModelGroupAutoSwitchMode ? (createOpts => modelGroupInputs.get(createOpts)) : undefined,
       isCurrent: () => !closing && (owner === undefined || isCurrent()),
       isProfileHeld: () => profileHold !== null,
@@ -652,6 +653,7 @@ export function createInputQueue(deps) {
       onGroupRecoveryFailed: finishGroupInput,
       groupCardsActive: deps.groupCardsActive,
       handTerminal: (id, type, error, signals, meta) => coordinator.onTurnEvent(id, type, error, signals, meta),
+      staleTerminals: { isFencedStaleTerminal: (id, meta) => coordinator.isFencedStaleTerminal(id, meta) },
       onImReservationReleased: id => coordinator.wakeSession(id, 'im-reservation-released'),
       onContinuationBoundary: id => coordinator.wakeSession(id, 'turn-continuation-boundary'),
       isSessionErrorSuppressed: (id, event) => isSessionErrorSuppressed(coordinator, id, event),
@@ -1485,6 +1487,7 @@ export function createInputQueue(deps) {
           try {
             const live = previous ?? await executor.restoreSession(id, storedSessionOptions(row), guarded);
             restored = !previous;
+            if (live) await deps.checkTurnProvider?.(live);
             await guarded();
             if (!live?.capabilities.manualCompact?.supported) {
               throwIpcError('UNSUPPORTED_CAPABILITY', 'This agent does not support manual context compaction');

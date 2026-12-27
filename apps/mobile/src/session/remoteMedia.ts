@@ -73,6 +73,7 @@ export interface MobileResolvedRemoteMedia {
 }
 
 export interface MobileRemoteMediaFetchOptions {
+  metadataOnly?: boolean;
   onFileTrace?: (trace: number) => void;
   playback?: boolean;
   adaptivePlayback?: boolean | 'stalled';
@@ -385,7 +386,7 @@ export async function resolveMobileRemoteMedia(
       mimeType: fetched.mimeType,
     });
   }
-  const sourceVersion = media.kind === 'image' && !fetched.preview && validFileVersion(fetched.version)
+  const sourceVersion = media.kind === 'image' && validFileVersion(fetched.version)
     ? fetched.version
     : undefined;
   const local = peerMediaUri(fetched);

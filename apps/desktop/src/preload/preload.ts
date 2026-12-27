@@ -3272,6 +3272,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
             size: number;
             mtimeMs: number;
             truncated: boolean;
+            notUtf8?: boolean;
             resolvedPath?: string;
           };
         }
@@ -4925,6 +4926,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('buddy-workspace:reset'),
   },
   engineRoot: {
+    source: (kind: 'claude-code' | 'codex', action: 'get' | 'choose' | 'reset'): Promise<{ path: string; invalid: boolean }> =>
+      ipcRenderer.invoke('engine-root:source', kind, action),
     get: (): Promise<string> => ipcRenderer.invoke('engine-root:get'),
     choose: (): Promise<string> => ipcRenderer.invoke('engine-root:choose'),
     reset: (): Promise<string> => ipcRenderer.invoke('engine-root:reset'),
@@ -5219,6 +5222,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onChanged: fanOutProviderGroupChanged,
   },
   deviceLink: {
+    openWebPage: (target: import('../shared/remoteWebPage').RemoteWebPageTarget): Promise<{ url: string }> =>
+      ipcRenderer.invoke('device-link:web-page:open', target),
     cloudComputerEntry: (): Promise<unknown> => ipcRenderer.invoke(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_ENTRY),
     cloudComputerList: (): Promise<import('../shared/cloudComputer').CloudComputerListResult> =>
       ipcRenderer.invoke(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_LIST),

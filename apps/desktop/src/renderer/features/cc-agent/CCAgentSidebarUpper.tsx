@@ -3069,7 +3069,10 @@ function ExpandedView({
           return await registerProjectFolderForMove(moveProjectRegistration);
         } catch (err) {
           log.warn('[session move to project] project registration failed', err);
-          return true;
+          const feedback = sessionMoveFailureFeedback(target.kind, err);
+          if (feedback.level === 'warning') toast.warning(t(feedback.key));
+          else toast.error(t(feedback.key));
+          return false;
         }
       };
       const move = async () => {
