@@ -405,6 +405,13 @@ export function createTurnExecutor(deps) {
       : history.markAssistantTurnFailed(sessionId, sealId)).catch(() => {});
   }
 
+  function offerReplyToPlugins(sessionId, model, event, clientId, history) {
+    const text = event?.type === 'done' && isSuccessfulAssistantReplyDoneData(event.data) ? event.data?.result : undefined;
+    if (!clientId || typeof text !== 'string' || !text || history.hasFailedWrites()) return;
+    deps.getTaskRuntimePlugins?.()?.replyFinished?.({ sessionId, clientId, text, model,
+      save: (content, guard) => history.updateMessageContent(sessionId, clientId, content, undefined, guard) });
+  }
+
   function settleTurnBoundary(sessionId, history, event, usageSlot = null) {
     const agentMeta = event.agentMeta ?? null;
     history.flushAssistantBlock(sessionId, agentMeta);
@@ -419,7 +426,12 @@ export function createTurnExecutor(deps) {
     history.preserveTurnPersistStateForBackground(sessionId);
     history.resetTurnPersistState(sessionId);
     if (event.type === 'done' && !isTurnContinuationBoundaryEvent(event)) {
-      void history.drain().then(() => { if (deps.isCurrent()) return settleDoneTurn(sessionId); }, () => {});
+      const model = bindings.get(sessionId)?.session.model;
+      void history.drain().then(() => {
+        if (!deps.isCurrent()) return;
+        offerReplyToPlugins(sessionId, model, event, consumed, history);
+        return settleDoneTurn(sessionId);
+      }, () => {});
     }
   }
 
@@ -479,7 +491,10 @@ export function createTurnExecutor(deps) {
           }
         }
       }
-      if (event?.type === 'done' && deps.isCurrent()) void settleDoneTurn(sessionId);
+      if (event?.type === 'done' && deps.isCurrent()) {
+        offerReplyToPlugins(sessionId, turn.session?.model, event, consumed, history);
+        void settleDoneTurn(sessionId);
+      }
       turn.running = false;
       if (turns.get(sessionId) === turn) {
         if (!event && turn.abortRequested && typeof turn.clientId === 'string'

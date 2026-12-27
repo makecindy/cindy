@@ -5,6 +5,7 @@ import { bindPluginRuntimeWindowPrompts, type HostPluginWindowPrompts } from '..
 import type { HostPluginWindowOpens } from '../agent/wave4/pluginWindowOpensCore.js';
 import { createMarketDeferredInstalls, MarketEngineBusy } from './market-deferred-install.js';
 import { projectGhostRoster } from './roster-changed.js';
+import { createHostAssistantReplies } from './assistantReplyCore.js';
 import { maintenanceRetryMessage, type MaintenanceDrain } from '../maintenance-drain.js';
 import { PluginLifecycleInvalidated, PluginRetirement } from '../../../desktop/src/main/cindy-brain/pluginRetirement.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -38,7 +39,7 @@ import { LibraryVault, statfsFreeBytes } from '../../../desktop/src/main/cindy-b
 import { LibrarySqlService } from '../../../desktop/src/main/cindy-brain/librarySqlService.js';
 import { LibraryStagingStore } from '../../../desktop/src/main/cindy-brain/libraryStaging.js';
 import { GhostNetworkSlot } from '../../../desktop/src/main/cindy-brain/networkSlot.js';
-import { GhostCardService } from '../../../desktop/src/main/cindy-brain/cardService.js';
+import { GhostCardService, type GhostCardRow } from '../../../desktop/src/main/cindy-brain/cardService.js';
 import { MailCardService } from '../../../desktop/src/main/cindy-brain/mailCards.js';
 import { createMailDraftRecordStore } from '../../../desktop/src/main/cindy-brain/mailRecordStore.js';
 import { sanitizeGhostCardHtml } from '../../../desktop/src/main/cindy-brain/cardSanitizer.js';
@@ -493,17 +494,17 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     void work.then(cleanup, cleanup);
     return work;
   };
+  const persistCard = (row: GhostCardRow): Promise<void> => {
+    if (activeOwnerScopeKey() !== owner) return Promise.reject(new Error('PLUGIN_OWNER_CHANGED'));
+    if (!canPersistCardFor(row.ghostId)) return Promise.reject(new Error('PLUGIN_CARD_WRITE_BLOCKED'));
+    return trackCardWrite(row.ghostId, (async () => {
+      await upsertGhostCard(row);
+      if (canPersistCardFor(row.ghostId)) trackCardPrRefs(row);
+    })());
+  };
   const cards = new GhostCardService({
     hasCardSlot: id => { const ghost = getGhost(id); return Boolean(ghost?.enabled && ghost.manifest.card); },
-    sanitize: sanitizeGhostCardHtml,
-    persist: row => {
-      if (activeOwnerScopeKey() !== owner) return Promise.reject(new Error('PLUGIN_OWNER_CHANGED'));
-      if (!canPersistCardFor(row.ghostId)) return Promise.reject(new Error('PLUGIN_CARD_WRITE_BLOCKED'));
-      return trackCardWrite(row.ghostId, (async () => {
-        await upsertGhostCard(row);
-        if (canPersistCardFor(row.ghostId)) trackCardPrRefs(row);
-      })());
-    },
+    sanitize: sanitizeGhostCardHtml, persist: persistCard,
     broadcast: payload => { if (canPersistCardFor(payload.ghostId)) publish('ghosts:card-updated', payload); }, log,
   });
   const mailCards = new MailCardService({
@@ -1227,6 +1228,15 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     taskPlugins, ownerScope: listingScope, log,
     ownerStamp: () => current() ? getActiveDataOwnerPushStamp() : undefined,
     plugins: () => identityLookup.availableGhosts(), tracksActivity: options.ownerId === LOCAL_DATA_OWNER_ID,
+  });
+  const replyFinished = createHostAssistantReplies({
+    taskPlugins, track, saveCard: persistCard, publish: options.publish, log,
+    plugins: () => current() ? identityLookup.availableGhosts().map(withSuspension) : [],
+    deliverySignal: () => (desktopPause ?? restoring)?.signal ?? delivery.signal,
+    assertWritable() {
+      if (!canWritePluginProjection()) throw new Error('PLUGIN_REPLY_WRITE_BLOCKED');
+      options.assertWritable?.();
+    },
   });
   refreshRuntimePluginDefaults();
   class HostGhostPipeDispatcher extends GhostPipeDispatcher {
@@ -2270,7 +2280,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
         githubOpsInFlight -= 1;
       }
     },
-    browserExtensions, taskPlugins, taskEvents, kv,
+    browserExtensions, taskPlugins: { ...taskPlugins, replyFinished }, taskEvents, kv,
     readPublishedModels: (id: string) => (current() ? models.read(id) : {}),
     availableGhosts: () => (current() ? identityLookup.availableGhosts().map(withSuspension) : []),
     availableGhostsReadOnly: (projection: { roster?: readonly InstalledGhost[]; locale?: SupportedLocale } = {}) => (current()

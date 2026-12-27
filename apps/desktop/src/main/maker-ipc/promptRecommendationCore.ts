@@ -8,6 +8,7 @@ import { createLogger } from '../logger.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { TITLE_AGENT_KINDS } from './titleCore.js';
 import {
+  PredictionMaterialChangedError,
   resolvePredictionAgentKind,
   type PredictionAgentKind,
   type PromptPredictionParams,
@@ -206,42 +207,47 @@ export function createPromptRecommendationCore(ports: {
       if (ports.ownerScope() !== ownerScope) return null;
       if (latestTurnIsPendingCompletion()) throw new PromptPredictionPendingError();
 
-      const latestSessionRow = await readPromptPredictionSession(sessionId);
-      if (
-        !latestSessionRow ||
-        latestSessionRow.remoteHostId ||
-        latestSessionRow.source === 'review' ||
-        latestSessionRow.status === 'deleted' ||
-        latestSessionRow.lastTurnEndedAt !== completionRevision ||
-        (latestSessionRow.activeTurnStartedAt != null &&
-          latestSessionRow.activeTurnStartedAt >= completionRevision) ||
-        ports.stopped(sessionId) ||
-        ports.ownerScope() !== ownerScope
-      ) {
-        return null;
-      }
-      const latestDbAgentKind = resolvePredictionAgentKind(latestSessionRow);
-      if (latestDbAgentKind !== agentKind) {
-        log.warn('predict-prompt agentKind changed after drain — rejecting', {
-          sessionId,
-          rendererAgentKind: agentKind,
-          dbAgentKind: latestDbAgentKind,
-        });
-        return null;
-      }
-      if (latestSessionRow.updatedAt !== sessionRow.updatedAt) {
+      const readStableSession = async () => {
+        const latestSessionRow = await readPromptPredictionSession(sessionId);
         if (
-          latestSessionRow.source !== sessionRow.source ||
-          latestSessionRow.status !== sessionRow.status ||
-          latestSessionRow.workingDir !== sessionRow.workingDir ||
-          latestSessionRow.providerId !== sessionRow.providerId ||
-          latestSessionRow.activeTurnStartedAt !== sessionRow.activeTurnStartedAt ||
-          latestSessionRow.userSendAt !== sessionRow.userSendAt ||
-          latestSessionRow.clearedAt !== sessionRow.clearedAt ||
-          wasPromptPredictionSessionCancelled(sessionId, completionRevision, ownerScope)
-        ) return null;
-        throw new PromptPredictionPendingError();
-      }
+          !latestSessionRow ||
+          latestSessionRow.remoteHostId ||
+          latestSessionRow.source === 'review' ||
+          latestSessionRow.status === 'deleted' ||
+          latestSessionRow.lastTurnEndedAt !== completionRevision ||
+          (latestSessionRow.activeTurnStartedAt != null &&
+            latestSessionRow.activeTurnStartedAt >= completionRevision) ||
+          ports.stopped(sessionId) ||
+          ports.ownerScope() !== ownerScope
+        ) {
+          return null;
+        }
+        const latestDbAgentKind = resolvePredictionAgentKind(latestSessionRow);
+        if (latestDbAgentKind !== agentKind) {
+          log.warn('predict-prompt agentKind changed after drain — rejecting', {
+            sessionId,
+            rendererAgentKind: agentKind,
+            dbAgentKind: latestDbAgentKind,
+          });
+          return null;
+        }
+        if (latestSessionRow.updatedAt !== sessionRow.updatedAt) {
+          if (
+            latestSessionRow.source !== sessionRow.source ||
+            latestSessionRow.status !== sessionRow.status ||
+            latestSessionRow.workingDir !== sessionRow.workingDir ||
+            latestSessionRow.providerId !== sessionRow.providerId ||
+            latestSessionRow.activeTurnStartedAt !== sessionRow.activeTurnStartedAt ||
+            latestSessionRow.userSendAt !== sessionRow.userSendAt ||
+            latestSessionRow.clearedAt !== sessionRow.clearedAt ||
+            wasPromptPredictionSessionCancelled(sessionId, completionRevision, ownerScope)
+          ) return null;
+          throw new PromptPredictionPendingError();
+        }
+        return latestSessionRow;
+      };
+      const latestSessionRow = await readStableSession();
+      if (!latestSessionRow) return null;
 
       const material = await regenerateTitleMaterial(
         sessionId,
@@ -262,6 +268,10 @@ export function createPromptRecommendationCore(ports: {
         ...(latestSessionRow.workingDir ? { workingDir: latestSessionRow.workingDir } : {}),
         materialDrainUpdatedAt: latestSessionRow.updatedAt,
         completionRevision,
+      }).catch(async (error: unknown) => {
+        if (!(error instanceof PredictionMaterialChangedError)) throw error;
+        await readStableSession();
+        return null;
       });
     })().catch((error: unknown) => {
       const current = _promptPredictionCache.get(sessionId);

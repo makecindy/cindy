@@ -4,6 +4,7 @@ import { readRotationContext } from '../../maker-ipc/botRotationContext.js';
 import { createId } from '@paralleldrive/cuid2';
 import { and, eq, inArray } from 'drizzle-orm';
 import { extractIpcError } from '../../../shared/ipcError.js';
+import { invalidateShownCards } from '../../git-context/shownCards.js';
 import type { AgentHandoffPendingRegistry } from '../../maker-ipc/agentHandoff.js';
 import { coordinateBotCanonicalReplacement } from '../../maker-ipc/botCanonicalReplacementCoordinator.js';
 import { resolveBotCanonicalSession } from '../../maker-ipc/botCanonicalSessionRegistry.js';
@@ -508,7 +509,7 @@ export async function restoreRotatedBotCanonicalSessions(
             },
             undefined,
             ports.assertWritable,
-          );
+          ).finally(() => invalidateShownCards(ports.client, chain.targetSessionId));
           if (!txResult.restored || !txResult.canonicalSessionId) return null;
           for (const id of txResult.retargetedScheduleIds ?? []) changedSchedules.add(id);
 

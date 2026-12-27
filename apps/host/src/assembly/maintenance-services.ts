@@ -1,4 +1,5 @@
 import { captureCompanionSchedules, type CompanionScheduleSource } from '../agent/m8/companionSchedulesCore.js';
+import type { Schedule } from '@cindy/maker-scheduler';
 import type { createHostScheduler } from '../agent/scheduler.js';
 import type { createHandoffProvisioningService } from '../../../desktop/src/main/worktree/handoffProvisioning.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -30,6 +31,7 @@ export function createMaintenanceServices(ports: {
   let draining: Promise<void> = Promise.resolve();
   let receiver: { lease: Lease; scheduler: WebhookResources['scheduler']; full: boolean; stop(): Promise<void>;
     handle: { start(): Promise<void>; startPlugins(): Promise<void>; stop(): Promise<void>;
+      status(schedule: Schedule): ReturnType<ReturnType<typeof createScheduleWebhooksCore>['status']>;
       operations: ReturnType<typeof createScheduleWebhooksCore>['operations'] } } | null = null;
   function stopReceiver() {
     const previous = receiver;
@@ -104,6 +106,12 @@ export function createMaintenanceServices(ports: {
         checkScheduler();
         return (await scheduler.get(id))?.webhookTrigger?.source?.preset === 'plugin';
       },
+      webhookStatus(schedule: Schedule) {
+        if (schedule.webhookTrigger?.source?.preset !== 'plugin') return null;
+        if (!scheduler || receiver?.lease !== lease || receiver.scheduler !== scheduler) return null;
+        try { assertCurrent(); } catch { return null; }
+        return receiver.handle.status(schedule);
+      },
       webhookReceiver(scope: 'webhooks' | 'plugins' = 'webhooks') {
         if (!scheduler) return null;
         checkScheduler();
@@ -149,6 +157,7 @@ export function createMaintenanceServices(ports: {
             }
             return stoppedAt ?? draining;
           },
+          status: core.status,
           operations: core.operations,
         };
         receiver = { lease, scheduler, full, handle, async stop() {

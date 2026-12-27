@@ -202,7 +202,7 @@ export async function prefetchRemoteHistories(
           if (!page || !canRead()) continue;
           negativeCache.clearDeviceCapability(deviceId);
           negativeCache.clearSession(deviceId, session.id);
-          const merged = { ...historySnapshotFromPage(page, previous), readReceipt };
+          const merged = { ...historySnapshotFromPage(page, previous, { keepEarlier: true }), readReceipt };
           const cached = fitHistorySnapshotForDisk(merged);
           if (!cached || !await writeHistoryDisk(authority, cached, { preFitted: true }) || !canRead()) continue;
           updateDetachedRemoteHistoryView(deviceId, session.id, merged);

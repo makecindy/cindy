@@ -307,7 +307,7 @@ export function useMobileLocalAttachments(
 
   const enqueueUploads = (
     candidates: readonly MobileLocalAttachmentUploadCandidate[],
-    opts: { token: string | Promise<string | null> },
+    opts: Parameters<MobileLocalAttachmentUploadController['enqueue']>[1],
     replacesPastePlaceholder = false,
   ) => {
     if (!isAttachmentScopeActive()) {
@@ -493,10 +493,12 @@ export function useMobileLocalAttachments(
     if (!begun) return;
     let unclaimedPickerUris: string[] = [];
     try {
+      const pickerStarted = performance.now();
       const picked = await DocumentPicker.getDocumentAsync({
         copyToCacheDirectory: true,
         multiple: false,
       });
+      const pickedAt = performance.now();
       if (picked.canceled) return;
       unclaimedPickerUris = picked.assets.map((asset) => asset.uri.trim());
       if (!isAttachmentScopeActive()) return;
@@ -534,7 +536,7 @@ export function useMobileLocalAttachments(
         name,
         size,
         mimeType: asset.mimeType || undefined,
-      }], { token: optionsRef.current.getAccessToken() });
+      }], { token: optionsRef.current.getAccessToken(), picker: { pickedAt, ms: Math.round(pickedAt - pickerStarted) } });
       unclaimedPickerUris = unclaimedPickerUris.slice(1);
       optionsRef.current.onPicked?.();
     } catch (error) {

@@ -165,23 +165,29 @@ type WechatSettings = {
 export function CloudWechatWorkingDirectory({
   target,
   disabled,
+  refresh,
 }: {
   target: CloudImTarget;
   disabled: boolean;
+  refresh?: number;
 }) {
   const { t } = useTranslation();
   const { call } = target;
   const [settings, setSettings] = useState<WechatSettings | null>(null);
   const [pending, setPending] = useState(false);
+  const readSeq = useRef(0);
   useEffect(() => {
+    const seq = ++readSeq.current;
     let current = true;
     void call<WechatSettings>('wechatBot:get-channel-settings')
-      .then((next) => current && setSettings(next))
+      .then((next) => {
+        if (current && readSeq.current === seq) setSettings(next);
+      })
       .catch(() => {});
     return () => {
       current = false;
     };
-  }, [call]);
+  }, [call, refresh]);
   const update = useCallback(
     async (write: () => Promise<WechatSettings | null>, success: string) => {
       if (pending || disabled) return;
@@ -189,6 +195,7 @@ export function CloudWechatWorkingDirectory({
       try {
         const next = await write();
         if (!next) return;
+        readSeq.current += 1;
         setSettings(next);
         toast.success(t(success));
       } catch {

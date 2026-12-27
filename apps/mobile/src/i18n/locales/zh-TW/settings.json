@@ -690,7 +690,9 @@
     "cameraNeeded": "需要使用相機來掃碼",
     "grantCamera": "允許使用相機",
     "openSettings": "開啟系統設定",
-    "wrongCode": "這不是 Cindy 的登入 QR 碼"
+    "wrongCode": "這不是 Cindy 的登入 QR 碼",
+    "switchMessage": "繼續後，這支手機會換成那台電腦上登入的帳號。如果不是你自己在電腦上發起的，請取消。",
+    "switchDevice": "連結裡寫的電腦名稱（未核實）：{{name}}"
   },
   "voice": {
     "sectionTitle": "語音",

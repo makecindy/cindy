@@ -1270,6 +1270,7 @@ struct AgentIslandActivityLine: Codable, Equatable, Identifiable {
 struct AgentIslandPermissionAction: Codable, Equatable {
   let requestId: String
   let canAllowForSession: Bool
+  var sessionScope: String? = nil
 }
 
 struct AgentIslandCompanion: Codable, Equatable {
@@ -3992,6 +3993,7 @@ struct PermissionApprovalActions: View {
           role: .secondary,
           action: { onAction("allowForSession") }
         )
+        .help(action.sessionScope ?? strings.alwaysAllowForSession)
       }
 
       PermissionActionButton(

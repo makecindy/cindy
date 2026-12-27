@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import {
+  parseMergeTreeConflictFiles,
   readBranchSyncStatus,
   readOriginDefaultBranch,
   syncBranch,
@@ -430,4 +431,34 @@ it('auto fast-forwards clean default branch after merge and skips dirty or ahead
     reason: 'ahead',
   });
   expect(git(repo, 'rev-parse', 'HEAD')).toBe(aheadSha);
+});
+
+it('returns original conflict names with Unicode and spaces on diverged branches', async () => {
+  const repo = path.join(root, 'conflict-names');
+  fs.mkdirSync(repo);
+  const names = ['说明.txt', ' a b.txt'];
+  const addBoth = (text: string) => {
+    for (const name of names) fs.writeFileSync(path.join(repo, name), text + '\n');
+    git(repo, 'add', '--', ...names);
+    git(repo, 'commit', '-m', text);
+  };
+  git(repo, 'init', '-b', 'main');
+  git(repo, 'config', 'core.quotePath', 'true');
+  git(repo, 'remote', 'add', 'origin', '.');
+  addBoth('common');
+  git(repo, 'checkout', '-b', 'other');
+  addBoth('remote');
+  git(repo, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  git(repo, 'checkout', 'main');
+  addBoth('local');
+  const status = await readBranchSyncStatus({ baseRepo: repo, branch: 'main' });
+  expect(status).toMatchObject({ blocked: 'diverged', divergedConflict: true, ahead: 1, behind: 1 });
+  expect(status.divergedConflictFiles).toEqual([' a b.txt', '说明.txt']);
+}, 60_000);
+
+it('preserves quotes and newlines, drops duplicates and limits the conflict preview', () => {
+  const paths = ['a"b', 'line\nbreak', 'trailing ', 'a"b', '4', '5', '6', '7'];
+  expect(parseMergeTreeConflictFiles(['a'.repeat(40), ...paths, ''].join('\0')))
+    .toEqual(['a"b', 'line\nbreak', 'trailing ', '4', '5', '6']);
+  expect(parseMergeTreeConflictFiles('a'.repeat(64) + '\0')).toEqual([]);
 });

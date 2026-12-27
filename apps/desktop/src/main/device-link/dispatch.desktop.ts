@@ -79,8 +79,8 @@ export function setSharedGuestRemotePluginEnginesReader(
 }
 
 const sharedGuestPluginEngineDisplayDeps: SharedTaskPluginEngineDisplayDeps = {
-  listLocalPluginEngines: (providerId) =>
-    listPluginEngineViewsForAdmission(providerId).catch(() => listPluginEngineViews()),
+  listLocalPluginEngines: (providerId, model) =>
+    listPluginEngineViewsForAdmission(providerId, model).catch(() => listPluginEngineViews()),
   listRemotePluginEngines: (deviceId) =>
     sharedGuestRemotePluginEnginesReader?.listRemotePluginEngines(deviceId) ?? Promise.resolve([]),
   listRemoteProviders: (deviceId) =>

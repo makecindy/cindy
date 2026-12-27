@@ -32,7 +32,7 @@ import { discoverSubagentDefinitions } from './subagent-definitions.js';
 import { spawnObservedClaudeProcess } from './local-process-spawn.js';
 import { ClaudeProcessExitDiagnostics } from './process-exit-diagnostics.js';
 import { claudeLongLivedTokenFile, claudeLongLivedTokenFileVersion } from './cli-login-status.js';
-import { claudeMcpServerToolsReport, type ClaudeMcpServerStatusEntry } from './mcp-server-tools.js';
+import { claudeMcpServerToolsReport } from './mcp-server-tools.js';
 import { callClaudeToolCatalog } from './native-tool-catalog.js';
 import {
   canonicalMcpFingerprint,
@@ -220,6 +220,7 @@ import type { McpProvider, McpProviderContext } from '../../interfaces/mcp-provi
 import { claudeDisabledSkillOverrides, snapshotDisabledSkillLaunch, currentDisabledSkillLaunchPaths } from '../shared/skill-activation.js';
 import { scanClaudeCustomizations, scanClaudeRuntimeSkills } from './customization-scanner.js';
 import { prepareManagedSkillPlugins } from './managed-skill-plugins.js';
+import { scopeClaudeSessionPermissionSuggestions } from './session-permission-suggestions.js';
 import { resolveAllowedManagedSkills, snapshotManagedSkillGrants } from '../shared/managed-skill-policy.js';
 import {
   REVIEW_SENSITIVE_CREDENTIAL_GLOB_PATTERNS,
@@ -1797,10 +1798,22 @@ export class ClaudeCodeAgent extends BaseAgent {
     let registeredMcpServerNames: ReadonlySet<string> = new Set();
     let hostMcpServerNames: ReadonlySet<string> = new Set();
     let nonHarnessMcpServerNames: ReadonlySet<string> = new Set();
-    type ClaudeInitHelperState = 'connected' | 'pending' | 'needs-auth' | 'disabled' | 'failed' | 'not-mounted';
+    type ClaudeHelperState = 'connected' | 'pending' | 'needs-auth' | 'disabled' | 'failed' | 'not-mounted';
+    const claudeHelperState = (entries: readonly unknown[]): ClaudeHelperState => {
+      const helper = entries.find((server) =>
+        server !== null
+        && typeof server === 'object'
+        && (server as Record<string, unknown>).name === 'cindy_helper',
+      ) as Record<string, unknown> | undefined;
+      if (!helper) return 'not-mounted';
+      const status = helper.status;
+      if (status === 'connected' || status === 'needs-auth' || status === 'disabled') return status;
+      if (status === 'pending' || status === 'starting') return 'pending';
+      return 'failed';
+    };
     const noteSdkInitMcpServerNames = (
       message: unknown,
-    ): { helperState?: ClaudeInitHelperState } | null => {
+    ): { helperState: ClaudeHelperState } | null => {
       if (!message || typeof message !== 'object') return null;
       const record = message as Record<string, unknown>;
       if (
@@ -1821,36 +1834,16 @@ export class ClaudeCodeAgent extends BaseAgent {
         })
         .filter((name): name is string => name !== undefined);
       registeredMcpServerNames = new Set(finalNames);
-      const helper = entries.find((server) =>
-        server !== null
-        && typeof server === 'object'
-        && (server as Record<string, unknown>).name === 'cindy_helper',
-      ) as Record<string, unknown> | undefined;
-      if (helper) {
-        const status = typeof helper.status === 'string' ? helper.status : 'failed';
-        if (status === 'connected') return { helperState: 'connected' };
-        if (status === 'pending' || status === 'starting') return { helperState: 'pending' };
-        if (status === 'needs-auth') return { helperState: 'needs-auth' };
-        if (status === 'disabled') return { helperState: 'disabled' };
-        return { helperState: 'failed' };
-      }
-      return { helperState: 'not-mounted' };
+      return { helperState: claudeHelperState(entries) };
     };
-    const refreshSdkMcpProvenance = async (currentQ: Query): Promise<void> => {
+    const refreshSdkMcpProvenance = async (currentQ: Query, signal?: AbortSignal): Promise<void> => {
       const fallbackNames = new Set(hostMcpServerNames);
-      const queryWithStatus = currentQ as Query & {
-        mcpServerStatus?: () => Promise<Array<{
-          name: string;
-          status: string;
-          scope?: string;
-        }>>;
-      };
-      if (typeof queryWithStatus.mcpServerStatus !== 'function') {
+      if (typeof currentQ.mcpServerStatus !== 'function') {
         if (currentQ === q) nonHarnessMcpServerNames = fallbackNames;
         return;
       }
       try {
-        const statuses = await queryWithStatus.mcpServerStatus();
+        const statuses = await readSdkMcpStatus(currentQ, signal);
         const connectedNonHarnessNames = new Set<string>();
         for (const server of statuses) {
           if (
@@ -2355,10 +2348,12 @@ export class ClaudeCodeAgent extends BaseAgent {
       }
     };
     const eventQueue = createAsyncQueue<AgentEvent>();
-    let reportedClaudeHelperState: Exclude<ClaudeInitHelperState, 'connected' | 'pending'> | undefined;
-    const reportClaudeExpectedHelperAvailability = (state: ClaudeInitHelperState | undefined): void => {
-      if (!hostMcpServerNames.has('cindy_helper') || state === undefined || state === 'connected' || state === 'pending') {
-        if (state === 'connected' || !hostMcpServerNames.has('cindy_helper')) reportedClaudeHelperState = undefined;
+    let reportedClaudeHelperState: Exclude<ClaudeHelperState, 'connected' | 'pending'> | undefined;
+    const reportClaudeExpectedHelperAvailability = (
+      state: ClaudeHelperState, expected = hostMcpServerNames.has('cindy_helper'),
+    ): void => {
+      if (!expected || state === 'connected' || state === 'pending') {
+        if (state === 'connected' || !expected) reportedClaudeHelperState = undefined;
         return;
       }
       if (reportedClaudeHelperState === state) return;
@@ -2368,6 +2363,18 @@ export class ClaudeCodeAgent extends BaseAgent {
       const code = 'CINDY_EXPECTED_HELPER_UNAVAILABLE';
       eventQueue.push({ type: 'error', data: { code, message, isTerminal: false }, source: 'claude-code' });
       eventQueue.push({ type: 'text', data: { code, text: message, isFinal: true }, standaloneText: true, source: 'claude-code' });
+    };
+    let helperStatusRead = 0;
+    const readSdkMcpStatus = async (currentQ: Query, signal?: AbortSignal) => {
+      const read = ++helperStatusRead;
+      const expectedServers = hostMcpServerNames;
+      const statuses = await currentQ.mcpServerStatus();
+      if (!closed && !signal?.aborted && currentQ === q && read === helperStatusRead && expectedServers === hostMcpServerNames
+        && !canceledBridgeQueries.has(currentQ) && !rewindTransitionQueries.has(currentQ)
+        && expectedServers.has('cindy_helper') && Array.isArray(statuses)) {
+        reportClaudeExpectedHelperAvailability(claudeHelperState(statuses));
+      }
+      return statuses;
     };
     const continuationTerminalBoundaryEvents = new WeakSet<AgentEvent>();
     let pendingContinuationTerminalBoundaries = 0;
@@ -2754,7 +2761,15 @@ export class ClaudeCodeAgent extends BaseAgent {
         description: options.description,
         suggestions: forcePrompt
           ? undefined
-          : this.normalizeSessionPermissionSuggestions(options.suggestions),
+          : this.normalizeSessionPermissionSuggestions(scopeClaudeSessionPermissionSuggestions({
+              toolName,
+              input,
+              suggestions: options.suggestions,
+              workingDir: opts.workingDir,
+              writableDirs: mutableWritableDirs,
+              resolveRealPaths: true,
+              onRealPathFailure: (code) => log.warn('permission folder real path unavailable', { code }),
+            })),
         metadata: {
           ...(options.blockedPath ? { blockedPath: options.blockedPath } : {}),
           ...(options.decisionReason ? { decisionReason: options.decisionReason } : {}),
@@ -4034,7 +4049,13 @@ export class ClaudeCodeAgent extends BaseAgent {
               description: params.description,
               suggestions: remoteForcePrompt
                 ? undefined
-                : this.normalizeSessionPermissionSuggestions(params.suggestions),
+                : this.normalizeSessionPermissionSuggestions(scopeClaudeSessionPermissionSuggestions({
+                    toolName: remoteToolName,
+                    input: params.input,
+                    suggestions: params.suggestions,
+                    workingDir: opts.workingDir,
+                    writableDirs: remoteWritableDirs,
+                  })),
               metadata: params.metadata ?? {},
             };
             let decision: InteractionDecision;
@@ -7388,16 +7409,17 @@ export class ClaudeCodeAgent extends BaseAgent {
       },
 
       async readMcpServerTools(serverName: string) {
-        const readStatus = (q as {
-          mcpServerStatus?: () => Promise<ClaudeMcpServerStatusEntry[]>;
-        }).mcpServerStatus;
-        if (typeof readStatus !== 'function') return null;
-        return claudeMcpServerToolsReport(await readStatus.call(q), serverName);
+        if (typeof q.mcpServerStatus !== 'function') return null;
+        return claudeMcpServerToolsReport(await readSdkMcpStatus(q), serverName);
       },
 
       async callNativeToolCatalog(method: string, args: unknown[]) {
         if (opts.remoteHostId || hosted?.guest || reviewMode) throw new Error('UNSUPPORTED_CAPABILITY');
-        return callClaudeToolCatalog(q, method, args);
+        const currentQ = q;
+        const catalog = method === 'mcpServerStatus' && typeof currentQ.mcpServerStatus === 'function'
+          ? { mcpServerStatus: () => readSdkMcpStatus(currentQ) }
+          : currentQ;
+        return callClaudeToolCatalog(catalog, method, args);
       },
 
       syncMcpServers: async (syncOpts?: { signal?: AbortSignal }) => {
@@ -7493,9 +7515,14 @@ export class ClaudeCodeAgent extends BaseAgent {
         }
         appliedHostMcpServers = appliedNextEntries;
         hostMcpServerNames = new Set(appliedNextEntries.keys());
+        if (!nextEntries.has('cindy_helper')) {
+          reportedClaudeHelperState = undefined;
+        } else if (failedNames.has('cindy_helper') && !previousHostNames.has('cindy_helper') && !syncOpts?.signal?.aborted) {
+          reportClaudeExpectedHelperAvailability('failed', true);
+        }
         const retainedNonHostNames = [...registeredMcpServerNames].filter((name) => !previousHostNames.has(name));
         registeredMcpServerNames = new Set([...retainedNonHostNames, ...hostMcpServerNames]);
-        await refreshSdkMcpProvenance(currentQ);
+        await refreshSdkMcpProvenance(currentQ, syncOpts?.signal);
         const effectiveAdded = diff.added.filter((name) => !failedNames.has(name));
         const effectiveRemoved = diff.removed.filter((name) => !failedNames.has(name));
         const effectiveUpdated = diff.updated.filter((name) => !failedNames.has(name));

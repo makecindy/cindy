@@ -1,12 +1,34 @@
 import { describe, expect, it } from 'vitest';
 
-import { describeSessionPermissionScope } from '../lib/permissionSuggestionScope';
+import { describeSessionPermissionScope as describeScope, editRuleFolder, isFileEditToolName } from '../permissionSuggestionScope.js';
+
+const describeSessionPermissionScope = (suggestions: readonly unknown[]) => describeScope(suggestions, {
+  editFolder: (path) => `edit ${path}`,
+  accessFolder: (path) => `access ${path}`,
+});
 
 const sessionRule = (rules: unknown[]) => ({
   type: 'addRules',
   rules,
   behavior: 'allow',
   destination: 'session',
+});
+
+describe('editRuleFolder', () => {
+  it.each([
+    ['//repo/**', '/repo'],
+    ['//repo/app/\\[id\\]/a\\*b/c\\\\d/**', '/repo/app/[id]/a*b/c\\d'],
+    ['//资料/合同 (1)/**', '/资料/合同 (1)'],
+  ])('读出 %s 写明的文件夹', (rule, folder) => { expect(editRuleFolder(rule)).toBe(folder); });
+
+  it.each([undefined, '', '//**', '///**', '///repo/**', '/repo/**', '//repo', '//repo/*/**', '//repo/a?b/**', '//repo/[ab]/**', '~/repo/**'])(
+    '%s 没有写明一个具体文件夹', (rule) => { expect(editRuleFolder(rule)).toBeNull(); },
+  );
+
+  it('只把改文件的工具算作文件编辑', () => {
+    expect(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].every(isFileEditToolName)).toBe(true);
+    expect(['Bash', 'Read', 'mcp__files__Write', 'write'].some(isFileEditToolName)).toBe(false);
+  });
 });
 
 describe('describeSessionPermissionScope', () => {
@@ -72,6 +94,14 @@ describe('describeSessionPermissionScope', () => {
         { type: 'replaceRules', rules: [{ toolName: 'Bash' }], behavior: 'allow', destination: 'session' },
       ]),
     ).toBeNull();
+  });
+
+  it('文件夹授权写明能改或能访问的文件夹', () => {
+    expect(describeSessionPermissionScope([
+      sessionRule([{ toolName: 'Edit', ruleContent: '//repo/app/\\[id\\]/**' }, { toolName: 'Edit', ruleContent: '/.claude/**' }]),
+      { type: 'addDirectories', directories: ['/shared'], destination: 'session' },
+    ])).toEqual(['edit /repo/app/[id]', 'Edit(/.claude/**)', 'access /shared']);
+    expect(describeSessionPermissionScope([{ type: 'addDirectories', directories: [], destination: 'session' }])).toBeNull();
   });
 
   it('rules 为空数组也算描述不出来', () => {

@@ -888,7 +888,6 @@ test('maker-schedule: an automation Host cannot run leaves one failed run with t
   const { t: text } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
   const reasons = {
     'another device': [{ agent_device_id: 'other-device', model: 'model' }, 'scheduleRemoteAgentLocationUnsupported'],
-    'a model for a linked task': [{ persistent_session: 1, model_agent_kind: 'claude-code' }, 'scheduleBoundModelSelectionUnsupported'],
     'a plugin engine': [{ agent_kind: 'acp' }, 'schedulePluginEngineUnsupported'],
     'a dispatching script': [{ script_config: JSON.stringify({ command: 'node', capabilities: ['sessions.dispatch'] }) }, 'scheduleScriptCapabilityUnsupported'],
     'a plugin account': [{ primary_host_key: 'account' }, 'schedulePluginAccountUnsupported'],
