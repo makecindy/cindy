@@ -25124,6 +25124,7 @@
     }
   },
   "commandPalette": {
+    "issueDescription": "向 {{appName}} 團隊陳疑獻策。助手助君釐清其詳，待君確認，方呈於 GitHub。用法：/issue [略述]",
     "buddyNewHint": "於同伴設定中選「{{restart}}」，可重建當前語境，舊訊仍存。欲另議一事，可在訊息操作中選「{{startTopic}}」。",
     "viewSkillDetails": "觀技藝之詳",
     "projectSkillNotLoaded": "今之 Pi 差事尚未載此案之 Skill，新差事將自試載之",
