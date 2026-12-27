@@ -90,7 +90,21 @@ vi.mock('../../../device-link/broadcast-tap', () => ({
 import { clearCurrentDbClient, setCurrentDbClient } from '../../client/current';
 import { createDbClient, type DbClient } from '../../client/DbClient';
 import { createMessage } from '../messages';
-import { drainPersistQueue, onStandaloneTextEvent } from '../../../messagePersistBroadcaster.desktop';
+import {
+  clearSessionPersistState,
+  drainPersistQueue,
+  flushAssistantBlock,
+  noteSessionAgentKind,
+  onAssistantTextEvent,
+  onInteractionMessage,
+  onInteractionResolved,
+  onStandaloneTextEvent,
+  onThinkingEvent,
+  onToolResultEvent,
+  onToolResultFullEvent,
+  onToolUseEvent,
+  sealAssistantBlockForLateFinal,
+} from '../../../messagePersistBroadcaster.desktop';
 
 const RPC_TIMEOUT_MS = 30_000;
 const body = { clientId: 'reply', role: 'assistant' as const, content: 'done' };
@@ -122,11 +136,11 @@ async function recover() {
 
 async function resumeWorker() {
   const queued = h.stalled ?? [];
-  h.stalled = null;
-  for (const run of queued) {
-    run();
+  while (queued.length) {
+    queued.shift()!();
     await flush();
   }
+  h.stalled = null;
 }
 
 const channels = () => h.broadcast.mock.calls.map(call => call[0] as string);
@@ -142,6 +156,29 @@ function effects() {
 }
 const once = { messages: 1, previews: 1, embeddings: 1, prRefs: 1, mediaRefs: 1 };
 const none = { messages: 0, previews: 0, embeddings: 0, prRefs: 0, mediaRefs: 0 };
+const text = (value: string, data: object = {}, meta: Parameters<typeof onAssistantTextEvent>[2] = null) =>
+  onAssistantTextEvent('s1', { text: value, ...data }, meta);
+const useTool = (toolName = 'exec') => onToolUseEvent('s1', { toolUseId: 'tool', toolName, input: {} }, null);
+const finishTool = (isError?: boolean) => {
+  onToolResultFullEvent('s1', { toolUseId: 'tool', fullText: 'output', isError }, null);
+  onToolResultEvent('s1', { summary: 'done', toolUseIds: ['tool'] }, null);
+};
+const ask = { kind: 'ask_user_question' as const, requestId: 'ask', questions: [] };
+async function stallWhile(produce: () => void) {
+  h.stalled = [];
+  produce();
+  let drained = false;
+  void drainPersistQueue().then(() => { drained = true; });
+  for (let timeouts = 0; timeouts < 20 && !drained; timeouts += 1) await expireRpc();
+  expect(drained).toBe(true);
+  expect(storedRows()).toBe(0);
+  await resumeWorker();
+}
+const storedContents = () => h.sqlite!.prepare('SELECT role, content FROM messages ORDER BY rowid').all();
+const publishedContents = () => h.broadcast.mock.calls
+  .filter(call => call[0] === 'local-db:messages:created')
+  .map(call => (call[1] as { message: { role: string; content: unknown } }).message)
+  .map(({ role, content }) => ({ role, content }));
 const storedRows = () => h.sqlite!.prepare('SELECT COUNT(*) FROM messages').pluck().get();
 
 describe('message writes whose database reply is lost', () => {
@@ -175,6 +212,7 @@ describe('message writes whose database reply is lost', () => {
   });
 
   afterEach(async () => {
+    clearSessionPersistState('s1');
     clearCurrentDbClient(client);
     await recover();
     await client.dispose();
@@ -235,6 +273,88 @@ describe('message writes whose database reply is lost', () => {
     expect(storedRows()).toBe(1);
     expect(effects()).toEqual(once);
   });
+
+  it.each([
+    ['a retracted item', () => {
+      text('Old draft', { agentMessageId: 'item' });
+      flushAssistantBlock('s1');
+      useTool();
+      text('', { agentMessageId: 'item', isFinal: true, isFullText: true });
+    }],
+    ['a corrected item', () => {
+      text('Old draft', { agentMessageId: 'item' });
+      flushAssistantBlock('s1');
+      useTool();
+      text('Corrected', { agentMessageId: 'item', isFinal: true, isFullText: true });
+    }],
+    ['a draft corrected after a question', () => {
+      useTool();
+      text('Old draft');
+      flushAssistantBlock('s1');
+      onInteractionMessage('s1', ask);
+      text('Corrected', { isFinal: true, isFullText: true });
+    }],
+    ['a finished text corrected after a question', () => {
+      useTool();
+      text('Old draft');
+      text('Old draft', { isFinal: true, isFullText: true });
+      flushAssistantBlock('s1');
+      onInteractionMessage('s1', ask);
+      text('Corrected', { isFinal: true, isFullText: true });
+    }],
+    ['a sealed draft corrected by its late final', () => {
+      const meta = { requestId: 'request' };
+      text('Old draft', {}, meta);
+      sealAssistantBlockForLateFinal('s1');
+      useTool();
+      text('Corrected', { isFinal: true, isFullText: true }, meta);
+    }],
+  ])('never stores or publishes the superseded text of %s after a stalled worker recovers', async (_name, produce) => {
+    await stallWhile(produce);
+    const assistant = (rows: unknown[]) => rows.filter(row => (row as { role: string }).role === 'assistant');
+    expect(storedContents()).toContainEqual(expect.objectContaining({ role: 'tool_use' }));
+    expect(assistant(storedContents())).toEqual([]);
+    expect(assistant(publishedContents())).toEqual([]);
+  });
+
+  it.each([
+    ['a Pi tool call', 'pi' as const, () => { useTool(); finishTool(true); }],
+    ['a subagent call', 'cc' as const, () => { useTool('Agent'); finishTool(true); }],
+    ['a tool result of unknown status', 'cc' as const, () => { onToolResultEvent('s1', { summary: 'done', toolUseIds: ['tool'] }, null); }],
+  ])('does not store %s whose later status could be lost', async (_name, kind, produce) => {
+    noteSessionAgentKind('s1', kind);
+    await stallWhile(produce);
+    expect(storedContents()).toEqual([]);
+    expect(publishedContents()).toEqual([]);
+  });
+
+  it.each([
+    ['settled assistant text', () => {
+      text('Do');
+      text('Done', { isFinal: true });
+      flushAssistantBlock('s1');
+    }, [['assistant', 'Done']]],
+    ['assistant text without a draft', () => { text('Done', { isFinal: true }); }, [['assistant', 'Done']]],
+    ['thinking', () => {
+      onThinkingEvent('s1', { stage: 'final', blockId: 'thought', text: 'Hmm', durationMs: 0 }, null);
+    }, [['thinking', expect.objectContaining({ text: 'Hmm' })]]],
+    ['a tool call and its result', () => { useTool(); finishTool(false); }, [
+      ['tool_use', expect.objectContaining({ toolName: 'exec' })],
+      ['tool_result', 'output'],
+    ]],
+    ['an answered question', () => {
+      onInteractionResolved('s1', onInteractionMessage('s1', ask), 'ask_user_question', ask, { answers: { Go: 'Yes' } });
+    }, [['ask_user', expect.objectContaining({ status: 'answered', answers: { Go: 'Yes' } })]]],
+  ] as Array<[string, () => void, Array<[string, unknown]>]>)(
+    'stores %s and publishes it once after a stalled worker recovers',
+    async (_name, produce, expected) => {
+      noteSessionAgentKind('s1', 'cc');
+      await stallWhile(produce);
+      const rows = storedContents() as Array<{ role: string; content: string }>;
+      expect(rows.map(row => [row.role, row.content.startsWith('{') ? JSON.parse(row.content) : row.content])).toEqual(expected);
+      expect(publishedContents().map(message => [message.role, message.content])).toEqual(expected);
+    },
+  );
 
   it('writes an assistant reply without looking it up first', async () => {
     h.requests = [];

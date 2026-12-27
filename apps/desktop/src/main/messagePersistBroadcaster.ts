@@ -177,6 +177,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     agentMeta: AgentMeta | null;
     pluginProgressInputId?: string;
     createdAt: number;
+    settled?: boolean;
   }
 
   interface PendingPluginProgressCandidate {
@@ -527,6 +528,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     sessionId: string,
     body: CreateDbMessageBody,
     ownerScope: OwnerScope,
+    skipExistingLookup: boolean,
   ): ReturnType<typeof createDbMessage> {
     const createdAt =
       typeof body.createdAt === 'number' && Number.isFinite(body.createdAt)
@@ -542,7 +544,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
             },
           }),
       broadcastOwnerScope: ownerScope,
-      skipExistingLookup: true,
+      skipExistingLookup,
     });
   }
 
@@ -853,15 +855,29 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     noteQueuedWrite(sessionId, writeChain);
   }
 
+  function canStoreAfterReportedFailure(
+    sessionId: string,
+    body: CreateDbMessageBody,
+    settledText: boolean,
+  ): boolean {
+    if (body.role === 'assistant') return settledText;
+    if (body.role !== 'tool_use' && body.role !== 'tool_result') return true;
+    if (getSessionDbAgentKind(sessionId) === 'pi') return false;
+    if (body.toolUseId && agentTaskToolUsePersistIdBySession.get(sessionId)?.has(body.toolUseId)) return false;
+    return body.role === 'tool_use' || typeof body.agentMeta?.toolResultIsError === 'boolean';
+  }
+
   function enqueueVisibleDbMessage(
     label: string,
     sessionId: string,
     body: CreateDbMessageBody,
     onPersisted?: () => void,
+    settledText = false,
   ): void {
     const stamped = withAgentKindStamp(sessionId, body);
+    const skipExistingLookup = canStoreAfterReportedFailure(sessionId, body, settledText);
     enqueueWrite(sessionId, label, async (ownerScope) => {
-      const result = await createVisibleDbMessage(sessionId, stamped, ownerScope);
+      const result = await createVisibleDbMessage(sessionId, stamped, ownerScope, skipExistingLookup);
       onPersisted?.();
       return result;
     });
@@ -945,6 +961,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     agentMeta: AgentMeta | null,
     createdAt: number,
     agentMessageId?: string,
+    settled = false,
   ): void {
     lastBoundaryFlushedAssistantBySession.delete(sessionId);
     noteAssistantTranscriptUuid(sessionId, agentMeta);
@@ -962,7 +979,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
           }
         : (agentMeta ?? null),
       createdAt,
-    });
+    }, undefined, settled && !agentMessageId);
     notePersistedMessage(sessionId, 'assistant', clientId, content, agentMessageId);
     lastAssistantPersistIdBySession.set(sessionId, clientId);
     if (
@@ -2745,7 +2762,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       content: text,
       agentMeta,
       createdAt: Date.now(),
-    });
+    }, undefined, true);
     return persistId;
   }
 
@@ -2939,6 +2956,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
           block.text = rawText;
         }
         if (finalBelongsToBlock) {
+          block.settled = !isFullText;
           stampBlockAfterTurnStart(sessionId, block, turnScope);
           notePluginProgressCandidate(sessionId, block.persistId, pluginProgressInputId, false, visible);
         }
@@ -3020,6 +3038,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
           agentMeta,
           Date.now(),
           agentMessageId,
+          !isFullText,
         );
         notePluginProgressCandidate(sessionId, persistId, pluginProgressInputId, true, visible);
         return persistId;
@@ -3040,6 +3059,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       assistantBlocks.set(sessionId, block);
     } else {
       block.text += rawText;
+      block.settled = false;
       stampBlockAfterTurnStart(sessionId, block, turnScope);
       if (agentMeta) block.agentMeta = agentMeta;
     }
@@ -3057,6 +3077,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   function flushAssistantBlockInternal(
     sessionId: string,
     agentMetaFallback: AgentMeta | null,
+    awaitsLateFinal = false,
   ):
     | {
         persistId: string;
@@ -3098,6 +3119,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       meta,
       block.createdAt,
       block.agentMessageId,
+      block.settled === true && !awaitsLateFinal,
     );
     if (pendingCandidate?.persistId === block.persistId) {
       if (
@@ -3128,7 +3150,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     sessionId: string,
     agentMetaFallback: AgentMeta | null = null,
   ): void {
-    const flushed = flushAssistantBlockInternal(sessionId, agentMetaFallback);
+    const flushed = flushAssistantBlockInternal(sessionId, agentMetaFallback, true);
     if (!flushed) return;
     sealedAssistantLateFinalBySession.delete(sessionId);
     const requestId = flushed.agentMeta?.requestId;
