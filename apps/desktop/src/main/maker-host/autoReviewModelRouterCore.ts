@@ -7,6 +7,7 @@ import {
   type DedicatedAutoReviewCandidate,
 } from '../utility-model/oneShotCandidatesCore.js';
 import { requestUtilityTextWithinTimeout } from '../utility-model/utilityTextTimeout.js';
+import { createUtilityTransportTrace, type UtilityTransportTrace } from '../utility-model/utilityTransportTrace.js';
 import { parseAutoPermissionReviewDecision, type AutoReviewTextFailure } from './auto-permission-reviewer.js';
 
 export const AUTO_REVIEW_CANDIDATE_TIMEOUT_MS = 12_000;
@@ -29,7 +30,7 @@ export interface AutoReviewModelRouterDeps {
   requestCandidate: (
     prompt: string,
     candidate: DedicatedAutoReviewCandidate,
-    opts: { timeoutMs: number; signal?: AbortSignal; sessionId?: string },
+    opts: { timeoutMs: number; signal?: AbortSignal; sessionId?: string; transportTrace?: UtilityTransportTrace },
   ) => Promise<UtilityTextResult>;
   createAuxiliaryFallback?: () => AutoReviewAuxiliaryFallback | undefined;
   parseDecision?: (text: string) => AutoReviewDecision | null;
@@ -180,11 +181,12 @@ export function createAutoReviewModelRouter(
           continue;
         }
         const attemptStartedAt = now();
+        const transportTrace = createUtilityTransportTrace();
         let result: UtilityTextResult;
         try {
           const timeoutMs = Math.min(AUTO_REVIEW_CANDIDATE_TIMEOUT_MS, remainingMs);
           result = await requestUtilityTextWithinTimeout(
-            (signal) => requestCandidate(prompt, candidate, { timeoutMs, signal, sessionId }),
+            (signal) => requestCandidate(prompt, candidate, { timeoutMs, signal, sessionId, transportTrace }),
             timeoutMs,
             controller.signal,
             () => candidateTimeoutFailure(candidate),
@@ -193,6 +195,7 @@ export function createAutoReviewModelRouter(
           result = candidateRequestFailure(candidate);
         }
         const durationMs = now() - attemptStartedAt;
+        const transport = transportTrace.fields();
         if (controller.signal.aborted) break;
 
         if (result.ok) {
@@ -235,6 +238,7 @@ export function createAutoReviewModelRouter(
         }
         recordFailure(result);
 
+        const failureReason = safeFailureReason(result);
         const pendingAttempts = queue.length;
         const retriable = attempt < AUTO_REVIEW_TRANSIENT_RETRY_ATTEMPTS
           && transientCandidateFailure(result)
@@ -250,9 +254,10 @@ export function createAutoReviewModelRouter(
           providerId: candidate.providerId,
           model: candidate.model,
           attempt,
-          reason: safeFailureReason(result),
+          reason: failureReason,
           retrying: retryInPlace ? 'in_place' : retryDeferred ? 'deferred' : false,
           durationMs,
+          ...(failureReason === 'timeout' ? transport : {}),
         });
         if (retryInPlace) {
           await sleep(AUTO_REVIEW_TRANSIENT_RETRY_BACKOFF_MS, controller.signal);

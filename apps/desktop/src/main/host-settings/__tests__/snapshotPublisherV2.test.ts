@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SETTINGS_SNAPSHOT_COMPATIBILITY_FIXTURE, type SettingsSnapshotAnyReport } from '../../../shared/settingsSnapshot.js';
 import { SETTINGS_SNAPSHOT_CAPABILITIES, SETTINGS_SNAPSHOT_V2_COMPATIBILITY_FIXTURE } from '../../../shared/settingsSnapshotV2.js';
+import { SETTINGS_READ_COLLECTION_IDS, SETTINGS_READ_FIELD_IDS } from '../../../shared/settingsReadCatalog.js';
+import { inspectedValue } from '../readTypes.js';
+import { projectSettingsSnapshotV2 } from '../snapshotProjectionV2.js';
 import { createSettingsSnapshotPublisher, getSettingsSnapshotProtocol, postSettingsSnapshot, type SnapshotFetch, type SnapshotPublishContext } from '../snapshotPublisher.js';
 
 const context: SnapshotPublishContext = { scopeKey: 'test-owner:1:invalid-device', baseUrl: 'https://cloud.example.invalid/api', accessToken: 'invalid-test-token' };
@@ -132,6 +135,23 @@ describe('双版本单请求上报', () => {
     sample.collections.modelVisibility = { status: 'complete', total: 33, omitted: 0, entries: Array.from({ length: 33 }, (_, i) => ({ ordinal: i + 1, source: 'override', enabled: true })) };
     h.setSample(sample); h.publisher.start(); await vi.advanceTimersByTimeAsync(0);
     expect(h.fetcher).toHaveBeenCalledTimes(1); expect(h.readDomains).not.toHaveBeenCalled(); expect(h.reports).toEqual([]); h.publisher.stop();
+  });
+  it('含旧协议不认识的取值时照常上报，正文只列可表达的条目', async () => {
+    const h = setup();
+    const errand = (harness: string) => ({ key: 'PRIVATE-plugin', fields: Object.fromEntries(Object.entries({
+      harness, modelConfigured: true, providerConfigured: true, effort: null, fastMode: null, permissionMode: null, workingDirConfigured: false,
+    }).map(([key, value]) => [key, inspectedValue(value, 'override')])) });
+    h.setSample({ ...v2(), ...projectSettingsSnapshotV2({
+      fields: Object.fromEntries(SETTINGS_READ_FIELD_IDS.map(id => [id, { status: 'unsupported' } as const])),
+      collections: { ...Object.fromEntries(SETTINGS_READ_COLLECTION_IDS.map(id => [id, { status: 'unavailable' } as const])),
+        pluginErrandPrefs: { status: 'value', total: 2, complete: true, entries: [errand('acp'), errand('codex')] } },
+    }) });
+    h.publisher.start(); await vi.advanceTimersByTimeAsync(0);
+    expect(h.reports).toHaveLength(1);
+    expect(h.reports[0]).toMatchObject({ schemaVersion: 2, collections: {
+      pluginErrandPrefs: { status: 'partial', total: 2, omitted: 1, entries: [{ ordinal: 2, harness: 'codex' }] },
+    } });
+    h.publisher.stop();
   });
   it('409重采样新正文与reportId，不回放旧报告', async () => {
     const h = setup(); h.fetcher.mockImplementationOnce(async () => response(SETTINGS_SNAPSHOT_CAPABILITIES));

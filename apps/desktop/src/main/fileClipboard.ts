@@ -2,9 +2,9 @@ import { clipboard } from 'electron';
 import { execFile } from 'node:child_process';
 import path from 'node:path';
 
-function run(file: string, args: string[]): Promise<void> {
+function run(file: string, args: string[], env?: NodeJS.ProcessEnv): Promise<void> {
   return new Promise((resolve, reject) => {
-    execFile(file, args, { windowsHide: true, timeout: 10_000, maxBuffer: 64 * 1024 }, (error) => {
+    execFile(file, args, { windowsHide: true, timeout: 10_000, maxBuffer: 64 * 1024, env }, (error) => {
       if (error) reject(error);
       else resolve();
     });
@@ -13,7 +13,8 @@ function run(file: string, args: string[]): Promise<void> {
 
 export function copyFileToClipboardWindows(absPath: string): Promise<void> {
   return run('powershell', ['-NoProfile', '-NonInteractive', '-Command',
-    `$ErrorActionPreference = 'Stop'; Set-Clipboard -LiteralPath '${absPath.replace(/'/g, "''")}'`]);
+    "$ErrorActionPreference = 'Stop'; Set-Clipboard -LiteralPath $env:CINDY_COPY_PATH"],
+  { ...process.env, CINDY_COPY_PATH: absPath });
 }
 
 export function copyFileToClipboardMacOS(absPath: string): Promise<void> {
