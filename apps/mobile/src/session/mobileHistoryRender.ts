@@ -34,8 +34,9 @@ export function buildMobileHistoryRenderItems(options: {
   localUserClientIds?: ReadonlySet<string>;
   taskUpdates?: ReadonlyMap<string, AgentTaskUpdate>;
   cacheKey?: string;
+  retainSyntheticTriggers?: boolean;
 }): MobileMessageRenderItem[] {
-  const key = JSON.stringify([options.sessionId, options.sessionSource, options.cacheKey]);
+  const key = JSON.stringify([options.sessionId, options.sessionSource, options.cacheKey, options.retainSyntheticTriggers]);
   let cache = historyPrefixes.get(options.view);
   if (!cache || cache.key !== key) {
     cache = { key, prefix: { current: null }, placeholders: new WeakMap() };
@@ -50,7 +51,7 @@ export function buildMobileHistoryRenderItems(options: {
     staleTail: options.staleTail,
     isLocalUser: (row) => options.localUserClientIds?.has(row.clientId) === true,
     streaming: options.streaming,
-    build: (rows, streaming) => buildMobileStreamingRenderWindow({
+    build: (rows, streaming, _artifacts, partialWorkBySourceId) => buildMobileStreamingRenderWindow({
       messages: rows, cacheKey: key, prefixCache: renderCache.prefix, allowTruncatedTurn: false,
       options: {
         isSessionStreaming: streaming,
@@ -59,6 +60,8 @@ export function buildMobileHistoryRenderItems(options: {
         pendingQuestionIds: options.pendingQuestionIds,
         keepHiddenTurnBoundaries: options.keepHiddenTurnBoundaries,
         preserveSourceOrder: true,
+        retainSyntheticTriggers: options.retainSyntheticTriggers,
+        ...(partialWorkBySourceId.size ? { partialWorkBySourceId } : {}),
       }, taskUpdates: options.taskUpdates,
     }).items,
     structure: {

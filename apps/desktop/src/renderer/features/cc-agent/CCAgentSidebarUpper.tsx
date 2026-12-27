@@ -26,7 +26,6 @@ import {
 } from 'react';
 import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react';
 import type { SchedulerEvent } from '@cindy/maker-scheduler';
-import { createPortal } from 'react-dom';
 import {
   Archive,
   Bot,
@@ -174,6 +173,7 @@ import {
 } from './lib/projectGrouping';
 import { projectDisplayLabelWithMachine } from './lib/remoteProjectIdentity';
 import { useSessionGroupArchive } from './hooks/useSessionGroupArchive';
+import { beginBulkSessionAction } from './lib/bulkSessionAction';
 import { useBulkSessionArchive } from './hooks/useBulkSessionArchive';
 import {
   cutoffForLastActivity,
@@ -274,9 +274,16 @@ import {
   SIDEBAR_RAIL_ICON_BUTTON_CLASS,
 } from '@/components/sidebar/SidebarIconButton';
 import { RailNav } from './sidebar/RailNav';
+import {
+  RAIL_PANEL_KEEPALIVE_SELECTOR,
+  RAIL_PROJECT_KEEPALIVE_SELECTOR,
+  RailPanelHead,
+  RailPanelShell,
+} from './sidebar/RailPanelShell';
 import { aggregateSessionLamps, remoteLampOf } from './lib/sessionLampAggregation';
 import {
   panelHasBlockingOverlay,
+  panelHasInteractivePopper,
   panelHasEditingFocus,
   railPanelStore,
 } from './sidebar/railPanelStore';
@@ -1062,6 +1069,7 @@ function ExpandedView({
   searchResultTaskMenu,
   searchTaskMenuHandlersRef,
 }: ExpandedProps) {
+  const railCollapsed = useSidebarCollapsedState();
   const { t, i18n } = useTranslation();
   const location = useLocation();
   const localPlatform = window.electronAPI.platform;
@@ -3062,7 +3070,10 @@ function ExpandedView({
           return await registerProjectFolderForMove(moveProjectRegistration);
         } catch (err) {
           log.warn('[session move to project] project registration failed', err);
-          return true;
+          const feedback = sessionMoveFailureFeedback(target.kind, err);
+          if (feedback.level === 'warning') toast.warning(t(feedback.key));
+          else toast.error(t(feedback.key));
+          return false;
         }
       };
       const move = async () => {
@@ -3418,6 +3429,7 @@ function ExpandedView({
   const canRedirectAfterDelete = useCanRedirectAfterDelete();
   const handleBulkDelete = useStableCallback(async () => {
     if (bulkActionPending !== null) return;
+    const action = beginBulkSessionAction(confirmDialog);
     if (selectedSessions.some(isRemoteSessionWriteBlocked)) {
       toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
       return;
@@ -3430,7 +3442,7 @@ function ExpandedView({
 
     const { dirtyCount, gitOperationCount, unverifiedCount } = await summarizeWorktreesForRemoval(candidates, 'delete');
 
-    const ok = await confirmDialog({
+    const ok = await action.confirm({
       title: t('ccAgent.sidebar.bulkSelection.confirmDelete.title'),
       description: [
         t('ccAgent.sidebar.bulkSelection.confirmDelete.description', {
@@ -3461,7 +3473,7 @@ function ExpandedView({
       cancelText: t('ccAgent.sidebar.bulkSelection.confirmDelete.cancel'),
       confirmVariant: 'destructive',
     });
-    if (!ok) return;
+    if (!ok || !action.isCurrent()) return;
 
     const orderedSessionIdsBeforeDelete = getVisibleSidebarSessionIds(sidebarScrollRef.current);
     setBulkActionPending('delete');
@@ -3470,11 +3482,14 @@ function ExpandedView({
     let localTaskDeleted = false;
     try {
       for (const session of candidates) {
+        if (!action.isCurrent()) return;
         makerChatStore.closeSessionQuery(session.id);
         try {
           const statusWriteTarget = await sessionService.resolveStatusWriteTarget(session.id);
+          if (!action.isCurrent()) return;
           await sessionService.setStatus(session.id, 'deleted', statusWriteTarget, undefined,
             session.sideChatPromoted ? 'task' : undefined);
+          if (!action.isCurrent()) return;
           if (statusWriteTarget.kind === 'device-link') {
             remoteProjectsStore.applyPatch(statusWriteTarget.deviceId, session.id, { status: 'deleted' });
           }
@@ -3494,6 +3509,7 @@ function ExpandedView({
         }
       }
 
+      if (!action.isCurrent()) return;
       const succeededIds = new Set(
         candidates.filter((session) => !failed.has(session.id)).map((session) => session.id),
       );
@@ -3505,12 +3521,14 @@ function ExpandedView({
         }
       }
 
+      if (!action.isCurrent()) return;
       if (viewedSessionId && succeededIds.has(viewedSessionId)) {
         const redirectRoute = await resolveSessionRemovalRedirect(
           succeededIds,
           viewedSessionId,
           orderedSessionIdsBeforeDelete,
         );
+        if (!action.isCurrent()) return;
         if (canRedirectAfterDelete()) navigate(redirectRoute ?? '/cc-agent');
       }
 
@@ -3842,7 +3860,7 @@ function ExpandedView({
             </div>
           ) : null}
           <div hidden={searchActive} className="flex flex-col gap-2">
-            <TeammatesSection scrollAnchor={sidebarScrollAnchor} inboxNow={inboxNow} onTaskAction={handleInboxAction} onCompleteTask={handlePartnerTaskComplete} />
+            <TeammatesSection railCollapsed={railCollapsed} scrollAnchor={sidebarScrollAnchor} inboxNow={inboxNow} onTaskAction={handleInboxAction} onCompleteTask={handlePartnerTaskComplete} />
             <SharedTasksSection scrollAnchor={sidebarScrollAnchor} activeSessionId={activeSessionId} localSessions={sessions}
               runningSessionIds={displayRunningSessionIds} attachedSessionIds={attachedSessionIds} notifications={sidebarNotifications}
               onAction={handleActionClick} onRename={handleRename} onTogglePin={handleTogglePin}
@@ -4160,6 +4178,8 @@ function ExpandedView({
   );
 }
 
+const isTeammatesRailPanelOpen = () => railPanelStore.getSnapshot().openSection === 'teammates';
+
 interface CollapsedProps {
   navigate: ReturnType<typeof useNavigate>;
   allSearchProjects: ProjectNode[];
@@ -4201,6 +4221,11 @@ function CollapsedView({
   const isCollapsed = useSidebarCollapsedState();
   const projectFilterRequest = useConversationSearchRequest();
   const teammateUnread = useNavigationAttention().teammates;
+  const teammatesPanelOpen = useSyncExternalStore(railPanelStore.subscribe, isTeammatesRailPanelOpen);
+  const openTeammatesPanel = (el: HTMLElement, viaKeyboard = false) => {
+    const rect = el.getBoundingClientRect();
+    railPanelStore.openSection('teammates', { right: rect.right, top: rect.top }, el, viaKeyboard);
+  };
   const { navigateToView } = useActiveMainView();
   const onBotsRoute = location.pathname === '/bots' || location.pathname.startsWith('/bots/');
   const selectedMachineId = useEffectiveSelectedMachineId();
@@ -4290,10 +4315,22 @@ function CollapsedView({
         badge={teammateUnread > 0 ? (
           <CountBadge count={teammateUnread} label={t('sidebar.teammateUnreadCount', { count: teammateUnread })} />
         ) : undefined}
-        onMouseEnter={() => {
+        data-rail-panel-trigger="teammates"
+        aria-haspopup="menu"
+        aria-expanded={teammatesPanelOpen}
+        panelOpen={teammatesPanelOpen}
+        onMouseEnter={(event) => {
           preloadBotChatRoute('home');
           preloadBotChatRoute('local');
           preloadBotChatRoute('group');
+          if (teammatesPanelOpen) railPanelStore.cancelClose();
+          else openTeammatesPanel(event.currentTarget);
+        }}
+        onMouseLeave={() => railPanelStore.scheduleClose()}
+        onKeyDown={(event) => {
+          if (event.key !== 'ArrowRight') return;
+          event.preventDefault();
+          openTeammatesPanel(event.currentTarget, true);
         }}
         onFocus={() => {
           preloadBotChatRoute('home');
@@ -4319,68 +4356,6 @@ function CollapsedView({
         onReorderPinned={onReorderPinned}
       />
     </div>
-  );
-}
-
-const RAIL_PANEL_KEEPALIVE_SELECTOR =
-  '[data-rail-panel],[data-rail-panel-trigger],[data-radix-popper-content-wrapper],[role="dialog"],[role="alertdialog"]';
-
-const RAIL_PROJECT_KEEPALIVE_SELECTOR =
-  '[data-rail-panel-level="2"],[data-radix-popper-content-wrapper],[role="dialog"],[role="alertdialog"]';
-
-function RailPanelShell({
-  anchorRight,
-  anchorTop,
-  level,
-  onEnter,
-  onLeave,
-  children,
-}: {
-  anchorRight: number;
-  anchorTop: number;
-  level: 1 | 2;
-  onEnter: () => void;
-  onLeave: () => void;
-  children: ReactNode;
-}) {
-  const ref = useRef<HTMLDivElement>(null);
-  const [top, setTop] = useState<number | null>(null);
-
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const desired = anchorTop - 6;
-    setTop(Math.max(8, Math.min(desired, window.innerHeight - el.offsetHeight - 8)));
-  }, [anchorTop, children]);
-
-  return createPortal(
-    <div
-      ref={ref}
-      role="menu"
-      data-rail-panel="true"
-      data-rail-panel-level={level}
-      onMouseEnter={onEnter}
-      onMouseLeave={(e) => {
-        const next = e.relatedTarget instanceof Element ? e.relatedTarget : null;
-        const keepalive =
-          level === 1 ? RAIL_PANEL_KEEPALIVE_SELECTOR : RAIL_PROJECT_KEEPALIVE_SELECTOR;
-        if (next?.closest(keepalive)) return;
-        onLeave();
-      }}
-      className={cn(
-        'fixed w-[264px] rounded-xl border border-sidebar-border bg-[var(--surface-elevated)] p-1.5',
-        'shadow-[shadow:var(--shadow-menu)]',
-        level === 1 ? 'z-[48]' : 'z-[49]',
-      )}
-      style={{
-        left: anchorRight + (level === 1 ? 12 : 8),
-        top: top ?? anchorTop - 6,
-        visibility: top === null ? 'hidden' : undefined,
-      }}
-    >
-      {children}
-    </div>,
-    document.body,
   );
 }
 
@@ -4563,11 +4538,7 @@ function RailPanels({
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       if (panelHasEditingFocus()) return;
-      if (
-        document.querySelector('[data-radix-popper-content-wrapper]') ||
-        panelHasBlockingOverlay()
-      )
-        return;
+      if (panelHasInteractivePopper() || panelHasBlockingOverlay()) return;
       railPanelStore.closeAll();
     };
     const onDown = (e: MouseEvent) => {
@@ -4680,13 +4651,7 @@ function RailPanels({
   } as const;
 
   const panelHead = (title: string, count: number, action?: ReactNode) => (
-    <div className="flex items-baseline gap-1.5 px-2.5 pb-1 pt-1.5">
-      <span className="min-w-0 flex-1 truncate text-12 font-semibold text-foreground">{title}</span>
-      <span className="shrink-0 text-10 text-[var(--text-tertiary)]">
-        {t('ccAgent.sidebar.railNavCount', { count })}
-      </span>
-      {action}
-    </div>
+    <RailPanelHead title={title} count={t('ccAgent.sidebar.railNavCount', { count })} action={action} />
   );
 
   const panelHeadCreateButton = (
@@ -4729,7 +4694,7 @@ function RailPanels({
     );
   };
 
-  if (!panelState.openSection || !panelState.anchor) return null;
+  if (!panelState.openSection || panelState.openSection === 'teammates' || !panelState.anchor) return null;
 
   const openProject =
     panelState.openSection === 'projects' && panelState.openProjectKey

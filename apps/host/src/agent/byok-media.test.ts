@@ -189,7 +189,8 @@ async function fixture(t: TestContext, options: SnapshotOptions = {}) {
     projection.setOwner(ownerId, 'cn', organizationId, 1);
     await projection.getStatus();
     installHostByokMediaRuntime({
-      directory: () => projection.readMedia(),
+      directory: () => projection.peekMedia(),
+      waitForDirectory: async () => { await projection.readMedia(); },
       refresh: () => projection.refreshMedia(),
       disableOverrides: () => ({ disabledModels: Object.fromEntries([...disabled].map(id => [`${providerId}:${id}`, true])) }),
     });
@@ -297,11 +298,11 @@ test('disabled models and a missing snapshot remove enterprise media, and a reje
   assert.equal(rejected.ok, false, JSON.stringify(rejected));
   assert.ok(f.reads() > before, '401 rereads the BYOK snapshot instead of syncing the directory');
   assert.deepEqual(f.state.enterprisePosts.map(post => post.authorization), ['Bearer member-key-1']);
-  assert.equal(f.projection.readMedia()?.connections[0]?.credential.apiKey, 'member-key-2');
+  assert.equal((await f.projection.readMedia())?.connections[0]?.credential.apiKey, 'member-key-2');
 
   f.removeSnapshot();
   await f.projection.refreshMedia();
-  assert.equal(f.projection.readMedia(), null);
+  assert.equal(await f.projection.readMedia(), null);
   assert.equal((await f.call({ action: 'list_models' })).errorCode, 'CAPABILITY_NOT_SUPPORTED');
 });
 
@@ -318,7 +319,7 @@ test('a paused enterprise model only takes paid recovery after a refresh or a re
   await f.pause([videoModel]);
   for (const phase of ['refresh', 'restart'] as const) {
     if (phase === 'restart') await f.restart();
-    assert.equal(f.projection.readMedia()?.connections[0]?.provider.mediaModels?.find(model => model.id === videoModel)?.paused, true, phase);
+    assert.equal((await f.projection.readMedia())?.connections[0]?.provider.mediaModels?.find(model => model.id === videoModel)?.paused, true, phase);
     assert.equal((await f.call({ action: 'list_models', capability: 'video.generate' })).errorCode, 'CAPABILITY_NOT_SUPPORTED', phase);
     const listed = await f.call({ action: 'list_models' });
     assert.deepEqual((listed.models as Array<{ id: string }>).map(model => model.id), [enterpriseModel], phase);

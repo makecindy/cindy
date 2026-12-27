@@ -164,9 +164,9 @@ import { getSystemPresence } from '../sleepAware.js';
 import { subscriptionUsageView, SUBSCRIPTION_USAGE_TTL_MS } from './usageView.js';
 import {
   apiKeyMemberForConnection, apiKeyPoolAllowsAutoSwitch, apiKeyPoolMember, apiKeyPoolMembers, poolSessionAccountNumber,
-  clearLegacyApiKeyPoolBinding, legacyApiKeyPoolBinding, poolDispatchOrder, restoreStandaloneApiKeyMember, saveApiKeyPoolMembers,
+  clearLegacyApiKeyPoolBinding, detachApiKeyMembersOfRemovedProviders, legacyApiKeyPoolBinding, poolDispatchOrder, restoreStandaloneApiKeyMember, saveApiKeyPoolMembers,
 } from './apiKeyMembers.js';
-import { poolAccountModelAvailable, poolBoundBelowReserve, poolCoolingFor, poolProfileGroups, summarizePoolScheduling } from './poolSchedulingCore.js';
+import { poolAccountModelAvailable, poolAccountModelQuotaAvailability, poolBoundBelowReserve, poolCoolingFor, poolProfileGroups, summarizePoolScheduling } from './poolSchedulingCore.js';
 import { hasOpenAiGroupApiModel, isLocalOpenAiGroupAccountUsable, isOpenAiGroupAccountUnavailable, openAiGroupAccountResult } from '../provider-group/localOpenAiAccounts.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { getProviderRouteCredentialRevision, hasCustomProviderKey } from '../maker-host/provider-route.js';
@@ -2920,10 +2920,11 @@ export function readSubscriptionAccountBlocked(
   return readSubscriptionAccountBlockReason(provider, accountId, model, agent) !== null;
 }
 
-export async function readSubscriptionPoolModelAvailability(
+async function evaluateSubscriptionPoolModelAvailability(
   providerId: string,
   model: string,
-  options: { remote?: boolean; ownComputer?: boolean } = {},
+  options: { remote?: boolean; ownComputer?: boolean },
+  quotaOnly: boolean,
 ): Promise<boolean | null> {
   const found = poolFor(providerId);
   if (!found) return null;
@@ -2941,25 +2942,56 @@ export async function readSubscriptionPoolModelAvailability(
   const current = providerAccounts(provider, latest.accounts, ref.providerId);
   if (current.length < 2) return false;
   if (accountProfileGroups(state, provider, current).length < 2) return null;
+  const now = Date.now();
+  const inputFor = (account: SubscriptionAccountConfig, info: AccountSnapshot | undefined) => ({
+    provider, model, now, paused: account.paused,
+    facts: info ? { authenticated: info.auth.authenticated, unavailable: info.unavailable, usage: info.usage } : null,
+    cooled: () => !!accountCooling(state, provider, account.id, model),
+    signingIn: () => [...state.logins].some(([key, login]) => key.startsWith(provider + ':') && login.accountId === account.id),
+    defaultUnbound: () => account.id === 'default' && !defaultAccountBound(provider),
+    supportsModel: () => codexAccountSupportsModel(state, account.id, model),
+    legacyAllowed: () => {
+      const imported = provider === 'openai' ? readLegacyCodexProviderId(account.id) : undefined;
+      return !imported || !!legacyAccess?.legacyCodexAccountCanRun(imported, model, {
+        remote: options.remote === true, ownComputer: options.ownComputer === true, newRoute: true,
+      });
+    },
+  });
+  if (quotaOnly) {
+    let hasUnknown = false;
+    for (const account of current) {
+      const index = members.findIndex((a) => a.id === account.id);
+      if (index < 0) {
+        hasUnknown = true;
+        continue;
+      }
+      const status = poolAccountModelQuotaAvailability(inputFor(account, infos[index]));
+      if (status === true) return true;
+      if (status === null) hasUnknown = true;
+    }
+    return hasUnknown ? null : false;
+  }
   return current.some((account) => {
     const index = members.findIndex((a) => a.id === account.id);
     if (index < 0) return false;
-    const info = infos[index];
-    return poolAccountModelAvailable({
-      provider, model, now: Date.now(), paused: account.paused,
-      facts: info ? { authenticated: info.auth.authenticated, unavailable: info.unavailable, usage: info.usage } : null,
-      cooled: () => !!accountCooling(state, provider, account.id, model),
-      signingIn: () => [...state.logins].some(([key, login]) => key.startsWith(provider + ':') && login.accountId === account.id),
-      defaultUnbound: () => account.id === 'default' && !defaultAccountBound(provider),
-      supportsModel: () => codexAccountSupportsModel(state, account.id, model),
-      legacyAllowed: () => {
-        const imported = provider === 'openai' ? readLegacyCodexProviderId(account.id) : undefined;
-        return !imported || !!legacyAccess?.legacyCodexAccountCanRun(imported, model, {
-          remote: options.remote === true, ownComputer: options.ownComputer === true, newRoute: true,
-        });
-      },
-    });
+    return poolAccountModelAvailable(inputFor(account, infos[index]));
   });
+}
+
+export async function readSubscriptionPoolModelAvailability(
+  providerId: string,
+  model: string,
+  options: { remote?: boolean; ownComputer?: boolean } = {},
+): Promise<boolean | null> {
+  return evaluateSubscriptionPoolModelAvailability(providerId, model, options, false);
+}
+
+export async function readSubscriptionPoolModelQuotaAvailability(
+  providerId: string,
+  model: string,
+  options: { remote?: boolean; ownComputer?: boolean } = {},
+): Promise<boolean | null> {
+  return evaluateSubscriptionPoolModelAvailability(providerId, model, options, true);
 }
 
 const ACCOUNT_SWITCH_PROBE_BUDGET_MS = 2_000;
@@ -5148,7 +5180,10 @@ async function changeAccountPlacement(
     return;
   }
   if (!ref.created) throw new Error('Only providers created for subscription accounts can be deleted here');
-  if (accounts.some((account) => state.running.get(keyOf(kind, account.id))?.size)) throw new Error('Account is in use');
+  const members = [...accounts, ...(kind === 'openai' ? apiKeyPoolMembers(ref.providerId) : [])];
+  if (members.some((account) => state.running.get(keyOf(kind, account.id))?.size)) throw new Error('Account is in use');
+  await detachApiKeyMembersOfRemovedProviders(providerId => providerId === ref.providerId, () => assertOwner(state));
+  assertOwner(state);
   const removed = new Set(accounts.map((account) => account.id));
   await updatePool(kind, (current) => ({
     ...current, accounts: current.accounts.filter((account) => !removed.has(account.id)),
