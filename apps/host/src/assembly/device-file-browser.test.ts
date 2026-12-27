@@ -618,6 +618,21 @@ test('every known Cindy profile dir is blocked across phone, writable guest and 
   await refused(call('deleteEntry', { workdir: home, relPath: '.cindy-host-unattended' }));
   await refused(call('readFile', { workdir: osDefaultAppData, relPath: 'CindyGlobal/cindy-A.db' }));
   await refused(call('deleteEntry', { workdir: osDefaultAppData, relPath: 'CindyGlobal' }));
+
+  const origRealpath = fs.promises.realpath;
+  fs.promises.realpath = (async (...args: Parameters<typeof origRealpath>) => {
+    if (String(args[0]) === path.join(w.root, 'CindyGlobal')) {
+      throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+    }
+    return origRealpath(...args);
+  }) as never;
+  syncBuiltinESMExports();
+  try {
+    await refused(call('readFile', { workdir: w.root, relPath: 'plain/note.txt' }), /EACCES|permission denied/i);
+  } finally {
+    fs.promises.realpath = origRealpath;
+    syncBuiltinESMExports();
+  }
 });
 
 test('inside a profile only the four workspace layouts for the active owner are reachable, never owners or codex-home', async t => {

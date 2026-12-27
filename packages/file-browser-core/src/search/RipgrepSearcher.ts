@@ -97,7 +97,11 @@ const GLOB_AMBIGUOUS_PATH = /[\\*?[\]{}\r\n]|\s$/u;
 
 export function normalizeScanRelPath(relPath: string): string {
   const normalized = process.platform === 'win32' ? relPath.replace(/\\/g, '/') : relPath;
-  return normalized.replace(/^\.\/+/, '').replace(/^\/+|\/+$/g, '');
+  let start = normalized.startsWith('./') ? 2 : 0;
+  while (start < normalized.length && normalized.charCodeAt(start) === 47) start += 1;
+  let end = normalized.length;
+  while (end > start && normalized.charCodeAt(end - 1) === 47) end -= 1;
+  return normalized.slice(start, end);
 }
 
 export function excludedPathArgs(

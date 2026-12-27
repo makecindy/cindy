@@ -350,6 +350,22 @@ describe('RipgrepSearcher fatal exit handling', () => {
     expect(iglobs.slice(-2)).toEqual(['!/data/cn', '!/data/cn/**']);
   });
 
+  it('normalizes scan paths in linear time without regex backtracking on long slash runs', async () => {
+    const { normalizeScanRelPath } = await import('../search/RipgrepSearcher.js');
+    expect(normalizeScanRelPath('./foo/bar')).toBe('foo/bar');
+    expect(normalizeScanRelPath('.///foo///')).toBe('foo');
+    expect(normalizeScanRelPath('///a/b///')).toBe('a/b');
+    expect(normalizeScanRelPath('./.hidden/')).toBe('.hidden');
+    expect(normalizeScanRelPath('.hidden/')).toBe('.hidden');
+    expect(normalizeScanRelPath('./')).toBe('');
+    expect(normalizeScanRelPath('/')).toBe('');
+    expect(normalizeScanRelPath('.')).toBe('.');
+    const slashes = '/'.repeat(100_000);
+    expect(normalizeScanRelPath(`${slashes}a/b${slashes}`)).toBe('a/b');
+    expect(normalizeScanRelPath(`.${slashes}a${slashes}`)).toBe('a');
+    expect(normalizeScanRelPath(slashes)).toBe('');
+  });
+
   it('handles empty lists, singletons, special glob characters, and chunk limits in buildTextFileGlobArgs', async () => {
     const { buildTextFileGlobArgs } = await import('../search/RipgrepSearcher.js');
 

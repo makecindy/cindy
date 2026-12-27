@@ -97,7 +97,14 @@ export function listKnownProfileDirs(profileDir?: string): string[] {
 
 export async function resolveKnownProfileDirs(profileDir?: string): Promise<string[]> {
   const resolved = await Promise.all(
-    listKnownProfileDirs(profileDir).map(dir => resolveRealTarget(dir).catch(() => canonicalPath(dir))),
+    listKnownProfileDirs(profileDir).map(async dir => {
+      try {
+        return await resolveRealTarget(dir);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOTDIR') return canonicalPath(dir);
+        throw error;
+      }
+    }),
   );
   const seen = new Set<string>();
   const out: string[] = [];
