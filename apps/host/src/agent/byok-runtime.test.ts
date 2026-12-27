@@ -507,11 +507,13 @@ test('owner switch immediately invalidates previous owner keys and discards in-f
   assert.equal(f.writeCount, writesBeforeSwitch, 'stale in-flight sync after owner switch must not write cache');
 });
 
-test('profile write-hold refuses sync and guarantees zero cache writes during hold, then resumes on release', async (t) => {
+test('profile write-hold refuses sync and guarantees zero cache writes during hold, then resumes once on release', async (t) => {
   const fetchStarted = Promise.withResolvers<void>();
   const fetchGate = Promise.withResolvers<void>();
   const resumedCreds = Promise.withResolvers<void>();
   let holdTriggered = false;
+  let postReleaseProviderFetches = 0;
+  let postReleaseCredFetches = 0;
   const f = await createHostByokFixture(t, {
     profileMode: 'exclusive',
     serverApi: async (requestPath, opts) => {
@@ -522,12 +524,14 @@ test('profile write-hold refuses sync and guarantees zero cache writes during ho
           await fetchGate.promise;
           opts.signal?.throwIfAborted();
         }
+        postReleaseProviderFetches += 1;
         return providersPayload(ORG_A, 'rev-1', [{
           id: 'byok-acme',
           models: [{ id: 'acme/codex-pro', agents: ['codex'] }],
         }]) as never;
       }
       if (requestPath === BYOK_CREDENTIALS_PATH) {
+        postReleaseCredFetches += 1;
         resumedCreds.resolve();
         return credentialsPayload(ORG_A, [{ providerId: 'byok-acme', status: 'ready', apiKey: FAKE_KEY_A }]) as never;
       }
@@ -552,8 +556,13 @@ test('profile write-hold refuses sync and guarantees zero cache writes during ho
 
   f.setHeld(false);
   f.runtime.resumeAfterProfileHold();
+  f.runtime.resumeAfterProfileHold();
   await resumedCreds.promise;
   await new Promise<void>((resolve) => setImmediate(resolve));
+  f.runtime.resumeAfterProfileHold();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(postReleaseProviderFetches, 1, 'releasing hold must resume sync exactly once');
+  assert.equal(postReleaseCredFetches, 1, 'releasing hold must fetch credentials exactly once');
   assert.equal(readByokCredential('byok-acme', 'codex'), FAKE_KEY_A);
   assert.ok(f.writeCount > 0, 'releasing hold resumes sync and writes encrypted cache');
 });
