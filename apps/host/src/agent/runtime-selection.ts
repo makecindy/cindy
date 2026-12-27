@@ -1661,7 +1661,17 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     switchAgent(params: Parameters<typeof performSessionAgentSwitch>[1]) {
       const guard = createSharedTaskSettingGuard(undefined, String(params.sessionId), { admitted: false });
       const assertSelectionCurrent = () => { assertRequestCurrent(); guard.admit(); };
-      const run = () => performSessionAgentSwitch(agentSwitchDeps, { ...params, assertSelectionCurrent });
+      const batchGuard = typeof params.sessionId === 'string' && params.batchExpected
+        ? batchPermissionGuard(params.sessionId, params.batchExpected, {
+            owner: getActiveDataOwnerPushStamp,
+            busy: id => isAppSessionBoundaryPending() || deps.inputQueue.isTurnRunning(id) || !!pendingSwitches.get(id),
+          })
+        : undefined;
+      const run = () => performSessionAgentSwitch(agentSwitchDeps, {
+        ...params,
+        assertSelectionCurrent,
+        ...(batchGuard ? { beforePendingSwitch: batchGuard.assertCurrent } : {}),
+      });
       return typeof params.sessionId === 'string' && params.sessionId ? withSendToSessionLock(params.sessionId, run) : run();
     },
     providerGroupSessionSwitch: providerGroupSessionSwitch(params => performSessionAgentSwitch({

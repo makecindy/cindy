@@ -8021,7 +8021,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       providerId?: string | null,
       effort?: string,
       fastMode?: boolean | 'ultrafast',
-      options?: { agentDeviceId?: string | null; confirmedContextWindow?: number },
+      options?: { agentDeviceId?: string | null; confirmedContextWindow?: number; batchExpected?: import('../shared/batchPermission.js').BatchPermissionExpectation },
       thinking?: boolean,
     ): Promise<{
       switched: boolean;

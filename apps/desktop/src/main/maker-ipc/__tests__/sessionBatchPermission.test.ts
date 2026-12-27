@@ -56,11 +56,12 @@ describe('idle-only batch permission commit', () => {
       assertPermissionSettingsEditable: async () => {},
       broadcastSessionPatched: patched,
       syncBotLinkedLanePermissions: async () => {},
+      onBotPermissionChanged: () => {},
       markRemoteSettingPersistedInsideHandler() {},
       log: { warn: vi.fn() } as never,
     }, 'task', 'bypassPermissions', false, undefined, guard);
     const stored = () => db.prepare('SELECT permission_mode FROM sessions').pluck().get();
-    return { commit, stored, setPermissionMode, patched, busy, leased };
+    return { commit, stored, setPermissionMode, patched, busy, leased, guard };
   }
 
   it('requires a complete snapshot and a supported mode in the local request', () => {
@@ -136,6 +137,18 @@ describe('idle-only batch permission commit', () => {
     await expect(task.commit()).rejects.toThrow();
     expect(task.stored()).toBe('ask');
     expect(task.patched).not.toHaveBeenCalled();
+  });
+
+  it('does not write a deferred model switch after the task starts running', async () => {
+    const task = fixture();
+    const writePendingSwitch = vi.fn(async () => {});
+    task.busy.mockReturnValueOnce(false).mockReturnValueOnce(true);
+
+    await expect((async () => {
+      await task.guard.assertCurrent();
+      await writePendingSwitch();
+    })()).rejects.toMatchObject({ code: 'SESSION_RUNNING' });
+    expect(writePendingSwitch).not.toHaveBeenCalled();
   });
 
   it.each(["model = 'other'", "pending_model_choice = '{}'", "active_turn_started_at = 12", "status = 'archived'"])(

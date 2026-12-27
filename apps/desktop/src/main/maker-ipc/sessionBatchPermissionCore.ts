@@ -23,13 +23,18 @@ function isExpectation(value: unknown): value is BatchPermissionExpectation {
     && (config.activeTurnStartedAt === null || Number.isSafeInteger(config.activeTurnStartedAt));
 }
 
+export function parseBatchPermissionExpectation(value: unknown): BatchPermissionExpectation {
+  if (!isExpectation(value)) throwIpcError('INVALID_PARAMS', 'Invalid batch session expectation');
+  return value;
+}
+
 export function parseBatchPermissionRequest(sessionId: unknown, request: unknown) {
   if (typeof sessionId !== 'string' || !sessionId || !request || typeof request !== 'object' ||
       !('mode' in request) || typeof request.mode !== 'string' || !isSessionPermissionMode(request.mode) ||
-      !('expected' in request) || !isExpectation(request.expected)) {
+      !('expected' in request)) {
     throwIpcError('INVALID_PARAMS', 'Invalid local batch permission request');
   }
-  return { id: sessionId, mode: request.mode, expected: request.expected };
+  return { id: sessionId, mode: request.mode, expected: parseBatchPermissionExpectation(request.expected) };
 }
 
 export function batchPermissionGuard(id: string, expected: BatchPermissionExpectation, ports: BatchPermissionPorts) {
@@ -42,19 +47,23 @@ export function batchPermissionGuard(id: string, expected: BatchPermissionExpect
     }
     if (ports.busy(id)) throwIpcError('SESSION_RUNNING', 'Task is busy');
   };
+  const assertCurrent = async () => {
+    assertIdle();
+    if (await ports.leased?.(id)) throwIpcError('SESSION_RUNNING', 'Task has an active turn');
+    const { sql, params } = batchPermissionCheck(id, expected);
+    if (!snapshot?.client || !await snapshot.client.queryOne(sql, params)) {
+      throwIpcError('PRECONDITION_FAILED', 'Task changed before batch update');
+    }
+    assertIdle();
+  };
   return {
     expected,
     assertIdle,
+    assertCurrent,
     run<T>(commit: () => Promise<T>): Promise<T> {
       if (hasSendToSessionLock(id)) throwIpcError('SESSION_RUNNING', 'Task is busy');
       return withSendToSessionLock(id, async () => {
-        assertIdle();
-        if (await ports.leased?.(id)) throwIpcError('SESSION_RUNNING', 'Task has an active turn');
-        const { sql, params } = batchPermissionCheck(id, expected);
-        if (!await snapshot!.client.queryOne(sql, params)) {
-          throwIpcError('PRECONDITION_FAILED', 'Task changed before permission update');
-        }
-        assertIdle();
+        await assertCurrent();
         return commit();
       });
     },

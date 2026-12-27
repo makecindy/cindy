@@ -487,7 +487,7 @@ import { reconcileGeneratedImageRecovery, recoverGeneratedImagesForHistory } fro
 import { bindHostProjectIconRuntime } from './project-icon.ts';
 import { createUserInputEnqueue } from './agent/user-input.ts';
 import { resolveSessionReferencesWithPorts } from '../../desktop/src/main/maker-ipc/sessionReferenceResolverCore.ts';
-import { readSwitchOptionsAgentDeviceId, readSwitchOptionsConfirmedContextWindow } from '../../desktop/src/main/maker-ipc/sessionAgentSwitchHandler.ts';
+import { readSwitchOptionsAgentDeviceId, readSwitchOptionsBatchExpected, readSwitchOptionsConfirmedContextWindow } from '../../desktop/src/main/maker-ipc/sessionAgentSwitchHandler.ts';
 import { setSessionRouteLockImplementation, withSessionRouteLock } from '../../desktop/src/main/localDb/sessionRouteLock.ts';
 import { configureBotCanonicalReplacementCoordinator } from '../../desktop/src/main/maker-ipc/botCanonicalReplacementCoordinator.js';
 import { configureBotModelSelectionCoordinator, createBotModelSelectionCoordinator } from '../../desktop/src/main/maker-ipc/botModelSelectionCoordinator.js';
@@ -5001,6 +5001,7 @@ const serverDeps = {
   ) => {
     const confirmedContextWindow = readSwitchOptionsConfirmedContextWindow(options);
     const agentDeviceId = readSwitchOptionsAgentDeviceId(options);
+    const batchExpected = readSwitchOptionsBatchExpected(options);
     if (agentDeviceId !== undefined && agentDeviceId !== null) {
       throwRemoteTargetUnavailable(remoteTargetKindOf({ agentDeviceId }) ?? 'device', REMOTE_EXECUTION_UNSUPPORTED);
     }
@@ -5008,6 +5009,7 @@ const serverDeps = {
       sessionId, targetAgentKind, model, providerId, effort, fastMode,
       ...(confirmedContextWindow !== undefined ? { confirmedContextWindow } : {}),
       ...(agentDeviceId !== undefined ? { agentDeviceId } : {}),
+      ...(batchExpected ? { batchExpected } : {}),
       thinking,
     });
   },

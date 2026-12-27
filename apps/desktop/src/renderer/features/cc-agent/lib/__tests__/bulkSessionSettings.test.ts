@@ -122,7 +122,11 @@ describe('sidebar session settings', () => {
     const plan = planSettings(current, { target: { ...same, effort: 'high' } }, catalog, idle());
     api.get.mockResolvedValueOnce(current).mockResolvedValueOnce({ ...current, effort: 'high' });
     expect(await applySettings(plan, idle)).toBe('success');
-    expect(api.switchSessionAgent).toHaveBeenCalledWith('one', 'codex', 'before', null, 'high', fastMode);
+    expect(api.switchSessionAgent).toHaveBeenCalledWith('one', 'codex', 'before', null, 'high', fastMode,
+      expect.objectContaining({ batchExpected: expect.objectContaining({
+        dataOwnerId: 'owner', ownerGeneration: 2, agentKind: 'codex', model: 'before', providerId: null,
+        permissionMode: 'ask', activeTurnStartedAt: null,
+      }) }));
     api.get.mockResolvedValueOnce(current).mockResolvedValueOnce(current);
     expect(await applySettings(plan, idle)).toBe('failed');
     api.get.mockResolvedValueOnce({ ...current, effort: 'low' });
@@ -136,7 +140,11 @@ describe('sidebar session settings', () => {
     api.get.mockResolvedValueOnce({ ...current, fastMode: 'ultrafast' })
       .mockResolvedValueOnce({ ...current, ...next, fastMode: false });
     expect(await applySettings(plan, idle)).toBe('failed');
-    expect(api.switchSessionAgent).toHaveBeenCalledWith('one', 'codex', 'before', null, 'high', 'ultrafast');
+    expect(api.switchSessionAgent).toHaveBeenCalledWith('one', 'codex', 'before', null, 'high', 'ultrafast',
+      expect.objectContaining({ batchExpected: expect.objectContaining({
+        dataOwnerId: 'owner', ownerGeneration: 2, agentKind: 'codex', model: 'before', providerId: null,
+        permissionMode: 'ask', activeTurnStartedAt: null,
+      }) }));
     expect(api.setPermissionMode).not.toHaveBeenCalled();
   });
   it('never escalates a running, changed or deferred session', async () => {
@@ -160,7 +168,11 @@ describe('sidebar session settings', () => {
     api.setPermissionMode.mockRejectedValueOnce(new Error('denied'));
     const plan = planSettings(session, { permission: 'auto', target }, catalog, idle());
     expect(await applySettings(plan, idle)).toBe('partial');
-    expect(api.switchSessionAgent).toHaveBeenCalledWith('one', 'pi', 'after', 'local', undefined, undefined);
+    expect(api.switchSessionAgent).toHaveBeenCalledWith('one', 'pi', 'after', 'local', undefined, undefined,
+      expect.objectContaining({ batchExpected: expect.objectContaining({
+        dataOwnerId: 'owner', ownerGeneration: 2, agentKind: 'codex', model: 'before', providerId: null,
+        permissionMode: 'ask', activeTurnStartedAt: null,
+      }) }));
   });
   it('uses the runtime Claude Code identifier and verifies both writes', async () => {
     const claude = { ...target, agentKind: 'cc' } as const;
@@ -168,7 +180,11 @@ describe('sidebar session settings', () => {
       .mockResolvedValueOnce({ ...session, ...claude, permissionMode: 'auto' });
     const plan = planSettings(session, { permission: 'auto', target: claude }, catalog, idle());
     expect(await applySettings(plan, idle)).toBe('success');
-    expect(api.switchSessionAgent).toHaveBeenCalledWith('one', 'claude-code', 'after', 'local', undefined, undefined);
+    expect(api.switchSessionAgent).toHaveBeenCalledWith('one', 'claude-code', 'after', 'local', undefined, undefined,
+      expect.objectContaining({ batchExpected: expect.objectContaining({
+        dataOwnerId: 'owner', ownerGeneration: 2, agentKind: 'codex', model: 'before', providerId: null,
+        permissionMode: 'ask', activeTurnStartedAt: null,
+      }) }));
     expect(api.setPermissionMode).toHaveBeenCalledWith('one', 'auto', expect.objectContaining({
       agentKind: 'cc', model: 'after', providerId: 'local', permissionMode: 'ask',
     }));

@@ -285,6 +285,41 @@ describe('persistent local manual model choices', () => {
     expect(cold.get('s1')).toMatchObject({ preparation: 'failed' });
     expect(await store.read('s1')).toMatchObject({ choice: { kind: 'manual' } });
   });
+
+  it('does not persist a deferred batch model switch after its runtime precondition fails', async () => {
+    const store = testModelChoiceStore(() => 'owner');
+    const pendingSwitches = createPendingAgentSwitchRegistry(store);
+    const beforePendingSwitch = vi.fn(async () => {
+      throw createIpcError('SESSION_RUNNING', 'Task is busy');
+    });
+    const { deps } = makeDeps({
+      pendingSwitches,
+      getSessionRow: async () => makeRow({ agentKind: 'codex', model: 'old-model', providerId: null }),
+      selectSameAgentModel: vi.fn(async (
+        _sessionId: string,
+        intent: PendingAgentSwitchIntent,
+        applyNow: boolean,
+        _assertSelectionCurrent?: () => void,
+        beforeMutation?: () => Promise<void>,
+      ) => {
+        if (!applyNow) {
+          await beforeMutation?.();
+          await pendingSwitches.set('s1', intent);
+          return { deferred: true };
+        }
+        return { deferred: false };
+      }),
+    });
+
+    await expect(performSessionAgentSwitch(deps, {
+      sessionId: 's1', targetAgentKind: 'codex', model: 'new-model', providerId: null,
+      beforePendingSwitch,
+    })).rejects.toMatchObject({ code: 'SESSION_RUNNING' });
+    expect(beforePendingSwitch).toHaveBeenCalledOnce();
+    expect(deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
+    expect(pendingSwitches.get('s1')).toBeUndefined();
+    expect(await store.read('s1')).toBeNull();
+  });
 });
 
 it.each(['same-computer-new-model', 'another-computer', 'canceled'] as const)(

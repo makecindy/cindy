@@ -4,6 +4,7 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, type DataOwnerGen
 import { get as readSession } from '@/lib/sessionService';
 import { getSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
 import { readBindingActionState } from './sessionBindingAction';
+import type { BatchPermissionExpectation } from '../../../../shared/batchPermission';
 
 export interface ModelTarget {
   agentKind: AgentKind;
@@ -81,10 +82,11 @@ function matchesModel(session: Session, target: ModelTarget | Session) {
     (target.effort === undefined || session.effort === target.effort);
 }
 
-function persistedBatchProfile(session: Session) {
+type BatchPermissionProfile = Pick<BatchPermissionExpectation, 'agentKind' | 'model' | 'providerId' | 'effort' | 'fastMode'>;
+
+function persistedBatchProfile(session: Session): BatchPermissionProfile {
   const baseline = session.runtimeBaseline;
-  const agentKind = baseline?.agentKind === 'claude-code' ? 'cc' : baseline?.agentKind;
-  if (agentKind !== 'cc' && agentKind !== 'codex' && agentKind !== 'pi') {
+  if (!baseline) {
     return {
       agentKind: session.agentKind,
       model: session.model,
@@ -93,6 +95,7 @@ function persistedBatchProfile(session: Session) {
       fastMode: session.fastMode,
     };
   }
+  const agentKind: BatchPermissionProfile['agentKind'] = baseline.agentKind === 'claude-code' ? 'cc' : baseline.agentKind;
   return {
     agentKind,
     model: baseline.model,
@@ -140,8 +143,14 @@ export async function applySettings(
     let beforePermission = current;
     if (changeModel) {
       const fastMode = sameModelSource(current, changeModel) ? current.fastMode : undefined;
+      const batchExpected: BatchPermissionExpectation = {
+        ...stamp,
+        ...persistedBatchProfile(current),
+        permissionMode: current.permissionMode,
+        activeTurnStartedAt: current.activeTurnStartedAt ?? null,
+      };
       const result = await maker.switchSessionAgent(id, runtimeAgent(changeModel.agentKind),
-        changeModel.model, changeModel.providerId, changeModel.effort, fastMode);
+        changeModel.model, changeModel.providerId, changeModel.effort, fastMode, { batchExpected });
       if (result.deferred) return 'pending';
       if (result.sameEngineSuperseded) return 'changed';
       const updated = await readSession(id, stamp);

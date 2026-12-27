@@ -65,6 +65,8 @@ import {
 } from './sessionRuntimeControl.js';
 import { isPluginEngineSwitchSourceAllowed, pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { decideProviderGroupFailure, providerGroupFailureSignals } from '../provider-group/failurePolicy.js';
+import type { BatchPermissionExpectation } from '../../shared/batchPermission.js';
+import { parseBatchPermissionExpectation } from './sessionBatchPermissionCore.js';
 
 function throwIfAgentSwitchAborted(signal: AbortSignal | undefined): void {
   if (signal?.aborted) {
@@ -1173,6 +1175,8 @@ export async function performSessionAgentSwitch(
     providerGroupRelocation?: boolean;
     providerGroupSwitchReason?: 'quota-rebalance';
     permissionMode?: string;
+    batchExpected?: BatchPermissionExpectation;
+    beforePendingSwitch?: () => Promise<void>;
     scheduledModelSwitch?: boolean;
     preserveModelGroupBinding?: boolean;
     modelGroupPickedKey?: string;
@@ -1487,6 +1491,12 @@ export async function performSessionAgentSwitch(
           : sameTarget
             ? existingIntent?.thinking
             : undefined;
+      const beforePendingSwitch = params.beforePendingSwitch
+        ? async () => {
+            await params.beforeMutation?.();
+            await params.beforePendingSwitch?.();
+          }
+        : params.beforeMutation;
       const result = await deps.selectSameAgentModel(sessionId, {
         targetAgentKind,
         model,
@@ -1505,7 +1515,7 @@ export async function performSessionAgentSwitch(
         ...(params.modelGroupPickedKey ? { modelGroupPickedKey: params.modelGroupPickedKey } : {}),
         ...(params.routeChangeAttribution ? { routeChangeAttribution: params.routeChangeAttribution } : {}),
         ...(modelChoiceCommit ? { modelChoiceCommit } : {}),
-      }, params.applyNow === true, params.assertSelectionCurrent, params.beforeMutation);
+      }, params.applyNow === true, params.assertSelectionCurrent, beforePendingSwitch);
       const providerChanged =
         normalizedProviderId !== undefined && (normalizedProviderId ?? null) !== (row.providerId ?? null);
       if (!result.deferred && !result.superseded) {
@@ -1547,6 +1557,7 @@ export async function performSessionAgentSwitch(
         ...(targetAgentDeviceId !== null ? { targetAgentDeviceId } : {}),
       };
       rememberExplicitAgentSelection(deps.pendingSwitches, intent, targetAgentDeviceId);
+      await params.beforePendingSwitch?.();
       await deps.pendingSwitches.set(sessionId, intent, params);
       if (!params.configStaged && !params.providerGroupRelocation && !params.scheduledModelSwitch && !params.preserveModelGroupBinding) {
         unbindModelGroupSession(sessionId);
@@ -1638,6 +1649,7 @@ export async function performSessionAgentSwitch(
       intent.rememberLocalSelection = true;
     }
     rememberExplicitAgentSelection(deps.pendingSwitches, intent, targetAgentDeviceId);
+    await params.beforePendingSwitch?.();
     await deps.pendingSwitches.set(sessionId, intent, params);
     if (!intent.rememberRemoteSelection && !intent.rememberLocalSelection && !params.configStaged && !params.providerGroupRelocation && !params.scheduledModelSwitch && !params.preserveModelGroupBinding) {
       unbindModelGroupSession(sessionId);
@@ -2808,6 +2820,11 @@ export function readSwitchOptionsAgentDeviceId(options: unknown): unknown {
     : undefined;
 }
 
+export function readSwitchOptionsBatchExpected(options: unknown): BatchPermissionExpectation | undefined {
+  if (!options || typeof options !== 'object' || Array.isArray(options) || !('batchExpected' in options)) return undefined;
+  return parseBatchPermissionExpectation((options as { batchExpected?: unknown }).batchExpected);
+}
+
 export function registerMakerSessionAgentSwitchHandler(
   registry: IpcHandlerRegistry,
   deps: MakerSessionAgentSwitchHandlerDeps,
@@ -2832,6 +2849,7 @@ export function registerMakerSessionAgentSwitchHandler(
         throwIpcError('PRECONDITION_FAILED', 'remote model-window confirmation is unsupported');
       }
       const agentDeviceId = readSwitchOptionsAgentDeviceId(options);
+      const batchExpected = readSwitchOptionsBatchExpected(options);
       if (agentDeviceId !== undefined && context?.sharedTask) {
         throwIpcError('UNSUPPORTED_CAPABILITY', 'shared task guests cannot move the agent to another computer');
       }
@@ -2845,6 +2863,7 @@ export function registerMakerSessionAgentSwitchHandler(
         fastMode,
         ...(confirmedContextWindow !== undefined ? { confirmedContextWindow } : {}),
         ...(agentDeviceId !== undefined ? { agentDeviceId } : {}),
+        ...(batchExpected ? { batchExpected } : {}),
         thinking,
         assertSelectionCurrent: guard.admit,
       };
