@@ -53,20 +53,40 @@ export function useAskSheetDrag(input: UseAskSheetDragInput) {
   const active = useSharedValue(false);
   const settledSnap = useSharedValue<AskSheetSnap>(input.snap);
   const gestureId = useSharedValue(0);
+  const settledGestureId = useSharedValue(0);
+  const collapseGestureId = useSharedValue(0);
+  const deferredSnap = useRef<{ snap: AskSheetSnap; id: number } | null>(null);
   const mounted = useRef(true);
   const lastNotification = useRef<{ snap: AskSheetSnap; id: number } | null>(null);
+  const prevSnapRef = useRef<AskSheetSnap>(input.snap);
   const geometry = useSharedValue({ bounds: normalizedBounds, snap: input.snap });
 
   const notify = useCallback((target: AskSheetSettle, id: number) => {
-    if (!mounted.current || id !== gestureId.value) return;
+    if (!mounted.current) return;
+    const currentId = gestureId.value;
     if (target === 'collapse') {
-      Keyboard.dismiss();
-      latest.current.onCollapse();
-      return;
+      if (id === currentId) {
+        deferredSnap.current = null;
+        Keyboard.dismiss();
+        latest.current.onCollapse();
+        return;
+      }
+      const pending = deferredSnap.current;
+      if (!pending || id !== collapseGestureId.value) return;
+      target = pending.snap;
+      id = pending.id;
     }
+    if (id !== currentId) {
+      if (id !== settledGestureId.value || target !== settledSnap.value) return;
+      if (currentId === collapseGestureId.value) {
+        deferredSnap.current = { snap: target, id };
+        return;
+      }
+    }
+    deferredSnap.current = null;
     lastNotification.current = { snap: target, id };
     latest.current.onSnapChange(target);
-  }, [gestureId]);
+  }, [collapseGestureId, gestureId, settledGestureId, settledSnap]);
 
   const recordMeasuredHeight = useCallback((height: number) => {
     if (!Number.isFinite(height) || height <= 0) return;
@@ -82,7 +102,12 @@ export function useAskSheetDrag(input: UseAskSheetDragInput) {
     const nextGeometry = { bounds: normalizedBounds, snap: input.snap };
     const duration = reduceMotion === false ? motionDuration.fast : 0;
     const notification = lastNotification.current;
+    const snapChanged = prevSnapRef.current !== input.snap;
+    prevSnapRef.current = input.snap;
     const observedGesture = notification?.snap === input.snap ? notification.id : gestureId.value;
+    if (notification && (notification.snap === input.snap || snapChanged)) {
+      lastNotification.current = null;
+    }
     runOnUI((next: typeof nextGeometry, durationMs: number, observed: number) => {
       'worklet';
       if (next.snap !== geometry.value.snap && observed === gestureId.value) {
@@ -137,26 +162,33 @@ export function useAskSheetDrag(input: UseAskSheetDragInput) {
       active.value = false;
       const current = geometry.value;
       const id = gestureId.value;
-      const target = successful && hasDragMoved(startHeight.value, maxHeight.value)
-        ? settleAskSheetDrag({
-          startSnap: settledSnap.value,
-          startHeight: startHeight.value,
-          draggedHeight: maxHeight.value,
-          velocityY: event.velocityY,
-          bounds: current.bounds,
-        })
-        : settledSnap.value;
+      if (!successful || !hasDragMoved(startHeight.value, maxHeight.value)) {
+        maxHeight.value = withTiming(current.bounds[settledSnap.value], {
+          duration: reduceMotion === false ? motionDuration.fast : 0,
+          easing: Easing.bezier(...motionEasing.move),
+        });
+        return;
+      }
+      const target = settleAskSheetDrag({
+        startSnap: settledSnap.value,
+        startHeight: startHeight.value,
+        draggedHeight: maxHeight.value,
+        velocityY: event.velocityY,
+        bounds: current.bounds,
+      });
       if (target === 'collapse') {
+        collapseGestureId.value = id;
         runOnJS(notify)(target, id);
         return;
       }
+      settledGestureId.value = id;
       settledSnap.value = target;
       runOnJS(notify)(target, id);
       maxHeight.value = withTiming(current.bounds[target], {
         duration: reduceMotion === false ? motionDuration.fast : 0,
         easing: Easing.bezier(...motionEasing.move),
       });
-    }), [active, geometry, gestureId, maxHeight, measuredHeight, notify, reduceMotion, settledSnap, startHeight]);
+    }), [active, collapseGestureId, geometry, gestureId, maxHeight, measuredHeight, notify, reduceMotion, settledGestureId, settledSnap, startHeight]);
 
   const gesture = useMemo(() => buildPanGesture(), [buildPanGesture]);
   const headerGesture = useMemo(() => buildPanGesture(), [buildPanGesture]);

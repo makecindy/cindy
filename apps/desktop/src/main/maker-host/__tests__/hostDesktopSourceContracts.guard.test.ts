@@ -766,7 +766,7 @@ describe('shared turn files moved out of register.ts', () => {
   it('routes silent-stop continuation through the Desktop owner binding', () => {
     const registerSource = read(path.join(desktopMain, 'maker-ipc/register.ts'));
     const start = registerSource.indexOf('async function handleSilentStopTurnEnd(');
-    const end = registerSource.indexOf('function isFencedStaleProductTerminal(', start);
+    const end = registerSource.indexOf('function isFencedStaleSessionTerminal(', start);
     expect(registerSource.slice(start, end)).toContain(
       'await handleDesktopSilentStopTurnEnd(session, doneAt, turnLeaseId, turnOrigin, {',
     );
@@ -1808,6 +1808,44 @@ describe('Desktop provider writers', () => {
     }
     return null;
   }
+
+  const HOST_SHARE_BOUNDARY_USERS: Record<string, readonly string[]> = {
+    'provider-share-boundary': [],
+    createHostProviderShareBoundary: ['assembly/provider-share-boundary.ts'],
+    providerShareBoundaryCore: ['assembly/provider-share-boundary.ts'],
+    onDesktopSettingsCommitted: [
+      'assembly/device-link-settings-observation-runtime.ts', 'assembly/provider-share-boundary.ts',
+      'assembly/settings-observation-links.ts', 'device-link/settingsObservationLinksCore.ts',
+    ],
+    onHostMainWindowConnected: ['assembly/settings-observation-links.ts', 'ipc/document-lifetime.ts'],
+  };
+
+  function hostShareBoundaryProblem(rawFiles: ReadonlyMap<string, string>): string | null {
+    const files = normalizeHostFiles(rawFiles);
+    for (const [name, allowed] of Object.entries(HOST_SHARE_BOUNDARY_USERS)) {
+      const users = [...files.entries()].filter(([, text]) => new RegExp(`(?<![\\w-])${name}(?![\\w-])`).test(text)).map(([file]) => file).sort();
+      if (JSON.stringify(users) !== JSON.stringify(allowed)) return `${name} must stay within the dormant share boundary, got ${JSON.stringify(users)}`;
+    }
+    return null;
+  }
+
+  it('keep the Host share boundary supply and its two sources dormant until the sharing cutover', () => {
+    const files = readHostProductionFiles();
+    assert.equal(hostShareBoundaryProblem(files), null);
+    const windowsPaths = new Map([...files.entries()].map(([file, text]) => [file.replaceAll('/', '\\'), text]));
+    assert.equal(hostShareBoundaryProblem(windowsPaths), null, 'Windows path separators must normalize identically');
+    const mutations: Record<string, [file: string, added: string]> = {
+      'main builds the supply': ['main.ts', "import { createHostProviderShareBoundary } from './assembly/provider-share-boundary.js';"],
+      'main loads the supply without naming it': ['main.ts', "import * as supply from './assembly/provider-share-boundary.js';"],
+      'main subscribes to desktop settings commits': ['main.ts', 'hostSettingsObservation.onDesktopSettingsCommitted(() => {});'],
+      'another module listens for the main window': ['assembly/wiring/index.ts', "import { onHostMainWindowConnected } from '../../ipc/document-lifetime.js';"],
+      'another module builds the core': ['assembly/provider-group-wiring.ts', "import { createShareBoundary } from '../agent/wave4/providerShareBoundaryCore.js';"],
+    };
+    for (const [name, [file, added]] of Object.entries(mutations)) {
+      assert.ok(files.has(file), file);
+      assert.notEqual(hostShareBoundaryProblem(new Map(files).set(file, `${files.get(file)}\n${added}\n`)), null, name);
+    }
+  });
 
   it('keep the Host group share read dormant and read-only until the sharing cutover', () => {
     const files = readHostProductionFiles();

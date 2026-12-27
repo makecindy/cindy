@@ -9,6 +9,7 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts
 import { toast } from '@/lib/toast';
 import type { CompanionTakeOverOptions } from '../../../shared/companionCloud';
 import { ensureBotProfilesLoaded, useBotProfiles } from './botStore';
+import { showCompanionHomeChange } from './companionHomeNotice';
 import { canonicalBotSession } from './botSessionOwners';
 import { companionCopyIsReadOnly } from '../../../shared/companionCloud';
 import { isCompanionOutcomeUnknown, companionCloudApi, getCompanionCloudSnapshot, refreshCompanionCloud, useCompanionCloud } from './companionCloudStore';
@@ -53,7 +54,11 @@ export function CompanionShadowBanner({ botId, name }: { botId: string; name: st
       const result = options ? await api.takeOverCompanion(botId, options) : await api.takeOverCompanion(botId);
       if (!isDataOwnerGenerationCurrent(owner)) return;
       refreshCompanionCloud();
-      if (result.ok) { await ensureBotProfilesLoaded(true).catch(() => undefined); return; }
+      if (result.ok) {
+        if (home) showCompanionHomeChange(t, name);
+        await ensureBotProfilesLoaded(true).catch(() => undefined);
+        return;
+      }
       conflict.report(result);
       if (result.code === 'PROFILE_SNAPSHOT_MISSING' && !options?.allowMissingProfile) {
         setMissingProfileOpen(true);

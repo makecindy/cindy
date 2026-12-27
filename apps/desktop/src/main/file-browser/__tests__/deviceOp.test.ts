@@ -247,8 +247,9 @@ describe('file-browser device-op', () => {
     const gbk = Buffer.from([0xd6, 0xd0, 0xce, 0xc4, 0x0a]);
     await fsWriteFile(path.join(workdir, 'src/gbk.txt'), gbk);
     const opened = (await handleRemoteOp({ op: 'readFile', workdir, relPath: 'src/gbk.txt' })) as {
-      data: { content: string };
+      data: { content: string; notUtf8: boolean };
     };
+    expect(opened.data.notUtf8).toBe(true);
     const saved = await handleRemoteOp({ op: 'writeFile', workdir, relPath: 'src/gbk.txt',
       content: `${opened.data.content}edited\n` });
     expect(await fsReadFile(path.join(workdir, 'src/gbk.txt'))).toEqual(gbk);

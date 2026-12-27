@@ -2,7 +2,7 @@ import { Editor, type Extensions, type JSONContent } from '@tiptap/core';
 import Document from '@tiptap/extension-document';
 import Paragraph from '@tiptap/extension-paragraph';
 import Text from '@tiptap/extension-text';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   COMPOSER_MENTION_MIME,
@@ -20,6 +20,14 @@ import {
   setMentionDragCaret,
 } from '@/components/new-chat/MentionDragCaretDecoration';
 import { appendMentionChip } from '@/components/new-chat/mentionChipInsertion';
+import { createTestComposerClipboard } from '@/components/new-chat/__tests__/composerClipboardTestBridge';
+
+let composerClipboard = createTestComposerClipboard();
+beforeEach(() => {
+  composerClipboard = createTestComposerClipboard();
+  vi.stubGlobal('window', { electronAPI: { composerClipboard } });
+});
+afterEach(() => vi.unstubAllGlobals());
 
 function makeEditor(text: string): Editor {
   return makeEditorWithExtensions(text, [Document, Paragraph, Text, MentionChipNode]);
@@ -78,17 +86,12 @@ describe('doc mode file and folder drag to mention', () => {
       name: 'docs',
     });
 
-    expect(encodedFile).toBe(
-      '{"type":"file","relPath":"docs/README.md","name":"README.md"}',
-    );
+    expect(encodedFile).toMatch(/^[0-9a-f]{32}$/);
     expect(decodeComposerMentionPayload(encodedFile)).toEqual({
       type: 'file',
       relPath: 'docs/README.md',
       name: 'README.md',
     });
-    expect(encodedDirectory).toBe(
-      '{"type":"directory","relPath":"docs","name":"docs"}',
-    );
     expect(decodeComposerMentionPayload(encodedDirectory)).toEqual({
       type: 'directory',
       relPath: 'docs',
@@ -96,24 +99,20 @@ describe('doc mode file and folder drag to mention', () => {
     });
   });
 
-  it('rejects malformed composer mention payloads', () => {
+  it('rejects malformed payloads and payloads Cindy did not create', () => {
+    const valid = '{"type":"file","relPath":"docs/README.md","name":"README.md"}';
     expect(decodeComposerMentionPayload('')).toBeNull();
-    expect(decodeComposerMentionPayload('{')).toBeNull();
-    expect(
-      decodeComposerMentionPayload(
-        '{"type":"unknown","relPath":"docs","name":"docs"}',
-      ),
-    ).toBeNull();
-    expect(
-      decodeComposerMentionPayload(
-        '{"type":"file","relPath":"","name":"README.md"}',
-      ),
-    ).toBeNull();
-    expect(
-      decodeComposerMentionPayload(
-        '{"type":"file","relPath":"docs/README.md","name":""}',
-      ),
-    ).toBeNull();
+    expect(decodeComposerMentionPayload(valid)).toBeNull();
+    expect(decodeComposerMentionPayload('0'.repeat(32))).toBeNull();
+    expect(decodeComposerMentionPayload(composerClipboard.register('chips', valid)!)).toBeNull();
+    for (const payload of [
+      '{',
+      '{"type":"unknown","relPath":"docs","name":"docs"}',
+      '{"type":"file","relPath":"","name":"README.md"}',
+      '{"type":"file","relPath":"docs/README.md","name":""}',
+    ]) {
+      expect(decodeComposerMentionPayload(composerClipboard.register('mention', payload)!)).toBeNull();
+    }
   });
 
   it('consumes a valid drag payload and queues a file mention', () => {

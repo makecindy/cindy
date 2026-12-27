@@ -32,7 +32,7 @@ import { youtubeVideo } from '@cindy/maker-shared/rich-answer';
 import { richVisualStyle, splitRichAnswer, richAnswerText, richMediaSource, richMarkdown, richString, type RichNode } from '@cindy/maker-shared/rich-answer';
 import { RichAnswer } from './RichAnswer';
 import { SvgFenceBlock } from './SvgFenceBlock';
-import { generatedImageStepImages, readFailedImageDelivery, readToolProcessText, toolStepPreviewMedia } from '@cindy/maker-shared/tool-process-media';
+import { commandStepImages, generatedImageStepImages, latestWorkFoldImages, readFailedImageDelivery, readToolProcessText, toolStepPreviewMedia, type ProcessMediaRef } from '@cindy/maker-shared/tool-process-media';
 import { formatCollabToolResultText } from '@cindy/maker-shared/tool-use-descriptor';
 import { PluginCardActions } from '@/plugins/PluginCardActions';
 import { McpAppCard } from './McpAppCard';
@@ -279,6 +279,7 @@ import {
   AUTOMATION_USER_MESSAGE_VISUAL_LINE_THRESHOLD,
   LONG_USER_MESSAGE_COLLAPSED_LINES,
   LONG_USER_MESSAGE_VISUAL_LINE_THRESHOLD,
+  canFoldPluginDirective,
   mayExceedVisualLineThreshold,
   resolveUserMessageCollapse,
 } from '@/session/userMessageCollapse';
@@ -546,6 +547,7 @@ import {
   mobileMessageHistoryRowKeyByIdentity,
 } from '@/session/messageHistoryAnchorIdentity';
 import { observeSessionTail, sessionOpenFor } from '@/debug/sessionOpen';
+import { timedStallWork } from '@/debug/stallWork';
 import { startMessageMediaOpen, type MessageImageOpen } from '@/session/messageImageOpen';
 import { ImageLightbox, type ImageLightboxAnnotationConfig } from '@/session/ImageLightbox';
 import {
@@ -565,6 +567,7 @@ import {
 } from '@/session/mobileMarkdownRenderMetrics';
 import { tokenizeInlineMath } from '@cindy/maker-shared/math-markdown';
 import type { RemoteTextFilePreviewResult } from '@/device-link/mobileMakerTransport';
+import { MobileTurnChangesCard } from '@/session/MobileTurnChangesCard';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { useStableCallback } from '@/hooks/useStableCallback';
 import { fontWeight, lineHeight, motionDuration, radius, spacing, typeScale } from '@/theme/tokens';
@@ -612,6 +615,7 @@ const SHARE_STICKY_CHECK_HEIGHT = 44;
 const STICKY_SHARE_CHECK_THROTTLE_MS = 150;
 const MOBILE_INITIAL_REVEAL_MAX_MS = 300;
 const WAITING_FOR_ENTRY_BOOKMARK = Symbol('waiting for reading bookmark');
+const parseMessageMarkdown = timedStallWork('messageBuildMs', parseMobileMarkdownIncremental);
 const noReadingPositionHydration = () => false;
 const noReadingPosition = () => null;
 const noReadingPositionSubscription = () => () => {};
@@ -743,6 +747,7 @@ interface CompanionQuoteActions extends CompanionQuoteOptions {
 interface MessageActions {
   boundByokLoginEngine?: MobilePluginEngine | null;
   onOpenSubagent?: (provider: SubagentDetailTarget['provider'], runIdOrAlias: string) => void;
+  sessionAgentKind?: 'cc' | 'codex' | 'pi' | 'acp';
   onRetryImageDelivery?: (imageId: string) => Promise<void>;
   companion?: boolean;
   intermediateProcess?: boolean;
@@ -894,6 +899,7 @@ export function MessageRenderer(incomingProps: {
   modelCatalogDeviceId,
   sessionId,
   parentIsPi = false,
+  sessionAgentKind,
   companion = false,
   companionQuote,
   companionThreads,
@@ -1084,6 +1090,9 @@ export function MessageRenderer(incomingProps: {
     if (expanding === null) {
       disclosureResizePendingRef.current.delete(disclosureKey);
       disclosureUnmeasuredRef.current.delete(disclosureKey);
+      if (disclosureResizePendingRef.current.size === 0) {
+        disclosureViewportRef.current = null;
+      }
       return;
     }
     disclosureResizePendingRef.current.set(disclosureKey, expanding);
@@ -2521,6 +2530,7 @@ export function MessageRenderer(incomingProps: {
   const actions: MessageActions & { firstUserMessageClientId?: string } = useMemo(() => ({
     boundByokLoginEngine,
     onOpenSubagent: subagentOpenAction,
+    sessionAgentKind,
     companion,
     companionQuoteActions,
     companionThreads,
@@ -2578,6 +2588,7 @@ export function MessageRenderer(incomingProps: {
   }), [
     boundByokLoginEngine,
     subagentOpenAction,
+    sessionAgentKind,
     companion,
     companionQuoteActions,
     companionThreads,
@@ -4015,6 +4026,7 @@ export function MessageRenderer(incomingProps: {
       if (!expanding) {
         disclosureResizePendingRef.current.clear();
         disclosureUnmeasuredRef.current.clear();
+        disclosureViewportRef.current = null;
       } else {
         for (const [key, value] of disclosureResizePendingRef.current) {
           if (!value) disclosureResizePendingRef.current.delete(key);
@@ -4636,10 +4648,11 @@ export function MessageRenderer(incomingProps: {
       lastCompanionReplyKey,
       companionTimeGroups,
       companionContinuationKeys,
+      sessionAgentKind,
       contentWidth: viewportLayout.contentWidth,
     }),
     [pendingSend?.selectedClientId, shareSelectionActive, companion, companionPluginWork, companionThreads,
-      lastCompanionReplyKey, companionTimeGroups, companionContinuationKeys, viewportLayout.contentWidth],
+      lastCompanionReplyKey, companionTimeGroups, companionContinuationKeys, sessionAgentKind, viewportLayout.contentWidth],
   );
   const recycleItems = __DEV__ ? devRecycleItems === true : false;
   const anchorVisibleRowsOnDataChange = isAwayFromBottom || readingOlderRef.current;
@@ -4958,6 +4971,9 @@ const RenderItemView = memo(function RenderItemView({
       break;
     case 'subagent_group':
       node = <SubagentCard item={item} actions={actions} />;
+      break;
+    case 'turn_changes':
+      node = <MobileTurnChangesCard summary={item.summary} />;
       break;
     case 'fork_origin':
       node = <ForkOriginMarker onOpenForkOrigin={actions.onOpenForkOrigin} />;
@@ -5360,8 +5376,7 @@ function MessageBubble({
   const { colors, mode } = useTheme();
   const { t, i18n: i18nInstance } = useTranslation();
   const message = sourceItem.message;
-  const canShowPluginDirective = message.kind === 'user' && message.align === 'user'
-    && !actions.companion && !message.hookSource && !message.systemCardType && message.draftBody === undefined;
+  const canShowPluginDirective = canFoldPluginDirective(message, actions.companion);
   const ghostSplit = useMemo(
     () => canShowPluginDirective ? splitGhostDirective(message.body) : null,
     [canShowPluginDirective, message.body],
@@ -6902,8 +6917,9 @@ const PI_SUBAGENT_MAX_TASKS_PER_CALL = 8;
 function piRequestedTaskCount(
   item: MobileAgentTaskItem,
   tool: ReturnType<typeof parseMessageToolUse> | undefined,
+  sessionAgentKind: MessageActions['sessionAgentKind'],
 ): number | undefined {
-  if (item.update?.provider !== 'pi' || tool?.toolName !== 'subagent' || tool.acp || tool.mcpToolName) return;
+  if ((item.update?.provider ?? sessionAgentKind) !== 'pi' || tool?.toolName !== 'subagent' || tool.acp || tool.mcpToolName) return;
   const source = item.toolCall?.source;
   if (source?.agentMeta?.remoteContentTruncated === true) return;
   const isComplete = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object'
@@ -6941,7 +6957,7 @@ function AgentTaskCard({
     }),
     [item.toolCall, item.update, tool],
   );
-  const requestedTaskCount = piRequestedTaskCount(item, tool);
+  const requestedTaskCount = piRequestedTaskCount(item, tool, actions.sessionAgentKind);
   const reportedModel = item.update?.model;
   const input = tool?.input;
   const collabReceivers = item.update?.provider === 'codex' && tool?.toolName.startsWith('collab:')
@@ -7161,6 +7177,19 @@ function TeammateProcessActivities({ id, items, actions, streaming, last }: {
   </TeammateWorkSegment>;
 }
 
+function collectMobileFoldImages(
+  children: MobileWorkGroupItem['children'], deferred: MobileWorkGroupItem['deferred'],
+): ProcessMediaRef[] {
+  return [
+    ...(deferred?.images ?? []),
+    ...children.flatMap((child): ProcessMediaRef[] => {
+      if (child.type === 'work_group') return collectMobileFoldImages(child.children, child.deferred);
+      return child.type === 'tool_group' ? child.tools.flatMap((tool) => deferred?.imageCallIds?.has(tool.source.clientId)
+        ? [] : commandStepImages(tool.secondaryBody)) : [];
+    }),
+  ];
+}
+
 function WorkGroupCard({
   item,
   actions,
@@ -7306,6 +7335,21 @@ function WorkGroupCard({
   if (liveHeadless) {
     return lineRows || pluginHeader ? <>{pluginHeader}{lineRows}</> : null;
   }
+  const foldImages = !isStreaming && !actions.companion
+    ? latestWorkFoldImages(collectMobileFoldImages(foldedChildren, item.deferred)) : [];
+  const foldImageTileHeight = userImageTileHeight(foldImages.length);
+  const imageRow = foldImages.length > 0 ? (
+    <AttachmentImageRow align="left" tileHeight={foldImageTileHeight} testID="message.workFoldImages">
+      {foldImages.map((image) => {
+        const media = { ...image, previewable: false };
+        return (
+          <MediaPreview key={image.url} label={mediaLabel(media)} layout={contentLayout} media={media}
+            onOpen={actions.onOpenPayload ? () => actions.onOpenPayload!(buildMediaPayload(media, mediaLabel(media))) : undefined}
+            onResolveRemoteMedia={actions.onResolveRemoteMedia} variant="attachment" tileHeight={foldImageTileHeight} />
+        );
+      })}
+    </AttachmentImageRow>
+  ) : null;
   const tailRows = tailCount > 0 ? (
     <View style={styles.stackSmall} testID="message.workFoldTail">
       {item.children.slice(item.children.length - tailCount).map((child) => (child.type === 'work_group'
@@ -7313,12 +7357,15 @@ function WorkGroupCard({
         : <RenderItemView key={child.key} item={child} actions={childActions} />))}
     </View>
   ) : null;
-  const collapsedBody = runningToolSteps.length > 0 && tailRows ? (
+  const stepsAndTail = runningToolSteps.length > 0 && tailRows ? (
     <>
       {lineRows}
       {tailRows}
     </>
   ) : (tailRows ?? lineRows);
+  const collapsedBody = imageRow && stepsAndTail
+    ? <View style={styles.stackSmall}>{imageRow}{stepsAndTail}</View>
+    : (imageRow ?? stepsAndTail);
   return (
     <>
       {pluginHeader}
@@ -8444,7 +8491,7 @@ function MarkdownBodyBase({
     const startedAt = typeof performance !== 'undefined' && typeof performance.now === 'function'
       ? performance.now()
       : Date.now();
-    const result = parseMobileMarkdownIncremental(text, markdownParseRef.current);
+    const result = parseMessageMarkdown(text, markdownParseRef.current);
     const finishedAt = typeof performance !== 'undefined' && typeof performance.now === 'function'
       ? performance.now()
       : Date.now();

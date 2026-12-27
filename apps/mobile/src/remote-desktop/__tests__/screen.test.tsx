@@ -1136,6 +1136,28 @@ describe("remote desktop controls", () => {
     expect(requests().filter((r) => r.op === "frame")).toHaveLength(0);
   });
 
+  it("waits for a manual retry when Windows rejects the explicit control request", async () => {
+    fixture.hostPlatform = "win32";
+    const invoke = fixture.invoke.getMockImplementation()!;
+    fixture.invoke.mockImplementation(async (...args) => {
+      if (args[2][0].op === "control")
+        throw new Error("DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED");
+      return invoke(...args);
+    });
+    await viewerMessage({ type: "ready" });
+    expect(requests()).toContainEqual({ op: "control", lease: "lease", enabled: true });
+    expect(host.textContent).toContain("remoteDesktop.lockScreenServiceRequired");
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(requests().filter((r) => r.op === "start")).toHaveLength(1);
+    expect(requests().filter((r) => r.op === "control")).toHaveLength(1);
+
+    fixture.invoke.mockImplementation(invoke);
+    await act(async () => button("connect").click());
+    expect(requests().filter((r) => r.op === "control")).toHaveLength(2);
+    expect(requests().filter((r) => r.op === "start")).toHaveLength(2);
+    expect(host.textContent).not.toContain("remoteDesktop.lockScreenServiceRequired");
+  });
+
   it("times out while waiting for the first frame and ignores late presentation", async () => {
     await act(async () => {
       fixture.message!({ nativeEvent: { data: '{"type":"ready"}' } });

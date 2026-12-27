@@ -6,7 +6,7 @@ import type { GroupDeviceAccess, GroupDeviceLink, GroupRouteRow } from '../agent
 import type { Dispatch, ExecutionStorage, ProviderExecutionCore, ProviderExecutionSources } from '../agent/wave4/providerGroup/executionCore.js';
 import type { ProviderGroupDispatchFastPolicy } from '../agent/wave4/providerGroup/commandCore.js';
 import type { HostNativeHistoryRelocation } from '../agent/wave4/nativeHistoryRelocateCore.js';
-import { isMixedOpenAiPoolRoute } from '../agent/send-preflight.js';
+import { createProviderGroupTaskCheck } from '../agent/send-preflight.js';
 import {
   boundedProviderGroupSource, PROVIDER_GROUP_REAL_TIMERS, PROVIDER_GROUP_SOURCE_BOUNDS, type ProviderGroupBoundTimers,
 } from '../agent/wave4/providerGroup/boundedSourceCore.js';
@@ -124,8 +124,7 @@ export function createHostProviderGroupExecution(storage: ExecutionStorage, time
   }
   const send = createProviderGroupSend({
     executor,
-    isGroupSession: (sessionId, providerId, nativeId) => !!storage.bindings.readProviderGroupBinding(sessionId)
-      || (!!providerId && !!storage.groups.readProviderGroup(providerId)) || isMixedOpenAiPoolRoute(sessionId, providerId, nativeId),
+    isGroupSession: createProviderGroupTaskCheck({ hostProviderBindings: storage.bindings, hostProviderGroups: storage.groups }),
     async readRow(sessionId) {
       const db = getCurrentDbClientSnapshot();
       if (!db) throw new Error('[UNSUPPORTED_CAPABILITY] Provider execution authority unavailable');

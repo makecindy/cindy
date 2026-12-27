@@ -375,6 +375,36 @@ describe('durable chat history', () => {
     expect(f.api).not.toHaveBeenCalled();
   });
 
+  it('keeps a newest-first forward page in cursor order and retains a late insert', async () => {
+    const f = fixture();
+    const cache = f.open();
+    const query = new URLSearchParams('limit=3&after=200');
+    await cache.snapshot('room');
+    f.api.mockResolvedValueOnce(['204', '203', '201'].map(id => f.message(id)));
+    expect((await cache.page('room', query)).map(m => m.id)).toEqual(['201', '203', '204']);
+    f.api.mockClear();
+    for (const [i, id] of ['205', '202'].entries()) {
+      await cache.receive('room', { cursor: String(11 + i), changes: [
+        { type: 'message.created', data: { message: f.message(id) } },
+      ] }, String(10 + i));
+    }
+    expect((await cache.page('room', query)).map(m => m.id)).toEqual(['201', '202', '203']);
+    expect(f.api).not.toHaveBeenCalled();
+  });
+
+  it('orders a persisted newest-first forward page before applying a late insert', async () => {
+    const f = fixture();
+    const cache = f.open();
+    const query = new URLSearchParams('limit=3&after=200');
+    await cache.snapshot('room');
+    f.api.mockResolvedValueOnce(['204', '203', '201'].map(id => f.message(id)));
+    await cache.page('room', query);
+    f.disk.get('room')!.pages[query.toString()] = ['204', '203', '201'];
+    const reopened = f.open();
+    await reopened.receive('room', { cursor: '11', changes: [{ type: 'message.created', data: { message: f.message('202') } }] }, '10');
+    expect((await reopened.page('room', query)).map(m => m.id)).toEqual(['201', '202', '203']);
+  });
+
   it('inserts late replies only into matching bounded windows', async () => {
     const f = fixture();
     const cache = f.open();

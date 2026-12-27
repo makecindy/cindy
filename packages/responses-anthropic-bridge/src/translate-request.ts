@@ -1156,6 +1156,7 @@ function isEmptyAssistantMessageWithSupportedMetadata(item: JsonObject): boolean
   if (['id', 'status', 'phase'].some((fieldName) => (
     item[fieldName] !== undefined && typeof item[fieldName] !== 'string'
   ))) return false;
+  if (item.end_turn !== undefined && typeof item.end_turn !== 'boolean') return false;
   return Object.keys(item).every((fieldName) => (
     fieldName === 'type'
     || fieldName === 'id'
@@ -1163,6 +1164,7 @@ function isEmptyAssistantMessageWithSupportedMetadata(item: JsonObject): boolean
     || fieldName === 'content'
     || fieldName === 'status'
     || fieldName === 'phase'
+    || fieldName === 'end_turn'
   ));
 }
 

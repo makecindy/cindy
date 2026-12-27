@@ -11,7 +11,7 @@
 ## 结构化诊断事件
 
 - **通道分离**：自动结构化事件走 `@cindy/maker-shared/diagnostic-events` 共享核心，经 `encodeDiagnosticBatchForSls` 以 `__topic__: 'cindy-diag-event'` 写入同一单区日志目标；崩溃补传与手动日志仍走 `cindy-client-log`，两者不得混用 topic。编码前必须满足 `target.region === region` 且上传编号前缀与 region 一致。
-- **只走共享核心的白名单与脱敏**：事件只经 `sanitizeStructuredDiagnosticEvent` 入队，`meta` 只收 `STRUCTURED_DIAGNOSTIC_META_KEYS` 与以 Count/Errors/Issues/Total/Ms 结尾的数值键；渲染进程上报只接受固定类别，主进程重新清洗并限流。CSP 只记指令、disposition 与固定清单的被拦来源分类（`reason`），不记 blockedURI 原文；媒体只记错误码与体积分档，不记文件名；桌面端附件上传失败另记固定清单内的 `reason`（清单外记 `OTHER`），能证明是发送方取消或同批首个失败连带取消的，分别记 `CANCELLED_BY_SENDER`、`CANCELLED_BY_SIBLING_FAILURE`；对端不可用（`UPLOAD_PEER_UNAVAILABLE`）按 `agentNetMediaFailure.ts` 的清单区分，`PEER_*` 是自己的设备，`SHARE_*` 是共享任务或供应商分享的对端；同步与 TURN 只记分类码。不得在客户端另开放行口子。
+- **只走共享核心的白名单与脱敏**：事件只经 `sanitizeStructuredDiagnosticEvent` 入队，`meta` 只收 `STRUCTURED_DIAGNOSTIC_META_KEYS` 与以 Count/Errors/Issues/Total/Ms 结尾的数值键；渲染进程上报只接受固定类别，主进程重新清洗并限流。CSP 只记指令、disposition 与固定清单的被拦来源分类（`reason`），不记 blockedURI 原文，其中 `attachment_transfer` 指应用自己的附件中转地址；媒体只记错误码与体积分档，不记文件名；桌面端附件上传失败另记固定清单内的 `reason`（清单外记 `OTHER`），能证明是发送方取消或同批首个失败连带取消的，分别记 `CANCELLED_BY_SENDER`、`CANCELLED_BY_SIBLING_FAILURE`；对端不可用（`UPLOAD_PEER_UNAVAILABLE`）按 `agentNetMediaFailure.ts` 的清单区分，`PEER_*` 是自己的设备，`SHARE_*` 是共享任务或供应商分享的对端；同步与 TURN 只记分类码。不得在客户端另开放行口子。
 - **开关与默认值**：正式版默认关闭，Beta、Canary 与预发布版本默认开启；用户显式设置永远优先，且始终以隐私同意为前提。手动日志上传与一次性「发送错误摘要」不读自动开关。
 - **清空与保留**：关闭开关、隐私同意明确为否、退出登录或切换账号时立即清空队列与落盘文件；隐私同意、设置文件或更新渠道与 Canary 标记不可读按 `unknown` 处理，保留队列与待补传标记，不新增记录也不上传。登录态未就绪时账号范围按 `auth-pending` 处理，不得删除上一轮事件；账号范围只用不可逆摘要，禁止直传原始账号 ID。
 - **重试**：崩溃补传断网时按 15s/60s/300s 退避，联网或唤醒立即重试，防重入并在退出时清理计时器；断网与上传限流只等待、不消耗重试次数，退出后不再排新重试。结构化事件尊重 413 与 `Retry-After`，失败不丢队列。
@@ -40,6 +40,15 @@
 
 - 卡顿和内存事件都带：`heapSizeMiBTotal` 是 JS 堆已向系统申请的容量，`externalMiBTotal` 是堆外由 JS 对象持有的内存，`historyConsumerCount` 是正在使用历史窗口的任务页数，`storeSubscriberCount` 是任务数据的订阅数。
 - 卡顿事件另带：`heapMiBTotal` 是 JS 已分配量，`gcCount` 是启动以来的回收次数，`mountedWebViewCount` 是消息里的网页视图数。
+- `JS_STALL_BURST` 另带四项用时，取自最长的那次卡顿，用来缩小排查范围。因字段数上限，它不带 `heapSizeMiBTotal`、`externalMiBTotal`、`gcCount` 和 `storeSubscriberCount`：
+  - `longTaskMs` 是心跳超期那段时间里，被 React Native 长任务覆盖的时长，不会超过 `durationMs`。长任务指连续至少 50 毫秒没有检查是否该让出线程的任务。
+    - 接近 `durationMs`：这段时间几乎都有长任务占着 JS 线程，任务里等待原生调用的时间也算在内。
+    - 接近 0：已结束并记录下来的长任务只覆盖了很少的超期时间。优先查心跳送达晚了（Android 的定时器依赖界面线程）、进程被短暂挂起或短任务连续占用，但不能排除频繁检查让出的长渲染：只要每次检查的间隔都短于 50 毫秒，它就不会被记为长任务。
+    - 没有这个字段：未知，不等于 0。系统不支持、读取失败或缓冲记录可能不完整时都不带。
+  - `frameHandleMs` 是分发设备连接消息的用时。它不含传输帧解码，也不含请求结果返回后的后续处理，但分发过程中的同步数据转换仍计入。
+  - `messageBuildMs` 是任务页解析 Markdown 和生成消息列表数据的用时，不含 React 渲染。
+  - `cryptoMs` 是设备连接签名和验签的用时。
+  - 后三项互不重叠，统计的是两次心跳之间的整段时间，短任务也算，所以不能用 `longTaskMs` 减去它们来推算其他工作的用时。`longTaskMs` 高而三项都低，只说明耗时在没有单独计时的地方，例如 React 渲染。
 - 内存事件另带：`historyMessageCount` 是所有历史窗口和展开详情里保留的消息条数，`detachedCount` 是没有页面在用的历史窗口数。
 
 `JS_RENDER_ERROR` 与 `JS_UNCAUGHT_ERROR` 的 `stack` 只含打包后的行列号，不含函数名、文件名和报错原文。默认保留 3 帧；`meta.reason` 为 `react_error_185`（更新层数超限）时保留 16 帧，因为前几帧通常是 React 和列表库内部，发起更新的调用方在更后面。`meta.component` 是错误冒出处最内层的页面边界，不等于循环起点；群聊页的 `group-latest` 是最新消息列表，`group-reading` 是从未读处开始的列表。布局回调、定时器里抛出的错误不经过页面边界，所以缺少这个字段不能排除列表。
@@ -129,5 +138,7 @@
 
 - `source` 区分触摸被取消（`touchCancelled`）、手势取消或失败（`gestureCancelled`、`gestureFailed`）、视图离窗或换窗（`windowDetached`、`windowChanged`）、离窗时抬手（`releaseWhileDetached`）、应用进入后台（`appBackground`）和系统音频中断（`audioInterruption`，有时带 `audioReason`）。
 - `touchElapsedMs` 从触摸开始算，`nativeElapsedMs` 从原生浮层启动算。浮层动作的 `elapsedMs` 从 JS 处理开始事件算。原生中断时的 `targetInWindow` 与 JS 观察到的 `targetDetached` 可能不同。
+- `touchCancelled` 带 `resumed: true` 表示录音没有结束，浮层已改为点按操作，之后的 `overlay action` 是用户的选择。没有 `resumed` 时仍按中断收尾，旧原生包全部如此。
+- `hold-to-talk started` 和触摸中断都带触摸信息，供正常与被取消的长按对照：`touchX`、`touchY` 是窗口坐标，`touchTravel` 是离起点的最大位移，`touchRadius` 是最大接触半径，`touchCount` 是同时触摸的最大数量，`windowWidth`、`windowHeight` 是窗口尺寸。不记录触摸轨迹。
 - `overlay action` 中的 `interrupted` 最后可能得到 `cancelled`，与主动选择 `cancel` 分开统计。只有旧记录时无法反推原生中断来源。
 - 长按控件被移除后，模块仍按完整会话编号传递收尾动作，日志只保留短编号。若看到 `windowDetached` 和 `targetDetached=true`，检查已启动的采集是否有 `stop requested` 和最终结果。若只有 `start failed` 且阶段为 `microphone`，另查前一次结束提示音和本次音频会话激活，避免混作手势中断。

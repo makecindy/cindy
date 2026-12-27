@@ -24,6 +24,8 @@ import { bindSharedTaskPushOwner, resetRemoteDataOwnerPushFence } from '@/lib/re
 import { remoteProjectsStore, isRemoteDeviceMarkedDisconnected } from './remoteProjectsStore';
 import { OwnRelayCrossAccountNotice } from './OwnRelayCrossAccountNotice';
 import { SharedTaskGuestDelegationSetting } from './SharedTaskGuestDelegationSetting';
+import { useRemoteConnectionV2 } from '@/features/remote-connection-v2/useRemoteConnectionV2';
+import { isSharedTaskVaultUnreadableError, SHARED_TASK_VAULT_UNREADABLE_RETRY_MS } from './sharedTaskVaultRetry';
 import { sharedTaskErrorKey } from './sharedTaskCompatibility';
 import { closeOwnedSharedTask } from './closeOwnedSharedTask';
 import { excludeClosedOwnedShares, filterVisibleSharedTasks, recordOwnedShareClosures, subscribeOwnedShareClosure } from './sharedTaskVisibility';
@@ -54,6 +56,9 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
   const { entry: searchEntry, activation: searchActivation } = useSettingsSearchNavigation();
   const navigate = useNavigate();
   const { dataOwnerId, isAuthenticated, user } = useAuth();
+  const sharingVaultUnreadable = useRemoteConnectionV2().localCredentialsUnreadable?.sharingVault === true;
+  const sharingVaultUnreadableRef = useRef(sharingVaultUnreadable);
+  sharingVaultUnreadableRef.current = sharingVaultUnreadable;
   const devices = useDeviceLinkDeviceList();
   const devicesRef = useRef(devices);
   devicesRef.current = devices;
@@ -84,9 +89,10 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
   const targetEpoch = useRef(0);
   const detailRequest = useRef<{ target: Target; epoch: number; sequence: number } | null>(null);
   const pending = useRef(false);
+  const detailRetryAt = useRef(0);
   const lists = useRef({
-    owned: { sequence: 0, loading: false, pendingBypass: false },
-    joined: { sequence: 0, loading: false, pendingBypass: false },
+    owned: { retryAt: 0, sequence: 0, loading: false, pendingBypass: false },
+    joined: { retryAt: 0, sequence: 0, loading: false, pendingBypass: false },
   });
   const codeInput = useRef<HTMLTextAreaElement>(null);
   const keep = useRef<HTMLButtonElement>(null);
@@ -96,6 +102,7 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
 
   const invalidateLists = useCallback(() => {
     for (const slot of Object.values(lists.current)) {
+      slot.retryAt = 0;
       slot.sequence++;
       slot.loading = false;
       slot.pendingBypass = false;
@@ -115,13 +122,14 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
     setListErrors({ owned: null, joined: null });
     setStandby(true);
   }, [invalidateLists]);
-  const loadList = useCallback(async (kind: 'owned' | 'joined', bypassRemoteDisabledCooldown = false) => {
+  const loadList = useCallback(async (kind: 'owned' | 'joined', requestBypass = false) => {
     const slot = lists.current[kind];
-    if (slot.loading) {
-      if (bypassRemoteDisabledCooldown) slot.pendingBypass = true;
-      return;
-    }
+    if (requestBypass) slot.pendingBypass = true;
+    if (slot.loading) return;
+    if (sharingVaultUnreadableRef.current && Date.now() < slot.retryAt) return;
+    slot.retryAt = 0;
     slot.loading = true;
+    const bypassRemoteDisabledCooldown = slot.pendingBypass;
     slot.pendingBypass = false;
     const sequence = ++slot.sequence;
     const captured = epoch.current;
@@ -142,6 +150,7 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
       setListErrors(previous => ({ ...previous, [kind]: null }));
     } catch (error) {
       if (!current()) return;
+      if (isSharedTaskVaultUnreadableError(error)) slot.retryAt = Date.now() + SHARED_TASK_VAULT_UNREADABLE_RETRY_MS;
       if (extractIpcError(error)?.code === 'DEVICE_LINK_STANDBY') {
         if (embedded) enterStandby();
         else setListErrors(previous => ({ ...previous, [kind]: 'standby' }));
@@ -152,10 +161,9 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
       if (sequence === slot.sequence) {
         slot.loading = false;
         rerunBypass = slot.pendingBypass && current();
-        slot.pendingBypass = false;
       }
     }
-    if (rerunBypass) void loadList(kind, true);
+    if (rerunBypass) void loadList(kind);
   }, [embedded, enterStandby]);
   useEffect(() => subscribeOwnedShareClosure(() => {
     setOwned(items => items && excludeClosedOwnedShares(items));
@@ -164,6 +172,7 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
     const captured = epoch.current;
     if (detailRequest.current?.target === item && detailRequest.current.epoch === captured
         && detailRequest.current.sequence === targetEpoch.current) return;
+    detailRetryAt.current = 0;
     const sequence = ++targetEpoch.current;
     detailRequest.current = { target: item, epoch: captured, sequence };
     const owner = getDataOwnerGeneration();
@@ -202,6 +211,7 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
     } catch (error) {
       const key = sharedTaskErrorKey(error);
       if (current()) {
+        if (isSharedTaskVaultUnreadableError(error)) detailRetryAt.current = Date.now() + SHARED_TASK_VAULT_UNREADABLE_RETRY_MS;
         setState(null);
         setDetailError(item.owned && (key === 'sharedTask.unavailable' || key === 'sharedTask.retry')
           ? 'sharedTask.statusUnconfirmed' : key);
@@ -236,8 +246,9 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
     if (!open || !isAuthenticated || standby || confirm || (target?.owned && state?.detail?.status === 'closed')) return;
     const refresh = () => {
       if (pending.current) return;
-      if (target) void loadDetail(target);
-      else if (tab !== 'join') void loadList(tab);
+      if (target) {
+        if (!sharingVaultUnreadableRef.current || Date.now() >= detailRetryAt.current) void loadDetail(target);
+      } else if (tab !== 'join') void loadList(tab);
     };
     const timer = setInterval(refresh, 5_000);
     window.addEventListener('focus', refresh);
@@ -477,7 +488,7 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
     return <>
       {!embedded && <p className="mb-5 text-13 text-[var(--text-secondary)]">{t(kind === 'owned' ? 'sharedTask.ownedManageIntro' : 'sharedTask.joinedManageIntro')}</p>}
       {listErrors[kind] === 'standby' && <div className="mb-4" role="status">{notice(t('settings.devices.standbyHint'), true)}</div>}
-      {listErrors[kind] === 'failed' && <div className="mb-4 flex items-center justify-between gap-3 text-13" role="status"><p>{t(kind === 'owned' ? 'sharedTask.ownedLoadFailed' : 'sharedTask.joinedLoadFailed')}</p><Button variant="secondary" onClick={() => void loadList(kind)}>{t('sharedTask.retryAction')}</Button></div>}
+      {listErrors[kind] === 'failed' && <div className="mb-4 flex items-center justify-between gap-3 text-13" role="status"><p>{t(kind === 'owned' ? 'sharedTask.ownedLoadFailed' : 'sharedTask.joinedLoadFailed')}</p><Button variant="secondary" onClick={() => { lists.current[kind].retryAt = 0; void loadList(kind); }}>{t('sharedTask.retryAction')}</Button></div>}
       {items === null ? !listErrors[kind] && <p role="status" className="text-13 text-[var(--text-secondary)]">{t('sharedTask.loadingOwned')}</p>
         : !items.length ? <>{empty(kind === 'owned' ? 'sharedTask.ownedEmptyTitle' : 'sharedTask.joinedEmptyTitle', kind === 'owned' ? 'sharedTask.ownedEmptyHint' : 'sharedTask.joinedEmptyHint')}
           {kind === 'joined' && !embedded && <div className="text-center"><Button variant="secondary" onClick={() => switchTab('join')}>{t('sharedTask.joinTab')}</Button></div>}</>
