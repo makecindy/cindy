@@ -2938,21 +2938,7 @@ export function ChatInput({
     comments: BrowserCommentDraftItem[];
   } | null>(null);
   const recordingSamplesRef = useRef<RecordingSamplesRef['current']>(null);
-  const { settings: voiceInputSettings } = useVoiceInputSettings();
   const contextHotwordsRef = useRef<() => string[]>(() => []);
-  contextHotwordsRef.current = () => {
-    const active = !sessionId ? pluginEngines?.active : null;
-    const plugin = pluginEnginePending?.engine ?? pluginEngineSession?.engine
-      ?? (active && findPluginEngineForDisplay(pluginEngines?.engines, active));
-    return collectVoiceContextHotwords({
-      workingDir: workingDirRef.current,
-      agentName: pluginEnginePending || !currentModelAgentKind
-        ? plugin?.harnessBrand ?? plugin?.name
-        : currentModelAgentKind,
-      reply: buildReplyToMessageFromChatMessages(messages),
-      dictionary: voiceInputSettings.dictionaryEntries,
-    });
-  };
   const voiceInputOptions = useMemo(
     () => ({
       getContextHotwords: () => contextHotwordsRef.current(),
@@ -3070,6 +3056,20 @@ export function ChatInput({
   }, [composerTypingLocked, editor]);
 
   const captureSendFocusForRestore = useComposerSendFocusRestore(editor, composerTypingLocked);
+  const { settings: voiceInputSettings } = useVoiceInputSettings();
+  contextHotwordsRef.current = () => {
+    const active = !sessionId ? pluginEngines?.active : null;
+    const plugin = pluginEnginePending?.engine ?? pluginEngineSession?.engine
+      ?? (active && findPluginEngineForDisplay(pluginEngines?.engines, active));
+    return collectVoiceContextHotwords({
+      workingDir: workingDirRef.current,
+      agentName: pluginEnginePending || !currentModelAgentKind
+        ? plugin?.harnessBrand ?? plugin?.name
+        : currentModelAgentKind,
+      reply: buildReplyToMessageFromChatMessages(messages),
+      dictionary: voiceInputSettings.dictionaryEntries,
+    });
+  };
   const voiceInputShortcutLabel = useMemo(
     () => formatVoiceInputShortcut(voiceInputSettings.shortcut),
     [voiceInputSettings.shortcut],
