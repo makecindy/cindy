@@ -146,9 +146,13 @@ it('drops everything when the account or the Host connection changes', async () 
   expect(f.sent).toHaveLength(before);
 });
 
-it('says plainly that a card of a task on another computer cannot open here', async () => {
+it.each([
+  { op: 'open', clientId: 'card', openId: 'x', context: {} },
+  { op: 'open-resource', source: { instanceId: 'plugin', viewId: 'page' }, openId: 'x', context: {} },
+  { op: 'plugin-action', instanceId: 'plugin', id: 'action' },
+])('says plainly that $op for a task on another computer is not available here', async input => {
   const f = fixture();
-  await expect(f.call(1, 'task', { op: 'open', clientId: 'card', openId: 'x', context: {}, deviceId: 'device-b' }))
+  await expect(f.call(1, 'task', { ...input, deviceId: 'device-b' }))
     .rejects.toThrow('MCP_APP_REMOTE_DEVICE_UNSUPPORTED');
   expect(f.sent).toEqual([]);
 });

@@ -2,6 +2,7 @@ import { BILLING_IPC } from '../hostIpcEntries/billing.js';
 import { CINDY_MEDIA_IPC } from '../hostIpcEntries/cindyMedia.js';
 import { CLOUD_INSTANCE_DIRECTORY_IPC } from '../hostIpcEntries/cloudInstanceDirectory.js';
 import { COMPANION_CLOUD_IPC } from '../hostIpcEntries/companionCloud.js';
+import { COMPANION_PACKAGES_IPC } from '../hostIpcEntries/companionPackages.js';
 import { COMPANION_PROFILE_IPC } from '../hostIpcEntries/companionProfile.js';
 import { DATABASE_SIZE_WARNING_IPC } from '../hostIpcEntries/databaseSizeWarning.js';
 import { LEARN_IPC } from '../hostIpcEntries/learn.js';
@@ -24,6 +25,7 @@ export const families = {
   'cindy-media': CINDY_MEDIA_IPC,
   'cloud-instance-directory': CLOUD_INSTANCE_DIRECTORY_IPC,
   'companion-cloud': COMPANION_CLOUD_IPC,
+  'companion-packages': COMPANION_PACKAGES_IPC,
   'companion-profile': COMPANION_PROFILE_IPC,
   'database-size-warning': DATABASE_SIZE_WARNING_IPC,
   'learn': LEARN_IPC,

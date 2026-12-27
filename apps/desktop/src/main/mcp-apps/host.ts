@@ -203,6 +203,7 @@ export interface McpAppModelContext {
 export interface McpAppResourceBinding {
   pluginSession?: true;
   messageDisplay?: true;
+  remoteDeviceId?: string;
   readyWhen?: McpAppDocument['readyWhen'];
   config?: AppServerConfig;
   id: string;
@@ -425,7 +426,7 @@ export class McpAppsHost {
   }
 
   async callPluginAction(_caller: string, sessionId: string | null, source: {
-    config: AppServerConfig; id: string; title: string; attachmentBytes?: Uint8Array; assertCurrent(): void | Promise<void>;
+    config: AppServerConfig; id: string; title: string; deviceId?: string; attachmentBytes?: Uint8Array; assertCurrent(): void | Promise<void>;
   }, name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<CallToolResult> {
     const owner = this.captureOwner();
     const assertCurrent = async () => {
@@ -443,7 +444,7 @@ export class McpAppsHost {
     await assertCurrent();
     const client = await connection.getClient(signal);
     return withPluginPageTicket({ instance: config.plugin.instance, revision: config.plugin.revision,
-      sessionId, clientId: source.id, tool: name, assertCurrent,
+      sessionId, ...(source.deviceId ? { deviceId: source.deviceId } : {}), clientId: source.id, tool: name, assertCurrent,
       ...(source.attachmentBytes ? { attachmentBytes: source.attachmentBytes } : {}) }, async ticket => {
       const result = await client.callTool({ name, arguments: args, _meta: { [PLUGIN_PAGE_TICKET]: ticket } },
         CallToolResultSchema, { signal, timeout: GHOST_PIPE_CALL_MAX_TOTAL_MS });
@@ -660,7 +661,7 @@ export class McpAppsHost {
         }
         config.plugin.assertCurrent(sessionId ?? undefined);
       }
-      const canWriteToConversation = sessionId !== null && !resourceBinding?.messageDisplay;
+      const canWriteToConversation = sessionId !== null && !resourceBinding?.messageDisplay && !resourceBinding?.remoteDeviceId;
       const composerAttachment = caller.startsWith('renderer:') && canWriteToConversation &&
         !!this.deps.sendComposerAttachment && (this.deps.composerCaller?.(caller) ?? true);
       const allowComposerDrag = composerAttachment && sessionId !== null && await this.deps.composerDrag?.(sessionId);
@@ -1076,7 +1077,9 @@ export class McpAppsHost {
           extra.signal.addEventListener('abort', closeProgress, { once: true });
           try {
             const result = await withPluginPageTicket({ instance: config.plugin.instance,
-              revision: config.plugin.revision, sessionId, clientId, tool: target.name, assertCurrent,
+              revision: config.plugin.revision, sessionId,
+              ...(resourceBinding?.remoteDeviceId ? { deviceId: resourceBinding.remoteDeviceId } : {}),
+              clientId, tool: target.name, assertCurrent,
               ...(resourceBinding?.pluginSession ? { pluginSession: true } : {}),
               ...(typeof token === 'string' || typeof token === 'number' ? { onProgress: progress.update } : {}),
             }, invoke);

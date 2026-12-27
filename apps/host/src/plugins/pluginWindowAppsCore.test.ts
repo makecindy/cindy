@@ -151,6 +151,19 @@ test('a card cannot be reached through another session, and unknown sessions ope
   assert.deepEqual(await a.call('session-a', { op: 'context', viewId, context: {} }), {});
 });
 
+test('a request for a task on another computer is refused even when a task here has the same id', async t => {
+  const f = fixture(t);
+  const a = f.openWindow();
+  const { viewId } = await a.openCard('session-a', 'card-a');
+  const { tracked } = f.state;
+  for (const input of [{ op: 'open', clientId: 'card-a', openId: 'remote-card' }, { op: 'context', viewId, context: {} }, { op: 'teardown', viewId },
+    { op: 'open-resource', openId: 'remote-page', source: { instanceId: 'plugin-a', viewId: 'task' } }])
+    await assert.rejects(a.call('session-a', { ...input, deviceId: 'device-b' }), /MCP_APP_REMOTE_DEVICE_UNSUPPORTED/, input.op);
+  assert.equal(f.state.tracked, tracked, 'nothing ran');
+  assert.equal((f.host as unknown as { views: Map<string, unknown> }).views.size, 1, 'nothing opened');
+  assert.deepEqual(await a.call('session-a', { op: 'context', viewId, context: {} }), {}, 'the card here is untouched');
+});
+
 test('page assets are read from the plugin folder only for the window that opened the page', async t => {
   const f = fixture(t);
   const directory = path.join(await fs.realpath(appData), 'plugin-assets');

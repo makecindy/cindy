@@ -40,7 +40,8 @@
     "HANDOVER_UNVERIFIED": "Cindy n’a pas pu vérifier le dossier du profil ou le service en arrière-plan. Conservez les fichiers, vérifiez leur emplacement et envoyez le code ci-dessous au support.",
     "HOST_OFFLINE": "Le service en arrière-plan de Cindy est inaccessible. Lancez-le sur cet ordinateur, puis ouvrez Cindy.",
     "HOST_BUSY": "Le service en arrière-plan de Cindy démarre ou est occupé. Réessayez dans un instant. Si le problème persiste, envoyez le code ci-dessous au support.",
-    "HANDOVER_PENDING": "Le transfert du profil est inachevé. Lancez la même version du service en arrière-plan de Cindy ou une version plus récente pour continuer. Ne revenez pas à une version antérieure et ne supprimez aucun fichier manuellement."
+    "HANDOVER_PENDING": "Le transfert du profil est inachevé. Lancez la même version du service en arrière-plan de Cindy ou une version plus récente pour continuer. Ne revenez pas à une version antérieure et ne supprimez aucun fichier manuellement.",
+    "ROUTINES_WAITING": "Certains Amis ont encore d’anciennes routines qui n’ont pas été converties en automatisations. Cindy n’est donc pas passé à son service en arrière-plan. Vos routines et vos données restent intactes. Rouvrez Cindy pour réessayer. Si ce message réapparaît, envoyez à l’assistance les noms des Amis ci-dessous."
   },
   "antigravityVerification": {
     "title": "Validez votre compte Google",
@@ -15286,6 +15287,7 @@
       "doneCount_other": "{{count}} terminées",
       "recentTasks": "Tâches récentes",
       "silentTasks": "Tâches silencieuses",
+      "channelSessions": "Tâches de messagerie",
       "activeTasksHint": "Consulter le résultat ne termine pas la tâche.",
       "unread": "Résultat non lu",
       "outputs": "Productions",
@@ -17085,6 +17087,7 @@
       "switchDescription": "Désormais, {{name}} s'exécute sur « {{device}} », et l'historique de conversation suit. Les répertoires de travail, les connexions et les fichiers locaux restent sur leur ordinateur actuel.",
       "switchAction": "Déplacer vers « {{device}} »",
       "switched": "{{name}} s'exécute désormais sur « {{device}} »",
+      "taskListAfterSwitch": "Changer d’ordinateur principal ne déplace pas les tâches de la barre latérale. Pour actualiser la liste des tâches de l’ancien ordinateur, connectez-vous à celui-ci.",
       "operationResultUnknown": "Le résultat n’a pas pu être confirmé. Actualisez l’état de l’ami avant de réessayer.",
       "switchConflict": "L'ordinateur principal de {{name}} a déjà changé, il n'a donc pas été déplacé",
       "switchOffline": "Connexion impossible. L'ordinateur principal de {{name}} n'a pas changé",
@@ -17232,6 +17235,8 @@
       "feishuReply": {
         "reactions": "Réactions par émoji",
         "reactionsHint": "Réagir automatiquement aux messages reçus avec un émoji.",
+        "directTopics": "Fils de messages directs",
+        "directTopicsHint": "Chaque nouveau message direct ouvre un fil distinct. Répondez dans le fil pour poursuivre la conversation.",
         "progressCard": "Carte de progression",
         "progressCardHint": "Désactivez cette option pour masquer la progression. La réponse arrive généralement dans un nouveau message à la fin de la tâche. Avant de poser une question ou de demander une confirmation, une partie du texte de la réponse peut tout de même être envoyée.",
         "saveFailed": "Échec de l’enregistrement. Réessayez."
@@ -18006,7 +18011,10 @@
           "formDone": "Traité",
           "formSubmit": "Envoyer la réponse",
           "thinking": "Réflexion…",
-          "uploadedImageAlt": "Image"
+          "uploadedImageAlt": "Image",
+          "imagesUndelivered_one": "⚠️ {{count}} image n'a pas été envoyée (dépassement de la limite par message, illisible ou échec de l'envoi).",
+          "imagesUndelivered_other": "⚠️ {{count}} images n'ont pas été envoyées (dépassement de la limite par message, illisibles ou échec de l'envoi).",
+          "imagesUndelivered_many": "⚠️ {{count}} images n'ont pas été envoyées (dépassement de la limite par message, illisibles ou échec de l'envoi)."
         },
         "common": {
           "cardExpired": "Cette carte a expiré",
@@ -19903,6 +19911,8 @@
       "mcpCancel": "Annuler",
       "alwaysAllowScoped": "Toujours autoriser {{scope}} dans cette tâche",
       "alwaysAllowScopedHint": "S'applique à toute la tâche, et uniquement à ce qui est listé ici.",
+      "scopeEditFolder": "la modification des fichiers dans « {{path}} »",
+      "scopeAccessFolder": "l’accès aux fichiers dans « {{path}} » (modifications selon les autorisations actuelles)",
       "alwaysAllowSessionHint": "S'applique à toute la tâche, pas seulement à cette demande.",
       "alwaysAllowForgePlugin": "Toujours autoriser",
       "alwaysAllowForgePluginHint": "Ne plus demander de confirmation lors des mises à jour de ce plugin développé localement depuis le même dossier.",
@@ -25666,6 +25676,33 @@
       "importSuccess": "{{name}} importé{{suffix}}",
       "importFailed": "Échec de l'importation du skill"
     },
+    "idle": {
+      "notice_one": "{{count}} skill n'a pas été utilisé depuis longtemps",
+      "notice_many": "{{count}} skills n'ont pas été utilisés depuis longtemps",
+      "notice_other": "{{count}} skills n'ont pas été utilisés depuis longtemps",
+      "noticeDescription": "Aucune utilisation enregistrée sur cet ordinateur au cours des {{days}} derniers jours.",
+      "review": "Examiner",
+      "dismiss": "Ne plus me rappeler ces skills",
+      "title": "Skills inutilisés depuis longtemps",
+      "description": "Aucune utilisation enregistrée sur cet ordinateur au cours des {{days}} derniers jours. Une utilisation antérieure peut ne pas avoir été enregistrée. Désactiver un skill ne le supprime pas : vous pouvez le réactiver à tout moment depuis ses détails.",
+      "lastUsed": "Dernière utilisation : {{date}}",
+      "noRecord": "Aucune trace en {{days}} jours",
+      "selectAll": "Tout sélectionner",
+      "disable": "Désactiver",
+      "disableSelected_one": "Désactiver {{count}} skill",
+      "disableSelected_many": "Désactiver {{count}} skills",
+      "disableSelected_other": "Désactiver {{count}} skills",
+      "disabled_one": "{{count}} skill désactivé. Démarrez ou redémarrez l'Agent pour l'appliquer.",
+      "disabled_many": "{{count}} skills désactivés. Démarrez ou redémarrez l'Agent pour l'appliquer.",
+      "disabled_other": "{{count}} skills désactivés. Démarrez ou redémarrez l'Agent pour l'appliquer.",
+      "undo": "Annuler",
+      "disableFailed_one": "Impossible de désactiver {{count}} skill. Réessayez.",
+      "disableFailed_many": "Impossible de désactiver {{count}} skills. Réessayez.",
+      "disableFailed_other": "Impossible de désactiver {{count}} skills. Réessayez.",
+      "enableFailed_one": "Impossible de réactiver {{count}} skill. Réessayez.",
+      "enableFailed_many": "Impossible de réactiver {{count}} skills. Réessayez.",
+      "enableFailed_other": "Impossible de réactiver {{count}} skills. Réessayez."
+    },
     "builtIn": {
       "official": "Officiel",
       "officialDetail": "Inclus et maintenu par Cindy.",
@@ -31132,8 +31169,7 @@
     "pickUiUnsupported": "Remote plugin calls cannot open file or folder pickers on the plugin’s computer. Perform this action directly on that computer.",
     "localControlDisabled": "Cet ordinateur a désactivé le contrôle à distance pour l’ordinateur cible. Réactivez-le dans les paramètres Cindy sur cet appareil.",
     "localRevoked": "Cet ordinateur a révoqué l’accès à distance pour l’ordinateur cible. Réautorisez-le dans les paramètres Cindy sur cet appareil."
-  }
-,
+  },
   "rendererOomRecovery": {
     "close": "Fermer",
     "message": "La fenêtre a été restaurée automatiquement après un manque de mémoire. Les tâches en cours ont été conservées.",

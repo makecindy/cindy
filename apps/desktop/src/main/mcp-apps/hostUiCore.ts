@@ -4,6 +4,7 @@ import type { McpUiHostContext } from '@modelcontextprotocol/ext-apps/app-bridge
 import { isInlineComposerAction, isMessageAction } from '@cindy/plugin-protocol';
 import type { readPluginHostUi } from '../mcp-integrations/plugin-app-registry.js';
 import type { McpAppResourceBinding } from './host.js';
+import { allowsRemotePluginStatus } from '../../shared/ghost.js';
 import { activeOwnerScopeKey } from '../appSessionState.js';
 import { onPagePermissionSessionChanged } from './pagePermissions.js';
 
@@ -86,29 +87,47 @@ const tool = (name: string, description: string, properties: Record<string, obje
   name: `cindy.ui.${name}`, description, inputSchema: { type: 'object', properties, required, additionalProperties: false },
 });
 
+export interface PluginUiRemoteTarget {
+  deviceId: string;
+  assertCurrent?: () => void;
+}
+
+const opensFromRemoteStatus = (entry: PluginHostUiEntry | undefined, viewId: string): boolean =>
+  !!entry?.ghost && entry.host.views?.some(view => view.id === viewId) === true &&
+  entry.host.contributions?.some(item => item.view === viewId && item.kind === 'button' &&
+    item.presentation === 'popover' && allowsRemotePluginStatus(entry.ghost, item)) === true;
+
 export function createPluginUiBinder(ports: PluginUiPagePorts) {
   return function bindPluginUiResource(caller: string, sessionId: string | null, instance: string, viewId: string,
   revision: (config: PluginHostUiEntry['config']) => string,
   assertScope?: () => Promise<void>, task?: Record<string, unknown>,
-  inlineAction?: { id: string; contributionId: string; openId: string }, messageActionId?: string): McpAppResourceBinding {
+  inlineAction?: { id: string; contributionId: string; openId: string }, messageActionId?: string,
+  remote?: PluginUiRemoteTarget): McpAppResourceBinding {
   const entry = ports.readHostUi(instance);
   const view = entry?.host.views?.find(view => view.id === viewId);
+  const remoteDeviceId = remote?.deviceId;
   if (!entry || !view || view.scope === 'task' && sessionId === null) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
-  if (view.scope !== 'task' && sessionId !== null) throw new Error('MCP_APP_INVALID_SCOPE');
+  if (remote && (!remoteDeviceId?.trim() || sessionId === null)) throw new Error('MCP_APP_INVALID_SCOPE');
+  if (view.scope !== 'task' && sessionId !== null && !remote) throw new Error('MCP_APP_INVALID_SCOPE');
+  if (remote && !opensFromRemoteStatus(entry, viewId)) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
   ports.assertWindow(caller);
   const messageDisplay = messageActionId !== undefined;
   if (messageDisplay && (inlineAction || !sessionId || !entry.host.contributions?.some(item =>
     item.id === messageActionId && isMessageAction(item) && item.messageAccess !== 'read')))
     throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
-  if (inlineAction && (sessionId === null || ports.isSideWindow(caller) ||
+  if (inlineAction && (remoteDeviceId || sessionId === null || ports.isSideWindow(caller) ||
     !entry.host.contributions?.some(item => item.id === inlineAction.contributionId && item.view === viewId &&
       isInlineComposerAction(item, entry.host.views)))) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
   const composerAction = inlineAction ? { ...inlineAction, instanceId: instance } : undefined;
   const owner = activeOwnerScopeKey();
   const capabilities = messageDisplay ? [] : entry.host.capabilities ?? [];
-  const watching = sessionId !== null && (capabilities.includes('draft') || capabilities.includes('context'))
+  const watching = sessionId !== null && !remoteDeviceId && (capabilities.includes('draft') || capabilities.includes('context'))
     ? new AbortController() : undefined;
   const assertBindingCurrent = () => {
+    if (remote) {
+      remote.assertCurrent?.();
+      if (!opensFromRemoteStatus(entry, viewId)) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
+    }
     if (watching?.signal.aborted) throw new Error('MCP_APP_SESSION_UNAVAILABLE');
     if (owner !== activeOwnerScopeKey() || ports.readHostUi(instance) !== entry) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
     ports.assertWindow(caller);
@@ -120,7 +139,7 @@ export function createPluginUiBinder(ports: PluginUiPagePorts) {
   assertCurrent();
   const assertOperation = async () => { assertCurrent(); await assertScope?.(); assertCurrent(); };
   let draft: Record<string, unknown> | null = null;
-  const tools: Tool[] = messageDisplay ? [] : [tool('open', 'Open another approved view of this plugin.', { viewId: { type: 'string' }, input: { type: 'object' } }, ['viewId'])];
+  const tools: Tool[] = messageDisplay || remoteDeviceId ? [] : [tool('open', 'Open another approved view of this plugin.', { viewId: { type: 'string' }, input: { type: 'object' } }, ['viewId'])];
   if (composerAction) tools.push(tool('composerAction', 'Start once or finish this composer presentation.', {
     phase: { enum: ['start', 'finish'] }, status: { enum: ['success', 'error'] },
     message: { type: 'string', maxLength: 160 },
@@ -128,7 +147,7 @@ export function createPluginUiBinder(ports: PluginUiPagePorts) {
   if (!messageDisplay && entry.host.settings?.length) tools.push(tool('settings', 'Read, update or reset this plugin’s registered settings.', {
     operation: { enum: ['get', 'update', 'reset'] }, patch: { type: 'object' },
   }, ['operation']));
-  if (capabilities.includes('draft') && sessionId !== null) tools.push(tool('draft',
+  if (!remoteDeviceId && capabilities.includes('draft') && sessionId !== null) tools.push(tool('draft',
     'Read or edit the bound task draft. Read returns JSON document chunks. Write text or a structured document, never both. A structured write needs the mounted editor. Replacing requires revision; never sends a message.', {
       mode: { enum: ['read', 'append', 'replace', 'replace-selection'] }, text: { type: 'string', maxLength: 128000 }, revision: { type: 'string' },
       document: { type: 'object', properties: { type: { const: 'doc' }, content: { type: 'array' } }, required: ['type', 'content'],
@@ -142,7 +161,7 @@ export function createPluginUiBinder(ports: PluginUiPagePorts) {
     visible: { type: 'boolean' }, regions: { type: 'object', additionalProperties: { type: 'boolean' } },
   }));
   return {
-    config: entry.config, id: `${instance}:${viewId}`, title: view.title, serverId: entry.config.id,
+    config: entry.config, ...(remoteDeviceId ? { remoteDeviceId } : {}), id: `${instance}:${viewId}`, title: view.title, serverId: entry.config.id,
     ...(messageDisplay ? { messageDisplay: true } : {}),
     serverRevision: revision(entry.config), resourceUri: view.resourceUri, assertCurrent, assertBindingCurrent, assertOperation, hostTools: tools,
     ...(watching ? {
@@ -170,14 +189,15 @@ export function createPluginUiBinder(ports: PluginUiPagePorts) {
       assertCurrent();
       const supplied = context.cindy && typeof context.cindy === 'object' && !Array.isArray(context.cindy)
         ? context.cindy as Record<string, unknown> : {};
-      return { source: { instanceId: instance, viewId, sessionId }, capabilities,
+      return { source: { instanceId: instance, viewId, sessionId, ...(remoteDeviceId ? { deviceId: remoteDeviceId } : {}) }, capabilities,
         input: supplied.input && typeof supplied.input === 'object' && !Array.isArray(supplied.input) ? supplied.input : {},
         ...(composerAction ? { composerAction: { version: 1, dynamicItems: true, draftDocument: true, queuedActions: true } } : {}),
         ...(sessionId !== null && capabilities.includes('context') ? {
           context: { ...(supplied.context && typeof supplied.context === 'object' && !Array.isArray(supplied.context) ? supplied.context : {}),
-            ...(task ? { task } : {}), sessionId }, selection: supplied.selection ?? '',
+            ...(!remoteDeviceId && task ? { task } : {}), sessionId, ...(remoteDeviceId ? { deviceId: remoteDeviceId } : {}) },
+          selection: remoteDeviceId ? '' : supplied.selection ?? '',
         } : {}),
-        ...(sessionId !== null && capabilities.includes('draft') ? { draft } : {}),
+        ...(!remoteDeviceId && sessionId !== null && capabilities.includes('draft') ? { draft } : {}),
       };
     },
     async callHostTool(name, args, signal) {
@@ -245,9 +265,28 @@ export function createPluginUiResourceResolver<S extends PageSession>(ports: {
   assertSession(sessionId: string): Promise<{ owner: object; session: S }>;
   revision(config: PluginHostUiEntry['config']): string;
   bind: ReturnType<typeof createPluginUiBinder>;
+  remote?: {
+    readHostUi: PluginUiPagePorts['readHostUi'];
+    assertTarget(deviceId: string): void;
+    assertSession(deviceId: string, sessionId: string): Promise<void>;
+  };
 }) {
   return async (caller: string, sessionId: string | null, source: { instanceId: string; viewId: string;
-    messageActionId?: string; composerAction?: { id: string; contributionId: string } }, openId?: string) => {
+    messageActionId?: string; composerAction?: { id: string; contributionId: string } }, openId?: string, deviceId?: string) => {
+    if (deviceId !== undefined) {
+      const { remote } = ports;
+      if (!remote) throw new Error('MCP_APP_REMOTE_DEVICE_UNSUPPORTED');
+      if (sessionId === null) throw new Error('MCP_APP_SESSION_UNAVAILABLE');
+      if (source.composerAction || source.messageActionId !== undefined) throw new Error('MCP_APP_OWNER_ONLY');
+      remote.assertTarget(deviceId);
+      const entry = remote.readHostUi(source.instanceId);
+      if (!opensFromRemoteStatus(entry, source.viewId)) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
+      const assertScope = () => remote.assertSession(deviceId, sessionId);
+      await assertScope();
+      if (remote.readHostUi(source.instanceId) !== entry) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
+      return ports.bind(caller, sessionId, source.instanceId, source.viewId, ports.revision, assertScope,
+        undefined, undefined, undefined, { deviceId, assertCurrent: () => remote.assertTarget(deviceId) });
+    }
     const scope = sessionId === null ? undefined : await ports.assertSession(sessionId);
     if (scope?.session.remoteHostId)
       throw new Error('MCP_APP_OWNER_ONLY');

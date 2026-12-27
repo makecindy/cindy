@@ -40,7 +40,8 @@
     "HANDOVER_UNVERIFIED": "プロファイルのフォルダーまたはバックグラウンドサービスを確認できません。ファイルを残したまま保存場所を確認し、下のコードをサポートにお送りください。",
     "HOST_OFFLINE": "Cindy のバックグラウンドサービスに接続できません。このパソコンでサービスを起動してから Cindy を開いてください。",
     "HOST_BUSY": "Cindy のバックグラウンドサービスは起動中または処理中です。少し待ってから再試行し、応答がない場合は下のコードをサポートにお送りください。",
-    "HANDOVER_PENDING": "プロファイルの引き継ぎが完了していません。同じか新しいバージョンの Cindy バックグラウンドサービスを起動して再開してください。旧版に戻したり、手動でファイルを削除したりしないでください。"
+    "HANDOVER_PENDING": "プロファイルの引き継ぎが完了していません。同じか新しいバージョンの Cindy バックグラウンドサービスを起動して再開してください。旧版に戻したり、手動でファイルを削除したりしないでください。",
+    "ROUTINES_WAITING": "一部の仲間の旧ルーティンが自動化にまだ変換されていないため、Cindy はバックグラウンドサービスに切り替わっていません。ルーティンとデータは元のまま残っています。Cindy を開き直して、もう一度お試しください。このメッセージが再び表示される場合は、下記の仲間の名前をサポートチームに送ってください。"
   },
   "antigravityVerification": {
     "title": "Google アカウントの確認",
@@ -15026,6 +15027,7 @@
       "doneCount_other": "完了 {{count}}",
       "recentTasks": "最近のタスク",
       "silentTasks": "サイレントタスク",
+      "channelSessions": "メッセージのタスク",
       "activeTasksHint": "結果を見てもタスクは完了しません。",
       "unread": "未読の結果",
       "outputs": "成果物",
@@ -16799,6 +16801,7 @@
       "switchDescription": "今後 {{name}} は「{{device}}」で実行され、チャット履歴も一緒に移ります。作業ディレクトリ、接続、ローカルのファイルは元のパソコンに残ります。",
       "switchAction": "「{{device}}」に移す",
       "switched": "{{name}} は「{{device}}」で実行されるようになりました",
+      "taskListAfterSwitch": "メインのコンピューターを変更しても、サイドバーのタスクは移動しません。元のコンピューターのタスク一覧を更新するには、そのコンピューターへの接続が必要です。",
       "operationResultUnknown": "操作結果を確認できませんでした。もう一度試す前に、仲間の状態を更新してください。",
       "switchConflict": "{{name}} のメインのパソコンはすでに変更されているため、移しませんでした",
       "switchOffline": "接続できません。{{name}} のメインのパソコンは変わっていません",
@@ -16946,6 +16949,8 @@
       "feishuReply": {
         "reactions": "絵文字リアクション",
         "reactionsHint": "メッセージを受信したときに絵文字で自動的に反応します。",
+        "directTopics": "ダイレクトメッセージのスレッド",
+        "directTopicsHint": "新しいダイレクトメッセージごとにスレッドを作成します。会話を続けるにはスレッド内で返信してください。",
         "progressCard": "進捗カード",
         "progressCardHint": "オフにすると進捗を表示しません。返信は通常、タスク完了後に新しいメッセージで届きます。質問や確認の依頼の前に、返信の一部の文章が先に送信される場合があります。",
         "saveFailed": "保存できませんでした。もう一度お試しください。"
@@ -17698,7 +17703,8 @@
           "formDone": "処理済み",
           "formSubmit": "回答を送信",
           "thinking": "考え中…",
-          "uploadedImageAlt": "画像"
+          "uploadedImageAlt": "画像",
+          "imagesUndelivered_other": "⚠️ {{count}} 枚の画像を送信していません（1 回の上限超過、画像を読み込めない、またはアップロード/送信に失敗しました）。"
         },
         "common": {
           "cardExpired": "このカードは期限切れです",
@@ -19572,6 +19578,8 @@
       "mcpCancel": "キャンセル",
       "alwaysAllowScoped": "このタスクでは {{scope}} を常に許可",
       "alwaysAllowScopedHint": "このタスク全体に適用され、ここに挙げた範囲にのみ及びます。",
+      "scopeEditFolder": "「{{path}}」内のファイルの編集",
+      "scopeAccessFolder": "「{{path}}」内のファイルへのアクセス（編集は現在の権限に従う）",
       "alwaysAllowSessionHint": "この 1 回のリクエストだけでなく、このタスク全体に適用されます。",
       "alwaysAllowForgePlugin": "常に許可",
       "alwaysAllowForgePluginHint": "今後、同じフォルダからこのローカル開発プラグインを更新するときは確認を省略します。",
@@ -25184,6 +25192,28 @@
       "importSuccess": "{{name}} をインポートしました{{suffix}}",
       "importFailed": "スキルのインポートに失敗しました"
     },
+    "idle": {
+      "notice_one": "しばらく使っていないスキルが {{count}} 件あります",
+      "notice_other": "しばらく使っていないスキルが {{count}} 件あります",
+      "noticeDescription": "このコンピュータでは直近 {{days}} 日間の使用記録がありません。",
+      "review": "確認する",
+      "dismiss": "これらのスキルを今後通知しない",
+      "title": "しばらく使っていないスキル",
+      "description": "このコンピュータでは直近 {{days}} 日間の使用記録がありません。それ以前の使用は記録されていない場合があります。無効にしてもスキルは削除されず、スキルの詳細からいつでも有効に戻せます。",
+      "lastUsed": "最終使用：{{date}}",
+      "noRecord": "直近 {{days}} 日は記録なし",
+      "selectAll": "すべて選択",
+      "disable": "無効にする",
+      "disableSelected_one": "{{count}} 件を無効にする",
+      "disableSelected_other": "{{count}} 件を無効にする",
+      "disabled_one": "{{count}} 件のスキルを無効にしました。Agent の起動または再起動後に反映されます",
+      "disabled_other": "{{count}} 件のスキルを無効にしました。Agent の起動または再起動後に反映されます",
+      "undo": "元に戻す",
+      "disableFailed_one": "{{count}} 件のスキルを無効にできませんでした。もう一度お試しください",
+      "disableFailed_other": "{{count}} 件のスキルを無効にできませんでした。もう一度お試しください",
+      "enableFailed_one": "{{count}} 件のスキルを有効に戻せませんでした。もう一度お試しください",
+      "enableFailed_other": "{{count}} 件のスキルを有効に戻せませんでした。もう一度お試しください"
+    },
     "builtIn": {
       "official": "公式",
       "officialDetail": "Cindy がアプリに同梱し、管理しています。",
@@ -30535,8 +30565,7 @@
     "pickUiUnsupported": "リモートプラグイン呼び出しでは対象コンピューターでファイルやフォルダーを選択できません。対象コンピューターで直接操作してください。",
     "localControlDisabled": "このコンピューターで対象コンピューターへのリモート操作が無効になっています。このデバイスの Cindy 設定で再度有効にしてください。",
     "localRevoked": "このコンピューターで対象コンピューターへのリモートアクセス権限が取り消されています。このデバイスの Cindy 設定で再承認してください。"
-  }
-,
+  },
   "rendererOomRecovery": {
     "close": "閉じる",
     "message": "メモリ不足の後、ウィンドウは自動的に復元されました。実行中のタスクは保持されています。",

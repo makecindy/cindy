@@ -43,6 +43,7 @@ import {
   setAgentIslandAppFocused,
   setAgentIslandStrings,
   setAgentIslandToolWording,
+  setAgentIslandSessionScopeDescriber,
   setAgentIslandHovered,
   setAgentIslandLayoutDragActive,
   setAgentIslandPointerZones,
@@ -1200,6 +1201,22 @@ describe('Agent Island display state', () => {
         canAllowForSession: true,
       },
     });
+  });
+
+  it('tells the island what a session approval opens', () => {
+    const state = createAgentIslandState();
+    setAgentIslandSessionScopeDescriber(state, (suggestions) => `scope:${suggestions.length}`);
+    for (const requestId of ['r1', 'r2']) {
+      applyAgentIslandInteractionRequest(state, { sessionId: 'ask', title: 'Ask' }, {
+        kind: 'permission', requestId, toolName: 'Write', input: { file_path: '/repo/a.ts' },
+        suggestions: requestId === 'r1' ? [{ destination: 'session' }, { destination: 'project' }] : [{ destination: 'project' }],
+      }, 1_000);
+    }
+    expect(buildAgentIslandDisplayState(state, 1_100).sessions[0]?.permissionAction)
+      .toEqual({ requestId: 'r1', canAllowForSession: true, sessionScope: 'scope:1' });
+    applyAgentIslandInteractionDismissed(state, 'ask', 'r1', 1_200);
+    expect(buildAgentIslandDisplayState(state, 1_300).sessions[0]?.permissionAction)
+      .toEqual({ requestId: 'r2', canAllowForSession: false });
   });
 
   it('omits session approval action when permission suggestions are not session scoped', () => {
