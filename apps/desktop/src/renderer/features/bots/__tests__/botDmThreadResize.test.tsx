@@ -229,6 +229,75 @@ describe('private topic read positions', () => {
     view.unmount();
   });
 
+  it('keeps a newer completion when the resumed sidebar and stream both show the previous reply', async () => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const old = { rootClientId: 'c1', sessionId: 'thread-1', lastAssistantAt: 100, replyCount: 1 };
+    const latest = { ...old, lastAssistantAt: 200, replyCount: 2 };
+    const refresh = Promise.withResolvers<typeof old[]>();
+    h.list.mockResolvedValueOnce([old]).mockReturnValue(refresh.promise);
+    const view = render(sidebar(true));
+    await screen.findByText('bots.groupChat.server.replyCount');
+    view.rerender(sidebar(false));
+    addSessionAttention(old.sessionId);
+    h.clearAttention.mockClear();
+    view.rerender(sidebar(true));
+    act(() => h.readThrough!(100));
+    expect(getSessionAttentionKind(old.sessionId)).toBe('done');
+    expect(h.clearAttention).not.toHaveBeenCalled();
+    await act(async () => refresh.resolve([latest]));
+    await act(async () => h.readThrough!(100));
+    expect(getSessionAttentionKind(old.sessionId)).toBe('done');
+    expect(h.clearAttention).not.toHaveBeenCalled();
+    await act(async () => h.readThrough!(200));
+    expect(h.clearAttention).toHaveBeenCalledExactlyOnceWith(old.sessionId, 'passive', undefined, { dismissReadCompletions: true });
+    view.unmount();
+  });
+
+  it('rejects a pending read when another completion arrives while done is already set', async () => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const old = { rootClientId: 'c1', sessionId: 'thread-1', lastAssistantAt: 100, replyCount: 1 };
+    const check = Promise.withResolvers<typeof old[]>();
+    h.list.mockResolvedValueOnce([old]).mockReturnValueOnce(check.promise);
+    addSessionAttention(old.sessionId);
+    h.clearAttention.mockClear();
+    const view = render(sidebar(true));
+    await screen.findByText('bots.groupChat.server.replyCount');
+    act(() => h.readThrough!(100));
+    addSessionAttention(old.sessionId);
+    await act(async () => check.resolve([old]));
+    expect(getSessionAttentionKind(old.sessionId)).toBe('done');
+    expect(h.clearAttention).not.toHaveBeenCalled();
+    h.list.mockResolvedValue([{ ...old, lastAssistantAt: 200, replyCount: 2 }]);
+    await act(async () => h.readThrough!(200));
+    expect(h.clearAttention).toHaveBeenCalledExactlyOnceWith(old.sessionId, 'passive', undefined, { dismissReadCompletions: true });
+    view.unmount();
+  });
+
+  it('retries Windows dismissal on a confirmed foreground read after done was already cleared', async () => {
+    Object.assign(window.electronAPI, { platform: 'win32' });
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const thread = { rootClientId: 'c1', sessionId: 'thread-1', lastAssistantAt: 200, replyCount: 2 };
+    h.list.mockResolvedValue([thread]);
+    addSessionAttention(thread.sessionId);
+    h.clearAttention.mockClear();
+    const view = render(sidebar(true));
+    await screen.findByText('bots.groupChat.server.replyCount');
+    await act(async () => h.readThrough!(200));
+    expect(getSessionAttentionKind(thread.sessionId)).toBeUndefined();
+    focus.mockReturnValue(false);
+    fireEvent.blur(window);
+    await act(async () => h.readThrough!(200));
+    expect(h.clearAttention).toHaveBeenCalledTimes(1);
+    focus.mockReturnValue(true);
+    fireEvent.focus(window);
+    await act(async () => h.readThrough!(150));
+    expect(h.clearAttention).toHaveBeenCalledTimes(1);
+    await act(async () => h.readThrough!(200));
+    expect(h.clearAttention).toHaveBeenCalledTimes(2);
+    expect(h.clearAttention).toHaveBeenLastCalledWith(thread.sessionId, 'passive', undefined, { dismissReadCompletions: true });
+    view.unmount();
+  });
+
   it.each(['inline', 'sidebar'])('ignores another session’s summary for the same %s root message', async entry => {
     vi.spyOn(document, 'hasFocus').mockReturnValue(true);
     h.list.mockResolvedValue([{ rootClientId: 'c1', sessionId: 'other', lastAssistantAt: 150, replyCount: 1 }]);
@@ -271,7 +340,7 @@ describe('private topic read positions', () => {
     act(() => h.readThrough!(150));
     expect(isBotDmThreadUnread(thread)).toBe(true);
     expect(h.clearAttention).not.toHaveBeenCalled();
-    act(() => h.readThrough!(200));
+    await act(async () => h.readThrough!(200));
     expect(isBotDmThreadUnread(thread)).toBe(false);
     expect(getSessionAttentionKind(thread.sessionId)).toBeUndefined();
     expect(getSessionAttentionKind('chat')).toBe('done');
@@ -312,7 +381,7 @@ describe('private topic read positions', () => {
     expect(getSessionAttentionKind(thread.sessionId)).toBe('done');
     expect(h.clearAttention).not.toHaveBeenCalled();
 
-    act(() => h.readThrough!(200));
+    await act(async () => h.readThrough!(200));
     expect(isBotDmThreadUnread(thread)).toBe(false);
     expect(getSessionAttentionKind(thread.sessionId)).toBeUndefined();
     expect(h.clearAttention).toHaveBeenCalledWith(thread.sessionId, 'passive', undefined, { dismissReadCompletions: true });

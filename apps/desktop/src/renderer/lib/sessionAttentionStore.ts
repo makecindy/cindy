@@ -160,6 +160,7 @@ export function useViewedSessionSource(sessionId: string | undefined): string | 
 }
 
 const listeners = new Set<() => void>();
+const completionListeners = new Set<(sessionId: string) => void>();
 const attentionMap = new Map<string, AttentionKind>();
 const errorAttentionExpiresAt = new Map<string, number>();
 const MAX_ERROR_EXPIRY_TIMER_MS = 2_147_483_647;
@@ -693,6 +694,11 @@ function clearSystemAttention(
   clearSystemSessionAttention(sessionId, intent, deviceId, options);
 }
 
+export function subscribeSessionCompletion(listener: (sessionId: string) => void): () => void {
+  completionListeners.add(listener);
+  return () => { completionListeners.delete(listener); };
+}
+
 export function subscribeSessionAttention(listener: () => void): () => void {
   listeners.add(listener);
   return () => {
@@ -819,6 +825,10 @@ export function addSessionAttention(
       errorAttentionExpiresAt.set(sessionId, now + SESSION_ERROR_ATTENTION_TTL_MS);
       scheduleErrorExpiryTimer();
     }
+  }
+  // A second completion invalidates pending reads even when the unread dot stays on.
+  if (kind === 'done') {
+    for (const listener of completionListeners) listener(sessionId);
   }
   if (attentionMap.get(sessionId) === kind) return;
   localManualUnreadRequestIds.delete(sessionId);
