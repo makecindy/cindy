@@ -3,7 +3,7 @@ import { PROVIDER_GROUP_REMOTE_CHANNEL } from '@cindy/device-link';
 import type { ProviderView } from '@cindy/model-providers';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { normalizeProviderGroupConfig, providerGroupSummaryForWire, type ProviderGroupConfig } from '../../../shared/providerGroup.js';
-import { handleProviderMetadataSourcePush } from '../../device-link/providerMetadataContinuity.js';
+import { handleProviderMetadataSourcePush, invalidateProviderMetadataContinuity } from '../../device-link/providerMetadataContinuity.js';
 import { PROVIDER_GROUP_PICK_QUICK_MS } from '../router.js';
 import { PROVIDER_GROUP_USAGE_READ_TIMEOUT_MS, providerGroupMemberUsageState } from '../usage.js';
 import { createGroupContinuityExecutor } from '../continuityExecutor.js';
@@ -667,6 +667,7 @@ describe('provider group runtime quota account selection', () => {
   });
 
   it('rereads a candidate live after its directory changed mid-read', async () => {
+    invalidateProviderMetadataContinuity();
     const { localId } = harness();
     io.shares.mockReturnValue([]);
     io.catalogState.mockClear();
@@ -676,6 +677,7 @@ describe('provider group runtime quota account selection', () => {
     });
     expect(await getProviderGroupDirectory().listCandidates(localId, null)).toHaveLength(1);
     expect(io.catalogState).toHaveBeenCalledTimes(2);
+    expect(io.catalogState.mock.calls.map(call => (call as unknown[]).some(arg => (arg as { live?: boolean } | undefined)?.live === true))).toEqual([false, true]);
   });
 
   it('wires pending same-account picks through the owner runtime and actual remote handler', async () => {
