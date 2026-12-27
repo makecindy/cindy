@@ -6,6 +6,7 @@ import type { RequestTransformCtx, RoutingDecision } from '@cindy/anthropic-comp
 import {
   compactModelRequestForPlugin,
   createModelRequestIdentity,
+  MODEL_REQUEST_RETAINED_PREFIX,
   rehydrateModelRequestPayload,
   type ModelRequestIdentity,
   type ModelRequestRetainedItem,
@@ -113,6 +114,19 @@ function activeModelPayloadTokens(retention: ToolResultRetention, sessionId: str
   return keep;
 }
 
+function estimateRetainedPayloadChars(request: Record<string, unknown>, items: ModelRequestRetainedItem[]): number {
+  const lengths = new Map(items.map(item => [MODEL_REQUEST_RETAINED_PREFIX + item.token, item.chars]));
+  let retainedChars = 0;
+  const frame = JSON.stringify(request, (_key, value: unknown) => {
+    if (typeof value !== 'string') return value;
+    const chars = lengths.get(value);
+    if (chars === undefined) return value;
+    retainedChars += chars;
+    return '';
+  });
+  return frame.length + retainedChars;
+}
+
 export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerDeps) {
   const retention = deps.retention ?? getToolResultRetention();
   const resolveRoot = () => deps.rootDir ?? defaultRetentionRoot();
@@ -209,7 +223,7 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
         }
         if (publicItems.length) {
           retainedForPlugin = publicItems;
-          payloadChars = publicItems.reduce((sum, item) => sum + item.chars, JSON.stringify(pluginRequest).length);
+          payloadChars = estimateRetainedPayloadChars(pluginRequest, publicItems);
         }
       } else {
         try {

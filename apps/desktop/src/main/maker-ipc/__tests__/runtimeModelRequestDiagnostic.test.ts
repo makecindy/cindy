@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MODEL_REQUEST_CONTROL } from '@cindy/maker-core';
+import { compactModelRequestForPlugin, MODEL_REQUEST_RETAINED_PREFIX } from '@cindy/maker-core/tool-lifecycle';
 import type { InstalledGhost } from '../../../shared/ghost.js';
 import type { RuntimePluginSettings } from '../../../shared/pluginRuntime.js';
 import { createRuntimePluginControl, type CompanionPayloadTarget } from '../../cindy-brain/runtimeControl.js';
@@ -259,6 +260,38 @@ describe('model request plugin diagnostics', () => {
     await runTurn('s1');
     expect(diagnosticCalls(log)).toHaveLength(3);
     expect(screen).toHaveBeenCalledTimes(4);
+  });
+
+  it('budgets every occurrence of a retained Pi value and ignores unused metadata and literal text', async () => {
+    const token = '0123456789abcdef';
+    const content = 'x'.repeat(600_000);
+    const source = { model: 'm', messages: Array.from({ length: 8 }, () => ({ role: 'tool', content })) };
+    const compacted = compactModelRequestForPlugin(source, () => token);
+    expect(compacted.retained).toHaveLength(1);
+    const settings: RuntimePluginSettings = {
+      'will-model-request': [{ pluginId: 'fold-plugin', onFailure: 'skip-optimization' }],
+    };
+    const readSettings = () => settings;
+    const budgets: Array<[number | undefined, number | undefined]> = [];
+    const control = createRuntimePluginControl({
+      readSettings, captureOwner: () => () => true, now: () => 0,
+      screen: async (_point, _data, target, timeoutMs) => {
+        budgets.push([target.payloadChars, timeoutMs]);
+        return { action: 'allow' };
+      },
+    });
+    const runner = createModelRequestPayloadRunner({
+      control: () => control, readSettings, diagnose: vi.fn(), retention: createToolResultRetention({ maxTotalBytes: 0 }),
+    });
+    const marker = MODEL_REQUEST_RETAINED_PREFIX + token;
+    const literal = { model: 'm', messages: [{ role: 'user', content: 'literal ' + marker }], [marker]: true };
+    for (const request of [compacted.request, literal]) {
+      await runner.runPayload({
+        sessionId: 'task', route: { agentKind: 'pi', model: 'm', providerId: 'p' },
+        request, preRetained: compacted.retained,
+      });
+    }
+    expect(budgets).toEqual([[JSON.stringify(source).length, 4_000], [JSON.stringify(literal).length, 1_000]]);
   });
 
   it('delivers concurrent large requests across harnesses after a slow verdict without changing the wire projection', async () => {
