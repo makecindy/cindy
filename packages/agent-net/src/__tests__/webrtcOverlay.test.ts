@@ -2686,6 +2686,80 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
     }
   });
 
+  it('keeps the failure streak when the control channel is replaced after a paused retry deadline has expired', async () => {
+    vi.useFakeTimers();
+    try {
+      let available = true;
+      const listeners = new Set<(next: boolean) => void>();
+      const setAvailable = (next: boolean) => {
+        available = next;
+        for (const cb of [...listeners]) cb(next);
+      };
+      let offers = 0;
+      let clock = 0;
+      const runtime: AgentNetRtcRuntime = {
+        isAvailable: () => available,
+        onAvailabilityChanged: (cb) => {
+          listeners.add(cb);
+          return () => { listeners.delete(cb); };
+        },
+        create() {
+          return {
+            async offer() {
+              offers += 1;
+              return 'v=0\r\ns=offer\r\n';
+            },
+            async accept() { throw new Error('initiator only'); },
+            async answer() {},
+            send() { return false; },
+            close() {},
+          };
+        },
+      };
+      const initiator = new AgentNetWebRtcOverlay({
+        runtime,
+        role: 'initiator',
+        negotiationTimeoutMs: 1_000,
+        retryBaseMs: 5_000,
+        retryMaxMs: 900_000,
+        offerStaggerMs: 0,
+        natProfile: () => ({ natMapping: 'symmetric', portPreserving: false }),
+        now: () => clock,
+      });
+      const advance = async (ms: number) => {
+        clock += ms;
+        await vi.advanceTimersByTimeAsync(ms);
+      };
+      const attach = () => {
+        initiator.attachPeer('p1', { sendControl() {}, deliverDatagram() {}, relayRttMs: () => 200 });
+        initiator.onControl('p1', { rtc: [AGENT_NET_WEBRTC_CAPABILITY, AGENT_NET_WEBRTC_RESPONDER_CAPABILITY] });
+      };
+      try {
+        attach();
+        for (let i = 0; i < 5_000 && offers < 6; i += 1) await advance(1_000);
+        expect(offers).toBe(6);
+        await advance(1_100);
+
+        setAvailable(false);
+        await advance(1_000_000);
+        initiator.detachPeer('p1');
+        initiator.attachPeer('p1', { sendControl() {}, deliverDatagram() {}, relayRttMs: () => 200 });
+        setAvailable(true);
+        initiator.onControl('p1', { rtc: [AGENT_NET_WEBRTC_CAPABILITY, AGENT_NET_WEBRTC_RESPONDER_CAPABILITY] });
+        await advance(0);
+        expect(offers).toBe(7);
+
+        await advance(1_100);
+        await advance(30_000);
+        expect(offers).toBe(7);
+      } finally {
+        initiator.close();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('buffers early bridge datagrams before open, preserves active route on repeat setDirectPreferred, and retries keepalive mid-window', async () => {
     const bridge = createAgentNetRtcBridge();
     const received: Uint8Array[] = [];

@@ -567,8 +567,7 @@ export class AgentNetWebRtcOverlay {
     if (this.options.role !== 'initiator') return;
     const nowMs = this.now();
     const pendingRetryAt = peer.retryAt ?? this.interruptedRetryAt(peer, nowMs);
-    const hasRetry = (failures > 0 || slowerFailures > 0 || runtimeFailures > 0)
-      && pendingRetryAt !== null && pendingRetryAt > nowMs;
+    const hasRetry = (failures > 0 || slowerFailures > 0 || runtimeFailures > 0) && pendingRetryAt !== null;
     const hasRelayTls = icePolicyMode === 'relay-tls' && relayTlsUntil !== null && relayTlsUntil > nowMs;
     if (!hasRetry && !hasRelayTls) return;
     const retryAt = hasRetry ? pendingRetryAt : nowMs;
