@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto';
-import type { providerGroupMemberUsageState } from '../../../../../desktop/src/main/provider-group/usage.js';
+import { providerGroupCodexUsageSnapshot, type providerGroupMemberUsageState } from '../../../../../desktop/src/main/provider-group/usage.js';
 import { claudeUsageNearReserve, NEAR_RESERVE_USAGE_TTL_MS } from '../../../../../desktop/src/main/subscription-accounts/poolSchedulingCore.js';
 import { SUBSCRIPTION_USAGE_TTL_MS } from '../../../../../desktop/src/main/subscription-accounts/usageView.js';
+import { subscriptionUsageFingerprint } from '../../../../../desktop/src/main/subscription-accounts/usageFingerprint.js';
 import { throwIpcError } from '../../../../../desktop/src/main/utils/ipcValidate.js';
-import { hasLiveClaudeQuotaWindow } from '../../../../../desktop/src/shared/claudeSubscriptionUsage.js';
+import { hasLiveClaudeQuotaWindow, mergeClaudeSubscriptionUsageSnapshot,
+  type ClaudeSubscriptionUsageSnapshot } from '../../../../../desktop/src/shared/claudeSubscriptionUsage.js';
 import type { SubscriptionAccountConfig, SubscriptionPoolConfig,
   SubscriptionProvider } from '../../../../../desktop/src/shared/subscriptionAccounts.js';
 
@@ -48,6 +50,7 @@ export interface SubscriptionAccountFactsReaders {
   signingIn(provider: SubscriptionProvider, accountId: string): boolean;
   readAuth(provider: SubscriptionProvider, accountId: string, options: { force: boolean }): Promise<SubscriptionAccountAuthRead>;
   readUsage(provider: SubscriptionProvider, accountId: string): Promise<SubscriptionAccountUsageInput | undefined>;
+  savedUsage?(provider: SubscriptionProvider, accountId: string): Promise<readonly (Record<string, unknown> | null)[]>;
   readModels(accountId: string, accountKey: string): Promise<readonly string[] | undefined>;
   unreachable(error: unknown): boolean;
 }
@@ -93,6 +96,18 @@ export const subscriptionCredentialFingerprint = (token: string) => createHash('
 const usageTtl = (provider: SubscriptionProvider, usage: SubscriptionAccountUsageInput | undefined, reservePercent: number, now: number) =>
   reservePercent > 0 && (provider === 'openai' || (usage && claudeUsageNearReserve(usage, reservePercent, now)))
     ? NEAR_RESERVE_USAGE_TTL_MS : SUBSCRIPTION_USAGE_TTL_MS;
+
+function withSaved(provider: SubscriptionProvider, { facts, usageAt }: Entry, saved: Record<string, unknown> | null): Entry['facts'] {
+  const mark = saved?.accountFingerprint;
+  if (!saved || !facts.authenticated || !(typeof saved.updatedAt === 'number' && saved.updatedAt > (usageAt ?? 0))
+    || (mark === undefined ? usageAt === undefined : mark !== subscriptionUsageFingerprint(provider, facts))) return facts;
+  if (provider === 'anthropic') return { ...facts, usage: { claudeUsage:
+    mergeClaudeSubscriptionUsageSnapshot(facts.usage?.claudeUsage ?? null, saved as unknown as ClaudeSubscriptionUsageSnapshot) } };
+  const kept = facts.usage?.codexUsage;
+  const newer = Object.entries(providerGroupCodexUsageSnapshot(saved)?.appServerBuckets ?? {})
+    .filter(([id, bucket]) => (bucket.updatedAt ?? 0) > (kept?.appServerBuckets?.[id]?.updatedAt ?? 0));
+  return { ...facts, usage: { ...facts.usage, codexUsage: { webSnapshot: null, ...kept, appServerBuckets: { ...kept?.appServerBuckets, ...Object.fromEntries(newer) } } } };
+}
 
 const sameIdentity = (left: string | undefined, right: string) => left?.trim().toLowerCase() === right.toLowerCase();
 
@@ -294,19 +309,24 @@ export function createHostSubscriptionAccountFacts(
       check();
       live();
       const key = keyOf(provider, accountId);
+      const saved = reservePercent > 0 ? await readers.savedUsage?.(provider, accountId).catch(() => []) ?? [] : [];
+      check();
+      live();
+      const answer = (entry: Entry) => withSigningIn(provider, accountId,
+        saved.reduce<Entry['facts']>((facts, record) => withSaved(provider, { ...entry, facts }, record), entry.facts));
       if (accountId === 'default' && !readers.defaultBound(provider)) return withSigningIn(provider, accountId, { authenticated: false });
       if (readers.signingIn(provider, accountId)) {
         const cached = cache.get(key);
         return { ...(cached && current(key, cached.stamp) ? cached.facts : { authenticated: false }), signingIn: true };
       }
       const cached = cache.get(key);
-      if (!fresh && cached && current(key, cached.stamp) && now() - cached.at < cached.ttl && !usageDue(provider, cached, reservePercent)) return withSigningIn(provider, accountId, cached.facts);
+      if (!fresh && cached && current(key, cached.stamp) && now() - cached.at < cached.ttl && !usageDue(provider, cached, reservePercent)) return answer(cached);
       for (let attempt = 0; attempt < 2; attempt++) {
         const { stamp, promise } = flight(provider, accountId, key, fresh, reservePercent);
         const entry = await promise;
         check();
         live();
-        if (current(key, stamp)) return entry ? withSigningIn(provider, accountId, entry.facts) : null;
+        if (current(key, stamp)) return entry ? answer(entry) : null;
       }
       return { authenticated: false, unavailable: true };
     },

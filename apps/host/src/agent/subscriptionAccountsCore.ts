@@ -8,7 +8,7 @@ import { apiKeyPoolMember, apiKeyPoolMembers, legacyApiKeyPoolBindingRemoved } f
 import { accountProviderId, pinnedOwnAccount, providerAccounts, readCreatedSubscriptionProvidersIfReadable,
   resolveSubscriptionPoolProvider } from '../../../desktop/src/main/subscription-accounts/placement.js';
 import { poolBoundBelowReserve } from '../../../desktop/src/main/subscription-accounts/poolSchedulingCore.js';
-import { accountDirectory, accountOwnerPrefix, readAccountBinding, readLegacyCodexProviderId, readOpenAiLegacyAccountsIfReadable, readPool,
+import { accountDirectory, accountOwnerPrefix, defaultPool, readAccountBinding, readLegacyCodexProviderId, readOpenAiLegacyAccountsIfReadable, readPool,
   replaceTaskAccountBinding } from '../../../desktop/src/main/subscription-accounts/store.js';
 import type { SubscriptionAccountView, SubscriptionProvider } from '../../../desktop/src/shared/subscriptionAccounts.js';
 import { CHATGPT_MODEL_PREFIX } from '../../../desktop/src/shared/subscriptionModels.js';
@@ -27,10 +27,10 @@ export const HOST_SUBSCRIPTION_ACCOUNTS_NOTES = {
   routedChange: '智能路由在任务中途换账号或换连接时，用 routedChange 先改写任务账号，再另起会话；写库失败会还原，路由提交前不启动。',
   placement: '账号归属文件读不出时，分不清哪个账号属于独立连接，没有账号记录的新任务一律拒绝；已有记录的任务照旧用原账号。',
   limit: '额度用完只停下并记录冷却，不自动换号；observeFailure 对外恒为 false。Claude 账号在启动前就拒绝；ChatGPT 账号可能还有额外额度，已绑定的任务照旧交给 OpenAI 判断，和桌面一致。',
-  reserve: '别的电脑或分享来宾来用时，按本机设的最低保留配额停下。已绑定或指定了账号的任务由启动租约拒绝；没有账号表、只有 ChatGPT 主登录时，由 readLegacySubscriptionBelowReserve 在启动和每次发送前拒绝。它和 runHost 发送前的检查读同一处：先看账号当前登录的实时额度，读不到才用存下来的记录，仍读不到就放行，和桌面一致。设了保留配额时，ChatGPT 额度超过 30 秒就重读，Claude 只在接近保留线时才这么勤。本人在本机用不受影响。',
-  login: '主账号或旧式独立 ChatGPT 连接登录、退出后，loginChanged 立即作废这个账号的缓存并重读，刚登录完就能发消息，也不显示上一个登录的额度。换登录的途中（settled 为 false）只作废不重读，否则会拿旧登录又启动一次 Codex；主 ChatGPT 账号要等旧进程关掉（onAuthBoundary）才算换完。',
+  reserve: '别的电脑或分享来宾来用时，按本机设的最低保留配额停下。已绑定或指定了账号的任务由启动租约拒绝；没有账号表、只有 ChatGPT 主登录时，由 readLegacySubscriptionBelowReserve 在启动和每次发送前拒绝。它和 runHost 发送前的检查读同一处：同一份登录的实时额度和存下来的记录，哪个新用哪个，只更新记录里有的那几项限额，都没有就放行，和桌面一致。没写明属于哪个登录的记录，要先读到过这份登录自己的额度才算数。设了保留配额时，ChatGPT 额度超过 30 秒就重读，Claude 只在接近保留线时才这么勤。本人在本机用不受影响。',
+  login: '主账号或旧式独立 ChatGPT 连接登录、退出后，loginChanged 立即作废这个账号的缓存并重读（没有账号表、只登录了一个账号时也一样），刚登录完就能发消息，也不显示上一个登录的额度。换登录的途中（settled 为 false）只作废不重读，否则会拿旧登录又启动一次 Codex；主 ChatGPT 账号要等旧进程关掉（onAuthBoundary）才算换完。',
   handover: '桌面占用资料期间可能给任务换账号、新建独立连接或改智能路由的选择。交还后第一次读账号文件、归属文件和智能路由绑定都会重新读盘，不用占用前的缓存，也不把旧账号写回去。',
-  view: '账号列表、任务账号、供应商已连接和智能路由可用性都读同一份事实。已知事实先返回并在后台刷新，第一次读最多等 firstReadMs，晚到的结果用 changed 通知。没有绑定到 Cindy 的主账号一律当作未登录，不看之前读到的登录状态，所以智能路由不会把任务记到它名下。',
+  view: '账号列表、任务账号、供应商已连接和智能路由可用性都读同一份事实。分享额度和分组经 activeHostSubscriptionAccounts().facts 读它，不另建一份；那里只有 facts、known、onAccountChange，不能作废登录或拒绝凭据。已知事实先返回并在后台刷新，第一次读最多等 firstReadMs，晚到的结果用 changed 通知。没有绑定到 Cindy 的主账号一律当作未登录，不看之前读到的登录状态，所以智能路由不会把任务记到它名下。',
 } as const;
 
 const KINDS = ['anthropic', 'openai'] as const;
@@ -42,7 +42,7 @@ const API_KEY_POOL = '[UNSUPPORTED_CAPABILITY] Host does not run ordinary tasks 
 type Allocator = Pick<ReturnType<typeof createMixedAccountAllocator>, 'acquire' | 'load' | 'memoryCooling'>;
 
 export interface HostSubscriptionAccountsPorts {
-  facts: Pick<HostSubscriptionAccountFactsSource, 'facts' | 'known' | 'invalidate' | 'rejectCredential'>;
+  facts: Pick<HostSubscriptionAccountFactsSource, 'facts' | 'known' | 'invalidate' | 'rejectCredential' | 'onAccountChange'>;
   allocators: Record<SubscriptionProvider, Allocator>;
   chatgpt: HostChatgptAccounts;
   readLegacySubscriptionBelowReserve: SubscriptionAccountAgentPorts['readLegacySubscriptionBelowReserve'];
@@ -292,6 +292,7 @@ export function createHostSubscriptionAccountsCore(ports: HostSubscriptionAccoun
 
   return {
     read,
+    facts: { facts: facts.facts, known: facts.known, onAccountChange: facts.onAccountChange },
     async belowReserve(kind: SubscriptionProvider, accountId: string, model: string, reservePercent: number): Promise<boolean | undefined> {
       const info = await facts.facts(kind, accountId, captureCheck(), false, reservePercent);
       return info?.authenticated && info.usage ? poolBoundBelowReserve(kind, info.usage, model, reservePercent, Date.now()) : undefined;
@@ -299,7 +300,7 @@ export function createHostSubscriptionAccountsCore(ports: HostSubscriptionAccoun
     captureCheck,
     loginChanged(providerId: string, settled = true): void {
       const kind = providerId === 'anthropic' ? 'anthropic' : 'openai';
-      const account = readPool(kind)?.accounts.find(({ id }) => (id === 'default' ? kind : readLegacyCodexProviderId(id)) === providerId);
+      const account = (readPool(kind) ?? defaultPool()).accounts.find(({ id }) => (id === 'default' ? kind : readLegacyCodexProviderId(id)) === providerId);
       if (!account || !current()) return;
       facts.invalidate(kind, account.id, 'login');
       if (settled) void refresh(kind, account.id, null, () => true);

@@ -6,20 +6,30 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 
 import { NATIVE_SUBSCRIPTION_ACCOUNT, type BaseAgent, type StartSessionOptions } from '@cindy/maker-core';
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
 
 import { configureHostOwner } from './claude-auth.mjs';
 import type { HostChatgptAccounts } from './chatgptAccountsCore.js';
-import { createHostSubscriptionAccountsCore, subscriptionAccountStatus } from './subscriptionAccountsCore.js';
+import { activeHostSubscriptionAccounts, createHostSubscriptionAccountsCore, subscriptionAccountStatus } from './subscriptionAccountsCore.js';
 import { createMixedAccountAllocator } from './wave4/providerGroup/mixedAccountCore.js';
 import type { HostSubscriptionAccountFacts } from './wave4/providerGroup/subscriptionAccountFactsCore.js';
+import { createHostSubscriptionAccounts } from '../assembly/subscription-accounts.js';
+import { readHostBoundSubscriptionBelowReserve } from '../device-link-usage-plugins.js';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.js';
+import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import * as schema from '../../../desktop/src/main/localDb/schema.js';
+import { codexAccountDisplayKey } from '../../../desktop/src/main/maker-host/codex-auth-identity.js';
 import { bindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
 import { saveApiKeyPoolMembers } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
 import { createSubscriptionProvider } from '../../../desktop/src/main/subscription-accounts/placement.js';
-import { defaultPool, readAccountBinding, updatePool, writeAccountBindings } from '../../../desktop/src/main/subscription-accounts/store.js';
+import { accountDirectory, defaultPool, readAccountBinding, readPool, updatePool, writeAccountBindings } from '../../../desktop/src/main/subscription-accounts/store.js';
+import { subscriptionUsageFingerprint } from '../../../desktop/src/main/subscription-accounts/usageFingerprint.js';
+import { writeStoredAccountUsage, writeStoredLegacyAccountUsage } from '../../../desktop/src/main/usage/accountUsageStorage.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
-import { DEFAULT_SUBSCRIPTION_ACCOUNT, type SubscriptionAccountConfig } from '../../../desktop/src/shared/subscriptionAccounts.js';
+import { DEFAULT_SUBSCRIPTION_ACCOUNT, type SubscriptionAccountConfig, type SubscriptionProvider } from '../../../desktop/src/shared/subscriptionAccounts.js';
 
 const MODEL = 'claude-sonnet-4-6';
 const LIMITED = /SUBSCRIPTION_ACCOUNT_LIMITED/;
@@ -63,6 +73,7 @@ async function fixture(context: TestContext, accounts: (Partial<SubscriptionAcco
     known: (_kind: string, id: string) => state.held ? null : known.get(id) ?? null,
     invalidate: (_kind: string, id: string | null) => { if (id) known.delete(id); },
     rejectCredential: (_kind: string, id: string) => { state.rejected.push(id); },
+    onAccountChange: () => () => {},
   };
   const allocator = createMixedAccountAllocator({
     kind: 'anthropic', subscription: (id, check) => facts.facts('anthropic', id, check), knownSubscription: id => facts.known('anthropic', id),
@@ -254,4 +265,214 @@ test('account status names the reason an account cannot run', () => {
   assert.equal(subscriptionAccountStatus('anthropic', signedIn('a', 100)), 'limited');
   assert.equal(subscriptionAccountStatus('anthropic', signedOut), 'signed-out');
   assert.equal(subscriptionAccountStatus('anthropic', { ...signedOut, unavailable: true }), 'unavailable');
+});
+
+const RESERVE = 20;
+const BELOW_RESERVE = /MODEL_SELECTION_UNAVAILABLE.*belowReserve/;
+const MINUTE = 60_000;
+const kinds: [string, SubscriptionProvider, string][] = [['Claude', 'anthropic', MODEL], ['ChatGPT', 'openai', 'gpt-5.4']];
+
+async function limitedFixture(context: TestContext, kind: SubscriptionProvider, model: string, { pooled }: { pooled: boolean }) {
+  const t = lifoCleanup(context);
+  const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'host-subscription-accounts-usage-')));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const profile = path.join(tmp, 'profile');
+  const codexHome = path.join(profile, 'codex-home');
+  fs.mkdirSync(codexHome, { recursive: true });
+  configureAppDataDir(tmp);
+  const ownerId = `owner-${randomUUID()}`;
+  configureHostOwner({ userDataDir: profile, ownerId });
+  t.after(() => commitVolatileAppSession('signed-out', null, true));
+  const opened = new Database(':memory:');
+  opened.exec('CREATE TABLE account_usage_snapshots (agent_kind TEXT PRIMARY KEY, snapshot TEXT NOT NULL, updated_at INTEGER NOT NULL)');
+  const client = createDbClientForHandle({ db: opened, drizzle: drizzle(opened, { schema }) });
+  setCurrentDbClient(client, ownerId);
+  t.after(() => { clearCurrentDbClient(client); opened.close(); });
+  let id = 'default';
+  if (pooled) {
+    id = `cindy-${createHash('sha256').update(ownerId).digest('hex').slice(0, 12)}-${randomUUID()}`;
+    await updatePool(kind, () => ({ ...defaultPool(), accounts: [{ ...DEFAULT_SUBSCRIPTION_ACCOUNT, id }] }));
+    await writeAccountBindings(['task:guest'], kind, id);
+  } else bindNativeProviderAuth(kind);
+  let elapsed = 0;
+  let usageReads = 0;
+  const clock = Date.now;
+  context.mock.method(Date, 'now', () => clock() + elapsed);
+  const inAnHour = () => Math.floor(Date.now() / 1000) + 3_600;
+  const login = { email: '', limits: { main: 0 } as { main: number; model?: number } | null };
+  const codexWindow = (usedPercent: number) => ({ primary: { usedPercent, windowDurationMins: 300, resetsAt: inAnHour() }, secondary: null });
+  const accounts = createHostSubscriptionAccounts({
+    claude: {
+      refreshClaudeCliLoginStatus: async () => ({ loggedIn: true, email: login.email }),
+      async readClaudeCliPlanUsage() {
+        usageReads++;
+        if (!login.limits) throw new Error('usage cannot be read');
+        const window = (utilization: number) => ({ utilization, resets_at: new Date(Date.now() + 60 * MINUTE).toISOString() });
+        return { rateLimits: { five_hour: window(login.limits.main), ...(login.limits.model === undefined ? {} : { seven_day: window(login.limits.model) }) } };
+      },
+    } as never,
+    codexHome: () => codexHome, legacyCodexProvider: () => ({ authenticated: false }), held: () => false, holdGeneration: () => 0, changed() {}, assertWritable() {},
+    outboundFetch: async () => { throw new Error('this fixture sends no request'); },
+  });
+  t.after(() => accounts.close());
+  accounts.attachCodex({ async readAccountRateLimits() {
+    if (!login.limits) throw new Error('usage cannot be read');
+    const main = { limitId: 'codex', planType: 'plus', ...codexWindow(login.limits.main) };
+    return { rateLimits: main, rateLimitsByLimitId: { codex: main,
+      ...(login.limits.model === undefined ? {} : { [model]: { limitId: model, limitName: model, planType: 'plus', ...codexWindow(login.limits.model) } }) } };
+  } } as never);
+  const signIn = (email: string, limits: { main: number; model?: number }) => {
+    Object.assign(login, { email, limits });
+    if (kind === 'anthropic') return;
+    const directory = pooled ? accountDirectory(kind, id) : codexHome;
+    fs.mkdirSync(directory, { recursive: true });
+    fs.writeFileSync(path.join(directory, 'auth.json'), JSON.stringify({ account: { email }, tokens: { access_token: `synthetic-${email}`, account_id: 'workspace' } }));
+  };
+  return {
+    accounts, signIn, codexWindow, usageReads: () => usageReads,
+    usageUnreadable: () => { login.limits = null; },
+    later: (ms: number) => { elapsed += ms; },
+    beforeSend: () => readHostBoundSubscriptionBelowReserve(kind, 'guest', model, RESERVE),
+    start: async () => { (await accounts.acquire(kind, model, ['task:guest'], false, { resuming: true, reservePercent: RESERVE }))!.release(); },
+    save: (email: string | null, used: number, { by = 'desktop', extra = {} } = {}) => (by === 'desktop' ? writeStoredAccountUsage : writeStoredLegacyAccountUsage)(kind, id, {
+      ...(kind === 'anthropic' ? { fiveHour: { utilization: used, resetsAt: inAnHour() }, sevenDay: null, scoped: [], rateLimitStatus: null, representativeClaim: null }
+        : { limitId: 'codex', ...codexWindow(used) }),
+      ...(email ? { accountFingerprint: subscriptionUsageFingerprint(kind, { identity: email, accountKey: codexAccountDisplayKey(email, 'workspace') ?? undefined }) } : {}),
+      updatedAt: Date.now(), ...extra,
+    }),
+  };
+}
+
+for (const [name, kind, model] of kinds) {
+  test(`right after the only ${name} login changes, the reserve is judged by the new login`, async t => {
+    const f = await limitedFixture(t, kind, model, { pooled: false });
+    f.signIn('first@example.invalid', { main: 10 });
+    assert.equal(await f.beforeSend(), false);
+
+    f.signIn('second@example.invalid', { main: 85 });
+    f.accounts.loginChanged(kind);
+
+    assert.equal(await f.beforeSend(), true);
+  });
+
+  test(`once ${name} usage can no longer be read, a newer saved reading below the reserve stops the start and the next message`, async t => {
+    const f = await limitedFixture(t, kind, model, { pooled: true });
+    f.signIn('owner@example.invalid', { main: 50 });
+    assert.equal(await f.beforeSend(), false);
+    await f.start();
+    f.usageUnreadable();
+    f.later(4 * MINUTE);
+    assert.equal(await f.beforeSend(), false);
+
+    await f.save('owner@example.invalid', 85);
+
+    assert.equal(await f.beforeSend(), true);
+    await assert.rejects(f.start, BELOW_RESERVE);
+    f.later(7 * MINUTE);
+    assert.equal(await f.beforeSend(), true);
+    await assert.rejects(f.start, BELOW_RESERVE);
+  });
+
+  test(`a ${name} task is not started on usage that was never read when the last saved reading is below the reserve`, async t => {
+    const f = await limitedFixture(t, kind, model, { pooled: true });
+    f.signIn('owner@example.invalid', { main: 50 });
+    f.usageUnreadable();
+    await f.save('owner@example.invalid', 85);
+
+    await assert.rejects(f.start, BELOW_RESERVE);
+    assert.equal(await f.beforeSend(), true);
+  });
+
+  test(`a saved ${name} reading that is older, undated or from another login does not replace the live one`, async t => {
+    const f = await limitedFixture(t, kind, model, { pooled: true });
+    f.signIn('owner@example.invalid', { main: 50 });
+    await f.save('owner@example.invalid', 85);
+    f.later(MINUTE);
+    assert.equal(await f.beforeSend(), false);
+    f.usageUnreadable();
+    f.later(4 * MINUTE);
+    assert.equal(await f.beforeSend(), false);
+
+    await f.save('someone-else@example.invalid', 85);
+    assert.equal(await f.beforeSend(), false);
+    await f.save('owner@example.invalid', 85, { extra: { updatedAt: undefined } });
+
+    assert.equal(await f.beforeSend(), false);
+    await f.start();
+  });
+
+  test(`a saved ${name} reading that names no login counts only after this login's own usage was read`, async t => {
+    const f = await limitedFixture(t, kind, model, { pooled: true });
+    f.signIn('owner@example.invalid', { main: 50 });
+    f.usageUnreadable();
+    await f.save(null, 85);
+    await f.start();
+
+    f.signIn('owner@example.invalid', { main: 50 });
+    f.later(4 * MINUTE);
+    await f.start();
+    f.usageUnreadable();
+    f.later(4 * MINUTE);
+    await f.start();
+    await f.save(null, 85);
+
+    await assert.rejects(f.start, BELOW_RESERVE);
+    assert.equal(await f.beforeSend(), true);
+  });
+
+  test(`for the main ${name} login, the newer of what Host and the desktop app saved counts`, async t => {
+    const f = await limitedFixture(t, kind, model, { pooled: false });
+    f.signIn('owner@example.invalid', { main: 50 });
+    await f.save('owner@example.invalid', 50);
+    f.later(MINUTE);
+    assert.equal(await f.beforeSend(), false);
+    f.usageUnreadable();
+    f.later(4 * MINUTE);
+
+    await f.save(kind === 'anthropic' ? null : 'owner@example.invalid', 85, { by: 'host' });
+    assert.equal(await f.beforeSend(), true);
+    f.later(MINUTE);
+    await f.save('owner@example.invalid', 50);
+
+    assert.equal(await f.beforeSend(), false);
+  });
+
+  test(`a newer saved ${name} reading that covers one limit leaves the other limits as last read`, async t => {
+    const f = await limitedFixture(t, kind, model, { pooled: true });
+    f.signIn('owner@example.invalid', { main: 10, model: 85 });
+    assert.equal(await f.beforeSend(), true);
+    f.usageUnreadable();
+    f.later(4 * MINUTE);
+
+    await f.save('owner@example.invalid', 12, { extra: kind === 'anthropic' ? { source: 'unified-headers' } : { appServerBuckets: {
+      codex: { limitId: 'codex', ...f.codexWindow(12), updatedAt: Date.now() }, [model]: { limitId: model, limitName: model, ...f.codexWindow(5), updatedAt: Date.now() - 10 * MINUTE },
+    } } });
+
+    assert.equal(await f.beforeSend(), true);
+    await assert.rejects(f.start, BELOW_RESERVE);
+  });
+}
+
+test('other parts of Host can read the same account facts but cannot invalidate a login or reject its credentials', async t => {
+  const f = await limitedFixture(t, 'anthropic', MODEL, { pooled: true });
+  f.signIn('owner@example.invalid', { main: 50 });
+  const shared = activeHostSubscriptionAccounts()!.facts;
+  const [{ id }] = readPool('anthropic')!.accounts as [SubscriptionAccountConfig];
+  assert.deepEqual(Object.keys(shared).sort(), ['facts', 'known', 'onAccountChange']);
+
+  assert.equal(await f.beforeSend(), false);
+  assert.equal(shared.known('anthropic', id)?.identity, 'owner@example.invalid');
+  assert.equal((await shared.facts('anthropic', id, () => {}))?.authenticated, true);
+  assert.equal(f.usageReads(), 1);
+
+  const changes: string[] = [];
+  const stop = shared.onAccountChange(({ reason }) => { changes.push(reason); });
+  f.signIn('second@example.invalid', { main: 50 });
+  f.later(MINUTE);
+  await f.beforeSend();
+  stop();
+  f.signIn('third@example.invalid', { main: 50 });
+  f.later(MINUTE);
+  await f.beforeSend();
+  assert.deepEqual(changes, ['account-switch']);
 });
