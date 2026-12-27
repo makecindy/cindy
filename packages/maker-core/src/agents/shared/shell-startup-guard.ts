@@ -28,14 +28,30 @@ export type ShellStartupWriteContext = {
   writableRoots: readonly string[];
 };
 
+function comparableWindowsPart(part: string): string {
+  if (/^[a-z]:$/.test(part)) return part;
+  let end = part.length;
+  if (part.includes(':')) {
+    const lastBreak = Math.max(part.lastIndexOf('\n'), part.lastIndexOf('\r'), part.lastIndexOf('\u2028'), part.lastIndexOf('\u2029'));
+    const stream = part.indexOf(':', lastBreak + 1);
+    if (stream !== -1) end = stream;
+  }
+  while (end > 0 && (part[end - 1] === '.' || part[end - 1] === ' ')) end--;
+  return part.slice(0, end);
+}
+
 function comparablePath(path: string, platform: NodeJS.Platform): string {
   const forward = path.replace(/\\/g, '/');
   if (platform !== 'darwin' && platform !== 'win32') return forward;
   const folded = forward.normalize('NFKC').toLowerCase();
   if (platform !== 'win32') return folded;
-  return folded.split('/')
-    .map((part) => (/^[a-z]:$/.test(part) ? part : part.replace(/:.*$/, '').replace(/[. ]+$/, '')))
-    .join('/');
+  return folded.split('/').map(comparableWindowsPart).join('/');
+}
+
+function directoryPrefix(path: string): string {
+  let end = path.length;
+  while (end > 0 && path[end - 1] === '/') end--;
+  return `${path.slice(0, end)}/`;
 }
 
 function configLocations(directory: string): StartupLocation[] {
@@ -170,7 +186,7 @@ export function shellStartupWriteNeedsConsent(
       && nameCouldMatch(target.slice(slash + 1), files, platform));
   })) return true;
   if (evidence !== 'host') return false;
-  const roots = writableRoots.flatMap(withRealPath).map((root) => `${comparablePath(root, platform).replace(/\/+$/, '')}/`);
+  const roots = writableRoots.flatMap(withRealPath).map((root) => directoryPrefix(comparablePath(root, platform)));
   const writableLocations = locations.filter(({ comparable }) =>
     roots.some((root) => `${comparable}/`.startsWith(root)));
   return writableLocations.length > 0
