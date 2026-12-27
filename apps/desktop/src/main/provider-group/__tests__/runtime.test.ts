@@ -980,6 +980,34 @@ describe('provider group runtime quota account selection', () => {
     expect(resolved.map((r) => r.claudeUsage?.sevenDay?.utilization)).toEqual([45, 45]);
   });
 
+  it('passes fresh:true through the runtime forced refresh for local and remote Claude members', async () => {
+    owner = `quota-owner-${++sequence}`;
+    const model = 'claude-sonnet-5';
+    const fullView = () => ({ id: 'anthropic', connected: true, auth: { method: 'oauth', native: 'claude' },
+      agents: ['claude-code'], models: { 'claude-code': [{ id: model }] }, routing: { 'claude-code': {} } } as unknown as ProviderView);
+    io.local.mockResolvedValue([fullView()]);
+    io.catalog.mockResolvedValue([fullView()]);
+    io.devices.mockResolvedValue({ devices: [{ deviceId: 'mini', name: 'mini', online: true,
+      remoteControlEnabled: true, controlEnabled: true, isSelf: false, platform: 'darwin' }] });
+    io.invoke.mockReset();
+    io.poolUsage = vi.fn(async () => undefined);
+    const config = normalizeProviderGroupConfig({ strategy: 'order', staleQuotaAction: 'skip', members: [
+      { kind: 'local' }, { kind: 'device', agentDeviceId: 'mini', providerId: 'anthropic' },
+    ] }, 'anthropic')!;
+    io.group.mockReturnValue(config);
+    const stale = { ...usage(), updatedAt: Date.now() - 11 * 60_000 };
+    const local = vi.fn(async (_providerId: string, options?: { fresh?: boolean }) => options?.fresh ? usage() : stale);
+    setProviderGroupClaudeUsageReader(local);
+    io.invoke.mockImplementation(async (_device: string, _channel: string, args: unknown[]) => ({ ok: true,
+      result: { ...(Array.isArray(args) && args[1] === true ? usage() : stale), providerId: 'anthropic' } }));
+    const pick = () => getProviderGroupRouter().pick({ providerId: 'anthropic', agentKind: 'claude-code', model });
+    await pick();
+    await vi.waitFor(() => expect(local).toHaveBeenCalledWith('anthropic', { fresh: true }));
+    await vi.waitFor(() => expect(io.invoke).toHaveBeenCalledWith('mini', 'maker:usage:claude-subscription',
+      ['anthropic', true], expect.objectContaining({ preSend: expect.any(Function) })));
+    expect(await pick()).toMatchObject({ kind: 'member', member: { key: 'local' } });
+  });
+
   it.each([
     ['anthropic-second', undefined, false],
     ['anthropic-second', 'anthropic', false],
