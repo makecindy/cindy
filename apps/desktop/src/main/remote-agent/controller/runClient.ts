@@ -866,7 +866,6 @@ export function remoteAgentInvoker(
         : await invoke(deviceId, REMOTE_AGENT_CHANNEL, args);
     } catch (error) {
       if (error instanceof Error && error.name === 'AbortError') throw error;
-      // Local archive guards can fail while resolving the provider, before any request is sent.
       const request = args[0];
       if (request && typeof request === 'object' && 'op' in request && request.op === 'worker-archive' && error instanceof Error) {
         if (error.message === '[PRECONDITION_FAILED] Worker account changed'

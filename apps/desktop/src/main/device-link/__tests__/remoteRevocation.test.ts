@@ -101,7 +101,6 @@ it.each(['subscribe', 'invoke'])('retires remote status when daemon %s loses the
 
 const denied = { ok: false, error: { code: 'ACCESS_REVOKED', message: 'revoked' } } as const;
 
-// Use the desktop's actual provider callbacks, including the guards installed before sending.
 const register = readFileSync(new URL('../../maker-ipc/register.ts', import.meta.url), 'utf8');
 const callbacks = register.slice(register.indexOf('previousProviderReceipt: async'), register.indexOf('closeRuntime: async'));
 const archiveWiring = ts.transpileModule('const providers = {' + callbacks + '};', {
