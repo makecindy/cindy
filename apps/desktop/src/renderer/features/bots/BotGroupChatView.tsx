@@ -2195,6 +2195,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const topicMode = Boolean(group && !direct && group.chatMode === 'topic');
   const selfViewer = members.find(member => member.isSelf === true);
   const [handoff, setHandoff] = useState<HandoffSelection | null>(null);
+  const handoffAttemptRef = useRef<{ signature: string; clientId: string; enqueueOperationId: string } | null>(null);
   const handoffActor = !direct && !topicMode && group?.serverBacked && !group.archived && !group.dissolvedAt
     && !sharing && !separate && !accessRefused && !waitingForServerRead ? group.selfActorId : undefined;
   const handoffs = useMemo(() => handoffActor ? handoffRows(realMessages, handoffActor) : null, [handoffActor, realMessages]);
@@ -2316,17 +2317,25 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     if (!validHandoff || !handoffTarget?.authorBotId || !isDataOwnerGenerationCurrent(readOwner.current)
       || stateRef.current.kind !== 'ready' || stateRef.current.group.id !== group.id) throw new Error('HANDOFF_STALE');
     const quote = botGroupQuoteFromMessage(handoffTarget);
-    const input = { groupId: group.id, text, clientId: crypto.randomUUID(), quote: { messageId: quote.messageId },
+    const fields = { groupId: group.id, text, quote: { messageId: quote.messageId },
       mentions: { all: false, botIds: [handoffTarget.authorBotId] } };
-    await enqueueBotGroupSend({ input, signature: botGroupSendSignature(input, ''), draft: text,
+    const signature = botGroupSendSignature({ ...fields, clientId: '' }, '');
+    const previous = handoffAttemptRef.current;
+    const attempt = previous?.signature === signature
+      ? previous
+      : { signature, clientId: crypto.randomUUID(), enqueueOperationId: crypto.randomUUID() };
+    handoffAttemptRef.current = attempt;
+    await enqueueBotGroupSend({ input: { ...fields, clientId: attempt.clientId }, signature, draft: text,
+      enqueueOperationId: attempt.enqueueOperationId,
       tracked: [], quote, files: [], attachmentScope: botGroupAttachmentScope(group.id) });
+    handoffAttemptRef.current = null;
     onSending();
   };
   const enterAfter = enterAfterRef.current;
 
   return (
     <div ref={threadLayoutRef} className={cn('flex h-full min-w-0 overflow-hidden', threadResize.isDragging && 'select-none [&_*]:cursor-col-resize')}>
-    {handoff && <HandoffDialog selection={handoff} valid={validHandoff} send={sendHandoff} close={() => setHandoff(null)} />}
+    {handoff && <HandoffDialog selection={handoff} valid={validHandoff} send={sendHandoff} close={() => { handoffAttemptRef.current = null; setHandoff(null); }} />}
     <BotGroupChatMain
       data-pet-bounds=""
       className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden bg-[var(--surface)]"
