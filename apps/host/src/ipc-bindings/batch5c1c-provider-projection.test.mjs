@@ -175,8 +175,10 @@ test('Host rechecks standalone Codex access for both list and targeted quota que
 
 test('Host quota queries return named Claude and Codex pools from the read-only catalog', async t => {
   const h = await fixture(t);
+  let claudeProbes = 0;
   const config = createHostProviderConfig({
     profileDir: h.profileDir, ownerId: OWNER, openExternal: async () => assert.fail(), credentials: { read: () => null },
+    getClaudeBinary: () => { claudeProbes++; return null; },
   });
   t.after(() => config.close());
   const now = Date.now();
@@ -218,6 +220,7 @@ test('Host quota queries return named Claude and Codex pools from the read-only 
     assert.deepEqual(all.accounts.find(account => account.providerId === providerId), row);
   }
   assert.deepEqual(await read(keyOnly), { status: 'unavailable', accounts: [] });
+  assert.equal(claudeProbes, 0);
   assert.doesNotMatch(JSON.stringify(all), /Private pool name|private@example\.test/);
   const after = h.profileFacts();
   assert.equal(after.writes, before.writes);

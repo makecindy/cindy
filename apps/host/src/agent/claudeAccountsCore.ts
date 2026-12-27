@@ -127,9 +127,10 @@ export function createHostClaudeAccountsCore(ports: HostClaudeAccountsPorts) {
     return flight;
   }
 
-  async function read(accountId: string): Promise<HostSubscriptionAccountFacts | null> {
+  async function read(accountId: string, mode: 'refresh' | 'known' = 'refresh'): Promise<HostSubscriptionAccountFacts | null> {
     if (!current()) return null;
     const known = facts.known(KIND, accountId);
+    if (mode === 'known') return known;
     let late = known !== null;
     const flight = refresh(accountId, known, () => late);
     if (known) return known;

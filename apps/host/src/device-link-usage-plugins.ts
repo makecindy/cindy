@@ -443,8 +443,9 @@ function storedSubscriptionDisplayIdentity(account: SubscriptionAccountConfig, l
 
 export async function readDefaultSubscriptionPoolView(
   providerId: string,
-  { taskId, previewDefault = false, localView = false, readTask }: {
+  { taskId, previewDefault = false, localView = false, claudeRead = 'refresh', readTask }: {
     taskId?: string; previewDefault?: boolean; localView?: boolean;
+    claudeRead?: 'refresh' | 'known';
     readTask?: (id: string) => Promise<(Pick<SessionMeta, 'sdkSessionId' | 'agentDeviceId' | 'remoteHostId' | 'providerId'>
       & { agentKind: SessionMeta['agentKind'] | 'cc' }) | null | undefined> | undefined;
   } = {},
@@ -507,7 +508,7 @@ export async function readDefaultSubscriptionPoolView(
   const accounts: SubscriptionAccountView[] = await Promise.all(members.map(async (account) => {
     const label = readSubscriptionAccountName(ref.kind, account.id);
     const [stored, info] = await Promise.all([
-      readSubscriptionUsageSnapshot(ref.kind, account.id, assertCurrent), claude?.read(account.id),
+      readSubscriptionUsageSnapshot(ref.kind, account.id, assertCurrent), claude?.read(account.id, claudeRead),
     ]);
     assertCurrent();
     const usage = claudeAccountUsage(info) ?? storedUsageToAccountUsage(ref.kind, stored);

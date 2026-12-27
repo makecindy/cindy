@@ -291,6 +291,9 @@ test('the account list shows each account\'s real sign-in and quota', unix, asyn
   const limited = view.accounts.find(account => account.id === THIRD);
   assert.ok(limited?.usage?.claude?.updatedAt);
   assert.equal(limited.usageUpdatedAt, limited.usage.claude.updatedAt);
+  const known = await readDefaultSubscriptionPoolView('anthropic', { claudeRead: 'known' });
+  assert.equal(known.accounts.find(account => account.id === SECOND)?.status, 'signed-out');
+  assert.equal(known.accounts.find(account => account.id === THIRD)?.usageUpdatedAt, limited.usageUpdatedAt);
   assert.equal(f.calls('launch').length, 0);
 });
 

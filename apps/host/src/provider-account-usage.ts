@@ -42,6 +42,7 @@ export async function readHostProviderAccountUsage(
   const current = () => profileCurrent() && !isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner;
   if (!current() || !getActiveAppSession().dataOwnerId) return unavailable;
   const pools = new Map<string, Promise<SubscriptionPoolView>>();
+  const readPool = (id: string) => readDefaultSubscriptionPoolView(id, { claudeRead: 'known' });
   const collected = await collectMenubarInputs({
     nowMs: Date.now(), now: Date.now, onError: recordCollectionFailure,
     listProviders: async () => {
@@ -53,7 +54,7 @@ export async function readHostProviderAccountUsage(
         const ref = resolveSubscriptionPoolProvider(provider.id);
         if (!ref) return provider;
         if (pinnedOwnAccount(ref)) return { ...provider, subscriptionPoolAlias: true as const };
-        const reading = readDefaultSubscriptionPoolView(provider.id);
+        const reading = readPool(provider.id);
         pools.set(provider.id, reading);
         const pool = await reading.catch(error => {
           recordCollectionFailure('pool', error);
@@ -69,7 +70,7 @@ export async function readHostProviderAccountUsage(
     readPluginEnginePool: async id => readPluginEnginePoolSnapshot(id),
     readPluginEngineUsage: async key => current() ? readPluginHarnessUsage(key) : null,
     readLocalPluginAccountQuotaModels,
-    readSubscriptionPool: id => pools.get(id) ?? readDefaultSubscriptionPoolView(id),
+    readSubscriptionPool: id => pools.get(id) ?? readPool(id),
     ...providerPlanUsageReaders(() => false),
     readCodex: id => readHostCodexAccountUsage(id, 'quota'),
     readClaude: async id => usage?.readClaudeSubscription(id) ?? null,
