@@ -30,12 +30,12 @@ const child = { ...main, source: 'side-chat', id: 'child', parentSessionId: main
 const newer = { ...child, id: 'newer', createdAt: new Date(2).toISOString() };
 let root: ReturnType<typeof createRoot>;
 let panel: SideChatPanel | null;
-function Probe({ session, width }: { session: RemoteSession; width: number }) {
-  panel = useSideChatPanel(true, 'phone', session, width, 390);
+function Probe({ session, width, focused }: { session: RemoteSession; width: number; focused: boolean }) {
+  panel = useSideChatPanel(true, 'phone', session, width, 390, focused);
   return null;
 }
-const render = (session = main, width = 800) => act(async () => {
-  root.render(<Probe session={session} width={width} />);
+const render = (session = main, width = 800, focused = true) => act(async () => {
+  root.render(<Probe session={session} width={width} focused={focused} />);
 });
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -76,6 +76,20 @@ it('opens a known follow-up on rotation, remembers the chosen pane and restores 
   expect(panel).toBeNull();
   await render();
   expect(panel?.activeWidth).toBe(335);
+});
+
+it('remembers the active follow-up for native back without letting an unfocused route steal selection', async () => {
+  await render();
+  expect(panel?.selected.row.id).toBe(newer.id);
+  await render(child);
+  await render(newer, 800, false);
+  await render();
+  expect(panel?.selected.row.id).toBe(child.id);
+  expect(panel?.mainActive).toBe(true);
+  await render(newer);
+  await render(main, 390);
+  await render();
+  expect(panel?.selected.row.id).toBe(newer.id);
 });
 
 it('does not scan the session catalog for every update while dragging the divider', async () => {

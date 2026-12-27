@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useStableCallback } from '@/hooks/useStableCallback';
 import { buildSideChatTabs, sideChatSplit, type SideChatPanelPreferences } from './sideChatSplit';
@@ -12,7 +12,9 @@ import type { RemoteSession } from './types';
 const inactive = () => () => {};
 const empty: SideChatPanelPreferences = {};
 
-export function useSideChatPanel(enabled: boolean, deviceId: string, session: RemoteSession | null, width: number, height: number) {
+export function useSideChatPanel(
+  enabled: boolean, deviceId: string, session: RemoteSession | null, width: number, height: number, focused: boolean,
+) {
   const { t } = useTranslation();
   const parentId = session?.source === 'side-chat' ? session.parentSessionId : session?.id;
   const key = enabled && deviceId && width >= 600 && width > height && parentId
@@ -59,6 +61,11 @@ export function useSideChatPanel(enabled: boolean, deviceId: string, session: Re
     const latest = pickLatestSideChat(tabs.map(tab => tab.row));
     return tabs.find(tab => tab.row.id === latest?.id);
   }, [mainActive, prefs.selectedId, session?.id, tabs]);
+  const activeChildId = focused && !mainActive ? selected?.row.id : undefined;
+  useLayoutEffect(() => {
+    if (!activeChildId || readSideChatPanel(deviceId, key)?.panel?.selectedId === activeChildId) return;
+    update({ selectedId: activeChildId });
+  }, [activeChildId, deviceId, key, update]);
   const split = sideChatSplit(!!scope, selected?.row ?? null, width, height, prefs.width ?? null);
   if (!selected || !split || !scope) return null;
   const expanded = !!prefs.expanded;

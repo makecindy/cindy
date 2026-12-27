@@ -3555,11 +3555,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     return name && name !== deviceId ? name : null;
   })();
   const paneLayout = useSessionPaneLayout();
+  const liveScreensFocused = useIsFocused();
   const panel = useSideChatPanel(
     Platform.OS === 'ios' && !Platform.isPad && !paneLayout.persistent && !isDeviceAccessRevoked
       && !shareSelectionActive && !isSharedTaskPeer(deviceId) && !sessionManagedByHost && !currentSession?.remoteHostId
       && sideChatParent?.status !== 'deleted' && currentSession?.status !== 'deleted' && currentSession?.id === sessionId,
-    deviceId, currentSession, paneLayout.detail.width, windowDimensions.height,
+    deviceId, currentSession, paneLayout.detail.width, windowDimensions.height, liveScreensFocused,
   );
   const sidebarToggle = useSessionSidebarToggleControl();
   const { selected: wallpaper } = useWallpaper();
@@ -3687,7 +3688,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (!deferSendNavigation(switchSession)) switchSession();
   }, [closeSessionListDrawer, deferSendNavigation, navigation, queueDrawerNavigation, sessionId, t]);
   const guardedPush = useGuardedPush();
-  const liveScreensFocused = useIsFocused();
   const shortcutScope = JSON.stringify([auth.accountGeneration, deviceId, sessionId]);
   const canOpenTaskTools = !!deviceId && !!currentSession;
   const canUseLiveScreens = !!deviceId && !!currentSession && currentSession.orcaRole !== 'worker'

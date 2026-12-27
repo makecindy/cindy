@@ -1,10 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
+import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import {
   closeMobileSideChat,
   type CloseMobileSideChatParams,
   type SideChatCloseConfirmKind,
 } from '@/session/sideChatClose';
 import type { RemoteSession } from '@/session/types';
+
+vi.mock('@/debug/mobileDebugLog', () => ({ mobileDebugLog: vi.fn() }));
 
 function makeSession(overrides: Partial<RemoteSession> = {}): RemoteSession {
   return {
@@ -53,6 +56,58 @@ function makeParams(
 }
 
 describe('closeMobileSideChat', () => {
+  it('throttles redacted close failures per stage and code while preserving the original rejection', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1000);
+    const log = vi.mocked(mobileDebugLog);
+    log.mockClear();
+    const error = { code: 'DEVICE_OFFLINE', message: 'private response' };
+    const getSession = vi.fn().mockRejectedValue(error);
+    const params = makeParams({ maker: { getSession }, invokePatchMeta: vi.fn().mockRejectedValue(error) });
+    try {
+      await expect(closeMobileSideChat(params)).rejects.toBe(error);
+      await expect(closeMobileSideChat(params)).rejects.toBe(error);
+      expect(log).toHaveBeenCalledExactlyOnceWith('warn', 'device-link', 'side chat close failed',
+        { stage: 'read', code: 'SYNC_DEVICE_OFFLINE' });
+      getSession.mockResolvedValue(makeSession());
+      await expect(closeMobileSideChat(params)).rejects.toBe(error);
+      expect(log).toHaveBeenCalledTimes(2);
+      expect(log).toHaveBeenLastCalledWith('warn', 'device-link', 'side chat close failed',
+        { stage: 'write', code: 'SYNC_DEVICE_OFFLINE' });
+      now.mockReturnValue(61000);
+      await expect(closeMobileSideChat(params)).rejects.toBe(error);
+      expect(log).toHaveBeenCalledTimes(3);
+      getSession.mockRejectedValue(new Error('private detail'));
+      await expect(closeMobileSideChat(params)).rejects.toThrow('private detail');
+      expect(log).toHaveBeenLastCalledWith('warn', 'device-link', 'side chat close failed',
+        { stage: 'read', code: 'SYNC_FAILED' });
+      expect(JSON.stringify(log.mock.calls)).not.toContain('private');
+      expect(params.clearDraft).not.toHaveBeenCalled();
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('diagnoses the failed recheck without replacing the original close error', async () => {
+    const log = vi.mocked(mobileDebugLog);
+    log.mockClear();
+    const writeError = new Error('[PRECONDITION_FAILED] updated while closing');
+    const getSession = vi.fn().mockResolvedValueOnce(makeSession()).mockRejectedValueOnce({ code: 'INVOKE_TIMEOUT' });
+    const params = makeParams({ maker: { getSession }, invokePatchMeta: vi.fn().mockRejectedValue(writeError) });
+    await expect(closeMobileSideChat(params)).rejects.toBe(writeError);
+    expect(log).toHaveBeenCalledExactlyOnceWith('warn', 'device-link', 'side chat close failed',
+      { stage: 'read', code: 'SYNC_INVOKE_TIMEOUT' });
+  });
+
+  it('does not report a failure for cancellation or a successful compatibility retry', async () => {
+    const log = vi.mocked(mobileDebugLog);
+    log.mockClear();
+    await expect(closeMobileSideChat(makeParams({ confirm: async () => false }))).resolves.toBe('cancelled');
+    const invokePatchMeta = vi.fn().mockRejectedValueOnce(new Error('[INVALID_PARAMS] field not allowed in patch-meta: deleteTarget'))
+      .mockResolvedValueOnce(makeSession({ status: 'deleted' }));
+    await expect(closeMobileSideChat(makeParams({ invokePatchMeta }))).resolves.toBe('closed');
+    expect(log).not.toHaveBeenCalled();
+  });
+
   it('deletes an unpromoted side chat with deleteTarget and cleans local state', async () => {
     const params = makeParams();
     await expect(closeMobileSideChat(params)).resolves.toBe('closed');
