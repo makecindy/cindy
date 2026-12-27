@@ -188,6 +188,47 @@ it('isolates same-name cookies across local sites and fallback gateways, includi
   expect(logout.headers['set-cookie']).toEqual([`${sid!.split('=')[0]}=; Path=/; Max-Age=0`]);
 });
 
+it('keeps near-limit fallback cookies within the browser budget and never combines different updates', async () => {
+  isolated = false;
+  const name = '__Host-layout';
+  const large = 'x'.repeat(4096 - name.length - 2) + '==';
+  handler = (req, res) => {
+    if (req.url === '/set') res.setHeader('Set-Cookie', `${name}=${large}; Domain=localhost; Path=/; Secure; HttpOnly`);
+    if (req.url === '/rotate') res.setHeader('Set-Cookie', `${name}=${'z'.repeat(large.length)}; Path=/; Secure; HttpOnly`);
+    if (req.url === '/shrink') res.setHeader('Set-Cookie', `${name}=small; Path=/; Secure; HttpOnly; Max-Age=600`);
+    if (req.url === '/invalid') res.setHeader('Set-Cookie', `${name}=${large}x; Path=/; Secure; HttpOnly`);
+    if (req.url === '/clear') res.setHeader('Set-Cookie', `${name}=; Path=/; Secure; HttpOnly; Max-Age=0`);
+    res.end(req.headers.cookie ?? '');
+  };
+  const page = await openPage();
+  const visit = (path: string, stored: string[] = []) => request(page.origin + path, {
+    headers: { Cookie: [page.cookie, ...stored].join('; ') },
+  });
+  const read = async (path: string) => {
+    const headers = (await visit(path)).headers['set-cookie']!;
+    for (const header of headers) {
+      expect(header).toMatch(/^__Host-[^=]+=.*; Path=\/; Secure; HttpOnly$/);
+      expect(Buffer.byteLength(header.split(';')[0]!) - 1).toBeLessThanOrEqual(4096);
+    }
+    return headers.map((header) => header.split(';')[0]!);
+  };
+  const first = await read('/set');
+  expect(first).toHaveLength(2);
+  expect((await visit('/', [...first].reverse())).body).toBe(`${name}=${large}`);
+  const next = await read('/rotate');
+  expect((await visit('/', [first[0]!, next[1]!])).body).toBe('');
+  expect((await visit('/', [next[0]!])).body).toBe('');
+  expect((await visit('/', [first[1]!])).body).toBe('');
+  const short = (await visit('/shrink')).headers['set-cookie']!;
+  expect(short[0]).toBe(`${first[0]!.split('=')[0]}=small; Path=/; Secure; HttpOnly; Max-Age=600`);
+  expect(short[1]).toBe(`${first[1]!.split('=')[0]}=; Path=/; Secure; HttpOnly; Max-Age=0`);
+  expect((await visit('/', [short[0]!.split(';')[0]!, next[1]!])).body).toBe(`${name}=small`);
+  expect((await visit('/invalid')).headers['set-cookie']).toBeUndefined();
+  const cleared = (await visit('/clear')).headers['set-cookie']!;
+  expect(cleared.map((part) => part.split('=')[0])).toEqual(first.map((part) => part.split('=')[0]));
+  for (const part of cleared) expect(part).toContain('Max-Age=0');
+});
+
 it('follows redirects on the same server and stops those to another local port', async () => {
   handler = (req, res) => {
     const to = new URL(req.url!, siteUrl).searchParams.get('to')!;
