@@ -56,6 +56,19 @@ function fixture(eligible = false) {
   return { receipts, gateway, listen, tap, publish, state, pause };
 }
 
+function linkedUsage(agent: 'codex' | 'claude-code' | 'pi', identity: ReturnType<typeof createModelRequestIdentity>) {
+  const scope = { threadId: 'thread', turnId: 'turn' };
+  const link = agent === 'pi' ? { [MODEL_REQUEST_USAGE]: identity }
+    : { [MODEL_REQUEST_SOURCE]: agent === 'codex' ? { agent, ...scope } : { agent, messageId: 'msg' } };
+  if (agent === 'codex') {
+    captureModelResponse(sessionId, identity, scope)!({ type: 'response.completed',
+      response: { id: 'response', usage: { input_tokens: 17, output_tokens: 3, input_tokens_details: { cached_tokens: 7 } } } });
+  } else if (agent === 'claude-code') {
+    captureModelResponse(sessionId, identity)!({ type: 'message_start', message: { id: 'msg' } });
+  }
+  return { segments: [{ ...counts, ...link }] };
+}
+
 describe('request-scoped usage receipts', () => {
   it('sends only a participating optimizer its own projected Pi counts once, before turn end', async () => {
     const { listen, tap, receipts, publish } = fixture(true);
@@ -89,19 +102,36 @@ describe('request-scoped usage receipts', () => {
       tap.handleEvent({ type: 'status', source: agent, turnOrigin, data: { isRunning: true } });
       await Promise.resolve();
       const identity = await listen();
-      const scope = { threadId: 'thread', turnId: 'turn' };
-      const link = agent === 'pi' ? { [MODEL_REQUEST_USAGE]: identity }
-        : { [MODEL_REQUEST_SOURCE]: agent === 'codex' ? { agent, ...scope } : { agent, messageId: 'msg' } };
-      if (agent === 'codex') {
-        captureModelResponse(sessionId, identity, scope)!({ type: 'response.completed',
-          response: { id: 'response', usage: { input_tokens: 17, output_tokens: 3, input_tokens_details: { cached_tokens: 7 } } } });
-      } else if (agent === 'claude-code') {
-        captureModelResponse(sessionId, identity)!({ type: 'message_start', message: { id: 'msg' } });
-      }
-      tap.handleEvent({ type: 'done', source: agent, turnOrigin, data: { usage: { segments: [{ ...counts, ...link }] } } });
+      tap.handleEvent({ type: 'done', source: agent, turnOrigin, data: { usage: linkedUsage(agent, identity) } });
       tap.dispose();
       expect(receipts).toMatchObject([{ id: 'fold', payload: { data: { sessionId, requests: [{ ...counts, ...identity }] } } }]);
       expect(publish).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(['codex', 'claude-code'] as const)('settles %s usage before the other origin starts during error grace', async source => {
+    for (const kind of ['user', 'scheduler']) {
+      const { listen, tap, receipts, publish } = fixture(true);
+      const first = { source, turnOrigin: { kind } };
+      const second = { source, turnOrigin: { kind: kind === 'user' ? 'scheduler' : 'user' } };
+      tap.handleEvent({ ...first, type: 'status', data: { isRunning: true } });
+      await Promise.resolve();
+      const failed = await listen();
+      tap.handleEvent({ ...first, type: 'error', data: { isTerminal: true, usage: linkedUsage(source, failed) } });
+      tap.handleEvent({ ...first, type: 'status', data: { isRunning: false } });
+      expect(receipts).toHaveLength(0);
+      tap.handleEvent({ ...second, type: 'status', data: { isRunning: true } });
+      const next = await listen();
+      tap.handleEvent({ ...second, type: 'done', data: { usage: linkedUsage(source, next) } });
+      tap.dispose();
+      expect(receipts).toMatchObject([failed, next].map(identity => ({
+        id: 'fold', payload: { data: { requests: [{ ...identity, ...counts }] } },
+      })));
+      expect(publish.mock.calls.map(call => call[1])).toEqual(['did-turn-start', 'did-turn-end']);
+      expect(publish.mock.calls[1][2]).toMatchObject({
+        endReason: kind === 'user' ? 'error' : 'completed',
+        usage: { requests: [kind === 'user' ? failed : next] },
+      });
     }
   });
 

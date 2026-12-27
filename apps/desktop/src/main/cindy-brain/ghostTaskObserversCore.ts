@@ -1,4 +1,5 @@
 import type { AgentDeps } from '@cindy/maker-core';
+import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import type { GhostTurnUsageSegment } from '../../shared/ghost.js';
 import type { GhostOwnerScope } from './ghostOwnerScope.js';
@@ -112,13 +113,15 @@ export function createGhostSessionTapWith(ports: GhostSessionTapPorts, sessionId
     catch { ports.log.warn('model request usage projection failed'); }
   };
   let automation: GhostTurnTranslator | undefined;
-  const observeAutomation = (ev: MinimalAgentEvent) => {
-    if (readStatusIsRunning(ev) === true && !hasUsageTarget()) {
-      automation?.dispose();
-      automation = undefined;
-      return;
-    }
-    if (!automation && readStatusIsRunning(ev) !== true) return;
+  const observeAutomation = (ev: MinimalAgentEvent, starting: boolean) => {
+    if (starting) {
+      if (!hasUsageTarget()) {
+        automation?.dispose();
+        automation = undefined;
+        return;
+      }
+      translator.dispose();
+    } else if (!automation) return;
     automation ??= new GhostTurnTranslator({
       sessionId,
       get agent() { return agent; },
@@ -213,7 +216,9 @@ export function createGhostSessionTapWith(ports: GhostSessionTapPorts, sessionId
       if (ev.type === 'account_usage' && ev.source === 'pi' && !isChildReceipt) {
         deliver(normalizeTurnUsage(ev.data, undefined, { sessionId, agent: 'pi' })?.requests);
       }
-      if (!userOrigin || (isChildReceipt && !origin.isUserTurn())) observeAutomation(ev);
+      const starting = readStatusIsRunning(ev) === true && !isTurnContinuationBoundaryEvent(ev);
+      if (userOrigin && starting) automation?.dispose();
+      if (!userOrigin || (isChildReceipt && !origin.isUserTurn())) observeAutomation(ev, starting);
       if (!isUserTurn && !isPrTurn) return;
       if (isUserTurn) {
         if (state !== 'ineligible' && state !== 'pr-fallback-only') {
