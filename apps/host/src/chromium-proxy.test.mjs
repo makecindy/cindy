@@ -751,3 +751,112 @@ test('Windows concurrent request timeouts coalesce into a single ping and stop p
   assert.equal(helper.state(), 'stopped');
   assert.equal(spawned[0].sent.filter(item => item.method === 'ping').length, 1);
 });
+
+test('Windows close keeps teardown alive and releases child ref when kill emits a non-exit error', async () => {
+  const { spawned, spawnImpl } = win32StandIn({
+    ignoreDisconnect: true,
+    onKill(child, signal) {
+      if (signal === 'SIGTERM' || signal === 'SIGKILL') {
+        child.emit('error', Object.assign(new Error(`kill ${signal} EPERM`), { code: 'EPERM' }));
+      }
+      return true;
+    },
+  });
+  const helper = createChromiumProxyHelper({
+    profileDir, platform: 'win32', spawnImpl,
+    assets: () => ({ binary: 'electron', script: 'worker.cjs' }),
+  });
+  const warm = track(helper.warmUp());
+  await settle();
+  const initialUnrefs = spawned[0].unrefs;
+
+  mock.timers.tick(START_TIMEOUT_MS);
+  await settle();
+  assert.equal(warm.settled, true);
+
+  const closing = track(helper.close());
+  await settle();
+  assert.equal(closing.settled, false);
+  assert.ok(spawned[0].refs >= 1);
+
+  mock.timers.tick(500);
+  await settle();
+  assert.deepEqual(spawned[0].signals, ['SIGTERM']);
+  assert.equal(closing.settled, false, 'non-exit error must not settle teardown before SIGKILL/deadline');
+
+  mock.timers.tick(1000);
+  await settle();
+  assert.deepEqual(spawned[0].signals, ['SIGTERM', 'SIGKILL']);
+  assert.equal(closing.settled, false);
+
+  mock.timers.tick(STOP_TIMEOUT_MS - 1500);
+  await settle();
+  assert.equal(closing.settled, true);
+  assert.ifError(closing.error);
+  assert.ok(spawned[0].unrefs > initialUnrefs, 'close must release child ref before returning');
+});
+
+test('Windows IPC write exceptions preserve throttled sanitized diagnostics without leaking raw messages', async () => {
+  const warnings = [];
+  let mode = 'sync-throw';
+  const { spawned, spawnImpl } = win32StandIn({
+    ignoreDisconnect: true,
+    onSend(_child, _message, done) {
+      if (mode === 'sync-throw') {
+        throw Object.assign(new Error('sensitive https://user:secret@proxy.internal/token'), {
+          code: 'ERR_IPC_CHANNEL_CLOSED',
+        });
+      }
+      queueMicrotask(() => done?.(Object.assign(new Error('raw pipe secret detail'), { code: 'EPIPE' })));
+      return true;
+    },
+  });
+  const helper = createChromiumProxyHelper({
+    profileDir, platform: 'win32', spawnImpl,
+    assets: () => ({ binary: 'electron', script: 'worker.cjs' }),
+    logger: { warn(message, context) { warnings.push({ message, context }); } },
+  });
+
+  const warm1 = helper.warmUp();
+  spawned[0].ready();
+  await warm1;
+
+  const first = track(helper.resolveProxy('https://diag-sync.example.test/'));
+  await settle();
+  assert.equal(first.settled, true);
+  assert.ok(first.error instanceof ChromiumProxyUnavailableError);
+  assert.match(first.error.message, /write failed/);
+  assert.doesNotMatch(first.error.message, /secret|proxy\.internal/);
+  assert.equal(warnings.length, 1);
+  assert.deepEqual(warnings[0].context, {
+    reason: 'write failed',
+    phase: 'write-sync',
+    code: 'ERR_IPC_CHANNEL_CLOSED',
+  });
+  assert.doesNotMatch(JSON.stringify(warnings[0]), /secret|proxy\.internal/);
+
+  spawned[0].exit(0);
+  mock.timers.tick(FIRST_BACKOFF_MS);
+  await settle();
+
+  mode = 'async-callback';
+  const secondA = track(helper.resolveProxy('https://diag-cb-a.example.test/'));
+  const secondB = track(helper.resolveProxy('https://diag-cb-b.example.test/'));
+  await settle();
+  spawned[1].ready();
+  await settle();
+  assert.equal(secondA.settled, true);
+  assert.equal(secondB.settled, true);
+  assert.match(secondA.error?.message ?? '', /write failed/);
+  assert.match(secondB.error?.message ?? '', /write failed/);
+  assert.equal(warnings.length, 2, 'concurrent write errors in one outage must stay throttled to one warning');
+  assert.deepEqual(warnings[1].context, {
+    reason: 'write failed',
+    phase: 'write-callback',
+    code: 'EPIPE',
+  });
+  assert.doesNotMatch(JSON.stringify(warnings[1]), /secret/);
+
+  spawned[1].exit(0);
+  await helper.close();
+});
