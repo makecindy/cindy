@@ -20636,6 +20636,10 @@
       "dismissTitle": "关闭历史失败提示"
     },
     "worktreeCheckoutPending": "工作区待检出。正式检出时才会创建预留分支 {{branch}}。检出前，插件调用和外部访问受限。此时缺少工具入口，无法据此判断插件是否已安装、是否获得授权或网关是否正常。",
+    "worktreeCheckoutRecovery": "如需用 SSH 等工具查询外部信息，请在本任务中申请创建隔离副本并确认检出。工具和联网仍受任务权限限制。",
+    "worktreeCheckoutInsert": "填入检出请求",
+    "worktreeCheckoutRequest": "请申请创建隔离副本，用我指定的工具继续查询外部信息。",
+    "worktreeCheckoutInsertFailed": "未能填入请求，请在输入框可用后重试。",
     "worktreeRestoreBanner": {
       "text": "该任务的 worktree「{{name}}」已被回收（目录不存在）。",
       "textAutoRestoreFailed": "发消息时未能自动恢复 worktree「{{name}}」：{{message}}。",
