@@ -192,7 +192,7 @@ import {
   startAwayGuard,
 } from '../awayGuardService';
 import { LinuxPrivacyScreen } from '../linuxPrivacy';
-import { ipcMain, powerMonitor, screen } from 'electron';
+import { BrowserWindow, ipcMain, powerMonitor, screen } from 'electron';
 beforeEach(() => {
   resetLocalPrivacyScreenPresenceForTests();
   screen.removeAllListeners();
@@ -871,6 +871,148 @@ it.each(['closed', 'render-process-gone'] as const)(
     expect(f.masks.active).toBe(false);
   },
 );
+
+it('repositions a reconnected Mac display without a metrics event and leaves healthy masks alone', async () => {
+  usePlatform('darwin');
+  const f = fixture();
+  state.displays.push({ id: 2, bounds: { x: 1440, y: 0, width: 900, height: 1200 } });
+  await f.masks.set(true, () => true);
+  try {
+    const [first, second] = state.windows;
+    state.displays.pop();
+    await f.masks.extend();
+    state.displays.push({ id: 2, bounds: { x: -900, y: -100, width: 900, height: 1200 } });
+    await f.masks.extend();
+    expect(second.getBounds()).toEqual(state.displays[1].bounds);
+    expect(first.showInactive).toHaveBeenCalledOnce();
+    expect(state.windows).toHaveLength(2);
+    expect(f.excluded).toHaveBeenCalledExactlyOnceWith([first.id, second.id]);
+    expect(f.watch).toHaveBeenCalledOnce();
+    expect(f.stopped).not.toHaveBeenCalled();
+  } finally {
+    f.masks.stop();
+  }
+});
+
+it('moves the surviving Mac mask to the new origin when the main display is removed', async () => {
+  usePlatform('darwin');
+  const f = fixture();
+  state.displays.push({ id: 2, bounds: { x: 1440, y: 0, width: 900, height: 1200 } });
+  await f.masks.set(true, () => true);
+  try {
+    state.displays = [{ id: 2, bounds: { x: 0, y: 0, width: 900, height: 1200 } }];
+    await f.masks.recheckCoverage();
+    expect(state.windows[1].getBounds()).toEqual(state.displays[0].bounds);
+    expect(f.stopped).not.toHaveBeenCalled();
+  } finally {
+    f.masks.stop();
+  }
+});
+
+it.each([true, false])('covers a second hotplug while a Mac mask loads (first stays=%s)', async (stays) => {
+  usePlatform('darwin');
+  const f = fixture();
+  await f.masks.set(true, () => true);
+  let loaded!: () => void;
+  const load = vi.spyOn(BrowserWindow.prototype, 'loadURL').mockImplementationOnce(
+    () => new Promise<void>((resolve) => { loaded = resolve; }),
+  );
+  try {
+    state.displays.push({ id: 2, bounds: { x: 1440, y: 0, width: 900, height: 1200 } });
+    const first = f.masks.recheckCoverage();
+    await settle();
+    if (!stays) state.displays.pop();
+    state.displays.push({ id: 3, bounds: { x: -900, y: 0, width: 900, height: 1200 } });
+    const second = f.masks.recheckCoverage();
+    loaded();
+    await Promise.all([first, second]);
+    expect(state.windows).toHaveLength(3);
+    expect(state.windows[1].isDestroyed()).toBe(!stays);
+    expect(state.windows[1].showInactive).toHaveBeenCalledTimes(stays ? 1 : 0);
+    expect(state.windows[2].getBounds()).toEqual(state.displays.at(-1).bounds);
+    expect(f.excluded).toHaveBeenLastCalledWith(stays ? [1, 2, 3] : [1, 3]);
+    expect(f.stopped).not.toHaveBeenCalled();
+  } finally {
+    load.mockRestore();
+    f.masks.stop();
+  }
+});
+
+it('restores a hidden Mac mask on repeat enable without raising it above authentication', async () => {
+  usePlatform('darwin');
+  const f = fixture();
+  await f.masks.set(true, () => true);
+  try {
+    const win = state.windows[0];
+    f.masks.lowerForSystemPrompt(true);
+    configureMacMask.mockClear();
+    let visible = false;
+    win.isVisible = () => visible;
+    win.showInactive.mockImplementation(() => { visible = true; });
+    await f.masks.set(true, () => true);
+    expect(visible).toBe(true);
+    expect(configureMacMask).toHaveBeenCalledExactlyOnceWith(win, true);
+    expect(win.focus).not.toHaveBeenCalled();
+    expect(f.watch).toHaveBeenCalledOnce();
+    expect(f.monitor.stop).not.toHaveBeenCalled();
+  } finally {
+    f.masks.stop();
+  }
+});
+
+it.each(['hidden', 'bounds', 'level', 'empty'] as const)(
+  'ends Mac privacy if coverage cannot be confirmed after repair (%s)', async (failure) => {
+    usePlatform('darwin');
+    const f = fixture();
+    await f.masks.set(true, () => true);
+    const win = state.windows[0];
+    if (failure === 'hidden') win.isVisible = () => false;
+    if (failure === 'bounds') win.getBounds = () => ({ ...win.bounds, x: 1 });
+    if (failure === 'level') win.isAlwaysOnTop = () => false;
+    if (failure === 'empty') state.displays = [];
+    await expect(f.masks.set(true, () => true)).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+    expect(f.stopped).toHaveBeenCalledOnce();
+    expect(f.masks.active).toBe(false);
+    expect(f.excluded).toHaveBeenLastCalledWith([]);
+    expect(win.destroyed).toBe(true);
+  },
+);
+
+it.each([
+  { replace: false, rejectLoad: false },
+  { replace: true, rejectLoad: false },
+  { replace: false, rejectLoad: true },
+  { replace: true, rejectLoad: true },
+])('discards late Mac mask loading after stop ($replace, $rejectLoad)', async ({ replace, rejectLoad }) => {
+  usePlatform('darwin');
+  const f = fixture();
+  await f.masks.set(true, () => true);
+  let finish!: () => void;
+  const load = vi.spyOn(BrowserWindow.prototype, 'loadURL').mockImplementationOnce(
+    () => new Promise<void>((resolve, reject) => {
+      finish = () => rejectLoad ? reject(new Error('ERR_FAILED')) : resolve();
+    }),
+  );
+  try {
+    state.displays.push({ id: 2, bounds: { x: 1440, y: 0, width: 900, height: 1200 } });
+    const pending = f.masks.set(true, () => true);
+    await settle();
+    const late = state.windows[1];
+    f.masks.stop();
+    if (replace) await f.masks.set(true, () => true);
+    finish();
+    await expect(pending).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+    expect(late.isDestroyed()).toBe(true);
+    expect(late.showInactive).not.toHaveBeenCalled();
+    expect(f.stopped).not.toHaveBeenCalled();
+    expect(f.masks.active).toBe(replace);
+    expect(f.excluded).toHaveBeenLastCalledWith(replace ? [3, 4] : []);
+    expect(state.windows.filter((win) => !win.isDestroyed())).toHaveLength(replace ? 2 : 0);
+  } finally {
+    load.mockRestore();
+    f.masks.stop();
+  }
+});
 
 it('covers an added display and replaces a dead mask before removing it', async () => {
   usePlatform('darwin');
@@ -2007,3 +2149,259 @@ it.each(['reload', 'stop'] as const)('ignores drift cleanup failures after mask 
     vi.useRealTimers();
   }
 });
+
+it('covers a Mac display added while initial masks load', async () => {
+  usePlatform('darwin');
+  const f = fixture();
+  let loaded!: () => void;
+  const load = vi.spyOn(BrowserWindow.prototype, 'loadURL').mockImplementationOnce(
+    () => new Promise<void>((resolve) => { loaded = resolve; }),
+  );
+  try {
+    const pending = f.masks.set(true, () => true);
+    await settle();
+    state.displays = [
+      ...state.displays,
+      { id: 2, bounds: { x: 1440, y: 0, width: 900, height: 1200 } },
+    ];
+    loaded();
+    await pending;
+    expect(state.windows).toHaveLength(2);
+    for (const window of state.windows) {
+      expect(window.isDestroyed()).toBe(false);
+      expect(window.showInactive).toHaveBeenCalledOnce();
+    }
+    expect(f.excluded).toHaveBeenLastCalledWith([1, 2]);
+    expect(f.stopped).not.toHaveBeenCalled();
+    expect(f.masks.active).toBe(true);
+  } finally {
+    load.mockRestore();
+    f.masks.stop();
+  }
+});
+
+it('covers a Mac display added while initial input guarding starts', async () => {
+  usePlatform('darwin');
+  const f = fixture();
+  let ready!: () => void;
+  f.watch.mockImplementationOnce(
+    () => new Promise((resolve) => { ready = () => resolve(f.monitor); }),
+  );
+  try {
+    const pending = f.masks.set(true, () => true);
+    await settle();
+    state.displays = [
+      ...state.displays,
+      { id: 2, bounds: { x: 1440, y: 0, width: 900, height: 1200 } },
+    ];
+    ready();
+    await pending;
+    expect(state.windows).toHaveLength(2);
+    expect(state.windows.every((window) => !window.isDestroyed())).toBe(true);
+    expect(f.excluded).toHaveBeenLastCalledWith([1, 2]);
+    expect(f.stopped).not.toHaveBeenCalled();
+  } finally {
+    f.masks.stop();
+  }
+});
+
+it.each(['before-load', 'after-load'] as const)(
+  'keeps the replacement Mac input guard when the first guard fails during startup mask loading (%s)',
+  async (order) => {
+    usePlatform('darwin');
+    const stopped = vi.fn();
+    const monitor1 = { confirm: vi.fn(async () => {}), resume: vi.fn(async () => {}), stop: vi.fn(async () => {}) };
+    const monitor2 = { confirm: vi.fn(async () => {}), resume: vi.fn(async () => {}), stop: vi.fn(async () => {}) };
+    let failed1!: (recoverable?: boolean) => void;
+    let releaseWatch2!: () => void;
+    let watchCalls = 0;
+    const watch = vi.fn(async (
+      _onLocal: () => void,
+      onFailed: (recoverable?: boolean) => void,
+      _onPointer: () => void,
+    ) => {
+      watchCalls++;
+      if (watchCalls === 1) {
+        failed1 = onFailed;
+        state.displays = [
+          ...state.displays,
+          { id: 2, bounds: { x: 1440, y: 0, width: 900, height: 1200 } },
+        ];
+        return monitor1;
+      }
+      if (order === 'after-load') {
+        await new Promise<void>((resolve) => { releaseWatch2 = resolve; });
+      }
+      return monitor2;
+    });
+    const masks = new PrivacyScreen(vi.fn(), stopped, async () => async () => {}, watch);
+    let releaseLoad!: () => void;
+    let loads = 0;
+    const originalLoad = BrowserWindow.prototype.loadURL;
+    const load = vi.spyOn(BrowserWindow.prototype, 'loadURL').mockImplementation(function (
+      this: BrowserWindow,
+      url: string,
+    ) {
+      loads++;
+      if (loads === 2) return new Promise<void>((resolve) => { releaseLoad = resolve; });
+      return originalLoad.call(this, url);
+    });
+    try {
+      const pending = masks.set(true, () => true);
+      await settle();
+      expect(loads).toBe(2);
+      failed1(true);
+      await settle();
+      releaseLoad();
+      await settle();
+      expect(watch).toHaveBeenCalledTimes(2);
+      if (order === 'after-load') releaseWatch2();
+      await pending;
+      expect(masks.active).toBe(true);
+      expect(monitor2.stop).not.toHaveBeenCalled();
+      expect(stopped).not.toHaveBeenCalled();
+      masks.stop();
+      expect(monitor2.stop).toHaveBeenCalledOnce();
+    } finally {
+      load.mockRestore();
+      masks.stop();
+    }
+  },
+);
+
+it('ignores local input from a discarded Mac guard while a startup mask is still loading', async () => {
+  usePlatform('darwin');
+  const stopped = vi.fn();
+  const resume = vi.fn(async () => {});
+  const suspend = vi.fn(async () => resume);
+  const monitor1 = { confirm: vi.fn(async () => {}), resume: vi.fn(async () => {}), stop: vi.fn(async () => {}) };
+  const monitor2 = { confirm: vi.fn(async () => {}), resume: vi.fn(async () => {}), stop: vi.fn(async () => {}) };
+  let local1!: () => void;
+  let watchCalls = 0;
+  const watch = vi.fn(async (onLocal: () => void) => {
+    watchCalls++;
+    if (watchCalls === 1) {
+      local1 = onLocal;
+      state.displays = [
+        ...state.displays,
+        { id: 2, bounds: { x: 1440, y: 0, width: 900, height: 1200 } },
+      ];
+      return monitor1;
+    }
+    return monitor2;
+  });
+  const masks = new PrivacyScreen(vi.fn(), stopped, suspend, watch);
+  let releaseLoad!: () => void;
+  let loads = 0;
+  const originalLoad = BrowserWindow.prototype.loadURL;
+  const load = vi.spyOn(BrowserWindow.prototype, 'loadURL').mockImplementation(function (
+    this: BrowserWindow,
+    url: string,
+  ) {
+    loads++;
+    if (loads === 2) return new Promise<void>((resolve) => { releaseLoad = resolve; });
+    return originalLoad.call(this, url);
+  });
+  try {
+    const pending = masks.set(true, () => true);
+    await settle();
+    expect(loads).toBe(2);
+    local1();
+    await settle();
+    releaseLoad();
+    await pending;
+    expect(suspend).not.toHaveBeenCalled();
+    expect(resume).not.toHaveBeenCalled();
+    expect(state.confirm).not.toHaveBeenCalled();
+    expect(masks.active).toBe(true);
+  } finally {
+    load.mockRestore();
+    masks.stop();
+  }
+});
+
+it('ignores pointer wakes from a discarded Mac guard while a startup mask is still loading', async () => {
+  usePlatform('darwin');
+  const stopped = vi.fn();
+  const monitor1 = { confirm: vi.fn(async () => {}), resume: vi.fn(async () => {}), stop: vi.fn(async () => {}) };
+  const monitor2 = { confirm: vi.fn(async () => {}), resume: vi.fn(async () => {}), stop: vi.fn(async () => {}) };
+  let pointer1!: () => void;
+  let watchCalls = 0;
+  const watch = vi.fn(async (
+    _onLocal: () => void,
+    _onFailed: (recoverable?: boolean) => void,
+    onPointer: () => void,
+  ) => {
+    watchCalls++;
+    if (watchCalls === 1) {
+      pointer1 = onPointer;
+      state.displays = [
+        ...state.displays,
+        { id: 2, bounds: { x: 1440, y: 0, width: 900, height: 1200 } },
+      ];
+      return monitor1;
+    }
+    return monitor2;
+  });
+  const masks = new PrivacyScreen(vi.fn(), stopped, async () => async () => {}, watch);
+  let releaseLoad!: () => void;
+  let loads = 0;
+  const windowLoads = new Map<number, number>();
+  const originalLoad = BrowserWindow.prototype.loadURL;
+  const load = vi.spyOn(BrowserWindow.prototype, 'loadURL').mockImplementation(function (
+    this: BrowserWindow,
+    url: string,
+  ) {
+    loads++;
+    windowLoads.set(this.id, (windowLoads.get(this.id) ?? 0) + 1);
+    if (loads === 2) return new Promise<void>((resolve) => { releaseLoad = resolve; });
+    return originalLoad.call(this, url);
+  });
+  try {
+    const pending = masks.set(true, () => true);
+    await settle();
+    expect(loads).toBe(2);
+    pointer1();
+    await settle();
+    releaseLoad();
+    await pending;
+    expect(windowLoads.get(2)).toBe(1);
+    expect(masks.active).toBe(true);
+  } finally {
+    load.mockRestore();
+    masks.stop();
+  }
+});
+
+it.each(['linux', 'mac-away'] as const)(
+  'reports privacy unavailable when a mask is destroyed while input guarding starts (%s)',
+  async (mode) => {
+    usePlatform(mode === 'linux' ? 'linux' : 'darwin');
+    const monitor = { confirm: vi.fn(async () => {}), resume: vi.fn(async () => {}), stop: vi.fn(async () => {}) };
+    const watch = vi.fn(async () => {
+      state.windows[0].destroy();
+      return monitor;
+    });
+    const masks = new PrivacyScreen(
+      vi.fn(),
+      vi.fn(),
+      async () => async () => {},
+      watch,
+      mode === 'mac-away' ? { nonActivating: true } : {},
+    );
+    const mediaSourceId = vi.spyOn(BrowserWindow.prototype, 'getMediaSourceId').mockImplementation(function (
+      this: BrowserWindow,
+    ) {
+      if (this.isDestroyed()) throw new TypeError('Object has been destroyed');
+      return `window:${this.id}:0`;
+    });
+    try {
+      await expect(masks.set(true, () => true)).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+      expect(monitor.stop).toHaveBeenCalledOnce();
+      expect(masks.active).toBe(false);
+    } finally {
+      mediaSourceId.mockRestore();
+      masks.stop();
+    }
+  },
+);

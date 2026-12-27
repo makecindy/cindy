@@ -138,6 +138,7 @@ export interface HostIpcProxy {
   supports(entry: HostIpcEntry): Promise<boolean | null>;
   invoke(entry: HostIpcEntry, args: readonly unknown[], document?: CallerScope): Promise<unknown>;
   captureEvent(entry: HostIpcEntry, args: readonly unknown[], document?: CallerDocument): () => Promise<void>;
+  refreshOwner?(): Promise<boolean>;
   invalidate(): void;
 }
 
@@ -194,6 +195,11 @@ const CONTEXT_LIMIT_V2_CHANNELS = new Set([
   'maker:model-context-limit:set',
 ]);
 
+const SHARED_PREFS_V2_CHANNELS = [
+  'maker:hook-control:shared-prefs-get',
+  'maker:hook-control:shared-prefs-set',
+];
+
 const HOST_STOPPING = 'host_stopping';
 const STARTUP_AUTO_RESUME_SUMMARY = 'local-db:sessions:startup-auto-resume-summary';
 
@@ -224,7 +230,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   }
   let attaching: Promise<string | null> | null = null;
   let reattaching: Promise<string | null> | null = null;
-  let refreshing: Promise<void> | null = null;
+  let refreshing: { generation: number; instance: string | null; promise: Promise<boolean> } | null = null;
   const waitingForAcceptedWork = new Set<AbortController>();
 
   async function post(path: string, body: unknown, options: {
@@ -658,16 +664,31 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     return load;
   }
 
-  function refreshOwner(targetInstance: string | null = instanceId): Promise<void> {
-    refreshing ??= (async () => {
+  function refreshOwner(targetInstance: string | null = instanceId): Promise<boolean> {
+    if (refreshing) return refreshing.promise;
+    const generation = connectionGeneration;
+    const entry = {
+      generation,
+      instance: targetInstance,
+      promise: Promise.resolve(false),
+    };
+    entry.promise = (async () => {
       try {
         const reply = await post('/api/auth/state', null, { timeoutMs: HOST_IPC_MANIFEST_TIMEOUT_MS, instance: targetInstance });
-        if (reply.status === 200 && reply.body && typeof reply.body === 'object') deps.applyAuthState(reply.body);
+        if (reply.status === 200 && reply.body && typeof reply.body === 'object') {
+          deps.applyAuthState(reply.body);
+          return generation === connectionGeneration && targetInstance === instanceId;
+        }
+        return false;
       } catch (error) {
         deps.log?.('Host auth state refresh failed', { reason: error instanceof Error ? error.message : 'unknown' });
+        return false;
       }
-    })().finally(() => { refreshing = null; });
-    return refreshing;
+    })().finally(() => {
+      if (refreshing === entry) refreshing = null;
+    });
+    refreshing = entry;
+    return entry.promise;
   }
 
   function reattach(): Promise<string | null> {
@@ -814,6 +835,18 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         }
       }
     }
+    if (entry.channel === 'maker:provider:test-connection' && args[0] && typeof args[0] === 'object'
+        && 'kind' in args[0] && args[0].kind === 'adhoc' && 'savedProviderId' in args[0]) {
+      const extended = findHostIpcEntry(`${entry.channel}:v2`)!;
+      if (offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
+        entry = extended;
+      } else {
+        const legacy = { ...args[0] } as Record<string, unknown>;
+        delete legacy.savedProviderId;
+        delete legacy.savedModelsUrl;
+        args = [legacy];
+      }
+    }
     if (entry.channel === 'maker:provider:detect' || entry.channel === 'maker:provider:models-fetch') {
       const extended = findHostIpcEntry(`${entry.channel}:v2`)!;
       if (offered.has(extended.channel)) entry = extended;
@@ -832,6 +865,18 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     }
     if (entry.channel === 'plugin-market:reviews:v3' && !offered.has(entry.channel)) {
       entry = findHostIpcEntry('plugin-market:reviews:v2')!;
+    }
+    if (entry.channel === 'local-agent:confirmation:answer:v2' &&
+      (offered.get(entry.channel) !== hostIpcFingerprint(entry) || mismatched.has(entry.channel))) {
+      entry = findHostIpcEntry('local-agent:confirmation:answer')!;
+    }
+    if (entry.channel === 'maker:memory:tidy-status') {
+      const extended = findHostIpcEntry('maker:memory:tidy-status:v2')!;
+      if (offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) entry = extended;
+    }
+    if (entry.channel === 'maker:schedule:test-pre-run-hook') {
+      const extended = findHostIpcEntry('maker:schedule:test-pre-run-hook:v2')!;
+      if (offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) entry = extended;
     }
     if (PRICE_OVERRIDE_V2_CHANNELS.has(entry.channel)) {
       const extended = findHostIpcEntry(`${entry.channel}:v2`);
@@ -853,6 +898,26 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         if (target && typeof target === 'object' && 'agentDeviceId' in target && target.agentDeviceId != null && target.agentDeviceId !== '') {
           throw unsupported(extended ?? entry);
         }
+      }
+    }
+    if (SHARED_PREFS_V2_CHANNELS.includes(entry.channel)) {
+      const supportsSharedPrefsV2 = SHARED_PREFS_V2_CHANNELS.every(channel => {
+        const extended = findHostIpcEntry(`${channel}:v2`);
+        return extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel);
+      });
+      if (supportsSharedPrefsV2) {
+        entry = findHostIpcEntry(`${entry.channel}:v2`)!;
+      } else if (entry.channel === 'maker:hook-control:shared-prefs-set') {
+        const patch = (args[0] as { patch?: unknown } | undefined)?.patch;
+        if (patch && typeof patch === 'object' && 'worktreeMode' in patch && patch.worktreeMode !== undefined) {
+          throw unsupported(findHostIpcEntry(`${entry.channel}:v2`) ?? entry);
+        }
+      }
+    }
+    if (entry.channel === 'local-db:messages:nav-index') {
+      const extended = findHostIpcEntry('local-db:messages:nav-index:v2');
+      if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
+        entry = extended;
       }
     }
     if (isModelPageChannel(entry.channel) && [MODEL_PAGE, CANCEL_MODEL_PAGE].some(channel =>
@@ -1375,6 +1440,15 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           throw error;
         }
       };
+    },
+    async refreshOwner() {
+      const generation = connectionGeneration;
+      const targetInstance = instanceId;
+      while (refreshing && (refreshing.generation !== generation || refreshing.instance !== targetInstance)) {
+        await refreshing.promise;
+        if (connectionGeneration !== generation || instanceId !== targetInstance) return false;
+      }
+      return refreshOwner(targetInstance);
     },
     invalidate() {
       advanceConnection();

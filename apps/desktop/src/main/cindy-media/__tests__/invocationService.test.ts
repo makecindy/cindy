@@ -40,6 +40,7 @@ const mocks = vi.hoisted(() => ({
   videoConnection: vi.fn(),
   httpConnection: vi.fn(),
   pausedModel: vi.fn(),
+  guideProtocol: vi.fn(),
   resolvedGuide: vi.fn(),
   guide: vi.fn(),
   outboundFetch: vi.fn(),
@@ -50,6 +51,7 @@ const mocks = vi.hoisted(() => ({
   release: vi.fn(async () => undefined),
   confirm: vi.fn<(input: { reasons: string[] }) => Promise<boolean>>(async () => true),
   ingestMedia: vi.fn(),
+  svgPreview: vi.fn(),
   readBlob: vi.fn(),
   resolveBlob: vi.fn(),
   resolveLegacyImage: vi.fn(),
@@ -147,8 +149,10 @@ vi.mock('../providerMediaRuntime.js', async (importOriginal) => ({
   resolveProviderVideoConnection: mocks.videoConnection,
   resolveProviderHttpConnection: mocks.httpConnection,
   isProviderMediaModelPaused: mocks.pausedModel,
+  providerMediaGuideProtocol: mocks.guideProtocol,
 }));
 vi.mock('../ingest.js', () => ({ ingestMedia: mocks.ingestMedia }));
+vi.mock('../svgPreview.desktop.js', () => ({ renderSvgPreview: mocks.svgPreview }));
 vi.mock('../sharedImageCatalog.js', () => ({
   resolveSharedImageSource: mocks.sharedImageSource,
   invokeSharedImageSource: mocks.remoteInvoke,
@@ -359,6 +363,7 @@ describe('Cindy Core media invocation state and security boundary', () => {
     mocks.recordValue.mockReset().mockResolvedValue(undefined);
     mocks.captureValueTurn.mockReset().mockResolvedValue({ clientId: 'user-1' });
     mocks.pausedModel.mockReset().mockReturnValue(false);
+    mocks.guideProtocol.mockReset();
     mocks.warn.mockReset();
     mocks.activeCatalog.mockReset().mockReturnValue({ providers: [] });
     mocks.recordBilling.mockReset().mockResolvedValue(undefined);
@@ -420,6 +425,7 @@ describe('Cindy Core media invocation state and security boundary', () => {
     mocks.ingestMedia.mockReset().mockResolvedValue({
       url: `cindy-media://blobs/${'a'.repeat(64)}.png`,
     });
+    mocks.svgPreview.mockReset().mockResolvedValue(Buffer.from('rendered preview'));
     mocks.readBlob.mockReset();
     mocks.resolveBlob.mockReset().mockReturnValue({
       absPath: process.execPath,
@@ -487,6 +493,106 @@ describe('Cindy Core media invocation state and security boundary', () => {
     expect(init.method).toBe('GET');
     expect(init.headers).toBeUndefined();
     expect(mocks.ingestMedia).toHaveBeenCalledOnce();
+  });
+
+  describe('SVG results', () => {
+    const SVG = Buffer.from('<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><rect width="1" height="1"/></svg>');
+    const original = `cindy-media://blobs/${'b'.repeat(64)}.svg`;
+    const preview = `cindy-media://blobs/${'c'.repeat(64)}.png`;
+    const raster = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+    let storedSvg: Buffer | undefined;
+    const generate = async (...files: (Buffer | Response)[]) => {
+      mocks.ingestMedia.mockImplementation(async ({ mimeType, buffer, filePath }: { mimeType: string; buffer?: Buffer; filePath?: string }) => {
+        if (mimeType === 'image/svg+xml') storedSvg = buffer ?? await fs.readFile(filePath!);
+        return { url: mimeType === 'image/svg+xml' ? original : buffer?.toString() === 'rendered preview' ? preview : raster };
+      });
+      mocks.resolveBlob.mockReturnValue({ absPath: '/media/original.svg', mimeType: 'image/svg+xml', hash: 'b'.repeat(64) });
+      const { model } = setupGuideDriven(operation({ mode: 'sync', media: [{ path: ['data', '*', 'url'], encoding: 'url', kind: 'image' }] }));
+      const prepared = await callCindyMedia({ action: 'prepare', providerId: model.providerId, modelId: model.id, capability: 'image.generate' });
+      mocks.confirm.mockResolvedValue(true);
+      mocks.outboundFetch.mockResolvedValueOnce(Response.json({ data: files.map((_, index) => ({ url: `/out/${index}` })) }));
+      for (const file of files) mocks.outboundFetch.mockResolvedValueOnce(file instanceof Response ? file : new Response(new Uint8Array(file)));
+      return callCindyMedia({ action: 'request', invocationId: String(prepared.invocation_id), body: { prompt: 'an apple' } });
+    };
+
+    it('keeps the original for delivery and shows a preview', async () => {
+      const result = await generate(SVG);
+      expect(result).toMatchObject({ ok: true, status: 'complete', svg_urls: [original], svg_embeddable: true, xdt_image_urls: [preview] });
+      expect(result.hint).toContain('deliver_files');
+      expect(result.hint).toContain('改为嵌入 svg_urls');
+      expect(mocks.svgPreview).toHaveBeenCalledExactlyOnceWith('/media/original.svg');
+      const [svg, png] = mocks.ingestMedia.mock.calls.map(([params]) => params);
+      expect(svg).toMatchObject({ mimeType: 'image/svg+xml', vector: true });
+      expect(storedSvg?.equals(SVG)).toBe(true);
+      expect(png).toMatchObject({ mimeType: 'image/png' });
+      expect(png).not.toHaveProperty('vector');
+    });
+
+    it.each([
+      ['yields nothing', () => mocks.svgPreview.mockResolvedValue(null)],
+      ['fails', () => mocks.svgPreview.mockRejectedValue(new Error('no process'))],
+    ])('delivers the original without showing it when rendering a preview %s', async (_label, arrange) => {
+      arrange();
+      const result = await generate(SVG);
+      expect(result).toMatchObject({ ok: true, svg_urls: [original], svg_embeddable: false });
+      expect(result).not.toHaveProperty('xdt_image_urls');
+      expect(result.hint).toContain('deliver_files');
+      expect(result.hint).toContain('不要在回复中嵌入 svg_urls');
+    });
+
+    it('shows the raster the provider returned next to the SVG and stores no second picture', async () => {
+      expect(await generate(SVG, PNG)).toMatchObject({ ok: true, svg_urls: [original], svg_embeddable: true, xdt_image_urls: [raster] });
+      expect(mocks.ingestMedia).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not offer an SVG for display that cannot be rendered, even next to a raster', async () => {
+      mocks.svgPreview.mockResolvedValue(null);
+      const result = await generate(SVG, PNG);
+      expect(result).toMatchObject({ ok: true, svg_urls: [original], svg_embeddable: false, xdt_image_urls: [raster] });
+      expect(result.hint).toContain('不要在回复中嵌入 svg_urls');
+    });
+
+    it('keeps every picture when only some of the SVGs came with a raster or could be rendered', async () => {
+      expect(await generate(SVG, SVG, PNG)).toMatchObject({ svg_urls: [original, original], xdt_image_urls: [raster, preview, preview] });
+      mocks.svgPreview.mockResolvedValueOnce(null);
+      expect(await generate(SVG, SVG)).toMatchObject({ svg_urls: [original, original], svg_embeddable: false, xdt_image_urls: [preview] });
+    });
+
+    it('trusts the declared type only for bytes that are no other media', async () => {
+      const declared = (body: Buffer) => new Response(new Uint8Array(body), { headers: { 'content-type': 'image/svg+xml; charset=utf-8' } });
+      expect(await generate(declared(Buffer.from('<svg:svg xmlns:svg="http://www.w3.org/2000/svg"/>')))).toMatchObject({ ok: true, svg_urls: [original] });
+      expect(await generate(declared(PNG))).not.toHaveProperty('svg_urls');
+    });
+
+    it('leaves raster results unchanged', async () => {
+      const result = await generate(PNG);
+      expect(result).toMatchObject({ ok: true, xdt_image_urls: [raster] });
+      expect(result).not.toHaveProperty('svg_urls');
+      expect(mocks.svgPreview).not.toHaveBeenCalled();
+    });
+
+    it('refuses an SVG as a reference image before anything is submitted', async () => {
+      const { model } = setupGuideDriven({ ...operation({ mode: 'sync', media: [{ path: ['data', '*', 'url'], encoding: 'url', kind: 'image' }] }), capability: 'image.edit' });
+      const prepared = await callCindyMedia({ action: 'prepare', providerId: model.providerId, modelId: model.id, capability: 'image.edit' });
+      mocks.resolveBlob.mockReturnValue({ absPath: process.execPath, mimeType: 'image/svg+xml', hash: 'b'.repeat(64) });
+      mocks.readBlob.mockResolvedValue({ buffer: SVG, mimeType: 'image/svg+xml' });
+      const result = await callCindyMedia({ action: 'request', invocationId: String(prepared.invocation_id), body: { prompt: 'edit', image: original } });
+      expect(result).toMatchObject({ ok: false, errorCode: 'MEDIA_INPUT_INVALID', message: expect.stringContaining('SVG 不能作为参考图') });
+      expect(mocks.outboundFetch).not.toHaveBeenCalled();
+    });
+
+    it('refuses an SVG reference for models that go through a provider image adapter', async () => {
+      const { model, value } = setupGuideDriven({ ...operation({ mode: 'sync', media: [{ path: ['image'], encoding: 'base64', kind: 'image' }] }), capability: 'image.edit' });
+      const native = { ...model, providerId: 'gemini', guideDriven: false, imageProtocol: 'gemini' };
+      mocks.models.mockResolvedValue([native]);
+      mocks.providerModel.mockReturnValue(native);
+      mocks.resolvedGuide.mockResolvedValue({ source: 'custom', protocol: 'gemini', value });
+      const prepared = await callCindyMedia({ action: 'prepare', providerId: native.providerId, modelId: native.id, capability: 'image.edit' });
+      mocks.resolveBlob.mockReturnValue({ absPath: process.execPath, mimeType: 'image/svg+xml', hash: 'b'.repeat(64) });
+      const result = await callCindyMedia({ action: 'request', invocationId: String(prepared.invocation_id), body: { prompt: 'edit', image: original } });
+      expect(result).toMatchObject({ ok: false, errorCode: 'MEDIA_INPUT_INVALID', message: expect.stringContaining('SVG 不能作为参考图') });
+      expect(mocks.providerInvoke).not.toHaveBeenCalled();
+    });
   });
 
   it.each(['//other.example/image.png', '/\\other.example/image.png', '/\t/other.example/image.png'])(
@@ -4015,7 +4121,7 @@ describe('Cindy Core media invocation state and security boundary', () => {
       expect(succeeded.tokenhub_usage.total_tokens).not.toBe(succeeded.task.usage.total_tokens);
     });
 
-    it('企业型号暂停后不能新建或提交，暂停前提交的视频仍可轮询取回', async () => {
+    it('企业型号暂停后不能新建或提交，暂停前的视频可按原回执恢复', async () => {
       const submitted = await setupTokenhub('tokenhub-minimax-video-v2-v1', 'video_generation');
       const prepared = await callCindyMedia({ action: 'prepare', providerId: submitted.model.providerId, modelId: submitted.model.id,
         capability: submitted.capability });
@@ -4027,11 +4133,14 @@ describe('Cindy Core media invocation state and security boundary', () => {
 
       mocks.models.mockResolvedValue([]);
       mocks.providerModel.mockReturnValue(null);
+      mocks.guideProtocol.mockReturnValue(submitted.model.guideProtocol);
       mocks.pausedModel.mockImplementation((providerId: string | undefined, modelId: string) =>
         (providerId === undefined || providerId === submitted.model.providerId) && modelId === submitted.model.id);
       for (const request of [
         { action: 'prepare', providerId: submitted.model.providerId, modelId: submitted.model.id, capability: submitted.capability },
         { action: 'prepare', modelId: submitted.model.id, capability: submitted.capability },
+        { action: 'prepare', modelId: submitted.model.id, capability: submitted.capability,
+          sourceInvocationId: String(prepared.invocation_id) },
         { action: 'request', invocationId: String(prepared.invocation_id), body },
       ] as const) {
         expect(await callCindyMedia(request)).toMatchObject({ ok: false, errorCode: 'MODEL_PAUSED', outcomeKnown: true,
@@ -4040,11 +4149,108 @@ describe('Cindy Core media invocation state and security boundary', () => {
       expect(mocks.outboundFetch).toHaveBeenCalledTimes(1);
       expect(mocks.rows.get(String(prepared.invocation_id))?.state).toBe('prepared');
 
+      const recovery = { action: 'prepare', modelId: submitted.model.id, capability: submitted.capability,
+        sourceInvocationId: submitted.invocationId } as const;
+      const row = mocks.rows.get(submitted.invocationId)!;
+      const receipt = { taskId: row.taskId, responseJson: row.responseJson };
+      const recovered = await callCindyMedia(recovery);
+      expect(recovered, JSON.stringify(recovered)).toMatchObject({ ok: true, status: 'pending', next_action: 'poll',
+        source_invocation_id: submitted.invocationId });
+      const recoveredId = String(recovered.invocation_id);
+      expect(recoveredId).not.toBe(submitted.invocationId);
+      expect(receipt.taskId).toBeTruthy();
+      expect(mocks.rows.get(recoveredId)?.taskId).toBe(receipt.taskId);
+
+      mocks.httpConnection.mockReturnValueOnce({ ...submitted.connection, revision: 'changed-connection' });
+      expect(await callCindyMedia(recovery)).toMatchObject({ ok: false, errorCode: 'RECOVERY_TARGET_MISMATCH' });
+
+      Object.assign(row, { taskId: undefined, responseJson: undefined });
+      expect(await callCindyMedia(recovery)).toMatchObject({ ok: false, errorCode: 'RECOVERY_NOT_AVAILABLE' });
+      Object.assign(row, receipt);
+
+      const guideStarted = Promise.withResolvers<void>();
+      const guideReady = Promise.withResolvers<void>();
+      mocks.resolvedGuide.mockImplementationOnce(async () => {
+        guideStarted.resolve();
+        await guideReady.promise;
+        return { source: 'official', protocol: submitted.model.guideProtocol, value: submitted.guide };
+      });
+      const racingRecovery = callCindyMedia(recovery);
+      await Promise.race([guideStarted.promise, racingRecovery.then(result => {
+        throw new Error(`Expected recovery to load a Guide: ${JSON.stringify(result)}`);
+      })]);
+      const pollStarted = Promise.withResolvers<void>();
+      const pollResponse = Promise.withResolvers<Response>();
+      mocks.outboundFetch.mockImplementationOnce(() => {
+        pollStarted.resolve();
+        return pollResponse.promise;
+      });
+      const originalPoll = callCindyMedia({ action: 'poll', invocationId: submitted.invocationId });
+      try {
+        await Promise.race([pollStarted.promise, originalPoll.then(result => {
+          throw new Error(`Expected an upstream poll: ${JSON.stringify(result)}`);
+        })]);
+        expect(await callCindyMedia(recovery)).toMatchObject({ ok: false, errorCode: 'MEDIA_INVOCATION_BUSY' });
+        guideReady.resolve();
+        expect(await racingRecovery).toMatchObject({ ok: false, errorCode: 'MEDIA_INVOCATION_BUSY' });
+      } finally {
+        guideReady.resolve();
+        const task = succeeded.task as Json;
+        pollResponse.resolve(Response.json({ ...succeeded, task: { ...task, status: 'running' } }));
+        await Promise.all([originalPoll, racingRecovery]);
+      }
+      expect(mocks.rows.size).toBe(3);
+
       mocks.ingestMedia.mockResolvedValueOnce({ url: `cindy-media://blobs/${'e'.repeat(64)}.mp4` });
       mocks.outboundFetch.mockResolvedValueOnce(Response.json(succeeded))
         .mockResolvedValueOnce(new Response(MP4, { headers: { 'content-type': 'video/mp4' } }));
-      expect(await callCindyMedia({ action: 'poll', invocationId: submitted.invocationId })).toMatchObject({ ok: true, status: 'complete',
+      expect(await callCindyMedia({ action: 'poll', invocationId: recoveredId })).toMatchObject({ ok: true, status: 'complete',
         xdt_video_urls: [`cindy-media://blobs/${'e'.repeat(64)}.mp4`] });
+      expect(mocks.outboundFetch.mock.calls[2]?.[0]).toBe(mocks.outboundFetch.mock.calls[1]?.[0]);
+      expect(mocks.outboundFetch.mock.calls.filter(([, init]) => init.method === 'POST')).toHaveLength(1);
+
+      mocks.currentUserId = 'other-owner';
+      mocks.dbOwnerId = 'other-owner';
+      mocks.ownerGeneration += 1;
+      expect(await callCindyMedia(recovery)).toMatchObject({ ok: false, errorCode: 'INVOCATION_NOT_FOUND' });
+      expect(mocks.rows.size).toBe(3);
+    });
+
+    it.each([
+      { paused: true, code: 'MODEL_PAUSED', message: '企业管理员已暂停' },
+      { paused: false, code: 'MODEL_NOT_AVAILABLE', message: '已停用或不再支持' },
+    ])('参考图读取期间型号不可用时阻止提交（暂停=$paused）', async ({ paused, code, message }) => {
+      const { invocationId, model } = await setupTokenhub('tokenhub-si-image-v1', 'image_generation', (guide) => ({
+        ...guide, operations: guide.operations.filter((operation: Json) => operation.capability === 'image.edit'),
+      }));
+      const ref = `cindy-media://blobs/${'d'.repeat(64)}.png`;
+      const body = { prompt: 'edit', size: '1024x1024', response_format: 'b64_json', images: [ref] };
+      mocks.readBlob.mockImplementationOnce(async () => {
+        mocks.models.mockResolvedValue([]);
+        mocks.providerModel.mockReturnValue(null);
+        mocks.pausedModel.mockImplementation((providerId: string, modelId: string) =>
+          paused && providerId === model.providerId && modelId === model.id);
+        return { buffer: PNG, mimeType: 'image/png' };
+      });
+
+      const request = { action: 'request', invocationId, body } as const;
+      const result = await callCindyMedia(request);
+
+      expect(mocks.readBlob).toHaveBeenCalledOnce();
+      expect(mocks.pausedModel).toHaveBeenCalledWith(model.providerId, model.id);
+      expect(mocks.outboundFetch).not.toHaveBeenCalled();
+      expect(mocks.rows.get(invocationId)?.state).toBe('prepared');
+      expect(result).toMatchObject({ ok: false, outcomeKnown: true, retryable: true, message: expect.stringContaining(message) });
+      expect(result.errorCode).toBe(code);
+
+      mocks.models.mockResolvedValue([model]);
+      mocks.providerModel.mockReturnValue(model);
+      mocks.pausedModel.mockReturnValue(false);
+      mocks.readBlob.mockResolvedValueOnce({ buffer: PNG, mimeType: 'image/png' });
+      const upstream = await tokenhubFixture('upstream/si-image/generation.b64.200.json');
+      mocks.outboundFetch.mockResolvedValueOnce(Response.json(upstream));
+      expect(await callCindyMedia(request)).toMatchObject({ ok: true, status: 'complete' });
+      expect(mocks.outboundFetch).toHaveBeenCalledExactlyOnceWith(expect.any(String), expect.objectContaining({ method: 'POST' }));
     });
 
     it('MiniMax 视频成功后按 Guide 的完整主机名下载结果', async () => {

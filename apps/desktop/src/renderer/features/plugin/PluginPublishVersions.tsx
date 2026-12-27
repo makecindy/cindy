@@ -296,6 +296,7 @@ function VersionIntroduction({ content, icon, iconSha256, id }: {
             iconContainerRef={cachedIcon.containerRef}
             iconDataUrl={cachedIcon.iconDataUrl}
             placeholderIconDataUrl={cachedIcon.placeholderIconDataUrl}
+            iconAbsent={cachedIcon.iconAbsent}
             iconId={id}
             iconName={content.name}
             size="sm"

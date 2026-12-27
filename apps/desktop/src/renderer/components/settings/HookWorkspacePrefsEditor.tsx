@@ -13,8 +13,11 @@ import { MODEL_GROUPS_DEFAULTS, type ModelGroupSelection } from '../../../shared
 import { useModelRouteDevices } from '@/hooks/useModelRouteDevices';
 import { usePickerPluginEngines } from '@/hooks/usePickerPluginEngines';
 import { useSettingsTarget } from './settingsTarget';
+import { imBotSettings } from './ImBotSection.settings-search';
+import { useSettingDefinition } from './useSettingDefinition';
 import { agentDeviceModelMemoryAccessors } from '@/state/agentDeviceModelMemory';
 import { PermissionSelector } from '@/components/new-chat/PermissionSelector';
+import { Select } from '@/components/ui/select';
 import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
   PLUGIN_ENGINE_FALLBACK_PERMISSION_MODES,
@@ -28,10 +31,11 @@ import {
   getProviderModelFast,
   setProviderModelFast,
 } from '@/state/providerModelMemory';
-import type {
-  HookPrefsPatch,
-  HookWorkspacePrefs,
-  HookWorkspaceProviderSourceEntry,
+import {
+  HOOK_CHAT_WORKSPACE_ALIAS,
+  type HookPrefsPatch,
+  type HookWorkspacePrefs,
+  type HookWorkspaceProviderSourceEntry,
 } from '../../../shared/hookControlIpc';
 import type { ImDefaultSettingsState } from '../../../shared/imDefaultSettings';
 import { isPluginEngineEffort } from '../../../shared/pluginEngines';
@@ -285,6 +289,7 @@ export function WorkspacePrefsEditor({
   modelOnly?: boolean;
 }) {
   const { t } = useTranslation();
+  const projectsSetting = useSettingDefinition(imBotSettings.projects, t);
   const { deviceId: targetDeviceId } = useSettingsTarget();
   const prefs = state.prefsFor(alias);
   const providerSource = state.providerSourceFor(alias);
@@ -531,6 +536,36 @@ export function WorkspacePrefsEditor({
           }}
         />
       </PrefsField>}
+      {modelOnly || alias === HOOK_CHAT_WORKSPACE_ALIAS ? null : (
+        <PrefsField label={t('settings.tina.prefs.worktreeModeLabel')} className="basis-[148px]">
+          <Select
+            {...projectsSetting.controlProps}
+            size="compact"
+            width="full"
+            label={`${t('settings.tina.prefs.worktreeModeLabel')} · ${alias}`}
+            value={prefs.worktreeMode === 'direct' ? 'direct' : 'on-demand'}
+            disabled={disabled}
+            options={[
+              {
+                value: 'on-demand',
+                label: t('settings.tina.prefs.worktreeModeOnDemand'),
+                description: t('settings.tina.prefs.worktreeModeOnDemandHint'),
+              },
+              {
+                value: 'direct',
+                label: t('settings.tina.prefs.worktreeModeDirect'),
+                description: t('settings.tina.prefs.worktreeModeDirectHint'),
+              },
+            ]}
+            onValueChange={(next) => {
+              const value = next === 'direct' ? 'direct' : null;
+              if ((prefs.worktreeMode ?? null) !== value) {
+                void state.applyPatch(alias, { worktreeMode: value });
+              }
+            }}
+          />
+        </PrefsField>
+      )}
     </div>
   );
 }

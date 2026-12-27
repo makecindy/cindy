@@ -56,7 +56,8 @@ export async function reconcileSetupSelection(input: SetupApplyInput, deps: Setu
     if (keys.has(item.key) && item.state === 'ready' && item.localTransfer && execution.pending(item.key)) {
       let resumed = false;
       try {
-        resumed = await execution.resume(item.key, async () => !await deps.findSkill(item.name));
+        resumed = await execution.resume(item.key, async () =>
+          !await deps.findSkill(item.name, snapshot.skills.find((candidate) => candidate.name === item.name)));
       } catch {
         await execution.check();
       }
@@ -69,7 +70,7 @@ export async function reconcileSetupSelection(input: SetupApplyInput, deps: Setu
     let disable: string | null = null;
     const finishDisable = !item.enabledOnSource && input.keys.has(item.key) && execution.importedAwaitingDisable(item.key);
     await reconcile(item.key, target, async () => {
-      const skill = await deps.findSkill(item.name);
+      const skill = await deps.findSkill(item.name, snapshot.skills.find((candidate) => candidate.name === item.name));
       const unversionedLocal = item.catalogScope === null && item.version === null;
       if (!skill || skill.catalogScope !== item.catalogScope || !(skill.version === item.version || unversionedLocal)) return false;
       if (skill.enabled === item.enabledOnSource) return true;

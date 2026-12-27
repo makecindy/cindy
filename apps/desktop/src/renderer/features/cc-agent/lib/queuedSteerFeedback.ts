@@ -36,3 +36,26 @@ export function watchQueuedSteer(
 
   return cancel;
 }
+
+export function settleQueuedSteerWatch(
+  active: Map<string, () => void>,
+  clientId: string,
+  cancel: () => void,
+  pending: Promise<boolean>,
+): Promise<boolean> {
+  const stop = () => {
+    if (active.get(clientId) !== cancel) return;
+    cancel();
+    active.delete(clientId);
+  };
+  return pending.then(
+    (ok) => {
+      if (!ok) stop();
+      return ok;
+    },
+    () => {
+      stop();
+      return false;
+    },
+  );
+}

@@ -347,4 +347,26 @@ describe('Windows attachment fetching', () => {
       expect(passthrough).toHaveBeenLastCalledWith({ kind: 'file', url: source, previewable: false }, { front: true, signal });
     }
   });
+
+  it('routes file payloads identified as audio by title or source path with kind audio', async () => {
+    const signal = new AbortController().signal;
+    const resolve = vi.fn(async () => ({
+      url: 'http://127.0.0.1:41234/' + 'a'.repeat(43),
+      ossKey: '',
+      mimeType: 'audio/mpeg',
+      size: 1024,
+      expiresAt: '2099-01-01T00:00:00Z',
+      previewable: true,
+    }));
+    await resolveAttachmentPreviewSource(buildFilePayload('voice.mp3', 'D:\\audio\\voice.mp3'), resolve, signal);
+    expect(resolve).toHaveBeenLastCalledWith(
+      { kind: 'audio', url: `xdt-file://open?path=${encodeURIComponent('D:\\audio\\voice.mp3')}`, previewable: false },
+      { front: true, signal },
+    );
+    await resolveAttachmentPreviewSource(buildFilePayload('recording', 'xdt-file://open?path=%2Faudio%2Fclip.flac'), resolve, signal, true);
+    expect(resolve).toHaveBeenLastCalledWith(
+      { kind: 'audio', url: 'xdt-file://open?path=%2Faudio%2Fclip.flac', previewable: false },
+      { front: true, signal, forceRefresh: true },
+    );
+  });
 });

@@ -9,9 +9,9 @@ import { OfficialSkillBadge } from './components/OfficialSkillBadge';
 
 import * as Dialog from '@radix-ui/react-dialog';
 import { AlertCircle, AlertTriangle, ArrowUp, Bot, CheckCircle, ChevronDown, ChevronRight, Clock3, Folder, FolderOpen, Globe, type LucideIcon, Package, Pencil, Save, Search, SquareTerminal, Upload, X } from 'lucide-react';
-import { type CSSProperties, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type CSSProperties, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { UNSAFE_DataRouterContext, useBlocker, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 
 import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
@@ -25,7 +25,12 @@ import { createLogger } from '@/lib/logger';
 import { buildFence, detectRenderable } from '@/lib/textPreview';
 import { toast } from '@/lib/toast';
 import { useAuth } from '@/contexts/AuthContext';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerIdCurrent } from '@/contexts/dataOwnerGeneration';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  isDataOwnerIdCurrent,
+  subscribeDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { cn } from '@/lib/utils';
 import { rememberCreatedTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
 import { resolveDirectLocalSessionDefaults } from '@/features/cc-agent/lib/directLocalSessionDefaults';
@@ -926,9 +931,50 @@ function FileTreeRow({ entry, parentDir, depth, currentPath, onSelectFile }: Fil
   );
 }
 
+function isEditOwnerActive(owner: ReturnType<typeof getDataOwnerGeneration>): boolean {
+  return isDataOwnerGenerationCurrent(owner)
+    || (owner.dataOwnerId !== null && isDataOwnerIdCurrent(owner));
+}
+
+function UnsavedEditDataRouterBlocker({
+  active,
+  ownerRef,
+  requestLeave,
+}: {
+  active: boolean;
+  ownerRef: { current: ReturnType<typeof getDataOwnerGeneration> };
+  requestLeave: () => Promise<boolean>;
+}) {
+  const requestLeaveRef = useRef(requestLeave);
+  requestLeaveRef.current = requestLeave;
+  const blocker = useBlocker(({ currentLocation, nextLocation }) => {
+    if (!isEditOwnerActive(ownerRef.current)) return false;
+    return (
+      active &&
+      (currentLocation.pathname !== nextLocation.pathname ||
+        currentLocation.search !== nextLocation.search)
+    );
+  });
+
+  useEffect(() => {
+    if (blocker.state !== 'blocked') return;
+    let current = true;
+    const settle = (allowed: boolean) => {
+      if (!current) return;
+      current = false;
+      if (allowed && isEditOwnerActive(ownerRef.current)) blocker.proceed();
+      else blocker.reset();
+    };
+    void requestLeaveRef.current().then(settle, () => settle(false));
+    return () => { current = false; };
+  }, [blocker, ownerRef]);
+
+  return null;
+}
+
 export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstalled }: {
   entryOverride?: SkillhubSkill;
-  renderNavigation?: (beforeLeave: () => Promise<boolean>, disabled: boolean) => ReactNode;
+  renderNavigation?: (beforeLeave: (() => Promise<boolean>) | undefined, disabled: boolean) => ReactNode;
   onUninstalled?: () => void;
 } = {}) {
   const { t } = useTranslation();
@@ -970,13 +1016,8 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
 
   const goBack = async () => {
     if (editMode) {
-      if (dirty) {
-        const ok = await confirm({
-          title: t('skillhub.detail.discardDialog.title'),
-          description: t('skillhub.detail.discardDialog.description'),
-          confirmText: t('skillhub.detail.discardDialog.confirm'),
-          cancelText: t('skillhub.detail.discardDialog.cancel'),
-        });
+      if (dirty || saving) {
+        const ok = await requestLeaveEditMode();
         if (!ok) return;
       }
       setEditMode(false);
@@ -1339,10 +1380,16 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
     }
   }, [entry, confirm, t, target]);
 
-  const [viewingPath, setViewingPath] = useState<string | null>(entry?.mdPath ?? null);
+  const entryId = entry?.id ?? null;
+  const entryMdPath = entry?.mdPath ?? null;
+  const [viewingPath, setViewingPath] = useState<string | null>(entryMdPath);
   useEffect(() => {
-    setViewingPath(entry?.mdPath ?? null);
-  }, [entry]);
+    setViewingPath(entryMdPath);
+    setEditMode(false);
+    setDirty(false);
+    setSaveError(null);
+    initialRawRef.current = '';
+  }, [entryId, entryMdPath]);
 
   const [liveFiles, setLiveFiles] = useState<SkillhubFileEntry[] | null>(null);
   const liveFilesRequest = useMemo(() => {
@@ -1481,16 +1528,36 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
     }
   }, [createSession, diagnosisStarting, entry, navigate, t, target === null]);
 
+  const router = useContext(UNSAFE_DataRouterContext);
+  const editOwnerRef = useRef(getDataOwnerGeneration());
+  const leaveConfirmRef = useRef<{ promise: Promise<boolean>; controller: AbortController } | null>(null);
+  useEffect(() => {
+    const unsubscribe = subscribeDataOwnerGeneration(() => {
+      if (!isEditOwnerActive(editOwnerRef.current)) leaveConfirmRef.current?.controller.abort();
+    });
+    return () => {
+      unsubscribe();
+      leaveConfirmRef.current?.controller.abort();
+    };
+  }, []);
+
   const requestLeaveEditMode = useCallback(async (): Promise<boolean> => {
-    if (!editMode || !dirty) return true;
-    const ok = await confirm({
+    if (!editMode || (!dirty && !saving)) return true;
+    if (leaveConfirmRef.current) return leaveConfirmRef.current.promise;
+    const controller = new AbortController();
+    const promise = confirm({
       title: t('skillhub.detail.discardDialog.title'),
       description: t('skillhub.detail.discardDialog.description'),
       confirmText: t('skillhub.detail.discardDialog.confirm'),
       cancelText: t('skillhub.detail.discardDialog.cancel'),
-    });
-    return ok;
-  }, [editMode, dirty, confirm, t]);
+    }, controller.signal);
+    leaveConfirmRef.current = { promise, controller };
+    try {
+      return await promise;
+    } finally {
+      if (leaveConfirmRef.current?.controller === controller) leaveConfirmRef.current = null;
+    }
+  }, [editMode, dirty, saving, confirm, t]);
 
   const handleSelectFile = useCallback(async (filePath: string) => {
     const ok = await requestLeaveEditMode();
@@ -1511,6 +1578,7 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
         return;
       }
       initialRawRef.current = res.content ?? '';
+      editOwnerRef.current = getDataOwnerGeneration();
       setEditMode(true);
       setDirty(false);
     } catch (err) {
@@ -1990,7 +2058,14 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
         )}
         </>}
       />
-      {renderNavigation?.(requestLeaveEditMode, saving || marketActionRunning)}
+      {router && (
+        <UnsavedEditDataRouterBlocker
+          active={editMode && (dirty || saving)}
+          ownerRef={editOwnerRef}
+          requestLeave={requestLeaveEditMode}
+        />
+      )}
+      {renderNavigation?.(router ? undefined : requestLeaveEditMode, saving || marketActionRunning)}
 
       {editMode && saveError && (
         <div className="shrink-0 pl-3 pr-8 pt-4">

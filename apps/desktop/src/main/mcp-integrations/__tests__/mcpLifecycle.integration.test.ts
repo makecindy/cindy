@@ -116,7 +116,7 @@ describe('MCP bridge lifecycle accumulation probe', () => {
           mcpBridge: { token, servers: SERVER_NAMES.map(name => ({
             name, url: withMcpRouteIdentity(bridge.url(name), { sessionId, sessionInstanceId }),
           })) },
-          closeSessionInstance: () => bridge.closeSessionInstance(sessionInstanceId),
+          closeSessionInstance: () => bridge.closeSessionInstance(sessionInstanceId, 'task'),
         };
       },
     });

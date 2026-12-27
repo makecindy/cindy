@@ -245,8 +245,7 @@ export function connectionTestCanUseSaved(
   baseline: SavedProviderProbeBaseline,
   authMode: CustomProviderAuthMode,
 ): boolean {
-  if (authMode !== baseline.authMode) return false;
-  if (form.baseUrl.trim() !== baseline.baseUrl.trim()) return false;
+  if (!modelFetchCanReuseSavedCredentials(form, baseline, authMode)) return false;
   if (form.requestPath.trim() !== baseline.requestPath.trim()) return false;
   if (form.wireProtocol !== baseline.wireProtocol) return false;
   if ((form.catalogPresetId ?? null) !== (baseline.catalogPresetId ?? null)) return false;

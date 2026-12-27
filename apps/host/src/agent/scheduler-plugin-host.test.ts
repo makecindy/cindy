@@ -153,6 +153,7 @@ async function setupHost(t: test.TestContext) {
       modelGroupStart: { prepare: async () => null, canRoute: async () => false, exists: async () => false },
       resolveBoundModelGroup: async () => ({ kind: 'missing' as const }),
       commitBoundModelGroupDecision: () => {},
+      remoteSourceName: () => null,
       applyPiModelSelectionUnderLock: async () => ({ status: 'applied' as const }),
       readAutoReviewHistory: async () => [],
       scriptBroker: { call: async () => ({}) },
