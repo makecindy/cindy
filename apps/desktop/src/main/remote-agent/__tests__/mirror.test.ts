@@ -1284,9 +1284,13 @@ describe('shadow on the other computer', () => {
     const outer = path.join(root, 'outer', ...Array<string>(LEGACY_WORKSPACE_SEGMENTS.length - levels).fill('nested'));
     const project = Array.from({ length: levels }, (_, index) => `d${index}`)
       .reduce((dir, name) => path.join(dir, name), outer);
+    const home = path.join(root, 'home');
+    write(path.join(home, '.claude', 'imports'), 'personal import');
     const ancestorNote = path.join(outer, 'shared', 'notes.md');
     write(path.join(project, 'probe.txt'), 'deep probe');
-    write(path.join(project, 'CLAUDE.md'), `project rules\nsee ${ancestorNote}\n`);
+    const original = `project rules\nsee ${ancestorNote}\n`;
+    const ref = '../'.repeat(levels) + 'imported.md';
+    write(path.join(project, 'CLAUDE.md'), `${original}@${ref},\n\`@${ref}\`\n`);
     write(path.join(project, '.claude', 'rules', 'imports.md'), `@${path.join(outer, 'd0', 'mapped-import.md')}\n@${path.join(outer, 'imported.md')}\n`);
     const mappedRule = active === 'expanded' ? 'AGENTS.md' : 'CLAUDE.md';
     write(path.join(outer, 'd0', mappedRule), 'mapped ancestor\n');
@@ -1297,7 +1301,8 @@ describe('shadow on the other computer', () => {
       write(path.resolve(project, '../'.repeat(15), 'CLAUDE.md'), 'level 15');
     }
     write(path.join(outer, 'd0', 'mapped-import.md'), 'mapped import\n');
-    write(path.join(outer, 'imported.md'), 'container import\n');
+    write(path.join(outer, 'imported.md'), 'container import\n@nested/detail.txt\n@d0/mapped-import.md\n');
+    write(path.join(outer, 'nested', 'detail.txt'), 'nested import');
     const controllerKey = createHash('sha256').update('controller-1').digest('hex').slice(0, 16);
     if (resume) {
       const store = createWorkspaceLayoutStore(path.join(root, 'host', 'workspace-layouts'), () => {});
@@ -1305,12 +1310,12 @@ describe('shadow on the other computer', () => {
       await store.flush();
     }
     const inputs: HostedStartInput[] = [];
-    let stop!: () => void;
-    const stopped = new Promise<void>((resolve) => { stop = resolve; });
     const host = createRemoteAgentHost({
       isAgentAvailable: () => true,
       startHosted: async (input) => {
         inputs.push(input);
+        let stop!: () => void;
+        const stopped = new Promise<void>((resolve) => { stop = resolve; });
         return {
           ...idleHandle(input),
           async close() { stop(); },
@@ -1330,13 +1335,13 @@ describe('shadow on the other computer', () => {
       runsRoot: path.join(root, 'host'),
     });
     const forwarded = new Set<number>();
-    const handle = await startRemoteAgentSession('claude-code', {
+    const open = (resumeSessionId?: string) => startRemoteAgentSession('claude-code', {
       sessionId: `deep-workspace-lookups-${active}`,
       workingDir: project,
       model: 'claude-opus',
       userPrompt: `inspect ${ancestorNote}`,
       permissionMode: 'default',
-      ...(resume ? { resumeSessionId: 'sdk-1' } : {}),
+      ...(resumeSessionId ? { resumeSessionId } : {}),
     }, {
       invoke: async (args) => {
         const request = JSON.parse(JSON.stringify(args[0])) as { op: string };
@@ -1354,16 +1359,22 @@ describe('shadow on the other computer', () => {
       prepareMcp: async () => ({ servers: new Map(), dispose() {} }),
       collectProjectFiles: collectProjectInstructionFiles,
       collectAncestorFiles: collectAncestorInstructionFiles,
-      collectImports: collectInstructionImports,
+      collectImports: (input) => collectInstructionImports(input, { env: {}, home }),
       collectPersonal: async () => ({
-        personal: { instructions: `personal at ${ancestorNote}`, files: [] },
+        personal: { memory: '@imports', instructions: `personal at ${ancestorNote}`, files: [] },
         roots: [],
       }),
       collectAncestorMarkers,
       isGitRepo: async () => false,
       newId: randomUUID,
     });
-    const [input] = inputs;
+    const first = await open(resume ? 'sdk-1' : undefined);
+    const instructions = (dir: string) => fs.readFileSync(path.join(dir, 'CLAUDE.md'), 'utf8');
+    const initial = instructions(inputs[0].shadowDir);
+    await first.close({ reason: 'navigation' });
+    const handle = await open('sdk-1');
+    const input = inputs[1];
+    expect(instructions(input.shadowDir)).toBe(initial);
     const up = (from: string, count: number): string => {
       let dir = from;
       for (let index = 0; index < count; index += 1) dir = path.dirname(dir);
@@ -1372,7 +1383,24 @@ describe('shadow on the other computer', () => {
     const containerDir = path.join(input.mirrorRoot, 'workspace');
     const activeSegments = path.relative(containerDir, input.shadowDir).split(path.sep);
     expect(activeSegments).toHaveLength(levels);
-    expect(fs.readFileSync(path.join(input.shadowDir, 'CLAUDE.md'), 'utf8')).toBe(`project rules\nsee ${ancestorNote}\n`);
+    const read = (file: string) => fs.readFileSync(file, 'utf8');
+    const session = path.dirname(input.mirrorRoot);
+    expect(read(path.join(session, 'CLAUDE.md'))).toBe('@imports');
+    expect(read(path.join(session, 'imports'))).toBe('personal import');
+    const remote = read(path.join(input.shadowDir, 'CLAUDE.md'));
+    const rewritten = remote.match(/^@(.+),$/m)![1];
+    expect(remote).toBe(`${original}@${rewritten},\n\`@${ref}\`\n`);
+    const copy = path.resolve(input.shadowDir, rewritten);
+    expect(copy).not.toBe(path.join(containerDir, 'imported.md'));
+    expect(path.extname(copy)).toBe('.md');
+    const nested = path.resolve(path.dirname(copy), read(copy).match(/^container import\n@(.+)$/m)![1]);
+    expect(path.extname(nested)).toBe('.txt');
+    expect(read(nested)).toBe('nested import');
+    const mapped = path.resolve(path.dirname(copy), read(copy).trim().split('\n')[2].slice(1));
+    expect(mapped).toBe(path.join(up(input.shadowDir, levels - 1), 'mapped-import.md'));
+    const rules = path.join(input.shadowDir, '.claude', 'rules');
+    const refs = read(path.join(rules, 'imports.md')).trim().split('\n').map(line => path.resolve(rules, line.slice(1)));
+    expect(refs).toEqual([path.join(up(input.shadowDir, levels - 1), 'mapped-import.md'), copy]);
     expect(input.personalInstructions).toBe(`personal at ${ancestorNote}`);
     expect(input.options.userPrompt).toBe(`inspect ${ancestorNote}`);
     const mappedAncestorDir = up(input.shadowDir, levels - 1);
