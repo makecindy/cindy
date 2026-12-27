@@ -2635,7 +2635,6 @@ export class PiAgent extends BaseAgent {
       return !native || !native.models.some((candidate) => candidate.id === nativeModel);
     };
     if (explicitByomUnresolvable(opts.providerId, opts.model, nativeResolveFailed)) {
-      // A leased OpenAI pool keeps its own provider ID even if discovery drops the model during startup.
       const native = nativeProviderForSource(opts.providerId);
       if (opts[NATIVE_SUBSCRIPTION_ACCOUNT] && native?.api === 'openai-codex-responses') {
         throw catalogMiss(opts.model);
