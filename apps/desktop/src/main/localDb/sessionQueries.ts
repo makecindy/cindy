@@ -11,8 +11,9 @@ import { imBindings, sessions } from './schema';
 import { ordinaryTaskSourceFilter } from './sessionVisibility.js';
 import { SESSION_LIST_IM_CHANNEL_SQL } from './sessionListProjection.sql';
 import { LIST_PREVIEW_EXTRACT_SQL, LATEST_VISIBLE_PREVIEW_FILTER_SQL } from './sessionListProjection';
-import { sessionToCamel, type SessionRowWithCount } from './mapper';
+import { finalizePlainPreview, sessionToCamel, type SessionRowWithCount } from './mapper';
 import { withSyncReadBatch } from '../readBatchScope.js';
+import { markMainLoopOperation } from '../diagnostics/eventLoopLagMonitorCore.js';
 import { projectSessionContextWindow, type ContextWindowSession } from '../../shared/sessionContextWindow';
 
 const OUTER_SESSION_ID_SQL = sql`${sql.identifier('sessions')}.${sql.identifier('id')}`;
@@ -68,6 +69,7 @@ const LATEST_MSG_ROLE_SQL = sql<string | null>`(
 )`.as('latest_message_role');
 
 export interface SessionListRow {
+  preparedPreview?: string | null;
   archivedSchedule?: { id: string; name: string } | null;
   session: typeof sessions.$inferSelect;
   messageCount: number;
@@ -119,6 +121,7 @@ function hideSilentGroupPreview(row: SessionListRow, isSilent: ReturnType<typeof
 
 export function flattenSessionReadRow(row: SessionListRow): SessionRowWithCount {
   return { ...row.session, ...(row.archivedSchedule !== undefined ? { archivedSchedule: row.archivedSchedule } : {}), pluginSessionJson: row.pluginSessionJson,
+    preparedPreview: row.preparedPreview,
     ...(row.imChannel ? { imChannel: row.imChannel } : {}),
     ...(row.orcaLeadSessionId ? { orcaLeadSessionId: row.orcaLeadSessionId } : {}),
     companion: parseHistoryCompanion(row.companionJson),
@@ -131,6 +134,26 @@ export function projectSessionReadResult(
   resolve?: (session: ContextWindowSession) => number | null,
 ) {
   return { ...sessionToCamel(projectSessionContextWindow(row, resolve)), localAppToolPolicy: localAppToolPolicy(row.id) };
+}
+
+// Parse cold Markdown previews before entering the synchronous owner-scoped read batch.
+// Never keep that batch open across an event loop turn.
+export async function prepareSessionListPreviews(rows: readonly SessionListRow[], assertCurrent: () => void): Promise<void> {
+  if (!rows.length) return;
+  markMainLoopOperation('sessions:list:preview');
+  let sliceStart = performance.now();
+  for (let i = 0; i < rows.length; i++) {
+    if (i > 0 && (i % 64 === 0 || performance.now() - sliceStart >= 16)) {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      assertCurrent();
+      markMainLoopOperation('sessions:list:preview');
+      sliceStart = performance.now();
+    }
+    const row = rows[i]!;
+    row.preparedPreview = row.session.listPreview
+      ? finalizePlainPreview(row.session.listPreview, row.session.listPreviewRole)
+      : finalizePlainPreview(row.latestMessageExtract, row.latestMessageRole);
+  }
 }
 
 export function projectSessionListRows(

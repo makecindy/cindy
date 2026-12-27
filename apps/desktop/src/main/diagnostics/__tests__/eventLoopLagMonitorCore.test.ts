@@ -194,6 +194,34 @@ describe('eventLoopLagMonitorCore', () => {
     monitor.stop();
   });
 
+  it('keeps the suppressed stall sample and tags when the cooldown ends after recovery', () => {
+    let now = 10_000;
+    const logger = { info: vi.fn(), warn: vi.fn() };
+    const monitor = createEventLoopLagMonitor({
+      logger, now: () => now,
+      createHistogram: () => ({ enable: vi.fn(), disable: vi.fn(), reset: vi.fn(), max: 0, percentile: () => 0 }),
+    });
+    try {
+      now += 12_670;
+      vi.advanceTimersByTime(500);
+      markMainLoopOperation('db-rpc:query', now);
+      now += 14_000;
+      vi.advanceTimersByTime(500);
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+      for (let i = 0; i < 32; i++) {
+        markMainLoopOperation(`timer:recovered-${i}`, now);
+        now += 500;
+        vi.advanceTimersByTime(500);
+      }
+      expect(logger.warn).toHaveBeenCalledTimes(2);
+      expect(logger.warn.mock.calls[1]![1]).toMatchObject({
+        lagMs: 13_500, driftMs: 13_500, suppressedEvents: 1, recentTags: ['db-rpc:query'],
+      });
+    } finally {
+      monitor.stop();
+    }
+  });
+
   it('bounds and expires operation tags while rejecting unsafe characters', () => {
     for (let i = 0; i < 12; i += 1) {
       markMainLoopOperation(`op-${i}`, 10_000 + i * 100);

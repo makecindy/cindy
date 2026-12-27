@@ -3,6 +3,7 @@ import { activeCompanionCloud } from '../../companion-cloud/runtime.js';
 import type { DbClient } from '../client/DbClient.js';
 import { searchConversations, type ConversationSearchHostScope } from '../conversationSearch.js';
 import { sessionToCamel } from '../mapper.js';
+import { prepareSessionListPreviews, type SessionListRow } from '../sessionQueries.js';
 import { withSyncReadBatch } from '../../readBatchScope.js';
 import { botProfiles, botSessionLinks, sessions } from '../schema.js';
 import { throwIpcError } from '../../utils/ipcValidate.js';
@@ -22,9 +23,14 @@ export async function readCompanionHistory(owner: Owner, botId: string) {
     .where(and(eq(botSessionLinks.botId, botId), eq(botSessionLinks.role, 'history')))
     .orderBy(desc(botSessionLinks.archivedAt)).all();
   owner.assertCurrent();
+  const history: SessionListRow[] = rows.map(({ session }) => ({
+    session, messageCount: 0, latestMessageExtract: null, latestMessageRole: null,
+  }));
+  await prepareSessionListPreviews(history, () => owner.assertCurrent());
+  owner.assertCurrent();
   return withSyncReadBatch(() =>
-    rows.map(({ session }) => sessionToCamel({
-      ...session, messageCount: 0, latestMessageContent: null, latestMessageRole: null,
+    history.map(({ session, preparedPreview }) => sessionToCamel({
+      ...session, messageCount: 0, preparedPreview,
     })),
   );
 }
