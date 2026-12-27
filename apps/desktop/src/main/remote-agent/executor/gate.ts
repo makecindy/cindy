@@ -19,7 +19,14 @@ export type ExecutorGateMode = 'full' | 'plan' | 'normal' | 'readonly';
 export type ExecutorAction =
   | { kind: 'read'; path: string; scope?: 'tree'; exactFileApproval?: true }
   | { kind: 'write'; path: string }
-  | { kind: 'exec'; command: string; cwd: string; shell?: CatastrophicDeleteShell }
+  | {
+    kind: 'exec';
+    command: string;
+    cwd: string;
+    shell?: CatastrophicDeleteShell;
+    program?: 'unfamiliar' | 'unverified';
+    nested?: { command: string; shell: CatastrophicDeleteShell };
+  }
   | { kind: 'fetch'; url: string };
 
 export interface ExecutorGateDecision {
@@ -181,11 +188,12 @@ export class ExecutorGate {
     if (!this.confirmsCredentials()) return false;
     if (action.kind === 'fetch') return false;
     if (action.kind === 'exec') {
-      return isShareCredentialCommand(action.command, this.workspace.allRoots(), {
+      const commands = action.nested ? [action.command, action.nested.command] : [action.command];
+      return commands.some((command) => isShareCredentialCommand(command, this.workspace.allRoots(), {
         cwd: action.cwd,
         platform: process.platform,
         resolveFilePath: (operand, cwd) => fs.realpathSync.native(this.workspace.resolve(operand, cwd)),
-      });
+      }));
     }
     return isShareCredentialPath(path.resolve(action.path)) || isShareCredentialPath(realPathOrAncestor(action.path));
   }
@@ -209,12 +217,15 @@ export class ExecutorGate {
 
   catastrophicDeleteTarget(action: ExecutorAction): CatastrophicDeleteMatch | null {
     if (action.kind !== 'exec') return null;
-    return findCatastrophicDeleteTarget(action.command, this.workspace.allRoots(), {
-      cwd: action.cwd,
-      platform: process.platform,
-      shell: this.execShell(action),
-      ...(this.options.homeDir !== undefined ? { homeDir: this.options.homeDir } : {}),
-    });
+    const find = (command: string, shell: CatastrophicDeleteShell) =>
+      findCatastrophicDeleteTarget(command, this.workspace.allRoots(), {
+        cwd: action.cwd,
+        platform: process.platform,
+        shell,
+        ...(this.options.homeDir !== undefined ? { homeDir: this.options.homeDir } : {}),
+      });
+    return find(action.command, this.execShell(action))
+      ?? (action.nested ? find(action.nested.command, action.nested.shell) : null);
   }
 
   authorize(action: ExecutorAction): ExecutorGateDecision {
@@ -282,8 +293,8 @@ export class ExecutorGate {
         cwd: action.cwd,
         platform: process.platform,
       });
-      if (verdict === 'prompt-each-time') return true;
-      return this.mode === 'plan' && verdict !== 'auto-approve';
+      if (verdict === 'prompt-each-time' || action.program === 'unverified') return true;
+      return this.mode === 'plan' && (verdict !== 'auto-approve' || action.program === 'unfamiliar');
     }
     if (this.workspace.isSensitive(action.path)) return true;
     if (action.kind === 'write') {
