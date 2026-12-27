@@ -1,5 +1,4 @@
 import { projectionContainsInput, type InputDeliveryProjection } from "@cindy/device-link";
-import { mobileDebugLog } from "../debug/mobileDebugLog";
 import { deletedSessionCreationDraft } from "./cancelledCreationDraft";
 import { lateVoiceRefinementPatch, settleLateVoiceRefinement } from "./lateVoiceRefinement";
 import { isExplicitRemoteNotFoundError, isMissingRemoteSessionRow } from "./newSessionWorktree";
@@ -85,7 +84,7 @@ export interface DurableOutboxDeliveryDeps {
   knownProjection?(record: DurableOutboxRecord): DeliveryProjection | undefined;
   canSkipPreSendProjection?(record: DurableOutboxRecord): boolean;
   staleClearBoundary?(error: unknown): boolean;
-  trace?(event: string, fields: Record<string, number | string | boolean>): void;
+  trace?(event: string, fields: Record<string, number | string | boolean>, level?: 'debug' | 'warn'): void;
   confirmMissingCreationSession?(record: DurableOutboxRecord, error: unknown): Promise<boolean>;
   session(record: DurableOutboxRecord): Promise<{ id: string; status: string } | null>;
   readSessionForPreparation?(record: DurableOutboxRecord): Promise<RemoteSession> | undefined;
@@ -200,9 +199,9 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
   const neverSent = (r: DurableOutboxRecord) =>
     r.state === "queued" && isDurableOutboxUnsent(r) && !r.prepared
     && !r.cancelRequested && !r.refreshUploads && !requireProjection.has(id(r));
-  const trace = (event: string, fields: Record<string, number | string | boolean>) => {
+  const trace: NonNullable<DurableOutboxDeliveryDeps['trace']> = (...args) => {
     try {
-      deps.trace?.(event, fields);
+      deps.trace?.(...args);
     } catch {
     }
   };
@@ -212,7 +211,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
     const elapsed = now - (failureTracedAt.get(key) ?? -Infinity);
     if (elapsed >= 0 && elapsed < FAILURE_TRACE_INTERVAL_MS) return;
     failureTracedAt.set(key, now);
-    if (phase === 'cancel') mobileDebugLog('warn', 'device-link', 'outbox cancel failed', { phase, code });
+    if (phase === 'cancel') trace('outbox cancel failed', { phase, code }, 'warn');
     else trace('history anchor read failed', { phase, code });
   };
   const traceAnchorFailure = (error: unknown) => traceFailure('history-anchor', outboxFailureCode(error));
