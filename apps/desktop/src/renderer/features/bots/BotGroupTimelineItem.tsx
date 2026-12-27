@@ -1352,10 +1352,10 @@ function BotGroupOutboxStatus({ entry, blocked, readOnly, align = 'end' }: { ent
   return (
     <>
       {sending && slow ? (
-        <p role="status" className={blocked
-          ? cn('select-none text-12 leading-[1.33] text-[var(--text-secondary-mid)]', align === 'end' && 'text-right') : 'sr-only'}>
-          <span className={blocked ? 'sr-only' : undefined}>{t('bots.groupChat.outbox.sending')}</span>
-          {blocked ? <span>{t('bots.groupChat.outbox.waitingForFailed')}</span> : null}
+        <p role="status" className={cn('max-w-full select-none text-12 leading-[1.33]',
+          blocked ? 'text-[var(--text-secondary-mid)]' : 'text-[var(--text-primary)]', align === 'end' && 'text-right')}>
+          <span className="sr-only">{t('bots.groupChat.outbox.sending')}</span>
+          <span>{blocked ? t('bots.groupChat.outbox.waitingForFailed') : t('bots.groupChat.outbox.awaitingConfirmation')}</span>
         </p>
       ) : null}
       {entry.status === 'failed' ? (

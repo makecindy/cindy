@@ -3737,6 +3737,40 @@ describe('BotGroupChatView', () => {
       expect(screen.queryByText('bots.groupChat.outbox.sending')).toBeNull();
     });
 
+    it.each(['standard', 'topic'] as const)('shows pending delivery and clears the busy state on receipt before history arrives (%s)', async chatMode => {
+      mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, chatMode, topicPostPermission: 'all' }) });
+      const send = pendingSend();
+      renderView();
+      if (chatMode === 'topic') {
+        fireEvent.click(await screen.findByTestId('bot-group-new-topic-button'));
+        fireEvent.change(screen.getByTestId('bot-group-topic-title-input'), { target: { value: '进度' } });
+      }
+      const input = (await screen.findAllByRole('textbox')).at(-1)!;
+      const text = chatMode === 'topic' ? '@咪咪 收到吗' : '收到吗';
+      fireEvent.change(input, { target: { value: text } });
+      vi.useFakeTimers();
+      onTestFinished(() => { vi.useRealTimers(); });
+      if (chatMode === 'topic') fireEvent.click(screen.getByRole('button', { name: 'bots.send' }));
+      else fireEvent.keyDown(input, { key: 'Enter' });
+      const row = screen.getByTestId('bot-group-outbox');
+      expect(row.getAttribute('aria-busy')).toBe('true');
+      expect(within(row).queryByRole('status')).toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      const status = within(row).getByRole('status');
+      expect.soft(status.closest('.sr-only')).toBeNull();
+      expect.soft(within(status).queryByText('bots.groupChat.outbox.awaitingConfirmation')).toBeTruthy();
+      expect(within(row).queryByRole('button')).toBeNull();
+      expect(mocks.sendBotGroupMessage).toHaveBeenCalledTimes(1);
+
+      mocks.getBotGroup.mockImplementation(() => new Promise(() => {}));
+      await send.resolve({ ok: true, messageId: 'confirmed' });
+      expect(row.getAttribute('data-status')).toBe('sent');
+      expect(within(row).queryByRole('status')).toBeNull();
+      expect.soft(row.getAttribute('aria-busy')).toBeNull();
+      expect.soft(within(row).getByText(text).closest('.opacity-60')).toBeNull();
+      expect(mocks.sendBotGroupMessage).toHaveBeenCalledTimes(1);
+    });
+
     it('does not show the message twice when a push re-read lands before the receipt', async () => {
       const send = pendingSend();
       renderView();
