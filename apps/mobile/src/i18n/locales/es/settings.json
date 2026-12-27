@@ -690,7 +690,9 @@
     "cameraNeeded": "Cindy necesita la cámara para escanear",
     "grantCamera": "Permitir la cámara",
     "openSettings": "Abrir Ajustes",
-    "wrongCode": "Este no es un código de inicio de sesión de Cindy"
+    "wrongCode": "Este no es un código de inicio de sesión de Cindy",
+    "switchMessage": "Si continúas, este teléfono cambiará a la cuenta con la sesión iniciada en ese computador. Cancela si no iniciaste esto en tu propio computador.",
+    "switchDevice": "Nombre del computador en el enlace (sin verificar): {{name}}"
   },
   "voice": {
     "sectionTitle": "Voz",

@@ -485,6 +485,15 @@ export function BotGroupComposer({
   }, [text, voice.displayText]);
   useRefitBotGroupComposerInputOnResize(textareaRef);
 
+  const explainPeopleOnlyBroadcast = (mentions: BotGroupMention, roster = members) => {
+    if (!allowMentionAll || !allowMentionAllBots || !mentions.all || mentions.allBots) return;
+    if (mentions.botIds.length) {
+      const named = new Set(mentions.botIds);
+      if (roster.some(member => member.actorKind !== 'human' && named.has(member.botId))) return;
+    }
+    toast.info(t('bots.groupChat.mention.peopleOnlyNotice'), { duration: 5000 });
+  };
+
   const sendThreadReply = async () => {
     if (!canSend || pendingAttachmentsRef.current || sendingRef.current || getBotGroupThreadReplyAttempt(draftKey)?.sending || !sendReply) return;
     const files = attachmentState.attachments;
@@ -531,6 +540,7 @@ export function BotGroupComposer({
       updateBotGroupThreadReplyAttempt(draftKey, attempt.clientId, { prepared });
       onSendStart?.({ clientId: attempt.clientId, text: attempt.text, mentions,
         attachments: prepared.map(botGroupAttachmentPreview), quote: quoteView });
+      explainPeopleOnlyBroadcast(mentions, attempt.roster);
       const result = await sendReply({ text: attempt.text, clientId: attempt.clientId, mentions,
         ...(quoteView ? { quote: { messageId: quoteView.messageId } } : {}),
         ...(prepared.length ? { attachments: toBotGroupAttachmentInputs(prepared) } : {}),
@@ -697,6 +707,7 @@ export function BotGroupComposer({
     }
     if (!isDataOwnerGenerationCurrent(owner) || !isDraftDiscardTokenCurrent(discardTokenRef.current)
       || inputVersion.current.revision !== revision) return;
+    if (!fields.division) explainPeopleOnlyBroadcast(mentions);
     textRef.current = '';
     setText('');
     mention.reset();

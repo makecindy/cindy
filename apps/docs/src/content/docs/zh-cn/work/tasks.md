@@ -12,6 +12,8 @@ sources:
   - "apps/desktop/src/renderer/features/bots/companionHomeNotice.ts"
   - "apps/desktop/src/renderer/components/chat/MessageActionBar.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/EmptyProjectsDialog.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/AddFolderAsProject.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/lib/projectGrouping.ts"
   - "apps/desktop/src/renderer/features/right-sidebar/plugins/review"
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSessionView.tsx"
   - "apps/desktop/src/renderer/components/settings/BotRotationSettingsCard.tsx"
@@ -36,6 +38,8 @@ sources:
   - "apps/desktop/src/main/maker-ipc/chatExecutionSettlement.ts"
   - "apps/desktop/src/main/maker-ipc/chatServerMediaCore.ts"
   - "apps/mobile/src/session/InlineQueueSection.tsx"
+  - "apps/mobile/src/session/inputProjectionError.ts"
+  - "packages/maker-shared/src/agentInputProjection.ts"
   - "apps/mobile/src/session/AutoContinueNotice.tsx"
   - "apps/mobile/app/sessions/new.tsx"
   - "apps/mobile/src/session/WorktreeBranchSheet.ios.tsx"
@@ -160,6 +164,12 @@ verifiedRevision: 1a2cafbabfe7baf03ef8898ccb6fdb80364d77a5
 
 开启工作区自动清理后，超过所选闲置天数的已处理任务可能会休眠。Cindy 只会回收独占、没有未提交改动且能验证恢复的工作区。下次在原聊天中发消息或为任务切换引擎时，Cindy 会先恢复工作区。恢复失败时会停止执行，保留恢复信息。
 
+## 在 Codex 压缩请求超限后继续
+
+桌面端本机任务中，Codex 远程压缩请求超过本机 Proxy 上限时，Cindy 会尝试用摘要压缩或根据已保存的记录重建上下文。若仍未恢复，提示会列出请求大小和上限。数字前的 `>` 表示实际大小超过该值。
+
+点**继续任务**，或在原任务里发一条消息，说明还要核对哪些结果。原对话仍可查看。重建的上下文可能省略媒体和较长的工具输出。
+
 ## 压缩插件引擎的上下文
 
 在桌面端，使用共享模型或另一台电脑插件引擎（ACP）的任务空闲时，可以点上下文圆环，或在输入框输入 `/compact`。引擎支持该命令时会压缩原会话的上下文。请勿附加指令。
@@ -169,6 +179,8 @@ verifiedRevision: 1a2cafbabfe7baf03ef8898ccb6fdb80364d77a5
 在输入框旁选择模型，发送下一条消息。切换引擎后，点对话中的切换提示可以查看交接内容。如果显示工作记录数量，再点下方的交接标题即可查看详情。切回原引擎时，提示会说明是否恢复了原会话，以及离开期间的记录是否经过压缩。压缩只影响本次交接，仍可向上翻看原消息。
 
 在桌面端，如果 Cindy 提示无法确认 Pi 任务已使用的上下文，消息会保留在队列里。此时 Cindy 无法判断目标模型能否容纳已有上下文。提示会列出已知的当前模型和目标模型名称。点 **请选择模型和供应商**，选回原模型或选择上下文窗口不小于原模型的模型，再重试发送队首消息。要使用窗口更小的模型，可以新建任务。伙伴主对话是长期共享的会话，不能靠新建任务绕过；可以在伙伴设置里选择 **重启伙伴** 重建上下文（历史记录和待发消息会保留，失败的待切换模型选择会被清理），重启后重新选择可用或上下文窗口较小的模型，再发送消息。
+
+跨设备切换远程模型后，如果发送失败，先看队列提示。若远程模型目录已过期，可等目录刷新后重试。若无法检查目录或核实目标型号的窗口大小，在手机上点 **切换模型**，在桌面端点 **请选择模型和供应商**，选回原型号或选择窗口大小已核实的型号。如果消息仍在队首，手机上点 **重试发送**，桌面端点 **重试**。未改选时，重试会再次尝试上次的选择。
 
 手机上遇到模型额度用完时，如果卡片显示自动继续时间，可以等到该时间，也可以点 **取消自动继续** 停止本次等待。点卡片标题查看错误详情、手动重试或打开诊断。
 
@@ -226,6 +238,8 @@ verifiedRevision: 1a2cafbabfe7baf03ef8898ccb6fdb80364d77a5
 ## 把任务移到其他项目
 
 在任务菜单（侧栏任务右键或任务顶部的 **···**）中打开 **移动任务**，选一个项目，或选 **选择项目文件夹**、**新建项目…**、**移到对话**。任务留在同一台电脑，换到新位置继续。
+
+如果桌面端侧栏里有本机文件夹分组，但移动列表里找不到它，打开分组菜单，选 **将此文件夹添加为项目**。选中该文件夹并确认创建后，就能在移动列表中选到它。即使组内任务都已单独置顶，也可以这样添加。
 
 任务正在运行时，Cindy 会先问你怎么移：选 **这一轮结束后再移**，这一轮结束后任务会自动移过去，提示里的 **取消移动** 可以撤回；选 **立即停止并移走**，会先停止这一轮，再移动任务。
 
