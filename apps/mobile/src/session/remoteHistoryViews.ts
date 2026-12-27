@@ -39,6 +39,8 @@ const snapshotSizes = new WeakMap<HistoryViewSnapshot<RemoteMessage>, number>();
 
 const evictionListeners = new Set<(key: string) => void>();
 const readSuccessListeners = new Set<(deviceId: string, sessionId: string) => void>();
+type HistoryPageListener = (deviceId: string, sessionId: string, rows: readonly RemoteMessage[]) => void;
+const pageListeners = new Set<HistoryPageListener>();
 
 export function subscribeHistoryEvictions(listener: (key: string) => void) {
   evictionListeners.add(listener);
@@ -50,6 +52,11 @@ export function subscribeRemoteHistoryViewReadSuccess(
 ) {
   readSuccessListeners.add(listener);
   return () => { readSuccessListeners.delete(listener); };
+}
+
+export function subscribeRemoteHistoryViewPage(listener: HistoryPageListener) {
+  pageListeners.add(listener);
+  return () => { pageListeners.delete(listener); };
 }
 
 function notifyRemoteHistoryViewReadSuccess(deviceId: string, sessionId: string): void {
@@ -188,21 +195,21 @@ export function getRemoteHistoryView(deviceId: string, sessionId: string, reader
       fallbackOnGapError: true,
       page: async (before) => {
         const authority = historyDiskAuthority(deviceId, sessionId);
-        if (before != null) {
-          const result = await entry.reader.readHistoryView(sessionId, before);
-          if (result != null && authority.current() && views.get(key) === entry) {
-            notifyRemoteHistoryViewReadSuccess(deviceId, sessionId);
-          }
-          return result;
-        }
+        const resets = entry.resets;
         const pending = new AbortController();
         const unsubscribe = entry.view.subscribe(() => {
           if (!entry.view.isActive()) pending.abort(new Error('History read left the foreground'));
         });
         try {
-          const result = await entry.reader.readHistoryView(sessionId, before, pending.signal);
+          const result = before == null
+            ? await entry.reader.readHistoryView(sessionId, before, pending.signal)
+            : await entry.reader.readHistoryView(sessionId, before);
           if (result != null && authority.current() && views.get(key) === entry) {
             notifyRemoteHistoryViewReadSuccess(deviceId, sessionId);
+            if (!pending.signal.aborted && entry.view.isActive() && entry.resets === resets && pageListeners.size) {
+              const rows = historyViewLeaves(result.items).flatMap(leaf => leaf.type === 'messages' ? leaf.messages : []);
+              for (const listener of pageListeners) listener(deviceId, sessionId, rows);
+            }
           }
           return result;
         } finally {

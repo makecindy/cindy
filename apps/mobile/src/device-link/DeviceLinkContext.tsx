@@ -3890,7 +3890,7 @@ async function rebuildSessionSnapshot(
   const applyHistory = (value: RemoteMessage[], moreBeyondWindow: boolean) => {
     if (!isCurrent()) return false;
     if (Array.isArray(value)) {
-      const windowOptions = { moreBeyondWindow };
+      const windowOptions = { deviceId, moreBeyondWindow };
       if (messageAuthorityAtRequestStart) {
         return remoteSessionStore.setLatestMessageWindow(sessionId, value, {
           ...windowOptions,

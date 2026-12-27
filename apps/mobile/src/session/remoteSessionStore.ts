@@ -103,7 +103,7 @@ import {
   type OfflineInboxSignals,
 } from '@/session/offlineInboxSignals';
 import { createSessionStartingTracker, isInputHeldByHost, setSessionStartingSink } from '@/session/sessionStarting';
-import { clearRemoteHistoryViews, findRemoteHistoryView, resetRemoteHistoryViews } from '@/session/remoteHistoryViews';
+import { clearRemoteHistoryViews, findRemoteHistoryView, resetRemoteHistoryViews, subscribeRemoteHistoryViewPage } from '@/session/remoteHistoryViews';
 import { claimMessageDeletionReadingPosition, observeMessageDeletion, trackMessageDeletion, type MessageDeletionReceipt } from '@/session/messageDeletionReceipt';
 import { registerBackgroundCacheFlusher } from '@/session/backgroundCacheFlushRegistry';
 import { clearHistoryDisk } from '@/session/remoteHistoryDiskCache';
@@ -205,6 +205,7 @@ interface SessionMessageSyncMarker {
 }
 
 export interface SetLatestMessageWindowOptions {
+  deviceId?: string;
   authority?: SessionMessageAuthority;
   moreBeyondWindow?: boolean;
 }
@@ -351,7 +352,7 @@ const confirmedInteractionDismissals = new Set<string>();
 type OptimisticInteractionMessageRollback =
   | { existed: true; previous: RemoteMessage }
   | { existed: false; clientId: string };
-const optimisticInteractionMessageRollbacks = new Map<string, OptimisticInteractionMessageRollback>();
+const optimisticInteractionMessageRollbacks = new Map<string, OptimisticInteractionMessageRollback & { answeredRemotely?: true }>();
 const OPTIMISTIC_ASK_CLIENT_ID_PREFIX = 'optimistic-ask:';
 const OPTIMISTIC_PLAN_CLIENT_ID_PREFIX = 'optimistic-plan:';
 
@@ -555,6 +556,27 @@ function findInteractionMessageIndex(
   return list.findIndex((m) => readMessageInteractionRequestId(m) === requestId);
 }
 
+function reconcileProtectedQuestionsFromMessages(
+  sessionId: string,
+  rows: readonly RemoteMessage[],
+  deviceId?: string,
+): boolean {
+  if (!sessionStateReadAllowed(sessionId, deviceId, sessionInteractionSources)) return false;
+  const retained = protectedQuestions.get(sessionId);
+  if (!retained?.length || rows.length === 0) return false;
+  let changed = false;
+  for (const item of [...retained]) {
+    const requestId = item.request.requestId;
+    if (typeof requestId !== 'string' || !requestId) continue;
+    const match = rows[findInteractionMessageIndex(rows, requestId, item.persistId)];
+    if (!match || match.role !== 'ask_user' || isSyntheticInteractionMessage(match) || !isRecord(match.content)) continue;
+    if (readString(match.content, 'status') !== 'answered') continue;
+    remoteSessionStore.confirmProtectedQuestion(sessionId, requestId);
+    changed = true;
+  }
+  return changed;
+}
+
 function applyInteractionResolutionToMessages(
   sessionId: string,
   requestId: string,
@@ -602,6 +624,10 @@ function applyInteractionResolutionToMessages(
 
   const decision = params.decision;
   if (!decision || decision.inProgress === true) return false;
+  if (
+    params.optimistic && existing?.role === 'ask_user' && !isSyntheticInteractionMessage(existing)
+    && isRecord(existing.content) && readString(existing.content, 'status') === 'answered'
+  ) return false;
   const nextContent = buildResolvedInteractionContent(
     kind,
     requestId,
@@ -618,6 +644,10 @@ function applyInteractionResolutionToMessages(
       || existing?.agentMeta?.optimisticAsyncAnswer === true
     );
   const rollbackKey = interactionResolveKey(sessionId, requestId);
+  if (!params.optimistic && kind === 'ask_user_question' && nextContent.status === 'answered') {
+    const rollback = optimisticInteractionMessageRollbacks.get(rollbackKey);
+    if (rollback) rollback.answeredRemotely = true;
+  }
 
   if (existing) {
     if (params.recordRollback && !optimisticInteractionMessageRollbacks.has(rollbackKey)) {
@@ -1573,6 +1603,7 @@ function clearSourcedSessionState(sessionId: string, sources: Map<string, string
     prunePluginPublishDrafts(sessionId);
     deletePendingInteractionState(sessionId);
     pendingInteractionsAuthoritative.delete(sessionId);
+    clearInteractionDismissals(sessionId);
   } else {
     suppressedSessionActivity.delete(sessionId);
     sessionActivityIncomingEpochs.delete(sessionId);
@@ -1701,8 +1732,13 @@ function removeSessionRuntimeState(sessionId: string): void {
   for (const key of interactionRevisionFloors.keys()) {
     if (key.startsWith(sessionPrefix)) interactionRevisionFloors.delete(key);
   }
-  for (const key of [...confirmedInteractionDismissals]) {
-    if (key.startsWith(sessionPrefix)) confirmedInteractionDismissals.delete(key);
+  clearInteractionDismissals(sessionId);
+}
+
+function clearInteractionDismissals(sessionId: string): void {
+  const sessionPrefix = interactionResolveKey(sessionId, '');
+  for (const keys of [inFlightInteractionResolves, confirmedInteractionDismissals]) {
+    for (const key of keys) if (key.startsWith(sessionPrefix)) keys.delete(key);
   }
   for (const key of optimisticInteractionMessageRollbacks.keys()) {
     if (key.startsWith(sessionPrefix)) optimisticInteractionMessageRollbacks.delete(key);
@@ -5530,6 +5566,7 @@ export const remoteSessionStore = {
       sessionId,
       normalizeMessages(clearPairedOptimisticAsyncAnswers([...byKey.values()])),
     );
+    const protectedReconciled = reconcileProtectedQuestionsFromMessages(sessionId, latestWindow, options.deviceId);
     coverLatestPage(sessionId, latestOldestCreatedAt, latestNewestCreatedAt, joinedCoverage);
     if (remoteMessageListsEqual(existing, next)) {
       const liveRowsReanchoredAfterMerge = reanchorAfterMerge
@@ -5544,7 +5581,7 @@ export const remoteSessionStore = {
           },
         );
       if (liveRowsReanchoredBeforeMerge || liveRowsReanchoredAfterMerge) bumpMessageVersion(sessionId);
-      if (textFlushed || liveRowsReanchoredBeforeMerge || liveRowsReanchoredAfterMerge) emit();
+      if (textFlushed || protectedReconciled || liveRowsReanchoredBeforeMerge || liveRowsReanchoredAfterMerge) emit();
       return true;
     }
     messages.set(sessionId, next);
@@ -6338,7 +6375,7 @@ export const remoteSessionStore = {
   ): void {
     const key = interactionResolveKey(sessionId, requestId);
     inFlightInteractionResolves.delete(key);
-    if (outcome.kind === 'restore') {
+    if (outcome.kind === 'restore' && !optimisticInteractionMessageRollbacks.get(key)?.answeredRemotely) {
       const rolledBack = rollbackOptimisticInteractionMessage(sessionId, requestId);
       const before = pendingInteractions.get(sessionId);
       this.applyInteractionRequest(sessionId, outcome.item);
@@ -7666,7 +7703,12 @@ export const remoteSessionStore = {
       && ((pendingInteractions.get(sessionId)?.length ?? 0) > 0 || knownEmptyPendingInteractions.has(sessionId));
   },
 
-  getVisiblePendingInteractions(sessionId: string): PendingInteraction[] {
+  isInteractionSourceCurrent(sessionId: string, deviceId?: string): boolean {
+    return sessionStateReadAllowed(sessionId, deviceId, sessionInteractionSources);
+  },
+
+  getVisiblePendingInteractions(sessionId: string, deviceId?: string): PendingInteraction[] {
+    if (!this.isInteractionSourceCurrent(sessionId, deviceId)) return emptyPendingInteractions;
     const raw = this.getPendingInteractions(sessionId);
     const retained = protectedQuestions.get(sessionId);
     if (!retained) return raw;
@@ -8797,6 +8839,12 @@ setSessionStartingSink({
   mark: (sessionId, clientId) => remoteSessionStore.markSessionStarting(sessionId, clientId),
   clear: (sessionId, clientId) => remoteSessionStore.clearSessionStarting(sessionId, clientId),
 });
+
+if (typeof subscribeRemoteHistoryViewPage === 'function') {
+  subscribeRemoteHistoryViewPage((deviceId, sessionId, rows) => {
+    reconcileProtectedQuestionsFromMessages(sessionId, rows, deviceId);
+  });
+}
 
 export function useSessionRunning(sessionId: string): boolean {
   const subscribe = useCallback(

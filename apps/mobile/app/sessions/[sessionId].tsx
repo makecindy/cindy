@@ -4959,6 +4959,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             replacement.release();
           } else {
             remoteSessionStore.setLatestMessageWindow(sessionId, historyPage, {
+              deviceId,
               authority: messageAuthority,
               moreBeyondWindow,
             });
