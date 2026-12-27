@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 
-import { NATIVE_SUBSCRIPTION_ACCOUNT, type BaseAgent, type StartSessionOptions } from '@cindy/maker-core';
+import { NATIVE_SUBSCRIPTION_ACCOUNT, type AgentEvent, type AgentSessionHandle, type BaseAgent, type StartSessionOptions } from '@cindy/maker-core';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 
@@ -42,7 +42,7 @@ const signedOut = { authenticated: false, signingIn: false } as HostSubscription
 const deferred = <T>() => { let resolve!: (value: T) => void; const promise = new Promise<T>(r => { resolve = r; }); return { promise, resolve }; };
 
 async function fixture(context: TestContext, accounts: (Partial<SubscriptionAccountConfig> & { facts?: HostSubscriptionAccountFacts })[],
-  { disconnected = false } = {}) {
+  { disconnected = false, listed = true } = {}) {
   const t = lifoCleanup(context);
   const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'host-subscription-accounts-core-')));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -60,7 +60,8 @@ async function fixture(context: TestContext, accounts: (Partial<SubscriptionAcco
     if (facts) known.set(row.id, facts);
     return row;
   });
-  await updatePool('anthropic', () => ({ ...defaultPool(), strategy: 'order', accounts: rows, ...(disconnected ? { disconnected: true } : {}) }));
+  const list = () => updatePool('anthropic', () => ({ ...defaultPool(), strategy: 'order', accounts: rows, ...(disconnected ? { disconnected: true } : {}) }));
+  if (listed) await list();
   const state = { held: false, generation: 0, changed: 0, reads: 0, rejected: [] as string[] };
   const facts = {
     async facts(_kind: string, id: string, check: () => void) {
@@ -86,7 +87,22 @@ async function fixture(context: TestContext, accounts: (Partial<SubscriptionAcco
     changed: () => { state.changed++; }, firstReadMs: 0 });
   const start = (taskId: string, options = {}) => core.acquire('anthropic', MODEL, [`task:${taskId}`], false, options);
   const bound = (taskId: string) => readAccountBinding(`task:${taskId}`, 'anthropic')?.accountId;
-  return { ids: rows.map(row => row.id), known, next, state, core, start, bound };
+  const openClaude = async (options: Partial<StartSessionOptions> = {}) => {
+    const sent: string[] = [];
+    const queue: AgentEvent[] = [];
+    let wake = deferred<void>();
+    const agent = core.wrap({ kind: 'claude-code', startSession: async () => ({
+      id: 'native', async send(message: string) { if (message === 'broken') throw new Error('could not send'); sent.push(message); },
+      async setModel() {}, async close() {},
+      async *events() { for (;;) { while (queue.length) yield queue.shift()!; await wake.promise; wake = deferred<void>(); } },
+    }) } as unknown as BaseAgent, { getState: async () => ({ authenticated: true, authSource: 'oauth' }) });
+    const task = await agent.startSession({ sessionId: 'task', providerId: 'anthropic', model: MODEL, workingDir: '/', ...options } as StartSessionOptions);
+    const events = task.events()[Symbol.asyncIterator]();
+    return { sent, close: () => task.close(), send: (text: string) => task.send(text as never),
+      switchTo: (providerId: string) => (task.setModel as NonNullable<AgentSessionHandle['setModel']>)(MODEL, { providerId }),
+      async emit(type: string, data: object) { queue.push({ type, data } as AgentEvent); wake.resolve(); await events.next(); } };
+  };
+  return { ids: rows.map(row => row.id), known, next, state, core, start, bound, list, openClaude };
 }
 
 test('running out of quota stops the task on its own account, says when it resets, and never moves it', async t => {
@@ -274,6 +290,62 @@ test('whether an account is below the reserve kept from others comes from its ow
   assert.equal(await below(f.ids[1]!), true);
   f.state.held = true;
   await assert.rejects(below(f.ids[0]!), /owner changed/);
+});
+
+test('a main-account task opened before any account was listed holds the account only while it replies', async t => {
+  const f = await fixture(t, [{ id: 'default', facts: signedIn('main') }, { facts: signedIn('b') }], { listed: false });
+  const task = await f.openClaude();
+  await f.list();
+  const load = () => f.core.running('anthropic', 'default');
+  assert.equal(load(), 0);
+
+  await task.send('hello');
+  assert.equal(load(), 1);
+  assert.equal(f.core.running('anthropic', f.ids[1]!), 0);
+  await task.emit('done', {});
+  assert.equal(load(), 0);
+  await task.emit('status', { isRunning: true });
+  assert.equal(load(), 1);
+  await task.emit('done', {});
+  await assert.rejects(task.send('broken'), /could not send/);
+  assert.equal(load(), 0);
+  await task.send('again');
+  await task.close();
+  assert.equal(load(), 0);
+  assert.equal(f.state.changed, 8, 'open windows hear about every change');
+});
+
+test('a main-account task opened before any account was listed stops while its account signs in or belongs to someone else', async t => {
+  const f = await fixture(t, [{ id: 'default', facts: signedIn('main') }], { listed: false });
+  const task = await f.openClaude();
+  await f.list();
+  await task.send('listed');
+
+  f.known.set('default', { ...signedOut, signingIn: true });
+  await assert.rejects(task.send('during'), /SUBSCRIPTION_ACCOUNT_SIGNING_IN/);
+  await updatePool('anthropic', pool => ({ ...pool, accounts: pool.accounts.map(account => ({ ...account, reloginIdentity: 'main@example.invalid' })) }));
+  f.known.set('default', signedOut);
+  await assert.rejects(task.send('someone else'), /SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED/);
+  f.known.delete('default');
+  await assert.rejects(task.send('unread'), /SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED/);
+  f.known.set('default', signedIn('main'));
+  await task.send('back');
+
+  assert.deepEqual(task.sent, ['listed', 'back']);
+});
+
+test('a task that switches source is held to the main account only while it uses it', async t => {
+  const f = await fixture(t, [{ id: 'default', facts: signedOut, reloginIdentity: 'main@example.invalid' }], { listed: false });
+  const task = await f.openClaude({ providerId: 'my-endpoint' });
+  await task.send('elsewhere');
+  assert.equal(f.core.running('anthropic', 'default'), 0);
+  await task.emit('done', {});
+
+  await task.switchTo('anthropic');
+  await f.list();
+  await assert.rejects(task.send('on main'), /SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED/);
+
+  assert.deepEqual(task.sent, ['elsewhere']);
 });
 
 test('account status names the reason an account cannot run', () => {

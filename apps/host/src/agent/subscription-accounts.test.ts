@@ -72,6 +72,7 @@ if (args.includes('status')) {
       const base = { session_id: sessionId, uuid: '11111111-2222-4333-8444-555555555555' };
       send({ type: 'system', subtype: 'init', ...base, cwd: process.cwd(), tools: [], mcp_servers: [], model: '${MODEL}', permissionMode: 'default', slash_commands: [], apiKeySource: 'none', output_style: 'default', skills: [], plugins: [], claude_code_version: '2.0.0' });
       send({ type: 'assistant', ...base, parent_tool_use_id: null, message: { id: 'msg', type: 'message', role: 'assistant', model: '${MODEL}', content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } } });
+      if (line.includes('hold the reply')) return;
       send({ type: 'result', subtype: 'success', ...base, is_error: false, duration_ms: 1, duration_api_ms: 1, num_turns: 1, result: 'ok', stop_reason: 'end_turn', total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 }, modelUsage: {}, permission_denials: [] });
     }
   }).on('close', () => process.exit(0));
@@ -629,4 +630,35 @@ test('an open task stops when its account is signed in as someone else, and goes
   f.nextLogin('someone-else@example.com');
   await assert.rejects(signInAgain(), { message: 'account_mismatch' });
   await assert.rejects(open.send('again'), /SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED/);
+});
+
+test('a main-account task that was open before other accounts were added stops when the main account is signed in as someone else', unix, async t => {
+  const f = await fixture(t);
+  fs.rmSync(ownerScopedUserDataPath('subscription-accounts.json'));
+  readOpenAiLegacyAccountsIfReadable();
+  const [open, quiet, busy] = [await f.runTask('main-task', 'anthropic'), await f.runTask('quiet-task', 'anthropic'), await f.runTask('busy-task', 'anthropic')];
+  const signInAgain = () => f.config.subscriptionAccounts.change({ action: 'login', providerId: 'anthropic', accountId: 'default', loginKey: 'one' });
+  const replied = async (task: typeof open, text: string) => {
+    const finished = new Promise<void>(resolve => { task.onEvent((event: { type: string }) => { if (event.type === 'done') resolve(); }); });
+    await task.send(text);
+    await finished;
+  };
+  f.nextLogin('work@example.com');
+  await f.config.subscriptionAccounts.change({ action: 'add', providerId: 'anthropic', loginKey: 'one' });
+  await readDefaultSubscriptionPoolView('anthropic', { localView: true });
+  await replied(open, 'still me');
+  const replying = new Promise<void>(resolve => { busy.onEvent((event: { type: string }) => { if (event.type === 'text') resolve(); }); });
+  await busy.send('hold the reply');
+  await replying;
+  await assert.rejects(signInAgain(), { message: 'Account is in use' });
+  await busy.close();
+
+  f.nextLogin('someone-else@example.com');
+  await assert.rejects(signInAgain(), { message: 'account_mismatch' });
+  await assert.rejects(open.send('as someone else'), /SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED/);
+
+  f.nextLogin('default@example.com');
+  await signInAgain();
+  await replied(quiet, 'me again');
+  assert.deepEqual(f.launchedAs(), [MAIN, MAIN, MAIN]);
 });

@@ -60,7 +60,7 @@ export function createHostSubscriptionAccounts({ claude, codexHome, legacyCodexP
   const allocators = { anthropic: allocator('anthropic'), openai: allocator('openai') };
   const commands = createHostSubscriptionAccountCommands({
     facts, captureCheck,
-    running: (kind, accountId) => allocators[kind].load(accountId),
+    running: (kind, accountId) => accounts.running(kind, accountId),
     clearCooling: (kind, accountId) => allocators[kind].clearCooling(kind, accountId),
     signIn: createHostAccountSignIn({ claude, codexAccounts, codexBinary, profileDir, mainCodex: () => mainCodex }),
     setConnectionPaused: setProviderDisabled,

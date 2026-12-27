@@ -1054,12 +1054,18 @@ test('an open task waits while its account signs in again, and signing Cindy out
   const f = await fixture(t);
   await writeAccountBindings(['task:old-task'], 'openai', SECOND);
   const open = await f.runTask('old-task', 'openai');
+  await writeAccountBindings(['task:quiet-task'], 'openai', SECOND);
+  const quiet = await f.runTask('quiet-task', 'openai');
   f.waitForLogin();
   const adding = assert.rejects(f.config.subscriptionAccounts.change({ action: 'login', providerId: 'openai', accountId: SECOND, loginKey: 'one' }), { message: 'login_cancelled' });
   await f.loginStarted();
   await assert.rejects(open.send('next'), /SUBSCRIPTION_ACCOUNT_SIGNING_IN/);
+  await f.runTask('opened-meanwhile', 'openai');
   await f.config.cancelLogins();
   await adding;
+  const finished = new Promise<void>(resolve => { quiet.onEvent((event: { type: string }) => { if (event.type === 'done') resolve(); }); });
+  await quiet.send('after');
+  await finished;
 });
 
 test('the main ChatGPT login Cindy keeps itself is signed in again in place, and the login in the Codex app stays as it was', unix, async t => {
