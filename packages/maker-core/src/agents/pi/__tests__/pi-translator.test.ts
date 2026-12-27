@@ -777,6 +777,10 @@ describe('pi translator', () => {
     [{ type: 'invalid_request_error', code: 'model_not_found', message: 'Unknown model' }, 'model_unavailable'],
     [{ error: { type: 'model_not_found', message: 'Unknown model' } }, 'model_unavailable'],
     [{ message: JSON.stringify({ error: { type: 'invalid_request_error', code: 'model_not_found' } }) }, 'model_unavailable'],
+    [{ type: 'invalid_request_error', error: wrappedModel }, 'model_unavailable'],
+    [{ error: { type: 'invalid_request_error', error: JSON.stringify(missingModel.error) } }, 'model_unavailable'],
+    [{ type: 'invalid_request_error', message: 'Bad request', error: wrappedModel }, 'model_unavailable'],
+    [{ type: 'invalid_request_error', error: 'model_not_found' }, undefined],
     [{ error: { type: 'invalid_request_error', message: 'model_not_found' } }, undefined],
     [{ error: { type: 'invalid_request_error', message: 'Bad request', detail: wrappedModel } }, undefined],
     [{ type: 'invalid_request_error', message: JSON.stringify({ message: 'model_not_found' }) }, undefined],
@@ -808,6 +812,8 @@ describe('pi translator', () => {
     { message: JSON.stringify({ detail: wrappedModel }) },
     { error: { detail: JSON.stringify(missingModel.error) } },
     { error: missingModel },
+    { type: 'invalid_request_error', error: wrappedModel },
+    { error: { type: 'invalid_request_error', error: JSON.stringify(missingModel.error) } },
   ])('retains the same model fallback and detail after Pi exhausts retries: %j', body => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();

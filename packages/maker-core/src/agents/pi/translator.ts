@@ -931,8 +931,12 @@ function pi400ErrorEnvelope(rawError: string, signals: NonSecretErrorSignals) {
 
     const text = details.find((value): value is string => typeof value === 'string' && value.trim() !== '')?.trim();
     detail = text ?? detail;
-    if (depth === PI_ERROR_MAX_DEPTH || (!text && !error?.error)) break;
-    body = text ? parsePiErrorObject(text) : error;
+    if (depth === PI_ERROR_MAX_DEPTH) break;
+    const rawErrorField: unknown = (error ?? body).error;
+    const nestedError: Record<string, unknown> | undefined = typeof rawErrorField === 'string'
+      ? parsePiErrorObject(rawErrorField.trim())
+      : piErrorObject(rawErrorField);
+    body = (text ? parsePiErrorObject(text) : undefined) ?? nestedError;
   }
   const modelUnavailable = (code ?? type) === 'model_not_found';
   if (!invalidRequest && !modelUnavailable) return undefined;
@@ -1674,7 +1678,7 @@ function translatePiEventInternal(
           ? Math.round(calibratedElapsedMs)
           : ctx.generationDurationMs;
       const hostAbortRequested = isCurrentTurnHostAbortRequested(ctx);
-      const pendingAssistantError = hostAbortRequested ? null : ctx.requestWindowExceeded ? {
+      const pendingAssistantError: PiPendingAssistantError | null = hostAbortRequested ? null : ctx.requestWindowExceeded ? {
         message: 'Even with shortened tool results, this request may exceed the context window. Compact the task or start a new task with smaller inputs.',
         sdkError: 'Pi estimated context overflow before sending the request',
         reason: CONTEXT_OVERFLOW_REASON,
