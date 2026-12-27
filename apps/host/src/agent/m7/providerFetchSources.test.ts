@@ -397,6 +397,30 @@ test('persists a Host listing only for the document that discovered the models',
   }
 });
 
+test('a partial Host listing keeps the status but invalidates a pending removal', async t => {
+  const { sources, makeCaller, spec, update, initial, read, respond } = await refreshFixture(t);
+  const model = { id: 'gone', name: 'Gone', listedUpstream: true };
+  const config = (missing: boolean) => ({ ...initial, runtimes: { codex: { ...initial.runtimes.codex,
+    models: [...initial.runtimes.codex.models, { ...model, ...(missing && { missingUpstream: true }) }],
+  } } });
+  const refresh = async (complete: boolean, listed: boolean) => {
+    respond((_req, res) => res.end(JSON.stringify({ data: [{ id: listed ? 'gone' : 'other' }], has_more: !complete })));
+    const result = await sources.modelsFetch(makeCaller(), { ...spec, savedProviderId: initial.id });
+    assert.equal(result.complete, complete);
+    await update([config(complete && !listed), {}, { listingReceipts: { codex: result.listingReceipt } }], makeCaller());
+  };
+  const status = async () => (await read())?.runtimes.codex?.models.find(row => row.id === 'gone')?.missingUpstream;
+  await refresh(true, true);
+  await refresh(true, false);
+  assert.equal(await status(), true);
+  await refresh(false, false);
+  assert.equal(await status(), true);
+  const removal = await update([config(true), {}, { removeWithdrawnModels: [{ agent: 'codex', modelId: 'gone' }] }], makeCaller());
+  assert.deepEqual(removal, { ok: true, withdrawnRemoved: [], withdrawnGoneIds: [] });
+  await refresh(false, true);
+  assert.equal(await status(), undefined);
+});
+
 test('a newer listing supersedes an older response before the settings write', async t => {
   const { sources, makeCaller, spec, update, initial, read } = await refreshFixture(t);
   const list = () => sources.modelsFetch(makeCaller(), { ...spec, savedProviderId: initial.id });

@@ -1916,6 +1916,7 @@ export function registerProviderHandlers(
     }
     if (!current() || (id && providerConfigMutationCounts.has(id))) return { ok: false, code: 'UNKNOWN', detail: MODEL_DISCOVERY_CONTEXT_CHANGED };
     if (id && !result.ok) {
+      providerMutations.invalidateListing(id, parsed.agent);
       log.warn('saved provider model refresh failed', {
         agent: parsed.agent,
         code: result.code ?? 'UNKNOWN',
@@ -1924,7 +1925,9 @@ export function registerProviderHandlers(
     }
     bindModelSourceSnapshot(result.models, id ?? undefined, current);
     return id && result.ok
-      ? { ...result, listingReceipt: issueListingReceipt(id, parsed.agent, revision, configGeneration) }
+      ? { ...result, listingReceipt: issueListingReceipt(id, parsed.agent, revision, configGeneration, {
+        complete: result.complete === true, ids: new Set(result.models?.map(model => model.id)),
+      }) }
       : result;
   };
   registry.handle(MAKER_INVOKE.PROVIDER_MODELS_FETCH, fetchModelsFromInput);

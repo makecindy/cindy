@@ -6,6 +6,7 @@ import { runtimeCustomProviderId, storedCustomProviderId, type AgentKind } from 
 import { getActiveCatalog } from '../../../../desktop/src/main/maker-host/active-catalog.js';
 import { createGenericOAuthService, type GenericOAuthStorage } from '../../../../desktop/src/main/maker-host/generic-oauth.js';
 import { bindModelSourceSnapshot } from '../../../../desktop/src/main/maker-host/model-source-snapshots.js';
+import type { ProviderListing } from '../../../../desktop/src/main/maker-ipc/providerMutationCore.js';
 import { getProviderRouteCredentialRevision, isProviderRouteMutationInProgress } from '../../../../desktop/src/main/maker-host/provider-route.js';
 import { createProviderDiagnostics } from '../../../../desktop/src/main/maker-host/providerDiagnosticsCore.js';
 import { createProviderModelFetch, type ProviderModelsFetchSpec } from '../../../../desktop/src/main/maker-host/providerModelFetchCore.js';
@@ -55,7 +56,7 @@ function supportedApi(api: string | undefined) {
 export function createProviderFetchSources(ports: Ports) {
   type Operation = { id?: string; controller: AbortController };
   const operations = new WeakMap<object, Map<string, Operation>>();
-  const receipts = new Map<string, { identity: object; id: string; agent: AgentKind; consumed: boolean; verify(): void }>();
+  const receipts = new Map<string, { identity: object; id: string; agent: AgentKind; consumed: boolean; verify(): void; listing: ProviderListing }>();
 
   function capture(caller: HostIpcHandlerContext) {
     const document = ports.document(caller);
@@ -173,7 +174,8 @@ export function createProviderFetchSources(ports: Ports) {
         for (const [key, ticket] of receipts) {
           if (ticket.identity === request.doc.identity && ticket.id === id && ticket.agent === input.agent) receipts.delete(key);
         }
-        receipts.set(receipt, { identity: request.doc.identity, id, agent: input.agent, consumed: false, verify });
+        const listing = { complete: result.complete === true, ids: new Set(result.models?.map(model => model.id)) };
+        receipts.set(receipt, { identity: request.doc.identity, id, agent: input.agent, consumed: false, verify, listing });
         if (receipts.size > 64) receipts.delete(receipts.keys().next().value!);
         return { ...result, listingReceipt: receipt };
       } finally { request.finish(); }
@@ -184,7 +186,7 @@ export function createProviderFetchSources(ports: Ports) {
       if (!ticket || ticket.consumed || ticket.identity !== doc.identity || ticket.id !== id || ticket.agent !== agent) refused();
       ticket.verify();
       ticket.consumed = true;
-      return () => { ticket.consumed = false; };
+      return { listing: ticket.listing, restore: () => { ticket.consumed = false; } };
     },
     async testConnection(caller: HostIpcHandlerContext, input: ProviderConnectionTestRequest) {
       if (input.kind === 'cancel') {
