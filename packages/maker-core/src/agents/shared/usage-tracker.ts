@@ -179,7 +179,9 @@ export class UsageTracker {
     if (input + cacheRead + cacheCreate === 0 && confirmed?.inputTokens === undefined) return;
     this.lastContextSegmentIndex = index;
     this.lastApi = { input, cacheRead, cacheCreate };
-    this.contextMeasured = true;
+    if (input + cacheRead + cacheCreate > 0) {
+      this.contextMeasured = true;
+    }
   }
 
   private appendUsageSegment(usage: UsageSegment, updateContext = true, confirmed?: ConfirmedPrompt): void {
@@ -333,7 +335,7 @@ export class UsageTracker {
         !preserveMeasuredContext
       ) {
         this.lastApi = { input: turnUsage.inputTokens, cacheRead, cacheCreate };
-        if (turnUsage.inputTokens + cacheRead + cacheCreate > 0 || turnUsage.outputTokens > 0) {
+        if (turnUsage.inputTokens + cacheRead + cacheCreate > 0) {
           this.contextMeasured = true;
         }
       }
@@ -343,7 +345,11 @@ export class UsageTracker {
           cacheRead: turnUsage.lastApiCacheCompletion.cacheReadTokens,
           cacheCreate: turnUsage.lastApiCacheCompletion.cacheCreateTokens,
         };
-        this.contextMeasured = true;
+        if (
+          this.lastApi.input + this.lastApi.cacheRead + this.lastApi.cacheCreate > 0
+        ) {
+          this.contextMeasured = true;
+        }
       }
     }
     const snap = this.snapshot();

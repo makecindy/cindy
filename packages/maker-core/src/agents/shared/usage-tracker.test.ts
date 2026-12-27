@@ -328,3 +328,43 @@ it('preserves initial requestedAt across incremental upsertApiCallUsage updates'
     complete: true,
   });
 });
+
+it('does not mark context measured when prompt tokens are all zero', () => {
+  const fromDelta = new UsageTracker();
+  fromDelta.upsertApiCallUsage('req-1', {
+    model: 'deepseek-v4-flash-promo',
+    inputTokens: 0,
+    outputTokens: 1,
+    cacheReadTokens: 0,
+    cacheCreateTokens: 0,
+    complete: true,
+  }, { streamPrompt: 'final' });
+  expect(fromDelta.hasMeasuredContext).toBe(false);
+
+  const fromEndTurn = new UsageTracker();
+  fromEndTurn.endTurn({
+    inputTokens: 0,
+    outputTokens: 5,
+    cacheReadTokens: 0,
+    cacheCreateTokens: 0,
+  });
+  expect(fromEndTurn.hasMeasuredContext).toBe(false);
+
+  const fromCacheCompletion = new UsageTracker();
+  fromCacheCompletion.endTurn({
+    inputTokens: 0,
+    outputTokens: 1,
+    cacheReadTokens: 0,
+    cacheCreateTokens: 0,
+    lastApiCacheCompletion: { inputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0 },
+  });
+  expect(fromCacheCompletion.hasMeasuredContext).toBe(false);
+
+  fromEndTurn.endTurn({
+    inputTokens: 10,
+    outputTokens: 1,
+    cacheReadTokens: 0,
+    cacheCreateTokens: 0,
+  });
+  expect(fromEndTurn.hasMeasuredContext).toBe(true);
+});
