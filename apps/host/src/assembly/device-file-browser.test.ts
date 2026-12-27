@@ -12,7 +12,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import WebSocket from 'ws';
 import { DeviceLinkClient, DL_SUBSCRIBE_CHANNEL, DL_UNSUBSCRIBE_CHANNEL, FILE_BROWSER_EVENT_CHANNEL,
   FILE_BROWSER_REMOTE_OP_CHANNEL as channel, fsWatchTopic, PROTOCOL_VERSION, sharedTaskGuestPeer } from '@cindy/device-link';
-import { commitVolatileAppSession, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
+import { commitVolatileAppSession, dataOwnerStorageKey, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { createInvokeRegistry } from '../../../desktop/src/main/device-link/invokeRegistryCore.js';
 import { setSharedTaskDispatchHost } from '../../../desktop/src/main/device-link/sharedTaskDispatch.js';
@@ -61,11 +61,11 @@ function setup(t: TestContext) {
   const root = fs.mkdtempSync(path.join(base, 'case-'));
   const profileDir = path.join(root, 'CindyHost', resolveHostRegion());
   const dirs = { repo: path.join(root, 'repo'), companion: path.join(root, 'team', 'companion'), plain: path.join(root, 'plain'),
-    chat: path.join(profileDir, 'workspaces', 'chat'), ssh: path.join(home, '.ssh') };
+    chat: path.join(profileDir, 'chat-workspaces', 'chat'), ssh: path.join(home, '.ssh') };
   for (const dir of [...Object.values(dirs), path.join(dirs.repo, 'src')]) fs.mkdirSync(dir, { recursive: true });
   for (const dir of [...Object.values(dirs), profileDir, root]) fs.writeFileSync(path.join(dir, 'note.txt'), PRIVATE);
   fs.symlinkSync(root, path.join(dirs.repo, 'outside'), 'junction');
-  configureAppDataDir(profileDir);
+  configureAppDataDir(root);
   configureHostOwner({ userDataDir: profileDir, ownerId: 'A' });
   fs.mkdirSync(ownerScopedUserDataPath(), { recursive: true });
   const sql = new Database(path.join(ownerScopedUserDataPath(), 'session.sqlite'));
@@ -262,7 +262,7 @@ test('path escapes, sensitive files, the Cindy profile and hidden companion fold
   }
   const blocked = [[home, '.ssh/note.txt'], [w.ssh, 'note.txt'], [path.join(home, '.ssh', '..'), '.ssh/note.txt'],
     [w.profileDir, 'note.txt'], [path.dirname(w.profileDir), resolveHostRegion() + '/note.txt'],
-    [w.companion, 'note.txt'], [w.root, 'team/companion/note.txt'], [w.profileDir, 'workspaces/chat/up/note.txt'],
+    [w.companion, 'note.txt'], [w.root, 'team/companion/note.txt'], [w.profileDir, 'chat-workspaces/chat/up/note.txt'],
     [home, '.ssh\\note.txt'], [w.root, 'team\\companion\\note.txt'], [w.root, path.relative(w.root, w.profileDir).split(path.sep).join('\\') + '\\note.txt']];
   fs.symlinkSync(w.profileDir, path.join(w.chat, 'up'), 'junction');
   for (const [name, target] of [['keys', w.ssh], ['friend', w.companion], ['data', w.profileDir]]) {
@@ -500,7 +500,7 @@ test('a linked profile path still opens its session folders and nothing else', a
   const linked = path.join(base, path.basename(w.root) + '-linked');
   fs.symlinkSync(w.root, linked, 'junction');
   const profileDir = path.join(linked, path.relative(w.root, w.profileDir));
-  const chat = path.join(profileDir, 'workspaces', 'chat');
+  const chat = path.join(profileDir, 'chat-workspaces', 'chat');
   w.sql.prepare("UPDATE sessions SET working_dir = stored(?) WHERE id = 'chat'").run(chat);
   const { call } = routed(t, { ...w, profileDir });
   assert.match(JSON.stringify(await call('readFile', { workdir: chat })), new RegExp(PRIVATE));
@@ -511,8 +511,9 @@ test('a companion with a custom folder opens through its link, and a hidden one 
   const w = setup(t);
   const add = w.sql.prepare("INSERT INTO sessions(id,status,working_dir,source) VALUES(?,'idle',stored(?),?)");
   const folders = ['shown', 'closed'].map(name => {
-    const link = path.join(w.profileDir, 'workspaces', name);
+    const link = path.join(w.profileDir, 'bots', name, 'workspace');
     const real = path.join(w.root, 'custom-' + name);
+    fs.mkdirSync(path.dirname(link), { recursive: true });
     fs.mkdirSync(real);
     fs.writeFileSync(path.join(real, 'note.txt'), PRIVATE);
     fs.symlinkSync(real, link, 'junction');
@@ -532,13 +533,164 @@ test('a companion with a custom folder opens through its link, and a hidden one 
   }
 });
 
+test('every known Cindy profile dir is blocked across phone, writable guest and read-only guest for reads, writes, lists, searches and watches', { skip: !REAL_RG }, async t => {
+  const w = setup(t);
+  const watchers = fakeWatch(t);
+  const { call, state, files, pushes } = routed(t, w, REAL_RG!);
+  t.after(() => subscriptions.clearAll());
+  const otherRegion = resolveHostRegion() === 'cn' ? 'global' : 'cn';
+  const siblingNames = ['Cindy', 'CindyGlobal', 'CindyDev', 'xdt-maker', path.join('CindyHost', otherRegion)];
+  const siblingSecret = 'marker-sibling-profile-secret-7731';
+  for (const name of siblingNames) {
+    const dir = path.join(w.root, name);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'cindy-A.db'), siblingSecret);
+  }
+  fs.symlinkSync(path.join(w.root, 'CindyGlobal'), path.join(w.root, 'plain', 'to-desktop-profile'), 'junction');
+  w.sql.prepare("UPDATE sessions SET working_dir = stored(?) WHERE id = 'task'").run(w.root);
+
+  const actors: Array<[string, string, boolean]> = [
+    ['phone', 'phone', true],
+    ['writable guest', guestPeer, true],
+    ['read-only guest', guestPeer, false],
+  ];
+  for (const [label, peer, canWrite] of actors) {
+    state.canWrite = canWrite;
+    for (const name of siblingNames) {
+      const rel = name.split(path.sep).join('/');
+      const fileRel = `${rel}/cindy-A.db`;
+      await refused(call('readFile', { workdir: w.root, relPath: fileRel }, peer));
+      await refused(call('writeFile', { workdir: w.root, relPath: fileRel, content: 'overwrite' }, peer));
+      await refused(call('createFile', { workdir: w.root, relPath: `${rel}/injected.txt` }, peer));
+      await refused(call('renameEntry', { workdir: w.root, fromRel: fileRel, toRel: 'plain/stolen.db' }, peer));
+      await refused(call('renameEntry', { workdir: w.root, fromRel: rel, toRel: 'plain/moved-profile' }, peer));
+      await refused(call('deleteEntry', { workdir: w.root, relPath: fileRel }, peer));
+      await refused(call('deleteEntry', { workdir: w.root, relPath: rel }, peer));
+    }
+    const topNames = (await call('listDir', { workdir: w.root, relPath: '', includeIgnored: true }, peer) as { name: string }[]).map(e => e.name);
+    for (const top of ['Cindy', 'CindyGlobal', 'CindyDev', 'xdt-maker']) {
+      assert.equal(topNames.includes(top), false, `${label}: listDir must hide ${top}`);
+    }
+    const hostChildren = (await call('listDir', { workdir: w.root, relPath: 'CindyHost', includeIgnored: true }, peer) as { name: string }[]).map(e => e.name);
+    assert.deepEqual(hostChildren, [], `${label}: listDir CindyHost must hide both regions`);
+    const plainLimited = await call('listDir', { workdir: w.root, relPath: 'plain', maxEntries: 1 }, peer) as { name: string }[];
+    assert.deepEqual(plainLimited.map(e => e.name), ['note.txt'], `${label}: symlink to sibling profile must not consume maxEntries`);
+
+    const listed = await call('listAllFiles', { workdir: w.root, relPath: undefined }, peer) as { files: string[] };
+    assert.doesNotMatch(JSON.stringify(listed.files), /CindyGlobal|CindyDev|xdt-maker|Cindy\/|CindyHost/, `${label}: listAllFiles must hide sibling profiles`);
+    const found = await call('searchCollect', { workdir: w.root, relPath: undefined, query: siblingSecret }, peer) as {
+      matches: { relPath: string }[]; totalMatches: number; totalFiles: number; truncated: boolean;
+    };
+    assert.deepEqual(found, { matches: [], truncated: false, totalMatches: 0, totalFiles: 0 }, `${label}: searchCollect must hide sibling profiles`);
+  }
+
+  for (const name of siblingNames) {
+    assert.equal(fs.readFileSync(path.join(w.root, name, 'cindy-A.db'), 'utf8'), siblingSecret);
+  }
+  subscriptions.subscribe('phone', [fsWatchTopic(path.join(w.root, 'CindyGlobal'))]);
+  await until(() => files.watching() === 0);
+  assert.equal(watchers.length, 0, 'watch must refuse sibling profile directly');
+  subscriptions.subscribe('phone', [fsWatchTopic(w.root)]);
+  await until(() => watchers.length === 1);
+  for (const name of siblingNames) watchers[0].change(`${name.split(path.sep).join('/')}/cindy-A.db`);
+  watchers[0].change('plain/note.txt');
+  await until(() => pushes.length === 1);
+  assert.equal((pushes[0].payload as { relPath: string }).relPath, 'plain/note.txt');
+
+  const unattendedProfile = path.join(home, '.cindy-host-unattended', 'global', 'profile');
+  const osDefaultAppData = process.platform === 'darwin'
+    ? path.join(home, 'Library', 'Application Support')
+    : process.platform === 'win32'
+      ? path.join(home, 'AppData', 'Roaming')
+      : path.join(home, '.config');
+  const osDefaultDesktop = path.join(osDefaultAppData, 'CindyGlobal');
+  for (const dir of [unattendedProfile, osDefaultDesktop]) {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'cindy-A.db'), siblingSecret);
+  }
+  const prevAppDataEnv = process.env.CINDY_HOST_APP_DATA_DIR;
+  process.env.CINDY_HOST_APP_DATA_DIR = path.dirname(unattendedProfile);
+  t.after(() => {
+    if (prevAppDataEnv === undefined) delete process.env.CINDY_HOST_APP_DATA_DIR;
+    else process.env.CINDY_HOST_APP_DATA_DIR = prevAppDataEnv;
+  });
+  await refused(call('readFile', { workdir: home, relPath: '.cindy-host-unattended/global/profile/cindy-A.db' }));
+  await refused(call('deleteEntry', { workdir: home, relPath: '.cindy-host-unattended' }));
+  await refused(call('readFile', { workdir: osDefaultAppData, relPath: 'CindyGlobal/cindy-A.db' }));
+  await refused(call('deleteEntry', { workdir: osDefaultAppData, relPath: 'CindyGlobal' }));
+});
+
+test('inside a profile only the four workspace layouts for the active owner are reachable, never owners or codex-home', async t => {
+  const w = setup(t);
+  const { call } = routed(t, w);
+  const myKey = dataOwnerStorageKey('A');
+  const otherKey = dataOwnerStorageKey('other-account');
+  const add = w.sql.prepare("INSERT INTO sessions(id,status,working_dir,source) VALUES(?,'idle',stored(?),'desktop')");
+
+  const forbidden = [
+    ['sess-owners', path.join(w.profileDir, 'owners')],
+    ['sess-owner-root', path.join(w.profileDir, 'owners', myKey)],
+    ['sess-codex', path.join(w.profileDir, 'codex-home')],
+    ['sess-owner-codex', path.join(w.profileDir, 'owners', myKey, 'codex-home')],
+    ['sess-other-owner', path.join(w.profileDir, 'owners', otherKey, 'dialogues', '2026-12-27', 'other-task')],
+    ['sess-shallow-dialogue', path.join(w.profileDir, 'dialogues', '2026-12-27')],
+    ['sess-bot-root', path.join(w.profileDir, 'bots', 'helper')],
+    ['sess-bot-secrets', path.join(w.profileDir, 'bots', 'helper', 'secrets')],
+    ['sess-im-root', path.join(w.profileDir, 'im-working-dir')],
+    ['sess-chat-root', path.join(w.profileDir, 'chat-workspaces')],
+    ['sess-arbitrary', path.join(w.profileDir, 'workspaces', 'arbitrary')],
+  ] as const;
+  for (const [id, dir] of forbidden) {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'secret.txt'), PRIVATE);
+    add.run(id, dir);
+    await refused(call('readFile', { workdir: dir, relPath: 'secret.txt' }));
+    await refused(call('writeFile', { workdir: dir, relPath: 'secret.txt', content: 'tampered' }));
+    await refused(call('createFile', { workdir: dir, relPath: 'new.txt' }));
+    await refused(call('renameEntry', { workdir: dir, fromRel: 'secret.txt', toRel: 'moved.txt' }));
+    await refused(call('deleteEntry', { workdir: dir, relPath: 'secret.txt' }));
+    await refused(call('listDir', { workdir: dir, relPath: '' }));
+    assert.equal(fs.readFileSync(path.join(dir, 'secret.txt'), 'utf8'), PRIVATE);
+  }
+
+  const allowed = [
+    ['ok-dialogue', path.join(w.profileDir, 'dialogues', '2026-12-27', 'task-1')],
+    ['ok-bot', path.join(w.profileDir, 'bots', 'helper', 'workspace')],
+    ['ok-im', path.join(w.profileDir, 'im-working-dir', 'wechat-1')],
+    ['ok-chat', path.join(w.profileDir, 'chat-workspaces', 'room-1')],
+    ['ok-owner-dialogue', path.join(w.profileDir, 'owners', myKey, 'dialogues', '2026-12-27', 'task-2')],
+    ['ok-owner-bot', path.join(w.profileDir, 'owners', myKey, 'bots', 'helper', 'workspace')],
+    ['ok-owner-im', path.join(w.profileDir, 'owners', myKey, 'im-working-dir', 'slack-1')],
+    ['ok-owner-chat', path.join(w.profileDir, 'owners', myKey, 'chat-workspaces', 'room-2')],
+  ] as const;
+  for (const [id, dir] of allowed) {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'note.txt'), PRIVATE);
+    add.run(id, dir);
+    assert.match(JSON.stringify(await call('readFile', { workdir: dir, relPath: 'note.txt' })), new RegExp(PRIVATE));
+    await ok(call('writeFile', { workdir: dir, relPath: 'note.txt', content: 'updated' }));
+    await ok(call('createFile', { workdir: dir, relPath: 'created.txt' }));
+    await ok(call('renameEntry', { workdir: dir, fromRel: 'created.txt', toRel: 'renamed.txt' }));
+    await ok(call('deleteEntry', { workdir: dir, relPath: 'renamed.txt' }));
+    assert.equal(fs.readFileSync(path.join(dir, 'note.txt'), 'utf8'), 'updated');
+    await refused(call('deleteEntry', { workdir: path.dirname(dir), relPath: path.basename(dir) }));
+  }
+  if (process.platform === 'darwin') {
+    const upperDir = path.join(w.profileDir, 'OWNERS', myKey.toUpperCase(), 'DIALOGUES', '2026-12-27', 'task-2');
+    assert.match(JSON.stringify(await call('readFile', { workdir: upperDir, relPath: 'note.txt' })), /updated/);
+    await ok(call('createFile', { workdir: upperDir, relPath: 'darwin-case.txt' }));
+    const upperOther = path.join(w.profileDir, 'OWNERS', otherKey.toUpperCase(), 'DIALOGUES', '2026-12-27', 'other-task');
+    await refused(call('readFile', { workdir: upperOther, relPath: 'secret.txt' }));
+  }
+});
+
 test('the folder that is checked is the folder that is listed, searched and watched', async t => {
   const w = setup(t);
   const watchers = fakeWatch(t);
   const { call, files } = routed(t, w);
   t.after(() => subscriptions.clearAll());
   for (const op of ['listAllFiles', 'searchCollect'])
-    await refused(call(op, { workdir: w.profileDir, relPath: 'workspaces/chat', query: PRIVATE }));
+    await refused(call(op, { workdir: w.profileDir, relPath: 'chat-workspaces/chat', query: PRIVATE }));
   const linked = path.join(home, 'linked');
   const own = path.join(w.repo, '.ssh');
   for (const dir of [linked, own]) fs.mkdirSync(dir, { recursive: true });

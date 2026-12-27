@@ -1,5 +1,4 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { realpath } from 'node:fs/promises';
 import { homedir, hostname } from 'node:os';
 import path from 'node:path';
 import { and, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
@@ -20,12 +19,13 @@ import { sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { normalizeWorkingDirForStorage } from '../../../desktop/src/shared/workingDir.js';
 import { captureDeviceController, type DeviceReviewAuthority } from './deviceGitReviewCore.js';
+import { foldProfilePath, isInsideProfilePath, isProfileWorkspaceDir, resolveKnownProfileDirs, resolveRealTarget } from './deviceProfileBoundary.js';
 
 export const DEVICE_FILE_BROWSER_NOTES = {
   arrival: 'A request is bound to the link, sign-in, account database and hold generation it arrived with, before the dispatcher waits for anything. A replaced link or a finished hold never lets an older request through.',
   visibility: 'A folder that belongs to a session is judged by the nearest session folder above it: hidden companion sessions stay hidden. Folder contents, lists, searches and change notices for a wider folder leave out hidden, sensitive and profile files, and links to them. A folder no session uses behaves as it does on Desktop, because phones browse folders before they start a task.',
   paths: 'The checks read a relative path exactly as the file operation does, so a backslash cannot mean one file here and another there. A read is judged by where the file really is; a change also by where the entry itself is, since renaming or deleting a link changes the folder that holds it. The requested folder is resolved once, and that same folder is checked and opened. Whole-folder lists and searches ignore relPath, run ripgrep with --no-config --no-follow so inherited RIPGREP_CONFIG_PATH cannot follow symlinks, and apply one path-acceptance filter before counting so protected files, links or totals never leak and nearby siblings are kept. System names for the same disk, such as /System/Volumes/Data on macOS or a share of this computer on Windows, are refused because they hide where a file really is. A home folder that is itself a blocked system folder, such as /root, does not hide the workspaces in it.',
-  profile: 'The Cindy profile holds sign-ins and databases. Only folders that sessions use inside it can be reached, also through a linked profile path. A folder that holds the profile or a hidden companion folder cannot be renamed or deleted.',
+  profile: 'Every known Cindy profile directory on this machine (Desktop, legacy brand, and both Host regions) holds sign-ins and databases. Inside any of them, only Cindy workspace layouts (dialogues/<date>/<task>, bots/<bot>/workspace, im-working-dir/<name>, chat-workspaces/<name>) belonging to the active account when under owners/ and backed by a session can be reached, also through a linked profile path. Folders holding any profile or hidden companion folder cannot be renamed or deleted.',
   watches: 'A change watch belongs to the sign-in it started under and survives a hold. When that sign-in is replaced it sends nothing more, and the next subscription starts a new one. Access and the names it may send are checked again for every batch of changes, so a folder that is hidden later stops at once. While the account database is briefly closed, changes are left out and the watch stays.',
   transfers: 'fileUrl and exports need the media transfer that Host does not serve yet, so caps does not offer them and they answer REMOTE_UNSUPPORTED.',
 };
@@ -55,9 +55,10 @@ function captureOwner(ports: DeviceFilePorts) {
   const owner = getActiveDataOwnerPushStamp();
   const database = getCurrentDbClientSnapshot();
   if (!owner.dataOwnerId || owner.dataOwnerId !== database?.userId) deny();
+  const ownerId = owner.dataOwnerId;
   const sameOwner = () => ports.current() && matchesHostIpcOwnerStamp(owner, getActiveDataOwnerPushStamp());
   return {
-    owner, sameOwner,
+    owner, ownerId, sameOwner,
     current: () => sameOwner() && !isAppSessionBoundaryPending() && getCurrentDbClientSnapshot() === database,
   };
 }
@@ -65,14 +66,14 @@ function captureOwner(ports: DeviceFilePorts) {
 function captureArrival(ports: DeviceFilePorts, peer: string) {
   const shared = captureSharedTaskPeer(peer);
   const controller = captureDeviceController(ports.authority, peer, FILE_BROWSER_REMOTE_OP_CHANNEL, () => true, shared);
-  const { current } = captureOwner(ports);
+  const { ownerId, current } = captureOwner(ports);
   const generation = ports.holdGeneration();
   function assertCurrent(operation: Operation) {
     try { controller.assertInvocation(); } catch { deny(); }
     if (!current() || (shared && !shared.authorize(operation))) deny();
   }
   return {
-    shared, assertCurrent,
+    ownerId, shared, assertCurrent,
     assertWritable() {
       assertCurrent('file.write');
       ports.assertWritable();
@@ -81,8 +82,8 @@ function captureArrival(ports: DeviceFilePorts, peer: string) {
   };
 }
 
-const fold = (file: string) => process.platform === 'darwin' ? file.toLowerCase() : file;
-const inside = (root: string, file: string) => !isPathAllowedAgainst(fold(file), [fold(root)]);
+const fold = foldProfilePath;
+const inside = isInsideProfilePath;
 const toPosixRel = (root: string, target: string) => path.relative(root, target).split(path.sep).join('/');
 const normalizeRelCandidate = (root: string, relPath: string) =>
   path.resolve(root, process.platform === 'win32' ? relPath.replace(/\\/g, '/') : relPath);
@@ -93,15 +94,6 @@ function ancestors(file: string) {
     const stored = normalizeWorkingDirForStorage(dir);
     if (stored) found.push(stored);
     if (path.dirname(dir) === dir) return found;
-  }
-}
-
-async function realTarget(file: string): Promise<string> {
-  try { return await realpath(file); }
-  catch (error) {
-    const parent = path.dirname(file);
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || parent === file) throw error;
-    return path.join(await realTarget(parent), path.basename(file));
   }
 }
 
@@ -122,7 +114,7 @@ const SYSTEM_ALIASES = process.platform === 'darwin' ? ['/System/Volumes', '/.no
 const OWN_SHARE = process.platform === 'win32' ? new RegExp(`^\\\\\\\\(localhost|127\\.[\\d.]+|${hostname()}(\\.[^\\\\]+)?|[^\\\\]+\\.ipv6-literal\\.net)\\\\`, 'i') : null;
 
 async function sensitivePaths() {
-  const homes = [homedir(), await realTarget(homedir())].map(fold);
+  const homes = [homedir(), await resolveRealTarget(homedir())].map(fold);
   return [...getSensitiveMediaBlocklist().filter(entry => !homes.includes(fold(entry))), ...SYSTEM_ALIASES];
 }
 
@@ -130,24 +122,27 @@ async function hiddenFolders() {
   const rows = await getDbClient().drizzle.select({ dir: sessions.workingDir }).from(sessions)
     .where(and(isNull(sessions.remoteHostId), isNotNull(sessions.workingDir)))
     .groupBy(sessions.workingDir).having(sql`MAX(${sql.raw(remoteVisibleSessionSql('sessions'))}) = 0`);
-  return Promise.all(rows.map(row => realTarget(row.dir!).catch(() => row.dir!)));
+  return Promise.all(rows.map(row => resolveRealTarget(row.dir!).catch(() => row.dir!)));
 }
 
-async function assertReachable(profileDir: string, workdir: string, relPaths: string[], write: boolean, shared: boolean) {
-  const [root, profile, sensitive, folders] = await Promise.all([realTarget(workdir), realTarget(profileDir), sensitivePaths(), hiddenFolders()]);
+async function assertReachable(profileDir: string, ownerId: string, workdir: string, relPaths: string[], write: boolean, shared: boolean) {
+  const [root, profiles, sensitive, folders] = await Promise.all([
+    resolveRealTarget(workdir), resolveKnownProfileDirs(profileDir), sensitivePaths(), hiddenFolders(),
+  ]);
   const hidden = shared ? folders.filter(dir => !inside(dir, root)) : folders;
   const files = relPaths.map(relPath => path.join(workdir, assertInsideWorkdir(workdir, relPath)));
-  const targets = await Promise.all(files.map(async file => ({ file, spots: [await realTarget(file),
-    ...write ? [path.join(await realTarget(path.dirname(file)), path.basename(file))] : []] })));
+  const targets = await Promise.all(files.map(async file => ({ file, spots: [await resolveRealTarget(file),
+    ...write ? [path.join(await resolveRealTarget(path.dirname(file)), path.basename(file))] : []] })));
   const folder = await sessionFolders(targets.flatMap(({ file, spots }) => [file, ...spots]));
   for (const { file, spots } of targets) {
     const found = await Promise.all([file, ...spots].map(folder).filter(session => session !== undefined)
-      .map(async session => ({ ...session, dir: await realTarget(session.dir) })));
+      .map(async session => ({ ...session, dir: await resolveRealTarget(session.dir) })));
     for (const spot of spots) {
       const own = found.filter(({ dir }) => inside(dir, spot) && !(write && inside(spot, dir)));
-      if (inside(profile, spot) && !own.some(({ dir }) => !inside(dir, profile))) deny();
+      const holdingProfiles = profiles.filter(profile => inside(profile, spot));
+      if (!holdingProfiles.every(profile => own.some(({ dir }) => isProfileWorkspaceDir(profile, dir, ownerId)))) deny();
       if (hidden.some(dir => inside(dir, spot) && !own.some(session => session.visible && inside(dir, session.dir)))) deny();
-      if (write && [profile, ...hidden].some(kept => inside(spot, kept))) deny();
+      if (write && [...profiles, ...hidden].some(kept => inside(spot, kept))) deny();
     }
     for (const place of [file, ...spots])
       if (OWN_SHARE?.test(place) || !isPathAllowedAgainst(fold(place), sensitive.map(fold)) || (write && !isDirectoryArchiveAllowed(place, sensitive))) deny();
@@ -160,8 +155,8 @@ async function openedFolder(...args: Parameters<typeof resolveRequestedWorkdir>)
 }
 
 async function createFolderScanPolicy(workdir: string, profileDir: string) {
-  const root = await realTarget(workdir);
-  const kept = [...await sensitivePaths(), await realTarget(profileDir), ...await hiddenFolders()];
+  const root = await resolveRealTarget(workdir);
+  const kept = [...await sensitivePaths(), ...await resolveKnownProfileDirs(profileDir), ...await hiddenFolders()];
   const blocked = kept.filter(entry => entry !== root && inside(root, entry));
   const refused = blocked.map(fold);
   const accepts = (relPath: string) => {
@@ -213,7 +208,7 @@ export function createDeviceFileBrowser(ports: DeviceFilePorts) {
     if (!decoded.ok) return bad('invalid contentGz');
     const whole = WHOLE_FOLDER_OPS.has(input.op);
     const targets = input.op === 'renameEntry' ? [input.fromRel ?? '', input.toRel ?? ''] : [whole ? '' : input.relPath ?? ''];
-    await assertReachable(ports.profileDir, workdir, targets, write, !!shared);
+    await assertReachable(ports.profileDir, arrival.ownerId, workdir, targets, write, !!shared);
     const policy = whole || input.op === 'listDir' ? await createFolderScanPolicy(workdir, ports.profileDir) : null;
     await sharedWorkdir();
     admitted();
@@ -243,13 +238,13 @@ export function createDeviceFileBrowser(ports: DeviceFilePorts) {
       if (ends) drop(topicDir, entry);
     };
     try {
-      const { owner, sameOwner, current } = captureOwner(ports);
+      const { owner, ownerId, sameOwner, current } = captureOwner(ports);
       entry.sameOwner = sameOwner;
       const wanted = () => watches.get(topicDir) === entry && sameOwner();
       const { exec, workdir } = await openedFolder({ op: 'watch', workdir: topicDir }, null, ports.logger);
       if (exec.kind === 'ssh') return drop(topicDir, entry);
       const visible = async () => {
-        await assertReachable(ports.profileDir, workdir, [''], false, false);
+        await assertReachable(ports.profileDir, ownerId, workdir, [''], false, false);
         return createFolderScanPolicy(workdir, ports.profileDir);
       };
       await visible();
