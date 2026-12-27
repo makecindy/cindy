@@ -313,7 +313,7 @@ export function pickNextCandidates(
     probed.add(key);
     targets.push(candidate);
   }
-  if (targets.length < Math.min(limit, total)) {
+  if (targets.length < limit && candidates.some(candidate => !selected.has(candidateKey(candidate)))) {
     probed.clear();
     for (const candidate of candidates) {
       if (targets.length >= limit) break;

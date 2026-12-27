@@ -8,13 +8,14 @@ const bridges = Array.from({ length: 15 }, (_, i) => target(`172.${16 + i}.0.1`)
 
 function relayRouter() {
   const probes: DirectAddress[] = [];
+  const measures: DirectAddress[] = [];
   const router = new PathRouter<never>({
     closed: () => false, path: () => 'relay', directAddress: () => null,
     activeRttMs: () => null, relayAddress: () => null,
-    probe: address => probes.push(address), measure: () => {},
+    probe: address => probes.push(address), measure: address => measures.push(address),
     setPreferRelay: () => {}, writeControl: () => {},
   }, 100, Date.now, () => 0.5);
-  return { probes, router };
+  return { probes, measures, router };
 }
 
 it('tries VPN IPv4 and ULA before four virtual bridges', () => {
@@ -23,6 +24,26 @@ it('tries VPN IPv4 and ULA before four virtual bridges', () => {
   router.setCandidates([...bridges.slice(0, 4), ...vpn]);
   expect(probes).toHaveLength(4);
   expect(probes).toEqual(expect.arrayContaining(vpn));
+});
+
+it('retries the advertised candidate while a separate NAT endpoint stays fresh on relay', () => {
+  vi.useFakeTimers();
+  const { measures, router } = relayRouter();
+  const advertised = target('192.168.1.2');
+  const retained = target('203.0.113.8');
+  try {
+    router.setPathPreference('relay');
+    router.start();
+    router.setCandidates([advertised]);
+    expect(measures).toEqual([advertised]);
+    router.onProbeRtt(retained, false, 5000);
+    vi.advanceTimersByTime(300);
+    expect(measures.slice(-2)).toEqual([retained, advertised]);
+    measures.length = 0;
+    router.onProbeRtt(retained, false, 5000);
+    vi.advanceTimersByTime(300);
+    expect(measures).toEqual([retained, advertised]);
+  } finally { router.stop(); vi.useRealTimers(); }
 });
 
 it('continues the relay sweep across supplements and retries a recovered route', () => {
