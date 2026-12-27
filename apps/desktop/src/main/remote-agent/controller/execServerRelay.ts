@@ -19,8 +19,10 @@ import { resolveExecutorShell } from '../executor/shell';
 import { ExecutorPathError, type ExecutorAgentProjection, type ExecutorWorkspace } from '../executor/workspace';
 import type { CatastrophicDeleteShell } from '@cindy/maker-core';
 import { applyMacOsPkillGuardEnv } from '@cindy/maker-core/macos-pkill-guard';
+import { localStartEnvironment } from './execServerEnvironment';
 import { PushTiming } from './pushTiming';
 import { applyManagedSkillOverlay, managedSkillOverlayRequest, type ManagedSkillOverlay, type ManagedSkillOverlayRequest } from './managedSkillOverlay';
+import { execServerInvocation } from './execServerInvocation';
 
 export const EXEC_SERVER_WS_PATH = '/ws/exec-server';
 const MAX_LINE_CHARS = 48 * 1024 * 1024;
@@ -73,6 +75,7 @@ interface Connection {
   readsByMethod: Map<string, number>;
   lastReadStallLogAt: Map<string, number>;
   child: ChildProcessWithoutNullStreams;
+  env: NodeJS.ProcessEnv;
   buffer: string;
   closed: boolean;
   queue?: Promise<void>;
@@ -81,60 +84,6 @@ interface Connection {
   starting: Map<string, string>;
   overlays: Map<string, ManagedSkillOverlayRequest>;
   batchReassembly: Map<string, BatchMetadataReassembly>;
-}
-
-function quoteArgvPart(part: string): string {
-  if (part.length === 0) return "''";
-  if (!/[\s'"$`;&|()<>]/.test(part)) return part;
-  return `'${part.replace(/'/g, `'\\''`)}'`;
-}
-
-function joinExecServerArgv(parts: readonly string[]): string {
-  return parts.map(quoteArgvPart).join(' ');
-}
-
-function execServerInvocation(argv: unknown): { command: string; shell?: CatastrophicDeleteShell } | null {
-  if (!Array.isArray(argv) || argv.length === 0 || !argv.every((part) => typeof part === 'string')) return null;
-  const parts = argv as string[];
-  if (parts.length >= 3 && /^-l?c$/.test(parts[parts.length - 2]) && /(^|[\\/])(ba|z|da|k)?sh(\.exe)?$/i.test(parts[0])) {
-    return { command: parts[parts.length - 1], shell: 'posix' };
-  }
-  if (parts.length >= 3 && /(^|[\\/])cmd(\.exe)?$/i.test(parts[0])) {
-    for (let i = 1; i < parts.length; i += 1) {
-      const part = parts[i];
-      if (!part.startsWith('/')) break;
-      if (/^\/\/?[ckr]$/i.test(part)) {
-        if (i + 1 < parts.length) {
-          const rest = parts.slice(i + 1);
-          return { command: rest.length === 1 ? rest[0] : joinExecServerArgv(rest), shell: 'cmd' };
-        }
-        break;
-      }
-    }
-  }
-  if (parts.length >= 3 && /(^|[\\/])(powershell|pwsh)(\.exe)?$/i.test(parts[0])) {
-    for (let i = 1; i < parts.length; i += 1) {
-      const part = parts[i];
-      if (/^-(?:c|command)$/i.test(part)) {
-        if (i + 1 < parts.length) {
-          const rest = parts.slice(i + 1);
-          return { command: rest.length === 1 ? rest[0] : joinExecServerArgv(rest), shell: 'powershell' };
-        }
-        break;
-      }
-      if (/^-(?:f|file|encodedcommand|enc|e)$/i.test(part)) break;
-      if (/^-(?:executionpolicy|ep|windowstyle|w|inputformat|if|outputformat|of|workingdirectory|wd|configurationname|custompipename|settingsfile)$/i.test(part)) {
-        i += 1;
-        continue;
-      }
-      if (!part.startsWith('-')) break;
-    }
-  }
-  return { command: joinExecServerArgv(parts) };
-}
-
-export function execServerCommand(argv: unknown): string | null {
-  return execServerInvocation(argv)?.command ?? null;
 }
 
 function fromFileUrl(value: unknown, base: string): string | null {
@@ -163,11 +112,41 @@ const TRACKED_READ_METHODS = new Set([
   'fs/listDirectory',
 ]);
 
+export const FORWARDED_REQUEST_METHODS: ReadonlySet<string> = new Set([
+  'initialize',
+  'environment/info',
+  'environment/status',
+  'environmentConfig/read',
+  'capabilityRoots/discoverV1',
+  'capabilities/discoverV2',
+  'process/start',
+  'process/read',
+  'process/write',
+  'process/signal',
+  'process/terminate',
+  'fs/readFile',
+  'fs/open',
+  'fs/readBlock',
+  'fs/writeBlock',
+  'fs/close',
+  'fs/writeFile',
+  'fs/createDirectory',
+  'fs/getMetadata',
+  'fs/getMetadataBatch',
+  'fs/watchMissing',
+  'fs/canonicalize',
+  'fs/readDirectory',
+  'fs/walk',
+  'fs/remove',
+  'fs/copy',
+]);
+const MAX_LOGGED_UNSUPPORTED_METHODS = 16;
+
 export function execServerActions(method: string, params: unknown, cwd: string): ExecutorAction[] {
   const record = params && typeof params === 'object' ? params as Record<string, unknown> : {};
   if (method === 'process/start') {
-    const invocation = execServerInvocation(record.argv);
     const processCwd = fromFileUrl(record.cwd, cwd) ?? cwd;
+    const invocation = execServerInvocation(record, processCwd, cwd);
     if (!invocation) return [{ kind: 'exec', command: '<unknown>', cwd: processCwd }];
     const defaultShell: CatastrophicDeleteShell = resolveExecutorShell().dialect === 'cmd' ? 'cmd' : 'posix';
     return [{
@@ -175,6 +154,8 @@ export function execServerActions(method: string, params: unknown, cwd: string):
       command: invocation.command,
       cwd: processCwd,
       ...(invocation.shell && invocation.shell !== defaultShell ? { shell: invocation.shell } : {}),
+      ...(invocation.program ? { program: invocation.program } : {}),
+      ...(invocation.nested ? { nested: invocation.nested } : {}),
     }];
   }
   if (!method.startsWith('fs/') || METADATA_METHODS.has(method)) return [];
@@ -283,6 +264,30 @@ type JsonRecord = Record<string, unknown>;
 
 function asJsonRecord(value: unknown): JsonRecord | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as JsonRecord : null;
+}
+
+interface ForwardedMessage extends JsonRecord {
+  id?: string | number;
+  method?: string;
+}
+
+const FORWARDED_NOTIFICATIONS = new Set(['initialized']);
+
+function parseForwardedMessage(data: string): ForwardedMessage | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(data);
+  } catch {
+    return null;
+  }
+  const message = asJsonRecord(parsed);
+  if (!message) return null;
+  const { id, method } = message;
+  if (method !== undefined && typeof method !== 'string') return null;
+  if (id === undefined) return method !== undefined && FORWARDED_NOTIFICATIONS.has(method) ? message as ForwardedMessage : null;
+  if (typeof id !== 'string' && !Number.isSafeInteger(id)) return null;
+  if (method === undefined && (message.result === undefined) === (message.error === undefined)) return null;
+  return message as ForwardedMessage;
 }
 
 function isLocalAbsolutePath(value: string): boolean {
@@ -463,11 +468,13 @@ function projectExecServerResult(value: unknown, projection: ExecutorAgentProjec
 
 export class ExecServerRelay {
   private readonly connections = new Map<string, Connection>();
+  private droppedVariablesLogged = false;
   private outbox: RemoteAgentPushFrame[] = [];
   private readonly readCompletions = new WeakMap<RemoteAgentPushFrame, () => void>();
   private flushing: Promise<void> | null = null;
   private maxPushTiming?: ReturnType<PushTiming['snapshot']>;
   private closed = false;
+  private readonly unsupportedMethods = new Set<string>();
   private readonly counts = { requests: 0, rejected: 0, pushes: 0, pushTotalMs: 0, pushMaxMs: 0, slowPushes: 0 };
 
   constructor(private readonly deps: ExecServerRelayDeps) {}
@@ -549,6 +556,7 @@ export class ExecServerRelay {
     const connection: Connection = {
       abort: new AbortController(),
       child,
+      env,
       buffer: '',
       closed: false,
       processes: new Set(),
@@ -610,19 +618,21 @@ export class ExecServerRelay {
   private forward(connId: string, data: string): void {
     const connection = this.connections.get(connId);
     if (!connection || connection.closed) return;
-    type JsonRpcMessage = { id?: unknown; method?: unknown; params?: unknown };
-    let message: JsonRpcMessage | null = null;
-    try {
-      const parsed: unknown = JSON.parse(data);
-      message = parsed && typeof parsed === 'object' ? parsed as JsonRpcMessage : null;
-    } catch {
-      message = null;
+    const message = parseForwardedMessage(data);
+    if (!message) {
+      this.deps.log?.warn('remote agent: exec-server message is not a single valid message; closing connection', { connId });
+      this.dropConnection(connId, true);
+      return;
     }
     let actions: ExecutorAction[] = [];
     let read: PendingRead | undefined;
-    if (message && typeof message.method === 'string' && message.id !== undefined) {
+    if (message.method !== undefined && message.id !== undefined) {
       this.counts.requests += 1;
       const key = JSON.stringify(message.id);
+      if (!FORWARDED_REQUEST_METHODS.has(message.method)) {
+        this.rejectUnsupportedMethod(connId, message.id, message.method);
+        return;
+      }
       const overlay = managedSkillOverlayRequest(message.method, message.params, this.deps.managedSkillOverlays?.() ?? []);
       if (overlay) connection.overlays.set(key, overlay);
       try {
@@ -639,6 +649,7 @@ export class ExecServerRelay {
           message.params = splitBatch.params;
         } else {
           message.params = mapExecServerParams(message.params, this.deps.workspace, message.method, false);
+          if (message.method === 'process/start') message.params = this.startParams(connection, message.params);
         }
       } catch (error) {
         if (!(error instanceof ExecutorPathError)) throw error;
@@ -646,20 +657,17 @@ export class ExecServerRelay {
         return;
       }
       if (TRACKED_READ_METHODS.has(message.method)) read = this.trackRead(connection, message.id, message.method);
-      data = JSON.stringify(message);
       actions = execServerActions(message.method, message.params, this.deps.cwd);
       if (message.method === 'process/start') {
         const processId = (message.params as { processId?: unknown } | undefined)?.processId;
         if (typeof processId === 'string') connection.starting.set(key, processId);
       }
     }
-    const id = message?.id;
+    const id = message.id;
     const line = () => {
-      if (message && typeof message.method === 'string' && message.id !== undefined) {
-        if (read) read.phase = 'awaiting-child-reply';
-        return JSON.stringify({ ...message, params: mapExecServerFileData(message.params, this.deps.workspace, message.method) }) + '\n';
-      }
-      return data + '\n';
+      if (read) read.phase = 'awaiting-child-reply';
+      const params = mapExecServerFileData(message.params, this.deps.workspace, message.method);
+      return JSON.stringify({ ...message, params }) + '\n';
     };
     if (connection.queue) {
       this.enqueue(connection, () => this.deliver(connId, connection, id, line, actions));
@@ -677,6 +685,15 @@ export class ExecServerRelay {
       return;
     }
     connection.child.stdin.write(line());
+  }
+
+  private startParams(connection: Connection, params: unknown): Record<string, unknown> {
+    const start = localStartEnvironment(params, connection.env);
+    if (start.dropped > 0 && !this.droppedVariablesLogged) {
+      this.droppedVariablesLogged = true;
+      this.deps.log?.warn('remote agent: exec-server start variables not applied', { dropped: start.dropped });
+    }
+    return start.params;
   }
 
   private trackRead(connection: Connection, id: unknown, method: string): PendingRead | undefined {
@@ -809,6 +826,18 @@ export class ExecServerRelay {
         this.releaseReadMethod(connection, read.method);
       }
     };
+  }
+
+  private rejectUnsupportedMethod(connId: string, id: unknown, method: string): void {
+    this.counts.rejected += 1;
+    const name = /^[\w/-]{1,64}$/.test(method) ? method : 'invalid';
+    if (!this.unsupportedMethods.has(name) && this.unsupportedMethods.size < MAX_LOGGED_UNSUPPORTED_METHODS) {
+      this.unsupportedMethods.add(name);
+      this.deps.log?.warn('remote agent: exec-server request method not supported', { method: name });
+    }
+    this.sendMessage(connId, JSON.stringify({
+      id, error: { code: -32601, message: 'This request is not supported on the executing computer.' },
+    }));
   }
 
   private rejectInvalidPath(connId: string, id: unknown, message: string): void {

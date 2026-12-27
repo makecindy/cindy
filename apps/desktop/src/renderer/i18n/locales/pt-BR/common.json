@@ -40,7 +40,8 @@
     "HANDOVER_UNVERIFIED": "O Cindy não conseguiu verificar a pasta do perfil ou o serviço em segundo plano. Preserve os arquivos, confira o local e envie o código abaixo ao suporte.",
     "HOST_OFFLINE": "Não foi possível conectar ao serviço em segundo plano do Cindy. Inicie o serviço neste computador e abra o Cindy.",
     "HOST_BUSY": "O serviço em segundo plano do Cindy está iniciando ou ocupado. Tente novamente em instantes. Se continuar sem resposta, envie o código abaixo ao suporte.",
-    "HANDOVER_PENDING": "A transferência do perfil está incompleta. Inicie a mesma versão ou uma versão mais recente do serviço em segundo plano do Cindy para continuar. Não volte à versão anterior nem exclua arquivos manualmente."
+    "HANDOVER_PENDING": "A transferência do perfil está incompleta. Inicie a mesma versão ou uma versão mais recente do serviço em segundo plano do Cindy para continuar. Não volte à versão anterior nem exclua arquivos manualmente.",
+    "ROUTINES_WAITING": "Alguns Amigos ainda têm rotinas antigas que não foram convertidas em automações, por isso o Cindy não mudou para o serviço em segundo plano. Suas rotinas e seus dados continuam intactos. Abra o Cindy novamente para tentar outra vez. Se a mensagem voltar a aparecer, envie ao suporte os nomes dos Amigos abaixo."
   },
   "antigravityVerification": {
     "title": "Verifique sua Conta do Google",
@@ -3486,7 +3487,9 @@
         "downloadingTooltip": "Baixando em segundo plano — reinicie pela janela principal quando terminar",
         "downloadingTooltipVersion": "Baixando {{version}} em segundo plano — reinicie pela janela principal quando terminar",
         "readyTooltip": "Atualização pronta — reinicie pela janela principal para aplicar",
-        "readyTooltipVersion": "Atualização {{version}} pronta — reinicie pela janela principal para aplicar"
+        "readyTooltipVersion": "Atualização {{version}} pronta — reinicie pela janela principal para aplicar",
+        "downloadingProgressLabel": "Download da atualização",
+        "downloadingProgressLabelVersion": "Baixando a versão {{version}}"
       },
       "hostVersionLabel": "Versão do {{name}} no serviço em segundo plano",
       "hostHarnessUpdateUnavailable": "O serviço em segundo plano do Cindy gerencia as atualizações dos mecanismos. Esta versão não permite atualizá-los pelo cliente desktop.",
@@ -3697,6 +3700,7 @@
         "legacyImagesClearConfirmButton": "Limpar cache de imagens",
         "legacyImagesCleared": "Cache de imagens limpo",
         "legacyImagesClearFailed": "Não foi possível limpar o cache de imagens. Tente novamente.",
+        "legacyImagesClearUnavailable": "A limpeza do cache de imagens está temporariamente indisponível.",
         "chatAttachmentsLabel": "Diretório do cache de anexos de mensagens",
         "chatAttachmentsDescription": "Alguns anexos que você envia são armazenados aqui. O Cindy não verifica nem limpa este diretório automaticamente. Excluir arquivos pode tornar indisponíveis os anexos no histórico de mensagens.",
         "chatAttachmentsOpenButton": "Abrir diretório",
@@ -6730,7 +6734,7 @@
     },
     "auxiliaryModels": {
       "title": "Modelos auxiliares",
-      "description": "Usado para nomear tarefas automaticamente e renomeá-las com IA, sugestões de prompts no editor, Ajuda, resumos de tarefas fixadas, títulos de IM / Feishu e verificações de contexto de grupo, scripts de tarefas agendadas, perguntas e respostas rápidas de plugins com “seguir padrão” e refinamento de voz BYOK.",
+      "description": "Usado para nomear tarefas automaticamente e renomeá-las com IA, sugestões de prompts no editor, Ajuda, resumos de tarefas fixadas, resumos do progresso, títulos de IM / Feishu e verificações de contexto de grupo, scripts de tarefas agendadas, perguntas e respostas rápidas de plugins com “seguir padrão” e refinamento de voz BYOK.",
       "automatic": "Recomendação automática",
       "customize": "Personalizado",
       "preferred": {
@@ -7077,6 +7081,13 @@
         "description": "Mostra uma coluna de marcas ao lado da conversa, uma por pergunta: passe o mouse para visualizar a pergunta e o início da resposta; clique para voltar àquela interação. Aparece apenas quando há perguntas suficientes e a janela é larga o bastante."
       },
       "toggleAria": "Alternar barra de navegação de perguntas"
+    },
+    "sessionRecap": {
+      "cell": {
+        "label": "Mostrar resumo do progresso",
+        "description": "Ao voltar a uma tarefa que ficou um tempo sem atividade, mostra um breve resumo automático do que foi feito e do que vem a seguir. Usa um modelo auxiliar. O resumo não é adicionado à conversa nem enviado ao Agent."
+      },
+      "toggleAria": "Ativar ou desativar o resumo do progresso"
     },
     "worktreeModelNaming": {
       "cell": {
@@ -15025,7 +15036,13 @@
       "confirmAria": "Reiniciar e aplicar a atualização; conversas elegíveis serão retomadas automaticamente, enquanto trabalhos em segundo plano serão encerrados",
       "cancelAria": "Cancelar atualização",
       "dismiss": "Mais tarde",
-      "dismissAria": "Fechar aviso de atualização por enquanto"
+      "dismissAria": "Fechar aviso de atualização por enquanto",
+      "downloadingTitle": "Baixando a versão {{version}}",
+      "downloadingTitleNoVersion": "Baixando atualização",
+      "downloadingSubtitle": "Reinicie para atualizar quando o download terminar",
+      "downloadingLabel": "Progresso do download",
+      "downloadingTooltip": "Baixando atualização",
+      "downloadingTooltipVersion": "Baixando atualização {{version}}"
     },
     "notice": {
       "title": "Novidades",
@@ -15168,6 +15185,7 @@
       "regionCodeDev": "Dev",
       "viewReleaseNotes": "Ver notas da versão",
       "reopenUpdateBanner": "Atualização pronta — clique para revisar",
+      "reopenDownloadingBanner": "Baixando atualização — clique para revisar",
       "downloadMobile": "Baixar Cindy Mobile"
     },
     "accountSwitcher": {
@@ -17215,6 +17233,8 @@
       "feishuReply": {
         "reactions": "Reações com emoji",
         "reactionsHint": "Reagir automaticamente às mensagens recebidas com um emoji.",
+        "directTopics": "Conversas em mensagens diretas",
+        "directTopicsHint": "Cada nova mensagem direta inicia uma conversa separada. Responda na conversa para continuar.",
         "progressCard": "Cartão de progresso",
         "progressCardHint": "Desative para ocultar o progresso. A resposta geralmente chega em uma nova mensagem quando a tarefa termina. Antes de fazer uma pergunta ou pedir confirmação, parte do texto da resposta ainda pode ser enviada.",
         "saveFailed": "Não foi possível salvar. Tente novamente."
@@ -17989,7 +18009,10 @@
           "formDone": "Concluído",
           "formSubmit": "Enviar resposta",
           "thinking": "Pensando…",
-          "uploadedImageAlt": "Imagem"
+          "uploadedImageAlt": "Imagem",
+          "imagesUndelivered_one": "⚠️ {{count}} imagem não foi enviada (acima do limite por mensagem, ilegível ou falha no upload/envio).",
+          "imagesUndelivered_other": "⚠️ {{count}} imagens não foram enviadas (acima do limite por mensagem, ilegíveis ou falha no upload/envio).",
+          "imagesUndelivered_many": "⚠️ {{count}} imagens não foram enviadas (acima do limite por mensagem, ilegíveis ou falha no upload/envio)."
         },
         "common": {
           "cardExpired": "Este cartão expirou",
@@ -19886,6 +19909,8 @@
       "mcpCancel": "Cancelar",
       "alwaysAllowScoped": "Sempre permitir {{scope}} nesta tarefa",
       "alwaysAllowScopedHint": "Aplica-se à tarefa inteira e apenas ao que está listado aqui.",
+      "scopeEditFolder": "editar arquivos em “{{path}}”",
+      "scopeAccessFolder": "acessar arquivos em “{{path}}” (as alterações seguem as permissões atuais)",
       "alwaysAllowSessionHint": "Aplica-se à tarefa inteira, não apenas a esta solicitação.",
       "alwaysAllowForgePlugin": "Sempre permitir",
       "alwaysAllowForgePluginHint": "Ignorar confirmações futuras ao atualizar este plugin desenvolvido localmente a partir da mesma pasta.",
@@ -20431,6 +20456,11 @@
     "verificationFailed": "O Cindy não conseguiu confirmar se o login do ChatGPT foi restaurado. Verifique novamente."
   },
   "chat": {
+    "sessionRecap": {
+      "title": "Onde você parou",
+      "autoGenerated": "Gerado automaticamente",
+      "dismiss": "Fechar resumo"
+    },
     "routeRecovery": {
       "retrying": "Tentando novamente",
       "retryCurrentSource": "Tentando novamente com a origem atual",
@@ -25645,6 +25675,33 @@
       "importSuccess": "{{name}} importada{{suffix}}",
       "importFailed": "Falha ao importar Skill"
     },
+    "idle": {
+      "notice_one": "{{count}} Skill não é usada há algum tempo",
+      "notice_many": "{{count}} Skills não são usadas há algum tempo",
+      "notice_other": "{{count}} Skills não são usadas há algum tempo",
+      "noticeDescription": "Nenhum uso registrado neste computador nos últimos {{days}} dias.",
+      "review": "Revisar",
+      "dismiss": "Não lembrar mais destas Skills",
+      "title": "Skills sem uso há algum tempo",
+      "description": "Nenhum uso registrado neste computador nos últimos {{days}} dias. O uso anterior pode não ter sido registrado. Desativar não exclui a Skill; você pode ativá-la novamente a qualquer momento nos detalhes.",
+      "lastUsed": "Último uso: {{date}}",
+      "noRecord": "Sem registro em {{days}} dias",
+      "selectAll": "Selecionar tudo",
+      "disable": "Desativar",
+      "disableSelected_one": "Desativar {{count}} Skill",
+      "disableSelected_many": "Desativar {{count}} Skills",
+      "disableSelected_other": "Desativar {{count}} Skills",
+      "disabled_one": "{{count}} Skill desativada. Inicie ou reinicie o Agent para aplicar.",
+      "disabled_many": "{{count}} Skills desativadas. Inicie ou reinicie o Agent para aplicar.",
+      "disabled_other": "{{count}} Skills desativadas. Inicie ou reinicie o Agent para aplicar.",
+      "undo": "Desfazer",
+      "disableFailed_one": "Não foi possível desativar {{count}} Skill. Tente novamente.",
+      "disableFailed_many": "Não foi possível desativar {{count}} Skills. Tente novamente.",
+      "disableFailed_other": "Não foi possível desativar {{count}} Skills. Tente novamente.",
+      "enableFailed_one": "Não foi possível reativar {{count}} Skill. Tente novamente.",
+      "enableFailed_many": "Não foi possível reativar {{count}} Skills. Tente novamente.",
+      "enableFailed_other": "Não foi possível reativar {{count}} Skills. Tente novamente."
+    },
     "builtIn": {
       "official": "Oficial",
       "officialDetail": "Incluída e mantida pelo Cindy.",
@@ -26519,6 +26576,8 @@
       "firstMessageSent": "A primeira mensagem foi enviada ao Lead.",
       "recheckTeam": "Revise as configurações da equipe antes de enviar pelo novo computador.",
       "recheckMember": "Confira as configurações deste membro no novo computador.",
+      "recheckLeadProject": "O projeto mudou. Revise as configurações de worktree da equipe antes de enviar.",
+      "recheckLeadProjectMember": "O projeto do Lead mudou. Confira as configurações de worktree deste membro.",
       "teamCount_one": "Equipe · {{count}} membro",
       "teamCount_many": "Equipe · {{count}} membros",
       "teamCount_other": "Equipe · {{count}} membros"

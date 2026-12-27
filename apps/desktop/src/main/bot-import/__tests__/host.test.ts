@@ -38,7 +38,7 @@ vi.mock('../../localDb/ipc/bots.js', () => ({
   prepareImportedBotInvitation: h.invitation,
   getBotMemoryService: () => ({ importDocument: h.importDocument }), reconcileBotProfileFolder: async () => {},
 }));
-vi.mock('../../localDb/ipc/botAvatarSelection.js', () => ({ validateBotAvatarBuffer: vi.fn(), decodeBotAvatarImage: vi.fn() }));
+vi.mock('../../localDb/ipc/botAvatarBytes.js', () => ({ validateBotAvatarBuffer: vi.fn(), decodeBotAvatarImage: vi.fn() }));
 vi.mock('../../maker-ipc/botProfileFolder.js', async importOriginal => ({
   ...await importOriginal<typeof import('../../maker-ipc/botProfileFolder.js')>(),
   BOT_PROFILE_TEXT_MAX_BYTES: 100000, readBotProfileFolder: async () => h.profile, writeBotProfileFolder: h.writeProfile,

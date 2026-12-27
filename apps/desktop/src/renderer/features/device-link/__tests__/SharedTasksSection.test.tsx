@@ -2,6 +2,8 @@ import { sharedTaskHostPeer } from '@cindy/device-link';
 // @vitest-environment jsdom
 import { render, screen, fireEvent, createEvent, cleanup, waitFor, act } from '@testing-library/react';
 import { useRef } from 'react';
+import { _resetRemoteConnectionV2ForTests } from '@/features/remote-connection-v2/useRemoteConnectionV2';
+import { mockSharingVaultState } from './sharedTaskRelay';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { recordOwnedShareClosures } from '../sharedTaskVisibility';
 import { SharedTasksSection as TaskSection } from '../SharedTasksSection';
@@ -70,7 +72,7 @@ beforeEach(() => {
   state.getSession.mockImplementation(async sessionId => ({ id: sessionId, source: 'desktop' }));
   Object.assign(window, { electronAPI: { sharedTask: { account: state.account }, deviceLink: { openLink: state.openLink, invoke: state.invoke } } });
 });
-afterEach(cleanup);
+afterEach(() => { cleanup(); _resetRemoteConnectionV2ForTests(); vi.useRealTimers(); });
 it.each(['cindy-make', 'cindy-make-merge'])('does not expose a cold legacy %s share or trust another device with the same ID', async source => {
   const item = { sharedTaskId: 'legacy-share', sessionId: 'legacy-task', ownerAccountId: 'guest', hostDeviceId: 'old-host', local: false, title: 'Hidden legacy title' };
   state.account.mockResolvedValue([item]);
@@ -490,6 +492,163 @@ it('skips uncontrollable same-account hosts without RPC, uses sessionSource fast
     expect(state.account.mock.calls.length).toBe(countAfterEmpty);
     await act(async () => { await vi.advanceTimersByTimeAsync(1); });
     expect(state.account.mock.calls.length).toBe(countAfterEmpty + 1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+
+it('stops polling owned shared tasks while the sharing vault is unreadable', async () => {
+  const emitVault = mockSharingVaultState();
+  vi.useFakeTimers();
+  try {
+    state.sessions = [];
+    state.account.mockRejectedValue(new Error("Error invoking remote method 'shared-task:account': Error: AGENT_NET_SHARING_VAULT_UNREADABLE"));
+    render(<SharedTasksSection onSelect={vi.fn()} />);
+    await act(async () => { await Promise.resolve(); });
+    await act(async () => { emitVault(true); });
+    const ownedCalls = () => state.account.mock.calls.filter(([command]) => command.action === 'owned').length;
+    expect(ownedCalls()).toBe(1);
+    await act(async () => { window.dispatchEvent(new Event('cindy:shared-task-owned-changed')); await Promise.resolve(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(4 * 60_000); });
+    expect(ownedCalls()).toBe(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('ignores a stale account owned vault failure after switching accounts', async () => {
+  vi.useFakeTimers();
+  try {
+    state.sessions = [];
+    const pending: Array<{ resolve: (value: unknown) => void; reject: (error: unknown) => void }> = [];
+    state.account.mockImplementation(command => command.action === 'owned'
+      ? new Promise((resolve, reject) => { pending.push({ resolve, reject }); })
+      : Promise.resolve([]));
+    const view = render(<SharedTasksSection onSelect={vi.fn()} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(pending).toHaveLength(1);
+    setDataOwnerGeneration('other');
+    view.rerender(<SharedTasksSection onSelect={vi.fn()} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(pending).toHaveLength(2);
+    await act(async () => { pending[1].resolve([]); await Promise.resolve(); await Promise.resolve(); });
+    await act(async () => {
+      pending[0].reject(new Error("Error invoking remote method 'shared-task:account': Error: AGENT_NET_SHARING_VAULT_UNREADABLE"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => { window.dispatchEvent(new Event('cindy:shared-task-owned-changed')); await Promise.resolve(); });
+    expect(pending).toHaveLength(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('ignores a stale account owned success after the new account entered vault cooldown', async () => {
+  const emitVault = mockSharingVaultState();
+  vi.useFakeTimers();
+  try {
+    state.sessions = [];
+    const pending: Array<{ resolve: (value: unknown) => void; reject: (error: unknown) => void }> = [];
+    state.account.mockImplementation(command => command.action === 'owned'
+      ? new Promise((resolve, reject) => { pending.push({ resolve, reject }); })
+      : Promise.resolve([]));
+    const view = render(<SharedTasksSection onSelect={vi.fn()} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(pending).toHaveLength(1);
+    setDataOwnerGeneration('other');
+    view.rerender(<SharedTasksSection onSelect={vi.fn()} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(pending).toHaveLength(2);
+    await act(async () => { emitVault(true); });
+    await act(async () => {
+      pending[1].reject(new Error("Error invoking remote method 'shared-task:account': Error: AGENT_NET_SHARING_VAULT_UNREADABLE"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => { pending[0].resolve([]); await Promise.resolve(); await Promise.resolve(); });
+    await act(async () => { window.dispatchEvent(new Event('cindy:shared-task-owned-changed')); await Promise.resolve(); });
+    expect(pending).toHaveLength(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('retries on reconnect and on schedule after an unflagged vault error', async () => {
+  vi.useFakeTimers();
+  state.sessions = [];
+  let online: (() => void) | undefined;
+  Object.assign(window.electronAPI.deviceLink, {
+    onStatusChanged: (listener: (event: { status: string }) => void) => {
+      online = () => listener({ status: 'online' });
+      return () => { online = undefined; };
+    },
+  });
+  state.account.mockRejectedValueOnce(new Error('AGENT_NET_SHARING_VAULT_UNREADABLE')).mockResolvedValue([]);
+  render(<SharedTasksSection onSelect={vi.fn()} />);
+  await act(async () => {});
+  const attempts = () => state.account.mock.calls.filter(([command]) => command.action === 'owned').length;
+  expect(attempts()).toBe(1);
+  await act(async () => { online?.(); });
+  expect(attempts()).toBe(2);
+  await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+  expect(attempts()).toBe(4);
+});
+
+it.each(['clear', 'expire'] as const)('preserves owned-change bypass across sharing vault cooldown on %s and consumes it once', async mode => {
+  const emitVault = mockSharingVaultState();
+  vi.useFakeTimers();
+  try {
+    const ownedItem = {
+      sharedTaskId: 'owned-disabled',
+      sessionId: 'sess-disabled',
+      ownerAccountId: 'guest',
+      hostDeviceId: 'disabled-host',
+      local: false,
+      title: 'Disabled host share',
+    };
+    state.sessions = [];
+    state.devices = [{
+      deviceId: ownedItem.hostDeviceId,
+      name: 'Disabled host',
+      platform: 'darwin',
+      appVersion: null,
+      lastSeenAt: null,
+      online: true,
+      busy: false,
+      remoteControlEnabled: false,
+      controlEnabled: true,
+      isSelf: false,
+    }];
+    state.account.mockResolvedValue([ownedItem]);
+    state.invoke.mockRejectedValue(new Error('[DEVICE_LINK_REMOTE_DISABLED] remote control is disabled'));
+    render(<SharedTasksSection onSelect={vi.fn()} />);
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    const ownedCalls = () => state.account.mock.calls.filter(([command]) => command.action === 'owned').length;
+    const invokes = () => state.invoke.mock.calls.filter(([peer]) => peer === ownedItem.hostDeviceId).length;
+    expect(ownedCalls()).toBe(1);
+    expect(invokes()).toBe(0);
+
+    await act(async () => { emitVault(true); });
+    await act(async () => { window.dispatchEvent(new Event('cindy:shared-task-owned-changed')); await Promise.resolve(); });
+    expect(ownedCalls()).toBe(1);
+    expect(invokes()).toBe(0);
+
+    if (mode === 'clear') {
+      await act(async () => { emitVault(false); await Promise.resolve(); await Promise.resolve(); });
+    } else {
+      await act(async () => { await vi.advanceTimersByTimeAsync(4 * 60_000); });
+      expect(ownedCalls()).toBe(1);
+      expect(invokes()).toBe(0);
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    }
+    expect(ownedCalls()).toBe(2);
+    expect(invokes()).toBe(1);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(ownedCalls()).toBe(3);
+    expect(invokes()).toBe(1);
   } finally {
     vi.useRealTimers();
   }
