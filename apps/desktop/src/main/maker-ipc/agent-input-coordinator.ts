@@ -6338,8 +6338,23 @@ export class AgentInputCoordinator {
     const merged = this.mergeQueuedMessagesAtomically(
       sessionId,
       params.clientIds,
-      (presentTargets) => rebuildQueuedOrcaPeerMessage(presentTargets[0]!, content),
-      false,
+      (presentTargets) => {
+        const survivor = presentTargets[0]!;
+        const mergedFiles = presentTargets.flatMap((item) => item.files ?? []);
+        const mergedImages = presentTargets.flatMap((item) => item.chatMessage.images ?? []);
+        const mergedChatFiles = presentTargets.flatMap((item) => item.chatMessage.files ?? []);
+        const nextSurvivor: AgentInputQueuedMessage = {
+          ...survivor,
+          ...(mergedFiles.length > 0 ? { files: mergedFiles } : {}),
+          chatMessage: {
+            ...survivor.chatMessage,
+            ...(mergedImages.length > 0 ? { images: mergedImages } : {}),
+            ...(mergedChatFiles.length > 0 ? { files: mergedChatFiles } : {}),
+          },
+        };
+        return rebuildQueuedOrcaPeerMessage(nextSurvivor, content);
+      },
+      true,
     );
     if (!merged.merged) {
       return { ok: false, reason: 'BUSY', projection: merged.projection };

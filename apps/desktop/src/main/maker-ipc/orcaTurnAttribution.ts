@@ -199,6 +199,7 @@ export function validatePeerQueueMerge(
 
   let baselineExpectsReply: boolean | undefined;
   let baselineEpoch: number | undefined;
+  let hasBaselineEpoch = false;
   for (const item of targets) {
     if (!isOrcaPeerDeliveryItem(item) || item.origin?.kind !== 'orca') {
       return { ok: false, reason: 'NON_PEER_ITEM' };
@@ -229,8 +230,9 @@ export function validatePeerQueueMerge(
     if (opts.expectedLinkEpoch !== undefined && peer.linkEpoch !== opts.expectedLinkEpoch) {
       return { ok: false, reason: 'LINK_EPOCH_MISMATCH' };
     }
-    if (baselineEpoch === undefined) {
+    if (!hasBaselineEpoch) {
       baselineEpoch = peer.linkEpoch;
+      hasBaselineEpoch = true;
     } else if (baselineEpoch !== peer.linkEpoch) {
       return { ok: false, reason: 'LINK_EPOCH_MISMATCH' };
     }

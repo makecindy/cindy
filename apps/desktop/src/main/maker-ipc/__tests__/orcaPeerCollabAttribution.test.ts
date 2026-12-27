@@ -191,6 +191,7 @@ function createDesktopRuntimeHarness(options: {
   const sentTurns: Array<{ clientId: string; text: string; memberClientIds?: string[] }> = [];
   const sentSteers: Array<{ clientId: string; text: string }> = [];
   const persistedMessages: Array<{ sessionId: string; clientId: string; content: string }> = [];
+  const transferredAttachments: Array<{ sessionId: string; fromClientId: string; toClientId: string }> = [];
   let peerEnabled = options.peerCollabEnabled ?? true;
 
   const liveSession = {
@@ -228,6 +229,9 @@ function createDesktopRuntimeHarness(options: {
     getTurnSessionIdentity: () => liveSession,
     supportsSameTurnSteer: () => true,
     isOrcaPeerCollabEnabled: () => peerEnabled,
+    transferQueueAttachments: (sessionId, fromClientId, toClientId) => {
+      transferredAttachments.push({ sessionId, fromClientId, toClientId });
+    },
     readPersistedInputReceipts: options.db
       ? (sessionId, clientIds) => readPersistedInputReceiptStates(sessionId, clientIds)
       : undefined,
@@ -361,6 +365,7 @@ function createDesktopRuntimeHarness(options: {
     sentTurns,
     sentSteers,
     persistedMessages,
+    transferredAttachments,
     setRunning(next: boolean) { running = next; },
     setTurnGeneration(next: number) { turnGeneration = next; },
     setPeerEnabled(next: boolean) { peerEnabled = next; },
@@ -1152,5 +1157,93 @@ describe('PR2 Desktop Message Attribution and Batching (2.01-C .. 2.08-C)', () =
     const stillPureAfterUncertain = hUncertain.coordinator.getActiveTurnDeliveredInputs(hUncertain.sid)!;
     expect(stillPureAfterUncertain.inputs.map((i) => i.clientId)).toEqual(['p-pure-u']);
     expect(evaluateOrcaTurnAttribution({ snapshot: stillPureAfterUncertain }).canAutoForwardFinalTextToPeer).toBe(true);
+  });
+
+  it('peer merge preserves absorbed attachments, transfers ownership, and rejects undefined-vs-numbered linkEpoch mismatch', () => {
+    const h = createDesktopRuntimeHarness({ sessionId: 'worker-pr2-codex-p2' });
+    h.setRunning(true);
+    const first = makePeerItem('pm-att-1', 'first msg', {
+      senderSessionId: 'peer-a',
+      peer: { linkEpoch: 3 },
+    });
+    first.files = [
+      {
+        id: 'att-1',
+        name: 'img1.png',
+        path: '/tmp/img1.png',
+        ext: '.png',
+        size: 16,
+        category: 'image',
+        mimeType: 'image/png',
+        base64: 'aW1nMQ==',
+      },
+    ];
+    first.chatMessage = {
+      ...first.chatMessage,
+      images: [{ url: 'cindy-media://img-1', mimeType: 'image/png', originalName: 'img1.png' }],
+    };
+    const second = makePeerItem('pm-att-2', 'second msg', {
+      senderSessionId: 'peer-a',
+      peer: { linkEpoch: 3 },
+    });
+    second.files = [
+      {
+        id: 'att-2',
+        name: 'img2.png',
+        path: '/tmp/img2.png',
+        ext: '.png',
+        size: 16,
+        category: 'image',
+        mimeType: 'image/png',
+        base64: 'aW1nMg==',
+      },
+    ];
+    second.chatMessage = {
+      ...second.chatMessage,
+      images: [{ url: 'cindy-media://img-2', mimeType: 'image/png', originalName: 'img2.png' }],
+    };
+    h.coordinator.enqueue(h.sid, first);
+    h.coordinator.enqueue(h.sid, second);
+
+    const merged = h.coordinator.mergePeerQueuedMessages(h.sid, {
+      callerSessionId: 'peer-a',
+      clientIds: ['pm-att-1', 'pm-att-2'],
+      message: 'merged with both images',
+    });
+    expect(merged.ok).toBe(true);
+    const surviving = h.coordinator.getQueueControlSnapshot(h.sid).pendingQueue[0]!;
+    expect(surviving.clientId).toBe('pm-att-1');
+    expect(surviving.files).toHaveLength(2);
+    expect(surviving.files?.map((f) => f.id)).toEqual(['att-1', 'att-2']);
+    expect(surviving.chatMessage.images?.map((img) => ('url' in img ? img.url : undefined))).toEqual([
+      'cindy-media://img-1',
+      'cindy-media://img-2',
+    ]);
+    expect(h.transferredAttachments).toEqual([
+      { sessionId: h.sid, fromClientId: 'pm-att-2', toClientId: 'pm-att-1' },
+    ]);
+
+    const hEpoch = createDesktopRuntimeHarness({ sessionId: 'worker-pr2-codex-epoch' });
+    hEpoch.setRunning(true);
+    const noEpoch = makePeerItem('pm-ep-1', 'without epoch', { senderSessionId: 'peer-a' });
+    delete noEpoch.orcaPeerDelivery?.linkEpoch;
+    const epochTwo = makePeerItem('pm-ep-2', 'with epoch 2', {
+      senderSessionId: 'peer-a',
+      peer: { linkEpoch: 2 },
+    });
+    hEpoch.coordinator.enqueue(hEpoch.sid, noEpoch);
+    hEpoch.coordinator.enqueue(hEpoch.sid, epochTwo);
+
+    const mismatch = hEpoch.coordinator.mergePeerQueuedMessages(hEpoch.sid, {
+      callerSessionId: 'peer-a',
+      clientIds: ['pm-ep-1', 'pm-ep-2'],
+      message: 'should reject',
+    });
+    expect(mismatch.ok).toBe(false);
+    if (!mismatch.ok) expect(mismatch.reason).toBe('LINK_EPOCH_MISMATCH');
+    expect(hEpoch.coordinator.getQueueControlSnapshot(hEpoch.sid).pendingQueue.map((item) => item.clientId)).toEqual([
+      'pm-ep-1',
+      'pm-ep-2',
+    ]);
   });
 });
