@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, readFile as fsReadFile, realpath, rm, symlink, writeFile as fsWriteFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile as fsReadFile, realpath, rm, symlink, writeFile as fsWriteFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -498,5 +498,49 @@ describe('chat file stat IPC', () => {
     spies.remoteInvoke.mockResolvedValueOnce({ ok: false, error: { code: 'IPC_ERROR', message } }).mockResolvedValue(file);
     await expect(stat('first')).resolves.toEqual({ verdict });
     await expect(stat('second')).resolves.toEqual({ verdict: 'file' });
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('POSIX file tree selection with literal backslashes', () => {
+  const name = 'docs\\report.txt';
+  const selected = async () => {
+    registerFileBrowserTreeIpc({ hostClientMode: true });
+    await fsWriteFile(path.join(workdir, name), 'selected');
+    const entries = await invoke(FILE_BROWSER_INVOKE.LIST_DIR, { workdir, relPath: '' }) as
+      Array<{ name: string; relPath: string; type: string }>;
+    const entry = entries.find(item => item.name === name);
+    expect(entry).toMatchObject({ type: 'file', relPath: name });
+    return { workdir, relPath: entry!.relPath };
+  };
+
+  it.each([false, true])('reads the displayed file with collision=%s', async collision => {
+    if (collision) {
+      await mkdir(path.join(workdir, 'docs'));
+      await fsWriteFile(path.join(workdir, 'docs/report.txt'), 'unrelated');
+    }
+    const result = await invoke(FILE_BROWSER_INVOKE.READ_FILE, await selected());
+    expect(result).toMatchObject({ ok: true, data: { content: 'selected' } });
+  });
+
+  it.each(['file', 'directory'])('deletes only the selected file and preserves the other %s', async kind => {
+    const other = path.join(workdir, 'docs/report.txt', kind === 'file' ? '' : 'keep.txt');
+    await mkdir(path.dirname(other), { recursive: true });
+    await fsWriteFile(other, 'unrelated');
+    const args = await selected();
+    const result = await invoke(FILE_BROWSER_INVOKE.DELETE_ENTRY, args);
+    const read = (file: string) => fsReadFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => error.code);
+    const actual = { result, selected: await read(path.join(workdir, name)), other: await read(other) };
+    expect(actual).toEqual({ result: { ok: true }, selected: 'ENOENT', other: 'unrelated' });
+  });
+
+  it('deletes the nested file when explicitly selected', async () => {
+    await mkdir(path.join(workdir, 'docs'));
+    await fsWriteFile(path.join(workdir, 'docs/report.txt'), 'nested');
+    await selected();
+    const entries = await invoke(FILE_BROWSER_INVOKE.LIST_DIR, { workdir, relPath: 'docs' }) as Array<{ relPath: string }>;
+    expect(entries).toHaveLength(1);
+    await expect(invoke(FILE_BROWSER_INVOKE.DELETE_ENTRY, { workdir, relPath: entries[0]!.relPath })).resolves.toEqual({ ok: true });
+    await expect(fsReadFile(path.join(workdir, name), 'utf8')).resolves.toBe('selected');
+    await expect(fsReadFile(path.join(workdir, 'docs/report.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 });

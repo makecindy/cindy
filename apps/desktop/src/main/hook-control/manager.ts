@@ -1622,6 +1622,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         config.lifecycleAnnouncementOverride ?? DEFAULT_SLACK_LIFECYCLE_ANNOUNCEMENT,
       url: store.effectiveUrl(),
       workspaces: { ...config.workspaces },
+      removedProjects: { ...config.removedProjects },
       status: toViewStatus(status, config.enabled),
       lastError: config.enabled ? lastError : null,
       binding: multiTeamKnown() ? legacyBindingView() : binding,

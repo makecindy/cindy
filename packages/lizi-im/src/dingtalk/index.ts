@@ -741,11 +741,11 @@ export class DingTalkIM extends BaseIM implements RichChannelIM {
     text: string,
     status: "finished" | "failed",
   ): Promise<string | null> {
-    const parts = text.length > AI_CARD_SPLIT_CHARS
-      ? splitMarkdownForCards(text, (chunk) => chunk.length <= AI_CARD_SPLIT_CHARS)
-      : [text];
+    const fitsHead = (chunk: string) => chunk.length <= AI_CARD_SPLIT_CHARS && fitsAiCard(chunk);
+    const parts = splitMarkdownForCards(text, (chunk, index) =>
+      index === 0 ? fitsHead(chunk) : chunk.length <= AI_CARD_SPLIT_CHARS);
     const head = parts[0] ?? "";
-    const fits = head.length <= AI_CARD_SPLIT_CHARS;
+    const fits = fitsHead(head);
     const finished = await this.finishCard(stream, fits && head ? cardContent(head) : stream.sent, status);
     if (!finished || !fits) return text;
     return parts.slice(1).join("\n\n").trim() || null;
@@ -1740,6 +1740,10 @@ function cardContent(markdown: string): string {
   const normalized = normalizeCardMarkdown(markdown.trim());
   const chars = Array.from(normalized);
   return chars.length > AI_CARD_MAX_CHARS ? `${chars.slice(0, AI_CARD_MAX_CHARS - 1).join("")}…` : normalized;
+}
+
+function fitsAiCard(markdown: string): boolean {
+  return Array.from(normalizeCardMarkdown(markdown.trim())).length <= AI_CARD_MAX_CHARS;
 }
 
 function changedTail(previous: InteractiveCardSpec, next: InteractiveCardSpec): string {

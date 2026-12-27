@@ -87,6 +87,7 @@ import {
 } from './sharedProjectPrefs.js';
 import { createProjectWorkspaceSync } from './projectWorkspaceSync.js';
 import { loadImProjectCatalog, registerImProjectDirectory } from './projectCatalog.js';
+import { withoutRemovedProjects } from './projectCatalogCore.js';
 import { onProjectCatalogChanged } from '../projectCatalogEvents.js';
 import { patchSessionMetaInDb } from '../localDb/ipc/sessions.js';
 import { isTaskBusyForArchive } from '../task-management/service.js';
@@ -123,6 +124,7 @@ import {
 import {
   addOfficialBinding,
   addOfficialProject,
+  removeOfficialProject,
   changeCompanionBinding,
   listOfficialFeishuGroups,
   setOfficialFeishuGroupSettings,
@@ -572,6 +574,22 @@ export async function readPluginImProjectCatalog() {
     isCurrent: () => store === current,
     currentWorkspaces: () => current.get().workspaces };
 }
+export async function loadImControlProjectCatalog() {
+  const { store: current } = ensureInstances();
+  const catalog = await loadImProjectCatalog();
+  if (!catalog || store !== current) return null;
+  return withoutRemovedProjects(catalog, current.get().removedProjects ?? {});
+}
+function assertImProjectStore(current: SlackHookStore): void {
+  if (store !== current) throwIpcError('PERMISSION_DENIED', 'IM project owner changed');
+}
+function offlineHookView(current: SlackHookStore): SlackHookView {
+  const { workspaces, removedProjects } = current.get();
+  return { ...disabledHookView(), workspaces, removedProjects };
+}
+export function currentImRemovedProjects(): Readonly<Record<string, string>> {
+  return store?.get().removedProjects ?? {};
+}
 export function currentPluginImProjectWorkspaces(): Readonly<Record<string, string>> {
   return store?.get().workspaces ?? {};
 }
@@ -590,7 +608,7 @@ const projectWorkspaceSync = createProjectWorkspaceSync({
     forgetReleasedProjectSettings(releasedNames);
     applyRetiredProjectNames();
     if (!hookControlAvailable()) {
-      if (changed) broadcastStatus({ ...disabledHookView(), workspaces: store.get().workspaces });
+      if (changed) broadcastStatus(offlineHookView(store));
       return;
     }
     if (mappingChanged) manager.refreshHello();
@@ -710,6 +728,7 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
           retiredWorkspaceNames: Object.keys(config.retiredWorkspaces ?? {}).filter(
             (name) => !Object.hasOwn(config.workspaces, name),
           ),
+          removedProjectRoots: Object.values(config.removedProjects ?? {}),
           createdAt: 0,
         };
       },
@@ -878,7 +897,10 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
       dispatcher,
       getAccountFingerprint: currentAccountFingerprint,
       accountInitiallyActive: false,
-      listRecentSessions: () => listRecentHookSessions(store!.get().workspaces),
+      listRecentSessions: () => {
+        const { workspaces, removedProjects } = store!.get();
+        return listRecentHookSessions(workspaces, removedProjects);
+      },
       syncProjectWorkspaces: () => projectWorkspaceSync.run(),
       listAgentModels: listHookAgentModels,
       openExternalUrl: (url) => {
@@ -1075,8 +1097,9 @@ export function registerHookControlIpc(): void {
   configureCloudHookManagement(() => { requireHookControl(); return ensureInstances().manager; });
   registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.GET, async () => {
     if (!hookControlAvailable()) {
-      const { workspaces } = await readPluginImProjectCatalog();
-      return { hook: { ...disabledHookView(), workspaces } };
+      const { store: current } = ensureInstances();
+      await readPluginImProjectCatalog();
+      return { hook: offlineHookView(current) };
     }
     const hook = ensureInstances().manager.snapshot();
     projectWorkspaceSync.schedule();
@@ -1132,9 +1155,18 @@ export function registerHookControlIpc(): void {
     const { manager: m, store: current } = ensureInstances();
     return addOfficialProject({
       register: (directory) => registerImProjectDirectory(directory),
-      syncWorkspaces: () => projectWorkspaceSync.run(),
+      syncWorkspaces: (directory) => projectWorkspaceSync.setProjectRemoved(directory, false, () => assertImProjectStore(current)),
       isOwnerCurrent: () => store === current,
-      view: () => hookControlAvailable() ? m.snapshot() : { ...disabledHookView(), workspaces: current.get().workspaces },
+      view: () => hookControlAvailable() ? m.snapshot() : offlineHookView(current),
+    }, payload);
+  });
+
+  registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.REMOVE_PROJECT, async (_e, payload) => {
+    const { manager: m, store: current } = ensureInstances();
+    return removeOfficialProject({
+      removeFromIm: (directory) => projectWorkspaceSync.setProjectRemoved(directory, true, () => assertImProjectStore(current)),
+      isOwnerCurrent: () => store === current,
+      view: () => hookControlAvailable() ? m.snapshot() : offlineHookView(current),
     }, payload);
   });
 

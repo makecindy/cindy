@@ -2030,6 +2030,25 @@ describe('dispatcher 核心语义', () => {
     });
   });
 
+  it('子项目已从 IM 移除: 上级项目还在, 也不能接管或接着它的任务', async () => {
+    const nested = path.join(WS_DIR, 'sub');
+    const fr = fakeRunner({ sessions: { nested: { workingDir: nested, usable: true } } });
+    const bindings = memoryBindings();
+    bindings.set('conn-1', 'team-slack:C1:1.1', 'nested');
+    const { d } = makeDispatcher({ runner: fr.runner, bindings, config: { ...CONFIG, removedProjectRoots: [nested] } });
+    const c = collector();
+
+    d.handleDispatch('conn-1', dispatch({ sessionId: 'nested', workspace: null }), c.send);
+    await tick();
+    expect(c.last('task.ack')?.payload).toMatchObject({ result: 'rejected', reason: 'workspace_not_allowed' });
+
+    d.handleDispatch('conn-1', dispatch({ requestId: 'r2' }), c.send);
+    await tick();
+    expect(c.last('task.ack')?.payload).toMatchObject({ result: 'accepted' });
+    expect(fr.calls).toHaveLength(1);
+    expect(fr.calls[0]).toMatchObject({ isNew: true, workingDir: WS_DIR });
+  });
+
   it('rejects an explicit takeover of a private teammate session inside an allowed project', async () => {
     const fr = fakeRunner({ sessions: { buddy: { workingDir: WS_DIR, usable: true, companionOwned: true } } });
     const { d } = makeDispatcher({ runner: fr.runner, bindings: memoryBindings() });
