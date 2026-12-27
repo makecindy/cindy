@@ -3241,6 +3241,36 @@ describe('[7] 账号级状态快照不占满卡住对端的可靠窗口', () => 
     }
   });
 
+  it.each([
+    [{ type: 'fired', lastFiredAt: 20 }, 'session-bound'],
+    [{ type: 'fired', lastFiredAt: 20 }, 'completed'],
+    [{ type: 'deferred', revertedFire: { firedAt: 20 } }, 'session-bound'],
+  ] as const)('preserves the list refresh from %o before %s', async (timing, type) => {
+    vi.useFakeTimers();
+    let writable = false;
+    const sent: unknown[] = [];
+    const stage = new ScheduleEventPushStage(
+      undefined,
+      () => writable,
+      async payload => { sent.push(payload); },
+      () => {},
+    );
+    try {
+      const first = { ...timing, scheduleId: 's1', runId: 'r1' };
+      const next = { type, scheduleId: 's1', runId: timing.type === 'deferred' ? 'r2' : 'r1', sessionId: 'sess' };
+      stage.enqueue(first);
+      stage.enqueue(next);
+      writable = true;
+      stage.nudge();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(sent).toEqual([first, next]);
+      expect(projectScheduleEvent(sent[0]).refresh.scheduleList).toBe(true);
+    } finally {
+      stage.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it('preserves unconditional changed across skippedRunId follow-ups and keeps patchable skipped terminal state intact', async () => {
     vi.useFakeTimers();
     try {

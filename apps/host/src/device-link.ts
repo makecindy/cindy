@@ -421,7 +421,7 @@ export interface HostDeviceLinkPorts {
   getHistoryToolName?(sessionId: string, toolUseId: string): string;
   sessionInTurn(sessionId: string, options?: { excludeSettling?: boolean }): boolean;
   hasPendingInteraction(sessionId: string): boolean;
-  onProjectTaskStatus(sessionId: string, status: 'active' | 'archived'): void;
+  onProjectTaskStatus(sessionId: string, patch: { status: 'active'; lastTurnInboxPolicy: null } | { status: 'archived' }): void;
   preparePiSkillRuntime(id: string, workingDir: string, route?: { model: string; nextInputChars?: number }): Promise<void>;
   createRuntimeSession(input: unknown, assertCurrent: () => void): Promise<unknown>;
   closeRuntimeSession(sessionId: string, opts?: unknown): Promise<void>;
@@ -1858,9 +1858,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       rawRequest,
       createDispatchBackedSessionCreateAndEnqueuePorts({
         modelGroupNoteText: {
-          t: key => routeI18n.t(key),
+          t: (key, locale) => routeI18n.t(key, locale),
           locale: () => routeI18n.getResolvedMainLocale(),
-          locationName: id => dispatch.getControllerDisplayName(id) || routeI18n.t('bots.cloud.unknownDevice'),
+          locationName: (id, locale) => dispatch.getControllerDisplayName(id) || routeI18n.t('bots.cloud.unknownDevice', locale),
         },
         assertOwnerCurrent: () => {
           assertCurrent();
@@ -2030,7 +2030,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           await client.tx('sessions.setStatus', { sessionIds: [sessionId], status, projectGuard });
         }
         assertCurrent();
-        deps.onProjectTaskStatus(sessionId, status);
+        deps.onProjectTaskStatus(sessionId, status === 'active' ? { status, lastTurnInboxPolicy: null } : { status });
       },
     });
   });

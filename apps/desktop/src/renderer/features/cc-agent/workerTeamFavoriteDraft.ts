@@ -135,6 +135,7 @@ export function unavailableFavoriteMemberFields(
   const companion = companions.find(({ key }) => values.selectedBotKey === key);
   const fields: FavoriteMemberField[] = [];
   if (values.executionDeviceId && (options?.sshRemote === true || !device?.online || !device.supported)) fields.push('executionDevice');
+  if (options?.sshRemote === true && values.agentDeviceId && !fields.includes('executionDevice')) fields.push('executionDevice');
   if (values.selectedBotKey && (options?.sshRemote === true || !companion?.supported || companion.deviceId !== values.executionDeviceId
     || (companion.kind !== 'local' && !device?.supportsCompanionWorker))) fields.push('companion');
   return fields;

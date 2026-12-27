@@ -3794,7 +3794,6 @@ export class MakerScheduleRunner implements ScheduleRunner {
   }
 
   private hasQueuedDiagnosticModel(agentKind: AgentKind, model: string): boolean {
-    if (!model.includes('/')) return false;
     try {
       return this.deps.maker.getCapabilities(agentKind).availableModels.some(candidate => candidate.id === model);
     } catch {
