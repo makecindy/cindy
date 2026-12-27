@@ -130,6 +130,57 @@ describe("ConversationShareSvg", () => {
             expect(rich.textBlocks.flatMap((block) => block.lines)).toEqual(expected);
           }
         }
+        for (const cluster of ["กำ", "ກຳ"]) {
+          expect(conservativeArialGlyphWidthEm(cluster)).toBe(2);
+          const body = cluster.repeat(12);
+          const expected = [cluster.repeat(8), cluster.repeat(4)];
+          expect(wrapSvgText(body, 263, 15)).toEqual(expected);
+          for (const content of [body, "`" + body + "`"]) {
+            const rich = layoutConversationShareRichBody(
+              { clientId: "m", kind: "assistant", body: content },
+              colors,
+              0,
+              0,
+              typeScale.bodyLarge * 17.3,
+            );
+            expect(rich.textBlocks.flatMap((block) => block.lines)).toEqual(expected);
+          }
+        }
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
+  it.each([true, false])(
+    "budgets standalone and extra emoji skin-tone modifiers without over-shrinking valid pairs (Intl.Segmenter: %s)",
+    (native) => {
+      if (!native) {
+        vi.stubGlobal("Intl", Object.create(Intl, { Segmenter: { value: undefined } }));
+      }
+      try {
+        expect(conservativeArialGlyphWidthEm("👍🏽")).toBe(1);
+        expect(conservativeArialGlyphWidthEm("👍🏽🏽")).toBe(2);
+        expect(conservativeArialGlyphWidthEm("😀🏽")).toBe(2);
+        expect(conservativeArialGlyphWidthEm("🏻🏼🏽🏾🏿")).toBe(5);
+        expect(conservativeArialGlyphWidthEm(" 🏻🏼🏽🏾🏿")).toBeCloseTo(5.33);
+        const swatch = "🏻🏼🏽🏾🏿";
+        const body = `${swatch} `.repeat(5);
+        expect(wrapSvgText(body, 263, 15)).toEqual([
+          `${swatch} ${swatch} ${swatch}`,
+          ` ${swatch} ${swatch}`,
+        ]);
+        const rich = layoutConversationShareRichBody(
+          { clientId: "m", kind: "assistant", body },
+          colors,
+          0,
+          0,
+          typeScale.bodyLarge * 17.3,
+        );
+        expect(rich.textBlocks.flatMap((block) => block.lines)).toEqual([
+          `${swatch} ${swatch} ${swatch}`,
+          ` ${swatch} ${swatch}`,
+        ]);
       } finally {
         vi.unstubAllGlobals();
       }

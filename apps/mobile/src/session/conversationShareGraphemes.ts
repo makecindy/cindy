@@ -12,7 +12,7 @@ export function* shareTextGraphemes(text: string): Generator<string> {
   for (const char of text) {
     const regional = /[\u{1F1E6}-\u{1F1FF}]/u.test(char);
     const extendsCluster =
-      /[\p{M}\u200D\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]/u.test(char) ||
+      /[\p{M}\u0E33\u0EB3\u200D\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]/u.test(char) ||
       cluster.endsWith("\u200D") ||
       (regional && pendingRegional);
     if (cluster && (!extendsCluster || char === "\n" || cluster === "\n")) {

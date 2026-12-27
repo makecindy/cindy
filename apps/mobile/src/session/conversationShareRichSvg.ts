@@ -59,8 +59,15 @@ export function conservativeArialGlyphWidthEm(grapheme: string, monospace = fals
 }
 
 function componentWidthEm(grapheme: string, monospace: boolean): number {
-  if (grapheme.length > 1 && /\p{Mc}/u.test(grapheme)) {
-    const spacingMarks = grapheme.normalize("NFD").match(/\p{Mc}/gu);
+  const emojiModifiers = grapheme.match(/\p{Emoji_Modifier}/gu);
+  if (emojiModifiers) {
+    const hasModifierBase = /^\p{Emoji_Modifier_Base}/u.test(grapheme);
+    const base = grapheme.replace(/\p{Emoji_Modifier}/gu, "");
+    const extraModifiers = emojiModifiers.length - (hasModifierBase ? 1 : 0);
+    return (base ? componentWidthEm(base, monospace) : 0) + Math.max(0, extraModifiers);
+  }
+  if (grapheme.length > 1 && /[\p{Mc}\u0E33\u0EB3]/u.test(grapheme)) {
+    const spacingMarks = grapheme.normalize("NFD").match(/[\p{Mc}\u0E33\u0EB3]/gu);
     return 1 + (spacingMarks?.length ?? 0);
   }
   if (grapheme.codePointAt(0)! > 0x7f || grapheme.includes("\u20e3")) return 1;
