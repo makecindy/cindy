@@ -84,7 +84,9 @@ export function cachedWorkRow(row) {
 
 function expandedActivities(children, open, running, locale, depth) {
   const rows = agentCards(unpack(children), running);
-  const sources = rows.map(row => ({ id: row.id, role: row.role, toolUseId: row.toolKey,
+  const callKeys = new Set(rows.filter(row => row.role === 'tool_use').map(row => row.toolKey));
+  const sources = rows.map(row => ({ id: row.id, role: row.role,
+    toolUseId: row.toolKeyFromOutput && !callKeys.has(row.toolKey) ? undefined : row.toolKey,
     content: row.role === 'tool_use' ? { toolName: row.title, input: row.workInput } : row.title }));
   const receipts = buildMessageToolResultPairing(sources);
   const resultMap = new Map(), settledIds = new Set();

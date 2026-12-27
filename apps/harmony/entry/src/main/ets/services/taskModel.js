@@ -235,7 +235,8 @@ export function taskPage(rows, task, viewer = {}) {
             || (typeof data?.preview === 'string' && data.preview) || '工具已返回';
       }
     }
-    const toolKey = row.toolUseId || content?.toolUseId || content?.tool_use_id || content?.id;
+    const explicitToolKey = row.toolUseId || content?.toolUseId || content?.tool_use_id;
+    const toolKey = explicitToolKey || content?.id;
     const planSource = row.role === 'tool_use' && isAgentPlanToolName(title) ? {
       role: 'tool_use', toolUseId: toolKey, toolName: title, toolInput: row.toolInput ?? content?.input,
       clientId: row.clientId || row.id, createdAt: messageTimestamp(row.createdAt),
@@ -273,6 +274,7 @@ export function taskPage(rows, task, viewer = {}) {
       ...(questionImages?.length ? { questionImages } : {}),
       ...(row.role === 'tool_result' && (content?.isError === true || content?.is_error === true || compactedToolResult?.diagnostics?.isError === true || content?.diagnostics?.isError === true) ? { toolFailed: true } : {}),
       ...(['tool_use','tool_result'].includes(row.role) ? { toolKey } : {}),
+      ...(row.role === 'tool_result' && toolKey && !explicitToolKey ? { toolKeyFromOutput: true } : {}),
       ...(planSource ? { planSource } : {}),
       ...(row.role === 'user' && !isPlanUserBoundary(row) ? { planBoundary: false } : {}),
       ...(row.role === 'tool_use' && title === 'Agent' && isAgentTaskToolCall(title, { acp:row.acp, mcpToolName:row.mcpToolName, content }) ? { agentCall:true, agentType:content?.input?.subagent_type,
