@@ -577,10 +577,11 @@ export class DesktopInputHost {
           if (platform === 'win32' && !this.runtime.platform) {
             const support = await readWindowsDesktopSupport();
             if (startToken.cancelled || generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
+            const probeLockState = (): Promise<DesktopLockState> =>
+              (this.runtime.readLockState ?? readDesktopLockState)();
             let lockState: DesktopLockState | undefined;
             const readLockState = async (): Promise<DesktopLockState> => {
-              if (lockState === undefined || lockState === 'unavailable')
-                lockState = await (this.runtime.readLockState ?? readDesktopLockState)();
+              lockState ??= await probeLockState();
               return lockState;
             };
             let attempts = support === 'unavailable' ? 2 : 1;
@@ -617,17 +618,25 @@ export class DesktopInputHost {
             }
             if (failure) {
               if (startToken.cancelled || generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
-              const lockState = await readLockState();
+              let currentLockState = await readLockState();
               if (startToken.cancelled || generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
-              if (lockState !== 'unlocked') {
+              if (currentLockState === 'unavailable') {
+                currentLockState = await probeLockState();
+                if (startToken.cancelled || generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
+              }
+              if (currentLockState !== 'unlocked') {
                 log.warn('Windows lock-screen input needs the system service', {
                   path: 'service',
-                  lockState,
+                  lockState: currentLockState,
                   failure,
                 });
                 throw new Error('DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED');
               }
-              log.warn('Windows system input service unavailable', { path: 'service', lockState, failure });
+              log.warn('Windows system input service unavailable', {
+                path: 'service',
+                lockState: currentLockState,
+                failure,
+              });
             }
           }
           const binary = await this.runtime.resolveBinary();
