@@ -1,5 +1,5 @@
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
-import { sanitizeQueuedMessageForPersistence } from '../../shared/agentInputQueue.js';
+import { savedRecoveryItem } from './directAttachmentDevices.js';
 import { isRestorableQueuedMessage } from '../localDb/agentInputQueueSnapshots.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import { readSavedChildTaskFailureKind, type ChildTaskTerminalFailureKind } from './childTaskFailureReceiptCore.js';
@@ -20,7 +20,7 @@ function readRecoveryBatch(value: unknown): UsageLimitRecoverySnapshot['batch'] 
     || batch.followers.length === 0 || batch.followers.length > 16
     || !batch.followers.every(member => isRestorableQueuedMessage(member) && !member.sharedTaskAuthor)) return undefined;
   return { source: batch.source,
-    followers: (batch.followers as AgentInputQueuedMessage[]).map(member => sanitizeQueuedMessageForPersistence(member)) };
+    followers: (batch.followers as AgentInputQueuedMessage[]).map(member => savedRecoveryItem(member)) };
 }
 
 export interface SavedUsageLimitWait extends UsageLimitRecoverySnapshot {
@@ -68,7 +68,7 @@ export function createUsageLimitRecoveryStore(options: {
           const batch = v.kind === 'active-turn' ? readRecoveryBatch(rawBatch) : undefined;
           const childTaskFailureKind = readSavedChildTaskFailureKind(rawFailureKind);
           Object.defineProperty(waits, sid, { enumerable: true, configurable: true, writable: true,
-            value: { ...wait, item: sanitizeQueuedMessageForPersistence(v.item), ...(batch ? { batch } : {}),
+            value: { ...wait, item: savedRecoveryItem(v.item), ...(batch ? { batch } : {}),
               ...(childTaskFailureKind !== undefined ? { childTaskFailureKind } : {}) } });
         }
       }
@@ -89,9 +89,9 @@ export function createUsageLimitRecoveryStore(options: {
         if (!isCurrent()) return { waits: current.value.waits };
         saved = true;
         return { waits: { ...current.value.waits,
-          [value.sessionId]: { ...value, item: sanitizeQueuedMessageForPersistence(value.item),
+          [value.sessionId]: { ...value, item: savedRecoveryItem(value.item),
             ...(value.batch ? { batch: { source: value.batch.source,
-              followers: value.batch.followers.map(member => sanitizeQueuedMessageForPersistence(member)) } } : {}) },
+              followers: value.batch.followers.map(member => savedRecoveryItem(member)) } } : {}) },
         } };
       }));
       return saved;

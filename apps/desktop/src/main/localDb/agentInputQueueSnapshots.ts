@@ -11,6 +11,11 @@ import {
 } from '../../shared/agentInputQueue.js';
 import type { QueuedAttachmentReceipt } from '../maker-ipc/queuedAttachmentOwnership.js';
 
+import {
+  isDirectAttachmentDevices,
+  usedDirectAttachmentDevices,
+  type DirectAttachmentDevices,
+} from '../maker-ipc/directAttachmentDevices.js';
 import { isQueueEditConfirmation, type QueueEditConfirmation } from '../maker-ipc/queueEditConfirmation.js';
 import {
   isLocalTaskActionRestorableItem,
@@ -43,6 +48,7 @@ const UNSENT_INPUT_TYPE = 'unsent-input';
 const ATTACHMENT_RECEIPTS_TYPE = 'queue-attachment-receipts';
 const ACCEPTED_REPLAY_TYPE = 'accepted-history-replay';
 const LOCAL_TASK_ACTION_AUTH_TYPE = 'local-task-action-auth';
+const DIRECT_ATTACHMENT_DEVICES_TYPE = 'direct-attachment-devices';
 function readAttachmentReceipts(value: unknown): QueuedAttachmentReceipt[] {
   return Array.isArray(value) ? value.filter((entry): entry is QueuedAttachmentReceipt => {
     if (!entry || typeof entry !== 'object' || typeof entry.url !== 'string') return false;
@@ -94,11 +100,13 @@ function withoutSnapshotMetadata(value: AgentInputQueueSnapshotItem): AgentInput
     && !('acceptedReplay' in value)
     && !('pendingEdit' in value)
     && !('localTaskActionAuth' in value)
+    && !('directAttachmentDevices' in value)
   ) return value;
   const {
     unsentGeneration: _ignored,
     ownedAttachmentReceipts: _untrusted,
     localTaskActionAuth: _untrustedAuth,
+    directAttachmentDevices: _untrustedDevices,
     ...item
   } = value;
   delete item.acceptedReplay;
@@ -363,13 +371,16 @@ export function saveAgentInputQueueSnapshot(
             acceptedReplay,
             pendingEdit,
             localTaskActionAuth,
+            directAttachmentDevices,
             ...item
           } = row;
+          const devices = generation ? undefined : usedDirectAttachmentDevices(item, directAttachmentDevices);
           return [
             generation ? { type: UNSENT_INPUT_TYPE, generation, item } : item,
             ...(pendingEdit ? [{ type: 'queue-edit-pending', version: 1, clientId: item.clientId, confirmation: pendingEdit }] : []),
             ...(receipts?.length ? [{ type: ATTACHMENT_RECEIPTS_TYPE, clientId: item.clientId, receipts }] : []),
             ...(acceptedReplay && !generation ? [{ type: ACCEPTED_REPLAY_TYPE, clientId: item.clientId }] : []),
+            ...(devices ? [{ type: DIRECT_ATTACHMENT_DEVICES_TYPE, version: 1, clientId: item.clientId, devices }] : []),
             ...(localTaskActionAuth
               && !generation
               && isLocalTaskActionRestorableItem(item)
@@ -708,6 +719,15 @@ export async function loadAgentInputQueueSnapshotState(
     localTaskActionAuthMarkers++;
     localTaskActionAuths.set(clientId, (value as { auth: PersistedLocalTaskActionAuth }).auth);
   }
+  const directDevices = new Map<string, DirectAttachmentDevices | null>();
+  let directDeviceMarkers = 0;
+  for (const value of parsed) {
+    if (value?.type !== DIRECT_ATTACHMENT_DEVICES_TYPE || value.version !== 1
+      || typeof value.clientId !== 'string' || !value.clientId
+      || Object.keys(value).length !== 4 || !isDirectAttachmentDevices(value.devices)) continue;
+    directDeviceMarkers++;
+    directDevices.set(value.clientId, directDevices.has(value.clientId) ? null : value.devices);
+  }
   const validItems = parsed.flatMap(value => {
     const item = readSnapshotItem(value);
     return item ? [item] : [];
@@ -722,6 +742,14 @@ export async function loadAgentInputQueueSnapshotState(
         continue;
       }
       seenAuthClientIds.add(item.clientId);
+    }
+  }
+  if (directDevices.size) {
+    const seen = new Set<string>();
+    for (const { clientId, unsentGeneration } of sanitized) {
+      if (unsentGeneration) continue;
+      if (seen.has(clientId)) directDevices.delete(clientId);
+      seen.add(clientId);
     }
   }
   if (pendingEdits.size) {
@@ -739,20 +767,23 @@ export async function loadAgentInputQueueSnapshotState(
     const acceptedReplay = !item.unsentGeneration && acceptedReplays.has(item.clientId);
     const candidateAuth = !item.unsentGeneration ? localTaskActionAuths.get(item.clientId) : undefined;
     const localTaskActionAuth = candidateAuth && restoreLocalTaskActionAuth(sessionId, item, candidateAuth);
-    return receipts?.length || acceptedReplay || pendingEdit || localTaskActionAuth
+    const devices = item.unsentGeneration ? undefined
+      : usedDirectAttachmentDevices(item, directDevices.get(item.clientId) ?? undefined);
+    return receipts?.length || acceptedReplay || pendingEdit || localTaskActionAuth || devices
       ? {
           ...item,
           ...(pendingEdit ? { pendingEdit } : {}),
           ...(receipts?.length ? { ownedAttachmentReceipts: receipts } : {}),
           ...(acceptedReplay ? { acceptedReplay: true as const } : {}),
           ...(localTaskActionAuth ? { localTaskActionAuth } : {}),
+          ...(devices ? { directAttachmentDevices: devices } : {}),
         }
       : item;
   });
   const queuePausedByUser = items.length > 0 && userPausedMarkers > 0;
   const droppedAcpItems = parsed.filter(value =>
     !readSnapshotItem(value) && isAcpQueuedSnapshotItem(value)).length;
-  const malformedCount = parsed.length - validItems.length - attachmentMarkers - replayMarkers - localTaskActionAuthMarkers - pendingEdits.size
+  const malformedCount = parsed.length - validItems.length - attachmentMarkers - replayMarkers - localTaskActionAuthMarkers - directDeviceMarkers - pendingEdits.size
     - parsed.filter(isOrcaReportStopSnapshotMarker).length
     - userPausedMarkers;
   if (malformedCount > 0) {

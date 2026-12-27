@@ -9,6 +9,8 @@ import { AgentInputCoordinator, markManualSchedulerContinuation } from '../agent
 import { stampTrustedDesktopQueuedOrigin, stampTrustedDeviceLinkQueuedOrigin } from '../makerSendTransaction.js';
 import { stampMobileClientOrigin } from '../mobileClientPromptNote.js';
 import { attachmentPeer, type AttachmentPeer } from '../directAttachmentDevices.js';
+import { QueuedAttachmentOwnershipRegistry } from '../queuedAttachmentOwnership.js';
+import { collectQueuedAttachmentRefs } from '../../../shared/queuedAttachmentRefs.js';
 import type { hydrateQueuedAgentReferences, MessageLinkDevice } from '../agentInputReferences.js';
 import type { CatalogModel, ModelInterfaceSnapshot } from '@cindy/model-providers';
 import { createModelImageInputUnsupportedError } from '../../../shared/inputError.js';
@@ -572,16 +574,23 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
   return { enqueue, acceptedCallbacks, preparations, schedulerBridge };
 }
 
-const queueEditStart = source.indexOf('  function readQueuedEditorProvenance(');
-const queueEditContent = source.indexOf('    MAKER_INVOKE.INPUT_UPDATE_CONTENT,', queueEditStart);
-const queueEditEnd = source.indexOf('\n  );', queueEditContent);
-if (queueEditStart < 0 || queueEditContent < queueEditStart || queueEditEnd < queueEditContent) throw new Error('Queue edit handlers not found');
-const compiledQueueEdit = transpileModule(source.slice(queueEditStart, queueEditEnd + '\n  );'.length), {
-  compilerOptions: { target: ScriptTarget.ES2022 },
-}).outputText;
+const segment = (start: string, end: string, after = start) => {
+  const from = source.indexOf(start);
+  const to = source.indexOf(end, source.indexOf(after, from));
+  if (from < 0 || to < from) throw new Error('Missing queue edit wiring: ' + start);
+  return source.slice(from, to);
+};
+const compiledQueueEdit = transpileModule([
+  segment('  const queuedAttachmentOwnership = new QueuedAttachmentOwnershipRegistry(', '  const abortInputSession = '),
+  segment('  const requireQueuedMessage = (', '  ipcMain.handle(DL_SESSION_REFERENCE_CAPABILITY_CHANNEL'),
+  segment('  function readQueuedEditorProvenance(', '\n  );', '    MAKER_INVOKE.INPUT_UPDATE_CONTENT,'),
+  '\n  );',
+  'return requireQueuedMessage;',
+].join('\n'), { compilerOptions: { target: ScriptTarget.ES2022 } }).outputText;
 
 export function createInputEditHarness(coordinator: AgentInputCoordinator, options: {
   editor?: MessageSourceDevice;
+  ownership?: QueuedAttachmentOwnershipRegistry;
   materialize: (sid: string, item: AgentInputQueuedMessage, options?: { peerDeviceId?: AttachmentPeer; reportMissingSource?: boolean }) => Promise<{
     item: unknown;
     cleanupBeforeAcceptance?: () => Promise<void>;
@@ -591,8 +600,12 @@ export function createInputEditHarness(coordinator: AgentInputCoordinator, optio
   const handlers = new Map<string, EditHandler>();
   const noop = () => undefined;
   const { editor } = options;
+  const ownership = options.ownership ?? new QueuedAttachmentOwnershipRegistry();
   const bindings = {
     MAKER_INVOKE,
+    QueuedAttachmentOwnershipRegistry: function shared() { return ownership; },
+    log: { warn: noop },
+    awaitQueuedSnapshotWrite: async () => {},
     ipcMain: { handle: (channel: string, fn: EditHandler) => handlers.set(channel, fn) },
     inputCoordinator: coordinator,
     isDeviceLinkInvoke: () => !!editor,
@@ -604,7 +617,6 @@ export function createInputEditHarness(coordinator: AgentInputCoordinator, optio
     throwIpcError,
     requireSessionId: (id: string) => id,
     requireClientId: (id: string) => id,
-    requireQueuedMessage: (item: AgentInputQueuedMessage) => item,
     assertRemoteInputControlBoundary: async () => {},
     getInputSessionRow: async () => ({ clearedAt: null }),
     materializeQueuedOssAttachmentsDeferred: options.materialize,
@@ -612,17 +624,16 @@ export function createInputEditHarness(coordinator: AgentInputCoordinator, optio
     stampTurnUiLanguage: (item: AgentInputQueuedMessage) => item,
     getResolvedMainLocale: () => 'en',
     getMainClassicalStyle: () => 'prose',
-    collectQueuedAttachmentRefs: () => new Set<string>(),
-    queuedAttachmentOwnership: { retainReferencedOwners: noop, activateCurrentOwner: noop, restoreCurrentOwner: noop },
+    collectQueuedAttachmentRefs,
     ...Object.fromEntries([
       'taskActionInputEditGuard', 'assertTrustedAppRendererEvent', 'requireSessionRefs', 'requireTrustedReferenceContexts',
       'sanitizeSessionRefDevices', 'readRemoteInputClearBoundaryPrecondition', 'assertRemoteInputClearNotInFlight',
-      'assertExpectedRemoteInputClearBoundary', 'registerQueuedAttachmentOwnership', 'discardQueuedAttachmentOwnership',
-      'discardSpecificQueuedAttachmentOwnership', 'markQueuedAttachmentDurableAfterSnapshot',
+      'assertExpectedRemoteInputClearBoundary',
       'readClaimedUiLanguage', 'readClaimedClassicalStyle',
     ].map(name => [name, noop])),
   };
-  new Function(...Object.keys(bindings), compiledQueueEdit)(...Object.values(bindings));
+  const accept: (item: unknown) => AgentInputQueuedMessage =
+    new Function(...Object.keys(bindings), compiledQueueEdit)(...Object.values(bindings));
   const handler = (channel: string) => {
     const found = handlers.get(channel);
     if (!found) throw new Error(channel + ' handler was not registered');
@@ -631,6 +642,7 @@ export function createInputEditHarness(coordinator: AgentInputCoordinator, optio
   const updateText = handler(MAKER_INVOKE.INPUT_UPDATE_TEXT);
   const updateContent = handler(MAKER_INVOKE.INPUT_UPDATE_CONTENT);
   return {
+    accept,
     updateText: (sid: string, clientId: string, text: string) => updateText({}, sid, clientId, text),
     updateContent: (sid: string, item: AgentInputQueuedMessage) => updateContent({}, sid, item.clientId, item),
   };

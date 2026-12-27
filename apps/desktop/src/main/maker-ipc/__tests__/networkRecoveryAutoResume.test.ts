@@ -1145,6 +1145,26 @@ describe('NetworkRecoveryAutoResume', () => {
 });
 
 describe('createNetworkRecoveryStore', () => {
+  it('neither saves nor accepts uploading devices', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'cindy-net-wait-'));
+    dirs.push(root);
+    const filePath = () => join(root, 'waits.json');
+    const makeStore = () => createNetworkRecoveryStore({ filePath, scopeKey: () => 'owner', log: { info() {}, warn() {} } });
+    const item = makeQueuedItem('input-1', 'work');
+    const clean: SavedNetworkRecoveryWait = {
+      id: 'wait', sessionId: 'task', reason: 'network', firstFailedAt: 1_000, expiresAt: 2_000, onlineAttempts: 0,
+      savedAt: 1_000, route: 'route', kind: 'active-turn', error: 'offline', item, batch: { source: 'batch', followers: [item] },
+    };
+    const claimed = { ...item, directAttachmentDevices: { ticket: 'phone' } };
+    const wait = { ...clean, item: claimed, batch: { source: 'batch', followers: [claimed] } };
+    await makeStore().save(wait);
+    expect(readFileSync(filePath(), 'utf8')).not.toContain('directAttachmentDevices');
+    expect(await makeStore().saveUnless(wait, () => false)).toBe('saved');
+    expect(readFileSync(filePath(), 'utf8')).not.toContain('directAttachmentDevices');
+    writeFileSync(filePath(), JSON.stringify({ waits: { task: wait } }));
+    expect(makeStore().readAllStrict()).toEqual([clean]);
+  });
+
   it('persists, isolates by owner, preserves unreadable files, and claims atomically once', async () => {
     const root = mkdtempSync(join(tmpdir(), 'cindy-net-wait-'));
     dirs.push(root);

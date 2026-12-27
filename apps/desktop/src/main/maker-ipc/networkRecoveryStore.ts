@@ -3,7 +3,7 @@ import type {
   AgentInputNetworkRecoveryReason,
   AgentInputQueuedMessage,
 } from '../../shared/agentInputQueue.js';
-import { sanitizeQueuedMessageForPersistence } from '../../shared/agentInputQueue.js';
+import { savedRecoveryItem } from './directAttachmentDevices.js';
 import { isRestorableQueuedMessage } from '../localDb/agentInputQueueSnapshots.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import { readSavedChildTaskFailureKind, type ChildTaskTerminalFailureKind } from './childTaskFailureReceiptCore.js';
@@ -39,7 +39,7 @@ function readRecoveryBatch(value: unknown): NetworkRecoverySnapshot['batch'] {
   return {
     source: batch.source,
     followers: (batch.followers as AgentInputQueuedMessage[]).map((member) =>
-      sanitizeQueuedMessageForPersistence(member),
+      savedRecoveryItem(member),
     ),
   };
 }
@@ -132,7 +132,7 @@ export function createNetworkRecoveryStore(options: {
               ...wait,
               ...(undispatchedQueueHead === true && v.kind === 'queue-head' && v.startupInterruptedAt === undefined
                 ? { undispatchedQueueHead: true } : {}),
-              item: sanitizeQueuedMessageForPersistence(v.item),
+              item: savedRecoveryItem(v.item),
               ...(batch ? { batch } : {}),
               ...(childTaskFailureKind !== undefined ? { childTaskFailureKind } : {}),
             },
@@ -166,10 +166,7 @@ export function createNetworkRecoveryStore(options: {
           return {
             waits: {
               ...current.value.waits,
-              [value.sessionId]: {
-                ...value,
-                item: sanitizeQueuedMessageForPersistence(value.item),
-              },
+              [value.sessionId]: { ...value, item: savedRecoveryItem(value.item) },
             },
           };
         }),
@@ -194,7 +191,7 @@ export function createNetworkRecoveryStore(options: {
           return {
             waits: {
               ...current.value.waits,
-              [value.sessionId]: { ...value, item: sanitizeQueuedMessageForPersistence(value.item) },
+              [value.sessionId]: { ...value, item: savedRecoveryItem(value.item) },
             },
           };
         }, { assertWritable: () => { if (!isCurrent()) throw new Error('network-recovery save is no longer current'); } }),

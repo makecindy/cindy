@@ -28984,6 +28984,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const remote = isDeviceLinkInvoke();
       if (!remote) assertTrustedAppRendererEvent(event);
       const clearBoundaryPrecondition = readRemoteInputClearBoundaryPrecondition(opts);
+      const contentAtRequest = inputCoordinator.captureQueuedContent(sid, cid);
       await assertRemoteInputControlBoundary(sid, remote, opts);
       const inputGeneration = inputCoordinator.getGeneration(sid);
       const isCurrentInputGeneration = () =>
@@ -29012,6 +29013,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const uploaders = getDeviceLinkInvokeContext()?.sharedTask
         ? undefined
         : inputCoordinator.getQueuedDirectAttachmentDevices(sid, cid);
+      const contentBeforeEdit = contentAtRequest ?? inputCoordinator.captureQueuedContent(sid, cid);
+      let superseded = false;
       const materialized = await materializeQueuedOssAttachmentsDeferred(
         sid,
         parsed,
@@ -29024,7 +29027,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         cid,
         materialized.cleanupLocalMaterialization,
         {
-          cleanupAfterDurable: materialized.cleanupAfterAcceptance,
+          cleanupAfterDurable: materialized.cleanupAfterAcceptance && (() => {
+            if (!superseded) materialized.cleanupAfterAcceptance?.();
+          }),
           parts: materialized.materializedParts,
         },
       );
@@ -29057,6 +29062,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           assertExpectedRemoteInputClearBoundary(sid, clearBoundaryPrecondition, row);
         }
         assertCurrentInputGeneration();
+        superseded = inputCoordinator.hasQueuedContentChanged(sid, cid, contentBeforeEdit);
+        if (superseded) {
+          throwIpcError('PRECONDITION_FAILED', 'QUEUE_EDIT_SUPERSEDED: the queued message was edited meanwhile');
+        }
         const editor = readQueuedEditorProvenance();
         const result = inputCoordinator.updateContentWithResult(
           sid,

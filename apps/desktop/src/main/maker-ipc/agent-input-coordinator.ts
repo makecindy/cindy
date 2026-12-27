@@ -104,6 +104,7 @@ import {
 import { QUEUED_MESSAGE_PROJECTION, type QueuedMessageProjection } from './queuedMessageProjection.js';
 import { mergeManualQueueContent } from './manualQueueMergeCore.js';
 import { readDirectAttachmentDevices, type DirectAttachmentDevices } from './directAttachmentDevices.js';
+import { captureQueuedContent, isSameQueuedContent, type QueuedContentRevision } from './queuedContentRevision.js';
 import { QUEUED_TURN_BATCH, QUEUED_TURN_BATCH_ATTEMPT, type QueuedTurnBatchAttempt, QUEUE_BATCH_MAX_ITEMS, QUEUE_BATCH_MAX_CHARS, combineQueuedTurnMessages, queuedTurnBatchSource, sameQueueBatchDispatchOptions, queueBatchTextLength, queuedBatchDeliveryUncertain } from './queuedTurnBatch.js';
 import {
   AUTO_REVIEW_COMPOSER_QUOTES,
@@ -2402,6 +2403,16 @@ export class AgentInputCoordinator {
   getQueuedDirectAttachmentDevices(sessionId: string, clientId: string): DirectAttachmentDevices | undefined {
     const item = this.getState(sessionId).pendingQueue.find((entry) => entry.clientId === clientId);
     return item && readDirectAttachmentDevices(item);
+  }
+
+  captureQueuedContent(sessionId: string, clientId: string): QueuedContentRevision | undefined {
+    const item = this.getState(sessionId).pendingQueue.find((entry) => entry.clientId === clientId);
+    return item && captureQueuedContent(item);
+  }
+
+  hasQueuedContentChanged(sessionId: string, clientId: string, revision: QueuedContentRevision | undefined): boolean {
+    const item = this.getState(sessionId).pendingQueue.find((entry) => entry.clientId === clientId);
+    return !!item && !!revision && !isSameQueuedContent(revision, item);
   }
 
   canDispatchImmediately(sessionId: string): boolean {

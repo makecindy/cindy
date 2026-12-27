@@ -41,6 +41,7 @@ import type { MessageSourceDevice } from '@cindy/maker-shared/message-source';
 import { createInputEditHarness, createInputEnqueueHarness } from './inputEnqueueHarness.js';
 import { buildAttachmentOssRef } from '../../../shared/attachmentOssRef.js';
 import { createAttachmentNormalizer } from '../normalizeAttachments.js';
+import { QueuedAttachmentOwnershipRegistry } from '../queuedAttachmentOwnership.js';
 import { ACCEPTED_ATTACHMENT_REPLAY } from '../attachmentReplay.js';
 import { promises as attachmentFs } from 'node:fs';
 import { cleanupSessionTempAttachments, normalizeUserMessage } from '../normalizeAttachments.desktop.js';
@@ -4779,27 +4780,43 @@ describe('maker SEND transaction', () => {
       };
       const blobs = createBlobStore({ getUserDataDir: () => root });
       let stored = 0;
+      const copies = new Set<string>();
+      const relay = new Map([['relay/a.png', bytes]]);
+      const relayRef = buildAttachmentOssRef({
+        ossKey: 'relay/a.png', originalName: 'a.png', mimeType: 'image/png',
+        size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'),
+      });
+      const beforeDownload = vi.fn(async () => {});
       const normalizer = createAttachmentNormalizer({
         getTempDir: () => root,
         getTaskLocation: async () => 'local',
         imageCacheStore: createImageCacheStore(() => root),
         cindyMediaBlobStore: blobs,
-        cindyMediaLedger: { removeRefById: async () => {} } as never,
+        cindyMediaLedger: { removeRefById: async (id: string) => { copies.delete(id); } } as never,
         ingestMedia: (async ({ filePath }: { filePath: string }) => {
           stored += 1;
           const url = `cindy-media://blobs/${String(stored).padStart(64, '0')}.png`;
           const target = blobs.resolveSafe(url).absPath;
           await attachmentFs.mkdir(path.dirname(target), { recursive: true });
           await attachmentFs.copyFile(filePath, target);
+          copies.add(`copy-${stored}`);
           return { url, refIds: [`copy-${stored}`] };
         }) as never,
         isRemoteAttachmentRef,
         parseRemoteAttachmentRef,
         materializeRemoteAttachment: (parsed, destination, integrity, peer) => createRemoteAttachmentCore({
-          downloadToFile: async () => { throw new Error('unexpected relay download'); },
-          copyPeerAttachment: inbox.copyPeerAttachment,
+          downloadToFile: async (key, target) => {
+            const found = relay.get(key);
+            if (!found) throw new Error('relay file is gone');
+            await beforeDownload();
+            await attachmentFs.writeFile(target, found);
+          },
+          copyPeerAttachment: async (...args) => {
+            await beforeDownload();
+            return inbox.copyPeerAttachment(...args);
+          },
         })(parsed, destination, integrity, undefined, peer),
-        removeRemote: async () => {},
+        removeRemote: async key => { relay.delete(key); },
       });
       const session = createSession();
       const rows: Array<{ text: string; sourceDevice: unknown }> = [];
@@ -4815,7 +4832,8 @@ describe('maker SEND transaction', () => {
       const accept = vi.mocked(session.send).getMockImplementation()!;
       vi.mocked(session.send).mockImplementation(async (message, options) => {
         const result = await accept(message, options);
-        const blocks = typeof message === 'string' || !Array.isArray(message.content) ? [] : message.content;
+        const content = typeof message === 'string' ? message : message.content;
+        const blocks = typeof content === 'string' ? [{ type: 'text' as const, text: content }] : content;
         delivered.push({
           text: blocks.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n'),
           images: await Promise.all(blocks.flatMap(block => block.type === 'image' && 'path' in block
@@ -4854,8 +4872,9 @@ describe('maker SEND transaction', () => {
       await enqueue(message('phone-image', ref));
       const pending = () => queue.getProjection(session.id).pendingQueue[0]!;
       expect(pending().files?.[0]?.url).toBe(ref);
+      const ownership = new QueuedAttachmentOwnershipRegistry();
       const edit = (editor?: MessageSourceDevice) => createInputEditHarness(queue, {
-        editor,
+        editor, ownership,
         materialize: normalizer.materializeQueuedOssAttachmentsDeferred as Parameters<typeof createInputEditHarness>[1]['materialize'],
       });
       const finishTurn = async (target = queue) => {
@@ -4865,6 +4884,7 @@ describe('maker SEND transaction', () => {
       };
       return {
         sid: session.id, queue, pending, edit, finishTurn, delivered, rows, upload, message, enqueue, ref, ticket,
+        copies, relay, relayRef, beforeDownload,
         restart: async () => {
           const saved = snapshot;
           const restored = createQueue({ loadQueueSnapshot: async () => saved });
@@ -4965,6 +4985,92 @@ describe('maker SEND transaction', () => {
         ...h.message('phone-image', other.ref, 'Swap'), directAttachmentDevices: { [other.ticket]: 'phone' },
       })).rejects.toMatchObject({ code: 'DEVICE_LINK_MEDIA_TRANSFER_FAILED' });
       expect(h.pending()).toMatchObject({ text: 'Look', files: [{ url: h.ref }] });
+    });
+
+    it('drops an uploading device claimed by the sender', async ({ onTestFinished }) => {
+      const h = await queuedPhoneImage(onTestFinished);
+      const claimed = { ...h.message('claimed', h.ref), directAttachmentDevices: { [h.ticket]: 'phone' } };
+      expect(h.edit(laptop).accept(claimed)).not.toHaveProperty('directAttachmentDevices');
+    });
+
+    describe('while another edit is still fetching the image', () => {
+      const withoutImage = (current: AgentInputQueuedMessage, text: string): AgentInputQueuedMessage => ({
+        ...current, text, files: [], persistedContent: JSON.stringify({ text }),
+        chatMessage: { ...current.chatMessage, content: text, images: [] },
+      });
+
+      async function slowEdit(onTestFinished: (cleanup: () => Promise<void>) => void, source: 'phone' | 'relay' = 'phone') {
+        const h = await queuedPhoneImage(onTestFinished);
+        const ref = source === 'relay' ? h.relayRef : h.ref;
+        if (source === 'relay') {
+          h.queue.remove(h.sid, 'phone-image');
+          await h.enqueue(h.message('phone-image', ref));
+        }
+        const fetching = Promise.withResolvers<void>();
+        const resume = Promise.withResolvers<void>();
+        h.beforeDownload.mockImplementationOnce(async () => {
+          fetching.resolve();
+          await resume.promise;
+        });
+        const result = h.edit(laptop).updateContent(h.sid, h.message('phone-image', ref, 'Look closer'))
+          .then(() => 'saved' as const, (error: unknown) => error);
+        await fetching.promise;
+        return { ...h, finishSlowEdit: () => { resume.resolve(); return result; } };
+      }
+
+      it.for([undefined, phone] as const)('keeps the removal saved in the meantime', async (editor, { onTestFinished }) => {
+        const h = await slowEdit(onTestFinished);
+        await h.edit(editor).updateContent(h.sid, withoutImage(h.pending(), 'Text only'));
+        expect(await h.finishSlowEdit()).toMatchObject({ code: 'PRECONDITION_FAILED' });
+        expect(h.pending().text).toBe('Text only');
+        expect(h.pending().files ?? []).toEqual([]);
+        await vi.waitFor(() => expect([...h.copies]).toEqual([]));
+        await h.finishTurn();
+        expect(h.delivered).toEqual([{ text: expect.stringContaining('Text only'), images: [] }]);
+      });
+
+      it('notices an image removed without a text change', async ({ onTestFinished }) => {
+        const h = await slowEdit(onTestFinished);
+        await h.edit().updateContent(h.sid, withoutImage(h.pending(), 'Look'));
+        expect(await h.finishSlowEdit()).toMatchObject({ code: 'PRECONDITION_FAILED' });
+        expect(h.pending().text).toBe('Look');
+        expect(h.pending().files ?? []).toEqual([]);
+      });
+
+      it('keeps the copy that the saved edit fetched', async ({ onTestFinished }) => {
+        const h = await slowEdit(onTestFinished);
+        await h.edit().updateContent(h.sid, h.message('phone-image', h.ref, 'Look here'));
+        expect([...h.copies]).toEqual(['copy-1']);
+        expect(await h.finishSlowEdit()).toMatchObject({ code: 'PRECONDITION_FAILED' });
+        expect(h.pending().text).toBe('Look here');
+        await vi.waitFor(() => expect([...h.copies]).toEqual(['copy-1']));
+        await h.finishTurn();
+        expect(h.delivered).toEqual([{ text: expect.stringContaining('Look here'), images: [bytes] }]);
+      });
+
+      it('leaves the relay original for the message that still uses it', async ({ onTestFinished }) => {
+        const h = await slowEdit(onTestFinished, 'relay');
+        await h.edit().updateText(h.sid, 'phone-image', 'Look here');
+        expect(await h.finishSlowEdit()).toMatchObject({ code: 'PRECONDITION_FAILED' });
+        expect([...h.relay.keys()]).toEqual(['relay/a.png']);
+        expect(h.pending()).toMatchObject({ text: 'Look here', files: [{ url: h.relayRef }] });
+        await vi.waitFor(() => expect([...h.copies]).toEqual([]));
+        await h.finishTurn();
+        expect(h.delivered).toEqual([{ text: expect.stringContaining('Look here'), images: [bytes] }]);
+      });
+
+      it('still saves after the message only moved or changed folder', async ({ onTestFinished }) => {
+        const h = await slowEdit(onTestFinished);
+        const before = h.pending();
+        await h.enqueue({ ...h.message('second', h.ref, 'Second'), files: undefined, persistedContent: 'Second' });
+        h.queue.move(h.sid, 'phone-image', 2);
+        h.queue.updateQueuedWorkingDir(h.sid, 'C:\\other');
+        expect(await h.finishSlowEdit()).toBe('saved');
+        const row = h.queue.getProjection(h.sid).pendingQueue[1]!;
+        expect(row).toMatchObject({ clientId: before.clientId, text: 'Look closer', workingDir: 'C:\\other' });
+        expect(row.files).toHaveLength(1);
+        expect([...h.copies]).toEqual(['copy-1']);
+      });
     });
   });
 

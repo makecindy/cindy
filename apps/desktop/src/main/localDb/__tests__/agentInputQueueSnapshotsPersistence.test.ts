@@ -28,6 +28,8 @@ import {
   readInputDeliveryReceipts,
   readExpiredSessionInput,
 } from '../agentInputQueueSnapshots.js';
+import { buildPeerAttachmentRef } from '@cindy/device-link';
+import { readDirectAttachmentDevices } from '../../maker-ipc/directAttachmentDevices.js';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import { localTaskActionAuthDigest, type PersistedLocalTaskActionAuth } from '../../maker-ipc/taskActionAuthorization.js';
 
@@ -873,6 +875,59 @@ describe('agent input queue snapshot durability boundary', () => {
     } finally {
       sqlite.close();
     }
+  });
+
+  it('keeps uploading devices in a separate record and trusts nothing else', async () => {
+    const sqlite = new Database(':memory:');
+    sqlite.exec(`
+      CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
+      CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER DEFAULT 1);
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER, list_message_count INTEGER);
+    `);
+    mocks.getDbClient.mockReturnValue({ drizzle: drizzle(sqlite) });
+    const sid = 'uploading-device';
+    const [ticket, replaced] = ['cccccccc-cccc-4ccc-8ccc-cccccccccccc', 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'];
+    const ref = buildPeerAttachmentRef({ ticket, size: 5, sha256: 'a'.repeat(64), mimeType: 'image/png' });
+    const item: AgentInputQueuedMessage = {
+      ...queued('Look', 'image'),
+      sourceDevice: { deviceId: 'laptop', name: 'Laptop', platform: 'desktop' },
+      files: [{ id: 'image', name: 'a.png', path: ref, url: ref, ext: '.png', size: 5, category: 'image', mimeType: 'image/png' }],
+    };
+    const trusted = { ...item, directAttachmentDevices: { [ticket]: 'phone' } };
+    const record = { type: 'direct-attachment-devices', version: 1, clientId: 'image', devices: { [ticket]: 'phone' } };
+    const payload = () => JSON.parse((sqlite.prepare('SELECT payload FROM agent_input_queue_snapshots').get() as { payload: string }).payload);
+    const load = async (rows: unknown[]) => {
+      sqlite.prepare('UPDATE agent_input_queue_snapshots SET payload = ?').run(JSON.stringify(rows));
+      return (await loadAgentInputQueueSnapshotState(sid)).items;
+    };
+    try {
+      await saveAgentInputQueueSnapshot(sid, [
+        { ...item, directAttachmentDevices: { [ticket]: 'phone', [replaced]: 'phone' } },
+        { ...trusted, clientId: 'withdrawn', unsentGeneration: 'g1' },
+      ]);
+      expect(payload()).toEqual([item, record, { type: 'unsent-input', generation: 'g1', item: { ...item, clientId: 'withdrawn' } }]);
+      expect((await loadAgentInputQueueSnapshotState(sid)).items)
+        .toEqual([trusted, { ...item, clientId: 'withdrawn', unsentGeneration: 'g1' }]);
+
+      const claimed = await load([trusted, { type: 'unsent-input', generation: 'g1', item: { ...trusted, clientId: 'withdrawn' } }]);
+      expect(claimed).toEqual([item, { ...item, clientId: 'withdrawn', unsentGeneration: 'g1' }]);
+      expect(readDirectAttachmentDevices(claimed[0]!)).toEqual({ [ticket]: 'laptop' });
+
+      expect(await load([item, { ...record, devices: { [ticket]: 'phone', [replaced]: 'phone' } }])).toEqual([trusted]);
+      for (const rows of [
+        [item, record, record],
+        [item, record, { ...record, devices: { [ticket]: 'laptop' } }, record],
+        [item, item, record],
+        [item, { ...record, clientId: 'other' }],
+        [item, { ...record, version: 2 }],
+        [item, { ...record, extra: true }],
+        [item, { ...record, devices: { [replaced]: 'phone' } }],
+        ...[{}, null, 'phone', ['phone'], { [ticket]: '' }, { [ticket]: 1 }, { [ticket]: 'x'.repeat(257) }]
+          .map(devices => [item, { ...record, devices }]),
+      ]) {
+        expect(await load(rows)).toEqual(rows.filter(row => row === item));
+      }
+    } finally { sqlite.close(); }
   });
 
   it('round-trips local task action auth as a separate marker and ignores inline, tampered, or duplicate markers', async () => {

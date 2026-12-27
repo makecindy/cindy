@@ -1,5 +1,5 @@
 import { parsePeerAttachmentRef, type PeerAttachment } from '@cindy/device-link';
-import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
+import { sanitizeQueuedMessageForPersistence, type AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 
 export type DirectAttachmentDevices = NonNullable<AgentInputQueuedMessage['directAttachmentDevices']>;
 export type AttachmentPeer = string | ((attachment: PeerAttachment) => string | undefined);
@@ -23,16 +23,34 @@ export function readDirectAttachmentDevices(item: DirectAttachmentSource): Direc
   return devices.length > 0 ? Object.fromEntries(devices) : undefined;
 }
 
+export function usedDirectAttachmentDevices(
+  item: Pick<AgentInputQueuedMessage, 'files'>,
+  devices: DirectAttachmentDevices | undefined,
+): DirectAttachmentDevices | undefined {
+  const used = directTickets(item).flatMap(ticket => {
+    const device = recordedDevice(devices, ticket);
+    return device ? [[ticket, device] as const] : [];
+  });
+  return used.length > 0 ? Object.fromEntries(used) : undefined;
+}
+
 export function keptDirectAttachmentDevices(
   item: Pick<AgentInputQueuedMessage, 'files'>,
   previous: DirectAttachmentSource | undefined,
 ): DirectAttachmentDevices | undefined {
-  const uploaded = previous && readDirectAttachmentDevices(previous);
-  const kept = directTickets(item).flatMap(ticket => {
-    const device = recordedDevice(uploaded, ticket);
-    return device ? [[ticket, device] as const] : [];
-  });
-  return kept.length > 0 ? Object.fromEntries(kept) : undefined;
+  return usedDirectAttachmentDevices(item, previous && readDirectAttachmentDevices(previous));
+}
+
+export function isDirectAttachmentDevices(value: unknown): value is DirectAttachmentDevices {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const devices = Object.values(value);
+  return devices.length > 0
+    && devices.every(device => typeof device === 'string' && device.length > 0 && device.length <= 256);
+}
+
+export function savedRecoveryItem(item: AgentInputQueuedMessage): AgentInputQueuedMessage {
+  const { directAttachmentDevices: _devices, ...saved } = sanitizeQueuedMessageForPersistence(item);
+  return saved;
 }
 
 export function mergeDirectAttachmentDevices(items: readonly DirectAttachmentSource[]): DirectAttachmentDevices | undefined {
