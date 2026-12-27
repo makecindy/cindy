@@ -146,7 +146,7 @@ export function createSessionWriteQueue(): SessionWriteQueue {
 }
 
 export interface PendingWriteTracker {
-  track(key: string, fields: readonly string[]): () => void;
+  track(key: string, fields: readonly string[]): () => boolean;
   filterPatch<T extends Record<string, unknown>>(
     key: string,
     patch: T,
@@ -175,17 +175,19 @@ export function createPendingWriteTracker(): PendingWriteTracker {
       for (const slot of slots) counts.set(slot, (counts.get(slot) ?? 0) + 1);
       let released = false;
       return () => {
-        if (released) return;
+        if (released) return false;
         released = true;
+        let droppedMasked = false;
         for (const slot of slots) {
           const next = (counts.get(slot) ?? 1) - 1;
           if (next <= 0) {
             counts.delete(slot);
-            masked.delete(slot);
+            if (masked.delete(slot)) droppedMasked = true;
           } else {
             counts.set(slot, next);
           }
         }
+        return droppedMasked;
       };
     },
     filterPatch<T extends Record<string, unknown>>(

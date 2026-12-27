@@ -58,8 +58,9 @@ export function RenameTopicDialog({
 
   const normalized = normalizeBotGroupTopicTitle(draft);
   const initialNormalized = normalizeBotGroupTopicTitle(initialTitle);
-  const charCount = Array.from(draft).length;
-  const emptyError = touched && !normalized;
+  const displayed = titleInput.value;
+  const charCount = Array.from(displayed).length;
+  const emptyError = touched && !normalizeBotGroupTopicTitle(displayed);
   const canSave = Boolean(normalized) && normalized !== initialNormalized && !saving;
 
   const handleClose = () => {

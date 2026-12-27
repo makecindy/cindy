@@ -5,8 +5,15 @@ sidebar:
   order: 1
 sources:
   - "apps/desktop/src/renderer/features/bots/BotDmThreadHost.tsx"
+  - "apps/desktop/src/renderer/features/bots/BotHomeComputerSetting.tsx"
+  - "apps/desktop/src/renderer/features/bots/CloudCompanionOfflineView.tsx"
+  - "apps/desktop/src/renderer/features/bots/CompanionShadowBanner.tsx"
+  - "apps/desktop/src/renderer/features/bots/RemoteBotSessionView.tsx"
+  - "apps/desktop/src/renderer/features/bots/companionHomeNotice.ts"
   - "apps/desktop/src/renderer/components/chat/MessageActionBar.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/EmptyProjectsDialog.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/AddFolderAsProject.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/lib/projectGrouping.ts"
   - "apps/desktop/src/renderer/features/right-sidebar/plugins/review"
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSessionView.tsx"
   - "apps/desktop/src/renderer/components/settings/BotRotationSettingsCard.tsx"
@@ -28,7 +35,11 @@ sources:
   - "apps/desktop/src/main/mcp-integrations/idleImWorktrees.ts"
   - "apps/desktop/src/renderer/components/chat/SystemCard.tsx"
   - "apps/desktop/src/main/maker-ipc/agentHandoff.ts"
+  - "apps/desktop/src/main/maker-ipc/chatExecutionSettlement.ts"
+  - "apps/desktop/src/main/maker-ipc/chatServerMediaCore.ts"
   - "apps/mobile/src/session/InlineQueueSection.tsx"
+  - "apps/mobile/src/session/inputProjectionError.ts"
+  - "packages/maker-shared/src/agentInputProjection.ts"
   - "apps/mobile/src/session/AutoContinueNotice.tsx"
   - "apps/mobile/app/sessions/new.tsx"
   - "apps/mobile/src/session/WorktreeBranchSheet.ios.tsx"
@@ -105,9 +116,11 @@ verifiedRevision: 1a2cafbabfe7baf03ef8898ccb6fdb80364d77a5
 
 桌面本机任务在等待检出时会显示预留分支名，正式检出时才会创建该分支。检出前，插件调用和外部访问受限。此时缺少工具入口，无法据此判断插件是否已安装、是否获得授权或网关是否正常。
 
-如果 Git 后台检出失败，即使独立副本的目录还在，Cindy 也会阻止本机任务在不完整的副本中开始下一轮。请先检查本地仓库能否正常检出所选分支。如果重发仍失败，保留原副本中的改动，再新建任务并选择 **新建独立副本**。
+如果 Git 后台检出失败，即使独立副本的目录还在，Cindy 也会阻止本机任务在不完整的副本中开始下一轮。如果桌面横幅提示 Git 无法读取检出所需的对象，请先将缺失的对象下载到本地仓库，再重试。请先检查本地仓库能否正常检出所选分支。如果重发仍失败，保留原副本中的改动，再新建任务并选择 **新建独立副本**。
 
-本机 Claude Code 和 Codex 从只读快照创建隔离副本前，会先请你确认。如果快照限制了外部仓库查询，切换到自动模式仍会保留快照。你可以在原任务里说“请申请创建隔离副本，继续刚才的查询”。确认创建后，Cindy 会检出同一提交并继续。命令和联网请求仍按当前权限处理。拒绝创建会保留只读状态。正式检出后如果 GitHub 查询仍不可用，请检查 cindy-github 插件是否已安装、启用并获得授权。
+本机 Claude Code 和 Codex 从只读快照创建隔离副本前，会先请你确认。如果快照限制了外部仓库查询，切换到自动模式仍会保留快照。你可以在原任务里说“请申请创建隔离副本，继续刚才的查询”。确认创建后，Cindy 会检出同一提交并继续。命令和联网请求仍按当前权限处理。拒绝创建会保留只读状态。
+
+如果 Claude Code、Codex 或 Pi 提示 GitHub 查询不可用，请检查查询参数，并确认 cindy-github 插件已安装、启用并获得授权。
 
 在桌面端选择 Git 仓库里的子目录时，Cindy 默认直接在所选目录工作。若这个目录包含多个独立仓库，想隔离修改，请先选择要修改的仓库根目录，再打开 **新建独立副本**。在子目录上主动打开这个开关，会为所属仓库创建副本，副本里只包含所选提交中的内容。
 
@@ -151,6 +164,12 @@ verifiedRevision: 1a2cafbabfe7baf03ef8898ccb6fdb80364d77a5
 
 开启工作区自动清理后，超过所选闲置天数的已处理任务可能会休眠。Cindy 只会回收独占、没有未提交改动且能验证恢复的工作区。下次在原聊天中发消息或为任务切换引擎时，Cindy 会先恢复工作区。恢复失败时会停止执行，保留恢复信息。
 
+## 在 Codex 压缩请求超限后继续
+
+桌面端本机任务中，Codex 远程压缩请求超过本机 Proxy 上限时，Cindy 会尝试用摘要压缩或根据已保存的记录重建上下文。若仍未恢复，提示会列出请求大小和上限。数字前的 `>` 表示实际大小超过该值。
+
+点**继续任务**，或在原任务里发一条消息，说明还要核对哪些结果。原对话仍可查看。重建的上下文可能省略媒体和较长的工具输出。
+
 ## 压缩插件引擎的上下文
 
 在桌面端，使用共享模型或另一台电脑插件引擎（ACP）的任务空闲时，可以点上下文圆环，或在输入框输入 `/compact`。引擎支持该命令时会压缩原会话的上下文。请勿附加指令。
@@ -160,6 +179,8 @@ verifiedRevision: 1a2cafbabfe7baf03ef8898ccb6fdb80364d77a5
 在输入框旁选择模型，发送下一条消息。切换引擎后，点对话中的切换提示可以查看交接内容。如果显示工作记录数量，再点下方的交接标题即可查看详情。切回原引擎时，提示会说明是否恢复了原会话，以及离开期间的记录是否经过压缩。压缩只影响本次交接，仍可向上翻看原消息。
 
 在桌面端，如果 Cindy 提示无法确认 Pi 任务已使用的上下文，消息会保留在队列里。此时 Cindy 无法判断目标模型能否容纳已有上下文。提示会列出已知的当前模型和目标模型名称。点 **请选择模型和供应商**，选回原模型或选择上下文窗口不小于原模型的模型，再重试发送队首消息。要使用窗口更小的模型，可以新建任务。伙伴主对话是长期共享的会话，不能靠新建任务绕过；可以在伙伴设置里选择 **重启伙伴** 重建上下文（历史记录和待发消息会保留，失败的待切换模型选择会被清理），重启后重新选择可用或上下文窗口较小的模型，再发送消息。
+
+跨设备切换远程模型后，如果发送失败，先看队列提示。若远程模型目录已过期，可等目录刷新后重试。若无法检查目录或核实目标型号的窗口大小，在手机上点 **切换模型**，在桌面端点 **请选择模型和供应商**，选回原型号或选择窗口大小已核实的型号。如果消息仍在队首，手机上点 **重试发送**，桌面端点 **重试**。未改选时，重试会再次尝试上次的选择。
 
 手机上遇到模型额度用完时，如果卡片显示自动继续时间，可以等到该时间，也可以点 **取消自动继续** 停止本次等待。点卡片标题查看错误详情、手动重试或打开诊断。
 
@@ -194,17 +215,31 @@ verifiedRevision: 1a2cafbabfe7baf03ef8898ccb6fdb80364d77a5
 
 在桌面端的伙伴一对一主聊里，等第一轮回复完成后，点右栏的 **+** 并选择**新建侧边追问**，也可以选中回复中的一段文字后点**侧边追问**，或输入 `/side`。选中的文字会成为引用，`/side` 后的文字会成为问题草稿。侧边追问沿用已完成的对话上下文，主聊可以继续运行。
 
+## 合并排队消息
+
+在桌面端本地任务中，打开排队消息的菜单，选择**合并到上一条**。只有相邻消息可以一起发送时才会显示这个选项。对异步提问的补答会单独排队，连续合并也不会跨过补答。
+
 ## 回到之前的一轮提问
 
 在桌面端的任务或伙伴私聊中，当已加载至少四轮提问且左侧空间足够时，消息区左边会显示一列刻度。悬停可预览该轮内容，点击可跳到原消息。要对两类对话一起关闭刻度，请在设置中搜索「显示提问导航条」并关闭开关。
+
+## 回到旧任务时看上次进展
+
+在桌面端重新打开一个安静了至少五分钟的任务时，如果期间有实质进展，输入框上方会显示一小段「上次进展」，说明做到哪了、下一步是什么，或在等你确认什么。它由辅助模型自动生成，只显示在界面上，不会写入对话，也不会发送给 Agent。简单的一问一答不会生成。
+
+点卡片右侧的 **×** 可以关闭，同一段回顾不会再次出现。不想看到这类回顾，请在设置中搜索「显示上次进展回顾」并关闭开关。目前只支持在这台电脑上运行的普通任务。
 
 ## 查看消息从哪里发出
 
 在桌面或手机的任务里，点击消息的来源标签，可回到发出它的任务或群聊。如果消息保存了来源位置，Cindy 会滚动到原对话并高亮对应消息；没有保存位置的旧消息仍会打开来源任务或群聊。
 
+群聊分工步骤完成时，空文件和大于 100 MiB 的文件不会作为附件上传。步骤结果会列出跳过的文件名和原因，其他合格文件仍会上传。
+
 ## 把任务移到其他项目
 
 在任务菜单（侧栏任务右键或任务顶部的 **···**）中打开 **移动任务**，选一个项目，或选 **选择项目文件夹**、**新建项目…**、**移到对话**。任务留在同一台电脑，换到新位置继续。
+
+如果桌面端侧栏里有本机文件夹分组，但移动列表里找不到它，打开分组菜单，选 **将此文件夹添加为项目**。选中该文件夹并确认创建后，就能在移动列表中选到它。即使组内任务都已单独置顶，也可以这样添加。
 
 任务正在运行时，Cindy 会先问你怎么移：选 **这一轮结束后再移**，这一轮结束后任务会自动移过去，提示里的 **取消移动** 可以撤回；选 **立即停止并移走**，会先停止这一轮，再移动任务。
 
@@ -238,6 +273,12 @@ verifiedRevision: 1a2cafbabfe7baf03ef8898ccb6fdb80364d77a5
 在桌面端的伙伴私聊中，把鼠标移到自己或伙伴的消息上，点击 **创建话题**。已有回复时，点击 **查看话题** 回到原来的讨论。要并行讨论另一件事，在另一条消息上创建话题。
 
 点击正文里的话题回复链接，会打开对应的话题并定位到那条回复。在话题面板里发送消息，可以接着原来的讨论聊。在私聊话题面板里点击另一条私聊或群聊回复链接时，目标回复会在新窗口打开，原来的聊天保持不变。
+
+## 更换伙伴的主力电脑
+
+在桌面端的伙伴设置中，查看或更换**主力电脑**。如果主力电脑离线，可以在伙伴对话里查看已同步的记录，点击**在这台电脑继续**，让伙伴改在本机运行。
+
+更换主力电脑后，伙伴的对话记录会跟着走。侧栏里的任务留在各自的电脑上，工作目录、连接和本机文件也留在原处。如果侧栏提示暂时读不到原电脑上的任务，仍可查看已加载的内容。要刷新这些任务，请重新连接原电脑。只想看这台电脑上的任务，可以在**任务范围**中只选**本机**。
 
 ## 置顶伙伴
 
