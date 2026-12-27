@@ -98,6 +98,17 @@ describe('normalizeRemoteMessages', () => {
     expect(rows[3].settledAt).toBeUndefined();
   });
 
+  it.each([false, true])('leaves a step empty when the next result names a missing call (reused step id: %s)', (reused) => {
+    const call = (id: string) => message({ id, role: 'tool_use', toolUseId: 'a', content: { toolName: 'Bash' } });
+    const own = message({ id: 'own', role: 'tool_result', toolUseId: 'a', content: 'own output', agentMeta: { toolResultIsError: false } });
+    const missing = message({ id: 'missing', role: 'tool_result', toolUseId: 'b', content: 'other output', agentMeta: { toolResultIsError: true } });
+    const rows = normalizeRemoteMessages([...(reused ? [call('first'), own] : []), call('waiting'), missing], { preserveSourceOrder: true });
+    expect(rows.map(row => [row.key, row.secondaryBody, row.toolResultIsError, row.toolSettled])).toEqual([
+      ...(reused ? [['first', 'own output', false, true]] : []),
+      ['waiting', undefined, undefined, false],
+    ]);
+  });
+
   it('localizes reasoning usage in persisted output-limit messages', () => {
     const items = normalizeRemoteMessages([message({ id: 'limited', role: 'error', content: JSON.stringify({
       message: 'limit', reason: 'output-limit', outputLimit: { outputTokens: 131072, reasoningTokens: 131064 },

@@ -369,6 +369,63 @@ describe('message normalize shared model', () => {
     expect(pairing.hasResultFor(sorted[1], parseMessageToolUse(sorted[1]))).toBe(false);
   });
 
+  it.each([
+    ['a failed command', 'Bash', 'exit code 1', true],
+    ['a finished command', 'Bash', 'ok', false],
+    ['a short single-line result', 'Read', 'Read 2 files', undefined],
+  ])('keeps a step without its own result empty when the next result names a missing call: %s', (_label, toolName, content, isError) => {
+    const sorted = sortMessagesByCreatedAt([
+      message({
+        id: 'use-waiting',
+        role: 'tool_use',
+        content: { toolUseId: 'tu_waiting', toolName, input: {} },
+        createdAt: '2026-01-01T00:00:01.000Z',
+      }),
+      message({
+        id: 'result-missing-call',
+        role: 'tool_result',
+        toolUseId: 'tu_missing',
+        content,
+        createdAt: '2026-01-01T00:00:02.000Z',
+        ...(isError === undefined ? {} : { agentMeta: { toolResultIsError: isError } }),
+      }),
+    ]);
+
+    const pairing = buildMessageToolResultPairing(sorted);
+    const waiting = parseMessageToolUse(sorted[0]);
+
+    expect(pairing.resultContentFor(sorted[0], waiting)).toBeUndefined();
+    expect(pairing.resultIsErrorFor(sorted[0], waiting)).toBeUndefined();
+    expect(pairing.hasResultFor(sorted[0], waiting)).toBe(false);
+  });
+
+  it.each([
+    ['the call has no id', undefined, 'tu_result'],
+    ['the result has no id', 'tu_call', undefined],
+  ])('still pairs neighbouring legacy rows when %s', (_label, callId, resultId) => {
+    const sorted = sortMessagesByCreatedAt([
+      message({
+        id: 'legacy-call',
+        role: 'tool_use',
+        content: { toolName: 'Bash', input: {}, ...(callId ? { toolUseId: callId } : {}) },
+        createdAt: '2026-01-01T00:00:01.000Z',
+      }),
+      message({
+        id: 'legacy-result',
+        role: 'tool_result',
+        content: 'legacy output',
+        createdAt: '2026-01-01T00:00:02.000Z',
+        ...(resultId ? { toolUseId: resultId } : {}),
+      }),
+    ]);
+
+    const pairing = buildMessageToolResultPairing(sorted);
+    const call = parseMessageToolUse(sorted[0]);
+
+    expect(pairing.resultContentFor(sorted[0], call)).toBe('legacy output');
+    expect(pairing.hasResultFor(sorted[0], call)).toBe(true);
+  });
+
   it('does not let adjacency override a tool already settled by id, including hidden results', () => {
     const sorted = sortMessagesByCreatedAt([
       message({

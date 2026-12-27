@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { buildRenderItems } from '../components/chat/MessageStream';
+import { projectWorkActivities } from '@/lib/agent-actions/workActivityProjection';
+import { projectWorkTimeline } from '@cindy/maker-shared/work-activity-projection';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import { EMPTY_SESSION_STATE, handleStreamEvent, mapServerMessages } from '@/lib/makerChatStore';
 import type { GhostCardSnapshot } from '@/cindy-brain/ghostCardStore';
@@ -136,6 +138,38 @@ describe('tool_segment settledIds', () => {
       repeatedTool('step2', 'mcp__cindy__ghost_call'), mkResult('r2', 'call_dup', '{"xdt_card_id":"card2"}'),
     ], undefined, cards).items;
     expect(items.flatMap((item) => item.type === 'ghost_card' ? [item.callId] : [])).toEqual(['card1', 'card2']);
+  });
+
+  it('keeps a step empty when the next result names a missing call after reopening the task', () => {
+    const row = { sessionId: 's', createdAt: '2026-12-26T06:45:46.291Z' };
+    const messages = mapServerMessages([
+      { ...row, id: 'a', clientId: 'a', role: 'tool_use', toolUseId: 'call_a',
+        content: { toolName: 'Bash', toolUseId: 'call_a', input: { command: 'npm run dev' } } },
+      { ...row, id: 'rb', clientId: 'rb', role: 'tool_result', toolUseId: 'call_b', content: 'other output',
+        agentMeta: { toolResultIsError: true } },
+    ] as Parameters<typeof mapServerMessages>[0]);
+    const segment = findToolSegment(messages);
+    expect(segment.toolCalls.map((call) => call.clientId)).toEqual(['a']);
+    expect([...segment.resultMap]).toEqual([]);
+    expect([...segment.resultIsErrorMap ?? []]).toEqual([]);
+    expect([...segment.resultTsMap]).toEqual([]);
+    expect([...segment.settledIds]).toEqual([]);
+    const stateWhile = (running: boolean) => {
+      const { activities } = projectWorkActivities([{ kind: 'tools', ...segment }], running);
+      return projectWorkTimeline(activities, running).get('a')?.state;
+    };
+    expect([stateWhile(true), stateWhile(false)]).toEqual(['running', 'empty']);
+  });
+
+  it('does not give a subagent card the result of a missing call', () => {
+    const { items } = buildRenderItems([
+      mkTool('a', 'Agent', { description: 'review', prompt: 'review' }),
+      { ...mkResult('rb', 'call_b', 'other output'), createdAt: '2026-12-26T06:45:46.291Z' },
+    ]);
+    const card = items.find((item) => item.type === 'agent_task');
+    expect(card).toMatchObject({ toolCall: { clientId: 'a' } });
+    expect(card).not.toHaveProperty('result');
+    expect(card).not.toHaveProperty('resultTsMs');
   });
 
   it('marks a tool with a paired result as settled (toolUseId path)', () => {

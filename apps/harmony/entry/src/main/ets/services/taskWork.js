@@ -119,7 +119,7 @@ function expandedActivities(children, open, running, locale, depth) {
       const text = formatToolRowText(descriptor, wording);
       const labels = row.workInput === undefined && row.workLabels?.length ?
         row.workLabels.map(label => wording ? label.en : label.zh) : [text.label || row.title];
-      const receipt = receiptsByKey.get(row.toolKey) || (rows[index + 1]?.role === 'tool_result' ? rows[index + 1] : undefined);
+      const receipt = receiptsByKey.get(row.toolKey) || (receipts.adjacencyResultByMessageKey.has(row.id) ? rows[index + 1] : undefined);
       const failed = receipt?.toolFailed || (activity.toolResult !== undefined &&
         isToolResultFailureLike(descriptor, activity.toolResult));
       return labels.map((title, index) => {

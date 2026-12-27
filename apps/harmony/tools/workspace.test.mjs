@@ -340,6 +340,27 @@ test('expanded task work pairs receipts and keeps individual disclosures through
   assert.ok(view.messages.some(row => row.id === 'final' && row.actions));
 });
 
+test('a result naming a missing call stays its own step instead of failing the previous command', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace, taskPage } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#missing-call');
+  let view;
+  const ws = new Workspace(value => { view = value; });
+  const row = (id, role, content, second, more = {}) => ({ id, clientId: 'c-' + id, sessionId: 'task', role, content,
+    createdAt: new Date(second * 1000).toISOString(), ...more });
+  ws.show({ device: 'host', task: 'task', running: false, messages: taskPage([
+    row('ask', 'user', 'Check the sample', 1),
+    row('cmd', 'tool_use', { toolName: 'Bash', input: { command: 'sample-serve' } }, 2, { toolUseId: 'cmd-id' }),
+    row('other', 'tool_result', { isError: true, content: 'other step failed' }, 3, { toolUseId: 'missing-id' }),
+    row('final', 'assistant', 'Finished.', 4),
+  ].reverse(), 'task') });
+  ws.toggleWork(view.messages.find(item => item.role === 'work').id);
+  const steps = view.messages.filter(item => item.workStep);
+  assert.deepEqual(steps.map(item => [item.id, item.status]), [['cmd', 'done'], ['other', 'error']]);
+  assert.equal(steps[0].workOutput, undefined);
+  assert.match(steps[1].workOutput, /other step failed/);
+});
+
 test('roster changes during login do not stall the companion avatar queue', async t => {
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });

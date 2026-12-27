@@ -191,7 +191,7 @@ export function isToolResultOfAnotherTool(
 ): boolean {
   if (!result.toolUseId || result.toolUseId === tool.toolUseId) return false;
   const owner = toolNameByUseId.get(result.toolUseId);
-  if (owner === undefined) return false;
+  if (owner === undefined) return Boolean(tool.toolUseId);
   if (owner !== tool.toolName || COMMAND_TOOL_NAME.test(owner)) return true;
   const text = result.content.trim();
   return text.length > MERGED_RESULT_SUMMARY_MAX_CHARS || text.includes('\n')
