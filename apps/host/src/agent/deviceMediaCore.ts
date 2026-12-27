@@ -22,7 +22,7 @@ export const DEVICE_MEDIA_NOTES = {
   owner: 'All accounts of one profile share the media folders. A stored picture or attachment is served only when the ledger or the sessions of the signed-in account know it, also when it is asked for by its path. Old videos and imported pictures have no ledger, so a message of this account must show them.',
   paths: 'A Cindy profile holds sign-ins and databases, and Desktop and the Hosts of both regions each have one next to the other. Inside any of them only owned media, files that arrived for a session or a group of this account, and the folders where Cindy keeps workspaces can be read. A task that was started in another folder of a profile does not open that folder. The profiles and their workspace folders are the ones the file browser uses. Folders of hidden companions stay hidden, also from a guest whose task is outside of them. A shared-task guest is held to the task by the shared check before these.',
   replies: 'Failures reach the other device as text, so a failure that names a path on this computer is replaced.',
-  uploads: 'Uploads from Host are not end-to-end encrypted. They are refused, and a running one stops, while the user requires encryption or uses a private relay. An upload for a guest stops when the guest loses access. Small files are still sent inside the reply.',
+  uploads: 'Uploads from Host are not end-to-end encrypted. They are refused, and a running one stops, while the user requires encryption or uses a private relay. An object that was uploaded earlier is not handed out then either. An upload for a guest stops when the guest loses access. Small files are still sent inside the reply.',
   ssh: 'Files of an SSH task are not served yet and answer REMOTE_UNSUPPORTED.',
 };
 
@@ -165,7 +165,9 @@ export function createDeviceMedia(ports: DeviceMediaPorts) {
   });
   return async (request: unknown) => {
     try {
-      return await media.fetchLocalMediaToOss(request);
+      const reply = await media.fetchLocalMediaToOss(request);
+      if (reply.ossKey) ports.assertUploadAllowed();
+      return reply;
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') throw new Error('[MEDIA_SOURCE_MISSING] Media source is missing on this Host');
       if (LOCAL_PATH.test(error instanceof Error ? error.message : String(error))) throw new Error('Media could not be read on this Host');

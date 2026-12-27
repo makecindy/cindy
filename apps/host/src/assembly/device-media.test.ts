@@ -390,6 +390,26 @@ test('nothing is uploaded unencrypted while encryption is required, and a runnin
   assert.equal(state.bodies.has('object-2'), false, 'the rest of the file was still sent');
 });
 
+test('an object uploaded before encryption was required is not handed out afterwards', async t => {
+  const w = await setup(t);
+  const { phone, visitor, settings, state } = await routed(t, w);
+  const url = byPath(w.large);
+  const { version } = await phone({ url, prepareOnly: true, metadataOnly: true });
+  const { transferId } = await phone({ url, fileExport: { action: 'start', version } });
+  const requests = [() => phone({ url: w.blob }), () => visitor({ url: w.blob }), () => phone({ url: w.attached }), () => phone({ url, reusable: true }),
+    () => phone({ fileExport: { action: 'status', transferId } })];
+  const keys = async () => { const found: string[] = []; for (const ask of requests) found.push((await ask()).ossKey); return found; };
+  const before = await keys();
+  assert.ok(before.every(Boolean));
+  const uploads = state.requests.length;
+  settings.value = { agentNetEnabled: true, agentNetOnlyEncrypted: true };
+  for (const ask of requests) await assert.rejects(ask(), /encrypted-only-required/);
+  assert.equal(inline(await phone({ url: byPath(w.attachment), prepareOnly: true })), w.pdf.toString());
+  settings.value = {};
+  assert.deepEqual(await keys(), before);
+  assert.equal(state.requests.length, uploads, 'the objects were not reused');
+});
+
 test('a real phone link and a shared-task guest read media through the Host dispatcher', async t => {
   const w = await setup(t);
   const { state, ...source } = await cloud(t);
