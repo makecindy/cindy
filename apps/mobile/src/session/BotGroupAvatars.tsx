@@ -15,7 +15,7 @@ import {
 } from '@/device-link/remoteResourceCache';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { iconSize, radius } from '@/theme/tokens';
-import { BOT_GROUP_TEAMMATES_COLLECTION_ID, botGroupMemberAvatar } from './botGroupRemote';
+import { BOT_GROUP_AVATAR_MEMBERS, BOT_GROUP_TEAMMATES_COLLECTION_ID, botGroupMemberAvatar } from './botGroupRemote';
 import { CompanionPresenceRing } from './CompanionPresenceRing';
 
 export interface BotGroupIdentity {
@@ -82,7 +82,7 @@ export function BotGroupDuoAvatar({ deviceId, members, online, variant = 'row', 
     </View>;
   }
   if (members.length >= 3) {
-    const visible = members.slice(0, 5).reverse();
+    const visible = members.slice(0, BOT_GROUP_AVATAR_MEMBERS).reverse();
     const diameter = box * (visible.length === 3 ? 0.6 : visible.length === 4 ? 0.55 : 0.5);
     const imageDiameter = diameter - STACK_RING * 2;
     const orbit = (box - diameter) / 2;

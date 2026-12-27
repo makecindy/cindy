@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import type { UsageSnapshot } from '../../types/events.js';
+import type { CLAUDE_SUBAGENT_PROMPT_ESTIMATE, ClaudeSubagentPromptEstimate } from './tool-lifecycle.js';
 
 export interface UsageSegment {
+  [CLAUDE_SUBAGENT_PROMPT_ESTIMATE]?: ClaudeSubagentPromptEstimate;
   id?: string;
   model?: string;
   requestModel?: string;

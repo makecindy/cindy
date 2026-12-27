@@ -47,6 +47,7 @@ import { shouldOpenTextLightboxForOrigin } from '@/lib/filePreview';
 import { clearComposerVoiceDictation, saveDraft as saveComposerDraft } from '@/lib/composerDraftStore';
 import { emitPatch as emitSessionPatch } from '@/lib/sessionsBus';
 import { makerChatStore } from '@/lib/makerChatStore';
+import { readUserMessageEditDraft } from '@/lib/userMessageEditDrafts';
 import type {
   Session,
   AgentKind as RendererAgentKind,
@@ -185,6 +186,7 @@ interface UserMessageProps {
   isFirstUserMessage?: boolean;
   isLastUserMessage?: boolean;
   isPendingPersist?: boolean;
+  cloudOnly?: boolean;
   simplifiedBotConversation?: boolean;
   replyQuote?: ChatReplyQuote;
   automationOrigin?: MessageAutomationOrigin;
@@ -756,6 +758,7 @@ export function UserMessage({
   isFirstUserMessage,
   isLastUserMessage,
   isPendingPersist,
+  cloudOnly = false,
   simplifiedBotConversation = false,
   replyQuote,
   automationOrigin,
@@ -955,8 +958,12 @@ export function UserMessage({
       return;
     }
     if (!sessionId || !messageDeepLink) return;
-    insertSessionLinkIntoComposer({ targetSessionId: sessionId, href: messageDeepLink });
-  }, [botQuote, content, files, images, automationOrigin, hookSource, messageClientId, messageDeepLink, sessionId]);
+    insertSessionLinkIntoComposer({
+      targetSessionId: sessionId,
+      href: messageDeepLink,
+      ...(cloudOnly ? { messageText: content } : {}),
+    });
+  }, [botQuote, cloudOnly, content, files, images, automationOrigin, hookSource, messageClientId, messageDeepLink, sessionId]);
 
   const handleShareAsImage = useMemo(
     () =>
@@ -983,6 +990,7 @@ export function UserMessage({
   const canFork =
     !sharedGuest &&
     !isPendingPersist &&
+    !cloudOnly &&
     isInteractiveSessionNavigationMode(navigationMode) &&
     Boolean(sessionId && messageClientId) &&
     !isFirstUserMessage &&
@@ -1027,6 +1035,7 @@ export function UserMessage({
   );
 
   const canRewindTarget =
+    !cloudOnly &&
     !sharedGuest &&
     Boolean(sessionId && messageClientId) &&
     rewindSupported &&
@@ -1034,7 +1043,12 @@ export function UserMessage({
     !hasEmbeddedImPrompt(hookSource);
   const canRewind = canRewindTarget && !isPendingPersist;
 
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState(() =>
+    !sharedGuest &&
+    Boolean(sessionId && messageClientId) &&
+    readUserMessageEditDraft(sessionId ?? '', messageClientId ?? '') !== undefined,
+  );
+  const [focusEditOnMount, setFocusEditOnMount] = useState(false);
   const isBlocked = Boolean(blockedByGhost);
   const batchFollower = !!queuedBatchHeadClientId && queuedBatchHeadClientId !== messageClientId;
   const batchEditDisabledReason = batchFollower && canRewindTarget && isLastUserMessage
@@ -1042,6 +1056,11 @@ export function UserMessage({
   const canEdit = !batchFollower && !sharedGuest && (isBlocked
     ? Boolean(sessionId && messageClientId)
     : canRewindTarget && Boolean(isLastUserMessage));
+  const editSendBlockedReason = batchFollower
+    ? t('chat.userMessage.editQueuedBatchFollower')
+    : !isBlocked && !isLastUserMessage
+      ? t('chat.userMessage.editNotLast')
+      : undefined;
 
   const stopForEdit = useCallback(() => {
     if (!sessionId) return;
@@ -1058,6 +1077,7 @@ export function UserMessage({
       toast.error(t('chat.userMessage.editQueueNotEmpty'));
       return;
     }
+    setFocusEditOnMount(true);
     setEditing(true);
   }, [sessionId, t]);
 
@@ -1073,8 +1093,9 @@ export function UserMessage({
   }, [editing, exitEditing, sessionId]);
 
   useEffect(() => {
-    if (editing && (!isLastUserMessage || batchFollower)) setEditing(false);
-  }, [editing, isLastUserMessage, batchFollower]);
+    if (!editing || !editSendBlockedReason || !sessionId || !messageClientId) return;
+    if (readUserMessageEditDraft(sessionId, messageClientId) === undefined) setEditing(false);
+  }, [editing, editSendBlockedReason, sessionId, messageClientId]);
 
   const botLetter =
     simplifiedBotConversation && !editing && !orcaCommunication && !hookSource
@@ -1115,6 +1136,7 @@ export function UserMessage({
       simplifiedBotConversation={simplifiedBotConversation}
       companionFooter={bubbleActions}
       replyAction={dmThread && bubbleActions ? {
+        inline: true,
         onClick: dmThread.open,
         label: dmThread.thread
           ? t('bots.groupChat.server.openTopic', { count: dmThread.thread.replyCount })
@@ -1123,7 +1145,7 @@ export function UserMessage({
       onFork={!isBlocked && canFork ? handleFork : undefined}
       onAddToChat={!isBlocked && messageDeepLink ? handleAddToChat : undefined}
       onShareAsImage={handleShareAsImage}
-      onDelete={!sharedGuest && !isBlocked && !isPendingPersist && sessionId && messageClientId ? handleDelete : undefined}
+      onDelete={!cloudOnly && !sharedGuest && !isBlocked && !isPendingPersist && sessionId && messageClientId ? handleDelete : undefined}
       onEdit={canEdit ? handleEdit : undefined}
       editDisabledReason={batchEditDisabledReason}
       editInMenu={sessionRunning === true && !batchEditDisabledReason}
@@ -1474,6 +1496,8 @@ export function UserMessage({
                 sessionRunning={sessionRunning}
                 isPendingPersist={isPendingPersist}
                 ownBubble={ownBubble}
+                focusOnMount={focusEditOnMount}
+                sendBlockedReason={editSendBlockedReason}
                 onRequestStop={stopForEdit}
                 onCancel={exitEditing}
                 onSent={exitEditing}

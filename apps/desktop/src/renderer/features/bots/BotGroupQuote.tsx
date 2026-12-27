@@ -1,12 +1,15 @@
-import { useEffect, useRef, type ClipboardEvent } from 'react';
-import { Paperclip, X } from 'lucide-react';
+import { useEffect, useRef, useState, type ClipboardEvent } from 'react';
+import { FileText, Paperclip, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 
 import { Tip } from '@/components/ui/tooltip';
 import { ChatReplyIcon } from '@/components/chat/ChatReplyIcon';
+import { InlineReferenceChip } from '@/components/chat/InlineReferenceChip';
+import { ToolPayloadLightbox } from '@/components/chat/ToolPayloadLightbox';
+import { countPasteLines, isLongPasteText } from '@/components/new-chat/longPasteText';
 import { cn } from '@/lib/utils';
-import type { BotGroupQuoteDisplay } from '../../../shared/botGroupChat';
+import type { BotGroupQuoteDisplay, BotGroupSelectionQuote } from '../../../shared/botGroupChat';
 
 const QUOTE_SINGLE_CLICK_DELAY_MS = 500;
 
@@ -144,5 +147,61 @@ export function BotGroupQuotePreview({ display, onRemove }: { display: BotGroupQ
         </button>
       </Tip>
     </div>
+  );
+}
+
+export function BotGroupSelectionQuoteChips({ quotes, disabled, onRemove }: {
+  quotes: readonly BotGroupSelectionQuote[];
+  disabled: boolean;
+  onRemove: (quote: BotGroupSelectionQuote) => void;
+}) {
+  const { t } = useTranslation();
+  const removeLabel = t('chat.quote.remove');
+  return (
+    <div className="flex max-h-24 flex-wrap gap-1 overflow-y-auto">
+      {quotes.map((quote, index) => (
+        <span
+          key={index}
+          data-testid="bot-group-selection-quote-chip"
+          className="inline-flex h-6 min-w-0 max-w-full select-none items-center gap-1 rounded-full bg-[var(--surface-chip)] pl-2 pr-0.5 text-12 text-[var(--text-primary)]"
+        >
+          <ChatReplyIcon size={12} aria-hidden className="shrink-0 text-[var(--text-secondary)]" />
+          <span className="min-w-0 max-w-80 truncate">
+            <span className="font-medium">{quote.authorName}</span>
+            {`: ${quote.text.slice(0, 200).replace(/\s+/g, ' ')}`}
+          </span>
+          <Tip text={removeLabel}>
+            <button
+              type="button"
+              aria-label={removeLabel}
+              disabled={disabled}
+              onClick={() => onRemove(quote)}
+              className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[var(--text-tertiary)] outline-none transition-colors hover:bg-[var(--button-primary-hover)] hover:text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+            >
+              <X size={12} />
+            </button>
+          </Tip>
+        </span>
+      ))}
+    </div>
+  );
+}
+
+export function BotGroupSelectionQuoteBlock({ quote, sharing = false }: { quote: BotGroupSelectionQuote; sharing?: boolean }) {
+  const { t } = useTranslation();
+  const [preview, setPreview] = useState(false);
+  return (
+    <blockquote
+      data-testid="bot-group-selection-quote"
+      className="mb-2 whitespace-pre-wrap break-words border-l-2 border-[var(--msg-blockquote-border)] pl-3 text-[var(--msg-blockquote-text)] last:mb-0"
+    >
+      <span className="font-medium">{quote.authorName}</span>{': '}
+      {!sharing && isLongPasteText(quote.text)
+        ? <InlineReferenceChip icon={<FileText aria-hidden />}
+            label={t('newChat.pastedText.chipLabel', { lines: countPasteLines(quote.text) })} onClick={() => setPreview(true)} />
+        : quote.text}
+      {preview && <ToolPayloadLightbox payload={{ kind: 'text', title: t('newChat.pastedText.previewTitle'), text: quote.text }}
+        onClose={() => setPreview(false)} />}
+    </blockquote>
   );
 }

@@ -26,7 +26,12 @@ function filterPlainMarkdown(markdown: string): string {
     .replace(/^#{5,6}\s+/gm, "")
     .replace(/~~([^~]+)~~/g, "$1")
     .replace(
-      /(\*{1,3}|_{1,3})([^*_\n]+)\1/g,
+      /(\*{1,3})(?!\s)([^*_\n]+)(?<!\s)\1/g,
+      (whole, marker: string, body: string) =>
+        CJK.test(body) && marker.length !== 2 ? body : whole,
+    )
+    .replace(
+      /(?<![\p{L}\p{N}_])(_{1,3})(?!\s)([^*_\n]+)(?<!\s)\1(?![\p{L}\p{N}_])/gu,
       (whole, marker: string, body: string) =>
         CJK.test(body) && marker.length !== 2 ? body : whole,
     );

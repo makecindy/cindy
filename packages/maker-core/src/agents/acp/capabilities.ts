@@ -179,6 +179,7 @@ export function buildAcpCapabilities(
   return {
     switchModel: modelOption && modelOption.options.length > 0 ? SUPPORTED : SDK_MISSING,
     availableModels: describeAcpModels(options, observedDefaultEfforts),
+    ...(modelOption ? {} : { availableModelsOmitted: true as const }),
     hasFastMode: false,
     effort: effortLevels.length > 0 ? SUPPORTED : SDK_MISSING,
     effortLevels,

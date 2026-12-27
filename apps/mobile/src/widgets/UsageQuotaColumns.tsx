@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, View } from 'react-native';
 import { ChevronRight } from 'lucide-react-native';
 import { MOBILE_SOURCE_ROUTE_PROVIDER_PREFIX } from '@/session/pluginEngineIdentity';
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
@@ -31,6 +31,28 @@ function resetLabel(source: Source, now: number, strings: Strings, compact: bool
   return withPhrase && duration && strings.resetsIn ? strings.resetsIn.replace('{{duration}}', duration) : duration;
 }
 
+function windowPair(source: Source) {
+  if (source.reserve) return null;
+  const { shortFill, weekFill } = source;
+  if (typeof shortFill !== 'number' || !Number.isFinite(shortFill)
+    || typeof weekFill !== 'number' || !Number.isFinite(weekFill)) return null;
+  return { short: Math.min(1, Math.max(0, shortFill)), week: Math.min(1, Math.max(0, weekFill)) };
+}
+
+function iosWindowPair(source: Source) {
+  const pair = windowPair(source);
+  return pair && Platform?.OS === 'ios' ? pair : null;
+}
+
+function windowLegend(pair: { short: number; week: number }, strings: Strings) {
+  const shortLabel = strings['durationShort.hours']?.replace('{{h}}', '5') ?? '5h';
+  const weekLabel = strings['durationShort.days']?.replace('{{d}}', '7') ?? '7d';
+  return [
+    { key: 'short', text: `${shortLabel} ${Math.round(pair.short * 100)}%` },
+    { key: 'week', text: `${weekLabel} ${Math.round(pair.week * 100)}%` },
+  ];
+}
+
 function QuotaTube({ source, small, dense, stale, panel, opening }: {
   source: Source; small: boolean; dense: boolean; stale: boolean; panel: boolean;
   opening?: number;
@@ -51,6 +73,9 @@ function QuotaTube({ source, small, dense, stale, panel, opening }: {
   const layers = Math.min(2, Math.max(0, (source.accountCount ?? 1) - 1));
   const offset = small ? 2 : 3;
   const extra = layers * offset;
+  const pair = iosWindowPair(source);
+  const markY = (fraction: number) => Math.max(inset + 0.5, Math.min(height - inset - 0.5, height - inset - innerHeight * fraction));
+  const tick = innerWidth * 0.45;
   return <Svg width={width + extra} height={height} accessible={false} opacity={stale ? 0.45 : 1}>
     <Defs>
       <LinearGradient id={'well' + id} x1="0%" y1="0%" x2="0%" y2="100%">
@@ -91,6 +116,12 @@ function QuotaTube({ source, small, dense, stale, panel, opening }: {
       {liquid > 0 && (opening == null
         ? <Rect x={inset} y={height - inset - liquid} width={innerWidth} height={liquid + 4} rx={Math.min(4, liquid / 2)} fill={tint} fillOpacity={tintOpacity} />
         : <OpeningLiquid x={inset} bottom={height - inset} width={innerWidth} level={liquid} fraction={fill} index={opening} fill={tint} fillOpacity={tintOpacity} />)}
+      {pair && <>
+        <Path d={`M${inset},${markY(pair.short)} H${inset + tick}`} stroke={colors.textPrimary} strokeOpacity={0.9}
+          strokeWidth={1} strokeLinecap="round" />
+        <Path d={`M${width - inset - tick},${markY(pair.week)} H${width - inset}`} stroke={colors.textSecondary} strokeOpacity={0.9}
+          strokeWidth={1} strokeLinecap="round" />
+      </>}
     </G>
   </Svg>;
 }
@@ -134,7 +165,9 @@ export function UsageQuotaColumns({ sources, strings, compact = false, stale = f
           const fullWhen = resetLabel(source, now, strings, false, expired, true);
           const count = source.accountCount && source.accountCount > 1 ? `×${source.accountCount}` : null;
           const open = source.children?.length && onOpen ? () => onOpen(source) : undefined;
-          const label = [source.title ?? source.name, count, value + (unit ?? ''), fullWhen].filter(Boolean).join(', ');
+          const pair = iosWindowPair(source);
+          const legend = pair ? windowLegend(pair, strings) : [];
+          const label = [source.title ?? source.name, count, value + (unit ?? ''), ...legend.map(item => item.text), fullWhen].filter(Boolean).join(', ');
           const content = <>
             <Text style={[s.value, tight && s.denseValue, compact && s.smallValue]} adjustsFontSizeToFit minimumFontScale={0.75} numberOfLines={1}>
               {opening && source.value != null ? <CountUp text={value} locale={locale} delay={index * TUBE_STAGGER} play /> : value}
@@ -142,6 +175,9 @@ export function UsageQuotaColumns({ sources, strings, compact = false, stale = f
             </Text>
             {hasCreditUnit && <Text numberOfLines={1} style={s.unit}>{source.reserve ? unit : ' '}</Text>}
             <QuotaTube source={source} small={compact} dense={dense} stale={stale || !!source.stale} panel={palette === 'panel'} opening={opening ? index : undefined} />
+            {!compact && legend.length > 0 && <View style={s.windowLegend}>
+              {legend.map(item => <Text key={item.key} numberOfLines={1} style={s.windowText}>{item.text}</Text>)}
+            </View>}
             <View style={[s.identity, compact && s.compactIdentity]}>
               <View style={s.markSlot}>
                 {isAntigravityProviderId(source.id, source.detail?.title) || isAntigravityProviderId(source.id, source.name)
@@ -191,4 +227,6 @@ const styles = (c: ThemeColors) => StyleSheet.create({
   quotaResetSpare: { color: c.quotaBarSpare },
   name: { ...textStyles.micro, color: c.textSecondary, textAlign: 'center', flexShrink: 1 },
   when: { ...textStyles.micro, color: c.textSecondary, fontWeight: fontWeight.medium, textAlign: 'center', fontVariant: ['tabular-nums'], width: '100%' },
+  windowLegend: { alignItems: 'center', marginTop: spacing.xs },
+  windowText: { ...textStyles.micro, color: c.textSecondary, fontWeight: fontWeight.medium, textAlign: 'center', fontVariant: ['tabular-nums'] },
 });

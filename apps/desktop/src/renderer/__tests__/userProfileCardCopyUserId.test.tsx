@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
   toastError: vi.fn(),
   exitLocalMode: vi.fn(),
   handleLogout: vi.fn(),
+  confirm: vi.fn(),
+  schedules: [] as Array<{ status: string; source?: string }>,
   authState: {
     user: {
       id: 'user-123',
@@ -53,6 +55,14 @@ vi.mock('@/hooks/useLogout', () => ({
 
 vi.mock('@/lib/makerChatStore', () => ({
   makerChatStore: { getRunningSnapshot: () => new Map() },
+}));
+
+vi.mock('@/components/ui/confirm-dialog-provider', () => ({
+  useOptionalConfirmDialog: () => ({ confirm: mocks.confirm }),
+}));
+
+vi.mock('@/features/scheduler/lib/schedulerTransport', () => ({
+  listSchedulesOnDevice: async () => mocks.schedules,
 }));
 
 vi.mock('@/lib/toast', () => ({
@@ -114,6 +124,8 @@ describe('UserProfileCard copy user ID', () => {
     mocks.authState.mode = 'cloud';
     mocks.authState.exitLocalMode.mockReset();
     mocks.handleLogout.mockReset();
+    mocks.confirm.mockReset();
+    mocks.schedules.length = 0;
   });
 
   afterEach(() => {
@@ -265,6 +277,20 @@ describe('UserProfileCard copy user ID', () => {
     fireEvent.click(signInButton);
 
     return waitFor(() => expect(mocks.authState.exitLocalMode).toHaveBeenCalledOnce());
+  });
+
+  it('asks before leaving local mode in UserProfileCard when active schedules would pause', async () => {
+    mocks.authState.user = null;
+    mocks.authState.mode = 'local';
+    mocks.schedules.push({ status: 'active', source: 'user' });
+    mocks.confirm.mockResolvedValueOnce(false);
+    renderCard();
+
+    fireEvent.click(screen.getByRole('button', { name: 'settings.userProfile.local.signIn' }));
+
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledOnce());
+    expect(mocks.authState.exitLocalMode).not.toHaveBeenCalled();
+    expect(screen.getByTestId('location-probe').textContent).toBe('/');
   });
 
   it('shows the organization name and role only for an organization membership', () => {

@@ -1,14 +1,17 @@
 import { useCallback, useContext, useEffect, useState } from 'react';
 import { useNavigation, useRouter } from 'expo-router';
-import { Keyboard } from 'react-native';
+import { Keyboard, Platform } from 'react-native';
 import { stackBackMatchesTaskListReturn } from '@/session/sessionDrawerNavigation';
 import { homeDismissCount } from '@/session/teammateNavigation';
 import { TaskListTransitionContext } from '@/session/SessionDrawerNavigationContext';
+import { goBackGuarded } from './backGuard';
 
-export function useTaskListBack(): () => void {
+export function useTaskListBack(options: { singleLevelHomeBack?: () => void; instantHome?: boolean } = {}): () => void {
   const router = useRouter();
   const navigation = useNavigation();
   const transition = useContext(TaskListTransitionContext);
+  const singleLevelHomeBack = options.singleLevelHomeBack;
+  const instantHome = options.instantHome === true;
   return useCallback(() => {
     Keyboard.dismiss();
     const go = () => {
@@ -27,8 +30,18 @@ export function useTaskListBack(): () => void {
       } as never);
       else router.dismissTo('/devices');
     };
+    const state = navigation.getState();
+    const routes = state?.routes.slice(0, state.index + 1) ?? [];
+    const currentParams = routes[routes.length - 1]?.params as { taskListEntry?: unknown } | undefined;
+    if (!instantHome && homeDismissCount(routes) === 1 && currentParams?.taskListEntry !== 'sidebar'
+      && (singleLevelHomeBack || Platform.OS === 'ios')) {
+      if (navigation.isFocused?.() === false) return;
+      if (singleLevelHomeBack) singleLevelHomeBack();
+      else goBackGuarded(router, '/');
+      return;
+    }
     if (transition?.(go) !== true) go();
-  }, [navigation, router, transition]);
+  }, [instantHome, navigation, router, singleLevelHomeBack, transition]);
 }
 
 export function useTaskListNativeBackMatchesHome(enabled = true): boolean {

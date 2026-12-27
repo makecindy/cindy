@@ -1,3 +1,4 @@
+import { streamSimple as streamPiMessages } from '@earendil-works/pi-ai/api/anthropic-messages';
 import { streamSimple as streamPiChat } from '@earendil-works/pi-ai/api/openai-completions';
 import codexPackage from '../../../../../../tools/codex-package/latest.json';
 import { remoteProviderDisableKey } from '@cindy/model-providers';
@@ -901,7 +902,7 @@ describe('model-disable:set handler', () => {
     expect(deps.setModelsDisabled).toHaveBeenCalledWith('xd', ['seedream-5', 'seedance-2'], true);
   });
 
-  it.each(['audioModels', 'embeddingModels', 'evaluationModels'] as const)(
+  it.each(['audioModels', 'embeddingModels', 'evaluationModels', 'byokMediaModels'] as const)(
     'accepts media-only members in %s and rejects unknown IDs',
     async (field) => {
       const harness = new IpcHarness();
@@ -4905,6 +4906,125 @@ describe('provider:test-connection handler', () => {
     });
   });
 
+  const savedProbeRoute = { baseUrl: 'https://saved.example/v1', modelsUrl: null, authMethod: 'apiKey' as const };
+  it.each([
+    null,
+    { ...savedProbeRoute, authMethod: 'oauth' as const },
+    { ...savedProbeRoute, baseUrl: 'https://other.example/v1' },
+    { ...savedProbeRoute, modelsUrl: 'https://other.example/models' },
+  ])('does not read saved headers for an incompatible route %j', async route => {
+    const harness = new IpcHarness();
+    const deps = makeDeps({ readSavedProviderRoute: () => route });
+    registerProviderHandlers(harness, deps);
+    await harness.invoke(MAKER_INVOKE.PROVIDER_TEST_CONNECTION, {
+      kind: 'adhoc', savedProviderId: 'saved-1',
+      spec: { agent: 'codex', baseUrl: savedProbeRoute.baseUrl, modelId: 'm', authMethod: 'apiKey' },
+    });
+    expect(deps.readCustomProviderHeadersForMutation).not.toHaveBeenCalled();
+  });
+
+  it('backfills saved custom headers into an adhoc probe with case-insensitive explicit overrides', async () => {
+    const harness = new IpcHarness();
+    const testConnection = vi.fn(async () => ({ ok: true as const, latencyMs: 1 }));
+    const readCustomProviderHeadersForMutation = vi.fn(() => ({
+      'User-Agent': 'codex_cli_rs/0.118.0',
+      originator: 'codex_cli_rs',
+      'X-Tenant': 'stored',
+      Authorization: 'Bearer stale',
+      'X-API-Key': 'stale',
+      'x-goog-api-key': 'stale',
+    }));
+    registerProviderHandlers(harness, makeDeps({
+      testConnection,
+      readSavedProviderRoute: () => savedProbeRoute,
+      readCustomProviderHeadersForMutation,
+    }));
+
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_TEST_CONNECTION, {
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: {
+        agent: 'codex',
+        baseUrl: 'https://saved.example/v1',
+        modelId: 'm',
+        authMethod: 'apiKey',
+        apiKey: 'fresh-key',
+        headers: { 'user-agent': 'explicit-agent', 'x-tenant': 'explicit' },
+      },
+    })).resolves.toMatchObject({ ok: true });
+    expect(readCustomProviderHeadersForMutation).toHaveBeenCalledWith('saved-1', 'codex');
+    expect(testConnection).toHaveBeenCalledWith({
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: expect.objectContaining({
+        agent: 'codex',
+        apiKey: 'fresh-key',
+        headers: {
+          originator: 'codex_cli_rs',
+          'user-agent': 'explicit-agent',
+          'x-tenant': 'explicit',
+        },
+      }),
+    });
+  });
+
+  const unrecoverableHeaderReadCases: Array<
+    [string, () => Record<string, string> | null | UnrecoverableProviderCredential]
+  > = [
+    ['the saved headers cannot be read', () => { throw new Error('safeStorage unavailable'); }],
+    ['the saved headers are unrecoverable', () => UNRECOVERABLE_PROVIDER_CREDENTIAL],
+    ['no saved headers exist', () => null],
+  ];
+  it.each(unrecoverableHeaderReadCases)('probes with explicit headers only when %s', async (_label, readHeaders) => {
+    const harness = new IpcHarness();
+    const testConnection = vi.fn(async () => ({ ok: true as const, latencyMs: 1 }));
+    registerProviderHandlers(harness, makeDeps({
+      testConnection,
+      readSavedProviderRoute: () => savedProbeRoute,
+      readCustomProviderHeadersForMutation: vi.fn(readHeaders),
+    }));
+
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_TEST_CONNECTION, {
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: {
+        agent: 'codex',
+        baseUrl: 'https://saved.example/v1',
+        modelId: 'm',
+        authMethod: 'apiKey',
+        apiKey: 'fresh-key',
+        headers: { 'X-Explicit': '1' },
+      },
+    })).resolves.toMatchObject({ ok: true });
+    expect(testConnection).toHaveBeenCalledWith({
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: expect.objectContaining({ headers: { 'X-Explicit': '1' } }),
+    });
+  });
+
+  it('rejects malformed savedProviderId on adhoc probes before reading headers', async () => {
+    const harness = new IpcHarness();
+    const readCustomProviderHeadersForMutation = vi.fn(() => ({ 'X-Stored': '1' }));
+    const deps = makeDeps({ readCustomProviderHeadersForMutation });
+    registerProviderHandlers(harness, deps);
+    for (const savedProviderId of ['../other', 'Upper', 'with space', 42, null]) {
+      await expect(harness.invoke(MAKER_INVOKE.PROVIDER_TEST_CONNECTION, {
+        kind: 'adhoc',
+        savedProviderId,
+        spec: {
+          agent: 'codex',
+          baseUrl: 'https://saved.example/v1',
+          modelId: 'm',
+          authMethod: 'apiKey',
+          apiKey: 'fresh-key',
+        },
+      })).rejects.toThrow(/INVALID_PARAMS/);
+    }
+    expect(readCustomProviderHeadersForMutation).not.toHaveBeenCalled();
+    expect(deps.testConnection).not.toHaveBeenCalled();
+  });
+
   it('accepts a Pi-native connection probe', async () => {
     const harness = new IpcHarness();
     const testConnection = vi.fn(async () => ({ ok: true as const, latencyMs: 2 }));
@@ -6749,6 +6869,74 @@ describe('Magpie discovery source lifecycle through real IPC and persistence', (
         discoveredSource: { kind: 'magpie', providerId: 'Old' } }] } } });
   const inputFor = (config: CustomProviderConfig) => ({ agent: 'pi', savedProviderId: config.id,
     baseUrl: config.runtimes.pi!.baseUrl, authMethod: 'none', wireProtocol: 'openai-chat' });
+
+  it.each([
+    ['anthropic-messages', true, true],
+    ['anthropic-messages', false, true],
+    ['anthropic-messages', true, false],
+    ['openai-responses', true, true],
+  ] as const)('saves Pi protocol %s with rediscovery=%s and Magpie=%s', async (wireProtocol, rediscover, magpie) => {
+    mountDb();
+    const config = configFor();
+    config.runtimes.pi!.models = [{ id: 'a/gpt-5.5', name: 'GPT' }];
+    await createCustomProvider(config);
+    const harness = new IpcHarness();
+    registerProviderHandlers(harness, makeDeps({ beginRouteMutation: beginProviderRouteMutation,
+      readSavedProviderRoute: () => ({ baseUrl: config.runtimes.pi!.baseUrl, modelsUrl: null }),
+      fetchModels: spec => fetchProviderModels(spec, async () => new Response(JSON.stringify({ data: [{
+        id: 'a/gpt-5.5', display_name: 'GPT',
+        ...(magpie ? { owned_by: 'A', magpie_label: 'GPT · Supplier A' } : {}),
+      }] }))),
+    }));
+    const save = async (current: CustomProviderConfig, protocol: typeof wireProtocol | 'openai-chat', refresh: boolean) => {
+      const runtime = current.runtimes.pi!;
+      const discovered = refresh
+        ? (await harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_FETCH, {
+          ...inputFor(current), wireProtocol: protocol,
+        }) as { models: DiscoveredModel[] }).models
+        : undefined;
+      await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, { ...current, runtimes: { pi: {
+        ...runtime, wireProtocol: protocol,
+        models: discovered ? mergeDiscoveredRuntimeModels(runtime.models, discovered) : runtime.models,
+      } } });
+      return (await getCustomProvider(current.id))!;
+    };
+    const checkModel = (saved: CustomProviderConfig, api: string, hasSource: boolean, affinity: boolean) => {
+      const provider = buildUserProvider(saved, BUNDLED_CATALOG);
+      expect(saved.runtimes.pi!.models[0].discoveredSource?.kind).toBe(hasSource ? 'magpie' : undefined);
+      expect(provider.routing.pi?.usagePresetId).toBe(hasSource ? 'magpie' : undefined);
+      const native = buildPiNativeProvidersFromConfigs([saved], () => null, undefined, undefined,
+        { ...BUNDLED_CATALOG, providers: [provider] }).providers[0];
+      const model = native.models[0];
+      expect(model.api ?? native.api).toBe(api);
+      if (api === 'openai-completions') expect(model.compat?.supportsDeveloperRole).toBe(false);
+      expect(model.compat?.sendSessionAffinityHeaders).toBe(affinity ? true : undefined);
+      return { native, model };
+    };
+    const chat = await save(config, 'openai-chat', true);
+    checkModel(chat, 'openai-completions', magpie, magpie);
+    const switched = await save(chat, wireProtocol, rediscover);
+    const usesAffinity = magpie && rediscover && wireProtocol === 'anthropic-messages';
+    const { native, model } = checkModel(switched, wireProtocol, magpie && rediscover, usesAffinity);
+    if (usesAffinity) {
+      const fetch = vi.fn<typeof globalThis.fetch>(async (_url, _init) => new Response('{}', { status: 400 }));
+      for (const text of ['first turn', 'second turn']) {
+        await streamPiMessages({
+          ...model, name: model.name!, api: 'anthropic-messages', provider: native.id,
+          baseUrl: model.baseUrl ?? native.baseUrl!, reasoning: model.reasoning ?? false,
+          input: model.input ?? ['text'], contextWindow: 100_000, maxTokens: 1024,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        }, { messages: [{ role: 'user', content: text, timestamp: 0 }] },
+        { apiKey: 'fixture', sessionId: 'fixture-session', fetch }).result();
+      }
+      expect(fetch).toHaveBeenCalledTimes(2);
+      for (const [url, init] of fetch.mock.calls) {
+        const request = new Request(url, init);
+        expect(new URL(request.url).pathname).toBe('/v1/messages');
+        expect(request.headers.get('x-session-affinity')).toBe('fixture-session');
+      }
+    }
+  });
 
   async function credentialDiscovery(kind: 'key' | 'header', extraHeader = false) {
     mountDb();

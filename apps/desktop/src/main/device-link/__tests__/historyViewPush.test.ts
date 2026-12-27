@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { resolveHistoryToolName } from '@cindy/maker-shared/message-window';
 import { isDeferredHistoryPush, deferredToolBoundary } from '../historyViewPush';
 import { withToolProcessMedia } from '@cindy/maker-shared/tool-process-media';
 import * as subscriptions from '../subscriptions';
@@ -115,4 +116,44 @@ it('restores raw pushes only for the disabled view and rejects its late reads/in
   subscriptions.prepareHistoryView('a', 's')!.update(['new']);
   old.disable();
   expect(subscriptions.projectsHistoryDetails('a', 's')).toBe(true);
+});
+
+it('keeps strict cindy_orca call_tool uses and resolved results live while deferring malformed payloads', () => {
+  const pushEvent = (type: string, data: Record<string, unknown>) => ({ sessionId: 's', event: { type, data } });
+  const createdRow = (message: Record<string, unknown>) => ({ sessionId: 's', message });
+  const resolvedNames = new Map<string, string>();
+  const lookupToolName = (id: string) => resolvedNames.get(id) ?? '';
+
+  for (const toolName of ['mcp:cindy_orca:call_tool', 'mcp__cindy_orca__call_tool']) {
+    for (const inner of ['create_worker', 'create_workers', 'send_to_worker']) {
+      const id = `${toolName}:${inner}`;
+      const input = { name: inner, args: { label: 'w1' } };
+      resolvedNames.set(id, resolveHistoryToolName(toolName, input));
+
+      expect(isDeferredHistoryPush('maker:event', pushEvent('tool_use', { toolUseId: id, toolName, input }), lookupToolName)).toBe(false);
+      expect(isDeferredHistoryPush('local-db:messages:created', createdRow({ role: 'tool_use', toolUseId: id, content: { toolUseId: id, toolName, input } }), lookupToolName)).toBe(false);
+      expect(isDeferredHistoryPush('maker:event', pushEvent('tool_use', { toolUseId: id, toolName, input: { name: inner } }), lookupToolName)).toBe(false);
+      expect(isDeferredHistoryPush('local-db:messages:created', createdRow({ role: 'tool_use', toolUseId: id, content: { toolUseId: id, toolName, input: { name: inner } } }), lookupToolName)).toBe(false);
+
+      expect(isDeferredHistoryPush('maker:event', pushEvent('tool_result', { toolUseIds: [id], summary: '{"ok":true}' }), lookupToolName)).toBe(false);
+      expect(isDeferredHistoryPush('maker:event', pushEvent('tool_result_full', { toolUseId: id, fullText: '{"ok":true}' }), lookupToolName)).toBe(false);
+      expect(isDeferredHistoryPush('local-db:messages:created', createdRow({ role: 'tool_result', toolUseId: id, content: '{"ok":true}' }), lookupToolName)).toBe(false);
+    }
+  }
+
+  const malformedCases: Array<[string, string, unknown]> = [
+    ['bad-missing', 'mcp:cindy_orca:call_tool', undefined],
+    ['bad-extra', 'mcp__cindy_orca__call_tool', { name: 'create_worker', args: {}, extra: true }],
+    ['bad-args', 'mcp:cindy_orca:call_tool', { name: 'send_to_worker', args: [] }],
+    ['bad-inner', 'mcp:cindy_orca:call_tool', { name: 'list_workers', args: {} }],
+    ['bad-server', 'mcp__other__call_tool', { name: 'create_worker', args: {} }],
+  ];
+  for (const [id, toolName, input] of malformedCases) {
+    resolvedNames.set(id, resolveHistoryToolName(toolName, input));
+    expect(isDeferredHistoryPush('maker:event', pushEvent('tool_use', { toolUseId: id, toolName, input }), lookupToolName)).toBe(true);
+    expect(isDeferredHistoryPush('local-db:messages:created', createdRow({ role: 'tool_use', toolUseId: id, content: { toolUseId: id, toolName, input } }), lookupToolName)).toBe(true);
+    expect(isDeferredHistoryPush('maker:event', pushEvent('tool_result', { toolUseIds: [id], summary: '{"ok":true}' }), lookupToolName)).toBe(true);
+    expect(isDeferredHistoryPush('maker:event', pushEvent('tool_result_full', { toolUseId: id, fullText: '{"ok":true}' }), lookupToolName)).toBe(true);
+    expect(isDeferredHistoryPush('local-db:messages:created', createdRow({ role: 'tool_result', toolUseId: id, content: '{"ok":true}' }), lookupToolName)).toBe(true);
+  }
 });

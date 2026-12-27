@@ -5,6 +5,7 @@ import { installMobileAgentNetMedia } from '@/device-link/agentNetMediaRegistry'
 import { clearMobileAgentNetMediaRoutes } from '@/device-link/agentNetMediaRouteStore';
 import { setActiveSelfHostedRelay } from '@/device-link/selfHostedRelayRouting';
 import { i18n } from '@/i18n';
+import { pendingUploadStage } from '@/session/attachments';
 import { uploadMobileAttachmentFromFile } from '@/session/mobileAttachmentUpload';
 import {
   createMobileLocalAttachmentUploadController,
@@ -293,7 +294,7 @@ describe('pending attachment upload progress through the real upload pipeline', 
     expect(latest()).toEqual([]);
   });
 
-  it('stays indeterminate on the encrypted route, which reports no byte counts', async () => {
+  it('stays indeterminate when the encrypted upload backend reports no byte counts', async () => {
     let started!: () => void;
     const transferStarted = new Promise<void>((resolve) => { started = resolve; });
     let finish!: () => void;
@@ -313,6 +314,42 @@ describe('pending attachment upload progress through the real upload pipeline', 
       finish();
       expect(await controller.waitForIdle()).toEqual({ failedCount: 0 });
       expect(snapshots.every((list) => list.every((item) => item.progress === undefined))).toBe(true);
+    } finally {
+      off();
+    }
+  });
+
+  it('turns bytes processed on the encrypted route into a percentage on the pending file', async () => {
+    let report: ((loaded: number, total: number) => void) | undefined;
+    let started!: () => void;
+    const transferStarted = new Promise<void>((resolve) => { started = resolve; });
+    let finish!: () => void;
+    const off = installMobileAgentNetMedia({
+      available: (device) => device === 'synthetic-device',
+      requiresEncryption: () => true,
+      upload: (uploadOptions) => new Promise((resolve) => {
+        report = uploadOptions.onProgress;
+        finish = () => resolve({ key: 'agent-net-v3/synthetic-fixture', sha256: 'a'.repeat(64) });
+        started();
+      }),
+    });
+    try {
+      const { controller, latest } = pipeline({ snapshotFile, readFileChunk });
+      controller.enqueue([{ ...file, deviceId: 'synthetic-device' }], { token: 'token' });
+      await transferStarted;
+      expect(report).toBeTypeOf('function');
+      expect(pendingUploadStage(latest()[0]!)).toEqual({ kind: 'preparing' });
+
+      report!(SIZE / 4, SIZE);
+      expect(latest()[0]!.progress).toEqual({ loaded: SIZE / 4, total: SIZE });
+      expect(pendingUploadStage(latest()[0]!)).toEqual({ kind: 'uploading', percent: 25 });
+
+      report!(SIZE, SIZE);
+      expect(pendingUploadStage(latest()[0]!)).toEqual({ kind: 'processing' });
+
+      finish();
+      expect(await controller.waitForIdle()).toEqual({ failedCount: 0 });
+      expect(latest()).toEqual([]);
     } finally {
       off();
     }

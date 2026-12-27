@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { asWechatIlinkError, WechatIlinkError } from "./errors.js";
+import { asWechatIlinkError, isRetryableHttpStatus, WechatIlinkError } from "./errors.js";
 import { parseJsonObject } from "./codec.js";
 import type {
   IlinkMessage,
@@ -243,7 +243,7 @@ export class IlinkApiClient {
         throw new WechatIlinkError(
           "HTTP_ERROR",
           `iLink request failed with HTTP ${response.status}.`,
-          response.status >= 500,
+          init.authenticated ? isRetryableHttpStatus(response.status) : response.status >= 500,
         );
       }
       return parseJsonObject(text);

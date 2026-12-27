@@ -7,7 +7,7 @@ import {
 } from '@cindy/maker-shared/user-image-strip';
 import { CHAT_FOCUS_CLASS } from './chatChrome';
 import { useId, useRef, useState } from 'react';
-import { Box, Copy, FolderOpen } from 'lucide-react';
+import { Box, Copy, FolderOpen, Maximize2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { Spinner } from '@/components/ui/spinner';
@@ -19,7 +19,9 @@ import {
   DropdownMenuItem,
 } from '@/components/ui/dropdown-menu';
 import { extractIpcError } from '@/utils/ipcError';
+import { useMediaPreviewOpenPreference } from '@/hooks/useMediaPreviewOpenPreference';
 import { ImageLightbox } from './ImageLightbox';
+import { MediaSidebarAction } from './MediaSidebarAction';
 import type { GalleryOccurrence } from './ImageGalleryContext';
 import { useImageClipboard } from './useImageClipboard';
 import { ModelLightbox } from './ModelLightbox';
@@ -99,8 +101,9 @@ export function ChatImageView({
   tileHeight,
 }: ChatImageViewProps) {
   const { t } = useTranslation();
+  const { preference: previewPreference } = useMediaPreviewOpenPreference();
   const displaySrc = useRemoteMediaUrl(src, sessionId);
-  const [lightboxOpen, setLightboxOpen] = useState<{ kind: 'image' | 'model'; src?: string } | null>(null);
+  const [lightboxOpen, setLightboxOpen] = useState<{ kind: 'image' | 'model'; src?: string; forceModal?: boolean } | null>(null);
   const previewTriggerRef = useRef<HTMLImageElement>(null);
   const longImageHintId = useId();
   const [imageSize, setImageSize] = useState<{ src: string; width: number; height: number } | null>(null);
@@ -310,6 +313,20 @@ export function ChatImageView({
             <DownloadImageMenuItem src={displaySrc} resolveSrc={resolveImage} />
             {modelFile ? (
               <>
+                {opensModelViewer(modelFile) &&
+                  (previewPreference === 'sidebar' ? (
+                    <DropdownMenuItem
+                      onSelect={() => {
+                        setMenuPos(null);
+                        setLightboxOpen({ kind: 'model', forceModal: true });
+                      }}
+                    >
+                      <Maximize2 className="mr-2 h-4 w-4" />
+                      {t('chat.markdownRenderer.openInPopupPreview')}
+                    </DropdownMenuItem>
+                  ) : (
+                    <MediaSidebarAction menuItem kind="model" src={modelFile.url} poster={displaySrc} sessionId={sessionId} />
+                  ))}
                 <DropdownMenuItem
                   disabled={modelPending !== null}
                   onSelect={(e) => {
@@ -341,6 +358,24 @@ export function ChatImageView({
               </>
             ) : (
               <>
+                {previewPreference === 'sidebar' ? (
+                  <DropdownMenuItem
+                    onSelect={() => {
+                      setMenuPos(null);
+                      if (resolveImage) {
+                        void resolveImage().then(
+                          (resolved) => setLightboxOpen({ kind: 'image', src: resolved, forceModal: true }),
+                          () => undefined,
+                        );
+                      } else setLightboxOpen({ kind: 'image', forceModal: true });
+                    }}
+                  >
+                    <Maximize2 className="mr-2 h-4 w-4" />
+                    {t('chat.markdownRenderer.openInPopupPreview')}
+                  </DropdownMenuItem>
+                ) : (
+                  <MediaSidebarAction menuItem kind="image" src={displaySrc} filename={filename} sessionId={sessionId} resolveSrc={resolveImage} />
+                )}
                 {canCopy && (
                   <DropdownMenuItem onClick={handleCopyImage}>
                     <Copy className="mr-2 h-4 w-4" />
@@ -362,26 +397,32 @@ export function ChatImageView({
         (annotationSourceUrl && annotationStrokes?.length && displaySrc === src ? (
           <ImageLightbox
             filename={filename}
+            sessionId={sessionId}
             src={annotationSourceUrl}
             initialStrokes={annotationStrokes}
             annotationFallbackSrc={displaySrc}
             galleryOccurrence={galleryOccurrence}
             enableGallery
+            forceModal={lightboxOpen.forceModal}
             onClose={closePreview}
           />
         ) : (
           <ImageLightbox
             filename={filename}
+            sessionId={sessionId}
             src={lightboxOpen.src ?? displaySrc}
             resolveOpeningSource={recoverImage ? resolveImage : undefined}
             galleryOccurrence={galleryOccurrence}
             enableGallery
+            forceModal={lightboxOpen.forceModal}
             onClose={closePreview}
           />
         ))}
       {lightboxOpen?.kind === 'model' && modelFile && (
         <ModelLightbox
+          sessionId={sessionId}
           source={{ kind: 'blob', url: modelFile.url, poster: displaySrc }}
+          forceModal={lightboxOpen.forceModal}
           onClose={closePreview}
         />
       )}

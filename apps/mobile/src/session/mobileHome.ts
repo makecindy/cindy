@@ -8,6 +8,8 @@ import { createSessionListTranslator, localizeRemoteSessionListItem } from '@/se
 import {
   buildMobileHomePresentation as buildMobileHomePresentationShared,
   buildMobileHomeFilterIndex as buildSharedFilterIndex,
+  MOBILE_HOME_ALL_DEVICES,
+  type MobileHomeDeviceLike,
   type MobileHomeFilterOptions,
   sessionMatchesProjectDir,
   type MobileHomeSessionLike,
@@ -15,13 +17,26 @@ import {
   type MobileHomeOptions,
   type MobileHomePresentation,
 } from '@cindy/maker-shared/mobile-home';
+import { timedHomeBuild } from '@/debug/jankMetrics';
 
 export * from '@cindy/maker-shared/mobile-home';
+
+function createProjectDeviceNamer(): (deviceId: string, name: string) => string {
+  const names = new Map<string, Map<string, string>>();
+  return (deviceId, name) => {
+    const namesForDevice = names.get(deviceId) ?? new Map<string, string>();
+    names.set(deviceId, namesForDevice);
+    const displayName = namesForDevice.get(name) ?? deviceDisplayName(deviceId, name);
+    namesForDevice.set(name, displayName);
+    return displayName;
+  };
+}
 
 function localizedProjectLabels(
   project: Pick<MobileHomePresentation['projects'][number], 'deviceId' | 'deviceName' | 'workingDir' | 'kind' | 'title'>
     & { sessions: readonly { session: MobileHomeSessionLike }[] },
   options: MobileHomeFilterOptions,
+  nameDevice: (deviceId: string, name: string) => string,
 ) {
   const sourceDeviceName = (project.sessions[0]?.session as MobileHomeSessionLike | undefined)?.deviceLinkDeviceName
     ?? (project.deviceId
@@ -29,7 +44,7 @@ function localizedProjectLabels(
       : undefined);
   const deviceName = sourceDeviceName == null
     ? i18n.t('devices.presentation.home.unknownComputer')
-    : deviceDisplayName(project.deviceId ?? '', project.deviceName);
+    : nameDevice(project.deviceId ?? '', project.deviceName);
   const workingDir = project.workingDir;
   return {
     deviceName,
@@ -42,20 +57,21 @@ function localizedProjectLabels(
   };
 }
 
-export function buildMobileHomeFilterIndex(options: MobileHomeFilterOptions) {
+export const buildMobileHomeFilterIndex = timedHomeBuild((options: MobileHomeFilterOptions) => {
   const selectedDeviceId = options.selectedDeviceId && isSharedTaskPeer(options.selectedDeviceId)
     ? null : options.selectedDeviceId;
   const index = buildSharedFilterIndex({ ...options, selectedDeviceId });
+  const nameDevice = createProjectDeviceNamer();
   return {
     ...index,
     projects: index.projects.map(project => ({
       key: project.key, sessionCount: project.sessionCount, workingDir: project.workingDir,
-      ...localizedProjectLabels(project, options),
+      ...localizedProjectLabels(project, options, nameDevice),
     })),
   };
-}
+});
 
-export function buildMobileHomePresentation(options: MobileHomeOptions): MobileHomePresentation {
+export const buildMobileHomePresentation = timedHomeBuild((options: MobileHomeOptions): MobileHomePresentation => {
   const now = options.now ?? Date.now();
   const translate = createSessionListTranslator();
   const selectedDeviceId = options.selectedDeviceId && isSharedTaskPeer(options.selectedDeviceId)
@@ -80,6 +96,7 @@ export function buildMobileHomePresentation(options: MobileHomeOptions): MobileH
     ? deviceFilters.find((item) => item.id === base.primaryDevice?.id) ?? null
     : null;
   const empty = localizedHomeEmpty(base.emptyKind, base.emptyNoDevice);
+  const nameDevice = createProjectDeviceNamer();
   return {
     ...base,
     chats: base.chats.map((item) => localizeRemoteSessionListItem(item, now, translate)),
@@ -91,12 +108,12 @@ export function buildMobileHomePresentation(options: MobileHomeOptions): MobileH
     projects: base.projects.map((project) => {
       return {
         ...project,
-        ...localizedProjectLabels(project, options),
+        ...localizedProjectLabels(project, options, nameDevice),
         sessions: project.sessions.map((item) => localizeRemoteSessionListItem(item, now, translate)),
       };
     }),
   };
-}
+});
 
 function localizedHomeEmpty(
   kind: MobileHomePresentation['emptyKind'],
@@ -126,6 +143,32 @@ function formatDeviceNames(names: readonly string[]): string {
   } catch {
     return quoted.join(', ');
   }
+}
+
+export function resolveMobileHomePrimaryDevice(
+  devices: readonly MobileHomeDeviceLike[],
+  sessions: readonly MobileHomeSessionLike[],
+  selectedDeviceId: string | null | undefined,
+): { deviceId: string; label: string } | null {
+  const ownDevices = devices.filter((device) => !isSharedTaskPeer(device.deviceId));
+  const targetId = selectedDeviceId && selectedDeviceId !== MOBILE_HOME_ALL_DEVICES && !isSharedTaskPeer(selectedDeviceId)
+    ? selectedDeviceId
+    : null;
+  const pick = (device: MobileHomeDeviceLike) => ({
+    deviceId: device.deviceId,
+    label: deviceDisplayName(device.deviceId, device.name, ownDevices),
+  });
+  if (targetId) {
+    const selected = ownDevices.find((device) => device.deviceId === targetId);
+    if (selected) return selected.canOpen !== false ? pick(selected) : null;
+    if (sessions.some((session) =>
+      session.status !== 'deleted' && (session.canonicalDeviceId ?? session.deviceLinkDeviceId) === targetId,
+    )) {
+      return null;
+    }
+  }
+  const first = ownDevices.find((device) => device.canOpen !== false);
+  return first ? pick(first) : null;
 }
 
 export function excludeOrcaWorkerSessions<T extends Pick<RemoteSession, 'id' | 'orcaRole' | 'orcaRemoteLead'>>(

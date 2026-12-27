@@ -65,8 +65,12 @@ export function stricterPermission(a: string | null, b: string | null): string |
   return permissionRank(b) < permissionRank(a) ? b : a;
 }
 
-function isBlank(row: HookWorkspacePrefs): boolean {
+function isRemoteSyncBlank(row: HookWorkspacePrefs): boolean {
   return FIELDS.every((field) => row[field] === null);
+}
+
+function isBlank(row: HookWorkspacePrefs): boolean {
+  return isRemoteSyncBlank(row) && (row.worktreeMode ?? null) === null;
 }
 
 function sameValues(a: HookWorkspacePrefs, b: HookWorkspacePrefs): boolean {
@@ -178,7 +182,7 @@ function computeSharedChannelProjectionUpdates(
   channel: HookPrefsChannel,
   teamIds: ReadonlyArray<string | null>,
 ): Array<{ teamId: string | null; workspace: string; patch: HookPrefsPatch }> {
-  const shared = listWorkspacePrefsFromStore(store, SHARED_PREFS_CHANNEL).filter((row) => !isBlank(row));
+  const shared = listWorkspacePrefsFromStore(store, SHARED_PREFS_CHANNEL).filter((row) => !isRemoteSyncBlank(row));
   const channelRows = listWorkspacePrefsFromStore(store, channel);
   const currentByKey = new Map<string, HookWorkspacePrefs>();
   const rowKey = (teamId: string | null, workspace: string): string => JSON.stringify([teamId, workspace]);
@@ -224,7 +228,7 @@ export function projectSharedOntoChannel(
   channel: HookPrefsChannel,
   teamIds: ReadonlyArray<string | null>,
 ): boolean {
-  const shared = listSharedProjectPrefs();
+  const shared = listSharedProjectPrefs().filter((row) => !isRemoteSyncBlank(row));
   const channelRows = listWorkspacePrefs(channel);
   const currentByKey = new Map<string, HookWorkspacePrefs>();
   const rowKey = (teamId: string | null, workspace: string): string => JSON.stringify([teamId, workspace]);

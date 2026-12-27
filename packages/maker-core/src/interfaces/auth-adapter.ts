@@ -13,6 +13,7 @@ export interface AuthAdapterOptions {
   credentialMode?: AgentCredentialMode;
   providerId?: string | null;
   model?: string;
+  retrySharedLink?: boolean;
 }
 
 export interface CodexAccountReadRetryIdentity {

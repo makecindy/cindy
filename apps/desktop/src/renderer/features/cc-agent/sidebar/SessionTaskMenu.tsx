@@ -7,7 +7,9 @@ import {
   type SharedTaskHostState,
 } from '@cindy/device-link';
 import { hasPendingSessionInterruption } from '@cindy/maker-shared/session-activity';
+import { isHandledCompletedTask } from '@cindy/maker-shared/live-task-priority';
 import type { Session } from '@/lib/ccAgent.types';
+import { useTaskListMode } from '@/hooks/useTaskListMode';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { isArchivedOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
 import {
@@ -252,6 +254,10 @@ function ActiveSessionTaskMenu({
         sharedTaskId: hosted.sharedTaskId,
         title: session.title,
         hostDeviceId: session.deviceLinkDeviceId || undefined,
+        owned: hosted.ownerAccountId && hosted.hostDeviceId && hosted.sessionId === session.id
+            && (!session.deviceLinkDeviceId || hosted.hostDeviceId === session.deviceLinkDeviceId)
+          ? { ...hosted, local: !session.deviceLinkDeviceId }
+          : undefined,
       });
     else setDialog({ kind: 'manage' });
   };
@@ -259,7 +265,9 @@ function ActiveSessionTaskMenu({
     setDialog(null);
     requestAnimationFrame(returnFocus);
   };
+  const { mode: taskListMode } = useTaskListMode();
   const archived = session.status === 'archived';
+  const handledCompleted = (taskListMode === 'inbox' || teammateTask) && isHandledCompletedTask(session);
   const empty = isEmptyDraftSession(session);
   const pinned = session.pinnedAt != null;
   const pluginPage = session.source === 'plugin-page';
@@ -568,7 +576,7 @@ function ActiveSessionTaskMenu({
         {!guest && (
           <div className="shrink-0" data-task-menu-footer>
             {separator}
-            {archived
+            {archived || handledCompleted
               ? !isArchivedOrcaWorkerSession(session) && item('unarchive', onUnarchive, ownerActionsBlocked && !allowUnarchiveWhenWriteBlocked)
               : !empty && item('archived', onArchive, ownerActionsBlocked && !(allowArchiveWhenWriteBlocked && !guest))}
             {item('delete', onDelete, ownerActionsBlocked)}

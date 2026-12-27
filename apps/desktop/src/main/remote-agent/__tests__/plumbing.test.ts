@@ -93,6 +93,10 @@ it('settles a hosted task budget against this computer\'s route', () => {
   expect(hostedContextWindowBudget({ model: 'm', contextWindowBudget: 1_000_000 }, 'claude-code', 'sub', resolve))
     .toEqual({ contextWindowBudget: 800_000 });
   expect(resolve).toHaveBeenCalledWith('claude-code', 'sub', 'm', 1_000_000);
+  resolve.mockClear();
+  expect(hostedContextWindowBudget({ model: 'm', contextWindowBudget: 1_000_000 }, 'claude-code', 'sub', resolve, { guest: true }))
+    .toEqual({ contextWindowBudget: 800_000 });
+  expect(resolve).toHaveBeenCalledWith('claude-code', 'sub', 'm', 1_000_000, { guest: true });
   expect(hostedContextWindowBudget({ model: 'm', contextWindowBudget: 1_000_000 }, 'codex', null, () => null)).toEqual({});
   resolve.mockClear();
   expect(hostedContextWindowBudget({ model: 'm' }, 'pi', 'sub', resolve)).toEqual({});

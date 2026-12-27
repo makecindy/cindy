@@ -117,14 +117,6 @@ export function isSessionInProject(
   return sessionComparisonKey != null && sessionComparisonKey === projectComparisonKey;
 }
 
-function isSessionInHiddenProjectComparisonSet(
-  session: SidebarProjectSession,
-  hiddenProjectComparisonKeys: ReadonlySet<string>,
-  localPlatform: ProjectKeyComparisonScope,
-): boolean {
-  return isSessionInProjectComparisonSet(session, hiddenProjectComparisonKeys, localPlatform);
-}
-
 export function withoutTeammateProjectsElsewhere(
   projects: readonly ProjectNode[],
   demotedBotIds: readonly string[],
@@ -170,14 +162,26 @@ export function sidebarSessionsWithHiddenProjectsAsDialogues(
     localPlatform,
   );
   if (hiddenProjectComparisonKeys.size === 0) return Array.from(sessions);
-  return sessions.map((session) =>
-    isSessionInHiddenProjectComparisonSet(
-      session,
-      hiddenProjectComparisonKeys,
-      localPlatform,
-    )
-      ? { ...session, workspaceKind: 'dialogue',
-          ...(session.companion ? { companion: { ...session.companion, taskProjectDir: undefined } } : {}) }
-      : session,
-  );
+  const hiddenByIdentityKey = new Map<string, boolean>();
+  return sessions.map((session) => {
+    if (session.workspaceKind === 'dialogue' && !session.companion?.taskProjectDir) return session;
+    const identityKey = projectIdentityKeyForSession(session);
+    if (identityKey == null) return session;
+    let isHidden = hiddenByIdentityKey.get(identityKey);
+    if (isHidden === undefined) {
+      isHidden = projectKeyComparisonSetHas(
+        hiddenProjectComparisonKeys,
+        identityKey,
+        localPlatform,
+      );
+      hiddenByIdentityKey.set(identityKey, isHidden);
+    }
+    return isHidden
+      ? {
+          ...session,
+          workspaceKind: 'dialogue',
+          ...(session.companion ? { companion: { ...session.companion, taskProjectDir: undefined } } : {}),
+        }
+      : session;
+  });
 }

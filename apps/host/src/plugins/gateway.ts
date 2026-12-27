@@ -321,6 +321,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
       return { type: 'sdk', name: 'cindy', instance: createCindyGhostsMcpServer({
         ...deps,
         callGhostTool: async input => runtime.pluginPauseFailure() ?? deps.callGhostTool(input),
+        progressiveDisclosure: context.agentKind === 'codex',
       }) };
     },
   };

@@ -676,6 +676,9 @@ test('browser pairing gates boot data, cookies and API access', async (t) => {
   const home = await request('/');
   assert.equal(home.headers.get('set-cookie'), null);
   assert.equal(home.body.includes('private-owner'), false);
+  assert.match(home.headers.get('content-security-policy') ?? '', /script-src 'self'/);
+  assert.equal((home.headers.get('content-security-policy') ?? '').includes('unsafe-inline'), false);
+  assert.equal((await request('/boot.js')).status, 401);
   assert.equal((await request('/web/pair', { method: 'POST' })).status, 401);
   const paired = await request('/web/pair', { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` } });
   const exchange = { method: 'POST', body: JSON.stringify({ code: paired.body.code }) };
@@ -683,12 +686,34 @@ test('browser pairing gates boot data, cookies and API access', async (t) => {
   const cookie = connected.headers.get('set-cookie').split(';')[0];
   assert.equal((await request('/web/session', exchange)).status, 401);
   const app = await request('/', { headers: { cookie } });
-  assert.equal(app.body.includes('private-owner'), true);
-  assert.equal(app.body.includes('</script><script>bad()'), false);
+  assert.equal(app.body.includes('<script src="/boot.js"></script><script src="/shim.js"></script>'), true);
+  assert.equal(app.body.includes('private-owner'), false);
+  assert.equal(app.body.includes('window.__cindyBoot='), false);
+  const csp = app.headers.get('content-security-policy') ?? '';
+  assert.match(csp, /default-src 'self'/);
+  assert.match(csp, /script-src 'self'/);
+  assert.match(csp, /script-src-attr 'none'/);
+  assert.equal(/script-src[^;]*'unsafe-inline'/.test(csp), false);
+  assert.equal((await request('/boot.js', { headers: { cookie } })).status, 403);
+  assert.equal((await request('/boot.js', { headers: { cookie, 'sec-fetch-site': 'same-site' } })).status, 403);
+  assert.equal((await request('/boot.js', { headers: { cookie, 'sec-fetch-site': 'cross-site' } })).status, 403);
+  assert.equal((await request('/boot.js', { headers: { cookie, 'sec-fetch-site': 'none' } })).status, 403);
+  const boot = await request('/boot.js', { headers: { cookie, 'sec-fetch-site': 'same-origin' } });
+  assert.equal(boot.status, 200);
+  assert.match(boot.headers.get('content-type') ?? '', /javascript/);
+  assert.equal(boot.headers.get('cross-origin-resource-policy'), 'same-origin');
+  assert.equal(boot.body.includes('private-owner'), true);
+  assert.equal(boot.body.includes('</script><script>bad()'), false);
+  const bearerBoot = await request('/boot.js', { headers: { authorization: `Bearer ${TOKEN}` } });
+  assert.equal(bearerBoot.status, 200);
+  assert.equal(bearerBoot.headers.get('cross-origin-resource-policy'), 'same-origin');
+  assert.equal(bearerBoot.body.includes('private-owner'), true);
+  assert.equal((await request('/boot.js', { headers: { authorization: `Bearer ${TOKEN}`, 'sec-fetch-site': 'same-site' } })).status, 403);
   assert.equal((await request('/api/sessions/list', { method: 'POST', headers: { cookie } })).status, 200);
   assert.equal((await request('/api/sessions/list', { method: 'POST', headers: { cookie, origin: 'https://evil.example' } })).status, 403);
   assert.equal((await request('/sessions', { headers: { host: 'evil.example', authorization: `Bearer ${TOKEN}` } })).status, 403);
   await request('/logout', { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` } });
+  assert.equal((await request('/boot.js', { headers: { cookie, 'sec-fetch-site': 'same-origin' } })).status, 401);
   assert.equal((await request('/api/sessions/list', { method: 'POST', headers: { cookie } })).status, 401);
 });
 
@@ -800,6 +825,70 @@ test('a refused owner request says why when the Host knows, and stays a bare err
   assert.deepEqual(await ask(() => reason), { status: 409, body: { error: 'owner_runtime_unavailable', ...reason } });
   assert.deepEqual(await ask(() => null), { status: 409, body: { error: 'owner_runtime_unavailable' } });
   assert.deepEqual(await ask(undefined), { status: 409, body: { error: 'owner_runtime_unavailable' } });
+});
+
+test('owner runtime refusals before admission log fixed stage and reason codes', async t => {
+  const warnings = [];
+  const serverLog = { warn: (message, fields) => warnings.push({ message, fields }), info() {}, debug() {}, error() {} };
+  const start = async deps => {
+    const server = createHostServer({ token: TOKEN, instanceId: 'fixture-host', probe: () => ({}), serverLog, ...deps });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => server.close());
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const call = async pathname => {
+      const response = await fetch(base + pathname, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}`,
+        'x-cindy-host-instance': 'fixture-host', 'content-type': 'application/json' }, body: '{}' });
+      return { status: response.status, body: await response.json() };
+    };
+    return { server, call };
+  };
+  const expected = async (call, pathname, stage, reason) => {
+    warnings.length = 0;
+    const reply = await call(pathname);
+    assert.equal(reply.status, 409);
+    assert.deepEqual(warnings, [{ message: 'request rejected before admission', fields: { stage, reason } }]);
+  };
+
+  const profileInUse = 'private profile message';
+  const unready = await start({ isOwnerReady: () => false,
+    ownerUnavailableReason: () => ({ reason: 'HOST_PROFILE_IN_USE_BY_DESKTOP', message: profileInUse }) });
+  warnings.length = 0;
+  const refused = await unready.call('/api/ipc/maker:session:enable-orca');
+  assert.deepEqual(refused, { status: 409, body: { error: 'owner_runtime_unavailable', reason: 'HOST_PROFILE_IN_USE_BY_DESKTOP', message: profileInUse } });
+  assert.deepEqual(warnings, [{ message: 'request rejected before admission', fields: { stage: 'owner_admission', reason: 'HOST_PROFILE_IN_USE_BY_DESKTOP' } }]);
+  assert.ok(!JSON.stringify(warnings).includes(profileInUse));
+
+  const bare = await start({ isOwnerReady: () => false });
+  await expected(bare.call, '/api/ipc/create-project-from-task:create', 'owner_admission', 'OWNER_NOT_READY');
+  await expected(bare.call, '/api/relaunch/status', 'owner_admission', 'HOST_RUNTIME_TRANSITIONING');
+
+  const unknown = await start({ isOwnerReady: () => false,
+    ownerUnavailableReason: () => ({ reason: 'PRIVATE_UNLISTED_REASON', message: 'private detail' }) });
+  warnings.length = 0;
+  assert.equal((await unknown.call('/api/ipc/maker:session:enable-orca')).status, 409);
+  assert.deepEqual(warnings, [{ message: 'request rejected before admission', fields: { stage: 'owner_admission', reason: 'OWNER_NOT_READY' } }]);
+  assert.ok(!JSON.stringify(warnings).includes('PRIVATE_UNLISTED_REASON'));
+  assert.ok(!JSON.stringify(warnings).includes('private detail'));
+
+  const draining = await start({ isOwnerReady: () => false, isNativeSkillDraining: () => true,
+    ipcRoute: { deletionReplies: false, handle() { throw new Error('must not admit'); } } });
+  warnings.length = 0;
+  assert.equal((await draining.call('/api/ipc/' + encodeURIComponent('skillhub:uninstall'))).status, 409);
+  assert.deepEqual(warnings, [{ message: 'request rejected before admission', fields: { stage: 'ipc_uninstall_drain', reason: 'OWNER_NOT_READY' } }]);
+
+  const paused = await start({});
+  paused.server.freezeOwnerRequests();
+  await expected(paused.call, '/api/ipc/maker:session:enable-orca', 'owner_admission', 'OWNER_PAUSED');
+
+  let releaseLogout, logoutStarted;
+  const started = new Promise(resolve => { logoutStarted = resolve; });
+  const blocked = new Promise(resolve => { releaseLogout = resolve; });
+  const loggingOut = await start({ logout: () => { logoutStarted(); return blocked.then(() => ({ signedOut: true })); } });
+  const pending = loggingOut.call('/api/auth/logout');
+  await started;
+  await expected(loggingOut.call, '/api/ipc/maker:session:enable-orca', 'owner_admission', 'LOGOUT_IN_PROGRESS');
+  releaseLogout();
+  assert.equal((await pending).status, 200);
 });
 
 test('private Host pushes are native-only in live SSE and both replay modes', async t => {

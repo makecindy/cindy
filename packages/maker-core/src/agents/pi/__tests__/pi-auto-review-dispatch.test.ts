@@ -4866,6 +4866,25 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
   });
 
 
+  it('checks queued Worker input again on a cached approval without changing the turn intent', async () => {
+    let pending = false;
+    const review = Object.assign(vi.fn(async (_request: AutoReviewRequest) => ({ verdict: 'allow' as const })), {
+      hasQueuedWorkerUserInput: (id: string) => id === 's1' && pending,
+    });
+    const handle = await start('auto', review);
+    try {
+      await handle.send({ type: 'user', content: 'Write the result.' });
+      const action = { kind: 'exec' as const, command: './runtime/node lab/preflight.cjs', cwd };
+      expect(await handle.reviewAutoPermissionAction!(action)).toMatchObject({ verdict: 'allow' });
+      pending = true;
+      expect(await handle.reviewAutoPermissionAction!(action)).toMatchObject({ verdict: 'ask' });
+      pending = false;
+      expect(await handle.reviewAutoPermissionAction!(action)).toMatchObject({ verdict: 'allow' });
+      expect(review).toHaveBeenCalledOnce();
+      expect(review.mock.calls[0][0].userIntent).toBe('Write the result.');
+    } finally { await handle.close(); }
+  });
+
   it('re-resolves Host plugin scope before cached approvals and blocks revocation', async () => {
     let active = true;
     const review = Object.assign(vi.fn(async (_request: AutoReviewRequest) => ({ verdict: 'allow' as const })), {
@@ -4926,7 +4945,11 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     await handle.steer!({ type: 'user', content: 'Send this.' }, source('/tmp/attachment-b.txt'));
     expect(await handle.reviewAutoPermissionAction!(action)).toMatchObject({ verdict: 'allow' });
     expect(reviewer).toHaveBeenCalledTimes(2);
-    expect(reviewer.mock.calls[0][0].userIntent).toBe(reviewer.mock.calls[1][0].userIntent);
+    const currentUserReferences = { attachments: { images: 0, files: 1 } };
+    expect(reviewer.mock.calls.map(([request]) => request.userIntent)).toEqual([
+      { earlierUserMessages: [], currentUserMessage: 'Send this.', currentUserReferences },
+      { earlierUserMessages: ['Send this.'], currentUserMessage: 'Send this.', currentUserReferences },
+    ]);
     release({ verdict });
     expect(await old).toMatchObject({ verdict: 'block', reason: expect.stringContaining('User instructions changed') });
     await handle.close();

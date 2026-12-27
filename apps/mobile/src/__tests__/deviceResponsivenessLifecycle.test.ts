@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   acquireDeviceSendSlot,
   noteAppLifecycleState,
+  noteLocalLifecycleInterruption,
   resetDeviceResponsivenessTracking,
   settleDeviceSend,
   unresponsiveDevicesStore,
@@ -92,6 +93,87 @@ it('reports one long uninterrupted timeout without waiting for the device to sto
     settleDeviceSend(DEVICE, slot, 'timeout');
     expect(sink).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       code: 'MOBILE_LINK_TIMEOUT', meta: expect.objectContaining({ durationMs: 12500 }),
+    }));
+  } finally {
+    vi.useRealTimers();
+    setStructuredDiagnosticSink(null);
+  }
+});
+
+it('treats multi-minute suspend-overshoot timeouts without AppState change as inconclusive and suppresses MOBILE_LINK_TIMEOUT', () => {
+  resetDeviceResponsivenessTracking();
+  noteAppLifecycleState('active');
+  const sink = vi.fn();
+  setStructuredDiagnosticSink(sink);
+  vi.useFakeTimers();
+  try {
+    const slot = acquireDeviceSendSlot(DEVICE);
+    vi.advanceTimersByTime(5_061_610);
+    settleDeviceSend(DEVICE, slot, 'timeout');
+    expect(unresponsiveDevicesStore.has(DEVICE)).toBe(false);
+    expect(sink).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+    setStructuredDiagnosticSink(null);
+  }
+});
+
+it('treats wall-clock jump relative to monotonic clock as local interruption instead of MOBILE_LINK_TIMEOUT', () => {
+  resetDeviceResponsivenessTracking();
+  noteAppLifecycleState('active');
+  const sink = vi.fn();
+  setStructuredDiagnosticSink(sink);
+  vi.useFakeTimers();
+  try {
+    const slot = acquireDeviceSendSlot(DEVICE);
+    vi.advanceTimersByTime(12_000);
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 120_000);
+    try {
+      settleDeviceSend(DEVICE, slot, 'timeout');
+    } finally {
+      nowSpy.mockRestore();
+    }
+    expect(unresponsiveDevicesStore.has(DEVICE)).toBe(false);
+    expect(sink).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+    setStructuredDiagnosticSink(null);
+  }
+});
+
+it('suppresses in-flight timeouts across an explicit local lifecycle interruption hook', () => {
+  resetDeviceResponsivenessTracking();
+  noteAppLifecycleState('active');
+  const sink = vi.fn();
+  setStructuredDiagnosticSink(sink);
+  vi.useFakeTimers();
+  try {
+    const slot = acquireDeviceSendSlot(DEVICE, undefined, { timeoutMs: 30_000 });
+    vi.advanceTimersByTime(15_000);
+    noteLocalLifecycleInterruption();
+    vi.advanceTimersByTime(15_000);
+    settleDeviceSend(DEVICE, slot, 'timeout');
+    expect(unresponsiveDevicesStore.has(DEVICE)).toBe(false);
+    expect(sink).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+    setStructuredDiagnosticSink(null);
+  }
+});
+
+it('still emits MOBILE_LINK_TIMEOUT for a legitimate long-budget foreground timeout without clock skew', () => {
+  resetDeviceResponsivenessTracking();
+  noteAppLifecycleState('active');
+  const sink = vi.fn();
+  setStructuredDiagnosticSink(sink);
+  vi.useFakeTimers();
+  try {
+    const slot = acquireDeviceSendSlot(DEVICE, undefined, { timeoutMs: 300_000 });
+    vi.advanceTimersByTime(300_000);
+    settleDeviceSend(DEVICE, slot, 'timeout');
+    expect(sink).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      code: 'MOBILE_LINK_TIMEOUT',
+      meta: expect.objectContaining({ durationMs: 300_000 }),
     }));
   } finally {
     vi.useRealTimers();

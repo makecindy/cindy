@@ -527,7 +527,11 @@ export function sessionPatchToRow(
     out.snoozedAt = patch.snoozedUntil === null ? null : Date.now();
   }
   if (patch.notificationsMuted !== undefined) out.notificationsMuted = !!patch.notificationsMuted;
-  if (patch.inboxHandled !== undefined) out.inboxHandledAt = patch.inboxHandled && typeof patch.inboxHandled === 'object' ? null : Date.now();
+  if (patch.inboxHandled !== undefined) {
+    const reopening = Boolean(patch.inboxHandled && typeof patch.inboxHandled === 'object');
+    out.inboxHandledAt = reopening ? null : Date.now();
+    if (reopening) out.lastTurnInboxPolicy = null;
+  }
   if (patch.status !== undefined) {
     out.status = patch.status;
     out.snoozedUntil = null;

@@ -144,7 +144,9 @@ async function fixture(negotiate = true, challenge = randomBytes(32).toString('b
     },
   });
   const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+  let track: ((sender: WebContents, event?: IpcMainInvokeEvent) => { id: string; signal: AbortSignal }) | undefined;
   registerHostIpcProxies({ entries, proxy, ipcMain: { removeHandler: vi.fn(), handle: (name, fn) => handlers.set(name, fn) },
+    trackWebContents(tracked) { track = tracked; },
     admit: { 'trusted-app-renderer': vi.fn(), 'trusted-main-shell-renderer': vi.fn(), 'trusted-main-window-main-frame': vi.fn() } });
   function page(role: 'main' | 'secondary' | 'unknown' = 'main', url = role === 'secondary' ? app + '?secondaryWindow=1' : app) {
     let destroyed = false;
@@ -175,7 +177,7 @@ async function fixture(negotiate = true, challenge = randomBytes(32).toString('b
       ? { providerId: 'q' } : { providerId: 'q', action: 'connect' });
     return { sender, frame, event, invoke, download, destroy, connect, quotaCall };
   }
-  return { calls, open, roles, opening, beforeWrite, owner, page, original, streamId, deliver, stop, proxy, challenge, reconnect };
+  return { calls, open, roles, opening, beforeWrite, owner, page, original, streamId, deliver, stop, proxy, challenge, reconnect, track: track! };
 }
 
 function handoffAt(f: Awaited<ReturnType<typeof fixture>>, index: number) {
@@ -641,6 +643,41 @@ it('a cloud login step after the event stream reconnects rebuilds the opener lea
   await expect(download.finish()).resolves.toBe(true);
   expect(f.calls.filter(item => item.operation === 'open')).toHaveLength(2);
   expect(f.calls.filter(item => item.documentId !== openerDoc.id)).toEqual([]);
+});
+
+it('refuses to open a regional push document before its window is attested, then reuses the attested lease', async () => {
+  const f = await fixture();
+  const page = f.page('main');
+  const document = f.track(page.sender as unknown as WebContents);
+  let watched = 0;
+  const target = {
+    contents: page.sender,
+    frame: page.frame,
+    pageGeneration: () => 1,
+    watchGone(onGone: () => void) { watched += 1; void onGone; return () => { watched -= 1; }; },
+  };
+  await expect(f.proxy.openRegional!(document, target as never)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  expect(f.calls).toEqual([]);
+  await page.invoke();
+  expect(f.calls[0]).toMatchObject({ operation: 'open', documentId: document.id, windowBinding: { windowRole: 'main' } });
+  await expect(f.proxy.openRegional!(document, target as never)).resolves.toBeDefined();
+  expect(f.calls.filter(call => call.operation === 'open')).toHaveLength(1);
+  expect(watched).toBe(1);
+});
+
+it('refuses to reuse an unattested document lease for regional push', async () => {
+  const f = await fixture();
+  const page = f.page('main');
+  const document = f.track(page.sender as unknown as WebContents);
+  await expect(f.proxy.openLocalModeWindow!(document)).resolves.toMatchObject({ instance: 'host' });
+  expect(f.calls[0]).toMatchObject({ operation: 'open', documentId: document.id });
+  expect(f.calls[0]).not.toHaveProperty('windowBinding');
+  const target = {
+    contents: page.sender, frame: page.frame, pageGeneration: () => 1,
+    watchGone: () => () => undefined,
+  };
+  await expect(f.proxy.openRegional!(document, target as never)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  expect(f.calls).toHaveLength(1);
 });
 
 it('a stream reconnect ends the previous settings observation without sending its commits or close through the new stream', async () => {

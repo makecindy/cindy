@@ -376,7 +376,7 @@ test('management uses the real visibility file and an original document transact
   const f = await fixture(t);
   await f.a.command(visibility);
   assert.equal(JSON.parse(fs.readFileSync(ownerScopedUserDataPath('provider-share-visibility.json'), 'utf8')).providers.openai.usage, true);
-  assert.deepEqual(await f.b.command({ action: 'get-visibility', providerId: 'openai' }), { usage: true, quota: false, revision: 1 });
+  assert.deepEqual(await f.b.command({ action: 'get-visibility', providerId: 'openai' }), { usage: true, quota: true, revision: 1 });
   assert.deepEqual(await f.b.command({ action: 'get-credential-consent', shareId: 'a' }), { skip: false });
   assert.deepEqual(await f.a.command(fast), { allowFast: true });
   assert.deepEqual(f.writes(), [{ doc: f.a.doc }]);

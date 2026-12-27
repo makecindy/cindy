@@ -109,6 +109,7 @@ vi.mock('react-i18next', async () => {
           'This authorization does not include newly added permissions. Reconnect to enable them.',
       };
       return key.startsWith('settings.ghosts.perm.hostUi.') || key === 'settings.ghosts.detail.toolCount' ||
+        key === 'settings.ghosts.errors.restartRequired' ||
         key === 'settings.ghosts.page.origin.organization' || key.startsWith('newChat.pluginEngines.byok') ||
         key.startsWith('settings.ghosts.detail.infoPackageSize') ? localized.t(key, options) :
         labels[key] ?? (options?.value !== undefined ? `${options.value} ${key}` : key);
@@ -205,6 +206,20 @@ beforeEach(() => {
 
     },
   });
+});
+
+it('keeps the enabled switch checked and explains when the plugin needs a restart', () => {
+  const ghost: InstalledGhost = {
+    manifest: { schemaVersion: 2, id: detail.ghostId, name: detail.name, version: detail.version, kind: 'chip', entry: 'main.js' },
+    dir: '/fixture', enabled: true, approval: { state: 'approved', revision: 'r1' },
+  };
+  render(<GhostPluginDetailView ghost={ghost} detail={{ ...detail, restartRequired: true }} panelStatus={null}
+    onBack={vi.fn()} onToggle={vi.fn()} onUse={vi.fn()} onUpdate={vi.fn()}
+    onUpdateFromFile={vi.fn()} onUninstall={vi.fn()} toggleDisabled={false} updateVersion="2.0.0" />);
+  expect(screen.getByText('Enabled but currently unavailable. Restart Cindy to use this plugin again.')).toBeTruthy();
+  const toggle = screen.getByRole('switch');
+  expect(toggle.getAttribute('aria-checked')).toBe('true');
+  expect((toggle as HTMLButtonElement).disabled).toBe(true);
 });
 
 it('shows enterprise management instead of team sharing in the installed detail header', () => {

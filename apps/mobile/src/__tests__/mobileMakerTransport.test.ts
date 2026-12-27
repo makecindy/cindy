@@ -843,6 +843,21 @@ describe("mobile maker transport", () => {
     ]);
   });
 
+  it("skips collaboration settings RPC for shared-task scoped peers", async () => {
+    const calls: Array<{ deviceId: string; channel: string; args?: unknown[] }> = [];
+    const invoke: RemoteInvoke = async (deviceId, channel, args) => {
+      calls.push({ deviceId, channel, args });
+      return { ok: true } as never;
+    };
+    const sharedMaker = createMobileMakerTransport({
+      deviceId: sharedTaskHostPeer("shared-task", "host-device"),
+      invoke,
+    });
+
+    await expect(sharedMaker.orca.getCollaborationSettings()).resolves.toBeNull();
+    expect(calls).toEqual([]);
+  });
+
   it("routes message reads and sends with desktop preload argument order", async () => {
     const { calls, maker } = harness();
 
@@ -1762,6 +1777,36 @@ describe('mobile same-account media transport', () => {
       expect(invoke.mock.calls[2][3].background).toBeUndefined();
       expect(fileCache.videoRanges).not.toHaveBeenCalled();
     } finally { remove(); authOwnerTesting.reset(); }
+  });
+
+  it('asks for a smaller video on a stalled direct line even while the original is partly saved', async () => {
+    const remove = installPeerStreamTransport(() => true, () => 'direct', () => 40);
+    setMobileAuthOwner('video-owner');
+    fileCache.lookupVideoStart.mockResolvedValue({ size: 24 << 20, version, mimeType: 'video/mp4', prefix: new Uint8Array(131072) });
+    const invoke = vi.fn(async (_device, _channel, [request]) => ({ size: 2 << 20, version, mimeType: 'video/mp4', transferRequired: true,
+      ossKey: '', playbackPreview: request.playbackPreview, playbackOffset: 0, playbackBase64: Buffer.alloc(131072).toString('base64') }));
+    vi.mocked(openPeerMediaStream).mockImplementationOnce(async (_device, _url, metadata) => metadata);
+    try {
+      const maker = createMobileMakerTransport({ deviceId: 'mac', invoke: invoke as RemoteInvoke });
+      const video = await maker.fetchRemoteMedia('xdt-video://cache/stalled.mp4', { playback: true, adaptivePlayback: 'stalled' });
+      expect(invoke.mock.calls.map(call => call[2][0].playbackPreview)).toEqual(['mobile']);
+      expect(video.playbackPreview).toBe('mobile');
+    } finally { fileCache.lookupVideoStart.mockReset(); remove(); authOwnerTesting.reset(); }
+  });
+
+  it('does not let a partial original prefix suppress adaptive preview on a slow relay', async () => {
+    const remove = installPeerStreamTransport(() => true, () => 'relay', () => 380);
+    setMobileAuthOwner('video-owner');
+    fileCache.lookupVideoStart.mockResolvedValue({ size: 92 << 20, version, mimeType: 'video/mp4', prefix: new Uint8Array(131072) });
+    const invoke = vi.fn(async (_device, _channel, [request]) => ({ size: 8 << 20, version, mimeType: 'video/mp4', transferRequired: true,
+      ossKey: '', playbackPreview: request.playbackPreview, playbackOffset: 0, playbackBase64: Buffer.alloc(131072).toString('base64') }));
+    vi.mocked(openPeerMediaStream).mockImplementationOnce(async (_device, _url, metadata) => metadata);
+    try {
+      const maker = createMobileMakerTransport({ deviceId: 'slow-relay-host', invoke: invoke as RemoteInvoke });
+      const video = await maker.fetchRemoteMedia('xdt-video://cache/partial.mp4', { playback: true, adaptivePlayback: true });
+      expect(invoke.mock.calls.map(call => call[2][0].playbackPreview)).toEqual(['mobile']);
+      expect(video.playbackPreview).toBe('mobile');
+    } finally { fileCache.lookupVideoStart.mockReset(); remove(); authOwnerTesting.reset(); }
   });
 
   it.each(['same', 'changed', 'refresh'])('checks a complete video before starting more playback traffic (%s)', async mode => {

@@ -15,6 +15,7 @@ import {
 } from '../sessionRuntimeHarnessSelection';
 import { createKeepSessionTaskChoice, createSessionControlRuntimeWriter } from '../sessionControlRuntimeWriter';
 import {
+  acceptSessionRuntimeMutation,
   clearAllSessionRuntimeControlStates,
   getSessionRuntimeControlSnapshot,
   type SessionRuntimeProfile,
@@ -474,8 +475,8 @@ describe('runtime harness selection', () => {
     clearAllSessionRuntimeControlStates();
     const store = testModelChoiceStore(() => 'owner');
     const oldRoute = await store.write('writer-s1', { kind: 'route', selection: { type: 'route', id: 'old' }, options: {} });
-    const originalClear = store.clear;
-    const clearChoice = vi.spyOn(store, 'clear');
+    const originalWrite = store.write;
+    const writeChoice = vi.spyOn(store, 'write');
     const pending = createPendingAgentSwitchRegistry(store);
     const onExplicitRouteSelected = vi.fn();
     const updateScheduledPreference = vi.fn(async () => true);
@@ -572,12 +573,13 @@ describe('runtime harness selection', () => {
     })).rejects.toBe(denied);
     expect((await store.read('writer-s1'))?.raw).toBe(oldRoute);
     expect(pending.get('writer-s1')).toBeUndefined();
-    clearChoice.mockImplementationOnce(async (id, expected) => {
-      await store.write(id, { kind: 'route', selection: { type: 'route', id: 'newer' }, options: {} }, expected);
-      return originalClear(id, expected);
+    writeChoice.mockImplementationOnce(async (id, choice, expected) => {
+      await originalWrite(id, { kind: 'route', selection: { type: 'route', id: 'newer' }, options: {} }, expected);
+      return originalWrite(id, choice, expected);
     });
-    const conflicted = await writer({ targetSessionId: 'writer-s1', expectedGeneration: 0, patch: { agentDeviceId: 'self-mac' } });
-    expect(conflicted.ok).toBe(false);
+    await expect(writer({
+      targetSessionId: 'writer-s1', expectedGeneration: 0, patch: { agentDeviceId: 'self-mac' },
+    })).rejects.toThrow('choice changed');
     expect(pending.get('writer-s1')).toBeUndefined();
     expect((await store.read('writer-s1'))?.choice).toMatchObject({ selection: { id: 'newer' } });
     const movedLocal = await writer({
@@ -599,7 +601,9 @@ describe('runtime harness selection', () => {
     })).toMatchObject({ ok: false, errorCode: 'ROUTE_UNAVAILABLE' });
     expect(pending.get('writer-s1')).toBe(pendingLocal);
     expect(onExplicitRouteSelected).toHaveBeenCalledTimes(1);
-    expect(await store.read('writer-s1')).toBeNull();
+    expect((await store.read('writer-s1'))?.choice).toMatchObject({
+      kind: 'manual', intent: { runtimeSource: 'agent', targetAgentDeviceId: null, model: 'gpt-6-astra', providerId: 'openai' },
+    });
     expect(onExplicitRouteSelected).toHaveBeenCalledWith('writer-s1');
     expect(updateScheduledPreference).toHaveBeenLastCalledWith('writer-s1', null);
     expect(acceptTaskChoice).toHaveBeenLastCalledWith('writer-s1');
@@ -628,7 +632,8 @@ describe('runtime harness selection', () => {
       expectedGeneration: 0,
       patch: { effort: 'low' },
     })).toMatchObject({ ok: true, status: 'deferred' });
-    expect(pending.get('writer-s1')?.preserveModelGroupBinding).toBe(true);
+    expect(pending.get('writer-s1')?.preserveModelGroupBinding).toBeUndefined();
+    expect(pending.get('writer-s1')).toMatchObject({ effort: 'low', model: 'gpt-6-astra' });
 
     const staged = pending.get('writer-s1')!;
     await pending.set('writer-s1', { ...staged, runtimeSource: undefined, preserveModelGroupBinding: undefined });
@@ -1151,6 +1156,80 @@ describe('runtime harness selection', () => {
       ]) {
         expect(projectAcpRuntimeProfiles({ model: 'grok-4', providerId: malformed }).effective.providerId).toBeNull();
       }
+    } finally {
+      rowSpy.mockRestore();
+      clearAllSessionRuntimeControlStates();
+    }
+  });
+
+  it('projects user-staged switches ahead of deferred control updates when reading ACP runtime profiles', async () => {
+    clearAllSessionRuntimeControlStates();
+    const sessionRow = {
+      id: 'acp-user-staged-s1',
+      source: 'desktop',
+      agentKind: 'acp',
+      agentDeviceId: null,
+      model: 'acp-model-1',
+      providerId: 'acp-plugin:sample:engine',
+      effort: 'low',
+      permissionMode: 'ask',
+      status: 'active',
+      remoteHostId: null,
+      orcaRole: null,
+      sdkSessionId: 'native-acp-user-staged-1',
+    };
+    const rowSpy = vi.spyOn(sessionDispatchSnapshot, 'getSessionRowSnapshotStrict')
+      .mockImplementation(async (id) => (id === 'acp-user-staged-s1' ? sessionRow as never : null));
+    const userIntent = {
+      targetAgentKind: 'claude-code' as const,
+      model: 'claude-sonnet-4-6',
+      providerId: 'anthropic',
+      effort: 'high',
+      fastMode: false,
+      targetAgentDeviceId: null,
+    };
+
+    try {
+      const stagedOnly = await readAcpSessionRuntimeProfiles('acp-user-staged-s1', () => undefined, userIntent);
+      expect(stagedOnly?.pendingMutation).toEqual({
+        generation: 0,
+        source: 'user',
+        profile: {
+          agentKind: 'claude-code',
+          agentDeviceId: null,
+          model: 'claude-sonnet-4-6',
+          providerId: 'anthropic',
+          effort: 'high',
+          fastMode: false,
+        },
+      });
+
+      const generation = acceptSessionRuntimeMutation({
+        sessionId: 'acp-user-staged-s1',
+        source: 'agent',
+        deferred: true,
+        profile: {
+          agentKind: 'acp',
+          agentDeviceId: null,
+          providerId: 'acp-plugin:sample:engine',
+          model: 'acp-model-2',
+          effort: 'medium',
+          fastMode: false,
+        },
+      });
+      const stagedOverDeferred = await readAcpSessionRuntimeProfiles('acp-user-staged-s1', () => undefined, userIntent);
+      expect(stagedOverDeferred?.pendingMutation).toEqual({
+        generation,
+        source: 'user',
+        profile: {
+          agentKind: 'claude-code',
+          agentDeviceId: null,
+          model: 'claude-sonnet-4-6',
+          providerId: 'anthropic',
+          effort: 'high',
+          fastMode: false,
+        },
+      });
     } finally {
       rowSpy.mockRestore();
       clearAllSessionRuntimeControlStates();

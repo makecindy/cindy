@@ -227,7 +227,7 @@ export interface RequestProgressDeadline {
   describe?(): string;
 }
 
-const MAX_WRITE_FAILURE_TOMBSTONES = 128;
+const MAX_ABANDONED_REQUEST_TOMBSTONES = 128;
 function normalizeStderrLine(line: string): string {
   if (line.length <= MAX_STDERR_LOG_CHARS) return line;
   const omitted = line.length - MAX_STDERR_LOG_CHARS;
@@ -438,9 +438,9 @@ export class AppServerClient {
 
   private nextId = 1;
   private readonly pending = new Map<JsonRpcId, PendingRequest>();
-  private readonly writeFailureTombstones = new Map<
+  private readonly abandonedRequestTombstones = new Map<
     JsonRpcId,
-    { method: string; credentialGeneration?: string | null }
+    { reason: 'write-failed' | 'timed-out'; method: string; credentialGeneration?: string | null }
   >();
   private readonly notificationHandlers = new Map<string, NotificationHandler>();
   private readonly requestHandlers = new Map<string, ServerRequestHandler>();
@@ -474,8 +474,8 @@ export class AppServerClient {
     const transport: Transport & Partial<BoundedLineReader> = this.createTransport();
     this.transport = transport;
     if (transport.readBoundedLines) {
-      transport.readBoundedLines((line, originalLength) => this.handleLine(line, originalLength), {
-        maxLength: this.maxLineBytes,
+      transport.readBoundedLines((line, originalBytes) => this.handleLine(line, originalBytes), {
+        maxBytes: this.maxLineBytes,
         peekChars: OVERSIZED_ENVELOPE_PEEK_CHARS,
       });
     } else {
@@ -534,7 +534,7 @@ export class AppServerClient {
         pending.reject(err);
       }
       this.pending.clear();
-      this.writeFailureTombstones.clear();
+      this.abandonedRequestTombstones.clear();
     }
     try {
       await this.closePromise;
@@ -619,6 +619,7 @@ export class AppServerClient {
             }
           }
           this.pending.delete(id);
+          this.rememberAbandonedRequest(id, 'timed-out', method, credentialGeneration);
           let detail: string | undefined;
           try {
             detail = progress?.describe?.();
@@ -634,7 +635,7 @@ export class AppServerClient {
         if (this.pending.get(id) !== pending) return;
         this.pending.delete(id);
         if (pending.timeoutId) clearTimeout(pending.timeoutId);
-        this.rememberWriteFailure(id, method, credentialGeneration);
+        this.rememberAbandonedRequest(id, 'write-failed', method, credentialGeneration);
         reject(err);
       });
     });
@@ -654,18 +655,18 @@ export class AppServerClient {
     this.requestHandlers.set(method, handler);
   }
 
-  private handleLine(line: string, length = line.length): void {
-    if (!line) return;
-    if (length > this.maxLineBytes) {
-      this.handleOversizedLine(line, length);
+  private handleLine(line: string, bytes = Buffer.byteLength(line)): void {
+    if (bytes > this.maxLineBytes) {
+      this.handleOversizedLine(line, bytes);
       return;
     }
+    if (!line) return;
 
     let msg: IncomingMessage;
     try {
       msg = JSON.parse(line) as IncomingMessage;
     } catch {
-      this.logger.warn('invalid JSON line', { length: line.length });
+      this.logger.warn('invalid JSON line', { bytes });
       return;
     }
 
@@ -690,7 +691,7 @@ export class AppServerClient {
       void this.dispatchNotification(msg.method, (msg as { params?: unknown }).params);
       return;
     }
-    this.logger.warn('unrecognized incoming message', { length: line.length });
+    this.logger.warn('unrecognized incoming message', { bytes });
   }
 
   private handleOversizedLine(line: string, length: number): void {
@@ -706,8 +707,9 @@ export class AppServerClient {
     }
     if (id !== undefined) {
       const pending = this.pending.get(id);
-      this.logger.warn('oversized response dropped', { id, method: pending?.method, length, limit });
-      this.writeFailureTombstones.delete(id);
+      const method = pending?.method ?? this.abandonedRequestTombstones.get(id)?.method;
+      this.logger.warn('oversized response dropped', { id, method, length, limit });
+      this.abandonedRequestTombstones.delete(id);
       if (!pending) return;
       this.pending.delete(id);
       if (pending.timeoutId) clearTimeout(pending.timeoutId);
@@ -767,19 +769,27 @@ export class AppServerClient {
   private dispatchResponse(id: JsonRpcId, result: unknown, error: JsonRpcErrorObject | null): void {
     const pending = this.pending.get(id);
     if (!pending) {
-      const failedWrite = this.writeFailureTombstones.get(id);
-      if (failedWrite !== undefined) {
-        this.writeFailureTombstones.delete(id);
-        this.logger.warn('late response for request with failed write', {
-          id,
-          method: failedWrite.method,
-          hasError: error !== null,
-        });
+      const abandoned = this.abandonedRequestTombstones.get(id);
+      if (abandoned !== undefined) {
+        this.abandonedRequestTombstones.delete(id);
+        if (abandoned.reason === 'timed-out') {
+          this.logger.debug('late response for timed-out request', {
+            id,
+            method: abandoned.method,
+            hasError: error !== null,
+          });
+        } else {
+          this.logger.warn('late response for request with failed write', {
+            id,
+            method: abandoned.method,
+            hasError: error !== null,
+          });
+        }
         if (error) {
           this.notifyAuthInvalidated(
             error,
-            failedWrite.method,
-            failedWrite.credentialGeneration,
+            abandoned.method,
+            abandoned.credentialGeneration,
           );
         }
         return;
@@ -797,16 +807,17 @@ export class AppServerClient {
     pending.resolve(result);
   }
 
-  private rememberWriteFailure(
+  private rememberAbandonedRequest(
     id: JsonRpcId,
+    reason: 'write-failed' | 'timed-out',
     method: string,
     credentialGeneration?: string | null,
   ): void {
-    this.writeFailureTombstones.set(id, { method, credentialGeneration });
-    while (this.writeFailureTombstones.size > MAX_WRITE_FAILURE_TOMBSTONES) {
-      const oldestId = this.writeFailureTombstones.keys().next().value as JsonRpcId | undefined;
+    this.abandonedRequestTombstones.set(id, { reason, method, credentialGeneration });
+    while (this.abandonedRequestTombstones.size > MAX_ABANDONED_REQUEST_TOMBSTONES) {
+      const oldestId = this.abandonedRequestTombstones.keys().next().value as JsonRpcId | undefined;
       if (oldestId === undefined) break;
-      this.writeFailureTombstones.delete(oldestId);
+      this.abandonedRequestTombstones.delete(oldestId);
     }
   }
 

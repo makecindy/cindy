@@ -57,6 +57,7 @@ export function HtmlWebsiteBrowser({ visit, insets, chrome, onReturn }: {
   const navigate = (input: string) => {
     const url = normalizeBrowserAddress(input);
     if (!url) { Alert.alert(t('files.preview.browserInvalidAddress')); return false; }
+    if (!ready && failed && !rendererGone.current) return false;
     if (url === address && ready && !rendererGone.current) {
       setFailed(false);
       setNavigation(current => current && { ...current, loading: true });

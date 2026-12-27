@@ -3,7 +3,7 @@ import { BotGroupProcessEntries } from './BotGroupProcess';
 import { isBotGroupProcessMessageVisible, type BotGroupProcessMessage } from '../../../shared/botGroupChat';
 import { useRemoteSessionSync } from '@/features/cc-agent/hooks/useRemoteSessionSync';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
-import { useCallback, useEffect, useLayoutEffect, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 
 import { makerChatStore, type ChatMessage } from '@/lib/makerChatStore';
 import { cn } from '@/lib/utils';
@@ -46,21 +46,47 @@ export function BotGroupLivePreview({ sessionId, lines = 2, className }: { sessi
   );
 }
 
+const EMPTY_PROCESS_NOTES: readonly BotGroupProcessMessage[] = [];
+
 export function BotGroupProcessNotes({ sessionId, executionId, since }: { sessionId: string; executionId?: string; since: number }) {
   useEffect(() => makerChatStore.pinVisibleSurfaceSession(sessionId), [sessionId]);
   const subscribe = useCallback((listener: () => void) => makerChatStore.subscribe(sessionId, listener), [sessionId]);
-  const read = useCallback(() => JSON.stringify(makerChatStore.getSnapshot(sessionId).messages
-    .filter(message => isBotGroupProcessMessageVisible({ ...message, agentMeta: message })
-      && !!message.createdAt && Date.parse(message.createdAt) >= since)
-    .map(message => ({ clientId: message.clientId, role: message.role, createdAt: message.createdAt, toolUseId: message.toolUseId,
-      content: message.role === 'tool_use' ? {
-        toolName: message.toolName, input: message.toolInput, mcpToolName: message.mcpToolName,
-        acpKind: message.acp?.kind, ...projectAcpLocations(message.acp?.path, () => true),
-        mobilePayloadProjected: message.acp?.legacyCommandPreview,
-      } : message.role === 'thinking' ? '' : message.content,
-      agentMeta: { assistantPhase: message.assistantPhase, turnCompleted: message.turnCompleted } }))), [sessionId, since]);
-  const snapshot = useSyncExternalStore(subscribe, read, read);
-  const messages = JSON.parse(snapshot) as BotGroupProcessMessage[];
+  const cacheRef = useRef<{ source: readonly ChatMessage[] | null; since: number; projected: readonly BotGroupProcessMessage[] }>({
+    source: null,
+    since,
+    projected: EMPTY_PROCESS_NOTES,
+  });
+  const read = useCallback(() => {
+    const source = makerChatStore.getSnapshot(sessionId).messages;
+    if (cacheRef.current.source === source && cacheRef.current.since === since) {
+      return cacheRef.current.projected;
+    }
+    const next: BotGroupProcessMessage[] = [];
+    for (const message of source) {
+      if (!isBotGroupProcessMessageVisible({ ...message, agentMeta: message })
+        || !message.createdAt || Date.parse(message.createdAt) < since) continue;
+      next.push({
+        clientId: message.clientId,
+        role: message.role,
+        createdAt: message.createdAt,
+        toolUseId: message.toolUseId,
+        content: message.role === 'tool_use' ? {
+          toolName: message.toolName, input: message.toolInput, mcpToolName: message.mcpToolName,
+          acpKind: message.acp?.kind, ...projectAcpLocations(message.acp?.path, () => true),
+          mobilePayloadProjected: message.acp?.legacyCommandPreview,
+        } : message.role === 'thinking' ? '' : message.content,
+        agentMeta: {
+          assistantPhase: message.assistantPhase,
+          turnCompleted: message.turnCompleted,
+          ...(typeof message.toolResultIsError === 'boolean' ? { toolResultIsError: message.toolResultIsError } : {}),
+        },
+      });
+    }
+    const projected = next.length === 0 ? EMPTY_PROCESS_NOTES : next;
+    cacheRef.current = { source, since, projected };
+    return projected;
+  }, [sessionId, since]);
+  const messages = useSyncExternalStore(subscribe, read, read);
   return <BotGroupProcessEntries messages={messages} id={`group-process:${executionId ?? sessionId}`} running />;
 }
 

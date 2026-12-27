@@ -3074,6 +3074,53 @@ describe('confirmed provider deletion default recovery', () => {
     },
   );
 
+  it('preserves custom modelGroup across applyAppDefaultModelSelection, readAppDefaultModelRoute, and reload for ACP-first routes', async () => {
+    const { store, scope } = await setup();
+    const acpRoute = {
+      harness: 'acp' as const,
+      providerId: 'acp-plugin:agy:agy',
+      model: 'gemini-3-pro',
+      effort: 'high',
+      fastMode: false as const,
+      modelGroup: 'acp-first',
+    };
+    expect(store.applyAppDefaultModelSelection({
+      requestId: 'acp-group-1',
+      expectedRoute: store.readAppDefaultModelRoute(store.getDraft()),
+      route: acpRoute,
+      ownerStamp: scope,
+      expiresAt: Date.now() + 5000,
+    })).toBe(true);
+    expect(store.getDraft().modelGroup).toEqual({ type: 'route', id: 'acp-first' });
+    expect(store.getDraft().pluginEngineSourcePinned).toBe(false);
+    expect(store.readAppDefaultModelRoute(store.getDraft())).toEqual(acpRoute);
+
+    store.__reloadForTest();
+    store.setNewMakerDraftOwner(scope.dataOwnerId);
+    expect(store.getDraft().modelGroup).toEqual({ type: 'route', id: 'acp-first' });
+    expect(store.getDraft().pluginEngineSourcePinned).toBe(false);
+    expect(store.readAppDefaultModelRoute(store.getDraft())).toEqual(acpRoute);
+
+    const standaloneAcp = {
+      harness: 'acp' as const,
+      providerId: 'acp-plugin:agy:agy',
+      model: 'gemini-3-pro',
+      effort: 'high',
+      fastMode: false as const,
+    };
+    expect(store.applyAppDefaultModelSelection({
+      requestId: 'acp-standalone-2',
+      expectedRoute: store.readAppDefaultModelRoute(store.getDraft()),
+      expectedOverlay: { modelGroupId: 'acp-first', pluginModel: null },
+      route: standaloneAcp,
+      ownerStamp: scope,
+      expiresAt: Date.now() + 5000,
+    })).toBe(true);
+    expect(store.getDraft().modelGroup).toBeNull();
+    expect(store.getDraft().pluginEngineSourcePinned).toBe(true);
+    expect(store.readAppDefaultModelRoute(store.getDraft())).toEqual(standaloneAcp);
+  });
+
   it('preserves legacy root sourcePinned on upgrade while respecting explicit false in the new format', async () => {
     const { store, scope } = await setup();
     const key = `${store.__STORAGE_KEY}:${scope.dataOwnerId}`;
@@ -3318,6 +3365,39 @@ describe('remote engine is a window-local choice', () => {
     })).toBe('pi');
     draftStore.__reloadForTest();
     expect(draftStore.getDraft().vendor).toBe('pi');
+  });
+});
+
+describe('applyLocalBuiltinDraftRoute', () => {
+  it('leaves the remote computer and selects the local source even while its engine is being followed', () => {
+    draftStore.patchDraft({
+      deviceLinkDeviceId: 'desk-9',
+      deviceLinkDeviceName: 'Lab Mac',
+      workingDir: '/remote/repo',
+      agentDeviceId: 'desk-2',
+      agentDeviceName: 'Office Mac',
+    });
+    engineFollow.nextRemoteDraftEngine({
+      ownerId: null, deviceId: 'desk-9', currentVendor: draftStore.getDraft().vendor,
+      defaultsReady: false, selectedAgentKind: undefined,
+    });
+
+    draftStore.applyLocalBuiltinDraftRoute('codex', { model: 'gpt-6.2-sol', providerId: 'openai' });
+
+    const draft = draftStore.getDraft();
+    expect(draft).toMatchObject({
+      vendor: 'codex',
+      deviceLinkDeviceId: null,
+      deviceLinkDeviceName: null,
+      workingDir: null,
+      agentDeviceId: null,
+      agentDeviceName: null,
+    });
+    expect(draft.lastByVendor.codex).toMatchObject({ model: 'gpt-6.2-sol', providerId: 'openai' });
+    expect(draftStore.isDraftSourcePinned(draft)).toBe(true);
+    expect(draftStore.consumePendingLocalPluginEngineNavigation()).toBe(true);
+    draftStore.__reloadForTest();
+    expect(draftStore.getDraft().vendor).toBe('codex');
   });
 });
 

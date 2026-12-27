@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { playbackRateSampler, resetPlaybackRates, videoPreviewForRoute } from '@/device-link/peerVideoQuality';
+import { playbackRateSampler, resetPlaybackRates, videoPreviewForRoute, videoPreviewForStalledStart } from '@/device-link/peerVideoQuality';
 
 afterEach(() => { resetPlaybackRates(); vi.restoreAllMocks(); });
 
@@ -48,6 +48,16 @@ it('requires sustained slow direct reads, isolates relay samples and recovers af
   expect(videoPreviewForRoute('mac', 'direct', 20)).toBe('compact');
   resetPlaybackRates();
   expect(videoPreviewForRoute('mac', 'direct', 900)).toBeUndefined();
+});
+
+it('picks the smallest video for a stalled start only on a line measured as very slow', () => {
+  expect(videoPreviewForStalledStart('mac', null)).toBe('mobile');
+  const sample = playbackRateSampler('mac', 'direct');
+  for (let i = 0; i < 4; i++) sample(262144, 0, 3600);
+  expect(videoPreviewForStalledStart('mac', 'direct')).toBe('mobile');
+  for (let i = 0; i < 4; i++) sample(262144, 3600, 14000);
+  expect(videoPreviewForStalledStart('mac', 'direct')).toBe('compact');
+  expect(videoPreviewForStalledStart('mac', 'relay')).toBe('mobile');
 });
 
 it('does not join partial samples across a network reset', () => {

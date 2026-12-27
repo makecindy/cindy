@@ -238,6 +238,27 @@ describe('automatic recovery and preflight routing', () => {
 });
 
 describe('computeModelGroupSwitchOffer', () => {
+  it('reports why each ordered candidate was skipped when recovery runs out of candidates', async () => {
+    const current = { agentKind: 'acp' as const, providerId: 'acp-plugin:a:a', model: 'one' };
+    const visited = { ...current, providerId: 'acp-plugin:b:b', model: 'two' };
+    const unavailable = { agentKind: 'pi' as const, providerId: 'pi', model: 'three' };
+    const limited = { ...current, model: 'four' };
+    const recordExhaustion = vi.fn();
+    const request = { current: { ...current, effort: 'high' }, visited: new Set([modelGroupCandidateKey(visited)]),
+      recordUnavailable: vi.fn(), recordExhaustion, accountUnavailable: false };
+    const d = deps({
+      config: { routes: [{ ...route('order'), candidates: [current, visited, unavailable, limited] }] },
+      row: current, pickedKey: modelGroupCandidateKey(current),
+      facts: [fact('One', null), fact('Two', null), { ...fact('Three', null), available: false }, fact('Four', used(100))],
+    });
+
+    expect(await computeModelGroupSwitchOffer(d, 's1', request)).toBeNull();
+    expect(request.recordUnavailable.mock.calls).toEqual([[current]]);
+    expect(recordExhaustion).toHaveBeenCalledWith({
+      stop: 'candidates-exhausted', candidates: ['failed', 'visited', 'unavailable', 'limited'],
+    });
+  });
+
   it('skips all models on an incompatible plugin engine for the group turn, without marking the account down', async () => {
     const current = { agentKind: 'acp' as const, providerId: 'acp-plugin:p:h', model: 'one', agentDeviceId: 'mini' };
     const other = { ...current, model: 'two' };
@@ -368,6 +389,26 @@ describe('computeModelGroupSwitchOffer', () => {
       excludeCurrentModel: true,
       recordUnavailable: vi.fn(),
     })).toBeNull();
+  });
+
+  it('treats OpenRouter Auto Router as a different model from Cindy auto when excluding the current model', async () => {
+    const autoRoute: ModelGroupRoute = {
+      id: 'r1',
+      name: 'Auto',
+      strategy: 'order',
+      candidates: [
+        { agentKind: 'pi', providerId: 'xd', model: 'auto' },
+        { agentKind: 'pi', providerId: 'openrouter', model: 'openrouter/auto' },
+      ],
+    };
+    const d = deps({
+      config: { routes: [autoRoute] },
+      facts: [fact('Cindy Auto', used(10)), fact('OpenRouter Auto Router', used(10))],
+      row: { agentKind: 'pi', providerId: 'xd', model: 'auto' },
+      pickedKey: modelGroupCandidateKey(autoRoute.candidates[0]),
+    });
+    expect(await computeModelGroupSwitchOffer(d, 's1', undefined, { excludeCurrentModel: true }))
+      .toMatchObject({ providerId: 'openrouter', model: 'openrouter/auto' });
   });
 
   it('returns null on excludeCurrentModel when the route only contains the same model on multiple accounts', async () => {
@@ -2363,6 +2404,50 @@ describe('model group session bindings', () => {
       effortExplicit: true,
       fastExplicit: true,
     }));
+  });
+
+  it('rechecks remote sources once before telling the user a route has nothing available', async () => {
+    const skipped = (why: 'unavailable' | 'limited', agentDeviceId?: string) => ({
+      ...CANDIDATES[0], ...(agentDeviceId ? { agentDeviceId } : {}),
+      modelName: 'GPT', sourceName: 'A', quota: null, state: 'skipped' as const, why,
+    });
+    const unavailable = (...trace: ReturnType<typeof skipped>[]) => ({ outcome: 'unavailable' as const, groupName: 'A', trace });
+    const routed = { outcome: 'routed' as const, groupName: 'A', modelName: 'GPT', sourceName: 'B', why: 'order' as const, quota: null, route: CANDIDATES[3], trace: [] };
+    const run = async (first: ReturnType<typeof unavailable>, second: typeof routed | ReturnType<typeof unavailable>, request: Record<string, unknown> = {}) => {
+      const refreshAutoModelGroupRoutes = vi.fn(async () => {});
+      const resolve = vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce(second);
+      const handlers = createModelGroupHandlers({
+        readTaskAccount: () => undefined,
+        runtime: () => ({ resolver: { resolve }, refreshAutoModelGroupRoutes }) as never,
+        isDeviceLink: () => true,
+        deviceLinkOrigin: () => 'owner',
+        readSessionTarget: async () => null,
+        routeNotePorts: {} as never,
+      });
+      const result = await handlers.resolve({ selection: { type: 'route', id: 'r1' }, ...request });
+      return { result, refreshAutoModelGroupRoutes, resolve };
+    };
+
+    const recovered = await run(unavailable(skipped('limited'), skipped('unavailable', 'dev-2')), routed);
+    expect(recovered.result).toMatchObject({ outcome: 'routed' });
+    expect(recovered.refreshAutoModelGroupRoutes).toHaveBeenCalledExactlyOnceWith({ waitRemote: true, forceRemote: true });
+
+    const still = await run(unavailable(skipped('unavailable', 'dev-2')), unavailable(skipped('unavailable', 'dev-2')));
+    expect(still.result).toMatchObject({ outcome: 'unavailable' });
+    expect(still.resolve).toHaveBeenCalledTimes(2);
+
+    for (const [first, request] of [
+      [unavailable(skipped('unavailable')), {}],
+      [unavailable(skipped('limited', 'dev-2')), {}],
+      [unavailable(skipped('unavailable', 'dev-2')), { dryRun: true }],
+      [unavailable(skipped('unavailable', 'dev-2')), { cachedQuota: true }],
+      [unavailable(skipped('unavailable', 'dev-2')), { passiveQuota: true }],
+    ] as const) {
+      const once = await run(first, routed, request);
+      expect(once.result).toMatchObject({ outcome: 'unavailable' });
+      expect(once.resolve).toHaveBeenCalledOnce();
+      expect(once.refreshAutoModelGroupRoutes).not.toHaveBeenCalled();
+    }
   });
 
   it('refreshes remote/auto routes when resolve or deferred bindSession initially misses a route', async () => {

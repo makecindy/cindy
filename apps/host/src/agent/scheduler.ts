@@ -33,6 +33,7 @@ import { projectForNewTask } from '../../../desktop/src/main/mcp-integrations/pr
 import { createFromScheduleTemplate, createSchedule, createScheduleGroupDeliveryWindowOperations, createScheduleOperations, rewrapSchedulerError, settleMovedSchedule, subscribeSchedulerEvents, type ScheduleServices } from '../../../desktop/src/main/maker-ipc/scheduleOperationsCore.js';
 import { getSessionRuntimeStartOverride, resolveSessionRuntimeAxes } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.js';
 import { resolveScheduledModelSelection, type ScheduledModelSelection } from '../../../desktop/src/main/maker-ipc/scheduledModelSelection.js';
+import type { ModelGroupSessionStart, ModelGroupStartRoute } from '../../../desktop/src/main/model-groups/sessionStart.js';
 import { buildAiModelGroupDiscovery } from '../../../desktop/src/main/model-groups/aiDiscovery.js';
 import { getModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
 import { readModelGroupsConfig } from '../../../desktop/src/main/model-groups/store.js';
@@ -68,6 +69,7 @@ import {
   throwIfScheduleCallAborted,
   waitForSchedulerReady,
 } from './scheduler-call-context.js';
+import { deviceName } from '../../../desktop/src/main/device-link/deviceName.js';
 import { runOutsideDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { getHostNewTaskDraftSelection } from './remote-draft-preferences.js';
 import { createHostQuietRunArchive } from './scheduler-quiet-archive.js';
@@ -75,6 +77,7 @@ import { acquireSendToSessionLock } from '../../../desktop/src/main/maker-ipc/se
 import { buildHostScheduleHookEnv } from './scheduler-environment.js';
 import { resolveScheduledWorkingDir, releaseCancelledScheduledWorktree } from './scheduler-worktree.js';
 import type { HostWorkingDirectoryRecoveryPorts } from './working-directory.js';
+import { hostRefusesScriptCapabilities } from './hostScriptCapabilitiesCore.js';
 
 import type { createHostScheduleAgentLocation } from './scheduler-agent-location.js';
 
@@ -100,9 +103,11 @@ export interface HostSchedulerPorts extends TaskPorts {
   logger: SchedulerHostStartDeps['logger'];
   quietArchive: Omit<Parameters<typeof createHostQuietRunArchive>[0], 'assertOwner' | 'hasInflightScheduledRun'>;
   schedulerQueue(): NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['schedulerQueue']>;
-  modelGroupStart: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['modelGroupStart']>;
+  modelGroupStart: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['modelGroupStart']>
+    & Partial<Pick<ModelGroupSessionStart, 'attach'>>;
   resolveBoundModelGroup: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['resolveBoundModelGroup']>;
   commitBoundModelGroupDecision: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['commitBoundModelGroupDecision']>;
+  remoteSourceName: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['remoteSourceName']>;
   applyPiModelSelectionUnderLock(assertWritable: () => void, ...args: Parameters<ApplyPiModelSelection>): ReturnType<ApplyPiModelSelection>;
   readAutoReviewHistory: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['readAutoReviewHistory']>;
   prepareBoundTaskForSend?(sessionId: string, options: {
@@ -148,14 +153,12 @@ function scheduleUnavailableMessage(schedule: Pick<CreateScheduleInput, 'agentDe
   if (schedule.agentKind === 'acp' || schedule.modelAgentKind === 'acp') return unsupportedScheduleMessage('plugin engines');
   if ((schedule.targetSessionId || schedule.persistentSession) && schedule.modelAgentKind)
     return formatScheduleUnsupportedMessage('bound-model-selection');
-  if (schedule.scriptConfig?.capabilities.some(capability =>
-    capability === 'sessions.dispatch' || capability === 'settings.read' || capability === 'usage.read'))
+  if (hostRefusesScriptCapabilities(schedule.scriptConfig?.capabilities))
     return unsupportedScheduleMessage('Desktop-only script capabilities');
   if (schedule.preRunPlugin || (schedule.primaryHostKey && (!supportsPrimaryHost || (schedule.source ?? 'user') !== 'user')))
     return unsupportedScheduleMessage('plugin-owned tasks');
   if (schedule.prTrigger || (schedule.webhookTrigger && schedule.webhookTrigger.source?.preset !== 'plugin') || schedule.source === 'bot')
     return unsupportedScheduleMessage('event triggers or teammate routines');
-  if (schedule.source !== 'project' && schedule.notify?.desktop) return formatScheduleUnsupportedMessage('desktop-notifications');
   if (schedule.notify?.feishu || schedule.notify?.wecomGroup) return unsupportedScheduleMessage('notifications');
 }
 
@@ -330,6 +333,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           modelGroupStart: ports.modelGroupStart,
           resolveBoundModelGroup: (request) => ports.resolveBoundModelGroup(request),
           commitBoundModelGroupDecision: (decisionId) => ports.commitBoundModelGroupDecision(decisionId),
+          remoteSourceName: (agentDeviceId) => ports.remoteSourceName(agentDeviceId),
           ...(ports.recoverBoundModelGroup ? {
             recoverBoundModelGroup: (sessionId: string, modelGroupId: string, signal?: AbortSignal) => {
               assertFireWritable();
@@ -375,9 +379,33 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
               return inherited;
             },
           } : {}),
-          bootstrapSession: (...args) => {
+          bootstrapSession: async (options, signal, assertRunOwner, inheritDesktopPrompt) => {
             if (ports.profileHold()) throw new ProfileHeldBeforeSession();
-            return ports.bootstrapSession(...args);
+            const raw = options as typeof options & { modelGroupStart?: unknown };
+            const modelGroupStart = typeof raw.modelGroupStart === 'string' && raw.modelGroupStart
+              ? raw.modelGroupStart
+              : undefined;
+            if (Object.hasOwn(raw, 'modelGroupStart')) delete raw.modelGroupStart;
+            const session = await (inheritDesktopPrompt === undefined
+              ? ports.bootstrapSession(options, signal, assertRunOwner)
+              : ports.bootstrapSession(options, signal, assertRunOwner, inheritDesktopPrompt));
+            if (modelGroupStart && ports.modelGroupStart.attach && !ports.profileHold()) {
+              signal?.throwIfAborted();
+              assertRunOwner?.();
+              assertOwner();
+              const agentKind = options.agentKind === 'claude-code' ? 'cc' : options.agentKind;
+              const fallbackRoute: ModelGroupStartRoute | undefined = options.providerId && options.model
+                && (agentKind === 'cc' || agentKind === 'codex' || agentKind === 'pi' || agentKind === 'acp')
+                ? {
+                    agentKind,
+                    model: options.model,
+                    providerId: options.providerId,
+                    agentDeviceId: options.agentDeviceId ?? null,
+                  }
+                : undefined;
+              ports.modelGroupStart.attach(session.id, modelGroupStart, fallbackRoute);
+            }
+            return session;
           },
           async beforeDispatchUserTurn(id, signal) {
             assertOwner();
@@ -433,13 +461,14 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
             return {
               hasTarget: delivery.targetRoute !== null,
               finish: delivery.finish,
-              advancePersistentBinding: delivery.advancePersistentBinding,
+              advanceHostScheduleUpdate: delivery.advanceHostScheduleUpdate,
             };
           },
           didSystemSuspendSince: () => undefined,
           terminalErrorText,
           billingWaitMessage: () => i18n.t('scheduler.billingWait'),
           remotePiNotFoundHint: () => i18n.t('scheduler.remotePiNotFoundHint'),
+          describeAgentDevice: deviceId => deviceId ? null : deviceName(),
           shouldApplyExclusiveProviderRerouteLive,
           createMessage: (...args) => {
             assertOwner();
@@ -532,7 +561,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     wrapInterruptedRunner: guardTeammateProject,
     ...(ports.automationAccount ? { automationAccount: ports.automationAccount } : {}),
     canManageAutomaticSchedule: schedule => (schedule.source !== 'project' || !!projects) && !scheduleUnavailableMessage(schedule, !!ports.agentLocation, !!ports.automationAccount),
-    assertScheduleAvailable(schedule) {
+    assertScheduleAvailable(schedule, operation) {
       if (fireProviders.getStore()) {
         if (stopping) throwIpcError('PRECONDITION_FAILED', 'Host scheduler is not ready');
         if (ports.profileHold()) throw new ProfileHeldBeforeSession();
@@ -542,6 +571,8 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
       }
       if (!projects && schedule.source === 'project')
         throwIpcError('INVALID_PARAMS', unsupportedScheduleMessage('project automations'));
+      if (operation === 'create' && schedule.source !== 'project' && schedule.notify.desktop)
+        throwIpcError('INVALID_PARAMS', formatScheduleUnsupportedMessage('desktop-notifications'));
       assertSupportedSchedule(schedule);
     },
     captureFireContext() {
@@ -885,6 +916,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         supportsScheduleModelGroup: ready,
         supportsScheduleGroupDelivery: ready,
         supportsSchedulePluginEventTrigger: ready,
+        supportsScheduleWebhookMaxRuns: ready,
         supportsScheduleDesktopNotification,
       };
     },

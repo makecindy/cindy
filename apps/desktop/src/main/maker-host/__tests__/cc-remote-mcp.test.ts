@@ -402,7 +402,7 @@ describe('buildCcRemoteHttpMcpServers', () => {
       's1',
       expect.objectContaining({ sessionId: 's1', sessionInstanceId: 'inst-42' }),
     );
-    expect(closeSessionInstance).toHaveBeenCalledWith('inst-42');
+    expect(closeSessionInstance).toHaveBeenCalledWith('inst-42', 'task');
   });
 
   it('re-registering the same session overwrites instead of accumulating (resume/rebuild)', async () => {

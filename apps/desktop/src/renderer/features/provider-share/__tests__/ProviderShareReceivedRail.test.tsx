@@ -316,6 +316,31 @@ describe('ProviderShareReceivedDetail', () => {
     expect(invoke).toHaveBeenCalledTimes(1);
   });
 
+  it('disables trust during leave and reloads it if leaving fails', async () => {
+    const pending = Promise.withResolvers<void>();
+    let trusted = true;
+    command.mockImplementation(async (cmd: { action: string }) => {
+      if (cmd.action === 'received') return received;
+      if (cmd.action === 'get-credential-consent') return { skip: trusted };
+      if (cmd.action === 'leave') {
+        trusted = false;
+        return pending.promise;
+      }
+      throw new Error('unexpected ' + cmd.action);
+    });
+    render(<ProviderShareReceivedDetail share={{ ...share, status: 'active' }} />);
+    const toggle = await consentSwitch();
+    await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'));
+    fireEvent.click(screen.getByRole('button', { name: /providerShare\.received\.leaveAria/ }));
+    await waitFor(() => expect(command).toHaveBeenCalledWith({ action: 'leave', memberId: 'mem-1' }));
+    expect(toggle.hasAttribute('disabled')).toBe(true);
+    fireEvent.click(toggle);
+    expect(command).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'set-credential-consent' }));
+    await act(async () => pending.reject(new Error('leave unavailable')));
+    await waitFor(() => expect(toggle.hasAttribute('disabled')).toBe(false));
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+  });
+
   it('explains a paused share without reading its models, and leaves after confirmation', async () => {
     render(<ProviderShareReceivedDetail share={share} />);
     expect(screen.getByText('providerShare.received.statusPaused')).toBeTruthy();

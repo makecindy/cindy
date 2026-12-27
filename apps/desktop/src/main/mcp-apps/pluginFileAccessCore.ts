@@ -2,6 +2,7 @@ import fs, { type FileHandle } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { ghostCanRead } from '../cindy-media/ledger.js';
 import { buildRangedFileResponse } from '../cindy-media/rangeResponse.js';
+import { restrictSvg } from '../cindy-media/svgDocument.js';
 import type { PluginFileAccess } from './pluginFiles.js';
 
 export function createPluginFileAccessCore(media: {
@@ -71,7 +72,7 @@ export function createPluginFileAccessCore(media: {
             headers: { 'Content-Type': info.mimeType, 'Content-Length': String(info.size) },
           });
         }
-        return await buildRangedFileResponse({
+        const response = await buildRangedFileResponse({
           file: info.file,
           totalSize: info.size,
           mimeType: info.mimeType,
@@ -79,6 +80,7 @@ export function createPluginFileAccessCore(media: {
           cacheControl: 'no-store',
           signal: request.signal,
         });
+        return uri.startsWith('cindy-media:') ? restrictSvg(response) : response;
       } catch {
         return new Response(null, { status: 404 });
       }

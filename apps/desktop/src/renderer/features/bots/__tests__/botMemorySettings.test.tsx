@@ -277,6 +277,42 @@ describe('BotMemorySettings', () => {
     expect(mocks.confirm).not.toHaveBeenCalled();
   });
 
+  it.each([
+    {
+      name: 'a heading after intro text',
+      opened: { title: 'Old title', body: 'Intro\n\n# Old title\n\nBody' },
+      edit: { title: 'New title' },
+      saved: { title: 'New title', body: 'Intro\n\n# New title\n\nBody' },
+    },
+    {
+      name: 'a headingless note',
+      opened: { title: 'notes', body: '- buy milk' },
+      edit: { title: 'Groceries' },
+      saved: { title: 'Groceries', body: '# Groceries\n\n- buy milk' },
+    },
+  ])('finishes a freeform title save when the stored Markdown heading is rewritten ($name)', async ({ opened, edit, saved }) => {
+    const note: BotMemoryDetail = {
+      ...detail, filename: 'notes.md', type: 'project', ...opened, updatedAt: '2026-09-23T09:00:00.000Z',
+    };
+    api.list.mockResolvedValueOnce([{ ...note, preview: note.body }]);
+    api.read.mockResolvedValueOnce(note);
+    api.update.mockResolvedValueOnce({ ...note, ...saved, updatedAt: '2026-09-23T12:00:00.000Z' });
+    api.update.mockRejectedValueOnce(new Error('unexpected repeated save'));
+    const { leaveRef } = renderMemory();
+    fireEvent.click(await screen.findByRole('button', { name: new RegExp(opened.title) }));
+    await screen.findByTestId('markdown');
+    fireEvent.click(screen.getByRole('button', { name: 'bots.memory.edit' }));
+    const title = screen.getByRole('textbox', { name: 'bots.memory.titleLabel' }) as HTMLInputElement;
+    const body = screen.getByRole('textbox', { name: 'bots.memory.bodyLabel' }) as HTMLTextAreaElement;
+    if (edit.title !== undefined) fireEvent.change(title, { target: { value: edit.title } });
+    await act(async () => { expect(await leaveRef.current?.()).toBe(true); });
+    expect(api.update).toHaveBeenCalledTimes(1);
+    expect(title.value).toBe(saved.title);
+    expect(body.value).toBe(saved.body);
+    expect(screen.getByText('bots.autosave.saved')).toBeTruthy();
+    expect(mocks.confirm).not.toHaveBeenCalled();
+  });
+
   it('does not save an over-limit body', async () => {
     const { leaveRef } = renderMemory();
     await openDetail();

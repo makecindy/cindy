@@ -198,6 +198,7 @@ export interface McpAppModelContext {
 
 export interface McpAppResourceBinding {
   pluginSession?: true;
+  messageDisplay?: true;
   readyWhen?: McpAppDocument['readyWhen'];
   config?: AppServerConfig;
   id: string;
@@ -481,8 +482,9 @@ export class McpAppsHost {
     resolveSdkRef?: (sdk: NonNullable<McpAppDocument['sdk']>) => string | undefined,
     acceptsViewPackage = false,
     acceptsFiles = false,
+    resolveHtmlRef?: (html: string) => string | undefined,
   ): Promise<McpAppDocument> {
-    return this.openSource(caller, sessionId, clientId, hostContext, openId, undefined, resolveSdkRef, acceptsViewPackage, acceptsFiles);
+    return this.openSource(caller, sessionId, clientId, hostContext, openId, undefined, resolveSdkRef, acceptsViewPackage, acceptsFiles, resolveHtmlRef);
   }
 
   async openResource(
@@ -507,6 +509,7 @@ export class McpAppsHost {
     resolveSdkRef?: (sdk: NonNullable<McpAppDocument['sdk']>) => string | undefined,
     acceptsViewPackage = false,
     acceptsFiles = false,
+    resolveHtmlRef?: (html: string) => string | undefined,
   ): Promise<McpAppDocument> {
     const owner = this.captureOwner();
     const key = mcpAppViewOpenKey(caller, sessionId, openId ?? randomUUID());
@@ -523,7 +526,7 @@ export class McpAppsHost {
     });
     try {
       return await Promise.race([
-        this.openView(owner, caller, sessionId, clientId, hostContext, pending.abort.signal, openId, resourceBinding, resolveSdkRef, acceptsViewPackage, acceptsFiles),
+        this.openView(owner, caller, sessionId, clientId, hostContext, pending.abort.signal, openId, resourceBinding, resolveSdkRef, acceptsViewPackage, acceptsFiles, resolveHtmlRef),
         cancelled,
       ]);
     } finally {
@@ -577,6 +580,7 @@ export class McpAppsHost {
     resolveSdkRef?: (sdk: NonNullable<McpAppDocument['sdk']>) => string | undefined,
     acceptsViewPackage = false,
     acceptsFiles = false,
+    resolveHtmlRef?: (html: string) => string | undefined,
   ): Promise<McpAppDocument> {
     const assertOpeningCurrent = () => {
       signal.throwIfAborted();
@@ -652,7 +656,8 @@ export class McpAppsHost {
         }
         config.plugin.assertCurrent(sessionId ?? undefined);
       }
-      const composerAttachment = caller.startsWith('renderer:') && sessionId !== null &&
+      const canWriteToConversation = sessionId !== null && !resourceBinding?.messageDisplay;
+      const composerAttachment = caller.startsWith('renderer:') && canWriteToConversation &&
         !!this.deps.sendComposerAttachment && (this.deps.composerCaller?.(caller) ?? true);
       const allowComposerDrag = composerAttachment && sessionId !== null && await this.deps.composerDrag?.(sessionId);
       await resourceBinding?.assertCurrent();
@@ -674,6 +679,8 @@ export class McpAppsHost {
           ? { readyWhen: resourceBinding.readyWhen } : {}),
         ...(remoteFiles ? { files: 1 as const } : {}),
       };
+      const htmlRef = remote && document.html ? resolveHtmlRef?.(document.html) : undefined;
+      if (htmlRef) { document.htmlRef = htmlRef; document.html = ''; }
       const sdkRef = remote && document.sdk ? resolveSdkRef?.(document.sdk) : undefined;
       if (sdkRef) { document.sdkRef = sdkRef; delete document.sdk; }
       if (remote && document.sdk && Buffer.byteLength(JSON.stringify(document)) > MCP_APPS_MAX_REMOTE_BYTES) {
@@ -726,7 +733,7 @@ export class McpAppsHost {
             ? { serverResources: { listChanged: capabilities.resources.listChanged } }
             : {}),
           logging: {},
-          ...(sessionId !== null ? { message: { text: {}, resourceLink: {} },
+          ...(canWriteToConversation ? { message: { text: {}, resourceLink: {} },
             updateModelContext: { text: {}, structuredContent: {} } } : {}),
           sandbox: { permissions: {}, csp: policy.csp },
         },
@@ -1212,9 +1219,9 @@ export class McpAppsHost {
           return currentResult(client.listPrompts(params, { signal: extra.signal }), extra.signal);
         };
         bridge.onmessage = async (params) => {
+          if (!canWriteToConversation) throw new Error('MCP_APP_TASK_REQUIRED');
           const check = this.messageAdmission.getStore() ?? this.deps.captureNewInput?.();
           await assertCurrent();
-          if (sessionId === null) throw new Error('MCP_APP_TASK_REQUIRED');
           const content = Array.isArray(params.content) ? params.content : [params.content];
           if (content.some((block) => block.type !== 'text' && block.type !== 'resource_link'))
             throw new Error('MCP_APP_MESSAGE_CONTENT_UNSUPPORTED');
@@ -1265,8 +1272,8 @@ export class McpAppsHost {
           return {};
         };
         bridge.onupdatemodelcontext = async (params) => {
+          if (!canWriteToConversation) throw new Error('MCP_APP_TASK_REQUIRED');
           await assertCurrent();
-          if (sessionId === null) throw new Error('MCP_APP_TASK_REQUIRED');
           if (Buffer.byteLength(JSON.stringify(params), 'utf8') > 128_000)
             throw new Error('MCP_APP_CONTEXT_TOO_LARGE');
           const { content, structuredContent } = params;

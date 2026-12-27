@@ -29,6 +29,47 @@ afterEach(async () => {
 });
 
 describe('Windows daemon supervisor', () => {
+  it('records spawn failures and rollback for a pending Windows release', async () => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-supervisor-'));
+    const store = new VersionedDaemonStore(path.join(root, 'service'));
+    const sourceDir = path.join(root, 'release');
+    await fs.mkdir(sourceDir, { recursive: true });
+    await fs.writeFile(path.join(sourceDir, 'daemon.mjs'), 'export {};');
+    const expectedSha256 = await computeDirectorySha256(sourceDir);
+    await store.stageVersion({ version: '1.0.0', sourceDir, runningVersion: '0.0.0', expectedSha256 });
+    await store.activateStagedVersion('0.0.0');
+    await store.commitRunningVersion('1.0.0');
+    await store.stageVersion({ version: '1.0.1', sourceDir, runningVersion: '1.0.0', expectedSha256 });
+    await store.activateStagedVersion('1.0.0');
+
+    const { platform } = process;
+    const { buildRemoteDaemonPaths } = paths;
+    vi.spyOn(paths, 'buildRemoteDaemonPaths').mockImplementation((dir) => buildRemoteDaemonPaths(dir, platform));
+    vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }));
+    vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    spawn.mockImplementation((_executable, args) => {
+      const child = new EventEmitter();
+      queueMicrotask(() => {
+        if ((args as string[]).includes('1.0.1')) child.emit('error', new Error('private executable path'));
+        else child.emit('exit', 0);
+      });
+      return child;
+    });
+
+    await expect(superviseDaemon({
+      rootDir: store.paths.root,
+      synthetic: true,
+      appBundleExecutable: path.join(store.paths.currentLink, 'daemon.mjs'),
+    })).resolves.toBe(0);
+    const content = await fs.readFile(path.join(store.paths.logsDir, 'startup.log'), 'utf8');
+    expect(content.trim().split('\n').map((line) => JSON.parse(line))).toEqual([
+      { event: 'startup_failed', time: expect.any(String), code: 'SPAWN_FAILED' },
+      { event: 'startup_failed', time: expect.any(String), code: 'SPAWN_FAILED' },
+      { event: 'rolled_back', time: expect.any(String) },
+    ]);
+    expect(await store.readActiveVersion()).toBe('1.0.0');
+  });
+
   it('pipes managed daemon output without inheriting a console', async () => {
     root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-supervisor-'));
     const store = new VersionedDaemonStore(path.join(root, 'service'));

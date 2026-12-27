@@ -63,7 +63,7 @@ export function NewSessionLayout({
         <SessionListDrawer
           currentSessionId=""
           persistent={pane.persistent}
-          open={pane.persistent}
+          open={pane.persistent && !pane.sidebarCollapsed}
           width={pane.sidebarWidth}
           onClose={ignoreClose}
           runNavigation={runNavigation}

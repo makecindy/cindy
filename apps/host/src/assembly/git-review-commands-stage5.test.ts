@@ -292,6 +292,25 @@ test('local index, file, HEAD and bare remote change only on authorized dispatch
   assert.equal(fs.existsSync(untracked), false);
 });
 
+test('a commit returns while a hook background process still holds the git pipes', async (t) => {
+  const f = await fixture(t);
+  const release = path.join(f.repo, '.git', 'hook-release');
+  const finished = path.join(f.repo, '.git', 'hook-finished');
+  fs.writeFileSync(path.join(f.repo, '.git', 'hooks', 'post-commit'), `#!/bin/sh
+(i=0; while [ ! -f .git/hook-release ] && [ $i -lt 80 ]; do sleep 0.1; i=$((i+1)); done
+echo background; touch .git/hook-finished) &
+`, { mode: 0o755 });
+  fs.writeFileSync(path.join(f.repo, 'guide.md'), '# Guide\nbackground\n');
+  git(f.repo, 'add', 'guide.md');
+  await f.writes.write('git-review:commit', { sessionId: 'task', message: 'background hook' });
+  const returnedFirst = !fs.existsSync(finished);
+  fs.writeFileSync(release, '');
+  // real-wait: the hook's background shell touches hook-finished only after the release file appears; poll that real file.
+  while (!fs.existsSync(finished)) await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(returnedFirst, true);
+  assert.equal(git(f.repo, 'log', '-1', '--format=%s'), 'background hook');
+});
+
 test('file, batch and hunk writes share the same target semantics as the desktop panel', async (t) => {
   const f = await fixture(t);
   const paths = ['guide.md', 'second.md'];

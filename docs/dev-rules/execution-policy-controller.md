@@ -28,7 +28,7 @@ Cindy 的一切执行权限裁决统一收口到 [`packages/maker-shared/src/exe
 - **云群聊**：`adaptCloudGroupToExecutionSubject` 只读解析 `group:<id>:access:(owner|chat|tools):<rev>[:policy:(ro|auto|full)]` 及 `GroupToolAuthority.mode`；`effectiveBotLanePermissionMode` 委托至 `effectiveBotLanePermissionModeFromPolicy`。
 - **Msg / Peer Inbox**：`adaptPeerInboxToExecutionSubject` 读取 `PeerInboxSettings.arrival` 并固定归类为 `peer-inbox` 外部主体。
 - **插件 IM**：`adaptPluginImToExecutionSubject` 只读解析 `im:plugin:<id>:(guest|owner):<hash>[:mode]` 与 `ownerPaired` / `allowGroupPluginTools`。
-- **共享任务**：`adaptSharedTaskToExecutionSubject` 区分宿主本人轮次与共享访客轮次（`guest-memory-only`）。
+- **共享任务**：`adaptSharedTaskToExecutionSubject` 区分宿主本人轮次与共享访客轮次（`guest-memory-only`）。房主开启「允许访客委派工作到其他任务」后，当前访客轮次仅可通过 `cindy_helper.send_to_session` 使用 `crossSession` 权限，仍需通过任务权限和派发检查。`taskActions` 保持拒绝。派发前复核轮次与开关，已排队的消息投递前复核开关，不复用房主的持久化授权。
 - **远程供应商分享**：`adaptProviderShareToExecutionSubject` 区分同账号远程控制（`self`）与跨账号供应商分享访客（`provider-share-guest`）；使用第三方分享供应商的本机凭证提示由 `evaluateCredentialBoundary` 统一判定。
 
 ## 四、CI 机械门禁

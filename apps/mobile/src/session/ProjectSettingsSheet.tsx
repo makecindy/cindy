@@ -72,6 +72,8 @@ import {
 } from "@/theme";
 import { FormSheet } from "./FormSheet";
 import {
+  applyRemoteProjectAliases,
+  nextRemoteProjectAliasesWriteSequence,
   useRemoteProjectAliases,
   refreshRemoteProjectAliases,
 } from "./remoteProjectAliases";
@@ -327,6 +329,8 @@ export function ProjectSettingsSheet({
   }, [deviceId, invoke, owner, visible]);
   const lock = useRef(false);
   const mounted = useRef(true);
+  const currentDeviceId = useRef(deviceId);
+  currentDeviceId.current = deviceId;
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -430,6 +434,7 @@ export function ProjectSettingsSheet({
           return;
         }
       }
+      const writeSequence = nextRemoteProjectAliasesWriteSequence();
       const result = (await invoke(deviceId, PROJECT_SETTINGS_SET_CHANNEL, [
         {
           create,
@@ -445,8 +450,13 @@ export function ProjectSettingsSheet({
         },
       ])) as { createdProjectKey?: string; importJob?: ProjectImportJob };
       if (!isMobileAuthOwnerCurrent(owner)) return;
+      const sameTarget = () =>
+        isMobileAuthOwnerCurrent(owner) &&
+        mounted.current &&
+        currentDeviceId.current === deviceId;
       if (result?.importJob) {
         const currentJob = upsertMobileProjectImport(deviceId, result.importJob);
+        if (!sameTarget()) return;
         if (currentJob?.status === "completed") {
           const createdDirectory = currentJob.createdProjectKey?.startsWith("local:")
             ? currentJob.createdProjectKey.slice(6)
@@ -464,14 +474,26 @@ export function ProjectSettingsSheet({
       const createdDirectory = result?.createdProjectKey?.startsWith("local:")
         ? result.createdProjectKey.slice(6)
         : directory;
-      await refreshRemoteProjectAliases(
+      const readAliases = () => invoke(deviceId, PROJECT_ALIASES_GET_CHANNEL, []);
+      const isCurrent = () => isMobileAuthOwnerCurrent(owner);
+      const status = applyRemoteProjectAliases(
         deviceId,
-        () => invoke(deviceId, PROJECT_ALIASES_GET_CHANNEL, []),
-        () => isMobileAuthOwnerCurrent(owner),
-        true,
+        result,
+        isCurrent,
+        writeSequence,
       );
-      if (create) onCreated?.(createdDirectory);
-      onClose();
+      let awaitedRefresh = false;
+      if (status === "refresh" && sameTarget()) {
+        awaitedRefresh = true;
+        await refreshRemoteProjectAliases(deviceId, readAliases, isCurrent, true);
+      }
+      if (sameTarget()) {
+        if (create) onCreated?.(createdDirectory);
+        onClose();
+      }
+      if (status === "applied" || (status === "refresh" && !awaitedRefresh)) {
+        void refreshRemoteProjectAliases(deviceId, readAliases, isCurrent, true);
+      }
     } catch (caughtError) {
       if (mounted.current) {
         const message = caughtError instanceof Error ? caughtError.message : "";

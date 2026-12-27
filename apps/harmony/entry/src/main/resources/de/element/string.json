@@ -458,7 +458,7 @@
     },
     {
       "name": "notification_settings",
-      "value": "Sitzungsbenachrichtigungen"
+      "value": "Aufgaben- und Chatbenachrichtigungen"
     },
     {
       "name": "last_input",
@@ -2350,7 +2350,15 @@
     },
     {
       "name": "feedback_push_enabled",
-      "value": "Aufgabenmitteilungen sind aktiviert"
+      "value": "Aufgaben- und Chatbenachrichtigungen sind aktiviert"
+    },
+    {
+      "name": "feedback_push_task_only",
+      "value": "Aufgabenbenachrichtigungen sind aktiviert. Chatbenachrichtigungen sind nicht verfügbar."
+    },
+    {
+      "name": "feedback_push_chat_only",
+      "value": "Chatbenachrichtigungen sind aktiviert. Aufgabenbenachrichtigungen sind nicht verfügbar."
     },
     {
       "name": "feedback_push_signature",

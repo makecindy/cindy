@@ -334,3 +334,10 @@ test('status reads the snapshot after a failed drain without reconciling the pro
   await f.runtime.preflight(route);
   assert.equal(f.state.starts, 2);
 });
+
+test('reuseOnly preflight rejects when the server is stopped without starting it', async t => {
+  const f = await fixture(t);
+  f.runtime.onExecutorAttach({ id: 'first', pid: process.pid });
+  await assert.rejects(f.runtime.preflight(route, { reuseOnly: true }), /BUSY/);
+  assert.equal(f.state.starts, 0);
+});

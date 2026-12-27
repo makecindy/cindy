@@ -68,7 +68,6 @@ export interface AppDefaultModelChoice {
   efforts: string[];
   supportsFastMode: boolean;
   supportsUltrafastMode: boolean;
-  teammateOnly?: true;
   engine?: string;
   displayName?: string;
 }
@@ -530,16 +529,18 @@ async function customRouteModelChoices(
       if (!preview) return null;
     } else {
       const route = config.routes.find((item) => item.id === summary.id && !item.parent);
-      const first = route?.candidates.find((c) => !c.off && c.agentKind !== 'acp');
+      const first = route?.candidates.find((c) => !c.off);
       if (!first) return null;
-      preview = {
-        harness: first.agentKind === 'cc' ? 'claude' : first.agentKind === 'codex' ? 'codex' : 'pi',
+      const base = {
         providerId: first.providerId,
         ...(first.agentDeviceId ? { agentDeviceId: first.agentDeviceId } : {}),
         model: first.model,
         effort: first.effort ?? route?.effort ?? '',
-        fastMode: false,
+        fastMode: false as const,
       };
+      preview = first.agentKind === 'acp'
+        ? { harness: 'acp', ...base }
+        : { harness: first.agentKind === 'cc' ? 'claude' : first.agentKind, ...base };
     }
     const route: BotModelRoute = { ...preview, modelGroup: summary.id };
     return {
@@ -553,7 +554,6 @@ async function customRouteModelChoices(
       efforts: [],
       supportsFastMode: false,
       supportsUltrafastMode: false,
-      ...(route.harness === 'acp' ? { teammateOnly: true as const } : {}),
     };
   }));
   return results.filter((entry): entry is CustomRouteAppModelChoice => entry !== null);
@@ -594,8 +594,7 @@ export async function inspectAppDefaultModel(options: {
   }
   const state = await readLocalSelection({ includeLocations: options.includeLocations });
   const customChoices = options.includeCustomRoutes
-    ? (await customRouteModelChoices(state.inputs.providers, state.assertOwner))
-      .filter((entry) => !entry.teammateOnly && entry.route.harness !== 'acp')
+    ? await customRouteModelChoices(state.inputs.providers, state.assertOwner)
     : [];
   state.assertOwner();
   return {
@@ -818,9 +817,9 @@ export async function changeAppDefaultModel(
   let choice: AppDefaultModelChoice | undefined = state.available.find(item => item.id === id);
   if (!choice && isCustomRouteId && 'inputs' in state) {
     const custom = (await customRouteModelChoices(state.inputs.providers, state.assertOwner))
-      .find((item) => item.id === id && !item.teammateOnly && item.route.harness !== 'acp');
+      .find((item) => item.id === id);
     await assertCaller();
-    if (custom && custom.route.harness !== 'acp') {
+    if (custom) {
       choice = custom;
     }
   }

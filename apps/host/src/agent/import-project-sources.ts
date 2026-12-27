@@ -3,7 +3,12 @@ import { resolveClaudeProjectsRoot } from '../../../desktop/src/main/session-imp
 import { bindProjectDispatch } from './import-project-dispatch.js';
 import fs from 'node:fs';
 import path from 'node:path';
-import { assertProjectRootSync, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
+import {
+  assertProjectRootSync,
+  resolvePersistedProjectRootSync,
+  sameProjectRootIdentity,
+  type ProjectRootIdentity,
+} from '@cindy/maker-core/at-resources';
 import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
@@ -86,8 +91,12 @@ export function createHostImportProjectSources(ports: {
     return grant.root;
   };
   const pinProject = (dir: string) => {
-    const root = registeredRoot(dir);
-    return pinImportProjectDirectory(root, () => assertProjectRootSync(registeredRoot(dir)));
+    const persisted = registeredRoot(dir);
+    const live = resolvePersistedProjectRootSync(persisted);
+    return pinImportProjectDirectory(live, () => {
+      if (!sameProjectRootIdentity(registeredRoot(dir), persisted)) refused();
+      assertProjectRootSync(live);
+    });
   };
   function bindAttachment(file: string) {
     const write = capture().lease.assertCurrent;
@@ -98,15 +107,15 @@ export function createHostImportProjectSources(ports: {
     for (let dir = parent; dir !== path.dirname(dir); dir = path.dirname(dir)) ancestors.push(dir);
     const grant = readAtResourceRootGrants(ancestors).find(entry => !entry.attachmentScope);
     if (!grant) refused();
-    assertProjectRootSync(grant.root);
-    const pin = pinDirectory(grant.root.canonical, parent);
+    const liveRoot = resolvePersistedProjectRootSync(grant.root);
+    const pin = pinDirectory(liveRoot.canonical, parent);
     try {
       const name = path.join(pin.path, path.basename(file));
       const original = fs.lstatSync(name, { bigint: true });
       const checkedPath = () => {
         write();
-        assertProjectRootSync(registeredRoot(grant.project));
-        assertProjectRootSync(grant.root);
+        if (!sameProjectRootIdentity(registeredRoot(grant.project), grant.root)) refused();
+        assertProjectRootSync(liveRoot);
         const directory = fs.lstatSync(parent, { bigint: true });
         const current = fs.lstatSync(name, { bigint: true });
         if (fs.realpathSync.native(parent) !== parent || directory.dev !== pin.stat.dev || directory.ino !== pin.stat.ino ||
@@ -190,8 +199,13 @@ export function createHostImportProjectSources(ports: {
       releaseScheduler = bindProjectDispatch(deps.scheduler, directory => {
         const write = capture().lease.assertCurrent;
         write();
-        const root = registeredRoot(directory);
-        return pinImportProjectDirectory(root, () => { write(); assertProjectRootSync(registeredRoot(directory)); });
+        const persisted = registeredRoot(directory);
+        const live = resolvePersistedProjectRootSync(persisted);
+        return pinImportProjectDirectory(live, () => {
+          write();
+          if (!sameProjectRootIdentity(registeredRoot(directory), persisted)) refused();
+          assertProjectRootSync(live);
+        });
       });
       return loader;
     },

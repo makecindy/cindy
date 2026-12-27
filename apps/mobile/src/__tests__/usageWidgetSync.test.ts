@@ -182,7 +182,7 @@ describe('usage page computer selection', () => {
     const latest = { current: { readDeviceList, invoke: invoke as never, accountGeneration: 1, userId: 'user' } };
     await refreshUsageWidgets(latest, 1, () => true, { scope: 'auto' });
     await refreshUsageWidgets(latest, 1, () => true, { scope: 'all' });
-    expect(invoke.mock.calls.map(([id]) => id)).toEqual(['mac', 'new']);
+    expect(invoke.mock.calls.map(([id]) => id)).toEqual(['mac', 'pc', 'new']);
     const store = readUsageWidgetStore();
     expect(store?.computers.map(c => c.id).sort()).toEqual(['mac', 'new']);
     expect(store?.autoDeviceId).toBe('mac');
@@ -202,6 +202,8 @@ describe('usage page computer selection', () => {
     writeUsageWidgetStore({
       version: 2, accountId: 'user', autoDeviceId: 'c', computers: [], states: {},
     });
+    await refreshUsageWidgets(latest, 1, () => true, { scope: 'auto' });
+    expect(calls.splice(0)).toEqual(['c', 'a', 'b']);
     await refreshUsageWidgets(latest, 1, () => true, { scope: 'auto' });
     expect(calls.splice(0)).toEqual(['c']);
     expect(readUsageWidgetStore()?.computers.map(item => item.id)).toEqual(['a', 'b', 'c', 'sleep']);
@@ -237,7 +239,7 @@ describe('usage page computer selection', () => {
     expect(readUsageWidgetStore()?.autoDeviceId).toBeNull();
     expect(readUsageWidgetStore()?.states.pc?.kind).toBe('snapshot');
     await refreshUsageWidgets(latest, 1, () => true, { scope: 'auto' });
-    expect(calls).toEqual(['pc', 'mac', 'mini']);
+    expect(calls).toEqual(['pc', 'mac', 'mini', 'pc']);
     expect(readUsageWidgetStore()?.autoDeviceId).toBe('mini');
     expect(readUsageWidgetStore()?.states.pc?.kind).toBe('snapshot');
   });
