@@ -61,6 +61,7 @@ import {
   AgentNotAuthenticatedError,
   AgentStartupStoppedError,
   AgentStartupCleanupPendingError,
+  TurnDispatchRejectedError,
   TurnPermissionPolicyUnsupportedError,
   PINNED_SKILL_INVOCATION,
   ASYNC_QUESTION_ANSWER,
@@ -3267,6 +3268,21 @@ export class ClaudeCodeAgent extends BaseAgent {
     const bridgeStateActive = (): boolean =>
       queuedBridgeTurns > 0 || activeBridgeKind !== null || activeBridgeRewindResumeAt !== undefined;
     let q: Query;
+    const disconnectedQueries = new WeakSet<Query>();
+    function assertQueryAcceptsInput(): void {
+      if (disconnectedQueries.has(q)) throw new TurnDispatchRejectedError('Claude input queue is closed');
+    }
+    const userStopsInFlight = new WeakMap<Query, { count: number; recheck?: () => void }>();
+    function beginUserStop(query: Query): () => void {
+      const stops = userStopsInFlight.get(query) ?? { count: 0 };
+      stops.count++;
+      userStopsInFlight.set(query, stops);
+      return () => {
+        if (--stops.count) return;
+        userStopsInFlight.delete(query);
+        stops.recheck?.();
+      };
+    }
     const modelUsageStartsAtZeroQueries = new WeakSet<Query>();
     const resumedStartupQueries = new WeakSet<Query>();
     function restoreBridgeAutoCompactSnapshot(reason: string): void {
@@ -3450,7 +3466,7 @@ export class ClaudeCodeAgent extends BaseAgent {
     }
 
     function triggerAutoCompactIfNeeded(origin: 'idle' | 'bridge' = 'idle'): boolean {
-      if (closed || turnInFlight) return false;
+      if (closed || turnInFlight || disconnectedQueries.has(q)) return false;
       if (!autoCompactController?.shouldCompactNow()) return false;
       const snapshot = autoCompactController.getLatestSnapshot();
       const threshold = autoCompactController.getCurrentThresholdPct();
@@ -4404,6 +4420,14 @@ export class ClaudeCodeAgent extends BaseAgent {
                       ? () => this.deps.trackCcDebugFile?.(ccDebugFile, opts.sessionId) ?? (() => {})
                       : undefined,
                     onStderr: vo.onStderrLine as ((line: string) => void) | undefined,
+                    onStdoutEnd: () => disconnectedQueries.add(query),
+                    shouldTerminateAfterStdoutEnd: (recheck) => {
+                      if (closed || querySignal.aborted || canceledBridgeQueries.has(query)) return false;
+                      const stops = userStopsInFlight.get(query);
+                      if (!stops) return true;
+                      stops.recheck = recheck;
+                      return false;
+                    },
                     onExit: (observation) => {
                       if (checkoutExit) {
                         checkoutProcessExits.delete(checkoutExit.promise);
@@ -4418,7 +4442,9 @@ export class ClaudeCodeAgent extends BaseAgent {
                         abortRequested,
                         sessionId: opts.sessionId ?? null,
                       };
-                      if (signal !== null && !abortRequested) {
+                      if (observation.stdoutDisconnected) {
+                        log.warn('Claude Code process exited after stdout disconnected', details);
+                      } else if (signal !== null && !abortRequested) {
                         log.warn('Claude Code SDK process exited after an unrequested signal', details);
                       } else {
                         log.info('Claude Code SDK process exited', details);
@@ -6201,6 +6227,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         await replayRuntimeDrift(runtimeSnapshot, 'invalid resume rebuild');
         releaseGate();
         if (replayInput) {
+          assertQueryAcceptsInput();
           if (!inputQueue.push(replayInput)) throw new Error('fresh retry input queue rejected replay');
           armUpstreamResponseIdle();
         }
@@ -6542,6 +6569,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         ) {
           bridgeCompactQueued = await rebuildCancelledContinuationQuery(sendOpts?.signal);
         }
+        if (!pendingRewindTo && !activeBridgeRewindResumeAt) assertQueryAcceptsInput();
         const nextToolsDisabled = sendOpts?.toolsDisabled === true;
         if (turnInFlight && activeToolsDisabled !== nextToolsDisabled) {
           throw new Error('Cannot change the tool policy while a Claude turn is active.');
@@ -6821,6 +6849,7 @@ export class ClaudeCodeAgent extends BaseAgent {
             parent_tool_use_id: null,
             ...(sendOpts?.messageUuid ? { uuid: sendOpts.messageUuid } : {}),
           };
+          assertQueryAcceptsInput();
           const accepted = inputQueue.push(sdkInput);
           if (!accepted) {
             throw new Error('Claude input queue is closed');
@@ -6900,6 +6929,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           throw new Error('No active Claude turn to steer');
         }
         warnIfRemoteDesktopAttachment(message.content);
+        assertQueryAcceptsInput();
         const accepted = inputQueue.push({
           type: 'user',
           message: { role: 'user', content },
@@ -6942,9 +6972,11 @@ export class ClaudeCodeAgent extends BaseAgent {
         cancelIdleHostAutoCompact('host_auto_compact_graceful_stop');
         dismissAllPending('graceful_stop', 'deny');
         const wakeIds = runningWakeTaskIds();
-        const stopRequests = stopRunningWakeBackgroundTasks('graceful_stop');
+        const stoppingQuery = q;
+        const finishStop = beginUserStop(stoppingQuery);
         try {
-          await waitForGracefulStopStep(Promise.resolve().then(() => q.interrupt()), stopOpts?.signal);
+          const stopRequests = stopRunningWakeBackgroundTasks('graceful_stop');
+          await waitForGracefulStopStep(Promise.resolve().then(() => stoppingQuery.interrupt()), stopOpts?.signal);
           const { fulfilledWakeIds, rejectedWakeIds } = await waitForGracefulStopStep(
             settleWakeStopRequests(stopRequests),
             stopOpts?.signal,
@@ -6972,6 +7004,8 @@ export class ClaudeCodeAgent extends BaseAgent {
         } catch (error) {
           if (turnState.generation === generation) turnState.interruptRequested = false;
           throw error;
+        } finally {
+          finishStop();
         }
       },
 
@@ -7101,6 +7135,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         if (hasPendingSteeredInput) {
           stopRetiringQueries.add(abortingQuery);
         }
+        const finishStop = beginUserStop(abortingQuery);
         const ABORT_INTERRUPT_TIMEOUT_MS = 5_000;
         try {
           await Promise.race([
@@ -7188,6 +7223,8 @@ export class ClaudeCodeAgent extends BaseAgent {
             if (!sendInAcceptPhase) turnInFlight = false;
             log.warn('abort threw', { error: String(e) });
           }
+        } finally {
+          finishStop();
         }
       },
 
