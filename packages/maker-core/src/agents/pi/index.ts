@@ -98,6 +98,7 @@ import {
   PiManagedPackageMutationCancelledError,
   PiManagedPackageMutationFailedError,
   projectPiPackageCommandDiagnostic,
+  PiLocalSignInRequiredError,
   PiNativeProviderProxyNotReadyError,
   PiByomRouteAbsentError,
   TurnDispatchRejectedError,
@@ -2567,7 +2568,7 @@ export class PiAgent extends BaseAgent {
         });
         nativeEnv = resolved?.env ?? {};
       } catch (err) {
-        if (err instanceof PiNativeProviderProxyNotReadyError) throw err;
+        if (err instanceof PiNativeProviderProxyNotReadyError || err instanceof PiLocalSignInRequiredError) throw err;
         nativeResolveFailed = true;
         this.deps.logger.warn('pi resolvePiNativeProviders failed', {
           message: err instanceof Error ? err.message : String(err),
@@ -2646,9 +2647,7 @@ export class PiAgent extends BaseAgent {
           : ' (provider absent, or it no longer offers this model)'}; ` +
         'refusing to fall back to the Cindy gateway (would send prompts to the wrong endpoint).';
       if (!nativeResolveFailed && resolvePiNativeProviders && !nativeProviderForSource(opts.providerId)) {
-        if (selectedNativeAuthFiltered) {
-          throw new Error('[REMOTE_PROVIDER_UNSUPPORTED] This Pi provider requires a local sign-in. Choose another provider or start a local task.');
-        }
+        if (selectedNativeAuthFiltered) throw new PiLocalSignInRequiredError();
         throw new PiByomRouteAbsentError(opts.providerId, message);
       }
       throw new Error(message);

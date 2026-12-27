@@ -8,6 +8,7 @@ sources:
   - "apps/desktop/src/renderer/components/new-chat/useByokGroupQuota.ts"
   - "apps/desktop/src/renderer/components/settings/AddProviderWizard.tsx"
   - "apps/desktop/src/main/maker-host/pi-google-ai-ultra.desktop.ts"
+  - "apps/desktop/src/main/maker-host/pi-host.ts"
   - "packages/maker-core/src/agents/pi/index.ts"
   - "apps/desktop/src/renderer/components/settings/ProviderConnectionDialog.tsx"
   - "packages/model-providers/src/providerPresetOAuth.ts"
@@ -123,6 +124,6 @@ If the result is unexpected, check which account the task used and whether its d
 
 In **Settings → Model Providers**, select **Add provider**, then **Google AI Ultra (Pi)**. If Cindy detects an existing Ultra login in your local Pi configuration, choose **Use local Pi sign-in**. Otherwise, choose **Sign in** and finish Google authorization in your browser. In a new Pi task, pick one of the Ultra models.
 
-If a remote task says it can't use this provider, start a local Pi task on the computer where you signed in to Google AI Ultra or choose another provider for the remote task.
+Google AI Ultra uses a local Pi sign-in. If a task on another computer or over SSH says it can't use this provider, choose another provider or start a local Pi task on the computer where you signed in.
 
 Cindy reads the Ultra login from the Pi directory specified by `PI_CODING_AGENT_DIR`, or from `~/.pi/agent` by default. It stores a separate copy for the current Cindy profile. Cindy's Pi runtime refreshes that copy independently. If the authorization expires or you switch accounts in the CLI, open the connection again and import the intended login.
