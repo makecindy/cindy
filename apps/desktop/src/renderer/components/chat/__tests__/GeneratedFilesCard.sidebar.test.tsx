@@ -27,7 +27,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function renderDocument(name: string, entry: 'card' | 'link') {
+function renderDocument(name: string, entry: 'card' | 'related' | 'link') {
   const path = '/work/' + name;
   const resolved = { status: 'unique', candidates: [path], kind: 'file' };
   vi.stubGlobal('electronAPI', {
@@ -35,6 +35,7 @@ function renderDocument(name: string, entry: 'card' | 'link') {
     fsBrowse: { statPath: async () => ({ kind: 'file', birthtimeMs: 1001, mtimeMs: 1001 }) },
     resolvePath: async () => resolved,
     resolvePathBatch: async () => ({ [path]: resolved }),
+    readTextFilePreview: async () => ({ success: true, data: 'x = 1', size: 5 }),
     fileBrowser: {
       readFile: async () => ({ ok: false, code: 'BINARY_FILE' }),
       stat: async () => ({ relPath: name, size: 1024, type: 'file', mtimeMs: 1001 }),
@@ -46,7 +47,7 @@ function renderDocument(name: string, entry: 'card' | 'link') {
       <Tooltip.Provider>
         <LinkOpenSection />
         <ChatSessionFileProvider value={{ sessionId: 's', workingDir: '/work', origin: { kind: 'local' } }}>
-          {entry === 'card' ? (
+          {entry !== 'link' ? (
             <GeneratedFilesCard
               renderItemKey="files"
               botArtifacts
@@ -78,13 +79,21 @@ it.each([
   ['book.epub', 'link'],
   ['archive.zip', 'card'],
   ['archive.zip', 'link'],
-  ['data.sqlite', 'card'],
+  ['data.sqlite', 'related'],
   ['data.sqlite', 'link'],
+  ['app.py', 'related'],
+  ['app.py', 'link'],
+  ['main.js', 'related'],
+  ['main.js', 'link'],
+  ['run.sh', 'related'],
+  ['run.sh', 'link'],
+  ['script.rb', 'related'],
+  ['script.rb', 'link'],
 ] as const)('opens %s from the %s in the project file tab when requested', async (name, entry) => {
   renderDocument(name, entry);
   const media = screen.getByRole('radiogroup', { name: i18n.t('settings.linkOpen.preview.ariaLabel') });
   fireEvent.click(within(media).getByRole('radio', { name: i18n.t('settings.linkOpen.preview.options.sidebar') }));
-  if (entry === 'card' && name === 'data.sqlite') {
+  if (entry === 'related') {
     fireEvent.click(await screen.findByRole('button', { name: i18n.t('chat.generatedFiles.relatedFiles', { count: 1 }) }));
   }
   fireEvent.click(await screen.findByRole('button', { name: label => label.includes(name) }));

@@ -1,6 +1,8 @@
+import { attachmentPreviewKind } from '@cindy/maker-shared/attachment-preview';
 import { useSidebarTargetSessionId } from '@/features/cc-agent/embeddedSessionNavigation';
 import { isDroppedFilePreviewSupported } from '@/features/right-sidebar/plugins/file-browser/dropExternalFile';
 import { isSafetyDowngradedAttachment } from '@/lib/chatAttachmentSave';
+import { basename } from '@/lib/utils';
 import { isCindyPackageFilePath } from '../../../shared/cindyFile';
 import { toWorkdirRel } from '../../../shared/workdirPath';
 import { useChatSessionFile, type ChatSessionFileContextValue } from './ChatSessionFileContext';
@@ -19,15 +21,12 @@ export function resolveSidebarFileTarget({
   name: string;
   localPath: string | null;
 }): { target: string; rel: string | null; localPath: string | null } | null {
-  if (
-    !target ||
-    !ctx.workingDir ||
-    isCindyPackageFilePath(filePath) ||
-    isSafetyDowngradedAttachment({ name, path: filePath })
-  ) {
-    return null;
-  }
+  if (!target || !ctx.workingDir || isCindyPackageFilePath(filePath)) return null;
   const rel = target === ctx.sessionId ? toWorkdirRel(ctx.workingDir, filePath) : null;
+  if (isSafetyDowngradedAttachment({ name, path: filePath })) {
+    // Project scripts can be viewed as text without opening an attachment or its cached copy.
+    if (!rel || name !== basename(rel) || attachmentPreviewKind(rel) !== 'text') return null;
+  }
   if (!rel && (!localPath || !isDroppedFilePreviewSupported(localPath))) return null;
   return { target, rel, localPath };
 }
