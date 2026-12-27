@@ -311,6 +311,74 @@ test('a check against the reserve does not settle for an older reading another c
   source.close();
 });
 
+test('a check of a linked login never settles for a read that began before another program replaced the login', async () => {
+  for (const provider of ['anthropic', 'openai'] as const) {
+    let who = 'a@example.invalid';
+    let logins = 0;
+    const keyOf = (identity: string) => `${identity}|workspace-1`;
+    const quota = deferred<undefined>();
+    const asked = deferred<void>();
+    const second = deferred<void>();
+    const secondStarted = deferred<void>();
+    const source = createHostSubscriptionAccountFacts({
+      pool: () => ({ ...defaultPool(), accounts: [{ ...DEFAULT_SUBSCRIPTION_ACCOUNT, id: 'acct', linkedLogin: { directory: '/fake', identity: 'a@example.invalid',
+        ...(provider === 'openai' ? { accountKey: keyOf('a@example.invalid') } : {}) } }] }),
+      defaultBound: () => true, signingIn: () => false,
+      async readAuth() {
+        const seen = { authenticated: true, identity: who, ...(provider === 'openai' ? { accountKey: keyOf(who) } : {}) };
+        if (++logins === 2) { secondStarted.resolve(); await second.promise; }
+        return seen;
+      },
+      async readUsage() { asked.resolve(); return quota.promise; },
+      async readModels() { return undefined; },
+      unreachable: () => false,
+    }, { owner: () => 'owner-a', held: () => false, holdGeneration: () => 0, now: () => START });
+
+    const background = source.facts(provider, 'acct', ok);
+    await asked.promise;
+    who = 'b@example.invalid';
+    const checks = [source.facts(provider, 'acct', ok, true), source.facts(provider, 'acct', ok, true)];
+    quota.resolve(undefined);
+    await secondStarted.promise;
+    who = 'a@example.invalid';
+    const last = source.facts(provider, 'acct', ok, true);
+    second.resolve();
+
+    assert.equal((await background)?.authenticated, true, provider);
+    for (const check of checks) assert.deepEqual(await check, { authenticated: false, identity: 'a@example.invalid' }, provider);
+    assert.equal((await last)?.authenticated, true, `${provider}: a check made after that read began gets its own`);
+    assert.equal(logins, 3, `${provider}: checks waiting together share one new read`);
+    source.close();
+  }
+});
+
+test('a check waiting its turn starts no login read once the desktop app holds the profile', async () => {
+  for (const [fresh, reservePercent] of [[true, 0], [false, 10]] as const) {
+    const s = { held: false, hold: 0, logins: 0 };
+    const quota = deferred<undefined>();
+    const asked = deferred<void>();
+    const source = createHostSubscriptionAccountFacts({
+      pool: () => ({ ...defaultPool(), accounts: [{ ...DEFAULT_SUBSCRIPTION_ACCOUNT, id: 'acct' }] }),
+      defaultBound: () => true, signingIn: () => false,
+      async readAuth() { s.logins++; return { authenticated: true, identity: 'a@example.invalid', accountKey: 'a@example.invalid|workspace-1' }; },
+      async readUsage() { asked.resolve(); return quota.promise; },
+      async readModels() { return undefined; },
+      unreachable: () => false,
+    }, { owner: () => 'owner-a', held: () => s.held, holdGeneration: () => s.hold, now: () => START });
+
+    const background = assert.rejects(source.facts('openai', 'acct', ok), refused);
+    await asked.promise;
+    const waiting = assert.rejects(source.facts('openai', 'acct', ok, fresh, reservePercent), refused);
+    s.held = true;
+    s.hold = 1;
+    quota.resolve(undefined);
+    await Promise.all([background, waiting]);
+
+    assert.equal(s.logins, 1, fresh ? 'fresh check' : 'reserve check');
+    source.close();
+  }
+});
+
 test('hold, owner change and close drop cached facts and discard a read in flight', async t => {
   const dir = path.join(os.tmpdir(), `facts-d-${randomUUID()}`);
   fs.mkdirSync(dir, { recursive: true });

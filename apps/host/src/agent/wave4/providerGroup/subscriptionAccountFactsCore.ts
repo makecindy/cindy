@@ -73,7 +73,7 @@ type Settled = Omit<HostSubscriptionAccountFacts, 'signingIn' | 'usage' | 'model
 
 interface Stamp { owner: string; hold: number; epoch: number; account: number }
 
-interface Flight { stamp: Stamp; reservePercent: number; promise: Promise<Entry | null> }
+interface Flight { stamp: Stamp; reservePercent: number; willRead: boolean; promise: Promise<Entry | null> }
 
 interface Entry {
   facts: Omit<HostSubscriptionAccountFacts, 'signingIn'>;
@@ -265,21 +265,22 @@ export function createHostSubscriptionAccountFacts(
     if (last !== undefined && last !== mark) emit({ provider, accountId, reason: 'account-switch' });
   }
 
-  function flight(provider: SubscriptionProvider, accountId: string, key: string, reservePercent: number): Flight {
+  function flight(provider: SubscriptionProvider, accountId: string, key: string, fresh: boolean, reservePercent: number): Flight {
     const pending = flights.get(key);
     const joinable = pending && current(key, pending.stamp) ? pending : undefined;
-    if (joinable && joinable.reservePercent >= reservePercent) return joinable;
+    if (joinable && (!fresh || joinable.willRead) && joinable.reservePercent >= reservePercent) return joinable;
     const stamp = stampOf(key);
     const latest = async () => {
       const entry = joinable && await joinable.promise;
-      return entry && current(key, stamp) && !usageDue(provider, entry, reservePercent) ? entry
-        : read(provider, accountId, key, stamp, reservePercent);
+      if (!fresh && entry && current(key, stamp) && !usageDue(provider, entry, reservePercent)) return entry;
+      next.willRead = false;
+      return joinable && !current(key, stamp) ? null : read(provider, accountId, key, stamp, reservePercent);
     };
-    const promise = latest().then(entry => {
+    const next: Flight = { stamp, reservePercent, willRead: fresh && !!joinable, promise: Promise.resolve(null) };
+    const promise = next.promise = latest().then(entry => {
       if (entry && current(key, stamp)) settle(provider, accountId, key, entry);
       return entry;
     });
-    const next = { stamp, reservePercent, promise };
     flights.set(key, next);
     void promise.finally(() => { if (flights.get(key) === next) flights.delete(key); }).catch(() => {});
     return next;
@@ -301,7 +302,7 @@ export function createHostSubscriptionAccountFacts(
       const cached = cache.get(key);
       if (!fresh && cached && current(key, cached.stamp) && now() - cached.at < cached.ttl && !usageDue(provider, cached, reservePercent)) return withSigningIn(provider, accountId, cached.facts);
       for (let attempt = 0; attempt < 2; attempt++) {
-        const { stamp, promise } = flight(provider, accountId, key, reservePercent);
+        const { stamp, promise } = flight(provider, accountId, key, fresh, reservePercent);
         const entry = await promise;
         check();
         live();
