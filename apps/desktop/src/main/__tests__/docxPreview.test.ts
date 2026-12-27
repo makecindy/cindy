@@ -312,12 +312,33 @@ describe('readDocxPreview', () => {
     ]);
   });
 
+  it('starts and restarts levels at zero when w:start is omitted', async () => {
+    const numberingXml = `<w:numbering>
+      <w:abstractNum w:abstractNumId="1">
+        <w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>
+        <w:lvl w:ilvl="1"><w:numFmt w:val="decimal"/><w:lvlText w:val="%1.%2."/></w:lvl>
+      </w:abstractNum>
+      <w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>
+    </w:numbering>`;
+    const body = [0, 1, 1, 0, 1].map((level) =>
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="${level}"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Item</w:t></w:r></w:p>`,
+    ).join('');
+    const data = await parseDocxBuffer(await buildZip({
+      'word/document.xml': `<w:document><w:body>${body}</w:body></w:document>`,
+      'word/numbering.xml': numberingXml,
+    }));
+    expect(data.numberingIncomplete).toBeUndefined();
+    expect(data.blocks.map((block) => block.kind === 'listItem' && block.marker)).toEqual([
+      '0.', '0.0.', '0.1.', '1.', '1.0.',
+    ]);
+  });
+
   it.each(['bullet', 'none'])('restarts decimal children under a new %s parent unless disabled', async (format) => {
     const numberingXml = `<w:numbering>
       <w:abstractNum w:abstractNumId="1">
         <w:lvl w:ilvl="0"><w:numFmt w:val="${format}"/></w:lvl>
-        <w:lvl w:ilvl="1"><w:numFmt w:val="decimal"/><w:lvlText w:val="%2."/></w:lvl>
-        <w:lvl w:ilvl="2"><w:numFmt w:val="decimal"/><w:lvlRestart w:val="0"/><w:lvlText w:val="%3)"/></w:lvl>
+        <w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%2."/></w:lvl>
+        <w:lvl w:ilvl="2"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlRestart w:val="0"/><w:lvlText w:val="%3)"/></w:lvl>
       </w:abstractNum>
       <w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>
     </w:numbering>`;
@@ -579,6 +600,37 @@ describe('readDocxPreview', () => {
     ]);
   });
 
+  it('skips deleted cells in outer and nested tables without counting them or dropping historical revisions', async () => {
+    const item = (text: string) =>
+      `<w:p><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+    const documentXml = `<w:document><w:body>
+      <w:tbl><w:tr>
+        <w:tc><w:tcPr><w:cellDel w:id="1"/></w:tcPr>${item('Removed')}</w:tc>
+        <w:tc>
+          <w:tcPr><w:tcPrChange w:id="2"><w:tcPr><w:cellDel w:id="3"/></w:tcPr></w:tcPrChange></w:tcPr>
+          ${item('Kept')}
+          <w:tbl><w:tr>
+            <w:tc><w:tcPr><w:cellDel w:id="4"/></w:tcPr>${item('Removed nested')}</w:tc>
+            <w:tc><w:p><w:r><w:t>Nested</w:t></w:r></w:p></w:tc>
+          </w:tr></w:tbl>
+          <w:p/>
+        </w:tc>
+      </w:tr></w:tbl>
+      ${item('After')}
+    </w:body></w:document>`;
+    const data = await parseDocxBuffer(await buildZip({
+      'word/document.xml': documentXml,
+      'word/numbering.xml': `<w:numbering>
+        <w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>
+        <w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>
+      </w:numbering>`,
+    }));
+    expect(data.blocks).toEqual([
+      { kind: 'table', rows: [['1. Kept\nNested']] },
+      { kind: 'listItem', ordered: true, level: 0, text: 'After', marker: '2.' },
+    ]);
+  });
+
   it('ignores old paragraph properties inside w:pPrChange', async () => {
     const documentXml = `<w:document><w:body>
       <w:p>
@@ -635,8 +687,8 @@ describe('readDocxPreview', () => {
       </w:styles>`,
       'word/numbering.xml': `<w:numbering>
         <w:abstractNum w:abstractNumId="7">
-          <w:lvl w:ilvl="0"><w:pStyle w:val="Heading1"/><w:lvlText w:val="%1."/></w:lvl>
-          <w:lvl w:ilvl="1"><w:pStyle w:val="Heading2"/><w:lvlText w:val="%1.%2."/></w:lvl>
+          <w:lvl w:ilvl="0"><w:start w:val="1"/><w:pStyle w:val="Heading1"/><w:lvlText w:val="%1."/></w:lvl>
+          <w:lvl w:ilvl="1"><w:start w:val="1"/><w:pStyle w:val="Heading2"/><w:lvlText w:val="%1.%2."/></w:lvl>
         </w:abstractNum>
         <w:num w:numId="4"><w:abstractNumId w:val="7"/></w:num>
       </w:numbering>`,

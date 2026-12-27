@@ -464,20 +464,27 @@ function isDeletedTableRow(rawRowXml: string): boolean {
   return /<w:del(?=[\s/>])/.test(currentTrPr);
 }
 
-function removeDeletedTableRows(xml: string): string {
-  const pattern = /<w:tr(?=[\s/>])/g;
+function isDeletedTableCell(cellXml: string): boolean {
+  const properties = directElementContent(cellXml, 'tcPr', { onlyFirst: true });
+  return properties !== null && directElementContent(properties, 'cellDel') !== null;
+}
+
+function removeDeletedTableRowsAndCells(xml: string): string {
+  const pattern = /<w:(tr|tc)(?=[\s/>])/g;
   let result = '';
   let cursor = 0;
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(xml))) {
     if (match.index < cursor) continue;
-    const range = findElementRange(xml, match.index, 'tr');
+    const tag = match[1];
+    const range = findElementRange(xml, match.index, tag);
     if (!range) throwIpcError('INVALID_PARAMS', 'Document XML is malformed');
     result += xml.slice(cursor, match.index);
-    const rowContent = xml.slice(range.contentStart, range.contentEnd);
-    if (!isDeletedTableRow(rowContent)) {
+    const content = xml.slice(range.contentStart, range.contentEnd);
+    const deleted = tag === 'tr' ? isDeletedTableRow(content) : isDeletedTableCell(content);
+    if (!deleted) {
       result += xml.slice(match.index, range.contentStart);
-      result += removeDeletedTableRows(rowContent);
+      result += removeDeletedTableRowsAndCells(content);
       result += xml.slice(range.contentEnd, range.end);
     }
     cursor = range.end;
@@ -576,7 +583,7 @@ function readParagraphStyleId(xml: string): string {
 function parseNumberingLevel(lvlContent: string): NumberingLevel {
   const paragraphStyleId = readParagraphStyleId(lvlContent);
   const startMatch = /<w:start\b[^>]*\bw:val=(["'])(-?\d+)\1/.exec(lvlContent);
-  const start = startMatch ? parseNonNegativeInt(startMatch[2]) : 1;
+  const start = startMatch ? parseNonNegativeInt(startMatch[2]) : 0;
   const numFmtMatch = /<w:numFmt\b[^>]*\bw:val=(["'])([^"']*)\1/.exec(lvlContent);
   const numFmt = numFmtMatch ? numFmtMatch[2].trim() : 'decimal';
   const lvlTextMatch = /<w:lvlText\b[^>]*\bw:val=(["'])([^"']*)\1/.exec(lvlContent);
@@ -989,7 +996,7 @@ function parseTable(tblContent: string, ctx: ParseContext): string[][] {
     rowPattern.lastIndex = rowRange.end;
     const rawRowXml = tblContent.slice(rowRange.contentStart, rowRange.contentEnd);
     if (isDeletedTableRow(rawRowXml)) continue;
-    const rowXml = stripIgnoredElements(removeDeletedTableRows(rawRowXml), true);
+    const rowXml = stripIgnoredElements(removeDeletedTableRowsAndCells(rawRowXml), true);
     const cells: string[] = [];
     const cellPattern = /<w:tc(?=[\s/>])/g;
     let cellCursor = 0;
