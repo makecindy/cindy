@@ -7,9 +7,9 @@ import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/cl
 import { upsertRecentWorkdir } from '../../../desktop/src/main/localDb/ipc/recentWorkdirsCore.js';
 import { botProfiles } from '../../../desktop/src/main/localDb/schema.js';
 import { validateExistingLocalProjectDirectory, validateLocalProjectDirectory } from '../../../desktop/src/main/projectDirectoryRoot.js';
-import { setProjectHidden } from '../../../desktop/src/main/sidebarSettingsStoreCore.js';
+import { loadSidebarSettingsSnapshot, setProjectHidden } from '../../../desktop/src/main/sidebarSettingsStoreCore.js';
 import { captureOfficialManager } from '../../../desktop/src/main/hook-control/officialBindingControlCore.js';
-import { readImProjectCatalogInTransaction } from '../../../desktop/src/main/hook-control/projectCatalogCore.js';
+import { readImProjectCatalog, readImProjectCatalogInTransaction } from '../../../desktop/src/main/hook-control/projectCatalogCore.js';
 import { planProjectWorkspaces, releasedProjectNames } from '../../../desktop/src/main/hook-control/projectWorkspaces.js';
 import type { createHostOfficialTelegramConnection } from '../official-telegram-connection.js';
 import type { HostIpcBinding } from '../ipc-bindings/index.js';
@@ -104,11 +104,12 @@ export function createOfficialHookSettingsAdapter(ports: OfficialHookSettingsPor
               let settle: ((committed: boolean) => void) | undefined;
               try {
                 commit(member => {
-                  const projects = readImProjectCatalogInTransaction(member, hiddenKeys);
+                  const catalog = readImProjectCatalogInTransaction(member, hiddenKeys);
                   const state = withWriter(() => store.get());
                   if (JSON.stringify(state.workspaces) !== JSON.stringify(initial.workspaces)) throw unavailable();
-                  const current = { workspaces: state.workspaces, retired: state.retiredWorkspaces ?? {} };
-                  const plan = planProjectWorkspaces({ current: current.workspaces, retired: current.retired, projects });
+                  const current = { workspaces: state.workspaces, retired: state.retiredWorkspaces ?? {}, removed: state.removedProjects ?? {} };
+                  const plan = planProjectWorkspaces({ current: current.workspaces, retired: current.retired, removed: current.removed,
+                    projects: catalog.projects, isHidden: catalog.isRemoved, change: { directory, removed: false } });
                   const releasedNames = plan.changed ? releasedProjectNames(current, plan) : [];
                   if (plan.changed || !state.projectCatalogMigrated) withWriter(() => store.applyProjectWorkspaces(plan), receipt => { settle = receipt; });
                   change = { mappingChanged: plan.mappingChanged, releasedNames };
@@ -136,6 +137,18 @@ export function createOfficialHookSettingsAdapter(ports: OfficialHookSettingsPor
       }
       return;
     };
+    const removeProjectFromIm = async (directory: string) => {
+      const catalog = await readImProjectCatalog(() => loadSidebarSettingsSnapshot().hiddenProjectKeys);
+      check();
+      if (!catalog?.isCurrent()) throw unavailable();
+      const state = withWriter(() => store.get());
+      const current = { workspaces: state.workspaces, retired: state.retiredWorkspaces ?? {}, removed: state.removedProjects ?? {} };
+      const plan = planProjectWorkspaces({ current: current.workspaces, retired: current.retired, removed: current.removed,
+        projects: catalog.projects, isHidden: catalog.isRemoved, change: { directory, removed: true } });
+      if (!plan.changed) return;
+      withWriter(() => store.applyProjectWorkspaces(plan));
+      connection.projectsChanged({ mappingChanged: plan.mappingChanged, releasedNames: releasedProjectNames(current, plan) });
+    };
     const run = async () => {
       check();
       const scopedStore = {
@@ -157,6 +170,7 @@ export function createOfficialHookSettingsAdapter(ports: OfficialHookSettingsPor
         },
         registerProject: register,
         syncProjectWorkspaces: syncRegisteredProject,
+        removeProjectFromIm,
         broadcast(view) { check(); ports.publish(view); },
       });
       const result = await withWriter(() => bindings[name](args, ctx));

@@ -2,13 +2,14 @@ import path from 'node:path';
 import { and, desc, eq, exists, inArray, isNull, not, or, sql } from 'drizzle-orm';
 
 import { HOOK_CHAT_WORKSPACE_ALIAS } from '../../../shared/hookControlIpc.js';
-import { isImChatSettingsChannel } from '../../../shared/imChatSettings.js';
+import { IM_CHAT_DM_KEY, isImChatSettingsChannel } from '../../../shared/imChatSettings.js';
 import { IM_DEFAULT_SETTINGS_CHANNELS, type ImDefaultSettingsChannel } from '../../../shared/imDefaultSettings.js';
 import {
   IM_EXISTING_TASKS_MAX,
   type ImExistingTask,
   type ImExistingTasksFollowResult,
   type ImExistingTasksView,
+  type ImProjectUse,
 } from '../../../shared/imExistingTasks.js';
 import { getManagedWorktreeBasePath } from '../../../shared/managedWorktreePaths.js';
 import type { SessionSource } from '../../../shared/sessionSource.js';
@@ -36,8 +37,10 @@ import {
   readSessionPendingRoute,
 } from './channelDefaultRouteSync.js';
 import { imChatProjectDefaults, imChatRouteOverride } from './chatOverrides.js';
+import { listImChatSettings } from './chatSettingsStore.js';
+import { imChatSource } from './chatSources.js';
 import { getImProjectPorts, imProjectAliasForDir, personalChannelProjectDefaults } from './imProjectPorts.js';
-import { isPersonalChannel } from './personalChannelStore.js';
+import { isPersonalChannel, PERSONAL_CHANNELS, readPersonalChannelChoice } from './personalChannelStore.js';
 import { peekImRuntimePorts } from './runtimePorts.js';
 
 const log = createLogger('im:existing-tasks');
@@ -157,8 +160,27 @@ async function readTasks(dbClient: ReturnType<typeof getDbClient>): Promise<Arra
   })));
 }
 
+function readProjectUses(): ImProjectUse[] {
+  return PERSONAL_CHANNELS.flatMap((channel) => {
+    const { projectDir, companionBotId } = readPersonalChannelChoice(channel);
+    if (companionBotId) return [];
+    const uses: ImProjectUse[] = [];
+    const channelProject = projectDir && imProjectAliasForDir(projectDir);
+    if (channelProject) uses.push({ workspace: channelProject, channel, scope: 'default', name: null });
+    const botId = isImChatSettingsChannel(channel) ? imChatSource(channel)?.botId() : null;
+    if (!isImChatSettingsChannel(channel) || !botId) return uses;
+    for (const { chatId, settings } of listImChatSettings(channel, botId)) {
+      const workspace = settings.projectDir && imProjectAliasForDir(settings.projectDir);
+      if (!workspace) continue;
+      const dm = chatId === IM_CHAT_DM_KEY;
+      uses.push({ workspace, channel, scope: dm ? 'dm' : 'chat', name: dm ? null : settings.name });
+    }
+    return uses;
+  });
+}
+
 export async function listImExistingTasks(): Promise<ImExistingTasksView> {
-  return { tasks: (await readTasks(getDbClient())).map(({ task }) => task) };
+  return { tasks: (await readTasks(getDbClient())).map(({ task }) => task), projectUses: readProjectUses() };
 }
 
 export async function followImDefaultsForTasks(

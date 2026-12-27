@@ -5479,6 +5479,9 @@ interface ElectronAPI {
     addProject: (
       directory: string,
     ) => Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;
+    removeProject?: (
+      directory: string,
+    ) => Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;
     /** Official X assignment, compared with the caller's last observed value. */
     setXCompanion: (botId: string | null, expectedBotId: string | null) =>
       Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;

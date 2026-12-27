@@ -42,6 +42,7 @@ export interface SlackHookConfigState {
   urlOverride: string | null;
   workspaces: Record<string, string>;
   retiredWorkspaces?: Record<string, string>;
+  removedProjects?: Record<string, string>;
   projectCatalogMigrated?: boolean;
   bindingsCache: HookBindingCacheEntry[];
   lifecycleAnnouncementOverride: boolean | null;
@@ -164,6 +165,7 @@ export interface SlackHookStore {
   applyProjectWorkspaces(plan: {
     workspaces: Record<string, string>;
     retired: Record<string, string>;
+    removed?: Record<string, string>;
     renames: ReadonlyArray<{ from: string; to: string }>;
   }): SlackHookConfigState;
   markProjectCatalogMigrated(): SlackHookConfigState;
@@ -245,6 +247,7 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
     urlOverride: string | null;
     workspaces: Record<string, string>;
     retiredAliases?: Record<string, string>;
+    removedProjects?: Record<string, string>;
     projectCatalogMigrated?: boolean;
     accounts: Record<string, AccountState>;
     legacyAccount?: AccountState;
@@ -583,11 +586,13 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
           }
         }
         const retiredAliases = parseWorkspaces(row.retiredAliases, MAX_RETIRED_WORKSPACES);
+        const removedProjects = parseWorkspaces(row.removedProjects);
         return {
           version: 2,
           urlOverride,
           workspaces,
           ...(Object.keys(retiredAliases).length > 0 ? { retiredAliases } : {}),
+          ...(Object.keys(removedProjects).length > 0 ? { removedProjects } : {}),
           ...(row.projectCatalogMigrated === true ? { projectCatalogMigrated: true } : {}),
           accounts,
           ...(row.legacyAccount !== undefined
@@ -710,6 +715,7 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
       urlOverride: document.urlOverride,
       workspaces: { ...document.workspaces },
       retiredWorkspaces: { ...(document.retiredAliases ?? {}) },
+      removedProjects: { ...(document.removedProjects ?? {}) },
       projectCatalogMigrated: document.projectCatalogMigrated === true,
       bindingsCache: account.slack.bindingsCache.map((entry) => ({ ...entry })),
       lifecycleAnnouncementOverride: account.slack.lifecycleAnnouncementOverride,
@@ -880,6 +886,11 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
       const retired = parseWorkspaces(plan.retired, MAX_RETIRED_WORKSPACES);
       if (Object.keys(retired).length > 0) current.document.retiredAliases = retired;
       else delete current.document.retiredAliases;
+      if (plan.removed) {
+        const removed = parseWorkspaces(plan.removed);
+        if (Object.keys(removed).length > 0) current.document.removedProjects = removed;
+        else delete current.document.removedProjects;
+      }
       pruneStaleDefaultWorkspaces(current.document);
       writeDocument(current.document);
       return viewOf(current.document, current.fingerprint);

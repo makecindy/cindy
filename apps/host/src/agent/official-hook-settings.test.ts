@@ -91,7 +91,7 @@ async function fixture(t: TestContext, productionLease = false) {
   return { profile, notifications, store, manager, raw, flags, file, call, routes, sent, team, transports, checks, toolRequest };
 }
 
-test('ten official actions update the live manager, account file and project database', async t => {
+test('official actions update the live manager, account file and project database', async t => {
   const f = await fixture(t);
   assert.deepEqual(Object.keys(f.routes).sort(), [...IM_OFFICIAL_CHANNELS].sort());
   await f.call(keys.GET);
@@ -124,8 +124,18 @@ test('ten official actions update the live manager, account file and project dat
   assert.equal(f.store.get().workspaces.project, normalizedProject);
   await f.call(keys.SET_PROVIDER_DEFAULT_WORKSPACE, { provider: 'telegram', alias: 'project' });
   assert.equal(f.store.get().telegramDefaultWorkspace, 'project');
+  await f.call(keys.REMOVE_PROJECT, { directory: project });
+  assert.deepEqual(f.store.get().workspaces, {});
+  assert.deepEqual(f.store.get().removedProjects, { project: normalizedProject });
+  assert.equal(f.store.get().telegramDefaultWorkspace, null);
+  assert.equal(f.raw.prepare('SELECT path FROM recent_workdirs').pluck().get(), normalizedProject);
+  const { loadSidebarSettingsSnapshot } = await import('../../../desktop/src/main/sidebarSettingsStoreCore.js');
+  assert.deepEqual(loadSidebarSettingsSnapshot().hiddenProjectKeys, []);
+  await f.call(keys.ADD_PROJECT, { directory: project });
+  assert.equal(f.store.get().workspaces.project, normalizedProject);
+  assert.deepEqual(f.store.get().removedProjects, {});
   assert.ok(f.notifications.includes('project') && f.notifications.includes('companion'));
-  assert.equal(f.checks.length, 10);
+  assert.equal(f.checks.length, 12);
   assert.ok(f.checks.every(check => check()));
   f.flags.generation++;
   assert.ok(f.checks.every(check => check()));
