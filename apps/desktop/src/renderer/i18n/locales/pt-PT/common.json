@@ -40,7 +40,8 @@
     "HANDOVER_UNVERIFIED": "O Cindy não conseguiu verificar a pasta do perfil ou o serviço em segundo plano. Mantém os ficheiros, verifica a localização e envia o código abaixo ao suporte.",
     "HOST_OFFLINE": "Não foi possível ligar ao serviço em segundo plano do Cindy. Inicia o serviço neste computador e abre o Cindy.",
     "HOST_BUSY": "O serviço em segundo plano do Cindy está a iniciar ou ocupado. Tenta novamente dentro de instantes. Se continuar sem responder, envia o código abaixo ao suporte.",
-    "HANDOVER_PENDING": "A transferência do perfil ficou incompleta. Inicia a mesma versão ou uma versão mais recente do serviço em segundo plano do Cindy para continuar. Não voltes à versão anterior nem apagues ficheiros manualmente."
+    "HANDOVER_PENDING": "A transferência do perfil ficou incompleta. Inicia a mesma versão ou uma versão mais recente do serviço em segundo plano do Cindy para continuar. Não voltes à versão anterior nem apagues ficheiros manualmente.",
+    "ROUTINES_WAITING": "Alguns Amigos ainda têm rotinas antigas que não foram convertidas em automatizações, por isso o Cindy não mudou para o serviço em segundo plano. As tuas rotinas e dados continuam intactos. Abre o Cindy de novo para tentar outra vez. Se a mensagem voltar a aparecer, envia ao suporte os nomes dos Amigos indicados abaixo."
   },
   "antigravityVerification": {
     "title": "Valide a sua Conta Google",
@@ -15296,6 +15297,7 @@
       "doneCount_other": "{{count}} concluídos",
       "recentTasks": "Tarefas recentes",
       "silentTasks": "Tarefas silenciosas",
+      "channelSessions": "Tarefas de mensagens",
       "activeTasksHint": "Ver o resultado não conclui a tarefa.",
       "unread": "Resultado não lido",
       "outputs": "Resultados",
@@ -16190,6 +16192,8 @@
         "threadRecent": "Mensagens recentes do tópico",
         "threadNew": "Mensagens novas do tópico",
         "replyingTo": "Em resposta a «{{name}}»: {{text}}",
+        "skippedEmptyFile": "Ficheiro vazio ignorado",
+        "skippedOversizedFile": "Ficheiro ignorado por exceder o limite de tamanho",
         "filesUnavailable": "Algumas ligações apontam para pastas ou ficheiros vazios ou que já não existem. Esses itens não foram anexados.",
         "filesOutsideWorkingDir": "Os ficheiros fora do diretório de trabalho não foram anexados.",
         "modelFallback": "O modelo predefinido não está definido ou não pode ser utilizado, por isso foi substituído por {{model}} no computador de execução.",
@@ -17095,6 +17099,7 @@
       "switchDescription": "A partir de agora, {{name}} é executado em «{{device}}», juntamente com o histórico da conversa. Os diretórios de trabalho, as ligações e os ficheiros locais permanecem no computador onde estão.",
       "switchAction": "Mover para «{{device}}»",
       "switched": "{{name}} é agora executado em “{{device}}”",
+      "taskListAfterSwitch": "Mudar de computador principal não transfere as tarefas da barra lateral. Para atualizar a lista de tarefas do computador anterior, tem de se ligar a esse computador.",
       "operationResultUnknown": "Não foi possível confirmar o resultado. Atualiza o estado do amigo antes de tentares novamente.",
       "switchConflict": "O computador principal de {{name}} já foi alterado, pelo que não foi movido",
       "switchOffline": "Não foi possível ligar. O computador principal de {{name}} não mudou",
@@ -17242,6 +17247,8 @@
       "feishuReply": {
         "reactions": "Reações com emoji",
         "reactionsHint": "Reagir automaticamente às mensagens recebidas com um emoji.",
+        "directTopics": "Conversas em mensagens diretas",
+        "directTopicsHint": "Cada nova mensagem direta inicia uma conversa separada. Responda na conversa para continuar.",
         "progressCard": "Cartão de progresso",
         "progressCardHint": "Desative para ocultar o progresso. Normalmente, a resposta chega numa nova mensagem quando a tarefa termina. Antes de fazer uma pergunta ou pedir confirmação, parte do texto da resposta poderá ainda assim ser enviada.",
         "saveFailed": "Não foi possível guardar. Tente novamente."
@@ -18016,7 +18023,10 @@
           "formDone": "Concluído",
           "formSubmit": "Enviar resposta",
           "thinking": "A pensar…",
-          "uploadedImageAlt": "Imagem"
+          "uploadedImageAlt": "Imagem",
+          "imagesUndelivered_one": "⚠️ Ficou por enviar {{count}} imagem (acima do limite por mensagem, ilegível ou falha no envio).",
+          "imagesUndelivered_other": "⚠️ Ficaram por enviar {{count}} imagens (acima do limite por mensagem, ilegíveis ou falha no envio).",
+          "imagesUndelivered_many": "⚠️ Ficaram por enviar {{count}} imagens (acima do limite por mensagem, ilegíveis ou falha no envio)."
         },
         "common": {
           "cardExpired": "Este cartão expirou",
@@ -19913,6 +19923,8 @@
       "mcpCancel": "Cancelar",
       "alwaysAllowScoped": "Permitir sempre {{scope}} nesta tarefa",
       "alwaysAllowScopedHint": "Aplica-se a toda a tarefa e apenas ao que está listado aqui.",
+      "scopeEditFolder": "editar ficheiros em “{{path}}”",
+      "scopeAccessFolder": "aceder a ficheiros em “{{path}}” (as alterações seguem as permissões atuais)",
       "alwaysAllowSessionHint": "Aplica-se a toda a tarefa, não apenas a este pedido.",
       "alwaysAllowForgePlugin": "Permitir sempre",
       "alwaysAllowForgePluginHint": "Ignorar confirmações futuras ao atualizar este plugin desenvolvido localmente a partir da mesma pasta.",
@@ -25676,6 +25688,33 @@
       "importSuccess": "{{name}} importada{{suffix}}",
       "importFailed": "Falha ao importar Skill"
     },
+    "idle": {
+      "notice_one": "{{count}} Skill não é utilizada há algum tempo",
+      "notice_many": "{{count}} Skills não são utilizadas há algum tempo",
+      "notice_other": "{{count}} Skills não são utilizadas há algum tempo",
+      "noticeDescription": "Sem utilização registada neste computador nos últimos {{days}} dias.",
+      "review": "Rever",
+      "dismiss": "Não voltar a lembrar destas Skills",
+      "title": "Skills sem utilização há algum tempo",
+      "description": "Sem utilização registada neste computador nos últimos {{days}} dias. A utilização anterior pode não ter sido registada. Desativar não elimina a Skill; pode voltar a ativá-la em qualquer altura nos detalhes.",
+      "lastUsed": "Última utilização: {{date}}",
+      "noRecord": "Sem registo em {{days}} dias",
+      "selectAll": "Selecionar tudo",
+      "disable": "Desativar",
+      "disableSelected_one": "Desativar {{count}} Skill",
+      "disableSelected_many": "Desativar {{count}} Skills",
+      "disableSelected_other": "Desativar {{count}} Skills",
+      "disabled_one": "{{count}} Skill desativada. Inicie ou reinicie o Agent para aplicar.",
+      "disabled_many": "{{count}} Skills desativadas. Inicie ou reinicie o Agent para aplicar.",
+      "disabled_other": "{{count}} Skills desativadas. Inicie ou reinicie o Agent para aplicar.",
+      "undo": "Anular",
+      "disableFailed_one": "Não foi possível desativar {{count}} Skill. Tente novamente.",
+      "disableFailed_many": "Não foi possível desativar {{count}} Skills. Tente novamente.",
+      "disableFailed_other": "Não foi possível desativar {{count}} Skills. Tente novamente.",
+      "enableFailed_one": "Não foi possível reativar {{count}} Skill. Tente novamente.",
+      "enableFailed_many": "Não foi possível reativar {{count}} Skills. Tente novamente.",
+      "enableFailed_other": "Não foi possível reativar {{count}} Skills. Tente novamente."
+    },
     "builtIn": {
       "official": "Oficial",
       "officialDetail": "Incluída e mantida pelo Cindy.",
@@ -30319,6 +30358,7 @@
       "deleteMergedRouteConfirmDescription": "As tarefas já iniciadas não são afetadas.",
       "delete": "Eliminar",
       "cancel": "Cancelar",
+      "saveConflict": "O encaminhamento mudou noutro local. As alterações não foram guardadas. Verifique as definições atuais e tente novamente.",
       "saveFailed": "Não foi possível guardar. Tente novamente.",
       "exceptions": {
         "title": "Exceções",

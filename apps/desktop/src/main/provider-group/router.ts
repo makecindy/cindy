@@ -318,6 +318,7 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
       const selectionConfig = input.exclude?.size ? { ...config, members: config.members.filter((member) =>
         member.kind === 'local' || !input.exclude!.has(member.key) || member.key === input.quotaRebalance) } : config;
       const resolved = await deps.directory.resolveMembers(input.providerId, selectionConfig, {
+        ...(pluginGroup ? { pluginModel: input.model } : {}),
         quickMs: PROVIDER_GROUP_PICK_QUICK_MS,
         enough: (r) => usable(r)
           && !paused(r)
@@ -580,8 +581,10 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
       config = { ...config, members: [member] };
     }
     const basic = display !== undefined && !display.details;
-    const resolved = await deps.directory.resolveMembers(providerId, config, basic ? { skipUsage: true } : undefined);
     const model = viewOptions?.model;
+    const optionsForMembers = basic ? { skipUsage: true } : undefined;
+    const resolved = await deps.directory.resolveMembers(providerId, config, model && isPluginGroupProviderId(providerId)
+      ? { ...optionsForMembers, pluginModel: model } : optionsForMembers);
     const readSupport = !isPluginGroupProviderId(providerId) && !basic && viewOptions?.includeGuestSupport ? guestSupportReader : null;
     const providerContinuity = (() => {
       const stamps = resolved.flatMap((entry) => entry.providerContinuity ? [entry.providerContinuity] : []);

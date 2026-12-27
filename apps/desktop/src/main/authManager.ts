@@ -109,14 +109,14 @@ import {
 } from './xdOrgBetaDefault';
 import { canRestoreAuthSessionForMembership } from './authRealmPolicy';
 import {
+  closeAuthLoopbackServer,
   createAuthBrowserAuthorizationSlot,
   createAuthLoopbackDevBridgeSlot,
-  parseAuthLoopbackCallback,
+  handleAuthLoopbackRequest,
   raceAuthBrowserCancellation,
   renderAuthLoopbackPage,
   type AuthLoopbackDevBridge,
 } from './authLoopbackCallback';
-import { createDesktopPollCredentials, runHostedCallbackPolling } from './authHostedCallback';
 import { deviceName as localDeviceName } from './device-link/deviceName';
 import { launchAuthBrowser } from './authBrowserLaunch';
 import { reconcileSavedAccountMetadata, type StoredAccountMetadata } from './authAccountMetadata';
@@ -3030,72 +3030,13 @@ interface BrowserAuthorizationInput {
   state: string;
 }
 
-function sleepUnlessAborted(ms: number, signal: AbortSignal): Promise<void> {
-  if (signal.aborted) return Promise.resolve();
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      signal.removeEventListener('abort', finish);
-      resolve();
-    };
-    const timer = setTimeout(finish, ms);
-    signal.addEventListener('abort', finish, { once: true });
-    if (signal.aborted) finish();
-  });
-}
-
-async function openHostedBrowserAuthorization(
-  client: CindyAuthClient,
-  input: BrowserAuthorizationInput,
-  redirectUri: string,
-  signal: AbortSignal,
-): Promise<{ code: string } | { error: string }> {
-  if (signal.aborted) return { error: 'USER_CANCELLED' };
-
-  const { clientState, pollSecret } = createDesktopPollCredentials();
-  const authUrl = client.buildAuthorizeUrl({ ...input, state: clientState, redirectUri });
-
-  const deadline = Date.now() + BROWSER_AUTH_TIMEOUT_MS;
-
-  const launched = await launchAuthBrowser(() => shell.openExternal(authUrl), signal);
-  if (!launched.opened) return { error: launched.error };
-
-  return runHostedCallbackPolling({
-    poll: async () => {
-      try {
-        return await client.pollDesktopAuthorization(pollSecret, { signal });
-      } catch (error) {
-        if (!signal.aborted) log.warn('hosted auth callback poll failed', error);
-        throw error;
-      }
-    },
-    sleep: (ms) => sleepUnlessAborted(ms, signal),
-    now: () => Date.now(),
-    signal,
-    timeoutMs: Math.max(0, deadline - Date.now()),
-  });
-}
-
 async function openSystemBrowserAuthorization(
   client: CindyAuthClient,
   loginRealm: AuthRegion,
   input: BrowserAuthorizationInput,
   signal: AbortSignal,
 ): Promise<{ code: string } | { error: string }> {
-  const hostedCallbackUrl = getClientEndpointForRealm(loginRealm, 'authDesktopCallbackUrl');
-  return hostedCallbackUrl
-    ? openHostedBrowserAuthorization(client, input, hostedCallbackUrl, signal)
-    : openLoopbackBrowserAuthorization(client, input, signal);
-}
-
-async function openLoopbackBrowserAuthorization(
-  client: CindyAuthClient,
-  input: BrowserAuthorizationInput,
-  signal: AbortSignal,
-): Promise<{ code: string } | { error: string }> {
+  const authApiBaseUrl = getClientEndpointForRealm(loginRealm, 'authApiBaseUrl');
   return new Promise((resolve) => {
     let settled = false;
     let timeout: ReturnType<typeof setTimeout> | null = null;
@@ -3120,19 +3061,9 @@ async function openLoopbackBrowserAuthorization(
       });
     };
     const server = createServer((req, res) => {
-      if (settled || !req.url) {
-        res.writeHead(404).end();
-        return;
-      }
-      const result = parseAuthLoopbackCallback(req.url, input.state);
-      if (!result) {
-        res.writeHead(404).end();
-        return;
-      }
-      const html = renderCallbackPage(result);
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end(html);
-      authLoopbackDevBridgeSlot.notifyHtml(html);
+      const result = handleAuthLoopbackRequest(req, res, { state: input.state, authApiBaseUrl });
+      if (!result || settled) return;
+      authLoopbackDevBridgeSlot.notifyHtml(renderCallbackPage(result));
       finish(result);
     });
 
@@ -3142,9 +3073,7 @@ async function openLoopbackBrowserAuthorization(
       launchCancellation.abort();
       signal.removeEventListener('abort', cancel);
       if (timeout !== null) clearTimeout(timeout);
-      if (server.listening) {
-        server.close();
-      }
+      closeAuthLoopbackServer(server);
       resolve(result);
     };
 

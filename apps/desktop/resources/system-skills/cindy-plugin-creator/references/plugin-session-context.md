@@ -9,6 +9,7 @@ cindy.onHostMessage(async (msg) => {
   if (msg.type !== 'tool-call') return;
   const ctx = msg.args.session_context;
   // 基础字段: { session_id, workdir, workdir_is_local, workdir_is_read_only }
+  // 通过 Device Link 远程会话在查看端运行插件时还会带 device_id，且 workdir_is_local 为 false
   // 统一只读任务快照（低敏感元信息，不含消息正文、标题正文或标签名）:
   // { goal_active?, workspace_kind?, task_kind?, has_tags?, title_customized?, pinned?, archived?, hidden?, has_worktree? }
   if (ctx?.workdir_is_local && !ctx.workdir_is_read_only && ctx.workdir) {
@@ -27,6 +28,9 @@ cindy.onHostMessage(async (msg) => {
   目录可能存在,写下去就是事故;
 - `workdir_is_read_only` 来自宿主对会话 permission / plan 状态的统一裁决;
   为 `true` 时只允许检查、列举等只读操作,不得初始化、构建或以其它方式修改 workdir;
+- 远程 Device Link 会话里,宿主在查看端运行本机插件页面或工具时注入的 `session_context`
+  会带远程会话的真实 `session_id` 和 `device_id`,`workdir` 为 `null`、`workdir_is_local` 为 `false`、
+  `workdir_is_read_only` 为 `true`;旧宿主会省略可选的 `device_id`,插件需兼容缺省;
 - 只读任务快照可选字段由 Desktop 与 Node Host 共用同一份查询铸造，仅暴露形态与状态位：
   - `workspace_kind`: `'project' | 'dialogue'`
   - `task_kind`: `'chat' | 'im' | 'scheduler' | 'companion' | 'orca_lead' | 'orca_worker' | 'plugin_task' | 'learn'`

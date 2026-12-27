@@ -40,7 +40,8 @@
     "HANDOVER_UNVERIFIED": "Cindy tidak dapat memverifikasi folder profil atau layanan latar belakang. Simpan berkas, periksa lokasi profil, lalu kirim kode di bawah ke tim dukungan.",
     "HOST_OFFLINE": "Layanan latar belakang Cindy tidak terhubung. Jalankan layanan di komputer ini, lalu buka Cindy.",
     "HOST_BUSY": "Layanan latar belakang Cindy sedang dimulai atau sibuk. Coba lagi sebentar lagi. Jika tetap tidak merespons, kirim kode di bawah ke tim dukungan.",
-    "HANDOVER_PENDING": "Serah terima profil belum selesai. Jalankan layanan latar belakang Cindy dengan versi yang sama atau lebih baru untuk melanjutkan. Jangan kembali ke versi lama atau menghapus berkas secara manual."
+    "HANDOVER_PENDING": "Serah terima profil belum selesai. Jalankan layanan latar belakang Cindy dengan versi yang sama atau lebih baru untuk melanjutkan. Jangan kembali ke versi lama atau menghapus berkas secara manual.",
+    "ROUTINES_WAITING": "Beberapa Rekan masih memiliki Rutinitas lama yang belum diubah menjadi Otomasi, sehingga Cindy belum beralih ke layanan latar belakang. Rutinitas dan data Anda tidak berubah. Buka kembali Cindy untuk mencoba lagi. Jika pesan ini muncul lagi, kirim nama Rekan di bawah ini ke tim dukungan."
   },
   "antigravityVerification": {
     "title": "Verifikasi akun Google-mu",
@@ -15089,6 +15090,7 @@
       "doneCount_other": "{{count}} selesai",
       "recentTasks": "Tugas terkini",
       "silentTasks": "Tugas senyap",
+      "channelSessions": "Tugas pesan",
       "activeTasksHint": "Melihat hasil tidak menyelesaikan tugas.",
       "unread": "Hasil belum dibaca",
       "outputs": "Output",
@@ -15973,6 +15975,8 @@
         "threadRecent": "Pesan terbaru di topik",
         "threadNew": "Pesan baru di topik",
         "replyingTo": "Membalas “{{name}}”: {{text}}",
+        "skippedEmptyFile": "File kosong dilewati",
+        "skippedOversizedFile": "File yang melebihi batas ukuran dilewati",
         "filesUnavailable": "Beberapa tautan mengarah ke folder, berkas kosong, atau berkas yang sudah tidak ada. Item tersebut tidak dilampirkan.",
         "filesOutsideWorkingDir": "Berkas di luar direktori kerja tidak dilampirkan.",
         "modelFallback": "Model default belum ditentukan atau tidak dapat digunakan, jadi diganti dengan {{model}} di komputer pelaksana.",
@@ -16862,6 +16866,7 @@
       "switchDescription": "Mulai sekarang {{name}} berjalan di “{{device}}”, dan riwayat obrolan ikut terbawa. Direktori kerja, koneksi, dan berkas lokal tetap di komputer asalnya.",
       "switchAction": "Pindah ke “{{device}}”",
       "switched": "{{name}} sudah berjalan di “{{device}}”",
+      "taskListAfterSwitch": "Mengganti komputer utama tidak memindahkan tugas di bilah sisi. Untuk memperbarui daftar tugas di komputer sebelumnya, Anda tetap perlu terhubung ke komputer itu.",
       "operationResultUnknown": "Hasilnya belum dapat dikonfirmasi. Muat ulang status rekan sebelum mencoba lagi.",
       "switchConflict": "Komputer utama {{name}} sudah berubah, jadi kali ini tidak dipindahkan",
       "switchOffline": "Tidak dapat terhubung; komputer utama {{name}} tidak berubah",
@@ -17000,6 +17005,8 @@
       "feishuReply": {
         "reactions": "Reaksi emoji",
         "reactionsHint": "Otomatis tanggapi pesan masuk dengan emoji.",
+        "directTopics": "Utas pesan langsung",
+        "directTopicsHint": "Setiap pesan langsung baru memulai utas terpisah. Balas di dalam utas untuk melanjutkan percakapan.",
         "progressCard": "Kartu progres",
         "progressCardHint": "Nonaktifkan untuk menyembunyikan progres. Balasan biasanya dikirim dalam pesan baru setelah tugas selesai. Sebelum mengajukan pertanyaan atau meminta konfirmasi, sebagian teks balasan masih mungkin dikirim.",
         "saveFailed": "Gagal menyimpan. Coba lagi."
@@ -17772,7 +17779,9 @@
           "formDone": "Selesai",
           "formSubmit": "Kirim jawaban",
           "thinking": "Sedang berpikir…",
-          "uploadedImageAlt": "Gambar"
+          "uploadedImageAlt": "Gambar",
+          "imagesUndelivered_one": "⚠️ {{count}} gambar tidak dikirim (melebihi batas per pesan, tidak bisa dibaca, atau gagal diunggah/dikirim).",
+          "imagesUndelivered_other": "⚠️ {{count}} gambar tidak terkirim (melebihi batas per pesan, tidak bisa dibaca, atau gagal diunggah/dikirim)."
         },
         "common": {
           "cardExpired": "Kartu ini sudah kedaluwarsa",
@@ -19651,6 +19660,8 @@
       "mcpCancel": "Batal",
       "alwaysAllowScoped": "Selalu izinkan {{scope}} untuk tugas ini",
       "alwaysAllowScopedHint": "Berlaku untuk seluruh tugas, dan hanya untuk cakupan yang tercantum di sini.",
+      "scopeEditFolder": "mengubah file di “{{path}}”",
+      "scopeAccessFolder": "mengakses file di “{{path}}” (perubahan mengikuti izin saat ini)",
       "alwaysAllowSessionHint": "Berlaku untuk seluruh tugas, bukan hanya permintaan kali ini.",
       "alwaysAllowForgePlugin": "Selalu izinkan",
       "alwaysAllowForgePluginHint": "Lewati konfirmasi berikutnya saat memperbarui plugin pengembangan lokal ini dari folder yang sama.",
@@ -25295,6 +25306,28 @@
       "importSuccess": "Berhasil mengimpor {{name}}{{suffix}}",
       "importFailed": "Gagal mengimpor Skill"
     },
+    "idle": {
+      "notice_one": "{{count}} Skill sudah lama tidak digunakan",
+      "notice_other": "{{count}} Skill sudah lama tidak digunakan",
+      "noticeDescription": "Tidak ada catatan penggunaan di komputer ini dalam {{days}} hari terakhir.",
+      "review": "Lihat",
+      "dismiss": "Jangan ingatkan lagi tentang Skill ini",
+      "title": "Skill yang lama tidak digunakan",
+      "description": "Tidak ada catatan penggunaan di komputer ini dalam {{days}} hari terakhir. Penggunaan sebelumnya mungkin tidak tercatat. Menonaktifkan tidak menghapus Skill; aktifkan kembali kapan saja dari detail Skill.",
+      "lastUsed": "Terakhir digunakan: {{date}}",
+      "noRecord": "Tidak ada catatan dalam {{days}} hari",
+      "selectAll": "Pilih semua",
+      "disable": "Nonaktifkan",
+      "disableSelected_one": "Nonaktifkan {{count}} Skill",
+      "disableSelected_other": "Nonaktifkan {{count}} Skill",
+      "disabled_one": "{{count}} Skill dinonaktifkan; berlaku setelah Agent baru dijalankan atau dijalankan ulang.",
+      "disabled_other": "{{count}} Skill dinonaktifkan; berlaku setelah Agent baru dijalankan atau dijalankan ulang.",
+      "undo": "Urungkan",
+      "disableFailed_one": "{{count}} Skill gagal dinonaktifkan; coba lagi.",
+      "disableFailed_other": "{{count}} Skill gagal dinonaktifkan; coba lagi.",
+      "enableFailed_one": "{{count}} Skill gagal diaktifkan kembali; coba lagi.",
+      "enableFailed_other": "{{count}} Skill gagal diaktifkan kembali; coba lagi."
+    },
     "builtIn": {
       "official": "Resmi",
       "officialDetail": "Disertakan dan dikelola oleh Cindy.",
@@ -29853,6 +29886,7 @@
       "deleteMergedRouteConfirmDescription": "Tugas yang sudah dimulai tidak terpengaruh.",
       "delete": "Hapus",
       "cancel": "Batal",
+      "saveConflict": "Pengaturan rute berubah di tempat lain. Perubahan Anda belum disimpan. Periksa pengaturan terbaru dan coba lagi.",
       "saveFailed": "Gagal menyimpan. Coba lagi.",
       "exceptions": {
         "title": "Pengecualian",

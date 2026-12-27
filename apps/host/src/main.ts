@@ -97,7 +97,8 @@ import { getSelectedNewMakerRoute } from '../../desktop/src/main/maker-host/newM
 import { parseTurnInboxPolicy } from '@cindy/maker-shared/live-task-priority';
 import { isModelSelectableForNewRoute, isModelVisible, type AgentKind, type ProviderView } from '@cindy/model-providers';
 import { createHostCompanionAssembly, createHostCompanionUserInput, createHostSessionReader, holdHostCompanionProfile, subscribeHostCompanionAuth } from './agent/companion-assembly.js';
-import { recoverHostCompanionInvitations, type CompanionProfileIpcPorts } from './ipc-bindings/companion-profile.js';
+import { resumeHostCompanions } from './ipc-bindings/companion-packages.js';
+import type { CompanionProfileIpcPorts } from './ipc-bindings/companion-profile.js';
 import { createHostCompanionStart } from './agent/companion-start.js';
 import { disposeBotSkillRuntimeCache } from '../../desktop/src/main/maker-ipc/botSkillRuntimeCache.js';
 import { createHostCompanionProjectNamer, type HostCompanionProfilePorts } from './agent/companion-local.js';
@@ -440,7 +441,7 @@ import {
 } from './profile-settings.mjs';
 import { applyAppShortcutChange } from './app-shortcuts-change.js';
 import { applySidebarSettingsChange } from './sidebar-settings-change.js';
-import { createByokProjection } from './agent/byok-projection.js';
+import { createHostByokCodexRefresher, createHostByokRuntime, type HostByokRuntime } from './agent/byok-runtime.js';
 import { isExternalOrganizationByokUser } from '../../desktop/src/main/model-access/organizationManaged.js';
 import { createCredentialStore } from './credentials/store.mjs';
 import { createHostServer } from './server.mjs';
@@ -880,6 +881,7 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
       hold: message => {
         if (holdHostCompanionProfile({ holdForDesktop: inputQueue.holdForDesktop, isHeldForDesktop: inputQueue.isHeldForDesktop },
           message, () => {
+            byokProjection?.notifyWriteAuthorityLost();
             groupEntry?.stopExecution();
             companionAssembly?.hold();
             hostPeerInbox?.release();
@@ -912,6 +914,7 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
       usageRecording.onProfileReleased();
       recoverNativeSkillUninstalls?.(getActiveDataOwnerPushStamp(), instanceId).catch(reportSkillRecoveryError);
       modelAccess?.resumeAfterProfileHold();
+      byokProjection?.resumeAfterProfileHold();
       recoverSkillInstalls?.(getActiveDataOwnerPushStamp()).catch(reportSkillRecoveryError);
       notifyProfileWritable();
       hostPeerInbox?.noteChanged();
@@ -1505,12 +1508,14 @@ let remoteProviderAccessStore: ReturnType<typeof createRemoteProviderAccessStore
 let hostUsageService: HostUsageService | null = null;
 let disposeHostUsageRuntime: (() => void) | null = null;
 let offClaudeSessionRouteChange: (() => void) | null = null;
-let byokProjection: ReturnType<typeof createByokProjection> | null = null;
+let byokProjection: HostByokRuntime | null = null;
 function refreshByokOwner() {
   const user = account.authenticated ? accountUser : null;
   const owner = getActiveDataOwnerPushStamp();
   if (user && user.id === owner.dataOwnerId && isExternalOrganizationByokUser(user)) {
-    byokProjection?.setOwner(user.id, account.realm, user.orgId, owner.ownerGeneration);
+    if (byokProjection?.setOwner(user.id, account.realm, user.orgId, owner.ownerGeneration)) {
+      byokProjection.syncBackground();
+    }
   } else byokProjection?.setOwner(null, null, null, owner.ownerGeneration);
 }
 const modelOperation = createModelOperationScope();
@@ -1692,7 +1697,34 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         return work();
       }),
   });
-  byokProjection = createByokProjection(ownerId, credentials);
+  const refreshByokCodex = createHostByokCodexRefresher({
+    getCodexHostChange: () => agentGraph?.codexCustomProviderHostChange ?? null,
+    assertWritable: assertHostIpcWritable,
+    isCurrent: () => activeOwnerScopeKey() === pluginOwner && !isAppSessionBoundaryPending(),
+  });
+  byokProjection = createHostByokRuntime({
+    ownerId,
+    credentials,
+    profileMode: profileOccupancy.admission ? 'exclusive' : 'shared',
+    serverApi,
+    modelAccessApiBaseUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').modelAccessApiBaseUrl,
+    isProfileHeld: () => inputQueue.isHeldForDesktop(),
+    profileHoldReason: () => inputQueue.profileHoldReason(),
+    profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
+    assertWritable: assertHostIpcWritable,
+    beforeDispatch: () => modelOperation.current(),
+    onCatalogChanged: () => {
+      if (activeOwnerScopeKey() !== pluginOwner || isAppSessionBoundaryPending()) return;
+      agentGraph?.refreshModels();
+      hostProviderSettings.broadcastProviderChanged();
+    },
+    onPricingChanged: () => {
+      if (activeOwnerScopeKey() !== pluginOwner || isAppSessionBoundaryPending()) return;
+      broadcastReferenceModelPricingChanged();
+    },
+    onCodexRoutesChanged: refreshByokCodex,
+    onCindyAutoModelsChanged: () => { listProviders.invalidateModelsCache(); },
+  });
   refreshByokOwner();
   const providerSecrets = providerConfig.builtinStore;
   const modelKeyWriter = providerConfig.builtinApiKeyWriter(ownerId);
@@ -1759,7 +1791,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     assertProviderExecutionSupported,
     readProviderViews: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
     readClaudeApiKey: () => currentGateway()?.credential ?? null,
-    admitPluginEngine: async input => admitDispatchedPluginEngineTarget(input, await listPluginEngineViewsForAdmission(input.providerId), readModelDisableOverrides()),
+    admitPluginEngine: async input => admitDispatchedPluginEngineTarget(input, await listPluginEngineViewsForAdmission(input.providerId, input.model), readModelDisableOverrides()),
     selfDeviceId: () => currentDeviceId,
     remoteInvoke: async (peer, channel, args, assertRequestCurrent) => {
       if (!deviceLink) throw new Error('[DEVICE_LINK_NOT_CONNECTED] Worker execution computer is unavailable');
@@ -2622,7 +2654,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         ? (await listProviders({ gateway: currentGateway(), ownerId })).providers
         : providerConfig?.publicViews(Boolean(currentGateway())) ?? [],
       listPluginEngineViews: () => pluginEngines?.list() ?? [],
-      listPluginEngineViewsForAdmission: async providerId => pluginEngines ? listPluginEngineViewsForAdmission(providerId) : [],
+      listPluginEngineViewsForAdmission: async (providerId, model) => pluginEngines ? listPluginEngineViewsForAdmission(providerId, model) : [],
       readGatewayKey: () => currentGateway()?.credential ?? null,
       pendingHandoff, createMessage: insertSessionMessage,
       sessionCreated: sessionDraftPorts.emitSessionCreated,
@@ -2921,7 +2953,7 @@ setOnSessionTurnEndedPersisted(
 );
 setSessionOpeningModelAdmission(async body => {
   if (isPluginEngineKind(body.agentKind)) {
-    if (!body.agentDeviceId && !body.remoteHostId) await refreshPluginEngineModelsForAdmission(body.providerId);
+    if (!body.agentDeviceId && !body.remoteHostId) await refreshPluginEngineModelsForAdmission(body.providerId, body.model);
     return admitPluginEngineSession(
       body,
       getPluginHarnessRegistry().list(),
@@ -4264,6 +4296,10 @@ const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiri
   gatewayMedia: modelServices.gatewayMedia,
   admission: profileOccupancy.admission, documentScope: null, sessionControlAdmission,
   applySessionModelPreference, assertHostIpcWritable, canPublishSkillhub, companionCloudReads, companionProfilePorts,
+  companionAutomations: {
+    automationLoader: () => hostScheduler.companionAutomationLoader(),
+    automationScheduler: () => hostScheduler.companionAutomationScheduler(),
+  },
   currentGateway, eventHub, generatedImages, ghostsIpcService, hostAutoTitle, hostAuxiliaryModels,
   hostGoal, hostLog, hostModelGroups, hostProfile, hostProviderBindings, hostProviderGroups,
   hostProviderSettings, hostSessionStop, hostTaskSummary, hostWriteRefusal, inputQueue,
@@ -4308,7 +4344,7 @@ const hostRegionalIm = imRegionalProductionFor(hostAssemblyContext);
 
 function resumeCompanionInvitations(): void {
   if (runtime.state !== 'ready' || !account.authenticated || authClosed || hostWriteRefusal()) return;
-  void recoverHostCompanionInvitations(profileDir, hostAssemblyContext.companionProfile).catch(error =>
+  void resumeHostCompanions(profileDir, hostAssemblyContext.companionProfile).catch(error =>
     companionLog.warn('companion invitation recovery postponed', { error: error instanceof Error ? error.name : typeof error }));
 }
 const ipcRoute = createSkillhubHostIpcRoute({
@@ -5325,6 +5361,7 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
     interactionBroker.dispose();
     await attempt(() => agentAuth?.close());
     await attempt(() => modelAccess?.close());
+    byokProjection?.close();
     agentGraph?.gatewayRestart.clear();
     agentGraph?.deferredCodexRestart.clear();
     offClaudeSessionRouteChange?.(); offClaudeSessionRouteChange = null;
@@ -5395,7 +5432,7 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
     providerConfig = null;
     agentAuth = null;
     modelAccess = null;
-    byokProjection?.setOwner(null, null, null, 0);
+    byokProjection?.close();
     byokProjection = null;
     availabilityPolicy = null;
     remoteProviderAccessStore = null;

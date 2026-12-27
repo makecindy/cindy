@@ -99,7 +99,7 @@ export function createProviderShareLocalPolicy(sources: ProviderShareLocalPolicy
 
   async function providerName(providerId: string) {
     const fallback = shareLabel(providerId);
-    if (pluginEngineKeyFromProviderId(providerId)) return sources.pluginEngine(providerId)?.name ?? fallback;
+    if (pluginEngineKeyFromProviderId(providerId)) return (await sources.pluginEngine(providerId))?.name ?? fallback;
     return (await listProviders()).find(entry => entry.id === providerId)?.name ?? fallback;
   }
 

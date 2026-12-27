@@ -40,7 +40,8 @@
     "HANDOVER_UNVERIFIED": "Cindy could not verify the profile folder or background service. Keep the files, check the profile location and send the code below to support.",
     "HOST_OFFLINE": "Cindy could not connect to its background service. Start the service on this computer, then open Cindy.",
     "HOST_BUSY": "The Cindy background service is starting or busy. Try again shortly. If it still does not respond, send the code below to support.",
-    "HANDOVER_PENDING": "Profile handover is incomplete. Start the same or a newer version of the Cindy background service to resume. Do not downgrade or manually delete files."
+    "HANDOVER_PENDING": "Profile handover is incomplete. Start the same or a newer version of the Cindy background service to resume. Do not downgrade or manually delete files.",
+    "ROUTINES_WAITING": "Some Buddies still have older routines that were not converted to automations, so Cindy has not switched to its background service. Your routines and data are unchanged. Reopen Cindy to try again. If this message returns, send the Buddy names below to support."
   },
   "antigravityVerification": {
     "title": "Verify your Google account",
@@ -15138,6 +15139,7 @@
       "doneCount_other": "{{count}} done",
       "recentTasks": "Recent sessions",
       "silentTasks": "Silent sessions",
+      "channelSessions": "Channel sessions",
       "activeTasksHint": "Viewing results does not complete a session.",
       "unread": "Unread result",
       "outputs": "Outputs",
@@ -16022,6 +16024,8 @@
         "threadRecent": "Recent messages in the thread",
         "threadNew": "New messages in the thread",
         "replyingTo": "Replying to “{{name}}”: {{text}}",
+        "skippedEmptyFile": "Skipped empty file",
+        "skippedOversizedFile": "Skipped file over the size limit",
         "filesUnavailable": "Some links point to folders, empty files, or files that are no longer there. These items were left out of the attachments.",
         "filesOutsideWorkingDir": "Files outside the working directory were not attached.",
         "modelFallback": "The default model isn't set or can't be used, so Cindy switched to {{model}} on the execution computer.",
@@ -16915,6 +16919,7 @@
       "switchDescription": "From now on {{name}} runs on “{{device}}”, and the chat history comes along. Working directories, connections and local files stay on the computer they are on.",
       "switchAction": "Move to “{{device}}”",
       "switched": "{{name}} now runs on “{{device}}”",
+      "taskListAfterSwitch": "Changing the main computer doesn’t move sessions in the sidebar. To refresh the previous computer’s session list, you still need to connect to it.",
       "operationResultUnknown": "The result could not be confirmed. Refresh the buddy’s status before trying again.",
       "switchConflict": "{{name}}’s main computer has already changed, so it wasn’t moved",
       "switchOffline": "Couldn’t connect. {{name}}’s main computer hasn’t changed",
@@ -17053,6 +17058,8 @@
       "feishuReply": {
         "reactions": "Emoji reactions",
         "reactionsHint": "Automatically react to incoming messages with an emoji.",
+        "directTopics": "Direct message threads",
+        "directTopicsHint": "Start a separate thread for each new direct message. Reply in a thread to continue that conversation.",
         "progressCard": "Progress card",
         "progressCardHint": "Turn off to hide progress. Replies are usually sent in a new message after the work is finished. Before asking a question or requesting confirmation, some of the reply text may still be sent.",
         "saveFailed": "Couldn’t save. Try again."
@@ -17825,7 +17832,9 @@
           "formDone": "Done",
           "formSubmit": "Send answer",
           "thinking": "Thinking…",
-          "uploadedImageAlt": "Image"
+          "uploadedImageAlt": "Image",
+          "imagesUndelivered_one": "⚠️ {{count}} image wasn't sent (over the per-message limit, unreadable, or failed to upload/send).",
+          "imagesUndelivered_other": "⚠️ {{count}} images weren't sent (over the per-message limit, unreadable, or failed to upload/send)."
         },
         "common": {
           "cardExpired": "This card has expired",
@@ -19704,6 +19713,8 @@
       "mcpCancel": "Cancel",
       "alwaysAllowScoped": "Always Allow {{scope}} in This Session",
       "alwaysAllowScopedHint": "Applies to the whole session, and only to what is listed here.",
+      "scopeEditFolder": "Edits to Files in “{{path}}”",
+      "scopeAccessFolder": "Accessing Files in “{{path}}” (Edits Follow the Current Permissions)",
       "alwaysAllowSessionHint": "Applies to the whole session, not just this one request.",
       "alwaysAllowForgePlugin": "Always allow",
       "alwaysAllowForgePluginHint": "Skip future confirmation prompts when updating this locally developed plugin from the same folder.",
@@ -25368,6 +25379,28 @@
       "importSuccess": "{{name}} imported{{suffix}}",
       "importFailed": "Failed to import skill"
     },
+    "idle": {
+      "notice_one": "{{count}} Skill hasn’t been used in a while",
+      "notice_other": "{{count}} Skills haven’t been used in a while",
+      "noticeDescription": "No recorded use on this computer in the last {{days}} days.",
+      "review": "Review",
+      "dismiss": "Don’t remind me about these Skills",
+      "title": "Skills you haven’t used in a while",
+      "description": "No recorded use on this computer in the last {{days}} days. Earlier use may not have been recorded. Disabling doesn’t delete a Skill, and you can enable it again anytime from its details.",
+      "lastUsed": "Last used {{date}}",
+      "noRecord": "No record in {{days}} days",
+      "selectAll": "Select all",
+      "disable": "Disable",
+      "disableSelected_one": "Disable {{count}} Skill",
+      "disableSelected_other": "Disable {{count}} Skills",
+      "disabled_one": "{{count}} Skill disabled. Start or restart the Agent to apply.",
+      "disabled_other": "{{count}} Skills disabled. Start or restart the Agent to apply.",
+      "undo": "Undo",
+      "disableFailed_one": "Could not disable {{count}} Skill. Try again.",
+      "disableFailed_other": "Could not disable {{count}} Skills. Try again.",
+      "enableFailed_one": "Could not enable {{count}} Skill again. Try again.",
+      "enableFailed_other": "Could not enable {{count}} Skills again. Try again."
+    },
     "builtIn": {
       "official": "Official",
       "officialDetail": "Included and maintained by Cindy.",
@@ -29938,6 +29971,7 @@
       "deleteMergedRouteConfirmDescription": "Sessions already started are not affected.",
       "delete": "Delete",
       "cancel": "Cancel",
+      "saveConflict": "Smart routing changed elsewhere. Your changes weren’t saved. Review the latest settings and try again.",
       "saveFailed": "Could not save. Try again.",
       "exceptions": {
         "title": "Exceptions",
