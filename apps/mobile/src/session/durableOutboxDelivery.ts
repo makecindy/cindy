@@ -432,7 +432,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       confirmationEpoch = deps.connectionEpoch?.(record.deviceId);
       if (await confirmHistory(true) !== 'missing' || !confirmationIsCurrent()) return;
       const apply = deps.bindProjection(record);
-      const projection = await deps.projection(record, true);
+      const projection = await readCurrent(record.deviceId, () => deps.projection(record, true));
       if (confirmationIsCurrent() && projection?.sessionId === record.item.sessionId
         && Array.isArray(projection.pendingQueue)) {
         if (projection.unsentInputs?.some(({ item }) => item.clientId === record.item.clientId)) {
@@ -784,7 +784,9 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         retryWithDurableDelivery = confirmed.inputDeliveryVersion === 1;
       } else if (resending) {
         confirmationEpoch = deps.connectionEpoch?.(record.deviceId);
-        const fresh = record.retrySafe ? await deps.projection(record, true) : undefined;
+        const fresh = record.retrySafe
+          ? await readCurrent(record.deviceId, () => deps.projection(record, true))
+          : undefined;
         if (record.retrySafe && !confirmationIsCurrent()) return;
         retryWithDurableDelivery = fresh?.sessionId === record.item.sessionId
           && Array.isArray(fresh.pendingQueue) && fresh.inputDeliveryVersion === 1;
