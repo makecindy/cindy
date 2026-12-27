@@ -4142,7 +4142,7 @@ describe('task snooze persistence', () => {
       `INSERT INTO sessions (id, title, status, agent_kind, model, provider_id, scheduled_model_baseline, created_at, updated_at)
        VALUES ('sched-removed', 'Removed account', 'active', 'cc', 'claude-opus-5-5', 'anthropic', ?, 1, 1)`,
     ).run(JSON.stringify(baseline));
-    const releaseRemovedAccount = vi.fn((_id: string, next: ScheduledModelBaseline) => ({ ...next, priorTaskAccounts: { anthropic: null } }));
+    const releaseRemovedAccount = vi.fn((_previous: ScheduledModelBaseline, next: ScheduledModelBaseline) => ({ ...next, priorTaskAccounts: { anthropic: null } }));
     const update = createUpdateScheduledPreference({
       broadcastSessionRuntimeProjection: createSessionRuntimeProjection({ broadcastSessionPatched }).broadcastSessionRuntimeProjection,
       releaseRemovedAccount,

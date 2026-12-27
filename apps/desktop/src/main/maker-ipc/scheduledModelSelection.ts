@@ -119,7 +119,7 @@ export function createScheduledModelScope(deps: {
   ownerEpoch?: () => string;
   prepareBaseline?: (sessionId: string) => Promise<void>;
   recoverUnavailableBaseline?: (sessionId: string, expectedBaseline: string) => Promise<boolean>;
-  resolveRestoreProfile?: (baseline: ScheduledModelBaseline) => ScheduledModelSelection;
+  resolveRestoreProfile?: (baseline: ScheduledModelBaseline, sessionId: string) => ScheduledModelSelection;
   restorePriorTaskAccounts?: (
     sessionId: string,
     baseline: ScheduledModelBaseline,
@@ -219,7 +219,7 @@ export function createScheduledModelScope(deps: {
       const removed = deps.removedAccount?.(sessionId, baseline);
       if (removed === 'account') throw new ScheduledTaskAccountRemovedError();
       const restoreProfile = removed === 'grouped' ? { ...baseline, accountId: null }
-        : deps.resolveRestoreProfile ? deps.resolveRestoreProfile(baseline) : baseline;
+        : deps.resolveRestoreProfile ? deps.resolveRestoreProfile(baseline, sessionId) : baseline;
       let restoredProfile: void | ScheduledModelSelection;
       try {
         restoredProfile = await deps.apply(sessionId, restoreProfile);
@@ -236,6 +236,7 @@ export function createScheduledModelScope(deps: {
         throw error;
       }
       assertOwner(owner);
+      if (deps.removedAccount?.(sessionId, baseline) === 'account') throw new ScheduledTaskAccountRemovedError();
       const written = await deps.write(sessionId, null, row!.profileRevision, row!.baseline, restoredProfile || undefined);
       assertOwner(owner);
       if (written === false) throw new ScheduledModelSelectionBusyError('Scheduled model selection changed before scope cleanup');
@@ -504,6 +505,7 @@ export async function applyScheduledModelSelection(
     switchHarness: (selection: ScheduledModelSelection) => Promise<{ engineReady: boolean; retryPending?: boolean; bootstrapError?: string }>;
     applyModel: (selection: ScheduledModelSelection) => Promise<void>;
     assertAccount?: (selection: ScheduledModelSelection) => void;
+    recordAccount?: (selection: ScheduledModelSelection) => Promise<void>;
   },
 ): Promise<ScheduledModelSelection> {
   const target = await deps.getTarget();
@@ -521,6 +523,7 @@ export async function applyScheduledModelSelection(
     ? copySelectionDiagnostics(rawResolved, { ...rawResolved, accountId: undefined })
     : rawResolved;
   deps.assertAccount?.(resolved);
+  await deps.recordAccount?.(resolved);
   const changesDevice = (target.agentDeviceId ?? null) !== (resolved.agentDeviceId ?? null);
   const changesPluginEngine = target.agentKind === 'acp' && resolved.agentKind === 'acp'
     && (target.providerId ?? null) !== (resolved.providerId ?? null);

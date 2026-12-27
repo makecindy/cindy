@@ -7346,6 +7346,7 @@ const {
   restore: restoreScheduledPriorTaskAccounts,
   switchTo: switchScheduledTaskAccount,
   assertAvailable: assertScheduledTaskAccountAvailable,
+  recordBeforeMove: recordScheduledTaskAccountBeforeMove,
   releaseRemoved: releaseRemovedScheduledTaskAccount,
   removedAccount: removedScheduledTaskAccount,
 } = createScheduledTaskAccounts({
@@ -14820,6 +14821,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     isBusy: () => isSessionInTurn(sessionId) || !!maker.getSession(sessionId)?.isTurnRunning(),
     assertAccount: assertScheduledTaskAccountAvailable,
+    ...(applyOptions?.restoring ? {} : { recordAccount: (route) => recordScheduledTaskAccountBeforeMove(sessionId, route) }),
     resolveSelection: createScheduledModelSelectionResolver({
       readRemoteProviders: (deviceId, agent, model, providerId) =>
         readUsableAgentDeviceProviders(deviceId, agent, model, providerId, 'MODEL_SELECTION_UNAVAILABLE'),

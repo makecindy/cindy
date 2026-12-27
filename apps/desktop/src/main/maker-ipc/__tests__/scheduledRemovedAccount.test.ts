@@ -7,7 +7,8 @@ import {
 
 vi.mock('electron', () => ({ app: { getPath: () => '/unused' }, ipcMain: {}, safeStorage: {} }));
 vi.mock('../../subscription-accounts/placement.js', () => ({
-  isMissingSubscriptionProvider: (id: string) => id === 'anthropic-sub-aaaaaaaa', resolveSubscriptionPoolProvider: () => null,
+  missingSubscriptionProviderKind: (id: string) => id === 'anthropic-sub-aaaaaaaa' ? 'anthropic' : undefined,
+  resolveSubscriptionPoolProvider: () => null,
 }));
 const { createScheduledTaskAccounts } = await import('../scheduledTaskAccounts.js');
 
@@ -25,8 +26,10 @@ let offered: Record<string, string[]>;
 let bound: Map<string, string>;
 let row: string | null;
 let grouped: boolean;
-const slotOf = (providerId: string | null | undefined) => providerId?.startsWith('acp') ? 'acp'
-  : providerId?.startsWith('openai') ? 'openai' : providerId?.startsWith('anthropic') ? 'anthropic' : null;
+let through: string | undefined;
+let gone: string[];
+const slotOf = (providerId: string | null | undefined) => !providerId || gone.includes(providerId) ? null
+  : providerId.startsWith('acp') ? 'acp' : providerId?.startsWith('openai') ? 'openai' : providerId?.startsWith('anthropic') ? 'anthropic' : null;
 const write = vi.fn(async (next: string, expected: string) => {
   if (row !== expected) return { changes: 0 };
   row = next;
@@ -47,8 +50,8 @@ const accounts = createScheduledTaskAccounts({
   }) as never,
   readTaskAccount: (_id, providerId) => bound.get(slotOf(providerId)!),
   slotOf, pin, unpin, isGrouped: () => grouped,
-  find: (providerId, accountId) => offered[providerId]?.includes(accountId) ? 'here'
-    : Object.values(offered).some(ids => ids.includes(accountId)) ? 'elsewhere' : 'removed',
+  offers: (providerId, accountId) => offered[providerId]?.includes(accountId) ?? false,
+  boundThrough: (_id, providerId) => through ?? providerId,
 });
 const scope = (apply = vi.fn(async (_id: string, selection: ScheduledModelSelection) => {
   const change = accounts.switchTo(TASK, selection, true);
@@ -71,6 +74,8 @@ beforeEach(() => {
   bound = new Map();
   row = null;
   grouped = false;
+  through = undefined;
+  gone = [];
   vi.clearAllMocks();
 });
 
@@ -169,28 +174,84 @@ describe('returning a task to its own account', () => {
     expect([row, bound.get('anthropic')]).toEqual([null, 'own']);
   });
 
-  it('refuses when the account the task still uses was removed before any swap', async () => {
+  it('leaves a task that never left its account to the ordinary checks', async () => {
     bound.set('anthropic', 'own');
     row = JSON.stringify(saved('anthropic'));
+    await accounts.recordBeforeMove(TASK, route('anthropic'));
+    expect(write).not.toHaveBeenCalled();
     offered.anthropic = ['borrowed'];
-    await expect(scope().restoreBeforeSend(TASK)).rejects.toThrow(REMOVED);
-    offered.elsewhere = ['own'];
     await expect(scope().restoreBeforeSend(TASK)).resolves.toBeUndefined();
+    expect(bound.get('anthropic')).toBe('own');
+  });
+
+  it.each([
+    ['another connection of the same service', route('anthropic-second')], ['another service', route('openai')],
+    ['another computer', { ...route('anthropic'), agentDeviceId: 'other-computer' }],
+  ])('remembers the account when an automation without a named account moves the task to %s', async (_name, selection) => {
+    offered['anthropic-second'] = ['second'];
+    bound.set('anthropic', 'own');
+    row = JSON.stringify(saved('anthropic'));
+    await accounts.recordBeforeMove(TASK, selection);
+    expect(parseScheduledModelBaseline(row)?.priorTaskAccounts).toEqual({ anthropic: 'own' });
+    bound.set('anthropic', 'second');
+    offered['anthropic-second'] = [];
+    await scope().restoreBeforeSend(TASK);
+    expect([row, bound.get('anthropic')]).toEqual([null, 'own']);
+  });
+
+  it('does not take an account of another connection for the one the task owns', async () => {
+    through = 'anthropic';
+    bound.set('anthropic', 'own');
+    offered['anthropic-second'] = ['second'];
+    row = JSON.stringify(saved('anthropic-second'));
+    await accounts.switchTo(TASK, route('anthropic', 'borrowed'))!.prepare();
+    expect(parseScheduledModelBaseline(row)?.priorTaskAccounts).toEqual({ 'anthropic-second': null });
+    await scope().restoreBeforeSend(TASK);
+    expect([row, bound.has('anthropic')]).toEqual([null, false]);
+  });
+
+  it('keeps refusing after the connection itself disappears, until the user picks another one', async () => {
+    bound.set('openai', 'codex-borrowed');
+    offered['openai-old'] = ['old-own'];
+    row = JSON.stringify(saved('openai-old', { 'openai-old': 'old-own' }));
+    offered['openai-old'] = [];
+    await expect(scope().restoreBeforeSend(TASK)).rejects.toThrow(REMOVED);
+    gone = ['openai-old'];
+    const unavailable = vi.fn(async () => throwIpcError('MODEL_SELECTION_UNAVAILABLE', 'provider is unavailable'));
+    await expect(scope(unavailable as never).restoreBeforeSend(TASK)).rejects.toThrow(REMOVED);
+    const previous = parseScheduledModelBaseline(row)!;
+    row = JSON.stringify(accounts.releaseRemoved(previous, { ...previous, providerId: 'openai' }));
+    await scope().restoreBeforeSend(TASK);
+    expect([row, bound.has('openai')]).toEqual([null, false]);
+  });
+
+  it('refuses when the account disappears while the task is being moved back', async () => {
+    bound.set('anthropic', 'own');
+    row = JSON.stringify(saved('anthropic', { anthropic: 'own' }));
+    const before = row;
+    const apply = vi.fn(async (_id: string, selection: ScheduledModelSelection) => { offered.anthropic = []; return selection; });
+    await expect(scope(apply).restoreBeforeSend(TASK)).rejects.toThrow(REMOVED);
+    expect(row).toBe(before);
   });
 
   it('continues with an automatic account after the user picks again', async () => {
     borrow();
     offered.anthropic = ['borrowed'];
-    const released = accounts.releaseRemoved(TASK, parseScheduledModelBaseline(row)!);
+    const previous = parseScheduledModelBaseline(row)!;
+    const released = accounts.releaseRemoved(previous, previous);
     expect(released.priorTaskAccounts).toEqual({ anthropic: null });
     row = JSON.stringify(released);
     await scope().restoreBeforeSend(TASK);
     expect([row, bound.has('anthropic')]).toEqual([null, false]);
   });
 
-  it('does not release an account that is still there', () => {
-    const baseline = saved('anthropic', { anthropic: 'own' });
-    expect(accounts.releaseRemoved(TASK, baseline)).toBe(baseline);
+  it('releases only what the newly picked source cannot offer', () => {
+    const own = saved('anthropic', { anthropic: 'own', openai: 'codex-own' });
+    expect(accounts.releaseRemoved(own, own).priorTaskAccounts).toEqual(own.priorTaskAccounts);
+    offered.openai = [];
+    expect(accounts.releaseRemoved(own, { ...own, providerId: 'openai' }).priorTaskAccounts).toEqual({ anthropic: 'own', openai: null });
+    const unrecorded = saved('anthropic');
+    expect(accounts.releaseRemoved(unrecorded, unrecorded)).toBe(unrecorded);
   });
 
   it('lets a model group choose again when the account it picked is gone', async () => {

@@ -1,4 +1,4 @@
-import { needsAccountRecovery, type TaskAccountBindingOptions, type TaskAccountLookup } from '../model-groups/taskAccountRestore.js';
+import { needsAccountRecovery, type TaskAccountBindingOptions } from '../model-groups/taskAccountRestore.js';
 import type { SubscriptionProvider } from '../../shared/subscriptionAccounts.js';
 import { deleteAccountBindings, readAccountBinding, readPool, writeAccountBindings } from './store.js';
 import { accountProviderId, pinnedOwnAccount, providerAccounts, resolveSubscriptionPoolProvider, type SubscriptionPoolProviderRef } from './placement.js';
@@ -23,13 +23,10 @@ function offersAccount(ref: SubscriptionPoolProviderRef, accountId: string): boo
     || (ref.kind === 'openai' && apiKeyPoolMembers(ref.providerId).some(member => member.id === accountId));
 }
 
-export function findSubscriptionAccount(providerId: string, accountId: string): TaskAccountLookup {
+export function subscriptionAccountOffered(providerId: string, accountId: string): boolean {
   const ref = resolveSubscriptionPoolProvider(providerId);
-  if (!ref) return 'removed';
-  const pool = readPool(ref.kind);
-  if (offersAccount(ref, accountId) || accountId === (pool ? pinnedOwnAccount(ref) : ref.ownAccount)) return 'here';
-  return pool?.accounts.some(account => account.id === accountId)
-    || (ref.kind === 'openai' && apiKeyPoolMembers().some(member => member.id === accountId)) ? 'elsewhere' : 'removed';
+  return !!ref && (offersAccount(ref, accountId)
+    || accountId === (readPool(ref.kind) ? pinnedOwnAccount(ref) : ref.ownAccount));
 }
 
 export async function bindSessionSubscriptionAccount(

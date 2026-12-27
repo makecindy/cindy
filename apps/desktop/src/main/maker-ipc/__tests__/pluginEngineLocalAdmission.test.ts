@@ -162,6 +162,7 @@ describe('scheduled baseline restore with a missing local plugin catalog', () =>
       readDesktopModelGroupTaskAccount: () => undefined,
       switchScheduledTaskAccount: () => undefined,
       assertScheduledTaskAccountAvailable: () => {},
+      recordScheduledTaskAccountBeforeMove: async () => {},
       persistSessionFields: async () => {},
       readUsableAgentDeviceProviders: vi.fn(),
       assertModelRouteUsable: vi.fn(),

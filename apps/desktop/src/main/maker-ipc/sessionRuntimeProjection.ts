@@ -276,7 +276,7 @@ export function createSessionRuntimeCleanup(ports: SessionRuntimeCleanupPorts): 
 export function createUpdateScheduledPreference(ports: {
   broadcastSessionRuntimeProjection: ReturnType<typeof createSessionRuntimeProjection>['broadcastSessionRuntimeProjection'];
   onBaselineCleared?: (sessionId: string, baseline: ScheduledModelBaseline) => Promise<void>;
-  releaseRemovedAccount?: (sessionId: string, baseline: ScheduledModelBaseline) => ScheduledModelBaseline;
+  releaseRemovedAccount?: (previous: ScheduledModelBaseline, next: ScheduledModelBaseline) => ScheduledModelBaseline;
 }) {
   const { broadcastSessionRuntimeProjection, onBaselineCleared, releaseRemovedAccount } = ports;
   const updateScheduledPreference = async (
@@ -292,7 +292,7 @@ export function createUpdateScheduledPreference(ports: {
     if (expectedBaseline !== undefined && row?.baseline !== expectedBaseline) return false;
     if (!baseline) return true;
     const patched = patch && { ...baseline, ...patch };
-    const next = patched && repicked ? releaseRemovedAccount?.(sessionId, patched) ?? patched : patched;
+    const next = patched && repicked ? releaseRemovedAccount?.(baseline, patched) ?? patched : patched;
     const updated = await db.update(sessions).set({
       scheduledModelBaseline: next ? JSON.stringify(next) : null,
     }).where(and(eq(sessions.id, sessionId), eq(sessions.scheduledModelBaseline, row.baseline!)))

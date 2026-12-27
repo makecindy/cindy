@@ -310,6 +310,7 @@ describe('SSH baseline restoration through production profile application', () =
       readDesktopModelGroupTaskAccount: () => undefined,
       switchScheduledTaskAccount: () => undefined,
       assertScheduledTaskAccountAvailable: () => {},
+      recordScheduledTaskAccountBeforeMove: async () => {},
       dbToMakerEngineKind: (kind: string) => kind,
       isSessionInTurn: () => false, maker: { getSession: () => undefined },
       readUsableAgentDeviceProviders: vi.fn(() => { throw new Error('must not query another computer'); }),
@@ -408,6 +409,7 @@ describe('SSH baseline restoration through production profile application', () =
         readDesktopModelGroupTaskAccount: () => undefined,
         switchScheduledTaskAccount: () => undefined,
         assertScheduledTaskAccountAvailable: () => {},
+        recordScheduledTaskAccountBeforeMove: async () => {},
         isSessionInTurn: () => false,
         maker: { getSession: () => live },
         readUsableAgentDeviceProviders: vi.fn(),
@@ -515,9 +517,11 @@ describe('SSH baseline restoration through production profile application', () =
         restore: restoreScheduledPriorTaskAccounts,
         switchTo: switchScheduledTaskAccount,
         assertAvailable: assertScheduledTaskAccountAvailable,
+        recordBeforeMove: recordScheduledTaskAccountBeforeMove,
         removedAccount: removedScheduledTaskAccount,
       } = createScheduledTaskAccounts({
-        find: (_providerId, accountId) => removedAccounts.has(accountId) ? 'removed' : 'here',
+        offers: (_providerId, accountId) => !removedAccounts.has(accountId),
+        boundThrough: (_sessionId, providerId) => providerId,
         isGrouped: () => false,
         getDb: getDbClient as never,
         readTaskAccount: readDesktopModelGroupTaskAccount,
@@ -562,6 +566,7 @@ describe('SSH baseline restoration through production profile application', () =
         readDesktopModelGroupTaskAccount,
         switchScheduledTaskAccount,
         assertScheduledTaskAccountAvailable,
+        recordScheduledTaskAccountBeforeMove,
         isSessionInTurn: () => false,
         maker: { getSession: () => undefined },
         readUsableAgentDeviceProviders: vi.fn(),
@@ -622,7 +627,9 @@ describe('SSH baseline restoration through production profile application', () =
       const expectedPrior = Object.hasOwn(scenario.initialAccounts, scenario.scheduledProvider)
         ? (scenario.initialAccounts as Record<string, string>)[scenario.scheduledProvider]
         : null;
+      const ownPrior = (scenario.initialAccounts as Record<string, string>)[scenario.initialProvider];
       expect(parseScheduledModelBaseline(baseline)?.priorTaskAccounts).toEqual({
+        ...(ownPrior ? { [scenario.initialProvider]: ownPrior } : {}),
         [scenario.scheduledProvider]: expectedPrior,
       });
 

@@ -13,6 +13,7 @@ import { createInputQueue } from './input-queue.mjs';
 import { createHostMcpRuntime } from './mcp-runtime.ts';
 import { createHostModelGroups } from './model-groups.ts';
 import { createHostProviderConfig } from './provider-config.ts';
+import { createScheduledTaskAccounts } from '../../../desktop/src/main/maker-ipc/scheduledTaskAccounts.js';
 import { createHostRuntimeSelection } from './runtime-selection.ts';
 import { createHostAgentGraph } from './runtime.ts';
 import { createCredentialStore } from '../credentials/store.mjs';
@@ -336,6 +337,54 @@ test('a task whose separately added account is gone says so instead of staying o
   await f.pick(MODEL);
   assert.equal((await f.say('after picking again')).ok, true);
   assert.equal(await f.baseline(), null);
+});
+
+for (const named of [true, false]) {
+  const who = named ? 'names an account on' : 'only names';
+  test(`after a schedule that ${who} another connection, the task returns to its own account even if that connection is deleted`, unix, async t => {
+    const f = await fixture(t);
+    const other = await createSubscriptionProvider('anthropic', THIRD, 'Other', () => 'aaaaaaaa');
+    await f.start(SECOND);
+    await f.schedule(named ? THIRD : undefined, { providerId: other });
+    assert.deepEqual(await f.runScheduled(), { ok: true, error: null });
+    await f.remove(THIRD);
+    await deleteCreatedSubscriptionProvider(other);
+    assert.deepEqual(await f.say('back to my own account'), { ok: true, error: null });
+    assert.deepEqual(f.turns(), [SECOND, THIRD, SECOND]);
+    assert.equal(f.bound(), SECOND);
+    assert.equal(await f.baseline(), null);
+  });
+
+  test(`after a schedule that ${who} another connection, a task whose own account was removed says so`, unix, async t => {
+    const f = await fixture(t);
+    const other = await createSubscriptionProvider('anthropic', THIRD, 'Other', () => 'aaaaaaaa');
+    await f.start(SECOND);
+    await f.schedule(named ? THIRD : undefined, { providerId: other });
+    assert.deepEqual(await f.runScheduled(), { ok: true, error: null });
+    await f.remove(SECOND);
+    await refuses(f, 'back to my own account');
+    await f.pick(MODEL);
+    assert.deepEqual(await f.retry(), { ok: true, error: null });
+    assert.notEqual(f.turns().at(-1), THIRD);
+  });
+}
+
+test('a plugin engine that runs on a connection is checked against that connection', unix, async t => {
+  const f = await fixture(t);
+  const accounts = createScheduledTaskAccounts({ getDb: () => assert.fail('no database read is needed'), readTaskAccount: () => undefined });
+  const route = (providerId: string, accountId: string) => ({ agentKind: 'acp' as const, model: MODEL, providerId, accountId, effort: null, fastMode: false });
+  for (const providerId of ['anthropic', 'acp-plugin:tool:engine@anthropic']) {
+    accounts.assertAvailable(route(providerId, SECOND));
+    assert.equal(accounts.removedAccount(TASK, { ...route(providerId, SECOND), scopeId: 'scope', priorTaskAccounts: { [providerId]: SECOND } }), undefined);
+  }
+  await f.remove(SECOND);
+  for (const providerId of ['anthropic', 'acp-plugin:tool:engine@anthropic']) {
+    assert.throws(() => accounts.assertAvailable(route(providerId, SECOND)), REMOVED);
+    assert.equal(accounts.removedAccount(TASK, { ...route(providerId, SECOND), scopeId: 'scope', priorTaskAccounts: { [providerId]: SECOND } }), 'account');
+  }
+  const [own, other] = ['acp-plugin:tool:engine', 'acp-plugin:tool:engine~abcdefgh'];
+  assert.equal(accounts.removedAccount(TASK, { ...route(own, SECOND), scopeId: 'scope', priorTaskAccounts: { [other]: SECOND } }), 'account',
+    'both connections of one engine share the task\'s account record');
 });
 
 test('an ordinary swap still returns to the task\'s own account', unix, async t => {
