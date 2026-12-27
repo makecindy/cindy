@@ -29,7 +29,8 @@ vi.mock('../outboundImageCompress', () => ({
   compressOutboundImage: vi.fn(async () => null),
 }));
 
-import { rewriteOutboundMedia } from '../outboundMedia';
+import { rewriteOutboundMedia, withPeerAttachmentUpload } from '../outboundMedia';
+import { removeRemote } from '../mediaTransfer.desktop';
 
 describe('outboundMedia draft sync and zero-reupload', () => {
   beforeEach(() => {
@@ -120,5 +121,34 @@ describe('outboundMedia draft sync and zero-reupload', () => {
     const msg = rewritten[1] as { content: Array<Record<string, unknown>> };
     expect(msg.content[1].path).toBe(targetPath);
     expect(msg.content[1].remoteMaterializedOnTarget).toBeUndefined();
+  });
+
+  const pending = [{
+    op: 'addAttachment', sessionKey: 'sess-1',
+    attachment: { id: 'att-1', name: 'a.zip', mimeType: 'application/zip', stagedPath: '/synthetic/a.zip' },
+  }];
+
+  it('hands the removal signal to the direct upload and never falls back after it aborts', async () => {
+    const controller = new AbortController();
+    const direct = vi.fn(async (_source: unknown, _mime?: string, signal?: AbortSignal) => {
+      controller.abort();
+      signal?.throwIfAborted();
+      return null;
+    });
+    await expect(withPeerAttachmentUpload(direct, () =>
+      rewriteOutboundMedia(COMPOSER_DRAFT_MUTATE_CHANNEL, pending, undefined, controller.signal))).rejects.toThrow();
+    expect(direct).toHaveBeenCalledOnce();
+    expect(uploadLocalFileMock).not.toHaveBeenCalled();
+  });
+
+  it('hands the removal signal to the stored upload and discards a result that lands after removal', async () => {
+    const controller = new AbortController();
+    uploadLocalFileMock.mockImplementation(async (_file: string, options: { signal?: AbortSignal }) => {
+      expect(options.signal).toBe(controller.signal);
+      controller.abort();
+      return { key: 'uploads/late.zip', contentType: 'application/zip', size: 1, sha256: 'a'.repeat(64) };
+    });
+    await expect(rewriteOutboundMedia(COMPOSER_DRAFT_MUTATE_CHANNEL, pending, undefined, controller.signal)).rejects.toThrow();
+    expect(removeRemote).toHaveBeenCalledWith('uploads/late.zip');
   });
 });

@@ -18,9 +18,10 @@ import {
 } from '@cindy/maker-shared/turn-top-anchor';
 import { userImageTileHeight } from '@cindy/maker-shared/user-image-strip';
 import type { SessionComposerSlot } from '@cindy/maker-shared/session-operation';
-import type {
-  MobileMessageRenderItem,
-  MobileWorkChildItem,
+import {
+  countRunningAgentTasks,
+  type MobileMessageRenderItem,
+  type MobileWorkChildItem,
 } from '@/session/messageRenderModel';
 import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
 
@@ -842,7 +843,8 @@ function estimateMobileItemLead(
         ? Math.max(0, item.openTail)
         : 0;
       const previewRows = Math.min(3, Math.max(openTail, item.isStreaming === true ? Math.min(3, childCount) : 0));
-      return { heightPx: 48 + previewRows * 28, reliable: true };
+      const runningTasks = item.teammateJournal ? countRunningAgentTasks(item.children) : 0;
+      return { heightPx: 48 + previewRows * 28 + runningTasks * 48, reliable: runningTasks === 0 };
     }
     return { heightPx: 48 + Math.max(1, childCount) * 44, reliable: false };
   }

@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { readProjectSnapshot } from '../projectSnapshotCore';
 
@@ -68,6 +69,34 @@ describe('fixed project snapshot', () => {
       await expect(readProjectSnapshot(repo, previous, operation, { args: '--all' })).rejects.toThrow();
     }
     await expect(read('read', { path: 'src/test.ts', sha: previous })).rejects.toThrow();
+  });
+
+  it('lists changed files at a shallow clone boundary commit', async () => {
+    const base = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-snapshot-shallow-'));
+    const source = path.join(base, 'source');
+    const shallow = path.join(base, 'shallow');
+    try {
+      const g = (dir: string, ...args: string[]) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8' }).trim();
+      await fs.mkdir(source);
+      g(source, 'init', '-q');
+      g(source, 'config', 'user.name', 'Test');
+      g(source, 'config', 'user.email', 'test@example.invalid');
+      g(source, 'config', 'commit.gpgsign', 'false');
+      await fs.writeFile(path.join(source, 'a.txt'), 'one\n');
+      g(source, 'add', '.');
+      g(source, 'commit', '-qm', 'first');
+      await fs.writeFile(path.join(source, 'a.txt'), 'two\n');
+      await fs.writeFile(path.join(source, 'b.txt'), 'new\n');
+      g(source, 'add', '.');
+      g(source, 'commit', '-qm', 'second');
+      execFileSync('git', ['clone', '-q', '--depth=1', pathToFileURL(source).href, shallow], { encoding: 'utf8' });
+      const head = g(shallow, 'rev-parse', 'HEAD');
+      expect(g(shallow, 'rev-parse', '--is-shallow-repository')).toBe('true');
+      expect(JSON.parse(await readProjectSnapshot(shallow, head, 'snapshot_show', {})).items)
+        .toEqual([{ path: 'a.txt', status: 'A' }, { path: 'b.txt', status: 'A' }]);
+    } finally {
+      await fs.rm(base, { recursive: true, force: true });
+    }
   });
 
   it('lists only readable entries and reads committed lines with a literal path', async () => {

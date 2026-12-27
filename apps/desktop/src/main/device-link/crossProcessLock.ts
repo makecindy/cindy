@@ -37,10 +37,27 @@ type ExecFileRunner = (
 
 export type LockStatus = { held: true } | { held: false; reason: 'busy' | 'unavailable' };
 
+export type LockFailureCode =
+  | 'lock-fresh'
+  | 'owner-active-stale-heartbeat'
+  | 'owner-liveness-unverified'
+  | 'lock-record-invalid'
+  | 'reclaim-in-progress'
+  | 'stale-takeover-failed'
+  | 'lock-state-changed'
+  | 'publication-failed'
+  | 'identity-unavailable'
+  | 'deadline-exceeded';
+
 export interface FileLockOptions {
   label: string;
   waitMs?: number;
   beforeAttempt?: () => void;
+}
+
+export interface SecurityBoundaryLockOptions extends FileLockOptions {
+  onFailure?: (failure: { reason: 'busy' | 'unavailable'; code: LockFailureCode }) => void;
+  reclaimFreshDeadOwner?: boolean;
 }
 
 interface LockRecord {
@@ -220,11 +237,12 @@ export async function withCrossProcessLock<T>(
 
 export async function withSecurityBoundaryLock<T>(
   lockPath: string,
-  opts: FileLockOptions,
+  opts: SecurityBoundaryLockOptions,
   task: (status: LockStatus) => Promise<T>,
 ): Promise<T> {
   let held = false;
   let reason: 'busy' | 'unavailable' = 'unavailable';
+  let failureCode: LockFailureCode = 'deadline-exceeded';
   let ownLock: PublishedLock | null = null;
   let takeovers = 0;
   let publishingAfterTakeover = false;
@@ -233,14 +251,16 @@ export async function withSecurityBoundaryLock<T>(
   const deadline = Date.now() + (opts.waitMs ?? LOCK_WAIT_MS);
   if (!processIdentity) {
     opts.beforeAttempt?.();
+    opts.onFailure?.({ reason: 'unavailable', code: 'identity-unavailable' });
     return task({ held: false, reason: 'unavailable' });
   }
 
   for (;;) {
     opts.beforeAttempt?.();
     await recoverPendingOwnRecord(lockPath);
-    if (await reclaimInProgress(lockPath, true, opts.beforeAttempt)) {
+    if (await reclaimInProgress(lockPath, true, opts.beforeAttempt, opts.reclaimFreshDeadOwner === true)) {
       reason = 'busy';
+      failureCode = 'reclaim-in-progress';
       if (Date.now() >= deadline) break;
       await sleep(LOCK_RETRY_MS);
       continue;
@@ -259,11 +279,13 @@ export async function withSecurityBoundaryLock<T>(
       const code = (err as NodeJS.ErrnoException)?.code;
       if (code !== 'EEXIST' && code !== 'EBUSY' && code !== 'EPERM' && code !== 'EACCES') {
         reason = 'unavailable';
+        failureCode = 'publication-failed';
         break;
       }
 
       if (publishingAfterTakeover && Date.now() >= deadline) {
         reason = 'busy';
+        failureCode = 'stale-takeover-failed';
         break;
       }
       if (
@@ -273,20 +295,27 @@ export async function withSecurityBoundaryLock<T>(
         && Date.now() < deadline
       ) {
         reason = 'busy';
+        failureCode = 'stale-takeover-failed';
         await sleep(LOCK_RETRY_MS);
         continue;
       }
       if (publishingAfterTakeover && takeovers >= MAX_TAKEOVERS) {
         reason = 'busy';
+        failureCode = 'stale-takeover-failed';
         break;
       }
       publishingAfterTakeover = false;
 
+      let observation: LockFailureCode | undefined;
       if (takeovers < MAX_TAKEOVERS) {
         const stale = await inspectStaleLock(
           lockPath,
           false,
           true,
+          (observed) => {
+            observation = observed;
+          },
+          opts.reclaimFreshDeadOwner === true,
         );
         if (stale) {
           opts.beforeAttempt?.();
@@ -296,6 +325,7 @@ export async function withSecurityBoundaryLock<T>(
             stale,
             true,
             opts.beforeAttempt,
+            opts.reclaimFreshDeadOwner === true,
           );
           if (takeover === 'taken') {
             takeovers += 1;
@@ -304,11 +334,13 @@ export async function withSecurityBoundaryLock<T>(
           }
           if (takeover === 'reclaiming' || takeover === 'changed' || takeover === 'retry') {
             reason = 'busy';
+            failureCode = takeover === 'reclaiming' ? 'reclaim-in-progress' : 'lock-state-changed';
             if (Date.now() >= deadline) break;
             await sleep(LOCK_RETRY_MS);
             continue;
           }
           takeovers += 1;
+          failureCode = 'stale-takeover-failed';
           if (takeovers >= MAX_TAKEOVERS) {
             reason = 'busy';
             break;
@@ -320,8 +352,10 @@ export async function withSecurityBoundaryLock<T>(
 
       if (Date.now() >= deadline) {
         reason = 'busy';
+        failureCode = observation ?? 'deadline-exceeded';
         break;
       }
+      failureCode = observation ?? failureCode;
       await sleep(LOCK_RETRY_MS);
       continue;
     }
@@ -329,11 +363,12 @@ export async function withSecurityBoundaryLock<T>(
       const { nonce } = publishedLock;
       const [published, reclaiming] = await Promise.all([
         readLockRecord(lockPath, true),
-        reclaimInProgress(lockPath, true, opts.beforeAttempt),
+        reclaimInProgress(lockPath, true, opts.beforeAttempt, opts.reclaimFreshDeadOwner === true),
       ]);
       if (reclaiming || typeof published === 'string' || published.nonce !== nonce) {
         await cleanupPublishedLock(lockPath, opts.label, publishedLock);
         reason = 'busy';
+        failureCode = reclaiming ? 'reclaim-in-progress' : 'lock-state-changed';
         if (Date.now() >= deadline) break;
         await sleep(LOCK_RETRY_MS);
         continue;
@@ -357,6 +392,7 @@ export async function withSecurityBoundaryLock<T>(
 
   try {
     opts.beforeAttempt?.();
+    if (!held) opts.onFailure?.({ reason, code: failureCode });
     return await task(held ? { held: true } : { held: false, reason });
   } finally {
     if (heartbeat) clearInterval(heartbeat);
@@ -372,6 +408,8 @@ async function inspectStaleLock(
   lockPath: string,
   allowMalformedTakeover = false,
   requireCompleteRecord = false,
+  observe?: (code: LockFailureCode) => void,
+  allowFreshDeadOwner = false,
 ): Promise<StaleLockCandidate | null> {
   let stat: Awaited<ReturnType<typeof fsp.stat>>;
   try {
@@ -380,20 +418,33 @@ async function inspectStaleLock(
     return null;
   }
   const record = await readLockRecord(lockPath, requireCompleteRecord);
-  if (record === 'missing' || record === 'unreadable') return null;
+  if (record === 'missing' || record === 'unreadable') {
+    observe?.('lock-record-invalid');
+    return null;
+  }
   if (typeof record !== 'string' && record.state === 'released') {
     return { kind: 'record', record };
   }
-  if (Date.now() - stat.mtimeMs <= LOCK_STALE_MS) return null;
+  const fresh = Date.now() - stat.mtimeMs <= LOCK_STALE_MS;
   if (record === 'malformed') {
-    return allowMalformedTakeover
-      ? { kind: 'malformed', identity: malformedLockIdentity(stat) }
-      : null;
+    if (fresh) {
+      observe?.('lock-fresh');
+      return null;
+    }
+    if (allowMalformedTakeover) {
+      return { kind: 'malformed', identity: malformedLockIdentity(stat) };
+    }
+    observe?.('lock-record-invalid');
+    return null;
+  }
+  if (fresh && !allowFreshDeadOwner) {
+    observe?.('lock-fresh');
+    return null;
   }
   const createdAtMs = Number.isFinite(stat.birthtimeMs) && stat.birthtimeMs > 0
     ? stat.birthtimeMs
     : (Number.isFinite(stat.mtimeMs) && stat.mtimeMs > 0 ? stat.mtimeMs : null);
-  return (await isRecordOwnerActive(record, createdAtMs))
+  return (await isRecordOwnerActive(record, createdAtMs, observe))
     ? null
     : { kind: 'record', record };
 }
@@ -856,6 +907,7 @@ async function quarantineStaleLock(
   expected: StaleLockCandidate,
   requireCompleteRecord = false,
   beforeAttempt?: () => void,
+  allowFreshDeadOwner = false,
 ): Promise<'taken' | 'reclaiming' | 'changed' | 'retry' | 'failed'> {
   beforeAttempt?.();
   const gate = await acquireReclaimGate(lockPath, 0, true, beforeAttempt);
@@ -868,6 +920,8 @@ async function quarantineStaleLock(
       lockPath,
       expected.kind === 'malformed',
       requireCompleteRecord,
+      undefined,
+      allowFreshDeadOwner,
     );
     beforeAttempt?.();
     if (!sameStaleCandidate(current, expected)) return 'changed';
@@ -894,12 +948,14 @@ async function reclaimInProgress(
   lockPath: string,
   requireProcessIdentity = true,
   beforeAttempt?: () => void,
+  allowFreshDeadOwner = false,
 ): Promise<boolean> {
   if (await legacyReclaimInProgress(lockPath, beforeAttempt)) return true;
   return (await findActiveReclaimGate(
     reclaimGateDirPath(lockPath),
     requireProcessIdentity,
     beforeAttempt,
+    allowFreshDeadOwner,
   )) !== null;
 }
 
@@ -963,6 +1019,7 @@ async function findActiveReclaimGate(
   dirPath: string,
   requireProcessIdentity = true,
   beforeAttempt?: () => void,
+  allowFreshDeadOwner = false,
 ): Promise<string | null> {
   let entries: string[];
   try {
@@ -1013,7 +1070,7 @@ async function findActiveReclaimGate(
     const createdAtMs = Number.isFinite(stat.birthtimeMs) && stat.birthtimeMs > 0
       ? stat.birthtimeMs
       : (Number.isFinite(stat.mtimeMs) && stat.mtimeMs > 0 ? stat.mtimeMs : null);
-    if (fresh || await isRecordOwnerActive(record, createdAtMs)) {
+    if ((fresh && !allowFreshDeadOwner) || await isRecordOwnerActive(record, createdAtMs)) {
       active.push({ filePath, record });
     } else {
       beforeAttempt?.();
@@ -1190,23 +1247,33 @@ async function pathMatchesStaleCandidate(
 async function isRecordOwnerActive(
   record: LockRecord,
   lockCreatedAtMs: number | null,
+  observe?: (code: LockFailureCode) => void,
 ): Promise<boolean> {
   try {
     process.kill(record.pid, 0);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException)?.code;
     if (code === 'ESRCH') return false;
-    if (code === 'EPERM' || code === 'EACCES') return true;
+    if (code === 'EPERM' || code === 'EACCES') {
+      observe?.('owner-liveness-unverified');
+      return true;
+    }
   }
   const identityProbe = processIdentityProbeOverride
     ? await processIdentityProbeOverride(record.pid)
     : await probeProcessIdentity(record.pid);
   if (identityProbe.status === 'missing') return false;
-  if (identityProbe.status === 'unavailable') return true;
+  if (identityProbe.status === 'unavailable') {
+    observe?.('owner-liveness-unverified');
+    return true;
+  }
   const currentIdentity = identityProbe.identity;
   if (record.processStartIdentity) {
-    return processIdentitiesMatch(record.processStartIdentity, currentIdentity);
+    const active = processIdentitiesMatch(record.processStartIdentity, currentIdentity);
+    if (active) observe?.('owner-active-stale-heartbeat');
+    return active;
   }
+  observe?.('owner-active-stale-heartbeat');
   if (record.pid === process.pid) return true;
   return true;
 }

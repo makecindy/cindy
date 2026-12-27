@@ -64,6 +64,7 @@ function fileAttachmentFromRef(file: FileRef): AttachedFile | null {
     size: 0,
     category,
     mimeType: getMimeType(ext, category),
+    stagedPathShared: true,
   };
 }
 
@@ -99,7 +100,12 @@ export function buildRewindDraftAttachments(input: {
     }
     attachments.push(
       'url' in image
-        ? { ...common, url: image.url, ...(image.baseAnnotated ? { baseAnnotated: true } : {}) }
+        ? {
+            ...common,
+            url: image.url,
+            cacheUrlShared: true,
+            ...(image.baseAnnotated ? { baseAnnotated: true } : {}),
+          }
         : { ...common, base64: image.base64 },
     );
   }

@@ -28,6 +28,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { ChevronDown, CircleAlert, CornerDownRight, Lock, RefreshCcw } from 'lucide-react';
 import { BotGroupCapabilityNotice } from './BotGroupCapabilityNotice';
+import { BotGroupViewSessionContext } from './botGroupViewSessionContext';
 import { BotGroupMessageEditBox } from './BotGroupMessageEditBox';
 import { BotGroupThreadPreview, BotGroupThreadShareQuote, BotGroupTopicCardFooter, botGroupThreadShareLabel } from './BotGroupThreadViews';
 import type { BotGroupInlineEditProps } from './useBotGroupMessageEdit';
@@ -64,6 +65,7 @@ import type {
   BotGroupQuoteView,
 } from '../../../shared/botGroupChat';
 import {
+  botGroupSelectionQuoteDisplayText,
   isBotGroupCapabilityNoticeCode,
   isBotGroupRuntimeFailureCode,
   parseBotGroupSelectionQuotes,
@@ -331,7 +333,7 @@ export interface BotGroupTimelineItemProps {
   planDoneAt?: ReadonlyMap<number, number>;
   onPlanAction?: (action: 'start' | 'dismiss', planId: string) => void;
   readOnly?: boolean;
-  onRichSend?: (text: string) => Promise<boolean>;
+  onRichSend?: (text: string, message: BotGroupTimelineMessage) => Promise<boolean>;
   onEditStep?: (planId: string, step: BotGroupPlanStepView, action: 'reassign' | 'remove' | 'skip', botId?: string) => void;
   onPlanAutoContinue?: (planId: string, on: boolean) => void;
   joinedNames?: readonly string[];
@@ -498,7 +500,11 @@ function syncNarrowToolbarPlacement(article: HTMLElement) {
   const toolbar = article.querySelector<HTMLElement>('.chat-bubble-toolbar');
   if (!layout || !toolbar) return;
   const layoutRect = layout.getBoundingClientRect();
-  if (layoutRect.width > NARROW_BUBBLE_LAYOUT_MAX_PX) {
+  const layoutStyle = getComputedStyle(layout);
+  const layoutContentWidth = layoutRect.width
+    - parseFloat(layoutStyle.paddingLeft) - parseFloat(layoutStyle.paddingRight)
+    - parseFloat(layoutStyle.borderLeftWidth) - parseFloat(layoutStyle.borderRightWidth);
+  if (layoutContentWidth > NARROW_BUBBLE_LAYOUT_MAX_PX) {
     delete layout.dataset.narrowToolbar;
     return;
   }
@@ -541,9 +547,14 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
   const mask = useGroupMask();
   const { t } = useTranslation();
   const navigation = useContext(UNSAFE_NavigationContext);
+  const viewSession = useContext(BotGroupViewSessionContext);
   const cloud = useCompanionCloud();
   const profiles = useBotProfiles();
-  const { message, authorName, members, mentionLabels, locale, shareScope, sharing } = props;
+  const { message, authorName, members, mentionLabels, locale, shareScope, sharing, onRichSend } = props;
+  const sendRich = useMemo(
+    () => (!props.readOnly && !sharing && onRichSend ? (text: string) => onRichSend(text, message) : undefined),
+    [message, onRichSend, props.readOnly, sharing],
+  );
   const attachmentGroupId = props.attachmentGroupId ?? props.reactionGroupId;
   const retryAttachment = useMemo(
     () => attachmentGroupId
@@ -724,6 +735,10 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
         onSelect: () => {
           const ref = message.process;
           if (!ref) return;
+          if (viewSession) {
+            viewSession(ref.sessionId, processOrigin?.deviceId ?? 'local', ref.clientId ?? undefined);
+            return;
+          }
           if (processOrigin.deviceId) remoteProjectsStore.pinSessionOrigin(processOrigin.deviceId, ref.sessionId);
           void resolveSessionRoute(ref.sessionId, undefined, processOrigin.deviceId ? { remote: true } : undefined).then((route) => {
             const jumpState = ref.clientId
@@ -760,7 +775,9 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
         onEdit={!topicCard && props.onEdit ? () => props.onEdit!(message.id) : undefined}
         onReply={props.onOpenThread ? () => props.onOpenThread!(message.id) : undefined}
         controls={controls}
-        copyText={stripBotGroupAttachmentLinks(share ? (share.status === 'available' ? share.content : '') : message.content)}
+        copyText={stripBotGroupAttachmentLinks((share ? share.authorKind : message.authorKind) === 'user'
+          ? botGroupSelectionQuoteDisplayText(share ? (share.status === 'available' ? share.content : '') : message.content)
+          : share ? (share.status === 'available' ? share.content : '') : message.content)}
         replyCountShown={Boolean(threadPreview || topicCard)}
         menuActions={mergedMenuActions.length ? mergedMenuActions : undefined}
       />
@@ -1118,7 +1135,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
                             authorName={message.authorName}
                             readableLinks={!self}
                             messageKey={`group:${props.reactionGroupId ?? shareScope}:${message.id}`}
-                            onRichSend={!props.readOnly && !sharing ? props.onRichSend : undefined}
+                            onRichSend={sendRich}
                             content={message.content}
                             mentionLabels={mentionLabels}
                             members={members}
@@ -1253,7 +1270,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
                     {!share && hasText ? (
                       <div className="min-w-0">
                         <BotGroupMessageText self={self} selfActorId={props.selfActorId} sharing={sharing} sidebarSessionId={props.sidebarSessionId} authorKind={message.authorKind} authorName={message.authorName} readableLinks={!self} messageKey={`group:${props.reactionGroupId ?? shareScope}:${message.id}`}
-                          onRichSend={!props.readOnly && !sharing ? props.onRichSend : undefined} content={message.content} mentionLabels={mentionLabels} members={members} mentions={message.mentions ?? NO_MENTIONS} serverBacked={Boolean(props.reactionGroupId)}
+                          onRichSend={sendRich} content={message.content} mentionLabels={mentionLabels} members={members} mentions={message.mentions ?? NO_MENTIONS} serverBacked={Boolean(props.reactionGroupId)}
                           resolveInlineAttachment={inlineAttachments.resolveInlineAttachment} onOpenInlineAttachment={inlineAttachments.openInlineAttachment} />
                       </div>
                     ) : null}

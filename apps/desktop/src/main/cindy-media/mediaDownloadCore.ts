@@ -11,7 +11,7 @@ import { mediaRequestUrlForLog } from './mediaRequestLog.js';
 const log = createLogger('cindy-media/download');
 
 const RESPONSE_BUDGET_MS = 120_000;
-const TRANSFER_BUDGET_MS = 540_000;
+export const TRANSFER_BUDGET_MS = 540_000;
 
 export type MediaDownloadReason = 'source' | 'http' | 'port' | 'credentials' | 'network';
 
@@ -21,6 +21,7 @@ export interface MediaDownloadContext {
   dispose?(): void;
   assertActive(): void;
   assertProfileWritable?(): void;
+  assertLedgerWritable?(): void;
   confirm(input: { source: string; reasons: MediaDownloadReason[] }): Promise<boolean>;
 }
 

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SecondaryWindowAssignment } from '../../../../shared/secondaryWindow';
@@ -111,6 +111,7 @@ vi.mock('@/lib/logger', () => ({
 
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { rememberCreatedTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
+import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { SecondaryWindowBootGate } from '../SecondaryWindowBootGate';
 
 describe('SecondaryWindowBootGate', () => {
@@ -700,6 +701,91 @@ describe('SecondaryWindowBootGate', () => {
       expect(mocks.reloadMessages.mock.calls).toEqual([
         ['remote-worker', { allowCacheHydrate: true }],
       ]);
+    } finally {
+      (window as unknown as { electronAPI?: unknown }).electronAPI = prevElectronApi;
+    }
+  });
+
+  it('refreshes the device directory when a prewarmed window is hot-assigned after device-link pushes were skipped', async () => {
+    mocks.waitingForAssignment = true;
+    mocks.getBootSessionId.mockReturnValue(null);
+    mocks.getBootDeviceId.mockReturnValue(null);
+    mocks.resolveSessionRoute.mockResolvedValue('/cc-agent/hot-local-task');
+
+    const offlinePeer = {
+      deviceId: 'peer',
+      name: 'Remote Mac',
+      platform: 'darwin',
+      appVersion: '1',
+      online: false,
+      busy: false,
+      remoteControlEnabled: false,
+      controlEnabled: true,
+      isSelf: false,
+      lastSeenAt: null,
+    };
+    const onlinePeer = {
+      ...offlinePeer,
+      online: true,
+      remoteControlEnabled: true,
+    };
+    const listDevices = vi.fn()
+      .mockResolvedValueOnce({ devices: [offlinePeer] })
+      .mockResolvedValue({ devices: [onlinePeer] });
+    const deviceLink = {
+      listDevices,
+      getState: vi.fn().mockResolvedValue({ linkStatus: 'online' }),
+      onPresenceChanged: vi.fn(() => () => {}),
+      onStatusChanged: vi.fn(() => () => {}),
+      onControlTargetChanged: vi.fn(() => () => {}),
+      onDeviceDirectoryInvalidated: vi.fn(() => () => {}),
+    };
+    let assignHandler: ((payload: SecondaryWindowAssignment) => void) | null = null;
+    const prevElectronApi = (window as unknown as { electronAPI?: unknown }).electronAPI;
+    (window as unknown as { electronAPI?: unknown }).electronAPI = {
+      deviceLink,
+      maker: {
+        onSecondaryWindowAssign: (cb: (payload: SecondaryWindowAssignment) => void) => {
+          assignHandler = cb;
+          return () => {
+            assignHandler = null;
+          };
+        },
+        notifySecondaryWindowRendererReady: vi.fn(),
+        notifySecondaryWindowPresentationReady: vi.fn(),
+      },
+    };
+
+    function DeviceDirectoryProbe() {
+      const devices = useDeviceLinkDeviceList();
+      const peer = devices?.find((device) => device.deviceId === 'peer');
+      return <div data-testid="peer-online">{String(peer?.online)}</div>;
+    }
+
+    try {
+      render(
+        <>
+          <SecondaryWindowBootGate />
+          <DeviceDirectoryProbe />
+        </>,
+      );
+      await waitFor(() => expect(screen.getByTestId('peer-online').textContent).toBe('false'));
+      expect(listDevices).toHaveBeenCalledTimes(1);
+
+      act(() => {
+        assignHandler?.({
+          assignmentId: 31,
+          sessionId: 'hot-local-task',
+          deviceId: null,
+          messageClientId: null,
+        });
+      });
+
+      await waitFor(() =>
+        expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/hot-local-task', { replace: true }),
+      );
+      await waitFor(() => expect(screen.getByTestId('peer-online').textContent).toBe('true'));
+      expect(listDevices).toHaveBeenCalledTimes(2);
     } finally {
       (window as unknown as { electronAPI?: unknown }).electronAPI = prevElectronApi;
     }

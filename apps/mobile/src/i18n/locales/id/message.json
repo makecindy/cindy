@@ -156,6 +156,10 @@
     "remoteStopUnreachable": "Komputer jarak jauh tidak merespons saat ini, jadi tugas latar belakang tidak dihentikan. Coba lagi nanti"
   },
   "renderer": {
+    "turnChanges": {
+      "title": "File yang diubah ({{count}})",
+      "partial": "Hanya perubahan yang tercatat dengan tepat yang ditampilkan"
+    },
     "sourcePeer": "Dari Cindy milik {{name}}",
     "sourcePeerUnnamed": "Pesan Cindy",
     "sourceLocalApp": "Dikirim oleh aplikasi lokal “{{name}}”",
@@ -235,7 +239,10 @@
     "statusCompleted": "Selesai",
     "statusFailed": "Gagal",
     "statusStopped": "Dihentikan",
+    "statusBackgroundTaskFailed": "Tugas latar belakang gagal",
     "toolUseCount": "{{n}} pemanggilan alat",
+    "backgroundCommand": "Perintah latar belakang",
+    "workflow": "Workflow",
     "subagentTaskTitle": "Tugas Subagent",
     "subagentRequestedCount_one": "{{count}} item diminta",
     "subagentRequestedCount_other": "{{count}} item diminta",
@@ -375,6 +382,7 @@
     "saveImage": "Simpan gambar",
     "imageSaved": "Gambar tersimpan",
     "saveFailed": "Gambar tidak dapat disimpan. Coba lagi.",
+    "cachedOriginal": "Salinan dari cache yang ditampilkan mungkin bukan versi terbaru.",
     "originalUnavailable": "Gambar asli belum tersedia",
     "retryOriginal": "Coba gambar asli lagi",
     "loadingOriginal": "Memuat gambar asli…",
@@ -422,6 +430,7 @@
     "targetModelWindowUnverified": "Jendela konteks model tujuan belum dapat diverifikasi saat ini, jadi model tidak diganti. Pilih model yang tersedia dari daftar model, lalu lanjutkan pengiriman antrean.",
     "acpModelNotOffered": "Mesin plugin tidak menyediakan model yang dipilih. Pemilik tugas dapat mencoba memilih model lain di samping kotak pesan, lalu mencoba lagi. Jika tidak ada model yang tersedia, periksa koneksi mesin.",
     "workdirMissing": "Direktori kerja tugas ini sudah tidak ada, sehingga pesanmu tidak terkirim. Pulihkan direktori lalu coba lagi, atau mulai tugas baru.",
+    "workdirMissingStatus": "Tidak terkirim, folder kerja tidak ditemukan",
     "credentialSwitchWait": "Menunggu tugas Codex lain selesai; pesan akan dikirim otomatis setelahnya",
     "aborting": "Menghentikan; pesan dalam antrean akan tetap di sini",
     "paused": "Antrean dijeda; pesan dalam antrean tidak dikirim otomatis",
@@ -431,6 +440,7 @@
     "attachmentMessage": "Pesan lampiran",
     "steeringLabel": "Mengirim sisipan: {{text}}",
     "queuedMessageLabel": "Pesan antrean {{index}}: {{text}}",
+    "letterSending": "Mengirim…",
     "editingInComposer": "Sedang diubah di kotak input di bawah…",
     "cancel": "Batal",
     "edit": "Ubah",

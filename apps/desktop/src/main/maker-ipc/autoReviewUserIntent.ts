@@ -229,6 +229,34 @@ export function restoreAutoReviewUserIntent(
   return intentProjection.withOmission(intentProjection.restore(history.messages, current), !history.complete);
 }
 
+export interface AgentRequestReceiptLike {
+  autoReviewUserText?: unknown;
+  origin?: { kind?: unknown; dispatchReceipt?: unknown } | null;
+  sourcePlugin?: unknown;
+  sharedTaskAuthor?: unknown;
+  feishuGuestScope?: unknown;
+  peerInbox?: unknown;
+  botTaskCoordination?: unknown;
+  channelGuestInput?: unknown;
+}
+
+export function isSessionAgentRequestReceipt(source: AgentRequestReceiptLike, sessionId: string): boolean {
+  const receipt = source.autoReviewUserText;
+  const origin = source.origin;
+  if (!receipt || typeof receipt !== 'object'
+    || (receipt as { kind?: unknown }).kind !== 'agent-request'
+    || origin?.kind !== 'session'
+    || !origin.dispatchReceipt
+    || isUntrustedInputSource(source)
+    || intentProjection.verifiedOwnerRequestText(receipt) !== undefined) return false;
+  const request = readForwardedRequestSource((receipt as { request?: unknown }).request);
+  return !!request?.plainBody
+    && request.delegatedText === undefined
+    && request.sessionId === sessionId
+    && typeof request.clientId === 'string'
+    && request.clientId.length > 0;
+}
+
 function readPlainBodyAgentRequestSource(receipt: unknown): { sessionId: string; clientId: string } | null {
   if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt)) return null;
   const record = receipt as { kind?: unknown; request?: unknown };
@@ -252,6 +280,15 @@ function canRestoreDelegatedContinuation(history: AutoReviewHistory, receipt: un
   if (!source) return true;
   if (sessionId !== undefined && source.sessionId !== sessionId) return false;
   return historyHasAuthoredUserInput(history, source.clientId);
+}
+
+export function delegatedReceiptRejected(
+  history: AutoReviewHistory,
+  receipt: unknown,
+  sessionId?: string,
+): boolean {
+  return readPlainBodyAgentRequestSource(receipt) !== null
+    && !canRestoreDelegatedContinuation(history, receipt, sessionId);
 }
 
 export function restoreDelegatedAutoReviewIntent(

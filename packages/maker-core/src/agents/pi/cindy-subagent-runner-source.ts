@@ -1,5 +1,6 @@
 import { PI_SUBAGENT_THINKING_LEVELS } from '@cindy/maker-shared/agent-task';
 import { createPiCacheInputTracker } from './cache-input.js';
+import { CINDY_PI_WINDOW_STATUS } from './context-estimate.js';
 import { CONTROL_MARKER_KEY_FILENAME, createControlRequestMarker, isControlMarkerKey } from './control-request-marker.js';
 
 export const CINDY_SUBAGENT_RUNNER_FILENAME = 'cindy-subagent-runner.cjs';
@@ -969,6 +970,7 @@ function main() {
       let settled = false;
       let agentSettled = false;
       let terminalError = '';
+      let windowError = '';
       const cacheInputTracker = createPiCacheInputTracker(text => createHash('sha256').update(text).digest('hex'));
 
       function settle(code, signal, spawnError) {
@@ -990,9 +992,9 @@ function main() {
         } else if (spawnError) {
           task.status = 'failed';
           task.error = String(spawnError && spawnError.message ? spawnError.message : spawnError);
-        } else if (terminalError) {
+        } else if (windowError || terminalError) {
           task.status = 'failed';
-          task.error = terminalError;
+          task.error = windowError || terminalError;
         } else if (agentSettled && code === 0) {
           task.status = 'completed';
         } else if (code === 0) {
@@ -1042,6 +1044,12 @@ function main() {
         }
         safeAppendTranscript(state, { type: 'cindy.subagent.child_event', at: Date.now(), childId: task.childId, event: event });
         if (event.type === 'extension_ui_request') {
+          if (event.method === 'setStatus' && event.statusKey === ${JSON.stringify(CINDY_PI_WINDOW_STATUS)}) {
+            if (event.statusText === 'overflow') {
+              windowError = 'The subagent request may exceed the context window even after shortening tool results. Retry with smaller inputs.';
+            }
+            return;
+          }
           const pending = {
             id: typeof event.id === 'string' ? event.id : 'approval-' + randomUUID(),
             method: typeof event.method === 'string' ? event.method : 'confirm',
@@ -1082,7 +1090,7 @@ function main() {
         }
         if (event.type === 'message_end' && event.message && event.message.role === 'assistant') {
           const text = textOf(event.message);
-          task.resultReady = event.message.stopReason !== 'toolUse'
+          task.resultReady = !windowError && event.message.stopReason !== 'toolUse'
             && !(Array.isArray(event.message.content) && event.message.content.some(function (block) {
               return block && block.type === 'toolCall';
             }));
@@ -1090,7 +1098,7 @@ function main() {
             terminalError = typeof event.message.errorMessage === 'string' && event.message.errorMessage.trim()
               ? event.message.errorMessage.trim().slice(0, 4000)
               : 'PI child model request failed.';
-          } else if (text.trim()) {
+          } else if (!windowError && text.trim()) {
             terminalError = '';
             const bounded = truncateUtf8(text, resultBudgetBytes);
             task.output = bounded.value;

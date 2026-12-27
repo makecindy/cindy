@@ -11,7 +11,7 @@ export const PROVIDER_SHARE_RECONNECT_GATE_NOTES = {
   recovery: '重连后主动刷新两次（第一次可能并进断线前就在跑的读取）；这两次失败或名单不完整时保持拒绝，之后生命周期自己的任何一次重试只要在重连之后开始并完整成功，就能开闸，不用等下一次断线重连。',
   semantics: '与 connected 的新旧两种语义都兼容：旧语义下断线会让生命周期退役，重连换新代次，新代次的读取序号同样大于重连时刻；新语义下代次不变，只靠这道闸挡住来宾。',
   abort: '每次中止来宾执行取一个递增序号。只有没有中止还在进行、且最近一次请求的中止（或更晚的一次）已经成功时才算中止完成：较早的中止后成功不能盖掉较晚中止的失败，较晚的中止成功能补偿较早的失败（它在更晚的时刻重新扫了一遍来宾执行）。重连时若中止未完成先重试一次；重连后要中止完成和新名单读取两件事都满足才放行。',
-  retry: '重连后那次补中止仍失败时，在同一个 epoch 内按有界退避继续重试中止，直到成功或 epoch 变化：从 1 秒翻倍到 60 秒，连续失败 8 次后转为每 300 秒一次，一个 epoch 内最多 512 轮，到上限就停，等下一次断线重连。同一时刻最多一个定时器；断线、重连和 stop 立即清掉，到点时 epoch 变了、已断线或已 stop 就什么都不做，旧 epoch 的中止晚到的失败也不再排新一轮。重试只补中止，不碰名单：开闸仍要中止完成和重连后的完整新名单两件都满足，断线前捕获的授权照旧失效。警告只记三次：一段失败里的第一次、转低频、到上限。',
+  retry: '重连后那次补中止仍失败时，在同一个 epoch 内按有界退避继续重试中止，直到成功或 epoch 变化：从 1 秒翻倍到 60 秒，连续失败 8 次后转为每 300 秒一次，一个 epoch 内最多 512 轮，到上限就停，等下一次断线重连。同一时刻最多一个定时器；断线、重连和 stop 立即清掉，到点时 epoch 变了、已断线或已 stop 就什么都不做，旧 epoch 的中止晚到的失败也不再排新一轮。重试只补中止，不碰名单：开闸仍要中止完成和重连后的完整新名单两件都满足，断线前捕获的授权照旧失效。在在线且未停止时中止一旦结清，通过 onAbortSettled 通知外层触发恢复刷新，避免外层准入停在失败态。警告只记三次：一段失败里的第一次、转低频、到上限。',
   hold: 'hold 期间照常重试。中止是收紧动作，现有 abortControllers 不看 hold：Host 设备链接把它直接转给 runHost（device-link.ts 的 abortControllers），只有 handle() 才 refuseWhileHeld；runHost.abortControllers 只结束匹配的来宾执行，不写资料。所以 hold 不让闸门放松，也不暂停中止重试；闸门本身也不因为 hold 开闸。',
   scope: '只覆盖来宾准入的四个入口：guestAccess、captureGuest、captureExecutionGuest、accessStamp。属主本地操作（owner、memberExists、captureMemberWrite、onMembersChanged）不经过来宾路径，跨重连照旧有效。',
 } as const;
@@ -41,6 +41,7 @@ export interface ReconnectGateSources {
   readSequence(): number;
   abortGuests(): Promise<void>;
   reconnected?(): void;
+  onAbortSettled?(): void;
   timers?: ReconnectGateTimers;
   warn?(message: string, details?: Record<string, unknown>): void;
 }
@@ -104,6 +105,9 @@ export function createProviderShareReconnectGate(lifecycle: ReconnectGateLifecyc
       return false;
     } finally {
       abortsRunning--;
+      if (!stopped && online && sources.online() && abortSettled()) {
+        try { sources.onAbortSettled?.(); } catch { log.warn('share abort settled listener failed'); }
+      }
     }
   }
 

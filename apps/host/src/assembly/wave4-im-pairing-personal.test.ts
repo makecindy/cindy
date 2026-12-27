@@ -706,7 +706,7 @@ test('teammate add, list, Discord channel access, groups, rollback, and remove p
   assert.throws(() => tgHandle.check(), /IM_RETIRED/);
 });
 
-test('iMessage config updates held listeners, rolls back failed updates, and rejects unheld listeners', async t => {
+test('iMessage config updates held listeners, rolls back failed updates, and recovers retired listeners', async t => {
   const driver: TransportDriver = {};
   const f = await createFixture(t, { driver });
   const win = await f.openWindow();
@@ -733,13 +733,44 @@ test('iMessage config updates held listeners, rolls back failed updates, and rej
   driver.failIMessageUpdate = false;
 
   await f.customRuntime!.retire();
-  assert.equal((await win.fail('botImConnection:update-imessage-config', [{
+  const recovered = await win.ok<{ connections: Array<{ id: string }> }>('botImConnection:update-imessage-config', [{
     id: added.connection.id,
     config: { serverUrl: 'http://192.168.1.5:1234', ownerAddress: 'owner@example.com', chatGuids: ['iMessage;-;+15550103'], listenHost: '127.0.0.1', listenPort: 4324 },
-  }])).data.error.code, 'UNSUPPORTED_CAPABILITY');
+  }]);
+  assert.equal(recovered.connections.length, 1);
+  assert.equal(f.transports.length, 2);
+  assert.equal(f.transports[1]!.inited, 1);
 });
 
-test('group activation commits only through the live session, reads back the stored mode and refuses a writer lost before commit', async t => {
+test('iMessage connections recover their held listener and config updates after session retirement', async t => {
+  const driver: TransportDriver = {};
+  const f = await createFixture(t, { driver });
+  const win = await f.openWindow();
+
+  const added = await win.ok<{ connection: { id: string } }>('botImConnection:add', [{
+    botId: BOT_ID, channel: 'imessage', serverUrl: 'http://192.168.1.2:1234', password: 'secret-password',
+    ownerAddress: 'owner@example.com', chatGuids: ['iMessage;-;+15550100'], listenHost: '127.0.0.1', listenPort: 4321,
+  }]);
+  assert.equal(f.transports.length, 1);
+
+  await f.customRuntime!.retire();
+  assert.equal(f.transports[0]!.disposed, 1);
+  (f.state as unknown as { replaceRuntime(): unknown }).replaceRuntime();
+
+  const groups = await win.ok<{ connectionId: string; groups: Array<{ chatId: string }> }>('botImConnection:list-groups', [{ id: added.connection.id }]);
+  assert.equal(groups.groups[0]?.chatId, 'iMessage;+;chat-group-1');
+  assert.equal(f.transports.length, 2);
+  assert.equal(f.transports[1]!.inited, 1);
+
+  const updated = await win.ok<{ connections: Array<{ id: string }> }>('botImConnection:update-imessage-config', [{
+    id: added.connection.id,
+    config: { serverUrl: 'http://192.168.1.3:1234', ownerAddress: 'owner@example.com', chatGuids: ['iMessage;-;+15550101'], listenHost: '127.0.0.1', listenPort: 4322 },
+  }]);
+  assert.equal(updated.connections.length, 1);
+  assert.equal(f.transports.length, 2);
+});
+
+test('group activation commits only through the live session, reads back the stored mode, refuses a writer lost before commit, and recovers after hold', async t => {
   const driver: TransportDriver = {};
   const f = await createFixture(t, { driver });
   const win = await f.openWindow();
@@ -797,10 +828,12 @@ test('group activation commits only through the live session, reads back the sto
 
   f.state.held = false;
   f.state.generation += 1;
-  const notLive = await win.fail(set, [{ id: im, chatId: chat, mode: 'always' }]);
-  assert.equal(notLive.data.error.code, 'PRECONDITION_FAILED');
-  assert.match(notLive.data.error.message, /IM_CONNECTION_NOT_LIVE/);
-  assert.deepEqual(fs.readFileSync(ledgerFile), before);
+  const recovered = await win.ok<Groups>(set, [{ id: im, chatId: chat, mode: 'always' }]);
+  assert.equal(recovered.groups[0]?.activation, 'always');
+  assert.equal(readBotImConnection(im)!.iMessageGroupRoutes![chat]!.replyMode, 'always');
+  assert.equal(f.transports.length, 4);
+  assert.deepEqual(f.transports.slice(2).map(handle => handle.record.channel).sort(), ['imessage', 'telegram']);
+  assert.ok(f.transports.slice(2).every(handle => handle.inited === 1));
 });
 
 test('personal bot adoption carries activation, rolls back on failure, and separates post-commit delivery from writes', async t => {

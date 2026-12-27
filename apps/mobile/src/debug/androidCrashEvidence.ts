@@ -40,6 +40,23 @@ function normalizeJavaFrame(line: string): string | undefined {
   return `at ${target}(SourceFile${positive ? ':' + positive : ''})`;
 }
 
+const nativeTraceStatePattern = /^native-trace: (missing|failed|truncated|invalid|invalid_gzip|invalid_text|invalid_wire|invalid_pid|invalid_tid|invalid_signal|mismatch|no_frames)(?:\n|$)/;
+const nativeFallbackStates = new Set([
+  'truncated',
+  'no_frames',
+  'invalid_wire',
+  'invalid_text',
+  'invalid_tid',
+  'invalid_signal',
+  'invalid',
+]);
+const segvFallbackStates = new Set([
+  'truncated',
+  'no_frames',
+  'invalid_wire',
+  'invalid_tid',
+]);
+
 export function crashEvidence(reason: unknown, raw: unknown, anr?: string, status?: unknown) {
   if (
     reason === 'anr' &&
@@ -50,7 +67,10 @@ export function crashEvidence(reason: unknown, raw: unknown, anr?: string, statu
   const native = reason === 'native_crash';
   const segv = reason === 'signaled' && status === 11;
   const traceState = (native || segv) && typeof raw === 'string'
-    ? /^native-trace: (missing|failed|truncated|invalid|mismatch|no_frames)(?:\n|$)/.exec(raw)?.[1] : undefined;
+    ? nativeTraceStatePattern.exec(raw)?.[1] : undefined;
+  const allowTokens =
+    (native && (traceState === undefined || nativeFallbackStates.has(traceState))) ||
+    (segv && traceState !== undefined && segvFallbackStates.has(traceState));
   const lines: string[] = [];
   const anrNativeLines: string[] = [];
   let fault = false;
@@ -95,7 +115,7 @@ export function crashEvidence(reason: unknown, raw: unknown, anr?: string, statu
           if (match && (match[1] === 'unknown' ? match[2] !== '-' : nativeToken.test(match[1]!))) {
             accepted = line;
           }
-        } else if (native) {
+        } else if (allowTokens) {
           const match = nativeHeader.exec(line);
           if (match) {
             const tokens = match[2]!.split(', ').filter(token => nativeToken.test(token));
@@ -123,7 +143,7 @@ export function crashEvidence(reason: unknown, raw: unknown, anr?: string, statu
   if (fault && lines.length < 2) return { stack: undefined, kind: 'unavailable' };
   const stack = lines.some(line => !line.startsWith('Caused by:')) ? lines.join('\n') : undefined;
   if (traceState) return { stack, kind: 'native_trace_' + traceState };
-  const kind = !stack ? 'unavailable' : fault ? 'native_frames' : native ? 'native_tokens'
+  const kind = !stack ? 'unavailable' : fault ? 'native_frames' : (native || segv) ? 'native_tokens'
     : reason === 'anr' ? 'anr_frames' : 'java_frames';
   return { stack, kind: truncated && stack ? kind + '_truncated' : kind };
 }
@@ -138,18 +158,29 @@ const workPattern = new RegExp(
   `(?:\\|thr=(?:idle|js|modules|ui|render|gc|net|webview|media|binder|other|u)\\|js=${duration}\\|by=(?:js|native))?$`,
 );
 const resourcePattern = /^(?:main|webview|other|unknown)\|(?:cpu=\d{1,3}%\|win=\d{1,9}s\|bg=\d{1,9}s\|limit=\d{1,3}%|cpu|binder|other|none)$/;
+const processClassPattern = /^(?:main|webview|other|unknown)$/;
+const processClassReasons = new Set(['low_memory', 'signaled', 'native_crash']);
 const anrPattern = /^trace=(?:available|missing|failed|truncated)\|timeout=(?:input|service|broadcast|provider|job|unknown)\|wait=(?:monitor|object|park|binder|idle|sleep|unknown)\|owner=(?:matched|unknown)(?:\|state=(?:runnable|blocked|waiting|native|sleeping|suspended|gc|native_dump|pid_mismatch|no_main|unknown))?$/;
 
 export function safeProcessEvidence(data: {
-  origin?: unknown; work?: unknown; anr?: unknown; summaryMs?: unknown; reason?: unknown; resource?: unknown;
+  origin?: unknown;
+  work?: unknown;
+  anr?: unknown;
+  summaryMs?: unknown;
+  reason?: unknown;
+  resource?: unknown;
+  processClass?: unknown;
 }) {
-  const { origin, work, anr, summaryMs, resource } = data;
+  const { origin, work, anr, summaryMs, resource, processClass } = data;
   return {
     ...(typeof origin === 'string' && origin.length <= 120 && originPattern.test(origin) ? { origin } : {}),
     ...(typeof work === 'string' && work.length <= 160 && workPattern.test(work) ? { work } : {}),
     ...(data.reason === 'anr' && typeof anr === 'string' && anr.length <= 120 && anrPattern.test(anr) ? { anr } : {}),
     ...(data.reason === 'excessive_resource' && typeof resource === 'string' && resource.length <= 64
       && resourcePattern.test(resource) ? { resource } : {}),
+    ...(typeof data.reason === 'string' && processClassReasons.has(data.reason)
+      && typeof processClass === 'string' && processClassPattern.test(processClass)
+      ? { processClass: processClass as 'main' | 'webview' | 'other' | 'unknown' } : {}),
     ...(typeof summaryMs === 'number' && Number.isSafeInteger(summaryMs) && summaryMs > 0 && summaryMs < 1e14 ? { summaryMs } : {}),
   };
 }

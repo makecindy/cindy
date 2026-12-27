@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { AgentSwitchWriteAdmission } from '../localDb/agentSwitchRows.js';
 import { parseSessionModelChoice, type createSessionModelChoiceStore, type SessionModelChoiceCommit } from '../localDb/sessionModelChoice.js';
 import { clearCodexSourceReselection } from '../subscription-accounts/codexSourceReselection.js';
@@ -13,6 +14,7 @@ import {
   parseProviderSharePeer,
 } from '@cindy/device-link';
 import { createIpcError, isIpcError } from '../../shared/ipc-errors.js';
+import { modelSwitchNamesSuffix, readModelSwitchNames } from '../../shared/modelSwitchNames.js';
 import { modelGroupCandidateAccountId } from '../../shared/modelGroups.js';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { deviceLinkInvokeControllerSupports, getDeviceLinkInvokeContext, isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin, runOutsideDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
@@ -264,6 +266,7 @@ interface AdmittedPluginEngineTarget {
 }
 
 export interface MakerSessionAgentSwitchHandlerDeps {
+  enableFailedSwitchWithdrawal?: boolean;
   resolveBuiltinPermissionMode?(agent: AgentKind, mode: ScheduledBaselinePermissionMode): ScheduledBaselinePermissionMode;
   resolveProviderGroupTarget?(
     sessionId: string,
@@ -458,6 +461,7 @@ export interface PendingAgentSwitchIntent {
   sameAgentSelection?: boolean;
   reselectBuiltinCodexSource?: true;
   requiresModelReselection?: true;
+  reselectionModelNames?: ReturnType<typeof readModelSwitchNames>;
   reselectionFailureCode?: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' | 'MODEL_CONTEXT_USAGE_UNKNOWN' | 'MODEL_SELECTION_UNAVAILABLE';
   credentialSelectionAxes?: { effort: boolean; fastMode: boolean };
   localAutomationSwitch?: true;
@@ -507,6 +511,7 @@ export function rememberExplicitAgentSelection(
 }
 
 export interface PublicAgentSwitchIntent {
+  withdrawalToken?: string;
   preparation?: 'preparing' | 'failed';
   preparationError?: string;
   targetAgentKind: EngineKind;
@@ -529,6 +534,7 @@ export interface PendingAgentSwitchRegistry {
   clearDeferredRoute?(sessionId: string): Promise<boolean>;
   forget?(sessionId: string): void;
   restore?(sessionId: string): Promise<void>;
+  canRememberLocalModel?(task: Pick<AgentSwitchSessionRow, 'source' | 'orcaRole' | 'scheduledModelBaseline'>): boolean;
   canRememberRemoteSelection?(): boolean;
   revision?(sessionId: string): number;
   clearIfRevision?(sessionId: string, expectedRevision: number): number | null | Promise<number | null>;
@@ -578,11 +584,31 @@ export async function clearPendingAgentSwitchIfUnchanged(
   return typeof cleared === 'number' && !pending.get(sessionId);
 }
 
+const failedSwitchWithdrawals = new WeakMap<PendingAgentSwitchIntent, { token: string; revision: number }>();
+
+export async function withdrawFailedAgentSwitch(
+  pending: PendingAgentSwitchRegistry,
+  sessionId: string,
+  token: string,
+  publish: (sessionId: string) => void,
+): Promise<boolean> {
+  const intent = pending.get(sessionId);
+  const failure = intent && failedSwitchWithdrawals.get(intent);
+  if (!failure || failure.token !== token || intent?.preparation !== 'failed'
+    || pendingAgentSwitchApplyInFlight.has(sessionId) || pending.revision?.(sessionId) !== failure.revision) return false;
+  const cleared = await pending.clearIfRevision?.(sessionId, failure.revision);
+  if (typeof cleared !== 'number') return false;
+  if (pending.revision?.(sessionId) === cleared && !pending.get(sessionId)) publish(sessionId);
+  return true;
+}
+
 export function projectPendingAgentSwitchIntent(
   intent: PendingAgentSwitchIntent | undefined,
 ): PublicAgentSwitchIntent | null {
   if (!intent) return null;
+  const withdrawal = intent.preparation === 'failed' ? failedSwitchWithdrawals.get(intent) : undefined;
   return {
+    ...(withdrawal ? { withdrawalToken: withdrawal.token } : {}),
     targetAgentKind: intent.targetAgentKind,
     ...(intent.preparation ? { preparation: intent.preparation } : {}),
     ...(intent.preparationError ? { preparationError: intent.preparationError } : {}),
@@ -623,12 +649,14 @@ function linkPendingModelGroupPick(sessionId: string, intent: PendingAgentSwitch
 export function createPendingAgentSwitchRegistry(
   persistence?: Pick<ReturnType<typeof createSessionModelChoiceStore>, 'read' | 'write' | 'clear'> & {
     scopeKey(): string | null;
+    limitToLocalModels?: PendingAgentSwitchRegistry['canRememberLocalModel'];
     onDeferredRouteCleared?(sessionId: string): void;
   },
 ): PendingAgentSwitchRegistry & {
   markModelGroupPick(sessionId: string, pickedKey: string): void;
   forget(sessionId: string): void;
 } {
+  const supportsRemotePersistence = !!persistence && !persistence.limitToLocalModels;
   const newState = (scope: string | null) => ({
     scope,
     pending: new Map<string, PendingAgentSwitchIntent>(),
@@ -699,12 +727,11 @@ export function createPendingAgentSwitchRegistry(
       if (expectedRevision !== undefined && (snapshot.revisions.get(sessionId) ?? 0) !== expectedRevision) return null;
       const current = snapshot.pending.get(sessionId);
       let clearedDeferredRoute = false;
-      if (intent?.rememberRemoteSelection || intent?.rememberLocalSelection || intent?.rememberAgentSelection) {
+      if (intent?.rememberLocalSelection ||
+          (supportsRemotePersistence && (intent?.rememberRemoteSelection || intent?.rememberAgentSelection))) {
         const previous = !intent.persistedModelChoice ? await persistence.read(sessionId) : null;
-        if (intent.rememberAgentSelection) {
-          if (guard?.beforeMutation) await guard.beforeMutation();
-          guard?.assertSelectionCurrent?.();
-        }
+        if (intent.rememberAgentSelection && guard?.beforeMutation) await guard.beforeMutation();
+        guard?.assertSelectionCurrent?.();
         assertCurrent();
         clearedDeferredRoute = previous?.choice.kind === 'route';
         intent.persistedModelChoice = await persistence.write(
@@ -778,7 +805,8 @@ export function createPendingAgentSwitchRegistry(
   };
   return {
     restore: persistence ? restore : undefined,
-    canRememberRemoteSelection: persistence ? () => !!state().scope : undefined,
+    canRememberLocalModel: persistence ? task => !!state().scope && (persistence.limitToLocalModels?.(task) ?? true) : undefined,
+    canRememberRemoteSelection: supportsRemotePersistence ? () => !!state().scope : undefined,
     set: (sessionId, intent, guard) => { const result = change(sessionId, intent, undefined, guard); if (result instanceof Promise) return result.then(() => undefined); },
     get: (sessionId) => state().pending.get(sessionId),
     forget,
@@ -2449,6 +2477,7 @@ export function applyPendingAgentSwitchIfIdle(
     throwIfAgentSwitchAborted(opts?.signal);
     const intent = deps.pendingSwitches?.get(sessionId);
     if (!intent) return;
+    const intentRevision = deps.pendingSwitches?.revision?.(sessionId);
     const live = deps.getLiveSession(sessionId);
     if (live?.isTurnRunning()) return;
     const preparation = new AbortController();
@@ -2505,7 +2534,9 @@ export function applyPendingAgentSwitchIfIdle(
         if (intent.requiresModelReselection) {
           const reselectionCode = intent.reselectionFailureCode ?? 'MODEL_SELECTION_UNAVAILABLE';
           if (reselectionCode === 'MODEL_CONTEXT_USAGE_UNKNOWN') {
-            throwIpcError(reselectionCode, 'Current context usage cannot be verified; choose the model again');
+            const names = intent.reselectionModelNames;
+            throwIpcError(reselectionCode, 'Current context usage cannot be verified; choose the model again'
+              + modelSwitchNamesSuffix(names?.current ?? undefined, names?.target ?? undefined));
           }
           throwIpcError(reselectionCode, reselectionCode === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'
             ? 'The target context window cannot be verified; choose the model again'
@@ -2617,16 +2648,28 @@ export function applyPendingAgentSwitchIfIdle(
       }
       throwIfAgentSwitchAborted(opts?.signal);
     } catch (err) {
-      publishPreparation(opts?.signal?.aborted ? undefined : 'failed', opts?.signal?.aborted ? undefined : err);
       const applyFailureCode = isIpcError(err) ? err.code : undefined;
       const automaticContextUsageUnknown = intent.configStaged === true
         && (applyFailureCode === 'MODEL_CONTEXT_USAGE_UNKNOWN' || isContextUsageUnknownError(err));
+      const withdrawableContextFailure = deps.enableFailedSwitchWithdrawal && !opts?.signal?.aborted
+        && applyFailureCode === 'MODEL_CONTEXT_USAGE_UNKNOWN' && isUserPendingAgentSwitchIntent(intent);
+      if (withdrawableContextFailure && intentRevision !== undefined
+        && deps.pendingSwitches?.get(sessionId) === intent
+        && deps.pendingSwitches.revision?.(sessionId) === intentRevision) {
+        failedSwitchWithdrawals.set(intent, { token: randomUUID(), revision: intentRevision });
+      } else {
+        failedSwitchWithdrawals.delete(intent);
+      }
+      publishPreparation(opts?.signal?.aborted ? undefined : 'failed', opts?.signal?.aborted ? undefined : err);
       const requiresReselection = applyFailureCode === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'
         || applyFailureCode === 'MODEL_SELECTION_UNAVAILABLE'
         || (applyFailureCode === 'MODEL_CONTEXT_USAGE_UNKNOWN' && isUserPendingAgentSwitchIntent(intent));
       if (intent.sameAgentSelection && isUserPendingAgentSwitchIntent(intent) && requiresReselection) {
         intent.requiresModelReselection = true;
         intent.reselectionFailureCode = applyFailureCode;
+        if (applyFailureCode === 'MODEL_CONTEXT_USAGE_UNKNOWN' && err instanceof Error) {
+          intent.reselectionModelNames = readModelSwitchNames(err.message);
+        }
       }
       if (isUserPendingAgentSwitchIntent(intent) && intent.rememberLocalSelection && !opts?.scheduled
         && !opts?.signal?.aborted && opts?.inputClientId && applyFailureCode === 'MODEL_SELECTION_UNAVAILABLE') {
@@ -2670,6 +2713,7 @@ export function applyPendingAgentSwitchIfIdle(
       if (
         opts?.signal?.aborted ||
         err instanceof UserRouteSelectionMarkerError ||
+        withdrawableContextFailure ||
         intent.sameAgentSelection ||
         intent.runtimeSource === 'agent' ||
         intent.targetAgentDeviceId !== undefined ||

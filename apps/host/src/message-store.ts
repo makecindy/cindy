@@ -11,6 +11,7 @@ import { trackMessagePrRefs } from '../../desktop/src/main/localDb/messagePrRefs
 import { createLogger } from '../../desktop/src/main/logger.js';
 import { messageToCamel } from "../../desktop/src/main/localDb/mapper.js";
 import {
+  readVisibleMessage,
   writeMessageRow,
   type MessageWriteOptions,
 } from "../../desktop/src/main/localDb/messageWrite.js";
@@ -75,6 +76,8 @@ export function imClaimPersistence(db: CurrentDbClientSnapshot['client']['drizzl
   return store;
 }
 
+type MessageRow = Awaited<ReturnType<typeof writeMessageRow>>['row'];
+
 export function createHostMessageStore(deps: {
   getOwner: () => CurrentDbClientSnapshot | null;
   publish: (event: unknown) => void;
@@ -91,7 +94,7 @@ export function createHostMessageStore(deps: {
       shouldBroadcast?: () => boolean;
       deferMediaRefs?: boolean;
     },
-    committedRow?: Awaited<ReturnType<typeof writeMessageRow>>['row'],
+    committedRow?: MessageRow,
   ) => {
     const owner = deps.getOwner();
     if (!owner) throw new Error("DbClient not ready");
@@ -118,7 +121,51 @@ export function createHostMessageStore(deps: {
         : input.createdAt;
     const agentKind =
       input.agentKind === "claude-code" ? "cc" : input.agentKind;
-    const { row, created } = committedRow ? { row: committedRow, created: true } : await writeMessageRow(
+    const finish = async (row: MessageRow, created: boolean) => {
+      let pending = pendingPublication.get(owner.client);
+      if (!pending) pendingPublication.set(owner.client, (pending = new Set()));
+      const resuming = !created && pending.has(row.id);
+      if (created) pending.add(row.id);
+      const assertOwner = () => {
+        if (deps.getOwner() !== owner) throw new Error("message owner changed");
+      };
+      const dropIfHidden = async () => {
+        const visible = await readVisibleMessage(owner.client, row.id);
+        if (!visible) pending.delete(row.id);
+      };
+      assertOwner();
+      if (resuming) {
+        await dropIfHidden();
+        assertOwner();
+        if (!pending.has(row.id)) return messageToCamel(row);
+      }
+      if (!options?.deferMediaRefs) {
+        await (deps.commitMediaRefs ?? hostChatAttachments.commitMessageMediaRefs)(
+          { sessionId, role: row.role, content: row.content },
+          owner.client.drizzle,
+        );
+        assertOwner();
+        if (resuming) {
+          await dropIfHidden();
+          assertOwner();
+        }
+      }
+      const message = messageToCamel(row);
+      const publishing = pending.has(row.id);
+      if (publishing && options?.shouldBroadcast?.() !== false) {
+        deps.publish({
+          type: "message_created",
+          sessionId,
+          messageId: message.id,
+          message,
+        });
+      }
+      if (publishing) trackMessagePrRefs(owner.client, message);
+      pending.delete(row.id);
+      return message;
+    };
+    if (committedRow) return finish(committedRow, true);
+    const { row, created } = await writeMessageRow(
       owner.client,
       sessionId,
       {
@@ -136,32 +183,9 @@ export function createHostMessageStore(deps: {
           ? { createdAt }
           : {}),
       },
-      options,
+      { ...options, onLateCommit: lateRow => finish(lateRow, true) },
     );
-    let pending = pendingPublication.get(owner.client);
-    if (!pending) pendingPublication.set(owner.client, (pending = new Set()));
-    if (created) pending.add(row.id);
-    if (deps.getOwner() !== owner) throw new Error("message owner changed");
-    if (!options?.deferMediaRefs) {
-      await (deps.commitMediaRefs ?? hostChatAttachments.commitMessageMediaRefs)(
-        { sessionId, role: row.role, content: row.content },
-        owner.client.drizzle,
-      );
-      if (deps.getOwner() !== owner) throw new Error("message owner changed");
-    }
-    const message = messageToCamel(row);
-    const publishing = pending.has(row.id);
-    if (publishing && options?.shouldBroadcast?.() !== false) {
-      deps.publish({
-        type: "message_created",
-        sessionId,
-        messageId: message.id,
-        message,
-      });
-    }
-    if (publishing) trackMessagePrRefs(owner.client, message);
-    pending.delete(row.id);
-    return message;
+    return finish(row, created);
   };
 }
 

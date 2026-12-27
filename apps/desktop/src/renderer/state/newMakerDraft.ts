@@ -612,9 +612,16 @@ function readStoredTeamCollab(): CollabDraft | undefined {
   try {
     const raw = window.localStorage.getItem(ownerStorageKey(TEAM_STORAGE_KEY));
     if (raw === null) return undefined;
-    const record = JSON.parse(raw) as { team?: unknown; enabled?: unknown } | null;
+    const record = JSON.parse(raw) as { team?: unknown; enabled?: unknown; modelOverrideIds?: unknown } | null;
     const team = readNewTaskTeamDraft(record?.team);
-    return team ? { enabled: record?.enabled === true, worker: 'codex', team } : undefined;
+    if (!team) return undefined;
+    if (Array.isArray(record?.modelOverrideIds)) {
+      const overrides = new Set(record.modelOverrideIds);
+      for (const { id, values } of team.draft.members) {
+        if (overrides.has(id)) values.modelSettingsEdited = true;
+      }
+    }
+    return { enabled: record?.enabled === true, worker: 'codex', team };
   } catch {
     return undefined;
   }
@@ -918,7 +925,11 @@ function scheduleWrite(
       const members = team.draft.members.map(({ values: { modelSettingsEdited: _edited, pendingModelMemoryEdits: _pending, ...values }, ...member }) => ({
         ...member, values,
       }));
-      window.localStorage.setItem(teamKey, JSON.stringify({ enabled, team: { ...team, draft: { ...team.draft, members } } }));
+      const modelOverrideIds = team.draft.members.filter(member => member.values.modelSettingsEdited).map(member => member.id);
+      window.localStorage.setItem(teamKey, JSON.stringify({
+        enabled, modelOverrideIds: modelOverrideIds.length ? modelOverrideIds : undefined,
+        team: { ...team, draft: { ...team.draft, members } },
+      }));
     }
     preferenceSyncFallback = null;
   } catch {
@@ -1896,6 +1907,17 @@ export function applyRemoteDraftPluginEnginePreference(
   return true;
 }
 
+function localTaskTargetPatch(draft: NewMakerDraft): Partial<NewMakerDraft> {
+  if (!draft.deviceLinkDeviceId && !draft.remoteHostId) return {};
+  return {
+    deviceLinkDeviceId: null,
+    deviceLinkDeviceName: null,
+    remoteHostId: null,
+    workingDir: null,
+    explicitNoProject: false,
+  };
+}
+
 export function applyPluginEngineDraftRoute(route: {
   providerId: string;
   modelId: string;
@@ -1907,7 +1929,6 @@ export function applyPluginEngineDraftRoute(route: {
   const previous = current.pluginEngine;
   const effort = isPluginEngineEffort(route.effort) ? route.effort : previous?.effort;
   const permissionMode = current.permissionMode ?? previous?.permissionMode ?? getDraftPermissionPreference(current);
-  const leavesRemoteTask = !!current.deviceLinkDeviceId || !!current.remoteHostId;
   patchDraft({
     ...(current.vendor === 'orca' ? { vendor: 'cc' } : {}),
     pluginEngine: {
@@ -1920,18 +1941,30 @@ export function applyPluginEngineDraftRoute(route: {
     modelGroup: null,
     pluginEngineSourcePinned: true,
     ...(current.agentDeviceId ? { agentDeviceId: null, agentDeviceName: null } : {}),
-    ...(leavesRemoteTask
-      ? {
-          deviceLinkDeviceId: null,
-          deviceLinkDeviceName: null,
-          remoteHostId: null,
-          workingDir: null,
-          explicitNoProject: false,
-        }
-      : {}),
+    ...localTaskTargetPatch(current),
   });
   pendingLocalPluginEngineNavigation = true;
   return true;
+}
+
+export function applyLocalBuiltinDraftRoute(
+  vendor: MakerVendor,
+  prefs: Pick<VendorPrefs, 'model' | 'providerId'> & { effort?: Effort },
+): void {
+  rebaseStoredDefaultTuplePreference();
+  resetRemoteDraftEngineFollow();
+  patchDraft({
+    pluginEngine: null,
+    pluginModel: null,
+    modelGroup: null,
+    remoteModelChoice: undefined,
+    agentDeviceId: null,
+    agentDeviceName: null,
+    ...localTaskTargetPatch(currentDraft),
+    sourcePinned: true,
+  });
+  patchVendorPrefs(vendor, prefs, { selectVendor: true });
+  pendingLocalPluginEngineNavigation = true;
 }
 
 export function fallbackUnavailableVendor(

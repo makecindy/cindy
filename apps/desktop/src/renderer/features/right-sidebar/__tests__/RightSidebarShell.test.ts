@@ -2623,4 +2623,59 @@ describe('RightSidebarShell 全局页签跨任务存活', () => {
       browserWebviewPool.releaseAll();
     }
   });
+
+  it('skips idle pre-mounting for group-thread tabs and caps retained hidden thread mounts to three', async () => {
+    registerTabKind({
+      kind: 'group-thread',
+      menu: { kind: 'group-thread', labelKey: 'thread', icon: Globe, order: 3, enabled: true, hiddenFromMenu: true },
+      TabPillTitle: () => createElement('span', null, 'thread-pill'),
+      TabBody: LifecycleBody,
+      defaultState: () => ({}),
+    });
+    const idleCallbacks: Array<() => void> = [];
+    const realRequestIdle = (window as unknown as { requestIdleCallback?: unknown }).requestIdleCallback;
+    const realCancelIdle = (window as unknown as { cancelIdleCallback?: unknown }).cancelIdleCallback;
+    Object.defineProperty(window, 'requestIdleCallback', {
+      configurable: true,
+      value: (cb: () => void) => {
+        idleCallbacks.push(cb);
+        return idleCallbacks.length;
+      },
+    });
+    Object.defineProperty(window, 'cancelIdleCallback', {
+      configurable: true,
+      value: vi.fn(),
+    });
+    try {
+      stubTaskTabs({
+        'group-1': [
+          { id: 't1', kind: 'group-thread' },
+          { id: 't2', kind: 'group-thread' },
+          { id: 't3', kind: 'group-thread' },
+          { id: 't4', kind: 'group-thread' },
+        ],
+      });
+      render(renderShell('group-1'));
+      await waitFor(() => expect(mounted('t1')).toBe(1));
+      act(() => {
+        while (idleCallbacks.length > 0) idleCallbacks.shift()?.();
+      });
+      expect([mounted('t2'), mounted('t3'), mounted('t4')]).toEqual([0, 0, 0]);
+
+      await act(async () => { await setActiveTab('group-1', 't2'); });
+      await waitFor(() => expect(mounted('t2')).toBe(1));
+      await act(async () => { await setActiveTab('group-1', 't3'); });
+      await waitFor(() => expect(mounted('t3')).toBe(1));
+      expect(unmounted('t1')).toBe(0);
+
+      await act(async () => { await setActiveTab('group-1', 't4'); });
+      await waitFor(() => expect(mounted('t4')).toBe(1));
+      await waitFor(() => expect(unmounted('t1')).toBe(1));
+      expect([unmounted('t2'), unmounted('t3'), unmounted('t4')]).toEqual([0, 0, 0]);
+    } finally {
+      unregisterTabKind('group-thread');
+      Object.defineProperty(window, 'requestIdleCallback', { configurable: true, value: realRequestIdle });
+      Object.defineProperty(window, 'cancelIdleCallback', { configurable: true, value: realCancelIdle });
+    }
+  });
 });

@@ -567,3 +567,55 @@ test('createHostShareExecutorOutbound stays lazy at construction time', () => {
     changes: [],
   }));
 });
+
+test('wanted tracks memberKey so switching members stops renewing the old lease while renewing the new member', async t => {
+  const h = setup(t, 'exec-1', ['exec-2']);
+  const memberA = h.targetFor(SHARE, 'share:share-x:provider-a');
+  const memberB = h.targetFor(SHARE, 'share:share-x:provider-b');
+  await h.sys.executor.handoff('s1', memberA, () => {}, new AbortController().signal, TASK);
+  const transportA = h.sys.outbound.acquireTransport({ shareId: SHARE, sessionId: 's1', memberKey: memberA.memberKey });
+  assert.equal(h.sys.outbound.active('s1', memberA.memberKey), true);
+  assert.equal(h.sys.outbound.active('s1', memberB.memberKey), false);
+  transportA.release();
+
+  h.ledger.executorFor = 'exec-2';
+  await h.sys.executor.handoff('s1', memberB, () => {}, new AbortController().signal, TASK);
+  const transportB = h.sys.outbound.acquireTransport({ shareId: SHARE, sessionId: 's1', memberKey: memberB.memberKey });
+  assert.equal(h.sys.outbound.active('s1', memberA.memberKey), false);
+  assert.equal(h.sys.outbound.active('s1', memberB.memberKey), true);
+
+  const allocsBefore = h.ledger.allocations.length;
+  await h.advance(RENEW_MS);
+  await waitFor(() => h.ledger.allocations.length === allocsBefore + 1, 'only memberB renews');
+  assert.equal(h.ledger.allocations.at(-1)?.preferredExecutorDeviceId, 'exec-2');
+  assert.equal(h.ledger.allocations.filter(a => a.preferredExecutorDeviceId === 'exec-1').length, 0);
+
+  await h.advance(LEASE_MS);
+  assert.equal(h.sys.executor.authorization('s1', memberA.memberKey), null);
+  assert.ok(h.sys.executor.authorization('s1', memberB.memberKey));
+  transportB.release();
+});
+
+test('an open transport marked idle stops renewing its lease until active again and expires cleanly when left idle', async t => {
+  const h = setup(t);
+  await h.handoff('s1');
+  const transport = h.sys.outbound.acquireTransport({ shareId: SHARE, sessionId: 's1', memberKey: h.target.memberKey });
+  const invalidated: Error[] = [];
+  transport.onInvalid(reason => invalidated.push(reason));
+  let occupied = true;
+  transport.setActiveCheck(() => occupied);
+  assert.equal(h.sys.outbound.active('s1', h.target.memberKey), true);
+
+  occupied = false;
+  assert.equal(h.sys.outbound.active('s1', h.target.memberKey), false);
+  await h.advance(RENEW_MS);
+  await h.settle();
+  assert.equal(h.ledger.allocations.length, 1);
+
+  await h.advance(LEASE_MS);
+  await waitFor(() => invalidated.length === 1, 'idle lease expires without renewal');
+  assert.equal((invalidated[0] as { closeReason?: string }).closeReason, 'shared-grant-expired');
+  assert.equal(transport.alive(), false);
+  assert.equal(h.sys.executor.authorization('s1', h.target.memberKey), null);
+  assert.equal(h.ledger.allocations.length, 1);
+});

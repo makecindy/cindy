@@ -51,6 +51,7 @@ function makeDevice(deviceId: string, name: string, overrides: Partial<DeviceLin
 function makeSettings(overrides: Partial<DeviceLinkSettings> = {}): DeviceLinkSettings {
   const noop = vi.fn(async () => undefined);
   return {
+    stateKnown: true,
     enabled: true,
     linkStatus: 'online',
     connectionIssue: null,
@@ -60,11 +61,13 @@ function makeSettings(overrides: Partial<DeviceLinkSettings> = {}): DeviceLinkSe
     revokedControllers: [],
     disabledControlDeviceIds: [],
     listError: null,
+    listDenied: false,
     refreshing: false,
     refresh: noop,
     setEnabled: noop,
     rename: vi.fn(async () => undefined),
     remove: vi.fn(async () => true),
+    disconnect: vi.fn(async () => undefined),
     disconnectAll: noop,
     revoke: vi.fn(async () => undefined),
     restore: vi.fn(async () => undefined),

@@ -11,6 +11,7 @@ import { readHostCreateSessionOpts } from '../create-session-request.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { HostTaskExecutionFacts } from './send-preflight.js';
 import { storedSessionOptions } from './input-queue.mjs';
+import { remoteTargetKindOf, throwRemoteTargetUnavailable } from './remoteTargetCore.js';
 
 const sameDir = (a?: string | null, b?: string | null) => (a ? path.resolve(a) : '') === (b ? path.resolve(b) : '');
 
@@ -60,7 +61,7 @@ export function throwHostEngineUnavailable(piSelectionInvalid: boolean): never {
 
 export function assertHostSshTaskUnsupported(input: unknown): void {
   if (input && typeof input === 'object' && 'remoteHostId' in input && input.remoteHostId) {
-    throwIpcError('UNSUPPORTED_CAPABILITY', 'Remote SSH tasks are not yet supported in Host client mode');
+    throwRemoteTargetUnavailable('ssh', 'Remote SSH tasks are not yet supported in Host client mode');
   }
 }
 
@@ -137,7 +138,9 @@ export async function createHostSessionUnderLock(ports: HostRuntimeSessionCreate
       opts.deferRuntimeStart = false;
       opts.writableDirs = [];
     }
-    if (opts.remoteHostId || opts.agentDeviceId || opts.orcaRole)
+    const remoteTarget = remoteTargetKindOf(opts);
+    if (remoteTarget) throwRemoteTargetUnavailable(remoteTarget, 'This execution route is not assembled in the Host yet');
+    if (opts.orcaRole)
       throw new Error('[NOT_SUPPORTED] This execution route is not assembled in the Host yet');
     if (stored && (!sameDir(stored.workingDir, opts.workingDir) || stored.orcaRole || stored.parentSessionId ||
         (stored.workspaceKind && opts.workspaceKind && stored.workspaceKind !== opts.workspaceKind) ||

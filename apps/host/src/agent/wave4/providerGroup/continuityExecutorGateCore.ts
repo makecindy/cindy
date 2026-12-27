@@ -86,6 +86,9 @@ export function createProviderGroupContinuityExecutorGate(ports: ProviderGroupCo
     invalidateAll() {
       return executor.invalidate(() => true);
     },
+    retireStale() {
+      return executor.invalidate(entry => !entry.current());
+    },
     close() {
       closed = true;
       executor.invalidate(() => true);

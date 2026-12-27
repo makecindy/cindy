@@ -1,3 +1,4 @@
+import { engineRoot } from './managed-root.js';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -105,7 +106,7 @@ exec ${shellQuote(packageBinaryPath)} "$@"
 }
 
 function materializeSystemClaudeLauncher(candidate: string, nodeBinDir: string): string {
-  const destination = privateBinaryPath(app.getPath('userData'), 'claude-code');
+  const destination = privateBinaryPath(engineRoot(), 'claude-code');
   const tempPath = `${destination}.launcher-${process.pid}`;
   fs.mkdirSync(path.dirname(destination), { recursive: true });
   try {
@@ -287,7 +288,7 @@ async function findPrivateBinaryAsync(
   kind: LinuxRuntimeFallbackKind,
   signal?: AbortSignal,
 ): Promise<string | null> {
-  const userDataPath = app.getPath('userData');
+  const userDataPath = engineRoot();
   for (const candidate of privateBinaryCandidates(userDataPath, kind)) {
     const versionOutput = await readExecutableVersion(candidate, signal);
     if (versionOutput && runtimeVersionMatchesPin(kind, versionOutput)) {
@@ -303,7 +304,7 @@ async function migrateLegacyManagedBinary(
   kind: LinuxRuntimeFallbackKind,
   signal?: AbortSignal,
 ): Promise<string | null> {
-  const userDataPath = app.getPath('userData');
+  const userDataPath = engineRoot();
   const legacyPath = legacyManagedBinaryPath(userDataPath, kind);
   if (!fs.existsSync(legacyVerifiedMarkerPath(userDataPath, kind))) return null;
   const versionOutput = await readExecutableVersion(legacyPath, signal);
@@ -328,7 +329,7 @@ export function findCachedLinuxRuntimeFallbackBinary(
   checkForUpdates = true,
 ): string | null {
   if (!app.isPackaged || process.platform !== 'linux') return null;
-  const userDataPath = app.getPath('userData');
+  const userDataPath = engineRoot();
   const installedVersion = readText(runtimeVersionMarkerPath(userDataPath, kind));
   if (installedVersion && (!checkForUpdates || installedVersion === CONFIG[kind].version)) {
     for (const candidate of privateBinaryCandidates(userDataPath, kind)) {
@@ -444,7 +445,7 @@ async function installClaudeFromOfficialAsset(
 ): Promise<string> {
   const version = CONFIG['claude-code'].version;
   const descriptor = pinnedOfficialAssetDescriptor('claude-code', version, claudeLatest);
-  const binaryPath = privateBinaryPath(app.getPath('userData'), 'claude-code');
+  const binaryPath = privateBinaryPath(engineRoot(), 'claude-code');
   fs.mkdirSync(path.dirname(binaryPath), { recursive: true });
   await download({
     url: descriptor.url,
@@ -459,7 +460,7 @@ async function installClaudeFromOfficialAsset(
   if (!versionOutput || !runtimeVersionMatchesPin('claude-code', versionOutput)) {
     throw new Error(`Claude Code ${version} downloaded but failed version verification`);
   }
-  writeRuntimeVersionMarker(app.getPath('userData'), 'claude-code');
+  writeRuntimeVersionMarker(engineRoot(), 'claude-code');
   return binaryPath;
 }
 
@@ -469,9 +470,9 @@ async function installCodexFromOfficialAsset(
 ): Promise<string> {
   const version = CONFIG.codex.version;
   const descriptor = pinnedOfficialAssetDescriptor('codex', version, codexLatest);
-  const root = runtimeInstallRoot(app.getPath('userData'), 'codex');
+  const root = runtimeInstallRoot(engineRoot(), 'codex');
   const archivePath = path.join(root, `${codexLinuxAsset()}.${version}`);
-  const binaryPath = privateBinaryPath(app.getPath('userData'), 'codex');
+  const binaryPath = privateBinaryPath(engineRoot(), 'codex');
   fs.mkdirSync(root, { recursive: true });
   try {
     await download({
@@ -490,7 +491,7 @@ async function installCodexFromOfficialAsset(
   if (!versionOutput || !runtimeVersionMatchesPin('codex', versionOutput)) {
     throw new Error(`Codex ${version} downloaded but failed version verification`);
   }
-  writeRuntimeVersionMarker(app.getPath('userData'), 'codex');
+  writeRuntimeVersionMarker(engineRoot(), 'codex');
   return binaryPath;
 }
 
