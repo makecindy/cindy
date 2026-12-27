@@ -274,6 +274,24 @@ describe('prepareBotProjectWorkspace', () => {
     if (!enabled) await expect(fs.stat(path.join(workingDir, '.agents/skills/hand-off'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
+  it.each([
+    ['GBK', Buffer.concat([Buffer.from('---\nname: hand-off\n---\n'), Buffer.from('bcbcc4dccbb5c3f7', 'hex')])],
+    ['UTF-16 without a BOM', Buffer.from('---\nname: hand-off\n---\nPlain English\n', 'utf16le')],
+  ])('refuses to merge imported %s hand-off rules into the standard', async (_encoding, bytes) => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'teammate-import-encoding-'));
+    const botId = 'imported';
+    const { workingDir } = await prepareBotProjectWorkspace({ botId, ownerRoot: root, displayName: 'Fixture' });
+    const skillMd = path.join(workingDir, '.agents/skills/hand-off/SKILL.md');
+    const before = await fs.readFile(skillMd, 'utf8');
+
+    const imported = await importBotSkillFiles(root, botId, 'hand-off', [{ name: 'SKILL.md', bytes, executable: false }],
+      () => {}, true, importedStandardSkill('hand-off')).catch((error: unknown) => error);
+
+    expect(await fs.readFile(skillMd, 'utf8')).toBe(before);
+    expect((await fs.readdir(path.join(root, 'bots', botId))).filter(name => name.startsWith('.import-skill-'))).toEqual([]);
+    expect(imported).toMatchObject({ errorCode: 'INVALID_ARGS', message: expect.stringContaining('UTF-8') });
+  });
+
   it('writes nothing through a Skills folder the project linked elsewhere', async () => {
     root = await fs.mkdtemp(path.join(os.tmpdir(), 'teammate-skill-link-'));
     const elsewhere = path.join(root, 'elsewhere');

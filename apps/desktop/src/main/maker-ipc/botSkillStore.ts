@@ -6,6 +6,7 @@ import { invalidateBotSkillRuntime } from './botSkillRuntimeCache.js';
 import { recordBotSkillTouch } from './botSkillMigrationState.js';
 import { applySkillFolderFiles, listSkillFolderFiles, type BotSkillFile, type LocalBotSkillFile } from './botSkillFiles.js';
 import { teammateFolderName } from '@cindy/maker-shared/teammate-project';
+import { isRewritableSkillMd } from '../utils/skillMdEncoding.js';
 export { unescapeFrontmatterValue } from './botSkillFrontmatter.js';
 
 export interface BotSkillRecord {
@@ -210,8 +211,16 @@ export function parseBotSkillFile(source: string): {
   };
 }
 
+async function readRewritableSkillSource(filePath: string): Promise<string> {
+  const bytes = await fs.readFile(filePath);
+  if (!isRewritableSkillMd(bytes)) throw new BotSkillStoreError('INVALID_ARGS', 'SKILL.md is not valid UTF-8 text; convert it to UTF-8 first');
+  return bytes.toString('utf8');
+}
+
 export async function readCompatibleBotSkillSource(filePath: string, slug: string, persist = true): Promise<string> {
-  const source = await fs.readFile(filePath, 'utf8');
+  const bytes = await fs.readFile(filePath);
+  const source = bytes.toString('utf8');
+  if (!isRewritableSkillMd(bytes)) return source;
   const normalized = source.replace(/\r\n/g, '\n');
   const match = /^---\n([\s\S]*?)\n---\n?/.exec(normalized);
   if (!match) return source;
@@ -445,6 +454,7 @@ export async function saveBotSkillSettings(userDataDir: string, botId: string, i
     if (input.expectedUpdatedAt !== undefined && current?.updatedAt !== input.expectedUpdatedAt) {
       throw new BotSkillStoreError('INVALID_ARGS', 'Skill changed during review');
     }
+    if (current) await readRewritableSkillSource(current.filePath);
     const skillDir = settingsSkillDir(userDataDir, botId, input.slug, current?.enabled !== false, access);
     const updatedAt = new Date(Math.max(Date.now(), (Date.parse(current?.updatedAt ?? '') || 0) + 1)).toISOString();
     const patched = current
@@ -570,9 +580,10 @@ async function strictSkillFilePath(skillDir: string): Promise<string | null> {
   return null;
 }
 
-export async function readBotSkillSource(userDataDir: string, botId: string, slug: string): Promise<string | null> {
+export async function readBotSkillSource(userDataDir: string, botId: string, slug: string, forRewrite = false): Promise<string | null> {
   const filePath = await strictSkillFilePath(resolveSkillDir(userDataDir, botId, slug))
     ?? await strictSkillFilePath(resolveSkillDir(userDataDir, botId, slug, false));
+  if (filePath && forRewrite) await readRewritableSkillSource(filePath);
   return filePath ? readCompatibleBotSkillSource(filePath, slug) : null;
 }
 
@@ -673,6 +684,7 @@ async function writeBotSkill(
   const previous = await readBotSkill(userDataDir, botId, slug);
   if (input.expectedUpdatedAt !== undefined && (previous?.updatedAt ?? null) !== input.expectedUpdatedAt)
     throw new BotSkillStoreError('INVALID_ARGS', 'Skill changed during review');
+  if (previous) await readRewritableSkillSource(previous.filePath);
   const created = !previous;
   await ensureLayout(userDataDir, botId);
   const skillDir = resolveSkillDir(userDataDir, botId, slug, previous?.enabled !== false);
@@ -774,8 +786,7 @@ export async function importBotSkillDirectory(userDataDir: string, botId: string
     if (projectStandard) {
       if (manifest.size > 2 * BOT_SKILL_MAX_BODY_BYTES) throw new BotSkillStoreError('SKILL_BODY_TOO_LARGE', 'Skill body too large');
       const entry = path.join(temporary, 'SKILL.md');
-      const source = await fs.readFile(entry, 'utf8');
-      await fs.writeFile(entry, projectStandard.layer(source));
+      await fs.writeFile(entry, projectStandard.layer(await readRewritableSkillSource(entry)));
       assertOwner();
       if (publishOverStarter(userDataDir, resolveSkillDir(userDataDir, botId, slug, true), target, temporary, projectStandard.standard)) {
         invalidateBotSkillCaches(botSkillRootDir(userDataDir, botId));

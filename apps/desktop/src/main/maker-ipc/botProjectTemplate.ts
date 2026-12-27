@@ -3,6 +3,7 @@ import { promises as fs, renameSync } from 'node:fs';
 import path from 'node:path';
 import { createTwoFilesPatch } from 'diff';
 import { canonicalJson, COMPANION_VALUE_MAX_BYTES } from '../companion-cloud/uploader.js';
+import { isRewritableSkillMd } from '../utils/skillMdEncoding.js';
 import { BOT_SKILL_MAX_BODY_BYTES, parseBotSkillFile, withBotSkillWrite } from './botSkillStore.js';
 import { PROJECT_SETTINGS_GUIDE, PROJECT_SETTINGS_PATH, isStandardProjectSkill } from './botProjectSettingsGuide.js';
 import { GROUP_REQUEST_GUIDANCE, GROUP_TEAMMATE_PROJECT_GUIDANCE } from './groupCollaborationSkillContent.js';
@@ -398,7 +399,8 @@ async function applyTemplateFiles(workspace: string, version: number, files: Rec
       const written = last == null ? content
         : layeredContent(last, await previousStandard(workspace, relative, last, base, readPrevious), content);
       const slug = path.basename(path.dirname(relative));
-      if (Buffer.byteLength(parseBotSkillFile(written).body, 'utf8') > BOT_SKILL_MAX_BODY_BYTES
+      if ((current !== null && !isRewritableSkillMd(await fs.readFile(target)))
+        || Buffer.byteLength(parseBotSkillFile(written).body, 'utf8') > BOT_SKILL_MAX_BODY_BYTES
         || Buffer.byteLength(canonicalJson({ slug, content: written, enabled: false })) > COMPANION_VALUE_MAX_BYTES) {
         await writeTemplate(path.join(workspace, PENDING_DIR, relative), content);
         if (base !== undefined) next.files[relative] = base;

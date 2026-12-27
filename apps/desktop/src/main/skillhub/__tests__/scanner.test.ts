@@ -990,6 +990,40 @@ describe('skill file access', () => {
     expect(fs.readFileSync(outsideMd, 'utf-8')).toBe('---\nname: outside\n---\n# Outside\n');
   });
 
+  it.each([
+    ['GBK', Buffer.concat([Buffer.from('---\nname: legacy\n---\n'), Buffer.from('bcbcc4dccbb5c3f7', 'hex')])],
+    ['UTF-16 without a BOM', Buffer.from('---\nname: legacy\n---\nPlain English\n', 'utf16le')],
+  ])('refuses to rename a skill whose SKILL.md is %s and leaves it untouched', async (_encoding, original) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'skillhub-rename-encoding-'));
+    tempRoots.push(root);
+    const skillRoot = path.join(root, '.agents', 'skills');
+    const skillDir = path.join(skillRoot, 'legacy');
+    fs.mkdirSync(skillDir, { recursive: true });
+    fs.writeFileSync(path.join(skillDir, 'SKILL.md'), original);
+
+    const result = await renameLocalSkill({ absolutePath: skillDir, newName: 'renamed-legacy' });
+
+    expect(fs.readdirSync(skillRoot)).toEqual(['legacy']);
+    expect(fs.readdirSync(skillDir)).toEqual(['SKILL.md']);
+    expect(fs.readFileSync(path.join(skillDir, 'SKILL.md')).toString('hex')).toBe(original.toString('hex'));
+    expect(result).toEqual({ success: false, error: expect.stringContaining('UTF-8') });
+  });
+
+  it('renames a skill whose SKILL.md is UTF-8 with a BOM', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'skillhub-rename-bom-'));
+    tempRoots.push(root);
+    const skillDir = path.join(root, '.agents', 'skills', 'with-bom');
+    fs.mkdirSync(skillDir, { recursive: true });
+    fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '\uFEFF---\nname: with-bom\n---\n技能说明\n');
+
+    const newAbsolutePath = path.join(path.dirname(skillDir), 'renamed-bom');
+    await expect(renameLocalSkill({ absolutePath: skillDir, newName: 'renamed-bom' }))
+      .resolves.toEqual({ success: true, newAbsolutePath });
+    expect(fs.existsSync(skillDir)).toBe(false);
+    expect(fs.readFileSync(path.join(newAbsolutePath, 'SKILL.md'), 'utf-8'))
+      .toBe('---\nname: renamed-bom\n---\n技能说明\n');
+  });
+
   it('rejects project .pi skill symlinks that escape the physical skill root', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'skillhub-pi-escape-'));
     tempRoots.push(root);

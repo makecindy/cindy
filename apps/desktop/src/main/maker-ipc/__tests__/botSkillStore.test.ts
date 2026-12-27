@@ -22,6 +22,7 @@ import {
   listBotSkillSources,
   renderBotSkillFile,
   saveBotSkill,
+  saveBotSkillSettings,
   saveBotSkillSource,
   seedBotSkillIfMissing,
   setBotSkillEnabled,
@@ -100,6 +101,67 @@ describe('SKILL.md frontmatter', () => {
     expect(migrated).toContain('name: "weekly-report"');
     expect(migrated).toContain('displayName: "周报"');
     expect(migrated).not.toContain('\nupdatedAt:');
+  });
+
+  it('does not migrate a legacy file that is not UTF-8', async () => {
+    const skillDir = path.join(botSkillsDir(userDataDir, 'bot-1'), 'weekly-report');
+    await fs.mkdir(skillDir, { recursive: true });
+    const filePath = path.join(skillDir, 'SKILL.md');
+    const original = Buffer.concat([
+      Buffer.from('---\nname: weekly\ndescription: report\nupdatedAt: 2026-08-19\n---\n'),
+      Buffer.from('bcbcc4dccbb5c3f7', 'hex'),
+    ]);
+    await fs.writeFile(filePath, original);
+
+    const listed = await listBotSkills(userDataDir, 'bot-1');
+
+    expect((await fs.readFile(filePath)).toString('hex')).toBe(original.toString('hex'));
+    expect(listed.map((skill) => skill.slug)).toEqual(['weekly-report']);
+  });
+
+  it.each(['', 'license: MIT\n'])('refuses a settings save over a file that is not UTF-8 (extra frontmatter: %j)', async (extra) => {
+    const skillDir = path.join(botSkillsDir(userDataDir, 'bot-1'), 'weekly-report');
+    await fs.mkdir(skillDir, { recursive: true });
+    const filePath = path.join(skillDir, 'SKILL.md');
+    const original = Buffer.concat([
+      Buffer.from(`---\nname: weekly-report\ndescription: report\n${extra}---\n\n`), Buffer.from('bcbcc4dccbb5c3f7', 'hex'),
+    ]);
+    await fs.writeFile(filePath, original);
+    const access = { projectMode: false, assertWritable: () => {} };
+    const shown = (await readBotSkill(userDataDir, 'bot-1', 'weekly-report', access))!;
+    const edit = { slug: shown.slug, name: shown.name, description: 'New description', body: shown.body };
+
+    const saved = await saveBotSkillSettings(userDataDir, 'bot-1', edit, access,
+      (source, updatedAt) => patchCustomBotSkillSource(source, { ...edit, updatedAt })).catch((error: unknown) => error);
+
+    expect((await fs.readFile(filePath)).toString('hex')).toBe(original.toString('hex'));
+    expect(await fs.readdir(skillDir)).toEqual(['SKILL.md']);
+    expect(saved).toMatchObject({ errorCode: 'INVALID_ARGS', message: expect.stringContaining('UTF-8') });
+  });
+
+  it.each([
+    ['refuses to write what it read back over a file that is not UTF-8', Buffer.from('bcbcc4dccbb5c3f7', 'hex'), false],
+    ['rewrites a whole UTF-8 file', Buffer.from('技能说明\n'), true],
+  ])('saveBotSkill %s', async (_name, body, saves) => {
+    const skillDir = path.join(botSkillsDir(userDataDir, 'bot-1'), 'weekly-report');
+    await fs.mkdir(skillDir, { recursive: true });
+    const filePath = path.join(skillDir, 'SKILL.md');
+    const original = Buffer.concat([Buffer.from('---\nname: weekly-report\ndescription: report\n---\n\n'), body]);
+    await fs.writeFile(filePath, original);
+    const shown = (await readBotSkill(userDataDir, 'bot-1', 'weekly-report'))!;
+
+    const saved = await saveBotSkill(userDataDir, 'bot-1', { slug: shown.slug, name: shown.name, description: 'New description', body: shown.body })
+      .catch((error: unknown) => error);
+
+    const after = await fs.readFile(filePath);
+    expect(await fs.readdir(skillDir)).toEqual(['SKILL.md']);
+    if (saves) {
+      expect(saved).toMatchObject({ created: false });
+      expect(parseBotSkillFile(after.toString('utf8'))).toMatchObject({ description: 'New description', body: '技能说明' });
+    } else {
+      expect(after.toString('hex')).toBe(original.toString('hex'));
+      expect(saved).toMatchObject({ errorCode: 'INVALID_ARGS', message: expect.stringContaining('UTF-8') });
+    }
   });
 
   it('still yields a body for a hand-written file without frontmatter', () => {

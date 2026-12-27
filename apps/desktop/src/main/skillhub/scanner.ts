@@ -18,6 +18,7 @@ import { isIgnoredSkillPackagePath } from './packageIgnore';
 
 import { createLogger } from '../logger';
 import { renameSyncWithRetry, stageExclusiveFileSync } from '../utils/atomicWriteFile.js';
+import { assertRewritableSkillMd } from '../utils/skillMdEncoding.js';
 
 const log = createLogger('skillhub:scanner');
 
@@ -570,7 +571,9 @@ export async function renameLocalSkill(params: {
         }
       };
       verify();
-      const parsed = matter(fs.readFileSync(oldSkillMd, 'utf-8'));
+      const bytes = fs.readFileSync(oldSkillMd);
+      assertRewritableSkillMd(bytes);
+      const parsed = matter(bytes.toString('utf-8'));
       const data = (parsed.data && typeof parsed.data === 'object' ? parsed.data : {}) as Record<string, unknown>;
       data.name = newName;
       temporary = stageExclusiveFileSync(oldSkillMd, matter.stringify(parsed.content, data), Number(skillMdStat.mode & 0o777n), '.xdt-tmp');

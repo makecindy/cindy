@@ -119,6 +119,16 @@ describe('applyTeammateTemplate', () => {
       expect(await read()).toBe(newStandard());
     });
 
+    it('leaves a copy that is not UTF-8 untouched and queues the new standard', async () => {
+      await setUp(oldStandard, true);
+      const mine = Buffer.concat([Buffer.from(oldStandard), Buffer.from('bcbcc4dccbb5c3f7', 'hex')]);
+      await fs.writeFile(path.join(dir, skill), mine);
+      await upgrade(2, newStandard());
+      expect((await fs.readFile(path.join(dir, skill))).toString('hex')).toBe(mine.toString('hex'));
+      expect(await fs.readFile(path.join(dir, '.cindy/template', skill), 'utf8')).toBe(newStandard());
+      expect(JSON.parse(await fs.readFile(path.join(dir, TEAMMATE_TEMPLATE_RECORD), 'utf8'))).toMatchObject({ version: 2, pending: [skill] });
+    });
+
     it('keeps the exact changes against the standard it started from, in their sections', async () => {
       const mine = oldStandard
         .replace('- For long work, create a one-time check.\n', '')

@@ -12,6 +12,7 @@ import { getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { renameSyncWithRetry, stageExclusiveFileSync } from '../../../desktop/src/main/utils/atomicWriteFile.js';
+import { assertRewritableSkillMd } from '../../../desktop/src/main/utils/skillMdEncoding.js';
 import { RequestNotSentError, ServerApiError } from '../../../desktop/src/main/serverApiClient.js';
 import { getSnapshotPath, readPublishFile, stagePublishSnapshot } from '../../../desktop/src/main/skillhub/snapshot.js';
 import { SkillhubMarketService, type SkillhubMarketFetcher, type SetPublishedVisibilityParams, type UpdatePublishedFields } from '../../../desktop/src/main/skillhub/marketService.js';
@@ -533,7 +534,8 @@ export function createSkillhubPublication(
       stagePublishSnapshot(grant.absolutePath, snapshot, check);
       const canonical = fs.realpathSync.native(snapshot);
       const md = path.join(canonical, 'SKILL.md');
-      const original = readPublishFile(canonical, md).toString('utf-8');
+      const originalBytes = readPublishFile(canonical, md);
+      const original = originalBytes.toString('utf-8');
       const previousInstall = await registryService.getInstall(params.name, grant.absolutePath, { strict: true, check });
       const ownerCtx = detached(ctx);
       let current: PendingPublication;
@@ -562,6 +564,7 @@ export function createSkillhubPublication(
         async writeVersion(_, version) {
           const parsed = matter(original);
           if (parsed.data.version === version) return;
+          assertRewritableSkillMd(originalBytes);
           writePublicationFile(md, matter.stringify(parsed.content, { ...parsed.data, version }), check);
         },
         async restoreVersion() { },

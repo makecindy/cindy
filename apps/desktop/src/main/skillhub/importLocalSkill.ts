@@ -193,7 +193,7 @@ export async function loadPackageFromPath(filePath: string, verifiedBytes?: Buff
   }
 
   if (kindResult.kind === 'md') {
-    let content: string;
+    let bytes: Buffer;
     try {
       const st = verifiedBytes ? { size: verifiedBytes.length } : await fs.promises.stat(abs, { bigint: true });
       if (st.size > MAX_SKILL_MD) {
@@ -203,7 +203,7 @@ export async function loadPackageFromPath(filePath: string, verifiedBytes?: Buff
           message: `SKILL.md 过大：${st.size} bytes（上限 ${MAX_SKILL_MD}）`,
         };
       }
-      content = verifiedBytes?.toString('utf-8') ?? await fs.promises.readFile(abs, 'utf-8');
+      bytes = verifiedBytes ?? await fs.promises.readFile(abs);
     } catch (err) {
       return {
         ok: false,
@@ -211,14 +211,14 @@ export async function loadPackageFromPath(filePath: string, verifiedBytes?: Buff
         message: `读取文件失败：${err instanceof Error ? err.message : String(err)}`,
       };
     }
-    if (Buffer.byteLength(content, 'utf-8') > MAX_SKILL_MD) {
+    if (bytes.length > MAX_SKILL_MD) {
       return {
         ok: false,
         errorCode: 'EXTRACT_FAILED',
         message: `SKILL.md 过大（上限 ${MAX_SKILL_MD} bytes）`,
       };
     }
-    const meta = extractSkillMetadataFromMd(content);
+    const meta = extractSkillMetadataFromMd(bytes.toString('utf-8'));
     if (!meta.ok) return meta;
     return {
       ok: true,
@@ -227,7 +227,7 @@ export async function loadPackageFromPath(filePath: string, verifiedBytes?: Buff
         materialize: async (stagingDir, check) => {
           const io = stageIo(check);
           await io.mkdir(stagingDir);
-          await io.write(path.join(stagingDir, 'SKILL.md'), content);
+          await io.write(path.join(stagingDir, 'SKILL.md'), bytes);
         },
       },
     };

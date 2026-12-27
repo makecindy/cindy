@@ -892,6 +892,23 @@ test('refused before dispatch must not wedge a first publication',async t=>{
   assert.equal(exits[0].receipts,0,'a known unsent attempt must release its name');
 });
 
+for (const [encoding, original] of [
+  ['GBK', Buffer.concat([Buffer.from('---\nname: renamed\ndescription: publish fixture\n---\n'), Buffer.from('bcbcc4dccbb5c3f7', 'hex')])],
+  ['UTF-16 without a BOM', Buffer.from('---\nname: renamed\ndescription: publish fixture\n---\nhello\n', 'utf16le')],
+]) test('publishing a ' + encoding + ' SKILL.md is refused before anything is uploaded', { timeout: 5000 }, async t => {
+  const f = await fixture(t);
+  const liveMd = path.join(f.absolutePath, 'SKILL.md');
+  fs.writeFileSync(liveMd, original);
+  await f.scan();
+  const result = await capture(f.publish());
+  assert.equal(f.requestsOf('PUT', '/oss'), 0);
+  assert.equal(result.success, false);
+  assert.equal(result.errorCode, 'MANIFEST_INVALID');
+  assert.match(result.error, /UTF-8/);
+  assert.deepEqual(f.stages(), []);
+  assert.equal(fs.readFileSync(liveMd).toString('hex'), original.toString('hex'));
+});
+
 test('cross-check P1: production package upload delivers the archive while admitted', async t => {
   const controls = { productionUpload: true };
   const f = await fixture(t, controls);

@@ -903,6 +903,63 @@ describe('SkillPublishService', () => {
     );
   });
 
+  async function publishUntilPacked(original: Buffer, version: string) {
+    const skillDir = path.join(TEST_ROOT, 'skill');
+    const skillMd = path.join(skillDir, 'SKILL.md');
+    fs.mkdirSync(skillDir, { recursive: true });
+    fs.writeFileSync(skillMd, original);
+    const { computeFolderHash } = await import('../folderHash');
+    const { pack } = await import('../zipPacker');
+    const { SkillPublishService } = await import('../publishService.desktop');
+    vi.mocked(computeFolderHash).mockResolvedValue('folder-hash');
+    let packed: Buffer | null = null;
+    vi.mocked(pack).mockImplementation(async () => {
+      packed = fs.readFileSync(skillMd);
+      throw new Error('zip failed');
+    });
+    const events: Array<{ phase: string; errorCode?: string; message?: string }> = [];
+    const result = await createTestPublishService(SkillPublishService).publish(
+      { absolutePath: skillDir, name: 'legacy', isFirstPublish: false, version },
+      (event) => events.push(event),
+    );
+    return { result, events, packed: packed as Buffer | null, after: fs.readFileSync(skillMd), files: fs.readdirSync(skillDir) };
+  }
+  const gbkSkillMd = Buffer.concat([
+    Buffer.from('---\nname: legacy\nversion: 0.9.0\n---\n'), Buffer.from('bcbcc4dccbb5c3f7', 'hex'),
+  ]);
+
+  it.each([
+    ['GBK', gbkSkillMd],
+    ['UTF-16 without a BOM', Buffer.from('---\nname: legacy\nversion: 0.9.0\n---\nPlain English\n', 'utf16le')],
+  ])('refuses to write a version into a %s SKILL.md and leaves it untouched', async (_encoding, original) => {
+    const { result, events, packed, after, files } = await publishUntilPacked(original, '1.0.0');
+
+    expect(after.toString('hex')).toBe(original.toString('hex'));
+    expect(files).toEqual(['SKILL.md']);
+    expect(packed).toBeNull();
+    expect(result).toEqual({
+      success: false, errorCode: 'MANIFEST_INVALID', error: expect.stringContaining('UTF-8'),
+    });
+    expect(events).toEqual([{ phase: 'failed', name: 'legacy', errorCode: 'MANIFEST_INVALID', message: result.error }]);
+  });
+
+  it('keeps the original bytes when a publish that needs no version change fails', async () => {
+    const { result, packed, after } = await publishUntilPacked(gbkSkillMd, '0.9.0');
+
+    expect(result.errorCode).toBe('PACK_FAILED');
+    expect(packed?.toString('hex')).toBe(gbkSkillMd.toString('hex'));
+    expect(after.toString('hex')).toBe(gbkSkillMd.toString('hex'));
+  });
+
+  it('writes the version into a UTF-8 SKILL.md with a BOM and restores its exact bytes on failure', async () => {
+    const original = Buffer.from('\uFEFF---\nname: legacy\nversion: 0.9.0\n---\n技能说明\n');
+    const { result, packed, after } = await publishUntilPacked(original, '1.0.0');
+
+    expect(result.errorCode).toBe('PACK_FAILED');
+    expect(packed?.toString('utf8')).toBe('---\nname: legacy\nversion: 1.0.0\n---\n技能说明\n');
+    expect(after.toString('hex')).toBe(original.toString('hex'));
+  });
+
   it('maps pack timeout failures to PACK_FAILED without relying on IPC rejection', async () => {
     fs.mkdirSync(path.join(TEST_ROOT, 'skill'), { recursive: true });
     fs.writeFileSync(
