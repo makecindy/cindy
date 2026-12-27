@@ -3348,6 +3348,67 @@ describe('app update forward-only policy', () => {
       }
     });
 
+    it('keeps the full busy quiet period for local and peer idle install when an interrupted patch moves to a newer target version', async () => {
+      const { service, readInfo } = await prepareColdStart('cached', 'idle');
+      const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+      let busy = true;
+      const startMs = Date.now();
+      let busyLocalPollCount = 0;
+      powerMonitorGetSystemIdleState.mockReturnValue('idle');
+      powerMonitorGetSystemIdleTime.mockReturnValue(3600);
+      service.setUpdateAutoRelaunchBusyProbe((viewer) => {
+        if (busy && viewer === undefined) busyLocalPollCount += 1;
+        return busy;
+      });
+      service.initUpdateService();
+      try {
+        await vi.advanceTimersByTimeAsync(10_000);
+        await vi.waitFor(() => expect(service.getUpdateStatus()).toBe('ready'));
+        expect(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts });
+
+        await vi.advanceTimersByTimeAsync(90_000 - (Date.now() - startMs));
+        expect(busyLocalPollCount).toBeGreaterThanOrEqual(3);
+        expect(spawnProcess).not.toHaveBeenCalled();
+        expect(exit).not.toHaveBeenCalled();
+        expect(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts });
+        await expect(service.readIdleInstallBlockReasonForPeer('studio', stagedVersion)).resolves.toBe('busy');
+
+        busy = false;
+        await expect(ipcHandlers.get('update-relaunch-auto')?.({}, 'dark')).resolves.toMatchObject({
+          accepted: false,
+          blockReason: 'not-ready',
+        });
+        await expect(service.readIdleInstallBlockReasonForPeer('studio', stagedVersion)).resolves.toBe('not-ready');
+
+        const payload = 'update archive';
+        const sha256 = createHash('sha256').update(payload).digest('hex');
+        const newerManifest = updateManifest('0.0.66');
+        newerManifest.app.hotfix = { ...newerManifest.app.hotfix, sha256, size: payload.length };
+        fetchManifest.mockResolvedValue(newerManifest);
+
+        await expect(service.checkForUpdate(newerManifest)).resolves.toBe('ready');
+        await expect(service.readIdleInstallBlockReasonForPeer('studio', '0.0.66')).resolves.toBe('recent-busy');
+        expect(spawnProcess).not.toHaveBeenCalled();
+        expect(exit).not.toHaveBeenCalled();
+
+        await vi.advanceTimersByTimeAsync(59_999);
+        expect(spawnProcess).not.toHaveBeenCalled();
+        expect(exit).not.toHaveBeenCalled();
+        expect(readInfo()).toMatchObject({ version: '0.0.66' });
+        expect(readInfo()).not.toHaveProperty('applyAttempts');
+        await expect(service.readIdleInstallBlockReasonForPeer('studio', '0.0.66')).resolves.toBe('recent-busy');
+
+        await vi.advanceTimersByTimeAsync(1);
+        await expect(service.readIdleInstallBlockReasonForPeer('studio', '0.0.66')).resolves.toBeNull();
+        await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0));
+        expect(spawnProcess).toHaveBeenCalledOnce();
+        expect(readInfo()).toMatchObject({ version: '0.0.66', applyAttempts: 1 });
+      } finally {
+        service.stopUpdateService();
+        exit.mockRestore();
+      }
+    });
+
     it('keeps a ready interrupted patch and queue on offline status reads and repeated same-version whenIdle', async () => {
       const { service, readInfo } = await prepareColdStart('cached', 'idle');
       const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);

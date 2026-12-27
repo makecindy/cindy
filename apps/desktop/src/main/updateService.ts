@@ -425,7 +425,6 @@ async function getAutoRelaunchBlockReasonForCurrentState(): Promise<AutoRelaunch
   if (!initialSettings.autoRelaunchOnIdle) return 'disabled';
   if (isDev()) return 'dev';
   if (currentStatus !== 'ready') return 'not-ready';
-  if (hasUserActionInstallBlocker()) return 'not-ready';
   if (isRelaunching || autoRelaunchInProgress) return 'relaunching';
   if (
     initialSettings.autoUpdateWindow
@@ -446,6 +445,11 @@ async function getAutoRelaunchBlockReasonForCurrentState(): Promise<AutoRelaunch
     lastBusyAtMs = nowMs;
     return 'busy';
   }
+  if (!enabled) return 'disabled';
+  if (dev) return 'dev';
+  if (status !== 'ready') return 'not-ready';
+  if (hasUserActionInstallBlocker()) return 'not-ready';
+  if (relaunching) return 'relaunching';
 
   return getAutoRelaunchBlockReason({
     enabled,

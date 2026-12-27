@@ -231,7 +231,6 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
     if (
       useCache
       && statusCache
-      && statusCache.checked.status !== 'ready'
       && statusCache.currentVersion === currentVersion
       && ports.now() - statusCache.at < STATUS_CACHE_TTL_MS
     ) {
