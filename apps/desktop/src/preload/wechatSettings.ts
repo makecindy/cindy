@@ -6,12 +6,10 @@ type WechatSettingsChannel =
   | 'wechatBot:get-channel-settings';
 
 export async function getWechatSettings<T>(invoke: (channel: WechatSettingsChannel) => Promise<T>, hostClient: boolean): Promise<T> {
-  // Host contracts match exactly. Older windows must still be able to read v2 and write reply sync.
   if (hostClient) {
     try {
       return await invoke('wechatBot:set-long-task-processing-notice');
     } catch (error) {
-      // During a profile hold the Host refuses the write-capable channel. The read-only v2 still works.
       const code = extractIpcError(error)?.code;
       if (code !== 'UNSUPPORTED_CAPABILITY' && code !== 'PRECONDITION_FAILED') throw error;
     }

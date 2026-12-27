@@ -90,7 +90,6 @@ export const WAVE4_IM_REGIONAL_IPC = [
     ],
     result: wechatChannelSettings,
   },
-  // No argument reads the current settings. Keep both older Host contracts byte-for-byte compatible.
   { ...native, channel: 'wechatBot:set-long-task-processing-notice', access: 'write', params: [optional(flag)], result: wechatChannelSettingsWithNotice },
   { ...native, channel: 'wechatBot:set-sync-desktop-replies', access: 'write', params: [flag], result: wechatChannelSettingsWithSync },
   { ...native, channel: 'wechatBot:unbind', access: 'write', params: [], result: okResult },
