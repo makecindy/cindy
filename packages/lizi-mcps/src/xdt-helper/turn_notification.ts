@@ -27,7 +27,9 @@ export interface TurnNotificationDeps extends TurnNotificationCallbacks {
 
 const SILENCE_DESCRIPTION =
   `把当前 ${BRAND_NAME} 任务正在执行的这一轮（turn）标记为静默：本轮正常完成后不发桌面/灵动岛/飞书/手机完成通知、不播放提示音、不亮未读绿点、不顶置任务列表，也不把任务放进收件箱「待处理」（对话记录照常保留）。` +
-  '适用于普通任务、跨任务派发（send_to_session）、协同模式 Lead 收到无需惊动用户的 Worker 回报、伙伴任务以及定时任务（同步静默当前定时 run）。' +
+  '仅在本轮即将结束且已确认整轮结果无需用户关注时调用。协同模式下，Lead 不要仅因 Worker 回报无需提醒就提前静默。' +
+  '静默后若发现有用户等待的最终交付或其他需要用户关注的结果，请在本轮结束前调用 notify_current_turn 恢复提醒。' +
+  '适用于普通任务、跨任务派发（send_to_session）、协同任务、伙伴任务以及定时任务（同步静默当前定时 run）。' +
   '只作用于当前调用任务，无需传任何参数。失败、中断或需要用户交互（权限审批、提问、计划确认、代输入）时静默自动失效，仍会正常提醒用户。';
 
 const NOTIFY_DESCRIPTION =

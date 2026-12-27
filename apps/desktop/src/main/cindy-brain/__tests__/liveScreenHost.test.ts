@@ -554,6 +554,43 @@ describe('live screen list single-flight and failure backoff', () => {
     resolvePending!(okScreens('STALE-2'));
     expect(await second).toEqual([]);
   });
+
+  it('keeps a still-timing-out plugin suspended after a targeted bypass probe without querying other plugins', async () => {
+    let nowMs = 10_000;
+    let simStuck = true;
+    const request = vi.fn(async (instance: string) =>
+      instance === 'other' || simStuck
+        ? { ok: false as const, errorCode: 'TIMEOUT' as const, message: 'slow' }
+        : okScreens('RECOVERED'),
+    );
+    const h = new LiveScreenHost({
+      plugins: () => [
+        ghost('sim', { liveScreen: true, node }),
+        ghost('other', { liveScreen: true, node }),
+      ],
+      request,
+      locale: () => 'en',
+      now: () => nowMs,
+    });
+
+    for (let i = 0; i < LIVE_SCREEN_LIST_TIMEOUT_SUSPEND_THRESHOLD; i += 1) {
+      expect(await h.list()).toEqual([]);
+      nowMs += LIVE_SCREEN_LIST_FAILURE_BACKOFF_MAX_MS;
+    }
+    const otherCalls = request.mock.calls.filter(([id]) => id === 'other').length;
+
+    expect(await h.list({ bypassBackoffFor: 'sim' })).toEqual([]);
+    expect(request.mock.calls.filter(([id]) => id === 'other')).toHaveLength(otherCalls);
+    expect(await h.list()).toEqual([]);
+    expect(request.mock.calls.filter(([id]) => id === 'sim')).toHaveLength(
+      LIVE_SCREEN_LIST_TIMEOUT_SUSPEND_THRESHOLD + 1,
+    );
+
+    simStuck = false;
+    expect((await h.list({ bypassBackoffFor: 'sim' })).map((s) => s.id)).toEqual(['RECOVERED']);
+    expect(request.mock.calls.filter(([id]) => id === 'other')).toHaveLength(otherCalls);
+    expect((await h.list()).map((s) => s.id)).toEqual(['RECOVERED']);
+  });
 });
 
 describe('live screen ownership while a stream reopens', () => {

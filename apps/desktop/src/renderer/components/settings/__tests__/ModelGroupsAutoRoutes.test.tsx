@@ -78,7 +78,7 @@ vi.mock('@/hooks/useModelRouteDevices', () => ({
 vi.mock('@/hooks/useDevicesProviders', () => ({
   useDevicesProviders: () => h.remoteCatalogs,
 }));
-vi.mock('@/features/provider-group/useLocalProviderGroups', () => ({ useLocalProviderGroups: () => h.groups, useLocalProviderGroupsState: () => ({}) }));
+vi.mock('@/features/provider-group/useLocalProviderGroups', () => ({ useLocalProviderGroups: () => h.groups, useLocalProviderGroupsState: () => ({ groups: h.groups }) }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useConfirmDialog: () => ({ confirm: vi.fn(async () => true) }) }));
 vi.mock('@/components/new-chat/ModelSelector', () => ({ ProviderMark: () => null, ModelSelector: () => null }));
 vi.mock('@/components/ui/tooltip', async (importOriginal) => ({

@@ -5169,6 +5169,7 @@ export const remoteSessionStore = {
       || existing?.phase === 'needs-interaction'
       || runStatus.isRunning
       || runStatus.sideTaskRunning
+      || this.getPendingInteractions(sessionId, deviceId).length > 0
     ) {
       return false;
     }

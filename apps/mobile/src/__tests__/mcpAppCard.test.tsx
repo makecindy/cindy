@@ -1469,6 +1469,24 @@ it('adopts a remembered height that finishes loading after the card opened', asy
   } finally { read.mockRestore(); }
 });
 
+it('restores an offscreen placeholder before the card scrolls into view when heights load late', async () => {
+  let loaded!: (value: string | null) => void;
+  const read = vi.spyOn(AsyncStorage, 'getItem').mockImplementationOnce(() => new Promise(resolve => { loaded = resolve; }));
+  const card = (active: boolean) => <McpAppCard deviceId="dev" sessionId="task" clientId="offscreen" title="App" active={active} />;
+  const height = () => container.querySelector('[data-height]')?.getAttribute('data-height');
+  try {
+    setMobileAuthOwner('offscreen-height-read');
+    await act(async () => render(card(false)));
+    expect(height()).toBe('80');
+    await act(async () => loaded(JSON.stringify([[JSON.stringify(['dev', 'task', 'offscreen']), 380, 620]])));
+    expect(height()).toBe('620');
+    expect(state.invoke).not.toHaveBeenCalled();
+    await act(async () => render(card(true)));
+    expect(height()).toBe('620');
+    expect(state.invoke.mock.calls.filter(([, , [, input]]) => input.op === 'open')).toHaveLength(1);
+  } finally { read.mockRestore(); }
+});
+
 it('shows the custom service snapshot and namespace-free organization history', async () => {
   await act(async () => render(<McpAppCard deviceId="device" sessionId="task" clientId="custom" title="Tool title" customMcp={{ name: 'Team reports' }} />));
   expect(container.textContent).toContain('Team reports');
