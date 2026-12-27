@@ -2249,10 +2249,14 @@ export class AgentInputCoordinator {
     state.pendingQueue = quotaHead
       ? [quotaHead, ...restoredQueue, ...state.pendingQueue.filter(item => item !== quotaHead)]
       : [...restoredQueue, ...state.pendingQueue];
-    const unconfirmedReport = restoredQueue.find(item =>
-      item.orcaReportDelivery?.steerUnconfirmed
-      || item.steerUnconfirmed === true
-      || this.restoredUnconfirmedBatch.has(item));
+    const unconfirmedReport = restoredQueue.find(item => {
+      if (item.steerUnconfirmed === true && item.orcaReportDelivery && !item.orcaReportDelivery.steerUnconfirmed) {
+        item.orcaReportDelivery = { ...item.orcaReportDelivery, steerUnconfirmed: true };
+      }
+      return item.orcaReportDelivery?.steerUnconfirmed
+        || item.steerUnconfirmed === true
+        || this.restoredUnconfirmedBatch.has(item);
+    });
     if (unconfirmedReport) {
       state.queuePaused = true;
       state.queuePausedByRestore = false;
@@ -3349,7 +3353,7 @@ export class AgentInputCoordinator {
     if (!state.steeringQueueClientIds.includes(item.clientId)) {
       state.steeringQueueClientIds.push(item.clientId);
     }
-    this.markSteerUnconfirmed(item);
+    this.markSteerPending(item);
     state.steeringRequestTokens.set(item.clientId, steerRequestToken);
     if (!steersStoredQueueItem) {
       state.directSteeringItems = [
@@ -6496,9 +6500,6 @@ export class AgentInputCoordinator {
         if (batchDispatch) sanitized.orcaBatchDispatch = batchDispatch;
         if (state.steeringQueueClientIds.includes(item.clientId)) {
           sanitized.steerUnconfirmed = true;
-          if (sanitized.orcaReportDelivery) {
-            sanitized.orcaReportDelivery = { ...sanitized.orcaReportDelivery, steerUnconfirmed: true };
-          }
         }
         const localTaskActionAuth = readPersistedLocalTaskActionAuth(sessionId, item);
         if (localTaskActionAuth) sanitized.localTaskActionAuth = localTaskActionAuth;
@@ -9406,8 +9407,12 @@ export class AgentInputCoordinator {
     if (active.bypassQueuePause && this.drainRowAtFront(sessionId, state, item.clientId) === item) this.pauseBypassInputs.add(item);
   }
 
-  private markSteerUnconfirmed(item: AgentInputQueuedMessage): void {
+  private markSteerPending(item: AgentInputQueuedMessage): void {
     item.steerUnconfirmed = true;
+  }
+
+  private markSteerUnconfirmed(item: AgentInputQueuedMessage): void {
+    this.markSteerPending(item);
     if (item.orcaReportDelivery && !item.orcaReportDelivery.steerUnconfirmed) {
       item.orcaReportDelivery = { ...item.orcaReportDelivery, steerUnconfirmed: true };
     }

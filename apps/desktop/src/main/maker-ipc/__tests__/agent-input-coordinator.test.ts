@@ -23890,8 +23890,9 @@ describe('Orca report durable recovery', () => {
     const outcome = await h.coordinator.steerControlInput('lead', { item: report() }, {
       session: h.getTurnSessionIdentity(), turnGeneration: 0,
     });
+    expect(JSON.stringify(h.steerToAgent.mock.calls[0]?.[1])).not.toContain('Possible duplicate');
     const inFlight = h.persistQueueSnapshot.mock.calls.find(([, rows]) =>
-      rows.some(row => row.orcaReportDelivery?.steerUnconfirmed));
+      rows.some(row => row.steerUnconfirmed === true && !row.orcaReportDelivery?.steerUnconfirmed));
     expect(inFlight).toBeDefined();
     const crashed = createHarness({ awaitQueuePersistence: async () => {}, canRestoreOrcaReport: async () => true });
     crashed.setLoadQueueSnapshot(async () => JSON.parse(JSON.stringify(inFlight![1])));
@@ -23899,6 +23900,9 @@ describe('Orca report durable recovery', () => {
     expect(crashed.coordinator.resumeRestoredQueueForStartup('lead')).toBe(false);
     expect(crashed.coordinator.isPausedForUncertainDelivery('lead')).toBe(true);
     expect(outcome).toBe('queued');
+    crashed.coordinator.resume('lead');
+    await flush();
+    expect(JSON.stringify(crashed.sendToAgent.mock.calls[0]?.[1])).toContain('Possible duplicate');
     const saved = JSON.parse(JSON.stringify(h.persistQueueSnapshot.mock.calls.at(-1)![1]));
     const restarted = createHarness({ awaitQueuePersistence: async () => {}, canRestoreOrcaReport: async () => true });
     restarted.setLoadQueueSnapshot(async () => saved);
@@ -23912,6 +23916,25 @@ describe('Orca report durable recovery', () => {
     expect(restarted.sendToAgent.mock.calls[0]?.[1]).toMatchObject({
       content: expect.stringContaining(`Possible duplicate. Originally queued at ${originalTime}`),
     });
+  });
+
+  it('keeps the first steered Orca report receipt out of the duplicate warning', async () => {
+    const h = createHarness({ awaitQueuePersistence: async () => {}, canRestoreOrcaReport: async () => true });
+    await h.coordinator.ensureQueueRestored('lead');
+    h.setRunning(true);
+    let inFlightRows: Array<Record<string, unknown>> = [];
+    h.steerToAgent.mockImplementationOnce(async () => {
+      inFlightRows = JSON.parse(JSON.stringify(h.persistQueueSnapshot.mock.calls.at(-1)?.[1] ?? []));
+    });
+    const outcome = await h.coordinator.steerControlInput('lead', { item: report() }, {
+      session: h.getTurnSessionIdentity(), turnGeneration: 0,
+    });
+    expect(outcome).toBe('steered');
+    expect(JSON.stringify(h.steerToAgent.mock.calls[0]?.[1])).not.toContain('Possible duplicate');
+    expect(inFlightRows).toEqual([
+      expect.objectContaining({ clientId: 'report-1', steerUnconfirmed: true }),
+    ]);
+    expect(inFlightRows[0]?.orcaReportDelivery).not.toHaveProperty('steerUnconfirmed');
   });
 
   it('does not acknowledge an uncertain report until its paused snapshot is durable', async () => {
