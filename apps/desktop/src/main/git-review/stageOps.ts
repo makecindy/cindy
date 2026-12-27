@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { constants, promises as fs, lstatSync, statSync } from 'node:fs';
 import path from 'node:path';
 
@@ -100,6 +101,42 @@ function toRepoFsPath(repoRoot: string, gitPath: string): string {
     throw new GitReviewStageError(`refusing to modify path outside repository: ${gitPath}`);
   }
   return abs;
+}
+
+async function assertRestorePathUnoccupied(repoRoot: string, gitPath: string): Promise<void> {
+  const parts = gitPath.split('/');
+  for (let depth = 1; depth <= parts.length; depth += 1) {
+    const prefix = parts.slice(0, depth).join('/');
+    const current = toRepoFsPath(repoRoot, prefix);
+    const entry = await fs.lstat(current, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (!entry) return;
+    let occupant: string | null = null;
+    if (depth < parts.length) {
+      if (!entry.isDirectory()) occupant = `${entry.isSymbolicLink() ? 'a link' : 'a file'}, not a directory`;
+    } else if (entry.isDirectory()
+      && !(await runGit(['ls-files', '--stage', '-z', '--', literalPathspec(gitPath)], { cwd: repoRoot })).stdout.startsWith('160000 ')) {
+      const inside = await fs.readdir(current, { recursive: true, withFileTypes: true });
+      if (inside.some((item) => !item.isDirectory())) occupant = 'a directory with files in it';
+    }
+    if (occupant) throw new GitReviewStageError(`restore blocked: ${prefix} is ${occupant}`, undefined, 'stale');
+  }
+}
+
+async function restoreOverWindowsLink(repoRoot: string, gitPath: string, restore: () => Promise<unknown>): Promise<void> {
+  const target = toRepoFsPath(repoRoot, gitPath);
+  const isLink = process.platform === 'win32' && await fs.lstat(target, { bigint: true }).then((entry) => entry.isSymbolicLink(), () => false);
+  if (!isLink) return void await restore();
+  const aside = `${target}.cindy-link-${randomUUID()}`;
+  await fs.rename(target, aside);
+  await restore().catch(async (error: Error) => {
+    const vacant = await fs.lstat(target, { bigint: true }).then(() => false, (e: NodeJS.ErrnoException) => e.code === 'ENOENT');
+    if (vacant && await fs.rename(aside, target).then(() => true, () => false)) throw error;
+    throw new GitReviewStageError(`${error.message}; the original link was not put back and is kept as ${path.basename(aside)}`);
+  });
+  await fs.unlink(aside);
 }
 
 const discardFromPinnedParent = String.raw`
@@ -297,13 +334,15 @@ export async function unstageFile(scope: ReviewScope, status: ReviewStatus, targ
 export async function discardFile(scope: ReviewScope, status: ReviewStatus, target: ReviewFileTarget): Promise<void> {
   const repoRoot = assertWritable(scope, status);
   const file = assertFreshFileTarget(status, 'unstaged', target);
+  if (!file.isUntracked) await assertRestorePathUnoccupied(repoRoot, file.path);
 
   if (file.isUntracked) {
     await discardUntracked(repoRoot, file.path);
     return;
   }
 
-  await runGit(['restore', '--', ...currentPathspecForTarget(targetFromStatus(file, 'unstaged'))], { cwd: repoRoot });
+  await restoreOverWindowsLink(repoRoot, file.path, () =>
+    runGit(['restore', '--', ...currentPathspecForTarget(targetFromStatus(file, 'unstaged'))], { cwd: repoRoot }));
 }
 
 function findStatusForTarget(status: ReviewStatus, source: 'staged' | 'unstaged', diff: FileDiff): FileStatus | null {

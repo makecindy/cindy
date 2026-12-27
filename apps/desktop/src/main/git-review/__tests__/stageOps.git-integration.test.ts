@@ -410,6 +410,275 @@ describe('git-review stageOps', () => {
     });
   });
 
+  const inRepo = (...parts: string[]) => path.join(repoPath, ...parts);
+  const commitFile = async (gitPath: string, content: string) => {
+    await fs.mkdir(path.dirname(inRepo(gitPath)), { recursive: true });
+    await fs.writeFile(inRepo(gitPath), content);
+    await runGit(['add', gitPath], { cwd: repoPath });
+    await runGit(['commit', '--no-gpg-sign', '-m', gitPath], { cwd: repoPath });
+  };
+  const discardTracked = async (...gitPaths: string[]) => {
+    const current = await status();
+    return applyFileBatch(scope(), current, 'discard', gitPaths.map((gitPath) => {
+      const file = current.files.find((item) => item.path === gitPath);
+      return { path: gitPath, oldPath: file?.oldPath ?? null, source: 'unstaged' as const };
+    }));
+  };
+
+  it('refuses to restore a file over a directory that now holds other files', async () => {
+    await commitFile('config', 'committed\n');
+    await fs.rm(inRepo('config'));
+    await fs.mkdir(inRepo('config'));
+    await fs.writeFile(inRepo('config', 'notes.txt'), 'untracked\n');
+    await fs.writeFile(inRepo('config', 'local.env'), 'ignored\n');
+    await fs.writeFile(inRepo('.git', 'info', 'exclude'), '*.env\n');
+
+    const summary = await discardTracked('config');
+
+    expect(summary.failed[0]?.error).toBe('restore blocked: config is a directory with files in it');
+    await expect(fs.readFile(inRepo('config', 'notes.txt'), 'utf8')).resolves.toBe('untracked\n');
+    await expect(fs.readFile(inRepo('config', 'local.env'), 'utf8')).resolves.toBe('ignored\n');
+  });
+
+  it('refuses to restore a file below a directory that is now a file', async () => {
+    await commitFile('config/nested/default.json', 'committed\n');
+    await fs.rm(inRepo('config'), { recursive: true });
+    await fs.writeFile(inRepo('config'), 'user file\n');
+
+    const summary = await discardTracked('config/nested/default.json');
+
+    expect(summary.failed[0]?.error).toBe('restore blocked: config is a file, not a directory');
+    await expect(fs.readFile(inRepo('config'), 'utf8')).resolves.toBe('user file\n');
+  });
+
+  it.skipIf(!canLinkFile)('refuses to restore a file below a directory that is now a link', async () => {
+    await commitFile('config/default.json', 'committed\n');
+    await fs.rm(inRepo('config'), { recursive: true });
+    await fs.symlink('file.txt', inRepo('config'), 'file');
+
+    const summary = await discardTracked('config/default.json');
+
+    expect(summary.failed[0]?.error).toBe('restore blocked: config is a link, not a directory');
+    await expect(fs.readlink(inRepo('config'))).resolves.toBe('file.txt');
+  });
+
+  it('continues a section discard past an occupied path', async () => {
+    await commitFile('config', 'committed\n');
+    await fs.rm(inRepo('config'));
+    await fs.mkdir(inRepo('config'));
+    await fs.writeFile(inRepo('config', 'notes.txt'), 'untracked\n');
+    await fs.writeFile(inRepo('file.txt'), 'changed\n');
+
+    const summary = await discardTracked('config', 'file.txt');
+
+    expect(summary.succeeded).toEqual(['file.txt']);
+    expect(summary.failed.map((item) => item.path)).toEqual(['config']);
+    await expect(fs.readFile(inRepo('file.txt'), 'utf8')).resolves.toBe('one\ntwo\nthree\n');
+    await expect(fs.readFile(inRepo('config', 'notes.txt'), 'utf8')).resolves.toBe('untracked\n');
+  });
+
+  it('restores on a second section discard once only empty directories are left', async () => {
+    await commitFile('config', 'committed\n');
+    await fs.rm(inRepo('config'));
+    await fs.mkdir(inRepo('config', 'sub'), { recursive: true });
+    await fs.writeFile(inRepo('config', 'keep.txt'), 'untracked\n');
+    await fs.writeFile(inRepo('config', 'sub', 'deep.txt'), 'untracked\n');
+
+    const first = await discardTracked('config', 'config/keep.txt', 'config/sub/deep.txt');
+    const second = await discardTracked('config');
+
+    expect(first.failed.map((item) => item.path)).toEqual(['config']);
+    expect(second.failed).toEqual([]);
+    await expect(fs.readFile(inRepo('config'), 'utf8')).resolves.toBe('committed\n');
+  });
+
+  const commitNestedRepo = async (gitPath: string) => {
+    await runGit(['init'], { cwd: await fs.mkdir(inRepo(gitPath), { recursive: true }).then(() => inRepo(gitPath)) });
+    const commit = () => runGit(['-c', 'user.name=XDT Test', '-c', 'user.email=test@xdt.local', '-c', 'commit.gpgsign=false',
+      'commit', '--allow-empty', '-m', 'nested'], { cwd: inRepo(gitPath) });
+    await commit();
+    await runGit(['add', gitPath], { cwd: repoPath });
+    await runGit(['commit', '--no-gpg-sign', '-m', gitPath], { cwd: repoPath });
+    return commit;
+  };
+
+  it('does not block a submodule, whose path is a directory', async () => {
+    const commit = await commitNestedRepo('lib/sub');
+    await commit();
+    await fs.writeFile(inRepo('lib', 'sub', 'local.txt'), 'local\n');
+
+    const summary = await discardTracked('lib/sub');
+
+    expect(summary.failed).toEqual([]);
+    await expect(fs.readFile(inRepo('lib', 'sub', 'local.txt'), 'utf8')).resolves.toBe('local\n');
+  });
+
+  const commitInside = async (gitPath: string, name: string) => {
+    await fs.writeFile(inRepo(gitPath, name), 'inner\n');
+    await runGit(['add', name], { cwd: inRepo(gitPath) });
+    await runGit(['-c', 'user.name=XDT Test', '-c', 'user.email=test@xdt.local', '-c', 'commit.gpgsign=false',
+      'commit', '-m', name], { cwd: inRepo(gitPath) });
+  };
+  const replaceWithNestedRepo = async (gitPath: string) => {
+    await commitFile(gitPath, 'committed\n');
+    await fs.rm(inRepo(gitPath));
+    await fs.mkdir(inRepo(gitPath));
+    await runGit(['init'], { cwd: inRepo(gitPath) });
+    await commitInside(gitPath, 'inner.txt');
+  };
+  const indexEntries = async () => (await runGit(['ls-files', '--stage'], { cwd: repoPath })).stdout;
+
+  it.each(['a nested repository', 'a linked worktree', 'a submodule that the index records as a file'])(
+    'refuses to restore over %s', async (shape) => {
+      if (shape === 'a nested repository') {
+        await replaceWithNestedRepo('config');
+      } else if (shape === 'a linked worktree') {
+        await commitFile('config', 'committed\n');
+        await fs.rm(inRepo('config'));
+        await runGit(['worktree', 'add', '--detach', 'config'], { cwd: repoPath });
+      } else {
+        await commitNestedRepo('config');
+        const blob = (await runGit(['hash-object', '-w', 'file.txt'], { cwd: repoPath })).stdout.trim();
+        await runGit(['update-index', '--replace', '--cacheinfo', `100644,${blob},config`], { cwd: repoPath });
+      }
+      await fs.writeFile(inRepo('config', 'work.txt'), 'only copy\n');
+      const before = await indexEntries();
+
+      const summary = await discardTracked('config');
+
+      expect(summary.failed[0]?.error).toBe('restore blocked: config is a directory with files in it');
+      await expect(fs.readFile(inRepo('config', 'work.txt'), 'utf8')).resolves.toBe('only copy\n');
+      await expect(fs.stat(inRepo('config', '.git'))).resolves.toBeDefined();
+      expect(await indexEntries()).toBe(before);
+    });
+
+  it('does not restore over a directory when the index cannot be read', async () => {
+    await replaceWithNestedRepo('config');
+    const run: typeof runLocalGit = (args, opts) => args[0] === 'ls-files' && args.includes('--stage')
+      ? Promise.reject(new Error('index unreadable'))
+      : runLocalGit(args, opts);
+
+    const summary = await withGitExecutionBackend({ run, runBuffer: runLocalGitBuffer }, () => discardTracked('config'));
+
+    expect(summary.failed[0]?.error).toBe('index unreadable');
+    await expect(fs.readFile(inRepo('config', 'inner.txt'), 'utf8')).resolves.toBe('inner\n');
+  });
+
+  it.each(['edited inside', 'deleted'])('still restores a submodule that was %s', async (shape) => {
+    await commitNestedRepo('lib/sub');
+    await commitInside('lib/sub', 'tracked.txt');
+    await runGit(['add', 'lib/sub'], { cwd: repoPath });
+    await runGit(['commit', '--no-gpg-sign', '-m', 'bump'], { cwd: repoPath });
+    if (shape === 'deleted') await fs.rm(inRepo('lib', 'sub'), { recursive: true, force: true });
+    else await fs.writeFile(inRepo('lib', 'sub', 'tracked.txt'), 'edited\n');
+
+    const summary = await discardTracked('lib/sub');
+
+    expect(summary.failed).toEqual([]);
+    if (shape === 'deleted') await expect(fs.readdir(inRepo('lib', 'sub'))).resolves.toEqual([]);
+    else await expect(fs.readFile(inRepo('lib', 'sub', 'tracked.txt'), 'utf8')).resolves.toBe('edited\n');
+  });
+
+  it('refuses to restore a submodule below a directory that is now a file', async () => {
+    await commitNestedRepo('lib/sub');
+    await fs.rm(inRepo('lib'), { recursive: true, force: true });
+    await fs.writeFile(inRepo('lib'), 'user file\n');
+
+    const summary = await discardTracked('lib/sub');
+
+    expect(summary.failed[0]?.error).toBe('restore blocked: lib is a file, not a directory');
+    await expect(fs.readFile(inRepo('lib'), 'utf8')).resolves.toBe('user file\n');
+  });
+
+  it.skipIf(!canLinkFile)('still restores a file that was replaced by a link to a directory', async () => {
+    await commitFile('config', 'committed\n');
+    await fs.mkdir(inRepo('elsewhere'));
+    await fs.writeFile(inRepo('elsewhere', 'keep.txt'), 'kept\n');
+    await fs.rm(inRepo('config'));
+    await fs.symlink('elsewhere', inRepo('config'), 'dir');
+
+    const summary = await discardTracked('config');
+
+    expect(summary.failed).toEqual([]);
+    await expect(fs.readFile(inRepo('config'), 'utf8')).resolves.toBe('committed\n');
+    await expect(fs.readFile(inRepo('elsewhere', 'keep.txt'), 'utf8')).resolves.toBe('kept\n');
+  });
+
+  it.each(['deleted file', 'deleted directory', 'empty directory'])('still restores a %s', async (shape) => {
+    await commitFile('config/default.json', 'committed\n');
+    await fs.rm(inRepo('config', 'default.json'));
+    if (shape === 'deleted directory') await fs.rmdir(inRepo('config'));
+    if (shape === 'empty directory') await fs.mkdir(inRepo('config', 'default.json'));
+
+    const summary = await discardTracked('config/default.json');
+
+    expect(summary.failed).toEqual([]);
+    await expect(fs.readFile(inRepo('config', 'default.json'), 'utf8')).resolves.toBe('committed\n');
+  });
+
+  it.skipIf(!canLinkFile)('still restores a tracked link that was retargeted', async () => {
+    await fs.symlink('file.txt', inRepo('alias'), 'file');
+    await runGit(['add', 'alias'], { cwd: repoPath });
+    await runGit(['commit', '--no-gpg-sign', '-m', 'alias'], { cwd: repoPath });
+    await fs.rm(inRepo('alias'));
+    await fs.symlink('other.txt', inRepo('alias'), 'file');
+
+    const summary = await discardTracked('alias');
+
+    expect(summary.failed).toEqual([]);
+    await expect(fs.readlink(inRepo('alias'))).resolves.toBe('file.txt');
+  });
+
+  describe.skipIf(process.platform !== 'win32')('a tracked file replaced by a junction', () => {
+    async function replaceWithJunction() {
+      await commitFile('config', 'committed\n');
+      await fs.mkdir(inRepo('elsewhere'));
+      await fs.writeFile(inRepo('elsewhere', 'keep.txt'), 'kept\n');
+      await fs.rm(inRepo('config'));
+      await fs.symlink(inRepo('elsewhere'), inRepo('config'), 'junction');
+    }
+    const asideNames = async () => (await fs.readdir(repoPath)).filter((name) => name.includes('.cindy-link-'));
+    const expectTargetKept = () => expect(fs.readFile(inRepo('elsewhere', 'keep.txt'), 'utf8')).resolves.toBe('kept\n');
+
+    it('restores the file and leaves what the junction points to', async () => {
+      await replaceWithJunction();
+
+      const summary = await discardTracked('config');
+
+      expect(summary.failed).toEqual([]);
+      await expect(fs.readFile(inRepo('config'), 'utf8')).resolves.toBe('committed\n');
+      await expectTargetKept();
+      await expect(asideNames()).resolves.toEqual([]);
+    });
+
+    it('puts the junction back when git cannot restore', async () => {
+      await replaceWithJunction();
+      const linked = await fs.readlink(inRepo('config'));
+      await fs.writeFile(inRepo('.git', 'index.lock'), '');
+
+      const summary = await discardTracked('config');
+
+      expect(summary.failed[0]?.error).toContain('index.lock');
+      await expect(fs.readlink(inRepo('config'))).resolves.toBe(linked);
+      await expectTargetKept();
+      await expect(asideNames()).resolves.toEqual([]);
+    });
+
+    it('says where the junction is when it cannot be put back', async () => {
+      await replaceWithJunction();
+      await fs.writeFile(inRepo('.git', 'index.lock'), '');
+      const realRename = fs.rename;
+      const rename = vi.spyOn(fs, 'rename').mockImplementationOnce(realRename).mockRejectedValueOnce(new Error('busy'));
+
+      const summary = await discardTracked('config').finally(() => rename.mockRestore());
+
+      const [aside] = await asideNames();
+      expect(summary.failed[0]?.error).toContain(aside);
+      await expectTargetKept();
+      await fs.rmdir(inRepo(aside!));
+    });
+  });
+
   it('discards unstaged file changes while preserving staged changes on the same path', async () => {
     await fs.writeFile(path.join(repoPath, 'file.txt'), 'ONE\ntwo\nthree\n');
     await runGit(['add', 'file.txt'], { cwd: repoPath });
