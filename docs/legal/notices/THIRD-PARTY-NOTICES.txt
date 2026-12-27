@@ -3723,7 +3723,7 @@ FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 
 ------------------------------------------------------------------------------
-Cindy agent-net WebAssembly core sha256:2a4c52bb283af4e91a7b7d3d5e2e5c26f1a7bba1cbc92283360afa7a96d60e21
+Cindy agent-net WebAssembly core sha256:756f00af660f14737ba6d3f22812f1216075a65a20bd14643c0acc021daf976d
 License: Apache-2.0
 Source: https://github.com/makecindy/cindy/tree/main/packages/agent-net-core
 ------------------------------------------------------------------------------
