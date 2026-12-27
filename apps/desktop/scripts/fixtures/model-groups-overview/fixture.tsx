@@ -215,7 +215,7 @@ const shareNames: Record<string, string> = { [SHARES[0]]: 'Shared by Ada', [SHAR
 const catalog = (providers: ProviderView[]) => ({ providers, providerOrder: providers.map((item) => item.id), loading: false, error: null,
   unsupported: false, refetch: async () => {}, ownerGeneration: 1 });
 const overviewFixture = {
-  calls, selectable, engines, groups, capabilityReads: [] as string[], editDevices: [] as { deviceId: string; name: string }[], shareName: { nameFor: (id: string) => shareNames[id] ?? null },
+  calls, selectable, engines, capabilityReads: [] as string[], editDevices: [] as { deviceId: string; name: string }[], shareName: { nameFor: (id: string) => shareNames[id] ?? null },
   local: catalog(local), remote: Object.fromEntries(SHARES.map((id) => [id, catalog([shared()])])), empty: catalog([]),
   old: { ...catalog([]), unsupported: true, error: new Error('provider:list is not supported') },
 };
@@ -400,17 +400,17 @@ void mountPage({
       onProvidersChanged: subscription('providersChanged'),
       requestProviderModelsAutoRefresh: async () => undefined,
     },
-    ...(ctx.data.standalone ? { providerGroup: {
+    providerGroup: {
       command: async ({ action, includeKeyChecks }: { action: string; includeKeyChecks?: boolean }) => {
-        if (action === 'account-detail') return { accounts: [{ id: 'demo-key', name: 'Demo API Key', kind: 'apiKey', connected: true, included: true,
+        if (ctx.data.standalone && action === 'account-detail') return { accounts: [{ id: 'demo-key', name: 'Demo API Key', kind: 'apiKey', connected: true, included: true,
           checks: ['codex', 'pi'].map(agent => ({ agent, blocked: true, result: { ok: false, code: 'QUOTA_EXCEEDED' } })) }] };
-        if (action === 'list' && includeKeyChecks) return { groups, keyChecks: [{ providerId: 'demo-key',
-          checks: ['codex', 'pi'].map(agent => ({ agent, hold: 'QUOTA_EXCEEDED' })) }] };
+        if (action === 'list' && includeKeyChecks) return { groups, keyChecks: ctx.data.standalone ? [{ providerId: 'demo-key',
+          checks: ['codex', 'pi'].map(agent => ({ agent, hold: 'QUOTA_EXCEEDED' })) }] : [] };
         if (action === 'list') return groups;
         throw new Error(`Unexpected group action: ${action}`);
       },
       onChanged: () => () => {},
-    } } : {}),
+    },
     subscriptionAccounts: {
       command: async ({ providerId }: { providerId: string }) => {
         calls.accountReads.push(providerId);
@@ -604,10 +604,10 @@ void mountPage({
           [['claude-opus', 'Shared Opus']], { remoteInvocationEnabled: true }),
       ]);
       overviewFixture.editDevices = [{ deviceId: SHARES[0]!, name: 'Shared by Ada' }];
-      return <ConfirmDialogProvider><main className="mx-auto w-full max-w-[920px] p-6"><ModelGroupsSection /></main></ConfirmDialogProvider>;
+      return <ConfirmDialogProvider><main className="mx-auto h-screen w-full max-w-[920px] overflow-y-auto p-6"><ModelGroupsSection /></main></ConfirmDialogProvider>;
     }
     return (
-    <main className="mx-auto w-full max-w-[920px] p-6">
+    <main className="mx-auto max-h-screen w-full max-w-[920px] overflow-y-auto p-6">
       <OverviewPage />
       {ctx.data.mixed ? <MixedElsewhere /> : null}
     </main>

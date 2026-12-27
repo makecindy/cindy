@@ -14,7 +14,6 @@ export default {
     'src/renderer/hooks/useDeviceProviders': { partial: 'export const useDeviceProviders = (id) => id ? window.overviewFixture.old : window.overviewFixture.empty;' },
     'src/renderer/hooks/useProviders': { partial: 'export const useProviders = () => window.overviewFixture.local;' },
     'src/renderer/hooks/usePluginEngines': { partial: 'export const usePluginEngines = () => window.overviewFixture.engines;' },
-    'src/renderer/features/provider-group/useLocalProviderGroups': { partial: 'export const useLocalProviderGroups = () => window.overviewFixture.groups;' },
     'src/renderer/hooks/useDevicesProviders': { partial: 'export const useDevicesProviders = (ids) => new Map(ids.map((id) => [id, window.overviewFixture.remote[id] ?? window.overviewFixture.empty]));' },
     'src/renderer/hooks/useControllableDevices': { partial: 'export const useSelectableDevices = () => window.overviewFixture.selectable;' },
     'src/renderer/features/provider-share/useProviderShareAgentDevices': { partial: 'export const useProviderShareAgentDevices = () => window.overviewFixture.shareName;' },
@@ -643,7 +642,7 @@ export default {
       await page.locator('[data-rail-item="model-groups"]').click();
       await page.locator('[data-picker-sub-tab="sroute:auto:openai"]').click();
       await ui.capture('picker-merged');
-      await page.getByRole('option').filter({ hasText: 'GPT-6-Astra' }).first().getByText('GPT-6-Astra', { exact: true }).click();
+      await page.getByRole('option').filter({ hasText: 'GPT-6 Astra' }).first().getByText('GPT-6 Astra', { exact: true }).click();
       await detail.locator('[data-model-group-candidate-merged]').nth(1).waitFor();
       assert.equal(await detail.locator('[data-model-group-candidate-merged]').count(), 2);
       await detail.locator('[data-model-group-candidate="1"]').getByText(await ui.t('modelGroups.settings.coveredByMerged', { name: 'OpenAI' })).waitFor();
