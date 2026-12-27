@@ -836,8 +836,9 @@ export function registerMakePptxTool(
             outputType: 'nodebuffer',
           })) as Buffer,
         );
-        await commitDocsOutput(writeDocsOutput, root, prepared, buffer, overwrite);
+        const delivery = await commitDocsOutput(writeDocsOutput, root, prepared, buffer, overwrite);
         return okPayload({
+          ...delivery,
           ...describeOutput(root, abs, buffer.byteLength),
           format: 'pptx',
           theme,

@@ -11,6 +11,7 @@ import type { DocsMcpSessionCtx, WriteDocsOutputFn } from './types.js';
 
 export type PreparedDocsPath = {
   abs: string;
+  publish?: ReturnType<NonNullable<DocsMcpSessionCtx['captureOutput']>>;
   authorizedOutsideWorkdir: boolean;
   isCurrent?: () => boolean;
 };
@@ -41,7 +42,7 @@ export async function commitDocsOutput(
   prepared: PreparedDocsPath,
   data: Uint8Array,
   overwrite: boolean,
-): Promise<void> {
+): Promise<{ feishuReplyPath?: string }> {
   assertDocsGrantCurrent(prepared.isCurrent);
   await writeDocsOutput({
     root,
@@ -51,6 +52,8 @@ export async function commitDocsOutput(
     authorizedOutsideWorkdir: prepared.authorizedOutsideWorkdir,
     ...(prepared.isCurrent ? { isCurrent: prepared.isCurrent } : {}),
   });
+  const feishuReplyPath = prepared.publish?.(prepared.abs, data);
+  return feishuReplyPath ? { feishuReplyPath } : {};
 }
 
 export class DocsPathError extends Error {
@@ -153,6 +156,7 @@ export async function prepareOutputPath(
   sessionCtx?: DocsMcpSessionCtx,
   toolName = 'cindy-docs',
 ): Promise<PreparedDocsPath> {
+  const publish = sessionCtx?.captureOutput?.(resolveLiziMcpSessionContext(sessionCtx));
   const prepared = await resolveDocsPath(root, outPath, 'write', sessionCtx, toolName);
   const abs = prepared.abs;
 
@@ -170,7 +174,7 @@ export async function prepareOutputPath(
     );
   }
 
-  return prepared;
+  return publish && !prepared.authorizedOutsideWorkdir ? { ...prepared, publish } : prepared;
 }
 
 export function assertOutputExtension(outPath: string, expectedExtension: string): void {

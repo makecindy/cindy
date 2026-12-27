@@ -208,6 +208,22 @@ describe('cindy_docs 入口工具', () => {
 });
 
 describe('make_docx', () => {
+  it('offers the bytes to the original turn only after publishing a newly generated document', async () => {
+    const reference = 'cindy-output:' + 'a'.repeat(32);
+    const publish = vi.fn(() => reference);
+    const captureOutput = vi.fn(() => publish);
+    const client = await connect({ captureOutput }, sessionCtx({ sessionInstanceId: 'instance' }));
+    const args = { markdown: '# Result', outPath: 'result.docx' };
+    try {
+      expect(await callTool(client, 'make_docx', args)).toMatchObject({ ok: true, feishuReplyPath: reference });
+      expect(captureOutput).toHaveBeenCalledWith(expect.objectContaining({ sessionInstanceId: 'instance' }));
+      const file = path.join(workdir, 'result.docx');
+      expect(publish).toHaveBeenCalledWith(file, await fs.readFile(file));
+      expect(await callTool(client, 'make_docx', args)).toMatchObject({ ok: false });
+      expect(publish).toHaveBeenCalledTimes(1);
+    } finally { await client.close(); }
+  });
+
   it('在解析 Markdown 前限制正文、标题和副题规模', async () => {
     const client = await connect();
     const cases = [

@@ -262,6 +262,10 @@ export function buildFeishuAdapterCore(
         channel: 'feishu',
         im: feishuIm,
         respondent: lane ? event.speaker?.id : imQuestionRespondent(event),
+        ...(!companion && lane && event.invoked === true && !event.groupContextLane &&
+          event.chatId === lane.chatId && event.contextId === initialAppId && initialStatusAppId === initialAppId &&
+          initialBinding && owner && event.speaker?.id && event.speaker.isOwner === false && event.speaker.id !== owner
+          ? { generatedReplyOwner: owner } : {}),
         botId: event.contextId,
         laneUserId: isFeishuPrivateTopic(event.scopeKey) ? event.scopeKey : event.senderId,
         chatId,

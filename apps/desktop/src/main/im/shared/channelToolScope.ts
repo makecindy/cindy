@@ -50,6 +50,7 @@ export type FeishuToolTransport = Pick<
 
 export interface FeishuToolScope {
   respondent?: string;
+  generatedReplyOwner?: string;
   channel: 'feishu';
   im: FeishuToolTransport;
   botId: string;
@@ -138,6 +139,7 @@ interface ActiveScope {
   sessionInstanceId: string;
   token: symbol;
   scope: ChannelToolScope;
+  outputs?: Map<string, { current(): boolean; name: string; bytes: Buffer }>;
 }
 
 const activeBySession = new Map<string, ActiveScope>();
@@ -170,6 +172,20 @@ export function readChannelToolScope(args: {
   const active = activeBySession.get(args.sessionId);
   if (!active || active.sessionInstanceId !== args.sessionInstanceId) return null;
   return active.scope;
+}
+
+export function captureFeishuOutputs(session: { sessionId?: string; sessionInstanceId?: string }) {
+  const active = session.sessionId ? activeBySession.get(session.sessionId) : undefined;
+  if (!active || active.sessionInstanceId !== session.sessionInstanceId || active.scope.channel !== 'feishu') return;
+  return active.outputs ??= new Map();
+}
+
+export function hasCurrentFeishuOutput(reference: string, sessionId?: string): boolean {
+  for (const [id, active] of activeBySession) {
+    if (sessionId && id !== sessionId) continue;
+    if (active.outputs?.get(reference)?.current()) return true;
+  }
+  return false;
 }
 
 export function resetChannelToolScopeForTests(): void {

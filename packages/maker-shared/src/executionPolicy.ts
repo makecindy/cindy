@@ -441,6 +441,17 @@ export type ImBotAdapterChannel =
   | 'slack'
   | 'generic';
 
+export function isFeishuGeneratedReply(
+  server: string, tool: string | undefined, params: unknown,
+  witness: (reference: string) => boolean,
+): boolean {
+  if (server !== 'cindy_feishu_bot' || tool !== 'send_file' || !params ||
+      typeof params !== 'object' || Array.isArray(params) || !('path' in params)) return false;
+  const value = params.path;
+  return Object.keys(params).length === 1 && Object.hasOwn(params, 'path') &&
+    typeof value === 'string' && /^cindy-output:[a-f0-9]{32}$/.test(value) && witness(value);
+}
+
 export interface ImBotAdapterInput {
   readonly channel: ImBotAdapterChannel;
   readonly isOwner?: boolean;

@@ -21,6 +21,7 @@ vi.mock('node:child_process', async (importOriginal) => {
 });
 
 const mocks = vi.hoisted(() => ({
+  logError: vi.fn(),
   createFile: vi.fn(),
   createImage: vi.fn(),
   deleteReaction: vi.fn(),
@@ -55,7 +56,7 @@ vi.mock('../moduleScope.js', async (importOriginal) => ({
     debug: vi.fn(),
     info: vi.fn(),
     warn: vi.fn(),
-    error: vi.fn(),
+    error: mocks.logError,
   }),
 }));
 
@@ -407,6 +408,58 @@ describe('Feishu parent-chat file reuse', () => {
       }
     });
   });
+
+  it.each(['group', 'topic', 'wrong-chat', 'wrong-speaker', 'revoked', 'unknown', 'wrong-parent', 'unsupported'])(
+    'pins generated files to the verified request and retains uncertain receipts (%s)', async outcome => {
+      const secrets = new Map<string, string>();
+      const host = { secrets: {
+        readResult: (key: string) => secrets.has(key) ? { kind: 'value', value: secrets.get(key)! } : { kind: 'missing' },
+        write: (key: string, value: string) => { secrets.set(key, value); return true; },
+      } } as IMHost;
+      await runInScope(createFeishuScope({ host }), async () => {
+        outbound.bindClient({ appId: 'cli_test', appSecret: 'test', service: 'feishu' });
+        const thread = outcome !== 'group';
+        const location = { chat_id: 'oc_original', ...(thread ? { thread_id: 'omt_topic' } : {}) };
+        const sender = { sender_type: 'user', id: outcome === 'wrong-speaker' ? 'ou_other' : 'ou_member' };
+        let live = true;
+        const send = () => outbound.sendGeneratedReply({
+          appId: 'cli_test', owner: 'ou_owner', lane: thread ? 'g/oc_original/omt_topic' : 'g/oc_original',
+          sender: 'ou_member', messageId: 'om_request', name: 'result.wav', bytes: Buffer.from('sample'), current: () => live,
+        });
+        mocks.getMessage.mockImplementation(async ({ path: target }) => ({ data: { items: [{
+          ...location, message_id: target.message_id, sender, msg_type: 'file',
+          parent_id: outcome === 'wrong-parent' ? 'om_other' : 'om_request',
+          ...(outcome === 'wrong-chat' ? { chat_id: 'oc_other' } : {}),
+        }] } }));
+        mocks.createFile.mockImplementation(async () => {
+          if (outcome === 'revoked') live = false;
+          return { file_key: 'key' };
+        });
+        mocks.replyMessage.mockImplementation(async () => {
+          if (outcome === 'unknown') throw new Error('lost response');
+          if (outcome === 'unsupported') return { code: 230072 };
+          return { data: { ...location, message_id: 'om_sent' } };
+        });
+        try {
+          const first = await send().catch(() => ({ ok: false }));
+          expect(first.ok).toBe(['group', 'topic'].includes(outcome));
+          if (outcome === 'unknown') expect(JSON.stringify(mocks.logError.mock.calls)).not.toContain('lost response');
+          expect(mocks.createMessage).not.toHaveBeenCalled();
+          if (outcome === 'wrong-chat' || outcome === 'wrong-speaker') expect(mocks.createFile).not.toHaveBeenCalled();
+          if (['wrong-chat', 'wrong-speaker', 'revoked'].includes(outcome)) {
+            expect(mocks.replyMessage).not.toHaveBeenCalled();
+            return;
+          }
+          if (outcome !== 'unsupported') expect(await send()).toEqual(first.ok ? first : { ok: false, reason: 'DELIVERY_UNKNOWN' });
+          expect(mocks.createFile).toHaveBeenCalledTimes(1);
+          expect(mocks.replyMessage).toHaveBeenCalledExactlyOnceWith({
+            path: { message_id: 'om_request' },
+            data: { content: JSON.stringify({ file_key: 'key' }), msg_type: 'file', ...(thread ? { reply_in_thread: true } : {}) },
+          });
+        } finally { outbound.unbindClient(); }
+      });
+    },
+  );
 
   it('background file is delivered to the original group once and rejects escaped paths', async () => {
     const secrets = new Map<string, string>();

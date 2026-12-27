@@ -254,6 +254,22 @@ describe('cindy_feishu_bot 轮次内直通工具', () => {
     await dm.close();
   });
 
+  it('uses only the live host reply for output references and never falls back to a local path', async () => {
+    const im = fakeTransport();
+    const sendGeneratedReply = vi.fn().mockResolvedValueOnce({ ok: true, messageId: 'om_sent' })
+      .mockRejectedValueOnce(new Error('private-detail'));
+    const h = await harness(() => scopeOf(im, { requesterIsOwner: false, companion: false, sendGeneratedReply }));
+    const path = 'cindy-output:' + 'a'.repeat(32);
+    try {
+      expect((await h.call('send_file', { path })).payload).toEqual({ ok: true, messageId: 'om_sent', replyTo: 'om_trigger' });
+      expect((await h.call('send_file', { path, display_name: 'other' })).payload.errorCode).toBe('PERMISSION_DENIED');
+      const unknown = await h.call('send_file', { path });
+      expect(unknown.payload.errorCode).toBe('DELIVERY_UNKNOWN');
+      expect(JSON.stringify(unknown)).not.toContain('private-detail');
+      expect(im.sendFile).not.toHaveBeenCalled();
+    } finally { await h.close(); }
+  });
+
   it('send_file: 非本人只能发工作目录内的真实文件(symlink 越界也拦); 用户不受限', async () => {
     const root = mkdtempSync(join(tmpdir(), 'feishu-lane-'));
     try {

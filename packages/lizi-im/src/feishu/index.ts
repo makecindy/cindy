@@ -796,6 +796,10 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     return () => { stopped = true; retry.reset(); unsubscribe(); if (this.replyFileRecoveryKick === kick) this.replyFileRecoveryKick = undefined; };
   }
 
+  sendGeneratedReply(input: Parameters<typeof outbound.sendGeneratedReply>[0]) {
+    return outbound.sendGeneratedReply(input);
+  }
+
   sendReplyFile(userId: string, absPath: string, root: string, deliveryNamespace: string, displayName: string | undefined, isActive: () => boolean, expectedCanonicalRoot?: string): Promise<import('./fileDeliveryLedger.js').FileDeliveryReceipt> {
     const result = outbound.sendReplyFile(userId, absPath, root, deliveryNamespace, displayName, isActive, expectedCanonicalRoot);
     void result.then(receipt => { if (!receipt.ok) this.replyFileRecoveryKick?.(); }, () => undefined);

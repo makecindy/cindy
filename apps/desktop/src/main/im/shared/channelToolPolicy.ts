@@ -1,3 +1,5 @@
+import { isFeishuGeneratedReply } from '@cindy/maker-shared/execution-policy';
+import { hasCurrentFeishuOutput } from './channelToolScope.js';
 import type { TurnPermissionPolicy } from '@cindy/maker-core';
 
 import {
@@ -172,6 +174,13 @@ export function isReadOnlyChannelToolName(toolName: string): boolean {
 
 export function channelForceConfirmMutatingToolCall(toolName: string, input: unknown): boolean {
   if (channelForceConfirmToolCall(toolName, input)) return true;
+  if (toolName === 'mcp:cindy_feishu_bot') {
+    const call = record(input);
+    if (call?.serverName === 'cindy_feishu_bot' && call.toolName === 'send_file' &&
+        isFeishuGeneratedReply(call.serverName, call.toolName, call.toolParams, hasCurrentFeishuOutput)) return false;
+  }
+  if (toolName === 'mcp__cindy_feishu_bot__send_file' &&
+      isFeishuGeneratedReply('cindy_feishu_bot', 'send_file', input, hasCurrentFeishuOutput)) return false;
   const inners = [...unwrapInnerCalls(toolName, input)];
   if (inners.length > 0) {
     return inners.some((inner) => !isReadOnlyChannelToolName(inner.name));

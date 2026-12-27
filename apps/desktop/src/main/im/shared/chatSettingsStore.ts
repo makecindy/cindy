@@ -36,6 +36,7 @@ export interface StoredImChatSettings {
   membersPaused: boolean;
   memberLimit: ImChatMemberLimit | null;
   receiveTopicVideos?: true;
+  generatedReplyGrant?: string;
 }
 
 interface StoredBot {
@@ -56,6 +57,7 @@ export interface ImChatSettingsUpdate {
   membersPaused?: boolean;
   memberLimit?: ImChatMemberLimit | null;
   receiveTopicVideos?: boolean;
+  generatedReplyGrant?: string | null;
 }
 
 function fileName(channel: ImChatSettingsChannel): string {
@@ -75,7 +77,7 @@ function emptyDocument(): StoredDocument {
 }
 
 function hasContent(entry: StoredImChatSettings): boolean {
-  return Boolean(entry.projectDir || entry.route || entry.permissionMode || entry.members !== null || entry.membersPaused || entry.memberLimit !== null || entry.receiveTopicVideos);
+  return Boolean(entry.projectDir || entry.route || entry.permissionMode || entry.members !== null || entry.membersPaused || entry.memberLimit !== null || entry.receiveTopicVideos || entry.generatedReplyGrant);
 }
 
 function normalizeEntry(raw: unknown): StoredImChatSettings | null {
@@ -87,6 +89,8 @@ function normalizeEntry(raw: unknown): StoredImChatSettings | null {
       ? normalizeWorkingDirForStorage(r.projectDir) : null,
     route: r.route === undefined || r.route === null ? null : parseImChatRoute(r.route),
     permissionMode: isImDefaultPermissionMode(r.permissionMode) ? r.permissionMode : null,
+    ...(typeof r.generatedReplyGrant === 'string' && /^[a-f0-9]{64}\.[a-f0-9]{32}$/.test(r.generatedReplyGrant)
+      ? { generatedReplyGrant: r.generatedReplyGrant } : {}),
     ...(r.receiveTopicVideos === true ? { receiveTopicVideos: true } : {}),
     members: typeof r.members === 'boolean' ? r.members : null,
     membersPaused: r.membersPaused === true && r.members !== false,
@@ -221,6 +225,7 @@ export function writeImChatSettings(
   const previous = groups[chatId] ?? null;
   if (!previous && Object.keys(groups).length >= MAX_IM_CHAT_SETTINGS) throw new Error('IM_CHAT_SETTINGS_LIMIT');
   const members = update.members === undefined ? previous?.members ?? null : update.members;
+  const grant = update.generatedReplyGrant === undefined ? previous?.generatedReplyGrant : update.generatedReplyGrant;
   const next: StoredImChatSettings = {
     name: (name?.trim() || previous?.name || null)?.slice(0, MAX_NAME_LENGTH) ?? null,
     projectDir: update.projectDir === undefined
@@ -229,6 +234,7 @@ export function writeImChatSettings(
     route: update.route === undefined ? previous?.route ?? null : update.route,
     permissionMode: update.permissionMode === undefined ? previous?.permissionMode ?? null : update.permissionMode,
     members,
+    ...(grant ? { generatedReplyGrant: grant } : {}),
     ...((update.receiveTopicVideos ?? previous?.receiveTopicVideos) ? { receiveTopicVideos: true } : {}),
     membersPaused: update.members !== undefined
       ? false
@@ -268,6 +274,7 @@ export function seedImChatMembers(
       projectDir: previous?.projectDir ?? null,
       route: previous?.route ?? null,
       permissionMode: previous?.permissionMode ?? null,
+      ...(previous?.generatedReplyGrant ? { generatedReplyGrant: previous.generatedReplyGrant } : {}),
       ...(previous?.receiveTopicVideos ? { receiveTopicVideos: true } : {}),
       members: true,
       membersPaused: false,

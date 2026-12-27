@@ -168,6 +168,9 @@ import { discordIm, feishuIm, wechatIm } from '../im';
 import { directDeliveryFile, prepareDirectDelivery } from '../im/imessage/directDelivery';
 import { getBotFeishuTransport, getBotIMessageDirectTarget, getBotIMessageLaneTarget } from '../im/shared/botImConnectionRuntime';
 import { createFeishuTransportResolver } from './feishuTransportRouting';
+import { captureGeneratedReply, sendGeneratedReply } from '../im/feishu/generatedRepliesCore.js';
+import { readImChatSettings } from '../im/shared/chatSettingsStore.js';
+import { imChatSource } from '../im/shared/chatSources.js';
 import { readChannelToolScope, readFeishuReplyFileScope } from '../im/shared/channelToolScope';
 import { hasImChannelVendorOptions } from '../../shared/botImConnection.js';
 import { sendFeishuSessionNotification } from '../im/feishu/notificationOrigin';
@@ -883,6 +886,9 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         if (!scope) return null;
         return {
           im: scope.im,
+          ...(!getPluginHostToolCaller() && scope.im === feishuIm && scope.generatedReplyOwner ? {
+            sendGeneratedReply: (reference: string) => sendGeneratedReply(session, feishuIm, reference),
+          } : {}),
           laneUserId: scope.laneUserId,
           chatId: scope.chatId,
           threadId: scope.threadId,
@@ -1238,6 +1244,28 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
     docs: {
       logger: createLogger('mcp/cindy_docs'),
       writeDocsOutput: writeHostOutput,
+      captureOutput(context) {
+        const { sessionId, sessionInstanceId, workingDir } = context;
+        if (!sessionId || !sessionInstanceId || context.remoteHostId || context.hostCaller || getPluginHostToolCaller() ||
+            !readFeishuTurnScope(context)?.generatedReplyOwner) return;
+        const account = activeOwnerScopeKey();
+        const input = getTaskActionInputState(sessionId);
+        const permission = input.permission;
+        if (!permission || permission.remoteHostId || permission.planModeEnabled || permission.permissionMode === 'plan' ||
+            permission.workingDir !== workingDir) return;
+        return captureGeneratedReply({ sessionId, sessionInstanceId }, workingDir, feishuIm, () => {
+          const live = getTaskActionInputState(sessionId);
+          return !isAppSessionBoundaryPending() && account === activeOwnerScopeKey() &&
+            !isSharedGuestTurnActive(sessionId) && permission.isCurrent?.() === true &&
+            deps.isCurrentLocalSessionInstance?.(sessionId, sessionInstanceId) === true &&
+            live.key === input.key && live.boundary === input.boundary;
+        }, (appId, chatId) => {
+          const source = imChatSource('feishu');
+          if (source?.botId() !== appId || !source.connected()) return;
+          const grant = readImChatSettings('feishu', appId, chatId)?.generatedReplyGrant;
+          return grant && grant.split('.')[0] === source.generatedReplyBinding?.()?.(chatId) ? grant : undefined;
+        });
+      },
       renderHtmlToPdf,
       inspectPdf,
     },

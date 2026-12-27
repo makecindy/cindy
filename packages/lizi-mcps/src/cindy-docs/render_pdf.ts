@@ -184,7 +184,7 @@ export function registerRenderPdfTool(
             {},
           );
         }
-        await commitDocsOutput(writeDocsOutput, root, prepared, buffer, overwrite);
+        const delivery = await commitDocsOutput(writeDocsOutput, root, prepared, buffer, overwrite);
 
         const described = describeOutput(root, abs, buffer.byteLength);
         const warnings: string[] = [];
@@ -199,6 +199,7 @@ export function registerRenderPdfTool(
           );
         }
         return okPayload({
+          ...delivery,
           ...described,
           format: 'pdf',
           pageSize,

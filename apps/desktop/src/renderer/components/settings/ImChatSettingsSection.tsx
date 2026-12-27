@@ -79,7 +79,7 @@ function permissionModesFor(
 }
 
 function hasOverrides(chat: ImChatSettingsView): boolean {
-  return Boolean(chat.project || chat.route || chat.permissionMode || chat.members || chat.receiveTopicVideos);
+  return Boolean(chat.project || chat.route || chat.permissionMode || chat.members || chat.generatedReplies?.enabled || chat.receiveTopicVideos);
 }
 
 function overriddenIds(chats: readonly ImChatSettingsView[]): ReadonlySet<string> {
@@ -339,7 +339,7 @@ function ChatAvatar({ chat, name }: { chat: ImChatSettingsView; name: string }) 
 function statusOf(t: (key: string, vars?: Record<string, unknown>) => string, chat: ImChatSettingsView): { text: string; warning: boolean } {
   const parts = [
     chat.project ? (chat.project.available ? chat.project.name : t(`${K}.project.missing`, { name: chat.project.name })) : null,
-    chat.route || chat.permissionMode || chat.receiveTopicVideos ? t(`${K}.statusCustom`) : null,
+    chat.route || chat.permissionMode || chat.generatedReplies?.enabled || chat.receiveTopicVideos ? t(`${K}.statusCustom`) : null,
     chat.members ? t(chat.membersPaused ? `${K}.members.pausedChip` : `${K}.members.chip`) : null,
   ].filter((part): part is string => Boolean(part));
   return {
@@ -432,6 +432,17 @@ function ChatRow({
                   <span className="flex min-w-0 flex-col gap-0.5">
                     <span className="text-13 leading-[1.5] text-[var(--text-primary)]">{t(`${K}.topicVideos.label`)}</span>
                     <span className="text-12 leading-[1.5] text-[var(--text-secondary)]">{t(`${K}.topicVideos.hint`)}</span>
+                  </span>
+                </label>
+              )}
+              {!permissionOnly && channel === 'feishu' && chat.kind === 'group' && chat.generatedReplies && (
+                <label className="col-span-full grid cursor-pointer grid-cols-[auto_minmax(0,1fr)] items-start gap-2 py-0.5">
+                  <Checkbox data-setting-id={imBotSettings.feishuGroups.id} className="mt-0.5"
+                    checked={chat.generatedReplies.enabled} disabled={disabled}
+                    onChange={(event) => void onSave({ generatedReplies: { binding: chat.generatedReplies!.binding, enabled: event.currentTarget.checked } })} />
+                  <span className="flex min-w-0 flex-col gap-0.5">
+                    <span className="text-13 leading-[1.5] text-[var(--text-primary)]">{t(`${K}.generatedReplies.label`)}</span>
+                    <span className="text-12 leading-[1.5] text-[var(--text-secondary)]">{t(`${K}.generatedReplies.hint`)}</span>
                   </span>
                 </label>
               )}
