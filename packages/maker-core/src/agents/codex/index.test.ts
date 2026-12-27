@@ -1778,7 +1778,7 @@ describe('CodexAgent spawn configuration', () => {
     };
     const agent = new CodexAgent(deps);
     try {
-      const handle = await agent.startSession({ sessionId: 'cross-home-refresh', resumeSessionId: 'source',
+      const handle = await agent.startSession({ sessionId: 'cross-home-refresh', resumeSessionId: '123e4567-e89b-12d3-a456-426614174000',
         providerId: 'account-b', model: 'gpt-5.4', workingDir: os.tmpdir() });
       const taskTransport = createdTransports[0];
       taskTransport.emitMockLine({ id: 'refresh-account', method: 'account/chatgptAuthTokens/refresh',
@@ -28288,6 +28288,28 @@ describe('CodexAgent resume preparation', () => {
       vendorOptions: { _cindyRequireNativeResume: true },
     })).rejects.toThrow(nativeId === '<failed>' ? 'valid Codex thread id' : 'Failed to resume Codex thread');
     expect(host.request.mock.calls.some(([method]) => method === Method.ThreadStart)).toBe(false);
+  });
+
+  it.each(['legacy-thread', '<garbage>'])('refuses to replace a local thread whose saved id is malformed: %s', async (nativeId) => {
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent, () => undefined);
+    await expect(agent.startSession({ sessionId: 'malformed-resume', model: 'gpt-5.4',
+      workingDir: '/repo', resumeSessionId: nativeId,
+    })).rejects.toThrow('saved Codex conversation ID is not valid');
+    expect(host.request.mock.calls.some(([method]) =>
+      method === Method.ThreadStart || method === Method.ThreadResume)).toBe(false);
+  });
+
+  it.each(['<pending>', '<failed>'])('starts a local thread without looking up storage for the internal placeholder %s', async (nativeId) => {
+    const resolveCodexThreadStorage = vi.fn(async () => undefined);
+    const agent = new CodexAgent(createDeps({}, { resolveCodexThreadStorage }));
+    const host = installFakeHost(agent, () => undefined);
+    const handle = await agent.startSession({ sessionId: 'placeholder-resume', model: 'gpt-5.4',
+      workingDir: '/repo', resumeSessionId: nativeId });
+    expect(host.request.mock.calls.filter(([method]) => method === Method.ThreadStart)).toHaveLength(1);
+    expect(host.request.mock.calls.some(([method]) => method === Method.ThreadResume)).toBe(false);
+    expect(resolveCodexThreadStorage).not.toHaveBeenCalled();
+    await handle.close();
   });
 
   it('falls back to thread/start only when resume proves the thread has no rollout', async () => {

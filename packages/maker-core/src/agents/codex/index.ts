@@ -1873,6 +1873,8 @@ function composeTurnDiffBlocks(
 const isLikelyValidThreadId = (id: string | undefined): id is string =>
   typeof id === 'string' && id.length > 0 && !id.startsWith('<') && /^[0-9a-fA-F-]+$/.test(id);
 
+const isUnassignedThreadId = (id: string): boolean => id === '<pending>' || id === '<failed>';
+
 export interface CodexUsageSegmentCounts extends Pick<UsageSegment, 'requestBoundaryUnknown'> {
   inputTokens: number;
   outputTokens: number;
@@ -3991,6 +3993,14 @@ assertRouteCurrent();
     if (opts.vendorOptions?._cindyRequireNativeResume === true && opts.resumeSessionId
       && !isLikelyValidThreadId(opts.resumeSessionId)) {
       throw new AgentStartupStoppedError(new Error('Native history requires a valid Codex thread id'));
+    }
+    if (!opts.remoteHostId && !opts.deviceHosted && opts.resumeSessionId && !isLikelyValidThreadId(opts.resumeSessionId)) {
+      if (!isUnassignedThreadId(opts.resumeSessionId)) {
+        throw new AgentStartupStoppedError(new Error(
+          'This task\'s saved Codex conversation ID is not valid, so it cannot be resumed. Switch to another model engine or start a new task to continue.',
+        ));
+      }
+      opts = { ...opts, resumeSessionId: undefined };
     }
     const signal = opts.startupSignal
       ? AbortSignal.any([this.routeResolutionAbort.signal, opts.startupSignal])
