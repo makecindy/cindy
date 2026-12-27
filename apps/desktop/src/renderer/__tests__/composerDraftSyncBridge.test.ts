@@ -13083,4 +13083,254 @@ describe('composerDraftSyncBridge', () => {
       }
     },
   );
+
+  it.each(['clear', 'set-text'] as const)(
+    'retires original future-dated marked replay after quota-rejected edit and missing-handler importLegacy fallback: %s',
+    async (mode) => {
+      setDataOwnerGeneration(ownerId, 1);
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const sessionKey = `future-replay-unsaved-fallback-${mode}`;
+      const scoped = ownerPrefix + sessionKey;
+      const baseNow = Date.now();
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(baseNow);
+      try {
+        const originalReplayDoc = plainTextToComposerDocument('future original replay');
+        const unsavedEditDoc = plainTextToComposerDocument('unsaved replacement under quota');
+        const finalEditDoc = plainTextToComposerDocument('final acknowledged edit');
+        expect(writePersistedLocalComposerDraftReplay(ownerPrefix, scoped, {
+          v: 1,
+          text: originalReplayDoc,
+          updatedAt: baseNow + 60_000,
+          missingHostHandler: true,
+        })).toBe(true);
+
+        let hostRevision = 0;
+        let hostDraft: ComposerDraftRecord | null = null;
+        let clearedAtOnHost: number | undefined;
+        let failMutationsWithMissingHandler = true;
+
+        localList.mockImplementation(async () => ({
+          revision: hostRevision,
+          drafts: hostDraft ? [hostDraft] : [],
+          clearedBySessionKey: clearedAtOnHost !== undefined ? { [sessionKey]: clearedAtOnHost } : {},
+        }));
+        localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+          if (failMutationsWithMissingHandler) {
+            throw new Error("No handler registered for 'composer-draft:mutate'");
+          }
+          if (mutation.op === 'clear') {
+            hostRevision += 1;
+            hostDraft = null;
+            clearedAtOnHost = mutation.updatedAt ?? Date.now();
+            return { applied: true, revision: hostRevision, draft: null, clearedAt: clearedAtOnHost };
+          }
+          if (mutation.op === 'setText') {
+            hostRevision += 1;
+            hostDraft = {
+              sessionKey,
+              text: mutation.text,
+              ...(mutation.richDoc ? { richDoc: mutation.richDoc, richDocText: mutation.text } : {}),
+              attachments: [],
+              revision: hostRevision,
+              updatedAt: mutation.updatedAt ?? Date.now(),
+            };
+            return { applied: true, revision: hostRevision, draft: hostDraft };
+          }
+          return { applied: false, revision: hostRevision, draft: hostDraft };
+        });
+
+        let knownLocal = false;
+        const options = {
+          isKnownLocalSession: (sid: string) => knownLocal && sid === sessionKey,
+          resolveRemoteSessionDeviceId: () => null,
+        };
+        const bridge = createBridge(options);
+        await bridge.hydrateOwner(ownerId, ownerPrefix);
+        expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('future original replay');
+
+        const originalSetItem = Storage.prototype.setItem;
+        const quotaSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+          if (key === 'cindy.localComposerDraftReplay.v1:' + scoped) {
+            throw new DOMException('localStorage quota exceeded', 'QuotaExceededError');
+          }
+          originalSetItem.call(this, key, value);
+        });
+        try {
+          activeText.set(sessionKey, unsavedEditDoc);
+          bridge.stageLocalTextEdit(sessionKey, unsavedEditDoc);
+          await bridge.pushText(sessionKey, unsavedEditDoc);
+        } finally {
+          quotaSpy.mockRestore();
+        }
+
+        knownLocal = true;
+        bridge.resumeLegacyDrafts();
+        await vi.waitFor(() => {
+          expect(localMutate).toHaveBeenCalledWith(
+            expect.objectContaining({
+              op: 'importLegacy',
+              entries: [expect.objectContaining({ sessionKey, text: 'unsaved replacement under quota' })],
+            }),
+            { dataOwnerId: ownerId, ownerGeneration: 1 },
+          );
+        });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+
+        expect(readMissingHostDrafts(ownerPrefix)).toEqual([
+          expect.objectContaining({ sessionId: sessionKey, updatedAt: baseNow + 60_000 }),
+        ]);
+
+        failMutationsWithMissingHandler = false;
+        nowSpy.mockReturnValue(baseNow + 1_000);
+        if (mode === 'clear') {
+          activeText.delete(sessionKey);
+          await bridge.pushClear(sessionKey, 'manual');
+        } else {
+          activeText.set(sessionKey, finalEditDoc);
+          bridge.stageLocalTextEdit(sessionKey, finalEditDoc);
+          await bridge.pushText(sessionKey, finalEditDoc);
+        }
+
+        expect(readMissingHostDrafts(ownerPrefix)).toEqual([]);
+
+        bridge.resetForTest();
+        activeText.clear();
+        const restarted = createBridge(options);
+        await restarted.hydrateOwner(ownerId, ownerPrefix);
+        if (mode === 'clear') {
+          expect(activeText.get(sessionKey)).toBeUndefined();
+        } else {
+          expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('final acknowledged edit');
+        }
+      } finally {
+        nowSpy.mockRestore();
+      }
+    },
+  );
+
+  it.each(['missing-handler', 'transient-error', 'acknowledged-later'] as const)(
+    'keeps last durable replay when quota-rejected replacement fails importLegacy against attachment-only Host record: %s',
+    async (mode) => {
+      setDataOwnerGeneration(ownerId, 1);
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const sessionKey = `keep-durable-replay-failed-import-${mode}`;
+      const scoped = ownerPrefix + sessionKey;
+      const now = Date.now();
+      const savedReplayDoc = plainTextToComposerDocument('saved replay body');
+      const unsavedReplacementDoc = plainTextToComposerDocument('unsaved replacement body');
+      expect(writePersistedLocalComposerDraftReplay(ownerPrefix, scoped, {
+        v: 1,
+        text: savedReplayDoc,
+        updatedAt: now - 5_000,
+        missingHostHandler: true,
+      })).toBe(true);
+
+      const file = { ...hostImage(), id: `att-durable-${mode}` };
+      let hostRevision = 1;
+      let hostDraft: ComposerDraftRecord = {
+        sessionKey,
+        text: '',
+        attachments: [],
+        revision: 1,
+        updatedAt: now - 4_000,
+      };
+      let failMutations = true;
+      let seenSetTextCalls = 0;
+
+      localList.mockImplementation(async () => ({
+        revision: hostRevision,
+        drafts: [hostDraft],
+        clearedBySessionKey: {},
+      }));
+      localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+        if (failMutations) {
+          throw new Error(
+            mode === 'transient-error'
+              ? 'temporary host ipc failure'
+              : "No handler registered for 'composer-draft:mutate'",
+          );
+        }
+        if (mutation.op === 'importLegacy') {
+          return { applied: false, draft: null, revision: hostRevision };
+        }
+        if (mutation.op === 'setText') {
+          seenSetTextCalls += 1;
+          hostRevision += 1;
+          hostDraft = {
+            ...hostDraft,
+            text: mutation.text,
+            ...(mutation.richDoc ? { richDoc: mutation.richDoc, richDocText: mutation.text } : {}),
+            revision: hostRevision,
+            updatedAt: Math.max(hostDraft.updatedAt, mutation.updatedAt ?? now),
+          };
+          return { applied: true, draft: hostDraft, revision: hostRevision };
+        }
+        return { applied: true, draft: hostDraft, revision: hostRevision };
+      });
+
+      let knownLocal = false;
+      const options = {
+        isKnownLocalSession: (sid: string) => knownLocal && sid === sessionKey,
+        resolveRemoteSessionDeviceId: () => null,
+      };
+      const bridge = createBridge(options);
+      await bridge.hydrateOwner(ownerId, ownerPrefix);
+      expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('saved replay body');
+
+      const originalSetItem = Storage.prototype.setItem;
+      const quotaSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+        if (key === 'cindy.localComposerDraftReplay.v1:' + scoped) {
+          throw new DOMException('localStorage quota exceeded', 'QuotaExceededError');
+        }
+        originalSetItem.call(this, key, value);
+      });
+      try {
+        activeText.set(sessionKey, unsavedReplacementDoc);
+        bridge.stageLocalTextEdit(sessionKey, unsavedReplacementDoc);
+        await bridge.pushText(sessionKey, unsavedReplacementDoc);
+      } finally {
+        quotaSpy.mockRestore();
+      }
+
+      hostRevision = 2;
+      hostDraft = {
+        sessionKey,
+        text: '',
+        attachments: [file],
+        revision: 2,
+        updatedAt: now - 1_000,
+      };
+
+      knownLocal = true;
+      bridge.resumeLegacyDrafts();
+      await vi.waitFor(() => {
+        expect(activeAttachments.get(sessionKey)?.map((item) => item.id)).toEqual([file.id]);
+      });
+
+      expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('unsaved replacement body');
+      expect(readMissingHostDrafts(ownerPrefix)).toEqual([
+        expect.objectContaining({ sessionId: sessionKey, text: savedReplayDoc }),
+      ]);
+
+      failMutations = false;
+      if (mode === 'acknowledged-later') {
+        await bridge.pushText(sessionKey, unsavedReplacementDoc);
+        expect(readMissingHostDrafts(ownerPrefix)).toEqual([]);
+        expect(hostDraft.text).toBe('unsaved replacement body');
+        return;
+      }
+
+      bridge.resetForTest();
+      activeText.clear();
+      activeAttachments.clear();
+      const restarted = createBridge(options);
+      await restarted.hydrateOwner(ownerId, ownerPrefix);
+
+      expect(seenSetTextCalls).toBe(1);
+      expect(hostDraft.text).toBe('saved replay body');
+      expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('saved replay body');
+      expect(activeAttachments.get(sessionKey)?.map((item) => item.id)).toEqual([file.id]);
+      expect(readMissingHostDrafts(ownerPrefix)).toEqual([]);
+    },
+  );
 });

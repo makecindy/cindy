@@ -2647,6 +2647,12 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           text: entry.text,
           updatedAt: entry.updatedAt,
         };
+        if (!initialReplayByKey.has(key)) {
+          const persistedReplay = missingHostBySession.get(entry.sessionId);
+          if (persistedReplay && !persistedReplay.pendingClear) {
+            initialReplayByKey.set(key, persistedReplay);
+          }
+        }
         restoredHostFallbacks.set(key, fallback);
         displayedRecoveryByKey.set(key, fallback);
         if (!missing) {
@@ -2752,6 +2758,12 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           return;
         }
         if (inMemory) {
+          if (!initialReplayByKey.has(key)) {
+            const previousDisplayed = displayedRecoveryByKey.get(key);
+            if (previousDisplayed && previousDisplayed !== item && failedLocalImports.get(key) !== previousDisplayed) {
+              initialReplayByKey.set(key, previousDisplayed);
+            }
+          }
           restoredHostFallbacks.set(key, item);
           displayedRecoveryByKey.set(key, item);
         }
@@ -3035,12 +3047,18 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       }
       if (!plain.trim()) continue;
       if (!record && restoredHostFallbacks.has(key)) {
-        if (legacyOnly && initialReplayByKey.has(key)) retainInitialKeys.add(key);
+        if (!legacyOnly) {
+          initialReplayByKey.set(key, item);
+          retainInitialKeys.add(key);
+        } else if (initialReplayByKey.has(key)) {
+          retainInitialKeys.add(key);
+        }
         continue;
       }
       const current = settledEditorSnapshot(sessionId);
       const untouchedHostText = Boolean(current?.text && isUntouchedHostText(key, synced, JSON.stringify(current.text)));
       if (!current || (current.text && !untouchedHostText) || localEdits.has(key)) {
+        if (!legacyOnly) initialReplayByKey.set(key, item);
         retainInitialKeys.add(key);
         continue;
       }
@@ -3049,11 +3067,16 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       restoredHostFallbacks.set(key, item);
       const previousDisplayed = displayedRecoveryByKey.get(key);
       if (!previousDisplayed || item.updatedAt >= previousDisplayed.updatedAt) {
-        if (!legacyOnly) initialReplayByKey.delete(key);
-        else if (initialReplayByKey.has(key)) retainInitialKeys.add(key);
+        if (!legacyOnly) {
+          initialReplayByKey.set(key, item);
+          retainInitialKeys.add(key);
+        } else if (initialReplayByKey.has(key)) {
+          retainInitialKeys.add(key);
+        }
         displayedRecoveryByKey.set(key, item);
-      } else if (initialReplayByKey.has(key)) {
-        retainInitialKeys.add(key);
+      } else {
+        if (!legacyOnly) initialReplayByKey.set(key, item);
+        if (!legacyOnly || initialReplayByKey.has(key)) retainInitialKeys.add(key);
       }
       if (synced?.fromHost) synced.fromHost = false;
       if (JSON.stringify(current.text ?? null) !== richKey) {
@@ -3204,7 +3227,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         const evaluateReconciliation = (
           entry: PendingImportReconciliation,
           listedDraft: ComposerDraftRecord,
-        ): 'reconcile' | 'retire' | 'reread' | 'defer' | 'remote' | 'stale' => {
+        ): 'reconcile' | 'retire' | 'keep' | 'reread' | 'defer' | 'remote' | 'stale' => {
           const key = prefix + entry.sessionId;
           if (!isLocalProjection(entry.sessionId, key)) {
             return 'remote';
@@ -3263,14 +3286,31 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             (entry.reconcileNonEmptyText || synced.updatedAt < entry.updatedAt) &&
             isUntouchedHostText(key, synced, currentRichKey),
           );
+          const localClearPending = isLocalClearPending(revKey);
           const supersededByLocalEdit = Boolean(
-            isLocalClearPending(revKey) ||
+            localClearPending ||
             (currentRichKey !== itemRichKey && (
               localEdits.has(key) || (current && current.text !== null && !untouchedFallback && !untouchedHost)
             )),
           );
           if (supersededByLocalEdit) {
-            return 'retire';
+            if (localClearPending) return 'retire';
+            if (!current) return 'keep';
+            const currentText = current.text ?? null;
+            const currentPlain = composerDocumentToPlainText(currentText);
+            if (currentPlain.trim().length === 0) return 'retire';
+            const currentHostDurable = Boolean(
+              recordMatchesText(listedDraft, { plain: currentPlain, richKey: currentRichKey! }) ||
+              (synced && !synced.retained && synced.revision >= listedDraft.revision &&
+                synced.plain === currentPlain && synced.richKey === currentRichKey),
+            );
+            const currentPersistedLocally = Boolean(
+              captureLocalComposerDraftStaging(key, currentText) !== undefined ||
+              readPersistedComposerDrafts(prefix).some(
+                (draft) => draft.sessionId === entry.sessionId && JSON.stringify(draft.text) === currentRichKey,
+              ),
+            );
+            return currentHostDurable || currentPersistedLocally ? 'retire' : 'keep';
           }
           const busyLocalEdit = Boolean(
             !current ||
@@ -3326,6 +3366,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             remainingReconciliations.delete(entry);
             continue;
           }
+          if (decision === 'keep') {
+            preserveUnreconciledTextKeys.add(entry.sessionKey);
+            remainingReconciliations.delete(entry);
+            continue;
+          }
           if (decision === 'reread' && retryDepth < 2) {
             staleRevisionReconciliations.push(entry);
             preserveUnreconciledTextKeys.add(entry.sessionKey);
@@ -3358,6 +3403,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           }
           if (decision === 'retire') {
             entry.retire();
+            remainingReconciliations.delete(entry);
+            continue;
+          }
+          if (decision === 'keep') {
+            preserveUnreconciledTextKeys.add(entry.sessionKey);
             remainingReconciliations.delete(entry);
             continue;
           }
