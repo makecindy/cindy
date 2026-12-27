@@ -9113,20 +9113,23 @@ describe('Chat Server result delivery and refresh', () => {
           await vi.advanceTimersByTimeAsync(0);
           return { socket, closedAt: () => closedAt };
         }
-        async function nextSocketDelay(closedAt: number) {
+        async function expectNextSocket(closedAt: number, delay: number) {
           const count = fixture.sockets.length;
-          while (fixture.sockets.length === count && Date.now() - closedAt < 60_000) await vi.advanceTimersByTimeAsync(1);
+          const remaining = closedAt + delay - Date.now();
+          expect(remaining).toBeGreaterThan(0);
+          await vi.advanceTimersByTimeAsync(remaining - 1);
+          expect(fixture.sockets).toHaveLength(count);
+          await vi.advanceTimersByTimeAsync(1);
           expect(fixture.sockets).toHaveLength(count + 1);
-          return Date.now() - closedAt;
+          expect(Date.now() - closedAt).toBe(delay);
         }
-        async function failSyncs(times: number) {
-          const delays: number[] = [];
-          for (let round = 0; round < times; round += 1) {
+        const initialRetryDelays = [500, 1_000, 2_000];
+        async function failSyncs(delays: readonly number[]) {
+          for (const delay of delays) {
             const { closedAt } = await acceptSocket();
             expect(closedAt()).toBeDefined();
-            delays.push(await nextSocketDelay(closedAt()!));
+            await expectNextSocket(closedAt()!, delay);
           }
-          return delays;
         }
 
         it.each([
@@ -9135,7 +9138,7 @@ describe('Chat Server result delivery and refresh', () => {
         ])('keeps backing off when every ready connection fails its list sync (random %s)', async (value, expected) => {
           random.mockReturnValue(value);
           await vi.advanceTimersByTimeAsync(2_000);
-          expect(await failSyncs(expected.length)).toEqual(expected);
+          await failSyncs(expected);
         });
 
         it.each([
@@ -9143,18 +9146,18 @@ describe('Chat Server result delivery and refresh', () => {
           ['has been stable', 10_000, 500],
         ])('continues or restarts the backoff when a synced connection %s', async (_name, uptime, expected) => {
           await vi.advanceTimersByTimeAsync(2_000);
-          await failSyncs(3);
+          await failSyncs(initialRetryDelays);
           listState = synced;
           const { socket, closedAt } = await acceptSocket();
           await vi.advanceTimersByTimeAsync(uptime);
           expect(closedAt()).toBeUndefined();
           socket.emit('close', 1006);
-          expect(await nextSocketDelay(closedAt()!)).toBe(expected);
+          await expectNextSocket(closedAt()!, expected);
         });
 
         it('does not count uptime spent on a list sync that finally fails', async () => {
           await vi.advanceTimersByTimeAsync(2_000);
-          await failSyncs(3);
+          await failSyncs(initialRetryDelays);
           let fail!: () => void;
           listState = () => new Promise(resolve => { fail = () => resolve(failed()); });
           const { closedAt } = await acceptSocket();
@@ -9162,7 +9165,7 @@ describe('Chat Server result delivery and refresh', () => {
           expect(closedAt()).toBeUndefined();
           fail();
           await vi.advanceTimersByTimeAsync(0);
-          expect(await nextSocketDelay(closedAt()!)).toBe(4_000);
+          await expectNextSocket(closedAt()!, 4_000);
         });
 
         it.each([[0, 1_000], [1, 10_000]])('spreads reconnects after a service restart close (random %s)', async (value, expected) => {
@@ -9172,17 +9175,17 @@ describe('Chat Server result delivery and refresh', () => {
           await vi.advanceTimersByTimeAsync(30_000);
           random.mockReturnValue(value);
           socket.emit('close', 1012);
-          expect(await nextSocketDelay(closedAt()!)).toBe(expected);
+          await expectNextSocket(closedAt()!, expected);
         });
 
         it.each([[0, 2_000], [1, 10_000]])('never shortens an earned backoff after a service restart close (random %s)', async (value, expected) => {
           await vi.advanceTimersByTimeAsync(2_000);
-          await failSyncs(3);
+          await failSyncs(initialRetryDelays);
           listState = synced;
           const { socket, closedAt } = await acceptSocket();
           random.mockReturnValue(value);
           socket.emit('close', 1012);
-          expect(await nextSocketDelay(closedAt()!)).toBe(expected);
+          await expectNextSocket(closedAt()!, expected);
         });
 
         it('restarts the backoff after a long connection whose best-effort room check failed', async () => {
@@ -9190,7 +9193,7 @@ describe('Chat Server result delivery and refresh', () => {
           await vi.advanceTimersByTimeAsync(2_000);
           expect((await service.getGroup(roomId)).ok).toBe(true);
           listState = failed;
-          await failSyncs(3);
+          await failSyncs(initialRetryDelays);
           listState = synced;
           rooms = failed;
           fixture.handle.mockClear();
@@ -9199,7 +9202,7 @@ describe('Chat Server result delivery and refresh', () => {
           expect(fixture.handle.mock.calls.some(([route]) => route.startsWith('/conversations?'))).toBe(true);
           expect(closedAt()).toBeUndefined();
           socket.emit('close', 1006);
-          expect(await nextSocketDelay(closedAt()!)).toBe(500);
+          await expectNextSocket(closedAt()!, 500);
         });
 
         it('serves a manual refresh and a network change at once during the service restart wait', async () => {
