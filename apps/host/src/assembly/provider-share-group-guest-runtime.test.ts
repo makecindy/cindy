@@ -206,7 +206,7 @@ function openReq(dir: string, opts: {
       json: {
         sessionId: opts.sessionId,
         virtualWorkspace: true,
-        workspace: { workingDir: dir, platform: process.platform, shell: 'zsh' },
+        workspace: { workingDir: dir, platform: process.platform, shell: process.platform === 'win32' ? 'powershell' : 'sh' },
         options: {
           providerId: opts.providerId,
           model: opts.model,
@@ -260,9 +260,15 @@ async function createJointFixture(t: TestContext, options: {
 } = {}) {
   const cleanup = lifoCleanup(t);
   const sharedProviderId = options.sharedProviderId ?? 'anthropic';
-  const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-share-group-guest-')));
+  const tmp = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'cindy-share-group-guest-'));
   cleanup.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
-  const profile = path.join(tmp, 'profile');
+  const previousHostAppDataDir = process.env.CINDY_HOST_APP_DATA_DIR;
+  process.env.CINDY_HOST_APP_DATA_DIR = tmp;
+  cleanup.after(() => {
+    if (previousHostAppDataDir === undefined) delete process.env.CINDY_HOST_APP_DATA_DIR;
+    else process.env.CINDY_HOST_APP_DATA_DIR = previousHostAppDataDir;
+  });
+  const profile = path.join(tmp, 'CindyHost', process.env.CINDY_HOST_REGION || 'global');
   const drizzleDir = path.join(tmp, 'drizzle');
   const importSource = path.join(tmp, 'import-source');
   fs.mkdirSync(profile, { recursive: true });
@@ -317,8 +323,9 @@ async function createJointFixture(t: TestContext, options: {
   `);
   const dbClient = createDbClientForHandle({ db: dbHandle, drizzle: drizzle(dbHandle, { schema }) });
   setCurrentDbClient(dbClient, 'owner-a');
-  cleanup.after(() => {
+  cleanup.after(async () => {
     clearCurrentDbClient(dbClient);
+    await dbClient.dispose();
     dbHandle.close();
   });
 
@@ -723,7 +730,7 @@ test('dormant contract: group relay & owner inbound keep zero production importe
     hostSessionId: 'hs-2',
     shadowDir: os.tmpdir(),
     mirrorRoot: os.tmpdir(),
-    workspace: { workingDir: os.tmpdir(), platform: 'darwin', extraDirs: [], writableDirs: [] },
+    workspace: { workingDir: os.tmpdir(), platform: process.platform, extraDirs: [], writableDirs: [] },
     tunnel: { url: 'http://127.0.0.1:9/tunnel', token: 'tunnel-token' },
     mcpServers: [],
     groupProviderId: 'anthropic',
