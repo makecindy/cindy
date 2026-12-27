@@ -652,6 +652,7 @@ export class PrStatusService {
           resolveAll(items.map(({ q }) => ({ ok: false, ...prStatusQuery(q), reason: 'no-token' })));
           return;
         }
+        signal.throwIfAborted();
         const byToken = new Map<string, number[]>();
         const unreadable = new Map<number, PrStatusFailureReason>();
         items.forEach(({ q }, idx) => {

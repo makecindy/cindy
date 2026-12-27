@@ -371,16 +371,24 @@ export function createSharedGithubRateLimitStore(
         for (const [key, entry] of Object.entries(existing?.scopes ?? {})) {
           if (entry.updatedAt >= ignoreBefore) scopes[key] = entry;
         }
+        const introducingScopes = Object.keys(scopes).length === 0;
         if (obs.scope) {
           const key = scopeStorageKey(obs.scope);
           const previous = scopes[key];
-          const previousBucket = previous?.buckets[obs.bucket];
+          const legacyBuckets: Partial<Record<GithubRateLimitBucket, SharedRateLimitBucketState>> = {};
+          if (introducingScopes && existing?.buckets) {
+            for (const [bucket, entry] of Object.entries(existing.buckets)) {
+              if (entry && entry.updatedAt >= ignoreBefore) legacyBuckets[bucket as GithubRateLimitBucket] = entry;
+            }
+          }
+          const baseBuckets = previous?.buckets ?? legacyBuckets;
+          const previousBucket = baseBuckets[obs.bucket];
           const nextBucket = mergeBucketState(
             previousBucket && previousBucket.updatedAt >= ignoreBefore ? previousBucket : undefined,
             obs,
           );
           scopes[key] = {
-            buckets: { ...(previous?.buckets ?? {}), [obs.bucket]: nextBucket },
+            buckets: { ...baseBuckets, [obs.bucket]: nextBucket },
             updatedAt: obs.now,
           };
           const keys = Object.keys(scopes);

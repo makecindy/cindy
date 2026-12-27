@@ -943,6 +943,45 @@ it('syncs bucketed cross-process .rate-limit.json across GraphQL and REST withou
   }
 });
 
+it('keeps a live legacy shared GraphQL backoff when introducing scoped buckets', async () => {
+  const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-rl-legacy-'));
+  try {
+    const now = 1_700_000_000_000;
+    await fs.writeFile(
+      path.join(stateDir, '.rate-limit.json'),
+      JSON.stringify({
+        until: now + 600_000,
+        bucket: 'graphql',
+        reportedAt: now - 1_000,
+        reportedBy: 'external-gate',
+        updatedAt: now - 1_000,
+      }),
+      'utf8',
+    );
+    const fetcher = vi.fn(async () => Response.json({ ok: 'rest-ok' }, {
+      headers: {
+        'x-ratelimit-resource': 'core',
+        'x-ratelimit-limit': '5000',
+        'x-ratelimit-remaining': '4200',
+        'x-ratelimit-reset': String(Math.floor((now + 600_000) / 1000)),
+      },
+    }));
+    const transport = new GithubReadTransport(fetcher as typeof fetch, () => now, 6, 100, {
+      sharedRateLimit: createSharedGithubRateLimitStore({ stateDir }),
+    });
+    await expect(
+      transport.read('scope-a', 'token-a', '/repos/o/r/pulls/1', { ttl: 0 }),
+    ).resolves.toEqual({ ok: 'rest-ok' });
+    await transport.flushSharedRateLimitWrites();
+    await expect(
+      transport.read('scope-a', 'token-a', '/graphql', { body: { query: '{ viewer { login } }' }, ttl: 0 }),
+    ).rejects.toThrow('GITHUB_RATE_LIMITED');
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  } finally {
+    await fs.rm(stateDir, { recursive: true, force: true });
+  }
+});
+
 it('isolates shared primary quota backoff by credential scope', async () => {
   const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-rl-scopes-'));
   try {

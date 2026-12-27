@@ -1128,7 +1128,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
           checkSecret: (key, value) => checkGhostSecret({ instanceKey: input.ghostId, secret: declared.find(s => s.key === key)!, value,
             isCurrent: input.isCurrent, fetch: hostOutbound.outboundFetch }),
           vault: { saved: secret.ghostSecretSaved, tail: secret.readGhostSecretTail,
-            store: (id, key, value) => { const saved = secret.storeGhostSecret(id, key, value); if (saved) authorization.changed(id, 'secret', key); return saved; },
+            store: (id, key, value) => { const saved = secret.storeGhostSecret(id, key, value); if (saved) { authorization.changed(id, 'secret', key); if (key === 'github_pat') invalidateHostGithubStatuses(); } return saved; },
             remove: (id, key) => { secret.removeGhostSecret(id, key, { strict: true }); authorization.changed(id, 'secret', key); } }, log });
       },
       ghostOauthHandler: input => {
