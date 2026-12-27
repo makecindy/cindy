@@ -12919,4 +12919,168 @@ describe('composerDraftSyncBridge', () => {
       }
     },
   );
+
+  it.each([
+    ['push-text', 'throw', false],
+    ['push-text', 'null', false],
+    ['push-text', 'throw', true],
+    ['reconcile', 'throw', false],
+    ['reconcile', 'null', false],
+  ] as const)(
+    'guards waiting local clears with baseRevision 0 when awaited %s settles as %s (overlappingClear=%s)',
+    async (mode, settleMode, overlappingClear) => {
+      setDataOwnerGeneration(ownerId, 1);
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const sessionKey = `failed-write-waiting-clear-${mode}-${settleMode}-${overlappingClear}`;
+      const key = ownerPrefix + sessionKey;
+      const baseNow = Date.now();
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(baseNow + 100);
+      try {
+        const peerDoc = plainTextToComposerDocument('peer newer after failed write');
+        const peerDraft: ComposerDraftRecord = {
+          sessionKey,
+          text: 'peer newer after failed write',
+          richDoc: peerDoc,
+          richDocText: 'peer newer after failed write',
+          attachments: [],
+          revision: 4,
+          updatedAt: baseNow + 500,
+        };
+        const file = hostImage();
+        const attachmentOnlyDraft: ComposerDraftRecord = {
+          sessionKey,
+          text: '',
+          attachments: [file],
+          revision: 1,
+          updatedAt: baseNow,
+        };
+        if (mode === 'reconcile') {
+          expect(writePersistedComposerDraft(key, plainTextToComposerDocument('legacy body'), baseNow - 1_000)).toBe(true);
+        }
+
+        let hostDraft: ComposerDraftRecord | null = null;
+        let hostRevision = 3;
+        let releaseList!: () => void;
+        if (mode === 'push-text') {
+          localList.mockImplementationOnce(
+            () =>
+              new Promise((resolve) => {
+                releaseList = () =>
+                  resolve({
+                    revision: hostRevision,
+                    drafts: hostDraft ? [hostDraft] : [],
+                    clearedBySessionKey: {},
+                  });
+              }),
+          );
+        } else {
+          localList.mockImplementation(async () => ({
+            revision: 1,
+            drafts: [attachmentOnlyDraft],
+            clearedBySessionKey: {},
+          }));
+        }
+
+        let settleSetText!: () => void;
+        let releaseFirstClear: (() => void) | undefined;
+        const seenMutations: ComposerDraftMutation[] = [];
+        localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+          seenMutations.push(mutation);
+          if (mutation.op === 'importLegacy') {
+            return { applied: false, draft: null, revision: 1 };
+          }
+          if (mutation.op === 'setText') {
+            return await new Promise<ComposerDraftMutateResult | null>((resolve, reject) => {
+              settleSetText = () => {
+                hostDraft = peerDraft;
+                hostRevision = peerDraft.revision;
+                if (settleMode === 'throw') {
+                  reject(new Error('transient setText ipc error'));
+                } else {
+                  resolve(null);
+                }
+              };
+            });
+          }
+          if (mutation.op === 'clear') {
+            const incomingAt = mutation.updatedAt ?? baseNow + 200;
+            const respond = () => {
+              if (hostDraft) {
+                const baseOk = mutation.baseRevision === undefined || mutation.baseRevision >= hostDraft.revision;
+                if (!baseOk && incomingAt < hostDraft.updatedAt) {
+                  return { applied: false, revision: hostDraft.revision, draft: hostDraft };
+                }
+              }
+              hostRevision += 1;
+              hostDraft = null;
+              return { applied: true, revision: hostRevision, draft: null, clearedAt: incomingAt };
+            };
+            if (overlappingClear && !releaseFirstClear) {
+              return await new Promise<ComposerDraftMutateResult>((resolve) => {
+                releaseFirstClear = () => resolve(respond());
+              });
+            }
+            return respond();
+          }
+          return { applied: true, draft: hostDraft, revision: hostRevision };
+        });
+
+        const bridge = createBridge({
+          isKnownLocalSession: (sid) => sid === sessionKey,
+          resolveRemoteSessionDeviceId: () => null,
+        });
+        const hydrating = bridge.hydrateOwner(ownerId, ownerPrefix);
+
+        let writing: Promise<void> | undefined;
+        if (mode === 'push-text') {
+          const localEdit = plainTextToComposerDocument('stale cold-start edit');
+          activeText.set(sessionKey, localEdit);
+          bridge.stageLocalTextEdit(sessionKey, localEdit);
+          writing = bridge.pushText(sessionKey, localEdit);
+        }
+
+        await vi.waitFor(() => {
+          expect(seenMutations.some((item) => item.op === 'setText')).toBe(true);
+        });
+
+        nowSpy.mockReturnValue(baseNow + 200);
+        activeText.delete(sessionKey);
+        const clearing = bridge.pushClear(sessionKey, 'manual');
+        await Promise.resolve();
+        expect(seenMutations.some((item) => item.op === 'clear')).toBe(false);
+
+        settleSetText();
+        let secondClearing: Promise<void> | undefined;
+        if (overlappingClear) {
+          await vi.waitFor(() => {
+            expect(releaseFirstClear).toBeDefined();
+          });
+          nowSpy.mockReturnValue(baseNow + 250);
+          secondClearing = bridge.pushClear(sessionKey, 'sent');
+          await vi.waitFor(() => {
+            expect(seenMutations.filter((item) => item.op === 'clear')).toHaveLength(2);
+          });
+          releaseFirstClear?.();
+        }
+
+        if (mode === 'push-text') {
+          await Promise.all([writing, clearing, secondClearing]);
+          releaseList();
+          await hydrating;
+        } else {
+          await Promise.all([hydrating, clearing, secondClearing]);
+        }
+
+        const clearMutations = seenMutations.filter((item) => item.op === 'clear');
+        expect(clearMutations).toHaveLength(overlappingClear ? 2 : 1);
+        for (const clearMutation of clearMutations) {
+          expect(clearMutation).toMatchObject({ op: 'clear', baseRevision: 0 });
+        }
+        expect(hostDraft).toEqual(peerDraft);
+        expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('peer newer after failed write');
+      } finally {
+        nowSpy.mockRestore();
+      }
+    },
+  );
 });
