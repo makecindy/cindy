@@ -454,8 +454,6 @@ async function fetchLocalMediaForOwner(arg: unknown, assertCurrent: () => void):
         if (scope === 'all' || scope.deviceId === peer) cancel();
       }),
       upload: (signal, onProgress) => {
-        // Both export watchdogs need to see slow reads as well as batch receipts.
-        // Give each half the progress range only when the encrypted reader is active.
         let read = 0, confirmed = 0;
         const report = () => onProgress(read ? Math.floor((read + confirmed) / 2) : confirmed);
         return uploadLocalFile(absPath, {
