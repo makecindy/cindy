@@ -189,7 +189,8 @@ export function PushNotificationsBridge() {
       const deepLink = parseNotificationResponseDeepLink(response);
       if (!deepLink) return;
       const identifier = response.notification.request.identifier;
-      const dedupeKey = identifier ? `id:${identifier}` : `deepLink:${deepLink}`;
+      const date = response.notification.date;
+      const dedupeKey = identifier ? `id:${identifier}${date ? `@${date}` : ''}` : `deepLink:${deepLink}`;
       if (consumedNotificationResponseKeys.has(dedupeKey)) return;
       consumedNotificationResponseKeys.add(dedupeKey);
       void Notifications.clearLastNotificationResponseAsync?.()?.catch(() => undefined);
