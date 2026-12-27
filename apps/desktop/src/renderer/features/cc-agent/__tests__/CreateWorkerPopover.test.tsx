@@ -1577,6 +1577,91 @@ describe('CreateWorkerPopover', () => {
     expect(values()?.teamRoleSources).toEqual(['model', 'permission']);
   });
 
+  it('applies staged team role settings when switching a member to another computer', async () => {
+    const originalScroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView');
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
+    onTestFinished(() => {
+      if (originalScroll) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', originalScroll);
+      else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
+    });
+    const owner = 'team-role-switch-computer';
+    const localDefault = model('codex/local-default', ['medium'], 'medium');
+    const localPicked = model('codex/local-picked', ['low', 'medium'], 'medium');
+    const remoteDefault = model('codex/remote-default', ['low', 'high'], 'high');
+    const remotePicked = model('codex/remote-picked', ['low', 'medium'], 'medium');
+    setUpNewTaskFavorites(owner);
+    mocks.modelsByAgent.codex = [localDefault, localPicked, remoteDefault, remotePicked];
+    mocks.capabilitiesByAgent.codex = { availableModels: mocks.modelsByAgent.codex };
+    Object.assign(window.electronAPI.localDb.orcaWorkflows, {
+      listExecutionDevices: async () => ({ devices: [{ deviceId: 'mac-mini', name: 'Mac mini', supported: true }] }),
+      getCollaborationSettings: async () => ({
+        workerHardLimit: 5, workerSoftLimit: 3, remoteWorkerModel: { agent: 'codex', model: remoteDefault.id, effort: 'high' },
+      }),
+    });
+    const scope = newTaskWorkerTeamDraftScope(getDataOwnerGeneration(), owner)!;
+    const { result } = renderHook(() => useWorkerTeamDraftMemory(scope));
+    const localScope = workerModelSelectionScope(owner, 'local');
+    const remoteScope = workerModelSelectionScope(owner, 'mac-mini');
+    const localChoice = {
+      ...createWorkerDraft(false), selectedRole: 'reviewer', agent: 'codex' as const,
+      model: localPicked.id, effort: 'low' as const, modelSelectionChosen: true,
+    };
+    const remoteChoice = {
+      ...createWorkerDraft(false), selectedRole: 'reviewer', agent: 'codex' as const,
+      model: remotePicked.id, effort: 'low' as const, modelSelectionChosen: true,
+    };
+    const testerEffortOnly = {
+      ...createWorkerDraft(false), selectedRole: 'tester', effort: 'low' as const, modelSettingsEdited: true as const,
+    };
+    const seeded = rememberTeamRoleEdit(
+      rememberTeamRoleEdit(
+        rememberTeamRoleEdit(undefined, localChoice, localScope, 'model'),
+        remoteChoice,
+        remoteScope,
+        'model',
+      ),
+      testerEffortOnly,
+      remoteScope,
+      'effort',
+    );
+    act(() => result.current[1](memory => ({ ...memory, roleSettings: seeded })));
+    render(<CreateWorkerPopover open forceInitialTeamMode executionDevicesEnabled projectSelectionEnabled={false}
+      leadModel={{ agent: 'codex', model: localDefault.id }} onClose={vi.fn()} onCreate={vi.fn()}
+      teamEnable={{ leadName: 'Lead', newTask: { draftKey: owner }, onSubmit: vi.fn() }} />);
+    const selectComputer = async (name: string | RegExp) => {
+      const picker = await screen.findByRole('combobox', { name: 'orca.createWorker.executionDeviceLabel' });
+      fireEvent.keyDown(picker, { key: 'ArrowDown' });
+      fireEvent.click(await screen.findByRole('option', { name }));
+    };
+    fireEvent.click(await screen.findByRole('radio', { name: 'orca.createWorker.templates.reviewer.name' }));
+    const first = () => readWorkerTeamDraftMemory(scope).draft?.members[0]?.values;
+    await waitFor(() => expect(first()?.model).toBe(localPicked.id));
+    await selectComputer(/Mac mini/);
+    await waitFor(() => expect(first()?.model).toBe(remotePicked.id));
+    expect(first()?.effort).toBe('low');
+    expect(first()?.teamRoleSources).toEqual(['model', 'effort']);
+
+    const computer = within(await screen.findByRole('region', { name: 'Mac mini' }));
+    const add = computer.getByRole('button', { name: /orca.teamView.addMember|orca.teamView.addToComputer/ });
+    if (add.getAttribute('aria-expanded') !== 'true') fireEvent.click(add);
+    fireEvent.click(await screen.findByRole('radio', { name: 'orca.createWorker.templates.reviewer.name' }));
+    const second = () => readWorkerTeamDraftMemory(scope).draft?.members[1]?.values;
+    await waitFor(() => expect(second()?.model).toBe(remotePicked.id));
+    await selectComputer('orca.createWorker.thisComputer');
+    await waitFor(() => expect(second()?.model).toBe(localPicked.id));
+    expect(second()?.effort).toBe('low');
+    expect(second()?.teamRoleSources).toEqual(['model', 'effort']);
+
+    fireEvent.click(within(screen.getByTestId('worker-team-local-device')).getByRole('button', { name: 'orca.teamView.addMember' }));
+    fireEvent.click(await screen.findByRole('radio', { name: 'orca.createWorker.templates.tester.name' }));
+    const third = () => readWorkerTeamDraftMemory(scope).draft?.members[2]?.values;
+    await waitFor(() => expect(third()?.model).toBe(localDefault.id));
+    await selectComputer(/Mac mini/);
+    await waitFor(() => expect(third()?.model).toBe(remoteDefault.id));
+    expect(third()?.effort).toBe('low');
+    expect(third()?.teamRoleSources).toEqual(['effort']);
+  });
+
   it.each(['single', 'team'] as const)('uses the remote role model before the collaboration default in %s creation', async mode => {
     const originalScroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView');
     Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
@@ -1741,7 +1826,7 @@ describe('CreateWorkerPopover', () => {
     fireEvent.click(await screen.findByRole('radio', { name: roleName('reviewer') }));
     await expectModel(firstRemoteModel, team ? 'medium' : remoteDefault ? 'low' : 'high');
     await selectComputer('orca.createWorker.thisComputer');
-    await expectModel(local.id, 'high');
+    await expectModel(local.id, team ? 'medium' : 'high');
   });
 
   it.each([

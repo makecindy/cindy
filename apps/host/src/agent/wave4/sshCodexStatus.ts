@@ -124,8 +124,14 @@ export function createSshCodexStatus(ports: StatusPorts) {
       }, async (host, check) => {
         const actions = sshCodexAuthActions({
           id, async exec(command, options) {
-            const result = await host.exec(command, { ...options, signal, maxOutputBytes: 4096,
-              beforeDispatch() { options?.beforeDispatch?.(); if (publishing) completed = true; } });
+            const commit = () => { if (publishing) completed = true; };
+            const result = await host.exec(command, {
+              ...options,
+              signal,
+              maxOutputBytes: 4096,
+              beforeDispatch() { options?.beforeDispatch?.(); if (options?.input == null) commit(); },
+              beforeInput() { options?.beforeInput?.(); commit(); },
+            });
             if (result.exitCode !== 0 || result.truncated || result.signal) throw new Error('Status failed');
             if (!sync) completed = true;
             return result;
