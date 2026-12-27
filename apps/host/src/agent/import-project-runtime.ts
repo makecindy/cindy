@@ -1,11 +1,13 @@
 import type { ProviderView } from '@cindy/model-providers';
 import { activeOwnerScopeKey } from '../../../desktop/src/main/appSessionState.js';
 import { dialogueWorkspaceRoots } from '../../../desktop/src/main/dialogue-workspace-settings.js';
+import { ensureDialogueWorkspaceDirAsync } from '../../../desktop/src/main/localDb/dialogueWorkspace.js';
 import { codexImportedThreadModelProviderId } from '../../../desktop/src/main/maker-host/codex-credential-switch.js';
 import { createCodexLocalSessions } from '../../../desktop/src/main/maker-host/codexLocalSessionsCore.js';
 import { getNewMakerModelTuning, getSelectedNewMakerPluginEngine, getSelectedNewMakerRoute } from '../../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
 import { resolveDefaultScheduleRouteFromProviders } from '../../../desktop/src/main/maker-host/schedulerModelRouteCore.js';
 import { listPluginEngineViewsForAdmission } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
+import { listImportPluginEngineViews } from '../../../desktop/src/main/session-import/pluginEngineSelection.js';
 import { importExecution, type DirectoryPorts, type ImportRuntime } from '../../../desktop/src/main/session-import/sessionImportOwnership.js';
 import { hostChatAttachments, hostMediaIngest, hostMediaJournal } from '../media-store.js';
 import { resolveHostAppDataDir } from '../profile-path.mjs';
@@ -27,15 +29,26 @@ export function createHostImportRuntime(profile: string, assertOwner: () => void
   const codex = createCodexLocalSessions({ getUserDataDir: () => profile, assertCurrent: check });
   return {
     scanPaths: () => ({ userData: profile, appData: resolveHostAppDataDir(), dialogues: dialogueWorkspaceRoots() }),
+    async allocateDialogueWorkspace(sessionId, nowMs, onLeafCreated, assertAuthorized) {
+      const verify = () => {
+        check();
+        assertAuthorized?.();
+      };
+      verify();
+      const dir = await ensureDialogueWorkspaceDirAsync(sessionId, nowMs, onLeafCreated, verify);
+      verify();
+      return dir;
+    },
     async resolveRoute(native, preferred, pickPluginRoute) {
       check();
       const owner = activeOwnerScopeKey();
       await getHostNewMakerDefaultsByVendor();
       check();
       if (!native) {
-        const engines = await listPluginEngineViewsForAdmission();
+        const selected = getSelectedNewMakerPluginEngine(owner);
+        const engines = await listImportPluginEngineViews(listPluginEngineViewsForAdmission, preferred, selected);
         check();
-        const plugin = pickPluginRoute(preferred, getSelectedNewMakerPluginEngine(owner), engines);
+        const plugin = pickPluginRoute(preferred, selected, engines);
         if (plugin) return plugin;
       }
       const raw = getSelectedNewMakerRoute(owner);

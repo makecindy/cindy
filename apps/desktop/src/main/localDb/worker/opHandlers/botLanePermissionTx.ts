@@ -18,7 +18,7 @@ export function createBotLanePermissionTransactions({
   function botsPersistSessionPermission(
     db: Database.Database,
     args: unknown,
-  ): { updated: boolean } {
+  ): { updated: boolean; changedBotId?: string } {
     const p = asRecord(args, 'bots.persistSessionPermission args');
     const sessionId = expectString(p.sessionId, 'sessionId');
     const mode = expectString(p.mode, 'mode');
@@ -33,6 +33,7 @@ export function createBotLanePermissionTransactions({
           throw Object.assign(new Error('Task changed before permission update'), { code: 'PRECONDITION_FAILED' });
         }
       }
+      let changedBotId: string | undefined;
       const columns = db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>;
       const hasBaselineCol = columns.some((col) => col.name === 'scheduled_model_baseline');
       const hasAgentKindCol = columns.some((col) => col.name === 'agent_kind');
@@ -91,6 +92,7 @@ export function createBotLanePermissionTransactions({
           if (changed.changes !== 1) {
             throw Object.assign(new Error('Bot profile changed while saving permission'), { code: 'PRECONDITION_FAILED' });
           }
+          changedBotId = link.botId;
         }
       }
       if (link && !clampedGuestLane) {
@@ -122,7 +124,7 @@ export function createBotLanePermissionTransactions({
         db.prepare('UPDATE sessions SET permission_mode = ?, updated_at = ? WHERE id = ?')
           .run(mode, Date.now(), sessionId);
       }
-      return { updated: true };
+      return { updated: true, ...(changedBotId ? { changedBotId } : {}) };
     })();
   }
 

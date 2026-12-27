@@ -70,8 +70,6 @@ vi.mock('@/state/agentIslandActivity', async () => {
     useAgentIslandActivityMap: () => mocks.islandActivity,
     useAgentIslandActivitiesFor: () => useSyncExternalStore(subscribe, read, read),
     useLocalTurnInboxPolicies: () => new Map(),
-    useLocalAutoRunStarts: () => new Map(),
-    getLastLocalAutoRunStart: () => undefined,
   };
 });
 vi.mock('@/hooks/useCCSessions', async importOriginal => ({
@@ -721,6 +719,35 @@ it('shows unread counts for current hosts and the one-message fallback for older
   try {
     await renderSidebar();
     expect(Array.from(document.querySelectorAll('[data-teammate-unread-count]'), node => node.textContent)).toEqual(['2', '1']);
+  } finally {
+    resetBotReadStateForTests();
+    window.localStorage.clear();
+  }
+});
+
+it('updates the group unread badge when read state advances without clearing all unread messages', async () => {
+  window.localStorage.clear();
+  resetBotReadStateForTests();
+  markBotRead(botGroupReadKey('g1'), 5);
+  const at = (ms: number) => new Date(ms).toISOString();
+  mocks.groups = [
+    group({ teammateActivity: { phase: 'idle' }, lastReplyAt: 30, incomingMessageTimes: [at(10), at(20), at(30)] } as Partial<BotGroupSummary>),
+  ];
+  try {
+    await renderSidebar();
+    expect(document.querySelector('[data-teammate-unread-count]')?.textContent).toBe('3');
+    act(() => {
+      markBotRead(botGroupReadKey('g1'), 15);
+    });
+    expect(document.querySelector('[data-teammate-unread-count]')?.textContent).toBe('2');
+    act(() => {
+      markBotRead(botGroupReadKey('g1'), 25);
+    });
+    expect(document.querySelector('[data-teammate-unread-count]')?.textContent).toBe('1');
+    act(() => {
+      markBotRead(botGroupReadKey('g1'), 30);
+    });
+    expect(document.querySelector('[data-teammate-unread-count]')).toBeNull();
   } finally {
     resetBotReadStateForTests();
     window.localStorage.clear();

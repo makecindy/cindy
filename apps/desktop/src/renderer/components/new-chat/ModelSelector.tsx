@@ -154,7 +154,7 @@ import {
 } from '@/hooks/useAgentCapabilities';
 import { useApiKey } from '@/hooks/useApiKey';
 import { useConnectedSource } from '@/hooks/useConnectedSource';
-import { useHostClientTargets } from '@/hooks/useHostClientTargets';
+import { hostRemoteTargetKindOfAgentDevice, useHostClientTargets } from '@/hooks/useHostClientTargets';
 import { useGatewayModelPricing, useReferenceModelPricing } from '@/hooks/useModelPricing';
 import {
   getDataOwnerGeneration,
@@ -175,7 +175,7 @@ import {
   useDeviceProviders,
 } from '@/hooks/useDeviceProviders';
 import { requestRemoteDeviceProviderModelsAutoRefresh } from '@/lib/remoteProviderModelAutoRefresh';
-import { isCatalogAuthorizationPending, isTemporaryCatalogFailure } from '@/lib/temporaryCatalogFailure';
+import { isCatalogAuthorizationPending, isCatalogQueueBusy, isTemporaryCatalogFailure } from '@/lib/temporaryCatalogFailure';
 import { useDevicesProviders } from '@/hooks/useDevicesProviders';
 import { modelCatalogKey, parseModelCatalogKey, type ControlledModelFavoriteSource } from '../../../shared/controlledModelCatalog';
 import { RemoteSourceMark } from '@/components/icons/RemoteSourceMark';
@@ -730,6 +730,7 @@ export interface FollowOption {
 export type ModelSelectorPurpose =
   | 'chat'
   | 'task-config'
+  | 'remote-worker-default'
   | 'im-config'
   | 'one-shot'
   | 'model-only'
@@ -749,6 +750,7 @@ export type ModelSelectorProps = ModelSelectorBaseProps & ModelSelectorSource;
 
 export interface ModelSelectorBaseProps {
   purpose: ModelSelectorPurpose;
+  allowHostOwnDevice?: boolean;
   openRequest?: number;
   switchWaitingForCompaction?: boolean;
   toggleRequest?: number;
@@ -867,6 +869,7 @@ export type ModelSelectorContentProps = ModelSelectorContentBaseProps & ModelSel
 
 export interface ModelSelectorContentBaseProps {
   purpose: ModelSelectorPurpose;
+  allowHostOwnDevice?: boolean;
   pluginModels?: PluginModelsPickerProps;
   pluginEngines?: PluginEnginesPickerProps;
   modelGroups?: ModelGroupsPickerProps;
@@ -989,6 +992,7 @@ function remoteCatalogFailureMessage(t: Translate, share: boolean, errors: Array
   if (codes.includes('REMOTE_AGENT_SHARE_UNAVAILABLE')) return t('chat.remoteError.REMOTE_AGENT_SHARE_UNAVAILABLE');
   if (codes.includes('DEVICE_LINK_DEVICE_OFFLINE')) return t(share ? 'providerShare.received.offlineNote' : 'remoteDesktop.shortcut.offline');
   if (errors.some(isCatalogAuthorizationPending)) return t('chat.remoteError.MODEL_CATALOG_UNCONFIRMED');
+  if (errors.some(isCatalogQueueBusy)) return t('newChat.modelSelector.remoteBusy');
   if (share && codes.includes('DEVICE_LINK_CHANNEL_NOT_ALLOWED')) return t('providerShare.picker.hostOutdated');
   return undefined;
 }
@@ -1092,6 +1096,7 @@ function ModelSelectorContentView({
   recordRecentUsage = false,
   quickConfig,
   purpose,
+  allowHostOwnDevice = false,
   selectedFavoriteUid = null,
   onSessionFavoriteAnchorChange,
   onUnifiedSelect: onUnifiedSelectProp,
@@ -1873,10 +1878,13 @@ function ModelSelectorContentView({
   const selfDeviceId = remoteAgent?.selfDeviceId ?? null;
   const currentAgentDeviceId = remoteAgent?.currentAgentDeviceId ?? null;
   const { clientMode: hostClientMode, agentDeviceUnavailable, providerGroupsUnavailable } = useHostClientTargets();
+  const selectsTaskRoute = purpose === 'chat' || purpose === 'task-config' || purpose === 'im-config'
+    || purpose === 'one-shot' || purpose === 'route-source';
   const sourceBlockedReason = useCallback(
     (targetDeviceId: string | null, providerId: string): string | undefined => {
       if (homeDeviceId) return undefined;
       if (targetDeviceId) {
+        if (allowHostOwnDevice && hostRemoteTargetKindOfAgentDevice(targetDeviceId) === 'device') return undefined;
         return targetDeviceId === selfDeviceId || targetDeviceId === currentAgentDeviceId
           ? undefined
           : agentDeviceUnavailable(targetDeviceId) ?? undefined;
@@ -1885,7 +1893,7 @@ function ModelSelectorContentView({
         ? providerGroupsUnavailable
         : undefined;
     },
-    [selfDeviceId, homeDeviceId, currentAgentDeviceId, agentDeviceUnavailable, providerGroupsUnavailable, localGroupsApply, localProviderGroups],
+    [selfDeviceId, homeDeviceId, currentAgentDeviceId, allowHostOwnDevice, agentDeviceUnavailable, providerGroupsUnavailable, localGroupsApply, localProviderGroups],
   );
   const providerGroupUsage = useCallback<ProviderGroupUsageOf>(
     (directoryDeviceId, providerId) => {
@@ -3604,7 +3612,9 @@ function ModelSelectorContentView({
             ].join('|')}
             query={query}
             narrowRows={narrowRows}
-            {...(hostClientMode && purpose === 'chat' ? { sourceBlockedReason } : {})}
+            {...(hostClientMode && selectsTaskRoute
+              ? { sourceBlockedReason }
+              : {})}
             sizeFromCatalog={purpose !== 'chat' && !quickConfig}
             compactEffortLabelOf={unifiedCompactEffortLabel}
             selected={followSession?.active || pluginModels?.active
@@ -4331,6 +4341,8 @@ export function ModelSelector({
   recordRecentUsage = false,
   quickConfig,
   purpose,
+  localOnlyReason,
+  allowHostOwnDevice = false,
   selectedFavoriteUid = null,
   onSessionFavoriteAnchorChange,
   onUnifiedSelect,
@@ -4806,7 +4818,7 @@ export function ModelSelector({
     ? modelId : null;
   const triggerModelName = (nativeSourceRouteModelId ? sourceRouteCatalogName(nativeSourceRouteModelId) : undefined)
     ?? resolvedTriggerSource?.modelName ?? modelName;
-  const workerModelName = purpose === 'task-config' && modelId && triggerModelName
+  const workerModelName = (purpose === 'task-config' || purpose === 'remote-worker-default') && modelId && triggerModelName
     ? workerCatalogDisplayName(modelId, triggerModelName) : triggerModelName;
   const localizedName = workerModelName ? localizedModelName(workerModelName, t) : undefined;
   const triggerRemoteModelLoading =
@@ -6387,6 +6399,7 @@ export function ModelSelector({
       )}
     <ModelSelectorContentView
       purpose={purpose}
+      allowHostOwnDevice={allowHostOwnDevice}
       pickerOpen={open || keepOpenForAgentSwitch}
       modelId={modelId}
       effort={effort}
@@ -6400,7 +6413,7 @@ export function ModelSelector({
       {...(preferenceStore ? { preferenceStore } : {})}
       vendorKey={vendorKey}
       deviceId={deviceId}
-      {...(remoteAgent ? { remoteAgent } : { remoteAgent: undefined })}
+      {...(localOnlyReason ? { localOnlyReason } : { remoteAgent })}
       fallbackAgentDeviceId={agentDevice?.deviceId ?? null}
       excludeSubscriptionDirect={excludeSubscriptionDirect}
       excludeChatBridgedCodex={excludeChatBridgedCodex}

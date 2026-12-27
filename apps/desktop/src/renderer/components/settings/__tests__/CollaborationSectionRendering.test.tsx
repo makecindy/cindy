@@ -22,6 +22,10 @@ vi.mock('@/hooks/useModelRouteDevices', () => ({ useModelRouteDevices: () => ({ 
 vi.mock('../useSettingsPluginEngines', () => ({ useSettingsPluginEngines: () => ({ hasSources: false }) }));
 vi.mock('@/components/new-chat/ModelSelector', () => ({
   ModelSelector: (props: ModelSelectorProps) => <>
+    <button disabled={props.purpose !== 'remote-worker-default'} onClick={() => props.onUnifiedSelect?.({
+      engine: 'codex', modelId: 'gpt-5.7', providerId: 'worker-only', effort: 'high', fast: false, favoriteUid: null,
+      agentDevice: { deviceId: 'desk-2', name: 'Studio Mac' },
+    })}>choose from own computer</button>
     <button onClick={() => props.onUnifiedSelect?.({
       engine: 'codex', modelId: 'gpt-5.5', providerId: 'lead-only', effort: 'high', fast: false, favoriteUid: null,
     })}>choose</button>
@@ -79,6 +83,16 @@ describe('CollaborationSection', () => {
     cleanup();
   });
 
+  it('allows the remote Worker default to use an own computer catalog without saving a route', async () => {
+    const api = installElectronApi(DEFAULT_WIRE);
+    render(<CollaborationSection />);
+    fireEvent.click(await screen.findByText('choose from own computer'));
+    expect(api.setCollaborationSetting).toHaveBeenCalledWith('remoteWorkerModel', {
+      agent: 'codex', model: 'gpt-5.7', effort: 'high',
+    });
+    await screen.findByText('gpt-5.7/high');
+  });
+
   it('keeps automatic selection until the user chooses a model and clears it separately from limits', async () => {
     const api = installElectronApi({ ...DEFAULT_WIRE, workerHardLimit: 12 });
     render(<CollaborationSection />);
@@ -107,6 +121,27 @@ describe('CollaborationSection', () => {
     saving.reject(new Error('write failed'));
     await screen.findByText('automatic');
     expect(screen.queryByText('gpt-5.5/high')).toBeNull();
+  });
+
+  it('validates, saves and resets companion limits independently', async () => {
+    const api = installElectronApi(DEFAULT_WIRE);
+    render(<CollaborationSection />);
+    fireEvent.click(await screen.findByText('settings.collaboration.rotation.title'));
+    const tokens = () => screen.getByLabelText('settings.collaboration.rotation.contextTokens') as HTMLInputElement;
+    expect(tokens().value).toBe('');
+    fireEvent.change(tokens(), { target: { value: '0' } });
+    fireEvent.click(screen.getByText('pluginUi.save'));
+    expect(api.setCollaborationSetting).not.toHaveBeenCalled();
+    fireEvent.change(tokens(), { target: { value: '80000' } });
+    fireEvent.click(screen.getByText('pluginUi.save'));
+    await waitFor(() => expect(api.setCollaborationSetting).toHaveBeenCalledWith('botRotation', {
+      softMessages: 800, hardMessages: 2000, softBytes: 8388608, hardBytes: 16777216,
+      idleMinutes: 30, intervalMinutes: 60, contextTokens: 80000,
+    }));
+    fireEvent.click(await screen.findByLabelText('settings.collaboration.rotation.reset'));
+    await waitFor(() => expect(tokens().value).toBe(''));
+    expect(api.setCollaborationSetting).toHaveBeenLastCalledWith('botRotation', null);
+    expect(api.resetCollaborationSettings).not.toHaveBeenCalled();
   });
 
   it('renders the three worker limits', async () => {

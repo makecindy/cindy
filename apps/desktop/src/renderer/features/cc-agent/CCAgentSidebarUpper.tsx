@@ -177,6 +177,7 @@ import {
 } from './lib/projectGrouping';
 import { projectDisplayLabelWithMachine } from './lib/remoteProjectIdentity';
 import { useSessionGroupArchive } from './hooks/useSessionGroupArchive';
+import { beginBulkSessionAction } from './lib/bulkSessionAction';
 import { useBulkSessionArchive } from './hooks/useBulkSessionArchive';
 import {
   cutoffForLastActivity,
@@ -3075,7 +3076,10 @@ function ExpandedView({
           return await registerProjectFolderForMove(moveProjectRegistration);
         } catch (err) {
           log.warn('[session move to project] project registration failed', err);
-          return true;
+          const feedback = sessionMoveFailureFeedback(target.kind, err);
+          if (feedback.level === 'warning') toast.warning(t(feedback.key));
+          else toast.error(t(feedback.key));
+          return false;
         }
       };
       const move = async () => {
@@ -3431,6 +3435,7 @@ function ExpandedView({
   const canRedirectAfterDelete = useCanRedirectAfterDelete();
   const handleBulkDelete = useStableCallback(async () => {
     if (bulkActionPending !== null) return;
+    const action = beginBulkSessionAction(confirmDialog);
     if (selectedSessions.some(isRemoteSessionWriteBlocked)) {
       toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
       return;
@@ -3443,7 +3448,7 @@ function ExpandedView({
 
     const { dirtyCount, gitOperationCount, unverifiedCount } = await summarizeWorktreesForRemoval(candidates, 'delete');
 
-    const ok = await confirmDialog({
+    const ok = await action.confirm({
       title: t('ccAgent.sidebar.bulkSelection.confirmDelete.title'),
       description: [
         t('ccAgent.sidebar.bulkSelection.confirmDelete.description', {
@@ -3474,7 +3479,7 @@ function ExpandedView({
       cancelText: t('ccAgent.sidebar.bulkSelection.confirmDelete.cancel'),
       confirmVariant: 'destructive',
     });
-    if (!ok) return;
+    if (!ok || !action.isCurrent()) return;
 
     const orderedSessionIdsBeforeDelete = getVisibleSidebarSessionIds(sidebarScrollRef.current);
     setBulkActionPending('delete');
@@ -3483,11 +3488,14 @@ function ExpandedView({
     let localTaskDeleted = false;
     try {
       for (const session of candidates) {
+        if (!action.isCurrent()) return;
         makerChatStore.closeSessionQuery(session.id);
         try {
           const statusWriteTarget = await sessionService.resolveStatusWriteTarget(session.id);
+          if (!action.isCurrent()) return;
           await sessionService.setStatus(session.id, 'deleted', statusWriteTarget, undefined,
             session.sideChatPromoted ? 'task' : undefined);
+          if (!action.isCurrent()) return;
           if (statusWriteTarget.kind === 'device-link') {
             remoteProjectsStore.applyPatch(statusWriteTarget.deviceId, session.id, { status: 'deleted' });
           }
@@ -3507,6 +3515,7 @@ function ExpandedView({
         }
       }
 
+      if (!action.isCurrent()) return;
       const succeededIds = new Set(
         candidates.filter((session) => !failed.has(session.id)).map((session) => session.id),
       );
@@ -3518,12 +3527,14 @@ function ExpandedView({
         }
       }
 
+      if (!action.isCurrent()) return;
       if (viewedSessionId && succeededIds.has(viewedSessionId)) {
         const redirectRoute = await resolveSessionRemovalRedirect(
           succeededIds,
           viewedSessionId,
           orderedSessionIdsBeforeDelete,
         );
+        if (!action.isCurrent()) return;
         if (canRedirectAfterDelete()) navigate(redirectRoute ?? '/cc-agent');
       }
 

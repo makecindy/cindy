@@ -13,9 +13,11 @@ import { inspectDeviceLinkSettings, readDeviceLinkSettings, writeDeviceLinkSetti
 type CommandRunner = <T>(work: () => Promise<T>) => Promise<T>;
 let run: CommandRunner = work => work();
 let isStandby = () => false;
-export function bindSharedTaskCommands(runner: CommandRunner, standby = () => false) {
+let hasWriter = () => true;
+export function bindSharedTaskCommands(runner: CommandRunner, standby = () => false, writer = () => true) {
   run = runner;
   isStandby = standby;
+  hasWriter = writer;
 }
 
 export function registerSharedTaskIpc(available: () => boolean, relayOnline: () => boolean, waitForRelay: () => Promise<void>): void {
@@ -46,7 +48,7 @@ export function registerSharedTaskIpc(available: () => boolean, relayOnline: () 
     if (getDeviceLinkInvokeContext()) throwIpcError('PERMISSION_DENIED', 'SharedTask account operations are local only');
     assertTrustedAppRendererEvent(event);
     return dispatchSharedTaskAccountCommand(raw, {
-      isStandby, inspect: () => inspectDeviceLinkSettings(), run, settings, waitForRelay,
+      isStandby, hasWriter, inspect: () => inspectDeviceLinkSettings(), run, settings, waitForRelay,
       available: availableOnline, forgetList: forgetSharedTaskList,
       execute: () => executeSharedTaskAccountCommand(raw, sharedTaskApi, getCurrentUserId() ?? undefined, account),
     });

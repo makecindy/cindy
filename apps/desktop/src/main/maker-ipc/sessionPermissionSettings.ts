@@ -22,6 +22,7 @@ export async function commitSessionPermissionModeWith(
     assertPermissionSettingsEditable: (sessionId: string) => Promise<void>;
     broadcastSessionPatched: BroadcastSessionPatched;
     syncBotLinkedLanePermissions: (canonicalSessionId: string) => Promise<void>;
+    onBotPermissionChanged: (botId: string) => void;
     markRemoteSettingPersistedInsideHandler: MarkRemoteSettingPersistedInsideHandler;
     log: Logger;
   },
@@ -33,7 +34,7 @@ export async function commitSessionPermissionModeWith(
 ) {
   const {
     maker, assertPermissionSettingsEditable, broadcastSessionPatched, syncBotLinkedLanePermissions,
-    markRemoteSettingPersistedInsideHandler, log,
+    onBotPermissionChanged, markRemoteSettingPersistedInsideHandler, log,
   } = ports;
   const snapshot = getCurrentDbClientSnapshot();
   const assertOwnerCurrent = () => {
@@ -72,6 +73,7 @@ export async function commitSessionPermissionModeWith(
     if (batch) assertBatchCurrent();
     if (changed) invalidateSessionPermissionRecoveries(sessionId);
     let runtimeChanged = false;
+    let changedBotId: string | undefined;
     try {
       if (sess && !crossPluginTemp) {
         if (batch) await sess.setPermissionMode(mode as PermissionMode, assertBatchCurrent);
@@ -84,6 +86,7 @@ export async function commitSessionPermissionModeWith(
       const saved = await snapshot!.client.tx('bots.persistSessionPermission',
         batch ? { sessionId, mode, expected: batch.expected } : { sessionId, mode }, undefined, batch?.assertIdle);
       if (!saved.updated) throwIpcError('NOT_FOUND', 'session not found');
+      changedBotId = saved.changedBotId;
       assertOwnerCurrent();
     } catch (error) {
       if (runtimeChanged && sess && snapshot === getCurrentDbClientSnapshot()) {
@@ -95,6 +98,7 @@ export async function commitSessionPermissionModeWith(
     }
     if (changed) forgetCredentialGrants(sessionId);
     broadcastSessionPatched(sessionId, { permissionMode: mode });
+    if (changedBotId) onBotPermissionChanged(changedBotId);
     await syncBotLinkedLanePermissions(sessionId);
     if (remote) {
       const result = {};

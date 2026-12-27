@@ -44,17 +44,44 @@ type PanelHighlightProps = {
 
 type DropdownMenuOutsideGuardContextValue = {
   open: boolean;
+  modal: boolean;
   blockOutsideClick: boolean;
   close: () => void;
   triggerRef: React.MutableRefObject<HTMLElement | null>;
+  selectingItemRef: React.MutableRefObject<boolean>;
 };
 
 const DropdownMenuOutsideGuardContext = React.createContext<DropdownMenuOutsideGuardContextValue>({
   open: false,
+  modal: false,
   blockOutsideClick: false,
   close: () => {},
   triggerRef: { current: null },
+  selectingItemRef: { current: false },
 });
+
+function useMenuItemSelect(onSelect?: (event: Event) => void) {
+  const { selectingItemRef } = React.useContext(DropdownMenuOutsideGuardContext);
+  return React.useCallback(
+    (event: Event) => {
+      selectingItemRef.current = true;
+      let threw = true;
+      try {
+        onSelect?.(event);
+        threw = false;
+      } finally {
+        if (threw || event.defaultPrevented) {
+          selectingItemRef.current = false;
+        } else {
+          queueMicrotask(() => {
+            selectingItemRef.current = false;
+          });
+        }
+      }
+    },
+    [onSelect, selectingItemRef],
+  );
+}
 
 let disarmPendingSwallow: (() => void) | null = null;
 function armOutsideClickSwallow(downTarget: EventTarget | null): void {
@@ -154,6 +181,7 @@ function DropdownMenu({
   const [uncontrolledOpen, setUncontrolledOpen] = React.useState(defaultOpen ?? false);
   const open = isControlled ? openProp : uncontrolledOpen;
   const triggerRef = React.useRef<HTMLElement | null>(null);
+  const selectingItemRef = React.useRef(false);
 
   const handleOpenChange = React.useCallback(
     (next: boolean) => {
@@ -170,9 +198,11 @@ function DropdownMenu({
   const guardContext = React.useMemo<DropdownMenuOutsideGuardContextValue>(
     () => ({
       open,
+      modal: modal === true,
       blockOutsideClick: modal === undefined,
       close,
       triggerRef,
+      selectingItemRef,
     }),
     [open, modal, close],
   );
@@ -318,6 +348,13 @@ const DropdownMenuContent = React.forwardRef<
   ) => {
     const outsideGuard = React.useContext(DropdownMenuOutsideGuardContext);
     const contentElRef = React.useRef<HTMLDivElement | null>(null);
+    const interactedOutsideRef = React.useRef(false);
+    const wasOpenRef = React.useRef(outsideGuard.open);
+    if (outsideGuard.open && !wasOpenRef.current) {
+      interactedOutsideRef.current = false;
+      outsideGuard.selectingItemRef.current = false;
+    }
+    wasOpenRef.current = outsideGuard.open;
     const menuPanelRef = useMenuPanel(ref, { highlight: hoverHighlight });
     const mergedRef = React.useCallback(
       (node: HTMLDivElement | null) => {
@@ -364,6 +401,7 @@ const DropdownMenuContent = React.forwardRef<
         if (isInsideMenuOrTrigger(event.target)) return;
         const isContextClick = event.button === 2 || (event.button === 0 && event.ctrlKey);
         if (isContextClick) {
+          interactedOutsideRef.current = true;
           outsideGuard.close();
           return;
         }
@@ -387,8 +425,15 @@ const DropdownMenuContent = React.forwardRef<
           sideOffset={sideOffset}
           inert={!outsideGuard.open}
           onCloseAutoFocus={(event) => {
+            const interactedOutside = interactedOutsideRef.current;
+            interactedOutsideRef.current = false;
+            outsideGuard.selectingItemRef.current = false;
             onCloseAutoFocus?.(event);
-            if (!event.defaultPrevented && deferMenuFocusToConfirmation(outsideGuard.triggerRef.current)) {
+            if (
+              !interactedOutside &&
+              !event.defaultPrevented &&
+              deferMenuFocusToConfirmation(outsideGuard.triggerRef.current)
+            ) {
               event.preventDefault();
             }
           }}
@@ -409,7 +454,22 @@ const DropdownMenuContent = React.forwardRef<
             onFocusOutside?.(event);
             if (outsideGuard.blockOutsideClick) event.preventDefault();
           }}
-          onInteractOutside={onInteractOutside}
+          onInteractOutside={(event) => {
+            onInteractOutside?.(event);
+            if (!event.defaultPrevented) {
+              const originalEvent = event.detail.originalEvent;
+              if (
+                !('button' in originalEvent) &&
+                (!outsideGuard.open || outsideGuard.selectingItemRef.current)
+              ) return;
+              const isRightClick =
+                'button' in originalEvent &&
+                (originalEvent.button === 2 || (originalEvent.button === 0 && originalEvent.ctrlKey === true));
+              if (!outsideGuard.modal || isRightClick) {
+                interactedOutsideRef.current = true;
+              }
+            }
+          }}
           className={cn(
             'relative z-dropdown min-w-[8rem] overflow-hidden rounded-xl border border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)] p-1 text-[var(--cmd-palette-item-text)] shadow-[shadow:var(--shadow-menu)]',
             'origin-[var(--radix-dropdown-menu-content-transform-origin)] data-[state=open]:animate-float-in data-[state=closed]:animate-float-out',
@@ -435,8 +495,9 @@ const DropdownMenuItem = React.forwardRef<
     inset?: boolean;
     variant?: 'default' | 'danger';
   }
->(({ className, inset, variant = 'default', asChild, children, ...props }, ref) => {
+>(({ className, inset, variant = 'default', asChild, children, onSelect, ...props }, ref) => {
   const row = useRowHighlight(className);
+  const handleSelect = useMenuItemSelect(onSelect);
   return (
     <DropdownMenuPrimitive.Item
       ref={ref}
@@ -451,6 +512,7 @@ const DropdownMenuItem = React.forwardRef<
         className,
       )}
       asChild={asChild}
+      onSelect={handleSelect}
       {...props}
     >
       {asChild ? children : withMenuLabels(children)}
@@ -464,14 +526,16 @@ const DropdownMenuCheckboxItem = React.forwardRef<
   React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.CheckboxItem> & {
     indicator?: 'start' | 'none';
   }
->(({ className, children, checked, indicator = 'start', ...props }, ref) => {
+>(({ className, children, checked, indicator = 'start', onSelect, ...props }, ref) => {
   const row = useRowHighlight(className);
+  const handleSelect = useMenuItemSelect(onSelect);
   return (
     <DropdownMenuPrimitive.CheckboxItem
       ref={ref}
       {...row.attrs}
       className={cn(ROW_BASE, row.weight, 'cursor-default pr-2', indicator === 'start' ? 'pl-8' : 'pl-2', row.fill, className)}
       checked={checked}
+      onSelect={handleSelect}
       {...props}
     >
       {indicator === 'start' && (
@@ -503,13 +567,15 @@ DropdownMenuCheckboxItem.displayName = DropdownMenuPrimitive.CheckboxItem.displa
 const DropdownMenuRadioItem = React.forwardRef<
   React.ComponentRef<typeof DropdownMenuPrimitive.RadioItem>,
   React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.RadioItem>
->(({ className, children, ...props }, ref) => {
+>(({ className, children, onSelect, ...props }, ref) => {
   const row = useRowHighlight(className);
+  const handleSelect = useMenuItemSelect(onSelect);
   return (
     <DropdownMenuPrimitive.RadioItem
       ref={ref}
       {...row.attrs}
       className={cn(ROW_BASE, row.weight, 'cursor-default pl-8 pr-2', row.fill, className)}
+      onSelect={handleSelect}
       {...props}
     >
       <span className="absolute left-2 flex h-3.5 w-3.5 items-center justify-center">

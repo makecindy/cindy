@@ -1156,6 +1156,10 @@
     "createTeammate": "New buddy",
     "createMenu": "New",
     "awaiting": "Needs your OK",
+    "needsResponse_one": "{{count}} session needs your response",
+    "needsResponse_other": "{{count}} sessions need your response",
+    "expandNested": "Show buddy sessions",
+    "collapseNested": "Collapse buddy sessions",
     "taskResult": "Task result",
     "collapseResult": "Hide result",
     "avatarStatus": {
@@ -1357,6 +1361,7 @@
     "doneCount_other": "{{count}} done",
     "checkMeta": "Look for new todos in connected mail and chats",
     "recentTasks": "Recent sessions",
+    "channelSessions": "Channel sessions",
     "activeTasksHint": "Viewing results does not complete a session.",
     "canContinue": "Ready to continue",
     "unread": "Unread result",
