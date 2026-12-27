@@ -1,5 +1,6 @@
 import { ACCEPTED_ATTACHMENT_REPLAY, acceptedAttachmentReplay } from './attachmentReplay.js';
 import { createSourceFileAccessError } from '../device-link/sourceFileError.js';
+import { agentNetMediaBackendReason } from '../device-link/agentNetMediaFailure.js';
 import path from 'node:path';
 import { constants, type Stats } from 'node:fs';
 import fs from 'node:fs/promises';
@@ -51,6 +52,7 @@ export function createAttachmentNormalizer(ports: AttachmentNormalizerPorts) {
 const { isRemoteAttachmentRef, parseRemoteAttachmentRef } = ports;
 const legacyIO: AttachmentNormalizerIO = ports;
 const log = createLogger('maker-ipc/normalize');
+const transferLog = createLogger('device-link-transfer');
 
 const TEMP_DIRS_BY_SESSION = new Map<string, string>();
 const TEMP_OWNER_ROOT_PREFIX = 'v2-';
@@ -373,8 +375,12 @@ function attachmentFailureReason(cause: unknown): string {
       case 'FILE_PEER_CANCELLED': return 'peer_cancelled';
       case 'MEDIA_CANCELLED': return 'peer_cancelled';
       case 'FILE_PEER_ATTACHMENT_UNAVAILABLE': return 'peer_unavailable';
-      case 'AGENT_NET_MEDIA_SOURCE_UNAVAILABLE': return 'media_backend_unavailable';
-      case 'AGENT_NET_OWNER_CHANGED': return 'media_backend_unavailable';
+      case 'AGENT_NET_MEDIA_SOURCE_UNAVAILABLE':
+      case 'AGENT_NET_OWNER_CHANGED': {
+        const fallback = message === 'AGENT_NET_OWNER_CHANGED' ? 'owner_check_failed' : 'client_unavailable';
+        transferLog.warn('media_backend_unavailable', agentNetMediaBackendReason(current) ?? fallback);
+        return 'media_backend_unavailable';
+      }
       case 'AGENT_NET_NETWORK_ERROR': return 'download_failed';
       case 'AGENT_NET_REQUEST_TIMEOUT': return 'download_timeout';
       case 'INVALID_MEDIA_HEADER': return 'integrity_mismatch';
