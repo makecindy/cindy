@@ -5765,6 +5765,107 @@ describe('AgentInputCoordinator send transaction', () => {
     }
   });
 
+  it('reports queue stall and rechecks dispatch on resume after a companion refresh wait stalls', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const h = createHarness();
+      const sid = 'companion-refresh-stall';
+      const error = new BotCapabilityRefreshDeferredError();
+      let deferredRefresh = true;
+      h.sendToAgent.mockImplementation(async (sessionId, _message, _createOpts, sendOpts) => {
+        if (deferredRefresh) throw error;
+        sendOpts.onVendorTurnReserved?.(0);
+        await persistQueuedUserMessage(sessionId, sendOpts);
+        h.setRunning(true);
+        return sendSuccess();
+      });
+      const resume = () => runSessionExecutionAction(
+        { targetSessionId: sid, action: 'resume', beforeMutation: async () => {} },
+        { coordinator: h.coordinator, persist: async () => {}, compact: async () => ({}) },
+      );
+
+      h.coordinator.enqueue(sid, makeItem('waiting', 'user message during refresh stall'));
+      await flush();
+      await vi.advanceTimersByTimeAsync(2_000);
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+      expect(h.coordinator.getQueueStall(sid)).toBeUndefined();
+
+      await vi.advanceTimersByTimeAsync(59_000);
+      expect(h.coordinator.getQueueStall(sid)).toBeUndefined();
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.coordinator.getQueueStall(sid)).toEqual({
+        queuedMessageId: 'waiting',
+        reason: 'dispatch_blocked',
+      });
+
+      await resume();
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(3);
+      expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['waiting']);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(h.coordinator.getQueueStall(sid)).toEqual({
+        queuedMessageId: 'waiting',
+        reason: 'dispatch_blocked',
+      });
+
+      deferredRefresh = false;
+      await resume();
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(4);
+      expect(h.sendToAgent.mock.calls[3][3].persistUserMessage?.clientId).toBe('waiting');
+      expect(h.onDispatchedUserTurn).toHaveBeenCalledTimes(1);
+      expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+      expect(h.coordinator.getQueueStall(sid)).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reports queue stall and dispatches on resume when a deferred companion model route stays idle', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const h = createHarness();
+      const sid = 'companion-route-stall';
+      let routeIdle = false;
+      h.sendToAgent.mockImplementation(async (sessionId, _message, _createOpts, sendOpts) => {
+        if (!routeIdle) throw new BotRouteWaitingForIdleError(() => routeIdle);
+        sendOpts.onVendorTurnReserved?.(0);
+        await persistQueuedUserMessage(sessionId, sendOpts);
+        h.setRunning(true);
+        return sendSuccess();
+      });
+
+      h.coordinator.enqueue(sid, makeItem('route-waiting', 'user message during deferred model route'));
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(59_000);
+      expect(h.coordinator.getQueueStall(sid)).toBeUndefined();
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.coordinator.getQueueStall(sid)).toEqual({
+        queuedMessageId: 'route-waiting',
+        reason: 'dispatch_blocked',
+      });
+
+      routeIdle = true;
+      await runSessionExecutionAction(
+        { targetSessionId: sid, action: 'resume', beforeMutation: async () => {} },
+        { coordinator: h.coordinator, persist: async () => {}, compact: async () => ({}) },
+      );
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+      expect(h.sendToAgent.mock.calls[1][3].persistUserMessage?.clientId).toBe('route-waiting');
+      expect(h.onDispatchedUserTurn).toHaveBeenCalledTimes(1);
+      expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+      expect(h.coordinator.getQueueStall(sid)).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['deferred', 'blocked'])('dispatches the original input once after interaction timeout (%s fallback)', async (fallback) => {
     vi.useFakeTimers();
     try {
