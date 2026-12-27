@@ -115,7 +115,7 @@ export function planProjectWorkspaces(input: {
   projects: readonly ProjectCatalogEntry[];
   removed?: Readonly<Record<string, string>>;
   change?: ProjectRemovalChange;
-  isHidden?: (directory: string) => boolean;
+  isRegistered?: (directory: string) => boolean;
   platform?: NodeJS.Platform;
 }): ProjectWorkspacePlan {
   const platform = input.platform ?? process.platform;
@@ -136,7 +136,7 @@ export function planProjectWorkspaces(input: {
   for (const [alias, directory] of previouslyRemoved) {
     const key = keyOf(directory);
     if (key === changedKey && !input.change!.removed) continue;
-    if (registeredKeys.has(key) || input.isHidden?.(directory)) markRemoved(alias, directory);
+    if (registeredKeys.has(key) || input.isRegistered?.(directory)) markRemoved(alias, directory);
   }
   if (input.change?.removed) {
     for (const [alias, directory] of Object.entries(input.current)) {

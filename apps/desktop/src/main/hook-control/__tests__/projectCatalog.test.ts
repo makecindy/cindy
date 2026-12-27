@@ -46,4 +46,6 @@ it('leaves projects removed from IM out of the IM catalog only', async () => {
   expect(im.isRemoved(f.path('hidden'))).toBe(true);
   expect(im.isRemoved('/work')).toBe(false);
   expect(catalog.isRemoved(f.path('local'))).toBe(false);
+  expect(catalog.isRegistered(f.path('hidden'))).toBe(true);
+  expect(catalog.isRegistered('/gone')).toBe(false);
 });

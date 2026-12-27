@@ -75,5 +75,11 @@ function projectCatalog(rows: { path: string; lastUsedAt: number }[], aliases: {
       name: names.get(identity(row.path)) ?? (path.basename(row.path) || row.path),
       lastUsedAtMs: row.lastUsedAt,
     }));
-  return { projects, isCurrent, isRemoved: (directory) => hidden.has(identity(directory)) };
+  const registered = new Set(rows.map((row) => identity(row.path)));
+  return {
+    projects,
+    isCurrent,
+    isRemoved: (directory) => hidden.has(identity(directory)),
+    isRegistered: (directory) => registered.has(identity(directory)),
+  };
 }

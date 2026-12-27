@@ -109,7 +109,7 @@ export function createOfficialHookSettingsAdapter(ports: OfficialHookSettingsPor
                   if (JSON.stringify(state.workspaces) !== JSON.stringify(initial.workspaces)) throw unavailable();
                   const current = { workspaces: state.workspaces, retired: state.retiredWorkspaces ?? {}, removed: state.removedProjects ?? {} };
                   const plan = planProjectWorkspaces({ current: current.workspaces, retired: current.retired, removed: current.removed,
-                    projects: catalog.projects, isHidden: catalog.isRemoved, change: { directory, removed: false } });
+                    projects: catalog.projects, isRegistered: catalog.isRegistered, change: { directory, removed: false } });
                   const releasedNames = plan.changed ? releasedProjectNames(current, plan) : [];
                   if (plan.changed || !state.projectCatalogMigrated) withWriter(() => store.applyProjectWorkspaces(plan), receipt => { settle = receipt; });
                   change = { mappingChanged: plan.mappingChanged, releasedNames };

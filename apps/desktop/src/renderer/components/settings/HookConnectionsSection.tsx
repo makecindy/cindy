@@ -15,6 +15,7 @@ import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import { Switch } from '@/components/ui/switch';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { useOptionalAuthUser } from '@/contexts/AuthContext';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { extractIpcError } from '@/utils/ipcError';
@@ -497,6 +498,7 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
   const handleRemoveProject = async (alias: string, directory: string, isDefault: boolean) => {
     const removeProject = hookControl.removeProject;
     if (!removeProject) return;
+    const owner = getDataOwnerGeneration();
     const text = (key: string, options?: Record<string, unknown>) =>
       t(`settings.remoteControl.hook.removeProject.${key}`, options);
     const uses = existingTasks.projectUses.filter((use) => use.workspace === alias);
@@ -526,7 +528,7 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
       confirmText: text('confirm'),
       cancelText: text('cancel'),
     });
-    if (!ok) return;
+    if (!ok || !isDataOwnerGenerationCurrent(owner)) return;
     await changeProjects(() => removeProject(directory), 'settings.remoteControl.hook.toast.removeProjectFailed');
   };
 

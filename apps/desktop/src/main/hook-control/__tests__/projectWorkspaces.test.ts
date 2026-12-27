@@ -211,7 +211,7 @@ describe('createProjectWorkspaceSync', () => {
     const failure = expect(first).rejects.toBe(admissionLost);
     await reading.promise;
     admitted = false;
-    catalogReady.resolve({ projects: [{ path: '/code/cindy', name: 'cindy' }], isCurrent: () => true, isRemoved: () => false });
+    catalogReady.resolve({ projects: [{ path: '/code/cindy', name: 'cindy' }], isCurrent: () => true, isRemoved: () => false, isRegistered: () => false });
     await failure;
     expect(mem.state().workspaces).toEqual({});
     expect(onSynced).not.toHaveBeenCalled();
@@ -228,7 +228,7 @@ describe('createProjectWorkspaceSync', () => {
     const catalog: ProjectCatalogSnapshot = {
       projects: [],
       isCurrent: () => true,
-      isRemoved: () => false,
+      isRemoved: () => false, isRegistered: () => false,
     };
     const onSynced = vi.fn();
     const sync = createProjectWorkspaceSync({
@@ -271,7 +271,7 @@ describe('createProjectWorkspaceSync', () => {
           { path: '/work/app', name: 'app' },
         ],
         isCurrent: () => true,
-        isRemoved: () => false,
+        isRemoved: () => false, isRegistered: () => false,
       }),
       registerDirectory: async () => {},
       onSynced,
@@ -286,7 +286,7 @@ describe('createProjectWorkspaceSync', () => {
 
   it('升级迁移有目录没登记上: 原清单不动、不记成已迁移, 下次整理重试', async () => {
     const mem = memoryStore({ workspaces: { xdmaker: '/code/cindy' } });
-    const catalog: ProjectCatalogSnapshot = { projects: [], isCurrent: () => true, isRemoved: () => false };
+    const catalog: ProjectCatalogSnapshot = { projects: [], isCurrent: () => true, isRemoved: () => false, isRegistered: () => false };
     let attempts = 0;
     const onSynced = vi.fn();
     const sync = createProjectWorkspaceSync({
@@ -319,7 +319,7 @@ describe('createProjectWorkspaceSync', () => {
     const registered: string[] = [];
     const sync = createProjectWorkspaceSync({
       getStore: () => mem.store,
-      loadCatalog: async () => ({ projects: [], isCurrent: () => current, isRemoved: () => false }),
+      loadCatalog: async () => ({ projects: [], isCurrent: () => current, isRemoved: () => false, isRegistered: () => false }),
       registerDirectory: async (directory) => {
         registered.push(directory);
         current = false;
@@ -346,7 +346,7 @@ describe('createProjectWorkspaceSync', () => {
     });
 
     await sync.run();
-    snapshot = { projects: [], isCurrent: () => false, isRemoved: () => false };
+    snapshot = { projects: [], isCurrent: () => false, isRemoved: () => false, isRegistered: () => false };
     await sync.run();
 
     expect(mem.state().workspaces).toEqual({ cindy: '/code/cindy' });
@@ -364,6 +364,7 @@ describe('createProjectWorkspaceSync', () => {
         projects: catalog.projects.filter((project) => !catalog.hidden.has(project.path)),
         isCurrent: () => true,
         isRemoved: (directory) => catalog.hidden.has(directory),
+        isRegistered: (directory) => catalog.projects.some((project) => project.path === directory),
       }),
       registerDirectory: async () => {},
       onSynced,
@@ -418,6 +419,7 @@ describe('createProjectWorkspaceSync', () => {
     await f.sync.run();
     expect(f.mem.state()).toMatchObject({ workspaces: {}, removedProjects: { app: '/app' } });
 
+    f.catalog.hidden.add('/app');
     f.catalog.projects = [];
     await f.sync.run();
     expect(f.mem.state().removedProjects).toEqual({});

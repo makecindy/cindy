@@ -5,6 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { SlackHookView } from '../../../../shared/hookControlIpc';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 const ipc = vi.hoisted(() => ({
   get: vi.fn(),
@@ -2717,6 +2718,20 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
     fireEvent.click(await screen.findByRole('button', { name: key('restoreAria') }));
     await waitFor(() => expect(ipc.addProject).toHaveBeenCalledWith('/code/cindy'));
     await waitFor(() => expect(screen.queryByText(key('removedTitle'))).toBeNull());
+  });
+
+  it('确认框打开期间换了账号: 旧确认作废, 不移除', async () => {
+    ipc.get.mockResolvedValue({ hook: { ...hookWithWorkdirs('cindy'), removedProjects: {} } });
+    const answer = Promise.withResolvers<boolean>();
+    dialog.confirm.mockReturnValueOnce(answer.promise);
+    render(<HookConnectionsSection show="projects" />);
+    fireEvent.click((await screen.findAllByRole('button', { name: 'settings.remoteControl.hook.removeProject.aria' }))[0]);
+    await waitFor(() => expect(dialog.confirm).toHaveBeenCalled());
+    const owner = getDataOwnerGeneration();
+    setDataOwnerGeneration('another-owner', owner.generation + 1);
+    await act(async () => { answer.resolve(true); await answer.promise; });
+    expect(ipc.removeProject).not.toHaveBeenCalled();
+    setDataOwnerGeneration(owner.dataOwnerId, owner.generation + 2);
   });
 
   it('另一端版本较旧、没有移除能力时不显示移除', async () => {

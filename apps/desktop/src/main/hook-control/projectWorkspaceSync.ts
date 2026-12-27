@@ -6,6 +6,7 @@ export interface ProjectCatalogSnapshot {
   projects: ProjectCatalogEntry[];
   isCurrent(): boolean;
   isRemoved(directory: string): boolean;
+  isRegistered(directory: string): boolean;
 }
 
 export interface ProjectWorkspaceSyncDeps {
@@ -69,7 +70,7 @@ export function createProjectWorkspaceSync(deps: ProjectWorkspaceSyncDeps): Proj
       retired: state.retiredWorkspaces ?? {},
       removed: state.removedProjects ?? {},
       projects: catalog.projects,
-      isHidden: catalog.isRemoved,
+      isRegistered: catalog.isRegistered,
       ...(change ? { change } : {}),
     });
     const releasedNames = plan.changed
