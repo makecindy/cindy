@@ -20,6 +20,8 @@ import {
   type OrcaRemoteWorkerModelsResult,
   type OrcaRemoteWorkerWorktreeResult,
 } from '@cindy/device-link';
+import fs from 'node:fs';
+import path from 'node:path';
 import type { AgentKind } from '@cindy/maker-core';
 import type { ProviderView } from '@cindy/model-providers';
 import { dbToMakerEngineKind } from '../../shared/agentKindConversion.js';
@@ -28,6 +30,7 @@ import { isModelGroupTaskEffort } from '../../shared/modelGroups.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { createLogger } from '../logger.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { validateHandoffWorkingDir, type HandoffWorkingDirValidation } from './handoffWorkingDir.js';
 
 import type { ModelGroupSessionStart } from '../model-groups/sessionStart.js';
 import type { OrcaRemoteLead } from '../../shared/orcaRemoteWorker.js';
@@ -42,6 +45,44 @@ import {
 import type { OpenedSessionRow, openSession } from '../localDb/sessionOpening.js';
 
 const log = createLogger('orca-remote-worker');
+
+function trailingSpaceWorkingDirUnavailable(dir: string): HandoffWorkingDirValidation {
+  return { ok: false, message: `working_dir 不存在或不可访问:${path.resolve(dir)}` };
+}
+
+async function selectTrailingSpaceWorkingDir(rawDir: string): Promise<HandoffWorkingDirValidation> {
+  if (!rawDir.endsWith(' ')) return { ok: true, dir: rawDir };
+  try {
+    const stats = await fs.promises.stat(rawDir);
+    if (stats.isDirectory()) return { ok: true, dir: rawDir };
+    return trailingSpaceWorkingDirUnavailable(rawDir);
+  } catch (error) {
+    if ((error as { code?: string } | null)?.code !== 'ENOENT') {
+      return trailingSpaceWorkingDirUnavailable(rawDir);
+    }
+  }
+  const stripped = rawDir.replace(/ +$/, '');
+  if (!stripped || stripped === rawDir) return trailingSpaceWorkingDirUnavailable(rawDir);
+  try {
+    const stats = await fs.promises.stat(stripped);
+    if (stats.isDirectory()) return { ok: true, dir: stripped };
+  } catch {
+    return trailingSpaceWorkingDirUnavailable(stripped);
+  }
+  return trailingSpaceWorkingDirUnavailable(stripped);
+}
+
+export async function validateOrcaRemoteWorkerWorkingDir(rawDir: string): Promise<HandoffWorkingDirValidation> {
+  if (!rawDir.endsWith(' ')) return validateHandoffWorkingDir(rawDir);
+  if (!path.isAbsolute(rawDir)) return { ok: false, message: `working_dir 必须是绝对路径:${rawDir}` };
+  const selected = await selectTrailingSpaceWorkingDir(rawDir);
+  if (!selected.ok) return selected;
+  try {
+    return { ok: true, dir: await fs.promises.realpath(path.resolve(selected.dir)) };
+  } catch {
+    return trailingSpaceWorkingDirUnavailable(selected.dir);
+  }
+}
 
 export type RemoteCompanionWorkerSpecResult =
   | {
@@ -142,10 +183,17 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
   captureOwner?(): () => void;
   onPersistenceStarted?(): void;
   deferGitInit?: boolean;
+  workingDirValidated?: boolean;
 }): OrcaRemoteWorkerHostDeps['openSession'] {
   return async (request, lead, owned) => {
     const assertOwner = owned?.check ?? deps.captureOwner?.() ?? (() => {});
     assertOwner();
+    if (request.workingDir && !deps.workingDirValidated) {
+      const selected = await selectTrailingSpaceWorkingDir(request.workingDir);
+      assertOwner();
+      if (!selected.ok) throwIpcError('INVALID_PARAMS', selected.message);
+      if (selected.dir !== request.workingDir) request = { ...request, workingDir: selected.dir };
+    }
     let companion: OrcaRemoteWorkerCompanionSummary | undefined;
     let companionDefaultsApplied = false;
     if (request.botId) {

@@ -102,6 +102,16 @@ describe('parseOrcaRemoteWorkerOpenRequest', () => {
   it('treats blank optional fields as absent', () => {
     expect(parseOrcaRemoteWorkerOpenRequest({ ...base, model: '  ', workingDir: '' })).toEqual(base);
   });
+  it('keeps only trailing ordinary spaces on absolute POSIX working directories', () => {
+    const request = (workingDir: string) => parseOrcaRemoteWorkerOpenRequest({ ...base, workingDir }).workingDir;
+    expect(request('/Users/demo/Interview ')).toBe('/Users/demo/Interview ');
+    expect(request('/Users/demo/Interview   ')).toBe('/Users/demo/Interview   ');
+    expect(request(' /Users/demo/Interview ')).toBe('/Users/demo/Interview');
+    expect(request('/Users/demo/Interview\t')).toBe('/Users/demo/Interview');
+    expect(request('/Users/demo/Interview\u00a0')).toBe('/Users/demo/Interview');
+    expect(request('/Users/demo/Interview\n')).toBe('/Users/demo/Interview');
+    expect(request('  C:\\Users\\demo\\Interview  ')).toBe('C:\\Users\\demo\\Interview');
+  });
 
   it('preserves optional companion botId and model default flag', () => {
     expect(parseOrcaRemoteWorkerOpenRequest({ ...base, botId: 'bot_win_1', useCompanionModelDefaults: true })).toEqual({

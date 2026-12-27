@@ -7,10 +7,9 @@ import { sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { openSession } from '../../../desktop/src/main/localDb/sessionOpening.js';
 import { getSessionRowSnapshotStrict } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
 import {
-  createOrcaRemoteWorkerHost, createOrcaRemoteWorkerSessionOpener,
+  createOrcaRemoteWorkerHost, createOrcaRemoteWorkerSessionOpener, validateOrcaRemoteWorkerWorkingDir,
   type OrcaRemoteWorkerCaller, type OrcaRemoteWorkerHostDeps,
 } from '../../../desktop/src/main/maker-ipc/orcaRemoteWorkerHost.js';
-import { validateHandoffWorkingDir } from '../../../desktop/src/main/maker-ipc/handoffWorkingDir.js';
 import { admitDispatchedPluginEngineTarget } from '../../../desktop/src/main/maker-ipc/pluginEngineSessionAdmission.js';
 import { readModelDisableOverrides } from '../../../desktop/src/main/maker-host/model-disable-store.js';
 import { listPluginEngineViewsForAdmission } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
@@ -76,6 +75,7 @@ export function createHostRemoteWorker(ports: HostRemoteWorkerPorts, request: Ho
       },
     }, commit),
     deferGitInit: true,
+    workingDirValidated: true,
     isSelfDeviceId: isLocalDevice,
     captureOwner: () => assertWrite,
     onPersistenceStarted: startWrite,
@@ -140,7 +140,7 @@ export function createHostRemoteWorker(ports: HostRemoteWorkerPorts, request: Ho
     async openSession(input, lead) {
       assertWrite();
       if (input.workingDir) {
-        const directory = await validateHandoffWorkingDir(input.workingDir);
+        const directory = await validateOrcaRemoteWorkerWorkingDir(input.workingDir);
         assertWrite();
         if (!directory.ok) throwIpcError('INVALID_PARAMS', directory.message);
         input = { ...input, workingDir: directory.dir };

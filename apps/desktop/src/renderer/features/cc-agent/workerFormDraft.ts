@@ -1,6 +1,7 @@
 import { isSubscriptionDirectModel } from '../../../shared/subscriptionModels';
 import type { WorkerModelMemoryEdit } from './workerModelMemory';
 import type { PluginEngineSelection, resolveActivePluginEngine } from '@/lib/pluginEngineSelection';
+import { normalizeOrcaRemoteWorkerWorkingDir } from '@cindy/device-link';
 import type { OrcaRemoteWorkerDefault } from '@cindy/maker-shared/orca-team';
 import type { Effort } from '@/lib/userPreferences.types';
 import {
@@ -403,7 +404,7 @@ export function workerCreationIssue(
     (!draft.selectedBotKey || !!companion) &&
     projectReady &&
     role.length >= 1 && role.length <= 32 &&
-    (!executionDevice || remoteDirMode !== 'path' || isAbsoluteRemoteDir(draft.remoteDir.trim())) &&
+    (!executionDevice || remoteDirMode !== 'path' || isAbsoluteRemoteDir(normalizeOrcaRemoteWorkerWorkingDir(draft.remoteDir))) &&
     !executionDeviceUnavailable &&
     permissionSupported
   );
@@ -465,7 +466,7 @@ export function buildWorkerRequest(draft: WorkerDraftValues, context: WorkerRequ
       ? {
           executionDeviceId: executionDevice.deviceId,
           executionDeviceName: executionDevice.name,
-          ...(remoteDirMode === 'path' ? { workingDir: draft.remoteDir.trim() } : {}),
+          ...(remoteDirMode === 'path' ? { workingDir: normalizeOrcaRemoteWorkerWorkingDir(draft.remoteDir) } : {}),
         }
       : {}),
   };

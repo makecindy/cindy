@@ -1,3 +1,4 @@
+import { normalizeOrcaRemoteWorkerWorkingDir } from '@cindy/device-link';
 import { deviceLinkBrowseAdapter } from '@/components/new-chat/remoteBrowseAdapters';
 import type { AgentCapabilities } from '@/hooks/useAgentCapabilities';
 import { orcaWorkflowsForDevice } from '@/lib/makerTransport';
@@ -62,7 +63,7 @@ export function snapshotWorkerTeamMember(values: WorkerDraftValues, companion?: 
   const effort = values.modelGroup ? values.routeTaskEffort : pluginEngine ? pluginEngine.effort : values.effort;
   const localDirectory = project.target && 'directory' in project.target ? project.target.directory : undefined;
   const workingDir = executionDeviceId
-    ? values.remoteDirMode === 'path' ? values.remoteDir.trim() || undefined : undefined
+    ? values.remoteDirMode === 'path' ? normalizeOrcaRemoteWorkerWorkingDir(values.remoteDir) || undefined : undefined
     : localDirectory;
   return {
     role: botId && !role.trim() ? resolveCompanionWorkerRole(companion) : role,
@@ -144,9 +145,9 @@ export function unavailableFavoriteMemberFields(
 export function favoriteFieldValue(values: WorkerDraftValues, field: ProjectField): string {
   switch (field) {
     case 'project':
-      return JSON.stringify([values.executionDeviceId, values.remoteDirMode, values.remoteDir.trim(), values.project.target]);
+      return JSON.stringify([values.executionDeviceId, values.remoteDirMode, normalizeOrcaRemoteWorkerWorkingDir(values.remoteDir), values.project.target]);
     case 'directoryUnchecked':
-      return JSON.stringify([values.executionDeviceId, values.remoteDirMode, values.remoteDir.trim()]);
+      return JSON.stringify([values.executionDeviceId, values.remoteDirMode, normalizeOrcaRemoteWorkerWorkingDir(values.remoteDir)]);
     case 'worktree':
       return JSON.stringify([values.executionDeviceId, values.project.target, values.project.worktreeChecked, values.project.sourceBranch]);
   }
