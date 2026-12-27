@@ -25233,6 +25233,7 @@
     }
   },
   "commandPalette": {
+    "issueDescription": "Send feedback to the {{appName}} team. The agent helps clarify the details and files a GitHub issue only after you confirm. Usage: /issue [initial description]",
     "buddyNewHint": "In buddy settings, use “{{restart}}” to rebuild the working context and keep your message history. For a separate discussion, choose “{{startTopic}}” from a message’s actions.",
     "viewSkillDetails": "View skill details",
     "projectSkillNotLoaded": "This Pi session hasn't loaded this project Skill. New sessions will automatically try to load it.",

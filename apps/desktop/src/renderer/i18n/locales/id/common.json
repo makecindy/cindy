@@ -25160,6 +25160,7 @@
     }
   },
   "commandPalette": {
+    "issueDescription": "Kirim masukan ke tim {{appName}}. Agen membantu memperjelas detail dan hanya membuat isu di GitHub setelah Anda mengonfirmasi. Cara pakai: /issue [deskripsi awal]",
     "buddyNewHint": "Di pengaturan rekan, pakai “{{restart}}” untuk membangun ulang konteks kerja dan mempertahankan riwayat pesanmu. Untuk diskusi terpisah, pilih “{{startTopic}}” dari aksi sebuah pesan.",
     "viewSkillDetails": "Lihat detail Skill",
     "projectSkillNotLoaded": "Tugas Pi saat ini belum memuat Skill proyek ini; tugas baru akan otomatis mencoba memuatnya.",
