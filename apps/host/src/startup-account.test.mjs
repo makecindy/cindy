@@ -4,10 +4,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import ts from 'typescript';
-import { AUTH_SESSION_KEY } from '../../desktop/src/main/authCredentialKeys.ts';
+import { AUTH_ACCOUNT_VAULT_KEY, AUTH_SESSION_KEY } from '../../desktop/src/main/authCredentialKeys.ts';
 import { accessTokenRefreshDelayMs } from '../../desktop/src/main/authTokenClaims.ts';
 import { createServer } from 'node:http';
-import { AuthApiError, CindyAuthClient as RealAuthClient, parseAuthSessionRecord, serializeAuthSessionRecord } from '@cindy/auth-client';
+import { accountVaultKey, AuthApiError, CindyAuthClient as RealAuthClient, parseAuthSessionRecord, serializeAuthSessionRecord } from '@cindy/auth-client';
 import { HostRefreshDeferredError, HostSessionMissingError, refreshHostSession as realRefreshHostSession } from './auth/refresh.mjs';
 import { AuthRefreshBackoff } from '../../desktop/src/main/authRefreshBackoff.ts';
 import { isDefinitiveRefreshError } from '../../desktop/src/main/authRefreshError.ts';
@@ -71,7 +71,7 @@ function visit(node) {
 }
 visit(source);
 const compiled = ts.transpileModule(`
-let activeOwner = null, runtimeLease = null, currentSessionToken = null, accountUser = null, currentDeviceId = null, remoteIdentityReady = false;
+let activeOwner = null, runtimeLease = null, currentSessionToken = null, lastAcceptedRefreshToken = null, accountUser = null, currentDeviceId = null, remoteIdentityReady = false;
 let closeStorage = null, sessionStorage = null, ownerDatabaseEpoch = 0;
 let authClosed = false, authRefreshEpoch = 0;
 let account = { authenticated: false, realm: 'global' };
@@ -459,13 +459,13 @@ const renewalParts = [];
 })(source);
 if (renewalParts.length !== renewalSource.length + renewalConstants.length) throw new Error('a renewal function is missing from main.ts');
 const renewalCompiled = ts.transpileModule(`
-let currentSessionToken = null, accountUser = null, currentDeviceId = null, remoteIdentityReady = false;
+let currentSessionToken = null, lastAcceptedRefreshToken = null, accountUser = null, currentDeviceId = null, remoteIdentityReady = false;
 let account = { authenticated: true, realm: 'global' };
 const runtime = { owner: null };
 let refreshTimer = null, authClosed = false, authRefreshFlight = null, authRefreshEpoch = 0;
 const authRefreshBackoff = new AuthRefreshBackoff(() => Date.now(), () => 0);
 ${renewalParts.join('\n').replaceAll('import.meta.url', "'file:///test/main.ts'")}
-return { refresh: refreshAuthSession, schedule: scheduleAuthRefresh, end: endAuthRefreshes, adopt: (token) => { currentSessionToken = token; },
+return { runtime, refresh: refreshAuthSession, schedule: scheduleAuthRefresh, end: endAuthRefreshes, adopt: (token) => { currentSessionToken = token; },
   token: () => currentSessionToken, timer: () => refreshTimer };
 `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 
@@ -502,7 +502,7 @@ function renewalHarness(t, server) {
   deps.readHostAccountUser = testAccountReader(deps);
   const h = new Function(...Object.keys(deps), renewalCompiled)(...Object.values(deps));
   const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve)); };
-  return { ...h, invalidated, settle, stored: () => parseAuthSessionRecord(records.get(AUTH_SESSION_KEY))?.refreshToken };
+  return { ...h, store, invalidated, settle, stored: () => parseAuthSessionRecord(records.get(AUTH_SESSION_KEY))?.refreshToken };
 }
 
 function renewalServer() {
@@ -522,6 +522,35 @@ function renewalServer() {
       return { accessToken: fakeJwt({ exp: Math.floor(Date.now() / 1000) + 3600 }), refreshToken: current, membership: this.membership };
     },
   };
+}
+
+for (const status of [401, 403]) {
+  for (const scenario of ['other account', 'unknown account', 'same account', 'renewed elsewhere']) {
+    test(`account unavailable (${status}) during Host renewal: ${scenario}`, async t => {
+      const server = renewalServer();
+      const h = renewalHarness(t, server);
+      assert.equal(await h.refresh(), true);
+      h.runtime.owner = server.membership.id;
+      const access = h.token();
+      const owner = scenario === 'other account' ? 'member-b' : server.membership.id;
+      const own = scenario === 'same account' || scenario === 'renewed elsewhere';
+      const token = scenario === 'same account' ? server.current() : 'fixture-replacement';
+      h.store.write(AUTH_SESSION_KEY, serializeAuthSessionRecord('global', token));
+      if (scenario === 'other account' || scenario === 'renewed elsewhere') {
+        const key = accountVaultKey('global', owner);
+        h.store.write(AUTH_ACCOUNT_VAULT_KEY, JSON.stringify({
+          version: 1, activeAccountKey: key, passports: {},
+          resources: { [key]: { realm: 'global', refreshToken: token, metadata: { membershipId: owner } } },
+        }));
+      }
+      server.fail(new AuthApiError('ACCOUNT_UNAVAILABLE', status, 'unavailable'));
+      assert.equal(await h.refresh(), false);
+      assert.deepEqual(h.invalidated, own ? ['account-unavailable'] : []);
+      assert.equal(Boolean(h.timer()), !own);
+      assert.equal(h.stored(), token);
+      assert.equal(h.token(), access);
+    });
+  }
 }
 
 test('the next renewal is armed at the access token\'s exp minus 300 s and goes through the one renewal', async (t) => {

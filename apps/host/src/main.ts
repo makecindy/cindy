@@ -928,11 +928,13 @@ async function resolveAccountUser(
   const endpoints = readAuthEndpoints(realm);
   return readHostAccountUser({
     realm, epoch, baseUrl: endpoints.authApiBaseUrl, expectedOwner, profile: resolveHostDataDir, packageRegion: hostPackageRegion,
+    lastAcceptedRefreshToken: expectedOwner === accountUser?.id ? lastAcceptedRefreshToken : null,
     stale: () => authClosed || epoch !== authRefreshEpoch,
     dispatchProfile: () => hostProfile.dispatchProjection(),
     clearAccount: () => { account = { authenticated: false, realm: null }; },
     mismatch: () => new HostAccountMismatchError(),
-    setToken(token) {
+    setToken(token, refreshToken) {
+      lastAcceptedRefreshToken = refreshToken;
       currentSessionToken = token;
       if (process.platform === 'linux' && endpoints.modelAccessApiBaseUrl) startCloudGuestCommands();
     },
@@ -964,6 +966,7 @@ function adoptAccountRead({ authEpoch: epoch, sequence, ...user }: HostAccountRe
 let accountUser: AccountUser | null = null;
 
 let currentSessionToken: string | null = null;
+let lastAcceptedRefreshToken: string | null = null;
 let remoteIdentityReady = false;
 let currentDeviceId: string | null = null;
 let deviceLink: ReturnType<typeof createHostDeviceLink> | null = null;
@@ -1336,6 +1339,7 @@ function startCloudGuestCommands(): void {
 
 function endAuthRefreshes(): void {
   authRefreshEpoch += 1;
+  lastAcceptedRefreshToken = null;
   clearAuthRefreshTimer();
   authRefreshBackoff.clear();
 }
@@ -5467,6 +5471,7 @@ const accountSwitcher = createHostAccountSwitcher({
     if (invalidation) await invalidation.catch(() => undefined);
     authClosed = false;
     currentSessionToken = pair.accessToken;
+    lastAcceptedRefreshToken = pair.refreshToken;
     currentDeviceId = getOrCreateHostDeviceId(resolveHostDataDir());
     remoteIdentityReady = true;
     const user = { ...mapMembershipToAuthUser(pair.membership), orgSlug: decodeAccessTokenOrgSlug(pair.accessToken) };
