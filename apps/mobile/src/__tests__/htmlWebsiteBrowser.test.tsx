@@ -331,3 +331,18 @@ it('keeps Android navigation on its committed events without page messaging', as
   await act(async () => state.chrome.onShare());
   expect(state.share).toHaveBeenCalledWith({ message: NEXT });
 });
+
+it.each(['ios', 'android'])('finishes reloading the opened page on %s when the renderer is lost before a typed page starts', async os => {
+  state.os = os;
+  mount(Promise.resolve()); await act(async () => {});
+  start(FIRST, { loading: true }); finish(FIRST);
+  act(() => { state.chrome.onNavigate(NEXT); });
+  if (os === 'ios') act(() => state.web.onContentProcessDidTerminate());
+  else act(() => state.web.onRenderProcessGone({ nativeEvent: { didCrash: false } }));
+  act(() => state.chrome.onReload());
+  expect(state.web.source.uri).toBe(FIRST);
+  start(FIRST, { loading: true });
+  expect(state.chrome).toMatchObject({ address: FIRST, loading: true });
+  finish(FIRST, { canGoForward: true });
+  expect(state.chrome).toMatchObject({ address: FIRST, loading: false, canGoForward: true });
+});

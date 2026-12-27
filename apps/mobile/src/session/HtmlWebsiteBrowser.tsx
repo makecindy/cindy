@@ -71,6 +71,7 @@ export function HtmlWebsiteBrowser({ visit, insets, chrome, onReturn }: {
     return () => clearInterval(timer);
   }, [ios, ready, opening]);
   const restartRenderer = () => {
+    pendingAddress.current = null;
     rendererGone.current = false;
     setNavigation(null);
     setReady(true);
