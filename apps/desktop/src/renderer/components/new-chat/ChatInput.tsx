@@ -458,7 +458,13 @@ import { useConnectedSource } from '@/hooks/useConnectedSource';
 import { useProviders } from '@/hooks/useProviders';
 import { useSshCodexProviders } from '@/hooks/useSshCodexProviders';
 import { mergeSshCodexCatalog, type SshCodexCatalog } from '@/lib/sshCodexCatalog';
-import { useDeviceProviders } from '@/hooks/useDeviceProviders';
+import { prefetchDeviceProviders, useDeviceProviders } from '@/hooks/useDeviceProviders';
+import {
+  canWaitForRemoteModels,
+  RemoteModelSendWaitNotice,
+  useRemoteModelSendWait,
+  type RemoteDraftDefaultsGate,
+} from './remoteModelSendWait';
 import { chatEligibleSourcesForModel, effectiveSourceIdForModel, remoteInvocationModels } from '@cindy/model-providers';
 import { resolveDraftEffectiveProviderId } from '@/lib/draftModelCalibration';
 import { resolveTaskModelSwitchDraftWrite } from '@/lib/taskModelSwitchDraft';
@@ -667,6 +673,7 @@ interface ChatInputProps {
   modelMemoryOverride?: ModelMemoryAccessors;
   initialModel?: string;
   draftModelPending?: boolean;
+  remoteDraftDefaults?: RemoteDraftDefaultsGate;
   modelChangeCue?: number;
   initialEffort?: Effort | null;
   baselineEffort?: Effort | null;
@@ -1013,6 +1020,7 @@ export function ChatInput({
   modelMemoryOverride,
   initialModel,
   draftModelPending,
+  remoteDraftDefaults,
   modelChangeCue = 0,
   initialEffort,
   baselineEffort,
@@ -2043,9 +2051,38 @@ export function ChatInput({
   const [sendDispatchInFlight, setSendDispatchInFlight] = useState(false);
   const [waitingForFolders, setWaitingForFolders] = useState(false);
   const waitingForFoldersRef = useRef(false);
+  const remoteDefaultsBlocked = !!remoteDraftDefaults && remoteDraftDefaults.status !== 'ready';
+  const remoteSendWaitable = (!remoteModelListBlocked || (!sshCodexHostId && canWaitForRemoteModels(remoteModelListStatus, [
+    remoteProviders.unsupported ? null : remoteProviders.error,
+    ...(currentModelAgentKind
+      ? [currentModelAgentKind === 'claude-code' ? ccCaps.error : currentModelAgentKind === 'codex' ? codexCaps.error : piCaps.error]
+      : [ccCaps.error, codexCaps.error, piCaps.error]),
+  ]))) && (!remoteDefaultsBlocked || canWaitForRemoteModels(remoteDraftDefaults.status, [remoteDraftDefaults.error]));
+  const remoteSendShouldWait = (remoteModelListBlocked || remoteDefaultsBlocked) && remoteSendWaitable;
+  const remoteModelSendWait = useRemoteModelSendWait<MessageDeliveryMode>({
+    scope: `${storageKey ?? sessionId ?? ''}:${catalogDeviceId ?? ''}`,
+    blocked: remoteModelListBlocked || remoteDefaultsBlocked || !!draftModelPending,
+    waitable: remoteSendWaitable,
+    settleKey: `${currentModelAgentKind ?? ''}:${activeModel}:${activeProviderId ?? ''}`,
+    reload: async () => {
+      if (remoteDraftDefaults?.status === 'error') remoteDraftDefaults.reload();
+      if (!catalogDeviceId || !remoteModelListBlocked) return;
+      await Promise.allSettled([
+        prefetchDeviceProviders(catalogDeviceId, { revalidate: true }),
+        prefetchDeviceCapabilities(catalogDeviceId, currentModelAgentKind ? [currentModelAgentKind] : undefined),
+      ]);
+    },
+    onReady: (mode) => { void dispatchSendRef.current(mode); },
+    onGiveUp: (reason) => {
+      toast.error(t(reason === 'timeout'
+        ? 'newChat.modelSelector.remoteSendWaitTimedOut'
+        : 'newChat.modelSelector.remoteLoadFailed'));
+    },
+  });
+  const { waiting: waitingForRemoteModels, start: waitForRemoteModels } = remoteModelSendWait;
   const [allowTypeDuringSend, setAllowTypeDuringSend] = useState(false);
-  queueEditCancelAllowedRef.current = !sendDispatchInFlight && !waitingForFolders;
-  const composerEditorLocked = disabled || sendDispatchInFlight || waitingForFolders;
+  queueEditCancelAllowedRef.current = !sendDispatchInFlight && !waitingForFolders && !waitingForRemoteModels;
+  const composerEditorLocked = disabled || sendDispatchInFlight || waitingForFolders || waitingForRemoteModels;
   const composerMutationLockedRef = useRef(composerEditorLocked);
   composerMutationLockedRef.current = composerEditorLocked;
   useEffect(() => storageKey && localAttachmentPickerEnabled
@@ -3075,7 +3112,7 @@ export function ChatInput({
     };
   }, [sessionId, recordingForCompanion]);
   const typingLockedOutsideDictation =
-    disabled || waitingForFolders || (sendDispatchInFlight && !allowTypeDuringSend);
+    disabled || waitingForFolders || waitingForRemoteModels || (sendDispatchInFlight && !allowTypeDuringSend);
   const composerTypingLocked = typingLockedOutsideDictation || voiceBusyOnCurrentComposer;
   const retainVoiceInputContext =
     voiceBusyOnCurrentComposer && !typingLockedOutsideDictation && window.electronAPI?.platform === 'darwin';
@@ -5628,6 +5665,10 @@ export function ChatInput({
         const text = formatBrowserCommentsForSend(commentsForSend, editorText);
         if (!text && attachmentsForSend.length === 0) return;
 
+        if (remoteSendShouldWait) {
+          waitForRemoteModels(deliveryMode);
+          return;
+        }
         if (remoteModelListBlocked) {
           if (remoteModelListStatus === 'error' || (sshCodexHostId && sshCodexProviders.status === 'error')) {
             toast.error(t('newChat.modelSelector.remoteLoadFailed'));
@@ -6190,6 +6231,8 @@ export function ChatInput({
       providers,
       remoteProviders.unsupported,
       remoteModelListBlocked,
+      remoteSendShouldWait,
+      waitForRemoteModels,
       sendRoutesOwnModel,
       remoteModelListStatus,
       sshCodexHostId,
@@ -8873,14 +8916,14 @@ export function ChatInput({
   const sourceGateApplies = !makeNeedsNoModel && !canAttemptBaselineRecovery && (noConnectedSource || selectedSourceDisconnected);
   const commonSendDisabled = queueEditActive
     ? Boolean(
-        disabled || sendBlocked || waitingForFolders ||
+        disabled || sendBlocked || waitingForFolders || waitingForRemoteModels ||
           sendDispatchInFlight ||
           voiceBusyOnCurrentComposer ||
           (!hasMessage && !hasPreparedOrPendingAttachments),
       )
     : Boolean(
-    disabled || sendBlocked || sessionModelLoading || waitingForFolders ||
-    remoteModelListBlocked ||
+    disabled || sendBlocked || sessionModelLoading || waitingForFolders || waitingForRemoteModels ||
+    (remoteModelListBlocked && !remoteSendWaitable) ||
     agentSwitchInFlight ||
     sendDispatchInFlight ||
     (!voiceBusyOnCurrentComposer && !canSend && !hasVoiceDraftText) ||
@@ -8942,9 +8985,9 @@ export function ChatInput({
     ? <PluginUiSlot position="composer.header" sessionId={sessionId} /> : null;
 
   const permissionControlsDisabled =
-    runtimeControlsDisabled || sendDispatchInFlight || waitingForFolders || settingsLocked || sharedGuest;
+    runtimeControlsDisabled || sendDispatchInFlight || waitingForFolders || waitingForRemoteModels || settingsLocked || sharedGuest;
   const planModeIndicatorDisabled =
-    runtimeControlsDisabled || sendDispatchInFlight || waitingForFolders || voiceBusyOnCurrentComposer;
+    runtimeControlsDisabled || sendDispatchInFlight || waitingForFolders || waitingForRemoteModels || voiceBusyOnCurrentComposer;
 
   const notifyModelPickerSelectionApplied = useCallback((expectedSwitchRevision?: number) => {
     if (!modelPickerOnly || !onModelPickerSelectionApplied) return;
@@ -9515,6 +9558,7 @@ export function ChatInput({
             )}
 
             <ComposerFolderTransfers rows={folderTransfers.rows} onRemove={folderTransfers.remove} />
+            {waitingForRemoteModels && <RemoteModelSendWaitNotice onCancel={remoteModelSendWait.cancel} />}
             {(hasAttachments || Boolean(pendingImages?.length)) && (
               <ThumbnailStrip
                 attachments={attachments}
