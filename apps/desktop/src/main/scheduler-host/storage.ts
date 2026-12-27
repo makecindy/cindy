@@ -1158,7 +1158,6 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
 
   private static async buildSidebarIndexRuns(db: SchedulerDrizzleDb, compact: boolean): Promise<ScheduleSidebarIndexRun[]> {
     let indexedRuns: ScheduleSidebarIndexRun[];
-    // Keep the query variant visible before the worker truncates the SQL fingerprint.
     const sidebarName = (variant: string) => sql<string>`${schedules.name}`.as(`sidebar_${variant}_name`);
     if (compact) {
       const compactProjection = (variant: string) => ({
@@ -2031,8 +2030,6 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     this.admitWrite();
     const db = this.getDb();
     const readAt = Date.now();
-    // Snapshot membership once. SQLite can reuse rowids after a deletion,
-    // and an existing failure can become unread while other batches commit.
     const [snapshot] = await db.select({ ids: sql<string>`json_group_array(schedule_runs.id)` })
       .from(scheduleRuns).where(and(scope, unreadTerminalRunWhere()));
     const ids: string[] = JSON.parse(snapshot.ids);
@@ -2053,7 +2050,6 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       }
       return updated;
     } finally {
-      // Earlier batches are already committed even if a later write fails.
       if (updated > 0) onChanged?.();
     }
   }
