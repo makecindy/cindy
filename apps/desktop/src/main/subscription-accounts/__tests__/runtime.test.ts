@@ -4036,6 +4036,69 @@ describe('pooled Codex model discovery', () => {
     expect(readSubscriptionPoolCodexModels()).toEqual([]);
   });
 
+  it('preserves supportsAudioInput from cache fallback, live model/list overrides, and snapshot restore', async () => {
+    h.pools.openai = { strategy: 'order', accounts: [account('second')] };
+    h.rpc.mockResolvedValue({
+      data: [
+        { id: 'cache-audio' },
+        { id: 'live-audio-only', inputModalities: ['text', 'audio'] },
+        { id: 'live-no-audio', inputModalities: ['text', 'image'] },
+      ],
+      nextCursor: null,
+    });
+    h.modelCacheRead.mockResolvedValue(JSON.stringify({
+      models: [
+        { slug: 'cache-audio', visibility: 'list', supported_in_api: true, input_modalities: ['text', 'image', 'audio'] },
+        { slug: 'live-no-audio', visibility: 'list', supported_in_api: true, input_modalities: ['text', 'image', 'audio'] },
+      ],
+    }));
+
+    await refreshSubscriptionPool('openai');
+    await refreshSubscriptionPoolCodexModels();
+
+    const live = new Map(readSubscriptionPoolCodexModels()?.map(model => [model.id, model]));
+    expect(live.get('cache-audio')).toMatchObject({
+      supportsImageInput: true,
+      supportsAudioInput: true,
+      discoveredMetadata: { supportsImageInput: true, supportsAudioInput: true },
+    });
+    expect(live.get('live-audio-only')).toMatchObject({
+      supportsImageInput: false,
+      supportsAudioInput: true,
+      discoveredMetadata: { supportsImageInput: false, supportsAudioInput: true },
+    });
+    expect(live.get('live-no-audio')).toMatchObject({
+      supportsImageInput: true,
+      supportsAudioInput: false,
+      discoveredMetadata: { supportsImageInput: true, supportsAudioInput: false },
+    });
+
+    const owner = h.owner;
+    h.owner = 'another-owner';
+    readSubscriptionPoolCodexModels();
+    h.owner = owner;
+    h.rpc.mockRejectedValueOnce(new Error('offline'));
+    await refreshSubscriptionPool('openai');
+    await refreshSubscriptionPoolCodexModels();
+
+    const restored = new Map(readSubscriptionPoolCodexModels()?.map(model => [model.id, model]));
+    expect(restored.get('cache-audio')).toMatchObject({
+      supportsImageInput: true,
+      supportsAudioInput: true,
+      discoveredMetadata: { supportsImageInput: true, supportsAudioInput: true },
+    });
+    expect(restored.get('live-audio-only')).toMatchObject({
+      supportsImageInput: false,
+      supportsAudioInput: true,
+      discoveredMetadata: { supportsImageInput: false, supportsAudioInput: true },
+    });
+    expect(restored.get('live-no-audio')).toMatchObject({
+      supportsImageInput: true,
+      supportsAudioInput: false,
+      discoveredMetadata: { supportsImageInput: true, supportsAudioInput: false },
+    });
+  });
+
   it('discovers only each provider models and keeps independent discovery alive when OpenAI is disconnected', async () => {
     const providerId = 'openai-sub-12345678';
     h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
@@ -14165,6 +14228,57 @@ describe('subscription bindings at smart route source changes', () => {
     expect(h.bindings.get('task:manual-route')?.accountId).toBe('default');
     await restore();
     expect(h.bindings.get('task:manual-route')).toEqual(previous);
+  });
+
+  it.each(['openai', 'anthropic'] as const)('marks and rejects an unbound default account in a %s pool consistently before changing a task binding', async provider => {
+    h.owner += `:unbound-default-${provider}`;
+    h.bound = false;
+    h.pools[provider] = {
+      strategy: 'order',
+      accounts: [
+        provider === 'anthropic'
+          ? { ...account('default'), lastConfirmedIdentity: 'old@example.test' }
+          : account('default'),
+        account('other'),
+      ],
+    };
+    const previous = { providerId: provider, accountId: 'other' } as const;
+    h.bindings.set('task:unbound-default-route', previous);
+    const sourcesBefore = listSubscriptionPoolSources(provider);
+    if (provider === 'anthropic') {
+      expect(sourcesBefore?.map(({ id, usable }) => ({ id, usable }))).toEqual([
+        { id: 'default', usable: false },
+        { id: 'other', usable: true },
+      ]);
+    } else {
+      expect(sourcesBefore?.map(({ id, usable }) => ({ id, usable }))).toEqual([
+        { id: 'other', usable: true },
+      ]);
+    }
+    expect(validateRoutedSubscriptionAccount(provider, 'default')).toBe(false);
+    await expect(resetRoutedTaskSubscriptionAccount('unbound-default-route', provider, 'default'))
+      .rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+    expect(h.bindings.get('task:unbound-default-route')).toEqual(previous);
+    expect(listSubscriptionPoolSources(provider)?.map(({ id, usable }) => ({ id, usable })))
+      .toEqual(sourcesBefore?.map(({ id, usable }) => ({ id, usable })));
+  });
+
+  it('marks and rejects a sole unbound anthropic default account with lastConfirmedIdentity on cold start', async () => {
+    h.owner += ':sole-unbound-default-anthropic';
+    h.bound = false;
+    h.pools.anthropic = {
+      strategy: 'order',
+      accounts: [{ ...account('default'), lastConfirmedIdentity: 'old@example.test' }],
+    };
+    const previous = { providerId: 'openai', accountId: 'other' } as const;
+    h.bindings.set('task:sole-unbound-default', previous);
+    expect(listSubscriptionPoolSources('anthropic')?.map(({ id, usable }) => ({ id, usable }))).toEqual([
+      { id: 'default', usable: false },
+    ]);
+    expect(validateRoutedSubscriptionAccount('anthropic', 'default')).toBe(false);
+    await expect(resetRoutedTaskSubscriptionAccount('sole-unbound-default', 'anthropic', 'default'))
+      .rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+    expect(h.bindings.get('task:sole-unbound-default')).toEqual(previous);
   });
 
   it('preserves an existing native thread when starting again on its original account', async () => {

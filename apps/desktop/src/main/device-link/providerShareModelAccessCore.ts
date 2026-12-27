@@ -50,10 +50,12 @@ export interface ProviderShareModelAccessMemberPorts {
   budgetStatus(providerId: string, memberId: string): ProviderShareBudgetStatus | null;
 }
 
+type PluginEngineCatalog = { name: string; models: ReadonlyArray<{ id: string; displayName?: string }> };
+
 export interface ProviderShareModelAccessPorts {
   captureOwner(): () => void;
   member?: ProviderShareModelAccessMemberPorts;
-  pluginEngine(providerId: string): { name: string; models: ReadonlyArray<{ id: string; displayName?: string }> } | undefined;
+  pluginEngine(providerId: string): PluginEngineCatalog | undefined | Promise<PluginEngineCatalog | undefined>;
   shareLabel(providerId: string): string | undefined;
   listProviders(): Promise<readonly ProviderView[]>;
   read(providerId: string, memberId?: string): ProviderShareModelAccessRecord;
@@ -85,7 +87,11 @@ export async function executeProviderShareModelAccessCommand(
     }
   }
   if (pluginEngineKeyFromProviderId(command.providerId)) {
-    const engine = ports.pluginEngine(command.providerId);
+    const engine = await ports.pluginEngine(command.providerId);
+    assertScope();
+    if (command.memberId && !memberPorts(ports).memberExists(command.providerId, command.memberId)) {
+      throwIpcError('NOT_FOUND', 'This shared provider member is no longer available');
+    }
     const fallbackLabel = ports.shareLabel(command.providerId);
     if (!engine && !fallbackLabel) throwIpcError('NOT_FOUND', 'This provider is no longer available');
     if (command.action === 'set-model-access') {

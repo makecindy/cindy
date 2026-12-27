@@ -383,6 +383,7 @@
     "saveImage": "Guardar imagen",
     "imageSaved": "Imagen guardada",
     "saveFailed": "No se pudo guardar la imagen. Vuelve a intentarlo.",
+    "cachedOriginal": "Estás viendo una copia en caché que podría estar desactualizada.",
     "originalUnavailable": "Imagen original no disponible",
     "retryOriginal": "Reintentar imagen original",
     "loadingOriginal": "Cargando imagen original…",

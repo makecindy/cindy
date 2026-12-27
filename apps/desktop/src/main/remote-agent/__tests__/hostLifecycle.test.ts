@@ -1419,8 +1419,10 @@ describe('gentle idle-resident LRU and low-memory early reclaim', () => {
     const cursors = new Map<string, number>();
     const rowsByRun = new Map<string, Array<Record<string, unknown>>>();
     const runIds: string[] = [];
+    const info = vi.fn();
     let idleMinutes = options.idleMinutes ?? 30;
     const host = createRemoteAgentHost({
+      log: { info, warn: vi.fn() },
       readLimits: () => ({ perDevice: options.perDevice ?? 64, total: options.total ?? 256, idleMinutes }),
       isAgentAvailable: () => true,
       startHosted: async (input) => {
@@ -1500,6 +1502,7 @@ describe('gentle idle-resident LRU and low-memory early reclaim', () => {
 
     return {
       host,
+      info,
       openRun,
       pollAll,
       advanceAndSweep,
@@ -2091,6 +2094,39 @@ describe('gentle idle-resident LRU and low-memory early reclaim', () => {
     expect(parseDarwinMemoryPressureLevel('4')).toBe('critical');
     expect(parseDarwinMemoryPressureLevel('')).toBeUndefined();
     expect(parseDarwinMemoryPressureLevel('oops')).toBeUndefined();
+  });
+
+  it('distinguishes code pressure, simultaneous system signals and hysteresis in reclaim logs', async () => {
+    const mib = 2 ** 20;
+    const snapshot: HostMemorySnapshot = {
+      totalBytes: 32 * GIB, availableBytes: 20 * GIB,
+      v8HeapUsedBytes: 605 * mib, v8HeapLimitBytes: 4 * GIB,
+      v8CodeCommittedBytes: 205 * mib, v8CodeLimitBytes: 256 * mib,
+    };
+    const h = await createHarness({ readMemory: () => snapshot, policy: { memoryPressureEvictBatch: 1 } });
+    const message = 'remote agent: gently reclaiming cold idle run';
+    try {
+      for (let n = 1; n <= 3; n++) await h.openRun(n);
+      await h.advanceAndSweep(6 * 60_000);
+      expect(h.info).toHaveBeenCalledWith(message, expect.objectContaining({
+        trigger: 'memory-pressure', pressureSources: ['v8-code'], v8CodeCommittedBytes: 205 * mib, v8HeapUsedBytes: 605 * mib,
+      }));
+      snapshot.v8CodeCommittedBytes = 120 * mib;
+      await h.advanceAndSweep(15_000);
+      expect(h.info).toHaveBeenCalledWith(message, expect.objectContaining({
+        pressureSources: ['hysteresis'], v8CodeCommittedBytes: 120 * mib,
+      }));
+      snapshot.pressureLevel = 'warn';
+      snapshot.compressedBytes = 9 * GIB;
+      snapshot.availableBytes = GIB;
+      snapshot.v8HeapUsedBytes = 3 * GIB;
+      await h.advanceAndSweep(15_000);
+      expect(h.info).toHaveBeenCalledWith(message, expect.objectContaining({
+        pressureSources: ['available', 'system', 'compressed', 'v8-heap'],
+      }));
+    } finally {
+      await h.host.dispose();
+    }
   });
 
   it('reclaims cold runs on darwin compressor/pressure signals with full hysteresis while sparing active runs', async () => {

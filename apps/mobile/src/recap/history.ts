@@ -4,6 +4,7 @@ import {
   type ProviderYears,
 } from '@cindy/maker-shared/recap-connections';
 import type { DeviceView } from '@cindy/device-link';
+import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 
 export type UsageDay = {
   day: string;
@@ -98,7 +99,8 @@ export function isRecapComputer(device: Computer) {
   return (
     !device.isSelf &&
     (!device.online || device.remoteControlEnabled) &&
-    !['ios', 'android', 'web'].includes(device.platform ?? '')
+    !isMobilePlatform(device.platform) &&
+    device.platform !== 'web'
   );
 }
 

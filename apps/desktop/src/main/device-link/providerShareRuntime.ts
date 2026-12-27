@@ -75,7 +75,7 @@ import { getPluginHarnessRegistry, requestPluginHarnessRefresh } from '../cindy-
 import { onPluginHarnessModelsChanged } from '../maker-host/pluginEngineModelCache.js';
 import { isPluginEngineOfferedToGuests } from '../maker-host/pluginEngineRemoteUse.js';
 import { onPluginEnginePrefsChanged } from '../maker-host/plugin-engine-prefs-store.js';
-import { listPluginEngineViews } from '../maker-ipc/pluginEnginesIpc.js';
+import { listPluginEngineViews, readPluginEngineModelCatalog } from '../maker-ipc/pluginEnginesIpc.js';
 import {
   isPluginEngineQuotaCacheKeyCompatible,
   listPluginEngineAccountIdentities,
@@ -966,7 +966,7 @@ const modelAccessPorts: ProviderShareModelAccessPorts = {
     captureMemberWrite: captureProviderShareMemberWrite,
     budgetStatus: (providerId, memberId) => readMemberBudgetStatus(providerId, memberId, true),
   },
-  pluginEngine: providerId => listPluginEngineViews().find(entry => entry.providerId === providerId),
+  pluginEngine: providerId => readPluginEngineModelCatalog(providerId),
   shareLabel: providerId => getProviderShareHostSnapshot().find(share => share.providerId === providerId)?.providerLabel,
   listProviders: () => getDesktopProviderService().listProviders({ allowSideEffects: false }),
   read: (providerId, memberId) => remoteModelAccess.read(providerId, memberId),

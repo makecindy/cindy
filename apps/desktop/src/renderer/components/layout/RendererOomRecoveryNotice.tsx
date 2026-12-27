@@ -9,19 +9,19 @@ interface OomRecoveryPayload {
 }
 
 export function RendererOomRecoveryNotice() {
-  const [payload, setPayload] = useState<OomRecoveryPayload | null>(() => {
+  const [initialPayload] = useState<OomRecoveryPayload | null>(() => {
     const search = new URLSearchParams(window.location.search);
     if (search.get('oomRecovery') !== '1') return null;
     const route = search.get('oomRoute');
     return { reason: 'oom', ...(route ? { route } : {}) };
   });
+  const [payload, setPayload] = useState(initialPayload);
   const navigate = useNavigate();
   const { t } = useTranslation();
 
-  useEffect(() => window.electronAPI.onMainRendererOomRecovery?.(setPayload) ?? (() => {}), []);
-  if (!payload) return null;
+  useEffect(() => {
+    if (!initialPayload) return window.electronAPI.onMainRendererOomRecovery?.(setPayload);
 
-  const clearRecoveryUrl = () => {
     const cleanUrl = new URL(window.location.href);
     cleanUrl.searchParams.delete('oomRecovery');
     cleanUrl.searchParams.delete('oomRoute');
@@ -30,11 +30,11 @@ export function RendererOomRecoveryNotice() {
       '',
       `${cleanUrl.pathname}${cleanUrl.search}${cleanUrl.hash}`,
     );
-  };
+  }, [initialPayload]);
+  if (!payload) return null;
 
   const returnToSession = () => {
     if (payload.route?.startsWith('/')) navigate(payload.route);
-    clearRecoveryUrl();
     setPayload(null);
   };
 
@@ -51,10 +51,7 @@ export function RendererOomRecoveryNotice() {
           type="button"
           className="renderer-oom-recovery-notice__close"
           aria-label={t('rendererOomRecovery.close')}
-          onClick={() => {
-            clearRecoveryUrl();
-            setPayload(null);
-          }}
+          onClick={() => setPayload(null)}
         >
           ×
         </button>

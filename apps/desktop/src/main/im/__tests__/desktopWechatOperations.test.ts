@@ -69,15 +69,16 @@ vi.mock('../../updateService', () => ({ isUpdateRelaunchImminent: () => false })
 vi.mock('../../security/trustedAppRenderer', () => ({ assertTrustedAppRendererEvent: vi.fn() }));
 
 import { setHostClientMode } from '../../host-client-mode';
-import { startImConnection, startImOrchestrators, stopImConnection } from '../index';
+import { imHostAccountScope } from '../accountScopeBridge';
+import { getWechatSettingsApi, startImConnection, startImOrchestrators, stopImConnection } from '../index';
 
 const imHost = host();
 const confirmed = Promise.withResolvers<{ token: string; botId: string; userId: string; baseUrl: string }>();
 const transport = { beginAuthorization: async () => ({ id: 'qr', qrCodeUrl: 'https://example.test/qr' }),
-  waitAuthorization: vi.fn(() => confirmed.promise) };
+  waitAuthorization: vi.fn<WechatTransport['waitAuthorization']>(() => confirmed.promise) };
 const connect = vi.fn(() => transport as unknown as WechatTransport);
 const im = new WechatIM(deps({ host: imHost, createTransport: connect, openAuthorizationUrl: h.open }));
-const call = async (suffix: string) => h.handlers.get('wechatBot:' + suffix)!({});
+const call = async (suffix: string, ...args: unknown[]) => h.handlers.get('wechatBot:' + suffix)!({}, ...args);
 beforeEach(async () => {
   h.root = fs.mkdtempSync(path.join(os.tmpdir(), 'desktop-wechat-'));
   h.owner = 'A';
@@ -175,4 +176,112 @@ it('rejects a startup-queued WeChat operation if the owner changes before activa
     expect(unbind).not.toHaveBeenCalled();
     expect(h.cleared).not.toHaveBeenCalled();
   } finally { unbind.mockRestore(); }
+});
+
+it('queues reset-working-directory, cancel-authorization, and set-sync-desktop-replies while IM startup activates the account boundary', async () => {
+  const ownerRoot = path.join(h.root, 'A');
+  const workDir = path.join(ownerRoot, 'work');
+  fs.mkdirSync(workDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(ownerRoot, 'wechat-channel.json'),
+    JSON.stringify({ version: 1, workingDir: workDir, syncDesktopReplies: false }),
+  );
+  await stopImConnection('restart');
+  h.ready.mockClear();
+  const starting = Promise.withResolvers<void>();
+  h.preload.mockReturnValueOnce(starting.promise);
+  startImConnection();
+  const reset = call('reset-working-directory');
+  const cancel = call('cancel-authorization');
+  const syncReplies = call('set-sync-desktop-replies', true);
+  expect(h.ready).not.toHaveBeenCalled();
+  starting.resolve();
+  await expect(reset).resolves.toMatchObject({ version: 1, workingDir: null, workingDirAvailable: true });
+  await expect(cancel).resolves.toEqual({ ok: true });
+  await expect(syncReplies).resolves.toMatchObject({ version: 1, workingDir: null, workingDirAvailable: true, syncDesktopReplies: true });
+  expect(h.ready).toHaveBeenCalledOnce();
+});
+
+it('rejects startup-queued WeChat settings and cancel operations if the owner changes before activation finishes', async () => {
+  const ownerBRoot = path.join(h.root, 'B');
+  fs.mkdirSync(ownerBRoot, { recursive: true });
+  const settingsB = path.join(ownerBRoot, 'wechat-channel.json');
+  const originalB = JSON.stringify({ version: 1, companionBotId: 'saved', workingDir: ownerBRoot, syncDesktopReplies: false });
+  fs.writeFileSync(settingsB, originalB);
+  await stopImConnection('restart');
+  h.ready.mockClear();
+  const starting = Promise.withResolvers<void>();
+  h.preload.mockReturnValueOnce(starting.promise);
+  startImConnection();
+  const reset = call('reset-working-directory');
+  const cancel = call('cancel-authorization');
+  const syncReplies = call('set-sync-desktop-replies', true);
+  h.owner = 'B';
+  starting.resolve();
+  await expect(reset).rejects.toThrow('WECHAT_WORKING_DIR_UPDATE_FAILED');
+  await expect(cancel).rejects.toThrow('[PRECONDITION_FAILED] Domestic IM ownership changed');
+  await expect(syncReplies).rejects.toThrow('[PRECONDITION_FAILED] Domestic IM ownership changed');
+  expect(fs.readFileSync(settingsB, 'utf8')).toBe(originalB);
+});
+
+it('cancels a pending QR scan even while another channel holds the connection queue', async () => {
+  const scan = Promise.withResolvers<Awaited<ReturnType<WechatTransport['waitAuthorization']>>>();
+  transport.waitAuthorization.mockReturnValueOnce(scan.promise);
+  await call('authorize');
+  await vi.waitFor(() => expect(transport.waitAuthorization).toHaveBeenCalledOnce());
+  const signal = transport.waitAuthorization.mock.calls[0]![1]!;
+  const busy = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
+  const running = imHostAccountScope.run(imHostAccountScope.capture(), () => {
+    entered.resolve();
+    return busy.promise;
+  });
+  await entered.promise;
+  const cancel = call('cancel-authorization');
+  try {
+    await vi.waitFor(() => expect(signal.aborted).toBe(true));
+    expect(im.getState().phase).toBe('disconnected');
+  } finally {
+    busy.resolve();
+    await running;
+    await cancel;
+    scan.resolve({ token: 'test', botId: 'bot', userId: 'fixture', baseUrl: 'https://example.test' });
+  }
+  await new Promise(resolve => setImmediate(resolve));
+  expect(imHost.secrets.write).not.toHaveBeenCalled();
+  expect(connect).toHaveBeenCalledOnce();
+});
+
+it('applies WeChat settings after activation while other channels are still starting', async () => {
+  await stopImConnection('restart');
+  h.ready.mockClear();
+  const busy = Promise.withResolvers<void>();
+  h.ready.mockReturnValueOnce(busy.promise);
+  startImConnection();
+  await vi.waitFor(() => expect(h.ready).toHaveBeenCalledOnce());
+  const done = vi.fn();
+  const settings = call('reset-working-directory').then(async reset => {
+    const sync = await call('set-sync-desktop-replies', true);
+    done([reset, sync]);
+  });
+  try {
+    await vi.waitFor(() => expect(done).toHaveBeenCalledWith([
+      expect.objectContaining({ workingDir: null }), expect.objectContaining({ syncDesktopReplies: true }),
+    ]));
+  } finally {
+    busy.resolve();
+    await settings;
+  }
+});
+
+it('waits for activation when cancelling from remote settings', async () => {
+  await stopImConnection('restart');
+  const starting = Promise.withResolvers<void>();
+  h.preload.mockReturnValueOnce(starting.promise);
+  startImConnection();
+  try {
+    const cancel = getWechatSettingsApi()!.cancelAuthorization();
+    starting.resolve();
+    await expect(cancel).resolves.toEqual({ ok: true });
+  } finally { starting.resolve(); }
 });

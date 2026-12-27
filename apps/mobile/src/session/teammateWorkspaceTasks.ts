@@ -438,6 +438,7 @@ const SUMMARY_EQUALITY: FieldEquality<MobileTeammateTasksSummary> = {
   working: sameTaskItems,
   snoozed: sameTaskItems,
   archived: sameTaskItems,
+  channelTasks: sameTaskItems,
   inboxCount: sameValue,
   workingCount: sameValue,
   snoozedCount: sameValue,

@@ -3184,6 +3184,56 @@ describe('AcpSession stop and failure', () => {
     }
   });
 
+  it.each([
+    { code: -32003, message: 'Quota exceeded: 429 个人额度已耗尽', structured: false },
+    { code: -32003, message: 'Quota exceeded: 429 团队额度已耗尽', structured: false },
+    { code: -32003, message: 'Quota exceeded: 429 Personal quota has been used up', structured: false },
+    { code: -32003, message: 'Quota exceeded: 429', structured: false },
+    { code: -32603, message: 'Internal error: provider.quota HTTP 429 — Free usage limit reached. This workspace has OpenCode Go: switch to an OpenCode Go model to keep going.', structured: false },
+    { code: -32603, message: 'provider.quota HTTP 429 — Free usage limit reached.', structured: true },
+  ])('preserves an explicit ACP prompt quota and HTTP status for $message', async ({ code, message, structured }) => {
+    const providerId = 'acp-plugin:test:agent';
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent, { providerId });
+    try {
+      await session.send({ type: 'user', content: 'go' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      agent.prompts[0]!.settle.reject(Object.assign(new Error(message), {
+        code,
+        ...(structured ? { data: { _meta: { cindy: { kind: 'usage-limit' } } } } : {}),
+      }));
+      await vi.waitFor(() => expect(events.at(-1)?.type).toBe('error'));
+      expect(events.at(-1)?.data).toMatchObject({
+        reason: 'acp-usage-limit', usageLimit: true, errorStatus: 429, providerId,
+        message: expect.stringContaining(message),
+      });
+    } finally {
+      await session.close();
+    }
+  });
+
+  it.each([
+    'Internal error: OpenCode Go is active. Switch to an OpenCode Go model to keep going.',
+    'Temporary upstream failure',
+    'Quota exceeded: 4290',
+    'User quoted: provider.quota HTTP 429 — Free usage limit reached.',
+  ])('does not infer quota from an internal error without a provider quota prefix: %s', async message => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    try {
+      await session.send({ type: 'user', content: 'go' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      agent.prompts[0]!.settle.reject(Object.assign(new Error(message), { code: -32603 }));
+      await vi.waitFor(() => expect(events.at(-1)?.type).toBe('error'));
+      const data = events.at(-1)?.data as Record<string, unknown>;
+      expect(data.reason).toBe('acp-request-failed');
+      expect(data.usageLimit).toBeUndefined();
+      expect(data.errorStatus).toBeUndefined();
+    } finally {
+      await session.close();
+    }
+  });
+
   it('attributes a quota failure after a successful turn to the connected ACP source', async () => {
     const providerId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
     const agent = createFakeAgent();
@@ -10042,6 +10092,44 @@ describe('AcpSession durable briefing recovery across compaction and cold resume
     const withoutScheduler = renderPluginEngineCapabilityBriefing({ pluginRoster: '', skills: [] }, ['cindy']);
     expect(withoutScheduler).not.toContain('cindy_scheduler');
   });
+
+  it.each(['none', 'completed', 'failed'] as const)(
+    'excludes calls carried over from an earlier turn when reporting idle waits (current tool: %s)',
+    async (outcome) => {
+      vi.useFakeTimers();
+      const agent = createFakeAgent();
+      const { session, events } = await open(agent);
+      try {
+        await session.send({ type: 'user', content: 'Start the preview server' });
+        await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+        agent.update({ sessionUpdate: 'tool_call', toolCallId: 'server', title: 'Preview', status: 'in_progress' });
+        agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+        await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+
+        await session.send({ type: 'user', content: 'Check the changes' });
+        await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+        const status = () => events.filter((event) => event.type === 'status').at(-1)?.data;
+        if (outcome !== 'none') {
+          agent.update({ sessionUpdate: 'tool_call', toolCallId: 'lint', title: 'Lint', status: 'in_progress' });
+        }
+        agent.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Summary ready.' } });
+        await vi.advanceTimersByTimeAsync(ACP_IN_TURN_TEXT_IDLE_MS);
+        if (outcome !== 'none') {
+          expect(status()).toMatchObject({ status: 'Waiting for background tool: Lint' });
+          agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'lint', status: outcome });
+        }
+        await vi.waitFor(() => expect(status()).toMatchObject({ status: 'running' }));
+        agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+        await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+        expect(session.hasActiveBackgroundWork()).toBe(true);
+        agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'server', status: 'completed' });
+        await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'tool_result', turnScope: 'background' }));
+      } finally {
+        await session.close();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it('reports waiting-for-background-tool status after idle text flush and resets when tools settle or model resumes', async () => {
     vi.useFakeTimers();

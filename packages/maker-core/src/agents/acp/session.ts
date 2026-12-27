@@ -121,6 +121,7 @@ import {
   readAcpCindyRequestUsage,
   type AcpCindyActionRequired,
   type AcpCindyClassifiedError,
+  type AcpCindyError,
   asRecord,
   normalizeAvailableCommandNames,
   normalizeConfigOptions,
@@ -871,6 +872,7 @@ interface ActiveTurn {
   contextSelection: string;
   contextSnapshot?: Pick<UsageSnapshot, 'contextTokens' | 'contextWindow'>;
   settled: boolean;
+  inheritedToolIds?: Set<string>;
   awaitingOpenTools?: boolean;
   awaitingOpenToolsStatus?: string;
   cancelTimer: ReturnType<typeof setTimeout> | null;
@@ -2292,7 +2294,7 @@ export class AcpSession {
       this.inTurnTextIdleTimer = null;
       if (!this.ended && this.turn === turn && !turn.settled && !turn.compaction) {
         this.emit(this.translator.flushPendingText());
-        const waitingStatus = formatAcpAwaitingOpenToolsStatus(this.translator.openTools());
+        const waitingStatus = this.waitingToolStatus(turn);
         if (waitingStatus) {
           turn.awaitingOpenTools = true;
           turn.awaitingOpenToolsStatus = waitingStatus;
@@ -2309,6 +2311,12 @@ export class AcpSession {
     this.inTurnTextIdleTimer = null;
   }
 
+  private waitingToolStatus(turn: ActiveTurn): string | null {
+    return formatAcpAwaitingOpenToolsStatus(
+      this.translator.openTools().filter((tool) => !turn.inheritedToolIds?.has(tool.toolCallId)),
+    );
+  }
+
   private clearAwaitingOpenTools(turn: ActiveTurn | null = this.turn): boolean {
     if (!turn?.awaitingOpenTools) return false;
     turn.awaitingOpenTools = false;
@@ -2318,7 +2326,7 @@ export class AcpSession {
 
   private refreshAwaitingOpenTools(turn: ActiveTurn | null = this.turn): boolean {
     if (!turn?.awaitingOpenTools) return false;
-    const nextWaiting = formatAcpAwaitingOpenToolsStatus(this.translator.openTools());
+    const nextWaiting = this.waitingToolStatus(turn);
     if (!nextWaiting) {
       turn.awaitingOpenTools = false;
       delete turn.awaitingOpenToolsStatus;
@@ -2586,6 +2594,7 @@ export class AcpSession {
     this.clearBackgroundSegmentClose();
     this.clearInTurnTextIdleClose();
     this.clearOpenToolCap();
+    turn.inheritedToolIds = new Set(this.translator.openTools().map((tool) => tool.toolCallId));
     this.turn = turn;
     this.resetTurnChangeCaptureState();
     this.backgroundPermission = null;
@@ -2827,7 +2836,11 @@ export class AcpSession {
     if (error instanceof AcpConnectionClosedError) {
       return this.connectionClosedOutcome(error.info);
     }
-    const classified = error instanceof AcpRpcError ? readAcpCindyError(error.data) : null;
+    const promptQuota429 = error instanceof AcpRpcError && error.method === 'session/prompt'
+      && /^(?:Internal error:\s*)?(?:Quota exceeded:\s*429\b|provider\.quota\s+HTTP 429\b)/i.test(error.peerMessage ?? '');
+    const classified: AcpCindyError | null = error instanceof AcpRpcError
+      ? readAcpCindyError(error.data) ?? (promptQuota429 ? { kind: 'usage-limit' } : null)
+      : null;
     if (classified?.kind === 'action-required' && error instanceof AcpRpcError && error.method === 'session/prompt') {
       logAcpActionRequired(this.logger, classified);
       return {
@@ -2856,6 +2869,7 @@ export class AcpSession {
         reason: classified.kind === 'usage-limit' ? 'acp-usage-limit' : 'acp-overloaded',
         signals: {
           ...acpCindyErrorSignals(classified),
+          ...(classified.kind === 'usage-limit' && promptQuota429 ? { errorStatus: 429 } : {}),
           ...(classified.kind === 'usage-limit' && classified.model ? { model: classified.model } : {}),
           ...(classified.kind === 'usage-limit' && this.providerId ? { providerId: this.providerId } : {}),
         },
@@ -2904,7 +2918,7 @@ export class AcpSession {
 
   private currentRunningStatus(): string {
     if (this.turn?.awaitingOpenTools) {
-      const waiting = formatAcpAwaitingOpenToolsStatus(this.translator.openTools());
+      const waiting = this.waitingToolStatus(this.turn);
       if (waiting) {
         this.turn.awaitingOpenToolsStatus = waiting;
         return waiting;

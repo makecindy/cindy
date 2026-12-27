@@ -281,6 +281,70 @@ describe('useAttachments inline rejections', () => {
     clearDraft(key);
   });
 
+  function screenshot() {
+    const bytes = new Uint8Array([0, 255, 128]);
+    return Object.assign(new Blob([bytes], { type: 'image/png' }), {
+      arrayBuffer: vi.fn(async () => bytes.buffer),
+    });
+  }
+
+  it('keeps pasted screenshots in existing chat history after a transient buffer cache failure', async () => {
+    const sessionId = 'pasted-image-history';
+    const url = `cindy-media://blobs/${'c'.repeat(64)}.png`;
+    const cache = vi.fn().mockRejectedValueOnce(new Error('EPERM')).mockResolvedValue({ url });
+    Object.assign(window.electronAPI, { cacheImageFromBuffer: cache });
+    const image = screenshot();
+    const { result, unmount } = renderHook(() => useAttachments(sessionId));
+    await act(() => result.current.addClipboardImage(image));
+    const payload = buildUserMessageAttachmentPayload(result.current.attachments);
+    const content = stringifyUserContent('', payload.persistImageRefs, payload.persistFileRefs);
+    expect(parseUserContent(content)).toMatchObject({ text: '', images: [{ url, mimeType: 'image/png' }] });
+    expect(buildMakerUserContentBlocks('', [], payload.serializedFiles)).toMatchObject([{ type: 'image', path: url }]);
+    expect(image.arrayBuffer).toHaveBeenCalledOnce();
+    expect(cache).toHaveBeenCalledTimes(2);
+    expect(cache.mock.calls[1]).toEqual(cache.mock.calls[0]);
+    expect(toastWarning).not.toHaveBeenCalled();
+    unmount();
+    clearDraft(sessionId);
+  });
+
+  it('warns once and still sends the screenshot inline if the retry fails', async () => {
+    const sessionId = 'pasted-image-fallback';
+    const cache = vi.fn().mockRejectedValue(new Error('ENOSPC'));
+    Object.assign(window.electronAPI, { cacheImageFromBuffer: cache });
+    const { result, unmount } = renderHook(() => useAttachments(sessionId));
+    await act(() => result.current.addClipboardImage(screenshot()));
+    expect(cache).toHaveBeenCalledTimes(2);
+    const payload = buildUserMessageAttachmentPayload(result.current.attachments);
+    expect(buildMakerUserContentBlocks('', [], payload.serializedFiles)).toMatchObject([
+      { type: 'image', base64: 'AP+A' },
+    ]);
+    expect(payload.persistImageRefs).toEqual([]);
+    expect(toastWarning).toHaveBeenCalledExactlyOnceWith('logic.toasts.attachmentLocalCacheFailed');
+    unmount();
+    clearDraft(sessionId);
+  });
+
+  it('does not restore a screenshot removed during the cache retry', async () => {
+    const sessionId = 'pasted-image-cancel';
+    const retry = deferred<{ url: string }>();
+    const cache = vi.fn().mockRejectedValueOnce(new Error('EPERM')).mockReturnValueOnce(retry.promise);
+    const cleanupCachedImages = vi.fn(async () => undefined);
+    Object.assign(window.electronAPI, { cacheImageFromBuffer: cache, cleanupCachedImages });
+    const { result, unmount } = renderHook(() => useAttachments(sessionId));
+    let add!: Promise<void>;
+    await act(async () => { add = result.current.addClipboardImage(screenshot()); });
+    expect(cache).toHaveBeenCalledTimes(2);
+    act(() => result.current.removeFile(result.current.pendingImages![0]!.id));
+    const url = `xdt-image://${sessionId}/late.png`;
+    await act(async () => { retry.resolve({ url }); await add; });
+    expect(result.current.attachments).toEqual([]);
+    expect(cleanupCachedImages).toHaveBeenCalledWith([url]);
+    expect(toastWarning).not.toHaveBeenCalled();
+    unmount();
+    clearDraft(sessionId);
+  });
+
   function mockPathCacheFailure(cacheImageFromBuffer: ReturnType<typeof vi.fn>) {
     const readFileForAttachment = vi.fn(async () => ({
       success: true, data: 'AP+A', size: 3, truncated: false,
@@ -313,6 +377,28 @@ describe('useAttachments inline rejections', () => {
     expect(toastWarning).not.toHaveBeenCalled();
     unmount();
     clearDraft(sessionId);
+  });
+
+  it('skips image recovery when the draft is discarded during the fallback read', async () => {
+    const sessionId = 'discard-during-image-read';
+    const cache = vi.fn().mockResolvedValue({ url: 'cindy-media://blobs/late.png' });
+    const read = mockPathCacheFailure(cache);
+    const pending = deferred<Awaited<ReturnType<typeof read>>>();
+    read.mockReturnValueOnce(pending.promise);
+    const { result, unmount } = renderHook(() => useAttachments(sessionId));
+    let add!: Promise<void>;
+    await act(async () => { add = result.current.addFiles(fileListOf([{ name: 'paste.png', size: 3 }])); });
+    expect(read).toHaveBeenCalledOnce();
+    act(() => discardDraft(sessionId));
+    await act(async () => {
+      pending.resolve({ success: true, data: 'AP+A', size: 3, truncated: false });
+      await add;
+    });
+    expect(cache).not.toHaveBeenCalled();
+    expect(result.current.attachments).toHaveLength(0);
+    expect(getDraft(sessionId)?.attachments ?? []).toHaveLength(0);
+    expect(toastWarning).not.toHaveBeenCalled();
+    unmount();
   });
 
   it('keeps the send fallback and warning if buffering also fails', async () => {
@@ -431,7 +517,7 @@ describe('useAttachments inline rejections', () => {
     }
   });
 
-  it('cleans up a cancelled image during buffer recovery', async () => {
+  it('releases the batch and cleans up a cancelled image during buffer recovery', async () => {
     const pending = deferred<{ url: string }>();
     const cache = vi.fn(() => pending.promise);
     mockPathCacheFailure(cache);
@@ -439,12 +525,15 @@ describe('useAttachments inline rejections', () => {
     Object.assign(window.electronAPI, { cleanupCachedImages });
     const { result, unmount } = renderHook(() => useAttachments('cancel-buffer'));
     let add!: Promise<void>;
-    await act(async () => { add = result.current.addFiles(fileListOf([{ name: 'paste.png', size: 3 }])); });
+    await act(async () => {
+      add = result.current.addFiles(fileListOf([{ name: 'paste.png', size: 3 }, { name: 'doc.pdf', size: 10 }]));
+    });
     expect(cache).toHaveBeenCalledOnce();
-    act(() => result.current.removeFile(result.current.pendingImages![0]!.id));
+    await act(async () => { result.current.removeFile(result.current.pendingImages![0]!.id); });
+    expect(result.current.attachments.map(file => file.name)).toEqual(['doc.pdf']);
     const url = 'xdt-image://cancel-buffer/late.png';
     await act(async () => { pending.resolve({ url }); await add; });
-    expect(result.current.attachments).toEqual([]);
+    expect(result.current.attachments.map(file => file.name)).toEqual(['doc.pdf']);
     expect(cleanupCachedImages).toHaveBeenCalledWith([url]);
     unmount();
     clearDraft('cancel-buffer');
