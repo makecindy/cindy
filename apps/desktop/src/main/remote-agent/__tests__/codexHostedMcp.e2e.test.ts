@@ -141,8 +141,13 @@ describe.skipIf(!fs.existsSync(CODEX) || !fs.existsSync(RG) || process.platform 
       (index) => mcpCall('bridged', index),
     ];
     const agent = new CodexAgent(hostDeps());
+    const checkHostedReserve = vi.fn(async () => 'ok' as const);
     const host = createRemoteAgentHost({
-      checkHostedReserve: async () => 'ok' as const,
+      checkHostedReserve,
+      providerAccess: {
+        resolve: async (kind, model) => kind === 'codex' && model === 'gpt-5.5' ? 'fixture' : null,
+        isAllowed: (providerId) => providerId === 'fixture',
+      },
       isAgentAvailable: (kind) => kind === 'codex',
       startHosted: (input) => agent.startSession(hostedStartOptions(input)),
       isControllerAuthorized: () => true,
@@ -189,6 +194,9 @@ describe.skipIf(!fs.existsSync(CODEX) || !fs.existsSync(RG) || process.platform 
     agent.dispose?.();
     host.dispose();
 
+    expect(checkHostedReserve).toHaveBeenCalledWith(expect.objectContaining({
+      controller: 'controller-1', kind: 'codex', model: 'gpt-5.5', providerId: 'fixture',
+    }));
     const { input } = JSON.parse(bodies.at(-1)!) as { input: Array<{ type: string; output?: unknown }> };
     const outputs = input.filter((item) => item.type === 'function_call_output').map((item) => JSON.stringify(item.output));
     expect(/- release-notes: /.test(bodies[0])).toBe(true);
