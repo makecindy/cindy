@@ -68,7 +68,11 @@ export default {
       await page.locator('[data-bot-group-message-id="m200"]').waitFor();
       assert.equal(await page.locator('[data-bot-group-message-id="m1199"]').count(), 0);
       await timeline.evaluate(el => { el.scrollTop = el.scrollHeight; });
-      await page.locator('[data-bot-group-message-id="m299"]').waitFor({ state: 'attached' });
+      await page.waitForFunction(() => Array.from(document.querySelectorAll('[data-testid="bot-group-timeline"] [data-bot-group-message-id]'))
+        .some(row => /^m2[5-9]\d$/.test(row.dataset.botGroupMessageId)));
+      const pageEnd = timeline.locator('[data-bot-group-message-id="m299"]');
+      if (!await pageEnd.count()) await timeline.evaluate(el => { el.scrollTop = el.scrollHeight; });
+      await pageEnd.waitFor({ state: 'attached' });
       await page.getByRole('button', { name: await ui.t('chat.jumpToBottom'), exact: true }).click();
       await page.locator('[data-bot-group-message-id="m1199"]').waitFor();
       assert.ok(await timeline.evaluate(el => Math.abs(el.scrollHeight - el.scrollTop - el.clientHeight) < 2));

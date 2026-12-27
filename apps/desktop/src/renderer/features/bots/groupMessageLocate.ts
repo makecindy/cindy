@@ -92,6 +92,7 @@ export function locateGroupMessage(
       && event.target.closest('input, textarea, [contenteditable="true"]'))) stopCorrection();
   };
   const correct = () => {
+    if (mayScroll && options?.isFollowing?.()) stopCorrection();
     const current = [...scroller.querySelectorAll<HTMLElement>('[data-bot-group-message-id]')]
       .find(element => element.dataset.botGroupMessageId === row.dataset.botGroupMessageId);
     const currentOverlay = current?.querySelector<HTMLElement>('[data-group-locate-highlight]');
@@ -111,14 +112,10 @@ export function locateGroupMessage(
   };
   const holdPosition = () => {
     if (!mayScroll || typeof ResizeObserver === 'undefined') return;
-    const keep = () => {
-      if (options?.isFollowing?.()) stopCorrection();
-      else correct();
-    };
     observer = new ResizeObserver(() => {
-      keep();
+      correct();
       cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(keep);
+      if (mayScroll) frame = requestAnimationFrame(correct);
     });
     observer.observe(scroller);
     for (const content of scroller.children) observer.observe(content);
@@ -132,7 +129,6 @@ export function locateGroupMessage(
   scroller.addEventListener('pointerdown', stopCorrection, { once: true });
   scroller.addEventListener('wheel', stopCorrection, { once: true });
   scroller.ownerDocument.addEventListener('keydown', stopOnScrollKey, true);
-  let timer: ReturnType<typeof setTimeout>;
   const release = () => {
     clearTimeout(timer);
     cancelAnimationFrame(frame);
@@ -143,7 +139,7 @@ export function locateGroupMessage(
     if (overlay) overlay.hidden = true;
     if (activeFlashes.get(scroller) === release) activeFlashes.delete(scroller);
   };
+  const timer = setTimeout(release, GROUP_LOCATE_FLASH_MS);
   activeFlashes.set(scroller, release);
-  timer = setTimeout(release, GROUP_LOCATE_FLASH_MS);
   return true;
 }
