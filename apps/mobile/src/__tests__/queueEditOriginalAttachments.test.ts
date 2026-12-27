@@ -24,7 +24,7 @@ import { acquireQueueEditLock, commitQueueEdit, releaseQueueEditLockAfter } from
 import type { QueuedRemoteMessage, RemoteSerializedAttachment, RemoteSession } from '@/session/types';
 
 const page = ts.createSourceFile(
-  'session.tsx', readFileSync('app/sessions/[sessionId].tsx', 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX,
+  'session.tsx', readFileSync('app/sessions/[sessionId].tsx', 'utf8').replaceAll('\r\n', '\n'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX,
 );
 const callbacks = new Map<string, string>();
 const names = new Set([
