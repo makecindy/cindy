@@ -29009,16 +29009,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!inputCoordinator.hasPendingQueueItem(sid, cid)) {
         return inputCoordinator.getProjection(sid);
       }
+      const uploaders = getDeviceLinkInvokeContext()?.sharedTask
+        ? undefined
+        : inputCoordinator.getQueuedDirectAttachmentDevices(sid, cid);
       const materialized = await materializeQueuedOssAttachmentsDeferred(
         sid,
         parsed,
-        {
-          peerDeviceId: attachmentPeer(
-            getDeviceLinkInvokeContext()?.sharedTask ? undefined : inputCoordinator.getQueuedDirectAttachmentDevices(sid, cid),
-            remote ? getDeviceLinkInvokeContext()?.controllerDeviceId : undefined,
-          ),
-          ...(remote ? {} : { reportMissingSource: true }),
-        },
+        remote
+          ? { peerDeviceId: attachmentPeer(uploaders, getDeviceLinkInvokeContext()?.controllerDeviceId) }
+          : { peerDeviceId: attachmentPeer(uploaders, undefined), reportMissingSource: true },
       );
       const attachmentOwnerId = registerQueuedAttachmentOwnership(
         sid,

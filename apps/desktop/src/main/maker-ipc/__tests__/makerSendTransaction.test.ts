@@ -4946,6 +4946,15 @@ describe('maker SEND transaction', () => {
       expect(h.delivered).toEqual([]);
     });
 
+    it('names a deleted local file when the edit is made on this computer', async ({ onTestFinished }) => {
+      const h = await queuedPhoneImage(onTestFinished);
+      const missing = path.join(os.tmpdir(), 'cindy-edit-image-missing', 'gone.png');
+      const edited = h.message('phone-image', missing, 'Swap');
+      await expect(h.edit().updateContent(h.sid, edited)).rejects.toMatchObject({ code: 'ATTACHMENT_SOURCE_UNAVAILABLE' });
+      await expect(h.edit(laptop).updateContent(h.sid, edited)).rejects.toMatchObject({ code: 'DEVICE_LINK_MEDIA_TRANSFER_FAILED' });
+      expect(h.pending()).toMatchObject({ text: 'Look', files: [{ url: h.ref }] });
+    });
+
     it('refuses to add an image another device uploaded while editing', async ({ onTestFinished }) => {
       const h = await queuedPhoneImage(onTestFinished);
       const other = await h.upload();
