@@ -131,9 +131,8 @@ export function PluginPage({
   const delivery = useRef(0);
   focusedRef.current = focused;
   const rendered = useRef(false);
-  const send = useCallback(
+  const postToPage = useCallback(
     (value: unknown) => {
-      if (!rendered.current) return;
       webview.current?.postMessage(
         JSON.stringify({
           ...(value as Record<string, unknown>),
@@ -143,6 +142,9 @@ export function PluginPage({
     },
     [],
   );
+  const send = useCallback((value: unknown) => {
+    if (rendered.current) postToPage(value);
+  }, [postToPage]);
   const request = useRef<
     (<T>(action: string, input?: Record<string, unknown>) => Promise<T>) | null
   >(null);
@@ -295,12 +297,14 @@ export function PluginPage({
               poll.posted();
           });
         }
+        const bound = () => current() && documentRef.current === document && request.current === call;
         loadedCallback.current?.(
           badgeUpdates === true && surface === "panel" && typeof badgeAlerts === "boolean"
             ? {
                 pageId: document.pageId,
                 enabled: badgeAlerts,
-                current: () => visible() && documentRef.current === document && request.current === call,
+                bound,
+                current: () => visible() && bound(),
                 write: (enabled) => call<{ enabled: boolean }>("badge-alerts", { enabled }),
               }
             : undefined,
@@ -478,9 +482,9 @@ export function PluginPage({
     )
       return;
     const current = () =>
-      request.current === call && documentRef.current?.pageId === pageId;
+      content.current() && request.current === call && documentRef.current?.pageId === pageId;
     const reply = (value: unknown) => {
-      if (current()) send(value);
+      if (current()) postToPage(value);
     };
     try {
       if (message.type === "draft:get" || message.type === "draft:set") {

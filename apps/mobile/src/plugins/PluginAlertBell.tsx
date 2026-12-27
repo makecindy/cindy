@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef } from "react";
 import { ActivityIndicator, Alert, Pressable, StyleSheet } from "react-native";
 import { Bell, BellOff } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
@@ -17,21 +17,27 @@ async function allowed() {
   return (await Notifications.getPermissionsAsync()).status === "granted";
 }
 
-export function PluginAlertBell({ control }: { control: PluginAlertControl }) {
+export type PluginAlertStatus = { enabled: boolean; busy: boolean };
+
+export function PluginAlertBell({ control, status, onChange }: {
+  control: PluginAlertControl;
+  status: PluginAlertStatus;
+  onChange(status: PluginAlertStatus): void;
+}) {
   const { t } = useTranslation();
   const { colors } = useTheme();
-  const [enabled, setEnabled] = useState(control.enabled);
-  const [busy, setBusy] = useState(false);
+  const { enabled, busy } = status;
   const writing = useRef(false);
   const Icon = enabled ? Bell : BellOff;
   const save = async (next: boolean) => {
-    if (writing.current || !control.current()) return;
-    setBusy(true);
+    if (busy || writing.current || !control.current()) return;
     writing.current = true;
+    let confirmed = enabled;
+    onChange({ enabled, busy: true });
     try {
       const result = await updatePluginAlert(control, next, allowed);
+      if (result === "saved") confirmed = next;
       if (!control.current()) return;
-      if (result === "saved") setEnabled(next);
       if (result === "denied")
         Alert.alert(
           t("settings.notifications.taskDone"),
@@ -44,7 +50,7 @@ export function PluginAlertBell({ control }: { control: PluginAlertControl }) {
         );
     } finally {
       writing.current = false;
-      setBusy(false);
+      onChange({ enabled: confirmed, busy: false });
     }
   };
   const choose = () => {

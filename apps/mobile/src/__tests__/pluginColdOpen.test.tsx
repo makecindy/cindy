@@ -88,11 +88,12 @@ it("warms an empty renderer in parallel, rejects a stale open, and polls only fo
   const host = document.createElement("div"),
     root = createRoot(host);
   const loaded = vi.fn<(opt?: PluginAlertControl) => void>();
-  const render = (pluginId: string) =>
+  const render = (pluginId: string, visible = true) =>
     root.render(
       createElement(PluginPage, {
         deviceId: "host",
         pluginId,
+        visible,
         surface: "panel",
         onLoaded: loaded,
         onTask: vi.fn(),
@@ -173,6 +174,14 @@ it("warms an empty renderer in parallel, rejects a stale open, and polls only fo
       pageId: "next-lease",
       enabled: true,
     });
+    await act(async () => render("next", false));
+    expect(choice.current()).toBe(false);
+    expect(choice.bound()).toBe(true);
+    await act(async () => render("next"));
+    expect(choice.current()).toBe(true);
+    expect(calls("open:panel")).toHaveLength(2);
+    await act(async () => render("replacement"));
+    expect(choice.bound()).toBe(false);
   } finally {
     await act(async () => root.unmount());
     vi.useRealTimers();

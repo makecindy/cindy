@@ -7,6 +7,7 @@ describe("explicit phone choice", () => {
     pageId: "page",
     enabled: false,
     current: () => true,
+    bound() { return this.current(); },
     write: vi.fn(async (enabled: boolean) => ({ enabled })),
   });
   it("requires both permissions to enable and never blocks disabling", async () => {
