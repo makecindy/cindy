@@ -570,6 +570,44 @@ describe('orca remote worker host', () => {
     await expect(host.archive(fresh)).rejects.toThrow(/^\[UNSUPPORTED_CAPABILITY\] 请更新供应电脑上的 Cindy 后重试归档。$/);
   });
 
+  it.each([
+    ['ACCESS_REVOKED', 'current', /^\[UNSUPPORTED_CAPABILITY\] 未获准访问供应电脑（Provider PC）或对方已关闭远程控制，无法确认 Worker 已停止，Worker 已保留。请先检查供应电脑（Provider PC）的远程访问设置后重试归档。$/],
+    ['REMOTE_DISABLED', 'current', /^\[UNSUPPORTED_CAPABILITY\] 未获准访问供应电脑（Provider PC）或对方已关闭远程控制，无法确认 Worker 已停止，Worker 已保留。请先检查供应电脑（Provider PC）的远程访问设置后重试归档。$/],
+    ['DEVICE_LINK_ACCESS_REVOKED', 'previous', /^\[UNSUPPORTED_CAPABILITY\] 未获准访问先前的供应电脑（Old PC）或对方已关闭远程控制，无法确认 Worker 已停止，Worker 已保留。请先检查先前的供应电脑（Old PC）的远程访问设置后重试归档。$/],
+    ['REMOTE_AGENT_ACCESS_DENIED', 'current', /^\[UNSUPPORTED_CAPABILITY\] 未获准访问供应电脑（Provider PC）或对方已关闭远程控制，无法确认 Worker 已停止，Worker 已保留。请先检查供应电脑（Provider PC）的远程访问设置后重试归档。$/],
+    ['REMOTE_AGENT_ACCOUNT_CHANGED', 'current', /^\[UNSUPPORTED_CAPABILITY\] 供应电脑（Provider PC）上的账号已变更，无法确认 Worker 已停止，Worker 已保留。请确认两台电脑登录同一账号后重试归档。$/],
+  ] as const)('reports %s from the %s provider as unauthorized or account changed instead of generic or outdated', async (code, which, expected) => {
+    const { host, deps, sessions } = setup();
+    await host.open(request);
+    deps.liveAgentDeviceId = () => 'dev-xdpc';
+    deps.deviceDisplayName = deviceId => deviceId === 'dev-xdpc' ? 'Provider PC' : 'Old PC';
+    deps.closeRuntime = vi.fn(async () => undefined);
+    const makeInvoke = (deviceId: string) => remoteAgentInvoker(deviceId, async (_target, _channel, args) => {
+      const payload = (args as unknown[])[0] as { runId?: string };
+      if ((which === 'current' && !payload.runId) || (which === 'previous' && deviceId === 'dev-xdpc')) {
+        return { ok: true, result: { sessionId: request.sessionId, runId: 'run-1' } };
+      }
+      return {
+        ok: false,
+        error: code.startsWith('REMOTE_AGENT_')
+          ? { code: 'IPC_ERROR', message: `[${code}] denied` }
+          : { code, message: 'denied' },
+      };
+    });
+    deps.providerArchive = vi.fn(async (deviceId, sessionId, runId) =>
+      makeInvoke(deviceId)([{ op: 'worker-archive', sessionId, ...(runId ? { runId } : {}), acceptsArchiveReasons: true }]));
+    if (which === 'previous') {
+      sessions.get(request.sessionId)!.orcaRemoteLead!.previousProviderDevices = ['A'];
+      deps.previousProviderReceipt = vi.fn(async (deviceId, sessionId) =>
+        makeInvoke(deviceId)([{ op: 'worker-archive', sessionId, acceptsArchiveReasons: true }]));
+    }
+    const pinned = await host.archive({ sessionId: request.sessionId, prepare: true });
+    await expect(host.archive(pinned)).rejects.toThrow(expected);
+    await expect(host.archive(pinned)).rejects.not.toThrow(/更新/);
+    expect(deps.closeRuntime).not.toHaveBeenCalled();
+    expect(deps.writeRemoteLead).not.toHaveBeenCalled();
+  });
+
   it('archives a Worker whose current provider run ended at startup', async () => {
     const { host, deps } = setup();
     await host.open(request);
