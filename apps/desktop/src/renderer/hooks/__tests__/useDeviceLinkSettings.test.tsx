@@ -140,7 +140,7 @@ describe('useDeviceLinkSettings device control toggles', () => {
   type ToggleResult = Awaited<ReturnType<typeof window.electronAPI.deviceLink.setDeviceControlEnabled>>;
   type TargetChanged = Parameters<typeof window.electronAPI.deviceLink.onControlTargetChanged>[0];
 
-  async function setup() {
+  async function setup(listOnly = false) {
     const calls: ReturnType<typeof deferred<ToggleResult>>[] = [];
     let targetChanged!: TargetChanged;
     const subscribe = () => () => {};
@@ -150,9 +150,12 @@ describe('useDeviceLinkSettings device control toggles', () => {
       return call.promise;
     });
     Object.assign(window, { electronAPI: { deviceLink: {
-      getState: async () => ({
-        remoteControlEnabled: true, keepAwake: false, linkStatus: 'online', connectionIssue: null, standby: false,
-        controlledBy: [], revokedControllers: [], disabledControlDeviceIds: [], unresponsiveDeviceIds: [],
+      getState: vi.fn().mockRejectedValue(new Error('not ready')).mockImplementationOnce(async () => {
+        if (listOnly) throw new Error('not ready');
+        return {
+          remoteControlEnabled: true, keepAwake: false, linkStatus: 'online', connectionIssue: null, standby: false,
+          controlledBy: [], revokedControllers: [], disabledControlDeviceIds: [], unresponsiveDeviceIds: [],
+        };
       }),
       listDevices: async () => ({ devices: [{ deviceId: 'mac', name: 'Mac', controlEnabled: true, isSelf: false }] }),
       setDeviceControlEnabled,
@@ -160,7 +163,7 @@ describe('useDeviceLinkSettings device control toggles', () => {
       onStatusChanged: subscribe, onConnectionIssue: subscribe, onControlledState: subscribe,
       onControlTargetChanged: (callback: TargetChanged) => { targetChanged = callback; return () => {}; },
     } } });
-    const view = renderHook(() => useDeviceLinkSettings());
+    const view = renderHook(({ active }) => useDeviceLinkSettings(active), { initialProps: { active: true } });
     await waitFor(() => expect(view.result.current.devices).toHaveLength(1));
     const toggle = (enabled: boolean) => {
       let done!: Promise<void>;
@@ -175,6 +178,43 @@ describe('useDeviceLinkSettings device control toggles', () => {
     });
     return { ...view, calls, toggle, saved, shown, setDeviceControlEnabled, push: (value: ToggleResult) => targetChanged(value) };
   }
+
+  it.each([
+    { listOnly: false, succeeds: false },
+    { listOnly: true, succeeds: false },
+    { listOnly: false, succeeds: true },
+  ])('reopens during a save when getState fails: listOnly=$listOnly succeeds=$succeeds', async ({ listOnly, succeeds }) => {
+    const f = await setup(listOnly);
+    const done = f.toggle(false);
+    f.rerender({ active: false });
+    await act(async () => { f.rerender({ active: true }); });
+    expect(window.electronAPI.deviceLink.getState).toHaveBeenCalledTimes(2);
+    const pending = f.shown();
+    await act(async () => {
+      if (succeeds) f.calls[0].resolve(f.saved(false));
+      else f.calls[0].reject(new Error('busy'));
+      await done;
+    });
+    expect(f.shown()).toEqual(succeeds
+      ? { disabled: ['mac'], controlEnabled: false }
+      : { disabled: [], controlEnabled: true });
+    expect(pending).toEqual({ disabled: ['mac'], controlEnabled: false });
+    f.unmount();
+  });
+
+  it('keeps a confirmed save when the list requested on reopen answers late', async () => {
+    const f = await setup();
+    const oldList = await window.electronAPI.deviceLink.listDevices();
+    const delayed = deferred<typeof oldList>();
+    vi.spyOn(window.electronAPI.deviceLink, 'listDevices').mockReturnValueOnce(delayed.promise);
+    const done = f.toggle(false);
+    f.rerender({ active: false });
+    f.rerender({ active: true });
+    await act(async () => { f.calls[0].resolve(f.saved(false)); await done; });
+    await act(async () => { delayed.resolve(oldList); });
+    expect(f.shown()).toEqual({ disabled: ['mac'], controlEnabled: false });
+    f.unmount();
+  });
 
   it('keeps the second toggle visible while the first save reports back', async () => {
     const f = await setup();
