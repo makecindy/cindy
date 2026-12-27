@@ -890,6 +890,7 @@ test('real owner domain: expired guests across same-scope handover, stop/start f
   node.state.authenticated = false;
   node.emitBoundary();
   commitVolatileAppSession('cloud', owner, true);
+  node.state.authenticated = true;
   node.emitBoundary();
 
   assert.equal(gen3Exec.current(), false);
