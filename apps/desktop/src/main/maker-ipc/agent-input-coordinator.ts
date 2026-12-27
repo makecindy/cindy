@@ -227,6 +227,7 @@ import {
 const log = createLogger('maker-input-coordinator');
 export const SESSION_REWIND_INPUT_LOCK_ID = 'session-rewind';
 const SESSION_RUNNING_RETRY_DELAY_MS = 250;
+const UNOBSERVED_TERMINAL_GRACE_MS = 3_000;
 const QUEUED_TURN_CHECK_DELAY_MS = 2_000;
 const AUTO_RESUME_SESSION_RUNNING_RETRY_DELAY_MS = 10_000;
 const MAX_AUTO_RESUME_DISPATCH_ATTEMPTS = 3;
@@ -893,6 +894,7 @@ interface SessionInputState {
   sessionRunningRetryDelayMs: number | null;
   sessionRunningRetryToken: symbol | null;
   staleLiveIdleSinceMs: number | null;
+  staleLiveIdleDelayMs: number;
   fencedStaleTerminal: { instanceId: string; generation: number } | null;
   suppressedTerminalError: {
     instanceId: string;
@@ -927,6 +929,8 @@ interface PendingAutoResumeRecovery {
   autoResumeInfo: AutoResumeInfo | null;
   attemptToken: number | null;
 }
+
+type InputBoundary = Pick<SessionInputState, 'generation' | 'clearBoundaryMs' | 'fencedStaleTerminal'>;
 
 function createInitialInputState(
   generation = 0,
@@ -988,6 +992,7 @@ function createInitialInputState(
     sessionRunningRetryDelayMs: null,
     sessionRunningRetryToken: null,
     staleLiveIdleSinceMs: null,
+    staleLiveIdleDelayMs: SESSION_RUNNING_RETRY_DELAY_MS,
     fencedStaleTerminal,
     suppressedTerminalError: null,
     credentialSwitchWait: null,
@@ -1495,6 +1500,8 @@ export class AgentInputCoordinator {
 
   private readonly remoteAutoBridgeWaits = new Map<string, () => void>();
   private readonly states = new Map<string, SessionInputState>();
+  private readonly pendingClears = new Map<string, InputBoundary>();
+  private readonly evictedBoundaries = new Map<string, InputBoundary>();
   private readonly closedSessionLru = new Set<string>();
   private static readonly MAX_CLOSED_SESSION_STATES = 256;
   private static readonly DRAIN_BLOCKED_INFO_INTERVAL_MS = 30_000;
@@ -1797,7 +1804,7 @@ export class AgentInputCoordinator {
   }
 
   getProjection(sessionId: string): AgentInputProjection {
-    return this.toProjection(sessionId, this.states.get(sessionId) ?? createInitialInputState());
+    return this.toProjection(sessionId, this.states.get(sessionId) ?? this.initialStateFor(sessionId));
   }
 
   refreshProjection(sessionId: string): void {
@@ -1980,11 +1987,11 @@ export class AgentInputCoordinator {
   }
 
   isGenerationCurrent(sessionId: string, generation: number): boolean {
-    return (this.states.get(sessionId)?.generation ?? 0) === generation;
+    return (this.inputBoundary(sessionId)?.generation ?? 0) === generation;
   }
 
   getClearBoundaryMs(sessionId: string): number | null {
-    return this.states.get(sessionId)?.clearBoundaryMs ?? null;
+    return this.inputBoundary(sessionId)?.clearBoundaryMs ?? null;
   }
 
   observeClearBoundary(sessionId: string, clearedAt: unknown): void {
@@ -5528,12 +5535,28 @@ export class AgentInputCoordinator {
     return locked && editLockId ? { ...projection, editLockId } : projection;
   }
 
-  clearSession(sessionId: string, clearedAt: string | number = Date.now()): AgentInputProjection {
+  confirmClearBoundaryPersisted(sessionId: string, at: number): void {
+    const pending = this.pendingClears.get(sessionId);
+    if (!pending || pending.clearBoundaryMs === null || at < pending.clearBoundaryMs) return;
+    this.pendingClears.delete(sessionId);
+    if (!this.states.has(sessionId)) this.rememberEvictedBoundary(sessionId, pending);
+  }
+
+  clearSession(
+    sessionId: string,
+    clearedAt: string | number = Date.now(),
+    options?: { persistencePending?: boolean },
+  ): AgentInputProjection {
     this.deps.noteSessionClearBoundary?.(sessionId, clearedAt);
     const prev = this.getState(sessionId);
     this.revokeOwnerManualCompanionFailover(prev);
     this.supersedePendingAutoResumeRecoveries(sessionId);
     const clearBoundaryMs = nextSessionClearBoundary(prev.clearBoundaryMs, clearedAt);
+    if (options?.persistencePending) {
+      this.pendingClears.set(sessionId, {
+        generation: prev.generation + 1, clearBoundaryMs, fencedStaleTerminal: prev.fencedStaleTerminal,
+      });
+    }
     this.clearAbortReconcileRetry(prev);
     this.clearSessionRunningRetry(prev);
     this.clearCredentialSwitchWait(prev);
@@ -5560,7 +5583,7 @@ export class AgentInputCoordinator {
     sessionId: string,
     meta?: { sessionTurnGeneration?: number; sessionInstanceId?: string },
   ): boolean {
-    return isMatchingFencedStaleTerminal(this.states.get(sessionId)?.fencedStaleTerminal ?? null, meta);
+    return isMatchingFencedStaleTerminal(this.inputBoundary(sessionId)?.fencedStaleTerminal ?? null, meta);
   }
 
   noteSuppressedTerminalError(
@@ -6252,6 +6275,7 @@ export class AgentInputCoordinator {
       this.closedSessionLru.delete(candidateId);
       const candidateState = this.states.get(candidateId);
       if (!candidateState || !this.canEvictClosedSessionState(candidateId, candidateState)) continue;
+      this.rememberEvictedBoundary(candidateId, candidateState);
       this.states.delete(candidateId);
       this.restoredQueueSessions.delete(candidateId);
       this.restoreAttempted.delete(candidateId);
@@ -6313,11 +6337,36 @@ export class AgentInputCoordinator {
     state.steerBlockedDrainContext = null;
   }
 
+  private rememberEvictedBoundary(sessionId: string, state: InputBoundary): void {
+    const { generation, clearBoundaryMs, fencedStaleTerminal } = state;
+    if (generation === 0 && !fencedStaleTerminal) return;
+    const boundary = { generation, clearBoundaryMs, fencedStaleTerminal };
+    if (this.pendingClears.has(sessionId)) {
+      this.pendingClears.set(sessionId, boundary);
+      return;
+    }
+    this.evictedBoundaries.set(sessionId, boundary);
+    if (this.evictedBoundaries.size > AgentInputCoordinator.MAX_CLOSED_SESSION_STATES) {
+      const oldest = this.evictedBoundaries.keys().next().value;
+      if (oldest !== undefined) this.evictedBoundaries.delete(oldest);
+    }
+  }
+
+  private inputBoundary(sessionId: string): InputBoundary | undefined {
+    return this.states.get(sessionId) ?? this.pendingClears.get(sessionId) ?? this.evictedBoundaries.get(sessionId);
+  }
+
+  private initialStateFor(sessionId: string): SessionInputState {
+    const boundary = this.inputBoundary(sessionId);
+    return createInitialInputState(boundary?.generation, boundary?.clearBoundaryMs, boundary?.fencedStaleTerminal);
+  }
+
   private getState(sessionId: string): SessionInputState {
     this.closedSessionLru.delete(sessionId);
     let state = this.states.get(sessionId);
     if (!state) {
-      state = createInitialInputState();
+      state = this.initialStateFor(sessionId);
+      this.evictedBoundaries.delete(sessionId);
       this.states.set(sessionId, state);
     }
     return state;
@@ -6799,6 +6848,13 @@ export class AgentInputCoordinator {
     return this.deps.isTurnRunning(sessionId) === true;
   }
 
+  private staleLiveIdleDelayMs(sessionId: string): number {
+    return this.deps.isLiveSessionPresent?.(sessionId) === true &&
+      this.readObservedCurrentTurnTerminal(sessionId)?.kind === 'none'
+      ? UNOBSERVED_TERMINAL_GRACE_MS
+      : SESSION_RUNNING_RETRY_DELAY_MS;
+  }
+
   private canRecoverLeftoverActiveTurnError(
     sessionId: string,
     state: SessionInputState,
@@ -6848,10 +6904,12 @@ export class AgentInputCoordinator {
       return false;
     }
 
-    if (state.staleLiveIdleSinceMs == null) {
+    const delayMs = this.staleLiveIdleDelayMs(sessionId);
+    if (state.staleLiveIdleSinceMs == null || state.staleLiveIdleDelayMs !== delayMs) {
       state.staleLiveIdleSinceMs = Date.now();
+      state.staleLiveIdleDelayMs = delayMs;
     }
-    if (Date.now() - state.staleLiveIdleSinceMs < SESSION_RUNNING_RETRY_DELAY_MS) {
+    if (Date.now() - state.staleLiveIdleSinceMs < delayMs) {
       return false;
     }
 

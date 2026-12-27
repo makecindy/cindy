@@ -165,6 +165,7 @@ export function readAgentHandoffHistoryPage(
     before?: HistoryCursor;
     detectTruncation?: boolean;
     client?: DbClient;
+    assertCurrent?: () => void;
   },
 ): Promise<{ messages: AgentHandoffHistoryRow[]; complete: boolean; overflowCursor?: HistoryCursor }> {
   return readHistoryPage(sessionId, options);
@@ -422,7 +423,7 @@ export async function readLatestVisibleLeadGuest(db: HistoryDb, sessionId: strin
 
 async function readHistoryPage(
   sessionId: string,
-  { limit, role, after, before, detectTruncation, allowOrcaLeadInheritance, client, ownerEpoch }: {
+  { limit, role, after, before, detectTruncation, allowOrcaLeadInheritance, client, ownerEpoch, assertCurrent }: {
     limit: number | null;
     role?: HistoryRole;
     after?: HistoryCursor;
@@ -430,12 +431,15 @@ async function readHistoryPage(
     detectTruncation?: boolean;
     allowOrcaLeadInheritance?: boolean;
     client?: DbClient;
+    assertCurrent?: () => void;
     ownerEpoch?: number;
   },
 ): Promise<{ messages: AgentHandoffHistoryRow[]; complete: boolean; overflowCursor?: HistoryCursor; orcaLeadRevocation?: OrcaLeadRevocation }> {
   const dbClient = client ?? getDbClient();
   const db = dbClient.drizzle;
+  assertCurrent?.();
   const [sessRow] = await readHistorySession(db, sessionId);
+  assertCurrent?.();
   const afterWatermark =
     after === undefined
       ? undefined
@@ -502,6 +506,7 @@ async function readHistoryPage(
     .orderBy(desc(role === 'authorization' ? authorityTime : messages.createdAt), desc(messageRowid));
   const checkOverflow = (detectTruncation === true || role === 'replay') && limit !== null;
   const rows = await (limit === null ? query : query.limit(checkOverflow ? limit + 1 : limit));
+  assertCurrent?.();
   const complete = !checkOverflow || limit === null || rows.length <= limit;
   const overflow = complete ? undefined : rows.pop();
   let orderedRows = rows.reverse();
@@ -524,8 +529,10 @@ async function readHistoryPage(
       const read = (range: SQL | undefined, count: number) => db.select(selectColumns).from(messages)
         .where(and(historyScope, filter, range)).orderBy(desc(messages.createdAt), desc(messageRowid)).limit(count);
       const tied = await read(and(eq(messages.createdAt, cursor.createdAt), lt(messageRowid, cursor.rowid)), size);
+      assertCurrent?.();
       if (tied.length === size) return tied;
       const previous = await read(lt(messages.createdAt, cursor.createdAt), size - tied.length);
+      assertCurrent?.();
       return [...tied, ...previous];
     };
     const hasAnswerDelivery = orderedRows.some(row => row.role === 'user' && isAnsweredAsyncQuestionClientId(row.clientId));
@@ -540,6 +547,7 @@ async function readHistoryPage(
         .orderBy(sql`created_at DESC, rowid DESC`)
         .limit(decisionLimit)
       : [];
+    assertCurrent?.();
     const decisionFloor = earlier.length === decisionLimit ? earlier[decisionLimit - 1] : undefined;
     const seededErrors = decisionFloor ? [] : earlier.filter(row => row.role === 'error');
     const deliveredQuestionIds = before && hasDirectInput && hasAnswerDelivery ? orderedRows.flatMap(row => {
@@ -557,6 +565,7 @@ async function readHistoryPage(
       createdAt: sql<number | null>`min(${messages.createdAt})`,
       hasSwitch: sql<number>`exists(select 1 from ${messages} where ${olderScope} and ${boundaryRolePredicate()} and ${messages.role} = 'agent_switch')`,
     }).from(messages).where(acceptedScope);
+    assertCurrent?.();
     if (oldestCard && oldestCard.createdAt !== null) {
       let refusalBoundary: HistoryCursor | undefined;
       let cursor = earliest;
@@ -574,6 +583,7 @@ async function readHistoryPage(
       const accepted = await db.select(selectColumns).from(messages)
         .where(and(acceptedScope, refusalBoundary && newerThan(refusalBoundary)))
         .orderBy(desc(authorityTime), desc(messageRowid)).limit(200);
+      assertCurrent?.();
       earlier.push(...accepted);
     }
     const batchSize = 32;
@@ -641,6 +651,7 @@ async function readHistoryPage(
                   and(gt(authorityTime, messages.createdAt), gte(authorityTime, candidate.createdAt)),
                   laterAnswerDelivery ? eq(messages.role, 'ask_user') : undefined)))
               .limit(1);
+            assertCurrent?.();
             if (missingDecision) break;
           }
           earlier.push(candidate);
@@ -677,6 +688,7 @@ async function readHistoryPage(
           )
           SELECT point_rowid FROM adjacent WHERE is_boundary = 1 AND previous_boundary = 0
         )`));
+      assertCurrent?.();
       orderedRows = [...uniqueEarlier, ...boundaries, ...orderedRows]
         .sort((a, b) => a.createdAt - b.createdAt || a.rowid - b.rowid);
     } else orderedRows = [...uniqueEarlier, ...orderedRows];
@@ -715,8 +727,10 @@ async function readHistoryPage(
       }
     }
     if (allowLegacyHistory && missingRefusedUserIds.size > 0) {
+      assertCurrent?.();
       const starts = await db.select(selectColumns).from(messages)
         .where(and(scope, eq(messages.role, 'user'), isNull(messages.agentMeta), inArray(messages.clientId, [...missingRefusedUserIds])));
+      assertCurrent?.();
       const refusedUsers = starts.filter(row => {
         const text = row.content.trimStart();
         if (!text || text.startsWith('{') || text.startsWith('[') || isRemoteExecBackgroundWakeupClientId(row.clientId)
@@ -733,9 +747,11 @@ async function readHistoryPage(
       .map(row => [row.clientId, { createdAt: row.createdAt, rowid: row.rowid }]));
     const missingStartIds = [...new Set(refusedUserBySwitch.values())].filter(id => !userStarts.has(id));
     if (missingStartIds.length > 0) {
+      assertCurrent?.();
       const starts = await db.select({ clientId: messages.clientId, createdAt: messages.createdAt, rowid: messageRowid })
         .from(messages)
         .where(and(eq(messages.sessionId, sessionId), inArray(messages.role, ['user', 'message_tombstone']), inArray(messages.clientId, missingStartIds)));
+      assertCurrent?.();
       for (const start of starts) userStarts.set(start.clientId, { createdAt: start.createdAt, rowid: start.rowid });
     }
     const rowStarts = new Map(orderedRows.map(row => [row.clientId, { createdAt: row.createdAt, rowid: row.rowid }]));
@@ -781,6 +797,7 @@ async function readHistoryPage(
   if (role === 'authorization' && !after && !before && allowOrcaLeadInheritance !== false) {
     const worker = ownerEpoch === undefined ? null : await readActiveOrcaWorkerAuthorizationLink(db, sessionId);
     const leadSessionId = ownerEpoch === undefined ? await readActiveOrcaLeadSessionId(db, sessionId) : worker?.leadSessionId;
+    assertCurrent?.();
     if (leadSessionId) {
       const leadPage = await readHistoryPage(leadSessionId, {
         limit,
@@ -788,6 +805,7 @@ async function readHistoryPage(
         detectTruncation,
         allowOrcaLeadInheritance: false,
         client: dbClient,
+        assertCurrent,
       });
       if (leadPage.messages.length > 0 || !leadPage.complete) {
         const merged = [
