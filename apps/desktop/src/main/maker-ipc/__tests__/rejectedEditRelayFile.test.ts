@@ -84,10 +84,12 @@ async function queuedRelayImage(onTestFinished: (cleanup: () => Promise<void>) =
     removeRemote: async (key: string) => { relay.delete(key); },
   });
   const delivered: Buffer[][] = [];
+  const beforeSend = vi.fn(async () => {});
   let busy = true;
   const steerToAgent = vi.fn(async () => {});
   const queue = new AgentInputCoordinator({
     sendToAgent: async (id, message, _createOpts, sendOpts) => {
+      await beforeSend();
       const ready = await normalizer.materializeDirectSendOssAttachments(id, message, sendOpts);
       const { content } = ready.message as { content: Array<{ type: string; path?: string }> };
       delivered.push(await Promise.all(content.flatMap(block => block.type === 'image'
@@ -146,7 +148,7 @@ async function queuedRelayImage(onTestFinished: (cleanup: () => Promise<void>) =
   const pending = () => queue.getProjection(sid).pendingQueue;
   expect(pending()[0]?.files?.[0]?.url).toBe(ref);
   return {
-    queue, relay, upload, staged, message, edit, pending, delivered, steerToAgent, ref,
+    queue, relay, upload, staged, message, edit, pending, delivered, beforeSend, steerToAgent, ref,
     steer: () => createInputSteerHarness(queue, { remote: false }).steer({}, sid, pending()[0]!, { removeFromQueue: true }),
     finishTurn: async () => {
       busy = false;
@@ -200,6 +202,38 @@ describe('a queued edit that is not applied', () => {
     expect(h.staged.size).toBe(0);
     await h.finishTurn();
     expect(h.delivered).toEqual([[bytes]]);
+  });
+
+  it('keeps the original image for a row that starts sending while it is being edited', async ({ onTestFinished }) => {
+    const h = await queuedRelayImage(onTestFinished);
+    const downloaded = gate();
+    const resume = gate();
+    const editing = h.edit(h.message(h.ref, 'Look closer'), async item => {
+      downloaded.open();
+      await resume.opened;
+      return item;
+    });
+    await downloaded.opened;
+    const sending = gate();
+    h.beforeSend.mockImplementationOnce(() => sending.opened);
+    const finished = h.finishTurn();
+    await vi.waitFor(() => expect(h.beforeSend).toHaveBeenCalledOnce());
+    expect(h.pending()).toEqual([]);
+    resume.open();
+    await editing;
+    sending.open();
+    await finished;
+    expect(h.delivered).toEqual([[bytes]]);
+  });
+
+  it('removes a relay image uploaded only for the edit that failed', async ({ onTestFinished }) => {
+    const h = await queuedRelayImage(onTestFinished);
+    const added = h.message(h.upload('relay/added.png'));
+    const next = h.message(h.ref);
+    next.files = [...next.files!, { ...added.files![0]!, id: 'added' }];
+    await expect(h.edit(next, async () => { throw new Error('reference lookup failed'); })).rejects.toThrow('reference lookup failed');
+    expect([...h.relay.keys()]).toEqual(['relay/original.png']);
+    expect(h.staged.size).toBe(0);
   });
 
   it('removes the original once an applied edit has its own copy', async ({ onTestFinished }) => {
