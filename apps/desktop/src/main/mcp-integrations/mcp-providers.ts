@@ -3312,8 +3312,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           getActiveAccountScopeKey: activeOwnerScopeKey,
           isAppSessionBoundaryPending,
           getSessionInstanceId: (sessionId) => getTaskActionSession(sessionId)?.instanceId,
-          getInputBoundary: (sessionId) => getTaskActionInputState(sessionId).boundary,
-          getInputKey: (sessionId) => getTaskActionInputState(sessionId).key,
+          getInputState: getTaskActionInputState,
           readChannelScope: (context) => readChannelToolScope(context),
           resolveFeishuPlacement(context) {
             const scope = readChannelToolScope(context);
