@@ -11,6 +11,7 @@ import {
   SENSITIVE_CREDENTIAL_PATH_PATTERNS,
 } from './sensitive-credential-paths.js';
 import { parseShellInputRedirections } from './shell-input-redirections.js';
+import { isShellStartupFileName, shellStartupWriteNeedsConsent } from './shell-startup-guard.js';
 import { isDiscardedWrite, timeOptionConsumesNext, wrapperWrites } from './wrapper-write-options.js';
 
 export { isSensitiveCredentialPath } from './sensitive-credential-paths.js';
@@ -97,6 +98,11 @@ export function reviewAction(
         aliasFirmlinks,
       );
       const workspaceWriteVerdict = opts?.allowWorkspaceWrites === false ? 'prompt' : 'auto-approve';
+      if (shellStartupWriteNeedsConsent(normalizedWriteTargets, {
+        platform: opts?.platform ?? process.platform,
+        evidence: action.resolvedPath === undefined ? 'lexical' : 'host',
+        writableRoots: [...workspaceRoots.slice(0, 1), ...writableRoots, ...resolvedWritableRoots],
+      })) return 'prompt-each-time';
       if (normalizedResolvedTarget !== undefined) {
         if (isProtectedSystemPath(canonicalPath(normalizedResolvedTarget, aliasFirmlinks))) {
           return 'prompt-each-time';
@@ -1968,6 +1974,7 @@ type ShellReviewOptions = {
   platform?: NodeJS.Platform;
   writableRoots?: readonly string[];
   destructivePathResolution?: 'host' | 'unavailable' | 'lexical';
+  startupFileWrites?: Map<string, boolean>;
   gitContentRead?: (read: GitRead) => boolean;
   gitConfigRead?: (read: GitRead) => boolean;
 };
@@ -2162,15 +2169,31 @@ function destructiveTargetNeedsConsent(
   });
 }
 
+function startupFileWriteNeedsConsent(
+  target: string,
+  writableRoots: readonly string[],
+  opts: ShellReviewOptions,
+): boolean {
+  const known = opts.startupFileWrites?.get(target);
+  if (known !== undefined) return known;
+  const evidence = opts.destructivePathResolution ?? 'lexical';
+  const resolvedTarget = evidence === 'host' ? resolveDestructiveTargetPath(target) : null;
+  const needsConsent = shellStartupWriteNeedsConsent(
+    resolvedTarget === null ? [target] : [target, resolvedTarget],
+    { platform: opts.platform ?? process.platform, evidence, writableRoots },
+  );
+  opts.startupFileWrites?.set(target, needsConsent);
+  return needsConsent;
+}
+
 function writeTargetNeedsConsent(
   target: string,
   workspaceRoots: string[],
   opts: ShellReviewOptions,
 ): boolean {
-  if (/[$`{}]/.test(target) || target.startsWith('~')) {
-    return opts.destructivePathResolution === 'host'
-      || opts.destructivePathResolution === 'unavailable';
-  }
+  const reviewsOutsideWorkspace = opts.destructivePathResolution === 'host'
+    || opts.destructivePathResolution === 'unavailable';
+  if (/[$`{}]/.test(target) || target.startsWith('~')) return reviewsOutsideWorkspace;
   if (opts.cwdUnknown && !isAbsolutePath(toForwardSlashes(target))) return true;
   const writableRoots = resolveWritableRoots(workspaceRoots, opts.writableRoots);
   const cwd = opts.cwd ?? workspaceRoots[0] ?? writableRoots[0];
@@ -2182,6 +2205,8 @@ function writeTargetNeedsConsent(
   if (gitWriteNeedsConsent(lexicalTarget, gitEvidence)) return true;
   const matchedRoot = writableRoots.find((root) =>
     isInsideWorkspace(normalizedTarget, [root], aliasFirmlinks));
+  if ((matchedRoot || reviewsOutsideWorkspace)
+    && startupFileWriteNeedsConsent(normalizedTarget, writableRoots, opts)) return true;
   if (!matchedRoot) return false;
   if (opts.destructivePathResolution === 'unavailable') return true;
   if (opts.destructivePathResolution !== 'host') return false;
@@ -2478,6 +2503,7 @@ function systemWriteTargetsInSegment(
   const targets = [
     ...redirectionTargets(segment).map((t) =>
       dynamicRedirectUnprovable && POWERSHELL_DYNAMIC_TARGET.test(t) ? UNPROVABLE_WRITE_TARGET : t),
+    ...copiedStartupFileTargets(tokens, opts.platform ?? process.platform),
     ...(scanPowerShellDotNet ? powerShellDotNetWriteTargets(segment) : []),
     ...argumentWriteTargets(tokens),
     ...copiedGitEntryTargets(tokens),
@@ -2510,6 +2536,18 @@ function systemWriteTargetsInSegment(
       return writeTargetNeedsConsent(v, workspaceRoots, opts);
     });
   });
+}
+
+function copiedStartupFileTargets(tokens: string[], platform: NodeJS.Platform): string[] {
+  const bin = executableName(tokens[0] ?? '');
+  if (!/^(?:cp|mv|ln|install|rsync)$/.test(bin)) return [];
+  const destination = argumentWriteTargets(tokens).at(-1);
+  const operands = positionalOperands(tokens.slice(1));
+  const directory = bin === 'ln' && operands.length === 1 ? '.' : destination;
+  if (directory === undefined || directory === UNPROVABLE_WRITE_TARGET) return [];
+  return operands.map(baseName)
+    .filter((name) => isShellStartupFileName(name, platform))
+    .map((name) => `${directory}/${name}`);
 }
 
 const GLOB_COMPONENT_PLACEHOLDER = '\u0000globpart';
@@ -5242,8 +5280,9 @@ export function isReadOnlyShellInspectionCommand(
 export function classifyShellCommand(
   command: string,
   workspaceRoots: string[],
-  opts: ShellReviewOptions = {},
+  options: ShellReviewOptions = {},
 ): ReviewVerdict {
+  const opts = { ...options, startupFileWrites: options.startupFileWrites ?? new Map<string, boolean>() };
   if (typeof command !== 'string') return 'prompt';
   if (command.length > MAX_AUTO_REVIEW_STATIC_TEXT_CHARS) return 'prompt';
   if (command.trim().length === 0) return 'prompt';
