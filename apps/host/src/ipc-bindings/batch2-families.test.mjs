@@ -445,6 +445,18 @@ test('maker-context-window resolves remote/share sessions from execution device 
     180_000,
     owner,
   );
+  await h.invoke(
+    'maker:model-compaction:set',
+    { agent: 'claude-code', providerId: 'remote-only-provider', modelId: 'claude-remote-1m', agentDeviceId: 'share:sh-1' },
+    80,
+    owner,
+  );
+  await h.invoke(
+    'maker:model-compaction:set',
+    { agent: 'claude-code', providerId: h.claudeProvider.id, modelId: h.claudeModel.id },
+    70,
+    owner,
+  );
 
   h.sqlite.exec(`INSERT INTO sessions(id,agent_kind,provider_id,model,agent_device_id,remote_host_id,status,created_at,updated_at) VALUES
     ('sess-remote','claude-code','remote-only-provider','claude-remote-1m','dev-remote-1',NULL,'active',1,1),
@@ -481,12 +493,13 @@ test('maker-context-window resolves remote/share sessions from execution device 
     const route = await readHostSessionContextWindowRoute(sid, null, resolveBounds, remotePort);
     assert.ok(route);
     assert.equal(route.settledElsewhere, true);
-    const view = projectSessionContextWindow({ ...route, compactionPercent: route.settledElsewhere ? null : 80 });
+    assert.equal(route.compactionPercent, sid === 'sess-share' ? 80 : null);
+    const view = projectSessionContextWindow(route);
     assert.equal(view.available, true);
     assert.equal(view.defaultWindow, 400_000);
     assert.equal(view.maxWindow, 1_000_000);
     assert.deepEqual(view.options.map(o => o.tokens), [400_000, 700_000, 1_000_000]);
-    assert.equal(view.compactionPercent, null);
+    assert.equal(view.compactionPercent, sid === 'sess-share' ? 80 : null);
     assert.deepEqual(resolveSessionContextWindowBudget(view, 'max'), { ok: true, budget: 1_000_000 });
   }
 
@@ -530,6 +543,8 @@ test('maker-context-window resolves remote/share sessions from execution device 
   assert.equal(sshBounds.modelLimit, 180_000);
   assert.equal(localBounds.effectiveWindowsReported, true);
   assert.equal(sshBounds.effectiveWindowsReported, true);
+  assert.equal((await readHostSessionContextWindowRoute('sess-local', null, resolveBounds, remotePort))?.compactionPercent, 70);
+  assert.equal((await readHostSessionContextWindowRoute('sess-ssh', null, resolveBounds, remotePort))?.compactionPercent, 70);
   assert.equal(remoteCalls.length, callsBeforeLocal);
 
   const explicitBounds = await h.invoke('maker:get-context-window-bounds', 'sess-same-name', {

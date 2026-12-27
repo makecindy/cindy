@@ -1,4 +1,5 @@
 import { createIpcError } from '../../shared/ipc-errors.js';
+import type { Logger } from '../logger.js';
 
 export const PLUGIN_RETIREMENT_TIMEOUT_MS = 15_000;
 export const PLUGIN_LIFECYCLE_INVALIDATED = 'PLUGIN_LIFECYCLE_INVALIDATED';
@@ -22,6 +23,12 @@ export interface LocalUpdateProcessWait {
   signal: AbortSignal;
   onTimeout(error: Error, stopCurrent: () => boolean): void;
 }
+export type PluginAdmissionRejectedReason =
+  | 'admission-held'
+  | 'identity-missing'
+  | 'retirement-in-progress'
+  | 'retirement-failed'
+  | 'identity-mismatch';
 export interface PluginRetirementDeps {
   identity(id: string): PluginRunIdentity | null;
   invalidate(id: string): void;
@@ -29,13 +36,17 @@ export interface PluginRetirementDeps {
   scopeOwner?(): string | null;
   timeoutMs?: number;
   onFailed?(id: string): void;
+  log: Pick<Logger, 'warn'>;
 }
 
 export class PluginRetirement {
   private readonly runs = new Map<string, Run>();
   private readonly admissionHolds = new Map<string, Set<symbol>>();
+  private readonly log: Pick<Logger, 'warn'>;
 
-  constructor(private readonly deps: PluginRetirementDeps) {}
+  constructor(private readonly deps: PluginRetirementDeps) {
+    this.log = deps.log;
+  }
 
   holdAdmission(id: string): () => void {
     const holds = this.admissionHolds.get(id) ?? new Set<symbol>();
@@ -49,15 +60,24 @@ export class PluginRetirement {
   }
 
   admit(id: string): string | null {
-    if (this.admissionHolds.has(id)) return PLUGIN_LIFECYCLE_INVALIDATED;
+    if (this.admissionHolds.has(id)) return this.rejectAdmission('admission-held');
     const identity = this.deps.identity(id);
-    if (!identity) return PLUGIN_LIFECYCLE_INVALIDATED;
+    if (!identity) return this.rejectAdmission('identity-missing');
     const key = id;
     const run = this.runs.get(key);
-    if (run && run.state !== 'active' && run.state !== 'retired') return PLUGIN_LIFECYCLE_INVALIDATED;
-    if (run?.state === 'active') return this.matches(run, identity) ? null : PLUGIN_LIFECYCLE_INVALIDATED;
+    if (run && run.state !== 'active' && run.state !== 'retired') {
+      return this.rejectAdmission(run.state === 'failed' ? 'retirement-failed' : 'retirement-in-progress');
+    }
+    if (run?.state === 'active') {
+      return this.matches(run, identity) ? null : this.rejectAdmission('identity-mismatch');
+    }
     this.runs.set(key, { identity, state: 'active', operations: 0, drained: new Set() });
     return null;
+  }
+
+  private rejectAdmission(reason: PluginAdmissionRejectedReason): string {
+    this.log.warn('plugin lifecycle admission rejected', { stage: 'plugin-admission', reason });
+    return PLUGIN_LIFECYCLE_INVALIDATED;
   }
 
   begin(id: string): PluginOperation {

@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "local-themes:remove",
+  "row": "| `local-themes:remove` | invoke | W（外观设置页移除一套已导入的本机主题包主题，更新安装索引并仅清理无引用的包目录；主题目录只由桌面加载，Host 不读） | 两次快照都未注册（按需注册或未走到） | 0 | `local-themes/register.ts` |",
+  "retiredDebt": false
+}

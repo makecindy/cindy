@@ -1,3 +1,6 @@
+import {
+  isOrcaWorkerVendorOptions, ORCA_WORKER_USER_QUESTION_HINT, ORCA_WORKER_USER_QUESTION_NOT_ALLOWED,
+} from '@cindy/maker-shared/session-identity';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
 import { taskModelOptions } from './xdt-helper/taskModelOptions.js';
@@ -285,6 +288,16 @@ export const HELPER_CATEGORY_DESCRIPTIONS: Record<(typeof CATEGORY_ENUM)[number]
   ].join(''),
 };
 
+function helperLocalOnlyNotes(deps: XdtHelperMcpDeps): Partial<Record<(typeof CATEGORY_ENUM)[number], string>> {
+  const note = (scope: string) => `【仅本机】当前宿主尚不支持作为发起端${scope}（其它电脑在线也一样）；重连或升级其它电脑均无效。`;
+  return {
+    ...(deps.hostDiagnostics?.crossDeviceAvailable === false ? { cindy: note('跨电脑查询宿主诊断') } : {}),
+    ...(deps.projectManagement?.crossDeviceAvailable === false ? { control: note('跨电脑操作项目') } : {}),
+    ...(deps.history && !deps.history.remote ? { history: note('跨设备查询历史') } : {}),
+    ...(deps.hostServices?.crossDeviceAvailable === false ? { discovery: note('发现其它电脑') } : {}),
+  };
+}
+
 interface BotMessagingCallbacks {
   sendToUser?(params: { callerSessionId: string; message: string; idempotencyKey: string }): Promise<
     { ok: true; messageId: string; targetSessionId: string; delivered: boolean }
@@ -320,6 +333,7 @@ function registerListToolsEntry(
   shared: SharedXdtHelperBundle,
   sessionCtx: XdtHelperMcpSessionCtx,
   sendToSessionScope: string,
+  localOnlyNotes: Partial<Record<string, string>>,
 ): void {
   const { registry, discoverySurface: allowedSurface, taskOptions } = shared.core;
   server.registerTool(
@@ -393,7 +407,7 @@ function registerListToolsEntry(
               categories: registry.listCategories().filter((c) => (counts[c] ?? 0) > 0).map((c) => ({
                 name: c,
                 tool_count: counts[c] ?? 0,
-                description: (c === 'handoff' ? `给已有任务发消息（含伙伴主对话，${sendToSessionScope}）。` : '') + HELPER_CATEGORY_DESCRIPTIONS[c],
+                description: (c === 'handoff' ? `给已有任务发消息（含伙伴主对话，${sendToSessionScope}）。` : '') + (localOnlyNotes[c] ?? '') + HELPER_CATEGORY_DESCRIPTIONS[c],
               })),
               hint: '用 list_tools({category}) 查看某类目下的工具列表',
             }),
@@ -772,6 +786,7 @@ function createXdtHelperCore(
     registerCreateProjectTool(registry, {
       getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
       createProject: deps.createProject,
+      crossDeviceAvailable: deps.projectManagement?.crossDeviceAvailable,
     });
   }
   if (deps.projectManagement) {
@@ -1242,10 +1257,18 @@ export function createXdtHelperMcpServer(
   const shared = getSharedXdtHelperBundle(deps, Boolean(sessionCtx.remoteHostId));
   const { registry, allowedSurface, discoverySurface, call } = shared.core;
   const scopedCall: HostToolRuntime['call'] = (name, args, signal) =>
-    runWithXdtHelperSessionContext(sessionCtx, () => call(name, args, signal));
+    runWithXdtHelperSessionContext(sessionCtx, async () => {
+      if (shared.questionDefinitions.some(tool => tool.name === name)) {
+        const context = resolveLiziMcpSessionContext(sessionCtx);
+        if (context.sessionId && context.sessionInstanceId && isOrcaWorkerVendorOptions(context.vendorOptions)) {
+          return errorPayload(ORCA_WORKER_USER_QUESTION_NOT_ALLOWED, ORCA_WORKER_USER_QUESTION_HINT);
+        }
+      }
+      return call(name, args, signal);
+    });
   const sendToSessionScope = sessionDeliveryScope(!!deps.sendToRemoteSession, !!deps.sendToSharedTask);
   const sendToSession = shared.sendToSession;
-  registerListToolsEntry(server, shared, sessionCtx, sendToSessionScope);
+  registerListToolsEntry(server, shared, sessionCtx, sendToSessionScope, helperLocalOnlyNotes(deps));
   registerCallToolEntry(server, scopedCall);
 
   const pi = sessionCtx.agentKind === 'pi';
@@ -1288,6 +1311,7 @@ export function createXdtHelperMcpServer(
     const allowed = pi ? undefined : await allowedSurface();
     const context = resolveLiziMcpSessionContext(sessionCtx);
     if (allowed?.categories && !allowed.categories.has('cindy')) return [];
+    if (context.agentKind === 'claude-code' && isOrcaWorkerVendorOptions(context.vendorOptions)) return [];
     return shared.questionDefinitions.flatMap((definition) => {
       const { name } = definition;
       if (!pi && (name === 'ask_user_question_async' ? !supportsAsyncQuestionTool(context)

@@ -11,6 +11,7 @@ import {
   disableDevTerminalMirror,
   flushMainLogSync,
   isBrokenStdioError,
+  isMacConnectAddressUnavailable,
   isTransientNetworkError,
 } from './logger';
 import {
@@ -47,9 +48,9 @@ export interface TransientNetworkErrorTipPayload {
   port?: number;
 }
 
-function broadcastTransientNetworkErrorTip(err: NodeJS.ErrnoException): void {
+function broadcastTransientNetworkErrorTip(err: NodeJS.ErrnoException | TransientNetworkErrorTipPayload): void {
   try {
-    const e = err as unknown as Record<string, unknown>;
+    const e: Partial<TransientNetworkErrorTipPayload> = err;
     const payload: TransientNetworkErrorTipPayload = {
       code: err.code ?? 'UNKNOWN',
     };
@@ -445,10 +446,22 @@ const mainRendererCrashRecoveryStates = new WeakMap<
   Electron.WebContents,
   MainRendererCrashRecoveryState
 >();
+interface MainRendererOomRecoveryState {
+  attempt: number;
+  timestamps: number[];
+  timeout?: NodeJS.Timeout;
+  route?: string;
+  notified?: boolean;
+  pending: boolean;
+}
+const mainRendererOomRecoveryStates = new WeakMap<Electron.WebContents, MainRendererOomRecoveryState>();
+let nextMainRendererOomRecoveryAttempt = 0;
 const MAIN_RENDERER_RELOAD_LIMIT = 2;
 const MAIN_RENDERER_RELOAD_TIMEOUT_MS = 30_000;
 const MAIN_RENDERER_CRASH_WINDOW_MS = 10 * 60 * 1000;
 const MAIN_RENDERER_CRASH_RELOAD_LIMIT = 2;
+const MAIN_RENDERER_OOM_WINDOW_MS = 10 * 60 * 1000;
+const MAIN_RENDERER_OOM_RECOVERY_LIMIT = 2;
 let currentMainRenderer: WeakRef<Electron.WebContents> | undefined;
 let currentMainRendererIsQuitting: (() => boolean) | undefined;
 
@@ -466,6 +479,14 @@ function clearPendingMainRendererCrashReload(contents: Electron.WebContents): vo
   recovery.pending = false;
 }
 
+function clearPendingMainRendererOomRecovery(contents: Electron.WebContents): void {
+  const recovery = mainRendererOomRecoveryStates.get(contents);
+  if (!recovery) return;
+  if (recovery.timeout) clearTimeout(recovery.timeout);
+  recovery.timeout = undefined;
+  recovery.pending = false;
+}
+
 export function trackIsolatedRenderer(contents: Electron.WebContents, description: string): void {
   isolatedRenderers.set(contents, description);
 }
@@ -476,6 +497,7 @@ export function trackMainWindow(window: BrowserWindow, isQuitting: () => boolean
   if (previousMain && previousMain !== contents) {
     clearMainRendererExternalKillRecovery(previousMain);
     clearPendingMainRendererCrashReload(previousMain);
+    clearPendingMainRendererOomRecovery(previousMain);
   }
   mainRenderers.add(contents);
   currentMainRenderer = new WeakRef(contents);
@@ -483,9 +505,32 @@ export function trackMainWindow(window: BrowserWindow, isQuitting: () => boolean
   contents.on?.('did-finish-load', () => {
     clearMainRendererExternalKillRecovery(contents);
     clearPendingMainRendererCrashReload(contents);
+    const oomRecovery = mainRendererOomRecoveryStates.get(contents);
+    if (oomRecovery?.pending && !oomRecovery.notified) {
+      if (oomRecovery.timeout) clearTimeout(oomRecovery.timeout);
+      oomRecovery.timeout = undefined;
+      oomRecovery.pending = false;
+      oomRecovery.notified = true;
+      try {
+        contents.send('main-renderer:oom-recovered', {
+          reason: 'oom',
+          route: oomRecovery.route,
+        });
+      } catch (err) {
+        log.warn('failed to send main renderer OOM recovery state', err);
+      }
+    }
   });
   contents.on?.('did-fail-load', (_event, errorCode, _description, _validatedURL, isMainFrame) => {
     if (isMainFrame !== true || errorCode === -3) return;
+    if (mainRendererOomRecoveryStates.get(contents)?.pending === true) {
+      if (_isDisposing || currentMainRenderer?.deref() !== contents || isQuitting()) {
+        clearPendingMainRendererOomRecovery(contents);
+        return;
+      }
+      shutDownAfterMainRendererOomRecoveryFailure();
+      return;
+    }
     if (mainRendererCrashRecoveryStates.get(contents)?.pending === true) {
       if (_isDisposing || currentMainRenderer?.deref() !== contents || isQuitting()) {
         clearPendingMainRendererCrashReload(contents);
@@ -504,6 +549,7 @@ export function trackMainWindow(window: BrowserWindow, isQuitting: () => boolean
     if (isQuitting() && currentMainRenderer?.deref() === contents) {
       clearMainRendererExternalKillRecovery(contents);
       clearPendingMainRendererCrashReload(contents);
+      clearPendingMainRendererOomRecovery(contents);
       currentMainRenderer = undefined;
       currentMainRendererIsQuitting = undefined;
     }
@@ -511,7 +557,84 @@ export function trackMainWindow(window: BrowserWindow, isQuitting: () => boolean
   window.on('closed', () => {
     clearMainRendererExternalKillRecovery(contents);
     clearPendingMainRendererCrashReload(contents);
+    clearPendingMainRendererOomRecovery(contents);
   });
+}
+
+function shutDownAfterMainRendererOomRecoveryFailure(): void {
+  if (_isDisposing) return;
+  armShutdownHardKillWatchdog();
+  log.error('main renderer OOM safe view did not recover — shutting down reason=oom');
+  void beginShutdown(_quitTimeoutMs, 'render-process-gone:oom').finally(() => {
+    flushMainLogSync({ enterSyncMode: true });
+    app.exit(1);
+  });
+}
+
+function safeMainRendererRoute(contents: Electron.WebContents): string | undefined {
+  try {
+    const url = new URL(contents.getURL());
+    return url.hash.length > 1 ? url.hash.slice(1).slice(0, 2048) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function recoverMainRendererAfterOom(
+  contents: Electron.WebContents,
+  isQuitting?: () => boolean,
+): boolean {
+  if (_isDisposing) return false;
+  if (currentMainRenderer?.deref() !== contents) return false;
+  if ((isQuitting ?? currentMainRendererIsQuitting)?.() === true) return false;
+  try {
+    if (contents.isDestroyed() || typeof contents.loadURL !== 'function' || typeof contents.getURL !== 'function') return false;
+  } catch {
+    return false;
+  }
+  clearMainRendererExternalKillRecovery(contents);
+  clearPendingMainRendererCrashReload(contents);
+  const now = Date.now();
+  const previous = mainRendererOomRecoveryStates.get(contents);
+  if (previous?.timeout) clearTimeout(previous.timeout);
+  const timestamps = (previous?.timestamps ?? []).filter((timestamp) => now - timestamp < MAIN_RENDERER_OOM_WINDOW_MS);
+  if (timestamps.length >= MAIN_RENDERER_OOM_RECOVERY_LIMIT) {
+    mainRendererOomRecoveryStates.delete(contents);
+    return false;
+  }
+  const route = safeMainRendererRoute(contents);
+  const state: MainRendererOomRecoveryState = {
+    attempt: ++nextMainRendererOomRecoveryAttempt,
+    timestamps: [...timestamps, now],
+    route,
+    pending: true,
+  };
+  mainRendererOomRecoveryStates.set(contents, state);
+  try {
+    const currentUrl = new URL(contents.getURL());
+    currentUrl.searchParams.set('oomRecovery', '1');
+    if (route) currentUrl.searchParams.set('oomRoute', route);
+    currentUrl.hash = '#/cc-agent/new';
+    void Promise.resolve(contents.loadURL(currentUrl.toString())).catch((err: unknown) => {
+      const current = mainRendererOomRecoveryStates.get(contents);
+      const errorCode =
+        err && typeof err === 'object' && 'code' in err ? (err as { code?: unknown }).code : undefined;
+      const isExpectedNavigationAbort = errorCode === 'ERR_ABORTED' || errorCode === -3;
+      if (isExpectedNavigationAbort || current?.attempt !== state.attempt || state.pending !== true) return;
+      log.error('failed to load main renderer OOM safe view', err);
+      shutDownAfterMainRendererOomRecoveryFailure();
+    });
+    state.timeout = setTimeout(() => {
+      if (mainRendererOomRecoveryStates.get(contents) !== state) return;
+      shutDownAfterMainRendererOomRecoveryFailure();
+    }, MAIN_RENDERER_RELOAD_TIMEOUT_MS);
+    log.warn(`main renderer ran out of memory; loading safe view (${state.timestamps.length}/${MAIN_RENDERER_OOM_RECOVERY_LIMIT})`);
+    return true;
+  } catch (err) {
+    mainRendererOomRecoveryStates.delete(contents);
+    log.error('failed to prepare main renderer OOM safe view', err);
+    return false;
+  }
 }
 
 function shutDownAfterMainRendererRecoveryFailure(contents: Electron.WebContents): void {
@@ -532,17 +655,17 @@ function reloadMainRendererAfterExternalKill(
 ): boolean {
   if (currentMainRenderer?.deref() !== contents || isQuitting?.() === true) return false;
   clearPendingMainRendererCrashReload(contents);
+  clearPendingMainRendererOomRecovery(contents);
   const recovery = mainRendererRecoveryStates.get(contents);
   const attempts = recovery?.attempts ?? 0;
   if (attempts >= MAIN_RENDERER_RELOAD_LIMIT) {
-    if (recovery?.timeout) clearTimeout(recovery.timeout);
-    mainRendererRecoveryStates.delete(contents);
+    clearMainRendererExternalKillRecovery(contents);
     return false;
   }
   const diagnosticsSuffix = renderProcessGoneDiagnosticsSuffix(contents, 'main');
   try {
     const nextAttempt = attempts + 1;
-    if (recovery) clearTimeout(recovery.timeout);
+    clearMainRendererExternalKillRecovery(contents);
     const nextRecovery: MainRendererRecoveryState = { attempts: nextAttempt };
     mainRendererRecoveryStates.set(contents, nextRecovery);
     contents.reload();
@@ -558,9 +681,7 @@ function reloadMainRendererAfterExternalKill(
     );
     return true;
   } catch (err) {
-    const current = mainRendererRecoveryStates.get(contents);
-    if (current?.timeout) clearTimeout(current.timeout);
-    mainRendererRecoveryStates.delete(contents);
+    clearMainRendererExternalKillRecovery(contents);
     log.error(`failed to reload main renderer after external kill${diagnosticsSuffix}`, err);
     return false;
   }
@@ -607,6 +728,7 @@ function recoverMainRendererAfterCrash(
     return false;
   }
   clearMainRendererExternalKillRecovery(contents);
+  clearPendingMainRendererOomRecovery(contents);
   const now = Date.now();
   const previous = mainRendererCrashRecoveryStates.get(contents);
   if (previous?.timeout) clearTimeout(previous.timeout);
@@ -782,6 +904,7 @@ function beginShutdown(timeoutMs: number, reason: string): Promise<void> {
   if (main) {
     clearMainRendererExternalKillRecovery(main);
     clearPendingMainRendererCrashReload(main);
+    clearPendingMainRendererOomRecovery(main);
   }
   armShutdownHardKillWatchdog();
   log.info(`beginShutdown timeoutMs=${timeoutMs} reason=${reason}`);
@@ -912,6 +1035,10 @@ export function installQuitHandler(timeoutMs = 2000): void {
       }
       return;
     }
+    if (isMacConnectAddressUnavailable(err)) {
+      broadcastTransientNetworkErrorTip({ code: 'EADDRNOTAVAIL' });
+      return;
+    }
     if (isTransientNetworkError(err)) {
       log.error('ignored transient network error (no shutdown)', err);
       broadcastTransientNetworkErrorTip(err);
@@ -956,6 +1083,7 @@ export function installQuitHandler(timeoutMs = 2000): void {
     if (details.reason === 'killed' && !_isDisposing && reloadMainRendererAfterExternalKill(webContents)) return;
     if (details.reason === 'killed' && !_isDisposing && retireSecondaryWindowAfterExternalKill(webContents)) return;
     if (details.reason === 'crashed' && !_isDisposing && recoverMainRendererAfterCrash(webContents, details)) return;
+    if (details.reason === 'oom' && !_isDisposing && recoverMainRendererAfterOom(webContents)) return;
     if (details.reason !== 'oom' && !_isDisposing && retireSecondaryWindowAfterRendererGone(webContents, details)) return;
     armShutdownHardKillWatchdog();
     log.error(

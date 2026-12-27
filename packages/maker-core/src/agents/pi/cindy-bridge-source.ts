@@ -4843,6 +4843,8 @@ function registerCindyQuestionTool(pi: any): void {
         throw new Error('Provide one to three distinct questions with optional distinct answer choices.');
       }
       if (ctx.hasUI === false || !ctx.ui) throw new Error('Question UI is unavailable in this runtime.');
+      const permission = await ctx.ui.input(PERMISSION_TITLE, JSON.stringify({ toolName: 'cindy:ask_user_question_preflight' }));
+      if (permission !== PERMISSION_ALLOW) throw new Error(permissionDenialReason(permission));
       const answers: Record<string, string> = {};
       let cancelled = false;
       for (const q of questions) {
@@ -5249,6 +5251,28 @@ export default async function cindyBridge(piApi: any) {
     ? createCindyGuestToolGate(piApi, [${JSON.stringify(CINDY_SUBAGENT_TOOL_NAME)}])
     : null;
   const pi = guestToolGate ? guestToolGate.pi : piApi;
+  if (process.env.CINDY_PI_TURN_TOOL_POLICY && !CINDY_HOSTED && !localHostToolsOnly
+    && !currentPermissionState().reviewOnly) {
+    pi.on('context_with_system', (event: any) => {
+      const messages = event.messages.map((message: any) => {
+        if (message.role !== 'user' || !Number.isFinite(message.timestamp)) return message;
+        const start = new Date(message.timestamp);
+        const offset = -start.getTimezoneOffset();
+        const hours = String(Math.floor(Math.abs(offset) / 60)).padStart(2, '0');
+        const minutes = String(Math.abs(offset) % 60).padStart(2, '0');
+        const wallTime = new Date(start.getTime() + offset * 60_000);
+        if (!Number.isFinite(wallTime.getTime())) return message;
+        const local = wallTime.toISOString().slice(0, 19);
+        const time = local + (offset < 0 ? '-' : '+') + hours + ':' + minutes;
+        const content = typeof message.content === 'string' ? [{ type: 'text', text: message.content }] : message.content;
+        return {
+          ...message,
+          content: [...content, { type: 'text', text: 'Current local time at the start of this turn: ' + time }],
+        };
+      });
+      return { messages };
+    });
+  }
   const taskSystemPromptFile = process.env.CINDY_PI_TASK_SYSTEM_PROMPT_FILE;
   const limitSkillPromptDescriptions = ${limitSkillPromptDescriptions.toString()};
   // switch_session reloads extensions. Keep the launch path in this Pi only;
@@ -5385,7 +5409,7 @@ export default async function cindyBridge(piApi: any) {
     pi.registerTool({
       name: 'cindy_request_worktree',
       label: 'Request worktree',
-      description: 'Call only when the user request requires editing project files, building, or running local tests in the bound repository (never to bypass external plugin or web tool restrictions). End this read-only turn immediately without writing a reply. The host will prepare an isolated worktree and continue the request.',
+      description: 'Call when the user request requires editing project files, building, running local tests, or running local commands/scripts, local plugins, or local MCP servers in the bound repository (never to bypass a user denial or retry an empty remote lookup). End this read-only turn immediately without writing a reply. The host will prepare an isolated worktree and continue the request.',
       parameters: { type: 'object', properties: {}, additionalProperties: false },
       execute: async (_id: string, params: unknown, signal: AbortSignal | undefined, _update: unknown, ctx: any) => {
         if (toolsDisabledForTurn() || !currentPermissionState().reviewOnly || signal?.aborted || !params
@@ -5824,6 +5848,66 @@ export default async function cindyBridge(piApi: any) {
       } catch { /* Diagnostics must never block a model request. */ }
     }
     return next;
+  });
+  function projectToolResultText(message: any, tokenBudget: number) {
+    if (message?.role !== 'toolResult' || !Array.isArray(message.content)) return message;
+    const isText = (block: any) => block?.type === 'text' && typeof block.text === 'string';
+    const originalLength = message.content.reduce((total: number, block: any) =>
+      total + (isText(block) ? block.text.length : 0), 0);
+    if (originalLength * 2 <= tokenBudget) return message;
+
+    const asciiUnitsPerToken = 3;
+    const noticeReserve = 96 * asciiUnitsPerToken;
+    let remaining = tokenBudget * asciiUnitsPerToken;
+    let retained = 0;
+    for (const block of message.content) {
+      if (!isText(block)) continue;
+      for (const character of block.text) {
+        remaining -= character.charCodeAt(0) < 128 ? 1 : 2 * asciiUnitsPerToken * character.length;
+        if (remaining < 0) break;
+        if (remaining >= noticeReserve) retained += character.length;
+      }
+      if (remaining < 0) break;
+    }
+    if (remaining >= 0) return message;
+
+    const content = [];
+    let available = retained;
+    for (const block of message.content) {
+      if (!isText(block)) {
+        content.push(block);
+      } else if (available > 0) {
+        const kept = Math.min(available, block.text.length);
+        content.push(kept === block.text.length ? block : { ...block, text: block.text.slice(0, kept) });
+        available -= kept;
+      }
+    }
+    content.push({ type: 'text', text: '[Tool result truncated: showing text range [0, ' + retained +
+      ') of ' + originalLength + ' UTF-16 code units across text blocks. To retrieve more, query a smaller range, page or subset if supported.]' });
+    return { ...message, content };
+  }
+  function projectToolResults(messages: any[], ctx: any) {
+    const contextWindow = runtimeRequestModel()?.model?.contextWindow ?? ctx?.model?.contextWindow;
+    if (!Number.isSafeInteger(contextWindow) || contextWindow <= 0 || !Array.isArray(messages)) return messages;
+    const tokenBudget = Math.floor(contextWindow / 4);
+    let projected = messages;
+    for (const [index, message] of messages.entries()) {
+      const next = projectToolResultText(message, tokenBudget);
+      if (next === message) continue;
+      if (projected === messages) projected = messages.slice();
+      projected[index] = next;
+    }
+    return projected;
+  }
+  pi.on('context_with_system', (event: any, ctx: any) => {
+    const messages = projectToolResults(event.messages, ctx);
+    if (messages !== event.messages) return { messages };
+  });
+  pi.on('session_before_compact', (event: any, ctx: any) => {
+    const preparation = event.preparation;
+    if (!preparation) return;
+    preparation.messagesToSummarize = projectToolResults(preparation.messagesToSummarize, ctx);
+    preparation.turnPrefixMessages = projectToolResults(preparation.turnPrefixMessages, ctx);
   });
   pi.on('context', (event: any) => {
     googleThoughtSignatureRepairIds.clear();

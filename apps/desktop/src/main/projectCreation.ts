@@ -135,6 +135,24 @@ function numberedFolder(name: string, suffix: number) {
   return suffix === 1 ? name : `${name}-${suffix}`;
 }
 
+async function resolveMissingProjectRoot(target: string): Promise<string> {
+  const missing: string[] = [];
+  let current = target;
+  while (path.dirname(current) !== current) {
+    missing.unshift(path.basename(current));
+    current = path.dirname(current);
+    try {
+      const real = await fs.realpath(current);
+      if (!(await fs.stat(real, { bigint: true })).isDirectory()) return target;
+      const normalized = validateLocalProjectDirectory(path.join(real, ...missing));
+      return normalized.ok ? normalized.workingDir : target;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+  }
+  return target;
+}
+
 export async function inspectProjectFolder(
   input: unknown,
   root: string,
@@ -151,6 +169,7 @@ export async function inspectProjectFolder(
     base = valid.workingDir;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    base = await resolveMissingProjectRoot(base);
   }
   const requestedPath = path.join(base, name);
   let existingKind: ProjectFolderAvailability['existingKind'] = null;

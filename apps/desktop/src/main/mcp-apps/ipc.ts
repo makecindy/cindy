@@ -14,7 +14,8 @@ import { bindPluginUiResource, finishPluginUiAction, hasComposerAttachmentInWind
 import { readPluginHostUi } from '../mcp-integrations/plugin-app-registry.js';
 import { nativePluginUi, parsePluginUiInterests } from './nativeRuntime.js';
 import { manageAppSettings } from '../app-settings/sections.js';
-import { matchesGhostHostUiAttachment, isDynamicComposerContribution, type GhostHostUiContribution } from '@cindy/plugin-protocol';
+import { matchesGhostHostUiAttachment, isDynamicComposerContribution, isMessageAction, type GhostHostUiContribution } from '@cindy/plugin-protocol';
+import { projectActionMessage } from './messageAction.js';
 import { preparePluginAttachmentResult } from './pluginAttachment.js';
 import { getActiveAppSession } from '../appSessionState.js';
 import { stageLocalFileToCache, cleanupOwnedUnpersistedStagedChatAttachments } from '../file-browser/remote-file-cache.js';
@@ -52,6 +53,7 @@ import { openMcpAppCindyLink, parseMcpAppCindyLink } from './cindyLinks.js';
 import { RemoteMcpAppViews } from './remoteViews.js';
 import { viewPackagesEnabled } from './viewPackage.js';
 import { createAnswerPluginCall } from './answerPluginCall.js';
+import { parsePluginSelectionArgs } from './pluginSelectionCore.js';
 import { createComposerSnapshotReceiver, type ComposerSnapshotDelivery } from './composerSnapshotCore.js';
 import { runPluginSurfaceTool } from '../mcp-integrations/plugin-app-registry.js';
 import {
@@ -289,13 +291,14 @@ export function registerMcpAppsIpc(
         return { updates: nativePluginUi.subscribe(caller, subscription.epoch, parsePluginUiInterests(subscription.entries)) };
       }
       if (!remote && raw && typeof raw === 'object' && 'op' in raw && raw.op === 'plugin-action') {
-        const action = raw as { instanceId?: unknown; id?: unknown; kind?: unknown; value?: unknown; input?: unknown; requestId?: unknown };
+        const action = raw as { instanceId?: unknown; id?: unknown; kind?: unknown; value?: unknown; input?: unknown; requestId?: unknown; selection?: unknown };
         if (typeof action.instanceId !== 'string' || typeof action.id !== 'string') throw new Error('MCP_APP_INVALID_REQUEST');
         const entry = readPluginHostUi(action.instanceId);
         const declaration = action.kind === 'command' ? entry?.host.commands?.find(command => command.id === action.id)
           : entry?.host.contributions?.find(contribution => contribution.id === action.id);
         if (!entry || !declaration?.tool) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
         const position = 'position' in declaration ? declaration.position : undefined;
+        const selectionArgs = parsePluginSelectionArgs(position, action);
         const ownerId = position === 'composer.attachment' ? getActiveAppSession().dataOwnerId : null;
         const cleanup = (paths: string[]) => ownerId
           ? cleanupOwnedUnpersistedStagedChatAttachments({ ownerId, filePaths: paths }) : Promise.resolve();
@@ -339,7 +342,7 @@ export function registerMcpAppsIpc(
             if (typeof action.value !== 'string' || !allowed) throw new Error('MCP_APP_INVALID_REQUEST');
             value = action.value;
           }
-          const args: Record<string, unknown> = { ...declaration.arguments, ...(value === undefined ? {} : { value }) };
+          const args: Record<string, unknown> = { ...declaration.arguments, ...selectionArgs, ...(value === undefined ? {} : { value }) };
           let attachmentBytes: Uint8Array | undefined;
           const stage = async (name: string, buffer: Buffer, mimeType: string) => {
             await assertCurrent();
@@ -352,7 +355,10 @@ export function registerMcpAppsIpc(
               copyTo: target => target.writeFile(buffer) }) };
           };
           if (position === 'session.menu') args.cindy_ui = { sessionId };
-          if (position === 'composer.completion') {
+          if (action.kind !== 'command' && isMessageAction(declaration as GhostHostUiContribution)) {
+            if (!sessionId || action.requestId !== undefined) throw new Error('MCP_APP_INVALID_REQUEST');
+            args.cindy_ui = { sessionId, message: projectActionMessage(action.input) };
+          } else if (position === 'composer.completion') {
             const input = action.input as { trigger?: unknown; query?: unknown } | undefined;
             if (!input || input.trigger !== declaration.trigger || typeof input.query !== 'string' || input.query.length > 32768 ||
                 action.requestId === undefined) throw new Error('MCP_APP_INVALID_REQUEST');
@@ -413,7 +419,7 @@ export function registerMcpAppsIpc(
                         latest.session.remoteHostId)
                       throw new Error('MCP_APP_SESSION_UNAVAILABLE');
                   }, scope ? { title: scope.session.title, workingDir: scope.session.workingDir, model: scope.session.model } : undefined,
-                  source.composerAction && openId ? { ...source.composerAction, openId } : undefined);
+                  source.composerAction && openId ? { ...source.composerAction, openId } : undefined, source.messageActionId);
                 },
                 supply: (document, boundCaller, hostContext) =>
                   supplyMcpAppDocument(document, boundCaller, (input, assertDisplayCurrent) =>

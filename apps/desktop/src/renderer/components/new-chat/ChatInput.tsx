@@ -17,8 +17,11 @@ import {
   type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { isScopedPeer, isSharedTaskPeer } from '@cindy/device-link';
+import { isAntigravityEngine, isAntigravityProviderId } from '@cindy/maker-shared/branding';
+import { isScopedPeer, isSharedTaskPeer, readProviderShareGroupSize } from '@cindy/device-link';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
+import { resolveVerifiedContextWindow } from '../../../shared/sessionContextWindow';
+import { normalizeContextWindowBudget } from '../../../shared/sessionContextWindowBudget';
 import { useNavigate } from 'react-router-dom';
 import { buildLocalSkillPathRoute } from '@/features/skillhub/lib/localRoutes';
 import { Folder, MessageSquarePlus, TriangleAlert, X } from 'lucide-react';
@@ -113,6 +116,7 @@ import { cn } from '@/lib/utils';
 import { clearComposerTypingActivity, markComposerTypingActivity } from '@/lib/composerTypingActivity';
 import { Spinner } from '@/components/ui/spinner';
 import { getToastSnapshot, toast } from '@/lib/toast';
+import { modelSwitchErrorText } from '@/utils/modelSwitchError';
 import { extractIpcError, mapIpcErrorToI18nKey } from '@/utils/ipcError';
 import { parseAttachmentSourceUnavailable } from '../../../shared/attachmentSafety';
 import { buildModelWindowRecoveryToast } from './modelWindowErrorToast';
@@ -455,7 +459,7 @@ import { useProviders } from '@/hooks/useProviders';
 import { useSshCodexProviders } from '@/hooks/useSshCodexProviders';
 import { mergeSshCodexCatalog, type SshCodexCatalog } from '@/lib/sshCodexCatalog';
 import { useDeviceProviders } from '@/hooks/useDeviceProviders';
-import { chatEligibleSourcesForModel, effectiveSourceIdForModel } from '@cindy/model-providers';
+import { chatEligibleSourcesForModel, effectiveSourceIdForModel, remoteInvocationModels } from '@cindy/model-providers';
 import { resolveDraftEffectiveProviderId } from '@/lib/draftModelCalibration';
 import { resolveTaskModelSwitchDraftWrite } from '@/lib/taskModelSwitchDraft';
 import { isModelEnabled } from '@/state/modelVisibilityPrefs';
@@ -498,6 +502,7 @@ import {
   setEffortForModel,
   setFastModeForModel,
 } from '@/state/newMakerDraft';
+import { getMakerMemoryEnabled, subscribeMakerMemoryEnabled } from '@/lib/memorySettingsStore';
 import type { MessageDeliveryMode, QueuedMessage } from '@/lib/makerChatStore';
 import { relocatedDraftPrefSyncOptions, writeAgentDeviceModelPrefs } from './agentDeviceModelWriteBack';
 import {
@@ -645,9 +650,11 @@ interface ChatInputProps {
   allowBaselineRecovery?: boolean;
   allowManagedSourceSwitch?: boolean;
   silentSwitchTarget?: AgentKind;
+  sessionSource?: string | null;
   sessionOrcaRole?: string | null;
   readOnlySnapshot?: boolean;
   sessionOrcaRemoteWorker?: boolean;
+  workspaceKind?: 'project' | 'dialogue';
   initialWorkingDir?: string | null;
   remoteHostId?: string | null;
   sshCodexCatalogOverride?: SshCodexCatalog;
@@ -721,6 +728,8 @@ interface ChatInputProps {
   onProviderDidChange?: (newProviderId: string | null) => void;
   attachmentState: {
     attachments: AttachedFile[];
+    pendingFiles?: readonly { id: string; name: string }[];
+    pendingImages?: readonly { id: string; name: string }[];
     hasAttachments: boolean;
     addFiles: (fileList: FileList | readonly File[]) => Promise<void>;
     addClipboardImage: (blob: Blob) => Promise<void>;
@@ -957,6 +966,17 @@ function resolveModelThinkingIntent(input: {
   return remembered ?? true;
 }
 
+function SharedAntigravityMemoryHint() {
+  const { t } = useTranslation();
+  const enabled = useSyncExternalStore(subscribeMakerMemoryEnabled, getMakerMemoryEnabled);
+  if (!enabled) return null;
+  return (
+    <p role="status" className="mt-1 px-2 text-12 text-[var(--text-secondary)]">
+      {t('newChat.chatInput.sharedAntigravityMemoryHint')}
+    </p>
+  );
+}
+
 export function ChatInput({
   sessionModelPickRef,
   modelPickerOnly = false,
@@ -976,9 +996,11 @@ export function ChatInput({
   allowBaselineRecovery = false,
   allowManagedSourceSwitch = false,
   silentSwitchTarget,
+  sessionSource,
   sessionOrcaRole,
   readOnlySnapshot,
   sessionOrcaRemoteWorker,
+  workspaceKind,
   initialWorkingDir,
   remoteHostId,
   sshCodexCatalogOverride,
@@ -1004,7 +1026,7 @@ export function ChatInput({
   onFastModeChange,
   onWorkingDirChange,
   disabled: disabledProp,
-  sendBlocked = false,
+  sendBlocked: sendBlockedProp = false,
   draftModelStatus,
   draftModelUnavailable,
   preserveDraftModel = false,
@@ -1098,6 +1120,9 @@ export function ChatInput({
   const ownsHardwareComposerActions = hardwareActionsEnabled && !modelPickerOnly;
   const runtimeControlsDisabled = Boolean(disabledProp);
   const disabled = runtimeControlsDisabled || modelPickerOnly;
+  const pendingImages = attachmentState.pendingImages;
+  const hasPendingFiles = Boolean(attachmentState.pendingFiles?.length || pendingImages?.length);
+  const sendBlocked = sendBlockedProp || hasPendingFiles;
   const deviceLinkDeviceId = _deviceLinkDeviceId;
   const taskEngine = runtimeAgentKind ?? runtimeEffective?.agentKind;
   const usesDeferredCredentialCommit = taskEngine === 'claude-code' || taskEngine === 'codex';
@@ -1541,6 +1566,22 @@ export function ChatInput({
       effort: pluginEngineSwitchIntent.effort ?? null,
     };
   }, [pluginEngineSwitchIntent, agentDeviceId, pluginEngines, pluginEngineChoiceLabel, t]);
+  const sharedPluginActive = sessionId
+    ? pluginEngineShareCatalogSkipped
+    : isProviderShareAgentDeviceId(pluginEngines?.active?.deviceId);
+  const sharedPluginSelection = sharedPluginActive
+    && (!sessionSource || sessionSource === 'desktop')
+    && workspaceKind === 'project' && !buddy && deviceLinkDeviceId === null && !remoteHostId
+    ? (sessionId ? pluginEnginePending ?? pluginEngineSession : pluginEngines?.active)
+    : null;
+  const sharedPluginEngine = sharedPluginSelection && (
+    'engine' in sharedPluginSelection
+      ? sharedPluginSelection.engine
+      : findPluginEngineForDisplay(pluginEngines?.engines, sharedPluginSelection)
+  );
+  const showSharedAntigravityMemoryHint = sharedPluginEngine
+    ? isAntigravityEngine(sharedPluginEngine)
+    : isAntigravityProviderId(sharedPluginSelection?.providerId);
   const composerSelection = resolveComposerModelSelection({
     current: {
       agentKind: runtimeAgentKind ?? vendorKeyToAgentKind(vendorKey) ?? 'claude-code',
@@ -2756,10 +2797,10 @@ export function ChatInput({
 
   useEffect(() => {
     if (!editor || !sessionId) return;
-    return subscribeSessionLinkInsert(({ targetSessionId, href }) => {
+    return subscribeSessionLinkInsert(({ targetSessionId, ...link }) => {
       if (targetSessionId !== sessionId || editor.isDestroyed) return;
       const at = lastComposerSelectionFromRef.current ?? editor.state.selection.from;
-      appendMentionChip(editor, pastedSessionChipAttrs({ href, label: null }), { at });
+      appendMentionChip(editor, pastedSessionChipAttrs({ ...link, label: null }), { at });
       lastComposerSelectionFromRef.current = editor.state.selection.from;
       resolveSessionChipTitles(editor);
     });
@@ -4134,7 +4175,7 @@ export function ChatInput({
       latestAttachmentsRef.current = restoreFiles([file]);
     },
   });
-  const hasPreparedOrPendingAttachments = hasAttachments || folderTransfers.hasPending;
+  const hasPreparedOrPendingAttachments = hasAttachments || hasPendingFiles || folderTransfers.hasPending;
   const waitForFolders = useCallback(async () => {
     if (waitingForFoldersRef.current) return false;
     if (!folderTransfers.hasPending) return true;
@@ -6183,6 +6224,7 @@ export function ChatInput({
       editor.isDestroyed ||
       !queueEditingClientId ||
       !onQueueEditSubmit ||
+      sendBlocked ||
       disabled ||
       sendDispatchInFlight ||
       voiceBusyOnCurrentComposer
@@ -6217,6 +6259,7 @@ export function ChatInput({
     editor,
     onQueueEditSubmit,
     queueEditingClientId,
+    sendBlocked,
     sendDispatchInFlight,
     waitForFolders,
     folderTransfers.hasPending,
@@ -6627,7 +6670,7 @@ export function ChatInput({
         log.warn('fast mode change failed:', err);
         if (!options?.silent) {
           toast.error(
-            t(mapIpcErrorToI18nKey(err, { fallback: 'newChat.chatInput.remoteSwitchFailed' })),
+            modelSwitchErrorText(err, t, 'newChat.chatInput.remoteSwitchFailed'),
           );
         }
         return false;
@@ -6706,8 +6749,34 @@ export function ChatInput({
       const contextTokens = requireDestructiveConfirmation
         ? verifiedContextTokens
         : (verifiedContextTokens ?? agentStatus.contextTokens);
-      const currentContextWindow = agentStatus.contextWindow;
       const remoteDeviceId = sourceRemoteDeviceId ?? getSessionDeviceId(sessionId) ?? undefined;
+      const currentRouteAgentKind = runtimeAgentKind ?? currentModelAgentKind;
+      const currentRouteProviderId =
+        activeModel && currentRouteAgentKind
+          ? effectiveSourceIdForModel(
+              providers,
+              effectiveSourceId,
+              activeModel,
+              currentRouteAgentKind,
+            )
+          : null;
+      const catalogCurrentContextWindow =
+        !(Number.isFinite(agentStatus.contextWindow) && agentStatus.contextWindow > 0) &&
+        activeModel &&
+        currentRouteAgentKind &&
+        currentRouteProviderId
+          ? resolveProviderModelContextWindow({
+              providers,
+              providerId: currentRouteProviderId,
+              modelId: activeModel,
+              agentKind: currentRouteAgentKind,
+              ...(remoteDeviceId || remoteHostId ? { effectiveWindow: false } : {}),
+            })
+          : undefined;
+      const currentContextWindow =
+        Number.isFinite(agentStatus.contextWindow) && agentStatus.contextWindow > 0
+          ? agentStatus.contextWindow
+          : (catalogCurrentContextWindow ?? agentStatus.contextWindow);
       const remotePiWindowGuardSupported =
         remoteDeviceId === deviceLinkDeviceId &&
         (piCaps.capabilities as { supportsModelWindowSwitchGuard?: unknown } | null)
@@ -6738,13 +6807,92 @@ export function ChatInput({
         await (async (): Promise<number | undefined> => {
           if (targetProviderId === undefined) return getModelById(newModelId, remoteDeviceId)?.contextWindow;
           if (!targetRouteProviderId || !targetAgentKind) return undefined;
-          if (targetAgentKind === 'pi' || remoteDeviceId || remoteHostId) {
+          if (remoteDeviceId || remoteHostId) {
             return resolveProviderModelContextWindow({
               providers,
               providerId: targetRouteProviderId,
               modelId: newModelId,
               agentKind: targetAgentKind,
-              ...(remoteDeviceId || remoteHostId ? { effectiveWindow: false } : {}),
+              effectiveWindow: false,
+            });
+          }
+          if (effectiveAgentDeviceId) {
+            const offeredProviders = providers
+              .filter((provider) => provider.remoteInvocationEnabled === true)
+              .map(remoteInvocationModels);
+            const selectedProviderId = targetProviderId ?? effectiveSourceIdForModel(
+              offeredProviders,
+              null,
+              newModelId,
+              targetAgentKind,
+            );
+            const selectedProvider = selectedProviderId
+              ? offeredProviders.find((provider) => provider.id === selectedProviderId)
+              : undefined;
+            const shareDeviceId = isProviderShareAgentDeviceId(effectiveAgentDeviceId)
+              ? effectiveAgentDeviceId
+              : null;
+            if (!selectedProvider || (shareDeviceId && readProviderShareGroupSize(selectedProvider) !== null)) {
+              return undefined;
+            }
+            let workingBudget: number | null = null;
+            if (shareDeviceId) {
+              if (typeof window === 'undefined') return undefined;
+              let bounds: { budget?: unknown } | null | undefined;
+              try {
+                bounds = await window.electronAPI?.maker?.getSessionContextWindowBounds?.(sessionId, {
+                  agent: targetAgentKind,
+                  providerId: selectedProvider.id,
+                  model: newModelId,
+                });
+              } catch (boundsError) {
+                if (typeof log !== 'undefined') {
+                  log.warn('model switch context window bounds lookup failed:', boundsError);
+                }
+                return undefined;
+              }
+              if (!bounds || typeof bounds !== 'object') return undefined;
+              if (bounds.budget !== null) {
+                const normalizedBudget = normalizeContextWindowBudget(bounds.budget);
+                if (normalizedBudget === null) return undefined;
+                workingBudget = normalizedBudget;
+              } else {
+                let limitView: { limit?: unknown } | null | undefined;
+                try {
+                  limitView = await window.electronAPI?.maker?.getModelContextLimit?.({
+                    agent: targetAgentKind,
+                    providerId: selectedProvider.id,
+                    modelId: newModelId,
+                    agentDeviceId: shareDeviceId,
+                  });
+                } catch (limitError) {
+                  if (typeof log !== 'undefined') {
+                    log.warn('model switch share context limit lookup failed:', limitError);
+                  }
+                  return undefined;
+                }
+                if (!limitView || typeof limitView !== 'object') return undefined;
+                if (limitView.limit !== null) {
+                  const normalizedLimit = normalizeContextWindowBudget(limitView.limit);
+                  if (normalizedLimit === null) return undefined;
+                  workingBudget = normalizedLimit;
+                }
+              }
+            }
+            return resolveVerifiedContextWindow(
+              { providers: offeredProviders },
+              targetAgentKind,
+              selectedProvider.id,
+              newModelId,
+              workingBudget,
+            ) ?? undefined;
+          }
+          if (targetAgentKind === 'pi') {
+            return resolveProviderModelContextWindow({
+              providers,
+              providerId: targetRouteProviderId,
+              modelId: newModelId,
+              agentKind: targetAgentKind,
             });
           }
           if (typeof window === 'undefined') return undefined;
@@ -6870,9 +7018,12 @@ export function ChatInput({
       remoteHostId,
       t,
       providers,
+      activeModel,
+      effectiveSourceId,
       currentModelAgentKind,
       runtimeAgentKind,
       deviceLinkDeviceId,
+      effectiveAgentDeviceId,
       piCaps.capabilities,
       hostSupportsRemoteModelWindowRebuild,
     ],
@@ -7215,7 +7366,7 @@ export function ChatInput({
         return true;
       } catch (err) {
         toast.error(
-          t(mapIpcErrorToI18nKey(err, { fallback: 'newChat.chatInput.agentSwitch.failed' })),
+          modelSwitchErrorText(err, t, 'newChat.chatInput.agentSwitch.failed'),
         );
         return false;
       } finally {
@@ -7333,6 +7484,7 @@ export function ChatInput({
       devices: remoteAgentDevices,
       catalogHostDeviceId,
       selectedDeviceId: effectiveAgentDeviceId,
+      currentAgentDeviceId: effectiveAgentDeviceId,
       ...(deviceLinkDeviceId ? { homeDeviceId: deviceLinkDeviceId } : {}),
       ...(deviceLinkDeviceId && deviceLinkDeviceName ? { homeDeviceName: deviceLinkDeviceName } : {}),
       selfDeviceId: selfDeviceId ?? null,
@@ -7479,7 +7631,7 @@ export function ChatInput({
         });
         return;
       }
-      toast.error(t(mapIpcErrorToI18nKey(error, { fallback: 'newChat.chatInput.switchFailed' })));
+      toast.error(modelSwitchErrorText(error, t, 'newChat.chatInput.switchFailed'));
     },
     [currentModelAgentKind, navigate, providers, t],
   );
@@ -7614,9 +7766,7 @@ export function ChatInput({
               if (isSourceSessionCurrent()) {
                 setPendingRemoteSwitch(null);
                 toast.error(
-                  t(
-                    mapIpcErrorToI18nKey(err, { fallback: 'newChat.chatInput.remoteSwitchFailed' }),
-                  ),
+                  modelSwitchErrorText(err, t, 'newChat.chatInput.remoteSwitchFailed'),
                 );
               }
               return false;
@@ -7831,9 +7981,7 @@ export function ChatInput({
                   setPendingRemoteSwitch((current) => (current === optimisticSwitch ? null : current));
                 }
                 toast.error(
-                  t(
-                    mapIpcErrorToI18nKey(err, { fallback: 'newChat.chatInput.remoteSwitchFailed' }),
-                  ),
+                  modelSwitchErrorText(err, t, 'newChat.chatInput.remoteSwitchFailed'),
                 );
               }
               return false;
@@ -8170,7 +8318,7 @@ export function ChatInput({
             setPendingRemoteSwitch(null);
             setSelectedProviderId(initialProviderId ?? null);
             toast.error(
-              t(mapIpcErrorToI18nKey(err, { fallback: 'newChat.chatInput.remoteSwitchFailed' })),
+              modelSwitchErrorText(err, t, 'newChat.chatInput.remoteSwitchFailed'),
             );
           }
           return false;
@@ -9012,7 +9160,7 @@ export function ChatInput({
       silentSwitchTarget={canAttemptBaselineRecovery ? silentSwitchTarget : undefined}
       preserveDraftModel={preserveDraftModel}
       {...(taskSourceProvider ? { taskSourceProvider } : {})}
-      reselectEmitsChange={followsMovedCodexAccount || selectedSourceDisconnected || draftModelUnavailable || storedAgentSwitchIntent?.preparation === 'failed'}
+      reselectEmitsChange={followsMovedCodexAccount || selectedSourceDisconnected || draftModelUnavailable || storedAgentSwitchIntent?.preparation === 'failed' || runtimeAgentKind === 'pi'}
       actualRoute={!!sessionId}
       subscriptionTaskId={sessionId ?? undefined}
       taskStarted={taskStarted}
@@ -9367,9 +9515,10 @@ export function ChatInput({
             )}
 
             <ComposerFolderTransfers rows={folderTransfers.rows} onRemove={folderTransfers.remove} />
-            {hasAttachments && (
+            {(hasAttachments || Boolean(pendingImages?.length)) && (
               <ThumbnailStrip
                 attachments={attachments}
+                pendingImages={pendingImages}
                 onRemove={composerMutationLocked ? () => undefined : removeFile}
                 onUpdate={composerMutationLocked ? () => undefined : updateFile}
               />
@@ -9475,6 +9624,9 @@ export function ChatInput({
                   if (storageKey) clearComposerDraft(storageKey);
                 }}
               />
+            )}
+            {!hideRuntimeControls && showSharedAntigravityMemoryHint && (
+              <SharedAntigravityMemoryHint />
             )}
             <div
               className={cn(

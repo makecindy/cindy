@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { createServer } from 'node:http';
 
-import { CAPTCHA_CHALLENGE_PAGE_PATH, serializeAuthSessionRecord } from '@cindy/auth-client';
+import { CAPTCHA_CHALLENGE_PAGE_PATH, captchaRequiredActionForVerificationKind, serializeAuthSessionRecord } from '@cindy/auth-client';
 import { serializeHostSession } from './device-identity.mjs';
 
 import { AUTH_SESSION_KEY } from '../../../desktop/src/main/authCredentialKeys.ts';
@@ -36,6 +36,7 @@ async function pickMethod(providers, requested, choosePersonalMethod) {
 
 async function readChallenge(deps) {
   const challenge = new URL(deps.authApiBaseUrl.replace(/\/$/, '') + CAPTCHA_CHALLENGE_PAGE_PATH);
+  challenge.searchParams.set('action', captchaRequiredActionForVerificationKind('phone'));
   deps.showChallenge(challenge.href);
   const answer = await deps.readSecret('Verification URL');
   const invalid = new Error('Invalid challenge result. Run login again and paste the complete verified URL.');

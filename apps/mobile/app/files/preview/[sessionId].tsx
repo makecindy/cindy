@@ -72,6 +72,8 @@ import type { MobileMediaPlayerStatus } from '@/session/mediaPlayerWebViewHtml';
 import { PreviewNavigationContext } from '@/session/PreviewNavigation';
 import { PreviewPager, usePreviewPager } from '@/session/PreviewPager';
 import { NativeVideoPlayer } from '@/session/NativeVideoPlayer';
+import { useVideoPreviewChrome } from '@/session/useVideoPreviewChrome';
+import type { VideoPreviewOptions } from '@/session/VideoPreviewControls';
 import { isIosUnplayableWebm, videoCompatForPlatform } from '@/session/videoCompat';
 import {
   createTransferProgressMeter,
@@ -979,7 +981,7 @@ function FilePreviewPage({
     paddingLeft: insets.left,
     paddingRight: insets.right,
   };
-  const [videoChrome, setVideoChrome] = useState(true);
+  const videoChrome = useVideoPreviewChrome();
   const shareSource = useRef<ExportedRemoteFile | undefined>(undefined);
   const avKind = avKindFor(item.relPath);
   let content;
@@ -1005,7 +1007,7 @@ function FilePreviewPage({
   } else if (avKind) {
     if (!retainPlayer && (!active || avKind === 'video')) return null;
     content = (
-      <AvPreviewPage shareSource={shareSource} onControlsVisible={setVideoChrome} active={active} exportToMedia={exportToMedia} item={item} kind={avKind} onDownload={onDownload} visible={visible} workdir={workdir} />
+      <AvPreviewPage shareSource={shareSource} videoPreview={videoChrome.preview} active={active} exportToMedia={exportToMedia} item={item} kind={avKind} onDownload={onDownload} visible={visible} workdir={workdir} />
     );
   } else if (item.thumb === 'doc' ||
     richTextKindOf(item.relPath) === "diagram"
@@ -1048,10 +1050,11 @@ function FilePreviewPage({
   return (
     <View style={styles.textPage}>
       <View style={[styles.textPage, !(item.previewKind === 'pdf' && PDF_PREVIEWS_INLINE) && contentPadding]}>{content}</View>
-      {imageOverlay ? <View style={StyleSheet.absoluteFill}>{imageOverlay}</View> : visible && (videoChrome || htmlBrowserActions.notice) ? (
+      {imageOverlay ? <View style={StyleSheet.absoluteFill}>{imageOverlay}</View> : visible && (videoChrome.visible || htmlBrowserActions.notice) ? (
         <HtmlBrowserChrome
         document
         {...htmlBrowserActions}
+        onMenuOpenChange={avKind === 'video' ? videoChrome.onMenuOpenChange : undefined}
         onShare={avKind === 'video' ? () => onDownload(shareSource.current) : htmlBrowserActions.onShare}
         title={item.name}
         path={absolutePathOf(item.relPath)}
@@ -1068,7 +1071,7 @@ function FilePreviewPage({
 
 function AvPreviewPage({
   shareSource,
-  onControlsVisible,
+  videoPreview,
   active,
   exportToMedia,
   item,
@@ -1082,7 +1085,7 @@ function AvPreviewPage({
   item: FileBrowserGridItem;
   kind: 'video' | 'audio';
   shareSource: React.RefObject<ExportedRemoteFile | undefined>;
-  onControlsVisible(visible: boolean): void;
+  videoPreview: VideoPreviewOptions;
   onDownload(): void;
   visible: boolean;
   workdir: string;
@@ -1258,7 +1261,7 @@ function AvPreviewPage({
       <NativeVideoPlayer
         key={`${url}:${playbackEpoch}`}
         style={StyleSheet.absoluteFill}
-        preview={{ onControlsVisible }}
+        preview={videoPreview}
         onError={handleNativePlaybackError}
         testID="filePreview.avPlayer"
         url={url}
@@ -1331,7 +1334,11 @@ function PdfPreviewPage({
     const abort = new AbortController();
     let completed = false;
     setFailure(null);
-    void exportToUrl(item.relPath, item.mtimeMs, { stream: false, isCancelled: () => abort.signal.aborted })
+    void exportToUrl(item.relPath, item.mtimeMs, {
+      stream: false,
+      latest: !model,
+      isCancelled: () => abort.signal.aborted,
+    })
       .then(async (url) => {
         if (abort.signal.aborted) return;
         if (!model) return { uri: url, release() {} };
@@ -1636,6 +1643,7 @@ function TextPreviewPage({
             key={state.pages.file.uri}
             name={item.relPath}
             pages={state.pages}
+            initialLine={targetLine}
             rendered={showRendered && richKind && richKind !== 'html' ? richKind : undefined}
             showSource={() => setRichView('source')}
             onFailure={() => setState({ status: 'unavailable', reason: t('files.preview.readFailed'), retryable: true })}

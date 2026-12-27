@@ -128,17 +128,25 @@ export function StartupRecoveryDialogs({ suspended = false }: { suspended?: bool
     setPendingAutoResumeToast(null);
   }, [dataOwnerId, hidden, pendingAutoResumeToast, t]);
 
-  const diagnosisCopy = (summary: CrashDiagnosisSummary | null) => (
-    summary?.cause === 'window-process-killed'
-      ? {
+  const diagnosisCopy = (summary: CrashDiagnosisSummary | null) => {
+    switch (summary?.cause) {
+      case 'window-process-killed':
+        return {
           title: t('crashDiagnosis.windowProcessKilled.title'),
           description: t('crashDiagnosis.windowProcessKilled.description'),
-        }
-      : {
+        };
+      case 'renderer-crashed':
+        return {
+          title: t('crashDiagnosis.rendererCrashed.title'),
+          description: t('crashDiagnosis.rendererCrashed.description'),
+        };
+      default:
+        return {
           title: t('crashDiagnosis.title'),
           description: t('crashDiagnosis.description'),
-        }
-  );
+        };
+    }
+  };
 
   const dismiss = () => {
     setPending(null);

@@ -1603,6 +1603,96 @@ describe('ProviderConnectionDialog accessibility', () => {
     expect(document.body.textContent).not.toContain('configured-header-secret');
   });
 
+  it('references the saved provider when an ad-hoc test keeps configured stored headers', async () => {
+    const initial: CustomProviderConfig = {
+      id: 'configured-headers-provider',
+      name: 'Configured headers provider',
+      auth: { method: 'apiKey' },
+      runtimes: {
+        codex: {
+          baseUrl: 'https://configured.example.test/v1',
+          models: [{ id: 'test-model', name: 'Test Model' }],
+          headersState: 'configured',
+        },
+      },
+    };
+    customProviderMocks.readCustomProviderKey.mockResolvedValue('saved-key');
+    const testProviderConnection = vi
+      .fn<(request: unknown) => Promise<{ ok: true; latencyMs: number }>>()
+      .mockResolvedValue({ ok: true, latencyMs: 1 });
+    window.electronAPI.maker.testProviderConnection = testProviderConnection;
+    const user = userEvent.setup();
+    renderExpandedConnection(<ProviderConnectionDialog initial={initial} onSaved={vi.fn()} onClose={vi.fn()} />);
+    await screen.findByText('settings.providers.custom.fields.apiKeySaved');
+    await waitForInitialDialogFocus();
+    expect(document.body.textContent).not.toContain('codex_cli_rs/0.118.0');
+    expect(document.body.textContent).not.toContain('configured-header-secret');
+
+    await user.click(screen.getByRole('button', { name: 'settings.providers.custom.wireProtocol.chat' }));
+    await user.click(screen.getByRole('button', { name: 'settings.providers.custom.test.button' }));
+
+    await waitFor(() => expect(testProviderConnection).toHaveBeenCalledOnce());
+    expect(testProviderConnection.mock.calls[0]?.[0]).toMatchObject({
+      kind: 'adhoc',
+      savedProviderId: initial.id,
+      spec: expect.objectContaining({
+        agent: 'codex',
+        baseUrl: 'https://configured.example.test/v1',
+        wireProtocol: 'openai-chat',
+        authMethod: 'apiKey',
+        apiKey: 'saved-key',
+      }),
+    });
+    expect(document.body.textContent).not.toContain('codex_cli_rs/0.118.0');
+    expect(document.body.textContent).not.toContain('configured-header-secret');
+  });
+
+  it.each(['endpoint', 'headers'])('does not reference the saved provider when an ad-hoc test changes the %s', async change => {
+    const initial: CustomProviderConfig = {
+      id: 'configured-headers-provider',
+      name: 'Configured headers provider',
+      auth: { method: 'apiKey' },
+      runtimes: {
+        codex: {
+          baseUrl: 'https://configured.example.test/v1',
+          models: [{ id: 'test-model', name: 'Test Model' }],
+          headersState: 'configured',
+        },
+      },
+    };
+    customProviderMocks.readCustomProviderKey.mockResolvedValue('saved-key');
+    const testProviderConnection = vi
+      .fn<(request: unknown) => Promise<{ ok: true; latencyMs: number }>>()
+      .mockResolvedValue({ ok: true, latencyMs: 1 });
+    window.electronAPI.maker.testProviderConnection = testProviderConnection;
+    const user = userEvent.setup();
+    renderExpandedConnection(<ProviderConnectionDialog initial={initial} onSaved={vi.fn()} onClose={vi.fn()} />);
+    await screen.findByText('settings.providers.custom.fields.apiKeySaved');
+    await waitForInitialDialogFocus();
+    if (change === 'headers') {
+      await user.type(screen.getByPlaceholderText('settings.providers.custom.fields.headerNamePlaceholder'), 'X-Debug');
+      await user.type(screen.getByPlaceholderText('settings.providers.custom.fields.headerValuePlaceholder'), '1');
+    } else {
+      const baseUrl = screen.getByPlaceholderText('settings.providers.custom.fields.baseUrlPlaceholder');
+      await user.clear(baseUrl);
+      await user.type(baseUrl, 'https://changed.example.test/v1');
+    }
+    await user.click(screen.getByRole('button', { name: 'settings.providers.custom.test.button' }));
+
+    await waitFor(() => expect(testProviderConnection).toHaveBeenCalledOnce());
+    expect(testProviderConnection.mock.calls[0]?.[0]).toMatchObject({
+      kind: 'adhoc',
+      spec: expect.objectContaining(change === 'headers' ? {
+        baseUrl: 'https://configured.example.test/v1',
+        headers: { 'X-Debug': '1' },
+      } : {
+        baseUrl: 'https://changed.example.test/v1',
+        apiKey: null,
+      }),
+    });
+    expect(testProviderConnection.mock.calls[0]?.[0]).not.toHaveProperty('savedProviderId');
+  });
+
   it('places the provider image capability below headers in a collapsed accessible disclosure', async () => {
     const initial: CustomProviderConfig = {
       id: 'image-provider',
@@ -2762,6 +2852,40 @@ describe('new-connection identification', () => {
     }} />);
     await act(async () => {});
     expect(screen.queryByText('settings.providers.connection.piOnlyHint')).toBeNull();
+  });
+  it('keeps the Pi-only notice when returning from a matched preset whose other engines share Pi', async () => {
+    vi.useFakeTimers();
+    const available = BUNDLED_CATALOG.presets!.find((candidate) => candidate.id === 'deepseek')!;
+    Object.assign(window.electronAPI.maker, {
+      listProviderPresets: vi.fn(async () => ({ presets: [available] })),
+      fetchProviderModels: vi.fn(async () => ({ ok: true, models: [] })),
+    });
+    const onDetected = vi.fn();
+    render(<ProviderConnectionDialog focusAgent="pi" onDetected={onDetected} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await act(async () => {});
+    fireEvent.change(screen.getByPlaceholderText('settings.providers.custom.fields.namePlaceholder'), { target: { value: 'DeepSeek' } });
+    fireEvent.change(screen.getByPlaceholderText('settings.providers.custom.fields.baseUrlPlaceholder'), { target: { value: 'https://api.deepseek.com' } });
+    fireEvent.change(screen.getByPlaceholderText('settings.providers.custom.fields.apiKeyPlaceholder'), { target: { value: 'fake-key' } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.connection.manualAdd' }));
+    fireEvent.change(screen.getByLabelText('settings.providers.connection.manualId'), { target: { value: 'deepseek-chat' } });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.fields.addModel' }));
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.detection.configure' }));
+    await act(async () => {});
+    expect(onDetected).toHaveBeenCalledOnce();
+    const draft = onDetected.mock.calls[0][0];
+    expect(Object.keys(draft.config.runtimes).sort()).toEqual(['claude-code', 'codex', 'pi']);
+    cleanup();
+
+    render(<ProviderConnectionDialog focusAgent="pi" draft={draft} onDetected={vi.fn()} onSaved={vi.fn()} onClose={vi.fn()} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    const save = screen.getByRole('button', { name: 'settings.providers.connection.saveProvider' });
+    const hint = screen.getByText('settings.providers.connection.piOnlyHint');
+    expect(save.getAttribute('aria-describedby')).toBe(hint.id);
+    fireEvent.click(save);
+    await act(async () => {});
+    expect(customProviderMocks.createCustomProvider).toHaveBeenCalledOnce();
+    expect(Object.keys(customProviderMocks.createCustomProvider.mock.calls[0][0].runtimes)).toEqual(['pi']);
   });
   it('uses the HTML add layout and saves only Pi for the shared custom connection', async () => {
     await openIdentification(preset, 'https://api.deepseek.com', 'fake-key', false);

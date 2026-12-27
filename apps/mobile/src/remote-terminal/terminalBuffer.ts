@@ -96,9 +96,13 @@ function isWideCodePoint(cp: number): boolean {
   );
 }
 
-function charDisplayWidth(ch: string): 1 | 2 {
+const ZERO_WIDTH_RE = /^[\p{Mn}\p{Me}\p{Cf}\u1160-\u11ff\ud7b0-\ud7ff]$/u;
+const MAX_CELL_CHARS = 32;
+
+function charDisplayWidth(ch: string): 0 | 1 | 2 {
   const cp = ch.codePointAt(0);
   if (cp === undefined) return 1;
+  if (cp >= 0x300 && ZERO_WIDTH_RE.test(ch)) return 0;
   return isWideCodePoint(cp) ? 2 : 1;
 }
 
@@ -194,6 +198,7 @@ export class AnsiTerminalBuffer {
   private truncated = false;
   private droppedLines = 0;
   private pendingEscape = '';
+  private controlString: 'osc' | 'other' | null = null;
 
   constructor(options: { maxLines?: number; maxChars?: number; maxLineCells?: number; cols?: number } = {}) {
     this.maxLines = Math.max(20, options.maxLines ?? 500);
@@ -295,6 +300,7 @@ export class AnsiTerminalBuffer {
     this.cursorCol = 0;
     this.totalChars = 0;
     this.pendingEscape = '';
+    this.controlString = null;
   }
 
   resetAll(): void {
@@ -312,6 +318,15 @@ export class AnsiTerminalBuffer {
     let i = 0;
     while (i < text.length) {
       const code = text.charCodeAt(i);
+
+      if (this.controlString !== null) {
+        const cancelled = code === 0x18 || code === 0x1a;
+        if (code === 0x1b || cancelled || (code === 0x07 && this.controlString === 'osc')) {
+          this.controlString = null;
+        }
+        if (code !== 0x1b) i += 1;
+        continue;
+      }
 
       if (code === 0x1b) {
         if (i + 1 >= text.length) {
@@ -340,29 +355,9 @@ export class AnsiTerminalBuffer {
           i = j + 1;
           continue;
         }
-        if (next === ']') {
-          let j = i + 2;
-          let foundEnd = -1;
-          while (j < text.length) {
-            if (text.charCodeAt(j) === 0x07) {
-              foundEnd = j + 1;
-              break;
-            }
-            if (text.charCodeAt(j) === 0x1b && j + 1 < text.length && text[j + 1] === '\\') {
-              foundEnd = j + 2;
-              break;
-            }
-            j += 1;
-          }
-          if (foundEnd < 0) {
-            if (text.length - i <= 256) {
-              this.pendingEscape = text.slice(i);
-              break;
-            }
-            i += 2;
-            continue;
-          }
-          i = foundEnd;
+        if (next === ']' || next === 'P' || next === 'X' || next === '^' || next === '_') {
+          this.controlString = next === ']' ? 'osc' : 'other';
+          i += 2;
           continue;
         }
         if (next === '(' || next === ')' || next === '*' || next === '+') {
@@ -473,8 +468,22 @@ export class AnsiTerminalBuffer {
     }
   }
 
+  private appendZeroWidth(ch: string): void {
+    const cells = this.currentLine().cells;
+    const col = cells[this.cursorCol - 1]?.continuation ? this.cursorCol - 2 : this.cursorCol - 1;
+    const base = cells[col];
+    if (!base || base.ch.length + ch.length > MAX_CELL_CHARS) return;
+    this.editCurrentLine().cells[col] = { ...base, ch: base.ch + ch };
+    this.totalChars += ch.length;
+    if (this.totalChars > this.maxChars + 512) this.enforceLimits();
+  }
+
   private writeChar(ch: string): void {
     const width = charDisplayWidth(ch);
+    if (width === 0) {
+      this.appendZeroWidth(ch);
+      return;
+    }
     if (this.cols !== null && this.cursorCol + width > this.cols) {
       this.currentLine().wrapped = true;
       this.cursorRow += 1;
@@ -522,7 +531,7 @@ export class AnsiTerminalBuffer {
 
   private handleCsi(params: string, cmd: string): void {
     if (cmd === 'm') {
-      this.applySgr(params);
+      if (/^[\d;:]*$/.test(params)) this.applySgr(params);
       return;
     }
     if (cmd === 'J') {

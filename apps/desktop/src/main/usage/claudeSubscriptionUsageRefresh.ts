@@ -1,13 +1,21 @@
 import type { ClaudeSubscriptionUsageSnapshot } from '../../shared/claudeSubscriptionUsage.js';
+import type { SystemPresence } from '../sleepAware.js';
 import {
   ADAPTIVE_QUOTA_TIERS,
   MANUAL_QUOTA_REFRESH_COOLDOWN_MS,
   epochSecondsToMs,
-  nextExponentialBackoffMs,
   shouldAllowManualQuotaRefresh,
   shouldRefreshAdaptiveQuota,
   type AdaptiveQuotaRefreshTiming,
 } from './adaptiveQuotaRefresh.js';
+import {
+  classifyClaudeUsageFailure,
+  effectiveClaudeUsageBackoffUntil,
+  isClaudeUsageAuthHeld,
+  isClaudeUsageHeldByPresence,
+  jitterClaudeUsageTiming,
+  nextClaudeUsageBackoff,
+} from './claudeUsageRefreshPolicy.js';
 
 interface ClaudeSubscriptionUsageRefreshDeps {
   readAccount(): string | null;
@@ -16,6 +24,8 @@ interface ClaudeSubscriptionUsageRefreshDeps {
   clearSnapshot(): Promise<void>;
   readCachedSnapshot(): Promise<ClaudeSubscriptionUsageSnapshot | null>;
   now(): number;
+  presence?(): SystemPresence;
+  random?(): number;
   onRefreshError(err: unknown): void;
 }
 
@@ -62,7 +72,7 @@ function resolveTiming(options: ClaudeSubscriptionUsageRefreshOptions): Adaptive
 }
 
 export interface ClaudeSubscriptionUsageReader {
-  read(options?: { fresh?: boolean }): Promise<ClaudeSubscriptionUsageSnapshot | null>;
+  read(options?: { fresh?: boolean; background?: boolean }): Promise<ClaudeSubscriptionUsageSnapshot | null>;
   triggerRefresh(options?: { activity?: boolean; manual?: boolean }): void;
   markActivity(): void;
   syncForCredentialChange(): Promise<void>;
@@ -74,9 +84,12 @@ export function createClaudeSubscriptionUsageReader(
 ): ClaudeSubscriptionUsageReader {
   const timing = resolveTiming(options);
   const manualCooldownMs = Math.min(MANUAL_QUOTA_REFRESH_COOLDOWN_MS, timing.activeThrottleMs);
+  const random = deps.random ?? Math.random;
 
   let inFlight: Promise<void> | null = null;
   let inFlightAccount: string | null = null;
+  let inFlightEpoch = 0;
+  let credentialEpoch = 0;
   let stateAccount: string | null = null;
   let lastRefreshAt = 0;
   let lastAttemptAt = 0;
@@ -85,9 +98,11 @@ export function createClaudeSubscriptionUsageReader(
   let lastKnownResetsAtMs: number[] = [];
   let backoffMs = 0;
   let backoffUntil = 0;
+  let authFailedSeq: number | undefined;
+  let jitteredTiming = timing;
 
-  function resetStateForAccount(account: string): void {
-    if (stateAccount === account) return;
+  function resetState(account: string | null): void {
+    credentialEpoch += 1;
     stateAccount = account;
     lastRefreshAt = 0;
     lastAttemptAt = 0;
@@ -96,6 +111,35 @@ export function createClaudeSubscriptionUsageReader(
     lastKnownResetsAtMs = [];
     backoffMs = 0;
     backoffUntil = 0;
+    authFailedSeq = undefined;
+  }
+
+  function resetStateForAccount(account: string): void {
+    if (stateAccount !== account) resetState(account);
+  }
+
+  function refreshAllowed(
+    now: number,
+    opts: { treatAsActive?: boolean; manual?: boolean; background?: boolean },
+    resetsAtMs: number[],
+  ): boolean {
+    if (opts.manual) return shouldAllowManualQuotaRefresh({ now, lastAttemptAt, cooldownMs: manualCooldownMs });
+    if (isClaudeUsageAuthHeld(authFailedSeq, activitySeq)) return false;
+    const hasActivity = activitySeq > refreshedActivitySeq;
+    if (isClaudeUsageHeldByPresence({
+      presence: deps.presence?.() ?? 'active',
+      background: opts.background === true,
+      hasActivity,
+    })) return false;
+    return shouldRefreshAdaptiveQuota({
+      now,
+      lastRefreshAt,
+      hasActivitySinceRefresh: hasActivity,
+      resetsAtMs,
+      backoffUntil: effectiveClaudeUsageBackoffUntil({ authFailedSeq, activitySeq, backoffUntil }),
+      timing: jitteredTiming,
+      treatAsActive: opts.treatAsActive,
+    });
   }
 
   function readAccountSafe(): string | null {
@@ -126,11 +170,14 @@ export function createClaudeSubscriptionUsageReader(
 
   function refreshFor(
     account: string,
-    opts: { treatAsActive?: boolean; manual?: boolean; resetsAtMs?: number[] } = {},
+    opts: { treatAsActive?: boolean; manual?: boolean; background?: boolean; resetsAtMs?: number[] } = {},
   ): Promise<void> {
     if (inFlight) {
-      if (inFlightAccount !== account) {
-        return inFlight.then(() => {
+      if (inFlightAccount !== account || inFlightEpoch !== credentialEpoch) {
+        const waitFor = inFlight;
+        const queuedEpoch = credentialEpoch;
+        return waitFor.then(() => {
+          if (queuedEpoch !== credentialEpoch) return;
           const current = readAccountSafe();
           if (current !== null) return refreshFor(current, opts);
         });
@@ -141,32 +188,25 @@ export function createClaudeSubscriptionUsageReader(
     resetStateForAccount(account);
     const now = deps.now();
     const resetsAtMs = opts.resetsAtMs && opts.resetsAtMs.length > 0 ? opts.resetsAtMs : lastKnownResetsAtMs;
-    const allowed = opts.manual
-      ? shouldAllowManualQuotaRefresh({ now, lastAttemptAt, cooldownMs: manualCooldownMs })
-      : shouldRefreshAdaptiveQuota({
-          now,
-          lastRefreshAt,
-          hasActivitySinceRefresh: activitySeq > refreshedActivitySeq,
-          resetsAtMs,
-          backoffUntil,
-          timing,
-          treatAsActive: opts.treatAsActive,
-        });
-    if (!allowed) {
+    if (!refreshAllowed(now, opts, resetsAtMs)) {
       return Promise.resolve();
     }
 
     const attemptSeq = activitySeq;
+    const attemptEpoch = credentialEpoch;
     const prevLastRefreshAt = lastRefreshAt;
     lastRefreshAt = now;
     lastAttemptAt = now;
+    jitteredTiming = jitterClaudeUsageTiming(timing, random());
     inFlightAccount = account;
+    inFlightEpoch = attemptEpoch;
     inFlight = (async () => {
       try {
         const result = await deps.fetchSnapshot();
+        if (attemptEpoch !== credentialEpoch || readAccountSafe() !== account) return;
         backoffMs = 0;
         backoffUntil = 0;
-        if (readAccountSafe() !== account) return;
+        authFailedSeq = undefined;
         refreshedActivitySeq = Math.max(refreshedActivitySeq, attemptSeq);
         if (result === 'empty') {
           lastKnownResetsAtMs = [];
@@ -179,13 +219,19 @@ export function createClaudeSubscriptionUsageReader(
           ...(account ? { accountFingerprint: account } : {}),
         });
       } catch (err) {
-        backoffMs = nextExponentialBackoffMs(backoffMs, timing);
-        backoffUntil = deps.now() + backoffMs;
-        if (backoffMs > 0) lastRefreshAt = prevLastRefreshAt;
+        if (attemptEpoch === credentialEpoch && readAccountSafe() === account) {
+          const kind = classifyClaudeUsageFailure(err);
+          const next = nextClaudeUsageBackoff({ kind, backoffMs, timing, sample: random() });
+          backoffMs = next.backoffMs;
+          backoffUntil = deps.now() + next.delayMs;
+          authFailedSeq = kind === 'auth' ? attemptSeq : undefined;
+          if (backoffMs > 0) lastRefreshAt = prevLastRefreshAt;
+        }
         deps.onRefreshError(err);
       } finally {
         inFlight = null;
         inFlightAccount = null;
+        inFlightEpoch = 0;
       }
     })();
     return inFlight;
@@ -208,7 +254,7 @@ export function createClaudeSubscriptionUsageReader(
         const refreshed = await deps.readCachedSnapshot();
         return readAccountSafe() === account && !belongsToOtherAccount(refreshed, account) ? refreshed : null;
       }
-      void refreshFor(account, { resetsAtMs });
+      void refreshFor(account, { resetsAtMs, background: options?.background });
       return otherAccount ? null : cached;
     },
 
@@ -217,21 +263,11 @@ export function createClaudeSubscriptionUsageReader(
       if (!manual && opts?.activity !== false) {
         activitySeq += 1;
       }
-      const now = deps.now();
       if (inFlight) return;
-      const allowed = manual
-        ? shouldAllowManualQuotaRefresh({ now, lastAttemptAt, cooldownMs: manualCooldownMs })
-        : shouldRefreshAdaptiveQuota({
-            now,
-            lastRefreshAt,
-            hasActivitySinceRefresh: activitySeq > refreshedActivitySeq,
-            resetsAtMs: lastKnownResetsAtMs,
-            backoffUntil,
-            timing,
-          });
-      if (!allowed) return;
+      const refresh = manual ? { manual: true } : { background: opts?.activity === false };
+      if (!refreshAllowed(deps.now(), refresh, lastKnownResetsAtMs)) return;
       const account = readAccountSafe();
-      if (account !== null) void refreshFor(account, manual ? { manual: true } : undefined);
+      if (account !== null) void refreshFor(account, refresh);
     },
 
     markActivity(): void {
@@ -239,22 +275,23 @@ export function createClaudeSubscriptionUsageReader(
     },
 
     async syncForCredentialChange(): Promise<void> {
+      const shouldClearRefresh = authFailedSeq !== undefined || backoffUntil > 0 || inFlight !== null;
+      credentialEpoch += 1;
+      const syncEpoch = credentialEpoch;
+      authFailedSeq = undefined;
+      backoffMs = 0;
+      backoffUntil = 0;
       const account = readAccountSafe();
       if (account === null) {
-        stateAccount = null;
-        lastRefreshAt = 0;
-        lastAttemptAt = 0;
-        activitySeq = 0;
-        refreshedActivitySeq = 0;
-        lastKnownResetsAtMs = [];
-        backoffMs = 0;
-        backoffUntil = 0;
+        resetState(null);
         await clearSnapshotSafe();
         return;
       }
       const cached = await deps.readCachedSnapshot();
-      if (readAccountSafe() !== account) return;
+      if (syncEpoch !== credentialEpoch || readAccountSafe() !== account) return;
       if (belongsToOtherAccount(cached, account)) await clearSnapshotSafe();
+      if (syncEpoch !== credentialEpoch || readAccountSafe() !== account) return;
+      if (shouldClearRefresh) lastRefreshAt = 0;
       void refreshFor(account);
     },
   };

@@ -264,6 +264,26 @@ describe('remote voice call device-link contract', () => {
       callId: 'c1',
       event: { type: 'realtime-reconnecting', attempt: 1, maxAttempts: 3 },
     });
+    expect(
+      parseRemoteVoiceCallPushPayload({
+        callId: 'c1',
+        inputGeneration: 2,
+        event: { type: 'realtime-model', serverModel: 'gpt-realtime-2-2026-09-01' },
+      }),
+    ).toEqual({
+      callId: 'c1',
+      inputGeneration: 2,
+      event: { type: 'realtime-model', serverModel: 'gpt-realtime-2-2026-09-01' },
+    });
+    expect(
+      parseRemoteVoiceCallPushPayload({ callId: 'c1', event: { type: 'realtime-model' } }),
+    ).toEqual({ callId: 'c1', event: { type: 'realtime-model' } });
+    expect(
+      parseRemoteVoiceCallPushPayload({
+        callId: 'c1',
+        event: { type: 'realtime-model', serverModel: 5 },
+      }),
+    ).toBeNull();
     expect(parseRemoteVoiceCallPushPayload({ callId: '', event: { type: 'ended' } })).toBeNull();
     expect(
       parseRemoteVoiceCallPushPayload({

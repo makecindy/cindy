@@ -1,4 +1,5 @@
 import { isIpcError, isIpcErrorCode, type IpcError, type IpcErrorCode } from './ipc-errors';
+import { hostRemoteTargetI18nKey, parseRemoteTargetUnavailable } from './hostRemoteTargets';
 
 const IPC_ERROR_MESSAGE_RE = /(?:^|: Error: )\[([A-Z0-9_]+)\]\s*([\s\S]*)$/;
 
@@ -146,5 +147,7 @@ export function mapIpcErrorToI18nKey(
   if (held) return held;
   const ipcError = extractIpcError(err);
   if (!ipcError) return options?.fallback ?? 'ipcError.unknown';
+  const remoteTarget = ipcError.code === 'UNSUPPORTED_CAPABILITY' ? parseRemoteTargetUnavailable(ipcError.message) : null;
+  if (remoteTarget) return hostRemoteTargetI18nKey(remoteTarget);
   return `${options?.namespace ?? 'ipcError'}.${ipcError.code}`;
 }

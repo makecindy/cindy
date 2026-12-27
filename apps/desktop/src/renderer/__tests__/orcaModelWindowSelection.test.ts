@@ -2,10 +2,15 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { readProviderShareGroupSize } from '@cindy/device-link';
+import { remoteInvocationModels } from '@cindy/model-providers';
 import { isAgentSwitchEchoConfigConsistent, resolveAgentSwitchAckAction } from '../components/new-chat/agentSwitchConfirmation';
 import { callbacksFromSessionModule } from '../features/cc-agent/__tests__/loadSidebarCallback';
 import { assessModelSwitchContext, MODEL_WINDOW_SWITCH_FORCE_REBUILD_PCT,
   shouldBlockLegacyRemotePiModelWindowSwitch } from '../../shared/modelSwitchAssessment';
+import { isProviderShareAgentDeviceId } from '../../shared/providerShare';
+import { resolveVerifiedContextWindow } from '../../shared/sessionContextWindow';
+import { normalizeContextWindowBudget } from '../../shared/sessionContextWindowBudget';
 
 const source = ts.createSourceFile('ChatInput.tsx', readFileSync(resolve(__dirname,
   '../components/new-chat/ChatInput.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -66,6 +71,11 @@ function setup(options: { agent?: string; role?: string; used?: number; current?
     isSessionScopeCurrent: (a: string, b: string) => a === b,
     effectiveSourceIdForModel: (_providers: unknown, id: string) => id,
     resolveProviderModelContextWindow: vi.fn(() => options.target ?? 200000),
+    resolveVerifiedContextWindow,
+    remoteInvocationModels,
+    readProviderShareGroupSize,
+    normalizeContextWindowBudget,
+    isProviderShareAgentDeviceId,
     assessModelSwitchContext, MODEL_WINDOW_SWITCH_FORCE_REBUILD_PCT, shouldBlockLegacyRemotePiModelWindowSwitch,
     t: (key: string) => key, toast: { error: vi.fn(), warning: vi.fn(), success: vi.fn() },
     resolveModelEfforts: () => ({ efforts: ['high'], defaultEffort: 'high' }),
