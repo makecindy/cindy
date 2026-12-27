@@ -3618,7 +3618,6 @@ describe('codexHttpBridge', () => {
           expect(init.status).toBe(200);
           return init.headers.get('mcp-session-id')!;
         };
-        // Keep all 136 sessions open without depending on the OS listen backlog.
         for (const server of otherServers) await initialize(server);
         const sid = await initialize('cindy_helper');
         const call = async () => {

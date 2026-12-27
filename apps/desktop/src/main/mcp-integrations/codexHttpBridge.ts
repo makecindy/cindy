@@ -1154,7 +1154,6 @@ async function dispatchToTransport(opts: DispatchOpts): Promise<void> {
       res.end('Unknown session');
       log.warn('unknown MCP session', {
         serverName, method: req.method,
-        // Unknown session headers are untrusted. Only correlate IDs in the format we issue.
         mcpSessionId: /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(sessionId)
           ? prefixId(sessionId) : null,
         session: prefixId(ownerSessionId),
