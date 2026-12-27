@@ -10,6 +10,7 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { registerNativeSurfaceOccluder } from '@/lib/nativeSurfaceOcclusion';
 
 import { toNativeSurfaceBounds } from '../../../../../shared/nativeSurfaceGeometry';
+import type { RsbNativePopupClaimResult } from '../../../../../shared/rsbNativePopup';
 import { useNativePopupSurface } from '../useNativePopupSurface';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -28,10 +29,14 @@ const panelRect = new DOMRect(40, 40, window.innerWidth - 80, window.innerHeight
 const originalHitTest = Object.getOwnPropertyDescriptor(document, 'elementFromPoint');
 const originalHitStack = Object.getOwnPropertyDescriptor(document, 'elementsFromPoint');
 
-function NativeTab({ visible = true, focusRequest = 0 }: { visible?: boolean; focusRequest?: number }) {
+function NativeTab({
+  surfaceId = 'surface-canvas',
+  visible = true,
+  focusRequest = 0,
+}: { surfaceId?: string; visible?: boolean; focusRequest?: number }) {
   const slot = useRef<HTMLDivElement>(null);
-  useNativePopupSurface('surface-canvas', 'session-a', 'tab-canvas', slot, visible, focusRequest);
-  return <div ref={slot} data-native-slot />;
+  const { closed } = useNativePopupSurface(surfaceId, 'session-a', 'tab-canvas', slot, visible, focusRequest);
+  return <div ref={slot} data-native-slot data-closed={closed} />;
 }
 
 function Preview({ open, local = false }: { open: boolean; local?: boolean }) {
@@ -110,6 +115,133 @@ describe('native popup visibility beneath global previews', () => {
     else Reflect.deleteProperty(document, 'elementFromPoint');
     if (originalHitStack) Object.defineProperty(document, 'elementsFromPoint', originalHitStack);
     else Reflect.deleteProperty(document, 'elementsFromPoint');
+  });
+
+  it.each(['popupGeometry', 'popupOverlay'] as const)(
+    'waits for the enhanced %s claim and preserves the first focus request',
+    async flag => {
+      const claim = Promise.withResolvers<RsbNativePopupClaimResult>();
+      native.claim.mockReturnValue(claim.promise);
+      native.setBounds.mockResolvedValue({ ok: true });
+      const tab = render(<NativeTab focusRequest={flag === 'popupGeometry' ? 1 : 0} />);
+      if (flag === 'popupOverlay') tab.rerender(<NativeTab focusRequest={1} />);
+      await flushFrame();
+      expect(native.setBounds).not.toHaveBeenCalled();
+
+      await act(async () => { claim.resolve({ alive: true, snapshot, [flag]: true }); });
+      await flushFrame();
+      expect(native.setBounds.mock.calls).toEqual([[
+        {
+          surfaceId: 'surface-canvas', visible: true, focus: true, revision: expect.any(Number),
+          bounds: { x: 600, y: 40, width: 400, height: 700 },
+        },
+      ]]);
+      tab.unmount();
+      expect(native.setBounds).toHaveBeenLastCalledWith(expect.objectContaining({
+        visible: false, revision: expect.any(Number),
+      }));
+    },
+  );
+
+  it.each([{}, { popupGeometry: false, popupOverlay: false }])(
+    'starts legacy positioning only after a successful claim with flags %j',
+    async flags => {
+      const claim = Promise.withResolvers<RsbNativePopupClaimResult>();
+      native.claim.mockReturnValue(claim.promise);
+      const tab = render(<NativeTab />);
+      await flushFrame();
+      expect(native.setBounds).not.toHaveBeenCalled();
+
+      await act(async () => { claim.resolve({ alive: true, snapshot, ...flags }); });
+      await flushFrame();
+      expect(native.setBounds.mock.calls).toEqual([[
+        { surfaceId: 'surface-canvas', visible: true, bounds: { x: 600, y: 40, width: 400, height: 700 } },
+      ]]);
+      tab.unmount();
+      expect(native.setBounds).toHaveBeenLastCalledWith({
+        surfaceId: 'surface-canvas', visible: false, bounds: { x: 0, y: 0, width: 1, height: 1 },
+      });
+    },
+  );
+
+  it('ignores a late claim for the previous surface while the next claim is pending', async () => {
+    const first = Promise.withResolvers<RsbNativePopupClaimResult>();
+    const next = Promise.withResolvers<RsbNativePopupClaimResult>();
+    const unsubscribeFirst = vi.fn();
+    native.claim.mockReturnValueOnce(first.promise).mockReturnValueOnce(next.promise);
+    native.setBounds.mockResolvedValue({ ok: true });
+    native.onEvent.mockReturnValueOnce(unsubscribeFirst);
+    const tab = render(<NativeTab />);
+    tab.rerender(<NativeTab surfaceId="surface-next" />);
+    expect(unsubscribeFirst).toHaveBeenCalledOnce();
+    await act(async () => { first.resolve({ alive: false }); });
+    await flushFrame();
+    expect(tab.container.firstElementChild?.getAttribute('data-closed')).toBe('false');
+    expect(native.setBounds).not.toHaveBeenCalled();
+
+    await act(async () => { next.resolve({ alive: true, snapshot, popupOverlay: true }); });
+    await flushFrame();
+    expect(native.setBounds.mock.calls).toEqual([[
+      expect.objectContaining({ surfaceId: 'surface-next', visible: true, revision: expect.any(Number) }),
+    ]]);
+  });
+
+  it('preserves the replacement surface focus while cleaning up the previously claimed surface', async () => {
+    const next = Promise.withResolvers<RsbNativePopupClaimResult>();
+    native.claim.mockResolvedValueOnce({ alive: true, snapshot, popupOverlay: true }).mockReturnValueOnce(next.promise);
+    native.setBounds.mockResolvedValue({ ok: true });
+    const tab = render(<NativeTab />);
+    await flushFrame();
+    expectVisible(true);
+    native.setBounds.mockClear();
+
+    tab.rerender(<NativeTab surfaceId="surface-next" focusRequest={1} />);
+    await flushFrame();
+    expect(native.setBounds.mock.calls).toEqual([[
+      expect.objectContaining({ surfaceId: 'surface-canvas', visible: false, revision: expect.any(Number) }),
+    ]]);
+
+    await act(async () => { next.resolve({ alive: true, snapshot, popupOverlay: true }); });
+    await flushFrame();
+    expect(native.setBounds).toHaveBeenLastCalledWith(expect.objectContaining({
+      surfaceId: 'surface-next', visible: true, focus: true, revision: expect.any(Number),
+    }));
+  });
+
+  it.each([
+    ['dead', async () => ({ alive: false })],
+    ['rejected', async () => { throw new Error('claim rejected'); }],
+    ['thrown', () => { throw new Error('claim threw'); }],
+  ] as const)('closes a %s claim without starting bounds updates and can claim a replacement', async (_status, respond) => {
+    const unsubscribe = vi.fn();
+    native.onEvent.mockReturnValueOnce(unsubscribe);
+    native.claim.mockImplementationOnce(respond);
+    const tab = render(<NativeTab />);
+    await flushFrame();
+    expect(tab.container.firstElementChild?.getAttribute('data-closed')).toBe('true');
+    expect(native.setBounds).not.toHaveBeenCalled();
+    expect(unsubscribe).toHaveBeenCalledOnce();
+
+    tab.rerender(<NativeTab surfaceId="surface-next" />);
+    await flushFrame();
+    expect(tab.container.firstElementChild?.getAttribute('data-closed')).toBe('false');
+    expect(native.setBounds.mock.calls).toEqual([[
+      expect.objectContaining({ surfaceId: 'surface-next', visible: true }),
+    ]]);
+    expect(unsubscribe).toHaveBeenCalledOnce();
+  });
+
+  it('unsubscribes an unmounted pending claim without sending bounds or cleanup updates', async () => {
+    const claim = Promise.withResolvers<RsbNativePopupClaimResult>();
+    const unsubscribe = vi.fn();
+    native.claim.mockReturnValue(claim.promise);
+    native.onEvent.mockReturnValueOnce(unsubscribe);
+    const tab = render(<NativeTab />);
+    tab.unmount();
+    expect(unsubscribe).toHaveBeenCalledOnce();
+    await act(async () => { claim.resolve({ alive: true, snapshot, popupGeometry: true }); });
+    await flushFrame();
+    expect(native.setBounds).not.toHaveBeenCalled();
   });
 
   it('sends native focus once with restored visibility and discards a hidden request', async () => {
