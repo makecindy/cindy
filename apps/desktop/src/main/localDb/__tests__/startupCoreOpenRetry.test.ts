@@ -6,15 +6,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
   acquireLease: vi.fn(),
-  runPolicy: vi.fn(async () => ({ ready: true, compatibility: null })),
-  loadVec: vi.fn(() => ({ loaded: false, error: 'disabled' })),
+  runPolicy: vi.fn<typeof import('../schemaStartupPolicy').runSchemaStartupPolicy>(
+    async () => ({ ready: true, compatibility: null }),
+  ),
+  loadVec: vi.fn<typeof import('../sqliteVecLoader').loadSqliteVec>(() => ({ loaded: false, error: 'disabled' })),
   createDb: vi.fn(),
   log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
 vi.mock('../../logger', () => ({ createLogger: () => h.log }));
 vi.mock('../../logger.js', () => ({ createLogger: () => h.log }));
-vi.mock('../betterSqliteFactory', () => ({ createBetterSqliteDatabase: h.createDb }));
+vi.mock('../betterSqliteFactory', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../betterSqliteFactory')>()),
+  createBetterSqliteDatabase: h.createDb,
+}));
 vi.mock('../schemaMigrationLease', () => ({
   acquireSchemaStartupLease: h.acquireLease,
 }));
@@ -45,6 +50,9 @@ vi.mock('../../session-import/titleRepair.js', () => ({
 }));
 
 import { openOwnerDatabase, OwnerDatabaseError } from '../startupCore';
+import { readSchemaVersion } from '../migrationRunner';
+import * as openRetry from '../startupOpenRetry';
+import { loadSqliteVec, supportsBundledSqliteVec } from './sqliteVecTestUtils';
 
 describe('startupCore transient open retry', () => {
   let tmpDir: string;
@@ -63,6 +71,7 @@ describe('startupCore transient open retry', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
@@ -74,6 +83,157 @@ describe('startupCore transient open retry', () => {
     });
     return started.promise;
   }
+
+  function allowOpen() {
+    h.acquireLease.mockResolvedValueOnce({
+      acquired: true,
+      kind: 'writer',
+      newlyAcquired: true,
+      lease: { kind: 'writer', release: vi.fn() },
+    });
+    return { userDataDir: tmpDir, ownerId: 'owner-1', isPackaged: false, drizzleDir };
+  }
+
+  function failFirstPragma() {
+    h.createDb.mockImplementationOnce((file: string) => {
+      const db = new Database(file);
+      vi.spyOn(db, 'pragma').mockImplementationOnce(() => {
+        throw Object.assign(new Error('disk I/O error'), { code: 'SQLITE_IOERR_LOCK' });
+      });
+      return db;
+    });
+  }
+
+  it('retries a first WAL pragma failure on the database just created', async () => {
+    failFirstPragma();
+    const outcome = openOwnerDatabase(allowOpen()).then(
+      opened => { opened.db.close(); return opened.dbPath; },
+      (error: unknown) => error,
+    );
+    await vi.advanceTimersByTimeAsync(250);
+    expect(await outcome).toBe(path.join(tmpDir, 'owner-1.db'));
+    expect(h.createDb).toHaveBeenCalledTimes(2);
+    expect(h.runPolicy).toHaveBeenCalledOnce();
+    expect(h.log.info).toHaveBeenCalledWith(JSON.stringify({ event: 'localDb.open.recovered', attempt: 2 }));
+  });
+
+  it('rejects an external file created after the missing sample before opening SQLite', async () => {
+    const options = allowOpen();
+    const dbPath = path.join(tmpDir, 'owner-1.db');
+    const sample = openRetry.startupOpenTarget;
+    vi.spyOn(openRetry, 'startupOpenTarget').mockImplementationOnce(file => {
+      const target = sample(file);
+      new Database(file).close();
+      return target;
+    });
+
+    await expect(openOwnerDatabase(options).then(opened => opened.db.close())).rejects.toMatchObject({
+      code: 'MIGRATE_FAILED',
+    });
+    expect(h.createDb).not.toHaveBeenCalled();
+    expect(fs.existsSync(dbPath)).toBe(true);
+    expect(h.log.error).toHaveBeenCalledWith(expect.stringContaining('localDb.open.targetChanged'));
+  });
+
+  it('keeps the SQLite error when exclusive creation fails with a filesystem error', async () => {
+    vi.spyOn(fs, 'openSync').mockImplementationOnce(() => {
+      throw Object.assign(new Error('access denied'), { code: 'EACCES' });
+    });
+    h.createDb.mockImplementationOnce(() => {
+      throw Object.assign(new Error('unable to open database file'), { code: 'SQLITE_CANTOPEN' });
+    });
+
+    await expect(openOwnerDatabase(allowOpen())).rejects.toMatchObject({
+      code: 'MIGRATE_FAILED', message: 'unable to open database file',
+    });
+    expect(h.createDb).toHaveBeenCalledOnce();
+    expect(h.log.error).toHaveBeenCalledWith(JSON.stringify({
+      event: 'localDb.open.failed', attempt: 1, sqliteCode: 'SQLITE_CANTOPEN',
+    }));
+  });
+
+  it('leaves an unverified creation alone and does not open it', async () => {
+    vi.spyOn(fs, 'fstatSync').mockImplementationOnce(() => {
+      throw Object.assign(new Error('cannot read file identity'), { code: 'EIO' });
+    });
+
+    await expect(openOwnerDatabase(allowOpen()).then(opened => opened.db.close())).rejects.toMatchObject({
+      code: 'MIGRATE_FAILED',
+    });
+    expect(fs.statSync(path.join(tmpDir, 'owner-1.db')).size).toBe(0);
+    expect(h.createDb).not.toHaveBeenCalled();
+    expect(h.log.error).toHaveBeenCalledWith(JSON.stringify({
+      event: 'localDb.open.unverifiedTarget', attempt: 1, sqliteCode: 'UNKNOWN',
+    }));
+  });
+
+  it('closes a replacement returned by the factory before changing its journal mode', async () => {
+    const options = allowOpen();
+    const dbPath = path.join(tmpDir, 'owner-1.db');
+    let openedReplacement: Database.Database | undefined;
+    h.createDb.mockImplementationOnce((file: string) => {
+      if (fs.existsSync(file)) fs.renameSync(file, `${file}.moved`);
+      openedReplacement = new Database(file);
+      openedReplacement.exec('CREATE TABLE replacement (id INTEGER)');
+      return openedReplacement;
+    });
+
+    await expect(openOwnerDatabase(options).then(opened => opened.db.close())).rejects.toMatchObject({
+      code: 'MIGRATE_FAILED',
+    });
+    expect(openedReplacement?.open).toBe(false);
+    expect(h.runPolicy).not.toHaveBeenCalled();
+    expect(h.log.error).toHaveBeenCalledWith(expect.stringContaining('localDb.open.targetChanged'));
+    const replacement = new Database(dbPath, { readonly: true });
+    try {
+      expect(replacement.pragma('journal_mode', { simple: true })).toBe('delete');
+    } finally {
+      replacement.close();
+    }
+  });
+
+  it.each(['removed', 'replaced'])('stops if the new database is %s during backoff', async change => {
+    failFirstPragma();
+    const dbPath = path.join(tmpDir, 'owner-1.db');
+    const outcome = openOwnerDatabase(allowOpen()).then(opened => opened.db.close(), (error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(249);
+    fs.renameSync(dbPath, `${dbPath}.moved`);
+    if (change === 'replaced') new Database(dbPath).close();
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(await outcome).toMatchObject({ code: 'MIGRATE_FAILED', message: 'disk I/O error' });
+    expect(h.createDb).toHaveBeenCalledOnce();
+    expect(h.runPolicy).not.toHaveBeenCalled();
+    expect(fs.existsSync(dbPath)).toBe(change === 'replaced');
+    expect(h.log.error).toHaveBeenCalledWith(JSON.stringify({
+      event: 'localDb.open.targetChanged', attempt: 1, sqliteCode: 'SQLITE_IOERR_LOCK',
+    }));
+  });
+
+  it.skipIf(!supportsBundledSqliteVec)('migrates the retained empty file on the next startup', async () => {
+    const dbPath = path.join(tmpDir, 'owner-1.db');
+    void failFirstOpen('SQLITE_BUSY');
+    await expect(openOwnerDatabase(allowOpen()).then(opened => opened.db.close())).rejects.toMatchObject({
+      code: 'MIGRATE_FAILED', message: 'disk I/O error',
+    });
+    expect(fs.statSync(dbPath).size).toBe(0);
+
+    vi.useRealTimers();
+    const { runSchemaStartupPolicy } = await vi.importActual<typeof import('../schemaStartupPolicy')>('../schemaStartupPolicy');
+    const { createBetterSqliteDatabase } = await vi.importActual<typeof import('../betterSqliteFactory')>('../betterSqliteFactory');
+    h.createDb.mockImplementationOnce(createBetterSqliteDatabase);
+    h.loadVec.mockImplementationOnce(db => {
+      loadSqliteVec(db);
+      return { loaded: true };
+    });
+    h.runPolicy.mockImplementationOnce(runSchemaStartupPolicy);
+    const reopened = await openOwnerDatabase({ ...allowOpen(), drizzleDir: path.resolve('drizzle') });
+    try {
+      expect(readSchemaVersion(reopened.db)).toBeGreaterThan(0);
+    } finally {
+      reopened.db.close();
+    }
+  });
 
   it('retries a transient SQLITE_IOERR_READ while opening and succeeds without rerunning startup policy', async () => {
     const release = vi.fn();

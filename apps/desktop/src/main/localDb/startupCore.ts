@@ -4,6 +4,7 @@ import { ownerScopedPath } from '../dataOwnerPath.js';
 import { recoverWorkspaceMovesAtStartup, type WorkspaceMaintenanceStartupCheck } from '../workspace-migration/service.js';
 import { repairImportedSessionTitlesAtStartup } from '../session-import/titleRepair.js';
 import { reconcileStaleAsyncAskUserRowsAtStartup } from './staleAsyncAskUserReconcile.js';
+import { workspaceEntryIdentity } from '../workspace-migration/tree.js';
 
 import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
@@ -74,9 +75,39 @@ function applyPragmas(db: Database.Database): void {
   db.pragma('analysis_limit = 1000');
 }
 
-function openWithPragmas(dbPath: string): Database.Database {
-  const db = createBetterSqliteDatabase(dbPath);
+class StartupOpenTargetError extends Error {
+  readonly event: 'targetChanged' | 'unverifiedTarget';
+
+  constructor(event: 'targetChanged' | 'unverifiedTarget') {
+    super(event === 'targetChanged'
+      ? 'Database target changed during startup'
+      : 'Database target could not be verified after creation');
+    this.event = event;
+  }
+}
+
+function createStartupTarget(dbPath: string): string | null {
+  let fd: number;
   try {
+    fd = fs.openSync(dbPath, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_RDWR, 0o600);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new StartupOpenTargetError('targetChanged');
+    return 'missing';
+  }
+  try {
+    const file = fs.fstatSync(fd, { bigint: true });
+    return file.isFile() && file.ino ? workspaceEntryIdentity(file) : null;
+  } catch {
+    return null;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function openWithPragmas(dbPath: string, target: string | null): Database.Database {
+  const db = createBetterSqliteDatabase(dbPath, { fileMustExist: target !== null && target !== 'missing' });
+  try {
+    if (startupOpenTarget(dbPath) !== target) throw new StartupOpenTargetError('targetChanged');
     applyPragmas(db);
     ensureCjkFtsTempTriggersInstalled(db);
     return db;
@@ -93,13 +124,21 @@ async function openWithStartupRetry(
   dbPath: string,
   assertAdmission: (() => void) | undefined,
 ): Promise<Database.Database> {
-  const target = startupOpenTarget(dbPath);
+  let target = startupOpenTarget(dbPath);
   for (let attempt = 1; ; attempt++) {
     try {
-      const db = openWithPragmas(dbPath);
+      if (attempt === 1 && target === 'missing') {
+        target = createStartupTarget(dbPath);
+        if (target === null) throw new StartupOpenTargetError('unverifiedTarget');
+      }
+      const db = openWithPragmas(dbPath, target);
       if (attempt > 1) log.info(JSON.stringify({ event: 'localDb.open.recovered', attempt }));
       return db;
     } catch (error) {
+      if (error instanceof StartupOpenTargetError) {
+        log.error(JSON.stringify({ event: `localDb.open.${error.event}`, attempt, sqliteCode: 'UNKNOWN' }));
+        throw error;
+      }
       const { sqliteCode, retryDelayMs } = startupOpenFailure(error, attempt);
       if (retryDelayMs === undefined) {
         log.error(JSON.stringify({ event: 'localDb.open.failed', attempt, sqliteCode }));
