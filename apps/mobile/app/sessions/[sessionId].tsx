@@ -1479,6 +1479,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const {
     getDevicePresenceEpoch,
     getPresenceAvailability,
+    getPresenceSnapshots,
     getSubscriptionIdentity,
     trackSubscriptionWait,
     onAgentsChanged,
@@ -14785,6 +14786,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   remote: {
                     catalogs: modelSheetRemoteCatalogs,
                     selectedDeviceId: nextAgentDeviceId,
+                    getPresenceSnapshots: currentSession.sdkSessionId && sessionAgentKind === 'claude-code'
+                      && currentAgentDeviceId === nextAgentDeviceId && !isScopedPeer(deviceId) ? getPresenceSnapshots : undefined,
                     hostDeviceName: controlledComputerName,
                     hostDeviceId: deviceId,
                     providerGroup: remoteProviderGroup,
@@ -15169,6 +15172,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                           modelSwitchedSinceRefusal={modelSwitchedSinceRefusal}
                           onRecoverHistory={canRecoverHistory ? () => void recoverReadableHistory() : undefined}
                           sessionSource={currentSession?.source}
+                          currentModel={currentSession?.model}
+                          pendingModel={agentSwitchIntent?.model}
+                          hostDeviceId={deviceId}
+                          agentDeviceId={currentAgentDeviceId}
+                          getPresenceSnapshots={isScopedPeer(deviceId) ? undefined : getPresenceSnapshots}
                           providerId={currentSession?.providerId}
                           providerName={errorProviderName(currentSession?.providerId)}
                           onClearError={clearQueueError}

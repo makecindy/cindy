@@ -24,6 +24,7 @@ import { renderProviderErrorExplanation } from './ProviderErrorExplanation';
 import { PluginEngineSignInAction, usePluginManagedSignIn } from './PluginEngineSignIn';
 import { AutoReviewRecoveryActions } from './AutoReviewRecoveryActions';
 import { isSharedTaskPeer } from '@cindy/device-link';
+import { readDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { isClaudeSubscriptionProvider, isCodexGatewayWireModel, isOpenAiSubscriptionProvider } from '@cindy/model-providers';
 import { useProviders } from '@/hooks/useProviders';
 
@@ -33,6 +34,9 @@ import { providerDisplayNameById } from '@/lib/providerDisplayName';
 import {
   isCodexResumeNotReadyProjectionError,
   isWorkdirMissingProjectionError,
+  readRemoteModelWindowRefusal,
+  remoteModelWindowPair,
+  remoteModelVersionMismatch,
 } from '@cindy/maker-shared/agent-input-projection';
 import {
   isRequestBodyTooLargeAfterRecovery,
@@ -145,6 +149,7 @@ interface ErrorBannerProps {
   remoteHostId?: string;
   deviceLinkDeviceId?: string | null;
   modelId?: string;
+  pendingModelId?: string;
   providerId?: string | null;
   onSwitchToClaudeSubscription?: () => Promise<void>;
   onViewBalance?: () => void;
@@ -231,6 +236,7 @@ export function ErrorBanner({
   agentDeviceId,
   deviceLinkDeviceId,
   modelId,
+  pendingModelId,
   providerId,
   onSwitchToClaudeSubscription,
   onViewBalance,
@@ -465,6 +471,7 @@ export function ErrorBanner({
   const attachmentSourceUnavailable = parseAttachmentSourceUnavailable(ipcRefusal);
   const isAttachmentSourceUnavailable = attachmentSourceUnavailable !== null;
   const unavailableAttachmentName = attachmentSourceUnavailable?.name;
+  const remoteWindow = readRemoteModelWindowRefusal(ipcRefusal?.code === 'PRECONDITION_FAILED' ? ipcRefusal.message : error);
   const windowRefused = ipcRefusal?.code === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN';
   const usageUnknown = ipcRefusal?.code === 'MODEL_CONTEXT_USAGE_UNKNOWN';
   const companionModelRequired = ipcRefusal?.code === 'PRECONDITION_FAILED'
@@ -476,7 +483,7 @@ export function ErrorBanner({
   const piModelUnavailable = agentKind === 'pi' && inputNotDispatched && !isRecoverable
     && isPiModelUnavailableStartupError(error);
   const reselectRequired = windowRefused || companionModelRequired || byokBindingRemoved || modelChangeRequired;
-  const reselectModel = reselectRequired || usageUnknown || acpModelNotOffered || piModelUnavailable ? onReselectFailedModel : undefined;
+  const reselectModel = reselectRequired || remoteWindow || usageUnknown || acpModelNotOffered || piModelUnavailable ? onReselectFailedModel : undefined;
   const preconditionMessage = ipcRefusal?.code === 'PRECONDITION_FAILED' ? ipcRefusal.message : undefined;
   const isRemoteResumeRejected = isRemoteAgentResumeRejectedError(error);
   const isAttachmentAccessDenied = remoteErrorCode === 'DEVICE_LINK_MEDIA_ACCESS_DENIED';
@@ -707,6 +714,14 @@ export function ErrorBanner({
     showQueuedSendRecovery = canRetryQueueHead;
   } else if (companionModelRequired) {
     displayError = t('chat.errorBanner.companionModelRequired');
+  } else if (remoteWindow) {
+    const pair = remoteModelWindowPair(remoteWindow, modelId, pendingModelId);
+    const versions = (pair || !remoteWindow.to) && agentDeviceId && !isProviderShareAgentDeviceId(agentDeviceId)
+      && !isSharedTaskPeer(deviceLinkDeviceId)
+      ? remoteModelVersionMismatch(readDeviceLinkDeviceList(), deviceLinkDeviceId, agentDeviceId) : null;
+    displayError = pair + t(`chat.errorBanner.${remoteWindow.reason}`)
+      + (versions ? '\n' + t('chat.errorBanner.remoteModelVersions', versions) : '');
+    hasSpecialGuidance = false;
   } else if (windowRefused || usageUnknown) {
     displayError = modelSwitchErrorText(new Error(error), t);
     if (usageUnknown && sessionSource === 'bot' && !isAnyRemoteSession && !agentDeviceId) {

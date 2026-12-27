@@ -23,6 +23,7 @@ import { NATIVE_SHEET_DISMISS_FALLBACK_MS } from "./nativeModalPresentation";
 import * as ExpoCrypto from "expo-crypto";
 import {
   agentDeviceFavoriteSource,
+  type PresenceSnapshot,
   isModelGroupFavoriteProviderId,
   MODEL_GROUP_FAVORITE_PROVIDER_ID,
   MODEL_GROUP_FAVORITE_WIRE_AGENT,
@@ -32,6 +33,7 @@ import {
   providerShareFavoriteWireKey,
 } from "@cindy/device-link";
 import { useTranslation } from "react-i18next";
+import { remoteModelVersionMismatch } from "@cindy/maker-shared/agent-input-projection";
 import type { MobileProviderMarkProps } from "./MobileProviderMark";
 import type { AgentKind } from "@cindy/model-providers/types";
 import { isModelVisible } from "@cindy/model-providers/sections";
@@ -236,6 +238,7 @@ export interface UnifiedMobileRemoteOptions {
   catalogs: readonly RemoteAgentCatalog[];
   selectedDeviceId: string | null;
   hostDeviceId?: string;
+  getPresenceSnapshots?: () => readonly Pick<PresenceSnapshot, 'deviceId' | 'online' | 'appVersion'>[];
   hostDeviceName?: string | null;
   providerGroup?: {
     bound: MobileProviderGroupEntry | null;
@@ -3610,6 +3613,9 @@ function UnifiedModelPickerSheetBody(
   const showModelGroupsSection =
     (all || (shownFilter === MODEL_GROUPS_FILTER_ID && (smartRouteSubPick === BRAND_ALL || smartRouteSubPick === "custom")))
     && (modelGroupRows.length || modelGroupOptions?.managedMeta || modelGroupOptions?.unsupported);
+  const versions = p.visible && p.existingSessionRoute && p.agentKind === 'claude-code'
+    && !p.unified.warningNotice && hostDeviceId && selectedDeviceId && !isProviderShareAgentDeviceId(selectedDeviceId)
+    ? remoteModelVersionMismatch(p.unified.remote?.getPresenceSnapshots?.(), hostDeviceId, selectedDeviceId) : null;
   return (
     <UnifiedModelPickerView
       visible={p.visible}
@@ -3707,7 +3713,7 @@ function UnifiedModelPickerSheetBody(
           }
         : {})}
       {...(shownFallbackOption ? { fallbackOption: shownFallbackOption } : {})}
-      warningNotice={p.unified.warningNotice ?? null}
+      warningNotice={p.unified.warningNotice ?? (versions ? t('message.queue.remoteModelVersions', versions) : null)}
       catalogDeviceLabel={knownMobileDeviceName(
         hostDeviceId ?? '',
         p.unified.catalogDeviceLabel ?? p.unified.remote?.hostDeviceName,

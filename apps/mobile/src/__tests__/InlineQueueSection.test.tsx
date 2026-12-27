@@ -29,7 +29,8 @@ vi.mock('@/session/NoticeExplainSheet', () => ({
 }));
 vi.mock('react-i18next', async (importOriginal) => ({
   ...await importOriginal<typeof import('react-i18next')>(),
-  useTranslation: () => ({ i18n: { language: 'en' }, t: (key: string, opts?: { seconds?: number }) => opts?.seconds === undefined ? key : key + ' ' + opts.seconds }),
+  useTranslation: () => ({ i18n: { language: 'en' }, t: (key: string, opts?: { seconds?: number; host?: string; supplier?: string }) =>
+    opts?.host ? key + ' ' + opts.host + ' / ' + opts.supplier : opts?.seconds === undefined ? key : key + ' ' + opts.seconds }),
 }));
 vi.mock('@/theme', async () => {
   const tokens = await import('@/theme/tokens');
@@ -217,17 +218,18 @@ describe('model-window refusal recovery', () => {
   });
 
   describe.each([
-    ['stale catalog', 'The remote model catalog is stale. Select the previous model or retry after the catalog refreshes.'],
-    ['unverified window', 'The target context window could not be verified in the remote catalog. Select the previous model or one with a known context window.'],
-    ['unchecked catalog', 'The remote catalog could not be checked. Select the previous model or one with a known context window.'],
-  ])('named-model refusal for %s', (_label, reason) => {
+    ['stale catalog', 'The remote model catalog is stale. Select the previous model or retry after the catalog refreshes.', 'message.queue.remoteModelCatalogStale'],
+    ['unverified window', 'The target context window could not be verified in the remote catalog. Select the previous model or one with a known context window.', 'message.queue.targetModelWindowUnverified'],
+    ['unchecked catalog', 'The remote catalog could not be checked. Select the previous model or one with a known context window.', 'message.queue.remoteModelCatalogUnchecked'],
+  ])('named-model refusal for %s', (_label, reason, key) => {
     const named = { ...projection, error: `[PRECONDITION_FAILED] Cannot switch from claude-opus-5-5 to claude-opus-5-6. ${reason}` };
 
     it('offers the picker before retry and leaves every queue action to the user', async () => {
       const change = vi.fn();
-      await show({ projection: named, onChangeModel: change });
+      await show({ projection: named, onChangeModel: change, currentModel: 'claude-opus-5-5', pendingModel: 'claude-opus-5-6' });
       const notice = host.querySelector('[data-testid="queue.inline.error"]')!;
-      expect(notice.textContent).toContain('message.queue.targetModelWindowUnverified');
+      expect(notice.textContent).toContain(key);
+      expect(notice.textContent).toContain('claude-opus-5-5 → claude-opus-5-6');
       expect(notice.textContent).not.toContain('Cannot switch');
       expect(actionIds().filter((id) => id === 'queue.inline.changeModelButton')).toHaveLength(1);
       expect(actionIds().indexOf('queue.inline.changeModelButton')).toBeLessThan(actionIds().indexOf('queue.inline.retryButton'));
@@ -241,6 +243,53 @@ describe('model-window refusal recovery', () => {
       expect(clear).toHaveBeenCalledOnce();
       expect(resume).toHaveBeenCalledOnce();
       expect(change).toHaveBeenCalledOnce();
+    });
+
+    it('shows the online task and model computer versions only while they differ', async () => {
+      const hostDeviceId = 'windows';
+      const agentDeviceId = 'linux';
+      const devices = [
+        { deviceId: 'other', online: true, appVersion: '0.1.200' },
+        { deviceId: agentDeviceId, online: true, appVersion: '0.1.198' },
+        { deviceId: hostDeviceId, online: true, appVersion: '0.1.192' },
+      ];
+      const props = { projection: named, hostDeviceId, agentDeviceId, getPresenceSnapshots: () => devices,
+        currentModel: 'claude-opus-5-5', pendingModel: 'claude-opus-5-6' };
+      await show(props);
+      expect(host.textContent).toContain(key);
+      expect(host.textContent).toContain('message.queue.remoteModelVersions 0.1.192 / 0.1.198');
+      expect(host.textContent).not.toContain('0.1.200');
+      await show({ ...props, projection: windowRefusal });
+      expect(host.textContent).toContain('message.queue.remoteModelVersions 0.1.192 / 0.1.198');
+      await show({ ...props, pendingModel: 'replacement' });
+      expect(host.textContent).not.toContain('remoteModelVersions');
+      for (const appVersion of ['0.1.192', 'v0.1.192', '', '0.1.198 private']) {
+        devices[1]!.appVersion = appVersion;
+        await show(props);
+        expect(host.textContent).not.toContain('remoteModelVersions');
+        expect(host.textContent).toContain(key);
+      }
+    });
+
+    it('keeps the model pair and picker for a nested catalog target', async () => {
+      const currentModel = 'claude-opus-5-6';
+      const pendingModel = 'siliconflow-cn/Pro/deepseek-ai/DeepSeek-R1';
+      const error = `[PRECONDITION_FAILED] Cannot switch from ${currentModel} to ${pendingModel}. ${reason}`;
+      await show({ projection: { ...projection, error }, currentModel, pendingModel, onChangeModel: vi.fn() });
+      const notice = host.querySelector('[data-testid="queue.inline.error"]')!;
+      expect(notice.textContent).toContain(key);
+      expect(notice.textContent).toContain(`${currentModel} → ${pendingModel}`);
+      expect(button('changeModel').disabled).toBe(false);
+    });
+
+    it('omits stale or redacted model names while keeping the reason', async () => {
+      await show({ projection: named, currentModel: 'claude-opus-5-5', pendingModel: 'other' });
+      expect(host.textContent).toContain(key);
+      expect(host.textContent).not.toMatch(/claude-opus|other/);
+      await show({ projection: { ...named, error: named.error.replace('claude-opus-5-6', '[redacted]') },
+        currentModel: 'claude-opus-5-5', pendingModel: 'private-model' });
+      expect(host.textContent).toContain(key);
+      expect(host.textContent).not.toMatch(/claude-opus|redacted|private-model/);
     });
 
     it('keeps the read-only, busy and model-group rules', async () => {

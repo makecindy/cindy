@@ -1,3 +1,6 @@
+import { remoteModelWindowPair, remoteModelVersionMismatch } from '@cindy/maker-shared/agent-input-projection';
+import type { PresenceSnapshot } from '@cindy/device-link';
+import { isProviderShareAgentDeviceId } from './providerShareAgentDevice';
 import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
 import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import { useDeadlineNow } from '@/hooks/useDeadlineNow';
@@ -32,7 +35,7 @@ import { Pause, Play } from 'lucide-react-native';
 import { describeAgentAuthError } from '@/device-link/remoteStatus';
 import type { InputProjection } from '@/session/types';
 import type { ErrorDiagnosisSource } from '@/session/errorDiagnosisPrompt';
-import { inputProjectionErrorI18nKey } from '@/session/inputProjectionError';
+import { inputProjectionErrorNotice } from '@/session/inputProjectionError';
 import { describeNonRetryableAgentError, localizeAgentError, requiresAgentErrorConfigurationChange, thirdPartyLimitKind, unclassifiedAgentErrorI18nKey } from '@/session/agentErrorI18n';
 import {
   fontWeight,
@@ -51,6 +54,11 @@ export interface InlineQueueSectionProps {
   projection: InputProjection;
   isRunning?: boolean;
   sessionSource?: string | null;
+  currentModel?: string | null;
+  pendingModel?: string | null;
+  hostDeviceId?: string;
+  agentDeviceId?: string | null;
+  getPresenceSnapshots?: () => readonly Pick<PresenceSnapshot, 'deviceId' | 'online' | 'appVersion'>[];
   providerId?: string | null;
   providerName?: string | null;
   busy?: boolean;
@@ -73,6 +81,11 @@ export function InlineQueueSection({
   projection,
   isRunning,
   sessionSource,
+  currentModel,
+  pendingModel,
+  hostDeviceId,
+  agentDeviceId,
+  getPresenceSnapshots,
   providerId,
   providerName,
   busy,
@@ -150,9 +163,13 @@ export function InlineQueueSection({
       ...(boundByokLoginEngine ? { pluginEngineName: pluginEngineHarnessName(boundByokLoginEngine) } : {}),
     },
   );
-  const projectionErrorKey = projection.errorReason !== ACP_ACTION_REQUIRED_REASON && projection.error
-    ? inputProjectionErrorI18nKey(projection.error, projection)
-    : null;
+  const { key: projectionErrorKey, windowRefusal } = projection.errorReason !== ACP_ACTION_REQUIRED_REASON && projection.error
+    ? inputProjectionErrorNotice(projection.error, projection)
+    : { key: null, windowRefusal: null };
+  const modelPair = remoteModelWindowPair(windowRefusal, currentModel, pendingModel);
+  const versions = windowRefusal && (modelPair || !windowRefusal.to) && hostDeviceId && agentDeviceId
+    && !isProviderShareAgentDeviceId(agentDeviceId)
+    ? remoteModelVersionMismatch(getPresenceSnapshots?.(), hostDeviceId, agentDeviceId) : null;
   const usageLimitResumeAt = projection.error && projection.usageLimitWait
     ? formatUsageLimitResumeAt(projection.usageLimitWait.resumeAt, i18n.resolvedLanguage || i18n.language)
     : null;
@@ -174,7 +191,7 @@ export function InlineQueueSection({
   const projectionError = projection.error
     ? localizedAgentError
       ?? (projectionErrorKey
-        ? t(projectionErrorKey)
+        ? modelPair + t(projectionErrorKey) + (versions ? '\n' + t('message.queue.remoteModelVersions', versions) : '')
         : (describeAgentAuthError(projection.error) ?? t(
           usageLimitResumeAt && unclassifiedErrorKey === 'session.tail.replyFailed'
             ? 'session.tail.usageLimitReached'
@@ -190,7 +207,7 @@ export function InlineQueueSection({
       ? { label: t('session.screen.changeModel'), onPress: onChangeModel, testID: 'queue.inline.changeModelButton' }
       : undefined;
   const queueErrorChangeModel = !autoContinue && !modelGroupSwitchOffer && !pluginLoginMessage && !localizedAgentError
-    && (projectionErrorKey === 'message.queue.targetModelWindowUnverified' || projectionErrorKey === 'models.unified.draftModelUnavailable')
+    && (windowRefusal || projectionErrorKey === 'models.unified.draftModelUnavailable')
     && onChangeModel
     ? { label: t('session.screen.changeModel'), onPress: onChangeModel, testID: 'queue.inline.changeModelButton' }
     : undefined;

@@ -88,6 +88,7 @@ export function ErrorTailErrorBanner({
   agentDeviceId,
   deviceLinkDeviceId,
   modelId,
+  pendingModelId,
   providerId,
   onSwitchToClaudeSubscription,
   onViewBalance,
@@ -129,6 +130,7 @@ export function ErrorTailErrorBanner({
   remoteHostId?: string;
   deviceLinkDeviceId?: string | null;
   modelId?: string;
+  pendingModelId?: string;
   providerId?: string | null;
   onSwitchToClaudeSubscription?: () => Promise<void>;
   onViewBalance?: () => void;
@@ -201,6 +203,7 @@ export function ErrorTailErrorBanner({
       remoteHostId={remoteHostId}
       deviceLinkDeviceId={deviceLinkDeviceId}
       modelId={modelId}
+      pendingModelId={pendingModelId}
       providerId={providerId}
       onSwitchToClaudeSubscription={onSwitchToClaudeSubscription}
       onViewBalance={onViewBalance}

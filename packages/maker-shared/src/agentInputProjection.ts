@@ -74,6 +74,55 @@ export function isCodexResumeNotReadyProjectionError(error: string): boolean {
   return error.includes(CODEX_RESUME_NOT_READY_MARKER);
 }
 
+const TARGET_MODEL_WINDOW_UNVERIFIED_RE =
+  /^(?:\[PRECONDITION_FAILED\]\s*|PRECONDITION_FAILED:\s*)?target context window could not be verified(?: \([^()]*\))?; runtime selection was not changed(?!\w)/;
+const DIAGNOSTIC_MODEL = String.raw`(?:\[redacted\]|[A-Za-z0-9][\w.-]*(?:/[A-Za-z0-9][\w.-]*)*(?::[A-Za-z0-9][\w.-]*)?)`;
+const REMOTE_MODEL_WINDOW_REFUSAL_RE = new RegExp(
+  String.raw`^(?:\[PRECONDITION_FAILED\]\s*|PRECONDITION_FAILED:\s*)?Cannot switch (?:from (${DIAGNOSTIC_MODEL}) )?to (${DIAGNOSTIC_MODEL})\. `
+    + String.raw`(?:(The remote model catalog is stale)\. Select the previous model or retry after the catalog refreshes\.`
+    + String.raw`|(?:The target context window could not be verified in the remote catalog|(The remote catalog could not be checked))\. `
+    + String.raw`Select the previous model or one with a known context window\.)$`,
+);
+
+export function readRemoteModelWindowRefusal(error: string) {
+  const text = error.trim();
+  if (TARGET_MODEL_WINDOW_UNVERIFIED_RE.test(text)) {
+    return { reason: 'targetModelWindowUnverified', from: null, to: null } as const;
+  }
+  const match = REMOTE_MODEL_WINDOW_REFUSAL_RE.exec(text);
+  if (!match) return null;
+  const [, from, to, stale, unchecked] = match;
+  return {
+    reason: stale ? 'remoteModelCatalogStale'
+      : unchecked ? 'remoteModelCatalogUnchecked' : 'targetModelWindowUnverified',
+    from: from === '[redacted]' ? null : from,
+    to: to === '[redacted]' ? null : to,
+  } as const;
+}
+
+export function remoteModelWindowPair(
+  refusal: ReturnType<typeof readRemoteModelWindowRefusal> | undefined,
+  current?: string | null,
+  pending?: string | null,
+): string {
+  return current && pending && refusal?.from === current && refusal.to === pending
+    ? `${current} → ${pending}\n` : '';
+}
+
+export function remoteModelVersionMismatch(
+  devices: readonly { deviceId: string; online: boolean; appVersion: string | null; isSelf?: boolean }[] | null | undefined,
+  hostDeviceId: string | null | undefined,
+  agentDeviceId: string | null | undefined,
+) {
+  if (!devices || !agentDeviceId || hostDeviceId === agentDeviceId) return null;
+  const version = (value: string | null | undefined) =>
+    typeof value === 'string' && value.length <= 64
+      ? /^v?(\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?)$/.exec(value.trim())?.[1] : undefined;
+  const host = version(devices.find(d => d.online && (hostDeviceId ? d.deviceId === hostDeviceId : d.isSelf))?.appVersion);
+  const supplier = version(devices.find(d => d.online && d.deviceId === agentDeviceId)?.appVersion);
+  return host && supplier && host !== supplier ? { host, supplier } : null;
+}
+
 export function isWorkdirMissingProjectionError(error: string | null | undefined): boolean {
   return typeof error === 'string' && error.startsWith('WORKDIR_MISSING: ');
 }

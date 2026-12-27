@@ -28,6 +28,7 @@ vi.mock('@/hooks/useCodexRuntimeRoute', () => ({ useCodexRuntimeRoute: () => ({ 
 vi.mock('@/hooks/useCodexSessionExpiredPrompt', () => ({ isCodexSessionExpiredError: () => false, useCodexSessionExpiredPrompt: () => vi.fn() }));
 vi.mock('@/hooks/useProviders', () => ({ useProviders: () => ({ providers: [], refetch: vi.fn() }) }));
 vi.mock('@/hooks/useCodexAuth', () => ({ useCodexAuth: () => ({ state: { kind: 'disconnected' } }), isChatGptConnectionConnected: () => false }));
+import * as directory from '@/features/device-link/useDeviceLinkDeviceList';
 import { ErrorBanner } from '../ErrorBanner';
 import { ErrorMessageCard } from '../ErrorMessageCard';
 import { UserMessage } from '../UserMessage';
@@ -606,6 +607,113 @@ it('keeps unrelated tool errors and explicit safety guidance separate from unsup
     expect(screen.queryByText(zhCN.chat.errorBanner.modelToolsUnsupported)).toBeNull();
     expect(screen.queryByRole('button', { name: zhCN.chat.errorBanner.chooseAnotherModel })).toBeNull();
   }
+});
+
+describe('remote model window refusals', () => {
+  const current = 'claude-opus-5-5';
+  const target = 'claude-opus-5-6';
+  const prefix = `[PRECONDITION_FAILED] Cannot switch from ${current} to ${target}. `;
+  const chooseKnown = 'Select the previous model or one with a known context window.';
+  const cases = [
+    ['The remote model catalog is stale. Select the previous model or retry after the catalog refreshes.', '远程模型目录已过期'],
+    [`The target context window could not be verified in the remote catalog. ${chooseKnown}`, '无法核实目标型号的窗口大小'],
+    [`The remote catalog could not be checked. ${chooseKnown}`, '无法检查远程模型目录'],
+  ] as const;
+
+  it.each(cases)('explains %s and opens the picker without sending', async (reason, expected) => {
+    const i18n = createInstance();
+    await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+    const error = remoteErrorMessageForBanner(new Error(prefix + reason));
+    const choose = vi.fn();
+    const retry = vi.fn();
+    const props = { modelId: current, pendingModelId: target, onReselectFailedModel: choose };
+    const banner = (inputNotDispatched: boolean, pendingModelId?: string) => <I18nextProvider i18n={i18n}>
+      <ErrorBanner {...props} pendingModelId={pendingModelId} error={error} agentKind="cc"
+        inputNotDispatched={inputNotDispatched} queuedSendRecovery={inputNotDispatched} retryText="original" onRetry={retry} />
+    </I18nextProvider>;
+    const { container, rerender } = render(banner(true, target));
+    for (const dispatched of [false, true]) {
+      rerender(banner(!dispatched, target));
+      expect(container.textContent).toContain(expected);
+      expect(container.textContent).toContain(`${current} → ${target}`);
+      expect(container.textContent).not.toContain('Cannot switch');
+      fireEvent.click(screen.getByRole('button', { name: zhCN.chat.forkRecovery.selectModel }));
+    }
+    expect(choose).toHaveBeenCalledTimes(2);
+    expect(retry).not.toHaveBeenCalled();
+    for (const pending of ['replacement', undefined]) {
+      rerender(banner(true, pending));
+      expect(container.textContent).not.toContain(target);
+      expect(container.textContent).toContain(expected);
+    }
+    fireEvent.click(screen.getByTitle(zhCN.chat.errorBanner.retryTitle));
+    expect(retry).toHaveBeenCalledWith('original');
+    rerender(<I18nextProvider i18n={i18n}>
+      <ErrorTailErrorBanner {...props} errorText={`Error invoking remote method 'maker:send': Error: ${error}`}
+        onContinue={retry} onDismiss={vi.fn()} />
+    </I18nextProvider>);
+    expect(container.textContent).toContain(expected);
+    expect(container.textContent).toContain(`${current} → ${target}`);
+    rerender(<I18nextProvider i18n={i18n}>
+      <ErrorMessageCard message={error} onReselectFailedModel={choose} />
+    </I18nextProvider>);
+    expect(container.textContent).toContain(expected);
+    expect(container.textContent).not.toContain(target);
+    fireEvent.click(screen.getByRole('button', { name: zhCN.chat.forkRecovery.selectModel }));
+    expect(choose).toHaveBeenCalledTimes(3);
+  });
+
+  it('identifies the task host and model supplier in live and tail errors using the current directory', async () => {
+    const i18n = createInstance();
+    await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+    const devices = [
+      { deviceId: 'self', isSelf: true, online: true, appVersion: '0.1.190' },
+      { deviceId: 'linux', online: true, appVersion: '0.1.198' },
+      { deviceId: 'windows', online: true, appVersion: '0.1.192' },
+    ] as DeviceLinkDeviceView[];
+    const read = vi.spyOn(directory, 'readDeviceLinkDeviceList').mockReturnValue(devices);
+    try {
+      const error = prefix + cases[0][0];
+      const props = { agentDeviceId: 'linux', modelId: current, pendingModelId: target };
+      const banner = (deviceLinkDeviceId?: string) => <I18nextProvider i18n={i18n}>
+        <ErrorBanner {...props} deviceLinkDeviceId={deviceLinkDeviceId} error={error} onRetry={vi.fn()} />
+      </I18nextProvider>;
+      const { container, rerender } = render(banner('windows'));
+      expect(container.textContent).toContain('任务电脑 0.1.192，模型供应电脑 0.1.198');
+      expect(container.textContent).not.toContain('0.1.190');
+      rerender(<I18nextProvider i18n={i18n}>
+        <ErrorTailErrorBanner {...props} errorText={error} onContinue={vi.fn()} onDismiss={vi.fn()} />
+      </I18nextProvider>);
+      expect(container.textContent).toContain('任务电脑 0.1.190，模型供应电脑 0.1.198');
+      devices[1]!.online = false;
+      rerender(banner('windows'));
+      expect(container.textContent).not.toContain('0.1.198');
+      expect(container.textContent).toContain(cases[0][1]);
+      devices[1]!.online = true;
+      rerender(banner('missing'));
+      expect(container.textContent).not.toContain('0.1.198');
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it('keeps old and redacted refusals actionable without treating unrelated errors as window failures', async () => {
+    const i18n = createInstance();
+    await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+    const banner = (error: string) => <I18nextProvider i18n={i18n}>
+      <ErrorBanner error={error} onReselectFailedModel={vi.fn()} onRetry={vi.fn()} />
+    </I18nextProvider>;
+    const { container, rerender } = render(banner('[PRECONDITION_FAILED] target context window could not be verified; runtime selection was not changed'));
+    expect(container.textContent).toContain('无法核实目标型号的窗口大小');
+    rerender(banner(prefix.replace(target, '[redacted]') + cases[0][0]));
+    expect(container.textContent).toContain('远程模型目录已过期');
+    expect(container.textContent).not.toContain('[redacted]');
+    for (const error of ['[PRECONDITION_FAILED] Pi final context window on the execution computer could not be verified; runtime selection was not changed',
+      '[INTERNAL] ' + prefix + cases[0][0], prefix + cases[0][0] + ' Other error.']) {
+      rerender(banner(error));
+      expect(screen.queryByText(zhCN.chat.forkRecovery.selectModel)).toBeNull();
+    }
+  });
 });
 
 it.each([
