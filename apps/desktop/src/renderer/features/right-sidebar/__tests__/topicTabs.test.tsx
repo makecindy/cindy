@@ -122,6 +122,7 @@ import {
   groupThreadTopicKey,
   hydrateDmThreadTabState,
   hydrateGroupThreadTabState,
+  topicKeyForTab,
 } from '@/features/bots/botGroupSidebarSession';
 import type { BotGroupMemberView, BotGroupMessageView, BotGroupThreadSummary } from '../../../../shared/botGroupChat';
 import type { TFunction } from 'i18next';
@@ -244,7 +245,7 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
     const tabId = await openGroupThreadTab({ groupId: 'g-stale', rootId: 'root-stale', focusMessageId: 'reply' });
     expect(mocks.focusTabWindow).toHaveBeenCalledWith(tabId, {
       userInitiated: true,
-      statePatch: { focusMessageId: 'reply', focusNonce: expect.any(Number), focusReadingIntent: expect.any(Number) },
+      statePatch: { focusMessageId: 'reply', focusNonce: expect.any(Number) },
     });
   });
 
@@ -483,6 +484,75 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
       rootClientId: 'msg-client-1',
     });
     expect(mocks.focusTabWindow).toHaveBeenCalledWith(tabId, { userInitiated: true });
+  });
+
+  it('keeps remote topic tabs bound to their owning device and switches the target when reopened for another device', async () => {
+    const tabId = await openDmThreadTab({
+      botId: 'bot-1',
+      rootSessionId: 'session-dm-remote',
+      rootClientId: 'msg-client-remote',
+      threadSessionId: 'thread-remote-1',
+      title: 'Remote follow up',
+      deviceId: 'home',
+      deviceName: 'Home',
+      botName: 'Writer',
+    });
+    expect(hydrateDmThreadTabState(getBucket('session-dm-remote').tabs[0]!.state)).toEqual({
+      botId: 'bot-1',
+      rootSessionId: 'session-dm-remote',
+      rootClientId: 'msg-client-remote',
+      threadSessionId: 'thread-remote-1',
+      title: 'Remote follow up',
+      deviceId: 'home',
+      deviceName: 'Home',
+      botName: 'Writer',
+    });
+    const sameId = await openDmThreadTab({
+      botId: 'bot-1',
+      rootSessionId: 'session-dm-remote',
+      rootClientId: 'msg-client-remote',
+      threadSessionId: 'thread-remote-2',
+      deviceId: 'other',
+      deviceName: 'Other',
+      botName: 'Writer',
+    });
+    expect(sameId).toBe(tabId);
+    expect(hydrateDmThreadTabState(getBucket('session-dm-remote').tabs[0]!.state)).toMatchObject({
+      deviceId: 'other',
+      deviceName: 'Other',
+      threadSessionId: 'thread-remote-2',
+    });
+  });
+
+  it.each([
+    [true, 'other'],
+    [true, undefined],
+    [false, 'other'],
+    [false, undefined],
+  ] as const)('routes matching DM roots across devices (popup %s, target %s)', async (popup, deviceId) => {
+    const root = { rootSessionId: 'shared', rootClientId: 'msg', botId: 'bot' };
+    const home = { ...root, deviceId: 'home', deviceName: 'Home', botName: 'Writer', threadSessionId: 'old' };
+    const first = await openDmThreadTab(home);
+    const bucket = () => getBucket(root.rootSessionId);
+    if (popup) {
+      mocks.poppedOutIds.add(first);
+      mocks.poppedOutByTopicKey.set(topicKeyForTab(bucket().tabs[0]!)!, first);
+    }
+    const target = await openDmThreadTab({ ...root, deviceId, threadSessionId: 'new', focusMessageId: 'reply' });
+    expect(mocks.focusTabWindow).not.toHaveBeenCalled();
+    expect(bucket().activeTabId).toBe(target);
+    const state = hydrateDmThreadTabState(bucket().tabs.find(tab => tab.id === target)!.state);
+    expect(state).toMatchObject({ threadSessionId: 'new', focusMessageId: 'reply' });
+    expect(state.deviceId).toBe(deviceId);
+    expect(state.deviceName).toBeUndefined();
+    expect(state.botName).toBeUndefined();
+    if (popup) {
+      expect(target).not.toBe(first);
+      expect(await openDmThreadTab(home)).toBe(first);
+      expect(mocks.focusTabWindow).toHaveBeenCalledWith(first, { userInitiated: true });
+    } else {
+      expect(target).toBe(first);
+    }
   });
 
   it('filters the "+" tab creation menu for group buckets vs task buckets', () => {
@@ -859,6 +929,19 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
     expect(formatGroupThreadTabTitle({ root: root({ deleted: true, content: '已删除' }), members, t: zhT })).toBeUndefined();
 
     expect(formatTopicTabTitle('# [发布清单](https://example.com) **最终版**')).toBe('发布清单 最终版');
+    expect(
+      formatGroupThreadTabTitle({
+        root: root({
+          authorKind: 'bot',
+          isSelf: false,
+          authorBotId: 'ask-cindy',
+          authorName: 'Ask Cindy (Kai)',
+          content: '已生成 [验收报告](cindy-attachment://60000000-0000-4000-8000-000000000001) 请查收',
+        }),
+        members,
+        t: zhT,
+      }),
+    ).toBe('Ask Cindy：已生成 验收报告 请查收');
   });
 
   it('opens a server-indexed group thread from the list tab with author + mention-stripped tab title', async () => {

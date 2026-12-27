@@ -38,6 +38,7 @@ const m = vi.hoisted(() => {
     gatewayKey: null as string | null,
     standaloneKey: null as string | null,
     providerKey: null as string | null,
+    providerUpstream: 'https://relay.example.invalid/v1',
     selectCustomAsr: false,
     customAsr: undefined as VoiceInputCustomAsrConfig | undefined,
     isOverlaySender: false,
@@ -90,7 +91,7 @@ vi.mock('../../maker-host/active-catalog.js', () => ({
       auth: { method: 'apiKey' },
       routing: {
         codex: {
-          upstream: 'https://relay.example.invalid/v1',
+          upstream: m.providerUpstream,
           wireProtocol: 'openai-responses',
           authStrategy: 'api-key-header',
         },
@@ -218,6 +219,7 @@ beforeEach(() => {
   m.standaloneKey = null;
   m.outboundFetch.mockReset();
   m.providerKey = null;
+  m.providerUpstream = 'https://relay.example.invalid/v1';
   m.isOverlaySender = false;
   m.isTrustedTopLevelSender = false;
   m.overlayTarget = null;
@@ -294,6 +296,36 @@ describe('registered main dictation lifecycle (#6656)', () => {
     expect(event.sender.send).toHaveBeenCalledWith('voice-input:event', expect.objectContaining({
       type: 'error', message: expect.stringContaining('gateway'),
     }));
+  });
+
+  it('keeps a reused provider base path that already has its own version prefix', async () => {
+    const event = windowEvent();
+    m.cloud = false;
+    m.selectCustomAsr = true;
+    m.providerUpstream = 'https://open.bigmodel.cn/api/paas/v4';
+    m.providerKey = 'provider-test-key';
+    m.customAsr = {
+      protocol: 'openai-http-batch',
+      websocketUrl: '',
+      model: 'glm-asr-2512',
+      providerId: 'configured-relay',
+    };
+    m.outboundFetch.mockImplementation(async () => Response.json({ text: 'spoken' }));
+
+    await expect(invoke('test-connection', event)).resolves.toMatchObject({ ok: true });
+    expect(m.outboundFetch).toHaveBeenLastCalledWith(
+      'https://open.bigmodel.cn/api/paas/v4/audio/transcriptions',
+      expect.objectContaining({ headers: { Authorization: 'Bearer provider-test-key' } }),
+    );
+
+    m.outboundFetch.mockClear();
+    await expect(start(event)).resolves.toMatchObject({ ok: true });
+    m.listeners.get('voice-input:audio')!(event, { pcm16k: new ArrayBuffer(320) });
+    await invoke('stop', event);
+    expect(m.outboundFetch).toHaveBeenCalledExactlyOnceWith(
+      'https://open.bigmodel.cn/api/paas/v4/audio/transcriptions',
+      expect.objectContaining({ headers: { Authorization: 'Bearer provider-test-key' } }),
+    );
   });
 
   it('uses the gateway credential for built-in HTTP transcription', async () => {
@@ -862,5 +894,93 @@ describe('registered main dictation lifecycle (#6656)', () => {
     } finally {
       refine.mockRestore();
     }
+  });
+
+  it('warns on ASR stall with sanitized timeline fields only', async () => {
+    const event = windowEvent();
+    const provider = plan();
+    provider.connect.resolve();
+    provider.disposed.resolve();
+    const started = await invoke('start', event, { refinementEnabled: false });
+    expect(started.ok).toBe(true);
+    const asr = m.providers.at(-1)!;
+    asr.listener?.({ type: 'partial', text: 'secret spoken phrase', at: Date.now() });
+    const audio = m.listeners.get('voice-input:audio')!;
+    const voiced = new Int16Array(640).fill(1_000).buffer;
+    for (let i = 0; i < 50; i += 1) {
+      audio(event, {
+        pcm16k: voiced,
+        trace: {
+          capturedAt: Date.now(),
+          convertedAt: Date.now(),
+          chunkIndex: i,
+          sampleRate: 16_000,
+          durationMs: 40,
+        },
+      });
+    }
+    await vi.advanceTimersByTimeAsync(5_000);
+    const stallCall = m.logWarn.mock.calls.find(([message]) => message === 'asr stall warning');
+    expect(stallCall).toBeDefined();
+    expect(stallCall![1]).toEqual({
+      type: 'asr_stall_warning',
+      runId: started.runId,
+      at: expect.any(Number),
+      audioMsSinceLastSignal: 2_000,
+      voicedAudioMsSinceLastSignal: 2_000,
+      wallMsSinceLastSignal: expect.any(Number),
+      everSawSignal: true,
+    });
+    expect(Object.keys(stallCall![1] as Record<string, unknown>).sort()).toEqual([
+      'at',
+      'audioMsSinceLastSignal',
+      'everSawSignal',
+      'runId',
+      'type',
+      'voicedAudioMsSinceLastSignal',
+      'wallMsSinceLastSignal',
+    ]);
+    expect(JSON.stringify(stallCall![1])).not.toContain('secret spoken phrase');
+    expect(m.logDebug).toHaveBeenCalledWith(
+      'timeline',
+      expect.objectContaining({ type: 'asr_stall_warning' }),
+    );
+    await invoke('cancel', event);
+  });
+
+  it('warns on ASR recovery failure with a controlled reason instead of the raw error', async () => {
+    const event = windowEvent();
+    const provider = plan();
+    provider.connect.resolve();
+    provider.disposed.resolve();
+    const started = await invoke('start', event, { refinementEnabled: false });
+    expect(started.ok).toBe(true);
+    const asr = Object.assign(m.providers.at(-1)!, {
+      recover: vi.fn(async () => {
+        throw new Error('raw upstream socket error at https://relay.example.invalid');
+      }),
+    });
+    asr.listener?.({ type: 'disconnected', at: Date.now() });
+    await vi.advanceTimersByTimeAsync(0);
+    const attemptedCall = m.logWarn.mock.calls.find(([message]) => message === 'asr recovery attempted');
+    expect(attemptedCall?.[1]).toMatchObject({
+      type: 'asr_recovery_attempted',
+      runId: started.runId,
+      trigger: 'disconnected',
+      attempt: 1,
+      audioMsSinceLastSignal: 0,
+      voicedAudioMsSinceLastSignal: 0,
+      everSawSignal: false,
+    });
+    const failedCall = m.logWarn.mock.calls.find(([message]) => message === 'asr recovery failed');
+    expect(failedCall?.[1]).toEqual({
+      type: 'asr_recovery_failed',
+      runId: started.runId,
+      at: expect.any(Number),
+      elapsedMs: expect.any(Number),
+      reason: 'error',
+    });
+    expect(JSON.stringify(m.logWarn.mock.calls)).not.toContain('raw upstream socket error');
+    await invoke('cancel', event);
   });
 });

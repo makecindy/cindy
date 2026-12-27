@@ -49,7 +49,6 @@ import { configureIsolatedDevDeviceName } from './device-link/deviceName.js';
 import { isUnusedProfileDir, seedNewProfileDeviceLinkSettings } from './device-link/newProfileDefaults.js';
 import { configureLinuxPasswordStore } from './linuxPasswordStore.js';
 import { configureGpuRenderingPolicy, readPersistedGpuRenderingPolicy } from './gpuRenderingPolicy.js';
-import { registerGpuCompositingBroadcast } from './gpuCompositingBroadcast.js';
 import { recognizeLinuxDebDesktopName } from './linuxDesktopName.js';
 import { recognizeLinuxUserInstallation, linuxUserDesktopName } from './linuxInstallation.js';
 import { bufferCindyVersionOpenEvents, prepareCindyVersionStartup, dispatchCindyVersionStartup } from './cindy-make/versionStartup.js';
@@ -70,6 +69,7 @@ import {
 } from './devKeychainName.js';
 import { createKeychainMarkerIo } from './devKeychainMarkerIo.js';
 import { isPackagedNativeAbiSmoke, runPackagedNativeAbiSmoke } from './packagedNativeAbiSmoke.js';
+import { enableBaselineCodeFlushing } from './process-monitor/v8-code-flushing.js';
 
 if (isPackagedNativeAbiSmoke()) {
   void runPackagedNativeAbiSmoke();
@@ -81,9 +81,9 @@ if (isPackagedNativeAbiSmoke()) {
 }
 
 async function startDesktop(): Promise<void> {
+  const baselineCodeFlushing = enableBaselineCodeFlushing(app.commandLine);
   bufferCindyVersionOpenEvents();
   clearInheritedServiceAttachment(process.env);
-  registerGpuCompositingBroadcast();
   const instanceConfig = initializeInstanceConfig();
   if (instanceConfig) {
     app.commandLine.appendSwitch('disable-dev-shm-usage');
@@ -477,6 +477,7 @@ async function startDesktop(): Promise<void> {
   } else if (gpuPolicy.skiaGraphiteDisabled) {
     log.info('macOS SkiaGraphite disabled for GPU compositor stability (set XDT_ENABLE_SKIA_GRAPHITE=1 to opt in)');
   }
+  if (baselineCodeFlushing) log.info('V8 baseline machine code flushing requested on arm64');
   configureProjectionBoundaryPassive(() => !app.isPackaged && process.env.XDT_PASSIVE_SHARED_USER_DATA === '1');
   if (attachedClientData) {
     applyAttachedClientElectronPaths(app, attachedClientData);

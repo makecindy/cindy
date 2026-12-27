@@ -8,6 +8,12 @@
 - **自建中转同步维护（硬性要求）**：任何影响 `packages/device-link-relay` 的改动须在同一次改动完成适配并运行 `pnpm --filter @cindy/device-link-relay run interop`。
 - **绑定飞书对话的自动化**：官方通道发送前复核用户授权、计划定义和当前对话。文字沿用 `im.send_message`；双方都声明 `feishu-cards-v1` 和 `feishu-bound-card-v1` 时才用 `feishu.create_bound_card` 新建卡片。外层请求标识关联本次调用，内层 `bound:<UUID>` 随同一张卡及其提交保存，结果未知时按原标识重放。旧服务端仍可接收文字。运行记录分别显示文字和卡片结果，静默结束记为“静默，未发送”。个人飞书仍由原转发器发送文字、失败原因和附件，定时卡片沿用同一目标，无需另行确认。
 
+## 伙伴会话活动通知
+
+`maker:remote-resources:changed` 可附带 `activity`。桌面端仅在单个伙伴主会话新增消息时发送 `{ kind: 'message', sessionId }`，仅更新已读位置时发送 `{ kind: 'read-position' }`。与其他变更合并时省略该字段。旧手机忽略新字段，旧电脑与仅发集合通知的 Host 沿用通用失效流程。中转无需升级。
+
+手机仅对单个匹配的 `teammates/bot` 主会话保留已经核验的停止能力，消息还须匹配当前会话 ID。活动通知不能证明绑定有效，发送与已读仍等刷新完成。其他变更立即使原核验失效，即使同一批次已排定刷新也要处理。
+
 ## 远程桌面文件传输
 
 仅在被控端声明 `desktopFiles: true` 且获得完整桌面控制权后使用[文件清单、分块与取消协议](protocol-compatibility/remote-desktop-files.md)。旧端继续原有图文剪贴板流程。
@@ -86,6 +92,12 @@ try {
 - Node Host 沿用 `maker:remote-agent:v1` 的 `caps`、`open` 与 `fork` 结构，不新增通道或能力位。`caps.agents` 按 Host 已登记的引擎如实声明 `claude-code`、`codex`、`pi` 是否可用，并声明 `nativeFork: true`；旧 Host 对三者一律返回 `available: false`。
 - 只接受同账号控制端。来源须开启远程调用并通过远程模型范围，否则返回 `REMOTE_AGENT_PROVIDER_NOT_ALLOWED`；分享来宾和供应商组任务返回 `REMOTE_AGENT_UNSUPPORTED`。Host 仍不声明 `guestRelay`、`directGuestExecution`、`runtimeSelectionReceipt` 和 `nativeHistoryTransfer`。
 - 同账号控制端不变，照旧直接发起 `open`：旧 Host 仍以 `REMOTE_AGENT_UNSUPPORTED` 拒绝，新 Host 正常启动。
+
+## 云机保留数据重装后的模型来源
+
+- 同账号电脑上的普通本地任务保留原模型、供应商和引擎。若旧设备已不可达，桌面端可用机主的 `GET /personal/cloud-computer/requests` 回执判断模型所在云机是否已更换设备。可选的 `modelSourceHashes` 最多包含同一备份链上 16 个旧设备的 SHA-256 摘要（UTF-8 的 `cindy/cloud-model-route/v1`、一个零字节、设备 ID，结果用小写十六进制）。旧服务端缺少此字段时仍使用原路径。
+- 新增仅本机可信界面可用的只读通道 `device-link:cloud-computer-restored-model`。传入原设备 ID，主进程在本地匹配唯一已绑定的新设备，返回 `{ deviceId: string | null }`。不改变列表通道。旧客户端无需调用，旧 Host 不支持时沿用原路径。发送前的模型检查和实际启动分别复核。原设备 ID 不随查询上传，摘要不传给界面。设备名、地区、在线状态均不能单独证明继承关系。
+- 新设备要在线、有当前控制权限并实时提供原模型。先将设备变更、旧原生会话编号清空和上下文交接记录写入同一事务，随后用任务自己的可用历史在新设备上建立新会话。沿用现有上下文预算，不重发已经提交的指令。换号不迁移授权，跨账号分享、模型组、固定原生历史、远程运行中的任务不走此路径。
 
 ## 远程任务的替身目录名
 
@@ -332,6 +344,13 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 - Desktop 查看端只在开关开启且建链回执声明 `view-package-v1` 时协商代码包。校验完整包后按执行设备、安装版本、入口及摘要复用内存缓存，并为每个 View 单独请求挂载许可。每个 View 沿用独立来源和既有帧校验；关闭、断链或宿主拒绝后不再提供该 View 的文件。原有单文件请求和未协商时的提示沿用旧行为。
 - 手机查看端仅在实验开关开启、现有原生文件清单接口可用并且链路协商成功时声明代码包支持。包块、校验与每个 View 的挂载复核沿用电脑端流程。手机在私有缓存为每个 View 生成独立文件清单，保留原路径，关闭或链路失效后停止服务。旧原生端不协商代码包，插件视图提示在电脑上打开。
 
+## 交互视图页面复用
+
+- 沿用 `maker:mcp-apps:v1`，不新增 channel 或建链能力。查看端打开卡片时，可在 `open` 请求追加 `htmlCacheHashes`，列出本次运行中从同一执行设备收到的页面 HTML 的 SHA-256（小写十六进制，最多 8 个）。`open-session` 为严格校验，不追加该字段。
+- 执行端仍先完成授权、来源和 CSP 校验并读取当前页面。摘要命中时返回 `htmlRef` 且 `html` 为空，未命中时返回完整 `html`。CSP、权限、View 身份和 SDK 每次都按当前状态返回，不随页面复用。本机打开和代码包文档不使用该字段。
+- 查看端自行计算收到内容的摘要，按账号和执行设备隔离，只在内存中保留，最多 8 个页面、合计 4 Mi 字符，短于 16 Ki 字符的页面不保留。引用无法对应时关闭该 View，不带摘要重新打开一次；仍无法对应则报 `MCP_APP_INVALID_DOCUMENT`。
+- 旧执行端的 `open` 校验会丢弃未知字段并返回完整页面；旧查看端不发送该字段，行为不变。两端都更新后才减少重复传输。
+
 ## 插件交互视图远程文件
 
 - 沿用 `maker:mcp-apps:v1`，不新增 channel 或建链能力。同账号查看端仅在插件卡片的 `open` 请求追加 `files: 1`；旧执行端的 `open` 校验会丢弃未知字段，按原样返回 `MCP_APP_FILES_LOCAL_ONLY`。`open-session` 为严格校验，不追加该字段。
@@ -485,3 +504,16 @@ iOS 消息内和全屏播放的开头按近 1.5 秒与全程中较快的速度�
 
 - `RemoteDesktopCapabilities` 追加可选 append-only 字段 `extendedKeys?: boolean` 与 `switchInputSource?: boolean`；`DESKTOP_KEY_CODES` 追加 `DESKTOP_EXTENDED_KEY_CODES`（`CapsLock`、`ShiftRight`、`ControlRight`、`AltRight`、`MetaRight`）；`RemoteDesktopRequest` 与 `REMOTE_DESKTOP_CHANNEL_OPS` 追加 `{ op: "switchInputSource", lease }`（归入既有 `device-link:remote-desktop:v1` 通道与数据通道，不进入原始 `DesktopInput` 事件联合类型，不新增 relay 帧）。`handoffWindowCapabilities` 透传两项能力，`liveScreenCapabilities` 不声明这两项。
 - 新控制端连接旧被控端（未声明 `extendedKeys: true`）时：桌面物理键直通仅发送原有基础键位，仍将 `*Right` 折叠为 `*Left` 且不发送 `CapsLock`；未声明 `switchInputSource: true` 时，「切换远端输入法」动作按被控端平台回退发送标准快捷键（Windows 为 `MetaLeft+Space`，macOS/Linux 为 `ControlLeft+Space`），不发新 op。旧控制端安全忽略新增能力字段，行为不变。
+
+## 代输入实时画面的输入框识别
+
+- 代输入单窗口画面复用既有 `editableClick` 能力位与 `{ op: "editableClick" }` 请求，字段、返回结构与通道不变：`handoffWindowCapabilities` 透传该能力，被控端在代输入会话中放行该 op，坐标只按被交出的窗口换算，点不属于该窗口、窗口已换进程或屏幕已锁定时一律返回非输入框。设备画面（`liveScreen`）仍不声明也不放行。
+- 新控制端连接旧被控端时，旧端在代输入会话中拒绝该 op，控制端忽略这次失败，仍可用工具栏键盘按钮；旧控制端不会在代输入画面里发送该 op，行为不变。
+
+## 记忆整理运行记录（`maker:memory:tidy-status:v2`）
+
+本机 Host 通道按合同指纹精确匹配，`maker:memory:tidy-status` 与 `maker:memory:tidy-set-cadence` 的 v1 返回结构不变。v2 只追加可选 `recentRuns`，最多 20 条，每条只含触发方式、起止时间、结果和固定的原因分类。Desktop 仅在 Host 声明的 v2 指纹一致时改用 v2，否则回到 v1，整理设置照常可用，只是不显示运行记录。旧 Desktop 继续读取 v1，Host 在 v1 返回前去掉 `recentRuns`。
+
+## 让另一台电脑等到空闲再安装更新
+
+- 沿用 `device-link:peer-app-update:v1`，只追加可选字段与 `cancel-idle-install` 动作；仅当对方在 `status` 声明 `idleInstallSupported: true` 时使用，旧端仍按原 `install` 立即安装。约定见[等到空闲再安装更新](protocol-compatibility/peer-app-update-when-idle.md)。

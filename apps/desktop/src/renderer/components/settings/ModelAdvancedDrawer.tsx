@@ -14,6 +14,7 @@ import { displayPricingComponent, isDisplayPricingTableRedundant } from '@/lib/d
 import { DisplayPricingDetails, DisplayPricingQuote } from '@/components/DisplayPricingDetails';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { localizedModelDescription } from '@/lib/modelDescriptions';
 import { providerDisplayName } from '@/lib/providerDisplayName';
 import { localizedModelName, localizedBrandName } from '@/lib/modelDisplayNames';
@@ -225,6 +226,7 @@ export function ModelAdvancedDrawer({
   useModelVisibilityVersion();
   useProviderModelMemoryVersion();
   const source = useModelSettingsSource();
+  const dialog = useOptionalConfirmDialog();
   const isModelEnabled: typeof localIsModelEnabled = (...args) =>
     source ? source.isModelEnabled(...args) : localIsModelEnabled(...args);
   const isModelVisibilityCustomized: typeof localIsModelVisibilityCustomized = (...args) =>
@@ -330,16 +332,33 @@ export function ModelAdvancedDrawer({
   const videoCapability = videoModel?.userModelConfig?.mode === 'video_generation'
     ? videoModel.userModelConfig.modalities?.input.includes('image') ? 'edit' : 'generate' : 'default';
   const saveModelEdit = async (agent: AgentKind, modelId: string, edit: CustomModelEdit, setSaving: (saving: boolean) => void) => {
-    let save: () => Promise<boolean>;
+    let save: () => Promise<boolean | void>;
     if (source) save = () => source.editModel(provider, agent, modelId, edit);
     else {
       const config = providerViewToCustomProviderConfig(provider);
       if (!applyCustomModelEdit(config, agent, modelId, edit)) return;
-      save = async () => (await updateCustomProvider(config, {}, { source: 'manual-settings' })).ok;
+      save = async () => {
+        const owner = getDataOwnerGeneration();
+        const result = await updateCustomProvider(config, {}, { source: 'manual-settings' });
+        if (result.ok || !isDataOwnerGenerationCurrent(owner)) return;
+        if (result.confirmationRequired !== 'codex-image-generation-reload' || !dialog) return false;
+        const confirmed = await dialog.confirm({
+          layer: 'modal-nested',
+          title: t('settings.providers.custom.imageGenerationReload.title'),
+          description: t('settings.providers.custom.imageGenerationReload.description'),
+          confirmText: t('settings.providers.custom.imageGenerationReload.interrupt'),
+          cancelText: t('settings.providers.custom.imageGenerationReload.cancel'),
+        });
+        if (!confirmed || !isDataOwnerGenerationCurrent(owner)) return;
+        return (await updateCustomProvider(config, {}, {
+          source: 'manual-settings',
+          codexImageGenerationRestartPolicy: 'interrupt',
+        })).ok;
+      };
     }
     setSaving(true);
     try {
-      if (!await save()) toast.error(t('settings.providers.custom.toast.saveFailed'));
+      if (await save() === false) toast.error(t('settings.providers.custom.toast.saveFailed'));
     } catch { toast.error(t('settings.providers.custom.toast.saveFailed')); }
     finally { setSaving(false); }
   };
@@ -654,6 +673,8 @@ export function ModelAdvancedDrawer({
       })).size > 1
     : !imageInputOverride.error && imageInputOverride.value === null && new Set(imageInputTargetDefaults).size > 1;
 
+  const primaryBrand = modelBrand(provider.byokMediaModels?.some(model => model.id === primaryModel.id)
+    ? { id: primaryModel.id.slice(primaryModel.id.indexOf('/') + 1) } : primaryModel);
   const conversational = isAgentSelectableModel(primaryModel, {
     userProvider: provider.source === 'user',
   });
@@ -1425,9 +1446,9 @@ export function ModelAdvancedDrawer({
                     <Row label={t('settings.providers.models.advanced.modelId')}>
                       <code className="select-text break-all text-12">{primaryModel.id}</code>
                     </Row>
-                    {modelBrand(primaryModel) && (
+                    {primaryBrand && (
                       <Row label={t('settings.providers.models.management.brand')} muted>
-                        {localizedBrandName(modelBrand(primaryModel)!, t)}
+                        {localizedBrandName(primaryBrand, t)}
                       </Row>
                     )}
                     {!planDetails && primaryModel.status && primaryModel.status !== 'active' && (

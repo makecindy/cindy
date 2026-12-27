@@ -1,18 +1,22 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import codexPackage from '../../../../../tools/codex-package/latest.json';
-import { normalizeBinaryVersion } from './binary-version-probe.js';
+import { normalizeBinaryVersion, parseBinaryVersionOutput } from './binary-version-probe.js';
 
-let selectedBinary: () => string | undefined = () => undefined;
+type ResolveBinary = () => string | { binary: string; version: string } | undefined;
+let selectedBinary: ResolveBinary = () => undefined;
 let cached: { binary: string; version: string } | undefined;
 
-export function configureCodexCatalogBinary(resolve: () => string | undefined): void {
+export function configureCodexCatalogBinary(resolve: ResolveBinary): void {
   selectedBinary = resolve;
   cached = undefined;
 }
 
 export function codexCatalogVersion(): string {
   const binary = selectedBinary();
+  if (typeof binary === 'object') {
+    return parseBinaryVersionOutput(binary.version, '') ?? codexPackage.version;
+  }
   if (!binary || path.basename(path.dirname(binary)) !== 'bin') return codexPackage.version;
   if (cached?.binary === binary) return cached.version;
   try {

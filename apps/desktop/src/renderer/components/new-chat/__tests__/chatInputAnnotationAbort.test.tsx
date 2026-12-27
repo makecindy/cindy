@@ -14,6 +14,7 @@ import type { ProviderView } from '@cindy/model-providers';
 import { sshNativeCodexProvider, sshModel, sshProvider } from '@/features/cc-agent/__tests__/sshModelFixtures';
 import type { AttachedFile } from '@/lib/fileTypes';
 import { ChatInput } from '../ChatInput';
+import { invalidateSlashCommandCache } from '@/lib/slashCommands';
 import { getComposerVimSnapshot, setComposerVimEnabled } from '../composerVim';
 import { shouldBrowserCommentHandleHostEscape } from '@/features/right-sidebar/plugins/web-browser/lib/browserCommentEscape';
 import { ImageLightbox } from '@/components/chat/ImageLightbox';
@@ -213,6 +214,7 @@ beforeEach(() => {
   h.atPanel = null;
   h.scan.mockReset().mockResolvedValue({ success: true, items: [], truncated: false });
   window.electronAPI = api;
+  invalidateSlashCommandCache();
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
 });
 afterEach(() => {

@@ -72,7 +72,7 @@ function loadAdapters(overrides: Record<string, unknown>) {
     canUpgradeLinkedShareBackgroundLink: () => false,
     openRemoteLink: vi.fn(),
     responsivenessTracker: null,
-    broadcast: vi.fn(),
+    refreshRemoteStatus: vi.fn(), broadcast: vi.fn(),
     DEVICE_LINK_PUSH,
     ...overrides,
     client: { invoke: vi.fn(), closeLink: vi.fn(), isLinkReady: () => true, needsLinkRecovery: () => false, ...(overrides.client as object) },
@@ -892,7 +892,7 @@ it.each([
       invalidateProviderMetadataContinuity: () => {}, stopFilePeers: () => {}, invalidatePluginOauth: () => {},
       linkedShareUpgrade: null,
       transportTimeoutReopen: { cancel() {} }, cancelSubscriptionReplay: () => {},
-      broadcast: vi.fn(), DEVICE_LINK_PUSH,
+      refreshRemoteStatus: vi.fn(), broadcast: vi.fn(), DEVICE_LINK_PUSH,
       ensureOnlineForRequest: async () => {
         onlineWaitCount += 1;
         const isOpenLinkWait = phase === 'initial' ? onlineWaitCount === 1 : onlineWaitCount === 2;
@@ -1087,7 +1087,7 @@ it.each(['revoked', 'closed', 'valid'] as const)(
       invalidateProviderMetadataContinuity: () => {}, stopFilePeers: () => {}, invalidatePluginOauth: () => {},
       linkedShareUpgrade: null,
       transportTimeoutReopen: { cancel() {} }, cancelSubscriptionReplay: () => {},
-      broadcast: vi.fn(), DEVICE_LINK_PUSH,
+      refreshRemoteStatus: vi.fn(), broadcast: vi.fn(), DEVICE_LINK_PUSH,
       ensureOnlineForRequest: async () => {},
       isScopedPeer: () => false,
       tryPeerInvoke: async () => null,
@@ -1199,7 +1199,7 @@ it.each(['both-valid', 'first-revoked', 'both-revoked'] as const)(
       invalidateProviderMetadataContinuity: () => {}, stopFilePeers: () => {}, invalidatePluginOauth: () => {},
       linkedShareUpgrade: null,
       transportTimeoutReopen: { cancel() {} }, cancelSubscriptionReplay: () => {},
-      broadcast: vi.fn(), DEVICE_LINK_PUSH,
+      refreshRemoteStatus: vi.fn(), broadcast: vi.fn(), DEVICE_LINK_PUSH,
       ensureOnlineForRequest: async () => {
         waitCalls += 1;
         if (waitCalls === 1) {
@@ -1340,7 +1340,7 @@ it.each(['open-revoked', 'invoke-revoked', 'valid'] as const)(
       invalidateProviderMetadataContinuity: () => {}, stopFilePeers: () => {}, invalidatePluginOauth: () => {},
       linkedShareUpgrade: null,
       transportTimeoutReopen: { cancel() {} }, cancelSubscriptionReplay: () => {},
-      broadcast: vi.fn(), DEVICE_LINK_PUSH,
+      refreshRemoteStatus: vi.fn(), broadcast: vi.fn(), DEVICE_LINK_PUSH,
       ensureOnlineForRequest: async () => {},
       isScopedPeer: () => false,
       tryPeerInvoke: async () => null,

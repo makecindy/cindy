@@ -3,7 +3,9 @@ import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  isChatFileRevealCandidate,
   isAttachmentUnsupportedOnPlatform,
+  isDowngradedBinCacheAttachment,
   isSafetyDowngradedAttachment,
   saveChatAttachmentWithToasts,
   type ChatAttachmentSaveDeps,
@@ -48,6 +50,48 @@ describe('safe attachment routing', () => {
     expect(isSafetyDowngradedAttachment({ name: 'report.pdf', path: '/cache/report.pdf' })).toBe(
       false,
     );
+  });
+
+  it('considers local originals including .dmg for reveal but rejects remote and downgraded copies', () => {
+    expect(
+      isChatFileRevealCandidate(
+        { kind: 'local' },
+        { name: '启动台+.dmg', path: '/Users/a/Downloads/启动台+.dmg' },
+      ),
+    ).toBe(true);
+    expect(
+      isChatFileRevealCandidate(
+        { kind: 'local' },
+        { name: 'setup.exe', path: 'C:\\Users\\a\\Downloads\\setup.exe' },
+      ),
+    ).toBe(true);
+    expect(
+      isChatFileRevealCandidate(
+        { kind: 'local' },
+        { name: '启动台+.dmg', path: '/cache/random.bin' },
+      ),
+    ).toBe(false);
+    expect(
+      isChatFileRevealCandidate({ kind: 'local' }, { name: 'archive.zip', path: '' }),
+    ).toBe(false);
+    expect(
+      isChatFileRevealCandidate({ kind: 'local' }, { name: 'archive.zip', path: '/work/remote-file-cache/archive.zip' }),
+    ).toBe(true);
+    expect(
+      isChatFileRevealCandidate(
+        { kind: 'device', deviceId: 'device-1' },
+        { name: '启动台+.dmg', path: '/remote/workdir/启动台+.dmg' },
+      ),
+    ).toBe(false);
+    expect(
+      isChatFileRevealCandidate(
+        { kind: 'ssh', remoteHostId: 'host-1' },
+        { name: 'report.pdf', path: '/remote/workdir/report.pdf' },
+      ),
+    ).toBe(false);
+    expect(
+      isDowngradedBinCacheAttachment({ name: '启动台+.dmg', path: '/cache/random.bin' }),
+    ).toBe(true);
   });
 
   it('detects known macOS/Windows/Linux incompatibilities deterministically', () => {

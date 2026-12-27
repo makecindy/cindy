@@ -2136,3 +2136,180 @@ describe('late cold-start cache hydrate', () => {
   });
 
 });
+
+describe('revoked peer verification', () => {
+  const peer = { ...peers[0]!, deviceName: 'slow' };
+  const calls = () => subscribe.mock.calls.filter(([id]) => id === 'slow').length;
+  const tick = async (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const revoked = () => listeners.onAccessRevoked({ deviceId: 'slow' });
+  const presence = () => listeners.onPresenceChanged(peer);
+  const reload = { linkStatus: 'online', disabledControlDeviceIds: [], revokedByRemoteDeviceIds: ['slow'] };
+  const timeout = new Error('[DEVICE_LINK_TIMEOUT] timeout');
+  beforeEach(() => {
+    setDataOwnerGeneration('test-owner', 1);
+    onTestFinished(() => setDataOwnerGeneration(null));
+  });
+
+  it.each([0, 1])('retries reload verification using the newer online directory after an offline presence (jitter %s)', async random => {
+    const jitter = vi.spyOn(Math, 'random').mockReturnValue(random);
+    onTestFinished(() => jitter.mockRestore());
+    const state = deferred<typeof reload>();
+    getState.mockReturnValueOnce(state.promise);
+    subscribe.mockRejectedValueOnce(timeout);
+    renderHook(() => useDeviceLinkRemoteProjects());
+    act(() => listeners.onPresenceChanged({ ...peer, online: false }));
+    state.resolve(reload);
+    await settle();
+    expect(calls()).toBe(1);
+    expect(revokedDevicesStore.has('slow')).toBe(true);
+    await tick(20_000);
+    expect(calls()).toBe(2);
+    expect(revokedDevicesStore.has('slow')).toBe(false);
+    expect(remoteProjectsStore.hasDevice('slow')).toBe(true);
+  });
+
+  it('bounds retries per connection and verifies again from only a fresh online directory', async () => {
+    getState.mockResolvedValueOnce(reload);
+    subscribe.mockImplementation(async id => {
+      if (id === 'slow') throw timeout;
+      return {};
+    });
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    await tick(600_000);
+    expect(calls()).toBe(4);
+    expect(remoteProjectsStore.hasDevice('healthy')).toBe(true);
+    subscribe.mockResolvedValue({});
+    act(() => {
+      listeners.onStatusChanged({ status: 'connecting' });
+      listeners.onStatusChanged({ status: 'online' });
+    });
+    await tick(90_000);
+    expect(calls()).toBe(5);
+    expect(remoteProjectsStore.hasDevice('slow')).toBe(true);
+    expect(revokedDevicesStore.has('slow')).toBe(false);
+  });
+
+  it('does not refill exhausted retries from repeated presence or unrelated reseeds', async () => {
+    getState.mockResolvedValueOnce(reload);
+    subscribe.mockImplementation(async id => {
+      if (id === 'slow') throw timeout;
+      return {};
+    });
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    await tick(600_000);
+    for (let i = 0; i < 8; i++) act(presence);
+    act(() => listeners.onControlTargetChanged({ deviceId: 'other', enabled: true, disabledControlDeviceIds: [] }));
+    await tick(600_000);
+    expect(calls()).toBe(4);
+    expect(remoteProjectsStore.hasDevice('healthy')).toBe(true);
+  });
+
+  it('does not let a late online directory override a newer offline push or reuse a cancelled watch', async () => {
+    const directory = deferred<{ devices: DeviceLinkDeviceView[] }>();
+    getState.mockResolvedValueOnce(reload);
+    vi.mocked(window.electronAPI.deviceLink.listDevices).mockReturnValueOnce(directory.promise);
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    act(() => listeners.onPresenceChanged({ ...peer, online: false }));
+    directory.resolve({ devices: peers });
+    await settle();
+    expect(calls()).toBe(0);
+    const pending = deferred<object>();
+    subscribe.mockReturnValueOnce(pending.promise);
+    act(presence);
+    await settle();
+    expect(calls()).toBe(1);
+    act(() => control(false));
+    pending.resolve({});
+    await settle();
+    expect(remoteProjectsStore.hasDevice('slow')).toBe(false);
+    expect(revokedDevicesStore.has('slow')).toBe(true);
+    act(() => control(true));
+    await settle();
+    expect(calls()).toBe(2);
+    expect(remoteProjectsStore.hasDevice('slow')).toBe(true);
+  });
+
+  it('reuses the probe acknowledgment when link reopen is broadcast before subscribe resolves', async () => {
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    subscribe.mockClear();
+    const pending = deferred<object>();
+    subscribe.mockReturnValueOnce(pending.promise);
+    act(() => { revoked(); presence(); });
+    await settle();
+    act(() => listeners.onPeerLinkReopened({ deviceId: 'slow' }));
+    await settle();
+    pending.resolve({});
+    await settle();
+    expect(calls()).toBe(1);
+    expect(remoteProjectsStore.hasDevice('slow')).toBe(true);
+    expect(revokedDevicesStore.has('slow')).toBe(false);
+  });
+
+  it.each(['grant', 'deny'])('ignores a late %s across cleared and recreated revocations', async outcome => {
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    const first = deferred<object>();
+    const second = deferred<object>();
+    subscribe.mockClear();
+    subscribe.mockImplementation(id => id !== 'slow' ? Promise.resolve({}) : calls() === 1 ? first.promise : second.promise);
+    act(() => { revoked(); presence(); });
+    await settle();
+    expect(calls()).toBe(1);
+    act(() => {
+      revokedDevicesStore.clearRevoked('slow');
+      revoked();
+      presence();
+    });
+    await settle();
+    expect(calls()).toBe(2);
+    if (outcome === 'grant') first.resolve({});
+    else first.reject(new Error('[DEVICE_LINK_ACCESS_REVOKED] stale'));
+    await settle();
+    expect(revokedDevicesStore.has('slow')).toBe(true);
+    expect(remoteProjectsStore.hasDevice('slow')).toBe(false);
+    second.resolve({});
+    await settle();
+    expect(calls()).toBe(2);
+    expect(remoteProjectsStore.hasDevice('slow')).toBe(true);
+    expect(revokedDevicesStore.has('slow')).toBe(false);
+  });
+
+  it('coalesces restore signals across denial broadcasts without polling or reacting to metadata', async () => {
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    act(presence);
+    act(revoked);
+    subscribe.mockClear();
+    subscribe.mockImplementationOnce(async () => {
+      revoked();
+      throw new Error('[DEVICE_LINK_ACCESS_REVOKED] denied');
+    });
+    for (let i = 0; i < 20; ++i) {
+      act(() => listeners.onPresenceChanged({ ...peer, busy: i % 2 === 0 }));
+      await settle();
+    }
+    expect(calls()).toBe(0);
+    act(presence);
+    await settle();
+    expect(calls()).toBe(1);
+    await tick(600_000);
+    expect(calls()).toBe(1);
+    subscribe.mockImplementationOnce(async () => {
+      revoked();
+      presence();
+      throw new Error('[DEVICE_LINK_ACCESS_REVOKED] denied');
+    });
+    act(presence);
+    await settle();
+    expect(calls()).toBe(2);
+    await tick(30_000);
+    expect(calls()).toBe(2);
+    await tick(330_000);
+    expect(calls()).toBe(3);
+    expect(remoteProjectsStore.hasDevice('slow')).toBe(true);
+  });
+});

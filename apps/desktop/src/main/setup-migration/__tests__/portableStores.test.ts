@@ -58,11 +58,12 @@ describe('portable store device-bound filters', () => {
     });
   });
 
-  it('omits awayGuard, awayGuardAppearance, and awayGuardDelaySeconds from windowBehaviorPortableSettings', async () => {
+  it('omits awayGuard, awayGuardAppearance, awayGuardCustomImage, and awayGuardDelaySeconds from windowBehaviorPortableSettings', async () => {
     freshUserData();
     const {
       writeAwayGuard,
       writeAwayGuardAppearance,
+      writeAwayGuardCustomImage,
       writeAwayGuardDelay,
       writeSwallowActivationClick,
       windowBehaviorPortableSettings,
@@ -70,6 +71,7 @@ describe('portable store device-bound filters', () => {
     writeSwallowActivationClick(true);
     writeAwayGuard(true);
     writeAwayGuardAppearance('black');
+    writeAwayGuardCustomImage('cover.webp', 'custom');
     writeAwayGuardDelay(60);
     expect(windowBehaviorPortableSettings.readCustomized()).toEqual({
       swallowActivationClick: true,

@@ -90,6 +90,7 @@ export function useOpenWithMenu({ sessionId }: { sessionId?: string }): UseOpenW
         deviceId = session.deviceLinkDeviceId ?? getStickySessionDeviceId(requestSessionId);
       }
       if (!current()) return;
+      const beforeAdd = statusSource.getRawRefs(requestSessionId);
       let result: unknown;
       if (deviceId) {
         result = await window.electronAPI.deviceLink.invoke(
@@ -102,17 +103,49 @@ export function useOpenWithMenu({ sessionId }: { sessionId?: string }): UseOpenW
         result = await window.electronAPI.gitContext.managePrRefs(input);
       }
       if (!current()) return;
-      const placement = await resolvePrHeaderPlacement(
-        statusSource,
-        requestSessionId,
-        result,
-        prStatusKey(pr),
-        request.signal,
-      );
-      if (!current()) return;
-      if (placement === 'visible') toast.success(t('chat.markdownRenderer.prAddedToHeader'));
-      else if (placement === 'hidden') toast.info(t('chat.markdownRenderer.prSavedNotInHeader'));
-      else toast.success(t('chat.markdownRenderer.prSaved'));
+      if (!Array.isArray(result)) {
+        toast.success(t('chat.markdownRenderer.prSaved'));
+        return;
+      }
+      const key = prStatusKey(pr);
+      const addedMessage = t('chat.markdownRenderer.prAddedToHeader');
+      const savedMessage = t('chat.markdownRenderer.prSavedNotInHeader');
+      let awaitingRefresh = true;
+      const readPlacement = () => {
+        const latest = statusSource.getRawRefs(requestSessionId);
+        if (latest !== beforeAdd) awaitingRefresh = false;
+        return resolvePrHeaderPlacement(
+          activePrRefs(awaitingRefresh ? result : latest),
+          key,
+          statusSource.getSuccessfulStatusesForSession(requestSessionId),
+        );
+      };
+      const placement = readPlacement();
+      if (placement === 'visible') {
+        toast.success(addedMessage);
+      } else if (placement === 'hidden') {
+        toast.info(savedMessage);
+      } else {
+        await new Promise<void>((resolve) => {
+          const finish = () => {
+            unsubscribe();
+            request.signal.removeEventListener('abort', finish);
+            resolve();
+          };
+          const unsubscribe = statusSource.subscribe(() => {
+            if (!current()) return finish();
+            const next = readPlacement();
+            if (next === 'unknown') return;
+            finish();
+            toast.update(id, next === 'visible' ? addedMessage : savedMessage, {
+              variant: next === 'visible' ? 'success' : 'info',
+              duration: 2000,
+            });
+          });
+          const id = toast.info(t('chat.markdownRenderer.prAssociated'), { onClose: finish });
+          request.signal.addEventListener('abort', finish, { once: true });
+        });
+      }
     } catch (error) {
       if (!current()) return;
       const code = extractIpcError(error)?.code;

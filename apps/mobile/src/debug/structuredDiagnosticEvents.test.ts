@@ -1,4 +1,5 @@
 import { classifySyncErrorCode } from './syncErrorCode';
+import { DeviceLinkError } from '@cindy/device-link';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MAX_META_KEYS, sanitizeStructuredDiagnosticEvent } from '@cindy/maker-shared/diagnostic-events';
 import {
@@ -68,6 +69,44 @@ describe('structured diagnostic events', () => {
     expect(buildSyncFailureDiagnostic({ phase: 'pending', errorCode: 'SYNC_ALICE' })?.meta).toMatchObject({ reason: 'SYNC_FAILED' });
   });
 
+  it.each([
+    ['Encrypted transport required', 'SYNC_ENCRYPTION_REQUIRED'],
+    ['Untrusted transport mode', 'SYNC_UNTRUSTED_TRANSPORT'],
+    ['Transport disabled by current host policy', 'SYNC_TRANSPORT_DISABLED'],
+    ["channel 'device-link:subscribe' not allowed remotely", 'SYNC_CHANNEL_NOT_ALLOWED'],
+    ['Encrypted transport required by alice@example.com', 'SYNC_CHANNEL_NOT_ALLOWED'],
+  ])('separates transport refusals from channel denials without the original text: %s', (message, reason) => {
+    const errorCode = classifySyncErrorCode(new DeviceLinkError('CHANNEL_NOT_ALLOWED', message));
+    expect(queued(buildSyncFailureDiagnostic({ phase: 'subscription', errorCode, elapsedMs: 3487 })!)).toMatchObject({
+      code: 'SYNC_CHANNEL_NOT_ALLOWED',
+      message: 'sync phase failed',
+      meta: { source: 'recovery', phase: 'subscription', reason, elapsedMs: 3487 },
+    });
+  });
+
+  it('keeps the channel denial when reading the error message throws', () => {
+    const errorCode = classifySyncErrorCode({
+      code: 'CHANNEL_NOT_ALLOWED',
+      get message() { throw new Error('private'); },
+    });
+    expect(buildSyncFailureDiagnostic({ phase: 'subscription', errorCode })).toMatchObject({
+      code: 'SYNC_CHANNEL_NOT_ALLOWED',
+      meta: { phase: 'subscription', reason: 'SYNC_CHANNEL_NOT_ALLOWED' },
+    });
+  });
+
+  it('keeps a missing task distinguishable from an unrecognized projection failure', () => {
+    const report = (message: string) => buildSyncFailureDiagnostic({
+      phase: 'projection', errorCode: classifySyncErrorCode(new Error(message)),
+    });
+    expect(report('[NOT_FOUND] Session private-id not found')).toMatchObject({
+      code: 'SYNC_FAILED', meta: { phase: 'projection', reason: 'SYNC_NOT_FOUND' },
+    });
+    expect(report('unexpected private detail')).toMatchObject({
+      code: 'SYNC_FAILED', meta: { phase: 'projection', reason: 'SYNC_FAILED' },
+    });
+  });
+
   it('maps render and uncaught JS errors with numeric frames and closed-enum context without free text', () => {
     const render = sanitized(buildJsErrorDiagnostic('render', {
       name: 'RangeError',
@@ -120,6 +159,16 @@ describe('structured diagnostic events', () => {
     const uncaught = sanitized(buildJsErrorDiagnostic('uncaught', { name: 'Secret user@example.com' }));
     expect(uncaught).toMatchObject({ category: 'runtime-error', code: 'JS_UNCAUGHT_ERROR', meta: { errorName: 'other', fatal: true } });
     expect(uncaught?.stack).toBeUndefined();
+  });
+
+  it('uploads every retained frame of a nested update loop without truncation or redaction', () => {
+    const frames = Array.from({ length: 16 }, (_, index) => [978_500 + index, 90 + index] as const);
+    const event = sanitized(buildJsErrorDiagnostic('render', {
+      name: 'Error', component: 'group-reading', reason: 'react_error_185',
+      ...Object.fromEntries(frames.flatMap(([line, column], index) => [[`line${index + 1}`, line], [`column${index + 1}`, column]])),
+    }));
+    expect(event?.stack).toBe(frames.map(([line, column], index) => `#${index + 1} ${line}:${column}`).join('\n'));
+    expect(event?.meta).toMatchObject({ component: 'group-reading', reason: 'react_error_185' });
   });
 
   it('classifies recovery failures with the shared sync codes and skips cancellations', () => {
@@ -221,6 +270,15 @@ describe('structured diagnostic events', () => {
     ['connect-timeout', 'ICE_CONNECTION_FAILED', 'connect-timeout'],
     ['answer', 'RTC_SIGNALING_FAILED', 'answer'],
     ['offer', 'RTC_SIGNALING_FAILED', 'offer'],
+    ['transport', 'RTC_MEDIA_FALLBACK', 'transport'],
+    ['candidates', 'RTC_MEDIA_FALLBACK', 'candidates'],
+    ['answer-timeout', 'RTC_MEDIA_FALLBACK', 'answer-timeout'],
+    ['first-frame-timeout', 'RTC_MEDIA_FALLBACK', 'first-frame-timeout'],
+    ['setup', 'RTC_MEDIA_FALLBACK', 'setup'],
+    ['unsupported', 'RTC_MEDIA_FALLBACK', 'unsupported'],
+    ['capture-pending', 'RTC_MEDIA_FALLBACK', 'capture-pending'],
+    ['constructor', 'RTC_MEDIA_FALLBACK', 'other'],
+    [['transport'], 'RTC_MEDIA_FALLBACK', 'other'],
     ['/Users/alice/secret', 'RTC_MEDIA_FALLBACK', 'other'],
     [undefined, 'RTC_MEDIA_FALLBACK', 'other'],
   ])('classifies a remote desktop media fallback caused by %s', (reason, code, metaReason) => {
@@ -270,18 +328,18 @@ describe('structured diagnostic events', () => {
   });
 });
 
-it('keeps peak work and live holder counts within the burst metadata budget', () => {
+it('keeps every peak work measurement within the burst metadata budget', () => {
   const sink = vi.fn();
   setStructuredDiagnosticSink(sink);
   const signal = {
     code: 'JS_STALL_BURST' as const, durationMs: 2300, stallCount: 3, foregroundElapsedMs: 9000,
-    ...stallContext, storeRebuildMs: 140.4, storeNotifyMs: 0, homeBuildMs: 1030.7,
+    ...stallContext, longTaskMs: 2210.4, frameHandleMs: 140.4, messageBuildMs: 1030.7, cryptoMs: 0,
   };
   recordMobileHealth(signal, 0);
   expect(queued(sink.mock.calls[0]![0])?.meta).toEqual({
     appState: 'active', durationMs: 2300, stallCount: 3, foregroundElapsedMs: 9000,
-    heapMiBTotal: 1572, historyConsumerCount: 3, storeSubscriberCount: 24, mountedWebViewCount: 1,
-    storeRebuildMs: 140, storeNotifyMs: 0, homeBuildMs: 1031,
+    heapMiBTotal: 1572, historyConsumerCount: 3, mountedWebViewCount: 1,
+    longTaskMs: 2210, frameHandleMs: 140, messageBuildMs: 1031, cryptoMs: 0,
   });
 });
 
@@ -301,6 +359,7 @@ it('only sends bounded mobile health measurements through the existing structure
   }, 1);
   recordMobileHealth({
     code: 'MOBILE_RECOVERY_SLOW', action: 'subscribe', durationMs: 10000, connectMs: 2500.4, subscribeMs: 7500, contentMs: 0,
+    phase: 'write_reported', retryCount: 2,
   }, 2);
   recordMobileHealth({ code: 'MOBILE_LINK_TIMEOUT', durationMs: 12000 }, 3);
   const events = sink.mock.calls.map(([event]) => queued(event));
@@ -314,7 +373,10 @@ it('only sends bounded mobile health measurements through the existing structure
   });
   expect(events[2]).toMatchObject({
     category: 'sync-error',
-    meta: { appState: 'active', action: 'subscribe', durationMs: 10000, connectMs: 2500, subscribeMs: 7500, contentMs: 0 },
+    meta: {
+      appState: 'active', action: 'subscribe', durationMs: 10000, connectMs: 2500, subscribeMs: 7500, contentMs: 0,
+      phase: 'write_reported', retryCount: 2,
+    },
   });
   expect(JSON.stringify(events)).not.toContain('private');
 });
@@ -329,7 +391,11 @@ it('keeps every experience signal field through the sanitizer', () => {
       code: 'MOBILE_HEAP_GROWTH', heapGrowthMiBTotal: 420, heapMiBTotal: 910, foregroundElapsedMs: 900000,
       openedTaskCount: 9, ...heapContext,
     }, 'runtime-error', true],
-    [{ code: 'MOBILE_VOICE_CALL_DROPPED', action: 'host_offline', phase: 'reconnecting', durationMs: 65000 }, 'runtime-error', false],
+    [{
+      code: 'MOBILE_VOICE_CALL_DROPPED', action: 'microphone', phase: 'listening', durationMs: 3118,
+      stage: 'recovery_exhausted', reason: 'audio_session_failed', source: 'engine_configuration_changed',
+      capturedAudioMs: 0,
+    }, 'runtime-error', false],
     [{ code: 'MOBILE_VOICE_INPUT_FAILED', action: 'api_unauthenticated_401', phase: 'asr', durationMs: 800 }, 'runtime-error', false],
     [{ code: 'MOBILE_VOICE_RESULT_LOST', action: 'empty_transcript', phase: 'recognition', durationMs: 4200 }, 'runtime-error', false],
   ] as const;
@@ -340,11 +406,33 @@ it('keeps every experience signal field through the sanitizer', () => {
   })));
 });
 
+it('queues only controlled voice engine names and bounded measurements', () => {
+  const sink = vi.fn();
+  setStructuredDiagnosticSink(sink);
+  const fields = { action: 'empty_transcript', phase: 'recognition', durationMs: 4200 };
+  recordMobileHealth({ code: 'MOBILE_VOICE_RESULT_LOST', ...fields,
+    engine: 'litellm-qwen3-asr-flash-realtime', retryCount: 1, capturedAudioMs: 250 }, 0);
+  recordMobileHealth({ code: 'MOBILE_VOICE_INPUT_FAILED', ...fields,
+    engine: 'private', retryCount: -1, capturedAudioMs: Infinity }, 0);
+  expect(queued(sink.mock.calls[0][0])?.meta).toEqual({ ...fields, engine: 'qwen', retryCount: 1, capturedAudioMs: 250 });
+  expect(queued(sink.mock.calls[1][0])?.meta).toEqual({ ...fields, engine: 'unknown' });
+});
+
 it('replaces a free-form action or phase with a fixed label', () => {
   const sink = vi.fn();
   setStructuredDiagnosticSink(sink);
   recordMobileHealth({ code: 'MOBILE_VOICE_INPUT_FAILED', action: '明天去 /Users/alice', phase: 'alice@example.com', durationMs: 10 }, 0);
   expect(sanitized(sink.mock.calls[0]?.[0])?.meta).toEqual({ action: 'other', phase: 'other', durationMs: 10 });
+});
+
+it('keeps where a slow video start was waiting', () => {
+  const sink = vi.fn().mockReturnValue(true);
+  setStructuredDiagnosticSink(sink);
+  recordMobileHealth({ code: 'MOBILE_VIDEO_START_SLOW', durationMs: 10000, action: 'frame', phase: 'beyond' }, 0);
+  expect(sanitized(sink.mock.calls[0]?.[0])).toMatchObject({
+    code: 'MOBILE_VIDEO_START_SLOW',
+    meta: { appState: 'active', action: 'frame', phase: 'beyond', durationMs: 10000 },
+  });
 });
 
 it('tells the caller whether a health signal was accepted', () => {

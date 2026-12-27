@@ -15,13 +15,23 @@ interface CopyAsImageBlockProps {
   extractPlainText?: (node: HTMLElement) => string | undefined;
 }
 
+function originalCellText(cell: HTMLElement): string {
+  const original = cell.getAttribute('data-cindy-original-cell');
+  if (original !== null) return original;
+  if (!cell.querySelector('[data-cindy-message-addition]')) return cell.innerText ?? cell.textContent ?? '';
+  const copy = cell.cloneNode(true) as HTMLElement;
+  copy.querySelectorAll('[data-cindy-message-addition]').forEach(node => node.remove());
+  copy.querySelectorAll('br').forEach(node => node.replaceWith(' '));
+  return copy.textContent ?? '';
+}
+
 export function tableToTsv(node: HTMLElement): string | undefined {
   const rows = Array.from(node.querySelectorAll('tr'));
   if (rows.length === 0) return undefined;
   return rows
     .map((row) =>
       Array.from(row.querySelectorAll('th, td'))
-        .map((cell) => (cell as HTMLElement).innerText.replace(/\s*\n\s*/g, ' ').trim())
+        .map((cell) => originalCellText(cell as HTMLElement).replace(/\s*\n\s*/g, ' ').trim())
         .join('\t'),
     )
     .join('\n');

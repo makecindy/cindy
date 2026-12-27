@@ -59,6 +59,8 @@ describe('sessionActiveTurn', () => {
         active_turn_pid INTEGER,
         last_turn_ended_at INTEGER,
         last_turn_inbox_policy TEXT,
+        last_activity_at INTEGER,
+        inbox_handled_at INTEGER,
         list_preview TEXT,
         list_preview_role TEXT,
         list_message_count INTEGER,
@@ -568,6 +570,40 @@ describe('sessionActiveTurn', () => {
     expect((await client.queryOne<{ p: string | null }>(
       'SELECT last_turn_inbox_policy AS p FROM sessions WHERE id = ?', ['s-policy'],
     ))?.p).toBeNull();
+  });
+
+  it('marks a reply already delivered elsewhere as handled so it stays out of Pending until new activity', async () => {
+    const { recordSessionTurnDeliveredElsewhere, recordSessionTurnInboxPolicy, setOnSessionTurnEndedPersisted } =
+      await import('../sessionActiveTurn.js');
+    const { parseTurnInboxPolicy, taskInboxSection } = await import('@cindy/maker-shared/live-task-priority');
+    const client = createTestDbClient();
+    await seedSession(client, 's-group-reply');
+    const deliveredAt = Date.now() - 1_000;
+    const section = async () => {
+      const row = await client.queryOne<{ p: string | null; h: number | null; a: number | null }>(
+        'SELECT last_turn_inbox_policy AS p, inbox_handled_at AS h, last_activity_at AS a FROM sessions WHERE id = ?',
+        ['s-group-reply'],
+      );
+      const iso = (at: number | null) => (at === null ? null : new Date(at).toISOString());
+      return taskInboxSection({
+        status: 'active', inboxHandledAt: iso(row!.h), lastActivityAt: iso(row!.a),
+        lastTurnInboxPolicy: parseTurnInboxPolicy(row!.p),
+      }, { running: false, waiting: false }, Date.now());
+    };
+    await client.exec('UPDATE sessions SET last_activity_at = ? WHERE id = ?', [deliveredAt, 's-group-reply']);
+    const patches: unknown[] = [];
+    setOnSessionTurnEndedPersisted((_sid, patch) => patches.push(patch));
+
+    await recordSessionTurnInboxPolicy('s-group-reply', 'silent');
+    expect(await section()).toBe('inbox');
+    await recordSessionTurnDeliveredElsewhere('s-group-reply', deliveredAt + 1);
+    expect(await section()).toBeNull();
+    expect(patches.at(-1)).toEqual({
+      lastTurnInboxPolicy: 'silent', inboxHandledAt: new Date(deliveredAt + 1).toISOString(),
+    });
+
+    await client.exec('UPDATE sessions SET last_activity_at = ? WHERE id = ?', [deliveredAt + 2, 's-group-reply']);
+    expect(await section()).toBe('inbox');
   });
 
   it('freezes the notify context before an async barrier settles', async () => {

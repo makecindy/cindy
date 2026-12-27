@@ -2,6 +2,26 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
+final class IncomingShareOpenFileFailureNotice: @unchecked Sendable {
+  static let shared = IncomingShareOpenFileFailureNotice()
+  private let lock = NSLock()
+  private var pending = false
+
+  func record() {
+    lock.lock()
+    pending = true
+    lock.unlock()
+  }
+
+  func consume() -> Bool {
+    lock.lock()
+    let wasPending = pending
+    pending = false
+    lock.unlock()
+    return wasPending
+  }
+}
+
 enum IncomingShareOpenFileIntake {
   static let maxCopyBytes: Int64 = 2 * 1024 * 1024 * 1024
   static let minFreeBytes: Int64 = 256 * 1024 * 1024
@@ -11,6 +31,18 @@ enum IncomingShareOpenFileIntake {
   enum Outcome: Equatable {
     case success(URL)
     case failed(String)
+  }
+
+  static func report(
+    _ outcome: Outcome,
+    backgroundTimeExpired: Bool = false,
+    to failures: IncomingShareOpenFileFailureNotice,
+    notifyUpdated: () -> Void
+  ) {
+    if case .failed(let reason) = outcome, reason != "cancelled" || backgroundTimeExpired {
+      failures.record()
+    }
+    notifyUpdated()
   }
 
   static func sanitizeFileName(_ raw: String?) -> String {

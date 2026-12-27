@@ -665,3 +665,22 @@ export function groupMentionQaFixture(id: GroupMentionQaId, stage: number): {
   };
   return { group, mentions };
 }
+
+export function prCheckRerunFixture(total: 1 | 101) {
+  const headSha = 'rerun-' + total;
+  const attempt = (databaseId: number, conclusion: string) => ({
+    __typename: 'CheckRun', databaseId, name: 'verify', status: 'COMPLETED', conclusion,
+    checkSuite: { databaseId, app: { slug: 'github-actions' }, workflowRun: { workflow: { databaseId: 7 } } },
+  });
+  const page = ({ kind, after }: { kind: string; after?: string }) => {
+    if (kind !== 'checks') return { ok: true, items: [] };
+    if (total === 101 && !after) {
+      const passed = Array.from({ length: 99 }, (_, i) => ({
+        name: 'unit-' + i, status: 'COMPLETED', conclusion: 'SUCCESS',
+      }));
+      return { ok: true, head_sha: headSha, items: [attempt(1, 'CANCELLED'), ...passed], has_more: true, next_cursor: 'next' };
+    }
+    return { ok: true, head_sha: headSha, items: [attempt(2, 'SUCCESS')], has_more: false };
+  };
+  return { headSha, page };
+}

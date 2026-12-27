@@ -362,6 +362,69 @@ posixReceipt('G1 macOS: adopted abnormal exit with fresh reboot witness returns 
   expect(await managedRoute(f.context())).toBe('attach');
 });
 
+posixReceipt('G1 macOS: adopted abnormal exit survives quietSinceBoot=false repeat across reboot and recovers on clean reboot', async () => {
+  const f = await createCutoverFixture('darwin');
+  const retired = await exitedChild(0);
+  const binding = managedBinding(f.context());
+
+  expect(await f.runPreflight(binding, retired.pid!)).toBe('REBOOT');
+  f.state.boot = 'darwin:' + randomUUID();
+  const ep1 = { instanceId: randomUUID(), pid: process.pid + 42013, baseUrl: 'http://127.0.0.1:42013' };
+  let live1: { crash(keepStale?: boolean): Promise<void> } | undefined;
+  expect(await runManagedCoordinator(f.context(), retired.pid!, binding, {
+    async preflight() { throw new Error('unexpected preflight'); },
+    async start() {
+      live1 = await f.admitAndServe(ep1);
+      return { pid: ep1.pid, exitCode: null, signalCode: null };
+    },
+  })).toBe('CLIENT');
+  await live1!.crash(false);
+
+  const exit75 = await exitedChild(75);
+  expect(await runManagedCoordinator(f.context(), retired.pid!, binding, {
+    async preflight() { throw new Error('unexpected preflight'); },
+    async start() {
+      const gate = await f.openGate();
+      try { await gate.cutover.verifyRetirement(f.target); }
+      catch (err) { expect(err).toBeInstanceOf(AdmissionError); }
+      finally { await gate.release(); }
+      return exit75;
+    },
+  })).toBe('REBOOT');
+  const routeErr = await managedRoute(f.context(), 'REBOOT').catch(e => e);
+  expect(recoveryMessage(routeErr, k => k)).toContain('[PH-REBOOT]');
+
+  f.state.boot = 'darwin:' + randomUUID();
+  f.state.quietSinceBoot = false;
+  const exit75Unquiet = await exitedChild(75);
+  expect(await runManagedCoordinator(f.context(), retired.pid!, binding, {
+    async preflight() { throw new Error('unexpected preflight'); },
+    async start() {
+      const gate = await f.openGate();
+      let code = 1;
+      try { await gate.cutover.verifyRetirement(f.target); }
+      catch (err) { if (err instanceof AdmissionError && err.code === 'WRITER_RESTART_REQUIRED') code = 75; }
+      finally { await gate.release(); }
+      expect(code).toBe(75);
+      return exit75Unquiet;
+    },
+  })).toBe('REBOOT');
+  const routeErrUnquiet = await managedRoute(f.context(), 'REBOOT').catch(e => e);
+  expect(recoveryMessage(routeErrUnquiet, k => k)).toContain('[PH-REBOOT]');
+
+  f.state.boot = 'darwin:' + randomUUID();
+  f.state.quietSinceBoot = true;
+  const ep2 = { instanceId: randomUUID(), pid: process.pid + 42014, baseUrl: 'http://127.0.0.1:42014' };
+  expect(await runManagedCoordinator(f.context(), retired.pid!, binding, {
+    async preflight() { throw new Error('unexpected preflight'); },
+    async start() {
+      await f.admitAndServe(ep2);
+      return { pid: ep2.pid, exitCode: null, signalCode: null };
+    },
+  })).toBe('CLIENT');
+  expect(await managedRoute(f.context())).toBe('attach');
+});
+
 it('G1 negative controls: never enters REBOOT on bare exit 75, forged witness, clean row, wrong version, signal kill or exit 1', async () => {
   const f = await createCutoverFixture('win32');
   const retired = await exitedChild(0);

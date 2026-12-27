@@ -14,6 +14,7 @@ import { downloadRemoteMediaShareTemp } from './remoteMediaDiskCacheExpo';
 import { createTransferProgressMeter, formatTransferProgress } from './transferProgress';
 
 type ResolveOriginal = (signal: AbortSignal) => Promise<{ url: string; release?: () => void }>;
+type DownloadPhase = 'idle' | 'transferring' | 'presenting';
 
 export function useVideoDownload({ source, mimeType, active = true, resolveOriginal }: {
   source: string | null;
@@ -26,10 +27,10 @@ export function useVideoDownload({ source, mimeType, active = true, resolveOrigi
   const focused = useIsFocused();
   const enabled = active && focused;
   const pending = useRef<AbortController | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [phase, setPhase] = useState<DownloadPhase>('idle');
   const [progress, setProgress] = useState('');
   useEffect(() => {
-    setBusy(false);
+    setPhase('idle');
     setProgress('');
     return () => { pending.current?.abort(); pending.current = null; };
   }, [source, enabled, accountGeneration]);
@@ -38,7 +39,7 @@ export function useVideoDownload({ source, mimeType, active = true, resolveOrigi
     if (!source || !enabled || pending.current) return;
     const controller = new AbortController();
     pending.current = controller;
-    setBusy(true);
+    setPhase('transferring');
     setProgress('');
     const meter = createTransferProgressMeter();
     const sourcePath = source.split(/[?#]/, 1)[0];
@@ -49,6 +50,7 @@ export function useVideoDownload({ source, mimeType, active = true, resolveOrigi
       || (inferred.startsWith('video/') ? inferred : 'video/mp4');
     const ext = mime === 'video/x-m4v' ? 'm4v' : extOfMime(mime);
     let release: (() => void) | undefined;
+    let presenting = false;
     try {
       const original = resolveOriginal ? await resolveOriginal(controller.signal) : undefined;
       release = original?.release;
@@ -59,8 +61,9 @@ export function useVideoDownload({ source, mimeType, active = true, resolveOrigi
         throw new Error('STREAMING_MANIFEST_NOT_DOWNLOADABLE');
       }
       const progress = (loaded: number, total: number) => {
+        if (controller.signal.aborted || pending.current !== controller || presenting) return;
         const sample = meter(loaded, total);
-        if (!controller.signal.aborted && total > 0) setProgress(formatTransferProgress(sample));
+        if (total > 0) setProgress(formatTransferProgress(sample));
       };
       const copy = (uri: string) => downloadRemoteMediaShareTemp(uri, mime, `video.${ext === 'img' ? 'mp4' : ext}`,
         controller.signal, progress);
@@ -70,15 +73,23 @@ export function useVideoDownload({ source, mimeType, active = true, resolveOrigi
       if (!local) throw new Error('DOWNLOAD_FAILED');
       const Sharing = await import('expo-sharing');
       if (controller.signal.aborted) return;
+      presenting = true;
+      setPhase('presenting');
+      setProgress('');
       await Sharing.shareAsync(local, { mimeType: mime });
     } catch {
       if (!controller.signal.aborted) Alert.alert(t('files.preview.downloadFailed'));
     } finally {
       release?.();
-      if (pending.current === controller) { pending.current = null; setBusy(false); setProgress(''); }
+      if (pending.current === controller) { pending.current = null; setPhase('idle'); setProgress(''); }
     }
   };
-  return { busy, progress, disabled: !source || !enabled || busy, download };
+  return {
+    busy: phase === 'transferring',
+    progress: phase === 'transferring' ? progress : '',
+    disabled: !source || !enabled || phase !== 'idle',
+    download,
+  };
 }
 
 export type VideoDownloadState = ReturnType<typeof useVideoDownload>;

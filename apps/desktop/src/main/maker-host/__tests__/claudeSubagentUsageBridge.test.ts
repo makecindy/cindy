@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Buffer } from 'node:buffer';
-import { MODEL_REQUEST_SOURCE, MODEL_SUBAGENT_USAGE } from '@cindy/maker-core/tool-lifecycle';
+import { CLAUDE_SUBAGENT_PROMPT_ESTIMATE, MODEL_REQUEST_SOURCE, MODEL_SUBAGENT_USAGE } from '@cindy/maker-core/tool-lifecycle';
 import { createAsyncQueue } from '../../../../../../packages/maker-core/src/agents/shared/async-queue.js';
 import { UsageTracker } from '../../../../../../packages/maker-core/src/agents/shared/usage-tracker.js';
 import { translateSdkMessage, newRuntimeState, type TurnState } from '../../../../../../packages/maker-core/src/agents/claude-code/translator.js';
@@ -1069,8 +1069,10 @@ it.each([
 it.each([
   { delivery: 'completed', input: 42_000, write: 0, finalInput: 0, finalWrite: 2_000, read: 40_000, output: 120 },
   { delivery: 'background', input: 42_000, write: 0, finalInput: 0, finalWrite: 2_000, read: 40_000, output: 120 },
+  { delivery: 'background no tool_use_id', input: 42_000, write: 0, finalInput: 0, finalWrite: 2_000, read: 40_000, output: 120 },
   { delivery: 'replay', input: 183_375, write: 0, finalInput: 11_744, finalWrite: 0, read: 201_010, output: 4_091 },
   { delivery: 'split omitted', input: 500, write: 60, finalInput: 0, finalWrite: 20, read: 0, output: 10 },
+  { delivery: 'split oversized', input: 500, write: 60, finalInput: 0, finalWrite: 20, read: 0, output: 10 },
   { delivery: 'split zero', input: 500, write: 60, finalInput: 0, finalWrite: 50, read: 0, output: 10 },
   { delivery: 'missing', input: 100, write: 0, finalInput: 0, finalWrite: 0, read: 0, output: 10 },
   { delivery: 'missing', input: 100, write: 0, finalInput: 100, finalWrite: 0, read: 0, output: 10 },
@@ -1102,7 +1104,9 @@ it.each([
   };
   const final = {
     input_tokens: finalInput, output_tokens: output, cache_read_input_tokens: read, cache_creation_input_tokens: finalWrite,
-    ...(delivery === 'split zero' ? { cache_creation: { ephemeral_1h_input_tokens: 0 } } : {}),
+    ...(delivery === 'split zero' ? { cache_creation: { ephemeral_1h_input_tokens: 0 } }
+      : delivery === 'split oversized' ? { cache_creation: { ephemeral_1h_input_tokens: 40 } }
+        : {}),
   };
   emit({ type: 'stream_event', event: { type: 'message_start', message: { id: 'main', model, usage: main } } });
   emit({ type: 'stream_event', event: { type: 'message_delta', usage: main } });
@@ -1154,7 +1158,8 @@ it.each([
   }
   if (delivery !== 'no task total') {
     emit({
-      type: 'system', subtype: 'task_notification', tool_use_id: 'tool',
+      type: 'system', subtype: 'task_notification',
+      ...(delivery === 'background no tool_use_id' ? {} : { tool_use_id: 'tool' }),
       status: delivery === 'task failed' ? 'failed' : 'completed',
       task_id: delivery === 'different task' ? 'unrelated' : 'child',
       usage: {
@@ -1201,12 +1206,172 @@ it.each([
   expect(next.get(model)).toMatchObject(counters);
 });
 
+it.each<{
+  name: string;
+  input: number;
+  startWrite: number;
+  finalWrite: number;
+  omitStartRead?: boolean;
+  omitStartWrite?: boolean;
+  omitFinalWrite?: boolean;
+  expectedCreate: number;
+}>([
+  {
+    name: 'final delta omits zero cache_creation_input_tokens',
+    input: 43_000, startWrite: 0, finalWrite: 0, omitFinalWrite: true, expectedCreate: 0,
+  },
+  {
+    name: 'message_start omits zero cache_creation_input_tokens',
+    input: 44_000, startWrite: 0, finalWrite: 2_000, omitStartWrite: true, expectedCreate: 2_000,
+  },
+  {
+    name: 'message_start omits both zero cache buckets',
+    input: 45_000, startWrite: 0, finalWrite: 2_000, omitStartRead: true, omitStartWrite: true, expectedCreate: 2_000,
+  },
+])('uses confirmed child usage when optional prompt cache fields are omitted ($name)', async ({
+  input, startWrite, finalWrite, omitStartRead, omitStartWrite, omitFinalWrite, expectedCreate,
+}) => {
+  const { bridge, ctx, queue, sdkSessionId } = billingFixture();
+  const emit = (msg: Parameters<typeof translateSdkMessage>[0]) => translateSdkMessage(msg, queue, ctx);
+  const model = 'main-model';
+  const prompt = 'Summarize repository';
+  const main = { input_tokens: 30, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
+  const start = {
+    ...main, input_tokens: input, output_tokens: 0,
+    ...(omitStartRead ? { cache_read_input_tokens: undefined } : {}),
+    ...(omitStartWrite ? { cache_creation_input_tokens: undefined } : { cache_creation_input_tokens: startWrite }),
+  };
+  const final = {
+    input_tokens: 0, output_tokens: 120, cache_read_input_tokens: 40_000,
+    ...(omitFinalWrite ? { cache_creation_input_tokens: undefined } : { cache_creation_input_tokens: finalWrite }),
+  };
+  emit({ type: 'stream_event', event: { type: 'message_start', message: { id: 'main', model, usage: main } } });
+  emit({ type: 'stream_event', event: { type: 'message_delta', usage: main } });
+  emit({ type: 'stream_event', event: { type: 'message_stop' } });
+  emit({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Agent', id: 'tool', input: { prompt } }] } });
+  emit({
+    type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'tool', content: 'accepted' }] },
+    tool_use_result: { status: 'async_launched', agentId: 'child', resolvedModel: model, prompt },
+  });
+  createClaudeSubagentUsageRequestTransform(bridge)(requestPayload(model, prompt), {
+    reqId: 1, method: 'POST', url: '/v1/messages',
+    headers: { 'x-claude-code-session-id': sdkSessionId, 'x-claude-code-agent-id': 'child' },
+  });
+  const sink = openObservation(bridge, 1, model, prompt);
+  const frames = [
+    { type: 'message_start', message: { id: 'child-message', model, usage: start } },
+    { type: 'message_delta', usage: final },
+    { type: 'message_stop' },
+  ];
+  sink?.onData?.(Buffer.from(frames.map(frame => 'data: ' + JSON.stringify(frame) + '\n\n').join('')));
+  sink?.onEnd?.();
+  emit({
+    type: 'assistant', parent_tool_use_id: 'tool', message: {
+      id: 'child-message', model, usage: start, content: [{ type: 'text', text: 'done' }],
+    },
+  });
+  emit({
+    type: 'system', subtype: 'task_notification', tool_use_id: 'tool', status: 'completed', task_id: 'child',
+    usage: {
+      total_tokens: Math.max(input, 0) + Math.max(startWrite, finalWrite) + 40_000 + 120,
+      tool_uses: 0,
+    },
+  });
+  const counters = {
+    inputTokens: main.input_tokens + input,
+    outputTokens: main.output_tokens + 120,
+    cacheReadInputTokens: 40_000,
+    cacheCreationInputTokens: finalWrite,
+    costUSD: 0,
+  };
+  emit({ type: 'result', result: 'done', usage: main, modelUsage: { [model]: counters } });
+  queue.end();
+  const messages: AgentEvent[] = [];
+  for await (const event of queue) if (event.type === 'done') messages.push(event);
+  expect(messages).toHaveLength(1);
+  const done = messages[0]!.data as { modelUsage: Record<string, unknown>; usageSegments: unknown; usageSegmentsComplete: boolean };
+  const { deltas } = computeModelUsageDeltas(undefined, done.modelUsage, undefined, { cumulativeStartsAtZero: true });
+  const { perModel } = resolveClaudeTurnCostSinks(deltas, {}, {
+    providerId: 'supplier', billingRoute: 'provider-api', region: 'global', selectedModel: model,
+  }, normalizeTurnUsageSegments(done.usageSegments), done.usageSegmentsComplete);
+  const detail = buildClaudeTurnUsageDetails(main, perModel.map(({ deltas: tokens }) => ({
+    model, inputTokensDelta: tokens.inputTokens, outputTokensDelta: tokens.outputTokens, costUsdDelta: 0,
+    cacheReadTokensDelta: tokens.cacheReadTokens, cacheCreateTokensDelta: tokens.cacheCreateTokens,
+  })), model, perModel);
+  expect(detail).toMatchObject({
+    inputTokens: main.input_tokens, outputTokens: counters.outputTokens, cacheReadTokens: 40_000,
+    cacheCreateTokens: expectedCreate,
+  });
+});
+
+it('keeps observed child usage when proxy omits cache fields in every frame', async () => {
+  const { bridge, ctx, queue, sdkSessionId } = billingFixture();
+  const emit = (msg: Parameters<typeof translateSdkMessage>[0]) => translateSdkMessage(msg, queue, ctx);
+  const model = 'main-model';
+  const prompt = 'Summarize repository';
+  const main = { input_tokens: 30, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
+  emit({ type: 'stream_event', event: { type: 'message_start', message: { id: 'main', model, usage: main } } });
+  emit({ type: 'stream_event', event: { type: 'message_delta', usage: main } });
+  emit({ type: 'stream_event', event: { type: 'message_stop' } });
+  emit({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Agent', id: 'tool', input: { prompt } }] } });
+  emit({
+    type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'tool', content: 'accepted' }] },
+    tool_use_result: { status: 'async_launched', agentId: 'child', resolvedModel: model, prompt },
+  });
+  createClaudeSubagentUsageRequestTransform(bridge)(requestPayload(model, prompt), {
+    reqId: 1, method: 'POST', url: '/v1/messages',
+    headers: { 'x-claude-code-session-id': sdkSessionId, 'x-claude-code-agent-id': 'child' },
+  });
+  const sink = openObservation(bridge, 1, model, prompt);
+  const frames = [
+    { type: 'message_start', message: { id: 'child-message', model, usage: { input_tokens: 500, output_tokens: 0 } } },
+    { type: 'message_delta', usage: { input_tokens: 0, output_tokens: 10, cache_read_input_tokens: 400 } },
+    { type: 'message_stop' },
+  ];
+  sink?.onData?.(Buffer.from(frames.map(frame => 'data: ' + JSON.stringify(frame) + '\n\n').join('')));
+  sink?.onEnd?.();
+  emit({
+    type: 'assistant', parent_tool_use_id: 'tool', message: {
+      id: 'child-message', model, usage: { input_tokens: 500, output_tokens: 0 }, content: [{ type: 'text', text: 'done' }],
+    },
+  });
+  const counters = { inputTokens: 530, outputTokens: 10, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD: 0 };
+  emit({
+    type: 'result', result: 'done',
+    usage: { input_tokens: 530, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+    modelUsage: { [model]: counters },
+  });
+  queue.end();
+  const messages: AgentEvent[] = [];
+  for await (const event of queue) if (event.type === 'done') messages.push(event);
+  expect(messages).toHaveLength(1);
+  const done = messages[0]!.data as { modelUsage: Record<string, unknown>; usageSegments: unknown; usageSegmentsComplete: boolean };
+  expect(done.usageSegmentsComplete).toBe(true);
+  const segments = normalizeTurnUsageSegments(done.usageSegments);
+  expect(segments).toHaveLength(2);
+  expect(segments[1]).toMatchObject({
+    model, inputTokens: 500, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0, complete: false,
+  });
+  expect(segments[1]?.[CLAUDE_SUBAGENT_PROMPT_ESTIMATE]).toBeUndefined();
+  const { deltas } = computeModelUsageDeltas(undefined, done.modelUsage, undefined, { cumulativeStartsAtZero: true });
+  const { perModel } = resolveClaudeTurnCostSinks(deltas, {}, {
+    providerId: 'supplier', billingRoute: 'provider-api', region: 'global', selectedModel: model,
+  }, segments, done.usageSegmentsComplete);
+  const detail = buildClaudeTurnUsageDetails(main, perModel.map(({ deltas: tokens }) => ({
+    model, inputTokensDelta: tokens.inputTokens, outputTokensDelta: tokens.outputTokens, costUsdDelta: 0,
+    cacheReadTokensDelta: tokens.cacheReadTokens, cacheCreateTokensDelta: tokens.cacheCreateTokens,
+  })), model, perModel);
+  expect(detail).toMatchObject({
+    inputTokens: 530, outputTokens: 10, cacheReadTokens: 0, cacheCreateTokens: 0,
+  });
+});
+
 it.each([
   { name: 'omitted cache write keeps provisional split', fields: {}, expected: { inputTokens: 0, cacheCreateTokens: 60, cacheCreate1hTokens: 40 } },
   { name: 'zero cache write bounds provisional 1h split', fields: { cache_creation_input_tokens: 0 }, expected: { inputTokens: 0, cacheCreateTokens: 0, cacheCreate1hTokens: 0 } },
   { name: 'lower cache write bounds provisional 1h split', fields: { cache_creation_input_tokens: 20 }, expected: { inputTokens: 0, cacheCreateTokens: 20, cacheCreate1hTokens: 20 } },
   { name: 'explicit zero 1h split overrides provisional 1h split', fields: { cache_creation_input_tokens: 50, cache_creation: { ephemeral_1h_input_tokens: 0 } }, expected: { inputTokens: 0, cacheCreateTokens: 50, cacheCreate1hTokens: 0 } },
-  { name: 'invalid final 1h split exceeding total is rejected', fields: { cache_creation_input_tokens: 20, cache_creation: { ephemeral_1h_input_tokens: 40 } }, expected: undefined },
+  { name: 'final 1h split exceeding total is clamped to total', fields: { cache_creation_input_tokens: 20, cache_creation: { ephemeral_1h_input_tokens: 40 } }, expected: { inputTokens: 0, cacheCreateTokens: 20, cacheCreate1hTokens: 20 } },
 ])('reconciles cache-write splits on final message_delta ($name)', ({ fields, expected }) => {
   const bridge = new ClaudeSubagentUsageBridge();
   const sdkSessionId = 'sdk-cache-split';

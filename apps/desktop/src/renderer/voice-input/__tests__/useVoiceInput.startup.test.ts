@@ -20,7 +20,15 @@ const mocks = vi.hoisted(() => ({
   startEngine: vi.fn<() => Promise<void>>(),
   stopEngine: vi.fn(),
   drainEngine: vi.fn(),
-  engines: [] as Array<{ emit: (chunk: PcmChunk) => void; keepAlive: boolean }>,
+  engines: [] as Array<{
+    emit: (chunk: PcmChunk) => void;
+    keepAlive: boolean;
+    options: {
+      keepAlive: boolean;
+      onStateChange?: (event: string, details?: Record<string, unknown>) => void;
+      onInterrupted?: (message: string) => void;
+    };
+  }>,
   prepareMicrophone: vi.fn(),
   releasePreparation: vi.fn(),
   logDebug: vi.fn(),
@@ -1113,5 +1121,93 @@ describe('local voice capture independent of startup checks and cloud', () => {
       capture.resolve();
     });
     expect(h.api.cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('logs capture failures at warn with controlled fields and still reports the interruption', async () => {
+    const h = mount();
+    await act(async () => {
+      h.mute.resolve({ ok: true });
+      h.connection.resolve({ ok: true, runId: 'capture-failed-run' });
+      h.result.current.start();
+    });
+    const callbacks = mocks.engines[0].options;
+    act(() => {
+      callbacks.onStateChange?.('audio_frame_stalled', {
+        elapsedMs: 2250,
+        contextState: 'suspended',
+        tracks: [
+          {
+            label: 'USB headset',
+            enabled: true,
+            muted: false,
+            readyState: 'live',
+            settings: { deviceId: 'secret-device' },
+          },
+        ],
+        error: 'raw error',
+      });
+    });
+    expect(mocks.logWarn).toHaveBeenCalledWith('microphone capture failed', {
+      event: 'audio_frame_stalled',
+      elapsedMs: 2250,
+      contextState: 'suspended',
+      tracks: [{ enabled: true, muted: false, readyState: 'live' }],
+    });
+    expect(JSON.stringify(mocks.logWarn.mock.calls)).not.toMatch(/USB headset|secret-device|raw error/);
+
+    act(() => {
+      callbacks.onStateChange?.('track_ended', {
+        label: 'USB headset',
+        enabled: false,
+        muted: true,
+        readyState: 'ended',
+      });
+    });
+    expect(mocks.logWarn).toHaveBeenLastCalledWith('microphone capture failed', {
+      event: 'track_ended',
+      track: { enabled: false, muted: true, readyState: 'ended' },
+    });
+    expect(JSON.stringify(mocks.logWarn.mock.calls)).not.toContain('USB headset');
+
+    act(() => {
+      callbacks.onStateChange?.('track_muted', {
+        label: 'USB headset',
+        enabled: true,
+        muted: true,
+        readyState: 'live',
+      });
+    });
+    expect(mocks.logWarn).toHaveBeenCalledTimes(2);
+    expect(mocks.logDebug).toHaveBeenCalledWith(
+      'microphone engine',
+      'track_muted',
+      expect.objectContaining({ label: 'USB headset' }),
+    );
+
+    act(() => {
+      callbacks.onStateChange?.('context_state_changed', { state: 'interrupted', sampleRate: 48000 });
+    });
+    expect(mocks.logWarn).toHaveBeenLastCalledWith('microphone capture failed', {
+      event: 'context_state_changed',
+      contextState: 'interrupted',
+      sampleRate: 48000,
+    });
+    act(() => {
+      callbacks.onStateChange?.('context_state_changed', { state: 'running', sampleRate: 48000 });
+    });
+    expect(mocks.logWarn).toHaveBeenCalledTimes(3);
+    expect(mocks.logDebug).toHaveBeenLastCalledWith(
+      'microphone engine',
+      'context_state_changed',
+      expect.objectContaining({ state: 'running' }),
+    );
+
+    await act(async () => {
+      callbacks.onInterrupted?.('Microphone input stopped unexpectedly. Please try again.');
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    });
+    expect(h.result.current.state).toBe('error');
+    expect(h.result.current.lastError).toBe('Microphone input stopped unexpectedly. Please try again.');
+    expect(h.api.cancel).toHaveBeenCalledWith({ runId: 'capture-failed-run' });
   });
 });

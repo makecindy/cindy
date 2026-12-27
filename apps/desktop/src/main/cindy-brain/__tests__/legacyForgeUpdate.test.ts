@@ -249,6 +249,7 @@ async function fixture(
     getPluginSessionInstallationKey: () => 'fixture-session-key',
     pluginPageActivityCleaner: async () => {},
     broadcastGhostsChanged: vi.fn(),
+    isSameGhostMutationOwner: () => true,
     log: { warn: vi.fn(), info: vi.fn(), error: vi.fn() },
   });
   const expected = {

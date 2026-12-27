@@ -319,16 +319,25 @@ async function execFileOnce(
   }
   let offset = 0;
   let developerToolsUnavailable = false;
+  let attempted = false;
   const probeEnv = env ?? { ...process.env };
   const budget = opts.deadlineAtMs === undefined && opts.timeoutMs && opts.timeoutMs > 0
     ? { ...opts, deadlineAtMs: performance.now() + opts.timeoutMs } : opts;
   for (;;) {
     const selected = await discoverMacGit(args, cwd, probeEnv, budget, offset);
     if (!selected) {
+      const cause = Object.assign(new Error(developerToolsUnavailable
+        ? 'Apple Git requires macOS developer tools' : 'No executable Git on PATH'), { code: 'ENOENT' });
+      if (!attempted && !developerToolsUnavailable) {
+        const diagnostic = beginExecFileDiagnostic('worktree.git', {
+          gitArgs: args, lowPriority: opts?.lowPriority ?? isLowPriorityGitScope(),
+        });
+        diagnostic.fail(cause, opts?.spawnEnoentDiagnosticLevel
+          ? { failureLevel: opts.spawnEnoentDiagnosticLevel } : undefined);
+      }
       throw new GitExecError({
         args, exitCode: null, stdout: '', stderr: '', developerToolsUnavailable,
-        cause: Object.assign(new Error(developerToolsUnavailable
-          ? 'Apple Git requires macOS developer tools' : 'No executable Git on PATH'), { code: 'ENOENT' }),
+        cause,
       });
     }
     offset = selected.next;
@@ -336,6 +345,7 @@ async function execFileOnce(
       developerToolsUnavailable = true;
       continue;
     }
+    attempted = true;
     try {
       return await execSelectedGit(selected.file, args, cwd, probeEnv, budget);
     } catch (error) {
@@ -567,7 +577,7 @@ function execSelectedGit(
         const records = (pending + chunk.toString()).split(/[\r\n]/);
         pending = records.pop()!.slice(-1024);
         for (const record of records) {
-          const match = /^(?:remote:\s*)?(Enumerating objects|Counting objects|Compressing objects|Receiving objects|Resolving deltas|Checking connectivity):\s*(?:\d+%\s*\((\d+)\/\d+\)|(\d+))(?:,\s*([\d.]+)\s*(bytes|KiB|MiB|GiB))?/.exec(record.trim());
+          const match = /^(?:remote:\s*)?(Enumerating objects|Counting objects|Compressing objects|Receiving objects|Resolving deltas|Checking connectivity|Updating files|Checking out files):\s*(?:\d+%\s*\((\d+)\/\d+\)|(\d+))(?:,\s*([\d.]+)\s*(bytes|KiB|MiB|GiB))?/.exec(record.trim());
           if (!match) continue;
           const objects = Number(match[2] ?? match[3]);
           const units: Record<string, number> = { bytes: 1, KiB: 1024, MiB: 1024 ** 2, GiB: 1024 ** 3 };

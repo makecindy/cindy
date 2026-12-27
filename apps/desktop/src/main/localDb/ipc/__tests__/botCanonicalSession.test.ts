@@ -2463,6 +2463,74 @@ describe('Bot canonical Session lifecycle', () => {
     expect(await invoke('local-db:bots:get', 'bot-1')).toEqual(before);
   });
 
+  it('prepares and saves an animated GIF buddy avatar with its original bytes', async () => {
+    h.ownerScopeKey = 'local:fixture:1';
+    const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
+    const filePath = join(h.userDataDir, 'companion-avatar.gif');
+    writeFileSync(filePath, gif);
+    try {
+      h.showOpenDialog.mockClear();
+      h.showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: [filePath] });
+      const source = await invoke('local-db:bots:choose-avatar-source', undefined);
+      expect(h.showOpenDialog).toHaveBeenCalledWith(expect.objectContaining({
+        filters: [expect.objectContaining({ extensions: expect.arrayContaining(['png', 'jpg', 'jpeg', 'webp', 'gif']) })],
+      }));
+      expect(source).toEqual({ canceled: false, previewDataUrl: `data:image/gif;base64,${gif.toString('base64')}` });
+
+      h.showOpenDialog.mockClear();
+      h.showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: [filePath] });
+      const saved = await invoke('local-db:bots:choose-avatar', { botId: 'bot-1' });
+      expect(h.showOpenDialog).toHaveBeenCalledWith(expect.objectContaining({
+        filters: [expect.objectContaining({ extensions: expect.arrayContaining(['png', 'jpg', 'jpeg', 'webp', 'gif']) })],
+      }));
+      expect(saved.canceled).toBe(false);
+      expect(saved.profile.avatar).toMatch(/\.gif$/);
+      expect(readFileSync(resolveSafe(saved.profile.avatar).absPath)).toEqual(gif);
+    } finally {
+      rmSync(filePath, { force: true });
+    }
+  });
+
+  it('publishes a saved GIF buddy avatar to the cloud actor profile', async () => {
+    const { readCompanionActorProfile, publishCompanionActorProfile } = await import('../../../companion-cloud/actorProfile');
+    const { readFile: readMedia } = await import('../../../cindy-media/blobStore.desktop');
+    h.ownerScopeKey = 'local:fixture:1';
+    const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
+    const filePath = join(h.userDataDir, 'companion-avatar-publish.gif');
+    writeFileSync(filePath, gif);
+    try {
+      h.showOpenDialog.mockClear();
+      h.showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: [filePath] });
+      const saved = await invoke('local-db:bots:choose-avatar', { botId: 'bot-1' });
+      expect(saved.profile.avatar).toMatch(/\.gif$/);
+      const profile = await readCompanionActorProfile('bot-1');
+      const name = profile.profile.displayName;
+      const actor = { id: 'cloud-actor', name, avatar: 'https://cdn.example/old.png', avatarSource: 'old-image' };
+      const { api, calls } = fakeApi(() => ({}));
+      const uploaded: Array<{ mimeType: string; byteLength: number }> = [];
+      await publishCompanionActorProfile({
+        actor,
+        ...profile,
+        api,
+        assertCurrent() {},
+        readAvatar: readMedia,
+        async uploadAvatar(media) {
+          uploaded.push({ mimeType: media.mimeType, byteLength: media.buffer.byteLength });
+          return 'https://cdn.example/companion.gif';
+        },
+      });
+      expect(uploaded).toEqual([{ mimeType: 'image/gif', byteLength: gif.byteLength }]);
+      expect(calls).toContainEqual({
+        route: '/actors/cloud-actor/profile', method: 'POST',
+        data: { name, avatar: 'https://cdn.example/companion.gif', avatarSource: expect.any(String) },
+        actorId: undefined,
+      });
+      expect(actor).toMatchObject({ name, avatar: 'https://cdn.example/companion.gif' });
+    } finally {
+      rmSync(filePath, { force: true });
+    }
+  });
+
   it('rejects an untrusted source chooser before opening a file dialog', async () => {
     h.showOpenDialog.mockClear();
     vi.mocked(assertTrustedAppRendererEvent).mockImplementationOnce(() => { throw new Error('untrusted'); });
@@ -3012,6 +3080,21 @@ describe('Bot canonical Session lifecycle', () => {
     }
   });
 
+  it('reuses a group lane when the bot profile follows an ultrafast route', async () => {
+    h.sqlite!.exec("CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT); INSERT INTO bot_group_members VALUES ('room','bot-1')");
+    h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = 'bot-1'")
+      .run(JSON.stringify({ permissions: 'trusted', harness: 'codex', model: 'gpt-5-primary', providerId: 'openai', fastMode: 'ultrafast' }));
+    const ensure = () => ensureBotGroupLaneSession({
+      botId: 'bot-1', groupId: 'room', title: 'Group', chatAccess: { mode: 'owner', revision: 1 }, modelRoute: null,
+    });
+    const first = await ensure();
+    if (!first.ok) throw new Error(first.message);
+    expect(first.created).toBe(true);
+    expect(h.sqlite!.prepare('SELECT fast_mode FROM sessions WHERE id = ?').get(first.sessionId)).toEqual({ fast_mode: 2 });
+    await expect(ensure()).resolves.toMatchObject({ ok: true, sessionId: first.sessionId, created: false });
+    expect(h.sqlite!.prepare('SELECT status FROM sessions WHERE id = ?').get(first.sessionId)).toEqual({ status: 'active' });
+  });
+
   it('picks a read-only guest lane model group route on this computer and moves a lane stranded elsewhere back', async () => {
     h.sqlite!.exec("CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT); INSERT INTO bot_group_members VALUES ('room','bot-1')");
     h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = 'bot-1'").run(JSON.stringify({
@@ -3529,6 +3612,38 @@ describe('Bot canonical Session lifecycle', () => {
       context.sessionId = chatId;
       await expect(mcp.call('ensure_dm_thread', args)).resolves.toMatchObject({ ok: false, errorCode: 'ROOT_UNAVAILABLE' });
     } finally { await mcp.close(); }
+  });
+
+  it('keeps active private topics in the profile while the companion is paused', async () => {
+    const created = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+    });
+    const chatId = created.session.id as string;
+    const insert = h.sqlite!.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+    insert.run('own', 'own', chatId, 'user', JSON.stringify({ text: 'Own message' }), 1_000);
+    const ensured = await invoke('local-db:bots:dm-thread:ensure', { botId: 'bot-1', rootSessionId: chatId, rootClientId: 'own' });
+    expect(ensured).toMatchObject({ ok: true, created: true });
+    insert.run('topic-reply', 'topic-reply', ensured.sessionId, 'user', JSON.stringify({ text: 'Topic reply' }), 2_000);
+    const topic = { id: ensured.sessionId, role: 'thread', status: 'active' };
+    const sessionsContainTopic = (value: unknown) => (value as { sessions: unknown[] }).sessions
+      .some((session) => (session as { id?: unknown }).id === topic.id);
+    await expect(invoke('local-db:bots:get', 'bot-1')).resolves.toMatchObject({
+      sessions: expect.arrayContaining([expect.objectContaining(topic)]),
+    });
+    h.sqlite!.prepare("UPDATE bot_profiles SET status = 'paused' WHERE id = 'bot-1'").run();
+    const local = await invoke('local-db:bots:get', 'bot-1');
+    expect(local).toMatchObject({ status: 'paused' });
+    expect(sessionsContainTopic(local)).toBe(true);
+    const listed = await invoke('local-db:bots:list', undefined);
+    const localProfile = listed.find((profile: { id: string }) => profile.id === 'bot-1');
+    expect(localProfile).toMatchObject({ status: 'paused' });
+    expect(sessionsContainTopic(localProfile)).toBe(true);
+    const remoteProfile = await runDeviceLinkInvokeContext({ controllerDeviceId: 'mobile-1', channel: 'local-db:bots:get' },
+      () => h.handlers.get('local-db:bots:get')!({}, 'bot-1'));
+    expect(remoteProfile).toMatchObject({ status: 'paused', dmThreadsSupported: true });
+    expect(sessionsContainTopic(remoteProfile)).toBe(true);
+    await expect(invoke('local-db:bots:dm-thread:list', { botId: 'bot-1', rootSessionId: chatId }))
+      .resolves.toMatchObject([{ sessionId: ensured.sessionId, replyCount: 1 }]);
   });
 
   it('gives the companion the quoted message of a quote reply, re-read from its own chat', async () => {

@@ -28,7 +28,7 @@ export interface HistoryTaskInboxCallbacksDeps {
 
 export function createHistoryToolCallbacks(deps: {
   authorizeCall: ToolCallAuthorizer;
-  invokeRemote: ChatHistoryReaderDeps['invokeRemote'];
+  invokeRemote?: ChatHistoryReaderDeps['invokeRemote'];
   taskInbox?: HistoryTaskInboxCallbacksDeps;
   companionCloud?: Omit<CompanionCloudHistoryDeps, 'readLocalMessages'>;
 }): Pick<NonNullable<XdtHelperMcpDeps['history']>,

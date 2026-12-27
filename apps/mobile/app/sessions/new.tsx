@@ -158,7 +158,10 @@ import {
   recordObservedSpokenText,
   resolveMobileOnDeviceSpeechLocale,
 } from '@/session/mobileSpokenLocaleStore';
-import { MinimizedVoiceToolbar, MinimizedVoiceTranscript, type VoiceDraftSnapshot } from '@/session/MinimizedVoiceComposer';
+import { MinimizedVoiceToolbar, MinimizedVoiceTranscript } from '@/session/MinimizedVoiceComposer';
+import type { VoiceDraftSnapshot } from '@/session/voiceDraftText';
+import { useVoiceSendBubble } from '@/session/useVoiceSendBubble';
+import { buildVoiceSendPreviewItem } from '@/session/voiceSendPreviewItem';
 import {
   useComposerHoldToTalk,
   type ComposerHoldToTalkOptions,
@@ -397,6 +400,7 @@ import {
   registerPendingPrecreatedWorktree,
 } from '@/session/precreatedWorktreeRecovery';
 import { extractMobileSessionReferences, prepareMobileQueuedSessionReferences } from '@/session/sessionReferences';
+import { beginSessionStart, cancelSessionStart, goalStartId } from '@/session/sessionStarting';
 import {
   applyNewSessionModelPreferencePatch,
   peekNewSessionPreferences,
@@ -552,6 +556,7 @@ import { useNewSessionRemotePluginEngines } from '@/session/useNewSessionRemoteP
 import { PluginEngineMark } from '@/session/PluginEngineMark';
 import { ComposerModelEffortPill, type ComposerEffortShortcut } from '@/session/ComposerModelEffortPill';
 import { remoteAgentModelMemoryFor } from '@/session/remoteAgentModelMemory';
+import { useNewSessionModelMemory } from '@/session/useNewSessionModelMemory';
 import { MobileChoicePickerList } from '@/session/MobileChoicePickerList';
 import { NativePermissionSheet } from '@/session/NativePermissionSheet';
 import { SheetModal } from '@/session/SheetModal';
@@ -581,12 +586,11 @@ import {
 } from '@/session/newSessionWorktree';
 import { useMobileBranchSync } from '@/session/useMobileBranchSync';
 import { useMobileCheckout } from '@/session/useMobileCheckout';
+import { useNewSessionWorktreeBranchList, type WorktreeBranchListSnapshot } from '@/session/useNewSessionWorktreeBranchList';
 import {
   captureWorktreeRepoCacheScope,
-  getCachedWorktreeBranches,
   getCachedWorktreeDetectCwd,
   invalidateWorktreeRepoCache,
-  putCachedWorktreeBranches,
   putCachedWorktreeDetectCwd,
 } from '@/session/worktreeRepoCache';
 import { WorktreeBranchSheet } from '@/session/WorktreeBranchSheet';
@@ -597,7 +601,7 @@ import {
 } from '@/session/remoteRecentWorkdirs';
 import { mobileAgentLabel, mobileAgentVendor } from '@/session/sessionAgentSwitch';
 import { MobileModelIconMark } from '@/session/MobileProviderMark';
-import { draftModelMemoryFor, hydrateDraftModelMemory, useDraftModelMemoryVersion } from '@/session/draftModelMemory';
+import { draftModelMemoryFor } from '@/session/draftModelMemory';
 import { mergedModelMemory, rememberModelChoice, routeContainsModel, type ModelChoice, type ModelSource } from '@/session/mergedModelMemory';
 import { composerModelLabel, effortLabelFromRuntime, rowFastEditable } from '@/session/modelPickerRows';
 import { isModelCatalogPending, recordModelDisplayName, useModelDisplayName } from '@/session/modelDisplayNameCache';
@@ -639,15 +643,6 @@ function flatModelsForUnsupportedHost(
   return getCachedAgentCapabilities(buildAgentCapabilitiesCacheKey(deviceId, agentKind))?.availableModels;
 }
 
-interface WorktreeBranchListSnapshot {
-  target: { deviceId: string; workingDir: string };
-  branches: string[];
-  remoteDefaultBranch?: string;
-  remoteBranches?: string[];
-  loading: boolean;
-  failed: boolean;
-}
-
 interface WorktreeBranchPreferenceWriteTransaction {
   seq: number;
   key: string;
@@ -666,6 +661,13 @@ export default function NewRemoteSessionScreen() {
   return (
     <NewSessionLayout creatingRef={creatingRef}><NewRemoteSessionContent creatingRef={creatingRef} /></NewSessionLayout>
   );
+}
+
+function NewSessionHeaderOptions({ transparent, surface, tint }: { transparent: boolean; surface: string; tint: string }) {
+  const options = useMemo(() => ({ headerShown: true, headerBackVisible: false, headerShadowVisible: false, title: '',
+    headerTransparent: transparent, headerStyle: { backgroundColor: transparent ? 'transparent' : surface },
+    headerTintColor: tint }), [transparent, surface, tint]);
+  return <Stack.Screen options={options} />;
 }
 
 function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: boolean };
@@ -1405,6 +1407,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     beginOutboxAttachmentHandoff, getUploadPreview, waitForPastePlaceholdersSettled,
     getPendingUploadCount,
     hasAttachmentInput,
+    watchForNewAttachments,
     getUploadedSource,
     insertUploadedAttachment,
     getUploadedAttachmentId,
@@ -1569,7 +1572,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     getCapabilities: (kind) => collabForm.maker.getCapabilities(kind as AgentKind),
   }), [collabForm.maker, collabWorkerDeviceId, openLink]);
   const draftMemory = useMemo(() => draftModelMemoryFor(selectedDeviceId), [selectedDeviceId]);
-  const draftMemoryVersion = useDraftModelMemoryVersion();
+  const { draftMemoryVersion, remoteMemoryVersion } = useNewSessionModelMemory();
   const rememberedDraftEffortFor = useCallback((
     agentKind: NewSessionAgentKind,
     providerId: string | null,
@@ -1593,9 +1596,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       choice,
     );
   }, [activeDraftSourceRoute, draftMemory]);
-  useEffect(() => {
-    void hydrateDraftModelMemory();
-  }, []);
   const modelSections = useMemo(
     () => buildMobileModelSections({
       providers: deviceProviders.providers,
@@ -2373,8 +2373,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const voiceOverlayAvailableRef = useRef(false);
   const holdToTalkDraftSnapshotRef = useRef<{
     initialDraft: string;
-    initialAttachments: typeof attachments;
-    initialUploadCount: number;
+    hasNewAttachments: () => boolean;
     initialSelection: { start: number; end: number };
     insertedRange?: { start: number; end: number; text: string };
   } | null>(null);
@@ -2386,14 +2385,13 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     const rawSelection = firstMessageSelectionRef.current;
     holdToTalkDraftSnapshotRef.current = {
       initialDraft,
-      initialAttachments: attachmentsRef.current,
-      initialUploadCount: getPendingUploadCount(),
+      hasNewAttachments: watchForNewAttachments(() => attachmentsRef.current),
       initialSelection: {
         start: Math.max(0, Math.min(initialDraft.length, rawSelection.start)),
         end: Math.max(0, Math.min(initialDraft.length, rawSelection.end)),
       },
     };
-  }, [clearVoiceSpeakerFiltered, failedVoiceRetry, getPendingUploadCount]);
+  }, [clearVoiceSpeakerFiltered, failedVoiceRetry, watchForNewAttachments]);
   const handleHoldToTalkAction = useCallback<ComposerHoldToTalkOptions['onAction']>((action) => {
     const snapshot = holdToTalkDraftSnapshotRef.current;
     if (!snapshot) return;
@@ -2401,12 +2399,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       snapshot,
       firstMessageRef.current,
       action,
-      snapshot.initialAttachments !== attachmentsRef.current
-        || snapshot.initialUploadCount !== getPendingUploadCount(),
+      snapshot.hasNewAttachments(),
     );
     if (!merged.insertion) {
       if (merged.shouldSend) {
-        holdToTalkCreatePendingRef.current = { firstMessage: merged.draft };
+        holdToTalkCreatePendingRef.current = { firstMessage: merged.draft, transcript: action.text };
       } else if (action.type === 'edit') {
         if (composerPillOpen.onCollapsedPress) composerPillOpen.onCollapsedPress();
         else requestAnimationFrame(() => firstMessageInputRef.current?.focus());
@@ -2420,6 +2417,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     const end = merged.insertion.end;
     holdToTalkCreatePendingRef.current = merged.shouldSend ? {
       firstMessage: merged.draft,
+      transcript: action.text,
       ...(action.type === 'send' && action.lateRefinement ? { lateRefinement: action.lateRefinement } : {}),
     } : null;
     patchDraft({ firstMessage: merged.draft });
@@ -2429,7 +2427,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     if (action.type !== 'edit') return;
     if (composerPillOpen.onCollapsedPress) composerPillOpen.onCollapsedPress();
     else requestAnimationFrame(() => firstMessageInputRef.current?.focus());
-  }, [composerPillOpen.onCollapsedPress, getPendingUploadCount, patchDraft, setFirstMessageSelection, voiceDictationMarks]);
+  }, [composerPillOpen.onCollapsedPress, patchDraft, setFirstMessageSelection, voiceDictationMarks]);
   const holdToTalkDriverDepsRef = useRef({
     auth,
     failedVoiceRetry,
@@ -2796,7 +2794,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       setDraft,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [draft.agentKind, draft.model, draft.providerId, draft.effort, selectedDeviceId, draftMemory, draftMemoryVersion, modelRows, deviceProviders.ready, rememberedDraftEffortFor, capabilities?.availableModels]);
+  }, [draft.agentKind, draft.model, draft.providerId, draft.effort, selectedDeviceId, draftMemory, draftMemoryVersion, remoteMemoryVersion, modelRows, deviceProviders.ready, rememberedDraftEffortFor, capabilities?.availableModels]);
 
   useEffect(() => {
     if (!selectedDeviceId) {
@@ -3911,107 +3909,17 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     worktreeBranchPreferenceSyncKey,
   ]);
 
-  const loadWorktreeBranches = useCallback((force = false) => {
-    if (!selectedDeviceId || worktreeEligibility.status !== 'eligible') return;
-    const target = {
-      deviceId: selectedDeviceId,
-      workingDir: draft.workingDir.trim(),
-    };
-    const currentMatches = worktreeBranchList != null
-      && worktreeBranchList.target.deviceId === target.deviceId
-      && worktreeBranchList.target.workingDir.trim() === target.workingDir;
-    if (
-      !force
-      && currentMatches
-      && !worktreeBranchList.loading
-      && !worktreeBranchList.failed
-    ) return;
-
-    const seq = ++worktreeBranchListSeqRef.current;
-    const cachedBranches = getCachedWorktreeBranches(selectedDeviceId, worktreeEligibility.baseRepo);
-    const preserved = currentMatches && worktreeBranchList.branches.length > 0
-      ? {
-          branches: worktreeBranchList.branches,
-          remoteDefaultBranch: worktreeBranchList.remoteDefaultBranch,
-          remoteBranches: worktreeBranchList.remoteBranches,
-        }
-      : cachedBranches
-        ? {
-            branches: cachedBranches.branches,
-            remoteDefaultBranch: cachedBranches.remoteDefaultBranch,
-            remoteBranches: cachedBranches.remoteBranches,
-          }
-        : null;
-    setWorktreeBranchList({
-      target,
-      branches: preserved?.branches ?? [],
-      remoteDefaultBranch: preserved?.remoteDefaultBranch,
-      remoteBranches: preserved?.remoteBranches,
-      loading: true,
-      failed: false,
-    });
-    const cacheScope = captureWorktreeRepoCacheScope();
-    void withTransientRemoteRetry(async () => {
-      await openLink(selectedDeviceId);
-      return maker.worktree.listBranches(worktreeEligibility.baseRepo);
-    }, { maxAttempts: 2 })
-      .then((result) => {
-        const latestTarget = worktreeBranchTargetRef.current;
-        if (!shouldAcceptWorktreeBranchListResult({
-          requestSeq: seq,
-          latestSeq: worktreeBranchListSeqRef.current,
-          requestTarget: target,
-          latestTarget,
-        })) return;
-        const branches = Array.from(new Set(
-          (result.branches ?? [])
-            .filter((branch): branch is string => typeof branch === 'string')
-            .map((branch) => branch.trim())
-            .filter(Boolean),
-        ));
-        const remoteDefaultBranch =
-          typeof result.remoteDefaultBranch === 'string' && result.remoteDefaultBranch.trim()
-            ? result.remoteDefaultBranch.trim()
-            : undefined;
-        putCachedWorktreeBranches(cacheScope, selectedDeviceId, worktreeEligibility.baseRepo, {
-          branches,
-          remoteDefaultBranch,
-          remoteBranches: result.remoteBranches,
-        });
-        setWorktreeBranchList({
-          target,
-          branches,
-          remoteDefaultBranch,
-          remoteBranches: result.remoteBranches,
-          loading: false,
-          failed: false,
-        });
-      })
-      .catch(() => {
-        const latestTarget = worktreeBranchTargetRef.current;
-        if (!shouldAcceptWorktreeBranchListResult({
-          requestSeq: seq,
-          latestSeq: worktreeBranchListSeqRef.current,
-          requestTarget: target,
-          latestTarget,
-        })) return;
-        setWorktreeBranchList({
-          target,
-          branches: preserved?.branches ?? [],
-          remoteDefaultBranch: preserved?.remoteDefaultBranch,
-          remoteBranches: preserved?.remoteBranches,
-          loading: false,
-          failed: !(preserved && preserved.branches.length > 0),
-        });
-      });
-  }, [
-    draft.workingDir,
+  const loadWorktreeBranches = useNewSessionWorktreeBranchList({
+    selectedDeviceId,
+    workingDir: draft.workingDir,
+    worktreeEligibility,
     maker,
     openLink,
-    selectedDeviceId,
     worktreeBranchList,
-    worktreeEligibility,
-  ]);
+    setWorktreeBranchList,
+    worktreeBranchListSeqRef,
+    worktreeBranchTargetRef,
+  });
   loadWorktreeBranchesRef.current = loadWorktreeBranches;
 
   const openWorktreeBranchPicker = useCallback(() => {
@@ -4332,7 +4240,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         onCloudTranscriptObserved: (text) => {
           recordObservedSpokenText(text, { appLanguage: i18n.language, deviceLanguageTag });
         },
-        connectionProvider: (providerId: string) => voiceContext.createAsrConnection(providerId),
+        connectionProvider: (providerId, signal) => voiceContext.createAsrConnection(providerId, signal),
         refinerTargetProvider: (providerId: string, options?: { refreshAccessToken?: boolean }) =>
           voiceContext.createRefinerTarget(providerId, options),
         refineRequestBudget: () => voiceContext.refineRequestBudget(),
@@ -4477,7 +4385,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         signal: retryAbort.signal,
         credential,
         requestedAt: Date.now(),
-        connectionProvider: (providerId: string) => voiceContext.createAsrConnection(providerId),
+        connectionProvider: (providerId, signal) => voiceContext.createAsrConnection(providerId, signal),
         refinerTargetProvider: (providerId: string, options?: { refreshAccessToken?: boolean }) =>
           voiceContext.createRefinerTarget(providerId, options),
         refineRequestBudget: () => voiceContext.refineRequestBudget(),
@@ -5204,7 +5112,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     patchDraft({ permissionMode: remembered && remembered !== 'plan' ? remembered : fallback });
   }, [draft.permissionMode, patchDraft, planModeCapability, runtimeOptions.permissionOptions]);
 
-  const createMessageSession = useCallback(async (lateRefinement?: LateVoiceRefinement) => {
+  const createMessageSession = useCallback(async (lateRefinement?: LateVoiceRefinement, clientId?: string) => {
     if (leaveForeignOutboxRecovery()) return;
     if (
       creatingRef.current
@@ -5355,7 +5263,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       });
       if (!legacyPlan && !editingRecovery) {
         const fastSessionId = createNewSessionId();
-        const fastClientId = createOutboxClientId();
+        const fastClientId = clientId ?? createOutboxClientId();
         const wantsDeferredWorktree =
           worktreeIntent.applicable
           && worktreeIntent.enabled
@@ -5607,7 +5515,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         if (optimisticSession.title && optimisticSession.title !== DEFAULT_DRAFT_SESSION_TITLE) {
           remoteSessionStore.setPendingTitlePreview(fastSessionId, optimisticSession.title);
         }
-        noteLocalSend(fastClientId);
+        if (!clientId) noteLocalSend(fastClientId);
         endBackgroundDelivery = beginNewSessionBackgroundDelivery(
           authOwnerAtCreate,
           deviceAtCreate,
@@ -6800,6 +6708,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         ...buildRemoteCreateSessionOptions(finalDraft, precreatedWorktree?.originalWorkingDir),
         id: sessionId,
       };
+      beginSessionStart(sessionId, goalStartId(sessionId));
       const created = await maker.createSession(createOpts);
       const result = normalizeCreateSessionResult(created);
       if (!result) {
@@ -6906,6 +6815,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       }
       handedOff = true;
     } catch (err) {
+      cancelSessionStart(sessionId, goalStartId(sessionId));
       if (!isCurrentOwner()) return;
       if (precreatedWorktree && !sessionClaimed && worktreeAccountId) {
         try {
@@ -7025,10 +6935,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     resolveWorktreeCreateErrorKey,
   ]);
 
-  const create = useCallback(async (lateRefinement?: LateVoiceRefinement) => {
+  const create = useCallback(async (lateRefinement?: LateVoiceRefinement, clientId?: string) => {
     const parsed = parseMobileDesktopCommand(firstMessageRef.current, slashCommands);
     if (parsed?.name !== 'goal' || pendingGoalSkillRef.current === 'goal') {
-      await createMessageSession(lateRefinement);
+      await createMessageSession(lateRefinement, clientId);
       return;
     }
     if (creatingRef.current || voiceIsBusy || mainCheckoutBusyRef.current) return;
@@ -7055,9 +6965,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         <SystemNavigationBack label={t('shared.back')} onPress={handleBack} sidebarToggle={sidebarToggle} />
       ) : Platform.OS === 'ios' ? (
         <>
-          <Stack.Screen options={{ headerShown: true, headerBackVisible: false, headerShadowVisible: false, title: '',
-            headerTransparent: wallpaperUnderHeader, headerStyle: { backgroundColor: wallpaperUnderHeader ? 'transparent' : colors.surface },
-            headerTintColor: colors.textPrimary }} />
+          <NewSessionHeaderOptions transparent={wallpaperUnderHeader} surface={colors.surface} tint={colors.textPrimary} />
           <Stack.Toolbar placement="left">
             <Stack.Toolbar.Button icon="chevron.backward" accessibilityLabel={t('shared.back')} onPress={handleBack} />
           </Stack.Toolbar>
@@ -7615,6 +7523,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                 composerCardMaxHeight={composerCardMaxHeight}
                 keyboardState={keyboardState}
                 windowHeight={windowDimensions.height}
+                screenWidth={windowDimensions.width}
                 firstMessageInputRef={firstMessageInputRef}
                 firstMessageSelectionRef={firstMessageSelectionRef}
                 holdToTalkCreatePendingRef={holdToTalkCreatePendingRef}
@@ -8399,6 +8308,7 @@ function NewSessionComposerPalette({
 
 interface HoldToTalkPendingCreate {
   firstMessage: string;
+  transcript: string;
   lateRefinement?: LateVoiceRefinement;
 }
 
@@ -8452,16 +8362,19 @@ interface NewSessionComposerInputProps {
   composerCardMaxHeight: number;
   keyboardState: ReturnType<typeof useMobileKeyboardState>;
   windowHeight: number;
+  screenWidth: number;
   firstMessageInputRef: RefObject<TextInputInstance | null>;
   firstMessageSelectionRef: RefObject<{ start: number; end: number }>;
   holdToTalkCreatePendingRef: RefObject<HoldToTalkPendingCreate | null>;
   handleHoldToTalkStart: () => void;
-  voiceDraftSnapshotRef: RefObject<VoiceDraftSnapshot | null>;
+  voiceDraftSnapshotRef: RefObject<(VoiceDraftSnapshot & {
+    hasNewAttachments: () => boolean;
+  }) | null>;
   handleHoldToTalkAction: ComposerHoldToTalkOptions['onAction'];
   openVoiceOverlayRef: RefObject<(() => boolean) | null>;
   voiceOverlayAvailableRef: RefObject<boolean>;
   holdToTalkHybridDriver?: HoldToTalkHybridDriver | null;
-  create: (lateRefinement?: LateVoiceRefinement) => Promise<void>;
+  create: (lateRefinement?: LateVoiceRefinement, clientId?: string) => Promise<void>;
   isShareTargetFocused: boolean;
   accessoryAbove: ReactNode;
   leading: ReactNode;
@@ -8521,6 +8434,7 @@ function NewSessionComposerInput({
   composerCardMaxHeight,
   keyboardState,
   windowHeight,
+  screenWidth,
   firstMessageInputRef,
   firstMessageSelectionRef,
   holdToTalkCreatePendingRef,
@@ -8568,15 +8482,6 @@ function NewSessionComposerInput({
     () => isNewSessionDraftMissingPayloadOnly(selectedDraftWithText, draftContent),
     [selectedDraftWithText, draftContent],
   );
-  const composerHasMessage = firstMessage.trim().length > 0;
-  const composerShowCreateButton = showCreateProgress
-    || composerHasMessage
-    || attachmentsCount > 0
-    || pendingUploadsCount > 0
-    || voiceStartPending
-    || voiceState === 'listening'
-    || voiceState === 'submitting'
-    || voiceState === 'refining';
   const canSubmitDraft = (!createValidation || (voiceIsListening && createValidationIsMissingPayload))
     && !creationPending
     && !creating
@@ -8588,12 +8493,6 @@ function NewSessionComposerInput({
     expanded: voiceIsListening || voiceStartPending || voiceProcessingIndicator.stopping,
     counting: voiceIsListening,
   });
-  const composerVoicePlacement = voiceUiAvailable
-    ? resolveMobileComposerVoiceButtonPlacement({
-      hasTrailingAction: composerShowCreateButton,
-    })
-    : undefined;
-  const composerInputContentHeight = firstMessageInputContentHeight;
   const composerVoiceHoldActive = resolveComposerVoiceHoldActive({
     armed: composerVoiceHoldArmed,
     draftText: firstMessage,
@@ -8617,8 +8516,46 @@ function NewSessionComposerInput({
     onAction: handleHoldToTalkAction,
     onShortPress: composerPillOpen.onCollapsedPress ?? (() => firstMessageInputRef.current?.focus()),
     hybridDriver: holdToTalkHybridDriver,
+    draftSnapshotRef: voiceDraftSnapshotRef,
     testID: 'newSession.holdToTalk',
   });
+  const voiceSendBubble = useVoiceSendBubble({
+    scope: 'new-session',
+    buildItem: (input) => {
+      const snapshot = voiceDraftSnapshotRef.current;
+      if (input.initial && !input.confirmed && snapshot && (
+        snapshot.initialDraft !== firstMessage
+        || snapshot.hasNewAttachments()
+      )) return null;
+      return snapshot && buildVoiceSendPreviewItem({
+        ...input, sessionId: 'new-session',
+        snapshot: { ...snapshot, initialDocument: textComposerDocument(snapshot.initialDraft) },
+      });
+    },
+  });
+  const { readClientId: readVoiceBubbleClientId, update: updateVoiceBubble } = voiceSendBubble;
+  const draftMovedToBubble = voiceSendBubble.item !== null && !firstMessageInputFocused;
+  const visibleFirstMessage = draftMovedToBubble ? '' : firstMessage;
+  const composerInputContentHeight = draftMovedToBubble
+    ? MOBILE_COMPOSER_INPUT_SINGLE_LINE_HEIGHT : firstMessageInputContentHeight;
+  const composerShowCreateButton = !draftMovedToBubble && (showCreateProgress
+    || visibleFirstMessage.trim().length > 0
+    || attachmentsCount > 0
+    || pendingUploadsCount > 0
+    || voiceStartPending
+    || voiceState === 'listening'
+    || voiceState === 'submitting'
+    || voiceState === 'refining');
+  const composerVoicePlacement = voiceUiAvailable
+    ? resolveMobileComposerVoiceButtonPlacement({
+      hasTrailingAction: composerShowCreateButton,
+    })
+    : undefined;
+  const voiceSendPending = holdToTalk.pendingSend !== null || holdToTalk.finishingEdit;
+  const voiceSendProcessing = useMobileVoiceProcessingIndicator(
+    voiceSendPending && voiceSendBubble.item === null ? 'submitting' : 'idle',
+  ).showProcessing;
+  const voiceButtonDisabled = creating || voiceIsProcessing || voiceSendPending;
   const composerCardActive = firstMessageInputFocused || composerPillOpen.opening || composerDragOpen
     || composerImageHoldActive
     || modelSheetOpen
@@ -8627,7 +8564,7 @@ function NewSessionComposerInput({
     || voiceIsBusy
     || composerVoiceHoldActive
     || holdToTalk.minimized !== null
-    || (holdToTalk.keepCardOpen && firstMessage.length > 0);
+    || (holdToTalk.keepCardOpen && visibleFirstMessage.length > 0);
   useComposerCardTransition(composerCardActive, keyboardState, modelSheetOpen || permissionSheetOpen);
   const handleComposerSnapToAuto = useCallback(() => {
     holdToTalk.closeCard();
@@ -8663,8 +8600,8 @@ function NewSessionComposerInput({
   }, [firstMessage, composerResizeReset, setComposerVoiceHoldArmed]);
   const composerInputIsMultiline = composerResize.dragging
     || composerResize.mode === 'manual'
-    || (firstMessage.length > 0
-      && (firstMessage.includes('\n') || composerInputContentHeight > COMPOSER_INPUT_MULTILINE_CONTENT_THRESHOLD));
+    || (visibleFirstMessage.length > 0
+      && (visibleFirstMessage.includes('\n') || composerInputContentHeight > COMPOSER_INPUT_MULTILINE_CONTENT_THRESHOLD));
   const composerInputScrollEnabled = composerResize.scrollEnabled;
   const voiceDraftShowsListeningPrompt = voiceIsListening && firstMessage.length === 0;
   const composerListeningPlaceholder = buildSessionComposerLayout({
@@ -8677,7 +8614,7 @@ function NewSessionComposerInput({
     sending: creating,
     voiceState,
   }).input.placeholder;
-  const canCreate = canSubmitDraft && holdToTalk.pendingSend == null;
+  const canCreate = canSubmitDraft && !voiceSendPending;
   openVoiceOverlayRef.current = holdToTalk.tapOverlayAvailable ? holdToTalk.openTapOverlay : null;
   voiceOverlayAvailableRef.current = holdToTalk.tapOverlayAvailable;
   const composerPlaceholder = holdToTalk.available && !voiceIsBusy && !voiceStartPending
@@ -8726,13 +8663,25 @@ function NewSessionComposerInput({
     setVoiceDraftCaretFrame({ left: 0, top: 0 });
   }, [firstMessage.length, voiceIsListening]);
 
+  const creatingRef = useRef(creating);
+  useLayoutEffect(() => {
+    creatingRef.current = creating;
+    const pending = holdToTalkCreatePendingRef.current;
+    if (holdToTalk.pendingSend !== null) updateVoiceBubble(holdToTalk.pendingSend);
+    else if (pending !== null) updateVoiceBubble(firstMessage === pending.firstMessage ? pending.transcript : null, true);
+    else if (!creating) updateVoiceBubble(null);
+  }, [creating, firstMessage, holdToTalk.pendingSend, holdToTalkCreatePendingRef, updateVoiceBubble]);
+
   useEffect(() => {
     if (holdToTalk.pendingSend !== null) return;
     const pending = holdToTalkCreatePendingRef.current;
     if (pending === null) return;
     holdToTalkCreatePendingRef.current = null;
-    if (firstMessage === pending.firstMessage) void create(pending.lateRefinement);
-  }, [create, firstMessage, holdToTalk.pendingSend, holdToTalkCreatePendingRef]);
+    if (firstMessage !== pending.firstMessage) return;
+    void create(pending.lateRefinement, readVoiceBubbleClientId()).finally(() => {
+      if (!creatingRef.current) updateVoiceBubble(null);
+    });
+  }, [create, firstMessage, holdToTalk.pendingSend, holdToTalkCreatePendingRef, readVoiceBubbleClientId, updateVoiceBubble]);
 
   const renderCreateButton = () => (
     <Pressable
@@ -8825,10 +8774,10 @@ function NewSessionComposerInput({
         accessibilityLabel={voiceIsListening ? t('session.common.voiceStopRecording') : t('session.new.voiceInput')}
         accessibilityRole="button"
         accessibilityState={{
-          busy: (!creating && voiceIsProcessing) || undefined,
-          disabled: creating || voiceIsProcessing || undefined,
+          busy: (!creating && voiceIsProcessing) || voiceSendProcessing || undefined,
+          disabled: voiceButtonDisabled || undefined,
         }}
-        disabled={creating || voiceIsProcessing}
+        disabled={voiceButtonDisabled}
         hitSlop={10}
         onPress={() => {
           if (voiceStartedOnPressInRef.current) {
@@ -8860,7 +8809,7 @@ function NewSessionComposerInput({
         ]}
         testID="newSession.voiceButton"
       >
-        {voiceProcessingIndicator.showProcessing ? (
+        {voiceProcessingIndicator.showProcessing || voiceSendProcessing ? (
           <ActivityIndicator color={colors.textSecondary} size="small" />
         ) : voiceRecordingTimer.label !== null ? (
           <VoiceRecordingPillContent label={voiceRecordingTimer.label} testID="newSession.voiceRecordingPill" />
@@ -8873,7 +8822,7 @@ function NewSessionComposerInput({
 
   return (
     <>
-      {holdToTalk.pendingSend != null && <VoiceSendPreview text={holdToTalk.pendingSend} />}
+      <VoiceSendPreview item={voiceSendBubble.item} screenWidth={screenWidth} />
       {voiceStatusVisible ? (
         <View style={styles.voiceStatusRow}>
           <Text style={styles.voiceStatusText} testID="newSession.voiceStatus">
@@ -8937,7 +8886,7 @@ function NewSessionComposerInput({
           ) : null}
           inputOverlay={renderComposerInputOverlay()}
           holdToTalk={holdToTalk.element}
-          {...newSessionVoiceComposerProps({ platform: Platform.OS, voiceIsListening, firstMessage, firstMessageSelection, composerPlaceholder, voiceStopGestureSelectionGuardRef, voicePendingSelectionEchoesRef, finishVoiceRecording })}
+          {...newSessionVoiceComposerProps({ platform: Platform.OS, voiceIsListening, firstMessage: visibleFirstMessage, firstMessageSelection, composerPlaceholder, voiceStopGestureSelectionGuardRef, voicePendingSelectionEchoesRef, finishVoiceRecording })}
           inputTestID="newSession.firstMessageInput"
           maxHeight={composerResize.inputMaxHeight}
           multilineShape={!composerCardActive && composerInputIsMultiline}
@@ -8946,7 +8895,9 @@ function NewSessionComposerInput({
             setComposerVoiceHoldArmed(false);
           }}
           onChangeText={(text) => changeNewSessionVoiceText(voiceSelectionInput, text)}
-          onSelectionChange={(event) => changeNewSessionVoiceSelection(voiceSelectionInput, event.nativeEvent.selection)}
+          onSelectionChange={(event) => {
+            if (!draftMovedToBubble) changeNewSessionVoiceSelection(voiceSelectionInput, event.nativeEvent.selection);
+          }}
           onContentSizeChange={handleFirstMessageInputContentSizeChange}
           onFocus={() => { holdToTalk.closeCard(); setFirstMessageInputFocused(true); }}
           onPasteImages={(uris) => void addPastedImageAttachments(uris)}

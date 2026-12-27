@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { buildMobileMessageRenderItems, type MobileMessageRenderItem } from '@/session/messageRenderModel';
 import { summarizeToolRowPresentation } from '@/session/messagePresentation';
+import { resolveWorkStepState, summarizeWorkPhase } from '@cindy/maker-shared/work-activity-projection';
 import {
   projectLiveMobileWorkActivities,
   projectMobileWorkActivities,
@@ -44,6 +45,44 @@ function activeWorkGroup(messages: RemoteMessage[]) {
 }
 
 describe('mobile work activity projection', () => {
+  it.each([
+    { error: true, streaming: false, expected: [['first', 'error', 1], ['next', 'completed', 1]] },
+    { error: true, streaming: true, expected: [['first', 'error', 1], ['next', 'running', 1]] },
+    { error: false, streaming: false, expected: [['next', 'completed', 2]] },
+    { error: undefined, streaming: true, expected: [['next', 'running', 2]] },
+  ])('handles empty wait result flag $error in streaming=$streaming', ({ error, streaming, expected }) => {
+    const input = { targets: ['fixture'], targetCount: 1, receiverThreadIds: ['synthetic-wait-receiver'] };
+    const messages = [
+      message({ id: 'user', role: 'user', content: 'synthetic fixture' }),
+      toolUse('first', 'collab:wait', input, 2),
+      message({ id: 'first-result', role: 'tool_result', toolUseId: 'first', content: '',
+        createdAt: '2026-01-01T00:00:03.000Z',
+        agentMeta: error === undefined ? null : { toolResultIsError: error } }),
+      toolUse('next', 'collab:wait', input, 4),
+      ...(!streaming ? [
+        message({ id: 'next-result', role: 'tool_result', toolUseId: 'next', content: 'done',
+          createdAt: '2026-01-01T00:00:05.000Z', agentMeta: { toolResultIsError: false } }),
+        message({ id: 'assistant', role: 'assistant', content: 'done',
+          createdAt: '2026-01-01T00:00:06.000Z', agentMeta: { turnCompleted: true } }),
+      ] : []),
+    ];
+    const items = buildMobileMessageRenderItems(messages, { isSessionStreaming: streaming });
+    const group = items.find(
+      (item): item is Extract<MobileMessageRenderItem, { type: 'work_group' }> =>
+        item.type === 'work_group' && item.children.some(child => child.type === 'tool_group'),
+    );
+    expect(group).toBeDefined();
+    const views = [
+      projectMobileWorkActivities(group!.children, streaming, true).activities,
+      projectLiveMobileWorkActivities(group!.children, streaming),
+    ];
+    for (const steps of views) {
+      expect(steps.flatMap(step => step.kind === 'tool'
+        ? [[step.key, resolveWorkStepState(step), step.repeatCount ?? 1]] : [])).toEqual(expected);
+      expect(summarizeWorkPhase(steps).failedCount).toBe(error === true ? 1 : 0);
+    }
+  });
+
   it('keeps unchanged rows equivalent across large work-group projections and refreshes real changes', () => {
     const commandActions = Array.from({ length: 200 }, (_, index) => ({
       type: 'read', command: `cat src/file-${index}.ts`,

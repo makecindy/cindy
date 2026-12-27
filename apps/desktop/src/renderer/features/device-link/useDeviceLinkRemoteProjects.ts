@@ -38,6 +38,7 @@ import {
   clearRemoteSessionActivity,
   removeRemoteSessionActivityForDevice,
 } from './remoteSessionActivityStore';
+import { createRevokedPeerPresenceGate } from './revokedPeerPresenceGate';
 import { revokedDevicesStore } from './revokedDevicesStore';
 import { unresponsiveDevicesStore } from './unresponsiveDevicesStore';
 import { untrustedTransportDevicesStore } from './untrustedTransportDevicesStore';
@@ -64,6 +65,7 @@ import {
   recordPeerUpstreamDisconnected,
   remoteSessionSyncPauseRemainingMs,
   resumeRemoteSessionSync,
+  subscribePeerUpstreamCleared,
 } from './remoteChannelBackoff';
 import {
   cancelSessionListPersist,
@@ -559,11 +561,14 @@ export function useDeviceLinkRemoteProjects(
         if (archivedReads.get(deviceId) === read) clearArchivedSessionRetry(deviceId);
         return;
       }
+      if (isPeerUpstreamDisconnected(deviceId)) return;
       const wait = Math.max(0, read.retryAt - Date.now(), remoteSessionSyncPauseRemainingMs(deviceId));
       read.timer = setTimeout(() => {
         read.timer = undefined;
         if (!currentArchiveRead(deviceId, read) || !peerReadable(deviceId) || !observingArchive(read.pendingDemand)) return;
-        if (isRemoteSessionSyncPaused(deviceId)) return armArchivedRetry(deviceId, read);
+        if (isRemoteSessionSyncPaused(deviceId) || isPeerUpstreamDisconnected(deviceId)) {
+          return armArchivedRetry(deviceId, read);
+        }
         retryRemoteSessionStatus(deviceId, 'archived');
       }, wait + RESEED_DEBOUNCE_MS);
     };
@@ -571,6 +576,11 @@ export function useDeviceLinkRemoteProjects(
     wakeArchivedRetriesRef.current = () => {
       for (const [deviceId, read] of archivedReads) armArchivedRetry(deviceId, read);
     };
+
+    const offUpstreamCleared = subscribePeerUpstreamCleared((deviceId) => {
+      const read = archivedReads.get(deviceId);
+      if (read) armArchivedRetry(deviceId, read);
+    });
 
     const scheduleArchivedSessionRetry = (deviceId: string): void => {
       const read = archivedReads.get(deviceId);
@@ -604,7 +614,38 @@ export function useDeviceLinkRemoteProjects(
       return next;
     };
 
-    const handleRevoked = (deviceId: string): void => {
+    const revokedPeers = createRevokedPeerPresenceGate({
+      canProbe: id => !disposed && control.current() && !linkStopped && peerReadable(id)
+        && !disabledControlDeviceIds.has(id) && revokedDevicesStore.has(id),
+      async probe(id, current) {
+        const epoch = control.epoch(id);
+        try {
+          if (!control.initialized()) await control.probe();
+          if (!current()) return 'cancelled';
+          await window.electronAPI.deviceLink.subscribe(id, ['sessions']);
+          return 'granted';
+        } catch (error) {
+          if (!current() || control.denied(id, epoch, error)) return 'cancelled';
+          if (isAccessRevoked(error) || isPermanentRemoteRejection(error)) return 'denied';
+          log.debug('revoked peer verification failed', { code: extractIpcError(error)?.code ?? 'unknown' });
+          return 'transient';
+        }
+      },
+      restored(id, name) {
+        revokedAwaitingReseed.delete(id);
+        makerChatStore.clearRemoteHistoryPrefetchDeviceCapability?.(id);
+        revokedDevicesStore.clearRevoked(id);
+        eligible.set(id, name);
+        void subscribeAndBootstrap(id, name, false, 'full', true);
+      },
+      release(id) {
+        void window.electronAPI.deviceLink.unsubscribe(id, ['sessions']).catch(() => undefined);
+      },
+    });
+
+    const handleRevoked = (deviceId: string, hydrated = false): void => {
+      if (!isScopedPeer(deviceId)) revokedPeers.revoke(deviceId, hydrated);
+      bootstrapTasks.delete(deviceId);
       revocationSettledDeviceIds.add(deviceId);
       if (!isSharedTaskPeer(deviceId)) revokedAwaitingReseed.add(deviceId);
       bumpPeerRevocationRevision(deviceId);
@@ -681,6 +722,7 @@ export function useDeviceLinkRemoteProjects(
       name: string,
       lifecycleEpoch: number,
       mode: BootstrapMode,
+      subscribed: boolean,
     ): Promise<void> => {
       if (!control.initialized() && !isSharedTaskPeer(deviceId)) await control.probe().catch(() => undefined);
       if (!canBootstrap(deviceId, lifecycleEpoch)) {
@@ -709,8 +751,8 @@ export function useDeviceLinkRemoteProjects(
         return false;
       };
       const controlEpoch = control.epoch(deviceId);
-      const maxSubscribeAttempts =
-        mode === 'full' && !isPeerUpstreamDisconnected(deviceId) ? 2 : 1;
+      const maxSubscribeAttempts = subscribed ? 0
+        : mode === 'full' && !isPeerUpstreamDisconnected(deviceId) ? 2 : 1;
       for (let subscribeAttempt = 0; subscribeAttempt < maxSubscribeAttempts; subscribeAttempt++) {
         const upstreamFence = capturePeerUpstreamAttempt(deviceId);
         try {
@@ -796,6 +838,7 @@ export function useDeviceLinkRemoteProjects(
         remoteProjectsStore.clearBootstrapLoading(deviceId);
       }
       if (result === 'ok') {
+        wakeArchivedRetriesRef.current();
         revocationSettledDeviceIds.add(deviceId);
         revokedAwaitingReseed.delete(deviceId);
         bumpPeerRevocationRevision(deviceId);
@@ -837,6 +880,7 @@ export function useDeviceLinkRemoteProjects(
       name: string,
       refreshAfterCurrent = false,
       mode: BootstrapMode = 'full',
+      subscribed = false,
     ): Promise<void> => {
       const lifecycleEpoch = remoteProjectsStore.getDeviceLifecycleEpoch(deviceId);
       const existing = bootstrapTasks.get(deviceId);
@@ -856,7 +900,8 @@ export function useDeviceLinkRemoteProjects(
         try {
           do {
             task.rerun = false;
-            await runSubscribeAndBootstrap(deviceId, task.name, task.lifecycleEpoch, task.mode);
+            await runSubscribeAndBootstrap(deviceId, task.name, task.lifecycleEpoch, task.mode, subscribed);
+            subscribed = false;
           } while (canBootstrap(deviceId, task.lifecycleEpoch) && task.rerun);
         } finally {
           if (bootstrapTasks.get(deviceId) === task) bootstrapTasks.delete(deviceId);
@@ -874,7 +919,16 @@ export function useDeviceLinkRemoteProjects(
       remoteControlEnabled: boolean;
       isSelf: boolean;
       app?: string;
-    }): void => {
+      busy?: boolean;
+      appVersion?: string | null;
+      remoteDesktopEnabled?: boolean;
+    }, directoryRevision?: number | null): void => {
+      if (!isScopedPeer(d.deviceId) && isCindyApp(d.app) && !d.isSelf) {
+        if (directoryRevision !== null && !disabledControlDeviceIds.has(d.deviceId)) {
+          revokedPeers.observe(d, directoryRevision);
+        }
+        if (revokedDevicesStore.has(d.deviceId)) return;
+      }
       const ok =
         isCindyApp(d.app) &&
         !d.isSelf &&
@@ -984,6 +1038,7 @@ export function useDeviceLinkRemoteProjects(
     };
     const readDirectory = (): Promise<void> => {
       const generation = directoryGeneration;
+      const presenceRevision = revokedPeers.directoryRevision();
       const ownerAtStart = getDataOwnerGeneration();
       const isCurrentRead = () =>
         !disposed &&
@@ -1014,7 +1069,10 @@ export function useDeviceLinkRemoteProjects(
               remoteControlEnabled: d.remoteControlEnabled,
               isSelf: d.isSelf,
               app: d.app,
-            });
+              busy: d.busy,
+              appVersion: d.appVersion,
+              remoteDesktopEnabled: d.remoteDesktopEnabled,
+            }, stale || partial ? null : presenceRevision);
           }
           if (staleDemotionsIgnored > 0) {
             log.debug(`stale device directory kept known devices count=${staleDemotionsIgnored}`);
@@ -1084,6 +1142,7 @@ export function useDeviceLinkRemoteProjects(
     const onControlTarget = (deviceId?: string, enabled?: boolean) => {
       if (disposed || !deviceId) return;
       if (!enabled) {
+        revokedPeers.suspend(deviceId);
         makerChatStore.clearRemoteHistoryPrefetchDevice?.(deviceId);
         cancelDeviceReseeds(deviceId);
         sessionsSubscribeRetry.delete(deviceId);
@@ -1141,11 +1200,11 @@ export function useDeviceLinkRemoteProjects(
       }
     }).catch((err) => log.debug('initial remote cache read failed', err));
 
-    setRemoteSessionBootstrapRetryImpl((deviceId) => {
+    setRemoteSessionBootstrapRetryImpl((deviceId, mode = 'full') => {
       const name = eligible.get(deviceId);
       if (!name || disposed) return;
-      resumeDeviceSessionSync(deviceId);
-      void subscribeAndBootstrap(deviceId, name, true);
+      if (mode === 'full') resumeDeviceSessionSync(deviceId);
+      void subscribeAndBootstrap(deviceId, name, true, mode);
     });
 
     const reseedArchived = (deviceId: string, name: string, automatic: boolean): void => {
@@ -1168,7 +1227,7 @@ export function useDeviceLinkRemoteProjects(
           remoteProjectsStore.clearSessionStatusLoading(deviceId, status);
           return;
         }
-        if (isRemoteSessionSyncPaused(deviceId)) {
+        if (isRemoteSessionSyncPaused(deviceId) || isPeerUpstreamDisconnected(deviceId)) {
           remoteProjectsStore.markSessionStatusFailed(deviceId, status);
           read.retryAt = Date.now();
           armArchivedRetry(deviceId, read);
@@ -1189,7 +1248,12 @@ export function useDeviceLinkRemoteProjects(
             handleRevoked(deviceId);
           } else if (result === 'gave-up') {
             remoteProjectsStore.markSessionStatusFailed(deviceId, status);
-            scheduleArchivedSessionRetry(deviceId);
+            if (isPeerUpstreamDisconnected(deviceId)) {
+              read.retryAt = Date.now();
+              armArchivedRetry(deviceId, read);
+            } else {
+              scheduleArchivedSessionRetry(deviceId);
+            }
           } else if (result === 'deferred') {
             remoteProjectsStore.clearSessionStatusLoading(deviceId, status);
             read.pendingDemand = false;
@@ -1263,6 +1327,7 @@ export function useDeviceLinkRemoteProjects(
           scheduleEventsMissed.delete(deviceId);
         }
         if (result === 'ok' && !disposed) {
+          wakeArchivedRetriesRef.current();
           flushPendingRemoteReceiptsForDevice(deviceId);
           void flushPendingRemoteScheduleRunReads(deviceId);
         }
@@ -1284,7 +1349,8 @@ export function useDeviceLinkRemoteProjects(
     const refreshDueSessions = limitReconcilerScope(periodicReconcile, () => {
       const selection = getEffectiveSelectedMachineId();
       return (id) => selection === MACHINE_ALL || selection.includes(id) || isDeviceSessionViewed(id)
-        || hasPendingRemoteReceiptRetry(id) || remoteProjectsStore.getPendingScheduleRunReads(id).length > 0;
+        || hasPendingRemoteReceiptRetry(id) || remoteProjectsStore.getPendingScheduleRunReads(id).length > 0
+        || (scheduleEventsMissed.get(id) ?? 0) > 0;
     });
     let scopedSelection = getEffectiveSelectedMachineId();
     let scopeCheckQueued = false;
@@ -1412,14 +1478,16 @@ export function useDeviceLinkRemoteProjects(
             pauseRemoteSessionSync(deviceId);
           }
         }
+        let hydrated = false;
         if (!linkStopped && stoppedGeneration === stoppedGenAtStart) {
           for (const deviceId of state.revokedByRemoteDeviceIds ?? []) {
             if (!revocationSettledDeviceIds.has(deviceId)) {
-              handleRevoked(deviceId);
+              handleRevoked(deviceId, true);
+              hydrated = true;
             }
           }
         }
-        if (linkStopped || directoryInvalidated || (linkStatusPushSeen && linkOnline === true)) return;
+        if (linkStopped || directoryInvalidated || (linkStatusPushSeen && linkOnline && (!hydrated || directoryReadInFlight))) return;
         return reseed();
       },
       (err) => {
@@ -1450,12 +1518,15 @@ export function useDeviceLinkRemoteProjects(
         remoteControlEnabled: snap.remoteControlEnabled,
         isSelf: snap.deviceId === selfDeviceId,
         app: snap.app,
+        busy: snap.busy,
+        remoteDesktopEnabled: snap.remoteDesktopEnabled,
+        appVersion: snap.appVersion,
       });
     });
 
     const offControlledCatalogWatcher = registerControlledCatalogPushWatcher();
     const offRemotePush = window.electronAPI.deviceLink.onRemotePush((push, localOwnerStamp) => {
-      if (disposed) return;
+      if (disposed || (!isScopedPeer(push.deviceId) && revokedDevicesStore.has(push.deviceId))) return;
       const routed = parseModelCatalogKey(push.deviceId);
       if (routed) {
         if (!eligible.has(routed.taskDeviceId) || !isDeviceLinkRemotePushCurrent(push, localOwnerStamp)) return;
@@ -1472,12 +1543,14 @@ export function useDeviceLinkRemoteProjects(
         if (remoteProjectAliases.acceptChanged(push.deviceId, push.ownerStamp, localOwnerStamp,
           () => canBootstrap(push.deviceId, lifecycleEpoch))) {
           clearPeerUpstreamDisconnected(push.deviceId);
+          wakeArchivedRetriesRef.current();
           void refreshAliases(push.deviceId, true);
         }
         return;
       }
       if (!isDeviceLinkRemotePushCurrent(push, localOwnerStamp)) return;
       clearPeerUpstreamDisconnected(push.deviceId);
+      wakeArchivedRetriesRef.current();
       if (push.channel === RECENT_WORKDIRS_CHANGED_CHANNEL) {
         if (push.ownerStamp) void refreshRecentWorkdirs(push.deviceId, true);
         return;
@@ -1597,6 +1670,13 @@ export function useDeviceLinkRemoteProjects(
       linkOnline = p.status === 'online';
       linkStopped = p.status === 'stopped';
       directDataDevices = new Set(p.directDataDeviceIds ?? []);
+      if (!linkOnline) {
+        for (const id of revokedAwaitingReseed) {
+          if (!directDataDevices.has(id)) revokedPeers.suspend(id);
+        }
+      } else if (wasOnline === false) {
+        for (const id of revokedAwaitingReseed) revokedPeers.suspend(id, true);
+      }
       if (p.dataPathChangedDeviceId) {
         const deviceId = p.dataPathChangedDeviceId;
         if (!linkOnline && !directDataDevices.has(deviceId)) {
@@ -1606,7 +1686,8 @@ export function useDeviceLinkRemoteProjects(
           remoteProjectsStore.markDeviceDisconnected(deviceId);
           remoteProjectAliases.suspend(deviceId);
         } else if (peerReadable(deviceId)) {
-          recoverDevice(deviceId, 'data-path');
+          if (!revokedDevicesStore.has(deviceId)) recoverDevice(deviceId, 'data-path');
+          else if (!linkOnline) void reseed();
         }
         if (!(linkOnline && !wasOnline)) return;
       }
@@ -1641,6 +1722,7 @@ export function useDeviceLinkRemoteProjects(
           linkExpectedToConnect = false;
           directoryRetryDeadlineMs = 0;
           directoryInvalidated = false;
+          revokedPeers.reset();
           revokedAwaitingReseed.clear();
           const peersToReset = new Set([
             ...revokedDevicesStore.getSnapshot(),
@@ -1770,7 +1852,7 @@ export function useDeviceLinkRemoteProjects(
       revocationSettledDeviceIds.add(deviceId);
       if (!isSharedTaskPeer(deviceId) && revokedDevicesStore.has(deviceId)) {
         clearPeerUpstreamDisconnected(deviceId);
-        reconcileRevokedPeerOnReopen(deviceId);
+        if (!revokedPeers.verifying(deviceId)) reconcileRevokedPeerOnReopen(deviceId);
         return;
       }
       if (!isSharedTaskPeer(deviceId) && revokedAwaitingReseed.has(deviceId)) {
@@ -1810,6 +1892,7 @@ export function useDeviceLinkRemoteProjects(
         revocationSettledDeviceIds.add(deviceId);
         bumpPeerRevocationRevision(deviceId);
         revocationRecoveryProbes.delete(deviceId);
+        revokedPeers.clear(deviceId);
         if (!revokedAwaitingReseed.has(deviceId)) continue;
         if (eligible.has(deviceId)) {
           recoverDevice(deviceId, 'revocation-cleared');
@@ -1832,6 +1915,7 @@ export function useDeviceLinkRemoteProjects(
       revokedAwaitingReseed.delete(deviceId);
       bumpPeerRevocationRevision(deviceId);
       revocationRecoveryProbes.delete(deviceId);
+      revokedPeers.clear(deviceId, true);
       revokedDevicesStore.clearRevoked(deviceId);
       directoryGeneration += 1;
       cacheHydrationBlocked.add(deviceId);
@@ -1886,6 +1970,7 @@ export function useDeviceLinkRemoteProjects(
       clearConnectingGrace();
       stopRecoveryTimer();
       recoveryInFlight.clear();
+      revokedPeers.reset();
       revocationRecoveryProbes.clear();
       revokedAwaitingReseed.clear();
       refreshNewlyScopedRef.current = () => undefined;
@@ -1895,6 +1980,7 @@ export function useDeviceLinkRemoteProjects(
       setRemoteReseedImpl(null);
       setRemoteSessionBootstrapRetryImpl(null);
       wakeRemoteReconcileRef.current = () => undefined;
+      offUpstreamCleared();
       wakeArchivedRetriesRef.current = () => undefined;
       periodicReconcile.stop();
       for (const t of activeReseedTimers.values()) clearTimeout(t);

@@ -11,7 +11,7 @@ import {
   type PartnerTaskStatus,
   type PartnerTasksSummary,
 } from '@cindy/maker-shared/partner-workspace-tasks';
-import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
+import { getSessionInboxActivityAt } from '@cindy/maker-shared/session-activity';
 import type { RemoteSessionLiveActivity } from '@cindy/maker-shared/session-list';
 import { teammateFolderName, teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
@@ -82,7 +82,7 @@ export function mobileSessionIdentityKey(
 }
 
 function activityTimestampMs(session: RemoteSession): number {
-  const iso = getSessionListActivityAt(session);
+  const iso = getSessionInboxActivityAt(session);
   const parsed = iso ? Date.parse(iso) : NaN;
   if (Number.isFinite(parsed)) return parsed;
   const fallback = Date.parse(session.updatedAt ?? session.createdAt ?? '');

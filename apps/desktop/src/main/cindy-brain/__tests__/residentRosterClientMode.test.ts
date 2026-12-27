@@ -160,7 +160,7 @@ it.each(['repair', 'replace', 'remove', 'unchanged', 'drain-error', 'approve-err
     manifest: { schemaVersion: 2, id: 'builtin', name: 'Builtin', version: '1', kind: 'chip', entry: 'main.js' },
     approval: { state: 'approved', revision: 'old' } };
   const manifest = ghost.manifest;
-  const gate = new PluginRetirement({ identity: () => ghost?.approval.state === 'approved'
+  const gate = new PluginRetirement({ log: { warn() {} }, identity: () => ghost?.approval.state === 'approved'
     ? { owner: 'owner', revision: ghost.approval.revision } : null,
     scopeOwner: () => 'owner', invalidate() {}, revoke: async () => { if (kind === 'drain-error') throw new Error('drain failed'); } });
   const old = gate.begin('builtin'); old.release();

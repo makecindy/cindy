@@ -430,6 +430,7 @@ export async function refreshUsageWidgetStore(
   isCurrent: () => boolean = () => true,
   capturedUpdates?: Map<string, { seq: number; state: UsageWidgetState }>,
   asked?: Set<string>,
+  failed?: Set<string>,
 ): Promise<UsageWidgetStore> {
   const computers = devices.filter(isWidgetComputer);
   const onAccount = new Set(devices.filter(device => !device.isSelf).map(device => device.deviceId));
@@ -466,6 +467,7 @@ export async function refreshUsageWidgetStore(
       reason = outcome === 'too-old' ? 'too-old' : String((error as { code?: unknown } | null)?.code ?? 'error');
     }
     outcomes.set(device.deviceId, outcome);
+    if (outcome === 'failed') failed?.add(device.deviceId);
     reasons.push(`${device.deviceId.slice(0, 8)}:${reason}`);
     return outcome;
   };
@@ -521,6 +523,7 @@ export async function refreshUsageWidgets(
   generation: number,
   active: () => boolean,
   { scope, nowMs = Date.now }: { scope?: UsageComputerScope; nowMs?: () => number } = {},
+  failed?: Set<string>,
 ): Promise<boolean> {
   const relayKeyAtStart = coldStartRelayKey(getActiveSelfHostedRelay());
   const relayGenAtStart = getSelfHostedRelayRouteGeneration();
@@ -549,6 +552,7 @@ export async function refreshUsageWidgets(
   if (scope && scope !== 'auto') {
     const result = await refreshSelectedUsageWidgetStore(getStore, devices, latest.current.invoke, {
       deviceId: scope === 'all' ? undefined : scope.deviceId,
+      failed,
       nowMs,
       isCurrent: isSameAccount,
       onDelta: delta => {
@@ -567,7 +571,7 @@ export async function refreshUsageWidgets(
   const asked = new Set<string>();
   const store = await refreshUsageWidgetStore(
     stored, devices, latest.current.invoke,
-    scope === 'auto' ? [] : readPinnedUsageWidgetDevices(), nowMs, isSameAccount, capturedUpdates, asked,
+    scope === 'auto' ? [] : readPinnedUsageWidgetDevices(), nowMs, isSameAccount, capturedUpdates, asked, failed,
   );
   if (!isSameAccount()) return false;
   const onAccount = new Set(devices.filter(device => !device.isSelf).map(device => device.deviceId));
@@ -614,6 +618,7 @@ export const USAGE_ALL_COMPUTERS_CONCURRENCY = 4;
 export interface RefreshSelectedUsageOptions {
   deviceId?: string;
   skip?: ReadonlySet<string>;
+  failed?: Set<string>;
   concurrency?: number;
   nowMs?: () => number;
   isCurrent?: () => boolean;
@@ -746,6 +751,7 @@ export async function refreshSelectedUsageWidgetStore(
     }
     if (!isCurrent()) return;
     outcomes.set(device.deviceId, outcome);
+    if (outcome === 'failed') options.failed?.add(device.deviceId);
     reasons.push(`${device.deviceId.slice(0, 8)}:${reason}`);
     if (nextState) {
       if (onDelta) {

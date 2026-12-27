@@ -1,4 +1,5 @@
 import type { HistoryWorkLine } from './historyWorkLines.js';
+import type { ProcessMediaRef } from './toolProcessMedia.js';
 
 export const HISTORY_VIEW_VERSION = 1 as const;
 export const HISTORY_VIEW_PAGE_ITEMS = 20;
@@ -84,6 +85,7 @@ export interface HistoryWorkSummary extends HistoryWorkReference {
   anchorClientId?: string;
   artifacts?: HistoryFileArtifact[];
   pluginCalls?: HistoryPluginCall[];
+  images?: ProcessMediaRef[];
   model?: string;
   preview?: HistoryWorkSummary;
   lines?: HistoryWorkLine[];
@@ -94,6 +96,11 @@ export interface HistoryWorkSummary extends HistoryWorkReference {
   messageCount: number;
   toolCount: number;
   revision: string;
+  contentRevision?: string;
+}
+
+export function historyDetailRevision(summary: Pick<HistoryWorkSummary, 'revision' | 'contentRevision'>): string {
+  return summary.contentRevision ?? summary.revision;
 }
 
 export interface DeferredHistoryWork {
@@ -106,12 +113,18 @@ export interface DeferredHistoryWork {
   hasRunningTools?: boolean;
   previewComplete?: boolean;
   lines?: readonly HistoryWorkLine[];
+  images?: readonly ProcessMediaRef[];
+  imageCallIds?: ReadonlySet<string>;
   awaitingDetails?: boolean;
   expanded: boolean;
   loading: boolean;
   failed: boolean;
   toggle(): void;
   retry(): void;
+}
+
+export function isFirstHistoryDetailLoad(deferred: Pick<DeferredHistoryWork, 'loading' | 'awaitingDetails'> | undefined): boolean {
+  return deferred?.loading === true && deferred.awaitingDetails === true;
 }
 
 export type HistoryViewItem<TMessage extends HistoryMessageSource> =

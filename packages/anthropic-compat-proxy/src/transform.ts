@@ -16,6 +16,8 @@ export {
   stripEmptyThinkingFromBody,
   stripEmptyTextFromBody,
   stripEmptyAssistantMessagesFromBody,
+  stripUnparsedToolInputFromBody,
+  stripUnparsedToolInput,
   stripEmptyResponsesAssistantMessagesFromBody,
   dedupeDuplicateToolUseIdsFromBody,
   dedupeDuplicateToolUseIds,
