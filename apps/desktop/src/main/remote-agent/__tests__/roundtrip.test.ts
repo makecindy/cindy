@@ -381,7 +381,7 @@ function createHost(
   log?: StartRemoteAgentDeps['log'],
   start: (input: HostedStartInput) => AgentSessionHandle | Promise<AgentSessionHandle> = fakeHostedAgent,
 ) {
-  return createRemoteAgentHost({
+  return createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
     readLimits,
     isAgentAvailable: () => true,
     startHosted: async (input) => {
@@ -760,7 +760,7 @@ describe('remote agent round trip', () => {
       locate: async (_kind, file) => ({ file }),
       restore: async () => { throw new Error('unexpected import'); },
     });
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       nativeHistory: transfer,
       runsRoot: hostRoot, isAgentAvailable: () => true, isControllerAuthorized: () => true,
       captureOwner: () => 'account', isOwnerCurrent: () => true,
@@ -1013,7 +1013,7 @@ describe('remote agent round trip', () => {
     const models: string[] = [];
     const starts: Array<{ model: string; resumeSessionId?: string }> = [];
     let grantedModel = '';
-    const member = createRemoteAgentHost({
+    const member = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       readLimits: () => DEFAULT_REMOTE_AGENT_LIMITS, isAgentAvailable: () => true,
       startHosted: async input => {
         starts.push({ model: input.options.model, resumeSessionId: input.options.resumeSessionId });
@@ -1103,7 +1103,7 @@ describe('remote agent round trip', () => {
     const heartbeatGrants: string[] = [];
     const initialGrant = '11111111-1111-4111-8111-111111111111';
     const restoredGrant = '22222222-2222-4222-8222-222222222222';
-    const makeMember = () => createRemoteAgentHost({
+    const makeMember = () => createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       readLimits: () => DEFAULT_REMOTE_AGENT_LIMITS, isAgentAvailable: () => true,
       startHosted: async input => {
         nativeIds.push(input.options.resumeSessionId);
@@ -1274,7 +1274,7 @@ describe('remote agent round trip', () => {
     let lateGrantActive = false;
     let m2Renewed = false;
     const disposed: string[] = [];
-    const member = createRemoteAgentHost({
+    const member = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       readLimits: () => DEFAULT_REMOTE_AGENT_LIMITS, isAgentAvailable: () => true,
       startHosted: async input => fakeHostedAgent(input), controllerTrust: () => 'guest',
       isControllerAuthorized: () => true, providerAccess: { resolve: async () => 'shared-provider', isAllowed: () => true },
@@ -1361,7 +1361,7 @@ describe('remote agent round trip', () => {
         linkRefreshed = true;
       });
       const calls: Array<{ device: string; request: Record<string, unknown> }> = [];
-      const member = createRemoteAgentHost({
+      const member = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
         readLimits: () => DEFAULT_REMOTE_AGENT_LIMITS,
         isAgentAvailable: () => true,
         startHosted: async input => { hostInputs.push(input); return fakeHostedAgent(input); },
@@ -1637,7 +1637,7 @@ describe('remote agent round trip', () => {
     const production = path.join(project, '.env.production');
     fs.writeFileSync(env, 'TOKEN=one');
     fs.writeFileSync(production, 'TOKEN=two');
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async (input) => fakeHostedAgent(input, [env, production]),
       isControllerAuthorized: () => true,
@@ -1686,7 +1686,7 @@ describe('remote agent round trip', () => {
     const production = path.join(project, '.env.production');
     fs.writeFileSync(env, 'TOKEN=one');
     fs.writeFileSync(production, 'TOKEN=two');
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async (input) => fakeHostedAgent(input, [env, production]),
       isControllerAuthorized: () => true,
@@ -1744,7 +1744,7 @@ describe('remote agent round trip', () => {
   it.each([false, true])('skips the shared-provider credential card only while trust is enabled (task grant wired: %s)', async (withTaskGrant) => {
     const env = path.join(project, '.env');
     fs.writeFileSync(env, 'TOKEN=one');
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async (input) => fakeHostedAgent(input, [env]),
       isControllerAuthorized: () => true,
@@ -1795,7 +1795,7 @@ describe('remote agent round trip', () => {
   it('restores a task-level credential grant when the agent is rebuilt with the same share and permission mode', async () => {
     const env = path.join(project, '.env');
     fs.writeFileSync(env, 'TOKEN=one');
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async (input) => fakeHostedAgent(input, [env]),
       isControllerAuthorized: () => true,
@@ -1883,7 +1883,7 @@ describe('remote agent round trip', () => {
     const envLocal = path.join(project, '.env.local');
     fs.writeFileSync(env, 'SECRET=1');
     fs.writeFileSync(envLocal, 'SECRET=2');
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async (input) => fakeHostedAgent(input, [env, envLocal]),
       isControllerAuthorized: () => true,
@@ -2089,7 +2089,7 @@ describe('remote agent round trip', () => {
   });
 
   it('reports a start failure from the other computer with its original error', async () => {
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async () => {
         const error = new Error('Claude Code is not signed in');
@@ -2108,7 +2108,7 @@ describe('remote agent round trip', () => {
 
   it('closes a started remote run when its session descriptor is invalid', async () => {
     const remoteClosed = vi.fn();
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async (input) => {
         const agent = fakeHostedAgent(input);
@@ -2166,7 +2166,7 @@ describe('remote agent round trip', () => {
     let finishStart!: () => void;
     const startGate = new Promise<void>((resolve) => { finishStart = resolve; });
     const closed = vi.fn();
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async (input) => {
         hostInputs.push(input);
@@ -2235,7 +2235,7 @@ describe('remote agent round trip', () => {
     }));
     const settle = vi.fn((_kind: string, providerId: string | null, model: string, budget: number): number | null =>
       providerId === 'bound-route' ? Math.min(budget, model === 'small-window' ? 200_000 : 800_000) : null);
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       readLimits: () => DEFAULT_REMOTE_AGENT_LIMITS, isAgentAvailable: () => true,
       startHosted: async (input) => {
         hostInputs.push(input);
@@ -2317,7 +2317,7 @@ describe('remote agent round trip', () => {
 
   it('forwards runtimeSelectionDeviceId so own-computer remote dispatches include subscriptionReservePercent', async () => {
     const hostInputs: HostedStartInput[] = [];
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       readLimits: () => DEFAULT_REMOTE_AGENT_LIMITS, isAgentAvailable: () => true,
       startHosted: async (input) => {
         hostInputs.push(input);
@@ -2347,7 +2347,7 @@ describe('remote agent round trip', () => {
 
   it('clears stale subscriptionReservePercent on reconnect after own-computer reserve is removed', async () => {
     const hostInputs: HostedStartInput[] = [];
-    const makeHost = () => createRemoteAgentHost({
+    const makeHost = () => createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       readLimits: () => DEFAULT_REMOTE_AGENT_LIMITS,
       isAgentAvailable: () => true,
       startHosted: async (input) => {
@@ -2533,7 +2533,7 @@ describe('remote agent round trip', () => {
     'preserves the shared quota reason with $label', async ({ scope }) => {
       const eventQueues: Array<ReturnType<typeof queue>> = [];
       const rows: Record<string, unknown>[] = [];
-      const host = createRemoteAgentHost({
+      const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
         isAgentAvailable: () => true,
         controllerTrust: () => 'guest',
         startHosted: async (input) => {
@@ -2661,7 +2661,7 @@ describe('a plugin engine of another computer', () => {
     assertBudget?: (providerId: string, controller: string) => void;
   } = {}) {
     const started: PluginEngineHostedStartInput[] = [];
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async (input) => {
         hostInputs.push(input);
@@ -3511,7 +3511,7 @@ describe('a plugin engine of another computer', () => {
       ...ENGINE_CAPABILITIES,
       sameTurnSteer: { supported: true },
     } as unknown as NonNullable<AgentSessionHandle['negotiatedCapabilities']>;
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async (input) => fakeHostedAgent(input),
       pluginEngines: {
@@ -3563,7 +3563,7 @@ describe('a plugin engine of another computer', () => {
     { label: 'no native additionalDirectories', recycle: false },
   ])('propagates requiresRuntimeRecycleForExtraDirs ($label) across remote ACP host and controller', async ({ recycle }) => {
     const hostExtraDirs: string[][] = [];
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async (input) => fakeHostedAgent(input),
       pluginEngines: {
@@ -3722,7 +3722,7 @@ describe('a plugin engine of another computer', () => {
     const guestUsages: Array<Record<string, unknown>> = [];
     let forceHandshakeModel: string | null = null;
     let closedForcedHandle = false;
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async (input) => {
         hostInputs.push(input);
@@ -3845,7 +3845,7 @@ describe('a plugin engine of another computer', () => {
       const started: PluginEngineHostedStartInput[] = [];
       const openPayloads: Array<{ groupAssigned?: boolean; acceptsGroupSwitch?: boolean; groupSwitchToken?: string; resumeSessionId?: string }> = [];
       const probe = vi.fn(async () => mode !== 'no-spare');
-      const host = createRemoteAgentHost({
+      const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
         isAgentAvailable: () => true,
         controllerTrust: () => 'guest',
         startHosted: async (input) => {
@@ -4121,7 +4121,7 @@ describe('a plugin engine of another computer', () => {
     'delivers a handoff switch offer for a live shared plugin engine on %s failure',
     async (mode) => {
       const probe = vi.fn(async () => true);
-      const host = createRemoteAgentHost({
+      const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
         isAgentAvailable: () => true,
         controllerTrust: () => 'guest',
         startHosted: async (input) => {
@@ -4264,7 +4264,7 @@ describe('a plugin engine of another computer', () => {
 
   it('captures liveQuotaRejection and suppresses synthetic pre-dispatch error when a live shared send hits SUBSCRIPTION_ACCOUNT_UNAVAILABLE', async () => {
     const probe = vi.fn(async () => true);
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       controllerTrust: () => 'guest',
       startHosted: async (input) => {
@@ -4386,14 +4386,14 @@ describe('a plugin engine of another computer', () => {
       isTurnRunning: () => false,
       now: () => Date.now(),
     });
-    const hostGroupRelay = createProviderGroupGuestRelay({
+    const hostGroupRelay = createProviderGroupGuestRelay({ readLocalReservePercent: () => 0, 
       readGroup: () => null,
       scope: () => ({ router: emptyRouter, externalLoad: createProviderGroupExternalLoad({ now: Date.now }), isCurrent: () => true }),
       connect: () => { throw new Error('Fixture has no remote member'); },
       now: Date.now,
       log: { warn() {} },
     });
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       controllerTrust: () => 'guest',
       startHosted: async (input) => {
@@ -4549,14 +4549,14 @@ describe('a plugin engine of another computer', () => {
         isTurnRunning: () => false,
         now: () => Date.now(),
       });
-      const hostGroupRelay = createProviderGroupGuestRelay({
+      const hostGroupRelay = createProviderGroupGuestRelay({ readLocalReservePercent: () => 0, 
         readGroup: () => null,
         scope: () => ({ router: hostRouter, externalLoad: createProviderGroupExternalLoad({ now: Date.now }), isCurrent: () => true }),
         connect: () => { throw new Error('Fixture has no remote member'); },
         now: Date.now,
         log: { warn() {} },
       });
-      const host = createRemoteAgentHost({
+      const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
         isAgentAvailable: () => true,
         controllerTrust: () => 'guest',
         groupRelay: hostGroupRelay,
@@ -4938,7 +4938,7 @@ describe('a plugin engine of another computer', () => {
     let closedHandles = 0;
     let failNextExecReply = true;
     const log = { info: vi.fn(), warn: vi.fn() };
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       log,
       isAgentAvailable: () => true,
       startHosted: async (input) => fakeHostedAgent(input),
@@ -5034,7 +5034,7 @@ describe('a plugin engine of another computer', () => {
     let closedHandles = 0;
     let abandonedHandshake: { client: AbortController; onCancelled: () => void } | undefined;
     const log = { info: vi.fn(), warn: vi.fn() };
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       log,
       isAgentAvailable: () => true,
       startHosted: async (input) => fakeHostedAgent(input),
@@ -5194,7 +5194,7 @@ describe('a plugin engine of another computer', () => {
       return new Response('unexpected', { status: 500 });
     };
     const engineSaw: Record<string, unknown> = {};
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async (input) => fakeHostedAgent(input),
       pluginEngines: {
@@ -5290,7 +5290,7 @@ describe('a plugin engine of another computer', () => {
     {
       let starts = 0;
       let failFirstReply = true;
-      const host = createRemoteAgentHost({
+      const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
         isAgentAvailable: () => true,
         startHosted: async (input) => fakeHostedAgent(input),
         pluginEngines: {
@@ -5339,7 +5339,7 @@ describe('a plugin engine of another computer', () => {
     {
       let starts = 0;
       let closedHandles = 0;
-      const host = createRemoteAgentHost({
+      const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
         isAgentAvailable: () => true,
         startHosted: async (input) => fakeHostedAgent(input),
         pluginEngines: {
@@ -5536,7 +5536,7 @@ describe('a plugin engine of another computer', () => {
     let failHandshake = false;
     const log = { info: vi.fn(), warn: vi.fn() };
     const delivered = vi.fn();
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       log,
       isAgentAvailable: () => true,
       startHosted: async (input) => fakeHostedAgent(input),
@@ -8384,7 +8384,7 @@ describe('shared direct task lost-grant recovery', () => {
 
   function directHost(granted: Set<string>) {
     const started: HostedStartInput[] = [];
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       readLimits: () => DEFAULT_REMOTE_AGENT_LIMITS,
       isAgentAvailable: () => true,
       startHosted: async (input) => {

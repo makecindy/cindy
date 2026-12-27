@@ -47,6 +47,7 @@ function fixture(t: TestContext, options: Options = {}) {
     },
     access: {
       read: (providerId, memberId) => store.read(providerId, memberId),
+      readInheritedReserve: () => 0,
       save: (providerId, models, memberId, assertScope, memberBudget, assertOwner) =>
         store.set(providerId, models, memberId, assertScope, memberBudget, assertOwner),
       readLimit: (providerId, memberId) => store.read(providerId, memberId).memberTokenLimit,

@@ -1,6 +1,10 @@
 import { isProviderSharePeer } from '@cindy/device-link';
 import type { Maker, StartSessionOptions } from '@cindy/maker-core';
 import type { ProviderView } from '@cindy/model-providers';
+import {
+  resolveEffectiveHostShareReserve,
+  resolveEffectiveHostedReservePercent,
+} from '../../../desktop/src/main/device-link/providerShareReserveCore.js';
 import { hostedProviderOffersModel } from '../../../desktop/src/main/maker-host/guest-provider-route-store.js';
 import {
   bindHostedSessionProvider,
@@ -19,6 +23,7 @@ import {
   purgeClaudeHostedTranscripts,
   purgePiHostedSubagentRuns,
 } from '../../../desktop/src/main/remote-agent/host/transcripts.js';
+import { pluginEngineKeyFromProviderId } from '../../../desktop/src/shared/pluginEngines.js';
 
 export interface HostRemoteModelAccess {
   allows(providerId: string, model: string): boolean;
@@ -27,6 +32,8 @@ export interface HostRemoteModelAccess {
     providerModels: readonly string[] | null;
     memberBudget?: { enabled: boolean; rules: readonly unknown[] } | null;
     memberTokenLimit?: { enabled: boolean } | null;
+    shareReservePercent?: number | null;
+    shareReservePercentUnreadable?: true;
   };
 }
 
@@ -37,6 +44,21 @@ export interface HostBuiltinRemoteHostingPorts {
   modelAccess(): HostRemoteModelAccess | null;
   piAgentHome(): string;
   settleContextWindowBudget?: HostedContextWindowBudgetResolver;
+  readInheritedReserve(providerId: string): number;
+  readBoundSubscriptionBelowReserve(
+    providerId: string,
+    sessionId: string,
+    model: string,
+    reservePercent: number,
+    nativeSessionId?: string | null,
+  ): Promise<boolean | undefined>;
+  readBoundPluginEngineBelowReserve(
+    providerId: string,
+    sessionId: string,
+    model: string | undefined,
+    reservePercent: number,
+    nativeSessionId?: string | null,
+  ): Promise<boolean | undefined>;
   createFastModePolicy?(
     hostSessionId: string,
     providerId: () => string | null | undefined,
@@ -59,7 +81,7 @@ export type HostBuiltinRemoteHosting = Required<Pick<RemoteAgentHostDeps,
   | 'ownerModelAllowed'
   | 'readHostedSessionProvider'
   | 'purgeHostedTranscripts'
->> & Pick<RemoteAgentHostDeps, 'settleContextWindowBudget'>;
+>> & Pick<RemoteAgentHostDeps, 'settleContextWindowBudget' | 'checkHostedReserve'>;
 
 const DEFAULT_PURGE: NonNullable<HostBuiltinRemoteHostingPorts['purge']> = {
   claudeTranscripts: ids => purgeClaudeHostedTranscripts(ids),
@@ -154,6 +176,34 @@ export function createHostBuiltinRemoteHosting(ports: HostBuiltinRemoteHostingPo
       await purge.claudeTranscripts(hostSessionIds);
       await purge.claudeArtifacts(nativeIds);
       await purge.piSubagentRuns(hostSessionIds, ports.piAgentHome());
+    },
+    async checkHostedReserve({ trust, providerId, hostSessionId, model, nativeSessionId, controllerReservePercent }) {
+      const inherited = ports.readInheritedReserve(providerId);
+      let hostReserve = inherited;
+      try {
+        const rule = ports.modelAccess()?.read(providerId);
+        if (rule && !rule.shareReservePercentUnreadable) {
+          hostReserve = resolveEffectiveHostShareReserve(rule.shareReservePercent, inherited);
+        }
+      } catch {
+        hostReserve = inherited;
+      }
+      const effectiveReserve = resolveEffectiveHostedReservePercent({
+        hostReserve,
+        controllerReserve: controllerReservePercent,
+        guest: trust === 'guest',
+      });
+      if (!effectiveReserve) return 'ok';
+      if (pluginEngineKeyFromProviderId(providerId)) {
+        const below = await ports.readBoundPluginEngineBelowReserve(
+          providerId, hostSessionId, model, effectiveReserve, nativeSessionId,
+        ).catch(() => undefined);
+        return below === true ? 'below-reserve' : 'ok';
+      }
+      const below = await ports.readBoundSubscriptionBelowReserve(
+        providerId, hostSessionId, model, effectiveReserve, nativeSessionId,
+      ).catch(() => undefined);
+      return below === true ? 'below-reserve' : 'ok';
     },
   };
 }

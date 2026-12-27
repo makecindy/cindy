@@ -183,6 +183,7 @@ import {
   readDefaultSubscriptionPoolView,
   readDefaultSubscriptionSessionAccount,
   readDefaultSubscriptionUsage,
+  readHostBoundSubscriptionBelowReserve,
   resolveHostPooledCodexResetAccount,
 } from './device-link-usage-plugins.js';
 import { createHostUsageService, type HostUsageService } from './agent/usage-service.js';
@@ -346,7 +347,12 @@ import { settingsObservationRuntimeFor } from './assembly/device-link-settings-o
 import { createHostRemoteCompanionCreator } from './assembly/companion-profile.js';
 import { createBotProfilesDeviceLinkBindings, createBotProfilesWebReads, createHostBotProfiles } from './ipc-bindings/bot-profiles.js';
 import { createHostMemoryStatusReader } from './ipc-bindings/maker-memory.js';
-import { readPluginEnginePoolSnapshot, readPluginEngineSessionAccountSnapshot } from '../../desktop/src/main/plugin-engine-accounts/runtime.js';
+import {
+  readBoundPluginEngineBelowReserve,
+  readPluginEnginePoolSnapshot,
+  readPluginEngineSessionAccountSnapshot,
+} from '../../desktop/src/main/plugin-engine-accounts/runtime.js';
+import { readInheritedAutoReservePercent } from '../../desktop/src/main/device-link/providerShareReserveRuntime.js';
 import { readHostSessionContextWindowRoute } from './ipc-bindings/maker-context-window.js';
 import { readHostRemoteContextWindowCatalog } from './assembly/wiring/provider-directory.js';
 import { createHostBotGroupOutboxRuntime } from './ipc-bindings/maker-bot-group-outbox-runtime.js';
@@ -845,7 +851,7 @@ const sharedGlobalSkills = createHostSharedGlobalSkills({
 
 const harnessBinaries = createHostHarnessBinaries({
   userDataDir: () => resolveHostDataDir(),
-  harnessRoot: () => hostRuntimeLayout().harnessRoot,
+  harnessRoot: () => layout.harnessRoot,
   onUnavailable: (kind, error) => hostLog.warn('harness binary unavailable', { kind, error }),
 });
 
@@ -4759,7 +4765,7 @@ const serverDeps = {
       : { ...runtime, skillProjectionBoundary: observeSkillProjectionBoundary(activeOwner) },
     remote: deviceLink?.state() ?? { enabled: false, status: 'offline' },
     account,
-    harness: harnessBinaries.status(),
+    harness: await harnessBinaries.readStatus(),
     claude: claudeState,
     maker: agentGraph ? { agents: agentGraph.agents } : null,
     sessions: sessionStorage ? (await listActiveSessions(sessionStorage)).length : null,
@@ -6679,6 +6685,23 @@ function startDeviceLink(): void {
       return filled ? groupBotModelRouteOverrideOf(filled) : route;
     },
   });
+  const remoteAgentBuiltinHosting = createHostBuiltinRemoteHosting({
+    getMaker: () => agentGraph?.maker ?? null,
+    readProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
+    isRemoteProviderInvocationAllowed: id => remoteProviderAccessStore?.isRemoteProviderInvocationAllowed(id) ?? false,
+    modelAccess: () => pluginEngines?.remoteModelAccess ?? null,
+    readInheritedReserve: readInheritedAutoReservePercent,
+    readBoundSubscriptionBelowReserve: readHostBoundSubscriptionBelowReserve,
+    readBoundPluginEngineBelowReserve,
+    piAgentHome: () => path.join(resolveHostDataDir(), 'pi-agent-home'),
+    settleContextWindowBudget: (kind, providerId, model, budget, settleOptions) =>
+      agentGraph?.modelWindow.resolveConfiguredContextWindow(
+        getActiveCatalog(), kind, providerId, model, budget, undefined,
+        settleOptions?.guest ? { ignoreHostModelLimit: true } : undefined,
+      ) ?? null,
+    createFastModePolicy: (sessionId, providerId, requireGroupPolicy) =>
+      codexRuntime?.fastPolicies.createSubscriptionFastPolicy(sessionId, providerId, requireGroupPolicy),
+  });
   deviceLink = hostSettingsObservation.start(hook => createHostDeviceLink({
     ...hook,
     maintenance,
@@ -6910,24 +6933,12 @@ function startDeviceLink(): void {
         && pluginEngines.remoteUse.isPluginEngineOfferedRemotely(providerId)
         && (model === undefined || pluginEngines.remoteModelAccess.allows(providerId, model)),
       ),
+      checkHostedReserve: input => remoteAgentBuiltinHosting.checkHostedReserve(input),
       onAccessChanged: listener => pluginEngines?.onAccessChanged(listener) ?? (() => {}),
       managedSkills: async () => (await plugins?.listManagedSkills() ?? []).flatMap(skill =>
         skill.path ? [{ command: skill.claudeCommandName, dir: path.dirname(skill.path) }] : []),
     },
-    remoteAgentBuiltinHosting: createHostBuiltinRemoteHosting({
-      getMaker: () => agentGraph?.maker ?? null,
-      readProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
-      isRemoteProviderInvocationAllowed: id => remoteProviderAccessStore?.isRemoteProviderInvocationAllowed(id) ?? false,
-      modelAccess: () => pluginEngines?.remoteModelAccess ?? null,
-      piAgentHome: () => path.join(resolveHostDataDir(), 'pi-agent-home'),
-      settleContextWindowBudget: (kind, providerId, model, budget, settleOptions) =>
-        agentGraph?.modelWindow.resolveConfiguredContextWindow(
-          getActiveCatalog(), kind, providerId, model, budget, undefined,
-          settleOptions?.guest ? { ignoreHostModelLimit: true } : undefined,
-        ) ?? null,
-      createFastModePolicy: (sessionId, providerId, requireGroupPolicy) =>
-        codexRuntime?.fastPolicies.createSubscriptionFastPolicy(sessionId, providerId, requireGroupPolicy),
-    }),
+    remoteAgentBuiltinHosting,
   }));
   maintenanceLifecycle.registerDeviceLink(deviceLink, getActiveDataOwnerPushStamp());
   cloudGuestBinding?.check();
@@ -6976,6 +6987,7 @@ server.listen(PORT, '127.0.0.1', async () => {
   console.log(`cindy-host listening on ${baseUrl}`);
   process.stdout.write(`cindy-host listening on ${baseUrl}\n`);
   startup = (async () => {
+    await new Promise<void>(resolve => setImmediate(resolve));
     await proxyWarmup;
     if (shuttingDown) return;
     let owner = process.env.CINDY_HOST_OWNER?.trim() || null;
@@ -7001,7 +7013,7 @@ server.listen(PORT, '127.0.0.1', async () => {
       reconcileOwner: reconcileHostSkillProjectionOwner,
     });
     if (resolved.mode === 'signed-out') {
-      warnIfNoAgentBinaries(harnessBinaries.status());
+      warnIfNoAgentBinaries(await (harnessBinaries.readStatus?.() ?? harnessBinaries.status()));
       runtime.detail = resolved.reason;
       return;
     }

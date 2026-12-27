@@ -267,7 +267,7 @@ function compose(t: TestContext, existing?: { dir: string; owner: string }, stan
   shareKey = () => service.current()?.command.lifecycle.runtimeKey() ?? null;
   recovering = () => guestRuntime.admission.state().phase === 'recovering';
   const host = (() => {
-    const remote = createRemoteAgentHost({
+    const remote = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       ...guestRuntime.guest, isAgentAvailable: () => true,
       startHosted: async () => { throw new Error('unexpected start'); },
       captureOwner: () => shareKey() ?? 'held', isOwnerCurrent: at => at === shareKey(),

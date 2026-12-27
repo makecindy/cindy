@@ -128,7 +128,8 @@ describe('provider party usage store', () => {
       expect.objectContaining({ day: '2026-10-11', providerId: 'anthropic', memberKey: 'device:studio:a2', inputTokens: 40 }),
     ]);
     expect(store.groupReport('mini', '2026-10-12')).toHaveLength(1);
-    expect(store.groupReport('mini', '2026-10-14')).toEqual([]);
+    expect(store.groupReport('mini', '2026-10-15')).toHaveLength(1);
+    expect(store.groupReport('mini', '2026-10-16')).toEqual([]);
     expect(store.groupReport('other', null)).toEqual([]);
 
     store.record({ kind: 'device', deviceId: 'laptop' }, { kind: 'claude-code', providerId: 'anthropic', memberKey: 'local', samples: [sample('opus', 1, 1)] });
@@ -176,6 +177,149 @@ describe('provider party usage store', () => {
     row.lastAt = new Date(2026, 9, 11, 0, 30).getTime();
     store.replaceReported('laptop', null, [row]);
     expect(store.history('anthropic').self.days[0]?.day).toBe('2026-10-11');
+  });
+
+  it('preserves cross-timezone boundary days on incremental reports without double-counting earlier days', () => {
+    const memberFile = path.join(dir, 'member-tz.json');
+    const ownerFile = path.join(dir, 'owner-tz.json');
+    const groupRow = (day: string, lastAt: number, inputTokens: number, outputTokens = 1, turns = 1) => ({
+      day,
+      providerId: 'anthropic',
+      party: 'group',
+      deviceId: 'owner-pc',
+      memberKey: 'device:studio:a2',
+      kind: 'claude-code',
+      model: 'opus',
+      turns,
+      inputTokens,
+      outputTokens,
+      cacheReadTokens: 0,
+      cacheCreateTokens: 0,
+      sdkCostUsd: 0,
+      lastAt,
+    });
+    const memberRows = [
+      groupRow('2026-10-06', new Date(2026, 9, 7, 12, 0).getTime(), 200, 2, 1),
+      groupRow('2026-10-07', new Date(2026, 9, 8, 12, 0).getTime(), 300, 3, 1),
+      groupRow('2026-10-08', new Date(2026, 9, 9, 12, 0).getTime(), 100, 10, 2),
+      groupRow('2026-10-11', new Date(2026, 9, 11, 12, 0).getTime(), 50, 5, 1),
+    ];
+    fs.writeFileSync(memberFile, JSON.stringify({ version: 1, rows: memberRows }));
+    const member = createProviderPartyUsageStore(memberFile);
+    const owner = createProviderPartyUsageStore(ownerFile);
+
+    owner.replaceReported('member-pc', null, member.groupReport('owner-pc', null));
+    const incremental = member.groupReport('owner-pc', '2026-10-11');
+    expect(incremental.map((r) => r.day)).toEqual(['2026-10-11', '2026-10-08', '2026-10-07']);
+
+    owner.replaceReported('member-pc', '2026-10-11', incremental);
+    owner.replaceReported('member-pc', '2026-10-11', incremental);
+
+    expect(owner.history('anthropic').self.days.map((d) => [d.day, d.turns, d.inputTokens, d.outputTokens])).toEqual([
+      ['2026-10-11', 1, 50, 5],
+      ['2026-10-09', 2, 100, 10],
+      ['2026-10-08', 1, 300, 3],
+      ['2026-10-07', 1, 200, 2],
+    ]);
+
+    const extremeMemberFile = path.join(dir, 'member-tz-extreme.json');
+    const extremeOwnerFile = path.join(dir, 'owner-tz-extreme.json');
+    fs.writeFileSync(extremeMemberFile, JSON.stringify({
+      version: 1,
+      rows: [
+        groupRow('2026-10-07', new Date(2026, 9, 9, 0, 30).getTime(), 40, 4, 1),
+        groupRow('2026-10-11', new Date(2026, 9, 11, 12, 0).getTime(), 50, 5, 1),
+      ],
+    }));
+    const extremeMember = createProviderPartyUsageStore(extremeMemberFile);
+    const extremeOwner = createProviderPartyUsageStore(extremeOwnerFile);
+    extremeOwner.replaceReported('member-pc', null, extremeMember.groupReport('owner-pc', null));
+    extremeOwner.replaceReported('member-pc', '2026-10-11', extremeMember.groupReport('owner-pc', '2026-10-11'));
+    expect(extremeOwner.history('anthropic').self.days.map((d) => [d.day, d.turns, d.inputTokens])).toEqual([
+      ['2026-10-11', 1, 50],
+      ['2026-10-09', 1, 40],
+    ]);
+  });
+
+  it('merges two member local days that map to the same owner local day with exact totals', () => {
+    const memberFile = path.join(dir, 'member-merge.json');
+    const ownerFile = path.join(dir, 'owner-merge.json');
+    const lateOwnerTs = new Date(2026, 9, 9, 18, 0).getTime();
+    fs.writeFileSync(memberFile, JSON.stringify({
+      version: 1,
+      rows: [
+        {
+          day: '2026-10-08', providerId: 'anthropic', party: 'group', deviceId: 'owner-pc',
+          memberKey: 'device:studio:a2', kind: 'claude-code', model: 'opus',
+          turns: 2, inputTokens: 60, outputTokens: 10, cacheReadTokens: 5, cacheCreateTokens: 1, sdkCostUsd: 0.2,
+          lastAt: new Date(2026, 9, 9, 2, 0).getTime(),
+        },
+        {
+          day: '2026-10-09', providerId: 'anthropic', party: 'group', deviceId: 'owner-pc',
+          memberKey: 'device:studio:a2', kind: 'claude-code', model: 'opus',
+          turns: 3, inputTokens: 90, outputTokens: 20, cacheReadTokens: 7, cacheCreateTokens: 2, sdkCostUsd: 0.3,
+          lastAt: lateOwnerTs,
+        },
+        {
+          day: '2026-10-11', providerId: 'anthropic', party: 'group', deviceId: 'owner-pc',
+          memberKey: 'device:studio:a2', kind: 'claude-code', model: 'opus',
+          turns: 1, inputTokens: 15, outputTokens: 5, cacheReadTokens: 0, cacheCreateTokens: 0, sdkCostUsd: 0.1,
+          lastAt: new Date(2026, 9, 11, 10, 0).getTime(),
+        },
+      ],
+    }));
+
+    const member = createProviderPartyUsageStore(memberFile);
+    const owner = createProviderPartyUsageStore(ownerFile);
+    owner.replaceReported('member-pc', null, member.groupReport('owner-pc', null));
+    const incremental = member.groupReport('owner-pc', '2026-10-11');
+    owner.replaceReported('member-pc', '2026-10-11', incremental);
+    owner.replaceReported('member-pc', '2026-10-11', incremental);
+
+    const history = owner.history('anthropic');
+    expect(history.self.days).toEqual([
+      expect.objectContaining({ day: '2026-10-11', turns: 1, inputTokens: 15, outputTokens: 5 }),
+      expect.objectContaining({
+        day: '2026-10-09',
+        turns: 5,
+        inputTokens: 150,
+        outputTokens: 30,
+        cacheReadTokens: 12,
+        cacheCreateTokens: 3,
+      }),
+    ]);
+    expect(history.self.days[1]?.sdkCostUsd).toBeCloseTo(0.5);
+  });
+
+  it('stays compatible when a new member reports to an old owner or an old member reports to a new owner', () => {
+    const owner = createProviderPartyUsageStore(path.join(dir, 'compat-owner.json'));
+    const mkRow = (day: string, lastAt: number, inputTokens: number) => ({
+      ...reportRow(day, 'device:studio:a2', inputTokens),
+      lastAt,
+    });
+    const d07 = mkRow('2026-10-07', new Date(2026, 9, 7, 12, 0).getTime(), 20);
+    const d08 = mkRow('2026-10-08', new Date(2026, 9, 8, 12, 0).getTime(), 30);
+    const d09 = mkRow('2026-10-09', new Date(2026, 9, 9, 12, 0).getTime(), 40);
+    const d11 = mkRow('2026-10-11', new Date(2026, 9, 11, 12, 0).getTime(), 50);
+
+    owner.replaceReported('old-member', null, [d07, d08, d09, d11]);
+    owner.replaceReported('old-member', '2026-10-11', [d09, mkRow('2026-10-11', d11.lastAt, 55)]);
+    expect(owner.history('anthropic').self.days.map((d) => [d.day, d.inputTokens])).toEqual([
+      ['2026-10-11', 55],
+      ['2026-10-09', 40],
+      ['2026-10-08', 30],
+      ['2026-10-07', 20],
+    ]);
+
+    const oldOwner = createProviderPartyUsageStore(path.join(dir, 'compat-old-owner.json'));
+    oldOwner.replaceReported('new-member', null, [d07, d08, d09, d11]);
+    oldOwner.replaceReported('new-member', '2026-10-11', [d07, d08, d09, mkRow('2026-10-11', d11.lastAt, 60)]);
+    expect(oldOwner.history('anthropic').self.days.map((d) => [d.day, d.inputTokens])).toEqual([
+      ['2026-10-11', 60],
+      ['2026-10-09', 40],
+      ['2026-10-08', 30],
+      ['2026-10-07', 20],
+    ]);
   });
 
   it('with a transaction check it writes only on flush, checks right before the replace and keeps a refused write pending', async () => {
