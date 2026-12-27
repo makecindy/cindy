@@ -223,7 +223,8 @@ export function registerSidebarTabWindowIpc(opts: {
       log.warn('SIDEBAR_TAB_WINDOW_OPEN from non-main-window sender, dropped');
       throwIpcError('PERMISSION_DENIED', 'only the main window can pop out a tab');
     }
-    if (hasActiveRsbNativePopupForTab(event.sender, request.tabId)) {
+    const isGlobalPluginTab = request.sessionId === null && request.handoff === null && request.tabId.startsWith('g_');
+    if (hasActiveRsbNativePopupForTab(event.sender, request.tabId, { includeUnknownOwnership: !isGlobalPluginTab })) {
       throwIpcError('PRECONDITION_FAILED', 'active browser popup must be completed or closed first');
     }
     if (!controller.open(request)) {

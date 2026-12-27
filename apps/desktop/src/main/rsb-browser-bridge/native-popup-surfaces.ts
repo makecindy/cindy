@@ -448,11 +448,15 @@ export function hasActiveRsbNativePopupSurfaces(): boolean {
   return surfaces.size > 0;
 }
 
-export function hasActiveRsbNativePopupForTab(owner: WebContents, tabId: string): boolean {
+export function hasActiveRsbNativePopupForTab(
+  owner: WebContents,
+  tabId: string,
+  { includeUnknownOwnership }: { includeUnknownOwnership: boolean },
+): boolean {
   for (const record of surfaces.values()) {
     if (record.ownerWebContents !== owner) continue;
-    if (record.tabId === null || record.openerTabId === null ||
-        record.tabId === tabId || record.openerTabId === tabId) return true;
+    if (record.tabId === tabId || record.openerTabId === tabId) return true;
+    if (includeUnknownOwnership && (record.tabId === null || record.openerTabId === null)) return true;
   }
   return false;
 }

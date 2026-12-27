@@ -122,7 +122,7 @@ function createPopup(owner = mainSender) {
   return {
     popup,
     window,
-    attribute: () => attributeRsbNativePopupSurface(surfaceId, { tabId: 'opener' }),
+    attribute: (tabId = 'opener') => attributeRsbNativePopupSurface(surfaceId, { tabId }),
     claim: () => call(handlers().get(RSB_NATIVE_POPUP_CLAIM_CHANNEL)!, { sender: owner }, {
       surfaceId, tabId: 'popup', sessionId: 's1',
     }),
@@ -171,14 +171,43 @@ describe('sidebar-tab-window IPC', () => {
     expect(popup.close).not.toHaveBeenCalled();
   });
 
-  it.each(['unclaimed', 'unattributed'])('blocks a detach from the owner while a popup remains %s', async (state) => {
+  it.each(['unclaimed', 'unattributed'])('allows a global plugin but blocks possible browser detaches while a popup is %s', async (state) => {
     const controller = makeController();
     register(controller);
-    const { attribute, claim } = createPopup();
+    const { attribute, claim, popup } = createPopup();
     if (state === 'unclaimed') attribute();
     else await claim();
     const open = handlers().get(MAKER_INVOKE.SIDEBAR_TAB_WINDOW_OPEN)!;
-    await expect(call(open, { sender: mainSender }, validRequest)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    const detach = (request: unknown) => call(open, { sender: mainSender }, request);
+
+    for (const browserRequest of [
+      validRequest,
+      { ...validRequest, sessionId: null },
+      { ...validRequest, tabId: 'g_browser' },
+      {
+        ...validRequest, tabId: 'g_browser', sessionId: null,
+        handoff: { sessionId: 's1', tabs: [], activeTabId: null, persistable: false },
+      },
+    ]) {
+      await expect(detach(browserRequest)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    }
+    expect(controller.open).not.toHaveBeenCalled();
+
+    const pluginRequest = { tabId: 'g_plugin', sessionId: null, context: { workdir: null, remoteHostId: null }, handoff: null };
+    await expect(detach(pluginRequest)).resolves.toBeUndefined();
+    expect(controller.open).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(pluginRequest));
+    expect(popup.close).not.toHaveBeenCalled();
+  });
+
+  it('blocks an exact opener match even for a global tab request', async () => {
+    const controller = makeController();
+    register(controller);
+    const { attribute } = createPopup();
+    attribute('g_opener');
+    const open = handlers().get(MAKER_INVOKE.SIDEBAR_TAB_WINDOW_OPEN)!;
+
+    await expect(call(open, { sender: mainSender }, { ...validRequest, tabId: 'g_opener', sessionId: null }))
+      .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
     expect(controller.open).not.toHaveBeenCalled();
   });
 
