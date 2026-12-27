@@ -13333,4 +13333,224 @@ describe('composerDraftSyncBridge', () => {
       expect(readMissingHostDrafts(ownerPrefix)).toEqual([]);
     },
   );
+
+  it.each([
+    ['cached-local-session', 'remote-host-1', true],
+    ['awaiting-legacy-ownership', 'remote-host-1', true],
+    ['other-device', 'remote-host-2', false],
+  ] as const)(
+    'preserves revision zero in direct remote pushClear for deferred dirty snapshots without pendingClear: %s',
+    async (mode, snapshotDeviceId, expectsZeroBaseline) => {
+      const targetDeviceId = 'remote-host-1';
+      const sessionKey = `deferred-zero-rev-direct-clear-${mode}`;
+      const key = ownerPrefix + sessionKey;
+      const savedAt = Date.now() - 1000;
+      const staleDoc = plainTextToComposerDocument('offline revision zero dirty draft');
+      expect(writePersistedRemoteComposerDraft(key, {
+        v: 1,
+        deviceId: snapshotDeviceId,
+        sessionKey,
+        text: staleDoc,
+        dirtyText: true,
+        updatedAt: savedAt,
+        revision: 0,
+      })).toBe(true);
+      if (mode === 'awaiting-legacy-ownership') {
+        expect(writePersistedComposerDraft(key, staleDoc, savedAt - 100)).toBe(true);
+      }
+
+      let resolvedRemote: string | null = null;
+      const clearMutations: Array<Extract<ComposerDraftMutation, { op: 'clear' }>> = [];
+      let hostDraft: ComposerDraftRecord | null = {
+        sessionKey,
+        text: 'concurrent peer edit after clear pressed',
+        attachments: [],
+        revision: 1,
+        updatedAt: Date.now() + 60_000,
+      };
+
+      remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+        if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+          return { sessionKey, draft: hostDraft, revision: hostDraft?.revision ?? 1 };
+        }
+        const mutation = args[0] as ComposerDraftMutation;
+        if (mutation.op === 'clear') {
+          clearMutations.push(mutation);
+          const stale = Boolean(
+            hostDraft &&
+            mutation.baseRevision !== undefined &&
+            mutation.baseRevision < hostDraft.revision &&
+            (mutation.updatedAt ?? 0) < hostDraft.updatedAt,
+          );
+          if (stale) {
+            return { applied: false, draft: hostDraft, revision: hostDraft!.revision };
+          }
+          hostDraft = null;
+          return { applied: true, draft: null, revision: 2, clearedAt: mutation.updatedAt ?? Date.now() };
+        }
+        return { applied: true, draft: hostDraft, revision: hostDraft?.revision ?? 1 };
+      });
+
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const bridge = createBridge({
+        isKnownLocalSession: () => mode !== 'awaiting-legacy-ownership',
+        resolveRemoteSessionDeviceId: (sid: string) => (sid === sessionKey ? resolvedRemote : null),
+      });
+      await bridge.hydrateOwner(ownerId, ownerPrefix);
+      await bridge.syncRemoteDraft(targetDeviceId, sessionKey);
+
+      resolvedRemote = targetDeviceId;
+      await bridge.pushClear(sessionKey, 'sent');
+
+      expect(clearMutations).toHaveLength(1);
+      if (expectsZeroBaseline) {
+        expect(clearMutations[0]).toEqual(expect.objectContaining({
+          op: 'clear',
+          sessionKey,
+          reason: 'sent',
+          baseRevision: 0,
+        }));
+        expect(hostDraft?.text).toBe('concurrent peer edit after clear pressed');
+        expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe(
+          'concurrent peer edit after clear pressed',
+        );
+      } else {
+        expect(clearMutations[0]).toEqual(expect.objectContaining({
+          op: 'clear',
+          sessionKey,
+          reason: 'sent',
+        }));
+        expect(clearMutations[0]?.baseRevision).toBeUndefined();
+        expect(hostDraft).toBeNull();
+      }
+    },
+  );
+
+  it.each([
+    ['retyped-same-text-later-timestamp', 'retype-later'],
+    ['retyped-same-text-same-millisecond', 'retype-same-ms'],
+    ['no-newer-queued-edit', 'stale-only'],
+  ] as const)(
+    'version-checks queued remote text before retiring a rejected recovery write: %s',
+    async (_label, mode) => {
+      const targetDeviceId = 'remote-host-1';
+      const sessionKey = `remote-recovery-reject-version-${mode}`;
+      const key = ownerPrefix + sessionKey;
+      const baseNow = Date.now();
+      const recoveryUpdatedAt = mode === 'retype-same-ms' ? baseNow : baseNow - 5_000;
+      const hostUpdatedAt = baseNow - 2_000;
+      const docA = plainTextToComposerDocument('draft A');
+      const docB = plainTextToComposerDocument('host newer draft B');
+      const docC = plainTextToComposerDocument('intermediate draft C');
+
+      expect(writePersistedRemoteComposerDraft(key, {
+        v: 1,
+        deviceId: targetDeviceId,
+        sessionKey,
+        text: docA,
+        dirtyText: true,
+        updatedAt: recoveryUpdatedAt,
+        revision: 0,
+      })).toBe(true);
+
+      let hostDraft: ComposerDraftRecord = {
+        sessionKey,
+        text: 'host newer draft B',
+        richDoc: docB,
+        richDocText: 'host newer draft B',
+        attachments: [],
+        revision: 2,
+        updatedAt: hostUpdatedAt,
+      };
+      const setTextMutations: Array<Extract<ComposerDraftMutation, { op: 'setText' }>> = [];
+      let releaseFirstSetText: ((result: ComposerDraftMutateResult) => void) | null = null;
+
+      remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+        if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+          return { sessionKey, draft: hostDraft, revision: hostDraft.revision };
+        }
+        const mutation = args[0] as ComposerDraftMutation;
+        if (mutation.op === 'setText') {
+          setTextMutations.push(mutation);
+          if (setTextMutations.length === 1) {
+            return await new Promise<ComposerDraftMutateResult>((resolve) => {
+              releaseFirstSetText = resolve;
+            });
+          }
+          hostDraft = {
+            sessionKey,
+            text: mutation.text,
+            ...(mutation.richDoc ? { richDoc: mutation.richDoc, richDocText: mutation.text } : {}),
+            attachments: [],
+            revision: hostDraft.revision + 1,
+            updatedAt: Math.max(hostDraft.updatedAt, mutation.updatedAt ?? Date.now()),
+          };
+          return { applied: true, draft: hostDraft, revision: hostDraft.revision };
+        }
+        return { applied: true, draft: hostDraft, revision: hostDraft.revision };
+      });
+
+      const bridge = createBridge({
+        isKnownLocalSession: () => false,
+        resolveRemoteSessionDeviceId: (sid: string) => (sid === sessionKey ? targetDeviceId : null),
+      });
+      await bridge.hydrateOwner(ownerId, ownerPrefix);
+      expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('draft A');
+
+      const syncPromise = bridge.syncRemoteDraft(targetDeviceId, sessionKey);
+      await vi.waitFor(() => {
+        expect(releaseFirstSetText).not.toBeNull();
+      });
+
+      if (mode !== 'stale-only') {
+        const nowSpy = mode === 'retype-same-ms'
+          ? vi.spyOn(Date, 'now').mockReturnValue(recoveryUpdatedAt)
+          : vi.spyOn(Date, 'now').mockReturnValue(baseNow + 1_000);
+        try {
+          activeText.set(sessionKey, docC);
+          await bridge.pushText(sessionKey, docC);
+          activeText.set(sessionKey, docA);
+          await bridge.pushText(sessionKey, docA);
+        } finally {
+          nowSpy.mockRestore();
+        }
+      }
+
+      releaseFirstSetText!({
+        applied: false,
+        draft: hostDraft,
+        revision: hostDraft.revision,
+      });
+      await syncPromise;
+
+      if (mode !== 'stale-only') {
+        await vi.waitFor(() => {
+          expect(setTextMutations).toHaveLength(2);
+        });
+        await vi.waitFor(() => {
+          expect(hostDraft.revision).toBe(3);
+        });
+        expect(setTextMutations[1]).toEqual(expect.objectContaining({
+          op: 'setText',
+          sessionKey,
+          text: 'draft A',
+          baseRevision: 2,
+        }));
+        expect(hostDraft.text).toBe('draft A');
+        expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('draft A');
+        const persisted = readPersistedRemoteComposerDrafts(ownerPrefix).find((entry) => entry.localKey === sessionKey);
+        expect(persisted?.snapshot.revision).toBe(3);
+        expect(persisted?.snapshot.dirtyText).toBeUndefined();
+        expect(composerDocumentToPlainText(persisted?.snapshot.text ?? null)).toBe('draft A');
+      } else {
+        expect(setTextMutations).toHaveLength(1);
+        expect(hostDraft.text).toBe('host newer draft B');
+        expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('host newer draft B');
+        const persisted = readPersistedRemoteComposerDrafts(ownerPrefix).find((entry) => entry.localKey === sessionKey);
+        expect(persisted?.snapshot.revision).toBe(2);
+        expect(persisted?.snapshot.dirtyText).toBeUndefined();
+        expect(composerDocumentToPlainText(persisted?.snapshot.text ?? null)).toBe('host newer draft B');
+      }
+    },
+  );
 });
