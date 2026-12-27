@@ -1,15 +1,8 @@
-import { ConnectionBackoff } from '@cindy/im/connection-retry';
-
 export const CHAT_SOCKET_HANDSHAKE_TIMEOUT_MS = 15_000;
 export const CHAT_SOCKET_READY_TIMEOUT_MS = 15_000;
 export const CHAT_SOCKET_DEFAULT_HEARTBEAT_SECONDS = 20;
 export const CHAT_SOCKET_SILENCE_GRACE_MS = 5_000;
 export const CHAT_SOCKET_PROBE_TIMEOUT_MS = 5_000;
-export const CHAT_SOCKET_STABLE_MS = 10_000;
-
-const SERVICE_RESTART_CLOSE_CODE = 1012;
-const SERVICE_RESTART_MIN_DELAY_MS = 1_000;
-const SERVICE_RESTART_MAX_DELAY_MS = 10_000;
 
 export type ChatSocketDeadReason = 'ready-timeout' | 'silent' | 'probe-timeout';
 
@@ -30,19 +23,6 @@ export function chatSocketSilenceLimitMs(heartbeatSeconds: unknown): number {
     ? heartbeatSeconds
     : CHAT_SOCKET_DEFAULT_HEARTBEAT_SECONDS;
   return seconds * 2_000 + CHAT_SOCKET_SILENCE_GRACE_MS;
-}
-
-export function createChatReconnectBackoff() {
-  const backoff = new ConnectionBackoff({ baseMs: 500, maxMs: 15_000, jitterMinRatio: 0.5 });
-  return {
-    nextDelay(closeCode?: number): number {
-      const spreadMs = closeCode === SERVICE_RESTART_CLOSE_CODE
-        ? Math.round(SERVICE_RESTART_MIN_DELAY_MS + Math.random() * (SERVICE_RESTART_MAX_DELAY_MS - SERVICE_RESTART_MIN_DELAY_MS))
-        : 0;
-      return backoff.nextDelay(spreadMs);
-    },
-    reset: () => backoff.reset(),
-  };
 }
 
 export function watchChatSocketLiveness(

@@ -71,7 +71,8 @@ import { randomUUID, createHash } from 'node:crypto';
 import { notificationPreview } from '../notificationPreview.js';
 import { createChatMessageNotifications, selectChatAttentionMessage } from './chatMessageNotifications.js';
 import WebSocket from 'ws';
-import { CHAT_SOCKET_HANDSHAKE_TIMEOUT_MS, CHAT_SOCKET_STABLE_MS, createChatReconnectBackoff, watchChatSocketLiveness, type ChatSocketLiveness } from './chatSocketLiveness.js';
+import { createChatReconnectBackoff } from '@cindy/maker-shared/chat-reconnect';
+import { CHAT_SOCKET_HANDSHAKE_TIMEOUT_MS, watchChatSocketLiveness, type ChatSocketLiveness } from './chatSocketLiveness.js';
 import { z } from 'zod';
 import { and, asc, eq, gt } from 'drizzle-orm';
 import { getDbClient } from '../localDb/client/current.js';
@@ -903,7 +904,7 @@ function createChatServer(
   };
   let socket: WebSocket | undefined;
   let reconnect: ReturnType<typeof setTimeout> | undefined;
-  const reconnectBackoff = createChatReconnectBackoff();
+  const reconnectBackoff = createChatReconnectBackoff({ baseMs: 500, maxMs: 15_000 });
   let socketLiveness: ChatSocketLiveness | undefined;
   const groupIdentity = createChatIdentityCache<void>();
   let authRefresh: { promise: Promise<boolean>; background: boolean } | undefined;
@@ -1996,8 +1997,7 @@ function createChatServer(
       connected = false;
       workPolling.shortenIdle();
       if (wasConnected) for (const cache of histories.values()) cache.reconnect();
-      if (listSynced && readyAt !== undefined && Date.now() - readyAt >= CHAT_SOCKET_STABLE_MS) reconnectBackoff.reset();
-      reconnect = setTimeout(() => { reconnect = undefined; connect(); }, reconnectBackoff.nextDelay(code));
+      reconnect = setTimeout(() => { reconnect = undefined; connect(); }, reconnectBackoff.nextDelay({ closeCode: code, healthySince: listSynced ? readyAt : undefined }));
     }));
   }
   function connectivityChanged(): void {
