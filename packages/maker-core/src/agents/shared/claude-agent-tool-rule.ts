@@ -41,8 +41,8 @@ function recoverFields(header: string): HeaderFields {
   const blocks = new Map<string, string[]>();
   let block: string[] = [];
   for (const line of header.split('\n')) {
-    const key = /^(["']?)([A-Za-z][\w-]*)\1\s*:(?=\s|$)/.exec(line)?.[2];
-    if (key) blocks.set(key, block = [line]);
+    const key = /^(["']?)([A-Za-z][\w-]*)\1\s*:/.exec(line)?.[2];
+    if (key) blocks.set(key, block = [line.replace(/^([^:]*:)(?=\S)/, '$1 ')]);
     else block.push(line.replace(/^\t+/, (tabs) => '  '.repeat(tabs.length)));
   }
   const fields: HeaderFields = {};
@@ -53,11 +53,12 @@ function recoverFields(header: string): HeaderFields {
   return fields;
 }
 
-function readFields(header: string): HeaderFields | null {
+function readFields(header: string): HeaderFields {
+  const recovered = recoverFields(header);
   try {
-    return loadFields(header);
+    return { ...recovered, ...loadFields(header) };
   } catch {
-    return recoverFields(header);
+    return recovered;
   }
 }
 
@@ -66,11 +67,11 @@ interface ToolEntries {
   readable: boolean;
 }
 
-function splitToolEntries(text: string, nestedScopes: boolean): ToolEntries {
+function splitToolEntries(value: string, nestedScopes: boolean): ToolEntries {
   const entries: string[] = [];
   let entry = '';
   let depth = 0;
-  for (const char of text) {
+  for (const char of value) {
     if (depth === 0 && /[\s,]/.test(char)) {
       entries.push(entry);
       entry = '';
@@ -80,7 +81,7 @@ function splitToolEntries(text: string, nestedScopes: boolean): ToolEntries {
     if (char === '(') depth = nestedScopes ? depth + 1 : 1;
     else if (char === ')' && depth > 0) depth -= 1;
   }
-  const written = [...entries, entry].filter(Boolean);
+  const written = [...entries, entry].filter(Boolean).map((text) => text.replace(/^(["'])(.*)\1$/, '$2'));
   const valid = written.filter((candidate) => TOOL_ENTRY.test(candidate));
   return { entries: valid, readable: depth === 0 && valid.length === written.length };
 }
@@ -101,8 +102,8 @@ function readToolField(value: unknown): ToolEntries {
 
 export function parseClaudeAgentToolRule(markdown: string): { name: string; rule: DeviceHostedAgentToolRule } | null {
   const header = headerText(markdown);
-  const fields = header === null ? null : readFields(header);
-  if (!fields || typeof fields.name !== 'string' || !fields.name) return null;
+  const fields = readFields(header ?? '');
+  if (typeof fields.name !== 'string' || !fields.name) return null;
   const tools = fields.tools === undefined ? null : readToolField(fields.tools);
   const disallowedTools = readToolField(fields.disallowedTools ?? fields['disallowed-tools'] ?? null);
   const unreadable = [

@@ -34,6 +34,11 @@ describe('parseClaudeAgentToolRule', () => {
     ['a repeated field, using the last one', ['FIELD: Read', 'FIELD: Write, Edit']],
     ['a quoted field name', ['"FIELD": [Write, Edit]']],
     ['a space before the colon', ['FIELD : Write, Edit']],
+    ['no space after the colon', ['FIELD:Write,Edit']],
+    ['a one-line list right after the colon', ['FIELD:[Write, Edit]']],
+    ['quotes around each name', ['FIELD: "Write", "Edit"']],
+    ['quotes around a later name', ['FIELD: Write, "Edit"']],
+    ['single quotes around a later name', ["FIELD: Write, 'Edit'"]],
     ['an alias', ['shared: &shared [Write, Edit]', 'FIELD: *shared']],
     ['a merged mapping', ['shared: &shared { FIELD: [Write, Edit] }', '<<: *shared']],
   ])('reads both limits from %s', (_label, lines) => {
@@ -54,6 +59,7 @@ describe('parseClaudeAgentToolRule', () => {
     ["Bash(printf ')'), Write", ["Bash(printf ')')", 'Write']],
     ["Bash(printf '('), Write", ["Bash(printf '(')", 'Write']],
     ["Bash(echo 'a ( b'), Write(x)", ["Bash(echo 'a ( b')", 'Write(x)']],
+    ['Write, "Bash(git push, x)"', ['Write', 'Bash(git push, x)']],
     ["Bash(echo it's), Write(b's)", ["Bash(echo it's)", "Write(b's)"]],
     ["Bash(printf '('), Write(')')", ["Bash(printf '(')", "Write(')')"]],
     ['Bash(echo $(git log, x) done), Write', ['Bash(echo $(git log, x) done)', 'Write']],
@@ -115,6 +121,17 @@ describe('parseClaudeAgentToolRule', () => {
     expect(ruleOf(broken('tools: [Read, Bash(git log:*)]', 'disallowedTools:', '  - "Write" # a', '  - Edit')))
       .toEqual({ tools: ['Read', 'Bash(git log:*)'], disallowedTools: ['Write', 'Edit'] });
     expect(ruleOf(broken())).toEqual({});
+  });
+
+  it('keeps command scopes with colons when another field is not valid YAML', () => {
+    for (const value of ['Bash(git push:*), Write', '[Bash(git push:*), Write]', '"Bash(git push:*)", Write']) {
+      expect(ruleOf(agent('note: a: b', `tools: ${value}`))).toEqual({ tools: ['Bash(git push:*)', 'Write'] });
+    }
+  });
+
+  it('reads a limit that YAML merges into another key', () => {
+    expect(ruleOf(agent('disallowedTools:Bash(git commit -m "x: y"), Write')))
+      .toEqual({ disallowedTools: ['Bash(git commit -m "x: y")', 'Write'] });
   });
 
   it('reads an unquoted wildcard', () => {
