@@ -2,7 +2,10 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState, type RefObject
 
 export interface SidebarSectionSpace {
   setManual(key: string, manual: boolean): void;
-  captureBaseline(hidden: number): void;
+  stageBaseline(hidden: number): void;
+  commitBaseline(hidden: number): void;
+  cancelBaseline(): void;
+  resetBaseline(): void;
   refresh(): void;
 }
 const AUTOMATIC_MAX_HEIGHT = '45%';
@@ -15,6 +18,10 @@ export function useSidebarSpace(upperRef: RefObject<HTMLDivElement | null> | und
   const [contentHeight, setContentHeight] = useState(0);
   const [manualKeys, setManualKeys] = useState(() => new Set<string>());
   const [baseline, setBaseline] = useState<{ available: number; clip: number }>();
+  const [pendingBaseline, setPendingBaseline] = useState<{ available: number; clip: number }>();
+  const baselineRef = useRef(baseline);
+  baselineRef.current = baseline;
+  const pendingBaselineRef = useRef(pendingBaseline);
   const manualRef = useRef(manualKeys);
   const [, setRevision] = useState(0);
   const availableRef = useRef(available);
@@ -28,17 +35,40 @@ export function useSidebarSpace(upperRef: RefObject<HTMLDivElement | null> | und
     manualRef.current = next;
     setManualKeys(next);
   }, []);
-  const captureBaseline = useCallback((hidden: number) => {
+  const computeBaseline = useCallback((hidden: number) => {
     const element = list.current;
-    if (!element) return;
+    if (!element) return undefined;
     const currentAvailable = availableRef.current;
-    setBaseline(previous => {
-      if (previous?.available === currentAvailable) {
-        const clip = Math.max(0, previous.clip - hidden);
-        return clip === previous.clip ? previous : { available: currentAvailable, clip };
-      }
-      return { available: currentAvailable, clip: Math.max(0, element.scrollHeight - element.clientHeight - hidden) };
-    });
+    const previous = baselineRef.current;
+    if (previous?.available === currentAvailable) {
+      return { available: currentAvailable, clip: Math.max(0, previous.clip - hidden) };
+    }
+    return { available: currentAvailable, clip: Math.max(0, element.scrollHeight - element.clientHeight - hidden) };
+  }, []);
+  const stageBaseline = useCallback((hidden: number) => {
+    if (pendingBaselineRef.current) return;
+    const next = computeBaseline(hidden);
+    if (!next) return;
+    pendingBaselineRef.current = next;
+    setPendingBaseline(next);
+  }, [computeBaseline]);
+  const commitBaseline = useCallback((hidden: number) => {
+    const next = pendingBaselineRef.current ?? computeBaseline(hidden);
+    pendingBaselineRef.current = undefined;
+    setPendingBaseline(undefined);
+    if (!next) return;
+    baselineRef.current = next;
+    setBaseline(next);
+  }, [computeBaseline]);
+  const cancelBaseline = useCallback(() => {
+    pendingBaselineRef.current = undefined;
+    setPendingBaseline(undefined);
+  }, []);
+  const resetBaseline = useCallback(() => {
+    pendingBaselineRef.current = undefined;
+    baselineRef.current = undefined;
+    setPendingBaseline(undefined);
+    setBaseline(undefined);
   }, []);
   const refresh = useCallback(() => setRevision(value => value + 1), []);
   useLayoutEffect(() => {
@@ -62,11 +92,14 @@ export function useSidebarSpace(upperRef: RefObject<HTMLDivElement | null> | und
     return () => observer.disconnect();
   }, [upperRef, owner]);
   const limit = Math.floor(available * 0.8);
-  const clip = baseline?.available === available ? baseline.clip : 0;
+  const activeBaseline = pendingBaseline ?? baseline;
+  const clip = activeBaseline?.available === available ? activeBaseline.clip : 0;
   const maxHeight = manualKeys.size && available
     ? `${Math.min(limit, contentHeight ? Math.max(0, contentHeight - clip) : limit)}px`
     : AUTOMATIC_MAX_HEIGHT;
-  const space = useMemo<SidebarSectionSpace>(() => ({ setManual, captureBaseline, refresh }), [setManual, captureBaseline, refresh]);
+  const space = useMemo<SidebarSectionSpace>(() => ({
+    setManual, stageBaseline, commitBaseline, cancelBaseline, resetBaseline, refresh,
+  }), [setManual, stageBaseline, commitBaseline, cancelBaseline, resetBaseline, refresh]);
   return { list, available, limit, maxHeight, space };
 }
 
@@ -95,11 +128,13 @@ export function useSidebarSectionSize(key: string, available: number, limit: num
   const [preview, setPreview] = useState<number>();
   const [measured, setMeasured] = useState(0);
   const [viewViewport, setViewViewport] = useState<HTMLDivElement | null>(null);
-  const drag = useRef<{ pointer: number; start: number; height: number } | null>(null);
+  const drag = useRef<{ pointer: number; start: number; height: number; hidden: number } | null>(null);
+  const sidebarSpace = space;
   const cancel = useCallback(() => {
     drag.current = null;
     setPreview(undefined);
-  }, []);
+    sidebarSpace?.cancelBaseline();
+  }, [sidebarSpace]);
   useLayoutEffect(() => {
     setRatio(readRatio(key));
     cancel();
@@ -111,7 +146,16 @@ export function useSidebarSectionSize(key: string, available: number, limit: num
   const current = height ?? clamp(measured);
   const autoHeight = height === undefined;
   const resizeStart = (element: HTMLDivElement) => height ?? clamp(visibleBodyHeight(element, viewportRef?.current));
-  const sidebarSpace = space;
+  const wasActive = useRef(false);
+  useLayoutEffect(() => {
+    if (active) {
+      wasActive.current = true;
+      return;
+    }
+    if (!wasActive.current) return;
+    wasActive.current = false;
+    sidebarSpace?.resetBaseline();
+  }, [active, sidebarSpace]);
   useLayoutEffect(() => {
     if (active && viewViewport && sidebarSpace) sidebarSpace.refresh();
   }, [active, height, sidebarSpace, viewViewport]);
@@ -142,14 +186,14 @@ export function useSidebarSectionSize(key: string, available: number, limit: num
     };
   }, [active, autoHeight, key, viewViewport, viewportRef, cancel]);
 
-  function commit(pixels?: number, captured = false) {
+  function commit(pixels?: number) {
     if (!available) return;
-    if (pixels !== undefined && !captured) {
+    if (pixels !== undefined) {
       const viewport = viewportRef?.current;
       const hidden = autoHeight && viewViewport && viewport
         ? Math.max(0, viewViewport.getBoundingClientRect().height - visibleBodyHeight(viewViewport, viewport))
         : 0;
-      sidebarSpace?.captureBaseline(hidden);
+      sidebarSpace?.commitBaseline(hidden);
     }
     const next = pixels === undefined ? undefined : clamp(pixels) / available;
     setRatio(next);
@@ -186,18 +230,19 @@ export function useSidebarSectionSize(key: string, available: number, limit: num
         const hidden = autoHeight && viewport
           ? Math.max(0, viewViewport.getBoundingClientRect().height - visibleBodyHeight(viewViewport, viewport))
           : 0;
-        sidebarSpace?.captureBaseline(hidden);
-        drag.current = { pointer: event.pointerId, start: event.clientY, height: resizeStart(viewViewport) };
+        drag.current = { pointer: event.pointerId, start: event.clientY, height: resizeStart(viewViewport), hidden };
       }}
       onPointerMove={event => {
         const origin = drag.current;
-        if (origin?.pointer === event.pointerId)
+        if (origin?.pointer === event.pointerId) {
+          if (origin.start !== event.clientY) sidebarSpace?.stageBaseline(origin.hidden);
           setPreview(origin.start === event.clientY ? undefined : clamp(origin.height + origin.start - event.clientY));
+        }
       }}
       onPointerUp={event => {
         const origin = drag.current;
         if (origin?.pointer !== event.pointerId) return;
-        if (origin.start !== event.clientY) commit(origin.height + origin.start - event.clientY, true);
+        if (origin.start !== event.clientY) commit(origin.height + origin.start - event.clientY);
         cancel();
       }}
       onPointerCancel={cancel} onLostPointerCapture={cancel}>

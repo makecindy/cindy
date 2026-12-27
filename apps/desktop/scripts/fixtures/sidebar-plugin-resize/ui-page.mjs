@@ -45,12 +45,34 @@ export default {
     'collapsed-sibling': { about: 'An in-flow collapsed header fits between two resized sections after the window grows', viewport: { width: 900, height: 900 } },
     'headers-overflow': { about: 'Collapsed headers preserve existing scrolling on first resize', viewport: { width: 900, height: 600 } },
     'stacked-overflow': { about: 'Sequential shrinks of siblings each return their space to the task list', viewport: { width: 900, height: 900 } },
+    'collapse-auto': { about: 'Collapsing an automatic sibling releases its old clipping', viewport: { width: 900, height: 900 } },
   },
   async check(page, ui) {
     const separator = page.getByRole('separator', { name: 'Weekly plan' });
     await separator.waitFor();
     const pageEl = page.locator('[data-plugin-page="summary"]');
     await pageEl.waitFor();
+    if (ui.case === 'collapse-auto') {
+      const details = page.locator('[data-plugin-page="details"]');
+      await details.waitFor();
+      const geometry = () => separator.evaluate(el => {
+        const list = el.closest('[data-sidebar-plugin-sections]');
+        return { height: list.clientHeight, content: list.scrollHeight };
+      });
+      await separator.press('ArrowDown');
+      assert.equal(Math.round((await pageEl.boundingBox()).height), 124);
+      await page.getByRole('button', { name: 'Plan details · Planner' }).click();
+      await details.evaluate(el => el.closest('aside').getAnimations({ subtree: true }).forEach(animation => animation.finish()));
+      await page.waitForFunction(() => {
+        const list = document.querySelector('[data-sidebar-plugin-sections]');
+        return list && list.clientHeight === list.scrollHeight;
+      });
+      const collapsed = await geometry();
+      assert.equal(collapsed.height, collapsed.content);
+      assert.ok(collapsed.height > 124);
+      assert.equal(Math.round((await pageEl.boundingBox()).height), 124);
+      return;
+    }
     if (ui.case === 'stacked-overflow') {
       const detailsSeparator = page.getByRole('separator', { name: 'Plan details' });
       const tallSeparator = page.getByRole('separator', { name: 'Plan totals' });
@@ -222,6 +244,13 @@ export default {
       await expectHeight(124);
       assert.equal(Math.round(await list()), Math.round(automatic - 8));
       assert.equal(Math.round((await details.boundingBox()).height), 420);
+      const detailsHandle = page.getByRole('separator', { name: 'Plan details' });
+      const idle = await detailsHandle.boundingBox();
+      await page.mouse.move(idle.x + idle.width / 2, idle.y + idle.height / 2);
+      await page.mouse.down();
+      assert.equal(Math.round(await list()), Math.round(automatic - 8));
+      await page.mouse.up();
+      assert.equal(Math.round(await list()), Math.round(automatic - 8));
       await separator.press('Enter');
       await expectHeight(132);
       assert.equal(await list(), automatic);
