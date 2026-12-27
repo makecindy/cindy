@@ -67,32 +67,35 @@ interface ToolEntries {
   readable: boolean;
 }
 
-function splitToolEntries(value: string, nestedScopes: boolean): ToolEntries {
-  const entries: string[] = [];
-  let entry = '';
+function validateEntries(parts: string[]): ToolEntries {
+  const written = parts.map((part) => part.trim().replace(/^["']|["']$/g, '')).filter(Boolean);
+  const entries = written.filter((entry) => TOOL_ENTRY.test(entry));
+  return { entries, readable: entries.length === written.length };
+}
+
+function splitOutsideScopes(text: string): ToolEntries {
+  const parts = [''];
   let depth = 0;
-  for (const char of value) {
+  for (const char of text) {
     if (depth === 0 && /[\s,]/.test(char)) {
-      entries.push(entry);
-      entry = '';
+      parts.push('');
       continue;
     }
-    entry += char;
-    if (char === '(') depth = nestedScopes ? depth + 1 : 1;
+    parts[parts.length - 1] += char;
+    if (char === '(') depth += 1;
     else if (char === ')' && depth > 0) depth -= 1;
   }
-  const written = [...entries, entry].filter(Boolean).map((text) => text.replace(/^(["'])(.*)\1$/, '$2'));
-  const valid = written.filter((candidate) => TOOL_ENTRY.test(candidate));
-  return { entries: valid, readable: depth === 0 && valid.length === written.length };
+  return depth === 0 ? validateEntries(parts) : { ...validateEntries(parts.slice(0, -1)), readable: false };
 }
 
 function readToolEntries(value: unknown): ToolEntries {
   if (value === null) return { entries: [], readable: true };
   if (typeof value !== 'string') return { entries: [], readable: false };
-  const flat = splitToolEntries(value, false);
-  if (flat.readable) return flat;
-  const nested = splitToolEntries(value, true);
-  return nested.readable ? nested : flat;
+  const readings = [splitOutsideScopes(value), validateEntries(value.split(','))];
+  return {
+    entries: [...new Set(readings.flatMap((reading) => reading.entries))],
+    readable: readings.some((reading) => reading.readable),
+  };
 }
 
 function readToolField(value: unknown): ToolEntries {

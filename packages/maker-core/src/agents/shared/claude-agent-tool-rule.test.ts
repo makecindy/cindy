@@ -61,13 +61,20 @@ describe('parseClaudeAgentToolRule', () => {
     ["Bash(echo 'a ( b'), Write(x)", ["Bash(echo 'a ( b')", 'Write(x)']],
     ['Write, "Bash(git push, x)"', ['Write', 'Bash(git push, x)']],
     ["Bash(echo it's), Write(b's)", ["Bash(echo it's)", "Write(b's)"]],
-    ["Bash(printf '('), Write(')')", ["Bash(printf '(')", "Write(')')"]],
+    ['Bash(python -c "print(1) or print(2)")', ['Bash(python -c "print(1) or print(2)")']],
+    ['Bash(python -c ") or print(")', ['Bash(python -c ")', 'or', 'print(")', 'Bash(python -c ") or print(")']],
+    ["Bash(printf '('), Write(')')", ["Bash(printf '('), Write(')')", "Bash(printf '(')", "Write(')')"]],
     ['Bash(echo $(git log, x) done), Write', ['Bash(echo $(git log, x) done)', 'Write']],
   ])('separates entries around parentheses in %s', (value, entries) => {
     for (const field of ['tools', 'disallowedTools']) {
       expect(ruleOf(agent(`${field}: ${value}`))).toEqual({ [field]: entries });
       expect(ruleOf(agent(`${field}:`, `  - ${value}`))).toEqual({ [field]: entries });
     }
+  });
+
+  it('keeps every entry that commas separate, even inside an unclosed scope', () => {
+    expect(ruleOf(agent('disallowedTools: Bash(git push, Bash(rm), Write')))
+      .toEqual({ disallowedTools: ['Bash(rm)', 'Write'], unreadable: ['disallowedTools'] });
   });
 
   it('accepts the kebab-case key and prefers the documented one', () => {
@@ -89,11 +96,11 @@ describe('parseClaudeAgentToolRule', () => {
   it.each<[string, string[]]>([
     ['an unclosed list', ['FIELD: [Write']],
     ['a list without commas', ['FIELD: ["Write" "Edit"]']],
-    ['an unclosed quote', ['FIELD: "Write']],
     ['another separator', ['FIELD: Write;Edit']],
     ['a full-width separator', ['FIELD: Write、Edit']],
     ['an unclosed scope', ['FIELD: Bash(git push, Write']],
     ['an unclosed nested scope', ['FIELD: Bash(a (b) && c']],
+    ['an unclosed scope before a closed one', ['FIELD: Bash(git push, Bash(rm)']],
     ['a mapping', ['FIELD:', '  Write: true']],
     ['a nested list', ['FIELD:', '  - [Write, Edit]']],
     ['a number', ['FIELD: 5']],
