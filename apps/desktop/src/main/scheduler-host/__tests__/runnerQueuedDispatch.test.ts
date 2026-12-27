@@ -16,7 +16,7 @@ import * as scheduleGrants from '../feishuDeliveryStore';
 import { createScheduleReplyOriginFiles } from '../replyOriginFilesCore';
 import { Scheduler, ScheduleQueueInterruptedError } from '@cindy/maker-scheduler';
 import { CODEX_MODEL_ACCESS_DENIED_MESSAGE } from '@cindy/maker-shared/model-access-error';
-import { scheduleFailureMessageKey } from '@cindy/maker-shared/schedule-model';
+import { isScheduleFailureSupersededBySession, scheduleFailureMessageKey } from '@cindy/maker-shared/schedule-model';
 import type { PluginEngineView } from '../../../shared/pluginEngines';
 import { admitPluginEngineSwitchTarget } from '../../maker-ipc/pluginEngineSessionAdmission';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
@@ -3946,6 +3946,10 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(failed.errorMsg).toBe((pending ? 'scheduled task auto-resume failed: ' : '') +
       CODEX_MODEL_ACCESS_DENIED_MESSAGE + ' (HTTP 403)');
     expect(scheduleFailureMessageKey({ ...failed, runId: failed.id })).toBe('modelAccessDenied');
+    const finishedAt = failed.finishedAt!;
+    const nextTurn = { activeTurnStartedAt: finishedAt + 20, lastTurnEndedAt: finishedAt + 30 };
+    expect(isScheduleFailureSupersededBySession(failed, { ...nextTurn, hasErrorTail: true })).toBe(false);
+    expect(isScheduleFailureSupersededBySession(failed, { ...nextTurn, hasErrorTail: false })).toBe(true);
   });
 
   it.each([false, true])('retains provider failure details with auto-resume pending=%s', async (pending) => {

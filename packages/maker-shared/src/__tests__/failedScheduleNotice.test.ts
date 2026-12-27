@@ -381,6 +381,11 @@ describe('historical schedule failure notice', () => {
     expect(scheduleFailureMessageKey({ ...run, errorMsg })).toBe('modelAccessDenied');
     expect(scheduleFailureMessageKey({ ...failed, failureKind: 'precheck' })).toBe('precheck');
     expect(classifyScheduleFailureReason({ ...failed, preRunBlocked: true }).category).toBe('precheck');
+    const latestFailedRun = { ...failed, finishedAt: 200 };
+    expect(shouldShowFailedScheduleNotice({ ...visible, latestFailedRun })).toBe(true);
+    expect(shouldShowFailedScheduleNotice({
+      ...visible, latestFailedRun, activeTurnStartedAt: 220, lastTurnEndedAt: 230,
+    })).toBe(false);
   });
 
   it('localizes Codex model access denial in mobile automation run details', () => {

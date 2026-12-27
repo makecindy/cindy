@@ -844,6 +844,8 @@ export function isPersistentScheduleExecutionBlocker(message?: string): boolean 
   if (SCHEDULE_ROUTE_UNAVAILABLE_RE.test(detail)) return true;
   if (BOUND_PLUGIN_ENGINE_REFUSAL_RE.test(detail)) return true;
   if (isAcpSignInRequiredStartupError(detail)) return true;
+  // Codex 在派发后收到模型访问拒绝时也会使用模型选择错误码，后续成功轮次可以消除这类告警。
+  if (isCodexModelAccessDeniedMessage(detail)) return false;
   const code = parseAgentErrorCode(detail)?.code;
   return Boolean(code && PERSISTENT_SCHEDULE_EXECUTION_ERROR_CODES.has(code));
 }
