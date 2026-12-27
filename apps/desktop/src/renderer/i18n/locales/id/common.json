@@ -616,6 +616,7 @@
       "modelUnavailable": "Model tidak tersedia"
     },
     "memberTokenLimit": {
+      "repairOwner": "Batas tersimpan tidak dapat dibaca. Masukkan batas baru atau hapus centang untuk menghapus batas, lalu simpan.",
       "menuItem": "Batas penggunaan",
       "title": "Batas penggunaan",
       "description": "Atur batas maksimum token untuk {{name}} selama 30 hari kalender terakhir. Tanpa batas secara default. Hanya menghitung token input + output (tidak termasuk cache), tidak memengaruhi penggunaan Anda sendiri, dan berlaku juga untuk panggilan bagikan ulang dari orang ini.",
@@ -3575,6 +3576,9 @@
         "dialogueDirectoryTitle": "Ruang kerja obrolan",
         "dialogueDirectoryDescription": "Hanya untuk tugas baru, berkas yang sudah ada tetap di lokasinya.",
         "engineRoot": "Folder unduhan Claude Code dan Codex",
+        "localEngine": "Pilih .exe lokal",
+        "managedEngine": "Gunakan versi terkelola",
+        "localEngineError": "Mesin tidak dapat diverifikasi. Di Pengaturan → Tentang, pilih kembali .exe yang kompatibel atau gunakan versi terkelola.",
         "engineRootHint": "Perubahan berlaku setelah mulai ulang. File yang ada tetap di tempatnya.",
         "engineRootUnavailable": "Mesin atau foldernya tidak dapat diverifikasi. Sambungkan kembali drive atau ubah folder di Pengaturan → Tentang, lalu mulai ulang aplikasi.",
         "engineRootError": "Folder ini tidak dapat digunakan. Pilih folder kosong yang dapat ditulisi.",
@@ -7046,7 +7050,9 @@
         "lowest": "Terendah"
       },
       "capThreads": "Batasi paralelisme toolchain",
-      "capThreadsHint": "Menyuntikkan variabel lingkungan seperti VITEST_MAX_FORKS dan MAKEFLAGS agar satu perintah pengujian atau build tidak menghabiskan semua inti CPU; hanya berlaku untuk Agent yang baru dimulai, dan variabel dengan nama sama yang kamu setel sendiri tidak akan ditimpa."
+      "capThreadsHint": "Menyuntikkan variabel lingkungan seperti VITEST_MAX_FORKS dan MAKEFLAGS agar satu perintah pengujian atau build tidak menghabiskan semua inti CPU; hanya berlaku untuk Agent yang baru dimulai, dan variabel dengan nama sama yang kamu setel sendiri tidak akan ditimpa.",
+      "delegationDepth": "Batas kedalaman delegasi",
+      "delegationDepthHint": "Jumlah maksimum delegasi tugas bertingkat sepanjang rantai sumber. Bawaan 4; 0 menonaktifkan pemeriksaan kedalaman (batas konkurensi dan frekuensi tetap berlaku). Perubahan langsung berlaku."
     },
     "piPackages": {
       "title": "Ekstensi Pi",
@@ -8877,7 +8883,7 @@
       "title": "Tautan perangkat",
       "description": "Perangkat yang masuk dengan akun Feishu yang sama bisa saling menemukan; setelah “Izinkan kontrol” diaktifkan, perangkatmu yang lain bisa mengendalikan {{appName}} di komputer ini dari jarak jauh.",
       "allowControl": "Izinkan perangkat dengan akun sama mengendalikan komputer ini",
-      "allowControlHint": "Pengaturan ini disimpan di komputer ini dan tidak berubah saat kamu berganti akun. Jika diaktifkan, perangkat lain di akun saat ini bisa mengendalikan komputer ini tanpa konfirmasi tiap kali; di komputer ini akan muncul indikator kontrol jarak jauh, dan kamu bisa memutusnya kapan saja.",
+      "allowControlHint": "Pengaturan ini disimpan di komputer ini secara terpisah untuk setiap akun. Jika diaktifkan, perangkat lain di akun saat ini bisa mengendalikan komputer ini tanpa konfirmasi tiap kali; di komputer ini akan muncul indikator kontrol jarak jauh, dan kamu bisa memutusnya kapan saja.",
       "keepAwake": "Jaga komputer tetap bangun",
       "linkStatus": {
         "stopped": "Tidak tersambung",
@@ -11203,7 +11209,8 @@
             "composer_completion": "pelengkapan input",
             "composer_attachment": "aksi lampiran",
             "sidebar_section": "bagian sidebar",
-            "window_titlebar": "bar judul jendela"
+            "window_titlebar": "bar judul jendela",
+            "message_selection": "pilihan dalam balasan AI"
           },
           "kinds": {
             "button": "tombol",
@@ -11692,6 +11699,7 @@
         "retry": "Coba lagi",
         "readFailed": "Tidak dapat membaca Plugin. Coba lagi.",
         "unknown": "Hasil operasi belum terkonfirmasi. Kamu bisa memeriksa hasil operasi aslinya.",
+        "receiptLost": "Hasil operasi tidak diketahui. Periksa status saat ini.",
         "success": "Operasi selesai di komputer tujuan.",
         "cancelled": "Dibatalkan.",
         "actionFailed": "Operasi gagal. Muat ulang daftar lalu coba lagi.",
@@ -14773,7 +14781,7 @@
   },
   "update": {
     "banner": {
-      "title": "Sudah diperbarui ke {{version}}",
+      "title": "Versi {{version}} siap",
       "subtitle": "Mulai ulang untuk menerapkan",
       "nativeBuildTitle": "Versi Apple silicon sudah siap",
       "nativeBuildSubtitle": "Mulai ulang untuk beralih; tugas dan pengaturan tetap tersimpan",
@@ -15824,9 +15832,9 @@
         "allowMemberInvites": "Izinkan semua anggota mengundang teman",
         "allowMemberInvitesHint": "Saat aktif, semua anggota yang sudah bergabung bisa mengundang teman. Hanya pemilik grup dan admin yang bisa mengubahnya.",
         "allowMemberMentionAll": "Izinkan semua anggota @everyone",
-        "allowMemberMentionAllHint": "Saat aktif, semua anggota bisa @everyone; saat mati, hanya pemilik grup dan admin. Hanya pemilik grup dan admin yang bisa mengubah ini.",
+        "allowMemberMentionAllHint": "@Semua orang hanya menyebut anggota manusia. Saat aktif, semua anggota bisa @Semua orang; saat mati, hanya pemilik grup dan admin. Hanya pemilik grup dan admin yang bisa mengubah ini.",
         "allowMentionAllBots": "Izinkan @semua Rekan",
-        "allowMentionAllBotsHint": "Hanya pemilik grup yang bisa mengubah ini. Semua Rekan mungkin membalas, jadi hati-hati di grup besar. Sakelar ini tidak memengaruhi balasan AI atas namamu."
+        "allowMentionAllBotsHint": "Setelah diaktifkan, kamu bisa memilih “Semua Rekan” secara terpisah di menu @ pada kolom pesan. Hanya pemilik grup yang bisa mengubah ini. Semua Rekan mungkin membalas, jadi hati-hati di grup besar. Sakelar ini tidak memengaruhi balasan AI atas namamu."
       },
       "errors": {
         "memberLimit": "Satu grup butuh 2–6 Rekan",
@@ -17983,6 +17991,7 @@
           "previewTruncated": "…(dipotong)",
           "choiceReceived": "Pilihanmu sudah diterima.",
           "allowedSession": "✅ Diizinkan (tugas ini)",
+          "allowedAlways": "✅ Diizinkan (selalu)",
           "allowedOnce": "✅ Diizinkan (hanya kali ini)",
           "expired": "⌛ Konfirmasi ini sudah tidak berlaku",
           "denied": "❌ Ditolak",
@@ -19003,6 +19012,10 @@
       "remoteLoadFailed": "Tidak bisa memuat model dari perangkat jarak jauh. Periksa koneksi lalu coba lagi.",
       "remoteLoadFailedShort": "Gagal memuat model",
       "retryRemoteModels": "Muat ulang model",
+      "remoteBusy": "Komputer itu sedang sibuk. Cindy akan memuat ulang model secara otomatis.",
+      "remoteSendWaiting": "Menunggu model dari komputer itu. Pesanmu akan terkirim setelah model dimuat.",
+      "remoteSendWaitingCancel": "Batalkan pengiriman otomatis",
+      "remoteSendWaitTimedOut": "Komputer itu belum merespons. Pesanmu masih ada di kotak input dan bisa dikirim nanti.",
       "remoteEmpty": "Perangkat ini tidak punya model yang tersedia",
       "effortLabel": "Tingkat penalaran",
       "viewAvailableEngines": "Lihat engine yang tersedia untuk model ini…",
@@ -19501,6 +19514,7 @@
       "steerNotSent": "Tidak terkirim. Penyisipan pesan sementara tidak tersedia; drafmu tetap disimpan",
       "credentialSwitchApplied": "Pengalihan sumber model sudah berlaku.",
       "credentialSwitchFailed": "Pengalihan sumber model gagal. Pilih model lagi.",
+      "sharedAntigravityMemoryHint": "Antigravity yang dibagikan tidak otomatis mengakses memori proyek di komputer ini. Untuk menggunakannya, beralihlah ke model lokal yang mendukung memori Cindy.",
       "credentialSwitchKeptSettings": "Pergantian kali ini tidak selesai; tugas tetap memakai pengaturan sebelumnya.",
       "modelSwitchContextGuard": {
         "warnToast": "Percakapan ini sudah memakai {{used}}, sekitar {{pct}}% dari kapasitas model baru ({{total}})",
@@ -20482,6 +20496,7 @@
       "byokPluginBindingRemoved": "Administrator menonaktifkan mesin plugin ini untuk model tersebut. Pilih model lain untuk melanjutkan.",
       "acpModelNotOffered": "Mesin plugin tidak menyediakan model yang dipilih saat dimulai.",
       "piModelUnavailable": "Model yang dipilih saat ini tidak ada di katalog model Pi. Pilih model lain, lalu coba lagi.",
+      "modelToolsUnsupported": "Model ini tidak mendukung pemanggilan alat. Beralihlah ke model yang mendukungnya, lalu coba lagi.",
       "turnPolicyUnsupported": "Mesin ini tidak mendukung konfirmasi izin per pesan yang diperlukan obrolan ini. Pilih mesin lain seperti Codex, lalu kirim ulang dari obrolan asal.",
       "chooseAnotherModel": "Pilih model lain",
       "imageOmitted": "Gambar “{{name}}” dilewati karena rusak. Teks Anda tetap disertakan. Kirim gambar lain jika perlu.",
@@ -20594,6 +20609,7 @@
       "attachmentSourceUnavailable": "Ada lampiran yang tidak lagi tersedia",
       "attachmentSourceUnavailableRecovery": "Hapus atau tambahkan kembali lampiran tersebut, lalu kirim pesan.",
       "workdirMissing": "Direktori kerja tugas ini sudah tidak ada, sehingga pesanmu tidak terkirim.",
+      "checkoutMissingObject": "Git tidak dapat membaca objek yang diperlukan untuk checkout. Unduh objek yang hilang ke repositori lokal lalu coba lagi.",
       "workdirMissingQueuedRecovery": "Pesanmu masih tersimpan. Pulihkan direktori lalu pilih Coba lagi untuk mengirimnya apa adanya, atau mulai tugas baru untuk melanjutkan.",
       "workdirMissingRecovery": "Pulihkan direktori sebelum mencoba lagi, atau mulai tugas baru untuk melanjutkan.",
       "attachmentAccessDeniedRecovery": "Simpan berkas ke “Unduhan” atau folder lain yang bisa diakses, hapus lampiran asli, lalu tambahkan salinannya lewat tombol lampiran sebelum mengirim lagi.",
@@ -21533,6 +21549,7 @@
       "REMOTE_AGENT_RESUME_REJECTED": "Komputer yang menjalankan model tidak bisa melanjutkan tugas ini. Buat tugas baru dari daftar tugas dan salin isi yang perlu dilanjutkan. Tugas asli dan pesan yang mengantre tetap disimpan.",
       "REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED": "Permintaan jarak jauh dijeda oleh batas penggunaan 30 hari penyedia ini. Periksa penggunaan di Remote & Sharing, naikkan atau nonaktifkan batasnya, lalu kirim ulang pesan.",
       "REMOTE_AGENT_MEMBER_BUDGET_PAUSED": "Model ini sudah mencapai batas porsi model yang ditetapkan pemiliknya. Pilih model lain yang tersedia untuk melanjutkan.",
+      "REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED": "Penyedia bersama ini telah mencapai batas penggunaan 30 hari yang ditetapkan pembagi. Beralih ke penyedia lain atau minta pembagi menyesuaikan batas.",
       "REMOTE_AGENT_PROVIDER_NOT_ALLOWED": "Komputer itu belum membuka penyedia atau model yang dipilih untukmu. Jika itu komputermu sendiri, aktifkan “Izinkan komputer lain memakai model komputer ini” di pengaturan Koneksi Jarak Jauh-nya; jika orang lain membagikannya, minta mereka menyesuaikan akses di Remote & Sharing. Atau pilih model lain.",
       "REMOTE_AGENT_FORK_FAILED": "Komputer yang menjalankan Agent tidak dapat memulai tugas baru dari sini. Coba lagi, atau coba dengan pesan lain.",
       "REMOTE_AGENT_SHARE_PAUSED": "Pemilik sudah menjeda pembagian ini untukmu, jadi model tersebut tidak dapat dipakai sampai dilanjutkan. Beralih ke model lain untuk melanjutkan.",
@@ -25972,6 +25989,9 @@
       "toolUseLoopDetectedConsecutiveWithCount": "Model memanggil tool yang sama {{count}} kali, jadi Cindy menghentikan giliran ini untuk menghindari perulangan tanpa henti. Kirim pesan baru untuk melanjutkan.",
       "toolUseLoopDetectedPingPongWithCount": "Model berputar di antara beberapa panggilan tool, jadi Cindy menghentikan giliran ini setelah mendeteksi {{count}} panggilan. Kirim pesan baru untuk melanjutkan.",
       "toolUseLoopDetectedRotationWithCount": "Model terus bergantian memanggil beberapa tool, jadi Cindy menghentikan giliran ini setelah mendeteksi {{count}} panggilan. Kirim pesan baru untuk melanjutkan.",
+      "toolUseLoopDetectedDetailTool": "Alat yang gagal: {{tool}}",
+      "toolUseLoopDetectedDetailCode": "Kode kesalahan: {{code}}",
+      "toolUseLoopDetectedDetailMissing": "Parameter yang hilang: {{keys}}",
       "credentialSaveFailed": "Kredensial Bot tidak dapat disimpan. Coba lagi."
     },
     "validation": {
@@ -29314,7 +29334,7 @@
       "mergeDescription": "Semua akun penyedia ini pindah ke penyedia tujuan, dan penyedia ini tidak lagi muncul di daftar penyedia atau untuk tugas baru. Tugas yang ada tetap memakai akun aslinya.",
       "mergeConfirm": "Gabungkan",
       "deleteTitle": "Hapus {{name}}?",
-      "deleteDescription": "Cindy tidak lagi memakai akun di penyedia ini. Login CLI dan riwayat obrolan akun ini di komputer ini tetap disimpan.",
+      "deleteDescription": "Cindy tidak lagi memakai akun di penyedia ini. Login CLI dan riwayat obrolan akun ini di komputer ini tetap disimpan. Kunci API yang digabungkan ke penyedia ini akan kembali menjadi penyedia sendiri.",
       "deleteConfirm": "Hapus",
       "deleteInUse": "Ada tugas yang memakai akun penyedia ini. Hapus setelah tugasnya selesai.",
       "signInQuestion": "Akun baru mau ditaruh di mana?",

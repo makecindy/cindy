@@ -719,6 +719,7 @@ const fanOutGhostFormDismissed = createIpcFanOut('ghosts:form-dismissed');
 const fanOutGhostModelPickerRequest = createIpcFanOut('ghosts:model-picker:request');
 const fanOutGhostModelPickerDismissed = createIpcFanOut('ghosts:model-picker:dismissed');
 const fanOutForgeOidcInstallConfirmRequest = createIpcFanOut('forge-oidc-install:confirm-request');
+const fanOutForgeOidcInstallConfirmDismissed = createIpcFanOut('forge-oidc-install:confirm-dismissed');
 const fanOutGhostInstallConsentRequest = createIpcFanOut('ghosts:install-consent:request');
 const fanOutGhostInstallConsentDismissed = createIpcFanOut('ghosts:install-consent:dismissed');
 const fanOutGhostPreviewOpen = createIpcFanOut('ghosts:preview-open');
@@ -1695,6 +1696,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     resolveForm: (requestId: string, answer: import('../shared/ghostForm').GhostFormAnswer): Promise<{ handled: boolean }> =>
       ipcRenderer.invoke('ghosts:form:resolve', { requestId, answer }),
     onForgeOidcInstallConfirmRequest: fanOutForgeOidcInstallConfirmRequest,
+    onForgeOidcInstallConfirmDismissed: fanOutForgeOidcInstallConfirmDismissed,
     resolveForgeOidcInstallConfirm: (
       requestId: string,
       confirmed: boolean,
@@ -4923,6 +4925,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('buddy-workspace:reset'),
   },
   engineRoot: {
+    source: (kind: 'claude-code' | 'codex', action: 'get' | 'choose' | 'reset'): Promise<{ path: string; invalid: boolean }> =>
+      ipcRenderer.invoke('engine-root:source', kind, action),
     get: (): Promise<string> => ipcRenderer.invoke('engine-root:get'),
     choose: (): Promise<string> => ipcRenderer.invoke('engine-root:choose'),
     reset: (): Promise<string> => ipcRenderer.invoke('engine-root:reset'),
@@ -7586,6 +7590,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         sessionId?: string;
         allowManagedPiPackagePreview?: boolean;
         forceReload?: boolean;
+        paletteRefreshId?: string;
       } = {},
     ): Promise<{
       success: boolean;
@@ -7600,6 +7605,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         workingDir?: string;
         remoteHostId?: string;
         forceReload?: boolean;
+        paletteRefreshId?: string;
         sessionId?: string;
       },
     ): Promise<{

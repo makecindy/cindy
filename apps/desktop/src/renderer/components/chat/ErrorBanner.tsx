@@ -6,6 +6,9 @@ import { localizeOutputLimit } from './outputLimitI18n';
 import { type OutputLimitDetails } from '@cindy/maker-shared';
 import { isMemberBudgetPaused, isMemberTokenLimitPaused } from '../../../shared/providerShareBudget';
 import { isSourceRouteProviderId } from '../../../shared/modelGroups';
+import { usageModelSelection } from '../../../shared/usageModelLabel';
+import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { rememberFailedToolModel } from '@/lib/toolFailureRecovery';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import { remoteAgentLimitErrorKey } from '../../../shared/remoteAgentLimits';
 import { sharedTaskRecoveryFor } from '../../../shared/sharedTaskRecovery';
@@ -82,13 +85,13 @@ import { isOverloadErrorMessage, parseOverloadRetryProgress } from '@/utils/over
 import {
   isStreamInterruptedErrorMessage,
 } from '@/utils/streamInterruptError';
-import { providerLimitFromMessage } from '@/utils/quotaError';
+import { providerLimitFromMessage, providerRateLimitText } from '@/utils/quotaError';
 import { parseUpstreamStatusError } from '@/utils/upstreamStatusError';
 import { parseTerminalRateLimitRetryProgress } from '@/utils/rateLimitRetry';
 import type { UsageLimitRecoveryHint } from '@/lib/usageLimitRecovery';
-import { errorReasonI18nKey as resolveErrorReasonI18nKey, isInputLimitGuidance, localizeReconnectStall, localizeSafetyRefusal } from './errorReasonI18n';
+import { errorReasonI18nKey as resolveErrorReasonI18nKey, isInputLimitGuidance, localizeReconnectStall, localizeSafetyRefusal, requiresDifferentModel } from './errorReasonI18n';
 import { isCodexSharedAuthLinkUnavailableError } from '../../../shared/codexAuthReason';
-import { getToolLoopI18nKey } from './toolLoopI18n';
+import { getToolLoopFailureDetails, getToolLoopI18nKey } from './toolLoopI18n';
 import {
   CLAUDE_GATEWAY_OPUS_PLAN_MISMATCH_REASON,
   CLAUDE_SUBSCRIPTION_OPUS_PLAN_MISMATCH_REASON,
@@ -100,8 +103,10 @@ import {
 } from '../../../shared/inputError';
 import type { ToolLoopErrorDetails } from '@cindy/maker-core';
 import type { ErrorDiagnosisSource } from '@/lib/errorDiagnosisPrompt';
+import type { AgentSwitchIntentRecord } from '@/lib/makerChatStore';
 
 export interface ErrorRecoverySwitchOffer { label: string; onSwitch: () => Promise<boolean> }
+export type PendingModelSwitch = Pick<AgentSwitchIntentRecord, 'model' | 'preparation'>;
 
 interface ErrorBannerProps {
   onReselectFailedModel?: () => void;
@@ -109,6 +114,8 @@ interface ErrorBannerProps {
   modelSwitchedSinceRefusal?: boolean;
   onChooseComputer?: () => void;
   error: string;
+  failureId?: string;
+  pendingModelSwitch?: PendingModelSwitch | null;
   savedInterruptedReply?: boolean;
   retryAsContinuation?: boolean;
   errorReason?: string | null;
@@ -169,12 +176,32 @@ function OpenAiConnectionSettingsAction({ providerId }: { providerId: string }) 
   );
 }
 
+function useToolFailureModelChanged(
+  failureId: string | undefined,
+  modelId: string | undefined,
+  pendingModelSwitch?: PendingModelSwitch | null,
+) {
+  const model = failureId && modelId ? usageModelSelection(modelId).servingUsageId : '';
+  const owner = getDataOwnerGeneration();
+  const [failed, setFailed] = useState<{ owner: typeof owner; id: string; model: string } | null>(null);
+  useEffect(() => {
+    if (!failureId || !model) return;
+    const original = rememberFailedToolModel(owner, failureId, model);
+    setFailed({ owner, id: failureId, model: original });
+  }, [owner, failureId, model]);
+  if (!failed || failed.owner !== owner || failed.id !== failureId || pendingModelSwitch?.preparation) return false;
+  const selectedModel = pendingModelSwitch ? usageModelSelection(pendingModelSwitch.model).servingUsageId : model;
+  return !!selectedModel && failed.model !== selectedModel;
+}
+
 export function ErrorBanner({
   onReselectFailedModel,
   onSwitchModelAndRetry,
   modelSwitchedSinceRefusal = false,
   onChooseComputer,
   error,
+  failureId,
+  pendingModelSwitch,
   savedInterruptedReply,
   retryAsContinuation,
   errorReason,
@@ -404,7 +431,13 @@ export function ErrorBanner({
   const upstreamStatusError = !isProviderSafetyRefusal ? parseUpstreamStatusError(error) : null;
   const showSavedInterruptedReply = savedInterruptedReply && !isRecoverable && !isProviderSafetyRefusal;
   const continueSavedReply = showSavedInterruptedReply && retryAsContinuation;
-  const errorReasonI18nKey = resolveErrorReasonI18nKey(errorReason, error);
+  const reasonKey = resolveErrorReasonI18nKey(errorReason, error);
+  const toolModelChanged = useToolFailureModelChanged(
+    reasonKey === 'chat.errorBanner.modelToolsUnsupported' ? failureId : undefined,
+    modelId,
+    pendingModelSwitch,
+  );
+  const errorReasonI18nKey = toolModelChanged ? 'chat.errorBanner.replyFailed' : reasonKey;
   const mediaLimit = errorReasonI18nKey === 'chat.errorBanner.acpInlineMediaLimit';
   const continueWithText = mediaLimit && agentKind === 'acp' && isLocalAuthSession && sessionSource === 'desktop'
     && !window.electronAPI?.hostClientMode && !isRecoverable && !inputNotDispatched && !queuedSendRecovery && !!onContinueAfterError;
@@ -418,6 +451,8 @@ export function ErrorBanner({
       : undefined;
   const toolLoopI18nKey =
     errorReason === 'tool_use_loop_detected' ? getToolLoopI18nKey(toolLoop) : undefined;
+  const toolLoopFailureDetails =
+    errorReason === 'tool_use_loop_detected' ? getToolLoopFailureDetails(toolLoop, t) : undefined;
   const localizedReasonError =
     errorReason === 'output-limit'
       ? localizeOutputLimit(t, outputLimit)
@@ -435,12 +470,12 @@ export function ErrorBanner({
   const companionModelRequired = ipcRefusal?.code === 'PRECONDITION_FAILED'
     && ipcRefusal.message.replace(/^\[PRECONDITION_FAILED\]\s*/, '').trim() === '请先选择已开启的伙伴模型';
   const byokBindingRemoved = errorReason === ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON;
-  const turnPolicyUnsupported = errorReasonI18nKey === 'chat.errorBanner.turnPolicyUnsupported';
+  const modelChangeRequired = requiresDifferentModel(errorReasonI18nKey);
   const acpModelNotOffered = agentKind === 'acp' && inputNotDispatched && !isRecoverable
     && isAcpModelNotOfferedStartupError(error);
   const piModelUnavailable = agentKind === 'pi' && inputNotDispatched && !isRecoverable
     && isPiModelUnavailableStartupError(error);
-  const reselectRequired = windowRefused || companionModelRequired || byokBindingRemoved || turnPolicyUnsupported;
+  const reselectRequired = windowRefused || companionModelRequired || byokBindingRemoved || modelChangeRequired;
   const reselectModel = reselectRequired || usageUnknown || acpModelNotOffered || piModelUnavailable ? onReselectFailedModel : undefined;
   const preconditionMessage = ipcRefusal?.code === 'PRECONDITION_FAILED' ? ipcRefusal.message : undefined;
   const isRemoteResumeRejected = isRemoteAgentResumeRejectedError(error);
@@ -509,7 +544,7 @@ export function ErrorBanner({
   });
   const safetyRefusalNeedsModelSwitch = isProviderSafetyRefusal && !modelSwitchedSinceRefusal;
   const blockMediaRetry = mediaLimit && (!agentKind || agentKind === 'acp') && !continueWithText;
-  const hideRetryBase = blockMediaRetry || isAttachmentSourceUnavailable || turnPolicyUnsupported || byokBindingRemoved || (reselectRequired && !!reselectModel) ||
+  const hideRetryBase = blockMediaRetry || isAttachmentSourceUnavailable || modelChangeRequired || byokBindingRemoved || (reselectRequired && !!reselectModel) ||
     remoteErrorCode === 'REMOTE_AGENT_RESUME_UNAVAILABLE' || remoteErrorCode === 'REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED' ||
     isMemberBudgetPaused(error) || isMemberTokenLimitPaused(error) ||
     isRemoteResumeRejected ||
@@ -817,7 +852,7 @@ export function ErrorBanner({
           maxAttempts: terminalRateLimitRetryProgress.maxAttempts,
         });
   } else if (providerLimit === 'RATE_LIMITED') {
-    displayError = t('providerError.RATE_LIMITED');
+    displayError = providerRateLimitText(t, usageLimitResetAt);
     hasSpecialGuidance = false;
   } else if (agentKind === 'pi' && /pi ssh transport closed|ssh channel closed/.test(error)) {
     displayError = t('chat.errorBanner.piTransportClosed');
@@ -916,6 +951,9 @@ export function ErrorBanner({
         displayError = t(hasInvalidMcpTransport || hasMissingResumeProvider
           ? 'chat.errorBanner.messageNotSent' : 'newChat.pendingQueue.queued');
         showQueuedSendRecovery = true;
+      } else if (!localizedReasonError && preconditionMessage?.replace(/^\[PRECONDITION_FAILED\]\s*/, '').trim()
+        === '工作区检出未完成，已停止本轮任务。Git 无法读取检出所需的对象，请先补全本地仓库再重试。如果使用了部分克隆，请确认目标分支的文件内容已下载到本地') {
+        displayError = t('chat.errorBanner.checkoutMissingObject');
       } else {
         displayError = localizedReasonError ?? t(inputNotDispatched && !isRecoverable
           ? 'chat.errorBanner.messageNotSent'
@@ -1130,7 +1168,9 @@ export function ErrorBanner({
                 : !pluginManagedSignIn && renderProviderErrorExplanation(error, displayError, t)
       }
       explain={!isAttachmentAccessDenied ? explain : undefined}
-      details={!isAttachmentSourceUnavailable && !pluginManagedSignIn && canShowErrorDetails && preconditionMessage !== displayError ? preconditionMessage ?? error : undefined}
+      details={!isAttachmentSourceUnavailable && !pluginManagedSignIn && canShowErrorDetails && preconditionMessage !== displayError
+        ? toolLoopFailureDetails ?? preconditionMessage ?? error
+        : undefined}
       onDiagnose={
         onDiagnose && !pluginManagedSignIn
           ? () => onDiagnose({ message: displayError, details: error, reason: errorReason })
@@ -1159,7 +1199,7 @@ export function ErrorBanner({
           {pluginEngineSignInKey && <PluginEngineSignInAction engineKey={pluginEngineSignInKey} pluginInstanceId={pluginManagedSignIn?.ghostId} />}
           {reselectModel && (
             <Button size="sm" compact type="button" onClick={reselectModel}>
-              {t(byokBindingRemoved || turnPolicyUnsupported || acpModelNotOffered || piModelUnavailable ? 'chat.errorBanner.chooseAnotherModel' : 'chat.forkRecovery.selectModel')}
+              {t(byokBindingRemoved || modelChangeRequired || acpModelNotOffered || piModelUnavailable ? 'chat.errorBanner.chooseAnotherModel' : 'chat.forkRecovery.selectModel')}
             </Button>
           )}
           {sharedRecoveryReason && onChooseComputer && !isRecoverable && (

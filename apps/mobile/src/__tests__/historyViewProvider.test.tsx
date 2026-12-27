@@ -1144,6 +1144,7 @@ describe('Provider device roster reads', () => {
       const roster = await context.readDeviceList({ fresh: true });
       expect(roster.devices).toEqual([device]);
       expect(roster.partial).toBe('partial' in source ? true : undefined);
+      expect(roster.encryptedOnly).toBe('encryptedOnly' in source ? true : undefined);
       expect(roster.accountDirectory).toBe(accountDirectory);
     });
   });
@@ -3084,6 +3085,116 @@ describe('goal status recovery', () => {
     await reconnect();
     expect(remoteSessionStore.getGoalStatus(sessionId)).toBeNull();
     expectRecovered();
+  });
+
+  it('recovers the link before checking cached goal refusal so an upgraded computer succeeds', async () => {
+    const read = vi.fn<() => ReturnType<DeviceLinkClient['invoke']>>()
+      .mockResolvedValueOnce(refusal).mockResolvedValue({ ok: true, result: goal });
+    const reconnect = await subscribe('host', read);
+    await reconnect();
+    expect(read).toHaveBeenCalledTimes(1);
+
+    const client = transport.clients[0];
+    let recovering = true;
+    client.needsLinkRecovery = id => id === 'host' && recovering;
+    client.openLink.mockImplementation(async () => {
+      recovering = false;
+      return accepted(supported);
+    });
+    await expect(maker.goal.getStatus(sessionId)).rejects.toMatchObject({ code: 'CHANNEL_NOT_ALLOWED' });
+    expect(read).toHaveBeenCalledTimes(1);
+
+    recovering = true;
+    client.openLink.mockImplementation(async () => {
+      recovering = false;
+      return { ...accepted(supported), allowlistHash: 'upgraded' };
+    });
+    await expect(maker.goal.getStatus(sessionId)).resolves.toEqual(goal);
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it('waits for an in-flight openLink before rejecting a page goal read with a stale refusal', async () => {
+    const read = vi.fn<() => ReturnType<DeviceLinkClient['invoke']>>()
+      .mockResolvedValueOnce(refusal).mockResolvedValue({ ok: true, result: goal });
+    const reconnect = await subscribe('host', read);
+    await reconnect();
+    expect(read).toHaveBeenCalledTimes(1);
+
+    const client = transport.clients[0];
+    let resolveOpen!: (value: LinkAcceptPayload) => void;
+    const pendingOpen = new Promise<LinkAcceptPayload>(resolve => { resolveOpen = resolve; });
+    client.openLink.mockReturnValueOnce(pendingOpen);
+    const reopen = context.reopenLink('host');
+    const goalRead = maker.goal.getStatus(sessionId).catch(error => error);
+    await Promise.resolve();
+    resolveOpen({ ...accepted(supported), allowlistHash: 'upgraded' });
+    await act(async () => { await reopen; });
+    await expect(goalRead).resolves.toEqual(goal);
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it('caches a refusal from a cold page read started while initial openLink is still in flight', async () => {
+    const client = transport.clients[0];
+    const read = vi.fn<() => ReturnType<DeviceLinkClient['invoke']>>().mockResolvedValue(refusal);
+    let resolveOpen!: (value: LinkAcceptPayload) => void;
+    const pendingOpen = new Promise<LinkAcceptPayload>(resolve => { resolveOpen = resolve; });
+    client.openLink.mockReturnValueOnce(pendingOpen);
+    client.invoke.mockImplementation(async (_, request) => {
+      if (request.channel === channel) return read();
+      return { ok: true, result: null };
+    });
+    const opening = context.openLink('cold-host');
+    const firstRead = context.invoke('cold-host', channel, [sessionId]).catch(error => error);
+    await Promise.resolve();
+    resolveOpen(accepted(supported));
+    await act(async () => { await opening; });
+    await expect(firstRead).resolves.toMatchObject({ code: 'CHANNEL_NOT_ALLOWED' });
+    expect(read).toHaveBeenCalledTimes(1);
+    await expect(context.invoke('cold-host', channel, [sessionId])).rejects.toMatchObject({ code: 'CHANNEL_NOT_ALLOWED' });
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries after successive presence upgrades without a new handshake', async () => {
+    const read = vi.fn<() => ReturnType<DeviceLinkClient['invoke']>>()
+      .mockResolvedValueOnce(refusal).mockResolvedValueOnce(refusal).mockResolvedValue({ ok: true, result: goal });
+    await subscribe('host', read);
+    const client = transport.clients[0];
+    client.openLink.mockClear();
+    const announce = (appVersion: string) => act(async () => {
+      client.presenceChanged({
+        deviceId: 'host', deviceName: 'Computer', platform: 'darwin', appVersion,
+        online: true, remoteControlEnabled: true, busy: false, lastSeenAt: Date.now(),
+      });
+    });
+    await expect(maker.goal.getStatus(sessionId)).rejects.toMatchObject({ code: 'CHANNEL_NOT_ALLOWED' });
+    for (let i = 0; i < 2; i++) {
+      await announce('2.0.0');
+      await expect(maker.goal.getStatus(sessionId)).rejects.toMatchObject({ code: 'CHANNEL_NOT_ALLOWED' });
+      expect(read).toHaveBeenCalledTimes(2);
+    }
+    await announce('3.0.0');
+    await expect(maker.goal.getStatus(sessionId)).resolves.toEqual(goal);
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(client.openLink).not.toHaveBeenCalled();
+  });
+
+  it('clears a cached goal refusal when presence announces a new computer appVersion', async () => {
+    const read = vi.fn<() => ReturnType<DeviceLinkClient['invoke']>>()
+      .mockResolvedValueOnce(refusal).mockResolvedValue({ ok: true, result: goal });
+    const reconnect = await subscribe('host', read);
+    await reconnect();
+    expect(read).toHaveBeenCalledTimes(1);
+
+    const client = transport.clients[0];
+    await act(async () => {
+      context.closeLink('host');
+      client.presenceChanged({
+        deviceId: 'host', deviceName: 'Computer', platform: 'darwin', appVersion: '2.0.0',
+        online: true, remoteControlEnabled: true, busy: false, lastSeenAt: Date.now(),
+      });
+    });
+    await expect(maker.goal.getStatus(sessionId)).resolves.toEqual(goal);
+    expect(read).toHaveBeenCalledTimes(2);
   });
 });
 

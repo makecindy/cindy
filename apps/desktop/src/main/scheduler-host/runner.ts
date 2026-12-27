@@ -3794,7 +3794,6 @@ export class MakerScheduleRunner implements ScheduleRunner {
   }
 
   private hasQueuedDiagnosticModel(agentKind: AgentKind, model: string): boolean {
-    if (!model.includes('/')) return false;
     try {
       return this.deps.maker.getCapabilities(agentKind).availableModels.some(candidate => candidate.id === model);
     } catch {
@@ -4358,7 +4357,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
             : routingBaseline.agentDeviceId;
           const refreshedEffort = runtimeOverride?.effort ?? (meta ? meta.effort : routingBaseline.effort);
           const refreshedFastMode = runtimeOverride?.fastMode
-            ?? ((hasOverride ? schedule.fastMode : undefined) ?? (meta ? meta.fastMode : routingBaseline.fastMode));
+            ?? (schedule.modelAgentKind ? schedule.fastMode : (schedule.fastMode || undefined))
+            ?? (meta ? meta.fastMode : routingBaseline.fastMode);
           const nextProviderId = runtimeOverride ? runtimeOverride.providerId : refreshedProviderId;
           const refreshedModel = refreshedAgentKind === 'acp'
             ? queuedPluginModel({

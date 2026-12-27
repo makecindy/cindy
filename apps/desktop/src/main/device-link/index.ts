@@ -2752,7 +2752,11 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     link: routedClient, teardown: () => teardownActiveLink(true), retireDirect: retireDesktopDirectRuntime,
     stopped: () => linkTornDown && !daemonEdgeState?.connected,
   });
-  bindSharedTaskCommands(sharedWiring.run, () => sharedWiring?.allowed() === true && isDeviceLinkStandby());
+  bindSharedTaskCommands(
+    sharedWiring.run,
+    () => sharedWiring?.allowed() === true && isDeviceLinkStandby(),
+    () => sharedWiring?.hasWriter() === true,
+  );
   if (sharedWiring.allowed() || isHostClientMode()) {
     unsubscribeStableSession = onAppSessionStable(() => syncWithAuthState(authManager.getAuthState().isAuthenticated));
     unsubscribeAuthState = authManager.onAuthStateChange((state) => syncWithAuthState(state.isAuthenticated));
@@ -4304,7 +4308,7 @@ export async function remoteSubscribe(
       if (sentHandshake !== acceptedHandshakeByPeer.get(deviceId)) {
         throw new DeviceLinkError('LINK_NOT_OPEN', 'subscription denial predates the current handshake');
       }
-      noteRemoteAccessRevoked(deviceId);
+      if (!revokedByRemote.has(deviceId)) noteRemoteAccessRevoked(deviceId);
     }
     return result;
   };

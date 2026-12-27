@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "engine-root:source",
+  "row": "| `engine-root:source` | invoke | W（仅 Windows 桌面本机选择引擎来源，连接 Host 时不注册） | 两次快照都未注册（按需注册或未走到） | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": false
+}

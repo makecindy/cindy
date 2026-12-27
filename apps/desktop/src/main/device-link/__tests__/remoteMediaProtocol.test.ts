@@ -1,6 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { readRemoteDeviceFile } from '../fileAccess';
 import { Readable } from 'node:stream';
-import { MOBILE_MEDIA_FETCH_TRANSFER_TIMEOUT_MS, resolveRemoteInvokeTimeoutMs } from '@cindy/device-link';
+import { promises as files } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DeviceLinkError, MOBILE_MEDIA_FETCH_TRANSFER_TIMEOUT_MS, resolveRemoteInvokeTimeoutMs } from '@cindy/device-link';
 
 vi.mock('electron', () => ({
   protocol: { handle: vi.fn(), registerSchemesAsPrivileged: vi.fn() },
@@ -15,7 +19,21 @@ const previewPersistentGet = vi.hoisted(() => vi.fn(async () => null));
 const previewPersistentPut = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock('../../cindy-media/integrationCache', () => ({ integrationCacheGet: vi.fn(), integrationCachePut: vi.fn() }));
 const owner = vi.hoisted(() => ({ key: 'owner:1', current: true }));
-vi.mock('../../appSessionState', () => ({ activeOwnerScopeKey: () => owner.key }));
+const playback = vi.hoisted(() => ({ root: '' }));
+vi.mock('../../appSessionState', () => ({
+  activeOwnerScopeKey: () => owner.key,
+  getActiveAppSession: () => ({ dataOwnerId: playback.root ? owner.key : null, mode: 'cloud' }),
+}));
+vi.mock('../../file-browser/remote-file-cache', () => ({
+  getRemoteFileCacheRoot: () => playback.root,
+  readVersionedRemoteFile: async (source: string, version: string, size: number) => {
+    const file = path.join(playback.root, source + '-' + version);
+    return (await files.stat(file).catch(() => null))?.size === size ? file : null;
+  },
+  writeVersionedRemoteFile: (source: string, version: string, file: string) =>
+    files.copyFile(file, path.join(playback.root, source + '-' + version)),
+  scheduleVideoCacheTrim: vi.fn(),
+}));
 vi.mock('../remoteMediaPersistentCache', async (importOriginal) => {
   const original = await importOriginal<typeof import('../remoteMediaPersistentCache')>();
   return {
@@ -116,6 +134,90 @@ beforeEach(() => {
 });
 
 describe('handleRemoteMedia', () => {
+  it.each(['direct', 'relay', 'handoff'])('replays a rich answer video from disk and refetches changed versions (%s)', async route => {
+    playback.root = await files.mkdtemp(path.join(os.tmpdir(), 'video-replay-'));
+    const url = buildRemoteMediaUrl({ kind: 'device', deviceId: 'studio' }, 'xdt-file://open?path=%2Fexports%2Ftrailer.mp4');
+    const size = 3 * 1024 ** 2 + 71;
+    let version = '1'.repeat(64);
+    let transferred = 0;
+    const source = Buffer.alloc(size);
+    for (let i = 0; i < size; i++) source[i] = i % 251;
+    remoteInvoke.mockImplementation(async (_device, _channel, [request]) => ({
+      ok: true, result: request.prepareOnly
+        ? { ossKey: '', size, mimeType: 'video/mp4', version, transferRequired: true }
+        : { ossKey: 'object/' + version, size, mimeType: 'video/mp4' },
+    }));
+    recordStream.mockImplementation((_device, _url, ossKey, mimeType, size) => ({ kind: 'stream', ossKey, mimeType, size }));
+    openMediaStream.mockImplementation(async (_key, range: string) => {
+      const [start, last] = range.slice(6).split('-');
+      const end = last ? Number(last) : size - 1;
+      const bytes = source.subarray(Number(start), end + 1);
+      transferred += bytes.length;
+      return new Response(new Uint8Array(bytes), { status: 206,
+        headers: { 'content-range': 'bytes ' + start + '-' + end + '/' + size, 'content-length': String(bytes.length) } });
+    });
+    tryPeerFileRange.mockImplementation(async (_device, _url, _invoke, range) => {
+      if (route === 'relay' || (route === 'handoff' && range.start > 0)) return null;
+      const block = path.join(playback.root, 'transfer-' + range.start);
+      const data = source.subarray(range.start, range.end + 1);
+      transferred += data.length;
+      await files.writeFile(block, data);
+      return { path: block, dispose: () => files.rm(block) };
+    });
+    const play = async (range: string) => {
+      const response = await handleRemoteMedia(url, range);
+      expect(response.status).toBe(206);
+      return Buffer.from(await response.arrayBuffer());
+    };
+    try {
+      expect((await play('bytes=0-')).equals(source)).toBe(true);
+      expect(transferred).toBe(size);
+      expect(openMediaStream).toHaveBeenCalledTimes(route === 'direct' ? 0 : 1);
+      invalidateFilePeerScopes();
+      __testing.clearActivePeerStreams();
+      transferred = 0;
+      expect((await play('bytes=700001-1500011')).equals(source.subarray(700001, 1500012))).toBe(true);
+      expect((await play('bytes=0-')).equals(source)).toBe(true);
+      expect(transferred).toBe(0);
+      const saved = await readRemoteDeviceFile('studio',
+        'xdt-file://local/?path=%2Fexports%2Ftrailer.mp4&baseDir=%2Fexports&maxBytes=9000000', remoteInvoke);
+      expect('path' in saved).toBe(true);
+      if ('path' in saved) {
+        try { expect((await files.readFile(saved.path)).equals(source)).toBe(true); }
+        finally { await saved.dispose(); }
+      }
+      expect(transferred).toBe(0);
+      expect((await files.readdir(playback.root)).some(name => name.startsWith('video-'))).toBe(false);
+      invalidateFilePeerScopes();
+      __testing.clearActivePeerStreams();
+      expect((await play('bytes=0-')).equals(source)).toBe(true);
+      expect(transferred).toBe(0);
+      version = '2'.repeat(64);
+      source.fill(41);
+      expect((await play('bytes=0-262143')).equals(source.subarray(0, 262144))).toBe(true);
+      expect(transferred).toBe(262144);
+      if (route === 'direct') {
+        const partial = await readRemoteDeviceFile('studio', 'xdt-file://local/?path=%2Fexports%2Ftrailer.mp4', remoteInvoke);
+        expect('path' in partial).toBe(true);
+        if ('path' in partial) {
+          try { expect((await files.readFile(partial.path)).equals(source)).toBe(true); }
+          finally { await partial.dispose(); }
+        }
+        expect(transferred).toBe(size);
+        invalidateFilePeerScopes();
+        __testing.clearActivePeerStreams();
+      }
+      expect((await play('bytes=0-')).equals(source)).toBe(true);
+      expect(transferred).toBe(size);
+    } finally {
+      invalidateFilePeerScopes();
+      await files.rm(playback.root, { recursive: true, force: true });
+      playback.root = '';
+      openMediaStream.mockReset();
+      recordStream.mockReset();
+    }
+  });
+
   it('opens a remote save stream beyond the image cap and releases it on cancellation', async () => {
     const cancel = vi.fn();
     lookup.mockReturnValue({ kind: 'stream', ossKey: 'video', mimeType: 'video/mp4', size: 1024 });
@@ -167,6 +269,28 @@ describe('handleRemoteMedia', () => {
     expect((await reader.read()).value).toEqual(new Uint8Array([1]));
     await reader.cancel();
     expect(releaseStream).toHaveBeenCalledTimes(2);
+  });
+
+  it('checks a warm relay video version once per window and still replays it when the origin is unreachable', async () => {
+    const version = 'c'.repeat(64);
+    lookup.mockReturnValue({ kind: 'stream', ossKey: 'video', mimeType: 'video/mp4', size: 32, version });
+    openMediaStream.mockImplementation(async () => new Response(new Uint8Array([1])));
+    remoteInvoke.mockResolvedValue({ ok: true, result: { ossKey: '', size: 32, mimeType: 'video/mp4', version } });
+    const versionChecks = () => remoteInvoke.mock.calls.filter(([, , [request]]) => request?.metadataOnly).length;
+    for (const range of ['bytes=0-1', 'bytes=2-3', 'bytes=4-5']) await (await handleRemoteMedia(URL_VID, range)).arrayBuffer();
+    expect(versionChecks()).toBe(1);
+    const offline = 'd'.repeat(64);
+    lookup.mockReturnValue({ kind: 'stream', ossKey: 'video', mimeType: 'video/mp4', size: 32, version: offline });
+    remoteInvoke.mockRejectedValue(new DeviceLinkError('LINK_NOT_OPEN', 'origin offline'));
+    const response = await handleRemoteMedia(URL_VID, 'bytes=0-1');
+    expect(response.status).not.toBe(502);
+    await response.arrayBuffer();
+    expect(evictEntry).not.toHaveBeenCalled();
+    const revoked = 'e'.repeat(64);
+    lookup.mockReturnValue({ kind: 'stream', ossKey: 'video', mimeType: 'video/mp4', size: 32, version: revoked });
+    remoteInvoke.mockResolvedValue({ ok: false, error: { code: 'PERMISSION_DENIED' } });
+    await (await handleRemoteMedia(URL_VID, 'bytes=0-1')).arrayBuffer().catch(() => {});
+    expect(evictEntry).toHaveBeenCalled();
   });
 
   it('releases an idle response immediately when the caller aborts without reading it', async () => {

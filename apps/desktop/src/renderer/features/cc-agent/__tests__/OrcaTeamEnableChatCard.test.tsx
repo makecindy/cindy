@@ -243,6 +243,46 @@ it('replaces an unresolved route with the actual model after the final member is
   expect(screen.queryByText('专家')).toBeNull();
 });
 
+it('shows the actual routed model instead of the raw plugin model id when an ACP source route picks another candidate', async () => {
+  const lead = 'lead-with-acp-source-route';
+  const receipt = Promise.withResolvers<OrcaMemberCreationResult>();
+  const member = {
+    ...members[0],
+    modelLabel: 'Plugin GPT',
+    pluginEngineName: 'Plugin Engine',
+    form: {
+      ...members[0].form,
+      agent: 'acp' as const,
+      providerId: 'plugin-engine-a',
+      model: 'plugin-a/gpt-6.2-sol',
+      modelGroup: 'src:shared-gpt-6.2-sol',
+      routeTaskEffort: 'low',
+    },
+  };
+  const listWorkersByLead = vi.fn(async () => [{
+    id: 'worker-1', sessionId: 'worker-session-1',
+    session: { agentKind: 'codex', model: 'byok-openai-codex/gpt-6.2-sol', modelGroupRouteName: 'GPT-6.2 Sol', effort: 'medium' },
+  }]);
+  Object.assign(window.electronAPI.localDb, { orcaWorkflows: { listWorkersByLead } });
+  const run = orcaTeamEnableRuns.start({
+    translate: key => key,
+    leadSessionId: lead, members: [member], enableFirst: () => receipt.promise,
+    append: vi.fn(), readActiveTeamState: async () => noTeam,
+  }, draft, vi.fn(), { viewId })!;
+  const finishing = run.queue.start();
+  render(<LeadTimeline sessionId={lead} />);
+  expect(screen.getByText('Plugin GPT')).toBeTruthy();
+
+  await act(async () => {
+    receipt.resolve(created(lead, 1, true));
+    await finishing;
+    await revalidateWorkersProjection(lead);
+  });
+
+  expect(screen.getByText('GPT-6.2 Sol · 中')).toBeTruthy();
+  expect(screen.queryByText(/plugin-a\/gpt-6\.2-sol/)).toBeNull();
+});
+
 it.each([
   { scenario: 'named remote', leadDeviceId: 'studio', computer: { name: 'Mac Studio', platform: 'darwin', isCurrent: false }, label: 'Mac Studio' },
   { scenario: 'unnamed remote', leadDeviceId: 'studio', computer: { name: 'Lead 所在电脑', platform: null, isCurrent: false, nameIsFallback: true }, label: '任务所在电脑' },
