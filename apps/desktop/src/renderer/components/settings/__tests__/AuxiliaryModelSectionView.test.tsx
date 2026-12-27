@@ -182,6 +182,19 @@ describe('AuxiliaryModelSectionView', () => {
     expect(props.setDrafting).not.toHaveBeenCalled();
   });
 
+  it('explains a single custom fallback without raising an alert and follows the draft', () => {
+    const hint = 'settings.auxiliaryModels.singleCandidateHint';
+    const { props } = renderView({ models: [AUTO_AUXILIARY_MODEL_CHAIN[0]] });
+    expect(screen.getByText(hint)).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.click(screen.getByLabelText('settings.auxiliaryModels.fallback1.ariaLabel:pick'));
+    expect(screen.queryByText(hint)).toBeNull();
+    expect(props.persistModels).not.toHaveBeenCalled();
+    cleanup();
+    renderView();
+    expect(screen.queryByText(hint)).toBeNull();
+  });
+
   it('explains Auto-review billing priority and disabling Cindy AI in both modes', () => {
     renderView({ models: [PICKED_PIN] });
 

@@ -435,6 +435,9 @@ export function AuxiliaryModelSectionView({
               <span className="mb-1 block">
                 {t('settings.auxiliaryModels.autoReviewBillingHint')}
               </span>
+              {activeModels.length === 1 && (
+                <span className="mb-1 block">{t('settings.auxiliaryModels.singleCandidateHint')}</span>
+              )}
               <span className="mb-1 block">
                 {t('settings.auxiliaryModels.autoReviewDisableCindyHint')}
               </span>
