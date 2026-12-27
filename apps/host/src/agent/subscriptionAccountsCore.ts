@@ -278,6 +278,7 @@ export function createHostSubscriptionAccountsCore(ports: HostSubscriptionAccoun
         && providerAccounts('openai', readPool('openai')?.accounts ?? [], connectionId).length === 0;
     },
     observeSubscriptionAccountUsage: () => {},
+    readLegacySubscriptionBelowReserve: async () => undefined,
     async rediscoverSubscriptionPoolCodexModels(providerId, refreshLegacy) {
       await Promise.all(serving(providerId).map(account => read('openai', account.id)));
       return chatgpt.rediscover(serving(providerId).filter(account => !account.paused && account.known?.authenticated), captureCheck(), refreshLegacy);

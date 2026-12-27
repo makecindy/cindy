@@ -14,8 +14,9 @@ import { dataOwnerStorageKey } from '../../../desktop/src/main/dataOwnerPath.js'
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { createProviderService } from '../../../desktop/src/main/maker-host/provider-service.js';
 import { hasCustomProviderCredential } from '../../../desktop/src/main/maker-host/provider-connection-state.js';
+import { isInstalledByokProvider, readByokCredential } from '../../../desktop/src/main/model-access/byokCredentials.js';
 import { withoutProviderHeaderCredentials } from '../../../desktop/src/main/maker-host/provider-public-view.js';
-import { loadCatalogWithSource, storedCustomProviderId, type CatalogSourceConfig } from '@cindy/model-providers';
+import { isOrganizationManagedProvider, loadCatalogWithSource, storedCustomProviderId, type CatalogSourceConfig } from '@cindy/model-providers';
 import type { GuardedOAuthStorage } from '../../../desktop/src/main/maker-host/generic-oauth.js';
 import { createHeldGenericOAuth } from './held-generic-oauth.js';
 import { createHeldGrokLogins } from './xai-held-login.js';
@@ -214,7 +215,15 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
       options.credentials.remove(key(customProviderHeaderStorageKey(id, agent))); return { success: true };
     },
   });
-  const readKey = (id: string, agent: string) => options.credentials.read(key(customProviderSecretStorageKey(storedCustomProviderId(id), agent)));
+  const readKey = (id: string, agent: string) => {
+    check();
+    const byok = readByokCredential(id, agent);
+    if (byok) return byok;
+    if (isInstalledByokProvider(id) || isOrganizationManagedProvider(getActiveCatalog().providers.find(p => p.id === id))) {
+      return null;
+    }
+    return options.credentials.read(key(customProviderSecretStorageKey(storedCustomProviderId(id), agent)));
+  };
   const log = createLogger('host-provider-config');
   let listGeneration = 0;
   const list = async (listOptions: { migrate?: boolean; assertWritable?: () => void } = {}) => {

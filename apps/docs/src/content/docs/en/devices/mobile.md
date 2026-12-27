@@ -52,7 +52,7 @@ verifiedRevision: 07596cb1a05ef54ec2cffe6b4c86c6b347803464
 ---
 
 1. Sign in on the computer. Open **Settings** → **General** and click the QR code icon **My QR code** on the right of your account card to open **Control Cindy Remotely**.
-2. Install the same Cindy edition on the phone. When the desktop invites you to scan with the Cindy app, tap **Scan to sign in** below **Continue** on the phone's sign-in screen, scan the code, then check the device name on the computer and click **Allow**. Click **Refresh** if the code expires. If the QR code opens a download page instead, install the app and sign in with the same account.
+2. Install the same Cindy edition on the phone. When the desktop invites you to scan with the Cindy app, tap **Scan to sign in** below **Continue** on the phone's sign-in screen, scan the code, then check the device name on the computer and click **Allow**. If the phone is already signed in, scanning with the system camera or opening the sign-in link asks before switching accounts. Click **Refresh** if the code expires. If the QR code opens a download page instead, install the app and sign in with the same account.
 3. Look for **Allow same-account devices to control this machine** in the desktop dialog. If it shows **Enable**, open it and turn on the permission.
 4. Keep Cindy running and the computer online. On the phone, select the computer in the devices list, open an existing task and send a message. The same message should appear in the desktop task.
 

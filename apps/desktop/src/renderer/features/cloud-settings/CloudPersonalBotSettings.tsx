@@ -90,24 +90,34 @@ export function CloudPersonalBotSettings({
 }) {
   const { t } = useTranslation();
   const [values, setValues] = useState<Record<string, string>>({});
-  const [remote, setRemote] = useState<RemoteStatus | null>(null);
+  const [remote, setRemote] = useState<{ itemStatus: ManagementItem['status']; value: RemoteStatus } | null>(null);
   const [togglingOnline, setTogglingOnline] = useState(false);
+  const form = item.actions.find((a) => a.intent === 'connect' && a.fields.length > 0);
   const statusCall = channel === 'wechat' ? null : statusCalls[channel];
   useEffect(() => {
-    if (!readStatus || !statusCall || !expanded) return;
+    if (!readStatus || !statusCall || !expanded) {
+      setRemote(null);
+      return;
+    }
     let current = true;
     void readStatus<RemoteStatus>(statusCall)
-      .then((next) => current && setRemote(next && typeof next === 'object' ? next : null))
-      .catch(() => {});
+      .then(
+        (next) =>
+          current &&
+          setRemote(next && typeof next === 'object' ? { itemStatus: item.status, value: next } : null),
+      )
+      .catch(() => {
+        if (current) setRemote(null);
+      });
     return () => {
       current = false;
     };
-  }, [readStatus, statusCall, expanded, item.status]);
+  }, [readStatus, statusCall, expanded, item.status, form?.id]);
+  const remoteStatus = remote?.itemStatus === item.status ? remote.value : null;
   const validationError = null;
   useEffect(() => {
     if (!expanded) setValues({});
   }, [expanded]);
-  const form = item.actions.find((a) => a.intent === 'connect' && a.fields.length > 0);
   const reconnectAction = item.actions.find((a) => a.intent === 'reconnect');
   const disconnectAction = item.actions.find((a) => a.intent === 'disconnect');
   const authorizeAction = item.actions.find((a) => a.intent === 'authorize');
@@ -173,7 +183,7 @@ export function CloudPersonalBotSettings({
   const notifications = (label: string) =>
     notificationSettings === undefined ? unsupported(label) : notificationSettings;
   const idle = item.status === 'disconnected' || item.status === 'available';
-  const remoteTransport = transportStatus(remote?.status);
+  const remoteTransport = transportStatus(remoteStatus?.status);
   const status: DiscordBotTransportStatus =
     pending || item.status === 'connecting'
       ? { kind: 'connecting' }
@@ -194,7 +204,7 @@ export function CloudPersonalBotSettings({
     idPrefix: 'cloud-',
     canDisconnect: !!disconnectAction,
     canReconnect: !!reconnectAction,
-    connectionDetails: remote ? undefined : details,
+    connectionDetails: remoteStatus ? undefined : details,
   };
   let view: ReactNode;
   switch (channel) {
@@ -239,7 +249,7 @@ export function CloudPersonalBotSettings({
             setBotId: set('botId'),
             secret: value('secret'),
             setSecret: set('secret'),
-            ownerUserId: remote?.ownerUserId ?? '',
+            ownerUserId: remoteStatus?.ownerUserId ?? '',
             status,
             validationError,
             isSaving: pending,
@@ -276,13 +286,13 @@ export function CloudPersonalBotSettings({
             status:
               status.kind === 'connecting'
                 ? 'testing'
-                : typeof remote?.status === 'string'
-                  ? (remote.status as FeishuBotStatus)
+                : typeof remoteStatus?.status === 'string'
+                  ? (remoteStatus.status as FeishuBotStatus)
                   : status.kind,
             errorMessage: null,
             hasSavedCreds: configured,
             hasLoadedState: true,
-            ownerOpenId: remote?.ownerOpenId ?? null,
+            ownerOpenId: remoteStatus?.ownerOpenId ?? null,
             validationError,
             isSaving: pending,
             isClearing: false,
@@ -304,7 +314,7 @@ export function CloudPersonalBotSettings({
             appSecret: value('appSecret'),
             setAppSecret: set('appSecret'),
             hasSecret: configured,
-            ownerUserId: remote?.ownerUserId ?? '',
+            ownerUserId: remoteStatus?.ownerUserId ?? '',
             status,
             validationError,
             isSaving: pending,
@@ -326,7 +336,7 @@ export function CloudPersonalBotSettings({
           controller={{
             token: value('token'),
             setToken: set('token'),
-            ownerUserId: value('ownerUserId') || (remote?.ownerUserId ?? ''),
+            ownerUserId: value('ownerUserId') || (remoteStatus?.ownerUserId ?? ''),
             setOwnerUserId: set('ownerUserId'),
             status,
             validationError,
@@ -355,7 +365,7 @@ export function CloudPersonalBotSettings({
           controller={{
             token: value('token'),
             setToken: set('token'),
-            ownerUserId: value('ownerUserId') || (remote?.ownerUserId ?? ''),
+            ownerUserId: value('ownerUserId') || (remoteStatus?.ownerUserId ?? ''),
             setOwnerUserId: set('ownerUserId'),
             status:
               remoteTransport && !pending
@@ -363,7 +373,7 @@ export function CloudPersonalBotSettings({
                 : item.status === 'offline' && !pending
                   ? { kind: 'offline', appId: '' }
                   : status,
-            botUsername: remote?.botUsername ?? null,
+            botUsername: remoteStatus?.botUsername ?? null,
             validationError,
             saveTimedOut: false,
             isSaving: pending,
@@ -384,7 +394,8 @@ export function CloudPersonalBotSettings({
                   'telegramBot:set-online',
                   { online: false },
                 );
-                setRemote(await readStatus<RemoteStatus>('telegramBot:get-status'));
+                const next = await readStatus<RemoteStatus>('telegramBot:get-status');
+                setRemote(next && typeof next === 'object' ? { itemStatus: item.status, value: next } : null);
                 if (result?.status?.kind === 'offline')
                   toast.success(t('logic.toasts.telegramBotWentOffline'));
                 else

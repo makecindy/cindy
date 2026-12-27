@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { HOST_IPC_ENTRIES } from '@cindy/maker-shared/host-ipc-registry';
+import { DownloadError } from '../../../desktop/src/main/downloader/types.js';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
@@ -36,7 +37,7 @@ const secondModel = Buffer.from('second inert fixture');
 const sha = (data: Buffer) => createHash('sha256').update(data).digest('hex');
 const entries = HOST_IPC_ENTRIES.filter(entry => entry.channel.startsWith('maker:llamacpp:') && !entry.channel.endsWith(':files'));
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, metadataError?: Error) {
   const profileDir = await fs.mkdtemp(path.join(tmpdir(), 'llama-windows-'));
   const layout = hostRuntimeLayout();
   const owner = { dataOwnerId: 'test', ownerGeneration: 1 };
@@ -85,6 +86,9 @@ async function fixture(t: TestContext) {
         if (String(url).startsWith('https://api.github.com/')) return Response.json([{ tag_name: 'b123',
           assets: [{ name, size: state.archive.length, digest: 'sha256:' + sha(state.archive), browser_download_url: assetUrl }] }]);
         assert.match(String(url), /\/api\/models\/test\/repo/);
+        if (metadataError) return new Response(new ReadableStream({
+          start(controller) { controller.error(metadataError); },
+        }));
         if (state.metadataStatus !== 200) return new Response(null, { status: state.metadataStatus });
         return Response.json({ sha: '0'.repeat(40), siblings: [
           { rfilename: input.file, lfs: { size: model.length, sha256: sha(model) } },
@@ -159,6 +163,31 @@ async function fixture(t: TestContext) {
   assert.ok(stored());
   return { first, window, runtime, executor, owner, state, stored, profileDir, releasePort, root: path.join(profileDir, 'llamacpp-runtime') };
 }
+
+for (const [error, message] of [
+  [new TypeError('terminated'), /DOWNLOAD_NETWORK/],
+  [new DOMException('expired', 'TimeoutError'), /DOWNLOAD_TIMEOUT/],
+] as const) {
+  test('local model proxy preserves body error ' + error.name, async t => {
+    const { first, state } = await fixture(t, error);
+    await assert.rejects(first.call('download', input), message);
+    assert.equal(state.transfers, 0);
+  });
+}
+
+test('local model proxy preserves transfer failures across retries', async t => {
+  const { first, state } = await fixture(t);
+  for (const [error, message] of [
+    [new DownloadError('HTTP_4XX', 'missing', undefined, 404), /DOWNLOAD_NOT_FOUND/],
+    [new DownloadError('HTTP_4XX', 'gone', undefined, 410), /DOWNLOAD_NOT_FOUND/],
+    [new DownloadError('URL_POLICY', 'redirect'), /DOWNLOAD_BLOCKED/],
+    [new DownloadError('SIZE', 'mismatch'), /DOWNLOAD_SIZE/],
+    [new DownloadError('HTTP_5XX', 'unavailable', undefined, 503), /DOWNLOAD_FAILED/],
+  ] as const) {
+    state.gate = async () => { throw error; };
+    await assert.rejects(first.call('download', input), message);
+  }
+});
 
 test('local model proxy preserves metadata errors and allows retry', async t => {
   const { first, state } = await fixture(t);

@@ -587,6 +587,16 @@ describe('history scan budget', () => {
     await expect(api.page('s')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
     expect(list).toHaveBeenCalledTimes(20);
   });
+  it('keeps the latest complete turn when a full-message batch exceeds the byte budget', async () => {
+    const older = Array.from({ length: 100 }, (_, i) => ({ ...row(i), content: 'x'.repeat(100_000) }));
+    const latest = [row(100, 'user'), row(101, 'assistant')];
+    const { api, list } = reader([...older, ...latest]);
+    const page = await api.page('s');
+    expect(page.items).toEqual(projectHistoryView(latest, false, false));
+    expect(page.nextCursor).toBe('100');
+    expect(list).toHaveBeenCalledTimes(1);
+    await expect(api.page('s', '100')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+  });
   it('stops retained bytes before projecting a large result batch', async () => {
     const { api, list } = reader(Array.from({ length: 150 }, (_, i) => ({ ...row(i), content: 'x'.repeat(100000) })));
     await expect(api.page('s')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });

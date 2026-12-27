@@ -166,7 +166,6 @@ const desktopGuardInclude = [
   'src/main/maker-ipc/__tests__/piPackageEnableConfirmationIpc.test.ts',
   'src/main/plugin-market/__tests__/ipcErrorBoundary.test.ts',
   'src/renderer/__tests__/xUsageGuideRiskContrast.test.ts',
-  'src/main/__tests__/authHostedCallback.contract.test.ts',
   'src/main/__tests__/loginScenarioHarness.contract.test.ts',
   'src/main/instance-runtime/__tests__/loginPublication.test.ts',
   'src/renderer/components/login/__tests__/loginConsentCopyBudget.test.ts',
