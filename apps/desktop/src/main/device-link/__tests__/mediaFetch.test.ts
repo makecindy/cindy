@@ -794,14 +794,15 @@ describe('__testing.parsePathQuery', () => {
 });
 
 describe('video cover', () => {
-  const request = { url: 'xdt-file://open?path=%2Fabs%2Fclip.mp4', prepareOnly: true, metadataOnly: true, thumbnail: true };
+  const clip = path.resolve('work/clip.mp4');
+  const request = { url: 'xdt-file://open?path=' + encodeURIComponent(clip), prepareOnly: true, metadataOnly: true, thumbnail: true };
 
   it('sends only the picture', async () => {
     videoCover.mockResolvedValue(Buffer.from('jpeg'));
     expect(await fetchLocalMediaToOss(request)).toEqual({
       ossKey: '', mimeType: 'image/jpeg', size: 4, inlineBase64: Buffer.from('jpeg').toString('base64'),
     });
-    expect(videoCover).toHaveBeenCalledExactlyOnceWith('/abs/clip.mp4');
+    expect(videoCover).toHaveBeenCalledExactlyOnceWith(clip);
   });
 
   it.each([
