@@ -5,6 +5,7 @@ import { SystemCard } from '@/components/chat/SystemCard';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import { GlobalDropImportListener } from '@/components/layout/GlobalDropImportListener';
 import * as cindyImport from '@/cindy-brain/importCindyFile';
 import { toast } from '@/lib/toast';
@@ -1607,6 +1608,20 @@ it('does not let a pending local resource scan repopulate an SSH composer', asyn
   await waitFor(() => expect(currentPanelState()).toEqual({ kind: 'ready', items: [], truncated: false }));
   await act(async () => finish({ success: true, items: [{ type: 'file', relPath: 'stale.txt', name: 'stale.txt' }], truncated: false }));
   expect(currentPanelState()).toEqual({ kind: 'ready', items: [], truncated: false });
+});
+
+it('skips @ resource scanning for a shared-task guest composer', async () => {
+  const peer = sharedTaskHostPeer('shared-task', 'host-device');
+  h.scan.mockClear();
+  const view = renderComposer({ initialWorkingDir: '/workspace', deviceLinkDeviceId: peer });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  fireEvent.click(screen.getByRole('button', { name: 'test-suggestions' }));
+  await waitFor(() => expect(h.atPanel?.state).toEqual({ kind: 'ready', items: [], truncated: false }));
+  expect(h.scan).not.toHaveBeenCalled();
+
+  view.rerender(<ChatInput {...view.props} deviceLinkDeviceId="ordinary-device" />);
+  await waitFor(() => expect(h.scan).toHaveBeenCalled());
+  expect(h.scan.mock.calls[0]?.[4]).toBe('ordinary-device');
 });
 
 it('restores editor focus when the suggestion panel closes while focus is inside it', async () => {

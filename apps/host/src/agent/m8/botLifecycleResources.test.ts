@@ -392,9 +392,9 @@ test('a scheduler stop during the environment finish fails the check that finish
   assert.ok(result.warnings?.includes('IMPORTED_ENVIRONMENT_CLEANUP_PENDING'), JSON.stringify(result));
 });
 
-type Notice = 'desktop' | 'feishu';
+type Trait = 'desktop' | 'pull-request';
 
-async function keepingProject(t: TestContext, rows: Array<[string, string, Notice?]>, active = false) {
+async function keepingProject(t: TestContext, rows: Array<[string, string, Trait?]>, active = false) {
   const f = await fixture(t, { scheduler: 'started' });
   if (active)
     f.db.exec("UPDATE bot_profiles SET status='active',canonical_session_id='s'; UPDATE sessions SET status='active'; UPDATE bot_session_links SET role='canonical'");
@@ -402,9 +402,9 @@ async function keepingProject(t: TestContext, rows: Array<[string, string, Notic
   fs.writeFileSync(path.join(f.home, '.cindy-retained-project'), retained);
   fs.writeFileSync(path.join(f.workspace, 'memory.md'), 'notes');
   const add = f.db.prepare(`INSERT INTO schedules (id, name, prompt, status, source, working_dir, cron_expr, timezone, agent_kind,
-    notify_desktop, notify_feishu, created_at, updated_at) VALUES (?, ?, 'check', 'paused', ?, ?, '0 9 * * *', 'UTC', 'claude-code', ?, ?, ?, ?)`);
-  rows.forEach(([id, source, notice], index) => add.run(id, id, source, f.workspace,
-    Number(notice === 'desktop'), Number(notice === 'feishu'), index + 1, index + 1));
+    notify_desktop, pr_trigger, created_at, updated_at) VALUES (?, ?, 'check', 'paused', ?, ?, '0 9 * * *', 'UTC', 'claude-code', ?, ?, ?, ?)`);
+  rows.forEach(([id, source, trait], index) => add.run(id, id, source, f.workspace,
+    Number(trait === 'desktop'), trait === 'pull-request' ? JSON.stringify({ url: 'https://github.com/fixture/repo/pull/1', change: 'merged' }) : null, index + 1, index + 1));
   const moved = normalizeWorkingDirForStorage(retained);
   const placed = () => f.schedules().map(row => [row.id, row.dir === moved ? 'retained' : row.dir === f.workspace ? 'workspace' : row.dir]);
   const untouched = () => {
@@ -417,28 +417,28 @@ async function keepingProject(t: TestContext, rows: Array<[string, string, Notic
   return { ...f, retained, placed, untouched };
 }
 
-const keepMixes: Record<string, Array<[string, string, Notice?]>> = {
-  'a personal schedule with Feishu notifications': [['a-personal', 'user', 'feishu']],
-  'a project schedule ahead of a personal one with Feishu notifications': [['a-project', 'project'], ['b-personal', 'user', 'feishu']],
-  'a personal schedule with Feishu notifications ahead of a project one': [['a-personal', 'user', 'feishu'], ['b-project', 'project']],
+const keepMixes: Record<string, Array<[string, string, Trait?]>> = {
+  'a personal schedule with a pull request trigger': [['a-personal', 'user', 'pull-request']],
+  'a project schedule ahead of a personal one with a pull request trigger': [['a-project', 'project'], ['b-personal', 'user', 'pull-request']],
+  'a personal schedule with a pull request trigger ahead of a project one': [['a-personal', 'user', 'pull-request'], ['b-project', 'project']],
   'a personal schedule with desktop notifications ahead of a project one': [['a-personal', 'user', 'desktop'], ['b-project', 'project']],
   'a project schedule with desktop notifications': [['a-project', 'project', 'desktop']],
   'a project schedule with desktop notifications ahead of a plain personal one': [['a-project', 'project', 'desktop'], ['b-personal', 'user']],
 };
 
 for (const [mix, rows] of Object.entries(keepMixes)) {
-  const blocked = rows.find(([, , notice]) => notice === 'feishu')?.[0];
+  const blocked = rows.find(([, , trait]) => trait === 'pull-request')?.[0];
   test('keeping the local project with ' + mix + (blocked
     ? ' is refused before anything moves, and the same request succeeds once that schedule can move'
     : ' moves every schedule and the files with the project'), async t => {
     const f = await keepingProject(t, rows);
     if (blocked) {
       for (let attempt = 0; attempt < 2; attempt++) {
-        await assert.rejects(f.run('delete', { keepLocalProject: true }), /does not yet support notifications/);
+        await assert.rejects(f.run('delete', { keepLocalProject: true }), /SCHEDULE_UNSUPPORTED:event-trigger/);
         f.untouched();
         assert.deepEqual(f.statuses(), ['archived', 'archived']);
       }
-      await f.host.getSchedulerIfInitialized()!.update(blocked, { notify: { desktop: false, feishu: false } });
+      await f.host.getSchedulerIfInitialized()!.update(blocked, { prTrigger: null });
     }
     assert.equal((await f.run('delete', { keepLocalProject: true })).status, 'deleted');
     assert.deepEqual(f.placed(), rows.map(([id]) => [id, 'retained']));
@@ -448,16 +448,16 @@ for (const [mix, rows] of Object.entries(keepMixes)) {
 }
 
 test('an active companion whose project cannot carry a personal schedule stays active, in place and usable', async t => {
-  const f = await keepingProject(t, [['a-project', 'project'], ['b-personal', 'user', 'feishu']], true);
-  await assert.rejects(f.run('delete', { keepLocalProject: true }), /does not yet support notifications/);
+  const f = await keepingProject(t, [['a-project', 'project'], ['b-personal', 'user', 'pull-request']], true);
+  await assert.rejects(f.run('delete', { keepLocalProject: true }), /SCHEDULE_UNSUPPORTED:event-trigger/);
   f.untouched();
   assert.deepEqual(f.statuses(), ['active', 'active']);
   assert.equal((await f.run('pause')).status, 'paused');
 });
 
 test('deleting without keeping after that refusal removes the files as chosen and hides nothing elsewhere', async t => {
-  const f = await keepingProject(t, [['a-project', 'project'], ['b-personal', 'user', 'feishu']]);
-  await assert.rejects(f.run('delete', { keepLocalProject: true }), /does not yet support notifications/);
+  const f = await keepingProject(t, [['a-project', 'project'], ['b-personal', 'user', 'pull-request']]);
+  await assert.rejects(f.run('delete', { keepLocalProject: true }), /SCHEDULE_UNSUPPORTED:event-trigger/);
   assert.equal((await f.run()).status, 'deleted');
   assert.equal(fs.existsSync(f.home), false);
   assert.equal(fs.existsSync(f.retained), false);

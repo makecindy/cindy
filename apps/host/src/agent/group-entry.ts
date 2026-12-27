@@ -711,12 +711,13 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     const page = summaryOnly ? [] : roomCache ? await roomCache.page<Message>(id, query) : await readChatMessages(request, id, query);
     if (!Array.isArray(page)) throw new Error('INVALID_CHAT_RESPONSE');
     const visible = projection.shownMessages(page, s.members, assistantDevice);
-    const messages = projection.messageViews(id, visible, s.members, direct ? [] : s.members, assistantDevice,
+    const ownerMembers = direct ? [] : s.room.assistant === false ? s.members.filter(member => !projection.isAssistant(member)) : s.members;
+    const messages = projection.messageViews(id, visible, s.members, ownerMembers, assistantDevice,
       undefined, undefined, undefined, s.room.chat_mode)
       .filter(message => !message.threadRootId).sort((a, b) => a.sequence - b.sequence);
     const sourceRead = !summaryOnly && roomCache ? await roomCache.projection<Message>(id, [...window.sourceMessageIds ?? []]) : undefined;
     const sourceVisible = sourceRead ? projection.shownMessages(sourceRead.messages, s.members, assistantDevice) : [];
-    const messageUpdates = sourceRead ? projection.messageViews(id, sourceVisible, s.members, direct ? [] : s.members, assistantDevice,
+    const messageUpdates = sourceRead ? projection.messageViews(id, sourceVisible, s.members, ownerMembers, assistantDevice,
       undefined, undefined, undefined, s.room.chat_mode) : undefined;
     if (!summaryOnly) receipts.mark([...messages, ...messageUpdates ?? []],
       receipts.positions(person.self, chatGroupCapabilities(person.me).supportsMessageReaders, id, s, [...visible, ...sourceRead?.messages ?? []]));
@@ -734,8 +735,8 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     const decorated = summaryOnly || direct ? undefined : threadDecorations.decorate(person.self, id, {
       views: [...messages, ...messageUpdates ?? []], page: [...visible, ...sourceVisible], snapshot: s.messages,
       complete: value.messages.length < MAX_MESSAGES, shownShares: window.shownShares, versioned: window.shareVersions === true,
-      view: message => projection.messageView(message, s.members),
-      shareable: rows => projection.messageViews(id, projection.shownMessages(rows, s.members, assistantDevice), s.members),
+      view: message => projection.messageView(message, s.members, ownerMembers),
+      shareable: rows => projection.messageViews(id, projection.shownMessages(rows, s.members, assistantDevice), s.members, ownerMembers),
       sharer: sharerId => [...person.directory.values()].find(actor => actor.externalId === sharerId)?.id ?? sharerId,
       attachmentName: block => chatAttachmentName(block, ports.untitledAttachment ?? (() => 'Attachment')),
     });
@@ -1031,8 +1032,9 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     const s = projection.shownSnapshot(live);
     const previous = saved?.historyRevision === live.cacheGeneration ? saved : null;
     const assistantDevice = s.room.assistant_device_id ?? null;
+    const ownerMembers = s.room.assistant === false ? s.members.filter(member => !projection.isAssistant(member)) : s.members;
     const visible = projection.shownMessages(s.messages, s.members, assistantDevice);
-    const projected = projection.messageViews(id, visible, s.members, s.members, assistantDevice,
+    const projected = projection.messageViews(id, visible, s.members, ownerMembers, assistantDevice,
       undefined, undefined, undefined, s.room.chat_mode);
     const messages = projected.filter(message => !message.threadRootId).sort((a, b) => a.sequence - b.sequence);
     receipts.mark(messages, receipts.positions(person.self, chatGroupCapabilities(person.me).supportsMessageReaders, id, s));
@@ -1043,7 +1045,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       if ((view.replyCount ?? 0) > 0) view.threadUnread = threadUnread(view.id, s.messages, reads, person.self, s.mentionReadIds);
     }
     const sources = new Map<string, Message | null>(s.messages.map(message => [message.id, message]));
-    const shareable = new Map(projection.messageViews(id, projection.shownMessages(s.messages.filter(isShareableThreadReply), s.members, assistantDevice), s.members)
+    const shareable = new Map(projection.messageViews(id, projection.shownMessages(s.messages.filter(isShareableThreadReply), s.members, assistantDevice), s.members, ownerMembers)
       .map(view => [view.id, view]));
     const byId = new Map(messages.map(message => [message.id, message]));
     for (const message of visible) {

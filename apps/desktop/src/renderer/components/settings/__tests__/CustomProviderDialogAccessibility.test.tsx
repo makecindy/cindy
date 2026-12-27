@@ -1310,6 +1310,43 @@ describe('ProviderConnectionDialog accessibility', () => {
     ]);
   });
 
+  it.each(['claude-code', 'codex', 'pi'] as const)(
+    'keeps every saved %s model setting when only the connection name changes', async agent => {
+      const models: NonNullable<CustomProviderConfig['runtimes']['pi']>['models'] = [
+        {
+          id: 'configured-model', name: 'Configured model', nameExplicit: true,
+          description: 'Tuned for long tasks', group: 'Private models',
+          contextWindow: 200_000, contextWindowMax: 400_000, maxOutputTokens: 32_000,
+          efforts: ['low', 'high'], defaultEffort: 'high',
+          supportsToolCalls: true, supportsFastMode: true, supportsUltrafastMode: true,
+          supportsImageInput: true, supportsAudioInput: true,
+          supportsReasoning: true, reasoningRequired: true, reasoningOffEffort: 'none',
+          reasoning: true, reasoningEfforts: ['low', 'high'], reasoningDefaultEffort: 'high',
+          thinkingToggle: true, discoveredCost: { input: 1, output: 4 },
+        },
+        {
+          id: 'restricted-model', name: 'Restricted model', maxOutputTokens: 4_096,
+          supportsToolCalls: false, supportsFastMode: false, supportsUltrafastMode: false,
+          supportsImageInput: false, supportsAudioInput: false,
+          supportsReasoning: false, reasoningRequired: false, defaultEffort: null,
+          reasoning: false, thinkingToggle: false, defaultEnabled: false,
+        },
+      ];
+      const initial: CustomProviderConfig = {
+        id: 'configured-connection', name: 'Configured connection', auth: { method: 'none' },
+        runtimes: { [agent]: { baseUrl: 'http://127.0.0.1:4000/v1', wireProtocol: 'openai-chat', models } },
+      };
+      render(<ProviderConnectionDialog initial={initial} onSaved={vi.fn()} onClose={vi.fn()} />);
+      await waitForInitialDialogFocus();
+      fireEvent.change(screen.getByDisplayValue('Configured connection'), { target: { value: 'Renamed connection' } });
+      fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.save' }));
+      await waitFor(() => expect(customProviderMocks.updateCustomProvider).toHaveBeenCalledOnce());
+      const saved = customProviderMocks.updateCustomProvider.mock.calls[0][0] as CustomProviderConfig;
+      expect(saved.name).toBe('Renamed connection');
+      expect(saved.runtimes[agent]!.models).toEqual(models);
+    },
+  );
+
   it('tests an unchanged Codex model route through the saved provider probe', async () => {
     const testProviderConnection = vi
       .fn<(request: unknown) => Promise<{ ok: true; latencyMs: number }>>()

@@ -15880,9 +15880,9 @@
         "allowMemberInvites": "Alle Mitglieder dürfen Freunde einladen",
         "allowMemberInvitesHint": "Wenn aktiviert, dürfen alle beigetretenen Mitglieder Freunde einladen. Nur Gruppeninhaber und Admins können dies ändern.",
         "allowMemberMentionAll": "Allen Mitgliedern @Alle erlauben",
-        "allowMemberMentionAllHint": "Wenn aktiviert, können alle Mitglieder @Alle verwenden; sonst nur Gruppeninhaber und Admins. Nur Gruppeninhaber und Admins können dies ändern.",
+        "allowMemberMentionAllHint": "@Alle spricht nur menschliche Mitglieder an. Wenn aktiviert, können alle Mitglieder @Alle verwenden; sonst nur Gruppeninhaber und Admins. Nur Gruppeninhaber und Admins können dies ändern.",
         "allowMentionAllBots": "@Alle Freunde erlauben",
-        "allowMentionAllBotsHint": "Nur der Gruppeninhaber kann dies ändern. Alle Freunde können antworten; in großen Gruppen mit Bedacht verwenden. KI-Antworten in deinem Namen sind davon unabhängig."
+        "allowMentionAllBotsHint": "Nach dem Aktivieren kannst du „Alle Freunde“ im @-Menü des Eingabefelds separat auswählen. Nur der Gruppeninhaber kann dies ändern. Alle Freunde können antworten; in großen Gruppen mit Bedacht verwenden. KI-Antworten in deinem Namen sind davon unabhängig."
       },
       "errors": {
         "memberLimit": "Ein Gruppenchat braucht 2–6 Freunde",
@@ -18040,7 +18040,6 @@
           "autoReviewUnavailable": "Die automatische Prüfung wurde nicht abgeschlossen. Bestätige, ob diese Aktion erlaubt werden soll.",
           "autoReviewReason": "Die automatische Prüfung braucht deine Entscheidung: {{reason}}",
           "previewUnserializable": "<nicht serialisierbar>",
-          "previewTruncated": "…(gekürzt)",
           "choiceReceived": "Deine Auswahl ist angekommen.",
           "allowedSession": "✅ Erlaubt (für diese Aufgabe)",
           "allowedAlways": "✅ Erlaubt (immer)",
@@ -19666,6 +19665,14 @@
       "defer": "Nicht jetzt"
     },
     "permissionPrompt": {
+      "fileCount": "Dateien: {{total}}",
+      "fileAdd": "Hinzufügen",
+      "fileUpdate": "Ändern",
+      "fileDelete": "Löschen",
+      "hiddenFiles": "Nicht aufgeführte Dateien: {{hidden}}",
+      "hiddenCharacters": "Nicht angezeigte Zeichen: {{hidden}}",
+      "viewAll": "Alle anzeigen",
+      "showLess": "Weniger anzeigen",
       "titleStdin": "Eingabe in diesem Terminal erlauben?",
       "titleMcpUrl": "Anfrage von {{server}} abschließen",
       "mcpComplete": "Fertig",
@@ -20908,6 +20915,25 @@
       "oversizeBody": "Diese Datei ist {{size}} groß und überschreitet das Vorschaulimit von {{limit}} MB. Öffne sie mit der Standardanwendung des Systems.",
       "openInSystem": "Im System öffnen",
       "closeHint": "oder zum Schließen auf den Hintergrund klicken"
+    },
+    "remoteWebPage": {
+      "opening": "Webseite auf {{device}} wird geöffnet…",
+      "expiredTitle": "Diese Seite ist geschlossen",
+      "expiredBody": "Gehen Sie zurück zur Aufgabe und klicken Sie erneut auf den Link.",
+      "unreachableTitle": "Die Seite antwortet nicht",
+      "unreachableBody": "Prüfen Sie, ob der Webdienst auf dem anderen Computer noch läuft, und laden Sie die Seite neu.",
+      "movedTitle": "Diese Seite ist jetzt unter einer anderen Adresse",
+      "movedBody": "Sie verweist auf einen anderen lokalen Port des anderen Computers. Öffnen Sie diese Adresse über die Aufgabe.",
+      "unsupported": "Aktualisieren Sie Cindy auf {{device}}, um dortige lokale Webseiten hier zu öffnen",
+      "runsElsewhere": "Diese Aufgabe läuft auf einem anderen Computer, der mit {{device}} verbunden ist. Lokale Webseiten von dort können noch nicht geöffnet werden",
+      "taskUnavailable": "Diese Aufgabe ist auf {{device}} nicht mehr geöffnet, daher kann die Seite nicht geöffnet werden",
+      "notInTask": "Diese Adresse kommt in den Nachrichten der Aufgabe auf {{device}} nicht vor. Falls die Antwort noch geschrieben wird, versuchen Sie es danach erneut",
+      "portBlocked": "Dieser Port wird von Cindy auf {{device}} verwendet und kann nicht geöffnet werden",
+      "unreachable": "Unter dieser Adresse antwortet auf {{device}} kein Webdienst. Prüfen Sie, ob er noch läuft",
+      "limit": "Zu viele Seiten von {{device}} sind geöffnet. Schließen Sie einige und versuchen Sie es erneut",
+      "disconnected": "{{device}} ist nicht verbunden. Versuchen Sie es erneut, sobald die Verbindung wieder besteht",
+      "controlDisabled": "Die Fernsteuerung von {{device}} ist ausgeschaltet, daher kann die Seite nicht geöffnet werden",
+      "failed": "Die Webseite auf {{device}} konnte nicht geöffnet werden. Versuchen Sie es erneut"
     },
     "remoteFile": {
       "previewFailed": "Die Webvorschau konnte nicht vorbereitet werden. Prüfe das Verzeichnis und die Verbindung und versuche es erneut.",
@@ -23386,6 +23412,7 @@
         "selectFile": "Wähle eine Datei für die Vorschau aus",
         "readFailed": "Lesen der Datei fehlgeschlagen: {{message}}",
         "truncatedNotice": "Die Datei ist groß, nur die ersten 2 MB werden angezeigt — öffne sie im System, um den gesamten Inhalt zu sehen",
+        "notUtf8Notice": "Die Datei ist nicht UTF-8-codiert und wird schreibgeschützt geöffnet, damit ihr Inhalt erhalten bleibt. Einige Zeichen werden möglicherweise nicht richtig angezeigt",
         "editLabel": "Bearbeiten",
         "editAriaLabel": "Datei bearbeiten",
         "saveLabel": "Speichern",
@@ -24089,6 +24116,7 @@
         "silentRunTooltip": "Bei stillen Ausführungen werden Erfolge standardmäßig weder gemeldet noch automatisch an Feishu, WeCom oder Gruppen gesendet. Verlangt der Aufgaben-Prompt eine Benachrichtigung unter bestimmten Bedingungen, kann die KI eine Benachrichtigung anfordern. Fehler werden weiterhin gemäß den Benachrichtigungseinstellungen gemeldet; derselbe noch nicht behobene Fehler wird möglicherweise nicht erneut gemeldet.",
         "finishSendToFeishu": "Ergebnis an FeishuBot senden",
         "finishSendToWecomGroup": "Ergebnis an WeCom-Gruppe senden",
+        "hostChatNotifyPaused": "Der Cindy-Hintergrunddienst sendet noch keine Feishu- oder WeCom-Nachrichten. Automatisierungen laufen weiter nach Plan",
         "configWecomGroup": "WeCom-Gruppenbenachrichtigungen konfigurieren",
         "configFeishu": "FeishuBot konfigurieren",
         "finishSendToGroup": "An Cindy-Gruppe senden",
@@ -26017,6 +26045,12 @@
       "scheduleRemoteAgentLocationUnsupported": "Dieses Gerät kann den Agenten einer geplanten Aufgabe noch nicht auf einem anderen Gerät ausführen.",
       "scheduleDesktopNotificationUnsupported": "Dieses Gerät unterstützt noch keine Desktop-Benachrichtigungen",
       "scheduleBoundModelSelectionUnsupported": "Dieses Gerät kann Modell, Anbieter oder Denkeinstellungen einer geplanten Aufgabe, die mit einer bestehenden Aufgabe verknüpft ist, noch nicht überschreiben.",
+      "schedulePluginEngineUnsupported": "Dieses Gerät kann Automatisierungen noch nicht mit einer Plugin-Engine ausführen",
+      "scheduleScriptCapabilityUnsupported": "Dieses Gerät kann Automatisierungsskripte, die Aufgaben starten oder Einstellungen lesen, noch nicht ausführen",
+      "schedulePluginAccountUnsupported": "Dieses Gerät kann die Automatisierung dieses Plugins noch nicht ausführen",
+      "scheduleEventTriggerUnsupported": "Dieses Gerät kann Automatisierungen noch nicht durch einen Webhook oder eine PR-Änderung starten",
+      "scheduleLegacyRoutineUnsupported": "Dieses Gerät kann Routinen von Freunden aus einer früheren Version noch nicht ausführen",
+      "schedulePluginNotReady": "Das Plugin für die Vorabprüfung dieser Automatisierung war nicht bereit, daher wurde diese Ausführung nicht gestartet",
       "hostProfileInUseByDesktop": "Diese Daten werden von der eigenständig laufenden Cindy-Desktop-App verwendet. Beende sie und sende dann erneut.",
       "hostProfileInUseByDesktopAtStart": "Diese Daten werden von der eigenständig laufenden Cindy-Desktop-App verwendet, daher wurde der Cindy-Hintergrunddienst nicht gestartet. Beende sie, starte den Cindy-Hintergrunddienst neu und öffne dann dieses Cindy-Fenster erneut.",
       "hostProfileInUseByDesktopRetry": "Diese Daten werden von der eigenständig laufenden Cindy-Desktop-App verwendet, daher ist das gerade nicht möglich. Beende sie und versuche es dann erneut.",
@@ -26059,6 +26093,9 @@
       "toolUseLoopDetectedConsecutiveWithCount": "Das Modell hat denselben Tool-Aufruf {{count}} Mal wiederholt. Cindy hat diese Runde gestoppt, um eine Endlosschleife zu verhindern. Sende eine neue Nachricht, um fortzufahren.",
       "toolUseLoopDetectedPingPongWithCount": "Das Modell hat wiederholt zwischen Tool-Aufrufen gewechselt. Cindy hat diese Runde nach {{count}} erkannten Aufrufen in der Schleife gestoppt, um eine Endlosschleife zu verhindern. Sende eine neue Nachricht, um fortzufahren.",
       "toolUseLoopDetectedRotationWithCount": "Das Modell hat Tool-Aufrufe wiederholt im Kreis ausgeführt. Cindy hat diese Runde nach {{count}} erkannten Aufrufen in der Schleife gestoppt, um eine Endlosschleife zu verhindern. Sende eine neue Nachricht, um fortzufahren.",
+      "toolUseLoopDetectedDetailTool": "Fehlgeschlagenes Tool: {{tool}}",
+      "toolUseLoopDetectedDetailCode": "Fehlercode: {{code}}",
+      "toolUseLoopDetectedDetailMissing": "Fehlende Parameter: {{keys}}",
       "credentialSaveFailed": "Bot-Zugangsdaten konnten nicht gespeichert werden. Bitte erneut versuchen."
     },
     "validation": {
@@ -29529,6 +29566,10 @@
     "rendererCrashed": {
       "title": "Der UI-Prozess von Cindy ist abgestürzt",
       "description": "Der UI-Prozess des Hauptfensters ist abgestürzt, wodurch Cindy geschlossen wurde. Möchtest du die Ursache untersuchen? Wir bereiten einen Aufgabenentwurf mit Beendigungsdetails und bereinigten Protokollen vor, den du vor dem Senden prüfen kannst."
+    },
+    "rendererOom": {
+      "title": "Der UI-Prozess von Cindy hatte nicht genügend Arbeitsspeicher",
+      "description": "Ein UI-Prozess wurde wegen Speichermangels beendet, wodurch Cindy geschlossen wurde. Möchtest du die Ursache untersuchen? Wir bereiten einen Aufgabenentwurf mit Beendigungsdetails und bereinigten Protokollen vor, den du vor dem Senden prüfen kannst."
     },
     "diagnose": "Problem untersuchen",
     "later": "Nicht jetzt",
