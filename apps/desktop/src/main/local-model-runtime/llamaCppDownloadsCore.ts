@@ -25,6 +25,7 @@ export async function resolveHfRepositoryCore(
   repo: string,
   signal: AbortSignal,
   ports: { fetch: typeof fetch },
+  onInvalidJson: () => void,
 ): Promise<HfRepository> {
   if (!validLlamaCppRepo(repo)) throw new Error('INVALID_MODEL');
   let url = `https://huggingface.co/api/models/${repo}?blobs=true`;
@@ -50,7 +51,10 @@ export async function resolveHfRepositoryCore(
         (error instanceof Error && error.name === 'TimeoutError')
       )
         throw new Error('DOWNLOAD_TIMEOUT');
-      if (next?.ok && error instanceof SyntaxError) throw new Error('MODEL_NOT_FOUND');
+      if (next?.ok && error instanceof SyntaxError) {
+        onInvalidJson();
+        throw new Error('MODEL_NOT_FOUND');
+      }
       if (error instanceof TypeError)
         throw new Error('DOWNLOAD_NETWORK');
       throw error;
