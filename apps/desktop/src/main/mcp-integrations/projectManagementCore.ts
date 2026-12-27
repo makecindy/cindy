@@ -42,6 +42,21 @@ function unavailableWorkspace(stage: 'capture' | 'recheck' | 'validate') {
   return null;
 }
 
+let nextWorktreeWarning = 0;
+
+function unavailableWorktree(error: unknown) {
+  const code = (error as NodeJS.ErrnoException)?.code;
+  if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+  const now = Date.now();
+  if (now >= nextWorktreeWarning) {
+    nextWorktreeWarning = now + 60_000;
+    log.warn('Worktree realpath failed', {
+      code: code === 'EIO' || code === 'EACCES' || code === 'EPERM' || code === 'ELOOP' ? code : 'UNKNOWN',
+    });
+  }
+  return null;
+}
+
 interface BuddyWorkspace {
   botId: string;
   directory: string;
@@ -318,7 +333,7 @@ async function nearestVisibleProject(
         if (checked?.ok) {
           if (match || directory === requested) return candidate;
           const expected = path.join(checked.workingDir, path.relative(directory, requested));
-          const actual = await realpath(requested).catch(() => null);
+          const actual = await realpath(requested).catch(unavailableWorktree);
           context.assertCurrent();
           if (workingDirEquals(actual, expected)) return candidate;
         }

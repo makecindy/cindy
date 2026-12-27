@@ -22,7 +22,7 @@ import { createUserSession } from '../createUserSession';
 import type { CreateWorktreeReq, CreateWorktreeResp } from '../../../worktree/types';
 import { WORKTREE_PROVISIONING_CHANNELS, type WorktreeProvisioningProgress } from '../../../../shared/worktreeProvisioning';
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
-import { mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -57,6 +57,7 @@ const h = vi.hoisted(() => ({
   client: null as { drizzle: ReturnType<typeof drizzle> } | null,
   sqlite: null as InstanceType<typeof import('better-sqlite3')> | null,
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
+  projectWarn: vi.fn(),
   setBadgeCount: vi.fn(),
   relocate: vi.fn(async (): Promise<{ persistedSdkSessionId: string | null }> => ({
     persistedSdkSessionId: null,
@@ -142,8 +143,14 @@ vi.mock('../../../appSessionState', () => ({
   getActiveDataOwnerPushStamp: () => ({ dataOwnerId: 'owner-a', ownerGeneration: 1 }),
   ownerScopedUserDataPath: (...parts: string[]) => path.join(h.userDataDir!, ...parts),
 }));
+vi.mock('node:fs/promises', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...fs, realpath: vi.fn(fs.realpath) };
+});
 vi.mock('../../../logger', () => ({
-  createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
+  createLogger: (scope: string) => ({
+    debug: vi.fn(), info: vi.fn(), warn: scope === 'mcp/projects' ? h.projectWarn : vi.fn(), error: vi.fn(),
+  }),
 }));
 vi.mock('../../client/current', () => ({
   getCurrentDbClientSnapshot: () => h,
@@ -3247,7 +3254,7 @@ it('keeps a new local task in an existing visible project folder that is not reg
 
 it.each(['direct', 'bootstrap', 'deferred'])('keeps device project selection for visible sessions only (%s)', async route => {
   const root = normalizeWorkingDirForStorage(realpathSync(h.userDataDir!))!;
-  const workingDir = path.join(root, 'phone-selection');
+  const workingDir = `${root}/phone-selection`;
   await mkdir(workingDir);
   h.sqlite!.prepare(`
     INSERT INTO sessions (id, working_dir, project_dir, agent_kind, workspace_kind, source, status, created_at, updated_at)
@@ -3305,13 +3312,44 @@ it.each([
     .resolves.toMatchObject({ workspaceKind: 'dialogue', projectDir: null, workingDir });
 });
 
+it('keeps failed worktree probes unbound and throttles unexpected diagnostics', async () => {
+  const projectDir = normalizeWorkingDirForStorage(realpathSync(h.userDataDir!))!;
+  const workingDir = `${projectDir}/.cindy-worktrees/feature`;
+  h.sqlite!.prepare("UPDATE sessions SET working_dir = ?, project_dir = ?, workspace_kind = 'project' WHERE id = 'codex-local'")
+    .run(projectDir, projectDir);
+  const existing = vi.spyOn(projectRoot, 'validateExistingLocalProjectDirectory')
+    .mockResolvedValue({ ok: true, workingDir: projectDir });
+  const probe = vi.mocked(realpath);
+  const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+  const lookup = async (code: string) => {
+    probe.mockRejectedValueOnce(Object.assign(new Error(workingDir), { code }));
+    expect(await projectForUserTask(workingDir)).toEqual({ workspaceKind: 'dialogue', projectDir: null });
+  };
+  try {
+    await lookup('ENOENT');
+    await lookup('ENOTDIR');
+    expect(h.projectWarn).not.toHaveBeenCalled();
+    await lookup('EIO');
+    await lookup('EIO');
+    expect(h.projectWarn.mock.calls).toEqual([['Worktree realpath failed', { code: 'EIO' }]]);
+    now.mockReturnValue(Date.now() + 60_000);
+    await lookup('EACCES');
+    expect(h.projectWarn).toHaveBeenCalledTimes(2);
+    expect(h.projectWarn).toHaveBeenLastCalledWith('Worktree realpath failed', { code: 'EACCES' });
+  } finally {
+    now.mockRestore();
+    probe.mockReset();
+    existing.mockRestore();
+  }
+});
+
 it.each(['all', 'archived'] as const)('keeps an unregistered local project whose sessions are all archived (%s)', async listFilter => {
   const db = h.sqlite!;
   const root = normalizeWorkingDirForStorage(realpathSync(h.userDataDir!))!;
-  const workingDir = path.join(root, `archived-only-${listFilter}`);
-  const deletedDir = path.join(root, `deleted-only-${listFilter}`);
-  const worktreeProjectDir = path.join(root, `archived-wt-repo-${listFilter}`);
-  const worktreeDir = path.join(worktreeProjectDir, '.claude/worktrees/archived-wt');
+  const workingDir = `${root}/archived-only-${listFilter}`;
+  const deletedDir = `${root}/deleted-only-${listFilter}`;
+  const worktreeProjectDir = `${root}/archived-wt-repo-${listFilter}`;
+  const worktreeDir = `${worktreeProjectDir}/.claude/worktrees/archived-wt`;
   await mkdir(workingDir);
   await mkdir(deletedDir);
   await mkdir(worktreeDir, { recursive: true });
@@ -3365,8 +3403,8 @@ it.each(['all', 'archived'] as const)('keeps an unregistered local project whose
 
 it.each(['direct', 'bootstrap', 'deferred'])('keeps device project selection for an archived-only unregistered project (%s)', async route => {
   const root = normalizeWorkingDirForStorage(realpathSync(h.userDataDir!))!;
-  const workingDir = path.join(root, `phone-archived-${route}`);
-  const deletedDir = path.join(root, `phone-deleted-${route}`);
+  const workingDir = `${root}/phone-archived-${route}`;
+  const deletedDir = `${root}/phone-deleted-${route}`;
   await mkdir(workingDir);
   await mkdir(deletedDir);
   h.sqlite!.prepare(`
@@ -3710,7 +3748,9 @@ it('keeps a new local task in an existing visible project when only null-project
   db.prepare("UPDATE sessions SET working_dir = ?, project_dir = NULL, workspace_kind = 'project' WHERE id = 'codex-local'")
     .run(winWorkingDir);
   const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
-  const absolute = vi.spyOn(path, 'isAbsolute').mockImplementation(path.win32.isAbsolute);
+  const absolute = process.platform === 'win32'
+    ? undefined
+    : vi.spyOn(path, 'isAbsolute').mockImplementation(path.win32.isAbsolute);
   const existing = vi.spyOn(projectRoot, 'validateExistingLocalProjectDirectory')
     .mockResolvedValue({ ok: true, workingDir: winProject });
   try {
@@ -3721,7 +3761,7 @@ it('keeps a new local task in an existing visible project when only null-project
   } finally {
     Object.defineProperty(process, 'platform', platform);
     existing.mockRestore();
-    absolute.mockRestore();
+    absolute?.mockRestore();
   }
 });
 
@@ -3734,7 +3774,9 @@ it.each([true, false])('preserves Windows non-ASCII project paths (ready import:
     runSessionImportTransaction(db, { action: 'adopt', sessionId: 'codex-local', source: 'codex', sourceSessionId: 'legacy', now: 1 });
   }
   const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
-  const absolute = vi.spyOn(path, 'isAbsolute').mockImplementation(path.win32.isAbsolute);
+  const absolute = process.platform === 'win32'
+    ? undefined
+    : vi.spyOn(path, 'isAbsolute').mockImplementation(path.win32.isAbsolute);
   const existing = vi.spyOn(projectRoot, 'validateExistingLocalProjectDirectory')
     .mockResolvedValue({ ok: true, workingDir: directory });
   try {
@@ -3745,7 +3787,7 @@ it.each([true, false])('preserves Windows non-ASCII project paths (ready import:
   } finally {
     Object.defineProperty(process, 'platform', platform);
     existing.mockRestore();
-    absolute.mockRestore();
+    absolute?.mockRestore();
   }
 });
 
