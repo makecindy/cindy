@@ -85,6 +85,7 @@ describe('providerErrorExplanation', () => {
     for (const diagnostic of [
       'Error: upstream failure\n    at request (/srv/provider/client.js:12:4)',
       '[{"type":"diagnostic"}]',
+      '[{"message":"internal diagnostic"}]',
       '{"type":"diagnostic"}',
     ]) {
       expect(providerErrorExplanation(JSON.stringify({ [field]: diagnostic }))).toBeNull();
@@ -92,9 +93,26 @@ describe('providerErrorExplanation', () => {
   });
 
   it.each(['message', 'detail', 'user_message'])('preserves JSON examples in %s', (field) => {
-    const explanation = 'Use {"type":"string"} and retry.';
-    expect(providerErrorExplanation(JSON.stringify({ [field]: explanation }))).toBe(explanation);
+    for (const explanation of [
+      'Use {"type":"string"} and retry.',
+      'Use {"message":"string"} and retry.',
+      'Expected {"message":"string"}',
+    ]) {
+      expect(providerErrorExplanation(JSON.stringify({ [field]: explanation }))).toBe(explanation);
+    }
   });
+
+  it('does not extract a single diagnostic from a top-level array', () => {
+    expect(providerErrorExplanation('  [{"message":"internal diagnostic"}]')).toBeNull();
+  });
+
+  it.each(['', 'VendorException - ', 'API Error: ', '400 '])(
+    'unwraps nested errors with trailing metadata after prefix "%s"',
+    (prefix) => {
+      const message = prefix + '{"error":{"message":"Try again later."}}, request ID: abc';
+      expect(providerErrorExplanation(JSON.stringify({ message }))).toBe('Try again later.');
+    },
+  );
 
   it('still unwraps a transport message containing a nested error', () => {
     expect(providerErrorExplanation(xaiRejectedEnvelope('Try again later.'))).toBe(

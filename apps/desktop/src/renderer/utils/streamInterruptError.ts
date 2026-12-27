@@ -25,10 +25,13 @@ function unwrapLiteLlmInner(text: string): string {
   return stripped.length > 0 ? stripped : text;
 }
 
-function embeddedErrorObject(text: string): unknown {
+function embeddedErrorObject(text: string, nested = false): unknown {
   const start = text.indexOf('{');
   const end = text.lastIndexOf('}');
   if (start < 0 || end <= start) return null;
+  const prefix = text.slice(0, start).trimEnd();
+  if (prefix.endsWith('[')) return null;
+  if (nested && prefix && !/(?:[:-]|\b[45]\d{2})$/.test(prefix)) return null;
   try {
     return JSON.parse(text.slice(start, end + 1));
   } catch {
@@ -40,7 +43,7 @@ function extractErrorMessage(value: unknown, depth = 0): string | null {
   if (depth > MAX_UNWRAP_DEPTH || value == null) return null;
   if (typeof value === 'string') {
     const text = value.trim();
-    const nested = embeddedErrorObject(text);
+    const nested = embeddedErrorObject(text, true);
     if (nested) {
       const explanation = extractErrorMessage(nested, depth + 1);
       if (explanation) return explanation;
