@@ -84,7 +84,8 @@ export function assertInsideWorkdir(workdir: string, relPath: string): string {
   ) {
     throw new Error(`absolute path not allowed: ${relPath}`);
   }
-  const cleaned = relPath.replace(/\\/g, '/').replace(/^\.\/+/, '');
+  const normalized = process.platform === 'win32' ? relPath.replace(/\\/g, '/') : relPath;
+  const cleaned = normalized.replace(/^\.\/+/, '');
   if (cleaned === '' || cleaned === '.') return '';
   const abs = path.resolve(workdir, cleaned);
   const wdAbs = path.resolve(workdir);

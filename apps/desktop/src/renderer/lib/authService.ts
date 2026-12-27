@@ -50,6 +50,7 @@ export interface AuthState {
   accountDeletionRestored: boolean;
   credentialStoreUnavailable: boolean;
   recoveringSession?: boolean;
+  localSessionBlock?: 'other-instance' | 'unavailable';
   hostUnavailable?: HostUnavailable;
 }
 
@@ -99,6 +100,8 @@ function normalizeAuthState(raw: Awaited<ReturnType<typeof window.electronAPI.au
     accountDeletionRestored: raw.accountDeletionRestored === true,
     credentialStoreUnavailable: raw.credentialStoreUnavailable === true,
     recoveringSession: raw.recoveringSession === true,
+    ...(raw.recoveringSession && (raw.localSessionBlock === 'other-instance' || raw.localSessionBlock === 'unavailable')
+      ? { localSessionBlock: raw.localSessionBlock } : {}),
     ...hostUnavailableField(raw),
   };
 }

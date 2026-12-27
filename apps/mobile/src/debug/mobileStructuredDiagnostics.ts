@@ -181,7 +181,7 @@ export function startMobileStructuredDiagnostics(): () => void {
           const work = sampleCrashWork(deviceLinkStatus);
           updateCrashScene(states, actions, origin, backgroundMs === undefined ? work : `${work}:${backgroundMs}`);
         });
-        observeCrashWork(sceneSampler.work);
+        observeCrashWork(() => sceneSampler?.work());
       }
       setCrashSceneReset(resetObservedScene);
       sceneSampler.observe(getEffectiveAppState(), currentRoute);
@@ -243,7 +243,7 @@ export function startMobileStructuredDiagnostics(): () => void {
 function resetObservedScene() {
   if (!sceneSampler) return;
   sceneSampler.reset();
-  observeCrashWork(sceneSampler.work);
+  observeCrashWork(() => sceneSampler?.work());
   sceneSampler.observe(getEffectiveAppState(), null);
 }
 
@@ -257,7 +257,7 @@ export function setMobileDiagnosticsAuthScope(scope: AutoDiagnosticsAuthScope): 
 export function setMobileDiagnosticsDeviceLinkStatus(status: string | null): void {
   if (deviceLinkStatus === status) return;
   deviceLinkStatus = status;
-  sceneSampler?.work();
+  sceneSampler?.work(status === 'stopped');
 }
 
 export function markMobileStartupEndpointsResolved(): void {

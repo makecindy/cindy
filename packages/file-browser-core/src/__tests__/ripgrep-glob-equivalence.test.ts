@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { listAllFiles } from '../listAllFiles.js';
+import { readFile } from '../scanner.js';
 import { RipgrepSearcher } from '../search/RipgrepSearcher.js';
 import type { SearchEvent, SearchMatch } from '../search/types.js';
 import { KNOWN_TEXT_FILENAMES, SUPPORTED_TEXT_EXTS } from '../textFileExts.js';
@@ -120,6 +121,30 @@ describe('RipgrepSearcher brace glob real rg equivalence', () => {
     const limited = await runSearcherMatches(dir, 'needle', true, 200);
     expect(limited.hits).toHaveLength(200);
     expect(limited.truncated).toBe(true);
+  });
+
+  it.skipIf(process.platform === 'win32' || !hasRealRg)('reads the exact POSIX name accepted before counting files', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-rg-literal-'));
+    tempDirs.push(dir);
+    const literal = 'docs\\report.txt';
+    const nested = 'docs/report.txt';
+    await fs.mkdir(path.join(dir, 'docs'));
+    await fs.writeFile(path.join(dir, literal), 'literal');
+    await fs.writeFile(path.join(dir, nested), 'nested');
+
+    for (const [selected, content] of [[literal, 'literal'], [nested, 'nested']] as const) {
+      const seen: string[] = [];
+      const result = await listAllFiles({
+        workdir: dir, rgPath: REAL_RG!, projectRootOnly: true, cap: 1,
+        accepts: rel => {
+          seen.push(rel);
+          return rel === selected;
+        },
+      });
+      expect(seen.sort()).toEqual([nested, literal]);
+      expect(result).toMatchObject({ files: [selected], truncated: false });
+      expect(await readFile(dir, result.files[0]!)).toMatchObject({ content, relPath: selected, resolvedPath: selected });
+    }
   });
 
   it.skipIf(!hasRealRg)('neither returns nor counts matches in an excluded folder while keeping nearby siblings visible', async () => {

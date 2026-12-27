@@ -318,6 +318,7 @@ export function wechatLeaseNextTask(db: Database.Database, args: unknown): Wecha
              ELSE 1
            END,
            i.received_at ASC,
+           i.platform_seq ASC,
            i.id ASC
          LIMIT 1`,
       )
