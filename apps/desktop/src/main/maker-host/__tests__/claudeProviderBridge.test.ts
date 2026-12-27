@@ -57,9 +57,13 @@ const chatStream = [
 ].map(frame => `data: ${JSON.stringify(frame)}\r\n\r\n`).join('') + 'data: [DONE]\r\n\r\n';
 
 describe('Claude Code custom provider translation', () => {
-  it('recognizes the gateway input parameter limit without logging the request id', async () => {
-    const message = 'The parameter `input` specified in the request are not valid: Invalid input: Maximum of 1000 items allowed in input. Request id: req-synthetic-1';
-    const body = JSON.stringify({ code: 'InvalidParameter', message, param: '', type: 'BadRequest' });
+  const message = 'The parameter `input` specified in the request are not valid: Invalid input: Maximum of 1000 items allowed in input. Request id: req-synthetic-1';
+  it.each([
+    JSON.stringify({ code: 'InvalidParameter', message, param: '', type: 'BadRequest' }),
+    JSON.stringify({ message: 'Gateway - ' + JSON.stringify({ error: { message } }) }),
+    JSON.stringify({ error: { message: JSON.stringify({ detail: message }) } }),
+    'InvalidParameter: ' + message,
+  ])('recognizes the gateway input parameter limit without logging the request id (%#)', async body => {
     const events: unknown[] = [];
     const messages = Array.from({ length: 1301 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: 'hello' }));
     const result = await runBridge('openai-responses', true, '', () => {}, {

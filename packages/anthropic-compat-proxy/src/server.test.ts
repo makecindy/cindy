@@ -2824,9 +2824,21 @@ describe('anthropic-compat-proxy routingTransform', () => {
     ]);
   });
 
-  it.each([false, true])('recognizes a parameter-prefixed input limit without logging the message (buffered: %s)', async buffered => {
-    const message = 'InvalidParameter: The parameter `input` specified in the request are not valid: Invalid input: Maximum of 1000 items allowed in input.';
-    const body = JSON.stringify({ error: { type: 'invalid_request_error', message }, request_id: 'private-id' });
+  const itemLimit = 'Invalid input: Maximum of 1000 items allowed in input.';
+  const parameterLimit = 'The parameter `input` specified in the request are not valid: ' + itemLimit;
+  const gatewayLimit = 'Gateway - ' + JSON.stringify({ error: { message: itemLimit } });
+  const limitCases = [
+    { name: 'parameter prefix', error: { type: 'invalid_request_error', message: 'InvalidParameter: ' + parameterLimit } },
+    { name: 'gateway message', message: gatewayLimit },
+    { name: 'nested gateway message', error: { message: gatewayLimit } },
+    { name: 'short message', message: itemLimit },
+    { name: 'parameter message without code', message: parameterLimit },
+    { name: 'short message with code', code: 'InvalidParameter', message: itemLimit },
+    { name: 'no final period', error: { message: parameterLimit.slice(0, -1) } },
+    { name: 'detail', detail: parameterLimit },
+  ].flatMap(({ name, ...payload }) => [false, true].map(buffered => ({ name, buffered, payload })));
+  it.each(limitCases)('recognizes an input limit in $name without logging it (buffered: $buffered)', async ({ buffered, payload }) => {
+    const body = JSON.stringify({ ...payload, request_id: 'private-id' });
     const upstream = await startFakeUpstream((_idx, _body, res) => {
       res.writeHead(400, { 'content-type': 'application/json' });
       res.end(body);
