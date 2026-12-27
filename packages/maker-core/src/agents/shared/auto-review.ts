@@ -12,6 +12,7 @@ import {
 } from './sensitive-credential-paths.js';
 import { readonlyCommandArgumentsAreSafe, scanCurlGetOptions } from './readonly-command-options.js';
 import { parseShellInputRedirections } from './shell-input-redirections.js';
+import { posixBackslashReadings } from './shell-backslash-readings.js';
 import { isShellStartupFileName, shellStartupWriteNeedsConsent } from './shell-startup-guard.js';
 import { isDiscardedWrite, timeOptionConsumesNext, wrapperWrites } from './wrapper-write-options.js';
 
@@ -2710,7 +2711,7 @@ function braceBlockPayloads(command: string): { payloads: string[]; unbalanced: 
   return { payloads, unbalanced: depth > 0 };
 }
 
-function scopedDestructionNeedsConsent(
+function scopedDestructionReadingNeedsConsent(
   command: string,
   workspaceRoots: string[],
   opts: ShellReviewOptions,
@@ -2856,6 +2857,21 @@ function scopedDestructionNeedsConsent(
     currentCwdUnknown = nextCwd.cwdUnknown;
   }
   return false;
+}
+
+function shellCommandReadings(command: string, platform: NodeJS.Platform | undefined): string[] {
+  return posixBackslashReadings(command, { drivePaths: (platform ?? process.platform) === 'win32' });
+}
+
+function scopedDestructionNeedsConsent(
+  command: string,
+  workspaceRoots: string[],
+  opts: ShellReviewOptions,
+  depth = 0,
+  scanPowerShellDotNet = true,
+): boolean {
+  return shellCommandReadings(command, opts.platform).some((reading) =>
+    scopedDestructionReadingNeedsConsent(reading, workspaceRoots, opts, depth, scanPowerShellDotNet));
 }
 
 function isSafeReadonlyBin(bin: string, segment: string, tokens: string[]): boolean {
@@ -3488,6 +3504,7 @@ function classifyShellSegment(
   if (SUBSTITUTION_EXPANSION.test(segment)) return 'prompt';
   if (tokens.some((t, i) => (i === 0 || t.startsWith('-')) && (BRACE_EXPANSION.test(t) || t.includes("$'")))) return 'prompt';
   const cmd0Raw = tokens[0].replace(/\\/g, '');
+  if (executableName(cmd0Raw) !== bin) return 'prompt';
   const cmd0 = cmd0Raw.startsWith('/')
     ? '/' +
       cmd0Raw
@@ -4757,7 +4774,7 @@ function inlinePayloadMentionsCredentialPath(payload: string): boolean {
     .some((candidate) => candidate.length > 0 && isSensitiveCredentialPath(candidate));
 }
 
-function shellCommandReadsDotenv(
+function shellReadingReadsDotenv(
   command: string,
   workspaceRoots: string[],
   opts: CredentialCommandOptions,
@@ -4936,6 +4953,41 @@ function shellCommandReadsDotenv(
       selectorCouldMatch, fileReadRequiresConsent)) return true;
   }
   return false;
+}
+
+function shellCommandReadsDotenv(
+  command: string,
+  workspaceRoots: string[],
+  opts: CredentialCommandOptions,
+  depth = 0,
+): boolean {
+  const readings = opts.fileReadRequiresConsent
+    ? shellCommandReadings(command, opts.platform)
+    : posixBackslashReadings(command);
+  if (readings.length === 1) return shellReadingReadsDotenv(command, workspaceRoots, opts, depth);
+  const files = rememberChecks(opts.fileReadRequiresConsent);
+  const gitContent = rememberChecks(opts.gitContentRead);
+  const gitConfig = rememberChecks(opts.gitConfigRead);
+  return readings.some((reading, index) => {
+    const checks = index === 0 ? 'record' : 'reuse';
+    return shellReadingReadsDotenv(reading, workspaceRoots, {
+      ...opts,
+      fileReadRequiresConsent: files?.[checks],
+      gitContentRead: gitContent?.[checks],
+      gitConfigRead: gitConfig?.[checks],
+    }, depth);
+  });
+}
+
+function rememberChecks<Read>(check: ((read: Read) => boolean) | undefined) {
+  if (!check) return undefined;
+  const known = new Map<string, boolean>();
+  const record = (read: Read): boolean => {
+    const result = check(read);
+    known.set(JSON.stringify(read), result);
+    return result;
+  };
+  return { record, reuse: (read: Read): boolean => known.get(JSON.stringify(read)) ?? record(read) };
 }
 
 function deterministicScanVariants(command: string): {
@@ -5152,7 +5204,7 @@ function isReadOnlyAttachmentInspection(
 
 const TRUSTED_SYSTEM_BIN_PATH = /^\/(?:usr\/(?:local\/)?s?bin|opt\/homebrew\/bin|s?bin)\//;
 
-export function isReadOnlyShellInspectionCommand(
+function isReadOnlyShellReading(
   command: string,
   workspaceRoots: string[],
   opts: ReadOnlyShellInspectionOptions = {},
@@ -5224,6 +5276,7 @@ export function isReadOnlyShellInspectionCommand(
     const bin = executableName(tokens[0]!);
     if (bin === 'printenv' && !tokens.slice(1).some((t) => !t.startsWith('-') && t !== '--')) return false;
     const cmd0Raw = tokens[0]!.replace(/\\/g, '');
+    if (executableName(cmd0Raw) !== bin) return false;
     const cmd0 = cmd0Raw.startsWith('/')
       ? '/' +
         cmd0Raw
@@ -5259,7 +5312,16 @@ export function isReadOnlyShellInspectionCommand(
   return true;
 }
 
-export function classifyShellCommand(
+export function isReadOnlyShellInspectionCommand(
+  command: string,
+  workspaceRoots: string[],
+  opts: ReadOnlyShellInspectionOptions = {},
+): boolean {
+  return shellCommandReadings(command, opts.platform)
+    .every((reading) => isReadOnlyShellReading(reading, workspaceRoots, opts));
+}
+
+function classifyShellReading(
   command: string,
   workspaceRoots: string[],
   options: ShellReviewOptions = {},
@@ -5321,6 +5383,17 @@ export function classifyShellCommand(
       && programRepository(trackedCwd) !== null) needsPrompt = true;
   }
   return needsPrompt || reviewRequired ? 'prompt' : 'auto-approve';
+}
+
+export function classifyShellCommand(
+  command: string,
+  workspaceRoots: string[],
+  options: ShellReviewOptions = {},
+): ReviewVerdict {
+  const verdicts = shellCommandReadings(command, options.platform)
+    .map((reading) => classifyShellReading(reading, workspaceRoots, options));
+  if (verdicts.includes('prompt-each-time')) return 'prompt-each-time';
+  return verdicts.includes('prompt') ? 'prompt' : 'auto-approve';
 }
 
 function toForwardSlashes(p: string): string {
@@ -6215,7 +6288,7 @@ function subshellBoundaryCounts(segment: string): { opens: number; closes: numbe
   return { opens, closes };
 }
 
-function scanCatastrophicDeleteCommand(
+function scanCatastrophicDeleteReading(
   command: string,
   workspaceRoots: readonly string[],
   opts: { cwd?: string; cwdUnknown?: boolean; platform: NodeJS.Platform; homeDir: string; shellKind: CatastrophicDeleteShell },
@@ -6397,6 +6470,20 @@ function scanCatastrophicDeleteCommand(
         currentCwdUnknown = restored.cwdUnknown;
       }
     }
+  }
+  return null;
+}
+
+function scanCatastrophicDeleteCommand(
+  command: string,
+  workspaceRoots: readonly string[],
+  opts: Parameters<typeof scanCatastrophicDeleteReading>[2],
+  depth: number,
+): CatastrophicDeleteMatch | null {
+  const readings = opts.shellKind === 'posix' ? shellCommandReadings(command, opts.platform) : [command];
+  for (const reading of readings) {
+    const hit = scanCatastrophicDeleteReading(reading, workspaceRoots, opts, depth);
+    if (hit) return hit;
   }
   return null;
 }
