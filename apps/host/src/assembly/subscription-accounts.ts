@@ -1,7 +1,6 @@
 import type { AccountRateLimitsResponse, CodexAgent } from '@cindy/maker-core';
 import { activeOwnerScopeKey } from '../../../desktop/src/main/appSessionState.js';
-import { createLogger } from '../../../desktop/src/main/logger.js';
-import { createCodexLoginRenewal, type CodexLoginRenewalPorts } from '../../../desktop/src/main/maker-host/codexLoginRenewalCore.js';
+import type { CodexLoginRenewalPorts } from '../../../desktop/src/main/maker-host/codexLoginRenewalCore.js';
 import { readModelDisableOverrides } from '../../../desktop/src/main/maker-host/model-disable-store.js';
 import { setProfileHandoverEpoch } from '../../../desktop/src/main/profileHandoverEpoch.js';
 import { legacyCodexAccountCanRunWith } from '../../../desktop/src/main/subscription-accounts/legacyAccountAccessCore.js';
@@ -24,8 +23,7 @@ export function createHostSubscriptionAccounts({ claude, codexHome, legacyCodexP
   setProfileHandoverEpoch(() => `:${ports.holdGeneration()}:${ports.held()}`);
   let codex: CodexEngine | null = null;
   const chatgpt = createHostChatgptAccounts({
-    codexHome, engine: () => codex,
-    renewal: createCodexLoginRenewal({ outboundFetch, log: createLogger('host-chatgpt-accounts') }),
+    codexHome, engine: () => codex, outboundFetch,
     captureCheck: (): (() => void) => accounts.captureCheck(),
   });
   const facts = createHostSubscriptionAccountFactsSource({

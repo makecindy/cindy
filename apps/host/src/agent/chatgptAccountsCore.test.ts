@@ -9,7 +9,6 @@ import { createHostChatgptAccounts, type HostChatgptAccountsPorts } from './chat
 import { configureHostOwner } from './claude-auth.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.js';
-import { createCodexLoginRenewal } from '../../../desktop/src/main/maker-host/codexLoginRenewalCore.js';
 import { codexAccountDisplayKey } from '../../../desktop/src/main/maker-host/codex-auth-identity.js';
 import { restoreCodexModelSnapshot } from '../../../desktop/src/main/subscription-accounts/codexModelSnapshot.js';
 import { accountDirectory, defaultPool, updatePool } from '../../../desktop/src/main/subscription-accounts/store.js';
@@ -36,25 +35,32 @@ async function fixture(context: TestContext, engine: (listed: ListedModels) => P
   const id = `cindy-${createHash('sha256').update(ownerId).digest('hex').slice(0, 12)}-${randomUUID()}`;
   await updatePool('openai', () => ({ ...defaultPool(), accounts: [{ ...DEFAULT_SUBSCRIPTION_ACCOUNT, id }] }));
   const file = path.join(accountDirectory('openai', id), 'auth.json');
-  const signIn = (accessToken: string) => {
+  const signIn = (accessToken: string, person: object = { email: EMAIL, sub: 'second' }) => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, JSON.stringify({ tokens: { access_token: accessToken, refresh_token: 'refresh', account_id: 'workspace',
-      id_token: encoded({ email: EMAIL, sub: 'second', 'https://api.openai.com/auth': { chatgpt_account_id: 'workspace' } }) } }), { mode: 0o600 });
+      id_token: encoded({ ...person, 'https://api.openai.com/auth': { chatgpt_account_id: 'workspace' } }) } }), { mode: 0o600 });
   };
   signIn(token(1));
-  const state = { now: 1_000_000, current: true, launches: 0, stopped: 0, renewals: 0, answer: () => Response.json({ access_token: token(9), refresh_token: 'next' }) };
+  const state = { now: 1_000_000, current: true, holds: 0, launches: 0, stopped: 0, renewals: 0, answer: (): Response | Promise<Response> => Response.json({ access_token: token(9), refresh_token: 'next' }) };
   const accounts = createHostChatgptAccounts({
     codexHome: () => path.join(profile, 'codex-home'),
     engine: () => ({
       async refreshLocalModels(options: { onModelsListed: ListedModels }) { state.launches++; await engine(options.onModelsListed); },
       async disposeAccountHosts() { state.stopped++; },
     }) as unknown as ReturnType<HostChatgptAccountsPorts['engine']>,
-    renewal: createCodexLoginRenewal({ outboundFetch: async () => { state.renewals++; return state.answer(); }, log: { info() {}, warn() {} } } as never),
-    captureCheck: () => () => { if (!state.current) throw new Error('Subscription account owner changed'); },
+    outboundFetch: async () => { state.renewals++; return state.answer(); },
+    captureCheck: () => {
+      const holds = state.holds;
+      return () => { if (!state.current || state.holds !== holds) throw new Error('Subscription account owner changed'); };
+    },
     now: () => state.now,
   });
   const login = async () => (await accounts.profile(id, undefined, () => {})).readCodexTokens;
-  return { id, file, signIn, state, accounts, login };
+  const link = (identity: string) => updatePool('openai', pool => ({ ...pool, accounts: pool.accounts.map(account => ({
+    ...account, linkedLogin: { directory: path.dirname(file), identity, accountKey: codexAccountDisplayKey(identity, 'workspace')! } })) }));
+  const takeOver = (released: boolean) => { state.holds++; state.current = released; };
+  const saved = () => fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')).tokens.refresh_token : null;
+  return { id, file, signIn, state, accounts, login, link, takeOver, saved };
 }
 
 test('a rejected token is not used again; the task asks for one renewal and saves it in the account\'s own login', async t => {
@@ -86,6 +92,79 @@ test('a renewal that fails leaves the login file alone and the rejected token un
 
   assert.equal(after.canDispatch(), false);
   assert.equal(fs.readFileSync(f.file, 'utf8'), saved);
+});
+
+for (const released of [false, true]) {
+  const when = released ? 'once the desktop app has closed again' : 'while the desktop app is open';
+
+  test(`a renewal still waiting when the desktop app takes over is not sent ${when}`, async t => {
+    const f = await fixture(t);
+    const read = await f.login();
+    const earlier = await read();
+    const first = Promise.withResolvers<Response>(), sent = Promise.withResolvers<void>();
+    f.state.answer = () => { sent.resolve(); return first.promise; };
+    const reads = Promise.allSettled([read(true), read(true)]);
+    await sent.promise;
+
+    f.takeOver(released);
+    first.reject(new Error('offline'));
+
+    assert.deepEqual((await reads).map(result => result.status), ['rejected', 'rejected']);
+    assert.deepEqual([f.state.renewals, f.saved(), earlier.canDispatch()], [1, 'refresh', false]);
+  });
+
+  for (const [login, expected] of [['the same', 'next'], ['another', 'desktop'], ['no', null]] as const) {
+    test(`a renewal answered ${when} ${expected === 'next' ? 'is saved, as its old token is spent' : 'is dropped'} when ${login} login is on disk`, async t => {
+      const f = await fixture(t);
+      const read = await f.login();
+      f.state.answer = () => {
+        f.takeOver(released);
+        if (login === 'another') fs.writeFileSync(f.file, fs.readFileSync(f.file, 'utf8').replace('"refresh"', '"desktop"'));
+        if (login === 'no') fs.rmSync(f.file);
+        return Response.json({ access_token: token(9), refresh_token: 'next' });
+      };
+
+      await assert.rejects(read(true), login === 'no' ? { code: 'ENOENT' } : /Subscription account owner changed/);
+      assert.deepEqual([f.state.renewals, f.saved()], [1, expected]);
+    });
+  }
+}
+
+const OTHER_PERSON = { email: 'other@example.invalid', sub: 'other' };
+
+for (const [who, person] of [['another person in the same workspace', OTHER_PERSON], ['a login that names nobody', {}]] as const) for (const renew of [false, true]) {
+  test(`a linked login that becomes ${who} stops the task${renew ? ' when its token is renewed' : ''}`, async t => {
+    const f = await fixture(t);
+    await f.link(EMAIL);
+    const read = await f.login();
+    assert.equal((await read(renew)).canDispatch(), true);
+
+    f.signIn(token(2), person);
+
+    await assert.rejects(read(renew), /Subscription account changed/);
+  });
+}
+
+test('a linked login that is another person only while its token is read is not used', async t => {
+  const f = await fixture(t);
+  await f.link(EMAIL);
+  const read = await f.login();
+  f.signIn(token(2), OTHER_PERSON);
+  const readFile = fs.promises.readFile;
+  t.mock.method(fs.promises, 'readFile', (...args: Parameters<typeof readFile>) => {
+    if (args[0] === f.file) f.signIn(token(1));
+    return readFile(...args);
+  });
+
+  await assert.rejects(read(), /Subscription account changed/);
+});
+
+test('a linked login without an e-mail address keeps working', async t => {
+  const f = await fixture(t);
+  f.signIn(token(1), { name: 'Phone only', sub: 'phone' });
+  await f.link('Phone only');
+
+  assert.equal((await (await f.login())()).canDispatch(), true);
 });
 
 test('failing to read an account\'s models is not repeated for a minute, and Codex is stopped each time', async t => {

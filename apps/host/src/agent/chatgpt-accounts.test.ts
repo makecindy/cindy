@@ -334,6 +334,26 @@ test('an expired token is renewed from the task account\'s own login and saved t
   assert.equal(fs.readFileSync(path.join(f.directoryOf('default'), 'auth.json'), 'utf8'), mainLogin);
 });
 
+for (const released of [false, true]) {
+  test(`a renewal answered ${released ? 'once the desktop app has closed again' : 'while the desktop app is open'} is saved, but the task that asked for it cannot use it`, unix, async t => {
+    const f = await fixture(t);
+    await writeAccountBindings(['task:task'], 'openai', SECOND);
+    const lease = (await f.config.subscriptionAccounts.acquire('openai', MODEL, ['task:task']))!;
+    t.after(() => lease.release());
+    assert.equal(lease.accountId, SECOND);
+    f.respondWith(() => {
+      f.hold(true);
+      if (released) f.hold(false);
+      return Response.json({ access_token: f.tokenOf(SECOND, {}, 2), refresh_token: 'refresh-next' });
+    });
+
+    await assert.rejects(lease.account!.readCodexTokens!(true), /Subscription account owner changed/);
+
+    assert.deepEqual(f.renewals(), [`refresh-${SECOND}`]);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.directoryOf(SECOND), 'auth.json'), 'utf8')).tokens.refresh_token, 'refresh-next');
+  });
+}
+
 test('a login that can no longer be renewed never falls back to another account', unix, async t => {
   const f = await fixture(t, { [SECOND]: { expired: true } });
   await writeAccountBindings(['task:task'], 'openai', SECOND);
