@@ -853,7 +853,6 @@ export const CODEX_MODEL_ACCESS_DENIED_MESSAGE = `[MODEL_SELECTION_UNAVAILABLE] 
 export function isCodexModelAccessDeniedMessage(message: string): boolean {
   if (!message.includes(CODEX_MODEL_ACCESS_DENIED_DETAIL)) return false;
   const parsed = parseAgentErrorCode(message);
-  // Live errors can include the HTTP status appended by the chat store.
   return parsed?.code === 'MODEL_SELECTION_UNAVAILABLE'
     && parsed.fallback.replace(/ \(HTTP (?:400|403|404)\)$/, '') === CODEX_MODEL_ACCESS_DENIED_DETAIL;
 }
