@@ -13,6 +13,22 @@ function fixture(badge = false) {
 }
 const interest = { instanceId: 'plugin', id: 'progress', sessionId: 'task-a' };
 
+it('scopes badge updates to one session and accepts only bounded native display state', () => {
+  const { state } = fixture(true);
+  const other = { ...interest, sessionId: 'task-b' };
+  state.subscribe('window', 'one', [interest, other, { ...interest, sessionId: null }, { ...other, clientId: 'message' }]);
+  expect(state.consumers('plugin')).toHaveLength(2);
+  const valid = { title: 'Cache', tone: 'warning' as const, expiresAt: 1234 };
+  expect(state.publish('plugin', 'progress', undefined, () => valid)).toBe(false);
+  const target = { sessionId: interest.sessionId };
+  expect(state.publish('plugin', 'progress', target, () => ({ ...valid, html: '<div>' }))).toBe(true);
+  expect(state.snapshot('window', interest)).toEqual(valid);
+  expect(state.snapshot('window', other)).toBeUndefined();
+  for (const invalid of [{ value: '1234567890123' }, { value: 'a\nb' }, { expiresAt: NaN }, { tone: 'red' }, { items: [] }]) {
+    expect(() => state.publish('plugin', 'progress', target, () => invalid as never)).toThrow('MCP_APP_INVALID_CONTROL_STATE');
+  }
+});
+
 it('requires the exact reply target and the matching display grant for inline content', () => {
   const access = vi.fn<() => 'read' | 'append' | 'transform'>(() => 'read');
   const state = new NativePluginUiState({ owner: () => 'a', authority: () => entry, send: vi.fn(), demand: vi.fn(),

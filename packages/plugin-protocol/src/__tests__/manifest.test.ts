@@ -2711,6 +2711,13 @@ describe('interactive page declarations', () => {
     expect(validateGhostManifest({ ...base, mcpApps: { ...base.mcpApps, host } }).ok).toBe(true);
     expect(hostUiApprovalSubjects(host)).toContainEqual(expect.objectContaining({ key: 'contribution:help-menu' }));
   });
+  it('requires an explicit status-only session badge approval', () => {
+    const badge = { id: 'cache', title: 'Cache', position: 'session.badge', kind: 'status' as const };
+    const host = { contributions: [badge] };
+    expect(validateGhostManifest({ ...base, mcpApps: { ...base.mcpApps, host } }).ok).toBe(true);
+    expect(hostUiApprovalSubjects(host)).toEqual([{ key: 'contribution:cache',
+      detail: JSON.stringify({ position: 'session.badge', kind: 'status' }) }]);
+  });
   it('accepts message.selection contributions with role matching, views and tools', () => {
     const host = { views: [{ id: 'task-board', title: 'Task', resourceUri: 'ui://planner', scope: 'task' }],
       contributions: [

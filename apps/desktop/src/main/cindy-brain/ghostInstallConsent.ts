@@ -49,6 +49,7 @@ export type GhostInstallConsentPrompt = ((
 ) => Promise<boolean>) & {
   uiCapabilityApproval?: boolean;
   composerPetApproval?: boolean;
+  sessionBadgeApproval?: boolean;
   messageActionApproval?: boolean;
   requestOutcome?: (
     request: Omit<GhostInstallConsentRequest, 'requestId'>,
@@ -83,7 +84,7 @@ export type GhostInstallConsentPolicy = ByokDownloadUpdate & (
 type ByokDownloadUpdate = { retainByokDownloadConfirmation?: true };
 
 export type GhostInstallConsentDecision = ByokDownloadUpdate & (
-  | { mode: 'confirmed'; key: string; forced?: true; uiCapabilityUnsupported?: true; composerPetUnsupported?: true; messageActionUnsupported?: true; freshGrant?: true; confirmedEngineTurnCount?: number; deferAfterEngineTurns?: true; grantForgeAlwaysAllow?: true }
+  | { mode: 'confirmed'; key: string; forced?: true; uiCapabilityUnsupported?: true; composerPetUnsupported?: true; sessionBadgeUnsupported?: true; messageActionUnsupported?: true; freshGrant?: true; confirmedEngineTurnCount?: number; deferAfterEngineTurns?: true; grantForgeAlwaysAllow?: true }
   | { mode: 'unprompted' }
   | { mode: 'exempt'; reason: 'server-default-install' | 'byok-binding' }
 );
@@ -329,6 +330,7 @@ export async function obtainGhostInstallConsent(
       ...updateDownloads,
       ...(policy.prompt.uiCapabilityApproval === false ? { uiCapabilityUnsupported: true as const } : {}),
       ...(policy.prompt.composerPetApproval === false ? { composerPetUnsupported: true as const } : {}),
+      ...(policy.prompt.sessionBadgeApproval === false ? { sessionBadgeUnsupported: true as const } : {}),
       ...(policy.prompt.messageActionApproval === false ? { messageActionUnsupported: true as const } : {}),
       ...(freshGrant ? { freshGrant: true as const } : {}),
       key: ghostInstallConsentKey(
@@ -414,6 +416,7 @@ export async function obtainGhostInstallConsent(
     ...updateDownloads,
     ...(policy.prompt.uiCapabilityApproval === false ? { uiCapabilityUnsupported: true as const } : {}),
     ...(policy.prompt.composerPetApproval === false ? { composerPetUnsupported: true as const } : {}),
+    ...(policy.prompt.sessionBadgeApproval === false ? { sessionBadgeUnsupported: true as const } : {}),
     ...(policy.prompt.messageActionApproval === false ? { messageActionUnsupported: true as const } : {}),
     ...(forced ? { forced: true as const } : {}),
     ...(freshGrant ? { freshGrant: true as const } : {}),

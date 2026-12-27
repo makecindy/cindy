@@ -1311,6 +1311,12 @@ export function runtimeDefaultOnField(raw: unknown, manifest: GhostManifest): { 
   return manifest.subscribe?.defaultOn === true && raw === true ? { approvedRuntimeDefaultOn: true } : {};
 }
 
+export function approvedSessionBadgesField(raw: unknown, manifest: GhostManifest): { approvedSessionBadges?: string[] } {
+  if (!Array.isArray(raw)) return {};
+  const approved = declaredSessionBadges(manifest).filter(id => raw.includes(id));
+  return approved.length ? { approvedSessionBadges: approved } : {};
+}
+
 function approvedMessageActionsField(raw: unknown, manifest: GhostManifest) {
   return typeof raw === 'string' && raw === messageActionApproval(getPluginHostUi(manifest)) ? { approvedMessageActions: raw } : {};
 }

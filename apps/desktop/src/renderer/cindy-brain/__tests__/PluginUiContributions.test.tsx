@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { TaskComposerPet, TaskPetInput } from '../ComposerPetSlot';
+import { PluginSessionBadge, useSessionBadgeSetting } from '../PluginSessionBadge';
 import { webcrypto } from 'node:crypto';
 import { composerPetApproval, messageActionApproval, type GhostHostUiContribution } from '@cindy/plugin-protocol';
 import { MessageActionContext, PluginMessageSurface } from '../PluginMessageSurface';
@@ -56,6 +57,8 @@ beforeEach(() => {
   installed.ghosts = [];
   const authority = {};
   host = new NativePluginUiState({ owner: () => 'owner', authority: () => authority, demand: () => {},
+    isSessionBadge: (_instance, id) => installed.ghosts.some(ghost => getApprovedGhostHostUi(ghost)?.contributions
+      ?.some(item => item.id === id && item.position === 'session.badge')),
     messageHost: () => getApprovedGhostHostUi(installed.ghosts[0]),
     send: (_caller, epoch, updates) => receive?.({ epoch, updates }) });
   invoke = vi.fn(async (_session: unknown, input: { op: string; epoch: string; entries: [] }) =>

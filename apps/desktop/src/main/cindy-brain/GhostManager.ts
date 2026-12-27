@@ -4642,6 +4642,7 @@ export class GhostManager {
           deferredDownloadHosts: opts?.deferredDownloadHosts,
           approvedRuntimeDefaultOn: opts?.approvedRuntimeDefaultOn,
           approvedComposerPet: opts?.approvedComposerPet,
+          approvedSessionBadges: opts?.approvedSessionBadges,
           approvedMessageActions: opts?.approvedMessageActions,
           approvedFileOpenerExtensions: opts?.approvedFileOpenerExtensions,
           ...(opts?.observeCapabilityApproved === true && approvedManifest.agent?.observe === true ? {observeCapabilityApproved:true as const} : {}),
@@ -5129,6 +5130,10 @@ export class GhostManager {
         ],
         approvedComposerPet: opts.approvedComposerPet ?? (archiveId === undefined && approvalResult.state === 'approved'
           ? approvalResult.receipt.approvedComposerPet : undefined),
+        approvedSessionBadges: [
+          ...(opts.approvedSessionBadges ?? []),
+          ...(archiveId === undefined && approvalResult.state === 'approved' ? approvalResult.receipt.approvedSessionBadges ?? [] : []),
+        ],
         approvedMessageActions: opts.approvedMessageActions ?? (archiveId === undefined && approvalResult.state === 'approved'
           ? approvalResult.receipt.approvedMessageActions : undefined),
         approvedFileOpenerExtensions: [

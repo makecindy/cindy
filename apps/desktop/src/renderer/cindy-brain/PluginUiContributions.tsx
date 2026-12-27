@@ -7,6 +7,7 @@ import { allowsRemotePluginStatus, getApprovedGhostHostUi, ghostInstallApprovalT
 import { installedGhostStoragePart } from '../../shared/pluginIdentity';
 import { useInstalledGhosts, readInstalledGhostsSnapshot } from './useInstalledGhosts';
 import { usePluginUiControl, usePluginUiControlStates } from './pluginUiControls';
+import { SessionBadgeProvider } from './PluginSessionBadge';
 import { PLUGIN_UI_INTEREST_LIMIT, type PluginActionMessage, type PluginUiControlItem, type PluginUiControlState } from '../../shared/pluginUi';
 import { MESSAGE_ACTION_BUTTON_CLASS, MESSAGE_ACTION_ICON_CLASS } from '@/components/chat/chatChrome';
 import { useMessageAction } from './PluginMessageSurface';
