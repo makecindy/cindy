@@ -125,7 +125,7 @@ async function ingestImage(
     const written = await media.ingest({
       buffer,
       mimeType,
-      refs: [{ refKind: 'import', refId: sessionId, originKind: 'user' }],
+      refs: [{ refKind: 'import', refId: sessionId, originSessionId: sessionId, originKind: 'user' }],
       ...(request && { assertStillValid, refCompensationScope }),
     }, request && (assertStillValid && db?.drizzleWithPreSend ? db.drizzleWithPreSend(assertStillValid) : db?.drizzle), db?.drizzle);
     return { url: written.url, mimeType, originalName: `${name}${IMAGE_EXT[mimeType]}` };

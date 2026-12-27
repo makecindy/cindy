@@ -4,6 +4,7 @@ import {
   type ReviewableAction,
   type ReviewVerdict,
 } from '../shared/auto-review.js';
+import { powerShellReviewCommand } from '../shared/powershell-review-command.js';
 import { CINDY_SUBAGENT_TOOL_NAME } from './cindy-subagent-source.js';
 
 export type PiAutoReviewVerdict = ReviewVerdict;
@@ -88,7 +89,11 @@ export function normalizePiToolForAutoReview(ctx: PiAutoReviewContext): Reviewab
   if (SHELL_TOOLS.has(toolName)) {
     const evidenceAction = canonicalCredentialEvidenceAction(ctx);
     if (evidenceAction) return evidenceAction;
-    return { kind: 'exec', command: stringField(input, 'command') ?? '' };
+    const command = stringField(input, 'command') ?? '';
+    return {
+      kind: 'exec',
+      command: toolName === 'powershell' ? powerShellReviewCommand(command) : command,
+    };
   }
   return { kind: 'other', description: describeOtherTool(toolName, input) };
 }

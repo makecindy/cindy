@@ -147,6 +147,7 @@ import {
   createHostMemorySampler,
   evaluateMemoryPressure,
   evaluateV8HeapPressure,
+  pressureLogFields,
   readValidProcessV8Pressure,
   resolveIdleResidentReclaimPolicy,
   type HostMemoryReader,
@@ -1672,6 +1673,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             }
             active = memoryPressureActive;
             meta = {
+              ...(active ? pressureLogFields(snapshot, idleReclaimPolicy, evaluation.systemSources) : {}),
               availableMiB: Math.round(snapshot.availableBytes / (1024 * 1024)),
               totalMiB: Math.round(snapshot.totalBytes / (1024 * 1024)),
               enterMiB: Math.round(evaluation.enterBytes / (1024 * 1024)),
@@ -1687,6 +1689,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
               ? evaluateV8HeapPressure(v8Sample, processV8PressureActive, idleReclaimPolicy)
               : false;
             active = processV8PressureActive;
+            if (active && v8Sample) meta = pressureLogFields(v8Sample, idleReclaimPolicy);
           }
           if (active && pressureEligible.length > 0) {
             let taken = 0;

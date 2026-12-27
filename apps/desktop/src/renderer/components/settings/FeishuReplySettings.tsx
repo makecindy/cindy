@@ -35,7 +35,7 @@ export function FeishuReplyRows({ id }: { id: string }) {
         <Switch
           data-settings-search-action="Change a reply preference for the currently selected Feishu connection"
           aria-label={title}
-          checked={pending?.setting === setting ? pending.enabled : reply?.[setting] !== false}
+          checked={pending?.setting === setting ? pending.enabled : (reply?.[setting] ?? (setting !== 'directTopics'))}
           disabled={pending !== null || !payload || (!personal && !connection)}
           onCheckedChange={(enabled) => save(setting, enabled)}
         />
@@ -44,6 +44,7 @@ export function FeishuReplyRows({ id }: { id: string }) {
   );
   return (
     <>
+      {row('directTopics', t('bots.channels.feishuReply.directTopics'), t('bots.channels.feishuReply.directTopicsHint'))}
       {row('reactions', t('bots.channels.feishuReply.reactions'), t('bots.channels.feishuReply.reactionsHint'))}
       {row('progressCard', t('bots.channels.feishuReply.progressCard'), t('bots.channels.feishuReply.progressCardHint'))}
     </>

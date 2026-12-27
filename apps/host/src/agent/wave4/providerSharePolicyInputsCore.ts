@@ -21,6 +21,8 @@ export interface SharePolicyAuthority {
   capture(): { readonly scope: string; check(): void };
 }
 
+type PluginEngineEntries = readonly { providerId: string; name: string; models: readonly { id: string; displayName?: string }[] }[];
+
 export interface SharePolicyInputs extends SharePolicyAuthority {
   remoteModelAccess: Pick<ReturnType<typeof createRemoteModelAccessStore>,
     'read' | 'allows' | 'set' | 'setTokenLimit' | 'setOwnerTokenLimit'>;
@@ -28,7 +30,7 @@ export interface SharePolicyInputs extends SharePolicyAuthority {
   memberUsage(): MemberUsage | null;
   runHost(): RunHost | null;
   providers: { listProviders(options: { allowSideEffects: false }): Promise<readonly ProviderView[]> };
-  pluginEngines(): readonly { providerId: string; name: string; models: readonly { id: string; displayName?: string }[] }[];
+  pluginEngines(providerId: string): PluginEngineEntries | Promise<PluginEngineEntries>;
   modelAvailable(providerId: string, model: string): boolean;
   revalidateRemoteModelAccess(assertCurrent: () => void): Promise<void>;
   ownedChanged(): void;
@@ -179,7 +181,7 @@ export function createSharePolicyInputs(inputs: SharePolicyInputs) {
     policy: {
       capturePolicy,
       remoteModelAccess: access,
-      pluginEngines: () => inputs.pluginEngines(),
+      pluginEngines: (providerId: string) => inputs.pluginEngines(providerId),
       listProviders: () => inputs.providers.listProviders({ allowSideEffects: false }),
       usage: runUsage,
       owner,

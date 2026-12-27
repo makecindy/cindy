@@ -41,6 +41,7 @@ const state = vi.hoisted(() => ({
   open: vi.fn(),
   stats: vi.fn(),
   holdReceive: false,
+  rejectReadOnClose: null as (() => void) | null,
   rangeFile: undefined as any,
   debug: false,
   log: vi.fn(),
@@ -80,6 +81,10 @@ vi.mock("react-native-webview", async () => {
           const message = JSON.parse(match[1]);
           state.commands.push(message);
           if (message.action === "receive" && state.holdReceive) return;
+          if (message.action === "close" && state.rejectReadOnClose) {
+            state.rejectReadOnClose();
+            state.rejectReadOnClose = null;
+          }
           const reply = (value: string) => {
             props.onMessage({
               nativeEvent: {
@@ -263,6 +268,7 @@ beforeEach(() => {
   state.app = "active";
   state.commands = [];
   state.holdReceive = false;
+  state.rejectReadOnClose = null;
   state.rangeFile = undefined;
   state.debug = false;
   state.written = [];
@@ -598,6 +604,47 @@ it("releases a cache hit invalidated just before its promise resumes", async () 
   expect(state.open).not.toHaveBeenCalled();
 });
 
+it.each([
+  { rateKiB: 4, remainingKiB: 257, fallback: true },
+  { rateKiB: 32, remainingKiB: 257, fallback: false },
+  { rateKiB: 4, remainingKiB: 256, fallback: false },
+])("checks sustained $rateKiB KiB/s with $remainingKiB KiB remaining after 15 seconds", async ({ rateKiB, remainingKiB, fallback }) => {
+  state.holdReceive = true;
+  const size = (15 * rateKiB + remainingKiB) * 1024;
+  const normal = state.rpc.getMockImplementation()!;
+  state.rpc.mockImplementation((...args) => args[2][0].action === "open"
+    ? Promise.resolve({ ticket: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", size, mimeType: "text/html" })
+    : normal(...args));
+  const controller = new AbortController();
+  const progress = vi.fn();
+  const settled = vi.fn();
+  const transfer = state.download("device", "url", controller.signal, undefined, undefined, progress);
+  void transfer.then(settled, settled);
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    const receive = state.commands.find(c => c.action === "receive");
+    const bytes = rateKiB * 1024;
+    const chunk = Buffer.alloc(bytes).toString("base64");
+    for (let second = 0; second < 15; second++) {
+      act(() => message({ type: "write", id: `write-${second}`, args: [receive.args[0], second * bytes, chunk] }));
+      expect(progress).toHaveBeenLastCalledWith((second + 1) * bytes, size);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1000);
+    }
+    if (fallback) {
+      expect(settled).toHaveBeenCalledWith(null);
+      expect(state.log).toHaveBeenCalledWith("debug", "files", "slow transfer fallback", expect.objectContaining({ reason: "slow" }));
+      expect(closes()).toHaveLength(1);
+    } else {
+      expect(settled).not.toHaveBeenCalled();
+      expect(closes()).toHaveLength(0);
+    }
+  } finally {
+    controller.abort();
+    await transfer.catch(() => {});
+  }
+});
+
 it.each(["unknown", "timeout", "route-change", "debug-enabled"])("samples paths after %s without interrupting progress, then detects a stall", async (initial) => {
   state.holdReceive = true;
   state.debug = initial === "debug-enabled";
@@ -652,8 +699,79 @@ it.each(["unknown", "timeout", "route-change", "debug-enabled"])("samples paths 
   }
 });
 
-it.each(["resume", "changed", "revoked", "offline", "twice", "cancelled"])("recovers only a matching interrupted mobile stream once (%s)", async mode => {
-  const size = 256 * 1024, version = "a".repeat(64), abort = new AbortController();
+it("cools down queued downloads after an initial write followed by silence", async () => {
+  state.holdReceive = true;
+  const normal = state.rpc.getMockImplementation()!;
+  state.rpc.mockImplementation((...args) => args[2][0].action === "open"
+    ? Promise.resolve({ ticket: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", size: 1024 * 1024, mimeType: "text/html" })
+    : normal(...args));
+  const settled = vi.fn();
+  const queue = [1, 2, 3].map(n => state.download("device", `file-${n}`).then(settled));
+  const results = Promise.allSettled(queue);
+  await vi.advanceTimersByTimeAsync(1000);
+  const receive = state.commands.find(c => c.action === "receive");
+  act(() => message({ type: "write", id: "initial", args: [receive.args[0], 0, Buffer.alloc(65536).toString("base64")] }));
+  await vi.advanceTimersByTimeAsync(15999);
+  expect(settled).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(settled).toHaveBeenCalledTimes(3);
+  await results;
+  expect(settled.mock.calls).toEqual([[null], [null], [null]]);
+  expect(state.commands.filter(c => c.action === "receive")).toHaveLength(1);
+  expect(state.log).toHaveBeenCalledWith("debug", "files", "slow transfer fallback", expect.objectContaining({ reason: "stalled" }));
+});
+
+it.each(["alone", "queued", "pending read"])("finishes a slow playback range while bytes keep arriving (%s)", async mode => {
+  const queued = mode !== "alone";
+  let pendingRead: Promise<unknown> | undefined;
+  state.holdReceive = true;
+  const size = 1024 * 1024, version = "a".repeat(64);
+  state.rangeFile = { ticket: "b".repeat(36), size, mimeType: "video/mp4", version };
+  const range = { start: size, end: 2 * size - 1, version };
+  const progress = vi.fn();
+  const normal = state.rpc.getMockImplementation()!;
+  state.rpc.mockImplementation((...args) => args[2][0].action === "open"
+    ? Promise.resolve({ ticket: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", size, mimeType: "text/html" })
+    : normal(...args));
+  const download = queued && state.download("device", "url");
+  await vi.advanceTimersByTimeAsync(0);
+  const pending = state.download("device", "video", undefined, undefined, undefined, progress, range);
+  await vi.advanceTimersByTimeAsync(0);
+  if (queued) {
+    const first = state.commands.find(c => c.action === "receive");
+    const bytes = 20 * 1024;
+    const chunk = Buffer.alloc(bytes).toString("base64");
+    for (let second = 0; second < 15; second++) {
+      if (mode === "pending read" && second === 13) {
+        state.invokeHandler = () => new Promise((_, reject) => { state.rejectReadOnClose = reject; });
+        pendingRead = read();
+        await vi.advanceTimersByTimeAsync(0);
+        state.invokeHandler = null;
+      }
+      act(() => message({ type: "write", id: `write-${second}`, args: [first.args[0], second * bytes, chunk] }));
+      await vi.advanceTimersByTimeAsync(1000);
+    }
+    await expect(download).resolves.toBeNull();
+    if (mode === "pending read") await expect(pendingRead).resolves.toBeNull();
+    expect(state.log).toHaveBeenCalledWith("debug", "files", "slow transfer fallback", expect.objectContaining({ reason: "slow" }));
+  }
+  const receive = state.commands.filter(c => c.action === "receive")[queued ? 1 : 0];
+  expect(receive).toBeDefined();
+  for (let offset = 0; offset < size; offset += 20 * 1024) {
+    const bytes = Math.min(20 * 1024, size - offset);
+    const chunk = Buffer.alloc(bytes).toString("base64");
+    act(() => message({ type: "write", id: `range-${offset}`, args: [receive.args[0], offset, chunk] }));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(progress).toHaveBeenLastCalledWith(offset + bytes, size);
+  }
+  act(() => message({ type: "reply", id: receive.id, ok: true, result: null }));
+  await expect(pending).resolves.toMatchObject({ size, version });
+});
+
+it.each(["resume", "near-end", "slow", "changed", "revoked", "offline", "twice", "cancelled"])("recovers only a matching interrupted mobile stream once (%s)", async mode => {
+  const delayed = mode === "near-end" || mode === "slow";
+  const size = delayed ? (64 + 192 + 256) * 1024 + Number(mode === "slow") : 256 * 1024;
+  const version = "a".repeat(64), abort = new AbortController();
   const ranges: unknown[] = [], progress: number[] = [];
   let disconnected = false, opens = 0;
   const off = installPeerStreamTransport(() => mode !== "offline" || !disconnected, () => "direct", () => 320);
@@ -673,6 +791,10 @@ it.each(["resume", "changed", "revoked", "offline", "twice", "cancelled"])("reco
         if (mode === "cancelled") abort.abort();
         throw Object.assign(new Error("interrupted"), { code: mode === "revoked" ? "ACCESS_REVOKED" : "DEVICE_OFFLINE" });
       }
+      if (delayed && request.ticket === "b".repeat(36)) {
+        if (request.offset === 65536) await new Promise(resolve => setTimeout(resolve, 14500));
+        if (request.offset === 196608) await new Promise(resolve => setTimeout(resolve, 15500));
+      }
       const remaining = size - (request.ticket === "b".repeat(36) ? 65536 : 0) - request.offset;
       return Buffer.alloc(Math.min(request.maxBytes, remaining), 7).toString("base64");
     }
@@ -685,8 +807,11 @@ it.each(["resume", "changed", "revoked", "offline", "twice", "cancelled"])("reco
       expect(opens).toBe(1);
       return;
     }
+    if (delayed) await vi.advanceTimersByTimeAsync(16000);
     const result = await job;
-    if (mode === "resume") {
+    if (mode === "slow")
+      expect(state.log).toHaveBeenCalledWith("debug", "files", "slow transfer fallback", expect.objectContaining({ reason: "slow" }));
+    if (mode === "resume" || mode === "near-end") {
       expect(result).toMatchObject({ size, version });
       expect(state.written.reduce((sum, n) => sum + n, 0)).toBe(size);
       expect(progress).toEqual([...progress].sort((a, b) => a - b));

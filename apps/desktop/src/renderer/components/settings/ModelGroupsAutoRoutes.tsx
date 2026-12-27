@@ -1225,7 +1225,7 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
                         {route.strategy === 'weighted' && (
                           <span className="mr-2 flex items-center">
                             <WeightInput
-                              key={`${key}:${modelGroupWeight(source.weight)}`}
+                              key={JSON.stringify([route.id, key])}
                               value={modelGroupWeight(source.weight)}
                               label={t('modelGroups.settings.weightAria', { name: label })}
                               onCommit={(weight) => patchSource(key, 'weight', (item) => {

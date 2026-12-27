@@ -166,6 +166,14 @@ it('derives Worker preference scope through the detached preload', async () => {
   expect(topLevel).toContain('workerPrefsOwnerScopeKey');
 });
 
+it('shares composer label copies through the detached preload', async () => {
+  await import('../../../preload/sidebarWindowPreload');
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  const id = api.composerClipboard.register('mention', 'payload');
+  expect(api.composerClipboard.resolve('mention', id)).toBe('payload');
+  expect(topLevel).toContain('composerClipboard');
+});
+
 it('requests Worker label suggestions through the detached preload', async () => {
   await import('../../../preload/sidebarWindowPreload');
   const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];

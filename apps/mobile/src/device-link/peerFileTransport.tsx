@@ -407,6 +407,7 @@ export function PeerFileTransport() {
     let connection: {
       id: string;
       closeLocal: () => void;
+      slowFallback?: boolean;
       remote: string;
       device: string;
       rpc: boolean;
@@ -634,6 +635,7 @@ export function PeerFileTransport() {
         return link.invoke<unknown>(device, FILE_PEER_CHANNEL, [request]);
       };
       let probeTimedOut = false;
+      let watchdogReason: "stalled" | "slow" | undefined;
       const probe = async () => {
         if (!image) return invoke({ action: "caps" });
         let pending = true;
@@ -927,18 +929,22 @@ export function PeerFileTransport() {
         try { onProgress?.(resumeBase, totalSize); } catch { }
         let sampling = false;
         let ended = false;
-        const watch = createFileTransferWatchdog();
-        let slow = false;
+        const watchStall = createFileTransferWatchdog(Date.now);
+        const watchRate = range ? undefined : createFileTransferWatchdog(Date.now, { totalBytes: file.size });
+        let sampledBytes = 0;
         const sampler = setInterval(() => {
           if (ended || !current()) return;
-          const reason = watch(sinks.current.get(id)?.offset ?? 0);
-          if (reason && !slow) {
-            slow = true;
+          const written = sinks.current.get(id)?.offset ?? 0;
+          const reason = watchStall(written) ?? (sampledBytes > 0 && written > sampledBytes ? watchRate?.(written) : null);
+          sampledBytes = written;
+          if (reason && !watchdogReason) {
+            watchdogReason = reason;
+            if (reason === "slow" && transferConnection) transferConnection.slowFallback = true;
             mobileDebugLog('debug', 'files', 'slow transfer fallback', { trace, reason, path: connection?.path });
             rejectReceive(id, 'FILE_PEER_SLOW');
             closeLocal?.();
           }
-          if (slow || sampling) return;
+          if (watchdogReason || sampling) return;
           sampling = true;
           let settled = false;
           const budget = setTimeout(() => {
@@ -1083,7 +1089,7 @@ export function PeerFileTransport() {
           return null;
         }
         if (probeTimedOut) imageProbeCooldown.fail(device);
-        else if (step !== "open" && !(requireStream && !requireStream()))
+        else if (watchdogReason !== "slow" && step !== "open" && !(requireStream && !requireStream()))
           cooldown.current.fail(device);
         return null;
       } finally {
@@ -1511,7 +1517,8 @@ export function PeerFileTransport() {
         if (connection?.device !== device || !connection.rpc) {
           return null;
         }
-        const id = connection.id;
+        const rpcConnection = connection;
+        const id = rpcConnection.id;
         clearTimeout(idle);
         try {
           const raw = await invokePeerRpc(
@@ -1525,7 +1532,7 @@ export function PeerFileTransport() {
           return result;
         } catch {
           if (!current()) throw new Error("FILE_PEER_CANCELLED");
-          cooldown.current.fail(device);
+          if (!rpcConnection.slowFallback) cooldown.current.fail(device);
           if (!busy && connection?.id === id) close();
           return null;
         } finally {
