@@ -45,7 +45,7 @@ describe.runIf(process.platform !== 'win32')('reconcileLinuxUserDesktopRegistrat
   let home: string;
   let dataDir: string;
   let appsDir: string;
-  const uid = process.getuid!();
+  const uid = process.getuid?.() ?? -1;
 
   beforeEach(() => {
     warn.mockReset();
