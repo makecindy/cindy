@@ -688,7 +688,6 @@ export function buildPiNativeProvidersFromConfigs(
         const budget = resolvedProvider?.source === 'user' && resolved?.userModelConfig
           ? patches?.[encodeURIComponent(resolvedProvider.id) + ':' + m.id]?.perAgent?.pi?.thinkingTokenBudget
           : undefined;
-        // A server can reason by default even when Pi sends no reasoning_effort.
         if (budget !== undefined && modelApi === 'openai-completions' && resolved &&
             resolved.userModelConfig?.reasoning !== false && reasoningCapability(resolved) !== 'unsupported') {
           spec.samplingParams = { ...spec.samplingParams, thinking_token_budget: budget };
