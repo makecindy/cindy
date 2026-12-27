@@ -2,7 +2,7 @@ import type { NotifySender } from '@cindy/device-link';
 import type { Notifier, Schedule, ScheduleRun } from '@cindy/maker-scheduler';
 import { stripXdtFileLinks, stripXdtImageLinks, type FeishuIM } from '@cindy/im';
 
-import type { Logger } from '@cindy/maker-scheduler';
+import { omitScheduleRemoteSource, type Logger } from '@cindy/maker-scheduler';
 
 import { imText } from '../im/shared/imText';
 import { stripTrailingPathSeparators } from '../../shared/pathText';
@@ -156,12 +156,13 @@ function renderExternalMessage(schedule: Schedule, run: ScheduleRun): string {
   const lines: string[] = [`${statusEmoji(run.status)} **${schedule.name}**`];
 
   if (run.status === 'failed' && run.errorMsg) {
+    const errorMsg = omitScheduleRemoteSource(run.errorMsg);
     const scriptExit = schedule.executionMode === 'script'
-      ? /^(script exited with code [^:]+: )([\s\S]*)$/.exec(run.errorMsg)
+      ? /^(script exited with code [^:]+: )([\s\S]*)$/.exec(errorMsg)
       : null;
-    const errorText = scriptExit && run.errorMsg.length > 200
+    const errorText = scriptExit && errorMsg.length > 200
       ? `${scriptExit[1]}…${scriptExit[2].slice(-(199 - scriptExit[1].length))}`
-      : truncate(run.errorMsg, 200);
+      : truncate(errorMsg, 200);
     lines.push('', `⚠️ ${errorText}`);
   } else if (run.status === 'success' && run.resultText) {
     const safeResultText = stripXdtFileLinks(stripXdtImageLinks(run.resultText)).trim();

@@ -15,6 +15,8 @@ function spyModule(names: readonly string[]) {
   };
 }
 
+const confirmMock = vi.hoisted(() => vi.fn(async () => false));
+
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   Trans: ({ i18nKey }: { i18nKey: string }) => i18nKey,
@@ -29,8 +31,7 @@ vi.mock('../ModelGroupsSection', () => ({
     return <button disabled={!open} onClick={open ?? undefined}>Open member</button>;
   },
 }));
-const confirmAnswer = vi.hoisted(() => ({ value: false }));
-vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useOptionalConfirmDialog: () => null, useConfirmDialog: () => ({ confirm: vi.fn(async () => confirmAnswer.value) }) }));
+vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useOptionalConfirmDialog: () => null, useConfirmDialog: () => ({ confirm: confirmMock }) }));
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 
 vi.mock('@/hooks/useProviders', spyModule(['useProviders']));
@@ -327,7 +328,6 @@ function renderPage(
 }
 
 beforeEach(() => {
-  confirmAnswer.value = false;
   electronCalls = [];
   (window as unknown as { electronAPI: unknown }).electronAPI = recordingApi(electronCalls);
 });
@@ -759,7 +759,7 @@ describe('providers page capabilities', () => {
   });
 
   it('suppresses the ChatGPT disconnect failure toast for an unknown result', async () => {
-    confirmAnswer.value = true;
+    confirmMock.mockResolvedValueOnce(true).mockResolvedValueOnce(true);
     const logout = vi
       .fn()
       .mockRejectedValueOnce(new Error('DISCONNECT_UNKNOWN'))
@@ -858,5 +858,82 @@ describe('providers page capabilities', () => {
     );
     await screen.findByTestId('provider-detail-scroll');
     expect(screen.queryByRole('button', { name: 'settings.providers.openai.connect' })).toBeNull();
+  });
+
+  it('hides plugin-engine rename and model controls on standalone host web', async () => {
+    (window as unknown as { __CINDY_HOST_WEB__?: boolean }).__CINDY_HOST_WEB__ = true;
+    const demoEngine: PluginEngineView = {
+      key: 'demo-engine',
+      providerId: 'acp-plugin:demo-engine',
+      ghostId: 'demo-ghost',
+      harnessId: 'demo',
+      name: 'Demo Engine',
+      availability: { state: 'available' },
+      models: [{ id: 'demo-pro', displayName: 'Demo Pro' }],
+      permissionModes: [],
+      defaultPermissionMode: 'default',
+    };
+    const source = testSource([openai], true, []);
+    source.can = localProvidersPageSource.can;
+    source.hooks.usePluginEngines = vi.fn(() => [demoEngine]);
+
+    render(
+      <MemoryRouter initialEntries={[`/settings?tab=providers&${PLUGIN_ENGINE_SETTINGS_PARAM}=demo-engine`]}>
+        <ModelSettingsSourceContext.Provider value={modelSettings([])}>
+          <ProvidersPageSourceProvider source={source}>
+            <ProvidersSection onRoutingChange={vi.fn()} />
+          </ProvidersPageSourceProvider>
+        </ModelSettingsSourceContext.Provider>
+      </MemoryRouter>,
+    );
+    await screen.findByTestId('plugin-engine-provider-detail');
+
+    fireEvent.doubleClick(screen.getByTestId('plugin-engine-provider-row'));
+    expect(confirmMock).not.toHaveBeenCalled();
+
+    const modelRow = document.querySelector('[data-plugin-engine-model="demo-pro"]');
+    expect(modelRow).toBeTruthy();
+    expect(modelRow!.querySelector('[role="switch"]')).toBeNull();
+    expect(modelRow!.querySelector('button')).toBeNull();
+  });
+
+  it('hides xAI device-code sign-in on standalone host web', async () => {
+    (window as unknown as { __CINDY_HOST_WEB__?: boolean }).__CINDY_HOST_WEB__ = true;
+    const xai = {
+      id: 'xai', name: 'xAI', source: 'builtin', agents: ['codex'], auth: { method: 'oauth', native: 'xai' },
+      routing: {}, models: { codex: [] }, connected: false, removed: false,
+    } as unknown as ProviderView;
+    const source = testSource([xai], true, []);
+    source.can = localProvidersPageSource.can;
+    render(
+      <MemoryRouter initialEntries={['/settings?tab=providers&connect=xai']}>
+        <ModelSettingsSourceContext.Provider value={modelSettings([])}>
+          <ProvidersPageSourceProvider source={source}>
+            <ProvidersSection onRoutingChange={vi.fn()} />
+          </ProvidersPageSourceProvider>
+        </ModelSettingsSourceContext.Provider>
+      </MemoryRouter>,
+    );
+    await screen.findByTestId('provider-detail-scroll');
+    expect(screen.queryByRole('button', { name: 'settings.connections.xai.deviceLogin' })).toBeNull();
+
+    cleanup();
+    const customXai = {
+      id: 'cprov-xai', name: 'Custom xAI', source: 'user', agents: ['codex'], auth: { method: 'oauth', native: 'xai' },
+      routing: {}, models: { codex: [] }, connected: false,
+    } as unknown as ProviderView;
+    const customSource = testSource([customXai], true, []);
+    customSource.can = localProvidersPageSource.can;
+    render(
+      <MemoryRouter initialEntries={['/settings?tab=providers&connect=cprov-xai']}>
+        <ModelSettingsSourceContext.Provider value={modelSettings([])}>
+          <ProvidersPageSourceProvider source={customSource}>
+            <ProvidersSection onRoutingChange={vi.fn()} />
+          </ProvidersPageSourceProvider>
+        </ModelSettingsSourceContext.Provider>
+      </MemoryRouter>,
+    );
+    await screen.findByTestId('provider-detail-scroll');
+    expect(screen.queryByRole('button', { name: 'settings.connections.xai.deviceLogin' })).toBeNull();
   });
 });

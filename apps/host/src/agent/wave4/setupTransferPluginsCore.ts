@@ -2,13 +2,22 @@ import { isValidPluginNamespace, isValidPluginResourceId, type PluginResolveResp
   type VisiblePluginDetail, type VisiblePluginSummary } from '@cindy/plugin-protocol';
 import type { GhostInstallConsentPrompt } from '../../../../desktop/src/main/cindy-brain/ghostInstallConsent.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
-import { validateNormalizedGhostManifest, type GhostSetupAssessment, type InstalledGhost } from '../../../../desktop/src/shared/ghost.js';
+import { validateNormalizedGhostManifest, type GhostManifest, type GhostSetupAssessment, type InstalledGhost } from '../../../../desktop/src/shared/ghost.js';
+import { parseCustomMarketPluginId } from '../../../../desktop/src/shared/pluginMarket.js';
 import type { SetupPluginCatalogPorts, SetupPluginMarketSelection, SetupPluginPorts } from './setupPluginsCore.js';
+
+export interface SetupTransferCustomPlugin {
+  pluginId: string;
+  releaseId: string;
+  version: string;
+  manifest: GhostManifest;
+}
 
 export interface SetupTransferPluginSources {
   owner(): { mode: 'cloud' | 'local'; orgSlug: string | null };
   resolve(targets: PluginResolveTarget[]): Promise<Pick<PluginResolveResponse, 'results' | 'currentOrganization'>>;
   detail(pluginId: string): Promise<VisiblePluginDetail>;
+  custom(pluginIds: readonly string[]): Promise<readonly SetupTransferCustomPlugin[]>;
   roster(): readonly InstalledGhost[];
   sourceNames(): readonly string[];
   addSource(input: { source: string; ref?: string; sparsePaths: string[] }, check: () => void): Promise<unknown>;
@@ -50,6 +59,12 @@ export function hostSetupPluginPorts(sources: SetupTransferPluginSources, assert
   }
   async function release(pluginId: string) {
     assertCurrent();
+    if (parseCustomMarketPluginId(pluginId)) {
+      const found = (await sources.custom([pluginId])).find(plugin => plugin.pluginId === pluginId);
+      assertCurrent();
+      if (!found) throwIpcError('NOT_FOUND', 'Plugin is unavailable to the active account');
+      return { releaseId: found.releaseId, version: found.version, manifest: found.manifest };
+    }
     const detail = await sources.detail(pluginId);
     assertCurrent();
     if (detail.id !== pluginId || (sources.owner().mode === 'local' && detail.scope !== 'public'))
@@ -58,24 +73,45 @@ export function hostSetupPluginPorts(sources: SetupTransferPluginSources, assert
     if (!compatible.ok) throwIpcError('GHOST_FILE_INVALID', 'This Plugin manifest is not supported');
     return { releaseId: detail.currentRelease.id, version: detail.currentRelease.version, manifest: compatible.manifest };
   }
-  return {
-    async visible(pluginIds) {
-      const wanted = new Set(pluginIds.filter(isValidPluginResourceId));
-      if (!wanted.size) return [];
-      const { mode, orgSlug } = sources.owner();
+  async function customVisible(pluginIds: readonly string[]): Promise<string[]> {
+    const visible: string[] = [];
+    for (const ids of Map.groupBy(pluginIds, pluginId => parseCustomMarketPluginId(pluginId)!.marketName).values()) {
       try {
-        const byId = await resolveAll([...wanted].map(pluginId => ({ pluginId })));
-        const ghostIds = [...new Set(byId.flatMap(page => listed(page, mode).map(plugin => plugin.ghostId)))];
-        const namespaces = new Set<string | null>([null]);
-        for (const slug of [orgSlug, ...byId.map(page => page.currentOrganization?.orgSlug)])
-          if (mode === 'cloud' && isValidPluginNamespace(slug)) namespaces.add(slug);
-        const current = await resolveAll(ghostIds.flatMap(ghostId => [...namespaces].map(namespace => ({ ghostId, namespace }))));
-        return [...new Set(current.flatMap(page => listed(page, mode).map(plugin => plugin.id)).filter(id => wanted.has(id)))];
+        assertCurrent();
+        const found = await sources.custom(ids);
+        assertCurrent();
+        const available = new Set(found.map(plugin => plugin.pluginId));
+        visible.push(...ids.filter(pluginId => available.has(pluginId)));
       } catch (error) {
         assertCurrent();
         sources.warn?.('setup plugin lookup unavailable', { code: codeOf(error) });
-        return [];
       }
+    }
+    return visible;
+  }
+  return {
+    async visible(pluginIds) {
+      const wanted = new Set(pluginIds.filter(isValidPluginResourceId));
+      const custom = [...new Set(pluginIds.filter(pluginId => parseCustomMarketPluginId(pluginId) !== null))];
+      if (!wanted.size && !custom.length) return [];
+      const visible: string[] = [];
+      if (wanted.size) {
+        const { mode, orgSlug } = sources.owner();
+        try {
+          const byId = await resolveAll([...wanted].map(pluginId => ({ pluginId })));
+          const ghostIds = [...new Set(byId.flatMap(page => listed(page, mode).map(plugin => plugin.ghostId)))];
+          const namespaces = new Set<string | null>([null]);
+          for (const slug of [orgSlug, ...byId.map(page => page.currentOrganization?.orgSlug)])
+            if (mode === 'cloud' && isValidPluginNamespace(slug)) namespaces.add(slug);
+          const current = await resolveAll(ghostIds.flatMap(ghostId => [...namespaces].map(namespace => ({ ghostId, namespace }))));
+          visible.push(...current.flatMap(page => listed(page, mode).map(plugin => plugin.id)).filter(id => wanted.has(id)));
+        } catch (error) {
+          assertCurrent();
+          sources.warn?.('setup plugin lookup unavailable', { code: codeOf(error) });
+        }
+      }
+      visible.push(...await customVisible(custom));
+      return [...new Set(visible)];
     },
     release,
     async detail(pluginId) {

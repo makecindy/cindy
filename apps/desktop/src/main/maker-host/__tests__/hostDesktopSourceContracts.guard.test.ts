@@ -176,6 +176,18 @@ describe('Host owner-scoped desktop events', () => {
 });
 
 describe('Host main.ts wiring', () => {
+  it('resumes interrupted invitations only after credentials and chat connections are attached', () => {
+    const main = read(path.join(hostSrc, 'main.ts'));
+    const at = (text: string) => {
+      const index = main.indexOf(text);
+      assert.ok(index >= 0 && main.indexOf(text, index + 1) < 0, text);
+      return index;
+    };
+    const attached = at('\n  completeLiveStartup({ credentials,');
+    assert.ok(at('\n  productionOwner = startHostProductionOwnerWithLocalGroupRooms(') < attached);
+    assert.ok(at('\n  resumeCompanionInvitations();\n}') > attached);
+  });
+
   it('leaves worktree reconciliation to the profile monitor after input release', () => {
     const main = read(path.join(hostSrc, 'main.ts'));
     const monitor = call(main, 'createHostProfileCoexistenceMonitor(');
@@ -292,7 +304,7 @@ describe('Host main.ts wiring', () => {
     assert.ok(main.includes("const proxyWarmup = command === undefined || command === 'serve' || command === 'login' || command === 'pi'\n  ? startHostSystemProxySettings().catch("));
     assert.ok(main.includes("} else if (command === 'login') {\n  try {\n    await proxyWarmup;\n    if (unattended) await assertUnattendedDesktopIdle(unattended);\n    await runLoginCommand(process.argv.slice(3));"));
     assert.ok(main.includes("} else if (command === 'pi') {\n  try {\n    await proxyWarmup;\n    const dataDir = resolveHostDataDir();"));
-    assert.match(main, /startup = \(async \(\) => \{\n(?:    \/\/[^\n]*\n)*    await proxyWarmup;\n    if \(shuttingDown\) return;\n    let owner = /);
+    assert.match(main, /startup = \(async \(\) => \{\n(?:    \/\/[^\n]*\n)*    await new Promise<void>\(resolve => setImmediate\(resolve\)\);\n    await proxyWarmup;\n    if \(shuttingDown\) return;\n    let owner = /);
     const rules = read(path.join(hostSrc, 'macos-system-proxy.ts'));
     assert.ok(rules.includes("const SCUTIL_PATH = '/usr/sbin/scutil';\n"));
     assert.equal(rules.split('execFile(').length - 1, 1);
@@ -766,7 +778,7 @@ describe('shared turn files moved out of register.ts', () => {
   it('routes silent-stop continuation through the Desktop owner binding', () => {
     const registerSource = read(path.join(desktopMain, 'maker-ipc/register.ts'));
     const start = registerSource.indexOf('async function handleSilentStopTurnEnd(');
-    const end = registerSource.indexOf('function isFencedStaleProductTerminal(', start);
+    const end = registerSource.indexOf('function isFencedStaleSessionTerminal(', start);
     expect(registerSource.slice(start, end)).toContain(
       'await handleDesktopSilentStopTurnEnd(session, doneAt, turnLeaseId, turnOrigin, {',
     );
@@ -1810,9 +1822,12 @@ describe('Desktop provider writers', () => {
   }
 
   const HOST_SHARE_BOUNDARY_USERS: Record<string, readonly string[]> = {
+    'provider-share-boundary': [],
+    createHostProviderShareBoundary: ['assembly/provider-share-boundary.ts'],
+    providerShareBoundaryCore: ['assembly/provider-share-boundary.ts'],
     onDesktopSettingsCommitted: [
-      'assembly/device-link-settings-observation-runtime.ts', 'assembly/settings-observation-links.ts',
-      'device-link/settingsObservationLinksCore.ts',
+      'assembly/device-link-settings-observation-runtime.ts', 'assembly/provider-share-boundary.ts',
+      'assembly/settings-observation-links.ts', 'device-link/settingsObservationLinksCore.ts',
     ],
     onHostMainWindowConnected: ['assembly/settings-observation-links.ts', 'ipc/document-lifetime.ts'],
   };
@@ -1826,14 +1841,17 @@ describe('Desktop provider writers', () => {
     return null;
   }
 
-  it('keep the two sources of the Host share boundary dormant until the sharing cutover', () => {
+  it('keep the Host share boundary supply and its two sources dormant until the sharing cutover', () => {
     const files = readHostProductionFiles();
     assert.equal(hostShareBoundaryProblem(files), null);
     const windowsPaths = new Map([...files.entries()].map(([file, text]) => [file.replaceAll('/', '\\'), text]));
     assert.equal(hostShareBoundaryProblem(windowsPaths), null, 'Windows path separators must normalize identically');
     const mutations: Record<string, [file: string, added: string]> = {
+      'main builds the supply': ['main.ts', "import { createHostProviderShareBoundary } from './assembly/provider-share-boundary.js';"],
+      'main loads the supply without naming it': ['main.ts', "import * as supply from './assembly/provider-share-boundary.js';"],
       'main subscribes to desktop settings commits': ['main.ts', 'hostSettingsObservation.onDesktopSettingsCommitted(() => {});'],
       'another module listens for the main window': ['assembly/wiring/index.ts', "import { onHostMainWindowConnected } from '../../ipc/document-lifetime.js';"],
+      'another module builds the core': ['assembly/provider-group-wiring.ts', "import { createShareBoundary } from '../agent/wave4/providerShareBoundaryCore.js';"],
     };
     for (const [name, [file, added]] of Object.entries(mutations)) {
       assert.ok(files.has(file), file);

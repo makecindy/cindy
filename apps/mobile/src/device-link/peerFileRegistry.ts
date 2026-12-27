@@ -3,6 +3,7 @@ import type { InvokeResultPayload, DeviceFileResult } from '@cindy/device-link';
 import type { FilePeerPreview, FilePeerRange, FilePeerVideoCompat } from '@cindy/device-link';
 import type { PeerAttachment } from '@cindy/device-link';
 export interface PeerUploadOptions {
+  trace?: number;
   requireDirectStream?: boolean;
   requireAgentNetStream?: boolean;
   assertCurrent?: () => void;

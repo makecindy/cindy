@@ -53,6 +53,7 @@ const mocks = vi.hoisted(() => ({
   params: {} as { botId?: string; deviceId?: string },
   pathname: null as string | null,
   search: '',
+  locationKey: 'initial',
   refreshBotProfiles: vi.fn(),
   setBotHidden: vi.fn(async () => undefined),
   setBotPinned: vi.fn(async () => undefined),
@@ -78,8 +79,6 @@ vi.mock('@/state/agentIslandActivity', () => ({
   useAgentIslandActivityMap: () => mocks.islandActivity,
   useAgentIslandActivitiesFor: () => mocks.islandActivity,
   useLocalTurnInboxPolicies: () => new Map(),
-  useLocalAutoRunStarts: () => new Map(),
-  getLastLocalAutoRunStart: () => undefined,
 }));
 vi.mock('@/hooks/useSessionRunningStatus', () => ({
   useSessionRunningStatus: (sessionId: string | undefined) => {
@@ -97,7 +96,7 @@ vi.mock('react-router-dom', async importOriginal => ({
   useNavigate: () => mocks.navigate,
   useLocation: () => ({ pathname: mocks.pathname ?? (mocks.params.deviceId
     ? `/bots/remote/${mocks.params.deviceId}/${mocks.params.botId}`
-    : mocks.params.botId ? `/bots/${mocks.params.botId}` : '/bots'), search: mocks.search, hash: '' }),
+    : mocks.params.botId ? `/bots/${mocks.params.botId}` : '/bots'), search: mocks.search, hash: '', key: mocks.locationKey }),
 }));
 vi.mock('../botStore', async importOriginal => {
   const actual = await importOriginal<typeof import('../botStore')>();
@@ -150,6 +149,7 @@ import {
 } from '../teammatesSectionPrefs';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { sessionsStore } from '@/lib/sessionsStore';
+import { railPanelStore } from '@/features/cc-agent/sidebar/railPanelStore';
 
 interface BotFixture {
   id: string;
@@ -192,6 +192,7 @@ beforeEach(() => {
   mocks.realStore = false;
   mocks.profilesLoaded = true;
   mocks.search = '';
+  mocks.locationKey = 'initial';
   mocks.cindyIds = new Set<string>();
   messageListeners = [];
   window.localStorage.clear();
@@ -257,7 +258,52 @@ it('starts a task-style window drag from the companion name', async () => {
 afterEach(() => {
   cleanup();
   sessionsStore.reset();
+  railPanelStore.closeAll();
   vi.useRealTimers();
+});
+
+describe('collapsed rail buddies panel', () => {
+  const openPanel = () => act(() =>
+    railPanelStore.openSection('teammates', { right: 56, top: 190 }, document.createElement('button')));
+  const panel = () => document.querySelector<HTMLElement>('[data-rail-panel-level="1"]');
+
+  it.each(['list', 'icons'] as const)('lists every buddy in %s view and switches on click', async (mode) => {
+    writeTeammatesViewMode('fixture-owner', mode);
+    writeTeammatesSectionCollapsed('fixture-owner', true);
+    mocks.profiles = Array.from({ length: 8 }, (_, index) => bot({
+      id: `mate-${index}`, name: `Mate ${index}`, lastMessageAt: 100 - index,
+      hiddenAt: index === 7 ? 1 : null,
+    }));
+    mocks.params = { botId: 'mate-1' };
+    const view = await renderSidebar();
+    expect(panel()).toBeNull();
+
+    openPanel();
+    const rows = [...panel()!.querySelectorAll('button[draggable="true"]')];
+    expect(rows.map((row) => row.querySelector('[title^="Mate"]')?.getAttribute('title')))
+      .toEqual(Array.from({ length: 7 }, (_, index) => `Mate ${index}`));
+    expect(rows.map((row) => row.getAttribute('aria-current'))).toEqual(
+      [null, 'page', null, null, null, null, null]);
+
+    fireEvent.click(rows[6]!);
+    expect(mocks.navigate.mock.calls[0]?.[0]).toBe('/bots/mate-6');
+    mocks.locationKey = 'after-switch';
+    view.rerender(<TeammatesSection />);
+    expect(panel()).toBeNull();
+  });
+
+  it('offers to add a buddy when the roster is empty', async () => {
+    await renderSidebar();
+    openPanel();
+    expect(panel()!.textContent).toContain('bots.add');
+  });
+
+  it('stays closed while another rail panel is open', async () => {
+    mocks.profiles = [bot({ id: 'mate', name: 'Mate' })];
+    await renderSidebar();
+    act(() => railPanelStore.openSection('projects', { right: 56, top: 600 }, document.createElement('button')));
+    expect(panel()).toBeNull();
+  });
 });
 
 it.each(['icons', 'partner', 'group'] as const)('expands all 22 tasks and returns to three for %s', mode => {
@@ -1338,6 +1384,48 @@ describe('TeammatesSection rows', () => {
     expect(mocks.setBotPinned).toHaveBeenCalledExactlyOnceWith('bot-1', true);
   });
 
+  it.each(['local', 'remote'])('highlights the hit item at the fractional Open/Hide edge for a %s teammate', async location => {
+    const id = 'bot-1';
+    const name = 'PR steward';
+    if (location === 'local') mocks.profiles = [bot({ id, name })];
+    else mocks.remoteBots = [{
+      id, name, deviceId: 'peer', deviceName: 'Peer', avatar: '🤖', avatarColor: 'blue',
+      description: '', preview: '', activityAt: 1, sessionId: 'peer-chat', online: true, pinned: false,
+    }];
+    const openWindow = vi.fn(async () => undefined);
+    Object.assign(window.electronAPI, { platform: 'linux', maker: { openSessionInNewWindow: openWindow } });
+    await renderSidebar();
+    fireEvent.contextMenu(screen.getByText(name));
+    const open = await screen.findByRole('menuitem', { name: 'ccAgent.sidebar.sessionMenu.openInNewWindow' });
+    const hide = screen.getByRole('menuitem', { name: 'bots.list.hide' });
+    const panel = screen.getByRole('menu');
+    vi.spyOn(panel, 'getBoundingClientRect').mockReturnValue(new DOMRect(220, 216, 220, 200));
+    vi.spyOn(open, 'getBoundingClientRect').mockReturnValue(new DOMRect(221, 253.015625, 208, 32.015625));
+    vi.spyOn(hide, 'getBoundingClientRect').mockReturnValue(new DOMRect(221, 285.03125, 208, 32.015625));
+
+    const original = Object.getOwnPropertyDescriptor(document, 'elementFromPoint');
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      value: (_x: number, y: number) => y >= 285 ? hide : open,
+    });
+    try {
+      fireEvent.pointerMove(hide, { clientX: 276, clientY: 285 });
+      await waitFor(() => expect(hide.hasAttribute('data-menu-active')).toBe(true));
+      expect(open.hasAttribute('data-menu-active')).toBe(false);
+
+      fireEvent.pointerMove(open, { clientX: 276, clientY: 284 });
+      await waitFor(() => expect(open.hasAttribute('data-menu-active')).toBe(true));
+      fireEvent.click(open, { clientX: 276, clientY: 284 });
+      const route = location === 'local' ? '/bots/bot-1' : '/bots/remote/peer/bot-1';
+      expect(openWindow).toHaveBeenCalledExactlyOnceWith(route, undefined, undefined);
+      expect(mocks.setBotHidden).not.toHaveBeenCalled();
+      expect(readHiddenRemoteBotKeys('fixture-owner')).toEqual([]);
+    } finally {
+      if (original) Object.defineProperty(document, 'elementFromPoint', original);
+      else Reflect.deleteProperty(document, 'elementFromPoint');
+    }
+  });
+
   it('does not hide a teammate when a press on Open in New Window ends on Hide', async () => {
     mocks.profiles = [bot({ id: 'bot-1', name: 'PR steward' })];
     await renderSidebar();
@@ -1771,7 +1859,7 @@ it.each([
     avatar: '🤖', avatarColor: 'blue', description: '', preview: '', activityAt: 1, sessionId: 'peer-chat', online: true }] : [];
   const summary: workspaceData.BotWorkspaceTasksSummary = {
     allTasks: [], sidebarTasks: [{ session: { id: 'window-task', status: 'active' } }] as workspaceData.BotWorkspaceTaskItem[],
-    inbox: [], working: [], snoozed: [], archived: [], silentTasks: [], inboxCount: 1, workingCount: 0,
+    inbox: [], working: [], snoozed: [], archived: [], silentTasks: [], channelTasks: [], inboxCount: 1, workingCount: 0,
     snoozedCount: 0, archivedCount: 0, awaitingCount: 0, errorCount: 0,
     unreadDoneCount: 1, unreadDoneKeys: ['before-open'], initialSnapshotReady: true,
   };
@@ -1831,7 +1919,7 @@ it.each(['rejected', 'owner-changed'] as const)('keeps task completions unacknow
     openSessionInNewWindow: vi.fn(() => opening.promise) } };
   const summary: workspaceData.BotWorkspaceTasksSummary = {
     allTasks: [], sidebarTasks: [{ session: { id: 'window-task', status: 'active' } }] as workspaceData.BotWorkspaceTaskItem[],
-    inbox: [], working: [], snoozed: [], archived: [], silentTasks: [], inboxCount: 1, workingCount: 0,
+    inbox: [], working: [], snoozed: [], archived: [], silentTasks: [], channelTasks: [], inboxCount: 1, workingCount: 0,
     snoozedCount: 0, archivedCount: 0, awaitingCount: 0, errorCount: 0,
     unreadDoneCount: 1, unreadDoneKeys: ['before-open'], initialSnapshotReady: true,
   };
@@ -2460,7 +2548,7 @@ it('acknowledges the initial selected partner snapshot after hydration, but keep
 
 it('consumes a loaded empty initial snapshot so later completions are not automatically acknowledged', async () => {
   const empty = {
-    allTasks: [], sidebarTasks: [], inbox: [], working: [], snoozed: [], archived: [], silentTasks: [],
+    allTasks: [], sidebarTasks: [], inbox: [], working: [], snoozed: [], archived: [], silentTasks: [], channelTasks: [],
     inboxCount: 0, workingCount: 0, snoozedCount: 0, archivedCount: 0,
     awaitingCount: 0, errorCount: 0, unreadDoneCount: 0, unreadDoneKeys: [], initialSnapshotReady: true,
   } as workspaceData.BotWorkspaceTasksSummary;
@@ -2515,6 +2603,7 @@ it('clears the partner row green dot on click while preserving nested task unrea
       snoozed: [],
       archived: [],
       silentTasks: [],
+      channelTasks: [],
       inboxCount: 1,
       workingCount: 0,
       snoozedCount: 0,
@@ -2580,7 +2669,7 @@ it('clears the partner row green dot on click while preserving nested task unrea
 it('keeps a new Cindy result visible when the same selected conversation is regrouped across device rows', async () => {
   const makeSummary = (completion: string): workspaceData.BotWorkspaceTasksSummary => ({
     allTasks: [], sidebarTasks: [{ session: { id: 'cindy-task', status: 'active' } }] as workspaceData.BotWorkspaceTaskItem[],
-    inbox: [], working: [], snoozed: [], archived: [], silentTasks: [], inboxCount: 1, workingCount: 0,
+    inbox: [], working: [], snoozed: [], archived: [], silentTasks: [], channelTasks: [], inboxCount: 1, workingCount: 0,
     snoozedCount: 0, archivedCount: 0, awaitingCount: 0, errorCount: 0,
     unreadDoneCount: 1, unreadDoneKeys: [completion], initialSnapshotReady: true,
   });
@@ -2650,6 +2739,7 @@ it('keeps multi-device Cindy and single-device Cindy task-done ack consistent ac
       snoozed: [],
       archived: [],
       silentTasks: [],
+      channelTasks: [],
       inboxCount: 1,
       workingCount: 0,
       snoozedCount: 0,

@@ -26,6 +26,7 @@ import {
   ArrowUp,
   Bot,
   ChevronDown,
+  CircleAlert,
   Clock,
   Ghost,
   ListEnd,
@@ -402,7 +403,9 @@ export function PendingSendBubble({
     : spinning
       ? t('message.queue.sendingMessage', { text: bubbleLabel })
       : item.queueIndex !== null
-        ? t('message.queue.queuedMessageLabel', { index: item.queueIndex, text: bubbleLabel })
+        ? item.workdirMissing
+          ? `${bubbleLabel} · ${t('message.queue.workdirMissingStatus')}`
+          : t('message.queue.queuedMessageLabel', { index: item.queueIndex, text: bubbleLabel })
         : t('message.queue.sendingMessage', { text: bubbleLabel });
   const SourceIcon = item.source ? sourceIcon(item.source.kind) : null;
   const [sourceIdVisible, setSourceIdVisible] = useState(false);
@@ -755,8 +758,9 @@ function QueuedSendMenu({ item, actions, accessibilityLabel }: {
     return !actions.busy && availability && !availability.disabled;
   });
   const statusKey = item.held ? 'message.queue.held'
-    : item.waitingForRemoteAccount ? 'message.queue.waitingForComputer' : 'message.queue.queued';
-  const StatusIcon = item.held ? Pause : ListEnd;
+    : item.waitingForRemoteAccount ? 'message.queue.waitingForComputer'
+      : item.workdirMissing ? 'message.queue.workdirMissingStatus' : 'message.queue.queued';
+  const StatusIcon = item.held ? Pause : item.workdirMissing ? CircleAlert : ListEnd;
   const disabled = choices.length === 0;
   const trigger = (
     <Pressable

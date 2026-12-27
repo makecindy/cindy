@@ -62,6 +62,7 @@ const contexts = new WeakMap<object, {
     assertCurrent(): void;
     assertDirectories(dirs: readonly string[]): void;
   };
+  capturePicked(sessionId: string, directory: string): { assertCurrent(): void } | undefined;
 }>();
 
 export function requireHostWindowBinding(context: object): WindowBinding {
@@ -292,6 +293,10 @@ export function captureWritableGrant(context: object, sessionId: string, target:
   };
 }
 
+export function capturePickedDirectory(context: object, sessionId: string, directory: string) {
+  return (contexts.get(context) ?? deny()).capturePicked(sessionId, directory);
+}
+
 function isRoot(value: unknown): value is ProjectRootIdentity {
   if (!value || typeof value !== 'object') return false;
   const r = value as ProjectRootIdentity;
@@ -444,19 +449,25 @@ export function createHostDocumentRegistry(now = Date.now) {
       if (windowBinding?.windowRole === 'main' && !isCaptureTrafficWindowBinding(windowBinding)) mainWindowConnected(scope.instance);
       return next.ticket;
     },
-    bind(context: object, scope: Scope, ticket: unknown, checkOwner: () => boolean, writable: boolean, args: unknown[], packet?: unknown, reply?: ReplyTransport) {
+    bind(context: object, scope: Scope, ticket: unknown, checkOwner: () => boolean, writable: boolean, args: unknown[], packet?: unknown, reply?: ReplyTransport, relocate = false) {
       const id = key(scope);
       const life = get(id);
       if (!life || life.instance !== scope.instance || life.stream !== scope.stream || life.ticket !== ticket) return deny();
       const check = () => { if (!checkOwner() || get(id) !== life) deny(); };
       const session = args[0];
       const dirs = args[1];
+      const relocateRequest = relocate && !writable && args.length === 1 && session && typeof session === 'object' && !Array.isArray(session)
+        && typeof (session as { sessionId?: unknown }).sessionId === 'string' && (session as { sessionId: string }).sessionId
+        && typeof (session as { workingDir?: unknown }).workingDir === 'string' && (session as { workingDir: string }).workingDir
+        ? session as { sessionId: string; workingDir: string } : null;
+      const selectionDirs = relocateRequest ? [relocateRequest.workingDir] : dirs;
+      const selectionSession = relocateRequest ? relocateRequest.sessionId : session;
       const picks: ClientDirectorySelection[] = [];
       if (packet !== undefined) {
-        if (!writable || !Array.isArray(packet) || packet.length > 256 || !Array.isArray(dirs)) return deny();
+        if ((!writable && !relocateRequest) || !Array.isArray(packet) || packet.length > 256 || !Array.isArray(selectionDirs)) return deny();
         for (const p of packet) {
-          if (!p || typeof p !== 'object' || !isRoot(p.root) || !dirs.includes(p.root.path)
-            || p.instance !== scope.instance || p.document !== scope.document || typeof session !== 'string' || p.sessionId !== session
+          if (!p || typeof p !== 'object' || !isRoot(p.root) || !selectionDirs.includes(p.root.path)
+            || p.instance !== scope.instance || p.document !== scope.document || typeof selectionSession !== 'string' || p.sessionId !== selectionSession
             || !matchesHostIpcOwnerStamp(p.owner, scope.owner) || typeof p.id !== 'string' || !/^[0-9a-f-]{36}$/.test(p.id)
             || !Number.isSafeInteger(p.expiresAt) || p.expiresAt <= now() || p.expiresAt > now() + PICKER_GRANT_TTL_MS
             || picks.some(prior => prior.id === p.id || prior.root.path === p.root.path)) return deny();
@@ -500,7 +511,26 @@ export function createHostDocumentRegistry(now = Date.now) {
           check();
           if (picks.some(pick => pick.expiresAt <= now())) deny();
         }, assertDirectories };
-      } });
+      },
+        capturePicked(sessionId, directory) {
+          check();
+          if (captured || writable || !relocateRequest || relocateRequest.sessionId !== sessionId
+            || relocateRequest.workingDir !== directory || !picks.length) return undefined;
+          const time = now();
+          for (const [used, expiry] of life.used) if (expiry <= time) life.used.delete(used);
+          if (life.used.size + picks.length > 2048) return deny();
+          const pick = picks.find(item => item.root.path === directory);
+          if (!pick || pick.expiresAt <= time || life.used.has(pick.id)) return deny();
+          verifyRoot(pick.root);
+          life.used.set(pick.id, pick.expiresAt);
+          captured = true;
+          return { assertCurrent() {
+            check();
+            if (pick.expiresAt <= now()) deny();
+            verifyRoot(pick.root);
+          } };
+        },
+      });
       if (life.windowBinding && !isCaptureTrafficWindowBinding(life.windowBinding) && life.stream?.windowKey) {
         nativeWindows.set(context, { ticket: life.ticket, key: life.stream.windowKey });
       }

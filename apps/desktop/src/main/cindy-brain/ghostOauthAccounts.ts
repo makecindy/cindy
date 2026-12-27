@@ -113,6 +113,10 @@ export type GhostOauthAccessTokenResult =
         | 'NETWORK'
         | 'BROKER_FORBIDDEN';
       detail?: string;
+      accountId?: string;
+      accountLabel?: string | null;
+      isDefault?: boolean;
+      otherConnectedCount?: number;
     };
 
 interface AccountRow {
@@ -198,7 +202,7 @@ function parseManifest(raw: string | null): AccountsManifest {
       accounts.some((a) => a.id === parsed.defaultAccountId)
         ? parsed.defaultAccountId
         : accounts.length > 0
-          ? accounts[0].id
+          ? (accounts.find((a) => a.status === 'connected')?.id ?? accounts[0].id)
           : null;
     return { defaultAccountId, accounts };
   } catch {
@@ -262,6 +266,7 @@ interface CachedAccessToken {
 export class GhostOauthAccountManager {
   private readonly deps: GhostOauthAccountManagerDeps;
   private readonly tokenCache = new Map<string, CachedAccessToken>();
+  private readonly connectionMarkers = new Map<string, symbol>();
   private readonly refreshInflight = new Map<string, Promise<GhostOauthAccessTokenResult>>();
   private readonly ghostGenerations = new Map<string, number>();
 
@@ -810,7 +815,9 @@ export class GhostOauthAccountManager {
       this.resolveReusableAccount(instanceKey, secretKey, decl, ref) !== null;
     return this.withMutationLock(instanceKey, () => {
       if (!current()) return { ok: false as const, error: 'INVALID_CONFIG' as const };
-      const manifest = parseManifest(this.deps.vault.read(instanceKey, accountsKey(secretKey)));
+      const stored = this.readConnectManifest(instanceKey, secretKey);
+      if (!stored.ok) return stored;
+      const { manifest } = stored;
       const existing = manifest.accounts.find(row => isDeepStrictEqual(row.reused, ref));
       if (!existing && manifest.accounts.length >= GHOST_OAUTH_MAX_ACCOUNTS) return { ok: false as const, error: 'ACCOUNT_LIMIT' as const };
       const row: AccountRow = existing ?? { id: randomUUID(), label: source.row.label, displayLabel: source.row.displayLabel,
@@ -830,9 +837,11 @@ export class GhostOauthAccountManager {
   ): Promise<void> {
     const read = this.deps.vault.readStrict ?? this.deps.vault.read;
     const readForUninstall = to === null ? this.deps.vault.readForUninstall : undefined;
+    const accountsSuffix = accountsKey('');
     for (const target of targets) {
       for (const key of target.keys) {
-        if (!key.endsWith(accountsKey(''))) continue;
+        if (!key.endsWith(accountsSuffix)) continue;
+        const secretKey = key.slice(0, -accountsSuffix.length);
         try {
           if (!parseManifest(read(target.instanceKey, key)).accounts.some(row => row.reused?.instanceKey === from)) continue;
         } catch (error) {
@@ -844,7 +853,9 @@ export class GhostOauthAccountManager {
           const accounts = manifest.accounts.flatMap(row => row.reused?.instanceKey !== from ? [row]
             : to === null ? [] : [{ ...row, reused: { ...row.reused, instanceKey: to } }]);
           const next = { ...manifest, accounts,
-            defaultAccountId: accounts.some(row => row.id === manifest.defaultAccountId) ? manifest.defaultAccountId : accounts[0]?.id ?? null };
+            defaultAccountId: accounts.some(row => row.id === manifest.defaultAccountId)
+              ? manifest.defaultAccountId
+              : (accounts.find(row => this.isRowConnected(target.instanceKey, secretKey, row))?.id ?? accounts[0]?.id ?? null) };
           if (!this.deps.vault.store(target.instanceKey, key, JSON.stringify(next))) throw new Error('VAULT_WRITE_FAILED');
         });
       }
@@ -894,25 +905,70 @@ export class GhostOauthAccountManager {
   }
 
   disconnectAccount(instanceKey: string, secretKey: string, accountId: string): boolean {
-    const manifest = parseManifest(this.deps.vault.read(instanceKey, accountsKey(secretKey)));
+    let manifest: AccountsManifest;
+    try {
+      manifest = parseManifest(this.readVaultStrict(instanceKey, accountsKey(secretKey)));
+    } catch {
+      this.deps.logger?.warn('ghost oauth 断开读取账号清单失败,本次不改动账号', {
+        stage: 'accounts-read',
+        code: 'ACCOUNTS_UNREADABLE',
+      });
+      return false;
+    }
     const remaining = manifest.accounts.filter((a) => a.id !== accountId);
     const tokenKey = refreshTokenKey(secretKey, accountId);
+    let refreshToken: string | null = null;
+    try {
+      refreshToken = this.readVaultStrict(instanceKey, tokenKey);
+    } catch {
+      this.deps.logger?.warn('ghost oauth 断开前读取刷新令牌失败,继续断开', {
+        stage: 'token-read',
+        code: 'TOKEN_UNREADABLE',
+      });
+    }
     this.deps.vault.remove(instanceKey, tokenKey);
-    const read = this.deps.vault.readStrict ?? this.deps.vault.read;
-    if (read(instanceKey, tokenKey) !== null) return false;
-    this.deps.vault.remove(instanceKey, avatarKey(secretKey, accountId));
-    this.tokenCache.delete(this.cacheKey(instanceKey, secretKey, accountId));
-    return this.deps.vault.store(
+    if (this.readVaultStrict(instanceKey, tokenKey) !== null) return false;
+    const stored = this.deps.vault.store(
       instanceKey,
       accountsKey(secretKey),
       JSON.stringify({
         defaultAccountId:
           manifest.defaultAccountId === accountId
-            ? (remaining[0]?.id ?? null)
+            ? (remaining.find((a) => this.isRowConnected(instanceKey, secretKey, a))?.id ??
+                remaining[0]?.id ??
+                null)
             : manifest.defaultAccountId,
         accounts: remaining,
       } satisfies AccountsManifest),
     );
+    if (!stored && !this.settleFailedDisconnect(instanceKey, secretKey, accountId, refreshToken)) return false;
+    this.deps.vault.remove(instanceKey, avatarKey(secretKey, accountId));
+    this.tokenCache.delete(this.cacheKey(instanceKey, secretKey, accountId));
+    this.connectionMarkers.delete(this.cacheKey(instanceKey, secretKey, accountId));
+    return true;
+  }
+
+  private settleFailedDisconnect(
+    instanceKey: string,
+    secretKey: string,
+    accountId: string,
+    refreshToken: string | null,
+  ): boolean {
+    const report = (code: string): false => {
+      this.deps.logger?.warn('ghost oauth 断开写入账号清单失败', { stage: 'accounts-write', code });
+      return false;
+    };
+    let current: AccountsManifest;
+    try {
+      current = parseManifest(this.readVaultStrict(instanceKey, accountsKey(secretKey)));
+    } catch {
+      return report('ACCOUNTS_UNREADABLE');
+    }
+    if (!current.accounts.some((a) => a.id === accountId)) return true;
+    if (refreshToken === null) return report('NO_TOKEN_TO_RESTORE');
+    return report(this.deps.vault.store(instanceKey, refreshTokenKey(secretKey, accountId), refreshToken)
+      ? 'TOKEN_RESTORED'
+      : 'TOKEN_RESTORE_UNCONFIRMED');
   }
 
   private isTokenBrokerAuthorized(instanceKey: string, brokerSlug?: string): boolean {
@@ -928,6 +984,9 @@ export class GhostOauthAccountManager {
     const prefix = instanceKey + ' ';
     for (const key of this.tokenCache.keys()) {
       if (key.startsWith(prefix)) this.tokenCache.delete(key);
+    }
+    for (const key of this.connectionMarkers.keys()) {
+      if (key.startsWith(prefix)) this.connectionMarkers.delete(key);
     }
     for (const key of this.refreshInflight.keys()) {
       if (key.startsWith(prefix)) this.refreshInflight.delete(key);
@@ -1121,6 +1180,14 @@ export class GhostOauthAccountManager {
           delete existing.insufficientScopes;
           manifestDirty = true;
         }
+        const currentDefault = manifest.accounts.find((a) => a.id === manifest.defaultAccountId);
+        if (
+          manifest.defaultAccountId !== existing.id &&
+          (!currentDefault || !this.isRowConnected(instanceKey, secretKey, currentDefault, decl))
+        ) {
+          manifest.defaultAccountId = existing.id;
+          manifestDirty = true;
+        }
         if (
           manifestDirty &&
           !this.deps.vault.store(instanceKey, accountsKey(secretKey), JSON.stringify(manifest))
@@ -1130,10 +1197,7 @@ export class GhostOauthAccountManager {
         if (avatar !== null) {
           this.deps.vault.store(instanceKey, avatarKey(secretKey, existing.id), avatar);
         }
-        this.tokenCache.set(this.cacheKey(instanceKey, secretKey, existing.id), {
-          accessToken: flow.bundle.accessToken,
-          expiresAt: flow.bundle.expiresAt,
-        });
+        this.activateConnection(this.cacheKey(instanceKey, secretKey, existing.id), flow.bundle);
         this.deps.logger?.info('ghost oauth 账号已重连(同身份合并)', { ghostId: instanceKey,
           secretKey,
           accountId: existing.id,
@@ -1176,8 +1240,13 @@ export class GhostOauthAccountManager {
           return { ok: false, error: 'VAULT_WRITE_FAILED' };
         }
       }
+      const currentDefault = manifest.accounts.find((a) => a.id === manifest.defaultAccountId);
+      const nextDefaultAccountId =
+        currentDefault && this.isRowConnected(instanceKey, secretKey, currentDefault, decl)
+          ? currentDefault.id
+          : account.id;
       const nextManifest: AccountsManifest = {
-        defaultAccountId: manifest.defaultAccountId ?? account.id,
+        defaultAccountId: nextDefaultAccountId,
         accounts: [...manifest.accounts, account],
       };
       if (!this.deps.vault.store(instanceKey, accountsKey(secretKey), JSON.stringify(nextManifest))) {
@@ -1188,10 +1257,7 @@ export class GhostOauthAccountManager {
         this.deps.vault.store(instanceKey, avatarKey(secretKey, account.id), avatar);
       }
 
-      this.tokenCache.set(this.cacheKey(instanceKey, secretKey, account.id), {
-        accessToken: flow.bundle.accessToken,
-        expiresAt: flow.bundle.expiresAt,
-      });
+      this.activateConnection(this.cacheKey(instanceKey, secretKey, account.id), flow.bundle);
       this.deps.logger?.info('ghost oauth 账号已连接', { ghostId: instanceKey,
         secretKey,
         accountId: account.id,
@@ -1203,6 +1269,11 @@ export class GhostOauthAccountManager {
         account: toView(account, nextManifest.defaultAccountId, avatar, decl.scopes),
       };
     });
+  }
+
+  private activateConnection(cacheKey: string, token: CachedAccessToken): void {
+    this.tokenCache.set(cacheKey, { accessToken: token.accessToken, expiresAt: token.expiresAt });
+    this.connectionMarkers.set(cacheKey, Symbol('connection'));
   }
 
   private withMutationLock<T>(instanceKey: string, task: () => Promise<T> | T): Promise<T> {
@@ -1235,13 +1306,15 @@ export class GhostOauthAccountManager {
     if (!row) return { ok: false, error: 'NO_ACCOUNT' };
     if (row.reused) {
       const source = this.resolveReusableAccount(instanceKey, secretKey, decl, row.reused);
-      if (!source) return { ok: false, error: 'AUTH_EXPIRED' };
+      if (!source) return this.authExpiredResult(instanceKey, secretKey, decl, resolvedId);
       const target = this.captureConnectTarget(instanceKey);
       const sourceTarget = this.captureConnectTarget(row.reused.instanceKey);
       const generation = this.ghostGeneration(instanceKey);
       const sourceGeneration = this.ghostGeneration(row.reused.instanceKey);
       if (!this.reuseTargetCurrent(instanceKey, secretKey, decl, target) ||
-          !this.reuseTargetCurrent(row.reused.instanceKey, row.reused.secretKey, source.secret.oauth, sourceTarget)) return { ok: false, error: 'AUTH_EXPIRED' };
+          !this.reuseTargetCurrent(row.reused.instanceKey, row.reused.secretKey, source.secret.oauth, sourceTarget)) {
+        return this.authExpiredResult(instanceKey, secretKey, decl, resolvedId);
+      }
       const result = await this.getFreshAccessToken(row.reused.instanceKey, row.reused.secretKey, source.secret.oauth, row.reused.accountId);
       const ref = row.reused;
       const assertCurrent = () => {
@@ -1251,11 +1324,16 @@ export class GhostOauthAccountManager {
             !this.reuseTargetCurrent(ref.instanceKey, ref.secretKey, source.secret.oauth, sourceTarget) ||
             !isDeepStrictEqual(currentRow?.reused, ref) || !this.resolveReusableAccount(instanceKey, secretKey, decl, ref)) throw new Error('OAUTH_REFERENCE_CHANGED');
       };
-      try { assertCurrent(); } catch { return { ok: false, error: 'AUTH_EXPIRED' }; }
-      return result.ok ? { ...result, accountId: resolvedId, reused: true, assertCurrent } : result;
+      try { assertCurrent(); } catch { return this.authExpiredResult(instanceKey, secretKey, decl, resolvedId); }
+      if (!result.ok) {
+        return result.error === 'AUTH_EXPIRED'
+          ? this.authExpiredResult(instanceKey, secretKey, decl, resolvedId, result.detail)
+          : result;
+      }
+      return { ...result, accountId: resolvedId, reused: true, assertCurrent };
     }
     if (row.status === 'expired' && row.expiredReason === 'oauth_client_changed') {
-      return { ok: false, error: 'AUTH_EXPIRED' };
+      return this.authExpiredResult(instanceKey, secretKey, decl, resolvedId);
     }
 
     const key = this.cacheKey(instanceKey, secretKey, resolvedId);
@@ -1266,6 +1344,9 @@ export class GhostOauthAccountManager {
         throw new Error('OAUTH_ACCOUNT_CHANGED');
       }
     };
+    if (row.status !== 'connected') {
+      this.tokenCache.delete(key);
+    }
     const cached = this.tokenCache.get(key);
     if (cached && (cached.expiresAt === null || cached.expiresAt > Date.now())) {
       return { ok: true, accessToken: cached.accessToken, accountId: resolvedId, assertCurrent };
@@ -1303,16 +1384,22 @@ export class GhostOauthAccountManager {
     cacheKey: string,
     generation: number,
   ): Promise<GhostOauthAccessTokenResult> {
+    const startMarker = this.connectionMarkers.get(cacheKey);
+    const reconnected = (): boolean => {
+      const marker = this.connectionMarkers.get(cacheKey);
+      return marker !== undefined && marker !== startMarker;
+    };
     const initial = this.readRefreshClientConfig(instanceKey, secretKey, decl);
     if (!initial.ok) return { ok: false, error: 'REFRESH_FAILED' };
     const config = initial.config;
     if (!config) return { ok: false, error: 'NO_CLIENT_CONFIG' };
-    const clientUnchanged = (): boolean => {
+    const connectionUnchanged = (): boolean => {
+      if (reconnected()) return false;
       const current = this.readRefreshClientConfig(instanceKey, secretKey, decl);
       return current.ok && current.config !== null && sameOauthClient(current.config, config);
     };
     let refreshToken = this.deps.vault.read(instanceKey, refreshTokenKey(secretKey, accountId));
-    if (!clientUnchanged()) return { ok: false, error: 'REFRESH_FAILED' };
+    if (!connectionUnchanged()) return { ok: false, error: 'REFRESH_FAILED' };
     if (!refreshToken) {
       const replaced = await this.expireUnlessReplaced(
         instanceKey,
@@ -1321,10 +1408,11 @@ export class GhostOauthAccountManager {
         accountId,
         generation,
         null,
-        clientUnchanged,
+        connectionUnchanged,
       );
       if (replaced) return { ok: false, error: 'REFRESH_FAILED' };
-      return { ok: false, error: 'AUTH_EXPIRED' };
+      if (this.ghostGeneration(instanceKey) !== generation) return { ok: false, error: 'AUTH_EXPIRED' };
+      return this.authExpiredResult(instanceKey, secretKey, decl, accountId);
     }
 
     for (let attempt = 0; ; attempt += 1) {
@@ -1333,7 +1421,7 @@ export class GhostOauthAccountManager {
         return { ok: false, error: 'AUTH_EXPIRED' };
       }
       if (attempt > 0) {
-        if (!clientUnchanged()) return { ok: false, error: 'REFRESH_FAILED' };
+        if (!connectionUnchanged()) return { ok: false, error: 'REFRESH_FAILED' };
         this.deps.logger?.info(
           'ghost oauth invalid_grant 后检测到 refresh token 已被其它实例轮换,用新令牌重试',
           { ghostId: instanceKey, secretKey, accountId },
@@ -1348,14 +1436,15 @@ export class GhostOauthAccountManager {
       });
       if (this.ghostGeneration(instanceKey) !== generation) return { ok: false, error: 'AUTH_EXPIRED' };
       if (result.ok) {
-        const committed = await this.withMutationLock(instanceKey, () => {
-          if (this.ghostGeneration(instanceKey) !== generation) return false;
-          if (this.deps.isConnectTargetCurrent?.(instanceKey, secretKey, decl) === false) return false;
+        const outcome = await this.withMutationLock(instanceKey, () => {
+          if (this.ghostGeneration(instanceKey) !== generation) return 'stale';
+          if (this.deps.isConnectTargetCurrent?.(instanceKey, secretKey, decl) === false) return 'stale';
+          const superseded = reconnected();
           const currentRefreshToken = this.deps.vault.read(
             instanceKey,
             refreshTokenKey(secretKey, accountId),
           );
-          if (currentRefreshToken !== refreshToken) return false;
+          if (currentRefreshToken !== refreshToken) return superseded ? 'superseded' : 'stale';
           if (result.bundle.refreshToken !== null && result.bundle.refreshToken !== refreshToken) {
             if (
               !this.deps.vault.store(
@@ -1370,14 +1459,16 @@ export class GhostOauthAccountManager {
               );
             }
           }
+          if (superseded) return 'superseded';
           this.tokenCache.set(cacheKey, {
             accessToken: result.bundle.accessToken,
             expiresAt: result.bundle.expiresAt,
           });
           this.markConnected(instanceKey, secretKey, accountId);
-          return true;
+          return 'committed';
         });
-        if (!committed || this.ghostGeneration(instanceKey) !== generation) return { ok: false, error: 'AUTH_EXPIRED' };
+        if (outcome === 'stale' || this.ghostGeneration(instanceKey) !== generation) return { ok: false, error: 'AUTH_EXPIRED' };
+        if (outcome === 'superseded') return { ok: false, error: 'REFRESH_FAILED' };
         void this.backfillIdentityExtras(
           instanceKey,
           secretKey,
@@ -1385,6 +1476,7 @@ export class GhostOauthAccountManager {
           accountId,
           result.bundle.accessToken,
           generation,
+          reconnected,
         );
         return { ok: true, accessToken: result.bundle.accessToken, accountId };
       }
@@ -1417,10 +1509,13 @@ export class GhostOauthAccountManager {
         accountId,
         generation,
         refreshToken,
-        clientUnchanged,
+        connectionUnchanged,
       );
       if (replaced) return { ok: false, error: 'REFRESH_FAILED' };
-      return { ok: false, error: 'AUTH_EXPIRED', detail: result.detail };
+      if (this.ghostGeneration(instanceKey) !== generation) {
+        return { ok: false, error: 'AUTH_EXPIRED', detail: result.detail };
+      }
+      return this.authExpiredResult(instanceKey, secretKey, decl, accountId, result.detail);
     }
   }
 
@@ -1430,7 +1525,7 @@ export class GhostOauthAccountManager {
     accountId: string,
     generation: number,
     rejectedRefreshToken: string | null,
-    clientUnchanged: () => boolean,
+    connectionUnchanged: () => boolean,
   ): Promise<boolean> {
     return this.withMutationLock(instanceKey, () => {
       if (this.ghostGeneration(instanceKey) !== generation) return false;
@@ -1444,7 +1539,7 @@ export class GhostOauthAccountManager {
         );
         return true;
       }
-      if (!clientUnchanged()) return true;
+      if (!connectionUnchanged()) return true;
       this.markExpired(instanceKey, secretKey, accountId);
       if (rejectedRefreshToken !== null) {
         if (current === rejectedRefreshToken) this.deps.vault.remove(instanceKey, key);
@@ -1479,6 +1574,7 @@ export class GhostOauthAccountManager {
     accountId: string,
     accessToken: string,
     generation: number,
+    reconnected: () => boolean,
   ): Promise<void> {
     try {
       if (this.ghostGeneration(instanceKey) !== generation) return;
@@ -1505,7 +1601,7 @@ export class GhostOauthAccountManager {
       if (this.ghostGeneration(instanceKey) !== generation) return;
       if (needDisplay && identity.display !== null) {
         await this.withMutationLock(instanceKey, () => {
-          if (this.ghostGeneration(instanceKey) !== generation) return;
+          if (this.ghostGeneration(instanceKey) !== generation || reconnected()) return;
           if (this.deps.isConnectTargetCurrent?.(instanceKey, secretKey, decl) === false) return;
           this.patchAccount(instanceKey, secretKey, accountId, (fresh) => {
             if (fresh.displayLabel !== null) return false;
@@ -1524,7 +1620,7 @@ export class GhostOauthAccountManager {
         });
         if (avatar !== null) {
           await this.withMutationLock(instanceKey, () => {
-            if (this.ghostGeneration(instanceKey) !== generation) return;
+            if (this.ghostGeneration(instanceKey) !== generation || reconnected()) return;
             if (this.deps.isConnectTargetCurrent?.(instanceKey, secretKey, decl) === false) return;
             const fresh = parseManifest(this.deps.vault.read(instanceKey, accountsKey(secretKey)));
             if (fresh.accounts.some((a) => a.id === accountId)) {
@@ -1597,6 +1693,49 @@ export class GhostOauthAccountManager {
         err: String(err),
       });
     }
+  }
+
+  private isRowConnected(
+    instanceKey: string,
+    secretKey: string,
+    row: AccountRow,
+    decl?: GhostOauthDecl,
+  ): boolean {
+    if (row.reused) {
+      const currentDecl = decl ?? this.connectionSecret(instanceKey, secretKey)?.secret.oauth;
+      return Boolean(
+        currentDecl && this.resolveReusableAccount(instanceKey, secretKey, currentDecl, row.reused),
+      );
+    }
+    return row.status === 'connected';
+  }
+
+  private authExpiredResult(
+    instanceKey: string,
+    secretKey: string,
+    decl: GhostOauthDecl,
+    resolvedId: string,
+    detail?: string,
+  ): Extract<GhostOauthAccessTokenResult, { ok: false }> {
+    const manifest = parseManifest(this.deps.vault.read(instanceKey, accountsKey(secretKey)));
+    const row = manifest.accounts.find((a) => a.id === resolvedId);
+    if (!row) {
+      return detail !== undefined
+        ? { ok: false, error: 'AUTH_EXPIRED', detail }
+        : { ok: false, error: 'AUTH_EXPIRED' };
+    }
+    const otherConnectedCount = manifest.accounts.filter(
+      (a) => a.id !== resolvedId && this.isRowConnected(instanceKey, secretKey, a, decl),
+    ).length;
+    return {
+      ok: false,
+      error: 'AUTH_EXPIRED',
+      ...(detail !== undefined ? { detail } : {}),
+      accountId: resolvedId,
+      accountLabel: row.displayLabel ?? row.label,
+      isDefault: resolvedId === manifest.defaultAccountId,
+      otherConnectedCount,
+    };
   }
 
   private cacheKey(instanceKey: string, secretKey: string, accountId: string): string {

@@ -108,7 +108,7 @@ vi.mock('lucide-react-native', async () => {
 vi.mock('react-i18next', async (importOriginal) => ({
   ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({
-    t: (key: string, options?: { label?: string }) => key === 'interaction.panel.selectAnswer' || key === 'interaction.panel.recommendedOption' || key === 'interaction.panel.recommended'
+    t: (key: string, options?: { label?: string }) => key === 'interaction.panel.selectAnswer' || key === 'interaction.panel.recommendedOption' || key === 'interaction.panel.recommended' || key === 'interaction.permission.sessionAllowScope'
       ? i18n.t(key, { ...options, lng: 'en' }) : key,
     i18n: { language: 'en' },
   }),
@@ -724,10 +724,23 @@ it.each([false, true])('renders IM source once with companion=%s and keeps the o
   }
 });
 
-it('submits the host-provided Codex session approval from the shared guest always-allow button', async () => {
-  const suggestions = [{ type: 'codexSessionApproval', destination: 'session' }];
+it.each([false, true])('names the folder a session approval opens with companion=%s', async companion => {
   remoteSessionStore.setPendingInteractions('s1', [{ request: {
-    kind: 'permission', requestId, toolName: 'Shell', input: { command: 'git status' }, suggestions,
+    kind: 'permission', requestId, toolName: 'Write', input: { file_path: '/repo/app/a.ts' },
+    suggestions: [{ type: 'addRules', behavior: 'allow', destination: 'session', rules: [{ toolName: 'Edit', ruleContent: '//repo/app/**' }] }],
+  } }]);
+  await act(async () => root.render(<Harness companion={companion} />));
+  expect(host.querySelector('[data-testid="interaction.permission.sessionAllowScope"]')?.textContent).toContain('/repo/app');
+});
+
+it.each([
+  ['Codex session approval', 'Shell', { command: 'git status' }, { type: 'codexSessionApproval', destination: 'session' }],
+  ['file edit folder', 'Write', { file_path: '/repo/a.ts' },
+    { type: 'addRules', behavior: 'allow', destination: 'session', rules: [{ toolName: 'Edit', ruleContent: '//repo/**' }] }],
+])('submits the host-provided %s from the shared guest always-allow button', async (_label, toolName, input, suggestion) => {
+  const suggestions = [suggestion];
+  remoteSessionStore.setPendingInteractions('s1', [{ request: {
+    kind: 'permission', requestId, toolName, input, suggestions,
   } }]);
   await act(async () => root.render(<Harness deviceId={sharedTaskHostPeer('shared', 'd1')} />));
   resolveInteraction.mockResolvedValueOnce({ accepted: true });
@@ -1366,6 +1379,32 @@ it.each(['allowOnce', 'deny'])('companion permission preserves complete evidence
   resolveInteraction.mockResolvedValueOnce({ accepted: true });
   await act(async () => host.querySelector<HTMLButtonElement>(`[data-testid="interaction.permission.${action}Button"]`)!.click());
   expect(host.querySelector('[data-testid="interaction.permission.card"]')).toBeNull();
+});
+
+it.each([false, true])('lists every changed file before the whole change on the phone (companion=%s)', async (companion) => {
+  remoteSessionStore.setPendingInteractions('s1', [{ request: {
+    kind: 'permission', requestId: 'permission-files', toolName: 'file_change',
+    input: { changes: [
+      { path: 'README.md', kind: { type: 'update' }, diff: '+x'.repeat(600) },
+      { path: 'backup.sql', kind: { type: 'delete' }, diff: '-unique-tail' },
+    ] },
+  } }]);
+  await act(async () => root.render(<Harness companion={companion} />));
+  const text = host.textContent!;
+  expect(text.indexOf('backup.sql')).toBeGreaterThan(-1);
+  expect(text.indexOf('backup.sql')).toBeLessThan(text.indexOf('+x+x'));
+  expect(text).toContain('-unique-tail');
+});
+
+it('companion permission keeps every field of a change request keyed by path', async () => {
+  remoteSessionStore.setPendingInteractions('s1', [{ request: {
+    kind: 'permission', requestId: 'permission-map', toolName: 'file_change',
+    input: { grantRoot: '/unique-root', changes: { 'backup.sql': { kind: 'delete', diff: '-unique-tail' } } },
+  } }]);
+  await act(async () => root.render(<Harness companion />));
+  for (const shown of [`${i18n.t('interaction.presentation.permission.fileDelete')} backup.sql`, '-unique-tail', '/unique-root']) {
+    expect(host.textContent).toContain(shown);
+  }
 });
 
 it('companion permission shows the whole input when no single field leads, never the 500-character preview', async () => {
@@ -2116,6 +2155,30 @@ it('restores the chosen publish scope when the phone panel remounts and clears i
     sessionId: 's1', kind: 'plugin_publish_confirm', confirmed: true, visibilityAudience: { type: 'matchAny', departmentIds: ['art'] },
   });
   expect(readPluginPublishDraft('s1', requestId)).toBeUndefined();
+});
+
+it.each([true, false])('closes a publish card on an accepted receipt without a dismissal push (confirmed=%s)', async confirmed => {
+  const item = { request: {
+    requestId, kind: 'plugin_publish_confirm',
+    facts: { orgSlug: 'acme', orgName: 'Acme', ghostId: 'p4pr', name: 'P4PR', version: '1.0.6', sizeBytes: 512 },
+    audience: { kind: 'locked' },
+  } };
+  remoteSessionStore.setPendingInteractions('s1', [item]);
+  await import('@/session/PluginPublishConfirmCard');
+  await act(async () => root.render(<Harness />));
+  const submit = async () => {
+    if (confirmed) return click('interaction.publish.confirm');
+    const cancel = Array.from(host.querySelectorAll('button')).find(button => button.textContent === 'interaction.pluginPublish.cancel');
+    await act(async () => cancel!.click());
+  };
+  resolveInteraction.mockResolvedValueOnce({ accepted: false }).mockResolvedValueOnce({ accepted: true });
+  await submit();
+  expect(host.querySelector('[data-testid="interaction.publish.confirm"]')).not.toBeNull();
+  await submit();
+  expect(resolveInteraction).toHaveBeenLastCalledWith(requestId, { sessionId: 's1', kind: item.request.kind, confirmed });
+  expect(host.querySelector('[data-testid="interaction.publish.confirm"]')).toBeNull();
+  await act(async () => remoteSessionStore.applyInteractionRequest('s1', item));
+  expect(remoteSessionStore.getPendingInteractions('s1')).toEqual([]);
 });
 
 it('clears only the matching publish draft on desktop dismissal or an authoritative pending snapshot', () => {

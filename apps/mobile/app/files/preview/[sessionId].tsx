@@ -1643,6 +1643,7 @@ function TextPreviewPage({
             key={state.pages.file.uri}
             name={item.relPath}
             pages={state.pages}
+            initialLine={targetLine}
             rendered={showRendered && richKind && richKind !== 'html' ? richKind : undefined}
             showSource={() => setRichView('source')}
             onFailure={() => setState({ status: 'unavailable', reason: t('files.preview.readFailed'), retryable: true })}

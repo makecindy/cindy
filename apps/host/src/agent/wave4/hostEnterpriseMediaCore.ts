@@ -72,6 +72,10 @@ export function createHostEnterpriseMediaGate(ports: HostEnterpriseMediaGatePort
     if (!media) return refuse('UNSUPPORTED_CAPABILITY', `${HOST_SCOPE}，当前 Host 尚未加载企业媒体目录`);
     try {
       const context = bindContext(incoming);
+      if (request.action === 'list_models' || request.action === 'prepare') {
+        await media.waitForDirectory();
+        context.assertActive();
+      }
       switch (request.action) {
         case 'list_models': {
           if (!media.models(request.capability ? [request.capability] : []).length) {
@@ -80,6 +84,7 @@ export function createHostEnterpriseMediaGate(ports: HostEnterpriseMediaGatePort
             });
           }
           const result = await ports.invoke(request, context, sessionId);
+          context.assertActive();
           if (result.ok !== true) return result;
           const models = Array.isArray(result.models) ? result.models.filter(item => {
             const model = listedModel(item);

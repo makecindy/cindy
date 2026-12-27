@@ -39,6 +39,7 @@ import {
   PROTOCOL_VERSION,
   ORCA_REMOTE_WORKER_MODELS_CHANNEL,
   ORCA_WORKER_PERMISSION_PREFERENCE,
+  PEER_APP_UPDATE_CHANNEL,
   REMOTE_AGENT_CHANNEL,
   REMOTE_DESKTOP_CHANNEL,
   REMOTE_RESOURCE_LIST_CHANNEL,
@@ -121,6 +122,7 @@ import {
   flushRemoteInvokeResultOutboxOnReconnect,
   handleControllerOffline,
   setControllersChangedListener,
+  setPeerAppUpdateRemoteHandler,
   setRemoteInvokeBusyChangedListener,
   setOrdinaryPeerLinkAcceptedListener,
   setDispatchPresenceOfflineCheck,
@@ -234,6 +236,7 @@ class DispatchTestRelay {
   private holdPredicate: ((senderId: string, envelope: Envelope) => boolean) | null = null;
   private readonly held: Array<{ senderId: string; envelope: Envelope }> = [];
   readonly offline = new Set<string>();
+  readonly accounts = new Map<string, string>();
 
   constructor(readonly asyncDelivery = false) {}
 
@@ -278,7 +281,7 @@ class DispatchTestRelay {
         payload: {
           serverProtocolVersion: PROTOCOL_VERSION,
           deviceId: senderId,
-          userId: 'test-user',
+          userId: this.accounts.get(senderId) ?? 'test-user',
         },
       });
       return;
@@ -557,6 +560,49 @@ it.each(['direct close', 'inbound replacement', 'revoked', 'disabled', 'revocati
     }
   },
 );
+
+it('sends nothing queued under the previous account after the controller signs into another one', async () => {
+  vi.useRealTimers();
+  const relay = new DispatchTestRelay(true);
+  const host = makeDispatchTestClient(relay, 'host');
+  const controller = makeDispatchTestClient(relay, 'desktop');
+  const unwire = wireInboundDispatch(host);
+  const ran: unknown[] = [];
+  invokeRegistry.register('maker:input:enqueue', async (_event: unknown, label: unknown) => { ran.push(label); return 'done'; });
+  const enqueue = (label: string) => controller.invoke('host', { channel: 'maker:input:enqueue', args: [label] });
+  const open = () => controller.openLink('host', { controllerName: 'test', protocolVersion: PROTOCOL_VERSION, appVersion: '1' });
+  try {
+    host.start();
+    controller.start();
+    await vi.waitFor(() => expect([host.getStatus(), controller.getStatus()]).toEqual(['online', 'online']));
+    await open();
+    relay.holdNext((src, env) => src === 'host' && env.kind === 'push'
+      && (env.payload as { channel?: string }).channel === '__cindy/device-link/transport-ack');
+    await expect(enqueue('answered')).resolves.toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(relay.heldCount()).toBe(1));
+    relay.holdNext((src, env) => src === 'desktop' && env.kind === 'invoke');
+    const unanswered = enqueue('unanswered').then(() => 'ok', (error: DeviceLinkError) => error.code);
+    await vi.waitFor(() => expect(relay.heldCount()).toBe(2));
+    expect(ran).toEqual(['answered']);
+    controller.stop();
+    await expect(unanswered).resolves.toBe('NOT_CONNECTED');
+    relay.accounts.set('desktop', 'another-user');
+    const route = vi.spyOn(relay, 'route');
+    controller.start();
+    await vi.waitFor(() => expect(controller.getStatus()).toBe('online'));
+    await open();
+    await expect(enqueue('current')).resolves.toMatchObject({ ok: true });
+    const sent = route.mock.calls.filter(([src, , env]) => src === 'desktop' && env.kind === 'invoke').map(([, , env]) => JSON.stringify(env));
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain('current');
+    expect(ran).toEqual(['answered', 'current']);
+  } finally {
+    unwire();
+    controller.stop();
+    host.stop();
+    invokeRegistry.reset();
+  }
+}, 10_000);
 
 it('preserves the request identity of a temporary member rejection under backpressure', async () => {
   const sendInvokeResult = vi.fn().mockImplementationOnce(() => { throw backpressure(); });
@@ -1107,6 +1153,24 @@ describe('daemon business dispatch', () => {
       expect(busy.mock.calls).toEqual([[true], [false]]);
     } finally {
       invokeRegistry.reset();
+      setRemoteInvokeBusyChangedListener(null);
+    }
+  });
+
+  it('does not count update progress checks as using this computer', async () => {
+    const busy = vi.fn();
+    setRemoteInvokeBusyChangedListener(busy);
+    setPeerAppUpdateRemoteHandler({ handle: async () => ({ version: 1, state: 'up-to-date', currentVersion: '0.1.145' }) });
+    const client = mkClient();
+    try {
+      await __testing.handleInvoke(client as never, 'ctrl-a', 'abcdef12-0000-0000-0000-000000000001', {
+        channel: PEER_APP_UPDATE_CHANNEL,
+        args: [{ action: 'status' }],
+      });
+      expect(client.sendInvokeResult.mock.calls[0]?.[2]).toMatchObject({ ok: true });
+      expect(busy).not.toHaveBeenCalled();
+    } finally {
+      setPeerAppUpdateRemoteHandler(null);
       setRemoteInvokeBusyChangedListener(null);
     }
   });
@@ -3174,6 +3238,36 @@ describe('[7] 账号级状态快照不占满卡住对端的可靠窗口', () => 
       hostLinks.stop();
       dlController.stop();
       hostDl.stop();
+    }
+  });
+
+  it.each([
+    [{ type: 'fired', lastFiredAt: 20 }, 'session-bound'],
+    [{ type: 'fired', lastFiredAt: 20 }, 'completed'],
+    [{ type: 'deferred', revertedFire: { firedAt: 20 } }, 'session-bound'],
+  ] as const)('preserves the list refresh from %o before %s', async (timing, type) => {
+    vi.useFakeTimers();
+    let writable = false;
+    const sent: unknown[] = [];
+    const stage = new ScheduleEventPushStage(
+      undefined,
+      () => writable,
+      async payload => { sent.push(payload); },
+      () => {},
+    );
+    try {
+      const first = { ...timing, scheduleId: 's1', runId: 'r1' };
+      const next = { type, scheduleId: 's1', runId: timing.type === 'deferred' ? 'r2' : 'r1', sessionId: 'sess' };
+      stage.enqueue(first);
+      stage.enqueue(next);
+      writable = true;
+      stage.nudge();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(sent).toEqual([first, next]);
+      expect(projectScheduleEvent(sent[0]).refresh.scheduleList).toBe(true);
+    } finally {
+      stage.dispose();
+      vi.useRealTimers();
     }
   });
 

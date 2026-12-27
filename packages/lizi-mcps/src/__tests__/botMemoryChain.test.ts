@@ -51,7 +51,7 @@ let databases: DatabaseCtor.Database[];
 let ownerAvailable = true;
 let memoryEnabled = true;
 
-function createManager(botHome = false): MakerMemoryManager {
+function createManager(botHome = false, projectDir?: string): MakerMemoryManager {
   return new MakerMemoryManager({
     basePath: root,
     resolveBasePath: () => (ownerAvailable ? root : null),
@@ -59,6 +59,9 @@ function createManager(botHome = false): MakerMemoryManager {
     reloadEnabled: () => memoryEnabled,
     initialEnabled: memoryEnabled,
     isIndependentScope: (scopeKey: string) => parseBotMemoryScopeKey(scopeKey) !== null,
+    ...(projectDir ? {
+      resolveStorageDir: (scope: string) => scope === projectDir ? path.join(projectDir, '.cindy', 'memory') : null,
+    } : {}),
     ...(botHome ? {
       resolveStorageDir: (scopeKey: string) => {
         const botId = parseBotMemoryScopeKey(scopeKey);
@@ -501,6 +504,50 @@ describe('Cindy Bot 记忆全链(形成 → 存 → 取 → 用 → 删)', () =>
   });
 });
 
+it.each(['edit', 'unlink', 'add', 'writeRaw', 'first search'] as const)(
+  'memory_search keeps both scopes readable during read-only native sync after %s', async (operation) => {
+    const workdir = path.join(root, 'project');
+    manager.dispose();
+    manager = createManager(false, workdir);
+    const directory = manager.getProjectMemoryDirectory(workdir)!;
+    const store = await manager.getStore(workdir);
+    const project = databases[0]!;
+    const one = { type: 'feedback' as const, name: 'one', title: 'One', description: 'One', body: 'apple' };
+    await store.write(one);
+    const two = await store.write({ ...one, name: 'two', body: 'banana' });
+    await (await manager.getStore(USER_MEMORY_SCOPE_KEY)).write({ ...one, name: 'other' });
+    const session = await connectBotSession({ agentKind: 'codex', workingDir: workdir, memoryScopeKey: workdir });
+    const search = async (query: string) => parseEnvelope(await session.client.callTool({
+      name: 'call_tool', arguments: { name: 'memory_search', args: { query } },
+    }));
+    try {
+      const both = { ok: true, data: { count: 2, hits: expect.arrayContaining([
+        expect.objectContaining({ scope: 'project', filename: 'feedback_one.md' }),
+        expect.objectContaining({ scope: 'user', filename: 'feedback_other.md' }),
+      ]) } };
+      if (operation !== 'first search') expect(await search('apple')).toMatchObject(both);
+      project.pragma('query_only = ON');
+      const file = path.join(directory, two.filename);
+      if (operation === 'edit') await fs.writeFile(file, 'replacement');
+      if (operation === 'unlink') await fs.unlink(file);
+      if (operation === 'add') await fs.writeFile(path.join(directory, 'notes.md'), 'replacement');
+      if (operation === 'writeRaw') await store.writeRaw('MEMORY.md', 'Project notes');
+      expect(await search('apple')).toMatchObject(both);
+      const count = operation === 'edit' || operation === 'unlink' ? 0 : 1;
+      expect(await search('banana')).toMatchObject({ ok: true, data: { count } });
+      project.pragma('query_only = OFF');
+      if (operation === 'edit' || operation === 'add') {
+        const filename = operation === 'add' ? 'notes.md' : two.filename;
+        expect(await search('replacement')).toMatchObject({ ok: true, data: { hits: [{ scope: 'project', filename }] } });
+      }
+      expect(await search('banana')).toMatchObject({ ok: true, data: { count } });
+      expect(await search('apple')).toMatchObject(both);
+    } finally {
+      await session.cleanup();
+    }
+  },
+);
+
 describe('Cindy 记忆工具:账号级与项目两份之间的路由', () => {
   let session: Awaited<ReturnType<typeof connectBotSession>>;
 
@@ -793,6 +840,31 @@ describe('Cindy 记忆工具:账号级与项目两份之间的路由', () => {
     expect(data(await call('memory_search', { query: 'beta' })).hits).toEqual([]);
   });
 
+  it('合并目标落盘后首次索引替换失败，保留来源且新任务和搜索能看到目标，重试可完成清理', async () => {
+    await call('memory_write', entry('user', 'alpha'));
+    const args = { sources: ['user_alpha.md'], target: entry('user', 'gamma') };
+    const rename = fs.rename.bind(fs);
+    const fault = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      if (path.basename(String(to)) === 'MEMORY.md') throw new Error('index unavailable');
+      await rename(from, to);
+    });
+    try {
+      expect(await call('memory_consolidate', args)).toMatchObject({ ok: false });
+    } finally {
+      fault.mockRestore();
+    }
+    expect(await stored()).toEqual({ user: ['user_alpha.md', 'user_gamma.md'], project: [] });
+    const index = await manager.getPromptIndex(PROJECT_DIR);
+    expect(index).toContain('user_alpha.md');
+    expect.soft(index).toContain('user_gamma.md');
+    expect.soft(data(await call('memory_search', { query: 'gamma' })).hits).toMatchObject([{ filename: 'user_gamma.md' }]);
+
+    expect(data(await call('memory_consolidate', args))).toMatchObject({ deletedSources: ['user_alpha.md'] });
+    expect(await stored()).toEqual({ user: ['user_gamma.md'], project: [] });
+    expect(await manager.getPromptIndex(PROJECT_DIR)).not.toContain('user_alpha.md');
+    expect(data(await call('memory_search', { query: 'alpha' })).hits).toEqual([]);
+  });
+
   it('来源已删除后索引写入失败，删除回执、索引和搜索仍与文件一致', async () => {
     await call('memory_write', entry('user', 'alpha'));
     await call('memory_write', entry('user', 'beta'));
@@ -856,6 +928,67 @@ describe('Cindy 记忆工具:账号级与项目两份之间的路由', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it('跨范围来源已删除后另一份的索引写入失败，合并仍如实返回并保持索引与搜索一致', async () => {
+    await call('memory_write', entry('feedback', 'concise-here', { body: 'project note' }));
+    const projectDir = path.join(root, 'maker-memory', memoryScopeDirName(buildMemoryScopeKey(PROJECT_DIR)));
+    const rename = fs.rename.bind(fs);
+    let failed = false;
+    const fault = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      if (!failed && path.resolve(path.dirname(String(to))) === path.resolve(projectDir)
+        && path.basename(String(to)) === 'MEMORY.md'
+        && !existsSync(path.join(projectDir, 'feedback_concise-here.md'))) {
+        failed = true;
+        throw new Error('private index error');
+      }
+      await rename(from, to);
+    });
+    try {
+      const merged = await call('memory_consolidate', {
+        sources: ['feedback_concise-here.md'],
+        target: entry('user', 'concise', { body: 'merged project note' }),
+      });
+      expect(failed).toBe(true);
+      expect(merged).toEqual({ ok: true, data: {
+        ok: true, scope: 'user', filename: 'user_concise.md', deletedSources: ['feedback_concise-here.md'],
+      } });
+    } finally {
+      fault.mockRestore();
+    }
+    expect(await stored()).toEqual({ user: ['user_concise.md'], project: [] });
+    const projectStore = await manager.getStore(buildMemoryScopeKey(PROJECT_DIR));
+    expect(await projectStore.getIndex()).not.toContain('feedback_concise-here.md');
+    expect(await projectStore.search('project note')).toEqual([]);
+    expect(data(await call('memory_search', { query: 'project note', scope: 'project' })).hits).toEqual([]);
+    expect(data(await call('memory_search', { query: 'merged project note' })).hits)
+      .toMatchObject([{ scope: 'user', filename: 'user_concise.md' }]);
+  });
+
+  it('跨范围来源删除失败时保留来源并在 retainedSources 中报告', async () => {
+    await call('memory_write', entry('feedback', 'concise-here', { body: 'old project note' }));
+    const unlink = fs.unlink.bind(fs);
+    const fault = vi.spyOn(fs, 'unlink').mockImplementation(async (file) => {
+      if (path.basename(String(file)) === 'feedback_concise-here.md') throw new Error('private path');
+      await unlink(file);
+    });
+    try {
+      const merged = await call('memory_consolidate', {
+        sources: ['feedback_concise-here.md'],
+        target: entry('user', 'concise', { body: 'merged' }),
+      });
+      expect(merged).toEqual({ ok: true, data: {
+        ok: true, scope: 'user', filename: 'user_concise.md',
+        deletedSources: [], retainedSources: ['feedback_concise-here.md'],
+      } });
+    } finally {
+      fault.mockRestore();
+    }
+    expect(await stored()).toEqual({ user: ['user_concise.md'], project: ['feedback_concise-here.md'] });
+    expect(data(await call('memory_read', { filename: 'feedback_concise-here.md' })))
+      .toMatchObject({ scope: 'project', body: 'old project note' });
+    expect(data(await call('memory_search', { query: 'old project note', scope: 'project' })).hits)
+      .toMatchObject([{ filename: 'feedback_concise-here.md' }]);
   });
 
   it('合并到来源自身时同时保留两份记忆里的并发修改，跳过已消失的来源', async () => {
@@ -998,6 +1131,28 @@ describe('Cindy 记忆工具:账号级与项目两份之间的路由', () => {
       hits: Array<{ scope: string; filename: string }>;
     };
     expect(projectOnly.hits.map((h) => `${h.scope}:${h.filename}`)).toEqual(['project:feedback_repo-alpha.md']);
+  });
+
+  it('memory_search keeps both scopes readable while project FTS is read-only and retries on recovery', async () => {
+    expect(await call('memory_write', entry('feedback', 'one', { body: 'apple' }))).toMatchObject({ ok: true });
+    expect(databases).toHaveLength(1);
+    const project = databases[0]!;
+    expect(await call('memory_write', entry('user', 'other', { body: 'apple' }))).toMatchObject({ ok: true });
+    project.pragma('query_only = ON');
+    expect(await call('memory_write', entry('feedback', 'two', { body: 'banana' }))).toMatchObject({ ok: true });
+    expect(await call('memory_search', { query: 'apple' })).toMatchObject({
+      ok: true,
+      data: {
+        count: 2,
+        hits: expect.arrayContaining([
+          expect.objectContaining({ scope: 'project', filename: 'feedback_one.md' }),
+          expect.objectContaining({ scope: 'user', filename: 'user_other.md' }),
+        ]),
+      },
+    });
+    project.pragma('query_only = OFF');
+    expect(data(await call('memory_search', { query: 'banana' })).hits)
+      .toMatchObject([{ scope: 'project', filename: 'feedback_two.md' }]);
   });
 
   it('memory_search preserves the store ranking with and without a scope filter', async () => {
