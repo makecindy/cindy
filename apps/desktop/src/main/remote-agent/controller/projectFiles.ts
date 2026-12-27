@@ -9,6 +9,7 @@ import { isSkillDisabled } from '@cindy/maker-core';
 import { codexHomeDir as resolveCodexHomeDir } from '../../../shared/codexHome.js';
 
 import { isShareCredentialPath } from '../credentials';
+import { importTokens, replaceImportTokens } from '../instructionImports';
 import { listManagedSkillFiles, managedSkillDigest } from '../managedSkillDigest';
 import {
   ANCESTOR_INSTRUCTION_FILES,
@@ -551,50 +552,8 @@ export async function collectPersonalConfig(
   return { personal, roots };
 }
 
-const IMPORT_TOKEN = /(^|[\s(])@([^\s`'"()<>[\]{}]+)/g;
-
-function mapOutsideCode(text: string, map: (part: string) => string): string {
-  let fence: string | null = null;
-  return text.split(/(\r?\n)/).map((line) => {
-    if (line === '\n' || line === '\r\n') return line;
-    const marker = /^\s*(```|~~~)/.exec(line)?.[1];
-    if (fence) {
-      if (marker === fence) fence = null;
-      return line;
-    }
-    if (marker) {
-      fence = marker;
-      return line;
-    }
-    return line.split(/(`+[^`]*`+)/).map((part, index) => (index % 2 === 1 ? part : map(part))).join('');
-  }).join('');
-}
-
-function importTokens(text: string): string[] {
-  const tokens: string[] = [];
-  mapOutsideCode(text, (part) => {
-    for (const match of part.matchAll(IMPORT_TOKEN)) tokens.push(match[2]);
-    return part;
-  });
-  return tokens;
-}
-
-function replaceImportTokens(text: string, replacements: ReadonlyMap<string, string>): string {
-  if (!replacements.size) return text;
-  return mapOutsideCode(text, (part) => part.replace(IMPORT_TOKEN, (whole, prefix: string, token: string) => {
-    const next = replacements.get(token);
-    return next === undefined ? whole : `${prefix}@${next}`;
-  }));
-}
-
 function toPosix(value: string): string {
   return value.split(path.sep).join('/');
-}
-
-function relativeBetween(fromDir: string, to: string): string {
-  const anchor = `/${Array.from({ length: 64 }, () => 'a').join('/')}`;
-  const relative = path.posix.relative(path.posix.join(anchor, fromDir), path.posix.join(anchor, to));
-  return relative || '.';
 }
 
 type ImportBase = RemoteAgentWireImportFile['base'];
@@ -707,6 +666,9 @@ export async function collectInstructionImports(
   while (queue.length) {
     const importer = queue.shift()!;
     if (importer.hops >= MAX_IMPORT_HOPS) continue;
+    const baseDir = importer.base === 'workspace' ? workingDir : configDir;
+    const placementRoot = path.posix.join('/', toPosix(path.resolve(baseDir)));
+    const placedDir = path.posix.join(placementRoot, importer.placedDir);
     const replacements = new Map<string, string>();
     for (const token of new Set(importTokens(importer.text))) {
       const resolved = await resolveToken(token, importer.localDir);
@@ -739,7 +701,7 @@ export async function collectInstructionImports(
           }
         }
       }
-      const rewritten = relativeBetween(importer.placedDir, placed);
+      const rewritten = path.posix.relative(placedDir, path.posix.join(placementRoot, placed)) || '.';
       const original = resolved.consumed.replace(/\\/g, '/');
       const sameRelative = !path.isAbsolute(resolved.consumed) && !resolved.consumed.startsWith('~')
         && path.posix.normalize(original) === path.posix.normalize(rewritten);
