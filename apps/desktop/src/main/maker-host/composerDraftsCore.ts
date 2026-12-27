@@ -154,10 +154,8 @@ function normalizePersistedFile(raw: unknown, nowMs: number): {
     if (parsed.revision > maxSeenRevision) maxSeenRevision = parsed.revision;
     const cursor = isPlainObject(value) ? value.textCursor : undefined;
     const draft: PersistedDraft = parsed;
-    if (parsed.attachments.length > 0) {
-      const textCursor = parseTextCursor(cursor, parsed.revision, parsed.text);
-      if (textCursor) draft.textCursor = textCursor;
-    }
+    const textCursor = parseTextCursor(cursor, parsed.revision, parsed.text);
+    if (textCursor) draft.textCursor = textCursor;
     liveEntries.push([key, draft]);
   }
   liveEntries.sort((a, b) => b[1].updatedAt - a[1].updatedAt);

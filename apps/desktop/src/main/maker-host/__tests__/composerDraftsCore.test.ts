@@ -2050,6 +2050,111 @@ describe('composerDraftsCore', () => {
     ]);
   });
 
+  it('reloads textCursor on attachment-free non-empty records across Host restart', async () => {
+    const sessionKey = 'sess-att-removed-restart';
+    const local = { caller: 'local' } as const;
+    const remote = { caller: 'remote', sourceDeviceId: 'phone-2' } as const;
+    const makeRef = (name: string) =>
+      buildAttachmentOssRef({
+        ossKey: `cindy/device-link/att/${name}`,
+        mimeType: 'application/pdf',
+        originalName: name,
+        size: 128,
+        sha256: '2'.repeat(64),
+      });
+    const materializeAttachment = async ({ attachment }: { attachment: { id: string } }) => ({
+      stagedPath: `/tmp/drafts/${attachment.id}.pdf`,
+      mimeType: 'application/pdf',
+    });
+    const store = makeStore({ materializeAttachment });
+
+    clock = 1000;
+    const created = await store.mutate(
+      { op: 'setText', sessionKey, text: 'older host text', updatedAt: 1000 },
+      local,
+    );
+    expect(created.applied).toBe(true);
+
+    clock = 2000;
+    const added = await store.mutate(
+      {
+        op: 'addAttachment',
+        sessionKey,
+        baseRevision: created.revision,
+        updatedAt: 2000,
+        attachment: {
+          id: 'sole-att',
+          name: 'sole.pdf',
+          mimeType: 'application/pdf',
+          size: 128,
+          ext: '.pdf',
+          category: 'pdf',
+          remoteRef: makeRef('sole.pdf'),
+        },
+      },
+      remote,
+    );
+    expect(added.applied).toBe(true);
+
+    clock = 3000;
+    const removed = await store.mutate(
+      {
+        op: 'removeAttachment',
+        sessionKey,
+        baseRevision: added.revision,
+        updatedAt: 3000,
+        attachmentId: 'sole-att',
+      },
+      remote,
+    );
+    expect(removed.applied).toBe(true);
+    expect(removed.draft?.text).toBe('older host text');
+    expect(removed.draft?.attachments).toEqual([]);
+    expect(removed.draft?.updatedAt).toBe(3000);
+
+    const restarted = makeStore({ materializeAttachment });
+
+    const staleClear = await restarted.mutate(
+      {
+        op: 'clear',
+        sessionKey,
+        reason: 'manual',
+        baseRevision: 0,
+        updatedAt: 2500,
+      },
+      local,
+    );
+    expect(staleClear.applied).toBe(false);
+    expect(staleClear.draft?.text).toBe('older host text');
+
+    const staleReplay = await restarted.mutate(
+      {
+        op: 'setText',
+        sessionKey,
+        baseRevision: 0,
+        text: 'stale replay text',
+        updatedAt: 900,
+      },
+      local,
+    );
+    expect(staleReplay.applied).toBe(false);
+    expect(staleReplay.draft?.text).toBe('older host text');
+
+    const newerReplay = await restarted.mutate(
+      {
+        op: 'setText',
+        sessionKey,
+        baseRevision: 0,
+        text: 'newer missing-handler replay',
+        updatedAt: 1500,
+      },
+      local,
+    );
+    expect(newerReplay.applied).toBe(true);
+    expect(newerReplay.draft?.text).toBe('newer missing-handler replay');
+    expect(newerReplay.draft?.attachments).toEqual([]);
+  });
+
   it('persists and reads drafts when the configured userData root or its ancestor is a startup-approved link while rejecting post-startup swaps', async () => {
     const dirLinkType = process.platform === 'win32' ? 'junction' : 'dir';
     const previousUserDataDir = getUserDataDir();
