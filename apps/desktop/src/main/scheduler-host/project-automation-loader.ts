@@ -113,6 +113,7 @@ export class ProjectAutomationLoader {
       getTeammateProjectState?: (workingDir: string) => Promise<TeammateProjectState | null>;
       supportsDesktopNotification?: boolean;
       validateSchedule?: (schedule: ProjectCreateScheduleInput, config: ProjectScheduleConfig) => Promise<void>;
+      validateProjectWorkspace?: (workingDir: string) => Promise<void>;
     },
   ) {}
 
@@ -233,13 +234,22 @@ export class ProjectAutomationLoader {
 
     if (changed) {
       const errors: string[] = [];
+      let hostChecked = false;
       for (const config of read.schedules) {
         const change = changes.get(config);
-        const input = change ?? scheduleConfigToCreateInput(config, workingDir, this.deps.supportsDesktopNotification);
         try {
-          if (!change) validateProjectScheduleInput(input);
-          await this.deps.validateSchedule?.(input, config);
-          if (change) await this.deps.scheduler.preflightProjectSchedule(change, byConfigId.get(config.id));
+          if (change) {
+            hostChecked = true;
+            await this.deps.validateSchedule?.(change, config);
+            await this.deps.scheduler.preflightProjectSchedule(change, byConfigId.get(config.id));
+          } else {
+            const input = scheduleConfigToCreateInput(config, workingDir, this.deps.supportsDesktopNotification);
+            validateProjectScheduleInput({ ...input, targetSessionId: byConfigId.get(config.id)?.targetSessionId });
+            if (config.followTeammateModel === true && !config.model?.trim()) {
+              hostChecked = true;
+              await this.deps.validateSchedule?.(input, config);
+            }
+          }
         } catch (error) {
           if (isNodeError(error) && error.code && error.code !== 'INVALID_PARAMS') throw error;
           if (error instanceof Error && 'cause' in error) {
@@ -249,6 +259,7 @@ export class ProjectAutomationLoader {
         }
       }
       if (errors.length) throwInvalidParams(errors.join('\n'));
+      if (!hostChecked && read.schedules.length > 0) await this.deps.validateProjectWorkspace?.(workingDir);
     }
 
     let inserted = 0;

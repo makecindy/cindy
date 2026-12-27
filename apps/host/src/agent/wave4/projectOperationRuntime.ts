@@ -34,6 +34,7 @@ export interface ProjectOperationPorts extends LocalRuntimePorts {
   logger: Automation['logger'];
   supportsDesktopNotification: boolean;
   validateSchedule: NonNullable<Automation['validateSchedule']>;
+  validateProjectWorkspace: NonNullable<Automation['validateProjectWorkspace']>;
   listActiveSessions(): readonly Session[];
   getSessionMeta(id: string): Promise<{ title?: string | null } | null | undefined>;
   isSessionInTurn(id: string): boolean;
@@ -228,6 +229,11 @@ export function createProjectOperationRuntime(ports: ProjectOperationPorts) {
     async validateSchedule(input, config) {
       assertProjectWrite();
       await ports.validateSchedule(input, config);
+      assertProjectWrite();
+    },
+    async validateProjectWorkspace(workingDir) {
+      assertProjectWrite();
+      await ports.validateProjectWorkspace(workingDir);
       assertProjectWrite();
     },
   });

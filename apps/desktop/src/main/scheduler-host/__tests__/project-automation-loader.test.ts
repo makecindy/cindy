@@ -167,9 +167,11 @@ async function withConcurrentProject(
     files: Map<string, string>;
     fileKey: (file: string) => string;
   }) => Promise<void>,
-  { realFiles = false, validateSchedule }: {
+  { realFiles = false, validateSchedule, validateProjectWorkspace, validateTargetSession }: {
     realFiles?: boolean;
+    validateTargetSession?: ConstructorParameters<typeof Scheduler>[0]['validateTargetSession'];
     validateSchedule?: ConstructorParameters<typeof ProjectAutomationLoader>[0]['validateSchedule'];
+    validateProjectWorkspace?: ConstructorParameters<typeof ProjectAutomationLoader>[0]['validateProjectWorkspace'];
   } = {},
 ): Promise<void> {
   const dir = await fs.mkdtemp(path.join(tmpdir(), 'cindy-project-concurrency-'));
@@ -201,6 +203,7 @@ async function withConcurrentProject(
     runner: { fire: vi.fn() },
     generateId: () => `schedule-${++id}`,
     validateModelSelection: validate,
+    validateTargetSession,
   });
   let deleted = false;
   const warn = vi.fn();
@@ -227,6 +230,7 @@ async function withConcurrentProject(
     }) as unknown as ReturnType<ConstructorParameters<typeof ProjectAutomationLoader>[0]['getDb']>,
     logger: { warn },
     validateSchedule,
+    validateProjectWorkspace,
     getTeammateProjectState: async (folder: string) => fileKey(folder) === fileKey(dir)
       ? deleted ? 'deleted' as const : 'active' as const : null,
   });
@@ -414,6 +418,227 @@ describe('project schedule import validation', () => {
       await expect(loader.reconcile(dir)).rejects.toThrow(/bad-minute.*80[\s\S]*bad-fields.*not-a-cron/);
       expect(stored.size).toBe(0);
     }, { realFiles: true });
+  });
+});
+
+describe('project schedule import with an existing binding', () => {
+  const other = projectConfig({ id: 'other' });
+  const follower = projectConfig({ agentKind: 'codex', model: 'gpt-5.5', persistentSession: true });
+  const plugin: ProjectScheduleConfig = {
+    ...follower, modelAgentKind: 'acp', model: 'agent-model', providerId: 'acp-plugin:demo:harness',
+  };
+  type Harness = Parameters<Parameters<typeof withConcurrentProject>[0]>[0];
+
+  async function writeConfig(dir: string, entries: ProjectScheduleConfig[]) {
+    const file = path.join(dir, ...PROJECT_AUTOMATION_REL_SEGMENTS);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, JSON.stringify({ version: 1, schedules: entries }));
+  }
+
+  async function importBoundPluginTask({ dir, loader, scheduler, stored }: Harness) {
+    await writeConfig(dir, [follower, other]);
+    await loader.reconcile(dir);
+    const [task] = await scheduler.list();
+    await scheduler.update(task!.id, { targetSessionId: 'bound-task' });
+    await writeConfig(dir, [plugin, other]);
+    expect(await loader.reconcile(dir)).toMatchObject({ updated: 1 });
+    expect(stored.get(task!.id)).toMatchObject({
+      agentKind: 'codex', modelAgentKind: 'acp', targetSessionId: 'bound-task',
+    });
+    return task!.id;
+  }
+
+  it.each([
+    ['another task is edited', [plugin, { ...other, prompt: 'Updated' }], { inserted: 0, updated: 1, deleted: 0 }],
+    ['a task is added', [plugin, other, projectConfig({ id: 'added' })], { inserted: 1, updated: 0, deleted: 0 }],
+    ['a task is removed', [plugin], { inserted: 0, updated: 0, deleted: 1 }],
+    ['the entries are reordered and edited', [{ ...other, prompt: 'Updated' }, plugin], { inserted: 0, updated: 1, deleted: 0 }],
+    ['the bound task is renamed', [{ ...plugin, name: 'Renamed' }, other], { inserted: 0, updated: 1, deleted: 0 }],
+  ] as const)('keeps the binding when %s', async (_name, entries, counts) => {
+    await withConcurrentProject(async harness => {
+      const id = await importBoundPluginTask(harness);
+      await writeConfig(harness.dir, [...entries]);
+      expect(await harness.loader.reconcile(harness.dir)).toMatchObject(counts);
+      expect(harness.stored.get(id)).toMatchObject({ targetSessionId: 'bound-task', modelAgentKind: 'acp' });
+    }, { realFiles: true });
+  });
+
+  it('keeps the host check for an unchanged task that follows its teammate model', async () => {
+    let routeAvailable = true;
+    await withConcurrentProject(async ({ dir, loader, stored }) => {
+      const following = projectConfig({ followTeammateModel: true });
+      await writeConfig(dir, [following, other]);
+      await loader.reconcile(dir);
+      routeAvailable = false;
+      const before = structuredClone(stored);
+      await writeConfig(dir, [following, { ...other, prompt: 'Updated' }]);
+      await expect(loader.reconcile(dir)).rejects.toMatchObject({
+        code: 'INVALID_PARAMS', message: expect.stringMatching(/^daily: model route unavailable/),
+      });
+      expect(stored).toEqual(before);
+      routeAvailable = true;
+      expect(await loader.reconcile(dir)).toMatchObject({ updated: 1 });
+    }, {
+      realFiles: true,
+      validateSchedule: async (_, config) => {
+        if (!routeAvailable && config.followTeammateModel) throw new Error('model route unavailable');
+      },
+    });
+  });
+
+  it('asks the Host about the folder before a batch that only removes tasks', async () => {
+    let allowed = true;
+    const workspace = vi.fn(async () => {
+      if (!allowed) throw Object.assign(new Error('not a buddy project'), { code: 'UNSUPPORTED_CAPABILITY' });
+    });
+    const validate = vi.fn(async () => {});
+    await withConcurrentProject(async ({ dir, loader, stored }) => {
+      const daily = projectConfig();
+      await writeConfig(dir, [daily, other]);
+      await loader.reconcile(dir);
+      expect(workspace).not.toHaveBeenCalled();
+      const before = structuredClone(stored);
+      const save = vi.spyOn(loader, 'saveConsent');
+      validate.mockClear();
+      allowed = false;
+      await writeConfig(dir, [daily]);
+      await expect(loader.reconcile(dir)).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+      expect(stored).toEqual(before);
+      expect(save).not.toHaveBeenCalled();
+      allowed = true;
+      workspace.mockClear();
+      expect(await loader.reconcile(dir)).toMatchObject({ inserted: 0, updated: 0, deleted: 1 });
+      expect(workspace).toHaveBeenCalledTimes(1);
+      expect(validate).not.toHaveBeenCalled();
+    }, { realFiles: true, validateSchedule: validate, validateProjectWorkspace: workspace });
+  });
+
+  it.each(['edited', 'deleted', 'added', 'edited, with the follower renamed'] as const)(
+    'checks a newly enabled teammate model route when another task is %s',
+    async change => {
+      const { resolveTeammateScheduleModel } = await import('../teammateScheduleModel');
+      const primaryModel = vi.fn(async (): Promise<never> => { throw new Error('teammate route unavailable'); });
+      await withConcurrentProject(async ({ dir, loader, stored }) => {
+        const daily = projectConfig({ followTeammateModel: false });
+        await writeConfig(dir, [daily, other]);
+        await loader.reconcile(dir);
+        const before = structuredClone(stored);
+        const following = {
+          ...daily, followTeammateModel: true,
+          ...(change === 'edited, with the follower renamed' ? { name: 'Renamed' } : {}),
+        };
+        await writeConfig(dir, {
+          edited: [following, { ...other, prompt: 'Updated' }],
+          deleted: [following],
+          added: [following, other, projectConfig({ id: 'added' })],
+          'edited, with the follower renamed': [following, { ...other, prompt: 'Updated' }],
+        }[change]);
+        await expect(loader.reconcile(dir)).rejects.toMatchObject({
+          code: 'INVALID_PARAMS', message: expect.stringContaining('teammate route unavailable'),
+        });
+        expect(primaryModel).toHaveBeenCalledTimes(1);
+        expect(stored).toEqual(before);
+      }, {
+        realFiles: true,
+        validateSchedule: async (input, config) => {
+          await resolveTeammateScheduleModel(input, {
+            follows: async () => config.followTeammateModel === true,
+            isOwnProject: async () => true,
+            primaryModel,
+          });
+        },
+      });
+    },
+  );
+
+  it('rechecks a changed model override on a bound task before writing anything', async () => {
+    let rejectNewModel = false;
+    await withConcurrentProject(async harness => {
+      await importBoundPluginTask(harness);
+      const before = structuredClone(harness.stored);
+      rejectNewModel = true;
+      await writeConfig(harness.dir, [projectConfig({ id: 'first' }), { ...plugin, model: 'new-model' }]);
+      await expect(harness.loader.reconcile(harness.dir)).rejects.toThrow('new model unavailable');
+      expect(harness.stored).toEqual(before);
+    }, {
+      realFiles: true,
+      validateSchedule: async (_, config) => {
+        if (rejectNewModel && config.model === 'new-model') throw new Error('new model unavailable');
+      },
+    });
+  });
+
+  it('keeps an unchanged bound task as it is while other tasks are added and removed', async () => {
+    let routeAvailable = true;
+    await withConcurrentProject(async harness => {
+      const id = await importBoundPluginTask(harness);
+      const before = structuredClone(harness.stored.get(id));
+      routeAvailable = false;
+      await writeConfig(harness.dir, [projectConfig({ id: 'added' }), plugin]);
+      expect(await harness.loader.reconcile(harness.dir)).toMatchObject({ updated: 0, inserted: 1, deleted: 1 });
+      expect(harness.stored.get(id)).toEqual(before);
+    }, {
+      realFiles: true,
+      validateSchedule: async (_, config) => {
+        if (!routeAvailable && config.id === plugin.id) throw new Error('model route unavailable');
+      },
+    });
+  });
+
+  it.each([
+    ['another entry is invalid', [plugin, { ...other, prompt: 'Updated' }, projectConfig({ id: 'bad', cronExpr: 'not-a-cron' })], /^bad: /],
+    ['the bound task stops reusing its task', [{ ...plugin, persistentSession: false }, { ...other, prompt: 'Updated' }], /^daily: A plugin engine/],
+    ['the bound task is renamed by id', [{ ...plugin, id: 'moved' }, { ...other, prompt: 'Updated' }], /^moved: A plugin engine/],
+  ] as const)('writes nothing when %s', async (_name, entries, message) => {
+    await withConcurrentProject(async harness => {
+      await importBoundPluginTask(harness);
+      const before = structuredClone(harness.stored);
+      await writeConfig(harness.dir, [...entries]);
+      await expect(harness.loader.reconcile(harness.dir)).rejects.toMatchObject({
+        code: 'INVALID_PARAMS', message: expect.stringMatching(message),
+      });
+      expect(harness.stored).toEqual(before);
+    }, { realFiles: true });
+  });
+
+  it('writes nothing when an unchanged task has lost its binding', async () => {
+    await withConcurrentProject(async harness => {
+      const id = await importBoundPluginTask(harness);
+      harness.stored.set(id, { ...harness.stored.get(id)!, targetSessionId: undefined });
+      const before = structuredClone(harness.stored);
+      await writeConfig(harness.dir, [plugin, { ...other, prompt: 'Updated' }]);
+      await expect(harness.loader.reconcile(harness.dir)).rejects.toThrow(/^daily: A plugin engine/);
+      expect(harness.stored).toEqual(before);
+    }, { realFiles: true });
+  });
+
+  it('unbinds a task whose new configuration can run on its own', async () => {
+    await withConcurrentProject(async harness => {
+      const id = await importBoundPluginTask(harness);
+      await writeConfig(harness.dir, [{ ...plugin, agentKind: 'acp', persistentSession: false }, other]);
+      expect(await harness.loader.reconcile(harness.dir)).toMatchObject({ updated: 1 });
+      expect(harness.stored.get(id)).toMatchObject({ agentKind: 'acp', targetSessionId: undefined });
+    }, { realFiles: true });
+  });
+
+  it('leaves an unchanged task alone after its bound task is deleted', async () => {
+    let deleted = false;
+    await withConcurrentProject(async harness => {
+      const id = await importBoundPluginTask(harness);
+      deleted = true;
+      await writeConfig(harness.dir, [plugin, { ...other, prompt: 'Updated' }]);
+      expect(await harness.loader.reconcile(harness.dir)).toMatchObject({ updated: 1 });
+      expect(harness.stored.get(id)).toMatchObject({ targetSessionId: 'bound-task' });
+      const before = structuredClone(harness.stored);
+      await writeConfig(harness.dir, [{ ...plugin, prompt: 'Updated' }, { ...other, prompt: 'Updated again' }]);
+      await expect(harness.loader.reconcile(harness.dir)).rejects.toThrow(/^daily: bound task is gone/);
+      expect(harness.stored).toEqual(before);
+    }, {
+      realFiles: true,
+      validateTargetSession: async () => {
+        if (deleted) throw new Error('bound task is gone');
+      },
+    });
   });
 });
 

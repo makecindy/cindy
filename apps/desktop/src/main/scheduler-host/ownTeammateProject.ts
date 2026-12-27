@@ -7,6 +7,7 @@ import { teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-projec
 import { ownerScopedUserDataPath } from '../appSessionState.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { botProfiles, botProfileVersions } from '../localDb/schema.js';
+import { readTeammateProjectMode } from '../localDb/botProjectMode.js';
 import { teammateWorkspaceDir } from '../maker-ipc/botProjectMemory.js';
 
 export type TeammateProjectState = 'active' | 'stopped' | 'deleted';
@@ -30,6 +31,11 @@ export async function readOwnTeammateProject(workingDir: string | null | undefin
   if (row) return { botId: row.id, state: row.status === 'active' || row.status === 'error' ? 'active' : 'stopped' };
   return sameDir(path.dirname(path.dirname(workingDir)), path.join(root, 'bots'))
     ? { botId: null, state: 'deleted' } : null;
+}
+
+export async function isProjectModeTeammateProject(workingDir: string | null | undefined): Promise<boolean> {
+  const project = await readOwnTeammateProject(workingDir);
+  return !!project?.botId && await readTeammateProjectMode(project.botId);
 }
 
 export async function ownTeammateProjectState(workingDir: string | null | undefined): Promise<TeammateProjectState | null> {
