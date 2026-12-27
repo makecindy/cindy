@@ -3469,6 +3469,7 @@ const hostScheduler = createHostScheduler({
     }),
   readAutoReviewHistory: id => inputQueue.readAutoReviewHistory(id),
   prepareBoundTaskForSend: (...args) => runtimeSelection.prepareBoundScheduleForSend(...args),
+  boundModel: () => runtimeSelection,
   recoverBoundModelGroup: (...args) => runtimeSelection.recoverBoundScheduleModelGroup(...args),
   quietArchive: {
     getLiveSession: id => agentGraph?.maker.getSession(id),

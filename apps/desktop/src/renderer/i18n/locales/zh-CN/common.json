@@ -1476,7 +1476,7 @@
     "omarchyMenu": "Omarchy",
     "reconnecting": "正在重新连接…",
     "connectionTimeout": "连接超时。请检查网络和电脑是否在线，然后重新连接。",
-    "lockScreenServiceRequired": "目标 Windows 电脑当前已锁屏，且「锁屏控制」未开启（Cindy 更新或重启后需重新授权）。请先在本机解锁，并在 Cindy「设置 → 远程连接 → 远程桌面 → 锁屏控制」中重新授权后再连接。",
+    "lockScreenServiceRequired": "暂时无法控制这台 Windows 电脑。请重新连接。若电脑已锁屏，可先解锁，或在电脑端 Cindy 的「设置 → 远程连接 → 远程桌面」中检查「锁屏控制」授权。",
     "connectionBusy": "已有其他设备连接此远程桌面。请先在那台设备上退出远程桌面，再尝试连接。",
     "takeoverConnection": "接管连接",
     "connectionBusyTakeover": "已有其他设备连接此远程桌面。接管连接后，上一台设备会断开。",
@@ -15594,6 +15594,7 @@
       "mention": {
         "all": "所有人",
         "allHint": "仅真人",
+        "peopleOnlyNotice": "@所有人 只提醒真人。要唤醒所有伙伴，请用 @所有伙伴。",
         "label": "点名伙伴",
         "allBots": "所有伙伴",
         "groupBuddyTag": "群伙伴",
@@ -25123,6 +25124,7 @@
     }
   },
   "commandPalette": {
+    "issueDescription": "向 {{appName}} 团队反馈问题或建议。助手会帮你梳理细节，经你确认后再提交到 GitHub。用法：/issue [简要描述]",
     "buddyNewHint": "在伙伴设置中选择「{{restart}}」，可重建工作上下文并保留历史消息。想单独讨论一件事，可以在消息操作中选择「{{startTopic}}」。",
     "viewSkillDetails": "查看技能详情",
     "projectSkillNotLoaded": "当前 Pi 任务尚未加载此项目 Skill，新任务会自动尝试加载",
@@ -25926,6 +25928,8 @@
       "remotePiSelectionInvalidOnDevice": "「{{deviceName}}」上选定的 Pi 版本不可用。请在那台电脑上恢复可用的 Pi 版本。使用桌面版时，入口在「设置 → 关于 → 管理 Pi 版本」。重启 {{appName}} 后重试。如果是云端电脑，请打开该电脑的 Pi 版本管理卡片。",
       "remoteCapabilityUnavailable": "当前服务器或电脑暂不支持此操作。",
       "scheduleRemoteAgentLocationUnsupported": "这台设备暂不支持在其他设备上运行定时任务的 Agent",
+      "scheduleBoundModelOtherDevice": "这个自动化选的模型和它绑定的任务不在同一台设备上，请改选任务所在设备上的模型",
+      "scheduleBoundModelPluginCompanion": "这个伙伴用的是插件引擎，自动化只能用伙伴自己的模型，请清除自动化里单独选的模型",
       "scheduleDesktopNotificationUnsupported": "这台设备暂不支持桌面通知",
       "scheduleBoundModelSelectionUnsupported": "这台设备暂不支持覆盖绑定任务的模型、供应商或推理设置",
       "schedulePluginEngineUnsupported": "这台设备暂不支持用插件引擎运行自动化",

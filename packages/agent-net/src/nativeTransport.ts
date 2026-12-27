@@ -98,6 +98,9 @@ function readRoute(value: unknown): RelayRoute | null {
 interface NativeIdentity { deviceId: string; transportKey: string; udpPort: number | null; udpPortV6?: number | null; features?: string[]; }
 interface Waiting { resolve(channel: PeerChannel): void; reject(error: Error): void; deadline: number; }
 type InterfaceAddress = string | { address: string; interfaceName?: string; netmask?: string };
+function interfaceAddressKey(item: InterfaceAddress): string {
+  return typeof item === 'string' ? item : `${item.interfaceName ?? ''}|${item.address}`;
+}
 export type NativeAddresses = InterfaceAddress[] | (() => Promise<InterfaceAddress[]>);
 function sameLocalAddresses(a: readonly InterfaceAddress[], b: readonly InterfaceAddress[]): boolean {
   if (a.length !== b.length) return false;
@@ -169,6 +172,7 @@ export class NativeTransport implements Transport {
   private pendingBytes = 0;
   private readonly features: Set<string>;
   private localAddresses: InterfaceAddress[];
+  private lastNonemptyLocalAddresses: readonly string[];
   private mapped: Address[] = [];
   private stunObservations: Address[] | null = null;
   private portMapped: PortMappingEntry | null = null;
@@ -226,6 +230,7 @@ export class NativeTransport implements Transport {
     this.relayUdpName = options.relayUdpServer;
     this.stunServers = (options.stunServers ?? []).slice(0, MAX_STUN_SERVERS);
     this.localAddresses = addresses;
+    this.lastNonemptyLocalAddresses = [...new Set(addresses.map(interfaceAddressKey))];
     if (enhanced && identity.udpPort && !options.publicCandidatesOnly && options.createPortMap) {
       this.portMapper = options.createPortMap((mapping) => {
         if (this.closed) return;
@@ -641,6 +646,14 @@ export class NativeTransport implements Transport {
     };
     void this.readAddresses().then(addresses => {
       if (this.closed || generation !== this.addressRefreshGeneration) return;
+      if (addresses.length > 0) {
+        const previous = this.lastNonemptyLocalAddresses;
+        const unique = [...new Set(addresses.map(interfaceAddressKey))];
+        this.lastNonemptyLocalAddresses = unique;
+        if (previous.length > 0 && (unique.length !== previous.length || unique.some(address => !previous.includes(address)))) {
+          this.webrtcOverlay?.networkChanged();
+        }
+      }
       const changed = !sameLocalAddresses(this.localAddresses, addresses);
       this.localAddresses = addresses;
       this.updateCandidates();
@@ -1897,7 +1910,7 @@ class NativeChannel implements PeerChannel {
     if (rtcRoute === 'turn') return { ...base, peerRelayVia: 'webrtc', webrtcRttMs };
     return base;
   }
-  setPathPreference(preference: PathPreference): void {
+  setPathPreference(preference: PathPreference, retryWebRtc = false): void {
     this.router?.setPathPreference(preference);
     if (!this.events.closed && this.webrtcDeviceId && this.webrtcPort && this.router) {
       this.owner.webrtcOverlay?.setRelayPreferred(
@@ -1909,6 +1922,7 @@ class NativeChannel implements PeerChannel {
         this.webrtcDeviceId,
         this.router.effectivePreferDirect(),
         this.webrtcPort,
+        retryWebRtc,
       );
     }
   }

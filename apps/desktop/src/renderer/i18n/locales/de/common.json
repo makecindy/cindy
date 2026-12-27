@@ -1488,7 +1488,7 @@
     "omarchyMenu": "Omarchy",
     "reconnecting": "Verbindung wird wiederhergestellt…",
     "connectionTimeout": "Zeitüberschreitung bei der Verbindung. Prüfe dein Netzwerk und ob der Computer online ist, und verbinde dich erneut.",
-    "lockScreenServiceRequired": "Der Windows-Computer ist gesperrt und die „Steuerung des Sperrbildschirms“ ist nicht aktiv (nach einem Update oder Neustart von Cindy ist eine erneute Autorisierung erforderlich). Entsperre zuerst den Computer, autorisiere „Steuerung des Sperrbildschirms“ in Cindy unter „Einstellungen → Remote-Verbindung → Remotedesktop“ erneut und verbinde dich dann wieder.",
+    "lockScreenServiceRequired": "Dieser Windows-Computer lässt sich gerade nicht fernsteuern. Verbinde dich erneut. Wenn der Computer gesperrt ist, entsperre ihn oder prüfe dort in Cindy unter Einstellungen → Remote-Verbindung → Remotedesktop die Berechtigung für „Steuerung des Sperrbildschirms“.",
     "connectionBusy": "Ein anderes Gerät ist mit diesem Remotedesktop verbunden. Beende den Remotedesktop auf diesem Gerät und versuche erneut, dich zu verbinden.",
     "takeoverConnection": "Verbindung übernehmen",
     "connectionBusyTakeover": "Ein anderes Gerät ist mit diesem Desktop verbunden. Durch die Übernahme wird das Gerät getrennt.",
@@ -15697,6 +15697,7 @@
       "mention": {
         "all": "Alle",
         "allHint": "Nur Personen",
+        "peopleOnlyNotice": "@Alle benachrichtigt nur Personen. Mit @Alle Freunde weckst du alle Freunde.",
         "label": "Freund erwähnen",
         "allBots": "Alle Freunde",
         "groupBuddyTag": "Gruppenfreund",
@@ -25300,6 +25301,7 @@
     }
   },
   "commandPalette": {
+    "issueDescription": "Gib dem {{appName}}-Team Feedback. Der Agent hilft dir, die Details zu klären, und erstellt erst nach deiner Bestätigung ein GitHub-Issue. Verwendung: /issue [Kurzbeschreibung]",
     "buddyNewHint": "Wähle in den Einstellungen des Freunds „{{restart}}“, um den Arbeitskontext neu aufzubauen und den Nachrichtenverlauf zu behalten. Für eine separate Diskussion wähle „{{startTopic}}“ in den Aktionen einer Nachricht.",
     "viewSkillDetails": "Skill-Details anzeigen",
     "projectSkillNotLoaded": "Diese Pi-Aufgabe hat diesen Projekt-Skill noch nicht geladen. Neue Aufgaben versuchen automatisch, ihn zu laden.",
@@ -26102,6 +26104,8 @@
       "remotePiSelectionInvalidOnDevice": "Die ausgewählte Pi-Version ist auf {{deviceName}} nicht verfügbar. Stelle auf diesem Computer eine funktionierende Pi-Version wieder her. In der Desktop-App findest du die Option unter Einstellungen → Info → Pi-Version verwalten. Starte {{appName}} neu und versuche es erneut. Öffnen Sie bei einem Cloud-Computer dessen Karte zur Pi-Versionsverwaltung.",
       "remoteCapabilityUnavailable": "Der aktuelle Server oder Computer unterstützt diese Aktion noch nicht.",
       "scheduleRemoteAgentLocationUnsupported": "Dieses Gerät kann den Agenten einer geplanten Aufgabe noch nicht auf einem anderen Gerät ausführen.",
+      "scheduleBoundModelOtherDevice": "Das für diese Automatisierung gewählte Modell liegt auf einem anderen Gerät als die verknüpfte Aufgabe. Wähle ein Modell auf dem Gerät dieser Aufgabe",
+      "scheduleBoundModelPluginCompanion": "Dieser Freund nutzt eine Plugin-Engine. Seine Automatisierungen können nur sein eigenes Modell verwenden. Entferne das für diese Automatisierung gewählte Modell",
       "scheduleDesktopNotificationUnsupported": "Dieses Gerät unterstützt noch keine Desktop-Benachrichtigungen",
       "scheduleBoundModelSelectionUnsupported": "Dieses Gerät kann Modell, Anbieter oder Denkeinstellungen einer geplanten Aufgabe, die mit einer bestehenden Aufgabe verknüpft ist, noch nicht überschreiben.",
       "schedulePluginEngineUnsupported": "Dieses Gerät kann Automatisierungen noch nicht mit einer Plugin-Engine ausführen",

@@ -235,7 +235,11 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
     const release = await acquireSendToSessionLock(sessionId, undefined, undefined, signal);
     try {
       check();
-      await syncUnderLock?.();
+      if (syncUnderLock) {
+        await selection.restoreScheduledModel(sessionId, { signal });
+        check();
+        await syncUnderLock();
+      }
       check();
       await selection.applyPendingAgentSwitch(sessionId, { signal });
       check();
