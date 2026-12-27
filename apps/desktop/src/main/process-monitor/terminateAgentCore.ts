@@ -1,3 +1,4 @@
+import { localWindowsAgentKind, type ListLocalAgentProcesses } from './localWindowsAgent.js';
 import type { TerminateAgentProcessResult } from '../../shared/processMonitor.js';
 import type { PinnedWindowsKillResult } from '../claude-orphan-reaper.js';
 import { describeErrorChain } from '../utils/errorChain.js';
@@ -19,10 +20,11 @@ import {
 } from '../utils/ipcValidate.js';
 
 export function createAgentProcessTermination({
-  selfPid, classify, isAcpHarnessCmd, resolveAgentRegistration, ownershipScanSync,
+  selfPid, listLocalAgentProcesses, classify, isAcpHarnessCmd, resolveAgentRegistration, ownershipScanSync,
   killTree, signalProcess, platform, log,
 }: {
   selfPid: number;
+  listLocalAgentProcesses?: ListLocalAgentProcesses;
   classify(command: string): MonitoredAgentKind | null;
   isAcpHarnessCmd(command: string): boolean;
   resolveAgentRegistration(pid: number): AgentProcessRegistration | null;
@@ -57,7 +59,8 @@ export function createAgentProcessTermination({
     const registration = row ? resolveAgentRegistration(row.pid) : null;
     const kind: MonitoredAgentKind | null =
       row && row.ppid === selfPid
-        ? classify(row.cmdLineLower) ??
+        ? (registration?.osIdentity ? localWindowsAgentKind(row, registration, listLocalAgentProcesses?.()) : null) ??
+          classify(row.cmdLineLower) ??
           (registration?.kind === 'acp' && isAcpHarnessCmd(row.cmdLineLower) ? 'acp' : null)
         : null;
     if (
@@ -153,10 +156,11 @@ export function createAgentProcessTermination({
 }
 
 export function createAsyncWindowsAgentProcessTermination({
-  selfPid, classify, isAcpHarnessCmd, resolveAgentRegistration, ownershipScan,
+  selfPid, listLocalAgentProcesses, classify, isAcpHarnessCmd, resolveAgentRegistration, ownershipScan,
   killTreeAsync, readIdentityAsync = readRegisteredProcessIdentityAsync, log,
 }: {
   selfPid: number;
+  listLocalAgentProcesses?: ListLocalAgentProcesses;
   classify(command: string): MonitoredAgentKind | null;
   isAcpHarnessCmd(command: string): boolean;
   resolveAgentRegistration(pid: number): AgentProcessRegistration | null;
@@ -190,7 +194,8 @@ export function createAsyncWindowsAgentProcessTermination({
     const registration = row ? resolveAgentRegistration(row.pid) : null;
     const kind: MonitoredAgentKind | null =
       row && row.ppid === selfPid
-        ? classify(row.cmdLineLower) ??
+        ? (registration?.osIdentity ? localWindowsAgentKind(row, registration, listLocalAgentProcesses?.()) : null) ??
+          classify(row.cmdLineLower) ??
           (registration?.kind === 'acp' && isAcpHarnessCmd(row.cmdLineLower) ? 'acp' : null)
         : null;
     if (

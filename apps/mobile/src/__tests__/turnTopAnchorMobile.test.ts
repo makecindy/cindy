@@ -2396,6 +2396,45 @@ function productionHarness(options: {
       h.callbacks.getTailFollower().reset();
     });
 
+    it.each([
+      ['collapse', 'layout-first'],
+      ['collapse', 'scroll-first'],
+      ['unmount', 'layout-first'],
+      ['unmount', 'scroll-first'],
+    ] as const)('drops stale fitting disclosure baseline after %s so a later %s keyboard shrink keeps the bottom visible', (endMode, order) => {
+      vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
+      vi.stubGlobal('cancelAnimationFrame', vi.fn());
+      const h = productionHarness({ realTailFollower: true });
+      h.listDataRef.current = [makeWorkGroupItem('a'), makeWorkGroupItem('b')];
+      h.previousItemKeysRef.current = ['a', 'b'];
+      h.scrollMetricsRef.current = { contentHeight: 460, viewportHeight: 800, offsetY: 0 };
+
+      h.callbacks.releaseTurnTopAnchor(true, 'a');
+      h.callbacks.handleContentSize(400, 700);
+      if (endMode === 'collapse') {
+        h.callbacks.releaseTurnTopAnchor(false, 'a');
+        h.callbacks.handleContentSize(400, 460);
+      } else {
+        h.callbacks.releaseTurnTopAnchor(null, 'a');
+      }
+
+      h.listDataRef.current.push(makeMessageItem('remote-reply', 'assistant', 'Remote reply'));
+      h.runMessageWindowUpdateEffect();
+      h.callbacks.handleContentSize(400, 1200);
+      h.mockListRef.current.scrollToOffset.mockClear();
+      h.callbacks.releaseTurnTopAnchor(true, 'b');
+
+      if (order === 'scroll-first') {
+        h.callbacks.handleScroll({ nativeEvent: {
+          contentSize: { height: 1200 }, contentOffset: { y: 400 }, layoutMeasurement: { height: 450 },
+        } });
+      }
+      h.callbacks.handleListLayout({ nativeEvent: { layout: { height: 450 } } });
+      expect(h.mockListRef.current.scrollToOffset).toHaveBeenLastCalledWith({ animated: false, offset: 750 });
+      expect(h.nearBottomRef.current).toBe(true);
+      h.callbacks.getTailFollower().reset();
+    });
+
     it('keeps incoming focus when the mount layout effect replays a recent local send', () => {
       vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
       vi.stubGlobal('cancelAnimationFrame', vi.fn());

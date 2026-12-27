@@ -3541,6 +3541,9 @@
         "dialogueDirectoryTitle": "對話工作區",
         "dialogueDirectoryDescription": "僅用於新建任務，現有檔案保留原位置。",
         "engineRoot": "Claude Code 和 Codex 下載目錄",
+        "localEngine": "選擇本機 .exe",
+        "managedEngine": "使用託管版本",
+        "localEngineError": "無法驗證引擎，請在設定 → 關於重新選擇相容的 .exe 或使用託管版本。",
         "engineRootHint": "重新啟動後生效，現有檔案保留在原處。",
         "engineRootUnavailable": "無法驗證引擎或其資料夾。請重新連接磁碟，或在「設定 → 關於」更換資料夾，然後重新啟動應用程式。",
         "engineRootError": "無法使用此目錄，請選擇可寫入的空目錄。",
@@ -6998,7 +7001,9 @@
         "lowest": "最低"
       },
       "capThreads": "限制工具鏈並行度",
-      "capThreadsHint": "注入 VITEST_MAX_FORKS、MAKEFLAGS 等環境變數，防止單條測試或建置命令佔滿全部 CPU 核心；只對新啟動的 Agent 生效，你自己設定過的同名變數不會被覆蓋。"
+      "capThreadsHint": "注入 VITEST_MAX_FORKS、MAKEFLAGS 等環境變數，防止單條測試或建置命令佔滿全部 CPU 核心；只對新啟動的 Agent 生效，你自己設定過的同名變數不會被覆蓋。",
+      "delegationDepth": "巢狀派單深度上限",
+      "delegationDepthHint": "任務沿來源鏈最多可繼續派生多少層新任務，預設 4；設為 0 表示不限制深度校驗（並發和頻次熔斷仍然生效）。調高或關閉後立即生效。"
     },
     "piPackages": {
       "title": "Pi 擴充功能",
@@ -8829,7 +8834,7 @@
       "title": "裝置互聯",
       "description": "同一飛書帳號登入的裝置可以互相發現；開啟「允許控制」後，你的其它裝置可以遠端連線本機的 {{appName}}。",
       "allowControl": "允許同帳號裝置控制本機",
-      "allowControlHint": "此設定儲存在本機，切換帳號後保持不變。開啟時，目前帳號的其他裝置無需逐次確認即可控制本機。本機會顯示遠端控制提示，可隨時斷開。",
+      "allowControlHint": "此設定依帳號分別儲存在本機。開啟時，目前帳號的其他裝置無需逐次確認即可控制本機。本機會顯示遠端控制提示，可隨時斷開。",
       "keepAwake": "保持電腦喚醒",
       "linkStatus": {
         "stopped": "未連線",
@@ -11644,6 +11649,7 @@
         "retry": "重試",
         "readFailed": "無法讀取插件，請重試。",
         "unknown": "操作結果尚未確認，可查詢原操作結果。",
+        "receiptLost": "操作結果未知，請核對目前狀態。",
         "success": "目標電腦已完成操作。",
         "cancelled": "已取消。",
         "actionFailed": "操作失敗，請重新整理列表後重試。",
@@ -15771,9 +15777,9 @@
         "allowMemberInvites": "允許所有成員邀請朋友",
         "allowMemberInvitesHint": "開啟後，已加入的所有成員都可邀請朋友。僅群主和管理員可變更。",
         "allowMemberMentionAll": "允許所有成員 @所有人",
-        "allowMemberMentionAllHint": "開啟後，所有成員都可 @所有人；關閉時僅群主和管理員可用。僅群主和管理員可變更。",
+        "allowMemberMentionAllHint": "@所有人 只提醒人類成員。開啟後，所有成員都可 @所有人；關閉時僅群主和管理員可用。僅群主和管理員可變更。",
         "allowMentionAllBots": "允許 @所有夥伴",
-        "allowMentionAllBotsHint": "僅群主可更改。夥伴可能都會回覆，大群請謹慎開啟。此開關不影響 AI 代答。"
+        "allowMentionAllBotsHint": "開啟後，可在輸入框的 @ 選單中單獨選擇「所有夥伴」。僅群主可更改。夥伴可能都會回覆，大群請謹慎開啟。此開關不影響 AI 代答。"
       },
       "errors": {
         "memberLimit": "一個群聊需要 2–6 位夥伴",
@@ -17911,7 +17917,6 @@
           "autoReviewUnavailable": "自動審批沒完成，請確認要不要允許這次操作。",
           "autoReviewReason": "自動審批需要你決定：{{reason}}",
           "previewUnserializable": "<無法序列化>",
-          "previewTruncated": "…（已截斷）",
           "choiceReceived": "已收到你的選擇。",
           "allowedSession": "✅ 已允許（本任務）",
           "allowedAlways": "✅ 已允許（始終允許）",
@@ -18933,6 +18938,10 @@
       "remoteLoadFailed": "無法讀取遠端裝置上的模型。請檢查連線後重試。",
       "remoteLoadFailedShort": "模型讀取失敗",
       "retryRemoteModels": "重新讀取模型",
+      "remoteBusy": "那台電腦正忙，Cindy 會自動重新讀取模型。",
+      "remoteSendWaiting": "正在等那台電腦傳回模型，讀到後會自動傳送",
+      "remoteSendWaitingCancel": "取消自動傳送",
+      "remoteSendWaitTimedOut": "那台電腦暫時沒有回應。訊息還在輸入框裡，可以稍後再傳送。",
       "remoteEmpty": "這臺裝置沒有可用模型",
       "effortLabel": "推理強度",
       "viewAvailableEngines": "檢視此模型可用的執行引擎…",
@@ -19432,6 +19441,7 @@
       "steerNotSent": "未傳送，暫時無法插話，草稿已保留",
       "credentialSwitchApplied": "模型來源切換已生效。",
       "credentialSwitchFailed": "模型來源切換失敗，請重新選擇。",
+      "sharedAntigravityMemoryHint": "共用的 Antigravity 不會自動存取本機的專案記憶。如需使用，請切換至本機支援 Cindy 記憶的模型。",
       "credentialSwitchKeptSettings": "這次切換未完成，任務會繼續使用原來的設定。",
       "modelSwitchContextGuard": {
         "warnToast": "這段對話已經用了 {{used}}，換過去大約會佔新模型容量（{{total}}）的 {{pct}}%",
@@ -19531,6 +19541,14 @@
       "defer": "暫不下載"
     },
     "permissionPrompt": {
+      "fileCount": "共 {{total}} 個檔案：",
+      "fileAdd": "新增",
+      "fileUpdate": "修改",
+      "fileDelete": "刪除",
+      "hiddenFiles": "還有 {{hidden}} 個檔案沒有列出",
+      "hiddenCharacters": "還有 {{hidden}} 個字沒有顯示",
+      "viewAll": "檢視全部",
+      "showLess": "收起",
       "titleStdin": "允許向終端傳送輸入？",
       "titleMcpUrl": "完成 {{server}} 的請求",
       "mcpComplete": "已完成",
@@ -20394,6 +20412,7 @@
       "byokPluginBindingRemoved": "管理員已停用此模型的插件引擎。請選擇其他模型繼續。",
       "acpModelNotOffered": "上次啟動時，插件引擎未提供所選模型。",
       "piModelUnavailable": "所選模型目前不在 Pi 的模型目錄中。請換個模型後重試。",
+      "modelToolsUnsupported": "目前的模型不支援工具呼叫。請切換到支援工具呼叫的模型後再試一次。",
       "turnPolicyUnsupported": "目前的引擎不支援此對話所需的逐則權限確認。請改用其他引擎（如 Codex），再從原對話傳送訊息。",
       "chooseAnotherModel": "換個模型",
       "imageOmitted": "圖片「{{name}}」已損毀，已略過。文字已保留，如有需要可改傳其他圖片。",
@@ -20506,6 +20525,7 @@
       "attachmentSourceUnavailable": "有附件已無法使用",
       "attachmentSourceUnavailableRecovery": "請移除或重新加入該附件後再傳送。",
       "workdirMissing": "該任務的工作目錄已不存在，這則訊息未送出。",
+      "checkoutMissingObject": "Git 無法讀取簽出所需的物件，請先補全本機儲存庫再重試",
       "workdirMissingQueuedRecovery": "原訊息已保留。恢復原目錄後點選「重試」可原樣傳送，也可以新建任務繼續。",
       "workdirMissingRecovery": "恢復原目錄後再重試，或新建任務繼續。",
       "attachmentAccessDeniedRecovery": "請將檔案另存到「下載」或其他可存取的資料夾，移除原附件，再用附件按鈕加入副本後傳送。",
@@ -20791,6 +20811,25 @@
       "oversizeBody": "該檔案大小為 {{size}}，超過 {{limit}}MB 預覽上限。請使用系統預設應用程式開啟。",
       "openInSystem": "用系統應用程式開啟",
       "closeHint": "或點選背景關閉"
+    },
+    "remoteWebPage": {
+      "opening": "正在開啟「{{device}}」上的網頁…",
+      "expiredTitle": "頁面已關閉",
+      "expiredBody": "回到任務中，再點一次連結。",
+      "unreachableTitle": "網頁沒有回應",
+      "unreachableBody": "請確認另一台電腦上的網頁服務仍在執行，然後重新整理。",
+      "movedTitle": "網頁已轉到其他位址",
+      "movedBody": "它現在指向另一台電腦上的其他本機連接埠，請從任務中開啟對應的連結。",
+      "unsupported": "請更新「{{device}}」上的 Cindy，更新後即可在這裡開啟它的本機網頁",
+      "runsElsewhere": "此任務在「{{device}}」連線的另一台主機上執行，暫不支援開啟其中的本機網頁",
+      "taskUnavailable": "此任務在「{{device}}」上已關閉，無法開啟網頁",
+      "notInTask": "「{{device}}」上的任務訊息中沒有這個位址；如果回覆還沒寫完，請等完成後再試",
+      "portBlocked": "該連接埠由「{{device}}」上的 Cindy 使用，無法開啟",
+      "unreachable": "「{{device}}」上的這個位址沒有回應，請確認網頁服務仍在執行",
+      "limit": "開啟的「{{device}}」網頁過多，請關閉一些後重試",
+      "disconnected": "尚未連上「{{device}}」，連線恢復後可重試",
+      "controlDisabled": "「{{device}}」的遠端控制已關閉，無法開啟網頁",
+      "failed": "無法開啟「{{device}}」上的網頁，請重試"
     },
     "remoteFile": {
       "previewFailed": "無法準備網頁預覽，請檢查目錄和連線後重試",
@@ -23199,6 +23238,7 @@
         "selectFile": "選擇一個檔案進行預覽",
         "readFailed": "讀取檔案失敗：{{message}}",
         "truncatedNotice": "檔案較大，已截斷顯示前 2 MB —— 在系統中開啟檢視完整內容",
+        "notUtf8Notice": "檔案不是 UTF-8 編碼，為避免損壞內容，已以唯讀方式開啟。部分字元可能顯示不正確",
         "editLabel": "編輯",
         "editAriaLabel": "編輯檔案",
         "saveLabel": "儲存",
@@ -23902,6 +23942,7 @@
         "silentRunTooltip": "靜默執行時，成功結果預設不提醒，也不自動傳送到飛書、企業微信或群組。任務說明要求在特定情況提醒時，AI 可申請通知。失敗仍依通知設定提醒，相同錯誤未恢復前可能不再提醒。",
         "finishSendToFeishu": "完成時傳送到飛書機器人",
         "finishSendToWecomGroup": "完成時傳送到企業微信群",
+        "hostChatNotifyPaused": "由 Cindy 背景服務執行時，暫不傳送飛書和企業微信訊息，自動化照常執行",
         "configWecomGroup": "設定企業微信群通知",
         "configFeishu": "設定飛書機器人",
         "finishSendToGroup": "發到群組",
@@ -25829,6 +25870,12 @@
       "scheduleRemoteAgentLocationUnsupported": "這台裝置暫不支援在其他裝置上執行排程任務的 Agent",
       "scheduleDesktopNotificationUnsupported": "這台裝置暫不支援桌面通知",
       "scheduleBoundModelSelectionUnsupported": "這台裝置暫不支援覆寫已繫結任務的模型、供應商或推理設定",
+      "schedulePluginEngineUnsupported": "這台裝置暫不支援用插件引擎執行自動化",
+      "scheduleScriptCapabilityUnsupported": "這台裝置暫不支援會派發任務或讀取設定的腳本自動化",
+      "schedulePluginAccountUnsupported": "這台裝置暫不支援執行這個插件的自動化",
+      "scheduleEventTriggerUnsupported": "這台裝置暫不支援由 Webhook 或 PR 變化觸發的自動化",
+      "scheduleLegacyRoutineUnsupported": "這台裝置暫不支援舊版的夥伴例行任務",
+      "schedulePluginNotReady": "負責前置檢查的插件還沒有準備好，這次沒有執行",
       "hostProfileInUseByDesktop": "這份資料正被單獨執行的 Cindy 電腦端使用。請先結束它，再傳送。",
       "hostProfileInUseByDesktopAtStart": "這份資料正被單獨執行的 Cindy 電腦端使用，Cindy 後台服務沒有啟動。請先結束它，重新啟動 Cindy 後台服務，然後重新開啟目前這個 Cindy 視窗。",
       "hostProfileInUseByDesktopRetry": "這份資料正被單獨執行的 Cindy 電腦端使用，暫時不能修改。請先結束它，再試一次。",
@@ -25870,6 +25917,9 @@
       "toolUseLoopDetectedConsecutiveWithCount": "模型重複呼叫同一個工具 {{count}} 次，Cindy 已停止本輪以避免無限迴圈。可以傳送新訊息繼續。",
       "toolUseLoopDetectedPingPongWithCount": "模型在多個工具呼叫之間來回循環，Cindy 偵測到本輪已有 {{count}} 次呼叫後停止了本輪。可以傳送新訊息繼續。",
       "toolUseLoopDetectedRotationWithCount": "模型持續輪轉呼叫多個工具，Cindy 偵測到本輪已有 {{count}} 次呼叫後停止了本輪。可以傳送新訊息繼續。",
+      "toolUseLoopDetectedDetailTool": "失敗工具：{{tool}}",
+      "toolUseLoopDetectedDetailCode": "錯誤碼：{{code}}",
+      "toolUseLoopDetectedDetailMissing": "缺少參數：{{keys}}",
       "credentialSaveFailed": "未能儲存機器人憑證，請重試"
     },
     "validation": {
@@ -29195,7 +29245,7 @@
       "mergeDescription": "這個供應商的所有帳號會移到對方，它不再出現在供應商列表和新任務中。現有任務繼續使用原來的帳號。",
       "mergeConfirm": "併入",
       "deleteTitle": "刪除 {{name}}？",
-      "deleteDescription": "Cindy 不再使用這個供應商裡的帳號。帳號在這台電腦上的命令列登入和對話紀錄會保留。",
+      "deleteDescription": "Cindy 不再使用這個供應商裡的帳號。帳號在這台電腦上的命令列登入和對話紀錄會保留。併入的 API Key 會恢復成單獨的供應商。",
       "deleteConfirm": "刪除",
       "deleteInUse": "有任務正在使用這個供應商的帳號，請等任務結束後再刪除。",
       "signInQuestion": "新帳號要放在哪裡？",
@@ -29319,6 +29369,10 @@
     "rendererCrashed": {
       "title": "Cindy 上次的介面處理程序崩潰了",
       "description": "主視窗的介面處理程序崩潰，導致 Cindy 結束。要診斷原因嗎？我們會把結束資訊和去識別化日誌整理成任務草稿，供你檢查後傳送。"
+    },
+    "rendererOom": {
+      "title": "Cindy 上次的介面處理程序記憶體不足",
+      "description": "介面處理程序因記憶體不足結束，導致 Cindy 關閉。要診斷原因嗎？我們會把結束資訊和去識別化日誌整理成任務草稿，供你檢查後傳送。"
     },
     "diagnose": "診斷問題",
     "later": "暫不處理",

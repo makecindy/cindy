@@ -293,6 +293,54 @@ describe('mobileRealtimeAudio', () => {
   });
 
   it.each([
+    { initial: 'MicrophoneBuiltIn', next: 'BluetoothHFP', timing: 'after start', plays: true },
+    { initial: 'BluetoothHFP', next: 'MicrophoneBuiltIn', timing: 'after start', plays: false },
+    { initial: 'MicrophoneBuiltIn', next: 'CarAudio', timing: 'during start', plays: true },
+    { initial: 'MicrophoneBuiltIn', next: 'CarAudio', timing: 'stale', plays: false },
+    { initial: 'BluetoothHFP', next: 'MicrophoneBuiltIn', timing: 'queued', plays: true },
+    { initial: 'MicrophoneBuiltIn', next: 'BluetoothHFP', timing: 'queued', plays: false },
+    { initial: 'BluetoothHFP', next: 'MicrophoneBuiltIn', timing: 'legacy queued', plays: true },
+    { initial: 'MicrophoneBuiltIn', next: 'BluetoothLE', timing: 'no notification', plays: true },
+  ])('uses the current input before the first frame ($initial to $next, $timing)', async ({
+    initial, next, timing, plays,
+  }) => {
+    let captureId = '';
+    const listeners = new Map<string, (event: unknown) => void>();
+    const changeRoute = () => listeners.get('onCaptureRouteChange')!({
+      captureId: timing === 'stale' ? 'previous' : captureId, reason: 4,
+      routeInputPortTypes: [next], routeOutputPortTypes: ['BluetoothHFP'],
+    });
+    const playDictationStartCue = vi.fn(async () => true);
+    vi.mocked(requireNativeModule).mockReturnValue({
+      supportsRouteDiagnostics: () => true,
+      playDictationStartCue,
+      addListener(name: string, listener: (event: unknown) => void) {
+        listeners.set(name, listener);
+        return { remove: vi.fn() };
+      },
+      async start(options: { captureId: string }) {
+        captureId = options.captureId;
+        if (timing === 'during start') changeRoute();
+        return { inputPortTypes: [initial] };
+      },
+      stop: vi.fn(async () => undefined),
+    });
+    const { startMobileRealtimeAudio } = await import('@/session/mobileRealtimeAudio');
+    const onChunk = vi.fn<(chunk: import('@/session/mobileRealtimeAudio').MobileRealtimeAudioChunk) => void>();
+    const stop = await startMobileRealtimeAudio({ enableStartCue: true, onChunk });
+    if (timing !== 'during start' && timing !== 'no notification') changeRoute();
+    listeners.get('onAudioChunk')!({
+      ...(timing === 'legacy queued' ? {} : {
+        startCueInputPortTypes: [timing === 'queued' || timing === 'stale' ? initial : next],
+      }),
+      captureId, chunkIndex: 0, base64Pcm16: '6APoAw==', capturedAt: 10, durationMs: .125, sampleRate: 16000,
+    });
+    await onChunk.mock.calls[0][0].playStartCue?.();
+    await stop();
+    expect(playDictationStartCue).toHaveBeenCalledTimes(plays ? 1 : 0);
+  });
+
+  it.each([
     { label: 'HFP/SCO', supported: true, enabled: true, info: { inputPortTypes: ['BluetoothHFP'] }, plays: true },
     { label: 'Bluetooth LE', supported: true, enabled: true, info: { inputPortTypes: ['BluetoothLE'] }, plays: true },
     { label: 'CarAudio', supported: true, enabled: true, info: { routeInputs: [{ portType: 'CarAudio' }] }, plays: true },
