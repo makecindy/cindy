@@ -607,7 +607,7 @@ test('once the desktop app signs Cindy out of the main ChatGPT account, nothing 
 for (const [name, id, onItsKey] of [
   ['an account', 'account-task', false], ['an API key', 'key-task', true], ['an API key recorded by an older version', 'legacy-task', true],
 ] as const) {
-  test(`deleting a connection that ${name} was merged into never moves the old task to the main account`, unix, async t => {
+  test(`deleting a connection that ${name} was merged into never moves the old task to the main account, but it can be given another one`, unix, async t => {
     const f = await fixture(t);
     const work = await createSubscriptionProvider('openai', SECOND, 'Work', () => 'aaaaaaaa');
     await placeSubscriptionAccount('openai', SECOND, 'merged');
@@ -618,10 +618,13 @@ for (const [name, id, onItsKey] of [
 
     await detachRemovedProviders(providerId => providerId === 'merged', () => {});
 
-    if (onItsKey) for (const extra of [{}, { resumeSessionId: '01990000-0000-7000-8000-000000000001' }])
-      await assert.rejects(f.runTask(id, 'openai', extra), /SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
-    else await f.runTask(id, work);
-    assert.deepEqual([f.launchedAs(), f.sentAs()], [onItsKey ? [] : [SECOND], []]);
+    if (onItsKey) {
+      for (const extra of [{}, { resumeSessionId: '01990000-0000-7000-8000-000000000001' }])
+        await assert.rejects(f.runTask(id, 'openai', extra), /SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
+      await writeAccountBindings([`task:${id}`], 'openai', THIRD);
+      await f.runTask(id, 'openai');
+    } else await f.runTask(id, work);
+    assert.deepEqual([f.launchedAs(), f.sentAs()], [[onItsKey ? THIRD : SECOND], []]);
   });
 }
 
