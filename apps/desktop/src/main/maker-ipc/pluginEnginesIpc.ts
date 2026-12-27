@@ -328,6 +328,11 @@ export function listPluginEngineViews(options?: { allowStaleModels?: boolean }):
   ]);
 }
 
+export async function readPluginEngineModelCatalog(providerId: string): Promise<PluginEngineView | undefined> {
+  const views = await listPluginEngineViewsForAdmission({ selection: 'all', providerId });
+  return views.find(view => view.providerId === providerId);
+}
+
 export function refreshPluginEngineModelsForAdmission(
   providerId: string | null | undefined,
   model?: string | null,

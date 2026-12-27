@@ -808,6 +808,55 @@ describe('plugin engine account pool', () => {
     }
   });
 
+  it('refreshes expired shared model ranges on read and save without extending the selection', async () => {
+    const { registerPluginEnginesIpc, readPluginEngineModelCatalog } = await import('../../maker-ipc/pluginEnginesIpc.js');
+    const { executeProviderShareModelAccessCommand } = await import('../../device-link/providerShareModelAccessCore.js');
+    h.harnesses = [{ ...h.harnesses[0]!, models: [{ id: 'fixed', name: 'Fixed', efforts: ['low'] }] }];
+    h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, models: ['fixed', 'extra'] });
+    h.status.set(B, { state: 'signed-in', identity: { email: 'b@example.com' }, models: ['fixed'] });
+    const dispose = registerPluginEnginesIpc({
+      handle: () => {}, assertTrusted: () => {}, broadcast: () => {},
+      accountProviders: { list: listPluginEngineSeparateProviders, models: readPluginEnginePoolModels, onChange: () => () => {} },
+    });
+    const save = vi.fn(async () => {});
+    let current = true;
+    const run = (write = false) => executeProviderShareModelAccessCommand(
+      write ? { action: 'set-model-access', providerId: PROVIDER, models: ['fixed'] }
+        : { action: 'get-model-access', providerId: PROVIDER },
+      {
+        captureOwner: () => () => {},
+        pluginEngine: readPluginEngineModelCatalog,
+        shareLabel: () => undefined, listProviders: async () => [],
+        read: () => ({ models: ['fixed'], providerModels: ['fixed'], memberBudget: null, memberTokenLimit: null }),
+        save, afterSaved: async () => {},
+      },
+      () => { if (!current) throw new Error('scope changed'); },
+    );
+    try {
+      const lease = await acquirePluginEngineAccount(PROVIDER, 'fixed', [], { routedAccountId: A });
+      lease!.observeModels([{ id: 'fixed' }, { id: 'extra', efforts: ['high'] }]);
+      lease!.release();
+      vi.useFakeTimers({ toFake: ['Date'] });
+      for (const write of [false, true]) {
+        vi.setSystemTime(Date.now() + 60_001);
+        const view = await run(write);
+        expect(view.availableModels.map(model => model.id)).toEqual(['fixed', 'extra']);
+        expect(view.models).toEqual(['fixed']);
+      }
+      expect(save).toHaveBeenCalledWith(PROVIDER, ['fixed'], undefined, expect.any(Function), undefined, expect.any(Function));
+      h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, models: ['fixed'] });
+      vi.setSystemTime(Date.now() + 60_001);
+      expect((await run()).availableModels.map(model => model.id)).toEqual(['fixed']);
+      const pending = run(true);
+      current = false;
+      await expect(pending).rejects.toThrow('scope changed');
+      expect(save).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+      dispose();
+    }
+  });
+
   it('refreshes expired dynamic plugin models for custom routes without blocking static models', async () => {
     vi.doMock('../../serverApiClient.desktop.js', () => ({ ServerApiError: class ServerApiError extends Error {} }));
     vi.doMock('../../cindy-brain/customMediaConnection.js', () => ({ mediaGuideModel: () => null }));
