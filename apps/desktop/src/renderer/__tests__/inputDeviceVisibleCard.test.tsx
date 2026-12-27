@@ -2,16 +2,19 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import { ConfirmDialogProvider, useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { Tooltip } from '@/components/ui/tooltip';
 import { WorktreeProvider } from '@/contexts/WorktreeContext';
 import { PrRefsProvider } from '@/contexts/PrRefsContext';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
+import { SplitPaneFocusContext } from '@/features/cc-agent/splitPaneFocus';
 import { FeatureSidebarSlotProvider } from '@/features/feature-context';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { dispatchInputDeviceAction, subscribeInputDeviceAction } from '@/lib/inputDeviceActions';
 import { makerChatStore } from '@/lib/makerChatStore';
+import { bindSharedTaskPushOwner, resetRemoteDataOwnerPushFence } from '@/lib/remoteDataOwnerPushFence';
 import type { Session } from '@/lib/ccAgent.types';
 import i18n from '@/i18n';
 import type { AgentInputProjection } from '../../shared/agentInputQueue';
@@ -57,8 +60,19 @@ const PLUGIN_UPDATE = {
   description: 'Weather 1.1.0\nNew access: read and write files',
 };
 
+const invoke = vi.fn(async (_device: string, channel: string, args: unknown[] = []) => {
+  if (channel === 'local-db:sessions:get') return session();
+  if (channel === 'maker:input:get-projection') return projection();
+  if (channel === 'maker:get-capabilities') return h.capabilities;
+  if (channel === 'maker:provider:list') return { providers: [] };
+  if (channel === 'local-db:subagent-runs:list') return { runs: [] };
+  if (channel === 'local-db:messages:list' || channel === 'maker:get-pending-interactions') return [];
+  if (channel === 'maker:resolve-interaction') return resolveInteraction(args[0] as string, args[1] as Decision);
+  return null;
+});
 const resolveInteraction = vi.fn<(requestId: string, decision: Decision) => Promise<{ accepted: boolean }>>();
 const appCommand = vi.fn<(commandId: CommandId) => void>();
+const remotePushListeners = new Set<(push: unknown) => void>();
 const requestListeners = new Set<(data: unknown) => void>();
 let openConfirm: () => void = () => undefined;
 let stopAppCommands: () => void = () => undefined;
@@ -111,7 +125,12 @@ function installBridge() {
     sidebarSettings: bridge({ loadSnapshot: () => ({ dataOwnerId: h.owner,
       ownerGeneration: getDataOwnerGeneration().generation, hiddenProjectKeys: [], pinnedOrder: [],
       pinnedOrderIsAuthoritative: false, hiddenMainViewGhostIds: [] }) }),
-    deviceLink: bridge({ getState: async () => ({ linkStatus: 'online', directDataDeviceIds: [], connectionIssue: null }),
+    deviceLink: bridge({ invoke,
+      onRemotePush: (listener: (push: unknown) => void) => {
+        remotePushListeners.add(listener);
+        return () => { remotePushListeners.delete(listener); };
+      },
+      getState: async () => ({ linkStatus: 'online', directDataDeviceIds: [], connectionIssue: null }),
       subscribe: async () => undefined, unsubscribe: async () => undefined }),
     maker: bridge({
       listAvailableAgents: async () => ['codex'], getCapabilities: async () => h.capabilities,
@@ -158,6 +177,24 @@ async function press(commandId: CommandId) {
   await act(async () => { dispatchInputDeviceAction({ type: 'command', commandId }); });
 }
 
+function page(focused = true) {
+  return <ConfirmDialogProvider><ConfirmOpener /><WorktreeProvider><PrRefsProvider><Tooltip.Provider>
+    <FeatureSidebarSlotProvider isCollapsed={false}><MemoryRouter initialEntries={[`/cc-agent/${SESSION_ID}`]}>
+      <SplitPaneFocusContext.Provider value={focused}>
+        <CCAgentSessionView sessionIdProp={SESSION_ID} sessionSnapshotProp={session()} navigationMode="route-owner" />
+      </SplitPaneFocusContext.Provider>
+    </MemoryRouter></FeatureSidebarSlotProvider>
+  </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>;
+}
+
+async function openTask() {
+  const view = render(page());
+  await waitFor(() => {
+    if (!document.querySelector('[contenteditable="true"]')) throw new Error('Waiting for the composer');
+  });
+  return view;
+}
+
 const decisions = () => resolveInteraction.mock.calls.map(([requestId, { behavior }]) => [requestId, behavior]);
 
 beforeEach(async () => {
@@ -172,14 +209,6 @@ beforeEach(async () => {
     if (action.type === 'command') appCommand(action.commandId);
     return true;
   });
-  render(<ConfirmDialogProvider><ConfirmOpener /><WorktreeProvider><PrRefsProvider><Tooltip.Provider>
-    <FeatureSidebarSlotProvider isCollapsed={false}><MemoryRouter initialEntries={[`/cc-agent/${SESSION_ID}`]}>
-      <CCAgentSessionView sessionIdProp={SESSION_ID} sessionSnapshotProp={session()} navigationMode="route-owner" />
-    </MemoryRouter></FeatureSidebarSlotProvider>
-  </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>);
-  await waitFor(() => {
-    if (!document.querySelector('[contenteditable="true"]')) throw new Error('Waiting for the composer');
-  });
 });
 
 afterEach(() => {
@@ -188,12 +217,16 @@ afterEach(() => {
   makerChatStore.__teardownGlobalListeners();
   makerChatStore.purgeSession(SESSION_ID);
   remoteProjectsStore.clear();
+  remoteProjectsStore.__resetPinnedOriginsForTest();
+  resetRemoteDataOwnerPushFence();
   setDataOwnerGeneration(null);
   vi.unstubAllGlobals();
   window.localStorage.clear();
 });
 
 describe('手柄和小键盘只操作当前显示的卡片', () => {
+  beforeEach(async () => { await openTask(); });
+
   it.each([
     ['composer.submit', 'allow'],
     ['approval.approve', 'allow'],
@@ -273,4 +306,29 @@ describe('手柄和小键盘只操作当前显示的卡片', () => {
     expect(appCommand.mock.calls).toEqual([['navigateBack'], ['approval.approve']]);
     expect(resolveInteraction).not.toHaveBeenCalled();
   });
+});
+
+it.each([
+  ['授权卡', COMMAND, 'command', 'pnpm build'],
+  ['计划卡', PLAN, 'plan', 'Back up first'],
+] as const)('共享任务里输入框和%s同时显示，焦点切回后发送键仍处理卡片', async (_name, request, requestId, text) => {
+  const peer = sharedTaskHostPeer('shared-task', 'host-device');
+  remoteProjectsStore.setDeviceSessions(peer, 'Shared task', [session()]);
+  remoteProjectsStore.pinSessionOrigin(peer, SESSION_ID);
+  bindSharedTaskPushOwner(peer, 'host-owner');
+  const view = await openTask();
+  await act(async () => {
+    for (const listener of remotePushListeners) {
+      listener({
+        deviceId: peer, channel: 'maker:interaction-request', payload: { sessionId: SESSION_ID, request },
+        ownerStamp: { dataOwnerId: 'host-owner', ownerGeneration: 1 },
+      });
+    }
+  });
+  await act(async () => { view.rerender(page(false)); });
+  await act(async () => { view.rerender(page(true)); });
+  expect(document.querySelector('[contenteditable="true"]')).toBeTruthy();
+  expect(screen.getByText(text)).toBeTruthy();
+  await press('composer.submit');
+  expect(decisions()).toEqual([[requestId, 'allow']]);
 });

@@ -36,6 +36,6 @@ export function useCardInputDeviceActions({ enabled, cardRef, onApprove, onDecli
       if (approves) onApprove();
       else onDecline();
       return true;
-    });
+    }, { card: true });
   }, [enabled, cardRef, onApprove, onDecline]);
 }
