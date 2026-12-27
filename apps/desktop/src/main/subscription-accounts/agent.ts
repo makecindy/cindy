@@ -29,6 +29,7 @@ import {
   codexSubscriptionAccountForHistoryHome,
   isOrphanedCodexAccount,
   observeSubscriptionAccountUsage,
+  readLegacySubscriptionBelowReserve,
   rediscoverSubscriptionPoolCodexModels,
   refreshSubscriptionPoolClaudeModels,
   isStandaloneApiKeyPoolConnection,
@@ -414,17 +415,32 @@ function guardAccountSwitch(
   const toEngine = <T extends { providerId?: string | null } | undefined>(options: T): T =>
     options && options.providerId !== undefined && options.providerId === providerId && engineId !== providerId
       ? { ...options, providerId: engineId } : options;
-  const assertHostedLegacyReserve = () => {
-    if (legacyDefaultProvider !== 'anthropic' || agent.kind !== 'claude-code') return;
-    const legacyReserve = initial.deviceHosted
-      ? resolveDesktopHostedReservePercent({
-          providerId: providerId?.trim() || 'anthropic',
-          controllerReserve: initial.subscriptionReservePercent,
-          guest: Boolean(initial.deviceHosted.guest),
-        })
-      : undefined;
-    assertLegacyClaudeQuotaAvailable(auth, currentModel, legacyReserve);
+  const assertHostedLegacyReserve = async () => {
+    if (legacyDefaultProvider === 'anthropic' && agent.kind === 'claude-code') {
+      const legacyReserve = initial.deviceHosted
+        ? resolveDesktopHostedReservePercent({
+            providerId: providerId?.trim() || 'anthropic',
+            controllerReserve: initial.subscriptionReservePercent,
+            guest: Boolean(initial.deviceHosted.guest),
+          })
+        : undefined;
+      assertLegacyClaudeQuotaAvailable(auth, currentModel, legacyReserve);
+      return;
+    }
+    if (legacyDefaultProvider === 'openai' && initial.deviceHosted) {
+      const legacyReserve = resolveDesktopHostedReservePercent({
+        providerId: providerId?.trim() || 'openai',
+        controllerReserve: initial.subscriptionReservePercent,
+        guest: Boolean(initial.deviceHosted.guest),
+      });
+      if (legacyReserve && await readLegacySubscriptionBelowReserve('openai', currentModel, legacyReserve) === true) {
+        throw new Error('[MODEL_SELECTION_UNAVAILABLE] Route unavailable: {"name":"","reasons":["belowReserve"]}');
+      }
+    }
   };
+  const guardLegacySteer = Boolean(initial.deviceHosted)
+    && ((legacyDefaultProvider === 'anthropic' && agent.kind === 'claude-code')
+      || legacyDefaultProvider === 'openai');
   return new Proxy(handle, {
     get(target, property) {
       if (property === 'send')
@@ -436,7 +452,8 @@ function guardAccountSwitch(
             const account = pool?.accounts.find(a => a.id === 'default');
             if (pool && (pool.disconnected || !account || account.paused))
               throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is disabled; retry to switch accounts');
-            assertHostedLegacyReserve();
+            await assertHostedLegacyReserve();
+            admission?.throwIfAborted();
           }
           if (verifyLinkedLogin) {
             await verifyLinkedLogin();
@@ -444,13 +461,14 @@ function guardAccountSwitch(
           }
           return target.send(...args);
         };
-      if ((pause || (legacyDefaultProvider === 'anthropic' && agent.kind === 'claude-code' && Boolean(initial.deviceHosted)))
+      if ((pause || guardLegacySteer)
         && property === 'steer' && target.steer)
         return async (...args: Parameters<AgentSessionHandle['steer']>) => {
-          pause?.admit();
+          const admission = pause?.admit();
           if (legacyDefaultProvider) {
             assertOwnerCurrent(owner);
-            assertHostedLegacyReserve();
+            await assertHostedLegacyReserve();
+            admission?.throwIfAborted();
           }
           return target.steer(...args);
         };
@@ -566,6 +584,16 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
             const legacyDefaultProvider = provider && isSubscriptionProvider(provider) && (codexDefault || !readPool(provider)) ? provider : undefined;
             try {
               if (codexDefault) assertOpenAiDefaultAvailable();
+              if (legacyDefaultProvider === 'openai' && options.deviceHosted) {
+                const legacyReserve = resolveDesktopHostedReservePercent({
+                  providerId: options.providerId?.trim() || 'openai',
+                  controllerReserve: options.subscriptionReservePercent,
+                  guest: Boolean(options.deviceHosted.guest),
+                });
+                if (legacyReserve && await readLegacySubscriptionBelowReserve('openai', options.model, legacyReserve) === true) {
+                  throw new Error('[MODEL_SELECTION_UNAVAILABLE] Route unavailable: {"name":"","reasons":["belowReserve"]}');
+                }
+              }
               if (legacyDefaultProvider === 'anthropic' && target.kind === 'claude-code') {
                 const legacyReserve = options.deviceHosted
                   ? resolveDesktopHostedReservePercent({

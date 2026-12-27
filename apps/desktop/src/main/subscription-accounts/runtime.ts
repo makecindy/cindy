@@ -1666,7 +1666,7 @@ async function snapshot(
                   || (current?.usageAt !== undefined && Date.now() - current.usageAt < claudeUsageReuseTtlMs))
             : !resetDueUsage &&
               current?.usageAt !== undefined &&
-              Date.now() - current.usageAt < SUBSCRIPTION_USAGE_TTL_MS)
+              Date.now() - current.usageAt < (nearReservePercent > 0 ? NEAR_RESERVE_USAGE_TTL_MS : SUBSCRIPTION_USAGE_TTL_MS))
         );
         if (early && auth.authenticated && !reuseUsage
           && !(id === 'default' && state.defaultCodexAuthEpoch !== defaultCodexAuthEpoch)) {
@@ -2878,6 +2878,20 @@ export async function readBoundSubscriptionBelowReserve(
   return poolBoundBelowReserve(ref.kind, usage, model, reservePercent, Date.now());
 }
 
+export async function readLegacySubscriptionBelowReserve(
+  provider: SubscriptionProvider,
+  model: string | undefined,
+  reservePercent: number,
+): Promise<boolean | undefined> {
+  if (reservePercent <= 0) return false;
+  const state = currentRuntime();
+  assertOwner(state);
+  const info = await snapshot(state, provider, 'default', false, false, 'read', undefined, false, false, false, reservePercent);
+  assertOwner(state);
+  if (!info.auth.authenticated || !info.usage) return undefined;
+  return poolBoundBelowReserve(provider, info.usage, model ?? '', reservePercent, Date.now());
+}
+
 function runtimeWithSwitchableSibling(provider: SubscriptionProvider, accountId: string): OwnerRuntime | null {
   const pool = readPool(provider);
   if (!pool || disconnectedFor(pool, provider, accountId)) return null;
@@ -3952,6 +3966,16 @@ export async function acquireSubscriptionAccount(
     if (imported && legacyCodexAccountCanRun(imported, createdImage ? subscriptionImageModelId(imported) : model, {
       remote: options.remote === true, ownComputer: options.ownComputer === true, newRoute: true,
     }) !== true) return true;
+    const boundReserve = options.reservePercent ?? 0;
+    if (boundReserve > 0 && info.usage) {
+      const usage = providerGroupMemberUsageState(
+        info.usage,
+        provider === 'openai' ? model?.replace(/^chatgpt\//, '') : model,
+        Date.now(),
+        agent,
+      );
+      if (usage.limited || (usage.minWindowLeft != null && usage.minWindowLeft <= boundReserve)) return true;
+    }
     return false;
   };
   const currentBoundConfig = binding && accountsFor(readPool(provider)?.accounts ?? [], selectionProvider)

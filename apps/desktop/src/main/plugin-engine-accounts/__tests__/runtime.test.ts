@@ -3721,10 +3721,26 @@ describe('plugin engine account model snapshots', () => {
 
     await expect(readBoundPluginEngineBelowReserve(PROVIDER, 'reserve-pick', 'flash', 10)).resolves.toBe(false);
 
-    h.usage.set(B, { updatedAt: now + 1, windows: [{ label: '5h', remainingPercent: 8, windowMinutes: 300, resetsAt: future }] });
+    h.usage.set(A, { updatedAt: now + 1, windows: [{ label: '5h', remainingPercent: 60, windowMinutes: 300, resetsAt: future }] });
+    h.usage.set(B, { updatedAt: now + 1, windows: [{ label: '5h', remainingPercent: 50, windowMinutes: 300, resetsAt: future }] });
+    resetPluginEngineAccountsRuntimeForTests();
+    const initialA = await acquirePluginEngineAccount(PROVIDER, 'flash', ['task:reserve-rebind'], { reservePercent: 10 });
+    expect(initialA?.accountId).toBe(A);
+    await initialA!.bind(['task:reserve-rebind']);
+    initialA!.release();
+
+    h.usage.set(A, { updatedAt: now + 2, windows: [{ label: '5h', remainingPercent: 5, windowMinutes: 300, resetsAt: future }] });
+    resetPluginEngineAccountsRuntimeForTests();
+    const rebound = await acquirePluginEngineAccount(PROVIDER, 'flash', ['task:reserve-rebind'], { resuming: false, reservePercent: 10 });
+    expect(rebound?.accountId).toBe(B);
+    rebound!.release();
+
+    h.usage.set(B, { updatedAt: now + 3, windows: [{ label: '5h', remainingPercent: 8, windowMinutes: 300, resetsAt: future }] });
     h.invalidateUsage.mockClear();
     resetPluginEngineAccountsRuntimeForTests();
 
+    await expect(acquirePluginEngineAccount(PROVIDER, 'flash', ['task:reserve-rebind'], { resuming: false, reservePercent: 10 }))
+      .rejects.toThrow(/MODEL_SELECTION_UNAVAILABLE.*belowReserve/);
     await expect(acquirePluginEngineAccount(PROVIDER, 'flash', ['task:reserve-all'], { reservePercent: 10 }))
       .rejects.toThrow(/MODEL_SELECTION_UNAVAILABLE.*belowReserve/);
     await expect(acquirePluginEngineAccount(PROVIDER, 'flash', [], { routedAccountId: A, reservePercent: 10 }))

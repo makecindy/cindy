@@ -8910,6 +8910,71 @@ describe('native account assignment on the executing computer', () => {
     await expect(readBoundSubscriptionBelowReserve('anthropic', 'other', 'claude-sonnet-5', 10)).resolves.toBeUndefined();
   });
 
+  it('enforces the reserve on unpooled hosted Codex startup, send, and steer and rebinds reserve-depleted pool bindings', async () => {
+    let now = 1_800_000_000_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const resetsAt = Math.floor(now / 1000) + 7200;
+      let usedPercent = 70;
+      delete h.pools.openai;
+      h.usage.mockImplementation(async () => ({
+        codexUsage: {
+          appServerBuckets: {
+            codex: {
+              limitId: 'codex',
+              updatedAt: now,
+              primary: { usedPercent, windowMinutes: 300, resetsAt },
+              secondary: null,
+            },
+          },
+          webSnapshot: null,
+          nativeAccountPool: true,
+        },
+      }));
+      const send = vi.fn(async () => {});
+      const steer = vi.fn(async () => {});
+      const startSession = vi.fn(async () => ({ id: 'legacy-codex', send, steer, close: async () => {} }));
+      const agent = withSubscriptionAccounts({ kind: 'codex', startSession } as unknown as BaseAgent, {
+        getState: async () => ({ authenticated: true, authSource: 'oauth' }),
+      });
+      const opts = {
+        sessionId: 'hosted-legacy-codex',
+        providerId: 'openai',
+        model: 'gpt-5',
+        subscriptionReservePercent: 20,
+        deviceHosted: { workingDir: '/controller' },
+      } as StartSessionOptions;
+
+      const handle = await agent.startSession(opts);
+      await handle.send({ type: 'user', content: 'first' });
+      await handle.steer?.({ type: 'user', content: 'nudge' });
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(steer).toHaveBeenCalledTimes(1);
+
+      usedPercent = 95;
+      now += 120_000;
+      await expect(handle.send({ type: 'user', content: 'blocked' })).rejects.toThrow(/MODEL_SELECTION_UNAVAILABLE.*belowReserve/);
+      await expect(handle.steer?.({ type: 'user', content: 'blocked' })).rejects.toThrow(/MODEL_SELECTION_UNAVAILABLE.*belowReserve/);
+      await expect(agent.startSession({ ...opts, sessionId: 'hosted-legacy-codex-2' }))
+        .rejects.toThrow(/MODEL_SELECTION_UNAVAILABLE.*belowReserve/);
+      await handle.close();
+
+      h.pools.anthropic = { strategy: 'order', accounts: [account('default'), account('second')] };
+      h.usage.mockImplementation(async (_provider: string, dir: string) => ({
+        claudeUsage: { updatedAt: now, fiveHour: { utilization: dir.endsWith('second') ? 10 : 95, resetsAt } },
+      }));
+      now += 120_000;
+      h.bindings.set('task:rebind-reserve', { providerId: 'anthropic', accountId: 'default' });
+      await expect(acquireSubscriptionAccount('anthropic', 'claude-sonnet-5', ['task:rebind-reserve'], false, { resuming: true, reservePercent: 10 }))
+        .rejects.toThrow(/MODEL_SELECTION_UNAVAILABLE.*belowReserve/);
+      const lease = await acquireSubscriptionAccount('anthropic', 'claude-sonnet-5', ['task:rebind-reserve'], false, { resuming: false, reservePercent: 10 });
+      expect(lease?.accountId).toBe('second');
+      lease?.release();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('forces fresh usage on post-limit task lookup and preserves pre-pool default fallback', async () => {
     const resetsAt = Date.now() / 1000 + 7200;
     let secondUtilization = 40;

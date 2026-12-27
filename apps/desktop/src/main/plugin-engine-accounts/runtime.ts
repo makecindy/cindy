@@ -1292,11 +1292,13 @@ export async function acquirePluginEngineAccount(
   const selectionSuffix = binding ? accountSuffix(pool, binding.accountId) : ref.suffix;
   const selectionProvider = pluginEngineProviderId(engineKey, selectionSuffix);
   const boundConfig = binding && pool.accounts.find(account => account.id === binding!.accountId);
+  const reservePercent = options.reservePercent ?? 0;
+  const canReserveRebind = options.resuming === false && !!binding && !routedAccountId && reservePercent > 0;
   const rebind = options.resuming === false && !!binding
     && (!boundConfig || boundConfig.paused || readPluginEngineAccountBlocked(engineKey, binding.accountId, model));
   const pinnedTarget = routedAccountId ?? (binding && !rebind ? binding.accountId : undefined);
 
-  const reads = (pinnedTarget ? [pinnedTarget] : providerAccounts(pool, selectionSuffix)
+  const reads = (pinnedTarget && !canReserveRebind ? [pinnedTarget] : providerAccounts(pool, selectionSuffix)
     .filter(account => !account.paused).map(account => account.id));
   const pending = new Set<Promise<unknown>>();
   for (const id of reads) {
@@ -1328,20 +1330,26 @@ export async function acquirePluginEngineAccount(
     const pendingKey = keys.map(key => `${engineKey}|${key}`).find(key => state.pendingStarts.has(key));
     const reserved = pendingKey ? state.pendingStarts.get(pendingKey) : undefined;
     const now = Date.now();
-    const exclude = rebind && binding
+    const boundUsage = canReserveRebind && !rebind && binding
+      ? pluginUsageState(state.usage.get(accountKey(engineKey, binding.accountId))?.usage, model, now, engineKey)
+      : undefined;
+    const reserveRebind = Boolean(boundUsage && (boundUsage.limited
+      || (boundUsage.minWindowLeft != null && boundUsage.minWindowLeft <= reservePercent)));
+    const effectiveRebind = rebind || reserveRebind;
+    const effectivePinnedTarget = reserveRebind ? undefined : pinnedTarget;
+    const exclude = effectiveRebind && binding
       ? new Set([...(options.exclude ?? []), binding.accountId]) : options.exclude;
     const distinctActiveAccounts = new Set(group.filter(account => !account.paused).map(account => {
       const snap = state.status.get(accountKey(engineKey, account.id));
       return snap?.status?.state === 'signed-in' && snap.status.fingerprint
         ? `fp:${snap.status.fingerprint}` : `id:${account.id}`;
     })).size;
-    const reservePercent = options.reservePercent ?? 0;
     const members = group.map((account): SelectionMember => {
       const key = accountKey(engineKey, account.id);
       const snapshot = state.status.get(key);
       const usage = pluginUsageState(state.usage.get(key)?.usage, model, now, engineKey);
       const loggingIn = [...state.logins.values()].some(login => login.engineKey === engineKey && login.accountId === account.id);
-      const cooling = !pinnedTarget && distinctActiveAccounts >= 2 ? accountCooling(state, engineKey, account.id, model) : undefined;
+      const cooling = !effectivePinnedTarget && distinctActiveAccounts >= 2 ? accountCooling(state, engineKey, account.id, model) : undefined;
       const admissible = admissibleFor(snapshot, account);
       const belowReserve = reservePercent > 0 && (usage.limited
         || (usage.minWindowLeft != null && usage.minWindowLeft <= reservePercent));
@@ -1398,15 +1406,15 @@ export async function acquirePluginEngineAccount(
       if (!member.paused) primary.limit = Math.min(primary.limit, member.limit);
     }
     const strategy = providerStrategy(latest, selectionSuffix);
-    const picked = pinnedTarget === undefined ? pickRouteMember(members, strategy, {
+    const picked = effectivePinnedTarget === undefined ? pickRouteMember(members, strategy, {
       exclude, lastPicked: state.lastPicked.get(selectionProvider),
       weightCounters: state.weightCounters.get(selectionProvider),
     }) : null;
     weightStep = picked?.weightStep;
-    let choice = pinnedTarget ?? picked?.key ?? null;
+    let choice = effectivePinnedTarget ?? picked?.key ?? null;
     if (!choice && pending.size) return null;
-    let pinned = pinnedTarget !== undefined;
-    if (!choice && rebind && binding && boundConfig && !boundConfig.paused) {
+    let pinned = effectivePinnedTarget !== undefined;
+    if (!choice && rebind && !reserveRebind && binding && boundConfig && !boundConfig.paused) {
       choice = binding.accountId;
       pinned = true;
     }
@@ -1417,7 +1425,7 @@ export async function acquirePluginEngineAccount(
     if (!choice || !member) {
       if (!pinned) {
         const candidates = members.filter(entry => !entry.paused && !exclude?.has(entry.id));
-        if (candidates.some(entry => entry.belowReserve)) {
+        if (reserveRebind || candidates.some(entry => entry.belowReserve)) {
           throw new Error('[MODEL_SELECTION_UNAVAILABLE] Route unavailable: {"name":"","reasons":["belowReserve"]}');
         }
         const displayed = new Set(displayedPluginEngineAccounts(state, engineKey, group, selectionSuffix).map(account => account.id));
