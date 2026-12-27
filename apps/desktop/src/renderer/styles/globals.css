@@ -17,6 +17,12 @@
   initial-value: 200px;
 }
 
+@property --removed-body-scroll-bar-size {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
 @font-face {
   font-family: 'PingFang SC';
   src: local('PingFangSC-Regular');

@@ -477,7 +477,10 @@ export function parseRemoteWorktreeCreateResult(
     if (typeof meta[field] !== 'string' || !(meta[field] as string).trim()) return null;
   }
   if ((meta.sessionId as string) !== request.sessionId) return null;
-  if ((meta.baseRepo as string).trim() !== request.baseRepo.trim()) return null;
+  const sameBaseRepo = request.baseRepo.startsWith('/')
+    ? (meta.baseRepo as string) === request.baseRepo
+    : (meta.baseRepo as string).trim() === request.baseRepo.trim();
+  if (!sameBaseRepo) return null;
   if ((meta.sourceBranch as string).trim() !== request.sourceBranch.trim()) return null;
   if (typeof meta.recoveryKey !== 'string' || meta.recoveryKey !== request.recoveryKey) return null;
   return {
