@@ -16182,6 +16182,8 @@
         "threadRecent": "Messages récents du fil",
         "threadNew": "Nouveaux messages du fil",
         "replyingTo": "En réponse à « {{name}} » : {{text}}",
+        "skippedEmptyFile": "Fichier vide ignoré",
+        "skippedOversizedFile": "Fichier ignoré car il dépasse la taille maximale",
         "filesUnavailable": "Certains liens pointent vers des dossiers ou des fichiers vides ou disparus. Ces éléments n’ont pas été joints.",
         "filesOutsideWorkingDir": "Les fichiers situés hors du répertoire de travail n’ont pas été joints.",
         "modelFallback": "Le modèle par défaut n’est pas défini ou ne peut pas être utilisé ; il a été remplacé par {{model}} sur l’ordinateur d’exécution.",

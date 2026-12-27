@@ -15912,6 +15912,8 @@
         "threadRecent": "話題近言",
         "threadNew": "話題新言",
         "replyingTo": "答「{{name}}」：{{text}}",
+        "skippedEmptyFile": "檔案為空，已略",
+        "skippedOversizedFile": "檔案過大，已略",
         "filesUnavailable": "部分連結指向目錄、空檔案或已不存在的檔案，這些項目未附上。",
         "filesOutsideWorkingDir": "部分檔案不在工作目錄內，未附上。",
         "modelFallback": "預設模型未定或不可用，已改用執行之機上之 {{model}}。",

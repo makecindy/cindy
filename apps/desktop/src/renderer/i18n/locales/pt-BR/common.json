@@ -16182,6 +16182,8 @@
         "threadRecent": "Mensagens recentes do tópico",
         "threadNew": "Mensagens novas do tópico",
         "replyingTo": "Em resposta a “{{name}}”: {{text}}",
+        "skippedEmptyFile": "Arquivo vazio ignorado",
+        "skippedOversizedFile": "Arquivo ignorado por exceder o limite de tamanho",
         "filesUnavailable": "Alguns links apontam para pastas ou arquivos vazios ou que já não existem. Esses itens não foram anexados.",
         "filesOutsideWorkingDir": "Os arquivos fora do diretório de trabalho não foram anexados.",
         "modelFallback": "O modelo padrão não está definido ou não pode ser usado, então foi substituído por {{model}} no computador de execução.",

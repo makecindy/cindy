@@ -33,6 +33,8 @@ sources:
   - "apps/desktop/src/main/mcp-integrations/idleImWorktrees.ts"
   - "apps/desktop/src/renderer/components/chat/SystemCard.tsx"
   - "apps/desktop/src/main/maker-ipc/agentHandoff.ts"
+  - "apps/desktop/src/main/maker-ipc/chatExecutionSettlement.ts"
+  - "apps/desktop/src/main/maker-ipc/chatServerMediaCore.ts"
   - "apps/mobile/src/session/InlineQueueSection.tsx"
   - "apps/mobile/src/session/AutoContinueNotice.tsx"
   - "apps/mobile/app/sessions/new.tsx"
@@ -218,6 +220,8 @@ Select **×** on the card to close it; the same recap won’t come back. To turn
 ## See where a message came from
 
 In a task on desktop or mobile, select a message’s source label to open the task or group chat it came from. If the source location was saved, Cindy scrolls to the original conversation and highlights the corresponding message. Older messages without a saved location still open the source task or group chat.
+
+When a group task step finishes, Cindy skips empty files and files larger than 100 MiB. The step result lists each skipped file and the reason. Other eligible files still upload.
 
 ## Move a task to another project
 
