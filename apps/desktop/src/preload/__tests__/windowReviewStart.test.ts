@@ -166,14 +166,31 @@ it('keeps consumed handoff ambiguous after retirement or release', async () => {
 it('releases no-delivery handoff grants so more than 256 completed reviews stay within the capture cap', async () => {
   ipc.decision.mockResolvedValue(true);
   const fixture = await windowFixture(request => request.step === 'start' ? { ok: true } : true);
-  for (let index = 0; index < 260; index++) {
-    await fixture.send(fixture.click());
-    const start = [...fixture.actions].reverse().find(request => request.step === 'start') as {
+  const captureLimit = 256;
+  const base64 = Buffer.from('synthetic review material').toString('base64');
+  for (let review = 1; review <= 260; review++) {
+    const offset = fixture.actions.length;
+    const id = fixture.click();
+    if (review === 1 || review >= captureLimit - 1) {
+      await fixture.send(id);
+    } else {
+      const request = fixture.request(id);
+      await fixture.api.startReview({
+        ...request,
+        attachments: [{ ...request.attachments[0], path: undefined, base64 }],
+      });
+    }
+    const steps = fixture.actions.slice(offset);
+    expect(steps.filter(request => request.step === 'chunk')).toHaveLength(1);
+    const starts = steps.filter(request => request.step === 'start');
+    expect(starts).toHaveLength(1);
+    const start = starts[0] as {
       ticket: string; child: string; scope: { operationId: string };
     };
     expect(releaseWindowReview(start.ticket, start.scope.operationId, start.child)).toBe(true);
     expect(consumeWindowReview(start.ticket, start.scope.operationId, start.child)).toBe('never-granted');
   }
+  expect(ipc.decision).toHaveBeenCalledTimes(260);
 });
 
 it('reuses the original operation when a second click follows a lost observation', async () => {
