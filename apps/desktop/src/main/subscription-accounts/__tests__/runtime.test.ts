@@ -17,6 +17,7 @@ import { parseSubscriptionSessionAccountView } from '../../../shared/subscriptio
 import { parseClaudeOAuthUsageResponse } from '../../../shared/claudeSubscriptionUsage.js';
 import {
   NATIVE_SUBSCRIPTION_ACCOUNT,
+  PiAgent,
   resolveAgentCredentialMode,
   Session,
   AgentStartupStoppedError,
@@ -471,8 +472,9 @@ import type { DbClient } from '../../localDb/client/DbClient.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
 import * as localDbSchema from '../../localDb/schema.js';
 import { createSessionModelChoiceStore } from '../../localDb/sessionModelChoice.js';
-import { getActiveCatalog, getActiveCatalogWithClaudeModels, getActiveCatalogWithCodexModels, setActiveCatalog, setCustomProviders } from '../../maker-host/active-catalog.js';
+import { getActiveCatalog, getActiveCatalogWithClaudeModels, getActiveCatalogWithCodexModels, setActiveCatalog, setCustomProviders, setSubscriptionPoolProviders } from '../../maker-host/active-catalog.js';
 import { projectSubscriptionPoolCatalog } from '../../maker-host/subscriptionPoolCatalog.js';
+import { buildPiSubscriptionNativeProviders } from '../../maker-host/piNativeProvidersCore.js';
 import { refreshCatalogDerivedModels } from '../../maker-host/catalog-to-descriptors.js';
 import type { SessionRowSnapshot } from '../../localDb/sessionDispatchSnapshot.js';
 import { canSwitchSubscriptionAccount, captureLocalAccountSwitchGuard, isLocalSubscriptionMultiAccountTurn, prepareSubscriptionAccountFailover, readSubscriptionAccountSwitch } from '../failover.js';
@@ -1216,6 +1218,54 @@ it.each(['paused', 'missing'])('stops an unbound local Codex resume when the sel
   } as StartSessionOptions)).rejects.toThrow('No subscription account is available');
   expect(start).not.toHaveBeenCalled();
   expect(h.bindings.size).toBe(0);
+});
+
+it('reports a Pi subscription catalog miss when discovery contracts during startup', async () => {
+  const providerId = 'openai-sub-12345678';
+  const model = 'chatgpt/gpt-6.3-astra';
+  h.pools.openai = { strategy: 'order', disconnected: true, accounts: [account('first')] };
+  h.created[providerId] = { kind: 'openai', name: 'Work', account: 'first' };
+  h.placement['openai:first'] = providerId;
+  h.rpc.mockResolvedValue({ data: [{ id: 'gpt-6.3-astra' }, { id: 'gpt-6.2-sol' }], nextCursor: null });
+  setSubscriptionPoolProviders([{ id: providerId, kind: 'openai', name: 'Work' }]);
+  const catalog = (routing: boolean) => projectSubscriptionPoolCatalog(getActiveCatalog(), {
+    readPool, accountProviderId, readMergedProviderAccount, readProviderBoundAccountIds,
+    readSubscriptionPoolCodexModels, readSubscriptionPoolClaudeModels, getActiveCatalogWithCodexModels,
+    getActiveCatalogWithClaudeModels, codexAccountState: () => ({ authenticated: true }),
+  }, routing, undefined, !routing);
+  const endpoint = 'https://proxy.invalid';
+  const getState = vi.fn(async () => { throw new Error('unexpected dispatch'); });
+  const resolvePiNativeProviders = vi.fn(async () => {
+    h.modelCacheRead.mockRejectedValue(Object.assign(new Error('missing native cache'), { code: 'ENOENT' }));
+    h.rpc.mockResolvedValue({ data: [{ id: 'gpt-6.2-sol' }], nextCursor: null });
+    await refreshSubscriptionPoolCodexModels(true);
+    return buildPiSubscriptionNativeProviders(catalog(true), endpoint);
+  });
+  try {
+    await refreshSubscriptionPool(providerId);
+    await refreshSubscriptionPoolCodexModels();
+    const visible = () => catalog(false).providers.find(p => p.id === providerId)?.models.pi?.map(m => m.id);
+    expect(readSubscriptionPoolCodexModels(providerId)?.map(m => m.id)).toContain('gpt-6.3-astra');
+    expect(visible()).toContain(model);
+    const native = () => buildPiSubscriptionNativeProviders(catalog(true), endpoint).providers
+      .find(p => p.sourceProviderId === providerId)?.models.map(m => m.id);
+    expect(native()).toContain(model);
+    const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
+    const agent = withSubscriptionAccounts(new PiAgent({
+      runtimeConfig: { endpoint }, logger,
+      auth: { getState, triggerLogin: getState, logout: async () => {}, getAuthEnv: async () => ({}) },
+      binaryPath: 'pi', resolvePiNativeProviders,
+    }));
+    await expect(agent.startSession({ sessionId: 'pi-pool', workingDir: process.cwd(), providerId, model }))
+      .rejects.toMatchObject({ message: `Model '${model}' is unavailable in the current Pi catalog.` });
+    expect(resolvePiNativeProviders).toHaveBeenCalledOnce();
+    expect(visible()).toContain(model);
+    expect(native()).not.toContain(model);
+    expect(native()).toContain('chatgpt/gpt-6.2-sol');
+    expect(getState).not.toHaveBeenCalled();
+  } finally {
+    setSubscriptionPoolProviders([]);
+  }
 });
 
 it('keeps the selected created or legacy OpenAI subscription providerId for Pi sessions', async () => {
