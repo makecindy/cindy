@@ -14,6 +14,7 @@ import { buildSessionDeepLink } from './sessionDeepLink';
 import { cancelPendingWindowHide } from './mainWindowCloseBehavior';
 import { isValidGhostId } from '../shared/ghost';
 import { buildAskDeepLink, parseAskDeepLinkQuery, type DeepLinkAskPayload } from '../shared/askDeepLink';
+import { reconcileLinuxUserDesktopRegistration } from './deepLinkLinuxRegistration';
 import { registerWindowsDeepLinkName } from './deepLinkWindowsRegistration';
 import { type CindyRegion } from '@cindy/maker-shared/brand-identity';
 import { CURRENT_CINDY_REGION } from '../shared/brandRegion';
@@ -73,7 +74,7 @@ export function parseDeepLink(url: string): DeepLinkPayload | null {
   if (typeof url !== 'string') return null;
   const prefix = matchDeepLinkPrefix(url);
   const rest = prefix !== null ? url.slice(prefix.length) : null;
-  if (rest?.startsWith('group-thread/')) return parseGroupThreadLink(URL_PREFIX + rest);
+  if (rest?.startsWith('group-thread/')) return parseGroupThreadLink(url);
   if (rest !== null && /^settings-link(?:[/?#]|$)/.test(rest)) {
     const target = parseSettingsNavigationUrl(url);
     return target ? { type: 'settings-navigation', target } : null;
@@ -667,4 +668,5 @@ export function registerDeepLinkProtocol(region: CindyRegion = CURRENT_CINDY_REG
     const registered = app.setAsDefaultProtocolClient(scheme);
     if (registered) void registerWindowsDeepLinkName(scheme);
   }
+  void reconcileLinuxUserDesktopRegistration(region);
 }

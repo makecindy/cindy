@@ -551,8 +551,11 @@ describe('userMessageLinkify', () => {
 });
 
 it('links bare and labeled group replies without accepting a valid prefix of an invalid target', () => {
-  const link = 'cindy://group-thread/12345678-1234-4234-8234-123456789001/12345678-1234-4234-8234-123456789002/12345678-1234-4234-8234-123456789003';
-  expect(findLinkifyMatches(link)).toMatchObject([{ href: link }]);
-  expect(findLinkifyMatches('[reply](' + link + ')')).toMatchObject([{ href: link, label: 'reply' }]);
-  expect(findLinkifyMatches(link + '?device=other')).toEqual([]);
+  const pathPart = 'group-thread/12345678-1234-4234-8234-123456789001/12345678-1234-4234-8234-123456789002/12345678-1234-4234-8234-123456789003';
+  for (const scheme of ['cindy', 'cindycn', 'CindyCN', 'cindydev', 'xdt-maker']) {
+    const link = `${scheme}://${pathPart}`;
+    expect(findLinkifyMatches(link)).toMatchObject([{ href: link }]);
+    expect(findLinkifyMatches('[reply](' + link + ')')).toMatchObject([{ href: link, label: 'reply' }]);
+    expect(findLinkifyMatches(link + '?device=other')).toEqual([]);
+  }
 });

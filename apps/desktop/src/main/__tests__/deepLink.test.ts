@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, it, expect } from 'vitest';
 import { app, BrowserWindow } from 'electron';
 import { previewProviderImport } from '../provider-import/providerImport';
+import { reconcileLinuxUserDesktopRegistration } from '../deepLinkLinuxRegistration';
 import { registerWindowsDeepLinkName } from '../deepLinkWindowsRegistration';
 import { createWindowsDeepLinkHandoff, deepLinkRequestData } from '../windowsDeepLinkHandoff';
 import { osRegisteredDeepLinkSchemes } from '../../shared/deepLinkSchemes';
@@ -9,6 +10,7 @@ vi.mock('electron', () => ({
   app: { get isPackaged() { return false; }, focus: vi.fn(), setAsDefaultProtocolClient: vi.fn() },
   BrowserWindow: { getFocusedWindow: vi.fn(() => null) },
 }));
+vi.mock('../deepLinkLinuxRegistration', () => ({ reconcileLinuxUserDesktopRegistration: vi.fn() }));
 vi.mock('../deepLinkWindowsRegistration', () => ({ registerWindowsDeepLinkName: vi.fn() }));
 
 const logs = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }));
@@ -55,6 +57,7 @@ describe('OS deep-link registration', () => {
   beforeEach(() => {
     vi.mocked(app.setAsDefaultProtocolClient).mockReset();
     vi.mocked(registerWindowsDeepLinkName).mockReset();
+    vi.mocked(reconcileLinuxUserDesktopRegistration).mockReset();
   });
   afterEach(() => {
     vi.restoreAllMocks();
@@ -76,6 +79,7 @@ describe('OS deep-link registration', () => {
     expect([...handlers.values()]).toEqual(expectedSchemes.map(() => 'installed-client'));
     expect(app.setAsDefaultProtocolClient).not.toHaveBeenCalled();
     expect(registerWindowsDeepLinkName).not.toHaveBeenCalled();
+    expect(reconcileLinuxUserDesktopRegistration).not.toHaveBeenCalled();
   });
 
   it.each(['--smoke-test', '--no-protocol-registration'])('preserves installed handlers for %s', flag => {
@@ -86,6 +90,7 @@ describe('OS deep-link registration', () => {
       registerDeepLinkProtocol('cn');
       expect(app.setAsDefaultProtocolClient).not.toHaveBeenCalled();
       expect(registerWindowsDeepLinkName).not.toHaveBeenCalled();
+      expect(reconcileLinuxUserDesktopRegistration).not.toHaveBeenCalled();
     } finally {
       process.argv = argv;
     }
@@ -103,6 +108,7 @@ describe('OS deep-link registration', () => {
 
     expect(vi.mocked(app.setAsDefaultProtocolClient).mock.calls).toEqual(expected.map(scheme => [scheme]));
     expect(vi.mocked(registerWindowsDeepLinkName).mock.calls).toEqual(expected.map(scheme => [scheme]));
+    expect(vi.mocked(reconcileLinuxUserDesktopRegistration).mock.calls).toEqual([[region]]);
   });
 
   it('does not write a Windows display name for a scheme whose registration failed', () => {
