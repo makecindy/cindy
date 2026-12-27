@@ -5467,6 +5467,59 @@ describe('utility one-shot candidates', () => {
       }
     });
 
+    it.each([
+      { status: 403, failures: 1 },
+      { status: 503, failures: 5 },
+    ])('recovers a paused route and conversation after rejected predictions following $status', async ({ status, failures }) => {
+      vi.useFakeTimers();
+      try {
+        const core = predictionCore('desktop');
+        chainState.source = 'custom';
+        chainState.refs = chainState.refs.slice(0, 1);
+        fetchMock.mockResolvedValue(rejected(status) as never);
+        for (let i = 0; i < failures; i++) {
+          await requestUtilityText(makerMock(false), 'Title', { source: 'title', sessionId: 'desktop' });
+        }
+        expect(getAuxiliaryModelHealthSnapshot('desktop')[0]?.status).toBe('isolated');
+        vi.advanceTimersByTime(60_001);
+        fetchMock.mockResolvedValue(chatOk('第一步\n第二步') as never);
+        for (const completionRevision of [200, 300, 400]) {
+          predictionRow = { ...predictionRow, updatedAt: completionRevision, lastTurnEndedAt: completionRevision };
+          await expect(core.predict({
+            sessionId: 'desktop', agentKind: 'codex', turnGen: completionRevision / 100, completionRevision,
+          })).resolves.toEqual({ prompt: null });
+          expect(getAuxiliaryModelHealthSnapshot()[0]).toMatchObject({
+            status: completionRevision === 200 ? 'recovered' : 'monitoring', failureCount: failures,
+          });
+          expect(getAuxiliaryModelHealthSnapshot('desktop').map(row => row.status))
+            .toEqual(completionRevision === 200 ? ['recovered'] : []);
+        }
+        expect(fetchMock).toHaveBeenCalledTimes(failures + 3);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('recovers a paused automatic route even when the backup supplies the prediction', async () => {
+      vi.useFakeTimers();
+      try {
+        const core = predictionCore('bot');
+        fetchMock.mockResolvedValueOnce(rejected(403) as never).mockResolvedValueOnce(chatOk('标题') as never);
+        await requestUtilityText(makerMock(false), 'Title', { source: 'title', sessionId: 'bot' });
+        expect(getAuxiliaryModelHealthSnapshot()[0]?.status).toBe('isolated');
+        vi.advanceTimersByTime(60_001);
+        fetchMock.mockResolvedValueOnce(chatOk('第一步\n第二步') as never).mockResolvedValueOnce(chatOk('展开讲讲第一步') as never);
+        await expect(core.predict({ sessionId: 'bot', agentKind: 'codex', turnGen: 1, completionRevision: 200 }))
+          .resolves.toEqual({ prompt: '展开讲讲第一步' });
+        expect(getAuxiliaryModelHealthSnapshot()[0]).toMatchObject({
+          model: AUTO_CHAT_MODELS[0], status: 'recovered', failureCount: 1, attemptCount: 2,
+        });
+        expect(getAuxiliaryModelHealthSnapshot('bot')).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it.each(AUTO_CHAT_MODELS.flatMap((id) => [
       { id, case: 'omitted', efforts: [] as string[], discovered: undefined },
       { id, case: 'explicit []', efforts: [] as string[], discovered: [] as string[] },
