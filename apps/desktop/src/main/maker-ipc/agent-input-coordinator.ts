@@ -7578,7 +7578,6 @@ export class AgentInputCoordinator {
           break;
         }
       }
-      // Screening and the final size check can return unsent followers to the queue.
       for (const item of items) this.freshSessionInputs.delete(item);
       const reports = items.filter(requiresOrcaReportPersistence);
       const journalBatch = !!this.deps.awaitQueuePersistence && items.every(item => item.origin?.kind === 'orca')
