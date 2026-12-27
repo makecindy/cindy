@@ -1,6 +1,6 @@
 import { BrowserWindow, ipcMain } from 'electron';
 
-import type { LocalThemeWriteRequest } from '../../shared/local-themes';
+import type { LocalThemesResult, LocalThemeWriteRequest } from '../../shared/local-themes';
 import {
   assertTrustedAppRendererEvent,
   isTrustedCindyRendererWindow,
@@ -14,22 +14,34 @@ import { openLocalThemesDir, writeLocalTheme } from './writer';
 import { refreshAppearanceTheme } from '../appearance-settings-ipc';
 
 const log = createLogger('local-themes/register');
+let scanSeq = 0;
+let lastBroadcastScanSeq = 0;
 
-export async function broadcastLocalThemes(check?: () => void): Promise<void> {
+async function loadAndBroadcastLocalThemes(check?: () => void): Promise<LocalThemesResult> {
   check?.();
   try { await refreshAppearanceTheme(check); }
   catch (error) { log.warn('Selected theme appearance could not be restored:', error); }
   check?.();
+  const seq = ++scanSeq;
   const payload = await loadLocalThemes();
-  for (const window of BrowserWindow.getAllWindows()) {
-    if (!isTrustedCindyRendererWindow(window)) continue;
+  if (payload.success && seq > lastBroadcastScanSeq) {
     check?.();
-    try {
-      window.webContents.send('local-themes:changed', payload);
-    } catch (error) {
-      log.warn(`Failed to push local themes to window ${window.id}:`, error);
+    lastBroadcastScanSeq = seq;
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (!isTrustedCindyRendererWindow(window)) continue;
+      check?.();
+      try {
+        window.webContents.send('local-themes:changed', payload);
+      } catch (error) {
+        log.warn(`Failed to push local themes to window ${window.id}:`, error);
+      }
     }
   }
+  return payload;
+}
+
+export async function broadcastLocalThemes(check?: () => void): Promise<void> {
+  await loadAndBroadcastLocalThemes(check);
 }
 
 export function startOmarchyThemeSync(): void {
@@ -47,24 +59,27 @@ export function startOmarchyThemeSync(): void {
 }
 
 export function registerLocalThemesIpc(): void {
+  scanSeq = 0;
+  lastBroadcastScanSeq = 0;
   startOmarchyThemeSync();
   ipcMain.on('local-themes:list-sync', (event) => {
     event.returnValue = loadLocalThemesSync();
   });
 
-  ipcMain.handle('local-themes:list', async () => {
-    try { await refreshAppearanceTheme(); }
-    catch (error) { log.warn('Selected theme appearance could not be restored:', error); }
-    return loadLocalThemes();
+  ipcMain.handle('local-themes:list', async () => loadAndBroadcastLocalThemes());
+  ipcMain.handle('local-themes:write', async (_event, req: LocalThemeWriteRequest) => {
+    const result = await writeLocalTheme(req);
+    if (result.success) await broadcastLocalThemes();
+    return result;
   });
-  ipcMain.handle('local-themes:write', async (_event, req: LocalThemeWriteRequest) =>
-    writeLocalTheme(req));
   ipcMain.handle('local-themes:open-dir', async () => openLocalThemesDir());
   ipcMain.handle('local-themes:import', async (event) => {
     assertTrustedAppRendererEvent(event);
-    return importExternalTheme({
+    const result = await importExternalTheme({
       parentWindow: BrowserWindow.fromWebContents(event.sender),
     });
+    if (!result.canceled && result.written.length > 0) await broadcastLocalThemes();
+    return result;
   });
   ipcMain.handle('local-themes:remove', async (event, id: unknown) => {
     assertTrustedAppRendererEvent(event);
