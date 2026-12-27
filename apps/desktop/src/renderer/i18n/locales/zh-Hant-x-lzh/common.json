@@ -7960,7 +7960,7 @@
         },
         "form": {
           "workspacesCardTitle": "案與模型",
-          "workspacesCardDescription": "諸官方機器人共用此一份。案出於側欄，立案、更名、除案皆於側欄行之；於 IM 中以 /model 更之，此處亦隨之而變。",
+          "workspacesCardDescription": "諸官方機器人共用此一份。案出於側欄，立案、更名皆於側欄行之；自此除之，無礙側欄；於 IM 中以 /model 更之，此處亦隨之而變。",
           "workspacesBoundCount_one": "案 {{count}} 個",
           "workspacesBoundCount_other": "案 {{count}} 個",
           "aliasPlaceholder": "別名，如 my-server",
@@ -7973,7 +7973,26 @@
           "defaultProjectFullAccessWarning": "常例案「{{name}}」之權限為完全存取：任一群中 @ 機器人，皆將以完全存取之權於其中執行，慎之。",
           "sharedSettingsPointer": "案、模型與權限，諸官方機器人共用。",
           "sharedSettingsPointerAction": "往設之",
-          "workspacesCardDescriptionWithPlugins": "諸官方機器人與 IM 法器共用此一份。案出於側欄，立案、更名、除案皆於側欄行之；於 IM 中以 /model 更之，此處亦隨之而變。法器中逐群逐私語另設之模型與權柄，不受其擾。"
+          "workspacesCardDescriptionWithPlugins": "諸官方機器人與 IM 法器共用此一份。案出於側欄，立案、更名皆於側欄行之；自此除之，無礙側欄；於 IM 中以 /model 更之，此處亦隨之而變。法器中逐群逐私語另設之模型與權柄，不受其擾。"
+        },
+        "removeProject": {
+          "confirm": "除之",
+          "cancel": "罷",
+          "aria": "自 IM 除「{{name}}」",
+          "title": "自 IM 除「{{name}}」乎？",
+          "description": "既除，IM 中不復可擇此案以立新差事。文卷、差事與側欄之案皆存，隨時可復。",
+          "descriptionBuddy": "既除，IM 中不復可擇此案以立新差事。同伴自有之差事與自運如常，文卷亦存，隨時可復。",
+          "effectDefault": "此乃今之默認案，既除，則改以「{{chat}}」為默認。",
+          "effectChosen": "擇用此案者：{{places}}。此後新差事不復入此；復之則如故。",
+          "effectChosenMore": "擇用此案者：{{places}}，及另 {{count}} 處。此後新差事不復入此；復之則如故。",
+          "effectTasks_one": "官方機器人有 {{count}} 差事在此案中。差事皆存，然後來之訊不復續之。",
+          "effectTasks_other": "官方機器人有 {{count}} 差事在此案中。差事皆存，然後來之訊不復續之。",
+          "effectChats": "官方機器人或 IM 法器中曾獨擇此案之群與私語，須另擇他案。",
+          "ownBot": "君之 {{app}} 機器人",
+          "unnamedChat": "無名之群",
+          "removedTitle": "已除之案",
+          "restore": "復之",
+          "restoreAria": "復「{{name}}」"
         },
         "binding": {
           "copyLink": "錄連結",
@@ -7992,7 +8011,8 @@
           "saveFailed": "存之未成",
           "toggleFailed": "切換未成",
           "actionFailed": "操作未成",
-          "addProjectFailed": "增案未成"
+          "addProjectFailed": "增案未成",
+          "removeProjectFailed": "除案未成"
         },
         "loginRequired": "須先登入 {{appName}} 名籍，登入後連線將自行恢復。",
         "standbyHint": "此機另一 Cindy 例項方用 Slack 連線。闔之後，重開此開關即可接管。",
@@ -16718,6 +16738,7 @@
       "permissionDenied": "無權柄讀取或儲存此項，修復權柄後可再試。",
       "setupDeferred": "可於同伴言談中續行登門與驗證。",
       "automationInvalid": "自運之定義不能轉換，尚未建立。",
+      "backgroundServiceUnsupported": "後臺服務之時，暫不可自他應用納入同伴",
       "itemFailed": "此項未竟，可再試並覽納入詳情。",
       "chatPartial": "同伴已立，然部分資料未全存。下列各項仍須處置；其餘內容與言談皆可照常用之。",
       "imBotOwnerMissing": "未得已繫使用者之 ID，請往同伴之「傳訊之所」頁接此機器人。",

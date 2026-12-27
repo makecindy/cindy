@@ -283,7 +283,11 @@ function toHostAttachmentInput(
       return null;
     }
   }
-  const { mediaUrl, stagedPath } = resolveHostAttachmentSource(file, target.kind);
+  const source = resolveHostAttachmentSource(file, target.kind);
+  const mediaUrl = source.mediaUrl;
+  const pathFromOtherDevice = target.kind === 'remote' &&
+    Boolean(file.remoteTargetDeviceId) && file.path === file.remoteStagedPath;
+  const stagedPath = pathFromOtherDevice ? undefined : source.stagedPath;
   if (!mediaUrl && !stagedPath) return null;
   return {
     id: file.id,

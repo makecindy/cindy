@@ -8022,7 +8022,7 @@
         },
         "form": {
           "workspacesCardTitle": "Projekte und Modelle",
-          "workspacesCardDescription": "Gilt für alle offiziellen Bots gemeinsam. Die Projekte stammen aus der Seitenleiste – dort erstellst, benennst oder entfernst du sie. Änderungen über /model in einem Chat erscheinen auch hier.",
+          "workspacesCardDescription": "Gilt für alle offiziellen Bots gemeinsam. Die Projekte stammen aus der Seitenleiste – dort erstellst oder benennst du sie. Entfernen hier ändert nichts an der Seitenleiste. Änderungen über /model in einem Chat erscheinen auch hier.",
           "workspacesBoundCount_one": "{{count}} Projekt",
           "workspacesBoundCount_other": "{{count}} Projekte",
           "aliasPlaceholder": "Alias, z. B. my-server",
@@ -8035,7 +8035,26 @@
           "defaultProjectFullAccessWarning": "Das Standardprojekt „{{name}}“ hat Vollzugriff: Eine @Erwähnung aus jeder beliebigen Gruppe wird darin mit vollem Zugriff ausgeführt.",
           "sharedSettingsPointer": "Projekte, Modelle und Berechtigungen gelten für alle offiziellen Bots gemeinsam.",
           "sharedSettingsPointerAction": "Einstellungen öffnen",
-          "workspacesCardDescriptionWithPlugins": "Gilt für alle offiziellen Bots und IM-Plugins gemeinsam. Die Projekte stammen aus der Seitenleiste – dort erstellst, benennst oder entfernst du sie. Änderungen über /model in einem Chat erscheinen auch hier. Modelle und Berechtigungen, die in einem Plugin für einen einzelnen Chat geändert wurden, bleiben davon unberührt."
+          "workspacesCardDescriptionWithPlugins": "Gilt für alle offiziellen Bots und IM-Plugins gemeinsam. Die Projekte stammen aus der Seitenleiste – dort erstellst oder benennst du sie. Entfernen hier ändert nichts an der Seitenleiste. Änderungen über /model in einem Chat erscheinen auch hier. Modelle und Berechtigungen, die in einem Plugin für einen einzelnen Chat geändert wurden, bleiben davon unberührt."
+        },
+        "removeProject": {
+          "confirm": "Entfernen",
+          "cancel": "Abbrechen",
+          "aria": "{{name}} aus IM entfernen",
+          "title": "„{{name}}“ aus IM entfernen?",
+          "description": "In Messaging-Apps lässt es sich dann nicht mehr für neue Aufgaben auswählen. Dateien, Aufgaben und das Projekt in der Seitenleiste bleiben erhalten, und du kannst es jederzeit wieder hinzufügen.",
+          "descriptionBuddy": "In Messaging-Apps lässt es sich dann nicht mehr für neue Aufgaben auswählen. Die eigenen Aufgaben und Automatisierungen deines Freundes laufen weiter, seine Dateien bleiben erhalten, und du kannst es jederzeit wieder hinzufügen.",
+          "effectDefault": "Das ist das Standardprojekt. Nach dem Entfernen gilt „{{chat}}“ als Standard.",
+          "effectChosen": "Ausgewählt für: {{places}}. Neue Aufgaben nutzen es erst wieder, wenn du es wieder hinzufügst.",
+          "effectChosenMore": "Ausgewählt für: {{places}} und {{count}} weitere. Neue Aufgaben nutzen es erst wieder, wenn du es wieder hinzufügst.",
+          "effectTasks_one": "{{count}} Aufgabe eines offiziellen Bots liegt in diesem Projekt. Sie bleibt erhalten, neue Nachrichten setzen sie aber nicht fort.",
+          "effectTasks_other": "{{count}} Aufgaben offizieller Bots liegen in diesem Projekt. Sie bleiben erhalten, neue Nachrichten setzen sie aber nicht fort.",
+          "effectChats": "Chats, die es in einem offiziellen Bot oder IM-Plugin ausgewählt haben, müssen ein neues Projekt wählen.",
+          "ownBot": "dein {{app}}-Bot",
+          "unnamedChat": "Unbenannter Chat",
+          "removedTitle": "Entfernte Projekte",
+          "restore": "Wieder hinzufügen",
+          "restoreAria": "{{name}} wieder hinzufügen"
         },
         "binding": {
           "copyLink": "Link kopieren",
@@ -8054,7 +8073,8 @@
           "saveFailed": "Speichern fehlgeschlagen",
           "toggleFailed": "Umschalten fehlgeschlagen",
           "actionFailed": "Vorgang fehlgeschlagen",
-          "addProjectFailed": "Projekt konnte nicht hinzugefügt werden"
+          "addProjectFailed": "Projekt konnte nicht hinzugefügt werden",
+          "removeProjectFailed": "Projekt konnte nicht entfernt werden"
         },
         "loginRequired": "Melde dich zuerst bei deinem {{appName}}-Konto an. Die Verbindung wird nach der Anmeldung automatisch fortgesetzt.",
         "standbyHint": "Eine andere Cindy-Instanz auf diesem Computer verwendet die Slack-Verbindung. Schließe sie und aktiviere diesen Schalter erneut, um die Verbindung zu übernehmen.",
@@ -16824,6 +16844,7 @@
       "permissionDenied": "Die Berechtigung zum Lesen oder Speichern dieses Eintrags fehlt. Passe die Berechtigungen an und versuch es erneut.",
       "setupDeferred": "Setze Anmeldung und Verifizierung im Chat des Freundes fort.",
       "automationInvalid": "Die Automatisierungsdefinition konnte nicht konvertiert werden. Die Automatisierung wurde nicht erstellt.",
+      "backgroundServiceUnsupported": "Im Hintergrunddienst-Modus noch nicht verfügbar: Freunde aus anderen Apps importieren",
       "itemFailed": "Dieser Eintrag ist noch nicht fertig. Versuch es erneut oder sieh dir die Importdetails an.",
       "chatPartial": "Dein Freund wurde erstellt, aber einige Inhalte wurden nicht vollständig gespeichert. Die folgenden Einträge erfordern noch deine Aufmerksamkeit. Andere Inhalte und der Chat bleiben verfügbar.",
       "imBotOwnerMissing": "Keine Benutzer-ID des Eigentümers gefunden. Schließe die Verbindung dieses Bots auf der Seite „Messaging-Plattformen“ des Freundes ab.",
