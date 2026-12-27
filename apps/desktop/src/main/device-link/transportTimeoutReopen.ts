@@ -1,12 +1,34 @@
-import { shortDeviceRef } from '@cindy/device-link';
+import { DeviceLinkError, shortDeviceRef } from '@cindy/device-link';
 
 type Timer = ReturnType<typeof setTimeout>;
+
+const PERMANENT_TRANSPORT_TIMEOUT_REOPEN_CODES: ReadonlySet<string> = new Set([
+  'ACCESS_REVOKED',
+  'REMOTE_DISABLED',
+  'VERSION_MISMATCH',
+  'CHANNEL_NOT_ALLOWED',
+  'UNSUPPORTED_CAPABILITY',
+  'DEVICE_LINK_CONTROL_DISABLED',
+  'DEVICE_LINK_STANDBY',
+]);
+
+export function isPermanentTransportTimeoutReopenError(err: unknown): boolean {
+  const directCode = err instanceof DeviceLinkError
+    ? err.code
+    : (err !== null && typeof err === 'object' && typeof (err as { code?: unknown }).code === 'string'
+      ? (err as { code: string }).code
+      : undefined);
+  const message = err instanceof Error ? err.message : String(err);
+  const code = directCode ?? /\[([A-Z_]+)\]/.exec(message)?.[1];
+  return code !== undefined && PERMANENT_TRANSPORT_TIMEOUT_REOPEN_CODES.has(code);
+}
 
 export interface TransportTimeoutReopenDeps {
   onReset?(deviceId: string): void;
   onReopened?(deviceId: string): void;
   reopen(deviceId: string): Promise<unknown>;
   shouldAbort(deviceId: string): boolean;
+  isPermanentError?(err: unknown, deviceId: string): boolean;
   maxAttempts?: number;
   baseDelayMs?: number;
   log?: { info(msg: string): void; warn(msg: string): void };
@@ -61,7 +83,12 @@ export function createTransportTimeoutReopenLoop(
 ): TransportTimeoutReopenLoop {
   const maxAttempts = Math.max(1, deps.maxAttempts ?? DEFAULT_MAX_ATTEMPTS);
   const baseDelayMs = Math.max(0, deps.baseDelayMs ?? DEFAULT_BASE_DELAY_MS);
-  const setTimer = deps.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
+  const isPermanentError = deps.isPermanentError ?? isPermanentTransportTimeoutReopenError;
+  const setTimer = deps.setTimer ?? ((fn, ms) => {
+    const timer = setTimeout(fn, ms);
+    (timer as { unref?: () => void }).unref?.();
+    return timer;
+  });
   const clearTimer = deps.clearTimer ?? ((timer) => clearTimeout(timer));
   const entries = new Map<string, ReopenEntry>();
 
@@ -102,6 +129,17 @@ export function createTransportTimeoutReopenLoop(
       },
       (err) => {
         if (!isCurrent(deviceId, entry)) return;
+        if (deps.shouldAbort(deviceId)) {
+          finishEntry(deviceId, entry);
+          return;
+        }
+        if (isPermanentError(err, deviceId)) {
+          deps.log?.warn(
+            `transport-timeout reopen stopped for ${shortDeviceRef(deviceId)} after permanent error: ${String(err)}`,
+          );
+          finishEntry(deviceId, entry);
+          return;
+        }
         if (n >= maxAttempts) {
           deps.log?.warn(
             `transport-timeout reopen gave up for ${shortDeviceRef(deviceId)} after ${n} attempts: ${String(err)}`,
