@@ -290,6 +290,7 @@ describe('Claude Code translator is_error result guard', () => {
     'Failed to authenticate. API Error: 403 user not allowed to access model. This user can only access models=[private-model]. Tried to access claude-opus-5',
     'API Error: 403 {"error":{"type":"user_model_access_denied","message":"Access denied"}}',
     'API Error: 403 {"error":{"code":"user_model_access_denied","param":"model","message":"Access denied"}}',
+    'API Error: 400 {"type":"error","error":{"type":"invalid_request_error","message":"Access to Anthropic models is not allowed for this account."},"request_id":"fixture"}',
   ])('classifies model access denial separately from SDK authentication_failed: %s', async (message) => {
     const queue = createAsyncQueue<AgentEvent>();
     const ctx = createCtx(new UsageTracker(), 'custom-provider');
@@ -305,6 +306,20 @@ describe('Claude Code translator is_error result guard', () => {
     expect(JSON.stringify(events)).not.toContain('private-model');
     expect(events.filter((event) => event.type === 'error')).toHaveLength(1);
     expect(events.some((event) => event.type === 'done')).toBe(true);
+  });
+
+  it.each([
+    'API Error: 400 {"type":"error","error":{"type":"invalid_request_error","message":"max_tokens is too large"}}',
+    'API Error: 429 {"type":"error","error":{"type":"rate_limit_error","message":"Access to Anthropic models is not allowed for this account."}}',
+  ])('keeps other upstream rejections out of model access denial: %s', async (message) => {
+    const queue = createAsyncQueue<AgentEvent>();
+    const ctx = createCtx(new UsageTracker(), 'custom-provider');
+    translateSdkMessage({ type: 'assistant', error: 'unknown',
+      message: { content: [{ type: 'text', text: message }] } }, queue, ctx);
+    translateSdkMessage({ type: 'result', is_error: true, result: message }, queue, ctx);
+    const error = (await drain(queue)).find((event) => event.type === 'error');
+    expect(error?.data).toMatchObject({ isTerminal: true });
+    expect(error?.data).not.toMatchObject({ reason: 'user_model_access_denied' });
   });
 
   it('carries the assistant API message id into done for Vertex lag detection', async () => {

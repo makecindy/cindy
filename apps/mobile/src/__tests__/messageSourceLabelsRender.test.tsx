@@ -2325,6 +2325,28 @@ it('opens managed audio on tap and reflects the viewer states on the message car
   }
 });
 
+it('keeps the newest command images under the folded work until it is expanded', () => {
+  const urls = ['a', 'b', 'c', 'd', 'e'].map(char => `cindy-media://blobs/${char.repeat(64)}.png`);
+  const items = buildMobileMessageRenderItems([
+    { ...msg('chart-ask', 'Draw the charts', null), role: 'user' },
+    { ...msg('chart-step', { toolName: 'Bash', toolUseId: 'chart-step', input: { command: 'python draw.py' } }, null), role: 'tool_use', toolUseId: 'chart-step' },
+    { ...msg('chart-result', JSON.stringify({ text: 'saved', cindy_process_media: urls.map(url => ({ kind: 'image', url, source: 'command' })) }), null),
+      role: 'tool_result', toolUseId: 'chart-step' },
+    { ...msg('chart-reply', 'Done.', { assistantPhase: 'final_answer', turnCompleted: true }), role: 'assistant' },
+  ]);
+  const mounted = mount([], { items });
+  try {
+    const inFold = () => mounted.host.querySelectorAll('[data-testid="message.workFoldImages"] [data-testid="message.mediaPreviewButton"]').length;
+    const all = () => mounted.host.querySelectorAll('[data-testid="message.mediaPreviewButton"]').length;
+    expect([inFold(), all()]).toEqual([4, 4]);
+    act(() => mounted.host.querySelector('[data-testid="message.workGroupToggle"]')!
+      .dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    expect([inFold(), all()]).toEqual([0, 5]);
+  } finally {
+    mounted.unmount();
+  }
+});
+
 it.each([
   ['generate_image', true],
   ['Read', false],
@@ -2836,6 +2858,81 @@ it('preserves a collapsed scheduled automation request body in mobile conversati
     expect(svgText).toContain(replyText);
     expect(svgText).not.toContain('sched-daily');
     expect(svgText).not.toContain('晨间日报');
+  } finally {
+    mounted.unmount();
+    shareSelectionStore.exit();
+  }
+});
+
+it('keeps a folded plugin directive out of mobile conversation share image export', () => {
+  const text = '$art cat';
+  const history = expandGhostCommand(text, [
+    { manifest: { id: 'art', name: 'Art', command: 'art' }, enabled: true },
+  ]);
+  const rawMessages: RemoteMessage[] = [msg('artifact-share-1', history, null)];
+  const items = buildMobileMessageRenderItems(rawMessages, { isSessionStreaming: false });
+  const shareColors: ConversationShareWebViewColors = {
+    background: palettes.light.surface,
+    border: palettes.light.border,
+    codeSurface: palettes.light.chatCodeSurface,
+    dark: false,
+    inlineCode: palettes.light.chatInlineCodeText,
+    surfaceChip: palettes.light.surfaceChip,
+    surfaceElevated: palettes.light.surfaceElevated,
+    syntax: {
+      comment: palettes.light.syntaxComment,
+      function: palettes.light.syntaxFunction,
+      keyword: palettes.light.syntaxKeyword,
+      number: palettes.light.syntaxNumber,
+      property: palettes.light.syntaxProperty,
+      string: palettes.light.syntaxString,
+    },
+    textPrimary: palettes.light.textPrimary,
+    textSecondary: palettes.light.textSecondary,
+    textTertiary: palettes.light.textTertiary,
+  };
+  shareSelectionStore.enter('s');
+  const mounted = mount(rawMessages, { shareSelectionActive: true });
+  try {
+    expect(mounted.host.textContent).toContain(text);
+    expect(mounted.host.textContent).not.toContain('ghost_call');
+
+    const checkbox = mounted.host.querySelector<HTMLElement>('[data-testid="session.shareImage.checkbox.artifact-share-1"]');
+    expect(checkbox).not.toBeNull();
+    act(() => checkbox!.click());
+
+    const shareMessages = collectConversationShareMessages(items, () => false);
+    expect(shareMessages).toHaveLength(1);
+    const allShareableIds = shareMessages.map((message) => message.clientId);
+    const selectedMessages = shareSelectionStore
+      .getSelectedIdsInOrder(allShareableIds)
+      .map((clientId) => shareMessages.find((message) => message.clientId === clientId))
+      .filter((message): message is NonNullable<typeof message> => message !== undefined);
+
+    expect(selectedMessages).toHaveLength(1);
+    expect(selectedMessages[0]?.body).toBe(text);
+    expect(JSON.stringify(selectedMessages)).not.toContain('ghost_call');
+
+    const html = buildConversationShareHtml({
+      allShareableIds,
+      colors: shareColors,
+      contentWidth: 390,
+      selectedMessages,
+    });
+    expect(html).toContain(text);
+    expect(html).not.toContain('ghost_call');
+
+    const svgLayout = buildConversationShareSvgLayout({
+      allShareableIds,
+      colors: shareColors,
+      messages: selectedMessages,
+      width: 390,
+    });
+    const svgText = svgLayout.bubbles
+      .flatMap((bubble) => bubble.textBlocks.flatMap((block) => block.lines))
+      .join('');
+    expect(svgText).toContain(text);
+    expect(svgText).not.toContain('ghost_call');
   } finally {
     mounted.unmount();
     shareSelectionStore.exit();

@@ -30,6 +30,7 @@ const mockState = vi.hoisted(() => ({
     _sessionInstanceId: string | undefined,
   ) => ({ ok: true as const })),
   capturedProvidersConfig: null as null | Record<string, unknown>,
+  capturedBreakerConfig: null as null | { limits?: { maxDelegationDepth?: number | (() => number) } },
   afterSelectCompanion: null as null | (() => void),
   invitationSession: null as null | { instanceId: string; stablePermissionModeState: { mode: string; generation: number } },
   invitationInput: null as null | { key: string; boundary: string; ownerInput?: boolean; accountScoped?: boolean; permission: { isCurrent(): boolean; planModeEnabled: boolean; permissionMode: string } },
@@ -87,7 +88,10 @@ vi.mock('@cindy/mcps', async (importOriginal) => {
   return {
     resolveLiziMcpSessionContext: actual.resolveLiziMcpSessionContext,
     createSendToSessionCreateDeduplicator: actual.createSendToSessionCreateDeduplicator,
-    createSendToSessionCreateBreaker: actual.createSendToSessionCreateBreaker,
+    createSendToSessionCreateBreaker: vi.fn((options: Record<string, unknown>) => {
+      mockState.capturedBreakerConfig = options as { limits?: { maxDelegationDepth?: number | (() => number) } };
+      return actual.createSendToSessionCreateBreaker(options as never);
+    }),
     setSessionPathAuthorizer: vi.fn(),
     createLiziMcpProviders: vi.fn((config: Record<string, unknown>) => {
       mockState.capturedProvidersConfig = config;
@@ -1578,5 +1582,90 @@ it('orca.readReport enforces collab service wrap, restricted-surface check, and 
     commitVolatileAppSession('signed-out');
     userData.mockRestore();
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it('reads max delegation depth dynamically from agent resource settings for desktop creates', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-provider-breaker-'));
+  let previous: string | null = null;
+  try {
+    previous = userDataPath.getUserDataDir();
+  } catch {}
+  userDataPath.configureUserDataDir(root);
+  try {
+    createDesktopMcpProviders({
+      botCapabilities,
+      getMakerMemoryManager: vi.fn(),
+      lspPool: {} as never,
+      pluginRegistry: { isEnabled: () => false, getPlugins: () => [] } as never,
+      invokeRemote: vi.fn(),
+    });
+    const readDepth = mockState.capturedBreakerConfig?.limits?.maxDelegationDepth;
+    expect(typeof readDepth).toBe('function');
+    const depth = readDepth as () => number;
+    const settingsFile = path.join(root, 'agent-resource-settings.json');
+    let stampSeconds = Math.floor(Date.now() / 1000) + 5;
+    const writeSettings = (value: unknown) => {
+      fs.writeFileSync(settingsFile, JSON.stringify(value));
+      const stamp = new Date(stampSeconds++ * 1000);
+      fs.utimesSync(settingsFile, stamp, stamp);
+    };
+    expect(depth()).toBe(4);
+    writeSettings({ maxDelegationDepth: 7 });
+    expect(depth()).toBe(7);
+    writeSettings({ maxDelegationDepth: 0 });
+    expect(depth()).toBe(0);
+    writeSettings({ maxDelegationDepth: 'invalid' });
+    expect(depth()).toBe(4);
+  } finally {
+    if (previous) userDataPath.configureUserDataDir(previous);
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it('detects live WeChat companion turns in Desktop scheduler.isWechatCaller without vendorOptions', () => {
+  createDesktopMcpProviders({
+    botCapabilities,
+    getMakerMemoryManager: vi.fn(),
+    lspPool: {} as never,
+    pluginRegistry: { isEnabled: () => true, getPlugins: () => [] } as never,
+    invokeRemote: vi.fn(),
+  });
+  const scheduler = mockState.capturedProvidersConfig?.scheduler as
+    | { isWechatCaller?: (ctx: { agentKind: string; workingDir: string; sessionId?: string; sessionInstanceId?: string }) => boolean }
+    | undefined;
+  expect(scheduler?.isWechatCaller).toBeTypeOf('function');
+  const prevSession = mockState.invitationSession;
+  mockState.invitationSession = { instanceId: 'inst-live', stablePermissionModeState: { mode: 'auto', generation: 1 } };
+  const release = beginChannelToolScope({
+    sessionId: 'canonical-bot',
+    sessionInstanceId: 'inst-live',
+    scope: {
+      channel: 'wechat',
+      botId: 'bot-1',
+      laneUserId: 'wx-peer',
+      chatId: 'wx-peer',
+      chatKind: 'direct',
+      requesterIsOwner: true,
+      companion: true,
+    },
+  });
+  try {
+    expect(scheduler!.isWechatCaller!({
+      agentKind: 'claude-code', workingDir: '/tmp', sessionId: 'canonical-bot', sessionInstanceId: 'inst-live',
+    })).toBe(true);
+    expect(scheduler!.isWechatCaller!({
+      agentKind: 'claude-code', workingDir: '/tmp', sessionId: 'canonical-bot',
+    })).toBe(true);
+    expect(scheduler!.isWechatCaller!({
+      agentKind: 'claude-code', workingDir: '/tmp', sessionId: 'canonical-bot', sessionInstanceId: 'inst-stale',
+    })).toBe(false);
+    release();
+    expect(scheduler!.isWechatCaller!({
+      agentKind: 'claude-code', workingDir: '/tmp', sessionId: 'canonical-bot', sessionInstanceId: 'inst-live',
+    })).toBe(false);
+  } finally {
+    release();
+    mockState.invitationSession = prevSession;
   }
 });

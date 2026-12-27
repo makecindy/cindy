@@ -44,23 +44,51 @@ export async function uploadAgentNetMedia(size: number, contentType: string, rea
       id: result.id, headerSha256: result.headerSha256, contentType }), size, contentType, sha256: result.sha256 };
   } catch (error) { await route.api.request('DELETE', '/media/' + result.id, undefined, { signal: AbortSignal.timeout(3000) }).catch(() => undefined); throw error; }
 }
+function waitForMediaClient(signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', abort);
+      resolve();
+    }, 250);
+    function abort() {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    }
+    signal?.addEventListener('abort', abort, { once: true });
+  });
+}
 function apiFor(key: AgentNetMediaKey) {
   const caller = agentNetMediaDestination() ?? getDeviceLinkInvokeContext()?.controllerDeviceId;
   const scoped = agentNetSharingMediaClient(key.slot, key.networkId, caller, key.sharedTask?.sharedTaskId)
     ?? (key.sharedTask ? null : linkedProviderShareMediaClient(key.slot, key.networkId, caller));
   if (!scoped && (key.sharedTask || isScopedPeer(caller))) throw new Error('AGENT_NET_MEDIA_SCOPE_MISMATCH');
   const api = scoped ?? agentNetClientForMediaSlot(key.slot, key.networkId);
+  if (!api && !key.grantId) return null;
   if (!api || (api.delegation && api.delegation.id !== key.grantId)) throw new Error('AGENT_NET_MEDIA_SOURCE_UNAVAILABLE');
   return { api, ...(scoped ? { binding: agentNetMediaBinding(key.slot) } : {}) };
 }
 export async function openAgentNetMedia(key: string, range?: string, signal?: AbortSignal, onByteProgress?: (bytes: number) => void): Promise<Response> {
   const parsed = parseAgentNetMediaKey(key); if (!parsed) throw new Error('INVALID_MEDIA_KEY');
-  const { api, binding } = apiFor(parsed);
-  return openEncryptedMedia(api, parsed.id, parsed.headerSha256, range, parsed.contentType, { signal, assertCurrent: currentGuard(), binding, onByteProgress });
+  const assertCurrent = currentGuard();
+  signal?.throwIfAborted();
+  assertCurrent();
+  let source = apiFor(parsed);
+  if (!source) {
+    await waitForMediaClient(signal);
+    signal?.throwIfAborted();
+    assertCurrent();
+    source = apiFor(parsed);
+    if (!source || source.binding) throw new Error('AGENT_NET_MEDIA_SOURCE_UNAVAILABLE');
+  }
+  const { api, binding } = source;
+  return openEncryptedMedia(api, parsed.id, parsed.headerSha256, range, parsed.contentType, { signal, assertCurrent, binding, onByteProgress });
 }
 export async function removeAgentNetMedia(key: string): Promise<void> {
   const parsed = parseAgentNetMediaKey(key); if (!parsed) throw new Error('INVALID_MEDIA_KEY');
-  await apiFor(parsed).api.request('DELETE', '/media/' + parsed.id, undefined, { signal: AbortSignal.timeout(3000) });
+  const source = apiFor(parsed);
+  if (!source) throw new Error('AGENT_NET_MEDIA_SOURCE_UNAVAILABLE');
+  await source.api.request('DELETE', '/media/' + parsed.id, undefined, { signal: AbortSignal.timeout(3000) });
 }
 export function installAgentNetMediaRouting(): void {
   installAgentNetMediaBackend({ guard: () => currentGuard(), available: () => !!encryptedMediaUploadTarget(), cacheScope: agentNetMediaScope,

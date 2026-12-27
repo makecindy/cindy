@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 type Handlers = Record<string, (...args: any[]) => any>;
 type FakeGesture = { kind: string; enabled: boolean; handlers: Handlers; blocks: FakeGesture[] };
 
-const harness = vi.hoisted(() => ({ created: [] as FakeGesture[], scroll: {} as Record<string, any> }));
+const harness = vi.hoisted(() => ({ created: [] as FakeGesture[], scroll: {} as Record<string, any>, styles: [] as Array<{ tag: string; style: unknown }> }));
 
 vi.mock('@/platform/gestureHandler', async () => {
   const React = await import('react');
@@ -32,8 +32,9 @@ vi.mock('@/platform/gestureHandler', async () => {
 });
 vi.mock('react-native', async () => {
   const React = await import('react');
-  const host = (tag: string) => ({ children, testID, onLayout, onContentSizeChange, horizontal }: any) => {
-    if (horizontal) harness.scroll = { onLayout, onContentSizeChange };
+  const host = (tag: string) => ({ children, testID, onLayout, onContentSizeChange, horizontal, style }: any) => {
+    harness.styles.push({ tag, style });
+    if (horizontal) harness.scroll = { onLayout, onContentSizeChange, style };
     return React.createElement(tag, { 'data-testid': testID }, children);
   };
   return {
@@ -63,7 +64,7 @@ vi.mock('lucide-react-native', () => {
 });
 vi.mock('react-i18next', async importOriginal => ({ ...await importOriginal<typeof import('react-i18next')>(), useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) }));
-vi.mock('@cindy/maker-shared/botGroupChat', () => ({ stripBotGroupAttachmentLinks: (text: string) => text }));
+vi.mock('@cindy/maker-shared/botGroupChat', () => ({ botGroupSelectionQuoteDisplayText: (text: string) => text, stripBotGroupAttachmentLinks: (text: string) => text }));
 vi.mock('@/components/AppText', () => ({ Text: () => null }));
 vi.mock('@/components/ChatReplyIcon', () => ({ ChatReplyIcon: () => null }));
 vi.mock('@/hooks/useReduceMotion', () => ({ getCachedReduceMotionEnabled: () => true, useReduceMotionEnabled: () => true }));
@@ -81,6 +82,7 @@ vi.mock('@/session/MarkdownSelectableText', () => ({ MarkdownSelectableText: () 
 vi.mock('@/session/messageActions', () => ({ copyMessageText: async () => 'copied' }));
 vi.mock('@/session/useLiquidGlassAvailable', () => ({ useLiquidGlassAvailable: () => false }));
 
+import { Platform } from 'react-native';
 import { BotGroupSwipeToReply } from '@/session/BotGroupMessageGestures';
 import { HorizontalSwipeScrollBlock, hasHorizontalOverflow } from '@/session/horizontalSwipeClaim';
 
@@ -91,6 +93,7 @@ beforeEach(() => {
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
   harness.created.length = 0;
   harness.scroll = {};
+  harness.styles.length = 0;
   host = document.createElement('div');
   root = createRoot(host);
 });
@@ -182,4 +185,52 @@ it('treats only content wider than the viewport by more than a pixel as overflow
   expect(hasHorizontalOverflow(0, 500)).toBe(false);
   expect(hasHorizontalOverflow(300, 300.5)).toBe(false);
   expect(hasHorizontalOverflow(300, 302)).toBe(true);
+});
+
+it('pins both wrapper and horizontal scroll view to full width on android', () => {
+  const previousOs = Platform.OS;
+  Platform.OS = 'android';
+  try {
+    act(() => root.render(
+      <HorizontalSwipeScrollBlock
+        scrollStyle={{ maxWidth: '100%' }}
+        scrollTestID="wide-table"
+        style={{ maxWidth: '100%' }}
+      >
+        <span>表格</span>
+      </HorizontalSwipeScrollBlock>,
+    ));
+    const outerEntry = harness.styles.find(entry => entry.tag === 'div');
+    const scrollEntry = harness.styles.find(entry => entry.tag === 'section');
+    expect(outerEntry?.style).toEqual([
+      { alignSelf: 'stretch', maxWidth: '100%', width: '100%' },
+      { maxWidth: '100%' },
+    ]);
+    expect(scrollEntry?.style).toEqual([
+      { alignSelf: 'stretch', maxWidth: '100%', width: '100%' },
+      { maxWidth: '100%' },
+    ]);
+  } finally {
+    Platform.OS = previousOs;
+  }
+});
+
+it('leaves horizontal scroll styles untouched outside android', () => {
+  const previousOs = Platform.OS;
+  Platform.OS = 'ios';
+  try {
+    const outerStyle = { maxWidth: '100%' as const };
+    const scrollStyle = { maxWidth: '100%' as const };
+    act(() => root.render(
+      <HorizontalSwipeScrollBlock scrollStyle={scrollStyle} scrollTestID="wide-table" style={outerStyle}>
+        <span>表格</span>
+      </HorizontalSwipeScrollBlock>,
+    ));
+    const outerEntry = harness.styles.find(entry => entry.tag === 'div');
+    const scrollEntry = harness.styles.find(entry => entry.tag === 'section');
+    expect(outerEntry?.style).toBe(outerStyle);
+    expect(scrollEntry?.style).toBe(scrollStyle);
+  } finally {
+    Platform.OS = previousOs;
+  }
 });

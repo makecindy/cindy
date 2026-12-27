@@ -230,6 +230,11 @@ async function hydrateForScope(
   return promise;
 }
 
+function isEntryUnavailableError(error: unknown): boolean {
+  if (!error || typeof error !== 'object' || !('status' in error)) return false;
+  return error.status === 403 || error.status === 404;
+}
+
 async function refreshForScope(
   apiFetch: CloudComputerApiFetch,
   scope: CloudComputerScope,
@@ -243,13 +248,13 @@ async function refreshForScope(
   const generation = storeGeneration;
   const owner = authOwnerGeneration.getMobileAuthOwner();
   const controller = new AbortController();
+  const isCurrent = () =>
+    !controller.signal.aborted &&
+    storeGeneration === generation &&
+    authOwnerGeneration.isMobileAuthOwnerCurrent(owner) &&
+    getActiveMobileSessionRealm() === scope.realm;
   const check = () => {
-    if (
-      controller.signal.aborted ||
-      storeGeneration !== generation ||
-      !authOwnerGeneration.isMobileAuthOwnerCurrent(owner) ||
-      getActiveMobileSessionRealm() !== scope.realm
-    ) {
+    if (!isCurrent()) {
       throw new Error('OWNER_CHANGED');
     }
   };
@@ -269,7 +274,13 @@ async function refreshForScope(
       writeCachedEntry(scope.key, next, 'network');
       void persistEntry(scope, next, generation, owner);
       return next;
-    } catch {
+    } catch (error) {
+      if (isCurrent() && isEntryUnavailableError(error)) {
+        hydratedScopeKey = scope.key;
+        writeCachedEntry(scope.key, null, 'network');
+        void persistEntry(scope, null, generation, owner);
+        return null;
+      }
       return readCachedEntryForScope(scope.key);
     } finally {
       if (inflight?.controller === controller) inflight = null;

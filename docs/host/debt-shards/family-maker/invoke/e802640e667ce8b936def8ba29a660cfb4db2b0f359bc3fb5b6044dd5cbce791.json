@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:withdraw-failed-agent-switch",
+  "row": "| `maker:withdraw-failed-agent-switch` | invoke | B（可信桌面窗口撤销本机失败的待切换意图，不改生效路由或输入队列） | 两次快照都未注册（按需注册或未走到） | 0 | `maker-ipc/register.ts` |",
+  "retiredDebt": false
+}

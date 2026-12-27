@@ -1,5 +1,13 @@
 import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
 
+const count = { type: 'number', integer: true } as const;
+export const botRotationSchema = {
+  type: 'object', properties: {
+    softMessages: count, hardMessages: count, softBytes: count, hardBytes: count,
+    idleMinutes: count, intervalMinutes: count, contextTokens: { ...count, optional: true },
+  },
+} as const satisfies HostIpcSchema;
+
 const limits = {
   workerSoftLimit: { type: 'number' },
   workerHardLimit: { type: 'number' },
@@ -15,6 +23,7 @@ export const MAKER_COLLABORATION_SETTINGS_IPC: readonly HostIpcEntry[] = [{
   params: [],
   result: { type: 'object', properties: {
     ...limits,
+    botRotation: { ...botRotationSchema, optional: true },
     remoteWorkerModel: { type: 'object', optional: true, properties: {
       agent: { type: 'string', enum: ['codex', 'claude-code', 'pi', 'acp'] },
       model: { type: 'string', nonBlank: true, maxLength: 512 },

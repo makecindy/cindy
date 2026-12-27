@@ -111,7 +111,15 @@ test('the share command composition stays dormant: no production importer and no
   const users = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') &&
     /provider-share-command|createHostProviderShareCommand/.test(fs.readFileSync(path.join(root, file), 'utf8')));
-  assert.deepEqual(users.sort(), ['provider-share-command.ts', 'provider-share-session-hooks.ts'].map(file => path.join('assembly', file)));
+  const typeOnly: Record<string, string> = {
+    [path.join('assembly', 'provider-share-local-ports.ts')]: "import type { wireHostShares } from './provider-share-command.js';",
+    [path.join('assembly', 'provider-share-local-domain.ts')]: "import type { HostProviderShareCommand, wireHostShares } from './provider-share-command.js';",
+    [path.join('assembly', 'provider-share-session-hooks.ts')]: "import type { HostProviderShareCommand, HostProviderShareCommandDeps } from './provider-share-command.js';",
+  };
+  assert.deepEqual(users.sort(), [path.join('assembly', 'provider-share-command.ts'), ...Object.keys(typeOnly)].sort());
+  for (const [file, line] of Object.entries(typeOnly)) {
+    assert.deepEqual(fs.readFileSync(path.join(root, file), 'utf8').split(/\r?\n/).filter(row => /provider-share-command|createHostProviderShareCommand/.test(row)), [line]);
+  }
   assert.equal(findHostIpcEntry('provider-share:command'), undefined);
   const cores = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') &&

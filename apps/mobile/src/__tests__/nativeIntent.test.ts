@@ -193,12 +193,40 @@ describe('mobile native deep-link redirects', () => {
     expect(getChatInviteIntent()?.link).toBe(`cindy://chat-invite/${invitation}`);
   });
 
-  it('keeps the invitation out of router state, survives login, and clears on an account change', () => {
+  it('keeps the invitation out of router state, survives the first login, and clears on an account change', () => {
     expect(redirectSystemPath({ path: incoming, initial: true })).toBe('/shared-session');
     expect(getPendingSharedTaskInvitationIntent()).toMatchObject({ invitation, server: 'https://relay.example.test' });
+    invalidateMobileAuthOwnerForSwitch();
     setMobileAuthOwner('first');
     expect(getPendingSharedTaskInvitationIntent()).not.toBeNull();
     invalidateMobileAuthOwnerForSwitch();
+    expect(getPendingSharedTaskInvitationIntent()).toBeNull();
+  });
+
+  it('keeps the invitation when the first login fails, without extending its expiry', () => {
+    redirectSystemPath({ path: incoming, initial: true });
+    vi.advanceTimersByTime(10 * 60_000);
+    invalidateMobileAuthOwnerForSwitch();
+    setMobileAuthOwner(null);
+    invalidateMobileAuthOwnerForSwitch();
+    setMobileAuthOwner('first');
+    vi.advanceTimersByTime(5 * 60_000 - 1);
+    expect(getPendingSharedTaskInvitationIntent()).toMatchObject({ invitation });
+    vi.advanceTimersByTime(1);
+    expect(getPendingSharedTaskInvitationIntent()).toBeNull();
+  });
+
+  it.each([
+    ['switches to another account', () => undefined, 'second'],
+    ['signs out before another account signs in', () => setMobileAuthOwner(null), 'second'],
+    ['fails to switch and returns to the same account', () => undefined, 'first'],
+  ])('drops an invitation received while signed in when the user %s', (_label, leave, next) => {
+    setMobileAuthOwner('first');
+    redirectSystemPath({ path: incoming, initial: false });
+    expect(getPendingSharedTaskInvitationIntent()).toMatchObject({ invitation });
+    leave();
+    invalidateMobileAuthOwnerForSwitch();
+    setMobileAuthOwner(next);
     expect(getPendingSharedTaskInvitationIntent()).toBeNull();
   });
 

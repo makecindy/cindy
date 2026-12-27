@@ -6,6 +6,8 @@ const entries = [
   ['maker:companion-cloud:flush', '当前主力按 botId 刷写源伙伴副本', 'apps/host/src/agent/companion-runtime.ts:937'],
   ['git-review:remote-op', '受控设备按原连接、会话可见性及本地或 SSH 工作区提交只读审阅结果',
     'apps/host/src/assembly/device-git-review.ts:91', 'git-review/device-op.ts'],
+  ['file-browser:remote-op', '受控设备按原连接、会话可见性和停写状态读写本机工作区文件，访客只到被共享的工作区',
+    'apps/host/src/assembly/device-file-browser.ts:30', 'file-browser/device-op.ts'],
   ['maker:composer-draft:get', '设备端按 sessionKey 读取当前账号的草稿和修订', 'apps/host/src/device-link.ts:727'],
 ];
 
@@ -131,6 +133,27 @@ export function checkDeviceInvokeOwnership(ts, rows, readSource, protocol, allow
     && call(transport, 'receipts.set', ['result', 'entry']) && call(transport, 'receipt.valid', [])
     && call(transport, 'client.sendInvokeResult', ['peer', 'id', 'payload', '{ isAuthorized, revokedPayload: denied }', 'legacy'])
     && call(read, 'handleGitReviewRemoteOp') && call(read, 'isGitReviewReadOp', ['args?.op'])) connected.add(review);
+
+  const fileOp = protocol.FILE_BROWSER_REMOTE_OP_CHANNEL;
+  const fileInstaller = declaration('apps/host/src/assembly/device-file-browser.ts', 'registerDeviceFileBrowser');
+  const fileCore = declaration('apps/host/src/agent/deviceFileBrowserCore.ts', 'createDeviceFileBrowser');
+  const fileMount = variable(device, 'deviceFiles');
+  const filePorts = fileMount?.arguments?.[0];
+  const serve = first(fileCore, node => ts.isFunctionDeclaration(node) && node.name?.text === 'invoke');
+  if (routed && fileMount?.expression?.getText() === 'registerDeviceFileBrowser'
+    && prop(filePorts, 'registry')?.getText() === 'registry'
+    && prop(filePorts, 'hostWriteRefusal')?.initializer?.getText() === 'deps.businessWriteHold'
+    && prop(filePorts, 'assertWritable')?.initializer?.getText() === 'refuseWhileHeld'
+    && prop(options, 'businessWriteHold')?.initializer?.getText() === 'hostWriteRefusal'
+    && call(worktrees, 'wireDeviceFileSource', ['ports'])
+    && call(device, 'createDeviceHistoryQuery')?.arguments[0]?.getText() === 'deviceFiles.transport(client)'
+    && call(device, 'deviceFiles.admit')?.arguments[1]?.getText() === 'channel' && call(device, 'deviceFiles.dispose', [])
+    && registration(fileInstaller, 'registry.register', fileOp)?.getText() === 'files.invoke'
+    && call(fileInstaller, 'setTopicsSubscribedListener', ['files.subscribed'])
+    && call(fileInstaller, 'setTopicsReleasedListener', ['files.released'])
+    && call(fileCore, 'captureArrival', ['ports', 'peer']) && call(serve, 'arrival.assertWritable', [])
+    && call(serve, 'assertSharedTaskWorkdir', ['shared', 'input.workdir', 'operation'])
+    && call(serve, 'assertReachable') && call(serve, 'runLocalFileOp')) connected.add(fileOp);
 
   const draft = protocol.COMPOSER_DRAFT_GET_CHANNEL;
   const get = declaration('apps/host/src/agent/composer-drafts.ts', 'getHostComposerDraft');

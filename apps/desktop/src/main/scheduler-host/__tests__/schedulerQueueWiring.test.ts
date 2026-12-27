@@ -86,6 +86,7 @@ vi.mock('../../model-groups/sessionStart.desktop.js', () => ({
   modelGroupSessionStart: { prepare: async () => null, canRoute: async () => false, exists: async () => false },
   resolveDesktopBoundScheduleModelGroup: vi.fn(async () => ({ kind: 'missing' as const })),
   commitDesktopBoundScheduleModelGroupDecision: vi.fn(),
+  findDesktopModelGroupLocationName: vi.fn(() => null),
 }));
 
 import { resetScheduler, startScheduler } from '../index.desktop';

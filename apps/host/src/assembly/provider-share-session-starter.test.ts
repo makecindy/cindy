@@ -11,6 +11,7 @@ import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { providerGroupMemberKey } from '../../../desktop/src/shared/providerGroup.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createProviderGroupDeviceDispatch } from '../agent/wave4/providerGroup/deviceDispatchCore.js';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
 import {
   CROSS_SHARE,
   LEASE_MS,
@@ -62,7 +63,7 @@ function decodeOpenPayload(
 }
 
 function setupJoint(
-  t: TestContext,
+  context: TestContext,
   options: {
     executorDevice?: string;
     extraExecutors?: string[];
@@ -71,6 +72,7 @@ function setupJoint(
     holdFirstSend?: boolean;
   } = {},
 ) {
+  const t = lifoCleanup(context);
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'share-session-starter-')));
   const workDir = path.join(root, 'work');
   const appDataDir = path.join(root, 'appdata');
@@ -342,7 +344,9 @@ test('share session starter stays dormant with zero production importers and no 
     /provider-share-session-starter|providerShareSessionStarterCore|createHostShareSessionStarter|createProviderShareSessionStarterCore/.test(
       fs.readFileSync(path.join(root, file), 'utf8')));
   assert.deepEqual(files.sort(), [
+    'agent/wave4/providerGroup/shareOutboundCore.ts',
     'agent/wave4/providerShareSessionStarterCore.ts',
+    'assembly/provider-group-share-outbound.ts',
     'assembly/provider-share-session-starter.ts',
   ].map(file => path.normalize(file)));
   for (const file of files) {

@@ -271,6 +271,23 @@ export async function probePiProvider(options: PiProviderTransportOptions, signa
   }).result();
 }
 
+const LUNA_CHAT_MODEL_ID_RE = /(^|[/.])gpt-6-luna(?:\[1m\])?$/i;
+
+export function lunaChatToolPayload(payload: unknown, model: { api?: string; id?: string }): unknown {
+  if (model.api !== 'openai-completions' || !payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return payload;
+  }
+  const body = payload as Record<string, unknown>;
+  if (!Array.isArray(body.tools) || typeof body.reasoning_effort !== 'string'
+      || !body.reasoning_effort || body.reasoning_effort === 'none') return payload;
+  const id = typeof body.model === 'string' ? body.model : model.id;
+  if (typeof id !== 'string' || !LUNA_CHAT_MODEL_ID_RE.test(id)
+      || !body.tools.some(tool => tool && typeof tool === 'object' && (tool as { type?: unknown }).type === 'function')) {
+    return payload;
+  }
+  return { ...body, reasoning_effort: 'none' };
+}
+
 export function createPiProviderFetch(options: PiProviderTransportOptions): typeof fetch {
   return async (_url, init) => {
     const request = JSON.parse(String(init?.body)) as ResponsesRequest;
@@ -379,12 +396,14 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
     const sessionId = nativeBridgeSessionId(init);
     const addPriorityTier = options.row.supportsFastMode === true && request.service_tier === 'priority' &&
       ['openai-responses', 'azure-openai-responses', 'openai-completions'].includes(model.api);
-    const onPayload = options.onPayload || addPriorityTier
+    const lunaChatCandidate = model.api === 'openai-completions' && LUNA_CHAT_MODEL_ID_RE.test(model.id);
+    const onPayload = options.onPayload || addPriorityTier || lunaChatCandidate
       ? (payload: unknown) => {
         const transformed = options.onPayload ? options.onPayload(payload) : payload;
-        return addPriorityTier && transformed && typeof transformed === 'object' && !Array.isArray(transformed)
+        const withTier = addPriorityTier && transformed && typeof transformed === 'object' && !Array.isArray(transformed)
           ? { ...transformed, service_tier: 'priority' }
           : transformed;
+        return lunaChatToolPayload(withTier, model);
       }
       : undefined;
     const routeHeaders = withOpenCodeGoSessionHeader(withProviderAppAttribution(model.baseUrl, options.headers), {
