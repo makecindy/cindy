@@ -99,6 +99,7 @@ import { createDesktopInputShellGuardEvaluator } from '../../../desktop/src/main
 import { createMacosHeadlessChromeShellGuardEvaluator } from '../../../desktop/src/main/maker-host/claude-hooks/macos-headless-chrome-shell-guard-hook.js';
 import { readAgentResourceSettings } from '../../../desktop/src/main/maker-host/agent-resource-settings-store.js';
 import { createCommandConcurrencyGate } from '../../../desktop/src/main/maker-host/command-concurrency-gate.js';
+import { heavyCommandLimit } from '../../../desktop/src/main/maker-host/cpu-pressure.js';
 import { captureKnownFileBefore, noteOpaqueTurnChange, recordKnownFilePreimage } from '../../../desktop/src/main/turn-change-set/store.js';
 import { isCurrentCodexImport, readCodexHistoryHasProductPrompt, writeCodexHistoryHasProductPrompt } from '../../../desktop/src/main/maker-host/session-storage.js';
 import { buildPiRuntimeConfig, claudeUpstreamEndpoint, createAgentRuntimeConfigs } from '../../../desktop/src/main/maker-host/runtimeConfigsCore.js';
@@ -718,7 +719,10 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
   }) : null;
   const piModelResolvers = createPiModelResolvers({ getCatalog: getActiveCatalog, resolveContextProviderId: resolveModelContextProviderId });
   const commandConcurrencyGate = createCommandConcurrencyGate({
-    readMaxConcurrent: () => readAgentResourceSettings().maxConcurrentCommands,
+    readMaxConcurrent: () => {
+      const { maxConcurrentCommands: total, capToolchainThreads } = readAgentResourceSettings();
+      return { total, heavy: heavyCommandLimit(total, capToolchainThreads) };
+    },
     log: LOGGER.child('command-gate'),
   });
   const claudeCommandGate: ClaudeCommandGateAdapter = {
