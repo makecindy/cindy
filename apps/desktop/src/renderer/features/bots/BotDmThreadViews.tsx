@@ -12,6 +12,8 @@ import { makerChatStore, mapServerMessages, type ChatMessage } from '@/lib/maker
 import { ApiError } from '@/lib/httpClient';
 import { aroundClientId } from '@/lib/messageService';
 import { extractIpcError } from '@/utils/ipcError';
+import { isManualUnreadHeld } from '@/lib/sessionAttentionStore';
+import { useAgentIslandActivity } from '@/state/agentIslandActivity';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
 import type { ComposerBotMention } from '@/lib/fileTypes';
@@ -75,7 +77,7 @@ export type BotDmThreadPanelState =
   | { kind: 'ready'; sessionId: string }
   | { kind: 'failed'; message: string };
 
-export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionId, sidebarSessionId = rootSessionId, rootClientId, state, mentions, replyCount, onRetry, onClose, resize, embedded = false, visible = true, deviceId }: {
+export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionId, sidebarSessionId = rootSessionId, rootClientId, state, mentions, replyCount, lastAssistantAt, onRetry, onClose, resize, embedded = false, visible = true, deviceId }: {
   bot: BotChatIdentity;
   rootSessionId: string;
   deviceId?: string;
@@ -84,6 +86,7 @@ export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionI
   state: BotDmThreadPanelState;
   mentions: readonly ComposerBotMention[];
   replyCount?: number;
+  lastAssistantAt?: number | null;
   onRetry: () => void;
   onClose: () => void;
   resize?: ThreadPanelResize;
@@ -106,6 +109,7 @@ export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionI
   const consumeJump = useCallback(() => setConsumed(jump), [jump]);
   const pendingJump = visible && jump !== consumed ? jump : null;
   const readableThreadId = !deviceId && visible && !pendingJump ? threadSessionId : null;
+  const completion = useAgentIslandActivity(readableThreadId ?? '', 'completed');
   const readOwner = useRef(getDataOwnerGeneration());
   const activeThread = useRef<string | null>(null);
 
@@ -118,7 +122,13 @@ export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionI
     if (!threadSessionId || activeThread.current !== threadSessionId || !isDataOwnerGenerationCurrent(readOwner.current)) return;
     if (!isWindowShown() || !document.hasFocus()) return;
     markBotRead(botDmThreadReadKey(threadSessionId), at);
-  }, [threadSessionId]);
+    if (!completion?.attention || !completion.completionToken || isManualUnreadHeld(threadSessionId)) return;
+    const hasTurnStart = completion.startedAtMs !== completion.lastActivityAtMs;
+    const turnStart = hasTurnStart ? completion.startedAtMs : lastAssistantAt ?? completion.startedAtMs;
+    if (at < Math.max(lastAssistantAt ?? 0, turnStart ?? 0)) return;
+    void window.electronAPI.notificationClearSessionAttention?.(threadSessionId, 'passive', completion.completionToken)
+      .catch(() => undefined);
+  }, [threadSessionId, lastAssistantAt, completion]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
