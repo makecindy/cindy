@@ -3737,6 +3737,28 @@ describe('BotGroupChatView', () => {
       expect(screen.queryByText('bots.groupChat.outbox.sending')).toBeNull();
     });
 
+    it('keeps the sending status screen-reader only during an ordinary slow send', async () => {
+      const send = pendingSend();
+      renderView();
+      const input = await screen.findByRole('textbox');
+      fireEvent.change(input, { target: { value: '稍等一下' } });
+      vi.useFakeTimers();
+      onTestFinished(() => { vi.useRealTimers(); });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      const row = screen.getByTestId('bot-group-outbox');
+      for (const elapsed of [700, 800]) {
+        await act(async () => { await vi.advanceTimersByTimeAsync(elapsed); });
+        const status = within(row).getByRole('status');
+        expect.soft(status.classList.contains('sr-only')).toBe(true);
+        expect.soft(status.textContent).toBe('bots.groupChat.outbox.sending');
+      }
+      mocks.getBotGroup.mockImplementation(() => new Promise(() => {}));
+      await send.resolve({ ok: true, messageId: 'confirmed' });
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      expect(within(row).queryByRole('status')).toBeNull();
+      expect(mocks.sendBotGroupMessage).toHaveBeenCalledTimes(1);
+    });
+
     it.each(['standard', 'topic'] as const)('shows pending delivery and clears the busy state on receipt before history arrives (%s)', async chatMode => {
       mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, chatMode, topicPostPermission: 'all' }) });
       const send = pendingSend();
@@ -3755,7 +3777,10 @@ describe('BotGroupChatView', () => {
       const row = screen.getByTestId('bot-group-outbox');
       expect(row.getAttribute('aria-busy')).toBe('true');
       expect(within(row).queryByRole('status')).toBeNull();
-      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(29_999); });
+      expect.soft(within(row).getByRole('status').classList.contains('sr-only')).toBe(true);
+      expect.soft(within(row).queryByText('bots.groupChat.outbox.awaitingConfirmation')).toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
       const status = within(row).getByRole('status');
       expect.soft(status.closest('.sr-only')).toBeNull();
       expect.soft(within(status).queryByText('bots.groupChat.outbox.awaitingConfirmation')).toBeTruthy();

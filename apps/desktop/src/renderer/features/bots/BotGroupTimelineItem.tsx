@@ -1339,23 +1339,28 @@ function BotGroupOutboxStatus({ entry, blocked, readOnly, align = 'end' }: { ent
   const { t } = useTranslation();
   const confirmation = useOptionalConfirmDialog();
   const sending = entry.status === 'sending';
-  const [slow, setSlow] = useState(false);
+  const [phase, setPhase] = useState<'initial' | 'sending' | 'delayed'>('initial');
   const [editing, setEditing] = useState(false);
   useEffect(() => {
     if (!sending) {
-      setSlow(false);
+      setPhase('initial');
       return;
     }
-    const timer = window.setTimeout(() => setSlow(true), 600);
-    return () => window.clearTimeout(timer);
+    const announce = window.setTimeout(() => setPhase('sending'), 600);
+    const delayed = window.setTimeout(() => setPhase('delayed'), 30_000);
+    return () => {
+      window.clearTimeout(announce);
+      window.clearTimeout(delayed);
+    };
   }, [sending]);
+  const showHint = blocked || phase === 'delayed';
   return (
     <>
-      {sending && slow ? (
-        <p role="status" className={cn('max-w-full select-none text-12 leading-[1.33]',
-          blocked ? 'text-[var(--text-secondary-mid)]' : 'text-[var(--text-primary)]', align === 'end' && 'text-right')}>
-          <span className="sr-only">{t('bots.groupChat.outbox.sending')}</span>
-          <span>{blocked ? t('bots.groupChat.outbox.waitingForFailed') : t('bots.groupChat.outbox.awaitingConfirmation')}</span>
+      {sending && phase !== 'initial' ? (
+        <p role="status" className={showHint ? cn('max-w-full select-none text-12 leading-[1.33]',
+          blocked ? 'text-[var(--text-secondary-mid)]' : 'text-[var(--text-primary)]', align === 'end' && 'text-right') : 'sr-only'}>
+          <span className={showHint ? 'sr-only' : undefined}>{t('bots.groupChat.outbox.sending')}</span>
+          {showHint ? <span>{blocked ? t('bots.groupChat.outbox.waitingForFailed') : t('bots.groupChat.outbox.awaitingConfirmation')}</span> : null}
         </p>
       ) : null}
       {entry.status === 'failed' ? (
