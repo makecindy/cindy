@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,6 +14,11 @@ export interface SharedRateLimitBucketState {
   updatedAt: number;
 }
 
+export interface SharedRateLimitScopeState {
+  buckets: Partial<Record<GithubRateLimitBucket, SharedRateLimitBucketState>>;
+  updatedAt: number;
+}
+
 export interface SharedRateLimitSnapshot {
   until: number;
   bucket?: GithubRateLimitBucket;
@@ -22,6 +27,7 @@ export interface SharedRateLimitSnapshot {
   summary?: string;
   updatedAt: number;
   buckets: Partial<Record<GithubRateLimitBucket, SharedRateLimitBucketState>>;
+  scopes?: Record<string, SharedRateLimitScopeState>;
 }
 
 export interface SharedRateLimitObservation {
@@ -32,15 +38,27 @@ export interface SharedRateLimitObservation {
   resetAt?: number;
   immediate: boolean;
   now: number;
+  scope?: string;
 }
 
 export interface SharedGithubRateLimitStore {
   isCacheFresh(now: number): boolean;
-  readCached(now: number): SharedRateLimitSnapshot | null;
+  readCached(now: number, scope?: string): SharedRateLimitSnapshot | null;
   refresh(now: number, force?: boolean): Promise<SharedRateLimitSnapshot | null>;
   record(observation: SharedRateLimitObservation): Promise<void>;
   flush(): Promise<void>;
   clearMemoryCache(ignoreBefore: number): void;
+}
+
+const scopeStorageKey = (scope: string) => createHash('sha256').update(scope).digest('hex');
+
+function snapshotForScope(snapshot: SharedRateLimitSnapshot | null, scope?: string): SharedRateLimitSnapshot | null {
+  if (!snapshot || !scope) return snapshot;
+  const scopes = snapshot.scopes;
+  if (!scopes || Object.keys(scopes).length === 0) return snapshot;
+  const entry = scopes[scopeStorageKey(scope)];
+  if (!entry) return null;
+  return { ...snapshot, buckets: entry.buckets };
 }
 
 export interface SharedGithubRateLimitStoreOptions {
@@ -140,7 +158,25 @@ export function parseSharedRateLimitPayload(raw: unknown, now: number): SharedRa
     }
   }
 
-  if (topUntil === 0 && !buckets.graphql && !buckets.rest) return null;
+  const scopes: Record<string, SharedRateLimitScopeState> = {};
+  if (obj.scopes && typeof obj.scopes === 'object' && !Array.isArray(obj.scopes)) {
+    for (const [key, raw] of Object.entries(obj.scopes as Record<string, unknown>)) {
+      if (!/^[a-f0-9]{64}$/.test(key) || !raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+      const scopeObj = raw as Record<string, unknown>;
+      const rawBuckets = scopeObj.buckets && typeof scopeObj.buckets === 'object' && !Array.isArray(scopeObj.buckets)
+        ? scopeObj.buckets as Record<string, unknown>
+        : {};
+      const scopedBuckets: Partial<Record<GithubRateLimitBucket, SharedRateLimitBucketState>> = {};
+      const gql = parseBucketState(rawBuckets.graphql, now);
+      const rest = parseBucketState(rawBuckets.rest, now);
+      if (gql) scopedBuckets.graphql = gql;
+      if (rest) scopedBuckets.rest = rest;
+      if (!scopedBuckets.graphql && !scopedBuckets.rest) continue;
+      scopes[key] = { buckets: scopedBuckets, updatedAt: parseNonNegativeInt(scopeObj.updatedAt) ?? 0 };
+    }
+  }
+
+  if (topUntil === 0 && !buckets.graphql && !buckets.rest && Object.keys(scopes).length === 0) return null;
 
   return {
     until: topUntil,
@@ -148,6 +184,7 @@ export function parseSharedRateLimitPayload(raw: unknown, now: number): SharedRa
     ...(reportedAt !== undefined ? { reportedAt } : {}),
     updatedAt,
     buckets,
+    ...(Object.keys(scopes).length > 0 ? { scopes } : {}),
   };
 }
 
@@ -288,13 +325,13 @@ export function createSharedGithubRateLimitStore(
     return op;
   };
 
-  const readCached = (now: number): SharedRateLimitSnapshot | null => {
+  const readCached = (now: number, scope?: string): SharedRateLimitSnapshot | null => {
     const filePath = resolveRateLimitFilePath(options.stateDir);
     if (!filePath) return null;
     if (now - lastReadAt >= readCacheMs && !inFlightRead) {
       void refresh(now).catch(() => undefined);
     }
-    return cachedSnapshot;
+    return snapshotForScope(cachedSnapshot, scope);
   };
 
   const record = (obs: SharedRateLimitObservation): Promise<void> => {
@@ -330,6 +367,28 @@ export function createSharedGithubRateLimitStore(
         );
         mergedBuckets[obs.bucket] = nextBucket;
 
+        const scopes: Record<string, SharedRateLimitScopeState> = {};
+        for (const [key, entry] of Object.entries(existing?.scopes ?? {})) {
+          if (entry.updatedAt >= ignoreBefore) scopes[key] = entry;
+        }
+        if (obs.scope) {
+          const key = scopeStorageKey(obs.scope);
+          const previous = scopes[key];
+          const previousBucket = previous?.buckets[obs.bucket];
+          const nextBucket = mergeBucketState(
+            previousBucket && previousBucket.updatedAt >= ignoreBefore ? previousBucket : undefined,
+            obs,
+          );
+          scopes[key] = {
+            buckets: { ...(previous?.buckets ?? {}), [obs.bucket]: nextBucket },
+            updatedAt: obs.now,
+          };
+          const keys = Object.keys(scopes);
+          if (keys.length > 32) {
+            keys.sort((a, b) => scopes[a]!.updatedAt - scopes[b]!.updatedAt);
+            for (const stale of keys.slice(0, keys.length - 32)) delete scopes[stale];
+          }
+        }
         const graphqlUntil = mergedBuckets.graphql?.until ?? 0;
         const topUntil = graphqlUntil > obs.now ? graphqlUntil : 0;
         const snapshot: SharedRateLimitSnapshot = {
@@ -346,6 +405,7 @@ export function createSharedGithubRateLimitStore(
             : {}),
           updatedAt: obs.now,
           buckets: mergedBuckets,
+          ...(Object.keys(scopes).length > 0 ? { scopes } : {}),
         };
 
         await writeRateLimitFileAtomic(filePath, snapshot);

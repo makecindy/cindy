@@ -2637,7 +2637,7 @@ describe('PR follow watch', () => {
     await vi.waitFor(() => expect(fetchPr).toHaveBeenCalledTimes(1));
     svc.invalidate();
     gate.resolve();
-    await pending;
+    expect(await pending).toEqual([expect.objectContaining({ ok: false, reason: 'no-token' })]);
     expect(recoverToken).not.toHaveBeenCalled();
     expect(fetchPr).toHaveBeenCalledTimes(1);
   });

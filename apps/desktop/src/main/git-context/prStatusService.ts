@@ -948,10 +948,12 @@ export class PrStatusService {
       return await fetchPr(token, q, signal, authHeader);
     } catch (err) {
       if (gitlab || (err as { status?: unknown })?.status !== 404) throw err;
-      if (generation !== this.generation) throw new Error('PR_STATUS_STALE_GENERATION');
+      if (generation !== this.generation)
+        throw Object.assign(new Error('PR_STATUS_STALE_GENERATION'), { code: 'GITHUB_AUTH_CHANGED' });
       const alt = await this.deps.recoverToken(q, token, signal).catch(() => null);
       signal.throwIfAborted();
-      if (generation !== this.generation) throw new Error('PR_STATUS_STALE_GENERATION');
+      if (generation !== this.generation)
+        throw Object.assign(new Error('PR_STATUS_STALE_GENERATION'), { code: 'GITHUB_AUTH_CHANGED' });
       if (alt && !alt.ok) throw new RecoveryInconclusiveError('repo account recovery was inconclusive');
       if (!alt) throw err;
       return await fetchPr(alt.token, q, signal);

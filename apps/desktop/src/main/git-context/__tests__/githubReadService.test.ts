@@ -943,6 +943,55 @@ it('syncs bucketed cross-process .rate-limit.json across GraphQL and REST withou
   }
 });
 
+it('isolates shared primary quota backoff by credential scope', async () => {
+  const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-rl-scopes-'));
+  try {
+    const now = 1_700_000_000_000;
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 403,
+          headers: {
+            'x-ratelimit-resource': 'core',
+            'x-ratelimit-limit': '5000',
+            'x-ratelimit-remaining': '0',
+            'x-ratelimit-reset': String(Math.floor((now + 600_000) / 1000)),
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json(
+          { ok: 'healthy-default-account' },
+          {
+            headers: {
+              'x-ratelimit-resource': 'core',
+              'x-ratelimit-limit': '5000',
+              'x-ratelimit-remaining': '4000',
+              'x-ratelimit-reset': String(Math.floor((now + 600_000) / 1000)),
+            },
+          },
+        ),
+      );
+    const transport = new GithubReadTransport(fetcher as typeof fetch, () => now, 6, 100, {
+      sharedRateLimit: createSharedGithubRateLimitStore({ stateDir }),
+    });
+    await expect(
+      transport.read('scope-b', 'token-b', '/repos/o/r/issues/2', { ttl: 0 }),
+    ).rejects.toThrow('GITHUB_HTTP_403');
+    await transport.flushSharedRateLimitWrites();
+    await expect(
+      transport.read('scope-a', 'token-a', '/repos/o/r/issues/1', { ttl: 0 }),
+    ).resolves.toEqual({ ok: 'healthy-default-account' });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    const raw = await fs.readFile(path.join(stateDir, '.rate-limit.json'), 'utf8');
+    expect(raw).not.toContain('scope-b');
+    expect(raw).not.toContain('token-b');
+  } finally {
+    await fs.rm(stateDir, { recursive: true, force: true });
+  }
+});
+
 it('preserves simultaneous GraphQL and REST observations from two stores', async () => {
   const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-rl-writers-'));
   try {

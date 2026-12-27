@@ -158,10 +158,11 @@ export class GithubReadTransport {
   }
 
   private getSharedBucket(
+    scope: string,
     bucket: GithubRateLimitBucket,
     now: number,
   ): SharedRateLimitBucketState | undefined {
-    const snapshot = this.sharedRateLimit?.readCached(now);
+    const snapshot = this.sharedRateLimit?.readCached(now, scope);
     if (!snapshot) return undefined;
     const entry = snapshot.buckets[bucket];
     if (!entry) return undefined;
@@ -211,7 +212,7 @@ export class GithubReadTransport {
     const now = this.now();
     const local = this.quota.get(`${scope}:${bucket}`);
     const freshLocal = local && local.resetAt > now ? local : undefined;
-    const shared = this.getSharedBucket(bucket, now);
+    const shared = this.getSharedBucket(scope, bucket, now);
     const freshShared =
       shared &&
       shared.remaining !== undefined &&
@@ -273,7 +274,7 @@ export class GithubReadTransport {
     if ((this.retryAt.get(scope) ?? 0) > now || (this.retryAt.get(`${scope}:${bucket}`) ?? 0) > now) {
       return true;
     }
-    const shared = this.getSharedBucket(bucket, now);
+    const shared = this.getSharedBucket(scope, bucket, now);
     return Boolean(shared && shared.until > now);
   }
 
@@ -305,6 +306,7 @@ export class GithubReadTransport {
     void this.sharedRateLimit
       ?.record({
         bucket,
+        scope,
         until: effectiveUntil,
         ...(quotaEntry
           ? { remaining: quotaEntry.remaining, limit: quotaEntry.limit, resetAt: quotaEntry.resetAt }
@@ -410,6 +412,7 @@ export class GithubReadTransport {
           void this.sharedRateLimit
             ?.record({
               bucket: quotaUpdate.bucket,
+              scope,
               remaining: quotaUpdate.entry.remaining,
               limit: quotaUpdate.entry.limit,
               resetAt: quotaUpdate.entry.resetAt,
