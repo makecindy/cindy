@@ -25,6 +25,7 @@ import {
   type SessionActivitySnapshot,
   type SessionActivityTransition,
 } from '@cindy/maker-shared/session-activity';
+import { describeSessionPermissionScope } from '@cindy/maker-shared/permission-suggestion-scope';
 import { isDefaultDraftSessionTitle } from '@cindy/maker-shared/session-title';
 import { isRealAutomationOrigin } from '@cindy/maker-shared/message-source';
 import { parseAskUserFollowUpClientId } from '@cindy/maker-shared/interaction';
@@ -192,6 +193,7 @@ import {
   setAgentIslandPointerZones,
   setAgentIslandSessionBackgroundWork,
   setAgentIslandSessionDisplaySuppressed,
+  setAgentIslandSessionScopeDescriber,
   setAgentIslandSessionSidebarHidden,
   setAgentIslandStrings,
   setAgentIslandToolWording,
@@ -550,6 +552,10 @@ export class AgentIslandService {
       this.publish();
     });
     setAgentIslandToolWording(this.state, createLocalizedToolRowWording());
+    setAgentIslandSessionScopeDescriber(this.state, (suggestions) => describeSessionPermissionScope(suggestions, {
+      editFolder: (path) => t('newChat.permissionPrompt.scopeEditFolder').replace('{{path}}', () => path),
+      accessFolder: (path) => t('newChat.permissionPrompt.scopeAccessFolder').replace('{{path}}', () => path),
+    })?.join(t('newChat.permissionPrompt.ruleSeparator')) ?? null);
     registerCompletedUnreadHandoff(() => this.handOffCompletedUnread());
     this.getLocalizedStrings(true);
     this.layoutPreferencesByDisplayId = readAgentIslandLayoutPreferences();
@@ -1993,7 +1999,10 @@ export class AgentIslandService {
     this.persistManualUnreadStore();
   }
 
-  async handleManualUnreadMarked(sessionId: string): Promise<MarkSessionUnreadResult> {
+  async handleManualUnreadMarked(
+    sessionId: string,
+    onMarked?: (result: MarkSessionUnreadResult) => void,
+  ): Promise<MarkSessionUnreadResult> {
     if (!sessionId || this.archivedSessionIds.has(sessionId)) return { marked: false };
     this.ensureManualUnreadHydrated();
     const opSeq = this.bumpManualUnreadOpSeq(sessionId);
@@ -2020,6 +2029,7 @@ export class AgentIslandService {
       completionToken: result.completionToken,
     });
     this.persistManualUnreadStore();
+    onMarked?.(result);
     this.publish();
     return result;
   }

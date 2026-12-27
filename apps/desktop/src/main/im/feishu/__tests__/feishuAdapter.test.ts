@@ -177,6 +177,19 @@ describe('feishu ImChannelAdapter characterization', () => {
     expect(n).toBe(2);
   });
 
+  it.each([
+    [undefined, true],
+    ['feishu-topic:om_root:omt_private:oc_private', false],
+    ['feishu-root:om_root:oc_private', false],
+    ['feishu-topic:invalid', false],
+    ['feishu-root:invalid', false],
+  ] as const)('initializes a direct binding only outside private topics (%s)', (scopeKey, create) => {
+    const cardBindingGeneration = vi.fn(() => 'binding');
+    const bound = buildFeishuAdapter(Object.assign({}, fakeIm, { cardBindingGeneration }), CONFIG);
+    bound.channelToolScopeFor?.(groupEvent({ senderId: 'ou_owner', speaker: undefined, scopeKey }));
+    expect(cardBindingGeneration).toHaveBeenCalledExactlyOnceWith(create);
+  });
+
   it('does not authorize a missing owner generation', () => {
     const bound = buildFeishuAdapter(Object.assign({}, fakeIm, { cardBindingGeneration: () => null }), CONFIG);
     expect(bound.captureOwnerReply!('cli_abc', 'ou_owner')()).toBe(false);
@@ -194,17 +207,17 @@ describe('feishu ImChannelAdapter characterization', () => {
     expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_abc:g:oc_group')).toBeUndefined();
   });
 
-  it('keeps private topics separate and restores only the original owner topic', () => {
-    const cold = buildFeishuAdapter(fakeIm, CONFIG, { companionBotId: 'buddy' });
-    const scope = 'feishu-topic:om_root:omt_private:oc_private';
-    expect(cold.companionLane?.('ou_owner', scope)).toEqual({ kind: 'direct-topic', userId: 'ou_owner', scopeKey: scope });
-    expect(cold.companionLane?.('ou_owner')).toEqual({ kind: 'owner-dm' });
-    expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_abc:p:ou_owner:' + scope)).toBe(scope);
-    expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_abc:p:ou_other:' + scope)).toBeUndefined();
-    expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_wrong:p:ou_owner:' + scope)).toBeUndefined();
-    expect(cold.sessions.sessionIdFor('cli_abc', 'ou_owner', scope)).not.toBe(cold.sessions.sessionIdFor('cli_abc', 'ou_owner'));
-    expect(cold.sessions.sessionIdFor('cli_abc', 'ou_owner', scope)).not.toContain(':');
-    expect(cold.sessions.extraInsertColumns('cli_abc', 'ou_owner', scope)).toMatchObject({ feishuOpenId: scope });
+  it.each(['feishu-topic:om_root:omt_private:oc_private', 'feishu-root:om_root:oc_private'])(
+    'keeps private topics separate and restores only the original owner topic %s', (scope) => {
+      const cold = buildFeishuAdapter(fakeIm, CONFIG, { companionBotId: 'buddy' });
+      expect(cold.companionLane?.('ou_owner', scope)).toEqual({ kind: 'direct-topic', userId: 'ou_owner', scopeKey: scope });
+      expect(cold.companionLane?.('ou_owner')).toEqual({ kind: 'owner-dm' });
+      expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_abc:p:ou_owner:' + scope)).toBe(scope);
+      expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_abc:p:ou_other:' + scope)).toBeUndefined();
+      expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_wrong:p:ou_owner:' + scope)).toBeUndefined();
+      expect(cold.sessions.sessionIdFor('cli_abc', 'ou_owner', scope)).not.toBe(cold.sessions.sessionIdFor('cli_abc', 'ou_owner'));
+      expect(cold.sessions.sessionIdFor('cli_abc', 'ou_owner', scope)).not.toContain(':');
+      expect(cold.sessions.extraInsertColumns('cli_abc', 'ou_owner', scope)).toMatchObject({ feishuOpenId: scope });
   });
 
   it('channel / source 恒为 feishu', () => {

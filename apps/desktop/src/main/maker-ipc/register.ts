@@ -1061,7 +1061,7 @@ import { listPrRefs } from '../git-context/prRefsStore.js';
 import { gitExec } from '../worktree/gitExec.js';
 import { BOT_GROUP_CLIENT_ID_PREFIX, botGroupAllLanesRouteKeyPrefix, botGroupLaneRouteKey, botGroupLiveTaskStateOfPhase, isBotGroupInTaskClientId, isReadOnlyProjectGroupLane, parseBotGroupIdFromRouteKey, parseBotGroupThreadRouteKey } from '../../shared/botGroupChat.js';
 import { syncBotLanePermission, syncBotLinkedLanePermissions } from './botPermissionSync.js';
-import { ensureBotGroupLaneSession, sendBotProfileChangedToWindows } from '../localDb/ipc/bots.js';
+import { broadcastBotProfileChanged, ensureBotGroupLaneSession, sendBotProfileChangedToWindows } from '../localDb/ipc/bots.js';
 import {
   createGroupBotSettingsService,
   groupBotGroupIdSchema,
@@ -27997,10 +27997,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const inMemory = inputCoordinator.getClearBoundaryMs(sid);
     const persisted = normalizeAgentInputClearBoundaryMs(row?.clearedAt);
     if (typeof inMemory !== 'number' || (typeof persisted === 'number' && persisted >= inMemory)) {
+      if (typeof persisted === 'number') inputCoordinator.confirmClearBoundaryPersisted(sid, persisted);
       return row;
     }
     try {
       await clearSessionContextInDb(sid, inMemory);
+      inputCoordinator.confirmClearBoundaryPersisted(sid, inMemory);
       return remote ? await getInputSessionRow(sid) : await getSessionRowSnapshot(sid);
     } catch (err) {
       log.warn('pending clear boundary persistence retry failed', {
@@ -29176,7 +29178,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           clearedAt: typeof clearedAt === 'string' ? clearedAt : undefined,
           isRemoteInvoke: remoteInvoke,
         });
-        const projection = inputCoordinator.clearSession(sid, clearBoundary);
+        const projection = inputCoordinator.clearSession(sid, clearBoundary, { persistencePending: true });
         discardLocalDeltaBroadcastForSession(sid);
         clearSessionRuntimeRouteChange(sid);
         handoffProvisioningHolder?.enforceLockIfBlocked(sid);
@@ -29191,6 +29193,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           typeof clearBoundary === 'number' ? clearBoundary : new Date(clearBoundary).getTime();
         try {
           await clearSessionContextInDb(sid, clearBoundaryMs);
+          inputCoordinator.confirmClearBoundaryPersisted(sid, clearBoundaryMs);
         } catch (err) {
           log.error('clear session context persist failed', {
             sessionId: sid,
@@ -29898,6 +29901,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   async function commitSessionPermissionMode(sessionId: string, mode: string, remote = false, beforeMutation?: () => Promise<void>) {
     return commitSessionPermissionModeWith({
       maker, assertPermissionSettingsEditable, broadcastSessionPatched, syncBotLinkedLanePermissions,
+      onBotPermissionChanged: botId => broadcastBotProfileChanged({ botId, change: 'updated' }),
       markRemoteSettingPersistedInsideHandler, log,
     }, sessionId, mode, remote, beforeMutation);
   }

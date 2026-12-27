@@ -1,5 +1,6 @@
 import { FILE_BROWSER_EVENT_CHANNEL, FILE_BROWSER_REMOTE_OP_CHANNEL, fsWatchTopic, isSharedTaskPeer, parseFsWatchTopic, parseSharedTaskPeer, isSharedTaskAttachment, type InvokePayload, type InvokeResultPayload, type SharedTaskQueueItem } from '@cindy/device-link';
 import { MCP_APPS_INVOKE } from '@cindy/maker-shared/mcp-apps';
+import { editRuleFolder, isFileEditToolName } from '@cindy/maker-shared/permission-suggestion-scope';
 import { mcpAppOperationSchema } from '../mcp-apps/operations.js';
 import { GIT_REVIEW_REMOTE_OP_CHANNEL } from '@cindy/device-link';
 import type { SharedTaskHost } from './sharedTaskHost.js';
@@ -126,7 +127,9 @@ function isSafeSessionPermissionUpdate(value: unknown, toolName: string): boolea
       !Array.isArray(update.rules) || update.rules.length === 0) return false;
   return update.rules.every((rawRule) => {
     const rule = record(rawRule);
-    return !!rule && typeof rule.toolName === 'string' && rule.toolName === toolName &&
+    return !!rule && typeof rule.toolName === 'string' &&
+      (rule.toolName === toolName ||
+        (rule.toolName === 'Edit' && isFileEditToolName(toolName) && editRuleFolder(rule.ruleContent) !== null)) &&
       Object.keys(rule).every((key) => key === 'toolName' || key === 'ruleContent') &&
       (rule.ruleContent === undefined || typeof rule.ruleContent === 'string');
   });

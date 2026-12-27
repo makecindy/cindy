@@ -1,5 +1,6 @@
 import { request, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
+import { forwardedHeaders } from './forwardedHeaders.js';
 
 export function createLoopbackIngress(base: string, matchesPath: (path: string) => boolean = () => true, protocol: 'http' | 'https' = 'http') {
   const target = new URL(base);
@@ -12,7 +13,7 @@ export function createLoopbackIngress(base: string, matchesPath: (path: string) 
   const matches = (req: IncomingMessage) => matchesPath(req.url ?? '');
   const forward = (req: IncomingMessage) => {
     const outgoing = request({ hostname: target.hostname.replace(/^\[|\]$/g, ''), port: target.port,
-      path: req.url, method: req.method, headers: { ...req.headers,
+      path: req.url, method: req.method, headers: { ...forwardedHeaders(req),
         'x-forwarded-for': req.socket.remoteAddress ?? '', 'x-forwarded-proto': protocol, 'x-forwarded-host': req.headers.host ?? '' } });
     requests.add(outgoing); outgoing.once('close', () => requests.delete(outgoing));
     return outgoing;
