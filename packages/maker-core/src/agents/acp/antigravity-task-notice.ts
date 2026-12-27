@@ -95,6 +95,10 @@ export class AntigravityTaskNoticeFilter {
     return '';
   }
 
+  get isHiding(): boolean {
+    return this.hiding;
+  }
+
   get unconfirmedText(): string {
     return this.hiding ? '' : this.pending;
   }

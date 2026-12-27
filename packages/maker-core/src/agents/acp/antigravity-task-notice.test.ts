@@ -116,6 +116,17 @@ describe('Antigravity background task receipts in assistant text', () => {
     ], 'Done.');
   });
 
+  it('ends suppression at a new message after a truncated receipt is followed by tool and plan updates', () => {
+    const t = translator();
+    checkReply([
+      ...t.handleUpdate(message(receipt.slice(0, receipt.indexOf('Command')), 'background')),
+      ...t.handleUpdate({ sessionUpdate: 'tool_call', toolCallId: 'job', title: 'test', status: 'in_progress' }),
+      ...t.handleUpdate({ sessionUpdate: 'plan', entries: [{ content: 'Step', priority: 'medium', status: 'pending' }] }),
+      ...t.handleUpdate(message('Next reply', 'next')),
+      ...t.finish({ stopReason: 'end_turn' }),
+    ], 'Next reply');
+  });
+
   it('preserves a fenced example and filters the actual notice following the fence', () => {
     const t = translator();
     const example = 'user\n````text\n' + receipt + '\n```\n' + receipt + '\n````\n';

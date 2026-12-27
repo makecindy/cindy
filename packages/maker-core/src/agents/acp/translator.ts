@@ -184,6 +184,7 @@ export class AcpUpdateTranslator {
   private flushedAnswerSegments = 0;
   private checkingServiceNotice = false;
   private taskNotices?: AntigravityTaskNoticeFilter;
+  private releasedAfterDenial = false;
   private thinking: ThinkingBlock | null = null;
   private thinkingSeq = 0;
   private planTurnId: string | undefined;
@@ -201,7 +202,12 @@ export class AcpUpdateTranslator {
     this.flushedAnswerSegments = 0;
     const antigravity = isAntigravityProviderId(providerId);
     this.checkingServiceNotice = antigravity;
+    this.releasedAfterDenial = false;
     this.taskNotices = antigravity ? new AntigravityTaskNoticeFilter() : undefined;
+  }
+
+  watchReleasedReply(): void {
+    this.releasedAfterDenial = false;
   }
 
   private get pendingSegment(): string {
@@ -435,8 +441,9 @@ export class AcpUpdateTranslator {
       });
       return events;
     }
-    const autoReviewBlocked = Boolean(outcome.denialSummary);
-    const denialSummary = result ? undefined : outcome.denialSummary;
+    const pendingDenial = this.releasedAfterDenial ? undefined : outcome.denialSummary;
+    const autoReviewBlocked = Boolean(pendingDenial);
+    const denialSummary = result ? undefined : pendingDenial;
     if (denialSummary) {
       events.push({ type: 'text', data: { text: denialSummary, isFinal: true, isFullText: true } });
     }
@@ -601,6 +608,7 @@ export class AcpUpdateTranslator {
   private flushText(events: AgentEvent[], endsMessage = false): void {
     const tail = endsMessage ? this.taskNotices?.finish() : this.taskNotices?.release();
     if (tail) {
+      if (tail.trim()) this.releasedAfterDenial = true;
       this.segmentText += tail;
       if (!this.checkingServiceNotice) events.push({ type: 'text', data: { text: tail, isFinal: false } });
     }
@@ -610,7 +618,7 @@ export class AcpUpdateTranslator {
     }
     const replyText = this.idleFlushedText + this.emitTextSegment(events);
     this.idleFlushedText = '';
-    this.segmentMessageId = undefined;
+    if (!this.taskNotices?.isHiding) this.segmentMessageId = undefined;
     if (replyText.trim().length > 0) {
       this.lastText = replyText;
       this.flushedAnswerSegments += 1;

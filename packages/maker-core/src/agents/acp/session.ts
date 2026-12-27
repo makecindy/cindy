@@ -3514,6 +3514,7 @@ export class AcpSession {
         noticeCode: 'MCP_APPROVAL_AUTO_BLOCKED', policyCause,
       });
       if (!child && this.turn && this.turn === permission) {
+        this.translator.watchReleasedReply();
         this.turn.pendingAutoDenial = policyCause
           ? formatPermissionDenial('auto', policyCause)
           : reason?.trim()
