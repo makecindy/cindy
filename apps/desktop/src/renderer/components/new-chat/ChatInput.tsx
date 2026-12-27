@@ -3044,7 +3044,7 @@ export function ChatInput({
       }
       draftSaveSchedulerRef.current?.flush();
       const editorStorageKey = storageKeyForDraftRef.current;
-      if (!editorStorageKey) return;
+      if (!editorStorageKey || !hasHydratedRef.current) return;
       const existing = getComposerDraft(editorStorageKey);
       const hasText = !isEditorEmpty(editor);
       if (hasText || existing) {
@@ -3824,7 +3824,7 @@ export function ChatInput({
   ]);
 
   useEffect(() => {
-    if (!editor) return;
+    if (!editor || editor.isDestroyed) return;
     const dataOwnerAtTransition = getDataOwnerGeneration();
     latestStorageKeyRef.current = storageKey;
     const prevEditorKey = editorStorageKeyRef.current;

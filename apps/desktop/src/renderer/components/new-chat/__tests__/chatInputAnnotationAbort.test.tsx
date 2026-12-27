@@ -9,7 +9,7 @@ import { sharedTaskHostPeer } from '@cindy/device-link';
 import { GlobalDropImportListener } from '@/components/layout/GlobalDropImportListener';
 import * as cindyImport from '@/cindy-brain/importCindyFile';
 import { toast } from '@/lib/toast';
-import type { ComponentProps, ReactNode } from 'react';
+import { useLayoutEffect, type ComponentProps, type ReactNode } from 'react';
 import type { Editor } from '@tiptap/react';
 import type { ProviderView } from '@cindy/model-providers';
 import { sshNativeCodexProvider, sshModel, sshProvider } from '@/features/cc-agent/__tests__/sshModelFixtures';
@@ -249,7 +249,11 @@ function TaskComposer(props: ComponentProps<typeof ChatInput>) {
   return <ChatInput {...props} botMentions={botMentions} />;
 }
 
-function renderComposer(extra: Partial<ComponentProps<typeof ChatInput>> = {}, taskRoster = false) {
+function renderComposer(
+  extra: Partial<ComponentProps<typeof ChatInput>> = {},
+  taskRoster = false,
+  wrapper?: (props: { children: ReactNode }) => ReactNode,
+) {
   const attachmentState: ComponentProps<typeof ChatInput>['attachmentState'] = {
     attachments: [], hasAttachments: false, addFiles: vi.fn(), addClipboardImage: vi.fn(),
     rejections: [], dismissRejection: noOp, clearRejections: noOp, addFolderPath: noOp,
@@ -261,7 +265,7 @@ function renderComposer(extra: Partial<ComponentProps<typeof ChatInput>> = {}, t
     attachmentState,
     hideRuntimeControls: true, showFolderPicker: false, disableAutofocus: true,
     onSend: vi.fn().mockResolvedValue(true), ...extra };
-  const view = render(taskRoster ? <TaskComposer {...props} /> : <ChatInput {...props} />);
+  const view = render(taskRoster ? <TaskComposer {...props} /> : <ChatInput {...props} />, { wrapper });
   return { ...view, props };
 }
 
@@ -621,6 +625,40 @@ it('keeps freshly typed text when a card immediately adds a composer attachment'
     await act(async () => { await vi.advanceTimersByTimeAsync(250); });
     expect(getDraft(sessionId)?.text).toEqual(plainTextToTiptapDoc('fresh input'));
     expect(getDraft(sessionId)?.attachments.map(file => file.id)).toEqual(['receipt']);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('restores the saved draft when the first editor expires before mount effects run', async () => {
+  const sessionId = 'composer-regression';
+  const saved = plainTextToTiptapDoc('unsent draft');
+  saveDraft(sessionId, { text: saved, attachments: [] });
+  const expired: Editor[] = [];
+  function LateMountEffects({ children }: { children: ReactNode }) {
+    useLayoutEffect(() => {
+      const first = h.editor!;
+      expect(first.isDestroyed).toBe(false);
+      vi.advanceTimersByTime(1);
+      expect(first.isDestroyed).toBe(true);
+      expired.push(first);
+    }, []);
+    return children;
+  }
+  vi.useFakeTimers();
+  try {
+    const view = renderComposer({}, false, LateMountEffects);
+    expect(expired).toHaveLength(1);
+    expect(h.editor).not.toBe(expired[0]);
+    expect(h.editor!.isDestroyed).toBe(false);
+    expect(h.editor!.getText()).toBe('unsent draft');
+    expect(getDraft(sessionId)?.text).toEqual(saved);
+
+    act(() => { h.editor!.commands.setContent('<p>continued draft</p>'); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+    expect(getDraft(sessionId)?.text).toEqual(plainTextToTiptapDoc('continued draft'));
+    view.unmount();
+    expect(getDraft(sessionId)?.text).toEqual(plainTextToTiptapDoc('continued draft'));
   } finally {
     vi.useRealTimers();
   }
