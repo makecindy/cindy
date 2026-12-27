@@ -993,7 +993,7 @@ export class Session {
         const cancelled = finishCancelledBeforeDispatch();
         if (cancelled !== null) return cancelled;
       }
-      if (
+      while (
         this.pendingMcpSyncGeneration !== null
         && this.pendingMcpSyncGeneration > this.appliedMcpSyncGeneration
       ) {
@@ -2283,11 +2283,11 @@ export class Session {
       throw new NotSupportedError('manualCompact', { supported: false, reason: 'not-implemented' });
     }
     if (this.agentKind === 'acp' && this.isTurnRunning()) throw this.createSessionRunningError();
-    if (this.agentKind === 'codex') {
+    if (this.agentKind === 'codex' || this.agentKind === 'pi') {
       if (this.isTurnRunning() || this.hasUnsettledTurn()) {
         throw this.createSessionRunningError();
       }
-      this.cancelAbortRecovery();
+      if (this.agentKind === 'codex') this.cancelAbortRecovery();
     }
     return this.handle.compactSession(instructions, beforeDispatch);
   }

@@ -629,10 +629,11 @@ export class RsbWindowController {
     if (win !== this.winRef || win.isDestroyed() || this.destroyingWindow || this.disposed) return;
     if (this.visible === visible && !this.pendingOpen) return;
     if (visible) {
+      this.clearOpenTimeout();
+      this.clearPrewarmTimeout();
+      this.pendingOpen = false;
       this.deps.onWindowWillShow?.(win);
       this.visible = true;
-      this.pendingOpen = false;
-      if (this.lastContext) this.rememberLastHostSession(this.lastContext);
     } else {
       this.visible = false;
       this.deps.onWindowHidden?.(win);
@@ -641,6 +642,10 @@ export class RsbWindowController {
     try {
       this.deps.sendToWindow(win, RSB_WINDOW_VISIBILITY_CHANGED_CHANNEL, { visible });
     } catch {
+    }
+    if (visible) {
+      this.flushDeferredCommandsToDetachedHost();
+      if (this.lastContext) this.rememberLastHostSession(this.lastContext);
     }
     this.broadcast();
   }

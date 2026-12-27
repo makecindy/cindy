@@ -1374,6 +1374,7 @@
     "doneCount_other": "{{count}} terminées",
     "checkMeta": "Rechercher de nouvelles tâches à faire dans les e-mails et conversations connectés",
     "recentTasks": "Tâches récentes",
+    "channelSessions": "Tâches de messagerie",
     "activeTasksHint": "Consulter le résultat ne termine pas la tâche.",
     "canContinue": "Prêt à continuer",
     "unread": "Résultat non lu",
