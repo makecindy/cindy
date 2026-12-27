@@ -723,7 +723,10 @@ export async function syncBotConfigAcrossDevices(input: {
           input.target.deviceId,
           'profile.get',
           targetBotId,
-        ).catch(() => null);
+        ).catch((error) => {
+          assertCurrent();
+          throw classifyRemoteError(error);
+        });
         assertCurrent();
         existingOnTarget = loaded?.profile ?? null;
         if (existingOnTarget?.templateId === 'cindy') {
