@@ -3250,6 +3250,69 @@ describe("app-owned delivery and reconciliation", () => {
     expect(deps.cleanup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cleanupOutcome: 'accepted' }), false);
     expect(deps.enqueue).not.toHaveBeenCalled();
   });
+  const snapshot: SharedTaskSnapshot = {
+    sharedTaskId: 'share-1',
+    sessionId: 'session-a',
+    ownerAccountId: 'owner-1',
+    hostDeviceId: 'host-1',
+    revision: 1,
+    status: 'active',
+    guests: [{ memberId: 'guest-1', accountId: 'acct-guest', version: 1, deviceIds: ['phone-1'] }],
+  };
+  const guest = { accountId: 'acct-guest', deviceId: 'phone-1' };
+  it.each(['removed', 'pending'] as const)('rechecks a guest withdrawal after a lost response and a %s receipt', async state => {
+    const { store, deps } = await setup();
+    await store.add({ ...message(), state: 'confirming', cancelRequested: true, enqueueStarted: true,
+      sendAtMs: 1, retrySafe: true, prepared: { clientId: 'id-1' } as QueuedRemoteMessage });
+    const pending = { sessionId: snapshot.sessionId, state: 'pending' as const, authorAccountId: guest.accountId };
+    let queueItem: typeof pending | undefined = pending;
+    deps.projection.mockResolvedValueOnce(projection('id-1', 'pending')).mockResolvedValue(projection('id-1', state));
+    const decisions: ReturnType<typeof authorizeSharedTaskOperation>[] = [];
+    deps.cancel.mockImplementation(async () => {
+      const decision = authorizeSharedTaskOperation(snapshot, guest, snapshot.sessionId, 'input.withdraw', queueItem);
+      decisions.push(decision);
+      if (!decision.allowed) throw new Error('[PERMISSION_DENIED] Shared task request denied');
+      throw new DeviceLinkError('INVOKE_TIMEOUT', 'response lost');
+    });
+    const runner = createDurableOutboxDelivery({ ...deps, retryable: isAutoRecoveringRemoteError });
+    await runner.run();
+    expect(decisions[0]).toMatchObject({ allowed: true, role: 'guest' });
+    expect(store.getSnapshot()[0]?.cancelRequested).toBe(true);
+    expect(deps.cleanup).not.toHaveBeenCalled();
+    queueItem = state === 'removed' ? undefined : { ...pending, authorAccountId: snapshot.ownerAccountId };
+    runner.wake();
+    await runner.run();
+    if (state === 'removed') {
+      expect(decisions[1]).toEqual({ allowed: false, reason: 'queue-item-unavailable' });
+      expect(store.getSnapshot()).toEqual([]);
+      expect(deps.cleanup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cleanupOutcome: 'accepted' }), false);
+      runner.wake();
+      await runner.run();
+      expect(deps.cancel).toHaveBeenCalledTimes(2);
+    } else {
+      expect(decisions[1]).toEqual({ allowed: false, reason: 'queue-item-not-owned' });
+      expect(store.getSnapshot()[0]).toMatchObject({ state: 'failed', cancelRequested: true });
+      expect(deps.cleanup).not.toHaveBeenCalled();
+    }
+    expect(deps.history).not.toHaveBeenCalled();
+    expect(deps.enqueue).not.toHaveBeenCalled();
+  });
+  it.each([
+    new DeviceLinkError('INVOKE_TIMEOUT', 'response lost'),
+    Object.assign(new Error('[PERMISSION_DENIED] Shared task request denied'), { code: 'IPC_ERROR' }),
+  ])('settles a restored removed receipt without claiming cancellation on $code', async error => {
+    const first = await setup();
+    await first.store.add({ ...message(), state: 'failed', cancelRequested: true, enqueueStarted: true, retrySafe: true });
+    first.deactivate();
+    const { store, deps } = await setup(first.storage);
+    deps.projection.mockResolvedValue(projection('id-1', 'removed'));
+    deps.cancel.mockRejectedValue(error);
+    await createDurableOutboxDelivery({ ...deps, retryable: isAutoRecoveringRemoteError }).run();
+    expect(store.getSnapshot()).toEqual([]);
+    expect(deps.cleanup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cleanupOutcome: 'accepted' }), false);
+    expect(deps.history).not.toHaveBeenCalled();
+    expect(deps.enqueue).not.toHaveBeenCalled();
+  });
   it.each([
     { state: 'accepted' as const, cached: true, cancelError: () => new Error('[PERMISSION_DENIED] Shared task request denied') },
     { state: 'unknown' as const, cached: true, cancelError: () => Object.assign(new Error('[PERMISSION_DENIED] Shared task request denied'), { code: 'IPC_ERROR' }) },
@@ -3260,22 +3323,13 @@ describe("app-owned delivery and reconciliation", () => {
       sendAtMs: 1, retrySafe: true, prepared: { clientId: 'id-1' } as QueuedRemoteMessage });
     first.deactivate();
     const { store, deps } = await setup(first.storage);
-    const snapshot: SharedTaskSnapshot = {
-      sharedTaskId: 'share-1',
-      sessionId: 'session-a',
-      ownerAccountId: 'owner-1',
-      hostDeviceId: 'host-1',
-      revision: 1,
-      status: 'active',
-      guests: [{ memberId: 'guest-1', accountId: 'acct-guest', version: 1, deviceIds: ['phone-1'] }],
-    };
     const anchor = { createdAt: '2026-12-01T00:00:00.000Z', rowid: 50 };
     deps.projection.mockResolvedValue(projection('id-1', state));
     let decision: ReturnType<typeof authorizeSharedTaskOperation> | undefined;
     deps.cancel.mockImplementation(async () => {
       decision = authorizeSharedTaskOperation(
         snapshot,
-        { accountId: 'acct-guest', deviceId: 'phone-1' },
+        guest,
         snapshot.sessionId,
         'input.withdraw',
         undefined,
@@ -3331,6 +3385,7 @@ describe("app-owned delivery and reconciliation", () => {
   it.each([
     { state: 'pending' as const, error: () => new Error('[PERMISSION_DENIED] Shared task request denied') },
     { state: 'accepted' as const, error: () => new DeviceLinkError('ACCESS_REVOKED', 'Shared task access revoked') },
+    { state: 'removed' as const, error: () => new DeviceLinkError('ACCESS_REVOKED', 'Shared task access revoked') },
   ])('does not query history on ineligible cancel failure ($state)', async ({ state, error }) => {
     const first = await setup();
     await first.store.add({ ...message(), state: 'confirming', cancelRequested: true, enqueueStarted: true,

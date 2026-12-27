@@ -880,9 +880,13 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
             cancelled = await deps.cancel(record);
           } catch (error) {
             if (!current(record)) return;
-            if ((state === 'accepted' || state === 'unknown') && cancellingSent(record)
+            if ((state === 'accepted' || state === 'unknown' || state === 'removed') && cancellingSent(record)
               && (deps.retryable(error) || anchorFailureCode(error) === 'SYNC_PERMISSION_DENIED')
-              && deps.canRun(record) && await settleAfterTimeout()) return;
+              && deps.canRun(record)) {
+              // A removed receipt also covers rewinds and clears. Only a confirmed cancellation can delete uploads.
+              if (state === 'removed') return await finish();
+              if (await settleAfterTimeout()) return;
+            }
             throw error;
           }
           if (!current(record)) return;
