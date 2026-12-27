@@ -117,6 +117,8 @@ import {
   formatChannelSourceSwitchNotice,
   isChannelFallbackCandidateError,
   isChannelOverloadError,
+  isPoisonedAcpRuntimeCatalogError,
+  poisonedAcpCloseWarning,
   isPreDispatchAccountSwitchError,
   isPreDispatchFallbackCandidateError,
   requiresAcpTransientRuntimeRebuild,
@@ -2499,6 +2501,22 @@ export function createMakerHookSessionRunner(
           }
           const failTerminally = async (): Promise<HookRunOutcome> => {
             if (!fromStartupFailure || userMessagePersisted) notifyTurnTerminalOnce();
+            if (
+              !fromStartupFailure &&
+              !session.remoteHostId &&
+              !session.agentDeviceId &&
+              isPoisonedAcpRuntimeCatalogError(errData, errReason, createOpts.providerId ?? sessionProviderId) &&
+              maker.getSession(req.sessionId) === session &&
+              session.hasStartedClosing?.() !== true
+            ) {
+              if (typeof maker.closeSessionIfCurrent === 'function') {
+                await maker.closeSessionIfCurrent(session, 'runtime-refresh', { afterCurrentTurn: true })
+                  .catch((error: unknown) => log.warn(poisonedAcpCloseWarning('closeSessionIfCurrent', error)));
+              } else {
+                await maker.closeSession(req.sessionId, 'runtime-refresh')
+                  .catch((error: unknown) => log.warn(poisonedAcpCloseWarning('closeSession', error)));
+              }
+            }
             const collected = !fromStartupFailure && errReason === 'output-limit'
               ? await collectOutboundForFinalText(
                 ports,

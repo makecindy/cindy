@@ -754,6 +754,12 @@ export async function runSessionCreateAndEnqueue(
                         baseRepo: plan.baseRepo,
                         workingDir: existingRequest.worktree.workingDir,
                         ...(plan.sourceBranch ? { sourceRef: plan.sourceBranch } : {}),
+                        ...(existingRequest.worktree.sparseProfile ? { sparseProfile: existingRequest.worktree.sparseProfile } : {}),
+                        ...onDemandWorktreeRequest(
+                          existingRequest.worktree.onDemand === true && !existingRequest.orcaEnable,
+                          existingRequest.agentKind,
+                          existingRequest.agentDeviceId,
+                        ),
                         fastWaitMs: 0,
                         assertCurrent: ports.assertOwnerCurrent,
                         reconcileExistingRegistration: true,
