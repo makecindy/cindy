@@ -84,6 +84,7 @@ function fixture(saved = true, runtimeConfig = runtime, progressiveDisclosure?: 
     });
     const handle = await agent.startSession({
       sessionId, workingDir, model, providerId, userPrompt: opts.userPrompt, vendorOptions: opts.vendorOptions,
+      botRuntimeProfile: opts.botRuntimeProfile, botProfileContextPrompt: opts.botProfileContextPrompt,
       resumeSessionId: opts.resumeSessionId, permissionMode: 'default',
     });
     try {
@@ -108,7 +109,7 @@ function fixture(saved = true, runtimeConfig = runtime, progressiveDisclosure?: 
       await handle.close();
     }
   }
-  return { start, orca, providers };
+  return { start, orca, providers, opts };
 }
 
 function expectedPrompt(userPrompt: string) {
@@ -153,6 +154,28 @@ it('uses the final override in both directions and adds guidance only to the Lea
     expect(full.prompt).toEqual(expectedPrompt(lead));
     expect(JSON.stringify(full.list)).toBe(JSON.stringify(flat));
   }
+});
+
+it('guides companion Leads on compact routes without exposing isolated project instructions', async () => {
+  const { start, opts } = fixture();
+  const context = 'Invite a teammate with create_worker or create_workers on server cindy_orca.';
+  opts.botProfileContextPrompt = context;
+  opts.botRuntimeProfile = {
+    botId: 'companion', profileVersion: 1,
+    skillPolicy: { mode: 'allowlist', configured: [], catalog: [] },
+    mcpPolicy: { mode: 'allowlist', configured: ['cindy_orca'], catalog: [{ name: 'cindy_orca', source: 'builtin' }] },
+    toolsetPolicy: { mode: 'allowlist', configured: [], catalog: [] },
+  };
+  const isolated = await start('custom');
+  expect(isolated.list.map(tool => tool.name)).toEqual(compact);
+  expect(isolated.prompt.append).toBe([runtime.answerDeliveryPrompt, context, discovery].join('\n\n'));
+  const full = await start('anthropic');
+  expect(full.list).toHaveLength(28);
+  expect(full.prompt.append).toBe([runtime.answerDeliveryPrompt, context].join('\n\n'));
+  opts.botRuntimeProfile.projectContext = true;
+  const project = await start('custom');
+  expect(project.list.map(tool => tool.name)).toEqual(compact);
+  expect(project.prompt.append).toBe([runtime.answerDeliveryPrompt, context, runtime.systemPrompt, lead + '\n' + discovery].join('\n\n'));
 });
 
 it('keeps an ordinary session compact without adding Lead instructions', async () => {

@@ -4379,7 +4379,8 @@ export class ClaudeCodeAgent extends BaseAgent {
           ...thinkingOpts,
           pathToClaudeCodeExecutable: binaryPath,
           systemPrompt: (() => {
-            const compactOrcaLead = vo.orcaRole === 'lead' && localToolSearch() === 'false'
+            const userPrompt = reviewMode || isolatedBotProfile(opts.botRuntimeProfile) ? undefined : opts.userPrompt;
+            const compactOrcaLead = !reviewMode && vo.orcaRole === 'lead' && localToolSearch() === 'false'
               && appliedHostMcpServers.get('cindy_orca')?.provider.compactWhenClaudeToolSearchDisabled;
             const appendParts = {
               answerDeliveryPrompt: reviewMode ? undefined : this.deps.runtimeConfig.answerDeliveryPrompt,
@@ -4391,10 +4392,9 @@ export class ClaudeCodeAgent extends BaseAgent {
               botProfileContextPrompt:
                 reviewMode ? undefined : opts.botProfileContextPrompt,
               botUserProfilePrompt: reviewMode ? undefined : opts.botUserProfilePrompt,
-              userPrompt: reviewMode || isolatedBotProfile(opts.botRuntimeProfile) ? undefined
-                : compactOrcaLead
-                  ? [opts.userPrompt, ORCA_DISCOVERY_PROMPT].filter(Boolean).join('\n')
-                  : opts.userPrompt,
+              userPrompt: compactOrcaLead
+                ? [userPrompt, ORCA_DISCOVERY_PROMPT].filter(Boolean).join('\n')
+                : userPrompt,
               ...(hosted ? { deviceHostedNote: deviceHostedClaudeNote(hosted, opts.workingDir) } : {}),
             };
             const appendText = buildClaudeSystemPromptAppend(appendParts);
