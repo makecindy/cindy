@@ -469,6 +469,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       selfId: () => self, selfDeviceId: () => selfDeviceId, assistantActorId: () => assistant,
       canChooseAssistantComputer: () => me.capabilities?.groupAssistantDevice === 1, botId,
       supportsTopicLock: () => capabilities.supportsTopicLock === true,
+      supportsTopicRename: () => capabilities.supportsTopicRename === true,
       localBot: actorId => profiles.get(botId(actorId) ?? ''),
       actorHome: actorId => directory.get(actorId)?.homeDeviceId,
       attachmentName: block => chatAttachmentName(block, ports.untitledAttachment ?? (() => 'Attachment')),

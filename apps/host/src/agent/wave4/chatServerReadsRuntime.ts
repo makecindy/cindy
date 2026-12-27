@@ -205,7 +205,8 @@ export function createChatServerReadsRuntime(ports: ChatServerReadsPorts): ChatS
     const { projection } = s.identity;
     const members = state.members;
     const device = state.room.assistant_device_id ?? null;
-    const [rootView] = projection.messageViews(room, [root], members, members, device);
+    const [rootView] = projection.messageViews(room, [root], members, members, device,
+      undefined, undefined, undefined, state.room.chat_mode);
     if (!rootView) throw Error('CHAT_RESPONSE_INVALID');
     const shown = projection.shownMessages([...page].reverse(), members, device);
     const replies = projection.messageViews(room, shown, members, members, device);
