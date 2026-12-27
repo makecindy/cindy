@@ -4,6 +4,7 @@ import {
   createGroupReplyFollows,
   GROUP_REPLY_FOLLOW_CLIENT_ID_PREFIX,
   GROUP_REPLY_FOLLOW_MAX_DELIVERIES,
+  GROUP_REPLY_FOLLOW_MAX_RECORDS,
   GROUP_REPLY_FOLLOW_MS,
   type GroupReplyFollowDelivery,
   type GroupReplyFollowDeliveryResult,
@@ -37,6 +38,7 @@ function message(id: string, seq: number, extra: Partial<FakeMessage> = {}): Fak
 function harness(options: {
   deliver?: (input: GroupReplyFollowDelivery) => GroupReplyFollowDeliveryResult;
   records?: GroupReplyFollowRecord[];
+  activeSessionIds?: (ids: string[]) => Promise<Set<string> | undefined>;
 } = {}) {
   let stored: GroupReplyFollowRecord[] = structuredClone(options.records ?? []);
   let clock = 1_000_000;
@@ -54,6 +56,7 @@ function harness(options: {
     load: () => stored.map(record => ({ ...record })),
     save: records => { stored = records.map(record => ({ ...record })); },
     readMessages: reads,
+    activeSessionIds: options.activeSessionIds,
     deliver: async input => {
       deliveries.push(input);
       return options.deliver ? options.deliver(input) : 'delivered';
@@ -379,6 +382,115 @@ describe('group reply follow-ups', () => {
     h.follows.notifyGroup(GROUP);
     await h.follows.flush();
     expect(h.deliveries.map(d => d.messageId)).toEqual(['answer', 'answer', 'later']);
+  });
+
+  it('rejects a new question at capacity without evicting the oldest pending delivery', async () => {
+    const h = harness({ deliver: () => 'retry' });
+    h.start();
+    h.groupMessages.push(message('answer', 11));
+    await h.follows.flush();
+    const first = structuredClone(h.records()[0]!);
+    const follow = (index: number) => h.follows.follow({
+      groupId: GROUP, groupName: 'xd-payroll', sessionId: `task-${index}`,
+      questionMessageId: `question-${index}`, askerActorId: ASKER, seq: '10',
+    });
+    for (let index = 2; index <= GROUP_REPLY_FOLLOW_MAX_RECORDS; index++) follow(index);
+    expect(() => follow(GROUP_REPLY_FOLLOW_MAX_RECORDS + 1)).toThrow('GROUP_REPLY_FOLLOW_LIMIT_REACHED');
+    expect(h.records()).toHaveLength(GROUP_REPLY_FOLLOW_MAX_RECORDS);
+    expect(h.records()[0]).toEqual(first);
+    h.follows.dispose();
+
+    const restored = harness({ records: h.records() });
+    restored.follows.notifyGroup(GROUP, [{ threadRootId: QUESTION, quotedMessageId: null }]);
+    await restored.follows.flush();
+    expect(restored.deliveries.map(d => d.clientId)).toEqual([first.pending!.clientId]);
+  });
+
+  it('does not reset a pending follow or transfer it to another session on a repeated receipt', async () => {
+    const h = harness({ deliver: () => 'retry' });
+    const started = h.start();
+    h.groupMessages.push(message('answer', 11));
+    await h.follows.flush();
+    const first = structuredClone(h.records()[0]!);
+    h.advance(1_000);
+    expect(h.start()).toEqual(started);
+    expect(() => h.follows.follow({ ...first, sessionId: 'other', seq: '11' })).toThrow('GROUP_REPLY_FOLLOW_ALREADY_REGISTERED');
+    expect(h.records()).toEqual([first]);
+    h.follows.dispose();
+  });
+
+  it('reuses expired and exhausted slots and invalidates reservations on disposal', async () => {
+    const seed = harness();
+    seed.start();
+    seed.follows.dispose();
+    const records = Array.from({ length: GROUP_REPLY_FOLLOW_MAX_RECORDS }, (_, i) => ({
+      ...seed.records()[0]!, questionMessageId: `old-${i}`,
+    }));
+    records[0]!.expiresAt = 1;
+    records[1]!.deliveries = GROUP_REPLY_FOLLOW_MAX_DELIVERIES;
+    const h = harness({ records });
+    const first = await h.follows.reserve();
+    const second = await h.follows.reserve();
+    if (typeof first === 'string' || typeof second === 'string') throw new Error('Expected two free slots');
+    expect(await h.follows.reserve()).toEqual(expect.any(String));
+    first.release();
+    first.release();
+    h.start();
+    expect(h.records()).toHaveLength(GROUP_REPLY_FOLLOW_MAX_RECORDS - 1);
+    expect(await h.follows.reserve()).toEqual(expect.any(String));
+    h.follows.dispose();
+    expect(() => second.start({ ...records[0]!, seq: '10' })).toThrow('STALE_GROUP_REPLY_FOLLOW');
+  });
+
+  it('refuses new reservations and late reads after disposal', async () => {
+    const h = harness();
+    const gate = Promise.withResolvers<void>();
+    const read = h.reads.getMockImplementation()!;
+    h.reads.mockImplementationOnce(async input => { await gate.promise; return read(input); });
+    h.start();
+    h.groupMessages.push(message('late', 11));
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(h.reads).toHaveBeenCalledTimes(2);
+    h.follows.dispose();
+    gate.resolve();
+    await h.follows.flush();
+    expect(h.deliveries).toHaveLength(0);
+    expect(h.records()[0]).toMatchObject({ deliveries: 0, threadSeq: '10' });
+    expect(await h.follows.reserve()).toEqual(expect.any(String));
+    expect(() => h.start()).toThrow('STALE_GROUP_REPLY_FOLLOW');
+  });
+
+  it('reclaims inactive sessions only at capacity and reserves the last slot atomically', async () => {
+    const seed = harness();
+    seed.start();
+    seed.follows.dispose();
+    const records = Array.from({ length: GROUP_REPLY_FOLLOW_MAX_RECORDS }, (_, i) => ({
+      ...seed.records()[0]!, questionMessageId: `old-${i}`, sessionId: i ? 'active' : 'archived',
+    }));
+    const activeSessionIds = vi.fn(async () => new Set(['active']));
+    const h = harness({ records, activeSessionIds });
+    const results = await Promise.all([h.follows.reserve(), h.follows.reserve()]);
+    expect(activeSessionIds).toHaveBeenCalledWith(['archived', 'active']);
+    expect(results.filter(result => typeof result !== 'string')).toHaveLength(1);
+    expect(h.records()).toEqual(records.slice(1));
+  });
+
+  it('keeps records on an unavailable capacity check and ignores late results after disposal', async () => {
+    const seed = harness();
+    seed.start();
+    seed.follows.dispose();
+    const records = Array.from({ length: GROUP_REPLY_FOLLOW_MAX_RECORDS }, (_, i) => ({
+      ...seed.records()[0]!, questionMessageId: `old-${i}`,
+    }));
+    const gate = Promise.withResolvers<Set<string>>();
+    const activeSessionIds = vi.fn().mockResolvedValueOnce(undefined).mockReturnValueOnce(gate.promise);
+    const h = harness({ records, activeSessionIds });
+    expect(await h.follows.reserve()).toEqual(expect.any(String));
+    const pending = h.follows.reserve();
+    h.follows.dispose();
+    gate.resolve(new Set());
+    expect(await pending).toEqual(expect.any(String));
+    expect(h.records()).toEqual(records);
   });
 
   it('drops the follow-up when the asking task is gone', async () => {

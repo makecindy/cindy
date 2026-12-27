@@ -5,7 +5,7 @@ import { tryGetDbClient } from '../localDb/client/current.js';
 import { botProfiles, botSessionLinks, orcaTeams, orcaWorkers } from '../localDb/schema.js';
 import { GroupToolDenial } from '../maker-ipc/botGroupToolAuthorizationCore.js';
 import type { GroupChatAgentService } from '../maker-ipc/chatServerAgentTools.js';
-import type { GroupReplyFollowPort } from '../maker-ipc/groupReplyFollows.js';
+import type { GroupReplyFollowPort, GroupReplyFollowReservation } from '../maker-ipc/groupReplyFollows.js';
 import { assertTaskActionCurrent, TaskActionAuthorizationError } from '../maker-ipc/taskActionAuthorization.js';
 
 export interface GroupLaneGrant {
@@ -58,7 +58,7 @@ function mapAccessError(error: unknown): GroupToolOutcome {
 }
 
 function startReplyFollow(
-  follows: GroupReplyFollowPort,
+  follows: GroupReplyFollowReservation,
   sessionId: string,
   sent: Extract<GroupToolOutcome, { ok: true }>,
 ): Record<string, unknown> {
@@ -240,23 +240,28 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
             message: '当前会话不属于已启用的伙伴，无法使用 as_teammate=true 以伙伴身份发消息。',
           };
         }
-        const follows = followReplies ? deps.replyFollows : undefined;
+        let reservation: GroupReplyFollowReservation | undefined;
         if (followReplies) {
-          const refusal = !callerSessionId ? '无法识别调用方任务身份。'
-            : !follows ? '当前环境不支持跟进群回复。'
-            : await follows.refusal(callerSessionId);
-          if (refusal) {
-            return { ok: false, errorCode: 'FOLLOW_REPLIES_UNAVAILABLE', message: `${refusal} 消息未发送；可去掉 follow_replies 后再发。` };
+          const result = !callerSessionId ? '无法识别调用方任务身份。'
+            : !deps.replyFollows ? '当前环境不支持跟进群回复。'
+            : await deps.replyFollows.reserve(callerSessionId);
+          if (typeof result === 'string') {
+            return { ok: false, errorCode: 'FOLLOW_REPLIES_UNAVAILABLE', message: `${result} 消息未发送，可去掉 follow_replies 后再发。` };
           }
+          reservation = result;
         }
-        const sent = await service.sendMessage({
-          ...rest,
-          ...(defaultGroupId ? { defaultGroupId } : {}),
-          ...(asTeammate && callerBotId ? { asBotId: callerBotId } : {}),
-          beforeWrite,
-        });
-        if (!sent.ok || !follows || !callerSessionId) return sent;
-        return { ...sent, follow_replies: startReplyFollow(follows, callerSessionId, sent) };
+        try {
+          const sent = await service.sendMessage({
+            ...rest,
+            ...(defaultGroupId ? { defaultGroupId } : {}),
+            ...(asTeammate && callerBotId ? { asBotId: callerBotId } : {}),
+            beforeWrite,
+          });
+          if (!sent.ok || !reservation || !callerSessionId) return sent;
+          return { ...sent, follow_replies: startReplyFollow(reservation, callerSessionId, sent) };
+        } finally {
+          reservation?.release();
+        }
       }, asTeammate === true),
 
     replyThread: ({ callerSessionId, asTeammate, ...rest }) =>
