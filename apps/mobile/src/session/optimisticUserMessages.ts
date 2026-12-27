@@ -1,7 +1,7 @@
 import type { QueuedRemoteMessage, RemoteMessage } from './types';
 import { historyViewLeaves, isHistoryViewUnavailable, type HistoryViewSnapshot } from '@cindy/maker-shared/message-window';
 import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
-import { findOutboxHistoryInsertionIndex, findOutboxTimelineInsertionIndex, matchesOutboxHostPredecessor, readOutboxTimelineOrder, type DurableHistoryAnchor, type DurableOutboxRecord } from './durableOutbox';
+import { findOutboxHistoryInsertionIndex, findOutboxTimelineInsertionIndex, historySnapshotAgedOutAnchor, matchesOutboxHostPredecessor, readOutboxTimelineOrder, type DurableHistoryAnchor, type DurableOutboxRecord } from './durableOutbox';
 import { readMessageStreaming, remoteMessageCompletesTurn } from './messageNormalize';
 import { isHostMessageRow } from './messagePaging';
 import { pendingSendBubbleText } from './pendingSendItems';
@@ -16,11 +16,25 @@ function authoritativeHistoryMessages(
 
 export function confirmedHistoryUserClientIds(
   snapshot: HistoryViewSnapshot<RemoteMessage>, rawMessages: readonly RemoteMessage[],
+  pending?: { sessionId: string; clientIds: ReadonlySet<string> },
+  agedOutClientIds?: ReadonlySet<string>,
 ): ReadonlySet<string> {
-  return userClientIds(authoritativeHistoryMessages(snapshot, rawMessages));
+  const confirmed = userClientIds(authoritativeHistoryMessages(snapshot, rawMessages));
+  if (!snapshot.ready) return confirmed;
+  for (const id of agedOutClientIds ?? []) confirmed.add(id);
+  // A lookup can retire the outbox entry before the vanished queue row is reconciled.
+  if (pending?.clientIds.size) {
+    for (const row of rawMessages) {
+      if (row.sessionId === pending.sessionId && row.role === 'user' && pending.clientIds.has(row.clientId)
+        && !confirmed.has(row.clientId) && isHostMessageRow(row) && historySnapshotAgedOutAnchor(snapshot, row)) {
+        confirmed.add(row.clientId);
+      }
+    }
+  }
+  return confirmed;
 }
 
-function userClientIds(messages: readonly RemoteMessage[]): ReadonlySet<string> {
+function userClientIds(messages: readonly RemoteMessage[]): Set<string> {
   return new Set(messages.filter((message) => message.role === 'user').map((message) => message.clientId));
 }
 
