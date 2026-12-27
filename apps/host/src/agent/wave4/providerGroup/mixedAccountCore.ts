@@ -26,7 +26,7 @@ import { PROVIDER_GROUP_REAL_TIMERS, type ProviderGroupBoundTimers } from './bou
 import type { AcquireMixedAccount } from './mixedPoolCore.js';
 
 type Check = () => void;
-type AcquireOptions = Parameters<AcquireMixedAccount>[4] & { keepBound?: true };
+type AcquireOptions = Parameters<AcquireMixedAccount>[4] & { keepBound?: true; probe?: true };
 export type MixedAccountLease = NonNullable<Awaited<ReturnType<AcquireMixedAccount>>> & { readonly pinned: boolean; assertCurrent(): void };
 type Access = { remote: boolean; ownComputer: boolean };
 
@@ -807,7 +807,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
     const { selected, pinned, step } = plan(request, facts).pick();
     check();
     live();
-    if (control) return lease(request, selected, pinned, check);
+    if (control || options.probe) return lease({ ...request, control: true }, selected, pinned, check);
     lastPicked.set(request.selectionProvider, selected);
     if (step?.pickedKey === selected) weights.set(request.selectionProvider, applyRouteWeightStep(weights.get(request.selectionProvider), step));
     return lease(request, selected, pinned, check);

@@ -21,18 +21,12 @@ export interface HostSubscriptionAccountsDeps
 type CodexEngine = Pick<CodexAgent, 'refreshLocalModels' | 'disposeAccountHosts' | 'readAccountRateLimits'>;
 
 export function createHostSubscriptionAccounts({ claude, codexHome, legacyCodexProvider, outboundFetch, assertWritable, ...ports }: HostSubscriptionAccountsDeps) {
-  const owner = activeOwnerScopeKey();
   setProfileHandoverEpoch(() => `:${ports.holdGeneration()}:${ports.held()}`);
   let codex: CodexEngine | null = null;
   const chatgpt = createHostChatgptAccounts({
     codexHome, engine: () => codex,
     renewal: createCodexLoginRenewal({ outboundFetch, log: createLogger('host-chatgpt-accounts') }),
-    captureCheck() {
-      const generation = ports.holdGeneration();
-      return () => {
-        if (activeOwnerScopeKey() !== owner || ports.held() || ports.holdGeneration() !== generation) throw new Error('Subscription account owner changed');
-      };
-    },
+    captureCheck: (): (() => void) => accounts.captureCheck(),
   });
   const facts = createHostSubscriptionAccountFactsSource({
     owner: activeOwnerScopeKey, held: ports.held, holdGeneration: ports.holdGeneration, claude, codexHome, legacyCodexProvider,

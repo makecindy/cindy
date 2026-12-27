@@ -22,7 +22,7 @@ export const HOST_SUBSCRIPTION_ACCOUNTS_NOTES = {
   linked: '关联到外部登录的账号，那份登录可能随时被别的程序换成别人。每次启动和每次发送前都不看缓存、重读一次，对不上就要求重新登录，和桌面一致。',
   mixed: '含 API 密钥成员的 ChatGPT 池在普通任务里明确拒绝，不跳过密钥成员去用订阅账号。分组自己的分配路径不受影响。旧版本把任务记在某个 API 密钥上、那个连接后来被删掉时，任务没有别的账号记录也没有智能路由的选择，就拒绝，不改用主账号。',
   unselected: '没带账号就走到引擎的启动和派生，由 guardUnselectedAccount 再查一次：账号文件读不出、独立连接已不存在、任务绑着别的账号或智能路由选了别的账号时拒绝，不落到主账号。',
-  handoff: '进行中的任务换到另一个订阅连接时，原会话的历史在原账号目录里，不能直接续。needsNewSession 先确认新连接有可用账号，再让发送前的恢复步骤用已有对话另起会话。没有账号记录的旧 Claude 会话按主账号算；没有账号记录的旧 Codex、Pi 会话能带着历史直接换账号，和桌面一致。新连接不可用就报错，任务留在原处。',
+  handoff: '进行中的任务换到另一个订阅连接时，原会话的历史在原账号目录里，不能直接续。needsNewSession 先确认新连接有可用账号（只试算，不占名额，也不影响下一个任务轮到谁），再让发送前的恢复步骤用已有对话另起会话。没有账号记录的旧 Claude 会话按主账号算；没有账号记录的旧 Codex、Pi 会话能带着历史直接换账号，和桌面一致。新连接不可用就报错，任务留在原处。',
   routedChange: '智能路由在任务中途换账号或换连接时，用 routedChange 先改写任务账号，再另起会话；写库失败会还原，路由提交前不启动。',
   placement: '账号归属文件读不出时，分不清哪个账号属于独立连接，没有账号记录的新任务一律拒绝；已有记录的任务照旧用原账号。',
   limit: '额度用完只停下并记录冷却，不自动换号；observeFailure 对外恒为 false。Claude 账号在启动前就拒绝；ChatGPT 账号可能还有额外额度，已绑定的任务照旧交给 OpenAI 判断，和桌面一致。',
@@ -59,20 +59,11 @@ export function subscriptionAccountStatus(kind: SubscriptionProvider, info: Host
 const shown = (kind: SubscriptionProvider, info: HostSubscriptionAccountFacts | null) =>
   info && JSON.stringify([subscriptionAccountStatus(kind, info), info.identity ?? '']);
 
-interface UnselectedStart {
-  providerId?: string | null;
-  model?: string;
-  remoteHostId?: string | null;
-  [NATIVE_SUBSCRIPTION_ACCOUNT]?: NativeSubscriptionAccount;
-}
+type UnselectedStart = Partial<Pick<ForkSdkSessionOptions, 'providerId' | 'model' | 'remoteHostId' | typeof NATIVE_SUBSCRIPTION_ACCOUNT>>;
 
 export interface SubscriptionTaskRow {
-  agentKind: string;
-  providerId?: string | null;
-  model?: string | null;
-  sdkSessionId?: string | null;
-  remoteHostId?: string | null;
-  agentDeviceId?: string | null;
+  agentKind: string; providerId?: string | null; model?: string | null;
+  sdkSessionId?: string | null; remoteHostId?: string | null; agentDeviceId?: string | null;
 }
 
 const isClaudeCode = (agentKind: string) => ['cc', 'claude-code'].includes(agentKind);
@@ -194,7 +185,7 @@ export function createHostSubscriptionAccountsCore(ports: HostSubscriptionAccoun
     if (!info?.models?.some(id => bare(id) === bare(model))) throw new Error(NOT_OFFERED);
   }
 
-  const acquire: SubscriptionAccountAgentPorts['acquireSubscriptionAccount'] = async (providerId, model, keys, control = false, options = {}) => {
+  const acquireAs = (probe: boolean): SubscriptionAccountAgentPorts['acquireSubscriptionAccount'] => async (providerId, model, keys, control = false, options = {}) => {
     const ref = resolveSubscriptionPoolProvider(providerId);
     if (!ref || !readPool(ref.kind)) return null;
     const { kind } = ref;
@@ -204,6 +195,7 @@ export function createHostSubscriptionAccountsCore(ports: HostSubscriptionAccoun
     const lease = await allocators[kind].acquire(ref.providerId, model ?? '', keys, control, {
       includeApiKeys: true, agent: options.agent ?? (kind === 'openai' ? 'codex' : 'claude-code'), remote: options.remote === true,
       ownComputer: options.ownComputer === true, resuming: options.resuming === true, exclude: options.exclude ?? new Set(), keepBound: true,
+      ...(probe ? { probe } : {}),
       ...(options.accountId ? { accountId: options.accountId } : {}),
       ...(options.reservePercent ? { reservePercent: options.reservePercent } : {}),
     }, captureCheck());
@@ -269,6 +261,7 @@ export function createHostSubscriptionAccountsCore(ports: HostSubscriptionAccoun
     };
   };
 
+  const acquire = acquireAs(false);
   const agents = createSubscriptionAccountAgents({
     kinds: KINDS,
     acquireSubscriptionAccount: acquire,
@@ -295,6 +288,7 @@ export function createHostSubscriptionAccountsCore(ports: HostSubscriptionAccoun
 
   return {
     read,
+    captureCheck,
     loginChanged(providerId: string, settled = true): void {
       const kind = providerId === 'anthropic' ? 'anthropic' : 'openai';
       const account = readPool(kind)?.accounts.find(({ id }) => (id === 'default' ? kind : readLegacyCodexProviderId(id)) === providerId);
@@ -327,7 +321,7 @@ export function createHostSubscriptionAccountsCore(ports: HostSubscriptionAccoun
       if (!binding && !isClaudeCode(row.agentKind)) return false;
       if (ref.providerId === (binding?.via ?? kind)
         || accountProviderId(kind, binding?.accountId ?? 'default') === ref.providerId) return false;
-      (await acquire(ref.providerId, row.model ?? undefined, [], false, { agent: isClaudeCode(row.agentKind) ? 'claude-code' : row.agentKind as AgentKind }))?.release();
+      (await acquireAs(true)(ref.providerId, row.model ?? undefined, [], false, { agent: isClaudeCode(row.agentKind) ? 'claude-code' : row.agentKind as AgentKind }))?.release();
       return true;
     },
     routedChange(sessionId: string, providerId: string, accountId: string | undefined, commitRoute?: () => void) {

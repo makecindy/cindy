@@ -16,6 +16,7 @@ import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.js';
 import { bindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
 import { saveApiKeyPoolMembers } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
+import { createSubscriptionProvider } from '../../../desktop/src/main/subscription-accounts/placement.js';
 import { defaultPool, readAccountBinding, updatePool, writeAccountBindings } from '../../../desktop/src/main/subscription-accounts/store.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { DEFAULT_SUBSCRIPTION_ACCOUNT, type SubscriptionAccountConfig } from '../../../desktop/src/shared/subscriptionAccounts.js';
@@ -103,6 +104,20 @@ test('a new task takes the first account that can run and is refused when none c
   f.known.set(usable!, signedOut);
   await assert.rejects(async () => f.start('t2'));
   assert.equal(f.bound('t2'), undefined);
+});
+
+test('checking whether a task can move to a connection takes no place there and does not change whose turn is next', async t => {
+  const f = await fixture(t, [{ facts: signedIn('a') }, { facts: signedIn('b') }, { facts: signedIn('c') }]);
+  await updatePool('anthropic', pool => ({ ...pool, strategy: 'rotate' }));
+  const separate = await createSubscriptionProvider('anthropic', f.ids[2]!, 'Work', () => 'aaaaaaaa');
+  const accountOfNext = async (taskId: string) => { const lease = await f.start(taskId); lease!.release(); return lease!.accountId; };
+  await writeAccountBindings(['task:moving'], 'anthropic', f.ids[2]!, separate);
+  const [first, second] = [await accountOfNext('t1'), await accountOfNext('t2')];
+  assert.notEqual(first, second);
+
+  assert.equal(await f.core.needsNewSession('moving', { agentKind: 'claude-code', providerId: 'anthropic', model: MODEL, sdkSessionId: 'native' }), true);
+
+  assert.deepEqual([await accountOfNext('t3'), await accountOfNext('t4')], [first, second]);
 });
 
 test('a fork reads the task\'s own account even when it is paused and out of quota', async t => {
