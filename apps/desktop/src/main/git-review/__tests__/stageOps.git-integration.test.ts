@@ -9,7 +9,7 @@ vi.setConfig({ testTimeout: process.platform === 'win32' ? 60_000 : 30_000 });
 
 import { TestDirectoryTemplate } from '../../../test/vitest/testDirectoryTemplate';
 import { readDiffs, readFileDiff } from '../diffReader';
-import { runGit } from '../gitRunner';
+import { runGit, runLocalGit, runLocalGitBuffer, withGitExecutionBackend } from '../gitRunner';
 import { applyFileBatch, applyHunkSelection, GitReviewStageError } from '../stageOps';
 import { readStatus } from '../statusReader';
 import type { DiffSelection, FileDiff, ReviewDiffReadOptions, ReviewFileTarget, ReviewScope } from '../types';
@@ -233,6 +233,94 @@ describe('git-review stageOps', () => {
     diff = (await diffs()).staged.find((item) => item.path === 'new.txt')!;
     await applyHunkSelection(scope(), current, 'unstage', diff, selectLines(diff, 1));
     await expect(runGit(['show', ':new.txt'], { cwd: repoPath })).rejects.toThrow();
+  });
+
+  describe.each(['stage', 'unstage', 'discard'] as const)('%s of part of a file', (action) => {
+    const block = (value: string) => ['begin', 'a', 'b', 'c', value, 'd', 'e', 'f', 'end'];
+    const text = (...blocks: string[][]) => `${blocks.flat().join('\n')}\n`;
+
+    async function applyPart(before: string | null, after: string | null, pick: (diff: FileDiff) => number[][]) {
+      const filePath = path.join(repoPath, 'part.txt');
+      if (before !== null) await fs.writeFile(filePath, before);
+      await runGit(['add', '-A'], { cwd: repoPath });
+      await runGit(['commit', '--allow-empty', '--no-gpg-sign', '-m', 'before'], { cwd: repoPath });
+      if (after === null) await fs.rm(filePath);
+      else await fs.writeFile(filePath, after);
+      if (action === 'unstage') await runGit(['add', '-A'], { cwd: repoPath });
+      const all = await diffs();
+      const diff = (action === 'unstage' ? all.staged : all.unstaged).find((item) => item.path === 'part.txt')!;
+      const lines = pick(diff).flatMap((lineIndices, hunkIndex) => (lineIndices.length ? [{ hunkIndex, lineIndices }] : []));
+      await applyHunkSelection(scope(), await status(), action, diff, { lines });
+      return action === 'discard'
+        ? fs.readFile(filePath, 'utf8')
+        : (await runGit(['show', ':part.txt'], { cwd: repoPath })).stdout;
+    }
+
+    const added = Array.from({ length: 9 }, (_, i) => `added ${i}`);
+    const before = [block('old'), block('new'), block('old'), block('old'), block('old'), block('old')];
+    const after = [added, block('old'), block('new'), block('new'), block('old'), block('new'), block('old')];
+
+    it('changes the selected block, not an identical one elsewhere', async () => {
+      const result = await applyPart(text(...before), text(...after), (diff) => [[], diff.hunks[1].selectableLines, []]);
+      const [b1, b2, , b4, b5, b6] = before;
+      expect(result).toBe(action === 'stage'
+        ? text(b1, b2, block('new'), b4, b5, b6)
+        : text(added, b1, b2, block('old'), b4, block('new'), b6));
+    });
+
+    it('changes several blocks that are not next to each other', async () => {
+      const result = await applyPart(text(...before), text(...after), (diff) => [
+        diff.hunks[0].selectableLines, [], diff.hunks[2].selectableLines,
+      ]);
+      const [b1, b2, , b4, , b6] = before;
+      expect(result).toBe(action === 'stage'
+        ? text(added, b1, b2, block('old'), b4, block('new'), b6)
+        : text(b1, b2, block('new'), b4, block('old'), b6));
+    });
+
+    it('changes only the selected lines of a block', async () => {
+      const result = await applyPart('a\nb\nc\nd\ne\n', 'a\nB\nc\nD\ne\n', () => [[4, 5]]);
+      expect(result).toBe(action === 'stage' ? 'a\nb\nc\nD\ne\n' : 'a\nB\nc\nd\ne\n');
+    });
+
+    it('does not join lines when the file ended without a newline', async () => {
+      const result = await applyPart('a\nb', 'a\nB\nc\n', () => [[action === 'stage' ? 3 : 1]]);
+      expect(result).toBe(action === 'stage' ? 'a\nb\nc\n' : 'a\nb\nB\nc\n');
+    });
+
+    it('changes only the selected lines of a new file', async () => {
+      const result = await applyPart(null, 'a\nb\na\nc\na\n', () => [[1, 3, 4]]);
+      expect(result).toBe(action === 'stage' ? 'b\nc\na\n' : 'a\na\n');
+    });
+
+    it('changes only the selected lines of a deleted file', async () => {
+      const result = await applyPart('a\nb\na\nc\na\n', null, () => [[1, 3, 4]]);
+      expect(result).toBe(action === 'stage' ? 'a\na\n' : 'b\nc\na\n');
+    });
+
+    it('keeps the preceding newline when diff.context is 0 and only the trailing no-newline line is removed', async () => {
+      await runGit(['config', 'diff.context', '0'], { cwd: repoPath });
+      const result = action === 'stage'
+        ? await applyPart('a\nb\nb', 'a\nb\nb\n', () => [[0]])
+        : await applyPart('a\nb\nb\n', 'a\nb\nb', () => [[1]]);
+      expect(result).toBe('a\nb\n');
+    });
+
+    it('preserves CRLF when diff.context is 0 and trailing newlines change', async () => {
+      await runGit(['config', 'diff.context', '0'], { cwd: repoPath });
+      const removed = action === 'stage'
+        ? await applyPart('a\r\nb\r\nb', 'a\r\nb\r\nb\r\n', () => [[0]])
+        : await applyPart('a\r\nb\r\nb\r\n', 'a\r\nb\r\nb', () => [[1]]);
+      expect(removed).toBe('a\r\nb\r\n');
+
+      const inserted = await applyPart('a\r\nb', 'a\r\nB\r\nc\r\n', () => [[action === 'stage' ? 2 : 0]]);
+      expect(inserted).toBe(action === 'stage' ? 'a\r\nb\r\nc\r\n' : 'a\r\nb\r\nB\r\nc\r\n');
+    });
+
+    it('matches adjacent LF instead of earlier CRLF when synthesizing a missing trailing newline', async () => {
+      const result = await applyPart('h\r\ni\r\nj\nk\nb', 'h\r\ni\r\nj\nk\nB\nc\n', () => [[action === 'stage' ? 5 : 3]]);
+      expect(result).toBe(action === 'stage' ? 'h\r\ni\r\nj\nk\nb\nc\n' : 'h\r\ni\r\nj\nk\nb\nB\nc\n');
+    });
   });
 
   it('rejects untracked discard when an intermediate directory becomes an outside symlink', async () => {
@@ -562,5 +650,200 @@ describe('git-review stageOps', () => {
 
     expect(summary.failed).toHaveLength(0);
     expect((await status()).files.find((file) => file.path === 'crlf.txt')?.indexStatus).toBe('added');
+  });
+
+  describe('ignoreWhitespace partial hunk operations', () => {
+    async function seedAndApply(
+      relPath: string,
+      oldText: string,
+      newText: string,
+      action: 'stage' | 'unstage' | 'discard',
+      pick: (diff: FileDiff) => DiffSelection = selectHunk,
+      ignoreWhitespace = true,
+    ): Promise<string> {
+      const fullPath = path.join(repoPath, ...relPath.split('/'));
+      await fs.mkdir(path.dirname(fullPath), { recursive: true });
+      await fs.writeFile(fullPath, oldText);
+      await runGit(['add', '--', relPath], { cwd: repoPath });
+      await runGit(['commit', '--no-gpg-sign', '-m', `seed ${relPath}`], { cwd: repoPath });
+      await fs.writeFile(fullPath, newText);
+      if (action === 'unstage') {
+        await runGit(['add', '--', relPath], { cwd: repoPath });
+      }
+      const current = await status();
+      const all = await diffs({ ignoreWhitespace });
+      const list = action === 'unstage' ? all.staged : all.unstaged;
+      const diff = list.find((item) => item.path === relPath);
+      if (!diff) throw new Error(`missing diff for ${relPath}`);
+      await applyHunkSelection(scope(), current, action, diff, pick(diff), { ignoreWhitespace });
+      return action === 'discard'
+        ? fs.readFile(fullPath, 'utf8')
+        : (await runGit(['show', `:${relPath}`], { cwd: repoPath })).stdout;
+    }
+
+    it.each(['stage', 'unstage', 'discard'] as const)('preserves line order when re-indenting and editing the first line (%s)', async (action) => {
+      const oldText = '  first = 1;\n  second = 2;\n  third = 3;\n';
+      const newText = '    first = 10;\n    second = 2;\n    third = 3;\n';
+      const result = await seedAndApply('indent-first.ts', oldText, newText, action);
+      expect(result).toBe(action === 'stage'
+        ? '    first = 10;\n  second = 2;\n  third = 3;\n'
+        : '  first = 1;\n    second = 2;\n    third = 3;\n');
+    });
+
+    it.each(['stage', 'unstage', 'discard'] as const)('applies edits inside a newly added if wrapper without dropping or reordering lines (%s)', async (action) => {
+      const oldText = 'function f() {\n  const a = 1;\n  const b = 2;\n  const c = 3;\n  return c;\n}\n';
+      const newText = 'function f() {\n  if (ready) {\n    const a = 1;\n    const b = 20;\n    const c = 3;\n  }\n  return c;\n}\n';
+      const result = await seedAndApply('wrap-if.ts', oldText, newText, action);
+      expect(result).toBe(action === 'stage'
+        ? 'function f() {\n  if (ready) {\n  const a = 1;\n    const b = 20;\n  const c = 3;\n  }\n  return c;\n}\n'
+        : 'function f() {\n    const a = 1;\n  const b = 2;\n    const c = 3;\n  return c;\n}\n');
+    });
+
+    it('stages only the selected inner edit inside an if wrapper without pulling in wrapper or indentation', async () => {
+      const oldText = 'function f() {\n  const a = 1;\n  const b = 2;\n  const c = 3;\n}\n';
+      const newText = 'function f() {\n  if (ready) {\n    const a = 1;\n    const b = 20;\n    const c = 3;\n  }\n}\n';
+      const result = await seedAndApply('wrap-if-line.ts', oldText, newText, 'stage', (diff) => {
+        const hunk = diff.hunks[0]!;
+        const lineIndices = hunk.lines
+          .filter((line) => line.selectable && (line.content.includes('b = 2;') || line.content.includes('b = 20;')))
+          .map((line) => line.index);
+        return { lines: [{ hunkIndex: hunk.index, lineIndices }] };
+      });
+      expect(result).toBe('function f() {\n  const a = 1;\n    const b = 20;\n  const c = 3;\n}\n');
+    });
+
+    it.each(['stage', 'unstage', 'discard'] as const)('preserves line order for middle and trailing edits inside re-indented code (%s)', async (action) => {
+      const oldText = '  a = 1;\n  b = 2;\n  c = 3;\n  d = 4;\n';
+      const newText = '    a = 1;\n    b = 20;\n    c = 3;\n    d = 40;\n';
+      const result = await seedAndApply('mid-end.ts', oldText, newText, action);
+      expect(result).toBe(action === 'stage'
+        ? '  a = 1;\n    b = 20;\n  c = 3;\n    d = 40;\n'
+        : '    a = 1;\n  b = 2;\n    c = 3;\n  d = 4;\n');
+    });
+
+    it.each(['stage', 'unstage', 'discard'] as const)('handles pure addition inside a re-indented block (%s)', async (action) => {
+      const oldText = '  a = 1;\n  b = 2;\n  c = 3;\n';
+      const newText = '    a = 1;\n    added = 9;\n    b = 2;\n    c = 3;\n';
+      const result = await seedAndApply('pure-add.ts', oldText, newText, action);
+      expect(result).toBe(action === 'stage'
+        ? '  a = 1;\n    added = 9;\n  b = 2;\n  c = 3;\n'
+        : '    a = 1;\n    b = 2;\n    c = 3;\n');
+    });
+
+    it.each(['stage', 'unstage', 'discard'] as const)('handles pure deletion inside a re-indented block (%s)', async (action) => {
+      const oldText = '  a = 1;\n  drop = 2;\n  c = 3;\n';
+      const newText = '    a = 1;\n    c = 3;\n';
+      const result = await seedAndApply('pure-del.ts', oldText, newText, action);
+      expect(result).toBe(action === 'stage'
+        ? '  a = 1;\n  c = 3;\n'
+        : '    a = 1;\n  drop = 2;\n    c = 3;\n');
+    });
+
+    it.each(['stage', 'unstage', 'discard'] as const)('preserves CRLF line endings with hidden indentation changes (%s)', async (action) => {
+      const oldText = '  first = 1;\r\n  second = 2;\r\n  third = 3;\r\n';
+      const newText = '    first = 10;\r\n    second = 2;\r\n    third = 3;\r\n';
+      const result = await seedAndApply('crlf-indent.ts', oldText, newText, action);
+      expect(result).toBe(action === 'stage'
+        ? '    first = 10;\r\n  second = 2;\r\n  third = 3;\r\n'
+        : '  first = 1;\r\n    second = 2;\r\n    third = 3;\r\n');
+    });
+
+    it.each(['stage', 'unstage', 'discard'] as const)('handles files without trailing newline when editing, appending, or deleting at EOF (%s)', async (action) => {
+      const edited = await seedAndApply('no-eof-edit.ts', '  a = 1;\n  b = 2;', '    a = 10;\n    b = 2;', action);
+      expect(edited).toBe(action === 'stage' ? '    a = 10;\n  b = 2;' : '  a = 1;\n    b = 2;');
+
+      const appendedLf = await seedAndApply('no-eof-append-lf.ts', '  a\n  b', '    a\n    b\n    c\n', action);
+      expect(appendedLf).toBe(action === 'stage' ? '  a\n  b\n    c\n' : '    a\n    b\n');
+
+      const appendedCrlf = await seedAndApply('no-eof-append-crlf.ts', '  a\r\n  b', '    a\r\n    b\r\n    c\r\n', action);
+      expect(appendedCrlf).toBe(action === 'stage' ? '  a\r\n  b\r\n    c\r\n' : '    a\r\n    b\r\n');
+
+      const deletedEof = await seedAndApply('no-eof-del.ts', '  a\n  b\n  c', '    a\n    b', action);
+      expect(deletedEof).toBe(action === 'stage' ? '  a\n  b\n' : '    a\n    b\n  c');
+
+      const deletedEofCrlf = await seedAndApply('no-eof-del-crlf.ts', '  a\r\n  b\r\n  c', '    a\r\n    b', action);
+      expect(deletedEofCrlf).toBe(action === 'stage' ? '  a\r\n  b\r\n' : '    a\r\n    b\r\n  c');
+    });
+
+    it.each(['stage', 'unstage', 'discard'] as const)('preserves untouched trailing newline state when only whitespace changed on the last line (%s)', async (action) => {
+      const addedNl = await seedAndApply('eof-added-nl.ts', '  a = 1;\n  b = 2;', '    a = 10;\n    b = 2;\n', action);
+      expect(addedNl).toBe(action === 'stage' ? '    a = 10;\n  b = 2;' : '  a = 1;\n    b = 2;\n');
+
+      const removedNl = await seedAndApply('eof-removed-nl.ts', '  a = 1;\n  b = 2;\n', '    a = 10;\n    b = 2;', action);
+      expect(removedNl).toBe(action === 'stage' ? '    a = 10;\n  b = 2;\n' : '  a = 1;\n    b = 2;');
+    });
+
+    it.each(['stage', 'unstage', 'discard'] as const)('handles Chinese and space file paths with ignoreWhitespace (%s)', async (action) => {
+      const oldText = '  const 名称 = 1;\n  const 保持 = 2;\n';
+      const newText = '    const 名称 = 10;\n    const 保持 = 2;\n';
+      const result = await seedAndApply('中文 目录/测试 文件.ts', oldText, newText, action);
+      expect(result).toBe(action === 'stage'
+        ? '    const 名称 = 10;\n  const 保持 = 2;\n'
+        : '  const 名称 = 1;\n    const 保持 = 2;\n');
+    });
+
+    it('rejects an oversized index blob before reading its contents even when the worktree shrinks', async () => {
+      const fullPath = path.join(repoPath, 'file.txt');
+      const original = 'one\ntwo\nthree\nfour\nfive\nsix\n';
+      const worktree = original.replace('one', 'ONE');
+      await fs.writeFile(fullPath, original.trimEnd().padEnd(Math.floor(4.4 * 1024 * 1024), ' ') + '\n');
+      await runGit(['add', 'file.txt'], { cwd: repoPath });
+      const indexOid = async () => (await runGit(['rev-parse', ':file.txt'], { cwd: repoPath })).stdout;
+      const before = await indexOid();
+      await fs.writeFile(fullPath, worktree);
+      const current = await status();
+      const options = { ignoreWhitespace: true };
+      const diff = await readFileDiff(scope(), 'unstaged', current.files[0]!, options);
+      expect(diff.hunks).toHaveLength(1);
+      const run = vi.fn(runLocalGit);
+      await expect(withGitExecutionBackend({ run, runBuffer: runLocalGitBuffer }, () =>
+        applyHunkSelection(scope(), current, 'stage', diff, selectHunk(diff), options),
+      )).rejects.toMatchObject({
+        name: 'GitReviewStageError',
+        message: 'partial stage is not supported for large-text files',
+      });
+      expect(run.mock.calls.some(([args]) => args[0] === 'cat-file' && args[1] === 'blob')).toBe(false);
+      expect(await indexOid()).toBe(before);
+      expect(await fs.readFile(fullPath, 'utf8')).toBe(worktree);
+    });
+
+    it('fails closed without modifying the index when the old index blob cannot match the hidden-whitespace hunk', async () => {
+      const oldText = '  first = 1;\n  second = 2;\n';
+      const newText = '    first = 10;\n    second = 2;\n';
+      const fullPath = path.join(repoPath, 'mismatch.ts');
+      await fs.writeFile(fullPath, oldText);
+      await runGit(['add', 'mismatch.ts'], { cwd: repoPath });
+      await runGit(['commit', '--no-gpg-sign', '-m', 'seed mismatch'], { cwd: repoPath });
+      await fs.writeFile(fullPath, newText);
+
+      const current = await status();
+      const unstaged = (await diffs({ ignoreWhitespace: true })).unstaged.find((item) => item.path === 'mismatch.ts')!;
+      const backend = {
+        run: (args: readonly string[], opts?: Parameters<typeof runGit>[1]) => {
+          if (args[0] === 'cat-file' && args[1] === 'blob') {
+            return Promise.resolve({ stdout: '  first = 1;\n  DIFFERENT = 999;\n', stderr: '', exitCode: 0 });
+          }
+          return runLocalGit(args, opts);
+        },
+        runBuffer: (args: readonly string[], opts?: Parameters<typeof runLocalGitBuffer>[1]) => runLocalGitBuffer(args, opts),
+      };
+
+      await expect(
+        withGitExecutionBackend(backend, () =>
+          applyHunkSelection(scope(), current, 'stage', unstaged, selectHunk(unstaged), { ignoreWhitespace: true })),
+      ).rejects.toMatchObject({
+        name: 'GitReviewStageError',
+        kind: 'stale',
+        message: 'cannot map hidden-whitespace hunk to the current diff; refresh and retry',
+      });
+      expect((await runGit(['show', ':mismatch.ts'], { cwd: repoPath })).stdout).toBe(oldText);
+    });
+
+    it('keeps ignoreWhitespace false staging behavior unchanged', async () => {
+      const oldText = '  first = 1;\n  second = 2;\n  third = 3;\n';
+      const newText = '    first = 10;\n    second = 2;\n    third = 3;\n';
+      const result = await seedAndApply('full-diff.ts', oldText, newText, 'stage', selectHunk, false);
+      expect(result).toBe(newText);
+    });
   });
 });

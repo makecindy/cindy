@@ -28,6 +28,43 @@ export function createDbTransportError(
   });
 }
 
+export class DbLateReply {
+  private readonly unregister: () => void;
+  private listener: (() => void) | undefined;
+  private settled = false;
+
+  constructor(unregister: () => void) {
+    this.unregister = unregister;
+  }
+
+  settle(): void {
+    const listener = this.listener;
+    this.settled = true;
+    this.listener = undefined;
+    listener?.();
+  }
+
+  listen(listener: () => void): void {
+    if (this.settled) listener();
+    else this.listener = listener;
+  }
+
+  release(): void {
+    this.listener = undefined;
+    this.unregister();
+  }
+}
+
+const lateReplies = new WeakMap<object, DbLateReply>();
+
+export function linkDbTransportLateReply(error: Error, lateReply: DbLateReply): void {
+  lateReplies.set(error, lateReply);
+}
+
+export function dbTransportLateReply(error: unknown): DbLateReply | undefined {
+  return typeof error === 'object' && error !== null ? lateReplies.get(error) : undefined;
+}
+
 export function isDbTransportOutcomeUnknown(error: unknown): boolean {
   return (
     typeof error === 'object' &&

@@ -322,7 +322,8 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   const csvTable = showCsvPreview && sameCsvFile ? csvPreview.table : null;
   const isText = content.kind === 'text';
   const isTruncated = content.kind === 'text' && content.truncated;
-  const canEdit = allowEdit && relPath !== null && isText && !isTruncated;
+  const isNotUtf8 = content.kind === 'text' && content.notUtf8 === true;
+  const canEdit = allowEdit && relPath !== null && isText && !isTruncated && !isNotUtf8;
   const isMarkdown =
     relPath !== null && detectRenderable(relPath).kind === 'markdown';
   const alwaysEdit = canEdit;
@@ -412,7 +413,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
 
   useEffect(() => {
     if (dirty) return;
-    if (editMode && !alwaysEdit) return;
+    if (editMode && !alwaysEdit && !isNotUtf8) return;
     if (content.kind !== 'text') return;
     const editor = editorRef.current;
     if (!editor) return;
@@ -424,7 +425,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     setBaseline(content.content, content.resolvedPath);
     if (isMarkdown) setMarkdownDraft(null);
     editor.setValue(content.content);
-  }, [content, editMode, dirty, alwaysEdit, isMarkdown, setBaseline]);
+  }, [content, editMode, dirty, alwaysEdit, isNotUtf8, isMarkdown, setBaseline]);
 
   useEffect(() => {
     if (!alwaysEdit) return;
@@ -480,6 +481,12 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
         : t('ccAgent.workdirBrowse.fileBody.externalChangeBlocked');
       setSaveError(msg);
       toast.error(t('ccAgent.workdirBrowse.fileBody.saveFailed', { message: msg }));
+      return false;
+    }
+    if (isNotUtf8) {
+      const message = t('ccAgent.workdirBrowse.fileBody.notUtf8');
+      setSaveError(message);
+      toast.error(t('ccAgent.workdirBrowse.fileBody.saveFailed', { message }));
       return false;
     }
     const originalUsesCRLF = original.includes('\r\n');
@@ -542,7 +549,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     } finally {
       if (saveInFlightRef.current?.promise === run) saveInFlightRef.current = null;
     }
-  }, [allowEdit, relPath, workdir, remoteHostId, deviceId, onSaved, t, setBaseline, hasUnsavedEdits]);
+  }, [allowEdit, isNotUtf8, relPath, workdir, remoteHostId, deviceId, onSaved, t, setBaseline, hasUnsavedEdits]);
 
   useEffect(() => {
     writeToDiskRef.current = writeToDisk;
@@ -1115,6 +1122,11 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
                 {t('ccAgent.workdirBrowse.fileBody.truncatedNotice')}
               </div>
             )}
+            {content.notUtf8 && (
+              <div className="shrink-0 border-b border-[var(--border-default)] bg-[var(--surface-chip)] px-4 py-1.5 text-12 text-[var(--text-secondary)]">
+                {t('ccAgent.workdirBrowse.fileBody.notUtf8Notice')}
+              </div>
+            )}
             <div className="min-h-0 flex-1">
               <SpreadsheetTable
                 rows={csvTable.rows}
@@ -1136,7 +1148,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
               ((showSvgPreview && !content.truncated) || showCsvPreview) && 'invisible',
             )}
           >
-            {content.truncated && (
+            {(content.truncated || content.notUtf8) && (
               <div className="flex-none px-[30px] py-3">
                 <div
                   className={cn(
@@ -1144,7 +1156,8 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
                     'border-[var(--cmd-palette-border)] bg-[var(--chat-input-chip-bg)] text-[var(--settings-section-desc)]',
                   )}
                 >
-                  {t('ccAgent.workdirBrowse.fileBody.truncatedNotice')}
+                  {content.notUtf8 && <div>{t('ccAgent.workdirBrowse.fileBody.notUtf8Notice')}</div>}
+                  {content.truncated && <div>{t('ccAgent.workdirBrowse.fileBody.truncatedNotice')}</div>}
                 </div>
               </div>
             )}
@@ -1175,7 +1188,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
                       ? 'markdown'
                       : undefined
                 }
-                readOnly={!editMode}
+                readOnly={!editMode || isNotUtf8}
                 initialScrollTop={scrollAnchor?.top}
                 initialScrollLine={scrollAnchor?.line}
                 initialScrollOffset={scrollAnchor?.offset}

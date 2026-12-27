@@ -2,7 +2,7 @@ import { isOrcaWorkerVendorOptions, ORCA_WORKER_USER_QUESTION_DENIAL } from '@ci
 import { PROJECT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
 import { commonObservedThinking } from '@cindy/maker-shared/agent-task';
 import { piToolMarkupProjection } from './tool-markup-projection.js';
-import { estimatePiContext, type PiPromptSource } from './context-estimate.js';
+import { CINDY_PI_WINDOW_STATUS, estimatePiContext, type PiPromptSource } from './context-estimate.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT } from '../../interfaces/auth-adapter.js';
 import { getPiExtensionUiCapability } from './extension-ui-capabilities.js';
 import { createPiCacheInputTracker } from './cache-input.js';
@@ -5723,6 +5723,10 @@ export class PiAgent extends BaseAgent {
               nextSelectIsCindyQuestion = ctx.isStreaming && typeof id === 'string' && ctx.toolNamesByCallId.get(id) === 'ask_user_question';
               return;
             }
+            if (event.method === 'setStatus' && event.statusKey === CINDY_PI_WINDOW_STATUS) {
+              if (ctx.isStreaming && event.statusText === 'overflow') ctx.requestWindowExceeded = true;
+              return;
+            }
             if (event.method === 'setStatus' && event.statusKey === CINDY_PI_PLAN_CALL_STATUS) {
               const id = event.statusText;
               if (ctx.isStreaming && typeof id === 'string' && id && !ctx.toolNamesByCallId.has(id)) {
@@ -8213,6 +8217,12 @@ export class PiAgent extends BaseAgent {
               );
             }
             providerAccepted = true;
+            if (previousModelRequestControl && !activeModelRequestControl) {
+              deps.logger.info('model request plugin diagnostic', {
+                stage: 'send',
+                reason: 'request-control-not-attached',
+              });
+            }
             await reportAcceptedPiUserEntry(userEntriesBefore, sendOpts?.onTranscriptUserEntry);
             if (managedExtensionCommand && piAgentLifecycleSequence === lifecycleSequenceBeforePrompt) {
               try {

@@ -66,8 +66,9 @@ async function setup(t: TestContext, options: { legacy?: boolean } = {}) {
   let reads: Array<{ thread_key: string; read_seq: string; following?: boolean }> = [{ thread_key: ROOT, read_seq: '11', following: true }];
   let reactorPages: string[][] = [[ANN, BOB]];
 
+  const room = { id: ROOM, kind: 'group', name: 'Room', assistant: undefined as boolean | undefined };
   const routes: Array<[RegExp, Handler]> = [
-    [/^GET \/conversations\/00000000-0000-4000-8000-000000000001\/snapshot$/, () => ({ room: { id: ROOM, kind: 'group', name: 'Room' }, members, messages: [], cursor: '0', reads })],
+    [/^GET \/conversations\/00000000-0000-4000-8000-000000000001\/snapshot$/, () => ({ room, members, messages: [], cursor: '0', reads })],
     [/^GET \/conversations\/00000000-0000-4000-8000-000000000001\/members$/, () => members],
     [/^GET \/conversations\/00000000-0000-4000-8000-000000000001\/messages\/00000000-0000-4000-8000-000000000002$/, () => root],
     [/^GET \/conversations\/00000000-0000-4000-8000-000000000001\/messages\?/, () => [...replies].reverse()],
@@ -192,7 +193,7 @@ async function setup(t: TestContext, options: { legacy?: boolean } = {}) {
     await rm(dir, { recursive: true, force: true });
   });
   return {
-    state, ops, runtime, hits, writes, hooks, shareHits, shareState, logs, production,
+    room, members, root, replies, state, ops, runtime, hits, writes, hooks, shareHits, shareState, logs, production,
     count: (pattern: string) => [...hits].filter(([key]) => key.replaceAll('\\/', '/').includes(pattern)).reduce((sum, [, n]) => sum + n, 0),
     setReads(next: typeof reads) { reads = next; },
     setReactorPages(next: string[][]) { reactorPages = next; },
@@ -327,6 +328,26 @@ test('readers rejects a malformed server reply', async t => {
   const h = await setup(t);
   h.hooks['readers$'] = () => ({ status: 200, eligibleCount: -1 });
   await assert.rejects(h.ops().readers({ groupId: ROOM, messageId: M1 }), /CHAT_RESPONSE_INVALID/);
+});
+
+test('thread excludes a disabled assistant from root and reply name conflicts', async t => {
+  const h = await setup(t);
+  h.room.assistant = false;
+  h.members.splice(0, h.members.length,
+    member(ME, 'Owner'),
+    { ...member(ANN, 'Cindy', 'bot'), ownerActorId: ME, ownerName: 'Owner' },
+    { ...member(BOB, 'Cindy', 'bot'), assistant: true, ownerActorId: BOB });
+  h.replies[0] = message(R1, 11, ME, 'first');
+  for (const row of [h.root, h.replies[1]]) {
+    Object.assign(row, { author: { kind: 'bot', name: 'Cindy' }, origin: 'bot' });
+  }
+  const names = async () => {
+    const page = await h.ops().thread({ groupId: ROOM, rootId: ROOT });
+    return [page.root.authorName, page.replies.find(row => row.id === R2)?.authorName];
+  };
+  assert.deepEqual(await names(), ['Cindy', 'Cindy']);
+  h.room.assistant = true;
+  assert.deepEqual(await names(), ['Cindy (Owner)', 'Cindy (Owner)']);
 });
 
 test('thread without markRead is a pure read', async t => {

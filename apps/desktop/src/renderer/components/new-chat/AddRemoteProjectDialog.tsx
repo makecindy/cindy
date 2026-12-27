@@ -361,7 +361,9 @@ export function AddRemoteProjectDialog({
       toast.error(t('newChat.addRemoteProject.toast.listFailed'));
       return;
     }
-    void refreshList(adapter, path, { fromInput: true });
+    const targetPath = selectedTarget?.kind === 'device' && pathWasTyped ? path.trim() : path;
+    if (targetPath !== path) setPath({ value: targetPath, typed: true });
+    void refreshList(adapter, targetPath, { fromInput: true });
   }
 
   const handleEntryClick = useCallback((entry: BrowseEntry) => {
@@ -392,7 +394,7 @@ export function AddRemoteProjectDialog({
       toast.error(t('newChat.addRemoteProject.toast.pathEmpty'));
       return;
     }
-    const preservePath = selectedTarget.kind === 'ssh' && (explicitPath !== undefined || !pathWasTyped);
+    const preservePath = explicitPath !== undefined || !pathWasTyped;
     const dir = preservePath ? candidatePath : trimmedPath;
     if (choosingRoot && !existingProjects.some(project => project.path === dir)) return;
     if (adapter.selectProject && !choosingRoot &&
