@@ -1014,6 +1014,35 @@ describe('plugin engine Worker', () => {
     expect(linkBotToCollabSession).toHaveBeenCalledWith('buddy', WORKER_SESSION_ID);
   });
 
+  it('starts a plugin companion with the current custom route effort when the saved effort is stale', async () => {
+    const prepare = vi.fn(async () => ({
+      token: 'team-route-receipt',
+      route: { agentKind: 'acp' as const, model: 'dsh-pro', providerId: PROVIDER, agentDeviceId: null, effort: 'low' },
+    }));
+    const admit = vi.fn(({ model, effort }: { model: string; effort?: unknown }) => ({
+      model, effort: typeof effort === 'string' ? effort : '', permissionMode: 'auto',
+    }));
+    const { deps, service } = createDeps({
+      modelGroupStart: { prepare },
+      admitPluginEngineWorker: admit,
+      linkBotToCollabSession: vi.fn(async () => true),
+      resolveBotWorkerSpec: vi.fn(async (botId: string) => ({
+        ok: true as const, botId, displayName: 'Buddy', agent: 'acp' as const, model: 'dsh-pro',
+        providerId: PROVIDER, effort: 'high' as const, modelGroup: 'team-route',
+      })),
+    });
+    const result = await service.createWorker({
+      leadSessionId: 'lead-1', role: 'developer', label: 'developer', botId: 'buddy',
+      agent: 'codex', model: '', modelGroup: 'team-route', routeTaskEffort: null,
+    });
+    expect(prepare).toHaveBeenCalledExactlyOnceWith('team-route', expect.not.objectContaining({ context: expect.anything() }));
+    expect(admit).toHaveBeenCalledWith(expect.objectContaining({ providerId: PROVIDER, effort: 'low' }));
+    expect(result).toMatchObject({ ok: true, resolved: { agent: 'acp', effort: 'low' } });
+    expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({
+      agentKind: 'acp', effort: 'low', modelGroupStart: 'team-route-receipt',
+    }));
+  });
+
   it('rejects companion creation when the host cannot bind companion identity', async () => {
     const { deps, service } = createDeps();
     await expect(service.createWorker({
