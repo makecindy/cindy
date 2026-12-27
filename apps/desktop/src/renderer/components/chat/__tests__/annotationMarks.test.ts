@@ -62,6 +62,9 @@ describe('cropBox', () => {
     expect(cropBox([rect], SIZE)).toBeNull();
     expect(cropBox([crop(0.3, 0.2, 0.7, 0.8)], SIZE)).toBeNull();
     expect(cropBox([rect, crop(0, 0, 1, 1)], SIZE)).toBeNull();
+    expect(cropBox([rect, crop(0.5, 0.5, 0.5, 0.5)], { width: 1001, height: 1001 })).toBeNull();
+    expect(cropBox([rect, crop(0.5, 0.5, 0.5, 0.5)], { width: 1, height: 1 })).toBeNull();
+    expect(cropBox([rect, crop(-0.5, 0.2, 0, 0.8)], SIZE)).toBeNull();
   });
 });
 

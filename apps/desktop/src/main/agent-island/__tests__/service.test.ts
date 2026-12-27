@@ -3408,6 +3408,216 @@ describe('AgentIslandService native publishing', () => {
     }
   });
 
+  it('shows macOS folder guidance for CLI Operation not permitted output and skips ordinary Permission denied', async () => {
+    const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
+    try {
+      const { AgentIslandService } = await import('../service.js');
+      const service = new AgentIslandService({
+        getMainWindow: () => null,
+        nativeHost: { failed: false, publish: vi.fn(() => true) },
+      });
+
+      service.handleAgentEvent(
+        { sessionId: 's1', agentKind: 'claude-code' },
+        {
+          type: 'tool_result_full',
+          source: 'claude-code',
+          data: {
+            toolUseId: 'tool-perm-denied',
+            fullText: `cat: ${protectedFolderFile('Desktop', 'secret.txt')}: Permission denied`,
+            isError: true,
+          },
+        },
+      );
+      await Promise.resolve();
+      expect(mocks.opendir).not.toHaveBeenCalled();
+      expect(mocks.showMessageBox).not.toHaveBeenCalled();
+
+      service.handleAgentEvent(
+        { sessionId: 's1', agentKind: 'claude-code' },
+        {
+          type: 'tool_result_full',
+          source: 'claude-code',
+          data: {
+            toolUseId: 'tool-cli-eperm',
+            fullText: `ls: ${path.join(homedir(), 'Desktop')}: Operation not permitted`,
+            isError: true,
+          },
+        },
+      );
+
+      await vi.waitFor(() => expect(mocks.showMessageBox).toHaveBeenCalledTimes(1));
+      expect(mocks.showMessageBox).toHaveBeenCalledWith(expect.objectContaining({
+        message: 'Cindy cannot access your Desktop folder',
+      }));
+    } finally {
+      platformSpy.mockRestore();
+    }
+  });
+
+  it('guides for Documents when Desktop is readable and precedes the Documents EPERM line or shares an EPERM output', async () => {
+    const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
+    const desktopDir = path.join(homedir(), 'Desktop');
+    const documentsDir = path.join(homedir(), 'Documents');
+    try {
+      const { AgentIslandService } = await import('../service.js');
+      const service = new AgentIslandService({
+        getMainWindow: () => null,
+        nativeHost: { failed: false, publish: vi.fn(() => true) },
+      });
+      mocks.opendir.mockImplementation(async (dirPath: unknown) => {
+        if (dirPath === documentsDir) throw tccDeniedError();
+        return { read: async () => null, close: async () => {} };
+      });
+
+      service.handleAgentEvent(
+        { sessionId: 's1', agentKind: 'claude-code' },
+        {
+          type: 'tool_result_full',
+          source: 'claude-code',
+          data: {
+            toolUseId: 'tool-mixed-lines',
+            fullText: `Scanning ${desktopDir}:\nEPERM: operation not permitted, scandir '${documentsDir}'`,
+            isError: true,
+          },
+        },
+      );
+
+      await vi.waitFor(() => expect(mocks.showMessageBox).toHaveBeenCalledTimes(1));
+      expect(mocks.showMessageBox).toHaveBeenCalledWith(expect.objectContaining({
+        message: 'Cindy cannot access your Documents folder',
+      }));
+    } finally {
+      platformSpy.mockRestore();
+    }
+  });
+
+  it('guides for an adjacent-line denied folder when the folder on the EPERM line itself is readable', async () => {
+    const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
+    const desktopDir = path.join(homedir(), 'Desktop');
+    const documentsDir = path.join(homedir(), 'Documents');
+    try {
+      const { AgentIslandService } = await import('../service.js');
+      const service = new AgentIslandService({
+        getMainWindow: () => null,
+        nativeHost: { failed: false, publish: vi.fn(() => true) },
+      });
+      mocks.opendir.mockImplementation(async (dirPath: unknown) => {
+        if (dirPath === desktopDir) throw tccDeniedError();
+        return { read: async () => null, close: async () => {} };
+      });
+
+      service.handleAgentEvent(
+        { sessionId: 's1', agentKind: 'claude-code' },
+        {
+          type: 'tool_result_full',
+          source: 'claude-code',
+          data: {
+            toolUseId: 'tool-adjacent-line-fallback',
+            fullText: `copy from '${path.join(desktopDir, 'a')}'\n  to '${path.join(documentsDir, 'b')}': Operation not permitted`,
+            isError: true,
+          },
+        },
+      );
+
+      await vi.waitFor(() => expect(mocks.showMessageBox).toHaveBeenCalledTimes(1));
+      expect(mocks.opendir).toHaveBeenCalledWith(documentsDir, { bufferSize: 1 });
+      expect(mocks.opendir).toHaveBeenCalledWith(desktopDir, { bufferSize: 1 });
+      expect(mocks.showMessageBox).toHaveBeenCalledWith(expect.objectContaining({
+        message: 'Cindy cannot access your Desktop folder',
+      }));
+    } finally {
+      platformSpy.mockRestore();
+    }
+  });
+
+  it('continues probing remaining protected folder candidates when the first candidate is readable', async () => {
+    const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
+    const desktopDir = path.join(homedir(), 'Desktop');
+    const documentsDir = path.join(homedir(), 'Documents');
+    try {
+      const { AgentIslandService } = await import('../service.js');
+      const service = new AgentIslandService({
+        getMainWindow: () => null,
+        nativeHost: { failed: false, publish: vi.fn(() => true) },
+      });
+      mocks.opendir.mockImplementation(async (dirPath: unknown) => {
+        if (dirPath === documentsDir) throw tccDeniedError();
+        return { read: async () => null, close: async () => {} };
+      });
+
+      service.handleAgentEvent(
+        { sessionId: 's1', agentKind: 'claude-code' },
+        {
+          type: 'tool_result_full',
+          source: 'claude-code',
+          data: {
+            toolUseId: 'tool-multi-candidate',
+            fullText: `ls: ${desktopDir}: Operation not permitted\nls: ${documentsDir}: Operation not permitted`,
+            isError: true,
+          },
+        },
+      );
+
+      await vi.waitFor(() => expect(mocks.showMessageBox).toHaveBeenCalledTimes(1));
+      expect(mocks.opendir).toHaveBeenCalledWith(desktopDir, { bufferSize: 1 });
+      expect(mocks.opendir).toHaveBeenCalledWith(documentsDir, { bufferSize: 1 });
+      expect(mocks.showMessageBox).toHaveBeenCalledWith(expect.objectContaining({
+        message: 'Cindy cannot access your Documents folder',
+      }));
+    } finally {
+      platformSpy.mockRestore();
+    }
+  });
+
+  it('guides only once for Desktop when both Desktop and Documents are denied, then guides for Documents when repeated', async () => {
+    const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
+    const desktopDir = path.join(homedir(), 'Desktop');
+    const documentsDir = path.join(homedir(), 'Documents');
+    try {
+      const { AgentIslandService } = await import('../service.js');
+      const service = new AgentIslandService({
+        getMainWindow: () => null,
+        nativeHost: { failed: false, publish: vi.fn(() => true) },
+      });
+      mocks.opendir.mockImplementation(async (dirPath: unknown) => {
+        if (dirPath === desktopDir || dirPath === documentsDir) throw tccDeniedError();
+        return { read: async () => null, close: async () => {} };
+      });
+      const fullText = `ls: ${desktopDir}: Operation not permitted\nls: ${documentsDir}: Operation not permitted`;
+
+      service.handleAgentEvent(
+        { sessionId: 's1', agentKind: 'claude-code' },
+        {
+          type: 'tool_result_full',
+          source: 'claude-code',
+          data: { toolUseId: 'tool-both-denied-1', fullText, isError: true },
+        },
+      );
+
+      await vi.waitFor(() => expect(mocks.showMessageBox).toHaveBeenCalledTimes(1));
+      expect(mocks.showMessageBox).toHaveBeenNthCalledWith(1, expect.objectContaining({
+        message: 'Cindy cannot access your Desktop folder',
+      }));
+
+      service.handleAgentEvent(
+        { sessionId: 's1', agentKind: 'claude-code' },
+        {
+          type: 'tool_result_full',
+          source: 'claude-code',
+          data: { toolUseId: 'tool-both-denied-2', fullText, isError: true },
+        },
+      );
+
+      await vi.waitFor(() => expect(mocks.showMessageBox).toHaveBeenCalledTimes(2));
+      expect(mocks.showMessageBox).toHaveBeenNthCalledWith(2, expect.objectContaining({
+        message: 'Cindy cannot access your Documents folder',
+      }));
+    } finally {
+      platformSpy.mockRestore();
+    }
+  });
+
   it('does not show macOS protected-folder guidance on other platforms', async () => {
     const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
     try {
@@ -9740,6 +9950,39 @@ describe('灵动岛点击优先唤起已拖出的副窗口', () => {
       }),
     );
   });
+
+  it('invokes onMarked before publishing manual unread session activity snapshots', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const order: string[] = [];
+    const focusedWindow = {
+      isDestroyed: () => false,
+      isFocused: () => true,
+      webContents: { id: 902 },
+    } as unknown as BrowserWindow;
+    const service = new AgentIslandService({
+      getMainWindow: () => focusedWindow,
+      nativeHost: { failed: false, publish: () => true, playSound: () => true },
+      onSessionActivityChange: (activity) => {
+        if (activity.some((item) => item.sessionId === 's-order' && item.attention)) {
+          order.push('publish-activity');
+        }
+      },
+    });
+    service.setEnabled(true);
+    mocks.getSessionRowSnapshot.mockResolvedValueOnce({
+      status: 'active',
+      title: 'Order Test',
+      archivedAt: null,
+    } as never);
+
+    const marked = await service.handleManualUnreadMarked('s-order', (result) => {
+      order.push(`marked:${result.completionToken}`);
+    });
+
+    expect(marked.marked).toBe(true);
+    expect(marked.completionToken).toMatch(/^manual:/);
+    expect(order).toEqual([`marked:${marked.completionToken}`, 'publish-activity']);
+  }, 20_000);
 });
 
 describe('restored unread results in the phone share', () => {

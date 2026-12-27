@@ -1295,6 +1295,73 @@ describe('UserBrowserBackend · 读取与动作', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('waits past 2s for automatic handshake grace in status/doctor and reports pairing-required instead of disconnected', async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = fakeControl();
+      const base = await fake.control.bridge.status();
+      if (!base.ok) throw new Error('fixture status failed');
+      const handshakeStartedAt = Date.now();
+      vi.spyOn(fake.control.bridge, 'status').mockImplementation(async () => ({
+        ...base,
+        clients: base.clients.map((c) => ({
+          ...c,
+          connected: false,
+          trusted: false,
+          authenticationPending: Date.now() - handshakeStartedAt < 5_000,
+        })),
+      }));
+      const b = new UserBrowserBackend({ getPageControl: () => fake.control, logger: { info: vi.fn(), warn: vi.fn() } });
+      const statusPending = call(b, { action: 'status' });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await statusPending).toMatchObject({
+        ok: true,
+        data: {
+          connected: false,
+          reason: 'pairing-required',
+          message: expect.stringContaining('还没完成配对或授权'),
+        },
+      });
+
+      const shortWait = new UserBrowserBackend({
+        getPageControl: () => fake.control,
+        reconnectWaitMs: 500,
+        logger: { info: vi.fn(), warn: vi.fn() },
+      });
+      vi.setSystemTime(handshakeStartedAt);
+      const shortPending = call(shortWait, { action: 'doctor' });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(await shortPending).toMatchObject({
+        ok: true,
+        data: {
+          connected: false,
+          message: expect.stringContaining('完成认证超时'),
+        },
+      });
+
+      const connectingAt = Date.now();
+      let handshaking = true;
+      vi.spyOn(fake.control.bridge, 'status').mockImplementation(async () => {
+        if (Date.now() - connectingAt >= 3_000) handshaking = false;
+        return {
+          ...base,
+          clients: base.clients.map((c) => ({
+            ...c,
+            connected: !handshaking,
+            trusted: !handshaking,
+            authenticationPending: handshaking,
+          })),
+        };
+      });
+      const slowReadyPending = call(b, { action: 'status' });
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(await slowReadyPending).toMatchObject({
+        ok: true,
+        data: { connected: true },
+      });
+    } finally { vi.useRealTimers(); }
+  });
+
   it('带文字条件的等待交给页面检查,不当作纯睡眠', async () => {
     const fake = fakeControl({ version: '0.4.46' });
     fake.responses.set('open', (payload) => ({ ok: true, tabId: 42, window: 500, url: payload.url, title: 'T' }));

@@ -485,6 +485,12 @@
       "submitting": "Enviando"
     },
     "permission": {
+      "fileCount": "Archivos: {{total}}",
+      "fileAdd": "Añadir",
+      "fileUpdate": "Modificar",
+      "fileDelete": "Eliminar",
+      "hiddenFiles": "Archivos no incluidos en la lista: {{hidden}}",
+      "hiddenCharacters": "Caracteres no mostrados: {{hidden}}",
       "titleStdin": "¿Permitir entrada en este terminal?",
       "titleMcpUrl": "Completar la solicitud de {{server}}",
       "highRiskTitle": "El permiso de alto riesgo necesita confirmación",

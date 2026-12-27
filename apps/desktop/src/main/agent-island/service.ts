@@ -226,9 +226,10 @@ import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js
 import { isDeviceLinkInvoke } from '../device-link/invoke-context.js';
 import { tapWindowBroadcast, getSafeDataOwnerPushStamp } from '../device-link/broadcast-tap.js';
 import { hasTaskChangeListener, publishTaskChange } from '../localDb/taskEvents.js';
+import { taskStateActivityChanged } from './sessionActivityChanges.js';
 import {
   beginProtectedFolderCheck,
-  detectProtectedFolderEperm,
+  detectProtectedFolderEperms,
   endProtectedFolderCheck,
   markEpermGuidanceShown,
   openFolderPrivacySettings,
@@ -1302,12 +1303,12 @@ export class AgentIslandService {
     }
     if (process.platform === 'darwin' && event.type === 'tool_result_full') {
       const data = event.data as { fullText?: string; isError?: boolean } | undefined;
-      const folderKind = data?.isError !== false && data?.fullText
-        ? detectProtectedFolderEperm(data.fullText)
-        : null;
-      if (folderKind) {
-        void this.resolveProtectedFolderDenial(folderKind).catch((error: unknown) => {
-          log.warn('protected folder guidance flow failed', { kind: folderKind, error });
+      const folderKinds = data?.isError !== false && data?.fullText
+        ? detectProtectedFolderEperms(data.fullText)
+        : [];
+      if (folderKinds.length > 0) {
+        void this.resolveProtectedFolderDenials(folderKinds).catch((error: unknown) => {
+          log.warn('protected folder guidance flow failed', { kinds: folderKinds, error });
         });
       }
     }
@@ -1992,7 +1993,10 @@ export class AgentIslandService {
     this.persistManualUnreadStore();
   }
 
-  async handleManualUnreadMarked(sessionId: string): Promise<MarkSessionUnreadResult> {
+  async handleManualUnreadMarked(
+    sessionId: string,
+    onMarked?: (result: MarkSessionUnreadResult) => void,
+  ): Promise<MarkSessionUnreadResult> {
     if (!sessionId || this.archivedSessionIds.has(sessionId)) return { marked: false };
     this.ensureManualUnreadHydrated();
     const opSeq = this.bumpManualUnreadOpSeq(sessionId);
@@ -2019,6 +2023,7 @@ export class AgentIslandService {
       completionToken: result.completionToken,
     });
     this.persistManualUnreadStore();
+    onMarked?.(result);
     this.publish();
     return result;
   }
@@ -2158,13 +2163,19 @@ export class AgentIslandService {
     };
   }
 
-  private async resolveProtectedFolderDenial(kind: ProtectedFolderKind): Promise<void> {
-    if (!beginProtectedFolderCheck(kind)) return;
+  private async resolveProtectedFolderDenials(kinds: readonly ProtectedFolderKind[]): Promise<void> {
+    for (const kind of kinds) {
+      if (await this.resolveProtectedFolderDenial(kind)) return;
+    }
+  }
+
+  private async resolveProtectedFolderDenial(kind: ProtectedFolderKind): Promise<boolean> {
+    if (!beginProtectedFolderCheck(kind)) return false;
     try {
       const access = await probeProtectedFolderAccess(kind);
       if (access !== 'denied') {
         log.debug(`protected folder guidance skipped: kind=${kind} access=${access}`);
-        return;
+        return false;
       }
       markEpermGuidanceShown(kind);
       try {
@@ -2173,6 +2184,7 @@ export class AgentIslandService {
         releaseEpermGuidance(kind);
         log.warn('failed to show folder access guidance', { kind, error });
       }
+      return true;
     } finally {
       endProtectedFolderCheck(kind);
     }
@@ -2703,11 +2715,7 @@ export class AgentIslandService {
       const previous = this.sessionActivitySubscriptionCursor.get(sessionId) ?? null;
       const current = next.get(sessionId) ?? null;
       if (previous && current && sessionActivitySnapshotsEqual(previous, current)) continue;
-      if (hasTaskChangeListener('state') && (!previous || !current
-        || previous.phase !== current.phase || previous.currentTurnActive !== current.currentTurnActive
-        || previous.turnGeneration !== current.turnGeneration || previous.startedAtMs !== current.startedAtMs
-        || previous.recordStatus !== current.recordStatus || previous.gracefulStopState !== current.gracefulStopState
-        || previous.interactionKind !== current.interactionKind)) {
+      if (hasTaskChangeListener('state') && taskStateActivityChanged(previous, current)) {
         publishTaskChange({ kind: 'state', sessionId, state: {
           activity: current ? canonicalSessionActivity(current) : null, changedAtMs,
         } }, getSafeDataOwnerPushStamp());
