@@ -36,6 +36,7 @@ function delayStorageWrite(key: string) {
 const mockCreateController = vi.fn();
 const mockPlayEndCue = vi.fn();
 const mockCreateAsrProvider = vi.fn();
+const mockHydrateSpokenLocale = vi.fn(async () => undefined);
 
 vi.mock('@react-native-async-storage/async-storage', () => ({
   default: {
@@ -109,7 +110,7 @@ vi.mock('@/session/mobileVoiceDictionaryCache', () => ({
   hydrateMobileVoiceDictionary: async () => undefined,
 }));
 vi.mock('@/session/mobileSpokenLocaleStore', () => ({
-  hydrateMobileSpokenLocale: async () => undefined,
+  hydrateMobileSpokenLocale: () => mockHydrateSpokenLocale(),
   recordObservedSpokenText: vi.fn(),
   resolveMobileOnDeviceSpeechLocale: () => 'en-US',
 }));
@@ -142,6 +143,8 @@ beforeEach(() => {
   mockCreateController.mockReset();
   mockPlayEndCue.mockReset();
   mockCreateAsrProvider.mockReset();
+  mockHydrateSpokenLocale.mockReset();
+  mockHydrateSpokenLocale.mockImplementation(async () => undefined);
   mockCreateAsrProvider.mockImplementation(() => makeFakeAsr());
   mockCreateController.mockImplementation((options: { onReadyForEndCue?: () => void }) => ({
     start: async () => undefined,
@@ -551,6 +554,14 @@ describe('mobileVoiceInteractionSound', () => {
     const hydrating = store.hydrateMobileVoiceInteractionSounds();
     await delayedRead.started;
 
+    let markSpokenLocaleHydrateStarted!: () => void;
+    const spokenLocaleHydrateStarted = new Promise<void>((resolve) => {
+      markSpokenLocaleHydrateStarted = resolve;
+    });
+    mockHydrateSpokenLocale.mockImplementationOnce(async () => {
+      markSpokenLocaleHydrateStarted();
+    });
+
     const starting = askCard.startAskCardDictation({
       deviceId: 'quiet-host',
       signal: new AbortController().signal,
@@ -563,8 +574,8 @@ describe('mobileVoiceInteractionSound', () => {
       onListening: vi.fn(),
       onError: vi.fn(),
     });
-    await Promise.resolve();
-    await Promise.resolve();
+    await spokenLocaleHydrateStarted;
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
     expect(mockCreateController).not.toHaveBeenCalled();
 
     delayedRead.release();
