@@ -50,6 +50,7 @@ import { resolveDeviceHandoffWindow } from '../../../desktop/src/main/remote-age
 import { isScheduledDeviceAgentTask } from './send-preflight.js';
 import { REMOTE_EXECUTION_UNSUPPORTED, remoteTargetKindOf, throwRemoteTargetUnavailable } from './remoteTargetCore.js';
 import { storedSessionOptions } from './input-queue.mjs';
+import { activeHostClaudeAccounts } from './claudeAccountsCore.js';
 import type { createHostScheduleAgentLocation } from './scheduler-agent-location.js';
 import {
   createCanApplyAutomaticRuntimeSelection,
@@ -1346,9 +1347,13 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
               routeChangeAttribution,
             },
           ),
-        performCrossSwitch: async ({ sessionId: sid, targetAgentKind, agentDeviceId, model, providerId, effort, fastMode, skipBootstrap, routeChangeAttribution }) => {
+        usesLocalSubscriptionAccounts: providerId => activeHostClaudeAccounts()?.serves(providerId) ?? false,
+        performCrossSwitch: async ({ sessionId: sid, targetAgentKind, agentDeviceId, model, providerId, effort, fastMode, skipBootstrap,
+          routeChangeAttribution, accountId, accountChanges, commitLocalRoute }) => {
           assertRoute?.();
           if (targetAgentKind === 'acp') return { switched: false };
+          const localSubscriptionAccount = accountChanges
+            ? activeHostClaudeAccounts()?.routedChange(sid, providerId, accountId, commitLocalRoute) : undefined;
           return performSessionAgentSwitch(agentSwitchDeps, {
             sessionId: sid,
             targetAgentKind,
@@ -1363,6 +1368,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
             preserveModelGroupBinding: true,
             assertSelectionCurrent: assertRoute,
             routeChangeAttribution,
+            ...(localSubscriptionAccount ? { localSubscriptionAccount } : {}),
           });
         },
         writeSwitchNote: async (sid, note, clientId) => {
