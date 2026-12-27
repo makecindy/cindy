@@ -1212,6 +1212,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
   const server = options.tls ? createHttpsServer(options.tls, onRequest) : createHttpServer(onRequest);
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_BYTES });
   server.on('upgrade', (req, socket, head) => {
+    socket.on('error', () => socket.destroy());
     if (closing) { socket.destroy(); return; }
     const target = forwardTarget(req);
     if (target) { router!.upgrade(req, socket, head, target); return; }
@@ -1219,12 +1220,19 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     if (draining) { socket.destroy(); return; }
     pendingUpgrades.add(socket);
     socket.once('close', () => pendingUpgrades.delete(socket));
-    const pathname = new URL(req.url ?? '/', 'http://localhost').pathname;
+    let pathname: string;
+    try { pathname = new URL(req.url ?? '/', 'http://localhost').pathname; }
+    catch {
+      socket.once('finish', () => socket.destroy());
+      socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+      return;
+    }
     const guest = pathname === API + '/guest/ws';
     if (pathname !== API + '/ws' && !guest) { socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n'); return; }
     void authenticate(req, Buffer.alloc(0), guest).then((principal) => {
       if (closing || draining || socket.destroyed || !owns(principal.networkId) || !active(principal)) { socket.destroy(); return; }
       wss.handleUpgrade(req, socket, head, (ws) => {
+        ws.on('error', () => undefined);
         if (closing || draining || !owns(principal.networkId) || !active(principal)) { ws.close(1012, 'network moved'); return; }
         const id = key(principal.networkId, principal.deviceId);
         const replaced = sessions.get(id);
@@ -1248,7 +1256,6 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
         let hashes = peerHashes.get(principal.networkId);
         if (!hashes) peerHashes.set(principal.networkId, hashes = new Map());
         hashes.set(session.hash.toString('hex'), principal.deviceId);
-        ws.on('error', () => undefined);
         ws.on('pong', () => { session.lastPong = now(); });
         let lastProbeReply = -Infinity;
         let probeReplyPending = false;
@@ -1341,6 +1348,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
   const udp = options.udpPort === undefined ? null : createSocket(isIP(udpHost) === 6 ? 'udp6' : 'udp4');
   if (udp) {
     udp.on('message', (packet, remote: RemoteInfo) => {
+      if (remote.port === 0) return;
       if (isUdpRelayPacket(packet)) { receiveUdpRelay(packet, remote); return; }
       if (packet.length < 20 || packet.length > 512 || packet.readUInt16BE(0) !== 1 || packet.readUInt16BE(2) !== packet.length - 20
         || packet.readUInt32BE(4) !== 0x2112a442 || !allow('udp:' + remote.address, 600)) return;
