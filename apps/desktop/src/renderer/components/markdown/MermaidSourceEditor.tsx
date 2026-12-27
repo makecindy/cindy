@@ -1,6 +1,6 @@
 import { Button } from '@/components/ui/button';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { useDialogExit } from '@/hooks/useDialogExit';
 import { WINDOW_DRAG_STYLE, WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
@@ -20,19 +20,22 @@ interface OpenState {
   applyEdit: (newSource: string) => MermaidEditApplyResult;
 }
 
-export function MermaidSourceEditorHost() {
+export function MermaidSourceEditorHost({ scopeRef }: { scopeRef: RefObject<HTMLElement | null> }) {
   const { t } = useTranslation();
   const [state, setState] = useState<OpenState | null>(null);
 
   useEffect(() => {
+    const scope = scopeRef.current;
+    if (!scope) return;
     const onOpen = (ev: Event) => {
       const detail = (ev as CustomEvent<MermaidEditOpenDetail>).detail;
       if (!detail) return;
-      setState({ source: detail.source, applyEdit: detail.applyEdit });
+      ev.stopPropagation();
+      setState((current) => current ?? { source: detail.source, applyEdit: detail.applyEdit });
     };
-    window.addEventListener(MERMAID_EDIT_EVENT, onOpen);
-    return () => window.removeEventListener(MERMAID_EDIT_EVENT, onOpen);
-  }, []);
+    scope.addEventListener(MERMAID_EDIT_EVENT, onOpen);
+    return () => scope.removeEventListener(MERMAID_EDIT_EVENT, onOpen);
+  }, [scopeRef]);
 
   if (state == null) return null;
   return (
