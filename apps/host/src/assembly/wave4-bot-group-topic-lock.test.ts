@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
@@ -31,7 +31,7 @@ async function openOwner(dir: string, ownerId: string) {
   return database;
 }
 
-test('Host group resource lets a paired phone lock and unlock a topic', async t => {
+async function topicFixture(t: TestContext, rename = false) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-bot-group-topic-lock-'));
   const sharedProfile = process.env.XDT_OFFICIAL_SHARED_PROFILE;
   delete process.env.XDT_OFFICIAL_SHARED_PROFILE;
@@ -41,6 +41,7 @@ test('Host group resource lets a paired phone lock and unlock a topic', async t 
   const roomId = randomUUID();
   const rootId = randomUUID();
   const lockCalls: Array<{ route: string; method: string; body: unknown; actorId?: string }> = [];
+  const titleCalls: Array<{ body: unknown; actorId?: string }> = [];
   const room = {
     id: roomId, kind: 'group', name: 'Topics', topic: '', description: '', avatar: null, state: 'joined', role: 'owner',
     response_mode: 'mentioned', speaking_mode: 'auto', revision: 1, archived: false, dissolved_at: null, chat_mode: 'topic',
@@ -56,10 +57,15 @@ test('Host group resource lets a paired phone lock and unlock a topic', async t 
     content: [{ type: 'text', text: 'Topic body' }], createdAt: '2026-12-01T00:00:00.000Z',
   };
   const request = async (route: string, method = 'GET', body?: unknown, actorId?: string) => {
-    if (route === '/me') return { actor: { id: selfId, kind: 'human', name: 'Chris' }, deviceId: 'device-1', capabilities: { groupTopicMode: 1, groupTopicLock: 1 } };
+    if (route === '/me') return { actor: { id: selfId, kind: 'human', name: 'Chris' }, deviceId: 'device-1',
+      capabilities: { groupTopicMode: 1, groupTopicLock: 1, ...(rename ? { groupTopicRename: 1 } : {}) } };
     if (route === '/actors') return [{ id: selfId, kind: 'human', name: 'Chris' }];
     if (route === `/conversations/${roomId}/snapshot`) return { room, members: [member], messages: [root], cursor: '1' };
     if (route.startsWith(`/conversations/${roomId}/messages?limit=`)) return [root];
+    if (route === `/conversations/${roomId}/messages/${rootId}/title` && method === 'PATCH') {
+      titleCalls.push({ body, actorId });
+      return {};
+    }
     if (route === `/conversations/${roomId}/messages/${rootId}/lock` && method === 'PATCH') {
       lockCalls.push({ route, method, body, actorId });
       return { locked: (body as { locked?: boolean }).locked === true };
@@ -84,7 +90,15 @@ test('Host group resource lets a paired phone lock and unlock a topic', async t 
   const context = { controllerDeviceId: 'phone-1' };
   const phone = { protocolVersion: 1, primitives: [BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_READ_ONLY_PRIMITIVE, BOT_GROUP_EXECUTION_PRIMITIVE], locale: 'zh-CN' };
   const ref = { collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, kind: BOT_GROUP_REMOTE_RESOURCE_KIND, id: roomId };
+  const renameTopic = (title: string) => registry.invoke(context, {
+    client: phone, collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, actionId: 'renameTopic', resourceRef: ref,
+    input: { messageId: rootId, title },
+  });
+  return { registry, context, phone, ref, selfId, rootId, lockCalls, titleCalls, renameTopic };
+}
 
+test('Host group resource lets a paired phone lock and unlock a topic', async t => {
+  const { registry, context, phone, ref, selfId, rootId, lockCalls } = await topicFixture(t);
   const resource = await registry.get(context, { client: phone, ref });
   const data = resource.blocks?.[0]?.data as { supportsTopicLock?: boolean; supportsTopicLockManagement?: boolean; messages?: Array<{ id: string; canLock?: boolean }> } | undefined;
   assert.equal(data?.supportsTopicLock, true);
@@ -104,4 +118,36 @@ test('Host group resource lets a paired phone lock and unlock a topic', async t 
   assert.equal(typeof (lockCalls[0]?.body as { operationId?: unknown }).operationId, 'string');
   assert.equal((lockCalls[1]?.body as { locked?: unknown }).locked, false);
   assert.equal(lockCalls[0]?.actorId, selfId);
+});
+
+test('Host group resource advertises topic rename to a paired phone without local execution', async t => {
+  const { registry, context, phone, ref, rootId } = await topicFixture(t, true);
+  const resource = await registry.get(context, { client: phone, ref });
+  const block = resource.blocks?.[0];
+  assert.equal(block?.primitive, BOT_GROUP_READ_ONLY_PRIMITIVE);
+  const data = block?.data as { supportsTopicRename?: boolean; supportsTopicRenameManagement?: boolean;
+    messages: Array<{ id: string; canRenameTopic?: boolean }> };
+  assert.equal(data.supportsTopicRename, true);
+  assert.equal(data.messages.find(message => message.id === rootId)?.canRenameTopic, true);
+  assert.equal(data.supportsTopicRenameManagement, true);
+});
+
+test('Host group resource lets a paired phone rename only the topic title without local execution', async t => {
+  const { renameTopic, ref, titleCalls } = await topicFixture(t, true);
+  assert.deepEqual(await renameTopic('  Final contract  '), { effects: [{ kind: 'refresh-resource', ref }] });
+  await assert.rejects(renameTopic('   '), { message: 'TOPIC_TITLE_REQUIRED' });
+  assert.equal(titleCalls.length, 1);
+  const { operationId, ...fields } = titleCalls[0]!.body as Record<string, unknown>;
+  assert.equal(typeof operationId, 'string');
+  assert.deepEqual(fields, { title: 'Final contract' });
+  assert.equal(titleCalls[0]!.actorId, undefined);
+});
+
+test('Host group resource hides and refuses topic rename on an older server', async t => {
+  const { registry, context, phone, ref, renameTopic, titleCalls } = await topicFixture(t);
+  const resource = await registry.get(context, { client: phone, ref });
+  const data = resource.blocks?.[0]?.data as Record<string, unknown>;
+  assert.equal(data.supportsTopicRenameManagement, undefined);
+  await assert.rejects(renameTopic('Final contract'), { message: 'UNSUPPORTED_OPERATION' });
+  assert.equal(titleCalls.length, 0);
 });

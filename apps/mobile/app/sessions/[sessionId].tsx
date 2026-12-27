@@ -15193,6 +15193,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                           modelSwitchedSinceRefusal={modelSwitchedSinceRefusal}
                           onRecoverHistory={canRecoverHistory ? () => void recoverReadableHistory() : undefined}
                           sessionSource={currentSession?.source}
+                          currentModel={currentSession?.model}
+                          pendingModel={agentSwitchIntent?.model}
                           providerId={currentSession?.providerId}
                           providerName={errorProviderName(currentSession?.providerId)}
                           onClearError={clearQueueError}

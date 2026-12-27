@@ -572,8 +572,10 @@ it('creates an automation on a selected standalone Host without requesting deskt
   render(createElement(SchedulerPage));
   await waitFor(() => expect(invoke).toHaveBeenCalledWith(deviceId, 'maker:schedule:list', [null, { summaryOnly: true }]));
 
-  const createButtons = await screen.findAllByRole('button', { name: 'scheduler.button.newAutomation' });
-  await act(async () => { fireEvent.click(createButtons[0]!); });
+  await screen.findByRole('heading', { name: 'scheduler.empty.remoteHeading' });
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'scheduler.button.newAutomation' }));
+  });
   await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy());
   fireEvent.change(screen.getByPlaceholderText('scheduler.editor.promptDialog.namePlaceholder'), {
     target: { value: 'Host job' },

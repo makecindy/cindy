@@ -690,7 +690,9 @@
     "cameraNeeded": "需要使用相机来扫码",
     "grantCamera": "允许使用相机",
     "openSettings": "打开系统设置",
-    "wrongCode": "这不是 Cindy 的登录二维码"
+    "wrongCode": "这不是 Cindy 的登录二维码",
+    "switchMessage": "继续后，这台手机会换成那台电脑上登录的账号。如果不是你自己在电脑上发起的，请取消。",
+    "switchDevice": "链接里写的电脑名（未核实）：{{name}}"
   },
   "voice": {
     "sectionTitle": "语音",
