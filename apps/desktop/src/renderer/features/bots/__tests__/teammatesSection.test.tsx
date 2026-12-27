@@ -1403,7 +1403,6 @@ describe('TeammatesSection rows', () => {
     vi.spyOn(open, 'getBoundingClientRect').mockReturnValue(new DOMRect(221, 253.015625, 208, 32.015625));
     vi.spyOn(hide, 'getBoundingClientRect').mockReturnValue(new DOMRect(221, 285.03125, 208, 32.015625));
 
-    // Chromium hits the first pixel of Hide even though its layout box starts just below it.
     const original = Object.getOwnPropertyDescriptor(document, 'elementFromPoint');
     Object.defineProperty(document, 'elementFromPoint', {
       configurable: true,
