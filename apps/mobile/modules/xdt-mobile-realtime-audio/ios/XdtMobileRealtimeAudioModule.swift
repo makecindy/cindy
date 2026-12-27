@@ -810,7 +810,7 @@ public class XdtMobileRealtimeAudioModule: Module {
     }
   }
 
-  private func recoverVoiceCallCaptureLocked(reason: String) {
+  private func recoverVoiceCallCaptureLocked(reason: String, beforePlayback: Bool = false) {
     switch recoveryState.beginVoiceCallRecovery(
       isCapturing: isCapturing,
       ownedVoiceProcessing: ownedVoiceProcessing,
@@ -819,7 +819,7 @@ public class XdtMobileRealtimeAudioModule: Module {
     case .ignore:
       return
     case .fail(let failReason):
-      emitError(failReason)
+      emitError(failReason, playbackFailed: beforePlayback)
       stopCaptureLocked(deactivateImmediately: true)
       return
     case .proceed:
@@ -837,7 +837,7 @@ public class XdtMobileRealtimeAudioModule: Module {
       failure = rebuildVoiceCallEngineLocked(reason: reason)
     }
     if let failure {
-      emitError(failure)
+      emitError(failure, playbackFailed: beforePlayback)
       stopCaptureLocked(deactivateImmediately: true)
       return
     }
@@ -890,7 +890,7 @@ public class XdtMobileRealtimeAudioModule: Module {
       matchesCurrentEngine: true,
       engineIsRunning: capture.engine.isRunning
     ) {
-      recoverVoiceCallCaptureLocked(reason: reason)
+      recoverVoiceCallCaptureLocked(reason: reason, beforePlayback: true)
     }
   }
 
