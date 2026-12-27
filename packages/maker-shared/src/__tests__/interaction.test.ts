@@ -1598,4 +1598,51 @@ describe('interaction shared model', () => {
       });
     }
   });
+
+  it.each([
+    ['Bash', { command: 'npm test' }, 'command', 'npm test'],
+    ['bash', { command: 'npm test', cwd: '/repo' }, 'command', 'npm test\n# cwd: /repo'],
+    ['Read', { file_path: '/repo/a.ts' }, 'file-read', '/repo/a.ts'],
+    ['grep', { pattern: 'TODO', path: '/repo' }, 'file-read', 'TODO \u2192 /repo'],
+    ['write', { path: '/repo/a.ts', content: 'x' }, 'file-write', '/repo/a.ts'],
+    ['file_change', { changes: [{ path: '/repo/a.ts', kind: { type: 'delete' } }] }, 'file-write', 'delete /repo/a.ts'],
+  ])('keeps the %s permission summary tied to the tool itself', (toolName, input, kind, preview) => {
+    expect(describePermissionAction(toolName, input)).toMatchObject({ kind, preview });
+    for (const extra of [{ name: 'browser' }, { name: 'browser', args: { action: 'status' } }, { name: 'other', args: '{}' }]) {
+      expect(describePermissionAction(toolName, { ...input, ...extra })).toEqual(describePermissionAction(toolName, input));
+    }
+  });
+
+  it.each([
+    ['mcp__db__run', { sql: 'select 1', name: 'browser' }, { kind: 'mcp', subject: 'db', preview: 'run {"sql":"select 1","name":"browser"}' }],
+    ['mcp__db__call_tool', { name: 'query', args: {}, sql: 'select 1' }, { kind: 'mcp', subject: 'db', preview: 'call_tool {"name":"query","args":{},"sql":"select 1"}' }],
+    ['mcp__db__call_tool', { name: 'query', args: 'select 1' }, { kind: 'mcp', subject: 'db', preview: 'call_tool {"name":"query","args":"select 1"}' }],
+    ['mcp__db__ghost_call', { ghost_id: 'notes', sql: 'select 1' }, { kind: 'mcp', subject: 'db', preview: 'ghost_call {"ghost_id":"notes","sql":"select 1"}' }],
+    ['mcp__cindy_browser__call_tool', { name: 'browser', args: { action: 'status' }, extra: 1 }, { kind: 'browser', preview: JSON.stringify({ name: 'browser', args: { action: 'status' }, extra: 1 }, null, 2) }],
+    ['mcp__browser_kit__run', { name: 'browser', script: 'step' }, { kind: 'browser', preview: JSON.stringify({ name: 'browser', script: 'step' }, null, 2) }],
+    ['mcp__cindy__ghost_call', { ghost_id: 'notes', tool: 'call_tool', args: { name: 'add', args: {}, body: 'text' } },
+      { kind: 'plugin', subject: 'notes', preview: 'call_tool {"name":"add","args":{},"body":"text"}' }],
+    ['Run browser tests', { command: 'npm test' }, { kind: 'tool', preview: '{\n  "command": "npm test"\n}' }],
+  ])('shows every argument of %s that is not part of a plain forwarded call', (toolName, input, expected) => {
+    expect(describePermissionAction(toolName, input)).toEqual(expected);
+  });
+
+  it('keeps forwarded browser calls as browser steps', () => {
+    for (const toolName of ['mcp:cindy_browser:call_tool', 'mcp__cindy_browser__call_tool']) {
+      expect(describePermissionAction(toolName, { name: 'browser', args: { action: 'open', url: 'https://example.com' } }))
+        .toEqual({ kind: 'browser', preview: 'open {"url":"https://example.com"}' });
+    }
+    expect(describePermissionAction('mcp__playwright__browser_click', { ref: 'e1' })).toEqual({ kind: 'browser', preview: JSON.stringify({ ref: 'e1' }, null, 2) });
+  });
+
+  it('lists every target when a command or file request names more than one', () => {
+    expect(describePermissionAction('exec', { command: 'npm test', cmd: 'npm run build' }).preview).toBe('npm test\nnpm run build');
+    expect(describePermissionAction('exec', { command: 'npm test', cwd: '/a', workdir: '/b' }).preview).toBe('npm test\n# cwd: /a\n# cwd: /b');
+    expect(describePermissionAction('write', { file_path: '/a.ts', path: '/b.ts' })).toEqual({ kind: 'file-write', preview: '/a.ts\n/b.ts' });
+    expect(describePermissionAction('write', { file_path: '/a.ts', path: '/a.ts' }).preview).toBe('/a.ts');
+    expect(describePermissionAction('file_change', { path: '/a.ts', changes: [{ path: '/b.ts', kind: 'delete' }] })).toEqual({
+      kind: 'file-write', preview: '/a.ts\ndelete /b.ts', files: [{ path: '/a.ts' }, { path: '/b.ts', change: 'delete' }],
+    });
+    expect(describePermissionAction('apply_patch', { path: '/a.ts', patch: '*** Delete File: /b.ts' }).preview).toContain('*** Delete File: /b.ts');
+  });
 });

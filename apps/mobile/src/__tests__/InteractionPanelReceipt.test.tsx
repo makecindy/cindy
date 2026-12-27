@@ -1404,6 +1404,17 @@ it('companion permission shows the whole input when no single field leads, never
   expect(host.textContent).toContain(tail);
 });
 
+it.each([
+  ['bash', { command: 'npm test', name: 'browser' }, 'titleCommand', 'npm test'],
+  ['write', { path: '/repo/a.ts', content: 'x', name: 'browser' }, 'titleFileWrite', '/repo/a.ts'],
+  ['mcp__cindy_browser__call_tool', { name: 'browser', args: { action: 'status' } }, 'titleBrowser', 'status'],
+])('shows the %s permission by tool type', async (toolName, input, title, shown) => {
+  remoteSessionStore.setPendingInteractions('s1', [{ request: { kind: 'permission', requestId: 'permission-kind', toolName, input } }]);
+  await act(async () => root.render(<Harness />));
+  expect(host.textContent).toContain(i18n.t(`interaction.presentation.permission.${title}`));
+  expect(host.querySelector('[data-testid="interaction.permission.decisionSummary"]')!.textContent).toContain(shown);
+});
+
 it.each([false, true])('serializes the permission input once per request while the card re-renders (companion: %s)', async (companion) => {
   const input = { file_path: 'a.ts', content: 'x'.repeat(200_000) + 'first-tail' };
   const replaced = { file_path: 'a.ts', content: 'y'.repeat(200_000) + 'second-tail' };
