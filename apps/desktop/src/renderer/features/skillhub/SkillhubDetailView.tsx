@@ -90,10 +90,8 @@ const MD_EXTENSION_RE = /\.md$/i;
 import {
   deleteCachedContent,
   getCachedContent,
-  getCachedContentError,
   hasCachedContent,
   setCachedContent as setContentCache,
-  setCachedContentError as setContentErrorCache,
 } from './lib/skillContentCache';
 
 const KIND_LABEL: Record<SkillhubKind, string> = {
@@ -1647,12 +1645,10 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
       deleteCachedContent(savePath);
       invalidateHash(saveAbsolutePath);
 
-      const [, readRes] = await Promise.all([
-        refreshSkillhub(),
-        isMd
-          ? window.electronAPI.skillhub.readSkill({ mdPath: savePath })
-          : window.electronAPI.skillhub.readSiblingFile({ filePath: savePath }),
-      ]);
+      await refreshSkillhub();
+      const readRes = isMd
+        ? await window.electronAPI.skillhub.readSkill({ mdPath: savePath })
+        : await window.electronAPI.skillhub.readSiblingFile({ filePath: savePath });
       if (latestWriteByPath.get(savePath) === write) {
         if (readRes.success) {
           const body = readRes.content ?? '';
@@ -1663,7 +1659,7 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
           }
         } else {
           const msg = readRes.error ?? t('skillhub.detail.readFailedAfterSave');
-          setContentErrorCache(savePath, msg);
+          deleteCachedContent(savePath);
           if (isShowingFile()) {
             setContent('');
             setContentError(msg);
@@ -1747,11 +1743,10 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
   }, [entry, viewingPath, detailState, isOutdated, t, target === null]);
 
   const cachedContent = viewingPath ? getCachedContent(viewingPath) : null;
-  const cachedError = viewingPath ? getCachedContentError(viewingPath) : null;
   const [content, setContent] = useState<string | null>(cachedContent);
-  const [contentError, setContentError] = useState<string | null>(cachedError);
+  const [contentError, setContentError] = useState<string | null>(null);
   const [loadingContent, setLoadingContent] = useState(
-    cachedContent === null && cachedError === null && viewingPath !== null,
+    cachedContent === null && viewingPath !== null,
   );
 
   useEffect(() => {
@@ -1765,7 +1760,7 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
 
     if (hasCachedContent(viewingPath)) {
       setContent(getCachedContent(viewingPath));
-      setContentError(getCachedContentError(viewingPath));
+      setContentError(null);
       setLoadingContent(false);
       return;
     }
@@ -1787,7 +1782,7 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
           setContentError(null);
         } else {
           const msg = res.error ?? t('skillhub.detail.readFailed');
-          setContentErrorCache(viewingPath, msg);
+          deleteCachedContent(viewingPath);
           setContent('');
           setContentError(msg);
         }
@@ -1795,7 +1790,7 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
       .catch((err) => {
         if (cancelled) return;
         const msg = target ? t('skillhub.detail.readFailed') : err instanceof Error ? err.message : String(err);
-        setContentErrorCache(viewingPath, msg);
+        deleteCachedContent(viewingPath);
         setContent('');
         setContentError(msg);
       })
