@@ -80,6 +80,7 @@ export interface DurableOutboxDeliveryDeps {
   onHostSessionReady?(record: DurableOutboxRecord, session: { id: string; status: string }): void;
   sessionPolicy?(record: DurableOutboxRecord): Promise<OutboxSessionPolicy>;
   connectionEpoch?(deviceId: string): number;
+  readGeneration?(deviceId: string): string;
   projection(record: DurableOutboxRecord, fresh?: boolean): Promise<DeliveryProjection>;
   knownProjection?(record: DurableOutboxRecord): DeliveryProjection | undefined;
   canSkipPreSendProjection?(record: DurableOutboxRecord): boolean;
@@ -178,6 +179,27 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
   const due = new Map<string, number>();
   const attempts = new Map<string, number>();
   const inFlight = new Set<string>();
+  const staleRead = Symbol('stale outbox read');
+  const generation = (deviceId: string) => deps.readGeneration?.(deviceId) ?? deps.connectionEpoch?.(deviceId);
+  const reads = new Set<{ deviceId: string; expired(): boolean; retire(): void }>();
+  async function readCurrent<T>(deviceId: string, read: () => Promise<T>): Promise<T> {
+    const start = generation(deviceId);
+    const expired = () => start !== generation(deviceId);
+    let retire!: () => void;
+    const retired = new Promise<never>((_, reject) => { retire = () => reject(staleRead); });
+    const entry = { deviceId, expired, retire };
+    reads.add(entry);
+    let value: T;
+    try {
+      value = await Promise.race([retired, read()]);
+    } catch (error) {
+      throw expired() ? staleRead : error;
+    } finally {
+      reads.delete(entry);
+    }
+    if (expired()) throw staleRead;
+    return value;
+  }
   const requireProjection = new Set<string>();
   const anchorReads = new Set<string>();
   const blockedReads = new Set<string>();
@@ -691,7 +713,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       }
       if (deps.sessionPolicy && !isDurableOutboxSettled(record)) {
         beginPhase('policy');
-        const policy = await deps.sessionPolicy(record);
+        const policy = await readCurrent(record.deviceId, () => deps.sessionPolicy!(record));
         if (!current(record)) return;
         if (policy === 'wait' || policy === 'discard') cancelSessionStart(record.item.sessionId, record.item.clientId);
         if (policy === 'wait') {
@@ -746,6 +768,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         && deps.canSkipPreSendProjection?.(record) === true;
       const applyFetchedProjection = knownProjection || optimisticProjection ? undefined : deps.bindProjection(record);
       beginPhase('projection');
+      const prefetchGeneration = generation(record.deviceId);
       const sessionRead = firstAttempt && !knownProjection && !optimisticProjection && record.uploads.length === 0 && !record.resourceRef
         ? deps.readSessionForPreparation?.(record)
         : undefined;
@@ -793,8 +816,9 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
           clearBoundaryMs: clearBoundaryAtSend,
         };
       } else try {
-        projection = await deps.projection(record);
+        projection = await readCurrent(record.deviceId, () => deps.projection(record));
       } catch (error) {
+        if (error === staleRead) throw error;
         if (!current(record)) return;
         if (isExplicitRemoteNotFoundError(error)) {
           const session = await deps.session(record);
@@ -1066,7 +1090,8 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
           stage('uploads');
         }
         beginPhase('session');
-        const session = sessionRead ? await sessionRead : undefined;
+        if (sessionRead && prefetchGeneration !== generation(record.deviceId)) throw staleRead;
+        const session = sessionRead ? await readCurrent(record.deviceId, () => sessionRead) : undefined;
         if (!current(record)) return;
         beginPhase('prepare');
         await applyRefinedText();
@@ -1201,6 +1226,12 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       });
     } catch (error) {
       if (!current(record)) return;
+      if (error === staleRead) {
+        due.delete(id(record));
+        trace('outbox read superseded', { phase });
+        rescan = true;
+        return;
+      }
       cancelSessionStartAfterError(record.item.sessionId, record.item.clientId, error);
       if (resending || (record.state === "confirming" && !record.cancelRequested
         && !record.retrySafe && hasSendAttempt(record) && !deps.retryable(error))) {
@@ -1379,8 +1410,12 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
   return {
     stop() {
       stopped = true;
+      for (const read of reads) read.retire();
     },
     wake(deviceId?: string) {
+      for (const read of reads) {
+        if ((!deviceId || deviceId === read.deviceId) && read.expired()) read.retire();
+      }
       if (!deviceId) {
         due.clear();
         anchorReads.clear();

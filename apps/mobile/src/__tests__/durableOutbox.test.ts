@@ -5497,3 +5497,71 @@ describe('voice text polished after release', () => {
     expect(cancelledCreationDraft(record).creation.atomicEnqueueStarted).toBeUndefined();
   });
 });
+
+describe('outbox reconnect across transport epochs', () => {
+  it.each(['socket', 'peer'] as const)('retires only the replaced %s read, ignoring a late removed receipt', async mode => {
+    const { store, deps } = await setup();
+    const old = deferred<DeliveryProjection>();
+    let epoch = 1;
+    const ids: string[] = [];
+    const projectionRead = vi.fn(async (r: DurableOutboxRecord) =>
+      epoch === 1 ? old.promise : projection(r.item.clientId));
+    const delivery = createDurableOutboxDelivery({
+      ...deps,
+      connectionEpoch: () => mode === 'socket' ? epoch : 1,
+      readGeneration: mode === 'peer' ? () => '1:' + epoch : undefined,
+      projection: projectionRead,
+      enqueue: async r => {
+        ids.push(r.item.clientId);
+        return projection(r.item.clientId, 'accepted');
+      },
+    });
+    for (const key of ['a', 'b', 'c']) await store.add(message(key));
+    const running = delivery.run();
+    await vi.waitFor(() => expect(projectionRead).toHaveBeenCalledOnce());
+    delivery.wake('mac-a');
+    await delivery.run();
+    expect(projectionRead).toHaveBeenCalledOnce();
+    epoch++;
+    delivery.wake('mac-b');
+    await delivery.run();
+    expect(projectionRead).toHaveBeenCalledOnce();
+    delivery.wake('mac-a');
+    delivery.wake('mac-a');
+    await delivery.run();
+    try {
+      await vi.waitFor(async () => {
+        await delivery.run();
+        expect(ids).toEqual(['a', 'b', 'c']);
+      }, { timeout: 350, interval: 5 });
+    } finally {
+      old.resolve(projection('a', 'removed'));
+      await running;
+    }
+    expect(ids).toEqual(['a', 'b', 'c']);
+    expect(store.getSnapshot().map(r => r.state)).toEqual(['host-owned', 'host-owned', 'host-owned']);
+    delivery.stop();
+  });
+
+  it('preserves a pending write across wakes, even when the reply arrives on the old epoch', async () => {
+    const { store, deps } = await setup();
+    await store.add(message());
+    const reply = deferred<DeliveryProjection>();
+    let epoch = 1;
+    deps.enqueue.mockImplementationOnce(() => reply.promise);
+    const delivery = createDurableOutboxDelivery({ ...deps, connectionEpoch: () => epoch });
+    const running = delivery.run();
+    await vi.waitFor(() => expect(deps.enqueue).toHaveBeenCalledOnce());
+    epoch++;
+    delivery.wake();
+    await delivery.run();
+    delivery.wake('mac-a');
+    await delivery.run();
+    expect(deps.enqueue).toHaveBeenCalledOnce();
+    reply.resolve(projection('id-1', 'accepted'));
+    await running;
+    expect(store.getSnapshot()[0]?.state).toBe('host-owned');
+    expect(deps.enqueue).toHaveBeenCalledOnce();
+    delivery.stop();
+  });
+});

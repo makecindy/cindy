@@ -130,6 +130,7 @@ export interface OutboxSessionAccessDeps {
     options: DeviceLinkInvokeOptions & { preSend(): void },
   ): Promise<unknown>;
   readSession(record: DurableOutboxRecord): Promise<RemoteSession>;
+  readGeneration?(deviceId: string): string;
   takeSeededSession?(record: DurableOutboxRecord): RemoteSession | undefined;
   isForeground(): boolean;
   canContinueInBackground?(record: DurableOutboxRecord): boolean;
@@ -162,7 +163,7 @@ export function createOutboxSessionAccess(deps: OutboxSessionAccessDeps) {
     };
   const sessionReads = new Map<string, { at: number; read: Promise<RemoteSession> }>();
   const readSessionOnce = (record: DurableOutboxRecord): Promise<RemoteSession> => {
-    const key = JSON.stringify([record.deviceId, record.item.sessionId, record.item.clientId]);
+    const key = JSON.stringify([record.deviceId, deps.readGeneration?.(record.deviceId), record.item.sessionId, record.item.clientId]);
     const now = Date.now();
     for (const [other, entry] of sessionReads) if (now - entry.at >= 2_000) sessionReads.delete(other);
     const cached = sessionReads.get(key);
