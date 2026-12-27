@@ -628,7 +628,10 @@ export function MobileOutboxBridge() {
       if (!isCurrent()) return;
       const records = mobileDurableOutbox.getSnapshot();
       for (const record of records) {
-        if (record.cancelRequested || record.cleanupOutcome === "cancelled") cancelAdoptedInFlightUploads(record);
+        if (record.cancelRequested || record.cleanupOutcome === "cancelled") {
+          delivery.cancelUploads(record);
+          cancelAdoptedInFlightUploads(record);
+        }
       }
       attachmentContinuation.sync(
         getCurrentMobileOutboxRecords(),
