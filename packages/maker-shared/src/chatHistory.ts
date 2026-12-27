@@ -766,7 +766,7 @@ export function createChatHistory(input: {
         ?? coveredPage(state, query) ?? await fetchPage<M>(room, state, key);
       return ids.map(id => state.messages[id] as M);
     }),
-    readState: (room: string, value: unknown, sequenceOnly = false, restoreIfMissing = false): Promise<boolean> => serial(room, async () => {
+    readState: (room: string, value: unknown, sequenceOnly = false, advanceOnly = false): Promise<boolean> => serial(room, async () => {
       const values = Array.isArray(value) ? value : [value];
       if (!values.length || values.some(item => !item || typeof item !== 'object')) return false;
       const reads = values as Record<string, unknown>[];
@@ -775,13 +775,14 @@ export function createChatHistory(input: {
         || (read.threadRootId !== null && (typeof read.threadRootId !== 'string' || !read.threadRootId))
         || typeof read.following !== 'boolean' || typeof read.muted !== 'boolean'
         || (read.markedUnread !== undefined && typeof read.markedUnread !== 'boolean'))) return false;
-      const state = states.get(room) ?? (restoreIfMissing ? await restore(room) : undefined);
+      const state = states.get(room) ?? (advanceOnly ? await restore(room) : undefined);
       if (!state?.snapshot.reads) return false;
-      if (restoreIfMissing && !states.has(room)) states.set(room, state);
+      if (advanceOnly && !states.has(room)) states.set(room, state);
       let changed = false;
       for (const read of reads as Array<{ threadRootId?: string | null; readSeq: string; following: boolean; muted: boolean; markedUnread?: boolean; notificationScope?: ChatHistoryRead['notification_scope'] }>) {
         const key = typeof read.threadRootId === 'string' ? read.threadRootId : 'main';
         const previous: ChatHistoryRead | undefined = state.snapshot.reads.find(item => item.thread_key === key);
+        if (advanceOnly && previous && BigInt(previous.read_seq) >= BigInt(read.readSeq)) continue;
         const next: ChatHistoryRead = { thread_key: key,
           read_seq: previous && BigInt(previous.read_seq) > BigInt(read.readSeq) ? previous.read_seq : read.readSeq,
           ...(sequenceOnly && previous ? { following: previous.following, muted: previous.muted, notification_scope: previous.notification_scope, marked_unread: previous.marked_unread }
@@ -792,7 +793,7 @@ export function createChatHistory(input: {
         state.snapshot.reads = previous ? state.snapshot.reads.map(item => item.thread_key === key ? next : item) : [...state.snapshot.reads, next];
       }
       if (changed) await save(room, state);
-      return true;
+      return !advanceOnly || changed;
     }),
     reconnect() { connection++; checked.clear(); },
     invalidate(room: string, metadata = false) {

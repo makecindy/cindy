@@ -50,6 +50,7 @@ async function createD1Fixture(context: TestContext, mode: 'cloud' | 'local' = '
   t.after(() => assert.deepEqual(mismatches, []));
 
   const d1 = {
+    mainRead: '1',
     selfRole: 'owner' as 'owner' | 'member',
     roomArchived: false,
     roomDissolvedAt: null as string | null,
@@ -207,9 +208,9 @@ async function createD1Fixture(context: TestContext, mode: 'cloud' | 'local' = '
             chat_mode: 'topic', public_address: null, response_mode: 'mentioned', speaking_mode: 'auto', created_at: topicRoot.createdAt,
           },
           members: makeMembers(),
-          messages: [{ ...topicRoot, deleted: false, locked: false }],
+          messages: [{ ...topicRoot, seq: isDirect ? topicRoot.seq : '5', deleted: false, locked: false }],
           cursor: '5',
-          reads: [{ thread_key: 'main', read_seq: '1' }],
+          reads: [{ thread_key: 'main', read_seq: d1.mainRead }],
         };
       }
       if (route === `/conversations/${groupId}/mask`) {
@@ -434,6 +435,12 @@ test('non-manager permissions, device rejection, WS demotion, account switch, an
   f.d1.selfRole = 'member';
   const win = await f.openProxyWindow('main');
 
+  const read = { groupId: f.groupId, action: { type: 'read', messageId: f.rootId, readSeq: '5' } };
+  assert.deepEqual(await win.proxyCall('maker:chat-server:manage', [read]), { ok: true });
+  assert.deepEqual(f.writes, [{ operationId: `read-main:${f.groupId}:5`, readSeq: '5' }]);
+  f.d1.mainRead = '5';
+  assert.deepEqual(await win.proxyCall('maker:chat-server:manage', [read]), { ok: true });
+  assert.equal(f.writes.length, 1);
   assert.deepEqual((await win.call('maker:chat-server:manage', [{ groupId: f.groupId, action: { type: 'notifications', mode: 'mentions' } }])).body.result, { ok: true });
   assert.equal((await win.call('maker:chat-server:manage', [{ groupId: f.groupId, action: { type: 'update', name: 'Hijack', topic: '', description: '', expectedRevision: 2 } }])).status, 403);
   assert.equal((await win.post('maker:chat-server:status', { args: [] }, 'unregistered-doc')).status, 403);

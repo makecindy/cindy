@@ -16,7 +16,7 @@ import { createBotGroupRemoteResourceProvider, type BotGroupRemoteService } from
 import {
   attachmentPlaceholder, chatAttachmentName, chatGroupCapabilities, chatId, createChatGroupManagement, createChatGroupProjection, createChatIdentityCache,
   groupActionInput, groupAssistantId, groupCreateInput, groupMembersInput, groupUpdateInput, isGroupRoom, projectThreadShare,
-  readChatActors, readChatMe, readChatMessages, readChatRooms, readChatSnapshot, type ChatRequest, type Message, type Room, type Snapshot,
+  readChatActors, readChatMe, readChatMessages, readChatRooms, readChatSnapshot, type Actor, type ChatMe, type ChatRequest, type Message, type Room, type Snapshot,
 } from '../../../desktop/src/main/maker-ipc/chatServerGroupCore.js';
 import { isShareableThreadReply } from '../../../desktop/src/main/maker-ipc/chatServerThreads.js';
 import { createChatGroupQuote } from '../../../desktop/src/main/maker-ipc/chatGroupQuote.js';
@@ -257,15 +257,21 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     body: Record<string, unknown>,
     reply: unknown,
     shouldPublish?: () => boolean,
-    options?: { emitOnlyIfChanged?: boolean },
+    options?: { emitOnlyIfChanged?: boolean; reader?: Identity | { self: string; me: ChatMe; actors: readonly Actor[] } },
   ): Promise<void> => {
-    let active = roomHistory && followedHistory(roomHistory.self);
-    if (!active && !ports.profileHeld() && historyStore && shouldPublish?.() !== false && roomHistory?.sameOwner()) {
-      const person = roomHistory.person;
-      if (openRoomHistory(person, historyStore)) active = followedHistory(person.self);
+    if (shouldPublish?.() === false || !canPublish()) return;
+    const reader = options?.reader;
+    const self = reader?.self ?? roomHistory?.self;
+    let active = self ? followedHistory(self) : undefined;
+    if (!active && !ports.profileHeld() && historyStore) {
+      // A cached page can be acknowledged before the first online detail succeeds.
+      const person = roomHistory?.sameOwner() && roomHistory.self === self ? roomHistory.person
+        : reader && ('projection' in reader ? reader : groupIdentity(reader.me, reader.actors, false));
+      if (person && openRoomHistory(person, historyStore)) active = followedHistory(person.self);
     }
     const isCurrent = () => !!active && active.current() && !ports.profileHeld() && active.key === historyKey(active.self);
     if (options?.emitOnlyIfChanged && !active) return;
+    let updatedMain = false;
     if (active) {
       const ordinary = body.following === undefined && body.muted === undefined
         && body.markedUnread === undefined && body.notificationMode === undefined
@@ -291,14 +297,17 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
           || row?.notificationScope === null;
         const hasPreferences = typeof row?.following === 'boolean' && typeof row?.muted === 'boolean'
           && (threadRootId !== null || validNotificationScope);
-        const applied = await active.value.readState(id, {
+        const history = active.value;
+        const allowed = () => isCurrent() && canPublish() && shouldPublish?.() !== false;
+        const applied = await historyWriter.run(allowed, () => history.readState(id, {
           threadRootId,
           readSeq,
           following: typeof row?.following === 'boolean' ? row.following : false,
           muted: typeof row?.muted === 'boolean' ? row.muted : false,
           ...(typeof row?.markedUnread === 'boolean' ? { markedUnread: row.markedUnread } : {}),
           ...(validNotificationScope ? { notificationScope: row.notificationScope } : {}),
-        }, true, !committed).catch(() => false);
+        }, true, true)).catch(() => false);
+        updatedMain = applied && !threadRootId;
         if (options?.emitOnlyIfChanged && !applied) return;
         if ((!applied || (!hadEntry && !hasPreferences)) && isCurrent()) active.value.invalidate(id, true);
       } else {
@@ -307,6 +316,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     }
     if (shouldPublish?.() === false) return;
     if (active && !isCurrent()) return;
+    if (updatedMain && canPublish()) refreshReadPage?.(id, isCurrent);
     emitChanged(id);
   };
   let roomHistory: { key: string; self: string; person: Identity; current: () => boolean; sameOwner: () => boolean; value: ChatHistory } | undefined;
@@ -321,6 +331,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
   };
   const historyWriter = new AsyncLocalStorage<() => boolean>();
   let historyStore: HostGroupHistoryStore | undefined;
+  let refreshReadPage: ((id: string, current: () => boolean) => void) | undefined;
   function loseRoom(actor: string, room: string, departed: boolean) {
     receipts.forget(room);
     const active = followedHistory(actor);
@@ -357,7 +368,12 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       reads(actor, room, value) {
         const active = followedHistory(actor);
         if (!active) return;
-        void active.value.readState(room, value).then(applied => { if (!applied) active.value.invalidate(room, true); }, () => undefined);
+        const current = () => followedHistory(actor) === active;
+        void active.value.readState(room, value).then(applied => {
+          if (!current()) return;
+          if (!applied) active.value.invalidate(room, true);
+          else if ((value as { threadRootId?: unknown }).threadRootId === null) refreshReadPage?.(room, current);
+        }, () => undefined);
       },
       reconnected(actor) {
         threadIndex.reconnected();
@@ -520,7 +536,9 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     }
     if (actorsRead.status === 'rejected') throw actorsRead.reason;
     assertController();
-    const me = meRead.value, actors = actorsRead.value;
+    return groupIdentity(meRead.value, actorsRead.value, includeLocalProfiles);
+  }
+  function groupIdentity(me: ChatMe, actors: readonly Actor[], includeLocalProfiles: boolean) {
     const self = chatId.parse(me?.actor?.id);
     if (!Array.isArray(actors)) throw new Error('INVALID_CHAT_RESPONSE');
     const directory = new Map(actors.filter(actor => actor && chatId.safeParse(actor.id).success).map(actor => [actor.id, actor]));
@@ -1220,7 +1238,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       async writeReadState(id, body) {
         wroteReadState = true;
         const result = await request(`/conversations/${id}/read`, 'POST', body);
-        await noteReadState(id, body, result);
+        await noteReadState(id, body, result, undefined, { reader: person });
         return result;
       },
     });
@@ -1232,7 +1250,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
         const result = await core.manage(room, action);
         if (action.type === 'read' && !wroteReadState) {
           const synced = readSyncPayload(lastSnapshot, room);
-          if (synced) await noteReadState(room, synced.body, synced.reply, undefined, { emitOnlyIfChanged: true });
+          if (synced) await noteReadState(room, synced.body, synced.reply, undefined, { emitOnlyIfChanged: true, reader: person });
         }
         return result;
       },
@@ -1663,7 +1681,12 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     return service.sendMessage(input, origin);
   };
   return { ...provider, nativeGroupCommands, refreshExecution, stopExecution, listDesktopGroups, hiddenChatGroups, sendMessage,
-    readGroupDetail, firstGroupPage, watchDepartures, upgradedRoom, useHistoryStore(store: HostGroupHistoryStore) { historyStore = store; }, isHiddenGroup: (id: string) => personalList.hidden(id),
+    readGroupDetail, firstGroupPage, watchDepartures, upgradedRoom,
+    useHistoryStore(store: HostGroupHistoryStore, refresh?: typeof refreshReadPage) {
+      historyStore = store;
+      refreshReadPage = refresh;
+    },
+    isHiddenGroup: (id: string) => personalList.hidden(id),
     hasChatWorkspace: (groupId: string) =>
       execution?.current() ? execution.bindings.local.workspaces().read(groupId, { repair: false }) != null : false,
     readProjectDir: (groupId: string) =>

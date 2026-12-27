@@ -128,7 +128,7 @@ export interface CloudChatRoomsPorts {
     body: Record<string, unknown>,
     reply: unknown,
     shouldPublish?: () => boolean,
-    options?: { emitOnlyIfChanged?: boolean },
+    options?: { emitOnlyIfChanged?: boolean; reader: CloudChatIdentity },
   ): void | Promise<void>;
   onAttachmentsChanged?(groupId: string, attachments: Record<string, BotGroupAttachment>): void;
   onCleanupDetachedRoom?(groupId: string, reason: 'left' | 'dissolved'): Promise<void>;
@@ -385,7 +385,7 @@ export function createCloudChatRoomsCore(ports: CloudChatRoomsPorts) {
           wroteReadState = true;
           const reply = await write(`/conversations/${roomId}/read`, 'POST', body);
           if (ctx.canFinalize()) {
-            if (ports.onReadStateChanged) await ports.onReadStateChanged(roomId, body, reply, () => ctx.canFinalize());
+            if (ports.onReadStateChanged) await ports.onReadStateChanged(roomId, body, reply, () => ctx.canFinalize(), { reader: ctx.identity });
             else ports.onChanged?.(roomId);
           }
           return reply;
@@ -640,7 +640,7 @@ export function createCloudChatRoomsCore(ports: CloudChatRoomsPorts) {
                 ...(main.notification_scope === 'all' || main.notification_scope === 'mentions' || main.notification_scope === null
                   ? { notificationScope: main.notification_scope }
                   : {}),
-              }, () => ctx.canFinalize(), { emitOnlyIfChanged: true });
+              }, () => ctx.canFinalize(), { emitOnlyIfChanged: true, reader: ctx.identity });
             }
           }
           return {};
