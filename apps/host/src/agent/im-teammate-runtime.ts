@@ -1,5 +1,7 @@
 import type { requestFeishuAppRegistration, requestWecomAppRegistration } from '@cindy/im';
 import type { BotImConnectionListPayload, BotImFeishuRegistrationStatus, BotImWecomRegistrationStatus } from '../../../desktop/src/shared/botImConnection.js';
+import { connectionViewOf } from '../../../desktop/src/main/im/shared/botImConnectionCore.js';
+import { listBotImConnections, personalFeishuReply } from '../../../desktop/src/main/im/shared/botImConnectionStore.js';
 import {
   SECRET_KEYS_BY_CHANNEL, createTeammateImRuntime, type BotImRuntimePorts, type TeammateTransportPorts,
 } from '../../../desktop/src/main/im/shared/botImConnectionRuntimeCore.js';
@@ -116,8 +118,17 @@ export function createHostTeammateRuntime(ports: BotImRuntimePorts, transports: 
       adoption(write, deliver) {
         const guard = () => { current(); write(); };
         const receipt = () => { delivery(); deliver(); };
+        const valid = (check: () => void) => { try { check(); return true; } catch { return false; } };
         guard();
         const { connections, personal } = createTeammateSources(team, guard, guard, receipt);
+        const committedListPayload = () => {
+          receipt();
+          const reply = personalFeishuReply();
+          return {
+            connections: listBotImConnections().map(record => connectionViewOf(record, team.liveCommitted(record.id))),
+            ...(reply ? { personalFeishuReply: reply } : {}),
+          };
+        };
         return {
           keys: SECRET_KEYS_BY_CHANNEL, secrets: regionalTerm.secrets(guard),
           assertWritable: guard, activeOwnerScopeKey: ports.activeOwnerScopeKey,
@@ -139,6 +150,12 @@ export function createHostTeammateRuntime(ports: BotImRuntimePorts, transports: 
             let committed = false;
             const add = createBotImConnectionAdd({
               ...connections,
+              listPayload: () => committed ? committedListPayload() : connections.listPayload(),
+              broadcast() {
+                if (!committed) { connections.broadcast(); return; }
+                if (!valid(receipt)) return;
+                team.broadcastCommitted(committedListPayload());
+              },
               instantiate(record) {
                 guard();
                 return team.instantiate(record, () => committed ? current() : guard());

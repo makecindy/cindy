@@ -212,7 +212,7 @@ const FULL_CI_ROOT_FILES = new Set([
 
 export const HOST_SHARD_COUNTS = Object.freeze({
 	"ubuntu-latest": 8,
-	"windows-latest": 14,
+	"windows-latest": 16,
 	"macos-latest": 12,
 });
 

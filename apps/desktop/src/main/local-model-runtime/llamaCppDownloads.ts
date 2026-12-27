@@ -10,7 +10,6 @@ import {
 import { createLogger } from '../logger.js';
 import {
   allowedDownloadUrl,
-  parseHfRepository,
   pickLlamaCppRelease,
   type DownloadAsset,
   type HfRepository,
@@ -18,7 +17,7 @@ import {
   type LlamaCppRelease,
 } from './llamaCppAssetsCore.js';
 export * from './llamaCppAssetsCore.js';
-import { validLlamaCppRepo } from '../../shared/llamaCpp.js';
+import { downloadFailure, resolveHfRepositoryCore } from './llamaCppDownloadsCore.js';
 import { probeWindowsAcceleration } from './windowsGpuProbe.js';
 
 const RELEASES = 'https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10';
@@ -65,21 +64,6 @@ export interface LlamaCppDownloadPorts {
   probeAcceleration?: (signal: AbortSignal) => Promise<LlamaCppAcceleration>;
 }
 const log = createLogger('llamacpp-download');
-
-function downloadFailure(error: unknown): unknown {
-  if (!(error instanceof DownloadError)) return error;
-  const name =
-    error.code === 'URL_POLICY'
-      ? 'DOWNLOAD_BLOCKED'
-      : error.code === 'CHECKSUM'
-        ? 'DOWNLOAD_CHECKSUM'
-        : error.code === 'SIZE'
-          ? 'DOWNLOAD_SIZE'
-          : error.code === 'TIMEOUT'
-            ? 'DOWNLOAD_TIMEOUT'
-            : 'DOWNLOAD_FAILED';
-  return new Error(name, { cause: error });
-}
 
 export type LlamaCppTransferEvents = Pick<DownloadOptions, 'onRetry' | 'onVerifying' | 'retry'>;
 
@@ -136,7 +120,7 @@ export async function downloadLlamaCppAsset(
       keep = true;
       throw new LlamaCppResumeReadError(error);
     }
-    throw downloadFailure(error);
+    throw error instanceof DownloadError ? downloadFailure(error) : error;
   } finally {
     if (!keep) await cleanupDownload(destination).catch(() => {});
   }
@@ -147,31 +131,5 @@ export async function resolveHfRepository(
   signal: AbortSignal,
   ports: LlamaCppDownloadPorts,
 ): Promise<HfRepository> {
-  if (!validLlamaCppRepo(repo)) throw new Error('INVALID_MODEL');
-  let url = `https://huggingface.co/api/models/${repo}?blobs=true`;
-  let response: Response | undefined;
-  const timeout = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
-  for (let hop = 0; hop < 5; hop++) {
-    const parsed = new URL(url);
-    if (
-      parsed.origin !== 'https://huggingface.co' ||
-      parsed.username ||
-      parsed.password ||
-      !validLlamaCppRepo(parsed.pathname.replace(/^\/api\/models\//, '')) ||
-      !parsed.pathname.startsWith('/api/models/')
-    )
-      throw new Error('DOWNLOAD_BLOCKED');
-    const next = await ports.fetch(url, { signal: timeout, redirect: 'manual' });
-    if (next.status >= 300 && next.status < 400) {
-      const location = next.headers.get('location');
-      await next.body?.cancel();
-      if (!location) throw new Error('MODEL_NOT_FOUND');
-      url = new URL(location, url).href;
-    } else {
-      response = next;
-      break;
-    }
-  }
-  if (!response?.ok) throw new Error('MODEL_NOT_FOUND');
-  return parseHfRepository(await response.json());
+  return resolveHfRepositoryCore(repo, signal, ports);
 }

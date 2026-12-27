@@ -191,7 +191,7 @@ function createSchedulerCore(
     if (cached) return cached;
     const registry = new SchedulerToolRegistry(new InvalidArgsFeedback(sessionCtx ? getSessionContext : undefined));
 
-    registerScheduleListTool(registry, deps);
+    registerScheduleListTool(registry, deps, getSessionContext);
     registerScheduleGetTool(registry, deps);
     registerScheduleWebhookTools(registry, deps);
     registerScheduleListEventSourcesTool(registry, deps);

@@ -422,6 +422,14 @@ export async function applyHostNewMakerDraftPref(raw: unknown) {
         fastMode: pref.fast,
       });
       delete next.selectedPluginEngine;
+    } else if (pref.active === true && !taskProviderId && (effort !== undefined || pref.fast !== undefined)
+      && next.selectedRoute?.harness === (agent === 'claude-code' ? 'claude' : agent)
+      && next.selectedRoute.model === modelId) {
+      next.selectedRoute = normalizeBuiltInRoute({
+        ...next.selectedRoute,
+        ...(effort !== undefined ? { effort } : {}),
+        ...(pref.fast !== undefined ? { fastMode: pref.fast } : {}),
+      });
     }
     if (hasModelGroup) {
       if (modelGroup === null) delete next.selectedModelGroup;
