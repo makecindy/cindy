@@ -15027,6 +15027,7 @@
       "doneCount_other": "已毕 {{count}}",
       "recentTasks": "近日差事",
       "silentTasks": "默行差事",
+      "channelSessions": "传讯差事",
       "activeTasksHint": "览果不竟差事",
       "unread": "未读之果",
       "outputs": "所出",
@@ -30562,8 +30563,7 @@
     "pickUiUnsupported": "远程法器调用暂不支持在本机选择文件或目录，请到法器安装设备操作",
     "localControlDisabled": "本机已闭对彼电脑之遥制，请于本机 Cindy 设置复启。",
     "localRevoked": "本机已撤与彼电脑之遥访授命，请于本机 Cindy 设置重授。"
-  }
-,
+  },
   "rendererOomRecovery": {
     "close": "闭之",
     "message": "窗口因内存不足已自动恢复，正在运行的任务已保留。",

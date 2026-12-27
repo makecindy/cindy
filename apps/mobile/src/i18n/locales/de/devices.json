@@ -1361,6 +1361,7 @@
     "doneCount_other": "{{count}} erledigt",
     "checkMeta": "In verbundenen E-Mails und Chats nach neuen To-dos suchen",
     "recentTasks": "Letzte Aufgaben",
+    "channelSessions": "Nachrichten-Aufgaben",
     "activeTasksHint": "Das Ansehen von Ergebnissen schließt die Aufgabe nicht ab.",
     "canContinue": "Kann fortgesetzt werden",
     "unread": "Ungelesenes Ergebnis",
