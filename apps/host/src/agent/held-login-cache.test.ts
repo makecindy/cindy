@@ -120,6 +120,23 @@ function reply() {
 }
 const settled = <T>(work: Promise<T>) => work.then(value => value, () => 'refused' as const);
 
+test('quota refresh checks its own profile generation before saving a late reply', async t => {
+  const w = await world(t, 'cprov-fixture');
+  const pending = reply();
+  w.state.reply = pending.wait;
+  w.desktopWrites(login('a', EXPIRING));
+  const generation = w.state.hold;
+  const work = w.config.oauth.refreshGenericOAuthIfNeeded('cprov-fixture', DESCRIPTOR, () => {
+    if (w.state.hold !== generation) throw new Error('profile changed');
+  });
+  await pending.sent;
+  w.hold();
+  w.release();
+  pending.answer(renewed('a2'));
+  await work;
+  assert.deepEqual([w.peek(), w.stored()], ['at-a', 'at-a']);
+});
+
 const WHILE_IT_CANNOT_BE_SAVED: Record<string, (w: World, broken: boolean) => void> = {
   'while the login on disk cannot be read': (w, broken) => { if (broken) fs.writeFileSync(w.file, 'unreadable'); },
   'while the disk cannot be written': (w, broken) => { w.state.unwritable = broken; },

@@ -140,7 +140,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
   const heldLogins = { isProfileHeld: () => options.isProfileHeld?.() === true, holdGeneration: () => options.profileHoldGeneration?.() ?? 0,
     outboundFetch: hostOutbound.outboundFetch, openExternal: options.openExternal };
   bindHostCodexUsageHolds(heldLogins);
-  const oauth = createHeldGenericOAuth({ ...heldLogins, storage: oauthStorage, captureRefreshGuard: captureProfileGuard });
+  const oauth = createHeldGenericOAuth({ ...heldLogins, storage: oauthStorage });
   const grokStorage: GuardedOAuthStorage = {
     read: id => (id === 'xai' ? builtinStore.get(id) : oauthStorage.read(id)),
     readStrict: id => (id === 'xai' ? builtinStore.get(id) : oauthStorage.readStrict(id)),
@@ -391,7 +391,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     assertCurrent();
     const descriptor = getActiveCatalog().providers.find(provider => provider.id === id)?.auth.oauth;
     if (descriptor) {
-      await oauth.refreshGenericOAuthIfNeeded(storedCustomProviderId(id), descriptor);
+      await oauth.refreshGenericOAuthIfNeeded(storedCustomProviderId(id), descriptor, assertCurrent);
       assertCurrent();
     }
   });

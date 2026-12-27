@@ -103,7 +103,7 @@ export interface GenericOAuthLoginOptions {
 
 export { parseModelsListResponse } from "@cindy/model-providers";
 
-export function createGenericOAuthService(ports: { fetchImpl: typeof fetch; captureRefreshGuard?: () => () => void }) {
+export function createGenericOAuthService(ports: { fetchImpl: typeof fetch }) {
 
 
 const log = desktopMakerLogger.child('generic-oauth');
@@ -295,10 +295,9 @@ async function copilotToken(githubToken: string, oauth: OAuthProviderDescriptor,
   return { access_token: body.token, refresh_token: githubToken, expires_at: body.expires_at * 1000 - 300_000 };
 }
 
-async function doRefresh(providerId: string, oauth: OAuthProviderDescriptor): Promise<void> {
+async function doRefresh(providerId: string, oauth: OAuthProviderDescriptor, assertCommit?: () => void): Promise<void> {
   const fresh = readBlob(providerId);
   if (fresh === null || !isExpiringSoon(fresh) || !fresh.refresh_token) return;
-  const assertCommit = ports.captureRefreshGuard?.();
   assertCommit?.();
   const commit = (token: TokenResponse) => {
     if (readBlob(providerId) !== fresh) return;
@@ -351,11 +350,12 @@ async function doRefresh(providerId: string, oauth: OAuthProviderDescriptor): Pr
 function refreshGenericOAuthIfNeeded(
   providerId: string,
   oauth: OAuthProviderDescriptor,
+  assertCommit?: () => void,
 ): Promise<void> {
   const blob = readBlob(providerId);
   const inFlight = refreshInFlight.get(providerId);
   if (inFlight?.blob === blob) return inFlight.promise;
-  const promise = doRefresh(providerId, oauth).catch(() => {
+  const promise = doRefresh(providerId, oauth, assertCommit).catch(() => {
     log.warn('generic oauth 刷新异常', { providerId });
   });
   const flight = { blob, promise };

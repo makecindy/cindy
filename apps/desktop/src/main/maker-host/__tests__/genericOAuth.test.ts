@@ -554,24 +554,26 @@ describe('临期刷新（单飞）', () => {
     let generation = 0;
     const service = createGenericOAuthService({
       fetchImpl: async () => Response.json(response),
-      captureRefreshGuard: () => {
-        const started = generation;
-        return () => { if (generation !== started) throw new Error('profile changed'); };
-      },
     });
+    const refresh = () => {
+      const started = generation;
+      return service.refreshGenericOAuthIfNeeded('account', descriptor, () => {
+        if (generation !== started) throw new Error('profile changed');
+      });
+    };
     const write = vi.fn((id: string, value: string, assertCommit?: () => void) => {
       assertCommit?.();
       storage.map.set(id, value);
       return true;
     });
     service.configureGenericOAuth({ storage: { ...storage, write }, now: () => nowMs });
-    const obsolete = service.refreshGenericOAuthIfNeeded('account', descriptor);
+    const obsolete = refresh();
     generation++;
     await obsolete;
     expect(storage.map.get('account')).toBe(previous);
     expect(service.readCachedGenericOAuthAccessToken('account', descriptor)).toBe('fixture-old');
 
-    await service.refreshGenericOAuthIfNeeded('account', descriptor);
+    await refresh();
     expect(write).toHaveBeenLastCalledWith('account', expect.any(String), expect.any(Function));
     expect(JSON.parse(storage.map.get('account')!)).toMatchObject({ access_token: 'fixture-new' });
     expect(service.readCachedGenericOAuthAccessToken('account', descriptor)).toBe('fixture-new');
