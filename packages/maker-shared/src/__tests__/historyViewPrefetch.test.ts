@@ -11,7 +11,7 @@ import {
   mergeHistoryPrefetchRequest,
 } from '../historyViewPrefetch.js';
 import { HistoryViewController, type HistoryViewSnapshot } from '../historyViewController.js';
-import { HISTORY_VIEW_GAP_MAX_PAGES, historyDetailRevision, readContinuousHistoryPage, type HistoryMessageSource, type HistoryViewItem, type HistoryViewPage, type HistoryWorkSummary } from '../historyView.js';
+import { HISTORY_VIEW_GAP_MAX_PAGES, readContinuousHistoryPage, type HistoryMessageSource, type HistoryViewItem, type HistoryViewPage, type HistoryWorkSummary } from '../historyView.js';
 
 const summary = (key: string, revision: string, endedAtMs = 0): HistoryWorkSummary => ({
   key, firstMessageId: `${key}-first`, lastMessageId: `${key}-last`, startedAtMs: 0, endedAtMs,
@@ -1020,38 +1020,6 @@ describe('history read ahead', () => {
       },
     );
 
-    it.each([false, true])('joins read history that was restored after the newest page (scrolling up=%s)', async (scrolling) => {
-      let restore!: (snapshot: HistoryViewSnapshot<HistoryMessageSource>) => void;
-      const page = (ids: number[]): HistoryViewPage<HistoryMessageSource> => ({
-        version: 1, items: ids.map((id) => timedWork(id)), hasMore: true, nextCursor: String(ids[0]),
-      });
-      const older = vi.fn(async (before: number) => page([before - 1]));
-      const controller = new HistoryViewController<HistoryMessageSource>({
-        refreshOnResume: false,
-        maxGapPages: HISTORY_VIEW_GAP_MAX_PAGES,
-        publishLatestBeforeGap: true,
-        fallbackOnGapError: true,
-        page: async (before) => before ? older(Number(before)) : page([5]),
-        details: vi.fn(async () => ({ version: 1 as const, messages: [], hasMore: false, nextCursor: null })),
-        expanded: vi.fn(async () => undefined),
-      });
-      const restoring = controller.restoreCachedView(() => new Promise((resolve) => { restore = resolve; }));
-      await controller.refresh();
-      expect(shown(controller)).toEqual([['w-5']]);
-      const scrolled = scrolling ? controller.loadOlder() : undefined;
-      restore({
-        ...cached([timedWork(5)]), nextCursor: '5',
-        earlier: { windows: [{ items: [timedWork(1), timedWork(2)], hasMore: true, nextCursor: 'before-cached' }], loading: false },
-      });
-      await restoring;
-      await scrolled;
-      expect(shown(controller)).toEqual([['w-1', 'w-2'], scrolling ? ['w-4', 'w-5'] : ['w-5']]);
-      await vi.waitFor(() => expect(controller.getSnapshot().earlier).toBeUndefined());
-      expect(shown(controller)).toEqual([['w-1', 'w-2', 'w-3', 'w-4', 'w-5']]);
-      expect(older.mock.calls.map(([before]) => before)).toEqual([5, 4, 3]);
-      expect(controller.getSnapshot().nextCursor).toBe('before-cached');
-    });
-
     it('stops reporting a gap fill while the newest page failed to refresh', async () => {
       let failing = false;
       const controller = await open({
@@ -1103,30 +1071,40 @@ describe('history read ahead', () => {
       expect(release).toBeDefined();
     });
 
-    it('brings back opened work and its details when cached history joins after the newest page', async () => {
-      let restore!: (snapshot: HistoryViewSnapshot<HistoryMessageSource>) => void;
+    it('drops pages fetched before a jump to an older message so later fills stay in order', async () => {
+      const message = (id: number): HistoryViewItem<HistoryMessageSource> => ({
+        type: 'messages', key: `m-${id}`,
+        messages: [{ id: `m${id}`, clientId: `m${id}`, role: 'user', createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, id)).toISOString() } as HistoryMessageSource],
+      });
+      const page = (ids: number[]): HistoryViewPage<HistoryMessageSource> => ({
+        version: 1, items: ids.map(message), hasMore: ids[0] > 0, nextCursor: String(ids[0]),
+      });
+      let hung = false;
       const controller = new HistoryViewController<HistoryMessageSource>({
         refreshOnResume: false,
         maxGapPages: HISTORY_VIEW_GAP_MAX_PAGES,
         publishLatestBeforeGap: true,
         fallbackOnGapError: true,
-        page: async (before) => before ? new Promise(() => undefined)
-          : { version: 1, items: [timedWork(9)], hasMore: true, nextCursor: '9' },
+        page: async (before) => {
+          if (!before) return page([20]);
+          if (before === '19' && !hung) { hung = true; return new Promise<never>(() => undefined); }
+          return page([Number(before) - 1]);
+        },
         details: vi.fn(async () => ({ version: 1 as const, messages: [], hasMore: false, nextCursor: null })),
         expanded: vi.fn(async () => undefined),
       });
-      const restoring = controller.restoreCachedView(() => new Promise((resolve) => { restore = resolve; }));
+      await controller.restoreCachedView(async () => ({
+        ...cached([message(1), message(2)]), nextCursor: '1',
+      }));
       await controller.refresh();
-      const opened = timedWork(1);
-      const revision = historyDetailRevision((opened as { summary: HistoryWorkSummary }).summary);
-      restore({
-        ...cached([opened, timedWork(2)]),
-        details: new Map([['w-1', { messages: [], revision, lastMessageId: 'x', loading: false, complete: true, error: null }]]),
-        expanded: new Set(['w-1']),
-      });
-      await restoring;
-      expect(controller.getSnapshot().details.get('w-1')?.complete).toBe(true);
-      expect(controller.getSnapshot().expanded.has('w-1')).toBe(true);
+      await vi.waitFor(() => expect(hung).toBe(true));
+      controller.setNetworkAvailable(false);
+      controller.setNetworkAvailable(true);
+      expect(await controller.locate('m15', new Date(Date.UTC(2026, 0, 1, 0, 0, 15)).toISOString(), () => true)).not.toBeNull();
+      await controller.loadOlder();
+      const ids = shown(controller).flat().map((key) => Number(key.slice(2)));
+      expect(ids).toEqual([...ids].sort((left, right) => left - right));
+      expect(new Set(ids).size).toBe(ids.length);
     });
 
     it('keeps both windows when the newest page jumps ahead again', async () => {

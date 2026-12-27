@@ -368,42 +368,10 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     if (this.state.ready || isHistoryViewUnavailable(this.state.error)) return;
     const generation = this.cacheGeneration;
     const cached = await read().catch(() => null);
-    if (!cached || (this.state.ready && this.transport.publishLatestBeforeGap !== true)) return;
-    while (this.state.ready && this.pagePromise) await this.pagePromise;
-    if (isHistoryViewUnavailable(this.state.error) || generation !== this.cacheGeneration) return;
-    if (this.state.ready) {
-      this.attachCachedHistory(cached);
-      return;
-    }
+    if (!cached || this.state.ready || isHistoryViewUnavailable(this.state.error) || generation !== this.cacheGeneration) return;
     this.clearFreshCommit();
     this.restoreEarlier(cached);
     this.publish({ ...cached, loading: this.state.loading, error: this.state.error, stale: true }, 'cache');
-  }
-
-  private retainedItems(): HistoryViewItem<T>[] {
-    return this.pendingGap?.windows.flatMap((window) => window.items) ?? [];
-  }
-
-  private attachCachedHistory(cached: HistoryViewSnapshot<T>): void {
-    if (this.pendingGap || !cached.items.length || !this.state.hasMore) return;
-    this.commitGapBridge({
-      windows: [...(cached.earlier?.windows ?? []), {
-        items: cached.items, hasMore: cached.hasMore, nextCursor: cached.nextCursor,
-      }].slice(-HISTORY_EARLIER_WINDOW_LIMIT),
-      details: cached.details, bridgedPrefix: [],
-      nextCursor: this.state.nextCursor, hasMore: this.state.hasMore,
-      fetchedPages: 0, seenCursors: new Set(), failedAttempts: 0, paused: false,
-      awaitingLatest: false,
-    }, undefined, false);
-    const retained = this.retainedItems();
-    const details = this.mergePriorDetails(retained, cached.details);
-    const present = new Set(historyWorkSummaries(retained).map((summary) => summary.key));
-    const restoredExpanded = [...cached.expanded].filter((key) => present.has(key) && !this.state.expanded.has(key));
-    if (details !== this.state.details || restoredExpanded.length) {
-      this.publish({ details, ...(restoredExpanded.length
-        ? { expanded: new Set([...this.state.expanded, ...restoredExpanded]) } : {}) });
-    }
-    void this.runGapBridge(this.generation);
   }
 
   applyPrefetchedSnapshot(snapshot: HistoryViewSnapshot<T>): void {
@@ -837,7 +805,6 @@ export class HistoryViewController<T extends HistoryMessageSource> {
   private commitGapBridge(
     pending: PendingGap<T>,
     gapDiagnostic?: HistoryViewDiagnostic['gap'],
-    paused = true,
   ): void {
     const error = this.pageErrorOlder ? null : this.state.error;
     this.pageErrorOlder = false;
@@ -851,7 +818,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     };
     const { page: stitched, windows } = stitchHistoryWindows(windowPage, pending.windows);
     this.pendingGap = windows.length ? {
-      ...pending, windows, bridgedPrefix: [], hasMore: stitched.hasMore, nextCursor: stitched.nextCursor, paused,
+      ...pending, windows, bridgedPrefix: [], hasMore: stitched.hasMore, nextCursor: stitched.nextCursor, paused: true,
     } : null;
     const latestByKey = new Map(this.state.items.map((item) => [item.key, item]));
     const priorByKey = new Map(pending.windows.flatMap((window) => window.items).map((item) => [item.key, item]));
@@ -1247,7 +1214,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     const { page, windows } = stitchHistoryWindows(
       { version: HISTORY_VIEW_VERSION, items: [...items], hasMore, nextCursor }, this.pendingGap?.windows ?? []);
     this.pendingGap = this.pendingGap && windows.length
-      ? { ...this.pendingGap, windows, hasMore: page.hasMore, nextCursor: page.nextCursor } : null;
+      ? { ...this.pendingGap, windows, bridgedPrefix: [], hasMore: page.hasMore, nextCursor: page.nextCursor } : null;
     this.publish({ items: page.items, details, hasMore: page.hasMore, nextCursor: page.nextCursor }, 'older');
     return found;
   }
