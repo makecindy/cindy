@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { DeviceLinkError } from '@cindy/device-link';
 import { isBackgroundCommandStalled } from '@cindy/maker-shared/agent-task';
 import type { useDeviceLink } from '@/device-link/DeviceLinkContext';
@@ -39,6 +39,7 @@ export function useSessionBackgroundTasks({
 }: BackgroundTaskQuery) {
   const scope = enabled ? JSON.stringify([accountGeneration, deviceId, sessionId, connectionEpoch]) : null;
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const stopEpochRef = useRef(0);
 
   useEffect(() => {
     if (!scope) {
@@ -54,6 +55,7 @@ export function useSessionBackgroundTasks({
       },
     };
     const read = async () => {
+      const stopEpoch = stopEpochRef.current;
       try {
         const result = await invoke<{ tasks?: unknown } | null>(
           deviceId, 'maker:session-background-tasks:list', [sessionId], options,
@@ -65,9 +67,11 @@ export function useSessionBackgroundTasks({
         ));
         if (disposed) return;
         const count = tasks.length;
-        setSnapshot(previous => previous?.scope === scope && previous.count === count
-          && previous.stalledTaskIds.join('\n') === stalledTaskIds.join('\n')
-          ? previous : { scope, count, stalledTaskIds });
+        if (stopEpoch === stopEpochRef.current) {
+          setSnapshot(previous => previous?.scope === scope && previous.count === count
+            && previous.stalledTaskIds.join('\n') === stalledTaskIds.join('\n')
+            ? previous : { scope, count, stalledTaskIds });
+        }
       } catch (error) {
         if (disposed) return;
         setSnapshot(null);
@@ -86,15 +90,18 @@ export function useSessionBackgroundTasks({
   const current = snapshot && snapshot.scope === scope ? snapshot : null;
   const stalledTaskIds = current?.stalledTaskIds ?? NO_TASK_IDS;
   const stopStalled = useCallback(async () => {
-    for (const taskId of stalledTaskIds) {
+    const results = await Promise.allSettled(stalledTaskIds.map(async taskId => {
       await invoke(deviceId, 'maker:agent-task:stop', [sessionId, taskId]);
+      stopEpochRef.current += 1;
       setSnapshot(previous => previous?.scope === scope && previous.stalledTaskIds.includes(taskId)
         ? {
           ...previous,
           count: previous.count - 1,
           stalledTaskIds: previous.stalledTaskIds.filter(id => id !== taskId),
         } : previous);
-    }
+    }));
+    const failed = results.find(result => result.status === 'rejected');
+    if (failed) throw failed.reason;
   }, [deviceId, invoke, scope, sessionId, stalledTaskIds]);
 
   return { count: current?.count ?? 0, stalledCount: stalledTaskIds.length, stopStalled };

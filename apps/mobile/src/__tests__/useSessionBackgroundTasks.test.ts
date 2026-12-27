@@ -109,6 +109,38 @@ describe('session background tasks', () => {
       expect(view.result.current).toMatchObject({ count: 1, stalledCount: 0 });
     });
 
+    it('still stops the other commands when one stop fails, then reports the failure', async () => {
+      const invoke = host([bash('a'), bash('b')], { a: quiet, b: quiet });
+      const view = mount(invoke);
+      await advance(0);
+      invoke.mockRejectedValueOnce(new Error('already ended'));
+      let failure: unknown;
+      await act(async () => { await view.result.current.stopStalled().catch(error => { failure = error; }); });
+      expect(failure).toEqual(new Error('already ended'));
+      const stops = invoke.mock.calls.filter(([, channel]) => channel === 'maker:agent-task:stop');
+      expect(stops.map(([, , args]) => args[1])).toEqual(['a', 'b']);
+      expect(view.result.current).toMatchObject({ count: 1, stalledCount: 1 });
+    });
+
+    it('ignores a poll that started before the stop and keeps polling', async () => {
+      const tasks = [bash('a')];
+      const invoke = host(tasks, { a: quiet });
+      const view = mount(invoke);
+      await advance(0);
+      let finishTail!: (tail: { ok: true; ageMs: number }) => void;
+      invoke.mockResolvedValueOnce({ tasks: [...tasks] })
+        .mockReturnValueOnce(new Promise(resolve => { finishTail = resolve; }));
+      await advance(15_000);
+      await act(async () => { await view.result.current.stopStalled(); });
+      tasks.length = 0;
+      await act(async () => { finishTail({ ok: true, ageMs: quiet }); });
+      expect(view.result.current).toMatchObject({ count: 0, stalledCount: 0 });
+      const lists = () => invoke.mock.calls.filter(([, channel]) => channel === 'maker:session-background-tasks:list').length;
+      expect(lists()).toBe(2);
+      await advance(15_000);
+      expect(lists()).toBe(3);
+    });
+
     it('keeps the stalled status and reports the error when the stop fails', async () => {
       const invoke = host([bash('a')], { a: quiet });
       const view = mount(invoke);
