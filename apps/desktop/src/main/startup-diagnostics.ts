@@ -655,7 +655,6 @@ export function formatAbnormalExitDiagnosis(
 ): string {
   const aliveSec = aliveLowerBoundSec(marker);
   const beatIntervalSec = marker.heartbeatIntervalMs > 0 ? Math.round(marker.heartbeatIntervalMs / 1000) : null;
-  // Keep the cause and first checks within the issue excerpt's line limit.
   const evidenceHint =
     platform === 'win32'
       ? 'Check Windows WER (AppHang) records and the crash dumps listed below'
