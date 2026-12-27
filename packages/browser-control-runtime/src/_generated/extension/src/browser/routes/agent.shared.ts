@@ -14,10 +14,11 @@ import {
   assertBrowserNavigationResultAllowed,
   withBrowserNavigationPolicy,
 } from "../navigation-guard.js";
+import { getBrowserProfileCapabilities } from "../profile-capabilities.js";
 import type { PwAiModule } from "../pw-ai-module.js";
 import { getPwAiModule as getPwAiModuleBase } from "../pw-ai-module.js";
 import type { BrowserRouteContext, ProfileContext } from "../server-context.js";
-import type { BrowserRequest, BrowserResponse } from "./types.js";
+import type { BrowserRequest, BrowserResponse, BrowserRouteRegistrar } from "./types.js";
 import { getProfileContext, jsonError } from "./utils.js";
 
 export const SELECTOR_UNSUPPORTED_MESSAGE = [
@@ -117,6 +118,72 @@ export async function requirePwAi(
   return null;
 }
 
+// /act resets the dialog state itself. Read-only routes are left out on purpose, so a late
+// reply after looking at the page still cannot reach the next dialog. A rejected or failed
+// operation keeps the marker too.
+const PAGE_CHANGING_ROUTES: ReadonlySet<string> = new Set([
+  "/navigate",
+  "/download",
+  "/hooks/file-chooser",
+  "/cookies/set",
+  "/cookies/clear",
+  "/storage/:kind/set",
+  "/storage/:kind/clear",
+  "/set/offline",
+  "/set/headers",
+  "/set/credentials",
+  "/set/geolocation",
+  "/set/media",
+  "/set/timezone",
+  "/set/locale",
+  "/set/device",
+]);
+type PageChangingRequest = { retire?: () => void };
+const pageChangingRequests = new WeakMap<BrowserRequest, PageChangingRequest>();
+
+/** Retire the dialog marker once a page-changing route reports success. */
+export function trackPageChangingRoutes(app: BrowserRouteRegistrar): BrowserRouteRegistrar {
+  return {
+    get: (path, handler) => app.get(path, handler),
+    delete: (path, handler) => app.delete(path, handler),
+    post: (path, handler) =>
+      app.post(
+        path,
+        PAGE_CHANGING_ROUTES.has(path)
+          ? (req, res) => {
+              const request: PageChangingRequest = {};
+              pageChangingRequests.set(req, request);
+              const tracked: BrowserResponse = {
+                status: (code) => {
+                  res.status(code);
+                  return tracked;
+                },
+                json: (body) => {
+                  if ((body as { ok?: unknown } | undefined)?.ok === true) {
+                    request.retire?.();
+                  }
+                  res.json(body);
+                },
+              };
+              return handler(req, tracked);
+            }
+          : handler,
+      ),
+  };
+}
+
+async function prepareUserClosedDialogRetirement(
+  target: Parameters<PwAiModule["getPageForTargetId"]>[0],
+): Promise<(() => void) | undefined> {
+  try {
+    const pw = await getPwAiModule();
+    return pw?.prepareUserClosedDialogRetirementOnPage(await pw.getPageForTargetId(target));
+  } catch {
+    // The route's own page lookup reports connection and target errors.
+    return undefined;
+  }
+}
+
 type RouteTabContext = {
   profileCtx: ProfileContext;
   tab: Awaited<ReturnType<ProfileContext["ensureTabAvailable"]>>;
@@ -158,6 +225,14 @@ export async function withRouteTabContext<T>(
       await assertBrowserNavigationResultAllowed({
         url: tab.url,
         ...browserNavigationPolicyForProfile(params.ctx, profileCtx),
+      });
+    }
+    const pageChanging = pageChangingRequests.get(params.req);
+    if (pageChanging && !getBrowserProfileCapabilities(profileCtx.profile).usesChromeMcp) {
+      pageChanging.retire = await prepareUserClosedDialogRetirement({
+        cdpUrl: profileCtx.profile.cdpUrl,
+        targetId: tab.targetId,
+        ssrfPolicy: params.ctx.state().resolved.ssrfPolicy,
       });
     }
     return await params.run({

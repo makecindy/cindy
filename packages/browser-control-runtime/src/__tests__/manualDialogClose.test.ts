@@ -1,9 +1,30 @@
 import { EventEmitter } from 'node:events';
 import type { Page } from 'playwright-core';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../_generated/extension/src/browser/playwright-core.runtime.js', () => ({
   playwrightCore: { chromium: { connectOverCDP: vi.fn(() => { throw new Error('unexpected connect'); }) } },
+}));
+
+const routePage = vi.hoisted(() => ({ current: undefined as unknown }));
+const operation = vi.hoisted(() => ({ run: undefined as undefined | (() => void) }));
+
+vi.mock('../_generated/extension/src/browser/pw-ai-module.js', () => ({
+  getPwAiModule: async () => {
+    const session = await import('../_generated/extension/src/browser/pw-session.js');
+    const known: Record<string, unknown> = {
+      getPageForTargetId: async () => routePage.current,
+      ...('prepareUserClosedDialogRetirementOnPage' in session
+        ? { prepareUserClosedDialogRetirementOnPage: session.prepareUserClosedDialogRetirementOnPage }
+        : {}),
+    };
+    return new Proxy(known, {
+      get: (target, key) => (key === 'then' ? undefined : target[key as string] ?? (async () => {
+        operation.run?.();
+        return {};
+      })),
+    });
+  },
 }));
 
 vi.mock('../_generated/extension/src/browser/pw-session.js', async (importOriginal) => ({
@@ -19,11 +40,14 @@ import {
   getObservedBrowserStateForPage,
   respondToObservedDialogOnPage,
 } from '../_generated/extension/src/browser/pw-session.js';
+import { registerBrowserAgentRoutes } from '../_generated/extension/src/browser/routes/agent.js';
+import type { BrowserRouteHandler } from '../_generated/extension/src/browser/routes/types.js';
 
 function fixture() {
   const events = new EventEmitter();
   const page = events as unknown as Page;
   ensurePageState(page);
+  routePage.current = page;
   vi.mocked(getPageForTargetId).mockResolvedValue(page);
   const dialog = {
     type: () => 'confirm',
@@ -50,6 +74,142 @@ function fixture() {
   const accept = (dialogId?: string) => armDialogViaPlaywright({ cdpUrl: 'http://127.0.0.1', accept: true, dialogId });
   return { page, dialog, events, blocked, state, nextDialog, accept };
 }
+
+const PAGE_CHANGING: Array<[string, Record<string, unknown>, Record<string, string>?]> = [
+  ['/navigate', { url: 'about:blank' }],
+  ['/download', { ref: 'e1', path: 'report.txt' }],
+  ['/hooks/file-chooser', { paths: ['report.txt'] }],
+  ['/cookies/set', { cookie: { name: 'a', value: 'b', url: 'http://example.test' } }],
+  ['/cookies/clear', {}],
+  ['/storage/:kind/set', { key: 'a', value: 'b' }, { kind: 'local' }],
+  ['/storage/:kind/clear', {}, { kind: 'local' }],
+  ['/set/offline', { offline: true }],
+  ['/set/headers', { headers: {} }],
+  ['/set/credentials', { clear: true }],
+  ['/set/geolocation', { clear: true }],
+  ['/set/media', { colorScheme: 'dark' }],
+  ['/set/timezone', { timezoneId: 'UTC' }],
+  ['/set/locale', { locale: 'en-US' }],
+  ['/set/device', { name: 'iPhone 13' }],
+];
+const OBSERVING: Array<[string, Record<string, unknown>]> = [
+  ['/screenshot', {}],
+  ['/pdf', {}],
+  ['/highlight', { ref: 'e1' }],
+  ['/trace/start', {}],
+];
+const OBSERVING_NOT_EXERCISED = ['/trace/stop', '/response/body', '/wait/download'];
+
+function routes() {
+  const posts = new Map<string, BrowserRouteHandler>();
+  const tab = { targetId: 'tab-1', title: '', url: 'about:blank', type: 'page' };
+  const profile = { name: 'synthetic', cdpUrl: 'http://127.0.0.1:9', cdpIsLoopback: true, driver: 'openclaw' };
+  registerBrowserAgentRoutes(
+    { get: () => {}, delete: () => {}, post: (path, handler) => { posts.set(path, handler); } },
+    {
+      state: () => ({ resolved: { evaluateEnabled: true, extraArgs: [] } }),
+      forProfile: () => ({ profile, ensureTabAvailable: async () => tab, listTabs: async () => [tab] }),
+      mapTabError: () => null,
+    } as never,
+  );
+  const post = async (path: string, body: Record<string, unknown>, params: Record<string, string> = {}) => {
+    const sent = { status: 200, body: undefined as unknown };
+    const response = {
+      status: (code: number) => { sent.status = code; return response; },
+      json: (payload: unknown) => { sent.body = payload; },
+    };
+    await posts.get(path)!({ params, query: {}, body }, response);
+    return sent;
+  };
+  return { posts, post };
+}
+
+describe('dialog replies after other browser operations', () => {
+  beforeEach(() => { operation.run = undefined; });
+
+  it('classifies every state-changing route', () => {
+    expect([...routes().posts.keys()].sort()).toEqual([
+      ...PAGE_CHANGING.map(([path]) => path),
+      ...OBSERVING.map(([path]) => path),
+      ...OBSERVING_NOT_EXERCISED,
+      '/act',
+      '/hooks/dialog',
+    ].sort());
+  });
+
+  it.each(PAGE_CHANGING)('arms the next dialog after %s', async (path, body, params) => {
+    const { dialog, events, accept, nextDialog } = fixture();
+    events.emit('dialogclosed', dialog);
+    await routes().post(path, body, params);
+    await accept();
+    expect(nextDialog().accept).toHaveBeenCalledOnce();
+  });
+
+  it.each(OBSERVING)('still treats a reply after %s as late', async (path, body) => {
+    const { dialog, events, accept, nextDialog } = fixture();
+    events.emit('dialogclosed', dialog);
+    await routes().post(path, body);
+    await accept();
+    expect(nextDialog().accept).not.toHaveBeenCalled();
+  });
+
+  const REJECTED: Array<[string, number, string, Record<string, unknown>, boolean]> = [
+    ['a stale download ref', 500, '/download', { ref: 'e777', path: 'report.txt' }, true],
+    ['a stale upload ref', 500, '/hooks/file-chooser', { ref: 'e777', paths: ['report.txt'] }, true],
+    ['an unknown device', 500, '/set/device', { name: 'No Such Device' }, true],
+    ['conflicting upload refs', 400, '/hooks/file-chooser', { ref: 'e1', inputRef: 'e2', paths: ['report.txt'] }, false],
+  ];
+
+  it.each(REJECTED)('still treats a reply as late after %s', async (_name, status, path, body, throws) => {
+    const { dialog, events, accept, nextDialog } = fixture();
+    events.emit('dialogclosed', dialog);
+    if (throws) operation.run = () => { throw new Error('operation failed'); };
+    expect((await routes().post(path, body)).status).toBe(status);
+    await accept();
+    expect(nextDialog().accept).not.toHaveBeenCalled();
+  });
+
+  it('keeps the dialog ID requirement when a failed operation is followed by another dialog', async () => {
+    const { dialog, events, accept, nextDialog } = fixture();
+    events.emit('dialogclosed', dialog);
+    operation.run = () => { throw new Error('operation failed'); };
+    await routes().post('/download', { ref: 'e777', path: 'report.txt' });
+    const next = nextDialog();
+    await expect(accept()).rejects.toThrow('pass dialogId');
+    expect(next.accept).not.toHaveBeenCalled();
+  });
+
+  it('keeps a marker left by a dialog the user closed while the operation ran', async () => {
+    const { dialog, events, accept, nextDialog } = fixture();
+    events.emit('dialogclosed', dialog);
+    operation.run = () => {
+      const during = nextDialog();
+      events.emit('dialogclosed', during);
+    };
+    expect((await routes().post('/navigate', { url: 'about:blank' })).status).toBe(200);
+    await accept();
+    expect(nextDialog().accept).not.toHaveBeenCalled();
+  });
+
+  it('keeps the marker while a dialog opened by the operation is still pending', async () => {
+    const { dialog, events, accept, nextDialog } = fixture();
+    events.emit('dialogclosed', dialog);
+    let opened: ReturnType<typeof nextDialog> | undefined;
+    operation.run = () => { opened = nextDialog(); };
+    await routes().post('/navigate', { url: 'about:blank' });
+    await expect(accept()).rejects.toThrow('pass dialogId');
+    expect(opened!.accept).not.toHaveBeenCalled();
+  });
+
+  it('keeps the dialog ID requirement while another dialog is already open', async () => {
+    const { dialog, events, accept, nextDialog } = fixture();
+    events.emit('dialogclosed', dialog);
+    const next = nextDialog();
+    await routes().post('/set/offline', { offline: true });
+    await expect(accept()).rejects.toThrow('pass dialogId');
+    expect(next.accept).not.toHaveBeenCalled();
+  });
+});
 
 describe('manually closed browser dialogs', () => {
   it('allows subsequent actions after the user closes an idle-page dialog', () => {

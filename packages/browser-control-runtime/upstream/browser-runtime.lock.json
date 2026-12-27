@@ -119,6 +119,10 @@
       "desc": "allow explicit browser proxies only for public hostnames named in the strict hostname allowlist"
     },
     {
+      "file": "extension/src/browser/pw-ai.ts",
+      "desc": "export the user-closed dialog reset to browser routes"
+    },
+    {
       "file": "extension/src/browser/pw-session.ts",
       "desc": "retire a user-closed dialog without applying a late response to another dialog"
     },
@@ -165,6 +169,14 @@
     {
       "file": "extension/src/browser/routes/agent.act.ts",
       "desc": "carry the effective browser proxy mode through interaction navigation guards"
+    },
+    {
+      "file": "extension/src/browser/routes/agent.shared.ts",
+      "desc": "retire the user-closed dialog marker after a route successfully changes the page"
+    },
+    {
+      "file": "extension/src/browser/routes/agent.ts",
+      "desc": "track page-changing agent routes for the user-closed dialog reset"
     },
     {
       "file": "extension/src/browser/routes/tabs.ts",
@@ -216,7 +228,7 @@
     }
   ],
   "fileCount": 335,
-  "contentHash": "67aebc492b5e976c381f648f62e47e9cc62777c090418da41196f5afce2bb7e1",
+  "contentHash": "d74aaf03fe62c29568a5eb50d629eeec915058ce629d86b2dcdeb588569cd1b8",
   "fsSafe": {
     "package": "@openclaw/fs-safe",
     "version": "0.4.0"

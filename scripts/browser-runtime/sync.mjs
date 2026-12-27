@@ -1505,6 +1505,147 @@ const UNTORN_DOWN_BROWSER_MESSAGE =
       ]),
     },
   ],
+  'extension/src/browser/pw-ai.ts': [
+    {
+      desc: 'export the user-closed dialog reset to browser routes',
+      transform: (source) => applyExactReplacements(source, [
+        [
+          `  respondToObservedDialogViaPlaywright,
+} from "./pw-session.js";`,
+          `  respondToObservedDialogViaPlaywright,
+  prepareUserClosedDialogRetirementOnPage,
+} from "./pw-session.js";`,
+        ],
+      ]),
+    },
+  ],
+  'extension/src/browser/routes/agent.ts': [
+    {
+      desc: 'track page-changing agent routes for the user-closed dialog reset',
+      transform: (source) => applyExactReplacements(source, [
+        [
+          'import { registerBrowserAgentDebugRoutes } from "./agent.debug.js";',
+          `import { registerBrowserAgentDebugRoutes } from "./agent.debug.js";
+import { trackPageChangingRoutes } from "./agent.shared.js";`,
+        ],
+        [
+          `  registerBrowserAgentSnapshotRoutes(app, ctx);
+  registerBrowserAgentActRoutes(app, ctx);
+  registerBrowserAgentDebugRoutes(app, ctx);
+  registerBrowserAgentStorageRoutes(app, ctx);`,
+          `  const tracked = trackPageChangingRoutes(app);
+  registerBrowserAgentSnapshotRoutes(tracked, ctx);
+  registerBrowserAgentActRoutes(tracked, ctx);
+  registerBrowserAgentDebugRoutes(tracked, ctx);
+  registerBrowserAgentStorageRoutes(tracked, ctx);`,
+        ],
+      ]),
+    },
+  ],
+  'extension/src/browser/routes/agent.shared.ts': [
+    {
+      desc: 'retire the user-closed dialog marker after a route successfully changes the page',
+      transform: (source) => applyExactReplacements(source, [
+        [
+          'import type { PwAiModule } from "../pw-ai-module.js";',
+          `import { getBrowserProfileCapabilities } from "../profile-capabilities.js";
+import type { PwAiModule } from "../pw-ai-module.js";`,
+        ],
+        [
+          'import type { BrowserRequest, BrowserResponse } from "./types.js";',
+          `import type { BrowserRequest, BrowserResponse, BrowserRouteRegistrar } from "./types.js";`,
+        ],
+        [
+          'type RouteTabContext = {',
+          `// /act resets the dialog state itself. Read-only routes are left out on purpose, so a late
+// reply after looking at the page still cannot reach the next dialog. A rejected or failed
+// operation keeps the marker too.
+const PAGE_CHANGING_ROUTES: ReadonlySet<string> = new Set([
+  "/navigate",
+  "/download",
+  "/hooks/file-chooser",
+  "/cookies/set",
+  "/cookies/clear",
+  "/storage/:kind/set",
+  "/storage/:kind/clear",
+  "/set/offline",
+  "/set/headers",
+  "/set/credentials",
+  "/set/geolocation",
+  "/set/media",
+  "/set/timezone",
+  "/set/locale",
+  "/set/device",
+]);
+type PageChangingRequest = { retire?: () => void };
+const pageChangingRequests = new WeakMap<BrowserRequest, PageChangingRequest>();
+
+/** Retire the dialog marker once a page-changing route reports success. */
+export function trackPageChangingRoutes(app: BrowserRouteRegistrar): BrowserRouteRegistrar {
+  return {
+    get: (path, handler) => app.get(path, handler),
+    delete: (path, handler) => app.delete(path, handler),
+    post: (path, handler) =>
+      app.post(
+        path,
+        PAGE_CHANGING_ROUTES.has(path)
+          ? (req, res) => {
+              const request: PageChangingRequest = {};
+              pageChangingRequests.set(req, request);
+              const tracked: BrowserResponse = {
+                status: (code) => {
+                  res.status(code);
+                  return tracked;
+                },
+                json: (body) => {
+                  if ((body as { ok?: unknown } | undefined)?.ok === true) {
+                    request.retire?.();
+                  }
+                  res.json(body);
+                },
+              };
+              return handler(req, tracked);
+            }
+          : handler,
+      ),
+  };
+}
+
+async function prepareUserClosedDialogRetirement(
+  target: Parameters<PwAiModule["getPageForTargetId"]>[0],
+): Promise<(() => void) | undefined> {
+  try {
+    const pw = await getPwAiModule();
+    return pw?.prepareUserClosedDialogRetirementOnPage(await pw.getPageForTargetId(target));
+  } catch {
+    // The route's own page lookup reports connection and target errors.
+    return undefined;
+  }
+}
+
+type RouteTabContext = {`,
+        ],
+        [
+          `    return await params.run({
+      profileCtx,
+      tab,
+`,
+          `    const pageChanging = pageChangingRequests.get(params.req);
+    if (pageChanging && !getBrowserProfileCapabilities(profileCtx.profile).usesChromeMcp) {
+      pageChanging.retire = await prepareUserClosedDialogRetirement({
+        cdpUrl: profileCtx.profile.cdpUrl,
+        targetId: tab.targetId,
+        ssrfPolicy: params.ctx.state().resolved.ssrfPolicy,
+      });
+    }
+    return await params.run({
+      profileCtx,
+      tab,
+`,
+        ],
+      ]),
+    },
+  ],
   'extension/src/browser/pw-session.ts': [
     {
       desc: 'retire a user-closed dialog without applying a late response to another dialog',
@@ -1560,6 +1701,25 @@ const UNTORN_DOWN_BROWSER_MESSAGE =
           '  if (state.pendingDialogs.length > 0) {',
           `  state.userClosedDialog = undefined;
   if (state.pendingDialogs.length > 0) {`,
+        ],
+        [
+          '/** Arm a one-shot automatic dialog response for a page. */',
+          `/**
+ * Remember the user-closed dialog before another operation runs. Call the result only after that
+ * operation succeeds, so that later dialog replies are meant for what comes next.
+ */
+export function prepareUserClosedDialogRetirementOnPage(page: Page): () => void {
+  const state = ensurePageState(page);
+  const marker = state.userClosedDialog;
+  return () => {
+    // A newer marker or an open dialog still has to stop a late reply from landing elsewhere.
+    if (state.userClosedDialog === marker && state.pendingDialogs.length === 0) {
+      state.userClosedDialog = undefined;
+    }
+  };
+}
+
+/** Arm a one-shot automatic dialog response for a page. */`,
         ],
       ]),
     },

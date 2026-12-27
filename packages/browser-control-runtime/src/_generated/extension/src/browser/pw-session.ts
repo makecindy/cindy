@@ -848,6 +848,21 @@ export function markObservedDialogsHandledRemotelyForPage(page: Page): BrowserOb
   return serializeObservedBrowserState(state);
 }
 
+/**
+ * Remember the user-closed dialog before another operation runs. Call the result only after that
+ * operation succeeds, so that later dialog replies are meant for what comes next.
+ */
+export function prepareUserClosedDialogRetirementOnPage(page: Page): () => void {
+  const state = ensurePageState(page);
+  const marker = state.userClosedDialog;
+  return () => {
+    // A newer marker or an open dialog still has to stop a late reply from landing elsewhere.
+    if (state.userClosedDialog === marker && state.pendingDialogs.length === 0) {
+      state.userClosedDialog = undefined;
+    }
+  };
+}
+
 /** Arm a one-shot automatic dialog response for a page. */
 export function armObservedDialogResponseOnPage(opts: {
   page: Page;

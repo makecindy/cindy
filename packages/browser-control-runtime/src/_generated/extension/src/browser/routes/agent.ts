@@ -10,14 +10,16 @@
 import type { BrowserRouteContext } from "../server-context.js";
 import { registerBrowserAgentActRoutes } from "./agent.act.js";
 import { registerBrowserAgentDebugRoutes } from "./agent.debug.js";
+import { trackPageChangingRoutes } from "./agent.shared.js";
 import { registerBrowserAgentSnapshotRoutes } from "./agent.snapshot.js";
 import { registerBrowserAgentStorageRoutes } from "./agent.storage.js";
 import type { BrowserRouteRegistrar } from "./types.js";
 
 /** Register all agent-facing browser route groups. */
 export function registerBrowserAgentRoutes(app: BrowserRouteRegistrar, ctx: BrowserRouteContext) {
-  registerBrowserAgentSnapshotRoutes(app, ctx);
-  registerBrowserAgentActRoutes(app, ctx);
-  registerBrowserAgentDebugRoutes(app, ctx);
-  registerBrowserAgentStorageRoutes(app, ctx);
+  const tracked = trackPageChangingRoutes(app);
+  registerBrowserAgentSnapshotRoutes(tracked, ctx);
+  registerBrowserAgentActRoutes(tracked, ctx);
+  registerBrowserAgentDebugRoutes(tracked, ctx);
+  registerBrowserAgentStorageRoutes(tracked, ctx);
 }
