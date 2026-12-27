@@ -2752,6 +2752,11 @@
         "width": "Lebar konten",
         "hint": "Bagian dari ruang di antara margin obrolan. Panel sempit menyesuaikan otomatis."
       },
+      "draftInputPosition": {
+        "label": "Posisi kolom input di obrolan baru",
+        "center": "Tengah",
+        "bottom": "Bawah"
+      },
       "selectionMenuPlacement": {
         "label": "Posisi menu pemilihan teks",
         "auto": "Otomatis",

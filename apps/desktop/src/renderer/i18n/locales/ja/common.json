@@ -2717,6 +2717,11 @@
         "width": "コンテンツの幅",
         "hint": "チャット欄の左右の余白を除いた幅に対する割合です。狭い欄では自動で調整されます。"
       },
+      "draftInputPosition": {
+        "label": "新規チャットの入力欄の位置",
+        "center": "中央",
+        "bottom": "下部"
+      },
       "selectionMenuPlacement": {
         "label": "テキスト選択メニューの位置",
         "auto": "自動",

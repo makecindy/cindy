@@ -2803,6 +2803,11 @@
         "width": "Largeur du contenu",
         "hint": "Proportion de l’espace entre les marges du chat. Les volets étroits s’ajustent automatiquement."
       },
+      "draftInputPosition": {
+        "label": "Position du champ de saisie des nouvelles discussions",
+        "center": "Au centre",
+        "bottom": "En bas"
+      },
       "selectionMenuPlacement": {
         "label": "Position du menu de sélection du texte",
         "auto": "Automatique",

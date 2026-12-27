@@ -177,6 +177,7 @@ import {
 import { getBranchName } from '../../../shared/managedWorktreeBranches';
 import { AgentSelect } from '@/components/new-chat/AgentSelect';
 import { TopRightChipStack, TopRightChipStackProvider } from '@/components/chat/TopRightChipStack';
+import { useDraftInputPosition } from '@/hooks/useChatLayoutPreference';
 import { STANDARD_CHAT_MESSAGE_WIDTH, useProportionalWidth } from '@/hooks/useProportionalWidth';
 import { useCCSessionsSummary } from '@/hooks/useCCSessions';
 import { useVendorAuthGate } from '@/hooks/useVendorAuthGate';
@@ -945,8 +946,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const modePickerSelectionSeqRef = useRef(0);
   const handledFolderPickerRequestRef = useRef<string | null>(null);
   const localDraftSessionIdRef = useRef(provisionalDraftTaskIdForCurrentOwner() ?? makeDraftSessionId());
+  const bottomDraft = useDraftInputPosition() === 'bottom';
   const { containerRef, inputWidth, inputWidthBand } = useProportionalWidth(STANDARD_CHAT_MESSAGE_WIDTH, {
-    minWidth: 640,
+    minWidth: bottomDraft ? undefined : 640,
     responsiveBreakpoints: DRAFT_INPUT_WIDTH_BREAKPOINTS,
   });
   const isDraftNarrow = inputWidthBand === 0;
@@ -10323,6 +10325,123 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     agentDeviceId: effectiveAgentDeviceId,
   });
 
+  const helpCard = draftHelp && isDataOwnerGenerationCurrent(draftHelp.owner) && (
+    <SystemCard cardType="help" data={{ commands: draftHelp.commands }} />
+  );
+  const draftNotices = (
+    <>
+      {!newGoalOpen && (localModelIssueText || (localAlternate?.recentScope && !localAlternate.agentDevice)) && (
+        <p role="status" className="mt-2 px-3 text-12 text-[var(--text-secondary)]">
+          {localModelIssueText ?? t('ccAgent.draft.savedModel.recentEffortOnly')}
+        </p>
+      )}
+      {!newGoalOpen && isRemoteProjectDraft && pendingWorkdirModelRestore && retryAvailableAgents && (
+        <div className="mt-2 w-full">
+          <LocalModelCatalogNotice
+            failure={{ reason: 'catalog-unavailable' }}
+            onRetry={retryAvailableAgents}
+          />
+        </div>
+      )}
+      {!newGoalOpen && directoryRecoveryNotice}
+      {!newGoalOpen && wtCreatingInfo ? (
+        <div className="mt-3 w-full">
+          <WorktreeCreatingOverlay
+            branchName={wtCreatingInfo.branch}
+            startedAt={wtCreatingInfo.startedAt}
+            progress={wtCreatingProgress}
+          />
+        </div>
+      ) : null}
+    </>
+  );
+  // Keep the same suggestion batch and import scan when the editor changes sides.
+  const homeContent = (
+    <div
+      key="home"
+      className={bottomDraft ? 'mb-auto min-h-0 w-full overflow-y-auto pb-4' : 'contents'}
+    >
+      <div className="flex w-full flex-col items-start">
+        {bottomDraft && helpCard}
+        {isDeviceLinkDraft && (
+          <div className="mt-3 flex max-w-full items-center gap-2 self-center rounded-full border border-[var(--border-default)] bg-[var(--surface-chip)] px-3 py-1 text-12 text-[var(--text-secondary)]">
+            <MonitorSmartphone
+              size={14}
+              strokeWidth={2}
+              className="shrink-0 text-[var(--folder-item-icon)]"
+            />
+            <span className="min-w-0 truncate">
+              {effectiveWorkingDir
+                ? t('ccAgent.draft.remoteProjectBanner', {
+                    device:
+                      deviceDisplayName(effectiveDeviceLinkDeviceId ?? '', effectiveDeviceLinkDeviceName),
+                    project:
+                      effectiveWorkingDir.split(/[\\/]/).filter(Boolean).pop() ??
+                      effectiveWorkingDir,
+                  })
+                : t('ccAgent.draft.remoteDialogueBanner', {
+                    device:
+                      deviceDisplayName(effectiveDeviceLinkDeviceId ?? '', effectiveDeviceLinkDeviceName),
+                  })}
+            </span>
+          </div>
+        )}
+        {isAgentDeviceDraft && (
+          <div className="mt-3 flex max-w-full items-center gap-2 self-center rounded-full border border-[var(--border-default)] bg-[var(--surface-chip)] px-3 py-1 text-12 text-[var(--text-secondary)]">
+            {activeSourceRouteName ? (
+              <Sparkles size={14} aria-hidden className="shrink-0 text-[var(--folder-item-icon)]" />
+            ) : (
+              <VendorIcon
+                vendor={persistedAgentKind}
+                size={persistedAgentKind === 'cc' ? 14 : 13}
+                remote
+                colorClassName="text-[var(--folder-item-icon)]"
+              />
+            )}
+            <span className="min-w-0 truncate">
+              {activeSourceRouteName
+                ? t('modelGroups.picker.routeDecides', { name: activeSourceRouteName })
+                : t(
+                  isDeviceLinkDraft
+                    ? 'ccAgent.draft.agentDeviceElsewhereBanner'
+                    : 'ccAgent.draft.agentDeviceBanner',
+                  { device: draftAgentLocationName(effectiveAgentDeviceId, draft.agentDeviceName) },
+                )}
+            </span>
+          </div>
+        )}
+        {dataOwnerId && !showProviderOnboardingCard && !isRemoteProjectDraft && !isDeviceLinkDraft && !isAgentDeviceDraft && (
+          <YearRecapGift key={dataOwnerGeneration} owner={dataOwnerId} />
+        )}
+        {showProviderOnboardingCard && (
+          <HomeZeroModelAction
+            authMode={providerOnboarding.authMode}
+            narrow={isDraftNarrow}
+          />
+        )}
+        {!showProviderOnboardingCard && (
+          <HomeSuggestionList
+            key={`${dataOwnerId}:${isRemoteProjectDraft || isDeviceLinkDraft}:${i18n.resolvedLanguage ?? i18n.language}`}
+            narrow={isDraftNarrow}
+            onSelect={handleHomeSuggestion}
+            includePlugins={!isRemoteProjectDraft && !isDeviceLinkDraft}
+            onPluginSelect={handlePluginSuggestion}
+            onPreviewChange={handleSuggestionPreview}
+            composerTextFor={suggestionDescriptionText}
+          />
+        )}
+        <HomeEmptyImportCard
+          key={dataOwnerId ?? 'local'}
+          ownerId={dataOwnerId}
+          narrow={isDraftNarrow}
+          enabled={canScanHomeImports}
+          hasLocalTasks={hasLocalTasks}
+        />
+        {bottomDraft && draftNotices}
+      </div>
+    </div>
+  );
+
   return (
     <TopRightChipStackProvider>
       <div
@@ -10377,7 +10496,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         <div
           data-testid="create-agent-shell"
           className={cn(
-            'relative flex h-full w-full items-center justify-center overflow-x-hidden overflow-y-auto px-3 py-8',
+            'relative flex h-full w-full items-center justify-center overflow-x-hidden',
+            bottomDraft ? 'overflow-y-hidden pb-5 pt-4' : 'overflow-y-auto px-3 py-8',
             'app-wallpaper-surface bg-[var(--surface)]',
           )}
         >
@@ -10401,17 +10521,18 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             )}
           <main
             data-testid="create-agent-main"
+            style={bottomDraft ? { maxWidth: inputWidth } : undefined}
             className={cn(
               'relative flex h-full min-w-0 w-full flex-col items-center justify-start',
-              showProviderOnboardingCard && 'overflow-y-auto pb-8',
-              isDraftNarrow
+              !bottomDraft && showProviderOnboardingCard && 'overflow-y-auto pb-8',
+              !bottomDraft && (isDraftNarrow
                 ? 'px-4 pt-[calc(max(64px,18vh)_+_32px_-_var(--content-header-h,46px))]'
-                : 'px-8 pt-[calc(max(96px,28vh)_+_46px_-_var(--content-header-h,46px))]',
+                : 'px-8 pt-[calc(max(96px,28vh)_+_46px_-_var(--content-header-h,46px))]'),
             )}
           >
             <div
               ref={draftRowRef}
-              className="relative flex w-full flex-wrap items-end gap-x-4"
+              className={cn('relative flex w-full flex-wrap items-end gap-x-4', bottomDraft && 'mt-auto shrink-0')}
               style={{ maxWidth: inputWidth }}
             >
               <ThemeBrandLockup
@@ -10562,17 +10683,22 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   onOrganizeWorkspace={handleOrganizeWorkspace}
                 />
               </div>
+            </div>
 
-              <div ref={draftContentRef} className="flex w-full flex-col items-start gap-0">
-                <div className="w-full">
+            <div
+              ref={draftContentRef}
+              className={bottomDraft ? 'contents' : 'flex w-full flex-col items-start gap-0'}
+              style={{ maxWidth: inputWidth }}
+            >
+              {bottomDraft && homeContent}
+              <div className={bottomDraft ? 'flex w-full shrink-0 flex-col' : 'contents'}>
+                <div className="w-full shrink-0">
                   {!effectiveRemoteHostId && (
                     <div className="mb-3 empty:hidden">
                       <PluginUiEnablePrompt deviceId={effectiveDeviceLinkDeviceId ?? undefined} />
                     </div>
                   )}
-                  {draftHelp && isDataOwnerGenerationCurrent(draftHelp.owner) && (
-                    <SystemCard cardType="help" data={{ commands: draftHelp.commands }} />
-                  )}
+                  {!bottomDraft && helpCard}
                   <ChatInput
                     onOpenProjectSettings={
                       effectiveWorkingDir && (projectInfo?.settingsVersion ?? 0) >= 6 ? () => setProjectSettingsMode('edit') : undefined
@@ -10592,6 +10718,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     onBeforeVoiceInputStart={handleBeforeVoiceInputStart}
                     externalDragOver={pageDragOver}
                     visualVariant="create-agent"
+                    bottomDraft={bottomDraft}
                     compactToolbar
                     moveDraftOnStorageKeyChange
                     placeholder={t('newChat.chatInput.createAgentPlaceholder')}
@@ -10731,120 +10858,29 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                       usesDeviceCatalog ? undefined : handleRememberedEffortChange
                     }
                   />
-                  {!newGoalOpen && (localModelIssueText || (localAlternate?.recentScope && !localAlternate.agentDevice)) && (
-                    <p role="status" className="mt-2 px-3 text-12 text-[var(--text-secondary)]">
-                      {localModelIssueText ?? t('ccAgent.draft.savedModel.recentEffortOnly')}
-                    </p>
-                  )}
-                  {!newGoalOpen && isRemoteProjectDraft && pendingWorkdirModelRestore && retryAvailableAgents && (
-                    <div className="mt-2 w-full">
-                      <LocalModelCatalogNotice
-                        failure={{ reason: 'catalog-unavailable' }}
-                        onRetry={retryAvailableAgents}
-                      />
-                    </div>
-                  )}
-                  {!newGoalOpen && directoryRecoveryNotice}
-                  {!newGoalOpen && wtCreatingInfo ? (
-                    <div className="mt-3 w-full">
-                      <WorktreeCreatingOverlay
-                        branchName={wtCreatingInfo.branch}
-                        startedAt={wtCreatingInfo.startedAt}
-                        progress={wtCreatingProgress}
-                      />
-                    </div>
-                  ) : null}
+                  {!bottomDraft && draftNotices}
                 </div>
-                {isDeviceLinkDraft && (
-                  <div className="mt-3 flex max-w-full items-center gap-2 self-center rounded-full border border-[var(--border-default)] bg-[var(--surface-chip)] px-3 py-1 text-12 text-[var(--text-secondary)]">
-                    <MonitorSmartphone
-                      size={14}
-                      strokeWidth={2}
-                      className="shrink-0 text-[var(--folder-item-icon)]"
-                    />
-                    <span className="min-w-0 truncate">
-                      {effectiveWorkingDir
-                        ? t('ccAgent.draft.remoteProjectBanner', {
-                            device:
-                              deviceDisplayName(effectiveDeviceLinkDeviceId ?? '', effectiveDeviceLinkDeviceName),
-                            project:
-                              effectiveWorkingDir.split(/[\\/]/).filter(Boolean).pop() ??
-                              effectiveWorkingDir,
-                          })
-                        : t('ccAgent.draft.remoteDialogueBanner', {
-                            device:
-                              deviceDisplayName(effectiveDeviceLinkDeviceId ?? '', effectiveDeviceLinkDeviceName),
-                          })}
-                    </span>
-                  </div>
+                {/* Reserve the session gap (2.5 + 1.5) and context control (ring only for plugin engines). */}
+                {bottomDraft && (
+                  <div aria-hidden="true" className={cn('mt-4 shrink-0', activePluginEngine ? 'h-5' : 'h-6')} />
                 )}
-                {isAgentDeviceDraft && (
-                  <div className="mt-3 flex max-w-full items-center gap-2 self-center rounded-full border border-[var(--border-default)] bg-[var(--surface-chip)] px-3 py-1 text-12 text-[var(--text-secondary)]">
-                    {activeSourceRouteName ? (
-                      <Sparkles size={14} aria-hidden className="shrink-0 text-[var(--folder-item-icon)]" />
-                    ) : (
-                      <VendorIcon
-                        vendor={persistedAgentKind}
-                        size={persistedAgentKind === 'cc' ? 14 : 13}
-                        remote
-                        colorClassName="text-[var(--folder-item-icon)]"
-                      />
-                    )}
-                    <span className="min-w-0 truncate">
-                      {activeSourceRouteName
-                        ? t('modelGroups.picker.routeDecides', { name: activeSourceRouteName })
-                        : t(
-                          isDeviceLinkDraft
-                            ? 'ccAgent.draft.agentDeviceElsewhereBanner'
-                            : 'ccAgent.draft.agentDeviceBanner',
-                          { device: draftAgentLocationName(effectiveAgentDeviceId, draft.agentDeviceName) },
-                        )}
-                    </span>
-                  </div>
-                )}
-                {dataOwnerId && !showProviderOnboardingCard && !isRemoteProjectDraft && !isDeviceLinkDraft && !isAgentDeviceDraft && (
-                  <YearRecapGift key={dataOwnerGeneration} owner={dataOwnerId} />
-                )}
-                {showProviderOnboardingCard && (
-                  <HomeZeroModelAction
-                    authMode={providerOnboarding.authMode}
-                    narrow={isDraftNarrow}
-                  />
-                )}
-                {!showProviderOnboardingCard && (
-                  <HomeSuggestionList
-                    key={`${dataOwnerId}:${isRemoteProjectDraft || isDeviceLinkDraft}:${i18n.resolvedLanguage ?? i18n.language}`}
-                    narrow={isDraftNarrow}
-                    onSelect={handleHomeSuggestion}
-                    includePlugins={!isRemoteProjectDraft && !isDeviceLinkDraft}
-                    onPluginSelect={handlePluginSuggestion}
-                    onPreviewChange={handleSuggestionPreview}
-                    composerTextFor={suggestionDescriptionText}
-                  />
-                )}
-                <HomeEmptyImportCard
-                  key={dataOwnerId ?? 'local'}
-                  ownerId={dataOwnerId}
-                  narrow={isDraftNarrow}
-                  enabled={canScanHomeImports}
-                  hasLocalTasks={hasLocalTasks}
-                />
-                <NewGoalDialog
-                  open={newGoalOpen}
-                  onOpenChange={setNewGoalOpen}
-                  onCreate={handleCreateGoal}
-                  initialObjective={newGoalInitialObjective}
-                  creationProgress={wtCreatingInfo ? (
-                    <WorktreeCreatingOverlay
-                      branchName={wtCreatingInfo.branch}
-                      startedAt={wtCreatingInfo.startedAt}
-                      progress={wtCreatingProgress}
-                    />
-                  ) : undefined}
-                  creationRecovery={directoryRecoveryNotice}
-                  creationRecoveryBusy={directoryRecoverySelecting}
-                />
               </div>
+              {!bottomDraft && homeContent}
+              <NewGoalDialog
+                open={newGoalOpen}
+                onOpenChange={setNewGoalOpen}
+                onCreate={handleCreateGoal}
+                initialObjective={newGoalInitialObjective}
+                creationProgress={wtCreatingInfo ? (
+                  <WorktreeCreatingOverlay
+                    branchName={wtCreatingInfo.branch}
+                    startedAt={wtCreatingInfo.startedAt}
+                    progress={wtCreatingProgress}
+                  />
+                ) : undefined}
+                creationRecovery={directoryRecoveryNotice}
+                creationRecoveryBusy={directoryRecoverySelecting}
+              />
             </div>
           </main>
         </div>

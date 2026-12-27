@@ -2803,6 +2803,11 @@
         "width": "Largura do conteúdo",
         "hint": "Usa o espaço entre as margens da conversa. Os painéis estreitos ajustam-se automaticamente."
       },
+      "draftInputPosition": {
+        "label": "Posição do campo de escrita nas novas conversas",
+        "center": "Centro",
+        "bottom": "Em baixo"
+      },
       "selectionMenuPlacement": {
         "label": "Posição do menu de seleção de texto",
         "auto": "Automático",

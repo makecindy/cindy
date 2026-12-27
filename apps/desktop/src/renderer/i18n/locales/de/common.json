@@ -2755,6 +2755,11 @@
         "width": "Inhaltsbreite",
         "hint": "Der Anteil bezieht sich auf den Platz zwischen den Chaträndern. Schmale Bereiche passen sich automatisch an."
       },
+      "draftInputPosition": {
+        "label": "Position des Eingabefelds in neuen Chats",
+        "center": "Mitte",
+        "bottom": "Unten"
+      },
       "selectionMenuPlacement": {
         "label": "Position des Textauswahlmenüs",
         "auto": "Automatisch",
