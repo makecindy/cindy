@@ -1,5 +1,6 @@
 import { modelSwitchPreservesContextWindow } from '../../shared/modelSwitchAssessment.js';
 import {
+  DEFAULT_MODEL_GROUP_TIER,
   DEFAULT_PROMPT_CACHE_TTL_MS,
   findModelGroupRoute,
   isAutoModelGroupId,
@@ -18,6 +19,7 @@ import {
   type ModelGroupRoute,
   type ModelGroupsConfig,
   type ModelGroupSelection,
+  type ModelGroupTier,
   type ModelGroupTraceWhy,
 } from '../../shared/modelGroups.js';
 import {
@@ -34,10 +36,15 @@ import { modelGroupRouteFor } from '../../shared/modelGroupRouteFor.js';
 import { modelGroupAlignmentExpired, modelGroupAlignmentFitsContext, modelGroupFitsContext } from './alignmentCore.js';
 import { isModelGroupRecoverySource, isSameEngine, pickRecoveryCandidate, recoveryContext } from './recoveryPick.js';
 import type { ModelGroupSourceStatusQuery } from './sourceStatus.js';
-import type { ModelGroupPendingAlignment, ModelGroupSessionBinding } from './sessionBindings.js';
+import type {
+  ModelGroupPendingAlignment,
+  ModelGroupPreflightFallback,
+  ModelGroupSessionBinding,
+} from './sessionBindings.js';
 
 export type ModelGroupTurnSwitchCause =
   | 'preflight-unavailable'
+  | 'preflight-failback'
   | 'source-disabled'
   | 'image-input'
   | 'cache-expired'
@@ -85,6 +92,7 @@ export interface ModelGroupTurnDecisionSwitch {
   action: 'switch';
   cause: ModelGroupTurnSwitchCause;
   alignment?: ModelGroupPendingAlignment;
+  preflightFallback?: ModelGroupPreflightFallback;
   selection: ModelGroupSelection;
   groupName: string;
   fromLabel: string;
@@ -160,6 +168,24 @@ function isLimitedInTrace(traceEntry: { state: string; why: string; limitedUntil
 
 function isBelowReserveInTrace(traceEntry: { state: string; why: string } | undefined): boolean {
   return traceEntry?.state === 'skipped' && traceEntry.why === 'belowReserve';
+}
+
+const ORDER_TIER_RANK: Record<ModelGroupTier, number> = {
+  primary: 0,
+  secondary: 1,
+  fallback: 2,
+};
+
+function isStrictlyPreferredInOrder(
+  originCandidate: ModelGroupCandidate,
+  originIdx: number,
+  currentCandidate: ModelGroupCandidate,
+  currentIdx: number,
+): boolean {
+  const originTier = ORDER_TIER_RANK[(originCandidate.via ?? originCandidate).tier ?? DEFAULT_MODEL_GROUP_TIER];
+  const currentTier = ORDER_TIER_RANK[(currentCandidate.via ?? currentCandidate).tier ?? DEFAULT_MODEL_GROUP_TIER];
+  if (originTier !== currentTier) return originTier < currentTier;
+  return originIdx < currentIdx;
 }
 
 export async function evaluateModelGroupBeforeSend(
@@ -370,9 +396,33 @@ export async function evaluateModelGroupBeforeSend(
       && (chosen.accountId ?? null) !== (currentAccountId ?? null)
       && Boolean(chosen.accountId || currentAccountId);
     const requiresHandoffForWindow = !fitsContext(picked.index);
+    const chosenKey = modelGroupCandidateKey(chosen);
+    let preflightFallback: ModelGroupPreflightFallback | undefined;
+    if (
+      cause === 'preflight-unavailable'
+      && route.strategy === 'order'
+      && autoSwitchOn
+      && bindingActive
+      && !storedBinding?.manualChoiceRevision
+      && !turn.scheduled
+      && !turn.forceCurrentUnavailable
+      && !nativeAccountMismatch
+    ) {
+      const existingOrigin = storedBinding?.preflightFallback?.originKey;
+      const originKey = existingOrigin && existingOrigin !== currentKey ? existingOrigin : currentKey;
+      const originIdx = route.candidates.findIndex((c) => modelGroupCandidateKey(c) === originKey);
+      if (
+        originKey !== chosenKey
+        && originIdx >= 0
+        && isStrictlyPreferredInOrder(route.candidates[originIdx], originIdx, chosen, picked.index)
+      ) {
+        preflightFallback = { originKey, at: now, cause: 'preflight-unavailable' };
+      }
+    }
     return {
       action: 'switch',
       cause,
+      ...(preflightFallback ? { preflightFallback } : {}),
       selection,
       groupName: target.groupName,
       fromLabel,
@@ -503,8 +553,54 @@ export async function evaluateModelGroupBeforeSend(
     return blockBelowReserve();
   }
 
-  if (!triggerUnavailable && !triggerImage && !cacheExpired) {
-    return { action: 'keep', reason: !autoSwitchOn && currentUnavailable ? 'auto-switch-off' : 'cache-warm' };
+  const evaluatePreflightFailback = (): ModelGroupTurnDecision | null => {
+    const fallback = bindingActive ? storedBinding?.preflightFallback : undefined;
+    if (
+      !fallback
+      || storedBinding?.manualChoiceRevision
+      || route.strategy !== 'order'
+      || !autoSwitchOn
+      || turn.autoResume
+      || turn.scheduled
+      || turn.forceCurrentUnavailable
+      || turn.hardDisabledOnly
+      || !currentCandidate
+    ) {
+      return null;
+    }
+    const originIdx = route.candidates.findIndex((c) => modelGroupCandidateKey(c) === fallback.originKey);
+    if (originIdx < 0 || originIdx === currentIdx) return null;
+    const originCandidate = route.candidates[originIdx];
+    if (!isStrictlyPreferredInOrder(originCandidate, originIdx, currentCandidate, currentIdx)) {
+      return null;
+    }
+    if (excludedCandidateKeys?.has(fallback.originKey)) return null;
+    if (sourceStatus?.(originCandidate).kind === 'disabled') return null;
+    const originFact = facts[originIdx];
+    const originTrace = fullPick.trace[originIdx];
+    if (
+      !originFact
+      || originFact.available !== true
+      || (typeof originFact.coolingUntilMs === 'number' && originFact.coolingUntilMs > now)
+      || isLimitedInTrace(originTrace)
+      || isBelowReserveInTrace(originTrace)
+      || !modelGroupCandidateHasQuota(originCandidate, originFact, now, route)
+    ) {
+      return null;
+    }
+    if (turn.hasImages === true && originFact.acceptsImage === false) return null;
+    if (contextTokens > 0 && !fitsContext(originIdx)) return null;
+    if (now - fallback.at < cacheTtlMs) return null;
+    if (idleMs !== null && idleMs < cacheTtlMs) return null;
+    return switchTo('preflight-failback', { ...fullPick, index: originIdx });
+  };
+
+  if (!triggerUnavailable && !triggerImage) {
+    const failback = evaluatePreflightFailback();
+    if (failback) return failback;
+    if (!cacheExpired) {
+      return { action: 'keep', reason: !autoSwitchOn && currentUnavailable ? 'auto-switch-off' : 'cache-warm' };
+    }
   }
 
   const cause: ModelGroupTurnSwitchCause = triggerUnavailable

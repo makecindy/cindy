@@ -146,6 +146,7 @@ export interface RunModelGroupBeforeSendPorts {
 
 const DEFAULT_CAUSE_LABELS: Record<ModelGroupTurnDecisionSwitch['cause'], string> = {
   'preflight-unavailable': 'Current source unavailable before send',
+  'preflight-failback': 'Preferred source recovered; returned to primary',
   'source-disabled': 'Source disabled',
   'image-input': 'Switched to a vision-capable source for images',
   'cache-expired': 'Re-evaluated after prompt cache expired',
@@ -164,6 +165,11 @@ export function describeModelGroupTurnSwitchCause(
   }
   if (cause === 'alignment') return DEFAULT_CAUSE_LABELS.alignment;
   if (cause === 'preflight-unavailable') return translate('modelGroups.turnSwitch.preflightUnavailable');
+  if (cause === 'preflight-failback') {
+    const key = 'modelGroups.turnSwitch.preflightFailback';
+    const translated = translate(key);
+    return translated === key ? DEFAULT_CAUSE_LABELS['preflight-failback'] : translated;
+  }
   if (cause === 'image-input') return translate('modelGroups.turnSwitch.imageInput');
   if (cause === 'cache-expired') return translate('modelGroups.turnSwitch.cacheExpired');
   const key = detail?.disabledModel
@@ -501,9 +507,18 @@ export async function runModelGroupBeforeSend(
       let routeCommitted = false;
       const commitRoute = () => {
         if (routeCommitted || modelChoiceCommit) return;
+        const bindOptions = switchDecision.alignment || switchDecision.preflightFallback
+          ? {
+              ...(switchDecision.alignment ? { completeAlignment: switchDecision.alignment } : {}),
+              ...(switchDecision.preflightFallback ? { preflightFallback: switchDecision.preflightFallback } : {}),
+            }
+          : undefined;
         routeCommitted = bindModelGroupSession(
-          sessionId, switchDecision.selection, modelGroupCandidateKey(committedTarget()), Date.now(),
-          switchDecision.alignment ? { completeAlignment: switchDecision.alignment } : undefined,
+          sessionId,
+          switchDecision.selection,
+          modelGroupCandidateKey(committedTarget()),
+          Date.now(),
+          bindOptions,
         );
       };
       const localRoute = switchDecision.target.agentDeviceId ? {} : {

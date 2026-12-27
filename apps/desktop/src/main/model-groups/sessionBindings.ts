@@ -44,6 +44,12 @@ export interface AppliedModelGroupBinding {
   options?: { taskEffort: boolean; taskEffortLevel?: string };
 }
 
+export interface ModelGroupPreflightFallback {
+  originKey: string;
+  at: number;
+  cause: 'preflight-unavailable';
+}
+
 export interface ModelGroupSessionBinding {
   selection: ModelGroupSelection;
   pickedKey: string;
@@ -54,6 +60,7 @@ export interface ModelGroupSessionBinding {
   alignment?: ModelGroupPendingAlignment;
   alignedAt?: number;
   undoneAlignmentId?: string;
+  preflightFallback?: ModelGroupPreflightFallback;
 }
 
 export interface ModelGroupPendingAlignment {
@@ -113,6 +120,21 @@ function binding(value: unknown): ModelGroupSessionBinding | null {
         ...(typeof next.scheduledAt === 'number' && Number.isFinite(next.scheduledAt) ? { scheduledAt: next.scheduledAt } : {}),
       } : undefined;
   const alignedAt = typeof raw.alignedAt === 'number' && Number.isFinite(raw.alignedAt) ? raw.alignedAt : undefined;
+  const rawFallback = raw.preflightFallback as Partial<ModelGroupPreflightFallback> | undefined;
+  const preflightFallback = rawFallback
+    && rawFallback.cause === 'preflight-unavailable'
+    && typeof rawFallback.originKey === 'string'
+    && rawFallback.originKey.length > 0
+    && rawFallback.originKey.length <= PICKED_KEY_MAX
+    && rawFallback.originKey !== pickedKey
+    && typeof rawFallback.at === 'number'
+    && Number.isFinite(rawFallback.at)
+    ? {
+        originKey: rawFallback.originKey,
+        at: rawFallback.at,
+        cause: 'preflight-unavailable' as const,
+      }
+    : undefined;
   const taskEffortLevel = raw.taskEffort === true ? sanitizeTaskEffortLevel(raw.taskEffortLevel) : undefined;
   return selection && pickedKey && at !== null
     ? {
@@ -125,6 +147,7 @@ function binding(value: unknown): ModelGroupSessionBinding | null {
         ...(typeof raw.undoneAlignmentId === 'string' && /^[a-f0-9]{64}$/.test(raw.undoneAlignmentId)
           ? { undoneAlignmentId: raw.undoneAlignmentId } : {}),
         ...(alignedAt !== undefined ? { alignedAt } : {}),
+        ...(preflightFallback ? { preflightFallback } : {}),
         ...(raw.taskEffort === true ? { taskEffort: true as const } : {}),
         ...(taskEffortLevel ? { taskEffortLevel } : {}),
       }
@@ -324,7 +347,13 @@ export function bindModelGroupSession(
   selection: ModelGroupSelection,
   pickedKey: string,
   now: number = Date.now(),
-  options: { taskEffort?: boolean; taskEffortLevel?: string; completeAlignment?: ModelGroupPendingAlignment; manualChoiceRevision?: string } = {},
+  options: {
+    taskEffort?: boolean;
+    taskEffortLevel?: string;
+    completeAlignment?: ModelGroupPendingAlignment;
+    manualChoiceRevision?: string;
+    preflightFallback?: ModelGroupPreflightFallback;
+  } = {},
 ): boolean {
   const file = filePath();
   if (!file || !validSessionId(sessionId)) return false;
@@ -340,6 +369,7 @@ export function bindModelGroupSession(
   const nextTaskEffortLevel = keepTaskEffort
     ? (sanitizeTaskEffortLevel(options.taskEffortLevel) ?? (sameRoute ? previous?.taskEffortLevel : undefined))
     : undefined;
+  const preflightFallback = !completed && !options.manualChoiceRevision ? options.preflightFallback : undefined;
   const entry = binding({
     selection,
     pickedKey,
@@ -347,6 +377,7 @@ export function bindModelGroupSession(
     manualChoiceRevision: options.manualChoiceRevision,
     alignment,
     alignedAt,
+    ...(preflightFallback ? { preflightFallback } : {}),
     ...(sameRoute && previous?.undoneAlignmentId ? { undoneAlignmentId: previous.undoneAlignmentId } : {}),
     ...(keepTaskEffort ? { taskEffort: true } : {}),
     ...(nextTaskEffortLevel ? { taskEffortLevel: nextTaskEffortLevel } : {}),
@@ -451,7 +482,8 @@ export function linkModelGroupManualChoice(sessionId: string, pickedKey: string,
   const state = readFrom(file);
   const current = state.bindings.get(sessionId);
   if (current?.pickedKey !== pickedKey || current.manualChoiceRevision === revision) return false;
-  const next = binding({ ...current, manualChoiceRevision: revision });
+  const { preflightFallback: _droppedFallback, ...withoutFallback } = current;
+  const next = binding({ ...withoutFallback, manualChoiceRevision: revision });
   if (!next) return false;
   state.bindings.set(sessionId, next);
   return writeTo(file, state);
