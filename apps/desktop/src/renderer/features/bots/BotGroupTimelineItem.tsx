@@ -2,6 +2,7 @@ import { memberContextMenuHandlers } from './BotGroupMemberContextMenu';
 import { BotGroupProcess, resolveOpenableBotGroupProcessOrigin } from './BotGroupProcess';
 import { ArrowUpRight, Bot, FileText } from 'lucide-react';
 import { UNSAFE_NavigationContext } from 'react-router-dom';
+import { useDelayedFlag } from '@/features/cc-agent/workdir-browse/hooks/useDelayedFlag';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { useBotProfiles } from './botStore';
@@ -1339,24 +1340,13 @@ function BotGroupOutboxStatus({ entry, blocked, readOnly, align = 'end' }: { ent
   const { t } = useTranslation();
   const confirmation = useOptionalConfirmDialog();
   const sending = entry.status === 'sending';
-  const [phase, setPhase] = useState<'initial' | 'sending' | 'delayed'>('initial');
+  const announce = useDelayedFlag(sending, 600);
+  const delayed = useDelayedFlag(sending && !blocked, 30_000);
   const [editing, setEditing] = useState(false);
-  useEffect(() => {
-    if (!sending) {
-      setPhase('initial');
-      return;
-    }
-    const announce = window.setTimeout(() => setPhase('sending'), 600);
-    const delayed = window.setTimeout(() => setPhase('delayed'), 30_000);
-    return () => {
-      window.clearTimeout(announce);
-      window.clearTimeout(delayed);
-    };
-  }, [sending]);
-  const showHint = blocked || phase === 'delayed';
+  const showHint = blocked || delayed;
   return (
     <>
-      {sending && phase !== 'initial' ? (
+      {sending && announce ? (
         <p role="status" className={showHint ? cn('max-w-full select-none text-12 leading-[1.33]',
           blocked ? 'text-[var(--text-secondary-mid)]' : 'text-[var(--text-primary)]', align === 'end' && 'text-right') : 'sr-only'}>
           <span className={showHint ? 'sr-only' : undefined}>{t('bots.groupChat.outbox.sending')}</span>
