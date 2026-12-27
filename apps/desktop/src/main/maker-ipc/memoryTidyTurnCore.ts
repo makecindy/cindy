@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { assertSendDispatched, isTerminalAgentErrorEvent, type AgentEvent, type EngineKind, type Maker, type Session } from '@cindy/maker-core';
 import type { GlobalMemoryTidyExecutionResult, TidyFailureReason } from './globalMemoryTidy.js';
-import { parseAgentErrorCode, parseSubscriptionResetAtMs } from '@cindy/maker-shared/error-redaction';
+import { parseAgentErrorCode, parseSubscriptionResetAtMs, piSubscriptionCatalogMissModel } from '@cindy/maker-shared/error-redaction';
 
 export interface TidyRouteCandidate {
   agentKind: EngineKind;
@@ -99,7 +99,9 @@ export async function executeGlobalTidyPrompt(resources: TidyTurnResources, inpu
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const parsed = parseAgentErrorCode(message);
-      if (bestPoolLimit && (parsed?.code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE' || message === 'No subscription account is available')) {
+      if (bestPoolLimit && (parsed?.code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE'
+        || message === 'No subscription account is available'
+        || (route.agentKind === 'pi' && piSubscriptionCatalogMissModel(message) === route.model))) {
         resources.assertCurrent?.();
         continue;
       }

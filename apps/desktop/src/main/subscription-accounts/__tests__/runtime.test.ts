@@ -33,6 +33,9 @@ import {
   type Logger,
   type SendOptions,
 } from '@cindy/maker-core';
+import { localizeSubscriptionAccountError } from '@cindy/maker-shared/error-redaction';
+import { classifyScheduleFailureReason, localizeScheduleSubscriptionError } from '@cindy/maker-shared/schedule-model';
+import { executeGlobalTidyPrompt } from '../../maker-ipc/memoryTidyTurnCore.js';
 import { createCodexModelBackfillCoordinator } from '../../maker-host/codex-model-backfill.js';
 import { refreshBuiltinProviderModels } from '../../maker-host/provider-model-refresh.js';
 import { createReadinessStageTimings } from '../../maker-host/readiness-stage-timings.js';
@@ -1269,6 +1272,40 @@ it('reports a Pi subscription catalog miss when discovery contracts during start
           message: `Model '${model}' is unavailable in the current Pi catalog.`,
         });
     }
+    await expect.soft(agent.startSession({
+      sessionId: 'pi-legacy', workingDir: process.cwd(), providerId, model: 'gpt-6.3-astra',
+    })).rejects.toMatchObject({ message: 'No subscription account is available' });
+    const failure = await agent.startSession({ sessionId: 'pi-scheduled', workingDir: process.cwd(), providerId, model })
+      .catch((error: unknown) => error);
+    if (!(failure instanceof AgentStartupStoppedError)) throw new Error('expected a stopped Pi startup');
+    const t = (key: string) => key;
+    const run = { failureKind: 'execution' as const, errorMsg: failure.message };
+    expect.soft(classifyScheduleFailureReason(run)).toEqual({ category: 'subscription-auth' });
+    expect.soft(localizeScheduleSubscriptionError(run, t)).toBe('chat.subscriptionAccountError.poolUnavailable');
+    expect.soft(localizeSubscriptionAccountError(`LAZY_CREATE_FAILED: ${failure.message}`, t))
+      .toBe('chat.subscriptionAccountError.poolUnavailable');
+
+    const resetAtMs = Date.now() + 3_600_000;
+    const attempted: string[] = [];
+    const tidy = await executeGlobalTidyPrompt({
+      getMaker: () => ({
+        async createSession(opts) {
+          attempted.push(opts.agentKind);
+          if (opts.agentKind === 'pi') throw failure;
+          if (opts.agentKind === 'codex') throw new Error('No subscription account is available');
+          throw new Error(`[SUBSCRIPTION_POOL_MODEL_LIMITED] Subscription usage limit for this model\nresetAtMs=${resetAtMs}`);
+        },
+        async closeSession() {},
+      }),
+      resolveRoutes: async () => [
+        { agentKind: 'claude-code', providerId: 'anthropic', model: 'claude-sonnet-4-6' },
+        { agentKind: 'pi', providerId, model },
+        { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4' },
+      ],
+      async hide() {}, async archive() {}, warn() {}, assertCleanupCurrent() {},
+    }, { prompt: 'tidy', workingDir: process.cwd(), extraDirs: [], writableDirs: [] });
+    expect(attempted).toEqual(['claude-code', 'pi', 'codex']);
+    expect(tidy).toMatchObject({ reason: 'usage-limited', output: expect.stringContaining(`resetAtMs=${resetAtMs}`) });
     expect(resolvePiNativeProviders).toHaveBeenCalledOnce();
     expect(visible()).toContain(model);
     expect(getState).not.toHaveBeenCalled();

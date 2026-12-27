@@ -892,6 +892,20 @@ function subscriptionRetryTime(fallback: string, locale?: string): string | unde
   return formatSubscriptionResetTime(reset, locale);
 }
 
+export function isPiSubscriptionModelId(model: string): boolean {
+  return /^chatgpt\/[A-Za-z0-9][\w.-]*(?:\/[A-Za-z0-9][\w.-]*)*$/.test(model);
+}
+
+export function piSubscriptionCatalogMissModel(message: string): string | undefined {
+  const model = /(?:^|: Error: )(?:\[IPC_ERROR\]\s*)?(?:LAZY_CREATE_FAILED:\s*)?Model '([^'\r\n]+)' is unavailable in the current Pi catalog\.$/.exec(message)?.[1];
+  return model && isPiSubscriptionModelId(model) ? model : undefined;
+}
+
+export function isSubscriptionPoolUnavailableError(message: string): boolean {
+  return /(?:^|: Error: )(?:\[IPC_ERROR\]\s*)?(?:(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED):\s*)?No subscription account is available$/.test(message)
+    || piSubscriptionCatalogMissModel(message) !== undefined;
+}
+
 export function isAmbiguousLegacySubscriptionError(message: string): boolean {
   return /(?:^|: Error: )(?:\[IPC_ERROR\]\s*)?(?:LAZY_CREATE_FAILED:\s*)?The task subscription account requires login or quota reset$/.test(message);
 }
@@ -982,7 +996,7 @@ export function localizeSubscriptionAccountError(
       return guidance.join(' ');
     }
   }
-  if (/(?:^|: Error: )(?:\[IPC_ERROR\]\s*)?(?:(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED):\s*)?No subscription account is available$/.test(message))
+  if (isSubscriptionPoolUnavailableError(message))
     return translate('chat.subscriptionAccountError.poolUnavailable');
   if (isAmbiguousLegacySubscriptionError(message))
     return translate('chat.subscriptionAccountError.legacy');

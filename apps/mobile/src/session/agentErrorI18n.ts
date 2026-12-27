@@ -148,6 +148,7 @@ export function localizeAgentError(
     retry?: boolean;
     actionRequired?: unknown;
     pluginEngineName?: string;
+    queuedModelUnavailable?: boolean;
   },
 ): string | null {
   if (reason === ACP_ACTION_REQUIRED_REASON) {
@@ -183,7 +184,7 @@ export function localizeAgentError(
   const routeGuidance = unavailableModelGroupGuidance(message);
   if (routeGuidance) return routeGuidance;
   const subscriptionGuidance = localizeSubscriptionAccountError(message, i18n.t, i18n.resolvedLanguage ?? i18n.language);
-  if (subscriptionGuidance) return subscriptionGuidance;
+  if (subscriptionGuidance && !providerCtx?.queuedModelUnavailable) return subscriptionGuidance;
   if (isRemoteCompactEncryptedContentError(message, reason)) return i18n.t('session.tail.remoteCompactEncryptedContent');
   if (isRequestContextOverflow(message, reason)) {
     return i18n.t('session.tail.contextOverflow');

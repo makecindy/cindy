@@ -46,7 +46,7 @@ import { clearSubscriptionAccountCooling, readSubscriptionAccountCooling, writeS
 import { PROVIDER_GROUP_DEFAULT_COOLDOWN_MS, PROVIDER_GROUP_LOCAL_PROVISIONAL_MS } from '../provider-group/router.js';
 import { decideProviderGroupFailure, providerGroupFailureSignals } from '../provider-group/failurePolicy.js';
 import { readProviderInsufficientQuotaResetAt } from '../../shared/usageLimitRecovery.js';
-import { hasExplicitPaymentRequiredText, readProviderBillingCode } from '@cindy/maker-shared/error-redaction';
+import { hasExplicitPaymentRequiredText, isPiSubscriptionModelId, readProviderBillingCode } from '@cindy/maker-shared/error-redaction';
 import { readTurnUsageResetAt } from '../goal-host/usageLimit.js';
 import { providerGroupCodexUsageFromReads } from '../provider-group/usage.js';
 import { providerGroupCodexUsageSnapshot } from '../provider-group/usage.js';
@@ -4125,6 +4125,7 @@ export async function acquireSubscriptionAccount(
         throw new Error('[MODEL_SELECTION_UNAVAILABLE] Route unavailable: {"name":"","reasons":["belowReserve"]}');
       }
       if (needsModelMembership && options.agent === 'pi' && options.resuming === false && !options.dryRun
+        && isPiSubscriptionModelId(model)
         && reserveCandidates.length && reserveCandidates.every(a => {
           if (!('missingModel' in a) || !a.missingModel || a.paused || a.unavailable) return false;
           const catalog = state.codexModels.get(a.id);
