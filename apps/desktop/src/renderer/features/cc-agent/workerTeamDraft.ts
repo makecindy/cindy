@@ -108,10 +108,11 @@ function companionModelRoute(companion: SelectableCompanion): WorkerSavedModelRo
   const agentDeviceId = primary?.agentDeviceId ?? capabilities?.agentDeviceId ?? null;
   const effort = primary?.effort ?? capabilities?.effort ?? '';
   const modelGroup = primary?.modelGroup ?? undefined;
-  if (agent === 'acp' && providerId) return { agent, providerId, model, effort, agentDeviceId, modelGroup };
+  const routeEffort = modelGroup ? { routeTaskEffort: null } : {};
+  if (agent === 'acp' && providerId) return { agent, providerId, model, effort, agentDeviceId, modelGroup, ...routeEffort };
   if (agent === 'claude-code' || agent === 'codex' || agent === 'pi') {
     return {
-      agent, providerId, model, effort: effort as WorkerDraftValues['effort'], agentDeviceId, modelGroup,
+      agent, providerId, model, effort: effort as WorkerDraftValues['effort'], agentDeviceId, modelGroup, ...routeEffort,
       fast: primary?.fastMode ?? capabilities?.fastMode ?? false,
     };
   }

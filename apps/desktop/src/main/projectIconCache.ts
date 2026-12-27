@@ -14,6 +14,7 @@ import { projectAutomaticIconExpiresAt } from './projectAutomaticIconExpiry.js';
 export const PROJECT_ICON_CACHE = 'project-icon';
 export const PROJECT_ICON_FAILURE_BACKOFF_MS = 60_000;
 export const PROJECT_AUTO_ICON_MAX_ENTRIES = 512;
+export const PROJECT_ICON_REMOTE_CONCURRENCY = 2;
 
 export interface CachedRemoteAutoIconEntry {
   icon: string | null;
@@ -112,6 +113,27 @@ export function createProjectIconCache(deps: ProjectIconCacheDeps) {
   const autoInflight = new Map<string, Promise<CachedAutomaticProjectIcon | null>>();
   const autoFailedUntil = new Map<string, number>();
   const deviceGenerations = new Map<string, number>();
+  const remoteSlots = new Map<string, { active: number; waiting: (() => void)[] }>();
+
+  async function withRemoteSlot<T>(deviceId: string, read: () => Promise<T>): Promise<T> {
+    const slots = remoteSlots.get(deviceId) ?? { active: 0, waiting: [] };
+    remoteSlots.set(deviceId, slots);
+    if (slots.active >= PROJECT_ICON_REMOTE_CONCURRENCY) {
+      await new Promise<void>((resolve) => { slots.waiting.push(resolve); });
+    } else {
+      slots.active += 1;
+    }
+    try {
+      return await read();
+    } finally {
+      const next = slots.waiting.shift();
+      if (next) next();
+      else {
+        slots.active -= 1;
+        if (slots.active === 0 && remoteSlots.get(deviceId) === slots) remoteSlots.delete(deviceId);
+      }
+    }
+  }
 
   function clearMemoryForDevice(deviceId: string): void {
     deviceGenerations.set(deviceId, (deviceGenerations.get(deviceId) ?? 0) + 1);
@@ -167,7 +189,11 @@ export function createProjectIconCache(deps: ProjectIconCacheDeps) {
 
     const generation = deviceGenerations.get(deviceId) ?? 0;
     const run = (async (): Promise<string | null> => {
-      const raw = await deps.fetchRemoteImage(deviceId, request.projectKey, scope.assertCurrent);
+      const raw = await withRemoteSlot(deviceId, async () => {
+        scope.assertCurrent();
+        if ((deviceGenerations.get(deviceId) ?? 0) !== generation) return null;
+        return deps.fetchRemoteImage(deviceId, request.projectKey, scope.assertCurrent);
+      });
       if ((deviceGenerations.get(deviceId) ?? 0) !== generation) return null;
       const saved = await ingestDraft(scope, cacheKey, cacheKey.slice(-64), raw);
       if ((deviceGenerations.get(deviceId) ?? 0) !== generation) return null;
@@ -176,7 +202,9 @@ export function createProjectIconCache(deps: ProjectIconCacheDeps) {
       .catch(() => null)
       .then((url) => {
         if (url) imageFailedUntil.delete(slot);
-        else imageFailedUntil.set(slot, now() + PROJECT_ICON_FAILURE_BACKOFF_MS);
+        else if ((deviceGenerations.get(deviceId) ?? 0) === generation) {
+          imageFailedUntil.set(slot, now() + PROJECT_ICON_FAILURE_BACKOFF_MS);
+        }
         return url;
       })
       .finally(() => {
@@ -201,7 +229,11 @@ export function createProjectIconCache(deps: ProjectIconCacheDeps) {
 
     const generation = deviceGenerations.get(deviceId) ?? 0;
     const run = (async (): Promise<CachedAutomaticProjectIcon | null> => {
-      const raw = await deps.fetchRemoteAutoIcon(deviceId, projectKey, scope.assertCurrent);
+      const raw = await withRemoteSlot(deviceId, async () => {
+        scope.assertCurrent();
+        if ((deviceGenerations.get(deviceId) ?? 0) !== generation) return null;
+        return deps.fetchRemoteAutoIcon(deviceId, projectKey, scope.assertCurrent);
+      });
       if ((deviceGenerations.get(deviceId) ?? 0) !== generation) return null;
       const parsed = parseAutomaticProjectIcon(raw);
       if (!parsed) throw new Error('Invalid automatic project icon');

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
+import { useSettingsSearchParams } from './settingsSearchContext';
 import { useTranslation } from 'react-i18next';
 import {
   ArrowRight,
@@ -159,7 +160,7 @@ export function SessionImportSection() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const formatSize = useFormatSize();
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchParams, replaceSearchParams] = useSettingsSearchParams();
   const projectParam = searchParams.get('project');
 
   const [scan, setScan] = useState<ImportScanResult | null>(() => cachedScan);
@@ -317,8 +318,8 @@ export function SessionImportSection() {
   const clearProjectFilter = useCallback(() => {
     const next = new URLSearchParams(searchParams);
     next.delete('project');
-    setSearchParams(next, { replace: true });
-  }, [searchParams, setSearchParams]);
+    replaceSearchParams(next);
+  }, [searchParams, replaceSearchParams]);
 
   let body: React.ReactNode;
   if (job) {

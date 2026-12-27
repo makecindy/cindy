@@ -1,18 +1,33 @@
 import { createPublicKey, verify } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { CallExpression, Identifier, Node, Symbol as Binding } from 'typescript';
+import type { CallExpression, Identifier, Node, Program, SourceFile, Symbol as Binding } from 'typescript';
 import { checksumPin, readReleaseFile, verifyHostRelease, type ReleasePin, type ReleaseTarget } from './src/main/releaseHandoverCore';
+
+export type DesktopMainBundle = {
+  entry: Buffer;
+  readChunk: (specifier: string) => Buffer;
+};
 
 export function desktopTargetVersion(packageVersion: string, override: string | undefined) {
   return { version: override || packageVersion, packager: override ? { appVersion: override } : {} };
 }
 
-export function desktopMain(resources: string, extract: typeof import('@electron/asar').extractFile) {
+function resolveMainChunkPath(specifier: string) {
+  requirePin(specifier.startsWith('./') && !/[\\\0?#]/.test(specifier) && !specifier.split('/').includes('..'));
+  const normalized = path.posix.normalize(path.posix.join('.vite/build', specifier));
+  requirePin(normalized.startsWith('.vite/build/') && normalized !== '.vite/build/');
+  return path.join(...normalized.split('/'));
+}
+
+export function desktopMain(resources: string, extract: typeof import('@electron/asar').extractFile): DesktopMainBundle {
   const archive = path.join(resources, 'app.asar');
   const { main } = JSON.parse(extract(archive, 'package.json').toString('utf8'));
   requirePin(main === '.vite/build/index.js');
-  return extract(archive, path.join('.vite', 'build', 'index.js'));
+  return {
+    entry: extract(archive, path.join('.vite', 'build', 'index.js')),
+    readChunk: specifier => extract(archive, resolveMainChunkPath(specifier)),
+  };
 }
 
 export function managedHostBuild(raw: string | undefined) {
@@ -33,7 +48,7 @@ export function managedHostBuild(raw: string | undefined) {
 }
 
 export async function stageManagedHost(build: ReturnType<typeof managedHostBuild>, resources: string,
-  target: ReleaseTarget, mainBundle: () => Buffer) {
+  target: ReleaseTarget, mainBundle: () => Buffer | DesktopMainBundle) {
   if (!build) return;
   const { root, pin } = build;
   const output = fs.realpathSync.native(resources);
@@ -52,9 +67,10 @@ function requirePin(value: unknown): asserts value {
   if (!value) throw new Error('Invalid Desktop release pin');
 }
 
-export async function verifyDesktopReleasePin(bundle: Buffer, pin: ReleasePin) {
-  const ts = (await import('typescript')).default;
-  const source = ts.createSourceFile('index.js', bundle.toString('utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+type TypeScriptApi = typeof import('typescript');
+
+function parseJsProgram(ts: TypeScriptApi, fileName: string, bundle: Buffer) {
+  const source = ts.createSourceFile(fileName, bundle.toString('utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
   const options = { noResolve: true, noLib: true, allowJs: true, types: [] };
   const program = ts.createProgram([source.fileName], options, {
     getSourceFile: name => name === source.fileName ? source : undefined,
@@ -63,10 +79,13 @@ export async function verifyDesktopReleasePin(bundle: Buffer, pin: ReleasePin) {
     getNewLine: () => '\n', fileExists: () => false, readFile: () => undefined,
   });
   requirePin(!program.getSyntacticDiagnostics().length);
-  const checker = program.getTypeChecker();
+  return { source, program };
+}
+
+function findLaunchCalls(ts: TypeScriptApi, source: SourceFile) {
   const launches: CallExpression[] = [];
   function find(node: Node) {
-    if (ts.isCallExpression(node) && node.arguments.length === 3) {
+    if (ts.isCallExpression(node) && (node.arguments.length === 3 || node.arguments.length === 4)) {
       const launch = node.arguments[2];
       if (ts.isObjectLiteralExpression(launch)) {
         const fields = new Set(launch.properties.map(p => p.name?.getText(source)));
@@ -77,11 +96,74 @@ export async function verifyDesktopReleasePin(bundle: Buffer, pin: ReleasePin) {
     ts.forEachChild(node, find);
   }
   find(source);
+  return launches;
+}
+
+function requireShimSpecifiers(ts: TypeScriptApi, source: SourceFile) {
+  const specifiers: string[] = [];
+  for (let i = 0; i < source.statements.length; i++) {
+    const stmt = source.statements[i];
+    if (!ts.isExpressionStatement(stmt)) return undefined;
+    if (i === 0 && ts.isStringLiteral(stmt.expression) && stmt.expression.text === 'use strict') continue;
+    const expr = stmt.expression;
+    if (!ts.isCallExpression(expr) || !ts.isIdentifier(expr.expression) || expr.expression.text !== 'require' ||
+        expr.arguments.length !== 1 || !ts.isStringLiteral(expr.arguments[0])) return undefined;
+    specifiers.push(expr.arguments[0].text);
+  }
+  return specifiers;
+}
+
+function localChunkSpecifiers(specifiers: string[]) {
+  const locals = new Set<string>();
+  for (const specifier of specifiers) {
+    requirePin(specifier.length > 0 && !/[\\\0?#]/.test(specifier) && !specifier.startsWith('/'));
+    if (specifier.startsWith('.')) {
+      resolveMainChunkPath(specifier);
+      locals.add(specifier);
+    } else {
+      requirePin(!specifier.split('/').includes('..'));
+      requirePin(specifier.startsWith('node:') || !specifier.includes(':'));
+    }
+  }
+  return [...locals];
+}
+
+export async function verifyDesktopReleasePin(bundle: Buffer | DesktopMainBundle, pin: ReleasePin) {
+  const ts = (await import('typescript')).default;
+  const entry = Buffer.isBuffer(bundle) ? bundle : bundle.entry;
+  let { source, program } = parseJsProgram(ts, 'index.js', entry);
+  let launches = findLaunchCalls(ts, source);
+  if (!Buffer.isBuffer(bundle) && !launches.length) {
+    const specifiers = requireShimSpecifiers(ts, source);
+    if (specifiers) {
+      const localChunks = localChunkSpecifiers(specifiers);
+      requirePin(localChunks.length > 0);
+      let selected: { source: SourceFile; program: Program; launches: CallExpression[] } | undefined;
+      for (const specifier of localChunks) {
+        const parsed = parseJsProgram(ts, specifier.slice(2), bundle.readChunk(specifier));
+        const chunkLaunches = findLaunchCalls(ts, parsed.source);
+        if (chunkLaunches.length) {
+          requirePin(!selected);
+          selected = { ...parsed, launches: chunkLaunches };
+        } else {
+          const shim = requireShimSpecifiers(ts, parsed.source);
+          if (shim) requirePin(localChunkSpecifiers(shim).length === 0);
+        }
+      }
+      requirePin(selected);
+      source = selected.source;
+      program = selected.program;
+      launches = selected.launches;
+    }
+  }
   requirePin(launches.length === 1);
+  const checker = program.getTypeChecker();
   const call = launches[0];
   const verifier = checker.getSymbolAtLocation(call.expression);
   const fn = verifier?.valueDeclaration;
-  requirePin(fn && ts.isFunctionDeclaration(fn) && fn.parameters.length === 3 && fn.body);
+  requirePin(fn && ts.isFunctionDeclaration(fn) &&
+    (fn.parameters.length === 3 || fn.parameters.length === 4) &&
+    call.arguments.length <= fn.parameters.length && fn.body);
   const parameter = checker.getSymbolAtLocation(fn.parameters[1].name);
   function verifiesCommit(node: Node): boolean {
     if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken &&
