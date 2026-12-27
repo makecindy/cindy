@@ -26,6 +26,7 @@ it.skipIf(process.platform !== 'darwin')(
       const { stdout } = await exec(binary, [], { timeout: 5000 });
       expect(stdout.trim().split('\n')).toEqual([
         'native keyboard flags passed',
+        'native keycode text passed',
         'native window confinement passed',
         'native qr detection passed',
         'native away input gate passed',

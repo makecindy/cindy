@@ -111,6 +111,35 @@ function fetchModels(ctx: HostAssemblyContext, imageCatalog: boolean): HostIpcBi
   };
 }
 
+function testConnection(ctx: HostAssemblyContext): HostIpcBinding {
+  return ([raw], caller) => {
+    const input = raw as Parameters<Diagnostics['testConnection']>[1];
+    checkId(input.requestId);
+    if (input.kind === 'adhoc') {
+      const { spec } = input;
+      checkEndpoint(spec);
+      if (input.savedProviderId !== undefined
+          && (typeof input.savedProviderId !== 'string' || !/^[a-z0-9_-]+$/.test(input.savedProviderId)))
+        invalid();
+      if ((spec.api !== undefined && !PI_MODEL_APIS.includes(spec.api)) ||
+          (spec.requestPath !== undefined && !isProviderRequestPath(spec.requestPath))) invalid();
+      if (input.strategy && (!input.requestId || spec.agent !== 'pi' || spec.catalogPresetId || spec.api ||
+          spec.requestPath || spec.authMethod === 'oauth')) invalid();
+      if (spec.agent === 'pi') delete spec.requestPath;
+    }
+    return ctx.providerDocument(caller).diagnostics.testConnection(caller, input);
+  };
+}
+
+const connectionFields = {
+  result: {
+    ok: req, code: opt, billingCode: opt, retryAt: opt, status: opt, latencyMs: req, detail: opt,
+    modelId: opt, decision: opt, selected: opt, attempts: opt,
+  } satisfies ResultFields<ProviderConnectionTestResult>,
+  'result.selected': selectedFields,
+  'result.attempts[]': { ...selectedFields, code: opt, status: opt, decision: req } satisfies ResultFields<ProtocolProbeAttempt>,
+};
+
 const quotaFields = { result: { kind: req, value: opt, ticket: opt, binding: opt, plan: opt, generation: opt } } as const;
 
 export const wave4ModelProvidersFamily = {
@@ -151,14 +180,8 @@ export const wave4ModelProvidersFamily = {
       'result|1.failure': { kind: req, at: req } satisfies ResultFields<ProviderModelDiscoveryFailureView>,
     },
     'maker:provider:models-refresh': { result: { ok: req, providerId: req } satisfies ResultFields<ProviderModelRefreshResult> },
-    'maker:provider:test-connection': {
-      result: {
-        ok: req, code: opt, billingCode: opt, retryAt: opt, status: opt, latencyMs: req, detail: opt,
-        modelId: opt, decision: opt, selected: opt, attempts: opt,
-      } satisfies ResultFields<ProviderConnectionTestResult>,
-      'result.selected': selectedFields,
-      'result.attempts[]': { ...selectedFields, code: opt, status: opt, decision: req } satisfies ResultFields<ProtocolProbeAttempt>,
-    },
+    'maker:provider:test-connection': connectionFields,
+    'maker:provider:test-connection:v2': connectionFields,
     'model-access:rotate': {
       result: { state: req, errorCode: opt, source: req, endpoint: req, accountTier: req } satisfies ResultFields<ModelAccessStatus>,
     },
@@ -183,20 +206,8 @@ export const wave4ModelProvidersFamily = {
     'maker:provider:models-fetch:v2': fetchModels(ctx, true),
     'maker:provider:models-rediscover': (args, caller) => ctx.modelProviderCommand(caller, 'maker:provider:models-rediscover', args),
     'maker:provider:models-refresh': (args, caller) => ctx.modelProviderCommand(caller, 'maker:provider:models-refresh', args),
-    'maker:provider:test-connection': ([raw], caller) => {
-      const input = raw as Parameters<Diagnostics['testConnection']>[1];
-      checkId(input.requestId);
-      if (input.kind === 'adhoc') {
-        const { spec } = input;
-        checkEndpoint(spec);
-        if ((spec.api !== undefined && !PI_MODEL_APIS.includes(spec.api)) ||
-            (spec.requestPath !== undefined && !isProviderRequestPath(spec.requestPath))) invalid();
-        if (input.strategy && (!input.requestId || spec.agent !== 'pi' || spec.catalogPresetId || spec.api ||
-            spec.requestPath || spec.authMethod === 'oauth')) invalid();
-        if (spec.agent === 'pi') delete spec.requestPath;
-      }
-      return ctx.providerDocument(caller).diagnostics.testConnection(caller, input);
-    },
+    'maker:provider:test-connection': testConnection(ctx),
+    'maker:provider:test-connection:v2': testConnection(ctx),
     'maker:sync-provider-model-memory': ([snapshot], caller) => ctx.providerDocument(caller).memory(caller, snapshot),
     'model-access:rotate': (args, caller) => ctx.modelProviderCommand(caller, 'model-access:rotate', args),
     'model-groups:apply-switch-offer': (args, caller) => ctx.modelProviderCommand(caller, 'model-groups:apply-switch-offer', args),

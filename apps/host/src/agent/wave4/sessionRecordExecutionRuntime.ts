@@ -182,7 +182,7 @@ export function createSessionRecordExecutionRuntime(ports: SessionRecordRuntimeP
       else ports.statusChanged!(row, 'active', false, write);
     });
     const sessionsPort = createSessionExecutors(db, id => ports.busy(id), deliver, lock, patch, row => {
-      publish(row.id, { status: 'active', snoozedUntil: null, snoozedAt: null, archivedAt: null });
+      publish(row.id, { status: 'active', snoozedUntil: null, snoozedAt: null, archivedAt: null, lastTurnInboxPolicy: null });
       activated(row);
     }, deliver);
     const records = {

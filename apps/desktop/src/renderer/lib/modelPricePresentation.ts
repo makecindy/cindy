@@ -36,7 +36,8 @@ export function resolveModelPricePresentation({
     ? providers.find(item => item.id === providerId)?.byokMediaModels?.find(model => model.id === modelId) : undefined;
   if (providerId !== null && media) {
     const cost = effectiveGatewayModelCost({ ...media, outputCostPerToken: media.inputCostPerToken });
-    const published = media.currency && cost ? modelCostQuote(providerId, { ...media, cost }) : undefined;
+    const listCost = effectiveGatewayModelCost({ ...media, outputCostPerToken: media.inputCostPerToken, costDiscount: undefined });
+    const published = media.currency && listCost ? modelCostQuote(providerId, { ...media, cost: listCost }) : undefined;
     return published ? modelPricePresentation({ ...published, currency: media.currency!, approximate: false }, cost) : null;
   }
   if (agent === null && isByokProviderId(providerId)) {
