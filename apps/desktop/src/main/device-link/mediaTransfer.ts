@@ -599,6 +599,7 @@ async function uploadLocalFile(
     extHint?: string;
     maxBytes?: number;
     onProgress?: (uploadedBytes: number) => void;
+    onSourceRead?: (bytes: number) => void;
     signal?: AbortSignal;
     assertCurrent?: () => void;
   } = {},
@@ -638,6 +639,10 @@ async function uploadLocalFile(
         }
         if (offset + length === size) {
           const final = await handle.stat(); if (final.size !== size || final.mtimeMs !== initial.mtimeMs) throw new Error('MEDIA_SOURCE_CHANGED');
+        }
+        if (opts.onSourceRead) {
+          opts.assertCurrent?.(); opts.signal?.throwIfAborted();
+          opts.onSourceRead(offset + length);
         }
         return bytes;
       }, opts);
