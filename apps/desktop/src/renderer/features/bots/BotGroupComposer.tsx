@@ -486,7 +486,6 @@ export function BotGroupComposer({
 
   const explainPeopleOnlyBroadcast = (mentions: BotGroupMention, roster = members) => {
     if (!allowMentionAll || !allowMentionAllBots || !mentions.all || mentions.allBots) return;
-    // botIds also contains explicitly mentioned people.
     if (mentions.botIds.length) {
       const named = new Set(mentions.botIds);
       if (roster.some(member => member.actorKind !== 'human' && named.has(member.botId))) return;
