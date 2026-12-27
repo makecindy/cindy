@@ -5355,6 +5355,14 @@ function applyInputProjection(
     ) {
       vanishedPrefixEnd += 1;
     }
+    const vanishedUnheldIds = new Set<string>();
+    if (projection.queueHoldPerMessage === true) {
+      for (const item of s.pendingQueue) {
+        if (item.held === true) continue;
+        if (currentQueueIds.has(item.clientId)) break;
+        vanishedUnheldIds.add(item.clientId);
+      }
+    }
     const locallyRemoved = remoteOptimisticLocallyRemoved.get(projection.sessionId);
     const previousSteeringIds = new Set(s.steeringQueueClientIds);
     const currentSteeringIds = new Set(projection.steeringQueueClientIds);
@@ -5366,6 +5374,7 @@ function applyInputProjection(
       if (locallyRemoved?.has(item.clientId)) return false;
       return (
         index < vanishedPrefixEnd ||
+        vanishedUnheldIds.has(item.clientId) ||
         previousSteeringIds.has(item.clientId) ||
         currentSteeringIds.has(item.clientId)
       );
