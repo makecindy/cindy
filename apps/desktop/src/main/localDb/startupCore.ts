@@ -9,7 +9,6 @@ import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type Database from 'better-sqlite3';
 
-import { createBetterSqliteDatabase } from './betterSqliteFactory';
 import { runMigrations } from './migrate';
 import { configureMigrationRuntime } from './migrationRuntime';
 import {
@@ -24,7 +23,7 @@ import { installScheduleIndexWriteCounters } from './scheduleIndexWrites.js';
 import { acquireSchemaStartupLease, type SchemaMigrationLease } from './schemaMigrationLease';
 import { runSchemaStartupPolicy } from './schemaStartupPolicy';
 import { configureSqliteVecExtPath, loadSqliteVec, resetSqliteVecState } from './sqliteVecLoader';
-import { startupCreateFailure, startupOpenFailure, startupOpenTarget, startupOpenTargetFromStat } from './startupOpenRetry.js';
+import { openWithStartupRetry } from './startupOpenRetry.js';
 import * as schema from './schema';
 import { createLogger } from '../logger';
 
@@ -59,111 +58,6 @@ export interface OpenedOwnerDatabase {
   db: Database.Database;
   drizzle: BetterSQLite3Database<typeof schema>;
   dbPath: string;
-}
-
-function applyPragmas(db: Database.Database): void {
-  db.pragma('journal_mode = WAL');
-  db.pragma('foreign_keys = ON');
-  db.pragma('synchronous = NORMAL');
-  db.pragma('temp_store = FILE');
-  db.pragma('journal_size_limit = 67108864');
-  db.pragma('wal_autocheckpoint = 4000');
-  db.pragma('mmap_size = 268435456');
-  db.pragma('cache_size = -65536');
-  db.pragma('busy_timeout = 5000');
-  db.pragma('analysis_limit = 1000');
-}
-
-class StartupOpenTargetError extends Error {
-  readonly event: 'targetChanged' | 'unverifiedTarget';
-
-  constructor(event: 'targetChanged' | 'unverifiedTarget') {
-    super(event === 'targetChanged'
-      ? 'Database target changed during startup'
-      : 'Database target could not be verified after creation');
-    this.event = event;
-  }
-}
-
-function createStartupTarget(dbPath: string): string | null {
-  let fd: number;
-  try {
-    fd = fs.openSync(dbPath, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_RDWR, 0o600);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new StartupOpenTargetError('targetChanged');
-    throw error;
-  }
-  try {
-    const file = fs.fstatSync(fd, { bigint: true });
-    return startupOpenTargetFromStat(file);
-  } catch {
-    return null;
-  } finally {
-    fs.closeSync(fd);
-  }
-}
-
-function openWithPragmas(dbPath: string, target: string | null): Database.Database {
-  if (target !== null && startupOpenTarget(dbPath) !== target) throw new StartupOpenTargetError('targetChanged');
-  const db = createBetterSqliteDatabase(dbPath, { fileMustExist: target !== null });
-  try {
-    if (startupOpenTarget(dbPath) !== target) throw new StartupOpenTargetError('targetChanged');
-    applyPragmas(db);
-    ensureCjkFtsTempTriggersInstalled(db);
-    return db;
-  } catch (error) {
-    try {
-      db.close();
-    } catch {
-    }
-    throw error;
-  }
-}
-
-async function openWithStartupRetry(
-  dbPath: string,
-  assertAdmission: (() => void) | undefined,
-): Promise<Database.Database> {
-  let target = startupOpenTarget(dbPath);
-  for (let attempt = 1; ; attempt++) {
-    try {
-      if (target === 'missing') {
-        target = createStartupTarget(dbPath);
-        if (target === null) throw new StartupOpenTargetError('unverifiedTarget');
-      }
-      const db = openWithPragmas(dbPath, target);
-      if (attempt > 1) log.info(JSON.stringify({ event: 'localDb.open.recovered', attempt }));
-      return db;
-    } catch (error) {
-      if (error instanceof StartupOpenTargetError) {
-        log.error(JSON.stringify({ event: `localDb.open.${error.event}`, attempt, sqliteCode: 'UNKNOWN' }));
-        throw error;
-      }
-      const { retryDelayMs, ...failureCode } = target === 'missing'
-        ? startupCreateFailure(error, attempt)
-        : startupOpenFailure(error, attempt);
-      if (retryDelayMs === undefined) {
-        log.error(JSON.stringify({ event: 'localDb.open.failed', attempt, ...failureCode }));
-        throw error;
-      }
-      if (target === null) {
-        log.error(JSON.stringify({ event: 'localDb.open.unverifiedTarget', attempt, ...failureCode }));
-        throw error;
-      }
-      log.warn(JSON.stringify({ event: 'localDb.open.retry', attempt, ...failureCode, retryDelayMs }));
-      await new Promise<void>(resolve => setTimeout(resolve, retryDelayMs));
-      try {
-        assertAdmission?.();
-      } catch (admissionError) {
-        log.info(JSON.stringify({ event: 'localDb.open.cancelled', attempt }));
-        throw admissionError;
-      }
-      if (startupOpenTarget(dbPath) !== target) {
-        log.error(JSON.stringify({ event: 'localDb.open.targetChanged', attempt, ...failureCode }));
-        throw target === 'missing' ? new StartupOpenTargetError('targetChanged') : error;
-      }
-    }
-  }
 }
 
 export async function openOwnerDatabase(
@@ -215,7 +109,7 @@ export async function openOwnerDatabase(
     }
     assertAdmission?.();
     if (writerLease) prepareModelDefaultsProfile(dbPath);
-    db = await openWithStartupRetry(dbPath, assertAdmission);
+    db = await openWithStartupRetry(dbPath, log, () => assertAdmission?.());
     const vec = loadSqliteVec(db);
 
     await runSchemaStartupPolicy({

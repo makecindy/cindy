@@ -52,7 +52,6 @@ vi.mock('../../session-import/titleRepair.js', () => ({
 
 import { openOwnerDatabase, OwnerDatabaseError } from '../startupCore';
 import { readSchemaVersion } from '../migrationRunner';
-import * as openRetry from '../startupOpenRetry';
 import { loadSqliteVec, supportsBundledSqliteVec } from './sqliteVecTestUtils';
 
 describe('startupCore transient open retry', () => {
@@ -122,10 +121,15 @@ describe('startupCore transient open retry', () => {
   it('rejects an external file created after the missing sample before opening SQLite', async () => {
     const options = allowOpen();
     const dbPath = path.join(tmpDir, 'owner-1.db');
-    const sample = openRetry.startupOpenTarget;
-    vi.spyOn(openRetry, 'startupOpenTarget').mockImplementationOnce(file => {
-      const target = sample(file);
-      new Database(file).close();
+    const stat = fs.statSync;
+    let injected = false;
+    vi.spyOn(fs, 'statSync').mockImplementation((file, options) => {
+      const target = stat(file, options);
+      if (file === dbPath && options?.bigint && !injected) {
+        injected = true;
+        expect(target).toBeUndefined();
+        new Database(dbPath).close();
+      }
       return target;
     });
 
@@ -135,6 +139,107 @@ describe('startupCore transient open retry', () => {
     expect(h.createDb).not.toHaveBeenCalled();
     expect(fs.existsSync(dbPath)).toBe(true);
     expect(h.log.error).toHaveBeenCalledWith(expect.stringContaining('localDb.open.targetChanged'));
+  });
+
+  it('resamples after the first stat fails before creating the database', async () => {
+    const dbPath = path.join(tmpDir, 'owner-1.db');
+    const stat = fs.statSync;
+    let samples = 0;
+    vi.spyOn(fs, 'statSync').mockImplementation((file, options) => {
+      if (file === dbPath && options?.bigint && ++samples === 1) {
+        throw Object.assign(new Error('stat I/O error'), { code: 'EIO' });
+      }
+      return stat(file, options);
+    });
+    const open = vi.spyOn(fs, 'openSync');
+    const outcome = openOwnerDatabase(allowOpen()).then(
+      opened => { opened.db.close(); return opened.dbPath; },
+      (error: unknown) => error,
+    );
+    await vi.advanceTimersByTimeAsync(249);
+    expect(h.createDb).not.toHaveBeenCalled();
+    expect(fs.existsSync(dbPath)).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await outcome).toBe(dbPath);
+    const createFlags = fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_RDWR;
+    expect(open.mock.calls.filter(([file, flags]) => file === dbPath && flags === createFlags)).toHaveLength(1);
+    expect(h.createDb).toHaveBeenCalledExactlyOnceWith(dbPath, { fileMustExist: true });
+    expect(h.runPolicy).toHaveBeenCalledOnce();
+  });
+
+  it.each([['EACCES', 1], ['EIO', 3]])('fails closed when startup stat reports %s', async (code, attempts) => {
+    const dbPath = path.join(tmpDir, 'owner-1.db');
+    const stat = fs.statSync;
+    let samples = 0;
+    vi.spyOn(fs, 'statSync').mockImplementation((file, options) => {
+      if (file === dbPath && options?.bigint) {
+        samples++;
+        throw Object.assign(new Error('stat failed'), { code });
+      }
+      return stat(file, options);
+    });
+    const outcome = openOwnerDatabase(allowOpen()).then(
+      opened => opened.db.close(),
+      (error: unknown) => error,
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await outcome).toMatchObject({ code: 'MIGRATE_FAILED' });
+    expect(samples).toBe(attempts);
+    expect(h.createDb).not.toHaveBeenCalled();
+    expect(h.runPolicy).not.toHaveBeenCalled();
+    expect(fs.existsSync(dbPath)).toBe(false);
+  });
+
+  it('pins the original file through backoff and rejects a different birth time', async () => {
+    const dbPath = path.join(tmpDir, 'owner-1.db');
+    new Database(dbPath).close();
+    const stat = fs.statSync;
+    const original = stat(dbPath, { bigint: true });
+    let replaced = false;
+    let pinnedFd: number | undefined;
+    const nativeLinux = process.platform === 'linux';
+    vi.stubGlobal('process', Object.create(process, { platform: { value: 'linux' } }));
+    const open = fs.openSync;
+    vi.spyOn(fs, 'openSync').mockImplementation((file, flags, mode) => {
+      if (file !== dbPath || flags !== 0x200000) return open(file, flags, mode);
+      pinnedFd = open(file, nativeLinux ? flags : 'r', mode);
+      return pinnedFd;
+    });
+    const close = vi.spyOn(fs, 'closeSync');
+    vi.spyOn(fs, 'statSync').mockImplementation((file, options) => {
+      const result = stat(file, options);
+      if (file === dbPath && result && 'birthtimeNs' in result) {
+        result.ctimeNs = 300n;
+        result.dev = original.dev;
+        result.ino = original.ino;
+        if (replaced) result.birthtimeNs = original.birthtimeNs + 1n;
+      }
+      return result;
+    });
+    const started = failFirstOpen('SQLITE_IOERR_LOCK');
+    const outcome = openOwnerDatabase(allowOpen()).then(opened => opened.db.close(), (error: unknown) => error);
+    await started;
+    expect(pinnedFd).toBeTypeOf('number');
+    fs.unlinkSync(dbPath);
+    expect(fs.fstatSync(pinnedFd!, { bigint: true }).ino).toBe(original.ino);
+    const replacement = new Database(dbPath);
+    replacement.exec('CREATE TABLE replacement (id INTEGER)');
+    replacement.close();
+    expect(stat(dbPath, { bigint: true }).ino).not.toBe(original.ino);
+    replaced = true;
+    await vi.advanceTimersByTimeAsync(250);
+
+    expect(await outcome).toMatchObject({ code: 'MIGRATE_FAILED' });
+    expect(h.createDb).toHaveBeenCalledOnce();
+    expect(h.runPolicy).not.toHaveBeenCalled();
+    expect(h.log.error).toHaveBeenCalledWith(expect.stringContaining('localDb.open.targetChanged'));
+    const observer = new Database(dbPath, { readonly: true });
+    try {
+      expect(observer.pragma('journal_mode', { simple: true })).toBe('delete');
+    } finally {
+      observer.close();
+    }
+    expect(close.mock.calls.filter(([fd]) => fd === pinnedFd)).toHaveLength(1);
   });
 
   it('retries a transient exclusive creation error before opening SQLite', async () => {
@@ -201,6 +306,7 @@ describe('startupCore transient open retry', () => {
     const { createBetterSqliteDatabase } = await vi.importActual<typeof import('../betterSqliteFactory')>('../betterSqliteFactory');
     const realStat = fs.statSync;
     const realFstat = fs.fstatSync;
+    const realOpen = fs.openSync;
     const realChmod = fs.chmodSync;
     let ctime = 101n;
     let mode = 0o644;
@@ -217,7 +323,8 @@ describe('startupCore transient open retry', () => {
       }
       return stat;
     });
-    vi.spyOn(fs, 'fstatSync').mockImplementationOnce((fd, options) => {
+    vi.spyOn(fs, 'openSync').mockImplementation((file, flags, mode) => realOpen(file, flags === 0x200000 ? 'r' : flags, mode));
+    vi.spyOn(fs, 'fstatSync').mockImplementation((fd, options) => {
       const stat = realFstat(fd, options);
       if ('birthtimeNs' in stat) {
         stat.ctimeNs = ctime;
