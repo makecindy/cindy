@@ -23,9 +23,9 @@ import { hostBlobStore } from '../media-store.js';
 export const DEVICE_MEDIA_NOTES = {
   origin: 'The split into a shared core and the account checks for stored media follow the approach of PR 14043.',
   owner: 'All accounts of one profile share the media folders. A stored picture or attachment is served only when the ledger or the sessions of the signed-in account know it, also when it is asked for by its path. Old videos and imported pictures have no ledger, so a message of this account must show them.',
-  paths: 'A Cindy profile holds sign-ins and databases, and Desktop and the Hosts of both regions each have one next to the other. Inside any of them only owned media, files that arrived for a session of this account, and the folders where Cindy keeps workspaces can be read. A task that was started in another folder of a profile does not open that folder. Folders of hidden companions stay hidden, also from a guest whose task is outside of them. A shared-task guest is held to the task by the shared check before these.',
+  paths: 'A Cindy profile holds sign-ins and databases, and Desktop and the Hosts of both regions each have one next to the other. Inside any of them only owned media, files that arrived for a session or a group of this account, and the folders where Cindy keeps workspaces can be read. A task that was started in another folder of a profile does not open that folder. Folders of hidden companions stay hidden, also from a guest whose task is outside of them. A shared-task guest is held to the task by the shared check before these.',
   replies: 'Failures reach the other device as text, so a failure that names a path on this computer is replaced.',
-  uploads: 'Uploads from Host are not end-to-end encrypted. They are refused, and a running one stops, while the user requires encryption or uses a private relay. Small files are still sent inside the reply.',
+  uploads: 'Uploads from Host are not end-to-end encrypted. They are refused, and a running one stops, while the user requires encryption or uses a private relay. An upload for a guest stops when the guest loses access. Small files are still sent inside the reply.',
   ssh: 'Files of an SSH task are not served yet and answer REMOTE_UNSUPPORTED.',
 };
 
@@ -39,7 +39,10 @@ const LOCAL_PATH = /(?:^|[^\w/])(?:\/(?!\/)|[A-Za-z]:[\\/](?!\/)|\\\\)/;
 const OTHER_NAMES = process.platform === 'darwin' ? ['/System/Volumes', '/.nofollow', '/.resolve', '/.vol'] : [];
 const OWN_SHARE = process.platform === 'win32' ? new RegExp(`^\\\\\\\\(localhost|127\\.[\\d.]+|${hostname()}(\\.[^\\\\]+)?|[^\\\\]+\\.ipv6-literal\\.net)\\\\`, 'i') : null;
 
-const WORKSPACES = new Map([['dialogues', 3], ['bots', 3], ['im-working-dir', 2], ['chat-workspaces', 2]]);
+const WORKSPACE = /^(?:dialogues\/[^/]+\/[^/]+|bots\/[^/]+\/workspace|bot-groups\/[^/]+\/files|(?:im-working-dir|chat-workspaces)\/[^/]+|task-copies\/project-[^/]+)(?:\/|$)/;
+const TASK_FILE = /^(?:cc-agent\/shared-media|hook-attachments)\/([^/]+)\/./;
+const OWN_TASK_FILE = /^im-attachments\/[^/]+\/sessions\/([^/]+)\/./;
+const OWN_GROUP_FILE = /^bot-groups\/[^/]+\/attachments\/[^/]+\/./;
 
 function refuse(): never {
   throw new Error('[PERMISSION_DENIED] Media is not available in this account');
@@ -122,20 +125,10 @@ function profileFolders() {
 }
 
 function placeInProfile(profile: string, file: string) {
-  const [first = '', ...rest] = below(profile, file) ?? [];
-  if (first !== 'owners') return { shared: true, parts: [first, ...rest] };
-  return { shared: false, parts: rest[0] === dataOwnerStorageKey(getActiveAppSession().dataOwnerId ?? '') ? rest.slice(1) : [] };
-}
-
-function arrivedFor(profile: string, file: string) {
-  const { shared, parts: [first, second, third, fourth, name] } = placeInProfile(profile, file);
-  if (shared) return first === 'cc-agent' && second === 'shared-media' && fourth ? third : undefined;
-  return first === 'im-attachments' && third === 'sessions' && name ? fourth : undefined;
-}
-
-function isWorkspace(profile: string, dir: string) {
-  const { parts } = placeInProfile(profile, dir);
-  return parts.length >= (WORKSPACES.get(parts[0]) ?? Infinity) && (parts[0] !== 'bots' || parts[2] === 'workspace');
+  const parts = below(profile, file) ?? [];
+  if (parts[0] !== 'owners') return { own: false, place: parts.join('/') };
+  const own = parts[1] === dataOwnerStorageKey(getActiveAppSession().dataOwnerId ?? '');
+  return { own, place: own ? parts.slice(2).join('/') : '' };
 }
 
 async function hiddenFrom(hidden: string[]) {
@@ -157,11 +150,13 @@ async function assertLocalMediaPath(file: string, requested: string) {
   const cached = below(cache, file);
   if (cached) return assertOwnSession(cached[0]);
   const holding = profiles.filter(profile => inside(profile, file));
-  const task = holding.map(profile => arrivedFor(profile, file)).find(Boolean);
+  const places = holding.map(profile => placeInProfile(profile, file));
+  if (places.some(({ own, place }) => own && OWN_GROUP_FILE.test(place))) return;
+  const task = places.map(({ own, place }) => (own ? OWN_TASK_FILE : TASK_FILE).exec(place)?.[1]).find(Boolean);
   if (task) return assertOwnSession(task);
   const folders = await sessionFolders([requested, file]);
   const own = folders.above.filter(({ dir }) => inside(dir, file));
-  if (!holding.every(profile => own.some(({ dir }) => isWorkspace(profile, dir)))) refuse();
+  if (!holding.every(profile => own.some(({ dir }) => WORKSPACE.test(placeInProfile(profile, dir).place)))) refuse();
   if ((await hiddenFrom(folders.hidden)).some(dir => inside(dir, file) && !own.some(folder => folder.visible && inside(dir, folder.dir)))) refuse();
 }
 
@@ -179,7 +174,12 @@ export function createDeviceMedia(ports: DeviceMediaPorts) {
       throw new Error('[REMOTE_UNSUPPORTED] Files of an SSH task are not available from this computer yet');
     },
     async uploadLocalFile(file, options) {
-      const assertCurrent = () => { options?.assertCurrent?.(); ports.assertUploadAllowed(); };
+      const guest = getDeviceLinkInvokeContext()?.sharedTask;
+      const assertCurrent = () => {
+        options?.assertCurrent?.();
+        ports.assertUploadAllowed();
+        if (guest && !guest.authorize('attachment.read')) refuse();
+      };
       assertCurrent();
       return ports.uploadLocalFile(file, { ...options, assertCurrent });
     },

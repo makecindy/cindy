@@ -21,6 +21,7 @@ import { adoptStagedInboundFiles, stageInboundFile } from '../../../desktop/src/
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { botProfiles, botSessionLinks, mediaBlobs, mediaRefs, messages, sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { botGroupAttachmentsPath, botGroupFolderPath } from '../../../desktop/src/main/maker-ipc/botGroupWorkDir.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { getSharp } from '../../../desktop/src/main/utils/lazySharp.js';
 import { normalizeWorkingDirForStorage } from '../../../desktop/src/shared/workingDir.js';
@@ -248,17 +249,21 @@ test('files that arrived for a task open, but not in another account', async t =
   const { absPath } = await stageInboundFile({ integration: 'telegram', buffer: w.pdf, fileName: 'invoice.pdf' });
   const attachment = { kind: 'file' as const, absPath, originalName: 'invoice.pdf', mimeType: 'application/pdf' };
   await adoptStagedInboundFiles('task', [attachment]);
-  const imported = path.join(w.profile, 'cc-agent', 'shared-media', 'task', 'spec.pdf');
-  fs.mkdirSync(path.dirname(imported), { recursive: true });
-  fs.writeFileSync(imported, w.pdf);
-  const files = [attachment.absPath, imported];
+  const saved = (...parts: string[]) => {
+    const file = path.join(...parts);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, w.pdf);
+    return file;
+  };
+  const files = [attachment.absPath, saved(w.profile, 'cc-agent', 'shared-media', 'task', 'spec.pdf'), saved(w.profile, 'hook-attachments', 'task', 'order.pdf'),
+    saved(botGroupAttachmentsPath(ownerScopedPath(w.profile, 'A'), 'group'), 'one', 'plan.pdf')];
   for (const file of files) w.say('task', `[document](${byPath(file)})`);
   for (const ask of [phone, visitor]) for (const file of files) assert.equal(inline(await ask({ url: byPath(file), prepareOnly: true })), w.pdf.toString(), file);
   w.b.signIn();
   w.b.insert('sessions', { id: 'other', working_dir: w.plain, source: 'desktop', status: 'idle' });
   for (const file of files) await assert.rejects(phone({ url: byPath(file), prepareOnly: true }), denied, file);
   w.b.insert('sessions', { id: 'task', working_dir: w.plain, source: 'desktop', status: 'idle' });
-  await assert.rejects(phone({ url: byPath(attachment.absPath), prepareOnly: true }), denied);
+  for (const file of [files[0], files[3]]) await assert.rejects(phone({ url: byPath(file), prepareOnly: true }), denied, file);
   assert.equal(state.requests.length, 0);
 });
 
@@ -274,15 +279,19 @@ test('no Cindy profile on this computer opens because a task was started in or a
   const hosts = path.dirname(w.profile);
   const files = [path.join(hosts, 'cn'), path.join(hosts, 'global'), path.join(w.root, 'Cindy'), path.join(w.root, 'CindyGlobal')]
     .flatMap(profile => [put(profile, 'cindy-A.db'), put(profile, 'codex-home', 'auth.json'), put(ownerScopedPath(profile, 'B', 'dialogues', '2026-12-27', 'theirs'), 'plan.txt')]);
-  files.push(put(ownerScopedPath(w.profile, 'A', 'bots', 'one'), 'environment.json'));
+  const owned = ownerScopedPath(w.profile, 'A');
+  files.push(put(owned, 'bots', 'one', 'environment.json'), put(owned, 'bot-groups', 'group', 'state.json'), put(w.profile, 'bot-groups', 'group', 'attachments', 'one', 'plan.pdf'),
+    ...['records', 'receipts', 'receiving-one'].map(name => put(owned, 'task-copies', name, 'task.json')));
   w.a.insert('sessions', { id: 'wide', working_dir: w.root, source: 'desktop', status: 'idle' });
   for (const file of files) for (let dir = path.dirname(file); dir !== w.root; dir = path.dirname(dir))
     w.a.insert('sessions', { id: dir, working_dir: normalizeWorkingDirForStorage(dir), source: 'desktop', status: 'idle' });
   guest.sessionId = 'wide';
   for (const ask of [phone, visitor]) for (const file of files) await assert.rejects(ask({ url: byPath(file), prepareOnly: true }), denied, file);
-  const kept = put(ownerScopedPath(path.join(w.root, 'Cindy'), 'A', 'bots', 'one', 'workspace'), 'result.txt');
-  w.a.insert('sessions', { id: 'companion', working_dir: normalizeWorkingDirForStorage(path.dirname(kept)), source: 'desktop', status: 'idle' });
-  for (const ask of [phone, visitor]) assert.equal(inline(await ask({ url: byPath(kept), prepareOnly: true })), 'private');
+  for (const folder of [ownerScopedPath(path.join(w.root, 'Cindy'), 'A', 'bots', 'one', 'workspace'), path.join(owned, 'task-copies', 'project-one'), botGroupFolderPath(owned, 'group')]) {
+    const kept = put(folder, 'result.txt');
+    w.a.insert('sessions', { id: folder, working_dir: normalizeWorkingDirForStorage(folder), source: 'desktop', status: 'idle' });
+    for (const ask of [phone, visitor]) assert.equal(inline(await ask({ url: byPath(kept), prepareOnly: true })), 'private', folder);
+  }
 });
 
 test('a hidden companion stays hidden from a guest whose task is outside of it', async t => {
@@ -346,6 +355,16 @@ test('a failure never names a path on this computer, and files of an SSH task an
   guest.sessionId = 'task';
   fs.renameSync(w.repo, w.repo + '-moved');
   await failure(visitor({ url: byPath(w.attachment) }));
+});
+
+test('an upload for a guest stops when the guest loses access', async t => {
+  const w = await setup(t);
+  const { visitor, guest, state } = await routed(t, w);
+  const movie = path.join(w.repo, 'movie.zip');
+  fs.writeFileSync(movie, Buffer.alloc(32 << 20));
+  state.onBytes = () => { guest.live = false; };
+  await assert.rejects(visitor({ url: byPath(movie) }), denied);
+  assert.deepEqual([state.removed, state.bodies.size], [['object-1'], 0], 'the rest of the file was still sent');
 });
 
 test('nothing is uploaded unencrypted while encryption is required, and a running upload stops', async t => {
