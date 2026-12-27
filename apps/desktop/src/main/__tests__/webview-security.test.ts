@@ -36,6 +36,7 @@ import {
 } from '../cindy-brain/pluginSurfacePolicy.js';
 import { getEffectiveAppShortcuts } from '../../shared/appShortcuts';
 import { CURRENT_APP_ID } from '../../shared/brandRegion';
+import { GhostPanelGuestRegistry } from '../cindy-brain/ghostPanelSlotCore.js';
 import * as pluginRuntime from '../cindy-brain/index.js';
 import * as remoteSettings from '../cindy-brain/remotePluginSettingsController.js';
 import * as appSessionState from '../appSessionState';
@@ -187,6 +188,67 @@ it.each([false, true])('rechecks remote settings at did-attach after will-attach
     app.removeListener('web-contents-created', listener as () => void);
     local.mockRestore();
     resolve.mockRestore();
+  }
+});
+
+it('keeps the registered remote settings document in its own partition without a local preload', () => {
+  const partition = 'remote-plugin-settings:fixture';
+  const src = 'cindy-ghost://notes/settings.html';
+  const resolve = vi.spyOn(remoteSettings, 'resolveRemoteSettingsAttach').mockReturnValue({
+    partition, attach: vi.fn(), current: vi.fn(),
+  } as unknown as ReturnType<typeof remoteSettings.resolveRemoteSettingsAttach>);
+  const fromPartition = vi.spyOn(session, 'fromPartition');
+  installWebviewHardener();
+  const listener = app.listeners('web-contents-created').at(-1)!;
+  try {
+    const contents = new EventEmitter();
+    app.emit('web-contents-created', {}, contents as unknown as WebContents);
+    const event = { preventDefault: vi.fn() };
+    const preferences = { preload: 'ghostPagePreload.js' };
+    const params = { src, partition };
+    contents.emit('will-attach-webview', event, preferences, params);
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    expect(resolve).toHaveBeenCalledExactlyOnceWith(contents, partition, src);
+    expect(params).toEqual({ src, partition });
+    expect(preferences).toMatchObject({ partition, sandbox: true, contextIsolation: true });
+    expect(preferences).not.toHaveProperty('preload');
+    expect(fromPartition).not.toHaveBeenCalled();
+  } finally {
+    app.removeListener('web-contents-created', listener as () => void);
+    fromPartition.mockRestore();
+    resolve.mockRestore();
+  }
+});
+
+it('blocks an old plugin webview during native ownership at will-attach', () => {
+  const registry = new GhostPanelGuestRegistry();
+  const getRegistry = vi.spyOn(pluginRuntime, 'getGhostPanelGuestRegistry').mockReturnValue(registry);
+  const native = registry.reserveNativeSlot('notes', 'view:main.html', false)!;
+  const resolve = vi.spyOn(pluginRuntime, 'resolveGhostWebviewAttach').mockReturnValue({
+    ghost: { manifest: { id: 'notes' }, instanceKey: 'notes' },
+    partition: 'cindy-ghost-owner:cloud:owner:notes',
+    owner: { mode: 'cloud', dataOwnerId: 'owner' },
+  } as unknown as ReturnType<typeof pluginRuntime.resolveGhostWebviewAttach>);
+  installWebviewHardener();
+  const listener = app.listeners('web-contents-created').at(-1)!;
+  const host = new EventEmitter();
+  try {
+    app.emit('web-contents-created', {}, host as unknown as WebContents);
+    const attach = () => {
+      const event = { preventDefault: vi.fn(), defaultPrevented: false };
+      host.emit('will-attach-webview', event, {}, { partition: 'cindy-ghost-notes', src: 'cindy-ghost://notes/main.html' });
+      return event.preventDefault;
+    };
+    expect(attach()).toHaveBeenCalledOnce();
+    native.release();
+    expect(attach()).not.toHaveBeenCalled();
+    expect(registry.reserveNativeSlot('notes', 'view:main.html', false)).toBeNull();
+  } finally {
+    host.emit('destroyed');
+    native.release();
+    app.removeListener('web-contents-created', listener as () => void);
+    resolve.mockRestore();
+    getRegistry.mockRestore();
   }
 });
 
@@ -768,6 +830,8 @@ describe('applyGhostWebviewHardening(意识面板 webview)', () => {
     expect(webPreferences.partition).toBe(
       'cindy-ghost-owner:cloud:opaque-owner-a:same-ghost',
     );
+    expect(params.src).toBe('cindy-ghost://same-ghost/panel.html');
+    expect(webPreferences.preload).toEqual(expect.stringMatching(/[/\\]ghostPagePreload\.js$/));
     expect(webPreferences.nodeIntegration).toBe(false);
     expect('allowpopups' in params).toBe(false);
   });

@@ -1034,6 +1034,7 @@ import { runGhostExternalLinkNavigation } from './ghostExternalLinkNavigation.js
 import { runGhostPreviewNavigation } from './ghostPreviewNavigation.js';
 import { ownerScopedGhostPartitionForInstalledGhost, resolveGhostWebviewPartitionClaim } from './ghostWebviewPartition.js';
 import { pluginSurfaceEntryPaths, type LocalPluginSurfaceKind } from './pluginSurfacePolicy.js';
+import { pluginSurfaceRegistry } from './pluginSurfaceRegistry.desktop.js';
 import { createGhostResourceUsageReader } from './ghostResourceUsage.js';
 import { openOrgImSettings, readOrgImStatus, readRegisteredOrgImLane } from './orgImHostRequestCore.js';
 import {
@@ -1956,7 +1957,7 @@ let ipcRegistered = false;
 type DesktopPluginHostToolReaders = Pick<PluginHostToolPorts, 'modelPriceOverrides' | 'providerInfo'>;
 let desktopPluginHostToolReaders: DesktopPluginHostToolReaders = {};
 let panelGuestRegistrySingleton: GhostPanelGuestRegistry | null = null;
-function getGhostPanelGuestRegistry(): GhostPanelGuestRegistry {
+export function getGhostPanelGuestRegistry(): GhostPanelGuestRegistry {
   if (!panelGuestRegistrySingleton) {
     panelGuestRegistrySingleton = new GhostPanelGuestRegistry({ log });
   }
@@ -1967,9 +1968,9 @@ export function attachGhostPanelGuestWebContents(
   instanceKey: string,
   ownerId: number,
   guest: GhostPanelGuestWebContentsLike,
-  options: { token?: string; scope?: string },
-): void {
-  panelGuestRegistrySingleton?.attachGuest(instanceKey, ownerId, guest, options);
+  options: Parameters<GhostPanelGuestRegistry['attachGuest']>[3],
+): boolean {
+  return panelGuestRegistrySingleton?.attachGuest(instanceKey, ownerId, guest, options) ?? false;
 }
 
 let brainRootCache: GhostRepoRootCacheEntry | null = null;
@@ -12582,6 +12583,7 @@ function broadcastGhostsChanged(
   },
 ): void {
   if (!opts?.projectionOnly) {
+    pluginSurfaceRegistry.revalidate();
     invalidatePluginUsageEnabledSample();
     setRuntimePluginDefaultsFrom(ghosts);
     if (hasPluginHostTools()) reconcilePluginHostTools(new Map(ghosts.filter(ghost => hasPluginHostToolGroupApproval(ghost, 'computer'))

@@ -52,7 +52,7 @@ function fixture() {
   }).resolveGhostWebviewAttach);
 
   return {
-    local, remote: vi.fn<typeof resolveRemoteSettingsAttach>(() => null),
+    ghost, local, remote: vi.fn<typeof resolveRemoteSettingsAttach>(() => null),
     partition: ownerScopedGhostPartitionForInstalledGhost(ghost, cloud),
     findGhostForInstanceId, ensureGhostProtocolRegistered, libraryRestartRequiredReason, session,
     update: (patch: Partial<InstalledGhost>) => {
@@ -82,6 +82,7 @@ it.each([
       sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, webSecurity: true,
     },
   });
+  expect(f.ensureGhostProtocolRegistered).toHaveBeenCalledExactlyOnceWith(f.ghost, cloud);
   expect(admitted?.surfaceKind === surfaceKind && admitted.isCurrent()).toBe(true);
   expect(f.remote).not.toHaveBeenCalled();
 });
@@ -157,7 +158,7 @@ it('admits the exact remote settings document without borrowing local authorizat
   const partition = 'remote-plugin-settings:opened';
   const src = origin + '/remote.html';
   const current = vi.fn();
-  const attach = vi.fn();
+  const attach = vi.fn(() => true);
   const view = { partition, current, attach } as unknown as NonNullable<ReturnType<typeof resolveRemoteSettingsAttach>>;
   f.remote.mockImplementation((sender, claim, entry) => sender === host && claim === partition && entry === src ? view : null);
   const request = { surfaceKind: 'settingsRemote', src, partition, host } as const;
@@ -173,13 +174,24 @@ it('admits the exact remote settings document without borrowing local authorizat
   expect(f.local).not.toHaveBeenCalled();
   const close = vi.fn();
   const guest = { close } as unknown as WebContents;
-  policy.attach(guest);
+  expect(policy.attach(guest)).toBe(true);
   expect(current).toHaveBeenCalledBefore(attach);
   expect(attach).toHaveBeenCalledExactlyOnceWith(guest);
 
   attach.mockClear();
   current.mockImplementation(() => { throw new Error('Disconnected'); });
-  policy.attach(guest);
+  expect(policy.attach(guest)).toBe(false);
   expect(close).toHaveBeenCalledOnce();
   expect(attach).not.toHaveBeenCalled();
+});
+
+it('revokes the strict main view when its multiple mode changes', () => {
+  const f = fixture();
+  f.update({ manifest: { ...manifest, mainView: { html: 'main.html', multiple: true } } });
+  const policy = resolvePluginSurfacePolicy({
+    surfaceKind: 'mainView', instanceId, src: origin + '/main.html',
+  }, f);
+  expect(policy?.isCurrent()).toBe(true);
+  f.update({ manifest });
+  expect(policy?.isCurrent()).toBe(false);
 });

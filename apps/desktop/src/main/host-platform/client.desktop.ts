@@ -1,3 +1,4 @@
+import { pluginSurfaceRegistry } from '../cindy-brain/pluginSurfaceRegistry.desktop.js';
 import { answerSetupWindow } from '../setup-migration/setupWindowCore.js';
 import { onceWebContentsEvent } from '../webContentsEventHubCore.js';
 import type { createSessionPreferenceWindow } from './session-model-preference.desktop.js';
@@ -52,6 +53,7 @@ export function connectHostPlatformClient(
   let ownerScope: string | null = null;
   let closed = false;
   let pause: ReturnType<typeof pauseDesktopInputForClientUpgrade> = null;
+  let releaseSurfaceFreeze: (() => void) | undefined;
   let maintenancePause: ReturnType<typeof pauseComputerDriverMaintenanceForClientUpgrade> = null;
   const computer = getComputerMcpDeps();
   const computerSessions = new Set<string>();
@@ -86,6 +88,8 @@ export function connectHostPlatformClient(
     pause = null;
     maintenancePause?.release();
     maintenancePause = null;
+    releaseSurfaceFreeze?.();
+    releaseSurfaceFreeze = undefined;
     return true;
   };
   const execute = async (value: unknown, signal: AbortSignal, media: ReturnType<typeof mediaWindows.connect>): Promise<unknown> => {
@@ -110,24 +114,31 @@ export function connectHostPlatformClient(
         if (pause) return true;
         if (!browser.canReleaseClient()) return false;
         if (webContents.getAllWebContents().some(contents => !contents.isDestroyed() && contents.getType() === 'webview')) return false;
-        const nextMaintenancePause = pauseComputerDriverMaintenanceForClientUpgrade(
-          () => hasActiveComputerDriverOperations() || isComputerPermissionGuideActive(),
-        );
-        if (!nextMaintenancePause) return false;
-        let nextInputPause: ReturnType<typeof pauseDesktopInputForClientUpgrade>;
+        const unfreezeSurfaces = pluginSurfaceRegistry.tryFreeze();
+        if (!unfreezeSurfaces) return false;
         try {
-          nextInputPause = pauseDesktopInputForClientUpgrade();
-        } catch (error) {
-          nextMaintenancePause.release();
-          throw error;
+          const nextMaintenancePause = pauseComputerDriverMaintenanceForClientUpgrade(
+            () => hasActiveComputerDriverOperations() || isComputerPermissionGuideActive(),
+          );
+          if (!nextMaintenancePause) return false;
+          let nextInputPause: ReturnType<typeof pauseDesktopInputForClientUpgrade>;
+          try {
+            nextInputPause = pauseDesktopInputForClientUpgrade();
+          } catch (error) {
+            nextMaintenancePause.release();
+            throw error;
+          }
+          if (!nextInputPause) {
+            nextMaintenancePause.release();
+            return false;
+          }
+          maintenancePause = nextMaintenancePause;
+          pause = nextInputPause;
+          releaseSurfaceFreeze = unfreezeSurfaces;
+          return true;
+        } finally {
+          if (releaseSurfaceFreeze !== unfreezeSurfaces) unfreezeSurfaces();
         }
-        if (!nextInputPause) {
-          nextMaintenancePause.release();
-          return false;
-        }
-        maintenancePause = nextMaintenancePause;
-        pause = nextInputPause;
-        return true;
       }
       if (pause) throw Object.assign(Error('Client upgrade in progress'), { code: 'DESKTOP_CLIENT_UPGRADING' });
       switch (op.method) {
@@ -251,6 +262,7 @@ export function connectHostPlatformClient(
         default: throw Error('PLATFORM_OPERATION_INVALID');
       }
     };
+  let closeCurrentMedia: (() => void) | undefined;
   const connect = () => {
     check();
     socket = new WebSocket(`${config.baseUrl.replace(/^http:/, 'ws:')}/control/platform/socket`, {
@@ -269,8 +281,14 @@ export function connectHostPlatformClient(
     });
     const peer = rpc = createHostPlatformRpc(socket, { assertCurrent: check, execute: (op, signal) => execute(op, signal, media) });
     socket.on('error', () => { });
-    socket.once('close', () => {
+    const closeMedia = () => {
+      if (closeCurrentMedia !== closeMedia) return;
+      closeCurrentMedia = undefined;
       media.close();
+    };
+    closeCurrentMedia = closeMedia;
+    socket.once('close', () => {
+      try { closeMedia(); } catch {}
       void peer.whenDrained().then(() => {
         if (closed) return;
         try { check(); } catch { return; }
@@ -282,22 +300,41 @@ export function connectHostPlatformClient(
   let closing: Promise<void> | undefined;
   const close = () => closing ??= (async () => {
     if (closed) return;
-    closed = true; clearTimeout(retryTimer); rpc.close(); socket.terminate();
-    await rpc.whenDrained();
-    const cleanup = await Promise.allSettled([browser.dispose(),
-      ...[...computerSessions].map(sessionId => cleanupComputerDriverSession(sessionId))]);
-    computerSessions.clear();
-    resume();
-    app.removeListener('web-contents-created', created);
-    for (const [contents, dispose] of guarded) {
-      dispose();
-      if (!contents.isDestroyed()) contents.removeListener('will-attach-webview', beforeAttach);
+    closed = true;
+    clearTimeout(retryTimer);
+    const failures: unknown[] = [];
+    const attempt = (action: () => void) => {
+      try { action(); } catch (error) { failures.push(error); }
+    };
+    try {
+      attempt(() => rpc.close());
+      attempt(() => socket.terminate());
+      try { await rpc.whenDrained(); } catch (error) { failures.push(error); }
+      attempt(() => closeCurrentMedia?.());
+      const cleanup = await Promise.allSettled([
+        Promise.resolve().then(() => browser.dispose()),
+        ...[...computerSessions].map(sessionId => Promise.resolve().then(() => cleanupComputerDriverSession(sessionId))),
+      ]);
+      for (const result of cleanup) if (result.status === 'rejected') failures.push(result.reason);
+    } finally {
+      computerSessions.clear();
+      attempt(resume);
+      attempt(() => releaseSurfaceFreeze?.());
+      releaseSurfaceFreeze = undefined;
+      attempt(() => app.removeListener('before-quit', beforeQuit));
+      attempt(() => app.removeListener('web-contents-created', created));
+      for (const [contents, dispose] of guarded) {
+        attempt(dispose);
+        attempt(() => {
+          if (!contents.isDestroyed()) contents.removeListener('will-attach-webview', beforeAttach);
+        });
+      }
+      guarded.clear();
     }
-    guarded.clear();
-    const failures = cleanup.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
     if (failures.length) throw new AggregateError(failures, 'Platform client cleanup failed');
   })();
+  const beforeQuit = () => { void close().catch(() => {}); };
   connect();
-  app.once('before-quit', () => { void close(); });
+  app.once('before-quit', beforeQuit);
   return { close, id };
 }

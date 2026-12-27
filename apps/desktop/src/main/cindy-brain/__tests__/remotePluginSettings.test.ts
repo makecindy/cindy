@@ -1,11 +1,14 @@
 import { EventEmitter } from 'node:events';
 import { runInNewContext } from 'node:vm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { WebContents } from 'electron';
+import { session, type BrowserWindow, type WebContents } from 'electron';
 import { PLUGIN_OAUTH_CHANNEL, REMOTE_RESOURCE_INVOKE_CHANNEL } from '@cindy/device-link';
 import { MobilePluginPages } from '../mobilePageService.js';
+import { createPluginWebContentsView } from '../pluginWebContentsViewFactory.desktop.js';
 import { resolvePluginSurfacePolicy } from '../pluginSurfacePolicy.js';
+import { ownerScopedGhostPartitionForInstalledGhost } from '../ghostWebviewPartition.js';
 import { GhostModelPicker } from '../ghostModelPicker.js';
+import { registerGhostWebContents } from '../runtime/electronSandboxAdapter.js';
 import { AuthenticatedOauthHost, OauthHostIdentity } from '../../plugin-oauth/authentication.js';
 import { getRemoteOauthContext, withRemoteOauthContext } from '../../plugin-oauth/context.js';
 import { ghostInstallApprovalToken, type InstalledGhost } from '../../../shared/ghost.js';
@@ -15,13 +18,14 @@ const mock = vi.hoisted(() => ({
   sessions: new Map<string, ReturnType<typeof makeSession>>(),
   peerCurrent: true,
   dialog: vi.fn(async () => false),
+  construct: vi.fn(),
 }));
 function makeSession(partition: string) {
   return {
     protocol: {
       handle: (_scheme: string, handler: (request: Request) => Promise<Response>) =>
         mock.handlers.set(partition, handler),
-      unhandle: () => mock.handlers.delete(partition),
+      unhandle: vi.fn(() => mock.handlers.delete(partition)),
     },
     webRequest: { onBeforeRequest: vi.fn() },
     setPermissionRequestHandler: vi.fn(),
@@ -30,10 +34,16 @@ function makeSession(partition: string) {
     clearStorageData: vi.fn(async () => {}),
   };
 }
-vi.mock('electron', () => ({
+vi.mock('electron', async importOriginal => ({
+  ...await importOriginal<typeof import('electron')>(),
+  WebContentsView: class {
+    constructor(options: unknown) { return mock.construct(options); }
+  },
   BrowserWindow: { fromWebContents: () => ({ isDestroyed: () => false }) },
   session: {
     fromPartition: (id: string) => {
+      const cached = mock.sessions.get(id);
+      if (cached) return cached;
       const value = makeSession(id);
       mock.sessions.set(id, value);
       return value;
@@ -42,6 +52,12 @@ vi.mock('electron', () => ({
   dialog: { showMessageBox: mock.dialog },
   shell: { openExternal: vi.fn() },
 }));
+vi.mock('../index.js', () => ({
+  resolveGhostWebviewAttach: vi.fn(() => null),
+  getGhostPanelGuestRegistry: vi.fn(),
+  attachGhostPanelGuestWebContents: vi.fn(() => false),
+}));
+vi.mock('../../lifecycle.js', () => ({ trackIsolatedRenderer: vi.fn() }));
 vi.mock('../runtime/electronSandboxAdapter.js', () => ({
   GHOST_HTML_CSP: "default-src 'self'",
   registerGhostWebContents: vi.fn(),
@@ -345,7 +361,12 @@ describe('original remote plugin settings', () => {
 
   it('admits a remote settings view through the policy with one guest attachment', async () => {
     const f = fixture();
+    const localPartition = ownerScopedGhostPartitionForInstalledGhost(f.ghost, {
+      mode: 'cloud', dataOwnerId: 'owner', generation: 1,
+    })!;
+    const localSession = session.fromPartition(localPartition);
     const { view } = await f.open();
+    const remoteSession = session.fromPartition(view.partition);
     const local = vi.fn(() => null);
     const policy = resolvePluginSurfacePolicy({
       surfaceKind: 'settingsRemote', host: f.host, partition: view.partition, src: view.src,
@@ -355,22 +376,150 @@ describe('original remote plugin settings', () => {
     expect(policy.partition).toBe(view.partition);
     expect(policy.webPreferences).not.toHaveProperty('preload');
     expect(local).not.toHaveBeenCalled();
+    const createGuest = (id: number) => Object.assign(new EventEmitter(), {
+      id, isDestroyed: () => false, setWindowOpenHandler: vi.fn(), close: vi.fn(),
+    });
+    const guest = createGuest(42);
+    expect(policy.attach(guest as unknown as WebContents)).toBe(true);
+    expect(registerGhostWebContents).toHaveBeenCalledExactlyOnceWith(guest.id);
+    expect(guest.setWindowOpenHandler).toHaveBeenCalledOnce();
+    const duplicate = createGuest(43);
+    expect(policy.attach(duplicate as unknown as WebContents)).toBe(false);
+    expect(duplicate.close).toHaveBeenCalledOnce();
+    expect(duplicate.setWindowOpenHandler).not.toHaveBeenCalled();
+    expect(duplicate.listenerCount('will-navigate')).toBe(0);
+    expect(duplicate.listenerCount('destroyed')).toBe(0);
+    expect(guest.close).not.toHaveBeenCalled();
+    expect(remoteSession.clearStorageData).not.toHaveBeenCalled();
+
+    closeRemotePluginSettings(f.host, view.id);
+    expect(remoteSession.clearStorageData).toHaveBeenCalledOnce();
+    expect(localSession.clearStorageData).not.toHaveBeenCalled();
+    expect(guest.close).toHaveBeenCalledOnce();
+    expect(duplicate.close).toHaveBeenCalledOnce();
+  });
+
+  it('closes the guest and clears only the remote partition when unhandling throws', async () => {
+    const f = fixture();
+    const { view } = await f.open();
     const guest = Object.assign(new EventEmitter(), {
       id: 42, isDestroyed: () => false, setWindowOpenHandler: vi.fn(), close: vi.fn(),
     });
-    policy.attach(guest as unknown as WebContents);
-    expect(guest.setWindowOpenHandler).toHaveBeenCalledOnce();
-    const duplicate = { close: vi.fn() };
-    policy.attach(duplicate as unknown as WebContents);
-    expect(duplicate.close).toHaveBeenCalledOnce();
-    expect(guest.close).not.toHaveBeenCalled();
+    resolveRemoteSettingsAttach(f.host, view.partition, view.src)!.attach(guest as unknown as WebContents);
+    const remote = session.fromPartition(view.partition);
+    const local = session.fromPartition('cindy-ghost-owner:cloud:fixture:example');
+    vi.mocked(remote.protocol.unhandle).mockImplementationOnce(() => { throw Error('unhandle failed'); });
+
+    expect(() => closeRemotePluginSettings(f.host, view.id)).not.toThrow();
+    expect(guest.close).toHaveBeenCalledOnce();
+    expect(remote.clearStorageData).toHaveBeenCalledOnce();
+    expect(local.clearStorageData).not.toHaveBeenCalled();
   });
+
+  it.each(['factory closes', 'controller closes', 'disconnects', 'cleanup throws'] as const)(
+    'uses the real remote controller with the native factory when %s',
+    async reason => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      let picker: GhostModelPicker | undefined;
+      const f = fixture(null, (page, id, route) => picker!.resolve(page, id, route));
+      const frame = { detached: false };
+      const host = Object.assign(f.host, { mainFrame: frame });
+      const window = Object.assign(new EventEmitter(), {
+        webContents: host, isDestroyed: () => false, isFocused: () => false,
+        contentView: { addChildView: vi.fn(), removeChildView: vi.fn() },
+      });
+      const local = session.fromPartition('cindy-ghost-owner:cloud:fixture:example');
+      const { view, fetch } = await f.open();
+      const remote = session.fromPartition(view.partition);
+      const signal = new AbortController().signal;
+      const guests: Array<ReturnType<typeof guestFixture>> = [];
+
+      function guestFixture(id: number) {
+        let destroyed = false;
+        const guest = Object.assign(new EventEmitter(), {
+          id, isDestroyed: () => destroyed, isFocused: () => false, setWindowOpenHandler: vi.fn(),
+          loadURL: vi.fn(async () => {}),
+          close: vi.fn(() => {
+            destroyed = true;
+            guest.emit('destroyed');
+          }),
+        });
+        return guest;
+      }
+      mock.construct.mockImplementation(() => {
+        const guest = guestFixture(guests.length + 1);
+        guests.push(guest);
+        return { webContents: guest, setVisible: vi.fn() };
+      });
+      const request = {
+        surfaceKind: 'settingsRemote' as const, host, window: window as unknown as BrowserWindow,
+        frame: frame as typeof host.mainFrame, signal, src: view.src, partition: view.partition, isContextCurrent: () => true,
+      };
+      const native = await createPluginWebContentsView(request);
+      try {
+        expect(guests[0].loadURL).toHaveBeenCalledExactlyOnceWith(view.src);
+        expect(guests[0].listenerCount('will-navigate')).toBe(2);
+        await expect(createPluginWebContentsView(request)).rejects.toThrow('PLUGIN_SURFACE_UNAVAILABLE');
+        expect(guests[1].loadURL).not.toHaveBeenCalled();
+        expect(guests[1].close).toHaveBeenCalledOnce();
+        expect(guests[0].close).not.toHaveBeenCalled();
+        expect(remote.clearStorageData).not.toHaveBeenCalled();
+
+        if (reason === 'factory closes') native.close();
+        else if (reason === 'disconnects') {
+          mock.peerCurrent = false;
+          await vi.advanceTimersByTimeAsync(32_000);
+        } else {
+          if (reason === 'cleanup throws') {
+            const remotePicker = new GhostModelPicker({ getGhost: () => f.ghost, installation: () => 'installed-1',
+              target: (id, page) => page ? f.service.modelPickerTarget(page, id) : null,
+              available: async () => true });
+            picker = remotePicker;
+            cleanup.push(() => remotePicker.cancel());
+            const pageId = [...(f.service as unknown as { pages: Map<string, unknown> }).pages.keys()][0];
+            const route = { agentKind: 'codex' as const, providerId: 'target-provider', model: 'model', effort: 'high', fastMode: true };
+            void remotePicker.request(f.ghost.instanceKey!, { mobilePageId: pageId, allowRemote: true, initial: route });
+            const html = await (await fetch('/settings.html')).text();
+            const internal = /src="([^"]+\.js)"/.exec(html)![1].slice(0, -3);
+            await fetch(internal, { method: 'POST', body: JSON.stringify({ kind: 'poll', after: 0 }) });
+            expect(f.host.send).toHaveBeenCalledWith('ghosts:model-picker:request', expect.anything(), expect.anything());
+            vi.mocked(f.host.send).mockImplementationOnce(() => { throw Error('notification failed'); });
+            vi.mocked(remote.protocol.unhandle).mockImplementationOnce(() => { throw Error('unhandle failed'); });
+          }
+          closeRemotePluginSettings(host, view.id);
+        }
+        expect(native.isCurrent()).toBe(false);
+        expect({
+          registeredIds: vi.mocked(registerGhostWebContents).mock.calls,
+          navigationListeners: guests[0].listenerCount('will-navigate'),
+        }).toEqual({ registeredIds: [], navigationListeners: 0 });
+        expect(guests[0].close).toHaveBeenCalledExactlyOnceWith({ waitForBeforeUnload: false });
+        expect(remote.clearStorageData).toHaveBeenCalledOnce();
+        expect(local.clearStorageData).not.toHaveBeenCalled();
+      } finally {
+        native.close();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it('keeps a view after one failed keepalive and reports a sustained interruption', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] });
     try {
       const f = fixture();
+      const localPartition = ownerScopedGhostPartitionForInstalledGhost(f.ghost, {
+        mode: 'cloud', dataOwnerId: 'owner', generation: 1,
+      })!;
+      const localSession = session.fromPartition(localPartition);
+      expect(session.fromPartition(localPartition)).toBe(localSession);
       const { view, fetch } = await f.open();
+      expect(view.partition).toBe('remote-plugin-settings:' + view.id);
+      expect(view.partition).not.toBe(localPartition);
+      expect(new URL(view.src).protocol).toBe('cindy-ghost:');
+      expect(new URL(view.src).hostname).toBe(f.ghost.manifest.id);
+      const remoteSession = mock.sessions.get(view.partition)!;
+      expect(session.fromPartition(view.partition)).toBe(remoteSession);
+      expect(remoteSession).not.toBe(localSession);
       const guest = Object.assign(new EventEmitter(), {
         id: 42, isDestroyed: () => false, setWindowOpenHandler: vi.fn(), close: vi.fn(),
       }) as unknown as WebContents;
@@ -400,6 +549,8 @@ describe('original remote plugin settings', () => {
         expect.anything(),
       );
       expect(mock.handlers.has(view.partition)).toBe(false);
+      expect(remoteSession.clearStorageData).toHaveBeenCalledOnce();
+      expect(localSession.clearStorageData).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }

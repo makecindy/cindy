@@ -1,3 +1,4 @@
+import { pluginSurfaceRegistry } from '../pluginSurfaceRegistry.desktop.js';
 import { onceWebContentsEvent, onWebContentsEvent, subscribeWebContentsEvents } from '../../webContentsEventHubCore.js';
 import { inspectMarketCommit, sourceArchiveOptions } from '../pluginSourceReplacementCore.js';
 import { inspectLocalPluginInstall, inspectLocalPluginUpdate } from '../localPluginPackageCore.js';
@@ -54,6 +55,7 @@ import {
 import { createTrustedBundledIdMatcher } from '../builtinGhostProvisioner.js';
 
 const productionIdentityDeps = {
+  pluginSurfaceRegistry,
   onceWebContentsEvent, onWebContentsEvent, subscribeWebContentsEvents,
   ...interactionCore, confirmLibraryDelete, captureLibrarySelection, legacyLibraryReattachSelection, withCapturedLibraryLock,
   inspectLocalPluginInstall, inspectLocalPluginUpdate, inspectMarketCommit, sourceArchiveOptions,

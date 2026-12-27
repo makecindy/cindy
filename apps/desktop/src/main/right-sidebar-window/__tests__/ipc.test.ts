@@ -14,9 +14,14 @@ vi.mock('electron', () => {
 });
 vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: vi.fn() }));
 
+vi.mock('../../rsb-browser-bridge/native-popup-surfaces.js', () => ({
+  hasActiveRsbNativePopupSurfaces: vi.fn(() => false),
+}));
+
 import { ipcMain, type BrowserWindow } from 'electron';
 
 import { beginAppSessionBoundary, getActiveDataOwnerPushStamp } from '../../appSessionState.js';
+import { hasActiveRsbNativePopupSurfaces } from '../../rsb-browser-bridge/native-popup-surfaces.js';
 import { MAKER_INVOKE, MAKER_SEND } from '../../maker-ipc/channels.js';
 import { registerRsbWindowIpc } from '../ipc.js';
 import type { RsbWindowController } from '../controller.js';
@@ -75,6 +80,34 @@ beforeEach(() => {
 });
 
 describe('right-sidebar-window IPC', () => {
+  it.each([false, true])('blocks closing or changing sidebar placement with an active native popup, detached=%s', detached => {
+    const controller = makeController();
+    controller.getState.mockReturnValue({ detached });
+    const { mainWebContents } = registerController(controller);
+    const handlers = (ipcMain as unknown as {
+      __handlers: Map<string, (event: { sender: unknown }, payload?: unknown) => unknown>;
+    }).__handlers;
+    const close = handlers.get(MAKER_INVOKE.RSB_WINDOW_CLOSE)!;
+    const setDetached = handlers.get(MAKER_INVOKE.RSB_WINDOW_SET_DETACHED)!;
+    const event = { sender: mainWebContents };
+    const active = vi.mocked(hasActiveRsbNativePopupSurfaces);
+    active.mockReturnValue(true);
+    try {
+      expect(() => close(event)).toThrow(/active browser popup/);
+      expect(() => setDetached(event, !detached)).toThrow(/active browser popup/);
+      expect(controller.close).not.toHaveBeenCalled();
+      expect(controller.setDetached).not.toHaveBeenCalled();
+
+      active.mockReturnValue(false);
+      setDetached(event, !detached);
+      close(event);
+      expect(controller.setDetached).toHaveBeenCalledExactlyOnceWith(!detached, undefined);
+      expect(controller.close).toHaveBeenCalledOnce();
+    } finally {
+      active.mockReturnValue(false);
+    }
+  });
+
   it('routes global plugin views without inventing a task scope', async () => {
     const controller = makeController(); const { handler, mainWebContents } = registerController(controller);
     const command = { type: 'open-plugin-view', instanceId: 'planner', resourceViewId: 'board', resourceInput: { selected: 'one' } };
