@@ -192,6 +192,58 @@ describe('UserMessageEditBox — idle 发送', () => {
     await waitFor(() => expect(editedOverride).toHaveBeenCalledWith({ text: 'edited reply' }));
   });
 
+  it('编辑带引用的正文但保留引用行时，普通重发和覆盖重发都保留 marker 与 quotesEncoded', async () => {
+    const encoded = '> <!-- cindy-composer-quote -->\n> const x = 1;\n> — source: src/app.ts#L10\n\nold reply';
+    const visible = '> const x = 1;\n> — source: src/app.ts#L10\n\nold reply';
+    const editedVisible = '> const x = 1;\n> — source: src/app.ts#L10\n\nnew reply';
+    const expectedWire = '> <!-- cindy-composer-quote -->\n> const x = 1;\n> — source: src/app.ts#L10\n\nnew reply';
+
+    const normalBox = renderBox({ initialText: visible, initialSubmitText: encoded, quotesEncoded: true });
+    fireEvent.change(normalBox.textarea, { target: { value: editedVisible } });
+    fireEvent.click(normalBox.sendBtn);
+    await waitFor(() => expect(commitMock).toHaveBeenCalledTimes(1));
+    expect(commitMock.mock.calls[0][0].text).toBe(expectedWire);
+    expect(commitMock.mock.calls[0][0].quotesEncoded).toBe(true);
+    normalBox.unmount();
+
+    const override = vi.fn(async () => {});
+    const overrideBox = renderBox({
+      initialText: visible,
+      initialSubmitText: encoded,
+      quotesEncoded: true,
+      onCommitOverride: override,
+    });
+    fireEvent.change(overrideBox.textarea, { target: { value: editedVisible } });
+    fireEvent.click(overrideBox.sendBtn);
+    await waitFor(() => expect(override).toHaveBeenCalledWith({
+      text: expectedWire,
+      quotesEncoded: true,
+    }));
+  });
+
+  it('两条引用删掉其中一条并改正文时，只保留剩下的引用，不补回被删的引用', async () => {
+    const encoded = [
+      '> <!-- cindy-composer-quote -->',
+      '> first quote',
+      '',
+      '> <!-- cindy-composer-quote -->',
+      '> second quote',
+      '',
+      'old body',
+    ].join('\n');
+    const visible = ['> first quote', '', '> second quote', '', 'old body'].join('\n');
+    const editedVisible = ['> second quote', '', 'new body'].join('\n');
+
+    const box = renderBox({ initialText: visible, initialSubmitText: encoded, quotesEncoded: true });
+    fireEvent.change(box.textarea, { target: { value: editedVisible } });
+    fireEvent.click(box.sendBtn);
+    await waitFor(() => expect(commitMock).toHaveBeenCalledTimes(1));
+    expect(commitMock.mock.calls[0][0].text).toBe(
+      ['> <!-- cindy-composer-quote -->', '> second quote', '', 'new body'].join('\n'),
+    );
+    expect(commitMock.mock.calls[0][0].quotesEncoded).toBe(true);
+  });
+
   it('文本未修改时保留语义引用与 chip ranges，文本修改后丢弃', async () => {
     const agentReferences = [{
       kind: 'session' as const,

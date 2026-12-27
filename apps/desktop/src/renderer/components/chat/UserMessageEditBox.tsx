@@ -3,6 +3,7 @@ import { Button } from '@/components/ui/button';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { restoreEncodedChatQuotes } from '@cindy/maker-shared/chat-quotes';
 import {
   findSlashCommandToken,
   isSlashCommandRuntimeAlias,
@@ -201,10 +202,17 @@ export function UserMessageEditBox({
         slashCommandRanges,
         findSlashCommandToken(originalWireText),
       );
-      const submitText = visibleTextUnchanged
+      const restoredSlashText = visibleTextUnchanged
         ? originalWireText
         : restoreSlashCommandRuntimeAlias(originalWireText, commitText, slashCommandRanges);
-      const preserveQuoteMetadata = quotesEncoded && visibleTextUnchanged;
+      const restoredQuotes =
+        quotesEncoded && !visibleTextUnchanged
+          ? restoreEncodedChatQuotes(originalWireText, restoredSlashText)
+          : null;
+      const submitText = restoredQuotes ? restoredQuotes.text : restoredSlashText;
+      const preserveQuoteMetadata = Boolean(
+        quotesEncoded && (visibleTextUnchanged || restoredQuotes?.quotesEncoded),
+      );
       const preservedAgentReferences =
         visibleTextUnchanged && agentReferences && agentReferences.length > 0
           ? [...agentReferences]
