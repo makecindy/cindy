@@ -206,12 +206,12 @@ Object.assign(schema.properties.tools, { minItems: 1, maxItems: number('internal
 Object.assign(schema.properties.subscribe, { minProperties: 1 });
 schema.definitions.GhostUiResource.properties.browserFeatures.uniqueItems = true;
 for (const dimension of ['width', 'height']) {
-  Object.assign(schema.definitions.GhostComposerPet.properties[dimension], { type: 'integer', minimum: 24, maximum: 96 });
+  Object.assign(schema.definitions.GhostComposerPet.properties[dimension], { type: 'integer', minimum: 24, maximum: 256 });
 }
 const pet = schema.definitions.GhostComposerPet.properties;
-Object.assign(pet.overhang, { type: 'integer', minimum: 0, maximum: 24 });
+Object.assign(pet.overhang, { type: 'integer', minimum: 0, maximum: 64 });
 Object.assign(pet.hitArea, { minItems: 3, maxItems: 24 });
-for (const axis of ['x', 'y']) Object.assign(pet.hitArea.items.properties[axis], { type: 'integer', minimum: 0, maximum: 96 });
+for (const axis of ['x', 'y']) Object.assign(pet.hitArea.items.properties[axis], { type: 'integer', minimum: 0, maximum: 256 });
 Object.assign(pet.menu, { minItems: 1, maxItems: 8 });
 Object.assign(pet.menu.items.properties.title, nonblank(48), { not: { pattern: '[\r\n]' } });
 Object.assign(pet.menu.items.properties.id, { pattern: '^[a-z][a-z0-9_-]{0,63}$', not: { enum: ['constructor', 'prototype', '__proto__'] } });

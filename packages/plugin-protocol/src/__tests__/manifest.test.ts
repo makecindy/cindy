@@ -3087,12 +3087,13 @@ it('accepts a bounded global composer pet and preserves other views in legacy ma
   const menu = [{ id: 'hide', title: 'Hide' }];
   const hitArea = [{ x: 0, y: 0 }, { x: 48, y: 10 }, { x: 24, y: 48 }];
   expect(validateGhostManifest(manifest({ ...pet, overhang: 16, hitArea, menu })).ok).toBe(true);
-  for (const patch of [{ overhang: 25 }, { height: 24, overhang: 13 }, { hitArea: [] }, { hitArea, overhang: 17 },
+  expect(validateGhostManifest(manifest({ view: 'pet', width: 256, height: 144, overhang: 64 })).ok).toBe(true);
+  for (const patch of [{ overhang: 65, height: 200 }, { height: 24, overhang: 13 }, { hitArea: [] }, { hitArea, overhang: 17 },
     { hitArea: [...hitArea, { x: -1, y: 5 }] }, { menu: [...menu, ...menu] }, { menu: [{ id: 'hide', title: ' ' }] }]) {
     expect(validateGhostManifest(manifest({ ...pet, ...patch })).ok).toBe(false);
   }
   expect(validateGhostManifest(manifest(pet, 'task')).ok).toBe(false);
-  for (const patch of [{ width: 97 }, { height: 0 }, { width: 32.5 }, { view: 'unknown' }, { script: 'no' }]) {
+  for (const patch of [{ width: 257 }, { height: 257 }, { height: 0 }, { width: 32.5 }, { view: 'unknown' }, { script: 'no' }]) {
     const invalid = manifest({ ...pet, ...patch });
     expect(validateGhostManifest(invalid).ok).toBe(false);
     expect(getPluginHostUi(invalid)?.composerPet).toBeUndefined();
