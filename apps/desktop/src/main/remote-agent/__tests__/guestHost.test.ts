@@ -64,6 +64,8 @@ function makeHost(
     decisions?: Pick<Parameters<typeof createRemoteAgentHost>[0], 'decisions' | 'groupRelay' | 'decisionMemberAllowed' | 'reshare'>;
     readLimits?: Parameters<typeof createRemoteAgentHost>[0]['readLimits'];
     checkHostedReserve?: Parameters<typeof createRemoteAgentHost>[0]['checkHostedReserve'];
+    canSwitchLocalAccount?: Parameters<typeof createRemoteAgentHost>[0]['canSwitchLocalAccount'];
+    groupRelay?: Parameters<typeof createRemoteAgentHost>[0]['groupRelay'];
     onClose?: () => Promise<void>;
     isGuest?: (controller: string) => boolean;
   } = {},
@@ -77,6 +79,8 @@ function makeHost(
     isAgentAvailable: () => true,
     ...(options.readLimits ? { readLimits: options.readLimits } : {}),
     ...(options.checkHostedReserve ? { checkHostedReserve: options.checkHostedReserve } : {}),
+    ...(options.canSwitchLocalAccount ? { canSwitchLocalAccount: options.canSwitchLocalAccount } : {}),
+    ...(options.groupRelay ? { groupRelay: options.groupRelay } : {}),
     startHosted: async (input) => {
       const record: Started = { input, sends: [], calls: [] };
       started.push(record);
@@ -2192,6 +2196,44 @@ describe('purgeController under a share write guard', () => {
       });
       expect(started[1].sends).toHaveLength(0);
       expect(checkHostedReserve).toHaveBeenCalledTimes(2);
+    } finally {
+      await host.dispose();
+    }
+  });
+
+  it('offers a healthy local replacement account when a live hosted send hits reserve', async () => {
+    const started: Started[] = [];
+    const canSwitchLocalAccount = vi.fn(async () => true);
+    const checkHostedReserve = vi.fn(async () => 'below-reserve' as const);
+    const host = makeHost(started, {
+      checkHostedReserve,
+      canSwitchLocalAccount,
+      groupRelay: {
+        plan: async () => ({ kind: 'local' }),
+        connect: () => { throw new Error('unused'); },
+        noteStartFailure: () => false,
+        noteRunFailure: () => false,
+        trackRun: () => ({ setRunning: () => {}, release: () => {} }),
+        forget: async () => {},
+      },
+    });
+    try {
+      await host.handle(GUEST, {
+        op: 'open',
+        runId: RUN_1,
+        agentKind: 'claude-code',
+        payload: { json: openPayload('reserve-switch-guest', { acceptsGroupSwitch: true }) },
+      });
+      await waitForStarted(host, GUEST, RUN_1);
+      await host.handle(GUEST, { op: 'call', runId: RUN_1, callId: CALL_1, method: 'send', payload: { json: [{ content: 'hi', attachments: [] }] } });
+      await vi.waitFor(async () => {
+        const poll = await host.handle(GUEST, { op: 'poll', runs: [{ runId: RUN_1, cursor: 0 }], waitMs: 0 }) as { runs: Array<{ data?: string }> };
+        const stream = Buffer.from(poll.runs[0]?.data ?? '', 'base64').toString('utf8');
+        expect(stream).toContain('"providerGroupSwitch"');
+        expect(stream).toContain('"code":"SUBSCRIPTION_ACCOUNT_UNAVAILABLE"');
+      });
+      expect(canSwitchLocalAccount).toHaveBeenCalledWith(expect.objectContaining({ model: 'claude-opus' }));
+      expect(started[0].sends).toHaveLength(0);
     } finally {
       await host.dispose();
     }

@@ -41,8 +41,7 @@ export function supportsShareReservePercent(
   if (provider.subscriptionPoolAlias) return false;
   return isSubscriptionProvider(provider.id)
     || Boolean(provider.subscriptionPool)
-    || Boolean(provider.subscriptionAccountPool)
-    || provider.auth?.method === 'oauth';
+    || Boolean(provider.subscriptionAccountPool);
 }
 
 export function resolveEffectiveHostShareReserve(

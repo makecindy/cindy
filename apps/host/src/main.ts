@@ -182,6 +182,7 @@ import {
   readDefaultSubscriptionPoolView,
   readDefaultSubscriptionSessionAccount,
   readDefaultSubscriptionUsage,
+  readHostBoundSubscriptionBelowReserve,
   resolveHostPooledCodexResetAccount,
 } from './device-link-usage-plugins.js';
 import { createHostUsageService, type HostUsageService } from './agent/usage-service.js';
@@ -345,7 +346,12 @@ import { settingsObservationRuntimeFor } from './assembly/device-link-settings-o
 import { createHostRemoteCompanionCreator } from './assembly/companion-profile.js';
 import { createBotProfilesDeviceLinkBindings, createBotProfilesWebReads, createHostBotProfiles } from './ipc-bindings/bot-profiles.js';
 import { createHostMemoryStatusReader } from './ipc-bindings/maker-memory.js';
-import { readPluginEnginePoolSnapshot, readPluginEngineSessionAccountSnapshot } from '../../desktop/src/main/plugin-engine-accounts/runtime.js';
+import {
+  readBoundPluginEngineBelowReserve,
+  readPluginEnginePoolSnapshot,
+  readPluginEngineSessionAccountSnapshot,
+} from '../../desktop/src/main/plugin-engine-accounts/runtime.js';
+import { readInheritedAutoReservePercent } from '../../desktop/src/main/device-link/providerShareReserveRuntime.js';
 import { readHostSessionContextWindowRoute } from './ipc-bindings/maker-context-window.js';
 import { readHostRemoteContextWindowCatalog } from './assembly/wiring/provider-directory.js';
 import { createHostBotGroupOutboxRuntime } from './ipc-bindings/maker-bot-group-outbox-runtime.js';
@@ -6876,6 +6882,9 @@ function startDeviceLink(): void {
       readProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
       isRemoteProviderInvocationAllowed: id => remoteProviderAccessStore?.isRemoteProviderInvocationAllowed(id) ?? false,
       modelAccess: () => pluginEngines?.remoteModelAccess ?? null,
+      readInheritedReserve: readInheritedAutoReservePercent,
+      readBoundSubscriptionBelowReserve: readHostBoundSubscriptionBelowReserve,
+      readBoundPluginEngineBelowReserve,
       piAgentHome: () => path.join(resolveHostDataDir(), 'pi-agent-home'),
       settleContextWindowBudget: (kind, providerId, model, budget, settleOptions) =>
         agentGraph?.modelWindow.resolveConfiguredContextWindow(

@@ -948,7 +948,9 @@ const modelAccessPorts: ProviderShareModelAccessPorts = {
   read: (providerId, memberId) => remoteModelAccess.read(providerId, memberId),
   readInheritedReserve: (providerId) => readInheritedAutoReservePercent(providerId),
   save: (providerId, models, memberId, assertScope, memberBudget, assertOwner, shareReservePercent) =>
-    remoteModelAccess.set(providerId, models, memberId, assertScope, memberBudget, assertOwner, shareReservePercent),
+    shareReservePercent !== undefined
+      ? remoteModelAccess.set(providerId, models, memberId, assertScope, memberBudget, assertOwner, shareReservePercent)
+      : remoteModelAccess.set(providerId, models, memberId, assertScope, memberBudget, assertOwner),
   async afterSaved({ providerId, pluginEngine }, assertOwner) {
     await revalidateRemoteModelAccess();
     assertOwner();

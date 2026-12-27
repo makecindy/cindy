@@ -1163,8 +1163,12 @@ export function installRemoteAgentHost(options: {
           current.agentDeviceId === member.agentDeviceId
           && (current.kind === 'device' || providerGroupReshare.allows(member.agentDeviceId, reshareKey)));
     },
-    canSwitchLocalAccount: async ({ providerId, hostSessionId, model, nativeSessionId }) => {
-      const reservePercent = readHostProviderShareReserve(providerId);
+    canSwitchLocalAccount: async ({ providerId, hostSessionId, model, nativeSessionId, trust, controllerReservePercent }) => {
+      const reservePercent = resolveDesktopHostedReservePercent({
+        providerId,
+        controllerReserve: controllerReservePercent,
+        guest: trust === 'guest',
+      }) ?? 0;
       if (isPluginEngineProviderIdShape(providerId)) {
         return canSwitchHostedPluginEngineAccount(providerId, hostSessionId, model, nativeSessionId, reservePercent);
       }

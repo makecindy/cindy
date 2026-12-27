@@ -246,6 +246,12 @@ export function createProviderShareDeviceLinkInboundCore(
       await token.host.builtin.purgeHostedTranscripts(hostSessionIds, nativeIds);
       if (!isTokenCurrent(token)) notBound();
     },
+    checkHostedReserve: async input => {
+      const token = liveToken();
+      if (!token?.host.builtin?.checkHostedReserve) return 'ok';
+      const status = await token.host.builtin.checkHostedReserve(input);
+      return isTokenCurrent(token) ? status : 'ok';
+    },
     providerAccess: {
       resolve: async (...args) => {
         const token = liveToken();

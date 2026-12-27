@@ -15,7 +15,7 @@ import {
   executeProviderShareModelAccessCommand,
   parseProviderShareModelAccessCommand,
 } from '../providerShareModelAccessCore.js';
-import { relayErrorForGuest } from '../../remote-agent/host/groupRelay.js';
+import { redactGuestReserveError, relayErrorForGuest } from '../../remote-agent/host/groupRelay.js';
 
 const tempDirs: string[] = [];
 
@@ -39,12 +39,16 @@ describe('providerShareReserveCore', () => {
     expect(autoRouteIdForProviderReserve(agyId)).toBe('auto:antigravity');
   });
 
-  it('supports share reserve for subscription providers and plugin engines but not API-key-only or alias providers', () => {
+  it('supports share reserve for subscription providers and plugin engines but not API-key-only, standalone OAuth, or alias providers', () => {
     expect(supportsShareReservePercent('anthropic')).toBe(true);
     expect(supportsShareReservePercent(pluginEngineProviderId('acme:harness'))).toBe(true);
     expect(supportsShareReservePercent('custom-api', {
       id: 'custom-api',
       auth: { method: 'api-key' },
+    } as unknown as ProviderView)).toBe(false);
+    expect(supportsShareReservePercent('xai', {
+      id: 'xai',
+      auth: { method: 'oauth' },
     } as unknown as ProviderView)).toBe(false);
     expect(supportsShareReservePercent('openai-alias', {
       id: 'openai-alias',
@@ -70,7 +74,7 @@ describe('providerShareReserveCore', () => {
     expect(resolveEffectiveHostedReservePercent({ hostReserve: 0, controllerReserve: 0, guest: false })).toBeUndefined();
   });
 
-  it('redacts MODEL_SELECTION_UNAVAILABLE for guests without leaking owner details', () => {
+  it('redacts MODEL_SELECTION_UNAVAILABLE for guests without leaking owner details or masking direct provider errors', () => {
     const redacted = relayErrorForGuest({
       code: 'MODEL_SELECTION_UNAVAILABLE',
       message: '[MODEL_SELECTION_UNAVAILABLE] Route unavailable: {"name":"Claude Secret","reasons":["belowReserve"]}',
@@ -79,6 +83,15 @@ describe('providerShareReserveCore', () => {
       code: 'REMOTE_AGENT_UNAVAILABLE',
       message: '[REMOTE_AGENT_UNAVAILABLE] Request blocked: the shared provider has reached its owner quota reserve.',
     });
+    const directDenied = {
+      code: 'REMOTE_AGENT_PROVIDER_NOT_ALLOWED',
+      message: '[REMOTE_AGENT_PROVIDER_NOT_ALLOWED] model not allowed',
+    };
+    expect(redactGuestReserveError(directDenied)).toEqual(directDenied);
+    expect(redactGuestReserveError({
+      code: 'MODEL_SELECTION_UNAVAILABLE',
+      message: '[MODEL_SELECTION_UNAVAILABLE] Route unavailable',
+    })).toEqual(redacted);
   });
 });
 

@@ -111,7 +111,11 @@ export async function executeProviderShareModelAccessCommand(
       if (command.memberBudget?.rules.length) {
         throwIpcError('PRECONDITION_FAILED', 'Member model limits are not available for plugin engines');
       }
-      await ports.save(command.providerId, command.models, command.memberId, assertScope, command.memberBudget, assertOwner, command.shareReservePercent);
+      if (command.shareReservePercent !== undefined) {
+        await ports.save(command.providerId, command.models, command.memberId, assertScope, command.memberBudget, assertOwner, command.shareReservePercent);
+      } else {
+        await ports.save(command.providerId, command.models, command.memberId, assertScope, command.memberBudget, assertOwner);
+      }
       assertOwner();
       await ports.afterSaved({ providerId: command.providerId, pluginEngine: true }, assertOwner);
     }
@@ -168,7 +172,11 @@ export async function executeProviderShareModelAccessCommand(
       if (recommended && !recommendationModelIds.includes(recommended) && recommended !== previous?.recommendedModel)
         throwIpcError('INVALID_PARAMS', 'The recommended model is unavailable');
     }
-    await ports.save(command.providerId, command.models, command.memberId, assertScope, command.memberBudget, assertOwner, command.shareReservePercent);
+    if (command.shareReservePercent !== undefined) {
+      await ports.save(command.providerId, command.models, command.memberId, assertScope, command.memberBudget, assertOwner, command.shareReservePercent);
+    } else {
+      await ports.save(command.providerId, command.models, command.memberId, assertScope, command.memberBudget, assertOwner);
+    }
     assertOwner();
     await ports.afterSaved({ providerId: command.providerId, pluginEngine: false }, assertOwner);
   }

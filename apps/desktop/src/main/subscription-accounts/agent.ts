@@ -414,6 +414,17 @@ function guardAccountSwitch(
   const toEngine = <T extends { providerId?: string | null } | undefined>(options: T): T =>
     options && options.providerId !== undefined && options.providerId === providerId && engineId !== providerId
       ? { ...options, providerId: engineId } : options;
+  const assertHostedLegacyReserve = () => {
+    if (legacyDefaultProvider !== 'anthropic' || agent.kind !== 'claude-code') return;
+    const legacyReserve = initial.deviceHosted
+      ? resolveDesktopHostedReservePercent({
+          providerId: providerId?.trim() || 'anthropic',
+          controllerReserve: initial.subscriptionReservePercent,
+          guest: Boolean(initial.deviceHosted.guest),
+        })
+      : undefined;
+    assertLegacyClaudeQuotaAvailable(auth, currentModel, legacyReserve);
+  };
   return new Proxy(handle, {
     get(target, property) {
       if (property === 'send')
@@ -425,9 +436,7 @@ function guardAccountSwitch(
             const account = pool?.accounts.find(a => a.id === 'default');
             if (pool && (pool.disconnected || !account || account.paused))
               throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is disabled; retry to switch accounts');
-            if (legacyDefaultProvider === 'anthropic' && agent.kind === 'claude-code') {
-              assertLegacyClaudeQuotaAvailable(auth, currentModel);
-            }
+            assertHostedLegacyReserve();
           }
           if (verifyLinkedLogin) {
             await verifyLinkedLogin();
@@ -435,9 +444,14 @@ function guardAccountSwitch(
           }
           return target.send(...args);
         };
-      if (pause && property === 'steer' && target.steer)
+      if ((pause || (legacyDefaultProvider === 'anthropic' && agent.kind === 'claude-code' && Boolean(initial.deviceHosted)))
+        && property === 'steer' && target.steer)
         return async (...args: Parameters<AgentSessionHandle['steer']>) => {
-          pause.admit();
+          pause?.admit();
+          if (legacyDefaultProvider) {
+            assertOwnerCurrent(owner);
+            assertHostedLegacyReserve();
+          }
           return target.steer(...args);
         };
       if (pause && (property === 'close' || property === 'detach')) {
