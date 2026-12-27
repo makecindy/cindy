@@ -319,6 +319,8 @@ interface TurnState extends MediaCollection {
   overloadRetryItem: QueuedSend | null;
   activityTicker: ReturnType<typeof setInterval> | null;
   pendingInteractionNotices: Map<string, string>;
+  pendingGroupPermissions?: Set<SharedPermission>;
+  groupTrigger?: string;
   outputCardMessageId: string | null;
   outputCardPrefix: string;
   onTurnComplete: (() => void) | null;
@@ -345,6 +347,11 @@ interface TurnState extends MediaCollection {
 }
 
 interface QueuedSend {
+  independentMember?: string;
+  groupPermissionMode?: PermissionMode;
+  movedFromGroup?: boolean;
+  hasGroupParent?: boolean;
+  memberAttachments?: (sessionId: string) => Promise<Pick<QueuedSend, 'attachments' | 'userMessage' | 'autoReviewReferences'>>;
   queuedFor?: { session: MakerSession; account: ReturnType<typeof captureImAccountGeneration> };
   claim?: { clientId: string; phase: 'claimed' | 'dispatched' | 'settled'; startedAt?: number; dispatch?: (startedAt?: number) => void };
   checkNew?: () => void;
@@ -406,6 +413,7 @@ function readLocalSignInEngineForSession(state: SessionState, session = state.ma
 type BuiltinMakerSession = MakerSession;
 
 interface SessionState {
+  memberDispatch?: QueuedSend;
   preserveSessionConfig: boolean;
   waitingForAuthRetry?: boolean;
   disposalIntent?: 'runtime' | 'observation';
@@ -497,6 +505,7 @@ export interface ImRunAgentTurnArgs {
   text: string;
   attachments: IMAttachment[];
   replyContext?: IMMessageEvent['replyContext'];
+  hasFeishuParent?: boolean;
   scopeKey?: string;
   agentText?: string;
   contextAttachments?: IMAttachment[];
@@ -1724,30 +1733,44 @@ export function createTurnRunner(
     }
 
     if (args.protectedContent !== true) await adoptStagedInboundFiles(row.id, attachments);
-    const autoReviewReferences = imAutoReviewReferences({
-      attachments,
+    const referencesFor = (files: IMAttachment[]) => imAutoReviewReferences({
+      attachments: files,
       contextAttachments: args.contextAttachments,
       replyContext: args.replyContext,
     });
+    const autoReviewReferences = referencesFor(attachments);
+    const messageFor = (files: IMAttachment[]) => buildImUserMessage(
+      args.agentText ?? text,
+      [...files, ...(args.contextAttachments ?? [])],
+      sharedSession,
+      args.channelNoteSource
+        ? buildImChannelNote(adapter.messageSourceIm?.() ?? channel, args.channelNoteSource)
+        : null,
+    );
     const effectiveRequesterIsOwner = resolveTurnRequesterIsOwner(
       args.requesterIsOwner,
       args.channelToolScope,
     );
+    const scope = args.channelToolScope;
+    const groupMember = channel === 'feishu' && guestCapped && !target.botOwned && !target.attached
+      && args.queueMode === 'internal' && !scopeKey && !args.notificationSessionId
+      && scope?.channel === 'feishu' && scope.chatKind === 'group' && !scope.companion && !scope.threadId
+      && scope.botId === botContextId && scope.laneUserId === userId && userId === `g/${scope.chatId}`
+      && scope.triggerMessageId === userMessageId && userMessageId && !scope.requesterIsOwner
+      && scope.respondent && scope.respondent === args.questionRespondentId ? scope.respondent : undefined;
+    const hasGroupParent = args.hasFeishuParent || !!args.replyContext || (scope?.channel === 'feishu' && !!scope.parentMessageId);
+    if (groupMember) turn.groupTrigger = userMessageId;
     const item: QueuedSend = {
+      ...(hasGroupParent ? { hasGroupParent: true } : {}),
+      ...(groupMember && !hasGroupParent && !args.prePersistedUserMessage && !args.protectedContent
+        && !args.outputCardMessageId && !row.remoteHostId ? { independentMember: groupMember, groupPermissionMode: row.permissionMode } : {}),
       checkNew: preWire.checkNew,
       contextSnapshot: args.contextSnapshot,
       ...directReplySourceFor(target, botContextId, userId, effectiveRequesterIsOwner),
       ...(args.messageOrigin ? { messageOrigin: args.messageOrigin } : {}),
       ...(autoReviewReferences ? { autoReviewReferences } : {}),
       turn,
-      userMessage: buildImUserMessage(
-        args.agentText ?? text,
-        [...attachments, ...(args.contextAttachments ?? [])],
-        sharedSession,
-        args.channelNoteSource
-          ? buildImChannelNote(adapter.messageSourceIm?.() ?? channel, args.channelNoteSource)
-          : null,
-      ),
+      userMessage: messageFor(attachments),
       rowId: row.id,
       text,
       attachments,
@@ -1787,6 +1810,7 @@ export function createTurnRunner(
     if (resumeQueued && args.queueMode === 'external') maybeDispatchNextQueued(state, userId);
     if (
       state.queue.length > 0 ||
+      waitsForMemberDispatch(state, item) ||
       state.sendQueue.length > 0 ||
       state.scheduledTranspond !== null ||
       state.pendingTranspondFinals > 0 ||
@@ -1806,6 +1830,13 @@ export function createTurnRunner(
       if (runtime.claimQueuedInput) {
         item.queuedFor = { session: state.makerSession, account: captureImAccountGeneration() };
       }
+      if (item.independentMember && attachments.length) {
+        item.memberAttachments = async sessionId => {
+          const files = attachments.map(file => ({ ...file }));
+          await adoptStagedInboundFiles(sessionId, files);
+          return { attachments: files, userMessage: messageFor(files), autoReviewReferences: referencesFor(files) };
+        };
+      }
       state.sendQueue.push(item);
       preWire.finish();
       log.info(`queued message for session=${row.id.slice(-8)} position=${state.sendQueue.length}`);
@@ -1813,7 +1844,7 @@ export function createTurnRunner(
         armDispatchRetry(state, userId);
       }
       await notifyQueuedPosition(userId, item, state.sendQueue.length);
-      if (resumeQueued) maybeDispatchNextQueued(state, userId);
+      if (resumeQueued || state.queue[0]?.pendingGroupPermissions?.size) maybeDispatchNextQueued(state, userId);
       return { kind: 'busy', reason: 'queued_internally' };
     }
 
@@ -3183,9 +3214,94 @@ export function createTurnRunner(
     state.unsubscribers.push(current.onEvent(handleEventFor(current.id, userId)));
   }
 
+  function waitsForMemberDispatch(state: SessionState, item: QueuedSend): boolean {
+    const busy = state.memberDispatch;
+    return !!busy && (item.hasGroupParent === true || item.turn.questionRespondentId === busy.independentMember);
+  }
+
+  function tryDispatchGroupMember(state: SessionState, active: TurnState): void {
+    const pending = active.pendingGroupPermissions;
+    if (!pending?.size || state.memberDispatch || !repo.forFeishuGroupMember || active.stopRequested
+      || active.done || active.overloadRetryItem?.movedFromGroup || state.attached || state.botLane) return;
+    const next = state.sendQueue.find((item, index, queue) => item.independentMember
+      && item.independentMember !== active.questionRespondentId && !item.claim && !item.turn.overloadRetryItem && !item.movedFromGroup
+      && !queue.slice(0, index).some(earlier => earlier.turn.questionRespondentId === item.independentMember));
+    const scope = next?.channelToolScope;
+    if (!next?.independentMember || scope?.channel !== 'feishu') return;
+    const parent = state.makerSession;
+    const origin = active.overloadRetryItem?.channelToolScope;
+    if (origin?.channel !== 'feishu' || origin.botId !== scope.botId || origin.im !== scope.im
+      || origin.laneUserId !== scope.laneUserId || origin.triggerMessageId === scope.triggerMessageId) return;
+    const account = next.queuedFor ? next.queuedFor.account : captureImAccountGeneration();
+    const current = () => account !== null && isImAccountGenerationCurrent(account)
+      && sessionStates.get(parent.id) === state && state.makerSession === parent && !state.disposalIntent
+      && state.queue[0] === active && !active.stopRequested && !active.done
+      && [...pending].some(permission => !permission.decision) && state.sendQueue.includes(next)
+      && !next.claim && (!next.queuedFor || next.queuedFor.session === parent)
+      && !companionBotIdFor(scope.botId, scope.laneUserId);
+    if (!current()) return;
+    state.memberDispatch = next;
+    const release = () => {
+      if (state.memberDispatch !== next) return;
+      state.memberDispatch = undefined;
+      if (sessionStates.get(parent.id) === state && !state.disposalIntent) maybeDispatchNextQueued(state, state.userId);
+    };
+    const memberRepo = repo.forFeishuGroupMember(parent.id, next.independentMember);
+    const prepare = async () => {
+      origin.assertCurrent?.();
+      scope.assertCurrent?.();
+      const { botId, laneUserId } = scope;
+      let row = await memberRepo.findActiveSession(botId, laneUserId);
+      if (!current()) return;
+      if (!row) {
+        const defaults = await memberRepo.prepareNewSession(botId, laneUserId);
+        if (!current() || defaults.workingDir !== state.workingDir || defaults.permissionMode !== next.groupPermissionMode) return;
+        scope.assertCurrent?.();
+        row = await memberRepo.createSession(botId, laneUserId, undefined, defaults);
+      }
+      if (!current() || row.id === parent.id || row.remoteHostId || row.workingDir !== state.workingDir
+        || row.permissionMode !== next.groupPermissionMode || (row.sdkSessionId && row.sdkSessionId === parent.sdkSessionId)) return;
+      const auth = await checkImRouteAuthDetailed(effectiveRuntimeAuthRow(row), undefined, authCheckDeps());
+      if (!auth.ok || !current()) return;
+      await noteSharedChannelSession(row.id);
+      if (!current()) return;
+      scope.assertCurrent?.();
+      const member = await ensureSessionWired({ row, attached: false, created: false }, laneUserId);
+      if (!current()) return;
+      const files = await next.memberAttachments?.(row.id);
+      if (!current() || member === state || member.makerSession === parent || member.attached || member.botLane
+        || (parent.sdkSessionId && member.makerSession.sdkSessionId === parent.sdkSessionId)
+        || member.makerSession.id !== row.id || sessionStates.get(row.id) !== member
+        || member.disposalIntent || member.userId !== laneUserId || member.queue.length || member.sendQueue.length
+        || member.makerSession.isTurnRunning() || member.scheduledTranspond || member.pendingTranspondFinals) return;
+      origin.assertCurrent?.();
+      scope.assertCurrent?.();
+      state.sendQueue.splice(state.sendQueue.indexOf(next), 1);
+      if (files) Object.assign(next, files);
+      next.memberAttachments = undefined;
+      next.rowId = row.id;
+      next.movedFromGroup = true;
+      next.turn.authenticatedRoute = routeOfRow(effectiveRuntimeAuthRow(row));
+      next.turn.followAuthRoute = null;
+      if (next.queuedFor) next.queuedFor = { session: member.makerSession, account };
+      member.sendQueue.push(next);
+      void next.turn.terminalPromise.then(release);
+      maybeDispatchNextQueued(member, laneUserId);
+    };
+    void prepare().catch(() => log.warn('Feishu member queue preparation failed')).finally(() => {
+      if (next.movedFromGroup) return;
+      next.independentMember = undefined;
+      release();
+    });
+  }
+
   function maybeDispatchNextQueued(state: SessionState, userId: string): void {
     if (state.waitingForAuthRetry || state.sendQueue.length === 0) return;
-    if (state.queue.length > 0) return;
+    if (state.queue.length > 0) {
+      tryDispatchGroupMember(state, state.queue[0]);
+      return;
+    }
+    if (waitsForMemberDispatch(state, state.sendQueue[0])) return;
     if (state.scheduledTranspond || state.pendingTranspondFinals > 0) return;
     if (state.makerSession.isTurnRunning()) {
       armDispatchRetry(state, userId);
@@ -3223,6 +3339,7 @@ export function createTurnRunner(
     }
     state.sendQueue.shift();
     void dispatchQueuedSend(state, userId, next).catch((err) => {
+      if (next.movedFromGroup && !state.queue.includes(next.turn)) settleTurnTerminal(next.turn);
       const msg = err instanceof Error ? err.message : String(err);
       if (claimedInputs.has(next)) settleClaim(next, normalizeSendError(err, 'session.send').reason);
       log.error(`dispatchQueuedSend threw (queued path): ${msg}`);
@@ -4592,6 +4709,7 @@ export function createTurnRunner(
 
   function releaseTurnInteractionRoute(turn: TurnState, reason: string): void {
     clearPendingInteractionNotices(turn);
+    turn.pendingGroupPermissions?.clear();
     const releaseGroupHistoryAccess = turn.groupHistoryAccessRelease;
     turn.groupHistoryAccessRelease = null;
     releaseGroupHistoryAccess?.();
@@ -4717,6 +4835,7 @@ export function createTurnRunner(
     releaseAttachedImTurnHeadless(turn);
     await waitForAckCleanupBounded(cancelAckReaction(turn));
     invokeTurnCompleteCallback(turn);
+    if (turn.overloadRetryItem?.movedFromGroup) settleTurnTerminal(turn);
   }
 
   async function waitForAckCleanupBounded(cleanup: Promise<void>): Promise<void> {
@@ -5241,7 +5360,7 @@ export function createTurnRunner(
               ? patchedCardHandle(turn.outputCardMessageId)
               : await output.im.startStreamingText(turn.userId, undefined, {
                   threadTs: turn.scopeKey,
-                  ...(turn.outboundTurnToken !== null ? { turn: turn.outboundTurnToken } : {}),
+                  ...(turn.groupTrigger ? { turn: turn.groupTrigger } : turn.outboundTurnToken !== null ? { turn: turn.outboundTurnToken } : {}),
                 });
         turn.streamingHandle = handle;
         return handle;
@@ -6011,7 +6130,9 @@ export function createTurnRunner(
           });
         } else {
           if (fallbackText.trim()) {
-            await output.im.sendText(userId, fallbackText, { threadTs: turn.scopeKey });
+            await output.im.sendText(userId, fallbackText, {
+              threadTs: turn.scopeKey, ...(turn.groupTrigger ? { replyToMessageId: turn.groupTrigger } : {}),
+            });
           }
           await sendTurnMediaFiles(turn);
         }
@@ -6301,6 +6422,12 @@ export function createTurnRunner(
         output.im.routesOwnerDmCard?.(userId) === true &&
         !(userId.startsWith('g/') && adapter.ui.cards.permission.dmRoutedNotice);
       if (req.kind === 'permission' && sharedPermission) {
+        if (sessionState && activeTurn?.groupTrigger && !activeTurn.done && !sharedPermission.decision) {
+          const pending = activeTurn.pendingGroupPermissions ??= new Set();
+          pending.add(sharedPermission);
+          void sharedPermission.result.then(() => pending.delete(sharedPermission));
+          maybeDispatchNextQueued(sessionState, userId);
+        }
         const permissionSpec = spec;
         const permissionUi = adapter.ui.cards.permission;
         if (cardLeavesChat && sessionState && activeTurn && !activeTurn.done && !sharedPermission.decision) {
@@ -6534,6 +6661,10 @@ export function createTurnRunner(
     log.warn(`dropping ${dropped.length} queued message(s) on cleanup/detach`);
     for (const item of dropped) {
       if (retiring && item.queuedFor) { void rejectRetiredInput(item); continue; }
+      if (item.movedFromGroup) {
+        item.turn.terminalKind = 'aborted';
+        settleTurnTerminal(item.turn);
+      }
       endOutboundTurnFor(item.turn);
       releaseAttachedImTurnHeadless(item.turn);
       void cancelAckReaction(item.turn);

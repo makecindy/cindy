@@ -9890,6 +9890,244 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       close: vi.fn(),
     });
 
+    function groupQueueHarness() {
+      const primary = createSessionHarness(async () => ({ accepted: true }));
+      const member = createSessionHarness(async () => ({ accepted: true }), 'member-session');
+      const otherGroup = createSessionHarness(async () => ({ accepted: true }), 'other-group');
+      const direct = createSessionHarness(async () => ({ accepted: true }), 'direct');
+      const sessions = new Map([primary, member, otherGroup, direct].map(h => [h.session.id, h.session]));
+      mocks.findActiveSession.mockImplementation(async (bot: string, lane: string) => ({
+        ...await fakeRepo.prepareNewSession(bot, lane),
+        id: lane === 'g/oc_other' ? otherGroup.session.id : lane === 'ou_direct' ? direct.session.id : primary.session.id,
+      }));
+      mocks.getMaker.mockReturnValue({
+        ...createMakerHarness(primary.session),
+        getSession: (id: string) => sessions.get(id),
+        createSession: async ({ id }: { id: string }) => sessions.get(id),
+      });
+      const groupIm = {
+        ...mocks.feishuIm,
+        routesOwnerDmCard: () => true,
+        startStreamingText: vi.fn(async (_lane: string, _initial: string | undefined, opts: { turn: string }) => makeStreamHandle(opts.turn)),
+        sendInteractiveCard: vi.fn(async () => ({ messageId: 'dm-card' })),
+        updateInteractiveCard: vi.fn(async () => undefined),
+      } as unknown as ChannelIM;
+      mocks.buildPermissionCard.mockReturnValue({ title: 'permission', body: 'test', buttons: [] });
+      const decisions = new Map<string, (decision: InteractionDecision) => boolean>();
+      mocks.registerPendingExternal.mockImplementation((id: string, _kind: string, _message: string,
+        decide: (decision: InteractionDecision) => boolean) => decisions.set(id, decide));
+      const findMember = vi.fn(async () => ({
+        ...await fakeRepo.prepareNewSession('bot', 'g/oc_group'), id: member.session.id,
+      }));
+      const forMember = vi.fn(() => ({ ...fakeRepo, findActiveSession: findMember }));
+      const local = createTurnRunner({
+        ...fakeAdapter, im: groupIm, output: { kind: 'rich-card', im: groupIm }, queuedEmoji: 'OneSecond',
+      }, { ...fakeRepo, forFeishuGroupMember: forMember }, fakeCards, { personalGuests: { queueLimit: 5 } });
+      runner = local;
+      const send = (respondent: string, id: string, extra: Partial<ImRunAgentTurnArgs> = {}) =>
+        local.runAgentTurn({
+          botContextId: 'bot', userId: 'g/oc_group', userMessageId: id, text: id, attachments: [],
+          requesterIsOwner: false, questionRespondentId: respondent,
+          turnPermissionPolicy: createFeishuGroupTurnPermissionPolicy(id, false),
+          channelToolScope: {
+            channel: 'feishu', botId: 'bot', laneUserId: 'g/oc_group', chatId: 'oc_group',
+            chatKind: 'group', threadId: '', respondent, requesterIsOwner: false, companion: false,
+            triggerMessageId: id, im: groupIm as never,
+          },
+          ...extra,
+        });
+      const permission = (h: SessionHarness, requestId: string) => h.dispatchInteraction({
+        kind: 'permission', requestId, toolName: 'write', input: {},
+      });
+      const scope = (h: SessionHarness) => readChannelToolScope({
+        sessionId: h.session.id, sessionInstanceId: h.session.instanceId,
+      });
+      return { primary, member, otherGroup, direct, local, send, permission, decisions, scope, groupIm, forMember, findMember };
+    }
+
+    it.each(['allow', 'deny', 'timeout', 'cancel'])('lets another member finish while group permission is pending (%s)', async outcome => {
+      const { primary, member, send, permission, decisions, scope, groupIm, forMember, local } = groupQueueHarness();
+      await send('ou_a', 'om_a');
+      await send('ou_a', 'om_follow');
+      if (outcome === 'allow') await send('ou_b', 'om_b');
+      expect(forMember).not.toHaveBeenCalled();
+      const waiting = permission(primary, 'request-a');
+      await waitForAssertion(() => expect(decisions.has('request-a')).toBe(true));
+      if (outcome !== 'allow') await send('ou_b', 'om_b');
+      await waitForAssertion(() => expect(member.send).toHaveBeenCalledOnce());
+      expect(forMember).toHaveBeenCalledWith(primary.session.id, 'ou_b');
+      expect(primary.send).toHaveBeenCalledOnce();
+      expect(scope(primary)).toMatchObject({ respondent: 'ou_a', triggerMessageId: 'om_a' });
+      expect(scope(member)).toMatchObject({ respondent: 'ou_b', triggerMessageId: 'om_b' });
+      expect(getActiveInteractionRoute(member.session)?.origin).toMatchObject({ taskId: 'om_b' });
+      const other = permission(member, 'request-b');
+      await waitForAssertion(() => expect(decisions.has('request-b')).toBe(true));
+      expect(groupIm.sendInteractiveCard).toHaveBeenCalledWith('g/oc_group', expect.anything(),
+        expect.objectContaining({ deliverToOwnerDm: true, ownerDmSourceMessageId: 'om_b' }));
+      expect(decisions.get('request-b')!({ kind: 'permission', behavior: 'deny' })).toBe(true);
+      await expect(other).resolves.toMatchObject({ behavior: 'deny' });
+      member.emit({ type: 'text', data: { text: 'reply B', isFinal: true } });
+      member.emit({ type: 'done', data: {} });
+      await waitForAssertion(() => expect(member.releaseTurnLease).toHaveBeenCalledOnce());
+      expect(scope(member)).toBeNull();
+      expect(scope(primary)).toMatchObject({ respondent: 'ou_a' });
+      expect(groupIm.startStreamingText).toHaveBeenCalledWith('g/oc_group', undefined, expect.objectContaining({ turn: 'om_b' }));
+      const decide = decisions.get('request-a')!;
+      if (outcome === 'cancel') {
+        await local.disposeAllSessions();
+        await expect(waiting).resolves.toMatchObject({ behavior: 'deny' });
+        expect(primary.send).toHaveBeenCalledOnce();
+      } else {
+        const decision: InteractionDecision = outcome === 'allow'
+          ? { kind: 'permission', behavior: 'allow' }
+          : { kind: 'permission', behavior: 'deny', reason: outcome };
+        expect(decide(decision)).toBe(true);
+        await expect(waiting).resolves.toMatchObject(decision);
+        primary.emit({ type: 'done', data: {} });
+        await waitForAssertion(() => expect(primary.send).toHaveBeenCalledTimes(2));
+        expect(scope(primary)).toMatchObject({ triggerMessageId: 'om_follow' });
+        primary.emit({ type: 'done', data: {} });
+      }
+      expect(decide({ kind: 'permission', behavior: 'allow' })).toBe(false);
+      expect(member.send).toHaveBeenCalledOnce();
+      await waitForAssertion(() => expect(scope(primary)).toBeNull());
+    });
+
+    it('keeps inbound claims, quotes, other groups and direct messages on their own routes', async () => {
+      const { primary, member, otherGroup, direct, local, groupIm, permission, decisions, scope } = groupQueueHarness();
+      const onMessage = vi.fn((_handler: (event: IMMessageEvent) => void) => () => {});
+      const im = { ...groupIm, onMessage };
+      const detach = createMessageHandler({
+        ...fakeAdapter, im, prepareAgentTurnText: async () => null,
+        turnPermissionPolicyFor: event => event.speaker && createFeishuGroupTurnPermissionPolicy(event.messageId, false),
+        channelToolScopeFor: event => event.speaker ? {
+          channel: 'feishu', botId: event.contextId, laneUserId: event.senderId, chatId: event.chatId,
+          chatKind: 'group', threadId: '', respondent: event.speaker.id, requesterIsOwner: false, companion: false,
+          triggerMessageId: event.messageId, im: groupIm as never,
+        } : undefined,
+      }, {} as ImSlashHandlers, local)(im);
+      const deliver = (id: string, speaker: string, chat = 'oc_group', parent?: string) =>
+        onMessage.mock.calls[0]![0]({
+          channelName: 'feishu', contextId: 'bot', chatId: chat, senderId: speaker ? 'g/' + chat : 'ou_direct',
+          invoked: true, messageId: id, text: id, attachments: [], unsupported: [],
+          ...(speaker ? { speaker: { id: speaker, isOwner: false, name: '' } } : { verifiedOwnerRespondentId: 'ou_direct' }),
+          ...(parent ? { feishuTopicParentId: parent } : {}),
+        });
+      const runtime = readImRuntimePorts();
+      const claim = vi.fn(() => vi.fn());
+      runtime.claimQueuedInput = () => () => true;
+      runtime.persistQueuedClaim = claim;
+      try {
+        await deliver('om_a', 'ou_a');
+        const waiting = permission(primary, 'request-a');
+        await waitForAssertion(() => expect(decisions.has('request-a')).toBe(true));
+        await deliver('om_reply', 'ou_reply', 'oc_group', 'om_a');
+        await deliver('om_other', 'ou_b', 'oc_other');
+        await deliver('om_direct', '');
+        await deliver('om_b', 'ou_b');
+        await waitForAssertion(() => expect(member.send).toHaveBeenCalledOnce());
+        expect(claim).toHaveBeenCalledWith(member.session.id, expect.any(String));
+        expect(scope(member)).toMatchObject({ triggerMessageId: 'om_b', respondent: 'ou_b' });
+        expect(scope(otherGroup)).toMatchObject({ triggerMessageId: 'om_other', chatId: 'oc_other' });
+        expect(direct.send).toHaveBeenCalledOnce();
+        for (const h of [otherGroup, direct, member]) h.emit({ type: 'done', data: {} });
+        decisions.get('request-a')!({ kind: 'permission', behavior: 'deny' });
+        await waiting;
+        primary.emit({ type: 'done', data: {} });
+        await waitForAssertion(() => expect(primary.send).toHaveBeenCalledTimes(2));
+        expect(scope(primary)).toMatchObject({ triggerMessageId: 'om_reply' });
+        expect(claim).toHaveBeenLastCalledWith(primary.session.id, expect.any(String));
+        primary.emit({ type: 'done', data: {} });
+      } finally {
+        detach();
+        delete runtime.claimQueuedInput;
+        delete runtime.persistQueuedClaim;
+      }
+    });
+
+    it('uses the original interaction timeout and returns to serial dispatch after expiry', async () => {
+      const { primary, send, permission, decisions, forMember } = groupQueueHarness();
+      await send('ou_a', 'om_a');
+      const timeout = getActiveInteractionRoute(primary.session)?.timeoutMs;
+      expect(timeout).toBe(30 * 60_000);
+      vi.useFakeTimers();
+      try {
+        const waiting = permission(primary, 'request-a');
+        await vi.advanceTimersByTimeAsync(timeout!);
+        await expect(waiting).resolves.toMatchObject({ behavior: 'deny', reason: 'interaction_timeout' });
+        expect(decisions.get('request-a')!({ kind: 'permission', behavior: 'allow' })).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+      await send('ou_b', 'om_b');
+      expect(forMember).not.toHaveBeenCalled();
+      primary.emit({ type: 'done', data: {} });
+      await waitForAssertion(() => expect(primary.send).toHaveBeenCalledTimes(2));
+      primary.emit({ type: 'done', data: {} });
+    });
+
+    it('holds the second member slot until completion and never runs a second writer on either session', async () => {
+      const { primary, member, send, permission, decisions, forMember, scope } = groupQueueHarness();
+      await send('ou_a', 'om_a');
+      const first = permission(primary, 'one');
+      const second = permission(primary, 'two');
+      await waitForAssertion(() => expect(decisions.has('two')).toBe(true));
+      decisions.get('one')!({ kind: 'permission', behavior: 'deny' });
+      await first;
+      await send('ou_b', 'om_b');
+      await waitForAssertion(() => expect(member.send).toHaveBeenCalledOnce());
+      await send('ou_b', 'om_b_follow');
+      expect(forMember).toHaveBeenCalledOnce();
+      decisions.get('two')!({ kind: 'permission', behavior: 'deny' });
+      await second;
+      primary.emit({ type: 'done', data: {} });
+      await flushMicrotasks();
+      expect(primary.send).toHaveBeenCalledOnce();
+      member.emit({ type: 'done', data: {} });
+      await waitForAssertion(() => expect(primary.send).toHaveBeenCalledTimes(2));
+      expect(scope(primary)).toMatchObject({ triggerMessageId: 'om_b_follow' });
+      expect(member.send).toHaveBeenCalledOnce();
+      primary.emit({ type: 'done', data: {} });
+    });
+
+    it('keeps the original queue when a saved member session has different permissions', async () => {
+      const { primary, member, send, permission, decisions, findMember } = groupQueueHarness();
+      const row = await findMember();
+      findMember.mockResolvedValueOnce({ ...row, permissionMode: 'bypassPermissions' });
+      await send('ou_a', 'om_a');
+      const waiting = permission(primary, 'request-a');
+      await waitForAssertion(() => expect(decisions.has('request-a')).toBe(true));
+      await send('ou_b', 'om_b');
+      await flushMicrotasks();
+      decisions.get('request-a')!({ kind: 'permission', behavior: 'deny' });
+      await waiting;
+      primary.emit({ type: 'done', data: {} });
+      await waitForAssertion(() => expect(primary.send).toHaveBeenCalledTimes(2));
+      expect(member.send).not.toHaveBeenCalled();
+      primary.emit({ type: 'done', data: {} });
+    });
+
+    it('does not promote a reply, its follow-up, or a stale promotion after cancellation', async () => {
+      const { primary, member, send, permission, decisions, forMember, local, findMember } = groupQueueHarness();
+      await send('ou_a', 'om_a');
+      const waiting = permission(primary, 'request-a');
+      await waitForAssertion(() => expect(decisions.has('request-a')).toBe(true));
+      await send('ou_b', 'om_reply', { hasFeishuParent: true });
+      await send('ou_b', 'om_follow');
+      expect(forMember).not.toHaveBeenCalled();
+      const ready = deferred<void>();
+      const row = await findMember();
+      findMember.mockImplementationOnce(async () => { await ready.promise; return row; });
+      await send('ou_c', 'om_c');
+      expect(forMember).toHaveBeenCalledWith(primary.session.id, 'ou_c');
+      await local.disposeAllSessions();
+      ready.resolve();
+      await waiting;
+      await flushMicrotasks();
+      expect(member.send).not.toHaveBeenCalled();
+      expect(primary.send).toHaveBeenCalledOnce();
+    });
+
     it('keeps a single group stream across consecutive and overlapping owner-DM permissions without splitting', async () => {
       const h = setupSession(async () => ({ accepted: true }));
       const stream = makeStreamHandle('tg-group-stream-1');

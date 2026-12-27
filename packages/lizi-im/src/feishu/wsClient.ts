@@ -1125,7 +1125,7 @@ async function processClaimedMessage(
           speaker: { id: senderOpenId, name: '', isOwner: senderIsOwner },
         }
       : { verifiedOwnerRespondentId: senderOpenId }),
-    ...(incomingThreadId && isFeishuMessageId(parentMessageId) && parentMessageId !== messageId
+    ...(isGroup && isFeishuMessageId(parentMessageId) && parentMessageId !== messageId
       ? { feishuTopicParentId: parentMessageId } : {}),
     ...(resolvedReply ? {
       replyContext: resolvedReply.replyContext,

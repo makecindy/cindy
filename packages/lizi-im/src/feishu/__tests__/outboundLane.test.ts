@@ -490,6 +490,19 @@ describe('feishu outbound lane routing', () => {
     );
   });
 
+  it.each([true, false])('pins out-of-order group streams without taking queued references (result-only %s)', async resultOnly => {
+    const lane = 'g/oc_group';
+    for (const id of ['om_first', 'om_follow', 'om_other']) outbound.pushReplyAnchor(lane, id);
+    for (const id of ['om_other', 'om_first']) {
+      const stream = await start(lane, 'working', { turn: id }, { resultOnly });
+      await stream.finalize('answer');
+    }
+    const follow = await start(lane, 'working', undefined, { resultOnly });
+    await follow.finalize('follow');
+    expect(larkMocks.reply.mock.calls.map(call => (call[0] as { path: { message_id: string } }).path.message_id))
+      .toEqual(['om_other', 'om_first', 'om_follow']);
+  });
+
   it('keeps each result-only answer on its own question when rounds overlap', async () => {
     outbound.pushReplyAnchor('g/oc_g', 'om_q1');
     const first = await start('g/oc_g', 'working', undefined, { resultOnly: true });

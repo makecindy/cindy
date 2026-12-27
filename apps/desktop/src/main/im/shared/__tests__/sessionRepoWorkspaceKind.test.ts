@@ -124,6 +124,24 @@ beforeEach(() => {
 beforeEach(() => setMainLocale('zh-CN'));
 afterEach(() => setMainLocale('en'));
 
+it('keeps Feishu approval overflow sessions separate from the group and other members', async () => {
+  const group = createImSessionRepo({ agentKind: 'claude-code' } as ImOrchestratorConfig, {
+    ...ns, source: 'feishu',
+    extraInsertColumns: (bot, user) => ({ feishuBotAppId: bot, feishuOpenId: user }),
+  });
+  const lane = 'g/oc_chat';
+  const parent = await group.createSession('bot', lane);
+  const bob = group.forFeishuGroupMember!(parent.id, 'ou_bob');
+  const other = group.forFeishuGroupMember!(parent.id, 'ou_other');
+  const row = await bob.createSession('bot', lane);
+  expect(row.id).not.toBe(parent.id);
+  expect(row.sdkSessionId).toBeNull();
+  expect((await group.findActiveSession('bot', lane))?.id).toBe(parent.id);
+  expect((await bob.findActiveSession('bot', lane))?.id).toBe(row.id);
+  expect(await other.findActiveSession('bot', lane)).toBeNull();
+  expect(await group.forFeishuGroupMember!('new-group-session', 'ou_bob').peekSession('bot', lane)).toBeNull();
+});
+
 it('同一飞书话题按发送者查找和轮换任务', async () => {
   db.$client.exec(createTableSql(imBindings));
   db.$client.exec(createTableSql(sharedTaskEvents));

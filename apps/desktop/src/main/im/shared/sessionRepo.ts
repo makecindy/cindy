@@ -1,6 +1,6 @@
 import { readImRuntimePorts } from './runtimePorts.js';
 import { mayRefineTaskTitle } from '../../maker-ipc/createdTaskTitles.js';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 import { and, desc, eq, sql } from 'drizzle-orm';
 import type { IdentityKey } from '@cindy/im';
@@ -65,6 +65,7 @@ export interface SessionModelRouteSnapshot {
 }
 
 export interface ImSessionRepo {
+  forFeishuGroupMember?(parentId: string, memberId: string): ImSessionRepo;
   sessionIdFor(botContextId: string, userId: string, scopeKey?: string): string;
   findActiveSession(
     botContextId: string,
@@ -137,7 +138,9 @@ export function createImSessionRepo(
         eq(sessions.source, ns.source),
         eq(sessions.feishuBotAppId, markers.feishuBotAppId),
         eq(sessions.feishuOpenId, markers.feishuOpenId),
-        typeof markers.imUserId === 'string' ? eq(sessions.imUserId, markers.imUserId) : undefined,
+        typeof markers.imUserId === 'string' ? eq(sessions.imUserId, markers.imUserId)
+          : markers.feishuOpenId.startsWith('g/')
+            ? sql`coalesce(${sessions.imUserId}, '') not like 'feishu-member:%'` : undefined,
         eq(sessions.status, 'active'),
       );
     }
@@ -174,6 +177,15 @@ export function createImSessionRepo(
   }
 
   return {
+    forFeishuGroupMember(parentId, memberId) {
+      const key = createHash('sha256').update(JSON.stringify([parentId, memberId])).digest('hex');
+      const scoped = Object.create(ns) as ImSessionNamespace;
+      scoped.sessionIdFor = () => `feishu_member_${key}`;
+      scoped.extraInsertColumns = (bot, user) => ({
+        ...ns.extraInsertColumns(bot, user), imUserId: `feishu-member:${key}`,
+      });
+      return createImSessionRepo(config, scoped, options);
+    },
     sessionIdFor: (botContextId, userId, scopeKey) =>
       ns.sessionIdFor(botContextId, userId, scopeKey),
     getDefaultEffortFor: defaultEffortFor,

@@ -609,6 +609,18 @@ function resolveSendTarget(userId: string, opts?: { advanceRound?: boolean; thre
   return { kind: 'chat_id', id: lane.chatId };
 }
 
+export function claimGroupReplyAnchor(userId: string, trigger: string): ReplyPin | null {
+  const lane = decodeLaneUserId(userId);
+  if (!lane || lane.threadId) return null;
+  const state = S().laneAnchors.get(userId);
+  if (!state || !isFeishuMessageId(trigger)) return { chatId: lane.chatId };
+  const index = state.queue.indexOf(trigger);
+  if (index >= 0) state.queue.splice(index, 1);
+  else if (state.held !== trigger) return { chatId: lane.chatId };
+  if (state.held === trigger) state.quotedHeld = true;
+  return { messageId: trigger, replyInThread: false };
+}
+
 export function advanceRoundAnchor(userId: string): ReplyPin | null {
   const lane = decodeLaneUserId(userId);
   if (!lane) return null;
@@ -1043,8 +1055,9 @@ function ensureClient(): Lark.Client {
   return client;
 }
 
-export async function sendText(userId: string, text: string, opts?: { threadTs?: string }): Promise<{ messageId: string }> {
-  return withSendTarget(userId, opts, (target) => createMessage(target, 'text', JSON.stringify({ text })));
+export async function sendText(userId: string, text: string, opts?: { threadTs?: string; replyToMessageId?: string }): Promise<{ messageId: string }> {
+  const pin = opts?.replyToMessageId && !opts.threadTs ? claimGroupReplyAnchor(userId, opts.replyToMessageId) : null;
+  return withSendTarget(userId, pin ? { ...opts, replyTo: pin } : opts, (target) => createMessage(target, 'text', JSON.stringify({ text })));
 }
 
 export interface FeishuProactiveTextOptions {

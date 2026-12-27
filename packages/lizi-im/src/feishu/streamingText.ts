@@ -6,6 +6,7 @@ import {
   sendText,
   claimPatchableOpener,
   advanceRoundAnchor,
+  claimGroupReplyAnchor,
   recallMessage,
   getAccountEpoch,
   rearmAnchorToTrigger,
@@ -616,12 +617,12 @@ function personalDeps(
 export async function start(
   openId: string,
   initial: string = transportMessages.streaming.randomThinking(),
-  opts?: { threadTs?: string; verifyGroupTopic?: () => void; readTopicBindingCreatedAt?: () => Promise<number | undefined> },
+  opts?: { threadTs?: string; turn?: string; verifyGroupTopic?: () => void; readTopicBindingCreatedAt?: () => Promise<number | undefined> },
   delivery?: { resultOnly?: boolean },
 ): Promise<StreamingTextHandle> {
   const assertCurrent = opts?.verifyGroupTopic;
   const lane = assertCurrent ? decodeLaneUserId(openId) : null;
-  let target: { threadTs?: string; assertCurrent?: () => void } | undefined = opts;
+  let target: { threadTs?: string; assertCurrent?: () => void; replyTo?: ReplyPin } | undefined = opts;
   if (lane?.threadId) {
     const accountEpoch = getAccountEpoch();
     const anchor = await resolveGroupTopicReplyAnchor(openId, assertCurrent, opts?.readTopicBindingCreatedAt);
@@ -629,14 +630,16 @@ export async function start(
     if (!anchor) throw new Error('CARD_SCHEDULE_TOPIC_UNAVAILABLE');
     target = { threadTs: `feishu-topic:${anchor}:${lane.threadId}:${lane.chatId}`, assertCurrent };
   }
-  const claimed = target?.threadTs ? null : claimPatchableOpener(openId);
+  const trigger = opts?.turn && !target?.threadTs ? claimGroupReplyAnchor(openId, opts.turn) : null;
+  if (trigger) target = { ...target, replyTo: trigger };
+  const claimed = target?.threadTs || trigger ? null : claimPatchableOpener(openId);
   const resultOnly = delivery?.resultOnly === true;
   if (claimed) {
     const openerDeps = personalDeps(openId, target, true, resultOnly, { messageId: claimed, replyInThread: false });
     return new FeishuStreamingTextHandle(openerDeps, claimed, initial);
   }
   if (resultOnly) {
-    const pin = lane?.threadId ? null : advanceRoundAnchor(openId);
+    const pin = trigger ?? (lane?.threadId ? null : advanceRoundAnchor(openId));
     return new FeishuStreamingTextHandle(personalDeps(openId, target, false, true, pin), null, '');
   }
   const deps = personalDeps(openId, target, false);
