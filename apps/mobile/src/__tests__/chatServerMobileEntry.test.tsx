@@ -42,7 +42,7 @@ vi.mock('expo-file-system/legacy', () => ({
   deleteAsync: vi.fn(async () => {}),
   makeDirectoryAsync: vi.fn(async () => {}),
   copyAsync: vi.fn(async () => {}),
-  getInfoAsync: async () => ({ exists: true, isDirectory: false, size: 42 }),
+  getInfoAsync: async (uri: string) => ({ exists: true, isDirectory: false, size: uri.includes('/large/') ? 225 * 1024 ** 2 : 42 }),
 }));
 vi.mock('@/session/mobileAttachmentUpload', () => ({ putMobileAttachmentUploadFromFile: (...args: unknown[]) => h.put(...args) }));
 vi.mock('react-native', () => ({ Platform: { OS: 'ios' }, AppRegistry: {}, AppState: { get currentState() { return h.appState; }, addEventListener: (_: string, fn: (state: string) => void) => { h.foreground.add(fn); return { remove: () => h.foreground.delete(fn) }; } } }));
@@ -1340,6 +1340,83 @@ it('clears a group when the upload prepare rejects its membership', async () => 
   });
   expect(chat.state.kind).toBe('missing');
   expect(h.put).not.toHaveBeenCalled();
+});
+
+it('dismisses only the local receipt after restart without deleting history or replaying an uncertain send', async () => {
+  const store = mobileDurableOutbox;
+  const account = store.getAccountId();
+  for (const clientId of ['posted', 'unknown']) {
+    const row = await enqueueChatMessage(store, account, id, { clientId, text: 'same', mentions: { all: false, botIds: [] } }, 0);
+    await store.update(row, { enqueueStarted: true, state: clientId === 'posted' ? 'confirming' : 'failed',
+      chat: { ...row.chat!, messageId: clientId === 'posted' ? '00000000-0000-4000-8000-000000000099' : undefined } });
+  }
+  await store.activate('');
+  await store.activate(account);
+  showChat = true;
+  await render();
+  expect(chat.pending).toHaveLength(2);
+  await act(async () => {
+    await chat.pendingAction!('unknown', 'dismiss-receipt');
+    await chat.pendingAction!('posted', 'dismiss-receipt');
+  });
+  expect(store.getSnapshot().map(r => [r.item.clientId, r.state])).toEqual([['unknown', 'failed']]);
+  expect(h.auth.apiFetch.mock.calls.some(([path, options]) => path.includes('/messages') && options.method !== 'GET')).toBe(false);
+  await act(async () => { await store.activate(''); await store.activate(account); });
+  expect(store.getSnapshot().map(r => r.item.clientId)).toEqual(['unknown']);
+});
+
+it('rejects a 225 MiB video before handing its caption to the chat outbox', async () => {
+  showChat = true;
+  await render();
+  const committed = vi.fn();
+  await expect(chat.act('send', {
+    clientId: 'large', text: 'keep this caption', mentions: { all: false, botIds: [] },
+    pendingUploads: [{ localId: 'video', source: { kind: 'file', name: 'movie.mp4', mimeType: 'video/mp4',
+      size: 225 * 1024 ** 2, uri: 'file:///movie.mp4' } }],
+    onUploadsCommitted: committed,
+  })).rejects.toThrow('ATTACHMENT_TOO_LARGE');
+  expect(committed).not.toHaveBeenCalled();
+  expect(mobileDurableOutbox.getSnapshot()).toHaveLength(0);
+  expect(h.put).not.toHaveBeenCalled();
+});
+
+it('aborts a slow chat outbox PUT and releases the next text even before the PUT settles', async () => {
+  const original = h.auth.apiFetch.getMockImplementation()!;
+  const sent = vi.fn();
+  h.auth.apiFetch.mockImplementation(async (path, options) => {
+    if (path.endsWith('/media')) return { id, uploadUrl: 'https://upload.example.invalid/test' };
+    if (path.endsWith('/messages') && options.method === 'POST') sent(options.body.content);
+    return original(path, options);
+  });
+  let finish!: () => void;
+  h.put.mockImplementation(() => new Promise<void>(resolve => { finish = resolve; }));
+  const account = getMobileAuthOwner().accountKey;
+  function Mounted() {
+    useChatOutboxDelivery(account);
+    chat = useBotGroupChat(host, id);
+    return null;
+  }
+  await render(Mounted);
+  const mentions = { all: false, botIds: [] };
+  await act(async () => {
+    await chat.act('send', { clientId: 'slow', text: 'caption', mentions,
+      pendingUploads: [{ localId: 'video', source: { kind: 'file', name: 'movie.mp4', mimeType: 'video/mp4',
+        size: 42, uri: 'file:///movie.mp4' } }] });
+    await chat.act('send', { clientId: 'next', text: 'next', mentions });
+  });
+  expect(h.put).toHaveBeenCalledOnce();
+  expect(chat.server && chat.pendingBlocker?.clientId).toBe('slow');
+  const { signal } = h.put.mock.calls[0]![4] as { signal: AbortSignal };
+  expect(sent).not.toHaveBeenCalled();
+  try {
+    await act(async () => chat.pendingAction!('slow', 'cancel'));
+    expect.soft(signal.aborted).toBe(true);
+    expect(sent).toHaveBeenCalledExactlyOnceWith([{ type: 'text', text: 'next' }]);
+  } finally {
+    await act(async () => finish());
+  }
+  expect(sent).toHaveBeenCalledOnce();
+  expect(h.auth.apiFetch.mock.calls.some(([path]) => path.endsWith('/complete'))).toBe(false);
 });
 
 it.each(['deliver', 'cancel'] as const)('publishes an already adopted attachment in share order (%s)', async disposition => {

@@ -26,6 +26,14 @@ describe('mobile direct private media upload', () => {
     expect(result).toMatchObject({ id: media, name: file.name, path: '', ext: '.pdf', category: mimeType.startsWith('image/') ? 'image' : 'file' });
     expect(JSON.stringify(result)).not.toContain('https:');
   });
+  it('accepts exactly 100 MiB and passes the same cancellation signal through all three stages', async () => {
+    const f = fixture();
+    const { signal } = new AbortController();
+    await f.upload(room, { ...file, size: 100 * 1024 ** 2 }, 'file:///picked', signal);
+    expect(f.request.mock.calls[0]?.[4]).toBe(signal);
+    expect(f.put.mock.calls[0]?.[3]).toBe(signal);
+    expect(f.request.mock.calls[1]?.[4]).toBe(signal);
+  });
   it('does not seal or send after a failed PUT', async () => {
     const f = fixture(); f.put.mockRejectedValue(new Error('NETWORK'));
     await expect(f.upload(room, file, 'file:///picked')).rejects.toThrow('NETWORK');

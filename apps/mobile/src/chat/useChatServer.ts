@@ -18,7 +18,7 @@ import {
 import { cancelNativeBackgroundUpload } from '@/session/nativeBackgroundUpload';
 import { buildOutboxItem } from '@/session/sessionOutbox';
 import type { DurableOutboxRecord, DurableUpload } from '@/session/durableOutbox';
-import { enqueueChatMessage, enqueueChatShare, isChatSendCandidate, pendingChatProjection, settleChatOutbox } from './chatOutbox';
+import { enqueueChatMessage, enqueueChatShare, isChatSendCandidate, pendingChatProjection, settleChatOutbox, type ChatPendingAction } from './chatOutbox';
 import { BUILD_AUTH_REGION, getActiveMobileSessionRealm, getMobileEndpointForRealm, loadMobileEndpointsForRealm } from '@/config/env';
 import { createChatInviteShares } from './chatInviteShare';
 import { cacheChatRoster, forgetRemoteResource, hideCachedChatRooms, markRemoteResourceRead, peekCachedChatRoster, type ChatRosterRow, readCachedChatRoster } from '@/device-link/remoteResourceCache';
@@ -35,7 +35,7 @@ import { getRetainedCloudRoomIds } from './cloudConversationCache';
 import { clearChatServerMediaCache, forgetChatServerMediaRoom } from './chatServerMediaCache';
 import { registerMemoryPressureReleaser } from '@/session/memoryPressureRegistry';
 import { useJsonSnapshotState } from '@/utils/useStableValue';
-import { createChatServerUpload } from './chatServerUpload';
+import { CHAT_ATTACHMENT_MAX_BYTES, createChatServerUpload } from './chatServerUpload';
 import { uploadPublicAvatar } from './publicAvatarUpload';
 import type {
   MobileAttachmentHandoffReleaseOptions,
@@ -676,7 +676,10 @@ function useRoomOutboxRows(accountId: string | null, groupId: string, threadRoot
       const room = records.filter(row => accountId !== null && row.accountId === accountId && row.chat?.roomId === groupId);
       const next = room.filter(row => row.chat!.input.threadRootId === threadRootId);
       const head = next.some(row => row.state === 'queued') ? room.find(isChatSendCandidate) : undefined;
-      const blocker = head?.state === 'failed' && !head.suspended && !head.chat?.messageId ? head : undefined;
+      const waitingOnUpload = head?.state === 'queued' && head.uploads.some(file => !head.item.attachmentSlots[file.slot])
+        && next.some(row => row !== head && row.state === 'queued');
+      const blocker = head && (head.state === 'failed' || waitingOnUpload) && !head.suspended && !head.chat?.messageId
+        ? head : undefined;
       source = records;
       const pending = next.length === snapshot.pending.length && next.every((row, index) => row === snapshot.pending[index])
         ? snapshot.pending : next;
@@ -1377,15 +1380,21 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     else reconcile();
     return () => { cancelled = true; };
   }, [pending, state.value, identity, valid, request]);
-  const pendingAction = useCallback(async (clientId: string, action: 'retry' | 'cancel' | 'dismiss-share') => {
+  const pendingAction = useCallback(async (clientId: string, action: ChatPendingAction) => {
     const row = pending.find(row => row.item.clientId === clientId);
     if (!row || !valid()) return;
+    if (action === 'dismiss-receipt') {
+      if (!row.chat?.messageId || row.chat.shareToMain) return;
+      await mobileDurableOutbox.remove(row);
+      if (row.uploads.length) void removeOutboxFiles(row).catch(() => undefined);
+      return;
+    }
     if (action === 'dismiss-share' && row.chat?.messageId && row.chat.shareToMain && (row.chat.shareToMain.state === 'unavailable' || row.suspended)) { await mobileDurableOutbox.remove(row); return; }
     if (action === 'retry' && row.chat?.shareToMain?.state === 'failed' && !row.suspended) {
       await mobileDurableOutbox.update(row, { chat: { ...row.chat, shareToMain: { ...row.chat.shareToMain, state: 'pending', error: undefined } } }); return;
     }
     if (action === 'cancel') {
-      if (row.enqueueStarted || row.state === 'sending') throw new Error('MESSAGE_ALREADY_SENDING');
+      if (row.chat?.messageId || row.enqueueStarted || row.state === 'sending') throw new Error('MESSAGE_ALREADY_SENDING');
       const owner = getMobileAuthOwner();
       const cancelled = await mobileDurableOutbox.cancelPending(row, current => {
         if (!isMobileAuthOwnerCurrent(owner) || owner.accountKey !== current.accountId) throw new Error('OWNER_CHANGED');
@@ -1612,6 +1621,9 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     const title = !threadRootId && typeof input.title === 'string' && input.title.trim() ? input.title : undefined;
     const readyAttachments = (input.attachments as RemoteSerializedAttachment[] | undefined) ?? [];
     const pendingUploads = (input.pendingUploads as PreparedOutboxAttachment[] | undefined) ?? [];
+    if (pendingUploads.some(({ source }) => source.size > CHAT_ATTACHMENT_MAX_BYTES)) {
+      throw new Error('ATTACHMENT_TOO_LARGE');
+    }
     const onUploadsCommitted = input.onUploadsCommitted as ((adopt?: MobileAttachmentHandoffReleaseOptions['adopt']) => void) | undefined;
     const sendInput = {
       ...(latest.page.snapshot.room.kind === 'direct' ? { conversationKind: 'direct' as const } : {}),
@@ -1712,7 +1724,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     } catch (error) {
       if (valid() && generation === accessGeneration.current && chatAccessLost(error)) loseAccess();
       if (error instanceof Error && error.message === 'ATTACHMENT_TOO_LARGE') {
-        throw new Error(t('groupChat.server.attachmentTooLarge', { size: 100 }));
+        throw new Error(t('groupChat.errors.attachmentTooLarge'));
       }
       if (error instanceof Error && error.message === 'ATTACHMENT_UNAVAILABLE') throw new Error(t('composer.upload.noFileRead'));
       if (error instanceof Error && error.message === 'UPLOAD_CANCELLED') throw new Error(t('composer.upload.cancelled'));

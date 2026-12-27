@@ -10,6 +10,8 @@ import {
 import type { ChatRequest } from './chatServerClient';
 import { chatHttpsUrl, chatId } from './chatServerClient';
 
+export const CHAT_ATTACHMENT_MAX_BYTES = 100 * 1024 ** 2;
+
 export interface ChatUploadPendingTransfer {
   transferId: string;
   kind: 'chat';
@@ -50,12 +52,15 @@ export function createChatServerUpload(deps: {
     };
     check();
     if (!Number.isSafeInteger(candidate.size) || candidate.size <= 0) throw new Error('ATTACHMENT_UNAVAILABLE');
-    if (candidate.size > 100 * 1024 * 1024) throw new Error('ATTACHMENT_TOO_LARGE');
+    if (candidate.size > CHAT_ATTACHMENT_MAX_BYTES) throw new Error('ATTACHMENT_TOO_LARGE');
     const room = chatId(roomId);
     const type = effectiveUploadMimeType(candidate.mimeType);
+    const post = <T>(path: string, body: unknown) => signal
+      ? deps.request<T>(path, 'POST', body, undefined, signal)
+      : deps.request<T>(path, 'POST', body);
     const seal = async (id: string): Promise<RemoteSerializedAttachment> => {
       check();
-      await deps.request(`/conversations/${room}/media/${id}/complete`, 'POST', { operationId: `seal:${id}` });
+      await post(`/conversations/${room}/media/${id}/complete`, { operationId: `seal:${id}` });
       check();
       return {
         id,
@@ -97,7 +102,7 @@ export function createChatServerUpload(deps: {
     }
 
     check();
-    const upload = await deps.request<{ id: string; uploadUrl: string }>(`/conversations/${room}/media`, 'POST', {
+    const upload = await post<{ id: string; uploadUrl: string }>(`/conversations/${room}/media`, {
       operationId: `media:${deps.operationId()}`, name: candidate.name, type, size: candidate.size,
     });
     check();

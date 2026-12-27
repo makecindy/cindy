@@ -2947,6 +2947,24 @@ describe('group composer', () => {
 });
 
 describe('group attachments', () => {
+  it.each(['ios', 'android'] as const)('keeps a caption editable when a video exceeds the chat limit (%s)', async os => {
+    h.platform.OS = os;
+    h.chat.server = true;
+    await render(group({ serverBacked: true, supportsAttachments: true }));
+    await act(async () => {
+      h.row.onFocus();
+      h.row.onChangeText('keep my caption');
+      h.local.setPending([{ localId: 'movie', kind: 'file', name: 'movie.mp4', size: 225 * 1024 ** 2 }]);
+    });
+    await click('botGroup.composer.send');
+    expect(h.alert.mock.lastCall?.[0]).toBe('groupChat.errors.attachmentTooLarge');
+    expect(h.row.value).toBe('keep my caption');
+    expect(h.chat.act).not.toHaveBeenCalled();
+    await act(async () => h.local.setPending([]));
+    await click('botGroup.composer.send');
+    expect(h.chat.act).toHaveBeenCalledExactlyOnceWith('send', expect.objectContaining({ text: 'keep my caption' }));
+  });
+
   const uploaded = (id: string, name: string, category: 'image' | 'pdf' = 'image') => ({
     id, name, path: `cindy-peer-attach://${id}`, ext: category === 'image' ? '.jpg' : '.pdf', size: 10, category,
     mimeType: category === 'image' ? 'image/jpeg' : 'application/pdf', ...(category === 'image' ? { url: `cindy-peer-attach://${id}` } : {}),
@@ -7202,6 +7220,30 @@ it.each([20, 40])('interleaves concurrent work and keeps another requester read-
   expect((timelineAt > 30 ? later.compareDocumentPosition(work[1]!) : work[1]!.compareDocumentPosition(later)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(work[0]!.querySelector('[data-testid="botGroup.work.stop"]')).not.toBeNull();
   expect(work[1]!.querySelector('[data-testid="botGroup.work.stop"]')).toBeNull();
+});
+
+it('distinguishes a local upload from a receipt outside the chat page', async () => {
+  h.chat.server = true;
+  h.chat.pendingAction = vi.fn(async () => {});
+  const row = { item: { clientId: 'video', attachmentSlots: [null] }, createdAt: 10, state: 'queued',
+    uploads: [{ slot: 0, name: 'movie.mp4', kind: 'file', mimeType: 'video/mp4', size: 42 }],
+    chat: { after: 1, input: { text: 'caption', mentions: { all: false, botIds: [] } } } };
+  h.chat.pending = [row];
+  const data = group({ serverBacked: true, messages: [] });
+  await render(data, 'ready', undefined, '');
+  const status = () => byId('botGroup.pending.video')!.textContent;
+  expect(status()).toContain('message.queue.uploadingAttachments');
+  expect(status()).toContain('message.queue.cancelSend');
+  h.chat.pending = [{ ...row, state: 'failed', error: 'ATTACHMENT_TOO_LARGE' }];
+  await render(data, 'ready', undefined, '');
+  expect(status()).toContain('groupChat.errors.attachmentTooLarge');
+  expect(status()).not.toContain('message.queue.retry');
+  h.chat.pending = [{ ...row, state: 'confirming', enqueueStarted: true, chat: { ...row.chat, messageId: 'receipt' } }];
+  await render(data, 'ready', undefined, '');
+  expect(status()).toContain('message.queue.sent');
+  expect(status()).not.toContain('message.queue.cancelSend');
+  await click('botGroup.pending.dismiss.video');
+  expect(h.chat.pendingAction).toHaveBeenCalledExactlyOnceWith('video', 'dismiss-receipt');
 });
 
 it('distinguishes a lost receipt from a refusal and locates the send that blocks later messages', async () => {

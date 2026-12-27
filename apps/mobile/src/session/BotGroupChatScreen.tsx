@@ -14,6 +14,7 @@ import { useGroupPersonalMask } from './useGroupPersonalMask';
 import { mobileDebugEnabled, mobileDebugLog } from '@/debug/mobileDebugLog';
 import { RenderDiagnosticBoundary } from '@/debug/renderErrorBoundary';
 import { hasActiveNativeModal, useHasActiveNativeModal } from './nativeModalPresentation';
+import { confirmCancelUpload } from './confirmCancelUpload';
 import { presentNativeInformationalAlert } from './nativeInformationalAlert';
 import { createGroupMentionDismissals, groupMentionRevealDelta, hasReadableGroupMention, GROUP_MENTION_HINT_MS, GROUP_MENTION_READ_MS } from '@cindy/maker-shared/botGroupMentions';
 import { GroupMaskAvatar, GroupMaskStatus, GroupMaskSettingsSheet, GroupMaskCatchupSheet } from './GroupMaskControls';
@@ -23,7 +24,7 @@ import { BotGroupTopicImageShare } from './BotGroupTopicImageShare';
 import { ShareMessageCheckbox } from './ShareMessageCheckbox';
 import { ShareSelectAllButton } from './ShareSelectAllButton';
 import { shareSelectionStore, useShareSelectionActive, useShareSelectionRevision } from './shareSelectionStore';
-import { pendingChatMessage } from '@/chat/chatOutbox';
+import { pendingChatMessage, type ChatPendingAction } from '@/chat/chatOutbox';
 import { useDelayedConnectionNotice } from '@/components/ConnectionNoticeOverlay';
 import { ErrorNotice, ErrorNoticeAction } from '@/components/ErrorNotice';
 import type { DurableOutboxRecord } from './durableOutbox';
@@ -1390,9 +1391,16 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   const shareImage = useCallback((id: string) => {
     Keyboard.dismiss(); shareSelectionStore.enter(shareScope, id);
   }, [shareScope]);
-  const pendingAction = useCallback((id: string, action: 'retry' | 'cancel' | 'dismiss-share') => {
-    void chat.pendingAction?.(id, action).catch(error => report(error, 'groupChat.composer.sendFailed'));
-  }, [chat.pendingAction, report]);
+  const pendingAction = useCallback((id: string, action: ChatPendingAction) => {
+    const perform = () => {
+      void chat.pendingAction?.(id, action).catch(error => report(error, 'groupChat.composer.sendFailed'));
+    };
+    const row = action === 'cancel' ? chat.pending.find(entry => entry.item.clientId === id) : undefined;
+    const caption = row?.chat?.input.text;
+    if (row?.uploads?.length && caption?.trim()) {
+      confirmCancelUpload(t, caption, () => hideScope.current === currentHideScope && focusedRef.current, perform);
+    } else perform();
+  }, [chat.pendingAction, chat.pending, currentHideScope, report, t]);
   const updateDraftQuote = useCallback((quote: BotGroupQuoteView | null) => {
     setReplyTo(quote);
   }, []);
@@ -2715,7 +2723,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
   workRows?: BotGroupWorkRow[];
   pending?: readonly DurableOutboxRecord[];
   pendingBlocker?: { clientId: string; threadRootId?: string };
-  onPendingAction?: (id: string, action: 'retry' | 'cancel' | 'dismiss-share') => void;
+  onPendingAction?: (id: string, action: ChatPendingAction) => void;
   deviceId: string;
   online: boolean;
   identityFor: BotGroupIdentityLookup;
@@ -2946,8 +2954,12 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
       const stepStartedAt = stepSpeakers.length === 1 ? stepSpeakers[0].startedAt : undefined;
       const runningSince = stepStartedAt !== undefined && Number.isFinite(stepStartedAt) && stepStartedAt > 0 ? stepStartedAt : null;
       const queued = pendingById.get(message.id);
-      const blocker = queued?.state === 'queued' && !queued.chat?.messageId ? pendingBlocker : undefined;
+      const blocker = queued?.state === 'queued' && !queued.chat?.messageId && queued.item.clientId !== pendingBlocker?.clientId
+        ? pendingBlocker : undefined;
+      const tooLarge = queued?.state === 'failed' && !queued.enqueueStarted && queued.error === 'ATTACHMENT_TOO_LARGE';
       const sameThread = blocker?.threadRootId === threadRootId;
+      const missingUploads = queued?.state === 'queued' && !queued.enqueueStarted
+        ? queued.uploads?.filter(upload => !queued.item.attachmentSlots[upload.slot]).length ?? 0 : 0;
       const timelineMark = timelineMarks.get(message.id);
       const dateDivider = timelineMark?.dateDivider ?? null;
       const inlineDate = timelineMark?.inlineDate ?? false;
@@ -3161,22 +3173,35 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
         </ShareMessageCheckbox> : selectableContent}
         {isRoot ? threadBoundary : null}
         {queued ? <View style={styles.pendingRow} testID={`botGroup.pending.${queued.item.clientId}`}>
-          {blocker ? <>
-            {!sameThread && <Text style={styles.pendingText}>{t('message.queue.waitingForPrevious')}</Text>}
-            <MainWindowActionButton density="compact" action={{
-              testID: `botGroup.pending.locate.${queued.item.clientId}`,
-              label: t(sameThread ? 'message.queue.waitingForPrevious' : blocker.threadRootId ? 'groupChat.thread.open' : 'groupChat.thread.showInGroup'),
-              onPress: () => {
-                const target = `local:${blocker.clientId}`;
-                if (sameThread) onLocateMessage?.(target);
-                else if (blocker.threadRootId) onOpenTopic?.(blocker.threadRootId, target);
-                else onRevealShare?.(target);
-              },
-            }} />
-          </> : <Text style={styles.pendingText}>{t(queued.state !== 'failed' ? 'message.queue.queued'
-            : queued.enqueueStarted && !queued.chat?.messageId ? 'message.queue.deliveryUnconfirmed' : 'message.queue.notSent')}</Text>}
-          {queued.state === 'failed' && !queued.suspended ? <MainWindowActionButton density="compact" action={{ label: t('message.queue.retry'), onPress: () => onPendingAction?.(queued.item.clientId, 'retry') }} /> : null}
-          {!queued.enqueueStarted && queued.state !== 'sending' ? <MainWindowActionButton density="compact" action={{ label: t('message.queue.cancelSend'), onPress: () => onPendingAction?.(queued.item.clientId, 'cancel') }} /> : null}
+          {queued.chat?.messageId ? <>
+            <Text style={styles.pendingText}>{t('message.queue.sent')}</Text>
+            {!queued.chat.shareToMain && <MainWindowActionButton density="compact" action={{
+              testID: `botGroup.pending.dismiss.${queued.item.clientId}`,
+              label: t('message.queue.hideLocalReceipt'),
+              onPress: () => onPendingAction?.(queued.item.clientId, 'dismiss-receipt'),
+            }} />}
+          </> : <>
+            {blocker ? <>
+              {!sameThread && <Text style={styles.pendingText}>{t('message.queue.waitingForPrevious')}</Text>}
+              <MainWindowActionButton density="compact" action={{
+                testID: `botGroup.pending.locate.${queued.item.clientId}`,
+                label: t(sameThread ? 'message.queue.waitingForPrevious' : blocker.threadRootId ? 'groupChat.thread.open' : 'groupChat.thread.showInGroup'),
+                onPress: () => {
+                  const target = `local:${blocker.clientId}`;
+                  if (sameThread) onLocateMessage?.(target);
+                  else if (blocker.threadRootId) onOpenTopic?.(blocker.threadRootId, target);
+                  else onRevealShare?.(target);
+                },
+              }} />
+            </> : tooLarge ? <Text style={styles.pendingText}>{t('groupChat.errors.attachmentTooLarge')}</Text>
+              : missingUploads > 0 ? <Text style={styles.pendingText}>{online ? t('message.queue.uploadingAttachments', {
+                uploaded: queued.uploads.length - missingUploads, total: queued.uploads.length,
+              }) : t('message.queue.waitingForNetwork')}</Text>
+              : <Text style={styles.pendingText}>{t(queued.enqueueStarted && queued.state !== 'sending' ? 'message.queue.deliveryUnconfirmed'
+                : queued.state === 'failed' ? 'message.queue.notSent' : 'message.queue.queued')}</Text>}
+            {queued.state === 'failed' && !queued.suspended && !tooLarge ? <MainWindowActionButton density="compact" action={{ label: t('message.queue.retry'), onPress: () => onPendingAction?.(queued.item.clientId, 'retry') }} /> : null}
+            {!queued.enqueueStarted && queued.state !== 'sending' ? <MainWindowActionButton density="compact" action={{ label: t('message.queue.cancelSend'), onPress: () => onPendingAction?.(queued.item.clientId, 'cancel') }} /> : null}
+          </>}
         </View> : null}
 
       </>;
@@ -3815,7 +3840,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   userQuote: { alignSelf: 'flex-start', maxWidth: '100%' },
   shareThreadHeader: { alignSelf: 'flex-start', maxWidth: '100%', marginBottom: spacing.xs },
   pendingRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', flexWrap: 'wrap', gap: spacing.sm },
-  pendingText: { color: colors.textTertiary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
+  pendingText: { color: colors.textTertiary, fontVariant: ['tabular-nums'], fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
   floatingHeader: { position: 'absolute', top: 0, left: 0, right: 0, zIndex: 10 },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: spacing.xl },
   unavailableHeader: { paddingHorizontal: spacing.lg, alignItems: 'flex-start' },

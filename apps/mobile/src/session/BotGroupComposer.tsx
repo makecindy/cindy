@@ -1,3 +1,4 @@
+import { CHAT_ATTACHMENT_MAX_BYTES } from '@/chat/chatServerUpload';
 import { useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useComposerResize } from './useComposerResize';
@@ -421,6 +422,10 @@ export function BotGroupComposer({
     const draftQuotes = selectionQuotes;
     const draftText = formatBotGroupSelectionQuotes(draftQuotes, draft.trim());
     if (!canSendDraft(draftText) || sendingRef.current) return;
+    if (supportsOutboxUploadHandoff && tray.pendingUploads.some(file => file.kind === 'file' && file.size > CHAT_ATTACHMENT_MAX_BYTES)) {
+      presentNativeInformationalAlert(t('groupChat.errors.attachmentTooLarge'));
+      return;
+    }
     const draftTitle = showTopicTitleControls ? titleRef.current : '';
     const draftComposerOpen = showTopicTitleControls && topicComposerOpenRef.current;
     const normalizedTitle = showTopicTitleControls ? normalizeBotGroupTopicTitle(draftTitle) : null;

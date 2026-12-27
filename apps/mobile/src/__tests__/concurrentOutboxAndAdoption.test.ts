@@ -81,6 +81,61 @@ afterEach(() => {
 });
 
 describe('concurrent outbox uploads and in-flight pre-upload adoption', () => {
+  it.each(['cancel', 'retry'])('keeps a 225 MiB task video and its follow-up in order through reconnect and %s', async action => {
+    const storage = memoryStorage();
+    const store = createDurableOutbox(storage);
+    await store.activate('alice:cn');
+    const file = { ...makeUpload(0, 'movie.mp4'), kind: 'file' as const, fileName: 'slot-0.mp4',
+      mimeType: 'video/mp4', size: 225 * 1024 ** 2 };
+    for (const clientId of ['video', 'next']) {
+      const video = clientId === 'video';
+      await store.add({
+        version: 1, accountId: 'alice:cn', deviceId: 'pc', createdAt: 1, state: 'queued',
+        enqueueStarted: false, uploads: video ? [file] : [],
+        item: buildOutboxItem({ clientId, sessionId: 'task', text: video ? 'caption' : 'next',
+          permissionModeAtSend: 'default', readyAttachments: [],
+          claimedUploads: video ? [{ localId: 'movie', kind: 'file', name: file.name, failed: false }] : [] }),
+      });
+    }
+    const sent: string[] = [];
+    let online = false;
+    const upload = vi.fn(async () => {
+      if (!online) throw new Error('offline');
+      return { ...makeAttachment('uploaded', file.name), ...file, category: 'file' as const, ext: '.mp4' };
+    });
+    const delivery = createDurableOutboxDelivery({
+      store, isCurrent: () => true, canRun: () => true, upload,
+      projection: async () => ({ ...EMPTY_INPUT_PROJECTION, sessionId: 'task', inputDeliveryVersion: 1 }),
+      session: async () => ({ id: 'task', status: 'active' }),
+      prepare: async r => ({ clientId: r.item.clientId } as QueuedRemoteMessage),
+      enqueue: async r => {
+        sent.push(r.item.text);
+        return { ...EMPTY_INPUT_PROJECTION, sessionId: 'task', inputDeliveryVersion: 1,
+          deliveryReceipts: [{ clientId: r.item.clientId, state: 'accepted' }] };
+      },
+      cancel: async () => true, history: async () => false, bindProjection: () => () => undefined,
+      cleanup: async () => {}, discardUploads: () => {}, retryable: () => true,
+      describe: String, confirmationMessage: 'confirm', clearedMessage: 'cleared',
+    });
+    await delivery.run();
+    expect(upload).toHaveBeenCalledOnce();
+    expect(sent).toEqual([]);
+    await store.activate('');
+    await store.activate('alice:cn');
+    const first = store.getSnapshot()[0]!;
+    expect(first.item.text).toBe('caption');
+    if (action === 'cancel') {
+      await store.update(first, { state: 'host-owned', cleanupOutcome: 'cancelled', cancelRequested: true });
+    }
+    online = true;
+    delivery.wake();
+    await delivery.run();
+    await delivery.run();
+    expect(sent).toEqual(action === 'cancel' ? ['next'] : ['caption', 'next']);
+    expect(upload).toHaveBeenCalledTimes(action === 'cancel' ? 1 : 2);
+    delivery.stop();
+  });
+
   it('uploads up to 3 durable outbox attachments concurrently and retains completed slots on partial failure', async () => {
     const store = createDurableOutbox(memoryStorage());
     await store.activate('alice:cn');

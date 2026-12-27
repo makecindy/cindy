@@ -27,6 +27,7 @@ const outbox = vi.hoisted(() => ({
   held: new Set<string>(), records: [] as DurableOutboxRecord[], update: vi.fn().mockResolvedValue(undefined),
   discardUnconfirmed: vi.fn(), alert: vi.fn(),
 }));
+vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn() }));
 vi.mock('react-native-reanimated', async () => ({
   default: { View: (await import('react-native')).View },
 }));
@@ -337,6 +338,17 @@ it('reveals the pending delivery explanation and drops it after acknowledgement'
   show({ ...awaiting, pendingDelivery: false }, 'a');
   expect(host.textContent).not.toContain('message.queue.pendingDelivery');
 });
+it('offers cancellation for an uploading video without selecting the bubble first', () => {
+  show({ actions: null, phase: 'uploading', queueIndex: null, attachmentCount: 1, fileCount: 1, fileNames: ['video.mp4'] });
+  expect(host.textContent).toContain('message.queue.uploadingAttachments');
+  const cancel = host.querySelector<HTMLElement>('[data-testid="pendingSend.outboxRemove.a"]');
+  expect(cancel).not.toBeNull();
+  act(() => cancel!.click());
+  expect(removeOutbox).toHaveBeenCalledExactlyOnceWith('a');
+  show({ actions: null, phase: 'uploading', queueIndex: null, canCancel: false });
+  expect(host.querySelector('[data-testid="pendingSend.outboxRemove.a"]')).toBeNull();
+});
+
 it('lets an in-flight local outbox message open its cancel action', () => {
   show({ actions: null, phase: 'sending', queueIndex: null });
   touch('Start'); touch('End'); flush();
@@ -668,6 +680,43 @@ it.each(['confirming', 'unconfirmed', 'requested'] as const)(
     }
   },
 );
+
+it.each(['copied', 'failed', 'switched'] as const)('only cancels a 225 MiB video after the requested caption copy succeeds (%s)', async result => {
+  const clipboard = await import('expo-clipboard');
+  const copy = vi.mocked(clipboard.setStringAsync);
+  if (result === 'failed') copy.mockRejectedValueOnce(new Error('unavailable'));
+  const record: DurableOutboxRecord = {
+    version: 1, accountId: 'test', deviceId: 'pc', createdAt: 1, state: 'queued', enqueueStarted: false,
+    uploads: [{ slot: 0, kind: 'file', size: 225 * 1024 ** 2, mimeType: 'video/mp4', name: 'movie.mp4', fileName: 'slot-0.mp4' }],
+    item: buildOutboxItem({ clientId: 'a', sessionId: 'task', text: 'my caption', readyAttachments: [],
+      claimedUploads: [{ localId: 'video', kind: 'file', name: 'movie.mp4', failed: false }], permissionModeAtSend: 'plan' }),
+  };
+  outbox.records = [record];
+  const alive = { current: 'task' };
+  let hooks!: ReturnType<typeof usePendingOutboxActions>;
+  function Harness() {
+    hooks = usePendingOutboxActions({
+      deviceId: 'pc', deviceName: 'Computer', sessionId: 'task', router: { push: vi.fn() },
+      outboxSessionAliveRef: alive, setError: vi.fn(), setQueueSelectedClientId: vi.fn(), t: i18n.t,
+    });
+    return null;
+  }
+  try {
+    act(() => root.render(<Harness />));
+    act(() => hooks.removeOutboxItem('a'));
+    expect(copy).not.toHaveBeenCalled();
+    if (result === 'switched') alive.current = 'other';
+    const buttons = outbox.alert.mock.calls[0]![2];
+    await act(async () => buttons[2].onPress());
+    if (result === 'switched') expect(copy).not.toHaveBeenCalled();
+    else expect(copy).toHaveBeenCalledExactlyOnceWith('my caption');
+    if (result === 'copied') expect(outbox.update).toHaveBeenCalledExactlyOnceWith(record,
+      expect.objectContaining({ cleanupOutcome: 'cancelled', cancelRequested: true }));
+    else expect(outbox.update).not.toHaveBeenCalled();
+  } finally {
+    outbox.records = [];
+  }
+});
 
 it('clears suspension when deleting a sent outbox record', async () => {
   const sent: DurableOutboxRecord = {

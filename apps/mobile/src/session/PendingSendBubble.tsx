@@ -714,7 +714,7 @@ export function PendingSendBubble({
             ) : null}
           </View>
           </CompanionFadeIn>
-        ) : !failed && selected && outbox && item.canCancel !== false ? (
+        ) : !failed && (uploadsPending || selected) && outbox && item.canCancel !== false ? (
           <View style={styles.statusActions} testID={`pendingSend.outboxActions.${item.clientId}`}>
             <StatusAction busy={actions.busy} label={t('message.queue.cancel')}
               onPress={() => actions.onRemoveOutbox(item.clientId)} testID={`pendingSend.outboxRemove.${item.clientId}`} />

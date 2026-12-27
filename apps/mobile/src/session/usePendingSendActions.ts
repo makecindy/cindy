@@ -3,6 +3,8 @@ import { Alert } from 'react-native';
 import type { useRouter } from 'expo-router';
 import type { TFunction } from 'i18next';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
+import { stripChatQuoteMarkerLines } from '@cindy/maker-shared/chat-quotes';
+import { confirmCancelUpload } from './confirmCancelUpload';
 import { editedMaintenanceDraft } from './maintenanceOutboxDraft';
 import { formatRemoteError, humanizeRemoteError } from '@/device-link/remoteStatus';
 import { getCurrentMobileOutboxRecords, holdDurableOutboxCreation, isDurableOutboxCreationHeld, mobileDurableOutbox } from './mobileDurableOutbox';
@@ -192,6 +194,13 @@ export function usePendingOutboxActions({
       if (confirmation) {
         confirmRemove();
         return;
+      }
+      if (!uncreatedSession && !unconfirmed && isDurableOutboxUnsent(candidate) && candidate.uploads.length) {
+        const caption = candidate.item.quotesEncoded ? stripChatQuoteMarkerLines(candidate.item.text) : candidate.item.text;
+        if (caption.trim()) {
+          confirmCancelUpload(t, caption, isCurrentScreen, confirmRemove);
+          return;
+        }
       }
       Alert.alert(
         t(uncreatedSession ? 'session.menu.deleteConfirmTitle' : 'session.outbox.deleteConfirmTitle'),
