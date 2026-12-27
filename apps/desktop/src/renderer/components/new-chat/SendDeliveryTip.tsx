@@ -77,6 +77,7 @@ export function SendDeliveryTip({
     deliveryModes.find((mode) => mode !== defaultMode && mode !== alternateMode) ?? 'auto';
   const cycleNextDefault = (mode: ComposerFollowUpBehavior): ComposerFollowUpBehavior =>
     mode === 'auto' ? 'queue' : mode === 'queue' ? 'steer' : 'auto';
+  const nextDefaultMode = cycleNextDefault(defaultMode);
 
   const focusMode = defaultMode === disabledMode ? alternateMode : defaultMode;
 
@@ -341,7 +342,8 @@ export function SendDeliveryTip({
   };
 
   const renderRow = (mode: ComposerFollowUpBehavior, row: Row) => {
-    const noteShown = row === 'alternate' ? swapPreview : row === 'default' ? nowDefault : false;
+    const swapTarget = swapPreview && mode === nextDefaultMode;
+    const noteShown = swapTarget || (row === 'default' && nowDefault);
     const keys = keysOf(row);
     return (
       <button
@@ -372,7 +374,7 @@ export function SendDeliveryTip({
             {t(`newChat.sendDelivery.${mode}Hint`)}
           </span>
           <span data-layer="note" aria-hidden>
-            {t(row === 'alternate' ? 'newChat.sendDelivery.setDefault' : 'newChat.sendDelivery.nowDefault')}
+            {t(swapTarget ? 'newChat.sendDelivery.setDefault' : 'newChat.sendDelivery.nowDefault')}
           </span>
         </span>
         {keys && (
@@ -447,9 +449,9 @@ export function SendDeliveryTip({
           className="send-delivery-swap"
           data-hot={swapPreview ? '' : undefined}
           aria-label={t(
-            cycleNextDefault(defaultMode) === 'steer'
+            nextDefaultMode === 'steer'
               ? 'newChat.sendDelivery.switchToSteer'
-              : cycleNextDefault(defaultMode) === 'auto'
+              : nextDefaultMode === 'auto'
                 ? 'newChat.sendDelivery.switchToAuto'
                 : 'newChat.sendDelivery.switchToQueue',
           )}

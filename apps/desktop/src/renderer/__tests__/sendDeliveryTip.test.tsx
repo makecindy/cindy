@@ -139,4 +139,25 @@ describe('SendDeliveryTip delivery highlight', () => {
     fireEvent.click(steerRow);
     expect(onSend).toHaveBeenCalledWith('steer');
   });
+
+  it.each([
+    ['auto', 'queue', 'newChat.sendDelivery.switchToQueue'],
+    ['queue', 'steer', 'newChat.sendDelivery.switchToSteer'],
+    ['steer', 'auto', 'newChat.sendDelivery.switchToAuto'],
+  ] as const)(
+    'previews and switches to the actual next default from %s',
+    (defaultMode, nextDefault, switchLabel) => {
+      const { onDefaultChange } = renderTip({ defaultMode });
+      const swap = screen.getByRole('menuitem', { name: switchLabel });
+      fireEvent.pointerEnter(swap, { pointerType: 'mouse' });
+
+      const noted = renderedRows().filter((row) => row.dataset.note !== undefined);
+      expect(noted.map((row) => row.dataset.mode)).toEqual([nextDefault]);
+      expect(noted[0]!.querySelector('[data-layer="note"]')?.textContent)
+        .toBe('newChat.sendDelivery.setDefault');
+
+      fireEvent.click(swap);
+      expect(onDefaultChange).toHaveBeenCalledWith(nextDefault);
+    },
+  );
 });

@@ -15784,6 +15784,33 @@ describe('AgentInputCoordinator steer transaction', () => {
     expect(latestProjection(h.projections).pendingQueue).toEqual([]);
   });
 
+  it('auto-steer with deferDrain keeps an idle admission from draining before the snapshot flush settles', async () => {
+    const persistence = deferred<void>();
+    const h = createHarness({ awaitQueuePersistence: () => persistence.promise });
+    h.setAgentKind('codex');
+    const sid = 'auto-steer-durable-idle-flush';
+    const item = { ...makeItem('q-auto-durable-idle', 'durable idle flush'), durableDelivery: true as const };
+
+    const pending = h.coordinator.enqueueAutoSteer(sid, item, { deferDrain: true });
+    await flush();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(h.coordinator.getProjection(sid)).toMatchObject({
+      queueInteractionLocks: [`durable-input:${item.clientId}`],
+      pendingQueue: [{ clientId: item.clientId }],
+    });
+
+    const rejected = expect(pending).rejects.toThrow('snapshot unavailable');
+    persistence.reject(new Error('snapshot unavailable'));
+    await rejected;
+    await flush();
+
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(h.coordinator.getProjection(sid)).toMatchObject({
+      queueInteractionLocks: [],
+      pendingQueue: [],
+    });
+  });
+
   it('auto-steer with deferDrain persists an unconfirmed receipt before steering a durable input', async () => {
     const receiptBlocked = deferred<void>();
     const receiptRelease = deferred<void>();
@@ -16194,6 +16221,60 @@ describe('AgentInputCoordinator steer transaction', () => {
     await flush();
     expect(h.steerToAgent).toHaveBeenCalledTimes(1);
     expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+  });
+
+  it('INPUT_ENQUEUE durable autoSteer does not drain an idle admission before the snapshot flush settles', async () => {
+    const persistence = deferred<void>();
+    const admissionEntered = deferred<void>();
+    const h = createHarness({
+      awaitQueuePersistence: () => {
+        admissionEntered.resolve();
+        return persistence.promise;
+      },
+    });
+    const sid = 'ipc-auto-idle-flush';
+    const cleanupBefore = vi.fn(async () => {});
+    const cleanupLocal = vi.fn(async () => {});
+    const materializedParts = [{ refs: ['xdt-image://cache/idle.png', '/tmp/cindy/idle.png'], cleanup: cleanupLocal }];
+    const materialize = vi.fn(async (_sid: string, queued: AgentInputQueuedMessage) => ({
+      item: queued,
+      cleanupAfterAcceptance: vi.fn(),
+      cleanupBeforeAcceptance: cleanupBefore,
+      cleanupLocalMaterialization: cleanupLocal,
+      materializedParts,
+    }));
+    const registerOwner = vi.fn(() => 'owner-1');
+    const activateCurrentOwner = vi.fn();
+    const discardOwner = vi.fn(async () => {});
+    const markDurable = vi.fn();
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, {
+      materializeQueuedOssAttachmentsDeferred: materialize,
+      registerQueuedAttachmentOwnership: registerOwner,
+      discardSpecificQueuedAttachmentOwnership: discardOwner,
+      markQueuedAttachmentDurableAfterSnapshot: markDurable,
+      queuedAttachmentOwnership: { activateCurrentOwner },
+    });
+    h.setAgentKind('codex');
+    const item = { ...makeItem('ipc-auto-idle-flush-item', 'durable idle admission'), durableDelivery: true as const };
+
+    const pending = enqueue({}, sid, item, { autoSteer: true });
+    await admissionEntered.promise;
+    await flush();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(h.coordinator.getProjection(sid).pendingQueue.map((row) => row.clientId)).toEqual([item.clientId]);
+    expect(cleanupBefore).not.toHaveBeenCalled();
+
+    const rejected = expect(pending).rejects.toThrow('snapshot unavailable');
+    persistence.reject(new Error('snapshot unavailable'));
+    await rejected;
+    await flush();
+
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    expect(cleanupBefore).toHaveBeenCalledOnce();
+    expect(activateCurrentOwner).not.toHaveBeenCalled();
+    expect(discardOwner).toHaveBeenCalledWith(sid, item.clientId, 'owner-1');
+    expect(markDurable).not.toHaveBeenCalled();
   });
 
   it('INPUT_ENQUEUE autoSteer reports an overlapping duplicate before activating its attachment owner', async () => {

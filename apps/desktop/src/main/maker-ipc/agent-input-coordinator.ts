@@ -2587,6 +2587,8 @@ export class AgentInputCoordinator {
             : 'queued',
         };
       }
+      const lock = `durable-input:${item.clientId}`;
+      this.setInteractionLock(sessionId, lock, true);
       try {
         await this.deps.awaitQueuePersistence?.(sessionId);
       } catch (error) {
@@ -2595,6 +2597,8 @@ export class AgentInputCoordinator {
           this.removeQueuedInput(sessionId, item.clientId, true);
         }
         throw error;
+      } finally {
+        if (this.states.get(sessionId) === state) this.setInteractionLock(sessionId, lock, false);
       }
       if (!isSameInputBoundary()) {
         return { projection: this.getProjection(sessionId), delivery: 'queued' };
