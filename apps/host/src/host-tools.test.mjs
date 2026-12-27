@@ -873,6 +873,33 @@ test('host tool service enforces send_to_session create circuit breaker for conc
   assert.equal(calls, 4);
 });
 
+test('Node Host task history discovery distinguishes read-only history from task dispatch and queue control', async t => {
+  const confirmations = createHostConfirmations({ current: () => true });
+  const service = createHostToolService({
+    profileDir: '/fixture', ownerId: 'owner', current: () => true,
+    owner: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }),
+    getGhost: () => null, getSession: () => undefined, confirmations, t: key => key,
+    historyDeviceLink: () => null, groupTasks: () => assert.fail('unexpected dispatch'),
+  });
+  const helper = service.providers.find(p => p.name === 'cindy_helper');
+  const server = helper.toClaudeSdkConfig({ agentKind: 'claude-code', workingDir: '' }).instance;
+  const client = new Client({ name: 'host-tools-test', version: '0.0.0' });
+  const [clientTx, serverTx] = InMemoryTransport.createLinkedPair();
+  t.after(async () => {
+    await Promise.all([client.close(), server.close()]);
+    service.close();
+    confirmations.close();
+  });
+  await Promise.all([client.connect(clientTx), server.connect(serverTx)]);
+  const list = async args => JSON.parse((await client.callTool({ name: 'list_tools', arguments: args })).content[0].text);
+  const { categories } = await list({});
+  const history = categories.find(c => c.name === 'history').description;
+  assert.match(history, /device=all/);
+  assert.doesNotMatch(history, /输入队列（list_session_queue）可跨电脑/);
+  assert.match((await list({ name: 'list_sessions' })).tool.description, /list_history_devices/);
+  assert.match((await list({ name: 'send_to_session' })).tool.description, /当前宿主尚不支持作为发起端/);
+});
+
 test('Node Host missing cross-device dependencies return initiator diagnostics, not peer upgrade guidance', async t => {
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-tools-diagnostics-'));
   const sqlite = new Database(':memory:');

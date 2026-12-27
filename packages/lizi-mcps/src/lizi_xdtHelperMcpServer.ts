@@ -206,7 +206,10 @@ const DEFAULT_ENTRY_TOOLS: readonly Tool[] = [
 
 const CATEGORY_ENUM = ['cindy', 'auth', 'control', 'history', 'feedback', 'handoff', 'skills', 'app_update', 'bots', 'github', 'settings', 'terminal', 'files', 'storage', 'discovery', 'usage', 'groups'] as const;
 
-const describeHistoryCategory = (supportsRemote: boolean) => [
+const describeHistoryCategory = (supportsRemote: boolean, historyOnly = false) => historyOnly ? [
+  '用 list_history_devices 查看电脑和可用状态。list_sessions、list_tasks 和 search_chat_history 可传 device=all 或指定 device。',
+  '用 get_chat_history 读取 deviceId::sessionId 对应的聊天记录。省略设备时默认查询本机。输入队列仅支持本机。',
+].join('') : [
   '按话题查找跨渠道聊天，支持伙伴归属（teammate_id）、最近活动时间与真实来源；',
   '不要默认限制当前工作目录或创建日期。',
   'list_tasks 查看收件箱待处理 / 进行中 / 需关注 / 稍后处理视图及实时状态（可按 teammate_id 查指定伙伴' + (supportsRemote ? '，可跨电脑 device=all' : '') + '）；',
@@ -338,6 +341,7 @@ function registerListToolsEntry(
   sessionCtx: XdtHelperMcpSessionCtx,
   sendToSessionScope: string,
   localOnlyNotes: Partial<Record<string, string>>,
+  historyDescription: string,
 ): void {
   const { registry, discoverySurface: allowedSurface, taskOptions } = shared.core;
   server.registerTool(
@@ -412,7 +416,7 @@ function registerListToolsEntry(
                 name: c,
                 tool_count: counts[c] ?? 0,
                 description: (c === 'handoff' ? `给已有任务发消息（含伙伴主对话，${sendToSessionScope}）。` : '') + (localOnlyNotes[c] ?? '') +
-                  (c === 'history' && localOnlyNotes.history ? describeHistoryCategory(false) : HELPER_CATEGORY_DESCRIPTIONS[c]),
+                  (c === 'history' ? historyDescription : HELPER_CATEGORY_DESCRIPTIONS[c]),
               })),
               hint: '用 list_tools({category}) 查看某类目下的工具列表',
             }),
@@ -1273,7 +1277,10 @@ export function createXdtHelperMcpServer(
     });
   const sendToSessionScope = sessionDeliveryScope(!!deps.sendToRemoteSession, !!deps.sendToSharedTask);
   const sendToSession = shared.sendToSession;
-  registerListToolsEntry(server, shared, sessionCtx, sendToSessionScope, helperLocalOnlyNotes(deps));
+  const historyOnly = !!deps.history?.remote && !deps.history.taskDigest &&
+    (!deps.sessionQueue || deps.sessionQueue.crossDeviceAvailable === false);
+  registerListToolsEntry(server, shared, sessionCtx, sendToSessionScope, helperLocalOnlyNotes(deps),
+    describeHistoryCategory(!!deps.history?.remote, historyOnly));
   registerCallToolEntry(server, scopedCall);
 
   const pi = sessionCtx.agentKind === 'pi';

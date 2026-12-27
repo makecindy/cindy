@@ -113,6 +113,9 @@ import { createRemoteControlAccess } from '../../desktop/src/main/device-link/re
 import * as botBoundary from '../../desktop/src/main/device-link/remoteBotSessionBoundary.ts';
 import * as sharedTaskDispatch from '../../desktop/src/main/device-link/sharedTaskDispatch.ts';
 import { registerSessionHandoffHandlers } from '../../desktop/src/main/maker-ipc/sessionHandoffCore.ts';
+import { bindHostProfileServices } from './agent/profile-services.ts';
+import { createHostConfirmations } from './host-confirmations.ts';
+import { createHostGroupTaskTool } from './agent/group-task-tool.ts';
 import { startClassicDeviceLinkRelay } from './test-support/classic-device-link-relay.mjs';
 
 const waitFor = async condition => {
@@ -334,6 +337,133 @@ test('a Host draft edit reaches every desktop window and linked controller only 
   await waitFor(() => windows.every(window => window.sent.length === 2) && remote.length === 2);
   assert.deepEqual(windows.map(texts), [['typed in window A', 'current account'], ['typed in window A', 'current account']]);
   assert.deepEqual(remote.map(payload => payload.draft.text), ['typed in window A', 'current account']);
+});
+
+test('Node Host task history discovers and queries an authorized online computer', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-history-'));
+  const ownerId = 'history-owner';
+  configureAppDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId });
+  const sqlite = new Database(':memory:');
+  sqlite.exec('CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  for (const table of [sessions, messages, botSessionLinks, botProfiles, orcaWorkers, orcaTeams, botDelegations,
+    taskTags, sessionTaskTags, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns, agentInputQueueSnapshots]) {
+    const columns = Object.values(getTableColumns(table)).map(col => `"${col.name}" ${col.getSQLType()}`);
+    sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${columns.join(',')})`);
+  }
+  sqlite.exec(`CREATE INDEX idx_messages_rewind_at ON messages(rewind_at);
+    CREATE VIRTUAL TABLE messages_fts USING fts5(message_id UNINDEXED, session_id UNINDEXED, role UNINDEXED, content);
+    CREATE VIEW messages_fts_rows AS SELECT rowid AS fts_rowid, message_id FROM messages_fts;
+    CREATE UNIQUE INDEX uniq_messages_session_client ON messages(session_id,client_id);
+    INSERT INTO messages_fts VALUES ('m','task','user','hello');
+    INSERT INTO sessions(id,title,source,status,agent_kind,model,working_dir,workspace_kind,created_at,updated_at)
+    VALUES ('task','History task','desktop','active','codex','fixture','/project','project',1,1);
+    INSERT INTO messages(id,session_id,role,content,created_at) VALUES ('m','task','user','hello',2)`);
+  const db = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) });
+  setCurrentDbClient(db, ownerId);
+  const calls = [];
+  const relay = await startClassicDeviceLinkRelay({
+    devices: ['host', 'peer'],
+    dropFrame(id, frame) {
+      if (id === 'host' && frame.kind === 'invoke' && frame.dst === 'peer') {
+        const wrapped = parseTransportPayload(frame.payload);
+        calls.push((wrapped ? JSON.parse(wrapped.data) : frame.payload).channel);
+      }
+      return false;
+    },
+  });
+  let enabled = true;
+  let blocked = false;
+  let afterDirectory = () => {};
+  const connect = id => {
+    const profileDir = path.join(profile, id);
+    fs.mkdirSync(profileDir);
+    return createHostDeviceLink({
+      profileDir, worktree: createHostWorktreeLifecycle(profileDir), version: 'test',
+      getWsUrl: () => relay.url, getToken: async () => 'synthetic-' + id, canRegister: () => true,
+      invoke: async () => ({ status: 200, body: {} }), subscribe: createEventHub().subscribe,
+      createWebSocket: (address, headers) => new WebSocket(address, { headers }),
+      readMachineStatus: () => assert.fail('History should not read machine status'),
+      listAccountDeviceViews: async () => {
+        afterDirectory();
+        return { devices: [
+          { deviceId: 'peer', name: 'Peer', platform: 'linux', online: true, remoteControlEnabled: enabled },
+        ] };
+      },
+    });
+  };
+  const host = connect('host');
+  const peer = connect('peer');
+  const confirmations = createHostConfirmations({ current: () => true });
+  const service = bindHostProfileServices({ profileHoldReason: () => null, profileHoldGeneration: () => 0 }).tools({
+    profileDir: profile, ownerId, owner: getActiveDataOwnerPushStamp, current: () => true,
+    isSessionCallerBlocked: () => blocked,
+    deviceId: () => 'host', historyDeviceLink: () => host, getGhost: () => null, getSession: () => undefined,
+    taskActions: { input: () => ({ key: 'owner', ownerInput: true, boundary: 'b1' }) },
+    groupTasks: createHostGroupTaskTool({ deviceId: () => 'host', activeInput: () => assert.fail('unexpected local send') }),
+    confirmations, t: key => key,
+  });
+  const helper = service.providers.find(p => p.name === 'cindy_helper');
+  const agent = helper.toHostTools({ agentKind: 'codex', workingDir: profile, sessionId: 'task' });
+  const call = async (tool, args) => JSON.parse((await agent.call(tool, args)).content[0].text);
+  t.after(async () => {
+    await agent.close();
+    service.close();
+    confirmations.close();
+    await host.stop();
+    await peer.stop();
+    await relay.close();
+    clearCurrentDbClient(db);
+    sqlite.close();
+    commitVolatileAppSession('signed-out', null, true);
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  await host.setEnabled(true);
+  await peer.setEnabled(true);
+  await waitFor(() => host.state().status === 'online' && peer.state().status === 'online');
+  const local = await call('list_sessions', {});
+  assert.deepEqual(local.sessions?.map(row => row.id), ['task'], JSON.stringify(local));
+  const devices = await call('list_history_devices', {});
+  const sessionsResult = await call('list_sessions', { device: 'peer' });
+  const chat = await call('get_chat_history', { session_ids: ['peer::task'] });
+  for (const args of [{ target_session_id: 'peer::task' }, { device: 'peer' }]) {
+    const send = await call('send_to_session', { ...args, message: 'hello' });
+    assert.equal(send.errorCode, 'REMOTE_UNSUPPORTED');
+    assert.match(send.data.hint, /当前宿主尚不支持作为发起端.*重连.*无效/);
+  }
+  assert.equal(devices.ok, true, JSON.stringify({ devices, sessionsResult, chat }));
+  assert.equal(devices.devices.find(d => d.deviceId === 'peer').available, true);
+  assert.deepEqual(sessionsResult.groups?.[0].sessions?.map(row => row.id), ['peer::task'], JSON.stringify(sessionsResult));
+  assert.equal(chat.messages?.[0].sessionId, 'peer::task', JSON.stringify(chat));
+  assert.deepEqual(calls.filter(c => [DL_HISTORY_QUERY_CHANNEL, DL_HISTORY_MESSAGES_CHANNEL, DL_SESSION_HANDOFF_CHANNEL].includes(c)),
+    [DL_HISTORY_QUERY_CHANNEL, DL_HISTORY_MESSAGES_CHANNEL]);
+  const all = await call('list_sessions', { device: 'all' });
+  assert.deepEqual(all.groups.map(group => group.sessions[0].id), ['task', 'peer::task']);
+  const search = await call('search_chat_history', { device: 'peer', query: 'hello' });
+  const inbox = await call('list_tasks', { device: 'peer', scope: 'all' });
+  assert.equal(search.groups[0].hits?.[0]?.sessionId, 'peer::task', JSON.stringify(search));
+  assert.equal(inbox.groups[0].tasks?.[0]?.id, 'peer::task', JSON.stringify(inbox));
+  enabled = false;
+  const denied = await call('list_sessions', { device: 'peer' });
+  assert.equal(denied.groups[0].errorCode, 'REMOTE_DISABLED');
+  assert.equal(calls.filter(c => c === DL_HISTORY_QUERY_CHANNEL).length, 4);
+  enabled = true;
+  blocked = true;
+  assert.equal((await call('list_history_devices', {})).errorCode, 'PERMISSION_DENIED');
+  assert.equal((await call('list_sessions', { device: 'peer' })).errorCode, 'PERMISSION_DENIED');
+  assert.equal((await call('get_chat_history', { session_ids: ['peer::task'] })).errorCode, 'REMOTE_ACCESS_REVOKED');
+  assert.equal(calls.filter(c => c === DL_HISTORY_MESSAGES_CHANNEL).length, 1);
+  blocked = false;
+  afterDirectory = () => { blocked = true; };
+  assert.equal((await call('list_sessions', { device: 'peer' })).ok, false);
+  assert.equal(calls.filter(c => c === DL_HISTORY_QUERY_CHANNEL).length, 4);
+  afterDirectory = () => {};
+  blocked = false;
+  await peer.revoke('host');
+  const revoked = await call('list_sessions', { device: 'peer' });
+  assert.equal(revoked.groups[0].ok, false);
+  assert.equal(revoked.groups[0].errorCode, 'REMOTE_ACCESS_REVOKED');
+  assert.equal(revoked.groups[0].sessions, undefined);
 });
 
 test('headless dispatcher serves multiple clients and enforces owner and per-device revocation', async t => {

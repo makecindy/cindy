@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { DeviceLinkError } from '@cindy/device-link';
 import { createHostProviderSettings, type HostProviderSettingsCommands } from '../assembly/provider-settings.js';
 import { buildSessionDeepLink } from '../../../desktop/src/main/sessionDeepLink.js';
 import { captureFeishuPlanOwner } from '../../../desktop/src/main/scheduler-host/feishuDelivery.js';
@@ -25,6 +27,7 @@ import { createProviderHostToolRuntime, authorizePluginHostToolCall, getPluginHo
 import { createTaskToolCallAuthorizer } from '../../../desktop/src/main/maker-ipc/taskToolCallAuthorizer.js';
 import { createDesktopTaskActionAuthorizer } from '../../../desktop/src/main/maker-ipc/taskActionHost.js';
 import { createTaskActionConfirmation } from '../../../desktop/src/main/maker-ipc/taskActionConfirmation.js';
+import { createHistoryRemoteDeps } from '../../../desktop/src/main/mcp-integrations/historyDevices.js';
 import { createHistoryToolCallbacks } from '../../../desktop/src/main/mcp-integrations/historyToolCallbacks.js';
 import type { CompanionCloudHistoryDeps } from '../../../desktop/src/main/mcp-integrations/companionCloudHistory.js';
 import { createSessionActivityReader } from '../../../desktop/src/main/maker-ipc/sessionActivityReader.js';
@@ -52,6 +55,7 @@ import type { createHostConfirmations } from '../host-confirmations.js';
 import { parseTypedError } from '../typed-error.mjs';
 import { HOST_PROFILE_IN_USE_BY_DESKTOP } from './profile-coexistence.js';
 
+const HISTORY_QUERIES = new Set(['list_sessions', 'list_tasks', 'list_teammates', 'search_chat_history']);
 const PROFILE_WRITE_TOOLS = new Set(['ensure_dm_thread', 'create_project', 'update_project_info', 'rename_project', 'remove_project', 'hibernate_task_worktree']);
 
 interface Options {
@@ -79,6 +83,8 @@ interface Options {
   files?: () => GhostFsSlot;
   storage?: () => HostStorageService;
   invokeRemote?: ChatHistoryReaderDeps['invokeRemote'];
+  historyDeviceLink?(): Pick<ReturnType<typeof import('../device-link.js').createHostDeviceLink>,
+    'listAccountDevices' | 'invokeHistoryRead'> | null;
   isSessionCallerBlocked?: (sessionId: string) => boolean;
   companionHistory?: Pick<CompanionCloudHistoryDeps, 'getRuntime' | 'isCallerBlocked' | 'authorizeGroupOwner'>;
   orca?: OrcaMcpDeps;
@@ -135,6 +141,10 @@ export function createHostToolService(options: Options) {
       getSession: options.getSession, confirm: createTaskActionConfirmation({ getSession: options.getSession, t: options.t }),
     }) : async () => ({ ok: false, errorCode: 'HOST_NOT_READY', message: 'Task input authority is unavailable.' }),
   });
+  // Desktop's history callbacks do not carry the caller through directory and transport waits.
+  const historyCaller = new AsyncLocalStorage<string | undefined>();
+  const historyBlocked = (id: string | undefined) => !id || options.isSessionCallerBlocked?.(id)
+    || options.companionHistory?.isCallerBlocked?.(id);
   const authorizeCall: ToolCallAuthorizer = async call => {
     const writesProfile = call.server === 'cindy_scheduler' ||
       (call.server === 'cindy_helper' && PROFILE_WRITE_TOOLS.has(call.tool));
@@ -148,6 +158,13 @@ export function createHostToolService(options: Options) {
     const database = getCurrentDbClientSnapshot();
     const decision = await authorizeTaskCall(call);
     if (!decision.ok) return decision;
+    const device = (call.args as { device?: unknown } | null)?.device;
+    const remoteQuery = call.tool === 'list_history_devices' ||
+      (HISTORY_QUERIES.has(call.tool) && typeof device === 'string' && device !== 'local');
+    const historyCall = options.historyDeviceLink && call.server === 'cindy_helper' &&
+      (remoteQuery || call.tool === 'get_chat_history');
+    if (historyCall && remoteQuery && historyBlocked(call.sessionId))
+      return { ok: false, errorCode: 'PERMISSION_DENIED', message: '当前任务无权查询其它电脑的历史。' };
     held = profileHold();
     if (held) {
       const { code: errorCode, ...detail } = holdRefusal(held);
@@ -163,7 +180,7 @@ export function createHostToolService(options: Options) {
         assertCurrent();
         const occupied = profileHold();
         if (occupied) throw holdError(occupied);
-        const result = await operation();
+        const result = historyCall ? await historyCaller.run(call.sessionId, operation) : await operation();
         assertCurrent();
         return result;
       };
@@ -202,6 +219,42 @@ export function createHostToolService(options: Options) {
     await assertCurrent();
     return result;
   };
+  const historyLifetime = new AbortController();
+  const captureHistoryAccess = () => {
+    const database = getCurrentDbClientSnapshot();
+    const link = options.historyDeviceLink?.();
+    const assertCurrent = () => {
+      if (!current() || !database || database !== getCurrentDbClientSnapshot() ||
+          options.profileHold?.() || link !== options.historyDeviceLink?.()) throw new Error('History owner changed');
+    };
+    assertCurrent();
+    return assertCurrent;
+  };
+  const historyGuard = (preSend?: () => void) => {
+    const id = historyCaller.getStore();
+    const check = captureHistoryAccess();
+    const assertCurrent = () => {
+      check();
+      preSend?.();
+      if (historyBlocked(id))
+        throw new DeviceLinkError('ACCESS_REVOKED', '当前任务无权查询其它电脑的历史。');
+    };
+    assertCurrent();
+    return { signal: historyLifetime.signal, assertCurrent };
+  };
+  const historyLink = () => {
+    const link = options.historyDeviceLink?.();
+    if (!link) throw new Error('Device Link is unavailable');
+    return link;
+  };
+  const invokeHistory = (device: string, channel: string, args: unknown[], request?: { preSend?: () => void }) =>
+    historyLink().invokeHistoryRead(device, channel, args, historyGuard(request?.preSend));
+  const historyRemote = options.historyDeviceLink && createHistoryRemoteDeps({
+    captureAccess: captureHistoryAccess,
+    getLocalDeviceId: options.deviceId,
+    listDevices: () => historyLink().listAccountDevices(historyGuard()),
+    invoke: invokeHistory,
+  });
   const projectTools = createProjectToolCallbacks({
     beginProjectImportWait: id => options.getSession(id)?.beginProjectImportWait(),
     deviceId: () => options.deviceId?.() ?? 'local',
@@ -385,9 +438,9 @@ export function createHostToolService(options: Options) {
         const db = current() ? tryGetDbClient() : null;
         return db ? resolveHelperSurface(db, sessionId) : 'restricted';
       },
-      history: createHistoryToolCallbacks({
+      history: { ...createHistoryToolCallbacks({
         authorizeCall,
-        invokeRemote: options.invokeRemote,
+        invokeRemote: historyRemote ? invokeHistory : options.invokeRemote,
         ...(options.companionHistory ? {
           companionCloud: {
             ...options.companionHistory,
@@ -421,7 +474,7 @@ export function createHostToolService(options: Options) {
             : undefined,
           getUserDataDir: () => ownerScopedPath(options.profileDir, options.ownerId),
         },
-      }),
+      }), remote: historyRemote },
       ...(options.files ? { files: createFileToolExecutor(options.files, getPluginHostToolCaller) } : {}),
       ...(options.storage ? { storage: createStorageToolExecutor(options.storage, getPluginHostToolCaller) } : {}),
       terminal: createTerminalToolExecutor({ service: terminal, owner: options.owner,
@@ -455,6 +508,7 @@ export function createHostToolService(options: Options) {
     stopPlugin(id: string) { options.confirmations.cancelPlugin(id); terminal.disposePlugin(id); },
     close() {
       closed = true;
+      historyLifetime.abort();
       sendToSessionCreateDeduplicator.clear();
       sendToSessionCreateBreaker.clear();
       services.replace([]);

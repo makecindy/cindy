@@ -4188,6 +4188,15 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       remotePluginCallService.scheduleLocalCatalogChange();
     },
     captureRemoteAgentAccess,
+    invokeHistoryRead(peer: string, channel: string, args: unknown[], guard: DeviceDirectoryReadGuard) {
+      if (channel !== DL_HISTORY_QUERY_CHANNEL && channel !== DL_HISTORY_MESSAGES_CHANNEL)
+        throw new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'Expected a history read');
+      const access = captureRemoteAgentAccess(peer, true);
+      return invokeSameAccountRead(peer, channel, args, {
+        signal: guard.signal,
+        assertCurrent() { guard.assertCurrent(); access(); },
+      });
+    },
     invokeGuardedProviderCatalog(peer: string, args: unknown[], guard: DeviceDirectoryReadGuard) {
       return invokeSameAccountRead(peer, 'maker:provider:list', args, guard);
     },
