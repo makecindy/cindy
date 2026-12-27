@@ -1434,6 +1434,49 @@ describe('new-task team submission', () => {
     expect((create?.[2] as [{ workingDir?: string }] | undefined)?.[0].workingDir).toBe(workingDir);
   });
 
+  it.each([
+    { path: 'send', options: { entry: 'send' as const } },
+    { path: 'goal', options: { entry: 'goal' as const } },
+    { path: 'plugin engine send', options: { activePluginEngine: syntheticPluginEngine } },
+  ])('preserves a trailing-space repoRoot when submitting $path with worktree isolation while detection is pending', async ({ options }) => {
+    const repoRoot = '/srv/project ';
+    const detectView: WorktreeDetectView = {
+      cwd: repoRoot,
+      deviceId: 'task-computer',
+      status: 'loading',
+      resolve: vi.fn(async () => ({
+        gitInstalled: true,
+        isGitRepo: true,
+        isInsideWorktree: false,
+        repoRoot,
+        currentBranch: 'main',
+        supportsRecoveryKeyDiscard: true,
+        supportsOnDemand: false,
+      })),
+      retry: vi.fn(),
+    };
+    const result = await submit({
+      ...options,
+      deviceId: 'task-computer',
+      workingDir: repoRoot,
+      worktree: {
+        enabled: true,
+        confirmedIneligible: null,
+        baseRepo: null,
+        sourceBranch: '',
+        branchPreferenceReady: false,
+        supportsRecoveryKeyDiscard: undefined,
+        sparseProfile: undefined,
+      },
+      detectView,
+      navigate: vi.fn(),
+      providers: [provider(providerId, ['medium'])],
+    });
+    expect(result.errors).toEqual([]);
+    const wtCreate = result.invokeRemote.mock.calls.find(([, channel]) => channel === 'worktree:create');
+    expect((wtCreate?.[2] as [{ baseRepo?: string }] | undefined)?.[0].baseRepo).toBe(repoRoot);
+  });
+
   it('delivers the remote team Goal off page', async () => {
     const remoteTeam = { ...team, hostDeviceId: 'host-b' };
     const result = await submit({ entry: 'goal', deviceId: 'host-b', workingDir: '/host-b/project',
