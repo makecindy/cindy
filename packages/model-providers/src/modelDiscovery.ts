@@ -241,7 +241,6 @@ export function parseModelsListResponse(
     if (Array.isArray(o.data)) return o.data;
     if (Array.isArray(o.models)) return o.models;
     if (Array.isArray(o.publisherModels) && o.error == null) {
-      // Model Garden also lists embeddings, media and non-Gemini deployments.
       return o.publisherModels.flatMap(model => {
         if (typeof model?.name !== 'string') return [];
         const id = /^publishers\/google\/models\/(gemini-[a-zA-Z0-9._@-]+)$/.exec(model.name)?.[1];
