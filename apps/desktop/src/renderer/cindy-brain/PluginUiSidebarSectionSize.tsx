@@ -19,7 +19,7 @@ type Baseline = { available: number; content: number; clip: number };
 
 let lastStorageFailure: { signature: string; at: number } | undefined;
 
-function reportStorageFailure(operation: 'write' | 'clear', error: unknown) {
+function reportStorageFailure(operation: 'read' | 'write' | 'clear', error: unknown) {
   const record = error && typeof error === 'object' ? error as { name?: unknown; code?: unknown } : undefined;
   const name = typeof record?.name === 'string' ? record.name.slice(0, 40) : 'Error';
   const code = typeof record?.code === 'number' ? record.code : undefined;
@@ -166,7 +166,9 @@ export function readSavedRatio(storage: Pick<Storage, 'getItem'>, key: string) {
   try {
     const ratio = Number(storage.getItem(key));
     if (ratio > 0 && ratio <= 1) return ratio;
-  } catch { }
+  } catch (error) {
+    reportStorageFailure('read', error);
+  }
 }
 const readRatio = (key: string) => readSavedRatio(localStorage, key);
 

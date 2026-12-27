@@ -153,6 +153,15 @@ it('keeps the in-memory height on storage failure and throttles sanitized logs',
     'sidebar plugin height storage failed',
     { operation: 'clear', failure: { name: 'QuotaExceededError', code: 22 } },
   );
+  vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw failure; });
+  expect(readSavedRatio(localStorage, 'height.read')).toBeUndefined();
+  expect(readSavedRatio(localStorage, 'height.read')).toBeUndefined();
+  expect(warn).toHaveBeenCalledTimes(3);
+  expect(warn).toHaveBeenLastCalledWith(
+    expect.stringContaining('[PluginUiSidebarSectionSize]'),
+    'sidebar plugin height storage failed',
+    { operation: 'read', failure: { name: 'QuotaExceededError', code: 22 } },
+  );
 });
 
 it('syncs the final height when resetting a manual section through a height transition', () => {
