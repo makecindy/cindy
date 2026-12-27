@@ -4946,7 +4946,30 @@ function shellCommandReadsDotenv(
   const readings = opts.fileReadRequiresConsent
     ? shellCommandReadings(command, opts.platform)
     : posixBackslashReadings(command);
-  return readings.some((reading) => shellReadingReadsDotenv(reading, workspaceRoots, opts, depth));
+  if (readings.length === 1) return shellReadingReadsDotenv(command, workspaceRoots, opts, depth);
+  const files = rememberChecks(opts.fileReadRequiresConsent);
+  const gitContent = rememberChecks(opts.gitContentRead);
+  const gitConfig = rememberChecks(opts.gitConfigRead);
+  return readings.some((reading, index) => {
+    const checks = index === 0 ? 'record' : 'reuse';
+    return shellReadingReadsDotenv(reading, workspaceRoots, {
+      ...opts,
+      fileReadRequiresConsent: files?.[checks],
+      gitContentRead: gitContent?.[checks],
+      gitConfigRead: gitConfig?.[checks],
+    }, depth);
+  });
+}
+
+function rememberChecks<Read>(check: ((read: Read) => boolean) | undefined) {
+  if (!check) return undefined;
+  const known = new Map<string, boolean>();
+  const record = (read: Read): boolean => {
+    const result = check(read);
+    known.set(JSON.stringify(read), result);
+    return result;
+  };
+  return { record, reuse: (read: Read): boolean => known.get(JSON.stringify(read)) ?? record(read) };
 }
 
 function deterministicScanVariants(command: string): {
