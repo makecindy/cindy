@@ -5,6 +5,11 @@ sidebar:
   order: 1
 sources:
   - "apps/desktop/src/renderer/features/bots/BotDmThreadHost.tsx"
+  - "apps/desktop/src/renderer/features/bots/BotHomeComputerSetting.tsx"
+  - "apps/desktop/src/renderer/features/bots/CloudCompanionOfflineView.tsx"
+  - "apps/desktop/src/renderer/features/bots/CompanionShadowBanner.tsx"
+  - "apps/desktop/src/renderer/features/bots/RemoteBotSessionView.tsx"
+  - "apps/desktop/src/renderer/features/bots/companionHomeNotice.ts"
   - "apps/desktop/src/renderer/components/chat/MessageActionBar.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/EmptyProjectsDialog.tsx"
   - "apps/desktop/src/renderer/features/right-sidebar/plugins/review"
@@ -250,6 +255,12 @@ On desktop, you can choose a different shortcut in **Settings > Voice Input**. O
 In a desktop chat with a buddy, hover over your message or your buddy’s reply and click **Start a thread**. If it already has replies, click **View thread** to continue the discussion. Start a thread on another message for a separate discussion.
 
 Click a thread reply link in a message to open the thread at that reply. Send your next message in the thread panel to continue there. If you click a buddy or group reply link inside a buddy thread panel, the reply opens in a new window so you can keep your current chat open.
+
+## Change a buddy’s main computer
+
+In your buddy’s settings on desktop, check or change **Main Computer**. If that computer is offline, open the buddy’s chat to read synced messages. Select **Continue on This Computer** to run the buddy here.
+
+The buddy’s conversation history follows the buddy. Sidebar sessions stay on their respective computers, as do working directories, connections and local files. If the sidebar can’t read sessions from the previous computer, you can still see what’s already loaded. Reconnect to that computer to refresh its list. To see only sessions on this computer, select only **Local** under **Session scope**.
 
 ## Pin a buddy
 

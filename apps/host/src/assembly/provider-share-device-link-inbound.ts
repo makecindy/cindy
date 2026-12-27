@@ -29,7 +29,10 @@ export function createHostProviderShareDeviceLinkInboundBridge(
     || typeof options.pluginRemoteUse.isOfferedToGuests !== 'function'
     || typeof options.pluginRemoteUse.isModelTurnedOff !== 'function'
     || (options.guestHosting !== undefined && options.guestHosting !== null && typeof options.guestHosting.getMaker !== 'function')
+    || (options.guestHosting?.bindLocalGroupFastPolicy !== undefined && typeof options.guestHosting.bindLocalGroupFastPolicy !== 'function')
     || (options.startGuestHosted !== undefined && typeof options.startGuestHosted !== 'function')
+    || (options.sharedGroupStatus !== undefined && typeof options.sharedGroupStatus !== 'function')
+    || (options.canSwitchLocalAccount !== undefined && typeof options.canSwitchLocalAccount !== 'function')
     || (options.remoteModels !== undefined && typeof options.remoteModels !== 'function')
     || (options.now !== undefined && typeof options.now !== 'function')
   ) {
