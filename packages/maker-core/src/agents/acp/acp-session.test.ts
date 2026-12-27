@@ -1683,6 +1683,36 @@ describe('AcpSession turns', () => {
     }
   });
 
+  it('recognizes external image files beyond the inline formats by extension or MIME type', async () => {
+    const agent = createFakeAgent({ agentCapabilities: { promptCapabilities: { image: false } } });
+    const { session } = await open(agent, { cwd: 'D:\\project' });
+    const names = ['photo.bmp', 'photo.HEIC', 'photo.heif', 'photo.avif', 'photo.svg', 'photo.tif',
+      'photo.tiff', 'photo.ico', 'photo.tga', 'photo.apng', 'photo.jfif'];
+    try {
+      await session.send({
+        type: 'user',
+        content: [
+          { type: 'text', text: 'Compare these files' },
+          ...names.map(name => ({
+            type: 'file' as const, path: `D:\\pictures\\${name}`,
+            mimeType: name.endsWith('.svg') ? 'text/plain' : 'application/octet-stream',
+          })),
+          { type: 'file', path: 'D:\\pictures\\upload.bin', mimeType: 'IMAGE/JXL' },
+        ],
+      });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      const prompt = agent.prompts[0]!.params.prompt;
+      expect(prompt).toEqual([
+        { type: 'text', text: 'Compare these files' },
+        ...[...names, 'upload.bin'].map(name => ({ type: 'text', text: expect.stringContaining(name) })),
+      ]);
+      expect(JSON.stringify(prompt)).not.toContain('pictures');
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    } finally {
+      await session.close();
+    }
+  });
+
   it('keeps inline base64 images when promptCapabilities.image is true and falls back to text for unsupported out-of-workspace image formats', async () => {
     const workspaceDir = resolve('workspace-vision');
     const blobPath = resolve('cindy-media-blobs', 'vision.png');

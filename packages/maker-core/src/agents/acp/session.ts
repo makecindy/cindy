@@ -5,6 +5,7 @@ import { readFile as fsReadFile } from 'node:fs/promises';
 import { basename, extname, posix as posixPath, resolve as resolvePath, win32 as win32Path } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
+import { getFileVisualKind } from '@cindy/maker-shared';
 import type { Logger } from '../../interfaces/logger.js';
 import {
   AUTO_REVIEW_DELEGATED_CONTINUATION,
@@ -4342,14 +4343,19 @@ export class AcpSession {
         };
       }
       case 'file': {
-        const mimeType = IMAGE_MIME_BY_EXTENSION[extname(block.path).toLowerCase()] ?? block.mimeType?.toLowerCase();
+        // Desktop sends some images as files with a generic MIME type, or text/plain for SVG.
+        const ext = extname(block.path).toLowerCase();
+        const declared = block.mimeType?.split(';', 1)[0]?.trim().toLowerCase();
+        const mimeType = IMAGE_MIME_BY_EXTENSION[ext] ?? (declared?.startsWith('image/') ? declared : undefined);
         if (!this.initializeResult.agentCapabilities.promptCapabilities.image
-          && mimeType && Object.values(IMAGE_MIME_BY_EXTENSION).includes(mimeType)
+          && (mimeType || getFileVisualKind({ name: block.path }) === 'image' || ext === '.apng' || ext === '.jfif')
           && !isAcpAttachmentPathInsideCwd(block.path, this.cwd)) {
           return {
             type: 'text',
             text: formatUnsupportedImageAttachmentText({
-              name: imageAttachmentName(block.path), mimeType, imageInputSupported: false,
+              name: imageAttachmentName(block.path),
+              ...(mimeType ? { mimeType } : {}),
+              imageInputSupported: false,
             }),
           };
         }
