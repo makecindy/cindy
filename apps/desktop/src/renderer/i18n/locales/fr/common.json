@@ -15287,6 +15287,7 @@
       "doneCount_other": "{{count}} terminées",
       "recentTasks": "Tâches récentes",
       "silentTasks": "Tâches silencieuses",
+      "channelSessions": "Tâches de messagerie",
       "activeTasksHint": "Consulter le résultat ne termine pas la tâche.",
       "unread": "Résultat non lu",
       "outputs": "Productions",
@@ -17086,6 +17087,7 @@
       "switchDescription": "Désormais, {{name}} s'exécute sur « {{device}} », et l'historique de conversation suit. Les répertoires de travail, les connexions et les fichiers locaux restent sur leur ordinateur actuel.",
       "switchAction": "Déplacer vers « {{device}} »",
       "switched": "{{name}} s'exécute désormais sur « {{device}} »",
+      "taskListAfterSwitch": "Changer d’ordinateur principal ne déplace pas les tâches de la barre latérale. Pour actualiser la liste des tâches de l’ancien ordinateur, connectez-vous à celui-ci.",
       "operationResultUnknown": "Le résultat n’a pas pu être confirmé. Actualisez l’état de l’ami avant de réessayer.",
       "switchConflict": "L'ordinateur principal de {{name}} a déjà changé, il n'a donc pas été déplacé",
       "switchOffline": "Connexion impossible. L'ordinateur principal de {{name}} n'a pas changé",
@@ -31169,8 +31171,7 @@
     "pickUiUnsupported": "Remote plugin calls cannot open file or folder pickers on the plugin’s computer. Perform this action directly on that computer.",
     "localControlDisabled": "Cet ordinateur a désactivé le contrôle à distance pour l’ordinateur cible. Réactivez-le dans les paramètres Cindy sur cet appareil.",
     "localRevoked": "Cet ordinateur a révoqué l’accès à distance pour l’ordinateur cible. Réautorisez-le dans les paramètres Cindy sur cet appareil."
-  }
-,
+  },
   "rendererOomRecovery": {
     "close": "Fermer",
     "message": "La fenêtre a été restaurée automatiquement après un manque de mémoire. Les tâches en cours ont été conservées.",

@@ -5,6 +5,11 @@ sidebar:
   order: 1
 sources:
   - "apps/desktop/src/renderer/features/bots/BotDmThreadHost.tsx"
+  - "apps/desktop/src/renderer/features/bots/BotHomeComputerSetting.tsx"
+  - "apps/desktop/src/renderer/features/bots/CloudCompanionOfflineView.tsx"
+  - "apps/desktop/src/renderer/features/bots/CompanionShadowBanner.tsx"
+  - "apps/desktop/src/renderer/features/bots/RemoteBotSessionView.tsx"
+  - "apps/desktop/src/renderer/features/bots/companionHomeNotice.ts"
   - "apps/desktop/src/renderer/components/chat/MessageActionBar.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/EmptyProjectsDialog.tsx"
   - "apps/desktop/src/renderer/features/right-sidebar/plugins/review"
@@ -254,6 +259,12 @@ verifiedRevision: 1a2cafbabfe7baf03ef8898ccb6fdb80364d77a5
 在桌面端的伙伴私聊中，把鼠标移到自己或伙伴的消息上，点击 **创建话题**。已有回复时，点击 **查看话题** 回到原来的讨论。要并行讨论另一件事，在另一条消息上创建话题。
 
 点击正文里的话题回复链接，会打开对应的话题并定位到那条回复。在话题面板里发送消息，可以接着原来的讨论聊。在私聊话题面板里点击另一条私聊或群聊回复链接时，目标回复会在新窗口打开，原来的聊天保持不变。
+
+## 更换伙伴的主力电脑
+
+在桌面端的伙伴设置中，查看或更换**主力电脑**。如果主力电脑离线，可以在伙伴对话里查看已同步的记录，点击**在这台电脑继续**，让伙伴改在本机运行。
+
+更换主力电脑后，伙伴的对话记录会跟着走。侧栏里的任务留在各自的电脑上，工作目录、连接和本机文件也留在原处。如果侧栏提示暂时读不到原电脑上的任务，仍可查看已加载的内容。要刷新这些任务，请重新连接原电脑。只想看这台电脑上的任务，可以在**任务范围**中只选**本机**。
 
 ## 置顶伙伴
 
