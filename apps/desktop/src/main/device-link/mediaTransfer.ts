@@ -772,17 +772,17 @@ async function uploadLocalFile(
   const presigned = await abortable(presignPut(size, ext, contentType, sharedTaskId), opts.signal);
   const { key } = presigned;
   let sha256: string;
+  interface StreamAttempt {
+    sent: number;
+    sha256: string;
+    sourceError: unknown;
+    dispose(): void;
+  }
+  const attempts: StreamAttempt[] = [];
 
   try {
     opts.assertCurrent?.();
     opts.signal?.throwIfAborted();
-    interface StreamAttempt {
-      sent: number;
-      sha256: string;
-      sourceError: unknown;
-      dispose(): void;
-    }
-    const attempts: StreamAttempt[] = [];
     let progressSink: ((bytesSent: number) => void) | undefined;
     const bodySource: OssPutBodySource = {
       create(): ReadableStream {
@@ -853,8 +853,10 @@ async function uploadLocalFile(
     opts.assertCurrent?.();
     opts.signal?.throwIfAborted();
   } catch (error) {
+    for (const attempt of attempts) attempt.dispose();
     const removing = removeRemote(key);
-    await (opts.signal?.aborted ? Promise.all(sourcesClosed) : removing);
+    await Promise.all(sourcesClosed);
+    if (!opts.signal?.aborted) await removing;
     throw error;
   }
   log.debug(`uploaded size=${size} ct=${contentType} integrity=sha256`);
