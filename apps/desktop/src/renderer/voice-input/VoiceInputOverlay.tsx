@@ -795,7 +795,20 @@ export function VoiceInputOverlay() {
     pendingStartRunRef.current = null;
     runIdRef.current = null;
     ownedRunIdRef.current = null;
-    setError(message);
+    const recognizedText = (finalTextRef.current || draftTextRef.current).trim();
+    if (recognizedText) {
+      audioAccumulatorRef.current.clear();
+      pendingPasteTextRef.current = recognizedText;
+      setError(formatVoiceInputError(message, undefined, true));
+      setPasteErrorCode('retained');
+      setHasPasteError(true);
+      if (!finalTextRef.current) {
+        void window.electronAPI.voiceInput.recordOverlayHistory?.(recognizedText)
+          .catch(() => log.warn('global voice history record failed'));
+      }
+    } else {
+      setError(message);
+    }
     setVoiceState('error');
     resolveDoneWaiters();
     try {
@@ -811,8 +824,9 @@ export function VoiceInputOverlay() {
       await restoreSystemAudioForRecording(recordingId);
       if (startAttemptIdRef.current === attemptId) commitUsageStats();
     }
-    if (startAttemptIdRef.current === attemptId) scheduleErrorClose();
+    if (!recognizedText && startAttemptIdRef.current === attemptId) scheduleErrorClose();
   }, [
+    formatVoiceInputError,
     closeOverlay,
     commitUsageStats,
     resolveDoneWaiters,
