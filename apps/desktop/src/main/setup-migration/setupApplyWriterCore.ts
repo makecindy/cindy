@@ -252,7 +252,7 @@ export async function claimSetupApplyWriter(root: string, binding: SetupWriterBi
             !same(role.binding, bound) || !same(role.owner, account)) moved();
         const mark = readSetupExecutionMark(root);
         const reconciled = mark.stamp === before.stamp || (mark.run !== null && mark.run !== before.run &&
-          mark.backup === before.backup && (mark.interrupted || (mark.settled !== null && input.summary() === mark.settled)));
+          mark.backup === before.backup && (mark.interrupted || mark.cancelled || (mark.settled !== null && input.summary() === mark.settled)));
         if (!reconciled) throw createIpcError('PRECONDITION_FAILED', 'Check the previous migration result before retrying');
         current();
         publish(root, current, { writer: 'desktop', epoch: epoch + 1 });

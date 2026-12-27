@@ -182,6 +182,10 @@ test('a host run with an unresolved effect or an unconfirmed summary keeps the r
   ledger(interrupted.a, [{ key: sha('skill:x'), result: 'returned' }], false);
   await interrupted.retire();
   assert.deepEqual(readSetupWriter(interrupted.a), { writer: 'desktop', epoch: 2 });
+  const cancelled = await claimed(t);
+  ledger(cancelled.a, [{ key: sha('transfer|secrets'), result: 'returned' }], true);
+  await cancelled.retire();
+  assert.deepEqual(readSetupWriter(cancelled.a), { writer: 'desktop', epoch: 2 });
   const { a, retire, claimedRole } = await claimed(t);
   for (const result of ['pending', 'unknown']) {
     ledger(a, [{ key: sha('skill:x'), result: 'returned' }, { key: sha('skill:y'), result }], false);

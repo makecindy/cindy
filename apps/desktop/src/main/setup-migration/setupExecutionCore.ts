@@ -127,18 +127,27 @@ function settleSummaries(history: Receipt[], landed: string | null) {
   }
 }
 
-export type SetupExecutionMark = { stamp: string; backup: string | null; run: string | null; interrupted: boolean; settled: string | null };
+export type SetupExecutionMark = {
+  stamp: string;
+  backup: string | null;
+  run: string | null;
+  interrupted: boolean;
+  cancelled: boolean;
+  settled: string | null;
+};
 
 export function readSetupExecutionMark(root: string): SetupExecutionMark {
   const [main, backup] = read(path.join(root, 'setup-migration-apply.json'));
   const current = main?.runs[0];
+  const noSummaryReturned = !!current && current.effects.every(entry => entry.key !== SUMMARY && entry.result === 'returned');
   const summarized = !!current?.settled && !current.effects.some(entry => entry.result === 'pending') &&
     current.effects.some(entry => entry.key === SUMMARY && entry.result === 'returned' && entry.target === digest(current.run));
   return {
     stamp: (main?.stamp ?? '') + ':' + (backup?.stamp ?? ''),
     backup: backup?.stamp ?? null,
     run: current?.run ?? null,
-    interrupted: !!current && !current.settled && current.effects.every(entry => entry.key !== SUMMARY && entry.result === 'returned'),
+    interrupted: noSummaryReturned && !current.settled,
+    cancelled: noSummaryReturned && current.settled,
     settled: summarized ? current.run : null,
   };
 }

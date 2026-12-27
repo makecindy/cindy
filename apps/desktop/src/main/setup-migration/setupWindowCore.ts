@@ -35,22 +35,26 @@ export interface SetupHostApplyPort {
   call(document: Document, body: Request): Promise<unknown>;
 }
 const requests = new Map<string, (op: Request, signal: AbortSignal) => Promise<unknown>>();
-const activeCancels = new Map<string, { senderId: number; controller: AbortController }>();
+const activeCancels = new Map<string, AbortController>();
 let windowServices: Window | undefined;
 let hostApply: SetupHostApplyPort | undefined;
 
-export function registerSetupApplyCancel(planId: string, senderId: number, controller: AbortController): () => void {
-  const entry = { senderId, controller };
-  activeCancels.set(planId, entry);
+function cancelKey(senderId: number, planId: string): string {
+  return `${senderId}:${planId}`;
+}
+
+function registerSetupApplyCancel(planId: string, senderId: number, controller: AbortController): () => void {
+  const key = cancelKey(senderId, planId);
+  activeCancels.set(key, controller);
   return () => {
-    if (activeCancels.get(planId) === entry) activeCancels.delete(planId);
+    if (activeCancels.get(key) === controller) activeCancels.delete(key);
   };
 }
 
 export function cancelSetupApply(planId: string, senderId: number): boolean {
-  const entry = activeCancels.get(planId);
-  if (!entry || entry.senderId !== senderId) return false;
-  if (!entry.controller.signal.aborted) entry.controller.abort();
+  const controller = activeCancels.get(cancelKey(senderId, planId));
+  if (!controller) return false;
+  if (!controller.signal.aborted) controller.abort();
   return true;
 }
 
