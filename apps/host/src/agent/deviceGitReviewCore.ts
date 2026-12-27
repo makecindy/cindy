@@ -14,7 +14,13 @@ import { getDeviceLinkInvokeContext } from '../../../desktop/src/main/device-lin
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { remoteVisibleSessionSql } from '../../../desktop/src/main/localDb/ipc/botRemoteVisibility.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
-import type { GitReviewRemoteOpArgs } from '../../../desktop/src/main/git-review/reviewWriteCommandsCore.js';
+import { createIpcError, isIpcErrorCode, type IpcErrorCode } from '../../../desktop/src/shared/ipc-errors.js';
+import { createLogger } from '../../../desktop/src/main/logger.js';
+import {
+  SSH_REVIEW_UNAVAILABLE,
+  type GitReviewRemoteOpArgs,
+  type GitReviewRemoteOpResult,
+} from '../../../desktop/src/main/git-review/reviewWriteCommandsCore.js';
 import { summarizeDiffEntries } from '../../../desktop/src/shared/gitReviewCapped.js';
 import type {
   FileDiff,
@@ -238,6 +244,77 @@ export function captureDeviceReview(
   };
 }
 
+const log = createLogger('host-guest-review');
+const GUEST_REVIEW_READ_ERROR = 'Git review could not be read';
+const FIXED_GUEST_REVIEW_TEXTS = new Set([
+  SSH_REVIEW_UNAVAILABLE,
+  'SSH workspace review could not connect to the remote host',
+  'SSH is not available on this Host',
+  'SSH review host is not available',
+  'SSH review target changed',
+  'The SSH connection changed',
+  'SSH workspace review requires an absolute remote working directory',
+  'Cannot isolate shared Git review',
+  'Remote Git returned an invalid binary response',
+  'Remote Git review request was cancelled',
+  'Remote Git review is not authorized',
+  'Shared review workspace unavailable',
+  'Repository is outside this account projects',
+  'No active account owns this request',
+  'Git request belongs to an inactive account',
+  'Git review read exceeded its time budget',
+  'Session does not exist',
+  'Unable to verify Git review session',
+  'ignoreWhitespace must be a boolean',
+  'path is required',
+  'path is invalid',
+  'oldPath must be a string',
+  'oldPath is invalid',
+]);
+const GUEST_REPORT_INTERVAL_MS = 60_000;
+const nextGuestReportAt = new Map<string, number>();
+
+function reportGuestFailure(message: string, details: { count: number } | { code: IpcErrorCode }): void {
+  const now = performance.now();
+  if (now < (nextGuestReportAt.get(message) ?? 0)) return;
+  nextGuestReportAt.set(message, now + GUEST_REPORT_INTERVAL_MS);
+  log.warn(message, details);
+}
+
+function isFixedReviewMessage(message: string): boolean {
+  return FIXED_GUEST_REVIEW_TEXTS.has(message.replace(/^(?:\[[A-Z][A-Z0-9_]*\] )+/, ''));
+}
+
+function reviewErrorCode(message: string): IpcErrorCode {
+  const code = /^\[([A-Z][A-Z0-9_]*)\]/.exec(message)?.[1];
+  return isIpcErrorCode(code) ? code : 'INTERNAL';
+}
+
+function withoutRawDiffErrors(diffs: readonly FileDiff[]): FileDiff[] {
+  let replaced = 0;
+  const safe = diffs.map(diff => {
+    if (diff.kind !== 'unrenderable' || diff.error === null) return diff;
+    replaced++;
+    return { ...diff, error: null };
+  });
+  if (replaced > 0) reportGuestFailure('guest review could not read some diffs', { count: replaced });
+  return safe;
+}
+
+export function guestReviewReply(reply: GitReviewRemoteOpResult): GitReviewRemoteOpResult {
+  if (reply.ok || !('message' in reply)) return reply;
+  if (isFixedReviewMessage(reply.message)) return reply;
+  return { ok: false, message: createIpcError(reviewErrorCode(reply.message), GUEST_REVIEW_READ_ERROR).message };
+}
+
+export function throwGuestReviewError(error: unknown, signal: AbortSignal): never {
+  const message = error instanceof Error ? error.message : String(error);
+  if (isFixedReviewMessage(message)) throw error;
+  const code = reviewErrorCode(message);
+  if (!signal.aborted) reportGuestFailure('guest review failed', { code });
+  throwIpcError(code, GUEST_REVIEW_READ_ERROR);
+}
+
 export interface GuestReviewVisibility {
   allowsPath(relPath: string): Promise<boolean>;
   allowsFile(file: Pick<FileDiff, 'path' | 'oldPath'>): Promise<boolean>;
@@ -380,8 +457,10 @@ export async function filterGuestReviewDiffs(
   for (let index = 0; index < diffs.unstaged.length; index += 1) {
     if (!unstagedAllowed[index]) hiddenPaths.add(diffs.unstaged[index]!.path);
   }
-  const staged = diffs.staged.filter((diff, index) => stagedAllowed[index] && !hiddenPaths.has(diff.path));
-  const unstaged = diffs.unstaged.filter((diff, index) => unstagedAllowed[index] && !hiddenPaths.has(diff.path));
+  const staged = withoutRawDiffErrors(
+    diffs.staged.filter((diff, index) => stagedAllowed[index] && !hiddenPaths.has(diff.path)));
+  const unstaged = withoutRawDiffErrors(
+    diffs.unstaged.filter((diff, index) => unstagedAllowed[index] && !hiddenPaths.has(diff.path)));
   if (hiddenPaths.size > 0) {
     status.files = status.files.filter(file => !hiddenPaths.has(file.path));
     recomputeReviewStatusCounts(status);
@@ -416,5 +495,5 @@ export async function filterGuestReviewFileDiff(
   if (!result.diff) return result;
   const allowed = (await visibility.allowsFile(result.diff))
     && (await canGuestReadReviewFileDiff(request, visibility));
-  return allowed ? result : { ...result, diff: null };
+  return { ...result, diff: allowed ? withoutRawDiffErrors([result.diff])[0]! : null };
 }
