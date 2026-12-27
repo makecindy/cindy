@@ -3649,6 +3649,7 @@
         "legacyImagesClearConfirmButton": "Bildcache leeren",
         "legacyImagesCleared": "Bildcache geleert",
         "legacyImagesClearFailed": "Der Bildcache konnte nicht bereinigt werden. Versuch es erneut.",
+        "legacyImagesClearUnavailable": "Die Bereinigung des Bildcaches ist vorübergehend nicht verfügbar.",
         "chatAttachmentsLabel": "Cache-Verzeichnis für Nachrichtenanhänge",
         "chatAttachmentsDescription": "Einige deiner gesendeten Anhänge werden hier gespeichert. Cindy durchsucht oder bereinigt dieses Verzeichnis nicht automatisch. Durch das Löschen von Dateien können Anhänge im Nachrichtenverlauf nicht mehr verfügbar sein.",
         "chatAttachmentsOpenButton": "Verzeichnis öffnen",

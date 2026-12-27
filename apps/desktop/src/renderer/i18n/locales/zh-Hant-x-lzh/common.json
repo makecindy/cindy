@@ -3611,6 +3611,7 @@
         "legacyImagesClearConfirmButton": "清圖快取",
         "legacyImagesCleared": "圖快取已清",
         "legacyImagesClearFailed": "未能清圖快取，請再試",
+        "legacyImagesClearUnavailable": "清圖快取，暫不可用",
         "chatAttachmentsLabel": "訊附件快取目錄",
         "chatAttachmentsDescription": "所遣附件，部分存於此。Cindy 不自掃描或清理此目錄；刪卷之後，歷史訊中之附件或不能啟。",
         "chatAttachmentsOpenButton": "啟目錄",

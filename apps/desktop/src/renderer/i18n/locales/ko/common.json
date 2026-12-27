@@ -3611,6 +3611,7 @@
         "legacyImagesClearConfirmButton": "이미지 캐시 정리",
         "legacyImagesCleared": "이미지 캐시를 정리했습니다",
         "legacyImagesClearFailed": "이미지 캐시를 정리할 수 없습니다. 다시 시도해 주세요.",
+        "legacyImagesClearUnavailable": "이미지 캐시 정리는 일시적으로 사용할 수 없습니다.",
         "chatAttachmentsLabel": "메시지 첨부 파일 캐시 디렉터리",
         "chatAttachmentsDescription": "전송하는 일부 첨부 파일은 여기에 저장됩니다. Cindy는 이 디렉터리를 자동으로 검사하거나 정리하지 않습니다. 파일을 삭제하면 메시지 기록의 첨부 파일을 열 수 없게 될 수 있습니다.",
         "chatAttachmentsOpenButton": "디렉터리 열기",

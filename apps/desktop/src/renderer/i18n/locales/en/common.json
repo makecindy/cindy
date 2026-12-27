@@ -3649,6 +3649,7 @@
         "legacyImagesClearConfirmButton": "Clear image cache",
         "legacyImagesCleared": "Image cache cleaned up",
         "legacyImagesClearFailed": "Could not clean up the image cache. Try again.",
+        "legacyImagesClearUnavailable": "Image cache cleanup is temporarily unavailable.",
         "chatAttachmentsLabel": "Message attachment cache directory",
         "chatAttachmentsDescription": "Some attachments you send are stored here. Cindy does not scan or clean this directory automatically. Deleting files may make attachments in message history unavailable.",
         "chatAttachmentsOpenButton": "Open directory",

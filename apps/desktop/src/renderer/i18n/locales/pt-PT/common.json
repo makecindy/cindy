@@ -3697,6 +3697,7 @@
         "legacyImagesClearConfirmButton": "Limpar cache de imagens",
         "legacyImagesCleared": "Cache de imagens limpa",
         "legacyImagesClearFailed": "Não foi possível limpar a cache de imagens. Tente novamente.",
+        "legacyImagesClearUnavailable": "A limpeza da cache de imagens está temporariamente indisponível.",
         "chatAttachmentsLabel": "Pasta da cache de anexos de mensagens",
         "chatAttachmentsDescription": "Alguns anexos que envia são armazenados aqui. O Cindy não analisa nem limpa esta pasta automaticamente. Eliminar ficheiros pode tornar indisponíveis os anexos no histórico de mensagens.",
         "chatAttachmentsOpenButton": "Abrir diretório",

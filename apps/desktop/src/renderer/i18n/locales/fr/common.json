@@ -3697,6 +3697,7 @@
         "legacyImagesClearConfirmButton": "Vider le cache d'images",
         "legacyImagesCleared": "Cache d'images nettoyé",
         "legacyImagesClearFailed": "Impossible de nettoyer le cache d'images. Réessayez.",
+        "legacyImagesClearUnavailable": "Le nettoyage du cache d'images est temporairement indisponible.",
         "chatAttachmentsLabel": "Répertoire du cache des pièces jointes",
         "chatAttachmentsDescription": "Certaines pièces jointes que vous envoyez sont stockées ici. Cindy n'analyse ni ne nettoie ce répertoire automatiquement. Supprimer des fichiers peut rendre indisponibles des pièces jointes de l'historique des messages.",
         "chatAttachmentsOpenButton": "Ouvrir le répertoire",
