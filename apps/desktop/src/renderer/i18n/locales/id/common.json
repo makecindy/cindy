@@ -15080,6 +15080,7 @@
       "doneCount_other": "{{count}} selesai",
       "recentTasks": "Tugas terkini",
       "silentTasks": "Tugas senyap",
+      "channelSessions": "Tugas pesan",
       "activeTasksHint": "Melihat hasil tidak menyelesaikan tugas.",
       "unread": "Hasil belum dibaca",
       "outputs": "Output",
@@ -15964,6 +15965,8 @@
         "threadRecent": "Pesan terbaru di topik",
         "threadNew": "Pesan baru di topik",
         "replyingTo": "Membalas “{{name}}”: {{text}}",
+        "skippedEmptyFile": "File kosong dilewati",
+        "skippedOversizedFile": "File yang melebihi batas ukuran dilewati",
         "filesUnavailable": "Beberapa tautan mengarah ke folder, berkas kosong, atau berkas yang sudah tidak ada. Item tersebut tidak dilampirkan.",
         "filesOutsideWorkingDir": "Berkas di luar direktori kerja tidak dilampirkan.",
         "modelFallback": "Model default belum ditentukan atau tidak dapat digunakan, jadi diganti dengan {{model}} di komputer pelaksana.",
@@ -16853,6 +16856,7 @@
       "switchDescription": "Mulai sekarang {{name}} berjalan di “{{device}}”, dan riwayat obrolan ikut terbawa. Direktori kerja, koneksi, dan berkas lokal tetap di komputer asalnya.",
       "switchAction": "Pindah ke “{{device}}”",
       "switched": "{{name}} sudah berjalan di “{{device}}”",
+      "taskListAfterSwitch": "Mengganti komputer utama tidak memindahkan tugas di bilah sisi. Untuk memperbarui daftar tugas di komputer sebelumnya, Anda tetap perlu terhubung ke komputer itu.",
       "operationResultUnknown": "Hasilnya belum dapat dikonfirmasi. Muat ulang status rekan sebelum mencoba lagi.",
       "switchConflict": "Komputer utama {{name}} sudah berubah, jadi kali ini tidak dipindahkan",
       "switchOffline": "Tidak dapat terhubung; komputer utama {{name}} tidak berubah",
@@ -30685,8 +30689,7 @@
     "pickUiUnsupported": "Remote plugin calls cannot open file or folder pickers on the plugin’s computer. Perform this action directly on that computer.",
     "localControlDisabled": "Komputer ini menonaktifkan kendali jarak jauh untuk komputer target. Aktifkan kembali di pengaturan Cindy di perangkat ini.",
     "localRevoked": "Komputer ini mencabut akses jarak jauh untuk komputer target. Otorisasi ulang di pengaturan Cindy di perangkat ini."
-  }
-,
+  },
   "rendererOomRecovery": {
     "close": "Tutup",
     "message": "Jendela dipulihkan secara otomatis setelah kehabisan memori. Tugas yang sedang berjalan tetap dipertahankan.",

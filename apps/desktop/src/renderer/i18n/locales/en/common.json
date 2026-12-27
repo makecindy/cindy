@@ -15129,6 +15129,7 @@
       "doneCount_other": "{{count}} done",
       "recentTasks": "Recent sessions",
       "silentTasks": "Silent sessions",
+      "channelSessions": "Channel sessions",
       "activeTasksHint": "Viewing results does not complete a session.",
       "unread": "Unread result",
       "outputs": "Outputs",
@@ -16013,6 +16014,8 @@
         "threadRecent": "Recent messages in the thread",
         "threadNew": "New messages in the thread",
         "replyingTo": "Replying to “{{name}}”: {{text}}",
+        "skippedEmptyFile": "Skipped empty file",
+        "skippedOversizedFile": "Skipped file over the size limit",
         "filesUnavailable": "Some links point to folders, empty files, or files that are no longer there. These items were left out of the attachments.",
         "filesOutsideWorkingDir": "Files outside the working directory were not attached.",
         "modelFallback": "The default model isn't set or can't be used, so Cindy switched to {{model}} on the execution computer.",
@@ -16906,6 +16909,7 @@
       "switchDescription": "From now on {{name}} runs on “{{device}}”, and the chat history comes along. Working directories, connections and local files stay on the computer they are on.",
       "switchAction": "Move to “{{device}}”",
       "switched": "{{name}} now runs on “{{device}}”",
+      "taskListAfterSwitch": "Changing the main computer doesn’t move sessions in the sidebar. To refresh the previous computer’s session list, you still need to connect to it.",
       "operationResultUnknown": "The result could not be confirmed. Refresh the buddy’s status before trying again.",
       "switchConflict": "{{name}}’s main computer has already changed, so it wasn’t moved",
       "switchOffline": "Couldn’t connect. {{name}}’s main computer hasn’t changed",
@@ -30770,8 +30774,7 @@
     "pickUiUnsupported": "Remote plugin calls cannot open file or folder pickers on the plugin’s computer. Perform this action directly on that computer.",
     "localControlDisabled": "This computer has disabled remote control for the target computer. Re-enable it in Cindy settings on this device.",
     "localRevoked": "This computer has revoked remote access for the target computer. Re-authorize it in Cindy settings on this device."
-  }
-,
+  },
   "rendererOomRecovery": {
     "close": "Close",
     "message": "The window recovered automatically after an out-of-memory error. Work in progress was kept.",
