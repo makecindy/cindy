@@ -620,6 +620,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
 
   const lastAssistantPersistIdBySession = new Map<string, string>();
   const lastTopLevelAssistantPersistIdBySession = new Map<string, string>();
+  const lastStreamRowAtBySession = new Map<string, number>();
   const EMPTY_TOOL_USE_IDS: ReadonlySet<string> = new Set<string>();
 
   function consumeLastAssistantPersistId(sessionId: string): string | undefined {
@@ -859,6 +860,9 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     onPersisted?: () => void,
   ): void {
     const stamped = withAgentKindStamp(sessionId, body);
+    if (body.role !== 'ask_user' && body.role !== 'plan_review' && typeof body.createdAt === 'number') {
+      lastStreamRowAtBySession.set(sessionId, Math.max(body.createdAt, lastStreamRowAtBySession.get(sessionId) ?? 0));
+    }
     enqueueWrite(sessionId, label, async (ownerScope) => {
       const result = await createVisibleDbMessage(sessionId, stamped, ownerScope);
       onPersisted?.();
@@ -2772,7 +2776,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       role: 'user',
       content: { text, images: [], files: [] },
       agentMeta: { sourcePlugin, engineReported: true },
-      createdAt: receivedAt,
+      createdAt: Math.max(receivedAt, lastStreamRowAtBySession.get(sessionId) ?? 0),
     });
   }
 
@@ -3531,6 +3535,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   }
 
   function clearSessionPersistState(sessionId: string): void {
+    lastStreamRowAtBySession.delete(sessionId);
     samplingRuntimeIds.delete(sessionId);
     assistantItemPersistIds.delete(sessionId);
     pendingSamplingItems.delete(sessionId);
