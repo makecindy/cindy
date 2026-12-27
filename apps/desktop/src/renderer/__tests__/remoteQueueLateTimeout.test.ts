@@ -1,0 +1,425 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+
+import type { AgentInputProjection, AgentInputQueuedMessage } from '../../shared/agentInputQueue';
+import type { Session } from '@/lib/ccAgent.types';
+import { __testing as dataOwnerTesting, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+
+vi.mock('@/lib/messageService', () => ({
+  list: vi.fn(async () => []),
+  around: vi.fn(async () => []),
+  create: vi.fn(async () => ({})),
+  updateContent: vi.fn(async () => ({})),
+}));
+vi.mock('@/lib/sessionService', () => ({
+  get: vi.fn(async () => {
+    throw new Error('[NOT_FOUND] missing');
+  }),
+  update: vi.fn(async () => ({})),
+  touchUserSend: vi.fn(async () => ({})),
+}));
+vi.mock('@/lib/sessionsBus', () => ({ emitPatch: vi.fn() }));
+vi.mock('@/features/device-link/mirrorCacheClient', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/features/device-link/mirrorCacheClient')>()),
+  readCachedMessages: vi.fn(async () => []),
+  clearCachedMessages: vi.fn(),
+}));
+vi.mock('@/lib/userPromptStore', () => ({ getUserPrompt: () => '' }));
+vi.mock('@/lib/imageRef', () => ({
+  parseUserContent: vi.fn((content: string) => ({ text: content, images: [], files: [] })),
+  stringifyUserContent: vi.fn((text: string) => text),
+}));
+vi.mock('@/lib/composerDraftStore', () => ({
+  saveDraft: vi.fn(),
+  setRemoteOptimisticAttachmentUrls: vi.fn(),
+  plainTextToTiptapDoc: (text: string) => ({
+    type: 'doc',
+    content: [{ type: 'paragraph', content: [{ type: 'text', text }] }],
+  }),
+}));
+
+import { makerChatStore } from '@/lib/makerChatStore';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { act, cleanup, renderHook } from '@testing-library/react';
+import { useRemoteSessionSync } from '@/features/cc-agent/hooks/useRemoteSessionSync';
+
+vi.mock('@/features/device-link/refreshRemoteSessions', () => ({ refreshRemoteDeviceSessions: vi.fn() }));
+
+const owner = { dataOwnerId: 'owner', ownerGeneration: 3 };
+const device = 'remote';
+type Listener<T> = (event: T, stamp: typeof owner) => void;
+const status = new Set<Listener<{ status: string }>>();
+const presence = new Set<Listener<{ deviceId: string; online: boolean; remoteControlEnabled: boolean }>>();
+const subscribe =
+  <T>(listeners: Set<T>) =>
+  (fn: T) => {
+    listeners.add(fn);
+    return () => listeners.delete(fn);
+  };
+async function advance(ms: number) {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+const timeout = () => new Error('[DEVICE_LINK_INVOKE_TIMEOUT] projection');
+let persisting: ReturnType<typeof Promise.withResolvers<void>> | undefined;
+let stopReply: ReturnType<typeof Promise.withResolvers<AgentInputProjection>> | undefined;
+let held = false;
+let sessionId: string;
+let serial = 0;
+let first: ReturnType<typeof Promise.withResolvers<unknown>>;
+let online: boolean, available: boolean, paused: boolean;
+let reads: number, sequence: number;
+let second: ReturnType<typeof Promise.withResolvers<unknown>> | undefined;
+const host: AgentInputQueuedMessage[] = [];
+const requests: string[] = [];
+function projection(): AgentInputProjection {
+  return {
+    sessionId,
+    pendingQueue: [...host],
+    clearBoundaryMs: null,
+    inputDeliveryVersion: 1,
+    queueSnapshot: { host: 'instance', sequence: ++sequence, dispatchClientId: null },
+    steeringQueueClientIds: [],
+    queuePaused: paused,
+    queueExpanded: false,
+    queueInteractionLocks: [],
+    queueEditLocks: [],
+    queueAbortPending: false,
+    error: null,
+    recovery: null,
+    errorRetryText: null,
+    credentialSwitchWait: null,
+  };
+}
+
+async function invoke(target: string, channel: string, args: unknown[]) {
+  if (channel.startsWith('maker:input:')) {
+    if (channel === 'maker:input:get-projection') {
+      if (++reads === 1) return first.promise;
+      if (reads === 2 && second) return second.promise;
+      if (!available || !online) throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] offline');
+      return projection();
+    }
+    requests.push([target, args[0], channel, (args[1] as AgentInputQueuedMessage)?.text].join('/'));
+    if (!available || !online) throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] offline');
+    if (channel === 'maker:input:stop' && stopReply) return stopReply.promise;
+    if (channel === 'maker:input:enqueue') host.push(args[1] as AgentInputQueuedMessage);
+    return projection();
+  }
+  if (channel === 'maker:session-in-turn') return false;
+  if (channel === 'local-db:sessions:get') return { agentKind: 'cc', remoteHostId: null, sdkSessionId: null };
+  if (channel === 'local-db:messages:view') return { version: 1, items: [], hasMore: false, nextCursor: null };
+  if (channel.startsWith('local-db:messages:')) return [];
+  return null;
+}
+
+beforeEach(async () => {
+  vi.useFakeTimers();
+  dataOwnerTesting.reset();
+  setDataOwnerGeneration(owner.dataOwnerId, owner.ownerGeneration);
+  sessionId = 'late-query-' + ++serial;
+  first = Promise.withResolvers<unknown>();
+  reads = sequence = 0;
+  second = persisting = stopReply = undefined;
+  held = false;
+  host.length = requests.length = 0;
+  online = available = true;
+  paused = false;
+  const off = () => () => {};
+  vi.stubGlobal('electronAPI', {
+    remoteOutbox: {
+      list: async () => [],
+      upsert: async (entry: { state: string }) => {
+        if (persisting && entry.state === 'confirming' && !held) {
+          held = true;
+          await persisting.promise;
+        }
+      },
+      remove: async () => {},
+      removeSession: async () => {},
+    },
+    maker: {
+      onEvent: off,
+      onStatusChanged: off,
+      onInputProjection: off,
+      onInteractionRequest: off,
+      onInteractionDismissed: off,
+      input: { getProjection: async () => projection() },
+    },
+    localDb: { messages: { onCreated: off, onDeleted: off, onErrorPersisted: off } },
+    onUsageMessageTurnCost: off,
+    deviceLink: {
+      invoke,
+      subscribe: async () => {},
+      unsubscribe: async () => {},
+      onStatusChanged: subscribe(status),
+      onPresenceChanged: subscribe(presence),
+      onControlTargetChanged: off,
+      onPeerLinkReset: off,
+      onPeerLinkReopened: off,
+      onUntrustedTransportChanged: off,
+      onResponsivenessChanged: off,
+      onRemotePush: off,
+    },
+  });
+  makerChatStore.initGlobalListeners();
+  remoteProjectsStore.setDeviceSessions(device, device, [{ id: 'other', clearedAt: null } as Session]);
+  remoteProjectsStore.pinSessionOrigin(device, sessionId);
+  makerChatStore.ensureInitialMessages(sessionId);
+  await advance(20);
+  renderHook(() => useRemoteSessionSync(sessionId, device));
+  await advance(200);
+  expect(reads).toBe(1);
+});
+
+afterEach(() => {
+  cleanup();
+  makerChatStore.purgeSession(sessionId);
+  makerChatStore.__teardownGlobalListeners();
+  remoteProjectsStore.clear();
+  status.clear();
+  presence.clear();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  dataOwnerTesting.reset();
+  vi.useRealTimers();
+});
+
+async function link(up: boolean) {
+  online = up;
+  act(() => status.forEach((fn) => fn({ status: up ? 'online' : 'offline' }, owner)));
+  await advance(20);
+}
+
+async function peer(up: boolean, deviceId = device) {
+  if (deviceId === device) available = up;
+  act(() => presence.forEach((fn) => fn({ deviceId, online: up, remoteControlEnabled: true }, owner)));
+  await advance(100);
+}
+
+async function queueTwo() {
+  for (const text of ['one', 'two']) {
+    await act(async () => {
+      await makerChatStore.sendMessage(sessionId, text, 'claude', '', 'default', '/synthetic');
+    });
+    await advance(20);
+  }
+  await advance(3000);
+  expect(requests).toEqual([]);
+  expect(reads).toBe(1);
+}
+
+async function expectDelivered() {
+  await advance(60_000);
+  expect(requests).toEqual(
+    ['one', 'two'].map((text) => [device, sessionId, 'maker:input:enqueue', text].join('/')),
+  );
+  expect(host.map((row) => row.text)).toEqual(['one', 'two']);
+  expect(new Set(host.map((row) => row.clientId)).size).toBe(2);
+  expect(host.every((row) => row.durableDelivery === true)).toBe(true);
+}
+
+it.each(['both', 'relay', 'peer'] as const)(
+  'sends in order when the old read times out after %s reconnect',
+  async (mode) => {
+    if (mode !== 'peer') await link(false);
+    if (mode !== 'relay') await peer(false);
+    await queueTwo();
+    if (mode !== 'peer') await link(true);
+    if (mode !== 'relay') await peer(true);
+    await advance(1200);
+    expect(reads).toBe(1);
+    first.reject(mode === 'relay' ? new Error('[DEVICE_LINK_TIMEOUT] timeout') : timeout());
+    await expectDelivered();
+    expect(reads).toBe(2);
+  },
+);
+
+it.each(['success', 'early timeout'] as const)('keeps the existing path for %s', async (mode) => {
+  await link(false);
+  await queueTwo();
+  if (mode === 'early timeout') {
+    first.reject(timeout());
+    await advance(30);
+  }
+  await link(true);
+  if (mode === 'success') first.resolve(projection());
+  await expectDelivered();
+  expect(reads).toBe(mode === 'success' ? 1 : 2);
+});
+
+it('does not retry a current timeout on repeated online events or another device reconnect', async () => {
+  await queueTwo();
+  await link(true);
+  await peer(false, 'another');
+  await peer(true, 'another');
+  first.reject(timeout());
+  await advance(60_000);
+  expect(reads).toBe(1);
+  expect(requests).toEqual([]);
+});
+
+it.each(['offline again', 'peer still offline', 'account', 'closed'] as const)(
+  'does not send after %s',
+  async (mode) => {
+    await link(false);
+    await peer(false);
+    await queueTwo();
+    await link(true);
+    if (mode !== 'peer still offline') await peer(true);
+    if (mode === 'offline again') await link(false);
+    if (mode === 'account') {
+      act(() => {
+        setDataOwnerGeneration('other', 4);
+        makerChatStore.cancelRemoteOptimisticSendsForDataOwnerBoundary();
+      });
+    }
+    if (mode === 'closed') act(() => makerChatStore.purgeSession(sessionId));
+    first.reject(timeout());
+    await advance(60_000);
+    expect(requests).toEqual([]);
+    if (mode === 'offline again' || mode === 'peer still offline') {
+      if (mode === 'offline again') await link(true);
+      else await peer(true);
+      await expectDelivered();
+    }
+  },
+);
+
+it.each(['paused', 'lost again', 'real timeout'] as const)(
+  'respects the new connection when it is %s',
+  async (mode) => {
+    await link(false);
+    await queueTwo();
+    await link(true);
+    second = Promise.withResolvers<unknown>();
+    first.reject(timeout());
+    await advance(5000);
+    expect(reads).toBe(2);
+    if (mode === 'lost again') await link(false);
+    paused = mode === 'paused';
+    if (mode === 'real timeout') second.reject(timeout());
+    else second.resolve(projection());
+    await advance(60_000);
+    expect(requests).toEqual([]);
+    expect(reads).toBe(2);
+    if (mode === 'paused') {
+      expect(makerChatStore.getSnapshot(sessionId).queuePaused).toBe(true);
+      paused = false;
+      act(() => makerChatStore.__applyInputProjectionForTest(projection()));
+    } else if (mode === 'lost again') {
+      await link(true);
+    } else {
+      return;
+    }
+    await expectDelivered();
+  },
+);
+
+it.each(['paused', 'offline'])('rechecks before enqueue if %s while saving the dispatch', async (mode) => {
+  await link(false);
+  await queueTwo();
+  await link(true);
+  persisting = Promise.withResolvers<void>();
+  first.reject(timeout());
+  await advance(5000);
+  expect(held).toBe(true);
+  if (mode === 'paused') {
+    paused = true;
+    act(() => makerChatStore.__applyInputProjectionForTest(projection()));
+  } else {
+    await peer(false);
+  }
+  persisting.resolve();
+  await advance(60_000);
+  expect(requests).toEqual([]);
+  if (mode === 'paused') {
+    paused = false;
+    act(() => makerChatStore.__applyInputProjectionForTest(projection()));
+  } else {
+    await peer(true);
+  }
+  await expectDelivered();
+});
+
+it.each(['earlier online listener', 'offline read'])('keeps a real timeout blocked for an %s', async (mode) => {
+  await link(false);
+  await queueTwo();
+  first.reject(timeout());
+  await advance(50);
+  second = Promise.withResolvers<unknown>();
+  const query = () => makerChatStore.ensureInitialMessages(sessionId);
+  if (mode === 'earlier online listener') {
+    const listeners = [...status];
+    status.clear();
+    status.add(({ status }) => { if (status === 'online') query(); });
+    listeners.forEach((fn) => status.add(fn));
+  } else {
+    act(query);
+  }
+  await link(true);
+  expect(reads).toBe(2);
+  second.reject(timeout());
+  await advance(60_000);
+  expect.soft(reads).toBe(2);
+  expect(requests).toEqual([]);
+});
+
+it.each(['saving', 'probe', 'early reply', 'resume', 'new message', 'account', 'closed'] as const)(
+  'keeps recovered inputs stopped until explicit continuation: %s',
+  async (mode) => {
+    await link(false);
+    await queueTwo();
+    await link(true);
+    stopReply = Promise.withResolvers<AgentInputProjection>();
+    if (mode === 'probe') second = Promise.withResolvers<unknown>();
+    else persisting = Promise.withResolvers<void>();
+    first.reject(timeout());
+    await advance(5000);
+    const reachedRecovery = reads === 2 && held === (mode !== 'probe');
+    act(() => {
+      makerChatStore.__applyStatusUpdateForTest(sessionId, {
+        sessionId, status: 'Generating...', isRunning: true, tokenUsage: 0, contextTokens: 0, contextWindow: 0,
+      });
+      makerChatStore.stopSession(sessionId, { keepQueue: true, pauseQueue: true });
+    });
+    const stop = [device, sessionId, 'maker:input:stop', ''].join('/');
+    if (mode === 'early reply') stopReply.resolve(projection());
+    await advance(10);
+    if (mode === 'account') {
+      act(() => {
+        setDataOwnerGeneration('other', 4);
+        makerChatStore.cancelRemoteOptimisticSendsForDataOwnerBoundary();
+      });
+    }
+    if (mode === 'closed') act(() => makerChatStore.purgeSession(sessionId));
+    persisting?.resolve();
+    second?.resolve(projection());
+    await advance(300);
+    expect(requests).toEqual([stop]);
+    stopReply.resolve(projection());
+    await advance(60_000);
+    expect(requests).toEqual([stop]);
+    expect(reachedRecovery, 'reached the new probe or confirming write').toBe(true);
+    if (mode === 'account' || mode === 'closed') return;
+    const snapshot = makerChatStore.getLightSnapshot(sessionId);
+    expect(snapshot.turnStoppedByUser).toBe(true);
+    expect(snapshot.queuePaused).toBe(true);
+    expect(snapshot.pendingQueue.map((entry) => entry.text)).toEqual(['one', 'two']);
+    if (mode !== 'resume' && mode !== 'new message') return;
+    const expected = ['one', 'two'];
+    if (mode === 'resume') {
+      act(() => makerChatStore.resumeQueue(sessionId));
+    } else {
+      expected.push('three');
+      await act(async () => {
+        await makerChatStore.sendMessage(sessionId, 'three', 'claude', '', 'default', '/synthetic');
+      });
+    }
+    await advance(60_000);
+    expect(host.map((row) => row.text)).toEqual(expected);
+    expect(new Set(host.map((row) => row.clientId)).size).toBe(expected.length);
+    expect(makerChatStore.getLightSnapshot(sessionId).queuePaused).toBe(false);
+  },
+);
