@@ -182,6 +182,20 @@ test('initializing auth preserves the actual Host auth verdict', async () => {
   }
 });
 
+test('browser permission changes preserve batch expectations and the single-session request shape', async () => {
+  const b = browser(() => true);
+  const expected = {
+    dataOwnerId: 'owner', ownerGeneration: 2, agentKind: 'codex', model: 'demo', providerId: null,
+    effort: 'high', fastMode: false, permissionMode: 'ask', activeTurnStartedAt: null,
+  };
+  await b.api.maker.setPermissionMode('s1', 'bypassPermissions', expected);
+  await b.api.maker.setPermissionMode('s2', 'auto');
+  assert.deepEqual(b.calls.map(({ url, body }) => [url, body]), [
+    ['/api/sessions/set-permission-mode', { sessionId: 's1', mode: { mode: 'bypassPermissions', expected } }],
+    ['/api/sessions/set-permission-mode', { sessionId: 's2', mode: 'auto' }],
+  ]);
+});
+
 test('active task queries retain their options object', async () => {
   const b = browser(() => ({ format: 'active-sessions-v2', sessions: [] }));
   const result = await b.api.maker.listActive({ includeRemote: false });
