@@ -70,6 +70,7 @@ export interface UseBrowserWebviewResult {
   navigate: (url: string) => void;
   reload: () => void;
   reuseNavigation: (url: string, reloadIfSame: boolean) => boolean;
+  resetNavigationFuse?: () => void;
   goBack: () => void;
   goForward: () => void;
   stop: () => void;
@@ -350,6 +351,15 @@ export function useBrowserWebview(
     };
   }, [enabled, tabId, sessionId, publishCommittedUrl, entryEpoch, visible, isWebviewLive, finishNavigation]);
 
+  const clearNavigationFuse = useCallback(() => {
+    navigationAttemptsRef.current = [];
+    navigationFuseTrippedRef.current = false;
+    if (crashRef.current?.reason === 'navigation-loop') {
+      crashRef.current = null;
+    }
+    setCrash((prev) => (prev?.reason === 'navigation-loop' ? null : prev));
+  }, []);
+
   const navigate = useCallback((nextUrl: string) => {
     const wv = webviewRef.current;
     if (navigationFuseTrippedRef.current) return;
@@ -361,7 +371,9 @@ export function useBrowserWebview(
       navigationAttemptsRef.current = [];
       navigationFuseTrippedRef.current = true;
       interruptNavigation('stop');
-      setCrash({ reason: 'navigation-loop' });
+      const loopCrash = { reason: 'navigation-loop' };
+      crashRef.current = loopCrash;
+      setCrash(loopCrash);
       return;
     }
     attempts.push(now);
@@ -402,15 +414,15 @@ export function useBrowserWebview(
     }
   }, [beginNavigation, displayUrl, finishNavigation, interruptNavigation, isWebviewLive, publishCommittedUrl, reconcileGuestUrl]);
   const reload = useCallback(() => {
-    navigationAttemptsRef.current = [];
-    navigationFuseTrippedRef.current = false;
+    clearNavigationFuse();
+    crashRef.current = null;
     setCrash(null);
     setResourceAlert(null);
     const wv = interruptNavigation();
     if (!wv) return;
     const operation = beginNavigation({ kind: 'reload' });
     callWebviewSafely(() => wv.reload(), () => finishNavigation(operation));
-  }, [beginNavigation, finishNavigation, interruptNavigation]);
+  }, [beginNavigation, clearNavigationFuse, finishNavigation, interruptNavigation]);
   const reuseNavigation = useCallback((targetUrl: string, reloadIfSame: boolean): boolean => {
     const webview = webviewRef.current;
     if (!webview || !isWebviewLive(webview)) return false;
@@ -445,6 +457,7 @@ export function useBrowserWebview(
     navigate,
     reload,
     reuseNavigation,
+    resetNavigationFuse: clearNavigationFuse,
     goBack,
     goForward,
     stop,

@@ -188,9 +188,10 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
 
   const handleNavigate = useCallback((nextUrl: string) => {
     clearBrowserTabNavigation(tabId);
+    webviewBrowser.resetNavigationFuse?.();
     navigateBrowser(nextUrl);
     ctx.patchState({ url: nextUrl, title: '', favicon: null, isAudible: false });
-  }, [ctx, navigateBrowser, tabId]);
+  }, [ctx, navigateBrowser, tabId, webviewBrowser.resetNavigationFuse]);
 
   useEffect(() => {
     const wrapper = browser.wrapper;

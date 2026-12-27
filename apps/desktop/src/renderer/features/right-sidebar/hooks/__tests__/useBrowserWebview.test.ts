@@ -467,6 +467,43 @@ describe('useBrowserWebview', () => {
     expect(mockWebview.loadURL).toHaveBeenCalledTimes(BROWSER_NAVIGATION_FUSE_LIMIT + 1);
   });
 
+  it('allows explicit resetNavigationFuse to leave a tripped navigation loop while still tripping on another loop', () => {
+    let result: UseBrowserWebviewResult | null = null;
+    const current = () => {
+      if (result === null) throw new Error('hook result was not captured');
+      return result;
+    };
+    render(createElement(HookProbe, { visible: true, onResult: (next) => { result = next; } }));
+
+    act(() => {
+      for (let i = 0; i <= BROWSER_NAVIGATION_FUSE_LIMIT; i += 1) {
+        current().navigate(`https://loop.example.com/${i}`);
+      }
+    });
+    expect(current().crash).toEqual({ reason: 'navigation-loop' });
+    mockWebview.loadURL.mockClear();
+    mockWebview.stop.mockClear();
+
+    act(() => current().navigate('https://loop.example.com/blocked'));
+    expect(mockWebview.loadURL).not.toHaveBeenCalled();
+
+    act(() => {
+      current().resetNavigationFuse?.();
+      current().navigate('https://example.com/fresh');
+    });
+    expect(current().crash).toBeNull();
+    expect(mockWebview.loadURL).toHaveBeenCalledExactlyOnceWith('https://example.com/fresh');
+    mockWebview.loadURL.mockClear();
+
+    act(() => {
+      for (let i = 0; i < BROWSER_NAVIGATION_FUSE_LIMIT; i += 1) {
+        current().navigate(`https://loop2.example.com/${i}`);
+      }
+    });
+    expect(mockWebview.stop).toHaveBeenCalledOnce();
+    expect(current().crash).toEqual({ reason: 'navigation-loop' });
+  });
+
   it('shows loading immediately on reload and resets after stop-loading', () => {
     let result: UseBrowserWebviewResult | null = null;
     render(createElement(HookProbe, {
