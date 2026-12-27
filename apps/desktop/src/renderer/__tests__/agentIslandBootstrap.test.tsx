@@ -346,10 +346,15 @@ describe('App MakerBootstrap Agent Island sync', () => {
 
     await act(async () => {
       view.rerender(<App />);
+    });
+    await act(async () => {
       view.rerender(<App />);
-      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    authState.dataOwnerGeneration = 2;
+    await act(async () => {
+      view.rerender(<App />);
     });
 
-    expect(setEnabled).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(setEnabled).toHaveBeenCalledTimes(2));
   });
 });
