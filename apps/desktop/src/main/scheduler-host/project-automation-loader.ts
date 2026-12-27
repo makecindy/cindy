@@ -98,7 +98,8 @@ type Listener = (event: ProjectAutomationEvent) => void;
 
 export class ProjectAutomationLoader {
   private readonly cache = new Map<string, { value: CachedRead; ts: number }>();
-  private readonly inflight = new Map<string, Promise<CachedRead>>();
+  private readonly inflight = new Map<string, { promise: Promise<CachedRead>; token: { stale: boolean } }>();
+  private readonly activeReads = new Map<string, Set<{ stale: boolean }>>();
   private readonly listeners = new Set<Listener>();
   private readonly mutationTails = new Map<string, Promise<void>>();
 
@@ -390,7 +391,7 @@ export class ProjectAutomationLoader {
       }
       cleanup?.assertCurrent();
       await cleanup?.finish();
-      if (cleanup) this.cache.delete(path.resolve(workingDir));
+      if (cleanup) this.invalidateCache(workingDir);
       return existing.length;
     });
   }
@@ -415,8 +416,8 @@ export class ProjectAutomationLoader {
       if (typeof db?.delete === 'function') {
         await db.delete(projectAutomationConsents).where(eq(projectAutomationConsents.workingDir, oldSpelling));
       }
-      this.cache.delete(path.resolve(fromWorkingDir));
-      this.cache.delete(path.resolve(toWorkingDir));
+      this.invalidateCache(fromWorkingDir);
+      this.invalidateCache(toWorkingDir);
       return moving.length;
     });
   }
@@ -443,12 +444,22 @@ export class ProjectAutomationLoader {
     }
   }
 
+  private invalidateCache(workingDir: string): void {
+    const key = workingDirKey(workingDir);
+    this.cache.delete(key);
+    this.inflight.delete(key);
+    const active = this.activeReads.get(key);
+    if (active) {
+      for (const token of active) token.stale = true;
+    }
+  }
+
   private async readProjectAutomations(
     workingDir: string,
     options: { force?: boolean } = {},
   ): Promise<CachedRead> {
     if (!workingDir) return { kind: 'missing' };
-    const key = path.resolve(workingDir);
+    const key = workingDirKey(workingDir);
     const now = Date.now();
     const cached = this.cache.get(key);
     if (!options.force && cached && now - cached.ts < CACHE_TTL_MS) {
@@ -456,15 +467,35 @@ export class ProjectAutomationLoader {
       return cached.value;
     }
 
-    let pending = this.inflight.get(key);
-    if (!pending || options.force) {
-      pending = this.readProjectAutomationsFromDisk(workingDir);
-      this.inflight.set(key, pending);
-      const release = () => { if (this.inflight.get(key) === pending) this.inflight.delete(key); };
-      void pending.then(release, release);
+    const scoped = projectHasResource();
+    let entry = options.force || scoped ? undefined : this.inflight.get(key);
+    if (!entry) {
+      if (options.force) this.invalidateCache(workingDir);
+      const token = { stale: false };
+      let active = this.activeReads.get(key);
+      if (!active) {
+        active = new Set();
+        this.activeReads.set(key, active);
+      }
+      active.add(token);
+      const promise = this.readProjectAutomationsFromDisk(workingDir);
+      entry = { promise, token };
+      const current = entry;
+      if (!options.force && !scoped) this.inflight.set(key, current);
+      const release = () => {
+        if (this.inflight.get(key) === current) this.inflight.delete(key);
+        const readers = this.activeReads.get(key);
+        if (readers) {
+          readers.delete(token);
+          if (readers.size === 0) this.activeReads.delete(key);
+        }
+      };
+      void promise.then(release, release);
     }
-    const value = await pending;
-    this.cache.set(key, { value, ts: Date.now() });
+    const value = await entry.promise;
+    if (!entry.token.stale && (value.kind === 'loaded' || value.kind === 'missing')) {
+      this.cache.set(key, { value, ts: Date.now() });
+    }
     return value;
   }
 
@@ -510,10 +541,11 @@ export class ProjectAutomationLoader {
   private async restoreProjectAutomationsFile(
     workingDir: string, read: CachedRead, written: { content: string; identity: { dev: bigint; ino: bigint } | null },
   ): Promise<void> {
-    const filePath = projectOperationPath(path.join(workingDir, AUTOMATIONS_REL_PATH), true);
     let tmpPath: string | undefined;
+    let renamed = false;
     try {
       if (read.kind !== 'loaded' && read.kind !== 'missing') return;
+      const filePath = projectOperationPath(path.join(workingDir, AUTOMATIONS_REL_PATH), true);
       if (read.kind === 'loaded') {
         tmpPath = `${filePath}.tmp.${randomUUID()}`;
         await fs.writeFile(tmpPath, read.content, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
@@ -526,6 +558,7 @@ export class ProjectAutomationLoader {
       projectOperationPath(path.join(workingDir, AUTOMATIONS_REL_PATH), true);
       if (tmpPath) {
         await fs.rename(tmpPath, filePath);
+        renamed = true;
       } else {
         await fs.rm(filePath, { force: true });
       }
@@ -536,8 +569,8 @@ export class ProjectAutomationLoader {
         error: restoreErr instanceof Error ? restoreErr.message : String(restoreErr),
       });
     } finally {
-      this.cache.delete(path.resolve(workingDir));
-      if (tmpPath) await fs.rm(tmpPath, { force: true }).catch((cleanupErr: unknown) => {
+      this.invalidateCache(workingDir);
+      if (tmpPath && !renamed) await fs.rm(tmpPath, { force: true }).catch((cleanupErr: unknown) => {
         this.deps.logger.warn?.('[project-automation] restore temp cleanup failed', {
           workingDir,
           error: cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr),
@@ -590,15 +623,26 @@ export class ProjectAutomationLoader {
         await fs.mkdir(path.dirname(filePath), { recursive: true });
       }
       const tmpPath = path.join(path.dirname(filePath), `schedules.json.tmp.${randomUUID()}`);
-      verify();
-      await fs.writeFile(tmpPath, content, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+      let renamed = false;
       try {
+        verify();
+        await fs.writeFile(tmpPath, content, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
         const identity = scoped ? await fs.lstat(tmpPath, { bigint: true }) : null;
         verify();
         await fs.rename(tmpPath, filePath);
-        this.cache.delete(path.resolve(workingDir));
+        renamed = true;
+        this.invalidateCache(workingDir);
         return { content, identity };
-      } finally { await fs.rm(tmpPath, { force: true }); }
+      } finally {
+        if (!renamed) {
+          await fs.rm(tmpPath, { force: true }).catch((cleanupErr: unknown) => {
+            this.deps.logger.warn?.('[project-automation] write temp cleanup failed', {
+              workingDir,
+              error: cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr),
+            });
+          });
+        }
+      }
     } finally { for (const pin of pins.reverse()) pin.close(); }
   }
 
