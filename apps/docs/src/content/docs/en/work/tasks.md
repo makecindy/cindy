@@ -5,8 +5,15 @@ sidebar:
   order: 1
 sources:
   - "apps/desktop/src/renderer/features/bots/BotDmThreadHost.tsx"
+  - "apps/desktop/src/renderer/features/bots/BotHomeComputerSetting.tsx"
+  - "apps/desktop/src/renderer/features/bots/CloudCompanionOfflineView.tsx"
+  - "apps/desktop/src/renderer/features/bots/CompanionShadowBanner.tsx"
+  - "apps/desktop/src/renderer/features/bots/RemoteBotSessionView.tsx"
+  - "apps/desktop/src/renderer/features/bots/companionHomeNotice.ts"
   - "apps/desktop/src/renderer/components/chat/MessageActionBar.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/EmptyProjectsDialog.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/AddFolderAsProject.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/lib/projectGrouping.ts"
   - "apps/desktop/src/renderer/features/right-sidebar/plugins/review"
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSessionView.tsx"
   - "apps/desktop/src/renderer/components/settings/BotRotationSettingsCard.tsx"
@@ -28,6 +35,8 @@ sources:
   - "apps/desktop/src/main/mcp-integrations/idleImWorktrees.ts"
   - "apps/desktop/src/renderer/components/chat/SystemCard.tsx"
   - "apps/desktop/src/main/maker-ipc/agentHandoff.ts"
+  - "apps/desktop/src/main/maker-ipc/chatExecutionSettlement.ts"
+  - "apps/desktop/src/main/maker-ipc/chatServerMediaCore.ts"
   - "apps/mobile/src/session/InlineQueueSection.tsx"
   - "apps/mobile/src/session/AutoContinueNotice.tsx"
   - "apps/mobile/app/sessions/new.tsx"
@@ -172,6 +181,12 @@ On your phone, if a route switch fails, expand the error in the picker to see wh
 
 If Claude Code says the current sign-in can’t resume the session, switch back to the original account or API key on the computer running the task, then retry. If the message appeared after you moved the task to another computer, you can also choose **Switch back** on desktop to continue on the original one. To keep the current sign-in, choose **Continue in a copy with this account**. After you confirm, the copy sends the earlier conversation with the current account and the original task stays unchanged. You can also start a new task. Cindy won’t automatically forward the message to another account.
 
+## Continue after a Codex compaction request exceeds the proxy limit
+
+For local tasks on desktop, Cindy can try summary compaction or rebuild the context from saved history when a Codex remote compaction request exceeds the local proxy limit. If recovery fails, the notice shows the request size and the limit. A `>` before a number means the actual size exceeded that value.
+
+Click **Continue session** or send a message in the same task describing what remains to check. You can still read the original conversation. The rebuilt context may omit media and long tool results.
+
 ## Compact a plugin engine’s context
 
 For an idle plugin-engine (ACP) task that uses a shared model or an engine running on another computer, click the context ring or type `/compact` on desktop. The engine compacts the original session when it supports the command. Leave out any extra instructions.
@@ -214,9 +229,13 @@ Select **×** on the card to close it; the same recap won’t come back. To turn
 
 In a task on desktop or mobile, select a message’s source label to open the task or group chat it came from. If the source location was saved, Cindy scrolls to the original conversation and highlights the corresponding message. Older messages without a saved location still open the source task or group chat.
 
+When a group task step finishes, Cindy skips empty files and files larger than 100 MiB. The step result lists each skipped file and the reason. Other eligible files still upload.
+
 ## Move a task to another project
 
 In the task menu (right-click the task in the sidebar, or **···** at the top of the task), open **Move session** and pick a project, or choose **Choose project folder**, **New project…** or **Move to Chat**. The task stays on the same computer and continues in its new place.
+
+If a local folder appears in the desktop sidebar but is missing from the move list, open the folder group’s menu and choose **Add folder as project**. Select the folder and create the project to make it available in the move list. This works even when all the tasks in the group are individually pinned.
 
 If the task is running, Cindy asks how to move it first. **Move when this turn ends** moves it automatically once the current turn is over, and **Cancel move** in the notice takes the request back. **Stop now and move it** stops the turn, then moves the task.
 
@@ -250,6 +269,12 @@ On desktop, you can choose a different shortcut in **Settings > Voice Input**. O
 In a desktop chat with a buddy, hover over your message or your buddy’s reply and click **Start a thread**. If it already has replies, click **View thread** to continue the discussion. Start a thread on another message for a separate discussion.
 
 Click a thread reply link in a message to open the thread at that reply. Send your next message in the thread panel to continue there. If you click a buddy or group reply link inside a buddy thread panel, the reply opens in a new window so you can keep your current chat open.
+
+## Change a buddy’s main computer
+
+In your buddy’s settings on desktop, check or change **Main Computer**. If that computer is offline, open the buddy’s chat to read synced messages. Select **Continue on This Computer** to run the buddy here.
+
+The buddy’s conversation history follows the buddy. Sidebar sessions stay on their respective computers, as do working directories, connections and local files. If the sidebar can’t read sessions from the previous computer, you can still see what’s already loaded. Reconnect to that computer to refresh its list. To see only sessions on this computer, select only **Local** under **Session scope**.
 
 ## Pin a buddy
 

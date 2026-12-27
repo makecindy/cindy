@@ -107,6 +107,7 @@ try {
 
   assert.deepEqual(await post(HOST_IPC_MANIFEST_PATH, { 'x-cindy-host-instance': endpoint.instanceId }), { status: 200, body: {
     protocol: HOST_IPC_PROTOCOL, instanceId: endpoint.instanceId, focusConfirmation: true,
+    relocationSelections: true,
     entries: HOST_IPC_ROUTE_ENTRIES.map(entry => ({ channel: entry.channel, fingerprint: hostIpcFingerprint(entry) })),
   } });
   for (const entry of HOST_IPC_NATIVE_INTERNAL_ENTRIES) {

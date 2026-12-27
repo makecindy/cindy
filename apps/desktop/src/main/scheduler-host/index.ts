@@ -68,7 +68,6 @@ export interface SchedulerHostRuntime<Deps extends SchedulerHostStartDeps> {
   assertScheduleAvailable?: (schedule: Schedule, operation?: 'create' | 'resume' | 'update', previous?: Schedule) => void;
   assertMutationAdmitted?: () => void;
   noteMutationCommitted?: () => void;
-  validateScheduleModel?: (schedule: Schedule) => Promise<void>;
   modelGroupExists?: (groupId: string) => boolean;
   beforeAutomaticTimers?: (active: Iterable<Schedule>, deps: Deps) => Promise<void>;
   canManageAutomaticSchedule?: (schedule: Schedule) => boolean;
@@ -282,10 +281,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
       instanceId: `${process.pid}:${randomUUID()}`,
       processId: process.pid,
       resolvePreRunPlugin: deps.resolvePreRunPlugin,
-      async validateModelSelection(schedule, previous) {
-        if (runtime.validateScheduleModel) await runtime.validateScheduleModel(schedule);
-        return promptRunner.validateModelSelection(schedule, previous);
-      },
+      validateModelSelection: (schedule, previous) => promptRunner.validateModelSelection(schedule, previous),
       isManagedWorkspaceDir: (dir) => {
         return runtime.dialogueWorkspaceRoots().some((root) => {
           const rel = path.relative(root, dir);

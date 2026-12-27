@@ -1327,6 +1327,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           return { coverage: 'unavailable', sourceMessageIds, failures: [] };
         }
       };
+      const attachmentPages = new Map<bigint, Message[]>();
       const contextRead = (async () => {
         const history = await historyRead;
         let page = [...history];
@@ -1386,6 +1387,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           const before = page.reduce((min, m) => BigInt(m.seq) < min ? BigInt(m.seq) : min, contextBefore);
           if (before <= after + 1n) break;
           page = await api<Message[]>(`/conversations/${s.room.id}/messages?all=true&limit=100&before=${before}`);
+          attachmentPages.set(before, page);
           attachmentHistory.push(...page);
         }
         const attachments: BotGroupAttachment[] = [];
@@ -1466,7 +1468,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         while (page.length === 100) {
           const before = page.reduce((min, m) => BigInt(m.seq) < min ? BigInt(m.seq) : min, BigInt(execution.context_seq) + 1n);
           if (before <= BigInt(previous.after) + 1n) break;
-          page = await api<Message[]>(`/conversations/${s.room.id}/messages?${threadRootId ? `threadRootId=${id.parse(threadRootId)}` : 'all=true'}&limit=100&before=${before}`);
+          const cached = threadRootId ? undefined : attachmentPages.get(before);
+          page = cached ?? await api<Message[]>(`/conversations/${s.room.id}/messages?${threadRootId ? `threadRootId=${id.parse(threadRootId)}` : 'all=true'}&limit=100&before=${before}`);
           textHistory.push(...page.filter(m => BigInt(m.seq) > BigInt(previous.after) && !textHistory.some(known => known.id === m.id)));
         }
       }

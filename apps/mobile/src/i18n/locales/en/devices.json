@@ -1361,6 +1361,7 @@
     "doneCount_other": "{{count}} done",
     "checkMeta": "Look for new todos in connected mail and chats",
     "recentTasks": "Recent sessions",
+    "channelSessions": "Channel sessions",
     "activeTasksHint": "Viewing results does not complete a session.",
     "canContinue": "Ready to continue",
     "unread": "Unread result",

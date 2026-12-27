@@ -5,8 +5,15 @@ sidebar:
   order: 1
 sources:
   - "apps/desktop/src/renderer/features/bots/BotDmThreadHost.tsx"
+  - "apps/desktop/src/renderer/features/bots/BotHomeComputerSetting.tsx"
+  - "apps/desktop/src/renderer/features/bots/CloudCompanionOfflineView.tsx"
+  - "apps/desktop/src/renderer/features/bots/CompanionShadowBanner.tsx"
+  - "apps/desktop/src/renderer/features/bots/RemoteBotSessionView.tsx"
+  - "apps/desktop/src/renderer/features/bots/companionHomeNotice.ts"
   - "apps/desktop/src/renderer/components/chat/MessageActionBar.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/EmptyProjectsDialog.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/AddFolderAsProject.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/lib/projectGrouping.ts"
   - "apps/desktop/src/renderer/features/right-sidebar/plugins/review"
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSessionView.tsx"
   - "apps/desktop/src/renderer/components/settings/BotRotationSettingsCard.tsx"
@@ -28,6 +35,8 @@ sources:
   - "apps/desktop/src/main/mcp-integrations/idleImWorktrees.ts"
   - "apps/desktop/src/renderer/components/chat/SystemCard.tsx"
   - "apps/desktop/src/main/maker-ipc/agentHandoff.ts"
+  - "apps/desktop/src/main/maker-ipc/chatExecutionSettlement.ts"
+  - "apps/desktop/src/main/maker-ipc/chatServerMediaCore.ts"
   - "apps/mobile/src/session/InlineQueueSection.tsx"
   - "apps/mobile/src/session/AutoContinueNotice.tsx"
   - "apps/mobile/app/sessions/new.tsx"
@@ -153,6 +162,12 @@ verifiedRevision: 1a2cafbabfe7baf03ef8898ccb6fdb80364d77a5
 
 开启工作区自动清理后，超过所选闲置天数的已处理任务可能会休眠。Cindy 只会回收独占、没有未提交改动且能验证恢复的工作区。下次在原聊天中发消息或为任务切换引擎时，Cindy 会先恢复工作区。恢复失败时会停止执行，保留恢复信息。
 
+## 在 Codex 压缩请求超限后继续
+
+桌面端本机任务中，Codex 远程压缩请求超过本机 Proxy 上限时，Cindy 会尝试用摘要压缩或根据已保存的记录重建上下文。若仍未恢复，提示会列出请求大小和上限。数字前的 `>` 表示实际大小超过该值。
+
+点**继续任务**，或在原任务里发一条消息，说明还要核对哪些结果。原对话仍可查看。重建的上下文可能省略媒体和较长的工具输出。
+
 ## 压缩插件引擎的上下文
 
 在桌面端，使用共享模型或另一台电脑插件引擎（ACP）的任务空闲时，可以点上下文圆环，或在输入框输入 `/compact`。引擎支持该命令时会压缩原会话的上下文。请勿附加指令。
@@ -214,9 +229,13 @@ verifiedRevision: 1a2cafbabfe7baf03ef8898ccb6fdb80364d77a5
 
 在桌面或手机的任务里，点击消息的来源标签，可回到发出它的任务或群聊。如果消息保存了来源位置，Cindy 会滚动到原对话并高亮对应消息；没有保存位置的旧消息仍会打开来源任务或群聊。
 
+群聊分工步骤完成时，空文件和大于 100 MiB 的文件不会作为附件上传。步骤结果会列出跳过的文件名和原因，其他合格文件仍会上传。
+
 ## 把任务移到其他项目
 
 在任务菜单（侧栏任务右键或任务顶部的 **···**）中打开 **移动任务**，选一个项目，或选 **选择项目文件夹**、**新建项目…**、**移到对话**。任务留在同一台电脑，换到新位置继续。
+
+如果桌面端侧栏里有本机文件夹分组，但移动列表里找不到它，打开分组菜单，选 **将此文件夹添加为项目**。选中该文件夹并确认创建后，就能在移动列表中选到它。即使组内任务都已单独置顶，也可以这样添加。
 
 任务正在运行时，Cindy 会先问你怎么移：选 **这一轮结束后再移**，这一轮结束后任务会自动移过去，提示里的 **取消移动** 可以撤回；选 **立即停止并移走**，会先停止这一轮，再移动任务。
 
@@ -250,6 +269,12 @@ verifiedRevision: 1a2cafbabfe7baf03ef8898ccb6fdb80364d77a5
 在桌面端的伙伴私聊中，把鼠标移到自己或伙伴的消息上，点击 **创建话题**。已有回复时，点击 **查看话题** 回到原来的讨论。要并行讨论另一件事，在另一条消息上创建话题。
 
 点击正文里的话题回复链接，会打开对应的话题并定位到那条回复。在话题面板里发送消息，可以接着原来的讨论聊。在私聊话题面板里点击另一条私聊或群聊回复链接时，目标回复会在新窗口打开，原来的聊天保持不变。
+
+## 更换伙伴的主力电脑
+
+在桌面端的伙伴设置中，查看或更换**主力电脑**。如果主力电脑离线，可以在伙伴对话里查看已同步的记录，点击**在这台电脑继续**，让伙伴改在本机运行。
+
+更换主力电脑后，伙伴的对话记录会跟着走。侧栏里的任务留在各自的电脑上，工作目录、连接和本机文件也留在原处。如果侧栏提示暂时读不到原电脑上的任务，仍可查看已加载的内容。要刷新这些任务，请重新连接原电脑。只想看这台电脑上的任务，可以在**任务范围**中只选**本机**。
 
 ## 置顶伙伴
 

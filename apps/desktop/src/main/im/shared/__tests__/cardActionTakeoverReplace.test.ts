@@ -1382,7 +1382,7 @@ describe('ACP 插件引擎 IM 卡片模型准入与权限模式 (PR #12927 P2 �
       },
     } as unknown as IMCardActionEvent);
 
-    expect(mocks.listPluginEngineViewsForAdmission).toHaveBeenCalledWith(PLUGIN_PROVIDER);
+    expect(mocks.listPluginEngineViewsForAdmission).toHaveBeenCalledWith(PLUGIN_PROVIDER, 'gemini-4-neon');
     expect(mocks.updateModelEffort).not.toHaveBeenCalled();
     expect(live.setModel).not.toHaveBeenCalled();
     expect(mocks.markManualOverride).not.toHaveBeenCalled();
