@@ -2041,6 +2041,7 @@ describe('scheduled session bootstrap wiring', () => {
 
 it.each([
   ['createScheduledModelScope({', 'removedAccount: removedScheduledTaskAccount,'],
+  ['const applyScheduledProfile = async (', 'recordAccount: (route) => recordScheduledTaskAccountBeforeMove(sessionId, route)'],
   ['createUpdateScheduledPreference({', 'releaseRemovedAccount: releaseRemovedScheduledTaskAccount,'],
 ])('connects %s to the removed account checks', (factory, option) => {
   const start = registerSource.indexOf(factory);

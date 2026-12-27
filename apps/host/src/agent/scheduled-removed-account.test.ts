@@ -242,7 +242,12 @@ async function fixture(context: TestContext) {
   };
   const schedule = (accountId?: string, extra: object = {}) => selection.useScheduledModel(TASK, { agentKind: 'claude-code', providerId: 'anthropic',
     model: SCHEDULED_MODEL, ...(accountId ? { accountId } : {}), effort: null, fastMode: false, ...extra }, { check() {} });
-  return { row, say, retry, runScheduled, start, schedule, remove, selection, modelGroups, turns: () => calls('turn'), launches: () => calls('launch'),
+  const borrow = async (providerId: string, named: boolean) => {
+    await schedule(named ? THIRD : undefined, { providerId });
+    if (named) assert.deepEqual(await runScheduled(), { ok: true, error: null });
+    else await writeAccountBindings([`task:${TASK}`], 'anthropic', THIRD, providerId);
+  };
+  return { row, say, retry, runScheduled, start, schedule, borrow, remove, selection, modelGroups, turns: () => calls('turn'), launches: () => calls('launch'),
     bound: () => readAccountBinding(`task:${TASK}`, 'anthropic')?.accountId,
     baseline: async () => parseScheduledModelBaseline((await row()).scheduledModelBaseline),
     pick: (model: string, providerId = 'anthropic') => selection.setModel(TASK, model, providerId, undefined, undefined),
@@ -345,12 +350,11 @@ for (const named of [true, false]) {
     const f = await fixture(t);
     const other = await createSubscriptionProvider('anthropic', THIRD, 'Other', () => 'aaaaaaaa');
     await f.start(SECOND);
-    await f.schedule(named ? THIRD : undefined, { providerId: other });
-    assert.deepEqual(await f.runScheduled(), { ok: true, error: null });
+    await f.borrow(other, named);
     await f.remove(THIRD);
     await deleteCreatedSubscriptionProvider(other);
     assert.deepEqual(await f.say('back to my own account'), { ok: true, error: null });
-    assert.deepEqual(f.turns(), [SECOND, THIRD, SECOND]);
+    assert.deepEqual(f.turns(), named ? [SECOND, THIRD, SECOND] : [SECOND, SECOND]);
     assert.equal(f.bound(), SECOND);
     assert.equal(await f.baseline(), null);
   });
@@ -359,8 +363,7 @@ for (const named of [true, false]) {
     const f = await fixture(t);
     const other = await createSubscriptionProvider('anthropic', THIRD, 'Other', () => 'aaaaaaaa');
     await f.start(SECOND);
-    await f.schedule(named ? THIRD : undefined, { providerId: other });
-    assert.deepEqual(await f.runScheduled(), { ok: true, error: null });
+    await f.borrow(other, named);
     await f.remove(SECOND);
     await refuses(f, 'back to my own account');
     await f.pick(MODEL);
