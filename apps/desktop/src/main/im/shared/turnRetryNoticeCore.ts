@@ -1,4 +1,5 @@
 import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
+import { shouldExplainUnreadableAcpMedia } from '@cindy/maker-shared/message-presentation';
 import { formatModelRecoveryAction, modelRetryCounts, readModelRequestRetry } from '@cindy/maker-shared/agent-input-projection';
 import { parseOutputLimitDetails, isReasoningDominatedOutputLimit } from '@cindy/maker-shared';
 
@@ -456,6 +457,7 @@ export function createTurnRetryNotices(
     const { message, errorStatus, codexErrorInfo, reason } = terminalErrorRecord(data);
     if (reason === REQUEST_BUDGET_EXCEEDED_REASON) return imText('chat.errorBanner.requestBudgetExceeded');
     if (reason === CLAUDE_SESSION_LOGIN_MISMATCH_REASON) return imText('chat.errorBanner.claudeSessionLoginMismatch');
+    if (shouldExplainUnreadableAcpMedia(message, reason)) return imText('chat.errorBanner.acpUnreadableMedia');
     if (isAcpTransientExecutorStepErrorMessage(message, reason)) {
       return imText('chat.errorBanner.acpExecutorStepInterrupted');
     }
