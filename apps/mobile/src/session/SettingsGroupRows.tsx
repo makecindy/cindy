@@ -4,12 +4,13 @@ import { ChevronDown, ChevronRight, ChevronUp } from 'lucide-react-native';
 import { Text } from '@/components/AppText';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import { NativeSwitch } from '@/platform/chrome';
-import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
+import { useTheme, type ThemeColors } from '@/theme';
+import { useReadingThemedStyles } from '@/theme/useReadingStyles';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 
 import { DisclosureItem } from './listDisclosureTransition';
 
-export const useSettingsRowStyles = () => useThemedStyles(makeSettingsRowStyles);
+export const useSettingsRowStyles = () => useReadingThemedStyles(makeSettingsRowStyles);
 export const SettingsCardFill = createContext<string | undefined>(undefined);
 
 export type SettingsGroupMessage = { text: string; testID?: string } | null | undefined | false;

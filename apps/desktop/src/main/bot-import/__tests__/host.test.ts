@@ -38,7 +38,7 @@ vi.mock('../../localDb/ipc/bots.js', () => ({
   prepareImportedBotInvitation: h.invitation,
   getBotMemoryService: () => ({ importDocument: h.importDocument }), reconcileBotProfileFolder: async () => {},
 }));
-vi.mock('../../localDb/ipc/botAvatarSelection.js', () => ({ validateBotAvatarBuffer: vi.fn(), decodeBotAvatarImage: vi.fn() }));
+vi.mock('../../localDb/ipc/botAvatarBytes.js', () => ({ validateBotAvatarBuffer: vi.fn(), decodeBotAvatarImage: vi.fn() }));
 vi.mock('../../maker-ipc/botProfileFolder.js', async importOriginal => ({
   ...await importOriginal<typeof import('../../maker-ipc/botProfileFolder.js')>(),
   BOT_PROFILE_TEXT_MAX_BYTES: 100000, readBotProfileFolder: async () => h.profile, writeBotProfileFolder: h.writeProfile,
@@ -715,6 +715,27 @@ it.each(['hermes', 'openclaw'] as const)('masks %s names from real source files 
   expect(preview.name).toBe(listed[0]!.name);
   expect(h.created).toBe(false);
   expect(await fs.readdir(h.root)).toEqual([`.${kind}`]);
+});
+
+it('surfaces the discovery error for legacy remote clients when only an unsupported Grok Bot export is readable', async () => {
+  const actual = await vi.importActual<typeof import('../sources.js')>('../sources.js');
+  vi.mocked(discoverImportSources).mockImplementation((deps, reader, options) =>
+    actual.discoverImportSources({ ...deps, env: {} }, reader, options));
+  vi.mocked(createImportSourceReader).mockImplementation(deps => actual.createImportSourceReader({ ...deps, env: {} }));
+  await fs.mkdir(path.join(h.root, '.hermes'), { recursive: true });
+  await fs.writeFile(path.join(h.root, '.hermes', 'config.yaml'), 'name: [unclosed');
+  await fs.mkdir(path.join(h.root, '.openclaw'), { recursive: true });
+  await fs.writeFile(path.join(h.root, '.openclaw', 'openclaw.json'), '{ invalid');
+  await fs.mkdir(path.join(h.root, 'Downloads'), { recursive: true });
+  await fs.writeFile(
+    path.join(h.root, 'Downloads', 'cindy-grok-bot-export-scout.json'),
+    JSON.stringify({ format: 'grok-bot-export', version: 1, bots: [{ name: 'Scout', instructions: 'Watch news.' }] }),
+  );
+  await expect(readRemoteCompanionImport('sources', 'old-phone', false, false, false)).rejects.toMatchObject({
+    code: 'SOURCE_CONFIG_INVALID',
+  });
+  const supported = await readRemoteCompanionImport('sources', 'new-phone', false, false, true);
+  expect((supported.sources as Array<{ kind: string; name: string }>).map(item => `${item.kind}:${item.name}`)).toEqual(['grok-bot:Scout']);
 });
 
 it.each([false, true])('redacts all known credentials from profile/memory copies while importing only selected connections (deselected: %s)', async deselected => {

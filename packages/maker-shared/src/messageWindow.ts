@@ -239,4 +239,4 @@ function containsContiguousSlice(full: readonly string[], slice: readonly string
   }
   return false;
 }
-export { historyAfter } from './historyAfter.js';
+export { earlierHistoryAfter, historyAfter } from './historyAfter.js';

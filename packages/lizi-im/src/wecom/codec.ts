@@ -1,7 +1,7 @@
 import { chunkDiscordText } from "../discord/chunk.js";
 
 const GROUP_LANE_PREFIX = "group/";
-const MAX_MESSAGE_BYTES = 18 * 1024;
+export const WECOM_MAX_MESSAGE_BYTES = 18 * 1024;
 
 export interface WecomLane {
   kind: "single" | "group";
@@ -40,8 +40,8 @@ export function chunkWecomMarkdown(source: string): string[] {
   const normalized = source.replace(/\r\n?/g, "\n").trim();
   if (!normalized) return [];
 
-  if (Buffer.byteLength(normalized, "utf8") <= MAX_MESSAGE_BYTES) return [normalized];
-  return chunkDiscordText(normalized, Math.floor(MAX_MESSAGE_BYTES / 3));
+  if (Buffer.byteLength(normalized, "utf8") <= WECOM_MAX_MESSAGE_BYTES) return [normalized];
+  return chunkDiscordText(normalized, Math.floor(WECOM_MAX_MESSAGE_BYTES / 3));
 }
 
 export function escapeWecomMarkdown(source: string): string {

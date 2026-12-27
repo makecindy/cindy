@@ -56,6 +56,7 @@ import {
   type RemoteWorkingDirGuard,
 } from './remote-workdir-guard';
 import { currentSshAccessTarget, currentSshTunnelTarget } from '../ssh-access/sshAccessTarget.desktop.js';
+import { currentWebTunnelTarget } from '../loopback-tunnel/webTunnelTarget.desktop.js';
 import { getRemoteVoiceCallBridge } from '../voice-conversation/index.js';
 import { getDesktopRemoteTerminalService } from '../terminal/remoteTerminalService.desktop.js';
 import { createInboundDispatch } from "./dispatch.js";
@@ -78,8 +79,8 @@ export function setSharedGuestRemotePluginEnginesReader(
 }
 
 const sharedGuestPluginEngineDisplayDeps: SharedTaskPluginEngineDisplayDeps = {
-  listLocalPluginEngines: (providerId) =>
-    listPluginEngineViewsForAdmission(providerId).catch(() => listPluginEngineViews()),
+  listLocalPluginEngines: (providerId, model) =>
+    listPluginEngineViewsForAdmission(providerId, model).catch(() => listPluginEngineViews()),
   listRemotePluginEngines: (deviceId) =>
     sharedGuestRemotePluginEnginesReader?.listRemotePluginEngines(deviceId) ?? Promise.resolve([]),
   listRemoteProviders: (deviceId) =>
@@ -273,6 +274,7 @@ export const {
   remoteWorkingDirRejectionToIpcError: (...args) => remoteWorkingDirRejectionToIpcError(...args),
   sshAccessTarget: () => currentSshAccessTarget(),
   sshTunnel: () => currentSshTunnelTarget(),
+  webTunnel: () => currentWebTunnelTarget(),
   remoteVoiceCall: () => getRemoteVoiceCallBridge(),
   remoteTerminal: () => getDesktopRemoteTerminalService(),
 });

@@ -1,12 +1,11 @@
 import { createHash } from 'node:crypto';
 import { getDbClient } from '../localDb/client/current.js';
 import { ingestMedia } from '../cindy-media/ingest.js';
-import { hasRef, removeRefs } from '../cindy-media/ledger.js';
+import { hasRef } from '../cindy-media/ledger.js';
 import { captureMediaRefCompensationScope } from '../cindy-media/refCompensationJournal.desktop.js';
 import { sniffMediaMime } from '../cindy-media/sniffMediaMime.js';
+import { companionMemoryReference as reference, removeCompanionMemoryReferences } from './memoryMediaRefs.js';
 import { CompanionImportError } from './types.js';
-
-const reference = (botId: string) => ({ refKind: 'import' as const, refId: `companion-memory:${botId}` });
 
 export async function importMemoryMedia(botId: string, sessionId: string, bytes: Buffer, assertOwner: () => void): Promise<string> {
   assertOwner();
@@ -25,8 +24,5 @@ export async function importMemoryMedia(botId: string, sessionId: string, bytes:
 }
 
 export async function removeImportedMemoryMedia(botId: string, assertOwner: () => void): Promise<void> {
-  assertOwner();
-  const db = getDbClient().drizzle;
-  await removeRefs(reference(botId), db);
-  assertOwner();
+  await removeCompanionMemoryReferences(botId, getDbClient().drizzle, assertOwner);
 }

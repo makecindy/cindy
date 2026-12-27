@@ -158,6 +158,10 @@
   "renderer": {
     "sourcePeer": "{{name}} 님의 Cindy가 보냄",
     "sourcePeerUnnamed": "Cindy 메시지",
+    "turnChanges": {
+      "title": "파일 {{count}}개 변경",
+      "partial": "정확히 캡처된 변경 사항만 표시됩니다"
+    },
     "sourceLocalApp": "로컬 앱 “{{name}}”에서 전송",
     "sourceLocalAppId": "앱 ID: {{id}}",
     "failedSamplingAttempt": "완료되지 않은 답변입니다. 내용은 참고용으로만 확인해 주세요.",
@@ -167,6 +171,8 @@
     "jumpToBottom": "맨 아래로 이동",
     "openForkOrigin": "분기 원본 메시지 열기",
     "viewForkOrigin": "분기 원본 보기",
+    "historyGapLoading": "중간 메시지 불러오는 중",
+    "historyGapLoad": "중간 메시지 불러오기",
     "emptyMessages": "메시지가 없습니다",
     "historyNotCached": "이 휴대폰에 저장된 기록이 없습니다. 컴퓨터에 연결하면 동기화됩니다.",
     "syncing": "동기화 중",
@@ -378,6 +384,7 @@
     "saveImage": "이미지 저장",
     "imageSaved": "이미지를 저장했어요",
     "saveFailed": "이미지를 저장하지 못했어요. 다시 시도해 주세요.",
+    "cachedOriginal": "캐시된 사본을 보고 있습니다. 최신 버전이 아닐 수 있습니다.",
     "originalUnavailable": "원본 이미지를 불러올 수 없습니다",
     "retryOriginal": "원본 이미지 다시 불러오기",
     "loadingOriginal": "원본 이미지 불러오는 중…",

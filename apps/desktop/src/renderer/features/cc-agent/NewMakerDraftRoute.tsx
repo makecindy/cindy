@@ -74,7 +74,12 @@ import { BUILTIN_WORKER_ROLES } from './workerTemplates';
 import { orcaTeamEnableRuns } from './orcaTeamEnableRun';
 import { useOrcaTeamSettingsRestore } from './orcaTeamSettingsReturn';
 import { startNewTaskTeam } from './startNewTaskTeam';
-import { followNewTaskTeamHost, getNewTaskTeamMembersToRecheck, hasWorkerPermissionSnapshot } from './newTaskTeamDraft';
+import {
+  followNewTaskTeamHost,
+  getNewTaskTeamMembersToRecheck,
+  getNewTaskTeamMembersWithStaleLeadProject,
+  hasWorkerPermissionSnapshot,
+} from './newTaskTeamDraft';
 import { newTaskWorkerTeamDraftScope, useWorkerTeamDraftMemory } from './workerTeamDraftMemory';
 import { leadDefaultFromDraft } from '@/state/workerCreationPrefs';
 import { createWorkerLabel, requestWorkerLabelSuggestions, workerRoleForLabel } from './workerLabel';
@@ -380,6 +385,7 @@ import {
   DEFAULT_DRAFT_SESSION_TITLE,
   deriveOptimisticSessionTitle,
   normalizeAutoTitle,
+  titleRepeatsInput,
 } from '@cindy/maker-shared/session-title';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
@@ -401,10 +407,12 @@ import {
   getRemoteWorktreeCleanupPendingMessage,
   isRemotePrecreatedWorktreeCleanupPendingError,
   isRemotePrecreatedWorktreeOwnerChangedError,
+  markActiveRemotePrecreatedWorktree,
   parseRemoteWorktreeCreateResult,
   precreateRemoteDraftWorktree,
   registerPendingRemotePrecreatedWorktree,
   recoverPendingRemotePrecreatedWorktrees,
+  releaseActiveRemotePrecreatedWorktree,
   RemotePrecreatedWorktreeCleanupPendingError,
   RemotePrecreatedWorktreeOwnerChangedError,
   type RemoteWorktreeCreateRequest,
@@ -486,7 +494,7 @@ import {
 } from './controlledLeadAgentMirror';
 import { recallAgentDeviceSelection, rememberAgentDeviceSelection } from './agentDeviceDraftMemory';
 import { makeMirrorAccessors, replaceScope, clearScope } from '@/state/deviceLinkModelMirror';
-import type { ModelMemoryAccessors } from '@/components/new-chat/ModelSelector';
+import { resolveRemoteModelListStatus, type ModelMemoryAccessors } from '@/components/new-chat/ModelSelector';
 import { remoteAgentProviders } from '@/components/new-chat/unifiedModelSelection';
 import {
   resolveNewMakerDraftRightSidebar,
@@ -2068,9 +2076,19 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const teamMembersToRecheck = useMemo(() => new Set(
     collab.team ? getNewTaskTeamMembersToRecheck(collab.team, teamHostDeviceId) : [],
   ), [collab.team, teamHostDeviceId]);
+  const staleLeadProjectMembers = useMemo(() => new Set(
+    collab.team ? getNewTaskTeamMembersWithStaleLeadProject(
+      collab.team,
+      teamHostDeviceId,
+      wtExistingWorktree?.path ?? effectiveWorkingDir,
+      window.electronAPI?.platform === 'win32',
+    ) : [],
+  ), [collab.team, teamHostDeviceId, wtExistingWorktree?.path, effectiveWorkingDir]);
   const teamNeedsHostReview = teamDraftAvailable && collab.enabled && teamMembersToRecheck.size > 0;
+  const teamNeedsProjectReview = teamDraftAvailable && collab.enabled && staleLeadProjectMembers.size > 0;
   const teamReviewNotice = hasTeamDraftEdits ? t('orca.newTaskTeam.reviewChanges')
-    : teamNeedsHostReview ? t('orca.newTaskTeam.recheckTeam') : undefined;
+    : teamNeedsHostReview ? t('orca.newTaskTeam.recheckTeam')
+    : teamNeedsProjectReview ? t('orca.newTaskTeam.recheckLeadProject') : undefined;
   const effectiveCollab = useMemo(() => {
     if (!collab.team) return collab;
     if (!teamDraftAvailable) return { ...collab, enabled: false };
@@ -2349,13 +2367,20 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   ]);
   const unifiedModelPanelEnabled = !catalogDeviceId || !deviceProvidersUnsupported;
   const unifiedModelPanelActive = unifiedModelPanelEnabled;
-  const remoteModelListStatus = !usesDeviceCatalog
-    ? 'idle'
-    : capabilitiesError || (deviceProvidersError && !deviceProvidersUnsupported)
-      ? 'error'
-      : capabilitiesLoading || deviceProvidersLoading || !capabilities
-        ? 'loading'
-        : 'ready';
+  const draftCapabilityState = { capabilities, loading: capabilitiesLoading, error: capabilitiesError };
+  const remoteModelListStatus = resolveRemoteModelListStatus({
+    deviceId: catalogDeviceId ?? undefined,
+    agentKind: capabilityAgentKind,
+    cc: draftCapabilityState,
+    codex: draftCapabilityState,
+    pi: draftCapabilityState,
+    providers: {
+      providers: deviceProviders,
+      loading: deviceProvidersLoading,
+      error: deviceProvidersError,
+      unsupported: deviceProvidersUnsupported,
+    },
+  });
 
   const calibrationProviders = useMemo(() => {
     const base = filterChatBridgedCodexProviders(
@@ -2553,6 +2578,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     skipDefaultsRefetchRef,
     remoteDraftRevisionRef,
   } = remoteDefaults;
+  const remoteDraftDefaultsGate = isDeviceLinkDraft ? {
+    status: remoteDraftState.status === 'idle' ? 'loading' as const : remoteDraftState.status,
+    error: remoteDraftState.error,
+    reload: () => setRemoteDraftRetryEpoch((value) => value + 1),
+  } : undefined;
   const editDlSelection = useCallback((update: Parameters<typeof setDlSel>[0]) => {
     markDraftSelectionEdited(NEW_MAKER_DRAFT_KEY, { generation: dataOwnerGeneration, deviceId: catalogDeviceId });
     setDlSel(update);
@@ -4838,7 +4868,22 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         }
         return;
       }
-      markDefaultTupleCustomized(false);
+      const shouldPreserveRecommendedEffort =
+        !effectiveRemoteHostId &&
+        !savedDraft.defaultTupleCustomized &&
+        !draftModelChosenByUser &&
+        !activePluginEngine &&
+        !activePluginModel &&
+        !activeModelGroup &&
+        (!effectiveSourceId ||
+          getProviderModelEffort(capabilityAgentKind, effectiveSourceId, calibratedDraftModel) === undefined) &&
+        localDraftEffort !== null &&
+        localDraftEffort !== chatPrefs.effort;
+      if (shouldPreserveRecommendedEffort) {
+        patchVendorPrefs(draft.vendor, { effort: localDraftEffort });
+      } else {
+        markDefaultTupleCustomized(false);
+      }
       switchVendor(draft.vendor);
       if (effectiveSourceId) {
         setProviderModelFast(capabilityAgentKind, effectiveSourceId, calibratedDraftModel, enabled);
@@ -4866,6 +4911,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       calibratedDraftModel,
       supportsFastMode,
       localAlternate,
+      effectiveRemoteHostId,
+      savedDraft.defaultTupleCustomized,
+      draftModelChosenByUser,
+      localDraftEffort,
+      chatPrefs.effort,
       effectiveSourceId,
       capabilityAgentKind,
       pushActiveDraftPref,
@@ -6000,7 +6050,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         (effectiveWorkingDir && !effectiveRemoteHostId
           ? selectedWorktree.existingWorktreePath
           : null) || effectiveWorkingDir || '',
-        effectiveRemoteHostId,
+        effectiveRemoteHostId ?? effectiveDeviceLinkDeviceId ?? null,
       ) || undefined;
       let wantsWorktree =
         !!selectedWorkingDir && selectedWorktree.enabled && selectedWorktree.confirmedIneligible !== true;
@@ -6108,7 +6158,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         try {
           if (remoteDeviceId && !isCurrentDataOwner()) return;
           const branchView = wtCheckoutBranchViewRef.current;
-          const baseWorkingDir = effectiveWorkingDir?.trim() || undefined;
+          const baseWorkingDir = newTaskTargetWorkingDir(
+            effectiveWorkingDir ?? '', effectiveRemoteHostId ?? effectiveDeviceLinkDeviceId ?? null,
+          ) || undefined;
           const displayedBranch =
             branchView?.cwd === baseWorkingDir &&
             branchView?.deviceId === (remoteDeviceId ?? null)
@@ -6394,60 +6446,71 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               return result;
             };
             let precreatedWorktree: { path: string; recoveryKey: string; createdAt: number } | undefined;
-            if (wantsWorktree && baseRepo && selectedWorktree.supportsRecoveryKeyDiscard === true) {
-              const ownerAtSend = engineDataOwnerAtSend.dataOwnerId;
-              const precreated = await precreateRemoteDraftWorktree({
-                deviceId: remoteDeviceId,
-                deviceName: remoteDeviceName,
-                sessionId: presetSessionId,
-                dataOwnerId: ownerAtSend,
-                baseRepo,
-                name: selectedWorktree.name,
-                sourceBranch,
-                ...(selectedWorktree.sparseProfile ? { sparseProfile: selectedWorktree.sparseProfile } : {}),
-                resolveName: (name) => resolveTaskWorktreeName(message, name),
-                makeRecoveryKey: makeDraftSessionId,
-                invoke: invokeRemote,
-                isCurrent: isCurrentDataOwner,
-                progress: makeRemoteWorktreeProgress(),
-              });
-              if (!precreated.ok) {
-                showWorktreeError(precreated.error);
-                failedPreview();
-                return;
-              }
-              precreatedWorktree = precreated;
-              createArgs.workingDir = precreated.path;
-              updateRemoteCreationPrecreatedWorktree(presetSessionId, {
-                createdPath: precreated.path,
-                recoveryKey: precreated.recoveryKey,
-                createdAt: precreated.createdAt,
-                createArgs,
-              });
-            }
-            if (!remoteProjectsStore.getCreationPreview(presetSessionId)) return;
-            const created = precreatedWorktree
-              ? {
-                  sessionId: await createRemoteSessionWithPrecreatedWorktree({
-                    deviceId: remoteDeviceId,
-                    deviceName: remoteDeviceName,
-                    sessionId: presetSessionId,
-                    path: precreatedWorktree.path,
-                    recoveryKey: precreatedWorktree.recoveryKey,
-                    ...(engineDataOwnerAtSend.dataOwnerId ? { dataOwnerId: engineDataOwnerAtSend.dataOwnerId } : {}),
-                    createdAt: precreatedWorktree.createdAt,
-                    createArgs,
-                    invoke: invokeRemote,
-                    isCurrent: isCurrentDataOwner,
-                  }),
-                  workDir: precreatedWorktree.path,
+            let created: { sessionId: string; workDir?: string };
+            try {
+              if (wantsWorktree && baseRepo && selectedWorktree.supportsRecoveryKeyDiscard === true) {
+                const ownerAtSend = engineDataOwnerAtSend.dataOwnerId;
+                const precreated = await precreateRemoteDraftWorktree({
+                  deviceId: remoteDeviceId,
+                  deviceName: remoteDeviceName,
+                  sessionId: presetSessionId,
+                  dataOwnerId: ownerAtSend,
+                  baseRepo,
+                  name: selectedWorktree.name,
+                  sourceBranch,
+                  ...(selectedWorktree.sparseProfile ? { sparseProfile: selectedWorktree.sparseProfile } : {}),
+                  resolveName: (name) => resolveTaskWorktreeName(message, name),
+                  makeRecoveryKey: makeDraftSessionId,
+                  invoke: invokeRemote,
+                  isCurrent: isCurrentDataOwner,
+                  progress: makeRemoteWorktreeProgress(),
+                });
+                if (!precreated.ok) {
+                  showWorktreeError(precreated.error);
+                  failedPreview();
+                  return;
                 }
-              : await createRemoteSessionForPreview(
+                precreatedWorktree = precreated;
+                createArgs.workingDir = precreated.path;
+                updateRemoteCreationPrecreatedWorktree(presetSessionId, {
+                  createdPath: precreated.path,
+                  recoveryKey: precreated.recoveryKey,
+                  createdAt: precreated.createdAt,
                   createArgs,
-                  presetSessionId,
-                  invokeRemote,
-                  !!retryId,
-                );
+                });
+              }
+              if (!remoteProjectsStore.getCreationPreview(presetSessionId)) return;
+              created = precreatedWorktree
+                ? {
+                    sessionId: await createRemoteSessionWithPrecreatedWorktree({
+                      deviceId: remoteDeviceId,
+                      deviceName: remoteDeviceName,
+                      sessionId: presetSessionId,
+                      path: precreatedWorktree.path,
+                      recoveryKey: precreatedWorktree.recoveryKey,
+                      ...(engineDataOwnerAtSend.dataOwnerId ? { dataOwnerId: engineDataOwnerAtSend.dataOwnerId } : {}),
+                      createdAt: precreatedWorktree.createdAt,
+                      createArgs,
+                      invoke: invokeRemote,
+                      isCurrent: isCurrentDataOwner,
+                    }),
+                    workDir: precreatedWorktree.path,
+                  }
+                : await createRemoteSessionForPreview(
+                    createArgs,
+                    presetSessionId,
+                    invokeRemote,
+                    !!retryId,
+                  );
+            } finally {
+              if (precreatedWorktree) {
+                releaseActiveRemotePrecreatedWorktree({
+                  deviceId: remoteDeviceId,
+                  sessionId: presetSessionId,
+                  ...(engineDataOwnerAtSend.dataOwnerId ? { dataOwnerId: engineDataOwnerAtSend.dataOwnerId } : {}),
+                });
+              }
+            }
             const remoteSessionId = created.sessionId;
             if (!isCurrentDataOwner()) {
               throw new RemotePrecreatedWorktreeOwnerChangedError();
@@ -7099,7 +7162,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         (effectiveWorkingDir && !isRemoteProjectDraft
           ? selectedWorktree.existingWorktreePath
           : null) || effectiveWorkingDir || '',
-        effectiveRemoteHostId,
+        effectiveRemoteHostId ?? effectiveDeviceLinkDeviceId ?? null,
       ) || undefined;
       if (
         selectedWorktree.confirmedIneligible !== true &&
@@ -7215,7 +7278,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         try {
           if (isDeviceLinkDraft && !isCurrentDataOwner()) return;
           const branchView = wtCheckoutBranchViewRef.current;
-          const baseWorkingDir = effectiveWorkingDir?.trim() || undefined;
+          const baseWorkingDir = newTaskTargetWorkingDir(
+            effectiveWorkingDir ?? '', effectiveRemoteHostId ?? effectiveDeviceLinkDeviceId ?? null,
+          ) || undefined;
           const displayedBranch =
             branchView?.cwd === baseWorkingDir &&
             branchView?.deviceId === (effectiveDeviceLinkDeviceId ?? null)
@@ -7621,86 +7686,102 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               resetDraftWorkspaceAfterSend();
               navigate(`/cc-agent/${presetSessionId}`, { replace: true, flushSync: true });
             }
-            if (
-              effectiveWorkingDir
-              && wt.enabled
-              && wt.confirmedIneligible !== true
-              && wt.baseRepo
-              && wt.supportsRecoveryKeyDiscard === true
-            ) {
-              const precreated = await precreateRemoteDraftWorktree({
-                deviceId,
-                deviceName,
-                sessionId: presetSessionId,
-                dataOwnerId: ownerAtSend,
-                baseRepo: wt.baseRepo,
-                name: wt.name,
-                sourceBranch: wt.sourceBranch,
-                ...onDemandWorktreeRequest(wt.onDemand && !shouldEnableCollab, persistedAgentKind, routeAgentDeviceId),
-                ...(wt.sparseProfile ? { sparseProfile: wt.sparseProfile } : {}),
-                resolveName: (name) => resolveTaskWorktreeName(message, name),
-                makeRecoveryKey: makeDraftSessionId,
-                invoke: invokeRemote,
-                isCurrent: isCurrentDataOwner,
-                progress: makeRemoteWorktreeProgress(),
-              });
-              if (!precreated.ok) {
-                showWorktreeError(precreated.error);
+            let created: { sessionId: string; workDir?: string };
+            try {
+              if (
+                effectiveWorkingDir
+                && wt.enabled
+                && wt.confirmedIneligible !== true
+                && wt.baseRepo
+                && wt.supportsRecoveryKeyDiscard === true
+              ) {
+                const precreated = await precreateRemoteDraftWorktree({
+                  deviceId,
+                  deviceName,
+                  sessionId: presetSessionId,
+                  dataOwnerId: ownerAtSend,
+                  baseRepo: wt.baseRepo,
+                  name: wt.name,
+                  sourceBranch: wt.sourceBranch,
+                  ...onDemandWorktreeRequest(wt.onDemand && !shouldEnableCollab, persistedAgentKind, routeAgentDeviceId),
+                  ...(wt.sparseProfile ? { sparseProfile: wt.sparseProfile } : {}),
+                  resolveName: (name) => resolveTaskWorktreeName(message, name),
+                  makeRecoveryKey: makeDraftSessionId,
+                  invoke: invokeRemote,
+                  isCurrent: isCurrentDataOwner,
+                  progress: makeRemoteWorktreeProgress(),
+                });
+                if (!precreated.ok) {
+                  showWorktreeError(precreated.error);
+                  failedPreview();
+                  return;
+                }
+                remoteWorkingDir = precreated.path;
+                precreatedWorktree = precreated;
+              }
+              if (precreatedWorktree && !(await resolveBuiltInSkillForDirectory(remoteWorkingDir))) {
+                releaseActiveRemotePrecreatedWorktree({
+                  deviceId,
+                  sessionId: presetSessionId,
+                  ...(ownerAtSend ? { dataOwnerId: ownerAtSend } : {}),
+                });
+                if (isCurrentDataOwner()) {
+                  await recoverPendingRemotePrecreatedWorktrees({
+                    deviceId,
+                    dataOwnerId: ownerAtSend ?? undefined,
+                    invoke: invokeRemote,
+                    isCurrent: isCurrentDataOwner,
+                  });
+                }
                 failedPreview();
                 return;
               }
-              remoteWorkingDir = precreated.path;
-              precreatedWorktree = precreated;
-            }
-            if (precreatedWorktree && !(await resolveBuiltInSkillForDirectory(remoteWorkingDir))) {
-              if (isCurrentDataOwner()) {
-                await recoverPendingRemotePrecreatedWorktrees({
-                  deviceId,
-                  dataOwnerId: ownerAtSend ?? undefined,
-                  invoke: invokeRemote,
-                  isCurrent: isCurrentDataOwner,
+              if (precreatedWorktree) {
+                createArgs.workingDir = precreatedWorktree.path;
+                updateRemoteCreationPrecreatedWorktree(presetSessionId, {
+                  createdPath: precreatedWorktree.path,
+                  recoveryKey: precreatedWorktree.recoveryKey,
+                  createdAt: precreatedWorktree.createdAt,
+                  createArgs,
                 });
               }
-              failedPreview();
-              return;
-            }
-            if (precreatedWorktree) {
-              createArgs.workingDir = precreatedWorktree.path;
-              updateRemoteCreationPrecreatedWorktree(presetSessionId, {
-                createdPath: precreatedWorktree.path,
-                recoveryKey: precreatedWorktree.recoveryKey,
-                createdAt: precreatedWorktree.createdAt,
-                createArgs,
-              });
-            }
-            if (!remoteProjectsStore.getCreationPreview(presetSessionId)) return;
-            if (
-              modelGroupAtSend
-              && modelGroupOwner
-              && modelGroupRoute?.outcome === 'routed'
-              && pluginRoute?.outcome !== 'routed'
-            ) {
-              let bindTimer: ReturnType<typeof setTimeout> | undefined;
-              await Promise.race([
-                prebindDeviceModelGroupSession(modelGroupOwner, presetSessionId, modelGroupAtSend, modelGroupRoute.route, ...routeTaskBinding),
-                new Promise<void>((resolve) => { bindTimer = setTimeout(resolve, 2_000); }),
-              ]).finally(() => clearTimeout(bindTimer));
-              if (!isCurrentDataOwner()) {
-                throw new RemotePrecreatedWorktreeOwnerChangedError();
-              }
               if (!remoteProjectsStore.getCreationPreview(presetSessionId)) return;
-            }
-            const created = precreatedWorktree
-              ? {
-                  sessionId: await createRemoteSessionWithPrecreatedWorktree({
-                    deviceId, deviceName, sessionId: presetSessionId, path: precreatedWorktree.path,
-                    recoveryKey: precreatedWorktree.recoveryKey,
-                    ...(ownerAtSend ? { dataOwnerId: ownerAtSend } : {}),
-                    createdAt: precreatedWorktree.createdAt, createArgs, invoke: invokeRemote, isCurrent: isCurrentDataOwner,
-                  }),
-                  workDir: precreatedWorktree.path,
+              if (
+                modelGroupAtSend
+                && modelGroupOwner
+                && modelGroupRoute?.outcome === 'routed'
+                && pluginRoute?.outcome !== 'routed'
+              ) {
+                let bindTimer: ReturnType<typeof setTimeout> | undefined;
+                await Promise.race([
+                  prebindDeviceModelGroupSession(modelGroupOwner, presetSessionId, modelGroupAtSend, modelGroupRoute.route, ...routeTaskBinding),
+                  new Promise<void>((resolve) => { bindTimer = setTimeout(resolve, 2_000); }),
+                ]).finally(() => clearTimeout(bindTimer));
+                if (!isCurrentDataOwner()) {
+                  throw new RemotePrecreatedWorktreeOwnerChangedError();
                 }
-              : await createRemoteSessionForPreview(createArgs, presetSessionId, invokeRemote, !!retryId);
+                if (!remoteProjectsStore.getCreationPreview(presetSessionId)) return;
+              }
+              created = precreatedWorktree
+                ? {
+                    sessionId: await createRemoteSessionWithPrecreatedWorktree({
+                      deviceId, deviceName, sessionId: presetSessionId, path: precreatedWorktree.path,
+                      recoveryKey: precreatedWorktree.recoveryKey,
+                      ...(ownerAtSend ? { dataOwnerId: ownerAtSend } : {}),
+                      createdAt: precreatedWorktree.createdAt, createArgs, invoke: invokeRemote, isCurrent: isCurrentDataOwner,
+                    }),
+                    workDir: precreatedWorktree.path,
+                  }
+                : await createRemoteSessionForPreview(createArgs, presetSessionId, invokeRemote, !!retryId);
+            } finally {
+              if (precreatedWorktree) {
+                releaseActiveRemotePrecreatedWorktree({
+                  deviceId,
+                  sessionId: presetSessionId,
+                  ...(ownerAtSend ? { dataOwnerId: ownerAtSend } : {}),
+                });
+              }
+            }
             const remoteSessionId = created.sessionId;
             if (!isCurrentDataOwner()) {
               throw new RemotePrecreatedWorktreeOwnerChangedError();
@@ -8918,7 +8999,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           (effectiveWorkingDir && !isRemoteProjectDraft
             ? selectedWorktree.existingWorktreePath
             : null) || effectiveWorkingDir || '',
-          effectiveRemoteHostId,
+          effectiveRemoteHostId ?? effectiveDeviceLinkDeviceId ?? null,
         ) || undefined;
         if (
           selectedWorktree.confirmedIneligible !== true &&
@@ -8998,7 +9079,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         }
         clearPendingLocalWorkdirModelRestore({ keepRestoredOverlay: true });
         const branchView = wtCheckoutBranchViewRef.current;
-        const baseWorkingDir = effectiveWorkingDir?.trim() || undefined;
+        const baseWorkingDir = newTaskTargetWorkingDir(
+          effectiveWorkingDir ?? '', effectiveRemoteHostId ?? effectiveDeviceLinkDeviceId ?? null,
+        ) || undefined;
         const displayedBranch =
           branchView?.cwd === baseWorkingDir &&
           branchView?.deviceId === (effectiveDeviceLinkDeviceId ?? null)
@@ -9172,225 +9255,242 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           let presetSessionId: string | undefined;
           let precreatedWorktree:
             { path: string; recoveryKey: string; createdAt: number } | undefined;
-          if (
-            selectedWorkingDir
-            && selectedWorktree.enabled
-            && selectedWorktree.confirmedIneligible !== true
-            && selectedWorktree.baseRepo
-            && selectedWorktree.supportsRecoveryKeyDiscard === true
-          ) {
-            if (!ownerAtGoal) {
-              throw new RemotePrecreatedWorktreeCleanupPendingError({
-                failureKind: 'storage',
-                deviceId,
-              });
-            }
-            const recovery = await recoverPendingRemotePrecreatedWorktrees({
-              deviceId,
-              dataOwnerId: ownerAtGoal,
-              invoke: invokeRemote,
-              isCurrent: isCurrentDataOwner,
-            });
-            if (!isCurrentPage()) return;
-            if (!recovery.storageReadable || recovery.retained > 0) {
-              throw new RemotePrecreatedWorktreeCleanupPendingError({
-                failureKind: recovery.storageReadable ? recovery.failureKind : 'storage',
-                preserveReason: recovery.preserveReason,
-                deviceId,
-              });
-            }
-            let name = selectedWorktree.name.trim();
-            if (!name) name = `auto-${Date.now().toString(36).slice(-6)}`;
-            presetSessionId = makeDraftSessionId();
-            const recoveryKey = makeDraftSessionId();
-            const createdAt = Date.now();
-            const reservation = {
-              deviceId,
-              ...(deviceName ? { deviceName } : {}),
-              sessionId: presetSessionId,
-              dataOwnerId: ownerAtGoal,
-              recoveryKey,
-              createdAt,
-              phase: 'reserved' as const,
-            };
-            const reservationRecorded = await registerPendingRemotePrecreatedWorktree(
-              reservation,
-              isCurrentDataOwner,
-            );
-            if (!isCurrentPage()) {
-              await forgetPendingRemotePrecreatedWorktree(reservation, isCurrentDataOwner);
-              return;
-            }
-            if (!reservationRecorded) {
-              await forgetPendingRemotePrecreatedWorktree(reservation, isCurrentDataOwner);
-              throw new RemotePrecreatedWorktreeCleanupPendingError({
-                failureKind: 'storage',
-                deviceId,
-              });
-            }
-            const startedAt = Date.now();
-            setWtCreatingInfo({ branch: getWorktreeModelNamingEnabled() ? '' : getBranchName(name), startedAt });
-            try {
-              let resp: ReturnType<typeof parseRemoteWorktreeCreateResult>;
-              try {
-                name = await resolveTaskWorktreeName(objective, name);
-                if (!isCurrentPage()) {
-                  await forgetPendingRemotePrecreatedWorktree(reservation, isCurrentDataOwner);
-                  return;
-                }
-                if (!isCurrentDataOwner()) throw new RemotePrecreatedWorktreeOwnerChangedError();
-                setWtCreatingInfo({ branch: getBranchName(name), startedAt });
-                const createRequest: RemoteWorktreeCreateRequest = {
-                  sessionId: presetSessionId,
-                  baseRepo: selectedWorktree.baseRepo,
-                  name,
-                  sourceBranch: selectedWorktree.sourceBranch.trim() || 'HEAD',
-                  recoveryKey,
-                  ...(selectedWorktree.sparseProfile ? { sparseProfile: selectedWorktree.sparseProfile } : {}),
-                };
-                resp = parseRemoteWorktreeCreateResult(
-                  await invokeRemote('worktree:create', [createRequest]),
-                  createRequest,
-                );
-              } catch (error) {
-                if (isRemotePrecreatedWorktreeOwnerChangedError(error)) throw error;
-                if (isRemotePrecreatedWorktreeCleanupPendingError(error)) throw error;
-                const classified = classifyRemoteWorktreeDiscardFailure(error);
-                await registerPendingRemotePrecreatedWorktree(
-                  {
-                    ...reservation,
-                    lastFailureKind: classified.kind,
-                    ...(classified.preserveReason ? { lastFailureReason: classified.preserveReason } : {}),
-                    lastFailureAt: Date.now(),
-                  },
-                  isCurrentDataOwner,
-                );
+          let activeRemoteWorktreeTarget:
+            { deviceId: string; sessionId: string; dataOwnerId: string } | null = null;
+          let created: { sessionId?: string; workDir?: string } | null = null;
+          let createArgs!: ReturnType<typeof resolveDeviceLinkSubmission>;
+          let remoteGoalTitle: string | null = null;
+          let remoteSessionId: string | undefined;
+          try {
+            if (
+              selectedWorkingDir
+              && selectedWorktree.enabled
+              && selectedWorktree.confirmedIneligible !== true
+              && selectedWorktree.baseRepo
+              && selectedWorktree.supportsRecoveryKeyDiscard === true
+            ) {
+              if (!ownerAtGoal) {
                 throw new RemotePrecreatedWorktreeCleanupPendingError({
-                  cause: error,
-                  failureKind: classified.kind,
-                  preserveReason: classified.preserveReason,
+                  failureKind: 'storage',
                   deviceId,
                 });
               }
-              if (!resp) {
-                await registerPendingRemotePrecreatedWorktree(
-                  {
-                    ...reservation,
-                    lastFailureKind: 'unknown',
-                    lastFailureAt: Date.now(),
-                  },
-                  isCurrentDataOwner,
-                );
+              const recovery = await recoverPendingRemotePrecreatedWorktrees({
+                deviceId,
+                dataOwnerId: ownerAtGoal,
+                invoke: invokeRemote,
+                isCurrent: isCurrentDataOwner,
+              });
+              if (!isCurrentPage()) return;
+              if (!recovery.storageReadable || recovery.retained > 0) {
                 throw new RemotePrecreatedWorktreeCleanupPendingError({
-                  failureKind: 'unknown',
+                  failureKind: recovery.storageReadable ? recovery.failureKind : 'storage',
+                  preserveReason: recovery.preserveReason,
                   deviceId,
                 });
               }
-              if (!resp.ok) {
-                if (resp.recoverable) {
-                  await registerPendingRemotePrecreatedWorktree(
-                    { ...reservation, lastFailureKind: 'preserved', lastFailureAt: Date.now() },
-                    isCurrentDataOwner,
-                  );
-                } else {
-                  await forgetPendingRemotePrecreatedWorktree(reservation, isCurrentDataOwner);
-                }
-                throw new Error(resp.error.message ?? resp.error.kind);
-              }
-              remoteWorkingDir = resp.meta.path;
-              precreatedWorktree = { path: resp.meta.path, recoveryKey, createdAt };
-              await registerPendingRemotePrecreatedWorktree(
-                { ...reservation, path: resp.meta.path, phase: 'precreated' },
+              let name = selectedWorktree.name.trim();
+              if (!name) name = `auto-${Date.now().toString(36).slice(-6)}`;
+              presetSessionId = makeDraftSessionId();
+              const recoveryKey = makeDraftSessionId();
+              const createdAt = Date.now();
+              const reservation = {
+                deviceId,
+                ...(deviceName ? { deviceName } : {}),
+                sessionId: presetSessionId,
+                dataOwnerId: ownerAtGoal,
+                recoveryKey,
+                createdAt,
+                phase: 'reserved' as const,
+              };
+              activeRemoteWorktreeTarget = {
+                deviceId,
+                sessionId: presetSessionId,
+                dataOwnerId: ownerAtGoal,
+              };
+              markActiveRemotePrecreatedWorktree(activeRemoteWorktreeTarget);
+              const reservationRecorded = await registerPendingRemotePrecreatedWorktree(
+                reservation,
                 isCurrentDataOwner,
               );
-            } finally {
-              setWtCreatingInfo(null);
-            }
-          }
-          if (!precreatedWorktree && !isCurrentPage()) return;
-          presetSessionId ??= makeDraftSessionId();
-          const createArgs = resolveDeviceLinkSubmission({
-            agentKind: isRoutedPluginEngine ? goalBaseRoute.persistedAgentKind : persistedAgentKind,
-            id: presetSessionId,
-            workingDir: remoteWorkingDir,
-            extraDirs: effectiveExtraDirs,
-            writableDirs: effectiveWritableDirs,
-            candidate: {
-              model: draftInitialModel,
-              effort: draftInitialEffort,
-              permissionMode: chatInitialPermissionMode,
-              fastMode: effectiveFastMode,
-              planModeEnabled: effectivePlanMode,
-              providerId: chatInitialProviderId,
-            },
-            deviceProviders: agentCatalogProviders,
-            capabilityAgentKind,
-            agentDeviceId: routeAgentDeviceId,
-            ...(isRoutedPluginEngine && chatInitialProviderId
-              ? {
-                  pluginEngine: {
-                    providerId: chatInitialProviderId,
-                    model: draftInitialModel || PLUGIN_ENGINE_DEFAULT_MODEL,
-                    effort: isPluginEngineEffort(draftInitialEffort) ? draftInitialEffort : '',
-                    permissionMode: chatInitialPermissionMode,
-                    ...(routeAgentDeviceId ? { agentDeviceId: routeAgentDeviceId } : {}),
-                  },
-                }
-              : {}),
-          });
-          let created: { sessionId?: string; workDir?: string } | null = null;
-          const goalRouteTaskBinding = goalRouteTaskEffort
-            ? [{ taskEffort: true, taskEffortLevel: goalRouteTaskEffort }] as const
-            : [] as const;
-          if (
-            goalModelGroup
-            && goalModelGroupOwner
-            && modelGroupRoute?.outcome === 'routed'
-            && pluginRoute?.outcome !== 'routed'
-          ) {
-            let bindTimer: ReturnType<typeof setTimeout> | undefined;
-            await Promise.race([
-              prebindDeviceModelGroupSession(goalModelGroupOwner, presetSessionId, goalModelGroup, modelGroupRoute.route, ...goalRouteTaskBinding),
-              new Promise<void>((resolve) => { bindTimer = setTimeout(resolve, 2_000); }),
-            ]).finally(() => clearTimeout(bindTimer));
-            if (!precreatedWorktree && !isCurrentPage()) return;
-            if (!isCurrentDataOwner()) {
-              throw new RemotePrecreatedWorktreeOwnerChangedError();
-            }
-          }
-          const remoteGoalTitle = normalizeAutoTitle(objective);
-          if (remoteGoalTitle) {
-            remoteProjectsStore.setPendingTitlePreview(presetSessionId, remoteGoalTitle, true);
-            remoteGoalTitlePreviewId = presetSessionId;
-          }
-          const remoteSessionId = await (
-            presetSessionId && precreatedWorktree
-              ? createRemoteSessionWithPrecreatedWorktree({
+              if (!isCurrentPage()) {
+                await forgetPendingRemotePrecreatedWorktree(reservation, isCurrentDataOwner);
+                return;
+              }
+              if (!reservationRecorded) {
+                await forgetPendingRemotePrecreatedWorktree(reservation, isCurrentDataOwner);
+                throw new RemotePrecreatedWorktreeCleanupPendingError({
+                  failureKind: 'storage',
                   deviceId,
-                  deviceName,
-                  sessionId: presetSessionId,
-                  path: precreatedWorktree.path,
-                  recoveryKey: precreatedWorktree.recoveryKey,
-                  ...(ownerAtGoal ? { dataOwnerId: ownerAtGoal } : {}),
-                  createdAt: precreatedWorktree.createdAt,
-                  createArgs,
-                  invoke: invokeRemote,
-                  isCurrent: isCurrentDataOwner,
-                })
-              : invokeRemote('maker:create-session', [createArgs]).then((result) => {
-                  created = result as { sessionId?: string; workDir?: string } | null;
-                  return created?.sessionId;
-                })
-          ).catch((err) => {
-            const engineMessage = getRemoteCreateEngineErrorMessage(err, t, deviceId, effectiveDeviceLinkDeviceName);
-            if (engineMessage) {
-              log.warn('[draft goal] remote create-session engine unavailable', err);
-              throw new Error(engineMessage);
+                });
+              }
+              const startedAt = Date.now();
+              setWtCreatingInfo({ branch: getWorktreeModelNamingEnabled() ? '' : getBranchName(name), startedAt });
+              try {
+                let resp: ReturnType<typeof parseRemoteWorktreeCreateResult>;
+                try {
+                  name = await resolveTaskWorktreeName(objective, name);
+                  if (!isCurrentPage()) {
+                    await forgetPendingRemotePrecreatedWorktree(reservation, isCurrentDataOwner);
+                    return;
+                  }
+                  if (!isCurrentDataOwner()) throw new RemotePrecreatedWorktreeOwnerChangedError();
+                  setWtCreatingInfo({ branch: getBranchName(name), startedAt });
+                  const createRequest: RemoteWorktreeCreateRequest = {
+                    sessionId: presetSessionId,
+                    baseRepo: selectedWorktree.baseRepo,
+                    name,
+                    sourceBranch: selectedWorktree.sourceBranch.trim() || 'HEAD',
+                    recoveryKey,
+                    ...(selectedWorktree.sparseProfile ? { sparseProfile: selectedWorktree.sparseProfile } : {}),
+                  };
+                  resp = parseRemoteWorktreeCreateResult(
+                    await invokeRemote('worktree:create', [createRequest]),
+                    createRequest,
+                  );
+                } catch (error) {
+                  if (isRemotePrecreatedWorktreeOwnerChangedError(error)) throw error;
+                  if (isRemotePrecreatedWorktreeCleanupPendingError(error)) throw error;
+                  const classified = classifyRemoteWorktreeDiscardFailure(error);
+                  await registerPendingRemotePrecreatedWorktree(
+                    {
+                      ...reservation,
+                      lastFailureKind: classified.kind,
+                      ...(classified.preserveReason ? { lastFailureReason: classified.preserveReason } : {}),
+                      lastFailureAt: Date.now(),
+                    },
+                    isCurrentDataOwner,
+                  );
+                  throw new RemotePrecreatedWorktreeCleanupPendingError({
+                    cause: error,
+                    failureKind: classified.kind,
+                    preserveReason: classified.preserveReason,
+                    deviceId,
+                  });
+                }
+                if (!resp) {
+                  await registerPendingRemotePrecreatedWorktree(
+                    {
+                      ...reservation,
+                      lastFailureKind: 'unknown',
+                      lastFailureAt: Date.now(),
+                    },
+                    isCurrentDataOwner,
+                  );
+                  throw new RemotePrecreatedWorktreeCleanupPendingError({
+                    failureKind: 'unknown',
+                    deviceId,
+                  });
+                }
+                if (!resp.ok) {
+                  if (resp.recoverable) {
+                    await registerPendingRemotePrecreatedWorktree(
+                      { ...reservation, lastFailureKind: 'preserved', lastFailureAt: Date.now() },
+                      isCurrentDataOwner,
+                    );
+                  } else {
+                    await forgetPendingRemotePrecreatedWorktree(reservation, isCurrentDataOwner);
+                  }
+                  throw new Error(resp.error.message ?? resp.error.kind);
+                }
+                remoteWorkingDir = resp.meta.path;
+                precreatedWorktree = { path: resp.meta.path, recoveryKey, createdAt };
+                await registerPendingRemotePrecreatedWorktree(
+                  { ...reservation, path: resp.meta.path, phase: 'precreated' },
+                  isCurrentDataOwner,
+                );
+              } finally {
+                setWtCreatingInfo(null);
+              }
             }
-            const remoteWorkdirMessage = getRemoteWorkingDirErrorMessage(err, t);
-            if (remoteWorkdirMessage) throw new Error(remoteWorkdirMessage);
-            throw err;
-          });
+            if (!precreatedWorktree && !isCurrentPage()) return;
+            presetSessionId ??= makeDraftSessionId();
+            createArgs = resolveDeviceLinkSubmission({
+              agentKind: isRoutedPluginEngine ? goalBaseRoute.persistedAgentKind : persistedAgentKind,
+              id: presetSessionId,
+              workingDir: remoteWorkingDir,
+              extraDirs: effectiveExtraDirs,
+              writableDirs: effectiveWritableDirs,
+              candidate: {
+                model: draftInitialModel,
+                effort: draftInitialEffort,
+                permissionMode: chatInitialPermissionMode,
+                fastMode: effectiveFastMode,
+                planModeEnabled: effectivePlanMode,
+                providerId: chatInitialProviderId,
+              },
+              deviceProviders: agentCatalogProviders,
+              capabilityAgentKind,
+              agentDeviceId: routeAgentDeviceId,
+              ...(isRoutedPluginEngine && chatInitialProviderId
+                ? {
+                    pluginEngine: {
+                      providerId: chatInitialProviderId,
+                      model: draftInitialModel || PLUGIN_ENGINE_DEFAULT_MODEL,
+                      effort: isPluginEngineEffort(draftInitialEffort) ? draftInitialEffort : '',
+                      permissionMode: chatInitialPermissionMode,
+                      ...(routeAgentDeviceId ? { agentDeviceId: routeAgentDeviceId } : {}),
+                    },
+                  }
+                : {}),
+            });
+            const goalRouteTaskBinding = goalRouteTaskEffort
+              ? [{ taskEffort: true, taskEffortLevel: goalRouteTaskEffort }] as const
+              : [] as const;
+            if (
+              goalModelGroup
+              && goalModelGroupOwner
+              && modelGroupRoute?.outcome === 'routed'
+              && pluginRoute?.outcome !== 'routed'
+            ) {
+              let bindTimer: ReturnType<typeof setTimeout> | undefined;
+              await Promise.race([
+                prebindDeviceModelGroupSession(goalModelGroupOwner, presetSessionId, goalModelGroup, modelGroupRoute.route, ...goalRouteTaskBinding),
+                new Promise<void>((resolve) => { bindTimer = setTimeout(resolve, 2_000); }),
+              ]).finally(() => clearTimeout(bindTimer));
+              if (!precreatedWorktree && !isCurrentPage()) return;
+              if (!isCurrentDataOwner()) {
+                throw new RemotePrecreatedWorktreeOwnerChangedError();
+              }
+            }
+            remoteGoalTitle = normalizeAutoTitle(objective);
+            if (remoteGoalTitle) {
+              remoteProjectsStore.setPendingTitlePreview(presetSessionId, remoteGoalTitle, true);
+              remoteGoalTitlePreviewId = presetSessionId;
+            }
+            remoteSessionId = await (
+              presetSessionId && precreatedWorktree
+                ? createRemoteSessionWithPrecreatedWorktree({
+                    deviceId,
+                    deviceName,
+                    sessionId: presetSessionId,
+                    path: precreatedWorktree.path,
+                    recoveryKey: precreatedWorktree.recoveryKey,
+                    ...(ownerAtGoal ? { dataOwnerId: ownerAtGoal } : {}),
+                    createdAt: precreatedWorktree.createdAt,
+                    createArgs,
+                    invoke: invokeRemote,
+                    isCurrent: isCurrentDataOwner,
+                  })
+                : invokeRemote('maker:create-session', [createArgs]).then((result) => {
+                    created = result as { sessionId?: string; workDir?: string } | null;
+                    return created?.sessionId;
+                  })
+            ).catch((err) => {
+              const engineMessage = getRemoteCreateEngineErrorMessage(err, t, deviceId, effectiveDeviceLinkDeviceName);
+              if (engineMessage) {
+                log.warn('[draft goal] remote create-session engine unavailable', err);
+                throw new Error(engineMessage);
+              }
+              const remoteWorkdirMessage = getRemoteWorkingDirErrorMessage(err, t);
+              if (remoteWorkdirMessage) throw new Error(remoteWorkdirMessage);
+              throw err;
+            });
+          } finally {
+            if (activeRemoteWorktreeTarget) {
+              releaseActiveRemotePrecreatedWorktree(activeRemoteWorktreeTarget);
+            }
+          }
           if (presetSessionId && precreatedWorktree) {
             created = { sessionId: remoteSessionId, workDir: remoteWorkingDir };
           }
@@ -9521,7 +9621,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 await window.electronAPI.deviceLink.invoke(
                   deviceId,
                   'local-db:sessions:patch-meta',
-                  [remoteSessionId, { title: placeholderTitle }],
+                  [remoteSessionId, { title: placeholderTitle }, { titleRepeatsInput: true }],
                 );
               } catch {
               }
@@ -9548,6 +9648,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               await window.electronAPI.deviceLink.invoke(deviceId, 'local-db:sessions:patch-meta', [
                 remoteSessionId,
                 { title },
+                { titleRepeatsInput: titleRepeatsInput(title, objective) },
               ]);
             } catch {
             }
@@ -10497,6 +10598,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     previewPrompt={suggestionPreview}
                     onMutationLockChange={handleComposerMutationLockChange}
                     sessionId={undefined}
+                    workspaceKind={collabWorkspaceKind}
                     initialWorkingDir={effectiveWorkingDir}
                     remoteHostId={draft.remoteHostId ?? null}
                     sshCodexCatalogOverride={sshDraftCatalog}
@@ -10507,6 +10609,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     catalogHostDeviceId={controlledModelRoute.catalogHostDeviceId}
                     modelMemoryOverride={deviceLinkDraftMemory}
                     draftModelPending={draftModelPending}
+                    remoteDraftDefaults={remoteDraftDefaultsGate}
                     modelChangeCue={modelChangeCue}
                     initialModel={draftInitialModel}
                     initialEffort={draftInitialEffort}
@@ -10795,6 +10898,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               leadProject: !effectiveDeviceLinkDeviceId && !effectiveRemoteHostId ? localTeamLeadProject : undefined,
               seedDraft: readLegacyTeamMember(collab),
               recheckMembers: teamMembersToRecheck,
+              recheckProjectMembers: staleLeadProjectMembers,
               recheckPermissionDefaults: collab.team?.members.some(({ id, form }) =>
                 teamMembersToRecheck.has(id) && hasWorkerPermissionSnapshot(form)),
               onCancel: () => {

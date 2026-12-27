@@ -181,6 +181,57 @@ describe('cached global overlay cancellation (#6656 / discussion_r4526952168)', 
     expect(h.api.restoreSystemAudio).toHaveBeenLastCalledWith({ recordingId: newRecording.recordingId });
   });
 
+  it.each(['cancel', 'button', 'shortcut', 'retained', 'twice', 'late'] as const)('releases all audio mute owners after recognition error: %s', async kind => {
+    const h = mount();
+    const owners = new Set<string>();
+    h.api.muteSystemAudio.mockImplementation(async ({ recordingId }: { recordingId: string }) => {
+      owners.add(recordingId);
+      return { ok: true };
+    });
+    h.api.restoreSystemAudio.mockImplementation(async ({ recordingId }: { recordingId: string }) => {
+      owners.delete(recordingId);
+      return { ok: true };
+    });
+    const pending = deferred<void>();
+    if (kind === 'late') {
+      h.api.muteSystemAudio.mockImplementationOnce(async ({ recordingId }: { recordingId: string }) => {
+        await pending.promise;
+        owners.add(recordingId);
+        return { ok: true };
+      });
+    }
+    await act(async () => h.command('start'));
+    const first = h.api.start.mock.calls[0][0].recordingId;
+    if (kind !== 'late') expect([...owners]).toEqual([first]);
+    for (let run = 1; run <= (kind === 'twice' ? 2 : 1); run++) {
+      const runId = 'run-' + run;
+      await act(async () => {
+        if (kind === 'retained') h.captures[0].onPcmCaptured(new Int16Array(4000).fill(2000).buffer);
+        h.receive({ type: 'state', runId, state: 'error' });
+        h.receive({ type: 'error', runId, message: 'provider failed' });
+      });
+      if (kind === 'cancel') break;
+      await act(async () => {
+        if (kind === 'shortcut') h.command('submit');
+        else fireEvent.pointerDown(h.getByRole('button', {
+          name: kind === 'retained' ? 'voiceInputOverlay.retryRecognition' : 'voiceInputOverlay.retry',
+        }));
+        await flushAsync();
+      });
+      expect(h.api.start).toHaveBeenCalledTimes(run + 1);
+      const next = h.api.start.mock.calls[run][0].recordingId;
+      expect(next).not.toBe(h.api.start.mock.calls[run - 1][0].recordingId);
+      if (kind === 'late') {
+        expect([...owners]).toEqual([next]);
+        await act(async () => { pending.resolve(); await flushAsync(); });
+      }
+      expect.soft([...owners]).toEqual(kind === 'retained' ? [] : [next]);
+    }
+    await act(async () => { h.command('cancel'); await flushAsync(); });
+    expect(h.api.closeGlobalOverlay).toHaveBeenCalled();
+    expect(owners.size).toBe(0);
+  });
+
   it('hides during pending startup without waiting for device shutdown', async () => {
     const h = mount();
     const start = deferred<{ ok: true; runId: string }>();

@@ -24,6 +24,14 @@ const ACCOUNT_COOLDOWN = Symbol('CHAT_ACCOUNT_COOLDOWN');
 
 const pendingProjections = new WeakMap<MobileOutboxItem, Promise<void>>();
 
+function isConfirmingRow(row: DurableOutboxRecord) {
+  return !!row.chat?.messageId && row.chat.shareToMain?.state !== 'pending';
+}
+
+export function isChatSendCandidate(row: DurableOutboxRecord) {
+  return !!row.chat && !isConfirmingRow(row) && !(row.chat.messageId && row.suspended);
+}
+
 export function pendingChatProjection(row: DurableOutboxRecord) {
   return pendingProjections.get(row.item);
 }
@@ -281,9 +289,6 @@ export function createChatOutboxDelivery(deps: {
   const settlingReceipts = new Set<string>();
   const roomRetry = new Map<string, { attempts: number; nextRetryAt: number }>();
 
-  const isConfirmingRow = (row: DurableOutboxRecord) =>
-    !!row.chat?.messageId && row.chat.shareToMain?.state !== 'pending';
-
   const handleRoomError = async (
     row: DurableOutboxRecord,
     room: string,
@@ -366,9 +371,7 @@ export function createChatOutboxDelivery(deps: {
     }
   };
   const sendCandidate = (row: DurableOutboxRecord, progressed: Set<object>) =>
-    !!row.chat && row.accountId === store.getAccountId() && !isConfirmingRow(row)
-    && !progressed.has(row.item)
-    && !(row.chat.messageId && row.chat.shareToMain && (row.suspended || ['failed', 'unavailable'].includes(row.chat.shareToMain.state)));
+    row.accountId === store.getAccountId() && isChatSendCandidate(row) && !progressed.has(row.item);
 
   const drainSendRoom = async (room: string, failures: Set<string>, progressedItems: Set<object>): Promise<void> => {
     for (;;) {

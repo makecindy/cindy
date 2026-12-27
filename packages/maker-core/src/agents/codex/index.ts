@@ -1,5 +1,5 @@
 import { isOrcaWorkerVendorOptions, ORCA_WORKER_USER_QUESTION_DENIAL } from '@cindy/maker-shared/session-identity';
-import { GITHUB_READ_ONLY_QUERIES, PROJECT_QUERY_TOOL, SNAPSHOT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
+import { GITHUB_QUERY_UNAVAILABLE_TEXT, isGithubProjectQuery, PROJECT_QUERY_TOOL, SNAPSHOT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
 import { isDeepStrictEqual } from 'node:util';
 import {
   describeDeviceHostedLinkActivity,
@@ -23,7 +23,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { structuredPatch } from 'diff';
 import { syncCodexArchiveState } from './archive-state.js';
-import { hasLinkedCodexSessions } from './linked-sessions.js';
+import { hasLinkedCodexSessions, sameCodexWindowsPath } from './linked-sessions.js';
 import { readCodexThreadMcpServerTools } from './mcp-server-tools.js';
 import { unwrapCindyCallToolEnvelope, unwrapOrcaCallToolEnvelope } from './cindy-call-tool.js';
 import {
@@ -793,15 +793,6 @@ const SNAPSHOT_WORKTREE_TOOL: DynamicToolSpec = {
 };
 
 const SNAPSHOT_CHECKOUT_DENIED_TEXT = 'Checkout not approved. Stay in the snapshot and do not retry this turn.';
-const GITHUB_QUERY_UNAVAILABLE_TEXT = 'GitHub query unavailable. Check the arguments and whether cindy-github is installed, enabled and authorized. Respect any denial.';
-
-function isGithubProjectQuery(input: unknown): boolean {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) return false;
-  const operation = (input as Record<string, unknown>).operation;
-  return typeof operation === 'string' && (GITHUB_READ_ONLY_QUERIES.has(operation)
-    || operation === 'github_info' || operation === 'github_list_tools');
-}
-
 const ASK_USER_DYNAMIC_TOOL: DynamicToolSpec = {
   type: 'function',
   name: ASK_USER_DYNAMIC_TOOL_CANONICAL_NAME,
@@ -3468,8 +3459,10 @@ assertRouteCurrent();
       env = await buildCodexEnv(this.deps.auth, this.deps.runtimeConfig, authOptions);
       assertCurrentGeneration('env');
       runtimeCodexHome = linkedSessions && sqliteHome && historyHome && env.CODEX_HOME
-        && path.toNamespacedPath(historyHome) !== path.toNamespacedPath(env.CODEX_HOME)
-        && (sqliteHome === env.CODEX_HOME || sqliteHome === nativeSubscriptionAccount?.historyDir)
+        && !sameCodexWindowsPath(historyHome, env.CODEX_HOME)
+        && (sameCodexWindowsPath(sqliteHome, env.CODEX_HOME)
+          || (nativeSubscriptionAccount?.historyDir !== undefined
+            && sameCodexWindowsPath(sqliteHome, nativeSubscriptionAccount.historyDir)))
         ? sqliteHome : historyHome;
 
       extraArgs = [...baseExtraArgs];
@@ -5770,14 +5763,14 @@ assertRouteCurrent();
         if (!initResp.codexHome) throw new Error('Codex did not report its local Skill home');
         const isExternalSourceHome = Boolean(
           subscriptionSourceHome
-          && (path.resolve(initResp.codexHome) === path.resolve(subscriptionSourceHome)
+          && (sameCodexWindowsPath(initResp.codexHome, subscriptionSourceHome)
             || (sessionStorage?.historyHome !== undefined
-              && path.resolve(sessionStorage.historyHome) === path.resolve(subscriptionSourceHome))),
+              && sameCodexWindowsPath(sessionStorage.historyHome, subscriptionSourceHome))),
         );
         if (!isExternalSourceHome) {
           const isAccountScopedHome = Boolean(
-            (subscriptionHistoryHome && path.resolve(initResp.codexHome) === path.resolve(subscriptionHistoryHome))
-            || (localApplicationHome !== undefined && path.resolve(initResp.codexHome) === path.resolve(localApplicationHome)),
+            (subscriptionHistoryHome && sameCodexWindowsPath(initResp.codexHome, subscriptionHistoryHome))
+            || (localApplicationHome !== undefined && sameCodexWindowsPath(initResp.codexHome, localApplicationHome)),
           );
           await this.deps.prepareCodexSkills(initResp.codexHome, isAccountScopedHome ? subscriptionSourceHome : undefined);
           assertCurrentHost('Skill projection refresh');
@@ -8430,6 +8423,9 @@ assertRouteCurrent();
             appliedSessionMcpFingerprints = extractCodexSessionMcpFingerprints(workspaceConfig.config ?? {});
             subscription = host.subscribeThread(threadId, handlers, threadOwner);
             registerRootCodexMcpContext();
+            for (const descendantThreadId of descendantMcpThreadIds) {
+              registerCodexMcpContext(descendantThreadId, 'descendant');
+            }
             resetAcceptedUsageCursors('context settings refresh');
             if (reportMcpReadiness) await reportExpectedRuntimeMcpAvailability();
           } catch (error) {
@@ -11678,6 +11674,9 @@ assertRouteCurrent();
           || tag === 'responseTooManyFailedAttempts') ? Object.values(info)[0] : undefined;
       const httpStatus = httpInfo?.httpStatusCode ?? textStatus;
       const rejectionStatuses = [400, 404, 405, 422, 500, 501, 502, 503];
+      const proxyBodyTooLarge = /"type"\s*:\s*"proxy_error"\s*,\s*"reason"\s*:\s*"request_body_too_large"/i.test(text)
+        || /\brequest body too large:\s*>?\d+ bytes exceeds proxy limit of \d+ bytes\b/i.test(text);
+      if (proxyBodyTooLarge) rejectionStatuses.push(413);
       const rejectedRequest = rejectionStatuses.includes(httpStatus ?? 0);
       const responseStatuses = [...explicitStatuses, ...contextualStatuses, ...embeddedStatuses, httpStatus]
         .filter((status): status is number => status !== undefined);

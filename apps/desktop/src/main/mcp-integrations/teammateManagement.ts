@@ -121,7 +121,7 @@ export function createDesktopTeammateManagementCallbacks(
     async retryInvitation(botId) {
       await updateBotProfile({ id: botId, retryInvitation: true });
     },
-    runLifecycle: (request, beforeRun) => runRegisteredBotLifecycleAction(request, beforeRun),
+    runLifecycle: (request, beforeRun, options) => runRegisteredBotLifecycleAction(request, beforeRun, options),
     projectRepository: (botId, retry, assertCurrent) => botProjectRepository(botId, retry, assertCurrent),
 
     readEffectiveModelChain: (config) => readEffectiveBotModelChain(config),
@@ -147,7 +147,7 @@ export function createDesktopTeammateManagementCallbacks(
 
     cloud: {
       snapshot: () => companionHomes.snapshot(),
-      isShadowed: (botId) => activeCompanionCloud()?.isShadowed(botId) ?? companionHomes.isShadowed(botId),
+      isShadowed: (botId) => companionHomes.isShadowed(botId) || Boolean(activeCompanionCloud()?.isShadowed(botId)),
       localOnly: (botId) => activeCompanionCloud()?.localOnly().find((entry) => entry.botId === botId) ?? null,
       async deleteCompanion(botId, options) {
         const runtime = activeCompanionCloud();

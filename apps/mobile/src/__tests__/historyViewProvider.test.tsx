@@ -96,6 +96,7 @@ import { remoteSessionStore, sessionPendingWrites } from '../session/remoteSessi
 import { getRemoteHistoryView, mountRemoteHistoryView } from '../session/remoteHistoryViews';
 import { normalizeRemoteMessages } from '../session/messageNormalize';
 import type { RemoteMessage, RemoteSession } from '../session/types';
+import { useDeviceProviders } from '../device-link/useDeviceProviders';
 import { getDeviceFetchEpoch, getDeviceProvidersGen, subscribeDeviceProviders, subscribeDeviceProvidersGen } from '../device-link/deviceProvidersCache';
 import { cachedHostModelGroups, resetHostModelGroupsCacheForTests, useHostModelGroupsState } from '../session/hostModelGroups';
 import { useRemoteAgentCatalogs } from '../session/useRemoteAgentCatalogs';
@@ -914,6 +915,45 @@ describe('Provider device roster reads', () => {
     expect(context.getConnectionState?.('M')?.usingRetainedDirect).toBe(true);
     expect(mutating).not.toHaveBeenCalled();
     mutating.mockRestore();
+  });
+
+  it('retries model auto-refresh when only the old computer reconnects after upgrading', async () => {
+    const deviceId = 'picker-upgrade';
+    const client = transport.clients.at(-1)!;
+    const presence = (online: boolean) => act(async () => client.presenceChanged({
+      deviceId, deviceName: 'Host', platform: 'darwin', appVersion: online ? 'new' : 'old',
+      online, remoteControlEnabled: online, busy: false, lastSeenAt: 1,
+    }));
+    function Picker({ open }: { open: boolean }) {
+      useDeviceProviders(deviceId, open);
+      return null;
+    }
+    const show = (open: boolean) => act(async () => render(createElement(Picker, { open })));
+    const refresh = vi.fn();
+    client.openLink.mockResolvedValue(accepted());
+    client.invoke.mockImplementation(async (_id, { channel }) => {
+      if (channel === 'maker:provider:models-auto-refresh') {
+        refresh();
+        if (refresh.mock.calls.length === 1) {
+          return { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: 'unsupported' } };
+        }
+        return { ok: true, result: { ok: true } };
+      }
+      return { ok: true, result: { providers: [] } };
+    });
+    await act(async () => client.statusChanged('online'));
+    await act(async () => { await context.openLink(deviceId); });
+    const epoch = context.connectionEpoch;
+    await show(true);
+    await show(false);
+    await show(true);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    await show(false);
+    await presence(false);
+    await presence(true);
+    expect(context.connectionEpoch).toBe(epoch);
+    await show(true);
+    expect(refresh).toHaveBeenCalledTimes(2);
   });
 
   it('trusts Worker run state only while the computer link advertises Worker activity', async () => {
@@ -3085,6 +3125,116 @@ describe('goal status recovery', () => {
     await reconnect();
     expect(remoteSessionStore.getGoalStatus(sessionId)).toBeNull();
     expectRecovered();
+  });
+
+  it('recovers the link before checking cached goal refusal so an upgraded computer succeeds', async () => {
+    const read = vi.fn<() => ReturnType<DeviceLinkClient['invoke']>>()
+      .mockResolvedValueOnce(refusal).mockResolvedValue({ ok: true, result: goal });
+    const reconnect = await subscribe('host', read);
+    await reconnect();
+    expect(read).toHaveBeenCalledTimes(1);
+
+    const client = transport.clients[0];
+    let recovering = true;
+    client.needsLinkRecovery = id => id === 'host' && recovering;
+    client.openLink.mockImplementation(async () => {
+      recovering = false;
+      return accepted(supported);
+    });
+    await expect(maker.goal.getStatus(sessionId)).rejects.toMatchObject({ code: 'CHANNEL_NOT_ALLOWED' });
+    expect(read).toHaveBeenCalledTimes(1);
+
+    recovering = true;
+    client.openLink.mockImplementation(async () => {
+      recovering = false;
+      return { ...accepted(supported), allowlistHash: 'upgraded' };
+    });
+    await expect(maker.goal.getStatus(sessionId)).resolves.toEqual(goal);
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it('waits for an in-flight openLink before rejecting a page goal read with a stale refusal', async () => {
+    const read = vi.fn<() => ReturnType<DeviceLinkClient['invoke']>>()
+      .mockResolvedValueOnce(refusal).mockResolvedValue({ ok: true, result: goal });
+    const reconnect = await subscribe('host', read);
+    await reconnect();
+    expect(read).toHaveBeenCalledTimes(1);
+
+    const client = transport.clients[0];
+    let resolveOpen!: (value: LinkAcceptPayload) => void;
+    const pendingOpen = new Promise<LinkAcceptPayload>(resolve => { resolveOpen = resolve; });
+    client.openLink.mockReturnValueOnce(pendingOpen);
+    const reopen = context.reopenLink('host');
+    const goalRead = maker.goal.getStatus(sessionId).catch(error => error);
+    await Promise.resolve();
+    resolveOpen({ ...accepted(supported), allowlistHash: 'upgraded' });
+    await act(async () => { await reopen; });
+    await expect(goalRead).resolves.toEqual(goal);
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it('caches a refusal from a cold page read started while initial openLink is still in flight', async () => {
+    const client = transport.clients[0];
+    const read = vi.fn<() => ReturnType<DeviceLinkClient['invoke']>>().mockResolvedValue(refusal);
+    let resolveOpen!: (value: LinkAcceptPayload) => void;
+    const pendingOpen = new Promise<LinkAcceptPayload>(resolve => { resolveOpen = resolve; });
+    client.openLink.mockReturnValueOnce(pendingOpen);
+    client.invoke.mockImplementation(async (_, request) => {
+      if (request.channel === channel) return read();
+      return { ok: true, result: null };
+    });
+    const opening = context.openLink('cold-host');
+    const firstRead = context.invoke('cold-host', channel, [sessionId]).catch(error => error);
+    await Promise.resolve();
+    resolveOpen(accepted(supported));
+    await act(async () => { await opening; });
+    await expect(firstRead).resolves.toMatchObject({ code: 'CHANNEL_NOT_ALLOWED' });
+    expect(read).toHaveBeenCalledTimes(1);
+    await expect(context.invoke('cold-host', channel, [sessionId])).rejects.toMatchObject({ code: 'CHANNEL_NOT_ALLOWED' });
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries after successive presence upgrades without a new handshake', async () => {
+    const read = vi.fn<() => ReturnType<DeviceLinkClient['invoke']>>()
+      .mockResolvedValueOnce(refusal).mockResolvedValueOnce(refusal).mockResolvedValue({ ok: true, result: goal });
+    await subscribe('host', read);
+    const client = transport.clients[0];
+    client.openLink.mockClear();
+    const announce = (appVersion: string) => act(async () => {
+      client.presenceChanged({
+        deviceId: 'host', deviceName: 'Computer', platform: 'darwin', appVersion,
+        online: true, remoteControlEnabled: true, busy: false, lastSeenAt: Date.now(),
+      });
+    });
+    await expect(maker.goal.getStatus(sessionId)).rejects.toMatchObject({ code: 'CHANNEL_NOT_ALLOWED' });
+    for (let i = 0; i < 2; i++) {
+      await announce('2.0.0');
+      await expect(maker.goal.getStatus(sessionId)).rejects.toMatchObject({ code: 'CHANNEL_NOT_ALLOWED' });
+      expect(read).toHaveBeenCalledTimes(2);
+    }
+    await announce('3.0.0');
+    await expect(maker.goal.getStatus(sessionId)).resolves.toEqual(goal);
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(client.openLink).not.toHaveBeenCalled();
+  });
+
+  it('clears a cached goal refusal when presence announces a new computer appVersion', async () => {
+    const read = vi.fn<() => ReturnType<DeviceLinkClient['invoke']>>()
+      .mockResolvedValueOnce(refusal).mockResolvedValue({ ok: true, result: goal });
+    const reconnect = await subscribe('host', read);
+    await reconnect();
+    expect(read).toHaveBeenCalledTimes(1);
+
+    const client = transport.clients[0];
+    await act(async () => {
+      context.closeLink('host');
+      client.presenceChanged({
+        deviceId: 'host', deviceName: 'Computer', platform: 'darwin', appVersion: '2.0.0',
+        online: true, remoteControlEnabled: true, busy: false, lastSeenAt: Date.now(),
+      });
+    });
+    await expect(maker.goal.getStatus(sessionId)).resolves.toEqual(goal);
+    expect(read).toHaveBeenCalledTimes(2);
   });
 });
 

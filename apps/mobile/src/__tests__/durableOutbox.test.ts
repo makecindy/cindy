@@ -2952,6 +2952,171 @@ describe("app-owned delivery and reconciliation", () => {
       item: message().item, state: "host-owned", cleanupOutcome: "accepted",
     }), false);
   });
+  it("clears cancelRequested when host history confirms a cancelled send while history caching lags", async () => {
+    const { store, deps } = await setup();
+    const anchor = { createdAt: "2026-12-01T00:00:00.000Z", rowid: 47 };
+    await store.add({ ...message(), state: "confirming", cancelRequested: true, enqueueStarted: true,
+      sendAtMs: 1, prepared: { clientId: "id-1" } as QueuedRemoteMessage });
+    deps.projection.mockResolvedValue({ ...EMPTY_INPUT_PROJECTION, sessionId: "session-a" });
+    deps.history.mockResolvedValue(anchor);
+    let cached = false;
+    const runner = createDurableOutboxDelivery({
+      ...deps,
+      cacheHistory: async (r, passed) => cached && (passed ?? r.historyAnchor)?.rowid === anchor.rowid,
+    });
+    await runner.run();
+    expect(store.getSnapshot()[0]).toMatchObject({
+      state: "host-owned", historyConfirmed: true, historyAnchor: anchor, cancelRequested: false,
+    });
+    expect(deps.cleanup).not.toHaveBeenCalled();
+    cached = true;
+    runner.wake();
+    await runner.run();
+    expect(store.getSnapshot()).toEqual([]);
+    expect(deps.projection).toHaveBeenCalledOnce();
+    expect(deps.history).toHaveBeenCalledOnce();
+    expect(deps.enqueue).not.toHaveBeenCalled();
+    expect(deps.cleanup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      item: message().item, state: "host-owned", cleanupOutcome: "accepted",
+    }), false);
+  });
+  it("settles a durable host-owned record through legacy history when the host denies the exact history channel", async () => {
+    const { store, deps } = await setup();
+    const anchor = { createdAt: "2026-12-01T00:00:00.000Z", rowid: 48 };
+    await store.add({ ...message(), state: "host-owned", retrySafe: true, enqueueStarted: true,
+      sendAtMs: 1, prepared: { clientId: "id-1" } as QueuedRemoteMessage });
+    deps.projection.mockResolvedValue(projection("id-1", "accepted"));
+    deps.history.mockRejectedValue(new DeviceLinkError("CHANNEL_NOT_ALLOWED", "channel unavailable"));
+    const legacyHistory = vi.fn(async () => anchor);
+    const runner = createDurableOutboxDelivery({
+      ...deps,
+      legacyHistory,
+      cacheHistory: async (r, passed) => (passed ?? r.historyAnchor)?.rowid === anchor.rowid,
+    });
+    await runner.run();
+    expect(legacyHistory).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ item: message().item }));
+    expect(deps.enqueue).not.toHaveBeenCalled();
+    expect(store.getSnapshot()).toEqual([]);
+    expect(deps.cleanup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      item: message().item, state: "host-owned", cleanupOutcome: "accepted",
+    }), false);
+  });
+  it("does not repeat anchorless legacy history reads on the same connection for a durable host-owned record", async () => {
+    const { store, deps } = await setup();
+    await store.add({ ...message(), state: "host-owned", retrySafe: true, enqueueStarted: true,
+      sendAtMs: 1, prepared: { clientId: "id-1" } as QueuedRemoteMessage });
+    deps.projection.mockResolvedValue(projection("id-1", "accepted"));
+    deps.history.mockRejectedValue(new DeviceLinkError("CHANNEL_NOT_ALLOWED", "channel unavailable"));
+    const legacyHistory = vi.fn(async () => true);
+    const runner = createDurableOutboxDelivery({
+      ...deps,
+      legacyHistory,
+      connectionEpoch: () => 1,
+      cacheHistory: async () => false,
+    });
+    await runner.run();
+    expect(store.getSnapshot()[0]).toMatchObject({ state: "host-owned", retrySafe: true, historyConfirmed: true });
+    runner.wake();
+    await runner.run();
+    expect(legacyHistory).toHaveBeenCalledOnce();
+    expect(deps.enqueue).not.toHaveBeenCalled();
+  });
+  it("settles a durable ownership transition from observed history without an extra remote read unless retained in view", async () => {
+    const { store, deps } = await setup();
+    const anchor = { createdAt: "2026-12-01T00:00:00.000Z", rowid: 49 };
+    await store.add({ ...message(), state: "confirming", enqueueStarted: true, sendAtMs: 1,
+      prepared: { clientId: "id-1" } as QueuedRemoteMessage });
+    deps.projection.mockResolvedValue(projection("id-1", "accepted"));
+    deps.history.mockResolvedValue(false);
+    let retained = true;
+    const runner = createDurableOutboxDelivery({
+      ...deps,
+      retainedInView: () => retained,
+      observedHistory: () => anchor,
+      cacheHistory: async (r, passed) => (passed ?? r.historyAnchor)?.rowid === anchor.rowid,
+    });
+    await runner.run();
+    expect(deps.history).toHaveBeenCalledOnce();
+    expect(store.getSnapshot()[0]).toMatchObject({ state: "host-owned", retrySafe: true });
+    retained = false;
+    runner.wake();
+    await runner.run();
+    expect(deps.history).toHaveBeenCalledOnce();
+    expect(store.getSnapshot()).toEqual([]);
+    expect(deps.cleanup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      item: message().item, state: "host-owned", cleanupOutcome: "accepted",
+    }), false);
+  });
+  it("settles a blocked sent record when history is observed later without waiting for a wake", async () => {
+    const { store, deps } = await setup();
+    const anchor = { createdAt: "2026-12-01T00:00:00.000Z", rowid: 50 };
+    await store.add({ ...message("id-1"), state: "failed", historyConfirmation: "unconfirmed",
+      prepared: { clientId: "id-1" } as QueuedRemoteMessage, enqueueStarted: true });
+    await store.add({ ...message("id-2"), createdAt: 2, state: "confirming", enqueueStarted: true,
+      sendAtMs: 2, prepared: { clientId: "id-2" } as QueuedRemoteMessage });
+    deps.history.mockResolvedValue(false);
+    let observed: boolean | DurableHistoryAnchor = false;
+    const runner = createDurableOutboxDelivery({
+      ...deps,
+      observedHistory: r => r.item.clientId === "id-2" ? observed : false,
+      cacheHistory: async (r, passed) => (passed ?? r.historyAnchor)?.rowid === anchor.rowid,
+    });
+    await runner.run();
+    expect(deps.history).toHaveBeenCalledOnce();
+    expect(store.getSnapshot().map(r => r.item.clientId)).toEqual(["id-1", "id-2"]);
+    observed = anchor;
+    await runner.run();
+    expect(deps.history).toHaveBeenCalledOnce();
+    expect(deps.enqueue).not.toHaveBeenCalled();
+    expect(store.getSnapshot().map(r => r.item.clientId)).toEqual(["id-1"]);
+    expect(deps.cleanup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      item: message("id-2").item, state: "host-owned", cleanupOutcome: "accepted",
+    }), false);
+  });
+  it("settles a blocked unconfirmed record when history is observed without remote history reads", async () => {
+    const { store, deps } = await setup();
+    const anchor = { createdAt: "2026-12-01T00:00:00.000Z", rowid: 51 };
+    await store.add({ ...message("id-1"), state: "failed", historyConfirmation: "unconfirmed",
+      prepared: { clientId: "id-1" } as QueuedRemoteMessage, enqueueStarted: true });
+    await store.add({ ...message("id-2"), createdAt: 2, state: "failed", historyConfirmation: "unconfirmed",
+      enqueueStarted: true, sendAtMs: 2, prepared: { clientId: "id-2" } as QueuedRemoteMessage });
+    let observed: boolean | DurableHistoryAnchor = false;
+    const runner = createDurableOutboxDelivery({
+      ...deps,
+      observedHistory: r => r.item.clientId === "id-2" ? observed : false,
+      cacheHistory: async (r, passed) => (passed ?? r.historyAnchor)?.rowid === anchor.rowid,
+    });
+    await runner.run();
+    expect(deps.history).not.toHaveBeenCalled();
+    expect(store.getSnapshot().map(r => r.item.clientId)).toEqual(["id-1", "id-2"]);
+    observed = anchor;
+    await runner.run();
+    expect(deps.history).not.toHaveBeenCalled();
+    expect(deps.enqueue).not.toHaveBeenCalled();
+    expect(store.getSnapshot().map(r => r.item.clientId)).toEqual(["id-1"]);
+    expect(deps.cleanup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      item: message("id-2").item, state: "host-owned", cleanupOutcome: "accepted",
+    }), false);
+  });
+  it("settles a timed-out sent record from observed history without a remote history read", async () => {
+    const { store, deps } = await setup();
+    const anchor = { createdAt: "2026-12-01T00:00:00.000Z", rowid: 52 };
+    await store.add({ ...message(), state: "confirming", enqueueStarted: true, sendAtMs: 1,
+      prepared: { clientId: "id-1" } as QueuedRemoteMessage });
+    deps.projection.mockRejectedValue(new DeviceLinkError("INVOKE_TIMEOUT", "timed out"));
+    const runner = createDurableOutboxDelivery({
+      ...deps,
+      observedHistory: () => anchor,
+      cacheHistory: async (r, passed) => (passed ?? r.historyAnchor)?.rowid === anchor.rowid,
+    });
+    await runner.run();
+    expect(deps.history).not.toHaveBeenCalled();
+    expect(deps.enqueue).not.toHaveBeenCalled();
+    expect(store.getSnapshot()).toEqual([]);
+    expect(deps.cleanup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      item: message().item, state: "host-owned", cleanupOutcome: "accepted",
+    }), false);
+  });
   it("does not enqueue after the account changes during preparation", async () => {
     const { store, runner, deps, deactivate } = await setup();
     await store.add(message());
@@ -2994,6 +3159,131 @@ describe("app-owned delivery and reconciliation", () => {
     expect(store.getSnapshot()[0]?.state).toBe("host-owned");
     expect(store.getSnapshot()[0]?.cancelRequested).toBe(false);
     expect(deps.cleanup).not.toHaveBeenCalled();
+  });
+  it.each(['history', 'legacy'] as const)('hands off a cancelled non-durable send from host history when caching lags (%s)', async (source) => {
+    const { store, deps } = await setup();
+    const anchor = { createdAt: '2026-12-01T00:00:00.000Z', rowid: 45 };
+    await store.add({ ...message(), state: 'confirming', cancelRequested: true, enqueueStarted: true, sendAtMs: 1,
+      prepared: { clientId: 'id-1' } as QueuedRemoteMessage });
+    deps.projection.mockResolvedValue({ pendingQueue: [] } as unknown as DeliveryProjection);
+    if (source === 'history') deps.history.mockResolvedValue(anchor);
+    else deps.history.mockRejectedValue(new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'channel unavailable'));
+    const legacyHistory = vi.fn(async () => anchor);
+    const accepted = vi.fn(async () => {});
+    let cached = false;
+    const cacheHistory = vi.fn(async (record: DurableOutboxRecord, passed?: DurableHistoryAnchor) => {
+      expect(passed ?? record.historyAnchor).toEqual(anchor);
+      return cached;
+    });
+    const runner = createDurableOutboxDelivery({ ...deps, accepted, legacyHistory, cacheHistory });
+    await runner.run();
+    expect(store.getSnapshot()[0]).toMatchObject({
+      state: 'host-owned', historyConfirmed: true, cancelRequested: false, historyAnchor: anchor,
+    });
+    expect(accepted).toHaveBeenCalledOnce();
+    expect(deps.cleanup).not.toHaveBeenCalled();
+    if (source === 'legacy') expect(legacyHistory).toHaveBeenCalledOnce();
+    cached = true;
+    runner.wake();
+    await runner.run();
+    expect(store.getSnapshot()).toEqual([]);
+    expect(deps.cancel).not.toHaveBeenCalled();
+    expect(deps.enqueue).not.toHaveBeenCalled();
+    expect(deps.cleanup).toHaveBeenCalledOnce();
+  });
+  it('clears cancelRequested on a pre-confirmed cancelled send when history caching lags', async () => {
+    const { store, deps } = await setup();
+    await store.add({ ...message(), state: 'confirming', cancelRequested: true, historyConfirmed: true,
+      enqueueStarted: true, prepared: { clientId: 'id-1' } as QueuedRemoteMessage });
+    deps.projection.mockResolvedValue({ pendingQueue: [] } as unknown as DeliveryProjection);
+    deps.history.mockResolvedValue(true);
+    const accepted = vi.fn(async () => {});
+    let cached = false;
+    const cacheHistory = vi.fn(async () => cached);
+    const runner = createDurableOutboxDelivery({ ...deps, accepted, cacheHistory });
+    await runner.run();
+    expect(store.getSnapshot()[0]).toMatchObject({ state: 'host-owned', historyConfirmed: true, cancelRequested: false });
+    expect(accepted).toHaveBeenCalledOnce();
+    cached = true;
+    runner.wake();
+    await runner.run();
+    expect(store.getSnapshot()).toEqual([]);
+    expect(deps.cancel).not.toHaveBeenCalled();
+    expect(deps.enqueue).not.toHaveBeenCalled();
+  });
+  it.each(['settle', 'hand-off'] as const)('reconciles a cancelled send from host history when projection times out (%s)', async (outcome) => {
+    const { store, deps } = await setup();
+    const anchor = { createdAt: '2026-12-01T00:00:00.000Z', rowid: 46 };
+    await store.add({ ...message(), state: 'confirming', cancelRequested: true, enqueueStarted: true, sendAtMs: 1,
+      prepared: { clientId: 'id-1' } as QueuedRemoteMessage });
+    deps.projection.mockRejectedValue(new DeviceLinkError('INVOKE_TIMEOUT', 'timed out'));
+    deps.history.mockResolvedValue(anchor);
+    const cacheHistory = outcome === 'settle'
+      ? vi.fn(async (record: DurableOutboxRecord, passed?: DurableHistoryAnchor) => (passed ?? record.historyAnchor)?.rowid === anchor.rowid)
+      : vi.fn(async () => false);
+    const runner = createDurableOutboxDelivery({ ...deps, cacheHistory });
+    await runner.run();
+    expect(deps.enqueue).not.toHaveBeenCalled();
+    expect(deps.cancel).not.toHaveBeenCalled();
+    if (outcome === 'settle') {
+      expect(store.getSnapshot()).toEqual([]);
+      expect(deps.cleanup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        item: message().item, state: 'host-owned', cleanupOutcome: 'accepted',
+      }), false);
+    } else {
+      expect(store.getSnapshot()[0]).toMatchObject({
+        state: 'host-owned', historyConfirmed: true, historyAnchor: anchor, cancelRequested: false,
+      });
+      expect(store.getSnapshot()[0]?.historyConfirmation).toBeUndefined();
+      expect(deps.cleanup).not.toHaveBeenCalled();
+    }
+  });
+  it('keeps a cancelled send retrying as retryable when projection times out and host history misses', async () => {
+    const { store, deps } = await setup();
+    await store.add({ ...message(), state: 'confirming', cancelRequested: true, enqueueStarted: true, sendAtMs: 1,
+      prepared: { clientId: 'id-1' } as QueuedRemoteMessage });
+    deps.projection.mockRejectedValue(new DeviceLinkError('INVOKE_TIMEOUT', 'timed out'));
+    deps.history.mockResolvedValue(false);
+    const runner = createDurableOutboxDelivery({ ...deps, cacheHistory: async () => false });
+    await runner.run();
+    expect(deps.history).toHaveBeenCalledOnce();
+    expect(store.getSnapshot()[0]).toMatchObject({ state: 'confirming', cancelRequested: true, error: 'offline' });
+    expect(store.getSnapshot()[0]?.historyConfirmation).toBeUndefined();
+    expect(deps.cleanup).not.toHaveBeenCalled();
+    expect(deps.enqueue).not.toHaveBeenCalled();
+    expect(deps.cancel).not.toHaveBeenCalled();
+  });
+  it('falls back to read-only legacy history once when a cancelled send projection times out on an old host', async () => {
+    const { store, deps } = await setup();
+    const anchor = { createdAt: '2026-12-01T00:00:00.000Z', rowid: 47 };
+    await store.add({ ...message(), state: 'confirming', cancelRequested: true, enqueueStarted: true, sendAtMs: 1,
+      prepared: { clientId: 'id-1' } as QueuedRemoteMessage });
+    deps.projection.mockRejectedValue(new DeviceLinkError('INVOKE_TIMEOUT', 'timed out'));
+    deps.history.mockRejectedValue(new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'channel unavailable'));
+    const legacyHistory = vi.fn(async () => anchor);
+    const runner = createDurableOutboxDelivery({ ...deps, legacyHistory, cacheHistory: async () => false });
+    await runner.run();
+    expect(legacyHistory).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ item: message().item }));
+    expect(store.getSnapshot()[0]).toMatchObject({
+      state: 'host-owned', historyConfirmed: true, historyAnchor: anchor, cancelRequested: false,
+    });
+    expect(deps.enqueue).not.toHaveBeenCalled();
+    expect(deps.cancel).not.toHaveBeenCalled();
+  });
+  it('keeps a cancelled send retrying when legacy history also misses after a projection timeout', async () => {
+    const { store, deps } = await setup();
+    await store.add({ ...message(), state: 'confirming', cancelRequested: true, enqueueStarted: true, sendAtMs: 1,
+      prepared: { clientId: 'id-1' } as QueuedRemoteMessage });
+    deps.projection.mockRejectedValue(new DeviceLinkError('INVOKE_TIMEOUT', 'timed out'));
+    deps.history.mockRejectedValue(new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'channel unavailable'));
+    const legacyHistory = vi.fn(async () => false);
+    const runner = createDurableOutboxDelivery({ ...deps, legacyHistory, cacheHistory: async () => false });
+    await runner.run();
+    expect(legacyHistory).toHaveBeenCalledOnce();
+    expect(store.getSnapshot()[0]).toMatchObject({ state: 'confirming', cancelRequested: true, error: 'offline' });
+    expect(store.getSnapshot()[0]?.historyConfirmation).toBeUndefined();
+    expect(deps.cleanup).not.toHaveBeenCalled();
+    expect(deps.enqueue).not.toHaveBeenCalled();
   });
   it("reuploads expired attachment references from the durable file without changing clientId", async () => {
     const { store, deps } = await setup();

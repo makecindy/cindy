@@ -28,6 +28,8 @@ import {
   hasSubagentMessages,
 } from '@/session/subagentGrouping';
 
+import type { MobileTurnChanges } from '@/session/mobileTurnChanges';
+
 const MAX_VALID_DATE_MS = 8.64e15;
 export type MobileTodoItem = MessageRenderTodoItem;
 export type MobileMessageItem = MessageRenderMessageItem<NormalizedRemoteMessage> & {
@@ -61,6 +63,12 @@ export interface MobileForkOriginItem {
   forkedAtMessageId: string;
 }
 
+export interface MobileHistoryGapItem {
+  type: 'history_gap';
+  key: string;
+  loading: boolean;
+}
+
 export interface MobileBotStartedTasksItem {
   type: 'bot_started_tasks';
   key: string;
@@ -78,13 +86,16 @@ export type MobileMessageRenderItem =
   | MobileMessageItem
   | MobileSubagentGroupItem
   | MobileForkOriginItem
+  | MobileHistoryGapItem
   | MobileBotStartedTasksItem
+  | { type: 'turn_changes'; key: string; summary: MobileTurnChanges }
   | MobilePendingSendItem;
 
 export function buildMobileMessageRenderItems(
   messages: readonly RemoteMessage[],
   options: MessageRenderOptions & {
     autoResumePending?: Record<string, unknown> | null;
+    retainSyntheticTriggers?: boolean;
     sessionId?: string;
     preserveSourceOrder?: boolean;
     sessionSource?: string | null;
@@ -113,8 +124,10 @@ export function buildMobileMessageRenderItems(
   const items = hasSubagentMessages(normalized)
     ? buildSubagentAwareRenderItems(normalized, messages, options)
     : buildMessageRenderItems(normalized, options, taskUpdates);
-  return items.filter(item => !isHiddenSyntheticTriggerItem(item)
-    || (options.keepHiddenTurnBoundaries && isHiddenTurnBoundary(item)));
+  return options.retainSyntheticTriggers
+    ? items
+    : items.filter(item => !isHiddenSyntheticTriggerItem(item)
+      || (options.keepHiddenTurnBoundaries && isHiddenTurnBoundary(item)));
 }
 
 export function countRunningAgentTasks(items: readonly MobileWorkChildItem[]): number {
@@ -124,6 +137,12 @@ export function countRunningAgentTasks(items: readonly MobileWorkChildItem[]): n
 
 export function isHiddenSyntheticTriggerItem(item: MobileMessageRenderItem): boolean {
   return item.type === 'message' && item.message.isSyntheticTrigger === true && !item.message.systemCardType;
+}
+
+export function dropSyntheticTriggerItems(items: MobileMessageRenderItem[]): MobileMessageRenderItem[];
+export function dropSyntheticTriggerItems(items: readonly MobileMessageRenderItem[]): readonly MobileMessageRenderItem[];
+export function dropSyntheticTriggerItems(items: readonly MobileMessageRenderItem[]): readonly MobileMessageRenderItem[] {
+  return items.some(isHiddenSyntheticTriggerItem) ? items.filter((item) => !isHiddenSyntheticTriggerItem(item)) : items;
 }
 
 export function isHiddenTurnBoundary(item: MobileMessageRenderItem): boolean {

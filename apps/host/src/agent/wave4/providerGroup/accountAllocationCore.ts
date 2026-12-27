@@ -7,6 +7,7 @@ import type { HostSubscriptionAccountFactsSource, SubscriptionAccountFactsOwner 
 export interface GroupAccountAllocator {
   readonly acquire: AcquireMixedAccount;
   readonly readSubscriptionPoolScheduling: ProviderGroupRuntimePorts['readSubscriptionPoolScheduling'];
+  canSwitchAccount?(providerId: string, hostSessionId: string, model: string, check: () => void): Promise<boolean>;
   memoryCooling(provider: SubscriptionProvider, accountId: string): ProviderGroupCooling | undefined;
   close(): Promise<void>;
 }
@@ -71,6 +72,8 @@ export function createGroupAccountAllocation(ports: GroupAccountAllocationPorts)
       };
     },
     acquireAccount: (): AcquireMixedAccount | null => current()?.acquire ?? null,
+    canSwitchAccount: (providerId: string, hostSessionId: string, model: string, check: () => void): Promise<boolean> =>
+      current()?.canSwitchAccount?.(providerId, hostSessionId, model, check) ?? Promise.resolve(false),
     allocator: (): GroupAccountAllocator | null => current(),
     memoryCooling: (provider: SubscriptionProvider, accountId: string): ProviderGroupCooling | undefined =>
       current()?.memoryCooling(provider, accountId),

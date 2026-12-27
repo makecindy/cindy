@@ -158,6 +158,10 @@
   "renderer": {
     "sourcePeer": "Du Cindy de {{name}}",
     "sourcePeerUnnamed": "Un message Cindy",
+    "turnChanges": {
+      "title": "{{count}} fichiers modifiés",
+      "partial": "Seules les modifications capturées avec exactitude sont affichées"
+    },
     "sourceLocalApp": "Envoyé par l'app locale « {{name}} »",
     "sourceLocalAppId": "ID de l'app : {{id}}",
     "failedSamplingAttempt": "Cette réponse n'a pas abouti. Son contenu est fourni à titre indicatif uniquement.",
@@ -167,6 +171,8 @@
     "jumpToBottom": "Aller en bas",
     "openForkOrigin": "Ouvrir le message source de la bifurcation",
     "viewForkOrigin": "Voir la source de la bifurcation",
+    "historyGapLoading": "Chargement des messages intermédiaires",
+    "historyGapLoad": "Charger les messages intermédiaires",
     "emptyMessages": "Aucun message",
     "historyNotCached": "Aucun historique en cache sur ce téléphone. Connectez-vous à l'ordinateur pour synchroniser.",
     "syncing": "Synchronisation",
@@ -379,6 +385,7 @@
     "saveImage": "Enregistrer",
     "imageSaved": "Image enregistrée",
     "saveFailed": "Impossible d’enregistrer l’image. Réessayez.",
+    "cachedOriginal": "La copie en cache affichée peut ne pas être à jour.",
     "originalUnavailable": "Image originale indisponible",
     "retryOriginal": "Réessayer l'image originale",
     "loadingOriginal": "Chargement de l'image originale…",

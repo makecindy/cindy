@@ -158,6 +158,10 @@
   "renderer": {
     "sourcePeer": "{{name}} 的 Cindy 发来",
     "sourcePeerUnnamed": "一条 Cindy 消息",
+    "turnChanges": {
+      "title": "已更改 {{count}} 个文件",
+      "partial": "仅显示已精确记录的变更"
+    },
     "sourceLocalApp": "由本机应用「{{name}}」发送",
     "sourceLocalAppId": "应用 ID：{{id}}",
     "failedSamplingAttempt": "此回复未完成，内容仅供参考。",
@@ -167,6 +171,8 @@
     "jumpToBottom": "跳到底部",
     "openForkOrigin": "打开分叉来源消息",
     "viewForkOrigin": "查看分叉来源",
+    "historyGapLoading": "正在加载中间的内容",
+    "historyGapLoad": "加载中间的内容",
     "emptyMessages": "暂无消息",
     "historyNotCached": "历史消息尚未缓存，连接电脑后同步",
     "syncing": "正在同步",
@@ -378,6 +384,7 @@
     "saveImage": "保存原图",
     "imageSaved": "图片已保存",
     "saveFailed": "图片保存失败，请重试",
+    "cachedOriginal": "正在查看缓存副本，可能不是最新版本。",
     "originalUnavailable": "原图暂不可用",
     "retryOriginal": "重试原图",
     "loadingOriginal": "正在加载原图…",

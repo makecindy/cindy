@@ -72,6 +72,7 @@ export function createShareDirectAllocationCore(journal: DirectJournal, ports: D
     const current = () => {
       guard.current();
       guest.assertCurrent();
+      requireAccess(scope.executorAllowed(peer.deviceId));
       const access = scope.access.guestAccess(controller);
       requireAccess(access?.shareId === shareId && access.memberId === memberId && access.providerId === providerId);
     };
