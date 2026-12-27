@@ -386,3 +386,63 @@ test('readStatus probes harness readiness asynchronously and shares concurrent s
   installEngine(profile, 'pi', PI_A, '0.70.0');
   assert.deepEqual(await binaries.readStatus(), { 'claude-code': true, codex: false, pi: true });
 });
+
+test('readStatus re-reads against the latest selection when resolve finishes mid-scan', { timeout: TEST_TIMEOUT_MS, skip: binarySkip }, async t => {
+  const profile = binaryProfile(t);
+  installEngine(profile, 'claude-code', '1.0.0', '1.0.0');
+  installEngine(profile, 'pi', PI_B, '0.72.0');
+  selectPi(profile, '{"schema":1,');
+  const binaries = createHostHarnessBinaries({
+    userDataDir: () => profile,
+    harnessRoot: () => path.join(profile, 'no-bundled'),
+    onUnavailable: () => {},
+  });
+
+  const piInstallRoot = path.join(profile, AGENT_BINARY_LAYOUT.pi.installSubdir);
+  const origReaddir = fs.promises.readdir;
+  let paused = false;
+  let markPaused;
+  let releaseReaddir;
+  const enteredPause = new Promise(resolve => { markPaused = resolve; });
+  const gate = new Promise(resolve => { releaseReaddir = resolve; });
+  const readdirMock = t.mock.method(fs.promises, 'readdir', async (target, options) => {
+    if (!paused && path.resolve(String(target)) === path.resolve(piInstallRoot)) {
+      paused = true;
+      markPaused();
+      await gate;
+    }
+    return origReaddir.call(fs.promises, target, options);
+  });
+
+  const pendingRead = binaries.readStatus();
+  await enteredPause;
+  await binaries.resolve();
+  releaseReaddir();
+  readdirMock.mock.restore();
+  assert.deepEqual(await pendingRead, { 'claude-code': true, codex: false, pi: false });
+
+  const claudePath = binaries.selectedPath('claude-code');
+  assert.ok(claudePath);
+  const origAccess = fs.promises.access;
+  let accessPaused = false;
+  let markAccessPaused;
+  let releaseAccess;
+  const enteredAccessPause = new Promise(resolve => { markAccessPaused = resolve; });
+  const accessGate = new Promise(resolve => { releaseAccess = resolve; });
+  const accessMock = t.mock.method(fs.promises, 'access', async (target, mode) => {
+    if (!accessPaused && path.resolve(String(target)) === path.resolve(claudePath)) {
+      accessPaused = true;
+      markAccessPaused();
+      await accessGate;
+    }
+    return origAccess.call(fs.promises, target, mode);
+  });
+
+  const pendingChosenRead = binaries.readStatus();
+  await enteredAccessPause;
+  fs.rmSync(path.join(profile, AGENT_BINARY_LAYOUT['claude-code'].installSubdir), { recursive: true, force: true });
+  await binaries.resolve();
+  releaseAccess();
+  accessMock.mock.restore();
+  assert.deepEqual(await pendingChosenRead, { 'claude-code': false, codex: false, pi: false });
+});

@@ -138,23 +138,32 @@ export function createHostHarnessBinaries(ports: {
       })) as Record<AgentBinaryKind, boolean>;
     },
     async readStatus() {
-      const current = chosen;
-      if (current) {
-        const entries = await Promise.all(HOST_HARNESS_KINDS.map(async (kind) => {
-          const binary = current[kind].binaryPath;
-          return [kind, binary !== null && await isExecutableFileAsync(binary)] as const;
-        }));
-        return Object.fromEntries(entries) as Record<AgentBinaryKind, boolean>;
+      while (true) {
+        const current = chosen;
+        if (current) {
+          const entries = await Promise.all(HOST_HARNESS_KINDS.map(async (kind) => {
+            const binary = current[kind].binaryPath;
+            return [kind, binary !== null && await isExecutableFileAsync(binary)] as const;
+          }));
+          if (chosen === current) {
+            return Object.fromEntries(entries) as Record<AgentBinaryKind, boolean>;
+          }
+          continue;
+        }
+        if (!pendingUnchosenStatus) {
+          const userDataDir = ports.userDataDir();
+          const harnessRoot = ports.harnessRoot();
+          const inFlight = Promise.all(
+            HOST_HARNESS_KINDS.map(async (kind) => [kind, await isBinaryReadyAsync(kind, userDataDir, harnessRoot)] as const),
+          ).then((entries) => Object.fromEntries(entries) as Record<AgentBinaryKind, boolean>)
+            .finally(() => {
+              if (pendingUnchosenStatus === inFlight) pendingUnchosenStatus = null;
+            });
+          pendingUnchosenStatus = inFlight;
+        }
+        const scanned = await pendingUnchosenStatus;
+        if (chosen === null) return scanned;
       }
-      if (!pendingUnchosenStatus) {
-        const userDataDir = ports.userDataDir();
-        const harnessRoot = ports.harnessRoot();
-        pendingUnchosenStatus = Promise.all(
-          HOST_HARNESS_KINDS.map(async (kind) => [kind, await isBinaryReadyAsync(kind, userDataDir, harnessRoot)] as const),
-        ).then((entries) => Object.fromEntries(entries) as Record<AgentBinaryKind, boolean>)
-          .finally(() => { pendingUnchosenStatus = null; });
-      }
-      return pendingUnchosenStatus;
     },
   };
 }
