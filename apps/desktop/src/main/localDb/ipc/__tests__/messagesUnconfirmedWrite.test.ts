@@ -334,19 +334,48 @@ describe('message writes whose database reply is lost', () => {
     expect(effects()).toEqual(once);
   });
 
-  it('publishes once when the worker exits while the late reply is being checked', async () => {
+  it.each([
+    ['in flight', 0],
+    ['still queued', 128],
+  ])('publishes once when the worker exits while the late check is %s', async (_name, busyRpcs) => {
     await loseInsertAndReadBack();
     const [insertReply] = h.held.splice(0);
+    const busy = Array.from({ length: busyRpcs }, () => client.query('SELECT 1').catch(() => undefined));
+    await flush();
     insertReply();
     await flush();
-    expect(h.held).toHaveLength(1);
+    expect(h.held).toHaveLength(busyRpcs || 1);
     expect(effects()).toEqual(none);
 
     h.held = [];
     h.holds = () => false;
     h.worker!.emit('exit', 1);
+    await Promise.all(busy);
     await flush();
     expect(effects()).toEqual(once);
+    await createMessage('s1', body);
+    expect(effects()).toEqual(once);
+  });
+
+  it.each([
+    [1, once],
+    [2, none],
+  ])('checks a late reply at most twice when %i checks fail', async (failures, published) => {
+    await loseInsertAndReadBack();
+    const [insertReply] = h.held.splice(0);
+    h.held = [];
+    h.holds = () => false;
+    h.warn.mockClear();
+    let checks = 0;
+    h.refuses = () => effects().messages === 0 && ++checks <= failures;
+    insertReply();
+    await flush();
+    expect(checks).toBe(2);
+    expect(effects()).toEqual(published);
+    expect(h.warn.mock.calls.filter(call => call[1]?.stage === 'late-read').map(call => call[1].code))
+      .toEqual(Array(failures).fill('SQLITE_ERROR'));
+
+    h.refuses = () => false;
     await createMessage('s1', body);
     expect(effects()).toEqual(once);
   });

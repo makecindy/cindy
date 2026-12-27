@@ -85,14 +85,18 @@ async function publishLateCommit(
   onLateCommit: NonNullable<MessageWriteOptions['onLateCommit']>,
 ): Promise<void> {
   if (!unconfirmedWrites.get(dbClient)?.has(rowId)) return;
+  const readLate = async (): Promise<MessageRow | undefined> => {
+    try {
+      return await readVisibleMessage(dbClient, rowId);
+    } catch (error) {
+      warnUnconfirmedWrite('late-read', rowId, error);
+      throw error;
+    }
+  };
   let row: MessageRow | undefined;
   try {
-    row = await readVisibleMessage(dbClient, rowId).catch((error: unknown) => {
-      if (!isDbTransportOutcomeUnknown(error)) throw error;
-      return readVisibleMessage(dbClient, rowId);
-    });
-  } catch (error) {
-    warnUnconfirmedWrite('late-read', rowId, error);
+    row = await readLate().catch(readLate);
+  } catch {
     return;
   }
   if (!claimUnconfirmedWrite(dbClient, rowId) || !row) return;
