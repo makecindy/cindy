@@ -5089,6 +5089,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     () => requestSync({ reason: 'passive-refresh' }),
     [requestSync],
   );
+  const recoveryLoadCommitRef = useRef(false);
+  useLayoutEffect(() => {
+    recoveryLoadCommitRef.current = false;
+  });
   useEffect(function syncOnPendingReload() {
     if (messageReloadRevision === 0) return;
     if (handledMessageReloadRevisionRef.current === messageReloadRevision
@@ -5100,6 +5104,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       && attemptedMessageReloadKeyRef.current === attemptKey) return;
     handledMessageReloadRevisionRef.current = messageReloadRevision;
     attemptedMessageReloadKeyRef.current = attemptKey;
+    recoveryLoadCommitRef.current = true;
     const epochPending = syncedConnectionEpochRef.current !== connectionEpoch;
     const presencePending = targetAvailableForDispatch === true
       && (targetAvailableDeviceRef.current !== deviceId || targetAvailableRef.current !== true);
@@ -5140,16 +5145,41 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     status,
   ]);
   const pendingSideChatIdRef = useRef<string | null>(null);
-  useEffect(() => {
+  useEffect(function syncOnSideChatReady() {
     const wasPending = pendingSideChatIdRef.current === sessionId;
     pendingSideChatIdRef.current = sideChatPending ? sessionId : null;
     if (!wasPending || sideChatPending || !messageScreenFocusedRef.current || !messageAppActiveRef.current) return;
-    void load();
+    if (!recoveryLoadCommitRef.current && remoteHistoryAvailable && !sessionSyncBlocked) {
+      recoveryLoadCommitRef.current = true;
+      const epochPending = syncedConnectionEpochRef.current !== connectionEpoch;
+      const presencePending = targetAvailableForDispatch === true
+        && (targetAvailableDeviceRef.current !== deviceId || targetAvailableRef.current !== true);
+      if (epochPending || presencePending) {
+        latchOutboxTransportHold(null);
+      }
+      syncedConnectionEpochRef.current = connectionEpoch;
+      if (presencePending) {
+        targetAvailableDeviceRef.current = deviceId ?? null;
+        targetAvailableRef.current = targetAvailableForDispatch;
+      }
+      void load();
+    }
     if (pendingSideChatTypingRef.current === sessionId) {
       pendingSideChatTypingRef.current = null;
       if (composerDocumentHasContent(composerDocumentRef.current)) prewarmAgentOnTyping();
     }
-  }, [sideChatPending, sessionId, load, prewarmAgentOnTyping]);
+  }, [
+    connectionEpoch,
+    deviceId,
+    latchOutboxTransportHold,
+    load,
+    prewarmAgentOnTyping,
+    remoteHistoryAvailable,
+    sessionId,
+    sessionSyncBlocked,
+    sideChatPending,
+    targetAvailableForDispatch,
+  ]);
 
   const discardRecoveredAttachments = (attachments: readonly RemoteSerializedAttachment[]) => {
     for (const attachment of attachments) {
@@ -5268,9 +5298,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (status === prev) return;
     const triggerPostCreationSync = () => {
       if (remoteHistoryAvailable && appStateActive && messageScreenFocusedRef.current && messageAppActiveRef.current) {
-        const attemptKey = `${messageReloadRevisionRef.current}:${remoteSyncContextKey}`;
-        if (attemptedMessageReloadKeyRef.current === attemptKey) return;
-        attemptedMessageReloadKeyRef.current = attemptKey;
+        if (recoveryLoadCommitRef.current) return;
+        recoveryLoadCommitRef.current = true;
         const epochPending = syncedConnectionEpochRef.current !== connectionEpoch;
         const presencePending = targetAvailableForDispatch === true
           && (targetAvailableDeviceRef.current !== deviceId || targetAvailableRef.current !== true);
@@ -5331,7 +5360,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       dismissNewSessionCreation(sessionId);
       triggerPostCreationSync();
     }
-  }, [appStateActive, connectionEpoch, creationTask, deviceId, deviceName, latchOutboxTransportHold, load, navigation, pendingHostCreationStatus, remoteHistoryAvailable, remoteSyncContextKey, router, sessionId, setComposerDraft, targetAvailableForDispatch]);
+  }, [appStateActive, connectionEpoch, creationTask, deviceId, deviceName, latchOutboxTransportHold, load, navigation, pendingHostCreationStatus, remoteHistoryAvailable, router, sessionId, setComposerDraft, targetAvailableForDispatch]);
 
   const sendingQueueBadgeClientIds = useMemo(() => {
     const creationPendingClientId = creationTask?.status === 'running'
@@ -5446,6 +5475,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       targetAvailableDeviceRef.current = deviceId ?? null;
       targetAvailableRef.current = targetAvailableForDispatch;
     }
+    if (recoveryLoadCommitRef.current) return;
+    recoveryLoadCommitRef.current = true;
     void load();
   }, [appStateActive, connectionEpoch, deviceId, latchOutboxTransportHold, load, remoteHistoryAvailable, sessionSyncBlocked, status, targetAvailableForDispatch]);
 
@@ -5458,6 +5489,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     targetAvailableRef.current = targetAvailableForDispatch;
     if (targetAvailableForDispatch === true && wasAvailable !== true && status === 'online') {
       latchOutboxTransportHold(null);
+      if (sameDevice) recoveryLoadCommitRef.current = true;
       if (sameDevice) void load();
     }
   }, [deviceId, latchOutboxTransportHold, load, status, targetAvailableForDispatch]);
@@ -5471,12 +5503,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, [currentSession, deviceId, load, loading, sessionId, status]);
 
   const prevBreakerStateRef = useRef({ deviceId, unresponsive: isDeviceUnresponsive });
-  useEffect(() => {
+  useEffect(function syncOnDeviceBreakerRecovered() {
     const prev = prevBreakerStateRef.current;
     prevBreakerStateRef.current = { deviceId, unresponsive: isDeviceUnresponsive };
     if (prev.deviceId !== deviceId) return;
     if (!prev.unresponsive || isDeviceUnresponsive) return;
     if (!deviceId || !sessionId || status !== 'online') return;
+    if (recoveryLoadCommitRef.current) return;
+    recoveryLoadCommitRef.current = true;
     void load();
   }, [deviceId, isDeviceUnresponsive, load, sessionId, status]);
 

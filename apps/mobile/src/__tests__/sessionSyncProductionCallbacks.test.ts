@@ -252,8 +252,7 @@ describe('production session recovery callbacks', () => {
         load: () => reads.push(f.sync()),
         remoteHistoryAvailable: true, appStateActive: true,
         messageScreenFocusedRef: { current: true }, messageAppActiveRef: { current: true },
-        messageReloadRevisionRef: { current: 1 }, remoteSyncContextKey: 'ctx-1',
-        attemptedMessageReloadKeyRef: { current: null as string | null },
+        recoveryLoadCommitRef: { current: false },
         connectionEpoch: 1,
         syncedConnectionEpochRef: { current: 1 },
         targetAvailableForDispatch: true as boolean | null,
@@ -283,8 +282,7 @@ describe('production session recovery callbacks', () => {
       load: () => reads.push(f.sync()),
       remoteHistoryAvailable: true, appStateActive: true,
       messageScreenFocusedRef: { current: true }, messageAppActiveRef: { current: true },
-      messageReloadRevisionRef: { current: 1 }, remoteSyncContextKey: 'ctx-1',
-      attemptedMessageReloadKeyRef: { current: null as string | null },
+      recoveryLoadCommitRef: { current: false },
       connectionEpoch: 1,
       syncedConnectionEpochRef: { current: 1 },
       targetAvailableForDispatch: true as boolean | null,
@@ -1542,6 +1540,7 @@ describe('destructive remote history pushes', () => {
       sessionSyncBlocked,
       remoteSyncContextKey,
       attemptedMessageReloadKeyRef,
+      recoveryLoadCommitRef: { current: false },
       syncedConnectionEpochRef,
       connectionEpoch,
       targetAvailableForDispatch,
@@ -1623,6 +1622,7 @@ describe('destructive remote history pushes', () => {
       sessionSyncBlocked: false,
       remoteSyncContextKey,
       attemptedMessageReloadKeyRef,
+      recoveryLoadCommitRef: { current: false },
       syncedConnectionEpochRef,
       connectionEpoch: 1,
       targetAvailableForDispatch: true as boolean | null,
@@ -1670,7 +1670,7 @@ describe('destructive remote history pushes', () => {
       reloadRevision = update(reloadRevision);
     });
     const prevCreationStatusRef = { current: 'running' as string | null };
-    const attemptedMessageReloadKeyRef = { current: null as string | null };
+    const recoveryLoadCommitRef = { current: false };
     const syncedConnectionEpochRef = { current: 1 };
     const targetAvailableDeviceRef = { current: 'd1' as string | null };
     const targetAvailableRef = { current: false as boolean | null };
@@ -1688,9 +1688,7 @@ describe('destructive remote history pushes', () => {
       appStateActive: false,
       messageScreenFocusedRef: { current: true },
       messageAppActiveRef: { current: false },
-      messageReloadRevisionRef: { current: reloadRevision },
-      remoteSyncContextKey: 'ctx-bg',
-      attemptedMessageReloadKeyRef,
+      recoveryLoadCommitRef,
       connectionEpoch: 2,
       syncedConnectionEpochRef,
       targetAvailableForDispatch: true as boolean | null,
@@ -1711,7 +1709,7 @@ describe('destructive remote history pushes', () => {
     expect(targetAvailableRef.current).toBe(false);
 
     prevCreationStatusRef.current = 'running';
-    attemptedMessageReloadKeyRef.current = '2:ctx-ready';
+    recoveryLoadCommitRef.current = true;
     await pageCallback('syncAfterCreationTransition', {
       prevCreationStatusRef,
       creationTask: null,
@@ -1724,9 +1722,7 @@ describe('destructive remote history pushes', () => {
       appStateActive: true,
       messageScreenFocusedRef: { current: true },
       messageAppActiveRef: { current: true },
-      messageReloadRevisionRef: { current: reloadRevision },
-      remoteSyncContextKey: 'ctx-ready',
-      attemptedMessageReloadKeyRef,
+      recoveryLoadCommitRef,
       connectionEpoch: 2,
       syncedConnectionEpochRef,
       targetAvailableForDispatch: true as boolean | null,
@@ -1744,6 +1740,7 @@ describe('destructive remote history pushes', () => {
     expect(setMessageReloadRevision).toHaveBeenCalledTimes(1);
 
     prevCreationStatusRef.current = 'running';
+    recoveryLoadCommitRef.current = false;
     await pageCallback('syncAfterCreationTransition', {
       prevCreationStatusRef,
       creationTask: null,
@@ -1756,9 +1753,7 @@ describe('destructive remote history pushes', () => {
       appStateActive: true,
       messageScreenFocusedRef: { current: true },
       messageAppActiveRef: { current: true },
-      messageReloadRevisionRef: { current: reloadRevision },
-      remoteSyncContextKey: 'ctx-ready-next',
-      attemptedMessageReloadKeyRef,
+      recoveryLoadCommitRef,
       connectionEpoch: 2,
       syncedConnectionEpochRef,
       targetAvailableForDispatch: true as boolean | null,
@@ -1791,6 +1786,7 @@ describe('destructive remote history pushes', () => {
 
     const handledMessageReloadRevisionRef = { current: 1 };
     const attemptedMessageReloadKeyRef = { current: '1:d1:s1:rev1:prev' as string | null };
+    const recoveryLoadCommitRef = { current: false };
     const syncedConnectionEpochRef = { current: 1 };
     const targetAvailableDeviceRef = { current: 'd1' as string | null };
     const targetAvailableRef = { current: false as boolean | null };
@@ -1830,6 +1826,7 @@ describe('destructive remote history pushes', () => {
       'targetAvailableForDispatch',
       'status',
       'latchOutboxTransportHold',
+      'recoveryLoadCommitRef',
       'load',
       `${presenceEffectCode}\nreturn callback;`,
     )(
@@ -1839,6 +1836,7 @@ describe('destructive remote history pushes', () => {
       targetAvailableForDispatch,
       'online',
       latchOutboxTransportHold,
+      recoveryLoadCommitRef,
       load,
     )();
 
@@ -1854,6 +1852,7 @@ describe('destructive remote history pushes', () => {
       sessionSyncBlocked: false,
       remoteSyncContextKey,
       attemptedMessageReloadKeyRef,
+      recoveryLoadCommitRef,
       syncedConnectionEpochRef,
       connectionEpoch: 1,
       targetAvailableForDispatch,
@@ -1863,6 +1862,7 @@ describe('destructive remote history pushes', () => {
       load,
     })();
 
+    recoveryLoadCommitRef.current = false;
     await runReload();
     runPresenceEffect();
     expect(load).not.toHaveBeenCalled();
@@ -1872,6 +1872,7 @@ describe('destructive remote history pushes', () => {
     remoteSyncContextKey = 'd1:s1:rev2:presence-true';
     f.coordinator.setContext(remoteSyncContextKey);
 
+    recoveryLoadCommitRef.current = false;
     await runReload();
     await firstStarted.promise;
     runPresenceEffect();
@@ -1886,6 +1887,136 @@ describe('destructive remote history pushes', () => {
 
     expect(f.maker.getSession).toHaveBeenCalledTimes(1);
     expect(f.bindings.completedMessageReloadRevisionRef.current).toBe(2);
+  });
+
+  it('coalesces side-chat completion and breaker recovery with same-commit foreground reload without dropping side-chat prewarm or next-commit recovery', async () => {
+    const f = fixture();
+    const firstMeta = deferred<typeof session>();
+    const firstStarted = deferred<void>();
+    f.maker.getSession
+      .mockImplementationOnce(() => {
+        firstStarted.resolve();
+        return firstMeta.promise;
+      })
+      .mockResolvedValue(session);
+
+    const handledMessageReloadRevisionRef = { current: 0 };
+    const attemptedMessageReloadKeyRef = { current: null as string | null };
+    const recoveryLoadCommitRef = { current: false };
+    const syncedConnectionEpochRef = { current: 1 };
+    const targetAvailableDeviceRef = { current: 'd1' as string | null };
+    const targetAvailableRef = { current: true as boolean | null };
+    const pendingSideChatIdRef = { current: null as string | null };
+    const pendingSideChatTypingRef = { current: 's1' as string | null };
+    const prevBreakerStateRef = { current: { deviceId: 'd1', unresponsive: true } };
+    const prewarmAgentOnTyping = vi.fn();
+    const latchOutboxTransportHold = vi.fn();
+    let sideChatPending = true;
+    let remoteHistoryAvailable = false;
+    let sessionSyncBlocked = true;
+    let isDeviceUnresponsive = true;
+    let remoteSyncContextKey = 'd1:s1:rev1:side-chat-pending';
+    const messageReloadRevision = 1;
+    f.bindings.messageReloadRevisionRef.current = messageReloadRevision;
+    f.coordinator.setContext(remoteSyncContextKey);
+    const load = vi.fn(() => f.coordinator.request({ reason: 'passive-refresh' }));
+
+    const runReload = () => pageCallback('syncOnPendingReload', {
+      deviceId: 'd1',
+      messageReloadRevision,
+      handledMessageReloadRevisionRef,
+      completedMessageReloadRevisionRef: f.bindings.completedMessageReloadRevisionRef,
+      appStateActive: true,
+      messageScreenFocusedRef: { current: true },
+      messageAppActiveRef: { current: true },
+      remoteHistoryAvailable,
+      sessionSyncBlocked,
+      remoteSyncContextKey,
+      attemptedMessageReloadKeyRef,
+      recoveryLoadCommitRef,
+      syncedConnectionEpochRef,
+      connectionEpoch: 1,
+      targetAvailableForDispatch: true as boolean | null,
+      targetAvailableDeviceRef,
+      targetAvailableRef,
+      latchOutboxTransportHold,
+      load,
+    })();
+
+    const runSideChatReady = () => pageCallback('syncOnSideChatReady', {
+      pendingSideChatIdRef,
+      sessionId: 's1',
+      sideChatPending,
+      messageScreenFocusedRef: { current: true },
+      messageAppActiveRef: { current: true },
+      recoveryLoadCommitRef,
+      remoteHistoryAvailable,
+      sessionSyncBlocked,
+      syncedConnectionEpochRef,
+      connectionEpoch: 1,
+      targetAvailableForDispatch: true as boolean | null,
+      targetAvailableDeviceRef,
+      targetAvailableRef,
+      deviceId: 'd1',
+      latchOutboxTransportHold,
+      load,
+      pendingSideChatTypingRef,
+      composerDocumentHasContent: () => true,
+      composerDocumentRef: { current: { text: 'hello' } },
+      prewarmAgentOnTyping,
+    })();
+
+    const runBreakerRecovered = () => pageCallback('syncOnDeviceBreakerRecovered', {
+      prevBreakerStateRef,
+      deviceId: 'd1',
+      sessionId: 's1',
+      isDeviceUnresponsive,
+      status: 'online',
+      recoveryLoadCommitRef,
+      load,
+    })();
+
+    recoveryLoadCommitRef.current = false;
+    await runReload();
+    await runSideChatReady();
+    await runBreakerRecovered();
+    expect(load).not.toHaveBeenCalled();
+    expect(pendingSideChatIdRef.current).toBe('s1');
+    expect(prewarmAgentOnTyping).not.toHaveBeenCalled();
+
+    sideChatPending = false;
+    remoteHistoryAvailable = true;
+    sessionSyncBlocked = false;
+    isDeviceUnresponsive = false;
+    remoteSyncContextKey = 'd1:s1:rev1:side-chat-ready';
+    f.coordinator.setContext(remoteSyncContextKey);
+
+    recoveryLoadCommitRef.current = false;
+    await runReload();
+    await firstStarted.promise;
+    await runSideChatReady();
+    await runBreakerRecovered();
+
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(prewarmAgentOnTyping).toHaveBeenCalledTimes(1);
+
+    firstMeta.resolve(session);
+    await tick();
+    await tick();
+
+    expect(f.maker.getSession).toHaveBeenCalledTimes(1);
+    expect(f.bindings.completedMessageReloadRevisionRef.current).toBe(1);
+
+    isDeviceUnresponsive = true;
+    recoveryLoadCommitRef.current = false;
+    await runBreakerRecovered();
+    isDeviceUnresponsive = false;
+    recoveryLoadCommitRef.current = false;
+    await runBreakerRecovered();
+    await tick();
+    await tick();
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(f.maker.getSession).toHaveBeenCalledTimes(2);
   });
 
   it('defers subscription-acked recovery while backgrounded or blocked by creation and triggers once ready', async () => {

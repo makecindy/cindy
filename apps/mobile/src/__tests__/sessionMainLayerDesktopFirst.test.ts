@@ -118,6 +118,7 @@ describe('mobile session page async controls', () => {
       connectionEpoch: 1,
       deviceId: 'd1',
       status: 'online',
+      recoveryLoadCommitRef: { current: false },
       syncedConnectionEpochRef: { current: 1 },
       targetAvailableForDispatch: false as boolean | null,
       targetAvailableDeviceRef: { current: 'd1' as string | null },
@@ -141,7 +142,7 @@ describe('mobile session page async controls', () => {
     expect(bindings.load).not.toHaveBeenCalled();
     expect(bindings.syncedConnectionEpochRef.current).toBe(1);
     expect(bindings.targetAvailableRef.current).toBe(false);
-    bindings.sessionSyncBlocked = false; run(); runPresence(); run();
+    bindings.sessionSyncBlocked = false; bindings.recoveryLoadCommitRef.current = false; run(); runPresence(); run();
     expect(bindings.load).toHaveBeenCalledTimes(1);
     expect(bindings.syncedConnectionEpochRef.current).toBe(2);
     expect(bindings.targetAvailableRef.current).toBe(true);
@@ -150,7 +151,7 @@ describe('mobile session page async controls', () => {
 
   it('resyncs only a same-device availability recovery and leaves initial or switched devices to mount', () => {
     const bindings = { deviceId: 'd1', targetAvailableDeviceRef: { current: null as string | null }, targetAvailableRef: { current: null as boolean | null },
-      targetAvailableForDispatch: true as boolean | null, status: 'online', latchOutboxTransportHold: vi.fn(), load: vi.fn() };
+      targetAvailableForDispatch: true as boolean | null, status: 'online', latchOutboxTransportHold: vi.fn(), recoveryLoadCommitRef: { current: false }, load: vi.fn() };
     const run = () => effect(['deviceId', 'latchOutboxTransportHold', 'load', 'status', 'targetAvailableForDispatch'], bindings)();
     run(); run();
     bindings.deviceId = 'd2'; run();
