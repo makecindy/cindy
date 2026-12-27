@@ -15,6 +15,7 @@ import {
   type AskUserFollowUpEntry,
 } from '@cindy/maker-shared/interaction';
 import { parseToolResultPayload } from '@cindy/maker-shared';
+import { hasSubagentParent } from '@cindy/maker-shared/message-render';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { cn } from '@/lib/utils';
@@ -24,7 +25,10 @@ import { AskOptionRecommendationBadge } from './AskOptionRecommendation';
 import { repeatIndexes, structuredImageOccurrence } from './ImageGalleryContext';
 
 export function toAskQuestionContextMessages(messages: readonly ChatMessage[]): AskQuestionContextMessage[] {
-  return messages.map((msg) => {
+  const result: AskQuestionContextMessage[] = [];
+  for (const msg of messages) {
+    if (msg.syntheticPendingSnapshot === true || hasSubagentParent(msg)) continue;
+    if (msg.role === 'tool_use' && (msg.toolName === 'AskUserQuestion' || msg.toolName === 'ExitPlanMode')) continue;
     if (msg.role === 'tool_result') {
       const payload = parseToolResultPayload(msg.content);
       const imageRefs: string[] = [];
@@ -45,24 +49,34 @@ export function toAskQuestionContextMessages(messages: readonly ChatMessage[]): 
           }
         }
       }
-      return {
+      result.push({
         clientId: msg.clientId,
         id: msg.id,
         role: msg.role,
         toolUseId: msg.toolUseId,
         hasImage: imageRefs.length > 0,
         ...(imageRefs.length > 0 ? { imageRefs } : {}),
-      };
+      });
+      continue;
     }
-    return {
+    const imageRefs =
+      msg.role === 'assistant' && msg.images?.length
+        ? msg.images
+            .map((image) => ('url' in image ? image.url || image.originalName : image.originalName || ''))
+            .filter((ref) => ref.trim().length > 0)
+        : [];
+    result.push({
       clientId: msg.clientId,
       id: msg.id,
       role: msg.role,
       ...(msg.role === 'assistant' ? { text: msg.content } : {}),
+      ...(msg.role === 'assistant' && msg.images?.length ? { hasImage: true } : {}),
+      ...(imageRefs.length > 0 ? { imageRefs } : {}),
       ...(msg.toolUseId ? { toolUseId: msg.toolUseId } : {}),
       ...(msg.askUserRequestId ? { askUserRequestId: msg.askUserRequestId } : {}),
-    };
-  });
+    });
+  }
+  return result;
 }
 
 interface AskUserQuestionBubbleProps {

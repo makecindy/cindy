@@ -55,6 +55,7 @@ import {
   sessionScopedPermissionSuggestions,
   sortPendingInteractions,
   visibleAskOptions,
+  type AskQuestionContextMessage,
   type PendingInteractionLike,
 } from '../interaction.js';
 
@@ -1474,6 +1475,103 @@ describe('interaction shared model', () => {
       messageClientId: 'ask',
       questions: [{ question: markdown }],
     })).toEqual(target);
+  });
+
+  it('never targets an unrendered pending ask_user row and skips empty assistant messages', () => {
+    const timelineSameTurnAfter: AskQuestionContextMessage[] = [
+      { clientId: 'u-1', role: 'user' },
+      { clientId: 'asst-empty', role: 'assistant', text: '   ' },
+      { clientId: 'ask-pending', role: 'ask_user', askUserRequestId: 'req-1' },
+      { clientId: 'asst-after', role: 'assistant', text: 'Continued in the same turn' },
+      { clientId: 'u-2', role: 'user' },
+    ];
+    expect(
+      findAskQuestionContextTarget(timelineSameTurnAfter, {
+        persistId: 'ask-pending',
+        requestId: 'req-1',
+        isPending: true,
+      }),
+    ).toEqual({ clientId: 'asst-after', kind: 'context' });
+
+    const timelineTurnUserFallback: AskQuestionContextMessage[] = [
+      { clientId: 'u-1', role: 'user' },
+      { clientId: 'asst-empty', role: 'assistant', text: '' },
+      { clientId: 'ask-pending', role: 'ask_user', askUserRequestId: 'req-2' },
+      { clientId: 'u-2', role: 'user' },
+      { clientId: 'asst-next-turn', role: 'assistant', text: 'Reply to turn 2' },
+    ];
+    expect(
+      findAskQuestionContextTarget(timelineTurnUserFallback, {
+        persistId: 'ask-pending',
+        requestId: 'req-2',
+        isPending: true,
+      }),
+    ).toEqual({ clientId: 'u-1', kind: 'context' });
+
+    const timelineImageOnlyAssistant: AskQuestionContextMessage[] = [
+      { clientId: 'u-1', role: 'user' },
+      { clientId: 'asst-img', role: 'assistant', text: '', hasImage: true, imageRefs: ['cindy-media://blobs/a.png'] },
+      { clientId: 'ask-pending', role: 'ask_user', askUserRequestId: 'req-3' },
+      { clientId: 'asst-later', role: 'assistant', text: 'Later text' },
+    ];
+    expect(
+      findAskQuestionContextTarget(timelineImageOnlyAssistant, {
+        persistId: 'ask-pending',
+        requestId: 'req-3',
+        isPending: true,
+      }),
+    ).toEqual({ clientId: 'asst-img', kind: 'image' });
+  });
+
+  it('defers unloaded older pending ask_user lookups to around-anchor resolution and resolves with assumeNewerMessages', () => {
+    const tailPageOnly: AskQuestionContextMessage[] = [
+      { clientId: 'u-recent', role: 'user' },
+      { clientId: 'asst-recent', role: 'assistant', text: 'Recent reply' },
+    ];
+    expect(
+      findAskQuestionContextTarget(tailPageOnly, {
+        persistId: 'ask-old',
+        requestId: 'req-old',
+        isPending: true,
+        hasUnloadedOlderHistory: false,
+      }),
+    ).toBeNull();
+    expect(
+      findAskQuestionContextTarget(tailPageOnly, {
+        persistId: 'ask-old',
+        requestId: 'req-old',
+        isPending: true,
+        hasUnloadedOlderHistory: true,
+      }),
+    ).toEqual({ clientId: 'ask-old', kind: 'context', resolveAroundAnchor: true });
+
+    const boundaryPage: AskQuestionContextMessage[] = [
+      { clientId: 'ask-boundary', role: 'ask_user', askUserRequestId: 'req-boundary' },
+      { clientId: 'u-later', role: 'user' },
+      { clientId: 'asst-later', role: 'assistant', text: 'Later reply' },
+    ];
+    expect(
+      findAskQuestionContextTarget(boundaryPage, {
+        persistId: 'ask-boundary',
+        requestId: 'req-boundary',
+        isPending: true,
+        hasUnloadedOlderHistory: true,
+      }),
+    ).toEqual({ clientId: 'ask-boundary', kind: 'context', resolveAroundAnchor: true });
+
+    const aroundSlice: AskQuestionContextMessage[] = [
+      { clientId: 'u-old', role: 'user' },
+      { clientId: 'asst-old', role: 'assistant', text: 'Original draft before question' },
+      { clientId: 'ask-old', role: 'ask_user', askUserRequestId: 'req-old' },
+    ];
+    expect(
+      findAskQuestionContextTarget(aroundSlice, {
+        persistId: 'ask-old',
+        requestId: 'req-old',
+        isPending: true,
+        assumeNewerMessages: true,
+      }),
+    ).toEqual({ clientId: 'asst-old', kind: 'context' });
   });
 
   it('matches only exact Forge plugin install always-allow suggestions and excludes them from session suggestions', () => {
