@@ -22,7 +22,8 @@ import type { QueuedRemoteMessage, RemoteMessage } from '@/session/types';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { buildQueueRowPresentation, confirmedQueueClientIds } from '@/session/inputProjection';
 import { bindOutboxProjection } from '@/session/durableOutboxDelivery';
-import { buildMobileMessageRenderItems } from '@/session/messageRenderModel';
+import { buildMobileMessageRenderItems, type MobileMessageRenderItem } from '@/session/messageRenderModel';
+import { insertMobileTurnChanges } from '@/session/mobileTurnChanges';
 import { buildMobileStreamingRenderWindow } from '@/session/messageRenderStreamingCache';
 import { computeVanishedQueueItems } from '@/session/queueSettling';
 import { appendOptimisticUserMessage, mergeAnchoredOutboxOptimisticUsers, projectOptimisticUserMessages, reconcileOptimisticUserMessages, type OptimisticUserMessage } from '@/session/optimisticUserMessages';
@@ -753,6 +754,217 @@ describe('reply before user echo', () => {
     expect(mergePendingSendItems(rendered, pending, NO_IDS).map((item) => item.key)).toEqual([
       'message-u1',
       'message-a1',
+    ]);
+  });
+
+  it('keeps trailing turn_changes summaries ahead of anchored outbox sends while preserving unsent tails', () => {
+    const rendered = insertMobileTurnChanges(
+      buildMobileMessageRenderItems([row('u1', 'user', 1), row('a1', 'assistant', 2)]),
+      [{
+        id: '1',
+        anchorClientId: 'u1',
+        fileCount: 1,
+        additions: 2,
+        deletions: 0,
+        fileNames: ['a.ts'],
+        partial: false,
+      }],
+    );
+    expect(rendered.map((item) => item.key)).toEqual(['message-u1', 'message-a1', 'turnchanges-1']);
+
+    const anchoredU2 = outboxItem('u2', {
+      dispatching: true,
+      sentAt: Date.parse('2026-07-30T00:00:03.000Z'),
+      timelineAnchor: {
+        precedingClientIds: ['a1'],
+        afterCreatedAt: '2026-07-30T00:00:02.000Z',
+      },
+    });
+    const pendingOnlyAnchored = build({ outbox: [anchoredU2] });
+    expect(mergePendingSendItems(rendered, pendingOnlyAnchored, NO_IDS).map((item) => item.key)).toEqual([
+      'message-u1',
+      'message-a1',
+      'turnchanges-1',
+      'message-u2',
+    ]);
+
+    const pendingWithUnsent = build({
+      outbox: [
+        anchoredU2,
+        outboxItem('u3', { sentAt: Date.parse('2026-07-30T00:00:04.000Z') }),
+      ],
+      unsent: [{ item: queued('u3'), generation: 'g1' }],
+    });
+    expect(mergePendingSendItems(rendered, pendingWithUnsent, NO_IDS).map((item) => item.key)).toEqual([
+      'message-u1',
+      'message-a1',
+      'turnchanges-1',
+      'message-u2',
+      'message-u3',
+    ]);
+
+    const withBotTasks: readonly MobileMessageRenderItem[] = [
+      ...rendered,
+      { type: 'bot_started_tasks', key: 'bot-tasks', tasks: [] },
+    ];
+    expect(mergePendingSendItems(withBotTasks, pendingOnlyAnchored, NO_IDS).map((item) => item.key)).toEqual([
+      'message-u1',
+      'message-a1',
+      'turnchanges-1',
+      'message-u2',
+      'bot-tasks',
+    ]);
+  });
+
+  it('keeps a single send after trailing turn_changes without jumping before it when confirmed with historyAnchor', () => {
+    const rendered = insertMobileTurnChanges(
+      buildMobileMessageRenderItems([
+        { ...row('u1', 'user', 1), rowid: 1 },
+        { ...row('a1', 'assistant', 2), rowid: 2 },
+      ]),
+      [{
+        id: '1',
+        anchorClientId: 'u1',
+        fileCount: 1,
+        additions: 2,
+        deletions: 0,
+        fileNames: ['a.ts'],
+        partial: false,
+      }],
+    );
+
+    const sending = build({
+      outbox: [outboxItem('u2', {
+        dispatching: true,
+        sentAt: Date.parse('2026-07-30T00:00:03.000Z'),
+        timelineAnchor: {
+          precedingClientIds: ['a1'],
+          afterCreatedAt: '2026-07-30T00:00:02.000Z',
+        },
+      })],
+    });
+    const confirmed = build({
+      outbox: [outboxItem('u2', {
+        deliveryAccepted: true,
+        dispatching: true,
+        sentAt: Date.parse('2026-07-30T00:00:03.000Z'),
+        historyAnchor: { createdAt: '2026-07-30T00:00:03.000Z', rowid: 3 },
+      })],
+    });
+    expect(mergePendingSendItems(rendered, sending, NO_IDS).map((item) => item.key)).toEqual([
+      'message-u1',
+      'message-a1',
+      'turnchanges-1',
+      'message-u2',
+    ]);
+    expect(mergePendingSendItems(rendered, confirmed, NO_IDS).map((item) => item.key)).toEqual([
+      'message-u1',
+      'message-a1',
+      'turnchanges-1',
+      'message-u2',
+    ]);
+
+    const confirmedWithUnsent = build({
+      outbox: [
+        outboxItem('u2', {
+          deliveryAccepted: true,
+          dispatching: true,
+          sentAt: Date.parse('2026-07-30T00:00:03.000Z'),
+          historyAnchor: { createdAt: '2026-07-30T00:00:03.000Z', rowid: 3 },
+        }),
+        outboxItem('u3', { sentAt: Date.parse('2026-07-30T00:00:04.000Z') }),
+      ],
+      unsent: [{ item: queued('u3'), generation: 'g1' }],
+    });
+    const withBotTasks: readonly MobileMessageRenderItem[] = [
+      ...rendered,
+      { type: 'bot_started_tasks', key: 'bot-tasks', tasks: [] },
+    ];
+    expect(mergePendingSendItems(withBotTasks, confirmedWithUnsent, NO_IDS).map((item) => item.key)).toEqual([
+      'message-u1',
+      'message-a1',
+      'turnchanges-1',
+      'message-u2',
+      'bot-tasks',
+      'message-u3',
+    ]);
+  });
+
+  it('keeps back-to-back sends after trailing turn_changes when the first is confirmed with historyAnchor and the second is sending', () => {
+    const rendered = insertMobileTurnChanges(
+      buildMobileMessageRenderItems([
+        { ...row('u1', 'user', 1), rowid: 1 },
+        { ...row('a1', 'assistant', 2), rowid: 2 },
+      ]),
+      [{
+        id: '1',
+        anchorClientId: 'u1',
+        fileCount: 1,
+        additions: 2,
+        deletions: 0,
+        fileNames: ['a.ts'],
+        partial: false,
+      }],
+    );
+
+    const pending = build({
+      outbox: [
+        outboxItem('u2', {
+          deliveryAccepted: true,
+          dispatching: true,
+          sentAt: Date.parse('2026-07-30T00:00:03.000Z'),
+          historyAnchor: { createdAt: '2026-07-30T00:00:03.000Z', rowid: 3 },
+        }),
+        outboxItem('u3', {
+          dispatching: true,
+          sentAt: Date.parse('2026-07-30T00:00:04.000Z'),
+          timelineAnchor: {
+            precedingClientIds: ['a1', 'u2'],
+            afterCreatedAt: '2026-07-30T00:00:03.000Z',
+          },
+        }),
+      ],
+    });
+    expect(mergePendingSendItems(rendered, pending, NO_IDS).map((item) => item.key)).toEqual([
+      'message-u1',
+      'message-a1',
+      'turnchanges-1',
+      'message-u2',
+      'message-u3',
+    ]);
+
+    const pendingWithTail = build({
+      outbox: [
+        outboxItem('u2', {
+          deliveryAccepted: true,
+          dispatching: true,
+          sentAt: Date.parse('2026-07-30T00:00:03.000Z'),
+          historyAnchor: { createdAt: '2026-07-30T00:00:03.000Z', rowid: 3 },
+        }),
+        outboxItem('u3', {
+          dispatching: true,
+          sentAt: Date.parse('2026-07-30T00:00:04.000Z'),
+          timelineAnchor: {
+            precedingClientIds: ['a1', 'u2'],
+            afterCreatedAt: '2026-07-30T00:00:03.000Z',
+          },
+        }),
+        outboxItem('u4', { sentAt: Date.parse('2026-07-30T00:00:05.000Z') }),
+      ],
+      unsent: [{ item: queued('u4'), generation: 'g1' }],
+    });
+    const withBotTasks: readonly MobileMessageRenderItem[] = [
+      ...rendered,
+      { type: 'bot_started_tasks', key: 'bot-tasks', tasks: [] },
+    ];
+    expect(mergePendingSendItems(withBotTasks, pendingWithTail, NO_IDS).map((item) => item.key)).toEqual([
+      'message-u1',
+      'message-a1',
+      'turnchanges-1',
+      'message-u2',
+      'message-u3',
+      'bot-tasks',
+      'message-u4',
     ]);
   });
 });

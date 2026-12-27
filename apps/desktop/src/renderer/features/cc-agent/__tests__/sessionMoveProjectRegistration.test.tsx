@@ -39,6 +39,7 @@ const state = vi.hoisted(() => ({
   patchLocal: vi.fn(),
   patchMeta: vi.fn<typeof import('@/lib/sessionService').patchMeta>(),
   sessionsUpdate: vi.fn(),
+  stopSession: vi.fn(),
   toast: { info: vi.fn(() => 'notice'), dismiss: vi.fn(), success: vi.fn(), error: vi.fn(), warning: vi.fn() },
   logWarn: vi.fn(),
   logError: vi.fn(),
@@ -158,7 +159,7 @@ vi.mock('@/lib/makerChatStore', () => ({
       state.listeners.add(listener);
       return () => state.listeners.delete(listener);
     },
-    stopSession: vi.fn(),
+    stopSession: state.stopSession,
   },
 }));
 
@@ -195,6 +196,7 @@ beforeEach(() => {
   state.listeners.clear();
   vi.clearAllMocks();
   state.toast.info.mockReturnValue('notice');
+  state.confirmThree.mockReset();
   state.confirmThree.mockResolvedValue('confirm');
   state.sessionsUpdate.mockImplementation(async (id: string, patch: Record<string, unknown>) => ({
     id,
@@ -279,17 +281,66 @@ it('registers right after the wait choice so a turn ending after the grant TTL s
   expect(state.toast.success).toHaveBeenCalledWith('ccAgent.sidebar.sessionMenu.moveToProjectDone');
 });
 
-it('still moves the session when project registration fails', async () => {
+it('aborts with failure feedback and does not stop or move a running session when the folder grant expired', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  setRunning([SESSION.id]);
+  let resolveChoice!: (value: 'tertiary') => void;
+  state.confirmThree.mockImplementationOnce(
+    () => new Promise<'tertiary'>((resolve) => { resolveChoice = resolve; }),
+  );
+  await mountAndPick();
+  await waitFor(() => expect(state.confirmThree).toHaveBeenCalledTimes(1));
+
+  vi.setSystemTime(Date.now() + 5 * 60_000 + 1);
+  await act(async () => {
+    resolveChoice('tertiary');
+  });
+  await waitFor(() => expect(updateInfo).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(state.toast.error).toHaveBeenCalledWith('ccAgent.sidebar.sessionMenu.moveToProjectFailed'));
+  expect(state.stopSession).not.toHaveBeenCalled();
+  expect(state.toast.info).not.toHaveBeenCalled();
+  expect(sessionsUpdate).not.toHaveBeenCalled();
+  expect(state.toast.success).not.toHaveBeenCalled();
+
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  await act(async () => {
+    setRunning([]);
+    await vi.advanceTimersByTimeAsync(10_000);
+  });
+  expect(sessionsUpdate).not.toHaveBeenCalled();
+  expect(state.toast.success).not.toHaveBeenCalled();
+});
+
+it('shows failure feedback and does not move an idle session when project registration fails', async () => {
   updateInfo.mockRejectedValueOnce(new Error('[INVALID_PARAMS] registration rejected'));
   await mountAndPick();
-  await waitFor(() => expect(sessionsUpdate).toHaveBeenCalledWith(SESSION.id, {
-    workspaceKind: 'project',
-    workingDir: folder,
-  }));
+  await waitFor(() => expect(updateInfo).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(state.toast.error).toHaveBeenCalledWith('ccAgent.sidebar.sessionMenu.moveToProjectFailed'));
   expect(state.logWarn).toHaveBeenCalledWith(
     '[session move to project] project registration failed',
     expect.any(Error),
   );
+  expect(sessionsUpdate).not.toHaveBeenCalled();
+  expect(state.toast.success).not.toHaveBeenCalled();
+});
+
+it('stops and moves a running session when registration succeeds after choosing immediate stop', async () => {
+  setRunning([SESSION.id]);
+  state.confirmThree.mockResolvedValueOnce('tertiary');
+  await mountAndPick();
+  await waitFor(() => expect(updateInfo).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(state.stopSession).toHaveBeenCalledWith(SESSION.id, { keepQueue: true, pauseQueue: true }));
+  expect(state.toast.error).not.toHaveBeenCalled();
+
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  await act(async () => {
+    setRunning([]);
+    await vi.advanceTimersByTimeAsync(500);
+  });
+  expect(sessionsUpdate).toHaveBeenCalledWith(SESSION.id, {
+    workspaceKind: 'project',
+    workingDir: folder,
+  });
   expect(state.toast.success).toHaveBeenCalledWith('ccAgent.sidebar.sessionMenu.moveToProjectDone');
 });
 
@@ -300,6 +351,7 @@ it('does not register or move when the user cancels the wait choice', async () =
   await waitFor(() => expect(state.confirmThree).toHaveBeenCalled());
   expect(updateInfo).not.toHaveBeenCalled();
   expect(sessionsUpdate).not.toHaveBeenCalled();
+  expect(state.toast.error).not.toHaveBeenCalled();
 });
 
 it('does not move when the account changes during registration', async () => {
@@ -313,6 +365,7 @@ it('does not move when the account changes during registration', async () => {
     await Promise.resolve();
   });
   expect(sessionsUpdate).not.toHaveBeenCalled();
+  expect(state.toast.error).not.toHaveBeenCalled();
 });
 
 it.each(['enter', 'blur'])('keeps a title draft out of the task selected by shortcut on %s', async finish => {
