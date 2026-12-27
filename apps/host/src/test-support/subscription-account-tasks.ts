@@ -24,7 +24,7 @@ export interface SubscriptionAccountTasksSetup {
 export function subscriptionAccountTasks({ client, graph, config, project, agentKind, model, codexHistory = {}, held, started }: SubscriptionAccountTasksSetup) {
   const quiet = { debug() {}, info() {}, warn() {}, error() {} };
   const dbKind = agentKind === 'codex' ? 'codex' : 'cc';
-  const runTask = async (id: string, providerId: string, extra: object = {}): Promise<Session> => {
+  const runTask = async (id: string, providerId: string | null, extra: object = {}): Promise<Session> => {
     const session = await graph.maker.createSession({ id, agentKind, model, workingDir: project, providerId, ...extra } as never);
     const finished = new Promise<void>((resolve, reject) => {
       session.onEvent((event: { type: string; data?: unknown }) => {

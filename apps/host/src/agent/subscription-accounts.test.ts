@@ -214,6 +214,34 @@ test('a task whose account was removed is refused and no other account is starte
   assert.deepEqual(f.launchedAs(), []);
 });
 
+test('an old task that names no provider still runs on its own Claude account', unix, async t => {
+  const f = await fixture(t);
+  await writeAccountBindings(['task:old-task'], 'anthropic', SECOND);
+  await writeAccountBindings([`native:${HISTORY}`], 'anthropic', THIRD);
+  f.writeHistory(THIRD);
+
+  await f.runTask('old-task', null);
+  await f.runTask('reopened-task', null, { resumeSessionId: HISTORY });
+
+  assert.deepEqual(f.launchedAs(), [SECOND, THIRD]);
+  assert.equal(readAccountBinding('task:old-task', 'anthropic')?.accountId, SECOND);
+});
+
+for (const [name, accounts, reason] of [
+  ['its account is signed out', { [SECOND]: { signedIn: false } }, /SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED/],
+  ['the main account is signed out', { default: { signedIn: false } }, /claude-code not authenticated/],
+] as const) {
+  test(`an old task that names no provider never starts on the main Claude account when ${name}`, unix, async t => {
+    const f = await fixture(t, accounts);
+    await writeAccountBindings(['task:old-task'], 'anthropic', SECOND);
+
+    await assert.rejects(f.runTask('old-task', null), reason);
+
+    assert.deepEqual(f.launchedAs(), []);
+    assert.equal(readAccountBinding('task:old-task', 'anthropic')?.accountId, SECOND);
+  });
+}
+
 test('nothing starts while the desktop app holds the profile', unix, async t => {
   const f = await fixture(t);
   await writeAccountBindings(['task:old-task'], 'anthropic', SECOND);

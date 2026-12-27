@@ -383,6 +383,31 @@ test('a ChatGPT task on a separate connection that no longer exists is refused, 
   assert.deepEqual([f.launchedAs(), f.sentAs()], [[], []]);
 });
 
+test('an old task that names no provider still runs on its own ChatGPT account', unix, async t => {
+  const f = await fixture(t);
+  await writeAccountBindings(['task:old-task'], 'openai', SECOND);
+
+  await f.runTask('old-task', null);
+
+  assert.deepEqual(f.launchedAs(), [SECOND]);
+  assert.equal(readAccountBinding('task:old-task', 'openai')?.accountId, SECOND);
+});
+
+for (const [name, accounts, reason] of [
+  ['its account is signed out', { [SECOND]: { signedIn: false } }, /SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED/],
+  ['the main account is signed out', { default: { signedIn: false } }, /codex not authenticated/],
+] as const) {
+  test(`an old task that names no provider never starts on the main ChatGPT account when ${name}`, unix, async t => {
+    const f = await fixture(t, accounts);
+    await writeAccountBindings(['task:old-task'], 'openai', SECOND);
+
+    await assert.rejects(f.runTask('old-task', null), reason);
+
+    assert.deepEqual(f.launchedAs(), []);
+    assert.equal(readAccountBinding('task:old-task', 'openai')?.accountId, SECOND);
+  });
+}
+
 test('nothing starts on a ChatGPT account while the desktop app holds the profile', unix, async t => {
   const f = await fixture(t);
   await writeAccountBindings(['task:task'], 'openai', SECOND);
