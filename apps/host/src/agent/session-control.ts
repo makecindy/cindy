@@ -236,7 +236,8 @@ export function createHostSessionControl(ports: {
         ? { kind: 'session', senderSessionId: params.remoteSender.senderSessionId,
           ...(params.remoteSender.senderMessageClientId ? { senderMessageClientId: params.remoteSender.senderMessageClientId } : {}),
           displayText: text, ...(params.remoteSender.senderSessionTitle ? { senderSessionTitle: params.remoteSender.senderSessionTitle } : {}),
-          ...(params.remoteSender.replyUnavailable ? { replyUnavailable: true as const } : {}) }
+          ...(params.remoteSender.replyUnavailable ? { replyUnavailable: true as const } : {}),
+          ...(params.remoteSender.groupReplyUnavailable ? { groupReplyUnavailable: true as const } : {}) }
         : params.callerSessionId
           ? { kind: 'session', senderSessionId: params.callerSessionId,
             ...(localSenderMessageClientId ? { senderMessageClientId: localSenderMessageClientId } : {}),
@@ -348,8 +349,13 @@ export function createHostSessionControl(ports: {
       check();
       const liveQueue = () => ports.input.profileHoldReason()
         ? null : coordinator().getQueueInspectionIfRestored(id);
+      const queueStall = await readVisibleSessionQueueBlock(
+        () => ports.input.profileHoldReason() ? undefined : coordinator().getQueueStall?.(id),
+        () => getSessionRowSnapshotStrict(id),
+      );
+      check();
       const live = liveQueue();
-      if (live) return { ok: true as const, messages: live };
+      if (live) return { ok: true as const, messages: live, ...(queueStall && { queueStall }) };
       const [{ items }, row] = await Promise.all([
         loadAgentInputQueueSnapshotState(id, { repair: false }),
         getSessionRowSnapshotStrict(id),

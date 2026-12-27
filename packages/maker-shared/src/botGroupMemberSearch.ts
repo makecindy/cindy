@@ -2,7 +2,7 @@ import { match, pinyin } from 'pinyin-pro';
 import type { BotGroupMemberView } from './botGroupChat.js';
 
 function normalize(value: string): string {
-  return value.normalize('NFKC').trim().toLowerCase();
+  return value.normalize('NFKC').trim().toLowerCase().replace(/\u03c2/g, '\u03c3');
 }
 
 function stripBotOwnerSuffix(member: BotGroupMemberView, normalizedName: string): string {

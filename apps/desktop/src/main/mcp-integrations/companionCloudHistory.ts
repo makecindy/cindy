@@ -747,15 +747,13 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
           if (roomSnapshot && roomSnapshot[2] !== snapshotDigest) return restartHistory;
 
           const sourcePositions = new Map(scopedMessages.map(({ message }) => [message.id, cloudHistoryPosition(message)]));
-          const localLinkBySource = new Map<string, { id: string; position: HistoryCursor }>();
+          const localLinkPositions = new Map<string, HistoryCursor>();
           for (const row of localRows) {
             if (!matchesWindow(row) || (row.removed && !args.includeRewound)) continue;
             const sourceId = roomSourceId(row.clientId);
             if (!sourceId) continue;
             const position = sourcePositions.get(sourceId);
-            if (!position) continue;
-            const existing = localLinkBySource.get(sourceId);
-            if (!existing || row.id < existing.id) localLinkBySource.set(sourceId, { id: row.id, position });
+            if (position) localLinkPositions.set(row.id, position);
           }
           const localPage = await deps.readLocalMessages({
             ...args,
@@ -764,7 +762,7 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
             roomOrder: {
               sessionIds: ownRoom.sessionIds,
               sourceIds: [...sourcePositions.keys()],
-              positions: new Map([...localLinkBySource.values()].map(({ id, position }) => [id, position])),
+              positions: localLinkPositions,
             },
           }, db);
           if (!deps.isScopeCurrent(db)) return accountChanged;

@@ -6,6 +6,7 @@ export const HOST_PACKAGE_ENDPOINTS = ['config/endpoint.json', 'config/endpoint.
 export const HOST_PACKAGE_NODE_WORKERS = [
   ['apps/host/src/plugins/node-worker.ts', 'node-worker.cjs'],
   ['apps/desktop/src/main/session-import/importDirectoryProcess.ts', 'session-import-probe.cjs'],
+  ['apps/desktop/src/main/cindy-media/svgPreviewProcess.ts', 'svg-preview.cjs'],
   ['apps/desktop/src/main/cindy-brain/libraryDbWorker.ts', 'library-worker.mjs'],
   ['apps/host/src/agent/wave4/databaseSlimmingWorkerEntry.ts', 'db-slimming-worker.mjs'],
   ['apps/desktop/src/main/cindy-brain/ghostSnapshotWorkerProcess.ts', 'snapshot-worker.cjs'],

@@ -36,12 +36,14 @@ type WireShape = {
   maxConcurrentCommands: number;
   processPriority: 'normal' | 'low' | 'lowest';
   capToolchainThreads: boolean;
+  maxDelegationDepth: number;
   isCustomized: boolean;
   customizedKeys: string[];
   defaults: {
     maxConcurrentCommands: number;
     processPriority: 'normal' | 'low' | 'lowest';
     capToolchainThreads: boolean;
+    maxDelegationDepth: number;
   };
 };
 
@@ -49,10 +51,17 @@ const DEFAULT_WIRE: WireShape = {
   maxConcurrentCommands: 0,
   processPriority: 'normal',
   capToolchainThreads: false,
+  maxDelegationDepth: 4,
   isCustomized: false,
   customizedKeys: [],
-  defaults: { maxConcurrentCommands: 0, processPriority: 'normal', capToolchainThreads: false },
+  defaults: { maxConcurrentCommands: 0, processPriority: 'normal', capToolchainThreads: false, maxDelegationDepth: 4 },
 };
+
+function settingInput(id: string): HTMLInputElement {
+  return document.querySelector(`[data-setting-id="${id}"]`) as HTMLInputElement;
+}
+const concurrencyInput = () => settingInput('settings.agentResource.maxConcurrent');
+const delegationDepthInput = () => settingInput('settings.agentResource.delegationDepth');
 
 function installElectronApi(initial: WireShape) {
   let current = { ...initial };
@@ -93,8 +102,9 @@ describe('AgentResourceSection', () => {
     const fullBtn = screen.getByText('settings.agentResource.presets.full');
     expect(fullBtn.getAttribute('aria-checked')).toBe('true');
     expect(visiblePresetHint()).toBe('settings.agentResource.presetHints.full');
-    const numberInput = screen.getByRole('spinbutton') as HTMLInputElement;
+    const numberInput = concurrencyInput();
     expect(numberInput.value).toBe('0');
+    expect(delegationDepthInput().value).toBe('4');
     expect(numberInput.className).toContain('text-[var(--settings-input-text)]');
     expect(numberInput.className).toContain('border-[var(--settings-input-border)]');
     expect(numberInput.className).toContain('focus:border-[var(--settings-input-border-focus)]');
@@ -214,15 +224,15 @@ describe('AgentResourceSection', () => {
       expect(api.settingsGet).toHaveBeenCalledTimes(2);
     });
 
-    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '7' } });
-    fireEvent.blur(screen.getByRole('spinbutton'));
+    fireEvent.change(concurrencyInput(), { target: { value: '7' } });
+    fireEvent.blur(concurrencyInput());
     await waitFor(() => {
-      expect((screen.getByRole('spinbutton') as HTMLInputElement).value).toBe('7');
+      expect((concurrencyInput() as HTMLInputElement).value).toBe('7');
     });
 
     releaseStaleGet!();
     await new Promise((r) => setTimeout(r, 0));
-    expect((screen.getByRole('spinbutton') as HTMLInputElement).value).toBe('7');
+    expect((concurrencyInput() as HTMLInputElement).value).toBe('7');
   });
 
   it('keeps concurrency edits as draft and only commits valid values on blur', async () => {
@@ -232,37 +242,74 @@ describe('AgentResourceSection', () => {
       isCustomized: true,
     });
     render(<AgentResourceSection />);
-    await waitFor(() => screen.getByRole('spinbutton'));
+    await waitFor(() => concurrencyInput());
 
-    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '0' } });
-    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '20' } });
+    fireEvent.change(concurrencyInput(), { target: { value: '0' } });
+    fireEvent.change(concurrencyInput(), { target: { value: '20' } });
     expect(api.settingsSet).not.toHaveBeenCalled();
 
-    fireEvent.blur(screen.getByRole('spinbutton'));
+    fireEvent.blur(concurrencyInput());
     await waitFor(() => {
       expect(api.settingsSet).toHaveBeenCalledTimes(1);
     });
     expect(api.settingsSet).toHaveBeenCalledWith('maxConcurrentCommands', 20);
 
     for (const bad of ['-1', '3.5', '99', '']) {
-      fireEvent.change(screen.getByRole('spinbutton'), { target: { value: bad } });
-      fireEvent.blur(screen.getByRole('spinbutton'));
+      fireEvent.change(concurrencyInput(), { target: { value: bad } });
+      fireEvent.blur(concurrencyInput());
     }
     expect(api.settingsSet).toHaveBeenCalledTimes(1);
-    expect((screen.getByRole('spinbutton') as HTMLInputElement).value).toBe('20');
+    expect((concurrencyInput() as HTMLInputElement).value).toBe('20');
 
-    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '20' } });
-    fireEvent.blur(screen.getByRole('spinbutton'));
+    fireEvent.change(concurrencyInput(), { target: { value: '20' } });
+    fireEvent.blur(concurrencyInput());
     expect(api.settingsSet).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps delegation depth edits as draft and only commits valid values on blur', async () => {
+    const api = installElectronApi({
+      ...DEFAULT_WIRE,
+      maxDelegationDepth: 4,
+      isCustomized: true,
+    });
+    render(<AgentResourceSection />);
+    await waitFor(() => delegationDepthInput());
+
+    fireEvent.change(delegationDepthInput(), { target: { value: '0' } });
+    fireEvent.change(delegationDepthInput(), { target: { value: '8' } });
+    expect(api.settingsSet).not.toHaveBeenCalled();
+
+    fireEvent.blur(delegationDepthInput());
+    await waitFor(() => {
+      expect(api.settingsSet).toHaveBeenCalledTimes(1);
+    });
+    expect(api.settingsSet).toHaveBeenCalledWith('maxDelegationDepth', 8);
+    expect(delegationDepthInput().value).toBe('8');
+
+    for (const bad of ['-1', '3.5', '17', '']) {
+      fireEvent.change(delegationDepthInput(), { target: { value: bad } });
+      fireEvent.blur(delegationDepthInput());
+    }
+    expect(api.settingsSet).toHaveBeenCalledTimes(1);
+    expect(delegationDepthInput().value).toBe('8');
+
+    fireEvent.change(delegationDepthInput(), { target: { value: '0' } });
+    fireEvent.blur(delegationDepthInput());
+    await waitFor(() => {
+      expect(api.settingsSet).toHaveBeenCalledWith('maxDelegationDepth', 0);
+    });
+    expect(api.settingsSet).toHaveBeenCalledTimes(2);
+    fireEvent.blur(delegationDepthInput());
+    expect(api.settingsSet).toHaveBeenCalledTimes(2);
   });
 
   it('persists single-field edits through the settings IPC', async () => {
     const api = installElectronApi(DEFAULT_WIRE);
     render(<AgentResourceSection />);
-    await waitFor(() => screen.getByRole('spinbutton'));
+    await waitFor(() => concurrencyInput());
 
-    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '5' } });
-    fireEvent.blur(screen.getByRole('spinbutton'));
+    fireEvent.change(concurrencyInput(), { target: { value: '5' } });
+    fireEvent.blur(concurrencyInput());
     await waitFor(() => {
       expect(api.settingsSet).toHaveBeenCalledWith('maxConcurrentCommands', 5);
     });

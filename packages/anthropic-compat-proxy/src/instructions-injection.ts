@@ -45,6 +45,53 @@ function countInputDeveloperMessages(body: unknown): number {
   return count;
 }
 
+function isDeveloperTextPart(part: unknown): part is { text: string } {
+  if (!isPlainObject(part) || typeof part.text !== 'string') return false;
+  return part.type === undefined
+    || part.type === 'input_text'
+    || part.type === 'text'
+    || part.type === 'output_text';
+}
+
+export function inputHasDeveloperInstructions(
+  body: unknown,
+  productInstructions: string,
+  textPartSeparator?: '' | '\n\n',
+): boolean {
+  if (!productInstructions || !isPlainObject(body) || !Array.isArray(body.input)) return false;
+  for (const item of body.input) {
+    if (!isPlainObject(item) || item.role !== 'developer') continue;
+    if (typeof item.content === 'string') {
+      if (textPartSeparator === '\n\n' && !item.content.trim()) continue;
+      if (item.content.includes(productInstructions)) return true;
+      continue;
+    }
+    if (!Array.isArray(item.content)) continue;
+    const textParts: string[] = [];
+    for (const part of item.content) {
+      let text: string;
+      if (isDeveloperTextPart(part)) {
+        text = part.text;
+      } else if (textPartSeparator !== undefined && isPlainObject(part)
+        && part.type === 'refusal' && typeof part.refusal === 'string') {
+        text = part.refusal;
+      } else {
+        continue;
+      }
+      if (textPartSeparator === '\n\n' && !text.trim()) continue;
+      if (text.includes(productInstructions)) return true;
+      textParts.push(text);
+    }
+    if (textParts.length < 2) continue;
+    if (textPartSeparator !== undefined) {
+      if (textParts.join(textPartSeparator).includes(productInstructions)) return true;
+    } else if (textParts.join('').includes(productInstructions) || textParts.join('\n').includes(productInstructions)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function instructionsText(body: unknown): string {
   if (!isPlainObject(body) || typeof body.instructions !== 'string') return '';
   return body.instructions;
@@ -159,7 +206,7 @@ export function createInstructionsInjectionTransform(
     }
 
     const productInstructions = opts.registry.get(selected.value);
-    if (productInstructions === undefined) {
+    if (!productInstructions) {
       logInjection(buildInjectionLog({
         selected, registryHit: false, beforeBytes, afterBytes: beforeBytes,
         inputDeveloperCount, appended: false, alreadyPresent: false,
@@ -188,7 +235,7 @@ export function createInstructionsInjectionTransform(
       return null;
     }
 
-    if (before.includes(productInstructions)) {
+    if (before.includes(productInstructions) || inputHasDeveloperInstructions(body, productInstructions)) {
       logInjection(buildInjectionLog({
         selected, registryHit: true, beforeBytes, afterBytes: beforeBytes,
         inputDeveloperCount, appended: false, alreadyPresent: true,

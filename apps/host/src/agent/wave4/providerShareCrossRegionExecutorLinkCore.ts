@@ -98,11 +98,31 @@ function raceSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   return Promise.race([promise, aborted.promise]).finally(() => { off[Symbol.dispose](); });
 }
 
+interface ExecutorOpeningWaiter {
+  readonly preWait: () => void;
+  readonly preSend: () => void;
+}
+
+interface ExecutorOpeningEntry {
+  readonly hostDeviceId: string;
+  readonly client: VerifiedCrossRegionClient;
+  readonly credentialGeneration: number;
+  readonly permissionEpoch: number;
+  readonly owner: string;
+  readonly hold: number | null;
+  readonly waiters: Set<ExecutorOpeningWaiter>;
+  readonly entryAbort: AbortController;
+  work: Promise<void>;
+  settled: boolean;
+  failedByGuard: boolean;
+}
+
 export function createCrossRegionShareExecutorLink(
   ports: CrossRegionShareExecutorLinkPorts,
 ): HostShareExecutorLink {
   const clientIds = new WeakMap<object, number>();
   let nextClientId = 0;
+  const opening = new Map<string, ExecutorOpeningEntry>();
 
   function clientIdOf(client: object): number {
     let id = clientIds.get(client);
@@ -177,6 +197,151 @@ export function createCrossRegionShareExecutorLink(
   function connectionStamp(wirePeer: string): string | null {
     const identity = captureUsableIdentity(wirePeer);
     return identity ? formatStamp(wirePeer, identity) : null;
+  }
+
+  async function awaitOpeningEntry(
+    entry: ExecutorOpeningEntry,
+    wirePeer: string,
+    waiter: ExecutorOpeningWaiter | null,
+    cancel: AbortSignal,
+  ): Promise<void> {
+    if (waiter) entry.waiters.add(waiter);
+    const aborted = Promise.withResolvers<never>();
+    void aborted.promise.catch(() => undefined);
+    const watch = addAbortListener(cancel, () => {
+      aborted.reject(toError(cancel.reason, 'Cross-region share connect was stopped'));
+    });
+    try {
+      if (cancel.aborted) throw toError(cancel.reason, 'Cross-region share connect was stopped');
+      await Promise.race([entry.work, aborted.promise]);
+    } finally {
+      watch[Symbol.dispose]();
+      if (waiter) {
+        entry.waiters.delete(waiter);
+        if (entry.waiters.size === 0 && !entry.settled && cancel.aborted) {
+          if (opening.get(wirePeer) === entry) opening.delete(wirePeer);
+          if (!entry.entryAbort.signal.aborted) entry.entryAbort.abort(denied('Cross-region share connect was cancelled'));
+        }
+      }
+    }
+  }
+
+  async function ensureExecutorLink(
+    wirePeer: string,
+    hostDeviceId: string,
+    client: VerifiedCrossRegionClient,
+    credentialGeneration: number,
+    permissionEpoch: number,
+    owner: string,
+    hold: number | null,
+    checkWait: () => void,
+    checkReady: () => void,
+    combined: AbortSignal,
+  ): Promise<void> {
+    const waiter: ExecutorOpeningWaiter = {
+      preWait() {
+        if (combined.aborted) throw toError(combined.reason, 'Cross-region share connect was stopped');
+        checkWait();
+      },
+      preSend() {
+        if (combined.aborted) throw toError(combined.reason, 'Cross-region share connect was stopped');
+        checkReady();
+      },
+    };
+    const matches = (entry: ExecutorOpeningEntry) => entry.hostDeviceId === hostDeviceId
+      && entry.client === client
+      && entry.credentialGeneration === credentialGeneration
+      && entry.permissionEpoch === permissionEpoch
+      && entry.owner === owner
+      && entry.hold === hold;
+
+    while (!linkUsable(wirePeer, client)) {
+      waiter.preWait();
+      const existing = opening.get(wirePeer);
+      if (existing) {
+        if (matches(existing) && !existing.failedByGuard) {
+          try {
+            await awaitOpeningEntry(existing, wirePeer, waiter, combined);
+          } catch (error) {
+            waiter.preWait();
+            if (existing.failedByGuard && opening.get(wirePeer) !== existing) continue;
+            throw error;
+          }
+          waiter.preSend();
+          return;
+        }
+        try {
+          await awaitOpeningEntry(existing, wirePeer, null, combined);
+        } catch {
+          if (combined.aborted) throw toError(combined.reason, 'Cross-region share connect was stopped');
+        }
+        if (opening.get(wirePeer) === existing) opening.delete(wirePeer);
+        waiter.preWait();
+        continue;
+      }
+
+      const entry: ExecutorOpeningEntry = {
+        hostDeviceId,
+        client,
+        credentialGeneration,
+        permissionEpoch,
+        owner,
+        hold,
+        waiters: new Set([waiter]),
+        entryAbort: new AbortController(),
+        work: Promise.resolve(),
+        settled: false,
+        failedByGuard: false,
+      };
+      const runSharedCheck = (mode: 'wait' | 'send') => {
+        let lastError: unknown = null;
+        for (const guardWaiter of [...entry.waiters]) {
+          try {
+            if (mode === 'wait') guardWaiter.preWait();
+            else guardWaiter.preSend();
+            return;
+          } catch (error) {
+            entry.waiters.delete(guardWaiter);
+            lastError = error;
+          }
+        }
+        entry.failedByGuard = true;
+        if (opening.get(wirePeer) === entry) opening.delete(wirePeer);
+        const failure = toError(lastError, 'Cross-region share connect was cancelled');
+        if (!entry.entryAbort.signal.aborted) entry.entryAbort.abort(failure);
+        throw failure;
+      };
+
+      let work: Promise<void>;
+      try {
+        work = ports.invokePorts.renewCrossRegionProviderShareLink(wirePeer, {
+          preWait: () => runSharedCheck('wait'),
+          preSend: () => runSharedCheck('send'),
+          signal: entry.entryAbort.signal,
+          expectedHostDeviceId: hostDeviceId,
+          requireCredential: true,
+        });
+      } catch (error) {
+        entry.waiters.delete(waiter);
+        throw error;
+      }
+      entry.work = work;
+      void work.finally(() => {
+        entry.settled = true;
+        if (opening.get(wirePeer) === entry) opening.delete(wirePeer);
+      }).catch(() => undefined);
+      if (!entry.settled && !entry.failedByGuard) opening.set(wirePeer, entry);
+
+      try {
+        await awaitOpeningEntry(entry, wirePeer, waiter, combined);
+      } catch (error) {
+        waiter.preWait();
+        if (entry.failedByGuard && opening.get(wirePeer) !== entry) continue;
+        throw error;
+      }
+      waiter.preSend();
+      return;
+    }
   }
 
   async function connect(target: ShareLinkTarget, signal: AbortSignal): Promise<string> {
@@ -277,15 +442,18 @@ export function createCrossRegionShareExecutorLink(
         }
       }
 
-      const renew = ports.invokePorts.renewCrossRegionProviderShareLink(resolved.wirePeer, {
-        preWait: checkWait,
-        preSend: checkReady,
-        signal: combined,
-        expectedHostDeviceId: resolved.hostDeviceId,
-        requireCredential: true,
-      });
-      void renew.catch(() => undefined);
-      await raceSignal(renew, combined);
+      await ensureExecutorLink(
+        resolved.wirePeer,
+        resolved.hostDeviceId,
+        baseClient,
+        initialCredentialGeneration,
+        initialPermissionEpoch,
+        owner,
+        hold,
+        checkWait,
+        checkReady,
+        combined,
+      );
 
       checkReady();
       const connected = captureUsableIdentity(resolved.wirePeer);

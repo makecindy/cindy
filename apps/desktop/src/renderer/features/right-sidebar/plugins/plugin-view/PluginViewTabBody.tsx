@@ -15,7 +15,7 @@ function useInstalledGhostByInstance(instanceId: string): InstalledGhost | undef
   return useInstalledGhosts().find((ghost) => installedGhostStoragePart(ghost) === instanceId);
 }
 
-export function PluginViewTabBody({ state }: TabKindBodyProps<PluginViewTabState>) {
+export function PluginViewTabBody({ state, active = true, shellVisible = true }: TabKindBodyProps<PluginViewTabState>) {
   const ghost = useInstalledGhostByInstance(state.instanceId);
   const runtimeState = useGhostRuntimeState(state.instanceId);
   if (!ghost || ghost.enabled === false) return null;
@@ -42,9 +42,10 @@ export function PluginViewTabBody({ state }: TabKindBodyProps<PluginViewTabState
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       {panelHtml ? (
-        <GhostChipPanelBody ghost={ghost} />
+        <GhostChipPanelBody ghost={ghost} active={active && shellVisible} />
       ) : (
         <GhostWebviewBody
+          active={active && shellVisible}
           ghost={ghost}
           html={ghost.manifest.mainView?.html}
           wallpaperCanvas

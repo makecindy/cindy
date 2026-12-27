@@ -57,7 +57,7 @@ it.each([false, true])('only repins a window extended to the tail outside progra
     programmaticScrollRef: { current: navigating }, restoringRef: { current: false },
     scrollRef: { current: { scrollHeight: 600, scrollTop: 0, clientHeight: 600 } },
     setIsNearBottom: vi.fn(), setUnreadKeys: vi.fn(), NO_UNREAD_KEYS: new Set(), setFirstVisibleItemKey: vi.fn(),
-    resolveWindowCoverageLossAction, REPIN_AT_BOTTOM_PX,
+    resolveWindowCoverageLossAction, REPIN_AT_BOTTOM_PX, sectionRef: { current: null },
   };
   new Function(...Object.keys(bindings), code)(...Object.values(bindings))();
   expect(bindings.isNearBottomRef.current).toBe(!navigating);

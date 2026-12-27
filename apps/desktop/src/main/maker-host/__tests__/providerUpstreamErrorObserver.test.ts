@@ -662,15 +662,18 @@ describe('provider upstream failure diagnostic', () => {
         expect(options).toMatchObject({ hostname: 'open.bigmodel.cn', path: '/api/anthropic/v1/messages' });
       }
       const non2xx = proxyWarnings
-        .filter(entry => entry.message === '◀ upstream response (non-2xx)')
+        .filter(entry => entry.message === 'anthropic passthrough upstream response rejected')
         .map(entry => entry.fields);
       expect(non2xx).toHaveLength(2);
-      const normalized = non2xx.map(({ reqId: _reqId, ...fields }) => fields);
-      expect(normalized[0]).toEqual(normalized[1]);
-      expect(normalized[0]).toEqual(expect.objectContaining({ status: 429, contentType: 'application/json' }));
-      expect(normalized[0]).not.toHaveProperty('errorType');
-      expect(JSON.stringify(non2xx)).not.toContain('1113');
-      expect(JSON.stringify(non2xx)).not.toContain('1302');
+      expect(non2xx[0]).toEqual(non2xx[1]);
+      expect(non2xx[0]).toEqual({ status: 429, reason: 'unknown' });
+      const proxyLogged = JSON.stringify(proxyWarnings);
+      expect(proxyLogged).not.toContain('1113');
+      expect(proxyLogged).not.toContain('1302');
+      expect(proxyLogged).not.toContain('private-body-marker');
+      expect(proxyLogged).not.toContain('private-session-marker');
+      expect(proxyLogged).not.toContain('quota-marker');
+      expect(proxyLogged).not.toContain('rate-marker');
       expect(logMock.warn).toHaveBeenCalledTimes(2);
       expect(logMock.warn.mock.calls).toEqual([
         ['provider upstream failure', { stage: 'upstream-response', reason: 'ZHIPU_QUOTA_1113' }],

@@ -29,7 +29,7 @@ const OWNER_MESSAGE_SINCE_WITH_WORKER_CHECK_SQL = `${OWNER_MESSAGE_SINCE}
     ELSE 1 END
   LIMIT 1`;
 
-const CANDIDATE_SQL = `${ARCHIVE_CANDIDATE_SELECT.replace('SELECT s.id,', 'SELECT s.snoozed_at AS snoozedAt, s.id,')} WHERE s.id = ?`;
+const CANDIDATE_SQL = `${ARCHIVE_CANDIDATE_SELECT} WHERE s.id = ?`;
 
 const USED_SESSION_SQL = `SELECT 1 AS hit FROM sessions s
   WHERE s.id = ? AND (
@@ -137,7 +137,7 @@ export function createQuietRunArchive(ports: QuietRunArchivePorts) {
         ports.assertOwner?.();
         if (!canArchive()) return;
         const db = getDbClient();
-        const row = await db.queryOne<ArchiveCandidateRow & { snoozedAt: number | null }>(CANDIDATE_SQL, [id]);
+        const row = await db.queryOne<ArchiveCandidateRow>(CANDIDATE_SQL, [id]);
         if (!row || row.status !== 'active' || row.pinnedAt != null || row.queued
           || (row.snoozedAt ?? 0) >= since) return;
         const ownerMessageSql = attempt?.afterCollaboration
@@ -181,7 +181,7 @@ export function createQuietRunArchive(ports: QuietRunArchivePorts) {
       await withSessionRouteLock(id, async () => {
         ports.assertOwner?.();
         const db = getDbClient();
-        const row = await db.queryOne<ArchiveCandidateRow & { snoozedAt: number | null }>(CANDIDATE_SQL, [id]);
+        const row = await db.queryOne<ArchiveCandidateRow>(CANDIDATE_SQL, [id]);
         if (!row || row.status !== 'active' || row.pinnedAt != null || row.queued
           || (row.snoozedAt ?? 0) >= since) return;
         if (await db.queryOne(USED_SESSION_SQL, [id])) return;

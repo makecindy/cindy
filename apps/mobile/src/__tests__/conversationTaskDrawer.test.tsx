@@ -142,6 +142,35 @@ it('rejects navigation during a close-only exit and accepts it after reopening',
   act(() => drawer.queueDrawerNavigation(next));
   act(() => drawer.handleSessionListDrawerClosed()); expect(next).toHaveBeenCalledOnce();
 });
+it('drops a late destination after leaving the task without blocking the next opening', () => {
+  act(() => root.render(<Probe />));
+  act(() => drawer.openSessionListDrawer());
+  act(() => drawer.closeSessionListDrawer());
+  act(() => drawer.handleSessionListDrawerClosed());
+  state.focused = false;
+  act(() => root.render(<Probe />));
+  const late = vi.fn();
+  act(() => drawer.queueDrawerNavigation(late));
+  expect(late).not.toHaveBeenCalled();
+  state.focused = true;
+  act(() => root.render(<Probe />));
+  act(() => { state.gesture.onOpen(); });
+  expect(drawer.sessionListDrawerOpen).toBe(true);
+});
+it('records why an opening was refused while a destination is still pending', () => {
+  const refused: unknown[] = [];
+  setMobileDebugSink((_level, _scope, args) => { if (args[0] === 'task drawer open blocked') refused.push(args[1]); });
+  try {
+    act(() => root.render(<Probe />));
+    act(() => drawer.openSessionListDrawer());
+    act(() => drawer.queueDrawerNavigation(vi.fn()));
+    act(() => drawer.openSessionListDrawer());
+    expect(drawer.sessionListDrawerOpen).toBe(false);
+    expect(refused).toEqual([expect.objectContaining({ reason: 'pending-navigation', source: 'button' })]);
+  } finally {
+    setMobileDebugSink(undefined);
+  }
+});
 it('reopens immediately during a close-only exit but stays blocked during a navigation exit', () => {
   act(() => root.render(<Probe />));
   act(() => drawer.openSessionListDrawer());

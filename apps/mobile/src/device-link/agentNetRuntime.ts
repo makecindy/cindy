@@ -38,7 +38,7 @@ import { mobileDebugLog } from '@/debug/mobileDebugLog';
 
 let current: { socket: AgentNetSocket; guard(): void; liveDirectory: boolean } | null = null;
 let mobileWebRtc: ReturnType<typeof createMobileAgentNetWebRtc>;
-const webRtcRetries: AgentNetRtcRetryMemory = new Map();
+let webRtcRetries: AgentNetRtcRetryMemory = new Map();
 let openAttempt = 0;
 const pendingMediaDirectory = new Set<Promise<unknown>>();
 const mediaWaiters = new Set<() => void>();
@@ -342,7 +342,7 @@ export function stopMobileAgentNetRuntime(): void {
   clearMobileAgentNetRefusal();
   const previous = current; current = null;
   previous?.socket.close();
-  webRtcRetries.clear();
+  webRtcRetries = new Map();
   notifyMediaWaiters();
   peerConnectedAt.clear();
   attestationLogAt.clear();

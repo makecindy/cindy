@@ -232,6 +232,7 @@ function harness(
   );
   const pluginPageActivityCleaner = vi.fn(async () => {});
   const gate = new PluginRetirement({
+    log: { warn() {} },
     identity: id => { const current = installed.get(id); return current?.enabled && current.approval.state === 'approved'
       ? { owner: session.dataOwnerId, revision: current.approval.revision } : null; },
     scopeOwner: () => session.dataOwnerId, invalidate() {}, revoke: options.revoke ?? (async () => {}),
@@ -508,6 +509,9 @@ describe('local file recovery and source gates through production IPC callbacks'
       withGhostInstallLock: async (_id: string, task: () => unknown) => task(),
       updateLocalGhostPackageLocked,
       installAndDock: vi.fn(),
+      isSameGhostMutationOwner: () => true,
+      broadcastGhostsChanged: vi.fn(),
+      log: { warn: vi.fn() },
     });
     await expect(installRemoteGhostFile(
       'peer', 'attachment', f.target.expectedInstalledInstanceId, f.target.expectedInstalledApproval, prompt, () => {},

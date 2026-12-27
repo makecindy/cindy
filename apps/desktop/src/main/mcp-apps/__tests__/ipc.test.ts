@@ -233,6 +233,45 @@ describe('MCP App persistence and IPC wiring', () => {
     expect(window.eventNames()).toEqual([]);
   });
 
+  it('only passes a projected reply to an approved local message action', async () => {
+    const item = { id: 'notes', title: 'Notes', position: 'message.actions', tool: 'apply' };
+    state.plugin = { host: { contributions: [item] },
+      config: { id: 'plugin', url: 'in-process://plugin', transport: 'in-process', plugin: { assertCurrent() {} } as AppServerConfig['plugin'] } };
+    const event = { sender: { id: 1, isDestroyed: () => false } };
+    const message = { clientId: 'reply-3', role: 'assistant', version: 'f'.repeat(64),
+      blocks: [{ id: '0.0', kind: 'paragraph', text: 'Read this' }] };
+    const request = { op: 'plugin-action', instanceId: 'local__demo', id: 'notes', input: message };
+    await expect(state.handle!(event, 'task', request)).rejects.toThrow('MCP_APP_INVALID_REQUEST');
+    state.plugin.host.contributions = [{ ...item, messageAccess: 'read' }];
+    await expect(state.handle!(event, null, request)).rejects.toThrow();
+    for (const input of [undefined, { ...message, role: 'user' }, { ...message, clientId: '' }, { ...message, blocks: [{}] },
+      { ...message, blocks: [message.blocks[0], message.blocks[0]] }])
+      await expect(state.handle!(event, 'task', { ...request, input })).rejects.toThrow('MCP_APP_INVALID_REQUEST');
+    expect(state.action).not.toHaveBeenCalled();
+    await state.handle!(event, 'task', { ...request, input: { ...message, internal: true,
+      blocks: [{ ...message.blocks[0], href: 'hidden', toolInput: 'private' }] } });
+    expect(state.action.mock.calls[0][4]).toEqual({ cindy_ui: { sessionId: 'task', message } });
+  });
+
+  it('preserves the restricted reply binding through the open-resource schema and IPC path', async () => {
+    const { webContents, BrowserWindow } = await import('electron');
+    vi.mocked(webContents.fromId).mockReturnValue({ isDestroyed: () => false, id: 1 } as never);
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue({ isDestroyed: () => false, webContents: { id: 1 } } as never);
+    state.plugin = { host: {
+      views: [{ id: 'notes', title: 'Notes', resourceUri: 'ui://notes', scope: 'task' }],
+      contributions: [{ id: 'note', title: 'Note', position: 'message.actions', tool: 'apply', messageAccess: 'append' }],
+      capabilities: ['context', 'draft'],
+    }, config: { id: 'plugin', url: 'in-process://plugin', transport: 'in-process', plugin: { assertCurrent() {} } as AppServerConfig['plugin'] } };
+    state.openResource.mockResolvedValue({ viewId: 'v-note', resourceUri: 'ui://notes', prefersBorder: false });
+    const event = { sender: { id: 1, isDestroyed: () => false } };
+    const input = { op: 'open-resource', openId: 'open-note', source: { instanceId: 'local__demo', viewId: 'notes', messageActionId: 'note' } };
+    await state.handle!(event, 'task', input);
+    expect(state.openResource.mock.calls[0][2]).toMatchObject({ messageDisplay: true, hostTools: [] });
+    await expect(state.handle!(event, 'task', { ...input, source: { ...input.source, messageActionId: 'missing' } }))
+      .rejects.toThrow('MCP_APP_SOURCE_UNAVAILABLE');
+    expect(state.openResource).toHaveBeenCalledOnce();
+  });
+
   it('dispatches only visible enabled items from a declared dynamic action', async () => {
     state.plugin = { host: { contributions: [{ id: 'actions', title: 'Actions', position: 'composer.header',
       dynamicItems: true, visible: true, tool: 'apply', arguments: { scope: 'fixed' } }] },
@@ -560,6 +599,38 @@ describe('MCP App persistence and IPC wiring', () => {
     await state.handle!(event, null, { op: 'plugin-action-cancel', requestId: 'one' });
     await rejected;
     expect(signal!.aborted).toBe(true);
+  });
+  it('accepts selection input only for message.selection actions while preserving session and value checks', async () => {
+    state.plugin = {
+      host: {
+        contributions: [
+          { id: 'apply', title: 'Apply', position: 'message.selection', tool: 'apply',
+            arguments: { scope: 'fixed', selection: 'forged' }, match: { roles: ['assistant'] } },
+          { id: 'menu', title: 'Menu', position: 'message.menu', tool: 'apply' },
+        ],
+      },
+      config: { id: 'plugin-source', url: '', transport: 'in-process', plugin: { assertCurrent() {} } as AppServerConfig['plugin'] },
+    };
+    const event = { sender: { id: 1, isDestroyed: () => false } };
+    const input = { op: 'plugin-action', instanceId: 'local__demo', id: 'apply', selection: 'Exact selected snippet' };
+    state.action.mockResolvedValue({ content: [{ type: 'text', text: 'ok' }] });
+    expect(await state.handle!(event, 'task', input)).toEqual({ content: [{ type: 'text', text: 'ok' }] });
+    expect(state.action.mock.calls[0]?.slice(0, 5)).toEqual(['renderer:1', 'task',
+      expect.objectContaining({ id: 'apply', config: state.plugin.config }), 'apply',
+      { scope: 'fixed', selection: 'Exact selected snippet' }]);
+    state.action.mockClear();
+    for (const selection of [undefined, null, 3, {}, '', '   ', 'x'.repeat(128001)]) {
+      await expect(state.handle!(event, 'task', { ...input, selection })).rejects.toThrow('MCP_APP_INVALID_REQUEST');
+    }
+    await expect(state.handle!(event, 'task', { ...input, value: 'forged' })).rejects.toThrow('MCP_APP_INVALID_REQUEST');
+    await expect(state.handle!(event, 'task', { ...input, input: { selection: 'Exact selected snippet' } }))
+      .rejects.toThrow('MCP_APP_INVALID_REQUEST');
+    await expect(state.handle!(event, 'task', { ...input, requestId: 'request' })).rejects.toThrow('MCP_APP_INVALID_REQUEST');
+    await expect(state.handle!(event, 'task', { ...input, id: 'menu' })).rejects.toThrow('MCP_APP_INVALID_REQUEST');
+    expect(state.action).not.toHaveBeenCalled();
+    state.session.remoteHostId = 'ssh-host';
+    await expect(state.handle!(event, 'task', input)).rejects.toThrow('MCP_APP_SESSION_UNAVAILABLE');
+    expect(state.action).not.toHaveBeenCalled();
   });
   it('routes registered settings through the original service and refuses a revoked source', async () => {
     const settings = [{ id: 'enabled', title: 'Enabled', type: 'boolean' as const, default: true }];

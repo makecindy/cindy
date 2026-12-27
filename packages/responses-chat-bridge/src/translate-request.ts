@@ -331,6 +331,7 @@ function customToolArguments(input: unknown): string {
 
 function toolArguments(value: unknown): string {
   if (typeof value === 'string') {
+    if (!value.trim()) return '{}';
     try {
       JSON.parse(value);
       return value;

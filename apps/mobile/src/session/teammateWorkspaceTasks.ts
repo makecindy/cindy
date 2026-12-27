@@ -12,11 +12,7 @@ import {
   type PartnerTasksSummary,
 } from '@cindy/maker-shared/partner-workspace-tasks';
 import { getSessionInboxActivityAt } from '@cindy/maker-shared/session-activity';
-import {
-  inboxAutoRunStartedAt,
-  type RemoteSessionLiveActivity,
-  type RemoteSessionScheduleInfo,
-} from '@cindy/maker-shared/session-list';
+import type { RemoteSessionLiveActivity } from '@cindy/maker-shared/session-list';
 import { teammateFolderName, teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
@@ -38,7 +34,6 @@ export interface MobileTeammateTaskSignals {
   isDeviceOnline?(deviceId: string): boolean;
   isFollowing?(session: RemoteSession): boolean;
   getAutoRuns?(session: RemoteSession): readonly AutoRunTiming[] | undefined;
-  getScheduleInfo?(session: RemoteSession): RemoteSessionScheduleInfo | undefined;
   isQuietRun?(session: RemoteSession): boolean;
   inboxContext?: MobileTaskInboxContext;
 }
@@ -128,7 +123,6 @@ export function classifyMobileTeammateTasks(
         groupAssistant: options?.groupAssistant,
         turnInboxPolicy: activity?.turnInboxPolicy,
         autoRuns: signals.getAutoRuns?.(session),
-        autoRunStartedAtMs: inboxAutoRunStartedAt(signals.getScheduleInfo?.(session), activity),
       },
     };
   });

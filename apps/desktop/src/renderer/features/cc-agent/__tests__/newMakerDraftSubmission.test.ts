@@ -52,7 +52,9 @@ import {
   registerDraftFlush, saveDraft, trackPendingDraftAttachment, type BuiltInSkillDraftIntent,
 } from '@/lib/composerDraftStore';
 import { rewriteToRemoteMedia } from '../../../../shared/remoteMediaUrl';
-import { newTaskTargetWorkingDir } from '../lib/newMakerRouteState';
+import {
+  makeProjectNewMakerRouteState, newTaskTargetWorkingDir, readNewMakerWorkspaceTargetRequest,
+} from '../lib/newMakerRouteState';
 import { newMakerDraftKeyForDevice } from '../newMakerDraftKeys';
 import { captureNewTaskDraftSubmission, markDraftSelectionEdited } from '../newTaskDraftSubmission';
 import { matchWindowSlashCommandName } from '@/lib/navigationCommands';
@@ -66,6 +68,7 @@ import { modelCatalogKey } from '../../../../shared/controlledModelCatalog';
 import { DraftDirectoryRecovery, type DraftDirectoryRecoveryContext } from '../draftDirectoryRecovery';
 import { getRemoteCreateEngineErrorMessage } from '@/lib/remoteCapabilityNotices';
 import { isDraftRemoteAccessDenied } from '../draftRemoteAccessDenied';
+import { hostRemoteTargetErrorI18nKey } from '../../../../shared/hostRemoteTargets';
 import { getRemoteWorkingDirErrorMessage } from '../remoteWorkingDirErrors';
 import { applyDraftSourceRouteAttach } from '@/components/new-chat/modelSelectorSmartRouting';
 import { extractIpcError } from '@/utils/ipcError';
@@ -156,7 +159,7 @@ function visit(node: ts.Node) {
   }
   if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer)) {
     const name = ts.isIdentifier(node.name) ? node.name.text : '';
-    if (['resolveDetectedProjectWorktreeMode', 'activePluginEngine', 'rememberRemotePermission', 'handleEffortDidChange', 'handleFastModeChange', 'handlePermissionModeDidChange', 'handleVendorChange', 'handleUnifiedDraftSelect', 'createSession', 'openProvisionalDraftTask', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'handleWtReturnToMain', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders', 'pluginEnginesProps', 'modelGroupsProps', 'buildRestoredWorkdirChoicePlan', 'prepareLocalWorkdirModelRestore'].includes(name)) {
+    if (['resolveDetectedProjectWorktreeMode', 'activePluginEngine', 'rememberRemotePermission', 'handlePlanModeChange', 'handleEffortDidChange', 'handleFastModeChange', 'handlePermissionModeDidChange', 'handleVendorChange', 'handleUnifiedDraftSelect', 'createSession', 'openProvisionalDraftTask', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'handleWtReturnToMain', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders', 'pluginEnginesProps', 'modelGroupsProps', 'buildRestoredWorkdirChoicePlan', 'prepareLocalWorkdirModelRestore'].includes(name)) {
       callbacks[name] = node.initializer.arguments[0];
     }
     if (name === 'mirroredControlledPluginEngine') {
@@ -448,6 +451,7 @@ async function submit(options: {
   branchSaving?: boolean;
   currentBranch?: string | null;
   displayedBranch?: string | null;
+  branchViewCwd?: string;
   detectView?: WorktreeDetectView | null;
   resolveDetectedProjectWorktreeMode?: (baseRepo: string, supportsOnDemand: boolean) => { enabled: boolean; onDemand: boolean };
   detectFailure?: boolean;
@@ -809,7 +813,7 @@ async function submit(options: {
       : hasWorktree
       ? { enabled: options.worktreeEnabled ?? true, confirmedIneligible: false, baseRepo, name: 'creator', sourceBranch: 'other-branch', branchPreferenceReady: true, supportsRecoveryKeyDiscard: true, sparseProfile: null }
       : { enabled: false, confirmedIneligible: true } },
-    wtCheckoutBranchViewRef: { current: { cwd: baseRepo, deviceId: options.deviceId ?? null,
+    wtCheckoutBranchViewRef: { current: { cwd: options.branchViewCwd ?? baseRepo, deviceId: options.deviceId ?? null,
       displayedBranch: options.displayedBranch !== undefined ? options.displayedBranch : 'main', refresh: refreshDisplayedBranch } },
     wtDetectViewRef: { current: options.detectView ?? null },
     wtCheckoutBusyRef: { current: options.checkoutBusy ?? false },
@@ -909,7 +913,7 @@ async function submit(options: {
     getRemoteWorktreeCleanupPendingMessage,
     onDemandWorktreeRequest, precreateRemoteDraftWorktree, makeRemoteWorktreeProgress: () => ({ start: noop, named: noop, end: noop }),
     showWorktreeError: (error: unknown) => errors.push(error),
-    isDraftRemoteAccessDenied, getRemoteWorkingDirErrorMessage, getRemoteCreateEngineErrorMessage,
+    isDraftRemoteAccessDenied, hostRemoteTargetErrorI18nKey, getRemoteWorkingDirErrorMessage, getRemoteCreateEngineErrorMessage,
     emitAutoTitlePreview: vi.fn(), emitAutoTitlePreviewCleared: noop, restoreRemoteOptimisticDraft: vi.fn(),
     normalizeAutoTitle: () => options.titlePreview ?? null,
     isLocalGoalWorktreeCleanupPendingError: () => false,
@@ -1014,6 +1018,7 @@ describe('draft remote creation failures', () => {
       createSessionErrorHandledRef: { current: handled },
       createSessionErrorRef: { current: error },
       isDraftRemoteAccessDenied,
+      hostRemoteTargetErrorI18nKey,
       t: (key: string) => key,
       toast: { error: toastError },
     });
@@ -1021,6 +1026,14 @@ describe('draft remote creation failures', () => {
     show();
     return toastError.mock.calls;
   }
+
+  it.each([
+    ['device', "Error invoking remote method 'maker:create-session': Error: [UNSUPPORTED_CAPABILITY] Remote target unavailable (device): Host does not yet support remote execution"],
+    ['ssh', '[UNSUPPORTED_CAPABILITY] Remote target unavailable (ssh): Remote SSH tasks are not yet supported in Host client mode'],
+  ])('names the %s target when the background service refuses the new task', (kind, message) => {
+    const key = `hostClient.remoteTarget.${kind}`;
+    expect(createFailureToast(new Error(message))).toEqual([[key], [key]]);
+  });
 
   function renderFailureAlert(creationPreview: { editAfterFailure: () => void; failureMessage?: string }) {
     const alert = runInNewContext(sessionExecutable('creationFailureAlert'), {
@@ -1388,6 +1401,82 @@ describe('new-task team submission', () => {
     expect(dispatchDeferredUiAssignment.mock.invocationCallOrder[0]).toBeGreaterThan(deliveryOrder);
   });
 
+  it.each([
+    { path: 'send', options: { entry: 'send' as const } },
+    { path: 'goal', options: { entry: 'goal' as const } },
+    { path: 'plugin engine send', options: { activePluginEngine: syntheticPluginEngine } },
+  ])('keeps a picked device folder with a trailing space from selection to $path', async ({ options }) => {
+    const request = readNewMakerWorkspaceTargetRequest(
+      makeProjectNewMakerRouteState({ deviceId: 'task-computer', deviceName: 'Fixture Tower', workingDir: '/srv/project ' }),
+    )!;
+    draftStore.__resetForTest();
+    draftStore.patchDraft({ workingDir: request.workingDir });
+    const selected = draftStore.getDraft().workingDir!;
+    const result = await submit({ ...options, deviceId: 'task-computer', workingDir: selected, navigate: vi.fn() });
+    const create = result.invokeRemote.mock.calls.find(([, channel]) => channel === 'maker:create-session');
+    expect((create?.[2] as [{ workingDir?: string }] | undefined)?.[0].workingDir).toBe('/srv/project ');
+  });
+
+  it.each([
+    { path: 'send', options: { entry: 'send' as const } },
+    { path: 'goal', options: { entry: 'goal' as const } },
+    { path: 'plugin engine send', options: { activePluginEngine: syntheticPluginEngine } },
+  ])('checks the displayed branch of a device repository with a trailing space before $path', async ({ options }) => {
+    const workingDir = '/srv/project ';
+    const result = await submit({
+      ...options, deviceId: 'task-computer', workingDir, branchViewCwd: workingDir, currentBranch: 'main',
+      displayedBranch: 'main', worktree: { enabled: false, sourceBranch: 'main' }, navigate: vi.fn(),
+      providers: [provider(providerId, ['medium'])],
+    });
+    expect(result.errors).toEqual([]);
+    expect(result.invokeRemote).toHaveBeenCalledWith('task-computer', 'worktree:detect-cwd', [{ cwd: workingDir }]);
+    const create = result.invokeRemote.mock.calls.find(([, channel]) => channel === 'maker:create-session');
+    expect((create?.[2] as [{ workingDir?: string }] | undefined)?.[0].workingDir).toBe(workingDir);
+  });
+
+  it.each([
+    { path: 'send', options: { entry: 'send' as const } },
+    { path: 'goal', options: { entry: 'goal' as const } },
+    { path: 'plugin engine send', options: { activePluginEngine: syntheticPluginEngine } },
+  ])('preserves a trailing-space repoRoot when submitting $path with worktree isolation while detection is pending', async ({ options }) => {
+    const repoRoot = '/srv/project ';
+    const detectView: WorktreeDetectView = {
+      cwd: repoRoot,
+      deviceId: 'task-computer',
+      status: 'loading',
+      resolve: vi.fn(async () => ({
+        gitInstalled: true,
+        isGitRepo: true,
+        isInsideWorktree: false,
+        repoRoot,
+        currentBranch: 'main',
+        supportsRecoveryKeyDiscard: true,
+        supportsOnDemand: false,
+      })),
+      retry: vi.fn(),
+    };
+    const result = await submit({
+      ...options,
+      deviceId: 'task-computer',
+      workingDir: repoRoot,
+      worktree: {
+        enabled: true,
+        confirmedIneligible: null,
+        baseRepo: null,
+        sourceBranch: '',
+        branchPreferenceReady: false,
+        supportsRecoveryKeyDiscard: undefined,
+        sparseProfile: undefined,
+      },
+      detectView,
+      navigate: vi.fn(),
+      providers: [provider(providerId, ['medium'])],
+    });
+    expect(result.errors).toEqual([]);
+    const wtCreate = result.invokeRemote.mock.calls.find(([, channel]) => channel === 'worktree:create');
+    expect((wtCreate?.[2] as [{ baseRepo?: string }] | undefined)?.[0].baseRepo).toBe(repoRoot);
+  });
+
   it('delivers the remote team Goal off page', async () => {
     const remoteTeam = { ...team, hostDeviceId: 'host-b' };
     const result = await submit({ entry: 'goal', deviceId: 'host-b', workingDir: '/host-b/project',
@@ -1515,6 +1604,9 @@ describe('new-task team submission', () => {
       },
       revealOrcaWorkersTab: async () => undefined, log: { warn: vi.fn(), error: errors },
       deliverRecoverableHandoff: async (_id: string, deliver: () => Promise<boolean>) => deliver(),
+      createRecoveredRemoteOptimisticFailureHandler: vi.fn(() => vi.fn()),
+      remoteProjectsStore,
+      flushComposerDraft: vi.fn(),
       sendMessage: send, dispatchDeferredUiAssignment: vi.fn(), startReviewOnDevice: startReview,
       PI_RUNTIME_SKILL_RETRY_DELAYS_MS: [], dbToMakerAgentKind, remoteDeviceId: deviceId,
       window: { electronAPI: {} }, CINDY_MAKE_ENABLED: true,
@@ -2776,7 +2868,10 @@ describe('homepage submission to Main admission and first-message handoff', () =
       skills: [{ kind: 'agent-skill', source: 'skill', name: 'cindy-plugin-creator', builtIn: true, runtimeCommandName: 'skill:cindy-plugin-creator' }],
     });
     expect(result.errors).toEqual([]);
-    expect(result.listAgentSkills).toHaveBeenCalledWith('pi', { forceReload: true });
+    expect(result.listAgentSkills).toHaveBeenCalledExactlyOnceWith('pi', {
+      forceReload: true,
+      paletteRefreshId: expect.any(String),
+    });
     expect(result.ipcCreate.mock.calls[0][0].agentDeviceId).toBe('provider-computer');
     expect(result.setPending).toHaveBeenCalledWith('created', expect.objectContaining({
       text: '/skill:cindy-plugin-creator Make a plugin',
@@ -4474,6 +4569,241 @@ describe('homepage New Goal submission to Main admission and goal start', () => 
     expect(result.clearDraft).toHaveBeenCalledTimes(clears);
     expect(result.environment.resetDraftWorkspaceAfterSend).toHaveBeenCalledTimes(clears);
   });
+  it('preserves a reopened remote draft after a plan-mode edit during Goal acceptance', async () => {
+    const key = newMakerDraftKeyForDevice('host');
+    const text = plainTextToTiptapDoc('hello goal');
+    vi.stubGlobal('window', {});
+    try {
+      saveDraft(key, { text, attachments: [] });
+      const setRemoteDraftPlan = vi.fn();
+      const edit = vi.fn(() => {
+        runInNewContext(executable('handlePlanModeChange'), {
+          isDeviceLinkDraft: true,
+          remotePlanKey: 'host:pi',
+          setRemoteDraftPlan,
+          patchActivePrefs: vi.fn(),
+          NEW_MAKER_DRAFT_KEY: key,
+          dataOwnerGeneration: 1,
+          catalogDeviceId: 'host',
+          markDraftSelectionEdited,
+        })(true);
+      });
+      const result = await submit({ entry: 'goal', deviceId: 'host', composerKey: key, leaveDuringGoal: 'create', onRemoteGoal: edit });
+      expect(result.errors).toEqual([]);
+      expect(edit).toHaveBeenCalledOnce();
+      expect(setRemoteDraftPlan).toHaveBeenCalledWith({ key: 'host:pi', enabled: true });
+      expect(result.clearDraft).not.toHaveBeenCalled();
+      expect(result.environment.resetDraftWorkspaceAfterSend).not.toHaveBeenCalled();
+      expect(getComposerDraft(key)).toEqual({ text, attachments: [] });
+    } finally {
+      vi.stubGlobal('window', {});
+      clearDraftAndNotify(key);
+      vi.unstubAllGlobals();
+    }
+  });
+  it.each(['selectPluginEngine', 'selectPluginEngineEffort'] as const)(
+    'preserves a reopened remote draft after %s during Goal acceptance',
+    async kind => {
+      const key = newMakerDraftKeyForDevice('host');
+      const text = plainTextToTiptapDoc('hello goal');
+      vi.stubGlobal('window', {});
+      try {
+        saveDraft(key, { text, attachments: [] });
+        const setRemoteDraftPluginEngine = vi.fn();
+        const setRemoteDraftModelGroup = vi.fn();
+        const patchDraft = vi.fn();
+        const edit = vi.fn(() => {
+          const props = runInNewContext(executable('pluginEnginesProps'), {
+            pluginEnginesAllowed: false,
+            controlledPluginEnginesAllowed: true,
+            effectiveDeviceLinkDeviceId: 'host',
+            pluginEngineList: [],
+            pluginEngineDevices: [],
+            pluginEngineChoices: [syntheticPluginEngine.engine],
+            activePluginEngine: null,
+            draft: { pluginEngine: null, agentDeviceId: null },
+            pinnedRemotePluginEngine: null,
+            dlPluginEngine: kind === 'selectPluginEngineEffort'
+              ? { providerId: 'acp-plugin:agy-plugin:agy', modelId: 'gemini-3-pro', effort: 'medium' }
+              : null,
+            savedPluginEngineSelection: draftEffort.savedPluginEngineSelection,
+            readPluginEngineCatalogues: vi.fn(),
+            setAlternateModel: vi.fn(),
+            forgetRemoteAlternateDraftModel: vi.fn(),
+            forgetRemoteDraftDefaults: vi.fn(),
+            window: { electronAPI: { deviceLink: { invoke: vi.fn(async () => ({})) } } },
+            rebaseDraftFromStorage: () => ({ agentDeviceId: null }),
+            patchDraft,
+            getDraftPermissionPreference: () => 'default',
+            isPluginEnginePermissionModeId: () => true,
+            setDlSel: vi.fn(),
+            dlSeedKeyRef: { current: null },
+            dlSeedCapabilitiesRef: { current: null },
+            dlRuntimeTouchedRef: { current: false },
+            dlExplicitChoiceRef: { current: false },
+            setRemoteDraftPluginEngine,
+            setRemoteDraftModelGroup,
+            remoteDraftPermissionForDevice: null,
+            remoteDraftPermissionRef: { current: null },
+            localModelGroupsRef: { current: { allowed: false, config: { routes: [], sourceRoutes: [] } } },
+            resolveDraftPluginSourceRoute,
+            rememberLocalWorkdirModelChoice: vi.fn(),
+            clearPendingLocalWorkdirModelRestore: vi.fn(),
+            activeRestoredWorkdir: null,
+            setRestoredWorkdirModel: vi.fn(),
+            markDraftSelectionEdited,
+            NEW_MAKER_DRAFT_KEY: key,
+            dataOwnerGeneration: 1,
+            catalogDeviceId: 'host',
+          })();
+          if (kind === 'selectPluginEngine') {
+            props.onSelect({ providerId: 'acp-plugin:agy-plugin:agy', modelId: 'gemini-3-pro' });
+          } else {
+            props.onSelectEffort({ providerId: 'acp-plugin:agy-plugin:agy', modelId: 'gemini-3-pro', effort: 'high' });
+          }
+        });
+        const result = await submit({ entry: 'goal', deviceId: 'host', composerKey: key, leaveDuringGoal: 'create', onRemoteGoal: edit });
+        expect(result.errors).toEqual([]);
+        expect(edit).toHaveBeenCalledOnce();
+        expect(setRemoteDraftPluginEngine).toHaveBeenCalledOnce();
+        expect(patchDraft).not.toHaveBeenCalled();
+        expect(result.clearDraft).not.toHaveBeenCalled();
+        expect(result.environment.resetDraftWorkspaceAfterSend).not.toHaveBeenCalled();
+        expect(getComposerDraft(key)).toEqual({ text, attachments: [] });
+      } finally {
+        vi.stubGlobal('window', {});
+        clearDraftAndNotify(key);
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+  it.each(['onSelect', 'onAttach'] as const)(
+    'preserves a reopened remote draft after model group %s during Goal acceptance',
+    async kind => {
+      const key = newMakerDraftKeyForDevice('host');
+      const text = plainTextToTiptapDoc('hello goal');
+      vi.stubGlobal('window', {});
+      try {
+        saveDraft(key, { text, attachments: [] });
+        const setRemoteDraftModelGroup = vi.fn();
+        const remoteInvoke = vi.fn(async () => ({}));
+        const edit = vi.fn(() => {
+          const props = runInNewContext(executable('modelGroupsProps'), {
+            modelGroupsAllowed: true,
+            modelGroupsConfig: { routes: [], sourceRoutes: [] },
+            effectiveDisplayModelGroup: { type: 'route', id: 'g1' },
+            navigate: vi.fn(),
+            isDeviceLinkDraft: true,
+            effectiveDeviceLinkDeviceId: 'host',
+            effectiveRemoteHostId: null,
+            modelGroupDevices: [],
+            setAlternateModel: vi.fn(),
+            forgetRemoteAlternateDraftModel: vi.fn(),
+            forgetRemoteDraftDefaults: vi.fn(),
+            sanitizeLocalCustomModelGroupSelection: (raw: unknown) => raw,
+            window: { electronAPI: { deviceLink: { invoke: remoteInvoke } } },
+            dlRuntimeTouchedRef: { current: false },
+            setRemoteDraftPluginEngine: vi.fn(),
+            setRemoteDraftModelGroup,
+            attachAlternateModelGroup: vi.fn(() => false),
+            routeTaskEffortKey: 'host\ng1',
+            routeTaskEffortValue: null,
+            setRouteTaskEffort: vi.fn(),
+            getDraft: () => ({ sourcePinned: false, remoteTargetSourcePinned: false }),
+            patchDraft: vi.fn(),
+            pluginEngineChoices: [],
+            rebaseDraftFromStorage: draftStore.rebaseDraftFromStorage,
+            sourcePinnedForRouting: false,
+            unresolvedDraftPluginEngine: false,
+            rememberLocalWorkdirModelChoice: vi.fn(),
+            clearPendingLocalWorkdirModelRestore: vi.fn(),
+            markDraftSelectionEdited,
+            NEW_MAKER_DRAFT_KEY: key,
+            dataOwnerGeneration: 1,
+            catalogDeviceId: 'host',
+            sshCodexDraftHostId: null,
+          })();
+          const selection = { type: 'route' as const, id: 'g1' };
+          if (kind === 'onSelect') props.onSelect(selection);
+          else props.onAttach(selection);
+        });
+        const result = await submit({ entry: 'goal', deviceId: 'host', composerKey: key, leaveDuringGoal: 'create', onRemoteGoal: edit });
+        expect(result.errors).toEqual([]);
+        expect(edit).toHaveBeenCalledOnce();
+        expect(setRemoteDraftModelGroup).toHaveBeenCalledOnce();
+        expect(result.clearDraft).not.toHaveBeenCalled();
+        expect(result.environment.resetDraftWorkspaceAfterSend).not.toHaveBeenCalled();
+        expect(getComposerDraft(key)).toEqual({ text, attachments: [] });
+      } finally {
+        vi.stubGlobal('window', {});
+        clearDraftAndNotify(key);
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+  it.each(['local', 'remote'] as const)(
+    'preserves a reopened %s draft after a task-effort edit during Goal acceptance',
+    async scope => {
+      const key = scope === 'remote' ? newMakerDraftKeyForDevice('host') : newMakerDraftKeyForDevice(null);
+      const text = plainTextToTiptapDoc('hello goal');
+      vi.stubGlobal('window', {});
+      try {
+        saveDraft(key, { text, attachments: [] });
+        const setRouteTaskEffort = vi.fn();
+        const edit = vi.fn(() => {
+          const props = runInNewContext(executable('modelGroupsProps'), {
+            modelGroupsAllowed: true,
+            modelGroupsConfig: { routes: [], sourceRoutes: [] },
+            effectiveDisplayModelGroup: { type: 'route', id: 'g1' },
+            navigate: vi.fn(),
+            isDeviceLinkDraft: scope === 'remote',
+            effectiveDeviceLinkDeviceId: scope === 'remote' ? 'host' : undefined,
+            effectiveRemoteHostId: null,
+            modelGroupDevices: [],
+            setAlternateModel: vi.fn(),
+            forgetRemoteAlternateDraftModel: vi.fn(),
+            forgetRemoteDraftDefaults: vi.fn(),
+            sanitizeLocalCustomModelGroupSelection: (raw: unknown) => raw,
+            window: { electronAPI: { deviceLink: { invoke: vi.fn(async () => ({})) } } },
+            dlRuntimeTouchedRef: { current: false },
+            setRemoteDraftPluginEngine: vi.fn(),
+            setRemoteDraftModelGroup: vi.fn(),
+            attachAlternateModelGroup: vi.fn(() => false),
+            routeTaskEffortKey: `${scope === 'remote' ? 'host' : ''}\ng1`,
+            routeTaskEffortValue: 'medium',
+            setRouteTaskEffort,
+            getDraft: () => ({ sourcePinned: false, remoteTargetSourcePinned: false }),
+            patchDraft: vi.fn(),
+            pluginEngineChoices: [],
+            rebaseDraftFromStorage: draftStore.rebaseDraftFromStorage,
+            sourcePinnedForRouting: false,
+            unresolvedDraftPluginEngine: false,
+            rememberLocalWorkdirModelChoice: vi.fn(),
+            clearPendingLocalWorkdirModelRestore: vi.fn(),
+            markDraftSelectionEdited,
+            NEW_MAKER_DRAFT_KEY: key,
+            dataOwnerGeneration: 1,
+            catalogDeviceId: scope === 'remote' ? 'host' : undefined,
+            sshCodexDraftHostId: null,
+          })();
+          props.taskEffort.onChange('high');
+        });
+        const result = scope === 'remote'
+          ? await submit({ entry: 'goal', deviceId: 'host', composerKey: key, leaveDuringGoal: 'create', onRemoteGoal: edit })
+          : await submit({ entry: 'goal', composerKey: key, leaveDuringGoal: 'accept', onGoalAccept: edit });
+        expect(result.errors).toEqual([]);
+        expect(edit).toHaveBeenCalledOnce();
+        expect(setRouteTaskEffort).toHaveBeenCalledWith({ key: `${scope === 'remote' ? 'host' : ''}\ng1`, effort: 'high' });
+        expect(result.clearDraft).not.toHaveBeenCalled();
+        expect(result.environment.resetDraftWorkspaceAfterSend).not.toHaveBeenCalled();
+        expect(getComposerDraft(key)).toEqual({ text, attachments: [] });
+      } finally {
+        vi.stubGlobal('window', {});
+        clearDraftAndNotify(key);
+        vi.unstubAllGlobals();
+      }
+    },
+  );
   it.each([{ model: 'other-model' }, { effort: 'high' }] as const)('preserves alternate edits %j during off-page Goal acceptance', async patch => {
     const original: AlternateDraftModel = {
       ownerGeneration: 1, pageKey: 'draft', vendor: 'pi', fast: false, favoriteUid: null,
@@ -4820,6 +5150,9 @@ describe('plugin engine draft collaboration', () => {
       consumePendingRemoteCollab: enable, sessionsStore: { refreshInBackground: vi.fn() },
       revealOrcaWorkersTab: async () => undefined, log: { warn: vi.fn(), error: errors },
       deliverRecoverableHandoff: async (_id: string, deliver: () => Promise<boolean>) => deliver(),
+      createRecoveredRemoteOptimisticFailureHandler: vi.fn(() => vi.fn()),
+      remoteProjectsStore,
+      flushComposerDraft: vi.fn(),
       sendMessage: send, dispatchDeferredUiAssignment: async () => undefined,
       readSendFollowCancelGeneration: () => 0, requestFollowLatest: vi.fn(),
       restoreRemoteOptimisticDraft: vi.fn(), plainTextToTiptapDoc, rebaseInlineRangesAfterSlashCommandRewrite,
@@ -4841,6 +5174,197 @@ describe('plugin engine draft collaboration', () => {
     expect(send.mock.calls[0].slice(0, 5)).toEqual([message, syntheticPluginEngine.modelId,
       syntheticPluginEngine.effort, 'default', '/fixture/repo']);
     expect(enable.mock.invocationCallOrder[0]).toBeLessThan(send.mock.invocationCallOrder[0]);
+  });
+
+  it('flushes draft, preserves attachments, and consumes recoverable handoff when local team pending send is rejected', async () => {
+    const sessionId = 'local-team-rejected-handoff';
+    const croppedFile: AttachedFile = {
+      id: 'crop-handoff-1',
+      name: 'secret.png',
+      path: '/tmp/secret.png',
+      ext: '.png',
+      size: 120,
+      category: 'image',
+      mimeType: 'image/png',
+      annotationStrokes: [
+        { kind: 'rect', points: [{ x: 0.4, y: 0.4 }, { x: 0.5, y: 0.6 }] },
+        { kind: 'crop', points: [{ x: 0.3, y: 0.2 }, { x: 0.7, y: 0.8 }] },
+      ],
+    };
+    const pending = {
+      text: 'inspect cropped area',
+      files: [croppedFile],
+      createdAt: 1730000000000,
+      newTaskTeam: { hostDeviceId: null, members: [], draft: { members: [] } },
+    };
+    const finished = Promise.withResolvers<void>();
+    const flushComposerDraft = vi.fn();
+    const restoreRemoteOptimisticDraft = vi.fn();
+    const deliverRecoverableHandoff = vi.fn(
+      async (_id: string, deliver: () => Promise<boolean> | boolean) => deliver(),
+    );
+    const restoreRecoverableHandoff = vi.fn();
+    const releaseLeadInput = vi.fn();
+    const send = vi.fn(async () => false);
+    const errors = vi.fn();
+    const env = {
+      sessionId,
+      session: {
+        id: sessionId,
+        agentKind: 'codex',
+        workingDir: '/fixture/repo',
+        model: 'gpt-5.4',
+        effort: 'medium',
+        permissionMode: 'default',
+      },
+      awaitingCreation: false,
+      creationPreview: null,
+      historyLoaded: true,
+      pendingConsumedRef: { current: false },
+      consumePending: () => pending,
+      getDataOwnerGeneration: () => 1,
+      isDataOwnerGenerationCurrent: () => true,
+      worktreeCreationStore,
+      restoreRecoverableHandoff,
+      setRemoteHandoffPreparing: (preparing: boolean) => { if (!preparing) finished.resolve(); },
+      startNewTaskTeam: vi.fn(async () => ({ workerSessionId: 'worker-1' })),
+      orcaTeamEnableRuns: {
+        captureLeadInputAcceptance: () => vi.fn(),
+        captureLeadInputRejection: () => releaseLeadInput,
+      },
+      revealOrcaWorkersTab: async () => undefined,
+      log: { warn: vi.fn(), error: errors },
+      deliverRecoverableHandoff,
+      createRecoveredRemoteOptimisticFailureHandler: vi.fn(() => vi.fn()),
+      remoteProjectsStore,
+      flushComposerDraft,
+      restoreRemoteOptimisticDraft,
+      plainTextToTiptapDoc,
+      rebaseInlineRangesAfterSlashCommandRewrite,
+      sendMessage: send,
+      dispatchDeferredUiAssignment: vi.fn(),
+      readSendFollowCancelGeneration: () => 0,
+      requestFollowLatest: vi.fn(),
+      PI_RUNTIME_SKILL_RETRY_DELAYS_MS: [],
+      dbToMakerAgentKind,
+      remoteDeviceId: null,
+      window: { electronAPI: {} },
+      CINDY_MAKE_ENABLED: true,
+      allCommandsRef: { current: [] },
+      allCommandsSessionIdRef: { current: sessionId },
+      getHelpCommandsSnapshot: async () => [],
+      reconcilePiRuntimeCommandForDispatch,
+      reconcilePiRuntimeCommandForSessionDispatch,
+      rewriteAgentSkillInvocationForDispatch,
+      t: (key: string) => key,
+      toast: { error: errors },
+    };
+    const context = {
+      ...env,
+      maybeDispatchDesktopSlashCommand: runInNewContext(sessionExecutable('dispatch'), env),
+    };
+    runInNewContext(sessionExecutable('pending'), context)();
+    await finished.promise;
+
+    expect(errors).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledOnce();
+    expect(flushComposerDraft).toHaveBeenCalledExactlyOnceWith(sessionId);
+    expect(restoreRemoteOptimisticDraft).toHaveBeenCalledExactlyOnceWith(
+      sessionId,
+      expect.objectContaining({
+        clientId: `pending-handoff:${pending.createdAt}`,
+        attachments: [croppedFile],
+      }),
+    );
+    expect(flushComposerDraft.mock.invocationCallOrder[0]).toBeLessThan(
+      restoreRemoteOptimisticDraft.mock.invocationCallOrder[0],
+    );
+    expect(deliverRecoverableHandoff).toHaveBeenCalledTimes(2);
+    expect(await deliverRecoverableHandoff.mock.results[1]!.value).toBe(true);
+  });
+
+  it('defers remote non-team collaboration assignment until onRemoteAccepted fires', async () => {
+    const sessionId = 'remote-collab-defer-assignment';
+    const deferredUiAssignment = {
+      workerSessionId: 'worker-remote-1',
+      initialTask: 'Inspect remote output',
+      snapshotBeforeMs: 1_000,
+      deviceId: 'task-computer',
+    };
+    const pending = {
+      text: 'check cropped image',
+      files: [],
+      createdAt: 1730000000001,
+      remoteCollab: {
+        deviceId: 'task-computer',
+        options: { workerAgent: 'codex', deferDelegateTask: true, delegateTask: 'Inspect remote output' },
+      },
+    };
+    const finished = Promise.withResolvers<void>();
+    const dispatchDeferredUiAssignment = vi.fn(async () => undefined);
+    const send = vi.fn(async (..._args: unknown[]) => true);
+    const errors = vi.fn();
+    const env = {
+      sessionId,
+      session: {
+        id: sessionId,
+        agentKind: 'codex',
+        workingDir: '/fixture/repo',
+        model: 'gpt-5.4',
+        effort: 'medium',
+        permissionMode: 'default',
+      },
+      awaitingCreation: false,
+      creationPreview: null,
+      historyLoaded: true,
+      pendingConsumedRef: { current: false },
+      consumePending: () => pending,
+      getDataOwnerGeneration: () => 1,
+      isDataOwnerGenerationCurrent: () => true,
+      setRemoteHandoffPreparing: (preparing: boolean) => { if (!preparing) finished.resolve(); },
+      consumePendingRemoteCollab: vi.fn(async () => ({ ok: true, deferredUiAssignment })),
+      sessionsStore: { refreshInBackground: vi.fn() },
+      revealOrcaWorkersTab: async () => undefined,
+      log: { warn: vi.fn(), error: errors },
+      deliverRecoverableHandoff: async (_id: string, deliver: () => Promise<boolean>) => deliver(),
+      createRecoveredRemoteOptimisticFailureHandler: vi.fn(() => vi.fn()),
+      remoteProjectsStore,
+      flushComposerDraft: vi.fn(),
+      restoreRemoteOptimisticDraft: vi.fn(),
+      plainTextToTiptapDoc,
+      rebaseInlineRangesAfterSlashCommandRewrite,
+      sendMessage: send,
+      dispatchDeferredUiAssignment,
+      readSendFollowCancelGeneration: () => 0,
+      requestFollowLatest: vi.fn(),
+      PI_RUNTIME_SKILL_RETRY_DELAYS_MS: [],
+      dbToMakerAgentKind,
+      remoteDeviceId: 'task-computer',
+      window: { electronAPI: {} },
+      CINDY_MAKE_ENABLED: true,
+      allCommandsRef: { current: [] },
+      allCommandsSessionIdRef: { current: sessionId },
+      getHelpCommandsSnapshot: async () => [],
+      reconcilePiRuntimeCommandForDispatch,
+      reconcilePiRuntimeCommandForSessionDispatch,
+      rewriteAgentSkillInvocationForDispatch,
+      t: (key: string) => key,
+      toast: { error: errors },
+    };
+    const context = {
+      ...env,
+      maybeDispatchDesktopSlashCommand: runInNewContext(sessionExecutable('dispatch'), env),
+    };
+    runInNewContext(sessionExecutable('pending'), context)();
+    await finished.promise;
+
+    expect(errors).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledOnce();
+    expect(dispatchDeferredUiAssignment).not.toHaveBeenCalled();
+    const sendOpts = send.mock.calls[0]?.[7] as { onRemoteAccepted?: () => void } | undefined;
+    expect(typeof sendOpts?.onRemoteAccepted).toBe('function');
+    sendOpts?.onRemoteAccepted?.();
+    expect(dispatchDeferredUiAssignment).toHaveBeenCalledExactlyOnceWith(sessionId, deferredUiAssignment);
   });
   it('exposes the existing collaboration control for an eligible plugin engine', () => {
     const patchCollab = vi.fn();
@@ -5394,6 +5918,10 @@ describe('controlled-computer plugin engine submission', () => {
       clearPendingLocalWorkdirModelRestore: vi.fn(),
       activeRestoredWorkdir: null,
       setRestoredWorkdirModel: vi.fn(),
+      markDraftSelectionEdited: vi.fn(),
+      NEW_MAKER_DRAFT_KEY: 'fixture',
+      dataOwnerGeneration: 1,
+      catalogDeviceId: 'task-b',
     });
     const controlledProps = buildControlledProps();
     expect(controlledProps.active).toEqual(remoteSel.selection);
@@ -5854,6 +6382,11 @@ describe('controlled-computer plugin engine submission', () => {
             isDraftSourcePinned: store.isDraftSourcePinned,
           }),
           unresolvedDraftPluginEngine: false,
+          markDraftSelectionEdited: vi.fn(),
+          NEW_MAKER_DRAFT_KEY: 'fixture',
+          dataOwnerGeneration: 1,
+          sshCodexDraftHostId: null,
+          catalogDeviceId: undefined,
         })();
         return { pluginEngines, modelGroups };
       };
@@ -6125,6 +6658,8 @@ describe('per-workdir model memory end-to-end linkage', () => {
         setRouteTaskEffort: vi.fn(), setAlternateModel: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
         setRemoteDraftPluginEngine: vi.fn(), patchDraft: vi.fn(),
         rememberLocalWorkdirModelChoice, clearPendingLocalWorkdirModelRestore,
+        markDraftSelectionEdited: vi.fn(), NEW_MAKER_DRAFT_KEY: 'fixture',
+        dataOwnerGeneration: 1, sshCodexDraftHostId: null, catalogDeviceId: undefined,
       })();
       props.onSelect(group);
       expect(workdirModelMemory.getWorkdirModelChoice(workingDir, { remoteHostId })).toEqual({
@@ -6281,6 +6816,8 @@ describe('per-workdir model memory end-to-end linkage', () => {
           unresolvedDraftPluginEngine: false,
           rememberLocalWorkdirModelChoice,
           clearPendingLocalWorkdirModelRestore,
+          markDraftSelectionEdited: vi.fn(), NEW_MAKER_DRAFT_KEY: 'fixture',
+          dataOwnerGeneration: 1, sshCodexDraftHostId: null, catalogDeviceId: undefined,
         })();
 
       buildPluginProps().onSelect({ providerId: engine.providerId, modelId: 'gemini-3-pro', effort: 'medium' });
