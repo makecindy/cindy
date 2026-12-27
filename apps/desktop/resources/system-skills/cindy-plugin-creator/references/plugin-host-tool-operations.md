@@ -39,6 +39,24 @@ await cindy.host.call('cindy_helper', 'set_provider_share_model_access', {
 `{action:'set',setting:'shareVisibility',value:{quota?,usage?}}` 修改；供应商没有 Fast 开关时返回
 `UNSUPPORTED_CAPABILITY`。返回给插件的组视图与候选沿用 `get_provider_group` 的投影，不含订阅账号身份。
 
+### 读取菜单栏供应商额度
+
+声明 `agent.hostTools: ["usage"]` 并获安装批准后，调用 `get_provider_account_usage` 读取与目标电脑菜单栏同源的额度。省略 `providerId` 会列出可见的本机来源，也可用返回的 `providerId` 筛选某个供应商。支持 Kimi Code 等供应商和声明了 `reportsUsage` 的插件引擎。
+
+```js
+const result = await cindy.host.call('cindy_helper', 'get_provider_account_usage', {
+  providerId: selectedProviderId
+});
+```
+
+默认读取执行插件的电脑。传入 `device` 可查询同账号已授权的另一台电脑；离线、权限撤销或版本不支持时返回错误。分享来源的任务额度请用 [`get_session_quota`](plugin-host-tools.md#读取任务额度)。
+
+成功回执的文本 JSON 中，`accounts` 每项包含 `providerId`、`status`、`windows`、`balances` 和 `updatedAtMs`。
+窗口的 `usedPercent` 是已用百分比，`resetsAtMs` 和账号的 `updatedAtMs` 是 Unix 毫秒。插件引擎提供适用模型时，`windows[].models` 列出对应的模型 ID，可区分同名窗口。
+货币余额使用 `{ currency, amount }`，零是有效读数。缺失值表示未知。账号状态为 `available`、`unlimited`、`stale` 或 `unavailable`。即使 `accounts` 为空，也要检查顶层 `status` 以区分过期和无读数。
+供应商报告积分或剩余请求次数时，可从 `quotaBalances[]` 读取 `unit`、`remaining`、`total` 和 `resetsAtMs`。有些额度还带有 `expiresAtMs`。例如 Copilot 剩余 0 次高级请求时，`unit` 为 `premiumRequests`、`remaining` 为 0。供应商未报告百分比时，`windows` 可以为空。不限量账号的 `unlimitedResetsAtMs` 可用于显示已知的周期重置时间。以上时间均为 Unix 毫秒，旧版宿主可能省略这些字段。
+Codex 账号的 `updatedAtMs` 取返回窗口和 credits 中最新的已知观测时间；任一返回读数的已知观测时间过期时，账号状态为 `stale`。
+
 ### 读取订阅用量
 
 声明 `"agent": { "hostTools": ["usage"] }`，安装或扩权更新获准后调用：

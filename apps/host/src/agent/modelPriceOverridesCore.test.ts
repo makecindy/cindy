@@ -43,6 +43,7 @@ async function fixture(t: TestContext) {
         manifest: { schemaVersion: 3, id: 'prices', name: 'Prices', version: '1.0.0', kind: 'chip', entry: 'main.js',
           agent: { hostTools: groups } } } as unknown as InstalledGhost;
       const service = createHostToolService({
+        readProviderAccountUsage: async () => ({ status: 'unavailable', accounts: [] }),
         profileDir, ownerId, current: () => activeOwnerScopeKey() === scope && !isAppSessionBoundaryPending(),
         owner: getActiveDataOwnerPushStamp, getGhost: () => ghost, getSession: () => undefined, confirmations, t: key => key,
       });

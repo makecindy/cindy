@@ -185,6 +185,7 @@ test('a plugin stop without a call origin never exempts a task whose card is bus
   const stops: unknown[] = [];
   const confirmations = createHostConfirmations({ current: () => true });
   const tools = createHostToolService({
+    readProviderAccountUsage: async () => ({ status: 'unavailable', accounts: [] }),
     profileDir: '/fixture', ownerId: 'card-user', current: () => true, owner: getActiveDataOwnerPushStamp,
     getGhost: () => ({ ...ghost, manifest: { ...ghost.manifest, agent: { hostTools: ['scheduler'] } } }),
     getSession: () => undefined, confirmations, t: key => key,

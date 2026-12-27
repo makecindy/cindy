@@ -5,7 +5,7 @@ import { DeviceLinkError, type InvokeResultPayload } from '@cindy/device-link';
 import type { Schedule, ScriptCapability } from '@cindy/maker-scheduler';
 import { SchedulerScriptCapabilityBroker } from '../../../desktop/src/main/scheduler-host/script-capability-broker.js';
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.js';
-import { SUBSCRIPTION_ACCOUNTS_CHANNEL } from '../../../desktop/src/shared/subscriptionAccounts.js';
+import { PROVIDER_ACCOUNT_USAGE_CHANNEL, SUBSCRIPTION_ACCOUNTS_CHANNEL } from '../../../desktop/src/shared/subscriptionAccounts.js';
 import { createHostScriptSubscriptionUsage, type HostScriptUsageLink } from './hostScriptSubscriptionUsageCore.ts';
 
 const SCHEDULE = { id: 'schedule-1', name: 'usage digest', workingDir: '' } as Schedule;
@@ -86,7 +86,7 @@ function fixture() {
   });
   const call = (method: string, params: Record<string, unknown> = {}, granted: ScriptCapability[] = ['usage.read']) =>
     broker.call({ method, params }, new Set(granted), { schedule: SCHEDULE, runId: 'run-1' });
-  return { state, log, sent, call, link, replaceLink: (next: HostScriptUsageLink | null) => { currentLink = next; } };
+  return { state, log, sent, call, link, usage, replaceLink: (next: HostScriptUsageLink | null) => { currentLink = next; } };
 }
 
 function code(expected: string) {
@@ -160,6 +160,14 @@ test('a remote read goes to the same-account computer over the subscription chan
   assert.deepEqual(f.sent, [{ peer: 'desk-2', channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
     args: [{ action: 'usage', providerId: 'anthropic' }], noResultCache: true }]);
   assert.deepEqual(f.log, ['capture:desk-2:true', 'capture:desk-2:true', 'capture:desk-2:true']);
+});
+
+test('the Host script subscription port rejects the provider account channel before dispatch', async () => {
+  const f = fixture();
+  assert.ok(f.usage.remoteUsage);
+  await assert.rejects(f.usage.remoteUsage('desk-2', PROVIDER_ACCOUNT_USAGE_CHANNEL, {}, f.usage.captureScope()), code('CHANNEL_NOT_ALLOWED'));
+  assert.deepEqual(f.sent, []);
+  assert.deepEqual(f.log, []);
 });
 
 test('offline, older and unauthorized computers map to the public remote errors', async () => {

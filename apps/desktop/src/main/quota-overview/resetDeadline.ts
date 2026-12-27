@@ -7,7 +7,11 @@ export interface QuotaResetReads {
 }
 
 function resetTimes(source: MenubarSourceInput): readonly (number | null)[] {
-  if (source.kind === 'subscription' && !source.shared) return source.windows.map((window) => window.resetsAtMs);
+  if (source.kind === 'subscription' && !source.shared) return [
+    ...source.windows.map(window => window.resetsAtMs),
+    ...(source.quotaFacts?.balances ?? []).map(balance => balance.resetsAt),
+    source.quotaFacts?.unlimitedResetsAtMs ?? null,
+  ];
   if (source.kind === 'balance' && source.quota) return [source.quota.resetsAtMs];
   return [];
 }
@@ -34,10 +38,10 @@ export function nextResetDeadlineMs(sources: readonly MenubarSourceInput[], nowM
     if (earliest === null || ms < earliest) earliest = ms;
   };
   for (const source of sources) {
+    for (const atMs of resetTimes(source)) consider(atMs);
     if (source.kind === 'subscription' && !source.shared) {
-      for (const window of source.windows) consider(window.resetsAtMs ?? window.expiresAtMs);
-    } else {
-      for (const atMs of resetTimes(source)) consider(atMs);
+      for (const window of source.windows) consider(window.expiresAtMs);
+      for (const balance of source.quotaFacts?.balances ?? []) consider(balance.expiresAt);
     }
   }
   return earliest;

@@ -34,6 +34,7 @@ import {
 } from '../../../desktop/src/main/subscription-accounts/store.ts';
 import { createSubscriptionProvider, writeSubscriptionAccountName } from '../../../desktop/src/main/subscription-accounts/placement.ts';
 import { bindNativeProviderAuth, unbindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.ts';
+import { readHostProviderAccountUsage } from '../provider-account-usage.ts';
 import { readPluginEnginePoolSnapshot, readPluginEnginePoolView, readPluginEngineSessionAccountSnapshot } from '../../../desktop/src/main/plugin-engine-accounts/runtime.ts';
 import { readHostModelGroupTaskAccount } from '../agent/model-groups.ts';
 import { configurePluginHarnessRegistry, reconcilePluginHarnesses } from '../../../desktop/src/main/cindy-brain/pluginHarnesses.ts';
@@ -384,6 +385,10 @@ test('plugin pool and bound session reads never start account or quota probes', 
   assert.deepEqual(probes, [], 'a published engine must not receive status or usage calls');
   assert.equal(pool.pluginEngine.statusReadOnly, true);
   assert.equal(pool.accounts[0].status, 'unavailable');
+  const readQuota = () => readHostProviderAccountUsage(async () => [], null, assert.fail, providerId);
+  assert.deepEqual(await readQuota(), { status: 'unavailable', accounts: [] });
+  assert.equal(probes.some(probe => probe === 'accountStatus' || probe === 'usage'), false);
+  probes.length = 0;
   assert.equal(fs.existsSync(ownerScopedUserDataPath('plugin-engine-accounts.json')), false);
 
   const secondId = newPluginEngineAccountId();
@@ -409,6 +414,12 @@ test('plugin pool and bound session reads never start account or quota probes', 
   await readPluginEnginePoolView(providerId);
   const cachedAt = Date.now();
   const confirmed = h.fingerprint();
+  probes.length = 0;
+  const warmQuota = await readQuota();
+  assert.equal(warmQuota.status, 'available');
+  assert.equal(warmQuota.accounts[0].windows[0].usedPercent, 100);
+  assert.equal(JSON.stringify(warmQuota).includes('@example.test'), false);
+  assert.equal(probes.some(probe => probe === 'accountStatus' || probe === 'usage'), false);
   probes.length = 0;
   const cached = await h.invokeSubscription({ action: 'read', providerId, retryStatus: 'default' });
   assert.equal(cached.accounts[0].status, 'ready');

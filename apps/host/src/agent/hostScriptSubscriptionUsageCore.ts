@@ -88,7 +88,8 @@ export function createHostScriptSubscriptionUsage(ports: HostScriptUsagePorts): 
       if (!accounts) throw new Error('SUBSCRIPTION_USAGE_UNAVAILABLE');
       return { scope: 'local', accounts };
     },
-    async remoteUsage(deviceId, payload, guard) {
+    async remoteUsage(deviceId, channel, payload, guard) {
+      if (channel !== SUBSCRIPTION_ACCOUNTS_CHANNEL) throw new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'Host scripts only support subscription usage reads');
       const link = ports.link();
       if (!link) throw new DeviceLinkError('NOT_CONNECTED', 'Host Device Link is unavailable');
       const access = link.captureRemoteAgentAccess(deviceId, true);
@@ -96,7 +97,7 @@ export function createHostScriptSubscriptionUsage(ports: HostScriptUsagePorts): 
       const sameLink = () => {
         if (ports.link() !== link) throwIpcError('PERMISSION_DENIED', 'Host Device Link changed during the usage read');
       };
-      const response = await link.invokeRemoteAgent(deviceId, SUBSCRIPTION_ACCOUNTS_CHANNEL, [payload], {
+      const response = await link.invokeRemoteAgent(deviceId, channel, [payload], {
         noResultCache: true,
         beforeDispatch: () => {
           guard();

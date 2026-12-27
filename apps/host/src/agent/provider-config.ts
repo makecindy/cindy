@@ -11,7 +11,11 @@ import { customProviderHeaderStorageKey, customProviderSecretStorageKey, provide
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { dataOwnerStorageKey } from '../../../desktop/src/main/dataOwnerPath.js';
-import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
+import { activeOwnerScopeKey, getActiveAppSession, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
+import {
+  setAccountUsageFetch, setAccountUsageKeyReader, setAccountUsageOAuthReader,
+  setAccountUsageOwnerStampReader, setAccountUsageProviderReader, setCopilotUsageCredentialReader,
+} from '../../../desktop/src/main/maker-host/provider-account-usage.js';
 import { createProviderService } from '../../../desktop/src/main/maker-host/provider-service.js';
 import { hasCustomProviderCredential } from '../../../desktop/src/main/maker-host/provider-connection-state.js';
 import { withoutProviderHeaderCredentials } from '../../../desktop/src/main/maker-host/provider-public-view.js';
@@ -104,6 +108,16 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
   const check = () => {
     if (!isCurrent()) throw new ProviderConfigOwnerChangedError();
   };
+  const profileHeld = () => options.isProfileHeld?.() === true;
+  const refuseWhenHeld = (): void => { if (profileHeld()) throw new CustomProviderMigrationHeldError(); };
+  const holdGeneration = () => options.profileHoldGeneration?.() ?? 0;
+  const captureProfileGuard = (): (() => void) => {
+    const generationAtStart = holdGeneration();
+    return () => {
+      check();
+      if (profileHeld() || holdGeneration() !== generationAtStart) throw new CustomProviderMigrationHeldError();
+    };
+  };
   const key = (logical: string) => { check(); return prefix + logical; };
   const readStrict = (logical: string): string | null => {
     let encrypted: string;
@@ -126,7 +140,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
   const heldLogins = { isProfileHeld: () => options.isProfileHeld?.() === true, holdGeneration: () => options.profileHoldGeneration?.() ?? 0,
     outboundFetch: hostOutbound.outboundFetch, openExternal: options.openExternal };
   bindHostCodexUsageHolds(heldLogins);
-  const oauth = createHeldGenericOAuth({ ...heldLogins, storage: oauthStorage });
+  const oauth = createHeldGenericOAuth({ ...heldLogins, storage: oauthStorage, captureRefreshGuard: captureProfileGuard });
   const grokStorage: GuardedOAuthStorage = {
     read: id => (id === 'xai' ? builtinStore.get(id) : oauthStorage.read(id)),
     readStrict: id => (id === 'xai' ? builtinStore.get(id) : oauthStorage.readStrict(id)),
@@ -140,16 +154,6 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     readStatus: holdClaudeStatusProbe(readClaudeCliLoginStatusBySpawn, () => options.isProfileHeld?.() === true),
   });
   const codexAccounts = createHostCodexAccounts(options, { owner, check, closed: () => closed });
-  const profileHeld = () => options.isProfileHeld?.() === true;
-  const refuseWhenHeld = (): void => { if (profileHeld()) throw new CustomProviderMigrationHeldError(); };
-  const holdGeneration = () => options.profileHoldGeneration?.() ?? 0;
-  const captureMigrationGuard = (): (() => void) => {
-    const generationAtStart = holdGeneration();
-    return () => {
-      check();
-      if (profileHeld() || holdGeneration() !== generationAtStart) throw new CustomProviderMigrationHeldError();
-    };
-  };
   const readForMutation = <T>(logical: string, parse: (plain: string) => T): T | null | typeof UNRECOVERABLE_PROVIDER_CREDENTIAL => {
     let encrypted: string;
     try { encrypted = fs.readFileSync(path.join(options.profileDir, 'safe-storage', `${key(logical)}.enc`), 'utf8'); }
@@ -202,7 +206,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     try {
       const configs = await headers.listCustomProvidersWithSecureHeaders({
         migrate: listOptions.migrate !== false && !profileHeld(),
-        assertWritable: listOptions.assertWritable ?? captureMigrationGuard(),
+        assertWritable: listOptions.assertWritable ?? captureProfileGuard(),
       }); check();
       if (generation !== listGeneration) return configs;
       setCustomProviderConfigs(configs);
@@ -372,6 +376,25 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     },
   };
   setCustomProviderKeyReader(readKey);
+  setAccountUsageOwnerStampReader(() => ({ ...getActiveAppSession(), profileHoldGeneration: holdGeneration() }));
+  setAccountUsageProviderReader(id => isCurrent() && !profileHeld() ? getActiveCatalog().providers.find(provider => provider.id === id) : undefined);
+  setAccountUsageKeyReader(readKey);
+  setAccountUsageFetch((input, init) => {
+    const assertAccessible = captureProfileGuard();
+    assertAccessible();
+    return hostOutbound.outboundFetch(input, init, assertAccessible);
+  });
+  setCopilotUsageCredentialReader(provider => provider.auth.oauth
+    ? oauth.readCopilotUsageCredential(storedCustomProviderId(provider.id), provider.auth.oauth) : null);
+  setAccountUsageOAuthReader(id => oauth.readCachedGenericOAuthAccessToken(storedCustomProviderId(id), undefined), async id => {
+    const assertCurrent = captureProfileGuard();
+    assertCurrent();
+    const descriptor = getActiveCatalog().providers.find(provider => provider.id === id)?.auth.oauth;
+    if (descriptor) {
+      await oauth.refreshGenericOAuthIfNeeded(storedCustomProviderId(id), descriptor);
+      assertCurrent();
+    }
+  });
   setCustomProviderHeaderReader(readHeaders);
   setOAuthTokenReader((id, captureTiming) => {
     check();

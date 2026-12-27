@@ -103,7 +103,7 @@ export interface GenericOAuthLoginOptions {
 
 export { parseModelsListResponse } from "@cindy/model-providers";
 
-export function createGenericOAuthService(ports: { fetchImpl: typeof fetch }) {
+export function createGenericOAuthService(ports: { fetchImpl: typeof fetch; captureRefreshGuard?: () => () => void }) {
 
 
 const log = desktopMakerLogger.child('generic-oauth');
@@ -298,16 +298,23 @@ async function copilotToken(githubToken: string, oauth: OAuthProviderDescriptor,
 async function doRefresh(providerId: string, oauth: OAuthProviderDescriptor): Promise<void> {
   const fresh = readBlob(providerId);
   if (fresh === null || !isExpiringSoon(fresh) || !fresh.refresh_token) return;
+  const assertCommit = ports.captureRefreshGuard?.();
+  assertCommit?.();
+  const commit = (token: TokenResponse) => {
+    if (readBlob(providerId) !== fresh) return;
+    assertCommit?.();
+    const updated = blobFromTokenResponse(token, fresh);
+    if (!writeBlob(providerId, updated, assertCommit)) {
+      log.warn('generic oauth 刷新凭证落盘失败,仅内存态生效', { providerId });
+    }
+    log.info('generic oauth token 刷新成功', { ...credentialTiming(providerId, updated), placeholder: false });
+  };
   const refreshToken = fresh.refresh_token;
   let res: Response;
   try {
     if (providerOAuthContract(oauth) === 'copilot') {
       const tok = await copilotToken(refreshToken, oauth, AbortSignal.timeout(REFRESH_FETCH_TIMEOUT_MS));
-      if (readBlob(providerId) === fresh) {
-        const updated = blobFromTokenResponse(tok, fresh);
-        writeBlob(providerId, updated);
-        log.info('generic oauth token 刷新成功', { ...credentialTiming(providerId, updated), placeholder: false });
-      }
+      commit(tok);
       return;
     }
     const nous = providerOAuthContract(oauth) === 'nous';
@@ -338,13 +345,7 @@ async function doRefresh(providerId: string, oauth: OAuthProviderDescriptor): Pr
   } catch {
     return;
   }
-  if (!tok.access_token) return;
-  if (readBlob(providerId) !== fresh) return;
-  const updated = blobFromTokenResponse(tok, fresh);
-  if (!writeBlob(providerId, updated)) {
-    log.warn('generic oauth 刷新凭证落盘失败,仅内存态生效', { providerId });
-  }
-  log.info('generic oauth token 刷新成功', { ...credentialTiming(providerId, updated), placeholder: false });
+  if (tok.access_token) commit(tok);
 }
 
 function refreshGenericOAuthIfNeeded(

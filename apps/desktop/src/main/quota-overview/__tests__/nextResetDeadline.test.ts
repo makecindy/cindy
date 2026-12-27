@@ -98,4 +98,25 @@ describe('nextResetDeadlineMs', () => {
     ];
     expect(nextResetDeadlineMs(sources, NOW)).toBeNull();
   });
+
+  it('refreshes windowless quota at reset and rebuilds at balance expiry', () => {
+    const copilot: MenubarSourceInput = {
+      kind: 'subscription', id: 'copilot', providerId: 'copilot', family: 'copilot', logoSvg: '', brand: 'Copilot',
+      account: null, plan: null, windows: [], credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: NOW,
+      quotaFacts: { unlimited: true, unlimitedResetsAtMs: NOW + 30_000 },
+    };
+    const plan: MenubarSourceInput = {
+      ...copilot, id: 'plan', providerId: 'plan', family: 'stepfun-plan', quotaFacts: { balances: [
+        { currency: 'credits', remaining: 25, total: 50, resetsAt: NOW + 60_000, expiresAt: NOW + 10_000 },
+        { currency: 'credits', remaining: 0, total: 10, resetsAt: NOW + 40_000 },
+      ] },
+    };
+    const sources = [copilot, plan];
+    expect(nextResetDeadlineMs(sources, NOW)).toBe(NOW + 10_000);
+    expect(quotaResetReads(sources, NOW + 10_000, NOW + 10_000).providers).toEqual(new Set());
+    expect(nextResetDeadlineMs(sources, NOW + 10_000)).toBe(NOW + 30_000);
+    expect(quotaResetReads(sources, NOW + 30_000, NOW + 30_000).providers).toEqual(new Set(['copilot']));
+    expect(nextResetDeadlineMs(sources, NOW + 30_000)).toBe(NOW + 40_000);
+    expect(quotaResetReads(sources, NOW + 40_000, NOW + 40_000).providers).toEqual(new Set(['plan']));
+  });
 });

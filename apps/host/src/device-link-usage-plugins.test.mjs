@@ -6,10 +6,13 @@ import test, { after, before } from 'node:test';
 import WebSocket from 'ws';
 import {
   DeviceLinkClient,
+  DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
   MODEL_FAVORITES_APPLY,
   MODEL_FAVORITES_CHANGED,
   MODEL_FAVORITES_GET,
   PROTOCOL_VERSION,
+  providerShareHostPeer,
+  sharedTaskHostPeer,
 } from '@cindy/device-link';
 import { RICH_ANSWER_CALL_CHANNEL } from '@cindy/maker-shared/rich-answer';
 import { CLAUDE_QUOTA_STATE_READ } from '../../desktop/src/shared/claudeQuotaState.ts';
@@ -22,6 +25,7 @@ import {
   DEFAULT_ACCOUNT_USAGE_SCOPE,
   SUBSCRIPTION_ACCOUNTS_CHANGED,
   SUBSCRIPTION_ACCOUNTS_CHANNEL,
+  PROVIDER_ACCOUNT_USAGE_CHANNEL,
 } from '../../desktop/src/shared/subscriptionAccounts.ts';
 import { configureAppDataDir } from '../../desktop/src/main/userDataPath.ts';
 import { openOwnerDatabase } from '../../desktop/src/main/localDb/startupCore.ts';
@@ -45,10 +49,13 @@ import {
   readStoredAccountUsage,
   writeStoredAccountUsage,
 } from '../../desktop/src/main/usage/accountUsageStorage.ts';
+import { subscriptionPoolSources } from '../../desktop/src/main/menubar/collect.ts';
+import { projectProviderAccountUsage } from '../../desktop/src/main/quota-overview/providerAccountUsage.ts';
 import { decodeUsageDeviceRowsResponse } from '../../desktop/src/main/usage/usageDeviceRows.ts';
 import { createHostEnterpriseQuotaReader } from './agent/enterprise-quota.ts';
 import {
   createHostDefaultClaudeSubscriptionUsagePort,
+  readDefaultSubscriptionPoolView,
   resolveHostPooledCodexAuthEnv,
   resolveHostPooledCodexAuthState,
 } from './device-link-usage-plugins.ts';
@@ -153,6 +160,8 @@ let relay;
 let host;
 let controller;
 const pushes = [];
+const providerQuotaReads = [];
+let onProviderQuotaRead;
 
 const sampleGhost = {
   manifest: {
@@ -269,6 +278,13 @@ before(async () => {
             accountId: providerId?.startsWith('openai-account:') ? 'acct-pooled999999' : 'acct-1234567890',
           };
         },
+      },
+    },
+    subscriptionAccounts: {
+      readProviderAccountUsage: async providerId => {
+        providerQuotaReads.push(providerId);
+        onProviderQuotaRead?.();
+        return { status: 'stale', accounts: [] };
       },
     },
     modelCatalog: {
@@ -507,6 +523,44 @@ test('usage reads, device-rows, codex rate limits/resets, subscription usage, se
   apiKeyPresent = true;
 });
 
+test('provider account quota over Device Link validates the filter and discards a read across an owner change', async () => {
+  const read = (...args) => controller.invoke('host', { channel: PROVIDER_ACCOUNT_USAGE_CHANNEL, args });
+  assert.deepEqual(await read({ providerId: 'acp-plugin:demo:cli' }), { ok: true, result: { status: 'stale', accounts: [] } });
+  const stop = controller.onFrame(frame => {
+    if (frame.kind === 'link-open') controller.sendLinkAccept(frame.src, frame.id, {
+      appVersion: 'test', allowlistHash: '', capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
+    });
+    if (frame.kind === 'invoke' && frame.payload.channel === PROVIDER_ACCOUNT_USAGE_CHANNEL) {
+      assert.deepEqual(frame.payload.args, [{ providerId: 'kimi-code' }]);
+      controller.sendInvokeResult(frame.src, frame.id, { ok: true, result: { status: 'available', accounts: [] } });
+    }
+  });
+  try {
+    assert.deepEqual(await host.invokeRemoteSubscriptionUsage('desktop', PROVIDER_ACCOUNT_USAGE_CHANNEL, [{ providerId: 'kimi-code' }], () => {}),
+      { ok: true, result: { status: 'available', accounts: [] } });
+  } finally { stop(); }
+  for (const peer of [providerShareHostPeer('shared-provider', 'peer-mac'), sharedTaskHostPeer('shared-task', 'peer-mac')]) {
+    await assert.rejects(host.invokeRemoteSubscriptionUsage(peer, PROVIDER_ACCOUNT_USAGE_CHANNEL, [{}], () => {}), /PERMISSION_DENIED/);
+  }
+  for (const args of [[], [{}, {}], [{ providerId: 'invalid/id' }], [{ secret: 'unexpected' }]]) {
+    const invalid = await read(...args);
+    assert.equal(invalid.ok, false);
+    assert.match(invalid.error.message, /INVALID_PARAMS/);
+  }
+  assert.deepEqual(providerQuotaReads, ['acp-plugin:demo:cli']);
+  let release;
+  onProviderQuotaRead = () => { release = beginAppSessionBoundary(); };
+  try {
+    const denied = await read({});
+    assert.ok(release);
+    assert.equal(denied.ok, false);
+    assert.match(denied.error.message, /PERMISSION_DENIED/);
+  } finally {
+    onProviderQuotaRead = undefined;
+    release?.();
+  }
+});
+
 test('subscription-accounts and subscription-pool:quota support reads, reject pool mutations with UNSUPPORTED_CAPABILITY, and enforce secret refusal', async () => {
   bindNativeProviderAuth('anthropic');
   await updatePool('anthropic', pool => ({ ...pool, disconnected: false }));
@@ -613,6 +667,39 @@ test('subscription-accounts and subscription-pool:quota support reads, reject po
   assert.equal(createdPoolQuota.result.schedulingVersion, undefined);
   assert.equal(createdPoolQuota.result.usage?.codexUsage?.nativeAccountPool, true);
   assert.equal(createdPoolQuota.result.usage?.codexUsage?.appServerBuckets?.codex?.primary?.usedPercent, 27);
+
+  const updatedAt = Date.now() - 65 * 60_000;
+  const credits = { hasCredits: true, unlimited: false, balance: '17' };
+  await writeStoredAccountUsage('openai', pooledAccountId, { credits, updatedAt });
+  const creditOnly = (await readDefaultSubscriptionPoolView(createdOpenAi)).accounts.find(a => a.id === pooledAccountId);
+  assert.deepEqual(creditOnly.usage.codex, { buckets: {}, credits });
+  assert.equal(creditOnly.usageUpdatedAt, updatedAt);
+  const now = Date.now();
+  for (const [reading, observedAt, status] of [
+    [{ ...credits, observedAtMs: now - 600_000 }, now - 600_000, 'stale'],
+    [{ ...credits, observedAtMs: null }, null, 'stale'],
+    [{ ...credits, observedAtMs: 'bad' }, null, 'stale'],
+    [{ ...credits, observedAtMs: now }, now, 'available'],
+    [credits, now, 'available'],
+  ]) {
+    await writeStoredAccountUsage('openai', pooledAccountId, {
+      updatedAt: now, credits: reading,
+      appServerBuckets: { codex: { updatedAt: now, primary: {
+        usedPercent: 27, windowMinutes: 300, resetsAt: Math.floor(now / 1000) + 3600,
+      } } },
+    });
+    const pool = await readDefaultSubscriptionPoolView(createdOpenAi);
+    const sources = subscriptionPoolSources({ id: createdOpenAi, subscriptionAccountPool: 'openai' }, pool, now);
+    const result = projectProviderAccountUsage(sources, createdOpenAi, now).accounts[0];
+    assert.equal(sources[0].quotaObservedAtMs, observedAt);
+    assert.equal(result.credits, 17);
+    assert.equal(result.windows[0].usedPercent, 27);
+    assert.equal(result.status, status);
+  }
+  await writeStoredAccountUsage('openai', pooledAccountId, { credits: {}, updatedAt });
+  const unknown = (await readDefaultSubscriptionPoolView(createdOpenAi)).accounts.find(a => a.id === pooledAccountId);
+  assert.equal(unknown.usage, undefined);
+  assert.equal(unknown.usageUpdatedAt, undefined);
 
   const poolAvail = await controller.invoke('host', {
     channel: 'maker:subscription-pool:quota',

@@ -103,6 +103,7 @@ function fixture(t: TestContext) {
     cleanup.after(() => confirmations.close());
     const service = createHostToolService({
       ...context, profileDir, confirmations, getGhost: () => null, getSession: () => undefined, t: key => key,
+      readProviderAccountUsage: async () => ({ status: 'unavailable', accounts: [] }),
       taskActions: { input: () => ({ key: 'input', ownerInput: true, boundary: 'input' }) },
       ...(installed ? { providerSettings: ports } : {}),
     });
@@ -129,7 +130,9 @@ test('Host omits both provider settings tools until the optional command port is
   const absent = helper(false);
   assert.ok(!absent.runtime.describe(tool));
   assert.ok(!absent.runtime.describe('configure_provider_policy'));
-  assert.ok(helper().runtime.describe(tool));
+  const installed = helper();
+  assert.ok(installed.runtime.describe(tool));
+  assert.ok(installed.runtime.describe('get_provider_account_usage'));
 });
 
 test('Host helper routes a read and conditional save through the account and task authorizer', async t => {

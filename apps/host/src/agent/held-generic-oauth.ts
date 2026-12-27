@@ -6,6 +6,7 @@ type GenericOAuth = ReturnType<typeof createGenericOAuthService>;
 
 export function createHeldGenericOAuth(ports: {
   storage: GuardedOAuthStorage;
+  captureRefreshGuard?: () => () => void;
   isProfileHeld(): boolean;
   holdGeneration(): number;
   outboundFetch: typeof fetch;
@@ -13,6 +14,7 @@ export function createHeldGenericOAuth(ports: {
 }): GenericOAuth {
   const cache = createHeldLoginCache({ ...ports, forget: id => service.resetGenericOAuthMemoryCache(id) });
   const service = createGenericOAuthService({
+    captureRefreshGuard: ports.captureRefreshGuard,
     fetchImpl: holdCredentialFetch(ports.outboundFetch, () => ports.isProfileHeld(), 'this provider sign-in is not renewed'),
   });
   service.configureGenericOAuth({ storage: cache.storage, openExternal: ports.openExternal });
