@@ -187,7 +187,7 @@ vi.mock('@cindy/device-link', async () => ({
 vi.mock('@/session/messageActions', async (original) => ({ ...await original<object>(), copyMessageText: vi.fn(), writeClipboardText: vi.fn() }));
 
 import { BotGroupMessageAttachments, botGroupAttachmentRuns } from '@/session/BotGroupMessageAttachments';
-import { AttachmentStrip, MarkdownBody, messageAttachmentPages } from '@/session/MessageRenderer';
+import { AttachmentStrip, MarkdownBody, MessagePayloadModal, messageAttachmentPages } from '@/session/MessageRenderer';
 import { buildFilePayload, buildMediaPayload } from '@/session/messagePayload';
 import { ChatFilePathContext } from '@/session/chatFilePathContext';
 import { MessageLoadingImage } from '@/session/MessageLoadingImage';
@@ -244,6 +244,53 @@ it('pages same-name photos, documents and video in order without fetching on ope
   } } });
   expect(pages[3]).toMatchObject({ payload: video });
   expect(resolveMedia).not.toHaveBeenCalled();
+});
+
+it('resolves image and document previews from source paths when attachment titles omit extensions', async () => {
+  const imageUrl = 'xdt-file://open?path=D%3A%5Cdocs%5C01-%E5%B0%81%E9%9D%A2.png';
+  const rawWindowsImage = 'D:\\docs\\#2\\02-起因.png';
+  const markdownUrl = 'xdt-file://open?path=%2Fdocs%2F%E6%96%87%E6%A1%88.md';
+  const pdfUrl = 'xdt-file://open?path=%2Fdocs%2Fguide.pdf';
+  const videoUrl = 'xdt-file://open?path=%2Fdocs%2Fdemo.mp4';
+  const pages = messageAttachmentPages([
+    buildFilePayload('贴图1-封面', imageUrl),
+    buildFilePayload('贴图2-起因', rawWindowsImage),
+    buildFilePayload('发布说明', pdfUrl),
+    buildFilePayload('演示录像', videoUrl),
+    buildFilePayload('贴图文案', markdownUrl),
+  ], [], resolveMedia, vi.fn());
+
+  expect(pages[0]).toMatchObject({
+    title: '贴图1-封面',
+    url: imageUrl,
+    payload: { kind: 'media', media: { kind: 'image', url: imageUrl, previewable: false } },
+  });
+  expect(pages[1]).toMatchObject({
+    title: '贴图2-起因',
+    url: `xdt-file://open?path=${encodeURIComponent(rawWindowsImage)}`,
+    payload: { kind: 'media', media: { kind: 'image', url: `xdt-file://open?path=${encodeURIComponent(rawWindowsImage)}`, previewable: false } },
+  });
+  expect(pages[2]).toMatchObject({ title: 'guide.pdf', ownsHorizontalPan: true });
+  expect(pages[3]).toMatchObject({ title: 'demo.mp4', video: true });
+  expect(pages[4]).toMatchObject({ title: '文案.md' });
+
+  resolveMedia.mockResolvedValueOnce({ url: 'file:///tmp/copy.png', ossKey: '', mimeType: 'image/png', size: 10, expiresAt: '', previewable: true });
+  host = document.createElement('div');
+  root = createRoot(host);
+  await act(async () => root!.render(createElement(MessagePayloadModal, {
+    payload: buildFilePayload('贴图1-封面', imageUrl),
+    onClose: vi.fn(),
+    onResolveRemoteMedia: resolveMedia,
+  })));
+  expect(host.querySelector('[data-testid="lightbox"]')?.getAttribute('data-url')).toBe('file:///tmp/copy.png');
+
+  resolveMedia.mockResolvedValueOnce({ url: 'file:///tmp/copy.md', ossKey: '', mimeType: 'text/markdown', size: 10, expiresAt: '', previewable: true });
+  await act(async () => root!.render(createElement(MessagePayloadModal, {
+    payload: buildFilePayload('贴图文案', markdownUrl),
+    onClose: vi.fn(),
+    onResolveRemoteMedia: resolveMedia,
+  })));
+  expect(host.querySelector('[data-testid="groupChat.server.textAttachmentPreview"]')?.getAttribute('data-kind')).toBe('markdown');
 });
 
 describe('group image attachments outside LegendList (#5278)', () => {
