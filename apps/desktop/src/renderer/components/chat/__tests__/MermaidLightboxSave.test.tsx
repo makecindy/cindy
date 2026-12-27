@@ -22,7 +22,6 @@ afterEach(() => {
 
 async function saveDiagram(theme: typeof cindyLight, raw: string) {
   new ThemeService().applyTheme(theme);
-  // jsdom has no SVG layout engine.
   Object.defineProperty(SVGElement.prototype, 'getBBox', {
     configurable: true,
     value: () => ({ x: 0, y: 0, width: 80, height: 24 }),

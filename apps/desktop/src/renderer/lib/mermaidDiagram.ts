@@ -107,8 +107,6 @@ export function standaloneMermaidSvg(svg: string): string {
   const diagram = template.content.querySelector('svg');
   if (!diagram?.classList.contains('flowchart')) return svg;
   inlineFlowchartColors(diagram);
-  // HTML parsing leaves Mermaid's XHTML namespace as a plain attribute.
-  // XMLSerializer supplies the declaration itself for foreignObject labels.
   for (const label of diagram.querySelectorAll('foreignObject [xmlns]')) {
     if (label.getAttribute('xmlns') === label.namespaceURI) label.removeAttribute('xmlns');
   }
