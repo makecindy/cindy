@@ -504,6 +504,21 @@ describe('db worker tx handlers', () => {
       await expect(archive()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
       expect(await client.queryOne("SELECT status FROM sessions WHERE id = 'idle'")).toEqual({ status: 'active' });
       await client.exec("UPDATE sessions SET pinned_at = NULL WHERE id = 'idle'");
+      const indefiniteSnooze = Date.parse('9999-12-31T23:59:59.999Z');
+      await client.exec(`UPDATE sessions SET snoozed_until = ${indefiniteSnooze}, snoozed_at = 90, user_send_at = 50 WHERE id = 'idle'`);
+      await expect(archive()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      expect(await client.queryOne("SELECT status, snoozed_until AS snoozedUntil, snoozed_at AS snoozedAt FROM sessions WHERE id = 'idle'"))
+        .toEqual({ status: 'active', snoozedUntil: indefiniteSnooze, snoozedAt: 90 });
+      const futureSnooze = Date.now() + 60_000;
+      await client.exec(`UPDATE sessions SET snoozed_until = ${futureSnooze}, snoozed_at = 90, user_send_at = NULL WHERE id = 'idle'`);
+      await expect(archive()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      expect(await client.queryOne("SELECT status, snoozed_until AS snoozedUntil, snoozed_at AS snoozedAt FROM sessions WHERE id = 'idle'"))
+        .toEqual({ status: 'active', snoozedUntil: futureSnooze, snoozedAt: 90 });
+      await seedSession(client, 'idle-snooze-interrupted', { status: 'active' });
+      await client.exec(`UPDATE sessions SET updated_at = 123, last_activity_at = 100, snoozed_until = ${futureSnooze}, snoozed_at = 90, user_send_at = 100 WHERE id = 'idle-snooze-interrupted'`);
+      await expect(client.tx('sessions.setTerminalStatus', { sessionId: 'idle-snooze-interrupted', status: 'archived', idleArchiveCutoff: 200 }))
+        .resolves.toMatchObject({ sessionId: 'idle-snooze-interrupted', status: 'archived', archivedAt: null });
+      await client.exec("UPDATE sessions SET snoozed_until = 1000, snoozed_at = 90, user_send_at = NULL WHERE id = 'idle'");
       await expect(archive()).resolves.toMatchObject({ sessionId: 'idle', status: 'archived', archivedAt: null });
       expect(await client.queryOne("SELECT updated_at AS updatedAt, archived_at AS archivedAt, snoozed_until AS snoozedUntil, snoozed_at AS snoozedAt FROM sessions WHERE id = 'idle'"))
         .toEqual({ updatedAt: 123, archivedAt: null, snoozedUntil: null, snoozedAt: null });
@@ -1001,6 +1016,158 @@ describe('db worker tx handlers', () => {
         .resolves.toEqual({ removed: 0 });
       await expect(client.tx('sessionImport.execute', { action: 'abort', sessionId: 'imp-x', requestId: 'req-b' }))
         .resolves.toEqual({ removed: 1 });
+    }, { useInlineWorker });
+  });
+
+  it.each([false, true])('sessionImport.execute commit updates workingDir and workspaceKind when recovering a legacy dialogue import (inline=%s)', async (useInlineWorker) => {
+    await withClient(async (client) => {
+      await client.exec('ALTER TABLE sessions ADD COLUMN hidden_at INTEGER');
+      await client.exec(`CREATE TABLE session_imports (
+        session_id TEXT PRIMARY KEY,
+        source TEXT NOT NULL,
+        source_session_id TEXT NOT NULL,
+        source_fingerprint TEXT,
+        source_version TEXT,
+        mode TEXT NOT NULL,
+        status TEXT NOT NULL,
+        issue TEXT,
+        original_cwd TEXT,
+        request_id TEXT,
+        imported_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`);
+      await seedSession(client, 'imp-legacy-dialogue');
+      await seedSession(client, 'imp-project');
+      await seedSession(client, 'imp-visible');
+      await client.exec("UPDATE sessions SET working_dir = NULL, workspace_kind = 'project', hidden_at = 1000 WHERE id = 'imp-legacy-dialogue'");
+      await client.exec("UPDATE sessions SET working_dir = '/repo', workspace_kind = 'project', hidden_at = 1000 WHERE id = 'imp-project'");
+      await client.exec("UPDATE sessions SET working_dir = '/managed/dialogues/keep', workspace_kind = 'dialogue', sdk_session_id = 'live-native-id', hidden_at = NULL WHERE id = 'imp-visible'");
+      await client.exec(`INSERT INTO session_imports (session_id, source, source_session_id, mode, status, original_cwd, request_id, imported_at, updated_at) VALUES
+        ('imp-legacy-dialogue', 'claude', 'legacy-1', 'handoff', 'importing', NULL, 'req-1', 1000, 1000),
+        ('imp-project', 'claude', 'proj-1', 'handoff', 'importing', '/repo', 'req-1', 1000, 1000),
+        ('imp-visible', 'claude', 'vis-1', 'native', 'ready', NULL, 'req-0', 900, 900)`);
+      await expect(client.tx('sessionImport.execute', {
+        action: 'begin',
+        now: 2000,
+        session: {
+          id: 'imp-legacy-dialogue',
+          title: 'Recovered dialogue',
+          workingDir: '/managed/dialogues/imp-legacy-dialogue-abc',
+          workspaceKind: 'dialogue',
+          model: 'default',
+          providerId: null,
+          effort: 'high',
+          permissionMode: 'auto',
+          status: 'active',
+          tokensUsed: 0,
+          userSendAt: 1000,
+          agentKind: 'cc',
+          createdAt: 1000,
+          updatedAt: 1000,
+        },
+        record: {
+          source: 'claude',
+          sourceSessionId: 'legacy-1',
+          fingerprint: '10:1000',
+          version: null,
+          mode: 'handoff',
+          originalCwd: null,
+          requestId: 'req-1',
+        },
+      })).resolves.toEqual({ created: false });
+      await expect(client.tx('sessionImport.execute', {
+        action: 'commit',
+        sessionId: 'imp-legacy-dialogue',
+        now: 2001,
+        status: 'ready',
+        mode: 'handoff',
+        issue: null,
+        unhide: true,
+        sessionPatch: {
+          sdkSessionId: null,
+          workingDir: '/managed/dialogues/imp-legacy-dialogue-abc',
+          workspaceKind: 'dialogue',
+          onlyIfHidden: true,
+        },
+      })).resolves.toEqual({ ok: true });
+      await expect(client.tx('sessionImport.execute', {
+        action: 'commit',
+        sessionId: 'imp-project',
+        now: 2002,
+        status: 'ready',
+        mode: 'handoff',
+        issue: null,
+        unhide: true,
+        sessionPatch: { sdkSessionId: null, onlyIfHidden: true },
+      })).resolves.toEqual({ ok: true });
+      await expect(client.tx('sessionImport.execute', {
+        action: 'commit',
+        sessionId: 'imp-visible',
+        now: 2003,
+        status: 'action',
+        mode: 'handoff',
+        issue: 'missing-dir',
+        unhide: true,
+        sessionPatch: {
+          sdkSessionId: null,
+          workingDir: '/managed/dialogues/clobber',
+          workspaceKind: 'project',
+          onlyIfHidden: true,
+        },
+        marker: {
+          id: 'marker-late-1',
+          clientId: 'import:imp-visible:marker',
+          content: 'late handoff marker',
+          createdAt: 2003,
+        },
+      })).resolves.toEqual({ ok: true });
+      await expect(
+        client.queryOne('SELECT working_dir, workspace_kind, hidden_at FROM sessions WHERE id = ?', ['imp-legacy-dialogue']),
+      ).resolves.toEqual({
+        working_dir: '/managed/dialogues/imp-legacy-dialogue-abc',
+        workspace_kind: 'dialogue',
+        hidden_at: null,
+      });
+      await expect(
+        client.queryOne('SELECT working_dir, workspace_kind, hidden_at FROM sessions WHERE id = ?', ['imp-project']),
+      ).resolves.toEqual({
+        working_dir: '/repo',
+        workspace_kind: 'project',
+        hidden_at: null,
+      });
+      await expect(
+        client.queryOne('SELECT working_dir, workspace_kind, sdk_session_id, hidden_at FROM sessions WHERE id = ?', ['imp-visible']),
+      ).resolves.toEqual({
+        working_dir: '/managed/dialogues/keep',
+        workspace_kind: 'dialogue',
+        sdk_session_id: 'live-native-id',
+        hidden_at: null,
+      });
+      await expect(
+        client.queryOne('SELECT mode, status, issue FROM session_imports WHERE session_id = ?', ['imp-visible']),
+      ).resolves.toEqual({
+        mode: 'native',
+        status: 'ready',
+        issue: null,
+      });
+      await expect(
+        client.queryOne('SELECT COUNT(*) AS count FROM messages WHERE session_id = ?', ['imp-visible']),
+      ).resolves.toEqual({ count: 0 });
+      await expect(client.tx('sessionImport.execute', {
+        action: 'commit',
+        sessionId: 'imp-project',
+        now: 2004,
+        status: 'ready',
+        issue: null,
+        unhide: true,
+        sessionPatch: { workingDir: '/relocated-repo' },
+      })).resolves.toEqual({ ok: true });
+      await expect(
+        client.queryOne('SELECT working_dir, workspace_kind FROM sessions WHERE id = ?', ['imp-project']),
+      ).resolves.toEqual({
+        working_dir: '/relocated-repo',
+        workspace_kind: 'project',
+      });
     }, { useInlineWorker });
   });
 
@@ -3337,6 +3504,37 @@ describe('db worker tx handlers', () => {
         ]),
       ).resolves.toEqual({ content: '{"handoff":"full","resumed":false}' });
     });
+  });
+
+  it.each([false, true])('moves a restored cloud model and its handoff together (inline=%s)', async useInlineWorker => {
+    await withClient(async client => {
+      await seedSession(client, 's1', { contextTokens: 42_000 });
+      await client.exec("UPDATE sessions SET source='desktop', agent_kind='codex', sdk_session_id=?, agent_device_id=?, model=?, provider_id=? WHERE id=?",
+        ['native', 'retired', 'model', 'provider', 's1']);
+      const route = { from: 'retired', to: 'restored', agentKind: 'codex', model: 'model', providerId: 'provider' } as const;
+      const args = {
+        sessionId: 's1', markerId: 'move', markerClientId: 'move',
+        markerContent: JSON.stringify({ reason: 'native-session-recovery', handoff: 'context', consumed: false }),
+        markerCreatedAt: 1000, updatedAt: 1000, expectedSdkSessionId: 'native', expectedClearedAt: null,
+        restoredModelRoute: route,
+      };
+      const read = () => client.queryOne('SELECT agent_device_id, sdk_session_id, context_tokens FROM sessions WHERE id=?', ['s1']);
+      for (const stale of [
+        { expectedSdkSessionId: 'newer' }, { expectedClearedAt: 1 },
+        { restoredModelRoute: { ...route, from: 'other' } }, { restoredModelRoute: { ...route, model: 'other' } },
+        { restoredModelRoute: { ...route, providerId: 'other' } }, { restoredModelRoute: { ...route, to: 'share:other' } },
+      ]) {
+        await expect(client.tx('context.rebuild', { ...args, ...stale })).rejects.toThrow();
+      }
+      expect(await client.query('SELECT id FROM messages WHERE client_id=?', ['move'])).toEqual([]);
+      expect(await read()).toEqual({ agent_device_id: 'retired', sdk_session_id: 'native', context_tokens: 42_000 });
+      await client.tx('context.rebuild', args);
+      expect(await read()).toEqual({ agent_device_id: 'restored', sdk_session_id: null, context_tokens: 0 });
+      expect(await client.queryOne('SELECT content FROM messages WHERE client_id=?', ['move'])).toEqual({ content: args.markerContent });
+      await client.exec('UPDATE sessions SET sdk_session_id=?, agent_device_id=? WHERE id=?', ['native', 'retired', 's1']);
+      await expect(client.tx('context.rebuild', args)).rejects.toThrow();
+      expect(await read()).toMatchObject({ agent_device_id: 'retired', sdk_session_id: 'native' });
+    }, { useInlineWorker });
   });
 
   it.each([false, true])('context recovery commits route and durable handoff atomically (inline=%s)', async (useInlineWorker) => {

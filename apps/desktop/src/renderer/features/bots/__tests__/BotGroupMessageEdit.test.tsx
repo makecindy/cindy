@@ -500,6 +500,69 @@ describe('BotGroupMessageEdit', () => {
     expect(screen.getByTestId('bot-group-self-bubble').className).not.toContain('chat-own-bubble');
   });
 
+  it('places peer main-chat hover actions outside ChatBubble inside the reaction anchor and marks author headers', () => {
+    const first = makeMessage({
+      id: '50000000-0000-4000-8000-000000000011',
+      authorKind: 'user',
+      isSelf: false,
+      authorBotId: 'user-2',
+      authorName: 'Alice',
+      content: 'First peer message',
+    });
+    const continued = makeMessage({
+      id: '50000000-0000-4000-8000-000000000012',
+      authorKind: 'user',
+      isSelf: false,
+      authorBotId: 'user-2',
+      authorName: 'Alice',
+      content: 'Continued peer message',
+    });
+    const { container } = render(
+      <>
+        <BotGroupTimelineItem
+          pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+          message={first}
+          continued={false}
+          authorName="Alice"
+          members={MEMBERS}
+          mentionLabels={[]}
+          locale="en"
+          shareScope={DRAFT_KEY}
+          sharing={false}
+          reactionGroupId={GROUP_ID}
+          onChanged={() => {}}
+        />
+        <BotGroupTimelineItem
+          pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+          message={continued}
+          continued
+          authorName="Alice"
+          members={MEMBERS}
+          mentionLabels={[]}
+          locale="en"
+          shareScope={DRAFT_KEY}
+          sharing={false}
+          reactionGroupId={GROUP_ID}
+          onChanged={() => {}}
+        />
+      </>,
+    );
+
+    const firstRow = container.querySelector(`[data-bot-group-message-id="${first.id}"]`)!;
+    const firstBubble = firstRow.querySelector('[data-testid="bot-group-bubble"]')!;
+    const firstActions = firstRow.querySelector('[data-bot-group-message-actions]')!;
+    expect(firstBubble.contains(firstActions)).toBe(false);
+    expect(firstActions.closest('[data-reaction-anchor]')?.contains(firstBubble)).toBe(true);
+    expect(firstRow.querySelector('.chat-bubble-author')).not.toBeNull();
+
+    const continuedRow = container.querySelector(`[data-bot-group-message-id="${continued.id}"]`)!;
+    const continuedBubble = continuedRow.querySelector('[data-testid="bot-group-bubble"]')!;
+    const continuedActions = continuedRow.querySelector('[data-bot-group-message-actions]')!;
+    expect(continuedBubble.contains(continuedActions)).toBe(false);
+    expect(continuedActions.closest('[data-reaction-anchor]')?.contains(continuedBubble)).toBe(true);
+    expect(continuedRow.querySelector('.chat-bubble-author')).toBeNull();
+  });
+
   it('re-checks remote edits and deletions that arrive while a save is in flight and then fails', async () => {
     let resolveFirstSave!: (value: unknown) => void;
     mocks.editMessage.mockImplementationOnce(() => new Promise(resolve => { resolveFirstSave = resolve; }));

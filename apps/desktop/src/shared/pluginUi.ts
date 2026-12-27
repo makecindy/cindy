@@ -1,7 +1,37 @@
 export interface PluginUiTarget { sessionId?: string | null; clientId?: string; deviceId?: string; subscriptionId?: string }
 export interface PluginUiInterest extends PluginUiTarget { instanceId: string; id: string }
 export interface PluginUiControlItem { id: string; title: string; icon?: string; disabled?: boolean; visible?: boolean }
-export interface PluginUiControlState { title?: string; value?: string; disabled?: boolean; visible?: boolean; items?: PluginUiControlItem[] }
+export interface PluginMessageSpan { kind: 'code' | 'math' | 'link' | 'image'; start: number; end: number }
+export interface PluginMessageBlock {
+  id: string;
+  kind: 'paragraph' | 'heading' | 'listItem' | 'quote' | 'tableCell' | 'code' | 'math';
+  text: string;
+  spans?: PluginMessageSpan[];
+  table?: number;
+  row?: number;
+  column?: number;
+}
+export interface PluginActionMessage {
+  clientId: string;
+  role: 'assistant';
+  version: string;
+  blocks: PluginMessageBlock[];
+}
+export interface PluginMessageItem {
+  block: string;
+  position: 'before' | 'after' | 'replace' | number;
+  text?: string;
+  view?: string;
+}
+export interface PluginMessageDisplay { version: string; items: PluginMessageItem[]; busy?: boolean }
+export interface PluginUiControlState {
+  title?: string;
+  value?: string;
+  disabled?: boolean;
+  visible?: boolean;
+  items?: PluginUiControlItem[];
+  message?: PluginMessageDisplay;
+}
 export interface PluginUiStateChange { key: string; revision: number; state: PluginUiControlState }
 export interface PluginUiAttachmentResult {
   handled: boolean;

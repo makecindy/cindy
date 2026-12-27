@@ -40,17 +40,25 @@ export interface SchedulerRemoteDeps {
 
 const DEVICE_ID = z.string().min(1).max(256);
 
-export const readDeviceShape = {
-  device: DEVICE_ID.optional().describe(
-    'local（默认，仅本机）、all（本机 + 其它在线且已开启远程控制的电脑）或某台电脑的 deviceId（device="all" 的返回里有）。非 local 时结果按电脑分组。',
-  ),
-};
+const LOCAL_ONLY =
+  "仅本机，当前宿主尚不支持作为发起端操作其它电脑";
+const LOCAL_DEVICE_DESCRIPTION =
+  "省略或传 local，只作用于本机；当前宿主尚不支持作为发起端跨电脑管理定时任务。";
 
-export const writeDeviceShape = {
+export const deviceScope = (deps: Pick<SchedulerMcpDeps, "remote">, wired: string, localOnly = LOCAL_ONLY): string =>
+  deps.remote ? wired : localOnly;
+
+export const readDeviceShape = (deps: Pick<SchedulerMcpDeps, "remote">) => ({
   device: DEVICE_ID.optional().describe(
-    "local（默认，本机）或目标定时任务所在电脑的 deviceId。schedule id 只在它所在的电脑上有效。",
+    !deps.remote ? LOCAL_DEVICE_DESCRIPTION : 'local（默认，仅本机）、all（本机 + 其它在线且已开启远程控制的电脑）或某台电脑的 deviceId（device="all" 的返回里有）。非 local 时结果按电脑分组。',
   ),
-};
+});
+
+export const writeDeviceShape = (deps: Pick<SchedulerMcpDeps, "remote">) => ({
+  device: DEVICE_ID.optional().describe(
+    !deps.remote ? LOCAL_DEVICE_DESCRIPTION : "local（默认，本机）或目标定时任务所在电脑的 deviceId。schedule id 只在它所在的电脑上有效。",
+  ),
+});
 
 export function qualifyRemoteSessionIds(
   data: unknown,
@@ -77,6 +85,12 @@ function failure(code: string, message: string): SchedulerToolResult {
   return buildJsonResult({ ok: false, code, message }, true);
 }
 
+export const remoteUnsupported = (): SchedulerToolResult =>
+  failure(
+    "REMOTE_UNSUPPORTED",
+    "当前宿主尚不支持作为发起端查询或操作其它电脑上的定时任务（目标电脑在线也一样）；重连或升级目标电脑均无效。",
+  );
+
 export async function runOnDevice(
   deps: SchedulerMcpDeps,
   device: string | undefined,
@@ -88,17 +102,13 @@ export async function runOnDevice(
   },
 ): Promise<SchedulerToolResult> {
   if (isLocalDevice(device)) return withScheduler(deps, local);
+  if (!deps.remote) return remoteUnsupported();
   if (device === "all") {
     return failure(
       "INVALID_PARAMS",
       "invalid device: 写操作一次只能作用于一台电脑，请传 local 或具体 deviceId",
     );
   }
-  if (!deps.remote)
-    return failure(
-      "REMOTE_UNSUPPORTED",
-      "当前宿主不支持操作其它电脑上的定时任务",
-    );
   const result = await deps.remote.invoke(device!, remote.op, remote.args);
   if (!result.ok) return failure(result.code, result.message);
   const qualified = qualifyRemoteSessionIds(result.data, device!);
@@ -117,10 +127,13 @@ export async function readOnDevices(
     op: SchedulerRemoteOp;
     args: unknown[];
     map?: (data: unknown, deviceIds: readonly string[]) => unknown;
+    paginate?: (rows: unknown[]) => { data: unknown[]; page: object };
   },
   localExtras: Record<string, unknown> = {},
 ): Promise<SchedulerToolResult> {
   const map = remote.map ?? ((data: unknown) => data);
+  const present = (data: unknown) =>
+    remote.paginate && Array.isArray(data) ? remote.paginate(data) : { data };
   const readLocal = async (groupId = "local"): Promise<SchedulerRemoteResult> => {
     try {
       const deviceIds = ["local", groupId];
@@ -136,17 +149,13 @@ export async function readOnDevices(
     return result.ok
       ? buildJsonResult({
           ok: true,
-          data: result.data,
+          ...present(result.data),
           scope: "local",
           ...localExtras,
         })
       : failure(result.code, result.message);
   }
-  if (!deps.remote)
-    return failure(
-      "REMOTE_UNSUPPORTED",
-      "当前宿主不支持查询其它电脑上的定时任务",
-    );
+  if (!deps.remote) return remoteUnsupported();
 
   let devices: SchedulerDevice[];
   let discoveryFailed = false;
@@ -199,7 +208,7 @@ export async function readOnDevices(
                   }),
                 );
           return result.ok
-            ? { ...target, ok: true, data: result.data }
+            ? { ...target, ok: true, ...present(result.data) }
             : {
                 ...target,
                 ok: false,

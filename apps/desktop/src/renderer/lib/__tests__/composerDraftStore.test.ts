@@ -23,6 +23,7 @@ import {
   hasComposerVoiceDictation,
   isDraftDiscardTokenCurrent,
   markComposerVoiceDictation,
+  mergeIncomingAttachments,
   moveDraftToSession,
   plainTextToTiptapDoc,
   quickStartTextToTiptapDoc,
@@ -1741,5 +1742,38 @@ describe('restart persistence (text only)', () => {
       vi.unstubAllGlobals();
       setComposerDraftOwner(null);
     }
+  });
+
+  it('preserves both clipboard path and cacheUrlShared when a synced clipboard image echoes back', () => {
+    const blobUrl = `cindy-media://blobs/${'d'.repeat(64)}.png`;
+    const existing: AttachedFile = {
+      id: 'clip-shared-1',
+      name: 'clipboard-1.png',
+      path: 'clipboard://paste-1',
+      ext: '.png',
+      size: 64,
+      category: 'image',
+      mimeType: 'image/png',
+      url: blobUrl,
+      cacheUrlShared: true,
+    };
+    const incoming: AttachedFile = {
+      id: 'clip-shared-1',
+      name: 'clipboard-1.png',
+      path: blobUrl,
+      ext: '.png',
+      size: 64,
+      category: 'image',
+      mimeType: 'image/png',
+      url: blobUrl,
+    };
+    const first = mergeIncomingAttachments([existing], [incoming]);
+    expect(first).toHaveLength(1);
+    expect(first[0]?.path).toBe('clipboard://paste-1');
+    expect(first[0]?.cacheUrlShared).toBe(true);
+    const second = mergeIncomingAttachments(first, [incoming]);
+    expect(second).toHaveLength(1);
+    expect(second[0]?.path).toBe('clipboard://paste-1');
+    expect(second[0]?.cacheUrlShared).toBe(true);
   });
 });

@@ -3,6 +3,7 @@ import { act, createElement, createRef } from 'react';
 import type { WebView } from 'react-native-webview';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
+import { BACKGROUND_STOP_GRACE_MS } from '@/device-link/backgroundConnection';
 import { PeerFileTransport } from '@/device-link/peerFileTransport';
 import { DirectLinkTransport } from '@/device-link/DirectLinkTransport';
 import { createDirectRuntimeBridge } from '@cindy/device-link';
@@ -231,7 +232,7 @@ it.each(['data', 'file'])('recovers the %s transport from suspension and backgro
     act(() => old.onMessage(ready));
     if (kind === 'data') bridge.runtime.create(String(index), events);
     change('background');
-    if (cause === 'suspend') vi.setSystemTime(Date.now() + 3000);
+    if (cause === 'suspend') vi.setSystemTime(Date.now() + BACKGROUND_STOP_GRACE_MS + 500);
     else act(() => old.onContentProcessDidTerminate());
     expect(state.mounts).toBe(index + 1);
     change('active');

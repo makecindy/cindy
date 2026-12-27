@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import {
   providerShareHostPeer,
@@ -1076,6 +1079,39 @@ test('in-flight /directory failure after >=3 rapid kicks never fires /session be
   assert.equal(await configs[0]!.getToken(), SECRET_D);
 });
 
+test('after a local client start error the retry uses the accepted session for the directory without issuing another session', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'cross-region-retry-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  let attempts = 0;
+  const h = createHarness({
+    markerFile: () => join(dir, 'regions.json'),
+    markerFs: undefined,
+    createClient: config => {
+      const client = new FakeClient(config);
+      if (++attempts === 1) client.start = () => { throw new Error('local link startup failed'); };
+      return client;
+    },
+  });
+  t.after(() => h.core.guestCrossRegion.stop());
+  h.start();
+  assert.equal(await h.core.guestCrossRegion.waitForReceived(), false);
+  assert.deepEqual(h.requests.map(r => r.path), ['/session']);
+  assert.equal(attempts, 1);
+  assert.equal(h.core.activeClientCount(), 0);
+  assert.equal(h.core.guestCrossRegion.isShareListUnavailable('s1'), true);
+  assert.equal(h.timers.pending.size, 1);
+  const context = h.core.captureAvailabilityContext('s1');
+  assert.ok(context);
+  h.advance(60_000);
+  await h.timers.fireNext();
+  assert.equal(await h.core.guestCrossRegion.waitForReceived(), true);
+  assert.deepEqual(h.requests.map(r => r.path), ['/session', '/directory']);
+  assert.equal(h.requests[1]!.credential === SECRET_A, true);
+  context.assertSession();
+  assert.equal(h.core.activeClientCount(), 1);
+  assert.equal(h.core.guestCrossRegion.isShareListUnavailable('s1'), false);
+});
+
 test('live core drops superseded old credential after rejected /session response without stopping client or clearing shares', async t => {
   const BAD_CRED = 'Z'.repeat(43);
   const foreignShare = makeShare('foreign-1', { owner: { displayName: 'Foreign', avatarUrl: null, region: 'global' } });
@@ -1097,6 +1133,12 @@ test('live core drops superseded old credential after rejected /session response
   await h.core.refresh('cn');
   assert.ok(h.core.captureAvailabilityContext('s1'), 'transient error without response keeps existing credential');
 
+  const hostPeer = providerShareHostPeer('s1', 'host-s1');
+  const closedPeers: Array<string | null> = [];
+  const offClosed = h.core.onPeerClosed(peer => closedPeers.push(peer));
+  t.after(offClosed);
+  assert.equal(h.core.inspectExecutorPeer(hostPeer)?.credentialUsable, true);
+
   h.queue.push(async () => ({
     shares: [makeShare('s1'), foreignShare],
     credential: BAD_CRED,
@@ -1105,6 +1147,8 @@ test('live core drops superseded old credential after rejected /session response
   }));
   await h.core.refresh('cn');
   assert.equal(h.core.captureAvailabilityContext('s1'), null, 'superseded old credential must not remain usable');
+  assert.equal(h.core.inspectExecutorPeer(hostPeer)?.credentialUsable, false, 'executor peer inspection must drop superseded credential immediately');
+  assert.equal(closedPeers.includes(null), true, 'rejected /session must notify peer-closed listeners to fence in-flight executor calls');
   assert.deepEqual(h.core.guestCrossRegion.received().map(s => s.shareId), ['s1']);
   assert.equal(h.core.guestCrossRegion.isShareListUnavailable('s1'), true);
   assert.equal(h.clients[0]!.stopped, 0);
@@ -1186,4 +1230,317 @@ test('onStateChanged isolates throwing listeners, tracks status/link-close/teard
   h.start();
   await flushMicrotasks();
   assert.equal(goodCalls, afterUnsub);
+});
+
+test('recovery /session after a rejected /session rebuilds an online WS client and restores credentialUsable', async t => {
+  const BAD_CRED = 'Z'.repeat(43);
+  const foreignShare = makeShare('foreign-1', { owner: { displayName: 'Foreign', avatarUrl: null, region: 'global' } });
+  const hostPeer = providerShareHostPeer('s1', 'host-s1');
+  const sockets: SyntheticWs[] = [];
+  let status: 'online' | 'offline' = 'offline';
+  let stopped = 0;
+  const openSocket = (config: HostCrossRegionClientConfig) => {
+    void config.getToken().then(token => {
+      if (!token || !config.createWebSocket) return;
+      void Promise.resolve(config.createWebSocket(config.wsUrl, { authorization: `ProviderShareGuest ${token}` })).then(ws => {
+        const syn = ws as SyntheticWs;
+        syn.on('open', () => { status = 'online'; });
+        syn.on('close', () => { status = 'offline'; });
+        sockets.push(syn);
+      });
+    });
+  };
+  const h = createHarness({
+    createClient: config => ({
+      start: () => openSocket(config),
+      stop() { stopped += 1; status = 'offline'; },
+      getStatus: () => status,
+      isLinkReady: () => status === 'online',
+      needsLinkRecovery: () => false,
+      hasOfflineDirectPath: () => false,
+      waitUntilOnline: async () => {},
+      openLink: async () => ({ accepted: true }),
+      invoke: async () => ({ ok: true, result: null }),
+      onFrame: () => () => {},
+      onPeerStreamAccepted: () => () => {},
+      connectNow: () => openSocket(config),
+    }),
+    createWebSocket: async (url, headers) => new SyntheticWs(url, headers),
+  });
+  t.after(() => h.core.guestCrossRegion.stop());
+
+  h.queue.push(async () => ({
+    shares: [makeShare('s1')],
+    credential: SECRET_A,
+    expiresAt: new Date(h.nowWall() + 24 * 60 * 60_000).toISOString(),
+    directoryReadSupported: false,
+  }));
+  h.start();
+  await waitFor(() => sockets.length === 1, 'ws1');
+  sockets[0]!.emitOpen();
+  assert.equal(h.core.inspectExecutorPeer(hostPeer)?.credentialUsable, true);
+
+  h.queue.push(async () => ({
+    shares: [makeShare('s1'), foreignShare],
+    credential: BAD_CRED,
+    expiresAt: new Date(h.nowWall() + 24 * 60 * 60_000).toISOString(),
+    directoryReadSupported: false,
+  }));
+  await h.core.refresh('cn');
+  assert.equal(stopped, 0);
+  assert.equal(h.core.inspectExecutorPeer(hostPeer)?.credentialUsable, false);
+
+  h.queue.push(async () => ({
+    shares: [makeShare('s1')],
+    credential: SECRET_B,
+    expiresAt: new Date(h.nowWall() + 24 * 60 * 60_000).toISOString(),
+    directoryReadSupported: true,
+  }));
+  await h.core.refresh('cn');
+  await waitFor(() => sockets.length === 2, 'ws2 after recovery /session');
+  assert.equal(stopped, 1);
+  assert.equal(sockets[1]!.headers?.authorization, `ProviderShareGuest ${SECRET_B}`);
+  sockets[1]!.emitOpen();
+  assert.equal(h.core.inspectExecutorPeer(hostPeer)?.credentialUsable, true);
+});
+
+test('in-flight old-credential WS open after rotation switches immediately to the rotated credential without locking credentialUsable', async t => {
+  const hostPeer = providerShareHostPeer('s1', 'host-s1');
+  const sockets: SyntheticWs[] = [];
+  let status: 'connecting' | 'online' | 'offline' = 'offline';
+  let stopped = 0;
+  const openSocket = (config: HostCrossRegionClientConfig) => {
+    status = 'connecting';
+    void config.getToken().then(token => {
+      if (!token || !config.createWebSocket) return;
+      void Promise.resolve(config.createWebSocket(config.wsUrl, { authorization: `ProviderShareGuest ${token}` })).then(ws => {
+        const syn = ws as SyntheticWs;
+        syn.on('open', () => { status = 'online'; });
+        syn.on('close', () => { status = 'offline'; });
+        sockets.push(syn);
+      });
+    });
+  };
+  const h = createHarness({
+    createClient: config => ({
+      start: () => openSocket(config),
+      stop() { stopped += 1; status = 'offline'; },
+      getStatus: () => status,
+      isLinkReady: () => status === 'online',
+      needsLinkRecovery: () => false,
+      hasOfflineDirectPath: () => false,
+      waitUntilOnline: async () => {},
+      openLink: async () => ({ accepted: true }),
+      invoke: async () => ({ ok: true, result: null }),
+      onFrame: () => () => {},
+      onPeerStreamAccepted: () => () => {},
+      connectNow(_reason, opts) {
+        if (opts?.keepInFlightAttempt && status === 'connecting') return;
+        openSocket(config);
+      },
+    }),
+    createWebSocket: async (url, headers) => new SyntheticWs(url, headers),
+  });
+  t.after(() => h.core.guestCrossRegion.stop());
+
+  h.queue.push(async () => ({
+    shares: [makeShare('s1')],
+    credential: SECRET_A,
+    expiresAt: new Date(h.nowWall() + 24 * 60 * 60_000).toISOString(),
+    directoryReadSupported: false,
+  }));
+  h.start();
+  await waitFor(() => sockets.length === 1, 'ws1 connecting');
+  assert.equal(sockets[0]!.headers?.authorization, `ProviderShareGuest ${SECRET_A}`);
+
+  h.queue.push(async () => ({
+    shares: [makeShare('s1')],
+    credential: SECRET_B,
+    expiresAt: new Date(h.nowWall() + 24 * 60 * 60_000).toISOString(),
+    directoryReadSupported: true,
+  }));
+  await h.core.refresh('cn');
+  assert.equal(sockets.length, 1);
+
+  sockets[0]!.emitOpen();
+  await waitFor(() => sockets.length === 2, 'ws2 switched from stale connecting socket');
+  assert.equal(stopped, 1);
+  assert.equal(sockets[1]!.headers?.authorization, `ProviderShareGuest ${SECRET_B}`);
+  sockets[1]!.emitOpen();
+  assert.equal(h.core.inspectExecutorPeer(hostPeer)?.credentialUsable, true);
+});
+
+test('local client start failure during proactive online credential rotation keeps rotated credential and recovers via /directory', async t => {
+  const hostPeer = providerShareHostPeer('s1', 'host-s1');
+  const sockets: SyntheticWs[] = [];
+  let status: 'online' | 'offline' = 'offline';
+  let startAttempts = 0;
+  const openSocket = (config: HostCrossRegionClientConfig) => {
+    void config.getToken().then(token => {
+      if (!token || !config.createWebSocket) return;
+      void Promise.resolve(config.createWebSocket(config.wsUrl, { authorization: `ProviderShareGuest ${token}` })).then(ws => {
+        const syn = ws as SyntheticWs;
+        syn.on('open', () => { status = 'online'; });
+        syn.on('close', () => { status = 'offline'; });
+        sockets.push(syn);
+      });
+    });
+  };
+  const h = createHarness({
+    createClient: config => ({
+      start() {
+        startAttempts += 1;
+        if (startAttempts === 2) throw new Error('local rotated client startup failed');
+        openSocket(config);
+      },
+      stop() { status = 'offline'; },
+      getStatus: () => status,
+      isLinkReady: () => status === 'online',
+      needsLinkRecovery: () => false,
+      hasOfflineDirectPath: () => false,
+      waitUntilOnline: async () => {},
+      openLink: async () => ({ accepted: true }),
+      invoke: async () => ({ ok: true, result: null }),
+      onFrame: () => () => {},
+      onPeerStreamAccepted: () => () => {},
+      connectNow: () => openSocket(config),
+    }),
+    createWebSocket: async (url, headers) => new SyntheticWs(url, headers),
+  });
+  t.after(() => h.core.guestCrossRegion.stop());
+
+  h.queue.push(async () => ({
+    shares: [makeShare('s1')],
+    credential: SECRET_A,
+    expiresAt: new Date(h.nowWall() + 24 * 60 * 60_000).toISOString(),
+    directoryReadSupported: false,
+  }));
+  h.start();
+  await waitFor(() => sockets.length === 1, 'ws1');
+  sockets[0]!.emitOpen();
+
+  h.queue.push(async () => ({
+    shares: [makeShare('s1')],
+    credential: SECRET_B,
+    expiresAt: new Date(h.nowWall() + 24 * 60 * 60_000).toISOString(),
+    directoryReadSupported: true,
+  }));
+  await h.core.refresh('cn');
+  assert.equal(startAttempts, 2);
+  assert.equal(h.core.activeClientCount(), 0);
+  assert.equal(h.core.guestCrossRegion.isShareListUnavailable('s1'), true);
+  assert.deepEqual(h.requests.map(r => r.path), ['/session', '/session']);
+
+  h.queue.push(async () => ({ shares: [makeShare('s1')] }));
+  h.advance(60_000);
+  await h.timers.fireNext();
+  await waitFor(() => sockets.length === 2, 'ws2 after /directory recovery');
+  assert.deepEqual(h.requests.map(r => r.path), ['/session', '/session', '/directory']);
+  assert.equal(h.requests[2]!.credential, SECRET_B);
+  assert.equal(sockets[1]!.headers?.authorization, `ProviderShareGuest ${SECRET_B}`);
+  sockets[1]!.emitOpen();
+  assert.equal(h.core.inspectExecutorPeer(hostPeer)?.credentialUsable, true);
+});
+
+test('capturePeerHandle allowPendingSocket separates wait eligibility from credential dispatch gate and pins endpoint, expiry, hold, and credential generation', async t => {
+  const hostPeer = providerShareHostPeer('s1', 'host-s1');
+  const sockets: SyntheticWs[] = [];
+  let currentBase = 'https://link.cn.fixture.invalid/';
+  const h = createHarness({
+    peerBase: async () => currentBase,
+    createClient: config => {
+      let clientStatus: 'connecting' | 'online' | 'stopped' = 'connecting';
+      const openSocket = () => {
+        void config.getToken().then(token => {
+          if (!token || !config.createWebSocket) return;
+          void Promise.resolve(config.createWebSocket(config.wsUrl, { authorization: `ProviderShareGuest ${token}` })).then(ws => {
+            const syn = ws as SyntheticWs;
+            syn.on('open', () => { clientStatus = 'online'; });
+            syn.on('close', () => { if (clientStatus !== 'stopped') clientStatus = 'connecting'; });
+            sockets.push(syn);
+          });
+        });
+      };
+      return {
+        start: () => openSocket(),
+        stop() { clientStatus = 'stopped'; },
+        getStatus: () => clientStatus,
+        isLinkReady: () => clientStatus === 'online',
+        needsLinkRecovery: () => false,
+        hasOfflineDirectPath: () => false,
+        waitUntilOnline: async () => {},
+        openLink: async () => ({ accepted: true }),
+        invoke: async () => ({ ok: true, result: null }),
+        onFrame: () => () => {},
+        onPeerStreamAccepted: () => () => {},
+        connectNow: () => openSocket(),
+      };
+    },
+    createWebSocket: async (url, headers) => new SyntheticWs(url, headers),
+  });
+  t.after(() => h.core.guestCrossRegion.stop());
+
+  h.queue.push(async () => ({
+    shares: [makeShare('s1')],
+    credential: SECRET_A,
+    expiresAt: new Date(h.nowWall() + 60_000).toISOString(),
+    directoryReadSupported: false,
+  }));
+  h.start();
+  await waitFor(() => sockets.length === 1, 'ws1 created');
+
+  assert.throws(
+    () => h.core.capturePeerHandle(hostPeer, { expectedHostDeviceId: 'host-s1', requireCredential: true }),
+    /ACCESS_REVOKED|cross-region guest credential changed/,
+    'strict capture without allowPendingSocket rejects while socket is pending',
+  );
+  const waitHandle = h.core.capturePeerHandle(hostPeer, {
+    expectedHostDeviceId: 'host-s1',
+    requireCredential: true,
+    allowPendingSocket: true,
+  });
+  waitHandle.assertWaitable?.();
+  assert.throws(
+    () => waitHandle.assertActive(),
+    /ACCESS_REVOKED|cross-region guest credential changed/,
+    'assertActive still enforces activeSocketCredential match before open',
+  );
+
+  h.advance(60_001);
+  assert.throws(
+    () => waitHandle.assertWaitable?.(),
+    /ACCESS_REVOKED|cross-region guest credential changed/,
+    'expired credential fails wait gate immediately',
+  );
+  h.advance(-60_001);
+  waitHandle.assertWaitable?.();
+
+  sockets[0]!.emitOpen();
+  waitHandle.assertActive();
+  assert.equal(h.core.inspectExecutorPeer(hostPeer)?.credentialUsable, true);
+
+  currentBase = 'https://link-alt.cn.fixture.invalid/';
+  h.queue.push(async () => ({
+    shares: [makeShare('s1')],
+    credential: SECRET_A,
+    expiresAt: new Date(h.nowWall() + 60_000).toISOString(),
+    directoryReadSupported: false,
+  }));
+  await h.core.refresh('cn');
+  assert.throws(
+    () => waitHandle.assertWaitable?.(),
+    /ACCESS_REVOKED|not available/,
+    'endpoint apiBase change invalidates wait gate',
+  );
+
+  const handleAfterBaseSwap = h.core.capturePeerHandle(hostPeer, {
+    expectedHostDeviceId: 'host-s1',
+    requireCredential: true,
+    allowPendingSocket: true,
+  });
+  handleAfterBaseSwap.assertWaitable?.();
+  h.state.writable = false;
+  assert.throws(() => handleAfterBaseSwap.assertWaitable?.(), /ACCESS_REVOKED|not available/, 'hold/unwritable permanently fails wait gate');
+  h.state.writable = true;
+  assert.throws(() => handleAfterBaseSwap.assertWaitable?.(), /ACCESS_REVOKED|not available/, 'wait gate stays invalidated after hold teardown');
 });

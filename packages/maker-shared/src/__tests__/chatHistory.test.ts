@@ -375,6 +375,36 @@ describe('durable chat history', () => {
     expect(f.api).not.toHaveBeenCalled();
   });
 
+  it('keeps a newest-first forward page in cursor order and retains a late insert', async () => {
+    const f = fixture();
+    const cache = f.open();
+    const query = new URLSearchParams('limit=3&after=200');
+    await cache.snapshot('room');
+    f.api.mockResolvedValueOnce(['204', '203', '201'].map(id => f.message(id)));
+    expect((await cache.page('room', query)).map(m => m.id)).toEqual(['201', '203', '204']);
+    f.api.mockClear();
+    for (const [i, id] of ['205', '202'].entries()) {
+      await cache.receive('room', { cursor: String(11 + i), changes: [
+        { type: 'message.created', data: { message: f.message(id) } },
+      ] }, String(10 + i));
+    }
+    expect((await cache.page('room', query)).map(m => m.id)).toEqual(['201', '202', '203']);
+    expect(f.api).not.toHaveBeenCalled();
+  });
+
+  it('orders a persisted newest-first forward page before applying a late insert', async () => {
+    const f = fixture();
+    const cache = f.open();
+    const query = new URLSearchParams('limit=3&after=200');
+    await cache.snapshot('room');
+    f.api.mockResolvedValueOnce(['204', '203', '201'].map(id => f.message(id)));
+    await cache.page('room', query);
+    f.disk.get('room')!.pages[query.toString()] = ['204', '203', '201'];
+    const reopened = f.open();
+    await reopened.receive('room', { cursor: '11', changes: [{ type: 'message.created', data: { message: f.message('202') } }] }, '10');
+    expect((await reopened.page('room', query)).map(m => m.id)).toEqual(['201', '202', '203']);
+  });
+
   it('inserts late replies only into matching bounded windows', async () => {
     const f = fixture();
     const cache = f.open();
@@ -784,6 +814,36 @@ describe('durable chat history', () => {
     const cold = await pendingCold;
     expect(cold.root.id).toBe(coldRoot.id);
     expect(cold.page.map(m => m.id)).toEqual([coldReply.id]);
+    expect(f.store.write).toHaveBeenCalledTimes(1);
+
+    const agedRoot = { ...f.message('3'), replyCount: 1 };
+    const agedReply = { ...f.message('7'), threadRootId: agedRoot.id };
+    f.api.mockResolvedValueOnce(agedRoot);
+    await cache.message('room', agedRoot.id);
+    await cache.receive('room', { cursor: '7', changes: [{ type: 'message.created', data: { message: agedReply } }] }, '6');
+    let releaseAggregate!: () => void;
+    let releaseAgedPage!: () => void;
+    const aggregateGate = new Promise<void>(resolve => { releaseAggregate = resolve; });
+    const agedPageGate = new Promise<void>(resolve => { releaseAgedPage = resolve; });
+    started.length = 0;
+    (f.store.write as ReturnType<typeof vi.fn>).mockClear();
+    f.api.mockImplementation(async route => {
+      started.push(route);
+      if (route.endsWith(`/messages/${agedRoot.id}`)) { await aggregateGate; return { ...agedRoot, replyCount: 2 }; }
+      if (route.includes(`threadRootId=${agedRoot.id}&limit=50`)) { await agedPageGate; return [agedReply]; }
+      throw new Error(`Unexpected route: ${route}`);
+    });
+    const pendingAged = cache.thread('room', agedRoot.id, new URLSearchParams(`threadRootId=${agedRoot.id}&limit=50`));
+    await vi.waitFor(() => expect(started).toHaveLength(2));
+    expect(started.sort()).toEqual([
+      `/conversations/room/messages/${agedRoot.id}`,
+      `/conversations/room/messages?threadRootId=${agedRoot.id}&limit=50`,
+    ]);
+    releaseAggregate();
+    releaseAgedPage();
+    const aged = await pendingAged;
+    expect(aged.root.replyCount).toBe(2);
+    expect(aged.page.map(m => m.id)).toEqual([agedReply.id]);
     expect(f.store.write).toHaveBeenCalledTimes(1);
   });
 

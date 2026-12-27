@@ -867,6 +867,16 @@ describe('redactConsumedDeepLinkInArgv', () => {
 });
 
 describe('findOpenFolderInArgv', () => {
+  const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  function withPlatform(platform: NodeJS.Platform, run: () => void): void {
+    Object.defineProperty(process, 'platform', { ...platformDescriptor, value: platform });
+    try {
+      run();
+    } finally {
+      Object.defineProperty(process, 'platform', platformDescriptor);
+    }
+  }
+
   it('parses --open-folder followed by a separate path arg', () => {
     expect(
       findOpenFolderInArgv([
@@ -950,6 +960,66 @@ describe('findOpenFolderInArgv', () => {
       path,
     );
   });
+
+  it('restores the trailing backslash for a Windows drive root received with a trailing quote', () => {
+    withPlatform('win32', () => {
+      expect(findOpenFolderInArgv(['Cindy.exe', OPEN_FOLDER_FLAG, 'D:"'])).toBe('D:\\');
+      expect(findOpenFolderInArgv(['Cindy.exe', `${OPEN_FOLDER_FLAG}=D:"`])).toBe('D:\\');
+      expect(findOpenFolderInArgv(['Cindy.exe', OPEN_FOLDER_FLAG, 'D:\\temp"'])).toBe('D:\\temp\\');
+    });
+  });
+
+  it('restores the trailing backslash for a Windows network share root received with a trailing quote', () => {
+    withPlatform('win32', () => {
+      expect(findOpenFolderInArgv(['Cindy.exe', OPEN_FOLDER_FLAG, '\\\\server\\share"'])).toBe('\\\\server\\share\\');
+      expect(findOpenFolderInArgv(['Cindy.exe', `${OPEN_FOLDER_FLAG}=\\\\server\\share"`])).toBe('\\\\server\\share\\');
+    });
+  });
+
+  it('leaves ordinary Windows folder paths unchanged', () => {
+    withPlatform('win32', () => {
+      for (const folder of [
+        'C:\\Users\\me\\project',
+        'C:\\Program Files\\My Project',
+        '\\\\server\\share\\folder',
+      ]) {
+        expect(findOpenFolderInArgv(['Cindy.exe', OPEN_FOLDER_FLAG, folder])).toBe(folder);
+        expect(findOpenFolderInArgv(['Cindy.exe', `${OPEN_FOLDER_FLAG}=${folder}`])).toBe(folder);
+      }
+    });
+  });
+
+  it('still rejects placeholders, empty values, relative paths and paths with quotes in the middle', () => {
+    withPlatform('win32', () => {
+      for (const value of [
+        '%1',
+        '%V',
+        '',
+        '.',
+        '.\\folder',
+        'folder',
+        'D:""',
+        'D:\\foo"bar',
+        'D:\\foo"bar"',
+        '/prefetch:1',
+      ]) {
+        expect(findOpenFolderInArgv(['Cindy.exe', OPEN_FOLDER_FLAG, value])).toBeNull();
+        expect(findOpenFolderInArgv(['Cindy.exe', `${OPEN_FOLDER_FLAG}=${value}`])).toBeNull();
+      }
+    });
+  });
+
+  it.each(['darwin', 'linux'] as const)(
+    'on %s, keeps the existing parsing without rewriting trailing quotes',
+    (platform) => {
+      withPlatform(platform, () => {
+        expect(findOpenFolderInArgv(['electron', OPEN_FOLDER_FLAG, '/tmp/project'])).toBe('/tmp/project');
+        expect(findOpenFolderInArgv(['electron', OPEN_FOLDER_FLAG, '/tmp/project with space'])).toBe('/tmp/project with space');
+        expect(findOpenFolderInArgv(['electron', OPEN_FOLDER_FLAG, 'D:"'])).toBeNull();
+        expect(findOpenFolderInArgv(['electron', OPEN_FOLDER_FLAG, '/tmp/project"'])).toBe('/tmp/project"');
+      });
+    },
+  );
 });
 
 describe('findOpenShareFileInArgv', () => {
@@ -1213,6 +1283,20 @@ describe('topic reply links', () => {
     openMcpAppCindyLink(link!);
     owner.generation++;
     expect(takePendingDeepLink()).toBeNull();
+  });
+
+  it('keeps an external topic reply link when the data owner changes before the renderer takes it', () => {
+    const target = { type: 'chat-message', groupId, threadRootId, messageId };
+    const generation = owner.generation;
+    setDeepLinkMainWindow(null);
+    try {
+      handleIncomingDeepLink(url, 'open-url');
+      owner.generation += 1;
+      expect(takePendingDeepLink()).toEqual(target);
+    } finally {
+      takePendingDeepLink();
+      owner.generation = generation;
+    }
   });
 
   it.each([url + '?device=x', url + '#fragment', url + '/', url.replace(groupId!, 'bad'),

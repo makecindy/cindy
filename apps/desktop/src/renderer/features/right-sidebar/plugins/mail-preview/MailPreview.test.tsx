@@ -10,7 +10,7 @@ vi.mock('@/contexts/dataOwnerGeneration', async (original) => ({ ...await origin
 vi.mock('react-i18next', async (original) => ({ ...(await original<typeof import('react-i18next')>()), useTranslation: () => ({ t: (key: string, args?: { from?: string; count?: number }) => args ? key + ' ' + (args.from ?? args.count) : key }) }));
 vi.mock('@/components/chat/GhostCardForm', () => ({ GhostCardForm: ({ fields, readOnly }: { fields: GhostCardFormField[]; readOnly?: boolean }) => <div data-testid="body" data-readonly={readOnly}>{fields.find(f => f.name === 'body')?.value}</div> }));
 vi.mock('@/components/chat/GhostToolCard', () => ({ MailCardEditor: ({ html, callId }: { html: string; callId: string }) => <div data-testid="editor" data-call-id={callId}>{readMailCard(html)?.fields.find(f => f.name === 'body')?.value}</div> }));
-import { MailPreviewBody } from './MailPreviewTabBody';
+import { MailPreviewBody, MailPreviewTabBody } from './MailPreviewTabBody';
 import { MailCardBody } from './MailCardBody';
 import { renderMailCard } from '../../../../../main/cindy-brain/mailCards';
 import { readMailCard } from '@cindy/maker-shared/ghost-card-form';
@@ -167,6 +167,20 @@ it('shows host edits and the latest card without leaking it when switching tasks
   await act(async () => {});
   expect(screen.queryByTestId('editor')).toBeNull();
   expect(screen.getByText('mailReader.failed')).toBeTruthy();
+});
+it('shows the failure state instead of crashing when the detached sidebar has no card list bridge', async () => {
+  const listSync = vi.fn(() => ({ ghosts: [] }));
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: { ghosts: { listSync } } });
+  const view = render(<MailPreviewTabBody ctx={ctx} state={{ url: '', callId: 'detached-card' }} />);
+  await act(async () => {});
+  expect(screen.getByRole('status').textContent).toContain('mailReader.failed');
+  expect(screen.queryByText('mailReader.loading')).toBeNull();
+  expect(screen.queryByTestId('editor')).toBeNull();
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'mailReader.retry' })); });
+  expect(screen.getByRole('status').textContent).toContain('mailReader.failed');
+  view.rerender(<MailPreviewTabBody ctx={{ ...ctx, sessionId: 'b' }} state={{ url: '', callId: 'other-card' }} />);
+  await act(async () => {});
+  expect(screen.getByRole('status').textContent).toContain('mailReader.failed');
 });
 it('never paints a previous mail while switching tasks, including a late response', async () => {
   let first!: (v: unknown) => void;

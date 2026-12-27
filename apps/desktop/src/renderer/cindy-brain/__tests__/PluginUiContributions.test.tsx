@@ -2,13 +2,17 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { TaskComposerPet, TaskPetInput } from '../ComposerPetSlot';
-import { composerPetApproval, type GhostHostUiContribution } from '@cindy/plugin-protocol';
+import { webcrypto } from 'node:crypto';
+import { composerPetApproval, messageActionApproval, type GhostHostUiContribution } from '@cindy/plugin-protocol';
+import { MessageActionContext, PluginMessageSurface } from '../PluginMessageSurface';
 import { Editor } from '@tiptap/core';
 import Document from '@tiptap/extension-document';
 import Paragraph from '@tiptap/extension-paragraph';
 import Text from '@tiptap/extension-text';
 import { getApprovedGhostHostUi, type InstalledGhost } from '../../../shared/ghost';
 import { NativePluginUiState } from '../../../main/mcp-apps/nativeState';
+import { parsePluginUiUpdates } from '../../../main/mcp-apps/pluginUiInterests';
+import { createGhostPageBridge } from '../../../shared/ghostPageBridge';
 import type { PluginUiStateChange } from '../../../shared/pluginUi';
 import { getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -52,6 +56,7 @@ beforeEach(() => {
   installed.ghosts = [];
   const authority = {};
   host = new NativePluginUiState({ owner: () => 'owner', authority: () => authority, demand: () => {},
+    messageHost: () => getApprovedGhostHostUi(installed.ghosts[0]),
     send: (_caller, epoch, updates) => receive?.({ epoch, updates }) });
   invoke = vi.fn(async (_session: unknown, input: { op: string; epoch: string; entries: [] }) =>
     input.op === 'native-interest' ? { updates: host.subscribe('renderer:1', input.epoch, input.entries) } : {});
@@ -90,6 +95,82 @@ it.each(['composer.toolbar', 'composer.header', 'statusbar', 'statusbar.trailing
     expect(screen.queryByText('Local page')).toBeNull();
     expect(page.released).toHaveBeenCalledTimes(1);
   });
+});
+
+it('renders an icon only on assistant replies and reads the chosen reply only on click, in any order', async () => {
+  vi.stubGlobal('crypto', webcrypto);
+  setDataOwnerGeneration('owner');
+  const contributions: GhostHostUiContribution[] = [{ id: 'lookup', title: 'Look up', icon: 'languages', iconOnly: true,
+    tool: 'inspect', position: 'message.actions', messageAccess: 'append' }];
+  installed.ghosts = [{ enabled: true, dir: '/fixture', approvedMessageActions: messageActionApproval({ contributions }),
+    approval: { state: 'approved', revision: 'one' }, manifest: { schemaVersion: 3, id: 'notes', name: 'Notes',
+      kind: 'chip', entry: 'main.js', version: '1', tools: [{ name: 'inspect', description: 'Read' }], mcpApps: {
+        ui: { resources: [{ uri: 'ui://view', file: 'view.html' }], tools: { inspect: { visibility: ['app'] } } }, host: { contributions },
+      } } }];
+  const read = vi.fn((id: string) => [{ id: '0.0', text: id, kind: 'paragraph' as const }]);
+  const actions = () => invoke.mock.calls.filter(([, input]) => input.op === 'plugin-action').map(([, input]) => input.input);
+  const surfaces = (suffix: string) => ['a', 'b', 'c'].map(id =>
+    new PluginMessageSurface('task', id, id + suffix, () => read(id), true));
+  const replies = (targets: PluginMessageSurface[]) => <PluginUiProvider>{targets.map(target =>
+    <MessageActionContext.Provider key={target.clientId} value={target}>
+      <PluginUiSlot position="message.actions" sessionId="task" role="assistant" clientId={target.clientId} />
+      <PluginUiSlot position="message.actions" sessionId="task" role="user" clientId={target.clientId} />
+    </MessageActionContext.Provider>)}</PluginUiProvider>;
+  const { rerender } = render(replies(surfaces('')));
+  const buttons = screen.getAllByRole('button', { name: 'Look up' });
+  expect(buttons).toHaveLength(3);
+  expect(buttons[0].textContent).toBe('');
+  expect(buttons[0].querySelector('svg')).toBeTruthy();
+  expect(read).not.toHaveBeenCalled();
+  fireEvent.click(buttons[2]);
+  await waitFor(() => expect(actions()).toHaveLength(1));
+  fireEvent.click(buttons[0]);
+  await waitFor(() => expect(actions()).toHaveLength(2));
+  expect(actions()).toMatchObject([{ clientId: 'c', blocks: [{ text: 'c' }] }, { clientId: 'a', blocks: [{ text: 'a' }] }]);
+  expect(read.mock.calls).toEqual([['c'], ['a']]);
+  expect(page.mounted).not.toHaveBeenCalled();
+  const instance = invoke.mock.calls.find(([, input]) => input.op === 'plugin-action')![1].instanceId;
+  const { api } = createGhostPageBridge({
+    ping: async () => ({ ok: true, id: instance, nativeUiConsumers: host.consumers(instance) }),
+    send: async payload => ({ observed: parsePluginUiUpdates(instance, payload)
+      .map(update => host.publish(instance, update.id, update.target, () => update.state)) }),
+  });
+  await api.ping();
+  await act(async () => {
+    expect(await api.ui.updateContribution('lookup', () => ({
+      title: 'Looking up', message: { version: actions()[0].version, busy: true, items: [] },
+    }), { sessionId: 'task', clientId: 'c' })).toEqual({ ok: true, observed: true });
+  });
+  expect((await screen.findByRole('button', { name: 'Looking up' }) as HTMLButtonElement).disabled).toBe(true);
+  const edited = surfaces(' edited');
+  rerender(replies(edited));
+  expect(screen.getAllByRole('button', { name: 'Look up' })).toHaveLength(3);
+  expect((buttons[2] as HTMLButtonElement).disabled).toBe(false);
+  expect(read).toHaveBeenCalledTimes(2);
+  fireEvent.click(buttons[2]);
+  await waitFor(() => expect(actions()).toHaveLength(3));
+  const target = { sessionId: 'task', clientId: 'c' };
+  await act(async () => {
+    await api.ui.updateContribution('lookup', () => ({ title: 'New lookup',
+      message: { version: actions()[2].version, busy: true, items: [] } }), target);
+  });
+  await screen.findByRole('button', { name: 'New lookup' });
+  await act(async () => {
+    await api.ui.updateContribution('lookup', () => ({ title: 'Stale',
+      message: { version: actions()[0].version, items: [] } }), target);
+  });
+  expect((buttons[2] as HTMLButtonElement).disabled).toBe(true);
+  expect(buttons[2].getAttribute('aria-label')).toBe('New lookup');
+  await act(async () => {
+    await api.ui.updateContribution('lookup', () => ({ message: { version: actions()[2].version,
+      items: [{ block: '0.0', position: 'after', text: 'New note' }] } }), target);
+  });
+  await waitFor(() => expect(edited[2].snapshot().size).toBe(1));
+  await act(async () => {
+    await api.ui.updateContribution('lookup', () => ({ visible: false,
+      message: { version: actions()[0].version, items: [] } }), target);
+  });
+  expect(edited[2].snapshot().size).toBe(1);
 });
 
 it('reveals only configured header slots and rejects stale actions across clearing, switching and reopening', async () => {

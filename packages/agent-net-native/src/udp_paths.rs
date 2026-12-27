@@ -497,6 +497,8 @@ const RETRANSMIT_MIN_SEGMENTS: u64 = 6;
 const HEALTHY_PEER_MIN_ACK_BYTES: u64 = 1_200;
 const HIGH_RTT_US: u64 = 500_000;
 const MIN_HEALTHY_PROGRESS_WINDOWS: u32 = 3;
+const UNACKED_FLAP_WINDOW_US: u64 = 120_000_000;
+const UNACKED_FLAP_THRESHOLD: usize = 3;
 const LEGACY_COOLDOWNS_US: [u64; 3] = [30_000_000, 300_000_000, 1_800_000_000];
 const PROBE_COOLDOWNS_US: [u64; 5] = [15_000_000, 30_000_000, 60_000_000, 120_000_000, 300_000_000];
 const MAX_PENDING_REGISTRATIONS: usize = 16;
@@ -673,6 +675,8 @@ pub(crate) struct RelayUdp {
     last_sample_at: Option<u64>,
     last_healthy_peer_at: Option<u64>,
     unacked_streak_at: Option<u64>,
+    last_tick_up: bool,
+    unacked_flaps: Vec<u64>,
     suspended_until: Option<u64>,
     suspended_for_us: u64,
     suspension_reason: &'static str,
@@ -691,7 +695,7 @@ impl RelayUdp {
             unacked_since: None, registered_at: None, sent_at: None, silent_since: None, silent_resends: 0, silent_last_send: None,
             stalls: Vec::new(), stalled_peers: BTreeMap::new(), received_udp_datagrams: 0, healthy_since: None, last_healthy_progress_at: None,
             healthy_progress_windows: 0, peer_tracks: BTreeMap::new(), total_relay_retrans: 0, total_relay_sent: 0, total_relay_acked: 0,
-            send_samples: Vec::new(), last_sample_at: None, last_healthy_peer_at: None, unacked_streak_at: None, suspended_until: None,
+            send_samples: Vec::new(), last_sample_at: None, last_healthy_peer_at: None, unacked_streak_at: None, last_tick_up: false, unacked_flaps: Vec::new(), suspended_until: None,
             suspended_for_us: 0, suspension_reason: "", suspensions: 0, resolved_at: None, next_resolve_at: 0, resolve_retry_us: RESOLVE_RETRY_FIRST_US })
     }
 
@@ -743,6 +747,8 @@ impl RelayUdp {
         self.suspended_for_us = 0;
         self.suspension_reason = "";
         self.suspensions = 0;
+        self.last_tick_up = false;
+        self.unacked_flaps.clear();
         self.prefer_alternate_server = false;
         self.silent_since = None;
         self.silent_resends = 0;
@@ -902,6 +908,7 @@ impl RelayUdp {
         self.healthy_progress_windows = self.healthy_progress_windows.saturating_add(1);
         if self.healthy_progress_windows >= MIN_HEALTHY_PROGRESS_WINDOWS && now.saturating_sub(since) >= STALL_WINDOW_US {
             self.suspensions = 0;
+            self.unacked_flaps.clear();
             self.prefer_alternate_server = false;
             self.clear_healthy_progress();
         }
@@ -1158,6 +1165,18 @@ impl RelayUdp {
             self.lookup = Some(Lookup::start(&self.host, self.port, socket.has_v6()));
         }
         if self.server.is_none() || self.credentials.is_none() { return; }
+        let is_up_now = self.up(now);
+        if self.last_tick_up && !is_up_now && !self.suspended(now) {
+            self.unacked_flaps.retain(|at| now.saturating_sub(*at) < UNACKED_FLAP_WINDOW_US);
+            self.unacked_flaps.push(now);
+            if self.unacked_flaps.len() >= UNACKED_FLAP_THRESHOLD {
+                self.unacked_flaps.clear();
+                self.last_tick_up = false;
+                self.suspend("unacked-sends", now, socket);
+                return;
+            }
+        }
+        self.last_tick_up = is_up_now;
         if let Some(timing) = self.probe_timing {
             if now.saturating_sub(timing.started_at) >= timing.timeout_us {
                 self.suspend("probe-failed", now, socket);
@@ -1501,6 +1520,39 @@ mod tests {
         }
         assert!(!fixture.path.up(fixture.now));
         assert_eq!(fixture.suspension(), json!({"reason":"unacked-sends","cooldownMs":30_000}));
+    }
+
+    #[test]
+    fn suspends_relay_udp_after_repeated_unacked_up_down_flaps_and_resets_on_network_change() {
+        let mut fixture = LegacyFixture::up();
+        let trigger_unacked_flap = |f: &mut LegacyFixture| {
+            assert!(f.path.up(f.now));
+            f.path.tick(f.now, &f.udp);
+            f.answer_registrations(false);
+            f.now += 16_000_000;
+            f.path.tick(f.now, &f.udp);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            let mut drain = [0u8; 2048];
+            while f.relay.recv_from(&mut drain).is_ok() {}
+            f.now += 5_000_000;
+            f.path.tick(f.now, &f.udp);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            while f.relay.recv_from(&mut drain).is_ok() {}
+        };
+        for _ in 0..2 {
+            trigger_unacked_flap(&mut fixture);
+            assert!(!fixture.path.up(fixture.now));
+            assert!(fixture.suspension().is_null());
+            fixture.step(5_000);
+            assert!(fixture.path.up(fixture.now));
+        }
+        trigger_unacked_flap(&mut fixture);
+        assert!(!fixture.path.up(fixture.now));
+        assert_eq!(fixture.suspension(), json!({"reason":"unacked-sends","cooldownMs":30_000}));
+        fixture.path.network_changed(fixture.now, &fixture.udp);
+        fixture.answer_registrations(true);
+        assert!(fixture.path.up(fixture.now));
+        assert!(fixture.suspension().is_null());
     }
 
     #[test]

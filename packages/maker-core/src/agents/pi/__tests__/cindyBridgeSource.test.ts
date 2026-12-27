@@ -774,6 +774,8 @@ it('inspects input item limits in the registered Pi retry command', async () => 
     [limit, true],
     ['OpenAI API error (400): ' + JSON.stringify({ message: limit }), true],
     ['Azure OpenAI API error (400): ' + JSON.stringify({ message: limit }), true],
+    ['API Error: 400 Invalid input: maximum of 256 items allowed in input.', true],
+    ['OpenAI API error (400): ' + JSON.stringify({ message: 'Gateway - ' + JSON.stringify({ error: { message: 'Invalid input: maximum of 91 items allowed in input.' } }) }), true],
     ['OpenAI API error (400): ' + JSON.stringify({ message: 'Invalid input: expected string' }), false],
     ['429: ' + limit, false],
     [limit + 'images.', false],
@@ -867,7 +869,8 @@ function loadQuestionTool(): { execute: (...args: any[]) => Promise<any> } {
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
   const start = source.indexOf('function registerCindyQuestionTool');
   const end = source.indexOf('export default async function cindyBridge');
-  const compiled = ts.transpileModule(source.slice(start, end), {
+  const permission = source.slice(source.indexOf('const PERMISSION_TITLE'), source.indexOf('const READONLY_BUILTINS'));
+  const compiled = ts.transpileModule(permission + source.slice(start, end), {
     compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 },
   }).outputText;
   let tool: any;
@@ -1024,9 +1027,16 @@ describe('cindy-bridge extension source', () => {
     let answer!: (value: string) => void;
     let finished = false;
     const run = tool.execute('q', { questions: [{ question: 'Continue?', options: ['Yes', 'No'] }] }, undefined, undefined, {
-      ui: { select: () => new Promise<string>((resolve) => { answer = resolve; }) },
+      ui: {
+        input: async (title: string, payload: string) => {
+          expect(title).toBe('cindy:permission');
+          expect(JSON.parse(payload)).toEqual({ toolName: 'cindy:ask_user_question_preflight' });
+          return 'allow';
+        },
+        select: () => new Promise<string>((resolve) => { answer = resolve; }),
+      },
     }).then((result) => { finished = true; return result; });
-    await Promise.resolve();
+    await vi.waitFor(() => expect(answer).toBeTypeOf('function'));
     expect(finished).toBe(false);
     answer('No');
     expect((await run).details).toEqual({ answers: { 'Continue?': 'No' }, cancelled: false });
@@ -1048,10 +1058,11 @@ describe('cindy-bridge extension source', () => {
           calls.push([title, ...options]);
           return title === 'How?' ? reply : 'Tomorrow';
         },
-        async input(title: string) { calls.push([title]); return 'Central'; },
+        async input(title: string) { calls.push([title]); return title === 'cindy:permission' ? 'allow' : 'Central'; },
       },
     });
     expect(calls).toEqual([
+      ['cindy:permission'],
       ['cindy:question-select', 'travel'], ['How?', 'Train', 'Bus'],
       ['Where?'],
       ['cindy:question-select', 'travel'], ['When?', 'Today', 'Tomorrow'],
@@ -1067,14 +1078,14 @@ describe('cindy-bridge extension source', () => {
         { question: 'Which color?', options: ['Red', 'Blue'] },
       ],
     }, undefined, undefined, {
-      ui: { select: async (_title: string, options: string[]) => (options.includes('Yes') ? 'No' : 'teal') },
+      ui: { input: async () => 'allow', select: async (_title: string, options: string[]) => (options.includes('Yes') ? 'No' : 'teal') },
     });
     expect(result.details).toEqual({ answers: { 'Continue?': 'No', 'Which color?': 'teal' }, cancelled: false });
   });
 
   it('reports cancellation without fabricating a choice and validates all questions before showing UI', async () => {
     const tool = loadQuestionTool();
-    const ctx = { ui: { input: async () => undefined } };
+    const ctx = { ui: { input: async (title: string) => title === 'cindy:permission' ? 'allow' : undefined } };
     expect((await tool.execute('q', { questions: [{ question: 'Name?' }] }, undefined, undefined, ctx)).details)
       .toEqual({ answers: {}, cancelled: true });
     await expect(tool.execute('q', { questions: [{ question: 'Name?' }, { question: 'Name?' }] }, undefined, undefined, ctx))
@@ -2638,6 +2649,62 @@ describe('cindy-bridge extension source', () => {
       content: [{ type: 'text', text: 'plain\n\t\x1b[0m' }, image],
     };
     expect(await live.fire('tool_result', clean, ctx)).toBeUndefined();
+  });
+
+  it('bounds a retained Pi tool result on every request without changing the transcript or system patches', async () => {
+    const live = await loadRejectedRequestHooks();
+    const text = '界'.repeat(147_895) + 'a'.repeat(630_565);
+    const result = { role: 'toolResult', toolCallId: 'original', content: [{ type: 'text', text }] };
+    const messages = [
+      { role: 'system', content: 'head' },
+      { role: 'assistant', content: [{ type: 'toolCall', id: 'original' }] },
+      result,
+      { role: 'system', content: 'patch' },
+    ];
+    const project = (contextWindow: number, history = messages) =>
+      live.fire('context_with_system', { messages: history }, { model: { contextWindow } });
+    const first = await project(65_536);
+    const preview = first.messages[2];
+    expect(preview.toolCallId).toBe('original');
+    expect(preview.content[0].text).toBe('界'.repeat(8144));
+    expect(preview.content[1].text).toContain('[0, 8144) of 778460');
+    expect(preview.content[1].text).toContain('smaller range');
+    for (const i of [0, 1, 3]) expect(first.messages[i]).toBe(messages[i]);
+    expect(result.content).toEqual([{ type: 'text', text }]);
+    expect((await project(65_536, structuredClone(messages))).messages[2]).toEqual(preview);
+    expect(await project(65_536, first.messages)).toBeUndefined();
+    expect((await project(131_072)).messages[2].content[0].text.length).toBeGreaterThan(8144);
+  });
+
+  it('shares the text budget across blocks and keeps images and whole Unicode characters in both summary inputs', async () => {
+    const live = await loadRejectedRequestHooks();
+    const ctx = { model: { contextWindow: 65_536 } };
+    const image = { type: 'image', mimeType: 'image/png', data: 'AAAA' };
+    const first = { type: 'text', text: '界'.repeat(8143) };
+    const result = { role: 'toolResult', isError: true, content: [
+      first, image, { type: 'text', text: '😃'.repeat(100) }, image, { type: 'text', text: 'omitted' },
+    ] };
+    const original = [result];
+    const preparation = { messagesToSummarize: original, turnPrefixMessages: original };
+    await live.fire('session_before_compact', { preparation }, ctx);
+    const { messages } = await live.fire('context_with_system', { messages: original }, ctx);
+    expect(preparation.messagesToSummarize).toEqual(messages);
+    expect(preparation.turnPrefixMessages).toEqual(messages);
+    expect(messages[0].isError).toBe(true);
+    expect(messages[0].content.slice(0, 3)).toEqual([first, image, image]);
+    expect(messages[0].content[3].text).toContain('[0, 8143) of 8350');
+    expect(original[0].content).toHaveLength(5);
+  });
+
+  it('leaves ordinary results, non-tool text and results fitting a larger window alone', async () => {
+    const live = await loadRejectedRequestHooks();
+    const text = 'x'.repeat(100_000);
+    const ordinary = { role: 'toolResult', content: [{ type: 'text', text: '界'.repeat(17) }] };
+    const messages = [ordinary, { role: 'user', content: text }, { role: 'assistant', content: text }];
+    const large = { role: 'toolResult', content: [{ type: 'text', text }] };
+    expect(await live.fire('context_with_system', { messages }, { model: { contextWindow: 65_536 } })).toBeUndefined();
+    expect(await live.fire('context_with_system', { messages: [large] }, { model: { contextWindow: 200_000 } })).toBeUndefined();
+    expect(await live.fire('context_with_system', { messages: [large] }, { model: {} })).toBeUndefined();
   });
 
   it('strips NUL in the context hook from string content and text blocks', async () => {

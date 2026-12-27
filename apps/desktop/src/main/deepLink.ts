@@ -12,6 +12,7 @@ import { createLogger } from './logger';
 import { parseGroupThreadLink } from '../shared/groupThreadLink';
 import { buildSessionDeepLink } from './sessionDeepLink';
 import { cancelPendingWindowHide } from './mainWindowCloseBehavior';
+import { restoreOpenFolderArgument } from './openFolderArgument';
 import { isValidGhostId } from '../shared/ghost';
 import { buildAskDeepLink, parseAskDeepLinkQuery, type DeepLinkAskPayload } from '../shared/askDeepLink';
 import { registerWindowsDeepLinkName } from './deepLinkWindowsRegistration';
@@ -320,7 +321,7 @@ export function handleIncomingDeepLink(url: string, source: string): void {
     return;
   }
   log.info('received deep link', { source, payload: safeDeepLinkLog(payload) });
-  dispatchDeepLink(payload, true, payload.type === 'chat-message' ? captureDataOwnerBroadcastScope() : undefined);
+  dispatchDeepLink(payload);
 }
 
 export function handleIncomingOpenFolder(workingDir: string, source: string): void {
@@ -567,7 +568,7 @@ export function redactConsumedDeepLinkInArgv(argv: string[], deepLink?: string):
 }
 
 export function findOpenFolderInArgv(argv: readonly string[]): string | null {
-  return findAbsolutePathAfterFlag(argv, OPEN_FOLDER_FLAG);
+  return findAbsolutePathAfterFlag(argv, OPEN_FOLDER_FLAG, restoreOpenFolderArgument);
 }
 
 function normalizeLocalFileArg(value: string): string | null {
@@ -607,29 +608,30 @@ export function findOpenShareFileInArgv(argv: readonly string[]): string | null 
   return null;
 }
 
-function findAbsolutePathAfterFlag(argv: readonly string[], flag: string): string | null {
+function findAbsolutePathAfterFlag(
+  argv: readonly string[],
+  flag: string,
+  normalize: (value: string) => string = (value) => value,
+): string | null {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (typeof arg !== 'string') continue;
     if (arg === flag) {
-      const next = argv[i + 1];
-      if (typeof next === 'string' && next.length > 0 && isAbsoluteFilesystemPath(next))
-        return next;
+      const nextRaw = argv[i + 1];
+      const next = typeof nextRaw === 'string' ? normalize(nextRaw) : null;
+      if (next !== null && next.length > 0 && isAbsoluteFilesystemPath(next)) return next;
 
       for (let j = i + 1; j < argv.length; j++) {
-        const candidate = argv[j];
-        if (
-          typeof candidate === 'string' &&
-          candidate.length > 0 &&
-          isAbsoluteFilesystemPath(candidate)
-        ) {
+        const raw = argv[j];
+        const candidate = typeof raw === 'string' ? normalize(raw) : null;
+        if (candidate !== null && candidate.length > 0 && isAbsoluteFilesystemPath(candidate)) {
           return candidate;
         }
       }
       return null;
     }
     if (arg.startsWith(`${flag}=`)) {
-      const value = arg.slice(flag.length + 1);
+      const value = normalize(arg.slice(flag.length + 1));
       return value.length > 0 && isAbsoluteFilesystemPath(value) ? value : null;
     }
   }
@@ -641,6 +643,7 @@ function isAbsoluteFilesystemPath(value: string): boolean {
   if (process.platform !== 'win32') {
     return path.posix.isAbsolute(value) || path.win32.isAbsolute(value);
   }
+  if (value.includes('"')) return false;
   return /^[a-zA-Z]:[\\/]/.test(value) || /^[/\\]{2}[^/\\]+[/\\][^/\\]+/.test(value);
 }
 

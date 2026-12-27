@@ -29,6 +29,10 @@ interface RecoveryMessagePorts {
   writeMessage(message: RecoveredMessage, existing?: ExistingMessage, cursor?: RemoteReadCursor): Promise<void>;
 }
 
+function stripNulChars(text: string): string {
+  return text.includes('\u0000') ? text.replace(/\u0000/g, '') : text;
+}
+
 function recoveredClientId(runId: string, role: Identity['role'], identity: string | number): string {
   return 'remote-read-' + createHash('sha256').update(JSON.stringify([runId, role, identity])).digest('hex');
 }
@@ -92,7 +96,10 @@ async function replayRemoteReadMessages(
         : (Array.isArray(data.toolUseIds) ? data.toolUseIds.find((id): id is string => typeof id === 'string' && !!id) : undefined);
       const clientId = recoveredClientId(checkpoint.runId, 'tool_result', toolUseId ?? eventIdentity);
       const existing = await ports.findMessage({ clientId, role: 'tool_result', nativeId: toolUseId });
-      const result = full && data.isError === true && !raw.includes('<tool_use_error>') ? `<tool_use_error>${raw}</tool_use_error>` : raw;
+      const cleanRaw = stripNulChars(raw);
+      const result = full && data.isError === true && !cleanRaw.includes('<tool_use_error>')
+        ? `<tool_use_error>${cleanRaw}</tool_use_error>`
+        : cleanRaw;
       const content = capToolResultTextForPersist(result);
       if (!existing || full || (typeof existing.content === 'string' && content.length > existing.content.length)) {
         await ports.writeMessage({ role: 'tool_result', clientId: existing?.clientId ?? clientId, toolUseId, content, agentMeta }, existing);

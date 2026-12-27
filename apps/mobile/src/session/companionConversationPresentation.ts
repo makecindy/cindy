@@ -202,9 +202,10 @@ export function companionProcessItems(items: readonly MobileMessageRenderItem[],
   const liveItems = new Set(isStreaming ? visible.slice(Math.max(lastUser, lastCompleted) + 1) : []);
   const grouped = groupTeammateProcess(visible, {
     children: item => item.type === 'work_group' ? item.children : undefined,
-    isProgress: item => item.type === 'message' && item.message.kind === 'assistant' && !item.message.systemCardType
-      && !addressed.has(item) && (item.message.source.agentMeta?.assistantPhase === 'commentary'
-        || (liveItems.has(item))),
+    isProgress: item => item.type === 'agent_task'
+      || (item.type === 'message' && item.message.kind === 'assistant' && !item.message.systemCardType
+        && !addressed.has(item) && (item.message.source.agentMeta?.assistantPhase === 'commentary'
+          || (liveItems.has(item)))),
     isRecovery: item => item.type === 'message' && ['auto-resume', 'context-rebuild'].includes(item.message.systemCardType ?? ''),
     start: itemStart,
     end: item => itemEnd(item, itemStart(item)),

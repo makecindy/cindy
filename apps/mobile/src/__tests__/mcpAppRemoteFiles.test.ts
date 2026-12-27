@@ -38,6 +38,19 @@ it('shares each in-flight read and reuses only the successful read after a rejec
   expect(read.mock.calls).toEqual([[token, 0], [token, 0]]);
 });
 
+it('keeps media type parameters in data URLs and rejects malformed values', async () => {
+  const body = Buffer.from('hello');
+  const files = new McpAppRemoteFiles(viewId, vi.fn(async (_token: string, offset: number) => ({
+    offset, size: body.length, mimeType: 'text/plain; charset=utf-8', data: body.toString('base64'),
+  })));
+  const resolved = await files.resolve(link());
+  expect(fileOf(resolved)['cindy/file'].url).toBe(`data:text/plain;charset=utf-8;base64,${body.toString('base64')}`);
+  const unsafe = new McpAppRemoteFiles(viewId, vi.fn(async (_token: string, offset: number) => ({
+    offset, size: 1, mimeType: 'text/plain\r\nX-Test: 1', data: 'AA==',
+  })));
+  expect(fileOf(await unsafe.resolve(link()))['cindy/file'].url).toBe('data:application/octet-stream;base64,AA==');
+});
+
 it('leaves foreign URLs untouched and drops files it cannot deliver', async () => {
   const read = vi.fn(async () => ({ offset: 0, size: MCP_APP_REMOTE_FILE_MAX_BYTES + 1, mimeType: 'video/mp4', data: '' }));
   const files = new McpAppRemoteFiles(viewId, read);

@@ -64,7 +64,85 @@ describe('chunkDiscordText', () => {
       ),
     ).toBe(true);
   });
+
+  it('keeps a top-level fence intact when its code contains paired indented fences', () => {
+    const markdown = [
+      '```python',
+      'def demo():',
+      '    """',
+      '    ```bash',
+      '    echo "**hi**"',
+      '    ```',
+      '    """',
+      ...Array.from({ length: 130 }, (_, i) => `    value_${i} = "text"`),
+      '```',
+      '',
+      '尾段正文。',
+    ].join('\n');
+    const chunks = chunkDiscordText(markdown);
+    expectFencedChunks(chunks, 'python', 'value_', '尾段正文。');
+    expect(chunks[0]!.startsWith('```python\n')).toBe(true);
+  });
+
+  it('keeps a top-level fence intact when its code contains a single indented fence line', () => {
+    const markdown = [
+      '```ts',
+      'const sample = `',
+      '    ```json',
+      ...Array.from({ length: 130 }, (_, i) => `const v${i} = "**v${i}**";`),
+      '```',
+      '',
+      '尾段正文。',
+    ].join('\n');
+    const chunks = chunkDiscordText(markdown);
+    expectFencedChunks(chunks, 'ts', 'const v', '尾段正文。');
+    expect(chunks[0]!.startsWith('```ts\n')).toBe(true);
+  });
+
+  it('reopens a fence indented four spaces at the top level in continuation chunks', () => {
+    const markdown = [
+      '10. 运行下面的脚本：',
+      '',
+      '    ```ts',
+      ...Array.from({ length: 150 }, (_, i) => `    const **value${i}** = "text";`),
+      '    ```',
+      '',
+      '11. 完成后查看输出。',
+    ].join('\n');
+    const chunks = chunkDiscordText(markdown);
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks[0]!.startsWith('10. 运行下面的脚本：\n\n    ```ts\n')).toBe(true);
+    expect(chunks[0]!.endsWith('\n    ```')).toBe(true);
+    expectFencedChunks(chunks.slice(1), 'ts', 'const **value', '11. 完成后查看输出。');
+    for (const chunk of chunks.slice(1)) expect(chunk.startsWith('```ts\n')).toBe(true);
+  });
 });
+
+function expectFencedChunks(
+  chunks: string[],
+  lang: string,
+  codeMarker: string,
+  proseMarker: string,
+): void {
+  expect(chunks.length).toBeGreaterThan(0);
+  for (const chunk of chunks) {
+    let inCode = false;
+    for (const line of chunk.split('\n')) {
+      if (line === `\`\`\`${lang}`) {
+        expect(inCode, `fence opened while already open:\n${chunk}`).toBe(false);
+        inCode = true;
+      } else if (line === '```') {
+        expect(inCode, `fence closed while not open:\n${chunk}`).toBe(true);
+        inCode = false;
+      } else if (line.includes(codeMarker)) {
+        expect(inCode, `code rendered outside a fence:\n${chunk}`).toBe(true);
+      } else if (line.includes(proseMarker)) {
+        expect(inCode, `prose rendered inside a fence:\n${chunk}`).toBe(false);
+      }
+    }
+    expect(inCode, `chunk ends with an unclosed fence:\n${chunk}`).toBe(false);
+  }
+}
 
 const FENCE_LINE = /^```[^`\n]*$/;
 const chunkWord = fc.constantFrom('word', 'longerword', '代码', '🙂', 'x', 'é', 'ab🚀cd');

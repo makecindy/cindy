@@ -1,6 +1,7 @@
 import { projectForNewTask } from '../mcp-integrations/projectManagementCore.js';
 import {
   commitDesktopBoundScheduleModelGroupDecision,
+  findDesktopModelGroupLocationName,
   modelGroupSessionStart,
   resolveDesktopBoundScheduleModelGroup,
 } from '../model-groups/sessionStart.desktop.js';
@@ -161,6 +162,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
         resolveDesktopBoundScheduleModelGroup(request, (sessionId, permanentTarget) =>
           readSessionPermanentModelGroupSelection(sessionId, permanentTarget)),
       commitBoundModelGroupDecision: (decisionId) => commitDesktopBoundScheduleModelGroupDecision(decisionId),
+      remoteSourceName: findDesktopModelGroupLocationName,
       recoverBoundModelGroup: (...args) => recoverScheduledBoundModelGroup(...args),
       maker: deps.maker,
       bootstrapSession: bootstrapScheduledSession,
@@ -221,7 +223,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
           return admitPluginEngineSwitchTarget(target, await readRemotePluginEngines(deviceId, { forAdmission: true }));
         }
         return admitPluginEngineSwitchTarget(target, await listPluginEngineViewsForAdmission(target.providerId), readModelDisableOverrides(),
-          route.boundSession ? pluginEngineSettingsOf : undefined);
+          pluginEngineSettingsOf);
       },
       schedulerQueue: {
         getLastUserActionAt: getSessionLastUserActionAt,
