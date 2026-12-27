@@ -344,6 +344,12 @@ export function isAcpUnreadableMediaRejectionMessage(message: string): boolean {
   return ACP_UNREADABLE_MEDIA_REJECTION_RE.test(message);
 }
 
+export function isAcpUnreadableMediaErrorMessage(message: string, reason?: string | null): boolean {
+  if (reason && reason !== 'acp-request-failed') return false;
+  const detail = message.replace(/^ACP session\/prompt failed \(-?\d+\): /, '');
+  return (detail !== message || reason === 'acp-request-failed') && isAcpUnreadableMediaRejectionMessage(detail);
+}
+
 export function isAcpTransientExecutorStepErrorMessage(message: string, reason?: unknown): boolean {
   if (typeof reason === 'string' && reason.length > 0 && reason !== 'acp-request-failed') {
     return false;

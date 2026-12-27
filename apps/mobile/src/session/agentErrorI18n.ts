@@ -12,6 +12,7 @@ import {
   isAcpSourceUnavailableError,
   isAcpPluginUpdateInterruption,
   isAcpTransientExecutorStepErrorMessage,
+  isAcpUnreadableMediaErrorMessage,
   isAcpAccountVerificationRequiredError,
   isAccountUsageLimitReachedText,
   isProviderSafetyRefusalError,
@@ -168,6 +169,7 @@ export function localizeAgentError(
   const retry = providerCtx?.retry === true;
   const reasonStr = typeof reason === 'string' ? reason : undefined;
   if (isAcpPluginUpdateInterruption(message, reasonStr)) return i18n.t('session.tail.acpPluginUpdateInterrupted');
+  if (isAcpUnreadableMediaErrorMessage(message, reasonStr)) return i18n.t('session.tail.acpUnreadableMedia');
   if (isAcpTransientExecutorStepErrorMessage(message, reasonStr)) return i18n.t('session.tail.acpExecutorStepInterrupted');
   if (isProviderSafetyRefusalError(message, reasonStr)) {
     if (message === CLAUDE_REFUSAL_FALLBACK_UNAVAILABLE_MESSAGE) return i18n.t('session.tail.claudeRefusalFallbackUnavailable');

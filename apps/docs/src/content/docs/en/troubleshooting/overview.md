@@ -22,8 +22,10 @@ sources:
   - "apps/mobile/src/session/BotGroupRuntimeFailureNotice.tsx"
   - "apps/mobile/src/session/InlineQueueSection.tsx"
   - "apps/mobile/src/session/inputProjectionError.ts"
-verified: 2026-12-21
-verifiedRevision: cb7d9ef6e063877622193eb53555601b9301fb4f
+  - "apps/mobile/src/session/agentErrorI18n.ts"
+  - "apps/desktop/src/main/maker-ipc/contextOverflowRollover.ts"
+verified: 2026-12-26
+verifiedRevision: 506329931db0f0ddb85c6953db0c9d43bcad61d9
 ---
 
 Copy the code from the message and search this site, or open the [error code reference](/docs/en/reference/errors/). The reference follows the desktop messages in the repository.
@@ -33,6 +35,7 @@ Copy the code from the message and search this site, or open the [error code ref
 - **A task stops because shared model access changed.** Check any files, commits, or messages the task already produced to avoid repeating completed actions. Wait for access to return or switch to an available model in the same task, then select **Retry** in the error banner.
 - **A plugin engine reports that the selected model is unavailable at startup.** If **Choose another model** appears on desktop, select an available model for this task, then click **Retry** to send the original queued message. Opening the picker leaves the message in the queue.
 - If Codex shows “This request exceeds the available budget.”, try again after the budget is adjusted or resets, or manually select a model connection with available budget.
+- **The engine couldn’t read a file or media in the conversation.** On the computer running the task, send a text-only message such as “Summarize the work so far.” If the error persists, start a new task and check that the file opens before attaching it again.
 - **Model returned HTTP 400** — Note the model and provider used in the task. Check the endpoint, protocol and model ID in the connection settings. Try a short text-only message in a new task. The provider's response may identify an unsupported input or invalid parameter.
 - **Phone cannot find computer** — Check the account, edition, computer status and same-account control permission. [Connect a phone](/docs/en/devices/mobile/)
 - **SSH key agent unavailable** — Open the remote machine's key manager and check the agent holding the selected key. [Connect an SSH host](/docs/en/devices/ssh/)

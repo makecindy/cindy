@@ -16,6 +16,7 @@ import {
   isAcpSourceUnavailableError,
   isAcpPluginUpdateInterruption,
   isAcpTransientExecutorStepErrorMessage,
+  isAcpUnreadableMediaErrorMessage,
   isAcpAccountVerificationRequiredError,
   isClaudeSessionOwnerRefusedError,
   isProviderSafetyRefusalError,
@@ -117,6 +118,7 @@ export function errorReasonI18nKey(reason: string | null | undefined, message: s
   }
   if (isAcpPluginUpdateInterruption(message, reason)) return 'chat.errorBanner.acpPluginUpdateInterrupted';
   if (isAcpInlineMediaLimit(message, reason)) return 'chat.errorBanner.acpInlineMediaLimit';
+  if (isAcpUnreadableMediaErrorMessage(message, reason)) return 'chat.errorBanner.acpUnreadableMedia';
   if (isAcpTransientExecutorStepErrorMessage(message, reason)) return 'chat.errorBanner.acpExecutorStepInterrupted';
   if (message.startsWith('provider-rejected-before-dispatch: [ACP_IMAGE_PROMPT_TOO_LARGE] ')) {
     return 'chat.errorBanner.acpImagePromptTooLarge';
