@@ -624,3 +624,30 @@ it('negotiates native-history transfer without making mutations retryable on old
   expect(isRemoteAgentReadInvoke(REMOTE_AGENT_CHANNEL, [request])).toBe(false);
   expect(isPeerResetRetryableInvoke(REMOTE_AGENT_CHANNEL, [request])).toBe(false);
 });
+
+describe('single-turn remote text', () => {
+  const start = {
+    op: 'text', action: 'start', requestId: runId, providerId: 'local-model', model: 'sample',
+    agentKind: 'pi', prompt: '你好', systemPrompt: '简短回答', maxTokens: 4096, disableReasoning: true,
+  };
+
+  it('negotiates explicit support and keeps only generation fields', () => {
+    const caps = { version: 1, maxRuns: 16, uploadChunkBytes: 1024, maxPayloadBytes: 8192 };
+    expect(parseRemoteAgentCaps({ ...caps, text: true }).text).toBe(true);
+    expect(parseRemoteAgentCaps({ ...caps, text: 'true' }).text).toBeUndefined();
+    expect(parseRemoteAgentRequest({ ...start, extra: 'ignored' })).toEqual(start);
+    for (const request of [
+      { op: 'text', action: 'read', requestId: runId, offset: 0 },
+      { op: 'text', action: 'release', requestId: runId },
+    ]) expect(parseRemoteAgentRequest(request)).toEqual(request);
+  });
+
+  it('rejects excessive prompts, invalid offsets and indirect routes', () => {
+    for (const fields of [
+      { prompt: 'x'.repeat(131073) }, { systemPrompt: 'x'.repeat(131073) }, { maxTokens: 16385 },
+      { maxTokens: 0 }, { agentKind: 'other' }, { disableReasoning: 1 }, { providerId: 'share:foreign' },
+      { action: 'read', offset: -1 }, { action: 'read', offset: 262145 }, { relay: '' },
+      { action: 'release', reshareKey: null },
+    ]) expect(() => parseRemoteAgentRequest({ ...start, ...fields })).toThrow('REMOTE_AGENT_INVALID');
+  });
+});

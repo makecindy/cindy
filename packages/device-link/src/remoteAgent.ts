@@ -1,5 +1,9 @@
 export const REMOTE_AGENT_CHANNEL = 'maker:remote-agent:v1';
 export const REMOTE_AGENT_VERSION = 1;
+export const REMOTE_TEXT_INPUT_CHARS = 131_072;
+export const REMOTE_TEXT_OUTPUT_CHARS = 262_144;
+export const REMOTE_TEXT_CHUNK_CHARS = 16_384;
+export type RemoteTextReply = { accepted: true } | { text: string; done: boolean } | { released: true };
 
 export const REMOTE_AGENT_KINDS = ['claude-code', 'codex', 'pi'] as const;
 export type RemoteAgentKind = (typeof REMOTE_AGENT_KINDS)[number];
@@ -165,6 +169,10 @@ export type RemoteAgentRequest =
       fastPolicy?: Pick<RemoteAgentFastPolicy, 'group' | 'revision' | 'allowFast'> }
   | ({ op: 'fast-policy' } & RemoteAgentFastPolicy)
   | ({ op: 'fork' } & RemoteAgentForkRequest)
+  | { op: 'text'; action: 'start'; requestId: string; providerId: string; model: string;
+      agentKind: RemoteAgentKind; prompt: string; systemPrompt?: string; maxTokens: number; disableReasoning?: boolean }
+  | { op: 'text'; action: 'read'; requestId: string; offset: number }
+  | { op: 'text'; action: 'release'; requestId: string }
   | { op: 'shared-image'; action: 'start'; requestId: string; providerId: string; model: string;
       prompt: string; size?: string; aspectRatio?: string; quality?: string; resolution?: string;
       nativeParameters?: Record<string, unknown>;
@@ -290,6 +298,7 @@ export interface RemoteAgentCaps {
   imageRecoveryRelay?: boolean;
   sharedImageGeneration?: boolean;
   sharedBuiltinOpenAiImage?: true;
+  text?: boolean;
   decisions?: boolean;
   utilityText?: true;
   pluginEngines?: true;
@@ -649,6 +658,25 @@ export function parseRemoteAgentRequest(value: unknown): RemoteAgentRequest {
       if (result.sourceSessionId === result.newSessionId) invalid();
       return { op: 'fork', ...result };
     }
+    case 'text': {
+      if ('relay' in v || 'reshareKey' in v) invalid();
+      const requestId = id(v.requestId);
+      const action = oneOf(v.action, ['start', 'read', 'release'] as const);
+      if (action === 'release') return { op: 'text', action, requestId };
+      if (action === 'read') return { op: 'text', action, requestId, offset: count(v.offset, REMOTE_TEXT_OUTPUT_CHARS) };
+      const providerId = text(v.providerId, 512).trim();
+      const model = text(v.model, 512).trim();
+      const maxTokens = count(v.maxTokens, 16_384);
+      if (!providerId || providerId.startsWith('share:') || !model || !maxTokens) invalid();
+      if (v.disableReasoning !== undefined && typeof v.disableReasoning !== 'boolean') invalid();
+      return {
+        op: 'text', action, requestId, providerId, model, maxTokens,
+        agentKind: oneOf(v.agentKind, REMOTE_AGENT_KINDS),
+        prompt: text(v.prompt, REMOTE_TEXT_INPUT_CHARS),
+        ...(v.systemPrompt === undefined || v.systemPrompt === '' ? {} : { systemPrompt: text(v.systemPrompt, REMOTE_TEXT_INPUT_CHARS) }),
+        ...(typeof v.disableReasoning === 'boolean' ? { disableReasoning: v.disableReasoning } : {}),
+      };
+    }
     case 'shared-image': {
       const requestId = id(v.requestId);
       const action = oneOf(v.action, ['start', 'read', 'release'] as const);
@@ -969,6 +997,7 @@ export function parseRemoteAgentCaps(value: unknown): RemoteAgentCaps {
     ...(v.imageRecoveryRelay === true ? { imageRecoveryRelay: true } : {}),
     ...(v.sharedImageGeneration === true ? { sharedImageGeneration: true } : {}),
     ...(v.sharedBuiltinOpenAiImage === true ? { sharedBuiltinOpenAiImage: true as const } : {}),
+    ...(v.text === true ? { text: true } : {}),
     ...(v.decisions === true ? { decisions: true } : {}),
     ...(v.utilityText === true ? { utilityText: true as const } : {}),
     ...(v.pluginEngines === true ? { pluginEngines: true as const } : {}),
