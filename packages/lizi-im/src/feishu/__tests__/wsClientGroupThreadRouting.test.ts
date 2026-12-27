@@ -635,6 +635,47 @@ it('does not guess a direct route during storage outages and accepts redelivery 
   }
 });
 
+it.each(['feishu_bot_topic_roots', 'feishu_bot_card_binding'])(
+  'retries replies to existing roots after disabling direct topics when %s is unreadable',
+  async (failedKey) => {
+    const scope = (await import('../moduleScope.js')).getScope();
+    const restoreHost = installTopicStorage(scope);
+    const secrets = scope.host!.secrets;
+    const events = collectMessages();
+    let enabled = true;
+    scope.directTopics = () => enabled;
+    try {
+      await connect();
+      await receiveDirect('om_created');
+      enabled = false;
+      await receiveDirect('om_before', 'om_created', 'omt_active');
+      await wsClient.stop({ announceOffline: false, reason: 'test-reconnect' });
+      await connect();
+      secrets.readResult = name => {
+        if (name.endsWith(failedKey)) return { kind: 'error' };
+        const value = secrets.read(name);
+        return value ? { kind: 'value', value } : { kind: 'missing' };
+      };
+      await expect(receiveDirect('om_during', 'om_created', 'omt_active')).rejects.toThrow('FEISHU_DIRECT_TOPIC_UNAVAILABLE');
+      expect(events).toHaveLength(2);
+      await receiveDirect('om_native', 'om_old', 'omt_old');
+      delete secrets.readResult;
+      await receiveDirect('om_native', 'om_old', 'omt_old');
+      await receiveDirect('om_during', 'om_created', 'omt_active');
+      await receiveDirect('om_during', 'om_created', 'omt_active');
+      await receiveDirect('om_after', 'om_created', 'omt_active');
+      const root = 'feishu-root:om_created:oc_chat1';
+      expect(events.map(e => [e.messageId, e.scopeKey])).toEqual([
+        ['om_created', root], ['om_before', root], ['om_native', 'feishu-topic:om_old:omt_old:oc_chat1'],
+        ['om_during', root], ['om_after', root],
+      ]);
+    } finally {
+      restoreHost();
+      delete scope.directTopics;
+    }
+  },
+);
+
 it.each(['corrupt-json', 'roots-error', 'binding-error'])(
   'delivers and dedupes native direct topic replies when directTopics is disabled (%s)',
   async (failure) => {

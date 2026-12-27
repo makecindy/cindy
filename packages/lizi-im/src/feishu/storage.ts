@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { isFeishuMessageId } from './codec.js';
-import { getHost, getLog, getScope } from './moduleScope.js';
+import { getHost, getLog, getScope, scopeSlot } from './moduleScope.js';
 import type { BotCredentials, FeishuService } from './internal-types.js';
 
 const KEY_APP_ID = 'feishu_bot_app_id';
@@ -91,8 +91,12 @@ type TopicRoots = {
   roots: Record<string, string | { replyTo: string } | { unavailable: true } | null>;
 };
 
+const topicRootsSlot = Symbol('feishu.topicRoots');
+const lastTopicRoots = () => scopeSlot(topicRootsSlot, (): { record?: TopicRoots } => ({}));
+
 function clearCardBinding(): void {
   getHost().secrets.remove(K(KEY_CARD_BINDING));
+  delete lastTopicRoots().record;
 }
 
 function readTopicSecret(key: string): string | null {
@@ -104,16 +108,22 @@ function readTopicSecret(key: string): string | null {
 
 function readTopicRoots(): TopicRoots | undefined {
   const raw = readTopicSecret(K(KEY_TOPIC_ROOTS));
-  if (raw === null) return;
+  if (raw === null) {
+    delete lastTopicRoots().record;
+    return;
+  }
   const record = JSON.parse(raw);
   if ((typeof record?.binding !== 'string' && record?.binding !== null) ||
       !record.roots || typeof record.roots !== 'object' || Array.isArray(record.roots))
     throw new Error('FEISHU_TOPIC_STORAGE_INVALID');
+  lastTopicRoots().record = record;
   return record;
 }
 
 function writeTopicRoots(record: TopicRoots): boolean {
-  return getHost().secrets.write(K(KEY_TOPIC_ROOTS), JSON.stringify(record));
+  if (!getHost().secrets.write(K(KEY_TOPIC_ROOTS), JSON.stringify(record))) return false;
+  lastTopicRoots().record = record;
+  return true;
 }
 
 export function initializeTopicRoots(): void {
@@ -135,13 +145,21 @@ function saveTopicRoot(existing: TopicRoots | undefined, binding: string, lane: 
     throw new Error('FEISHU_TOPIC_STORAGE_UNAVAILABLE');
 }
 
+export function hasKnownDirectTopic(lane: string, rootId: string): boolean {
+  return lastTopicRoots().record?.roots[lane] === rootId;
+}
+
 export function resolveDirectTopic(lane: string, rootId: string, initial: boolean): 'root' | 'native' | 'unavailable' {
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const record = readTopicRoots();
       const current = readTopicSecret(K(KEY_CARD_BINDING));
       if (!initial) {
-        return current && record?.binding === current && record.roots[lane] === rootId ? 'root' : 'native';
+        if (!current || record?.binding !== current) {
+          delete lastTopicRoots().record;
+          return 'native';
+        }
+        return record.roots[lane] === rootId ? 'root' : 'native';
       }
       const binding = current ?? createCardBinding();
       if (!binding) throw new Error('FEISHU_TOPIC_STORAGE_UNAVAILABLE');

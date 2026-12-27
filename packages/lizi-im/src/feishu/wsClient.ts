@@ -1096,7 +1096,7 @@ async function processClaimedMessage(
       const lane = [botAppId, senderOpenId, key].join(':');
       const route = storage.resolveDirectTopic(lane, rootId, initial);
       if (route === 'unavailable') {
-        if (initial || directTopics()) {
+        if (initial || directTopics() || storage.hasKnownDirectTopic(lane, rootId)) {
           abandonInboundTurn(botAppId, messageId);
           throw new DirectTopicUnavailableError('FEISHU_DIRECT_TOPIC_UNAVAILABLE');
         }
