@@ -1688,6 +1688,7 @@ import { readDesktopProviderInfo } from './cindy-brain/providerInfoDesktop.js';
 import { readModelPriceOverridesSnapshot } from './usage/modelPriceOverrideStore.js';
 import { displayPricingProvider } from './usage/referenceModelPricing.js';
 import { createCodexImageAuthAcquirer, setCodexImageAuthBinding } from './cindy-brain/codexImageAuthBinding.js';
+import { readHostProviderShareReserve } from './device-link/providerShareReserveRuntime.js';
 import { configureMailAttachmentHost } from './cindy-brain/mailAttachmentUpload.js';
 import { writeTempFile, materializeDirectSendOssAttachments } from './maker-ipc/normalizeAttachments.desktop.js';
 import { listActiveClaudeBackgroundActivitySessions } from './maker-host/claude-session-background-activity.js';
@@ -4824,6 +4825,7 @@ setCodexImageAuthBinding({
   acquireAuth: createCodexImageAuthAcquirer({
     resolveSubscriptionPoolProvider, acquireSubscriptionAccount,
     getChatgptBridgeAuthForDispatch, invalidateChatgptBridgeAuth,
+    readRemoteReservePercent: readHostProviderShareReserve,
   }),
   hasAuth: (providerId) => codexAccountState(providerId).authenticated,
   hasPoolImageAuth: hasCreatedOpenAiImageAuth,

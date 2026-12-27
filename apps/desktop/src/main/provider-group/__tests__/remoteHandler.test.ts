@@ -113,6 +113,7 @@ function deps(overrides: Partial<ProviderGroupRemoteHandlerDeps> = {}) {
   const value = {
     scope: () => ({ router, externalLoad, isCurrent: () => ownerCurrent }),
     readGroup: (id: string) => (id === 'anthropic' ? CONFIG : null),
+    readLocalReservePercent: () => 0,
     isRemoteAllowed: () => true,
     now: () => now,
     replaceReportedUsage: vi.fn(),
@@ -331,7 +332,7 @@ describe('provider-group:remote', () => {
     const router = createProviderGroupRouter({ directory, readGroup: () => config, listBindings: () => ({}),
       isTurnRunning: () => false, now: () => now });
     const externalLoad = createProviderGroupExternalLoad({ now: () => now });
-    const handler = await handleProviderGroupRemote({
+    const handler = await handleProviderGroupRemote({ readLocalReservePercent: () => 0, 
       scope: () => ({ router, externalLoad, isCurrent: () => true }),
       readGroup: () => config, isRemoteAllowed: () => true, now: () => now,
       replaceReportedUsage: vi.fn(), sessionGroup: async () => null,
@@ -566,6 +567,7 @@ describe('provider-group:remote', () => {
     const d = {
       scope: () => ({ router, externalLoad, isCurrent: () => true }),
       readGroup: () => config,
+      readLocalReservePercent: () => 0,
       isRemoteAllowed: () => true,
       now: () => now,
       replaceReportedUsage: vi.fn(),
@@ -932,7 +934,7 @@ describe('O1 directory budget expiry stays resource-local', () => {
     const router = createProviderGroupRouter({ directory, readGroup: () => config,
       listBindings: () => ({}), isTurnRunning: () => false, now });
     const externalLoad = createProviderGroupExternalLoad({ now });
-    const view = async () => handleProviderGroupRemote({ scope: () => ({ router, externalLoad, isCurrent: () => true }),
+    const view = async () => handleProviderGroupRemote({ readLocalReservePercent: () => 0,  scope: () => ({ router, externalLoad, isCurrent: () => true }),
       readGroup: () => config, isRemoteAllowed: () => true, now,
       replaceReportedUsage: () => undefined, sessionGroup: async () => null }, 'C', { action: 'view', providerId: 'openai' });
     return { clock, reads, directory, view };

@@ -224,6 +224,7 @@ export function AuthProvider({
   const authStateVersionRef = useRef(0);
   const hasAppliedAuthStateRef = useRef(false);
   const pendingOwnerProjectionRef = useRef(false);
+  const sessionExpiredRef = useRef(false);
   const mountedRef = useRef(true);
   const tRef = useRef(t);
   tRef.current = t;
@@ -278,6 +279,7 @@ export function AuthProvider({
 
   const applyIncomingState = useCallback(
     (state: AuthState) => {
+      if (state.isAuthenticated || state.mode === 'local') sessionExpiredRef.current = false;
       const rendererOwnerGeneration = getDataOwnerGeneration();
       const signedOutProjection =
         state.dataOwnerId === null
@@ -551,10 +553,11 @@ export function AuthProvider({
     if (!enableSessionExpiredPrompt) return;
     let handling = false;
     return window.electronAPI.onAuthSessionExpired((payload) => {
-      if (handling) return;
-      handling = true;
+      sessionExpiredRef.current = true;
       publishDataOwnerGeneration(null);
       invalidateRestoredNotice();
+      if (handling) return;
+      handling = true;
       const descriptionKey =
         payload.reason && payload.reason !== 'unknown' && payload.reason !== 'expired'
           ? `logic.confirm.sessionExpiredReason.${payload.reason}`
@@ -566,6 +569,8 @@ export function AuthProvider({
         showCancel: false,
         blocking: true,
       }).then(() => {
+        handling = false;
+        if (!sessionExpiredRef.current) return;
         activeUserIdRef.current = null;
         sessionsStore.reset();
         clearWorkersCache();
@@ -578,7 +583,6 @@ export function AuthProvider({
         setIsCanary(false);
         setLoginState(null);
         setCredentialStoreUnavailable(false);
-        handling = false;
       });
     });
   }, [confirm, enableSessionExpiredPrompt, invalidateRestoredNotice, t]);

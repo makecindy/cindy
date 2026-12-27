@@ -271,10 +271,10 @@ export function finishSessionTerminalEvent(
     const groupTerminal: BotGroupLaneTerminal | null = deps.botGroupChatServiceHolder ? {
       sessionId: session.id,
       activeInputClientId: groupLaneInputClientId,
-      outcome: isTerminalTurnErrorEvent(event) ? 'error' : 'done',
+      outcome: workerTerminalStatus,
       resultText: workerTerminalFinalText,
       resultMessageClientId: turnAssistantPersistId,
-      ...(isTerminalTurnErrorEvent(event) ? {
+      ...(workerTerminalStatus === 'error' ? {
         failureCode: botGroupRuntimeFailureCode(event.data),
         failureDiagnostic: buildBotGroupLocalFailureDiagnostic(event.data, 'runtime', session.id),
       } : {}),

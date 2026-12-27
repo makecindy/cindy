@@ -121,7 +121,7 @@ async function setup(t: TestContext) {
   let live: ShareExecutionScope | null = scope;
   const execution = createHostProviderShareExecution(() => live);
   const host = (decisions?: RemoteAgentHostDeps['decisions']) => {
-    const remote = createRemoteAgentHost({
+    const remote = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       ...execution.guest, decisions, isAgentAvailable: () => true,
       startHosted: async () => { throw new Error('unexpected start'); },
       captureOwner: key, isOwnerCurrent: owner => owner === key(),
