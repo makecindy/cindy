@@ -29,6 +29,7 @@ import { stampSharedTaskInput } from '../sharedTaskInput.js';
 import { applySessionExecutionPause } from '../sessionExecutionActions.js';
 import type { SharedTaskPeerCapture } from '../../device-link/sharedTaskDispatch.js';
 import type { SessionRowSnapshot } from '../../localDb/sessionDispatchSnapshot.js';
+import type { MessageSourceDevice } from '@cindy/maker-shared/message-source';
 
 const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const enqueueChannel = source.indexOf('    MAKER_INVOKE.INPUT_ENQUEUE,');
@@ -465,6 +466,7 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
   remote?: boolean;
   mobile?: boolean;
   controllerDeviceId?: string;
+  sourceDevice?: MessageSourceDevice;
   sharedTask?: { capture: SharedTaskPeerCapture; task: AgentInputCreateOpts };
   awaitQueuePersistence?: (sid: string) => Promise<void>;
   assertBotDmThreadInputAllowed?: (sid: string) => Promise<void>;
@@ -523,9 +525,9 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     parseOrcaRemoteLead,
     isScopedPeer,
     isMobileControllerInvoke: () => mobile,
-    readDeviceLinkInvokeSourceDevice: () => mobile
+    readDeviceLinkInvokeSourceDevice: () => options.sourceDevice ?? (mobile
       ? { deviceId: 'phone', name: 'Phone', platform: 'android' }
-      : { deviceId: 'lead-computer', name: 'Lead Computer', platform: 'windows' },
+      : { deviceId: 'lead-computer', name: 'Lead Computer', platform: 'windows' }),
     readClaimedUiLanguage: noop,
     readClaimedClassicalStyle: noop,
     getResolvedMainLocale: () => 'zh-CN',
@@ -567,4 +569,67 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
   const enqueue = handlers.get(MAKER_INVOKE.INPUT_ENQUEUE);
   if (!enqueue) throw new Error('INPUT_ENQUEUE handler was not registered');
   return { enqueue, acceptedCallbacks, preparations, schedulerBridge };
+}
+
+const queueEditStart = source.indexOf('  function readQueuedEditorProvenance(');
+const queueEditContent = source.indexOf('    MAKER_INVOKE.INPUT_UPDATE_CONTENT,', queueEditStart);
+const queueEditEnd = source.indexOf('\n  );', queueEditContent);
+if (queueEditStart < 0 || queueEditContent < queueEditStart || queueEditEnd < queueEditContent) throw new Error('Queue edit handlers not found');
+const compiledQueueEdit = transpileModule(source.slice(queueEditStart, queueEditEnd + '\n  );'.length), {
+  compilerOptions: { target: ScriptTarget.ES2022 },
+}).outputText;
+
+export function createInputEditHarness(coordinator: AgentInputCoordinator, options: {
+  editor?: MessageSourceDevice;
+  materialize: (sid: string, item: AgentInputQueuedMessage, options?: { peerDeviceId?: string; reportMissingSource?: boolean }) => Promise<{
+    item: unknown;
+    cleanupBeforeAcceptance?: () => Promise<void>;
+  }>;
+}) {
+  type EditHandler = (event: object, sid: string, clientId: string, edit: unknown, ...rest: unknown[]) => Promise<AgentInputProjection>;
+  const handlers = new Map<string, EditHandler>();
+  const noop = () => undefined;
+  const { editor } = options;
+  const bindings = {
+    MAKER_INVOKE,
+    ipcMain: { handle: (channel: string, fn: EditHandler) => handlers.set(channel, fn) },
+    inputCoordinator: coordinator,
+    isDeviceLinkInvoke: () => !!editor,
+    getDeviceLinkInvokeContext: () => editor ? { controllerDeviceId: editor.deviceId } : null,
+    readDeviceLinkInvokeSourceDevice: () => editor,
+    isMobileControllerInvoke: () => editor?.platform === 'mobile',
+    stampTrustedDesktopQueuedOrigin, stampTrustedDeviceLinkQueuedOrigin, stampMobileClientOrigin,
+    throwIpcError,
+    requireSessionId: (id: string) => id,
+    requireClientId: (id: string) => id,
+    requireQueuedMessage: (item: AgentInputQueuedMessage) => item,
+    assertRemoteInputControlBoundary: async () => {},
+    getInputSessionRow: async () => ({ clearedAt: null }),
+    materializeQueuedOssAttachmentsDeferred: options.materialize,
+    hydrateQueuedAgentReferences: async (item: AgentInputQueuedMessage) => item,
+    stampTurnUiLanguage: (item: AgentInputQueuedMessage) => item,
+    getResolvedMainLocale: () => 'en',
+    getMainClassicalStyle: () => 'prose',
+    collectQueuedAttachmentRefs: () => new Set<string>(),
+    queuedAttachmentOwnership: { retainReferencedOwners: noop, activateCurrentOwner: noop, restoreCurrentOwner: noop },
+    ...Object.fromEntries([
+      'taskActionInputEditGuard', 'assertTrustedAppRendererEvent', 'requireSessionRefs', 'requireTrustedReferenceContexts',
+      'sanitizeSessionRefDevices', 'readRemoteInputClearBoundaryPrecondition', 'assertRemoteInputClearNotInFlight',
+      'assertExpectedRemoteInputClearBoundary', 'registerQueuedAttachmentOwnership', 'discardQueuedAttachmentOwnership',
+      'discardSpecificQueuedAttachmentOwnership', 'markQueuedAttachmentDurableAfterSnapshot',
+      'readClaimedUiLanguage', 'readClaimedClassicalStyle',
+    ].map(name => [name, noop])),
+  };
+  new Function(...Object.keys(bindings), compiledQueueEdit)(...Object.values(bindings));
+  const handler = (channel: string) => {
+    const found = handlers.get(channel);
+    if (!found) throw new Error(channel + ' handler was not registered');
+    return found;
+  };
+  const updateText = handler(MAKER_INVOKE.INPUT_UPDATE_TEXT);
+  const updateContent = handler(MAKER_INVOKE.INPUT_UPDATE_CONTENT);
+  return {
+    updateText: (sid: string, clientId: string, text: string) => updateText({}, sid, clientId, text),
+    updateContent: (sid: string, item: AgentInputQueuedMessage) => updateContent({}, sid, item.clientId, item),
+  };
 }
