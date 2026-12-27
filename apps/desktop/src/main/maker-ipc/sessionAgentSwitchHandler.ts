@@ -66,7 +66,7 @@ import {
 import { isPluginEngineSwitchSourceAllowed, pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { decideProviderGroupFailure, providerGroupFailureSignals } from '../provider-group/failurePolicy.js';
 import type { BatchPermissionExpectation } from '../../shared/batchPermission.js';
-import { parseBatchPermissionExpectation } from './sessionBatchPermissionCore.js';
+import { parseBatchPermissionExpectation, type BatchPermissionGuard } from './sessionBatchPermissionCore.js';
 
 function throwIfAgentSwitchAborted(signal: AbortSignal | undefined): void {
   if (signal?.aborted) {
@@ -268,6 +268,7 @@ interface AdmittedPluginEngineTarget {
 }
 
 export interface MakerSessionAgentSwitchHandlerDeps {
+  createBatchGuard?(event: unknown, sessionId: string, expected: BatchPermissionExpectation): BatchPermissionGuard;
   enableFailedSwitchWithdrawal?: boolean;
   resolveBuiltinPermissionMode?(agent: AgentKind, mode: ScheduledBaselinePermissionMode): ScheduledBaselinePermissionMode;
   resolveProviderGroupTarget?(
@@ -2863,29 +2864,41 @@ export function registerMakerSessionAgentSwitchHandler(
         fastMode,
         ...(confirmedContextWindow !== undefined ? { confirmedContextWindow } : {}),
         ...(agentDeviceId !== undefined ? { agentDeviceId } : {}),
-        ...(batchExpected ? { batchExpected } : {}),
         thinking,
         assertSelectionCurrent: guard.admit,
       };
-      if (onUserSwitchRequested) {
-        const valid = validateAgentSwitchRequest(request);
+      const notifySwitch = (id: string) => {
+        if (!onUserSwitchRequested) return;
         guard();
-        onUserSwitchRequested(event, valid.sessionId);
-        deps.cancelPendingRemoteStart?.(valid.sessionId,
-          new Error(PROVIDER_GROUP_SUPERSEDED_ERROR));
-      }
+        onUserSwitchRequested(event, id);
+        deps.cancelPendingRemoteStart?.(id, new Error(PROVIDER_GROUP_SUPERSEDED_ERROR));
+      };
       const localWindowRequest = !!onUserSwitchRequested && !isDeviceLinkInvoke();
-      const run = () => performSessionAgentSwitch(deps, { ...request, localWindowRequest });
-      const switched = typeof sessionId === 'string' && sessionId && deps.withSessionLock
-        ? deps.withSessionLock(sessionId, run)
-        : run();
-      return switched.catch((err: unknown) => {
+      try {
+        const { sessionId: id } = validateAgentSwitchRequest(request);
+        if (batchExpected) {
+          if (isDeviceLinkInvoke() || !deps.createBatchGuard) {
+            throwIpcError('UNSUPPORTED_CAPABILITY', 'Local batch switch guard required');
+          }
+          const batch = deps.createBatchGuard(event, id, batchExpected);
+          return await batch.run(() => {
+            notifySwitch(id);
+            return performSessionAgentSwitch(deps, {
+              ...request, localWindowRequest, beforePendingSwitch: batch.assertCurrent,
+              assertSelectionCurrent: () => { batch.assertIdle(); guard.admit(); },
+            });
+          });
+        }
+        notifySwitch(id);
+        const run = () => performSessionAgentSwitch(deps, { ...request, localWindowRequest });
+        return await (deps.withSessionLock ? deps.withSessionLock(id, run) : run());
+      } catch (err) {
         deps.log.warn('agent-switch: switch request failed', {
           sessionId: typeof sessionId === 'string' ? sessionId : undefined,
           code: isIpcError(err) ? err.code : undefined,
         });
         throw err;
-      });
+      }
     },
   );
   registry.handle(

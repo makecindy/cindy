@@ -4,7 +4,11 @@ import type { Maker } from '@cindy/maker-core';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current';
 import type { DbClient } from '../../localDb/client/DbClient';
 import { tx } from '../../localDb/worker/opHandlers/tx';
-import { withSendToSessionLock } from '../sendToSessionLock';
+import { hasSendToSessionLock, withSendToSessionLock } from '../sendToSessionLock';
+import { MAKER_INVOKE } from '../channels';
+import { createPendingAgentSwitchRegistry, registerMakerSessionAgentSwitchHandler, type MakerSessionAgentSwitchHandlerDeps } from '../sessionAgentSwitchHandler';
+import { IpcHarness } from './helpers/ipcHarness';
+import { testModelChoiceStore } from './helpers/modelChoiceStore';
 import { batchPermissionGuard, parseBatchPermissionRequest } from '../sessionBatchPermissionCore';
 import { commitSessionPermissionModeWith } from '../sessionPermissionSettings';
 
@@ -149,6 +153,43 @@ describe('idle-only batch permission commit', () => {
       await writePendingSwitch();
     })()).rejects.toMatchObject({ code: 'SESSION_RUNNING' });
     expect(writePendingSwitch).not.toHaveBeenCalled();
+  });
+
+  it.each(['running', 'changed', 'stale', 'idle'] as const)('guards desktop batch switches through IPC when the task is %s', async state => {
+    const ipc = new IpcHarness();
+    const store = testModelChoiceStore(() => 'owner');
+    const pendingSwitches = createPendingAgentSwitchRegistry(store);
+    let running = false;
+    const deps: Partial<MakerSessionAgentSwitchHandlerDeps> = {
+      pendingSwitches,
+      withSessionLock: withSendToSessionLock,
+      createBatchGuard: (_event, id, snapshot) => batchPermissionGuard(id, snapshot, {
+        owner: () => expected, busy: () => running || !!pendingSwitches.get(id),
+      }),
+      getSessionRow: async (id: string) => {
+        expect(hasSendToSessionLock(id)).toBe(true);
+        if (state === 'running') running = true;
+        if (state === 'changed') db.exec("UPDATE sessions SET model = 'newer'");
+        return { id, ...expected, status: 'active', agentDeviceId: null, remoteHostId: null, sdkSessionId: null, orcaRole: null };
+      },
+      getLiveSession: () => ({ isTurnRunning: () => running }),
+      log: { info: vi.fn(), warn: vi.fn() },
+    };
+    const takeover = vi.fn();
+    registerMakerSessionAgentSwitchHandler(ipc, deps as MakerSessionAgentSwitchHandlerDeps, takeover);
+    const batchExpected = state === 'stale' ? { ...expected, model: 'stale' } : expected;
+    const result = ipc.invoke(MAKER_INVOKE.SWITCH_SESSION_AGENT, 'task', 'pi', 'next', 'local', undefined, undefined,
+      { batchExpected });
+    if (state === 'idle') {
+      await expect(result).resolves.toMatchObject({ deferred: true });
+      expect(pendingSwitches.get('task')?.model).toBe('next');
+      expect((await store.read('task'))?.choice.kind).toBe('manual');
+    } else {
+      await expect(result).rejects.toMatchObject({ code: state === 'running' ? 'SESSION_RUNNING' : 'PRECONDITION_FAILED' });
+      if (state === 'stale') expect(takeover).not.toHaveBeenCalled();
+      expect(pendingSwitches.get('task')).toBeUndefined();
+      expect(await store.read('task')).toBeNull();
+    }
   });
 
   it.each(["model = 'other'", "pending_model_choice = '{}'", "active_turn_started_at = 12", "status = 'archived'"])(
