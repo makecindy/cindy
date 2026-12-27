@@ -330,9 +330,10 @@ export function writePersistedLocalComposerDraftReplay(
   ownerPrefix: string,
   key: string,
   replay: StoredComposerDraft,
-  futureReplacementGuard?: {
-    wallNow: number;
-    expected: ReadonlyArray<{ text: JSONContent; updatedAt: number }>;
+  replacementGuard?: {
+    wallNow?: number;
+    expected?: ReadonlyArray<{ text: JSONContent; updatedAt: number }>;
+    onBlocked?: () => void;
   },
 ): boolean {
   if (!key.startsWith(ownerPrefix)) return false;
@@ -345,7 +346,12 @@ export function writePersistedLocalComposerDraftReplay(
     const previousRaw = store.getItem(currentKey);
     if (previousRaw === raw) return true;
     const previous = previousRaw ? parseStored(previousRaw) : null;
-    if (!isStoredDraftReplacementAllowed(previous, replay.updatedAt, futureReplacementGuard)) {
+    const futureGuard =
+      replacementGuard?.wallNow !== undefined
+        ? { wallNow: replacementGuard.wallNow, expected: replacementGuard.expected ?? [] }
+        : undefined;
+    if (!isStoredDraftReplacementAllowed(previous, replay.updatedAt, futureGuard)) {
+      replacementGuard?.onBlocked?.();
       return false;
     }
     store.setItem(currentKey, raw);

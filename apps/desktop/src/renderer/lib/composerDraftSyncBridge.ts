@@ -739,6 +739,16 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     return draft.gestureAt ?? draft.updatedAt;
   }
 
+  function isDraftNewer(
+    candidate: { updatedAt: number; gestureAt?: number },
+    baseline: { updatedAt: number; gestureAt?: number },
+  ): boolean {
+    if (candidate.updatedAt !== baseline.updatedAt) {
+      return candidate.updatedAt > baseline.updatedAt;
+    }
+    return effectiveDraftTime(candidate) > effectiveDraftTime(baseline);
+  }
+
   function recordRecoveryClear(key: string, clearedAt?: number): void {
     const prev = recoveryClearStateByKey.get(key);
     if (clearedAt === undefined) {
@@ -975,34 +985,30 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       updatedAt > now
         ? { wallNow: now, expected: expectedFutureReplays }
         : undefined;
-    if (pendingReplay) {
-      pendingReplay.updatedAt = updatedAt;
-      pendingReplay.text = doc;
-      pendingReplay.textUpdatedAt = updatedAt;
-      if (gestureAt !== undefined) pendingReplay.textGestureAt = gestureAt;
-      else delete pendingReplay.textGestureAt;
-      if (supersededSnapshot) pendingReplay.supersededSnapshot = supersededSnapshot;
-      if (pendingClear) pendingReplay.pendingClear = pendingClear;
-    }
-    if (pendingSnapshot) {
-      pendingSnapshot.updatedAt = updatedAt;
-      pendingSnapshot.text = doc;
-      pendingSnapshot.textUpdatedAt = updatedAt;
-      if (gestureAt !== undefined) pendingSnapshot.textGestureAt = gestureAt;
-      else delete pendingSnapshot.textGestureAt;
-      if (supersededSnapshot) pendingSnapshot.supersededSnapshot = supersededSnapshot;
-      if (pendingClear) pendingSnapshot.pendingClear = pendingClear;
-    }
+    const applyPendingEdit = (
+      target:
+        | {
+            updatedAt: number;
+            text?: JSONContent;
+            textUpdatedAt?: number;
+            textGestureAt?: number;
+            supersededSnapshot?: PersistedSupersededRemoteSnapshot;
+            pendingClear?: PersistedLocalComposerDraftPendingClear;
+          }
+        | undefined,
+    ) => {
+      if (!target) return;
+      target.updatedAt = updatedAt;
+      target.text = doc;
+      target.textUpdatedAt = updatedAt;
+      if (gestureAt !== undefined) target.textGestureAt = gestureAt;
+      else delete target.textGestureAt;
+      if (supersededSnapshot) target.supersededSnapshot = supersededSnapshot;
+      if (pendingClear) target.pendingClear = pendingClear;
+    };
     let legacyWritten = true;
     let legacyBlockedByNewer = false;
     if (pendingLegacy) {
-      pendingLegacy.updatedAt = updatedAt;
-      pendingLegacy.text = doc;
-      pendingLegacy.textUpdatedAt = updatedAt;
-      if (gestureAt !== undefined) pendingLegacy.textGestureAt = gestureAt;
-      else delete pendingLegacy.textGestureAt;
-      if (supersededSnapshot) pendingLegacy.supersededSnapshot = supersededSnapshot;
-      if (pendingClear) pendingLegacy.pendingClear = pendingClear;
       const legacyExpected = pendingLegacy.persistedLegacy ? [pendingLegacy.persistedLegacy] : [];
       legacyWritten = writePersistedComposerDraft(key, doc, updatedAt, hasText, {
         ...(updatedAt > now ? { wallNow: now, expected: legacyExpected } : {}),
@@ -1039,14 +1045,22 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       ...(pendingClear ? { pendingClear } : {}),
     };
     const emptyReplayDoc: JSONContent = { type: 'doc', content: [] };
+    let replayBlockedByNewer = false;
+    const replayGuard = {
+      ...(futureReplacementGuard ?? {}),
+      onBlocked: () => {
+        replayBlockedByNewer = true;
+      },
+    };
     const replayWritten = writePersistedLocalComposerDraftReplay(
       adapter.getOwnerPrefix(),
       key,
       replayPayload,
-      futureReplacementGuard,
+      replayGuard,
     );
     const minimalEmptyWritten =
       !replayWritten &&
+      !replayBlockedByNewer &&
       !hasText &&
       Boolean(missingHostHandler || pendingClear) &&
       JSON.stringify(doc) !== JSON.stringify(emptyReplayDoc) &&
@@ -1057,8 +1071,12 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           ...replayPayload,
           text: emptyReplayDoc,
         },
-        futureReplacementGuard,
+        replayGuard,
       );
+    if (replayBlockedByNewer) return;
+    applyPendingEdit(pendingReplay);
+    applyPendingEdit(pendingSnapshot);
+    applyPendingEdit(pendingLegacy);
     if (replayWritten || minimalEmptyWritten) {
       const persistedDoc = replayWritten ? doc : emptyReplayDoc;
       const persistedReplay: PersistedComposerDraft = {
@@ -2240,7 +2258,17 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       const useIncomingText =
         pending.text !== undefined &&
         pending.textUpdatedAt !== undefined &&
-        (existing?.textUpdatedAt === undefined || pending.textUpdatedAt >= existing.textUpdatedAt);
+        (existing?.textUpdatedAt === undefined ||
+          isDraftNewer(
+            {
+              updatedAt: pending.textUpdatedAt,
+              ...(pending.textGestureAt !== undefined ? { gestureAt: pending.textGestureAt } : {}),
+            },
+            {
+              updatedAt: existing.textUpdatedAt,
+              ...(existing.textGestureAt !== undefined ? { gestureAt: existing.textGestureAt } : {}),
+            },
+          ));
       const nextText = useIncomingText ? pending.text : existing?.text;
       const nextTextUpdatedAt = useIncomingText ? pending.textUpdatedAt : existing?.textUpdatedAt;
       const nextTextGestureAt = useIncomingText ? pending.textGestureAt : existing?.textGestureAt;
@@ -2437,7 +2465,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       const previous = legacy.get(sessionId);
       if (previous) {
         if (remoteSessionDeviceFor(sessionId, prefix + sessionId)) {
-          if (item.updatedAt >= previous.updatedAt) {
+          if (
+            item.updatedAt > previous.updatedAt ||
+            (item.updatedAt === previous.updatedAt && effectiveDraftTime(item) >= effectiveDraftTime(previous))
+          ) {
             legacy.set(sessionId, item);
           } else if (
             item.pendingClear &&
@@ -2476,9 +2507,13 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
               }
             : undefined;
         if (pendingClear) {
+          const pendingClearOrder = {
+            updatedAt: pendingClear.clearedAt,
+            ...(pendingClear.gestureAt !== undefined ? { gestureAt: pendingClear.gestureAt } : {}),
+          };
           const existingLegacy = legacy.get(sessionId);
           if (existingLegacy) {
-            if (existingLegacy.updatedAt <= pendingClear.clearedAt) {
+            if (!isDraftNewer(existingLegacy, pendingClearOrder)) {
               legacy.delete(sessionId);
             } else if (!existingLegacy.pendingClear || pendingClear.clearedAt > existingLegacy.pendingClear.clearedAt) {
               legacy.set(sessionId, {
@@ -2491,7 +2526,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             }
           }
           const existingReplay = replayCandidates.get(sessionId);
-          if (existingReplay && existingReplay.updatedAt > pendingClear.clearedAt) {
+          if (existingReplay && isDraftNewer(existingReplay, pendingClearOrder)) {
             if (!existingReplay.pendingClear || pendingClear.clearedAt > existingReplay.pendingClear.clearedAt) {
               replayCandidates.set(sessionId, {
                 ...existingReplay,
@@ -2506,6 +2541,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
               sessionId,
               text: { type: 'doc', content: [] },
               updatedAt: pendingClear.clearedAt,
+              ...(pendingClear.gestureAt !== undefined ? { gestureAt: pendingClear.gestureAt } : {}),
               pendingClear,
               ...(pending.supersededSnapshot ? { supersededSnapshot: pending.supersededSnapshot } : {}),
             });
@@ -2514,7 +2550,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         if (pendingText) {
           const existingLegacy = legacy.get(sessionId);
           if (existingLegacy) {
-            if (existingLegacy.updatedAt < pendingText.updatedAt) {
+            if (isDraftNewer(pendingText, existingLegacy)) {
               const mergedClear =
                 pendingClear &&
                 (!existingLegacy.pendingClear || pendingClear.clearedAt >= existingLegacy.pendingClear.clearedAt)
@@ -2540,7 +2576,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             pendingClear && (!existingReplay?.pendingClear || pendingClear.clearedAt >= existingReplay.pendingClear.clearedAt)
               ? pendingClear
               : existingReplay?.pendingClear;
-          if (!existingReplay || pendingText.updatedAt >= existingReplay.updatedAt) {
+          if (!existingReplay || isDraftNewer(pendingText, existingReplay)) {
             replayCandidates.set(sessionId, {
               sessionId,
               text: pendingText.text,
@@ -2613,8 +2649,21 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           prevPending.text !== undefined &&
           prevPending.textUpdatedAt !== undefined &&
           prevPending.textUpdatedAt > snapshotAt &&
-          prevPending.textUpdatedAt >= (existingReplay?.updatedAt ?? 0) &&
-          (!nextPendingClear || prevPending.textUpdatedAt > nextPendingClear.clearedAt)
+          (!existingReplay ||
+            prevPending.textUpdatedAt > existingReplay.updatedAt ||
+            (prevPending.textUpdatedAt === existingReplay.updatedAt &&
+              (prevPending.textGestureAt ?? prevPending.textUpdatedAt) >= effectiveDraftTime(existingReplay))) &&
+          (!nextPendingClear ||
+            isDraftNewer(
+              {
+                updatedAt: prevPending.textUpdatedAt,
+                ...(prevPending.textGestureAt !== undefined ? { gestureAt: prevPending.textGestureAt } : {}),
+              },
+              {
+                updatedAt: nextPendingClear.clearedAt,
+                ...(nextPendingClear.gestureAt !== undefined ? { gestureAt: nextPendingClear.gestureAt } : {}),
+              },
+            ))
             ? {
                 text: prevPending.text,
                 textUpdatedAt: prevPending.textUpdatedAt,
@@ -4959,58 +5008,71 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       const supersededSnapshot: PersistedSupersededRemoteSnapshot | undefined = pendingSnapshot
         ? pendingSnapshot.capturedVersion
         : (pendingLegacy?.supersededSnapshot ?? pendingReplay?.supersededSnapshot);
-      let pendingClearReplay: PendingOwnershipDraft | undefined;
-      if (pendingSnapshot) {
-        pendingSnapshot.updatedAt = pendingClearAt;
-        pendingSnapshot.pendingClear = pendingClear;
-        if (supersededSnapshot) pendingSnapshot.supersededSnapshot = supersededSnapshot;
-        delete pendingSnapshot.text;
-        delete pendingSnapshot.textUpdatedAt;
-        delete pendingSnapshot.textGestureAt;
-        delete pendingSnapshot.pendingRemovedAttachmentIds;
-      } else {
-        pendingClearReplay = recordPendingOwnership(pendingReplaySessions, localKey, pendingClearAt, undefined, pendingClear);
-        if (supersededSnapshot) pendingClearReplay.supersededSnapshot = supersededSnapshot;
-      }
       const emptyDoc: JSONContent = { type: 'doc', content: [] };
-      const clearReplayGuard =
-        pendingClearAt > clearedAt
-          ? { wallNow: clearedAt, expected: capturedReplays }
-          : undefined;
-      if (writePersistedLocalComposerDraftReplay(adapter.getOwnerPrefix(), key, {
+      let clearReplayBlockedByNewer = false;
+      const clearReplayGuard = {
+        ...(pendingClearAt > clearedAt ? { wallNow: clearedAt, expected: capturedReplays } : {}),
+        onBlocked: () => {
+          clearReplayBlockedByNewer = true;
+        },
+      };
+      const clearReplayWritten = writePersistedLocalComposerDraftReplay(adapter.getOwnerPrefix(), key, {
         v: 1,
         text: emptyDoc,
         updatedAt: pendingClearAt,
         ...(supersededSnapshot ? { supersededSnapshot } : {}),
         missingHostHandler: true,
         pendingClear,
-      }, clearReplayGuard)) {
-        const persistedReplay: PersistedComposerDraft = {
-          sessionId: localKey,
-          text: emptyDoc,
-          updatedAt: pendingClearAt,
-          ...(supersededSnapshot ? { supersededSnapshot } : {}),
-          pendingClear,
-        };
-        if (pendingSnapshot) pendingSnapshot.persistedReplay = persistedReplay;
-        else if (pendingClearReplay) pendingClearReplay.persistedReplay = persistedReplay;
-      } else if (pendingSnapshot) {
-        const { deviceId, sessionKey, revision } = pendingSnapshot;
-        const replacement: PersistedRemoteComposerDraftSnapshot = {
-          v: 1,
-          deviceId,
-          sessionKey,
-          revision,
-          updatedAt: pendingClearAt,
-          text: null,
-          pendingClear: {
-            ...pendingClear,
-            baseRevision: revision > 0 ? revision : (pendingSnapshot.snapshotPendingClear?.baseRevision ?? 0),
-          },
-        };
-        if (writePersistedRemoteComposerDraft(key, replacement, true, { replaceSnapshot: pendingSnapshot.capturedVersion })) {
-          pendingSnapshot.capturedVersion = captureRemoteSnapshotVersion(replacement);
-          pendingSnapshot.snapshotAt = Math.max(pendingSnapshot.snapshotAt, pendingClearAt);
+      }, clearReplayGuard);
+      if (clearReplayBlockedByNewer) {
+        if (pendingSnapshot) {
+          delete pendingSnapshot.text;
+          delete pendingSnapshot.textUpdatedAt;
+          delete pendingSnapshot.textGestureAt;
+          delete pendingSnapshot.pendingRemovedAttachmentIds;
+        }
+      } else {
+        let pendingClearReplay: PendingOwnershipDraft | undefined;
+        if (pendingSnapshot) {
+          pendingSnapshot.updatedAt = pendingClearAt;
+          pendingSnapshot.pendingClear = pendingClear;
+          if (supersededSnapshot) pendingSnapshot.supersededSnapshot = supersededSnapshot;
+          delete pendingSnapshot.text;
+          delete pendingSnapshot.textUpdatedAt;
+          delete pendingSnapshot.textGestureAt;
+          delete pendingSnapshot.pendingRemovedAttachmentIds;
+        } else {
+          pendingClearReplay = recordPendingOwnership(pendingReplaySessions, localKey, pendingClearAt, undefined, pendingClear);
+          if (supersededSnapshot) pendingClearReplay.supersededSnapshot = supersededSnapshot;
+        }
+        if (clearReplayWritten) {
+          const persistedReplay: PersistedComposerDraft = {
+            sessionId: localKey,
+            text: emptyDoc,
+            updatedAt: pendingClearAt,
+            ...(supersededSnapshot ? { supersededSnapshot } : {}),
+            pendingClear,
+          };
+          if (pendingSnapshot) pendingSnapshot.persistedReplay = persistedReplay;
+          else if (pendingClearReplay) pendingClearReplay.persistedReplay = persistedReplay;
+        } else if (pendingSnapshot) {
+          const { deviceId, sessionKey, revision } = pendingSnapshot;
+          const replacement: PersistedRemoteComposerDraftSnapshot = {
+            v: 1,
+            deviceId,
+            sessionKey,
+            revision,
+            updatedAt: pendingClearAt,
+            text: null,
+            pendingClear: {
+              ...pendingClear,
+              baseRevision: revision > 0 ? revision : (pendingSnapshot.snapshotPendingClear?.baseRevision ?? 0),
+            },
+          };
+          if (writePersistedRemoteComposerDraft(key, replacement, true, { replaceSnapshot: pendingSnapshot.capturedVersion })) {
+            pendingSnapshot.capturedVersion = captureRemoteSnapshotVersion(replacement);
+            pendingSnapshot.snapshotAt = Math.max(pendingSnapshot.snapshotAt, pendingClearAt);
+          }
         }
       }
     }

@@ -15263,4 +15263,149 @@ describe('composerDraftSyncBridge', () => {
       }
     },
   );
+
+  it.each([
+    'guarded-same-ts',
+    'quota-tie-older-gesture',
+    'guarded-clear-older-gesture',
+    'control-later-gesture-quota',
+  ] as const)(
+    'preserves newer durable replay over blocked or older in-memory pending edits on resumeLegacyDrafts: %s',
+    async (mode) => {
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      setDataOwnerGeneration(ownerId, 1);
+      const targetDeviceId = 'remote-host-1';
+      const sessionKey = `two-window-guarded-replay-resume-${mode}`;
+      const key = ownerPrefix + sessionKey;
+      const savedAt = Date.now() + 60_000;
+      const earlierGestureAt = savedAt - 120_000;
+      const laterGestureAt = earlierGestureAt + 5_000;
+      const latestGestureAt = laterGestureAt + 5_000;
+      const initialDoc = plainTextToComposerDocument('initial future replay');
+      const window1Doc = plainTextToComposerDocument('window 1 edit');
+      const window2Doc = plainTextToComposerDocument('window 2 newer edit');
+
+      expect(writePersistedLocalComposerDraftReplay(ownerPrefix, key, {
+        v: 1,
+        text: initialDoc,
+        updatedAt: savedAt,
+        missingHostHandler: true,
+      })).toBe(true);
+
+      if (mode === 'guarded-clear-older-gesture') {
+        expect(writePersistedRemoteComposerDraft(key, {
+          v: 1,
+          deviceId: targetDeviceId,
+          sessionKey,
+          text: initialDoc,
+          updatedAt: savedAt - 10,
+          revision: 3,
+          dirtyText: true,
+        })).toBe(true);
+      }
+
+      let resolvedRemoteDevice: string | null = null;
+      const hostState: { draft: ComposerDraftRecord | null } = { draft: null };
+      const mutations: ComposerDraftMutation[] = [];
+      remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+        if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+          return { sessionKey, draft: hostState.draft, revision: hostState.draft?.revision ?? 3 };
+        }
+        const mutation = args[0] as ComposerDraftMutation;
+        mutations.push(mutation);
+        if (mutation.op === 'setText') {
+          const nextRev = (hostState.draft?.revision ?? 3) + 1;
+          hostState.draft = {
+            sessionKey,
+            text: mutation.text,
+            richDoc: mutation.richDoc ?? undefined,
+            richDocText: mutation.text,
+            attachments: [],
+            revision: nextRev,
+            updatedAt: mutation.updatedAt ?? laterGestureAt,
+          };
+          return { applied: true, draft: hostState.draft, revision: nextRev };
+        }
+        if (mutation.op === 'clear') {
+          const nextRev = (hostState.draft?.revision ?? 3) + 1;
+          hostState.draft = null;
+          return { applied: true, draft: null, revision: nextRev, clearedAt: earlierGestureAt };
+        }
+        return { applied: true, draft: hostState.draft, revision: hostState.draft?.revision ?? 3 };
+      });
+
+      const listMissingErr = new Error("No handler registered for 'composer-draft:list'");
+      let currentNow = earlierGestureAt;
+      const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => currentNow);
+      try {
+        localList.mockRejectedValueOnce(listMissingErr);
+        const window1 = createBridge({
+          isKnownLocalSession: () => mode === 'guarded-clear-older-gesture',
+          resolveRemoteSessionDeviceId: (sid) => (sid === sessionKey ? resolvedRemoteDevice : null),
+        });
+        await window1.hydrateOwner(ownerId, ownerPrefix);
+
+        localList.mockRejectedValueOnce(listMissingErr);
+        const window2 = createBridge({
+          isKnownLocalSession: () => false,
+          resolveRemoteSessionDeviceId: (sid) => (sid === sessionKey ? resolvedRemoteDevice : null),
+        });
+        await window2.hydrateOwner(ownerId, ownerPrefix);
+
+        if (mode === 'quota-tie-older-gesture' || mode === 'control-later-gesture-quota') {
+          currentNow = mode === 'control-later-gesture-quota' ? latestGestureAt : earlierGestureAt;
+          const originalSetItem = Storage.prototype.setItem;
+          const quota = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, storageKey, value) {
+            if (storageKey === 'cindy.localComposerDraftReplay.v1:' + key) {
+              throw new DOMException('quota', 'QuotaExceededError');
+            }
+            originalSetItem.call(this, storageKey, value);
+          });
+          try {
+            window1.stageLocalTextEdit(sessionKey, window1Doc);
+          } finally {
+            quota.mockRestore();
+          }
+
+          currentNow = laterGestureAt;
+          window2.stageLocalTextEdit(sessionKey, window2Doc);
+        } else {
+          currentNow = laterGestureAt;
+          window2.stageLocalTextEdit(sessionKey, window2Doc);
+
+          currentNow = earlierGestureAt;
+          if (mode === 'guarded-clear-older-gesture') {
+            localMutate.mockRejectedValueOnce(new Error("No handler registered for 'composer-draft:mutate'"));
+            await window1.pushClear(sessionKey, 'manual');
+          } else {
+            window1.stageLocalTextEdit(sessionKey, window1Doc);
+          }
+        }
+
+        expect(readMissingHostDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey)).toEqual([
+          expect.objectContaining({
+            sessionId: sessionKey,
+            text: window2Doc,
+            updatedAt: savedAt + 1,
+            gestureAt: laterGestureAt,
+          }),
+        ]);
+
+        resolvedRemoteDevice = targetDeviceId;
+        window1.resumeLegacyDrafts();
+        await window1.syncRemoteDraft(targetDeviceId, sessionKey);
+        await vi.waitFor(() => {
+          expect(mutations.some((m) => m.op === 'setText')).toBe(true);
+        });
+
+        const expectedText = mode === 'control-later-gesture-quota' ? 'window 1 edit' : 'window 2 newer edit';
+        expect(hostState.draft?.text).toBe(expectedText);
+        expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe(expectedText);
+        window2.resetForTest();
+        window1.resetForTest();
+      } finally {
+        nowSpy.mockRestore();
+      }
+    },
+  );
 });
