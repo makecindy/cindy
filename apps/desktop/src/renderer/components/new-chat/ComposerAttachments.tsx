@@ -182,7 +182,7 @@ function ThumbnailItem({
   const thumbRef = useRef<HTMLDivElement>(null);
   const [popoverPos, setPopoverPos] = useState<{ top: number; left: number } | null>(null);
 
-  const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
+  const [lightbox, setLightbox] = useState<{ id: string; src: string } | null>(null);
   const [textLightboxOpen, setTextLightboxOpen] = useState(false);
   const [thumbNaturalSize, setThumbNaturalSize] = useState<{
     src: string;
@@ -208,7 +208,7 @@ function ThumbnailItem({
     setIsHovered(false);
     if (file.category === 'image') {
       const src = file.url ?? (file.base64 ? `data:${file.mimeType};base64,${file.base64}` : null);
-      if (src) setLightboxSrc(src);
+      if (src) setLightbox({ id: file.id, src });
       return;
     }
     if (isDownloadOnly) return;
@@ -365,10 +365,11 @@ function ThumbnailItem({
             document.body,
           )}
       </div>
-      {lightboxSrc && (
+      {lightbox && lightbox.id === file.id && (
         <ImageLightbox
-          src={lightboxSrc}
-          onClose={() => setLightboxSrc(null)}
+          src={lightbox.src}
+          openingId={file.id}
+          onClose={() => setLightbox(null)}
           annotationEdit={
             file.category === 'image' && (file.url || file.base64)
               ? {

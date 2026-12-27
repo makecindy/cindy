@@ -197,6 +197,7 @@ function isMacPlatform(): boolean {
 
 interface ImageLightboxProps {
   trackPresence?: boolean;
+  openingId?: string;
   src: string;
   resolveOpeningSource?: () => Promise<string>;
   filename?: string;
@@ -305,7 +306,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
       }),
     onOpened: props.onClose,
   });
-  const items = useOpeningCollection(props.annotationFallbackSrc ?? props.src);
+  const items = useOpeningCollection(props.annotationFallbackSrc ?? props.src, props.openingId);
   const sessionImages = useContext(ImageGalleryContext);
   const scope = useContext(ImageGalleryScopeContext);
   const [browsesSession] = useState(
