@@ -12,7 +12,14 @@ export function responsesInputItemCount(body: unknown): number | undefined {
 export function classifyUpstreamHttpError(status: number, body: string): 'input-item-limit' | 'unknown' {
   if (status !== 400 || body.length > 16 * 1024) return 'unknown';
   try {
-    const message: unknown = JSON.parse(body)?.error?.message;
+    const payload: { error?: { message?: unknown }; code?: unknown; message?: unknown } | null = JSON.parse(body);
+    const message = payload?.error?.message;
+    const parameterMessage = payload?.error == null && payload?.code === 'InvalidParameter'
+      ? payload.message : message;
+    if (typeof parameterMessage === 'string' &&
+        /^(?:InvalidParameter: )?The parameter `input` specified in the request (?:are|is) not valid: Invalid input: Maximum of [1-9]\d* items allowed in input\.(?: Request id: \S+)?$/i.test(parameterMessage)) {
+      return 'input-item-limit';
+    }
     if (typeof message !== 'string') return 'unknown';
     if (/^(?:Invalid input: )?Maximum of [1-9]\d* items allowed in input\.?$/i.test(message)) {
       return 'input-item-limit';

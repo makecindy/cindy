@@ -2824,6 +2824,30 @@ describe('anthropic-compat-proxy routingTransform', () => {
     ]);
   });
 
+  it.each([false, true])('recognizes a parameter-prefixed input limit without logging the message (buffered: %s)', async buffered => {
+    const message = 'InvalidParameter: The parameter `input` specified in the request are not valid: Invalid input: Maximum of 1000 items allowed in input.';
+    const body = JSON.stringify({ error: { type: 'invalid_request_error', message }, request_id: 'private-id' });
+    const upstream = await startFakeUpstream((_idx, _body, res) => {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(body);
+    });
+    upstreamClose = upstream.close;
+    const warns: unknown[][] = [];
+    proxy = await createAnthropicCompatProxy({
+      upstream: upstream.url, transformRequest: [],
+      logger: { warn: (...args) => warns.push(args) },
+      recoveryRules: buffered ? [createEncryptedContentRecoveryRule({ enabled: () => true })] : [],
+    });
+    warns.length = 0;
+    const response = await fetch(`${proxy.url}/v1/messages`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'tongyi/deepseek-v4.1-flash-1214', messages: [{ role: 'user', content: 'hello' }] }),
+    });
+    expect(response.status).toBe(400);
+    expect(await response.text()).toBe(body);
+    expect(warns).toEqual([['anthropic passthrough upstream response rejected', { status: 400, reason: 'input-item-limit' }]]);
+  });
+
   it('decodes a gzip-encoded non-2xx error body for errorType + debug dump', async () => {
     const errorJson = JSON.stringify({
       error: { message: 'Rate limit reached for gpt-5.5', type: 'rate_limit_error', code: 'rate_limit_exceeded' },
