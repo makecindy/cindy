@@ -1131,7 +1131,8 @@ const COMMAND_TOOLS = new Set(['bash', 'powershell', 'exec', 'shell', 'run_comma
 const BROWSER_TOOL_NAME = /^[\w:.-]+$/;
 const PLUGIN_CALL_TOOL_NAME = /^(?:mcp(?:__?|:)cindy(?:_ghosts)?(?:__?|:)|cindy___)?ghost_call$/;
 const FILE_READ_TOOLS = new Set(['read', 'glob', 'grep', 'find', 'ls']);
-const FILE_WRITE_TOOLS = new Set(['edit', 'write', 'multiedit', 'notebookedit', 'file_change', 'apply_patch', 'patch']);
+const PATCH_TOOLS = new Set(['file_change', 'apply_patch', 'patch']);
+const FILE_WRITE_TOOLS = new Set(['edit', 'write', 'multiedit', 'notebookedit', ...PATCH_TOOLS]);
 
 function previewOf(value: unknown): string {
   return typeof value === 'string' ? value : stringifyCompact(value);
@@ -1313,12 +1314,12 @@ export function describePermissionAction(toolName: string, input: Record<string,
   }
   if (FILE_READ_TOOLS.has(name) || FILE_WRITE_TOOLS.has(name)) {
     const kind = FILE_READ_TOOLS.has(name) ? 'file-read' : 'file-write';
-    const changes = fileChanges(input);
+    const direct = directFilePath(input, FILE_READ_TOOLS.has(name) && name !== 'read');
+    const changes = !direct || PATCH_TOOLS.has(name) ? fileChanges(input) : [];
     if (changes.length) {
       const files = [...filePaths(input).filter((path) => !changes.some((change) => change.path === path)).map((path) => ({ path })), ...changes];
       return { kind, preview: fileChangesPreview(files), files };
     }
-    const direct = directFilePath(input, FILE_READ_TOOLS.has(name) && name !== 'read');
     const hasPatchText = name === 'apply_patch' && !!(readString(input.patch) ?? readString(input.input));
     if (direct && !hasPatchText) return { kind, preview: direct };
   }

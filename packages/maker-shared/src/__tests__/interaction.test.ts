@@ -1650,6 +1650,7 @@ describe('interaction shared model', () => {
     expect(describePermissionAction('file_change', { path: '/a.ts', changes: [{ path: '/b.ts', kind: 'delete' }] })).toEqual({
       kind: 'file-write', preview: '/a.ts\ndelete /b.ts', files: [{ path: '/a.ts' }, { path: '/b.ts', change: 'delete' }],
     });
+    expect(describePermissionAction('write', { path: '/a.ts', content: 'x', changes: [{ path: '/b.ts' }] })).toEqual({ kind: 'file-write', preview: '/a.ts' });
     expect(describePermissionAction('apply_patch', { path: '/a.ts', patch: '*** Delete File: /b.ts' }).preview).toContain('*** Delete File: /b.ts');
   });
 });
