@@ -775,18 +775,19 @@ const IM_WORKTREE_TOOL: DynamicToolSpec = {
 const SNAPSHOT_WORKTREE_TOOL: DynamicToolSpec = {
   type: 'function',
   name: 'cindy_request_worktree',
-  description: 'Request an isolated checkout for edits, builds or local tests, or for a user-requested external read that approved project queries cannot perform. All snapshot checkout requests require user confirmation. '
-    + 'For edits, builds or local tests call cindy_request_worktree with {} or purpose "task" (never to bypass external plugin or web tool restrictions). '
+  description: 'Request an isolated checkout to continue the same user request. All snapshot checkout requests require user confirmation. '
+    + 'Call cindy_request_worktree with {} or purpose "task" for edits, builds, local tests or explicitly requested desktop actions the snapshot cannot perform (such as clicking a button in an open app). '
+    + 'No file edit or Git commit is required. Never use "task" to bypass external plugin or web tool restrictions. '
     + 'A blocked Bash or other tool call alone does not mean this is an external read. '
     + 'When the user explicitly requests an external read, try approved project queries first. Only if those queries cannot perform that external read, call cindy_request_worktree with purpose "external_read". '
-    + 'Never bypass any denial. After success end this turn immediately without replying. Normal tool permissions still apply.',
+    + 'Never bypass any denial. After success end this turn immediately without replying. Confirmation only prepares the checkout. Normal tool permissions and OS desktop permissions still apply.',
   inputSchema: {
     type: 'object',
     properties: {
       purpose: {
         type: 'string',
         enum: ['task', 'external_read'],
-        description: 'Omit or use "task" for edits, builds or local tests. Use "external_read" only when the user explicitly requested an external read that approved project queries cannot perform.',
+        description: 'Omit or use "task" for edits, builds, local tests or explicitly requested desktop actions the snapshot cannot perform. Use "external_read" only when the user explicitly requested an external read that approved project queries cannot perform.',
       },
     },
     additionalProperties: false,

@@ -120,6 +120,8 @@ If Git checkout fails in the background, Cindy blocks the next local turn in the
 
 In local Claude Code and Codex tasks, Cindy asks you to confirm before creating an isolated copy from a read-only snapshot. If the snapshot blocks a repository lookup, switching to Auto keeps the snapshot in place. Ask Cindy to “request an isolated copy and continue the lookup” in the same task. Once you confirm, Cindy checks out the same commit and continues. Commands and network requests still follow your current permissions. Declining keeps the snapshot read-only.
 
+In a local Codex task, you can also ask Cindy to “click 7 in the open Calculator app.” If the snapshot can’t perform that action, Codex can request checkout in the same task without a file edit or Git commit. Confirmation only prepares the copy. Desktop actions still require tool and operating system permissions. Declining or cancelling the prompt keeps the snapshot read-only.
+
 If Claude Code, Codex or Pi reports that a GitHub query is unavailable, check the query arguments and make sure the cindy-github plugin is installed, enabled and authorized.
 
 When you select a subfolder of a Git repository on desktop, Cindy uses the selected folder directly by default. If the folder contains several repositories, select the root of the one you want to edit and turn on **New separate copy** to isolate your changes. Turning this on for a subfolder creates a copy of the enclosing repository with only the contents of the selected commit.

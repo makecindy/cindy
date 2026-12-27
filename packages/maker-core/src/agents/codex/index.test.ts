@@ -2375,6 +2375,7 @@ type ImProjectQuery = NonNullable<StartSessionOptions['imProjectQuery']>;
 type ImProjectSnapshot = NonNullable<ImProjectQuery['snapshot']>;
 
 async function startCodexSnapshotSession(options: {
+  message?: string;
   snapshot?: Partial<ImProjectSnapshot> | null;
   query?: Partial<Pick<ImProjectQuery, 'requested' | 'invoke' | 'allowGroupHistory' | 'imLazyWorktree'>>;
   deps?: Partial<AgentDeps>;
@@ -2416,7 +2417,7 @@ async function startCodexSnapshotSession(options: {
     readOnlyTools: true,
     imProjectQuery: query,
   });
-  await handle.send({ type: 'user', content: 'Inspect the project.' }, options.sendOptions);
+  await handle.send({ type: 'user', content: options.message ?? 'Inspect the project.' }, options.sendOptions);
   const handlers = host.getThreadHandlers()!;
   const callTool = (
     tool: string,
@@ -3162,6 +3163,42 @@ describe('CodexAgent permissions', () => {
       expect(worktree?.description).not.toContain('external_read');
     } finally {
       await lazy.handle.close();
+    }
+  });
+
+  it.each(['allow', 'deny', 'cancel'] as const)('requires checkout confirmation for a desktop action from a snapshot: %s', async outcome => {
+    const session = await startCodexSnapshotSession({ message: 'Click 7 in the open Calculator app.' });
+    try {
+      const start = session.host.request.mock.calls.find(([method]) => method === Method.ThreadStart)?.[1];
+      expect(start).toMatchObject({
+        permissions: 'cindy-review-readonly',
+        dynamicTools: expect.arrayContaining([expect.objectContaining({
+          name: 'cindy_request_worktree',
+          description: expect.stringMatching(/purpose "task" for .*explicitly requested desktop actions .*snapshot cannot perform/),
+          inputSchema: expect.objectContaining({
+            properties: { purpose: expect.objectContaining({ description: expect.stringMatching(/"task".*desktop actions/) }) },
+          }),
+        })]),
+      });
+      const decision = deferred<InteractionDecision>();
+      const resolve = vi.fn((_request: InteractionRequest) => decision.promise);
+      session.handle.setInteractionResolver(resolve);
+      const pending = session.callTool('cindy_request_worktree', { purpose: 'task' });
+      await vi.waitFor(() => expect(resolve).toHaveBeenCalledWith(expect.objectContaining({
+        kind: 'permission', toolName: 'cindy_request_worktree', input: {},
+        description: expect.stringContaining('continue this task'),
+      })));
+      expect(session.query.requested).toBe(false);
+      if (outcome === 'cancel') await session.handle.abort();
+      decision.resolve({ kind: 'permission', behavior: outcome === 'deny' ? 'deny' : 'allow' });
+      await expect(pending).resolves.toMatchObject({
+        success: outcome === 'allow',
+        contentItems: [{ text: expect.stringContaining(outcome === 'allow' ? 'continue the request' : 'Stay in the snapshot') }],
+      });
+      expect(session.query.requested).toBe(outcome === 'allow');
+      expect(session.snapshot?.activate).not.toHaveBeenCalled();
+    } finally {
+      await session.handle.close();
     }
   });
 
