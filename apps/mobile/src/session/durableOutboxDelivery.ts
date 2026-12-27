@@ -1303,16 +1303,16 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       || record.state === 'confirming' || record.state === 'host-owned')
     && !isDurableOutboxHandedOff(record) && !record.chat && !record.cancelRequested
     && !record.suspended && !record.historyConfirmation
-    && !(record.creation && !record.creation.hostCreated)
+    && !hasUncreatedHostSession(record)
     && !deps.retainedInView?.(record);
   const inspectObservedUnconfirmed = (record: DurableOutboxRecord) =>
     record.historyConfirmation === 'unconfirmed'
     && !isDurableOutboxHandedOff(record) && !record.chat && !record.cancelRequested
-    && !record.suspended && !(record.creation && !record.creation.hostCreated)
+    && !record.suspended && !hasUncreatedHostSession(record)
     && !deps.retainedInView?.(record) && Boolean(deps.observedHistory?.(record));
   const cancellingSent = (record: DurableOutboxRecord) => record.cancelRequested === true
     && !isDurableOutboxUnsent(record) && !record.suspended && !record.historyConfirmation
-    && !(record.creation && !record.creation.hostCreated)
+    && !hasUncreatedHostSession(record)
     && !deps.retainedInView?.(record);
   let historyInFlight = false;
   async function run(): Promise<void> {

@@ -3404,6 +3404,250 @@ describe("app-owned delivery and reconciliation", () => {
       state: 'failed', cancelRequested: true,
     });
   });
+  it.each([
+    {
+      label: 'accepted + remove timeout',
+      setupCase: (deps: Awaited<ReturnType<typeof setup>>['deps'], anchor: DurableHistoryAnchor) => {
+        deps.projection.mockResolvedValue(projection('id-1', 'accepted'));
+        deps.cancel.mockRejectedValue(new DeviceLinkError('INVOKE_TIMEOUT', 'timed out'));
+        deps.history.mockResolvedValue(anchor);
+      },
+      expectHistory: 1,
+      expectCancel: 1,
+    },
+    {
+      label: 'unknown + remove timeout',
+      setupCase: (deps: Awaited<ReturnType<typeof setup>>['deps'], anchor: DurableHistoryAnchor) => {
+        deps.projection.mockResolvedValue(projection('id-1', 'unknown'));
+        deps.cancel.mockRejectedValue(new DeviceLinkError('INVOKE_TIMEOUT', 'timed out'));
+        deps.history.mockResolvedValue(anchor);
+      },
+      expectHistory: 1,
+      expectCancel: 1,
+    },
+    {
+      label: 'removed + remove timeout',
+      setupCase: (deps: Awaited<ReturnType<typeof setup>>['deps']) => {
+        deps.projection.mockResolvedValue(projection('id-1', 'removed'));
+        deps.cancel.mockRejectedValue(new DeviceLinkError('INVOKE_TIMEOUT', 'timed out'));
+      },
+      expectHistory: 0,
+      expectCancel: 1,
+    },
+    {
+      label: 'projection timeout',
+      setupCase: (deps: Awaited<ReturnType<typeof setup>>['deps'], anchor: DurableHistoryAnchor) => {
+        deps.projection.mockRejectedValue(new DeviceLinkError('INVOKE_TIMEOUT', 'timed out'));
+        deps.history.mockResolvedValue(anchor);
+      },
+      expectHistory: 1,
+      expectCancel: 0,
+    },
+    {
+      label: 'accepted + permission denied',
+      setupCase: (deps: Awaited<ReturnType<typeof setup>>['deps'], anchor: DurableHistoryAnchor) => {
+        deps.projection.mockResolvedValue(projection('id-1', 'accepted'));
+        deps.cancel.mockRejectedValue(Object.assign(new Error('[PERMISSION_DENIED] Shared task request denied'), { code: 'IPC_ERROR' }));
+        deps.history.mockResolvedValue(anchor);
+      },
+      expectHistory: 1,
+      expectCancel: 1,
+    },
+    {
+      label: 'accepted + synced history',
+      setupCase: (deps: Awaited<ReturnType<typeof setup>>['deps']) => {
+        deps.projection.mockResolvedValue(projection('id-1', 'accepted'));
+      },
+      observedAnchor: true,
+      expectHistory: 0,
+      expectCancel: 0,
+    },
+    {
+      label: 'unknown + synced history',
+      setupCase: (deps: Awaited<ReturnType<typeof setup>>['deps']) => {
+        deps.projection.mockResolvedValue(projection('id-1', 'unknown'));
+      },
+      observedAnchor: true,
+      expectHistory: 0,
+      expectCancel: 0,
+    },
+  ])('reconciles a sent creation first message without hostCreated when cancelled ($label)', async ({ setupCase, observedAnchor, expectHistory, expectCancel }) => {
+    const first = await setup();
+    await first.store.add({
+      ...message(),
+      state: 'queued',
+      creation: {
+        draft: { workspaceKind: 'project', workingDir: '/repo/.cindy-worktrees/task-1' } as NonNullable<DurableOutboxRecord['creation']>['draft'],
+        originalWorkingDir: '/repo',
+        deviceName: 'PC',
+        planModeArm: false,
+        restorePermissionMode: null,
+      },
+    });
+    first.deps.projection.mockResolvedValue(projection('id-1', 'unknown'));
+    first.deps.enqueue.mockRejectedValue(new DeviceLinkError('INVOKE_TIMEOUT', 'timed out'));
+    await createDurableOutboxDelivery({ ...first.deps, retryable: isAutoRecoveringRemoteError }).run();
+    const afterEnqueue = first.store.getSnapshot()[0]!;
+    expect(afterEnqueue.state).toBe('confirming');
+    expect(afterEnqueue.enqueueStarted).toBe(true);
+    expect(afterEnqueue.prepared).toBeDefined();
+    expect(afterEnqueue.creation?.hostCreated).toBeUndefined();
+    expect(hasUncreatedHostSession(afterEnqueue)).toBe(false);
+    await first.store.update(afterEnqueue, { cancelRequested: true, state: 'confirming', suspended: false, error: undefined });
+    first.deactivate();
+
+    const { store, deps } = await setup(first.storage);
+    const anchor = { createdAt: '2026-12-01T00:00:00.000Z', rowid: 61 };
+    setupCase(deps, anchor);
+    const cacheHistory = vi.fn(async () => true);
+    const runner = createDurableOutboxDelivery({
+      ...deps,
+      observedHistory: () => observedAnchor ? anchor : false,
+      cacheHistory,
+      retryable: isAutoRecoveringRemoteError,
+    });
+    runner.wake();
+    await runner.run();
+    expect(store.getSnapshot()).toEqual([]);
+    expect(deps.cleanup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cleanupOutcome: 'accepted' }), false);
+    expect(deps.history).toHaveBeenCalledTimes(expectHistory);
+    expect(deps.cancel).toHaveBeenCalledTimes(expectCancel);
+    expect(deps.enqueue).not.toHaveBeenCalled();
+  });
+  it.each(['accepted', 'unknown'] as const)('keeps a sent creation first message without hostCreated when %s cancel fails and history is missing', async (state) => {
+    const first = await setup();
+    await first.store.add({
+      ...message(),
+      state: 'confirming',
+      cancelRequested: true,
+      enqueueStarted: true,
+      sendAtMs: 1,
+      retrySafe: true,
+      prepared: { clientId: 'id-1' } as QueuedRemoteMessage,
+      creation: {
+        draft: { workspaceKind: 'project', workingDir: '/repo/.cindy-worktrees/task-1' } as NonNullable<DurableOutboxRecord['creation']>['draft'],
+        originalWorkingDir: '/repo',
+        deviceName: 'PC',
+        planModeArm: false,
+        restorePermissionMode: null,
+      },
+    });
+    first.deactivate();
+    const { store, deps } = await setup(first.storage);
+    deps.projection.mockResolvedValue(projection('id-1', state));
+    deps.cancel.mockRejectedValue(new DeviceLinkError('INVOKE_TIMEOUT', 'timed out'));
+    deps.history.mockRejectedValue(Object.assign(new Error('not found'), { code: 'NOT_FOUND' }));
+    await createDurableOutboxDelivery({
+      ...deps,
+      observedHistory: () => false,
+      cacheHistory: async () => true,
+      retryable: isAutoRecoveringRemoteError,
+    }).run();
+    expect(deps.history).toHaveBeenCalledTimes(1);
+    expect(deps.cleanup).not.toHaveBeenCalled();
+    expect(store.getSnapshot()[0]).toMatchObject({ state: 'confirming', cancelRequested: true });
+  });
+  it('never settles or deletes a truly uncreated host session record when cancelled', async () => {
+    const { store, deps } = await setup();
+    await store.add({
+      ...message(),
+      state: 'confirming',
+      cancelRequested: true,
+      enqueueStarted: true,
+      sendAtMs: 1,
+      creation: {
+        draft: { workspaceKind: 'project', workingDir: '/repo' } as NonNullable<DurableOutboxRecord['creation']>['draft'],
+        needsHostCreation: true,
+        hostCreateStarted: true,
+        deviceName: 'PC',
+        planModeArm: false,
+        restorePermissionMode: null,
+      },
+    });
+    expect(hasUncreatedHostSession(store.getSnapshot()[0]!)).toBe(true);
+    const cancelUncreatedSession = vi.fn(async () => false);
+    deps.projection.mockResolvedValue(projection('id-1', 'removed'));
+    deps.history.mockResolvedValue({ createdAt: '2026-12-01T00:00:00.000Z', rowid: 62 });
+    await createDurableOutboxDelivery({
+      ...deps,
+      cancelUncreatedSession,
+      observedHistory: () => ({ createdAt: '2026-12-01T00:00:00.000Z', rowid: 62 }),
+      cacheHistory: async () => true,
+      retryable: isAutoRecoveringRemoteError,
+    }).run();
+    expect(cancelUncreatedSession).toHaveBeenCalledTimes(1);
+    expect(deps.projection).not.toHaveBeenCalled();
+    expect(deps.cancel).not.toHaveBeenCalled();
+    expect(deps.history).not.toHaveBeenCalled();
+    expect(deps.cleanup).not.toHaveBeenCalled();
+    expect(store.getSnapshot()[0]).toMatchObject({ state: 'confirming', cancelRequested: true });
+  });
+  it('settles a non-cancelled sent creation first message without hostCreated on projection timeout', async () => {
+    const { store, deps } = await setup();
+    const anchor = { createdAt: '2026-12-01T00:00:00.000Z', rowid: 63 };
+    await store.add({
+      ...message(),
+      state: 'confirming',
+      enqueueStarted: true,
+      sendAtMs: 1,
+      prepared: { clientId: 'id-1' } as QueuedRemoteMessage,
+      creation: {
+        draft: { workspaceKind: 'project', workingDir: '/repo/.cindy-worktrees/task-1' } as NonNullable<DurableOutboxRecord['creation']>['draft'],
+        originalWorkingDir: '/repo',
+        deviceName: 'PC',
+        planModeArm: false,
+        restorePermissionMode: null,
+      },
+    });
+    deps.projection.mockRejectedValue(new DeviceLinkError('INVOKE_TIMEOUT', 'timed out'));
+    deps.history.mockResolvedValue(anchor);
+    const cacheHistory = vi.fn(async () => true);
+    await createDurableOutboxDelivery({
+      ...deps,
+      observedHistory: () => false,
+      cacheHistory,
+      retryable: isAutoRecoveringRemoteError,
+    }).run();
+    expect(deps.history).toHaveBeenCalledTimes(1);
+    expect(cacheHistory).toHaveBeenCalledWith(expect.anything(), anchor);
+    expect(store.getSnapshot()).toEqual([]);
+    expect(deps.cleanup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cleanupOutcome: 'accepted' }), false);
+  });
+  it('settles an unconfirmed sent creation first message without hostCreated from synced history behind a blocker', async () => {
+    const { store, deps } = await setup();
+    const anchor = { createdAt: '2026-12-01T00:00:00.000Z', rowid: 64 };
+    await store.add({ ...message('blocker'), state: 'queued' });
+    await store.add({
+      ...message('id-2'),
+      state: 'failed',
+      historyConfirmation: 'unconfirmed',
+      enqueueStarted: true,
+      sendAtMs: 1,
+      template: { clientId: 'id-2' } as QueuedRemoteMessage,
+      creation: {
+        draft: { workspaceKind: 'project', workingDir: '/repo/.cindy-worktrees/task-1' } as NonNullable<DurableOutboxRecord['creation']>['draft'],
+        originalWorkingDir: '/repo',
+        deviceName: 'PC',
+        planModeArm: false,
+        restorePermissionMode: null,
+      },
+    });
+    deps.projection.mockImplementation(async (record) => {
+      if (record.item.clientId === 'blocker') return new Promise(() => {});
+      return projection(record.item.clientId, 'unknown');
+    });
+    const cacheHistory = vi.fn(async () => true);
+    void createDurableOutboxDelivery({
+      ...deps,
+      observedHistory: (record) => record.item.clientId === 'id-2' ? anchor : false,
+      cacheHistory,
+      retryable: isAutoRecoveringRemoteError,
+    }).run();
+    await vi.waitFor(() => {
+      expect(store.getSnapshot().map((r) => r.item.clientId)).toEqual(['blocker']);
+    });
+    expect(deps.cleanup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cleanupOutcome: 'accepted' }), false);
+  });
   it('keeps the remote anchor when a cancelled legacy send is visible without a rowid', async () => {
     const { store, deps } = await setup();
     await store.add({ ...message(), state: 'confirming', cancelRequested: true, enqueueStarted: true,
