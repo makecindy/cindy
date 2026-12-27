@@ -950,7 +950,9 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
         const name = `clipboard-${timestamp}${ext}`;
 
         let cached: { url: string } | null = null;
-        if (imageCacheKey) {
+        const attempts = operationScope.sessionId ? 2 : 1;
+        for (let attempt = 1; imageCacheKey && attempt <= attempts; attempt++) {
+          if (!pendingRef.current.has(imageId) || !getAttachmentDestination(operationScope).active) return;
           try {
             cached = await window.electronAPI.cacheImageFromBuffer({
               sessionId: imageCacheKey,
@@ -958,9 +960,9 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
               mimeType,
               suggestedName: name,
             });
+            if (cached?.url) break;
           } catch (err) {
-            log.warn('cacheImageFromBuffer failed:', err);
-            cached = null;
+            log.warn('cacheImageFromBuffer failed', { attempt, code: safeAttachmentRecoveryErrorCode(err) });
           }
         }
 
@@ -998,7 +1000,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
         ]);
       }
     },
-    [registerPendingFile, isAttachmentOperationScopeCurrent, pushScopedRejections, settleUserAddedAttachments, t],
+    [getAttachmentDestination, registerPendingFile, isAttachmentOperationScopeCurrent, pushScopedRejections, settleUserAddedAttachments, t],
   );
 
   const addFiles = useCallback(async (fileList: FileList | readonly File[], options?: { onBeforeCommit?: () => void }) => {
