@@ -1,5 +1,5 @@
 import { createId } from '@paralleldrive/cuid2';
-import { and, asc, desc, eq, getTableColumns, gt, inArray, isNull, like, ne, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, getTableColumns, gt, gte, inArray, isNull, like, lt, lte, ne, or, sql } from 'drizzle-orm';
 
 import { getDbClient, getCurrentDbClientUserId } from '../localDb/client/current';
 import type { DbClient } from '../localDb/client/DbClient';
@@ -9,7 +9,7 @@ import { messageToCamel } from '../localDb/mapper';
 import { listProvisionalSessionIds } from '../localDb/provisionalSessions';
 import { ordinaryTaskListFilter } from '../localDb/sessionQueries';
 import { isSyntheticTriggerText } from '../../shared/interruptedTurn';
-import { ghostCardRootCallId } from '../../shared/ghost';
+import { GHOST_CARD_SPAWN_SEP, ghostCardRootCallId } from '../../shared/ghost';
 import { readGhostCardSupersededBy } from '@cindy/maker-shared/ghost-card-form';
 import { createLogger } from '../logger.js';
 import {
@@ -51,6 +51,24 @@ function shownCardId(content: unknown): string | null {
   }
 }
 
+interface ShownCards {
+  ready: boolean;
+  messageIds: Map<string, Set<string>>;
+}
+
+const SHOWN_CARDS_MAX_SESSIONS = 200;
+const SHOWN_CARDS_PAGE_ROWS = 500;
+
+const shownCardsByClient = new WeakMap<DbClient, Map<string, ShownCards>>();
+
+function noteShownCard(shown: ShownCards | undefined, content: unknown, messageId: string): void {
+  const cardId = shownCardId(content);
+  if (!shown || cardId === null) return;
+  const messageIds = shown.messageIds.get(cardId);
+  if (messageIds) messageIds.add(messageId);
+  else shown.messageIds.set(cardId, new Set([messageId]));
+}
+
 const LEGACY_PR_PRIORITY_THRESHOLD = 1000000000000;
 
 function manualPrPriority() {
@@ -87,13 +105,14 @@ export async function recordPrRefsForMessage(msg: {
 }, scope?: PrRefsRecomputeScope): Promise<void> {
   const text = messageContentToText(msg.content);
   const mentions = SCANNED_ROLES.has(msg.role) && /(?:\/pull\/|\/-\/merge_requests\/)/.test(text);
-  const showsCard = msg.role === 'tool_result' && CARD_ID_IN_CONTENT_RE.test(text);
-  if (!mentions && !showsCard) return;
+  const cardRoot = msg.role === 'tool_result' ? shownCardId(msg.content) : null;
+  if (!mentions && cardRoot === null) return;
   try {
     const dbClient = scope?.dbClient ?? getDbClient();
+    if (cardRoot !== null) noteShownCard(shownCardsByClient.get(dbClient)?.get(msg.sessionId), msg.content, msg.id);
     await reconcilePrRefsForSession(msg.sessionId,
       scope ?? { dbClient, isCurrent: () => getDbClient() === dbClient }, false,
-      { messageId: mentions ? msg.id : null, cards: showsCard });
+      { messageId: mentions ? msg.id : null, cardRoot });
   } catch (err) {
     if (scope?.commit) throw err;
     log.warn('record pr refs failed', {
@@ -102,12 +121,12 @@ export async function recordPrRefsForMessage(msg: {
   }
 }
 
-export async function recordPrRefsForCards(sessionId: string): Promise<void> {
+export async function recordPrRefsForCard(sessionId: string, callId: string): Promise<void> {
   try {
     const dbClient = getDbClient();
     await reconcilePrRefsForSession(sessionId,
       { dbClient, isCurrent: () => getDbClient() === dbClient }, false,
-      { messageId: null, cards: true });
+      { messageId: null, cardRoot: ghostCardRootCallId(callId) });
   } catch (err) {
     log.warn('record card pr refs failed', {
       sessionId, err: err instanceof Error ? err.message : String(err),
@@ -115,8 +134,8 @@ export async function recordPrRefsForCards(sessionId: string): Promise<void> {
   }
 }
 
-export function trackCardPrRefs(card: { sessionId: string | null; html: string }): void {
-  if (card.sessionId && cardHtmlMayDeclarePr(card.html)) void recordPrRefsForCards(card.sessionId);
+export function trackCardPrRefs(card: { sessionId: string | null; callId: string; html: string }): void {
+  if (card.sessionId && cardHtmlMayDeclarePr(card.html)) void recordPrRefsForCard(card.sessionId, card.callId);
 }
 
 export async function recordPrRefsForImportedMessages(sessionId: string, request?: {
@@ -310,48 +329,120 @@ interface PrMention {
   origin: 'message' | 'card';
 }
 
-async function readVisibleCardMentions(
-  db: DbClient['drizzle'],
-  sessionId: string,
-  clearedAt: number | null,
-): Promise<PrMention[]> {
+async function readDeclaredCards(db: DbClient['drizzle'], sessionId: string, root: string | null) {
+  const spawnPrefix = `${root}${GHOST_CARD_SPAWN_SEP}`;
   const cards = await db
     .select({ callId: ghostCards.callId, html: ghostCards.html })
     .from(ghostCards)
     .where(and(
       eq(ghostCards.sessionId, sessionId),
+      root === null ? undefined : or(
+        eq(ghostCards.callId, root),
+        and(gte(ghostCards.callId, spawnPrefix), lt(ghostCards.callId, `${spawnPrefix}\uffff`)),
+      ),
       or(...CARD_PR_ATTR_LIKE.map(pattern => like(ghostCards.html, pattern))),
     ));
-  const declared = cards
+  return cards
     .filter(card => !readGhostCardSupersededBy(card.html))
     .map(card => ({ root: ghostCardRootCallId(card.callId), refs: extractCardPrRefs(card.html) }))
     .filter(card => card.refs.length > 0);
-  if (declared.length === 0) return [];
-  const anchors = await db
-    .select({ clientId: messages.clientId, role: messages.role, content: messages.content, createdAt: messages.createdAt })
-    .from(messages)
-    .where(and(
-      eq(messages.sessionId, sessionId),
-      isNull(messages.rewindAt),
-      clearedAt !== null ? gt(messages.createdAt, clearedAt) : undefined,
-      or(
-        like(messages.content, CARD_ID_IN_CONTENT_LIKE),
-        inArray(messages.clientId, [...new Set(declared.map(card => card.root))]),
-      ),
-    ))
-    .orderBy(desc(messages.createdAt));
-  const mentions: PrMention[] = [];
-  for (const card of declared) {
-    const anchor = anchors.find(row => row.clientId === card.root
-      || (row.role === 'tool_result' && shownCardId(row.content) === card.root));
-    if (anchor) mentions.push({ at: anchor.createdAt, refs: card.refs, origin: 'card' });
+}
+
+async function loadShownCards(
+  dbClient: DbClient,
+  sessionId: string,
+  clearedAt: number | null,
+  scope: PrRefsRecomputeScope | undefined,
+): Promise<ShownCards> {
+  let bySession = shownCardsByClient.get(dbClient);
+  if (!bySession) {
+    bySession = new Map();
+    shownCardsByClient.set(dbClient, bySession);
   }
-  return mentions;
+  const shown: ShownCards = { ready: false, messageIds: new Map() };
+  bySession.delete(sessionId);
+  bySession.set(sessionId, shown);
+  if (bySession.size > SHOWN_CARDS_MAX_SESSIONS) bySession.delete(bySession.keys().next().value!);
+  const db = dbClient.drizzle;
+  let after = clearedAt;
+  try {
+    while (!scope || scope.isCurrent()) {
+      const unread = [eq(messages.sessionId, sessionId), after !== null ? gt(messages.createdAt, after) : undefined];
+      const [last] = await db
+        .select({ createdAt: messages.createdAt })
+        .from(messages)
+        .where(and(...unread))
+        .orderBy(asc(messages.createdAt))
+        .limit(1)
+        .offset(SHOWN_CARDS_PAGE_ROWS - 1);
+      const rows = await db
+        .select({ id: messages.id, content: messages.content })
+        .from(messages)
+        .where(and(
+          ...unread,
+          last ? lte(messages.createdAt, last.createdAt) : undefined,
+          isNull(messages.rewindAt),
+          eq(messages.role, 'tool_result'),
+          like(messages.content, CARD_ID_IN_CONTENT_LIKE),
+        ));
+      for (const row of rows) noteShownCard(shown, row.content, row.id);
+      if (!last) {
+        shown.ready = true;
+        break;
+      }
+      after = last.createdAt;
+    }
+  } finally {
+    if (!shown.ready && bySession.get(sessionId) === shown) bySession.delete(sessionId);
+  }
+  return shown;
+}
+
+async function readVisibleCardMentions(
+  dbClient: DbClient,
+  sessionId: string,
+  clearedAt: number | null,
+  changedRoot: string | null,
+  scope: PrRefsRecomputeScope | undefined,
+): Promise<PrMention[]> {
+  const db = dbClient.drizzle;
+  if (changedRoot === null) shownCardsByClient.get(dbClient)?.delete(sessionId);
+  let declared = await readDeclaredCards(db, sessionId, changedRoot);
+  if (declared.length === 0) return [];
+  let shown = shownCardsByClient.get(dbClient)?.get(sessionId);
+  if (!shown?.ready) {
+    shown = await loadShownCards(dbClient, sessionId, clearedAt, scope);
+    if (!shown.ready) return [];
+    if (changedRoot !== null) declared = await readDeclaredCards(db, sessionId, null);
+  }
+  const roots = [...new Set(declared.map(card => card.root))];
+  const resultIds = roots.flatMap(root => [...(shown.messageIds.get(root) ?? [])]);
+  const drawnOn = await db
+    .select({ root: messages.clientId, createdAt: messages.createdAt })
+    .from(messages)
+    .where(and(eq(messages.sessionId, sessionId), inArray(messages.clientId, roots), isNull(messages.rewindAt)));
+  const results = resultIds.length === 0 ? [] : await db
+    .select({ sessionId: messages.sessionId, content: messages.content, createdAt: messages.createdAt })
+    .from(messages)
+    .where(and(inArray(messages.id, resultIds), eq(messages.role, 'tool_result'), isNull(messages.rewindAt)));
+  const shownAt = new Map<string, number>();
+  for (const { root, createdAt } of [
+    ...drawnOn,
+    ...results.filter(row => row.sessionId === sessionId)
+      .map(row => ({ root: shownCardId(row.content), createdAt: row.createdAt })),
+  ]) {
+    if (root === null || (clearedAt !== null && createdAt <= clearedAt)) continue;
+    shownAt.set(root, Math.max(createdAt, shownAt.get(root) ?? createdAt));
+  }
+  return declared.flatMap(({ root, refs }) => {
+    const at = shownAt.get(root);
+    return at === undefined ? [] : [{ at, refs, origin: 'card' as const }];
+  });
 }
 
 interface ReconcileTarget {
   messageId: string | null;
-  cards: boolean;
+  cardRoot: string | null;
 }
 
 async function reconcilePrRefsForSession(
@@ -390,8 +481,8 @@ async function reconcilePrRefsForSession(
       .from(messages)
       .where(and(...conds))
       .orderBy(asc(messages.createdAt));
-    const cardMentions = !target || target.cards
-      ? await readVisibleCardMentions(db, sessionId, clearedAt)
+    const cardMentions = !target || target.cardRoot !== null
+      ? await readVisibleCardMentions(dbClient, sessionId, clearedAt, target?.cardRoot ?? null, scope)
       : [];
 
     if (scope && !scope.isCurrent()) return;
