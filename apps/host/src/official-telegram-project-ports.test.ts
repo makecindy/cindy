@@ -7,6 +7,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../desktop/src/main/localDb/client/current.js';
 import * as schema from '../../desktop/src/main/localDb/schema.js';
+import { lifoCleanup } from './test-support/cleanup.mjs';
 import { createMigratedDb } from './test-support/plugin-target-queue-fixture.js';
 import { getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.js';
 import { imChatProjectDefaults } from '../../desktop/src/main/im/shared/chatOverrides.js';
@@ -48,7 +49,8 @@ function createRuntime(ownerRoot: string, isCurrent: () => boolean) {
   } as unknown as RuntimePorts);
 }
 
-test('the official runtime installs owner project ports while running and withdraws only its own', async t => {
+test('the official runtime installs owner project ports while running and withdraws only its own', async context => {
+  const t = lifoCleanup(context);
   const { ownerRoot, projectDir } = fixture(t, 'project-ports-owner');
   const stamp = getActiveDataOwnerPushStamp();
   let current = true;
@@ -92,7 +94,8 @@ test('the official runtime installs owner project ports while running and withdr
   assert.equal(imChatProjectDefaults('feishu', bot, 'g/oc_bound', projectDir), null);
 });
 
-test('an explicit project sync refreshes the shared list even while every official channel is off', async t => {
+test('an explicit project sync refreshes the shared list even while every official channel is off', async context => {
+  const t = lifoCleanup(context);
   const { profile, ownerRoot, projectDir } = fixture(t, 'project-sync-owner');
   const stamp = getActiveDataOwnerPushStamp();
   const db = await createMigratedDb(path.join(profile, 'projects.db'));

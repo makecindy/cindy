@@ -7,6 +7,7 @@ import { setSharedProjectPref } from '../../../desktop/src/main/hook-control/sha
 import { bindImRuntimePorts } from '../../../desktop/src/main/im/shared/runtimePorts.js';
 import { IM_DEFAULT_SETTINGS, type ImDefaultSettings } from '../../../desktop/src/shared/imDefaultSettings.js';
 import type { PluginTaskRoute, PluginTaskRun, PluginTaskView } from '../../../desktop/src/shared/pluginTasks.js';
+import { normalizeWorkingDirForStorage } from '../../../desktop/src/shared/workingDir.js';
 import { createHostImProjectPorts, installHostImProjectPorts } from '../agent/imProjectPortsCore.js';
 import { createHostPluginTaskControls } from '../assembly/plugin-task-controls.js';
 import {
@@ -165,7 +166,8 @@ test('shared projects are listed, read and turned into tasks that keep their dir
   assert.equal(value<{ permissionMode: string }>(await f.send({ kind: 'imProjectConfig', imProject: 'chat' })).permissionMode, 'bypassPermissions');
 
   const task = value<PluginTaskView>(await f.create('first', { imProject: f.alpha }));
-  assert.deepEqual([task.workingDir, task.permissionMode, f.row(task.taskId).project_dir], [f.alpha, 'ask', f.alpha]);
+  const stored = normalizeWorkingDirForStorage(f.alpha);
+  assert.deepEqual([task.workingDir, task.permissionMode, f.row(task.taskId).project_dir], [stored, 'ask', stored]);
   assert.equal(value<PluginTaskView>(await f.create('first', { imProject: f.alpha })).taskId, task.taskId);
   assert.equal(refused(await f.create('first', { imProject: f.beta })).code, 'IDEMPOTENCY_CONFLICT');
   const chat = value<PluginTaskView>(await f.create('chat', { imProject: 'chat', imOverride: { route: OPUS, permissionMode: 'auto' } }));
