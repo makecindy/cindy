@@ -612,7 +612,7 @@ export function layoutConversationShareRichAnswer(
   for (const id of doc.roots)
     result.height += visit(id, x, y + result.height, width) + spacing.lg;
   result.height = Math.max(0, result.height - spacing.lg);
-  if (doc.issues)
+  if (doc.issues || doc.rejectedCount)
     result.height += text(
       i18n.t("message.richAnswer.incomplete"),
       x,
@@ -845,5 +845,5 @@ export function conversationShareRichHtml(
       content += `<div style="font-size:${typeScale.footnote}px;line-height:1.5;color:${escape(colors.textSecondary)};margin-top:${spacing.xs}px">${escape(richString(node, "caption"))}</div>`;
     return `<div style="box-sizing:border-box;${css()}">${content}</div>`;
   };
-  return `<div style="display:flex;flex-direction:column;gap:${spacing.lg}px;min-width:0">${doc.roots.map((id) => visit(id, width)).join("")}${doc.issues ? `<div>${escape(i18n.t("message.richAnswer.incomplete"))}</div>` : ""}</div>`;
+  return `<div style="display:flex;flex-direction:column;gap:${spacing.lg}px;min-width:0">${doc.roots.map((id) => visit(id, width)).join("")}${doc.issues || doc.rejectedCount ? `<div>${escape(i18n.t("message.richAnswer.incomplete"))}</div>` : ""}</div>`;
 }

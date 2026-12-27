@@ -3459,6 +3459,12 @@ test('render bounded answer controls and send only the exact tapped text indepen
   card2.mark('picture','point',[[.2,.4]],'',false);
   assert.equal(render().get('picture').marks.length,1);
   assert.equal(calls.length,0);await card2.send('plugin');await card2.send('plugin');assert.equal(calls.length,1);
+  const costs=cards.card('costs').update([
+    {id:'costs',kind:'table',props:{columns:[{key:'金额(元)'},{key:'No.'}],rows:[{'金额(元)':12,'No.':1}]}},
+    {id:'continue',kind:'button',props:{send:'Continue'}}
+  ].map((v,i)=>JSON.stringify({...v,op:'create',...(i===0?{version:1}:{}),seq:i+1})).join('\n'),true,{});
+  assert.deepEqual(costs.items.get('costs').table[0].map(cell=>[cell.label,cell.value]),[['金额(元)','12']]);
+  assert.equal(costs.issue,true);assert.equal(costs.items.get('continue').enabled,true);
 });
 
 test('gate task sharing and rewind mutations behind the selected session and confirmed preview',async t=>{

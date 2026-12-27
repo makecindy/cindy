@@ -855,7 +855,7 @@ function RichDocumentView({
       {doc.roots.map((id) => (
         <Fragment key={id}>{render(id)}</Fragment>
       ))}
-      {doc.issues ? (
+      {doc.issues || doc.rejectedCount ? (
         <Text style={styles.caption}>{t("message.richAnswer.incomplete")}</Text>
       ) : null}
       {expanded ? <NativePreviewModal visible animationType="slide" presentationStyle="pageSheet"
