@@ -74,7 +74,12 @@ import { BUILTIN_WORKER_ROLES } from './workerTemplates';
 import { orcaTeamEnableRuns } from './orcaTeamEnableRun';
 import { useOrcaTeamSettingsRestore } from './orcaTeamSettingsReturn';
 import { startNewTaskTeam } from './startNewTaskTeam';
-import { followNewTaskTeamHost, getNewTaskTeamMembersToRecheck, hasWorkerPermissionSnapshot } from './newTaskTeamDraft';
+import {
+  followNewTaskTeamHost,
+  getNewTaskTeamMembersToRecheck,
+  getNewTaskTeamMembersWithStaleLeadProject,
+  hasWorkerPermissionSnapshot,
+} from './newTaskTeamDraft';
 import { newTaskWorkerTeamDraftScope, useWorkerTeamDraftMemory } from './workerTeamDraftMemory';
 import { leadDefaultFromDraft } from '@/state/workerCreationPrefs';
 import { createWorkerLabel, requestWorkerLabelSuggestions, workerRoleForLabel } from './workerLabel';
@@ -2071,9 +2076,19 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const teamMembersToRecheck = useMemo(() => new Set(
     collab.team ? getNewTaskTeamMembersToRecheck(collab.team, teamHostDeviceId) : [],
   ), [collab.team, teamHostDeviceId]);
+  const staleLeadProjectMembers = useMemo(() => new Set(
+    collab.team ? getNewTaskTeamMembersWithStaleLeadProject(
+      collab.team,
+      teamHostDeviceId,
+      wtExistingWorktree?.path ?? effectiveWorkingDir,
+      window.electronAPI?.platform === 'win32',
+    ) : [],
+  ), [collab.team, teamHostDeviceId, wtExistingWorktree?.path, effectiveWorkingDir]);
   const teamNeedsHostReview = teamDraftAvailable && collab.enabled && teamMembersToRecheck.size > 0;
+  const teamNeedsProjectReview = teamDraftAvailable && collab.enabled && staleLeadProjectMembers.size > 0;
   const teamReviewNotice = hasTeamDraftEdits ? t('orca.newTaskTeam.reviewChanges')
-    : teamNeedsHostReview ? t('orca.newTaskTeam.recheckTeam') : undefined;
+    : teamNeedsHostReview ? t('orca.newTaskTeam.recheckTeam')
+    : teamNeedsProjectReview ? t('orca.newTaskTeam.recheckLeadProject') : undefined;
   const effectiveCollab = useMemo(() => {
     if (!collab.team) return collab;
     if (!teamDraftAvailable) return { ...collab, enabled: false };
@@ -10883,6 +10898,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               leadProject: !effectiveDeviceLinkDeviceId && !effectiveRemoteHostId ? localTeamLeadProject : undefined,
               seedDraft: readLegacyTeamMember(collab),
               recheckMembers: teamMembersToRecheck,
+              recheckProjectMembers: staleLeadProjectMembers,
               recheckPermissionDefaults: collab.team?.members.some(({ id, form }) =>
                 teamMembersToRecheck.has(id) && hasWorkerPermissionSnapshot(form)),
               onCancel: () => {

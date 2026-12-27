@@ -26201,6 +26201,8 @@
       "firstMessageSent": "Die erste Nachricht wurde an Lead gesendet.",
       "recheckTeam": "Prüfe vor dem Senden die Teameinstellungen für den neuen Computer.",
       "recheckMember": "Prüfe die Einstellungen dieser Person für den neuen Computer.",
+      "recheckLeadProject": "Das Projekt wurde geändert. Prüfe vor dem Senden die Worktree-Einstellungen des Teams.",
+      "recheckLeadProjectMember": "Das Lead-Projekt wurde geändert. Prüfe die Worktree-Einstellungen dieses Mitglieds.",
       "teamCount_one": "Team · {{count}} Mitglied",
       "teamCount_other": "Team · {{count}} Mitglieder"
     },
