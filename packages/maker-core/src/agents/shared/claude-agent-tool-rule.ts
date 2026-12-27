@@ -9,6 +9,11 @@ const RULE_FIELDS = ['name', 'tools', 'disallowedTools', 'disallowed-tools'] as 
 const TOOL_ENTRY = /^(?:\*|[A-Za-z_][\w.*:-]*)(?:\([\s\S]*\))?$/;
 const SCOPE_MAY_END = /\)[\s,]/;
 const SCOPE_START = /[\s,]["']?[A-Za-z_][\w.*:-]*\(/;
+const PLAIN_TEXT = '[^"\'\\\\#`()]|"[^"\\\\]*"|\'[^\'\\\\]*\'';
+const PLAIN_ENTRY = new RegExp(
+  `[\\s,]*["']?((?:\\*|[A-Za-z_][\\w.*:-]*)(?:\\((?:${PLAIN_TEXT}|\\((?:${PLAIN_TEXT})*\\))*\\))?)["']?(?=[\\s,]|$)`,
+  'y',
+);
 const UNREADABLE = {};
 
 type HeaderFields = Partial<Record<(typeof RULE_FIELDS)[number], unknown>>;
@@ -91,16 +96,27 @@ function splitOutsideScopes(text: string, scopes: 'nested' | 'shortest'): ToolEn
   return depth === 0 ? validateEntries(parts) : { ...validateEntries(parts.slice(0, -1)), readable: false };
 }
 
-function allowedEntries(value: string): ToolEntries {
-  const scoped = splitOutsideScopes(value, 'nested');
-  const separated = validateEntries(value.split(','));
-  const endsWithOnlyScope = scoped.readable && !scoped.entries.slice(0, -1).some((entry) => entry.includes('('));
-  if (endsWithOnlyScope) {
-    return { entries: scoped.entries, readable: !separated.readable || separated.entries.length === scoped.entries.length };
+function plainEntries(value: string): string[] | null {
+  const text = value.replace(/[\s,]+$/, '');
+  const entries: string[] = [];
+  PLAIN_ENTRY.lastIndex = 0;
+  while (PLAIN_ENTRY.lastIndex < text.length) {
+    const match = PLAIN_ENTRY.exec(text);
+    if (!match) return null;
+    entries.push(match[1]!);
   }
-  if (separated.readable && !scoped.readable) return separated;
-  const entries = scoped.entries.filter((entry) => separated.entries.includes(entry));
-  return { entries, readable: separated.readable && entries.length === separated.entries.length };
+  return entries;
+}
+
+function allowedEntries(value: string): ToolEntries {
+  const plain = plainEntries(value);
+  if (plain) return { entries: plain, readable: true };
+  const start = /[^\s,(]*\(/.exec(value)?.index ?? value.length;
+  const before = splitOutsideScopes(value.slice(0, start), 'nested');
+  const rest = validateEntries([value.slice(start)]);
+  const nested = splitOutsideScopes(value, 'nested');
+  const entries = [...before.entries, ...rest.entries];
+  return { entries, readable: nested.readable && nested.entries.length === entries.length };
 }
 
 function mayHoldAnotherScope(entry: string): boolean {
