@@ -236,7 +236,16 @@ function restoreParentShorthand(el: HTMLElement, property: string): void {
   } catch {
   }
   try {
+    const probe = document.createElement('div');
+    probe.style.setProperty(entry.property, entry.value);
+    const pending = Array.from(probe.style);
     for (const style of [entry, ...active, ...(overwritten ? [] : preserved)]) {
+      if (style !== entry) {
+        const parent = el.style.getPropertyValue(entry.property);
+        if (parent && parent !== entry.value) break;
+        const dropped = pending.includes(style.property) && !Array.from(el.style).includes(style.property);
+        if (dropped || el.style.getPropertyValue(style.property)) continue;
+      }
       restoreInlineProperty(el, style.property, style.value, style.priority);
     }
   } catch {

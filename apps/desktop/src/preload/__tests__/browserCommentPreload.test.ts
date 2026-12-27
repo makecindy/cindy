@@ -1482,4 +1482,52 @@ describe('browserCommentPreload command protocol', () => {
     expect(target.style.getPropertyValue('opacity')).toBe('0.5');
     expect(target.style.getPropertyValue('color')).toBe('rgb(1, 2, 3)');
   });
+
+  it.each([
+    ['changes a sibling', 'background', 'background-size', 'cover', 'background-size', 'contain'],
+    ['writes a literal shorthand', 'background', 'background-size', 'cover', 'background', 'green'],
+    ['writes another var() shorthand', 'background', 'background-size', 'cover', 'background', 'var(--other)'],
+    ['changes a font sibling', 'font', 'line-height', '1.5', 'line-height', '2'],
+  ])(
+    'keeps the newer value when a style callback %s as the shorthand is restored',
+    async (label, parent, sibling, pageValue, property, newerValue) => {
+      const tag = `cindy-style-parent-write-${label.replace(/[^a-z]+/g, '-')}`;
+      const original = `var(--saved-${parent})`;
+      let armed = false;
+      customElements.define(tag, class extends HTMLElement {
+        static observedAttributes = ['style'];
+        attributeChangedCallback() {
+          if (!armed || this.style.getPropertyValue(sibling) !== '') return;
+          armed = false;
+          if (newerValue) this.style.setProperty(property, newerValue);
+          else this.style.removeProperty(property);
+        }
+      });
+      const target = document.createElement(tag);
+      target.setAttribute('style', `${parent}: ${original};`);
+      document.body.appendChild(target);
+      Object.defineProperty(document, 'elementsFromPoint', {
+        configurable: true,
+        value: () => [target],
+      });
+      dispatchCommand(BROWSER_COMMENT_ENTER_MODE_CHANNEL, {
+        requestId: 'enter-parent-write',
+        payload: { markerNumber: 1 },
+      });
+      await expectCommandResult('enter-parent-write', true);
+      const blocker = latestOverlayShadow!.querySelector<HTMLElement>('.blocker')!;
+      blocker.dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 30 }));
+      dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, {
+        styles: parent === 'font' ? { 'font-size': '20px' } : { 'background-color': 'rgb(0, 0, 255)' },
+        text: null,
+      });
+      target.style.setProperty(sibling, pageValue);
+      armed = true;
+
+      dispatchNotification(BROWSER_COMMENT_DESIGN_RESET_CHANNEL);
+      expect(armed).toBe(false);
+      expect(target.style.getPropertyValue(property)).toBe(newerValue);
+      expect(target.style.getPropertyValue(sibling)).not.toBe(pageValue);
+    },
+  );
 });
