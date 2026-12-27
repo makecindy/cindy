@@ -412,6 +412,8 @@
     "taskMoved": "此差事已移至 {{name}} 续行，此处唯可阅之。",
     "taskMoving": "方移至 {{name}}…移毕之前，不受新讯。",
     "backgroundTasksRunning": "后台诸务运行中（{{taskCount}} 项）…",
+    "backgroundTasksStalled": "恐已滞（{{taskCount}} 事）",
+    "backgroundTasksStopAccessibility": "止恐已滞之后台令",
     "thinking": "容吾思之…",
     "replyStreaming": "方生成…",
     "tokenCount": "{{tokens}} tok",

@@ -547,6 +547,21 @@ export function backgroundBashResultIndicatesRunning(
   return /^Command running in background with ID:\s+\S+/i.test(trimmed);
 }
 
+export const BACKGROUND_COMMAND_STALL_MS = 5 * 60_000;
+
+export function isBackgroundCommandStalled(input: {
+  running: boolean;
+  service: boolean;
+  ageMs: number | undefined;
+}): boolean {
+  return (
+    input.running &&
+    !input.service &&
+    typeof input.ageMs === 'number' &&
+    input.ageMs >= BACKGROUND_COMMAND_STALL_MS
+  );
+}
+
 export function formatAgentTaskTitle(
   provider: AgentTaskUpdate['provider'],
   title: string | undefined,

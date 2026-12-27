@@ -277,6 +277,7 @@ import {
 import { countWorkingBashTasks, useBackgroundBashTasks, type RunningBashTask } from '@/hooks/useBackgroundBashTasks';
 import { BackgroundCommandsPopover } from './BackgroundCommandsPopover';
 import { useSessionBackgroundActivity } from '@/hooks/useSessionBackgroundActivity';
+import { useAllBackgroundWorkStalled } from '@/hooks/useAllBackgroundWorkStalled';
 import { useBackgroundCommandWorkSessionIds } from '@/lib/sessionBackgroundActivityStore';
 import { useRemoteSessionBackgroundTasks } from '@/hooks/useRemoteSessionBackgroundTasks';
 import { workflowAgentVisualState } from '@/features/right-sidebar/plugins/background-tasks/workflowProgressModel';
@@ -8828,6 +8829,10 @@ export function RunningStatusBar({
     endedAt: startedAt === null ? endedAt : null,
   });
   const workflowWaiting = workflowStatus !== undefined;
+  const backgroundWorkStalled = useAllBackgroundWorkStalled(
+    backgroundCommands,
+    backgroundTasksRunning && viewVisible && !isHidden,
+  );
 
   const displayStatus =
     reconnectStatus ??
@@ -8835,7 +8840,12 @@ export function RunningStatusBar({
     (backgroundTasksRunning
       ? backgroundBashOnlyCount > 0
         ? backgroundBashWorkCount > 0
-          ? t('chat.backgroundActivity.bashWorkStatus', { count: backgroundBashWorkCount })
+          ? t(
+              backgroundWorkStalled
+                ? 'chat.backgroundActivity.bashStalledStatus'
+                : 'chat.backgroundActivity.bashWorkStatus',
+              { count: backgroundBashWorkCount },
+            )
           : t('chat.backgroundActivity.bashServiceStatus', { count: backgroundBashOnlyCount })
         : backgroundPluginEngine
           ? t('chat.backgroundActivity.pluginEngineStatus')
@@ -8843,7 +8853,7 @@ export function RunningStatusBar({
       : localizeAgentStatus(status, t));
   const backgroundServiceOnly =
     backgroundTasksRunning && backgroundBashOnlyCount > 0 && backgroundBashWorkCount === 0;
-  const statusActive = !isHidden && viewVisible && !isDone && visible && !reconnecting && !queuedWaiting && !backgroundServiceOnly;
+  const statusActive = !isHidden && viewVisible && !isDone && visible && !reconnecting && !queuedWaiting && !backgroundServiceOnly && !backgroundWorkStalled;
   const showDone = !isHidden && isDone;
   const textState = statusActive ? 'active' : showDone ? 'done' : null;
 

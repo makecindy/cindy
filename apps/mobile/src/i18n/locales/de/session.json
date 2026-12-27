@@ -410,6 +410,8 @@
   },
   "screen": {
     "backgroundTasksRunning": "Läuft im Hintergrund ({{taskCount}})…",
+    "backgroundTasksStalled": "Hängt möglicherweise ({{taskCount}})",
+    "backgroundTasksStopAccessibility": "Möglicherweise hängende Hintergrundbefehle stoppen",
     "thinking": "Denkt nach…",
     "replyStreaming": "Wird generiert…",
     "tokenCount": "{{tokens}} tok",

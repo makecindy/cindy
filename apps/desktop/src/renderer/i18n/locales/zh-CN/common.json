@@ -20553,6 +20553,8 @@
       "bashWorkStatus_one": "正在后台工作（{{count}} 个命令）…",
       "bashServiceStatus_one": "后台服务运行中（{{count}} 个）",
       "bashWorkStatus_other": "正在后台工作（{{count}} 个命令）…",
+      "bashStalledStatus_one": "可能卡住了（{{count}} 个后台命令）",
+      "bashStalledStatus_other": "可能卡住了（{{count}} 个后台命令）",
       "bashServiceStatus_other": "后台服务运行中（{{count}} 个）",
       "stopAll": "全部停止",
       "stopAllTitle": "关闭该任务的后台进程，停止全部后台作业（任务可继续使用）",

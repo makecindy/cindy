@@ -20691,6 +20691,8 @@
       "bashWorkStatus_one": "Working in the background ({{count}} command)…",
       "bashServiceStatus_one": "{{count}} background service running",
       "bashWorkStatus_other": "Working in the background ({{count}} commands)…",
+      "bashStalledStatus_one": "Possibly stuck ({{count}} background command)",
+      "bashStalledStatus_other": "Possibly stuck ({{count}} background commands)",
       "bashServiceStatus_other": "{{count}} background services running",
       "stopAll": "Stop all",
       "stopAllTitle": "Shut down this session's background process and stop all background subtasks (the session stays usable)",

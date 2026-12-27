@@ -20553,6 +20553,8 @@
       "bashWorkStatus_one": "バックグラウンドで作業中（コマンド {{count}} 件）…",
       "bashServiceStatus_one": "バックグラウンドサービス実行中（{{count}} 件）",
       "bashWorkStatus_other": "バックグラウンドで作業中（コマンド {{count}} 件）…",
+      "bashStalledStatus_one": "停止している可能性があります（バックグラウンドコマンド {{count}} 件）",
+      "bashStalledStatus_other": "停止している可能性があります（バックグラウンドコマンド {{count}} 件）",
       "bashServiceStatus_other": "バックグラウンドサービス実行中（{{count}} 件）",
       "stopAll": "すべて停止",
       "stopAllTitle": "このタスクのバックグラウンドプロセスを終了し、すべてのバックグラウンド作業を停止します（タスクは引き続き使用できます）",

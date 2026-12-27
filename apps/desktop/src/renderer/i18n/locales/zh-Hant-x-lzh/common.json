@@ -20544,6 +20544,8 @@
       "bashWorkStatus_one": "後臺猶作（令 {{count}} 道）…",
       "bashServiceStatus_one": "後臺常役方行（{{count}} 件）",
       "bashWorkStatus_other": "後臺猶作（令 {{count}} 道）…",
+      "bashStalledStatus_one": "恐已滯（後臺令 {{count}} 道）",
+      "bashStalledStatus_other": "恐已滯（後臺令 {{count}} 道）",
       "bashServiceStatus_other": "後臺常役方行（{{count}} 件）",
       "stopAll": "盡止",
       "stopAllTitle": "闔此差事之後臺程序，盡止後臺作業（差事仍可續用）",

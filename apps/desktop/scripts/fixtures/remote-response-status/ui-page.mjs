@@ -11,6 +11,8 @@ export default {
     default: { about: 'Remote supplier before its first response', data: { remote: true } },
     preparing: { about: 'Remote startup does not display the previous turn metrics', data: { remote: true, preparing: true } },
     background: { about: 'Background tasks can still be stopped during remote preparation', data: { remote: true, preparing: true, background: true } },
+    'command-working': { about: 'A background command printed output recently', data: { background: true, commandAgeMs: 2000 } },
+    'command-stuck': { about: 'A background command printed nothing for five minutes', data: { background: true, commandAgeMs: 300000 } },
     'running-clock': { about: 'Open a remote task four minutes into its turn', data: { remote: true, response: true, clock: 'sampled' } },
     'legacy-clock': { about: 'An old host supplies usage alone', data: { remote: true, response: true, clock: 'legacy' } },
     local: { about: 'Local supplier retains the original thinking label' },
@@ -27,6 +29,11 @@ export default {
       await meta.getByText(/85.9k/).waitFor();
       if (ui.data.clock === 'sampled') await meta.getByText(/^4m 1[2-9]s$/).waitFor();
       if (ui.data.clock === 'legacy' && /·|0s/.test(await meta.innerText())) throw new Error('Unexpected elapsed label');
+    }
+    if (typeof ui.data.commandAgeMs === 'number') {
+      await page.getByText(await ui.t(ui.case === 'command-stuck'
+        ? 'chat.backgroundActivity.bashStalledStatus' : 'chat.backgroundActivity.bashWorkStatus', { count: 1 }), { exact: true }).waitFor();
+      return;
     }
     if (ui.data.background) {
       await page.getByRole('button', { name: await ui.t('chat.backgroundActivity.stopAll'), exact: true }).click();

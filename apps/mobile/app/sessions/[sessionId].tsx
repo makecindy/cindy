@@ -532,7 +532,7 @@ import { ComposerAttachmentCollapsedBadge, ComposerAttachmentTray } from '@/sess
 import { useComposerPendingImagePreview } from '@/session/useComposerPendingImagePreview';
 import { useSlowSendVisible, type SlowSendPhase } from '@/session/SlowSendNotice';
 import { ComposerActivityPill, composerActivityPillOverlayColor, makeComposerActivityPillStyles } from '@/session/ComposerActivityPill';
-import { useSessionBackgroundTaskCount } from '@/session/useSessionBackgroundTaskCount';
+import { useSessionBackgroundTasks } from '@/session/useSessionBackgroundTasks';
 import { PlanModeChip } from '@/session/PlanModeChip';
 import { pickWriteFields, retryPatchWhileLatest, writeGuardFields } from '@/session/swipeRowRegistry';
 import { unarchiveSessionAfterSend } from '@/session/unarchiveAfterSend';
@@ -13994,7 +13994,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       )}
     </>
   );
-  const backgroundTaskCount = useSessionBackgroundTaskCount({
+  const backgroundTasks = useSessionBackgroundTasks({
     enabled: Platform.OS === 'android' && liveScreensFocused && appStateActive
       && !!deviceId && !!sessionId && !isScopedPeer(deviceId)
       && remoteHistoryAvailable && !isDeviceAccessRevoked && !isDeviceUnresponsive
@@ -14035,9 +14035,32 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         visible={showComposerActivity}
         slowSendPhase={creationSlowPhase}
       />
-    ) : backgroundTaskCount > 0 ? () => (
+    ) : backgroundTasks.stalledCount > 0 ? () => (
       <ComposerActivityPill
-        label={t('session.screen.backgroundTasksRunning', { taskCount: backgroundTaskCount })}
+        label={t('session.screen.backgroundTasksStalled', { taskCount: backgroundTasks.stalledCount })}
+        live
+        tabularNums
+        interactive
+      >
+        <RouteActionButton
+          accessibilityLabel={t('session.screen.backgroundTasksStopAccessibility')}
+          busy={queueBusy}
+          hitSlop={COMPOSER_CONTROL_HIT_SLOP}
+          onPress={() => {
+            playHaptic('commit');
+            void runQueueAction(async () => {
+              await backgroundTasks.stopStalled();
+              return true;
+            });
+          }}
+          testID="session.stopStalledBackgroundTasks"
+        >
+          <Text style={styles.composerHeaderLabel}>{t('session.common.stopRun')}</Text>
+        </RouteActionButton>
+      </ComposerActivityPill>
+    ) : backgroundTasks.count > 0 ? () => (
+      <ComposerActivityPill
+        label={t('session.screen.backgroundTasksRunning', { taskCount: backgroundTasks.count })}
         live
         tabularNums
       />

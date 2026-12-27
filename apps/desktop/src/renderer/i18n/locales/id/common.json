@@ -20638,6 +20638,8 @@
       "bashWorkStatus_one": "Bekerja di latar belakang ({{count}} perintah)…",
       "bashServiceStatus_one": "{{count}} layanan latar belakang berjalan",
       "bashWorkStatus_other": "Bekerja di latar belakang ({{count}} perintah)…",
+      "bashStalledStatus_one": "Mungkin macet ({{count}} perintah latar belakang)",
+      "bashStalledStatus_other": "Mungkin macet ({{count}} perintah latar belakang)",
       "bashServiceStatus_other": "{{count}} layanan latar belakang berjalan",
       "stopAll": "Hentikan semua",
       "stopAllTitle": "Matikan proses latar belakang tugas ini dan hentikan semua tugas latar belakang (tugas tetap bisa dipakai)",
