@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { NOTIFY_TITLE_MAX_LENGTH, NOTIFY_BODY_MAX_LENGTH, NOTIFY_DEEP_LINK_MAX_LENGTH } from '@cindy/device-link';
-import { mobileNotificationIdentity, MobileNotifyDeduper, buildBotGroupNotifyPayload, buildPermissionAlert, buildQuestionAlert, buildSessionNotifyPayload, shouldSuppressForActivity } from '../mobileNotify';
+import { mobileNotificationIdentity, MobileNotifyDeduper, buildPluginNotifyPayload, buildBotGroupNotifyPayload, buildPermissionAlert, buildQuestionAlert, buildSessionNotifyPayload, shouldSuppressForActivity } from '../mobileNotify';
 
 describe('shouldSuppressForActivity', () => {
   it('keeps explicit schedule alerts even when the task activity projection has no attention', () => {
@@ -183,6 +183,15 @@ it('sends plain text to APNs, not Markdown or image paths', () => {
   const payload = { sessionId: 'bot', title: 'Cindy', kind: 'done' as const, selfDeviceId: 'home', fallbackBody: 'New reply' };
   expect(buildSessionNotifyPayload({ ...payload, detail: '**Report** [ready](https://example.com) `a_b`' }).body).toBe('Report ready a_b');
   expect(buildSessionNotifyPayload({ ...payload, detail: '![private](/private/file.png)' }).body).toBe('private');
+});
+
+it('plugin alert is addressed to one phone and carries no task identity, content or action', () => {
+  const options = {key:'private-install', phone:'phone-a', self:'self', recipient:'owner', body:'New activity'};
+  const payload = buildPluginNotifyPayload(options);
+  expect(payload).toEqual({category:'session-done',deepLink:'/plugins',targetDeviceId:'phone-a', title:'Cindy',
+    body:'New activity',collapseId:expect.stringMatching(/^[0-9a-f]{32}$/),recipientId:'owner'});
+  expect(buildPluginNotifyPayload({...options,phone:'phone-b'}).collapseId).not.toBe(payload.collapseId);
+  expect(JSON.stringify(payload)).not.toContain('private-install');
 });
 
 describe('buildBotGroupNotifyPayload', () => {

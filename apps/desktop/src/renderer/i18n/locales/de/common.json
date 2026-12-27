@@ -49,6 +49,7 @@
     "refresh": "QR-Code aktualisieren"
   },
   "runtimePlugins": {
+    "badgeAlertBody": "Ein Plugin hat Neuigkeiten. Öffne Cindy für Details.",
     "companionPayloadTitle": "Plugins für die Hauptunterhaltung",
     "companionDelegationPayloadTitle": "Plugins für delegierte Aufgaben",
     "companionDelegationPayloadDescription": "Ausgewählte Plugins dürfen Modellanfragen in Aufgaben lesen und optimieren, die dieser Freund delegiert.",

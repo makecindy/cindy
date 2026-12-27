@@ -191,6 +191,8 @@ vi.mock("lucide-react-native", () =>
       "ChevronDown",
       "ChevronRight",
       "Info",
+      "Bell",
+      "BellOff",
       "Monitor",
       "Puzzle",
       "Check",
@@ -293,7 +295,7 @@ vi.mock("@/platform/chrome/SimpleStackHeader", () => ({
   simpleScreenSafeAreaEdges: () => [],
   SimpleStackHeader: (p: any) => {
     fixture.props.set("header", p);
-    return null;
+    return p.right ?? null;
   },
 }));
 vi.mock("@/platform/chrome/NativeSwitch", () => ({
@@ -333,7 +335,12 @@ vi.mock("@/session/SheetModal", () => ({
   },
 }));
 vi.mock("@/session/SheetSurface", () => ({ SheetSurface: (p: any) => p.children }));
-vi.mock("@/plugins/PluginPage", () => ({ PluginPage: () => null }));
+vi.mock("@/plugins/PluginPage", () => ({
+  PluginPage: (p: any) => {
+    fixture.props.set("pluginPage", p);
+    return null;
+  },
+}));
 vi.mock("@/plugins/PluginTaskSettings", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/plugins/PluginTaskSettings")>();
   return { PluginTaskSettings: (p: any) => {

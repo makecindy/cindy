@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 export const ExtractSpecSchema = z.object({
+  changeOnlyMs: z.number().int().min(500).max(15000).optional(),
   from: z.string().optional(),
   multiple: z.boolean().optional(),
   fields: z.record(
@@ -26,6 +27,7 @@ export type ExtractFieldSpec =
     };
 
 export interface ExtractSpec {
+  changeOnlyMs?: number;
   from?: string;
   multiple?: boolean;
   fields: Record<string, ExtractFieldSpec>;
@@ -86,6 +88,9 @@ function javascriptLiteral(value: unknown): string {
 }
 
 export function buildExtractFnSource(spec: ExtractSpec): string {
+  if (spec.changeOnlyMs !== undefined) {
+    return '() => ({ ok: false, error: "CHANGE_WAIT_UNSUPPORTED", count: 0, records: [] })';
+  }
   const normalized = {
     from: spec.from,
     multiple: Boolean(spec.multiple),

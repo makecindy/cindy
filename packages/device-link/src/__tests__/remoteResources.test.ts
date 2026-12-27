@@ -84,6 +84,17 @@ describe('remote resource request parsing', () => {
     expect(parseRemoteResourceGetRequest({ client, ref, query: 'x'.repeat(1_001) })).toBeNull();
   });
 
+  it('forwards only a minimal, optional mark for plugin invalidations', () => {
+    const mark={instance:'plugin-a',at:501,unread:true};
+    expect(parseRemoteResourceChangedPayload({collectionId:'plugins',pluginBadge:{...mark,summary:'private'}}))
+      .toEqual({collectionId:'plugins',pluginBadge:mark});
+    for(const at of [0,-1,0.5,'123'])expect(parseRemoteResourceChangedPayload({
+      collectionId:'plugins',pluginBadge:{...mark,at}
+    })).toEqual({collectionId:'plugins'});
+    expect(parseRemoteResourceChangedPayload({collectionId:'files',pluginBadge:mark}))
+      .toEqual({collectionId:'files'});
+  });
+
   it('validates generic invalidation payload scope', () => {
     expect(parseRemoteResourceChangedPayload({
       collectionId: 'teammates',

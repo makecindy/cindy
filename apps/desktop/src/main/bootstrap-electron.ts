@@ -980,7 +980,7 @@ import {
   revokeFromRemoteDesktop,
 } from './device-link';
 import { findReceivedShare, getReceivedShares, wakeReceivedShareRefresh } from './device-link/providerShareGuest.js';
-import { getPeerAccessRevision, isAccessRevokedByPeer, getSelfDeviceId, getPeerControlState, hasOfflineDirectPath } from './device-link/index.js';
+import { getPeerAccessRevision, isAccessRevokedByPeer, getSelfDeviceId, getPeerControlState, hasOfflineDirectPath, sendMobilePluginNotify } from './device-link/index.js';
 import { observeDesktopDeviceControl, onDeviceLinkSettingChanged, readDeviceLinkSettings, writeDeviceLinkSetting } from './device-link/settings-store.desktop.js';
 import { createDesktopSettingsObservationSource } from './device-link/settingsObservationSourceCore.js';
 import { agentNetIdentityRefused, agentNetReenrollmentApprovalRequired, agentNetSelectionKey } from './device-link/agentNetRuntime.js';
@@ -4857,6 +4857,7 @@ setRemotePluginManagementServices({
   },
 });
 registerGhostIpc(() => hostGhostComposerRead, {
+  sendPluginAlert: sendMobilePluginNotify,
   sessionFocusDelegated: hostClientIpcInstalled, hostClientMode,
   hostToolReaders: {
     modelPriceOverrides: { read: () => readModelPriceOverridesSnapshot(), displayProvider: id => displayPricingProvider(id) },

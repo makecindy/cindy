@@ -192,6 +192,7 @@ export interface RemoteActionInvokeResponse {
 
 export interface RemoteResourceChangedPayload {
   collectionId: string;
+  pluginBadge?: { instance: string; at: number; unread: boolean };
   resourceRefs?: RemoteResourceRef[];
   revision?: string;
   activity?: { kind: 'message'; sessionId: string } | { kind: 'read-position' };
@@ -320,8 +321,14 @@ export function parseRemoteResourceChangedPayload(
   const activity: RemoteResourceChangedPayload['activity'] = hint?.kind === 'message' && sessionId?.trim()
     ? { kind: 'message', sessionId }
     : hint?.kind === 'read-position' ? { kind: 'read-position' } : undefined;
+  const badge = collectionId === 'plugins' ? recordOf(record.pluginBadge) : null;
+  const instance = badge && boundedText(badge.instance, MAX_RESOURCE_ID_CHARS);
+  const pluginBadge = instance && badge && typeof badge.at === 'number' &&
+    Number.isSafeInteger(badge.at) && badge.at > 0 && typeof badge.unread === 'boolean'
+    ? { instance, at: badge.at, unread: badge.unread } : undefined;
   return {
     collectionId,
+    ...(pluginBadge ? { pluginBadge } : {}),
     ...(resourceRefs ? { resourceRefs } : {}),
     ...(revision ? { revision } : {}),
     ...(activity ? { activity } : {}),

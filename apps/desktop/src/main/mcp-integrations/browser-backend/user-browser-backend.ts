@@ -968,6 +968,8 @@ export class UserBrowserBackend implements BrowserBackend {
         protocolVersion: c.protocolVersion,
         fullFeatures: extensionSupportsParity(c.version),
       }));
+    const pageChangeWait = clients.length > 0 && status.clients.filter(c => c.connected)
+      .every(c => c.pageChangeWait === true && extensionAtLeast(c.version, '0.4.80'));
     const outdatedClients = clients.filter((c) => !c.fullFeatures);
     const connection = clientConnectionState(status.clients);
     const unpaired = connection === 'pairing-required';
@@ -982,6 +984,7 @@ export class UserBrowserBackend implements BrowserBackend {
       pluginName: control.pluginName,
       connected: clients.length > 0,
       ...(deviceName ? { deviceName } : {}),
+      ...(pageChangeWait ? { pageChangeWait: true } : {}),
       clients,
       ...(clients.length === 0
         ? {
@@ -2008,6 +2011,30 @@ export class UserBrowserBackend implements BrowserBackend {
     ).domRead;
     if (!domRead) return outdated(req.action, '任意页面脚本(evaluate.fn)');
     const taskId = this.requestTaskId(req);
+    const wait = domRead.extract?.changeOnlyMs;
+    if (wait !== undefined) {
+      const client = this.connectedClients(control).find(c => c.id === record.clientId);
+      const from = domRead.extract?.from;
+      if (domRead.kind !== 'extract' || !client?.pageChangeWait || !extensionAtLeast(client.version, '0.4.80') ||
+          !record.label || req.targetId !== record.targetId ||
+          typeof wait !== 'number' || !Number.isInteger(wait) || wait < 500 || wait > 15000 ||
+          typeof from !== 'string' || !/^[.#][A-Za-z_][\w-]{0,95}$/.test(from) ||
+          domRead.extract?.multiple !== true) return unsupported(req.action, 'page change wait');
+      const { url, label, clientId, tabId } = record;
+      const job = await this.actWithTask(control, 'extract', {
+        url, browser: clientId, tabId,
+        changeOnlyMs: wait, from, multiple: true, limit: 1,
+        fields: { marker: { selector: ':self', attr: 'role' } },
+      }, taskId);
+      if (!job.ok) return this.failureResult(req.action, job);
+      if (this.disposed || record.url !== url || job.url !== url || record.label !== label ||
+          record.clientId !== clientId || record.tabId !== tabId ||
+          this.targets.get(record.targetId) !== record || this.opts.getPageControl()?.bridge !== control.bridge ||
+          (job.change !== 'idle' && job.change !== 'changed'))
+        return actionFailed(req.action, '专用页已变化或未支持监听', 'BROWSER_RUNTIME_ACTION_FAILED');
+      return actionOk(req.action, { backend: this.kind, targetId: record.targetId, url,
+        result: { ok: true, count: 0, records: [], change: job.change }, untrusted_content: true });
+    }
     if (domRead.kind === 'text') {
       const spec = (domRead as { text?: { selector?: string; offset?: number; maxChars?: number } }).text ?? {};
       const now = this.opts.now ?? Date.now;

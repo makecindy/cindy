@@ -127,6 +127,7 @@ export interface BrowserExtensionJobPayload {
   limit?: number;
   maxChars?: number;
   waitMs?: number;
+  changeOnlyMs?: number;
   host?: string;
   selector?: string;
   from?: string;
@@ -327,6 +328,12 @@ export function validateBrowserExtensionJob(
   ) {
     throw new Error('Provide an array of option values.');
   }
+  if (payload.changeOnlyMs !== undefined && (
+    action !== 'extract' || !Number.isInteger(payload.changeOnlyMs) ||
+    payload.changeOnlyMs < 500 || payload.changeOnlyMs > 15000 ||
+    !Number.isInteger(payload.tabId) || payload.multiple !== true || !payload.from ||
+    !/^[.#][A-Za-z_][\w-]{0,95}$/.test(payload.from)
+  )) throw new Error('Invalid page change wait.');
   if (action === 'extract') {
     const fields = payload.fields;
     if (

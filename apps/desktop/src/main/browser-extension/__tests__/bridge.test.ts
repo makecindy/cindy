@@ -244,6 +244,17 @@ it('uses a paired browser family only after a verified connection and while its 
   expect(f.bridge.preferredLaunchBrowser()).toBeUndefined();
 });
 
+it('a browser health update explicitly opts in and a later legacy connection clears the flag', async () => {
+  const { bridge, client } = await fixture();
+  const c = await client({ paired: true });
+  await c.health();
+  expect(bridge.connectedClients()[0].pageChangeWait).toBeUndefined();
+  await c.request('/health', undefined, {'X-My-Browser-Change-Wait':'1'});
+  expect(bridge.connectedClients()[0].pageChangeWait).toBe(true);
+  await c.request('/health');
+  expect(bridge.connectedClients()[0].pageChangeWait).toBeUndefined();
+});
+
 it('retains connection history and logs expiry/reconnection without credentials', async () => {
   let now = Date.now();
   const log = { info: vi.fn(), warn: vi.fn() };

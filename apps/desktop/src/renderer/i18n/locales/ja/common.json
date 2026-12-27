@@ -49,6 +49,7 @@
     "refresh": "QR コードを更新"
   },
   "runtimePlugins": {
+    "badgeAlertBody": "プラグインから新着情報があります。Cindy でご確認ください。",
     "companionPayloadTitle": "メイン会話のプラグイン",
     "companionDelegationPayloadTitle": "委任タスクのプラグイン",
     "companionDelegationPayloadDescription": "選択したプラグインが、この仲間が委任したタスクでモデルへのリクエストを読み取り、最適化できるようにします。",

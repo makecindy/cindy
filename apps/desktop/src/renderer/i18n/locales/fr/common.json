@@ -49,6 +49,7 @@
     "refresh": "Actualiser le code QR"
   },
   "runtimePlugins": {
+    "badgeAlertBody": "Un plugin a du nouveau. Ouvrez Cindy pour le consulter.",
     "companionPayloadTitle": "Plugins de la conversation principale",
     "companionDelegationPayloadTitle": "Plugins des tâches déléguées",
     "companionDelegationPayloadDescription": "Autorisez les plugins sélectionnés à lire et à optimiser les requêtes au modèle dans les tâches déléguées par cet ami.",

@@ -49,6 +49,7 @@
     "refresh": "更新驗證碼"
   },
   "runtimePlugins": {
+    "badgeAlertBody": "法器有新訊，啟 Cindy 可閱。",
     "companionPayloadTitle": "主對話法器",
     "companionDelegationPayloadTitle": "所委之事法器",
     "companionDelegationPayloadDescription": "允所選法器閱優化此同伴所委之事之模型請求。",

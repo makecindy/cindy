@@ -8,6 +8,14 @@
 - **自建中转同步维护（硬性要求）**：任何影响 `packages/device-link-relay` 的改动须在同一次改动完成适配并运行 `pnpm --filter @cindy/device-link-relay run interop`。
 - **绑定飞书对话的自动化**：官方通道发送前复核用户授权、计划定义和当前对话。文字沿用 `im.send_message`；双方都声明 `feishu-cards-v1` 和 `feishu-bound-card-v1` 时才用 `feishu.create_bound_card` 新建卡片。外层请求标识关联本次调用，内层 `bound:<UUID>` 随同一张卡及其提交保存，结果未知时按原标识重放。旧服务端仍可接收文字。运行记录分别显示文字和卡片结果，静默结束记为“静默，未发送”。个人飞书仍由原转发器发送文字、失败原因和附件，定时卡片沿用同一目标，无需另行确认。
 
+## 手机插件的未读提醒
+
+`open:panel` 在支持未读角标时可返回 `badgeUpdates: true`。仅在当前安装已获批准、该手机可保存偏好时返回布尔值 `badgeAlerts`。这两个字段由手机原生层消费，不传给插件页面。旧电脑缺少字段时不显示开关，旧手机无需更改。每次打开都重新取得页面授权，预热中的 WebView 只显示空白文档。
+
+手机原生按钮用当前页面的 `badge-alerts` 动作提交 `{ pageId, enabled }`。电脑根据仍有效的页面识别接收手机，按账号、安装实例、批准版本和设备分别保存。只有新写入的未读标记可触发提醒，同一安装与手机在 30 秒内合并。通知沿用定向通道，使用通用文案和固定入口 `/plugins`，不发送插件名、链接参数或消息内容。旧手机不识别该入口时保持原有导航行为。
+
+`maker:remote-resources:changed` 的 `plugins` 集合可附带 `pluginBadge: { instance, at, unread }`。手机只在对应电脑上的该插件页面可见且已就绪时加快读取，连续信号合并。旧端保留插件目录失效与常规轮询，设备中转无需更新。
+
 ## 伙伴会话活动通知
 
 `maker:remote-resources:changed` 可附带 `activity`。桌面端仅在单个伙伴主会话新增消息时发送 `{ kind: 'message', sessionId }`，仅更新已读位置时发送 `{ kind: 'read-position' }`。与其他变更合并时省略该字段。旧手机忽略新字段，旧电脑与仅发集合通知的 Host 沿用通用失效流程。中转无需升级。

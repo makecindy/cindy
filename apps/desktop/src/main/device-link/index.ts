@@ -319,6 +319,7 @@ import {
   MobileNotifyDeduper,
   mobileNotificationIdentity,
   buildBotGroupNotifyPayload,
+  buildPluginNotifyPayload,
   buildSessionNotifyPayload,
   shouldSuppressForActivity,
   type MobileSessionEventKind,
@@ -4419,6 +4420,27 @@ function sendNotifyToPhones(target: PeerLinks, payload: NotifyPayload): boolean 
   }
   if (extra) log.debug(`mobile notify also sent on the Device Link relay for phones Agent-Net does not reach`);
   return sent || extra;
+}
+
+const pluginAlertsSent = new MobileNotifyDeduper(30_000);
+
+export function sendMobilePluginNotify(key: string, phone: string): boolean {
+  if (!isDelegatedToLiveDaemon() && !client) return false;
+  const recipient = authManager.getCurrentUserId();
+  const self = getSelfDeviceId();
+  if (!self || !recipient || !phone || self === phone || isScopedPeer(phone) ||
+      !readDeviceLinkSettings().remoteControlEnabled || isDeviceRevoked(phone) ||
+      revokedByRemote.has(phone)) return false;
+  const payload = buildPluginNotifyPayload({
+    key, self, phone, recipient, body: t('runtimePlugins.badgeAlertBody'),
+  });
+  const now = Date.now();
+  if (!pluginAlertsSent.shouldSend(payload.collapseId, 'done', now)) return false;
+  const accepted = isDelegatedToLiveDaemon()
+    ? sendNotifyViaRemoteDaemon(payload)
+    : client ? sendNotifyToPhones(client, payload) : false;
+  if (accepted) pluginAlertsSent.recordSent(payload.collapseId, 'done', now);
+  return accepted;
 }
 
 export function sendMobileBotGroupNotify(payload: {

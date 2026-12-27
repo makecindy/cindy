@@ -10,6 +10,8 @@ const native = vi.hoisted(() => ({
   status: "online",
   listeners: new Set<(value: string) => void>(),
   invoke: vi.fn(),
+  getItem: vi.fn(),
+  setItem: vi.fn(),
   postMessage: vi.fn<(value: string) => void>(),
   gone: vi.fn<(event: { nativeEvent: { didCrash: boolean } }) => void>(),
   onMessage: undefined as ((event: { nativeEvent: { data: string } }) => void) | undefined,
@@ -41,7 +43,7 @@ vi.mock("react-native-webview", () => ({
     return <div data-testid="legacy-webview" />;
   },
 }));
-vi.mock("@react-native-async-storage/async-storage", () => ({ default: {} }));
+vi.mock("@react-native-async-storage/async-storage", () => ({ default: { getItem: native.getItem, setItem: native.setItem } }));
 vi.mock("expo-router", () => ({ useIsFocused: () => true }));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock("@/components/AppText", () => ({ Text: ({ children }: { children: ReactNode }) => <span>{children}</span> }));
@@ -61,9 +63,62 @@ vi.mock("../plugins/PluginModelPicker", () => ({ PluginModelPicker: () => null }
 afterEach(() => {
   cleanup();
   native.invoke.mockReset();
+  native.getItem.mockReset();
+  native.setItem.mockReset();
   native.postMessage.mockClear();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+it("replies to startup requests before ready without waking polls or leaking replies to the next page", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const html = "<p>Demo</p>", mime = "text/html";
+  const late = Promise.withResolvers<unknown>();
+  const actions: string[] = [];
+  native.getItem.mockResolvedValue(JSON.stringify("draft"));
+  native.invoke.mockImplementation(async (_device, _channel, [request], options) => {
+    options?.preSend?.();
+    actions.push(request.actionId);
+    if (request.actionId === "open:panel") return { result: {
+      ...legacyDocument, pageId: request.resourceRef.id,
+      files: [{ path: legacyDocument.entry, size: html.length, mime }],
+    } };
+    if (request.actionId === "asset") return { result: { mime, base64: btoa(html) } };
+    if (request.actionId === "fetch") {
+      if (request.input.path === "/slow") return late.promise;
+      if (request.input.path === "/missing") throw new Error("unavailable");
+      return { result: { status: 200 } };
+    }
+    return { result: {} };
+  });
+  const page = (pluginId: string) =>
+    <PluginPage deviceId="device" pluginId={pluginId} surface="panel" onTask={vi.fn()} />;
+  const view = render(page("first"));
+  const message = (data: object) => act(async () => {
+    native.onMessage?.({ nativeEvent: { data: JSON.stringify({ pageId: "first", ...data }) } });
+  });
+  await act(async () => {});
+  expect(native.postMessage).not.toHaveBeenCalled();
+  await message({ type: "draft:get", id: "a", key: "input" });
+  await message({ type: "fetch", id: "b", path: "/initial" });
+  await message({ type: "fetch", id: "c", path: "/missing" });
+  await message({ type: "draft:set", id: "d", key: "input", value: "saved" });
+  await message({ type: "fetch", id: "slow", path: "/slow" });
+  expect(native.postMessage.mock.calls.map(([value]) => JSON.parse(value))).toEqual([
+    { type: "draft:reply", id: "a", value: "draft", deliveryId: 1 },
+    { type: "reply", id: "b", result: { status: 200 }, deliveryId: 2 },
+    { type: "reply", id: "c", error: true, deliveryId: 3 },
+    { type: "draft:reply", id: "d", value: null, deliveryId: 4 },
+  ]);
+  expect(actions).toEqual(["open:panel", "asset", "fetch", "fetch", "fetch"]);
+  view.rerender(page("next"));
+  await act(async () => late.resolve({ result: { status: 200 } }));
+  await message({ type: "fetch", id: "e", path: "/old" });
+  expect(native.postMessage).toHaveBeenCalledTimes(4);
+  expect(native.setItem).toHaveBeenCalledTimes(1);
+  expect(native.setItem).toHaveBeenCalledWith(native.getItem.mock.calls[0][0], JSON.stringify("saved"));
+  expect(actions.filter(action => action === "fetch")).toHaveLength(3);
+  expect(actions).not.toContain("poll");
 });
 
 it("suspends the released page flow and resumes a failed poll after reconnect without resending channel posts", async () => {

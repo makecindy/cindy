@@ -18,6 +18,7 @@ export interface BadgeSlotDeps {
   mark(ghostId: string, summary: string | undefined, at: number): boolean;
   clear(ghostId: string): boolean;
   broadcast(payload: GhostBadgePush): void;
+  alertPhone?(ghost: InstalledGhost, at: number): void;
   now?(): number;
   log?: {
     info: (msg: string, meta?: Record<string, unknown>) => void;
@@ -84,6 +85,11 @@ export class GhostBadgeSlot {
     this.lastMarkedAt.set(ghostId, now);
 
     this.deps.broadcast({ ghostId, unread: true, ...(summary ? { summary } : {}), at: now });
+    try {
+      this.deps.alertPhone?.(ghost, now);
+    } catch {
+      this.deps.log?.warn('plugin alert dispatch failed');
+    }
     this.deps.log?.info('ghost badge marked', { ghostId, hasSummary: summary !== undefined });
     return { ok: true };
   }

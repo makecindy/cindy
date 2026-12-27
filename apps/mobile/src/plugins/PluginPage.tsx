@@ -41,6 +41,8 @@ import {
   type ThemeColors,
 } from "@/theme";
 import { invokePlugin, loadPluginPageAssets } from "./pluginClient";
+import type { PluginAlertControl } from "@/notifications/pluginAlertGate";
+import { createPluginPagePoll } from "./pluginPagePoll";
 import { PluginNativeIntent } from "./PluginNativeIntent";
 import { canPausePreview, usePluginPreviewResume } from "./usePluginPreviewResume";
 import { PluginDirectoryPicker } from "./PluginDirectoryPicker";
@@ -86,11 +88,11 @@ export function PluginPage({
   visible?: boolean;
   registerBack?(handler: (() => void) | null): void;
   onTitle?(title: string): void;
-  onLoaded?(): void;
+  onLoaded?(alerts?: PluginAlertControl): void;
   onTask(id: string): void;
 }) {
   const { t } = useTranslation();
-  const { invoke, status } = useDeviceLink();
+  const { invoke, status, onRemoteResourceChanged } = useDeviceLink();
   const { mode, colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const routeFocused = useIsFocused(),
@@ -101,7 +103,10 @@ export function PluginPage({
   const draftOwner = useRef(getMobileAuthOwner()).current;
   const draftQueue = useRef(Promise.resolve());
   const [attempt, setAttempt] = useState(0);
+  const scope = JSON.stringify([deviceId, pluginId, surface, attempt]);
+  const posted = useRef<(() => void) | null>(null);
   const [content, setContent] = useState<{
+    scope: string;
     document: PluginPageDocument;
     assets: Record<string, PluginPageAsset>;
     dispose(): void;
@@ -125,35 +130,38 @@ export function PluginPage({
   const focusedRef = useRef(focused);
   const delivery = useRef(0);
   focusedRef.current = focused;
-  const send = useCallback(
-    (value: unknown) =>
+  const rendered = useRef(false);
+  const postToPage = useCallback(
+    (value: unknown) => {
       webview.current?.postMessage(
         JSON.stringify({
           ...(value as Record<string, unknown>),
           deliveryId: ++delivery.current,
         }),
-      ),
+      );
+    },
     [],
   );
+  const send = useCallback((value: unknown) => {
+    if (rendered.current) postToPage(value);
+  }, [postToPage]);
   const request = useRef<
     (<T>(action: string, input?: Record<string, unknown>) => Promise<T>) | null
   >(null);
   const documentRef = useRef<PluginPageDocument | undefined>(undefined);
   const syncPage = useRef<(() => void) | null>(null);
   const firstPoll = useRef(true);
-  const cursor = useRef(0),
-    rendered = useRef(false);
+  const cursor = useRef(0);
 
   useEffect(() => {
     const owner = draftOwner;
     let started = false;
-    let disposed = false,
-      timer: ReturnType<typeof setTimeout> | undefined;
+    let disposed = false;
+    let releaseBadge: (() => void) | undefined;
     let loadTimer: ReturnType<typeof setTimeout> | undefined;
     let loadAbandoned = false;
     let page: PluginPageDocument | undefined;
     let generation = 0;
-    let polling: number | undefined;
     const current = () => !disposed && isMobileAuthOwnerCurrent(owner);
     const visible = () =>
       current() && focusedRef.current && AppState.currentState === "active";
@@ -196,6 +204,7 @@ export function PluginPage({
                   "intent:ack",
                   "preview:fetch",
                   "seen",
+                  "badge-alerts",
                 ].includes(action) &&
                   !visible())
               )
@@ -221,14 +230,9 @@ export function PluginPage({
     setModelPicker(undefined);
     completedModelPickers.current.clear();
     setNativeIntent(undefined);
-    const poll = async () => {
-      if (!visible() || !page || !rendered.current || polling === generation) return;
-      if (waitingForPreview()) {
-        timer = setTimeout(() => void poll(), 1_000);
-        return;
-      }
+    const poll = createPluginPagePoll(() => visible() && !!page && rendered.current, async () => {
+      if (waitingForPreview()) return;
       const startedIn = generation;
-      polling = startedIn;
       try {
         const result = await call<PluginPagePoll>("poll", {
           after: cursor.current,
@@ -259,13 +263,9 @@ export function PluginPage({
         setError(false);
       } catch {
         if (generation === startedIn && visible() && !retaining()) setError(true);
-      } finally {
-        if (generation === startedIn) {
-          polling = undefined;
-          if (visible()) timer = setTimeout(() => void poll(), 1_000);
-        }
       }
-    };
+    });
+    posted.current = poll.posted;
     const load = async () => {
       armLoadDeadline();
       try {
@@ -274,7 +274,8 @@ export function PluginPage({
           close(opened);
           return;
         }
-        page = opened;
+        const { badgeUpdates, badgeAlerts, ...document } = opened;
+        page = document;
         armLoadDeadline();
         const assets = await loadPluginPageAssets(
           page,
@@ -288,8 +289,26 @@ export function PluginPage({
         if (!visible() || loadAbandoned) return;
         clearLoadDeadline();
         documentRef.current = page;
-        setContent({ document: page, assets, dispose, current });
-        loadedCallback.current?.();
+        setContent({ document, assets, scope, dispose, current });
+        if (badgeUpdates === true && surface === "panel" && onRemoteResourceChanged) {
+          releaseBadge = onRemoteResourceChanged((device, event) => {
+            if (device === deviceId && event.collectionId === "plugins" &&
+                event.pluginBadge?.instance === document.pluginId && event.pluginBadge.unread)
+              poll.posted();
+          });
+        }
+        const bound = () => current() && documentRef.current === document && request.current === call;
+        loadedCallback.current?.(
+          badgeUpdates === true && surface === "panel" && typeof badgeAlerts === "boolean"
+            ? {
+                pageId: document.pageId,
+                enabled: badgeAlerts,
+                bound,
+                current: () => visible() && bound(),
+                write: (enabled) => call<{ enabled: boolean }>("badge-alerts", { enabled }),
+              }
+            : undefined,
+        );
       } catch {
         clearLoadDeadline();
         if (visible() && !loadAbandoned) setError(true);
@@ -297,8 +316,8 @@ export function PluginPage({
     };
     const sync = () => {
       if (!current()) return;
-      if (timer) clearTimeout(timer);
       if (!visible()) {
+        poll.pause();
         generation++;
         setConfirm(undefined);
         setDirectoryRequest(undefined);
@@ -314,7 +333,7 @@ export function PluginPage({
         started = true;
         void load();
       } else {
-        void poll();
+        poll.ready();
       }
     };
     syncPage.current = sync;
@@ -334,13 +353,16 @@ export function PluginPage({
       documentRef.current = undefined;
       request.current = null;
       syncPage.current = null;
-      if (timer) clearTimeout(timer);
+      rendered.current = false;
+      posted.current = null;
+      poll.dispose();
+      releaseBadge?.();
       foreground.remove();
       if (page) close(page);
     };
     sync();
     return dispose;
-  }, [deviceId, pluginId, surface, attempt, invoke, send, draftOwner]);
+  }, [deviceId, pluginId, surface, attempt, invoke, send, draftOwner, scope, onRemoteResourceChanged]);
   useEffect(() => {
     send({
       type: "lifecycle",
@@ -406,7 +428,7 @@ export function PluginPage({
   appearance.current = { mode, colors };
   const html = useMemo(
     () =>
-      content
+      content?.scope === scope && content.current()
         ? pluginPageHtml({
             document: content.document,
             assets: content.assets,
@@ -414,7 +436,7 @@ export function PluginPage({
             colors: pageColors(appearance.current.colors),
           })
         : "",
-    [content],
+    [content, scope],
   );
   useEffect(
     () =>
@@ -460,9 +482,9 @@ export function PluginPage({
     )
       return;
     const current = () =>
-      request.current === call && documentRef.current?.pageId === pageId;
+      content.current() && request.current === call && documentRef.current?.pageId === pageId;
     const reply = (value: unknown) => {
-      if (current()) send(value);
+      if (current()) postToPage(value);
     };
     try {
       if (message.type === "draft:get" || message.type === "draft:set") {
@@ -555,6 +577,7 @@ export function PluginPage({
         typeof message.channel === "string"
       ) {
         await call("post", { channel: message.channel, data: message.data });
+        if (current()) posted.current?.();
       } else if (message.type === "fetch" && typeof message.id === "string") {
         try {
           reply({
@@ -636,14 +659,15 @@ export function PluginPage({
           </Pressable>
         </View>
       ) : null}
-      {html ? (
+      {html || (!error && focused && AppState.currentState === "active") ? (
         <View
           style={styles.root}
-          pointerEvents={unavailable || !!nativeIntent ? "none" : "auto"}
+          pointerEvents={!html || unavailable || !!nativeIntent ? "none" : "auto"}
         >
           <WebView
+            key={scope}
             ref={webview}
-            source={{ html }}
+            source={{ html: html || "<!doctype html><title></title>" }}
             style={styles.webview}
             originWhitelist={["*"]}
             incognito
@@ -673,11 +697,12 @@ export function PluginPage({
             }}
             onContentProcessDidTerminate={() => setError(true)}
           />
-        </View>
-      ) : !error ? (
-        <View style={styles.loading}>
-          <ActivityIndicator color={colors.textSecondary} />
-          <Text style={styles.note}>{t("plugins.loadingPage")}</Text>
+          {!html && (
+            <View style={[styles.loading, StyleSheet.absoluteFill, { backgroundColor: colors.surface }]}>
+              <ActivityIndicator color={colors.textSecondary} />
+              <Text style={styles.note}>{t("plugins.loadingPage")}</Text>
+            </View>
+          )}
         </View>
       ) : null}
       {notice ? (

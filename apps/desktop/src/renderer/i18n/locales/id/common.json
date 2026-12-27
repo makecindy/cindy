@@ -49,6 +49,7 @@
     "refresh": "Segarkan kode verifikasi"
   },
   "runtimePlugins": {
+    "badgeAlertBody": "Ada kabar baru dari plugin. Buka Cindy untuk melihatnya.",
     "companionPayloadTitle": "Plugin percakapan utama",
     "companionDelegationPayloadTitle": "Plugin untuk tugas yang didelegasikan",
     "companionDelegationPayloadDescription": "Izinkan plugin terpilih membaca dan mengoptimalkan permintaan model pada tugas yang didelegasikan oleh rekan ini.",

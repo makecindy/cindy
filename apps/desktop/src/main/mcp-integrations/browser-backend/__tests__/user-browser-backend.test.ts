@@ -25,7 +25,7 @@ type Tab = {
 };
 
 function fakeControl(
-  options: { clients?: string[]; tabs?: Record<string, Tab[]>; version?: string } = {},
+  options: { clients?: string[]; tabs?: Record<string, Tab[]>; version?: string; changeWait?: boolean } = {},
 ) {
   const clients = options.clients ?? ['client-aaaaaaaa'];
   const tabs = options.tabs ?? {
@@ -42,6 +42,7 @@ function fakeControl(
         id,
         browser: 'chrome',
         version: options.version ?? '0.4.23',
+        ...(options.changeWait ? {pageChangeWait:true} : {}),
         protocolVersion: '0.4.13',
         connected: true,
       })),
@@ -54,6 +55,7 @@ function fakeControl(
         id,
         browser: 'chrome',
         version: options.version ?? '0.4.23',
+        ...(options.changeWait ? {pageChangeWait:true} : {}),
         protocolVersion: '0.4.13',
         connected: true,
       })),
@@ -90,6 +92,35 @@ function backend(
 
 const call = (b: UserBrowserBackend, req: Record<string, unknown>) =>
   b.call(req as unknown as BrowserControlRequest);
+
+describe('UserBrowserBackend · 插件专用页变更', () => {
+  it.each(['0.4.79', '0.4.80'])('仅在支持的连接上接受完整目标编号，返回信号而非正文 %s', async version => {
+    const fake = fakeControl({version, changeWait: true});
+    const url = 'https://example.test/feed';
+    fake.responses.set('open', () => ({ok:true, url, tabId:42, window:500}));
+    fake.responses.set('extract', () => ({ok:true, url, change:'changed', records:[{secret:'not returned'}]}));
+    const b = backend(fake.control);
+    expect(JSON.stringify(await call(b,{action:'status'})).includes('"pageChangeWait":true')).toBe(version==='0.4.80');
+    expect(JSON.stringify(await call(backend(fakeControl({version}).control),{action:'status'}))).not.toContain('pageChangeWait');
+    const opened = await call(b,{action:'open',url,label:'dedicated-feed'});
+    const targetId = (opened.data as {targetId:string}).targetId;
+    const watch = (id:string) => call(b,{action:'act',targetId:id,request:{kind:'evaluate',fn:'() => null',
+      domRead:{kind:'extract',extract:{from:'.feed',multiple:true,fields:{marker:{attr:'role'}},changeOnlyMs:10000}}}});
+    expect((await watch('dedicated-feed')).ok).toBe(false);
+    const signal = await watch(targetId);
+    expect(signal.ok).toBe(version==='0.4.80');
+    expect(JSON.stringify(signal)).not.toContain('not returned');
+    if (version === '0.4.80') {
+      expect(signal).toMatchObject({data:{targetId,result:{change:'changed',records:[]}}});
+      expect(fake.jobs.at(-1)).toMatchObject(['extract',{tabId:42,changeOnlyMs:10000,from:'.feed'}]);
+      fake.responses.set('extract', () => ({ok:true,url:url+'/replaced',change:'changed'}));
+      expect((await watch(targetId)).ok).toBe(false);
+      fake.responses.set('extract', () => ({ok:true,url,change:'idle'}));
+      expect((await watch(targetId)).ok).toBe(true);
+      expect(fake.jobs.at(-1)).toMatchObject(['extract', {url,tabId:42}]);
+    } else expect(fake.jobs.some(([type]) => type==='extract')).toBe(false);
+  });
+});
 
 describe('UserBrowserBackend · 就绪与连接', () => {
   it.each(['plugin-updating', 'plugin-selection-required'] as const)('status preserves %s from the plugin slot', async reason => {
