@@ -88,13 +88,13 @@ export async function lookupVideoStart(source: string, partial?: {
   if (partial) return read(new File(partial.uri), partial.version, partial.totalSize, partial.received);
 }
 
-function makeRoom(entries: Map<string, IdleFile>, extraBytes: number, extraFiles: number) {
+function makeRoom(entries: Map<string, IdleFile>, extraBytes: number, extraFiles: number, diskBytes = extraBytes) {
   let total = extraBytes;
   for (const entry of active.values()) total += entry.bytes;
   if (total > capacity || active.size + extraFiles > maxFiles) return false;
   for (const entry of entries.values()) total += entry.bytes;
   const enough = () => total <= capacity && entries.size + active.size + extraFiles <= maxFiles &&
-    Paths.availableDiskSpace >= PEER_FILE_DISK_RESERVE_BYTES + extraBytes;
+    Paths.availableDiskSpace >= PEER_FILE_DISK_RESERVE_BYTES + diskBytes;
   if (enough()) return true;
   for (const [id, entry] of [...entries].sort((a, b) => a[1].used - b[1].used)) {
     if (entry.index.exists) entry.index.delete();
@@ -262,10 +262,9 @@ export function adoptDownloadPrefix(key: string, uri: string): boolean {
     if (previous && previous.bytes >= received) return false;
     const file = new File(directory, key + '.part');
     const index = new File(directory, key + '.json');
-    // The older partial stays on disk until the new prefix is really in place, so a failed adoption never loses it.
     if (previous) entries.delete(key);
     try {
-      if (!makeRoom(entries, received, 1)) throw new Error('VIDEO_CACHE_NO_ROOM');
+      if (!makeRoom(entries, received, 1, -(previous?.bytes ?? 0))) throw new Error('VIDEO_CACHE_NO_ROOM');
       prefix.moveSync(file, { overwrite: true });
       index.writeSync(JSON.stringify([[0, received]]));
     } catch (error) {

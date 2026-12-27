@@ -41,7 +41,7 @@ function ProgressRing({ percent }: { percent: number }) {
       {percent > 0 && <Circle {...circle} stroke={colors.textPrimary} strokeLinecap="round"
         strokeDasharray={[length * percent / 100, length]} transform={`rotate(-90 ${RING_SIZE / 2} ${RING_SIZE / 2})`} />}
     </Svg>
-    <Square size={9} color={colors.textPrimary} fill={colors.textPrimary} />
+    <Square size={iconSize.xxs} color={colors.textPrimary} fill={colors.textPrimary} />
   </View>;
 }
 
@@ -124,9 +124,10 @@ export function DeliveredFiles({ files, open, deviceId, renderThumbnail }: {
   const [shareFailed, setShareFailed] = useState(false);
   const [batchDone, setBatchDone] = useState<number | null>(null);
   const batchKeys = useRef<string[]>([]);
+  const batchRun = useRef<{ cancelled: boolean } | null>(null);
   const [expanded, setExpanded] = useState(false);
 
-  const share = async (selection: PayloadToolFile[], onFile?: () => void) => {
+  const share = async (selection: PayloadToolFile[], onFile?: () => void, run?: { cancelled: boolean }) => {
     if (!deviceId) return;
     setShareFailed(false);
     const settled = await Promise.allSettled(selection.map(async file => {
@@ -137,7 +138,7 @@ export function DeliveredFiles({ files, open, deviceId, renderThumbnail }: {
     const claims = settled.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
     const release = (handedOff: boolean) => claims.forEach((claim: FileDownloadClaim) => claim.release(handedOff));
     const watching = () => visibleRef.current && focusedRef.current && getEffectiveAppState() === 'active';
-    if (claims.length < selection.length || sheetOpen || !watching()) {
+    if (claims.length < selection.length || sheetOpen || !watching() || run?.cancelled) {
       release(false);
       return;
     }
@@ -157,11 +158,17 @@ export function DeliveredFiles({ files, open, deviceId, renderThumbnail }: {
   const shareAll = async () => {
     if (!deviceId || batchDone !== null) return;
     batchKeys.current = files.map(file => fileDownloadKey(deviceId, file.url)).filter(key => !isActive(fileDownloads.getState(key)));
+    const run = { cancelled: false };
+    batchRun.current = run;
     setBatchDone(0);
-    await share(files, () => { if (visibleRef.current) setBatchDone(done => (done ?? 0) + 1); });
-    if (visibleRef.current) setBatchDone(null);
+    await share(files, () => { if (visibleRef.current && !run.cancelled) setBatchDone(done => (done ?? 0) + 1); }, run);
+    if (visibleRef.current && batchRun.current === run) setBatchDone(null);
   };
-  const cancelAll = () => { for (const key of batchKeys.current) fileDownloads.cancel(key); };
+  const cancelAll = () => {
+    if (batchRun.current) batchRun.current.cancelled = true;
+    for (const key of batchKeys.current) fileDownloads.cancel(key);
+    setBatchDone(null);
+  };
 
   const failureText = shareFailed ? t('files.browser.shareFailed') : '';
   const lastFailure = useRef('');

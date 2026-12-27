@@ -262,6 +262,19 @@ it('cancels a batch without touching the download the user started before it', a
   expect(attempt('cindy-media://a').signal.aborted).toBe(false);
 });
 
+it('cancels a batch whose downloads were all started already and never shares them together', async () => {
+  show();
+  await press(rowShare('report.pdf'));
+  await press(rowShare('照片.png'));
+  await press(screen.getByRole('button', { name: shareAll }));
+  await press(screen.getByRole('button', { name: en.browser.cancelDownload + ' (0/2)' }));
+  expect(screen.getByRole('button', { name: shareAll })).toBeDefined();
+  expect(rowCancel('report.pdf')).toBeDefined();
+  await later(() => attempt('cindy-media://a').finish());
+  await later(() => attempt('cindy-media://b').finish());
+  expect(mocks.present.mock.calls.map(call => (call[0] as DownloadedFile[]).length)).toEqual([1, 1]);
+});
+
 it.each([
   { os: 'ios', spoken: [failure] },
   { os: 'android', spoken: [] },

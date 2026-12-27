@@ -71,7 +71,6 @@ export function createFileDownloadBackground(deps: FileDownloadBackgroundDeps) {
       }
       work = continued = granted;
       report();
-      // A short lease taken while this request was pending is replaced: its expiry must not drop the transfer holds.
       if (short) {
         short.end();
         short = null;
@@ -105,7 +104,6 @@ export function createFileDownloadBackground(deps: FileDownloadBackgroundDeps) {
     },
     setBackground(background: boolean) {
       if (background) {
-        // Leaving the app inside the start delay still asks for continued work right away instead of losing it.
         if (delay) {
           clearTimeout(delay);
           requestContinued(true);

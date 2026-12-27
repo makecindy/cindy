@@ -8,7 +8,7 @@ export function VideoCoverMark() {
   const { colors } = useTheme();
   return <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.overlay]}>
     <View style={[styles.mark, { backgroundColor: colors.mediaPlayBackground }]}>
-      <Play size={iconSize.xxs} strokeWidth={0} color={colors.mediaPlayForeground} fill={colors.mediaPlayForeground} />
+      <Play size={iconSize.xxs} color="transparent" fill={colors.mediaPlayForeground} />
     </View>
   </View>;
 }
