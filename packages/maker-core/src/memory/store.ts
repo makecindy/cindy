@@ -136,18 +136,27 @@ export class MakerMemoryStore {
     return size;
   }
 
+  private async mutateShard<T>(mutate: () => Promise<T>): Promise<T> {
+    this.syncedFileStats = null;
+    try {
+      return await mutate();
+    } catch (error) {
+      // The shard can already be committed when rebuilding MEMORY.md fails, before FTS sync.
+      if (this.storage.isIndexDirty()) this.markFtsStale();
+      throw error;
+    }
+  }
+
   async write(opts: WriteOptions): Promise<WriteResult> {
     this.assertScopeOk();
     await this.init();
-    this.syncedFileStats = null;
-    return this.syncWrite(await this.storage.write(opts));
+    return this.syncWrite(await this.mutateShard(() => this.storage.write(opts)));
   }
 
   async writeRaw(filename: string, raw: string): Promise<void> {
     this.assertScopeOk();
     await this.init();
-    this.syncedFileStats = null;
-    await this.storage.writeRaw(filename, raw);
+    await this.mutateShard(() => this.storage.writeRaw(filename, raw));
     this.assertScopeOk();
     if (filename !== 'MEMORY.md') {
       await this.syncWrite({ ok: true, filename });
@@ -162,18 +171,21 @@ export class MakerMemoryStore {
   ): Promise<MemoryRecord> {
     this.assertScopeOk();
     await this.init();
-    this.syncedFileStats = null;
-    const saved = await this.storage.update(filename, expectedUpdatedAt, changes, canIndex);
+    const saved = await this.mutateShard(() => this.storage.update(filename, expectedUpdatedAt, changes, canIndex));
     if (filename !== 'MEMORY.md') {
       await this.syncWrite({ ok: true, filename }, canIndex);
     }
     return saved;
   }
 
-  private skipHeldIndex(canIndex?: () => boolean): boolean {
-    if (!canIndex || canIndex()) return false;
+  private markFtsStale(): void {
     this.ftsGeneration++;
     this.ftsStale = true;
+  }
+
+  private skipHeldIndex(canIndex?: () => boolean): boolean {
+    if (!canIndex || canIndex()) return false;
+    this.markFtsStale();
     return true;
   }
 
@@ -188,7 +200,8 @@ export class MakerMemoryStore {
       this.ftsUpsert(rec);
     } catch (e) {
       if (e instanceof MemoryError && e.code === 'not-ready') throw e;
-      this.logger.warn('memory fts upsert failed (file written ok, will rebuild on next sanity)', {
+      this.markFtsStale();
+      this.logger.warn('memory fts upsert failed (file written ok, will rebuild on next search)', {
         filename: result.filename,
         error: String(e),
       });
@@ -199,8 +212,7 @@ export class MakerMemoryStore {
   async delete(filename: string, expectedUpdatedAt?: string, canIndex?: () => boolean): Promise<void> {
     this.assertScopeOk();
     await this.init();
-    this.syncedFileStats = null;
-    await this.storage.delete(filename, expectedUpdatedAt, canIndex);
+    await this.mutateShard(() => this.storage.delete(filename, expectedUpdatedAt, canIndex));
     if (this.skipHeldIndex(canIndex)) return;
     this.assertScopeOk();
     this.syncedFileStats = null;
@@ -208,7 +220,8 @@ export class MakerMemoryStore {
     try {
       this.ftsDelete(filename);
     } catch (e) {
-      this.logger.warn('memory fts delete failed (file already removed, will rebuild on next sanity)', {
+      this.markFtsStale();
+      this.logger.warn('memory fts delete failed (file already removed, will rebuild on next search)', {
         filename,
         error: String(e),
       });
@@ -336,7 +349,8 @@ export class MakerMemoryStore {
       writeOpts.mode = 'create';
     }
     this.assertScopeOk();
-    const writeRes = await this.storage.write(writeOpts, sourcesToDelete, opts.sourceVersions?.get(targetFilename));
+    const writeRes = await this.mutateShard(() =>
+      this.storage.write(writeOpts, sourcesToDelete, opts.sourceVersions?.get(targetFilename)));
 
     const deleted: string[] = [];
     const retained: string[] = [];

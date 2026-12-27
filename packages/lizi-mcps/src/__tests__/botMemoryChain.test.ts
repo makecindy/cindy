@@ -793,6 +793,31 @@ describe('Cindy 记忆工具:账号级与项目两份之间的路由', () => {
     expect(data(await call('memory_search', { query: 'beta' })).hits).toEqual([]);
   });
 
+  it('合并目标落盘后首次索引替换失败，保留来源且新任务和搜索能看到目标，重试可完成清理', async () => {
+    await call('memory_write', entry('user', 'alpha'));
+    const args = { sources: ['user_alpha.md'], target: entry('user', 'gamma') };
+    const rename = fs.rename.bind(fs);
+    const fault = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      if (path.basename(String(to)) === 'MEMORY.md') throw new Error('index unavailable');
+      await rename(from, to);
+    });
+    try {
+      expect(await call('memory_consolidate', args)).toMatchObject({ ok: false });
+    } finally {
+      fault.mockRestore();
+    }
+    expect(await stored()).toEqual({ user: ['user_alpha.md', 'user_gamma.md'], project: [] });
+    const index = await manager.getPromptIndex(PROJECT_DIR);
+    expect(index).toContain('user_alpha.md');
+    expect.soft(index).toContain('user_gamma.md');
+    expect.soft(data(await call('memory_search', { query: 'gamma' })).hits).toMatchObject([{ filename: 'user_gamma.md' }]);
+
+    expect(data(await call('memory_consolidate', args))).toMatchObject({ deletedSources: ['user_alpha.md'] });
+    expect(await stored()).toEqual({ user: ['user_gamma.md'], project: [] });
+    expect(await manager.getPromptIndex(PROJECT_DIR)).not.toContain('user_alpha.md');
+    expect(data(await call('memory_search', { query: 'alpha' })).hits).toEqual([]);
+  });
+
   it('来源已删除后索引写入失败，删除回执、索引和搜索仍与文件一致', async () => {
     await call('memory_write', entry('user', 'alpha'));
     await call('memory_write', entry('user', 'beta'));

@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryStorage } from './storage.js';
+import { MemoryFts } from './fts.js';
 import { MakerMemoryStore } from './store.js';
 import { MemoryError } from './types.js';
 import Database from 'better-sqlite3';
@@ -105,6 +106,63 @@ describe('conditional memory mutations', () => {
       await store.delete(legacy, saved.frontmatter.updatedAt);
       expect(await store.search('uniquememorykeyword')).toEqual([]);
       expect((await store.read(filename)).body).toBe('Original');
+    } finally {
+      db.close();
+    }
+  });
+
+  it.each(['write', 'update', 'writeRaw', 'delete'] as const)(
+    'reads committed shards after the index rename fails during %s', async (operation) => {
+      const db = new Database(':memory:');
+      const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
+      const store = new MakerMemoryStore({ storageDir: dir, absWorkdir: dir, db, logger });
+      try {
+        const opened = await store.read(filename);
+        const changed = { ...seed, title: 'Changed', description: 'Changed', body: 'Changed' };
+        const raw = await fs.readFile(path.join(dir, filename), 'utf8');
+        const rename = fs.rename.bind(fs);
+        vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+          if (path.basename(String(to)) === 'MEMORY.md') throw new Error('index unavailable');
+          await rename(from, to);
+        });
+        const mutations = {
+          write: () => store.write({ ...changed, mode: 'update' }),
+          update: () => store.update(filename, opened.frontmatter.updatedAt, changed),
+          writeRaw: () => store.writeRaw(filename, raw.replaceAll('Original', 'Changed')),
+          delete: () => store.delete(filename, opened.frontmatter.updatedAt),
+        };
+        await expect(mutations[operation]()).rejects.toThrow('index unavailable');
+        expect((await store.list()).map((r) => r.body)).toEqual(operation === 'delete' ? [] : ['Changed']);
+        const index = await store.getIndex();
+        expect.soft(index).not.toContain('Original');
+        expect.soft(await store.search('Original')).toEqual([]);
+        if (operation !== 'delete') {
+          expect(index).toContain(`[${filename}] Changed`);
+          expect(await store.search('Changed')).toMatchObject([{ filename }]);
+        } else {
+          expect(index).not.toContain(filename);
+        }
+      } finally {
+        db.close();
+      }
+    },
+  );
+
+  it.each(['upsert', 'delete'] as const)('repairs search after an FTS %s failure with a current markdown index', async (operation) => {
+    const db = new Database(':memory:');
+    const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
+    const store = new MakerMemoryStore({ storageDir: dir, absWorkdir: dir, db, logger });
+    try {
+      await store.init();
+      const fault = vi.spyOn(MemoryFts.prototype, operation).mockImplementationOnce(() => {
+        throw new MemoryError('io-error', 'fts unavailable');
+      });
+      if (operation === 'delete') await store.delete(filename);
+      else await store.write({ ...seed, mode: 'update', title: 'Changed', description: 'Changed', body: 'Changed' });
+      expect(fault).toHaveBeenCalledOnce();
+      expect(await store.getIndex()).not.toContain('Original');
+      expect(await store.search('Original')).toEqual([]);
+      if (operation === 'upsert') expect(await store.search('Changed')).toMatchObject([{ filename }]);
     } finally {
       db.close();
     }
