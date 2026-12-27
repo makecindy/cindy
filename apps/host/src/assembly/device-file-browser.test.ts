@@ -116,11 +116,18 @@ function fakeWatch(t: TestContext) {
 
 async function cloud(t: TestContext) {
   const state = { reject: false, redirect: '', servers: [] as string[], gate: Promise.resolve() as Promise<unknown>, puts: [] as { key: string; body: Buffer }[],
-    issued: [] as string[], removed: [] as string[], owners: [] as string[] };
+    issued: [] as string[], removed: [] as string[], aborted: [] as string[], owners: [] as string[], onBytes: () => {} };
   const server = http.createServer(async (request, response) => {
     const key = request.url!.slice(1);
     const chunks: Buffer[] = [];
-    for await (const chunk of request) chunks.push(chunk);
+    let aborted = false;
+    try {
+      for await (const chunk of request) { chunks.push(chunk); state.onBytes(); }
+    } catch { aborted = true; }
+    if (aborted || !request.complete) {
+      state.aborted.push(key);
+      return;
+    }
     state.puts.push({ key, body: Buffer.concat(chunks) });
     await state.gate;
     if (state.redirect && request.method === 'PUT') return response.writeHead(303, { location: state.redirect }).end();
@@ -575,6 +582,45 @@ test('an upload from the previous account never reaches the server as the next o
   assert.equal((await settled(() => call('exportFileStatus', next))).key, 'marker-d3-key-1');
   assert.deepEqual(remote.owners, [owner, activeOwnerScopeKey()]);
   assert.deepEqual(remote.removed, []);
+});
+
+test('a small file upload stops mid-stream when encryption becomes required, held or the account changes', async t => {
+  const w = setup(t);
+  commitVolatileAppSession('cloud', 'A', true);
+  const ownerA = activeOwnerScopeKey();
+  const { state: remote, ...transfer } = await cloud(t);
+  const { call, state } = routed(t, w, 'rg', transfer);
+  const ready = state.settings;
+  const small = path.join(w.repo, 'small.bin');
+  fs.writeFileSync(small, Buffer.alloc(16 << 20));
+
+  remote.onBytes = () => { state.settings = { status: 'ready', value: { agentNetEnabled: true, agentNetOnlyEncrypted: true } }; };
+  const encrypted = await ok(call('exportFileStart', { relPath: 'small.bin' })) as never as { transferId: string };
+  await until(() => remote.removed.includes('marker-d3-key-0'));
+  assert.equal(remote.puts.some(entry => entry.key === 'marker-d3-key-0'), false, 'small upload finished instead of stopping mid-stream');
+  await refused(call('exportFileStatus', encrypted), /unknown transfer/);
+
+  state.settings = ready;
+  remote.onBytes = () => { state.held = 'handing over'; };
+  const held = await ok(call('exportFileStart', { relPath: 'small.bin' })) as never as { transferId: string };
+  await until(() => remote.removed.includes('marker-d3-key-1'));
+  assert.equal(remote.puts.some(entry => entry.key === 'marker-d3-key-1'), false, 'held small upload finished instead of stopping mid-stream');
+  await refused(call('exportFileStatus', held), /unknown transfer/);
+
+  state.held = null;
+  remote.onBytes = () => {
+    commitVolatileAppSession('cloud', 'B', true);
+    setCurrentDbClient(w.db, 'B');
+  };
+  const switched = await ok(call('exportFileStart', { relPath: 'small.bin' })) as never as { transferId: string };
+  await until(() => remote.aborted.includes('marker-d3-key-2'));
+  assert.equal(remote.puts.some(entry => entry.key === 'marker-d3-key-2'), false, 'account-switched small upload finished instead of stopping mid-stream');
+  await refused(call('exportFileStatus', switched), /unknown transfer/);
+  remote.onBytes = () => {};
+  const next = await ok(call('exportFileStart', { relPath: 'note.txt' })) as never as { transferId: string };
+  assert.equal((await settled(() => call('exportFileStatus', next))).key, 'marker-d3-key-3');
+  assert.deepEqual(remote.owners, [ownerA, ownerA, ownerA, ownerA, ownerA, activeOwnerScopeKey()]);
+  assert.deepEqual(remote.removed, ['marker-d3-key-0', 'marker-d3-key-1']);
 });
 
 test('a thumbnail shows the image that was checked, however its path is written', async t => {

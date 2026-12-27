@@ -59,13 +59,14 @@ export interface MediaTransferPorts {
   officialDeviceLinkApiFetch: ReturnType<typeof import('./deviceLinkApi.js').createDeviceLinkApi>['officialDeviceLinkApiFetch'];
   requireAppCapability: typeof import('../appCapabilities.js').requireAppCapability;
   mediaRouteForUpload: (sharedTaskId: string | undefined) => DirectMediaRouteState;
+  streamThreshold?: number;
 }
 
 export function createMediaTransfer(ports: MediaTransferPorts) {
 const { deviceLinkApiFetch, officialDeviceLinkApiFetch, requireAppCapability } = ports;
 const log = createLogger('device-link:mediaTransfer');
 
-const STREAM_THRESHOLD = 64 * 1024 * 1024;
+const STREAM_THRESHOLD = ports.streamThreshold ?? 64 * 1024 * 1024;
 
 const PRESIGN_PUT_PATH = '/api/device-link/media/presign-put';
 const PRESIGN_GET_PATH = '/api/device-link/media/presign-get';
