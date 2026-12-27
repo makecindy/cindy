@@ -59,8 +59,29 @@ export function isMobileAuthOwnerCurrent(
   );
 }
 
+const MAX_REMEMBERED_ACCESS_TOKENS = 32;
+const accessTokenAccounts = new Map<string, string>();
+
+export function rememberMobileAccessToken(token: string | null): void {
+  if (!token || !current.accountKey) return;
+  accessTokenAccounts.delete(token);
+  accessTokenAccounts.set(token, current.accountKey);
+  if (accessTokenAccounts.size > MAX_REMEMBERED_ACCESS_TOKENS) {
+    accessTokenAccounts.delete(accessTokenAccounts.keys().next().value!);
+  }
+}
+
+export function mobileTokenAccountKey(token: string | null | undefined): string | undefined {
+  return token ? accessTokenAccounts.get(token) : undefined;
+}
+
+export function isMobileAccessTokenAccountCurrent(token: string | null | undefined, accountKey = mobileTokenAccountKey(token)): boolean {
+  return accountKey ? accountKey === current.accountKey : !current.switching;
+}
+
 export const __testing = {
   reset(): void {
+    accessTokenAccounts.clear();
     current = { accountId: '', accountKey: '', generation: 0 };
   },
 };

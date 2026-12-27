@@ -3486,7 +3486,9 @@
         "downloadingTooltip": "Descargando en segundo plano — reinicia desde la ventana principal al terminar",
         "downloadingTooltipVersion": "Descargando {{version}} en segundo plano — reinicia desde la ventana principal al terminar",
         "readyTooltip": "Actualización lista — reinicia desde la ventana principal para aplicarla",
-        "readyTooltipVersion": "Actualización {{version}} lista — reinicia desde la ventana principal para aplicarla"
+        "readyTooltipVersion": "Actualización {{version}} lista — reinicia desde la ventana principal para aplicarla",
+        "downloadingProgressLabel": "Descarga de la actualización",
+        "downloadingProgressLabelVersion": "Descargando la versión {{version}}"
       },
       "hostVersionLabel": "Versión de {{name}} en el servicio en segundo plano",
       "hostHarnessUpdateUnavailable": "El servicio en segundo plano de Cindy gestiona las actualizaciones de los motores. Esta versión no permite actualizarlos desde el cliente de escritorio.",
@@ -3697,6 +3699,7 @@
         "legacyImagesClearConfirmButton": "Borrar caché de imágenes",
         "legacyImagesCleared": "Caché de imágenes limpiado",
         "legacyImagesClearFailed": "No se pudo limpiar el caché de imágenes. Inténtalo de nuevo.",
+        "legacyImagesClearUnavailable": "La limpieza del caché de imágenes no está disponible por el momento.",
         "chatAttachmentsLabel": "Directorio de caché de archivos adjuntos de mensajes",
         "chatAttachmentsDescription": "Algunos archivos adjuntos que envías se almacenan aquí. Cindy no escanea ni limpia este directorio automáticamente. Eliminar archivos puede hacer que los adjuntos del historial de mensajes dejen de estar disponibles.",
         "chatAttachmentsOpenButton": "Abrir directorio",
@@ -6730,7 +6733,7 @@
     },
     "auxiliaryModels": {
       "title": "Modelos auxiliares",
-      "description": "Se usan para nombrar tareas automáticamente y renombrarlas con IA, sugerir instrucciones en el cuadro de texto, ofrecer ayuda, resumir tareas fijadas, generar títulos de IM / Feishu y comprobar el contexto de grupos, crear scripts de tareas programadas, responder preguntas rápidas de complementos con la opción «usar el modelo predeterminado» y mejorar el texto dictado mediante BYOK.",
+      "description": "Se usan para nombrar tareas automáticamente y renombrarlas con IA, sugerir instrucciones en el cuadro de texto, ofrecer ayuda, resumir tareas fijadas, mostrar resúmenes de avances, generar títulos de IM / Feishu y comprobar el contexto de grupos, crear scripts de tareas programadas, responder preguntas rápidas de complementos con la opción «usar el modelo predeterminado» y mejorar el texto dictado mediante BYOK.",
       "automatic": "Recomendación automática",
       "customize": "Personalizado",
       "preferred": {
@@ -7077,6 +7080,13 @@
         "description": "Muestra una columna de marcas al lado del chat, una por pregunta: pasa el cursor para obtener una vista previa de la pregunta y el inicio de su respuesta, haz clic para volver a ese turno. Aparece sólo cuando hay suficientes preguntas y la ventana es lo suficientemente amplia."
       },
       "toggleAria": "Alternar barra de navegación de preguntas"
+    },
+    "sessionRecap": {
+      "cell": {
+        "label": "Mostrar resumen de avances",
+        "description": "Al volver a una tarea que lleva un rato sin actividad, muestra un breve resumen automático de lo que se hizo y lo que sigue. Usa un modelo auxiliar. El resumen no se añade a la conversación ni se envía al Agent."
+      },
+      "toggleAria": "Alternar resumen de avances"
     },
     "worktreeModelNaming": {
       "cell": {
@@ -15025,7 +15035,13 @@
       "confirmAria": "Reiniciar y aplicar la actualización; las tareas de conversación que cumplan los requisitos continuarán automáticamente y el trabajo en segundo plano se detendrá",
       "cancelAria": "Cancelar actualización",
       "dismiss": "Más tarde",
-      "dismissAria": "Ocultar el aviso de actualización por ahora"
+      "dismissAria": "Ocultar el aviso de actualización por ahora",
+      "downloadingTitle": "Descargando la versión {{version}}",
+      "downloadingTitleNoVersion": "Descargando actualización",
+      "downloadingSubtitle": "Reinicia para actualizar cuando termine la descarga",
+      "downloadingLabel": "Progreso de descarga",
+      "downloadingTooltip": "Descargando actualización",
+      "downloadingTooltipVersion": "Descargando actualización {{version}}"
     },
     "notice": {
       "title": "¿Qué hay de nuevo?",
@@ -15168,6 +15184,7 @@
       "regionCodeDev": "Dev",
       "viewReleaseNotes": "Ver notas de la versión",
       "reopenUpdateBanner": "Actualización lista: haz clic para revisarla",
+      "reopenDownloadingBanner": "Descargando actualización: haz clic para revisarla",
       "downloadMobile": "Descargar Cindy Mobile"
     },
     "accountSwitcher": {
@@ -20431,6 +20448,11 @@
     "verificationFailed": "Cindy no pudo confirmar si se restauró el inicio de sesión de ChatGPT. Vuelve a comprobarlo."
   },
   "chat": {
+    "sessionRecap": {
+      "title": "Dónde lo dejaste",
+      "autoGenerated": "Generado automáticamente",
+      "dismiss": "Cerrar resumen"
+    },
     "routeRecovery": {
       "retrying": "Reintentando automáticamente",
       "retryCurrentSource": "Reintentando con la fuente actual",
@@ -26518,6 +26540,8 @@
       "firstMessageSent": "El primer mensaje se envió a Lead.",
       "recheckTeam": "Revisa la configuración del equipo antes de enviar desde el nuevo ordenador.",
       "recheckMember": "Comprueba la configuración de este miembro para el nuevo ordenador.",
+      "recheckLeadProject": "El proyecto ha cambiado. Revisa los ajustes de worktree del equipo antes de enviar.",
+      "recheckLeadProjectMember": "El proyecto del Lead ha cambiado. Comprueba los ajustes de worktree de este miembro.",
       "teamCount_one": "Equipo · {{count}} miembro",
       "teamCount_many": "Equipo · {{count}} miembros",
       "teamCount_other": "Equipo · {{count}} miembros"
