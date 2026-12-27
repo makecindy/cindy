@@ -425,7 +425,7 @@ impl Bbr {
     }
 
     fn cycle_gain(&self) -> u64 {
-        if self.cycle_index == 0 && self.probes_boldly() && (self.probe_streak > 0 || self.queued_probes == 0) {
+        if self.cycle_index == 0 && self.probes_boldly() && self.queued_probes == 0 {
             (PROBE_CYCLE[0] + PROBE_STREAK_STEP * self.probe_streak as u64).min(PROBE_STREAK_MAX_GAIN)
         } else if self.cycle_index == 0 && self.low_queue {
             1000 + self.low_queue_probe_step
@@ -452,17 +452,24 @@ impl Bbr {
             && (!self.low_queue || self.min_rtt_us >= LOW_QUEUE_BOLD_MIN_RTT_US)
     }
 
+    fn probe_loss_excessive(&self) -> bool {
+        self.probe_total >= PROBE_MIN_PACKETS
+            && self.probe_lost * 1_000_000 / self.probe_total
+                > (self.random_loss_ppm as u64).saturating_mul(2).saturating_add(PROBE_EXCESS_LOSS_PPM)
+    }
+
     fn judge_probe(&mut self) {
         let queued = self.queue_is_building() && !self.arrivals_stalled();
         if queued {
             self.queued_probes = QUEUED_PROBE_CYCLES;
         }
         let target = 1000 + (self.probe_base_gain - 1000) * PROBE_PAID_PERMILLE / 1000;
-        let paid = !queued
+        let paid = self.queued_probes == 0
             && self.probe_base_bw > 0
             && self.rate_cap == 0
             && self.probes_boldly()
             && !self.overflowing
+            && !self.probe_loss_excessive()
             && self.btl_bw.saturating_mul(1000) >= self.probe_base_bw.saturating_mul(target);
         if paid {
             self.probe_streak += 1;
@@ -470,6 +477,37 @@ impl Bbr {
         } else {
             self.probe_streak = 0;
         }
+    }
+
+    fn advance_cycle(&mut self, now_us: u64) {
+        self.finish_calm_watch();
+        self.cycle_index = (self.cycle_index + 1) % PROBE_CYCLE.len();
+        let wrapped = self.cycle_index == 0;
+        if self.cycle_index == PROBE_VERDICT_PHASE {
+            self.judge_probe();
+        }
+        if PROBE_CYCLE[self.cycle_index] < 1000 {
+            self.start_calm_watch();
+        }
+        if self.cycle_index == 0 {
+            self.start_probe_cycle(wrapped);
+        }
+        self.cycle_started = now_us;
+    }
+
+    fn start_probe_cycle(&mut self, wrapped: bool) {
+        self.gentle_probes = self.gentle_probes.saturating_sub(1);
+        if wrapped && self.probe_total >= PROBE_MIN_PACKETS {
+            if self.probe_loss_excessive() {
+                self.gentle_probes = GENTLE_PROBES;
+            }
+            self.probe_lost = 0;
+            self.probe_total = 0;
+        }
+        self.queued_probes = self.queued_probes.saturating_sub(1);
+        self.escalate_low_queue_probe();
+        self.probe_base_bw = self.btl_bw;
+        self.probe_base_gain = self.cycle_gain();
     }
 
     fn escalate_low_queue_probe(&mut self) {
@@ -1247,33 +1285,7 @@ impl Bbr {
             self.enter_probe_bw(now_us);
         }
         if self.mode == Mode::ProbeBw && self.cycle_phase_done(now_us, sample, bytes_in_flight) {
-            self.finish_calm_watch();
-            self.cycle_index = (self.cycle_index + 1) % PROBE_CYCLE.len();
-            if PROBE_CYCLE[self.cycle_index] < 1000 {
-                self.start_calm_watch();
-            }
-            if self.cycle_index == 0 {
-                self.gentle_probes = self.gentle_probes.saturating_sub(1);
-            }
-            if self.cycle_index == 0 && self.probe_total >= PROBE_MIN_PACKETS {
-                let loss = self.probe_lost * 1_000_000 / self.probe_total;
-                if loss > (self.random_loss_ppm as u64).saturating_mul(2).saturating_add(PROBE_EXCESS_LOSS_PPM) {
-                    self.gentle_probes = GENTLE_PROBES;
-                }
-                self.probe_lost = 0;
-                self.probe_total = 0;
-            }
-            if self.cycle_index == PROBE_VERDICT_PHASE {
-                self.judge_probe();
-            } else if self.cycle_index == 0 {
-                self.queued_probes = self.queued_probes.saturating_sub(1);
-            }
-            if self.cycle_index == 0 {
-                self.escalate_low_queue_probe();
-                self.probe_base_bw = self.btl_bw;
-                self.probe_base_gain = self.cycle_gain();
-            }
-            self.cycle_started = now_us;
+            self.advance_cycle(now_us);
         }
         if min_rtt_expired && self.mode == Mode::ProbeBw && !sample.app_limited {
             self.mode = Mode::ProbeRtt;
@@ -1471,5 +1483,59 @@ mod tests {
         assert_eq!((bbr.probe_streak, bbr.queued_probes, bbr.probe_base_bw, bbr.probe_base_gain), (0, 0, 0, 1000));
         assert_eq!((bbr.low_queue_probe_step, bbr.low_queue_probe_bw), (LOW_QUEUE_PROBE_GAIN - 1000, 0));
         assert_eq!((bbr.round_stalled, bbr.last_round_stalled, bbr.stalled_rounds), (false, false, 0));
+    }
+
+    fn probing_bbr() -> Bbr {
+        let mut bbr = Bbr::new(10 * 1200, 4 * 1200, 1 << 20, None, false);
+        bbr.mode = Mode::ProbeBw;
+        bbr.probe_base_bw = 1_000_000;
+        bbr.probe_base_gain = 1250;
+        bbr.btl_bw = 2_000_000;
+        bbr
+    }
+
+    #[test]
+    fn queued_probe_cooldown_blocks_paid_probe_streaks() {
+        let mut bbr = probing_bbr();
+        bbr.queued_probes = 3;
+        bbr.cycle_index = PROBE_VERDICT_PHASE;
+        bbr.judge_probe();
+        assert_eq!((bbr.probe_streak, bbr.cycle_index), (0, PROBE_VERDICT_PHASE));
+        bbr.cycle_index = 0;
+        assert_eq!(bbr.cycle_gain(), PROBE_CYCLE[0]);
+
+        bbr.queued_probes = 0;
+        bbr.judge_probe();
+        assert_eq!((bbr.probe_streak, bbr.cycle_index), (1, 0));
+        assert_eq!(bbr.cycle_gain(), PROBE_CYCLE[0] + PROBE_STREAK_STEP);
+    }
+
+    #[test]
+    fn excess_probe_loss_ends_a_paid_probe_streak_and_is_settled_at_the_next_cycle() {
+        let mut bbr = probing_bbr();
+        bbr.cycle_index = PROBE_VERDICT_PHASE - 1;
+        bbr.probe_total = PROBE_MIN_PACKETS;
+        bbr.probe_lost = PROBE_MIN_PACKETS;
+        bbr.advance_cycle(1_000);
+        assert_eq!((bbr.cycle_index, bbr.probe_streak), (PROBE_VERDICT_PHASE, 0));
+        while bbr.cycle_index != 0 {
+            bbr.advance_cycle(2_000);
+        }
+        assert_eq!((bbr.probe_total, bbr.probe_lost), (0, 0));
+        assert_eq!(bbr.gentle_probes, GENTLE_PROBES);
+        assert_eq!(bbr.cycle_gain(), GENTLE_PROBE_GAIN);
+        assert_eq!(bbr.probe_base_gain, GENTLE_PROBE_GAIN);
+    }
+
+    #[test]
+    fn paid_probe_restart_runs_the_cycle_start_bookkeeping() {
+        let mut bbr = probing_bbr();
+        bbr.cycle_index = PROBE_VERDICT_PHASE - 1;
+        bbr.gentle_probes = 0;
+        bbr.queued_probes = 0;
+        bbr.advance_cycle(1_000);
+        assert_eq!((bbr.cycle_index, bbr.probe_streak), (0, 1));
+        assert_eq!(bbr.probe_base_bw, bbr.btl_bw);
+        assert_eq!(bbr.probe_base_gain, PROBE_CYCLE[0] + PROBE_STREAK_STEP);
     }
 }
