@@ -87,6 +87,25 @@ describe('buildListIndentDecorations', () => {
     expect(ed.state.doc.textContent).toBe(text);
   });
 
+  it('aligns indented continuation lines with the list gutter without adding another marker', () => {
+    const nested = ['  （1）初稿', '  （2)复核', '\t附注', '　补充'];
+    const lines = ['1、交付清单', ...nested, '无需缩进', '2、验收'];
+    const ed = makeEditor(lines);
+    const rows = Array.from(ed.view.dom.querySelectorAll('.composer-list-fallback-unindented'));
+    expect(rows.map(row => row.textContent)).toEqual([...nested, '无需缩进']);
+    const indented = rows.filter(row => row.classList.contains('composer-list-prefix-indent'));
+    expect(indented.map(row => row.textContent)).toEqual(nested);
+    expect(ed.view.dom.querySelectorAll('[data-composer-list-prefix-length]')).toHaveLength(2);
+    expect(ed.state.doc.textContent).toBe(lines.join(''));
+  });
+
+  it('keeps the original indent in a quote-only fallback without a list gutter', () => {
+    const ed = makeEditor(['> 甲、乙', '  说明']);
+    const row = ed.view.dom.querySelector('.composer-list-quote-container .composer-list-fallback-unindented');
+    expect(row?.textContent).toBe('  说明');
+    expect(row?.classList.contains('composer-list-prefix-indent')).toBe(false);
+  });
+
   it('builds paired hanging-indent variables without embedding user text', () => {
     const latinStyle = listPrefixIndentStyle('2. ');
     expect(latinStyle).toContain('--composer-list-hang:1.8ch;');
