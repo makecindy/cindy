@@ -16510,4 +16510,281 @@ describe('composerDraftSyncBridge', () => {
       }
     },
   );
+
+  it.each([
+    {
+      label: 'legacy-later-gesture',
+      replayGestureOffset: -200,
+      legacyGestureOffset: -100,
+      expectedWinnerText: 'equal-watermark legacy body',
+      expectedWinnerGestureOffset: -100,
+    },
+    {
+      label: 'replay-later-gesture',
+      replayGestureOffset: -100,
+      legacyGestureOffset: -200,
+      expectedWinnerText: 'equal-watermark replay body',
+      expectedWinnerGestureOffset: -100,
+    },
+  ] as const)(
+    'breaks equal-watermark local recovery ties by effective edit time in restore and attachment reconciliation: $label',
+    async ({
+      label,
+      replayGestureOffset,
+      legacyGestureOffset,
+      expectedWinnerText,
+      expectedWinnerGestureOffset,
+    }) => {
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      setDataOwnerGeneration(ownerId, 1);
+
+      const sessionKey = `equal-watermark-tie-${label}`;
+      const key = `${ownerPrefix}${sessionKey}`;
+      const now = Date.now();
+      const syntheticUpdatedAt = now + 60_000;
+      const replayGestureAt = now + replayGestureOffset;
+      const legacyGestureAt = now + legacyGestureOffset;
+      const expectedGestureAt = now + expectedWinnerGestureOffset;
+      const replayDoc = plainTextToComposerDocument('equal-watermark replay body');
+      const legacyDoc = plainTextToComposerDocument('equal-watermark legacy body');
+      const attachment = {
+        id: 'att-tie-1',
+        name: 'tie.txt',
+        mimeType: 'text/plain',
+        size: 16,
+        ext: '.txt',
+        category: 'file' as const,
+        addedAt: now - 500,
+      };
+
+      expect(writePersistedLocalComposerDraftReplay(ownerPrefix, key, {
+        v: 1,
+        text: replayDoc,
+        updatedAt: syntheticUpdatedAt,
+        gestureAt: replayGestureAt,
+        missingHostHandler: true,
+      })).toBe(true);
+      expect(writePersistedComposerDraft(key, legacyDoc, syntheticUpdatedAt, true, {
+        gestureAt: legacyGestureAt,
+      })).toBe(true);
+
+      const hostState: { draft: ComposerDraftRecord } = {
+        draft: {
+          sessionKey,
+          text: '',
+          attachments: [attachment],
+          revision: 1,
+          updatedAt: now - 500,
+        },
+      };
+      let listMode: 'missing-handler' | 'attachment-only' = 'missing-handler';
+      localList.mockImplementation(async () => {
+        if (listMode === 'missing-handler') {
+          throw new Error("No handler registered for 'composer-draft:list'");
+        }
+        return {
+          revision: hostState.draft.revision,
+          drafts: [hostState.draft],
+          clearedBySessionKey: {},
+        };
+      });
+      localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+        if (mutation.op === 'importLegacy') {
+          throw new Error("No handler registered for 'composer-draft:mutate'");
+        }
+        if (mutation.op === 'setText' && mutation.sessionKey === sessionKey) {
+          hostState.draft = {
+            ...hostState.draft,
+            text: mutation.text,
+            richDoc: mutation.richDoc ?? undefined,
+            richDocText: mutation.text,
+            revision: hostState.draft.revision + 1,
+            updatedAt: mutation.updatedAt ?? now,
+          };
+          return { applied: true, revision: hostState.draft.revision, draft: hostState.draft };
+        }
+        return { applied: true, revision: hostState.draft.revision, draft: hostState.draft };
+      });
+
+      const bridge = createBridge({
+        isKnownLocalSession: (sid) => sid === sessionKey,
+        resolveRemoteSessionDeviceId: () => null,
+      });
+      try {
+        await bridge.hydrateOwner(ownerId, ownerPrefix);
+        expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe(expectedWinnerText);
+
+        listMode = 'attachment-only';
+        localMutate.mockClear();
+        setDataOwnerGeneration(ownerId, 2);
+        await vi.waitFor(() => {
+          expect(localMutate).toHaveBeenCalledWith(
+            expect.objectContaining({
+              op: 'setText',
+              sessionKey,
+              text: expectedWinnerText,
+              updatedAt: expectedGestureAt,
+            }),
+            expect.anything(),
+          );
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+      } finally {
+        bridge.resetForTest();
+      }
+
+      expect(hostState.draft.text).toBe(expectedWinnerText);
+      expect(hostState.draft.updatedAt).toBe(expectedGestureAt);
+      expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe(expectedWinnerText);
+      expect(readPersistedComposerDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey)).toEqual([]);
+      expect(readMissingHostDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey)).toEqual([]);
+    },
+  );
+
+  it.each([
+    {
+      label: 'missing-handler-after-empty-ack',
+      stageBeforePush: true,
+      importError: "No handler registered for 'composer-draft:mutate'",
+    },
+    {
+      label: 'transient-error-after-empty-ack',
+      stageBeforePush: true,
+      importError: 'temporary legacy import failure',
+    },
+    {
+      label: 'direct-push-empty-ack-without-staging',
+      stageBeforePush: false,
+      importError: 'temporary legacy import failure',
+    },
+  ] as const)(
+    'honors confirmed empty edits completed while a local legacy import is still in flight: $label',
+    async ({ label, stageBeforePush, importError }) => {
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      setDataOwnerGeneration(ownerId, 1);
+
+      const sessionKey = `inflight-legacy-empty-ack-${label}`;
+      const key = `${ownerPrefix}${sessionKey}`;
+      const now = Date.now();
+      const legacyDoc = plainTextToComposerDocument('stale legacy recovery');
+      const emptyDoc: JSONContent = { type: 'doc', content: [] };
+
+      expect(writePersistedComposerDraft(key, legacyDoc, now - 1_000)).toBe(true);
+
+      const hostState: { revision: number; draft: ComposerDraftRecord | null } = {
+        revision: 0,
+        draft: null,
+      };
+      localList.mockImplementation(async () => ({
+        revision: hostState.revision,
+        drafts: hostState.draft ? [hostState.draft] : [],
+        clearedBySessionKey: {},
+      }));
+
+      const importControl: {
+        started: boolean;
+        reject?: (err: Error) => void;
+      } = { started: false };
+      localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+        if (mutation.op === 'importLegacy') {
+          importControl.started = true;
+          return new Promise<ComposerDraftMutateResult>((_resolve, reject) => {
+            importControl.reject = reject;
+          });
+        }
+        if (mutation.op === 'setText' && mutation.sessionKey === sessionKey) {
+          hostState.revision += 1;
+          if (mutation.text.trim().length === 0) {
+            hostState.draft = null;
+            return { applied: true, revision: hostState.revision, draft: null };
+          }
+          hostState.draft = {
+            sessionKey,
+            text: mutation.text,
+            richDoc: mutation.richDoc ?? undefined,
+            richDocText: mutation.text,
+            attachments: [],
+            revision: hostState.revision,
+            updatedAt: mutation.updatedAt ?? now,
+          };
+          return { applied: true, revision: hostState.revision, draft: hostState.draft };
+        }
+        return { applied: true, revision: hostState.revision, draft: hostState.draft };
+      });
+
+      let knownLocal = false;
+      const bridge = createBridge({
+        isKnownLocalSession: (sid) => sid === sessionKey && knownLocal,
+        resolveRemoteSessionDeviceId: () => null,
+      });
+      try {
+        await bridge.hydrateOwner(ownerId, ownerPrefix);
+        activeText.set(sessionKey, legacyDoc);
+
+        knownLocal = true;
+        bridge.resumeLegacyDrafts();
+        await vi.waitFor(() => {
+          expect(importControl.started).toBe(true);
+        });
+
+        activeText.set(sessionKey, emptyDoc);
+        if (stageBeforePush) {
+          bridge.stageLocalTextEdit(sessionKey, emptyDoc);
+        }
+        await bridge.pushText(sessionKey, emptyDoc);
+        expect(hostState.draft).toBeNull();
+
+        importControl.reject?.(new Error(importError));
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      } finally {
+        bridge.resetForTest();
+      }
+
+      expect(readPersistedComposerDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey)).toEqual([]);
+      expect(readMissingHostDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey)).toEqual([]);
+
+      activeText.clear();
+      localMutate.mockClear();
+      localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+        if (mutation.op === 'importLegacy') {
+          for (const entry of mutation.entries) {
+            if (entry.sessionKey === sessionKey && entry.text.trim().length > 0) {
+              hostState.revision += 1;
+              hostState.draft = {
+                sessionKey,
+                text: entry.text,
+                richDoc: entry.richDoc ?? undefined,
+                richDocText: entry.text,
+                attachments: [],
+                revision: hostState.revision,
+                updatedAt: entry.updatedAt ?? now,
+              };
+            }
+          }
+          return { applied: true, revision: hostState.revision, draft: hostState.draft };
+        }
+        return { applied: true, revision: hostState.revision, draft: hostState.draft };
+      });
+
+      const restartedBridge = createBridge({
+        isKnownLocalSession: (sid) => sid === sessionKey,
+        resolveRemoteSessionDeviceId: () => null,
+      });
+      try {
+        await restartedBridge.hydrateOwner(ownerId, ownerPrefix);
+      } finally {
+        restartedBridge.resetForTest();
+      }
+
+      expect(hostState.draft).toBeNull();
+      expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('');
+      expect(localMutate).not.toHaveBeenCalledWith(
+        expect.objectContaining({ op: 'importLegacy' }),
+        expect.anything(),
+      );
+    },
+  );
 });
