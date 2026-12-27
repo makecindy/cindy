@@ -36,7 +36,7 @@ describe('session Agent switch UI wiring', () => {
     const routeControls = source.slice(source.indexOf('const runControlAction = useCallback'),
       source.indexOf('const writeSessionAgentSwitchIntent = useCallback'));
     expect(routeControls).toMatch(/if \(opts\?\.protectModelSelection\) \{\s*releaseModelWrite = sessionPendingWrites\.track\(sessionId, Object\.keys\(optimisticPatch\)\);/);
-    expect(routeControls).toMatch(/finally \{\s*releaseModelWrite\?\.\(\);/);
+    expect(routeControls).toMatch(/finally \{\s*if \(releaseModelWrite\?\.\(\)\) \{/);
     for (const [picker, next] of [
       ['selectComposerModelRow', 'selectUnifiedComposerModel'],
       ['selectUnifiedComposerModel', 'selectComposerPluginEngine'],

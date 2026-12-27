@@ -158,6 +158,10 @@
   "renderer": {
     "sourcePeer": "{{name}} 之 Cindy 所致",
     "sourcePeerUnnamed": "Cindy 之讯一则",
+    "turnChanges": {
+      "title": "已改 {{count}} 卷",
+      "partial": "仅录可精确捕获之部分变更"
+    },
     "sourceLocalApp": "此机应用程序「{{name}}」所遣",
     "sourceLocalAppId": "应用 ID：{{id}}",
     "failedSamplingAttempt": "此答未竟，所言仅供参酌。",
@@ -378,6 +382,7 @@
     "saveImage": "存原图",
     "imageSaved": "图已存",
     "saveFailed": "图未存，请再试。",
+    "cachedOriginal": "今所见乃暂存之本，或非最新。",
     "originalUnavailable": "原图暂不可载",
     "retryOriginal": "再载原图",
     "loadingOriginal": "方载原图…",
@@ -425,6 +430,7 @@
     "targetModelWindowUnverified": "所易型号之窗口暂未能验，故未易。可于模型列中改择可用之型号，再续遣队列。",
     "acpModelNotOffered": "法器引擎未备所选型号。差事拥有者可试于输入框旁改择他型号，而后再试。若无可用之型号，请察引擎连接。",
     "workdirMissing": "此差事之工作目录已亡，此信未发。复原目录后再试，或另开新差事以续之。",
+    "workdirMissingStatus": "工作目录不存，未发",
     "credentialSwitchWait": "方候他 Codex 差事终了，终则自遣",
     "aborting": "方止，排队之讯仍留于此",
     "paused": "队列已暂止，排队之讯不自遣",

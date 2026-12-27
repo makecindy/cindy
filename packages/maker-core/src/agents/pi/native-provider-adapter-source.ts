@@ -112,7 +112,7 @@ async function registerCindyNativeProviderAdapters(pi: any, cacheRecovery?: any)
     requestRoute = undefined;
   }
   function responsesRoute(model: any) {
-    if (!CINDY_HOSTED && model?.api === 'openai-responses') {
+    if (model?.api === 'openai-responses') {
       return (requestRoute ??= new AbortController()).signal;
     }
   }

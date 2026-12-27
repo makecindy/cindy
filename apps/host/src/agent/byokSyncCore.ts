@@ -98,12 +98,15 @@ export function createHostByokCoordinator(options: HostByokCoordinatorOptions) {
         return projection.getDisplayProviders(onUnavailable);
       },
       readMedia(): HostByokMediaDirectory | null {
-        return closed ? null : projection.readMedia();
+        return closed ? null : projection.peekMedia();
+      },
+      awaitMedia(): Promise<HostByokMediaDirectory | null> {
+        return closed ? Promise.resolve(null) : projection.readMedia();
       },
       refreshMedia(): Promise<void> {
         return closed ? Promise.resolve() : projection.refreshMedia();
       },
-      async sync(_signal?: AbortSignal): Promise<boolean> {
+      async sync(_signal?: AbortSignal, _minimumIntervalMs = 0): Promise<boolean> {
         if (closed) throwIpcError('OWNER_CHANGED', 'Active account unavailable');
         const hold = heldReason();
         if (hold !== null) throw holdError(hold);
@@ -159,8 +162,8 @@ export function createHostByokCoordinator(options: HostByokCoordinatorOptions) {
     },
     captureOperationFence: captureFence,
     fetch: executor.fetch,
-    replace: (owner, connections, directory = connections.map((entry) => entry.provider), live, authoritative) => {
-      executor.replace?.(owner, connections, directory, live, authoritative);
+    replace: (owner, connections, directory = connections.map((entry) => entry.provider), live, authoritative, paused) => {
+      executor.replace?.(owner, connections, directory, live, authoritative, paused);
       providers = !closed && owner ? projectDisplayViews(directory, connections) : [];
       const mediaConnections = connections.filter((entry) => entry.provider.mediaModels?.length);
       media = !closed && owner && mediaConnections.length
@@ -198,15 +201,18 @@ export function createHostByokCoordinator(options: HostByokCoordinatorOptions) {
     readMedia(): HostByokMediaDirectory | null {
       return closed ? null : media;
     },
+    awaitMedia(): Promise<HostByokMediaDirectory | null> {
+      return Promise.resolve(closed ? null : media);
+    },
     async refreshMedia(): Promise<void> {
       if (closed || isHeld()) return;
       await syncEngine.sync(0).catch(() => false);
     },
-    async sync(signal?: AbortSignal): Promise<boolean> {
+    async sync(signal?: AbortSignal, minimumIntervalMs = 0): Promise<boolean> {
       if (closed) throwIpcError('OWNER_CHANGED', 'Active account unavailable');
       const hold = heldReason();
       if (hold !== null) throw holdError(hold);
-      const confirmed = await syncEngine.sync(0, signal);
+      const confirmed = await syncEngine.sync(minimumIntervalMs, signal);
       if (closed) throwIpcError('OWNER_CHANGED', 'Active account unavailable');
       return confirmed;
     },

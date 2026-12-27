@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { randomUUID } from 'node:crypto';
 import { transferableAbortController } from 'node:util';
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -234,6 +235,15 @@ function installSessionViewApi(local?: {
   return { invoke, listeners, enqueue, createSideChat, listSideChats };
 }
 
+function findReplyAfterComposerFocus(content: string) {
+  return waitFor(() => {
+    const composer = document.querySelector('[contenteditable="true"]');
+    expect(composer).not.toBeNull();
+    expect(document.activeElement).toBe(composer);
+    return screen.getByText(content);
+  }, { timeout: 4_000 });
+}
+
 it('keeps the real session composer writable and sends to the new home with an offline former copy first', async () => {
   const { invoke } = installSessionViewApi();
   formerCopyFirst();
@@ -260,7 +270,7 @@ it('keeps the real session composer writable and sends to the new home with an o
 
 it.each(['selection', '/side'])('opens a companion follow-up via %s while the main turn runs', async entry => {
   const row: Session = {
-    ...session('Companion chat'), id: entry === 'selection' ? 'companion-selection' : 'companion-command',
+    ...session('Companion chat'), id: `companion-${randomUUID()}`,
     providerId: 'fixture-provider', companion: { id: 'companion', role: 'canonical' },
   };
   const message = {
@@ -281,7 +291,7 @@ it.each(['selection', '/side'])('opens a companion follow-up via %s while the ma
       <CCAgentSessionView sessionIdProp={row.id} sessionSnapshotProp={row} navigationMode="route-owner" />
     </MemoryRouter></FeatureSidebarSlotProvider>
   </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>);
-  const reply = await screen.findByText(message.content);
+  const reply = await findReplyAfterComposerFocus(message.content);
   const user = userEvent.setup();
   if (entry === 'selection') {
     const rects = vi.spyOn(Range.prototype, 'getClientRects').mockReturnValue(
@@ -332,7 +342,7 @@ it.each(['selection', '/side'])('opens a companion follow-up via %s while the ma
 it.each(['selection', '/side'])('does not offer a side chat from a hidden companion main chat via %s', async entry => {
   h.botProfiles = [{ id: 'companion', name: 'Companion', enabled: true, status: 'active', hiddenAt: 123 } as BotProfile];
   const row: Session = {
-    ...session('Hidden companion chat'), id: entry === 'selection' ? 'hidden-companion-selection' : 'hidden-companion-command',
+    ...session('Hidden companion chat'), id: `hidden-companion-${randomUUID()}`,
     providerId: 'fixture-provider', companion: { id: 'companion', role: 'canonical' },
   };
   const message = {
@@ -355,7 +365,7 @@ it.each(['selection', '/side'])('does not offer a side chat from a hidden compan
         <CCAgentSessionView sessionIdProp={row.id} sessionSnapshotProp={row} navigationMode="route-owner" />
       </MemoryRouter></FeatureSidebarSlotProvider>
     </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>);
-    const reply = await screen.findByText(message.content);
+    const reply = await findReplyAfterComposerFocus(message.content);
     const user = userEvent.setup();
     if (entry === 'selection') {
       const rects = vi.spyOn(Range.prototype, 'getClientRects').mockReturnValue(
@@ -517,6 +527,82 @@ it('requests a model group switch only after automatic retries end', async () =>
     expect(view.getByText(/2099/)).toBeTruthy();
     expect(switchOffer).toHaveBeenCalledExactlyOnceWith({ sessionId: row.id });
   } finally {
+    cleanup();
+    makerChatStore.purgeSession(row.id);
+    makerChatStore.__teardownGlobalListeners();
+  }
+});
+
+it('prefers persisted ACP usageResetAt over relative text when reopening an active quota error', async () => {
+  const errorAt = Date.UTC(2030, 0, 2, 12, 0);
+  const reopenAt = Date.UTC(2030, 0, 2, 12, 15);
+  const structuredResetAt = Date.UTC(2030, 0, 2, 14, 0);
+  const driftedResetAt = reopenAt + 3_600_000;
+  const message = 'Individual quota reached. Try again in 1h';
+  const persistId = 'persisted-acp-quota';
+  const acpProviderId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+  const row: Session = { ...session('Reopened ACP quota'), id: 'reopened-acp-quota', source: 'desktop', workspaceKind: 'dialogue', workingDir: null, providerId: 'openai' };
+  const savedError = {
+    id: 'stored-acp-quota',
+    sessionId: row.id,
+    clientId: persistId,
+    role: 'error',
+    content: { message, reason: 'acp-usage-limit', providerId: acpProviderId, usageResetAt: structuredResetAt },
+    createdAt: new Date(errorAt).toISOString(),
+  };
+  installSessionViewApi({ platform: 'win32', row, detail: Promise.resolve(row), message: savedError as never });
+  const unsubscribe = () => () => {};
+  const projections = new Set<(projection: AgentInputProjection) => void>();
+  const failedProjection: AgentInputProjection = {
+    ...await window.electronAPI.maker.input.getProjection(row.id),
+    error: message,
+    errorReason: 'acp-usage-limit',
+    errorInstanceId: 'acp-quota-instance',
+    errorPersistId: persistId,
+    errorRetryText: 'hello',
+  };
+  Object.assign(window.electronAPI, { hostClientMode: true });
+  Object.assign(window.electronAPI.modelGroups, { switchOffer: vi.fn(async () => null) });
+  Object.assign(window.electronAPI.maker, {
+    onEvent: unsubscribe,
+    onInputProjection: (listener: (projection: AgentInputProjection) => void) => {
+      projections.add(listener);
+      return () => projections.delete(listener);
+    },
+    onStatusChanged: unsubscribe,
+    persistTurnErrorDeferred: vi.fn(async () => undefined),
+    input: {
+      ...window.electronAPI.maker.input,
+      getProjection: async () => failedProjection,
+    },
+  });
+  Object.assign(window.electronAPI.localDb, { onMessagesDeleted: unsubscribe, onSessionErrorPersisted: unsubscribe });
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(reopenAt);
+  makerChatStore.__teardownGlobalListeners();
+  makerChatStore.initGlobalListeners();
+  try {
+    await i18n.changeLanguage('zh-CN');
+    const view = render(<ConfirmDialogProvider><WorktreeProvider><PrRefsProvider><Tooltip.Provider>
+      <FeatureSidebarSlotProvider isCollapsed={false}><MemoryRouter initialEntries={[`/cc-agent/${row.id}`]}>
+        <CCAgentSessionView sessionIdProp={row.id} sessionSnapshotProp={row} navigationMode="route-owner" />
+      </MemoryRouter></FeatureSidebarSlotProvider>
+    </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>);
+    const expected = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(structuredResetAt);
+    const drifted = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(driftedResetAt);
+    await waitFor(() => expect(makerChatStore.getSnapshot(row.id).messages.some(item => item.clientId === persistId)).toBe(true));
+    act(() => { for (const notify of projections) notify(failedProjection); });
+    const notice = await waitFor(() => {
+      const banner = Array.from(document.querySelectorAll('[data-notice-tone="error"]'))
+        .find(el => el.getAttribute('data-testid') !== 'error-message-card');
+      expect(banner?.textContent).toMatch(/2030/);
+      return banner!;
+    });
+    expect(notice.textContent).toContain(expected);
+    expect(notice.textContent).not.toContain(drifted);
+    expect(notice.textContent).not.toContain('OpenAI');
+  } finally {
+    vi.useRealTimers();
     cleanup();
     makerChatStore.purgeSession(row.id);
     makerChatStore.__teardownGlobalListeners();

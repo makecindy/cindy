@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { activeOwnerScopeKey, commitVolatileAppSession, getActiveDataOwnerPushStamp } from '../../appSessionState.js';
 import { setNewMakerDraftCache, type NewMakerDraftSnapshot } from '../../maker-host/newMakerDefaultsCache.js';
+import { pickPluginEngineRoute } from '../executor.js';
 import { createSessionImportRuntimeCore, readsHostImportHistory } from '../sessionImportRuntimeCore.js';
 import type { ImportJobView } from '../types.js';
 
@@ -19,7 +20,7 @@ beforeEach(() => {
 function fixture() {
   const preferred = vi.fn(async () => ({ model: 'preferred', providerId: 'selected' }));
   const fallback = vi.fn(async () => ({ model: 'fallback', providerId: null }));
-  const listPluginEngineViews = vi.fn(() => []);
+  const listPluginEngineViews = vi.fn(async () => []);
   const codex = { source: 'local' };
   const media = { source: 'media' };
   const sendProgress = vi.fn();
@@ -30,6 +31,7 @@ function fixture() {
     appPath: name => name === 'userData' ? '/profile' : null,
     dialogues: () => ['/workspace'],
     readsHostHistory: () => true,
+    allocateDialogueWorkspace: async (sessionId) => `/workspace/${sessionId}`,
   });
   return { runtime, preferred, fallback, listPluginEngineViews, codex, media, sendProgress, sessionCreated };
 }
@@ -45,6 +47,36 @@ it('resolves plugin routes first only for non-native imports', async () => {
   expect(f.fallback).not.toHaveBeenCalled();
   expect(await f.runtime.resolveRoute('pi', undefined, pick)).toMatchObject({ agentKind: 'pi', model: 'fallback' });
   expect(pick).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  undefined,
+  { providerId: 'acp-plugin:demo:demo', modelId: 'extra', deviceId: 'peer' },
+])('skips plugin lookup without a source preference or local plugin draft (%j)', async selectedPluginEngine => {
+  setNewMakerDraftCache({
+    selectedPluginEngine, lastByVendor: {}, fastModeByModel: {}, effortByModel: {},
+  }, activeOwnerScopeKey());
+  const f = fixture();
+  expect(await f.runtime.resolveRoute(undefined, undefined, pickPluginEngineRoute)).toMatchObject({
+    agentKind: 'cc', model: 'fallback',
+  });
+  expect(f.listPluginEngineViews).not.toHaveBeenCalled();
+});
+
+it('waits for the selected local plugin model before picking an import route', async () => {
+  const selectedPluginEngine = { providerId: 'acp-plugin:demo:demo', modelId: 'extra' };
+  setNewMakerDraftCache({
+    selectedPluginEngine, lastByVendor: {}, fastModeByModel: {}, effortByModel: {},
+  }, activeOwnerScopeKey());
+  const f = fixture();
+  const views = Promise.withResolvers<never[]>();
+  f.listPluginEngineViews.mockReturnValueOnce(views.promise);
+  const pick = vi.fn(() => null);
+  const pending = f.runtime.resolveRoute(undefined, undefined, pick);
+  views.resolve([]);
+  await pending;
+  expect(pick).toHaveBeenCalledWith(undefined, selectedPluginEngine, []);
+  expect(f.listPluginEngineViews).toHaveBeenCalledWith(selectedPluginEngine.providerId, 'extra');
 });
 
 it('uses the selected local route and preserves effort when providers fall back', async () => {

@@ -305,7 +305,7 @@ export class ProjectAutomationLoader {
     }
     const read = await this.readProjectAutomationsFromDisk(workingDir);
     if (options.keepUnreadable && read.kind !== 'loaded' && read.kind !== 'missing') {
-      const err = new Error(`project automations unreadable (${read.kind}); left as it is`);
+      const err = new Error(`Project schedules could not be read (${read.kind}). This change was not saved, and the existing file was left unchanged.`);
       (err as { code?: string }).code = 'PRECONDITION_FAILED';
       throw err;
     }
@@ -794,11 +794,12 @@ function sameWorkingDir(a: string | undefined, b: string): boolean {
 }
 
 async function physicalWorkingDir(workingDir: string, preserveCase = false): Promise<string> {
+  const resolved = path.resolve(workingDir);
   let physical: string;
   try {
-    physical = await fs.realpath(workingDir);
+    physical = await fs.realpath(resolved);
   } catch {
-    physical = path.resolve(workingDir);
+    physical = resolved;
   }
   const normalized = normalizeWorkingDirForStorage(physical) ?? physical;
   return process.platform === 'win32' && !preserveCase ? normalized.toLowerCase() : normalized;

@@ -561,6 +561,7 @@ function formatSessionAmounts(amounts: RegionalMoney[] | undefined, fallback: Re
 function toQuotaHoverCardSessionUsage(
   sessionUsage: SessionUsageMoney,
   sessionTokens: number | null,
+  cacheHitRateText: string | null,
 ): QuotaHoverCardSessionUsage | null {
   const { actualMoney, estimatedValueMoney, totalMoney } = sessionUsage;
   if (
@@ -572,6 +573,7 @@ function toQuotaHoverCardSessionUsage(
 
   return {
     costText: totalMoney?.amount ? formatTurnCostMoney(totalMoney) : null,
+    cacheHitRateText,
     tokensText: hasPositiveSessionTokens(sessionTokens)
       ? formatCompactTokens(Math.floor(sessionTokens!))
       : null,
@@ -1114,7 +1116,7 @@ export function TodaySpendChip({
   const isClaudeFamilySelection = vendorKey === 'cc' && /^(?:opus|sonnet|haiku|fable)$/i.test(
     stripContextWindowSuffix(modelId?.trim() ?? ''),
   );
-  const { routingInfo, switchNotice, consumptionSummary, sessionTokenTotal } = useSessionQuotaInsights({
+  const { routingInfo, switchNotice, consumptionSummary, sessionTokenTotal, sessionCacheHitRateText } = useSessionQuotaInsights({
     sessionId,
     enabled: quotaPopoverOpen,
     routingContext: effectiveRoutingContext,
@@ -1129,7 +1131,7 @@ export function TodaySpendChip({
     sessionUsage,
     sessionTokens,
   });
-  const quotaCardSessionUsage = toQuotaHoverCardSessionUsage(sessionUsage, sessionTokenTotal);
+  const quotaCardSessionUsage = toQuotaHoverCardSessionUsage(sessionUsage, sessionTokenTotal, sessionCacheHitRateText);
   const capacityProviderId =
     providerId ??
     (usesCodexQuotaForm

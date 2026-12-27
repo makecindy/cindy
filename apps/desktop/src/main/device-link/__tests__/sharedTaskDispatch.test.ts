@@ -236,6 +236,47 @@ describe('sharedTask dispatch scope', () => {
     expect(() => assertSharedTaskInvoke(capture(), { channel: 'maker:resolve-interaction', args })).toThrow('PERMISSION_DENIED');
     expect(() => assertSharedTaskInteractionResolveCurrent(capture(), args)).toThrow('PERMISSION_DENIED');
   });
+  describe('folder-scoped file edit grants', () => {
+    const editGrant = (...rules: Record<string, unknown>[]) => ({ type: 'addRules', behavior: 'allow', destination: 'session', rules });
+    const folder = { toolName: 'Edit', ruleContent: '//repo/app/\\[id\\]/**' };
+    const resolves = (toolName: string, suggestions: unknown[], permissionUpdates: unknown[]) => {
+      setSharedTaskInteractionReader(() => ({ sessionId: 'task', kind: 'permission', toolName, suggestions }));
+      const args = ['permission-1', { kind: 'permission', behavior: 'allow', permissionUpdates }];
+      return [
+        () => assertSharedTaskInvoke(capture(), { channel: 'maker:resolve-interaction', args }),
+        () => assertSharedTaskInteractionResolveCurrent(capture(), args),
+      ];
+    };
+
+    it.each(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'])('accepts the host-provided folder grant for %s', (toolName) => {
+      const update = editGrant(folder, { toolName: 'Edit', ruleContent: '//real/app/**' });
+      for (const resolve of resolves(toolName, [update], [update])) expect(resolve).not.toThrow();
+    });
+
+    it.each([
+      ['a wider folder', editGrant({ toolName: 'Edit', ruleContent: '//repo/**' })],
+      ['an extra folder', editGrant(folder, { toolName: 'Edit', ruleContent: '//other/**' })],
+      ['every file', editGrant({ toolName: 'Edit' })],
+      ['a permission mode', { type: 'setMode', mode: 'acceptEdits', destination: 'session' }],
+    ])('rejects a guest who replaces the host grant with %s', (_label, update) => {
+      for (const resolve of resolves('Write', [editGrant(folder)], [update])) expect(resolve).toThrow('PERMISSION_DENIED');
+      for (const resolve of resolves('Write', [], [editGrant(folder)])) expect(resolve).toThrow('PERMISSION_DENIED');
+    });
+
+    it.each([
+      ['no folder', 'Write', editGrant({ toolName: 'Edit' })],
+      ['every folder', 'Write', editGrant({ toolName: 'Edit', ruleContent: '//**' })],
+      ['a wildcard folder', 'Write', editGrant({ toolName: 'Edit', ruleContent: '//repo/*/**' })],
+      ['a relative folder', 'Write', editGrant({ toolName: 'Edit', ruleContent: '/repo/**' })],
+      ['another tool in the same grant', 'Write', editGrant(folder, { toolName: 'Bash' })],
+      ['a saved setting', 'Write', { ...editGrant(folder), destination: 'userSettings' }],
+      ['a command request', 'Bash', editGrant(folder)],
+      ['a read request', 'Read', editGrant(folder)],
+      ['a plugin tool request', 'mcp__files__Write', editGrant(folder)],
+    ])('rejects %s even when suggested', (_label, toolName, update) => {
+      for (const resolve of resolves(toolName, [update], [update])) expect(resolve).toThrow('PERMISSION_DENIED');
+    });
+  });
   it('rejects a request that disappeared before consumption', () => {
     let active = true;
     setSharedTaskInteractionReader(() => active

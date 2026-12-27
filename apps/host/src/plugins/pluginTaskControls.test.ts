@@ -6,7 +6,11 @@ import { fileURLToPath } from 'node:url';
 import test, { type TestContext } from 'node:test';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
-import { buildRegistry, type Catalog, type CatalogModel, type Provider } from '@cindy/model-providers';
+import { buildRegistry, type Catalog, type CatalogModel, type Provider, type ProviderView } from '@cindy/model-providers';
+import {
+  clearModelVisibilityMirror,
+  setModelVisibilityMirror,
+} from '../../../desktop/src/main/maker-host/model-visibility-mirror.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from '../../../desktop/src/main/localDb/archiveBusyGuard.js';
@@ -69,6 +73,7 @@ async function fixture(t: TestContext, opts: {
   window?: HostPluginTaskWindow;
   busy?: Set<string>;
   pending?: Set<string>;
+  views?: ProviderView[];
 } = {}) {
   const cleanup = lifoCleanup(t);
   const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-task-controls-')));
@@ -141,7 +146,7 @@ async function fixture(t: TestContext, opts: {
       warn() {},
     },
     taskWindow: () => opts.window,
-    modelRouteSources: () => ({ localViews: async () => catalogViews(), localAgents: () => ['claude-code', 'codex'] }),
+    modelRouteSources: () => ({ localViews: async () => opts.views ?? catalogViews(), localAgents: () => ['claude-code', 'codex'] }),
     ownerRoot: () => profile,
     getGhost: id => ghosts.get(id) ?? null,
     availableGhosts: () => [...ghosts.values()],
@@ -244,6 +249,73 @@ test('models lists only the local routes this Host can run, in the Desktop optio
   });
   assert.equal(models[2]!.route.effort, '', 'a default effort the model does not offer is dropped');
   assert.equal(models[1]!.supportsFastMode, false);
+});
+
+test('models omits hidden models, honors visibility overrides, and skips providers with discovery failures', async t => {
+  clearModelVisibilityMirror();
+  t.after(() => clearModelVisibilityMirror());
+  const model = (id: string, extra: Partial<CatalogModel> = {}): CatalogModel => ({
+    id, name: id, contextWindow: 200_000, efforts: ['low', 'medium', 'high'], defaultEffort: 'medium', ...extra,
+  });
+  const healthy: Provider = {
+    id: 'xd',
+    name: 'Cindy AI',
+    source: 'builtin',
+    agents: ['claude-code', 'codex'],
+    auth: { method: 'apiKey' },
+    routing: {
+      'claude-code': { wireProtocol: 'anthropic-messages', authStrategy: 'api_key' } as never,
+      codex: { wireProtocol: 'openai-responses', authStrategy: 'api_key' } as never,
+    },
+    models: {
+      'claude-code': [
+        model('claude-sonnet-4-6'),
+        model('claude-opus-4-6'),
+        model('claude-opus-4-5', { defaultEnabled: false }),
+        model('claude-haiku-4-5', { defaultEnabled: false }),
+      ],
+      codex: [model('gpt-5.4')],
+    },
+  };
+  const failed: Provider = {
+    id: 'openai',
+    name: 'OpenAI',
+    source: 'builtin',
+    agents: ['codex'],
+    auth: { method: 'apiKey' },
+    routing: {
+      codex: { wireProtocol: 'openai-responses', authStrategy: 'api_key' } as never,
+    },
+    models: {
+      codex: [model('gpt-5.4')],
+    },
+  };
+  const views = buildRegistry(
+    { providers: [healthy, failed] } as Catalog,
+    { xd: true, openai: true },
+    { openai: { kind: 'unauthorized', at: '2026-12-22T00:00:00.000Z' } },
+    { disabledModels: {}, disabledProviders: {} },
+  );
+  const f = await fixture(t, { views });
+
+  const beforeMirror = data<{ models: Array<{ id: string }> }>(await f.send({ kind: 'models' }));
+  assert.deepEqual(beforeMirror.models.map(option => option.id), [
+    JSON.stringify(['claude', 'xd', 'claude-sonnet-4-6']),
+    JSON.stringify(['claude', 'xd', 'claude-opus-4-6']),
+    JSON.stringify(['codex', 'xd', 'gpt-5.4']),
+  ]);
+
+  setModelVisibilityMirror({
+    'claude-code:xd:claude-opus-4-6': false,
+    'claude-code:xd:claude-haiku-4-5': true,
+    'codex:openai:gpt-5.4': true,
+  }, { fallback: true });
+  const afterMirror = data<{ models: Array<{ id: string }> }>(await f.send({ kind: 'models' }));
+  assert.deepEqual(afterMirror.models.map(option => option.id), [
+    JSON.stringify(['claude', 'xd', 'claude-sonnet-4-6']),
+    JSON.stringify(['claude', 'xd', 'claude-haiku-4-5']),
+    JSON.stringify(['codex', 'xd', 'gpt-5.4']),
+  ]);
 });
 
 test('setModel moves an owned local task to another local route through session control', async t => {

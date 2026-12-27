@@ -190,4 +190,67 @@ describe('GNOME Wayland DisplayConfig modes', () => {
       },
     });
   });
+
+  it('restores the original scale and layout when the temporary switch helper fails after applying the mode', async () => {
+    const initialModes = JSON.stringify([
+      {
+        modeId: '2560x1600@60.000',
+        width: 1280,
+        height: 800,
+        refreshRate: 60,
+        current: true,
+        native: true,
+        scale: 2,
+        layout: [
+          { connector: 'eDP-2', x: 0, y: 0, scale: 2 },
+          { connector: 'HDMI-2', x: 1280, y: 500, scale: 2 },
+        ],
+      },
+      { modeId: '1920x1200@60.000', width: 1920, height: 1200, refreshRate: 60, current: false, native: false },
+    ]);
+    const afterSwitchModes = JSON.stringify([
+      { modeId: '2560x1600@60.000', width: 2560, height: 1600, refreshRate: 60, current: false, native: true },
+      {
+        modeId: '1920x1200@60.000',
+        width: 1920,
+        height: 1200,
+        refreshRate: 60,
+        current: true,
+        native: false,
+        scale: 1,
+        layout: [
+          { connector: 'eDP-2', x: 0, y: 0, scale: 1 },
+          { connector: 'HDMI-2', x: 1920, y: 500, scale: 2 },
+        ],
+      },
+    ]);
+    const [orig, mid] = parseGnomeModeEntries('eDP-2', initialModes);
+
+    h.exec.mockResolvedValueOnce({ stdout: initialModes });
+    h.exec.mockRejectedValueOnce(new Error('helper response lost after applying mode'));
+    await expect(
+      setGnomeDisplayMode('gnome:eDP-2', mid.id, () => {}, { temporary: true }),
+    ).rejects.toThrow();
+
+    h.exec.mockResolvedValueOnce({ stdout: afterSwitchModes }).mockResolvedValueOnce({ stdout: 'ok\n' });
+    await setGnomeDisplayMode('gnome:eDP-2', orig.id, () => {}, { restoringOriginal: true });
+
+    const lastArgs = h.exec.mock.calls.at(-1)?.[1] as string[];
+    expect(lastArgs.slice(0, 6)).toEqual([
+      '-I',
+      '-u',
+      path.join('/app', 'native', 'remote-desktop', 'linux-gnome-display.py'),
+      '--set-mode',
+      'eDP-2',
+      '2560x1600@60.000',
+    ]);
+    expect(lastArgs[6]).toBe('--restore-layout');
+    expect(JSON.parse(lastArgs[7])).toEqual({
+      scale: 2,
+      positions: {
+        'eDP-2': [0, 0],
+        'HDMI-2': [1280, 500],
+      },
+    });
+  });
 });

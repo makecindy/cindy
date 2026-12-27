@@ -52,10 +52,16 @@ function slotFor(base: string, subject: string): string {
 const lastUdpServer = new Map<string, string>();
 const lastRelayMode = new Map<string, unknown>();
 const lastNoUdpInfoAt = new Map<string, number>();
+const linkedShareRoots = new Map<string, string>();
 const scopedInfoInFlight = new Map<string, Promise<void>>();
 const SCOPED_NO_UDP_CACHE_TTL_MS = 60_000;
+function noteLinkedShareFeature(base: string, rootPublicKey: string, info: unknown): void {
+  const features = info && typeof info === 'object' ? (info as { features?: unknown }).features : null;
+  if (Array.isArray(features) && features.includes('linked-provider-shares-v1')) linkedShareRoots.set(base, rootPublicKey);
+  else linkedShareRoots.delete(base);
+}
 export function resetAgentNetNodeRelayCacheForTest(): void {
-  lastUdpServer.clear(); lastRelayMode.clear(); lastNoUdpInfoAt.clear(); scopedInfoInFlight.clear();
+  lastUdpServer.clear(); lastRelayMode.clear(); lastNoUdpInfoAt.clear(); linkedShareRoots.clear(); scopedInfoInFlight.clear();
 }
 type DelegationApprover = ReturnType<typeof createDelegationApprover>;
 type RelayClosed = AgentNetSocketOptions['onRelayClosed'];
@@ -243,6 +249,7 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
     members?.noteDirectory(cache.devices.filter((view) => view?.certificate?.deviceId).map((view) => ({ deviceId: view.certificate.deviceId, online: false })));
     let primaryStun: string | null = null;
     let primaryMode: unknown;
+    let primaryInfo: unknown = null;
     let relayUdpServer: string | undefined;
     let answered = false;
     try {
@@ -251,12 +258,14 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
       const info: unknown = response.ok ? await response.json() : null;
       const server = response.ok ? agentNetStunServer(api.base, info) : null;
       answered = response.ok;
+      if (answered) primaryInfo = info;
       if (answered && info && typeof info === 'object') primaryMode = (info as { mode?: unknown }).mode;
       if (answered) lastRelayMode.set(api.base, primaryMode);
       if (server) { primaryStun = server; relayUdpServer = server; lastUdpServer.set(api.base, server); }
       else if (answered) lastUdpServer.delete(api.base);
     } catch { }
     assertLatest();
+    if (answered && !api.delegation) noteLinkedShareFeature(api.base, api.rootPublicKey, primaryInfo);
     const remembered = answered ? undefined : lastUdpServer.get(api.base);
     if (remembered) { primaryStun = remembered; relayUdpServer = remembered; }
     if (listing) { await listing; assertLatest(); }
@@ -547,12 +556,16 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
       return () => { delegationListeners.delete(listener); };
     },
     refreshDirectory(): void { socket?.refreshDirectory?.(); },
+    supportsLinkedProviderShares(base: string, rootPublicKey: string): boolean {
+      if (!active() || !base || !rootPublicKey) return false;
+      return linkedShareRoots.get(stripTrailingSlashes(base.trim())) === rootPublicKey;
+    },
     openScopedSocket,
   };
 }
 export type AgentNetNode = ReturnType<typeof createAgentNetNode>;
 export type AgentNetNodeSharingView = Pick<AgentNetNode, 'active' | 'currentMember' | 'scopedPeerTarget' | 'certificateFor'
-  | 'relayConnected' | 'onDelegationsChange' | 'refreshDirectory' | 'openScopedSocket'>;
+  | 'relayConnected' | 'onDelegationsChange' | 'refreshDirectory' | 'supportsLinkedProviderShares' | 'openScopedSocket'>;
 export function agentNetNodeSharingView(node: AgentNetNode): AgentNetNodeSharingView {
   return Object.freeze({
     active: () => node.active(),
@@ -562,6 +575,7 @@ export function agentNetNodeSharingView(node: AgentNetNode): AgentNetNodeSharing
     relayConnected: () => node.relayConnected(),
     onDelegationsChange: (listener: (socket: AgentNetAppSocket | null) => void) => node.onDelegationsChange(listener),
     refreshDirectory: () => node.refreshDirectory(),
+    supportsLinkedProviderShares: (base: string, rootPublicKey: string) => node.supportsLinkedProviderShares(base, rootPublicKey),
     openScopedSocket: (...args: Parameters<AgentNetNode['openScopedSocket']>) => node.openScopedSocket(...args),
   });
 }
