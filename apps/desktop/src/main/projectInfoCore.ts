@@ -20,7 +20,15 @@ import {
   removeRecentWorkdir,
 } from './localDb/ipc/recentWorkdirsCore.js';
 import { restoreLocalProjectVisibility } from './sidebarSettingsStoreCore.js';
-import { readProjectDirectoryIdentities, readProjectDirectories, setProjectDirectories } from './projectDirectoryStore.js';
+import { captureProjectRoot } from '@cindy/maker-core/at-resources';
+import {
+  forgetProjectRootIdentity,
+  hasStaleProjectRoot,
+  readProjectDirectoryIdentities,
+  readProjectDirectories,
+  refreshProjectRoot,
+  setProjectDirectories,
+} from './projectDirectoryStore.js';
 import {
   projectAliasComparisonKey,
   parseProjectDirectories,
@@ -508,12 +516,15 @@ async function writeProjectInfoCore(
       const previousDirectories = currentDirectories();
       const previousIdentities = directories && readProjectDirectoryIdentities(projectKey);
       const previouslyRegistered = body.create ? await hasRecentWorkdir(projectKey.slice(6)) : true;
+      const staleProjectRoot = body.create && previouslyRegistered && projectKey.startsWith('local:')
+        ? await hasStaleProjectRoot(projectKey.slice(6))
+        : false;
       if (authorizedProjectKey !== projectKey) {
         await authorizeProjectDirectoryChanges({
           projectKey,
           authorization,
           requested: [
-            ...(body.create && !previouslyRegistered
+            ...(body.create && (!previouslyRegistered || staleProjectRoot)
               ? [{ path: projectKey.slice(6), access: 'write' as const }]
               : []),
             ...(directories ?? []),
@@ -547,6 +558,8 @@ async function writeProjectInfoCore(
       const previousMuted = isProjectKeyMutedSync(projectKey);
       let nameWritten = false;
       let registrationCommitted = false;
+      let projectRootRefreshed = false;
+      let previousProjectRoot: Awaited<ReturnType<typeof refreshProjectRoot>> = null;
       let directoriesWritten = false;
       let iconWritten = false;
       let mutedWritten = false;
@@ -582,6 +595,14 @@ async function writeProjectInfoCore(
         }
         assertCurrent();
         if (body.create) {
+          if (staleProjectRoot) {
+            const refreshedIdentity = await captureProjectRoot(projectKey.slice(6)).catch(() => {
+              throwIpcError('INVALID_PARAMS', 'Could not register project directory');
+            });
+            assertCurrent();
+            previousProjectRoot = await refreshProjectRoot(refreshedIdentity, assertCurrent);
+            projectRootRefreshed = true;
+          }
           if (
             !(await upsertRecentWorkdir(
               projectKey.slice(6),
@@ -608,6 +629,11 @@ async function writeProjectInfoCore(
           if (registrationCommitted && !previouslyRegistered) {
             await removeRecentWorkdir(projectKey.slice(6), process.platform, ...dispatchGuard);
             registrationCommitted = false;
+          }
+          if (projectRootRefreshed) {
+            if (previousProjectRoot) await refreshProjectRoot(previousProjectRoot, assertCurrent);
+            else await forgetProjectRootIdentity(projectKey.slice(6), assertCurrent);
+            projectRootRefreshed = false;
           }
           if (directoriesWritten)
             await setProjectDirectories(projectKey, previousDirectories, assertCurrent, previousIdentities);

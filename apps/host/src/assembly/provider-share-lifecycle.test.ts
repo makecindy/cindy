@@ -337,7 +337,9 @@ test('a failed purge survives a restart, including saved relay scopes, and block
   const key = (value: string) => createHash('sha256').update(value).digest('hex').slice(0, 16);
   const home = path.join(f.directory, 'guest-homes', key(peer + '\0relay:via'));
   const sibling = path.join(f.directory, 'guest-homes', key(absent));
-  for (const dir of [home, sibling]) fs.mkdirSync(dir, { recursive: true });
+  const layouts = path.join(f.directory, 'workspace-layouts', key(peer + '\0relay:via'));
+  const siblingLayouts = path.join(f.directory, 'workspace-layouts', key(absent));
+  for (const dir of [home, sibling, layouts, siblingLayouts]) fs.mkdirSync(dir, { recursive: true });
   const purge = f.effects.purgeControllers;
   f.effects.purgeControllers = async (match, strict, check) => {
     await purge(match, strict, check);
@@ -361,6 +363,8 @@ test('a failed purge survives a restart, including saved relay scopes, and block
     restart.captureGuest(peer).assertCurrent();
     assert.equal(fs.existsSync(home), false);
     assert.equal(fs.existsSync(sibling), true);
+    assert.equal(fs.existsSync(layouts), false);
+    assert.equal(fs.existsSync(siblingLayouts), true);
     assert.equal(f.ledger().memberGenerationReady(f.identity, rejoined), true);
     assert.equal(f.ledger().memberGenerationReady(f.identity, joined), false);
   } finally { await restart.stop(); }

@@ -9,6 +9,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { FileBodyView } from '@/features/cc-agent/workdir-browse/FileBodyView';
 import { useFileContent } from '@/features/cc-agent/workdir-browse/hooks/useFileContent';
+import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
+import {
+  makeProjectDraftRightSidebarSessionId,
+  setDraftRightSidebarComposerKey,
+} from '@/features/cc-agent/newMakerDraftRightSidebar';
 import { clearDraft, getDraft } from '@/lib/composerDraftStore';
 import { SELECTION_CONTEXT_MENU_ADD_TO_CHAT_CHANNEL } from '../../shared/selectionContextMenu';
 import '../../preload/sidebarWindowPreload';
@@ -59,7 +64,10 @@ vi.mock('@/lib/fileBrowserTransport', () => ({
 }));
 
 const sessionId = 'file-body-selection-quote';
+const recoveredKey = 'remote-create-draft-f34d8b9e-74d4-46fc-8ee0-cade6cc07135';
 const workdir = resolve(tmpdir(), 'cindy-file-body-selection-quote');
+const projectSidebarId = makeProjectDraftRightSidebarSessionId(workdir);
+const draftKeys = [sessionId, NEW_MAKER_DRAFT_KEY, recoveredKey, projectSidebarId];
 const rect = new DOMRect(120, 100, 160, 20);
 const rangeDescriptors = {
   getClientRects: Object.getOwnPropertyDescriptor(Range.prototype, 'getClientRects'),
@@ -79,7 +87,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  clearDraft(sessionId);
+  draftKeys.forEach((key) => clearDraft(key));
+  setDraftRightSidebarComposerKey(null);
   window.getSelection()?.removeAllRanges();
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -90,12 +99,20 @@ afterEach(() => {
 });
 
 describe('FileBodyView selection quotes', () => {
-  it.each(['button', 'native menu'])('adds the source slice, path and lines through the %s', (action) => {
+  it.each([
+    { action: 'button', place: 'a task', viewSessionId: sessionId, composerKey: sessionId },
+    { action: 'native menu', place: 'a task', viewSessionId: sessionId, composerKey: sessionId },
+    { action: 'button', place: 'the new-task project sidebar', viewSessionId: projectSidebarId, composerKey: NEW_MAKER_DRAFT_KEY },
+    { action: 'native menu', place: 'the new-task project sidebar', viewSessionId: projectSidebarId, composerKey: NEW_MAKER_DRAFT_KEY },
+    { action: 'button', place: 'the project sidebar of a recovered draft', viewSessionId: projectSidebarId, composerKey: recoveredKey },
+    { action: 'button', place: 'a project sidebar in its own window', viewSessionId: projectSidebarId, composerKey: projectSidebarId },
+  ])('adds the source slice, path and lines through the $action in $place', ({ action, viewSessionId, composerKey }) => {
+    if (viewSessionId !== composerKey) setDraftRightSidebarComposerKey(composerKey);
     const tableSource = '| Name | Value |\n| --- | --- |\n| Ada | 1 |';
     const source = '# Notes\n\n' + tableSource + '\n\nAfter';
     const { container, unmount } = render(createElement(FileBodyView, {
       workdir,
-      sessionId,
+      sessionId: viewSessionId,
       relPath: 'notes.md',
       content: {
         kind: 'text', relPath: 'notes.md', content: source,
@@ -136,7 +153,8 @@ describe('FileBodyView selection quotes', () => {
       act(emitAddToChat);
     }
 
-    expect(getDraft(sessionId)?.text?.content?.[0]?.content).toEqual([
+    expect(draftKeys.filter((key) => getDraft(key))).toEqual([composerKey]);
+    expect(getDraft(composerKey)?.text?.content?.[0]?.content).toEqual([
       {
         type: 'composerQuote',
         attrs: { text: tableSource, sourcePath: 'notes.md', startLine: 3, endLine: 5 },

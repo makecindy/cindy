@@ -615,6 +615,35 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     ] });
   });
 
+  it('stops queued summaries after a snapshot timeout and lets an explicit refresh recover', async () => {
+    await warm();
+    const ids = Array.from({ length: 24 }, (_, index) => `10000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`);
+    fixture.timing = route => route.endsWith('/snapshot') ? { serve: 15_000, deliver: 15_000 } : { serve: 100, deliver: 100 };
+    fixture.handle.mockImplementation(route => route.startsWith('/conversations?') ? { body: ids.map(room) }
+      : route.endsWith('/snapshot') ? Promise.reject(new Error('REQUEST_TIMEOUT')) : response(route));
+    const start = Date.now();
+    const pending = Promise.all([service.listGroups(), service.listGroups()]).then(results => ({ results, elapsed: Date.now() - start }));
+    await vi.advanceTimersByTimeAsync(15_100);
+    expect(fixture.routes.filter(route => route.endsWith('/snapshot'))).toHaveLength(8);
+    const { results, elapsed } = await pending;
+    expect(fixture.routes.filter(route => route.startsWith('/conversations?'))).toHaveLength(1);
+    expect(elapsed).toBe(15_100);
+    for (const result of results) expect(result).toMatchObject({ ok: false, errorCode: 'REQUEST_TIMEOUT', retryAt: start + elapsed + 2_000 });
+    fixture.timing = null;
+    fixture.handle.mockImplementation(route => route.startsWith('/conversations?') ? { body: ids.map(room) } : response(route));
+    const recovered = await timed(() => service.listGroups());
+    expect(recovered.value.ok && recovered.value.groups.map(group => group.id)).toEqual(ids);
+  });
+
+  it('gives passive sidebar refreshes a retry deadline after a list transport timeout', async () => {
+    await warm();
+    fixture.handle.mockImplementation(route => route.startsWith('/conversations?') ? Promise.reject(new Error('REQUEST_TIMEOUT')) : response(route));
+    const failed = await timed(() => service.listGroups());
+    expect(failed.value).toMatchObject({ ok: false, errorCode: 'REQUEST_TIMEOUT', retryAt: Date.now() + 2_000 });
+    fixture.handle.mockImplementation(response);
+    expect((await timed(() => service.listGroups())).value.ok).toBe(true);
+  });
+
   it('opens a group in three request rounds and a followed group in two', async () => {
     const firstOpen = await timed(() => service.getGroup(rooms[0]));
     await warm();

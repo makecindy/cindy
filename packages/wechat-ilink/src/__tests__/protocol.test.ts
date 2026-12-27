@@ -325,6 +325,52 @@ describe("iLink HTTP boundary", () => {
     );
   });
 
+  describe.each([
+    [408, true], [429, true], [503, true], [400, false], [401, false], [403, false],
+  ])("when signed-in requests fail with HTTP %i", (status, retryable) => {
+    const transport = (failing: string) => new TencentIlinkTransport({
+      baseUrl: "https://ilinkai.weixin.qq.com",
+      token: "synthetic",
+      botAgent: "Cindy/test",
+      fetch: async (input) => String(input).includes(failing)
+        ? new Response(null, { status })
+        : Response.json({ ret: 0, upload_param: "synthetic" }),
+    });
+    const upload = (failing: string) => transport(failing).uploadMedia(
+      { peerId: "peer", bytes: Buffer.from("file"), fileName: "file.txt", kind: "file" },
+      signal(),
+    );
+    const target = { peerId: "peer", contextToken: "context", clientId: "client" };
+
+    it.each([
+      ["receiving", () => transport("/getupdates").poll("cursor", signal())],
+      ["text", () => transport("/sendmessage").sendMessage({ ...target, text: "reply" }, signal())],
+      ["attachment message", () => transport("/sendmessage").sendMedia({
+        ...target,
+        uploaded: {
+          fileName: "file.txt",
+          ref: { kind: "file", encryptedQuery: "query", aesKeyBase64: "key" },
+        },
+      }, signal())],
+      ["upload address", () => upload("/getuploadurl")],
+      ["upload", () => upload("/c2c/upload")],
+    ])(`marks %s as ${retryable ? "retryable" : "permanent"}`, async (_name, send) => {
+      await expect(send()).rejects.toMatchObject({ code: "HTTP_ERROR", retryable });
+    });
+  });
+
+  it.each([408, 429])("keeps signing in permanent on HTTP %i", async (status) => {
+    const api = new IlinkApiClient({
+      baseUrl: "https://ilinkai.weixin.qq.com",
+      token: "synthetic",
+      botAgent: "Cindy/test",
+      fetch: async () => new Response(null, { status }),
+    });
+    const failure = { code: "HTTP_ERROR", retryable: false };
+    await expect(api.beginQr([], signal())).rejects.toMatchObject(failure);
+    await expect(api.pollQr("qr", undefined, signal())).rejects.toMatchObject(failure);
+  });
+
   it("builds deterministic text messages and includes the declared client identity", async () => {
     let request: RequestInit | undefined;
     const transport = new TencentIlinkTransport({

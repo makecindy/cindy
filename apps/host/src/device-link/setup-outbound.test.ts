@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { AgentNetSessionLinks } from '@cindy/agent-net';
-import { DeviceLinkClient, SETUP_SNAPSHOT_CHANNEL, type InvokePayload } from '@cindy/device-link';
+import { DeviceLinkClient, DeviceLinkError, SETUP_SNAPSHOT_CHANNEL, type InvokePayload } from '@cindy/device-link';
 import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createHostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
@@ -29,7 +29,7 @@ function receiver(context: TestContext, agentNet = false) {
   context.mock.method(client, 'waitUntilOnline', async (timeout: number) => {
     assert.ok(connected);
     assert.equal(timeout, 5_000);
-    if (waiting === 'timeout') throw new Error('timeout');
+    if (waiting === 'timeout') throw new DeviceLinkError('NOT_CONNECTED', 'timeout');
     if (waiting === 'revoked') registered = false;
   });
   context.mock.method(client, 'needsLinkRecovery', () => false);
@@ -123,12 +123,13 @@ test('setup reads from a fresh receiver without enabling inbound control', async
   route.mock.restore();
   fixture.window.abort();
   assert.equal(connected(), false);
-  for (const waiting of ['timeout', 'revoked']) {
-    fixture.setWaiting(waiting);
-    fixture.resetWindow();
-    await assert.rejects(async () => read('caps'));
-    assert.equal(connected(), false);
-  }
+  fixture.resetWindow();
+  await assert.rejects(async () => read('caps'), { code: 'SETUP_LOCAL_CONNECTION_UNAVAILABLE' });
+  assert.equal(connected(), false);
+  fixture.setWaiting('revoked');
+  fixture.resetWindow();
+  await assert.rejects(async () => read('caps'));
+  assert.equal(connected(), false);
   assert.equal(calls.length, 6);
 });
 
@@ -158,7 +159,7 @@ test('setup does not bypass a queued device link for an available session', asyn
   fixture.setWaiting('timeout');
   context.mock.method(AgentNetSessionLinks.prototype, 'available', () => true);
   context.mock.method(fixture.client, 'getReliableSendQueueDepth', () => 1);
-  await assert.rejects(fixture.read('caps'), /timeout/);
+  await assert.rejects(fixture.read('caps'), { code: 'SETUP_LOCAL_CONNECTION_UNAVAILABLE' });
   assert.equal(fixture.host.maintenanceActivity().count, 0);
   assert.equal(fixture.connected(), false);
 });

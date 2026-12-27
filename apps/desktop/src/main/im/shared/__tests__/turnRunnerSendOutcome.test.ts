@@ -559,6 +559,29 @@ async function waitForAssertion(assertion: () => void): Promise<void> {
   throw lastError;
 }
 
+type StartupDiagnosticEvent = {
+  kind: string;
+  sessionId?: string;
+  stage: string;
+  outcome: 'success' | 'failure' | 'cancelled';
+  at: number;
+  errorCode?: string;
+};
+
+function startupDiagnosticEvents(): StartupDiagnosticEvent[] {
+  const events: StartupDiagnosticEvent[] = [];
+  for (const call of mocks.logger.debug.mock.calls) {
+    const line = call[0];
+    if (typeof line !== 'string' || !line.startsWith('im-session-startup ')) continue;
+    events.push(JSON.parse(line.slice('im-session-startup '.length)) as StartupDiagnosticEvent);
+  }
+  return events;
+}
+
+function expectNoStartupDiagnosticsAtInfo(): void {
+  expect(JSON.stringify(mocks.logger.info.mock.calls)).not.toContain('im-session-startup');
+}
+
 function expectSafeSendOutcomeLog(expected: { source: string; reason: string }): void {
   expect(mocks.logger.error).toHaveBeenCalledWith(
     'feishu session send failed before dispatch',
@@ -776,6 +799,74 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     } finally {
       record.mockRestore();
     }
+  });
+
+  it('records IM wire success stages with only the hashed session id', async () => {
+    const h = setupSession(async () => ({ accepted: true }));
+    await runDefaultTurn();
+    await flushMicrotasks();
+
+    const events = startupDiagnosticEvents().filter(event => event.stage.startsWith('im.wire.'));
+    expect(events.map(event => [event.stage, event.outcome])).toEqual([
+      ['im.wire.before-create-session', 'success'],
+      ['im.wire.create-session', 'success'],
+      ['im.wire.after-create-session', 'success'],
+    ]);
+    for (const event of events) {
+      expect(event.kind).toBe('im-session-startup');
+      expect(event.sessionId).toMatch(/^session:[a-f0-9]{12}$/);
+      expect(Number.isFinite(event.at)).toBe(true);
+      expect(event.errorCode).toBeUndefined();
+    }
+    const serialized = JSON.stringify(events);
+    expect(serialized).not.toContain('feishu-session');
+    expect(serialized).not.toContain('ou_user');
+    expectNoStartupDiagnosticsAtInfo();
+    h.emit({ type: 'done', data: {} });
+    await flushMicrotasks();
+  });
+
+  it('records the first failed IM wire stage and sanitized rejection without leaking the raw error', async () => {
+    mocks.getMaker.mockReturnValue({
+      ...createMakerCreateSessionFailureHarness(
+        new Error('PRIVATE_EXCEPTION startup body raw-session-id account-alice'),
+      ),
+      getSession: () => undefined,
+    });
+    const opener = vi.fn(() => true);
+
+    await getRunner().runAgentTurn({
+      botContextId: 'cli_bot',
+      userId: 'ou_user',
+      userMessageId: 'om_wire_diagnostic',
+      text: 'PROMPT_SECRET test question',
+      attachments: [],
+      onEarlyReject: opener,
+    });
+    await flushMicrotasks();
+
+    const events = startupDiagnosticEvents().filter(event => event.stage.startsWith('im.wire.'));
+    expect(events.map(event => [event.stage, event.outcome])).toEqual([
+      ['im.wire.before-create-session', 'success'],
+      ['im.wire.create-session', 'failure'],
+      ['im.wire.reject', 'failure'],
+    ]);
+    const firstFailure = events.find(event => event.outcome === 'failure');
+    expect(firstFailure).toEqual(expect.objectContaining({
+      stage: 'im.wire.create-session',
+      errorCode: 'unknown_startup_failure',
+      sessionId: expect.stringMatching(/^session:[a-f0-9]{12}$/),
+      at: expect.any(Number),
+    }));
+    expect(events.find(event => event.stage === 'im.wire.reject')?.errorCode).toBe('unknown_startup_failure');
+    const serialized = JSON.stringify(events);
+    expect(serialized).not.toContain('PRIVATE_EXCEPTION');
+    expect(serialized).not.toContain('raw-session-id');
+    expect(serialized).not.toContain('account-alice');
+    expect(serialized).not.toContain('PROMPT_SECRET');
+    expect(serialized).not.toContain('feishu-session');
+    expect(serialized).not.toContain('ou_user');
+    expectNoStartupDiagnosticsAtInfo();
   });
 
   it('explains an iMessage image budget rejection, retains input and accepts the next small image', async () => {
@@ -9283,9 +9374,10 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
     });
 
     it.each([
-      { path: 'prepared', prepareUnhealthySession: vi.fn(async () => undefined) },
-      { path: 'pre-wire', prepareUnhealthySession: undefined },
-    ])('checks cold IM authorization after the $path route switch and before wiring', async ({ prepareUnhealthySession }) => {
+      { path: 'prepared', prepareUnhealthySession: vi.fn(async () => undefined), hardDisabled: false },
+      { path: 'pre-wire', prepareUnhealthySession: undefined, hardDisabled: false },
+      { path: 'explicit stop', prepareUnhealthySession: undefined, hardDisabled: true },
+    ])('checks cold IM authorization after the $path route switch and before wiring', async ({ prepareUnhealthySession, hardDisabled }) => {
       const deadRow: ImSessionRow = {
         id: SESSION_ID,
         workingDir: '/tmp/workspace',
@@ -9307,6 +9399,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       };
       let currentRow = deadRow;
       let switchSucceeds = true;
+      let landing = healthyRow;
       const sentMessages: unknown[] = [];
       const createdOpts: Array<{ providerId?: string | null }> = [];
       const harness = createSessionHarness(async (msg) => {
@@ -9349,13 +9442,14 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
 
       const releaseSwitch = vi.fn();
       const acquirePendingAgentSwitch = vi.fn(async () => {
-        if (switchSucceeds) currentRow = healthyRow;
+        if (switchSucceeds) currentRow = landing;
         return releaseSwitch;
       });
       const localRunner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
         acquirePendingAgentSwitch,
         prepareUnhealthySession,
-        canUseModelGroupOverloadFallback: vi.fn(async () => true),
+        canUseModelGroupOverloadFallback: vi.fn(async () => !hardDisabled),
+        isChannelBoundSourceDisabled: vi.fn(async () => hardDisabled && currentRow === deadRow),
       });
 
       const okDispatch = await localRunner.dispatchAgentTurn({
@@ -9374,6 +9468,16 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       harness.emit({ type: 'text', data: { text: '切源回复成功', isFinal: true } });
       harness.emit({ type: 'done', data: {} });
       if (okDispatch.kind === 'accepted') await okDispatch.terminal;
+      if (hardDisabled) {
+        landing = deadRow;
+        const unauthorizedLanding = await localRunner.dispatchAgentTurn({
+          botContextId: BOT_ID, userId: USER_ID, text: 'Switch after authorization',
+          attachments: [], userMessageId: 'msg-smart-auth-warm', queueMode: 'external',
+          beforeProviderStart: async () => {},
+        });
+        expect(unauthorizedLanding).toEqual({ kind: 'rejected', reason: 'missing_auth' });
+        expect(sentMessages).toHaveLength(1);
+      }
       await localRunner.disposeAllSessions();
 
       currentRow = deadRow;

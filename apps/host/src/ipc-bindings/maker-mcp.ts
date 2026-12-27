@@ -85,7 +85,7 @@ export interface MakerMcpDeps {
   ): Promise<{ chain: BotModelRoute[]; followsCindyDefault: boolean }>;
   pickModelGroupRoute?: (
     groupId: string,
-    options: { dryRun: boolean },
+    options: { dryRun: boolean; context?: { effort: string } },
   ) => Promise<HostBotModelGroupPick | null>;
   getPendingSwitchIntent?: (sessionId: string) => HostPendingSwitchIntentView | undefined;
   getBotLiveSession?: (sessionId: string) => { agentKind: EngineKind; model?: string | null } | undefined;

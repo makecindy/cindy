@@ -869,21 +869,46 @@ class BufferJsonMediaScanner {
   }
 }
 
-export function countInlineRequestImages(body: Buffer, format?: WireFormat): number {
-  if (!hasRequestMediaMarkers(body, false)) return 0;
+export interface InlineImageSourceStats {
+  imageCount: number;
+  toolResultImageCount: number;
+  toolResultEncodedBytes: number;
+  otherImageCount: number;
+  otherEncodedBytes: number;
+  totalEncodedBytes: number;
+}
+
+export function summarizeInlineRequestImages(body: Buffer, format?: WireFormat): InlineImageSourceStats {
+  const emptyStats = (): InlineImageSourceStats => ({
+    imageCount: 0, toolResultImageCount: 0, toolResultEncodedBytes: 0,
+    otherImageCount: 0, otherEncodedBytes: 0, totalEncodedBytes: 0,
+  });
+  if (!hasRequestMediaMarkers(body, false)) return emptyStats();
   try {
     const formats: WireFormat[] = format ? [format] : ['responses', 'anthropic', 'chat'];
     const scanned = new BufferJsonMediaScanner(body).scan(formats);
-    let count = 0;
+    const stats = emptyStats();
     for (const wire of formats) {
       for (const candidate of scanned.get(wire)?.candidates ?? []) {
-        if (isImageMimeType(candidate.mimeType) && isStrictBase64Buffer(candidate.rawBuf, candidate.allowEmpty)) {
-          count++;
+        if (!isImageMimeType(candidate.mimeType) || !isStrictBase64Buffer(candidate.rawBuf, candidate.allowEmpty)) continue;
+        const encodedBytes = candidate.rawBuf.length;
+        stats.imageCount++;
+        stats.totalEncodedBytes += encodedBytes;
+        if (candidate.preserveDimensions) {
+          stats.toolResultImageCount++;
+          stats.toolResultEncodedBytes += encodedBytes;
+        } else {
+          stats.otherImageCount++;
+          stats.otherEncodedBytes += encodedBytes;
         }
       }
     }
-    return count;
-  } catch { return 0; }
+    return stats;
+  } catch { return emptyStats(); }
+}
+
+export function countInlineRequestImages(body: Buffer, format?: WireFormat): number {
+  return summarizeInlineRequestImages(body, format).imageCount;
 }
 
 function familyLimit(family: RequestSizePolicy['modelFamily']): { trigger: number; keep: number } | undefined {

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import type { ReactNode } from 'react';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -360,7 +360,7 @@ describe('Linux three-state global shortcuts settings UI', () => {
     expect(screen.getByText('settings.voiceInput.shortcut.waylandPortalUnavailable')).toBeTruthy();
     expect(screen.queryByText('settings.voiceInput.shortcut.linuxUnsupported')).toBeNull();
     expect(screen.queryByRole('button', { name: 'settings.shortcuts.waylandPortalConfigure' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'settings.voiceInput.shortcut.ariaLabel' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'settings.voiceInput.shortcut.ariaLabel' })).toBeTruthy();
   });
 
   it('shows app-id-required guidance instead of portal-unavailable when desktop cannot identify Cindy', async () => {
@@ -406,7 +406,7 @@ describe('Linux three-state global shortcuts settings UI', () => {
     expect(screen.queryByText('settings.voiceInput.shortcut.waylandPortalAppIdRequired')).toBeNull();
     expect(screen.queryByText('settings.voiceInput.shortcut.linuxUnsupported')).toBeNull();
     expect(screen.queryByRole('button', { name: 'settings.shortcuts.waylandPortalConfigure' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'settings.voiceInput.shortcut.ariaLabel' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'settings.voiceInput.shortcut.ariaLabel' })).toBeTruthy();
   });
 
   it('distinguishes bound-without-trigger on Hyprland from unbound and shows config guidance with actual appId', async () => {
@@ -426,7 +426,7 @@ describe('Linux three-state global shortcuts settings UI', () => {
     expect(screen.getByText('settings.voiceInput.shortcut.waylandPortalHyprlandAvailable')).toBeTruthy();
     expect(screen.queryByText('settings.voiceInput.shortcut.waylandPortalAvailable')).toBeNull();
     expect(screen.getByText('settings.voiceInput.shortcut.waylandPortalBound')).toBeTruthy();
-    expect(screen.queryByText('settings.voiceInput.shortcut.none')).toBeNull();
+    expect(within(screen.getByRole('group', { name: 'settings.shortcuts.waylandPortalConfigure' })).queryByText('settings.voiceInput.shortcut.none')).toBeNull();
     const expectedShortcutId = 'com.xd.cindy.user.h0123456789abcdef:voice-input';
     expect(
       screen.getByText(
@@ -453,7 +453,7 @@ describe('Linux three-state global shortcuts settings UI', () => {
       render(<MemoryRouter><VoiceInputWrapper /></MemoryRouter>);
     });
 
-    expect(screen.getByText('settings.voiceInput.shortcut.none')).toBeTruthy();
+    expect(within(screen.getByRole('group', { name: 'settings.shortcuts.waylandPortalConfigure' })).getByText('settings.voiceInput.shortcut.none')).toBeTruthy();
     expect(screen.queryByText('settings.voiceInput.shortcut.waylandPortalBound')).toBeNull();
     expect(screen.queryByText(/waylandPortalHyprlandHint/)).toBeNull();
   });

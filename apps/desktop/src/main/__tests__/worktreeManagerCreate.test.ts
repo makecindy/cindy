@@ -448,6 +448,7 @@ describe('createWorktree naming authority', () => {
       if (args[0] === 'worktree' && args[1] === 'move') fs.renameSync(args[2]!, args[3]!);
       if (args[0] === 'worktree' && args[1] === 'remove') fs.rmdirSync(args.at(-1)!);
       if (args[0] === 'rev-parse' && args[1] === '--verify') return { stdout: 'abc123\n', stderr: '' };
+      if (args[0] === 'for-each-ref') return { stdout: `${args[2]}\0abc123\0\0\n`, stderr: '' };
       if (args[0] === 'rev-list') return { stdout: '0\n', stderr: '' };
       return previousGit(args, ...rest);
     });
@@ -1309,6 +1310,9 @@ describe('createWorktree naming authority', () => {
           fs.rmSync(wtPath, { recursive: true, force: true });
           return { stdout: '', stderr: '' };
         }
+        if (args[0] === 'for-each-ref' && args[2] === 'refs/heads/cindy/mb-aborted') {
+          return { stdout: branchTip ? `${args[2]}\0${branchTip}\0\0${registered ? wtPath : ''}\n` : '', stderr: '' };
+        }
         if (args[0] === 'update-ref' && args[1] === '-d' && args[2] === 'refs/heads/cindy/mb-aborted') {
           if (args[3] === branchTip) branchTip = null;
           return { stdout: '', stderr: '' };
@@ -1477,6 +1481,9 @@ describe('createWorktree naming authority', () => {
       }
       if (args[0] === 'rev-parse' && args[1] === '--verify') {
         return Promise.resolve({ stdout: 'abc123\n', stderr: '' });
+      }
+      if (args[0] === 'for-each-ref') {
+        return Promise.resolve({ stdout: `${args[2]}\0abc123\0\0\n`, stderr: '' });
       }
       if (args[0] === 'rev-list') {
         return Promise.resolve({ stdout: '0\n', stderr: '' });
@@ -1748,5 +1755,62 @@ describe('createWorktree naming authority', () => {
     finishCheckout(true);
     await expect(replay).resolves.toMatchObject({ ok: false });
     expect(storeMap.has('idem-checkout')).toBe(true);
+  });
+
+  describe('branch existence before creation', () => {
+    const sha = 'a'.repeat(40);
+    function setup(exists: boolean, failFirstRead: boolean, claimed = false) {
+      fs.writeFileSync(path.join(baseRepo, '.multibox.toml'), '[carry]\n');
+      const previous = gitExecMock.getMockImplementation()!;
+      const state = { exists, reads: 0, adds: 0, deletes: 0 };
+      gitExecMock.mockImplementation(async (args: string[], ...rest: unknown[]) => {
+        const { GitExecError } = await import('../worktree/gitExec');
+        const fail = (exitCode: number, stderr: string) => new GitExecError({ args, exitCode, stderr, stdout: '' });
+        if (args[0] === 'multibox' && args[1] === '--version') return { stdout: 'git-multibox 0.1.3\n', stderr: '' };
+        if (args.includes('multibox') && args.includes('add')) {
+          state.adds++;
+          const had = state.exists;
+          state.exists = true;
+          throw fail(128, had ? 'fatal: a branch already exists' : 'fatal: synthetic partial add');
+        }
+        if (args[0] === 'for-each-ref' && args[1] === '--format=%(refname)%00%(objectname)%00%(symref)%00%(worktreepath)') {
+          return { stdout: state.exists ? [args[2], sha, '', claimed ? 'other' : ''].join('\0') + '\n' : '', stderr: '' };
+        }
+        if (args[0] === 'update-ref' && args[1] === '-d') { state.deletes++; state.exists = false; return { stdout: '', stderr: '' }; }
+        if (args[0] === 'rev-parse' && args.includes('--verify')) {
+          if (args.some(a => a.startsWith('refs/heads/cindy/'))) {
+            if (++state.reads === 1 && failFirstRead) throw fail(128, 'fatal: synthetic read failure');
+            if (!state.exists) throw fail(1, '');
+          }
+          return { stdout: sha + '\n', stderr: '' };
+        }
+        return previous(args, ...rest);
+      });
+      return state;
+    }
+
+    it('keeps an existing branch when its first read fails', async () => {
+      const state = setup(true, true);
+      await expect(create('mb')).resolves.toMatchObject({ ok: false });
+      expect({ exists: state.exists, deletes: state.deletes, adds: state.adds }).toEqual({ exists: true, deletes: 0, adds: 0 });
+    });
+
+    it('keeps a branch confirmed to exist', async () => {
+      const state = setup(true, false);
+      await expect(create('mb')).resolves.toMatchObject({ ok: false });
+      expect({ exists: state.exists, deletes: state.deletes }).toEqual({ exists: true, deletes: 0 });
+    });
+
+    it('preserves a branch claimed by another checkout while add fails', async () => {
+      const state = setup(false, false, true);
+      await expect(create('mb')).resolves.toMatchObject({ ok: false });
+      expect({ exists: state.exists, deletes: state.deletes, adds: state.adds }).toEqual({ exists: true, deletes: 0, adds: 1 });
+    });
+
+    it('still removes a branch left by a failed add when it was confirmed absent', async () => {
+      const state = setup(false, false);
+      await expect(create('mb')).resolves.toMatchObject({ ok: false });
+      expect({ exists: state.exists, deletes: state.deletes, adds: state.adds }).toEqual({ exists: false, deletes: 1, adds: 1 });
+    });
   });
 });

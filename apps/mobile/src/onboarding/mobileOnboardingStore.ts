@@ -1,5 +1,6 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useEffect, useState } from "react";
+import { mobileDebugLog } from "@/debug/mobileDebugLog";
 
 const STORAGE_PREFIX = "cindy.mobile.onboarding.v1.";
 
@@ -8,6 +9,7 @@ export type MobileOnboardingState = MobileOnboardingRecord | "none" | "loading";
 
 const cache = new Map<string, MobileOnboardingRecord | null>();
 const listeners = new Map<string, Set<() => void>>();
+const writeChains = new Map<string, Promise<void>>();
 
 function storageKey(accountId: string): string {
   return STORAGE_PREFIX + encodeURIComponent(accountId);
@@ -21,15 +23,35 @@ function parseRecord(raw: string | null): MobileOnboardingRecord | null {
   return raw === "eligible" || raw === "completed" ? raw : null;
 }
 
+function enqueueWrite(accountId: string, operation: () => Promise<void>): Promise<void> {
+  const previous = writeChains.get(accountId) ?? Promise.resolve();
+  const next = previous
+    .catch(() => undefined)
+    .then(operation)
+    .catch((err) => {
+      mobileDebugLog("warn", "lifecycle", "mobile onboarding write failed", err);
+    });
+  writeChains.set(accountId, next);
+  void next.finally(() => {
+    if (writeChains.get(accountId) === next) writeChains.delete(accountId);
+  });
+  return next;
+}
+
 export async function readMobileOnboardingState(
   accountId: string | null,
 ): Promise<MobileOnboardingRecord | null> {
   if (!accountId) return null;
   if (cache.has(accountId)) return cache.get(accountId) ?? null;
-  const record = parseRecord(
-    await AsyncStorage.getItem(storageKey(accountId)).catch(() => null),
-  );
-  cache.set(accountId, record);
+  let readFailed = false;
+  const raw = await AsyncStorage.getItem(storageKey(accountId)).catch((err) => {
+    readFailed = true;
+    mobileDebugLog("warn", "lifecycle", "mobile onboarding read failed", err);
+    return null;
+  });
+  if (cache.has(accountId)) return cache.get(accountId) ?? null;
+  const record = parseRecord(raw);
+  if (!readFailed) cache.set(accountId, record);
   return record;
 }
 
@@ -38,12 +60,14 @@ export async function markMobileOnboardingEligible(
 ): Promise<void> {
   if (!accountId) return;
   const existing = await readMobileOnboardingState(accountId);
-  if (existing === "completed" || existing === "eligible") return;
+  const current = cache.get(accountId) ?? existing;
+  if (current === "completed" || current === "eligible") return;
   cache.set(accountId, "eligible");
   notify(accountId);
-  await AsyncStorage.setItem(storageKey(accountId), "eligible").catch(
-    () => undefined,
-  );
+  await enqueueWrite(accountId, async () => {
+    if (cache.get(accountId) !== "eligible") return;
+    await AsyncStorage.setItem(storageKey(accountId), "eligible");
+  });
 }
 
 export async function completeMobileOnboarding(
@@ -52,8 +76,8 @@ export async function completeMobileOnboarding(
   if (!accountId) return;
   cache.set(accountId, "completed");
   notify(accountId);
-  await AsyncStorage.setItem(storageKey(accountId), "completed").catch(
-    () => undefined,
+  await enqueueWrite(accountId, () =>
+    AsyncStorage.setItem(storageKey(accountId), "completed"),
   );
 }
 

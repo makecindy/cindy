@@ -10,6 +10,7 @@ import { evictDeviceProviders, fetchDeviceProviders, retainedProviderModelKey, t
 import { blockedSessionModelAtSend } from '@/session/sessionModelAtSend';
 import { beginOutboxBackgroundSend, endOutboxBackgroundSend, hasOutboxBackgroundSend, isPendingPlainText } from '@/session/outboxBackgroundSend';
 import { buildOutboxItem } from '@/session/sessionOutbox';
+import { lateVoiceRefinementPatch, trackLateVoiceRefinement, type LateVoiceRefinement } from '@/session/lateVoiceRefinement';
 import { createComposerVoiceDictationMarks } from '@/session/composerVoiceDictation';
 import { captureOutboxTimelineAnchor, isDurableOutboxHandedOff, type DurableOutboxRecord } from '@/session/durableOutbox';
 import { incomingShareSlotOrder } from '@/session/mobileLocalAttachmentUpload';
@@ -151,7 +152,7 @@ function existingHarness(args = 'target') {
     dismissPromptRecommendation: noop, hydrateComposerMessageReferenceBodies: async (doc: unknown) => doc,
     resolvePastedSessionLinkLabel: noop, requestMessageListFollowLatest: noop, exitQuestionReading: noop, noteLocalSend: noop, hasPastePlaceholders: () => false,
     beginOutboxAttachmentHandoff: async () => ({ prepare: async () => [], release: noop }),
-    attachmentPreviews: {}, incomingShareSlotOrder, buildOutboxItem, createOutboxClientId: () => 'ordinary-message',
+    attachmentPreviews: {}, incomingShareSlotOrder, buildOutboxItem, trackLateVoiceRefinement, createOutboxClientId: () => 'ordinary-message',
     status: 'online', holdBackgroundConnection: () => noop, beginBackgroundWork: noop,
     isPendingPlainText, hasOutboxBackgroundSend: () => true, beginOutboxBackgroundSend: vi.fn(() => noop), mobileDebugLog: noop,
     persistComposerDraftBeforeDetach: vi.fn(async () => () => {}), persistDetachedComposerSend: vi.fn(async () => {}),
@@ -170,7 +171,8 @@ function existingHarness(args = 'target') {
   });
   bindings.setSending = vi.fn((value: boolean) => { bindings.sending = value; });
   bindings.applyComposerDocument = vi.fn((doc: typeof initial) => { bindings.composerDocumentRef.current = doc; });
-  return { bindings, release, run: () => new Function(...Object.keys(bindings), compiledExisting)(...Object.values(bindings))() as Promise<void> };
+  return { bindings, release, run: (options?: { lateRefinement?: LateVoiceRefinement }) =>
+    new Function(...Object.keys(bindings), compiledExisting)(...Object.values(bindings))(options) as Promise<void> };
 }
 
 describe('new task /goal page callback', () => {
@@ -453,6 +455,16 @@ describe('existing task /goal send boundary', () => {
       deviceId: 'host', item: expect.objectContaining({ sessionId: 'existing-task', text: 'final text from the IME' }),
     }));
     expect(h.bindings.outboxSessionAliveRef.current).toBe('task-b');
+  });
+
+  it('keeps the polished words on their way to the message it saves', async () => {
+    const h = existingHarness();
+    h.bindings.composerDocumentRef.current = textComposerDocument('spoken words');
+    const refinedText = Promise.resolve('Polished words');
+    await h.run({ lateRefinement: { submittedText: 'spoken words', refinedText } });
+    const saved = h.bindings.mobileDurableOutbox.add.mock.calls[0]![0] as DurableOutboxRecord;
+    expect(saved.item.text).toBe('spoken words');
+    expect(lateVoiceRefinementPatch(saved)).toMatchObject({ item: { clientId: saved.item.clientId, text: 'Polished words' } });
   });
 
   it('leaves the new account draft intact when the old send commits during an account switch', async () => {

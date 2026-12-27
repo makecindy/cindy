@@ -1,4 +1,5 @@
 import { MediaScrubber } from '@/components/ui/media-scrubber';
+import { MediaSidebarAction } from './MediaSidebarAction';
 import { Tip } from '@/components/ui/tooltip';
 import { CHAT_MEDIA_PLAY_BUTTON_CLASS } from './chatChrome';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -171,6 +172,7 @@ export function ChatSoundEffectCard({ track, sessionId }: ChatSoundEffectCardPro
       <span data-chat-copy-exclude className="shrink-0 text-11 font-medium tabular-nums text-[var(--msg-tool-card-chevron)]">
         {durationLabel}
       </span>
+      <MediaSidebarAction kind="audio" src={displayAudioUrl} filename={title} sessionId={sessionId} mediaRef={audioRef} />
 
       {canReveal ? (
         <DropdownMenu

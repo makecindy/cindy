@@ -260,6 +260,37 @@ describe('createRemoteSessionControl', () => {
     }
   });
 
+  it('does not forward handoff-only group markers on steer or queue operations', async () => {
+    const wires: Array<Record<string, unknown>> = [];
+    const remote = createRemoteSessionControl({
+      captureAccess: () => () => {},
+      resolveSender: async () => ({ sessionId: 'group-lane', title: 'Group', sessionRole: 'group' as const, groupReplyUnavailable: true as const }),
+      invoke: async (_device, _channel, args) => {
+        const wire = args[0] as { action: string };
+        if (wire.action === 'task-action-capability') {
+          return { ok: true, result: { taskActionVersion: 1, taskActionLease: 1, sessionControlVersion: 1 } };
+        }
+        wires.push(wire as unknown as Record<string, unknown>);
+        if (wire.action === 'queue-steer') return { ok: true, result: { ok: true, queuedMessageId: 'q-1', delivery: 'steered' } };
+        if (wire.action === 'queue-move') return { ok: true, result: { ok: true, queuedMessageId: 'q-1', position: 0 } };
+        return { ok: true, result: { ok: true, queuedMessageId: 'q-1' } };
+      },
+    });
+    const base = { deviceId: 'studio-1', sessionId: 'studio-task', callerSessionId: 'group-lane' };
+    expect(await remote.steerSession({ ...base, message: 'check logs' })).toMatchObject({ ok: true });
+    expect(await remote.updateQueuedMessage({ ...base, queuedMessageId: 'q-1', message: 'updated' })).toMatchObject({ ok: true });
+    expect(await remote.cancelQueuedMessage({ ...base, queuedMessageId: 'q-1' })).toMatchObject({ ok: true });
+    expect(await remote.steerQueuedMessage({ ...base, queuedMessageId: 'q-1' })).toMatchObject({ ok: true });
+    expect(await remote.moveQueuedMessage({ ...base, queuedMessageId: 'q-1', position: 0 })).toMatchObject({ ok: true });
+    expect(await remote.holdQueuedMessage({ ...base, queuedMessageId: 'q-1' })).toMatchObject({ ok: true });
+    expect(wires.map(wire => wire.action)).toEqual(['steer', 'queue-update', 'queue-cancel', 'queue-steer', 'queue-move', 'queue-hold']);
+    for (const wire of wires) {
+      expect(wire.sender).toMatchObject({ sessionId: 'group-lane', title: 'Group' });
+      expect(wire.sender).not.toHaveProperty('sessionRole');
+      expect(wire.sender).not.toHaveProperty('groupReplyUnavailable');
+    }
+  });
+
   it('preserves a retry-not-started receipt across real transport ends without replay', async () => {
     setRemoteBotSessionLookup(async () => 'ordinary');
     try {

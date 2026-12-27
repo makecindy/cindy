@@ -52,6 +52,49 @@ describe('chat execution core', () => {
     });
   });
 
+  it('preserves newlines, prioritizes newest messages under total budget, and adds truncation hints with message IDs', () => {
+    const messages = [
+      { id: 'msg-1', author: '甲', text: 'old line 1\nold line 2' },
+      { id: 'msg-2', author: '乙', text: 'middle\nblock\n12345' },
+      { id: 'msg-3', author: '丙', text: 'latest\r\nstack\r\nframe' },
+    ];
+    const hint = (messageId: string) => `\n…[truncated:${messageId}]`;
+    const full = buildChatExecutionContext(messages, {
+      maxMessages: 10,
+      maxChars: 100,
+      maxTotalChars: 200,
+      preserveNewlines: true,
+      truncationHint: hint,
+    });
+    expect(full).toEqual({
+      lines: ['甲：old line 1\nold line 2', '乙：middle\nblock\n12345', '丙：latest\nstack\nframe'],
+      included: messages,
+      omitted: false,
+    });
+
+    const budgeted = buildChatExecutionContext(messages, {
+      maxMessages: 10,
+      maxChars: 20,
+      maxTotalChars: 24,
+      preserveNewlines: true,
+      truncationHint: hint,
+    });
+    expect(budgeted).toEqual({
+      lines: [
+        '乙：middle\n…[truncated:msg-2]',
+        '丙：latest\nstack\nframe',
+      ],
+      included: [messages[1], messages[2]],
+      omitted: true,
+    });
+
+    const surrogateBoundary = buildChatExecutionContext(
+      [{ id: 'msg-emoji', author: '丁', text: '甲𠮷🪁乙' }],
+      { maxMessages: 5, maxChars: 4, maxTotalChars: 10, preserveNewlines: true, truncationHint: hint },
+    );
+    expect(surrogateBoundary.lines).toEqual(['丁：甲𠮷\n…[truncated:msg-emoji]']);
+  });
+
   it('uses the execution epoch in stable operation IDs', () => {
     expect(chatExecutionOperationId({ id: 'execution-1', epoch: 4 }, 'complete'))
       .toBe('chat:execution-1:4:complete');
@@ -144,6 +187,34 @@ describe('group task card refresh', () => {
         outbox: [expect.objectContaining({ kind: 'reply', text: 'Updated draft' })] });
     }
     expect(journal.readPendingCards()).toEqual({});
+  });
+
+  it('authorizes return for a resumed ordinary task without auto-posting its answers', async () => {
+    let stored: Record<string, ChatLiveTaskCardRecord> = {};
+    const journal = taskCardJournal();
+    const cards = createGroupTaskCards({
+      current: () => true, store: () => ({ ...journal, read: () => ({ ...stored }), save: value => { stored = value; } }),
+      deviceId: () => 'desktop', post: async () => ({ id: 'posted' }), edit: async () => ({ revision: 2 }),
+      competingMentionLabels: async () => [], refusal: () => ({ final: false, gone: false }),
+      inputSender: async () => 'child', storedReply: async () => null,
+      labels: () => ({ task: 'Task', untitled: 'Untitled', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } }),
+      changed() {},
+    });
+    const target = { roomId: 'room', botId: 'bot', requesterId: 'user' };
+    const reply = { ...target, taskId: 'child', deviceId: 'desktop', title: 'Fix', requesterName: 'User', botName: 'Buddy',
+      state: 'running' as const, threadRootId: null, executionId: 'resume-turn', epoch: 1 };
+    expect(cards.hasTaskReturnAuthorization('child')).toBe(false);
+    cards.trackPending('child', 'resumer', 'desktop', target, reply, { allowsTaskReturn: false });
+    expect(cards.hasTaskReturnAuthorization('child')).toBe(true);
+    expect(cards.taskReturnTarget('child', 'resumer')).toEqual(target);
+    await cards.attach({ ...target, messageId: 'resumed', revision: 1, threadRootId: null, openerTaskId: 'resumer',
+      execution: { executionId: 'resume-turn', epoch: 1 },
+      tasks: [{ taskId: 'child', deviceId: 'desktop', title: 'Fix', requesterName: 'User', botName: 'Buddy', state: 'running' }] });
+    expect(cards.taskReturnTarget('child', 'resumer')).toMatchObject(target);
+    expect(stored['resumed:child']).toMatchObject({ allowsTaskReturn: false, returnAuthorized: true });
+    expect(cards.hasTaskReturnAuthorization('child')).toBe(true);
+    await cards.noteTurn({ sessionId: 'resumer', activeInputClientId: 'return', outcome: 'done', resultText: 'Answer text' }, false);
+    expect(stored['resumed:child']?.outbox ?? []).toEqual([]);
   });
 
   it.each([null, 'desktop', 'another-device'])('keeps the return relationship scoped to its creating device (%s)', async deviceId => {

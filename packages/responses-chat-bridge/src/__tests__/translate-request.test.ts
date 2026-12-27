@@ -681,6 +681,57 @@ describe('translateResponsesRequest', () => {
         { type: 'message', role: 'assistant', content: null, tool_calls: [{ id: 'call_1' }] },
       ],
     }))).toThrow('input[0].content');
+    expect(() => translateResponsesRequest(base({
+      input: [
+        { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '\n' }], tool_calls: [{ id: 'call_1' }] },
+      ],
+    }))).toThrow('input[0].content');
+  });
+
+  it('drops whitespace-only and empty assistant turns before subagent notifications without corrupting prior history', () => {
+    const out = translateResponsesRequest(base({
+      input: [
+        { type: 'message', role: 'user', content: 'start team' },
+        { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'spawned worker' }] },
+        { type: 'message', role: 'user', content: 'wait for report' },
+        { type: 'reasoning', summary: [{ type: 'summary_text', text: 'still waiting' }] },
+        { type: 'message', id: 'msg_blank', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: '\n' }] },
+        { type: 'message', role: 'assistant', content: '' },
+        { type: 'message', role: 'assistant', content: '   \t\n' },
+        { type: 'message', role: 'user', content: '<subagent_notification>worker done</subagent_notification>' },
+      ],
+    }), { capabilities: { reasoningHistoryField: 'reasoning_content' } });
+
+    expect(out.messages).toEqual([
+      { role: 'user', content: 'start team' },
+      { role: 'assistant', content: 'spawned worker' },
+      { role: 'user', content: 'wait for report' },
+      { role: 'user', content: '<subagent_notification>worker done</subagent_notification>' },
+    ]);
+  });
+
+  it('keeps tool calls and reasoning intact while omitting whitespace-only assistant text in the same turn', () => {
+    const out = translateResponsesRequest(base({
+      input: [
+        { type: 'message', role: 'user', content: 'inspect' },
+        { type: 'reasoning', summary: [{ type: 'summary_text', text: 'need tool' }] },
+        { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '\n' }] },
+        { type: 'function_call', call_id: 'call_1', name: 'read', arguments: '{}' },
+        { type: 'message', role: 'assistant', content: '   ' },
+        { type: 'function_call_output', call_id: 'call_1', output: 'ok' },
+      ],
+    }), { capabilities: { reasoningHistoryField: 'reasoning_content' } });
+
+    expect(out.messages).toEqual([
+      { role: 'user', content: 'inspect' },
+      {
+        role: 'assistant',
+        content: null,
+        reasoning_content: 'need tool',
+        tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'read', arguments: '{}' } }],
+      },
+      { role: 'tool', tool_call_id: 'call_1', content: 'ok' },
+    ]);
   });
 
   it('degrades an agent message without content instead of rejecting the request (#9344)', () => {
@@ -2226,8 +2277,11 @@ describe('properties from fix history', () => {
         if (message.role !== 'assistant') continue;
         const calls = message.tool_calls ?? [];
         if (calls.length === 0) {
-          expect(typeof message.content === 'string' || Boolean(message.reasoning_content)).toBe(true);
+          expect(typeof message.content === 'string' && message.content.trim().length > 0).toBe(true);
           continue;
+        }
+        if (typeof message.content === 'string') {
+          expect(message.content.trim().length).toBeGreaterThan(0);
         }
         for (const call of calls) expect(call.function.name).toMatch(CHAT_TOOL_NAME);
         const answered = messages.slice(index + 1, index + 1 + calls.length);

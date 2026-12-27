@@ -23,24 +23,14 @@ async function createStagingFixture(t: TestContext): Promise<string> {
   writeFixtureFiles(root, [
     ['node_modules', 'node-pty', 'package.json'],
     ['node_modules', 'node-pty', 'lib', 'index.js'],
-    ['node_modules', 'node-pty', 'prebuilds', 'win32-arm64', 'pty.node'],
-    ['node_modules', 'node-pty', 'prebuilds', 'win32-arm64', 'pty.pdb'],
     ['node_modules', 'node-pty', 'prebuilds', 'win32-arm64', 'conpty.node'],
     ['node_modules', 'node-pty', 'prebuilds', 'win32-arm64', 'conpty.pdb'],
     ['node_modules', 'node-pty', 'prebuilds', 'win32-arm64', 'conpty_console_list.node'],
     ['node_modules', 'node-pty', 'prebuilds', 'win32-arm64', 'conpty_console_list.pdb'],
-    ['node_modules', 'node-pty', 'prebuilds', 'win32-arm64', 'winpty-agent.exe'],
-    ['node_modules', 'node-pty', 'prebuilds', 'win32-arm64', 'winpty-agent.pdb'],
-    ['node_modules', 'node-pty', 'prebuilds', 'win32-arm64', 'winpty.dll'],
-    ['node_modules', 'node-pty', 'prebuilds', 'win32-arm64', 'winpty.pdb'],
     ['node_modules', 'node-pty', 'prebuilds', 'win32-arm64', 'conpty', 'conpty.dll'],
     ['node_modules', 'node-pty', 'prebuilds', 'win32-arm64', 'conpty', 'OpenConsole.exe'],
-    ['node_modules', 'node-pty', 'prebuilds', 'win32-x64', 'pty.node'],
-    ['node_modules', 'node-pty', 'prebuilds', 'win32-x64', 'pty.pdb'],
     ['node_modules', 'node-pty', 'prebuilds', 'win32-x64', 'conpty.node'],
     ['node_modules', 'node-pty', 'prebuilds', 'win32-x64', 'conpty_console_list.node'],
-    ['node_modules', 'node-pty', 'prebuilds', 'win32-x64', 'winpty-agent.exe'],
-    ['node_modules', 'node-pty', 'prebuilds', 'win32-x64', 'winpty.dll'],
     ['node_modules', 'node-pty', 'prebuilds', 'win32-x64', 'conpty', 'conpty.dll'],
     ['node_modules', 'node-pty', 'prebuilds', 'win32-x64', 'conpty', 'OpenConsole.exe'],
     ['node_modules', 'node-pty', 'prebuilds', 'darwin-arm64', 'pty.node'],
@@ -109,16 +99,13 @@ test('pruneHostPackagedRuntime prunes cross-arch node-pty, pdb, pagent.exe, and 
   const result = pruneHostPackagedRuntime(staging, { platform: 'win32', arch: 'arm64' });
   assert.equal(
     result.nodePtyNativePath,
-    path.join(staging, 'node_modules', 'node-pty', 'prebuilds', 'win32-arm64', 'pty.node'),
+    path.join(staging, 'node_modules', 'node-pty', 'prebuilds', 'win32-arm64', 'conpty.node'),
   );
 
   for (const kept of [
     ['node_modules', 'node-pty', 'package.json'],
-    ['node_modules', 'node-pty', 'prebuilds', 'win32-arm64', 'pty.node'],
     ['node_modules', 'node-pty', 'prebuilds', 'win32-arm64', 'conpty.node'],
     ['node_modules', 'node-pty', 'prebuilds', 'win32-arm64', 'conpty_console_list.node'],
-    ['node_modules', 'node-pty', 'prebuilds', 'win32-arm64', 'winpty-agent.exe'],
-    ['node_modules', 'node-pty', 'prebuilds', 'win32-arm64', 'winpty.dll'],
     ['node_modules', 'node-pty', 'prebuilds', 'win32-arm64', 'conpty', 'conpty.dll'],
     ['node_modules', 'node-pty', 'prebuilds', 'win32-arm64', 'conpty', 'OpenConsole.exe'],
     ['node_modules', 'ssh2', 'package.json'],
@@ -133,11 +120,8 @@ test('pruneHostPackagedRuntime prunes cross-arch node-pty, pdb, pagent.exe, and 
     ['node_modules', 'node-pty', 'prebuilds', 'win32-x64'],
     ['node_modules', 'node-pty', 'prebuilds', 'darwin-arm64'],
     ['node_modules', 'node-pty', 'prebuilds', 'darwin-x64'],
-    ['node_modules', 'node-pty', 'prebuilds', 'win32-arm64', 'pty.pdb'],
     ['node_modules', 'node-pty', 'prebuilds', 'win32-arm64', 'conpty.pdb'],
     ['node_modules', 'node-pty', 'prebuilds', 'win32-arm64', 'conpty_console_list.pdb'],
-    ['node_modules', 'node-pty', 'prebuilds', 'win32-arm64', 'winpty-agent.pdb'],
-    ['node_modules', 'node-pty', 'prebuilds', 'win32-arm64', 'winpty.pdb'],
     ['node_modules', 'node-pty', 'third_party'],
     ['node_modules', 'node-pty', 'build'],
     ['node_modules', 'ssh2', 'util', 'pagent.exe'],
@@ -156,10 +140,10 @@ test('pruneHostPackagedRuntime keeps only win32-x64 prebuilds on win32-x64', asy
   const result = pruneHostPackagedRuntime(staging, { platform: 'win32', arch: 'x64' });
   assert.equal(
     result.nodePtyNativePath,
-    path.join(staging, 'node_modules', 'node-pty', 'prebuilds', 'win32-x64', 'pty.node'),
+    path.join(staging, 'node_modules', 'node-pty', 'prebuilds', 'win32-x64', 'conpty.node'),
   );
   assert.equal(fs.existsSync(path.join(staging, 'node_modules', 'node-pty', 'prebuilds', 'win32-x64', 'conpty', 'OpenConsole.exe')), true);
-  assert.equal(fs.existsSync(path.join(staging, 'node_modules', 'node-pty', 'prebuilds', 'win32-x64', 'pty.pdb')), false);
+  assert.equal(fs.existsSync(path.join(staging, 'node_modules', 'node-pty', 'prebuilds', 'win32-x64', 'conpty.pdb')), false);
   assert.equal(fs.existsSync(path.join(staging, 'node_modules', 'node-pty', 'prebuilds', 'win32-arm64')), false);
   assert.equal(fs.existsSync(path.join(staging, 'node_modules', 'node-pty', 'prebuilds', 'darwin-arm64')), false);
   assert.equal(fs.existsSync(path.join(staging, 'node_modules', 'node-pty', 'third_party')), false);
@@ -216,10 +200,10 @@ test('pruneHostPackagedRuntime throws when required node-pty binaries are missin
   );
 
   const missingWinX64 = await createStagingFixture(t);
-  fs.rmSync(path.join(missingWinX64, 'node_modules', 'node-pty', 'prebuilds', 'win32-x64', 'winpty-agent.exe'));
+  fs.rmSync(path.join(missingWinX64, 'node_modules', 'node-pty', 'prebuilds', 'win32-x64', 'conpty_console_list.node'));
   assert.throws(
     () => pruneHostPackagedRuntime(missingWinX64, { platform: 'win32', arch: 'x64' }),
-    /node-pty prebuild for win32-x64 is incomplete.*winpty-agent\.exe/,
+    /node-pty prebuild for win32-x64 is incomplete.*conpty_console_list\.node/,
   );
 
   const missingDarwin = await createStagingFixture(t);

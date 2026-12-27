@@ -190,6 +190,33 @@ test('when one relay fails after a policy change, the shares it last confirmed s
   assert.deepEqual([guest.state(), visible()], ['confirmed', ['legacy']], 'the revoked relay share never comes back');
 });
 
+test('a received share counts as removed only on removal evidence or a confirmed list, never while offline or before the first list', async t => {
+  const server = createParityServer();
+  const { guest } = hostShares(t, server);
+  server.reply({ offline: true });
+  guest.start();
+  await settle();
+  assert.deepEqual([guest.state(), guest.removed('a'), guest.removed('never-listed')], ['unavailable', false, false],
+    'an offline start with no confirmed list proves nothing');
+
+  server.reply({ rows: ['a', 'b'] });
+  await guest.refresh('online');
+  await settle();
+  assert.deepEqual([guest.state(), guest.removed('a'), guest.removed('b'), guest.removed('never-listed')],
+    ['confirmed', false, false, true], 'a confirmed list is the fallback evidence for a share it does not hold');
+
+  server.reply({ rows: ['a'] });
+  await guest.refresh('b removed');
+  await settle();
+  assert.equal(guest.removed('b'), true, 'a share dropped from a confirmed list is removed');
+
+  server.reply({ offline: true });
+  await guest.refresh('offline');
+  await settle();
+  assert.deepEqual([guest.state(), guest.removed('a'), guest.removed('never-listed')], ['unavailable', false, false],
+    'a failed read keeps a listed share and an unknown share out of removed');
+});
+
 test('the Host reports no confirmed received set until every region is confirmed, so group pruning never runs on a partial list', async t => {
   const server = createParityServer();
   let agentNet = false;

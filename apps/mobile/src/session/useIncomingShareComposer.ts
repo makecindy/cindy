@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
+import { Alert } from 'react-native';
 import { useIsFocused } from 'expo-router';
 import { useAuth } from '@/auth/AuthContext';
 import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
@@ -135,7 +136,18 @@ export function useIncomingShareComposer(options: {
         break;
       } catch {
         if (attempt === 1) {
-          target.onError(translate('composer.upload.shareReceiveFailed'));
+          const message = translate('composer.upload.shareReceiveFailed');
+          target.onError(message);
+          Alert.alert(message, undefined, [
+            { text: translate('session.common.cancel'), style: 'cancel' },
+            {
+              text: translate('session.leaveWhileUploading.discard'),
+              style: 'destructive',
+              onPress: () => {
+                if (abandonIncomingShareBatch(batch.id, batch.payloads, batch.destination)) target.onError(null);
+              },
+            },
+          ]);
           return;
         }
       }

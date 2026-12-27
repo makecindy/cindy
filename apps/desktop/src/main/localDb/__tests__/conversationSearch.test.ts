@@ -659,20 +659,46 @@ describe('explicit task search', () => {
       db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
         .run('m-partial', 'c-partial', 'scattered', 'assistant', 'Build Build Build', 250, null);
 
-      mocks.searchChatHistoryHybrid.mockResolvedValueOnce({
-        hits: [],
-        sessions: {},
-        vectorUsed: false,
-        vectorSkipReason: null,
-        nextOffset: null,
-        hasMore: false,
-        poolSize: 0,
-        poolCapped: false,
-      });
-      await searchConversations({ query: 'ios_build_manifest' });
-      expect(mocks.searchChatHistoryHybrid).toHaveBeenLastCalledWith(
-        expect.objectContaining({ query: 'ios_build_manifest', skipVector: true }),
-      );
+      for (const compoundQuery of [
+        'ios_build_manifest',
+        'Directory.Build.targets',
+        'maker:get-session',
+        'cindy-github',
+        '.env',
+        '--force-with-lease',
+      ]) {
+        mocks.searchChatHistoryHybrid.mockResolvedValueOnce({
+          hits: [],
+          sessions: {},
+          vectorUsed: false,
+          vectorSkipReason: null,
+          nextOffset: null,
+          hasMore: false,
+          poolSize: 0,
+          poolCapped: false,
+        });
+        await searchConversations({ query: compoundQuery });
+        expect(mocks.searchChatHistoryHybrid).toHaveBeenLastCalledWith(
+          expect.objectContaining({ query: compoundQuery, skipVector: true }),
+        );
+      }
+
+      for (const nonCompoundQuery of ['done.', 'error: timeout', 'cindy-github hotfix']) {
+        mocks.searchChatHistoryHybrid.mockResolvedValueOnce({
+          hits: [],
+          sessions: {},
+          vectorUsed: false,
+          vectorSkipReason: null,
+          nextOffset: null,
+          hasMore: false,
+          poolSize: 0,
+          poolCapped: false,
+        });
+        await searchConversations({ query: nonCompoundQuery });
+        expect(mocks.searchChatHistoryHybrid).toHaveBeenLastCalledWith(
+          expect.objectContaining({ query: nonCompoundQuery, skipVector: false }),
+        );
+      }
 
       mocks.searchChatHistoryHybrid.mockResolvedValueOnce({
         hits: [
@@ -709,7 +735,45 @@ describe('explicit task search', () => {
         poolSize: 2,
         poolCapped: false,
       });
-      const ranked = await searchConversations({ query: 'Directory.Build.targets', semanticMode: 'keyword' });
+      const compoundOnly = await searchConversations({ query: 'Directory.Build.targets', semanticMode: 'keyword' });
+      expect(compoundOnly.results.map((item) => item.session.id)).toEqual(['exact']);
+
+      mocks.searchChatHistoryHybrid.mockResolvedValueOnce({
+        hits: [
+          {
+            messageId: 'm-partial',
+            sessionId: 'scattered',
+            role: 'assistant',
+            createdAt: 250,
+            snippet: 'Build Build Build',
+            score: 0.03,
+            ftsRank: 1,
+            vectorRank: null,
+            vectorDistance: null,
+            context: [{ id: 'm-partial', sessionId: 'scattered', role: 'assistant', content: 'Build Build Build', toolUseId: null, agentMeta: null, createdAt: 250, rewindAt: null, isHit: true }],
+          },
+          {
+            messageId: 'm-exact',
+            sessionId: 'exact',
+            role: 'assistant',
+            createdAt: 200,
+            snippet: 'read Directory.Build.targets now',
+            score: 0.01,
+            ftsRank: 2,
+            vectorRank: null,
+            vectorDistance: null,
+            context: [{ id: 'm-exact', sessionId: 'exact', role: 'assistant', content: 'read Directory.Build.targets now', toolUseId: null, agentMeta: null, createdAt: 200, rewindAt: null, isHit: true }],
+          },
+        ],
+        sessions: {},
+        vectorUsed: false,
+        vectorSkipReason: null,
+        nextOffset: null,
+        hasMore: false,
+        poolSize: 2,
+        poolCapped: false,
+      });
+      const ranked = await searchConversations({ query: 'Directory Build targets', semanticMode: 'keyword' });
       expect(ranked.results.map((item) => item.session.id)).toEqual(['exact', 'scattered']);
     } finally { clearCurrentDbClient(client); db.close(); }
   });
@@ -1131,6 +1195,88 @@ it('removes a bound remote Worker before applying the search result limit', asyn
     db.prepare('UPDATE sessions SET orca_remote_lead = NULL WHERE id = ?').run('entity');
     expect(await search('active')).toEqual(['entity']);
   } finally {
+    db.close();
+  }
+});
+
+it('matches quoted CJK+Latin prefixes, cloud-history split Chinese without global explosion, and Greek final sigma', async () => {
+  const db = createSearchDb();
+  const client = makeSearchDbClient(db);
+  setCurrentDbClient(client, 'test-user');
+  db.exec("CREATE VIRTUAL TABLE messages_fts USING fts5(message_id UNINDEXED, content, tokenize='porter unicode61')");
+  const addMsg = (id: string, sessionId: string, content: string, createdAt: number, clientId = id) => {
+    db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+      .run(id, clientId, sessionId, 'assistant', content, createdAt, null);
+    db.prepare('INSERT INTO messages_fts(message_id,content) VALUES(?,?)').run(id, cjkSeg(content));
+  };
+  try {
+    insertSearchSession(db, 'mixed-prefix', 5000, null);
+    insertSearchSession(db, 'cloud-zh', 4000, null);
+    insertSearchSession(db, 'cloud-zh-miss', 4100, null);
+    insertSearchSession(db, 'zh-noise', 3000, null);
+    insertSearchSession(db, 'greek-title', 2000, null);
+    db.prepare('UPDATE sessions SET title = ? WHERE id = ?').run('ΟΣΑ 方案', 'greek-title');
+
+    addMsg('m-mixed', 'mixed-prefix', '检查登录error日志与登录123状态', 5000);
+    addMsg(
+      'm-cloud-zh',
+      'cloud-zh',
+      JSON.stringify([
+        { type: 'text', text: '排查登' },
+        { type: 'text', text: '录失败和登' },
+        { type: 'text', text: '录error' },
+      ]),
+      4000,
+      'cloud-history:m-cloud-zh',
+    );
+    addMsg(
+      'm-cloud-zh-miss',
+      'cloud-zh-miss',
+      JSON.stringify([{ type: 'text', text: '登' }, { type: 'text', text: '陆后录入' }]),
+      4100,
+      'cloud-history:m-cloud-zh-miss',
+    );
+    for (let i = 0; i < 1001; i++) {
+      addMsg(`zh-noise-${i}`, 'zh-noise', `登陆后录入记录 ${i}`, 1000 + i);
+    }
+
+    const mixedErr = await searchConversations({ query: '"登录err"' });
+    expect(mixedErr.results.map((item) => item.session.id).sort()).toEqual(['cloud-zh', 'mixed-prefix']);
+
+    const mixedNum = await searchConversations({ query: '"登录12"' });
+    expect(mixedNum.results.map((item) => item.session.id)).toEqual(['mixed-prefix']);
+
+    const cloudZhQuoted = await searchConversations({ query: '"登录失败"' });
+    expect(cloudZhQuoted.results.map((item) => item.session.id)).toEqual(['cloud-zh']);
+
+    const cloudZhAll = await searchConversations({ query: '+ 登录失败' });
+    expect(cloudZhAll.results.map((item) => item.session.id)).toEqual(['cloud-zh']);
+
+    const nonAdjacent = await searchConversations({ query: '"登录"' });
+    expect(nonAdjacent.results.map((item) => item.session.id).sort()).toEqual(['cloud-zh', 'mixed-prefix']);
+    expect(nonAdjacent.poolCapped).toBe(false);
+
+    mocks.searchChatHistoryHybrid.mockResolvedValue({
+      hits: [],
+      vectorUsed: false,
+      vectorSkipReason: null,
+      poolCapped: false,
+      nextOffset: null,
+    });
+    const greekTitleHit = await searchConversations({ query: 'ΟΣ', semanticMode: 'keyword' });
+    expect(greekTitleHit.results.map((item) => item.session.id)).toContain('greek-title');
+
+    db.prepare('UPDATE sessions SET working_dir = ?, project_dir = ?, workspace_kind = ? WHERE id = ?')
+      .run('/greek-proj', '/greek-proj', 'project', 'zh-noise');
+    db.prepare('INSERT INTO project_aliases(project_key, alias, updated_at) VALUES(?, ?, ?)')
+      .run('local:/greek-proj', 'ΟΔΟΣ', 9000);
+    const greekAliasHit = await searchConversations(
+      { query: 'οδοσ', semanticMode: 'keyword' },
+      { remoteVisibleOnly: true },
+    );
+    expect(greekAliasHit.results.map((item) => item.session.id)).toContain('zh-noise');
+  } finally {
+    clearCurrentDbClient(client);
     db.close();
   }
 });

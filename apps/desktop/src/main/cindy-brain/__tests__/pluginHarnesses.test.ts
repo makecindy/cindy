@@ -769,3 +769,34 @@ describe('plugin harness registry', () => {
     expect(r.deps.spawn).toHaveBeenLastCalledWith('dsh-plugin', 'dsh', { remoteWorkspace: true, hostToolsOnly: true });
   });
 });
+
+it('keeps an active task on the three-minute quota tier without bypassing sharing or failure backoff', async () => {
+  const start = 1_000_000;
+  let now = start;
+  let failing = false;
+  const probes: number[] = [];
+  const { registry } = setup([ghost()], { harnesses: [{ id: 'dsh', available: true, reportsUsage: true }] }, 'en', {
+    now: () => now,
+    readUsage: async () => {
+      probes.push((now - start) / 60_000);
+      return failing ? PLUGIN_USAGE_WORKER_FAILURE : { updatedAt: now, windows: [{ label: '5h', remainingPercent: 50 }] };
+    },
+  });
+  const poll = async (from: number, to: number) => {
+    for (let minute = from; minute <= to; minute++) {
+      now = start + minute * 60_000;
+      await Promise.all([1, 2].map(() => registry.readUsage('dsh-plugin:dsh', undefined, { treatAsActive: true })));
+    }
+  };
+  await poll(0, 8);
+  expect(probes).toEqual([0, 3, 6]);
+  failing = true;
+  await poll(9, 24);
+  expect(probes).toEqual([0, 3, 6, 9, 14, 24]);
+  failing = false;
+  await poll(25, 44);
+  expect(probes).toEqual([0, 3, 6, 9, 14, 24, 44]);
+  now += 29 * 60_000;
+  await registry.readUsage('dsh-plugin:dsh');
+  expect(probes).toHaveLength(7);
+});

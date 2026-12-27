@@ -385,16 +385,18 @@ interface WorkerDraftAvailability {
   modelAvailable: boolean;
 }
 
-export function canCreateWorker(draft: WorkerDraftValues, availability: WorkerDraftAvailability): boolean {
+export function workerCreationIssue(
+  draft: WorkerDraftValues,
+  availability: WorkerDraftAvailability,
+): 'settings' | 'companionGoal' | null {
   const {
     role, companion, companionLaunch, companionHasContext, projectReady, executionDevice,
     executionDeviceUnavailable, remoteDirMode, permissionSupported, pluginEngineAvailable,
     agentLocationUnsendable, customModelGroup, customModelGroupAvailable, modelAvailable,
   } = availability;
-  return (
+  const settingsReady = (
     (!draft.selectedBotKey || !!companion) &&
     projectReady &&
-    (!companionLaunch || draft.initialTask.trim().length > 0 || (companionHasContext && draft.carrySourceContext)) &&
     role.length >= 1 && role.length <= 32 &&
     (!executionDevice || remoteDirMode !== 'path' || isAbsoluteRemoteDir(draft.remoteDir.trim())) &&
     !executionDeviceUnavailable && permissionSupported &&
@@ -406,6 +408,15 @@ export function canCreateWorker(draft: WorkerDraftValues, availability: WorkerDr
           ? customModelGroupAvailable
           : modelAvailable && !agentLocationUnsendable)
   );
+  if (!settingsReady) return 'settings';
+  if (companionLaunch && !draft.initialTask.trim() && !(companionHasContext && draft.carrySourceContext)) {
+    return 'companionGoal';
+  }
+  return null;
+}
+
+export function canCreateWorker(draft: WorkerDraftValues, availability: WorkerDraftAvailability): boolean {
+  return workerCreationIssue(draft, availability) === null;
 }
 
 type WorkerProjectRequest = Pick<CreateWorkerForm, 'projectPath' | 'workingDir' | 'worktree' | 'workerDialogue'>;

@@ -4,6 +4,7 @@ import {
   canStagePeerMedia,
   installPeerFileDownload,
   peerMediaUri,
+  protectPeerMedia,
   recordPeerMedia,
   releasePeerMedia,
   tryMobilePeerFile,
@@ -44,6 +45,25 @@ describe("peer file staging ownership", () => {
     vi.advanceTimersByTime(300000);
     expect(dispose).toHaveBeenCalledTimes(1);
     expect(abandon).toHaveBeenCalledTimes(1);
+  });
+  it("keeps a staged file until its last concurrent reader finishes, but not across an account reset", () => {
+    vi.useFakeTimers();
+    const staged = { ossKey: "", size: 10, mimeType: "video/mp4" };
+    const dispose = vi.fn();
+    recordPeerMedia({ ...staged }, "file:///shared", dispose);
+    const first = protectPeerMedia("file:///shared");
+    const second = protectPeerMedia("file:///shared");
+    first();
+    first();
+    releasePeerMedia("file:///shared");
+    vi.advanceTimersByTime(300000);
+    expect(dispose).not.toHaveBeenCalled();
+    second();
+    expect(dispose).toHaveBeenCalledOnce();
+    recordPeerMedia({ ...staged }, "file:///shared", dispose);
+    protectPeerMedia("file:///shared");
+    clearPeerMedia();
+    expect(dispose).toHaveBeenCalledTimes(2);
   });
   it("bounds aggregate staging storage and keeps replacement providers registered", async () => {
     expect(

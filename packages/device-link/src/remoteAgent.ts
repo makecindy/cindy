@@ -88,6 +88,7 @@ export interface RemoteAgentErrorInfo {
   message: string;
   name?: string;
   providerGroupCooling?: RemoteAgentGroupCooling;
+  dispatchDiagnostic?: 'acp-image-prompt-too-large';
 }
 
 export type RemoteAgentReverseRequest =
@@ -968,7 +969,7 @@ export function parseRemoteAgentGroupCooling(value: unknown): RemoteAgentGroupCo
   return { model: model.trim(), resetAtMs };
 }
 
-function errorInfo(value: unknown): RemoteAgentErrorInfo {
+function errorInfo(value: unknown, callResult = false): RemoteAgentErrorInfo {
   const v = record(value);
   const providerGroupCooling = v.code === 'REMOTE_AGENT_MODEL_UNAVAILABLE'
     ? parseRemoteAgentGroupCooling(v.providerGroupCooling)
@@ -978,6 +979,8 @@ function errorInfo(value: unknown): RemoteAgentErrorInfo {
     message: typeof v.message === 'string' ? v.message.slice(0, MAX_MESSAGE) : '',
     ...(providerGroupCooling && { providerGroupCooling }),
     ...(typeof v.name === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(v.name) ? { name: v.name } : {}),
+    ...(callResult && v.code === 'TURN_DISPATCH_REJECTED' && v.dispatchDiagnostic === 'acp-image-prompt-too-large'
+      ? { dispatchDiagnostic: v.dispatchDiagnostic } : {}),
   };
 }
 
@@ -1042,7 +1045,7 @@ export function parseRemoteAgentStreamItem(line: string): RemoteAgentStreamItem 
     case 'result':
       return v.ok === true
         ? { t: 'result', callId: id(v.callId), ok: true, ...(v.value !== undefined ? { value: v.value } : {}) }
-        : { t: 'result', callId: id(v.callId), ok: false, error: errorInfo(v.error) };
+        : { t: 'result', callId: id(v.callId), ok: false, error: errorInfo(v.error, true) };
     case 'request':
       return { t: 'request', requestId: id(v.requestId), request: reverseRequest(v.request) };
     case 'cancel':

@@ -153,8 +153,8 @@ describe("home recommendation connection readiness", () => {
 describe("recommendation route target", () => {
   it("passes the checked computer explicitly for both empty and template actions", () => {
     const source = readTextLf(resolve(process.cwd(), "src/session/HomeSurface.tsx"), "utf8");
-    const openBody = source.match(/const openNewSession = useCallback\([^\n]*=> \{([\s\S]*?)\n  \}, \[guardedPush, t\]\);/)?.[1];
-    const suggestedBody = source.match(/const openSuggestedSession = useCallback\([^\n]*=> \{([\s\S]*?)\n  \}, \[openNewSession/)?.[1];
+    const openBody = source.match(/const openNewSession = useStableCallback\([^\n]*=> \{([\s\S]*?)\n  \}\);/)?.[1];
+    const suggestedBody = source.match(/const openSuggestedSession = useStableCallback\([^\n]*=> \{([\s\S]*?)\n  \}\);/)?.[1];
     expect(openBody).toBeTruthy();
     expect(suggestedBody).toBeTruthy();
     expect(source.match(/onSelect=\{openSuggestedSession\}/g)).toHaveLength(2);

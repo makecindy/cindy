@@ -1801,6 +1801,10 @@ describe('task interface snapshot', () => {
       registry.models.flatMap(e => e.routes).find(r => r.providerId === 'moonshot-kimi-code' && r.modelId === 'k3.1-pro')!.preferredInterfaces!.codex = ['moonshot-kimi-code-openai-completions'];
       const next = buildUserProvider(config, { modelRegistry: registry }).models.codex![0];
       configureSessionModelInterfaceStorage(() => directory);
+      const readPin = (sessionId: string) => sessionModelInterface(
+        sessionId, config.id, 'codex', next, registry, undefined, { pinnedOnly: true });
+      expect(readPin('task')).toEqual(first);
+      expect(readPin('new-task')).toBeUndefined();
       expect(sessionModelInterface('task', config.id, 'codex', next, registry)).toEqual(first);
       const refreshed = buildUserProvider(config, { modelRegistry: registry });
       expect(sessionProviderRoutingForModel('task', refreshed, 'codex', 'k3.1-pro'))
@@ -1815,6 +1819,7 @@ describe('task interface snapshot', () => {
         configureSessionModelInterfaceStorage(() => directory);
         const edited = sessionModelInterface('task', config.id, 'codex', next, registry)!;
         expect(edited.defaults.supportsImageInput).toBe(value);
+        expect(readPin('task')).toEqual(edited);
         expect(edited.route).toEqual(first.route);
         expect(edited.api).toBe(first.api);
       }

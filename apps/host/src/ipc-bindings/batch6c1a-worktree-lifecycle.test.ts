@@ -295,6 +295,27 @@ test('a create waits for the registry lock another process holds under the same 
   assert.equal((await f.read('get-for-session', request.sessionId)).generation, receipt.meta.generation);
 });
 
+function addLocalLongPathRecovery(profile: string, sessionId: string) {
+  const registry = path.join(profile, 'worktrees.json');
+  const stored = JSON.parse(fs.readFileSync(registry, 'utf8'));
+  const meta = stored.worktrees[sessionId];
+  meta.longPathRecovery = { generation: meta.generation, head: 'a'.repeat(40) };
+  fs.writeFileSync(registry, JSON.stringify(stored));
+}
+
+test('Host keeps local long path recovery out of replayed receipts and registry reads', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  const request = creation(f.repo);
+  const created = await f.read('create', request);
+  assert.equal(created.ok, true, f.explain(created));
+  const visible = await f.read('get-for-session', request.sessionId);
+  const listed = await f.read('list-all');
+  addLocalLongPathRecovery(f.profile, request.sessionId);
+  assert.deepEqual(await f.read('get-for-session', request.sessionId), visible);
+  assert.deepEqual(await f.read('list-all'), listed);
+  assert.deepEqual(await f.read('create', request), created);
+});
+
 test('Host creates one receipt and discards an unclaimed checkout by the original recovery key', { timeout: 30_000 }, async t => {
   const f = await fixture(t);
   const entry = findHostIpcEntry('worktree:create')!;
@@ -951,6 +972,7 @@ test('an unchanged replay of a kept receipt reads as unknown to released clients
   broken.fail({ strayFile: true });
   const first = await f.read('create', request);
   broken.fix();
+  addLocalLongPathRecovery(f.profile, request.sessionId);
   const second = await f.read('create', request);
   const receipt = await f.read('get-for-session', request.sessionId);
   for (const wire of [first, second]) assertReservationKept(wire, request, receipt, f.explain);

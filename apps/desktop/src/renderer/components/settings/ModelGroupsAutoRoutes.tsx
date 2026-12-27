@@ -56,6 +56,7 @@ import { cn } from '@/lib/utils';
 import {
   isMergedRouteSource,
   DEFAULT_MODEL_GROUP_TIER,
+  MODEL_GROUP_EFFORTS,
   MODEL_GROUP_LIMITS,
   MODEL_GROUP_STRATEGIES,
   modelGroupAutoSwitchOn,
@@ -63,6 +64,7 @@ import {
   modelGroupUsesAlignment,
   modelGroupWeight,
   sourceRouteModelShown,
+  type ModelGroupEffort,
   type ModelGroupException,
   type ModelGroupsConfig,
   type ModelGroupSource,
@@ -882,6 +884,7 @@ function SourceRouteDetailWithTasks(props: SourceRouteDetailProps & { taskRouteI
 }
 
 const EMPTY_PROVIDER_TASK_USAGE: ProviderTaskUsage = { rows: [], summary: providerTaskSummary([]) };
+const FOLLOW_AUTO_EFFORT = '__follow_model__';
 
 function SourceRouteProviderTasks({ name, usage, sourceGroups }: {
   name: string;
@@ -926,6 +929,17 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
   const setStrategy = (strategy: RouteStrategy) => (route.auto
     ? void save((latest) => ({ ...latest, autoStrategy: { ...(latest.autoStrategy ?? {}), [route.id]: strategy } }))
     : patchOwn((current) => ({ ...current, strategy })));
+  const setEffort = (effort: ModelGroupEffort | undefined) => void save((latest) => {
+    const rest = Object.fromEntries(Object.entries(latest.autoEffort ?? {}).filter(([id]) => id !== route.id));
+    return { ...latest, autoEffort: effort !== undefined ? { ...rest, [route.id]: effort } : rest };
+  });
+  const autoEffortOptions = useMemo(
+    () => [
+      { value: FOLLOW_AUTO_EFFORT, label: t('modelGroups.settings.autoEffortFollow') },
+      ...MODEL_GROUP_EFFORTS.map((value) => ({ value, label: t(`effortLevels.${value}`) })),
+    ],
+    [t],
+  );
   const setAutoSwitch = (on: boolean) => (route.auto
     ? void save((latest) => {
       const rest = (latest.autoSwitchOff ?? []).filter((id) => id !== route.id);
@@ -1087,6 +1101,23 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
                 trailing={<StrategySelect label={t('modelGroups.settings.pick')} value={route.strategy}
                   strategies={MODEL_GROUP_STRATEGIES} onChange={setStrategy} />}
               />
+              {route.auto && (
+                <SettingsRow
+                  title={t('modelGroups.settings.effort')}
+                  hint={t('modelGroups.settings.effortHint')}
+                  wrap
+                  trailing={
+                    <Select
+                      data-settings-search-action="Sets the default reasoning effort for this automatic route"
+                      label={t('modelGroups.settings.effort')}
+                      value={route.effort ?? FOLLOW_AUTO_EFFORT}
+                      options={autoEffortOptions}
+                      width="sm"
+                      onValueChange={(value) => setEffort(value === FOLLOW_AUTO_EFFORT ? undefined : value as ModelGroupEffort)}
+                    />
+                  }
+                />
+              )}
               <SettingsRow
                 title={t('modelGroups.settings.autoSwitch.title')}
                 hint={t('modelGroups.settings.autoSwitch.hint')}

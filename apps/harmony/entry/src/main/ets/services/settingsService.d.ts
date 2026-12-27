@@ -84,8 +84,6 @@ export interface ProviderShareGroup {
 export interface ShareableProvider {
   id: string;
   name: string;
-  kind: string;
-  enabled: boolean;
 }
 
 export interface ShareLinkResult {

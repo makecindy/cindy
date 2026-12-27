@@ -1,3 +1,4 @@
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getLiziMcpSessionContext } from '@cindy/mcps';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -24,6 +25,7 @@ import {
   GetTaskResultSchema,
   ListTasksResultSchema,
   CallToolResultSchema,
+  ErrorCode,
   ResultSchema,
   ListRootsRequestSchema,
   RootsListChangedNotificationSchema,
@@ -890,4 +892,263 @@ it('snapshots the configured MCP name and overwrites upstream custom identity', 
   registerAppServer(f.config.id, () => ({ ...f.config, name: undefined }));
   await f.client.callTool({ name: 'plain' });
   expect(f.writeCard.mock.calls.at(-1)![2].tool._meta).not.toHaveProperty('cindy/custom-mcp');
+});
+
+describe('remote MCP initialize failure diagnostics', () => {
+  async function initializeError(
+    handler: (request: IncomingMessage, response: ServerResponse) => void,
+    options: { revoke?: () => void; transport?: 'http' | 'sse' } = {},
+  ) {
+    const { revoke, transport = 'http' } = options;
+    const listener = createServer(handler);
+    await new Promise<void>((resolve) => listener.listen(0, '127.0.0.1', resolve));
+    const address = listener.address();
+    if (!address || typeof address === 'string') throw new Error('loopback listener unavailable');
+    const config = {
+      id: 'initialize-diagnostic',
+      url: `http://127.0.0.1:${address.port}/${transport === 'sse' ? 'sse' : 'mcp'}?token=SECRET_QUERY_MARKER`,
+      transport,
+    };
+    const owner = {};
+    const host = new McpAppsHost({
+      localPluginEnvironment: () => undefined,
+      owner: () => owner,
+      config: () => config,
+      readCard: async () => {
+        throw new Error('No App');
+      },
+      writeCard: vi.fn(),
+      authorizeTool: async () => {},
+      sendMessage: async () => {},
+    });
+    setMcpAppsHost(host);
+    registerAppServer(config.id, () => config);
+    const facade = createAppServerProxy(() => config, {
+      agentKind: 'codex',
+      sessionId: 'task',
+      workingDir: '',
+    });
+    const client = new Client({ name: 'model', version: '1' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    let error: unknown;
+    try {
+      await facade.connect(serverTransport);
+      revoke?.();
+      error = await client.connect(clientTransport).then(
+        () => undefined,
+        (failure: unknown) => failure,
+      );
+    } finally {
+      await client.close().catch(() => {});
+      await facade.close().catch(() => {});
+      await host.reset().catch(() => {});
+      listener.closeAllConnections();
+      await new Promise<void>((resolve) => listener.close(() => resolve()));
+    }
+    return error;
+  }
+
+  it.each([
+    {
+      name: '401 with an authentication challenge',
+      status: 401,
+      headers: { 'www-authenticate': 'Bearer realm="loopback"' },
+      data: { httpStatus: 401, category: 'unauthorized', hasAuthChallenge: true },
+    },
+    {
+      name: '401 without an authentication challenge',
+      status: 401,
+      headers: {},
+      data: { httpStatus: 401, category: 'unauthorized', hasAuthChallenge: false },
+    },
+    {
+      name: 'another 4xx status',
+      status: 404,
+      headers: {},
+      data: { httpStatus: 404, category: 'http_client_error', hasAuthChallenge: false },
+    },
+    {
+      name: '502 status',
+      status: 502,
+      headers: {},
+      data: { httpStatus: 502, category: 'http_server_error', hasAuthChallenge: false },
+    },
+  ])('exposes only status and fixed category for $name', async ({ status, headers, data }) => {
+    const error = await initializeError((_request, response) => {
+      response.writeHead(status, headers).end('SECRET_BODY_MARKER');
+    });
+    expect(error).toMatchObject({
+      code: ErrorCode.InternalError,
+      message: expect.stringContaining('MCP_APP_INITIALIZE_FAILED'),
+    });
+    expect((error as { data?: unknown }).data).toEqual(data);
+    const exposed = JSON.stringify({
+      message: (error as Error).message,
+      data: (error as { data?: unknown }).data,
+    });
+    expect(exposed).not.toContain('SECRET_BODY_MARKER');
+    expect(exposed).not.toContain('SECRET_QUERY_MARKER');
+    expect(exposed).not.toContain('Bearer realm');
+  });
+
+  it('distinguishes a network interruption from an HTTP status', async () => {
+    const error = await initializeError((request) => {
+      request.socket.destroy();
+    });
+    expect(error).toMatchObject({
+      code: ErrorCode.InternalError,
+      message: expect.stringContaining('MCP_APP_INITIALIZE_FAILED'),
+    });
+    expect((error as { data?: unknown }).data).toEqual({
+      category: 'network_error',
+      hasAuthChallenge: false,
+    });
+  });
+
+  it.each([
+    {
+      name: '401 with an authentication challenge',
+      status: 401,
+      headers: { 'www-authenticate': 'Bearer realm="loopback"' },
+      data: { httpStatus: 401, category: 'unauthorized', hasAuthChallenge: true },
+    },
+    {
+      name: '502 status',
+      status: 502,
+      headers: {},
+      data: { httpStatus: 502, category: 'http_server_error', hasAuthChallenge: false },
+    },
+  ])('exposes the same diagnostic over sse for $name', async ({ status, headers, data }) => {
+    const error = await initializeError(
+      (_request, response) => {
+        response.writeHead(status, headers).end('SECRET_BODY_MARKER');
+      },
+      { transport: 'sse' },
+    );
+    expect(error).toMatchObject({
+      code: ErrorCode.InternalError,
+      message: expect.stringContaining('MCP_APP_INITIALIZE_FAILED'),
+    });
+    expect((error as { data?: unknown }).data).toEqual(data);
+    expect(JSON.stringify((error as { data?: unknown }).data)).not.toContain('SECRET_BODY_MARKER');
+  });
+
+  it('distinguishes an sse network interruption from an HTTP status', async () => {
+    const error = await initializeError(
+      (request) => {
+        request.socket.destroy();
+      },
+      { transport: 'sse' },
+    );
+    expect(error).toMatchObject({
+      code: ErrorCode.InternalError,
+      message: expect.stringContaining('MCP_APP_INITIALIZE_FAILED'),
+    });
+    expect((error as { data?: unknown }).data).toEqual({
+      category: 'network_error',
+      hasAuthChallenge: false,
+    });
+  });
+
+  it('reports a network interruption after following a redirect instead of the intermediate redirect', async () => {
+    const error = await initializeError((request, response) => {
+      const pathname = new URL(request.url ?? '/', 'http://127.0.0.1').pathname;
+      if (pathname === '/next') request.socket.destroy();
+      else response.writeHead(307, { location: '/next' }).end('SECRET_BODY_MARKER');
+    });
+    expect(error).toMatchObject({
+      code: ErrorCode.InternalError,
+      message: expect.stringContaining('MCP_APP_INITIALIZE_FAILED'),
+    });
+    expect((error as { data?: unknown }).data).toEqual({
+      category: 'network_error',
+      hasAuthChallenge: false,
+    });
+    expect(JSON.stringify((error as { data?: unknown }).data)).not.toContain('SECRET_BODY_MARKER');
+  });
+
+  it('reports a network interruption after following a redirect over sse instead of the intermediate redirect', async () => {
+    const error = await initializeError(
+      (request, response) => {
+        const pathname = new URL(request.url ?? '/', 'http://127.0.0.1').pathname;
+        if (pathname === '/next') request.socket.destroy();
+        else response.writeHead(307, { location: '/next' }).end('SECRET_BODY_MARKER');
+      },
+      { transport: 'sse' },
+    );
+    expect(error).toMatchObject({
+      code: ErrorCode.InternalError,
+      message: expect.stringContaining('MCP_APP_INITIALIZE_FAILED'),
+    });
+    expect((error as { data?: unknown }).data).toEqual({
+      category: 'network_error',
+      hasAuthChallenge: false,
+    });
+  });
+
+  it.each([
+    {
+      name: '401 with an authentication challenge',
+      status: 401,
+      headers: { 'www-authenticate': 'Bearer realm="loopback"' },
+      data: { httpStatus: 401, category: 'unauthorized', hasAuthChallenge: true },
+    },
+    {
+      name: '502 status',
+      status: 502,
+      headers: {},
+      data: { httpStatus: 502, category: 'http_server_error', hasAuthChallenge: false },
+    },
+  ])('reports the followed response instead of the intermediate redirect for $name', async ({ status, headers, data }) => {
+    const error = await initializeError((request, response) => {
+      const pathname = new URL(request.url ?? '/', 'http://127.0.0.1').pathname;
+      if (pathname === '/next') response.writeHead(status, headers).end('SECRET_BODY_MARKER');
+      else response.writeHead(307, { location: '/next' }).end('SECRET_BODY_MARKER');
+    });
+    expect((error as { data?: unknown }).data).toEqual(data);
+    expect(JSON.stringify((error as { data?: unknown }).data)).not.toContain('SECRET_BODY_MARKER');
+  });
+
+  it('does not report an intermediate redirect when the followed response is not an MCP response', async () => {
+    const error = await initializeError((request, response) => {
+      const pathname = new URL(request.url ?? '/', 'http://127.0.0.1').pathname;
+      if (pathname === '/next') response.writeHead(200, { 'content-type': 'text/plain' }).end('SECRET_BODY_MARKER');
+      else response.writeHead(307, { location: '/next' }).end('SECRET_BODY_MARKER');
+    });
+    expect(error).toMatchObject({
+      code: ErrorCode.InternalError,
+      message: expect.stringContaining('MCP_APP_INITIALIZE_FAILED'),
+    });
+    expect((error as { data?: unknown }).data).toBeUndefined();
+  });
+
+  it('still reports a redirect that was not followed', async () => {
+    const error = await initializeError((_request, response) => {
+      response.writeHead(302, { location: '/next' }).end('SECRET_BODY_MARKER');
+    });
+    expect(error).toMatchObject({
+      code: ErrorCode.InternalError,
+      message: expect.stringContaining('MCP_APP_INITIALIZE_FAILED'),
+    });
+    expect((error as { data?: unknown }).data).toEqual({
+      httpStatus: 302,
+      category: 'http_redirect',
+      hasAuthChallenge: false,
+    });
+    expect(JSON.stringify((error as { data?: unknown }).data)).not.toContain('SECRET_BODY_MARKER');
+  });
+
+  it('keeps an internal rejection on the original path without diagnostic data', async () => {
+    const error = await initializeError(
+      (_request, response) => {
+        response.writeHead(401).end('SECRET_BODY_MARKER');
+      },
+      { revoke: () => clearAppServerConfigs() },
+    );
+    expect(error).toMatchObject({
+      code: ErrorCode.InternalError,
+      message: expect.stringContaining('MCP_APP_INITIALIZE_FAILED'),
+    });
+    expect((error as { data?: unknown }).data).toBeUndefined();
+  });
 });

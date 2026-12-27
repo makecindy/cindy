@@ -242,7 +242,8 @@ export function registerScheduleUpdateTool(
       return withScheduler(deps, async (scheduler) => {
         let input = patch as UpdateScheduleInput;
         if (input.webhookTrigger) assertWebhookReceiverAvailable(deps, input.webhookTrigger);
-        if ((patch as { targetSessionId?: string | null }).targetSessionId === null) {
+        const clearsTargetSession = (patch as { targetSessionId?: string | null }).targetSessionId === null;
+        if (clearsTargetSession) {
           input = { ...input, targetSessionId: undefined };
         }
         if ((patch as { intervalMs?: number | null }).intervalMs === null) {
@@ -276,39 +277,59 @@ export function registerScheduleUpdateTool(
           ? deps.captureCindyGroupDeliveryOwner?.(getSessionContext())
           : undefined;
         const update = () => scheduler.updateFromCurrent(id, async (existing) => {
-          const nextUseWorktree = Object.prototype.hasOwnProperty.call(input, 'useWorktree')
-            ? input.useWorktree
+          let nextInput = input;
+          const nextUseWorktree = Object.prototype.hasOwnProperty.call(nextInput, 'useWorktree')
+            ? nextInput.useWorktree
             : existing.useWorktree;
           if (clearsWorkingDir && nextUseWorktree) {
             throw new Error(
               'invalid request: workingDir 传 null 清空时任务仍开启 useWorktree(worktree 需要 workingDir 作为基仓);请同时传 useWorktree:false,或改传新的 workingDir',
             );
           }
+          const nextTargetSessionId = Object.prototype.hasOwnProperty.call(nextInput, 'targetSessionId')
+            ? nextInput.targetSessionId
+            : existing.targetSessionId;
+          const nextWorkingDir = Object.prototype.hasOwnProperty.call(nextInput, 'workingDir')
+            ? nextInput.workingDir
+            : existing.workingDir;
+          const nextExecutionMode = Object.prototype.hasOwnProperty.call(nextInput, 'executionMode')
+            ? nextInput.executionMode
+            : existing.executionMode;
+          if (
+            nextInput.workspaceKind === undefined &&
+            !nextTargetSessionId &&
+            !nextUseWorktree &&
+            !(nextWorkingDir ?? '').trim() &&
+            (nextExecutionMode ?? 'agent') !== 'script' &&
+            (clearsTargetSession || existing.workspaceKind === 'project')
+          ) {
+            nextInput = { ...nextInput, workspaceKind: 'dialogue' };
+          }
           const rawHook = (patch as { preRunHook?: { command: string; timeoutMs?: number | null } | null })
             .preRunHook;
           if (rawHook && typeof rawHook === 'object') {
             if (rawHook.timeoutMs === null) {
-              input = { ...input, preRunHook: { command: rawHook.command } };
+              nextInput = { ...nextInput, preRunHook: { command: rawHook.command } };
             } else if (
               rawHook.timeoutMs === undefined &&
               existing.preRunHook?.timeoutMs !== undefined
             ) {
-              input = {
-                ...input,
+              nextInput = {
+                ...nextInput,
                 preRunHook: { command: rawHook.command, timeoutMs: existing.preRunHook.timeoutMs },
               };
             }
           }
-          const nextHook = Object.prototype.hasOwnProperty.call(input, 'preRunHook')
-            ? input.preRunHook
+          const nextHook = Object.prototype.hasOwnProperty.call(nextInput, 'preRunHook')
+            ? nextInput.preRunHook
             : existing.preRunHook;
-          if (!nextHook?.command?.trim()) return input;
+          if (!nextHook?.command?.trim()) return nextInput;
           if (!deps.hookScript?.stabilizeCommand) {
             throw new Error(
               'invalid request: 当前 host 未提供 pre-run hook 路径稳定化服务，拒绝更新带 hook 的任务',
             );
           }
-          return stabilizePreRunHookForUpdate(existing, input, {
+          return stabilizePreRunHookForUpdate(existing, nextInput, {
             resolveSessionWorkDir:
               deps.hookScript.resolveSessionWorkDir ?? (async () => undefined),
             stabilizeCommand: deps.hookScript.stabilizeCommand,

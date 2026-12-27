@@ -1,5 +1,5 @@
 import { getHeapStatistics } from 'node:v8';
-import { readV8CodeSpace } from './v8-code-space.js';
+import { readV8CodeSpace, readV8HeapCodeStatistics } from './v8-code-space.js';
 import { sampleWorkerMemory } from './worker-memory.js';
 
 export interface MemoryLogMetric {
@@ -94,6 +94,12 @@ export function startMemoryLog(deps: MemoryLogDeps): () => void {
       const heap = getHeapStatistics();
       const counters = deps.counters?.();
       const codeSpace = readV8CodeSpace();
+      let codeStatistics: ReturnType<typeof readV8HeapCodeStatistics> = {};
+      try {
+        codeStatistics = readV8HeapCodeStatistics();
+      } catch (err) {
+        deps.log.warn('memory sample code statistics failed', { error: err instanceof Error ? err.message : String(err) });
+      }
       const workers = await sampleWorkerMemory(deps.getProcessMemoryInfo);
       if (stopped) return;
       deps.log.info(formatMemorySample(main, metrics, {
@@ -102,6 +108,14 @@ export function startMemoryLog(deps: MemoryLogDeps): () => void {
         mainV8MallocBytes: heap.malloced_memory,
         mainCodeSpaceUsedBytes: codeSpace.usedBytes,
         mainCodeSpaceCommittedBytes: codeSpace.committedBytes,
+        ...(codeStatistics.codeAndMetadataBytes !== undefined
+          ? { mainV8CodeAndMetadataBytes: codeStatistics.codeAndMetadataBytes } : {}),
+        ...(codeStatistics.bytecodeAndMetadataBytes !== undefined
+          ? { mainV8BytecodeAndMetadataBytes: codeStatistics.bytecodeAndMetadataBytes } : {}),
+        ...(codeStatistics.externalScriptSourceBytes !== undefined
+          ? { mainV8ExternalScriptSourceBytes: codeStatistics.externalScriptSourceBytes } : {}),
+        ...(codeStatistics.cpuProfilerMetadataBytes !== undefined
+          ? { mainV8CpuProfilerMetadataBytes: codeStatistics.cpuProfilerMetadataBytes } : {}),
         ...workers,
       }));
     } catch (err) {

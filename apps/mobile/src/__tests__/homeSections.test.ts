@@ -897,3 +897,28 @@ it('keeps silently completed tasks out of Pending after the offline sweep drops 
     .flatMap(item => item.kind === 'session' ? [item.item.session.id] : []);
   expect(ids.sort()).toEqual(['older-host', 'ordinary', 'silent-then-notify']);
 });
+
+it('keeps a result in Working while its next automatic run is due within ten minutes', () => {
+  const delivered = Date.parse('2026-12-23T03:00:00Z');
+  const minute = 60_000;
+  const task = (id: string, scheduleInfo: object) => {
+    const item = listItem(id, new Date(delivered).toISOString());
+    Object.assign(item.session, { status: 'active', lastActivityAt: new Date(delivered).toISOString(), inboxHandledAt: null });
+    return { ...item, scheduleInfo: { unreadCount: 1, hasActiveFollowUp: true, ...scheduleInfo } } as unknown as RemoteSessionListItem;
+  };
+  const autoRuns = [{ scheduleId: 'watch', nextFireAt: delivered + 5 * minute }];
+  const chats = [
+    task('soon', { autoRuns }),
+    task('failed', { autoRuns, hasUnreadFailedRun: true }),
+    task('failed-read', { autoRuns, unreadCount: 0, latestFailedRun: { runId: 'r', firedAt: delivered } }),
+    task('tomorrow', { autoRuns: [{ scheduleId: 'daily', nextFireAt: delivered + 1440 * minute }] }),
+    { ...task('asking', { autoRuns }), pendingInteractionCount: 1 },
+  ];
+  const signals = { runningSessionIds: new Set<string>(), waitingSessionIds: new Set<string>(), unreadSessionIds: new Set<string>() };
+  const ids = (key: string, now: number) => buildInboxHomeSections(presentation({ chats }), new Set(), signals, now)
+    .find(section => section.key === key)!.data.map(row => row.kind === 'session' && row.item.session.id).sort();
+  expect(ids('inbox-working', delivered)).toEqual(['soon']);
+  expect(ids('inbox-inbox', delivered)).toEqual(['asking', 'failed', 'failed-read', 'tomorrow']);
+  expect(ids('inbox-working', delivered + 6 * minute)).toEqual([]);
+  expect(ids('inbox-inbox', delivered + 6 * minute)).toEqual(['asking', 'failed', 'failed-read', 'soon', 'tomorrow']);
+});

@@ -868,6 +868,7 @@ it.each(['light', 'dark'])('keeps saved text and requests a phone update on old 
   await act(async () => render(<McpAppCard deviceId="device" sessionId="task" clientId="card" title="App" fallbackText="Saved text" />));
   expect(container.textContent).toContain('mcpApps.mobileUpdateRequired');
   expect(container.textContent).toContain('Saved text');
+  expect(container.textContent).not.toContain('mcpApps.retry');
   expect(state.invoke).not.toHaveBeenCalled();
   expect(container.querySelector('[data-testid="mcp-webview"]')).toBeNull();
 });

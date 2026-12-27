@@ -1,14 +1,6 @@
 import { attachmentPreviewKind } from '@cindy/maker-shared/attachment-preview';
-import { i18n } from '@/i18n';
 import { buildMediaPayload } from '@/session/messagePayload';
 import type { MobileMessageGalleryImage } from '@/session/messageGallery';
-import {
-  isResolvedRemoteMediaFresh,
-  resolveMobileRemoteMedia,
-  type MobileRemoteMediaResolverDeps,
-  type MobileResolvedRemoteMedia,
-  type ResolveRemoteMediaFn,
-} from '@/session/remoteMedia';
 import type { FileBrowserGridItem } from '@/session/fileBrowserGrid';
 
 export interface RemoteMediaSshContext {
@@ -81,21 +73,4 @@ export function buildFileBrowserGalleryImages(
     images.push({ key: item.key, title: item.name, url, payload, subtitle: item.metaLabel || undefined });
   }
   return images;
-}
-
-export function createFileBrowserMediaResolver(deps: MobileRemoteMediaResolverDeps): ResolveRemoteMediaFn {
-  const cache = new Map<string, MobileResolvedRemoteMedia>();
-  return async (media, opts) => {
-    const key = JSON.stringify([media.url, media.kind, media.videoCompat]);
-    const cached = cache.get(key);
-    if (cached && !opts?.forceRefresh && isResolvedRemoteMediaFresh(cached)) return cached;
-    if (opts?.cachedOnly) throw new Error(i18n.t('files.gallery.cacheMiss'));
-    const resolved = await resolveMobileRemoteMedia(media, deps, {
-      ...(opts?.forceRefresh ? { skipCache: true } : {}),
-      ...(opts?.signal ? { signal: opts.signal } : {}),
-      ...(media.videoCompat ? { videoCompat: media.videoCompat } : {}),
-    });
-    cache.set(key, resolved);
-    return resolved;
-  };
 }

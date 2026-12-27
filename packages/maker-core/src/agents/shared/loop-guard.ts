@@ -83,6 +83,18 @@ function isSchedulerArgumentRejection(output: string): boolean {
   }
 }
 
+function isRepeatedIdenticalError(recent: readonly ToolLoopEvidence[]): boolean {
+  const latest = recent[recent.length - 1];
+  if (!latest) return false;
+  const latestInputFingerprint = fingerprintToolCall(latest.toolName, latest.input, null);
+  return recent.every(call =>
+    call.isError
+    && call.toolName === latest.toolName
+    && call.output === latest.output
+    && fingerprintToolCall(call.toolName, call.input, null) === latestInputFingerprint,
+  );
+}
+
 const LOOP_GUARD_EXEMPT_TOOL_NAMES = new Set([
   'TaskOutput', 'write_stdin', 'wait', 'sleep',
   'collab:wait',
@@ -158,6 +170,7 @@ export type ToolLoopGuardVerdict =
     toolName: string;
     contractCategory?: ToolContractErrorCategory;
     repeatedInvalidArgs?: true;
+    repeatedIdenticalError?: true;
     final: boolean;
   };
 
@@ -388,13 +401,21 @@ export class ToolLoopGuard {
     const final = this.finalVerdict(toolUse.name);
     if (final.kind === 'hard') return final;
     if (this.consecutiveStreak >= this.consecutiveLimit) {
-      const repeatedInvalidArgs = !inGrace && isError && output !== null
-        && (toolUse.name === 'mcp__cindy_scheduler__call_tool' || toolUse.name === 'mcp:cindy_scheduler:call_tool')
-        && this.consecutiveLimit <= this.evidence.length
-        && this.evidence.slice(-this.consecutiveLimit).every(call => call.isError)
-        && isSchedulerArgumentRejection(output);
+      let repeatedInvalidArgs = false;
+      let repeatedIdenticalError = false;
+      if (!inGrace && isError && output !== null && this.consecutiveLimit <= this.evidence.length) {
+        const isSchedulerTool = toolUse.name === 'mcp__cindy_scheduler__call_tool'
+          || toolUse.name === 'mcp:cindy_scheduler:call_tool';
+        const recentEvidence = this.evidence.slice(-this.consecutiveLimit);
+        repeatedInvalidArgs = isSchedulerTool
+          && recentEvidence.every(call => call.isError)
+          && isSchedulerArgumentRejection(output);
+        repeatedIdenticalError = !isSchedulerTool
+          && isRepeatedIdenticalError(recentEvidence);
+      }
       return suspect({
         ...(repeatedInvalidArgs ? { repeatedInvalidArgs: true as const } : {}),
+        ...(repeatedIdenticalError ? { repeatedIdenticalError: true as const } : {}),
         kind: 'hard',
         reason: 'consecutive',
         count: this.consecutiveStreak,

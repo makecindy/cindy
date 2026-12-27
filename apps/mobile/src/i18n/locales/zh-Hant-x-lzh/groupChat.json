@@ -6,15 +6,14 @@
     "loading": "載入中…",
     "conflict": "群聊顯隱有變，請重試。"
   },
-  "assistant": {
-    "actingFor": "{{name}} · 代 {{person}}"
-  },
   "progress": {
     "stop": "止",
     "stopMine": "止我所發",
     "stopAll": "盡止",
     "stopAllHint": "兼及他人所發",
-    "step": "第 {{step}}/{{total}} 步"
+    "step": "第 {{step}}/{{total}} 步",
+    "replyTo": "答 {{person}}",
+    "replyingTo": "方答 {{person}}"
   },
   "newMessagesBoundary": "NEW",
   "title": "群議",
@@ -682,6 +681,9 @@
     "edit": "修",
     "add": "增",
     "aboutEmpty": "立群之主題與簡介，新人甫入，便知此間所議何事。",
+    "info": "群之資料",
+    "infoEmpty": "可修群名、主題與簡介。",
+    "infoTopicHint": "顯於群之資料首行",
     "me": "吾在此群",
     "myProfile": "吾於此群之資料",
     "maskHint": "有人 @ 君時，由君之同伴代覆",

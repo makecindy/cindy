@@ -5,12 +5,20 @@ import { patchBotGroupMessageAttachments, type BotGroupChangedPayload, type BotG
 
 const CACHE_MISS_TTL_MS = 5_000;
 
+type ReadLedger = { floor?: string; pending: Set<{ seq: string }> };
+
+const raiseRead = (read: string | undefined, seq: string) =>
+  BigInt(seq) > BigInt(read && /^\d+$/.test(read) ? read : '0') ? seq : read;
+const ledgerRead = (ledger: ReadLedger) =>
+  [...ledger.pending].reduce((read, request) => raiseRead(read, request.seq), ledger.floor);
+
 type Entry = {
   groupId: string;
   group?: BotGroupDetail;
   latestRead?: symbol;
   pending?: Promise<BotGroupDetail | undefined>;
   cacheMissAt?: number;
+  read?: ReadLedger;
 };
 const entries = new Map<string, Entry>();
 const subscribers = new Map<string, Set<(group: BotGroupDetail) => void>>();
@@ -46,9 +54,9 @@ export function patchBotGroupDetailRead(
     readSeq?: string;
     clearedThreadRootId?: string;
   },
-): () => void {
+): (ok: boolean) => void {
   const owner = getDataOwnerGeneration();
-  const restore: Array<() => void> = [];
+  const settles: Array<(ok: boolean) => void> = [];
   const ownerPrefix = JSON.stringify([owner.dataOwnerId, owner.generation]).slice(0, -1) + ',';
   for (const [key, entry] of entries) {
     if (!key.startsWith(ownerPrefix)) continue;
@@ -57,10 +65,26 @@ export function patchBotGroupDetailRead(
     if (!group) continue;
     let next = group;
     if (patch.readSeq && /^\d+$/.test(patch.readSeq)) {
-      const prevSeq = group.readSequence && /^\d+$/.test(group.readSequence) ? group.readSequence : '0';
-      if (BigInt(patch.readSeq) > BigInt(prevSeq)) {
-        next = { ...next, readSequence: patch.readSeq };
-      }
+      const ledger: ReadLedger = entry.read && ledgerRead(entry.read) === group.readSequence
+        ? entry.read : { floor: group.readSequence, pending: new Set() };
+      const request = { seq: patch.readSeq };
+      ledger.pending.add(request);
+      entry.read = ledger;
+      const readSequence = raiseRead(group.readSequence, request.seq);
+      if (readSequence !== group.readSequence) next = { ...next, readSequence };
+      settles.push(ok => {
+        const current = entry.group;
+        if (entries.get(key) !== entry || entry.read !== ledger || !current || !ledger.pending.has(request)) return;
+        if (current.readSequence !== ledgerRead(ledger)) {
+          entry.read = undefined;
+          return;
+        }
+        ledger.pending.delete(request);
+        if (ok) ledger.floor = raiseRead(ledger.floor, request.seq);
+        const settled = ledgerRead(ledger);
+        if (settled !== current.readSequence) entry.group = { ...current, readSequence: settled };
+        if (!ledger.pending.size) entry.read = undefined;
+      });
     }
     if (patch.clearedThreadRootId) {
       const rootId = patch.clearedThreadRootId;
@@ -85,15 +109,10 @@ export function patchBotGroupDetailRead(
         };
       }
     }
-    if (next !== group) {
-      entry.group = next;
-      restore.push(() => {
-        if (entries.get(key) === entry && entry.group === next) entry.group = group;
-      });
-    }
+    if (next !== group) entry.group = next;
   }
-  return () => {
-    if (isDataOwnerGenerationCurrent(owner)) for (const rollback of restore) rollback();
+  return ok => {
+    if (isDataOwnerGenerationCurrent(owner)) for (const settle of settles) settle(ok);
   };
 }
 
@@ -192,6 +211,7 @@ export function beginBotGroupDetailRead(owner: DataOwnerGeneration, groupId: str
     }
     if (group.id === groupId) {
       entry.group = group;
+      entry.read = undefined;
       entry.cacheMissAt = undefined;
       notifyDetail(key, group);
     }

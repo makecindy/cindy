@@ -122,6 +122,21 @@ describe('bounded metadata continuity', () => {
     expect((await f.reader.read(scope, 'directory', async () => ['unused'])).value).toEqual(['new']);
   });
 
+  it('checks a remembered catalog again after a connection revision and never joins the older read', async () => {
+    const f = fixture();
+    const scope = (revision: number) => ({ ...f.scope, freshForMs: 1_000, revision });
+    await f.reader.read(scope(0), 'catalog', async () => ['a']);
+    const before = f.reader.read({ ...scope(0), freshForMs: 0 }, 'catalog', () => new Promise(() => undefined));
+    void before.catch(() => undefined);
+    const after = vi.fn(async () => ['b']);
+    await expect(Promise.all([f.reader.read(scope(1), 'catalog', after), f.reader.read(scope(1), 'catalog', after)]))
+      .resolves.toMatchObject([{ value: ['b'], stale: false }, { value: ['b'], stale: false }]);
+    expect(after).toHaveBeenCalledTimes(1);
+    expect(await f.reader.read(scope(1), 'catalog', after)).toMatchObject({ value: ['b'], stale: false });
+    expect(after).toHaveBeenCalledTimes(1);
+    expect(await f.reader.read(scope(2), 'catalog', async () => { throw 'offline'; })).toMatchObject({ value: ['b'], stale: true });
+  });
+
   it('answers repeated reads inside the fresh window from one physical read, then refreshes', async () => {
     const f = fixture(), scope = { ...f.scope, freshForMs: 15_000 };
     const request = vi.fn(async () => ({ models: ['a'] }));

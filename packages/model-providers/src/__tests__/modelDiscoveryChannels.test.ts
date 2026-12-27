@@ -667,6 +667,83 @@ describe('Sub2API Codex manifest reasoning', () => {
   });
 });
 
+describe('string-array reasoning effort declarations', () => {
+  const vercelUrl = 'https://ai-gateway.vercel.sh/v1/models';
+  const entries = [
+    ['reasoning.supportedEfforts', (values: unknown) => ({
+      record: { reasoning: { supportedEfforts: values } }, sourceUrl: undefined as string | undefined,
+    })],
+    ['reasoning.supported_efforts', (values: unknown) => ({
+      record: { reasoning: { supported_efforts: values } }, sourceUrl: undefined as string | undefined,
+    })],
+    ['record.supported_efforts', (values: unknown) => ({
+      record: { supported_efforts: values }, sourceUrl: undefined as string | undefined,
+    })],
+    ['Vercel reasoning_options', (values: unknown) => ({
+      record: { type: 'language', reasoning_options: [{ type: 'effort', values }] }, sourceUrl: vercelUrl,
+    })],
+  ] as const;
+  const discover = (entry: (typeof entries)[number][1], values: unknown, extra: Record<string, unknown> = {}) => {
+    const { record, sourceUrl } = entry(values);
+    return parseModelsListResponse({ data: [{ id: 'x', ...record, ...extra }] }, sourceUrl)![0].discoveredMetadata;
+  };
+
+  it.each(entries)('keeps known levels in supplier order and drops unknown duplicates for %s', (_name, entry) => {
+    expect(discover(entry, ['low', 'high', 'future', 'low'])?.efforts).toEqual(['low', 'high']);
+  });
+
+  it.each(entries)('returns undefined for all-unknown levels for %s', (_name, entry) => {
+    expect(discover(entry, ['future'])?.efforts).toBeUndefined();
+  });
+
+  it.each(entries)('returns [] for none-only and none plus unknown levels for %s', (_name, entry) => {
+    expect(discover(entry, ['none'])?.efforts).toEqual([]);
+    expect(discover(entry, ['none', 'future'])?.efforts).toEqual([]);
+  });
+
+  it.each(entries)('returns [] for an explicit empty declaration for %s', (_name, entry) => {
+    expect(discover(entry, [])?.efforts).toEqual([]);
+  });
+
+  it.each(entries)('returns undefined for malformed levels for %s', (_name, entry) => {
+    expect(discover(entry, ['low', 42])?.efforts).toBeUndefined();
+    expect(discover(entry, [{ value: 'low' }])?.efforts).toBeUndefined();
+    expect(discover(entry, 'low')?.efforts).toBeUndefined();
+  });
+
+  it('returns undefined when a Vercel effort option has no values', () => {
+    const [model] = parseModelsListResponse({ data: [{ id: 'x', type: 'language',
+      reasoning_options: [{ type: 'effort' }] }] }, vercelUrl)!;
+    expect(model.discoveredMetadata?.efforts).toBeUndefined();
+  });
+
+  it.each([
+    ['reasoning.supportedEfforts', (values: unknown) => ({ reasoning: { supportedEfforts: values } })],
+    ['reasoning.supported_efforts', (values: unknown) => ({ reasoning: { supported_efforts: values } })],
+    ['record.supported_efforts', (values: unknown) => ({ supported_efforts: values })],
+  ])('does not let a lower field overwrite an invalid higher field for %s', (_name, build) => {
+    const [model] = parseModelsListResponse({ data: [{ id: 'x', ...build(['future']),
+      supported_reasoning_levels: [{ effort: 'high' }] }] })!;
+    expect(model.discoveredMetadata?.efforts).toBeUndefined();
+  });
+
+  it('does not let an explicit reasoning denial overwrite invalid Vercel values', () => {
+    const [model] = parseModelsListResponse({ data: [{ id: 'x', type: 'language', reasoning: false,
+      reasoning_options: [{ type: 'effort', values: ['future'] }] }] }, vercelUrl)!;
+    expect(model.discoveredMetadata?.efforts).toBeUndefined();
+  });
+
+  it('keeps a known defaultEffort and drops an unknown one alongside normalized levels', () => {
+    const [model] = parseModelsListResponse({ data: [{ id: 'x',
+      reasoning: { supportedEfforts: ['low', 'future'], defaultEffort: 'future' } }] })!;
+    expect(model.discoveredMetadata?.efforts).toEqual(['low']);
+    expect(model.discoveredMetadata?.defaultEffort).toBeUndefined();
+    const [known] = parseModelsListResponse({ data: [{ id: 'x',
+      reasoning: { supportedEfforts: ['low', 'future'], defaultEffort: 'low' } }] })!;
+    expect(known.discoveredMetadata?.defaultEffort).toBe('low');
+  });
+});
+
 describe('Sub2API Grok model discovery', () => {
   it.each(['grok-4.6', 'grok-4.7', 'team-grok'])('imports and refreshes %s without rewriting user choices', id => {
     const payload = { data: [{ id, supportsReasoningEffort: true, reasoningEffort: 'high',

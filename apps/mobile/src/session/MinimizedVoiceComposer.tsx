@@ -123,13 +123,15 @@ export function MinimizedVoiceToolbar({ recording, draft }: { recording: Minimiz
           <X color={colors.textPrimary} size={iconSize.md} />
         </View>
       </Pressable>
-      <Pressable accessibilityRole="button" onPress={() => run(recording.expand)}
-        style={[styles.target, styles.expandTarget]} testID="minimizedVoice.expand">
-        <View style={[styles.chip, styles.pill]}>
-          <ChevronUp color={colors.textPrimary} size={iconSize.sm} />
-          <Text numberOfLines={1} style={styles.label}>{t('composer.holdToTalk.expand')}</Text>
-        </View>
-      </Pressable>
+      {recording.expandable !== false ? (
+        <Pressable accessibilityRole="button" onPress={() => run(recording.expand)}
+          style={[styles.target, styles.expandTarget]} testID="minimizedVoice.expand">
+          <View style={[styles.chip, styles.pill]}>
+            <ChevronUp color={colors.textPrimary} size={iconSize.sm} />
+            <Text numberOfLines={1} style={styles.label}>{t('composer.holdToTalk.expand')}</Text>
+          </View>
+        </Pressable>
+      ) : null}
       <ComposerToolbarSpacer />
       <Pressable accessibilityRole="button" accessibilityLabel={t('session.common.voiceStopRecording')}
         accessibilityValue={{ text: clock }} onPress={() => run(recording.stop)}

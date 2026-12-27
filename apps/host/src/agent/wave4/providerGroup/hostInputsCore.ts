@@ -7,6 +7,9 @@ import type { HostProviderGroupCommandSources } from '../../../assembly/provider
 import type { HostUsageService } from '../../usage-service.js';
 import type { HostProviderGroupRuntimeDeps } from '../../provider-group-runtime.js';
 import type { HostOpenAiAccountCredentials, HostOpenAiAccountSourcesOptions } from './openAiAccountSourcesCore.js';
+import {
+  createProviderGroupLocalLoad, createProviderGroupRebalanceEligibility, type ProviderGroupEligibilitySources, type ProviderGroupLocalLoadSources,
+} from './ownerLoadCore.js';
 import type { ProviderGroupHostQuotaSources } from './quotaRefreshCore.js';
 import type { ProviderGroupRebalanceSessionPatch, ProviderGroupRebalanceSessionPorts } from './rebalanceCore.js';
 
@@ -22,6 +25,7 @@ type HubEvent =
 export interface ProviderGroupInputLink {
   getSelfDeviceId(): string | null;
   invokeRemoteAgent(peer: string, channel: string, args: unknown[], options?: { beforeDispatch?: () => void }): Promise<unknown>;
+  remoteAgentTurnRunningProviders(): readonly string[];
 }
 
 export interface ProviderGroupOwnerServices {
@@ -29,7 +33,12 @@ export interface ProviderGroupOwnerServices {
   readonly providerConfig: { readKey(providerId: string, agent: AgentKind): string | null } | null;
   readonly codexRuntime: { readonly fastPolicies: { notifySubscriptionFastPolicyChanged(): Promise<void> } } | null;
   readonly confirmations: { readonly captureDocument: Command['captureDocument'] } | null;
-  readonly agentGraph: { readonly maker: { getSession(sessionId: string): { isTurnRunning(): boolean } | null | undefined } } | null;
+  readonly agentGraph: {
+    readonly maker: {
+      getSession(sessionId: string): { isTurnRunning(): boolean } | null | undefined;
+      listActiveSessions(): readonly { readonly id: string; isTurnRunning(): boolean }[];
+    };
+  } | null;
 }
 
 export interface ProviderGroupHostInputSources {
@@ -39,6 +48,8 @@ export interface ProviderGroupHostInputSources {
   readProviderGroupBinding: Command['reads']['readProviderGroupBinding'];
   readSessionRow: Command['reads']['readSessionRow'];
   readPoolView: ProviderGroupHostQuotaSources['readPoolView'];
+  readLocalLoadRoutes: ProviderGroupLocalLoadSources['readSessionRoutes'];
+  readonly eligibility: Omit<ProviderGroupEligibilitySources, 'ownerKey'>;
   ownerKey(): string;
   currentDeviceId(): string | null;
   credentials(authorize: () => void): HostOpenAiAccountCredentials | null;
@@ -52,6 +63,7 @@ export interface ProviderGroupInputOwner {
   live(): boolean;
   readonly stamp: HostIpcOwnerStamp;
   readonly link: ProviderGroupInputLink | null;
+  moves?(): boolean;
 }
 
 export interface ProviderGroupOwnerInputs {
@@ -77,7 +89,7 @@ export function createProviderGroupHostInputs(sources: ProviderGroupHostInputSou
       const owner = sources.owner();
       return [owner.usage, owner.providerConfig, owner.codexRuntime, owner.confirmations, owner.agentGraph];
     },
-    open({ live, stamp, link }) {
+    open({ live, stamp, link, moves }) {
       const owner = sources.owner();
       const check = () => { if (!live()) retired(); };
       const need = <T>(value: T | null, what: string): T => {
@@ -92,6 +104,12 @@ export function createProviderGroupHostInputs(sources: ProviderGroupHostInputSou
       const usage = () => need(owner.usage, 'Host usage service');
       const selfDeviceId = () => link?.getSelfDeviceId() ?? sources.currentDeviceId();
       const readCodexRateLimits = (providerId: string) => settled(() => usage().readCodexRateLimits(providerId));
+      const localLoad = createProviderGroupLocalLoad({
+        listTurnRunningSessions: () => owner.agentGraph?.maker.listActiveSessions().filter(session => session.isTurnRunning()).map(session => session.id) ?? [],
+        readSessionRoutes: sources.readLocalLoadRoutes,
+        hostRunningProviders: () => link?.remoteAgentTurnRunningProviders() ?? [],
+        listLocalProviders: sources.runtime.listLocalProviders,
+      }, check);
       return {
         runtime: {
           ...sources.runtime,
@@ -99,6 +117,7 @@ export function createProviderGroupHostInputs(sources: ProviderGroupHostInputSou
             claude: providerId => settled(() => usage().readClaudeSubscription(providerId)),
             codex: providerId => settled(() => usage().readAccount('codex', providerId)),
             codexRateLimits: readCodexRateLimits,
+            localLoad,
           },
         },
         command: {
@@ -133,8 +152,8 @@ export function createProviderGroupHostInputs(sources: ProviderGroupHostInputSou
         session: {
           isTurnRunning: sessionId => owner.agentGraph?.maker.getSession(sessionId)?.isTurnRunning() === true
             || sources.isQueuedTurnRunning(sessionId),
-          isEligible: async () => false,
-          movesSessions: () => false,
+          isEligible: createProviderGroupRebalanceEligibility({ ...sources.eligibility, ownerKey: sources.ownerKey }, live),
+          movesSessions: () => live() && moves?.() === true,
           captureSessionPatch() {
             const current = sources.captureBroadcastScope();
             return (sessionId, patch) => {

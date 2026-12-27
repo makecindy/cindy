@@ -83,7 +83,7 @@ beforeEach(() => {
   mocks.previewInvite.mockResolvedValue({ ok: true, groupId: 'room', name: 'Invited group', inviterName: 'Host' });
   mocks.acceptInvite.mockResolvedValue({ ok: true, groupId: 'room' });
   mocks.manage.mockResolvedValue({ ok: true });
-  Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: {
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: { onSelectionContextMenuAddToChat: () => () => {}, maker: {
     chatServer: mocks, onBotGroupChanged: () => () => {},
   } } });
 });
@@ -275,6 +275,7 @@ describe('chat interaction controls', () => {
       Object.defineProperty(window, 'electronAPI', {
         configurable: true,
         value: {
+          onSelectionContextMenuAddToChat: () => () => {},
           onAuthStateChange: (cb: NonNullable<typeof authChanged>) => {
             authChanged = cb;
             return () => { if (authChanged === cb) authChanged = undefined; };
@@ -336,6 +337,7 @@ describe('chat interaction controls', () => {
     Object.defineProperty(window, 'electronAPI', {
       configurable: true,
       value: {
+        onSelectionContextMenuAddToChat: () => () => {},
         onAuthStateChange: (cb: NonNullable<typeof authChanged>) => {
           authChanged = cb;
           return () => { if (authChanged === cb) authChanged = undefined; };
@@ -1230,7 +1232,7 @@ describe('chat interaction controls', () => {
       ? new Promise(resolve => { olderReads.push(resolve); })
       : Promise.resolve({ ok: true, root: message, replies: [latest], hasMore: true }));
     let push!: (event: { groupId: string }, stamp: unknown) => void;
-    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: {
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { onSelectionContextMenuAddToChat: () => () => {}, maker: {
       chatServer: mocks, onBotGroupChanged: (listener: typeof push) => { push = listener; return () => {}; },
     } } });
 

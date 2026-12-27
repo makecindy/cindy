@@ -153,7 +153,7 @@ function searchItem<TMessage extends MessageSearchMessageLike>(
   }
   if (item.type === 'tool_media') return null;
   for (const child of item.children) {
-    const hit = searchItem(child, item.key, normalizedQuery);
+    const hit = searchItem(child, itemKey, normalizedQuery);
     if (hit) return hit;
   }
   return null;
@@ -180,7 +180,7 @@ function searchMessage<TMessage extends MessageSearchMessageLike>(
     ?.map((attachment) => [
       attachment.name,
       attachment.path,
-      attachment.uri,
+      attachment.uri && !/^data:/i.test(attachment.uri) ? attachment.uri : undefined,
       attachment.mimeType,
     ].filter(Boolean).join(' '))
     .join('\n') ?? '';

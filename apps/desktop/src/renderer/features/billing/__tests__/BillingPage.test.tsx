@@ -1712,6 +1712,25 @@ describe('BillingPage remote catalog rendering', () => {
     );
   });
 
+  it.each([
+    [undefined, '10', /¥10[.]00$/],
+    ['0.000000000', '0', /^[^-]*¥0[.]00$/],
+    ['0', '15', /^[^-]*¥15[.]00$/],
+    ['5', '20', /^[^-]*¥20[.]00$/],
+    ['25', '20', /^[^-]*¥20[.]00$/],
+    ['5', '0.000000000', /^-.*¥5[.]00$/],
+    ['5', '0', /^-.*¥5[.]00$/],
+    ['0.000000001', '0', /^-\(<.*¥0[.]01\)$/],
+  ] as const)('shows debt %s only when available balance %s is zero', async (debtCredits, available, amount) => {
+    vi.mocked(window.electronAPI.billing.getBalance).mockResolvedValue({
+      available, promotionalCredits: available, purchasedCredits: '0', planCredits: '0',
+      debtCredits, scale: 9, observedAt: '2026-07-23T12:00:00.000Z',
+    });
+    render(<BillingPage />);
+    const section = screen.getByText('billing.balance.title').closest('section')!;
+    expect(await within(section).findByText(amount)).toBeTruthy();
+  });
+
   it('深链 ?intent=topup 直接打开充值弹窗，并把参数摘掉防返回/刷新重复弹', async () => {
     routerState.search = 'tab=billing&intent=topup';
 

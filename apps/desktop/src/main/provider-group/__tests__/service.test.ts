@@ -1369,6 +1369,20 @@ describe('beforeSend when the next computer cannot be reached from here', () => 
     }
   });
 
+  it('switches at once from a shared computer shown offline when the live check finds the share gone', async () => {
+    const h = harness({ members: [STUDIO, LOCAL], offline: [STUDIO.key],
+      row: { sdkSessionId: 'native', agentDeviceId: STUDIO.agentDeviceId, providerId: STUDIO.providerId } });
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: STUDIO.key, at: 1 });
+    h.probe.mockResolvedValue('unavailable');
+    const progress = vi.fn();
+    await h.service.beforeSend('s1', { progress });
+    expect(h.probe).toHaveBeenCalledTimes(1);
+    expect(h.deps.sleep).not.toHaveBeenCalled();
+    expect(progress.mock.calls.map(([state]) => state)).not.toContain('waiting');
+    expect(h.bindings.get('s1')?.memberKey).toBe(LOCAL.key);
+    expect(h.deps.switchAgentLocation).toHaveBeenCalledTimes(1);
+  });
+
   it('tries the next computer instead of sending to the one that is cooling down', async () => {
     const h = coolingLocal([LOCAL, MINI, STUDIO]);
     h.deps.switchAgentLocation.mockRejectedValueOnce(new Error(UNREACHABLE_TARGET));

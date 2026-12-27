@@ -3,7 +3,6 @@ import { currentCopilotUsage, isCopilotUsageProvider } from '../../../shared/cop
 import { isKimiCodingProviderView, kimiUsageWindowMinutes } from '../../../shared/kimiCodingUsage';
 import { limitingBailianCodingWindow } from '../../../shared/bailianCodingUsage';
 import { isSourceRouteProviderId } from '../../../shared/modelGroups';
-import { MODEL_CONTEXT_WINDOW_SUFFIX } from '../../../shared/usageModelIdentity';
 import { currentStepFunPlanBuckets, isStepFunPlanProvider } from '../../../shared/stepFunPlanUsage';
 import { isOpenCodeGoProviderView, opencodeGoUsageWindowMinutes } from '../../../shared/opencodeGoUsage';
 import { useCodexRateLimitReset } from '@/hooks/useCodexRateLimitReset';
@@ -13,7 +12,7 @@ import {
   formatCompactTimeUntilReset,
   WEEKLY_WINDOW_MINUTES,
 } from '@/lib/compactQuotaCountdown';
-import { getModel, isClaudeSubscriptionProvider, isCodexGatewayWireModel, isOpenAiSubscriptionProvider, type AgentKind } from '@cindy/model-providers';
+import { getModel, isClaudeSubscriptionProvider, isCodexGatewayWireModel, isOpenAiSubscriptionProvider, stripContextWindowSuffix, type AgentKind } from '@cindy/model-providers';
 import { providerDisplayNameById } from '@/lib/providerDisplayName';
 import { useDeviceProviders } from '@/hooks/useDeviceProviders';
 import { useProviders } from '@/hooks/useProviders';
@@ -110,6 +109,7 @@ import {
 } from '../../../shared/xaiSubscriptionUsage';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { findLatestTurnUsageSummary, toQuotaHoverCardTurnUsage, type LatestTurnUsageSummary } from './latestTurnUsage';
+import { isSessionSubscriptionEstimate } from '../../../shared/turnEstimateAmounts';
 import {
   DEFAULT_USAGE_CURRENCY,
   gatewayMoney,
@@ -575,6 +575,7 @@ function toQuotaHoverCardSessionUsage(
     costIsEstimate:
       totalMoney?.kind === 'value-estimate' ||
       Boolean(!actualMoney?.amount && estimatedValueMoney?.amount),
+    costIsSubscriptionValue: isSessionSubscriptionEstimate(sessionUsage),
     ...(actualMoney?.amount ? { actualCostText: formatSessionAmounts(sessionUsage.actualAmounts, actualMoney) } : {}),
     ...(estimatedValueMoney?.amount
       ? { estimatedValueText: formatSessionAmounts(sessionUsage.estimatedAmounts, estimatedValueMoney) }
@@ -1080,7 +1081,7 @@ export function TodaySpendChip({
       ? getModel(selectedQuotaProvider, modelId, providerAccountAgent)
       : undefined;
   const isClaudeFamilySelection = vendorKey === 'cc' && /^(?:opus|sonnet|haiku|fable)$/i.test(
-    modelId?.trim().replace(MODEL_CONTEXT_WINDOW_SUFFIX, '') ?? '',
+    stripContextWindowSuffix(modelId?.trim() ?? ''),
   );
   const { routingInfo, switchNotice, consumptionSummary, sessionTokenTotal } = useSessionQuotaInsights({
     sessionId,
@@ -1302,10 +1303,13 @@ export function TodaySpendChip({
     [clearQuotaPopoverCloseTimer, clearQuotaPopoverOpenTimer],
   );
 
+  const sessionEstimateLabel = quotaCardSessionUsage?.costIsSubscriptionValue
+    ? 'todaySpend.sessionValueEstimateLabel'
+    : 'todaySpend.sessionEstimateLabel';
   const sessionSegment = sessionUsage.totalMoney?.amount
     ? t(
         sessionUsage.totalMoney.kind === 'value-estimate'
-          ? 'todaySpend.codex.sessionValueLabel'
+          ? sessionEstimateLabel
           : 'todaySpend.sessionCostLabel',
         { cost: formatTurnCostMoney(sessionUsage.totalMoney) },
       )
@@ -1316,7 +1320,7 @@ export function TodaySpendChip({
             })
           : null,
         sessionUsage.estimatedValueMoney?.amount
-          ? t('todaySpend.codex.sessionValueLabel', {
+          ? t(sessionEstimateLabel, {
               cost: formatSessionAmounts(sessionUsage.estimatedAmounts, sessionUsage.estimatedValueMoney),
             })
           : null,

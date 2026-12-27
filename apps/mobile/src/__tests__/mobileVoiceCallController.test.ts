@@ -3,6 +3,7 @@ import {
   DL_VOICE_CALL_CHANNEL,
   type RemoteVoiceCallPushPayload,
 } from '@cindy/device-link';
+import { setStructuredDiagnosticSink } from '@/debug/structuredDiagnosticEvents';
 import {
   MobileVoiceCallController,
   type MobileVoiceCallControllerDeps,
@@ -970,5 +971,63 @@ describe('MobileVoiceCallController', () => {
       position: { itemId: 'item-2', playedMs: 520 },
     });
     await h.controller.end();
+  });
+
+  describe('dropped call diagnostics', () => {
+    const sink = vi.fn();
+
+    beforeEach(() => {
+      sink.mockClear();
+      setStructuredDiagnosticSink(sink);
+    });
+
+    afterEach(() => {
+      setStructuredDiagnosticSink(null);
+    });
+
+    it('reports a call that broke down once, with how long it had lasted', async () => {
+      const h = makeHarness();
+      await h.controller.start();
+      await vi.advanceTimersByTimeAsync(65_000);
+      h.emitPush({ callId: 'call-1', event: { type: 'error', text: 'private words' } });
+      h.controller.handleHostDisconnected();
+      expect(sink).toHaveBeenCalledOnce();
+      expect(sink.mock.calls[0]?.[0]).toMatchObject({
+        code: 'MOBILE_VOICE_CALL_DROPPED',
+        meta: { action: 'connection', phase: 'listening', durationMs: 65_000 },
+      });
+      expect(JSON.stringify(sink.mock.calls)).not.toMatch(/private words|call-1|host-1|bot-1|sess-1/);
+    });
+
+    it('separates a call lost while reconnecting from one that never connected', async () => {
+      const h = makeHarness();
+      await h.controller.start();
+      h.emitPush({ callId: 'call-1', event: { type: 'realtime-reconnecting', attempt: 1, maxAttempts: 3 } });
+      h.controller.handleHostDisconnected();
+      expect(sink.mock.calls[0]?.[0].meta).toMatchObject({ action: 'host_offline', phase: 'reconnecting' });
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      const offline = makeHarness({ invoke: vi.fn(async () => { throw new Error('DEVICE_OFFLINE'); }) });
+      await offline.controller.start();
+      expect(sink).toHaveBeenCalledTimes(2);
+      expect(sink.mock.calls[1]?.[0].meta).toMatchObject({ action: 'host_offline', phase: 'connecting' });
+    });
+
+    it('stays silent when the user hangs up, leaves the app or denies the microphone', async () => {
+      const ended = makeHarness();
+      await ended.controller.start();
+      await ended.controller.end();
+      ended.controller.handleHostDisconnected();
+
+      const paused = makeHarness();
+      await paused.controller.start();
+      await paused.controller.pauseForBackground();
+      paused.controller.handleHostDisconnected();
+      expect(paused.controller.getSnapshot()).toMatchObject({ phase: 'error', error: 'host_offline' });
+
+      await makeHarness({ requestMicPermission: async () => 'denied' }).controller.start();
+      await makeHarness({ isAudioSupported: () => false }).controller.start();
+      expect(sink).not.toHaveBeenCalled();
+    });
   });
 });

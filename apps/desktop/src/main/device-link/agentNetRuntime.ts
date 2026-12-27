@@ -8,7 +8,7 @@ import { AgentNetWorkerSocket, type AgentNetAppSocket, type AgentNetSocketOption
 import { DeviceLinkRegistrationRemovedError, isScopedPeer, normalizeAgentNetReportedName } from '@cindy/device-link';
 import { approveJoin, identityFromSeed, issueCertificate, publicBytes, signTenantJoinRequest, verifyCertificate, type Bootstrap, type Identity, type JoinRequest, type DeviceCertificate, type TenantJoinRequest } from '@cindy/agent-net-relay';
 import { AgentNetClient, createDelegationApprover, createTransportModeProof } from '@cindy/agent-net-relay/client';
-import { CERT_LIFETIME_MS, agentNetStunServer, type DeviceView } from '@cindy/agent-net-protocol';
+import { CERT_LIFETIME_MS, agentNetStunServer, extractDateHeader, type DeviceView } from '@cindy/agent-net-protocol';
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { readDeviceLinkSettings } from './settings-store.desktop.js';
@@ -829,7 +829,8 @@ export async function openScopedAgentNetAppSocket(api: AgentNetClient, assertCur
     if (!probe) {
       probe = (async () => {
         try {
-          const response = await outboundFetch(api.base + '/api/agent-net/info', { signal: AbortSignal.timeout(3_000) });
+          const response = await outboundFetch(api.base + '/api/agent-net/info', { redirect: 'error', signal: AbortSignal.timeout(3_000) });
+          if (!response.redirected) api.syncClockOffsetFromDate(extractDateHeader(response.headers));
           const info: unknown = await response.json();
           if (response.ok) {
             if (info && typeof info === 'object') {
@@ -930,7 +931,8 @@ export async function createAgentNetAppSocket(identityConflict?: AgentNetIdentit
   let relayUdpServer: string | undefined;
   let answered = false;
   try {
-    const response = await outboundFetch(api.base + '/api/agent-net/info', { signal: AbortSignal.timeout(5000) });
+    const response = await outboundFetch(api.base + '/api/agent-net/info', { redirect: 'error', signal: AbortSignal.timeout(5000) });
+    if (!response.redirected) api.syncClockOffsetFromDate(extractDateHeader(response.headers));
     const info: unknown = await response.json(); assertOwner();
     const server = response.ok ? agentNetStunServer(api.base, info) : null;
     answered = response.ok;

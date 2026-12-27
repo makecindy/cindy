@@ -95,7 +95,7 @@
     "favoriteChanged": "原藏已遭改易或刪除。罷修後重啟再試。",
     "favoriteExists": "已有同設之藏。罷修即可徑用。",
     "favorites": "所藏",
-    "favoritesEmpty": "尚無所藏。於模型行末入「餘設」，藏常用之設定，即見於此。",
+    "favoritesEmpty": "尚無所藏。點模型右側之鈕，藏常用之設定，即見於此。",
     "all": "諸模型",
     "recommended": "所薦",
     "source": "所自",

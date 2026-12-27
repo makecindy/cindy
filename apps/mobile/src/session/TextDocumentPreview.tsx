@@ -1,5 +1,5 @@
 import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
-import { useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Alert, ScrollView, View } from "react-native";
 import {
   Copy,
@@ -37,6 +37,8 @@ export function TextDocumentPreview({
   const [wrap, setWrap] = useState(true);
   const [numbers, setNumbers] = useState(true);
   const list = useRef<LegendListRef>(null);
+  const documentEpoch = useRef(0);
+  useLayoutEffect(() => () => { documentEpoch.current += 1; }, [text]);
   const scrollToLine = (index: number) => {
     void list.current?.scrollToIndex({ index, viewPosition: 0.3, animated: false });
   };
@@ -147,9 +149,10 @@ export function TextDocumentPreview({
           systemImage="doc.on.doc"
           label={t("message.renderer.copyDetailContent")}
           onPress={() => {
-            void writeClipboardText(text).catch(() =>
-              Alert.alert(t("files.preview.readFailed")),
-            );
+            const epoch = documentEpoch.current;
+            void writeClipboardText(text).catch(() => {
+              if (epoch === documentEpoch.current) Alert.alert(t("message.renderer.copyStateFailed"));
+            });
           }}
         />
       </PreviewToolbar>

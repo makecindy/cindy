@@ -1588,7 +1588,7 @@ describe('Webhook 触发需要可用的接收方', () => {
 });
 
 describe('schedule_create — bindToCurrentSession', () => {
-  function setup(sessionId?: string, withReplyOrigin?: SchedulerMcpDeps['withReplyOrigin']) {
+  function setup(sessionId?: string, withReplyOrigin?: SchedulerMcpDeps['withReplyOrigin'], vendorOptions?: LiziMcpSessionContext['vendorOptions']) {
     const created: { input?: { targetSessionId?: string } } = {};
     const fakeScheduler = {
       create: (input: { targetSessionId?: string }) => {
@@ -1601,6 +1601,7 @@ describe('schedule_create — bindToCurrentSession', () => {
       agentKind: 'claude-code',
       workingDir: '/x',
       sessionId,
+      ...(vendorOptions ? { vendorOptions } : {}),
     };
     registerScheduleCreateTool(
       registry,
@@ -1625,6 +1626,13 @@ describe('schedule_create — bindToCurrentSession', () => {
     return JSON.parse((res.content[0] as { text: string }).text) as {
       ok: boolean;
       code?: string;
+      data?: {
+        id?: string;
+        targetSessionId?: string;
+        wechatDeliveryNotice?: string;
+        groupNeedsConfirmation?: boolean;
+        groupDeliveryNotice?: string;
+      };
     };
   }
 
@@ -1636,6 +1644,51 @@ describe('schedule_create — bindToCurrentSession', () => {
     });
     expect(env.ok).toBe(true);
     expect(created.input?.targetSessionId).toBe('sess-current');
+  });
+
+  it('微信来源绑定当前会话创建成功时提示未配置自动回发微信且执行成功不能证明送达', async () => {
+    const { created, registry } = setup('sess-current', undefined, { source: 'wechat', wechatPeerId: 'peer-1' });
+    const env = await callCreate(registry, { bindToCurrentSession: true });
+    expect(env.ok).toBe(true);
+    expect(created.input?.targetSessionId).toBe('sess-current');
+    expect(env.data?.id).toBe('new-sched');
+    expect(env.data?.targetSessionId).toBe('sess-current');
+    expect(env.data?.wechatDeliveryNotice).toContain('绑定当前会话');
+    expect(env.data?.wechatDeliveryNotice).toContain('只在应用内回复');
+    expect(env.data?.wechatDeliveryNotice).toContain('未配置自动回发微信');
+    expect(env.data?.wechatDeliveryNotice).toContain('执行成功不能证明微信送达');
+  });
+
+  it('普通来源绑定当前会话创建成功时结果不变', async () => {
+    const { registry } = setup('sess-current');
+    const env = await callCreate(registry, { bindToCurrentSession: true });
+    expect(env.ok).toBe(true);
+    expect(env.data).not.toHaveProperty('wechatDeliveryNotice');
+  });
+
+  it('微信来源未绑定当前会话创建成功时不追加提示', async () => {
+    const { registry } = setup('sess-current', undefined, { source: 'wechat', wechatPeerId: 'peer-1' });
+    const env = await callCreate(registry, {});
+    expect(env.ok).toBe(true);
+    expect(env.data).not.toHaveProperty('wechatDeliveryNotice');
+    const explicitOther = setup('sess-current', undefined, { source: 'wechat', wechatPeerId: 'peer-1' });
+    const otherEnv = await callCreate(explicitOther.registry, { targetSessionId: 'sess-other' });
+    expect(otherEnv.ok).toBe(true);
+    expect(otherEnv.data).not.toHaveProperty('wechatDeliveryNotice');
+  });
+
+  it('微信来源绑定当前会话且需群确认时同时保留两项提示', async () => {
+    const { registry } = setup('sess-current', undefined, { source: 'wechat', wechatPeerId: 'peer-1' });
+    const groupId = '20000000-0000-4000-8000-000000000100';
+    const env = await callCreate(registry, {
+      bindToCurrentSession: true,
+      groupDelivery: { groupId },
+    });
+    expect(env.ok).toBe(true);
+    expect(env.data?.groupNeedsConfirmation).toBe(true);
+    expect(env.data?.groupDeliveryNotice).toContain('发到群聊前仍需确认');
+    expect(env.data?.wechatDeliveryNotice).toContain('未配置自动回发微信');
+    expect(env.data?.wechatDeliveryNotice).toContain('执行成功不能证明微信送达');
   });
 
   it('requires host provenance admission for the current task without stamping another task', async () => {
@@ -1758,6 +1811,30 @@ describe('schedule_update — partial 语义的 JSON 边界翻译', () => {
     expect(env.ok).toBe(true);
     expect(plain.updated.patch?.workingDir).toBeUndefined();
     expect(plain.updated.patch?.workspaceKind).toBe('dialogue');
+  });
+
+  it('targetSessionId: null 且无 workingDir 时归一化 workspaceKind 为 dialogue;有目录保留 project', async () => {
+    const noDir = setup({ targetSessionId: 'sess-1', workspaceKind: 'project', useWorktree: false });
+    const env1 = await callUpdate(noDir.registry, { targetSessionId: null });
+    expect(env1.ok).toBe(true);
+    expect(Object.prototype.hasOwnProperty.call(noDir.updated.patch ?? {}, 'targetSessionId')).toBe(true);
+    expect(noDir.updated.patch?.targetSessionId).toBeUndefined();
+    expect(noDir.updated.patch?.workspaceKind).toBe('dialogue');
+
+    const withDir = setup({
+      targetSessionId: 'sess-1',
+      workingDir: '/repo',
+      workspaceKind: 'project',
+      useWorktree: false,
+    });
+    const env2 = await callUpdate(withDir.registry, { targetSessionId: null });
+    expect(env2.ok).toBe(true);
+    expect(withDir.updated.patch?.workspaceKind).toBeUndefined();
+
+    const legacyUnbound = setup({ workspaceKind: 'project', useWorktree: false });
+    const env3 = await callUpdate(legacyUnbound.registry, { prompt: 'refresh prompt' });
+    expect(env3.ok).toBe(true);
+    expect(legacyUnbound.updated.patch?.workspaceKind).toBe('dialogue');
   });
 
   it('省略 model / providerId → patch 不带 key(真 partial);非法 effort 仍被拒', async () => {

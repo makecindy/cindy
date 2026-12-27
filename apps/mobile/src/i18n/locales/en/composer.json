@@ -75,7 +75,8 @@
     "simulatorNoCamera": "The simulator has no camera. Use “Photos and videos” to pick from the library.",
     "cameraPermission": "Camera access is off. Allow {{appName}} to use the camera in system settings.",
     "photoPermission": "Photo access is off. Allow {{appName}} to access photos in system settings.",
-    "noFileRead": "No uploadable file was read."
+    "noFileRead": "No uploadable file was read.",
+    "copyFailed": "Couldn't copy the attachment. Choose the file again and try again."
   },
   "voice": {
     "cancelled": "Voice input cancelled.",

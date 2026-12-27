@@ -55,8 +55,8 @@ import {
   removeBotImConnection,
   useBotImConnections,
 } from './botImConnectionClient';
+import { BotChannelAddDialog } from './BotChannelAddDialog';
 import {
-  BotIMessageFormDialog,
   BotImConnectionDialog,
   ChannelStatusValue,
   ConnectionLanes,
@@ -603,8 +603,8 @@ export function BotChannelsPage({ bot }: { bot: BotProfile }) {
   const initialLoading = (loading && !payload) || !handover.ready;
   const hasBuiltInLocalPlatforms = handover.apps.length > 0 || mine.length > 0;
   const hasLocalPlatforms = hasBuiltInLocalPlatforms || pluginConnections.length > 0;
-  const canAddIMessage = isLocal && target.channels.canEnterCredentials && typeof im?.add === 'function';
-  const canAddLocal = canAddIMessage || candidates.length > 0;
+  const canAddBuiltIn = isLocal && target.channels.canEnterCredentials && typeof im?.add === 'function';
+  const canAddLocal = canAddBuiltIn || candidates.length > 0;
   const hasRemoteExtra = Boolean(remoteX || wechat);
 
   return (
@@ -819,11 +819,11 @@ export function BotChannelsPage({ bot }: { bot: BotProfile }) {
           />
         ) : null}
         {addingLocal ? (
-          <BotIMessageFormDialog
-            botId={bot.id}
-            botName={bot.name}
+          <BotChannelAddDialog
+            key={bot.id}
+            bot={bot}
             api={im}
-            canAddIMessage={canAddIMessage}
+            canAddBuiltIn={canAddBuiltIn}
             candidates={candidates}
             onChoosePlugin={(id, name) => {
               setAddingLocal(false);

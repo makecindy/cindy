@@ -11,6 +11,7 @@ import {
   authorizedSessionPathStillBound,
   resolveCanonicalSessionPath,
 } from '../session-path-auth.js';
+import { INLINE_IMAGE_TARGET_BYTES } from '../types.js';
 import type {
   ComputerMcpCallContext,
   ComputerMcpDeps,
@@ -155,17 +156,39 @@ export function compactWindowDiscovery<T>(read: T): T {
   return { ...read, data: { ...(data as Record<string, unknown>), windows } } as T;
 }
 
-function textResult(value: unknown, isError?: boolean) {
-  return { value, isError };
+export async function readManagedPng(file: string): Promise<string | undefined> {
+  try {
+    const before = await fs.lstat(file, { bigint: true });
+    if (!before.isFile() || before.nlink !== 1n || before.size > INLINE_IMAGE_TARGET_BYTES) return;
+    const handle = await fs.open(file, REGULAR_FILE_READ_FLAGS);
+    try {
+      const stat = await handle.stat({ bigint: true });
+      if (!stat.isFile() || stat.dev !== before.dev || stat.ino !== before.ino || stat.size !== before.size) return;
+      const bytes = Buffer.alloc(Number(stat.size));
+      const { bytesRead } = await handle.read(bytes);
+      if (bytesRead === bytes.length && bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) {
+        return bytes.toString('base64');
+      }
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return undefined;
+  }
 }
 
-function toMcpResult({ value, isError }: ComputerMcpTextResult) {
+function textResult(value: unknown, isError?: boolean, png?: string) {
+  return { value, isError, png };
+}
+
+function toMcpResult({ value, isError, png }: ComputerMcpTextResult) {
   return {
     content: [
       {
         type: 'text' as const,
         text: JSON.stringify(value),
       },
+      ...(png ? [{ type: 'image' as const, mimeType: 'image/png', data: png }] : []),
     ],
     ...(isError ? { isError: true as const } : {}),
   };
@@ -223,7 +246,7 @@ const MAX_REPLAY_TOTAL_DELAY_MS = 5 * 60 * 1_000;
 const MAX_REPLAY_WALL_CLOCK_MS = 10 * 60 * 1_000;
 const MAX_REPLAY_RESULT_SUMMARY_CHARS = 2_048;
 const MAX_REPLAY_TOTAL_RESULT_CHARS = 64 * 1024;
-const REPLAY_READ_FLAGS =
+const REGULAR_FILE_READ_FLAGS =
   fsConstants.O_RDONLY |
   (process.platform === 'win32'
     ? 0
@@ -780,6 +803,7 @@ export function createComputerMcpServer(
       parsedData,
       sessionId,
     );
+    let png: string | undefined;
     const readActionObservation = async () => {
       const read = await handleCallTool('get_window_state', {
         ...observationScope,
@@ -789,6 +813,7 @@ export function createComputerMcpServer(
         include_screenshot: observe?.include_screenshot ?? false,
         ...(typeof parsedData.session === 'string' ? { session: parsedData.session } : {}),
       }, signal, dispatchOptions);
+      png = read.png;
       return read.value as Record<string, unknown>;
     };
 
@@ -798,11 +823,18 @@ export function createComputerMcpServer(
       } }, true);
     }
     try {
+      const requestImage = parsedData.screenshot_out_file === undefined && (
+        name === 'get_desktop_state' || (name === 'get_window_state' && parsedData.include_screenshot !== false &&
+          (parsedData.include_screenshot === true || parsedData.capture_mode === 'vision' || parsedData.capture_mode === 'som'))
+      );
+
       const driverResult = await callComputerTool(
         deps,
         name as ComputerMcpToolName,
         parsedArgs,
-        { ...callContext, signal },
+        { ...callContext, signal, ...(requestImage ? {
+          onManagedScreenshot: (data: string) => { png = data; },
+        } : {}) },
       );
       if (currentRead && !currentRead()) {
         return textResult({ ok: false, errorCode: 'STALE_SNAPSHOT', data: { message: 'A newer window read superseded this result.' } }, true);
@@ -920,6 +952,7 @@ export function createComputerMcpServer(
           ...(observation ? { observation } : {}),
         },
         !outcome.ok,
+        outcome.ok ? png : undefined,
       );
     } catch (err) {
       const errorCode = signal?.aborted
@@ -1123,6 +1156,7 @@ export function createComputerMcpServer(
           }),
         },
         true,
+        observation?.ok === true ? png : undefined,
       );
     }
   }
@@ -1486,7 +1520,7 @@ export function createComputerMcpServer(
           canonicalActionPath,
           authorizedDirPath(authorizedOutsidePaths),
         );
-        const actionFile = await fs.open(actionPath, REPLAY_READ_FLAGS);
+        const actionFile = await fs.open(actionPath, REGULAR_FILE_READ_FLAGS);
         let actionText: string;
         try {
           const stat = await actionFile.stat();
@@ -1984,6 +2018,7 @@ export function createComputerMcpServer(
       && firstErrorCode !== 'REQUEST_CANCELLED'
       && (succeeded > 0 || outcomeUnknownError);
     let observation: Record<string, unknown> | undefined;
+    let png: string | undefined;
     if (observe && canReadBack) {
       const read = await handleCallTool(
         'get_window_state',
@@ -1998,6 +2033,7 @@ export function createComputerMcpServer(
         signal,
         dispatchOptions,
       );
+      png = read.png;
       observation = read.value as Record<string, unknown>;
     }
 
@@ -2027,7 +2063,7 @@ export function createComputerMcpServer(
         },
         ...(observation ? { observation } : {}),
         ...(postcheck ? { postcheck } : {}),
-      });
+      }, false, png);
     }
 
     return textResult(
@@ -2051,6 +2087,7 @@ export function createComputerMcpServer(
         ...(postcheck ? { postcheck } : {}),
       },
       true,
+      png,
     );
   }
 

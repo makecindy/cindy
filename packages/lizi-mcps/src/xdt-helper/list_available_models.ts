@@ -66,7 +66,7 @@ export interface PluginEngineDescriptor {
   name: string;
   available: boolean;
   message?: string;
-  models: Array<{ id: string; label: string; efforts?: string[] }>;
+  models: Array<{ id: string; label: string; efforts?: string[]; defaultEffort?: string }>;
 }
 
 export interface AvailableCustomRouteSummary {

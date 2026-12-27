@@ -3,18 +3,26 @@ import WidgetKit
 
 struct ComputerEntity: AppEntity {
   static let autoID = "auto"
-  static let automatic = ComputerEntity(id: autoID, name: "")
+  static var automatic: ComputerEntity { automatic(in: WidgetStore.load()) }
+
+  static func automatic(in store: WidgetStore?) -> ComputerEntity {
+    ComputerEntity(id: autoID, name: store?.automaticName ?? "", standsInFor: store?.automaticStandsInFor)
+  }
 
   let id: String
   let name: String
+  var standsInFor: String? = nil
 
   static var typeDisplayRepresentation: TypeDisplayRepresentation = "Computer"
   static var defaultQuery = ComputerQuery()
 
   var displayRepresentation: DisplayRepresentation {
-    id == Self.autoID
-      ? DisplayRepresentation(title: "Automatic", subtitle: "The computer that answered last")
-      : DisplayRepresentation(title: "\(name)")
+    guard id == Self.autoID else { return DisplayRepresentation(title: "\(name)") }
+    let title: LocalizedStringResource = name.isEmpty ? "Automatic" : "Automatic · \(name)"
+    if let standsInFor {
+      return DisplayRepresentation(title: title, subtitle: "Can't reach \(standsInFor) right now")
+    }
+    return DisplayRepresentation(title: title, subtitle: "The computer you use most")
   }
 }
 
@@ -32,7 +40,8 @@ struct ComputerQuery: EntityQuery {
   }
 
   private func all() -> [ComputerEntity] {
-    [.automatic] + (WidgetStore.load()?.computers.map { ComputerEntity(id: $0.id, name: $0.name) } ?? [])
+    let store = WidgetStore.load()
+    return [.automatic(in: store)] + (store?.computers.map { ComputerEntity(id: $0.id, name: $0.name) } ?? [])
   }
 }
 

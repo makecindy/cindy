@@ -2218,6 +2218,11 @@ const config: ForgeConfig = {
           target: 'preload',
         },
         {
+          entry: 'src/main/spreadsheetPreviewUtilityProcess.ts',
+          config: 'vite.spreadsheet-preview-process.config.ts',
+          target: 'preload',
+        },
+        {
           entry: 'src/main/windowsBadgeRenderProcess.ts',
           config: 'vite.windows-badge-process.config.ts',
           target: 'preload',

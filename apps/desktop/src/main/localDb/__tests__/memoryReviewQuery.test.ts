@@ -90,7 +90,7 @@ it('counts humans across cursor pages without scanning the global rewind index',
   const count = ports.coordinator.mock.calls[0]![0].countHumanMessages;
   expect(await count('bot-0', 1000, 3000)).toBe(30);
   expect(queries.length).toBeGreaterThan(2);
-  expect(queries.some(query => query.args.length === 6)).toBe(true);
+  expect(queries.some(query => query.args.length === 5)).toBe(true);
   for (const { sql, args, plan } of queries) {
     expect(plan.join('\n')).not.toContain('idx_messages_rewind_at');
     expect(plan.join('\n')).toMatch(/SEARCH m USING INDEX idx_messages_(session_created|created_at)\b/);

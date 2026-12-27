@@ -9,7 +9,7 @@ import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 
 export interface HostInboxCompletionPorts {
   patch(sessionId: string, patch: { inboxHandled: string | null } | { status: 'archived' }, assertCommit: () => void,
-    onWriteDispatched: () => void): Promise<unknown>;
+    onWriteDispatched: () => void, options?: { markHandledSilent?: boolean }): Promise<unknown>;
   waitForError(sessionId: string, clientId: string): Promise<void>;
 }
 
@@ -36,8 +36,12 @@ export async function completeHostInboxSession(sessionId: string, deps: HostInbo
     deps.assertAccess();
     if (snapshot !== getCurrentDbClientSnapshot()) throwIpcError('OWNER_CHANGED', 'Active account changed');
   };
-  const patch = async (id: string, changes: Parameters<HostInboxCompletionPorts['patch']>[1]) => {
-    const row = await deps.patch(id, changes, assertCommit, () => { writeDispatched = true; }) as {
+  const patch = async (
+    id: string,
+    changes: Parameters<HostInboxCompletionPorts['patch']>[1],
+    options?: { markHandledSilent?: boolean },
+  ) => {
+    const row = await deps.patch(id, changes, assertCommit, () => { writeDispatched = true; }, options) as {
       id?: unknown; title?: unknown; workingDir?: unknown; inboxHandledAt?: unknown; status?: unknown;
     } | null;
     assertCommit();
@@ -57,7 +61,8 @@ export async function completeHostInboxSession(sessionId: string, deps: HostInbo
     db: snapshot.client.drizzle,
     beforeMutation,
     isBusyForArchive: deps.isBusyForArchive,
-    patchInboxHandled: (id, expectedActivity) => patch(id, { inboxHandled: expectedActivity }),
+    patchInboxHandled: (id, expectedActivity, options) =>
+      patch(id, { inboxHandled: expectedActivity }, options?.markSilent ? { markHandledSilent: true } : undefined),
     archiveSession: id => patch(id, { status: 'archived' }),
     async onMarkedHandled(id) {
       assertCommit();

@@ -242,7 +242,14 @@ class WidgetStore(json: JSONObject) {
 
   val autoDeviceId: String? = json.nullableString("autoDeviceId")
   val computers: List<Computer> = json.optJSONArray("computers").objects().map { Computer(it.getString("id"), it.optString("name")) }
+  private val usualDeviceId: String? = json.optJSONObject("automatic")?.nullableString("deviceId")
   private val states: JSONObject = json.optJSONObject("states") ?: JSONObject()
+
+  val automaticName: String? get() = nameOf(autoDeviceId)
+  val automaticStandsInFor: String? get() = if (autoDeviceId == null || usualDeviceId == autoDeviceId) null else nameOf(usualDeviceId)
+
+  private fun nameOf(id: String?): String? =
+    computers.firstOrNull { it.id == id }?.name ?: (state(id) as? WidgetState.Snapshot)?.deviceName
 
   fun state(deviceId: String?): WidgetState = WidgetState.parse(deviceId?.let { states.optJSONObject(it) })
 

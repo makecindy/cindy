@@ -125,10 +125,13 @@ const store = createOverrideSettingsFile<WindowThemeSnapshot>({
   preserveUnreadableFile: true,
 });
 
-export function readWindowThemeSnapshot(): WindowThemeSnapshot {
+export function readWindowThemeSnapshot(): WindowThemeSnapshot & { attachedMode?: 'light' | 'dark' } {
   const fallback = readAttachedFallbackJson(settingsFilePath(), 'window-theme-mode.json', 4 * 1024);
   const snapshot = fallback !== undefined ? normalize(fallback) : store.read();
-  return resolveSnapshotForSystem(snapshot, nativeTheme.shouldUseDarkColors);
+  const resolved = resolveSnapshotForSystem(snapshot, nativeTheme.shouldUseDarkColors);
+  return fallback !== undefined && snapshot.mode !== 'system'
+    ? { ...resolved, attachedMode: snapshot.mode }
+    : resolved;
 }
 
 export function writeWindowThemeSnapshot(

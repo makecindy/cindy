@@ -14,6 +14,7 @@ import { Switch } from '@/components/ui/switch';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { ProfileEditDialog } from '@/components/settings/ProfileEditDialog';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { cn } from '@/lib/utils';
 import { chatGroupHumanDisplayName } from '@cindy/maker-shared/botGroupPresentation';
 import type { BotGroupInvitePermission, BotGroupJoinScope, BotGroupJoinVerification, BotGroupMemberView, BotGroupSummary, ChatGroupAction } from '../../../shared/botGroupChat';
@@ -86,7 +87,8 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
   const cloud = useCompanionCloud();
   const devices = useDeviceLinkDeviceList();
   const localProfiles = useMemo(() => new Map(withoutShadowedBots(profiles, cloud).map(bot => [bot.id, bot])), [profiles, cloud]);
-  const selfDeviceId = cloud.selfDeviceId ?? group.assistantSelfDeviceId;
+  const authDeviceId = useCurrentAuthDeviceId();
+  const selfDeviceId = cloud.selfDeviceId ?? group.assistantSelfDeviceId ?? authDeviceId;
   const profileForMember = useCallback((member: BotGroupMemberView) =>
     !member.homeDeviceId || member.homeDeviceId === selfDeviceId ? localProfiles.get(member.botId) : undefined, [localProfiles, selfDeviceId]);
   const cloudActorForMember = useCallback((member: BotGroupMemberView) => {
@@ -1027,18 +1029,12 @@ function About({ topic, description, canEdit, onEdit }: { topic: string; descrip
     if (!element || expanded) return;
     setOverflows(element.scrollHeight > element.clientHeight + 1);
   }, [description, expanded]);
-  if (!topic && !description) {
-    if (!canEdit) return null;
-    return <SettingsSection title={t(key('about'))}>
-      <SettingsCard className="flex items-center gap-3 px-4 py-3.5">
-        <p className="min-w-0 flex-1 text-13 leading-[1.54] text-[var(--text-secondary)] [text-wrap:pretty]">{t(key('aboutEmpty'))}</p>
-        <Button variant="secondary" size="sm" onClick={onEdit}>{t(key('add'))}</Button>
-      </SettingsCard>
-    </SettingsSection>;
-  }
+  const empty = !topic && !description;
+  if (empty && !canEdit) return null;
   return <SettingsSection title={t(key('about'))} action={canEdit
     ? <Button variant="secondary" tone="quiet" size="xs" compact className="-mr-2" onClick={onEdit}>{t(key('edit'))}</Button> : undefined}>
     <SettingsCard className="px-4 py-3.5">
+      {empty && <p className="text-13 leading-[1.54] text-[var(--text-secondary)] [text-wrap:pretty]">{t(key('aboutEmpty'))}</p>}
       {topic && <p className="text-14 font-medium leading-[1.43] text-[var(--text-primary)] [overflow-wrap:anywhere]">{topic}</p>}
       {description && <p ref={text} className={cn('whitespace-pre-wrap text-13 leading-[1.54] text-[var(--text-secondary)] [overflow-wrap:anywhere]', topic && 'mt-1', !expanded && 'line-clamp-4')}>{description}</p>}
       {description && (overflows || expanded) && <button type="button" onClick={() => setExpanded(value => !value)}

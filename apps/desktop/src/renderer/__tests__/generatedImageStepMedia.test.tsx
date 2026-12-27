@@ -114,4 +114,34 @@ describe('generated image steps', () => {
     ];
     expect(mediaUrls(messages)).toEqual([]);
   });
+
+  it('shows new command images and imported images in their own steps', () => {
+    const saved = withToolProcessMedia('saved shot.png', [{ kind: 'image', url: screenshot }]);
+    expect(renderRow(step('bash', 'Bash', saved, { toolInput: { command: 'shoot shot.png' } })[0], saved, true)).toEqual([screenshot]);
+
+    const imported = JSON.stringify({ ok: true, xdt_image_urls: [poster], url: poster, filename: 'poster.png' });
+    for (const name of ['mcp__cindy__media', 'mcp:cindy:media']) {
+      const importStep = step('import', name, imported, { toolInput: { action: 'import_image', path: '/tmp/poster.png' } });
+      expect(renderRow(importStep[0], imported, true)).toEqual([poster]);
+      expect(renderRow(importStep[0], imported, false)).toEqual([poster]);
+    }
+  });
+});
+
+describe('steps still waiting for their own result', () => {
+  it('does not show or settle them with the result of the step before', () => {
+    const [bash, bashResult] = step('bash', 'Bash', 'exit code 0', { toolInput: { command: 'node shoot.mjs' } });
+    const [read, readResult] = step('read', 'Read', 'image read', { toolInput: { file_path: '/tmp/last.jpg' } });
+    const calls = (messages: ChatMessage[]) => buildRenderItems(messages).items.flatMap((item) => 'toolCalls' in item
+      ? item.toolCalls.map((call) => [call.clientId, item.resultMap.get(call.clientId), item.settledIds.has(call.clientId)])
+      : []);
+    expect(calls([bash, read, bashResult])).toEqual([
+      ['bash-use', 'exit code 0', true],
+      ['read-use', undefined, false],
+    ]);
+    expect(calls([bash, read, bashResult, readResult])).toEqual([
+      ['bash-use', 'exit code 0', true],
+      ['read-use', 'image read', true],
+    ]);
+  });
 });

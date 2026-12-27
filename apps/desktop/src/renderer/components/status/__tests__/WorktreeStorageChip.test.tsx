@@ -315,6 +315,43 @@ describe('worktreeStorageModel', () => {
     expect(criticalVm.isDiskLow).toBe(true);
     expect(criticalVm.isDiskCritical).toBe(true);
   });
+
+  it.each([
+    ['locked', false, true, 'unchecked', false],
+    ['keep-sentinel', true, true, 'unchecked', false],
+    ['active-session', true, true, 'unchecked', false],
+    ['locked', false, false, 'locked', true],
+    ['keep-sentinel', true, false, 'keep-sentinel', true],
+    ['active-session', true, false, 'keep-sentinel', true],
+    ['active-session', false, false, null, false],
+    ['running-session', true, false, 'running', false],
+  ] as const)('offers force deletion of a protected worktree only after checking it (%s, keep: %s, unchecked: %s)', (
+    protectedReason, hasKeepSentinel, unchecked, lockReason, canForceDelete,
+  ) => {
+    const repo = '/repo/.cindy-worktrees';
+    const items: WorktreeCleanupCandidatesResponse['items'] = [
+      {
+        path: `${repo}/healthy`, name: 'healthy', managed: true, category: 'safe', sizeBytes: 4096, sizeApproximate: false,
+        sizeMeasuredAt: 1, dirtyFiles: 0, unpushedCommits: 0, merged: true, hasKeepSentinel: false, failedRecycle: false, idleDays: 0,
+      },
+      {
+        path: `${repo}/idle`, name: 'cindy/idle', branch: 'cindy/idle', managed: true, category: 'protected', protectedReason,
+        dirtyFiles: 0, unpushedCommits: 0, merged: false, hasKeepSentinel, failedRecycle: false, idleDays: 0,
+        ...(unchecked ? { unchecked } : {}),
+      },
+    ];
+    const view = computeWorktreeStorageViewModel({
+      response: makeCandidatesResponse({ items }),
+      isWorktreeSession: false,
+      currentWorktreePath: null,
+      currentSessionId: null,
+      activeSessions: [],
+      runningSessionIds: new Set(),
+    });
+    expect(view.reclaimableItems.map(item => item.candidate.path)).toEqual([`${repo}/healthy`]);
+    expect(view.inUseItems.map(item => [item.candidate.path, item.lockReason, item.canForceDelete, item.canArchive]))
+      .toEqual([[`${repo}/idle`, lockReason, canForceDelete, false]]);
+  });
 });
 
 describe('WorktreeStorageChip', () => {

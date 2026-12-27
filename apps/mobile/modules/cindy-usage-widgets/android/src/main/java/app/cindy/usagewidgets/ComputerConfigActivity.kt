@@ -43,11 +43,11 @@ class ComputerConfigActivity : Activity() {
       return done(WidgetStore.AUTO)
     }
     if (kindOf(AppWidgetManager.getInstance(this), appWidgetId) == WidgetKind.Quota) {
-      QuotaSettings(this, computers).show()
+      QuotaSettings(this, computers, automaticLabel(store)).show()
       return
     }
     val ids = listOf(WidgetStore.AUTO) + computers.map { it.id }
-    val names = listOf(text("sourceAuto")) + computers.map { it.name }
+    val names = listOf(automaticLabel(store)) + computers.map { it.name }
     val current = ids.indexOf(WidgetStore.computerOf(this, appWidgetId)).coerceAtLeast(0)
     AlertDialog.Builder(this, dialogTheme())
       .setTitle(text("sourceTitle"))
@@ -67,6 +67,17 @@ class ComputerConfigActivity : Activity() {
     finish()
   }
 
+  private fun automaticLabel(store: WidgetStore?): CharSequence {
+    val title = listOfNotNull(text("sourceAuto"), store?.automaticName).joinToString(" · ")
+    val hint = store?.automaticStandsInFor?.let { text("sourceAway").replace("{{name}}", it) } ?: text("sourceAutoHint")
+    return SpannableStringBuilder(title).append("\n").apply {
+      val start = length
+      append(hint)
+      setSpan(RelativeSizeSpan(0.8f), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+      setSpan(ForegroundColorSpan(WidgetPalette(night).ink3), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+    }
+  }
+
   private fun text(key: String) = WidgetText.text(this, key, locale)
 
   private val night: Boolean
@@ -78,7 +89,11 @@ class ComputerConfigActivity : Activity() {
   private fun kindOf(manager: AppWidgetManager, id: Int): WidgetKind =
     if (manager.getAppWidgetInfo(id)?.provider?.className == UsageWidgetProvider::class.java.name) WidgetKind.Usage else WidgetKind.Quota
 
-  private inner class QuotaSettings(context: Context, private val computers: List<WidgetStore.Computer>) {
+  private inner class QuotaSettings(
+    context: Context,
+    private val computers: List<WidgetStore.Computer>,
+    private val automaticLabel: CharSequence,
+  ) {
     private val ui = ContextThemeWrapper(context, dialogTheme())
     private var computer = WidgetStore.computerOf(context, appWidgetId)
       .takeIf { id -> id == WidgetStore.AUTO || computers.any { it.id == id } } ?: WidgetStore.AUTO
@@ -129,7 +144,7 @@ class ComputerConfigActivity : Activity() {
 
     private fun computerChoice(): View {
       val ids = listOf(WidgetStore.AUTO) + computers.map { it.id }
-      val names = listOf(text("sourceAuto")) + computers.map { it.name }
+      val names = listOf(automaticLabel) + computers.map { it.name }
       val box = LinearLayout(ui).apply { orientation = LinearLayout.VERTICAL }
       fun render() {
         box.removeAllViews()
@@ -144,6 +159,7 @@ class ComputerConfigActivity : Activity() {
             addView(TextView(ui).apply {
               text = names[index]
               textSize = 15f
+              setPadding(0, dp(6), 0, dp(6))
               setTextColor(pal.ink)
             }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             if (chosen) addView(TextView(ui).apply {

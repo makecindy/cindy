@@ -16,7 +16,7 @@ import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { createLogger } from '../logger.js';
 
 import type { ModelGroupResolveLimits } from './resolver.js';
-import type { AppliedModelGroupBinding } from './sessionBindings.js';
+import type { AppliedModelGroupBinding, ModelGroupSessionTarget } from './sessionBindings.js';
 
 const log = createLogger('model-groups:session-start');
 
@@ -25,7 +25,8 @@ export interface ModelGroupSessionStartPorts {
   discardDecision?(decisionId: string): void;
   commit(decisionId: string): void;
   bind(sessionId: string, selection: ModelGroupSelection, pickedKey: string, options?: AppliedModelGroupBinding['options']): void;
-  isBound?(sessionId: string, groupId?: string): boolean;
+  isBound?(sessionId: string, groupId?: string, route?: ModelGroupSessionTarget): boolean;
+  bindingRevision?(sessionId: string): string | undefined;
   recordFailure?(
     target: ModelGroupStartRoute,
     options?: { accountUnavailable?: boolean; connectionUnreachable?: boolean; unavailableDeviceId?: string },
@@ -35,6 +36,7 @@ export interface ModelGroupSessionStartPorts {
   t: ModelGroupTranslate;
   locale(): string;
   locationName: ModelGroupLocationName;
+  harnessName?(route: { agentKind: ModelGroupAgentKind; providerId: string }): string | undefined;
   now(): number;
   createToken(): string;
   innerChoice?(sessionId: string, route: { providerId: string; model: string }): Promise<string | null>;
@@ -72,6 +74,8 @@ interface Pending {
   selection: ModelGroupSelection;
   result: ModelGroupResolveResult;
   keptModelName: string;
+  boundRevision?: string;
+  onlyWhileBound?: true;
   bindingOptions?: AppliedModelGroupBinding['options'];
   requestOptions: {
     context?: ModelGroupResolveRequest['context'];
@@ -135,6 +139,7 @@ export function createModelGroupSessionStart(ports: ModelGroupSessionStartPorts)
           ...(route.accountId ? { accountId: route.accountId } : {}),
         })).catch(() => undefined);
       }
+      item.boundRevision = ports.bindingRevision?.(sessionId);
     } catch {
     }
   };
@@ -287,8 +292,8 @@ export function createModelGroupSessionStart(ports: ModelGroupSessionStartPorts)
       }
       return { route: nextRoute, token };
     },
-    isBound(sessionId: string, groupId?: string): boolean {
-      return ports.isBound?.(sessionId, groupId) ?? false;
+    isBound(sessionId: string, groupId?: string, route?: ModelGroupSessionTarget): boolean {
+      return ports.isBound?.(sessionId, groupId, route) ?? false;
     },
     async canRoute(groupId: string, options: { localOnly?: boolean; sshHostId?: string } = {}): Promise<boolean> {
       const result = await ports.resolve({
@@ -317,14 +322,32 @@ export function createModelGroupSessionStart(ports: ModelGroupSessionStartPorts)
         applyBinding(sessionId, attachedItem, fallbackRoute);
       }
     },
+    settleOnlyWhileBound(sessionId: string, token: string): void {
+      const item = attached.get(sessionId);
+      if (item?.token === token) item.onlyWhileBound = true;
+    },
     dispatched(sessionId: string, clientId: string): void {
       const item = attached.get(sessionId);
       if (!item) return;
       attached.delete(sessionId);
       if (byToken.get(item.token) === item) byToken.delete(item.token);
       try {
+        if (item.onlyWhileBound && ports.bindingRevision) {
+          const revision = ports.bindingRevision(sessionId);
+          if (revision !== item.boundRevision || (item.result.outcome === 'routed' && !revision)) {
+            if (item.result.decisionId) ports.discardDecision?.(item.result.decisionId);
+            return;
+          }
+        }
         if (item.result.decisionId) ports.commit(item.result.decisionId);
-        const note = buildModelGroupRouteNote(item.result, item.keptModelName, ports.t, ports.locale(), ports.locationName);
+        const note = buildModelGroupRouteNote(
+          item.result,
+          item.keptModelName,
+          ports.t,
+          ports.locale(),
+          ports.locationName,
+          ports.harnessName,
+        );
         if (note) {
           const write = (body: ModelGroupRouteNoteBody) => ports.writeNote(sessionId, body, {
             clientId: `model-group-route:${sessionId}:${item.result.decisionId ?? item.at}`,

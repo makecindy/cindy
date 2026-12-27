@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CornerDownLeft, Pencil } from 'lucide-react';
 
@@ -12,18 +12,37 @@ import { VoiceInputButton } from '@/voice-input/VoiceInputButton';
 import { SendButton } from './SendButton';
 import { ListComposerTextarea } from './ListComposerTextarea';
 import { sixAnswerRows, useAnswerComposerExpanded } from './useAnswerComposerExpanded';
+import { formatPlanReviewFeedback, type PlanAnnotation } from './planAnnotations';
 
 interface PlanActionCardProps {
   keyboardShortcutsEnabled?: boolean;
   requestId: string;
   onRespond: (requestId: string, approved: boolean, feedback?: string) => void;
   onCancel?: (requestId: string) => void;
+  annotations?: PlanAnnotation[];
 }
+
+const EMPTY_PLAN_ANNOTATIONS: PlanAnnotation[] = [];
 
 export function PlanActionCard({
   requestId, onRespond, onCancel, keyboardShortcutsEnabled: keyboardShortcutsRequested = true,
+  annotations: annotationsProp,
 }: PlanActionCardProps) {
   const { t } = useTranslation();
+  const annotations = annotationsProp ?? EMPTY_PLAN_ANNOTATIONS;
+  const feedbackAnnotations = useMemo(
+    () => annotations.filter((annotation) => annotation.comment.trim().length > 0),
+    [annotations],
+  );
+  const hasAnnotations = feedbackAnnotations.length > 0;
+  const buildFeedbackText = useCallback(
+    (overall: string) =>
+      formatPlanReviewFeedback(feedbackAnnotations, overall, {
+        quoteLabel: t('newChat.planReview.feedbackQuoteLabel'),
+        commentLabel: t('newChat.planReview.feedbackCommentLabel'),
+      }),
+    [feedbackAnnotations, t],
+  );
   const paneFocused = useSplitPaneFocus();
   const keyboardShortcutsEnabled = keyboardShortcutsRequested && paneFocused;
   const [feedback, setFeedback] = useState('');
@@ -88,21 +107,21 @@ export function PlanActionCard({
       try {
         const finalText = await voiceRef.current.stop();
         if (!mountedRef.current || finalText === null) return;
-        const trimmed = finalText.trim();
-        if (!trimmed) return;
+        const formatted = buildFeedbackText(finalText);
+        if (!formatted) return;
         setSubmitted(true);
-        onRespond(requestId, false, trimmed);
+        onRespond(requestId, false, formatted);
       } finally {
         voiceSubmitRef.current = false;
         if (mountedRef.current) setVoiceSubmitting(false);
       }
       return;
     }
-    const trimmed = feedbackRef.current.trim();
-    if (!trimmed) return;
+    const formatted = buildFeedbackText(feedbackRef.current);
+    if (!formatted) return;
     setSubmitted(true);
-    onRespond(requestId, false, trimmed);
-  }, [requestId, onRespond, submitted]);
+    onRespond(requestId, false, formatted);
+  }, [buildFeedbackText, requestId, onRespond, submitted]);
 
   const handleCancel = useCallback(() => {
     if (submitted || !onCancel || voiceSubmitRef.current) return;
@@ -298,7 +317,7 @@ export function PlanActionCard({
               onReleaseToSendChange={setVoiceReleaseToSendActive}
               onStopAndSend={handleSubmitFeedback}
             />
-            {isEditing && (
+            {(isEditing || hasAnnotations) && (
               <Tip
                 text={
                   voiceReleaseToSendActive
@@ -310,7 +329,11 @@ export function PlanActionCard({
                   ref={sendButtonRef}
                   highlighted={voiceReleaseToSendActive}
                   onClick={() => void handleSubmitFeedback()}
-                  disabled={submitted || voiceSubmitting || (!voice.isBusy && !hasFeedbackText)}
+                  disabled={
+                    submitted ||
+                    voiceSubmitting ||
+                    (!voice.isBusy && !hasFeedbackText && !hasAnnotations)
+                  }
                   ariaLabel={t('newChat.planReview.submitFeedbackAria')}
                 />
               </Tip>

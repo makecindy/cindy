@@ -283,6 +283,32 @@ describe('share quota projection', () => {
     expect(await readProviderShareQuotaAccountResult('anthropic')).not.toHaveProperty('accounts');
     expect(readers.claude).not.toHaveBeenCalled();
   });
+  it('sends the plan tier of each pooled account without its plan name or identity', async () => {
+    state.providers = [{ id: 'anthropic', connected: true, source: 'builtin', auth: { method: 'oauth', native: 'claude' } }];
+    const usage = { claudeUsage: { updatedAt: 1, sevenDay: { utilization: 5, resetsAt: Date.now() / 1000 + 3600 } } };
+    state.pool = [
+      { kind: 'anthropic', usage, account: { plan: 'team', planTier: 'max_5x', planDisplayName: 'Team' } },
+      { kind: 'anthropic', usage, account: { plan: 'team', planDisplayName: 'Team' } },
+      { kind: 'anthropic', usage: { claudeUsage: { ...usage.claudeUsage, subscriptionType: 'max', planTier: 'max_20x' } }, account: {} },
+      { kind: 'anthropic', usage, account: { plan: 'private-org-plan' } },
+      { kind: 'anthropic', usage: undefined, account: { plan: 'max', planTier: 'max_20x' } },
+    ];
+    const result = await readProviderShareQuota('anthropic');
+    expect(result.accounts.map(account => account.capacityTier)).toEqual(['max-5x', 'team', 'max-20x', undefined, undefined]);
+    expect(JSON.stringify(result)).not.toMatch(/private-org-plan|planDisplayName/);
+  });
+  it('keeps only well-formed plan tiers from group member computers and older or newer senders', async () => {
+    state.group = { members: [{ kind: 'device', agentDeviceId: 'new-device', providerId: 'anthropic' }] };
+    remote.mockResolvedValue({ ...ready, accounts: [
+      { ...ready, capacityTier: 'max-5x' }, { ...ready, capacityTier: 'user@example.test' }, ready,
+    ] });
+    const quota = await readProviderShareQuota('anthropic');
+    expect(quota.accounts).toEqual([{ ...ready, capacityTier: 'max-5x' }, ready, ready]);
+    const view = { version: 1, capabilities: { quota: true, usage: false }, status: { quota: 'ready', usage: 'disabled' }, usage: null,
+      quota: { ...quota, accounts: [...quota.accounts, { ...ready, capacityTier: 'x'.repeat(33) }, { ...ready, capacityTier: 7 }] } };
+    expect(parseProviderShareInsights(view)?.quota?.accounts.map(account => account.capacityTier))
+      .toEqual(['max-5x', undefined, undefined, undefined, undefined]);
+  });
   it('expands pooled accounts reported by a group member computer and keeps older members readable', async () => {
     state.group = {
       members: [

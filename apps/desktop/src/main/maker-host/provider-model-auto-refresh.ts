@@ -37,7 +37,7 @@ export interface ProviderModelAutoRefreshDeps {
 }
 
 export type ProviderModelRefreshExecution = Pick<ProviderModelAutoRefreshDeps,
-  'listProviders' | 'refreshProvider' | 'refreshCatalog'> & { assertCurrent(): void };
+  'listProviders' | 'refreshProvider' | 'refreshStandaloneCodex' | 'refreshCatalog'> & { assertCurrent(): void; assertStandaloneCurrent?(): void };
 
 export interface ProviderModelRefreshCoordinator {
   requestAutoRefresh(
@@ -47,7 +47,7 @@ export interface ProviderModelRefreshCoordinator {
   ): Promise<void>;
   checkCatalogInBackground(minIntervalMs?: number): Promise<BackgroundCatalogCheckOutcome>;
   refreshManually(providerId: BuiltinRefreshableProviderId, execution?: ProviderModelRefreshExecution): Promise<void>;
-  resetCooldowns(providerId?: BuiltinRefreshableProviderId): void;
+  resetCooldowns(providerId?: string): void;
 }
 
 export function createProviderModelRefreshCoordinator(
@@ -62,6 +62,8 @@ export function createProviderModelRefreshCoordinator(
       scopeGeneration: number;
       providerGeneration: number;
       forced: boolean;
+      retryFailed: boolean;
+      retired(): boolean;
     }
   >();
   const forcedFollowUp = new Map<string, Promise<void>>();
@@ -92,7 +94,7 @@ export function createProviderModelRefreshCoordinator(
     deps.log.debug('provider model auto-refresh scope changed', { scopeGeneration });
   }
 
-  function resetCooldowns(providerId?: BuiltinRefreshableProviderId): void {
+  function resetCooldowns(providerId?: string): void {
     if (providerId) {
       lastAttemptAt.delete(providerId);
       lastFailureAt.delete(providerId);
@@ -219,7 +221,7 @@ export function createProviderModelRefreshCoordinator(
       ) {
         connectedIds.add(refreshId);
       } else if (
-        deps.refreshStandaloneCodex && !execution && !providerIds && !subscription &&
+        (execution ?? deps).refreshStandaloneCodex && !providerIds && !subscription &&
         provider.source === 'user' && provider.auth?.native === 'codex' && !isBuiltinRefreshableProviderId(provider.id)
       ) {
         standaloneIds.add(provider.id);
@@ -257,8 +259,16 @@ export function createProviderModelRefreshCoordinator(
     execution?.assertCurrent();
     syncScope();
     const generation = scopeGeneration;
+    const assertAdmitted = () => {
+      if (!isBuiltinRefreshableProviderId(providerId) && execution?.assertStandaloneCurrent) execution.assertStandaloneCurrent();
+      else execution?.assertCurrent();
+    };
+    const retired = () => {
+      if (isBuiltinRefreshableProviderId(providerId) || !execution) return false;
+      try { assertAdmitted(); return false; } catch { return true; }
+    };
     const assertCurrent = () => {
-      execution?.assertCurrent();
+      assertAdmitted();
       if (generation !== scopeGeneration || deps.getScopeKey?.() !== scopeKey) {
         throw new Error('Account changed during model discovery');
       }
@@ -270,7 +280,12 @@ export function createProviderModelRefreshCoordinator(
       existing?.scopeGeneration === scopeGeneration &&
       existing.providerGeneration === providerGeneration
     ) {
-      if (!force || existing.forced) return existing.promise;
+      if (!force || existing.forced) {
+        return existing.promise.catch(error => {
+          if (!existing.retired() || (providerGenerations.get(providerId) ?? 0) !== providerGeneration) throw error;
+          return refresh(providerId, force, false, retryFailed || existing.retryFailed, execution);
+        });
+      }
       const pendingFollowUp = forcedFollowUp.get(providerId);
       if (pendingFollowUp) return pendingFollowUp;
       const followUp = existing.promise
@@ -310,8 +325,9 @@ export function createProviderModelRefreshCoordinator(
       .then(async () => {
         assertCurrent();
         if (isBuiltinRefreshableProviderId(providerId)) return (execution ?? deps).refreshProvider(providerId);
-        if (execution || !deps.refreshStandaloneCodex) throw new Error('Unsupported provider model refresh');
-        const applied = await deps.refreshStandaloneCodex(providerId, assertCurrent);
+        const source = execution ?? deps;
+        if (!source.refreshStandaloneCodex) throw new Error('Unsupported provider model refresh');
+        const applied = await source.refreshStandaloneCodex(providerId, assertCurrent);
         assertCurrent();
         if (!applied) throw new Error('Codex model discovery did not produce a current snapshot');
       })
@@ -329,7 +345,8 @@ export function createProviderModelRefreshCoordinator(
             scopeGeneration === generation &&
             (providerGenerations.get(providerId) ?? 0) === providerGeneration
           ) {
-            lastFailureAt.set(providerId, deps.now());
+            if (retired()) lastAttemptAt.delete(providerId);
+            else lastFailureAt.set(providerId, deps.now());
           }
           throw error;
         },
@@ -342,6 +359,8 @@ export function createProviderModelRefreshCoordinator(
       scopeGeneration: generation,
       providerGeneration,
       forced: force,
+      retryFailed,
+      retired,
     });
     return flight;
   }

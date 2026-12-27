@@ -110,8 +110,10 @@ export function ProjectSettingsDialog({
   navigate,
   onCreated,
   onImportStarted,
+  projectGrantScope: initialProjectGrantScope,
 }: {
   project: ProjectNode;
+  projectGrantScope?: string;
   isPinned?: boolean;
   onTogglePin?: (project: ProjectNode, currentlyPinned: boolean) => void;
   onImport?: (project: ProjectNode) => void;
@@ -135,7 +137,7 @@ export function ProjectSettingsDialog({
     }
   };
   const snapshot = useProjectInfo(project.deviceLinkDeviceId);
-  const [projectGrantScope] = useState(() => crypto.randomUUID());
+  const [projectGrantScope] = useState(() => initialProjectGrantScope ?? crypto.randomUUID());
   const [remoteBrowse, setRemoteBrowse] = useState<'main' | 'additional' | null>(null);
   const [directory, setDirectory] = useState(project.workingDir);
   const key = create ? `local:${directory}` : projectHostKey(project);
@@ -229,7 +231,7 @@ export function ProjectSettingsDialog({
       setInitialNotificationsMuted(muted);
     }
   }, [snapshot, initial, key, project.displayName]);
-  const initializedCreationKey = useRef(key);
+  const initializedCreationKey = useRef(create ? 'local:' : key);
   useEffect(() => {
     if (!create || !snapshot || !initial || initializedCreationKey.current === key) return;
     initializedCreationKey.current = key;

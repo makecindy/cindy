@@ -187,6 +187,38 @@ it.each(['manual', 'error'])('falls back to original only once and releases the 
   expect(h.download.resolveOriginal).toBeUndefined();
 });
 
+it.each(['swap', 'caught up', 'left', 'unavailable'])('moves a stalled start to a smaller video only while it still helps (%s)', async mode => {
+  h.platform = 'ios';
+  const release = vi.fn(), closeUnusedStream = vi.fn();
+  let deliver!: (value: unknown) => void;
+  const resolve = vi.fn().mockResolvedValueOnce({ ...result, protectLocalFile: () => release })
+    .mockImplementationOnce(() => new Promise(done => { deliver = done; })).mockResolvedValue(result);
+  await act(async () => render(resolve));
+  await click();
+  const slow = { needed: () => mode !== 'caught up', playRequested: () => true };
+  act(() => { h.player.onSlowStart(slow); h.player.onSlowStart(slow); });
+  expect(resolve).toHaveBeenCalledTimes(2);
+  expect(resolve.mock.calls[1][0]).toMatchObject({ url, adaptivePlayback: 'stalled' });
+  expect(h.player.url).toBe(result.url);
+  if (mode === 'left') render(resolve, false);
+  await act(async () => deliver({ ...result, url: 'http://127.0.0.1/small', closeUnusedStream,
+    ...(mode === 'unavailable' ? {} : { playbackPreview: 'mobile' }) }));
+  const original = container.querySelector<HTMLButtonElement>('[data-testid="message.originalQuality"]');
+  if (mode !== 'swap') {
+    expect(h.player.url).toBe(result.url);
+    expect(original).toBeNull();
+    expect(closeUnusedStream).toHaveBeenCalledOnce();
+    expect(release).not.toHaveBeenCalled();
+    return;
+  }
+  expect(h.player).toMatchObject({ url: 'http://127.0.0.1/small', autoPlay: true });
+  expect(release).toHaveBeenCalledOnce();
+  await act(async () => original!.click());
+  expect(h.player).toMatchObject({ url: result.url, autoPlay: true });
+  act(() => h.player.onSlowStart(slow));
+  expect(resolve).toHaveBeenCalledTimes(3);
+});
+
 it.each(['focus', 'background'])('keeps a started stream paused across %s changes', async mode => {
   const release = vi.fn();
   const resolve = vi.fn().mockResolvedValue({ ...result, isAvailable: () => true, protectLocalFile: () => release });

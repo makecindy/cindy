@@ -3,6 +3,7 @@ import { mapUsage } from './usage.js';
 export interface AnthropicSseEvent {
   event: string;
   data: Record<string, unknown>;
+  explicitEmptyRefusal?: true;
 }
 
 type BlockKind = 'thinking' | 'message' | 'function_call';
@@ -32,6 +33,7 @@ const DEFERRABLE_TYPES = new Set([
 
 export class SseTranslator {
   private messageStarted = false;
+  private emptyRefusalOrigin: string | null | false = null;
   private finished = false;
   private nextBlockIndex = 0;
   private hasToolUse = false;
@@ -62,6 +64,16 @@ export class SseTranslator {
     const e = asRecord(ev);
     const type = typeof e.type === 'string' ? e.type : '';
     const out: AnthropicSseEvent[] = [];
+
+    if (type === 'response.created' || type === 'response.in_progress' || type === 'response.queued') {
+      const response = asRecord(e.response);
+      const { id, output } = response;
+      const empty = output === undefined || (Array.isArray(output) && output.length === 0);
+      this.emptyRefusalOrigin = empty && response.error == null && typeof id === 'string' && id.trim().length > 0
+        && (this.emptyRefusalOrigin === null || this.emptyRefusalOrigin === id) ? id : false;
+    } else if (type !== 'response.incomplete' && type !== 'response.completed') {
+      this.emptyRefusalOrigin = false;
+    }
 
     if (this.shouldDefer(e, type)) {
       this.deferred.push(ev);
@@ -462,7 +474,15 @@ export class SseTranslator {
         },
       },
     });
-    out.push({ event: 'message_stop', data: { type: 'message_stop' } });
+    const explicitEmptyRefusal = stopReason === 'refusal' && e.type === 'response.incomplete'
+      && typeof resp.id === 'string' && resp.id.trim().length > 0 && resp.error == null
+      && (this.emptyRefusalOrigin === null || this.emptyRefusalOrigin === resp.id)
+      && Array.isArray(resp.output) && resp.output.length === 0;
+    out.push({
+      event: 'message_stop',
+      data: { type: 'message_stop' },
+      ...(explicitEmptyRefusal ? { explicitEmptyRefusal: true as const } : {}),
+    });
     this.finished = true;
   }
 
@@ -506,6 +526,7 @@ export class SseTranslator {
     if (status === 'incomplete') {
       const details = asRecord(resp.incomplete_details);
       if (details.reason === 'max_output_tokens') return 'max_tokens';
+      if (details.reason === 'content_filter') return 'refusal';
     }
     return this.defaultStopReason();
   }

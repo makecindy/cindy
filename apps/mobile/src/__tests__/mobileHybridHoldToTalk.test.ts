@@ -1,8 +1,12 @@
-import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { setMobileDebugSink } from '@/debug/mobileDebugLog';
 import { createMobileHybridHoldToTalkDriver } from '@/session/mobileHybridHoldToTalk';
 import { createMobileVoiceControllerSession } from '@/session/mobileVoiceController';
 import { playMobileVoiceInputEndCue } from '@/session/mobileVoiceCue';
+import {
+  __resetMobileVoiceInteractionSoundCacheForTests,
+  setMobileVoiceInteractionSound,
+} from '@/session/mobileVoiceInteractionSoundStore';
 
 vi.mock('react-native', () => ({ AppState: { currentState: 'active' } }));
 vi.mock('expo-audio', () => ({ getRecordingPermissionsAsync: vi.fn(), requestRecordingPermissionsAsync: vi.fn() }));
@@ -32,6 +36,13 @@ vi.mock('@/session/mobileOnDeviceAsrProvider', () => ({
   createMobileOnDeviceAsrProvider: vi.fn(),
   warmOnDeviceSpeechAssets: vi.fn(),
 }));
+vi.mock('@react-native-async-storage/async-storage', () => ({
+  default: { getItem: async () => null, setItem: async () => undefined, removeItem: async () => undefined },
+}));
+
+beforeEach(() => {
+  __resetMobileVoiceInteractionSoundCacheForTests();
+});
 
 function createDriver(getDeviceId = () => 'host') {
   return createMobileHybridHoldToTalkDriver({
@@ -120,14 +131,35 @@ describe('mobile hybrid hold to talk', () => {
     ]);
   });
 
-  it('does not block capture or play a delayed cue when the read outlives the tap', async () => {
+  it('does not block capture or double-play when the read outlives the tap', async () => {
     const play = vi.mocked(playMobileVoiceInputEndCue).mockClear();
     const driver = createDriver();
     let reply!: (enabled: boolean) => void;
     const pending = new Promise<boolean>((resolve) => { reply = resolve; });
     await stopSilentInput(driver, () => pending);
+    expect(play).toHaveBeenCalledTimes(1);
     reply(true);
     await stopSilentInput(driver, async () => false);
+    expect(play).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps start and end cues muted from cached false even when get-settings fails or finishes late', async () => {
+    const play = vi.mocked(playMobileVoiceInputEndCue).mockClear();
+    await setMobileVoiceInteractionSound('quiet', false);
+    const driver = createDriver(() => 'quiet');
+    await stopSilentInput(driver, async () => {
+      throw Object.assign(new Error('offline'), { code: 'DEVICE_OFFLINE' });
+    });
+    const lastOptions = vi.mocked(createMobileVoiceControllerSession).mock.calls.at(-1)?.[0];
+    expect(lastOptions?.credential.settings?.playInteractionSound).toBe(false);
+    expect(play).not.toHaveBeenCalled();
+
+    let reply!: (enabled: boolean) => void;
+    const pending = new Promise<boolean>((resolve) => { reply = resolve; });
+    await stopSilentInput(driver, () => pending);
+    expect(play).not.toHaveBeenCalled();
+    reply(true);
+    await Promise.resolve();
     expect(play).not.toHaveBeenCalled();
   });
 

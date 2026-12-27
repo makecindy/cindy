@@ -18,6 +18,7 @@ import { hostBlobStore } from '../media-store.js';
 import { createHostServerApi } from '../server-api.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { collectTodaySpendPushes } from '../test-support/today-spend-pushes.js';
 import { configureHostOwner } from './claude-auth.mjs';
 import { installHostMediaInvocationRuntime } from './media-invocation-runtime.js';
 import { createHostBotCreationAvatarGenerator } from './wave4/botCreationAvatarCore.js';
@@ -225,6 +226,24 @@ test('Host image generation runs list, prepare and request through the account g
   assert.equal(polled.errorCode, 'POLL_NOT_SUPPORTED', JSON.stringify(polled));
   assert.equal(f.state.posts, 1, 'retries and polls never submit a second paid request');
   assert.equal(f.spend().length, 1);
+});
+
+test('a paid Host image refreshes today\'s spend once for its account, and a failed one does not', async t => {
+  const f = await fixture(t);
+  const pushes = collectTodaySpendPushes(cleanup => t.after(cleanup));
+  const invocationId = await f.prepare();
+  const body = { prompt: 'a friendly fox' };
+  assert.equal((await f.call({ action: 'request', invocationId, body })).ok, true);
+  await f.call({ action: 'request', invocationId, body });
+  assert.equal(pushes.length, 1);
+  assert.equal(pushes[0].ownerStamp?.dataOwnerId, ownerId);
+  assert.equal(pushes[0].payload.money.amount, 0.25);
+  const failing = await f.prepare();
+  f.opened.db.exec(`CREATE TEMP TRIGGER fixture_spend_full BEFORE INSERT ON daily_spend BEGIN SELECT RAISE(ABORT, 'disk full'); END;
+    CREATE TEMP TRIGGER fixture_spend_full_update BEFORE UPDATE ON daily_spend BEGIN SELECT RAISE(ABORT, 'disk full'); END;`);
+  assert.equal((await f.call({ action: 'request', invocationId: failing, body })).ok, true);
+  assert.equal(f.state.posts, 2);
+  assert.equal(pushes.length, 1);
 });
 
 test('an account without image models lists none and cannot prepare', async t => {

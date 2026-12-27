@@ -74,6 +74,16 @@ describe('settings discoverability regressions', () => {
       }
     }
   });
+  it.each(['linux', 'darwin'])('indexes the privacy screen description shown on %s', (platform) => {
+    const documents = buildSettingsSearchDocuments(searchI18n.t, ['general'], { ...searchContext, platform });
+    const found = (key: string, lng: string) =>
+      searchSettings(documents, searchI18n.t(key, { lng }))
+        .some(({ entry }) => entry.id === 'settings.windowBehavior.awayGuard.label');
+    for (const lng of ['zh-CN', 'en']) {
+      expect(found('settings.windowBehavior.awayGuard.hint', lng)).toBe(platform === 'darwin');
+      expect(found('settings.windowBehavior.awayGuard.hintLinux', lng)).toBe(platform === 'linux');
+    }
+  });
   it('finds the Google auxiliary compatibility explanation before opening settings', () => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
     for (const lng of ['zh-CN', 'en']) {

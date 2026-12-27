@@ -36,7 +36,10 @@ function usePageDefaults(bindings: Parameters<typeof useNewSessionHostDefaults>[
     catalogReadyRef: useRef(deviceProviders.ready), capabilities: null, modelRows: flattenProviderSections(modelSections.sections),
     modelSections,
     flatModelsForUnsupportedHost: () => undefined, targetAgentHasFast: () => false,
-    draftMemory: { getFast: () => false, getEffort: () => undefined, setFast: () => {}, setEffort: () => {} },
+    draftMemory: {
+      getFast: () => false, getEffort: () => undefined, setFast: () => {}, setEffort: () => {},
+      clearFast: () => {}, clearEffort: () => {},
+    },
     settleRuntime: (_source, deviceId) => setSettledDeviceId(deviceId),
   });
   return {

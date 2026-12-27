@@ -279,6 +279,7 @@ describe('desktop Claude read-only allowlist', () => {
       'mcp__cindy_group_history__search',
       'mcp__cindy_group_history__get_images',
       'mcp__cindy__list_tools',
+      'mcp__cindy_orca__list_tools',
     ]);
   });
 
@@ -927,6 +928,76 @@ describe('Orca Worker directory authorization', () => {
     }
     expect(policy('create_workers', {})).toBe('prompt-each-time');
     expect(policy('create_workers', { workers: [null] })).toBe('prompt-each-time');
+  });
+
+  it('approves cindy_orca list_tools and read-only call_tool envelopes while failing closed on writes, unknowns, and malformed payloads', () => {
+    expect(policy('list_tools')).toBe('auto-approve');
+
+    const readOnlyOrcaTools = [
+      'list_workers',
+      'get_worker_queue_status',
+      'list_available_models',
+      'get_workspace_info',
+      'worker_status',
+      'read_worker',
+      'read_report',
+      'list_saved_teams',
+    ];
+    for (const inner of readOnlyOrcaTools) {
+      expect(policy('call_tool', { name: inner, args: {} }), `call_tool:${inner}`).toBe('auto-approve');
+      expect(policy('call_tool', { name: inner }), `call_tool-no-args:${inner}`).toBe('auto-approve');
+      expect(policy('call_tool', JSON.stringify({ name: inner, args: {} })), `call_tool-json:${inner}`).toBe('auto-approve');
+      expect(policy(undefined, { name: inner, args: {} }), `unnamed:${inner}`).toBe('auto-approve');
+      expect(policy(undefined, { name: inner }), `unnamed-no-args:${inner}`).toBe('auto-approve');
+    }
+
+    const writeAndControlOrcaTools = [
+      ...ORCA_TASK_ACTION_TOOLS,
+      'update_worker',
+      'save_team',
+      'delete_saved_team',
+    ];
+    expect(new Set([...readOnlyOrcaTools, ...writeAndControlOrcaTools]).size).toBe(28);
+    for (const inner of writeAndControlOrcaTools) {
+      expect(policy('call_tool', { name: inner, args: {} }), `call_tool:${inner}`).toBe('prompt-each-time');
+      expect(policy('call_tool', { name: inner }), `call_tool-no-args:${inner}`).toBe('prompt-each-time');
+      expect(policy(undefined, { name: inner, args: {} }), `unnamed:${inner}`).toBe('prompt-each-time');
+      expect(policy(undefined, { name: inner }), `unnamed-no-args:${inner}`).toBe('prompt-each-time');
+    }
+
+    for (const unknownInner of ['unknown_tool', 'delete_everything', 'create_worker_v2', 'read_all']) {
+      expect(policy('call_tool', { name: unknownInner, args: {} }), `unknown-call:${unknownInner}`).toBe('prompt-each-time');
+      expect(policy(undefined, { name: unknownInner, args: {} }), `unknown-unnamed:${unknownInner}`).toBe('prompt-each-time');
+    }
+
+    const malformedEnvelopes: unknown[] = [
+      undefined,
+      null,
+      [],
+      'invalid json',
+      new Date(),
+      {},
+      { name: '' },
+      { name: 123, args: {} },
+      { name: ' list_workers', args: {} },
+      { name: 'list_workers ', args: {} },
+      { name: 'call_tool', args: { name: 'list_workers', args: {} } },
+      { name: 'list_tools', args: {} },
+      { name: 'list_workers', args: null },
+      { name: 'list_workers', args: [] },
+      { name: 'list_workers', args: '{}' },
+      { name: 'list_workers', args: new Date() },
+      { name: 'list_workers', args: {}, extra: true },
+      { name: 'list_workers', extra: true },
+    ];
+    for (const toolParams of malformedEnvelopes) {
+      expect(policy('call_tool', toolParams)).toBe('prompt-each-time');
+      expect(policy(undefined, toolParams)).toBe('prompt-each-time');
+    }
+
+    expect(policy('')).toBe('prompt-each-time');
+    expect(policy('', { name: 'create_worker', args: {} })).toBe('prompt-each-time');
+    expect(policy('', { name: 'list_workers', args: {} })).toBe('prompt-each-time');
   });
 });
 

@@ -57,6 +57,8 @@ describe('local model descriptions', () => {
       expect(localizedModelDescription({ id }, t), id).toBe(cn.modelDescriptions.complexWork);
     }
     expect(localizedModelDescription({ id: 'meta/muse-spark-1.3' }, t)).toBe(cn.modelDescriptions.everydayWork);
+    expect(localizedModelDescription({ id: 'xd/kimi-k2' }, t)).toBe(localizedModelDescription({ id: 'kimi-k2' }, t));
+    expect(localizedModelDescription({ id: 'xd/kimi-k2' }, t)).toBe(cn.modelDescriptions.readingAndWriting);
   });
 
   it('keeps the long-context variant warning instead of replacing it with a general blurb', () => {

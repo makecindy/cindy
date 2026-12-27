@@ -606,3 +606,438 @@ test('sidebar changes reach the Host as single operations, never as the page mir
   ]);
   assert.deepEqual(Array.from(b.api.sidebarSettings.loadSnapshot().hiddenProjectKeys), saved.hiddenProjectKeys);
 });
+
+test('synchronous preload reads stay synchronous when the Host has no value for them', () => {
+  const b = browser();
+  for (const read of [b.api.voiceInput.getHistory, b.api.voiceInput.getHistoryForRefinement]) {
+    assert.deepEqual(Array.from(read().slice(0, 1)), []);
+  }
+  assert.equal(b.api.authGetOrgSplashSync(), null);
+  assert.equal(b.window.__cindyRpcFailures?.length ?? 0, 0);
+});
+
+function accountPage(respond, { ownerId = 'owner-a', generation = 1, bootVoice, onAuthState, legacyStream = false } = {}) {
+  const signedIn = (id, ownerGeneration) => ({ authenticated: true, isAuthenticated: true, user: { id }, dataOwnerId: id, ownerGeneration, realm: 'global' });
+  const boot = { auth: { user: { id: ownerId }, ownerId, realm: 'global' }, sidebar: { pinnedOrder: ['pin-a'], hiddenProjectKeys: ['hidden-a'], hiddenMainViewGhostIds: ['view-a'] }, voiceInput: bootVoice };
+  let stream;
+  let seq = 0;
+  let recovery = 'initial';
+  let state = signedIn(ownerId, generation);
+  const push = frame => stream.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(frame)}\n\n`));
+  const b = browser((url, body) => {
+    if (url === '/api/ghosts') return [];
+    if (url === '/api/auth/state') return onAuthState?.() ?? state;
+    return respond(url, body);
+  }, `window.__cindyBoot = ${JSON.stringify(boot)};\n${source}`, () => new Response(new ReadableStream({ start(controller) {
+    stream = controller;
+    if (legacyStream) return;
+    for (const phase of ['start', 'ready']) push({ type: 'host_stream', phase, runtime: 'fixture', seq, reason: recovery });
+  } }), { headers: legacyStream ? {} : { 'x-cindy-event-protocol': '2' } }));
+  cleanups.push(() => { try { stream?.close(); } catch {} });
+  const settle = async () => { for (let n = 0; n < 80; n++) await Promise.resolve(); };
+  return { ...b, settle,
+    sidebar: () => JSON.parse(JSON.stringify(b.api.sidebarSettings.loadSnapshot())),
+    commit: (id, ownerGeneration) => {
+      state = id ? signedIn(id, ownerGeneration)
+        : { authenticated: false, isAuthenticated: false, user: null, dataOwnerId: null, ownerGeneration, realm: 'global' };
+    },
+    announce: () => push({ seq: ++seq, type: 'auth_changed', ...state }),
+    sidebarEvent: value => push({ seq: ++seq, type: 'settings_changed', domain: 'sidebar', value }),
+    reconnect: async (reason = 'initial') => {
+      recovery = reason;
+      if (reason !== null) seq = 0;
+      b.api.hostConnection.retry();
+      for (let n = 0; n < 5; n++) { await new Promise(resolve => setTimeout(resolve, 0)); await settle(); }
+    },
+    async switchTo(id, ownerGeneration) {
+      this.commit(id, ownerGeneration);
+      this.announce();
+      await settle();
+    } };
+}
+const sidebarOf = name => ({ pinnedOrder: [`pin-${name}`], hiddenProjectKeys: [`hidden-${name}`], hiddenMainViewGhostIds: [`view-${name}`] });
+const snapshotOf = (dataOwnerId, ownerGeneration, value) => ({ dataOwnerId, ownerGeneration, pinnedOrderIsAuthoritative: true, ...value });
+const noSidebar = { pinnedOrder: [], hiddenProjectKeys: [], hiddenMainViewGhostIds: [] };
+
+test('the page stamps account data with the generation reported by the Host', async () => {
+  const page = accountPage(() => null, { generation: 4 });
+  const pushed = [];
+  page.api.sidebarSettings.onHiddenProjectKeysChanged((keys, stamp) => pushed.push([Array.from(keys), { ...stamp }]));
+  page.sidebar();
+  await page.settle();
+  assert.deepEqual(page.sidebar(), snapshotOf('owner-a', 4, sidebarOf('a')));
+  assert.deepEqual(pushed, [[['hidden-a'], { dataOwnerId: 'owner-a', ownerGeneration: 4 }]]);
+  assert.equal(page.api.maker.claimLegacyModelVisibilityOwner().ownerGeneration, 4);
+});
+
+test('an account switch drops the previous sidebar and loads the new account', async () => {
+  const page = accountPage(url => url === '/api/profile' ? { sidebar: sidebarOf('b') } : null);
+  await page.settle();
+  assert.deepEqual(page.sidebar(), snapshotOf('owner-a', 1, sidebarOf('a')));
+  assert.equal(page.api.maker.claimLegacyModelVisibilityOwner().dataOwnerId, 'owner-a');
+  const pushed = [];
+  page.api.sidebarSettings.onPinnedOrderChanged((order, stamp) => pushed.push([Array.from(order), { ...stamp }]));
+  await page.switchTo('owner-b', 2);
+  assert.deepEqual(page.sidebar(), snapshotOf('owner-b', 2, sidebarOf('b')));
+  assert.deepEqual(pushed.at(-1), [['pin-b'], { dataOwnerId: 'owner-b', ownerGeneration: 2 }]);
+  assert.ok(pushed.every(([order]) => !order.includes('pin-a')));
+  const { dataOwnerId, ownerGeneration } = page.api.maker.claimLegacyModelVisibilityOwner();
+  assert.deepEqual([dataOwnerId, ownerGeneration], ['owner-b', 2]);
+  await page.switchTo(null, 3);
+  assert.deepEqual(page.sidebar(), snapshotOf(null, 3, noSidebar));
+});
+
+test('an older Host answer without sidebar settings leaves the new account empty', async () => {
+  for (const answer of [() => null, () => ({}), () => ({ sidebar: null }), () => new Response('', { status: 404 })]) {
+    const page = accountPage(url => url === '/api/profile' ? answer() : null);
+    await page.settle();
+    await page.switchTo('owner-b', 2);
+    assert.deepEqual(page.sidebar(), snapshotOf('owner-b', 2, noSidebar));
+  }
+});
+
+test('late answers for a previous account never reach the current one', async () => {
+  const profiles = [];
+  const save = Promise.withResolvers();
+  const page = accountPage(url => {
+    if (url === '/api/settings/sidebar/set') return save.promise;
+    if (url !== '/api/profile') return null;
+    const read = Promise.withResolvers();
+    profiles.push(read);
+    return read.promise;
+  });
+  await page.settle();
+  const pending = page.api.sidebarSettings.setProjectHidden('hidden-a', true);
+  const rejected = assert.rejects(pending, /another account/);
+  await page.switchTo('owner-b', 2);
+  await page.switchTo('owner-c', 3);
+  assert.equal(profiles.length, 2);
+  profiles[1].resolve({ sidebar: sidebarOf('c') });
+  await page.settle();
+  profiles[0].resolve({ sidebar: sidebarOf('b') });
+  save.resolve(sidebarOf('a'));
+  await rejected;
+  await page.settle();
+  assert.deepEqual(page.sidebar(), snapshotOf('owner-c', 3, sidebarOf('c')));
+});
+
+const voiceOf = name => ({ settings: { dictionaryEntries: [{ id: name, text: `term-${name}` }] }, history: [{ id: name, text: `said-${name}` }] });
+const termsOf = page => Array.from(page.api.voiceInput.getDataSnapshot().settings.dictionaryEntries, entry => entry.text);
+
+test('a sidebar event queued before an account switch never reaches the new account', async () => {
+  let raced = false;
+  const page = accountPage(url => url === '/api/profile' ? { sidebar: sidebarOf('b') } : null, { onAuthState: () => {
+    if (raced) return;
+    raced = true;
+    page.sidebarEvent(sidebarOf('a'));
+    page.commit('owner-b', 2);
+    page.announce();
+  } });
+  const pushed = [];
+  page.api.sidebarSettings.onHiddenProjectKeysChanged((keys, stamp) => pushed.push([Array.from(keys), stamp.dataOwnerId]));
+  await page.settle();
+  await page.settle();
+  assert.equal(raced, true);
+  assert.deepEqual(page.sidebar(), snapshotOf('owner-b', 2, sidebarOf('b')));
+  assert.ok(pushed.length > 0);
+  assert.ok(pushed.every(([keys, owner]) => owner !== 'owner-b' || !keys.includes('hidden-a')));
+});
+
+test('sidebar changes for the same account all arrive through a fresh read', async () => {
+  let stored = sidebarOf('one');
+  const reads = [];
+  const page = accountPage(url => {
+    if (url !== '/api/profile') return null;
+    const read = Promise.withResolvers();
+    reads.push({ finish: () => read.resolve({ sidebar: answer }) });
+    const answer = stored;
+    return read.promise;
+  });
+  await page.settle();
+  const views = [];
+  page.api.sidebarSettings.onHiddenMainViewGhostIdsChanged(ids => views.push(Array.from(ids)));
+  page.sidebarEvent(sidebarOf('untrusted'));
+  await page.settle();
+  assert.deepEqual(page.sidebar(), snapshotOf('owner-a', 1, sidebarOf('a')));
+  stored = sidebarOf('two');
+  page.sidebarEvent(sidebarOf('untrusted'));
+  await page.settle();
+  assert.equal(reads.length, 1);
+  reads[0].finish();
+  await page.settle();
+  assert.equal(reads.length, 2);
+  reads[1].finish();
+  await page.settle();
+  assert.deepEqual(page.sidebar(), snapshotOf('owner-a', 1, sidebarOf('two')));
+  assert.deepEqual(views, [['view-two']]);
+});
+
+test('a local save is not overwritten by a sidebar read that started before it', async () => {
+  const reads = [];
+  const page = accountPage(url => {
+    if (url === '/api/settings/sidebar/set') return sidebarOf('saved');
+    if (url !== '/api/profile') return null;
+    const read = Promise.withResolvers();
+    reads.push(read);
+    return read.promise;
+  });
+  await page.settle();
+  page.sidebarEvent(sidebarOf('untrusted'));
+  await page.settle();
+  await page.api.sidebarSettings.setProjectHidden('hidden-saved', true);
+  reads[0].resolve({ sidebar: sidebarOf('old') });
+  await page.settle();
+  assert.deepEqual(page.sidebar(), snapshotOf('owner-a', 1, sidebarOf('saved')));
+  reads[1].resolve({ sidebar: sidebarOf('saved') });
+  await page.settle();
+  assert.deepEqual(page.sidebar(), snapshotOf('owner-a', 1, sidebarOf('saved')));
+});
+
+test('account data is adopted only while the Host still reports the same generation', async () => {
+  let next = null;
+  const page = accountPage(url => {
+    if (url !== '/api/profile') return null;
+    if (next) page.commit(...next);
+    return { sidebar: sidebarOf('later'), voiceInput: voiceOf('later') };
+  });
+  await page.settle();
+  for (const later of [['owner-b', 2], ['owner-a', 3]]) {
+    next = later;
+    page.sidebarEvent(sidebarOf('untrusted'));
+    await page.settle();
+    assert.deepEqual(page.sidebar(), snapshotOf('owner-a', 1, sidebarOf('a')));
+  }
+  next = null;
+  page.announce();
+  await page.settle();
+  assert.deepEqual(page.sidebar(), snapshotOf('owner-a', 3, sidebarOf('later')));
+});
+
+test('an account switch clears the voice dictionary at once and loads the new one', async () => {
+  const read = Promise.withResolvers();
+  const page = accountPage(url => url === '/api/profile' ? read.promise : null, { bootVoice: voiceOf('a') });
+  await page.settle();
+  assert.deepEqual(termsOf(page), ['term-a']);
+  const seen = [];
+  const pushed = [];
+  page.api.onAuthStateChange(state => {
+    if (state.dataOwnerId === 'owner-b') assert.throws(() => termsOf(page), /not loaded/);
+    seen.push(state.dataOwnerId);
+  });
+  page.api.voiceInput.onDataChanged(value => pushed.push(JSON.parse(JSON.stringify(value))));
+  await page.switchTo('owner-b', 2);
+  assert.deepEqual(seen, ['owner-b']);
+  assert.throws(() => termsOf(page), /not loaded/);
+  read.resolve({ sidebar: sidebarOf('b'), voiceInput: voiceOf('b') });
+  await page.settle();
+  assert.deepEqual(termsOf(page), ['term-b']);
+  assert.deepEqual(pushed, [{ settings: voiceOf('b').settings, history: [] }]);
+  await page.switchTo(null, 3);
+  assert.throws(() => termsOf(page), /not loaded/);
+});
+
+test('a failed or stuck account read recovers on the next connection', async () => {
+  for (const broken of [() => new Response('{"error":"owner_runtime_unavailable"}', { status: 409 }), () => new Promise(() => {})]) {
+    let failing = true;
+    const page = accountPage(url => {
+      if (url !== '/api/profile') return null;
+      return failing ? broken() : { sidebar: sidebarOf('b'), voiceInput: voiceOf('b') };
+    }, { bootVoice: voiceOf('a') });
+    await page.settle();
+    await page.switchTo('owner-b', 2);
+    assert.deepEqual(page.sidebar(), snapshotOf('owner-b', 2, noSidebar));
+    failing = false;
+    await page.reconnect();
+    assert.deepEqual(page.sidebar(), snapshotOf('owner-b', 2, sidebarOf('b')));
+    assert.deepEqual(termsOf(page), ['term-b']);
+  }
+});
+
+const failuresOf = page => JSON.parse(JSON.stringify(page.window.__cindyRpcFailures ?? []));
+
+test('a failed account read is registered with a fixed stage and an allowlisted code only', async () => {
+  const secret = 'private-detail';
+  const broken = [
+    [() => new Response(`${secret} /fixtures/${secret} http://${secret}.test`, { status: 500 }), 'HTTP_500'],
+    [() => new Response(`{"error":"owner_runtime_unavailable","message":"${secret}"}`, { status: 409 }), 'HTTP_409'],
+    [() => new Response(`{"error":"owner_runtime_unavailable","reason":"HOST_PROFILE_IN_USE_BY_DESKTOP","message":"${secret}"}`, { status: 409 }), 'PRECONDITION_FAILED'],
+    [() => new Response(`{"error":"PRIVATE_DETAIL","message":"${secret}"}`, { status: 500 }), 'REQUEST_FAILED'],
+    [() => new Response(secret), 'INVALID_JSON'],
+    [() => { throw new TypeError(`fetch ${secret} failed`); }, 'REQUEST_FAILED'],
+    [() => { throw Object.assign(new Error(secret), { name: secret, code: `HTTP_500 ${secret}` }); }, 'REQUEST_FAILED'],
+    [() => { throw Object.assign(new Error(secret), { code: ['HTTP_500'] }); }, 'REQUEST_FAILED'],
+    [() => { throw Object.assign(new Error(secret), { code: { detail: secret, toString: () => 'HTTP_500' } }); }, 'REQUEST_FAILED'],
+  ];
+  for (const stage of ['profile', 'confirm']) {
+    for (const [answer, code] of broken) {
+      let failing = false;
+      const page = accountPage(url => {
+        if (url !== '/api/profile') return null;
+        return failing && stage === 'profile' ? answer() : { sidebar: sidebarOf('b') };
+      }, { onAuthState: () => failing && stage === 'confirm' ? answer() : undefined });
+      await page.settle();
+      failing = true;
+      await page.switchTo('owner-b', 2);
+      assert.deepEqual(failuresOf(page), [{ path: `ownerData.${stage}`, error: code }]);
+      assert.deepEqual(page.sidebar(), snapshotOf('owner-b', 2, noSidebar));
+      assert.equal(page.window.__cindyErrors.length, 0);
+      assert.equal(page.window.__cindyBoot.auth.ownerId, 'owner-b');
+      failing = false;
+      page.sidebarEvent(null);
+      await page.settle();
+      assert.deepEqual(page.sidebar(), snapshotOf('owner-b', 2, sidebarOf('b')));
+    }
+  }
+});
+
+test('repeated account read failures are registered once until the read recovers or the account changes', async () => {
+  let status = 500;
+  let reads = 0;
+  const page = accountPage(url => {
+    if (url !== '/api/profile') return null;
+    reads++;
+    return status === 200 ? { sidebar: sidebarOf('b') } : new Response('', { status });
+  });
+  await page.settle();
+  const failWith = async (next, times) => {
+    status = next;
+    for (let n = 0; n < times; n++) { page.sidebarEvent(null); await page.settle(); }
+  };
+  const codes = () => failuresOf(page).map(entry => entry.error);
+  await page.switchTo('owner-b', 2);
+  await failWith(500, 5);
+  assert.equal(reads, 6);
+  assert.deepEqual(codes(), ['HTTP_500']);
+  await failWith(503, 3);
+  await failWith(500, 3);
+  assert.deepEqual(codes(), ['HTTP_500', 'HTTP_503']);
+  await failWith(200, 1);
+  await failWith(500, 2);
+  assert.deepEqual(codes(), ['HTTP_500', 'HTTP_503', 'HTTP_500']);
+  await page.switchTo('owner-c', 3);
+  await failWith(500, 2);
+  assert.deepEqual(codes(), ['HTTP_500', 'HTTP_503', 'HTTP_500', 'HTTP_500']);
+});
+
+test('a late failure for a previous account is dropped without touching the current one', async () => {
+  for (const stage of ['profile', 'confirm']) {
+    const late = Promise.withResolvers();
+    let held = false;
+    let switched = false;
+    const hold = () => { held = true; return late.promise; };
+    const page = accountPage(url => {
+      if (url !== '/api/profile') return null;
+      return stage === 'profile' && !held ? hold() : { sidebar: sidebarOf('c') };
+    }, { onAuthState: () => switched && stage === 'confirm' && !held ? hold() : undefined });
+    await page.settle();
+    switched = true;
+    await page.switchTo('owner-b', 2);
+    assert.equal(held, true);
+    await page.switchTo('owner-c', 3);
+    late.resolve(new Response('private-detail', { status: 500 }));
+    await page.settle();
+    assert.deepEqual(failuresOf(page), []);
+    assert.deepEqual(page.sidebar(), snapshotOf('owner-c', 3, sidebarOf('c')));
+  }
+});
+
+test('repeated failures to apply account data are registered once until one is applied', async () => {
+  const unusable = { ...sidebarOf('b'), pinnedOrder: { length: Number.MAX_SAFE_INTEGER } };
+  let sidebar = unusable;
+  let reads = 0;
+  const page = accountPage(url => {
+    if (url !== '/api/profile') return null;
+    reads++;
+    return { sidebar };
+  });
+  await page.settle();
+  const readAgain = async (next, times) => {
+    sidebar = next;
+    for (let n = 0; n < times; n++) { page.sidebarEvent(null); await page.settle(); }
+  };
+  const applyFailure = { path: 'ownerData.apply', error: 'REQUEST_FAILED' };
+  await page.switchTo('owner-b', 2);
+  assert.deepEqual(page.sidebar(), snapshotOf('owner-b', 2, noSidebar));
+  await readAgain(unusable, 4);
+  assert.equal(reads, 5);
+  assert.deepEqual(failuresOf(page), [applyFailure]);
+  sidebar = sidebarOf('b');
+  page.announce();
+  await page.settle();
+  assert.equal(reads, 6);
+  assert.deepEqual(page.sidebar(), snapshotOf('owner-b', 2, sidebarOf('b')));
+  await readAgain({ ...sidebarOf('malformed'), hiddenMainViewGhostIds: 'not-an-array' }, 2);
+  assert.deepEqual(failuresOf(page), [applyFailure, applyFailure]);
+  assert.deepEqual(page.sidebar(), snapshotOf('owner-b', 2, sidebarOf('b')));
+});
+
+test('a reconnect that lost Host events reads the same account again', async () => {
+  for (const reason of ['history-lost', 'restarted', 'invalid-cursor', 'initial']) {
+    let reads = 0;
+    const page = accountPage(url => {
+      if (url !== '/api/profile') return null;
+      reads++;
+      return { sidebar: sidebarOf('new') };
+    });
+    await page.settle();
+    assert.equal(reads, 0);
+    await page.reconnect(reason);
+    assert.equal(reads, 1, reason);
+    assert.deepEqual(page.sidebar(), snapshotOf('owner-a', 1, sidebarOf('new')));
+    await page.reconnect(null);
+    assert.equal(reads, 1, reason);
+  }
+});
+
+test('reconnects without a known loss or a confirmed account read nothing', async () => {
+  for (const [options, prepare, reason] of [
+    [{}, () => {}, null],
+    [{ legacyStream: true }, () => {}, 'initial'],
+    [{}, page => page.commit(null, 1), 'restarted'],
+    [{ generation: undefined, onAuthState: () => ({ authenticated: true, user: { id: 'owner-a' }, dataOwnerId: 'owner-a', realm: 'global' }) }, () => {}, 'restarted'],
+  ]) {
+    let reads = 0;
+    const page = accountPage(url => {
+      if (url === '/api/profile') reads++;
+      return url === '/api/profile' ? { sidebar: sidebarOf('new') } : null;
+    }, options);
+    await page.settle();
+    prepare(page);
+    for (let n = 0; n < 3; n++) await page.reconnect(reason);
+    assert.equal(page.window.__cindyBoot.auth.ownerId === null, reason === 'restarted' && !options.onAuthState);
+    assert.equal(reads, 0);
+  }
+});
+
+test('a recovery read yields to a newer account and to newer events', async () => {
+  const reads = [];
+  const page = accountPage(url => {
+    if (url !== '/api/profile') return null;
+    const read = Promise.withResolvers();
+    reads.push(read);
+    return read.promise;
+  });
+  await page.settle();
+  await page.reconnect('restarted');
+  assert.equal(reads.length, 1);
+  page.sidebarEvent(null);
+  await page.settle();
+  reads[0].resolve({ sidebar: sidebarOf('early') });
+  await page.settle();
+  assert.deepEqual(page.sidebar(), snapshotOf('owner-a', 1, sidebarOf('a')));
+  assert.equal(reads.length, 2);
+  reads[1].resolve({ sidebar: sidebarOf('current') });
+  await page.settle();
+  assert.deepEqual(page.sidebar(), snapshotOf('owner-a', 1, sidebarOf('current')));
+  await page.reconnect('history-lost');
+  assert.equal(reads.length, 3);
+  page.commit('owner-b', 2);
+  await page.reconnect('history-lost');
+  assert.equal(reads.length, 4);
+  reads[3].resolve({ sidebar: sidebarOf('b') });
+  await page.settle();
+  reads[2].resolve({ sidebar: sidebarOf('late') });
+  await page.settle();
+  assert.deepEqual(page.sidebar(), snapshotOf('owner-b', 2, sidebarOf('b')));
+  assert.equal(reads.length, 4);
+});

@@ -208,8 +208,9 @@ function collectFilteredActivityCandidates(
         teammate: isTeammateOwnInboxTask(session),
         turnInboxPolicy,
         projectMuted,
+        autoRuns: options?.homeMetadata?.autoRuns?.(session),
       }, nowMs);
-      if (section !== 'inbox' && section !== 'working') return [];
+      if (section !== 'inbox' && (section !== 'working' || !running)) return [];
       if (section === 'inbox' && options?.inboxCompletePreviewIds?.has(session.id)) return [];
     }
 
@@ -234,6 +235,8 @@ export function projectTaskBadgeCounts(
   let unreadCount = 0;
   let runningCount = 0;
   for (const candidate of candidates) {
+    if (candidate.status === 'completed' && candidate.session.orcaRemoteLead != null
+        && !options?.visibleWorkerIds?.has(candidate.session.id)) continue;
     if (candidate.status === 'attention') waitingCount += 1;
     else if (candidate.status === 'error' || candidate.status === 'completed') unreadCount += 1;
     else if (candidate.status === 'running') runningCount += 1;

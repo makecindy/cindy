@@ -19,6 +19,7 @@ import {
   recordObservedSpokenText,
   resolveMobileOnDeviceSpeechLocale,
 } from '@/session/mobileSpokenLocaleStore';
+import { hydrateMobileVoiceInteractionSounds } from '@/session/mobileVoiceInteractionSoundStore';
 import {
   createMobileVoiceControllerSession,
   replayMobileVoiceAudio,
@@ -94,6 +95,7 @@ export async function startAskCardDictation(input: {
     input.signal?.removeEventListener('abort', forwardAbort);
   }
 
+  void hydrateMobileVoiceInteractionSounds().catch(() => undefined);
   await hydrateMobileSpokenLocale();
   const deviceLanguageTag = getLocales()[0]?.languageTag;
   const onDeviceSpeechLocale = resolveMobileOnDeviceSpeechLocale({

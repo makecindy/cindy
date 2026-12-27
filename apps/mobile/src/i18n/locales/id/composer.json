@@ -75,7 +75,8 @@
     "simulatorNoCamera": "Simulator tidak punya kamera. Pakai “Foto dan video” untuk memilih dari galeri.",
     "cameraPermission": "Izin kamera belum aktif. Izinkan {{appName}} memakai kamera di pengaturan sistem.",
     "photoPermission": "Izin foto belum aktif. Izinkan {{appName}} mengakses foto di pengaturan sistem.",
-    "noFileRead": "Tidak ada berkas yang terbaca untuk diunggah."
+    "noFileRead": "Tidak ada berkas yang terbaca untuk diunggah.",
+    "copyFailed": "Gagal menyalin lampiran. Pilih ulang file lalu coba lagi."
   },
   "voice": {
     "cancelled": "Input suara dibatalkan.",

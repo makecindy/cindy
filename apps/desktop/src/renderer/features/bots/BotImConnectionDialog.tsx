@@ -26,15 +26,10 @@ import { Spinner } from '@/components/ui/spinner';
 import { DiscordChannelAccessSection } from '@/components/settings/DiscordChannelAccessSection';
 import { FeishuCardSetupLinks } from '@/components/settings/FeishuCardSetupLinks';
 import { FeishuReplyRows } from '@/components/settings/FeishuReplySettings';
-import { imEntrancePluginName } from '@/components/settings/ImPluginEntrances';
-import { GhostPluginIcon } from '@/features/plugin/GhostPluginIcon';
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
-import { extractIpcError } from '@/utils/ipcError';
 import { formatRelative } from '@/hooks/useRelativeTime';
-import type { InstalledGhost } from '../../../shared/ghost';
 import {
-  BOT_IM_CONNECT_TIMEOUT_REASON,
   type BotIMessageConfig,
   type BotImConnectionGroup,
   type BotImConnectionLane,
@@ -44,7 +39,6 @@ import {
 } from '../../../shared/botImConnection';
 import { useBotTranslation } from './botPronounContext';
 import {
-  addBotImConnection,
   archiveBotImConnectionLane,
   botImConnectionDiscordChannelsSupported,
   botImConnectionFeishuReplySupported,
@@ -811,35 +805,26 @@ function ConnectionLanesBody({
 }
 
 export function BotIMessageFormDialog({
-  botId,
   botName,
   api,
   editing,
-  canAddIMessage = true,
-  candidates,
-  onChoosePlugin,
   onApplied,
   onOpenChange,
 }: {
-  botId?: string;
   botName: string;
   api: BotImConnectionApi | null;
-  editing?: { id: string; config: BotIMessageConfig };
-  canAddIMessage?: boolean;
-  candidates?: readonly { id: string; plugin: InstalledGhost }[];
-  onChoosePlugin?: (id: string, name: string) => void;
+  editing: { id: string; config: BotIMessageConfig };
   onApplied: (next: BotImConnectionListPayload) => void;
   onOpenChange: (open: boolean) => void;
 }) {
   const { t } = useBotTranslation();
-  const showIMessageForm = Boolean(editing) || canAddIMessage;
   const [imessage, setIMessage] = useState({
-    serverUrl: editing?.config.serverUrl ?? '',
+    serverUrl: editing.config.serverUrl,
     password: '',
-    ownerAddress: editing?.config.ownerAddress ?? '',
-    chatGuids: editing?.config.chatGuids.join(', ') ?? '',
-    listenHost: editing?.config.listenHost ?? '',
-    listenPort: String(editing?.config.listenPort ?? 18747),
+    ownerAddress: editing.config.ownerAddress,
+    chatGuids: editing.config.chatGuids.join(', '),
+    listenHost: editing.config.listenHost,
+    listenPort: String(editing.config.listenPort),
   });
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -847,21 +832,18 @@ export function BotIMessageFormDialog({
   const apiRef = useRef(api);
   apiRef.current = api;
 
-  const canSubmit =
-    [
-      imessage.serverUrl,
-      imessage.ownerAddress,
-      imessage.chatGuids,
-      imessage.listenHost,
-      imessage.listenPort,
-    ].every((value) => value.trim().length > 0) &&
-    (Boolean(editing) || imessage.password.trim().length > 0);
+  const canSubmit = [
+    imessage.serverUrl,
+    imessage.ownerAddress,
+    imessage.chatGuids,
+    imessage.listenHost,
+    imessage.listenPort,
+  ].every((value) => value.trim().length > 0);
 
   const submit = async (event?: FormEvent) => {
     event?.preventDefault();
     if (!canSubmit || busyRef.current) return;
-    if (editing && !apiRef.current?.updateIMessageConfig) return;
-    if (!editing && !botId) return;
+    if (!apiRef.current?.updateIMessageConfig) return;
     busyRef.current = true;
     setBusy(true);
     setError(null);
@@ -872,33 +854,11 @@ export function BotIMessageFormDialog({
       listenPort: Number(imessage.listenPort),
     };
     try {
-      const next = editing
-        ? await apiRef.current!.updateIMessageConfig!({ id: editing.id, config })
-        : await addBotImConnection(apiRef.current, { botId: botId!, channel: 'imessage', ...config });
+      const next = await apiRef.current.updateIMessageConfig({ id: editing.id, config });
       onApplied(next);
       onOpenChange(false);
-    } catch (failure) {
-      if (editing) {
-        setError(t('bots.channels.edit.failed'));
-      } else {
-        const ipc = extractIpcError(failure);
-        const message = ipc?.message ?? '';
-        if (message.includes('TOKEN_IN_USE') || message.includes('APP_IN_USE')) {
-          setError(t('bots.channels.add.errors.conflict'));
-        } else if (ipc?.code === 'NOT_FOUND' || message.includes('BOT_INACTIVE')) {
-          setError(t('bots.channels.add.errors.botUnavailable', { name: botName }));
-        } else if (message.includes('CONNECT_FAILED')) {
-          const marker = 'CONNECT_FAILED: ';
-          const reason = message.slice(message.indexOf(marker) + marker.length).trim();
-          setError(
-            reason === BOT_IM_CONNECT_TIMEOUT_REASON
-              ? t('bots.channels.add.errors.connectTimedOut')
-              : t('bots.channels.add.errors.connectFailed', { reason: reason || '…' }),
-          );
-        } else {
-          setError(t('bots.channels.add.errors.failed'));
-        }
-      }
+    } catch {
+      setError(t('bots.channels.edit.failed'));
     } finally {
       busyRef.current = false;
       setBusy(false);
@@ -918,68 +878,36 @@ export function BotIMessageFormDialog({
         >
           <form className="flex min-h-0 flex-col" onSubmit={(event) => void submit(event)}>
             <Dialog.Title className="text-18 font-medium text-[var(--confirm-title)]">
-              {editing ? t('bots.channels.edit.title') : t('bots.channels.add.title', { name: botName })}
+              {t('bots.channels.edit.title')}
             </Dialog.Title>
             <Dialog.Description className="mt-2 text-13 leading-[1.5] text-[var(--confirm-desc)]">
-              {editing ? t('bots.channels.edit.description') : t('bots.channels.add.description')}
+              {t('bots.channels.edit.description')}
             </Dialog.Description>
             <div className="-mx-1 -mb-1 mt-3 flex min-h-48 flex-col gap-3 overflow-x-hidden overflow-y-auto px-1 pb-1 pt-1">
-              {!editing && candidates?.length && onChoosePlugin ? (
-                <section aria-label={t('bots.channels.plugin.platforms')} className="flex flex-col gap-2">
-                  <h3 className="text-12 font-medium text-[var(--text-secondary)]">
-                    {t('bots.channels.plugin.platforms')}
-                  </h3>
-                  <div className="grid grid-cols-2 gap-2 min-[400px]:grid-cols-3">
-                    {candidates.map(({ id, plugin }) => {
-                      const name = imEntrancePluginName(plugin);
-                      return (
-                        <Button
-                          key={id}
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          disabled={busy}
-                          className="min-w-0 justify-start"
-                          onClick={() => onChoosePlugin(id, name)}
-                        >
-                          <GhostPluginIcon iconId={id} iconName={name} iconDataUrl={plugin.iconDataUrl} size="menu" />
-                          <span className="truncate" title={name}>
-                            {name}
-                          </span>
-                        </Button>
-                      );
-                    })}
-                  </div>
-                </section>
-              ) : null}
-              {showIMessageForm ? (
-                <>
-                  <p className="text-12 leading-[1.5] text-[var(--text-secondary)]">
-                    {t('bots.channels.add.imessage.hint')}
-                  </p>
-                  {(Object.keys(imessage) as Array<keyof typeof imessage>).map((key) => (
-                    <FormField key={key} label={t(`bots.channels.add.imessage.${key}Label`)}>
-                      {(control) => (
-                        <Input
-                          {...control}
-                          mono
-                          secret={key === 'password'}
-                          value={imessage[key]}
-                          onChange={(value) => setIMessage((previous) => ({ ...previous, [key]: value }))}
-                          placeholder={
-                            key === 'password' && editing
-                              ? t('bots.channels.edit.keepPassword')
-                              : t(`bots.channels.add.imessage.${key}Placeholder`)
-                          }
-                          autoComplete="off"
-                          spellCheck={false}
-                          disabled={busy}
-                        />
-                      )}
-                    </FormField>
-                  ))}
-                </>
-              ) : null}
+              <p className="text-12 leading-[1.5] text-[var(--text-secondary)]">
+                {t('bots.channels.add.imessage.hint')}
+              </p>
+              {(Object.keys(imessage) as Array<keyof typeof imessage>).map((key) => (
+                <FormField key={key} label={t(`bots.channels.add.imessage.${key}Label`)}>
+                  {(control) => (
+                    <Input
+                      {...control}
+                      mono
+                      secret={key === 'password'}
+                      value={imessage[key]}
+                      onChange={(value) => setIMessage((previous) => ({ ...previous, [key]: value }))}
+                      placeholder={
+                        key === 'password'
+                          ? t('bots.channels.edit.keepPassword')
+                          : t(`bots.channels.add.imessage.${key}Placeholder`)
+                      }
+                      autoComplete="off"
+                      spellCheck={false}
+                      disabled={busy}
+                    />
+                  )}
+                </FormField>
+              ))}
             </div>
             {error ? (
               <p role="alert" className="mt-3 text-12 text-[var(--error-fg)]">
@@ -992,22 +920,16 @@ export function BotIMessageFormDialog({
                   {t('bots.cancel')}
                 </Button>
               </Dialog.Close>
-              {showIMessageForm ? (
-                <Button
-                  type="submit"
-                  variant="cta"
-                  palette="confirmation"
-                  size="lg"
-                  loading={busy}
-                  disabled={!canSubmit || busy}
-                >
-                  {busy
-                    ? t('bots.channels.add.connecting')
-                    : editing
-                      ? t('bots.channels.edit.save')
-                      : t('bots.channels.add.confirm')}
-                </Button>
-              ) : null}
+              <Button
+                type="submit"
+                variant="cta"
+                palette="confirmation"
+                size="lg"
+                loading={busy}
+                disabled={!canSubmit || busy}
+              >
+                {busy ? t('bots.channels.add.connecting') : t('bots.channels.edit.save')}
+              </Button>
             </div>
           </form>
         </Dialog.Content>

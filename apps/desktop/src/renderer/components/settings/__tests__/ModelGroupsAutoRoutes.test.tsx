@@ -1381,6 +1381,60 @@ it('lets users rename an automatic smart provider inline and restore its default
   expect(normalizeModelGroupsConfig(changes[1]!).autoName).toBeUndefined();
 });
 
+it('lets users set and clear the default reasoning effort of an automatic provider route', async () => {
+  const changes: ModelGroupsConfig[] = [];
+  let current: ModelGroupsConfig = {
+    routes: [],
+    sourceRoutes: [{
+      id: 'auto:openai',
+      name: 'OpenAI',
+      strategy: 'expiring',
+      auto: true,
+      sources: [{ providerId: 'openai' }, { providerId: 'openai-2' }],
+    }],
+  };
+  const save = async (change: (latest: ModelGroupsConfig) => ModelGroupsConfig) => {
+    current = change(current);
+    changes.push(current);
+    return true;
+  };
+  const options: SourceOption[] = [
+    { key: modelGroupSourceKey({ providerId: 'openai' }), providerId: 'openai', label: 'OpenAI', usable: true },
+    { key: modelGroupSourceKey({ providerId: 'openai-2' }), providerId: 'openai-2', label: 'OpenAI 2', usable: true },
+  ];
+  const view = render(
+    <SourceRouteDetail route={current.sourceRoutes![0]!} config={current} options={options} save={save} onBack={() => undefined} />,
+  );
+  const effortSelect = view.getByRole('combobox', { name: 'modelGroups.settings.effort' });
+  expect(effortSelect.textContent).toContain('modelGroups.settings.autoEffortFollow');
+  fireEvent.click(effortSelect);
+  const optionsShown = await screen.findAllByRole('option');
+  expect(optionsShown.map((option) => option.textContent)).toEqual([
+    'modelGroups.settings.autoEffortFollow',
+    'effortLevels.low',
+    'effortLevels.medium',
+    'effortLevels.high',
+    'effortLevels.xhigh',
+    'effortLevels.max',
+  ]);
+  fireEvent.click(optionsShown.find((option) => option.textContent === 'effortLevels.max')!);
+  await waitFor(() => expect(changes).toHaveLength(1));
+  expect(changes[0]!.autoEffort).toEqual({ 'auto:openai': 'max' });
+  expect(changes[0]!.sourceRoutes?.[0]?.effort).toBeUndefined();
+
+  const savedRoute: ModelGroupSourceRoute = { ...current.sourceRoutes![0]!, effort: 'max' };
+  view.rerender(
+    <SourceRouteDetail route={savedRoute} config={{ ...current, sourceRoutes: [savedRoute] }} options={options} save={save} onBack={() => undefined} />,
+  );
+  const savedSelect = view.getByRole('combobox', { name: 'modelGroups.settings.effort' });
+  expect(savedSelect.textContent).toContain('effortLevels.max');
+  fireEvent.click(savedSelect);
+  fireEvent.click(await screen.findByRole('option', { name: 'modelGroups.settings.autoEffortFollow' }));
+  await waitFor(() => expect(changes).toHaveLength(2));
+  expect(changes[1]!.autoEffort).toEqual({});
+  expect(normalizeModelGroupsConfig(changes[1]!).autoEffort).toBeUndefined();
+});
+
 it.each(['rename', 'autoSwitch', 'sourceSwitch'] as const)('keeps whole-provider members on disk after a settings %s', async (edit) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'route-settings-'));
   h.file = path.join(dir, 'model-groups.json');

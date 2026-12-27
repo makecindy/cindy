@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
@@ -9,6 +9,21 @@ import { AttachmentCollectionPreview } from '@/components/chat/AttachmentCollect
 import { galleryImagePreviewItem } from '@/components/chat/ImageGalleryContext';
 import { ImageLightbox } from '@/components/chat/ImageLightbox';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
+import { toast } from '@/lib/toast';
+import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
+import {
+  makeProjectDraftRightSidebarSessionId,
+  setDraftRightSidebarComposerKey,
+} from '@/features/cc-agent/newMakerDraftRightSidebar';
+import {
+  clearDraft,
+  getDraft,
+  hasPendingDraftAttachments,
+  moveDraftToSession,
+  plainTextToTiptapDoc,
+  saveDraft,
+  setComposerDraftOwner,
+} from '@/lib/composerDraftStore';
 
 const SRC = 'cindy-media://blobs/source.png';
 
@@ -77,6 +92,7 @@ function pressKey(init: KeyboardEventInit & { key: string }) {
 
 beforeEach(() => {
   vi.useRealTimers();
+  localStorage.clear();
 });
 
 afterEach(() => {
@@ -168,6 +184,89 @@ describe('ImageLightbox annotate mode', () => {
       document.body.querySelector('[data-annotation-layer="stroke"]')?.getAttribute('stroke-width'),
     );
     expect(outlineWidth).toBe(Math.round(strokeWidth * 1.8));
+  });
+
+  it('switches tools from the keyboard, then edits, crops and saves the picked shape', async () => {
+    const onSave = vi.fn();
+    render(<ImageLightbox src={SRC} onClose={vi.fn()} annotationEdit={{ onSave }} />);
+    loadImage(lightboxImage());
+    openAnnotate();
+    pressKey({ key: 'r' });
+    expect(
+      screen.getByRole('button', { name: label('regionScreenshot.tools.rect') }).getAttribute('aria-pressed'),
+    ).toBe('true');
+    drawStroke({ x: 20, y: 20 }, { x: 80, y: 60 });
+    pressKey({ key: '4' });
+    pressKey({ key: ']' });
+    fireEvent.click(screen.getByRole('button', { name: label('chat.media.annotateFill') }));
+    pressKey({ key: 'ArrowRight', shiftKey: true });
+    await act(async () => pressKey({ key: 'Enter', ctrlKey: true }));
+    expect(onSave).toHaveBeenCalledExactlyOnceWith({
+      strokes: [
+        {
+          kind: 'rect',
+          ink: 'blue',
+          size: 2,
+          filled: true,
+          points: [{ x: 0.15, y: 0.2 }, { x: 0.45, y: 0.6 }],
+        },
+      ],
+    });
+  });
+
+  it('types a label without triggering tool shortcuts and saves text that is still being typed', async () => {
+    const onSave = vi.fn();
+    render(<ImageLightbox src={SRC} onClose={vi.fn()} annotationEdit={{ onSave }} />);
+    loadImage(lightboxImage());
+    openAnnotate();
+    pressKey({ key: 't' });
+    drawStroke({ x: 40, y: 40 }, { x: 40, y: 40 });
+    const input = screen.getByRole('textbox', { name: label('regionScreenshot.tools.text') });
+    fireEvent.keyDown(input, { key: 'r' });
+    fireEvent.change(input, { target: { value: 'rename' } });
+    expect(
+      screen.getByRole('button', { name: label('regionScreenshot.tools.text') }).getAttribute('aria-pressed'),
+    ).toBe('true');
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: label('chat.media.annotateSave') }));
+    });
+    expect(onSave.mock.calls[0]![0].strokes).toEqual([
+      expect.objectContaining({ kind: 'text', text: 'rename' }),
+    ]);
+  });
+
+  it('opens with the tool and style used last time', () => {
+    const open = () => {
+      render(<ImageLightbox src={SRC} onClose={vi.fn()} annotationEdit={{ onSave: vi.fn() }} />);
+      loadImage(lightboxImage());
+      openAnnotate();
+    };
+    open();
+    pressKey({ key: 'e' });
+    pressKey({ key: '3' });
+    cleanup();
+    open();
+    const pressed = (key: string) =>
+      screen.getByRole('button', { name: label(key) }).getAttribute('aria-pressed');
+    expect(pressed('regionScreenshot.tools.ellipse')).toBe('true');
+    expect(pressed('regionScreenshot.tools.pen')).toBe('false');
+    expect(pressed('regionScreenshot.colors.green')).toBe('true');
+  });
+
+  it('hides marks for a look at the original, yet still saves them', async () => {
+    const onSave = vi.fn();
+    render(<ImageLightbox src={SRC} onClose={vi.fn()} annotationEdit={{ onSave }} />);
+    loadImage(lightboxImage());
+    openAnnotate();
+    drawStroke({ x: 20, y: 20 }, { x: 100, y: 50 });
+    pressKey({ key: 'h' });
+    fireEvent.keyUp(document.activeElement ?? document.body, { key: 'h' });
+    expect(committedPaths('stroke')).toHaveLength(0);
+    expect(screen.getByRole('button', { name: label('chat.media.annotateShow') })).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: label('chat.media.annotateSave') }));
+    });
+    expect(onSave.mock.calls[0]![0].strokes).toHaveLength(1);
   });
 
   it('undoes and redoes via toolbar and shortcuts; a new stroke clears redo', () => {
@@ -408,4 +507,98 @@ it('keeps persisted strokes editable after switching collection items', () => {
   pressKey({ key: 'z', ctrlKey: true });
   expect(committedPaths('stroke')).toHaveLength(0);
   expect(lightboxImage().getAttribute('src')).toBe(SRC);
+});
+
+describe('ImageLightbox send to chat', () => {
+  const builtInSkillIntent = { name: 'cindy-plugin-creator', commandName: 'cindy-plugin-creator' };
+  const recoveredKey = 'remote-create-draft-f34d8b9e-74d4-46fc-8ee0-cade6cc07135';
+  const projectSidebarId = makeProjectDraftRightSidebarSessionId('/repo');
+  const taskId = 'task-send-to-chat';
+  const sentMedia = {
+    url: 'cindy-media://blobs/sent.png', name: 'chart.png', ext: '.png', mimeType: 'image/png', size: 8,
+  };
+
+  afterEach(() => {
+    setComposerDraftOwner(null);
+    for (const key of [NEW_MAKER_DRAFT_KEY, recoveredKey, projectSidebarId, taskId]) clearDraft(key);
+    setDraftRightSidebarComposerKey(null);
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    ['the new-task composer from its project sidebar', projectSidebarId, NEW_MAKER_DRAFT_KEY],
+    ['a recovered new-task draft from its project sidebar', projectSidebarId, recoveredKey],
+    ['the composer of an existing task', taskId, taskId],
+  ])('adds the image to %s and keeps the rest of the draft', async (_target, sessionId, composerKey) => {
+    if (sessionId !== composerKey) setDraftRightSidebarComposerKey(composerKey);
+    const cacheMediaForSession = vi.fn(async () => sentMedia);
+    vi.stubGlobal('electronAPI', { cacheMediaForSession });
+    const text = plainTextToTiptapDoc('/cindy-plugin-creator Use this chart');
+    saveDraft(composerKey, { text, attachments: [], builtInSkillIntent });
+    const onClose = vi.fn();
+    render(<ImageLightbox src={SRC} sessionId={sessionId} onClose={onClose} />);
+    loadImage(lightboxImage());
+    fireEvent.click(screen.getByRole('button', { name: label('chat.media.sendToChat') }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(cacheMediaForSession).toHaveBeenCalledExactlyOnceWith({ url: SRC, sessionId: composerKey });
+    expect(getDraft(composerKey)).toMatchObject({
+      text,
+      builtInSkillIntent,
+      attachments: [{ name: 'chart.png', url: 'cindy-media://blobs/sent.png' }],
+    });
+    expect(hasPendingDraftAttachments(composerKey)).toBe(false);
+  });
+
+  it.each([
+    ['drops the image when the account changes', () => setComposerDraftOwner('next-account'), 0],
+    ['drops the image when the draft is cleared', () => clearDraft(NEW_MAKER_DRAFT_KEY), 0],
+    ['adds the image to the task the draft moved to', () => moveDraftToSession(NEW_MAKER_DRAFT_KEY, taskId, null), 1],
+  ])('%s while the image is being stored', async (_result, changeDraft, count) => {
+    setDraftRightSidebarComposerKey(NEW_MAKER_DRAFT_KEY);
+    let finishStoring = (_media: typeof sentMedia) => {};
+    const cacheMediaForSession = vi.fn(() => new Promise<typeof sentMedia>((resolve) => { finishStoring = resolve; }));
+    vi.stubGlobal('electronAPI', { cacheMediaForSession });
+    const added = vi.spyOn(toast, 'success');
+    render(<ImageLightbox src={SRC} sessionId={projectSidebarId} onClose={vi.fn()} />);
+    loadImage(lightboxImage());
+    fireEvent.click(screen.getByRole('button', { name: label('chat.media.sendToChat') }));
+    await waitFor(() => expect(cacheMediaForSession).toHaveBeenCalled());
+    changeDraft();
+    await act(async () => finishStoring(sentMedia));
+    expect(getDraft(NEW_MAKER_DRAFT_KEY)).toBeUndefined();
+    expect(getDraft(taskId)?.attachments ?? []).toHaveLength(count);
+    expect(added).toHaveBeenCalledTimes(count);
+    expect([NEW_MAKER_DRAFT_KEY, taskId].some((key) => hasPendingDraftAttachments(key))).toBe(false);
+  });
+
+  it('leaves the draft alone and stops waiting when the image cannot be stored', async () => {
+    vi.stubGlobal('electronAPI', { cacheMediaForSession: vi.fn(async () => { throw new Error('disk full'); }) });
+    const failed = vi.spyOn(toast, 'error');
+    render(<ImageLightbox src={SRC} sessionId={taskId} onClose={vi.fn()} />);
+    loadImage(lightboxImage());
+    fireEvent.click(screen.getByRole('button', { name: label('chat.media.sendToChat') }));
+    await waitFor(() => expect(failed).toHaveBeenCalled());
+    expect(getDraft(taskId)).toBeUndefined();
+    expect(hasPendingDraftAttachments(taskId)).toBe(false);
+  });
+
+  it('redraws an SVG and stores it under the new-task composer draft', async () => {
+    setDraftRightSidebarComposerKey(NEW_MAKER_DRAFT_KEY);
+    const cacheImageFromBuffer = vi.fn(async () => ({ url: 'cindy-media://blobs/redrawn.png' }));
+    vi.stubGlobal('electronAPI', { cacheImageFromBuffer });
+    vi.stubGlobal('Image', class { naturalWidth = 200; naturalHeight = 100; decode = async () => {}; });
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage: vi.fn() } as never);
+    vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((done) => done(
+      Object.assign(new Blob(['png']), { arrayBuffer: async () => new ArrayBuffer(3) }),
+    ));
+    const onClose = vi.fn();
+    render(<ImageLightbox src="data:image/svg+xml;base64,PHN2Zy8+" sessionId={projectSidebarId} onClose={onClose} />);
+    loadImage(lightboxImage());
+    fireEvent.click(screen.getByRole('button', { name: label('chat.media.sendToChat') }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(cacheImageFromBuffer).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ sessionId: NEW_MAKER_DRAFT_KEY, mimeType: 'image/png' }),
+    );
+    expect(getDraft(NEW_MAKER_DRAFT_KEY)?.attachments).toMatchObject([{ url: 'cindy-media://blobs/redrawn.png' }]);
+  });
 });

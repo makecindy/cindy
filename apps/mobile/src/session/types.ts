@@ -66,6 +66,8 @@ export interface RemoteSession {
   agentDeviceId?: string | null;
   agentSwitchIntent?: RemoteSessionAgentSwitchIntent | null;
   pluginEngineSwitchIntent?: import('./pluginEngines').MobilePluginEngineSwitchIntent | null;
+  pluginEngineDisplay?: import('@cindy/maker-shared').SessionPluginEngineDisplay | null;
+  remoteModelDisplay?: import('@cindy/maker-shared').SessionRemoteModelDisplay | null;
   modelGroupBinding?: RemoteSessionModelGroupBinding | null;
   source?: string | null;
   imChannel?: string | null;

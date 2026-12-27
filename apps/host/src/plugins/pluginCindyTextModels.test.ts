@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { collectScheduleChanges, scheduleChangesSent } from '../test-support/schedule-changes.js';
 
 import type { OwnDecisionModel } from '../../../desktop/src/main/cindy-evaluate/ownModelsCore.js';
 import type { UtilityTextResult } from '../../../desktop/src/shared/utilityTextResult.js';
 import { hostGatewayMediaBilling } from '../agent/gateway-media-billing.js';
+import { collectTodaySpendPushes } from '../test-support/today-spend-pushes.js';
 import { createHostPluginEvaluation, HOST_EVALUATION_UNSUPPORTED } from './pluginCindyEvaluateCore.js';
-import { decider, embedModel, reranker, textModelFixture } from './pluginCindyTextModels.fixture.js';
+import { decider, embedModel, ownerA, reranker, textModelFixture } from './pluginCindyTextModels.fixture.js';
 
 const question = { ask: { type: 'noul', instructions: 'Is it a request?' } };
 const decide = { kind: 'decisions', model: decider, questions: question, state: 'Send me the weekly report', callId: 'call-1' };
@@ -72,6 +74,15 @@ test('decisions through the gateway are billed to the task that asked for them',
   assert.deepEqual(f.gw.bodies[0], { model: decider, questions: question, state: 'Send me the weekly report' });
   assert.equal(f.a.sessionCost('task-1'), 0.03);
   assert.equal(f.a.charged(), 0.03);
+});
+
+test('a paid plugin decision refreshes today\'s spend once for its account', async t => {
+  const f = await textModelFixture(t);
+  const pushes = collectTodaySpendPushes(cleanup => t.after(cleanup));
+  assert.equal((await f.send(decide)).ok, true);
+  assert.equal(pushes.length, 1);
+  assert.equal(pushes[0].ownerStamp?.dataOwnerId, ownerA);
+  assert.equal(pushes[0].payload.money.amount, f.a.charged());
 });
 
 test('rerank through the gateway returns ordered results and bills the task', async t => {
@@ -157,6 +168,16 @@ test('a hold that Desktop releases again mid-call still writes no spend from the
   assert.equal(result.outcomeKnown, false);
   assert.equal(f.a.sessionCost('task-1'), 0);
   assert.equal(f.a.charged(), 0);
+});
+
+test('a paid plugin decision in an automation announces that automation once', async t => {
+  const f = await textModelFixture(t);
+  const changes = collectScheduleChanges(cleanup => t.after(cleanup));
+  f.a.db.prepare("UPDATE messages SET agent_meta = ? WHERE id = 'message-1'")
+    .run(JSON.stringify({ origin: { kind: 'scheduler', scheduleId: 'schedule-1', runId: 'run-1' } }));
+  assert.equal((await f.send(decide)).ok, true);
+  await scheduleChangesSent();
+  assert.deepEqual(changes.map(change => change.scheduleId), ['schedule-1']);
 });
 
 test('task billing refreshes the reply turn cost through the captured writer and keeps the caller guard', async t => {

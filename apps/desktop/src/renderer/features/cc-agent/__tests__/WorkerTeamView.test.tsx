@@ -2132,6 +2132,31 @@ describe('team favorites', () => {
     expect(canvas.getByText('Existing worker')).toBeTruthy();
   });
 
+  it('restores the pending members cleared from an append plan', async () => {
+    setUpFavoriteStorage();
+    const user = userEvent.setup();
+    const scope = workerTeamAppendDraftScope(getDataOwnerGeneration(), 'cleared-append-team')!;
+    render(<Planner onSubmit={vi.fn()} limits={{ ...limitsWithRoom, activeCount: 1 }} initiallyEmpty
+      draftMemoryScope={scope} favoritesContext={localFavoriteContext}
+      existingMembers={[{ id: 'existing', name: 'Existing worker', executionDeviceId: null }]} />);
+    await user.click(screen.getByRole('button', { name: 'Open planner' }));
+    const device = within(screen.getByTestId('worker-team-local-device'));
+    await user.click(device.getByRole('button', { name: 'orca.teamView.addMember' }));
+    const picker = within(await screen.findByRole('dialog', { name: 'orca.teamView.addMember' }));
+    await user.click(picker.getByRole('radio', { name: 'orca.createWorker.templates.developer.name' }));
+    const canvas = within(screen.getByTestId('worker-team-canvas'));
+    expect(canvas.getByRole('button', { name: 'orca.createWorker.templates.developer.name' })).toBeTruthy();
+    expect(screen.getByText(/orca\.teamView\.appendCount 1/)).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'orca.teamView.existingEdit.clearPendingMembers' }));
+    expect(canvas.queryByRole('button', { name: 'orca.createWorker.templates.developer.name' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'orca.teamView.existingEdit.clearPendingMembers' })).toBeNull();
+    expect(canvas.getByText('Existing worker')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'orca.teamView.favorites.restoreDraft' }));
+    expect(canvas.getByRole('button', { name: 'orca.createWorker.templates.developer.name' })).toBeTruthy();
+    expect(screen.getByText(/orca\.teamView\.appendCount 1/)).toBeTruthy();
+    expect(canvas.getByText('Existing worker')).toBeTruthy();
+  });
+
   it('hides favorites in a production build with team mode disabled even when the host supports them', async () => {
     vi.stubEnv('DEV', false);
     vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '0');
@@ -2237,6 +2262,46 @@ describe('team favorites', () => {
       .toBe('orca.teamView.favorites.fix.project');
     expect((screen.getByRole('button', { name: 'orca.teamView.start 1' }) as HTMLButtonElement).disabled).toBe(true);
     expect(submit).not.toHaveBeenCalled();
+  });
+
+  it('applies saved SSH templates as draft-only with specific incompatibility issues and no local project reads', async () => {
+    const projectContext = setUpFavoriteStorage();
+    const worktreeListBranches = vi.mocked(window.electronAPI.worktreeListBranches);
+    const sshContext = {
+      leadSessionId: 'lead', leadIsOnCurrentComputer: true, sshRemote: true, capabilities: null,
+    } satisfies WorkerTeamFavoritesContext;
+    const member = { agent: 'codex' as const, model: 'saved-model', providerId: 'saved-provider' };
+    const members: OrcaTeamFavoriteMember[] = [
+      { ...member, role: 'reviewer' },
+      { ...member, role: 'developer', workingDir: '/repo' },
+      { ...member, role: 'tester', worktree: { sourceBranch: 'release' } },
+      { ...member, role: 'cloud', workerDialogue: true },
+      { ...member, role: 'buddy', botId: 'bot-1' },
+      { ...member, role: 'driver', executionDeviceId: 'other-pc' },
+    ];
+    expect((await saveOrcaTeamFavorite(ownerId, { name: 'SSH mix', members })).ok).toBe(true);
+    const { submit } = openFavorites(sshContext);
+    const favorite = within(screen.getByRole('navigation')).getByRole<HTMLButtonElement>('button', { name: 'SSH mix' });
+    await waitFor(() => expect(favorite.disabled).toBe(false));
+    await act(async () => fireEvent.click(favorite));
+    await waitFor(() => expect(favorite.getAttribute('aria-pressed')).toBe('true'));
+    expect(projectContext).not.toHaveBeenCalled();
+    expect(worktreeListBranches).not.toHaveBeenCalled();
+    const issue = (name: string) => {
+      const card = screen.getByRole('button', { name });
+      return document.getElementById(card.getAttribute('aria-describedby')!)?.textContent;
+    };
+    expect(issue('orca.createWorker.templates.reviewer.name')).toBeUndefined();
+    expect(issue('orca.createWorker.templates.developer.name')).toBe('orca.teamView.favorites.fix.project');
+    expect(issue('orca.createWorker.templates.tester.name')).toBe('orca.teamView.favorites.fix.worktree');
+    expect(issue('cloud')).toBe('orca.teamView.favorites.fix.project');
+    expect(issue('orca.teamView.companionUnavailable')).toBe('orca.teamView.favorites.fix.companion');
+    expect(issue('driver')).toBe('orca.teamView.favorites.fix.executionDevice');
+    const start = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.start 6' });
+    expect(start.disabled).toBe(true);
+    fireEvent.click(start);
+    expect(submit).not.toHaveBeenCalled();
+    expect(listOrcaTeamFavorites(ownerId)[0]?.members).toEqual(members);
   });
 
   it.each([

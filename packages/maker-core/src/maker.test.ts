@@ -476,6 +476,31 @@ describe('application-owned session lifecycle', () => {
       await maker.shutdown();
     }
   });
+  it('starts a device agent for a read-only project query without a local engine', async () => {
+    const startDeviceAgentSession = vi.fn(async () => createHandle({ id: 'remote-query' }));
+    const maker = new Maker({ agents: {}, storage: createStorage(), logger: createLogger(), startDeviceAgentSession });
+    const query = { requested: false, imLazyWorktree: true };
+    try {
+      const session = await maker.createSession({
+        id: 'remote-query-session', agentKind: 'codex', model: 'm', workingDir: '/tmp/scratch',
+        agentDeviceId: 'provider-share:owner', readOnlyTools: true, imProjectQuery: query,
+        projectDir: '/repo', extraDirs: ['/repo'],
+      });
+      expect(startDeviceAgentSession).toHaveBeenCalledWith(expect.objectContaining({
+        agentKind: 'codex', deviceId: 'provider-share:owner',
+        options: expect.objectContaining({
+          agentDeviceId: 'provider-share:owner', readOnlyTools: true, imProjectQuery: query,
+          projectDir: '/repo', extraDirs: ['/repo'],
+        }),
+      }));
+      expect(session.imProjectQuery).toBe(query);
+      await expect(maker.createSession({
+        id: 'acp-query-session', agentKind: 'acp', model: 'm', workingDir: '/tmp/scratch',
+        agentDeviceId: 'provider-share:owner', readOnlyTools: true, imProjectQuery: { requested: false },
+      })).rejects.toThrow('Read-only project access requires a supported local engine');
+      expect(startDeviceAgentSession).toHaveBeenCalledOnce();
+    } finally { await maker.shutdown(); }
+  });
   it('routes an application session to its selected device without requiring a local engine', async () => {
     const storage = createStorage(), handle = createHandle({ id: 'remote-native' });
     const startDeviceAgentSession = vi.fn(async () => handle);

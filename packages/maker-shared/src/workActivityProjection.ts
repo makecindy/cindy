@@ -284,7 +284,14 @@ export function getCollapsibleCollabWaitKey(
     const normalized = Array.from(
       new Set(descriptor.targets.map((target) => target.trim().toLowerCase()).filter(Boolean)),
     ).sort();
-    if (normalized.length > 0) return `targets:${normalized.join('\u0000')}`;
+    if (normalized.length > 0) {
+      const receivers = (toolInput as Record<string, unknown> | null)?.receiverThreadIds;
+      if (Array.isArray(receivers) && receivers.length > 0) {
+        if (!receivers.every(id => typeof id === 'string' && id.trim())) return null;
+        return `targets+threads:${JSON.stringify([normalized, [...new Set(receivers)].sort()])}`;
+      }
+      return `targets:${normalized.join('\u0000')}`;
+    }
   }
   const threadIds = extractRawCollabWaitThreadIds(toolInput);
   if (threadIds.length > 0) {

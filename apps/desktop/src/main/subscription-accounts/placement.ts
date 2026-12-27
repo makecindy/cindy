@@ -306,11 +306,12 @@ export function readProviderStrategy(providerId: string): RouteStrategy | undefi
   return file.read().strategies?.[providerId];
 }
 
-export async function writeProviderStrategy(providerId: string, strategy: RouteStrategy): Promise<void> {
+export async function writeProviderStrategy(providerId: string, strategy: RouteStrategy, assertCurrent?: () => void): Promise<void> {
   if (isKind(providerId) || !PROVIDER_ID.test(providerId)) throw new Error('Invalid subscription provider');
   const owner = activeOwnerScopeKey();
   await updateAtomically(({ value }) => {
     assertOwner(owner);
+    assertCurrent?.();
     return { strategies: { ...(value.strategies ?? {}), [providerId]: strategy } };
   });
 }
@@ -346,11 +347,12 @@ export async function deleteCreatedSubscriptionProvider(providerId: string): Pro
 export async function renameCreatedSubscriptionProvider(
   providerId: string,
   name: string,
-  options?: { onlyIfGenerated?: boolean; identities?: readonly (string | undefined)[] },
+  options?: { onlyIfGenerated?: boolean; identities?: readonly (string | undefined)[]; assertCurrent?: () => void },
 ): Promise<void> {
   const owner = activeOwnerScopeKey();
   await updateAtomically(({ value }) => {
     assertOwner(owner);
+    options?.assertCurrent?.();
     const current = value.providers?.[providerId];
     if (!current) return {};
     const nextName = name.trim().slice(0, MAX_PROVIDER_NAME) || current.name;

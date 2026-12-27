@@ -24,6 +24,7 @@ export interface DeviceLinkSettings {
   remoteTerminalEnabled?: boolean;
   remoteControlEnabled: boolean;
   keepAwake: boolean;
+  keepAwakeOnBattery?: boolean;
   remotePowerControlEnabled?: boolean;
   wolTrustedProxyDeviceIdsByAccount?: Record<string, string[]>;
   revokedControllers: string[];
@@ -123,9 +124,12 @@ const maxControllerRevocationVersions =
 const log = createLogger('device-link-settings');
 
 function inspectDeviceLinkSettings() {
-  return inspectSettingsFile({ filePath: settingsFilePath, defaults: DEFAULTS, normalize, savedSource: 'unknown',
+  const inspection = inspectSettingsFile({
+    filePath: settingsFilePath, defaults: { ...DEFAULTS, keepAwakeOnBattery: undefined },
+    normalize, savedSource: 'unknown',
     validate: (raw) => validateOptionalSettingsFields(raw, {
       remoteDesktopEnabled: isSettingBoolean, remoteTerminalEnabled: isSettingBoolean, remoteControlEnabled: isSettingBoolean, keepAwake: isSettingBoolean,
+      keepAwakeOnBattery: isSettingBoolean,
       remotePowerControlEnabled: isSettingBoolean,
       wolTrustedProxyDeviceIdsByAccount: (value) =>
         isSettingsObject(value) && Object.values(value).every((list) => isSettingStringList(list)),
@@ -141,6 +145,12 @@ function inspectDeviceLinkSettings() {
         Object.values(value).every((v) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0),
     }),
   });
+  if (inspection.status !== 'ready' || inspection.value.keepAwakeOnBattery !== undefined) return inspection;
+  return {
+    ...inspection,
+    value: { ...inspection.value, keepAwakeOnBattery: inspection.value.keepAwake },
+    sources: { ...inspection.sources, keepAwakeOnBattery: inspection.sources.keepAwake },
+  };
 }
 
 const DEFAULTS: DeviceLinkSettings = {
@@ -189,6 +199,7 @@ function normalize(raw: unknown): DeviceLinkSettings {
     remoteTerminalEnabled: r.remoteTerminalEnabled === true,
     remoteControlEnabled: r.remoteControlEnabled === true,
     keepAwake: r.keepAwake === true,
+    ...(typeof r.keepAwakeOnBattery === 'boolean' ? { keepAwakeOnBattery: r.keepAwakeOnBattery } : {}),
     ...(r.remotePowerControlEnabled === true ? { remotePowerControlEnabled: true } : {}),
     ...optional('wolTrustedProxyDeviceIdsByAccount', normalizeAccountScopedDeviceIdLists(r.wolTrustedProxyDeviceIdsByAccount)),
     revokedControllers: Array.isArray(r.revokedControllers)
@@ -477,6 +488,7 @@ function prepareSettingsWrite<K extends keyof DeviceLinkSettings>(
   updater: (current: DeviceLinkSettings[K]) => DeviceLinkSettings[K],
   peer?: string,
   publish?: (file: string, serialized: string) => void,
+  preserveBattery?: boolean,
 ): () => DeviceLinkSettings[K] {
   assertSettingsTarget(file);
   const current = readDeviceLinkSettings(true);
@@ -486,6 +498,7 @@ function prepareSettingsWrite<K extends keyof DeviceLinkSettings>(
   const pending = observer?.prepare(file, current);
   const nextValue = updater(current[key]);
   const next: DeviceLinkSettings = { ...current, [key]: nextValue };
+  if (key === 'keepAwake' && preserveBattery) next.keepAwakeOnBattery ??= current.keepAwake;
   if (key === 'remoteControlEnabled') {
     if (current.remoteControlEnabled && nextValue === false) {
       next.remoteControlRevocationVersion = (current.remoteControlRevocationVersion ?? 0) + 1;
@@ -556,6 +569,7 @@ function updateDeviceLinkSetting<K extends keyof DeviceLinkSettings>(
   updater: (current: DeviceLinkSettings[K]) => DeviceLinkSettings[K],
   peer?: string,
   publish?: (file: string, serialized: string) => void,
+  preserveBattery?: boolean,
 ): Promise<DeviceLinkSettings[K]> {
   const queuedObserver = observers.get(inspectDeviceLinkSettings);
   const policy = captureMemberPolicy(key, readDeviceLinkSettings);
@@ -573,7 +587,7 @@ function updateDeviceLinkSetting<K extends keyof DeviceLinkSettings>(
       if (policy && owner !== getCurrentDbClientSnapshot()) throw new Error('Member settings account changed');
       const observer = observers.get(inspectDeviceLinkSettings);
       if (queuedObserver !== observer) observer?.retire();
-      written = prepareSettingsWrite(file, key, updater, peer, publish)();
+      written = prepareSettingsWrite(file, key, updater, peer, publish, preserveBattery)();
       if (policy) publishedEpochs = publishedFloor!.epochs;
     } finally {
       unlock();
@@ -612,8 +626,9 @@ settingsLocks.set(inspectDeviceLinkSettings, withSettingsWriteLock);
 function writeDeviceLinkSetting<K extends keyof DeviceLinkSettings>(
   key: K,
   value: DeviceLinkSettings[K],
+  { preserveBattery = false }: { preserveBattery?: boolean } = {},
 ): Promise<void> {
-  return updateDeviceLinkSetting(key, () => value).then(() => undefined);
+  return updateDeviceLinkSetting(key, () => value, undefined, undefined, preserveBattery).then(() => undefined);
 }
 
 function readLastKnownDeviceNames(): Record<string, string> {

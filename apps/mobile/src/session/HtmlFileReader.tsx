@@ -6,8 +6,12 @@ import type { ShouldStartLoadRequest, WebViewNavigation } from 'react-native-web
 
 import { sanitizeDiagnosticText } from '@/debug/fileDiagnostics';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
-import { interceptHtmlNavigation, interceptSnapshotNavigation } from '@/session/htmlNavigationPolicy';
-import { withHtmlPreviewCsp } from '@/session/htmlPreviewCsp';
+import {
+  interceptHtmlNavigation,
+  interceptSnapshotNavigation,
+} from '@/session/htmlNavigationPolicy';
+import { HTML_PREVIEW_CSP, withHtmlPreviewCsp } from '@/session/htmlPreviewCsp';
+import { useAndroidLargeHtmlSource } from '@/session/androidLargeHtmlSource';
 import type { MobileHtmlPreview } from '@/session/mobileHtmlPreview';
 import { useHtmlBrowserViewport } from '@/session/useHtmlBrowserViewport';
 import { browserViewportScrollScript } from '@/session/htmlBrowserViewport';
@@ -92,31 +96,58 @@ export function HtmlSnapshotReader({ preview, onError, webViewRef, viewportInset
 export function HtmlFileReader({ html, testID, javaScriptEnabled = true, onFailure }: { html: string; onFailure(): void; testID?: string; javaScriptEnabled?: boolean }) {
   const guardedHtml = useMemo(() => withHtmlPreviewCsp(html), [html]);
   const renderer = useWebViewLifetime(guardedHtml);
+  const handleFailure = useCallback(() => {
+    if (renderer.finish()) onFailure();
+  }, [onFailure, renderer]);
+  const largeHtml = useAndroidLargeHtmlSource(guardedHtml, {
+    csp: HTML_PREVIEW_CSP,
+    baseUrl: 'about:blank',
+    isCurrent: renderer.isCurrent,
+    onFailure: handleFailure,
+  });
   const documentSettledRef = useRef(false);
-  const lastHtmlRef = useRef(guardedHtml);
-  if (lastHtmlRef.current !== guardedHtml) {
-    lastHtmlRef.current = guardedHtml;
+  const bootstrapUrlRef = useRef<string | undefined>(largeHtml.bootstrapUrl);
+  const lastSourceKeyRef = useRef<{ html: string; bootstrapUrl: string | undefined }>({
+    html: guardedHtml,
+    bootstrapUrl: largeHtml.bootstrapUrl,
+  });
+  if (
+    lastSourceKeyRef.current.html !== guardedHtml
+    || lastSourceKeyRef.current.bootstrapUrl !== largeHtml.bootstrapUrl
+  ) {
+    lastSourceKeyRef.current = { html: guardedHtml, bootstrapUrl: largeHtml.bootstrapUrl };
     documentSettledRef.current = false;
   }
+  bootstrapUrlRef.current = largeHtml.bootstrapUrl;
   const interceptNavigation = useCallback(
-    (request: ShouldStartLoadRequest) => interceptHtmlNavigation(request, documentSettledRef.current),
+    (request: ShouldStartLoadRequest) =>
+      interceptHtmlNavigation(request, documentSettledRef.current, bootstrapUrlRef.current),
     [],
   );
   return (
     <View style={styles.fill} testID={testID}>
-      <WebView
-        javaScriptEnabled={javaScriptEnabled}
-        onShouldStartLoadWithRequest={interceptNavigation}
-        onLoadEnd={() => { if (renderer.isCurrent()) documentSettledRef.current = true; }}
-        onRenderProcessGone={() => { if (renderer.finish()) onFailure(); }}
-        originWhitelist={['*']}
-        scrollEnabled
-        setSupportMultipleWindows={false}
-        allowFileAccess={false}
-        mediaCapturePermissionGrantType="deny"
-        source={{ baseUrl: 'about:blank', html: guardedHtml }}
-        style={styles.fill}
-      />
+      {largeHtml.source ? (
+        <WebView
+          javaScriptEnabled={javaScriptEnabled}
+          onShouldStartLoadWithRequest={interceptNavigation}
+          onLoadEnd={(event) => {
+            if (!renderer.isCurrent()) return;
+            largeHtml.handleLoadEnd(event, () => {
+              documentSettledRef.current = true;
+            });
+          }}
+          onError={largeHtml.handleError}
+          onHttpError={largeHtml.handleHttpError}
+          onRenderProcessGone={handleFailure}
+          originWhitelist={['*']}
+          scrollEnabled
+          setSupportMultipleWindows={false}
+          allowFileAccess={false}
+          mediaCapturePermissionGrantType="deny"
+          source={largeHtml.source}
+          style={styles.fill}
+        />
+      ) : null}
     </View>
   );
 }

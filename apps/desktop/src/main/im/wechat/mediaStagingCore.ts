@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 import type { IMAttachment } from '@cindy/im';
-import type { WechatMediaRef, WechatTransport } from '@cindy/wechat-ilink';
+import { asWechatIlinkError, type WechatMediaRef, type WechatTransport } from '@cindy/wechat-ilink';
 
 import type { createBlobStore } from '../../cindy-media/blobStore.js';
 import type { createMediaIngest } from '../../cindy-media/ingestCore.js';
@@ -15,6 +16,8 @@ import type {
 import { decodeWechatSilkToWav } from './silkDecoder';
 
 const MAX_ATTACHMENTS_PER_MESSAGE = 4;
+const DOWNLOAD_RETRY_DELAYS_MS = [500, 1_500] as const;
+const DOWNLOAD_RETRY_LIMIT_MS = 10_000;
 
 export interface WechatTaskAttachment extends IMAttachment {
   storage: 'cindy-media' | 'file';
@@ -62,14 +65,33 @@ export function createWechatMediaStaging(ports: {
       result.unsupportedMedia.push(`attachment-limit:${args.media.length - selected.length}`);
     }
 
+    let retrySignal: AbortSignal | undefined;
+    const download = async (ref: WechatMediaRef): Promise<Uint8Array> => {
+      for (let attempt = 0; ; attempt += 1) {
+        args.assertCurrent?.();
+        try {
+          return await args.transport.downloadMedia(ref, attempt && retrySignal ? retrySignal : args.signal);
+        } catch (error) {
+          const delayMs = DOWNLOAD_RETRY_DELAYS_MS[attempt];
+          if (args.signal.aborted || delayMs === undefined || !asWechatIlinkError(error).retryable) throw error;
+          retrySignal ??= AbortSignal.any([args.signal, AbortSignal.timeout(DOWNLOAD_RETRY_LIMIT_MS)]);
+          await sleep(delayMs, undefined, { signal: retrySignal });
+        }
+      }
+    };
+
     for (const ref of selected) {
       let bytes: Uint8Array;
       try {
-        args.assertCurrent?.();
-        bytes = await args.transport.downloadMedia(ref, args.signal);
+        bytes = await download(ref);
       } catch (error) {
-        args.assertCurrent?.();
-        if (args.signal.aborted) throw error;
+        try {
+          args.assertCurrent?.();
+          if (args.signal.aborted) throw error;
+        } catch (stopped) {
+          await removeUncommittedWechatFiles(result.fileAttachments, new Set());
+          throw stopped;
+        }
         result.unsupportedMedia.push(`${ref.kind}:download-failed`);
         continue;
       }

@@ -234,6 +234,7 @@ import { commitTaskRewind } from '../maker-ipc/rewind.js';
 import { authorizeGroupTool, readGroupToolSource, reportGroupTaskCreated } from '../maker-ipc/botGroupToolAuthorization.js';
 import { parseSessionCreatedBy } from '../../shared/sessionOrigin.js';
 import { createGroupChatToolCallbacks } from './groupChatToolCallbacks.js';
+import { groupReplyFollowPort } from '../maker-ipc/groupReplyFollows.desktop.js';
 import { createSharedTaskTools, type SharedTaskCallerAccess } from './sharedTaskTools.js';
 import { createSharedTaskProgressReader } from './sharedTaskProgress.js';
 import { createSharedTaskDelivery } from './sharedTaskDelivery.js';
@@ -326,7 +327,7 @@ import { MAKER_INVOKE } from '../maker-ipc/channels.js';
 import { isCindyLearnSkillEnabled } from '../skillhub/activationPreferences.js';
 import { botLearningTracker } from '../maker-ipc/botLearningTracker.js';
 import { assertSharedGuestMemoryAllowed } from '../maker-host/sharedGuestMemoryGuard.js';
-import { guardSharedTaskDispatch, runAgentDispatchAsOwner } from './sharedTaskDispatchGuard.js';
+import { guardSharedTaskDispatch, runAgentDispatchAsOwner, sharedTaskGuestsMayDelegate } from './sharedTaskDispatchGuard.js';
 import { isSharedGuestTurnActive } from '../maker-host/sharedGuestTurnRegistry.js';
 import { getLearnController } from '../learn-host/index.js';
 import { HELP_KNOWLEDGE } from '../maker-ipc/helpKnowledge.generated.js';
@@ -488,7 +489,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           .where(eq(sessions.id, dispatcherSessionId)).limit(1).catch(() => [])
         : Promise.resolve([]),
       dbClient
-        ? dbClient.drizzle.select({ botId: botSessionLinks.botId, botName: botProfiles.displayName })
+        ? dbClient.drizzle.select({ botId: botSessionLinks.botId, botName: botProfiles.displayName, role: botSessionLinks.role })
           .from(botSessionLinks)
           .innerJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
           .where(and(
@@ -511,6 +512,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       sessionId: dispatcherSessionId,
       ...(row?.title ? { title: row.title } : {}),
       ...(botId ? { botId, ...(botName ? { botName } : {}) } : {}),
+      ...(botRow?.role === 'group' ? { sessionRole: 'group' as const } : {}),
       ...(groupId ? { groupId, ...(groupName ? { groupName } : {}) } : {}),
       ...(messageClientId ? { messageClientId } : {}),
     };
@@ -780,6 +782,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
     isScopeCurrent: (db) => !isAppSessionBoundaryPending() && db === tryGetDbClient(),
     authorizeAction: createDesktopTaskActionAuthorizer({
       getUiLocale: getResolvedMainLocale,
+      sharedTaskGuestsMayDelegate,
       input: getTaskActionInputState, getSession: getTaskActionSession, confirm: confirmTaskAction,
     }),
   });
@@ -1565,6 +1568,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         withAccountDataAccess: (id, operation) => withAccountDataAccess(id, operation),
         authorizeGroupLane: (sessionId, botId) => authorizeGroupTool(sessionId, botId, 'owner-action'),
         readLiveGroupSource: sessionId => readGroupToolSource(sessionId),
+        replyFollows: groupReplyFollowPort,
       }),
       authorizeSkillLearning: async (request, context) => {
         if (!isCindyLearnSkillEnabled()) {
@@ -2137,7 +2141,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           if (!service || !current()) return denied;
           const result = await service.listAvailableModels({
             callerSessionId: id, executionDeviceId: device, agentDeviceId: provider === 'local' ? null : provider,
-            snapshotOnly: true, omitLocations: true,
+            snapshotOnly: true, omitLocations: true, includeHostRoutedPluginEngines: true,
           });
           await assertCurrent();
           group?.assertCurrent();
@@ -2151,7 +2155,11 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         return withAccountDataAccess(id, async assertCurrent => {
           const svc = tryGetOrcaCollabService();
           if (!svc) return { ok: false, errorCode: 'HOST_NOT_READY', message: 'Model catalog is not ready' };
-          const { overview, ...request } = params;
+          const { overview, ...query } = params;
+          const request = {
+            ...query,
+            includeHostRoutedPluginEngines: Boolean(id && !getPluginHostToolCaller()),
+          };
           if (!overview) return svc.listAvailableModels(request);
           const canRead = () => id && !getPluginHostToolCaller() && !isSessionSharedTaskActive(id)
             && !isSharedGuestTurnActive(id) && isActiveInputAccountScoped(id)
@@ -3365,8 +3373,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
     toClaudeSdkConfig: (ctx) => ({
       type: 'sdk',
       name: 'cindy',
-      instance: createCindyGhostsMcpServer(
-        getCindyGhostsMcpDeps(ctx, {
+      instance: createCindyGhostsMcpServer({
+        ...getCindyGhostsMcpDeps(ctx, {
           pluginMarket: getPluginMarketService(),
           ...(deps.captureRemoteControlTargetAccess ? { pluginDevices: {
             getLocalDeviceId: getDeviceId,
@@ -3391,7 +3399,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           createMediaDownloadContext: deps.createMediaDownloadContext,
           isStartupToolSessionCurrent: deps.isStartupToolSessionCurrent,
         }),
-      ),
+        progressiveDisclosure: ctx.agentKind === 'codex',
+      }),
     }),
   });
 

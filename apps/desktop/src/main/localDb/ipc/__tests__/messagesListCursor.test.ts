@@ -1,10 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { setTraceOperationObserver } from '../../../performance-trace/measure';
 import { updateVideoSettlementTurn } from '../../worker/opHandlers/videoSettlementTx';
+import { buildMakerUserMessage } from '../../../../shared/agentInputQueue';
 import { stampTrustedDesktopQueuedOrigin } from '../../../maker-ipc/queuedInputOrigin';
+import { mergeManualQueueContent } from '../../../maker-ipc/manualQueueMergeCore';
 import { messageCreateToRow } from '../../mapper';
 import { formatQuotesForSend } from '@cindy/maker-shared/chat-quotes';
-import { currentAutoReviewResourceIntent } from '../../../maker-ipc/autoReviewUserIntent';
+import { currentAutoReviewResourceIntent, restoreAutoReviewUserIntent } from '../../../maker-ipc/autoReviewUserIntent';
 import { buildNativeContextReset } from '../../../maker-orchestration/rewind';
 import { withSharedSessionResumeRecovery } from '../../../maker-ipc/sharedSessionResumeRecovery';
 import Database from 'better-sqlite3';
@@ -43,6 +45,7 @@ import { historyViewLeaves, type HistoryViewPage, type HistoryDetailPage, type H
 import type { DbClient } from '../../client/DbClient';
 import { captureMediaUserTurn, refreshMediaUserTurnCost } from '../../../usage/mediaTurnCost';
 import { readSessionCostDetails } from '../../../usage/sessionCostDetails';
+import { captureByokMediaValueTurnWith, recordByokMediaValueWith, type ByokMediaValuePorts } from '../../../usage/byokMediaValueCore';
 import { markAppContentWindow } from '../../../windowFocusClassifier';
 
 const h = vi.hoisted(() => ({
@@ -1853,7 +1856,16 @@ describe('local-db:messages:list cursor', () => {
           content: { text: '看图', images: [{ url: 'cindy-media://blobs/a.png' }], files: [] },
           authoredText: '看图',
         }),
-      ).toBe('看图');
+      ).toEqual({
+        earlierUserMessages: [
+          '帮我给 Ricky 发消息，不要发群里',
+          '1',
+          '{"ok":true}',
+          '[1,2]',
+          '{"text":"fake","images":[{"url":"cindy-media://blobs/fake.png"}]}',
+        ],
+        currentUserMessage: '看图',
+      });
     } finally { sqlite.close(); }
   });
 
@@ -3934,6 +3946,48 @@ describe('media user-round costs', () => {
     expect(sqlite.prepare("SELECT agent_meta FROM messages WHERE id = 'final'").pluck().get()).toBeNull();
   });
 
+  it.each([
+    ['only estimates', [true, true], [], 'value-estimate'],
+    ['a charge first', [false, true], [], 'actual-cost'],
+    ['a charge last', [true, false], [], 'actual-cost'],
+    ['no estimate flag', [undefined, undefined], [], 'actual-cost'],
+    ['a media charge', [true, true], [actual(0.75)], 'actual-cost'],
+  ])('reads a legacy dollar round with %s without rewriting it', async (_name, flags, mediaCosts, kind) => {
+    const { sqlite } = fixture();
+    insertCostMessage(sqlite, { id: 'user', role: 'user', createdAt: 1, agentMeta: { mediaCosts } });
+    flags.forEach((turnCostIsEstimate, index) => insertCostMessage(sqlite, {
+      id: `segment-${index}`, role: 'assistant', createdAt: index + 2,
+      agentMeta: { turnCostUsd: index + 1, turnCostIsEstimate, turnUsageDetails: {
+        inputTokens: 100, perModelCost: [{ model: 'gpt-5.5', costUsd: index + 1 }],
+      } },
+    }));
+    const stored = () => sqlite.prepare('SELECT id, agent_meta FROM messages ORDER BY created_at').all();
+    const before = stored();
+    registerMessageIpc();
+    for (const limit of [1, 10]) {
+      const rows = await h.handlers.get('local-db:messages:list')!({}, 's1', { limit }) as Array<{ id: string; agentMeta: unknown }>;
+      expect(rows.find(row => row.id === 'segment-1')?.agentMeta).toMatchObject({
+        userTurnCost: { amount: mediaCosts.length ? 3.75 : 3, currency: 'USD', kind },
+      });
+    }
+    expect(stored()).toEqual(before);
+  });
+
+  it('keeps a legacy model estimate when later media costs are saved', async () => {
+    const { sqlite, db } = fixture();
+    insertCostMessage(sqlite, { id: 'user', role: 'user', createdAt: 1, agentMeta: { mediaCosts: [actual(0.75)] } });
+    insertCostMessage(sqlite, { id: 'answer', role: 'assistant', createdAt: 2, agentMeta: {
+      turnCostUsd: 1, turnCostIsEstimate: true,
+      turnUsageDetails: { inputTokens: 100, perModelCost: [{ model: 'gpt-5.5', costUsd: 1 }] },
+    } });
+    await refreshMediaUserTurnCost(db, 's1', 'user');
+    const saved = JSON.parse(sqlite.prepare("SELECT agent_meta FROM messages WHERE id = 'answer'").pluck().get() as string);
+    expect(saved).toMatchObject({
+      userTurnCost: { amount: 1.75, kind: 'actual-cost' },
+      turnUsageDetails: { perModelCost: [{ model: 'gpt-5.5', money: { amount: 1, kind: 'value-estimate' } }] },
+    });
+  });
+
   it('shows a pending or zero video settlement on its owning round without rewriting the historical assistant', async () => {
     const { sqlite, db } = fixture();
     const pending = { model: 'video', state: 'pending', currency: 'CNY' };
@@ -4047,6 +4101,42 @@ describe('media user-round costs', () => {
     expect(result.costBreakdown.map(row => row.money.amount)).toEqual([.75, 1]);
     expect(select).not.toHaveBeenCalled();
     select.mockRestore();
+  });
+
+  it('values enterprise media on the submitting round once, in the task total and the breakdown, despite a steer or a clear', async () => {
+    const { sqlite, db } = fixture();
+    const cny = (amount: number) => ({ amount, currency: 'CNY', approximate: true, kind: 'value-estimate' });
+    insertCostMessage(sqlite, { id: 'user', role: 'user', createdAt: 1 });
+    const broadcast = vi.fn();
+    const ports: ByokMediaValuePorts = {
+      enqueueDurableWrite: async (_label, write) => write(),
+      captureMediaUserTurn: (client, sessionId) => captureMediaUserTurn(client, sessionId),
+      broadcastTurnCostPayload: broadcast,
+      priceQuote: () => ({ providerId: 'byok-acme', modelId: 'byok-acme/gn', currency: 'CNY', source: 'provider-reference',
+        approximate: true, inputPerMtok: 10, outputPerMtok: 10 }),
+      providerName: () => '腾讯云 TokenHub',
+    };
+    expect(await captureByokMediaValueTurnWith(ports, db, 's1')).toEqual({ clientId: 'user' });
+    insertCostMessage(sqlite, { id: 'answer', role: 'assistant', createdAt: 2, agentMeta: { turnCost: cny(1.52), turnCostIsEstimate: true } });
+    insertCostMessage(sqlite, { id: 'steer', role: 'user', createdAt: 3 });
+    const target = { sessionId: 's1', clientId: 'user', key: 'invocation-1', modelName: 'Google 生图 v4' };
+    const input = { db, target, providerId: 'byok-acme', modelId: 'byok-acme/gn', tokens: 26_000 };
+    await recordByokMediaValueWith(ports, input);
+    await recordByokMediaValueWith(ports, input);
+    const meta = (id: string) => JSON.parse(String(sqlite.prepare('SELECT agent_meta FROM messages WHERE id = ?').pluck().get(id) ?? 'null'));
+    expect(meta('user')).toMatchObject({ mediaValueEstimates: [cny(.26)], mediaValueDetails: [expect.objectContaining({ valueKey: 'invocation-1' })] });
+    expect(meta('user').mediaValueDetails).toHaveLength(1);
+    expect(meta('steer')).toBeNull();
+    expect(broadcast).toHaveBeenCalledOnce();
+    expect((await readSessionCostDetails(db, 's1', 'answer')).map(row => [row.category, row.model, row.billingSource, row.money.amount]))
+      .toEqual([['additional', 'Google 生图 v4', 'provider', .26], ['conversation', '', undefined, 1.52]]);
+    registerMessageIpc();
+    const read = h.handlers.get('local-db:messages:estimatedSessionValue')!;
+    expect(await read({}, 's1')).toMatchObject({ totalValueMoney: { amount: 1.78, currency: 'CNY', kind: 'value-estimate' } });
+    sqlite.prepare('UPDATE sessions SET cleared_at = 3').run();
+    await recordByokMediaValueWith(ports, { ...input, target: { ...target, key: 'invocation-2' } });
+    expect(meta('user').mediaValueDetails).toHaveLength(2);
+    expect(await read({}, 's1')).toMatchObject({ totalValueMoney: null });
   });
 
   it('returns the recorded task token total only for the task breakdown', async () => {
@@ -4745,6 +4835,321 @@ describe('attachment-only replay receipt', () => {
     } finally { sqlite.close(); }
   });
 
+
+  const queuedAttachment = (clientId: string, quoted: boolean) => {
+    const text = quoted ? formatQuotesForSend([{ text: 'Quoted ' + clientId }], '') : '';
+    const images = [{ originalName: clientId + '.png', url: 'cindy-media://blobs/' + clientId + '.png' }];
+    const encoded = quoted ? { quotesEncoded: true } : {};
+    return stampTrustedDesktopQueuedOrigin({
+      clientId, text, persistedContent: JSON.stringify({ text, images, files: [], ...encoded }),
+      chatMessage: { content: text, images, files: [], ...encoded },
+    } as unknown as Parameters<typeof stampTrustedDesktopQueuedOrigin>[0], false, { allowPiCommand: false });
+  };
+
+  it.each([1999, 2100].flatMap(toolCount => [
+    { kind: 'merged images', merged: true, quoted: false, toolCount },
+    { kind: 'a quoted image', merged: false, quoted: true, toolCount },
+    { kind: 'merged quoted images', merged: true, quoted: true, toolCount },
+  ]))('does not restore an older request over $kind before $toolCount interrupted tool rows', async ({ merged, quoted, toolCount }) => {
+    const sqlite = createDb();
+    try {
+      sqlite.prepare("INSERT INTO sessions (id) VALUES ('s1')").run();
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      const old = 'Export the old report as CSV.';
+      const first = queuedAttachment('first', quoted);
+      const item = merged ? mergeManualQueueContent([first, queuedAttachment('second', quoted)])! : first;
+      expect(String(item.autoReviewUserText).trim()).toBe('');
+      sqlite.transaction(() => {
+        add.run('old', 'old', 1, 'user', old, JSON.stringify({ delivery: 'turn', autoReviewUserText: old }));
+        add.run('latest', 'latest', 2, 'user', item.persistedContent, JSON.stringify({ delivery: 'turn', autoReviewUserText: item.autoReviewUserText }));
+        for (let index = 1; index < toolCount; index++) add.run('tool-' + index, 'tool-' + index, 3, 'tool_result', 'ok', null);
+        add.run('interrupted', 'interrupted', 4, 'error', JSON.stringify({ message: 'Network request timed out' }), null);
+      })();
+      const page = await readReplayHistoryPage('s1');
+      expect(page.complete).toBe(false);
+      expect(page.messages.filter(row => row.role === 'user').map(row => row.clientId)).toEqual(['latest']);
+      const handoff = buildHandoffText(page.messages, { fromLabel: 'Pi', toLabel: 'Codex', sqlTruncated: !page.complete });
+      expect(handoff).not.toContain(old);
+      expect(handoff).toContain('Some records omitted or abbreviated');
+      if (quoted) expect(handoff).toContain('Quoted first');
+      else {
+        expect(handoff).toContain('image first.png · cindy-media://blobs/first.png');
+        expect(handoff).toContain('image second.png · cindy-media://blobs/second.png');
+      }
+    } finally { sqlite.close(); }
+  });
+
+  it.each([1, 2])('does not cross a clear boundary at %i to replace merged images', async clearedAt => {
+    const sqlite = createDb();
+    try {
+      sqlite.prepare("INSERT INTO sessions (id, cleared_at) VALUES ('s1', ?)").run(clearedAt);
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      const old = 'Export the old report as CSV.';
+      const item = mergeManualQueueContent([queuedAttachment('first', false), queuedAttachment('second', false)])!;
+      sqlite.transaction(() => {
+        add.run('old', 'old', 1, 'user', old, JSON.stringify({ delivery: 'turn', autoReviewUserText: old }));
+        add.run('latest', 'latest', 2, 'user', item.persistedContent, JSON.stringify({ delivery: 'turn', autoReviewUserText: item.autoReviewUserText }));
+        for (let index = 0; index < 2100; index++) add.run('tool-' + index, 'tool-' + index, 3, 'tool_result', 'ok', null);
+      })();
+      const page = await readReplayHistoryPage('s1');
+      expect(page.messages.filter(row => row.role === 'user').map(row => row.clientId)).toEqual(clearedAt === 1 ? ['latest'] : []);
+    } finally { sqlite.close(); }
+  });
+
+  const queuedQuote = (clientId: string, body: string, images: unknown[] = []) => {
+    const text = formatQuotesForSend([{ text: 'Quoted ' + clientId }], body);
+    return stampTrustedDesktopQueuedOrigin({
+      clientId, text, persistedContent: JSON.stringify({ text, images, files: [], quotesEncoded: true }),
+      chatMessage: { content: text, images, files: [], quotesEncoded: true },
+    } as unknown as Parameters<typeof stampTrustedDesktopQueuedOrigin>[0], false, { allowPiCommand: false });
+  };
+  const quotedPicture = (clientId: string) => queuedQuote(clientId, '', [{ originalName: clientId + '.png', url: 'cindy-media://blobs/' + clientId + '.png' }]);
+  const newest = 'Review the new report only.';
+
+  it('keeps a typed Markdown blockquote as authored text outside the replay page', async () => {
+    const sqlite = createDb();
+    try {
+      const text = '> Keep this literal line.';
+      const content = { text, images: [], files: [] };
+      const receipt = currentAutoReviewResourceIntent(content, text);
+      expect(receipt).toBe(text);
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      sqlite.transaction(() => {
+        add.run('literal', 'literal', 1, 'user', JSON.stringify(content), JSON.stringify({ delivery: 'turn', autoReviewUserText: receipt }));
+        for (let index = 0; index < 2000; index++) add.run('tool-' + index, 'tool-' + index, 2, 'tool_result', 'ok', null);
+      })();
+      const page = await readReplayHistoryPage('s1');
+      expect(page.messages.filter(row => row.role === 'user').map(row => row.clientId)).toEqual(['literal']);
+      expect(restoreAutoReviewUserIntent(await readAutoReviewHistoryPage('s1'))).toBe(text);
+    } finally { sqlite.close(); }
+  });
+
+  it.each([
+    { toolCount: 1999, clearedAt: null },
+    { toolCount: 2000, clearedAt: null },
+    { toolCount: 2001, clearedAt: 1 },
+    { toolCount: 2001, clearedAt: 2 },
+  ])('replays a standalone composer quote as context before $toolCount tool rows with clear at $clearedAt', async ({ toolCount, clearedAt }) => {
+    const sqlite = createDb();
+    try {
+      sqlite.prepare("INSERT INTO sessions (id, cleared_at) VALUES ('s1', ?)").run(clearedAt);
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      const old = 'Export the old report as CSV.';
+      const item = queuedQuote('latest', '');
+      expect(item.autoReviewUserText).toBe('');
+      sqlite.transaction(() => {
+        add.run('old', 'old', 1, 'user', old, JSON.stringify({ delivery: 'turn', autoReviewUserText: old }));
+        add.run('latest', 'latest', 2, 'user', item.persistedContent, JSON.stringify({ delivery: 'turn', autoReviewUserText: item.autoReviewUserText }));
+        for (let index = 0; index < toolCount; index++) add.run('tool-' + index, 'tool-' + index, 3, 'tool_result', 'ok', null);
+      })();
+      const page = await readReplayHistoryPage('s1');
+      const handoff = buildHandoffText(page.messages, { fromLabel: 'Pi', toLabel: 'Codex', sqlTruncated: !page.complete });
+      expect(page.complete).toBe(false);
+      expect(page.messages.filter(row => row.role === 'user').map(row => row.clientId)).toEqual(clearedAt === 2 ? [] : ['latest']);
+      expect(handoff).not.toContain(old);
+      expect(handoff).not.toContain('cindy-composer-quote');
+      if (clearedAt === 2) expect(handoff).not.toContain('Quoted latest');
+      else expect(handoff).toContain('[User]\n> Quoted latest');
+      expect(restoreAutoReviewUserIntent(await readAutoReviewHistoryPage('s1'))).toBe('');
+    } finally { sqlite.close(); }
+  });
+
+  it.each([1999, 2000])('keeps two manually merged quote-only inputs as context before %i tool rows', async toolCount => {
+    const sqlite = createDb();
+    try {
+      sqlite.prepare("INSERT INTO sessions (id) VALUES ('s1')").run();
+      const old = 'Export the old report as CSV.';
+      const items = ['first', 'second'].map(clientId => {
+        const text = formatQuotesForSend([{ text: 'Quoted ' + clientId }], '');
+        const createOpts = { agentKind: 'pi', model: 'test', workingDir: '/work' } as const;
+        return stampTrustedDesktopQueuedOrigin({
+          clientId, text, model: createOpts.model, workingDir: createOpts.workingDir, effort: 'medium', permissionMode: 'auto', createOpts,
+          persistedContent: JSON.stringify({ text, images: [], files: [], quotesEncoded: true }),
+          chatMessage: { clientId, role: 'user', content: text, quotesEncoded: true },
+        }, false, { rendererInput: true });
+      });
+      const item = mergeManualQueueContent(items)!;
+      expect(item.autoReviewUserText).toBe('\n\n');
+      const agentMeta = { delivery: 'turn' as const, autoReviewUserText: item.autoReviewUserText, agentFacingWireContent: buildMakerUserMessage(item) };
+      const row = messageCreateToRow('merged', 's1', { role: 'user', clientId: item.clientId, content: item.persistedContent, agentMeta }, 2);
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      sqlite.transaction(() => {
+        add.run('old', 'old', 1, 'user', old, JSON.stringify({ delivery: 'turn', autoReviewUserText: old }));
+        add.run(row.id, row.clientId, row.createdAt, row.role, row.content, row.agentMeta);
+        for (let index = 0; index < toolCount; index++) add.run('tool-' + index, 'tool-' + index, 3, 'tool_result', 'ok', null);
+      })();
+      const page = await readReplayHistoryPage('s1');
+      const handoff = buildHandoffText(page.messages, { fromLabel: 'Pi', toLabel: 'Codex', sqlTruncated: !page.complete });
+      expect(page.complete).toBe(false);
+      expect(page.messages.filter(row => row.role === 'user').map(row => row.clientId)).toEqual(['first']);
+      expect(handoff).toContain('[User]\n> Quoted first\n\n> Quoted second');
+      expect(handoff).not.toContain(old);
+      expect(handoff).not.toContain('cindy-composer-quote');
+      expect(restoreAutoReviewUserIntent(await readAutoReviewHistoryPage('s1'))).toBe('');
+    } finally { sqlite.close(); }
+  });
+
+  it.each([1998, 2100].flatMap(toolCount => [
+    { kind: 'image then text', toolCount, refs: ['pic'], words: [newest], items: () => [quotedPicture('pic'), queuedQuote('note', newest)] },
+    { kind: 'text then image', toolCount, refs: ['pic'], words: [newest], items: () => [queuedQuote('note', newest), quotedPicture('pic')] },
+    { kind: 'image between texts', toolCount, refs: ['pic'], words: [newest, 'Keep\n\n\nboth labels.'],
+      items: () => [queuedQuote('note', newest), quotedPicture('pic'), queuedQuote('more', 'Keep\n\n\nboth labels.')] },
+    { kind: 'text between images', toolCount, refs: ['pic', 'last'], words: [newest], items: () => [quotedPicture('pic'), queuedQuote('note', newest), quotedPicture('last')] },
+    { kind: 'unusable image then text', toolCount, refs: [], words: [newest], items: () => [queuedQuote('pic', '', [{ url: '' }]), queuedQuote('note', newest)] },
+  ]))('keeps the words and usable images of a merged quoted input with $kind before $toolCount tool rows', async ({ items, refs, words, toolCount }) => {
+    const sqlite = createDb();
+    try {
+      sqlite.prepare("INSERT INTO sessions (id) VALUES ('s1')").run();
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      const old = 'Export the old report as CSV.';
+      const item = mergeManualQueueContent(items())!;
+      sqlite.transaction(() => {
+        add.run('old', 'old', 1, 'user', old, JSON.stringify({ delivery: 'turn', autoReviewUserText: old }));
+        add.run('older-tool', 'older-tool', 1, 'tool_result', 'ok', null);
+        add.run('latest', 'latest', 2, 'user', item.persistedContent, JSON.stringify({ delivery: 'turn', autoReviewUserText: item.autoReviewUserText }));
+        for (let index = 0; index < toolCount; index++) add.run('tool-' + index, 'tool-' + index, 3, 'tool_result', 'z'.repeat(200), null);
+        add.run('interrupted', 'interrupted', 4, 'error', JSON.stringify({ message: 'Network request timed out' }), null);
+      })();
+      const page = await readReplayHistoryPage('s1');
+      expect(page.complete).toBe(false);
+      expect(page.messages.filter(row => row.role === 'user').map(row => row.clientId)).toEqual(['latest']);
+      for (const targetContextWindow of [undefined, 200_000]) {
+        const handoff = buildHandoffText(page.messages, { fromLabel: 'Pi', toLabel: 'Codex', sqlTruncated: true, targetContextWindow });
+        expect(handoff).not.toContain(old);
+        for (const text of [...words, 'Quoted pic', 'Quoted note']) expect(handoff).toContain(text);
+        for (const name of refs) expect(handoff.split('image ' + name + '.png · cindy-media://blobs/' + name + '.png')).toHaveLength(2);
+      }
+    } finally { sqlite.close(); }
+  });
+
+  it.each([
+    { label: 'different words', receipt: '\n\nReview another report.' },
+    { label: 'missing words', receipt: '\n\nReview the new' },
+    { label: 'changed line breaks inside a paragraph', receipt: '\n\nReview the new\nreport only.' },
+    { label: 'changed indentation', receipt: '\n\n  ' + newest },
+    { label: 'words found only in the quote', receipt: '\n\nQuoted note' },
+    { label: 'no quote encoding', receipt: '\n\n' + newest, patch: { quotesEncoded: undefined } },
+    { label: 'unreadable references', receipt: '\n\n' + newest, patch: { agentReferences: [{}] } },
+    { label: 'an Orca source', receipt: '\n\n' + newest, patch: { orcaSource: 'worker' } },
+  ])('keeps skipping a merged quoted input whose receipt has $label', async ({ receipt, patch }) => {
+    const sqlite = createDb();
+    try {
+      sqlite.prepare("INSERT INTO sessions (id) VALUES ('s1')").run();
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      const valid = 'Keep the valid instruction.';
+      const item = mergeManualQueueContent([quotedPicture('pic'), queuedQuote('note', newest)])!;
+      sqlite.transaction(() => {
+        add.run('valid', 'valid', 1, 'user', valid, JSON.stringify({ delivery: 'turn', autoReviewUserText: valid }));
+        add.run('candidate', 'candidate', 2, 'user', JSON.stringify({ ...JSON.parse(item.persistedContent!), ...patch }),
+          JSON.stringify({ delivery: 'turn', autoReviewUserText: receipt }));
+        for (let index = 0; index < 2000; index++) add.run('tool-' + index, 'tool-' + index, 3, 'tool_result', 'ok', null);
+      })();
+      const page = await readReplayHistoryPage('s1');
+      expect(page.messages.filter(row => row.role === 'user').map(row => row.clientId)).toEqual(['valid']);
+    } finally { sqlite.close(); }
+  });
+
+  it.each([3_600, 4_000, 5_000])('keeps the newest assistant reply next to a text and image input in a %i-byte budget', maxUtf8Bytes => {
+    const front = 'Preserve the earlier instruction. ' + 'f'.repeat(3_000);
+    const handoff = buildHandoffText([
+      { role: 'user', clientId: 'front', content: front, createdAt: 1, agentMeta: { delivery: 'turn', autoReviewUserText: front } },
+      { role: 'user', clientId: 'latest', content: { text: newest, images: image.images, files: [] }, createdAt: 2, agentMeta: { delivery: 'turn', autoReviewUserText: newest } },
+      ...Array.from({ length: 300 }, (_, index) => ({ role: 'tool_result', content: 'z'.repeat(200), createdAt: 3 + index })),
+      { role: 'assistant', content: 'Finished the first half. ' + 'x'.repeat(400), createdAt: 400 },
+    ], { fromLabel: 'Pi', toLabel: 'Pi', sessionId: 's1', reason: 'context-overflow', sqlTruncated: true, maxUtf8Bytes, targetContextWindow: 200_000 });
+    expect(handoff).toContain(newest);
+    expect(handoff).toContain('Finished the');
+    expect(Buffer.byteLength(handoff)).toBeLessThanOrEqual(maxUtf8Bytes);
+  });
+
+  it.each([3_000, 20_000])('keeps every earlier user character it kept without the image reference in a %i-byte budget', maxUtf8Bytes => {
+    const front = 'Preserve the earlier instruction. ' + 'f'.repeat(9_000) + ' End of the instruction.';
+    const build = (images: unknown[]) => buildHandoffText([
+      { role: 'user', clientId: 'front', content: front, createdAt: 1, agentMeta: { delivery: 'turn', autoReviewUserText: front } },
+      { role: 'user', clientId: 'latest', content: { text: newest, images, files: [] }, createdAt: 2, agentMeta: { delivery: 'turn', autoReviewUserText: newest } },
+      ...Array.from({ length: 300 }, (_, index) => ({ role: 'tool_result', content: 'z'.repeat(200), createdAt: 3 + index })),
+    ], { fromLabel: 'Pi', toLabel: 'Pi', reason: 'context-overflow', sqlTruncated: true, maxUtf8Bytes, targetContextWindow: 200_000 });
+    const kept = (handoff: string) => (handoff.match(/f{5,}/g) ?? []).join('').length;
+    const handoff = build(image.images);
+    expect(kept(handoff)).toBe(kept(build([])));
+    expect(handoff).toContain(newest);
+    expect(Buffer.byteLength(handoff)).toBeLessThanOrEqual(maxUtf8Bytes);
+    if (maxUtf8Bytes === 20_000) expect(handoff).toContain('image latest.png · cindy-media://blobs/latest.png');
+  });
+
+  const tightReplay = (input: { size: number; images?: unknown[]; files?: unknown[]; reply?: string; text?: string; reason: 'context-overflow' | 'agent-switch' }) => {
+    const instructions = Array.from({ length: 5 }, (_, index) => 'Instruction ' + index + ': ' + String(index).repeat(input.size) + ' End ' + index + '.');
+    const text = input.text ?? newest;
+    const rows = instructions.flatMap((content, index) => [
+      { role: 'user', clientId: 'u' + index, content, createdAt: index * 2 + 1, agentMeta: { delivery: 'turn', autoReviewUserText: content } },
+      { role: 'assistant', content: input.reply ?? 'Done.', createdAt: index * 2 + 2 },
+    ]);
+    const latest = { role: 'user', clientId: 'latest', content: { text, images: input.images ?? [], files: input.files ?? [] },
+      createdAt: 20, agentMeta: { delivery: 'turn', autoReviewUserText: text } };
+    const handoff = buildHandoffText([...rows, latest], { fromLabel: 'Pi', toLabel: 'Codex', reason: input.reason, sqlTruncated: true });
+    return { handoff, instructions };
+  };
+
+  it.each((['context-overflow', 'agent-switch'] as const).flatMap(reason => [
+    { reason, kind: 'an image', attachment: { images: image.images } },
+    { reason, kind: 'a file', attachment: { files: file.files } },
+  ]))('keeps every instruction that fits when $kind does not fit during $reason', ({ reason, attachment }) => {
+    let withoutAttachment = 0;
+    let withAttachment = 0;
+    for (let size = 2_600; size <= 3_000; size++) {
+      const { handoff: plain, instructions } = tightReplay({ size, reason });
+      if (![...instructions, newest].every(text => plain.includes(text))) continue;
+      const { handoff } = tightReplay({ size, reason, ...attachment });
+      expect([...instructions, newest].filter(text => !handoff.includes(text)).length, 'size ' + size).toBe(0);
+      expect(handoff.length).toBeLessThanOrEqual(16_000);
+      if (handoff.includes('[Attachment references: ')) withAttachment++;
+      else withoutAttachment++;
+    }
+    expect(withAttachment).toBeGreaterThan(0);
+    expect(withoutAttachment).toBeGreaterThan(0);
+  });
+
+  it('still shortens assistant replies to keep the newest image when the instructions fit', () => {
+    const { handoff, instructions } = tightReplay({ size: 2_600, reason: 'context-overflow', images: image.images, reply: 'Finished. ' + 'r'.repeat(250) });
+    for (const text of [...instructions, newest]) expect(handoff).toContain(text);
+    expect(handoff).toContain('image latest.png · cindy-media://blobs/latest.png');
+    expect(handoff.length).toBeLessThanOrEqual(16_000);
+  });
+
+  const quotePair = { text: formatQuotesForSend([{ text: 'First' }, { text: 'Second' }], ''), images: [], files: [], quotesEncoded: true };
+  it.each([
+    { label: 'no attachment', content: { text: '\n\n', images: [], files: [] }, receipt: '\n\n' },
+    { label: 'a literal Markdown line', content: { text: '> Quoted latest' }, receipt: '' },
+    { label: 'a literal composer marker', content: { text: formatQuotesForSend([{ text: 'Quoted latest' }], '') }, receipt: '' },
+    { label: 'an empty quote', content: { text: formatQuotesForSend([{ text: '' }], ''), quotesEncoded: true }, receipt: '' },
+    { label: 'a quote with unreceipted words', content: { text: formatQuotesForSend([{ text: 'Quoted latest' }], newest), quotesEncoded: true }, receipt: '' },
+    { label: 'one quote with a merge separator', content: { ...quotePair, text: formatQuotesForSend([{ text: 'First' }], '') }, receipt: '\n\n' },
+    { label: 'an empty second quote', content: { ...quotePair, text: formatQuotesForSend([{ text: 'First' }, { text: '' }], '') }, receipt: '\n\n' },
+    { label: 'two Markdown lines', content: { ...quotePair, text: '> First\n\n> Second' }, receipt: '\n\n' },
+    { label: 'unmarked quotes', content: { ...quotePair, quotesEncoded: false }, receipt: '\n\n' },
+    { label: 'unreceipted text after two quotes', content: { ...quotePair, text: quotePair.text + '\n\n' + newest }, receipt: '\n\n' },
+    { label: 'two quotes with extra references', content: { ...quotePair, agentReferences: [{}] }, receipt: '\n\n' },
+    { label: 'two quotes with whitespace instead of the separator', content: quotePair, receipt: '  ' },
+    { label: 'a question reply without an answer', content: quotePair, receipt: '\n\n', clientId: 'question-reply:choice:copy' },
+    { label: 'an unusable attachment', content: { text: '\n\n', images: [{ url: '' }], files: [] }, receipt: '\n\n' },
+    { label: 'a mismatched blank receipt', content: { ...image, text: '\n\n' }, receipt: ' ' },
+    { label: 'unreadable references', content: { ...image, text: 'Unverified words.', agentReferences: [{}] }, receipt: '' },
+    { label: 'an Orca source', content: { ...image, text: '\n\n', orcaSource: 'worker' }, receipt: '\n\n' },
+  ])('keeps skipping blank receipts with $label', async ({ content, receipt, clientId = 'candidate' }) => {
+    const sqlite = createDb();
+    try {
+      sqlite.prepare("INSERT INTO sessions (id) VALUES ('s1')").run();
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      const valid = 'Keep the valid instruction.';
+      sqlite.transaction(() => {
+        add.run('valid', 'valid', 1, 'user', valid, JSON.stringify({ delivery: 'turn', autoReviewUserText: valid }));
+        add.run('candidate', clientId, 2, 'user', JSON.stringify(content), JSON.stringify({ delivery: 'turn', autoReviewUserText: receipt }));
+        for (let index = 0; index < 2000; index++) add.run('tool-' + index, 'tool-' + index, 3, 'tool_result', 'ok', null);
+      })();
+      const page = await readReplayHistoryPage('s1');
+      expect(page.messages.filter(row => row.role === 'user').map(row => row.clientId)).toEqual(['valid']);
+    } finally { sqlite.close(); }
+  });
 
   it('skips empty, invalid, and mismatched attachment-only candidates outside the page', async () => {
     const sqlite = createDb();

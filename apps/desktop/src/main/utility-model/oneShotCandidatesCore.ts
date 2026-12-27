@@ -2333,6 +2333,20 @@ function chatCompletionEmptyFingerprint(parsed: unknown): Record<string, unknown
   };
 }
 
+const commandCodeSessionHeaders = new Set([
+  'commandcode-session-id', 'x-claude-code-session-id', 'session-id', 'session_id',
+  'x-session-affinity', 'x-deepseek-harness-session-id', 'agent-session-id', 'x-session-id',
+]);
+
+function ensureCommandCodeSession(endpoint: string, headers: Record<string, string>): void {
+  const url = new URL(endpoint);
+  if (url.origin !== 'https://api.commandcode.ai' || url.username || url.password
+    || !/^\/provider\/v1\/(?:messages|responses|chat\/completions)\/?$/.test(url.pathname)) return;
+  if (Object.entries(headers).some(([name, value]) => commandCodeSessionHeaders.has(name.toLowerCase()) && value.trim())) return;
+  const key = Object.keys(headers).find(name => name.toLowerCase() === 'commandcode-session-id');
+  headers[key ?? 'CommandCode-Session-Id'] = randomUUID();
+}
+
 async function requestCustomProviderText(input: {
   providerId: string;
   agentKind: AgentKind;
@@ -2402,16 +2416,18 @@ async function requestCustomProviderText(input: {
   if (wire === 'anthropic-messages') {
     headers['anthropic-version'] = headers['anthropic-version'] ?? '2023-06-01';
   }
+  const endpoint = input.requestPath
+    ? appendProviderRequestPath(baseUrl, input.requestPath)
+    : wire === 'responses'
+      ? joinProxyPath(baseUrl, '/responses')
+      : wire === 'chat-completions'
+        ? joinProxyPath(baseUrl, '/chat/completions')
+        : joinAnthropicMessagesPath(baseUrl);
+  ensureCommandCodeSession(endpoint, headers);
   return requestProviderHttpText({
     targets: {
       [wire]: {
-        endpoint: input.requestPath
-          ? appendProviderRequestPath(baseUrl, input.requestPath)
-          : wire === 'responses'
-            ? joinProxyPath(baseUrl, '/responses')
-            : wire === 'chat-completions'
-              ? joinProxyPath(baseUrl, '/chat/completions')
-              : joinAnthropicMessagesPath(baseUrl),
+        endpoint,
         headers,
         ...(publicHeaderNames.size > 0 ? { publicHeaderNames } : {}),
         model: input.model,

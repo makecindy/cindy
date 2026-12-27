@@ -42,6 +42,7 @@ import { useProviderTaskHeader, type ProviderTaskUsage } from './ProviderTasksIn
 import { SettingsTextInput } from './SettingsTextInput';
 import { SubscriptionAccountsSection } from './SubscriptionAccountsSection';
 import { useProvidersPageApi, type ProvidersPageApi } from './providersPageApi';
+import { useProvidersPageSource } from './providersPageSource';
 
 const AVATAR_STYLE = {
   backgroundColor: 'var(--settings-integration-avatar-bg)',
@@ -506,7 +507,7 @@ export function PluginEngineProviderDetail({
   pendingShareRequests: number;
   onManageShare: () => void;
 }) {
-  const pageApi = useProvidersPageApi();
+  const { api: pageApi, can } = useProvidersPageSource();
   const { t } = useTranslation();
   const navigate = useNavigate();
   const rename = usePluginEngineRename();
@@ -535,6 +536,7 @@ export function PluginEngineProviderDetail({
         ? 'settings.providers.pill.hidden'
         : engineReady(engine) ? 'settings.providers.remote.statusReady' : 'settings.providers.wizard.engineState.unknown';
   const taskHeader = useProviderTaskHeader(taskUsage, { providerName: engine.name });
+  const hasPrimaryMenuItems = can('rename') || can('pickerHide') || can('disable');
   return (
     <div ref={taskHeader.rootRef} data-testid="plugin-engine-provider-detail" className="flex min-h-0 flex-1 flex-col">
       <ProviderAccountHeader icon={<PluginEngineIcon size={18} iconDataUrl={engine.iconDataUrl} className=""/>} title={engine.name} titleMuted={engine.suspended} subtitle={engine.declaredName ? t('settings.providers.plugin.declaredName', { name: engine.declaredName }) : engine.description || t('settings.providers.plugin.source')} badges={<><PluginTag size="detail"/><PluginHarnessTag engine={engine}/></>}
@@ -555,7 +557,7 @@ export function PluginEngineProviderDetail({
             >
               {t('settings.providers.plugin.openPlugin')}
             </Button></>}
-        overflowMenu={(collapsed) => <DropdownMenu>
+        overflowMenu={(collapsed) => (hasPrimaryMenuItems || can('remove') || taskHeader.menuItem(collapsed)) ? <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Tip text={t('settings.providers.detail.moreActionsAria')}>
                   <button data-provider-tasks-overflow-trigger
@@ -571,11 +573,11 @@ export function PluginEngineProviderDetail({
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" onCloseAutoFocus={taskHeader.onCloseAutoFocus}>
               {taskHeader.menuItem(collapsed)}
-                <DropdownMenuItem onClick={() => void rename(engine)}>
+                {can('rename') && <DropdownMenuItem onClick={() => void rename(engine)}>
                   <Pencil size={18} className="mr-2.5" />
                   {t('settings.providers.pill.rename')}
-                </DropdownMenuItem>
-                {engine.declaredName ? (
+                </DropdownMenuItem>}
+                {can('rename') && can('resetName') && engine.declaredName ? (
                   <DropdownMenuItem
                     onClick={() => void writePluginEnginePrefs(
                       pageApi, { key: engine.key, name: null }, t('settings.providers.custom.toast.saveFailed'))}
@@ -584,25 +586,26 @@ export function PluginEngineProviderDetail({
                     {t('settings.providers.plugin.resetName')}
                   </DropdownMenuItem>
                 ) : null}
-                <DropdownMenuItem
+                {can('pickerHide') && <DropdownMenuItem
                   onClick={() => void writePluginEnginePrefs(pageApi, { key: engine.key, hidden: !engine.hidden }, visibilityError)}
                 >
                   {engine.hidden ? <Eye size={18} className="mr-2.5" /> : <EyeOff size={18} className="mr-2.5" />}
                   {t(engine.hidden ? 'settings.providers.menu.showProvider' : 'settings.providers.menu.hideProvider')}
-                </DropdownMenuItem>
-                <DropdownMenuItem
+                </DropdownMenuItem>}
+                {can('disable') && <DropdownMenuItem
                   onClick={() => void writePluginEnginePrefs(pageApi, { key: engine.key, suspended: !engine.suspended }, accessError)}
                 >
                   <Power size={18} className="mr-2.5" />
                   {t(engine.suspended ? 'settings.providers.menu.enableProvider' : 'settings.providers.menu.disableProvider')}
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
+                </DropdownMenuItem>}
+                {can('remove') && <>
+                {(hasPrimaryMenuItems || taskHeader.menuItem(collapsed)) && <DropdownMenuSeparator />}
                 <DropdownMenuItem variant="danger" onSelect={uninstallProviderPlugin}>
                   <Trash2 size={18} className="mr-2.5" />
                   {t('settings.ghosts.detail.dangerTitle')}
-                </DropdownMenuItem>
+                </DropdownMenuItem></>}
               </DropdownMenuContent>
-            </DropdownMenu>}
+            </DropdownMenu> : null}
       />
       {taskHeader.dialog}
 
@@ -619,7 +622,8 @@ export function PluginEngineProviderDetail({
         )}
         {engine.suspended && (
           <NoticeRow testId="plugin-engine-suspended" text={t('settings.providers.plugin.suspendedBanner')}>
-            {!engine.hidden && (
+            {can('disable') ? <>
+            {can('pickerHide') && !engine.hidden && (
               <Button
                 data-settings-search-action="Hide a provider that a plugin offers instead of turning it off"
                 variant="secondary"
@@ -636,19 +640,19 @@ export function PluginEngineProviderDetail({
               onClick={() => void writePluginEnginePrefs(pageApi, { key: engine.key, suspended: false }, accessError)}
             >
               {t('settings.providers.button.enableProvider')}
-            </Button>
+            </Button></> : null}
           </NoticeRow>
         )}
         {!engine.suspended && engine.hidden && (
           <NoticeRow testId="plugin-engine-hidden" text={t('settings.providers.plugin.hiddenBanner')}>
-            <Button
+            {can('pickerHide') ? <Button
               data-settings-search-action="Show a provider that a plugin offers in the model picker again"
               variant="secondary"
               size="md"
               onClick={() => void writePluginEnginePrefs(pageApi, { key: engine.key, hidden: false }, visibilityError)}
             >
               {t('settings.providers.button.showProvider')}
-            </Button>
+            </Button> : null}
           </NoticeRow>
         )}
         {unavailable && (
@@ -659,7 +663,7 @@ export function PluginEngineProviderDetail({
               : t('settings.providers.plugin.unavailableBanner')}
           />
         )}
-        {!engine.suspended && remoteControlEnabled !== null && (
+        {!engine.suspended && can('remoteAccess') && remoteControlEnabled !== null && (
           <RemoteAccessRow
             key={engine.key}
             engine={engine}
@@ -668,7 +672,7 @@ export function PluginEngineProviderDetail({
             onManageShare={onManageShare}
           />
         )}
-        {!engine.suspended && engine.accounts && (
+        {!engine.suspended && engine.accounts && can('subscriptionAccounts') && (
           <SubscriptionAccountsSection key={`accounts:${engine.providerId}`} providerId={engine.providerId} providerName={engine.name} />
         )}
         {!engine.suspended && !engine.accounts && engine.reportsUsage && (

@@ -121,6 +121,10 @@ vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   useRemoteInitialDiscoverySettled: () => true,
   useRemoteBootstrapLoadingDeviceIds: () => new Set(),
 }));
+vi.mock('@/features/scheduler/lib/inboxAutoRuns', () => {
+  const readNone = () => undefined;
+  return { useInboxAutoRuns: () => readNone };
+});
 vi.mock('@/features/device-link/refreshRemoteSessions', () => ({
   refreshRemoteDeviceSessions: vi.fn(),
 }));

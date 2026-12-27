@@ -25,6 +25,12 @@ html, body, #root, [data-plugin-ui-element="workspace"] { height: 100vh !importa
   [data-scroll-container] pre { overflow-wrap: anywhere; white-space: pre-wrap; }
 }`;
 
+const browserCanvasAttribute = 'data-live-projection-browser-canvas';
+
+function isMirroredBrowserCanvas(node: Node) {
+  return node.nodeType === Node.ELEMENT_NODE && (node as Element).hasAttribute(browserCanvasAttribute);
+}
+
 function mirrorBrowserPanels(host: Document, view: Document) {
   const selector = '[data-pool-tab-id][data-pool-presentation="visible"] > webview';
   const panels = new Map<HTMLElement, { canvas: HTMLCanvasElement; busy: boolean }>();
@@ -86,6 +92,7 @@ function mirrorBrowserPanels(host: Document, view: Document) {
         );
         if (!slot) continue;
         const canvas = view.createElement('canvas');
+        canvas.setAttribute(browserCanvasAttribute, '');
         canvas.style.cssText =
           'position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none';
         slot.prepend(canvas);
@@ -156,7 +163,13 @@ export function projectLiveView(host: Document, view: Document) {
     }
     if (n.nodeType !== Node.ELEMENT_NODE) return;
     const src = n as Element;
-    if (ignored.test(src.localName) || src.localName.includes('-')) return;
+    if (
+      src.id === 'browser-webview-pool' ||
+      src.hasAttribute('data-pool-tab-id') ||
+      ignored.test(src.localName) ||
+      src.localName.includes('-')
+    )
+      return;
     const dest = view.createElementNS(src.namespaceURI, src.localName);
     nodes.set(n, dest);
     attrs(src, dest);
@@ -168,15 +181,17 @@ export function projectLiveView(host: Document, view: Document) {
   }
   function reconcile(src: Node, dest: Node) {
     let next = dest.firstChild;
+    while (next && isMirroredBrowserCanvas(next)) next = next.nextSibling;
     for (const child of Array.from(src.childNodes)) {
       const item = nodes.get(child) ?? create(child);
       if (!item) continue;
       if (item !== next) dest.insertBefore(item, next);
       next = item.nextSibling;
+      while (next && isMirroredBrowserCanvas(next)) next = next.nextSibling;
     }
     while (next) {
       const after = next.nextSibling;
-      dest.removeChild(next);
+      if (!isMirroredBrowserCanvas(next)) dest.removeChild(next);
       next = after;
     }
   }

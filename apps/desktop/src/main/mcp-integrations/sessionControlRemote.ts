@@ -192,7 +192,18 @@ function mapTransportFailure(
   }
 }
 
+function controlWireSender(
+  sender: RemoteSessionHandoffRequest['sender'],
+): RemoteSessionHandoffRequest['sender'] {
+  if ('pluginId' in sender) return sender;
+  const { sessionRole: _sessionRole, groupReplyUnavailable: _groupReplyUnavailable, ...rest } = sender;
+  return rest;
+}
+
 export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
+  const resolveWireSender = async (callerSessionId?: string) =>
+    controlWireSender(await deps.resolveSender(callerSessionId));
+
   async function probeCapability(
     deviceId: string,
     sessionId: string,
@@ -703,7 +714,7 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
       let sender: RemoteSessionHandoffRequest['sender'] | undefined;
       if (!params.callerSessionId) {
         try {
-          sender = await deps.resolveSender(undefined);
+          sender = await resolveWireSender(undefined);
         } catch {
           sender = undefined;
         }
@@ -737,7 +748,7 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
     }) {
       let sender: RemoteSessionHandoffRequest['sender'];
       try {
-        sender = await deps.resolveSender(params.callerSessionId);
+        sender = await resolveWireSender(params.callerSessionId);
       } catch {
         return { ok: false as const, errorCode: 'HOST_NOT_READY' as const, message: '无法确定当前调用方身份，插话未发出。' };
       }
@@ -815,7 +826,7 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
     }) {
       let sender: RemoteSessionHandoffRequest['sender'];
       try {
-        sender = await deps.resolveSender(params.callerSessionId);
+        sender = await resolveWireSender(params.callerSessionId);
       } catch {
         return { ok: false as const, errorCode: 'HOST_NOT_READY' as const, message: '无法确定当前调用方身份，队列消息未修改。' };
       }
@@ -893,7 +904,7 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
     }) {
       let sender: RemoteSessionHandoffRequest['sender'];
       try {
-        sender = await deps.resolveSender(params.callerSessionId);
+        sender = await resolveWireSender(params.callerSessionId);
       } catch {
         return { ok: false as const, errorCode: 'HOST_NOT_READY' as const, message: '无法确定当前调用方身份，队列消息未撤回。' };
       }
@@ -925,7 +936,7 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
     }) {
       let sender: RemoteSessionHandoffRequest['sender'];
       try {
-        sender = await deps.resolveSender(params.callerSessionId);
+        sender = await resolveWireSender(params.callerSessionId);
       } catch {
         return { ok: false as const, errorCode: 'HOST_NOT_READY' as const, message: '无法确定当前调用方身份，排队消息未转插话。' };
       }
@@ -972,7 +983,7 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
     }) {
       let sender: RemoteSessionHandoffRequest['sender'];
       try {
-        sender = await deps.resolveSender(params.callerSessionId);
+        sender = await resolveWireSender(params.callerSessionId);
       } catch {
         return { ok: false as const, errorCode: 'HOST_NOT_READY' as const, message: '无法确定当前调用方身份，队列顺序未调整。' };
       }
@@ -1004,7 +1015,7 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
     }) {
       let sender: RemoteSessionHandoffRequest['sender'];
       try {
-        sender = await deps.resolveSender(params.callerSessionId);
+        sender = await resolveWireSender(params.callerSessionId);
       } catch {
         return { ok: false as const, errorCode: 'HOST_NOT_READY' as const, message: '无法确定当前调用方身份，停点未设置。' };
       }

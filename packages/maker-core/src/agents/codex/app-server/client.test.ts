@@ -243,6 +243,29 @@ describe('detectAuthInvalidationReason', () => {
 });
 
 describe('AppServerClient incoming envelopes', () => {
+  it('keeps malformed frames and parser excerpts private while accepting the next response', async () => {
+    const transport = new FakeTransport();
+    const warn = vi.fn();
+    const recording: Logger = { ...logger, warn, child: () => recording };
+    const client = new AppServerClient({ createTransport: () => transport, logger: recording });
+    client.start();
+    try {
+      const response = client.request('thread/resume');
+      const broken = 'private history 🍎';
+      const unknown = JSON.stringify({ text: 'private history 🍎' });
+      transport.emitLine(broken);
+      transport.emitLine(unknown);
+      transport.emitLine({ id: 1, result: { ok: true } });
+      await expect(response).resolves.toEqual({ ok: true });
+      expect(warn.mock.calls).toEqual([
+        ['invalid JSON line', { bytes: Buffer.byteLength(broken) }],
+        ['unrecognized incoming message', { bytes: Buffer.byteLength(unknown) }],
+      ]);
+    } finally {
+      await client.close();
+    }
+  });
+
   it('skips non-object JSON and keeps pending requests and notifications working', async () => {
     const transport = new FakeTransport();
     const warn = vi.fn();

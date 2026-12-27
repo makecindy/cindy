@@ -69,6 +69,10 @@ export default {
       data: { followUp: 'queue' },
       viewport: { width: 360, height: 420 },
     },
+    'wide-prefix-paste': {
+      about: 'Pasted quote and list prefixes leave room for the body in a narrow composer',
+      viewport: { width: 360, height: 480 },
+    },
     'quote-comment': {
       about:
         'A `> ` quote stays put and left-aligned with the comment typed under it during IME composition; Tab nests a list item',
@@ -254,6 +258,65 @@ export default {
       await send.click();
       await call.waitFor();
       assert.equal(await page.getByTestId('sent').textContent(), ui.data.recommendation);
+      return;
+    }
+    if (ui.case === 'wide-prefix-paste') {
+      const editor = page.locator('.ProseMirror');
+      const prefix = '>' + ' '.repeat(110);
+      for (const [name, text, body] of [
+        ['quote', prefix + 'Visible sentence', 'Visible sentence'],
+        ['rtl', prefix + 'مرحبا بالعالم', 'مرحبا بالعالم'],
+        ['token', prefix + 'abcdefghijklmno'.repeat(4), 'abcdefghijklmno'],
+        ['tabs', '>' + '\t'.repeat(8) + 'Visible text\nnext', 'Visible text'],
+        ['mixed', prefix + 'Visible words\n1、中文，标点\nplain', 'Visible words'],
+      ]) {
+        await editor.focus();
+        await editor.evaluate((root, text) => {
+          const data = new DataTransfer();
+          data.setData('text/plain', text);
+          if (text.includes('\n')) data.setData('text/html', '<p>Formatted source</p>');
+          root.dispatchEvent(new ClipboardEvent('paste', {
+            bubbles: true, cancelable: true, clipboardData: data,
+          }));
+        }, text);
+        const bounds = await editor.evaluate((root, body) => {
+          const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+          while (walker.nextNode()) {
+            const node = walker.currentNode;
+            const start = node.data.indexOf(body);
+            if (start < 0) continue;
+            const range = document.createRange();
+            range.setStart(node, start);
+            range.setEnd(node, start + body.length);
+            const box = root.getBoundingClientRect();
+            const rect = range.getBoundingClientRect();
+            return {
+              overflow: root.scrollWidth - root.clientWidth,
+              left: rect.left - box.left,
+              right: box.left + root.clientWidth - rect.right,
+              lines: range.getClientRects().length,
+            };
+          }
+          throw new Error('Missing pasted body');
+        }, body);
+        assert.ok(
+          bounds.overflow <= 1 && bounds.left >= -1 && bounds.right >= -1 && bounds.lines > 0 && bounds.lines <= 2,
+          `${name}: ${JSON.stringify(bounds)}`,
+        );
+        await ui.capture(name);
+        await editor.press('ControlOrMeta+A');
+        const copied = await editor.evaluate(root => {
+          const data = new DataTransfer();
+          root.dispatchEvent(new ClipboardEvent('copy', {
+            bubbles: true, cancelable: true, clipboardData: data,
+          }));
+          return data.getData('text/plain');
+        });
+        assert.equal(copied, text);
+        await editor.press('ArrowRight');
+        await editor.press('Enter');
+        await page.waitForFunction(expected => document.querySelector('[data-testid="sent"]').textContent === expected, text);
+      }
       return;
     }
     if (ui.case === 'quote-comment') {

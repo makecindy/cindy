@@ -863,6 +863,10 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     return outbound.getMessage(messageId);
   }
 
+  resolveTopicVideo(messageId: string, chatId: string, threadId: string) {
+    return outbound.resolveTopicVideo(messageId, chatId, threadId);
+  }
+
   async readHistoryImages(messageId: string, chatId: string, threadId: string) {
     const epoch = outbound.getAccountEpoch();
     const refs = await outbound.resolveHistoryMessageAttachments(messageId, chatId, threadId, {

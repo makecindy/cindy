@@ -4,6 +4,7 @@ import { getActiveAppSession, isAppSessionBoundaryPending } from '../../../deskt
 import {
   callCindyMedia,
   configureMediaInvocationRuntime,
+  type MediaInvocationRuntime,
 } from '../../../desktop/src/main/cindy-media/invocationServiceCore.js';
 import { downloadMediaResultWith, MediaDownloadError } from '../../../desktop/src/main/cindy-media/mediaDownloadCore.js';
 import { createVideoTaskContent } from '../../../desktop/src/main/cindy-media/videoTaskContentCore.js';
@@ -28,10 +29,12 @@ import {
 import { captureMediaUserTurn, refreshMediaUserTurnCost } from '../../../desktop/src/main/usage/mediaTurnCost.js';
 import { broadcastSessionSpend } from '../../../desktop/src/main/sessionSpendBroadcasterCore.js';
 import { broadcastTurnCostPayload } from '../../../desktop/src/main/turnCostBroadcasterCore.js';
+import { rebroadcastTodaySpend } from '../../../desktop/src/main/usageBroadcasterCore.js';
 import { getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import type { MoneyCurrency } from '../../../desktop/src/shared/regionalMoney.js';
 import { hostBlobStore, hostMediaIngest } from '../media-store.js';
 import { hostOutbound } from '../outbound.mjs';
+import { notifyHostScheduleChanged } from './schedule-changed.js';
 import { createHostImageMediaGate, type HostImageMediaGate } from './wave4/hostImageMediaCore.js';
 
 export interface HostMediaInvocationPorts {
@@ -64,6 +67,11 @@ function unsupported(message: string): never {
   throw Object.assign(new Error(message), { code: 'UNSUPPORTED_CAPABILITY' });
 }
 
+const HOST_BYOK_MEDIA_VALUE_UNPRICED: MediaInvocationRuntime['byokMediaValue'] = {
+  captureTurn: async () => null,
+  record: async () => {},
+};
+
 type HostMediaBilling = (input: GatewayMediaBillingInput, assertWritable?: () => void) => Promise<GatewayMediaBillingRecorder>;
 
 let installedBilling: HostMediaBilling | null = null;
@@ -84,12 +92,12 @@ function createHostMediaBilling(ports: HostMediaInvocationPorts): HostMediaBilli
       assertWritable?.();
       return write();
     },
-    rebroadcastTodaySpend: () => {},
+    rebroadcastTodaySpend: scope => rebroadcastTodaySpend(scope),
     sessionTurn: {
       captureMediaUserTurn: (db, sessionId) => captureMediaUserTurn(db, sessionId),
       refreshMediaUserTurnCost: (db, sessionId, clientId, preSend) => refreshMediaUserTurnCost(db, sessionId, clientId, preSend),
       broadcastTurnCostPayload: (payload, scope) => broadcastTurnCostPayload(payload, scope),
-      broadcastSchedulerChanged: () => {},
+      broadcastSchedulerChanged: scheduleId => notifyHostScheduleChanged(scheduleId),
       broadcastSessionSpend: (payload, scope) => broadcastSessionSpend(payload, scope),
     },
   }, input);
@@ -143,6 +151,7 @@ export function installHostMediaInvocationRuntime(ports: HostMediaInvocationPort
     downloadMediaResult: input => downloadMediaResultWith(hostOutbound.guardedOutboundFetch, input),
     videoTaskContent: createVideoTaskContent((url, init) => hostOutbound.outboundFetch(url, init)),
     prepareGatewayMediaBilling: input => billing(input),
+    byokMediaValue: HOST_BYOK_MEDIA_VALUE_UNPRICED,
   });
   return createHostImageMediaGate({
     invoke: (request: CindyMediaToolRequest, context) => callCindyMedia(request, context),

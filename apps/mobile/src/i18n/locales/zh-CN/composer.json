@@ -75,7 +75,8 @@
     "simulatorNoCamera": "模拟器没有相机，请用「照片与视频」从相册选择。",
     "cameraPermission": "相机权限未开启，请在系统设置里允许 {{appName}} 使用相机。",
     "photoPermission": "照片权限未开启，请在系统设置里允许 {{appName}} 访问照片。",
-    "noFileRead": "没有读取到可上传的文件。"
+    "noFileRead": "没有读取到可上传的文件。",
+    "copyFailed": "附件复制失败，请重新选择文件后再试。"
   },
   "voice": {
     "cancelled": "语音输入已取消。",

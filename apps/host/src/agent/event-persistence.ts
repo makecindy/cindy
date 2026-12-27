@@ -23,6 +23,7 @@ import {
   patchMessageAgentMetaWithResultRow,
   findVisibleToolUseMessageByAliasesRow,
 } from "../../../desktop/src/main/localDb/messageMutations.js";
+import { cancelPendingAsyncAskUserByRequestId } from "../../../desktop/src/main/localDb/staleAsyncAskUserReconcile.js";
 import { createLogger } from "../../../desktop/src/main/logger.js";
 import {
   reconcileCorrectedMessagePrRefs,
@@ -171,6 +172,20 @@ export function createHostEventPersistence(deps: {
       else if (row.role === "tool_result" && isCurrent())
         await reconcileUpdatedToolResultCards(row);
       return message;
+    },
+    async reconcilePendingAsyncQuestionInDb(sessionId, requestId, acceptedAt) {
+      const owner = deps.getOwner?.();
+      const client = owner?.client ?? getDbClient();
+      const isCurrent = () =>
+        deps.isCurrent() && (!deps.getOwner || deps.getOwner() === owner);
+      if (!isCurrent()) return [];
+      const rows = await cancelPendingAsyncAskUserByRequestId(
+        client,
+        sessionId,
+        requestId,
+        acceptedAt,
+      );
+      return rows.map((row) => messageToCamel(row));
     },
     async discardPersistedAssistantMessage(sessionId, clientId, current) {
       const owner = deps.getOwner?.();

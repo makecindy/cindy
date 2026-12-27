@@ -516,6 +516,17 @@ function findMobileTurnReplyEndIndex(
   return endIndex;
 }
 
+export function mobileSplitReplyOpening(items: readonly MobileMessageRenderItem[], tailIndex: number) {
+  const tail = items[tailIndex];
+  if (tailIndex < 1 || tail?.type !== 'message' || tail.message.kind !== 'assistant') return;
+  const previous = items[tailIndex - 1];
+  if (previous.type !== 'message' || previous.message.kind !== 'assistant') return;
+  const reply = findMobileLatestTurnReply(items);
+  if (reply && reply.index < tailIndex && findMobileTurnReplyEndIndex(items, reply.index) === tailIndex) {
+    return { key: reply.key, index: reply.index };
+  }
+}
+
 export interface MobileTurnMeasuredGeometryState {
   sizes?: ReadonlyMap<string, number>;
   positionAtIndex?: (index: number) => number | undefined;

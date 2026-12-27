@@ -5,7 +5,7 @@ import type { registerProviderHandlers } from '../maker-ipc/providerHandlers.js'
 import { manageProviderConnection, type RequestProviderSecret } from './connections.js';
 import { parseMediaInvocationGuide } from '../../shared/mediaInvocation.js';
 import { getMediaGuide, fetchMediaInvocationGuide, localMediaGuides, resetExecutableMediaModelCache, supportsMediaCapability } from '../model-access/mediaModels.js';
-import { providerMediaGuideScope, providerMediaGuideTarget } from '../cindy-media/providerMediaRuntime.js';
+import { providerMediaGuideOfficialOnly, providerMediaGuideScope, providerMediaGuideTarget } from '../cindy-media/providerMediaRuntime.js';
 import { mediaGuideModel } from '../cindy-brain/customMediaConnection.js';
 import { manageCustomRoutes, type CustomRouteSources } from './customRoutes.js';
 import { fullModelCatalog, projectModelCatalog } from './modelCatalogProjection.js';
@@ -75,12 +75,23 @@ export async function manageAppModels(input: AppModelsRequest, assertCurrent: ()
       return { scope: 'local', target: input.target, status: 'available', source: 'official', guide: result.guide, customRevision: null };
     }
     const target = providerMediaGuideTarget(input.target);
+    if (providerMediaGuideOfficialOnly(target)) {
+      if (change.action !== 'get') return { ok: false, errorCode: 'GUIDE_OVERRIDE_NOT_SUPPORTED',
+        message: '企业下发的媒体模型只使用官方 Guide，不支持自定义覆盖；如需调整请联系企业管理员。' };
+      const result = await getMediaGuide(target, 'official');
+      await guard();
+      return { scope: 'local', target, customRevision: null,
+        ...(result ? { status: 'available', source: 'official', guide: result.value }
+          : { status: 'missing', errorCode: 'GUIDE_NOT_AVAILABLE', message: '该企业媒体模型的官方 Guide 暂不可用，请稍后重试或联系企业管理员。' }) };
+    }
     const catalog = await api.list(false);
     await guard();
     const model = mediaGuideModel(catalog.providers.find(provider => provider.id === target.providerId), target);
     const connectionScope = providerMediaGuideScope(target);
     if (!model || !connectionScope) return { ok: false, errorCode: 'MEDIA_DECLARATION_REQUIRED',
       message: '先通过 configure_model_connection 为这个实际连接的型号声明 image_generation/video_generation 和 modalities。' };
+    if (model.mode === 'audio_speech' && !('presetMedia' in model && model.presetMedia)) return { ok: false, errorCode: 'AUDIO_GUIDE_UNSUPPORTED',
+      message: '自定义连接的配音型号只用于语音对话，media 工具不能调用；媒体配音目前只支持腾讯云 TokenHub 预设型号。' };
     try {
       if (change.action === 'get') {
         const result = await getMediaGuide(target, change.source);
@@ -89,18 +100,19 @@ export async function manageAppModels(input: AppModelsRequest, assertCurrent: ()
           ...(result ? { status: 'available', source: result.source, guide: result.value }
             : { status: 'missing', errorCode: 'GUIDE_NOT_AVAILABLE', message: '请用户提供接口文档、cURL 或提示，再通过 validate/save 补齐；不需要加载或重载。',
               example: { schemaVersion: 1, guideId: 'local-media', revision: 'draft', operations: [{
-                capability: model.mode === 'video_generation' ? 'video.generate' : 'image.generate',
+                capability: model.mode === 'video_generation' ? 'video.generate' : model.mode === 'audio_speech' ? 'audio.generate' : 'image.generate',
                 request: { method: 'POST', path: '/replace-with-documented-path', bodyModelPath: ['model'], timeoutMs: 120000, maxRequestBytes: 33554432, maxResponseBytes: 33554432 },
-                response: { mode: 'sync', media: [{ path: ['data', '*', 'url'], encoding: 'url', kind: model.mode === 'video_generation' ? 'video' : 'image', allowedUrlHosts: [] }] },
+                response: { mode: 'sync', media: [{ path: ['data', '*', 'url'], encoding: 'url', kind: model.mode === 'video_generation' ? 'video' : model.mode === 'audio_speech' ? 'audio' : 'image', allowedUrlHosts: [] }] },
                 instructions: '按用户资料填写实际参数和结果结构；异步接口须声明 taskIdPath 及 poll。',
                 exampleBody: { prompt: 'example' }, inputSchema: { type: 'object', required: ['prompt'], properties: { prompt: { type: 'string', minLength: 1 } } },
               }] } }),
         };
       }
-      const parsed = parseMediaInvocationGuide(change.guide);
+      const parsed = parseMediaInvocationGuide(change.guide, { strict: true });
       if (!parsed.ok) return { ok: false, errorCode: 'GUIDE_INVALID', message: parsed.error };
       if (Buffer.byteLength(JSON.stringify(parsed.value)) > 512 * 1024) return { ok: false, errorCode: 'GUIDE_TOO_LARGE' };
-      if (parsed.value.operations.some(operation => !operation.capability.startsWith(model.mode === 'image_generation' ? 'image.' : 'video.') ||
+      const capabilityPrefix = model.mode === 'image_generation' ? 'image.' : model.mode === 'audio_speech' ? 'audio.' : 'video.';
+      if (parsed.value.operations.some(operation => !operation.capability.startsWith(capabilityPrefix) ||
           (model.modalities && !supportsMediaCapability(model.modalities, operation.capability))))
         return { ok: false, errorCode: 'GUIDE_TARGET_MISMATCH', message: 'Guide 的操作超出这个实际连接声明的媒体能力，请先核对声明或接口资料。' };
       if (change.action === 'validate') return { scope: 'local', target, valid: true, capabilities: parsed.value.operations.map(operation => operation.capability) };

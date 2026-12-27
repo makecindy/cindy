@@ -421,13 +421,20 @@ export class DeviceLinkEdge {
     return [...this.presenceSnapshots.values()];
   }
 
-  reconcileUpstreamCapabilities(nextCapabilities: readonly string[]): void {
+  reconcileUpstreamCapabilities(
+    nextCapabilities: readonly string[],
+    options?: { resetNonDesktopInboundLinks?: boolean },
+  ): void {
     const nextSet = new Set(nextCapabilities);
     const activeDesktopPeer = this.daemon.remoteDesktop.getActiveSummary()?.peer ?? null;
+    const resetNonDesktop = options?.resetNonDesktopInboundLinks === true;
     for (const [peer, entry] of [...this.inboundLinks.entries()]) {
-      if (entry.negotiatedUpstreamCapabilities.length === 0) continue;
-      const stillSupported = entry.negotiatedUpstreamCapabilities.every((cap) => nextSet.has(cap));
-      if (stillSupported || peer === activeDesktopPeer) continue;
+      if (peer === activeDesktopPeer) continue;
+      const stillSupported =
+        entry.negotiatedUpstreamCapabilities.length === 0
+          ? nextSet.size === 0
+          : entry.negotiatedUpstreamCapabilities.every((cap) => nextSet.has(cap));
+      if (!resetNonDesktop && stillSupported) continue;
       this.inboundLinks.delete(peer);
       this.daemon.emitInboundLinkClosed(peer, entry.connectionEpoch, entry.linkGeneration, 'upstream-capabilities-changed');
       try {

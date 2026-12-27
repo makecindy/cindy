@@ -181,6 +181,45 @@ describe('SQLite history outline', () => {
 });
 
 describe('history artifact inference cache (#5503)', () => {
+  it('returns large output-bearing inputs intact without retaining them in the outline cache', async () => {
+    const { toolUseOutlineCacheSize, resetCommandArtifactCache } = await import('../historyViewOutline');
+    resetCommandArtifactCache();
+    const input = { command: 'echo ok > /work/report.txt', outPath: '/work/report.txt', args: { data: '大'.repeat(8192) } };
+    const content = outline('tool_use', { toolName: 'Bash', input });
+    const row = { id: 'large', clientId: '1', role: 'tool_use' as const, content, createdAt: '2026-09-25T00:00:00Z' };
+    const first = withHistoryArtifacts(row);
+    expect(first.content).toMatchObject({ input });
+    expect(first.historyArtifacts).toMatchObject([{ path: input.outPath }]);
+    (first.content as { input: typeof input }).input.args.data = 'changed';
+    expect(withHistoryArtifacts(row).content).toMatchObject({ input });
+    expect(toolUseOutlineCacheSize()).toBe(0);
+  });
+
+  it('returns every output path without caching oversized path lists in either cache', async () => {
+    const { commandArtifactCacheSize, toolUseOutlineCacheSize, resetCommandArtifactCache } = await import('../historyViewOutline');
+    resetCommandArtifactCache();
+    const paths = Array.from({ length: 12 }, (_, i) => `/work/${'a'.repeat(220)}-${i}.txt`);
+    const command = paths.map(path => `echo ok > ${path}`).join(' ; ');
+    const row = { id: 'many', clientId: '1', role: 'tool_use' as const, createdAt: '2026-09-25T00:00:00Z',
+      content: { toolName: 'Bash', input: { command } } };
+    expect(withHistoryArtifacts(row).historyArtifacts?.map(item => item.path)).toEqual(paths);
+    expect(commandArtifactCacheSize()).toBe(0);
+    expect(toolUseOutlineCacheSize()).toBe(0);
+  });
+
+  it('keeps long command previews cacheable and preserves split UTF-16 pairs', async () => {
+    const { toolUseOutlineCacheSize, resetCommandArtifactCache } = await import('../historyViewOutline');
+    resetCommandArtifactCache();
+    const command = 'x'.repeat(255) + '🚀'.repeat(4096);
+    const row = { id: 'flat', clientId: '1', role: 'tool_use' as const, createdAt: '2026-09-25T00:00:00Z',
+      content: { toolName: 'Bash', input: { command, displayCommand: command } } };
+    const preview = command.slice(0, 256);
+    for (let i = 0; i < 2; i++) {
+      expect(withHistoryArtifacts(row).content.input).toEqual({ command: preview, displayCommand: preview });
+    }
+    expect(toolUseOutlineCacheSize()).toBe(1);
+  });
+
   it('infers command artifacts once per immutable row and keys on command text', async () => {
     const { commandArtifactCacheSize, resetCommandArtifactCache } = await import('../historyViewOutline');
     resetCommandArtifactCache();

@@ -601,4 +601,13 @@ describe('properties from fix history', () => {
       { seed: 0x6c04, numRuns: 600 },
     );
   });
+
+  it('classifies remote desktop sessions probe as background while keeping forceStop and lockScreen foreground', () => {
+    expect(isBackgroundInvoke(REMOTE_DESKTOP_CHANNEL, [{ op: 'sessions' }])).toBe(true);
+    expect(isBackgroundInvoke(REMOTE_DESKTOP_CHANNEL, [{ op: 'forceStop' }])).toBe(false);
+    expect(isBackgroundInvoke(REMOTE_DESKTOP_CHANNEL, [{ op: 'lockScreen' }])).toBe(false);
+    expect(resolveInvokePriority(REMOTE_DESKTOP_CHANNEL, undefined, [{ op: 'sessions' }])).toBe('background');
+    expect(resolveInvokePriority(REMOTE_DESKTOP_CHANNEL, undefined, [{ op: 'forceStop' }])).toBe('foreground');
+    expect(resolveInvokePriority(REMOTE_DESKTOP_CHANNEL, undefined, [{ op: 'lockScreen' }])).toBe('foreground');
+  });
 });

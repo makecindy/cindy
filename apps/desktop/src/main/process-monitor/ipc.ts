@@ -9,7 +9,11 @@ import {
   type ProcessMonitorSample,
 } from '../../shared/processMonitor.js';
 import { registerUserDataMarkers } from '../agent-process-priority.js';
-import { killProcessTree } from '../claude-orphan-reaper.js';
+import {
+  killPinnedWindowsProcessTree,
+  killProcessTree,
+  type PinnedWindowsKillResult,
+} from '../claude-orphan-reaper.js';
 import { createLogger } from '../logger';
 import {
   assertTrustedAppRendererEvent,
@@ -27,6 +31,7 @@ import {
 import {
   resolveAgentProcessRegistration,
   type AgentProcessRegistration,
+  type RegisteredProcessIdentity,
 } from './codex-process-registry.js';
 import { createAgentProcessTermination } from './terminateAgentCore.js';
 import {
@@ -50,7 +55,11 @@ export interface ProcessMonitorIpcOptions {
   classify?: (cmdLineLower: string) => MonitoredAgentKind | null;
   isAcpHarnessCommandLine?: (cmdLineLower: string) => boolean;
   resolveAgentProcessRegistration?: (pid: number) => AgentProcessRegistration | null;
-  killProcessTree?: (pid: number, childrenByParent: Map<number, number[]>) => boolean;
+  killProcessTree?: (
+    pid: number,
+    childrenByParent: Map<number, number[]>,
+    original?: RegisteredProcessIdentity,
+  ) => boolean | PinnedWindowsKillResult;
   signalProcess?: (pid: number, signal: NodeJS.Signals) => void;
   platform?: NodeJS.Platform;
   selfPid?: number;
@@ -72,13 +81,18 @@ export function registerProcessMonitorIpc(opts: ProcessMonitorIpcOptions = {}): 
     opts.resolveAgentProcessRegistration ?? resolveAgentProcessRegistration;
   const sampleScan = opts.scanOsProcesses ?? scanOsProcesses;
   const ownershipScanSync = opts.scanOsProcessesSync ?? scanOsProcessesSync;
-  const killTree = opts.killProcessTree ?? killProcessTree;
+  const platform = opts.platform ?? process.platform;
+  const killTree: NonNullable<ProcessMonitorIpcOptions['killProcessTree']> =
+    opts.killProcessTree ??
+    ((pid, childrenByParent, original) =>
+      platform === 'win32' && original
+        ? killPinnedWindowsProcessTree(pid, original)
+        : killProcessTree(pid, childrenByParent, original));
   const signalProcess =
     opts.signalProcess ??
     ((pid: number, signal: NodeJS.Signals) => {
       process.kill(pid, signal);
     });
-  const platform = opts.platform ?? process.platform;
   const sampleIntervalMs = opts.sampleIntervalMs ?? SAMPLE_INTERVAL_MS;
   let windowsScanSourceLogged = false;
   const sampleScanWithSource = (): Promise<OsProcessSnapshot> => {

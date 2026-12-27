@@ -1,7 +1,7 @@
 import { win32 } from 'node:path';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { controlRequestSize, countInlineRequestImages, hasRequestMediaMarkers, mergeRequestSizeBudgets, readInlineImageBase64Hint, requestSizeBudgetAfterRejection, type InlineImagePreprocessor } from './request-size-control.js';
+import { controlRequestSize, countInlineRequestImages, hasRequestMediaMarkers, mergeRequestSizeBudgets, readInlineImageBase64Hint, requestSizeBudgetAfterRejection, summarizeInlineRequestImages, type InlineImagePreprocessor } from './request-size-control.js';
 import { classifyRequestSizeError } from './request-size-errors.js';
 
 const imageData = (value: number, bytes = 400) => Buffer.alloc(bytes, value).toString('base64');
@@ -612,6 +612,54 @@ describe('properties from fix history (request size rules)', () => {
     if (format === 'chat') return { type: 'image_url', image_url: { url: `data:${mime};base64,${data}` } };
     return { type: part.kind === 'pdf' ? 'document' : 'image', source: { type: 'base64', media_type: mime, data } };
   }
+
+  it('summarizeInlineRequestImages splits tool-result and other images with encoded bytes', () => {
+    const userImage = imageData(1, 300);
+    const toolImage = imageData(2, 600);
+    const responses = Buffer.from(JSON.stringify({ input: [
+      { role: 'user', content: [{ type: 'input_image', image_url: `data:image/png;base64,${userImage}` }] },
+      { type: 'custom_tool_call_output', call_id: 'shot', output: [{ type: 'input_image', image_url: `data:image/png;base64,${toolImage}` }] },
+    ] }));
+    expect(summarizeInlineRequestImages(responses, 'responses')).toEqual({
+      imageCount: 2, toolResultImageCount: 1, toolResultEncodedBytes: toolImage.length,
+      otherImageCount: 1, otherEncodedBytes: userImage.length, totalEncodedBytes: userImage.length + toolImage.length,
+    });
+    expect(countInlineRequestImages(responses, 'responses')).toBe(2);
+
+    const anthropic = Buffer.from(JSON.stringify({ messages: [
+      { role: 'user', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: userImage } }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'shot', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: toolImage } }] }] },
+    ] }));
+    expect(summarizeInlineRequestImages(anthropic, 'anthropic')).toEqual({
+      imageCount: 2, toolResultImageCount: 1, toolResultEncodedBytes: toolImage.length,
+      otherImageCount: 1, otherEncodedBytes: userImage.length, totalEncodedBytes: userImage.length + toolImage.length,
+    });
+
+    const chat = Buffer.from(JSON.stringify({ messages: [
+      { role: 'user', content: [{ type: 'image_url', image_url: { url: `data:image/png;base64,${userImage}` } }] },
+      { role: 'tool', tool_call_id: 'shot', content: [{ type: 'image_url', image_url: { url: `data:image/png;base64,${toolImage}` } }] },
+    ] }));
+    expect(summarizeInlineRequestImages(chat, 'chat')).toEqual({
+      imageCount: 2, toolResultImageCount: 1, toolResultEncodedBytes: toolImage.length,
+      otherImageCount: 1, otherEncodedBytes: userImage.length, totalEncodedBytes: userImage.length + toolImage.length,
+    });
+  });
+
+  it('summarizeInlineRequestImages returns zeros for bad, remote and non-image input', () => {
+    const zero = {
+      imageCount: 0, toolResultImageCount: 0, toolResultEncodedBytes: 0,
+      otherImageCount: 0, otherEncodedBytes: 0, totalEncodedBytes: 0,
+    };
+    expect(summarizeInlineRequestImages(Buffer.alloc(0), 'responses')).toEqual(zero);
+    expect(summarizeInlineRequestImages(Buffer.from('{"input":[{"role":"user"'), 'responses')).toEqual(zero);
+    const mixed = Buffer.from(JSON.stringify({ input: [{ role: 'user', content: [
+      { type: 'input_image', image_url: 'https://example.invalid/a.png' },
+      { type: 'input_image', image_url: 'data:image/png;base64,ab!d' },
+      { type: 'input_file', file_data: `data:application/pdf;base64,${imageData(3, 300)}` },
+      { type: 'input_audio', audio_url: `data:audio/wav;base64,${imageData(4, 300)}` },
+    ] }] }));
+    expect(summarizeInlineRequestImages(mixed, 'responses')).toEqual(zero);
+  });
 
   it('countInlineRequestImages counts exactly the valid inline images of the wire format', () => {
     fc.assert(

@@ -331,6 +331,41 @@ describe('exec-server relay with confirmation on this computer', () => {
       await executor.close();
     }
   });
+  it('hard-rejects process/start and writes in read-only mode without asking for confirmation', async () => {
+    const workspace = new ExecutorWorkspace({ workingDir: root });
+    const gate = new ExecutorGate(workspace, 'readonly');
+    const confirm = vi.fn(async () => true as const);
+    const executor = new RemoteExecutor({ workspace, gate, rgPath: 'unused', confirm });
+    const replies: Array<Record<string, unknown>> = [];
+    const relay = new ExecServerRelay({
+      codexPath: 'codex', cwd: root, workspace,
+      authorize: (action) => executor.check(action),
+      confirm: (...args) => executor.confirm(...args),
+      push: async (frames) => {
+        for (const frame of frames) if (frame.kind === 'message' && frame.data) replies.push(JSON.parse(frame.data));
+      },
+    });
+    const send = (message: Record<string, unknown>) =>
+      relay.handle({ t: 'ws', connId: 'c1', kind: 'message', data: JSON.stringify(message) });
+    try {
+      relay.handle({ t: 'ws', connId: 'c1', kind: 'open', path: '/ws/exec-server' });
+      send({ id: 1, method: 'process/start', params: { processId: 'p1', argv: ['echo', 'hi'], cwd: root } });
+      send({ id: 2, method: 'fs/writeFile', params: { path: path.join(root, 'a.txt'), dataBase64: 'eA==' } });
+      send({ id: 3, method: 'fs/readFile', params: { path: path.join(root, 'a.txt') } });
+      await vi.waitFor(() => expect(replies).toHaveLength(2));
+      expect(replies).toEqual([
+        { id: 1, error: { code: -32001, message: expect.stringContaining('read-only') } },
+        { id: 2, error: { code: -32001, message: expect.stringContaining('read-only') } },
+      ]);
+      expect(spawned.lines).toHaveLength(1);
+      expect(JSON.parse(spawned.lines[0]).id).toBe(3);
+      expect(confirm).not.toHaveBeenCalled();
+    } finally {
+      relay.close();
+      await executor.close();
+    }
+  });
+
   it('passes ordinary messages straight through', () => {
     const { send, sentIds, pending } = setup();
     send({ id: 1, method: 'fs/readFile', params: { path: path.join(root, 'a.txt') } });

@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { DeviceView } from '@cindy/device-link';
 
-const fake = vi.hoisted(() => ({ owner: 'owner-a', encryptedOnly: false, relayMode: 'official' as 'official' | 'mixed' | 'v2-only',
+const fake = vi.hoisted(() => ({ owner: 'owner-a', joined: true, enroll: vi.fn(), encryptedOnly: false, relayMode: 'official' as 'official' | 'mixed' | 'v2-only',
   directory: vi.fn(), mutation: vi.fn(), legacy: vi.fn(), cache: vi.fn(), noteList: vi.fn() }));
 vi.mock('@/api/client', () => ({ ApiError: class extends Error {
   constructor(readonly code: string, readonly status: number, message: string) { super(message); }
@@ -9,7 +9,8 @@ vi.mock('@/api/client', () => ({ ApiError: class extends Error {
 vi.mock('@/config/env', () => ({ DEVICE_LINK_API_BASE_URL: 'https://devices.example.test' }));
 vi.mock('@/auth/authOwnerGeneration', () => ({ getMobileAuthOwner: () => fake.owner, isMobileAuthOwnerCurrent: (owner: string) => owner === fake.owner }));
 vi.mock('@/device-link/agentNetRuntime', () => ({ isMobileAgentNetActive: () => true, noteMobileAgentNetDeviceList: fake.noteList }));
-vi.mock('@/device-link/agentNetIdentity', () => ({ ensureMobileAgentNetIdentity: async () => ({ api: { directory: fake.directory, request: fake.mutation } }) }));
+vi.mock('@/device-link/agentNetIdentity', () => ({ hasStoredMobileOfficialAgentNetIdentity: async () => fake.joined,
+  ensureMobileAgentNetIdentity: async () => (fake.enroll(), { api: { directory: fake.directory, request: fake.mutation } }) }));
 vi.mock('@/device-link/agentNetPreferences', () => ({ getMobileAgentNetPreferences: () => ({ generation: 0 }),
   mobileAgentNetRequiresEncryption: () => fake.encryptedOnly || fake.relayMode === 'v2-only' }));
 vi.mock('@/device-link/selfHostedRelayRouting', () => ({ getSelfHostedRelayRouteGeneration: () => 0, normalizeSelfHostedRelayBase: (base: string) => base,
@@ -26,7 +27,7 @@ const encryptedDevice = (deviceId: string, online = true) => ({ certificate: { d
   platform: 'test', appVersion: 'new', online, remoteControlEnabled: false });
 const request = (path = '/api/device-link/devices', extra = {}) => mobileAgentNetDeviceRequest<{ devices: DeviceView[] }>(path, { ...options, ...extra }, enrollment, fake.legacy);
 beforeEach(() => {
-  vi.clearAllMocks(); fake.owner = 'owner-a'; fake.encryptedOnly = false; fake.relayMode = 'official';
+  vi.clearAllMocks(); fake.owner = 'owner-a'; fake.joined = true; fake.encryptedOnly = false; fake.relayMode = 'official';
   __resetMobileAgentNetNameBackfillForTests();
   fake.directory.mockResolvedValue([encryptedDevice('new'), encryptedDevice('shared', false)]);
   fake.legacy.mockResolvedValue({ devices: [legacyDevice('old'), legacyDevice('shared')] });
@@ -40,6 +41,12 @@ it('merges V1-only devices with V2 presence and reads membership from the unmerg
   ] } });
   expect(fake.legacy).toHaveBeenCalledTimes(1);
   expect(fake.noteList).toHaveBeenCalledExactlyOnceWith(['old', 'shared'], expect.any(Number));
+});
+
+it('leaves the device list on Device Link and enrolls nothing until this phone has joined the account', async () => {
+  fake.joined = false;
+  expect(await request()).toEqual({ handled: false });
+  expect(fake.enroll).not.toHaveBeenCalled();
 });
 
 it('projects App identity from the encrypted directory, including offline rows', async () => {

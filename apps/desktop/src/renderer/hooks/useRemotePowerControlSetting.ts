@@ -18,8 +18,8 @@ export function useRemotePowerControlSetting(): {
   useEffect(() => {
     mounted.current = true;
     void window.electronAPI?.deviceLink
-      ?.getState()
-      .then((s) => {
+      ?.getState?.()
+      ?.then((s) => {
         if (mounted.current && !hasLocalEdit.current) {
           setEnabledState(s.remotePowerControlEnabled === true);
         }

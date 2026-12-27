@@ -628,7 +628,7 @@ async function seedTeammateConnectionWithLanes(db: NonNullable<ReturnType<typeof
   return { botId, connection, dmId, groupId, guestId };
 }
 
-test('im-cold-settings manifest and all 8 IPC channels work end-to-end over real HTTP/SSE IPC', async context => {
+test('im-cold-settings manifest and IPC channels work end-to-end over real HTTP/SSE IPC', async context => {
   const f = await createFixture(context, { telegramConnected: true });
 
   const manifestRes = await fetch(`${f.baseUrl}/control/ipc-manifest`, {
@@ -1064,6 +1064,34 @@ test('Host lists, saves and reads back chat settings on all five channels and re
   }
   const invalid = await f.primaryDoc.call('maker:im-chat-settings:set', ['telegram', 'oc_wrong', {}, null]);
   assert.equal(invalid.body.error?.code, 'INVALID_PARAMS');
+});
+
+test('Feishu quoted video setting round-trips over Host without changing guest access', async context => {
+  const f = await createFixture(context);
+  context.after(registerHostImChatSource('feishu', chatSource('feishu'), () => {}));
+  const patch = ['feishu', CHATS.feishu, { receiveTopicVideos: true }, null];
+  const refused = await f.primaryDoc.call('maker:im-chat-settings:set', patch);
+  assert.equal(refused.body.error?.code, 'INVALID_PARAMS');
+  const saved = await f.primaryDoc.call('maker:im-chat-settings:set:v2', patch);
+  assert.equal(saved.status, 200);
+  assert.equal((saved.body.result as { receiveTopicVideos: boolean }).receiveTopicVideos, true);
+  const opts = ['feishu', { refresh: false, summary: false }];
+  const oldList = await f.primaryDoc.call('maker:im-chat-settings:list', opts);
+  assert.equal(oldList.status, 200);
+  assert.ok((oldList.body.result as { chats: object[] }).chats.every(chat => !('receiveTopicVideos' in chat)));
+  const oldSet = await f.primaryDoc.call('maker:im-chat-settings:set', ['feishu', CHATS.feishu, { memberLimit: 30 }, null]);
+  const oldResume = await f.primaryDoc.call('maker:im-chat-settings:resume-members', ['feishu', CHATS.feishu, null]);
+  for (const response of [oldSet, oldResume]) {
+    assert.equal(response.status, 200);
+    assert.equal('receiveTopicVideos' in (response.body.result as object), false);
+  }
+  const resumed = await f.primaryDoc.call('maker:im-chat-settings:resume-members:v2', ['feishu', CHATS.feishu, null]);
+  assert.equal((resumed.body.result as { receiveTopicVideos: boolean }).receiveTopicVideos, true);
+  const list = await f.primaryDoc.call('maker:im-chat-settings:list:v2', opts);
+  const group = (list.body.result as { chats: { chatId: string; receiveTopicVideos?: boolean; members: boolean }[] }).chats
+    .find(chat => chat.chatId === CHATS.feishu);
+  assert.equal(group?.receiveTopicVideos, true);
+  assert.equal(group?.members, false);
 });
 
 test('resuming members on Host resets the guest streak counted by the Host guest gate', async context => {

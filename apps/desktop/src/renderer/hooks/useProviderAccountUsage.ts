@@ -1,4 +1,5 @@
 import { isMiniMaxPlanProvider } from '../../shared/minimaxPlanUsage';
+import { isVercelGatewayProvider } from '../../shared/vercelGatewayUsage';
 import { isDeviceLinkRemotePushCurrent } from '../lib/remoteDataOwnerPushFence';
 import { createOwnerScopedLruCache } from '../lib/ownerScopedCache';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '../contexts/dataOwnerGeneration';
@@ -128,13 +129,14 @@ export function useProviderAccountUsage(
   const mimo = !reader && !deviceId && isMimoTokenPlanProviderView(provider, agent);
   const copilot = !reader && !deviceId && provider?.connected === true && isCopilotUsageProvider(provider, agent);
   const minimax = !reader && !deviceId && isMiniMaxPlanProvider(provider, agent);
+  const vercel = !reader && !deviceId && isVercelGatewayProvider(provider, agent);
   const windowShown = useWindowShown(minimax);
   const observing = active && (!minimax || windowShown);
   const supported =
     !!provider && !provider.removed && !provider.suspended && (!structuredQuota || provider.connected) &&
     (!deviceId?.startsWith('share:')) &&
     (copilot || structuredQuota
-      || (!deviceId && provider.auth?.method !== 'oauth' && (bailian || qianfan || stepFun || mimo || minimax || deepSeek || isZhipuCodingPlanProviderView(provider) || (commandCode && provider.connected))));
+      || (!deviceId && provider.auth?.method !== 'oauth' && (bailian || qianfan || stepFun || mimo || minimax || vercel || deepSeek || isZhipuCodingPlanProviderView(provider) || (commandCode && provider.connected))));
   const queryIdentity = JSON.stringify([
     owner,
     deviceId,
@@ -147,6 +149,7 @@ export function useProviderAccountUsage(
     ),
   ]);
   const identity = JSON.stringify([queryIdentity, revision]);
+  const reuseCached = supported && !sharedTaskGuest && !vercel;
   const currentQuery = useRef({ queryIdentity, supported, live });
   currentQuery.current = { queryIdentity, supported, live };
   const [state, setState] = useState<{
@@ -155,11 +158,11 @@ export function useProviderAccountUsage(
     busy: boolean;
   }>(() => ({
     identity,
-    result: supported && !sharedTaskGuest ? providerUsageCache.get(queryIdentity, owner) ?? null : null,
+    result: reuseCached ? providerUsageCache.get(queryIdentity, owner) ?? null : null,
     busy: false,
   }));
   const cachedForIdentity =
-    supported && !sharedTaskGuest && revision === 0
+    reuseCached && revision === 0
       ? providerUsageCache.get(queryIdentity, owner) ?? null
       : null;
   const currentResult = state.identity === identity ? state.result : cachedForIdentity;
@@ -168,7 +171,7 @@ export function useProviderAccountUsage(
   const watchDeepSeek = supported && !deviceId && !reader
     && (usageKind === undefined || usageKind === 'deepseek-balance')
     && (!agent || !provider?.routing[agent]?.disabled) && hasDeepSeekOfficialRouteView(provider, agent);
-  const watchProviderChanges = copilot || minimax || structuredQuota || stepFun || mimo || bailian || qianfan
+  const watchProviderChanges = copilot || minimax || vercel || structuredQuota || stepFun || mimo || bailian || qianfan
     || (commandCode && !deviceId) || watchDeepSeek;
   const requestId = useRef(0);
   const lifecycle = useMemo(() => ({
@@ -199,7 +202,7 @@ export function useProviderAccountUsage(
         identity,
         result: previous.identity === identity
           ? previous.result
-          : (revision === 0 ? providerUsageCache.get(queryIdentity, owner) ?? null : null),
+          : (reuseCached && revision === 0 ? providerUsageCache.get(queryIdentity, owner) ?? null : null),
         busy: true,
       }));
       try {
@@ -241,7 +244,7 @@ export function useProviderAccountUsage(
           }
         }
         if (!sharedRead?.invalidated && id === requestId.current && isDataOwnerGenerationCurrent(owner)) {
-          if (next.status === 'ready') {
+          if (next.status === 'ready' && !vercel) {
             providerUsageCache.set(queryIdentity, next, owner);
           } else if (next.status === 'unavailable' && (next.error === 'auth' || next.error === 'no-credentials')) {
             providerUsageCache.delete(queryIdentity, owner);
@@ -268,7 +271,7 @@ export function useProviderAccountUsage(
         }
       }
     },
-    [provider?.id, agent, identity, queryIdentity, revision, supported, deviceId, owner, opencodeGo, deepSeek, live, lifecycle, reader, fallbackAgents, sharedTaskGuest],
+    [provider?.id, agent, identity, queryIdentity, revision, supported, deviceId, owner, opencodeGo, deepSeek, vercel, reuseCached, live, lifecycle, reader, fallbackAgents, sharedTaskGuest],
   );
 
   useEffect(() => {
@@ -283,6 +286,11 @@ export function useProviderAccountUsage(
       requestId.current += 1;
     };
   }, [lifecycle, queryIdentity]);
+
+  useEffect(() => {
+    if (!vercel) return;
+    return () => setRevision(value => value + 1);
+  }, [vercel]);
 
   useEffect(() => {
     if (!watchProviderChanges || sharedTaskGuest) return;

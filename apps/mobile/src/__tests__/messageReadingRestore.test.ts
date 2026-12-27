@@ -40,7 +40,7 @@ function restore(
   const scrollToEndProgrammatically = vi.fn();
   const listData = options?.listData ?? [{ key: 'message' }];
   const bindings = {
-    historyPositioning: true,
+    historyPositioning: true, companion: false,
     initialAnchorDoneRef: { current: false },
     listData, listDataRef: { current: listData },
     initialRevealProgress: { setValue: vi.fn() },

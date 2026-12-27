@@ -292,10 +292,18 @@ it('aggregates all fixed leaves with native facts, bounded-domain error isolatio
   expect(result.fields['collaboration.workerSoftLimit']).toEqual({ status: 'unreadable' });
   expect(result.fields['gitSafety.autoSnapshotEnabled']).toEqual({ status: 'value', value: true, source: 'default' });
   expect(result.fields['visionBridge.enabled']).toEqual({ status: 'unsupported' });
+  expect(result.fields['deviceLink.keepAwakeOnBattery']).toEqual({ status: 'value', value: true, source: 'unknown' });
   expect(result.collections?.visionBridgeTargets).toEqual({ status: 'unsupported' });
   expect(JSON.stringify(result)).not.toContain('private-device');
   expect(JSON.stringify(result)).not.toContain('private-name');
   for (const id of CORE_SETTINGS_FIELD_IDS) expect(SETTINGS_READ_CATALOG[id]).toBeDefined();
+});
+
+it('reports a saved battery policy separately from the AC preference', () => {
+  write(path.join(state.root, 'device-link-settings.json'), { keepAwake: true, keepAwakeOnBattery: false });
+  const { fields } = unchanged(() => readCoreSettings({ getContext: context, stores }));
+  expect(fields['deviceLink.keepAwake']).toEqual({ status: 'value', value: true, source: 'unknown' });
+  expect(fields['deviceLink.keepAwakeOnBattery']).toEqual({ status: 'value', value: false, source: 'unknown' });
 });
 
 it.each(['darwin', 'win32', 'linux'] as const)('marks inapplicable fields on %s without probing runtime availability', (platform) => {

@@ -128,6 +128,7 @@ export interface PluginHarnessUsageReadOptions {
   reportWorkerFailure?: boolean;
   onWorkerFailure?(): void;
   force?: boolean;
+  treatAsActive?: boolean;
   onTimeout?(): void;
   onPreview?(usage: GhostHarnessUsage): void;
   onProbeResult?(usage: GhostHarnessUsage | null, startedAtMs: number): void;
@@ -502,6 +503,7 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
             resetsAtMs: harnessUsageResetTimesMs(entry?.value),
             backoffUntil: entry?.backoffUntil,
             timing,
+            treatAsActive: options?.treatAsActive,
           });
       if (!shouldRefresh && entry) {
         if (entry.workerFailure) options?.onWorkerFailure?.();

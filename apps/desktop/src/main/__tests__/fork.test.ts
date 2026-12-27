@@ -2930,7 +2930,7 @@ describe('forkSessionAtMessage', () => {
     expect(commitContextRebuildMock).not.toHaveBeenCalled();
   });
 
-  it.each(['cc', 'acp'] as const)('rejects an ACP side chat when a rewind hides a switch from %s', async fromAgentKind => {
+  it.each(['cc', 'acp'] as const)('rejects an ACP branch when a rewind hides a switch from %s', async fromAgentKind => {
     await withForkReceiptDb(async db => {
       db.update(sessions).set({ agentKind: 'acp', providerId: PLUGIN_PROVIDER }).where(eq(sessions.id, 'src-session')).run();
       db.update(messages).set({ agentKind: fromAgentKind }).where(eq(messages.id, 'a')).run();
@@ -2951,39 +2951,143 @@ describe('forkSessionAtMessage', () => {
       expect(db.select().from(messages).where(eq(messages.id, 'switch')).get()?.rewindAt).toBe(300);
       const childId = randomUUID();
       await expect(createSideChat('src-session', childId)).rejects.toMatchObject({ code: 'UNSUPPORTED_HISTORY' });
-      expect(db.select().from(sessions).where(eq(sessions.id, childId)).get()).toBeUndefined();
+      await expect(forkSessionAtMessage('src-session', 'a')).rejects.toMatchObject({ code: 'UNSUPPORTED_HISTORY' });
+      expect(db.select().from(sessions).all()).toHaveLength(1);
       expect(forkSdkSessionMock).not.toHaveBeenCalled();
       expect(remoteInvokeMock).not.toHaveBeenCalled();
     });
   });
 
-  it.each([false, true])('starts an ACP side chat from the visible prefix before a rewind (consumed: %s)', async consumed => {
+  const rewindWithMarker = (
+    now: number, targetCreatedAt: number, targetMessageId: string, id: string, marker: Record<string, unknown> = {},
+  ) =>
+    snapshotClient!.tx('rewind.commit', {
+      sessionId: 'src-session', targetCreatedAt, targetMessageId, targetClientId: targetMessageId, now,
+      nativeContextReset: {
+        markerId: id, markerClientId: `context-rebuild:${id}`,
+        markerContent: JSON.stringify({ reason: 'message-rewind', sourceAgentKind: 'acp', handoff: 'question', consumed: false, ...marker }),
+      },
+    });
+
+  it('still applies the ACP rewind checks when a live engine switch follows the rewind', async () => {
     await withForkReceiptDb(async db => {
       db.update(sessions).set({ agentKind: 'acp', providerId: PLUGIN_PROVIDER }).where(eq(sessions.id, 'src-session')).run();
+      await rewindWithMarker(300, 200, 'next', 'rewind', { handoff: undefined, sourceModel: 'acp-model', sourceProviderId: PLUGIN_PROVIDER });
+      db.insert(messages).values({
+        id: 'later-switch', clientId: 'later-switch', sessionId: 'src-session', role: 'agent_switch', createdAt: 400,
+        content: JSON.stringify({ fromAgentKind: 'acp', fromModel: 'acp-model', fromProviderId: PLUGIN_PROVIDER, toAgentKind: 'codex', toProviderId: null }),
+      }).run();
+      await expect(forkSessionAtMessage('src-session', 'a')).rejects.toMatchObject({ code: 'UNSUPPORTED_HISTORY' });
+      await expect(createSideChat('src-session', randomUUID())).rejects.toMatchObject({ code: 'UNSUPPORTED_HISTORY' });
+      expect(db.select().from(sessions).all()).toHaveLength(1);
+      expect(remoteInvokeMock).not.toHaveBeenCalled();
+    });
+  });
+
+  it('rejects when an ACP rewind hid a switch and the task later switched to another engine', async () => {
+    await withForkReceiptDb(async db => {
+      db.update(sessions).set({ agentKind: 'codex', providerId: 'source-provider' }).where(eq(sessions.id, 'src-session')).run();
+      db.insert(messages).values({
+        id: 'hidden-switch', clientId: 'hidden-switch', sessionId: 'src-session', role: 'agent_switch', createdAt: 250,
+        content: JSON.stringify({ fromAgentKind: 'cc', toAgentKind: 'acp', toProviderId: PLUGIN_PROVIDER }),
+      }).run();
+      await rewindWithMarker(300, 200, 'next', 'rewind', { sourceModel: 'acp-model', sourceProviderId: PLUGIN_PROVIDER });
+      db.insert(messages).values({
+        id: 'later-switch', clientId: 'later-switch', sessionId: 'src-session', role: 'agent_switch', createdAt: 400,
+        content: JSON.stringify({ fromAgentKind: 'acp', fromModel: 'acp-model', fromProviderId: PLUGIN_PROVIDER, toAgentKind: 'codex', toProviderId: 'source-provider' }),
+      }).run();
+      await expect(forkSessionAtMessage('src-session', 'a')).rejects.toMatchObject({ code: 'UNSUPPORTED_HISTORY' });
+      expect(db.select().from(sessions).all()).toHaveLength(1);
+    });
+  });
+
+  it.each([
+    { name: 'the engine runs on another computer', source: { agentDeviceId: 'remote-device' }, laterSwitchHidden: false },
+    { name: 'the rewind also hid a later switch', source: {}, laterSwitchHidden: true },
+  ])('branches from the engine before a live switch even when $name', async ({ source, laterSwitchHidden }) => {
+    await withForkReceiptDb(async db => {
+      db.update(sessions).set({ agentKind: 'acp', providerId: PLUGIN_PROVIDER, ...source }).where(eq(sessions.id, 'src-session')).run();
+      const toPlugin = { toAgentKind: 'acp', toProviderId: PLUGIN_PROVIDER };
+      const recordSwitch = (id: string, createdAt: number, from: Record<string, unknown>) => db.insert(messages).values({
+        id, clientId: id, sessionId: 'src-session', role: 'agent_switch', createdAt, content: JSON.stringify({ ...from, ...toPlugin }),
+      }).run();
+      recordSwitch('live-switch', 150, { fromAgentKind: 'cc', fromModel: 'cc-model', fromProviderId: 'cc-provider' });
+      if (laterSwitchHidden) recordSwitch('hidden-switch', 250, { fromAgentKind: 'codex' });
+      await rewindWithMarker(300, 200, 'next', 'rewind');
+      const fork = await forkSessionAtMessage('src-session', 'a');
+      expect(fork).toMatchObject({ agentKind: 'cc', model: 'cc-model', providerId: 'cc-provider' });
+    });
+  });
+
+  it('ignores switches hidden by a later rewind when branching before the first ACP rewind', async () => {
+    await withForkReceiptDb(async db => {
+      db.update(sessions).set({ agentKind: 'acp', providerId: PLUGIN_PROVIDER }).where(eq(sessions.id, 'src-session')).run();
+      await rewindWithMarker(300, 200, 'next', 'rewind-1');
+      db.insert(messages).values([
+        { id: 'next-2', clientId: 'next-2', sessionId: 'src-session', role: 'user', content: '"second turn"', createdAt: 400 },
+        {
+          id: 'later-hidden-switch', clientId: 'later-hidden-switch', sessionId: 'src-session', role: 'agent_switch', createdAt: 450,
+          content: JSON.stringify({ fromAgentKind: 'cc', toAgentKind: 'acp', toProviderId: PLUGIN_PROVIDER }),
+        },
+      ]).run();
+      await rewindWithMarker(500, 400, 'next-2', 'rewind-2');
+      expect(db.select().from(messages).where(eq(messages.id, 'later-hidden-switch')).get()?.rewindAt).toBe(500);
+      const fork = await forkSessionAtMessage('src-session', 'a');
+      expect(fork).toMatchObject({ agentKind: 'acp', providerId: PLUGIN_PROVIDER, sdkSessionId: null });
+    });
+  });
+
+  it.each([
+    { engine: 'acp', providerId: PLUGIN_PROVIDER, recorded: { sourceAgentKind: 'acp' }, consumed: false, rebuilt: false },
+    { engine: 'acp', providerId: PLUGIN_PROVIDER, recorded: { sourceAgentKind: 'acp' }, consumed: true, rebuilt: false },
+    { engine: 'pi', providerId: 'source-provider', recorded: {}, consumed: false, rebuilt: false },
+    { engine: 'pi', providerId: 'source-provider', recorded: {}, consumed: false, rebuilt: true },
+  ] as const)('branches a rewound $engine task from the visible prefix only (consumed: $consumed, rebuilt before: $rebuilt)', async ({
+    engine, providerId, recorded, consumed, rebuilt,
+  }) => {
+    await withForkReceiptDb(async db => {
+      db.update(sessions).set({ agentKind: engine, providerId }).where(eq(sessions.id, 'src-session')).run();
+      if (rebuilt) {
+        db.insert(messages).values({
+          id: 'overflow', clientId: 'context-rebuild:overflow', sessionId: 'src-session', role: 'context_rebuild',
+          createdAt: 150, rewindAt: 150, content: JSON.stringify({ reason: 'context-overflow', handoff: 'old', consumed: true }),
+        }).run();
+      }
       await snapshotClient!.tx('rewind.commit', {
         sessionId: 'src-session', targetCreatedAt: 200, targetMessageId: 'next', targetClientId: 'next', now: 300,
         nativeContextReset: {
           markerId: 'rewind', markerClientId: 'context-rebuild:rewind',
-          markerContent: JSON.stringify({ reason: 'message-rewind', sourceAgentKind: 'acp', handoff: 'stale replay', consumed }),
+          markerContent: JSON.stringify({ reason: 'message-rewind', ...recorded, handoff: 'stale replay', consumed }),
         },
       });
       db.insert(messages).values({
         id: 'late', clientId: 'late', sessionId: 'src-session', role: 'thinking', createdAt: 300, content: '"late output"',
       }).run();
 
-      await expect(forkSessionAtMessage('src-session', 'a')).rejects.toMatchObject({ code: 'UNSUPPORTED_HISTORY' });
-      const child = await createSideChat('src-session', randomUUID());
-      expect(child).toMatchObject({ source: 'side-chat', agentKind: 'acp', providerId: PLUGIN_PROVIDER, sdkSessionId: null });
-      const rows = db.select().from(messages).where(eq(messages.sessionId, child.id)).orderBy(messages.createdAt, sql`rowid`).all();
-      expect(rows.map(row => row.role)).toEqual(['user', 'assistant', 'context_rebuild', 'assistant']);
-      expect(rows.slice(0, 2).map(row => row.content)).toEqual(['"question"', '"answer"']);
-      expect(rows[3]!.clientId).toBe(`${rows[2]!.clientId}:card`);
-      const marker = JSON.parse(rows[2]!.content);
-      expect(marker).toMatchObject({ reason: 'native-session-recovery', sourceAgentKind: 'acp', consumed: false });
-      expect(marker.handoff).toContain('answer');
-      expect(marker.handoff).not.toContain('stale replay');
-      expect(marker.handoff).not.toContain('excluded turn');
-      expect(marker.handoff).not.toContain('late output');
+      const sideChat = await createSideChat('src-session', randomUUID());
+      expect(sideChat).toMatchObject({ source: 'side-chat', agentKind: engine, providerId, sdkSessionId: null });
+      const fork = await forkSessionAtMessage('src-session', 'a');
+      expect(fork).toMatchObject({ agentKind: engine, providerId, sdkSessionId: null });
+      const crossEngine = await runForkRequest(receiptRequest({
+        agentKind: 'codex', model: 'chosen-model', providerId: 'chosen-provider', agentDeviceId: null,
+      }));
+      const reason = rebuilt ? 'context-overflow' : 'native-session-recovery';
+      for (const [childId, expected] of [
+        [sideChat.id, { sourceAgentKind: engine, reason }],
+        [fork.id, { sourceAgentKind: engine, reason }],
+        [crossEngine.session!.id, { sourceAgentKind: 'codex', reason: 'native-session-recovery' }],
+      ] as const) {
+        const rows = db.select().from(messages).where(eq(messages.sessionId, childId)).orderBy(messages.createdAt, sql`rowid`).all();
+        expect(rows.map(row => row.role)).toEqual(['user', 'assistant', 'context_rebuild', 'assistant']);
+        expect(rows.slice(0, 2).map(row => row.content)).toEqual(['"question"', '"answer"']);
+        expect(rows[3]!.clientId).toBe(`${rows[2]!.clientId}:card`);
+        const marker = JSON.parse(rows[2]!.content);
+        expect(marker).toMatchObject({ ...expected, consumed: false });
+        expect(marker.handoff).toContain('answer');
+        expect(marker.handoff).not.toContain('stale replay');
+        expect(marker.handoff).not.toContain('excluded turn');
+        expect(marker.handoff).not.toContain('late output');
+      }
       expect(forkSdkSessionMock).not.toHaveBeenCalled();
       expect(remoteInvokeMock).not.toHaveBeenCalled();
     });
@@ -3168,6 +3272,7 @@ describe('forkSessionAtMessage', () => {
           createdAt: 2700,
           rewindAt: 2700,
         },
+        { id: 'late', clientId: 'late', sessionId: 'src-session', role: 'thinking', content: '"late output"', agentKind: 'acp', createdAt: 2700, rewindAt: null },
         {
           id: 'switch-1',
           clientId: 'switch-1',
@@ -4040,6 +4145,15 @@ describe('forkSessionAtMessage', () => {
     expect(txArgs.targetCreatedAt).toBe(3000);
     expect(txArgs.newMessageIds).toHaveLength(3);
     expect(txArgs.newSession.forkedAtMessageId).toBe('asst-mid-cid');
+    const uuidV7Re = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+    for (let i = 0; i < txArgs.newMessageIds.length; i += 1) {
+      expect(txArgs.newMessageIds[i]!.id).toMatch(uuidV7Re);
+      expect(txArgs.newMessageIds[i]!.clientId).toMatch(uuidV7Re);
+      if (i > 0) {
+        expect(txArgs.newMessageIds[i - 1]!.id < txArgs.newMessageIds[i]!.id).toBe(true);
+        expect(txArgs.newMessageIds[i - 1]!.clientId < txArgs.newMessageIds[i]!.clientId).toBe(true);
+      }
+    }
   });
 
   it.each([false, true])('assistant target (claude): resolves synthetic block uuid through JSONL request id (secondary=%s)', async (secondary) => {
@@ -4601,5 +4715,21 @@ describe('Codex native boundary helpers skip synthetic assistant cards', () => {
         'thread-x',
       ),
     ).toBeUndefined();
+  });
+
+  it('createMonotonicUuidV7 stays strictly monotonic and RFC 9562 v7 across 12-bit counter rollover and clock rollback', async () => {
+    const { createMonotonicUuidV7 } = await import('../maker-orchestration/fork');
+    const uuidV7Re = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+    const baseMs = Date.now() + 60_000;
+    const seen = new Set<string>();
+    let prev = '';
+    for (let i = 0; i < 5_000; i += 1) {
+      const id = createMonotonicUuidV7(i === 4_500 ? baseMs - 10_000 : baseMs);
+      expect(id).toMatch(uuidV7Re);
+      expect(seen.has(id)).toBe(false);
+      seen.add(id);
+      if (prev) expect(prev < id).toBe(true);
+      prev = id;
+    }
   });
 });

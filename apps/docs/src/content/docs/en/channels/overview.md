@@ -36,6 +36,12 @@ Save the connection, then send the bot a direct message such as “Reply: connec
 
 Open **Manage permissions** and expand the **Permission setup guide** on the connection card in Settings or the companion’s Channels page. Copy the recommended JSON, paste it under Batch import/export scopes → Import, and apply for the scopes you need. Request group message history separately if you use it. For card buttons, open **Configure card callbacks**, select a persistent connection, and add `card.action.trigger`. Follow the console instructions under **Manage versions** to publish a new version.
 
+## How do I include a quoted video in a Feishu group thread?
+
+Go to **Settings → IM bots → Feishu / Lark → Your own bot** and choose **Start new sessions**. Under **Groups and DMs**, expand the group and enable **Receive videos quoted in threads**. The default is off, so the usual recent-message window still applies.
+
+Reply directly to a video in the same thread and @mention the bot. Cindy prioritizes that video, including videos shared as files, within the existing file count and 30 MiB per-file limits. Existing permissions to ask questions and read resources still apply. A video alone does not start a session. Ordinary group replies outside threads are unchanged. The video is an attachment. Whether it can be analyzed depends on your model and tools.
+
 ## How do I send several attachments in Feishu, Slack, or Discord?
 
 Try “Send the video, cover, soundtrack, and project file here in that order.” When the official bot supports chunked uploads, Cindy sends each file once, in the order it first appears in the final reply. The upload limit per file is 30 MiB for Feishu or Lark, 1 GB for Slack, and 20 MiB for Discord. Your organization may have additional restrictions. For oversized videos, Cindy tries to make a compressed copy locally and keeps the original.

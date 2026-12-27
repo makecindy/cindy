@@ -13,6 +13,7 @@ import {
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { isSharedTaskPeer } from '@cindy/device-link';
+import { isHandledCompletedTask } from '@cindy/maker-shared/live-task-priority';
 import {
   MAX_STATUS_QUERIES,
   prKindLabel,
@@ -59,7 +60,7 @@ import { removeOfflineInboxIntent } from '@/features/device-link/offlineInboxInt
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { useCCSessions } from '@/hooks/useCCSessions';
 import type { Session } from '@/lib/ccAgent.types';
-import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
+import { isOrcaLeadSession, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import {
   clearSessionAttention,
   clearSystemSessionAttention,
@@ -344,15 +345,21 @@ export function BotTaskDetailPane({
       return;
     }
     if (remoteWritesBlocked) return;
+    if (isHandledCompletedTask(session)) {
+      await toggleInboxArchive(session);
+      return;
+    }
     await unarchiveSession(session.id);
-  }, [remoteWritesBlocked, t, taskItem?.session, unarchiveSession]);
+  }, [remoteWritesBlocked, t, taskItem?.session, toggleInboxArchive, unarchiveSession]);
 
   const handleDelete = useCallback(async () => {
     const session = taskItem?.session;
     if (!session || remoteWritesBlocked) return;
     const confirmed = await confirm({
       title: t('ccAgent.sidebar.confirmDelete.title'),
-      description: t('ccAgent.sidebar.confirmDelete.description'),
+      description:
+        t('ccAgent.sidebar.confirmDelete.description') +
+        (isOrcaLeadSession(session) ? ' ' + t('ccAgent.sidebar.confirmDelete.collaborationHint') : ''),
       confirmText: t('ccAgent.sidebar.confirmDelete.confirm'),
       cancelText: t('ccAgent.sidebar.confirmDelete.cancel'),
       confirmVariant: 'destructive',
@@ -373,7 +380,7 @@ export function BotTaskDetailPane({
       return next;
     });
     try {
-      if (session.status === 'archived') {
+      if (session.status === 'archived' || isHandledCompletedTask(session)) {
         await toggleInboxArchive(session);
         return;
       }
@@ -439,7 +446,9 @@ export function BotTaskDetailPane({
       !isSharedTaskPeer(taskItem.session.deviceLinkDeviceId ?? ''),
   );
   const canCompleteOrRestore = Boolean(taskItem?.session && canToggleTaskArchive(taskItem.session));
-  const isArchivedTask = taskItem?.session.status === 'archived';
+  const isArchivedTask = Boolean(
+    taskItem && (taskItem.session.status === 'archived' || isHandledCompletedTask(taskItem.session)),
+  );
   const completeOrRestoreLabel = isArchivedTask
     ? t('ccAgent.sidebar.inbox.restore')
     : t('ccAgent.sidebar.inbox.complete');

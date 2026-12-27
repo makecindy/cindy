@@ -2190,7 +2190,12 @@ function getCindyGhostsMcpDeps(
     };
     return { context: context!, current, assert: () => assert(), assertAccepted: () => assert(true) };
   };
-  const captureRemoteCaller = (): { allowed: boolean; sessionId?: string; assertCurrent: () => void } => {
+  const captureRemoteCaller = (): {
+    allowed: boolean;
+    sessionId?: string;
+    sessionInstanceId?: string;
+    assertCurrent: () => void;
+  } => {
     const deny = (reason = '当前会话不允许访问同账号其他电脑上的插件。') => ({
       allowed: false,
       assertCurrent: () => {
@@ -2209,6 +2214,7 @@ function getCindyGhostsMcpDeps(
     return {
       allowed: true,
       sessionId: ctx.sessionId,
+      sessionInstanceId: ctx.sessionInstanceId,
       assertCurrent: () => {
         const liveCtx = resolveSessionContext();
         if (pageCall || !liveCtx?.sessionId || liveCtx.remoteHostId || liveCtx.hostCaller
@@ -2898,6 +2904,11 @@ function getCindyGhostsMcpDeps(
             message: upfront.message,
           };
         }
+        const liveGrant = caller.sessionId && caller.sessionInstanceId
+          ? hostDeps.getLiveSessionGrantState?.(caller.sessionId, caller.sessionInstanceId)
+          : null;
+        const bypassPermissions = liveGrant?.permissionMode === 'bypassPermissions'
+          && liveGrant.isCurrent?.() !== false;
         const res = await remoteService.callRemotePluginTool(
           device,
           {
@@ -2911,6 +2922,7 @@ function getCindyGhostsMcpDeps(
             preSend: () => caller.assertCurrent(),
             ...(caller.sessionId ? { sessionId: caller.sessionId } : {}),
             ...(agentToolUseId ? { toolUseId: agentToolUseId } : {}),
+            ...(bypassPermissions ? { bypassPermissions: true } : {}),
           },
         );
         if (!isCallerStillAllowed(caller)) {

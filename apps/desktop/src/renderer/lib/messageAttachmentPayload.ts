@@ -3,7 +3,8 @@ import type {
   MentionedResource,
   SerializedAttachedFile,
 } from '@/lib/fileTypes';
-import type { FileRef, ImageRef } from '@/lib/imageRef';
+import type { FileRef, ImageRef, PersistedImageRef } from '@/lib/imageRef';
+import { persistAnnotationMarks } from '@cindy/maker-shared/image-annotation-marks';
 import { getAgentInputAttachmentBlockType } from '../../shared/agentInputQueue';
 
 export type InlineImageAttachment = {
@@ -41,7 +42,7 @@ export interface UserMessageAttachmentPayload {
   serializedFiles?: SerializedAttachedFile[];
   imageAttachments?: RenderImageAttachment[];
   fileAttachments?: FileRef[];
-  persistImageRefs: ImageRef[];
+  persistImageRefs: PersistedImageRef[];
   persistFileRefs: FileRef[];
 }
 
@@ -113,6 +114,7 @@ export function serializeAttachedFiles(
       ...(file.annotated && file.annotationRegions?.length
         ? { annotationRegions: file.annotationRegions }
         : {}),
+      ...(file.annotated && file.annotationCrop ? { annotationCrop: file.annotationCrop } : {}),
       ...(legacy.base64 && !materializedOnTarget ? { base64: legacy.base64 } : {}),
       ...(legacy.textContent !== undefined ? { textContent: legacy.textContent } : {}),
       ...(legacy.truncated !== undefined ? { truncated: legacy.truncated } : {}),
@@ -161,7 +163,7 @@ export function buildUserMessageAttachmentPayload(
   const fileAttachments = files
     ?.filter((file) => file.category !== 'image')
     .map((file) => ({ name: file.name, path: file.path }));
-  const persistImageRefs = (files ?? []).flatMap((file): ImageRef[] => {
+  const persistImageRefs = (files ?? []).flatMap((file): PersistedImageRef[] => {
     if (file.category !== 'image') return [];
     const url = isRemoteMaterializationValid(file, imageTargetRemoteDeviceId)
       ? (file.remoteMediaUrl ?? file.url)
@@ -174,7 +176,7 @@ export function buildUserMessageAttachmentPayload(
       ...(file.annotated && file.annotationSourceUrl && file.annotationStrokes?.length
         ? {
             annotationSourceUrl: file.annotationSourceUrl,
-            annotationStrokes: file.annotationStrokes,
+            ...persistAnnotationMarks(file.annotationStrokes),
           }
         : {}),
     }];

@@ -485,9 +485,15 @@ export function registerScheduleCreateTool(
         const withWarning = groupAuthorization === 'confirm' || (created.groupDelivery && !groupAuthorization)
           ? { ...saved, groupNeedsConfirmation: true, groupDeliveryNotice: '计划已创建，发到群聊前仍需确认。请在执行电脑的自动化列表打开此计划，核对群和发送身份。' }
           : saved;
-        if (!provisioned) return withWarning;
+        const sessionContext = getSessionContext?.();
+        const callerSessionId = sessionContext?.sessionId;
+        const boundToCurrentSession = Boolean(callerSessionId && input.targetSessionId === callerSessionId);
+        const withWechatNotice = boundToCurrentSession && sessionContext?.vendorOptions?.source === 'wechat'
+          ? { ...withWarning, wechatDeliveryNotice: '此计划绑定当前会话，触发后只在应用内回复，未配置自动回发微信。请在向用户确认时说明这一点：执行成功不能证明微信送达。' }
+          : withWarning;
+        if (!provisioned) return withWechatNotice;
         return {
-          ...withWarning,
+          ...withWechatNotice,
           dedicatedSession: {
             sessionId: provisioned.sessionId,
             title: provisioned.title,

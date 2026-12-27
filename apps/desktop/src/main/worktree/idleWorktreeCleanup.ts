@@ -17,6 +17,7 @@ import type {
   WorktreeStoragePageRequest,
 } from '../../shared/worktreeWorkspaceClutter';
 import { isHostClientMode } from '../host-client-mode.js';
+import { runBoundedWorkdirOperation } from '../workdir-probe-host/index.js';
 import { parseHeadContent } from '../git-context/headReader.js';
 import { readBoundedFileNoFollow } from '../utils/readBoundedFile.js';
 import { getCurrentDbClientSnapshot, getDbClient } from '../localDb/client/current';
@@ -263,11 +264,118 @@ export function parsePorcelainWorktrees(
   return out;
 }
 
+function isNonRepositoryError(error: unknown): boolean {
+  return error instanceof GitExecError && error.exitCode === 128 && !error.timedOut && !error.aborted &&
+    /^(?:fatal:\s*)?not a git repository(?:\s*\(|\s*$)/i.test(error.stderr.trim());
+}
+
+const overviewCheckKey = Symbol('worktree-overview-check');
+
+export async function runOverviewDirectoryCheck(
+  directory: string,
+  demand: AbortSignal | undefined,
+  check: (signal: AbortSignal) => Promise<void>,
+): Promise<void> {
+  if (demand?.aborted) return;
+  const deadline = performance.now() + 5_000;
+  const limit = new AbortController();
+  const signal = demand ? AbortSignal.any([demand, limit.signal]) : limit.signal;
+  const timer = setTimeout(() => limit.abort(), 5_000);
+  let started = false;
+  try {
+    while (!started && !signal.aborted) {
+      await waitForWorktreeProbe(runBoundedWorkdirOperation(
+        directory, overviewCheckKey, deadline - performance.now(), async () => {
+          started = true;
+          if (!signal.aborted) await check(signal);
+        },
+      ), signal);
+    }
+  } finally {
+    clearTimeout(timer);
+    limit.abort();
+  }
+}
+
+async function hasNoUnreadableGitMetadata(physical: string, signal: AbortSignal): Promise<boolean> {
+  const readEntry = (target: string) => fs.lstat(target, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
+    throw error;
+  });
+  const gitDir = path.join(physical, '.git');
+  if (!(await readEntry(gitDir))?.isDirectory()) return true;
+  for (const name of ['HEAD', 'objects', 'refs']) {
+    if (signal.aborted) return false;
+    const target = path.join(gitDir, name);
+    const entry = await readEntry(target);
+    if (signal.aborted) return false;
+    if (name === 'HEAD' ? entry?.isFile() : entry?.isDirectory()) {
+      await fs.access(target, name === 'HEAD' ? nodeFs.constants.R_OK : nodeFs.constants.X_OK);
+    }
+  }
+  return true;
+}
+
+export async function isConfirmedNonRepository(error: unknown, physical: string, signal?: AbortSignal): Promise<boolean> {
+  if (!isNonRepositoryError(error) || signal?.aborted) return false;
+  let confirmed = false;
+  try {
+    await runOverviewDirectoryCheck(physical, signal, async current => {
+      const readable = await hasNoUnreadableGitMetadata(physical, current).catch(() => false);
+      if (!current.aborted) confirmed = readable;
+    });
+  } catch {
+    return false;
+  }
+  return confirmed;
+}
+
+export function isVanishedGitDir(error: unknown): boolean {
+  return error instanceof GitExecError && error.exitCode === 128 && !error.timedOut && !error.aborted &&
+    /^(?:fatal:\s*)?(?:not a git repository|gitfile does not point to a valid repository):\s/i.test(error.stderr.trim());
+}
+
+const REPOSITORY_CHECK_WARN_INTERVAL_MS = 30_000;
+const MAX_REPOSITORY_CHECK_WARN_KINDS = 16;
+const repositoryCheckWarnings = new Map<string, { lastAt: number; suppressed: number }>();
+let repositoryCheckWarnEpoch: number | undefined;
+
+export function _resetRepositoryCheckWarningsForTest(): void { repositoryCheckWarnings.clear(); }
+
+export function logRepositoryCheckFailure(error: unknown): void {
+  if (!(error instanceof GitExecError) || error.aborted) return;
+  const expiredBeforeSpawn = error.timedOut && error.stderr === 'Git operation deadline exceeded';
+  if (error.exitCode === null && !expiredBeforeSpawn) return;
+  const command = ['rev-parse', 'worktree'].find(name => error.args.includes(name)) ?? 'other';
+  const { exitCode } = error;
+  const epoch = getCurrentDbClientSnapshot()?.clientEpoch;
+  if (epoch !== repositoryCheckWarnEpoch) {
+    repositoryCheckWarnEpoch = epoch;
+    repositoryCheckWarnings.clear();
+  }
+  const kind = `${command}:${exitCode}`;
+  const now = Date.now();
+  const state = repositoryCheckWarnings.get(kind);
+  if (state && now >= state.lastAt && now - state.lastAt < REPOSITORY_CHECK_WARN_INTERVAL_MS) {
+    state.suppressed += 1;
+    return;
+  }
+  repositoryCheckWarnings.delete(kind);
+  repositoryCheckWarnings.set(kind, { lastAt: now, suppressed: 0 });
+  if (repositoryCheckWarnings.size > MAX_REPOSITORY_CHECK_WARN_KINDS) {
+    const oldest = repositoryCheckWarnings.keys().next().value;
+    if (oldest !== undefined) repositoryCheckWarnings.delete(oldest);
+  }
+  log.warn('worktree repository check failed', {
+    command, exitCode, ...(state?.suppressed ? { suppressed: state.suppressed } : {}),
+  });
+}
+
 async function resolveMainRepoRoot(
   input: string,
   exec: typeof gitExec,
   realpathFn: (p: string) => Promise<string>,
-  options: { requireGitRepo: true; deps?: IdleCleanupDeps },
+  options: { requireGitRepo: true; rejectUnverified?: boolean; signal?: AbortSignal; deps?: IdleCleanupDeps },
 ): Promise<string | null>;
 async function resolveMainRepoRoot(
   input: string,
@@ -279,11 +387,11 @@ async function resolveMainRepoRoot(
   input: string,
   exec: typeof gitExec,
   realpathFn: (p: string) => Promise<string>,
-  options?: { requireGitRepo?: boolean; deps?: IdleCleanupDeps },
+  options?: { requireGitRepo?: boolean; rejectUnverified?: boolean; signal?: AbortSignal; deps?: IdleCleanupDeps },
 ): Promise<string | null> {
   const physical = await resolveExistingDirectory(input, realpathFn);
   if (!physical) {
-    if (options?.requireGitRepo) return null;
+    if (options?.requireGitRepo && !options.rejectUnverified) return null;
     throw Object.assign(new Error(`Repository directory does not exist: ${input}`), { code: 'ENOENT' });
   }
   if (options?.requireGitRepo) exec = beginRepoScan(physical, options.deps).track(exec);
@@ -302,6 +410,10 @@ async function resolveMainRepoRoot(
     }
   } catch (err) {
     if (options?.requireGitRepo && (isGitSpawnEnoent(err) || isGitTimeoutError(err))) throw err;
+    if (options?.rejectUnverified && !(await isConfirmedNonRepository(err, physical, options.signal))) {
+      options.signal?.throwIfAborted();
+      throw err;
+    }
     if (
       err instanceof GitExecError &&
       (err.exitCode === 128 || (err.exitCode === null && err.cause?.code === 'ENOENT'))
@@ -523,6 +635,24 @@ function beginRepoScan(repo: string, deps?: IdleCleanupDeps) {
   return { track, cooling };
 }
 
+const GIT_LINK_WARN_INTERVAL_MS = 10 * 60_000;
+const GIT_LINK_ERRNO_CODES = new Set([
+  'EACCES', 'EBUSY', 'EIO', 'ELOOP', 'EMFILE', 'ENAMETOOLONG', 'ENFILE', 'ENOMEM', 'ENOTDIR', 'EPERM', 'ESTALE', 'ETIMEDOUT',
+]);
+const gitLinkWarnedAt = new Map<string, number>();
+
+function warnGitLinkCheckFailed(repo: string, rawCode: unknown, deps?: IdleCleanupDeps): void {
+  const code = typeof rawCode === 'string' && GIT_LINK_ERRNO_CODES.has(rawCode) ? rawCode : 'UNKNOWN';
+  const key = JSON.stringify([deps?.probeScope ?? currentOverviewOwnerScopeKey(), normalizePathKey(repo), code]);
+  const now = (deps?.now ?? Date.now)();
+  for (const [scope, at] of gitLinkWarnedAt) {
+    if (now < at || now - at >= GIT_LINK_WARN_INTERVAL_MS) gitLinkWarnedAt.delete(scope);
+  }
+  if (gitLinkWarnedAt.has(key)) return;
+  gitLinkWarnedAt.set(key, now);
+  log.warn('managed worktree check failed; cleanup refused', { stage: 'git-link-lstat', code });
+}
+
 function getGitProbeCache(scope: string, queue = worktreeProbeQueue): WorktreeProbeCache<WorktreeGitFacts> {
   let cache = gitProbeCaches.get(scope);
   if (!cache) {
@@ -547,6 +677,7 @@ export interface IdleCleanupDeps {
   realpath?: (p: string) => Promise<string>;
   resolveCheckout?: (p: string, signal?: AbortSignal) => Promise<string | null>;
   resolveMissingCheckout?: (p: string, signal?: AbortSignal) => Promise<string | null>;
+  unverifiableCheckout?: (p: string) => string | undefined;
   primaryRepoResolved?: boolean;
   protectUninspectable?: boolean;
   readActiveSessionPaths?: () => Promise<Array<{ path: string; running: boolean }>>;
@@ -1032,6 +1163,7 @@ async function inspectCleanupCandidates(
     locked: boolean;
     prunable: boolean;
     missing: boolean;
+    unverifiable: boolean;
   }> = [];
   const seenKeys = new Set<string>([repoRootKey]);
   const cursorScope = JSON.stringify([deps?.probeScope ?? currentOverviewOwnerScopeKey(), repoRootKey]);
@@ -1053,7 +1185,8 @@ async function inspectCleanupCandidates(
     if (demand?.aborted) break;
     const checkout = deps?.resolveCheckout
       ? await deps.resolveCheckout(item.path, demand) : await safeRealpath(item.path, realpathFn);
-    const physical = checkout ?? await deps?.resolveMissingCheckout?.(item.path, demand);
+    const unverifiable = checkout ? undefined : deps?.unverifiableCheckout?.(item.path);
+    const physical = checkout ?? unverifiable ?? await deps?.resolveMissingCheckout?.(item.path, demand);
     if (!physical) continue;
     const key = normalizePathKey(physical);
     if (targetKey !== undefined && key !== targetKey) continue;
@@ -1068,7 +1201,8 @@ async function inspectCleanupCandidates(
       head: item.head,
       locked: item.locked === true,
       prunable: item.prunable === true,
-      missing: checkout === null,
+      missing: checkout === null && unverifiable === undefined,
+      unverifiable: unverifiable !== undefined,
     });
     if (targetKey !== undefined) break;
   }
@@ -1205,6 +1339,16 @@ async function inspectCleanupCandidates(
       };
     };
 
+    const untrustedGitLink = managed && dirExists && await fs.lstat(path.join(entry.physical, '.git'), { bigint: true })
+      .then(stat => stat.isSymbolicLink(), (error: NodeJS.ErrnoException | null) => {
+        if (error?.code === 'ENOENT') return false;
+        if (!hasRunningSession) warnGitLinkCheckFailed(physicalRepo, error?.code, deps);
+        return true;
+      });
+    if (untrustedGitLink && !hasRunningSession) {
+      return buildCandidate({ category: 'protected', sizeEst: null, protectedReason: 'check-unavailable', unchecked: !!demand });
+    }
+
     if (isProtected) {
       const sizeEst =
         targetKey !== undefined || skipAllDiskSize || skipProtectedDiskSize
@@ -1212,7 +1356,13 @@ async function inspectCleanupCandidates(
           : dirExists
             ? await estimateDisk(entry.physical, true)
             : { bytes: 0, approximate: false };
-      return buildCandidate({ category: 'protected', sizeEst, protectedReason });
+      return buildCandidate({
+        category: 'protected', sizeEst, protectedReason,
+        unchecked: !!demand && entry.unverifiable && !hasRunningSession && (keepSentinel || !hasActiveSession),
+      });
+    }
+    if (entry.unverifiable) {
+      return buildCandidate({ category: 'protected', sizeEst: null, protectedReason: 'check-unavailable', unchecked: !!demand });
     }
 
     if (!managed && (demand || skipCautionDetails || autoCleanupMinIdleDays !== undefined)) {
@@ -2160,17 +2310,23 @@ async function scanStorageOverview(
   const isGitUnavailable = createGitUnavailableCheck(limitedExec, GIT_READ_OPTS);
   for (const raw of mode.kind === 'ui' && mode.requestedRepo && !admittedRepos ? [mode.requestedRepo] : rawRepos) {
     if (uniqueRoots.length >= (mode.kind === 'ui' && mode.demand ? 1 : MAX_OVERVIEW_REPOS)) break;
-    if (mode.kind === 'ui' && mode.demand?.aborted) break;
+    if (requestSignal?.aborted) {
+      unavailableRoots += 1;
+      break;
+    }
     try {
-      const repoRoot = admittedRepos ? raw : await resolveMainRepoRoot(raw, limitedExec, realpathFn, { requireGitRepo: true, deps });
+      const repoRoot = admittedRepos ? raw : await resolveMainRepoRoot(raw, limitedExec, realpathFn, {
+        requireGitRepo: true, rejectUnverified: mode.kind === 'ui' && mode.requestedRepo !== undefined, signal: requestSignal, deps,
+      });
       if (!repoRoot) continue;
       const key = normalizePathKey(repoRoot);
       if (seenKeys.has(key)) continue;
       seenKeys.add(key);
       uniqueRoots.push(repoRoot);
     } catch (err) {
-      if (err instanceof RepoScanCoolingDown || isGitTimeoutError(err)) unavailableRoots += 1;
-      else if (await isGitUnavailable(err)) break;
+      unavailableRoots += 1;
+      logRepositoryCheckFailure(err);
+      if (await isGitUnavailable(err)) break;
     }
   }
 
@@ -2225,7 +2381,7 @@ async function scanStorageOverview(
   const perRepo = await mapBounded(
     uniqueRoots,
     repoConcurrency,
-    async (repoRoot): Promise<{ repo?: WorktreeRepoStorageOverview; unavailableCount: number } | null> => {
+    async (repoRoot): Promise<{ repo?: WorktreeRepoStorageOverview; unavailableCount: number }> => {
       try {
         const listing = admittedRepos
           ? await admittedRepos.listCandidates(repoRoot)
@@ -2237,7 +2393,7 @@ async function scanStorageOverview(
         const safeItems = listing.items.filter((i) => i.category === 'safe');
         const idleItems = listing.items.filter((i) => i.category !== 'protected' && !i.unchecked);
         const unavailableCount = listing.items.filter((i) => i.unchecked || i.protectedReason === 'check-unavailable').length
-          || Number(listing.nextCursor !== undefined);
+          || Number(listing.nextCursor !== undefined || (listing.items.length === 0 && requestSignal?.aborted === true));
         if (idleItems.length === 0 && !listing.candidateCount) return { unavailableCount };
         const activeCount = listing.items.filter((i) => i.category === 'protected' && !i.unchecked).length;
         return {
@@ -2255,19 +2411,19 @@ async function scanStorageOverview(
           },
         };
       } catch (error) {
-        if (error instanceof RepoScanCoolingDown || isGitTimeoutError(error)) return { unavailableCount: 1 };
-        return null;
+        logRepositoryCheckFailure(error);
+        return { unavailableCount: 1 };
       }
     },
   );
 
   const repos = perRepo
-    .flatMap(item => item?.repo ? [item.repo] : [])
+    .flatMap(item => item.repo ? [item.repo] : [])
     .sort((a, b) => b.totalIdleBytes - a.totalIdleBytes);
 
   const totalIdleBytes = repos.reduce((sum, r) => sum + r.totalIdleBytes, 0);
   const safeReclaimableBytes = repos.reduce((sum, r) => sum + r.safeReclaimableBytes, 0);
-  const unavailableCount = perRepo.reduce((sum, item) => sum + (item?.unavailableCount ?? 0), unavailableRoots);
+  const unavailableCount = perRepo.reduce((sum, item) => sum + item.unavailableCount, unavailableRoots);
 
   return {
     repos,

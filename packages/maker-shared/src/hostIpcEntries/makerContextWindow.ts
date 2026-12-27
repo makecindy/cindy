@@ -19,16 +19,20 @@ const RELATED_CONTEXT_TARGET_SCHEMA: HostIpcSchema = {
   },
 };
 
-const MODEL_CONTEXT_TARGET_PARAM: HostIpcSchema = {
+const modelContextTargetParam = (withAgentDeviceId: boolean): HostIpcSchema => ({
   type: 'object',
   properties: {
     agent: { type: 'string', enum: BUILTIN_AGENTS },
+    ...(withAgentDeviceId ? { agentDeviceId: { type: 'string', maxLength: 256, optional: true, nullable: true } } : {}),
     modelId: { type: 'string', nonBlank: true, maxLength: 256 },
     providerId: { type: 'string', nonBlank: true, maxLength: 256 },
     relatedTargets: { type: 'array', items: RELATED_CONTEXT_TARGET_SCHEMA, maxItems: 2, optional: true },
     sessionId: { type: 'string', maxLength: 200, optional: true, nullable: true },
   },
-};
+});
+
+const MODEL_CONTEXT_TARGET_PARAM: HostIpcSchema = modelContextTargetParam(false);
+const MODEL_CONTEXT_TARGET_PARAM_V2: HostIpcSchema = modelContextTargetParam(true);
 
 const MODEL_CONTEXT_LIMIT_VIEW_RESULT: HostIpcSchema = {
   type: 'object',
@@ -109,12 +113,30 @@ export const MAKER_CONTEXT_WINDOW_IPC: readonly HostIpcEntry[] = [
     result: MODEL_CONTEXT_LIMIT_VIEW_RESULT,
   },
   {
+    channel: 'maker:model-compaction:set:v2',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'write',
+    sender: 'trusted-app-renderer',
+    params: [MODEL_CONTEXT_TARGET_PARAM_V2, { type: 'number', integer: true, nullable: true }, OWNER_STAMP_PARAM],
+    result: MODEL_CONTEXT_LIMIT_VIEW_RESULT,
+  },
+  {
     channel: 'maker:model-context-limit:get',
     contractVersion: 1,
     audience: ['local'],
     access: 'read',
     sender: 'trusted-app-renderer',
     params: [MODEL_CONTEXT_TARGET_PARAM],
+    result: MODEL_CONTEXT_LIMIT_VIEW_RESULT,
+  },
+  {
+    channel: 'maker:model-context-limit:get:v2',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'read',
+    sender: 'trusted-app-renderer',
+    params: [MODEL_CONTEXT_TARGET_PARAM_V2],
     result: MODEL_CONTEXT_LIMIT_VIEW_RESULT,
   },
   {
@@ -127,12 +149,30 @@ export const MAKER_CONTEXT_WINDOW_IPC: readonly HostIpcEntry[] = [
     result: MODEL_CONTEXT_LIMIT_VIEW_RESULT,
   },
   {
+    channel: 'maker:model-context-limit:reset:v2',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'write',
+    sender: 'trusted-app-renderer',
+    params: [MODEL_CONTEXT_TARGET_PARAM_V2, OWNER_STAMP_PARAM],
+    result: MODEL_CONTEXT_LIMIT_VIEW_RESULT,
+  },
+  {
     channel: 'maker:model-context-limit:set',
     contractVersion: 1,
     audience: ['local'],
     access: 'write',
     sender: 'trusted-app-renderer',
     params: [MODEL_CONTEXT_TARGET_PARAM, { type: 'number', integer: true, nullable: true }, OWNER_STAMP_PARAM],
+    result: MODEL_CONTEXT_LIMIT_VIEW_RESULT,
+  },
+  {
+    channel: 'maker:model-context-limit:set:v2',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'write',
+    sender: 'trusted-app-renderer',
+    params: [MODEL_CONTEXT_TARGET_PARAM_V2, { type: 'number', integer: true, nullable: true }, OWNER_STAMP_PARAM],
     result: MODEL_CONTEXT_LIMIT_VIEW_RESULT,
   },
   {

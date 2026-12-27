@@ -68,6 +68,7 @@ import {
 import { buildRecentTrendRows, formatLocalDayKey } from './lib/skillUsageTrend';
 import { type SkillUsageVersionComparison, selectSkillUsageVersionComparison } from './lib/skillUsageViewModel';
 import { PublishDialog } from './PublishDialog';
+import { readFrontmatterString } from './versionUtils';
 import { ScanResultDialog } from './ScanResultDialog';
 import { useSkillhubIdentityPolicy } from './hooks/useSkillhubIdentityPolicy';
 import { useSkillhubTarget, useSkillhubBrowseApi } from './SkillhubTargetContext';
@@ -1712,7 +1713,11 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
   return (
     <SkillDetailPage>
       <SkillDetailHeader
-        title={(entry.frontmatter?.displayName as string) || (entry.frontmatter?.name as string) || entry.name}
+        title={
+          readFrontmatterString(entry.frontmatter?.displayName) ??
+          readFrontmatterString(entry.frontmatter?.name) ??
+          entry.name
+        }
         badges={<>
             {entry.builtIn && <OfficialSkillBadge />}
             <KindChip kind={entry.kind} />

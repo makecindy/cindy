@@ -997,4 +997,122 @@ describe('steady peer upstream disconnect single-probe short-circuit', () => {
     expect(oldListCalls).toBe(2);
     expect(fullTraffic('old')[PROJECT_ALIASES]).toBeGreaterThanOrEqual(1);
   });
+
+  it('short-circuits prolonged CINDY_APP_UPGRADING during bootstrap to single-probe subscribe without project-aliases or sessions fan-out and recovers in full', async () => {
+    rejectAllUpstream('old', APP_UPGRADING, APP_UPGRADING);
+    renderHook(() => useDeviceLinkRemoteProjects(true, 'sidebar'));
+    await advance(1_000);
+
+    expect(fullTraffic('old')).toEqual({
+      [SUBSCRIBE]: 2,
+      [SESSIONS_LIST]: 0,
+      [PROJECT_ALIASES]: 0,
+      [RECENT_WORKDIRS]: 0,
+      [SCHEDULE_INDEX]: 0,
+    });
+    expect(remoteProjectsStore.getBootstrapFailedDeviceIds().has('old')).toBe(true);
+    expect(connected()).toEqual(['healthy']);
+
+    const healthyBefore = fullTraffic('healthy');
+    await advance(10 * 60_000);
+    const duringOutage = fullTraffic('old');
+    expect(duringOutage[SUBSCRIBE]).toBeGreaterThanOrEqual(5);
+    expect(duringOutage[SUBSCRIBE]).toBeLessThanOrEqual(12);
+    expect(duringOutage[PROJECT_ALIASES]).toBe(0);
+    expect(duringOutage[SESSIONS_LIST]).toBe(0);
+    expect(duringOutage[RECENT_WORKDIRS]).toBe(0);
+    expect(duringOutage[SCHEDULE_INDEX]).toBe(0);
+    expect(fullTraffic('healthy')[PROJECT_ALIASES]).toBeGreaterThan(healthyBefore[PROJECT_ALIASES]);
+
+    rejections.clear();
+    act(() => listeners.onPeerLinkReopened({ deviceId: 'old' }));
+    await settle();
+    expect(connected()).toEqual(expect.arrayContaining(['old', 'healthy']));
+    expect(remoteProjectsStore.getBootstrapFailedDeviceIds().has('old')).toBe(false);
+    const recovered = fullTraffic('old');
+    expect(recovered[PROJECT_ALIASES]).toBeGreaterThanOrEqual(1);
+    expect(recovered[SESSIONS_LIST]).toBeGreaterThanOrEqual(1);
+    expect(recovered[RECENT_WORKDIRS]).toBeGreaterThanOrEqual(1);
+  });
+
+  it('transitions a connected peer to single-probe mode after prolonged CINDY_APP_UPGRADING exhausts inner retries and restores full sync once upgraded', async () => {
+    renderHook(() => useDeviceLinkRemoteProjects(true, 'sidebar'));
+    await settle();
+    expect(connected()).toEqual(expect.arrayContaining(['old', 'healthy']));
+
+    rejectAllUpstream('old', APP_UPGRADING, APP_UPGRADING);
+    await advance(80_000);
+    const afterTransition = fullTraffic('old');
+
+    await advance(8 * 60_000);
+    const duringProlonged = fullTraffic('old');
+    expect(duringProlonged[SUBSCRIBE] - afterTransition[SUBSCRIBE]).toBeGreaterThanOrEqual(3);
+    expect(duringProlonged[SUBSCRIBE] - afterTransition[SUBSCRIBE]).toBeLessThanOrEqual(10);
+    expect(duringProlonged[PROJECT_ALIASES]).toBe(afterTransition[PROJECT_ALIASES]);
+    expect(duringProlonged[SESSIONS_LIST]).toBe(afterTransition[SESSIONS_LIST]);
+    expect(duringProlonged[RECENT_WORKDIRS]).toBe(afterTransition[RECENT_WORKDIRS]);
+    expect(duringProlonged[SCHEDULE_INDEX]).toBe(afterTransition[SCHEDULE_INDEX]);
+
+    rejections.clear();
+    await advance(130_000);
+    const recovered = fullTraffic('old');
+    expect(recovered[PROJECT_ALIASES]).toBeGreaterThan(duringProlonged[PROJECT_ALIASES]);
+    expect(recovered[SESSIONS_LIST]).toBeGreaterThan(duringProlonged[SESSIONS_LIST]);
+    expect(recovered[RECENT_WORKDIRS]).toBeGreaterThan(duringProlonged[RECENT_WORKDIRS]);
+    expect(recovered[SCHEDULE_INDEX]).toBeGreaterThan(duringProlonged[SCHEDULE_INDEX]);
+  });
+
+  it.each([
+    ['low jitter', 0],
+    ['high jitter', 1],
+  ] as const)(
+    'immediately clears CINDY_APP_UPGRADING single-probe state on onPeerLinkReopened for both connected and unconnected peers, and recovers within 30s without reopen (%s)',
+    async (_label, randomValue) => {
+      const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(randomValue);
+      try {
+        rejectAllUpstream('old', APP_UPGRADING, APP_UPGRADING);
+        renderHook(() => useDeviceLinkRemoteProjects(true, 'sidebar'));
+        await advance(1_000);
+        expect(connected()).toEqual(['healthy']);
+        expect(remoteProjectsStore.getBootstrapFailedDeviceIds().has('old')).toBe(true);
+
+        await advance(8_000);
+        rejections.clear();
+        act(() => listeners.onPeerLinkReopened({ deviceId: 'old' }));
+        await settle();
+        expect(connected()).toEqual(expect.arrayContaining(['old', 'healthy']));
+        expect(remoteProjectsStore.getBootstrapFailedDeviceIds().has('old')).toBe(false);
+
+        rejectAllUpstream('old', APP_UPGRADING, APP_UPGRADING);
+        await advance(80_000);
+        const beforeReopen = fullTraffic('old');
+
+        await advance(5_000);
+        rejections.clear();
+        act(() => listeners.onPeerLinkReopened({ deviceId: 'old' }));
+        await settle();
+        const afterImmediateReopen = fullTraffic('old');
+        expect(afterImmediateReopen[SUBSCRIBE]).toBeGreaterThan(beforeReopen[SUBSCRIBE]);
+        expect(afterImmediateReopen[PROJECT_ALIASES]).toBeGreaterThan(beforeReopen[PROJECT_ALIASES]);
+        expect(afterImmediateReopen[SESSIONS_LIST]).toBeGreaterThan(beforeReopen[SESSIONS_LIST]);
+        expect(afterImmediateReopen[RECENT_WORKDIRS]).toBeGreaterThan(beforeReopen[RECENT_WORKDIRS]);
+
+        rejectAllUpstream('old', APP_UPGRADING, APP_UPGRADING);
+        await advance(65_000);
+        const beforeFallbackRecovery = fullTraffic('old');
+        await advance(12_000);
+        rejections.clear();
+        await advance(20_000);
+        if (randomValue === 1) {
+          expect(fullTraffic('old')[PROJECT_ALIASES]).toBe(beforeFallbackRecovery[PROJECT_ALIASES]);
+          await advance(15_000);
+        }
+        const afterFallbackRecovery = fullTraffic('old');
+        expect(afterFallbackRecovery[PROJECT_ALIASES]).toBeGreaterThan(beforeFallbackRecovery[PROJECT_ALIASES]);
+        expect(afterFallbackRecovery[SESSIONS_LIST]).toBeGreaterThan(beforeFallbackRecovery[SESSIONS_LIST]);
+      } finally {
+        randomSpy.mockRestore();
+      }
+    },
+  );
 });

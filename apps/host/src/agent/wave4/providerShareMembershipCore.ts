@@ -200,5 +200,6 @@ export function createShareMembership(input: {
     reconcilePending = false;
   }
 
-  return { events, settle, retryDirectCleanup, drain, ready: () => !failed && !reconcilePending && !!usage };
+  const ready = () => !failed && !reconcilePending && !!usage;
+  return { events, settle, retryDirectCleanup, drain, ready, usage: () => (ready() ? usage ?? null : null) };
 }

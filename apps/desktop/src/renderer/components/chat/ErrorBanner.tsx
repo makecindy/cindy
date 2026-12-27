@@ -27,7 +27,14 @@ import { useProviders } from '@/hooks/useProviders';
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { providerDisplayNameById } from '@/lib/providerDisplayName';
-import { isCodexResumeNotReadyProjectionError } from '@cindy/maker-shared/agent-input-projection';
+import {
+  isCodexResumeNotReadyProjectionError,
+  isWorkdirMissingProjectionError,
+} from '@cindy/maker-shared/agent-input-projection';
+import {
+  isRequestBodyTooLargeAfterRecovery,
+  isRequestBodyTooLargeErrorMessage,
+} from '@cindy/maker-shared/context-overflow-error';
 import {
   canOfferCodexHistoryRecovery,
   ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON,
@@ -56,7 +63,7 @@ import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
 import { Spinner } from '@/components/ui/spinner';
 import { extractIpcError } from '@/utils/ipcError';
-import { safeAttachmentDisplayName } from '../../../shared/attachmentSafety';
+import { parseAttachmentSourceUnavailable } from '../../../shared/attachmentSafety';
 import { buildCodexSyncWarning } from '@/utils/codexAuthSync';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { useCodexRuntimeRoute } from '@/hooks/useCodexRuntimeRoute';
@@ -101,6 +108,8 @@ interface ErrorBannerProps {
   modelSwitchedSinceRefusal?: boolean;
   onChooseComputer?: () => void;
   error: string;
+  savedInterruptedReply?: boolean;
+  retryAsContinuation?: boolean;
   errorReason?: string | null;
   actionRequired?: AcpActionRequiredDetails;
   reconnectHandoff?: ReconnectHandoff;
@@ -113,6 +122,7 @@ interface ErrorBannerProps {
   inputNotDispatched?: boolean;
   failedLocalCodexProviderId?: string;
   onContinueAfterError?: () => Promise<void>;
+  onCompactAndRecover?: () => Promise<void> | void;
   onCancel?: () => void;
   dismissOnEscape?: boolean;
   onSilentStopContinue?: () => void;
@@ -160,6 +170,8 @@ export function ErrorBanner({
   modelSwitchedSinceRefusal = false,
   onChooseComputer,
   error,
+  savedInterruptedReply,
+  retryAsContinuation,
   errorReason,
   actionRequired,
   reconnectHandoff,
@@ -172,6 +184,7 @@ export function ErrorBanner({
   inputNotDispatched = false,
   failedLocalCodexProviderId,
   onContinueAfterError,
+  onCompactAndRecover,
   onCancel,
   dismissOnEscape = false,
   onSilentStopContinue,
@@ -254,6 +267,7 @@ export function ErrorBanner({
   const isProviderSafetyRefusal =
     errorReason === PROVIDER_SAFETY_REFUSAL_REASON ||
     isProviderSafetyRefusalError(error, errorReason);
+  const isWorkdirMissing = isWorkdirMissingProjectionError(error);
   const isCredentialSwitchBusy = error.startsWith('CREDENTIAL_SWITCH_BUSY:');
   const isAccountBoundaryPending =
     /Ghost skill projection (?:is not stable|is quarantined)|projection boundary lock is busy/.test(
@@ -280,18 +294,31 @@ export function ErrorBanner({
   });
   const isOversizedHistoryError =
     agentKind === 'codex' && errorReason === 'codex_history_oversized';
+  const isLocalCompanionPi =
+    sessionSource === 'bot' && agentKind === 'pi' && !isAnyRemoteSession && !agentDeviceId;
+  const isCompanionRequestTooLarge =
+    isLocalCompanionPi && isRequestBodyTooLargeErrorMessage(error);
+  const isCompanionRequestStillTooLarge =
+    isCompanionRequestTooLarge && isRequestBodyTooLargeAfterRecovery(error);
+  const showCompactAndRecover =
+    isCompanionRequestTooLarge && Boolean(onCompactAndRecover) && !isRecoverable;
   const isSshRemoteSession = Boolean(remoteHostId);
   const isAcpUsageLimit = errorReason === 'acp-usage-limit';
   const normalizedProviderId = providerId?.trim() || null;
   const explicitErrorSourceProviderId = errorSourceProviderId?.trim() || null;
   const authProviderId = explicitErrorSourceProviderId || normalizedProviderId;
   const geminiLimit = isProviderSafetyRefusal ? null : parseGeminiInputRateLimit(error);
+  const remoteErrorCode = parseAgentErrorCode(error)?.code;
   const isQuotaExhausted =
     !isProviderSafetyRefusal && !isAcpUsageLimit && geminiLimit === null && isQuotaExhaustedErrorMessage(error);
   const isGatewayQuotaExhausted =
     (errorSourceProviderId?.trim() || null) === 'xd' &&
     Boolean(onViewBalance) &&
-    isQuotaExhausted;
+    isQuotaExhausted &&
+    remoteErrorCode !== 'REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED' &&
+    remoteErrorCode !== 'REMOTE_AGENT_GROUP_USAGE_LIMIT' &&
+    !isMemberBudgetPaused(error) &&
+    !isMemberTokenLimitPaused(error);
   const { providers: errorProviders, refetch: refreshErrorProviders } = useProviders();
   const selectedOpenAiAccount = errorProviders.find((provider) => provider.id === authProviderId);
   const independentOpenAiAccount = selectedOpenAiAccount?.auth.native === 'codex';
@@ -369,6 +396,8 @@ export function ErrorBanner({
   const isStreamInterrupted =
     !isProviderSafetyRefusal && isStreamInterruptedErrorMessage(error, errorReason);
   const upstreamStatusError = !isProviderSafetyRefusal ? parseUpstreamStatusError(error) : null;
+  const showSavedInterruptedReply = savedInterruptedReply && !isRecoverable && !isProviderSafetyRefusal;
+  const continueSavedReply = showSavedInterruptedReply && retryAsContinuation;
   const errorReasonI18nKey = resolveErrorReasonI18nKey(errorReason, error);
   const piRetryHistoryKey =
     errorReasonI18nKey === 'chat.errorBanner.piRetryHistoryUnavailable'
@@ -388,10 +417,9 @@ export function ErrorBanner({
           ? t(errorReasonI18nKey)
           : undefined;
   const ipcRefusal = extractIpcError(new Error(error));
-  const isAttachmentSourceUnavailable = ipcRefusal?.code === 'ATTACHMENT_SOURCE_UNAVAILABLE';
-  const unavailableAttachmentName = isAttachmentSourceUnavailable
-    ? safeAttachmentDisplayName(ipcRefusal.message)
-    : undefined;
+  const attachmentSourceUnavailable = parseAttachmentSourceUnavailable(ipcRefusal);
+  const isAttachmentSourceUnavailable = attachmentSourceUnavailable !== null;
+  const unavailableAttachmentName = attachmentSourceUnavailable?.name;
   const windowRefused = ipcRefusal?.code === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN';
   const usageUnknown = ipcRefusal?.code === 'MODEL_CONTEXT_USAGE_UNKNOWN';
   const companionModelRequired = ipcRefusal?.code === 'PRECONDITION_FAILED'
@@ -403,7 +431,6 @@ export function ErrorBanner({
   const reselectRequired = windowRefused || companionModelRequired || byokBindingRemoved || turnPolicyUnsupported;
   const reselectModel = reselectRequired || usageUnknown || acpModelNotOffered ? onReselectFailedModel : undefined;
   const preconditionMessage = ipcRefusal?.code === 'PRECONDITION_FAILED' ? ipcRefusal.message : undefined;
-  const remoteErrorCode = parseAgentErrorCode(error)?.code;
   const isRemoteResumeRejected = isRemoteAgentResumeRejectedError(error);
   const isAttachmentAccessDenied = remoteErrorCode === 'DEVICE_LINK_MEDIA_ACCESS_DENIED';
   const remoteErrorKey = (isRemoteResumeRejected ? 'chat.remoteError.REMOTE_AGENT_RESUME_UNAVAILABLE' : null)
@@ -478,6 +505,7 @@ export function ErrorBanner({
     isCodexThreadStale ||
     showInvalidEncryptedContentRecovery ||
     isOversizedHistoryError ||
+    isCompanionRequestTooLarge ||
     (isCodexRemoteAuthMissing && !syncedSinceError) ||
     openAiReconnectRequired ||
     (isCodexLocalOAuthAuthMissing && !independentOpenAiAccount && !openAiConnectionRecoveredSinceError);
@@ -550,6 +578,21 @@ export function ErrorBanner({
     }
   };
   const [copying, setCopying] = useState(false);
+  const compactRecoverInFlight = useRef(false);
+  const [recoveringCompact, setRecoveringCompact] = useState(false);
+  const handleCompactAndRecover = async () => {
+    if (!onCompactAndRecover || compactRecoverInFlight.current) return;
+    compactRecoverInFlight.current = true;
+    setRecoveringCompact(true);
+    try {
+      await onCompactAndRecover();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      compactRecoverInFlight.current = false;
+      setRecoveringCompact(false);
+    }
+  };
   const handleContinueInCopy = async () => {
     if (!onContinueInCopy || copying) return;
     setCopying(true);
@@ -601,6 +644,9 @@ export function ErrorBanner({
     displayError = unavailableAttachmentName
       ? t('chat.errorBanner.attachmentSourceUnavailableNamed', { name: unavailableAttachmentName })
       : t('chat.errorBanner.attachmentSourceUnavailable');
+  } else if (isWorkdirMissing) {
+    displayError = t('chat.errorBanner.workdirMissing');
+    hasSpecialGuidance = false;
   } else if (acpModelNotOffered) {
     displayError = t('chat.errorBanner.acpModelNotOffered');
     showQueuedSendRecovery = canRetryQueueHead;
@@ -614,6 +660,12 @@ export function ErrorBanner({
     hasSpecialGuidance = false;
   } else if (piCloudContextRecovery) {
     displayError = piCloudContextRecovery;
+  } else if (isCompanionRequestStillTooLarge) {
+    displayError = t('chat.errorBanner.requestStillTooLarge');
+    hasSpecialGuidance = false;
+  } else if (isCompanionRequestTooLarge) {
+    displayError = t('chat.errorBanner.companionRequestTooLarge');
+    hasSpecialGuidance = false;
   } else if (isProviderSafetyRefusal) {
     displayError = localizeSafetyRefusal(t, error, externalProviderName);
     explain = buildChatErrorExplain('providerSafetyRefusal', t, { providerName: externalProviderName });
@@ -765,6 +817,8 @@ export function ErrorBanner({
         )
       : t(retryAction ? 'chat.errorBanner.overloadBusy' : 'chat.errorBanner.overloadBusyNoRetry');
     explain = buildChatErrorExplain('overload', t, { providerName: externalProviderName });
+  } else if (showSavedInterruptedReply) {
+    displayError = t('chat.errorBanner.streamInterruptedSavedReply');
   } else if (isStreamInterrupted) {
     displayError = externalProviderName
       ? t(
@@ -858,6 +912,7 @@ export function ErrorBanner({
     isNetworkishError ||
     isOverloadError ||
     isStreamInterrupted ||
+    showSavedInterruptedReply ||
     showUnwrappedRaw ||
     isCodexUsageLimitError ||
     Boolean(usageLimitResumeAt) ||
@@ -874,6 +929,7 @@ export function ErrorBanner({
     isCodexSharedAuthLinkUnavailable ||
     showInvalidEncryptedContentRecovery ||
     isOversizedHistoryError ||
+    isCompanionRequestTooLarge ||
     isCodexRemoteAuthMissing ||
     isOpenAiConnectionExpired ||
     isCodexLocalOAuthAuthMissing ||
@@ -1030,6 +1086,12 @@ export function ErrorBanner({
           ? t('chat.errorBanner.attachmentSourceUnavailableRecovery')
           : isAttachmentAccessDenied
           ? t('chat.errorBanner.attachmentAccessDeniedRecovery')
+          : isWorkdirMissing
+            ? t(
+                canRetryQueueHead
+                  ? 'chat.errorBanner.workdirMissingQueuedRecovery'
+                  : 'chat.errorBanner.workdirMissingRecovery',
+              )
           : isCodexFallbackMetadataStale
             ? t('chat.errorBanner.codexFallbackMetadataStaleRecovery')
             : showQueuedSendRecovery
@@ -1245,6 +1307,20 @@ export function ErrorBanner({
               {t('chat.errorBanner.switchModelAndRetry')}
             </Button>
           )}
+          {showCompactAndRecover && (
+            <Button
+              size="sm"
+              compact
+              type="button"
+              disabled={forkStripEncryptedRunning || retrying || switchingRecoverySource}
+              loading={recoveringCompact}
+              onClick={() => void handleCompactAndRecover()}
+              title={t('chat.errorBanner.compactAndRecoverCompanionTitle')}
+            >
+              <RefreshCw size={12} />
+              {t('chat.errorBanner.compactAndRecoverCompanion')}
+            </Button>
+          )}
           {retryAction && (
             <Button
               size="sm"
@@ -1252,10 +1328,11 @@ export function ErrorBanner({
               disabled={forkStripEncryptedRunning || switchingRecoverySource}
               loading={retrying}
               onClick={() => void handleRetry()}
-              title={t(isReconnectStalled ? 'chat.errorBanner.silentStopContinueTitle' : 'chat.errorBanner.retryTitle')}
+              title={t((isReconnectStalled || continueSavedReply) ? 'chat.errorBanner.silentStopContinueTitle' : 'chat.errorBanner.retryTitle')}
             >
-              {isReconnectStalled ? <Play size={12} /> : <RotateCcw size={12} />}
-              {t(isReconnectStalled ? 'chat.errorBanner.silentStopContinueTitle' : 'chat.errorBanner.retry')}
+              {isReconnectStalled || continueSavedReply ? <Play size={12} /> : <RotateCcw size={12} />}
+              {t(isReconnectStalled ? 'chat.errorBanner.silentStopContinueTitle'
+                : continueSavedReply ? 'chat.interruptedBanner.continueAction' : 'chat.errorBanner.retry')}
             </Button>
           )}
           {isSessionOwnerRefused && onContinueInCopy && (

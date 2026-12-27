@@ -9,6 +9,7 @@ import {
   giftCardFaceName,
   projectGiftCardPreview,
   projectGiftCardRedemption,
+  shareableProviders,
 } from './protocol.generated';
 
 const VOICE_DICT_MUTATE = 'device-link:voice:dictionary:mutate';
@@ -250,13 +251,10 @@ export class SettingsService {
   async listShareableProviders(deviceId) {
     const raw = await this.invokePeer(deviceId, 'maker:provider:list', []);
     const list = Array.isArray(raw) ? raw : (Array.isArray(raw?.providers) ? raw.providers : []);
-    return list
-      .filter(p => p && typeof p.id === 'string' && p.id)
+    return shareableProviders(list.filter(p => p && typeof p.id === 'string' && p.id))
       .map(p => ({
         id: String(p.id),
-        name: String(p.name || p.label || p.id),
-        kind: String(p.kind || p.type || ''),
-        enabled: p.enabled !== false,
+        name: String(p.name || p.id),
       }));
   }
 

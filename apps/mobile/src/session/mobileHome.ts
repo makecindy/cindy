@@ -15,13 +15,26 @@ import {
   type MobileHomeOptions,
   type MobileHomePresentation,
 } from '@cindy/maker-shared/mobile-home';
+import { timedHomeBuild } from '@/debug/jankMetrics';
 
 export * from '@cindy/maker-shared/mobile-home';
+
+function createProjectDeviceNamer(): (deviceId: string, name: string) => string {
+  const names = new Map<string, Map<string, string>>();
+  return (deviceId, name) => {
+    const namesForDevice = names.get(deviceId) ?? new Map<string, string>();
+    names.set(deviceId, namesForDevice);
+    const displayName = namesForDevice.get(name) ?? deviceDisplayName(deviceId, name);
+    namesForDevice.set(name, displayName);
+    return displayName;
+  };
+}
 
 function localizedProjectLabels(
   project: Pick<MobileHomePresentation['projects'][number], 'deviceId' | 'deviceName' | 'workingDir' | 'kind' | 'title'>
     & { sessions: readonly { session: MobileHomeSessionLike }[] },
   options: MobileHomeFilterOptions,
+  nameDevice: (deviceId: string, name: string) => string,
 ) {
   const sourceDeviceName = (project.sessions[0]?.session as MobileHomeSessionLike | undefined)?.deviceLinkDeviceName
     ?? (project.deviceId
@@ -29,7 +42,7 @@ function localizedProjectLabels(
       : undefined);
   const deviceName = sourceDeviceName == null
     ? i18n.t('devices.presentation.home.unknownComputer')
-    : deviceDisplayName(project.deviceId ?? '', project.deviceName);
+    : nameDevice(project.deviceId ?? '', project.deviceName);
   const workingDir = project.workingDir;
   return {
     deviceName,
@@ -42,20 +55,21 @@ function localizedProjectLabels(
   };
 }
 
-export function buildMobileHomeFilterIndex(options: MobileHomeFilterOptions) {
+export const buildMobileHomeFilterIndex = timedHomeBuild((options: MobileHomeFilterOptions) => {
   const selectedDeviceId = options.selectedDeviceId && isSharedTaskPeer(options.selectedDeviceId)
     ? null : options.selectedDeviceId;
   const index = buildSharedFilterIndex({ ...options, selectedDeviceId });
+  const nameDevice = createProjectDeviceNamer();
   return {
     ...index,
     projects: index.projects.map(project => ({
       key: project.key, sessionCount: project.sessionCount, workingDir: project.workingDir,
-      ...localizedProjectLabels(project, options),
+      ...localizedProjectLabels(project, options, nameDevice),
     })),
   };
-}
+});
 
-export function buildMobileHomePresentation(options: MobileHomeOptions): MobileHomePresentation {
+export const buildMobileHomePresentation = timedHomeBuild((options: MobileHomeOptions): MobileHomePresentation => {
   const now = options.now ?? Date.now();
   const translate = createSessionListTranslator();
   const selectedDeviceId = options.selectedDeviceId && isSharedTaskPeer(options.selectedDeviceId)
@@ -80,6 +94,7 @@ export function buildMobileHomePresentation(options: MobileHomeOptions): MobileH
     ? deviceFilters.find((item) => item.id === base.primaryDevice?.id) ?? null
     : null;
   const empty = localizedHomeEmpty(base.emptyKind, base.emptyNoDevice);
+  const nameDevice = createProjectDeviceNamer();
   return {
     ...base,
     chats: base.chats.map((item) => localizeRemoteSessionListItem(item, now, translate)),
@@ -91,12 +106,12 @@ export function buildMobileHomePresentation(options: MobileHomeOptions): MobileH
     projects: base.projects.map((project) => {
       return {
         ...project,
-        ...localizedProjectLabels(project, options),
+        ...localizedProjectLabels(project, options, nameDevice),
         sessions: project.sessions.map((item) => localizeRemoteSessionListItem(item, now, translate)),
       };
     }),
   };
-}
+});
 
 function localizedHomeEmpty(
   kind: MobileHomePresentation['emptyKind'],

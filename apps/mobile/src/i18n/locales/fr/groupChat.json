@@ -6,15 +6,14 @@
     "loading": "Chargement…",
     "conflict": "La visibilité du groupe a changé. Réessayez."
   },
-  "assistant": {
-    "actingFor": "{{name}} · pour {{person}}"
-  },
   "progress": {
     "stop": "Arrêter",
     "stopMine": "Arrêter les miennes",
     "stopAll": "Tout arrêter",
     "stopAllHint": "Inclut les demandes des autres participants",
-    "step": "Étape {{step}}/{{total}}"
+    "step": "Étape {{step}}/{{total}}",
+    "replyTo": "Réponse à {{person}}",
+    "replyingTo": "Répond à {{person}}"
   },
   "newMessagesBoundary": "NOUVEAU",
   "title": "Conversations de groupe",
@@ -692,6 +691,9 @@
     "edit": "Modifier",
     "add": "Ajouter",
     "aboutEmpty": "Ajoutez un sujet et une description pour que les nouveaux membres comprennent l’objectif de ce groupe.",
+    "info": "Informations du groupe",
+    "infoEmpty": "Vous pouvez modifier le nom, le sujet et la description du groupe.",
+    "infoTopicHint": "Affiché en premier dans la section Informations du groupe",
     "me": "Vous dans ce groupe",
     "myProfile": "Mon profil dans ce groupe",
     "maskHint": "Votre ami répond lorsque quelqu’un vous @mentionne",

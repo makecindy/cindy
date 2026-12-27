@@ -159,6 +159,19 @@ describe('buildWireMessageSourceNote', () => {
     expect(oneWay).not.toContain('send_to_session');
   });
 
+  it('keeps a cross-device group source in this task without blaming device control', () => {
+    const group = buildWireMessageSourceNote({ origin: {
+      kind: 'session', senderSessionId: 'studio::group-1', senderSessionTitle: 'Group', groupReplyUnavailable: true,
+    } }, { sendToSession: { agentKind: 'claude-code', supportsRemote: true } });
+    expect(group).toContain('把结果留在当前任务里');
+    expect(group).not.toContain('send_to_session');
+    expect(group).not.toContain('没有允许其他电脑控制它');
+    const ordinary = buildWireMessageSourceNote({ origin: {
+      kind: 'session', senderSessionId: 'studio::s-1', senderSessionTitle: 'Remote',
+    } }, { sendToSession: { agentKind: 'claude-code', supportsRemote: true } });
+    expect(ordinary).toContain('target_session_id="studio::s-1"');
+  });
+
   it('adds nothing for local input or sources that already carry their own notes', () => {
     expect(buildWireMessageSourceNote(undefined)).toBeNull();
     expect(buildWireMessageSourceNote({})).toBeNull();

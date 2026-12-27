@@ -9,7 +9,7 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { buildRegistry, type Catalog, type CatalogModel, type Provider } from '@cindy/model-providers';
 import { acquireHostAdmission } from '../../../../packages/maker-core/src/handover-gate.js';
-import { commitVolatileAppSession, LOCAL_DATA_OWNER_ID } from '../../../desktop/src/main/appSessionState.js';
+import { activeOwnerScopeKey, commitVolatileAppSession, LOCAL_DATA_OWNER_ID, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { writeTestCindyPackage } from '../../../desktop/src/main/cindy-brain/__tests__/cindyPackageFixture.js';
 import { GhostCardActionDispatcher } from '../../../desktop/src/main/cindy-brain/cardActionDispatch.js';
 import { CardActionPendingTracker } from '../../../desktop/src/main/cindy-brain/cardActionPending.js';
@@ -29,6 +29,7 @@ import { setSessionOpeningModelAdmission } from '../../../desktop/src/main/local
 import { OwnerSessionStorage } from '../../../desktop/src/main/localDb/sessionStorageAdapter.js';
 import { configureSqliteVecExtPath, loadSqliteVec } from '../../../desktop/src/main/localDb/sqliteVecLoader.js';
 import { getActiveCatalog, setActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.js';
+import { setNewMakerDraftCache } from '../../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { ghostInstallApprovalToken, type GhostPipeEventPush } from '../../../desktop/src/shared/ghost.js';
 import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
@@ -36,6 +37,7 @@ import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createHostSessionReader } from '../agent/companion-assembly.js';
 import { createInputQueue } from '../agent/input-queue.mjs';
 import { createHostSessionHandoff } from '../agent/session-handoff.js';
+import { getHostNewMakerDefaultsByVendor } from '../agent/remote-draft-preferences.js';
 import type { CardDeliveryPorts } from '../agent/wave4/plugin43/cardDelivery.js';
 import { bindPluginTaskCreation } from '../assembly/plugin-task-creation.js';
 import { createHostAttachments } from '../attachments.js';
@@ -87,7 +89,7 @@ async function migratedDb(file: string) {
   return db;
 }
 
-async function setup(t: TestContext) {
+async function setup(t: TestContext, options: { showTaskPreferences?: false } = {}) {
   const cleanup = lifoCleanup(t);
   const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-plugin-agent-')));
   cleanup.after(() => fs.rm(profile, { recursive: true, force: true }));
@@ -111,6 +113,7 @@ async function setup(t: TestContext) {
     const file = await writeTestCindyPackage(path.join(profile, version + '.cindy'), {
       schemaVersion: 3, minCindyVersion: '0.1.61', id: 'agent-cards', name: 'Agent Cards', kind: 'chip', version,
       entry: 'main.js', card: {}, agent: { background: true, errand: true },
+      ...(options.showTaskPreferences === false ? { showTaskPreferences: false } : {}),
       tools: [{ name: 'echo', description: 'Echo', parameters: { type: 'object' } }],
     }, { 'main.js': '' });
     const result = expectedInstalledApproval
@@ -635,6 +638,27 @@ test('an errand whose saved model left the catalog is refused instead of using a
   assert.equal(readGhostErrandSessionId(f.id), null);
   assert.deepEqual(f.created, []);
   assert.deepEqual(f.sends, []);
+});
+
+test('an errand ignores an unmigrated legacy pin when showTaskPreferences is false', async t => {
+  const f = await setup(t, { showTaskPreferences: false });
+  await getHostNewMakerDefaultsByVendor();
+  t.after(() => setNewMakerDraftCache({ lastByVendor: {}, fastModeByModel: {}, effortByModel: {} }, activeOwnerScopeKey()));
+  setNewMakerDraftCache({
+    lastByVendor: {}, fastModeByModel: {}, effortByModel: {},
+    selectedRoute: { harness: 'claude', model: route.model, providerId: route.providerId, effort: route.effort, fastMode: false },
+  }, activeOwnerScopeKey());
+  const cindyPath = ownerScopedUserDataPath('ghost-cindy-prefs.json');
+  const legacyJson = JSON.stringify({ overrides: { [f.id]: { 'text.oneshot': 'cat:xd:claude-code:claude-retired' } } });
+  await fs.mkdir(path.dirname(cindyPath), { recursive: true });
+  await fs.writeFile(cindyPath, legacyJson);
+  await f.click(await f.task());
+  const run = f.send({ type: 'agent-errand-request', kind: 'run', task: 'Use default model', mode: 'wait' });
+  const errandSession = await f.started(1);
+  finish(f.live(errandSession)!, 'Opted out reply');
+  const result = await run as { ok: boolean; status?: string; model?: string; text?: string };
+  assert.deepEqual([result.ok, result.status, result.model, result.text], [true, 'done', route.model, 'Opted out reply']);
+  assert.equal(await fs.readFile(cindyPath, 'utf8'), legacyJson);
 });
 
 for (const column of ['agent_device_id', 'remote_host_id']) {

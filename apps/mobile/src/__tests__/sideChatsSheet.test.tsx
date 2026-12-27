@@ -88,6 +88,8 @@ const headerBindings = {
   compactSessionHeaderNotice: () => null, useDoubleTap: () => undefined,
   useSystemNavigationBack: () => false, ScreenBackButton: () => null,
   SystemNavigationBack: () => null, SessionHeaderNativeBack: () => null,
+  SessionSidebarToggleButton: ({ collapsed, onPress, testID }: any) =>
+    <button data-testid={testID} data-collapsed={String(collapsed)} onClick={onPress} />,
   SessionHeaderNativeTitle: nativeTitle, SessionHeaderNativeActions: nativeActions,
   SessionStackHeader: (props: unknown) => { nativeTitle(props); return nativeActions(props); },
   TaskTagDots: () => null, QuietSyncIndicator: () => null,
@@ -332,7 +334,7 @@ describe('side chat picker', () => {
         expect(onSelect).toHaveBeenCalledExactlyOnceWith(draft);
       } else {
         expect(draftEntry).toBeNull();
-        expect(host.querySelector<HTMLButtonElement>('[data-testid="session.sideChat.create"]')?.disabled).toBe(true);
+        expect(host.querySelector('[data-testid="session.sideChat.create"]')).toBeNull();
         expect(readPending).not.toHaveBeenCalled();
       }
       expect(maker.listSideChats).toHaveBeenCalledTimes(remoteAvailable ? 1 : 0);
@@ -414,6 +416,26 @@ describe('side chat picker', () => {
       expect(onClose).not.toHaveBeenCalled();
       expect(host.querySelector('[data-testid="session.sideChat.open.child"]')).toBeNull();
       expect(host.querySelector('[data-testid="session.sideChat.open.child-2"]')).not.toBeNull();
+    } finally { act(() => root.unmount()); }
+  });
+
+  it('lists only follow-ups to switch to when opened inside a side chat', async () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const maker = {
+      listSideChats: vi.fn(async () => [child]),
+      getSession: vi.fn(async (id: string) => id === main.id ? main : child),
+    };
+    const host = document.createElement('div'), root = createRoot(host);
+    const render = async (session: typeof main) => act(async () => root.render(
+      <Picker key={session.id} visible session={session} maker={maker} onClose={() => {}} onSelect={() => {}} onCreate={async () => null} />,
+    ));
+    const actionIds = () => [...host.querySelectorAll('[data-testid^="session.sideChat."]')]
+      .map(node => node.getAttribute('data-testid')).filter(id => id !== 'session.sideChat.sheet');
+    try {
+      await render(child);
+      expect(actionIds()).toEqual(['session.sideChat.open.child']);
+      await render(main);
+      expect(actionIds()).toEqual(['session.sideChat.create', 'session.sideChat.open.child']);
     } finally { act(() => root.unmount()); }
   });
 
@@ -842,6 +864,20 @@ describe('side chat summary count', () => {
       listSideChats.mockResolvedValue([]);
       await ui.render({ refreshKey: 'picker-closed' }); expect(ui.count()).toBe(0);
     } finally { ui.close(); }
+  });
+
+  it('prepares unseen rows in the background so entering needs no extra wait', async () => {
+    const previousOwner = getMobileAuthOwner().accountKey;
+    setMobileAuthOwner('prefetch-user');
+    const getSession = vi.fn(async () => child as unknown as RemoteSession);
+    const ui = mount({ listSideChats: vi.fn(async () => [{ id: 'child' }]), getSession });
+    try {
+      await ui.render();
+      expect(getSession).toHaveBeenCalledExactlyOnceWith('child');
+      expect(getCachedSideChats('device', 'main')?.rows.map(row => row.id)).toEqual(['child']);
+      await ui.render({ refreshKey: 'again' });
+      expect(getSession).toHaveBeenCalledOnce(); expect(ui.count()).toBe(1);
+    } finally { ui.close(); sideChatsCache.clear(); setMobileAuthOwner(previousOwner); }
   });
 
   it('updates on child membership changes, but does not query on unrelated store notifications', async () => {

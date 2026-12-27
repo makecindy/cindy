@@ -21,6 +21,7 @@ import type { ChatReaction } from '@cindy/maker-shared/optimistic-reactions';
 import { useNativeSheetPresentation } from './nativeModalPresentation';
 import { CompanionSheet } from './CompanionSheet';
 import { MarkdownSelectableText } from './MarkdownSelectableText';
+import { SelectionQuoteContext } from './selectionQuote';
 import { copyMessageText, type CopyMessageStatus } from './messageActions';
 import { useLiquidGlassAvailable } from './useLiquidGlassAvailable';
 
@@ -294,7 +295,7 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
   reactions: readonly ChatReaction[] | undefined;
   onReact(messageId: string, emoji: string, nextPresent: boolean): void;
   onOpenEmojiPicker(messageId: string): void;
-  onSelectText(text: string): void;
+  onSelectText(text: string, authorName: string): void;
   onClose(): void;
 }) {
   const { t } = useTranslation();
@@ -398,7 +399,7 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
         : <Copy size={iconSize.md} strokeWidth={iconStroke.regular} color={copyDisabled ? colors.textTertiary : colors.textPrimary} />,
       onPress: handleCopy,
     },
-    ...(!copyDisabled ? [{ id: 'selectText', label: t('groupChat.thread.selectText'), icon: <FileText size={iconSize.md} strokeWidth={iconStroke.regular} color={colors.textPrimary} />, onPress: handoffAction(() => onSelectText(copyText)) }] : []),
+    ...(!copyDisabled ? [{ id: 'selectText', label: t('groupChat.thread.selectText'), icon: <FileText size={iconSize.md} strokeWidth={iconStroke.regular} color={colors.textPrimary} />, onPress: handoffAction(() => onSelectText(copyText, message.threadShare?.authorName ?? message.authorName)) }] : []),
     ...(onShare && !readOnly ? [{ id: 'share', label: t(shared?.bySelf ? 'groupChat.thread.showInGroup' : 'groupChat.thread.shareToGroup'), disabled: shareDisabled, icon: <CornerDownRight size={iconSize.md} strokeWidth={iconStroke.regular} color={shareDisabled ? colors.textTertiary : colors.textPrimary} />, onPress: runAction(() => (shared?.bySelf ? onReveal?.() : onShare())) }] : []),
     ...(onShareImage ? [{ id: 'image', label: t('session.shareImage.title'), icon: <Share size={iconSize.md} strokeWidth={iconStroke.regular} color={colors.textPrimary} />, onPress: runAction(onShareImage) }] : []),
     ...(onToggleLock && !readOnly ? [{
@@ -527,9 +528,16 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
   );
 }
 
-export function BotGroupSelectTextSheet({ text, onClose }: { text: string | null; onClose(): void }) {
+export function BotGroupSelectTextSheet({ text, onClose, onAddToChat }: {
+  text: string | null;
+  onClose(): void;
+  onAddToChat?: (selection: string) => void;
+}) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
+  const selectionMenu = useMemo(() => onAddToChat ? {
+    commitQuote: (selection: string) => { onAddToChat(selection); onClose(); },
+  } : null, [onAddToChat, onClose]);
   const copyAll = () => {
     if (!text) return;
     playHaptic('commit');
@@ -550,7 +558,9 @@ export function BotGroupSelectTextSheet({ text, onClose }: { text: string | null
       testID="botGroup.selectText.sheet"
     >
       <View style={styles.selectTextBody}>
-        <MarkdownSelectableText selectable style={styles.selectTextContent}>{text ?? ''}</MarkdownSelectableText>
+        <SelectionQuoteContext.Provider value={selectionMenu}>
+          <MarkdownSelectableText selectable style={styles.selectTextContent}>{text ?? ''}</MarkdownSelectableText>
+        </SelectionQuoteContext.Provider>
       </View>
     </CompanionSheet>
   );

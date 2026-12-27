@@ -3,7 +3,10 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 
 import { createLogger } from '../logger.js';
+import { clearRemoteModelContextPrefs } from '../maker-host/model-context-limit-store.js';
+import { PROVIDER_SHARE_AGENT_DEVICE_PREFIX } from '../../shared/providerShare.js';
 import { withSecurityBoundaryLock } from './crossProcessLock.js';
+import { ProviderShareGuestLeaves } from './providerShareGuestLeaveCore.js';
 
 const log = createLogger('provider-share:guest-prefs');
 
@@ -33,6 +36,7 @@ let writes: Promise<void> = Promise.resolve();
 let pendingWrites = 0;
 let generation = 0;
 const pendingSettings = new Set<PendingSetting>();
+const pendingLeaves = new ProviderShareGuestLeaves();
 const revokedShares = new Map<string, Map<string, symbol>>();
 
 export function configureProviderShareGuestPrefs(options: { resolvePath: (() => string) | null }): void {
@@ -100,7 +104,12 @@ function load(file = currentFile(), quiet = false): Map<string, GuestPrefRecord>
   return shares;
 }
 
-function persist(file: string | null, update: (shares: Map<string, GuestPrefRecord>) => boolean, guard?: () => void): Promise<void> {
+function persist(
+  file: string | null,
+  update: (shares: Map<string, GuestPrefRecord>) => boolean,
+  guard?: () => void,
+  afterCommit?: () => void,
+): Promise<void> {
   const expectedGeneration = generation;
   const assertCurrent = () => {
     if (generation !== expectedGeneration) throw new Error('Provider share preferences changed during save');
@@ -119,6 +128,7 @@ function persist(file: string | null, update: (shares: Map<string, GuestPrefReco
         await writeFile(file, { version: 1, shares: Object.fromEntries(shares) }, assertWritable);
       }
       assertCurrent();
+      afterCommit?.();
       if (currentFile() === file) cache = { file, shares };
     };
     if (!file) return commit();
@@ -160,6 +170,10 @@ export function isProviderShareCredentialConsentSkipped(shareId: string, mode?: 
 export async function setProviderShareCredentialConsent(shareId: string, region: Region, skip: boolean, guard?: () => void): Promise<void> {
   if (!SHARE_ID.test(shareId)) throw new Error('Invalid provider share id');
   const file = currentFile();
+  return pendingLeaves.setConsent(file, shareId, skip, () => saveConsent(file, shareId, region, skip, guard));
+}
+
+async function saveConsent(file: string | null, shareId: string, region: Region, skip: boolean, guard?: () => void): Promise<void> {
   const setting: PendingSetting = { file, shareId, cancelled: false };
   pendingSettings.add(setting);
   try {
@@ -190,12 +204,27 @@ function removePrefs(file: string, shareIds: ReadonlySet<string>, guard?: () => 
     const previousSize = shares.size;
     for (const shareId of shareIds) shares.delete(shareId);
     return shares.size !== previousSize;
-  }, guard).then(() => {
+  }, guard, () => {
+    for (const shareId of shareIds) {
+      try {
+        clearRemoteModelContextPrefs(`${PROVIDER_SHARE_AGENT_DEVICE_PREFIX}${shareId}`);
+      } catch (error) {
+        log.warn('remote model context prefs clear failed', {
+          shareId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+  }).then(() => {
     for (const [shareId, token] of revoked) {
       if (token === removal) revoked.delete(shareId);
     }
     if (revoked.size === 0 && revokedShares.get(file) === revoked) revokedShares.delete(file);
   });
+}
+
+export function withProviderShareGuestLeave(shareId: string, leave: () => Promise<void>): Promise<void> {
+  return pendingLeaves.run(currentFile(), shareId, leave);
 }
 
 export function forgetProviderShareGuestPrefs(shareId: string, guard?: () => void): Promise<void> {
@@ -222,5 +251,6 @@ export function resetProviderShareGuestPrefsForTests(): void {
   writes = Promise.resolve();
   pendingWrites = 0;
   pendingSettings.clear();
+  pendingLeaves.clear();
   revokedShares.clear();
 }

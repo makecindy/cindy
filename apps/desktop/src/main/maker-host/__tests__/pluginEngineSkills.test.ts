@@ -65,4 +65,58 @@ describe('plugin-engine Skill list', () => {
       fs.rmSync(homeDir, { recursive: true, force: true });
     }
   });
+
+  it('deduplicates symlinks by canonical physical path and prefers managed over repo over user', async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-acp-dedupe-skill-'));
+    try {
+      const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+      const managedDir = path.join(tempRoot, 'managed', 'pr');
+      const repoDir = path.join(tempRoot, 'repo');
+      const repoSkillDir = path.join(repoDir, '.agents', 'skills', 'project-flow');
+      const userAgentsDir = path.join(tempRoot, 'home', '.agents', 'skills');
+      const userManagedLink = path.join(userAgentsDir, 'cindy-pr-link');
+      const repoManagedLink = path.join(repoDir, '.agents', 'skills', 'pr-repo-alias');
+      const userProjectLink = path.join(userAgentsDir, 'project-flow-alias');
+      const disabledDir = path.join(tempRoot, 'managed', 'disabled-skill');
+      const userDisabledLink = path.join(userAgentsDir, 'disabled-alias');
+
+      fs.mkdirSync(managedDir, { recursive: true });
+      fs.writeFileSync(path.join(managedDir, 'SKILL.md'), '---\nname: pr\n---\n');
+      fs.mkdirSync(repoSkillDir, { recursive: true });
+      fs.writeFileSync(path.join(repoSkillDir, 'SKILL.md'), '---\nname: project-flow\n---\n');
+      fs.mkdirSync(disabledDir, { recursive: true });
+      fs.writeFileSync(path.join(disabledDir, 'SKILL.md'), '---\nname: disabled-skill\n---\n');
+      fs.mkdirSync(userAgentsDir, { recursive: true });
+      fs.symlinkSync(managedDir, userManagedLink, linkType);
+      fs.symlinkSync(managedDir, repoManagedLink, linkType);
+      fs.symlinkSync(repoSkillDir, userProjectLink, linkType);
+      fs.symlinkSync(disabledDir, userDisabledLink, linkType);
+
+      const list = createPluginEngineSkillLister({
+        listManagedSkills: async () => [
+          { name: 'pr', description: 'Carry a PR', path: path.join(managedDir, 'SKILL.md') },
+          { name: 'disabled-skill', description: 'Turned off', path: path.join(disabledDir, 'SKILL.md') },
+        ],
+        scanCustomizations: async () => ({
+          errors: [],
+          items: [
+            { engine: 'pi', kind: 'skill', scope: 'user', name: 'cindy-pr-link', description: 'User symlink copy', absolutePath: userManagedLink, mdPath: path.join(userManagedLink, 'SKILL.md') },
+            { engine: 'pi', kind: 'skill', scope: 'repo', name: 'pr-repo-alias', description: 'Repo symlink copy', absolutePath: repoManagedLink, mdPath: path.join(repoManagedLink, 'SKILL.md') },
+            { engine: 'pi', kind: 'skill', scope: 'user', name: 'project-flow-alias', description: 'Global symlink to project', absolutePath: userProjectLink, mdPath: path.join(userProjectLink, 'SKILL.md') },
+            { engine: 'pi', kind: 'skill', scope: 'repo', name: 'project-flow', description: 'Current project flow', absolutePath: repoSkillDir, mdPath: path.join(repoSkillDir, 'SKILL.md') },
+            { engine: 'pi', kind: 'skill', scope: 'user', name: 'disabled-alias', description: 'Disabled via link', absolutePath: userDisabledLink, mdPath: path.join(userDisabledLink, 'SKILL.md') },
+          ],
+        }),
+        readDisabledSkillPaths: () => [path.join(userDisabledLink, 'SKILL.md')],
+      });
+
+      const skills = await list({ workingDir: repoDir });
+      expect(skills).toEqual([
+        { name: 'pr', aliases: ['cindy-pr-link', 'pr-repo-alias'], description: 'Carry a PR', path: path.join(managedDir, 'SKILL.md'), scope: 'user', managed: true },
+        { name: 'project-flow', aliases: ['project-flow-alias'], description: 'Current project flow', path: path.join(repoSkillDir, 'SKILL.md'), scope: 'repo' },
+      ]);
+    } finally {
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
 });

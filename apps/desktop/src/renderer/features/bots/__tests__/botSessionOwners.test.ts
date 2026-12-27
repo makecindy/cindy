@@ -507,6 +507,32 @@ describe('通知入口在伙伴投影未加载时的路由', () => {
     });
   });
 
+  it('routes bot-group virtual sidebar session IDs to /bots/groups/:id instead of ordinary /cc-agent routes', () => {
+    expect(botRouteForOwnedSession([], 'bot-group:g/1')).toEqual({
+      route: '/bots/groups/g%2F1',
+      consumesAlert: false,
+    });
+    expect(botRouteForOwnedSession([], 'bot-group:')).toBeNull();
+
+    const openBotRoute = vi.fn();
+    const openOrdinary = vi.fn();
+    const open = createSessionEntryNavigator({
+      readKnownBotRoute: (sessionId) => botRouteForOwnedSession([], sessionId),
+      resolveBotRoute: async () => null,
+      openBotRoute,
+      consumeAlert: vi.fn(),
+      openOrdinary,
+    });
+    open('bot-group:g-sidebar');
+    expect(openBotRoute).toHaveBeenCalledWith(
+      '/bots/groups/g-sidebar',
+      undefined,
+      undefined,
+      'bot-group:g-sidebar',
+    );
+    expect(openOrdinary).not.toHaveBeenCalled();
+  });
+
   it('加载投影失败时退回普通任务路由，不吞掉这次点击', async () => {
     const d = {
       readProfiles: () => [],

@@ -113,10 +113,17 @@ export interface DeviceLinkIdentityConflict {
   replaceBlockedBy: 'self-hosted-relay' | null;
 }
 
-export interface DeviceLinkState {
+export type KeepAwakePowerSource = 'ac' | 'battery';
+
+export interface KeepAwakeState {
+  keepAwake: boolean;
+  keepAwakeOnBattery?: boolean;
+  hasBattery?: boolean;
+}
+
+export interface DeviceLinkState extends KeepAwakeState {
   remoteControlEnabled: boolean;
   remoteTerminalEnabled?: boolean;
-  keepAwake: boolean;
   remotePowerControlEnabled?: boolean;
   linkStatus: DeviceLinkStatus;
   directDataDeviceIds?: string[];
@@ -126,8 +133,16 @@ export interface DeviceLinkState {
   controlledBy: ControlledByDevice[];
   revokedControllers: string[];
   disabledControlDeviceIds: string[];
+  revokedByRemoteDeviceIds?: string[];
   unresponsiveDeviceIds: string[];
   untrustedTransportDeviceIds?: string[];
+}
+
+export interface DeviceRejoinHints {
+  target?: string;
+  phones: string[];
+  computers: string[];
+  uncertain: boolean;
 }
 
 export interface DeviceLinkDeviceView {
@@ -213,6 +228,8 @@ export interface DeviceLinkWolOfflineTargetView {
 export interface DeviceLinkWolStatusSnapshot {
   offlineTargets: Record<string, DeviceLinkWolOfflineTargetView>;
   remotePowerEnabledDeviceIds: string[];
+  remotePowerDisabledDeviceIds?: string[];
+  remotePowerActionsByDeviceId?: Record<string, DeviceLinkWolPowerAction[]>;
   outdatedProxyDeviceIds: string[];
   trustedProxyDeviceIds?: string[];
 }
@@ -226,7 +243,7 @@ export interface DeviceLinkWolWakeResult {
   message?: string;
 }
 
-export type DeviceLinkWolPowerAction = 'sleep' | 'restart';
+export type DeviceLinkWolPowerAction = 'sleep' | 'restart' | 'shutdown';
 
 export interface DeviceLinkWolPowerResult {
   ok: boolean;

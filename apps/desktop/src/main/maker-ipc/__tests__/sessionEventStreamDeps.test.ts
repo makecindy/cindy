@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   promotePluginProgress: vi.fn(),
   onAgentTaskUpdateEvent: vi.fn(),
   enqueueDurableWrite: vi.fn(),
+  markPiToolResultsUnconfirmed: vi.fn(),
 }));
 
 vi.mock('../../localDb/subagentRuns.js', () => ({ persistSubagentTaskUpdate: mocks.persistSubagentTaskUpdate }));
@@ -34,6 +35,7 @@ vi.mock('../../messagePersistBroadcaster.desktop.js', () => ({
   onToolResultFullEvent: vi.fn(),
   persistToolProcessMedia: vi.fn(),
   onToolUseEvent: vi.fn(),
+  markPiToolResultsUnconfirmed: mocks.markPiToolResultsUnconfirmed,
 }));
 
 const { persistSessionStreamEvent } = await import('../sessionEventStream.js');
@@ -89,6 +91,24 @@ describe('session event persistence dependencies', () => {
       const persisted = mocks.onAssistantTextEvent.mock.lastCall?.[2];
       expect(persisted?.pluginProgressInputId).toBe(eligible ? input : undefined);
     }
+  });
+
+  it('marks unfinished tools only when the current Pi turn ends with a terminal error', () => {
+    const deps = { log: { warn: vi.fn() }, orcaTeamServiceForEvents: null };
+    const piSession = { id: 'session-pi', remoteHostId: null, agentKind: 'pi' } as unknown as Session;
+    const event = { type: 'error', source: 'pi',
+      data: { isTerminal: true, message: 'pi process exited', unconfirmedToolUseIds: ['call-1', '', 7, 'call-2'] } };
+    const persist = (sourceEvent: unknown) => persistSessionStreamEvent(deps, piSession,
+      { event: sourceEvent, eventAgentMeta: null } as unknown as PreparedSessionEvent);
+
+    persist({ ...event, source: 'codex' });
+    persist({ ...event, turnScope: 'background' });
+    persist({ ...event, data: { ...event.data, isTerminal: false } });
+    persist({ ...event, data: { isTerminal: true, message: 'pi process exited' } });
+    expect(mocks.markPiToolResultsUnconfirmed).not.toHaveBeenCalled();
+
+    persist(event);
+    expect(mocks.markPiToolResultsUnconfirmed).toHaveBeenCalledExactlyOnceWith('session-pi', ['call-1', 'call-2']);
   });
 
   it('captures worker text through the dependency inherited from the session entry', () => {

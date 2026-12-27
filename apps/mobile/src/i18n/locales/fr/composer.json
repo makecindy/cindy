@@ -75,7 +75,8 @@
     "simulatorNoCamera": "Le simulateur n’a pas d’appareil photo. Utilisez « Photos et vidéos » pour choisir dans la photothèque.",
     "cameraPermission": "L'accès à l'appareil photo est désactivé. Autorisez {{appName}} à utiliser l'appareil photo dans les réglages du système.",
     "photoPermission": "L'accès aux photos est désactivé. Autorisez {{appName}} à accéder aux photos dans les réglages du système.",
-    "noFileRead": "Aucun fichier envoyable n'a été lu."
+    "noFileRead": "Aucun fichier envoyable n'a été lu.",
+    "copyFailed": "Impossible de copier la pièce jointe. Sélectionnez à nouveau le fichier et réessayez."
   },
   "voice": {
     "cancelled": "Saisie vocale annulée.",

@@ -98,7 +98,7 @@ export function isSharedTaskAuthorizationDenied(error: unknown): boolean {
   return /\[REMOTE_AGENT_INVALID\] this shared task is not authorized on this computer/i.test(message);
 }
 
-function isAuthoritativeShareAuthRevocation(error: unknown): boolean {
+export function isAuthoritativeShareAuthRevocation(error: unknown): boolean {
   const info = remoteAgentErrorFrom(error);
   const rawCode = (error as { code?: unknown } | null)?.code;
   const code = typeof rawCode === 'string' && rawCode !== 'IPC_ERROR' ? rawCode : info.code;

@@ -10,3 +10,21 @@
 在 KDE Plasma Wayland 会话中，桌面端通过合成器的输入空闲通知检查前台操作。键鼠停止至少三秒后，显式前台操作可以继续；如果期间有过输入，桌面坐标操作还需要新的截图。锁屏、无法确认锁屏状态、座席不明确或合成器无响应时，前台操作会被拒绝。
 
 实现见 [server.ts](server.ts)、[snapshot-tracker.ts](snapshot-tracker.ts) 和 [result.ts](result.ts)。
+
+## 用 call_tool 在后台计算 7 + 8
+
+先检查权限，用 `list_windows` 确认计算器的进程和窗口。假设它们是 42 和 7，计算器已清零。下面每行是一次 `call_tool` 的参数。
+
+```json
+{"name":"get_window_state","args":{"pid":42,"window_id":7,"include_screenshot":false}}
+```
+
+假设这次返回的 7、+、8、= 按钮令牌依次为 `calc1:0` 到 `calc1:3`。实际调用时替换为本次读取的精确标识和令牌。
+
+```json
+{"name":"run_steps","args":{"pid":42,"window_id":7,"steps":[{"tool":"click","args":{"element_token":"calc1:0","delivery_mode":"background"}},{"tool":"click","args":{"element_token":"calc1:1","delivery_mode":"background"}},{"tool":"click","args":{"element_token":"calc1:2","delivery_mode":"background"}},{"tool":"click","args":{"element_token":"calc1:3","delivery_mode":"background"}}],"observe":{"include_screenshot":true}}}
+```
+
+检查末次观察中的显示值是否为 15。含首次读窗共 2 轮，逐次点击并在最后一步读回共 5 轮。若令牌已失效，重新读窗并确认当前显示值再继续。
+
+`get_desktop_state`、显式请求截图的 `get_window_state` 和动作的 `observe` 成功时，支持此功能的宿主可在首个文本块后附上原尺寸 PNG。图片与文本中的 `capture_id` 对应。超过 140000 字节或指定 `screenshot_out_file` 时只返回文本，保留截图路径。

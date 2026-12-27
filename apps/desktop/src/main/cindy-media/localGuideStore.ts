@@ -42,7 +42,7 @@ export function createLocalGuideStore(filePath: () => string) {
     },
     save(target: MediaGuideTarget, connectionScope: string, candidate: unknown,
       expectedRevision: string | null, evidence?: MediaGuideEvidence): LocalMediaGuide {
-      const parsed = parseMediaInvocationGuide(candidate);
+      const parsed = parseMediaInvocationGuide(candidate, { strict: true });
       if (!parsed.ok) throw new Error(`GUIDE_INVALID: ${parsed.error}`);
       if (evidence && !['documentation', 'curl', 'prompt'].includes(evidence.kind)) throw new Error('GUIDE_EVIDENCE_INVALID');
       const guides = readAll();

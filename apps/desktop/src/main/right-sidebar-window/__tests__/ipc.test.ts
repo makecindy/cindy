@@ -425,6 +425,32 @@ describe('right-sidebar-window IPC', () => {
     ).rejects.toThrow(/hostSessionId/);
   });
 
+  it('routes bounded media references and playback positions to the detached sidebar', async () => {
+    const controller = makeController();
+    const { handler, mainWebContents } = registerController(controller);
+    const preview = { kind: 'video', src: 'cindy-media://blobs/clip.webm', name: 'Clip', time: 7.25 };
+    const command = { type: 'open-media-preview', sessionId: 's1', preview };
+    const send = (patch: Record<string, unknown>) => handler(
+      { sender: mainWebContents },
+      { command: { ...command, preview: { ...preview, ...patch } }, allowOpen: true },
+    );
+    await send({ extra: 'ignored' });
+    expect(controller.routeCommand).toHaveBeenCalledWith({ command, allowOpen: true });
+    await send({ kind: 'audio', src: 'xdt-audio://local/?path=clip.mp3' });
+    await send({ kind: 'model', src: 'cindy-media://blobs/model.glb', poster: 'cindy-media://blobs/poster.webp', time: undefined });
+    for (const patch of [
+      { kind: 'file' }, { src: 'file:///tmp/video' }, { src: 'data:video/webm;base64,AA==' },
+      { kind: 'model', src: 'https://example.test/model.glb', time: undefined },
+      { kind: 'model', src: 'cindy-media://blobs/model.glb', poster: 'data:image/png;base64,AA==', time: undefined },
+      { poster: 'cindy-media://blobs/poster.webp' },
+      { kind: 'image' }, { src: 'xdt-audio://local/?path=clip.mp3' },
+      { src: 'https://example.test/' + '字'.repeat(6000) }, { time: -1 }, { time: Infinity },
+    ]) {
+      await expect(send(patch)).rejects.toThrow(/Invalid media preview/);
+    }
+    expect(controller.routeCommand).toHaveBeenCalledTimes(3);
+  });
+
   it('validates and forwards external-file browser commands', async () => {
     const controller = makeController();
     const { handler, mainWebContents } = registerController(controller);

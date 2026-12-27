@@ -46,8 +46,18 @@ export interface ProviderGroupRebalanceSources {
   warn(code: 'PROVIDER_GROUP_REBALANCE_REMEMBER_FAILED'): void;
 }
 
+export interface ProviderGroupRebalancePlan {
+  readonly providerId: string;
+  readonly config: ProviderGroupConfig;
+  readonly current: ProviderGroupMember;
+  readonly target: string;
+  readonly row: Row;
+  locate(row: ProviderGroupSessionRow): Promise<string | null>;
+}
+
 export interface ProviderGroupHostRebalance {
   suggestion(sessionId: string): Promise<ProviderGroupRebalanceSuggestion>;
+  plan(sessionId: string, clientId: string | undefined, isTurnRunning: (sessionId: string) => boolean): Promise<ProviderGroupRebalancePlan | null>;
   decision(sessionId: string, memberKey: string, remember: boolean, clientId: string | undefined, control: RebalanceDecisionControl): Promise<boolean>;
   preference(sessionId: string, enabled: boolean, control: RebalancePreferenceControl): Promise<boolean>;
   take(sessionId: string, clientId: string | undefined): string | null;
@@ -123,8 +133,8 @@ export function createProviderGroupHostRebalance(sources: ProviderGroupRebalance
     return exclude;
   }
 
-  async function context(sessionId: string) {
-    if (sources.readPrefs(sessionId).rebalanceDisabled || sources.session.isTurnRunning(sessionId)) return null;
+  async function context(sessionId: string, isTurnRunning = (id: string) => sources.session.isTurnRunning(id)) {
+    if (sources.readPrefs(sessionId).rebalanceDisabled || isTurnRunning(sessionId)) return null;
     const found = bound(sessionId);
     if (!found || found.binding.groupDeviceId) return null;
     const eligible = await sources.session.isEligible(sessionId);
@@ -136,6 +146,17 @@ export function createProviderGroupHostRebalance(sources: ProviderGroupRebalance
     const current = located === found.binding.memberKey ? found.config.members.find(member => member.key === located) : undefined;
     if (!current || (current.paused && current.kind !== 'local')) return null;
     return { ...found, row: { ...row, model: row.model }, current };
+  }
+
+  function take(sessionId: string, clientId: string | undefined): string | null {
+    check();
+    prune();
+    if (!clientId) return null;
+    const messages = accepted.get(sessionId);
+    const decision = messages?.get(clientId);
+    messages?.delete(clientId);
+    if (messages && !messages.size) accepted.delete(sessionId);
+    return decision?.memberKey ?? null;
   }
 
   async function rebalanceTarget(providerId: string, config: ProviderGroupConfig, current: ProviderGroupMember, row: Row, exclude: ReadonlySet<string>): Promise<Target | null> {
@@ -209,15 +230,18 @@ export function createProviderGroupHostRebalance(sources: ProviderGroupRebalance
       return true;
     },
 
-    take(sessionId, clientId) {
-      check();
-      prune();
-      if (!clientId) return null;
-      const messages = accepted.get(sessionId);
-      const decision = messages?.get(clientId);
-      messages?.delete(clientId);
-      if (messages && !messages.size) accepted.delete(sessionId);
-      return decision?.memberKey ?? null;
+    take,
+
+    async plan(sessionId, clientId, isTurnRunning) {
+      const target = take(sessionId, clientId);
+      if (!target || !sources.session.movesSessions() || isPluginGroupProviderId(sources.readBinding(sessionId)?.providerId)) return null;
+      const found = await context(sessionId, isTurnRunning);
+      if (!found) return null;
+      const { binding, config, row, current } = found;
+      if (config.strategy !== 'expiring' || warmPromptCache(row, sources.now()) || sources.readPrefs(sessionId).rebalanceDisabled
+        || !config.members.some(member => member.key === target) || exclusion(binding.providerId, config, current).has(target)
+        || !sources.session.movesSessions()) return null;
+      return { providerId: binding.providerId, config, current, target, row, locate: next => memberKeyOf(binding, next) };
     },
 
     failed(providerId, memberKey) {

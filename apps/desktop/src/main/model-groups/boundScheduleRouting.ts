@@ -23,6 +23,7 @@ import {
   type ModelGroupCandidateFactsOptions,
 } from './pick.js';
 import type { ModelGroupResolveLimits } from './resolver.js';
+import type { ModelGroupSourceStatusQuery } from './sourceStatus.js';
 import type { ModelGroupStartRoute } from './sessionStart.js';
 
 export interface BoundScheduleTargetSnapshot {
@@ -64,6 +65,7 @@ export type BoundScheduleModelGroupResolution =
   | { kind: 'unavailable'; groupName: string; message: string };
 
 export interface BoundScheduleModelGroupPorts {
+  sourceStatus?: ModelGroupSourceStatusQuery;
   config(): ModelGroupsConfig | Promise<ModelGroupsConfig>;
   now(): number;
   readPermanentBinding(
@@ -141,6 +143,8 @@ export async function resolveBoundScheduleModelGroup(
 
   const sshHostId = request.target.remoteHostId || undefined;
   const location = request.localOnly || sshHostId ? { agentDeviceId: null } : undefined;
+  const excludeCandidate: NonNullable<ModelGroupResolveLimits['excludeCandidate']> = candidate =>
+    !sshHostId && ports.sourceStatus?.(candidate).kind === 'disabled';
   const currentDbAgentKind = asModelGroupAgentKind(request.target.agentKind);
   const sshBuiltinAgent = sshHostId && currentDbAgentKind && currentDbAgentKind !== 'acp'
     ? (currentDbAgentKind === 'cc' ? 'claude-code' : currentDbAgentKind)
@@ -164,6 +168,7 @@ export async function resolveBoundScheduleModelGroup(
     const constrainedRoute: ModelGroupRoute = {
       ...augmented.route,
       candidates: augmented.route.candidates.map((candidate) => {
+        if (excludeCandidate(candidate)) return { ...candidate, off: true };
         if (location && (candidate.agentDeviceId ?? null) !== location.agentDeviceId) {
           return { ...candidate, off: true };
         }
@@ -262,9 +267,8 @@ export async function resolveBoundScheduleModelGroup(
       ...(location ? { location } : {}),
       ...(sshHostId ? { sshHostId } : {}),
     },
-    sshBuiltinAgent
-      ? { acceptLocalModel: (_view, agent) => agent === sshBuiltinAgent }
-      : undefined,
+    ports.sourceStatus && !sshHostId ? { excludeCandidate }
+      : sshBuiltinAgent ? { acceptLocalModel: (_view, agent) => agent === sshBuiltinAgent } : undefined,
   );
   if (result.outcome === 'missing') {
     return { kind: 'missing' };

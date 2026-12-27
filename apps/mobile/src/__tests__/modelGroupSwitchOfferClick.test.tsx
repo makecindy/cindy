@@ -145,7 +145,7 @@ function Screen() {
     writeSessionAgentSwitchIntent: write, setComposerModel, runControlAction: (action: () => unknown) => action(),
     agentSwitchIntent: null, pluginEngineSwitchIntent: null, setModelSheetAgentKind: noop, noteSafetyRefusalModelSwitched: noop,
     safetySwitchInFlightCountRef: inFlight, setSafetySwitchSettledSeq: noop,
-    updateSafetyRefusalEpisode: noop, disarmSafetyRefusalAutoRetry: noop, readCurrentRecoveryClientId: () => null,
+    updateSafetyRefusalEpisode: noop, disarmSafetyRefusalAutoRetry: noop, currentRecoveryClientId: null,
     inputProjection: {}, selectComposerPluginEngine: noop, isPluginEngineEffort: () => false,
     activeSafetyRefusalRef: { current: null }, continueTailBanner: continueTail, retryQueueErrorWithRecovery: noop,
     canContinueError: false, continueQueueError: noop,

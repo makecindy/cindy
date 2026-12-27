@@ -2,6 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
+import { Alert } from 'react-native';
 import { useIncomingShareComposer } from '@/session/useIncomingShareComposer';
 import {
   __resetIncomingShareForTest,
@@ -18,6 +19,7 @@ import { setMobileAuthOwner, __testing as ownerTesting } from '@/auth/authOwnerG
 import type { ResolvedSharePayload } from 'expo-sharing';
 const h = vi.hoisted(() => ({ focused: true, auth: { isAuthenticated: true, user: { id: 'a' }, getAccessToken: async () => 'token' } }));
 vi.mock('expo-router', () => ({ useIsFocused: () => h.focused }));
+vi.mock('react-native', () => ({ Alert: { alert: vi.fn() } }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => h.auth }));
 vi.mock('react-i18next', async importOriginal => ({ ...await importOriginal<typeof import('react-i18next')>(), useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/session/pastedImageAttachment', () => ({ resolvePastedImageAsset: vi.fn() }));
@@ -93,16 +95,28 @@ it('retries a transient acknowledgement failure once automatically before report
   expect(appendText).toHaveBeenCalledExactlyOnceWith(link.value);
   expect(onError).toHaveBeenCalledWith(null);
 });
-it('does not expose unacknowledged content after repeated failure, and retries when the composer refocuses', () => {
-  const ack = share(vi.fn()
+it('offers an explicit discard action after repeated receive failure', () => {
+  const ack = vi.fn()
     .mockImplementationOnce(() => { throw new Error('disk'); })
-    .mockImplementationOnce(() => { throw new Error('disk'); }));
+    .mockImplementationOnce(() => { throw new Error('disk'); });
+  const discardNative = vi.fn();
+  const batch = stageIncomingShareBatch([link, file], ack, undefined, discardNative)!;
+  selectIncomingShareDestination(batch.id, 'chosen');
   act(() => root.render(<Composer />));
   expect(appendText).not.toHaveBeenCalled();
   expect(onError).toHaveBeenCalledWith('composer.upload.shareReceiveFailed');
-  h.focused = false; act(() => root.render(<Composer />));
-  h.focused = true; act(() => root.render(<Composer />));
-  expect(appendText).toHaveBeenCalledOnce(); expect(ack).toHaveBeenCalledTimes(3);
+  const alertCall = vi.mocked(Alert.alert).mock.calls[0];
+  expect(alertCall?.[0]).toBe('composer.upload.shareReceiveFailed');
+  const retry = alertCall?.[2]?.[0]?.onPress;
+  act(() => retry?.());
+  expect(currentIncomingShareBatch()?.id).toBe(batch.id);
+  const discardAction = alertCall?.[2]?.[1]?.onPress;
+  expect(discardAction).toBeTypeOf('function');
+  act(() => discardAction?.());
+  expect(currentIncomingShareBatch()).toBeNull();
+  expect(onError).toHaveBeenLastCalledWith(null);
+  expect(discardNative).toHaveBeenCalledOnce();
+  expect(ack).toHaveBeenCalledTimes(2);
 });
 it('never hands a previous account share to the current composer', () => {
   share(); setMobileAuthOwner('b');

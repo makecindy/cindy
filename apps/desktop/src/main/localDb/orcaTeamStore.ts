@@ -23,7 +23,7 @@ import { createLogger } from '../logger.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { withSessionRouteLock, withSessionRouteLocks } from './sessionRouteLock.js';
 import { cleanupSessionRuntimeForTerminalStatus } from './sessionRuntimeCleanup.js';
-import { noteSessionHidden } from './sessionFlagRegistry.js';
+import { notePersistedOrcaWorkerSession, noteSessionHidden } from './sessionFlagRegistry.js';
 
 const log = createLogger('orca-team-store');
 
@@ -933,6 +933,7 @@ export async function removeWorker(workerId: string, assertCurrent?: () => void)
   assertCurrent?.();
   if (removedSessionId) {
     output?.broadcastSessionPatch(removedSessionId, { status: 'archived', orcaRole: null });
+    notePersistedOrcaWorkerSession(removedSessionId, false, client);
     void output?.compactSessionToolResults(assertCurrent ? { client, sessionId: removedSessionId, assertCurrent } : { client, sessionId: removedSessionId });
   }
 }
@@ -1009,10 +1010,14 @@ export async function setSessionOrcaRole(
   const changed = await db.update(sessions).set({ orcaRole: role }).where(and(
     eq(sessions.id, sessionId),
     role === 'lead' ? sql`NOT (${sessions.source} = 'side-chat' AND ${sessions.status} <> 'active')` : undefined,
-  )).returning({ id: sessions.id }).all();
+  )).returning({ orcaRemoteLead: sessions.orcaRemoteLead }).all();
   assertCurrent();
-  if (changed.length) output?.broadcastSessionPatch(sessionId, { orcaRole: role });
-  else if (role === 'lead') throwIpcError('PRECONDITION_FAILED', 'Lead is no longer active');
+  if (changed[0]) {
+    notePersistedOrcaWorkerSession(sessionId, role === 'worker' || Boolean(changed[0].orcaRemoteLead), owner!.client);
+    output?.broadcastSessionPatch(sessionId, { orcaRole: role });
+  } else if (role === 'lead') {
+    throwIpcError('PRECONDITION_FAILED', 'Lead is no longer active');
+  }
 }
 
 export async function getTeamById(id: string): Promise<OrcaTeamRecord | null> {

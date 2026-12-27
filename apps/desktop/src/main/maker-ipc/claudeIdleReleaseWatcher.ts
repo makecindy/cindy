@@ -57,6 +57,15 @@ export const ORDINARY_PLUGIN_ENGINE_TASK_SQL = ordinaryTaskSql('acp');
 const policy = resolveIdleResidentReclaimPolicy();
 const MEMORY_READ_TIMEOUT_MS = 2_000;
 
+function readValidProcessV8Pressure() {
+  try {
+    const sample = readProcessV8HeapSnapshot();
+    return sample && Object.values(sample).every(value => Number.isFinite(value) && value >= 0) ? sample : null;
+  } catch {
+    return null;
+  }
+}
+
 export function createIdleReleaseMemoryPressure(
   reader?: HostMemoryReader,
   now = () => Date.now(),
@@ -75,13 +84,23 @@ export function createIdleReleaseMemoryPressure(
     now, sampleIntervalMs: policy.memorySampleIntervalMs, maxAgeMs: policy.memorySampleMaxAgeMs,
   });
   let pressured = false;
+  let processPressured = false;
+  const usesProcessFallback = () => !reader && !v8HeapOnly && process.platform === 'darwin';
+  const processPressureActive = () => {
+    const sample = readValidProcessV8Pressure();
+    processPressured = sample ? evaluateV8HeapPressure(sample, processPressured, policy) : false;
+    return processPressured;
+  };
   return async () => {
     const sample = await memory.sampleFresh(now(), MEMORY_READ_TIMEOUT_MS);
-    if (!sample) return () => false;
+    if (!sample) return usesProcessFallback() ? processPressureActive : () => false;
     const observedAt = now();
     pressured = v8HeapOnly
       ? evaluateV8HeapPressure(sample, pressured, policy)
       : evaluateMemoryPressure(sample, pressured, policy).active;
+    if (usesProcessFallback()) {
+      processPressured = pressured && evaluateV8HeapPressure(sample, processPressured, policy);
+    }
     return () => {
       const at = now();
       return pressured && at - observedAt <= policy.memorySampleMaxAgeMs && memory.isCurrent(sample, at);

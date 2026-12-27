@@ -24,6 +24,7 @@ import { HomeNetwork } from '../services/homeNetwork';
 import { managementText } from '../services/homeManagement';
 import { HomeDrawerFrame } from './HomeDrawerFrame';
 import { DrawerInsets, homeDrawerInsets } from './homeDrawerInsets';
+import { isAccountPanel, isPagePanel, panelAfterNotification, sharePickerAfterUpdate } from './navigationPanels';
 import { SharedGuestPage } from './SharedGuestPage';
 import { GroupProfilePage } from './GroupProfilePage';
 import { CompanionAvatar, companionPortraitKey } from './CompanionAvatar';
@@ -304,6 +305,14 @@ struct Index {
 
   private workspace: Workspace = new Workspace((state: ViewState) => {
     const switched = state.task !== this.view.task;
+    const notification = !!state.notificationRevision && state.notificationRevision !== this.view.notificationRevision;
+    if (notification) {
+      if (this.panel === 'manage-desktop') this.managementDesktopId = '';
+      if (this.panel === 'task-files') this.linkedFile = undefined;
+      this.panel = panelAfterNotification(this.panel);
+      this.drawerIntent = ''; this.drawerOpen = false; this.groupProfileKey = '';
+      this.closePreview();
+    }
     const searchChanged = state.messages !== this.view.messages;
     if (switched || state.device !== this.view.device || state.account !== this.view.account) {
       this.endSearch(); this.questionHit = ''; clearTimeout(this.questionHitTimer);
@@ -312,10 +321,12 @@ struct Index {
     const tailChanged = previousTail?.id !== state.messages[state.messages.length - 1]?.id;
     const changed = tailChanged || state.messages.length !== this.view.messages.length || state.live !== this.view.live;
     if (state.account !== this.view.account) { this.attachmentSizes = new AttachmentSizes(); this.companionsExpanded = false; this.scope = ''; this.query = ''; this.showSearch = false; this.shareQuery = ''; this.sortBy = 'recent'; this.groupProjects = true; this.groupDevices = true; this.collapsed = INBOX_COLLAPSED.slice(); this.expandedAutomations = []; this.projectList = undefined; this.automationList = undefined; this.statusFilter = 'active'; }
+    const picking = sharePickerAfterUpdate(this.view, state, this.pickingShareTarget);
+    if (picking !== this.pickingShareTarget) this.pickingShareTarget = picking;
     if (state.shareVersion !== this.view.shareVersion && state.shareLabel) {
-      this.projectList = undefined; this.automationList = undefined; this.pickingShareTarget = true; this.shareQuery = ''; this.panel = ''; this.drawerIntent = ''; this.drawerOpen = false;
+      this.projectList = undefined; this.automationList = undefined; this.shareQuery = ''; this.panel = ''; this.drawerIntent = ''; this.drawerOpen = false;
       this.closePreview();
-    } else if (!state.shareLabel) { this.pickingShareTarget = false; this.shareQuery = ''; }
+    } else if (!state.shareLabel) { this.shareQuery = ''; }
     if (this.projectList && !state.devices.some((host: Item) => host.id === this.projectList?.host)) this.projectList = undefined;
     if (this.automationList && !state.devices.some((host: Item) => host.id === this.automationList?.host)) this.automationList = undefined;
     if (this.scope && !state.devices.some((d: Item) => d.id === this.scope)) { this.scope = ''; }
@@ -323,8 +334,7 @@ struct Index {
     this.historySource.replace(state.messages);
     if (state.device !== this.view.device || switched) this.creating = false;
     if (switched || state.device !== this.view.device || state.account !== this.view.account) {
-      const keepAccountPage = !!state.account && state.account === this.view.account &&
-        (this.panel === 'shared-guest' || this.panel.startsWith('manage-'));
+      const keepAccountPage = !!state.account && state.account === this.view.account && isAccountPanel(this.panel);
       this.taskQuery = ''; this.searchHit = ''; this.searchIds = []; this.linkedFile = undefined;
       this.sessionPanel = undefined; this.menuUsage = undefined; this.childPanel = ''; this.parentPanel = '';
       this.settingsOption = undefined; this.modelSettings = undefined;
@@ -372,7 +382,7 @@ struct Index {
     const voiceEnded = !!this.view.voice && !state.voice;
     const caretChanged = state.voiceCaret !== this.view.voiceCaret || state.voicePreview !== this.view.voicePreview;
     if (!state.draft && this.view.draft) this.manualInputHeight = undefined;
-    const routeChanged = state.cloudCompanion?.key !== this.view.cloudCompanion?.key || switched || state.account !== this.view.account || state.shareLabel !== this.view.shareLabel;
+    const routeChanged = notification || state.cloudCompanion?.key !== this.view.cloudCompanion?.key || switched || state.account !== this.view.account || state.shareLabel !== this.view.shareLabel;
     if (this.groupProfileKey && (this.groupProfileKey !== state.cloudCompanion?.key || state.account !== this.view.account)) this.groupProfileKey = '';
     const refreshModel = this.expanded() && (state.model !== this.view.model || state.provider !== this.view.provider || state.agent !== this.view.agent || (!this.view.linked && state.linked));
     if (this.sharingRows && this.selectedRows.length) {
@@ -509,7 +519,7 @@ struct Index {
         if (this.panel === 'settings' || this.panel === 'device-name') next.push('settings');
         if (this.panel === 'device-name') next.push('device-name');
         if (this.panel === 'manage-desktop') next.push('manage-devices', 'manage-desktop');
-        else if (this.panel === 'shared-guest' || this.panel.startsWith('manage-')) next.push(this.panel);
+        else if (isAccountPanel(this.panel)) next.push(this.panel);
         if (this.view.task && ['task-files', 'task-desktop'].includes(this.panel)) next.push(this.panel);
         if (this.selectedFile) next.push('preview');
       }
@@ -1959,7 +1969,7 @@ struct Index {
     else this.panel = '';
   }
 
-  private isSheet(): boolean { return !!this.panel && this.panel !== 'settings' && this.panel !== 'device-name' && this.panel !== 'task-files' && this.panel !== 'task-desktop' && this.panel !== 'shared-guest' && !this.panel.startsWith('manage-'); }
+  private isSheet(): boolean { return !!this.panel && !isPagePanel(this.panel); }
   private sharePicker(): boolean { return !!this.view.shareLabel && this.pickingShareTarget; }
 
   private openRename(): void {

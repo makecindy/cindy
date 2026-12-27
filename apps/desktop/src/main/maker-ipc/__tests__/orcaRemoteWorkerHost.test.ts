@@ -464,12 +464,15 @@ describe('orca remote worker host', () => {
   });
 
   it.each([
-    ['REMOTE_AGENT_WORKER_UNCLOSED', 'current', /^\[UNSUPPORTED_CAPABILITY\] 供应电脑上这个 Worker 还有未确认关闭的运行实例/],
-    ['REMOTE_AGENT_PEER_TOO_OLD', 'current', /^\[UNSUPPORTED_CAPABILITY\] 请更新供应电脑上的 Cindy/],
-    ['REMOTE_AGENT_UNAVAILABLE', 'current', /^\[UNSUPPORTED_CAPABILITY\] 供应电脑尚未确认.*Worker 已保留。若供应电脑上的 Cindy 不是最新版本/],
-    ['REMOTE_AGENT_OFFLINE', 'current', /^\[UNSUPPORTED_CAPABILITY\] 暂时连不上供应电脑/],
-    ['REMOTE_AGENT_BUSY', 'current', /^\[WORKER_STATE_CHANGED\] 供应电脑上的 Worker 仍在执行任务或正在启动/],
-    ['REMOTE_AGENT_WORKER_UNCLOSED', 'previous', /^\[UNSUPPORTED_CAPABILITY\] 先前的供应电脑上这个 Worker 还有未确认关闭的运行实例/],
+    ['REMOTE_AGENT_WORKER_UNCLOSED', 'current', /^\[UNSUPPORTED_CAPABILITY\] 供应电脑上这个 Worker 还有未确认关闭的运行实例，Worker 已保留。若一直如此，可在供应电脑上重启 Cindy 后重试归档。$/],
+    ['REMOTE_AGENT_PEER_TOO_OLD', 'current', /^\[UNSUPPORTED_CAPABILITY\] 请更新供应电脑上的 Cindy 后重试归档。$/],
+    ['REMOTE_AGENT_INVALID', 'current', /^\[UNSUPPORTED_CAPABILITY\] 供应电脑无法识别或未授权处理此次归档，Worker 已保留。请确认该电脑上的 Cindy 已登录后重试归档。$/],
+    ['REMOTE_AGENT_UNAVAILABLE', 'current', /^\[UNSUPPORTED_CAPABILITY\] 供应电脑暂时无法确认此 Worker 的运行状态，Worker 已保留。请确认该电脑上的 Cindy 正在运行后重试归档。$/],
+    ['REMOTE_AGENT_OFFLINE', 'current', /^\[UNSUPPORTED_CAPABILITY\] 暂时连不上供应电脑，无法确认 Worker 已停止，Worker 已保留。请等它在线后重试归档。$/],
+    ['REMOTE_AGENT_TIMEOUT', 'current', /^\[UNSUPPORTED_CAPABILITY\] 暂时连不上供应电脑，无法确认 Worker 已停止，Worker 已保留。请等它在线后重试归档。$/],
+    ['REMOTE_AGENT_BUSY', 'current', /^\[WORKER_STATE_CHANGED\] 供应电脑上的 Worker 仍在执行任务或正在启动，请稍后重试归档。$/],
+    ['REMOTE_AGENT_WORKER_UNCLOSED', 'previous', /^\[UNSUPPORTED_CAPABILITY\] 先前的供应电脑上这个 Worker 还有未确认关闭的运行实例，Worker 已保留。若一直如此，可在先前的供应电脑上重启 Cindy 后重试归档。$/],
+    ['REMOTE_AGENT_INVALID', 'previous', /^\[UNSUPPORTED_CAPABILITY\] 先前的供应电脑无法识别或未授权处理此次归档，Worker 已保留。请确认该电脑上的 Cindy 已登录后重试归档。$/],
   ])('keeps the Worker and explains %s from the %s provider', async (code, which, explanation) => {
     const { host, deps, sessions } = setup();
     await host.open(request);
@@ -486,8 +489,37 @@ describe('orca remote worker host', () => {
     }
     const pinned = await host.archive({ sessionId: request.sessionId, prepare: true });
     await expect(host.archive(pinned)).rejects.toThrow(explanation);
+    if (code === 'REMOTE_AGENT_INVALID' || code === 'REMOTE_AGENT_UNAVAILABLE') {
+      await expect(host.archive(pinned)).rejects.not.toThrow(/更新/);
+    }
     expect(deps.closeRuntime).not.toHaveBeenCalled();
     expect(deps.writeRemoteLead).not.toHaveBeenCalled();
+  });
+
+  it('names the provider computer when archive failures identify the device', async () => {
+    const { host, deps, sessions } = setup();
+    await host.open(request);
+    deps.liveAgentDeviceId = () => 'dev-xdpc';
+    deps.deviceDisplayName = deviceId => deviceId === 'dev-xdpc' ? 'Provider PC' : 'Old PC';
+    deps.closeRuntime = vi.fn(async () => undefined);
+    deps.providerArchive = vi.fn(async (_device, sessionId, runId) => {
+      if (runId) throw new Error('[REMOTE_AGENT_PEER_TOO_OLD] provider reply');
+      return { sessionId, runId: 'run-1' };
+    });
+    const pinned = await host.archive({ sessionId: request.sessionId, prepare: true });
+    await expect(host.archive(pinned)).rejects.toThrow(/^\[UNSUPPORTED_CAPABILITY\] 请更新供应电脑（Provider PC）上的 Cindy 后重试归档。$/);
+    deps.providerArchive = vi.fn(async (_device, sessionId, runId) => {
+      if (runId) throw new Error('[REMOTE_AGENT_INVALID] provider reply');
+      return { sessionId, runId: 'run-1' };
+    });
+    await expect(host.archive(pinned)).rejects.toThrow(/^\[UNSUPPORTED_CAPABILITY\] 供应电脑（Provider PC）无法识别或未授权处理此次归档/);
+    deps.liveAgentDeviceId = () => null;
+    deps.localRuntimeInstanceId = () => 'local-instance';
+    sessions.get(request.sessionId)!.agentDeviceId = null;
+    sessions.get(request.sessionId)!.orcaRemoteLead!.previousProviderDevices = ['A'];
+    deps.previousProviderReceipt = vi.fn(async () => { throw new Error('[REMOTE_AGENT_PEER_TOO_OLD] provider reply'); });
+    const localPinned = await host.archive({ sessionId: request.sessionId, prepare: true });
+    await expect(host.archive(localPinned)).rejects.toThrow(/^\[UNSUPPORTED_CAPABILITY\] 请更新先前的供应电脑（Old PC）上的 Cindy 后重试归档。$/);
   });
 
   it('archives a Worker whose current provider run ended at startup', async () => {

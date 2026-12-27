@@ -191,9 +191,9 @@ vi.mock('@/session/ImageLightbox', () => ({ ImageLightbox: () => null }));
 vi.mock('@/session/fileThumbnails', () => ({ useFileThumbnail: () => null }));
 vi.mock('@/session/fileBrowserGallery', () => ({
   buildFileBrowserGalleryImages: () => [],
-  createFileBrowserMediaResolver: () => async () => ({}),
   remoteFileMediaUrl: () => '',
 }));
+vi.mock('@/session/useFileBrowserMedia', () => ({ useFileBrowserMedia: () => async () => ({}) }));
 vi.mock('@/session/attachments', () => ({ buildMobileRemoteFileAttachment: () => null }));
 vi.mock('@/session/composerAttachmentInbox', () => ({
   queueComposerAnnotationSubmission: async () => {}, queueComposerAttachment: async () => {},

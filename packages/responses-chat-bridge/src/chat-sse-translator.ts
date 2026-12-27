@@ -180,6 +180,11 @@ export class ChatSseTranslator {
     if (rawCreated) this.created = rawCreated;
     const rawServiceTier = stringField(raw.service_tier);
     if (rawServiceTier) this.serviceTier = rawServiceTier;
+    if (
+      !this.started && !rawId && raw.usage == null && raw.error == null
+      && Array.isArray(raw.choices) && raw.choices.length === 0
+      && (Array.isArray(raw.prompt_annotations) || Array.isArray(raw.prompt_filter_results))
+    ) return out;
     this.ensureStarted(out);
 
     if (isPlainObject(raw.error)) {

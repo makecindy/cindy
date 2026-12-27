@@ -14,6 +14,9 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { createLogger } from '@/lib/logger';
 import { toast } from '@/lib/toast';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { extractIpcError } from '@/utils/ipcError';
+import { ghostInstallErrorKey } from './installErrorKey';
 
 import { GHOST_SCHEME, ghostInstallApprovalToken, type InstalledGhost } from '../../shared/ghost';
 import { pickGhostPanelMediaUri } from '../../shared/ghostPanelMedia';
@@ -74,9 +77,16 @@ export function GhostPanelError({
           size="sm"
           compact
           type="button"
-          onClick={() =>
-            void window.electronAPI.ghosts.setEnabled(instanceId, false, ghostInstallApprovalToken(ghost.approval)).catch(() => {})
-          }
+          onClick={() => {
+            const owner = getDataOwnerGeneration();
+            void window.electronAPI.ghosts.setEnabled(instanceId, false, ghostInstallApprovalToken(ghost.approval))
+              .catch(error => {
+                const code = extractIpcError(error)?.code;
+                if (code === 'GHOST_RESTART_REQUIRED' && isDataOwnerGenerationCurrent(owner)) {
+                  toast.error(t(ghostInstallErrorKey(code)));
+                }
+              });
+          }}
         >
           {t('settings.ghosts.panelError.close')}
         </Button>

@@ -31,6 +31,7 @@ vi.mock('@/contexts/dataOwnerGeneration', () => ({
   isDataOwnerPushCurrent: () => true,
 }));
 import { BotCapabilitySettings } from '../BotCapabilitySettings';
+import { BotSettingsTargetContext, type BotSettingsTarget } from '../botSettingsTarget';
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
@@ -435,4 +436,91 @@ it('asks before leaving a learned Skill editor with unsaved changes', async () =
   expect(personal.disabled).toBe(false);
   fireEvent.click(personal);
   expect(onChange).toHaveBeenCalledExactlyOnceWith('skill', ['Personal']);
+});
+
+it('does not call selected capabilities missing while the remote catalog request fails', async () => {
+  let fail = true;
+  const load = vi.fn(async () => {
+    if (fail) throw new Error('offline');
+    return { skill: [], mcp: [], toolset: [] };
+  });
+  const target = {
+    kind: 'remote',
+    skills: null,
+    useModelDefaults: () => ({ modelChain: [] }),
+    capabilities: { load, watch: () => () => {} },
+  } as unknown as BotSettingsTarget;
+  const onChange = vi.fn();
+  const onConfigure = vi.fn();
+  const view = render(<BotSettingsTargetContext.Provider value={target}>
+    <BotCapabilitySettings expanded onChange={onChange} onConfigure={onConfigure}
+      bot={{ id: 'bot-1', canonicalSessionId: 's1' } as BotProfile}
+      capabilities={{ modelChain: [], modelChainOverride: null, mcpMode: 'allowlist', toolsetMode: 'allowlist',
+        mcpServers: ['saved-mcp'], toolsets: ['saved-tool'] } as unknown as BotProfile['capabilities']}
+      skills={['saved-skill']} />
+  </BotSettingsTargetContext.Provider>);
+  const retry = await view.findByRole('button', { name: 'bots.retry' });
+  for (const name of [/saved-skill/, /saved-mcp/, /saved-tool/]) {
+    const control = view.getByRole('switch', { name }) as HTMLButtonElement;
+    expect(control.getAttribute('aria-checked')).toBe('true');
+    expect(control.disabled).toBe(false);
+  }
+  expect(view.queryByText('bots.capabilities.notOnThisComputer')).toBeNull();
+  expect(view.queryByText('bots.capabilities.unavailableHint')).toBeNull();
+  expect(view.queryByRole('button', { name: 'bots.capabilities.turnOn' })).toBeNull();
+  expect(onChange).not.toHaveBeenCalled();
+  expect(load).toHaveBeenCalledOnce();
+
+  fail = false;
+  fireEvent.click(retry);
+  await waitFor(() => expect(view.getAllByText('bots.capabilities.notOnThisComputer')).toHaveLength(3));
+  expect(load).toHaveBeenCalledTimes(2);
+});
+
+it('does not call selected capabilities missing while a remote catalog request is pending', async () => {
+  type Catalog = Awaited<ReturnType<BotSettingsTarget['capabilities']['load']>>;
+  let request = Promise.withResolvers<Catalog>();
+  let refresh = () => {};
+  const load = vi.fn(() => request.promise);
+  const target = {
+    kind: 'remote',
+    skills: null,
+    useModelDefaults: () => ({ modelChain: [] }),
+    capabilities: { load, watch: (_bot: BotProfile, next: () => void) => { refresh = next; return () => {}; } },
+  } as unknown as BotSettingsTarget;
+  const onChange = vi.fn();
+  const view = render(<BotSettingsTargetContext.Provider value={target}>
+    <BotCapabilitySettings expanded onChange={onChange}
+      bot={{ id: 'bot-1', canonicalSessionId: 's1' } as BotProfile}
+      capabilities={{ modelChain: [], modelChainOverride: null, mcpMode: 'allowlist', toolsetMode: 'allowlist',
+        mcpServers: ['saved-mcp'], toolsets: ['saved-tool'] } as unknown as BotProfile['capabilities']}
+      skills={['saved-skill']} />
+  </BotSettingsTargetContext.Provider>);
+  const missing = () => view.queryAllByText('bots.capabilities.notOnThisComputer');
+  const expectPending = (phase: string, calls: number) => {
+    expect(view.getByText('bots.capabilities.loading')).toBeTruthy();
+    expect.soft(missing(), phase).toHaveLength(0);
+    for (const name of [/saved-skill/, /saved-mcp/, /saved-tool/]) {
+      const control = view.getByRole('switch', { name }) as HTMLButtonElement;
+      expect(control.getAttribute('aria-checked')).toBe('true');
+      expect(control.disabled).toBe(false);
+    }
+    expect(load).toHaveBeenCalledTimes(calls);
+  };
+
+  expectPending('initial load', 1);
+  await act(async () => request.reject(new Error('offline')));
+
+  request = Promise.withResolvers<Catalog>();
+  fireEvent.click(view.getByRole('button', { name: 'bots.retry' }));
+  expectPending('retry', 2);
+  await act(async () => request.resolve({ skill: [], mcp: [], toolset: [] }));
+  expect(missing()).toHaveLength(3);
+
+  request = Promise.withResolvers<Catalog>();
+  act(() => refresh());
+  expectPending('pushed refresh', 3);
+  await act(async () => request.resolve({ skill: [], mcp: [], toolset: [] }));
+  expect(missing()).toHaveLength(3);
+  expect(onChange).not.toHaveBeenCalled();
 });

@@ -94,14 +94,17 @@ const restoreChannelTurnOutput: Parameters<typeof onChannelTurn>[0] = async (ses
   let directInput:
     | { channel: 'wecom'; input: ImMessageSource; reply: NonNullable<ImMessageSource['wecomDirectReply']> }
     | { channel: 'telegram'; input: ImMessageSource; reply: NonNullable<ImMessageSource['telegramDirectReply']> }
+    | { channel: 'imessage'; input: ImMessageSource; reply: NonNullable<ImMessageSource['imessageDirectReply']> }
     | null = null;
   if ((source === 'other-task' || source === 'scheduled-followup') && request?.sessionId === session.id) {
     const input = await readChannelReplyInput(request.sessionId, request.clientId);
     if (!isImAccountGenerationCurrent(generation)) return;
-    if (input?.im === 'wecom' && input.wecomDirectReply && source === 'other-task') {
+    if (source === 'other-task' && input?.im === 'wecom' && input.wecomDirectReply) {
       directInput = { channel: 'wecom', input, reply: input.wecomDirectReply };
-    } else if (input?.im === 'telegram' && input.telegramDirectReply && source === 'other-task') {
+    } else if (source === 'other-task' && input?.im === 'telegram' && input.telegramDirectReply) {
       directInput = { channel: 'telegram', input, reply: input.telegramDirectReply };
+    } else if (source === 'other-task' && input?.im === 'imessage' && input.imessageDirectReply) {
+      directInput = { channel: 'imessage', input, reply: input.imessageDirectReply };
     }
     if ((input?.im === 'feishu' || input?.im === 'lark') && input.feishuReply) {
       for (const { adapter, turnRunner } of registry.values()) {
@@ -133,7 +136,8 @@ const restoreChannelTurnOutput: Parameters<typeof onChannelTurn>[0] = async (ses
         if (!link || requiresFeishuRoute || !isImAccountGenerationCurrent(generation)) return [];
         return [...registry.values()].flatMap(({ adapter, turnRunner }) => {
           if (adapter.channel !== targetChannel) return [];
-          const chat = directInput ? adapter.connectedOwnerChatForInput?.(link.botId, directInput.input)
+          const chat = directInput
+            ? adapter.connectedOwnerChatForInput?.(link.botId, directInput.input)
             : link.routeKey && adapter.connectedChatForLane?.(link.botId, link.routeKey);
           return chat ? [{ turnRunner, chat }] : [];
         });
@@ -155,13 +159,22 @@ const restoreChannelTurnOutput: Parameters<typeof onChannelTurn>[0] = async (ses
               if (error instanceof ChannelReplyUnavailableError || !isImAccountGenerationCurrent(generation)) return false;
               throw error;
             }
-            const reply = directInput.channel === 'wecom'
-              ? (current?.im === 'wecom' ? current.wecomDirectReply : undefined)
-              : (current?.im === 'telegram' ? current.telegramDirectReply : undefined);
-            if (!reply || reply.userId !== directInput.reply.userId || reply.botContextId !== directInput.reply.botContextId ||
-                reply.companionId !== directInput.reply.companionId || !isImAccountGenerationCurrent(generation)) return false;
+            if (!isImAccountGenerationCurrent(generation)) return false;
+            if (directInput.channel === 'imessage') {
+              const reply = current?.im === 'imessage' ? current.imessageDirectReply : undefined;
+              if (!reply || reply.userId !== directInput.reply.userId || reply.botContextId !== directInput.reply.botContextId ||
+                  reply.companionId !== directInput.reply.companionId ||
+                  (reply.origin ?? undefined) !== (directInput.reply.origin ?? undefined)) return false;
+            } else {
+              const reply = directInput.channel === 'wecom'
+                ? (current?.im === 'wecom' ? current.wecomDirectReply : undefined)
+                : (current?.im === 'telegram' ? current.telegramDirectReply : undefined);
+              if (!reply || reply.userId !== directInput.reply.userId || reply.botContextId !== directInput.reply.botContextId ||
+                  reply.companionId !== directInput.reply.companionId) return false;
+            }
           }
           const currentLink = await readActiveChannelLink(session.id, role);
+          if (!isImAccountGenerationCurrent(generation)) return false;
           const live = currentTargets();
           return currentLink?.botId === link.botId && currentLink.routeKey === link.routeKey &&
             live.length === 1 && live[0].turnRunner === turnRunner && live[0].chat === chat;
@@ -254,7 +267,7 @@ export function createImOrchestrator(
   const runtime = readImRuntimePorts();
   const {
     acquirePendingAgentSwitchForDirectSend, acquirePendingAgentSwitchForImSend,
-    canSwitchTaskAccount, canUseBotRuntimeFallback, canUseModelGroupOverloadFallback,
+    canSwitchTaskAccount, canUseBotRuntimeFallback, canUseModelGroupOverloadFallback, isChannelBoundSourceDisabled,
     prepareUnhealthySessionForSend, registerSwitchedSessionVendorOptionsResolver,
     startSessionRuntimeFallbackTurn, tryChannelModelGroupOverloadFallback,
   } = runtime.sessionControl;
@@ -327,6 +340,7 @@ export function createImOrchestrator(
     channelDefaultRoute: defaultRouteSync,
     canSwitchAccount: (sessionId) => canSwitchTaskAccount(sessionId),
     prepareUnhealthySession: (sessionId, retry) => prepareUnhealthySessionForSend(sessionId, retry),
+    ...(isChannelBoundSourceDisabled ? { isChannelBoundSourceDisabled: (sessionId) => isChannelBoundSourceDisabled(sessionId) } : {}),
     ...(canUseModelGroupOverloadFallback
       ? { canUseModelGroupOverloadFallback: (sessionId) => canUseModelGroupOverloadFallback(sessionId) }
       : {}),

@@ -25,8 +25,10 @@ import { i18n } from '@/i18n';
 import { describeAgentAuthError } from '@/device-link/remoteStatus';
 import {
   buildMessageToolResultPairing,
+  isToolResultOfAnotherTool,
   messageNormalizeKey,
   parseMessageToolUse,
+  shouldHideToolResult,
   sortMessagesByCreatedAt,
   type MessageNormalizeToolUse,
   type MessageToolResultPairing,
@@ -327,6 +329,7 @@ export function normalizeRemoteMessages(
     keepRawResults: true,
   });
 
+  const repeatedReceipts = repeatedToolReceipts(ordered, toolResultPairing.toolNameByUseId);
   const result: NormalizedRemoteMessage[] = [];
   for (const message of ordered) {
     if (message.role === 'tool_result') continue;
@@ -402,7 +405,8 @@ export function normalizeRemoteMessages(
         });
         continue;
       }
-      const secondaryBody = toolResultContentFor(message, tool, toolResultPairing);
+      const receipt = dispatchTool ? undefined : repeatedReceipts.get(message);
+      const secondaryBody = receipt ? receipt.body : toolResultContentFor(message, tool, toolResultPairing);
       const projection = projectToolResult(message, tool, secondaryBody, identity.mcpToolName ?? identity.toolName);
       result.push({
         key: messageNormalizeKey(message),
@@ -420,8 +424,8 @@ export function normalizeRemoteMessages(
         diff: tool.diff,
         align: 'agent',
         createdAt: message.createdAt,
-        settledAt: toolResultPairing.resultCreatedAtFor(message, tool),
-        toolSettled: toolResultPairing.hasResultFor(message, tool),
+        settledAt: receipt ? receipt.at : toolResultPairing.resultCreatedAtFor(message, tool),
+        toolSettled: receipt ? receipt.settled : toolResultPairing.hasResultFor(message, tool),
         ...(toolInputProjection ? { toolInputProjection } : {}),
         ...(agentTaskStatus ? { agentTaskStatus } : {}),
       });
@@ -829,6 +833,78 @@ function uncachedToolResultContentToPreview(content: unknown): string {
   return i18n.t('message.renderer.toolResultCompacted', {
     size: formatToolResultCompactionBytes(compacted.originalBytes),
   });
+}
+
+interface ReusedToolPresentation {
+  settled: boolean;
+  exact: boolean;
+  body?: string;
+  at?: string;
+}
+
+function repeatedToolReceipts(
+  rows: readonly RemoteMessage[],
+  toolNameByUseId: ReadonlyMap<string, string>,
+): Map<RemoteMessage, ReusedToolPresentation> {
+  const uses = new Set<string>();
+  const orphanBoundary = new Map<string, number>();
+  const repeated = new Set<string>();
+  let boundary = 0;
+  const idFor = (row: RemoteMessage) => row.toolUseId || readString(readRecord(row.content)?.toolUseId);
+  const parent = (row: RemoteMessage) => readString(row.agentMeta?.parentUuid);
+
+  for (const row of rows) {
+    if (row.role === 'user' && row.agentMeta?.delivery !== 'steer' && !row.agentMeta?.synthetic) boundary++;
+    if (row.role !== 'tool_use' && row.role !== 'tool_result') continue;
+    const id = idFor(row);
+    if (!id) continue;
+    if (row.role === 'tool_use') {
+      const earlier = orphanBoundary.get(id);
+      if (uses.has(id) || (earlier !== undefined && earlier < boundary)) repeated.add(id);
+      uses.add(id);
+    } else if (!uses.has(id)) {
+      orphanBoundary.set(id, boundary);
+    }
+  }
+
+  const receipts = new Map<RemoteMessage, ReusedToolPresentation>();
+  if (!repeated.size) return receipts;
+  const active = new Map<string, { name: string; view: ReusedToolPresentation } | null>();
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    if (row.role !== 'tool_use' && row.role !== 'tool_result') continue;
+    const id = idFor(row);
+    if (!id || !repeated.has(id)) continue;
+    const key = JSON.stringify([row.sessionId, parent(row), id]);
+    const previous = active.get(key);
+    if (row.role === 'tool_use') {
+      const view: ReusedToolPresentation = { settled: false, exact: false };
+      receipts.set(row, view);
+      if (previous === null || (previous && !previous.view.settled)) {
+        active.set(key, null);
+        continue;
+      }
+      const name = parseMessageToolUse(row).toolName;
+      active.set(key, { name, view });
+      const next = rows[i + 1];
+      if (next?.role === 'tool_result' && next.sessionId === row.sessionId
+        && parent(next) === parent(row) && idFor(next) !== id) {
+        const text = toolResultContentToPreview(next.content);
+        if (isToolResultOfAnotherTool({ toolUseId: id, toolName: name }, { toolUseId: idFor(next), content: text }, toolNameByUseId)) continue;
+        view.settled = true;
+        if (!shouldHideToolResult(name, text)) view.body = text;
+      }
+    } else if (previous) {
+      const view = previous.view;
+      if (!view.exact) delete view.body;
+      view.exact = true;
+      view.settled = true;
+      if (row.createdAt) view.at = row.createdAt;
+      const text = toolResultContentToPreview(row.content);
+      if (!shouldHideToolResult(previous.name, text)) view.body = text;
+    }
+  }
+  return receipts;
 }
 
 function toolResultContentFor(

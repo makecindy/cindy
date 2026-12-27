@@ -1,0 +1,22 @@
+appId: ${APP_ID}
+---
+- tapOn:
+    id: "deviceDetail.projectSearchFilterButton"
+- extendedWaitUntil:
+    visible: "^(Active|活跃)$"
+    timeout: 10000
+- assertVisible: "^(Archived|已归档)$"
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - assertVisible:
+          id: "pullDownMenu.item.status.all"
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - assertVisible:
+          text: "^(All|全部)$"
+          below: "^(Archived|已归档)$"
+          index: 0

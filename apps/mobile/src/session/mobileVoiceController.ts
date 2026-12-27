@@ -28,6 +28,7 @@ import {
 } from '@cindy/voice-input-core';
 import { i18n } from '@/i18n';
 import { mobileDebugEnabled } from '@/debug/mobileDebugLog';
+import { recordMobileHealth } from '@/debug/structuredDiagnosticEvents';
 import type { StoredMobileVoiceCredential } from '@/session/mobileVoiceCredentialStore';
 import { redactMobileVoiceCredentialText } from '@/session/mobileVoiceCredentialRedaction';
 import { createMobileAsrProvider } from '@/session/mobileRealtimeAsrProvider';
@@ -119,6 +120,7 @@ type MobileVoiceControllerOptions = {
   onStateChanged?: (state: VoiceInputState) => void;
   onError?: (message: string) => void;
   onRetainedFailedAudio?: (audio: RetainedFailedVoiceAudio) => void;
+  onRefinementOverdue?: (refinedText: Promise<string | undefined>) => void;
   onReadyForStartCue?: () => void;
   onReadyForEndCue?: () => void;
   recordHistory?: (text: string) => string | null | void | Promise<string | null | void>;
@@ -243,6 +245,19 @@ export function createMobileVoiceControllerSession(
     sampleRate: options.credential.asr.pcmSampleRate ?? 16_000,
   });
   let failedAudioRetainedEmitted = false;
+  let speechLost = false;
+  let failureReported = false;
+  const reportFailure = (phase: 'microphone' | 'asr' | 'recognition', action: string): void => {
+    if (failureReported || currentRunPhase() === 'cancelled') return;
+    if (action === 'permission' || action === 'cancelled') return;
+    failureReported = true;
+    recordMobileHealth({
+      code: speechLost || action === 'empty_transcript' ? 'MOBILE_VOICE_RESULT_LOST' : 'MOBILE_VOICE_INPUT_FAILED',
+      action,
+      phase,
+      durationMs: Date.now() - runStartedAt,
+    });
+  };
   const emitRetainedFailedAudioIfEligible = (flags?: { captureFailed?: boolean; cancelled?: boolean }): void => {
     if (failedAudioRetainedEmitted) return;
     const eligible = shouldRetainFailedVoiceAudio({
@@ -251,6 +266,7 @@ export function createMobileVoiceControllerSession(
       cancelled: Boolean(flags?.cancelled || currentRunPhase() === 'cancelled'),
       captureFailed: Boolean(flags?.captureFailed || audioFailureError),
     });
+    speechLost ||= eligible;
     const snapshot = eligible
       ? failedAudioAccumulator.snapshot(controller.id || `mobile-voice-${Date.now()}`)
       : null;
@@ -264,6 +280,7 @@ export function createMobileVoiceControllerSession(
   const recordTimeline = createMobileVoiceTimelineRecorder({ provider: options.credential.asr.provider });
   let asrStartPromise: Promise<void> | null = null;
   let asrStartError: unknown = null;
+  let asrReady = false;
   let audioFailureError: Error | null = null;
   let voiceInsertion: MobileVoiceDraftInsertion | null = null;
   let voiceInsertionReplacementRange: { start: number; end: number } | null = null;
@@ -585,6 +602,7 @@ export function createMobileVoiceControllerSession(
         }
         return applied;
       },
+      onRefinementOverdue: options.onRefinementOverdue,
       isRangeUserTouched(range) {
         if (range.userTouched || voiceInsertionTouched) return true;
         if (!voiceInsertion) return false;
@@ -601,6 +619,7 @@ export function createMobileVoiceControllerSession(
           : cause;
         controllerError = new Error(localizedMessage);
         emitRetainedFailedAudioIfEligible();
+        if (code || asrReady) reportFailure('recognition', code ?? classifyMobileVoiceFailure(message));
         options.onError?.(localizedMessage);
       },
     },
@@ -621,6 +640,8 @@ export function createMobileVoiceControllerSession(
       audioLevels = new MobileVoiceAudioLevels();
       failedAudioAccumulator.clear();
       failedAudioRetainedEmitted = false;
+      speechLost = false;
+      failureReported = false;
       audioStopping = null;
       captureStopRequestedAt = undefined;
       runStartedAt = options.requestedAt ?? Date.now();
@@ -629,9 +650,11 @@ export function createMobileVoiceControllerSession(
       captureAbort = new AbortController();
       const startSignal = captureAbort.signal;
       asrStartError = null;
+      asrReady = false;
       audioFailureError = null;
       controllerError = null;
       asrStartPromise = controller.start().then(() => {
+        asrReady = true;
         logMobileVoice('debug', 'asr ready', { runId: runTag(), elapsedMs: Date.now() - runStartedAt });
       }, (error: unknown) => {
         asrStartError = error;
@@ -711,6 +734,7 @@ export function createMobileVoiceControllerSession(
         runPhase = 'failed';
         await controller.cancel().catch(() => undefined);
         logMobileVoiceFailure('start failed', 'microphone', error);
+        reportFailure('microphone', classifyMobileVoiceFailure(error));
         throw redactMobileVoiceError(error, options.credential);
       }
       if (captureTornDown() && stopAudio) {
@@ -734,6 +758,7 @@ export function createMobileVoiceControllerSession(
         emitRetainedFailedAudioIfEligible();
         await controller.cancel().catch(() => undefined);
         logMobileVoiceFailure('start failed', 'asr', asrStartError);
+        reportFailure('asr', classifyMobileVoiceFailure(asrStartError));
         throw redactMobileVoiceError(asrStartError, options.credential);
       }
       if (currentRunPhase() === 'failed') {
@@ -834,6 +859,7 @@ export function createMobileVoiceControllerSession(
     audioFailureError = error;
     failedAudioAccumulator.clear();
     logMobileVoiceFailure('capture failed', 'microphone', error);
+    reportFailure('microphone', classifyMobileVoiceFailure(error));
     cancelPendingDraftPublish();
     state = 'error';
     options.onStateChanged?.('error');

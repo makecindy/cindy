@@ -83,6 +83,8 @@ describe('mobile session header desktop-first surface', () => {
     expect(source).toContain('<View onLayout={handleKeyboardAreaLayout} pointerEvents="none" style={StyleSheet.absoluteFill} />');
     expect(source).toContain('testID="session.composerFrost"');
     expect(source).toContain('<View ref={topOverlayRef} onLayout={handleTopOverlayLayout} pointerEvents="box-none" style={styles.sessionChrome} testID="session.chrome">');
+    const topChromeLayer = source.slice(source.indexOf('<SessionChromeLayer'), source.indexOf('<View ref={topOverlayRef}'));
+    expect(topChromeLayer).toContain('height={topChromeHeight}');
     expect(source).toContain("aboveSystemBar={Platform.OS === 'ios'}");
     expect(source).not.toContain('systemBarHidden');
     expect(chromeStyle).toContain("position: 'absolute'");

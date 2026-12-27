@@ -777,3 +777,136 @@ it('strips unverifiable unencrypted reasoning on full OAuth WebSocket replay and
     await new Promise<void>((resolve) => upstream.close(() => resolve()));
   }
 });
+
+it('recovers a Responses replay poisoned by a newline-only assistant reply after HTTP 500 and keeps healthy 500s untouched', async () => {
+  const receivedBodies: Array<Record<string, unknown>> = [];
+  let mode: 'wrapped-500' | 'opaque-500' | 'overloaded-500' | 'healthy-500' = 'wrapped-500';
+  const upstream = createServer(async (req, res) => {
+    const parsed = JSON.parse(await readBody(req)) as Record<string, unknown>;
+    receivedBodies.push(parsed);
+    const input = Array.isArray(parsed.input) ? parsed.input : [];
+    const hasBlankAssistant = input.some((item) => {
+      if (!item || typeof item !== 'object') return false;
+      const record = item as { role?: unknown; content?: unknown };
+      if (record.role !== 'assistant') return false;
+      if (typeof record.content === 'string') return record.content.trim().length === 0;
+      if (!Array.isArray(record.content)) return false;
+      return record.content.every((part) => (
+        part && typeof part === 'object'
+        && typeof (part as { text?: unknown }).text === 'string'
+        && ((part as { text: string }).text).trim().length === 0
+      ));
+    });
+    if (mode === 'healthy-500') {
+      res.writeHead(500, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { type: 'server_error', message: 'Internal server error' } }));
+      return;
+    }
+    if (mode === 'overloaded-500') {
+      res.writeHead(500, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { type: 'overloaded_error', code: 'rate_limit_exceeded' } }));
+      return;
+    }
+    if (hasBlankAssistant) {
+      res.writeHead(500, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        error: {
+          type: 'server_error',
+          message: mode === 'wrapped-500'
+            ? 'upstream failed: messages.3.content.0: text content blocks must contain non-whitespace text'
+            : 'Internal server error',
+        },
+      }));
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ id: 'resp_ok', output: [] }));
+  });
+  await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+  proxyUpstream.url = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+
+  const poisonedReplay = {
+    model: 'gpt-6.2-sol',
+    input: [
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'start team' }] },
+      { type: 'reasoning', id: 'rs_wait', summary: [{ type: 'summary_text', text: 'waiting' }] },
+      { type: 'message', id: 'msg_blank', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: '\n' }] },
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: '<subagent_notification>done</subagent_notification>' }] },
+    ],
+  };
+
+  const post = async (body: Record<string, unknown>, threadId: string) => {
+    const response = await fetch(`${getCodexProxyEndpoint()}/v1/responses`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'thread-id': threadId,
+      },
+      body: JSON.stringify(body),
+    });
+    return { status: response.status, body: await response.text() };
+  };
+
+  try {
+    setCodexProxyAuthInjection('env-key');
+    await ensureCodexProxyReady();
+    registerComposed('session-blank-wrapped', 'thread-blank-wrapped', 'PRODUCT_PROMPT');
+    registerComposed('session-blank-opaque', 'thread-blank-opaque', 'PRODUCT_PROMPT');
+    registerComposed('session-blank-overloaded', 'thread-blank-overloaded', 'PRODUCT_PROMPT');
+    registerComposed('session-healthy-500', 'thread-healthy-500', 'PRODUCT_PROMPT');
+
+    mode = 'wrapped-500';
+    const wrappedFirst = await post(poisonedReplay, 'thread-blank-wrapped');
+    expect(wrappedFirst.status).toBe(200);
+    expect(receivedBodies).toHaveLength(2);
+    expect(receivedBodies[1]?.input).toEqual([
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'start team' }] },
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: '<subagent_notification>done</subagent_notification>' }] },
+    ]);
+
+    const wrappedFollowUp = await post(poisonedReplay, 'thread-blank-wrapped');
+    expect(wrappedFollowUp.status).toBe(200);
+    expect(receivedBodies).toHaveLength(3);
+
+    mode = 'opaque-500';
+    const opaqueFirst = await post(poisonedReplay, 'thread-blank-opaque');
+    expect(opaqueFirst.status).toBe(200);
+    expect(receivedBodies).toHaveLength(5);
+    expect(receivedBodies[4]?.input).toEqual([
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'start team' }] },
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: '<subagent_notification>done</subagent_notification>' }] },
+    ]);
+
+    mode = 'overloaded-500';
+    const overloadedResult = await post(poisonedReplay, 'thread-blank-overloaded');
+    expect(overloadedResult.status).toBe(500);
+    expect(receivedBodies).toHaveLength(6);
+
+    mode = 'healthy-500';
+    const healthyBody = {
+      model: 'gpt-6.2-sol',
+      input: [
+        { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hello' }] },
+        { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'real answer' }] },
+        { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'follow up' }] },
+      ],
+    };
+    const healthyResult = await post(healthyBody, 'thread-healthy-500');
+    expect(healthyResult.status).toBe(500);
+    expect(receivedBodies).toHaveLength(7);
+
+    expect(armCodexHttpRecovery({
+      sessionId: 'session-blank-opaque',
+      threadId: 'thread-blank-opaque',
+      message: JSON.stringify({ error: { type: 'server_error', message: 'Internal server error' } }),
+    })).toBeNull();
+  } finally {
+    unregister('session-blank-wrapped');
+    unregister('session-blank-opaque');
+    unregister('session-blank-overloaded');
+    unregister('session-healthy-500');
+    await disposeCodexProxy();
+    upstream.closeAllConnections();
+    await new Promise<void>((resolve) => upstream.close(() => resolve()));
+  }
+});

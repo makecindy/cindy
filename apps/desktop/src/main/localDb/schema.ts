@@ -722,6 +722,9 @@ export const messages = sqliteTable(
     idxSessionVisible: index('idx_messages_session_visible')
       .on(t.sessionId, t.createdAt)
       .where(sql`${t.role} IN ('user', 'assistant') AND ${t.rewindAt} IS NULL`),
+    idxSessionAuthority: index('idx_messages_session_authority')
+      .on(t.sessionId, t.createdAt)
+      .where(sql`${t.role} IN ('user', 'ask_user', 'plan_review') AND ${t.rewindAt} IS NULL`),
   }),
 );
 

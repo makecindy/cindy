@@ -192,4 +192,21 @@ describe('route context window bounds', () => {
     )).toBeNull();
     expect(boundsFor({ ...model, contextWindow: 0, contextWindowVerified: false })).toBeNull();
   });
+
+  it('clamps ordinary remote routes to host override while letting provider share reach catalog max', () => {
+    const row: CatalogModel = {
+      ...model,
+      contextWindow: 1_000_000,
+      contextWindowMax: 1_000_000,
+      contextWindowOverride: 300_000,
+      contextWindowVerified: true,
+    };
+    const catalog = { providers: [provider('openai', row)] } as unknown as Pick<Catalog, 'providers'>;
+    expect(resolveRouteContextWindowBounds(catalog, 'claude-code', 'openai', row.id, 'remote')).toEqual({
+      providerId: 'openai', defaultWindow: 300_000, maxWindow: 300_000,
+    });
+    expect(resolveRouteContextWindowBounds(catalog, 'claude-code', 'openai', row.id, 'share')).toEqual({
+      providerId: 'openai', defaultWindow: 300_000, maxWindow: 1_000_000,
+    });
+  });
 });

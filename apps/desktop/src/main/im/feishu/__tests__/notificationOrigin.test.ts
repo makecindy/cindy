@@ -83,6 +83,21 @@ describe('Feishu notification origins', () => {
     expect(await readChannelReplyInput('original', 'valid-group')).toEqual({ im: 'feishu' });
   });
 
+  it('reads stored iMessage owner-dm reply inputs without exposing them to Feishu', async () => {
+    const input = {
+      im: 'imessage',
+      imessageDirectReply: {
+        botContextId: 'bb-ctx',
+        companionId: 'buddy',
+        userId: 'iMessage;-;+15551234567',
+        origin: 'http://127.0.0.1:1234',
+      },
+    };
+    mocks.input = { agentMeta: JSON.stringify({ imSource: input }) };
+    expect(await readChannelReplyInput('original', 'imessage-owner-dm')).toEqual(input);
+    expect(await readFeishuReplyInput('original', 'imessage-owner-dm')).toBeNull();
+  });
+
   it.each(['feishu', 'lark'])('restores the exact stored %s owner input and rechecks notification ownership', async (imService) => {
     const input = { im: imService, feishuReply: { botContextId: 'cli_bot', ownerId: 'ou_owner',
       scopeKey: 'feishu-topic:om_root:omt_topic:oc_chat' } };

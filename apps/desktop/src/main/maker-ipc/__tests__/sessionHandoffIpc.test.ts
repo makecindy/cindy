@@ -456,6 +456,16 @@ describe('maker:session:handoff (receiving computer)', () => {
     }
   });
 
+  it('carries the group reply block into the queued origin and tolerates old payloads without it', async () => {
+    const { send, handle } = setup();
+    expect(await handle('device-A', { ...request,
+      sender: { ...request.sender, groupReplyUnavailable: true } })).toMatchObject({ ok: true });
+    expect(await handle('device-A', { ...request, taskActionReceipt: 'receipt-old' })).toMatchObject({ ok: true });
+    const [first, second] = send.mock.calls.map(call => (call as unknown as [import('../sessionHandoffIpc.js').SessionHandoffSendParams])[0]);
+    expect(first!.origin).toMatchObject({ senderSessionId: 'device-A::sender-1', groupReplyUnavailable: true });
+    expect(second!.origin).not.toHaveProperty('groupReplyUnavailable');
+  });
+
   it('returns the local delivery failure as data so the sender can tell it was not delivered', async () => {
     const s = setup({ ok: false, errorCode: 'ARCHIVED', message: 'session archived' });
     expect(await s.handle('device-A', request)).toEqual({

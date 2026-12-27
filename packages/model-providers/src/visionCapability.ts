@@ -38,6 +38,8 @@ const VISION_MODEL_IDS = new Set([
   'deepseek-v4-flash',
   'deepseek/deepseek-v4-flash',
   'deepseek-v4.1-flash',
+  'deepseek-v4.1-flash-1214',
+  'deepseek-v4-1-flash-261214',
   'deepseek/deepseek-v4.1-flash',
 ]);
 

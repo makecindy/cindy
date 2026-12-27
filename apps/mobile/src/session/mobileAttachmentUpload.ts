@@ -40,6 +40,7 @@ import { i18n } from '@/i18n';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import { isAttachmentOssRef, parseAttachmentOssRef } from '@/session/attachmentOssRef';
+import { AttachmentCopyError } from '@/session/attachmentUploadFailure';
 import {
   buildMobileUploadedAttachment,
   effectiveUploadMimeType,
@@ -945,17 +946,18 @@ async function snapshotMobileAttachmentFile(uri: string): Promise<{
   const dir = FileSystem.cacheDirectory;
   if (!dir) throw new Error(i18n.t('composer.upload.snapshotFailedNoCacheDir'));
   const snapshotUri = `${dir}device-link-upload-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  await FileSystem.copyAsync({ from: uri, to: snapshotUri });
-  const info = await FileSystem.getInfoAsync(snapshotUri);
-  if (!info.exists || info.isDirectory || typeof info.size !== 'number') {
-    await FileSystem.deleteAsync(snapshotUri, { idempotent: true }).catch(() => undefined);
-    throw new Error(i18n.t('composer.upload.snapshotFailed'));
+  const cleanup = () => FileSystem.deleteAsync(snapshotUri, { idempotent: true });
+  try {
+    await FileSystem.copyAsync({ from: uri, to: snapshotUri });
+    const info = await FileSystem.getInfoAsync(snapshotUri);
+    if (!info.exists || info.isDirectory || typeof info.size !== 'number') {
+      throw new Error(i18n.t('composer.upload.snapshotFailed'));
+    }
+    return { uri: snapshotUri, size: info.size, cleanup };
+  } catch (cause) {
+    await cleanup().catch(() => undefined);
+    throw new AttachmentCopyError(i18n.t('composer.upload.copyFailed'), { cause });
   }
-  return {
-    uri: snapshotUri,
-    size: info.size,
-    cleanup: () => FileSystem.deleteAsync(snapshotUri, { idempotent: true }),
-  };
 }
 
 export async function deleteMobileAttachmentUpload(

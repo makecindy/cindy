@@ -198,7 +198,35 @@ describe('durable Subagent runs', () => {
     const remoteDetail = await getSubagentRunDetail('session-1', 'acp', 'acp-spawn-1');
     expect(remoteDetail?.capabilities.viewFullTranscript).toBe(true);
     expect(remoteDetail?.returnedResult).toBe('Found root cause in acp/subagents.ts');
+
+    const child = { provider: 'acp', taskId: 'acp-spawn-1', parentToolUseId: 'acp-spawn-1' };
+    await persistSubagentTaskUpdate('session-1', observed({ ...child, status: 'running' }, { providerRunIds: ['acp-child-1'] }));
+    await persistSubagentTaskUpdate('session-1', observed({ ...child, status: 'completed' }, { kind: 'terminal' }));
+    const reopened = await getSubagentRunDetail('session-1', 'acp', child.taskId);
+    expect(reopened?.status).toBe('completed');
+    expect(reopened?.summary).toBeUndefined();
+    expect(reopened?.returnedResult).toBeUndefined();
+    const service = createSubagentReadService({ getUserDataDir: () => '', activeOwnerScopeKey: () => 'owner' });
+    const history = await service.transcript({ sessionId: 'session-1', provider: 'acp', runIdOrAlias: child.taskId });
+    expect(history.entries.map(entry => entry.content)).toEqual([transcriptEntry.content]);
   });
+  it('clears the persisted ACP result on resume while retaining the transcript', async () => {
+    insertMessage('parent-acp-resume', 'tool_use', '{}', 'acp-resume', 1);
+    const base = { provider: 'acp', taskId: 'acp-resume', parentToolUseId: 'acp-resume' };
+    await persistSubagentTaskUpdate('session-1', observed({ ...base, status: 'running',
+      subagentTranscript: [{ id: 'old', role: 'subagent', childId: 'child', content: 'old answer', occurredAt: 10 }],
+    }, { kind: 'spawn', providerRunIds: ['child'] }));
+    await persistSubagentTaskUpdate('session-1', observed({ ...base, status: 'completed', summary: 'old answer' }, { kind: 'terminal' }));
+    await persistSubagentTaskUpdate('session-1', observed({ ...base, status: 'running', summary: '' }, { kind: 'spawn', providerRunIds: ['child'] }));
+    await persistSubagentTaskUpdate('session-1', observed({ ...base, status: 'completed', summary: '' }, { kind: 'terminal' }));
+    const detail = await getSubagentRunDetail('session-1', 'acp', 'acp-resume');
+    expect(detail?.summary).toBeUndefined();
+    expect(detail?.returnedResult).toBeUndefined();
+    const service = createSubagentReadService({ getUserDataDir: () => '', activeOwnerScopeKey: () => 'owner' });
+    const transcript = await service.transcript({ sessionId: 'session-1', provider: 'acp', runIdOrAlias: 'acp-resume' });
+    expect(transcript.entries.map(entry => entry.content)).toContain('old answer');
+  });
+
   it('reads only the verified native Codex thread and tails a completed UTF-8 line', async () => {
     const parent = '00000000-0000-4000-8000-000000000001';
     const child = '00000000-0000-4000-8000-000000000002';

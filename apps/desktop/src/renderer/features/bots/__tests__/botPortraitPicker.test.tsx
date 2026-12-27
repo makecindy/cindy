@@ -262,6 +262,76 @@ describe('custom portrait crop confirmation', () => {
     expect(chooseAvatar).toHaveBeenCalledOnce();
   });
 
+  const animationUrl = 'data:image/webp;base64,YW5pbWF0ZWQ=';
+  function chooseAnimation(byteLength = 479_540) {
+    chooseAvatar.mockResolvedValue({ canceled: false, previewDataUrl: animationUrl });
+    cropIO.load.mockResolvedValue({
+      bitmap: { close: closeBitmap },
+      size: { width: 256, height: 256 },
+      animatedWebp: { dataUrl: animationUrl, byteLength },
+    });
+    upload();
+  }
+
+  it('keeps an animated upload intact only after the local profile confirms it', async () => {
+    const onChange = vi.fn();
+    render(<BotPortraitPicker allowAnimatedUpload value="old.png" onChange={onChange} />);
+    chooseAnimation();
+    const dialog = within(await screen.findByRole('alertdialog'));
+    expect(cropIO.load).toHaveBeenCalledWith(animationUrl, { detectAnimation: true });
+    expect(dialog.getByRole('switch', { name: 'bots.profile.keepAnimation' }).getAttribute('aria-checked')).toBe('true');
+    expect(dialog.getByText('bots.profile.avatarOriginal')).toBeTruthy();
+    expect(dialog.queryByRole('group')).toBeNull();
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.click(dialog.getByRole('button', { name: 'common.save' }));
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(animationUrl);
+    expect(cropIO.export).not.toHaveBeenCalled();
+    expect(closeBitmap).toHaveBeenCalledOnce();
+  });
+
+  it('lets the user choose a static crop, warns before confirming and allows cancellation', async () => {
+    const onChange = vi.fn();
+    render(<BotPortraitPicker allowAnimatedUpload onChange={onChange} />);
+    chooseAnimation();
+    const dialog = within(await screen.findByRole('alertdialog'));
+    fireEvent.click(dialog.getByRole('switch'));
+    expect(dialog.getByText('bots.profile.avatarStaticCrop')).toBeTruthy();
+    expect(dialog.getByRole('group')).toBeTruthy();
+    fireEvent.click(dialog.getByRole('button', { name: 'settings.userProfile.edit.cancel' }));
+    expect(onChange).not.toHaveBeenCalled();
+    expect(closeBitmap).toHaveBeenCalledOnce();
+    chooseAnimation();
+    const reopened = within(await screen.findByRole('alertdialog'));
+    expect(reopened.getByRole('switch').getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(reopened.getByRole('switch'));
+    fireEvent.click(reopened.getByRole('button', { name: 'settings.userProfile.edit.crop.done' }));
+    await waitFor(() => expect(onChange).toHaveBeenCalledExactlyOnceWith('data:image/png;base64,Y3JvcHBlZA=='));
+    expect(cropIO.export).toHaveBeenCalledOnce();
+  });
+
+  it('explains the limit and only offers a still crop for oversized animations', async () => {
+    const onChange = vi.fn();
+    render(<BotPortraitPicker allowAnimatedUpload onChange={onChange} />);
+    chooseAnimation(5 * 1024 * 1024 + 1);
+    const dialog = within(await screen.findByRole('alertdialog'));
+    expect(dialog.getByText('bots.profile.avatarAnimationTooLarge')).toBeTruthy();
+    expect(dialog.queryByRole('switch')).toBeNull();
+    expect(dialog.getByRole('group')).toBeTruthy();
+    fireEvent.click(dialog.getByRole('button', { name: 'settings.userProfile.edit.crop.done' }));
+    await waitFor(() => expect(onChange).toHaveBeenCalledExactlyOnceWith('data:image/png;base64,Y3JvcHBlZA=='));
+  });
+
+  it('leaves the regular upload path unchanged when animation preservation is unavailable', async () => {
+    const onChange = vi.fn();
+    render(<BotPortraitPicker onChange={onChange} />);
+    chooseAnimation();
+    const dialog = within(await screen.findByRole('alertdialog'));
+    expect(cropIO.load).toHaveBeenCalledExactlyOnceWith(animationUrl);
+    expect(dialog.queryByRole('switch')).toBeNull();
+    fireEvent.click(dialog.getByRole('button', { name: 'settings.userProfile.edit.crop.done' }));
+    await waitFor(() => expect(onChange).toHaveBeenCalledExactlyOnceWith('data:image/png;base64,Y3JvcHBlZA=='));
+  });
+
   it('retains the old avatar until Done and submits exported bytes', async () => {
     const onChange = vi.fn();
     render(<BotPortraitPicker value="old.png" onChange={onChange} />);

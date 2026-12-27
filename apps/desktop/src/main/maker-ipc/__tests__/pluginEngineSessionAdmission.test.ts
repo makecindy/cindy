@@ -142,8 +142,14 @@ describe('opening a task on a plugin engine', () => {
         .toThrow('不支持绑定');
     }
     const union = { ...local, hostModelRouting: { ...routing, providers: ['byok', 'xai'] } };
-    const xaiInput = { ...input, providerId: `acp-plugin:${local.key}@xai` };
-    expect(admitPluginEngineSession(xaiInput, [union])).toMatchObject({ providerId: xaiInput.providerId });
+    const xaiInput = { ...input, providerId: `acp-plugin:${local.key}@xai`, model: 'grok-4' };
+    expect(() => admitPluginEngineSession(xaiInput, [union])).toThrow('不支持绑定');
+    const dualProtocol = {
+      ...union,
+      hostModelRouting: { ...union.hostModelRouting, protocols: ['anthropic-messages' as const, 'openai-responses' as const] },
+    };
+    expect(admitPluginEngineSession(xaiInput, [dualProtocol])).toMatchObject({ providerId: xaiInput.providerId });
+    expect(admitPluginEngineSession(input, [dualProtocol])).toMatchObject({ providerId: input.providerId });
     expect(admitPluginEngineSession(input, [local])).toMatchObject({
       providerId: input.providerId, model: input.model,
     });

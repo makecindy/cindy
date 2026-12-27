@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { groupExecutionVisualFixture } from '@/debug/groupExecutionVisualFixture';
 import { getRemoteResource } from '@/device-link/remoteResources';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
@@ -8,6 +8,7 @@ import {
   botGroupChatDataFromResource,
   botGroupErrorCode,
   botGroupMemberAvatar,
+  botGroupAvatarMembers,
   botGroupMemberLinks,
   createdBotGroupId,
   hasBotGroupCollection,
@@ -559,4 +560,13 @@ it('retains enterprise org identity and external flags through remote parsing wi
   const legacy = parseBotGroupChatData(chatData())!;
   expect(legacy.external).toBeUndefined();
   expect(legacy.orgName).toBeUndefined();
+});
+
+it('looks up only the members a group avatar can show', () => {
+  const ids = Array.from({ length: 200 }, (_, index) => `bot-${index}`);
+  const link = (id: string) => ({ rel: 'member', target: { kind: 'resource', ref: { collectionId: 'teammates', kind: 'bot', id } }, label: `Name ${id}` });
+  const row = { item: { links: [ids[0], ...ids].map(link) }, groupMembers: ids.map(botId => ({ botId, name: `Saved ${botId}` })) };
+  const identityFor = vi.fn((botId: string, name = '', member?: { name: string }) => ({ botId, name: `${name} / ${member?.name}` }));
+  expect(botGroupAvatarMembers(row as never, 'en', identityFor)).toEqual(ids.slice(0, 5).map(botId => ({ botId, name: `Name ${botId} / Saved ${botId}` })));
+  expect(identityFor).toHaveBeenCalledTimes(5);
 });

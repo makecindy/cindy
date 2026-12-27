@@ -47,7 +47,7 @@ export const CORE_SETTINGS_FIELD_IDS = [
   'subagentModel.claudeCode', 'subagentModel.claudeCodeProviderId', 'subagentModel.codexSmartSubagentRouting',
   'auxiliaryModel.models', 'voice.refinerChain', 'botModelChain.modelChain', 'visionBridge.enabled', 'visionBridge.primary', 'visionBridge.fallback',
   'terminal.defaultShellPref', 'windowBehavior.windowsCloseBehavior', 'windowBehavior.linuxCloseBehavior',
-  'deviceLink.remoteDesktopEnabled', 'deviceLink.remoteControlEnabled', 'deviceLink.keepAwake',
+  'deviceLink.remoteDesktopEnabled', 'deviceLink.remoteControlEnabled', 'deviceLink.keepAwake', 'deviceLink.keepAwakeOnBattery',
   'updateChannel.enableBeta', 'autoUpdate.autoRelaunchOnIdle', 'analytics.analyticsEnabled', 'logUpload.crashAutoUploadEnabled',
   'iosSimulator.autoOpenEmbeddedPanel',
 ] as const satisfies readonly SettingsSnapshotFieldId[];
@@ -132,7 +132,7 @@ export function readCoreSettings(deps: {
   fields['windowBehavior.linuxCloseBehavior'] = { status: 'unsupported' };
   if (context.platform === 'win32') read('windowBehavior', ['windowsCloseBehavior'], () => s.windowBehavior());
   if (context.platform === 'linux') read('windowBehavior', ['linuxCloseBehavior'], () => s.windowBehavior());
-  read('deviceLink', ['remoteDesktopEnabled', 'remoteControlEnabled', 'keepAwake'], () => s.deviceLink());
+  read('deviceLink', ['remoteDesktopEnabled', 'remoteControlEnabled', 'keepAwake', 'keepAwakeOnBattery'], () => s.deviceLink());
   if (supportsBetaUpdateChannel(context.platform, context.arch)) read('updateChannel', ['enableBeta'], () => s.updateChannel());
   else fields['updateChannel.enableBeta'] = { status: 'unsupported' };
   read('autoUpdate', ['autoRelaunchOnIdle'], () => s.autoUpdate());

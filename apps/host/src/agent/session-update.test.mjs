@@ -55,7 +55,9 @@ import { withSendToSessionLock, withSessionRestartLock } from '../../../desktop/
 import { botProfiles, botSessionLinks } from '../../../desktop/src/main/localDb/schema.ts';
 import { createHostRuntimeSelection } from './runtime-selection.ts';
 import { readAcpSessionRuntimeProfiles } from '../../../desktop/src/main/maker-ipc/sessionRuntimeSelectionLanding.ts';
-import { Maker } from '@cindy/maker-core';
+import { Maker, PiByomRouteAbsentError } from '@cindy/maker-core';
+import { ColdPiRehydrationError } from '../../../desktop/src/main/maker-ipc/coldPiRehydrationFailure.ts';
+import { createCustomProvider, deleteCustomProvider } from '../../../desktop/src/main/maker-host/custom-provider-store.ts';
 import { getSessionLastLiveUsage, _resetSessionLastLiveUsageForTests } from '../../../desktop/src/main/maker-ipc/sessionLastLiveUsage.ts';
 
 const WINDOWS = { big: 200_000, small: 100_000, huge: 300_000 };
@@ -591,6 +593,157 @@ test('model change: a non-scheduled task on another computer is refused as remot
     error.code === 'UNSUPPORTED_CAPABILITY' && /remote execution/.test(error.message));
   assert.equal((await f.row('on-device')).model, 'big');
   assert.equal(intentOf(f), undefined);
+});
+
+test('deleted custom provider: Node Host recovers explicit user switch on cold Pi with real SQLite customProviders table', { timeout: 30_000 }, async t => {
+  const oldProviderId = 'host-deleted-conn';
+  const nextProviderId = 'host-healthy-conn';
+  const providerViews = [{
+    id: nextProviderId,
+    name: 'Healthy Host Provider',
+    source: 'user',
+    connected: true,
+    agents: ['pi'],
+    routing: { pi: {} },
+    models: {
+      pi: [{
+        id: 'small',
+        name: 'Small Pi',
+        contextWindow: 100_000,
+        contextWindowVerified: true,
+        efforts: [],
+        defaultEffort: null,
+        piApi: 'openai-responses',
+      }],
+    },
+  }];
+  const f = await fixture(t, { providerViews });
+  await createCustomProvider({
+    id: oldProviderId,
+    name: 'Old Host Provider',
+    runtimes: { pi: { baseUrl: 'https://old.example.invalid/v1', models: [{ id: 'big', name: 'Big' }] } },
+  });
+  await createCustomProvider({
+    id: nextProviderId,
+    name: 'Healthy Host Provider',
+    runtimes: { pi: { baseUrl: 'https://new.example.invalid/v1', models: [{ id: 'small', name: 'Small', contextWindow: 100_000 }] } },
+  });
+  await deleteCustomProvider(oldProviderId);
+
+  const id = 'host-pi-deleted-conn';
+  await f.task(id, { agentKind: 'pi', model: 'big', contextTokens: 0 });
+  await f.database.drizzle.update(sessions).set({
+    providerId: oldProviderId,
+    sdkSessionId: 'pi-native-1',
+    contextTokens: 0,
+    contextWindow: 200_000,
+    lastTurnEndedAt: Date.now(),
+  }).where(eq(sessions.id, id));
+  setSessionProvider(id, oldProviderId);
+
+  const handoffs = [];
+  let rehydrateCalls = 0;
+  const rollover = createContextOverflowRollover({
+    getSessionRow: async sid => f.row(sid),
+    listMessages: async () => [{ role: 'user', content: 'Resume task on host', clientId: 'u1', createdAt: 1 }],
+    findLatestRebuildMeta: async () => null,
+    getLiveSession: () => undefined,
+    rehydrateColdPiRuntimeForWindowVerification: async sid => {
+      rehydrateCalls += 1;
+      throw new ColdPiRehydrationError('bootstrap-failed', `session ${sid} bootstrap failed`, {
+        cause: new PiByomRouteAbsentError(oldProviderId, 'route absent'),
+      });
+    },
+    closeSession: async () => {},
+    drainPersistQueue: async () => {},
+    commitRebuild: async (sid, handoff) => {
+      handoffs.push(handoff);
+      await f.database.drizzle.update(sessions).set({ sdkSessionId: null, contextTokens: 0 }).where(eq(sessions.id, sid));
+    },
+    setPendingHandoff: () => {},
+    replayUserMessage: async () => ({ accepted: true }),
+    withCloseSuppressed: async (_sid, fn) => fn(),
+    log: quiet,
+  });
+
+  const published = [];
+  const selection = createHostRuntimeSelection({
+    getMaker: () => ({
+      getSession: () => undefined,
+      getSessionMeta: async () => ({ id, agentKind: 'pi', model: 'big' }),
+      closeSession: async () => {},
+      listActiveSessions: () => [],
+    }),
+    getMakerIfReady: () => ({ getSession: () => undefined }),
+    publish: event => published.push(event),
+    createDbMessage: async () => {},
+    pendingHandoff: { set() {}, readGeneration: () => 0 },
+    listProviderViews: async () => providerViews,
+    resolveConfiguredContextWindow: (_catalog, _agentKind, pid, modelId) =>
+      pid === nextProviderId && modelId === 'small' ? 100_000 : null,
+    readStoredSessionContextWindowBudget: async () => null,
+    contextWindowBudgetChangesEffectiveWindow: () => false,
+    codexProxyAuthInjectionState: () => null,
+    inputQueue: {
+      contextRecoveryRollover: () => rollover,
+      accountSelectionReplay: () => undefined,
+      sessionDbAgentKind: () => 'pi',
+      isTurnRunning: () => false,
+      isHeldForDesktop: () => false,
+      profileRouteStartupSignal: () => new AbortController().signal,
+      wakeSession() {},
+      refreshQueuedRoute() {},
+      cancelUsageLimitWait() {},
+      startPorts: () => ({
+        buildCreateOptsWithStderr: opts => opts,
+        checkWorkDirExists: async () => true,
+        synthesizeOrcaVendorOptionsFromDb: async () => {},
+        readSessionExtraDirsFromDb: async () => [],
+        bootstrapSession: async () => {
+          rehydrateCalls += 1;
+          throw new PiByomRouteAbsentError(oldProviderId, 'route absent');
+        },
+      }),
+    },
+    log: quiet,
+  });
+
+  const staged = await selection.setModel(id, 'small', nextProviderId, undefined, undefined);
+  assert.equal(staged.pendingUntilSend, true);
+  await selection.applyPendingAgentSwitch(id, { bootstrapAfterSwitch: false });
+  assert.equal(rehydrateCalls, 1);
+  assert.equal(handoffs.length, 1);
+  assert.match(handoffs[0], /Resume task on host/);
+  const updated = await f.row(id);
+  assert.equal(updated.providerId, nextProviderId);
+  assert.equal(updated.model, 'small');
+  assert.equal(updated.sdkSessionId, null);
+  assert.ok(published.some(event =>
+    event.type === 'session_changed' && event.sessionId === id &&
+    event.patch?.contextTokens === 0 && event.patch?.contextWindow === 100_000));
+
+  const storedId = 'host-still-stored-conn';
+  await createCustomProvider({
+    id: storedId,
+    name: 'Still Stored Provider',
+    runtimes: { pi: { baseUrl: 'https://stored.example.invalid/v1', models: [{ id: 'big', name: 'Big' }] } },
+  });
+  const blockedId = 'host-pi-stored-conn';
+  await f.task(blockedId, { agentKind: 'pi', model: 'big', contextTokens: 0 });
+  await f.database.drizzle.update(sessions).set({
+    providerId: storedId,
+    sdkSessionId: 'pi-native-2',
+    contextTokens: 0,
+    contextWindow: 200_000,
+    lastTurnEndedAt: Date.now(),
+  }).where(eq(sessions.id, blockedId));
+  setSessionProvider(blockedId, storedId);
+  await selection.setModel(blockedId, 'small', nextProviderId, undefined, undefined);
+  await assert.rejects(
+    selection.applyPendingAgentSwitch(blockedId, { bootstrapAfterSwitch: false }),
+    error => error.code === 'MODEL_CONTEXT_USAGE_UNKNOWN',
+  );
+  assert.equal((await f.row(blockedId)).providerId, storedId);
 });
 
 test('effort: with no pick pending, the change applies to the task\'s runtime and row at once', { timeout: 30_000 }, async t => {

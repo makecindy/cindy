@@ -498,6 +498,25 @@ it.each(['NOT_FOUND', 'SETUP_SOURCE_UNAVAILABLE'])(
   },
 );
 
+it.each(['SETUP_LOCAL_CONNECTION_UNAVAILABLE', 'SETUP_READ_FAILED'])(
+  'shows %s and leaves the chosen source available for retry', async (code) => {
+    const locale = createInstance();
+    await locale.init({ lng: 'en', fallbackLng: 'en', resources: { en: { translation: enCommon } } });
+    translation.t = (key, options) => locale.t(key, options);
+    const { setupMigration } = installApi();
+    render(<SetupMigrationDialog />);
+    act(() => openSetupMigration());
+    fireEvent.click((await screen.findAllByRole('radio'))[0]);
+    setupMigration.preview.mockRejectedValueOnce(Object.assign(new Error('read failed'), { code }));
+    const next = () => screen.getByRole('button', { name: locale.t('setupMigration.source.next') });
+    fireEvent.click(next());
+    await screen.findByText(code === 'SETUP_READ_FAILED' ? /Try again/ : /Check this computer/);
+    expect((screen.getAllByRole('radio')[0] as HTMLInputElement).checked).toBe(true);
+    expect((next() as HTMLButtonElement).disabled).toBe(false);
+    expect(setupMigration.sources).toHaveBeenCalledTimes(1);
+  },
+);
+
 it('keeps the chosen same-name source in every confirmation description', async () => {
   const locale = createInstance();
   await locale.init({ lng: 'en', fallbackLng: 'en', resources: { en: { translation: enCommon } } });

@@ -14,6 +14,7 @@ import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
 import { getEffectiveAppState, subscribeAppForegroundState } from '@/platform/appForegroundState';
 import { isSessionDeniedError, resolveColdStartSessionDevice } from './coldStartSessionDeviceResolver';
+import { getHomeDeviceDirectoryScopeKey } from './mobileHomeListCache';
 import { rememberResolvedCompanionSession } from './companionHomeResolution';
 import { remoteSessionStore, useRemoteSessionDetail } from './remoteSessionStore';
 import { MainWindowActionButton } from '@/components/MobilePrimitives';
@@ -44,6 +45,9 @@ export function CindyMakeSessionGate({ sessionId, deviceId: routeDeviceId, child
   const { t } = useTranslation();
   const { user, accountGeneration } = useAuth();
   const authOwner = getMobileAuthOwner();
+  const homeDeviceDirectoryScopeKey = authOwner.accountKey
+    ? getHomeDeviceDirectoryScopeKey(authOwner.accountKey)
+    : authOwner.accountId;
   const {
     openLink,
     invoke,
@@ -148,6 +152,7 @@ export function CindyMakeSessionGate({ sessionId, deviceId: routeDeviceId, child
       void resolveColdStartSessionDevice({
         sessionId,
         userId: user?.id ?? '',
+        scopeKey: homeDeviceDirectoryScopeKey,
         signal: controller.signal,
         isStale: cancelled,
         readDeviceList,
@@ -219,7 +224,7 @@ export function CindyMakeSessionGate({ sessionId, deviceId: routeDeviceId, child
       })
       .finally(() => clearTimeout(timeout));
     return dispose;
-  }, [key, budgetKey, scope, sessionId, deviceId, authOwner, user?.id, knownSource, maker, invoke, readDeviceList, openLink, getPresenceAvailability, creationBlocked, focused, foreground, relayStatus, presence, Boolean(renderPage), listed?.source === 'plugin-page' ? listed : undefined]);
+  }, [key, budgetKey, scope, sessionId, deviceId, authOwner, homeDeviceDirectoryScopeKey, user?.id, knownSource, maker, invoke, readDeviceList, openLink, getPresenceAvailability, creationBlocked, focused, foreground, relayStatus, presence, Boolean(renderPage), listed?.source === 'plugin-page' ? listed : undefined]);
 
   const source = knownSource !== undefined ? knownSource : (
     loaded?.scope === scope ? loaded.source : undefined

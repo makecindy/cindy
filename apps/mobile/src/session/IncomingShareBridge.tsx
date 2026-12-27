@@ -63,11 +63,20 @@ export function IncomingShareBridge() {
           } finally { refreshing = false; }
         })();
       };
+      const subscribeNativeUpdates = (listener: () => void): (() => void) => {
+        try {
+          if (typeof sharing.subscribeIncomingShareUpdates === 'function') {
+            return sharing.subscribeIncomingShareUpdates(listener);
+          }
+        } catch { }
+        return () => undefined;
+      };
       subscriptions = [
         AppState.addEventListener('change', (state) => { if (state === 'active') refresh(); }),
         Linking.addEventListener('url', ({ url }) => {
           if (/^[a-z][a-z0-9+.-]*:\/\/expo-sharing(?:[/?#]|$)/i.test(url)) refresh();
         }),
+        { remove: subscribeNativeUpdates(() => refresh()) },
         { remove: subscribeMobileAuthOwner(() => {
           if (!getMobileAuthOwner().switching && AppState.currentState === 'active') refresh();
         }) },

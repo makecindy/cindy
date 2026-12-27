@@ -180,20 +180,20 @@ it('keeps remote smart routing saves on the existing single notification path', 
   expect(notify).toHaveBeenCalledExactlyOnceWith('maker:provider:changed', {}, harness.owner);
 });
 
-it('returns only authorized anonymous account windows for passive owner route previews', async () => {
-  const agentDeviceId = 'share:shared-openai';
-  const candidate = { ...ROUTE.candidates[0]!, agentDeviceId, state: 'standby', why: 'standby', quota: null };
+it.each(['openai', 'anthropic', 'anthropic-0b90b56c'])('returns only authorized anonymous %s account windows for passive owner route previews', async providerId => {
+  const agentDeviceId = 'share:shared-seats';
+  const candidate = { ...ROUTE.candidates[0]!, providerId, agentDeviceId, state: 'standby', why: 'standby', quota: null };
   const result = { outcome: 'unavailable', groupName: 'Group', trace: [
     candidate, { ...candidate, model: 'another' }, { ...candidate, agentDeviceId: 'share:off', why: 'off' },
   ] };
   harness.resolve.mockResolvedValue(result);
   const live = { kind: 'week', label: null, remainingPercent: 80, resetsAt: null, windowMinutes: 10080, models: ['gpt'] };
-  const account = { state: 'ready', windows: [live, { ...live, resetsAt: 1 }], updatedAt: 1, routing: { models: ['secret'] } };
+  const account = { state: 'ready', capacityTier: 'max-5x', windows: [live, { ...live, resetsAt: 1 }], updatedAt: 1, routing: { models: ['secret'] } };
   const insights = {
     capabilities: { quota: true }, status: { quota: 'ready' },
     quota: { accounts: [account, { ...account, state: 'offline' }, account] },
   };
-  harness.readSharedRouteQuota.mockReturnValue(insights);
+  harness.readSharedRouteQuota.mockReset().mockReturnValue(insights);
   const request = { selection: { type: 'route', id: 'route' }, dryRun: true, passiveQuota: true };
   const channel = MODEL_GROUPS_IPC.RESOLVE;
   const call = (raw: unknown) => harness.handles.get(channel)!(EVENT, raw);
@@ -203,9 +203,10 @@ it('returns only authorized anonymous account windows for passive owner route pr
   await expect(remote({ ...request, passiveQuota: false })).resolves.toEqual(result);
   expect(harness.readSharedRouteQuota).not.toHaveBeenCalled();
   await expect(remote(request)).resolves.toEqual({ ...result, sharedQuotaAccounts: {
-    [agentDeviceId]: [{ state: 'ready', windows: [live] }, { state: 'offline', windows: [] }, { state: 'ready', windows: [live] }],
+    [agentDeviceId]: [{ state: 'ready', capacityTier: 'max-5x', windows: [live] }, { state: 'offline', capacityTier: 'max-5x', windows: [] },
+      { state: 'ready', capacityTier: 'max-5x', windows: [live] }],
   } });
-  expect(harness.readSharedRouteQuota).toHaveBeenCalledExactlyOnceWith('shared-openai', 'openai');
+  expect(harness.readSharedRouteQuota).toHaveBeenCalledExactlyOnceWith('shared-seats', providerId);
   harness.resolve.mockImplementationOnce(async () => {
     harness.owner = { ...harness.owner, ownerGeneration: 2 };
     return result;

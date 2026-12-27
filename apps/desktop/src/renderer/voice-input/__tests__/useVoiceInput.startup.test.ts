@@ -23,12 +23,15 @@ const mocks = vi.hoisted(() => ({
   engines: [] as Array<{ emit: (chunk: PcmChunk) => void; keepAlive: boolean }>,
   prepareMicrophone: vi.fn(),
   releasePreparation: vi.fn(),
+  logDebug: vi.fn(),
+  logInfo: vi.fn(),
+  logWarn: vi.fn(),
   prewarmAudio: vi.fn().mockResolvedValue(undefined),
   promptExpired: vi.fn(),
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: mocks.translate }) }));
 vi.mock('@/lib/logger', () => ({
-  createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn() }),
+  createLogger: () => ({ debug: mocks.logDebug, info: mocks.logInfo, warn: mocks.logWarn }),
 }));
 vi.mock('@/lib/toast', () => ({ toast: { warning: vi.fn(), error: vi.fn() } }));
 vi.mock('@/hooks/useCodexSessionExpiredPrompt', () => ({
@@ -167,6 +170,9 @@ beforeEach(() => {
   mocks.prewarmAudio.mockReset().mockResolvedValue(undefined);
   mocks.releasePreparation.mockReset();
   mocks.prepareMicrophone.mockReset().mockReturnValue(mocks.releasePreparation);
+  mocks.logDebug.mockClear();
+  mocks.logInfo.mockClear();
+  mocks.logWarn.mockClear();
 });
 afterEach(() => {
   cleanup();
@@ -554,6 +560,156 @@ describe('local voice capture independent of startup checks and cloud', () => {
     expect(h.api.stop).not.toHaveBeenCalled();
     expect(h.api.cancel).toHaveBeenLastCalledWith({ runId: 'run' });
     expect(h.result.current.state).toBe('done');
+  });
+
+  it('prompts to check the microphone after nine seconds of sent silence stops without recognition', async () => {
+    const h = mount();
+    const endCue = vi.fn();
+    await act(async () => {
+      h.mute.resolve({ ok: true });
+      h.connection.resolve({ ok: true, runId: 'long-silence' });
+      await h.result.current.start();
+      for (let i = 0; i < 225; i += 1) mocks.engines[0].emit(chunk(i, 0));
+    });
+    await act(async () => {
+      await h.result.current.stop({ onReadyForEndCue: endCue });
+    });
+    expect(h.result.current.state).toBe('done');
+    expect(h.result.current.lastError).toBe('voiceInputOverlay.noSoundDetectedCheckMicrophone');
+    expect(h.api.stop).not.toHaveBeenCalled();
+    expect(h.api.cancel).toHaveBeenCalledWith({ runId: 'long-silence' });
+    expect(h.api.restoreSystemAudio).toHaveBeenCalled();
+    expect(endCue).toHaveBeenCalledOnce();
+    expect(mocks.logWarn).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        stage: 'stop',
+        reason: 'long_silent_recording',
+        silentAudioMs: 9000,
+        promptShown: true,
+      }),
+    );
+  });
+
+  it('does not prompt to check the microphone after a short silent press', async () => {
+    const h = mount();
+    const endCue = vi.fn();
+    await act(async () => {
+      h.mute.resolve({ ok: true });
+      h.connection.resolve({ ok: true, runId: 'short-silence' });
+      await h.result.current.start();
+      for (let i = 0; i < 25; i += 1) mocks.engines[0].emit(chunk(i, 0));
+    });
+    await act(async () => {
+      await h.result.current.stop({ onReadyForEndCue: endCue });
+    });
+    expect(h.result.current.state).toBe('done');
+    expect(h.result.current.lastError).toBeNull();
+    expect(h.api.stop).not.toHaveBeenCalled();
+    expect(h.api.cancel).toHaveBeenCalledWith({ runId: 'short-silence' });
+    expect(endCue).toHaveBeenCalledOnce();
+    expect(mocks.logInfo).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        stage: 'stop',
+        reason: 'silent_recording',
+        silentAudioMs: 1000,
+        promptShown: false,
+      }),
+    );
+  });
+
+  it('does not prompt to check the microphone when stopped before any frame arrives', async () => {
+    const h = mount();
+    const endCue = vi.fn();
+    await act(async () => {
+      h.mute.resolve({ ok: true });
+      h.connection.resolve({ ok: true, runId: 'no-frames' });
+      await h.result.current.start();
+    });
+    await act(async () => {
+      await h.result.current.stop({ onReadyForEndCue: endCue });
+    });
+    expect(h.result.current.state).toBe('done');
+    expect(h.result.current.lastError).toBeNull();
+    expect(h.api.stop).not.toHaveBeenCalled();
+    expect(h.api.cancel).toHaveBeenCalledWith({ runId: 'no-frames' });
+    expect(endCue).toHaveBeenCalledOnce();
+  });
+
+  it('does not prompt to check the microphone on an explicit cancel after long silence', async () => {
+    const h = mount();
+    await act(async () => {
+      h.mute.resolve({ ok: true });
+      h.connection.resolve({ ok: true, runId: 'cancelled-silence' });
+      await h.result.current.start();
+      for (let i = 0; i < 225; i += 1) mocks.engines[0].emit(chunk(i, 0));
+    });
+    await act(async () => {
+      await h.result.current.cancel();
+    });
+    expect(h.result.current.state).toBe('done');
+    expect(h.result.current.lastError).toBeNull();
+    expect(h.api.stop).not.toHaveBeenCalled();
+    expect(h.api.cancel).toHaveBeenCalledWith({ runId: 'cancelled-silence' });
+  });
+
+  it('does not prompt to check the microphone when sound arrived after long silence', async () => {
+    const h = mount();
+    await act(async () => {
+      h.mute.resolve({ ok: true });
+      h.connection.resolve({ ok: true, runId: 'late-sound' });
+      await h.result.current.start();
+      for (let i = 0; i < 224; i += 1) mocks.engines[0].emit(chunk(i, 0));
+      mocks.engines[0].emit(chunk(224, 512));
+    });
+    let stopping!: Promise<void>;
+    await act(async () => {
+      stopping = h.result.current.stop();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1100);
+      await stopping;
+    });
+    expect(h.api.stop).toHaveBeenCalledOnce();
+    expect(h.api.cancel).not.toHaveBeenCalled();
+    expect(h.result.current.lastError).toBeNull();
+  });
+
+  it('does not prompt to check the microphone when recognition text arrived after long silence', async () => {
+    const h = mount();
+    await act(async () => {
+      h.mute.resolve({ ok: true });
+      h.connection.resolve({ ok: true, runId: 'late-text' });
+      await h.result.current.start();
+      for (let i = 0; i < 225; i += 1) mocks.engines[0].emit(chunk(i, 0));
+    });
+    act(() =>
+      h.api.onEvent.mock.calls.at(-1)![0]({
+        type: 'draft',
+        runId: 'late-text',
+        text: '你好',
+        source: 'partial',
+        segment: {
+          id: 'segment',
+          source: 'mic',
+          status: 'draft',
+          text: '你好',
+          updatedAt: 0,
+        },
+      }),
+    );
+    let stopping!: Promise<void>;
+    await act(async () => {
+      stopping = h.result.current.stop();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1100);
+      await stopping;
+    });
+    expect(h.api.stop).toHaveBeenCalledOnce();
+    expect(h.api.cancel).not.toHaveBeenCalled();
+    expect(h.result.current.lastError).toBeNull();
   });
 
   it('preserves quiet sound present only in the final drained sub-chunk', async () => {

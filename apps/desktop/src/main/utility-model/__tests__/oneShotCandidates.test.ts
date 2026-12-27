@@ -640,6 +640,54 @@ describe('utility one-shot candidates', () => {
     });
 
     it.each([
+      ['openai-chat', 'chat/completions'],
+      ['openai-responses', 'responses'],
+      ['anthropic-messages', 'messages'],
+    ] as const)('starts a fresh Command Code session per auxiliary %s save check', async (wire, path) => {
+      const routing = getActiveCatalog().providers[0].routing.codex!;
+      routing.upstream = wire === 'anthropic-messages' ? 'https://api.commandcode.ai/provider' : 'https://api.commandcode.ai/provider/v1';
+      routing.wireProtocol = wire;
+      const models = chainState.refs.slice(0, 1);
+      fetchMock.mockResolvedValue({ ok: true, text: async () => JSON.stringify({
+        choices: [{ message: { content: 'ok' } }], content: [{ type: 'text', text: 'ok' }], output_text: 'ok',
+      }) } as never);
+      for (let i = 0; i < 2; i++) {
+        expect((await saveAuxiliaryModelSettings({ models }, new Set(models), new Set(), { maker: makerMock(true) })).ok).toBe(true);
+      }
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      const sessions = fetchMock.mock.calls.map(([url, init]) => {
+        expect(url).toBe('https://api.commandcode.ai/provider/v1/' + path);
+        const id = new Headers(init?.headers as HeadersInit).get('CommandCode-Session-Id');
+        expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+        return id;
+      });
+      expect(sessions[0]).not.toBe(sessions[1]);
+    });
+
+    it.each(['commandcode-session-ID', 'Session_Id'])('preserves an explicit Command Code session in %s', async name => {
+      const routing = getActiveCatalog().providers[0].routing.codex!;
+      routing.upstream = 'https://api.commandcode.ai/provider/v1';
+      routing.headerOverride = { [name]: 'configured' };
+      fetchMock.mockResolvedValueOnce(response('Title'));
+      expect((await requestUtilityText(makerMock(true), 'Title', { source: 'title' })).ok).toBe(true);
+      const headers = new Headers(fetchMock.mock.calls[0][1]?.headers as HeadersInit);
+      expect(headers.get(name)).toBe('configured');
+      if (name === 'Session_Id') expect(headers.has('CommandCode-Session-Id')).toBe(false);
+    });
+
+    it.each([
+      ['https://api.commandcode.ai.example.org/provider/v1', undefined],
+      ['https://api.commandcode.ai/provider/v1', '/other'],
+      ['https://api.commandcode.ai:8443/provider/v1', undefined],
+    ])('keeps the Command Code session off other endpoints %s %s', async (upstream, requestPath) => {
+      const routing = getActiveCatalog().providers[0].routing.codex!;
+      Object.assign(routing, { upstream, requestPath });
+      fetchMock.mockResolvedValueOnce(response('Title'));
+      expect((await requestUtilityText(makerMock(true), 'Title', { source: 'title' })).ok).toBe(true);
+      expect(new Headers(fetchMock.mock.calls[0][1]?.headers as HeadersInit).has('CommandCode-Session-Id')).toBe(false);
+    });
+
+    it.each([
       ['openai-chat', '/chat/completions'],
       ['openai-responses', '/responses'],
       ['anthropic-messages', '/messages'],
@@ -833,6 +881,17 @@ describe('utility one-shot candidates', () => {
           expect(fetchMock.mock.calls[1][1]?.signal).toBe(fetchMock.mock.calls[0][1]?.signal);
           expect(getAuxiliaryModelHealthSnapshot().some(row => row.failureCount > 0)).toBe(false);
         });
+
+      it('keeps the same Command Code session when retrying an unsent auto-review request', async () => {
+        getActiveCatalog().providers[0].routing.codex!.upstream = 'https://api.commandcode.ai/provider/v1';
+        failConnect('UND_ERR_CONNECT_TIMEOUT');
+        fetchMock.mockResolvedValueOnce(response('{"verdict":"allow"}'));
+        const pending = createCustomAutoReviewFallback()!(prompt, options);
+        await vi.advanceTimersByTimeAsync(500);
+        await expect(pending).resolves.toMatchObject({ ok: true });
+        const ids = fetchMock.mock.calls.map(([, init]) => new Headers(init?.headers as HeadersInit).get('CommandCode-Session-Id'));
+        expect(ids).toEqual([expect.any(String), ids[0]]);
+      });
 
       it.each([true, false])('rechecks subscription admission before retrying a review, current=%s', async current => {
         chainState.refs = ['codex-gpt-5.4-nano'];

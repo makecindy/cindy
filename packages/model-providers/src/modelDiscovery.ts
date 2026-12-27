@@ -196,6 +196,13 @@ function declaredReasoningEfforts(value: unknown, key: "effort" | "value") {
   return [...new Set(supported)];
 }
 
+function declaredStringEfforts(value: unknown) {
+  if (!Array.isArray(value) || !value.every((level): level is string => typeof level === "string")) return undefined;
+  const supported = value.filter((level): level is ModelEffort => knownEfforts.has(level));
+  if (value.length && !supported.length && !value.includes("none")) return undefined;
+  return [...new Set(supported)];
+}
+
 export function parseModelsListResponse(
   json: unknown,
   sourceUrl?: string,
@@ -221,6 +228,7 @@ export function parseModelsListResponse(
   if (!list) return null;
   const glmModels = /^https:\/\/open\.bigmodel\.cn\/api\/paas\/v4\/models\/?(?:\?[^#]*)?$/.test(sourceUrl ?? '');
   const anthropicModels = /^https:\/\/api\.anthropic\.com\/v1\/models\/?(?:\?[^#]*)?$/.test(sourceUrl ?? '');
+  const tokenHub = /^https:\/\/tokenhub\.tencentmaas\.(?:com|cn)\/v1\/models\/?(?:\?[^#]*)?$/.test(sourceUrl ?? '');
   const isOpenRouter = sourceUrl !== undefined && isOpenRouterModelsUrl(sourceUrl);
   const imageCatalog = isOpenRouter && new URL(sourceUrl).searchParams.get('output_modalities') === 'image';
   const copilot = sourceUrl && copilotModelsUrl(sourceUrl);
@@ -263,6 +271,11 @@ export function parseModelsListResponse(
                     : google ? google.name.slice('models/'.length) : null
           : null;
     if (!id || seen.has(id)) continue;
+    if (tokenHub) {
+      const row = item as { status?: unknown; max_output_tokens?: unknown };
+      if ((row.status !== undefined && row.status !== 'online') || typeof row.max_output_tokens !== 'number' ||
+          !Number.isFinite(row.max_output_tokens) || row.max_output_tokens <= 0) continue;
+    }
     onCatalogId?.(id);
     if (isOpenRouter && item && typeof item === 'object') {
       const endpoints = (item as { endpoints?: unknown }).endpoints;
@@ -378,6 +391,32 @@ export function parseModelsListResponse(
     const openCodeGroup = openCode && typeof record.type === 'string'
       ? record.type === 'chat' ? categorize(id) : openCodeModelGroups.get(record.type)
       : undefined;
+    let declaredEfforts: ModelEffort[] | undefined;
+    if (goEfforts !== undefined) {
+      declaredEfforts = goEfforts;
+    } else if (reasoning?.supportedEfforts !== undefined && reasoning.supportedEfforts !== null) {
+      declaredEfforts = declaredStringEfforts(reasoning.supportedEfforts);
+    } else if (Array.isArray(reasoning?.supported_efforts)) {
+      declaredEfforts = declaredStringEfforts(reasoning.supported_efforts);
+    } else if (record.supported_efforts !== undefined && record.supported_efforts !== null) {
+      declaredEfforts = declaredStringEfforts(record.supported_efforts);
+    } else {
+      declaredEfforts = declaredReasoningEfforts(record.supported_reasoning_levels, "effort")
+        ?? (record.supportsReasoningEffort === false
+          ? [] : declaredReasoningEfforts(record.reasoningEfforts, "value"));
+      if (declaredEfforts === undefined && isVercel && Array.isArray(record.reasoning_options)) {
+        const effortOption = record.reasoning_options.find((option: unknown) =>
+          option && typeof option === 'object' && (option as { type?: unknown }).type === 'effort');
+        const values = (effortOption as { values?: unknown } | undefined)?.values;
+        if (values !== undefined && values !== null) {
+          declaredEfforts = declaredStringEfforts(values);
+        } else if (record.reasoning === false || info.supports_reasoning === false) {
+          declaredEfforts = [];
+        }
+      } else if (declaredEfforts === undefined && (record.reasoning === false || info.supports_reasoning === false)) {
+        declaredEfforts = [];
+      }
+    }
     const discoveredMetadata = { ...nestedLimits, ...pickModelMetadata(record), ...pickModelMetadata({
       nativeApi: record.nativeApi !== undefined ? record.nativeApi
         : record.native_api !== undefined ? record.native_api : copilotApi,
@@ -405,22 +444,7 @@ export function parseModelsListResponse(
       supportsReasoning: goReasoning?.supported,
       reasoningOffEffort: goReasoning?.supported === true && goEfforts !== undefined &&
         Array.isArray(goReasoning.effort) && goReasoning.effort.includes("none") ? "none" : undefined,
-      efforts:
-        goEfforts ??
-        reasoning?.supportedEfforts ??
-        (Array.isArray(reasoning?.supported_efforts)
-          ? reasoning.supported_efforts.filter((value) => value !== "none")
-          : undefined) ??
-        record.supported_efforts ??
-        declaredReasoningEfforts(record.supported_reasoning_levels, "effort") ??
-        (record.supportsReasoningEffort === false
-          ? [] : declaredReasoningEfforts(record.reasoningEfforts, "value")) ??
-        (isVercel && Array.isArray(record.reasoning_options)
-          ? record.reasoning_options.find((option: unknown) =>
-              option && typeof option === 'object' && (option as { type?: unknown }).type === 'effort')?.values
-          : undefined) ??
-        (record.reasoning === false || info.supports_reasoning === false
-          ? [] : undefined),
+      efforts: declaredEfforts,
       supportsToolCalls: Array.isArray(record.supported_parameters)
         ? record.supported_parameters.includes("tools")
         : info.supports_function_calling ?? capabilities.trained_for_tool_use ??

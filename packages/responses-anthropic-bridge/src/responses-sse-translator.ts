@@ -194,10 +194,13 @@ export class AnthropicSseTranslator {
   pushJson(message: unknown): unknown[] {
     if (!isObject(message)) return this.fail('Anthropic returned an invalid JSON response');
     if (message.type === 'error' || message.error) return this.fail(this.errorMessage(message));
+    if ((message.type !== undefined && message.type !== 'message') || !Array.isArray(message.content)) {
+      return this.fail('Anthropic returned an invalid JSON response');
+    }
     const output: unknown[] = [];
     const start = { type: 'message_start', message: { ...message, content: [] } };
     output.push(...this.push(start));
-    const content = Array.isArray(message.content) ? message.content : [];
+    const content = message.content;
     content.forEach((block, index) => {
       if (!isObject(block)) return;
       const startBlock = { ...block };

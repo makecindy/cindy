@@ -1,0 +1,5542 @@
+{
+  "guides": [
+    {
+      "schemaVersion": 1,
+      "guideId": "volcengine-images-v3",
+      "revision": "2026-08-11.2",
+      "operations": [
+        {
+          "capability": "image.generate",
+          "request": {
+            "method": "POST",
+            "path": "/volcengine/api/v3/images/generations",
+            "bodyEncoding": "json",
+            "bodyModelPath": [
+              "model"
+            ],
+            "timeoutMs": 180000,
+            "maxRequestBytes": 33554432,
+            "maxResponseBytes": 33554432
+          },
+          "response": {
+            "mode": "sync",
+            "media": [
+              {
+                "path": [
+                  "data",
+                  "*",
+                  "url"
+                ],
+                "encoding": "url",
+                "kind": "image",
+                "allowedUrlHosts": [
+                  "volces.com",
+                  "byteimg.com"
+                ]
+              },
+              {
+                "path": [
+                  "data",
+                  "*",
+                  "b64_json"
+                ],
+                "encoding": "base64",
+                "kind": "image"
+              }
+            ]
+          },
+          "instructions": "按火山方舟 Seedream Images API 组装 JSON。必填 prompt。可选 image（参考图 URL/data URL 或数组）、size（如 2K 或自定义宽高）、seed、sequential_image_generation、sequential_image_generation_options、guidance_scale、response_format、watermark、tools、output_format。当前 Cindy 执行器要求 stream 省略或为 false。生成新图时通常不传 image。model 由 Cindy 注入，不要在 body 中设置。优先 response_format=url；需要避免临时 URL 时可用 b64_json。",
+          "exampleBody": {
+            "prompt": "一只戴着红色围巾的橘猫坐在雪地里，电影感光线",
+            "size": "2K",
+            "response_format": "url",
+            "watermark": false
+          },
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "prompt"
+            ],
+            "properties": {
+              "prompt": {
+                "type": "string",
+                "minLength": 1
+              },
+              "image": {
+                "oneOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "minItems": 1
+                  }
+                ]
+              },
+              "size": {
+                "type": "string"
+              },
+              "seed": {
+                "type": "integer"
+              },
+              "sequential_image_generation": {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "disabled"
+                ]
+              },
+              "sequential_image_generation_options": {
+                "type": "object"
+              },
+              "stream": {
+                "const": false
+              },
+              "guidance_scale": {
+                "type": "number"
+              },
+              "response_format": {
+                "type": "string",
+                "enum": [
+                  "url",
+                  "b64_json"
+                ]
+              },
+              "watermark": {
+                "type": "boolean"
+              },
+              "tools": {
+                "type": "array"
+              },
+              "output_format": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
+          "officialDocs": "https://api.volcengine.com/api-docs/view?action=ImageGenerations&serviceCode=ark&version=2024-01-01"
+        },
+        {
+          "capability": "image.edit",
+          "request": {
+            "method": "POST",
+            "path": "/volcengine/api/v3/images/generations",
+            "bodyEncoding": "json",
+            "bodyModelPath": [
+              "model"
+            ],
+            "timeoutMs": 180000,
+            "maxRequestBytes": 33554432,
+            "maxResponseBytes": 33554432
+          },
+          "response": {
+            "mode": "sync",
+            "media": [
+              {
+                "path": [
+                  "data",
+                  "*",
+                  "url"
+                ],
+                "encoding": "url",
+                "kind": "image",
+                "allowedUrlHosts": [
+                  "volces.com",
+                  "byteimg.com"
+                ]
+              },
+              {
+                "path": [
+                  "data",
+                  "*",
+                  "b64_json"
+                ],
+                "encoding": "base64",
+                "kind": "image"
+              }
+            ]
+          },
+          "instructions": "按火山方舟 Seedream Images API 组装改图 JSON。必填 prompt 和 image；image 可为单个参考图 URL/data URL，也可为参考图数组。Cindy 会把 cindy-media:// 或 xdt-image:// 引用安全转换为 data URL。其余可选参数与生图相同。model 由 Cindy 注入，不要在 body 中设置。",
+          "exampleBody": {
+            "prompt": "保持主体构图，把背景改为夜晚的东京街头",
+            "image": [
+              "cindy-media://blobs/<image>"
+            ],
+            "size": "2K",
+            "response_format": "url",
+            "watermark": false
+          },
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "prompt",
+              "image"
+            ],
+            "properties": {
+              "prompt": {
+                "type": "string",
+                "minLength": 1
+              },
+              "image": {
+                "oneOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "minItems": 1
+                  }
+                ]
+              },
+              "size": {
+                "type": "string"
+              },
+              "seed": {
+                "type": "integer"
+              },
+              "sequential_image_generation": {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "disabled"
+                ]
+              },
+              "sequential_image_generation_options": {
+                "type": "object"
+              },
+              "stream": {
+                "const": false
+              },
+              "guidance_scale": {
+                "type": "number"
+              },
+              "response_format": {
+                "type": "string",
+                "enum": [
+                  "url",
+                  "b64_json"
+                ]
+              },
+              "watermark": {
+                "type": "boolean"
+              },
+              "tools": {
+                "type": "array"
+              },
+              "output_format": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
+          "officialDocs": "https://api.volcengine.com/api-docs/view?action=ImageGenerations&serviceCode=ark&version=2024-01-01"
+        }
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "guideId": "dashscope-multimodal-generation-v1",
+      "revision": "2026-08-11.2",
+      "operations": [
+        {
+          "capability": "image.generate",
+          "request": {
+            "method": "POST",
+            "path": "/dashscope/api/v1/services/aigc/multimodal-generation/generation",
+            "bodyEncoding": "json",
+            "bodyModelPath": [
+              "model"
+            ],
+            "timeoutMs": 180000,
+            "maxRequestBytes": 33554432,
+            "maxResponseBytes": 33554432
+          },
+          "response": {
+            "mode": "sync",
+            "media": [
+              {
+                "path": [
+                  "output",
+                  "choices",
+                  "*",
+                  "message",
+                  "content",
+                  "*",
+                  "image"
+                ],
+                "encoding": "url",
+                "kind": "image",
+                "allowedUrlHosts": [
+                  "aliyuncs.com"
+                ]
+              }
+            ]
+          },
+          "instructions": "按阿里云百炼 Qwen Image 3.0 多模态生成接口组装 JSON。input.messages 必须只有一轮 user 消息，文生图的 content 只放一个 text 对象。可选 parameters 包含 prompt_extend、n、size、negative_prompt、seed、watermark。model 由 Cindy 注入，不要设置 endpoint、headers 或凭证。",
+          "exampleBody": {
+            "input": {
+              "messages": [
+                {
+                  "role": "user",
+                  "content": [
+                    {
+                      "text": "一张中文科幻电影海报"
+                    }
+                  ]
+                }
+              ]
+            },
+            "parameters": {
+              "prompt_extend": true,
+              "watermark": false
+            }
+          },
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "input"
+            ],
+            "properties": {
+              "input": {
+                "type": "object"
+              },
+              "parameters": {
+                "type": "object"
+              }
+            },
+            "additionalProperties": false
+          },
+          "officialDocs": "https://help.aliyun.com/en/model-studio/qwen-image-generation-and-editing-api-reference"
+        },
+        {
+          "capability": "image.edit",
+          "request": {
+            "method": "POST",
+            "path": "/dashscope/api/v1/services/aigc/multimodal-generation/generation",
+            "bodyEncoding": "json",
+            "bodyModelPath": [
+              "model"
+            ],
+            "timeoutMs": 180000,
+            "maxRequestBytes": 33554432,
+            "maxResponseBytes": 33554432
+          },
+          "response": {
+            "mode": "sync",
+            "media": [
+              {
+                "path": [
+                  "output",
+                  "choices",
+                  "*",
+                  "message",
+                  "content",
+                  "*",
+                  "image"
+                ],
+                "encoding": "url",
+                "kind": "image",
+                "allowedUrlHosts": [
+                  "aliyuncs.com"
+                ]
+              }
+            ]
+          },
+          "instructions": "按阿里云百炼 Qwen Image 3.0 多模态生成接口组装改图 JSON。input.messages 必须只有一轮 user 消息；content 按顺序放 1–3 个 image 对象和且仅一个 text 对象。参考图支持公开 URL 或 data URL。可选 parameters 包含 prompt_extend、n、size、negative_prompt、seed、watermark。model 由 Cindy 注入。",
+          "exampleBody": {
+            "input": {
+              "messages": [
+                {
+                  "role": "user",
+                  "content": [
+                    {
+                      "image": "cindy-media://blobs/<image>"
+                    },
+                    {
+                      "text": "保持人物不变，把背景改成雪山"
+                    }
+                  ]
+                }
+              ]
+            },
+            "parameters": {
+              "prompt_extend": true,
+              "watermark": false
+            }
+          },
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "input"
+            ],
+            "properties": {
+              "input": {
+                "type": "object"
+              },
+              "parameters": {
+                "type": "object"
+              }
+            },
+            "additionalProperties": false
+          },
+          "officialDocs": "https://help.aliyun.com/en/model-studio/qwen-image-generation-and-editing-api-reference"
+        }
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "guideId": "volcengine-seedance-2-5-base",
+      "revision": "2026-12-10.1",
+      "operations": [
+        {
+          "capability": "video.generate",
+          "request": {
+            "method": "POST",
+            "path": "/volcengine/api/v3/contents/generations/tasks",
+            "bodyEncoding": "json",
+            "bodyModelPath": [
+              "model"
+            ],
+            "timeoutMs": 180000,
+            "maxRequestBytes": 33554432,
+            "maxResponseBytes": 1048576
+          },
+          "response": {
+            "mode": "async",
+            "taskIdPath": [
+              "id"
+            ],
+            "poll": {
+              "method": "GET",
+              "path": "/volcengine/api/v3/contents/generations/tasks/{taskId}",
+              "statusPath": [
+                "status"
+              ],
+              "successValues": [
+                "succeeded"
+              ],
+              "failureValues": [
+                "failed",
+                "cancelled"
+              ],
+              "recommendedIntervalMs": 10000,
+              "timeoutMs": 600000,
+              "maxResponseBytes": 1048576,
+              "media": [
+                {
+                  "path": [
+                    "content",
+                    "video_url"
+                  ],
+                  "encoding": "url",
+                  "kind": "video",
+                  "allowedUrlHosts": [
+                    "volces.com",
+                    "byteimg.com"
+                  ]
+                }
+              ]
+            }
+          },
+          "instructions": "按火山方舟内容生成任务协议组装文生视频 JSON。body.content 是数组，第一项为 {type: \"text\", text: \"视频描述\"}。必须显式传入顶层 JSON 字段 duration（4–30 的整数秒，或显式 -1）、resolution（可选值见 inputSchema，各型号支持范围以型号扩展说明为准）和 ratio（16:9/9:16/1:1/4:3/3:4/21:9/adaptive）；未指定固定画幅时显式传 ratio=\"adaptive\"。缺少必填字段会返回 HTTP 400，不能省略并依赖默认值。content[0].text 只放自然语言描述，不要拼接 --duration、--resolution、--ratio 或其他 --xxx 参数。可选顶层 generate_audio 为布尔值。model 由 Cindy 注入，不要设置 endpoint、headers 或凭证。",
+          "exampleBody": {
+            "content": [
+              {
+                "type": "text",
+                "text": "海边的灯塔在暴风雨中闪烁，电影镜头缓慢推进"
+              }
+            ],
+            "duration": 5,
+            "resolution": "720p",
+            "ratio": "16:9",
+            "generate_audio": true
+          },
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "content",
+              "duration",
+              "resolution",
+              "ratio"
+            ],
+            "properties": {
+              "content": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object"
+                }
+              },
+              "duration": {
+                "oneOf": [
+                  {
+                    "const": -1
+                  },
+                  {
+                    "type": "integer",
+                    "minimum": 4,
+                    "maximum": 30
+                  }
+                ]
+              },
+              "resolution": {
+                "type": "string",
+                "enum": [
+                  "480p",
+                  "720p"
+                ]
+              },
+              "ratio": {
+                "type": "string",
+                "enum": [
+                  "16:9",
+                  "9:16",
+                  "1:1",
+                  "4:3",
+                  "3:4",
+                  "21:9",
+                  "adaptive"
+                ]
+              },
+              "generate_audio": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          },
+          "officialDocs": "https://api.volcengine.com/api-docs/view?action=CreateContentsGenerationsTasks&serviceCode=ark&version=2024-01-01"
+        },
+        {
+          "capability": "video.image_to_video",
+          "request": {
+            "method": "POST",
+            "path": "/volcengine/api/v3/contents/generations/tasks",
+            "bodyEncoding": "json",
+            "bodyModelPath": [
+              "model"
+            ],
+            "timeoutMs": 180000,
+            "maxRequestBytes": 33554432,
+            "maxResponseBytes": 1048576
+          },
+          "response": {
+            "mode": "async",
+            "taskIdPath": [
+              "id"
+            ],
+            "poll": {
+              "method": "GET",
+              "path": "/volcengine/api/v3/contents/generations/tasks/{taskId}",
+              "statusPath": [
+                "status"
+              ],
+              "successValues": [
+                "succeeded"
+              ],
+              "failureValues": [
+                "failed",
+                "cancelled"
+              ],
+              "recommendedIntervalMs": 10000,
+              "timeoutMs": 600000,
+              "maxResponseBytes": 1048576,
+              "media": [
+                {
+                  "path": [
+                    "content",
+                    "video_url"
+                  ],
+                  "encoding": "url",
+                  "kind": "video",
+                  "allowedUrlHosts": [
+                    "volces.com",
+                    "byteimg.com"
+                  ]
+                }
+              ]
+            }
+          },
+          "instructions": "按火山方舟内容生成任务协议组装图生视频 JSON。body.content 第一项是 {type: \"text\", text: \"视频描述\"}，随后只放 1–2 个 image_url 项。单张首帧用 role=first_frame；两张首尾帧依次用 role=first_frame、last_frame；不要使用 reference_image、reference_video 或 reference_audio。image_url.url 可使用 Agent 获得的 cindy-media:// 地址，Cindy 会在请求前转换。必须显式传入顶层 JSON 字段 duration（4–30 的整数秒，或显式 -1）、resolution（可选值见 inputSchema，各型号支持范围以型号扩展说明为准）和 ratio；首帧/首尾帧图生视频的 ratio 仅支持 \"adaptive\"，必须显式传入，输出宽高比保持与首帧图片一致，不支持指定固定画幅。缺少必填字段会返回 HTTP 400，不能省略并依赖默认值。content[0].text 只放自然语言描述，不要拼接 --duration、--resolution、--ratio 或其他 --xxx 参数。可选顶层 generate_audio 为布尔值。model 由 Cindy 注入，不要设置 endpoint、headers 或凭证。",
+          "exampleBody": {
+            "content": [
+              {
+                "type": "text",
+                "text": "镜头缓慢靠近人物，风吹动头发"
+              },
+              {
+                "type": "image_url",
+                "image_url": {
+                  "url": "cindy-media://blobs/<image>"
+                },
+                "role": "first_frame"
+              }
+            ],
+            "duration": 5,
+            "resolution": "720p",
+            "ratio": "adaptive",
+            "generate_audio": true
+          },
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "content",
+              "duration",
+              "resolution",
+              "ratio"
+            ],
+            "properties": {
+              "content": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 3,
+                "description": "第一项必须是 text；后续只能是 1–2 个 image_url，role 依次使用 first_frame、last_frame。",
+                "items": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "required": [
+                        "type",
+                        "text"
+                      ],
+                      "properties": {
+                        "type": {
+                          "const": "text"
+                        },
+                        "text": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "type",
+                        "image_url",
+                        "role"
+                      ],
+                      "properties": {
+                        "type": {
+                          "const": "image_url"
+                        },
+                        "image_url": {
+                          "type": "object",
+                          "required": [
+                            "url"
+                          ],
+                          "properties": {
+                            "url": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "role": {
+                          "type": "string",
+                          "enum": [
+                            "first_frame",
+                            "last_frame"
+                          ]
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              },
+              "duration": {
+                "oneOf": [
+                  {
+                    "const": -1
+                  },
+                  {
+                    "type": "integer",
+                    "minimum": 4,
+                    "maximum": 30
+                  }
+                ]
+              },
+              "resolution": {
+                "type": "string",
+                "enum": [
+                  "480p",
+                  "720p"
+                ]
+              },
+              "ratio": {
+                "type": "string",
+                "const": "adaptive"
+              },
+              "generate_audio": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          },
+          "officialDocs": "https://api.volcengine.com/api-docs/view?action=CreateContentsGenerationsTasks&serviceCode=ark&version=2024-01-01"
+        }
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "guideId": "volcengine-content-generation-tasks-v3",
+      "revision": "2026-12-10.1+volcengine-seedance-2-5-base@2026-12-10.1",
+      "operations": [
+        {
+          "capability": "video.generate",
+          "request": {
+            "method": "POST",
+            "path": "/volcengine/api/v3/contents/generations/tasks",
+            "bodyEncoding": "json",
+            "bodyModelPath": [
+              "model"
+            ],
+            "timeoutMs": 180000,
+            "maxRequestBytes": 33554432,
+            "maxResponseBytes": 1048576
+          },
+          "response": {
+            "mode": "async",
+            "taskIdPath": [
+              "id"
+            ],
+            "poll": {
+              "method": "GET",
+              "path": "/volcengine/api/v3/contents/generations/tasks/{taskId}",
+              "statusPath": [
+                "status"
+              ],
+              "successValues": [
+                "succeeded"
+              ],
+              "failureValues": [
+                "failed",
+                "cancelled"
+              ],
+              "recommendedIntervalMs": 10000,
+              "timeoutMs": 600000,
+              "maxResponseBytes": 1048576,
+              "media": [
+                {
+                  "path": [
+                    "content",
+                    "video_url"
+                  ],
+                  "encoding": "url",
+                  "kind": "video",
+                  "allowedUrlHosts": [
+                    "volces.com",
+                    "byteimg.com"
+                  ]
+                }
+              ]
+            }
+          },
+          "instructions": "按火山方舟内容生成任务协议组装文生视频 JSON。body.content 是数组，第一项为 {type: \"text\", text: \"视频描述\"}。必须显式传入顶层 JSON 字段 duration（4–30 的整数秒，或显式 -1）、resolution（可选值见 inputSchema，各型号支持范围以型号扩展说明为准）和 ratio（16:9/9:16/1:1/4:3/3:4/21:9/adaptive）；未指定固定画幅时显式传 ratio=\"adaptive\"。缺少必填字段会返回 HTTP 400，不能省略并依赖默认值。content[0].text 只放自然语言描述，不要拼接 --duration、--resolution、--ratio 或其他 --xxx 参数。可选顶层 generate_audio 为布尔值。model 由 Cindy 注入，不要设置 endpoint、headers 或凭证。\nSeedance 2.5 普通版支持 480p、720p、1080p 和 4k。1080p 和 4k 输出为 10bit、H.265 编码，单价高于 720p，仅在需要高清或 4K 成片时选用。",
+          "exampleBody": {
+            "content": [
+              {
+                "type": "text",
+                "text": "海边的灯塔在暴风雨中闪烁，电影镜头缓慢推进"
+              }
+            ],
+            "duration": 5,
+            "resolution": "720p",
+            "ratio": "16:9",
+            "generate_audio": true
+          },
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "content",
+              "duration",
+              "resolution",
+              "ratio"
+            ],
+            "properties": {
+              "content": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object"
+                }
+              },
+              "duration": {
+                "oneOf": [
+                  {
+                    "const": -1
+                  },
+                  {
+                    "type": "integer",
+                    "minimum": 4,
+                    "maximum": 30
+                  }
+                ]
+              },
+              "resolution": {
+                "type": "string",
+                "enum": [
+                  "480p",
+                  "720p",
+                  "1080p",
+                  "4k"
+                ]
+              },
+              "ratio": {
+                "type": "string",
+                "enum": [
+                  "16:9",
+                  "9:16",
+                  "1:1",
+                  "4:3",
+                  "3:4",
+                  "21:9",
+                  "adaptive"
+                ]
+              },
+              "generate_audio": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          },
+          "officialDocs": "https://api.volcengine.com/api-docs/view?action=CreateContentsGenerationsTasks&serviceCode=ark&version=2024-01-01"
+        },
+        {
+          "capability": "video.image_to_video",
+          "request": {
+            "method": "POST",
+            "path": "/volcengine/api/v3/contents/generations/tasks",
+            "bodyEncoding": "json",
+            "bodyModelPath": [
+              "model"
+            ],
+            "timeoutMs": 180000,
+            "maxRequestBytes": 33554432,
+            "maxResponseBytes": 1048576
+          },
+          "response": {
+            "mode": "async",
+            "taskIdPath": [
+              "id"
+            ],
+            "poll": {
+              "method": "GET",
+              "path": "/volcengine/api/v3/contents/generations/tasks/{taskId}",
+              "statusPath": [
+                "status"
+              ],
+              "successValues": [
+                "succeeded"
+              ],
+              "failureValues": [
+                "failed",
+                "cancelled"
+              ],
+              "recommendedIntervalMs": 10000,
+              "timeoutMs": 600000,
+              "maxResponseBytes": 1048576,
+              "media": [
+                {
+                  "path": [
+                    "content",
+                    "video_url"
+                  ],
+                  "encoding": "url",
+                  "kind": "video",
+                  "allowedUrlHosts": [
+                    "volces.com",
+                    "byteimg.com"
+                  ]
+                }
+              ]
+            }
+          },
+          "instructions": "按火山方舟内容生成任务协议组装图生视频 JSON。body.content 第一项是 {type: \"text\", text: \"视频描述\"}，随后只放 1–2 个 image_url 项。单张首帧用 role=first_frame；两张首尾帧依次用 role=first_frame、last_frame；不要使用 reference_image、reference_video 或 reference_audio。image_url.url 可使用 Agent 获得的 cindy-media:// 地址，Cindy 会在请求前转换。必须显式传入顶层 JSON 字段 duration（4–30 的整数秒，或显式 -1）、resolution（可选值见 inputSchema，各型号支持范围以型号扩展说明为准）和 ratio；首帧/首尾帧图生视频的 ratio 仅支持 \"adaptive\"，必须显式传入，输出宽高比保持与首帧图片一致，不支持指定固定画幅。缺少必填字段会返回 HTTP 400，不能省略并依赖默认值。content[0].text 只放自然语言描述，不要拼接 --duration、--resolution、--ratio 或其他 --xxx 参数。可选顶层 generate_audio 为布尔值。model 由 Cindy 注入，不要设置 endpoint、headers 或凭证。\nSeedance 2.5 普通版支持 480p、720p、1080p 和 4k。1080p 和 4k 输出为 10bit、H.265 编码，单价高于 720p，仅在需要高清或 4K 成片时选用。",
+          "exampleBody": {
+            "content": [
+              {
+                "type": "text",
+                "text": "镜头缓慢靠近人物，风吹动头发"
+              },
+              {
+                "type": "image_url",
+                "image_url": {
+                  "url": "cindy-media://blobs/<image>"
+                },
+                "role": "first_frame"
+              }
+            ],
+            "duration": 5,
+            "resolution": "720p",
+            "ratio": "adaptive",
+            "generate_audio": true
+          },
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "content",
+              "duration",
+              "resolution",
+              "ratio"
+            ],
+            "properties": {
+              "content": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 3,
+                "description": "第一项必须是 text；后续只能是 1–2 个 image_url，role 依次使用 first_frame、last_frame。",
+                "items": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "required": [
+                        "type",
+                        "text"
+                      ],
+                      "properties": {
+                        "type": {
+                          "const": "text"
+                        },
+                        "text": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "type",
+                        "image_url",
+                        "role"
+                      ],
+                      "properties": {
+                        "type": {
+                          "const": "image_url"
+                        },
+                        "image_url": {
+                          "type": "object",
+                          "required": [
+                            "url"
+                          ],
+                          "properties": {
+                            "url": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "role": {
+                          "type": "string",
+                          "enum": [
+                            "first_frame",
+                            "last_frame"
+                          ]
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              },
+              "duration": {
+                "oneOf": [
+                  {
+                    "const": -1
+                  },
+                  {
+                    "type": "integer",
+                    "minimum": 4,
+                    "maximum": 30
+                  }
+                ]
+              },
+              "resolution": {
+                "type": "string",
+                "enum": [
+                  "480p",
+                  "720p",
+                  "1080p",
+                  "4k"
+                ]
+              },
+              "ratio": {
+                "type": "string",
+                "const": "adaptive"
+              },
+              "generate_audio": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          },
+          "officialDocs": "https://api.volcengine.com/api-docs/view?action=CreateContentsGenerationsTasks&serviceCode=ark&version=2024-01-01"
+        }
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "guideId": "volcengine-content-generation-tasks-v3-flash",
+      "revision": "2026-12-10.1+volcengine-seedance-2-5-base@2026-12-10.1",
+      "operations": [
+        {
+          "capability": "video.generate",
+          "request": {
+            "method": "POST",
+            "path": "/volcengine/api/v3/contents/generations/tasks",
+            "bodyEncoding": "json",
+            "bodyModelPath": [
+              "model"
+            ],
+            "timeoutMs": 180000,
+            "maxRequestBytes": 33554432,
+            "maxResponseBytes": 1048576
+          },
+          "response": {
+            "mode": "async",
+            "taskIdPath": [
+              "id"
+            ],
+            "poll": {
+              "method": "GET",
+              "path": "/volcengine/api/v3/contents/generations/tasks/{taskId}",
+              "statusPath": [
+                "status"
+              ],
+              "successValues": [
+                "succeeded"
+              ],
+              "failureValues": [
+                "failed",
+                "cancelled"
+              ],
+              "recommendedIntervalMs": 10000,
+              "timeoutMs": 600000,
+              "maxResponseBytes": 1048576,
+              "media": [
+                {
+                  "path": [
+                    "content",
+                    "video_url"
+                  ],
+                  "encoding": "url",
+                  "kind": "video",
+                  "allowedUrlHosts": [
+                    "volces.com",
+                    "byteimg.com"
+                  ]
+                }
+              ]
+            }
+          },
+          "instructions": "按火山方舟内容生成任务协议组装文生视频 JSON。body.content 是数组，第一项为 {type: \"text\", text: \"视频描述\"}。必须显式传入顶层 JSON 字段 duration（4–30 的整数秒，或显式 -1）、resolution（可选值见 inputSchema，各型号支持范围以型号扩展说明为准）和 ratio（16:9/9:16/1:1/4:3/3:4/21:9/adaptive）；未指定固定画幅时显式传 ratio=\"adaptive\"。缺少必填字段会返回 HTTP 400，不能省略并依赖默认值。content[0].text 只放自然语言描述，不要拼接 --duration、--resolution、--ratio 或其他 --xxx 参数。可选顶层 generate_audio 为布尔值。model 由 Cindy 注入，不要设置 endpoint、headers 或凭证。\nSeedance 2.5 Flash 仅支持 480p 和 720p，两档均为 8-bit。",
+          "exampleBody": {
+            "content": [
+              {
+                "type": "text",
+                "text": "海边的灯塔在暴风雨中闪烁，电影镜头缓慢推进"
+              }
+            ],
+            "duration": 5,
+            "resolution": "720p",
+            "ratio": "16:9",
+            "generate_audio": true
+          },
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "content",
+              "duration",
+              "resolution",
+              "ratio"
+            ],
+            "properties": {
+              "content": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object"
+                }
+              },
+              "duration": {
+                "oneOf": [
+                  {
+                    "const": -1
+                  },
+                  {
+                    "type": "integer",
+                    "minimum": 4,
+                    "maximum": 30
+                  }
+                ]
+              },
+              "resolution": {
+                "type": "string",
+                "enum": [
+                  "480p",
+                  "720p"
+                ]
+              },
+              "ratio": {
+                "type": "string",
+                "enum": [
+                  "16:9",
+                  "9:16",
+                  "1:1",
+                  "4:3",
+                  "3:4",
+                  "21:9",
+                  "adaptive"
+                ]
+              },
+              "generate_audio": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          },
+          "officialDocs": "https://api.volcengine.com/api-docs/view?action=CreateContentsGenerationsTasks&serviceCode=ark&version=2024-01-01"
+        },
+        {
+          "capability": "video.image_to_video",
+          "request": {
+            "method": "POST",
+            "path": "/volcengine/api/v3/contents/generations/tasks",
+            "bodyEncoding": "json",
+            "bodyModelPath": [
+              "model"
+            ],
+            "timeoutMs": 180000,
+            "maxRequestBytes": 33554432,
+            "maxResponseBytes": 1048576
+          },
+          "response": {
+            "mode": "async",
+            "taskIdPath": [
+              "id"
+            ],
+            "poll": {
+              "method": "GET",
+              "path": "/volcengine/api/v3/contents/generations/tasks/{taskId}",
+              "statusPath": [
+                "status"
+              ],
+              "successValues": [
+                "succeeded"
+              ],
+              "failureValues": [
+                "failed",
+                "cancelled"
+              ],
+              "recommendedIntervalMs": 10000,
+              "timeoutMs": 600000,
+              "maxResponseBytes": 1048576,
+              "media": [
+                {
+                  "path": [
+                    "content",
+                    "video_url"
+                  ],
+                  "encoding": "url",
+                  "kind": "video",
+                  "allowedUrlHosts": [
+                    "volces.com",
+                    "byteimg.com"
+                  ]
+                }
+              ]
+            }
+          },
+          "instructions": "按火山方舟内容生成任务协议组装图生视频 JSON。body.content 第一项是 {type: \"text\", text: \"视频描述\"}，随后只放 1–2 个 image_url 项。单张首帧用 role=first_frame；两张首尾帧依次用 role=first_frame、last_frame；不要使用 reference_image、reference_video 或 reference_audio。image_url.url 可使用 Agent 获得的 cindy-media:// 地址，Cindy 会在请求前转换。必须显式传入顶层 JSON 字段 duration（4–30 的整数秒，或显式 -1）、resolution（可选值见 inputSchema，各型号支持范围以型号扩展说明为准）和 ratio；首帧/首尾帧图生视频的 ratio 仅支持 \"adaptive\"，必须显式传入，输出宽高比保持与首帧图片一致，不支持指定固定画幅。缺少必填字段会返回 HTTP 400，不能省略并依赖默认值。content[0].text 只放自然语言描述，不要拼接 --duration、--resolution、--ratio 或其他 --xxx 参数。可选顶层 generate_audio 为布尔值。model 由 Cindy 注入，不要设置 endpoint、headers 或凭证。\nSeedance 2.5 Flash 仅支持 480p 和 720p，两档均为 8-bit。",
+          "exampleBody": {
+            "content": [
+              {
+                "type": "text",
+                "text": "镜头缓慢靠近人物，风吹动头发"
+              },
+              {
+                "type": "image_url",
+                "image_url": {
+                  "url": "cindy-media://blobs/<image>"
+                },
+                "role": "first_frame"
+              }
+            ],
+            "duration": 5,
+            "resolution": "720p",
+            "ratio": "adaptive",
+            "generate_audio": true
+          },
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "content",
+              "duration",
+              "resolution",
+              "ratio"
+            ],
+            "properties": {
+              "content": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 3,
+                "description": "第一项必须是 text；后续只能是 1–2 个 image_url，role 依次使用 first_frame、last_frame。",
+                "items": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "required": [
+                        "type",
+                        "text"
+                      ],
+                      "properties": {
+                        "type": {
+                          "const": "text"
+                        },
+                        "text": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "type",
+                        "image_url",
+                        "role"
+                      ],
+                      "properties": {
+                        "type": {
+                          "const": "image_url"
+                        },
+                        "image_url": {
+                          "type": "object",
+                          "required": [
+                            "url"
+                          ],
+                          "properties": {
+                            "url": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "role": {
+                          "type": "string",
+                          "enum": [
+                            "first_frame",
+                            "last_frame"
+                          ]
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              },
+              "duration": {
+                "oneOf": [
+                  {
+                    "const": -1
+                  },
+                  {
+                    "type": "integer",
+                    "minimum": 4,
+                    "maximum": 30
+                  }
+                ]
+              },
+              "resolution": {
+                "type": "string",
+                "enum": [
+                  "480p",
+                  "720p"
+                ]
+              },
+              "ratio": {
+                "type": "string",
+                "const": "adaptive"
+              },
+              "generate_audio": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          },
+          "officialDocs": "https://api.volcengine.com/api-docs/view?action=CreateContentsGenerationsTasks&serviceCode=ark&version=2024-01-01"
+        }
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "guideId": "volcengine-content-generation-tasks-v3-seedance-2-6",
+      "revision": "2026-12-18.1+volcengine-seedance-2-5-base@2026-12-10.1",
+      "operations": [
+        {
+          "capability": "video.generate",
+          "request": {
+            "method": "POST",
+            "path": "/volcengine/api/v3/contents/generations/tasks",
+            "bodyEncoding": "json",
+            "bodyModelPath": [
+              "model"
+            ],
+            "timeoutMs": 180000,
+            "maxRequestBytes": 33554432,
+            "maxResponseBytes": 1048576
+          },
+          "response": {
+            "mode": "async",
+            "taskIdPath": [
+              "id"
+            ],
+            "poll": {
+              "method": "GET",
+              "path": "/volcengine/api/v3/contents/generations/tasks/{taskId}",
+              "statusPath": [
+                "status"
+              ],
+              "successValues": [
+                "succeeded"
+              ],
+              "failureValues": [
+                "failed",
+                "cancelled"
+              ],
+              "recommendedIntervalMs": 10000,
+              "timeoutMs": 600000,
+              "maxResponseBytes": 1048576,
+              "media": [
+                {
+                  "path": [
+                    "content",
+                    "video_url"
+                  ],
+                  "encoding": "url",
+                  "kind": "video",
+                  "allowedUrlHosts": [
+                    "volces.com",
+                    "byteimg.com"
+                  ]
+                }
+              ]
+            }
+          },
+          "instructions": "按火山方舟内容生成任务协议组装文生视频 JSON。body.content 是数组，第一项为 {type: \"text\", text: \"视频描述\"}。必须显式传入顶层 JSON 字段 duration（4–30 的整数秒，或显式 -1）、resolution（可选值见 inputSchema，各型号支持范围以型号扩展说明为准）和 ratio（16:9/9:16/1:1/4:3/3:4/21:9/adaptive）；未指定固定画幅时显式传 ratio=\"adaptive\"。缺少必填字段会返回 HTTP 400，不能省略并依赖默认值。content[0].text 只放自然语言描述，不要拼接 --duration、--resolution、--ratio 或其他 --xxx 参数。可选顶层 generate_audio 为布尔值。model 由 Cindy 注入，不要设置 endpoint、headers 或凭证。\nSeedance 2.6 支持 720p、1080p 和 4k（不含 480p），必须显式传入 resolution 以避免网关按最高档预占额度。1080p 和 4k 单价高于 720p，仅在需要高清或 4K 成片时选用。",
+          "exampleBody": {
+            "content": [
+              {
+                "type": "text",
+                "text": "海边的灯塔在暴风雨中闪烁，电影镜头缓慢推进"
+              }
+            ],
+            "duration": 5,
+            "resolution": "720p",
+            "ratio": "16:9",
+            "generate_audio": true
+          },
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "content",
+              "duration",
+              "resolution",
+              "ratio"
+            ],
+            "properties": {
+              "content": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object"
+                }
+              },
+              "duration": {
+                "oneOf": [
+                  {
+                    "const": -1
+                  },
+                  {
+                    "type": "integer",
+                    "minimum": 4,
+                    "maximum": 30
+                  }
+                ]
+              },
+              "resolution": {
+                "type": "string",
+                "enum": [
+                  "720p",
+                  "1080p",
+                  "4k"
+                ]
+              },
+              "ratio": {
+                "type": "string",
+                "enum": [
+                  "16:9",
+                  "9:16",
+                  "1:1",
+                  "4:3",
+                  "3:4",
+                  "21:9",
+                  "adaptive"
+                ]
+              },
+              "generate_audio": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          },
+          "officialDocs": "https://api.volcengine.com/api-docs/view?action=CreateContentsGenerationsTasks&serviceCode=ark&version=2024-01-01"
+        },
+        {
+          "capability": "video.image_to_video",
+          "request": {
+            "method": "POST",
+            "path": "/volcengine/api/v3/contents/generations/tasks",
+            "bodyEncoding": "json",
+            "bodyModelPath": [
+              "model"
+            ],
+            "timeoutMs": 180000,
+            "maxRequestBytes": 33554432,
+            "maxResponseBytes": 1048576
+          },
+          "response": {
+            "mode": "async",
+            "taskIdPath": [
+              "id"
+            ],
+            "poll": {
+              "method": "GET",
+              "path": "/volcengine/api/v3/contents/generations/tasks/{taskId}",
+              "statusPath": [
+                "status"
+              ],
+              "successValues": [
+                "succeeded"
+              ],
+              "failureValues": [
+                "failed",
+                "cancelled"
+              ],
+              "recommendedIntervalMs": 10000,
+              "timeoutMs": 600000,
+              "maxResponseBytes": 1048576,
+              "media": [
+                {
+                  "path": [
+                    "content",
+                    "video_url"
+                  ],
+                  "encoding": "url",
+                  "kind": "video",
+                  "allowedUrlHosts": [
+                    "volces.com",
+                    "byteimg.com"
+                  ]
+                }
+              ]
+            }
+          },
+          "instructions": "按火山方舟内容生成任务协议组装图生视频 JSON。body.content 第一项是 {type: \"text\", text: \"视频描述\"}，随后只放 1–2 个 image_url 项。单张首帧用 role=first_frame；两张首尾帧依次用 role=first_frame、last_frame；不要使用 reference_image、reference_video 或 reference_audio。image_url.url 可使用 Agent 获得的 cindy-media:// 地址，Cindy 会在请求前转换。必须显式传入顶层 JSON 字段 duration（4–30 的整数秒，或显式 -1）、resolution（可选值见 inputSchema，各型号支持范围以型号扩展说明为准）和 ratio；首帧/首尾帧图生视频的 ratio 仅支持 \"adaptive\"，必须显式传入，输出宽高比保持与首帧图片一致，不支持指定固定画幅。缺少必填字段会返回 HTTP 400，不能省略并依赖默认值。content[0].text 只放自然语言描述，不要拼接 --duration、--resolution、--ratio 或其他 --xxx 参数。可选顶层 generate_audio 为布尔值。model 由 Cindy 注入，不要设置 endpoint、headers 或凭证。\nSeedance 2.6 支持 720p、1080p 和 4k（不含 480p），必须显式传入 resolution 以避免网关按最高档预占额度。1080p 和 4k 单价高于 720p，仅在需要高清或 4K 成片时选用。",
+          "exampleBody": {
+            "content": [
+              {
+                "type": "text",
+                "text": "镜头缓慢靠近人物，风吹动头发"
+              },
+              {
+                "type": "image_url",
+                "image_url": {
+                  "url": "cindy-media://blobs/<image>"
+                },
+                "role": "first_frame"
+              }
+            ],
+            "duration": 5,
+            "resolution": "720p",
+            "ratio": "adaptive",
+            "generate_audio": true
+          },
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "content",
+              "duration",
+              "resolution",
+              "ratio"
+            ],
+            "properties": {
+              "content": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 3,
+                "description": "第一项必须是 text；后续只能是 1–2 个 image_url，role 依次使用 first_frame、last_frame。",
+                "items": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "required": [
+                        "type",
+                        "text"
+                      ],
+                      "properties": {
+                        "type": {
+                          "const": "text"
+                        },
+                        "text": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "type",
+                        "image_url",
+                        "role"
+                      ],
+                      "properties": {
+                        "type": {
+                          "const": "image_url"
+                        },
+                        "image_url": {
+                          "type": "object",
+                          "required": [
+                            "url"
+                          ],
+                          "properties": {
+                            "url": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "role": {
+                          "type": "string",
+                          "enum": [
+                            "first_frame",
+                            "last_frame"
+                          ]
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              },
+              "duration": {
+                "oneOf": [
+                  {
+                    "const": -1
+                  },
+                  {
+                    "type": "integer",
+                    "minimum": 4,
+                    "maximum": 30
+                  }
+                ]
+              },
+              "resolution": {
+                "type": "string",
+                "enum": [
+                  "720p",
+                  "1080p",
+                  "4k"
+                ]
+              },
+              "ratio": {
+                "type": "string",
+                "const": "adaptive"
+              },
+              "generate_audio": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          },
+          "officialDocs": "https://api.volcengine.com/api-docs/view?action=CreateContentsGenerationsTasks&serviceCode=ark&version=2024-01-01"
+        }
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "guideId": "dashscope-video-generation-v1",
+      "revision": "2026-10-14.1",
+      "operations": [
+        {
+          "capability": "video.generate",
+          "request": {
+            "method": "POST",
+            "path": "/dashscope/api/v1/services/aigc/video-generation/video-synthesis",
+            "headers": {
+              "X-DashScope-Async": "enable"
+            },
+            "bodyEncoding": "json",
+            "bodyModelPath": [
+              "model"
+            ],
+            "timeoutMs": 180000,
+            "maxRequestBytes": 33554432,
+            "maxResponseBytes": 1048576
+          },
+          "response": {
+            "mode": "async",
+            "taskIdPath": [
+              "output",
+              "task_id"
+            ],
+            "poll": {
+              "method": "GET",
+              "path": "/dashscope/api/v1/tasks/{taskId}",
+              "statusPath": [
+                "output",
+                "task_status"
+              ],
+              "successValues": [
+                "SUCCEEDED"
+              ],
+              "failureValues": [
+                "FAILED",
+                "CANCELED",
+                "UNKNOWN"
+              ],
+              "recommendedIntervalMs": 15000,
+              "timeoutMs": 30000,
+              "maxResponseBytes": 1048576,
+              "media": [
+                {
+                  "path": [
+                    "output",
+                    "video_url"
+                  ],
+                  "encoding": "url",
+                  "kind": "video",
+                  "allowedUrlHosts": [
+                    "aliyuncs.com"
+                  ]
+                }
+              ]
+            }
+          },
+          "instructions": "按阿里云百炼 DashScope 视频生成接口组装 JSON。文生视频时 input 只放 prompt，不传 media；必须传入 parameters 对象，其中 parameters.resolution（480P/720P/1080P）和 parameters.duration（2–30 的整数秒或显式 -1）必填。缺少任一字段会返回 HTTP 400，不能省略并依赖默认值。input.prompt 只放自然语言描述，不要拼接 --duration、--resolution 或其他 --xxx 参数。parameters 中可选 ratio（adaptive/16:9/4:3/1:1/3:4/9:16）、audio、prompt_extend、watermark、seed。model 由 Cindy 注入，不要设置 model、endpoint、headers 或凭证。",
+          "exampleBody": {
+            "input": {
+              "prompt": "月光下的小猫在屋顶奔跑，远处城市霓虹闪烁，电影感画面，镜头流畅运动。"
+            },
+            "parameters": {
+              "resolution": "720P",
+              "ratio": "adaptive",
+              "duration": 5,
+              "audio": true,
+              "prompt_extend": true
+            }
+          },
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "input",
+              "parameters"
+            ],
+            "properties": {
+              "input": {
+                "type": "object",
+                "required": [
+                  "prompt"
+                ],
+                "properties": {
+                  "prompt": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "additionalProperties": false
+              },
+              "parameters": {
+                "type": "object",
+                "required": [
+                  "resolution",
+                  "duration"
+                ],
+                "properties": {
+                  "resolution": {
+                    "type": "string",
+                    "enum": [
+                      "480P",
+                      "720P",
+                      "1080P"
+                    ]
+                  },
+                  "ratio": {
+                    "type": "string",
+                    "enum": [
+                      "adaptive",
+                      "16:9",
+                      "4:3",
+                      "1:1",
+                      "3:4",
+                      "9:16"
+                    ]
+                  },
+                  "duration": {
+                    "oneOf": [
+                      {
+                        "const": -1
+                      },
+                      {
+                        "type": "integer",
+                        "minimum": 2,
+                        "maximum": 30
+                      }
+                    ]
+                  },
+                  "audio": {
+                    "type": "boolean"
+                  },
+                  "prompt_extend": {
+                    "type": "boolean"
+                  },
+                  "watermark": {
+                    "type": "boolean"
+                  },
+                  "seed": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483647
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          },
+          "officialDocs": "https://help.aliyun.com/en/model-studio/wan3-video-generation-api-reference"
+        },
+        {
+          "capability": "video.image_to_video",
+          "request": {
+            "method": "POST",
+            "path": "/dashscope/api/v1/services/aigc/video-generation/video-synthesis",
+            "headers": {
+              "X-DashScope-Async": "enable"
+            },
+            "bodyEncoding": "json",
+            "bodyModelPath": [
+              "model"
+            ],
+            "timeoutMs": 180000,
+            "maxRequestBytes": 33554432,
+            "maxResponseBytes": 1048576
+          },
+          "response": {
+            "mode": "async",
+            "taskIdPath": [
+              "output",
+              "task_id"
+            ],
+            "poll": {
+              "method": "GET",
+              "path": "/dashscope/api/v1/tasks/{taskId}",
+              "statusPath": [
+                "output",
+                "task_status"
+              ],
+              "successValues": [
+                "SUCCEEDED"
+              ],
+              "failureValues": [
+                "FAILED",
+                "CANCELED",
+                "UNKNOWN"
+              ],
+              "recommendedIntervalMs": 15000,
+              "timeoutMs": 30000,
+              "maxResponseBytes": 1048576,
+              "media": [
+                {
+                  "path": [
+                    "output",
+                    "video_url"
+                  ],
+                  "encoding": "url",
+                  "kind": "video",
+                  "allowedUrlHosts": [
+                    "aliyuncs.com"
+                  ]
+                }
+              ]
+            }
+          },
+          "instructions": "按阿里云百炼 DashScope 视频生成接口组装图生视频 JSON。input 必须包含 prompt 和 media；一张图放一个 type=first_frame，首尾帧放两个 media，依次使用 type=first_frame、last_frame。不要把 first_frame/last_frame 与 reference_image、reference_video 或 reference_audio 混用。media[].url 可使用 Agent 获得的 cindy-media:// 地址，Cindy 会在请求前转换为 data URL。必须传入 parameters 对象，其中 parameters.resolution（480P/720P/1080P）和 parameters.duration（2–30 的整数秒或显式 -1）必填。缺少任一字段会返回 HTTP 400，不能省略并依赖默认值。input.prompt 只放自然语言描述，不要拼接 --duration、--resolution 或其他 --xxx 参数。parameters 中可选 ratio（adaptive/16:9/4:3/1:1/3:4/9:16）、audio、prompt_extend、watermark、seed。model 由 Cindy 注入，不要设置 model、endpoint、headers 或凭证。",
+          "exampleBody": {
+            "input": {
+              "prompt": "镜头缓慢推近人物，微风吹动头发，保持主体外观一致。",
+              "media": [
+                {
+                  "type": "first_frame",
+                  "url": "cindy-media://blobs/<image>"
+                }
+              ]
+            },
+            "parameters": {
+              "resolution": "720P",
+              "ratio": "adaptive",
+              "duration": 5,
+              "audio": true,
+              "prompt_extend": true
+            }
+          },
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "input",
+              "parameters"
+            ],
+            "properties": {
+              "input": {
+                "type": "object",
+                "required": [
+                  "prompt",
+                  "media"
+                ],
+                "properties": {
+                  "prompt": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "media": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 2,
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "type",
+                        "url"
+                      ],
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "first_frame",
+                            "last_frame"
+                          ]
+                        },
+                        "url": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "additionalProperties": false
+              },
+              "parameters": {
+                "type": "object",
+                "required": [
+                  "resolution",
+                  "duration"
+                ],
+                "properties": {
+                  "resolution": {
+                    "type": "string",
+                    "enum": [
+                      "480P",
+                      "720P",
+                      "1080P"
+                    ]
+                  },
+                  "ratio": {
+                    "type": "string",
+                    "enum": [
+                      "adaptive",
+                      "16:9",
+                      "4:3",
+                      "1:1",
+                      "3:4",
+                      "9:16"
+                    ]
+                  },
+                  "duration": {
+                    "oneOf": [
+                      {
+                        "const": -1
+                      },
+                      {
+                        "type": "integer",
+                        "minimum": 2,
+                        "maximum": 30
+                      }
+                    ]
+                  },
+                  "audio": {
+                    "type": "boolean"
+                  },
+                  "prompt_extend": {
+                    "type": "boolean"
+                  },
+                  "watermark": {
+                    "type": "boolean"
+                  },
+                  "seed": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483647
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          },
+          "officialDocs": "https://help.aliyun.com/en/model-studio/wan3-video-generation-api-reference"
+        }
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "guideId": "dashscope-happywan-video-generation-v1",
+      "revision": "2026-12-09.1",
+      "operations": [
+        {
+          "capability": "video.generate",
+          "request": {
+            "method": "POST",
+            "path": "/dashscope/api/v1/services/aigc/video-generation/video-synthesis",
+            "headers": {
+              "X-DashScope-Async": "enable"
+            },
+            "bodyEncoding": "json",
+            "bodyModelPath": [
+              "model"
+            ],
+            "timeoutMs": 180000,
+            "maxRequestBytes": 33554432,
+            "maxResponseBytes": 1048576
+          },
+          "response": {
+            "mode": "async",
+            "taskIdPath": [
+              "output",
+              "task_id"
+            ],
+            "poll": {
+              "method": "GET",
+              "path": "/dashscope/api/v1/tasks/{taskId}",
+              "statusPath": [
+                "output",
+                "task_status"
+              ],
+              "successValues": [
+                "SUCCEEDED"
+              ],
+              "failureValues": [
+                "FAILED",
+                "CANCELED",
+                "UNKNOWN"
+              ],
+              "recommendedIntervalMs": 15000,
+              "timeoutMs": 30000,
+              "maxResponseBytes": 1048576,
+              "media": [
+                {
+                  "path": [
+                    "output",
+                    "video_url"
+                  ],
+                  "encoding": "url",
+                  "kind": "video",
+                  "allowedUrlHosts": [
+                    "aliyuncs.com"
+                  ]
+                }
+              ]
+            }
+          },
+          "instructions": "文生视频时 input 只含非空 prompt，不传 media。按百炼 HappyWan 视频生成 API 组装 JSON。必须显式传入 parameters.resolution（480P/720P/1080P）及 parameters.duration（2–45 的整数秒或 -1 智能时长），避免依赖默认 1080P 和智能时长。parameters.reference_task_type 仅支持 auto，可省略。可选 ratio（adaptive/21:9/16:9/4:3/1:1/3:4/9:16）、audio、watermark；输出使用默认 MP4。不要传 prompt_extend、seed 或未在本 Guide 声明的参数。input.prompt 只放自然语言描述，不要拼接 --duration、--resolution 或其他参数后缀。此 Guide 仅开放文生视频及首帧、尾帧、首尾帧图生视频，不支持 reference_image、reference_video、reference_audio、视频编辑或延长。model 由 Cindy 注入，不要设置 model、endpoint、headers 或凭证。",
+          "exampleBody": {
+            "input": {
+              "prompt": "月光下的小猫在屋顶奔跑，远处城市霓虹闪烁，电影感画面，镜头流畅运动。"
+            },
+            "parameters": {
+              "resolution": "720P",
+              "ratio": "adaptive",
+              "duration": 5,
+              "audio": true,
+              "reference_task_type": "auto"
+            }
+          },
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "input",
+              "parameters"
+            ],
+            "properties": {
+              "input": {
+                "type": "object",
+                "required": [
+                  "prompt"
+                ],
+                "properties": {
+                  "prompt": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "additionalProperties": false
+              },
+              "parameters": {
+                "type": "object",
+                "required": [
+                  "resolution",
+                  "duration"
+                ],
+                "properties": {
+                  "resolution": {
+                    "type": "string",
+                    "enum": [
+                      "480P",
+                      "720P",
+                      "1080P"
+                    ]
+                  },
+                  "ratio": {
+                    "type": "string",
+                    "enum": [
+                      "adaptive",
+                      "21:9",
+                      "16:9",
+                      "4:3",
+                      "1:1",
+                      "3:4",
+                      "9:16"
+                    ]
+                  },
+                  "duration": {
+                    "oneOf": [
+                      {
+                        "const": -1
+                      },
+                      {
+                        "type": "integer",
+                        "minimum": 2,
+                        "maximum": 45
+                      }
+                    ]
+                  },
+                  "audio": {
+                    "type": "boolean"
+                  },
+                  "watermark": {
+                    "type": "boolean"
+                  },
+                  "reference_task_type": {
+                    "type": "string",
+                    "enum": [
+                      "auto"
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          },
+          "officialDocs": "https://help.aliyun.com/zh/model-studio/happywan-video-generation-api-reference"
+        },
+        {
+          "capability": "video.image_to_video",
+          "request": {
+            "method": "POST",
+            "path": "/dashscope/api/v1/services/aigc/video-generation/video-synthesis",
+            "headers": {
+              "X-DashScope-Async": "enable"
+            },
+            "bodyEncoding": "json",
+            "bodyModelPath": [
+              "model"
+            ],
+            "timeoutMs": 180000,
+            "maxRequestBytes": 33554432,
+            "maxResponseBytes": 1048576
+          },
+          "response": {
+            "mode": "async",
+            "taskIdPath": [
+              "output",
+              "task_id"
+            ],
+            "poll": {
+              "method": "GET",
+              "path": "/dashscope/api/v1/tasks/{taskId}",
+              "statusPath": [
+                "output",
+                "task_status"
+              ],
+              "successValues": [
+                "SUCCEEDED"
+              ],
+              "failureValues": [
+                "FAILED",
+                "CANCELED",
+                "UNKNOWN"
+              ],
+              "recommendedIntervalMs": 15000,
+              "timeoutMs": 30000,
+              "maxResponseBytes": 1048576,
+              "media": [
+                {
+                  "path": [
+                    "output",
+                    "video_url"
+                  ],
+                  "encoding": "url",
+                  "kind": "video",
+                  "allowedUrlHosts": [
+                    "aliyuncs.com"
+                  ]
+                }
+              ]
+            }
+          },
+          "instructions": "图生视频时 input.media 必填：仅首帧传一个 first_frame，仅尾帧传一个 last_frame，首尾帧传两个（推荐按官方示例先 first_frame 再 last_frame），每种最多一项，不混入其他素材类型。可选 input.prompt 描述运动和镜头；优先使用 ratio=adaptive。media[].url 可使用 Agent 获得的 cindy-media:// 图片地址，Cindy 会转换为 data URL。按百炼 HappyWan 视频生成 API 组装 JSON。必须显式传入 parameters.resolution（480P/720P/1080P）及 parameters.duration（2–45 的整数秒或 -1 智能时长），避免依赖默认 1080P 和智能时长。parameters.reference_task_type 仅支持 auto，可省略。可选 ratio（adaptive/21:9/16:9/4:3/1:1/3:4/9:16）、audio、watermark；输出使用默认 MP4。不要传 prompt_extend、seed 或未在本 Guide 声明的参数。input.prompt 只放自然语言描述，不要拼接 --duration、--resolution 或其他参数后缀。此 Guide 仅开放文生视频及首帧、尾帧、首尾帧图生视频，不支持 reference_image、reference_video、reference_audio、视频编辑或延长。model 由 Cindy 注入，不要设置 model、endpoint、headers 或凭证。",
+          "exampleBody": {
+            "input": {
+              "prompt": "镜头缓慢推近人物，微风吹动头发，保持主体外观一致。",
+              "media": [
+                {
+                  "type": "first_frame",
+                  "url": "cindy-media://blobs/<image>"
+                }
+              ]
+            },
+            "parameters": {
+              "resolution": "720P",
+              "ratio": "adaptive",
+              "duration": 5,
+              "audio": true,
+              "reference_task_type": "auto"
+            }
+          },
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "input",
+              "parameters"
+            ],
+            "properties": {
+              "input": {
+                "type": "object",
+                "required": [
+                  "media"
+                ],
+                "properties": {
+                  "prompt": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "media": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 2,
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "type",
+                        "url"
+                      ],
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "first_frame",
+                            "last_frame"
+                          ]
+                        },
+                        "url": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "oneOf": [
+                      {
+                        "maxItems": 1
+                      },
+                      {
+                        "minItems": 2,
+                        "allOf": [
+                          {
+                            "contains": {
+                              "type": "object",
+                              "required": [
+                                "type"
+                              ],
+                              "properties": {
+                                "type": {
+                                  "const": "first_frame"
+                                }
+                              }
+                            }
+                          },
+                          {
+                            "contains": {
+                              "type": "object",
+                              "required": [
+                                "type"
+                              ],
+                              "properties": {
+                                "type": {
+                                  "const": "last_frame"
+                                }
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              },
+              "parameters": {
+                "type": "object",
+                "required": [
+                  "resolution",
+                  "duration"
+                ],
+                "properties": {
+                  "resolution": {
+                    "type": "string",
+                    "enum": [
+                      "480P",
+                      "720P",
+                      "1080P"
+                    ]
+                  },
+                  "ratio": {
+                    "type": "string",
+                    "enum": [
+                      "adaptive",
+                      "21:9",
+                      "16:9",
+                      "4:3",
+                      "1:1",
+                      "3:4",
+                      "9:16"
+                    ]
+                  },
+                  "duration": {
+                    "oneOf": [
+                      {
+                        "const": -1
+                      },
+                      {
+                        "type": "integer",
+                        "minimum": 2,
+                        "maximum": 45
+                      }
+                    ]
+                  },
+                  "audio": {
+                    "type": "boolean"
+                  },
+                  "watermark": {
+                    "type": "boolean"
+                  },
+                  "reference_task_type": {
+                    "type": "string",
+                    "enum": [
+                      "auto"
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          },
+          "officialDocs": "https://help.aliyun.com/zh/model-studio/happywan-video-generation-api-reference"
+        }
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "guideId": "minimax-video-generation-v2",
+      "revision": "2026-10-14.1",
+      "operations": [
+        {
+          "capability": "video.generate",
+          "request": {
+            "method": "POST",
+            "path": "/minimax/v2/video_generation",
+            "bodyEncoding": "json",
+            "bodyModelPath": [
+              "model"
+            ],
+            "timeoutMs": 180000,
+            "maxRequestBytes": 67108864,
+            "maxResponseBytes": 1048576
+          },
+          "response": {
+            "mode": "async",
+            "taskIdPath": [
+              "task_id"
+            ],
+            "poll": {
+              "method": "GET",
+              "path": "/minimax/v2/query/video_generation/{taskId}",
+              "statusPath": [
+                "task",
+                "status"
+              ],
+              "successValues": [
+                "succeeded"
+              ],
+              "failureValues": [
+                "failed",
+                "cancelled"
+              ],
+              "recommendedIntervalMs": 10000,
+              "timeoutMs": 600000,
+              "maxResponseBytes": 1048576,
+              "media": [
+                {
+                  "path": [
+                    "task",
+                    "content",
+                    "url"
+                  ],
+                  "encoding": "url",
+                  "kind": "video",
+                  "allowedUrlHosts": [
+                    "minimax.io",
+                    "minimax.chat",
+                    "minimaxi.com",
+                    "minimax.cn",
+                    "hailuoai.com",
+                    "algeng-video-infer.oss-cn-shanghai.aliyuncs.com"
+                  ]
+                }
+              ]
+            }
+          },
+          "instructions": "按 MiniMax H3 Video Generation V2 协议组装文生视频 JSON。content 必须只包含一个非空 text 项，格式为 {type: \"text\", text: \"视频描述\"}。resolution 必填，取 768P 或 2K；duration 必填，取 4–15 的整数；纯文生视频的 ratio 必填且不能是 adaptive，取 21:9、16:9、4:3、1:1、3:4 或 9:16。content[].text 只放自然语言描述，不要写 --duration 5 --resolution 2K 等参数后缀；duration、resolution 必须作为独立顶层 JSON 字段传入，缺少任一字段会返回 HTTP 400，不要省略。model 由 Cindy 注入，不要设置 endpoint、headers、callback_url 或凭证。",
+          "exampleBody": {
+            "content": [
+              {
+                "type": "text",
+                "text": "电影感广角镜头：海边灯塔在暴风雨中闪烁，镜头缓慢向前推进。"
+              }
+            ],
+            "resolution": "2K",
+            "duration": 5,
+            "ratio": "16:9"
+          },
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "content",
+              "resolution",
+              "duration",
+              "ratio"
+            ],
+            "properties": {
+              "content": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 1,
+                "items": {
+                  "type": "object"
+                }
+              },
+              "resolution": {
+                "type": "string",
+                "enum": [
+                  "768P",
+                  "2K"
+                ]
+              },
+              "duration": {
+                "type": "integer",
+                "minimum": 4,
+                "maximum": 15
+              },
+              "ratio": {
+                "type": "string",
+                "enum": [
+                  "21:9",
+                  "16:9",
+                  "4:3",
+                  "1:1",
+                  "3:4",
+                  "9:16"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          "officialDocs": "https://platform.minimax.io/docs/api-reference/video-generation-v2-create"
+        },
+        {
+          "capability": "video.image_to_video",
+          "request": {
+            "method": "POST",
+            "path": "/minimax/v2/video_generation",
+            "bodyEncoding": "json",
+            "bodyModelPath": [
+              "model"
+            ],
+            "timeoutMs": 180000,
+            "maxRequestBytes": 67108864,
+            "maxResponseBytes": 1048576
+          },
+          "response": {
+            "mode": "async",
+            "taskIdPath": [
+              "task_id"
+            ],
+            "poll": {
+              "method": "GET",
+              "path": "/minimax/v2/query/video_generation/{taskId}",
+              "statusPath": [
+                "task",
+                "status"
+              ],
+              "successValues": [
+                "succeeded"
+              ],
+              "failureValues": [
+                "failed",
+                "cancelled"
+              ],
+              "recommendedIntervalMs": 10000,
+              "timeoutMs": 600000,
+              "maxResponseBytes": 1048576,
+              "media": [
+                {
+                  "path": [
+                    "task",
+                    "content",
+                    "url"
+                  ],
+                  "encoding": "url",
+                  "kind": "video",
+                  "allowedUrlHosts": [
+                    "minimax.io",
+                    "minimax.chat",
+                    "minimaxi.com",
+                    "minimax.cn",
+                    "hailuoai.com",
+                    "algeng-video-infer.oss-cn-shanghai.aliyuncs.com"
+                  ]
+                }
+              ]
+            }
+          },
+          "instructions": "按 MiniMax H3 Video Generation V2 协议组装图生视频 JSON。content 必须包含一个非空 text 项和图片项。单张首帧使用 {type: \"image_url\", image_url: {url: \"...\"}, role: \"first_frame\"}；两张首尾帧依次使用 role=first_frame 和 role=last_frame。image_url.url 可使用 Agent 获得的 cindy-media:// 地址，Cindy 会在请求前转换。resolution 必填，取 768P 或 2K；duration 必填，取 4–15 的整数；首帧或首尾帧模式的 ratio 使用 adaptive。content[].text 只放自然语言描述，不要写 --duration 5 --resolution 2K 等参数后缀；duration、resolution 必须作为独立顶层 JSON 字段传入，缺少任一字段会返回 HTTP 400，不要省略。model 由 Cindy 注入，不要设置 endpoint、headers、callback_url 或凭证。",
+          "exampleBody": {
+            "content": [
+              {
+                "type": "text",
+                "text": "镜头缓慢靠近人物，风吹动头发。"
+              },
+              {
+                "type": "image_url",
+                "image_url": {
+                  "url": "cindy-media://blobs/<image>"
+                },
+                "role": "first_frame"
+              }
+            ],
+            "resolution": "2K",
+            "duration": 5,
+            "ratio": "adaptive"
+          },
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "content",
+              "resolution",
+              "duration"
+            ],
+            "properties": {
+              "content": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 3,
+                "items": {
+                  "type": "object"
+                }
+              },
+              "resolution": {
+                "type": "string",
+                "enum": [
+                  "768P",
+                  "2K"
+                ]
+              },
+              "duration": {
+                "type": "integer",
+                "minimum": 4,
+                "maximum": 15
+              },
+              "ratio": {
+                "const": "adaptive"
+              }
+            },
+            "additionalProperties": false
+          },
+          "officialDocs": "https://platform.minimax.io/docs/api-reference/video-generation-v2-create"
+        }
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "guideId": "openai-images-v1",
+      "revision": "2026-11-21.2",
+      "operations": [
+        {
+          "capability": "image.generate",
+          "request": {
+            "method": "POST",
+            "path": "/v1/images/generations",
+            "bodyEncoding": "json",
+            "bodyModelPath": [
+              "model"
+            ],
+            "timeoutMs": 180000,
+            "maxRequestBytes": 1048576,
+            "maxResponseBytes": 67108864
+          },
+          "response": {
+            "mode": "sync",
+            "media": [
+              {
+                "path": [
+                  "data",
+                  "*",
+                  "b64_json"
+                ],
+                "encoding": "base64",
+                "kind": "image"
+              },
+              {
+                "path": [
+                  "data",
+                  "*",
+                  "url"
+                ],
+                "encoding": "url",
+                "kind": "image",
+                "allowedUrlHosts": [
+                  "volces.com",
+                  "byteimg.com"
+                ]
+              }
+            ]
+          },
+          "instructions": "按 OpenAI Images 兼容 API 组装文生图 JSON。必填 prompt。MAI Image 2.6 / 2.7 及其 Flash 只使用 prompt 和 size，必须显式传入 size 以确定生成尺寸；size 使用 WIDTHxHEIGHT，对应原生 width 与 height，每边至少 768 像素，总像素不超过 2359296，例如 1024x1024 或 1536x1536。MAI 按文本输入和图片输出 token 计量；尺寸影响输出用量，Gateway 响应 usage 的 input_tokens、input_tokens_details.text_tokens、input_tokens_details.image_tokens、output_tokens、output_tokens_details.image_tokens 和 total_tokens 是返回的计费用量字段，不是请求参数，不要在 body 中传入。MAI 输出固定为 PNG，必须省略 n（即使为 1）、quality、output_format、output_compression、background、moderation；不要传原生 width、height、auto_aspect_ratio 或 web_grounding。GPT Image 与 Gemini 可选 n、size、quality、output_format、output_compression、background、moderation，quality 默认 auto；xhigh、max 仅限 GPT Image 2.5 Sunburst / Flare，GPT Image 2 与 Gemini 使用 auto、low、medium、high。共享 schema 描述协议参数集合，必须按所选型号的说明选择取值；相同质量档位的成本可能因型号而异。结果由 Cindy 从 data[*].b64_json 或 data[*].url 读取，上游返回哪一种都可以；不要传 response_format，也不要请求流式响应。model 由 Cindy 注入，不要在 body 中设置 endpoint、headers 或凭证。",
+          "exampleBody": {
+            "prompt": "一只戴着红色围巾的橘猫坐在雪地里，电影感光线",
+            "size": "1024x1024"
+          },
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "prompt"
+            ],
+            "properties": {
+              "prompt": {
+                "type": "string",
+                "minLength": 1
+              },
+              "n": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 10
+              },
+              "size": {
+                "type": "string"
+              },
+              "quality": {
+                "type": "string",
+                "description": "MAI Image 2.6 / 2.7 及其 Flash 必须省略。xhigh、max 仅限 GPT Image 2.5 Sunburst / Flare；GPT Image 2 与 Gemini 使用 auto、low、medium、high。",
+                "enum": [
+                  "auto",
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh",
+                  "max"
+                ]
+              },
+              "output_format": {
+                "type": "string",
+                "enum": [
+                  "png",
+                  "jpeg",
+                  "webp"
+                ]
+              },
+              "output_compression": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100
+              },
+              "background": {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "transparent",
+                  "opaque"
+                ]
+              },
+              "moderation": {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "low"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          "officialDocs": "https://developers.openai.com/api/docs/guides/image-generation"
+        },
+        {
+          "capability": "image.edit",
+          "request": {
+            "method": "POST",
+            "path": "/v1/images/edits",
+            "bodyEncoding": "multipart",
+            "bodyModelPath": [
+              "model"
+            ],
+            "multipartFiles": [
+              {
+                "bodyField": "image",
+                "formField": "image[]",
+                "kind": "image",
+                "maxItems": 16
+              },
+              {
+                "bodyField": "mask",
+                "formField": "mask",
+                "kind": "image",
+                "maxItems": 1
+              }
+            ],
+            "timeoutMs": 180000,
+            "maxRequestBytes": 134217728,
+            "maxResponseBytes": 67108864
+          },
+          "response": {
+            "mode": "sync",
+            "media": [
+              {
+                "path": [
+                  "data",
+                  "*",
+                  "b64_json"
+                ],
+                "encoding": "base64",
+                "kind": "image"
+              },
+              {
+                "path": [
+                  "data",
+                  "*",
+                  "url"
+                ],
+                "encoding": "url",
+                "kind": "image",
+                "allowedUrlHosts": [
+                  "volces.com",
+                  "byteimg.com"
+                ]
+              }
+            ]
+          },
+          "instructions": "按 OpenAI Images 兼容 Edit API 组装改图请求。必填 prompt 和 image；image 使用 Agent 获得的 cindy-media:// 图片地址，Cindy 会转换并以 multipart 的 image[] 文件字段发送。MAI Image 2.6 / 2.7 及其 Flash 当前兼容链路只转发第一张参考图，因此只能传入 1 张 JPEG 或 PNG，不要用多张图请求合成；MAI 只传 prompt 和 image，必须省略 mask、n、size、quality、output_format、output_compression、background、moderation、input_fidelity、auto_aspect_ratio、web_grounding，输出固定为 PNG。MAI 编辑按文本输入、参考图输入和图片输出 token 计量；Gateway 响应 usage 的 input_tokens、input_tokens_details.text_tokens、input_tokens_details.image_tokens、output_tokens、output_tokens_details.image_tokens 和 total_tokens 是返回的计费用量字段，不是请求参数，不要在 body 中传入。GPT Image 与 Gemini 可传多张图片，可选 mask 也使用 cindy-media:// 图片地址，并以 multipart 的 mask 文件字段发送；遮罩必须与第一张输入图尺寸、格式一致且包含 alpha 通道。GPT Image 与 Gemini 的其余可选字段包括 n、size、quality、output_format、output_compression、background、moderation、input_fidelity。quality 默认 auto；xhigh、max 仅限 GPT Image 2.5 Sunburst / Flare，GPT Image 2 与 Gemini 使用 auto、low、medium、high。共享 schema 描述协议参数集合，必须按所选型号的说明选择取值；相同质量档位的成本可能因型号而异。input_fidelity 仅在所选型号明确支持时设置；GPT Image 2 应省略此参数，其图片输入始终按高保真处理。结果由 Cindy 从 data[*].b64_json 或 data[*].url 读取，上游返回哪一种都可以；不要传 response_format，也不要请求流式响应。model 由 Cindy 注入，不要设置 endpoint、headers、凭证或 multipart 字段名。",
+          "exampleBody": {
+            "prompt": "保持人物和构图，把背景改成冬日雪山",
+            "image": [
+              "cindy-media://blobs/<image>"
+            ]
+          },
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "prompt",
+              "image"
+            ],
+            "properties": {
+              "prompt": {
+                "type": "string",
+                "minLength": 1
+              },
+              "image": {
+                "oneOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "minItems": 1,
+                    "maxItems": 16
+                  }
+                ]
+              },
+              "mask": {
+                "type": "string"
+              },
+              "n": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 10
+              },
+              "size": {
+                "type": "string"
+              },
+              "quality": {
+                "type": "string",
+                "description": "MAI Image 2.6 / 2.7 及其 Flash 必须省略。xhigh、max 仅限 GPT Image 2.5 Sunburst / Flare；GPT Image 2 与 Gemini 使用 auto、low、medium、high。",
+                "enum": [
+                  "auto",
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh",
+                  "max"
+                ]
+              },
+              "output_format": {
+                "type": "string",
+                "enum": [
+                  "png",
+                  "jpeg",
+                  "webp"
+                ]
+              },
+              "output_compression": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100
+              },
+              "background": {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "transparent",
+                  "opaque"
+                ]
+              },
+              "moderation": {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "low"
+                ]
+              },
+              "input_fidelity": {
+                "type": "string",
+                "enum": [
+                  "low",
+                  "high"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          "officialDocs": "https://developers.openai.com/api/reference/resources/images/methods/edit"
+        }
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "guideId": "openai-images-volcengine-v1",
+      "revision": "2026-11-23.1+openai-images-v1@2026-11-21.2",
+      "operations": [
+        {
+          "capability": "image.generate",
+          "request": {
+            "method": "POST",
+            "path": "/v1/images/generations",
+            "bodyEncoding": "json",
+            "bodyModelPath": [
+              "model"
+            ],
+            "timeoutMs": 180000,
+            "maxRequestBytes": 1048576,
+            "maxResponseBytes": 67108864
+          },
+          "response": {
+            "mode": "sync",
+            "media": [
+              {
+                "path": [
+                  "data",
+                  "*",
+                  "b64_json"
+                ],
+                "encoding": "base64",
+                "kind": "image"
+              },
+              {
+                "path": [
+                  "data",
+                  "*",
+                  "url"
+                ],
+                "encoding": "url",
+                "kind": "image",
+                "allowedUrlHosts": [
+                  "volces.com",
+                  "byteimg.com"
+                ]
+              }
+            ]
+          },
+          "instructions": "按 OpenAI Images 兼容 API 组装文生图 JSON。必填 prompt。MAI Image 2.6 / 2.7 及其 Flash 只使用 prompt 和 size，必须显式传入 size 以确定生成尺寸；size 使用 WIDTHxHEIGHT，对应原生 width 与 height，每边至少 768 像素，总像素不超过 2359296，例如 1024x1024 或 1536x1536。MAI 按文本输入和图片输出 token 计量；尺寸影响输出用量，Gateway 响应 usage 的 input_tokens、input_tokens_details.text_tokens、input_tokens_details.image_tokens、output_tokens、output_tokens_details.image_tokens 和 total_tokens 是返回的计费用量字段，不是请求参数，不要在 body 中传入。MAI 输出固定为 PNG，必须省略 n（即使为 1）、quality、output_format、output_compression、background、moderation；不要传原生 width、height、auto_aspect_ratio 或 web_grounding。GPT Image 与 Gemini 可选 n、size、quality、output_format、output_compression、background、moderation，quality 默认 auto；xhigh、max 仅限 GPT Image 2.5 Sunburst / Flare，GPT Image 2 与 Gemini 使用 auto、low、medium、high。共享 schema 描述协议参数集合，必须按所选型号的说明选择取值；相同质量档位的成本可能因型号而异。结果由 Cindy 从 data[*].b64_json 或 data[*].url 读取，上游返回哪一种都可以；不要传 response_format，也不要请求流式响应。model 由 Cindy 注入，不要在 body 中设置 endpoint、headers 或凭证。火山方舟扩展：上游为火山方舟时可传 watermark（布尔）。watermark 是火山方舟的扩展字段，不属于 OpenAI Images 标准；上游默认 true，会在图片右下角加「AI生成」水印。必须传 watermark: false，只有用户明确要求保留水印时才传 true。",
+          "exampleBody": {
+            "prompt": "一只戴着红色围巾的橘猫坐在雪地里，电影感光线",
+            "size": "1024x1024",
+            "watermark": false
+          },
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "prompt"
+            ],
+            "properties": {
+              "prompt": {
+                "type": "string",
+                "minLength": 1
+              },
+              "n": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 10
+              },
+              "size": {
+                "type": "string"
+              },
+              "quality": {
+                "type": "string",
+                "description": "MAI Image 2.6 / 2.7 及其 Flash 必须省略。xhigh、max 仅限 GPT Image 2.5 Sunburst / Flare；GPT Image 2 与 Gemini 使用 auto、low、medium、high。",
+                "enum": [
+                  "auto",
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh",
+                  "max"
+                ]
+              },
+              "output_format": {
+                "type": "string",
+                "enum": [
+                  "png",
+                  "jpeg",
+                  "webp"
+                ]
+              },
+              "output_compression": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100
+              },
+              "background": {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "transparent",
+                  "opaque"
+                ]
+              },
+              "moderation": {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "low"
+                ]
+              },
+              "watermark": {
+                "type": "boolean",
+                "description": "火山方舟扩展字段，不属于 OpenAI Images 标准。上游默认 true，会加「AI生成」水印；默认传 false，用户明确要求保留水印时才传 true。"
+              }
+            },
+            "additionalProperties": false
+          },
+          "officialDocs": "https://developers.openai.com/api/docs/guides/image-generation"
+        },
+        {
+          "capability": "image.edit",
+          "request": {
+            "method": "POST",
+            "path": "/v1/images/edits",
+            "bodyEncoding": "multipart",
+            "bodyModelPath": [
+              "model"
+            ],
+            "multipartFiles": [
+              {
+                "bodyField": "image",
+                "formField": "image[]",
+                "kind": "image",
+                "maxItems": 16
+              },
+              {
+                "bodyField": "mask",
+                "formField": "mask",
+                "kind": "image",
+                "maxItems": 1
+              }
+            ],
+            "timeoutMs": 180000,
+            "maxRequestBytes": 134217728,
+            "maxResponseBytes": 67108864
+          },
+          "response": {
+            "mode": "sync",
+            "media": [
+              {
+                "path": [
+                  "data",
+                  "*",
+                  "b64_json"
+                ],
+                "encoding": "base64",
+                "kind": "image"
+              },
+              {
+                "path": [
+                  "data",
+                  "*",
+                  "url"
+                ],
+                "encoding": "url",
+                "kind": "image",
+                "allowedUrlHosts": [
+                  "volces.com",
+                  "byteimg.com"
+                ]
+              }
+            ]
+          },
+          "instructions": "按 OpenAI Images 兼容 Edit API 组装改图请求。必填 prompt 和 image；image 使用 Agent 获得的 cindy-media:// 图片地址，Cindy 会转换并以 multipart 的 image[] 文件字段发送。MAI Image 2.6 / 2.7 及其 Flash 当前兼容链路只转发第一张参考图，因此只能传入 1 张 JPEG 或 PNG，不要用多张图请求合成；MAI 只传 prompt 和 image，必须省略 mask、n、size、quality、output_format、output_compression、background、moderation、input_fidelity、auto_aspect_ratio、web_grounding，输出固定为 PNG。MAI 编辑按文本输入、参考图输入和图片输出 token 计量；Gateway 响应 usage 的 input_tokens、input_tokens_details.text_tokens、input_tokens_details.image_tokens、output_tokens、output_tokens_details.image_tokens 和 total_tokens 是返回的计费用量字段，不是请求参数，不要在 body 中传入。GPT Image 与 Gemini 可传多张图片，可选 mask 也使用 cindy-media:// 图片地址，并以 multipart 的 mask 文件字段发送；遮罩必须与第一张输入图尺寸、格式一致且包含 alpha 通道。GPT Image 与 Gemini 的其余可选字段包括 n、size、quality、output_format、output_compression、background、moderation、input_fidelity。quality 默认 auto；xhigh、max 仅限 GPT Image 2.5 Sunburst / Flare，GPT Image 2 与 Gemini 使用 auto、low、medium、high。共享 schema 描述协议参数集合，必须按所选型号的说明选择取值；相同质量档位的成本可能因型号而异。input_fidelity 仅在所选型号明确支持时设置；GPT Image 2 应省略此参数，其图片输入始终按高保真处理。结果由 Cindy 从 data[*].b64_json 或 data[*].url 读取，上游返回哪一种都可以；不要传 response_format，也不要请求流式响应。model 由 Cindy 注入，不要设置 endpoint、headers、凭证或 multipart 字段名。火山方舟扩展：上游为火山方舟时可传 watermark（布尔），Cindy 会把它作为 multipart 普通字段发送。watermark 是火山方舟的扩展字段，不属于 OpenAI Images 标准；上游默认 true，会在图片右下角加「AI生成」水印。必须传 watermark: false，只有用户明确要求保留水印时才传 true。",
+          "exampleBody": {
+            "prompt": "保持人物和构图，把背景改成冬日雪山",
+            "image": [
+              "cindy-media://blobs/<image>"
+            ],
+            "watermark": false
+          },
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "prompt",
+              "image"
+            ],
+            "properties": {
+              "prompt": {
+                "type": "string",
+                "minLength": 1
+              },
+              "image": {
+                "oneOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "minItems": 1,
+                    "maxItems": 16
+                  }
+                ]
+              },
+              "mask": {
+                "type": "string"
+              },
+              "n": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 10
+              },
+              "size": {
+                "type": "string"
+              },
+              "quality": {
+                "type": "string",
+                "description": "MAI Image 2.6 / 2.7 及其 Flash 必须省略。xhigh、max 仅限 GPT Image 2.5 Sunburst / Flare；GPT Image 2 与 Gemini 使用 auto、low、medium、high。",
+                "enum": [
+                  "auto",
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh",
+                  "max"
+                ]
+              },
+              "output_format": {
+                "type": "string",
+                "enum": [
+                  "png",
+                  "jpeg",
+                  "webp"
+                ]
+              },
+              "output_compression": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100
+              },
+              "background": {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "transparent",
+                  "opaque"
+                ]
+              },
+              "moderation": {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "low"
+                ]
+              },
+              "input_fidelity": {
+                "type": "string",
+                "enum": [
+                  "low",
+                  "high"
+                ]
+              },
+              "watermark": {
+                "type": "boolean",
+                "description": "火山方舟扩展字段，不属于 OpenAI Images 标准。上游默认 true，会加「AI生成」水印；默认传 false，用户明确要求保留水印时才传 true。"
+              }
+            },
+            "additionalProperties": false
+          },
+          "officialDocs": "https://developers.openai.com/api/reference/resources/images/methods/edit"
+        }
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "guideId": "sand-ai-magi-2-volcengine-v3",
+      "revision": "2026-12-17.1",
+      "operations": [
+        {
+          "capability": "video.generate",
+          "request": {
+            "method": "POST",
+            "path": "/volcengine/api/v3/contents/generations/tasks",
+            "bodyEncoding": "json",
+            "bodyModelPath": [
+              "model"
+            ],
+            "timeoutMs": 180000,
+            "maxRequestBytes": 33554432,
+            "maxResponseBytes": 1048576
+          },
+          "response": {
+            "mode": "async",
+            "taskIdPath": [
+              "id"
+            ],
+            "poll": {
+              "method": "GET",
+              "path": "/volcengine/api/v3/contents/generations/tasks/{taskId}",
+              "statusPath": [
+                "status"
+              ],
+              "successValues": [
+                "succeeded"
+              ],
+              "failureValues": [
+                "failed",
+                "expired",
+                "cancelled",
+                "canceled"
+              ],
+              "recommendedIntervalMs": 10000,
+              "timeoutMs": 600000,
+              "maxResponseBytes": 1048576,
+              "media": [
+                {
+                  "path": [
+                    "content",
+                    "video_url"
+                  ],
+                  "encoding": "url",
+                  "kind": "video",
+                  "allowedUrlHosts": [
+                    "sandai.cn",
+                    "sand.ai"
+                  ]
+                }
+              ]
+            }
+          },
+          "instructions": "按方舟兼容内容生成任务协议组装 MAGI-2 文生视频 JSON。当前网关仅开放纯文生视频，body.content 必须只放 1 项 {type: \"text\", text: \"视频描述\"}（省略 role，不超过 15,000 个字符），不要传图片、视频或音频参考项。必须显式传入顶层 JSON 字段 duration（4–30 的正整数秒；网关按秒预占计费，不接受 -1、0 或小数）和 ratio（21:9/16:9/4:3/1:1/3:4/9:16/adaptive）。可选顶层 resolution（仅支持 1080p，省略时默认 1080p）和 generate_audio（布尔值，默认 true，控制是否同步生成音频）。不要传顶层 prompt、frames、draft、execution_expires_after 或 callback_url，也不要在 text 中拼接 --frames、--duration、--resolution 或 --ratio 参数。model 由 Cindy 注入，不要设置 endpoint、headers 或凭证；创建请求不保证幂等，超时后不要自动重复提交。",
+          "exampleBody": {
+            "content": [
+              {
+                "type": "text",
+                "text": "海浪拍打沙滩，阳光洒在海面上，电影镜头缓慢推进"
+              }
+            ],
+            "duration": 4,
+            "ratio": "16:9",
+            "resolution": "1080p",
+            "generate_audio": true
+          },
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "content",
+              "duration",
+              "ratio"
+            ],
+            "properties": {
+              "content": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 1,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "type",
+                    "text"
+                  ],
+                  "properties": {
+                    "type": {
+                      "const": "text"
+                    },
+                    "text": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 15000
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "duration": {
+                "type": "integer",
+                "minimum": 4,
+                "maximum": 30
+              },
+              "ratio": {
+                "type": "string",
+                "enum": [
+                  "21:9",
+                  "16:9",
+                  "4:3",
+                  "1:1",
+                  "3:4",
+                  "9:16",
+                  "adaptive"
+                ]
+              },
+              "resolution": {
+                "type": "string",
+                "enum": [
+                  "1080p"
+                ]
+              },
+              "generate_audio": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          },
+          "officialDocs": "https://platform.sandai.cn/docs/ark-generations/"
+        }
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "guideId": "meta-images-v1",
+      "revision": "2026-12-18.1",
+      "operations": [
+        {
+          "capability": "image.generate",
+          "request": {
+            "method": "POST",
+            "path": "/v1/images/generations",
+            "bodyEncoding": "json",
+            "bodyModelPath": [
+              "model"
+            ],
+            "timeoutMs": 180000,
+            "maxRequestBytes": 1048576,
+            "maxResponseBytes": 67108864
+          },
+          "response": {
+            "mode": "sync",
+            "media": [
+              {
+                "path": [
+                  "data",
+                  "*",
+                  "b64_json"
+                ],
+                "encoding": "base64",
+                "kind": "image"
+              }
+            ]
+          },
+          "instructions": "按 Meta Muse Image OpenAI 兼容 Images API 组装文生图 JSON。必填非空 prompt。可选 n（1–10 的整数，默认 1）、size（省略、auto 或 WIDTHxHEIGHT 像素格式，如 1024x1024；宽高比需在 1:4 至 4:1 之间，宽高各自向上取整到 16 的倍数后总像素需在 262144–4608000 之间）、output_format（webp/png/jpeg，默认 webp）和 response_format（省略或 b64_json）。不要传 response_format=url 或 stream: true，也不要传 quality、background、output_compression、moderation 等未在本 Guide 声明的参数。结果同步返回在 data[*].b64_json 中，由 Cindy 自动读取。model 由 Cindy 注入，不要设置 model、endpoint、headers 或凭证。",
+          "exampleBody": {
+            "prompt": "一只戴着红色围巾的橘猫坐在雪地里，电影感光线",
+            "size": "1024x1024"
+          },
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "prompt"
+            ],
+            "properties": {
+              "prompt": {
+                "type": "string",
+                "minLength": 1
+              },
+              "n": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 10
+              },
+              "size": {
+                "type": "string"
+              },
+              "output_format": {
+                "type": "string",
+                "enum": [
+                  "webp",
+                  "png",
+                  "jpeg"
+                ]
+              },
+              "response_format": {
+                "type": "string",
+                "enum": [
+                  "b64_json"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          "officialDocs": "https://dev.meta.ai/docs/muse-image"
+        },
+        {
+          "capability": "image.edit",
+          "request": {
+            "method": "POST",
+            "path": "/v1/images/edits",
+            "bodyEncoding": "multipart",
+            "bodyModelPath": [
+              "model"
+            ],
+            "multipartFiles": [
+              {
+                "bodyField": "image",
+                "formField": "image[]",
+                "kind": "image",
+                "maxItems": 10
+              }
+            ],
+            "timeoutMs": 180000,
+            "maxRequestBytes": 134217728,
+            "maxResponseBytes": 67108864
+          },
+          "response": {
+            "mode": "sync",
+            "media": [
+              {
+                "path": [
+                  "data",
+                  "*",
+                  "b64_json"
+                ],
+                "encoding": "base64",
+                "kind": "image"
+              }
+            ]
+          },
+          "instructions": "按 Meta Muse Image OpenAI 兼容 Images Edit API 组装改图请求。必填非空 prompt 和 image；image 使用 Agent 获得的 cindy-media:// 图片地址（支持 1–10 张，优先 PNG、JPEG 或 WebP），Cindy 会转换并以 multipart 的 image[] 文件字段发送，不要传远程 URL 或 file_id。可选 n（1–10 的整数，默认 1）、size（省略、auto 或 WIDTHxHEIGHT 像素格式，如 1024x1024；宽高比需在 1:4 至 4:1 之间，宽高各自向上取整到 16 的倍数后总像素需在 262144–4608000 之间）、output_format（webp/png/jpeg，默认 webp）和 response_format（省略或 b64_json）。不要传 mask、quality、background、output_compression、moderation、input_fidelity、response_format=url 或 stream: true。结果同步返回在 data[*].b64_json 中，由 Cindy 自动读取。model 由 Cindy 注入，不要设置 model、endpoint、headers、凭证或 multipart 字段名。",
+          "exampleBody": {
+            "prompt": "保持主体和构图不变，把背景改成冬日雪山",
+            "image": [
+              "cindy-media://blobs/<image>"
+            ]
+          },
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "prompt",
+              "image"
+            ],
+            "properties": {
+              "prompt": {
+                "type": "string",
+                "minLength": 1
+              },
+              "image": {
+                "oneOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "minItems": 1,
+                    "maxItems": 10
+                  }
+                ]
+              },
+              "n": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 10
+              },
+              "size": {
+                "type": "string"
+              },
+              "output_format": {
+                "type": "string",
+                "enum": [
+                  "webp",
+                  "png",
+                  "jpeg"
+                ]
+              },
+              "response_format": {
+                "type": "string",
+                "enum": [
+                  "b64_json"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          "officialDocs": "https://dev.meta.ai/docs/muse-image"
+        }
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "guideId": "meta-video-generation-v1",
+      "revision": "2026-12-18.1",
+      "operations": [
+        {
+          "capability": "video.generate",
+          "request": {
+            "method": "POST",
+            "path": "/meta/v1/videos",
+            "bodyEncoding": "json",
+            "bodyModelPath": [
+              "model"
+            ],
+            "timeoutMs": 180000,
+            "maxRequestBytes": 33554432,
+            "maxResponseBytes": 1048576
+          },
+          "response": {
+            "mode": "async",
+            "taskIdPath": [
+              "id"
+            ],
+            "poll": {
+              "method": "GET",
+              "path": "/meta/v1/videos/{taskId}",
+              "contentPath": "/meta/v1/videos/{taskId}/content",
+              "statusPath": [
+                "status"
+              ],
+              "successValues": [
+                "completed"
+              ],
+              "failureValues": [
+                "failed"
+              ],
+              "recommendedIntervalMs": 10000,
+              "timeoutMs": 600000,
+              "maxResponseBytes": 1048576,
+              "media": [
+                {
+                  "path": [
+                    "data",
+                    "url"
+                  ],
+                  "encoding": "url",
+                  "kind": "video",
+                  "allowedUrlHosts": []
+                }
+              ]
+            }
+          },
+          "instructions": "按 Meta Muse Video 原生异步接口组装 JSON。必填顶层 prompt（非空白，1–32,000 字符）和顶层 duration（4–30 的正整数秒；不接受 auto、-1、字符串、小数，也不要用 seconds 或 frames）。可选顶层 ratio（16:9 默认、9:16、4:3、3:4、1:1、21:9）和 resolution（仅支持 720p，可省略）。成片默认带音频，不要传 generate_audio、audio、aspect_ratio、size、moderation 或其他未在本 Guide 声明的参数（size 是响应字段）。当前网关仅开放文生视频及同归属已完成视频任务的续写/参考：如需续写可传 previous_video: {\"video_id\": \"原任务ID\"}（需匹配画幅），如需参考可传 reference_videos: [{\"video_id\": \"...\"}]（最多 5 条，含续写源在内输入视频合计上限 30 秒）；video_id 必须是同一账号与同一部署下已完成任务返回的顶层 id，不要传本地文件、cindy-media://、invocation_id、远程 URL 或 file_id，也不要传 reference_images 或 reference_audios。状态查询通常不返回直链，任务 completed 后 Cindy 会带原调用凭据从 /meta/v1/videos/{taskId}/content 下载 MP4。model 由 Cindy 注入，不要设置 model、endpoint、headers 或凭证；创建请求不保证幂等，超时或返回受理未知的 502 后不要自动重复提交。",
+          "exampleBody": {
+            "prompt": "海浪轻拍礁石，镜头缓慢推进",
+            "duration": 4,
+            "ratio": "16:9"
+          },
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "prompt",
+              "duration"
+            ],
+            "properties": {
+              "prompt": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 32000
+              },
+              "duration": {
+                "type": "integer",
+                "minimum": 4,
+                "maximum": 30
+              },
+              "ratio": {
+                "type": "string",
+                "enum": [
+                  "16:9",
+                  "9:16",
+                  "4:3",
+                  "3:4",
+                  "1:1",
+                  "21:9"
+                ]
+              },
+              "resolution": {
+                "type": "string",
+                "enum": [
+                  "720p"
+                ]
+              },
+              "previous_video": {
+                "type": "object",
+                "required": [
+                  "video_id"
+                ],
+                "properties": {
+                  "video_id": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "additionalProperties": false
+              },
+              "reference_videos": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 5,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "video_id"
+                  ],
+                  "properties": {
+                    "video_id": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            },
+            "additionalProperties": false
+          },
+          "officialDocs": "https://dev.meta.ai/docs/muse-video"
+        }
+      ]
+    },
+    {
+      "protocol": "openai",
+      "schemaVersion": 1,
+      "guideId": "provider-openai-input-v1",
+      "revision": "2026-11-09.1",
+      "operations": [
+        {
+          "capability": "image.generate",
+          "request": {
+            "method": "POST",
+            "path": "/client-provider-media",
+            "bodyEncoding": "json",
+            "bodyModelPath": [
+              "model"
+            ],
+            "timeoutMs": 600000,
+            "maxRequestBytes": 135266304,
+            "maxResponseBytes": 33554432
+          },
+          "response": {
+            "mode": "sync",
+            "media": [
+              {
+                "path": [
+                  "image"
+                ],
+                "encoding": "base64",
+                "kind": "image"
+              }
+            ]
+          },
+          "instructions": "必填 prompt。尺寸与质量参数见 inputSchema；不指定时由上游决定。model 与凭证由 Cindy 注入。 可在 body 中直接添加 openai 协议的原生参数，字段名和嵌套结构遵循 official_docs，不受上述便捷参数清单限制；由上游校验支持情况并返回错误。原生参数不改变 Cindy 选择的模型、连接、鉴权或参考图处理。当前调用只交付单张最终图片，不接收批量或流式结果。",
+          "exampleBody": {
+            "prompt": "描述希望生成的图片"
+          },
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": true,
+            "required": [
+              "prompt"
+            ],
+            "properties": {
+              "prompt": {
+                "type": "string",
+                "minLength": 1
+              },
+              "aspect_ratio": {
+                "type": "string",
+                "description": "Optional width:height ratio. Prefer size for exact dimensions; do not combine conflicting size and ratio."
+              },
+              "size": {
+                "type": "string",
+                "description": "auto or WIDTHxHEIGHT, subject to the selected model limits."
+              },
+              "quality": {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "low",
+                  "medium",
+                  "high"
+                ],
+                "description": "draft → low; standard → medium; best → highest supported quality. Omit when unspecified."
+              }
+            }
+          },
+          "officialDocs": "https://platform.openai.com/docs/guides/image-generation"
+        },
+        {
+          "capability": "image.edit",
+          "request": {
+            "method": "POST",
+            "path": "/client-provider-media",
+            "bodyEncoding": "json",
+            "bodyModelPath": [
+              "model"
+            ],
+            "timeoutMs": 600000,
+            "maxRequestBytes": 135266304,
+            "maxResponseBytes": 33554432
+          },
+          "response": {
+            "mode": "sync",
+            "media": [
+              {
+                "path": [
+                  "image"
+                ],
+                "encoding": "base64",
+                "kind": "image"
+              }
+            ]
+          },
+          "instructions": "必填 prompt 和 image。image 可传一条 Cindy 本地媒体引用或引用数组。尺寸与质量参数见 inputSchema；不要丢弃用户的明确要求。 可在 body 中直接添加 openai 协议的原生参数，字段名和嵌套结构遵循 official_docs，不受上述便捷参数清单限制；由上游校验支持情况并返回错误。原生参数不改变 Cindy 选择的模型、连接、鉴权或参考图处理。当前调用只交付单张最终图片，不接收批量或流式结果。",
+          "exampleBody": {
+            "prompt": "描述希望如何修改图片",
+            "image": "cindy-media://blobs/<hash>.png"
+          },
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": true,
+            "required": [
+              "prompt",
+              "image"
+            ],
+            "properties": {
+              "prompt": {
+                "type": "string",
+                "minLength": 1
+              },
+              "image": {
+                "oneOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                ]
+              },
+              "aspect_ratio": {
+                "type": "string",
+                "description": "Optional width:height ratio. Prefer size for exact dimensions; do not combine conflicting size and ratio."
+              },
+              "size": {
+                "type": "string",
+                "description": "auto or WIDTHxHEIGHT, subject to the selected model limits."
+              },
+              "quality": {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "low",
+                  "medium",
+                  "high"
+                ],
+                "description": "draft → low; standard → medium; best → highest supported quality. Omit when unspecified."
+              }
+            }
+          },
+          "officialDocs": "https://platform.openai.com/docs/guides/image-generation"
+        }
+      ]
+    },
+    {
+      "protocol": "gemini",
+      "schemaVersion": 1,
+      "guideId": "provider-gemini-input-v1",
+      "revision": "2026-11-09.1",
+      "operations": [
+        {
+          "capability": "image.generate",
+          "request": {
+            "method": "POST",
+            "path": "/client-provider-media",
+            "bodyEncoding": "json",
+            "bodyModelPath": [
+              "model"
+            ],
+            "timeoutMs": 600000,
+            "maxRequestBytes": 135266304,
+            "maxResponseBytes": 33554432
+          },
+          "response": {
+            "mode": "sync",
+            "media": [
+              {
+                "path": [
+                  "image"
+                ],
+                "encoding": "base64",
+                "kind": "image"
+              }
+            ]
+          },
+          "instructions": "必填 prompt。尺寸与质量参数见 inputSchema；不指定时由上游决定。model 与凭证由 Cindy 注入。 可在 body 中直接添加 gemini 协议的原生参数，字段名和嵌套结构遵循 official_docs，不受上述便捷参数清单限制；由上游校验支持情况并返回错误。原生参数不改变 Cindy 选择的模型、连接、鉴权或参考图处理。当前调用只交付单张最终图片，不接收批量或流式结果。",
+          "exampleBody": {
+            "prompt": "描述希望生成的图片"
+          },
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": true,
+            "required": [
+              "prompt"
+            ],
+            "properties": {
+              "prompt": {
+                "type": "string",
+                "minLength": 1
+              },
+              "aspect_ratio": {
+                "type": "string",
+                "enum": [
+                  "1:1",
+                  "2:3",
+                  "3:2",
+                  "3:4",
+                  "4:3",
+                  "4:5",
+                  "5:4",
+                  "9:16",
+                  "16:9",
+                  "21:9"
+                ]
+              },
+              "resolution": {
+                "type": "string",
+                "enum": [
+                  "1K",
+                  "2K",
+                  "4K"
+                ],
+                "description": "Maps to imageConfig.imageSize. Preserve an explicit resolution; for quality intent use draft/standard → 1K and best → highest supported resolution."
+              }
+            }
+          },
+          "officialDocs": "https://ai.google.dev/gemini-api/docs/image-generation"
+        },
+        {
+          "capability": "image.edit",
+          "request": {
+            "method": "POST",
+            "path": "/client-provider-media",
+            "bodyEncoding": "json",
+            "bodyModelPath": [
+              "model"
+            ],
+            "timeoutMs": 600000,
+            "maxRequestBytes": 135266304,
+            "maxResponseBytes": 33554432
+          },
+          "response": {
+            "mode": "sync",
+            "media": [
+              {
+                "path": [
+                  "image"
+                ],
+                "encoding": "base64",
+                "kind": "image"
+              }
+            ]
+          },
+          "instructions": "必填 prompt 和 image。image 可传一条 Cindy 本地媒体引用或引用数组。尺寸与质量参数见 inputSchema；不要丢弃用户的明确要求。 可在 body 中直接添加 gemini 协议的原生参数，字段名和嵌套结构遵循 official_docs，不受上述便捷参数清单限制；由上游校验支持情况并返回错误。原生参数不改变 Cindy 选择的模型、连接、鉴权或参考图处理。当前调用只交付单张最终图片，不接收批量或流式结果。",
+          "exampleBody": {
+            "prompt": "描述希望如何修改图片",
+            "image": "cindy-media://blobs/<hash>.png"
+          },
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": true,
+            "required": [
+              "prompt",
+              "image"
+            ],
+            "properties": {
+              "prompt": {
+                "type": "string",
+                "minLength": 1
+              },
+              "image": {
+                "oneOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                ]
+              },
+              "aspect_ratio": {
+                "type": "string",
+                "enum": [
+                  "1:1",
+                  "2:3",
+                  "3:2",
+                  "3:4",
+                  "4:3",
+                  "4:5",
+                  "5:4",
+                  "9:16",
+                  "16:9",
+                  "21:9"
+                ]
+              },
+              "resolution": {
+                "type": "string",
+                "enum": [
+                  "1K",
+                  "2K",
+                  "4K"
+                ],
+                "description": "Maps to imageConfig.imageSize. Preserve an explicit resolution; for quality intent use draft/standard → 1K and best → highest supported resolution."
+              }
+            }
+          },
+          "officialDocs": "https://ai.google.dev/gemini-api/docs/image-generation"
+        }
+      ]
+    },
+    {
+      "protocol": "xai",
+      "schemaVersion": 1,
+      "guideId": "provider-xai-input-v1",
+      "revision": "2026-11-09.1",
+      "operations": [
+        {
+          "capability": "image.generate",
+          "request": {
+            "method": "POST",
+            "path": "/client-provider-media",
+            "bodyEncoding": "json",
+            "bodyModelPath": [
+              "model"
+            ],
+            "timeoutMs": 600000,
+            "maxRequestBytes": 135266304,
+            "maxResponseBytes": 33554432
+          },
+          "response": {
+            "mode": "sync",
+            "media": [
+              {
+                "path": [
+                  "image"
+                ],
+                "encoding": "base64",
+                "kind": "image"
+              }
+            ]
+          },
+          "instructions": "必填 prompt。尺寸与质量参数见 inputSchema；不指定时由上游决定。model 与凭证由 Cindy 注入。 可在 body 中直接添加 xai 协议的原生参数，字段名和嵌套结构遵循 official_docs，不受上述便捷参数清单限制；由上游校验支持情况并返回错误。原生参数不改变 Cindy 选择的模型、连接、鉴权或参考图处理。当前调用只交付单张最终图片，不接收批量或流式结果。",
+          "exampleBody": {
+            "prompt": "描述希望生成的图片"
+          },
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": true,
+            "required": [
+              "prompt"
+            ],
+            "properties": {
+              "prompt": {
+                "type": "string",
+                "minLength": 1
+              },
+              "aspect_ratio": {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "1:1",
+                  "16:9",
+                  "9:16",
+                  "4:3",
+                  "3:4",
+                  "3:2",
+                  "2:3",
+                  "2:1",
+                  "1:2",
+                  "19.5:9",
+                  "9:19.5",
+                  "20:9",
+                  "9:20",
+                  "21:9",
+                  "5:2"
+                ]
+              },
+              "resolution": {
+                "type": "string",
+                "enum": [
+                  "1k",
+                  "2k"
+                ],
+                "description": "draft/standard → 1k; best → 2k unless an explicit resolution was requested."
+              }
+            }
+          },
+          "officialDocs": "https://docs.x.ai/developers/model-capabilities/images/generation"
+        },
+        {
+          "capability": "image.edit",
+          "request": {
+            "method": "POST",
+            "path": "/client-provider-media",
+            "bodyEncoding": "json",
+            "bodyModelPath": [
+              "model"
+            ],
+            "timeoutMs": 600000,
+            "maxRequestBytes": 135266304,
+            "maxResponseBytes": 33554432
+          },
+          "response": {
+            "mode": "sync",
+            "media": [
+              {
+                "path": [
+                  "image"
+                ],
+                "encoding": "base64",
+                "kind": "image"
+              }
+            ]
+          },
+          "instructions": "必填 prompt 和 image。image 可传一条 Cindy 本地媒体引用或引用数组。尺寸与质量参数见 inputSchema；不要丢弃用户的明确要求。 可在 body 中直接添加 xai 协议的原生参数，字段名和嵌套结构遵循 official_docs，不受上述便捷参数清单限制；由上游校验支持情况并返回错误。原生参数不改变 Cindy 选择的模型、连接、鉴权或参考图处理。当前调用只交付单张最终图片，不接收批量或流式结果。",
+          "exampleBody": {
+            "prompt": "描述希望如何修改图片",
+            "image": "cindy-media://blobs/<hash>.png"
+          },
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": true,
+            "required": [
+              "prompt",
+              "image"
+            ],
+            "properties": {
+              "prompt": {
+                "type": "string",
+                "minLength": 1
+              },
+              "image": {
+                "oneOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                ]
+              },
+              "aspect_ratio": {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "1:1",
+                  "16:9",
+                  "9:16",
+                  "4:3",
+                  "3:4",
+                  "3:2",
+                  "2:3",
+                  "2:1",
+                  "1:2",
+                  "19.5:9",
+                  "9:19.5",
+                  "20:9",
+                  "9:20",
+                  "21:9",
+                  "5:2"
+                ]
+              },
+              "resolution": {
+                "type": "string",
+                "enum": [
+                  "1k",
+                  "2k"
+                ],
+                "description": "draft/standard → 1k; best → 2k unless an explicit resolution was requested."
+              }
+            }
+          },
+          "officialDocs": "https://docs.x.ai/developers/model-capabilities/images/generation"
+        }
+      ]
+    },
+    {
+      "protocol": "provider-images",
+      "schemaVersion": 1,
+      "guideId": "provider-provider-images-input-v1",
+      "revision": "2026-11-09.1",
+      "operations": [
+        {
+          "capability": "image.generate",
+          "request": {
+            "method": "POST",
+            "path": "/client-provider-media",
+            "bodyEncoding": "json",
+            "bodyModelPath": [
+              "model"
+            ],
+            "timeoutMs": 600000,
+            "maxRequestBytes": 135266304,
+            "maxResponseBytes": 33554432
+          },
+          "response": {
+            "mode": "sync",
+            "media": [
+              {
+                "path": [
+                  "image"
+                ],
+                "encoding": "base64",
+                "kind": "image"
+              }
+            ]
+          },
+          "instructions": "必填 prompt。尺寸与质量参数见 inputSchema；不指定时由上游决定。model 与凭证由 Cindy 注入。",
+          "exampleBody": {
+            "prompt": "描述希望生成的图片"
+          },
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "prompt"
+            ],
+            "properties": {
+              "prompt": {
+                "type": "string",
+                "minLength": 1
+              },
+              "aspect_ratio": {
+                "type": "string",
+                "enum": [
+                  "1:1",
+                  "3:2",
+                  "2:3"
+                ]
+              }
+            }
+          },
+          "officialDocs": "https://platform.openai.com/docs/guides/image-generation"
+        },
+        {
+          "capability": "image.edit",
+          "request": {
+            "method": "POST",
+            "path": "/client-provider-media",
+            "bodyEncoding": "json",
+            "bodyModelPath": [
+              "model"
+            ],
+            "timeoutMs": 600000,
+            "maxRequestBytes": 135266304,
+            "maxResponseBytes": 33554432
+          },
+          "response": {
+            "mode": "sync",
+            "media": [
+              {
+                "path": [
+                  "image"
+                ],
+                "encoding": "base64",
+                "kind": "image"
+              }
+            ]
+          },
+          "instructions": "必填 prompt 和 image。image 可传一条 Cindy 本地媒体引用或引用数组。尺寸与质量参数见 inputSchema；不要丢弃用户的明确要求。",
+          "exampleBody": {
+            "prompt": "描述希望如何修改图片",
+            "image": "cindy-media://blobs/<hash>.png"
+          },
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "prompt",
+              "image"
+            ],
+            "properties": {
+              "prompt": {
+                "type": "string",
+                "minLength": 1
+              },
+              "image": {
+                "oneOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                ]
+              },
+              "aspect_ratio": {
+                "type": "string",
+                "enum": [
+                  "1:1",
+                  "3:2",
+                  "2:3"
+                ]
+              }
+            }
+          },
+          "officialDocs": "https://platform.openai.com/docs/guides/image-generation"
+        }
+      ]
+    },
+    {
+      "protocol": "xai-videos",
+      "schemaVersion": 1,
+      "guideId": "xai-videos-v1",
+      "revision": "2026-11-09.1",
+      "operations": [
+        {
+          "capability": "video.generate",
+          "request": {
+            "method": "POST",
+            "path": "/videos/generations",
+            "bodyEncoding": "json",
+            "bodyModelPath": [
+              "model"
+            ],
+            "timeoutMs": 120000,
+            "maxRequestBytes": 73400320,
+            "maxResponseBytes": 1048576
+          },
+          "response": {
+            "mode": "async",
+            "taskIdPath": [
+              "request_id"
+            ],
+            "poll": {
+              "method": "GET",
+              "path": "/videos/{taskId}",
+              "statusPath": [
+                "status"
+              ],
+              "successValues": [
+                "done"
+              ],
+              "failureValues": [
+                "failed",
+                "expired"
+              ],
+              "recommendedIntervalMs": 5000,
+              "timeoutMs": 30000,
+              "maxResponseBytes": 1048576,
+              "media": [
+                {
+                  "path": [
+                    "video",
+                    "url"
+                  ],
+                  "encoding": "url",
+                  "kind": "video",
+                  "allowedUrlHosts": [
+                    "vidgen.x.ai"
+                  ]
+                }
+              ]
+            }
+          },
+          "instructions": "必填 prompt。可选 duration（1–15 秒）、resolution（480p/720p/1080p）、aspect_ratio。省略参数时跟随上游默认；图生视频省略画幅以保留原图比例。一次提交后只轮询原 invocation，不重新生成。当前不支持尾帧、多参考图、fps 或音轨开关。model 与凭证由 Cindy 注入。",
+          "exampleBody": {
+            "prompt": "静止镜头，画面中的主体轻轻移动"
+          },
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "prompt"
+            ],
+            "properties": {
+              "prompt": {
+                "type": "string",
+                "minLength": 1
+              },
+              "duration": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 15
+              },
+              "resolution": {
+                "type": "string",
+                "enum": [
+                  "480p",
+                  "720p",
+                  "1080p"
+                ]
+              },
+              "aspect_ratio": {
+                "type": "string",
+                "enum": [
+                  "16:9",
+                  "9:16",
+                  "1:1",
+                  "4:3",
+                  "3:4",
+                  "3:2",
+                  "2:3"
+                ]
+              }
+            }
+          },
+          "officialDocs": "https://docs.x.ai/developers/model-capabilities/video/generation"
+        },
+        {
+          "capability": "video.image_to_video",
+          "request": {
+            "method": "POST",
+            "path": "/videos/generations",
+            "bodyEncoding": "json",
+            "bodyModelPath": [
+              "model"
+            ],
+            "timeoutMs": 120000,
+            "maxRequestBytes": 73400320,
+            "maxResponseBytes": 1048576
+          },
+          "response": {
+            "mode": "async",
+            "taskIdPath": [
+              "request_id"
+            ],
+            "poll": {
+              "method": "GET",
+              "path": "/videos/{taskId}",
+              "statusPath": [
+                "status"
+              ],
+              "successValues": [
+                "done"
+              ],
+              "failureValues": [
+                "failed",
+                "expired"
+              ],
+              "recommendedIntervalMs": 5000,
+              "timeoutMs": 30000,
+              "maxResponseBytes": 1048576,
+              "media": [
+                {
+                  "path": [
+                    "video",
+                    "url"
+                  ],
+                  "encoding": "url",
+                  "kind": "video",
+                  "allowedUrlHosts": [
+                    "vidgen.x.ai"
+                  ]
+                }
+              ]
+            }
+          },
+          "instructions": "必填 prompt 和 image: {url: 一条 Cindy 图片引用}。可选 duration（1–15 秒）、resolution（480p/720p/1080p）、aspect_ratio。省略参数时跟随上游默认；图生视频省略画幅以保留原图比例。一次提交后只轮询原 invocation，不重新生成。当前不支持尾帧、多参考图、fps 或音轨开关。model 与凭证由 Cindy 注入。",
+          "exampleBody": {
+            "prompt": "静止镜头，画面中的主体轻轻移动",
+            "image": {
+              "url": "cindy-media://blobs/<hash>.png"
+            }
+          },
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "prompt",
+              "image"
+            ],
+            "properties": {
+              "prompt": {
+                "type": "string",
+                "minLength": 1
+              },
+              "duration": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 15
+              },
+              "resolution": {
+                "type": "string",
+                "enum": [
+                  "480p",
+                  "720p",
+                  "1080p"
+                ]
+              },
+              "aspect_ratio": {
+                "type": "string",
+                "enum": [
+                  "16:9",
+                  "9:16",
+                  "1:1",
+                  "4:3",
+                  "3:4",
+                  "3:2",
+                  "2:3"
+                ]
+              },
+              "image": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "url"
+                ],
+                "properties": {
+                  "url": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          },
+          "officialDocs": "https://docs.x.ai/developers/model-capabilities/video/generation"
+        }
+      ]
+    },
+    {
+      "protocol": "xai-videos",
+      "schemaVersion": 1,
+      "guideId": "xai-videos-v1",
+      "revision": "2026-11-18.1",
+      "operations": [
+        {
+          "capability": "video.generate",
+          "request": {
+            "method": "POST",
+            "path": "/videos/generations",
+            "bodyEncoding": "json",
+            "bodyModelPath": [
+              "model"
+            ],
+            "timeoutMs": 120000,
+            "maxRequestBytes": 73400320,
+            "maxResponseBytes": 1048576
+          },
+          "response": {
+            "mode": "async",
+            "taskIdPath": [
+              "request_id"
+            ],
+            "poll": {
+              "method": "GET",
+              "path": "/videos/{taskId}",
+              "statusPath": [
+                "status"
+              ],
+              "successValues": [
+                "done"
+              ],
+              "failureValues": [
+                "failed",
+                "expired"
+              ],
+              "recommendedIntervalMs": 5000,
+              "timeoutMs": 30000,
+              "maxResponseBytes": 1048576,
+              "media": [
+                {
+                  "path": [
+                    "video",
+                    "url"
+                  ],
+                  "encoding": "url",
+                  "kind": "video",
+                  "allowedUrlHosts": [
+                    "vidgen.x.ai"
+                  ]
+                }
+              ]
+            }
+          },
+          "instructions": "Grok Imagine Video 1.5。文生视频必须提供 prompt；不要在文生视频操作中传图片。可选 duration（1–15 秒）、resolution（480p/720p/1080p）和 aspect_ratio。图生视频省略画幅以保留原图比例。当前不提供 fps 或音轨开关。model 与凭证由 Cindy 注入；提交后只轮询原 invocation，不重新生成。",
+          "exampleBody": {
+            "prompt": "静止镜头，画面中的主体轻轻移动"
+          },
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "prompt"
+            ],
+            "properties": {
+              "prompt": {
+                "type": "string",
+                "minLength": 1
+              },
+              "duration": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 15
+              },
+              "resolution": {
+                "type": "string",
+                "enum": [
+                  "480p",
+                  "720p",
+                  "1080p"
+                ]
+              },
+              "aspect_ratio": {
+                "type": "string",
+                "enum": [
+                  "16:9",
+                  "9:16",
+                  "1:1",
+                  "4:3",
+                  "3:4",
+                  "3:2",
+                  "2:3",
+                  "21:9",
+                  "5:2"
+                ]
+              }
+            }
+          },
+          "officialDocs": "https://docs.x.ai/developers/model-capabilities/video/generation"
+        },
+        {
+          "capability": "video.image_to_video",
+          "request": {
+            "method": "POST",
+            "path": "/videos/generations",
+            "bodyEncoding": "json",
+            "bodyModelPath": [
+              "model"
+            ],
+            "timeoutMs": 120000,
+            "maxRequestBytes": 73400320,
+            "maxResponseBytes": 1048576
+          },
+          "response": {
+            "mode": "async",
+            "taskIdPath": [
+              "request_id"
+            ],
+            "poll": {
+              "method": "GET",
+              "path": "/videos/{taskId}",
+              "statusPath": [
+                "status"
+              ],
+              "successValues": [
+                "done"
+              ],
+              "failureValues": [
+                "failed",
+                "expired"
+              ],
+              "recommendedIntervalMs": 5000,
+              "timeoutMs": 30000,
+              "maxResponseBytes": 1048576,
+              "media": [
+                {
+                  "path": [
+                    "video",
+                    "url"
+                  ],
+                  "encoding": "url",
+                  "kind": "video",
+                  "allowedUrlHosts": [
+                    "vidgen.x.ai"
+                  ]
+                }
+              ]
+            }
+          },
+          "instructions": "Grok Imagine Video 1.5。至少提供 image（首帧）、last_frame（尾帧）、keyframes 或 reference_images；每张图为 {url: Cindy 图片引用}，支持受管图片，Cindy 会在提交前展开。可同时指定首尾帧，prompt 在有图片时可省略。keyframes 最多 4 个 {image: {url}, timestamp_s}，时间须大于 0、小于 duration（缺省 8 秒），避免落在同一个 1/3 秒时间格。reference_images 最多 14 张，可与首尾帧、关键帧组合。使用尾帧、关键帧或参考图时最高 720p。可选 duration（1–15 秒）、resolution（480p/720p/1080p）和 aspect_ratio。图生视频省略画幅以保留原图比例。当前不提供 fps 或音轨开关。model 与凭证由 Cindy 注入；提交后只轮询原 invocation，不重新生成。",
+          "exampleBody": {
+            "prompt": "静止镜头，画面中的主体轻轻移动",
+            "image": {
+              "url": "cindy-media://blobs/<hash>.png"
+            },
+            "last_frame": {
+              "url": "cindy-media://blobs/<last-hash>.png"
+            },
+            "resolution": "720p"
+          },
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [],
+            "anyOf": [
+              {
+                "required": [
+                  "image"
+                ]
+              },
+              {
+                "required": [
+                  "last_frame"
+                ]
+              },
+              {
+                "required": [
+                  "keyframes"
+                ]
+              },
+              {
+                "required": [
+                  "reference_images"
+                ]
+              }
+            ],
+            "allOf": [
+              {
+                "if": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "last_frame"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "keyframes"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "reference_images"
+                      ]
+                    }
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "resolution": {
+                      "type": "string",
+                      "enum": [
+                        "480p",
+                        "720p"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "properties": {
+              "prompt": {
+                "type": "string",
+                "minLength": 1
+              },
+              "duration": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 15
+              },
+              "resolution": {
+                "type": "string",
+                "enum": [
+                  "480p",
+                  "720p",
+                  "1080p"
+                ]
+              },
+              "aspect_ratio": {
+                "type": "string",
+                "enum": [
+                  "16:9",
+                  "9:16",
+                  "1:1",
+                  "4:3",
+                  "3:4",
+                  "3:2",
+                  "2:3",
+                  "21:9",
+                  "5:2"
+                ]
+              },
+              "image": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "url"
+                ],
+                "properties": {
+                  "url": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              "last_frame": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "url"
+                ],
+                "properties": {
+                  "url": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              "keyframes": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 4,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "image",
+                    "timestamp_s"
+                  ],
+                  "properties": {
+                    "image": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "url"
+                      ],
+                      "properties": {
+                        "url": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      }
+                    },
+                    "timestamp_s": {
+                      "type": "number",
+                      "exclusiveMinimum": 0,
+                      "exclusiveMaximum": 15
+                    }
+                  }
+                }
+              },
+              "reference_images": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 14,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "url"
+                  ],
+                  "properties": {
+                    "url": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "officialDocs": "https://docs.x.ai/developers/model-capabilities/video/generation"
+        }
+      ]
+    },
+    {
+      "protocol": "minimax-videos",
+      "schemaVersion": 1,
+      "guideId": "minimax-video-generation-v2",
+      "revision": "2026-10-14.1",
+      "operations": [
+        {
+          "capability": "video.generate",
+          "request": {
+            "method": "POST",
+            "path": "/v2/video_generation",
+            "bodyEncoding": "json",
+            "bodyModelPath": [
+              "model"
+            ],
+            "timeoutMs": 180000,
+            "maxRequestBytes": 67108864,
+            "maxResponseBytes": 1048576
+          },
+          "response": {
+            "mode": "async",
+            "taskIdPath": [
+              "task_id"
+            ],
+            "poll": {
+              "method": "GET",
+              "path": "/v2/query/video_generation/{taskId}",
+              "statusPath": [
+                "task",
+                "status"
+              ],
+              "successValues": [
+                "succeeded"
+              ],
+              "failureValues": [
+                "failed",
+                "cancelled"
+              ],
+              "recommendedIntervalMs": 10000,
+              "timeoutMs": 600000,
+              "maxResponseBytes": 1048576,
+              "media": [
+                {
+                  "path": [
+                    "task",
+                    "content",
+                    "url"
+                  ],
+                  "encoding": "url",
+                  "kind": "video",
+                  "allowedUrlHosts": [
+                    "minimax.io",
+                    "minimax.chat",
+                    "minimaxi.com",
+                    "minimax.cn",
+                    "hailuoai.com",
+                    "algeng-video-infer.oss-cn-shanghai.aliyuncs.com"
+                  ]
+                }
+              ]
+            }
+          },
+          "instructions": "按 MiniMax H3 Video Generation V2 协议组装文生视频 JSON。content 必须只包含一个非空 text 项，格式为 {type: \"text\", text: \"视频描述\"}。resolution 必填，取 768P 或 2K；duration 必填，取 4–15 的整数；纯文生视频的 ratio 必填且不能是 adaptive，取 21:9、16:9、4:3、1:1、3:4 或 9:16。content[].text 只放自然语言描述，不要写 --duration 5 --resolution 2K 等参数后缀；duration、resolution 必须作为独立顶层 JSON 字段传入，缺少任一字段会返回 HTTP 400，不要省略。model 由 Cindy 注入，不要设置 endpoint、headers、callback_url 或凭证。",
+          "exampleBody": {
+            "content": [
+              {
+                "type": "text",
+                "text": "电影感广角镜头：海边灯塔在暴风雨中闪烁，镜头缓慢向前推进。"
+              }
+            ],
+            "resolution": "2K",
+            "duration": 5,
+            "ratio": "16:9"
+          },
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "content",
+              "resolution",
+              "duration",
+              "ratio"
+            ],
+            "properties": {
+              "content": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 1,
+                "items": {
+                  "type": "object"
+                }
+              },
+              "resolution": {
+                "type": "string",
+                "enum": [
+                  "768P",
+                  "2K"
+                ]
+              },
+              "duration": {
+                "type": "integer",
+                "minimum": 4,
+                "maximum": 15
+              },
+              "ratio": {
+                "type": "string",
+                "enum": [
+                  "21:9",
+                  "16:9",
+                  "4:3",
+                  "1:1",
+                  "3:4",
+                  "9:16"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          "officialDocs": "https://platform.minimax.io/docs/api-reference/video-generation-v2-create"
+        },
+        {
+          "capability": "video.image_to_video",
+          "request": {
+            "method": "POST",
+            "path": "/v2/video_generation",
+            "bodyEncoding": "json",
+            "bodyModelPath": [
+              "model"
+            ],
+            "timeoutMs": 180000,
+            "maxRequestBytes": 67108864,
+            "maxResponseBytes": 1048576
+          },
+          "response": {
+            "mode": "async",
+            "taskIdPath": [
+              "task_id"
+            ],
+            "poll": {
+              "method": "GET",
+              "path": "/v2/query/video_generation/{taskId}",
+              "statusPath": [
+                "task",
+                "status"
+              ],
+              "successValues": [
+                "succeeded"
+              ],
+              "failureValues": [
+                "failed",
+                "cancelled"
+              ],
+              "recommendedIntervalMs": 10000,
+              "timeoutMs": 600000,
+              "maxResponseBytes": 1048576,
+              "media": [
+                {
+                  "path": [
+                    "task",
+                    "content",
+                    "url"
+                  ],
+                  "encoding": "url",
+                  "kind": "video",
+                  "allowedUrlHosts": [
+                    "minimax.io",
+                    "minimax.chat",
+                    "minimaxi.com",
+                    "minimax.cn",
+                    "hailuoai.com",
+                    "algeng-video-infer.oss-cn-shanghai.aliyuncs.com"
+                  ]
+                }
+              ]
+            }
+          },
+          "instructions": "按 MiniMax H3 Video Generation V2 协议组装图生视频 JSON。content 必须包含一个非空 text 项和图片项。单张首帧使用 {type: \"image_url\", image_url: {url: \"...\"}, role: \"first_frame\"}；两张首尾帧依次使用 role=first_frame 和 role=last_frame。image_url.url 可使用 Agent 获得的 cindy-media:// 地址，Cindy 会在请求前转换。resolution 必填，取 768P 或 2K；duration 必填，取 4–15 的整数；首帧或首尾帧模式的 ratio 使用 adaptive。content[].text 只放自然语言描述，不要写 --duration 5 --resolution 2K 等参数后缀；duration、resolution 必须作为独立顶层 JSON 字段传入，缺少任一字段会返回 HTTP 400，不要省略。model 由 Cindy 注入，不要设置 endpoint、headers、callback_url 或凭证。",
+          "exampleBody": {
+            "content": [
+              {
+                "type": "text",
+                "text": "镜头缓慢靠近人物，风吹动头发。"
+              },
+              {
+                "type": "image_url",
+                "image_url": {
+                  "url": "cindy-media://blobs/<image>"
+                },
+                "role": "first_frame"
+              }
+            ],
+            "resolution": "2K",
+            "duration": 5,
+            "ratio": "adaptive"
+          },
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "content",
+              "resolution",
+              "duration"
+            ],
+            "properties": {
+              "content": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 3,
+                "items": {
+                  "type": "object"
+                }
+              },
+              "resolution": {
+                "type": "string",
+                "enum": [
+                  "768P",
+                  "2K"
+                ]
+              },
+              "duration": {
+                "type": "integer",
+                "minimum": 4,
+                "maximum": 15
+              },
+              "ratio": {
+                "const": "adaptive"
+              }
+            },
+            "additionalProperties": false
+          },
+          "officialDocs": "https://platform.minimax.io/docs/api-reference/video-generation-v2-create"
+        }
+      ]
+    },
+    {
+      "protocol": "openai-videos",
+      "schemaVersion": 1,
+      "guideId": "openai-videos-v1",
+      "revision": "2026-11-10.1",
+      "operations": [
+        {
+          "capability": "video.generate",
+          "request": {
+            "method": "POST",
+            "path": "/videos",
+            "bodyEncoding": "json",
+            "bodyModelPath": [
+              "model"
+            ],
+            "timeoutMs": 120000,
+            "maxRequestBytes": 67108864,
+            "maxResponseBytes": 1048576
+          },
+          "response": {
+            "mode": "async",
+            "taskIdPath": [
+              "id"
+            ],
+            "poll": {
+              "method": "GET",
+              "path": "/videos/{taskId}",
+              "contentPath": "/videos/{taskId}/content",
+              "statusPath": [
+                "status"
+              ],
+              "successValues": [
+                "completed"
+              ],
+              "failureValues": [
+                "failed",
+                "cancelled",
+                "expired"
+              ],
+              "recommendedIntervalMs": 5000,
+              "timeoutMs": 30000,
+              "maxResponseBytes": 1048576,
+              "media": [
+                {
+                  "path": [
+                    "video_url"
+                  ],
+                  "encoding": "url",
+                  "kind": "video",
+                  "allowedUrlHosts": []
+                },
+                {
+                  "path": [
+                    "url"
+                  ],
+                  "encoding": "url",
+                  "kind": "video",
+                  "allowedUrlHosts": []
+                }
+              ]
+            }
+          },
+          "instructions": "中转站 /v1/videos 格式，必填 prompt。按模型支持情况填写字段：MiniMax-H3 使用 content（且只放一条与 prompt 相同的 text）、duration（整数秒）、resolution（如 768P、2K）和 ratio；Sora 风格使用 seconds（整数秒的字符串）和 size。可选 watermark（布尔）。文生视频的 content 只能包含 text，ratio 不能用 adaptive。不要为同一含义传入冲突值。不支持参考图/视频/音频、remix 或 multipart。model 和凭证由执行连接注入；提交后只轮询原 invocation，不重新生成。完成后没有 video_url 或 url 时，从原任务的 content 路径下载。",
+          "exampleBody": {
+            "prompt": "一个男孩在海边打篮球",
+            "content": [
+              {
+                "type": "text",
+                "text": "一个男孩在海边打篮球"
+              }
+            ],
+            "duration": 5,
+            "resolution": "768P",
+            "ratio": "16:9"
+          },
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "prompt"
+            ],
+            "properties": {
+              "prompt": {
+                "type": "string",
+                "minLength": 1
+              },
+              "seconds": {
+                "type": "string",
+                "pattern": "^[1-9][0-9]{0,2}$"
+              },
+              "size": {
+                "type": "string",
+                "pattern": "^[0-9A-Za-z:x]{1,32}$"
+              },
+              "content": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 1,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "type",
+                    "text"
+                  ],
+                  "properties": {
+                    "type": {
+                      "const": "text"
+                    },
+                    "text": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 7000
+                    }
+                  }
+                }
+              },
+              "duration": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 60
+              },
+              "ratio": {
+                "type": "string",
+                "pattern": "^[1-9][0-9]?:[1-9][0-9]?$"
+              },
+              "resolution": {
+                "type": "string",
+                "pattern": "^[0-9]{3,4}[pP]$|^[1-9][kK]$"
+              },
+              "watermark": {
+                "type": "boolean"
+              }
+            }
+          },
+          "officialDocs": "https://api.tu-zi.com/docs/api/reference-relay-openai-video"
+        },
+        {
+          "capability": "video.image_to_video",
+          "request": {
+            "method": "POST",
+            "path": "/videos",
+            "bodyEncoding": "json",
+            "bodyModelPath": [
+              "model"
+            ],
+            "timeoutMs": 120000,
+            "maxRequestBytes": 67108864,
+            "maxResponseBytes": 1048576
+          },
+          "response": {
+            "mode": "async",
+            "taskIdPath": [
+              "id"
+            ],
+            "poll": {
+              "method": "GET",
+              "path": "/videos/{taskId}",
+              "contentPath": "/videos/{taskId}/content",
+              "statusPath": [
+                "status"
+              ],
+              "successValues": [
+                "completed"
+              ],
+              "failureValues": [
+                "failed",
+                "cancelled",
+                "expired"
+              ],
+              "recommendedIntervalMs": 5000,
+              "timeoutMs": 30000,
+              "maxResponseBytes": 1048576,
+              "media": [
+                {
+                  "path": [
+                    "video_url"
+                  ],
+                  "encoding": "url",
+                  "kind": "video",
+                  "allowedUrlHosts": []
+                },
+                {
+                  "path": [
+                    "url"
+                  ],
+                  "encoding": "url",
+                  "kind": "video",
+                  "allowedUrlHosts": []
+                }
+              ]
+            }
+          },
+          "instructions": "中转站 /v1/videos 格式，必填 prompt。按模型支持情况填写字段：MiniMax-H3 使用 content（且只放一条与 prompt 相同的 text）、duration（整数秒）、resolution（如 768P、2K）和 ratio；Sora 风格使用 seconds（整数秒的字符串）和 size。可选 watermark（布尔）。图生视频按模型选择一种图片输入：标准格式使用 input_reference（一条 Cindy 图片引用，或 1–2 条图片引用的数组）；MiniMax-H3 使用 content 传 1–2 张首帧/尾帧图片，使用 image_url: {url: 一条 Cindy 图片引用}，role 为 first_frame 或 last_frame，ratio 可用 adaptive。不要同时传 input_reference 和 content。不要为同一含义传入冲突值。不支持参考图/视频/音频、remix 或 multipart。model 和凭证由执行连接注入；提交后只轮询原 invocation，不重新生成。完成后没有 video_url 或 url 时，从原任务的 content 路径下载。",
+          "exampleBody": {
+            "prompt": "一个男孩在海边打篮球",
+            "content": [
+              {
+                "type": "text",
+                "text": "一个男孩在海边打篮球"
+              },
+              {
+                "type": "image_url",
+                "image_url": {
+                  "url": "cindy-media://blobs/<hash>.png"
+                },
+                "role": "first_frame"
+              }
+            ],
+            "duration": 5,
+            "resolution": "768P"
+          },
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "prompt"
+            ],
+            "oneOf": [
+              {
+                "required": [
+                  "content"
+                ]
+              },
+              {
+                "required": [
+                  "input_reference"
+                ]
+              }
+            ],
+            "properties": {
+              "prompt": {
+                "type": "string",
+                "minLength": 1
+              },
+              "seconds": {
+                "type": "string",
+                "pattern": "^[1-9][0-9]{0,2}$"
+              },
+              "size": {
+                "type": "string",
+                "pattern": "^[0-9A-Za-z:x]{1,32}$"
+              },
+              "content": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 3,
+                "items": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "type",
+                        "text"
+                      ],
+                      "properties": {
+                        "type": {
+                          "const": "text"
+                        },
+                        "text": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 7000
+                        }
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "type",
+                        "image_url"
+                      ],
+                      "properties": {
+                        "type": {
+                          "const": "image_url"
+                        },
+                        "image_url": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "url"
+                          ],
+                          "properties": {
+                            "url": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          }
+                        },
+                        "role": {
+                          "type": "string",
+                          "enum": [
+                            "first_frame",
+                            "last_frame"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              "input_reference": {
+                "oneOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 2,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                ]
+              },
+              "duration": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 60
+              },
+              "ratio": {
+                "type": "string",
+                "pattern": "^(adaptive|[1-9][0-9]?:[1-9][0-9]?)$"
+              },
+              "resolution": {
+                "type": "string",
+                "pattern": "^[0-9]{3,4}[pP]$|^[1-9][kK]$"
+              },
+              "watermark": {
+                "type": "boolean"
+              }
+            }
+          },
+          "officialDocs": "https://api.tu-zi.com/docs/api/reference-relay-openai-video"
+        }
+      ]
+    },
+    {
+      "protocol": "google-interactions",
+      "schemaVersion": 1,
+      "guideId": "google-interactions-video-v1",
+      "revision": "2026-11-13.3",
+      "operations": [
+        {
+          "capability": "video.generate",
+          "request": {
+            "method": "POST",
+            "path": "/interactions",
+            "bodyEncoding": "json",
+            "bodyModelPath": [
+              "model"
+            ],
+            "timeoutMs": 600000,
+            "maxRequestBytes": 134217728,
+            "maxResponseBytes": 268435456
+          },
+          "response": {
+            "mode": "sync",
+            "media": [
+              {
+                "path": [
+                  "steps",
+                  "*",
+                  "content",
+                  "*",
+                  "data"
+                ],
+                "encoding": "base64",
+                "kind": "video",
+                "filters": [
+                  {
+                    "at": 1,
+                    "field": "type",
+                    "equals": "model_output"
+                  },
+                  {
+                    "at": 3,
+                    "field": "type",
+                    "equals": "video"
+                  },
+                  {
+                    "at": 3,
+                    "field": "mime_type",
+                    "startsWith": "video/"
+                  }
+                ]
+              }
+            ]
+          },
+          "instructions": "使用 Google Interactions 原生 input：文字字符串，或 text/image/video 内容数组。图片、视频可写 uri 为 Cindy 本地媒体引用，由宿主读取并转成 data 与 mime_type；也可按官方文档提供 HTTPS uri 或内联 data。可按所选模型支持情况添加 response_format、generation_config、system_instruction；不要把其它模型的选项当作当前模型能力。model 和凭证由连接注入，宿主固定 store=false、stream=false、background=false。本调用同步返回已完成结果，只交付 model_output 中的视频，不把 user_input 回显或 thought 当作结果。响应失败或超时不自动重提付费请求，继续查询同一 invocation。",
+          "exampleBody": {
+            "input": "海边日落，镜头缓慢向前移动"
+          },
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "input"
+            ],
+            "properties": {
+              "input": {
+                "oneOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "object"
+                    }
+                  }
+                ]
+              },
+              "response_format": {
+                "type": "object",
+                "description": "Native model output controls; see official_docs."
+              },
+              "generation_config": {
+                "type": "object"
+              },
+              "system_instruction": {
+                "type": "string"
+              },
+              "store": {
+                "const": false
+              },
+              "stream": {
+                "const": false
+              },
+              "background": {
+                "const": false
+              }
+            }
+          },
+          "officialDocs": "https://ai.google.dev/gemini-api/docs/omni"
+        },
+        {
+          "capability": "video.image_to_video",
+          "request": {
+            "method": "POST",
+            "path": "/interactions",
+            "bodyEncoding": "json",
+            "bodyModelPath": [
+              "model"
+            ],
+            "timeoutMs": 600000,
+            "maxRequestBytes": 134217728,
+            "maxResponseBytes": 268435456
+          },
+          "response": {
+            "mode": "sync",
+            "media": [
+              {
+                "path": [
+                  "steps",
+                  "*",
+                  "content",
+                  "*",
+                  "data"
+                ],
+                "encoding": "base64",
+                "kind": "video",
+                "filters": [
+                  {
+                    "at": 1,
+                    "field": "type",
+                    "equals": "model_output"
+                  },
+                  {
+                    "at": 3,
+                    "field": "type",
+                    "equals": "video"
+                  },
+                  {
+                    "at": 3,
+                    "field": "mime_type",
+                    "startsWith": "video/"
+                  }
+                ]
+              }
+            ]
+          },
+          "instructions": "使用 Google Interactions 原生 input：文字字符串，或 text/image/video 内容数组。图生视频至少提供一个 type=image 的输入。图片、视频可写 uri 为 Cindy 本地媒体引用，由宿主读取并转成 data 与 mime_type；也可按官方文档提供 HTTPS uri 或内联 data。可按所选模型支持情况添加 response_format、generation_config、system_instruction；不要把其它模型的选项当作当前模型能力。model 和凭证由连接注入，宿主固定 store=false、stream=false、background=false。本调用同步返回已完成结果，只交付 model_output 中的视频，不把 user_input 回显或 thought 当作结果。响应失败或超时不自动重提付费请求，继续查询同一 invocation。",
+          "exampleBody": {
+            "input": [
+              {
+                "type": "text",
+                "text": "保持主体外观，让镜头缓慢前移"
+              },
+              {
+                "type": "image",
+                "uri": "cindy-media://blobs/<hash>.png"
+              }
+            ]
+          },
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "input"
+            ],
+            "properties": {
+              "input": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object"
+                },
+                "contains": {
+                  "type": "object",
+                  "required": [
+                    "type"
+                  ],
+                  "properties": {
+                    "type": {
+                      "const": "image"
+                    }
+                  }
+                }
+              },
+              "response_format": {
+                "type": "object",
+                "description": "Native model output controls; see official_docs."
+              },
+              "generation_config": {
+                "type": "object"
+              },
+              "system_instruction": {
+                "type": "string"
+              },
+              "store": {
+                "const": false
+              },
+              "stream": {
+                "const": false
+              },
+              "background": {
+                "const": false
+              }
+            }
+          },
+          "officialDocs": "https://ai.google.dev/gemini-api/docs/omni"
+        }
+      ]
+    },
+    {
+      "protocol": "google-interactions",
+      "schemaVersion": 1,
+      "guideId": "google-interactions-music-v1",
+      "revision": "2026-11-13.3",
+      "operations": [
+        {
+          "capability": "audio.generate",
+          "request": {
+            "method": "POST",
+            "path": "/interactions",
+            "bodyEncoding": "json",
+            "bodyModelPath": [
+              "model"
+            ],
+            "timeoutMs": 600000,
+            "maxRequestBytes": 134217728,
+            "maxResponseBytes": 268435456
+          },
+          "response": {
+            "mode": "sync",
+            "media": [
+              {
+                "path": [
+                  "steps",
+                  "*",
+                  "content",
+                  "*",
+                  "data"
+                ],
+                "encoding": "base64",
+                "kind": "audio",
+                "filters": [
+                  {
+                    "at": 1,
+                    "field": "type",
+                    "equals": "model_output"
+                  },
+                  {
+                    "at": 3,
+                    "field": "type",
+                    "equals": "audio"
+                  },
+                  {
+                    "at": 3,
+                    "field": "mime_type",
+                    "startsWith": "audio/"
+                  }
+                ]
+              }
+            ]
+          },
+          "instructions": "使用 Google Interactions 原生 input：文字字符串，或 text/image/video 内容数组。图片、视频可写 uri 为 Cindy 本地媒体引用，由宿主读取并转成 data 与 mime_type；也可按官方文档提供 HTTPS uri 或内联 data。可按所选模型支持情况添加 response_format、generation_config、system_instruction；不要把其它模型的选项当作当前模型能力。model 和凭证由连接注入，宿主固定 store=false、stream=false、background=false。本调用同步返回已完成结果，只交付 model_output 中的音频；歌词可在文字描述中指定，不把 user_input 回显或 thought 当作结果。响应失败或超时不自动重提付费请求，继续查询同一 invocation。",
+          "exampleBody": {
+            "input": "一段舒缓的原声吉他纯音乐"
+          },
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "input"
+            ],
+            "properties": {
+              "input": {
+                "oneOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "object"
+                    }
+                  }
+                ]
+              },
+              "response_format": {
+                "type": "object",
+                "description": "Native model output controls; see official_docs."
+              },
+              "generation_config": {
+                "type": "object"
+              },
+              "system_instruction": {
+                "type": "string"
+              },
+              "store": {
+                "const": false
+              },
+              "stream": {
+                "const": false
+              },
+              "background": {
+                "const": false
+              }
+            }
+          },
+          "officialDocs": "https://ai.google.dev/gemini-api/docs/music-generation"
+        }
+      ]
+    }
+  ]
+}

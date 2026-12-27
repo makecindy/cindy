@@ -1,0 +1,160 @@
+{
+  "schemaVersion": 1,
+  "guideId": "tokenhub-si-image-v1",
+  "revision": "2026-12-23.1",
+  "operations": [
+    {
+      "capability": "image.generate",
+      "requires": [
+        "strictInput"
+      ],
+      "strictInput": true,
+      "request": {
+        "method": "POST",
+        "path": "/v1/wand/si-image/generation",
+        "bodyEncoding": "json",
+        "bodyModelPath": [
+          "model"
+        ],
+        "timeoutMs": 180000,
+        "maxRequestBytes": 20000000,
+        "maxResponseBytes": 33554432
+      },
+      "response": {
+        "mode": "sync",
+        "media": [
+          {
+            "path": [
+              "data",
+              "*",
+              "b64_json"
+            ],
+            "encoding": "base64",
+            "kind": "image"
+          }
+        ],
+        "usageTokensPath": [
+          "tokenhub_usage",
+          "total_tokens"
+        ]
+      },
+      "instructions": "按腾讯云 TokenHub si-image（Seedream）接口组装文生图 JSON。只允许这几个字段：prompt（必填，图片描述）；size（必填，格式 WIDTHxHEIGHT，推荐 1024x1024，已实测；不传时上游按约 2.5K 生成，用量约为 1024x1024 的 1.8 倍，所以必须传；其他尺寸由上游校验）；response_format（必填，固定 b64_json）；n（可选，固定 1）。不要传 images（有参考图时改用 image.edit 操作）、stream、watermark 等其他参数，传了会在提交前被拒。model 由 Cindy 注入，不要在 body 里写 model，也不要设置 endpoint、headers 或凭证。提交接口不幂等：遇到“结果未知”的错误不要自动重提。计费：按上游返回的 token 数计费，企业连接按企业单价计入企业预算，个人连接记在自己的腾讯账单上。鉴权、欠费、未开通类错误：请检查 Key、后付费与模型开通状态，企业连接请联系管理员；企业连接看到的是 HTTP 424，个人连接看到的是 TokenHub 原始状态码，例如 401（401002）、402（401007）、400（400004）。",
+      "exampleBody": {
+        "prompt": "一只红苹果放在白色桌面上，棚拍，简洁背景",
+        "size": "1024x1024",
+        "response_format": "b64_json",
+        "n": 1
+      },
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "prompt",
+          "size",
+          "response_format"
+        ],
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000
+          },
+          "size": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]{2,3}x[1-9][0-9]{2,3}$"
+          },
+          "response_format": {
+            "const": "b64_json"
+          },
+          "n": {
+            "const": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "officialDocs": "https://cloud.tencent.com/document/product/1823/136609"
+    },
+    {
+      "capability": "image.edit",
+      "requires": [
+        "strictInput"
+      ],
+      "strictInput": true,
+      "request": {
+        "method": "POST",
+        "path": "/v1/wand/si-image/generation",
+        "bodyEncoding": "json",
+        "bodyModelPath": [
+          "model"
+        ],
+        "timeoutMs": 180000,
+        "maxRequestBytes": 20000000,
+        "maxResponseBytes": 33554432
+      },
+      "response": {
+        "mode": "sync",
+        "media": [
+          {
+            "path": [
+              "data",
+              "*",
+              "b64_json"
+            ],
+            "encoding": "base64",
+            "kind": "image"
+          }
+        ],
+        "usageTokensPath": [
+          "tokenhub_usage",
+          "total_tokens"
+        ]
+      },
+      "instructions": "按腾讯云 TokenHub si-image（Seedream）接口组装参考生图 JSON，路径与文生图相同。只允许这几个字段：prompt（必填，描述要生成的画面以及参考图的用法）；images（必填，1–10 张参考图的地址数组）；size（必填，格式 WIDTHxHEIGHT，推荐 1024x1024，已实测）；response_format（必填，固定 b64_json）；n（可选，固定 1）。图片地址只能是 Agent 拿到的 cindy-media:// 或 xdt-image:// 本地引用（Cindy 在发送前自动转成 data URL）、公网可访问的 https:// 地址，或 data:image/...;base64, 内联数据；不要传本机文件路径或裸 base64。参考图支持 jpeg、png、webp、bmp、tiff、gif、heic、heif，宽高比 1/16–16，边长大于 14 像素；整个请求体（base64 展开后）不能超过 20 MB，图片较大时先把长边压到约 2048 像素。每张参考图另计 5,000 tokens（1024x1024 带 1 张参考图实测共 18,000 tokens）。model 由 Cindy 注入，不要在 body 里写 model，也不要设置 endpoint、headers 或凭证。提交接口不幂等：遇到“结果未知”的错误不要自动重提。计费：按上游返回的 token 数计费，企业连接按企业单价计入企业预算，个人连接记在自己的腾讯账单上。鉴权、欠费、未开通类错误：请检查 Key、后付费与模型开通状态，企业连接请联系管理员；企业连接看到的是 HTTP 424，个人连接看到的是 TokenHub 原始状态码，例如 401（401002）、402（401007）、400（400004）。",
+      "exampleBody": {
+        "prompt": "参考图中的红色圆形放在一张木质桌面上，保持红色圆形的颜色和形状，棚拍",
+        "images": [
+          "cindy-media://blobs/<image>"
+        ],
+        "size": "1024x1024",
+        "response_format": "b64_json",
+        "n": 1
+      },
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "prompt",
+          "images",
+          "size",
+          "response_format"
+        ],
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000
+          },
+          "images": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 10,
+            "items": {
+              "type": "string",
+              "pattern": "^(?:cindy-media://|xdt-image://|https://|data:image/[A-Za-z0-9.+-]+;base64,)"
+            }
+          },
+          "size": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]{2,3}x[1-9][0-9]{2,3}$"
+          },
+          "response_format": {
+            "const": "b64_json"
+          },
+          "n": {
+            "const": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "officialDocs": "https://cloud.tencent.com/document/product/1823/136609"
+    }
+  ]
+}

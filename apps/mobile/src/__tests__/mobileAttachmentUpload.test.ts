@@ -9,6 +9,7 @@ import { buildPeerAttachmentRef, parsePeerAttachmentRef, sharedTaskHostPeer } fr
 import { DEVICE_LINK_API_BASE_URL, getOfficialDeviceLinkApiBaseUrl, setDeviceLinkApiBaseOverride } from '@/config/env';
 import { i18n } from '@/i18n';
 import { buildAttachmentOssRef, parseAttachmentOssRef } from '@/session/attachmentOssRef';
+import { attachmentFailureDiagnostic, attachmentFailureMessage } from '@/session/attachmentUploadFailure';
 import { configureNativeBackgroundUploadRuntime } from '@/session/nativeBackgroundUpload';
 import {
   deleteMobileAttachmentUpload,
@@ -377,6 +378,38 @@ describe('mobileAttachmentUpload', () => {
       size: 12,
       sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
     });
+  });
+
+  it.each(['copy', 'stat'])('keeps uncoded snapshot %s errors out of the composer and cleans up only the snapshot', async stage => {
+    const source = 'file:///cache/DocumentPicker/private.xlsx';
+    const cause = new Error(`Cannot copy ${source} into file:///cache/device-link-upload-1`);
+    const copyAsync = vi.fn(async (_paths: { from: string; to: string }) => {
+      if (stage === 'copy') throw cause;
+    });
+    const deleteAsync = vi.fn(async () => undefined);
+    vi.doMock('expo-file-system/legacy', () => ({
+      cacheDirectory: 'file:///cache/',
+      getInfoAsync: async (uri: string) => {
+        if (uri === source) return { exists: true, isDirectory: false, size: 4 };
+        throw cause;
+      },
+      copyAsync,
+      deleteAsync,
+    }));
+    try {
+      const apiFetch = vi.fn();
+      const error: unknown = await uploadMobileAttachmentFromFile(
+        { name: 'private.xlsx', size: 4 }, source, { token: null, deps: { apiFetch } },
+      ).catch((failure: unknown) => failure);
+      expect(attachmentFailureMessage(error, key => key)).toBe('composer.upload.copyFailed');
+      const diagnostic = attachmentFailureDiagnostic(error, key => key);
+      expect(diagnostic.report && diagnostic.error).toBe(cause);
+      expect(copyAsync).toHaveBeenCalledExactlyOnceWith({ from: source, to: expect.stringMatching(/^file:\/\/\/cache\/device-link-upload-/) });
+      expect(deleteAsync).toHaveBeenCalledExactlyOnceWith(copyAsync.mock.calls[0][0].to, { idempotent: true });
+      expect(apiFetch).not.toHaveBeenCalled();
+    } finally {
+      vi.doUnmock('expo-file-system/legacy');
+    }
   });
 
   it('hashes and uploads the same immutable snapshot file', async () => {

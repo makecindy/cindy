@@ -23,7 +23,7 @@ const loadUsageBinding = createGhostProductionCallbacks<{
   bindPluginUsage: (ghost: InstalledGhost, previousRevision?: string, force?: boolean) => Promise<void>;
 }>({ functions: ['bindPluginUsage'] });
 
-function harness() {
+function harness(revoke = async () => {}) {
   const root: InstalledGhost = { manifest: { schemaVersion: 3, id: 'helper', name: 'Root', version: '1.0.0',
     kind: 'chip', entry: 'main.js', panel: { html: 'panel.html' }, settingsHtml: 'settings.html', card: {} },
     namespace: null, dir: '/ghosts/_ns/_root/helper', enabled: true,
@@ -47,6 +47,7 @@ function harness() {
   const cancelModelPicker = vi.fn();
   const revokeConfirmations = vi.fn();
   const clearCandidates = vi.fn();
+  const cancelCardActionPending = vi.fn();
   const ghostCanRead = vi.fn(async () => true);
   const preview = new GhostPreviewGate({ ghostCanRead,
     getBlobInfo: async () => ({ mimeType: 'image/png', ext: '.png' }),
@@ -54,12 +55,13 @@ function harness() {
   const gate = new PluginRetirement({ identity: id => {
     const ghost = ghosts.find(item => installedGhostStoragePart(item) === id);
     return ghost?.enabled && ghost.approval.state === 'approved' ? { owner: 'owner', revision: ghost.approval.revision } : null;
-  }, scopeOwner: () => 'owner', invalidate() {}, revoke: async () => {} });
+  }, scopeOwner: () => 'owner', invalidate() {}, revoke });
   const api = load({ pluginRetirement: gate, availableGhosts: () => ghosts, findInstalledGhostByInstanceId, resolveInstalledGhost,
     installedGhostPhysicalKeys,
     modelPickerSingleton: { cancel: cancelModelPicker },
     pluginDownloads: { revokeConfirmations },
     clearPluginImPairingCandidates: clearCandidates,
+    cancelCardActionPendingForGhost: cancelCardActionPending,
     requireGhostAvailableForActiveSession: vi.fn(), getGhostManager: () => ({
       runExclusiveMutation: async (run: (mutation: { setEnabled: typeof setEnabled }) => Promise<unknown>) => run({ setEnabled }),
       setEnabled, readApprovedInstallReceipt: () => ({ enabled: receiptEnabled }),
@@ -87,11 +89,24 @@ function harness() {
     ghostInstallApprovalToken, log: { info: vi.fn(), warn: vi.fn() },
     getGhostPreviewGate: () => preview, prepareMailAttachmentUpload, isPluginModelRouteAvailableNow: async () => false,
   });
-  return { ...api, gate, root, organization, ghosts, send, setEnabled, stop, cancelModelPicker, clearCandidates, ghostCanRead,
+  return { ...api, gate, root, organization, ghosts, send, setEnabled, stop, cancelModelPicker, clearCandidates, cancelCardActionPending, ghostCanRead,
     reportOperation, recordAcceptedPluginUsage, revokeConfirmations, setStoredId: (id: string) => { storedId = id; } };
 }
 
 describe('production plugin instance boundaries', () => {
+  it('requires restart after disable retirement fails and keeps other instances available', async () => {
+    const f = harness(async () => { throw new Error('exit unknown'); });
+    const id = installedGhostStoragePart(f.organization);
+    f.gate.begin(id).release();
+
+    await expect(f.setGhostEnabledForUser('helper', false)).rejects.toThrow('GHOST_RESTART_REQUIRED');
+    await expect(f.setGhostEnabledForUser('helper', false)).rejects.toThrow('GHOST_RESTART_REQUIRED');
+    expect(f.setEnabled).not.toHaveBeenCalled();
+    expect(f.organization.enabled).toBe(true);
+    expect(f.gate.admit(id)).not.toBeNull();
+    expect(f.gate.admit(installedGhostStoragePart(f.root))).toBeNull();
+  });
+
   it.each([false, true])('keeps disable admission closed through persistence (rejected: %s)', async rejected => {
     const f = harness(), id = installedGhostStoragePart(f.organization);
     const old = f.gate.begin(id); old.release();
@@ -119,10 +134,12 @@ describe('production plugin instance boundaries', () => {
     expect(fixture.setEnabled).not.toHaveBeenCalled();
     expect(fixture.stop).not.toHaveBeenCalled();
     expect(fixture.cancelModelPicker).not.toHaveBeenCalled();
+    expect(fixture.cancelCardActionPending).not.toHaveBeenCalled();
     expect(fixture.revokeConfirmations).not.toHaveBeenCalled();
     const currentApproval = ghostInstallApprovalToken(fixture.organization.approval);
     await fixture.setGhostEnabledForUser('helper', false, currentApproval);
     expect(fixture.clearCandidates).toHaveBeenCalledExactlyOnceWith(installedGhostStoragePart(fixture.organization));
+    expect(fixture.cancelCardActionPending).toHaveBeenCalledExactlyOnceWith(installedGhostStoragePart(fixture.organization));
     expect(fixture.setEnabled).toHaveBeenCalledExactlyOnceWith('helper', false, currentApproval, expect.any(Function), expect.any(Function));
     expect(fixture.revokeConfirmations).toHaveBeenCalledExactlyOnceWith(installedGhostStoragePart(fixture.organization));
     expect(fixture.cancelModelPicker).toHaveBeenCalledExactlyOnceWith(installedGhostStoragePart(fixture.organization));

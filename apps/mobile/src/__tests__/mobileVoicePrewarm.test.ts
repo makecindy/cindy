@@ -81,7 +81,7 @@ class FakeProvider implements AsrProvider {
   }
 }
 
-const CREDENTIAL = { hostDeviceId: 'host-a' } as never;
+const CREDENTIAL = { hostDeviceId: 'host-a', settings: { playInteractionSound: true } } as never;
 
 const AUTH = {
   getAccessToken: async () => 'token',
@@ -266,7 +266,7 @@ describe('mobileVoicePrewarm', () => {
     const managedCredential = {
       hostDeviceId: 'host-managed',
       refiner: { provider: 'auto' },
-      settings: { language: 'zh-CN' },
+      settings: { language: 'zh-CN', playInteractionSound: true },
     } as never;
     createCindyCredential.mockReturnValue(managedCredential);
     createProvider.mockReturnValue(provider);

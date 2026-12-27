@@ -263,6 +263,53 @@ describe('a mode picks the first source of a new task and is settled when its fi
     );
   });
 
+  const guarded = async (result: ModelGroupResolveResult, options: { guard?: boolean; revision?: string } = {}) => {
+    const { value, calls } = ports(result);
+    const discardDecision = vi.fn();
+    const state = { revision: options.revision };
+    const start = createModelGroupSessionStart({ ...value, discardDecision, bindingRevision: () => state.revision });
+    const { token } = (await start.prepare('daily', { keptModelName: 'gpt-saved' }))!;
+    start.attach('task-1', token);
+    if (options.guard !== false) start.settleOnlyWhileBound('task-1', token);
+    return { start, state, calls, discardDecision };
+  };
+
+  it.each([['changed', 'r2'], ['missing', undefined]])('drops a guarded pick when its binding is %s', async (_label, next) => {
+    const { start, state, calls, discardDecision } = await guarded(routed(), { revision: 'r1' });
+    state.revision = next;
+    start.dispatched('task-1', 'msg-1');
+    state.revision = 'r1';
+    start.dispatched('task-1', 'msg-2');
+    expect(discardDecision).toHaveBeenCalledExactlyOnceWith('d1');
+    expect(calls.commit).not.toHaveBeenCalled();
+    expect(calls.writeNote).not.toHaveBeenCalled();
+  });
+
+  it('settles a guarded pick once while its binding is unchanged', async () => {
+    const { start, calls, discardDecision } = await guarded(routed(), { revision: 'r1' });
+    start.dispatched('task-1', 'msg-1');
+    expect(calls.commit).toHaveBeenCalledExactlyOnceWith('d1');
+    expect(calls.writeNote).toHaveBeenCalledOnce();
+    expect(discardDecision).not.toHaveBeenCalled();
+  });
+
+  it('drops a guarded pick whose binding was never saved, but still explains a kept model', async () => {
+    const unsaved = await guarded(routed());
+    unsaved.start.dispatched('task-1', 'msg-1');
+    expect(unsaved.calls.commit).not.toHaveBeenCalled();
+    const kept = await guarded({ outcome: 'unavailable', groupName: 'Daily mode', trace: [] });
+    kept.start.dispatched('task-1', 'msg-1');
+    expect(kept.calls.writeNote.mock.calls[0]![1]).toMatchObject({ outcome: 'kept', modelName: 'gpt-saved' });
+  });
+
+  it('leaves tasks that did not ask for the guard unchanged', async () => {
+    const { start, state, calls } = await guarded(routed(), { guard: false, revision: 'r1' });
+    state.revision = 'r2';
+    start.dispatched('task-1', 'msg-1');
+    expect(calls.commit).toHaveBeenCalledExactlyOnceWith('d1');
+    expect(calls.writeNote).toHaveBeenCalledOnce();
+  });
+
   it('keeps an attached decision committable when finally calls discard(token) after attach', async () => {
     const discardDecision = vi.fn();
     const base = ports({

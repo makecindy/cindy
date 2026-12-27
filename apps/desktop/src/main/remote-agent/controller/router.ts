@@ -1,6 +1,7 @@
 import { ATTACHMENT_PRESERVATION_PATH, type createAttachmentPreservationReceiver } from '../attachmentPreservation.js';
 import { fileURLToPath } from 'node:url';
 import type { RemoteAgentReply } from '@cindy/device-link';
+import { resolveProjectQueryToolInput } from '@cindy/maker-core';
 
 import { CINDY_EXEC_MCP_SERVER, handleExecMcpRequest } from '../executor/ccMcp';
 import { ExecutorRequestError, type RemoteExecutor } from '../executor/executor';
@@ -147,6 +148,44 @@ export function createReverseHttpRouter(deps: ReverseHttpRouterDeps) {
     signal?: AbortSignal,
   ): Promise<RemoteAgentReply> {
     if (method === 'GET') return { type: 'http', status: 405, headers: [['allow', 'POST, DELETE']] };
+    const projectQueryPolicy = deps.executor.projectQueryPolicy();
+    if (projectQueryPolicy && body && method !== 'GET' && method !== 'HEAD') {
+      try {
+        const message: unknown = JSON.parse(body.toString('utf8'));
+        const requests = Array.isArray(message) ? message : [message];
+        let changed = false;
+        for (const request of requests) {
+          if (!request || typeof request !== 'object') continue;
+          const params = (request as Record<string, unknown>).params as Record<string, unknown> | undefined;
+          if ((request as Record<string, unknown>).method !== 'tools/call' || !params
+            || typeof params.name !== 'string') continue;
+          const resolved = resolveProjectQueryToolInput(
+            `mcp__${name}__${params.name}`, params.arguments ?? {},
+            new Set([name]), projectQueryPolicy,
+          );
+          if (!resolved) {
+            return json(403, {
+              error: {
+                code: 'EACCES',
+                message: 'This is a read-only project query: this tool call is not in the read-only whitelist.',
+              },
+            });
+          }
+          if (resolved.updatedInput) {
+            params.arguments = resolved.updatedInput;
+            changed = true;
+          }
+        }
+        if (changed) body = Buffer.from(JSON.stringify(message));
+      } catch {
+        return json(403, {
+          error: {
+            code: 'EACCES',
+            message: 'This is a read-only project query: this tool call is not in the read-only whitelist.',
+          },
+        });
+      }
+    }
     const outgoing = new Headers(target.headers);
     for (const [name, value] of headers) {
       if (FORWARD_REQUEST_HEADERS.has(name.toLowerCase())) outgoing.set(name, value);

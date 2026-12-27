@@ -85,6 +85,10 @@ describe("local diagnostic privacy boundary", () => {
         {
           kind: "render",
           name: "TypeError",
+          stage: "runtime",
+          component: "session-messages",
+          reason: "react_error_310",
+          source: "ota:9a73f4be6e2a44a8a749e812c96a6770",
           line1: 1,
           column1: 2345678,
           line2: 1,
@@ -98,11 +102,34 @@ describe("local diagnostic privacy boundary", () => {
     expect(projected).toEqual({
       at: 30,
       event: "js error",
-      fields: { kind: "render", name: "TypeError", line1: 1, column1: 2345678, line2: 1 },
+      fields: {
+        kind: "render",
+        name: "TypeError",
+        stage: "runtime",
+        component: "session-messages",
+        reason: "react_error_310",
+        source: "ota:9a73f4be6e2a44a8a749e812c96a6770",
+        line1: 1,
+        column1: 2345678,
+        line2: 1,
+      },
     });
     expect(restoreDiagnosticEvents([projected])).toEqual([projected]);
     expect(
-      projectDiagnostic(["js error", { kind: "elsewhere", name: "SecretError" }], 31),
+      projectDiagnostic(
+        [
+          "js error",
+          {
+            kind: "elsewhere",
+            name: "SecretError",
+            stage: "private-stage",
+            component: "PrivateChatScreen",
+            reason: "secret user message",
+            source: "ota:not-a-valid-hex",
+          },
+        ],
+        31,
+      ),
     ).toEqual({ at: 31, event: "js error", fields: {} });
   });
   it("never stores interpolated close reasons or request identifiers", () => {

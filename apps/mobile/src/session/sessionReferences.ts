@@ -492,12 +492,12 @@ async function resolveRemoteAnchor(
 
   const sourceTruncated = remoteRowsWereTrimmed(anchorRows);
   const fitted = fitAnchorToTokenBudget(anchorMessage, tokenBudget);
+  const title = typeof session.title === 'string' ? session.title.trim() : '';
+  const splitsTitleCharacter = (title.codePointAt(MAX_REFERENCE_TITLE_LENGTH - 1) ?? 0) > 0xffff;
   return {
     context: {
       sessionId: ref.sessionId,
-      ...(typeof session.title === 'string' && session.title.trim()
-        ? { title: session.title.trim().slice(0, MAX_REFERENCE_TITLE_LENGTH) }
-        : {}),
+      ...(title ? { title: title.slice(0, splitsTitleCharacter ? MAX_REFERENCE_TITLE_LENGTH - 1 : MAX_REFERENCE_TITLE_LENGTH) } : {}),
       source: 'device-link',
       deviceId: ref.deviceId,
       messageClientId: ref.messageClientId,

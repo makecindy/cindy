@@ -97,20 +97,25 @@ import { mutateAuthorizedPiManagedPackage } from './pi-managed-package-mutation.
 import {
   createPiNativeProviderResolver,
   createPiSubscriptionConnectionReader,
+  getCachedPiGoogleAiUltraModels,
   readPiBundledModels,
+  readPiGoogleAiUltraModels,
   resolvePiCindyGatewayModelApi,
   resolvePiCindyGatewayModelSpec,
 } from './piNativeProvidersCore.js';
 export {
   buildPiSubscriptionNativeProviders,
   createPiSubscriptionConnectionReader,
+  getCachedPiGoogleAiUltraModels,
   listedPiModelIds,
   mergePiNativeProviderResults,
+  parsePiBundledGoogleAiUltraModel,
   parsePiListModels,
   PI_XAI_COMPAT_FORWARD_PORT,
   piNativeModelId,
   pruneAnthropicCompatForGateway,
   readPiBundledModels,
+  readPiGoogleAiUltraModels,
   resolvePiBundledApiByModelId,
   resolvePiCindyGatewayModelApi,
   resolvePiCindyGatewayModelSpec,
@@ -169,7 +174,14 @@ export async function resolvePiNativeProviders(
   const [ctx] = args;
   if (ctx.providerId === PI_GOOGLE_AI_ULTRA_PROVIDER) {
     const auth = ctx.remoteHostId ? undefined : resolvePiGoogleAiUltraAuth();
-    return { providers: auth ? [buildPiGoogleAiUltraProvider(auth)] : [], env: {} };
+    const piBinaryPath = ctx.runtimeBinaryPath ?? resolvePiBinaryPath();
+    const bundledModels = auth && piBinaryPath
+      ? await readPiGoogleAiUltraModels(piBinaryPath, { cachedOnly: ctx.purpose === 'preview' })
+      : undefined;
+    return {
+      providers: auth ? [buildPiGoogleAiUltraProvider(auth, bundledModels, getActiveCatalog())] : [],
+      env: {},
+    };
   }
   return piNativeProviderResolver.resolvePiNativeProviders(...args);
 }
@@ -253,7 +265,10 @@ export function buildPiAgent(opts: BuildPiAgentOpts): PiAgent | null {
       readPiNativeCompatOverride(providerId, modelId, routeKey),
     getManagedSkills: listCindyManagedSkills,
     scanLocalCustomizations,
-    ...createPiModelResolvers({ getCatalog: () => withPiGoogleAiUltra(getActiveCatalog()), resolveContextProviderId: resolveModelContextProviderId }),
+    ...createPiModelResolvers({
+      getCatalog: () => withPiGoogleAiUltra(getActiveCatalog(), getCachedPiGoogleAiUltraModels(resolvePiBinaryPath())),
+      resolveContextProviderId: resolveModelContextProviderId,
+    }),
     auth: desktopPiAuthAdapter,
     runtimeConfig: buildDesktopPiRuntimeConfig(),
     get binaryPath() { return resolvePiBinaryPath() ?? binaryPath; },

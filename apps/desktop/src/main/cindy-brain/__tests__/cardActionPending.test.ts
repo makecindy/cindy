@@ -5,7 +5,9 @@ import { CardActionPendingTracker, type CardActionPendingChange } from '../cardA
 import { GhostCardService } from '../cardService';
 import { sanitizeGhostCardHtml } from '../cardSanitizer';
 import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture';
-import type { InstalledGhost } from '../../../shared/ghost';
+import { GhostRuntime, type SandboxHandle } from '../runtime/GhostRuntime';
+import { ghostRequiresCindyAccount, type InstalledGhost } from '../../../shared/ghost';
+import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 
 const PUBLISH = '<button data-ghost-action="pr:publish" data-ghost-pending-label="Publishing…">Create PR</button>';
 const PUBLISHING = '<div>Publishing the PR…</div>';
@@ -219,5 +221,164 @@ describe('card click lifecycle', () => {
     expect(await dispatcher.dispatch('call', 'pr:publish')).toEqual({ ok: false, reason: 'deliver-failed' });
     expect(tracker.view('call')).toBeNull();
     expect(changes.at(-1)).toEqual({ callId: 'call', sessionId: 's', pending: null });
+  });
+
+  it('cancels every pending click of one stopped plugin and leaves other plugins and timers alone', () => {
+    const { tracker, changes } = setup();
+    tracker.begin({ callId: 'first', spawnCallId: 'first', ghostId: 'github', sessionId: 's1', actionId: 'pr:publish', label: 'Publishing…' });
+    tracker.begin({ callId: 'second', spawnCallId: 'second', ghostId: 'github', sessionId: 's2', actionId: 'pr:publish', label: 'Publishing…' });
+    tracker.begin({ callId: 'other', spawnCallId: 'other', ghostId: 'linear', sessionId: 's3', actionId: 'issue:create', label: 'Creating…' });
+    changes.length = 0;
+    expect(tracker.isLocked('first')).toBe(true);
+    expect(tracker.isLocked('second')).toBe(true);
+    expect(vi.getTimerCount()).toBe(3);
+
+    tracker.cancelGhost('github');
+
+    expect(tracker.view('first')).toBeNull();
+    expect(tracker.view('second')).toBeNull();
+    expect(tracker.isLocked('first')).toBe(false);
+    expect(tracker.isLocked('second')).toBe(false);
+    expect(tracker.view('other')).toMatchObject({ actionId: 'issue:create', phase: 'pending' });
+    expect(tracker.isLocked('other')).toBe(true);
+    expect(changes).toEqual([
+      { callId: 'first', sessionId: 's1', pending: null },
+      { callId: 'second', sessionId: 's2', pending: null },
+    ]);
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(4_000);
+    expect(changes.map(change => change.callId)).toEqual(['first', 'second', 'other']);
+    expect(changes.at(-1)).toMatchObject({ callId: 'other', pending: { phase: 'slow' } });
+  });
+
+  it('cancels a stopped plugin only while the pending tracker belongs to the current owner', () => {
+    const load = createGhostProductionCallbacks<{
+      cancelCardActionPendingForGhost: (ghostId: string) => void;
+    }>({ functions: ['cancelCardActionPendingForGhost'] });
+    const changes: CardActionPendingChange[] = [];
+    let ids = 0;
+    const tracker = new CardActionPendingTracker({
+      now: () => Date.now(),
+      newClickId: () => `click${String(++ids).padStart(6, '0')}`,
+      setTimer: (fn, ms) => setTimeout(fn, ms),
+      clearTimer: handle => clearTimeout(handle as ReturnType<typeof setTimeout>),
+      onChange: change => changes.push(change),
+    });
+    tracker.begin({ callId: 'call', spawnCallId: 'call', ghostId: 'github', sessionId: 's', actionId: 'pr:publish', label: 'Publishing…' });
+    changes.length = 0;
+    const first = { dataOwnerId: 'first', generation: 1 };
+    let current = first;
+    const api = load({
+      cardActionPendingSingleton: { owner: first, tracker },
+      isSameGhostMutationOwner: (expected: typeof first) => expected === current,
+    });
+
+    current = { dataOwnerId: 'second', generation: 2 };
+    api.cancelCardActionPendingForGhost('github');
+    expect(tracker.view('call')).toMatchObject({ phase: 'pending' });
+    expect(changes).toEqual([]);
+
+    current = first;
+    api.cancelCardActionPendingForGhost('github');
+    expect(tracker.view('call')).toBeNull();
+    expect(changes).toEqual([{ callId: 'call', sessionId: 's', pending: null }]);
+  });
+
+  it.each(['suspend', 'stop', 'crash'] as const)('cancels a running plugin’s pending click when its runtime %s stops without retirement', async cause => {
+    const load = createGhostProductionCallbacks<{
+      getGhostRuntime(): GhostRuntime;
+      suspendCindyAccountGhosts(): void;
+      getCardActionPendingTracker(): CardActionPendingTracker;
+    }>({
+      functions: ['getGhostRuntime', 'disposePluginRuntimeHostServices', 'cancelCardActionPendingForGhost',
+        'suspendCindyAccountGhosts', 'getCardActionPendingTracker', 'clearCardActionPending'],
+      initialize: 'let runtimeSingleton = null, managerSingleton = deps.manager, cardActionPendingSingleton = null;',
+    });
+    const account = ghost('github');
+    account.manifest.network = {
+      hosts: ['api.example.test'],
+      secrets: [{ key: 'token', label: 'Token', source: 'oidc-token', inject: { header: 'Authorization', format: 'Bearer {value}' } }],
+    };
+    const other = ghost('linear');
+    const handles = new Map<string, SandboxHandle>();
+    const noop = () => {};
+    const pendingPush = vi.fn();
+    const remoteChange = vi.fn();
+    const nodeStop = vi.fn();
+    const owner = { mode: 'cloud' as const, dataOwnerId: 'owner', generation: 1 };
+    const api = load({
+      GhostRuntime,
+      ghostRequiresCindyAccount,
+      manager: { list: () => [account, other] },
+      electronSandboxAdapter: {
+        create(installed: InstalledGhost) {
+          let onGone: ((details: { reason: string }) => void) | null = null;
+          const handle: SandboxHandle = {
+            load: async () => {},
+            destroy: noop,
+            crashForTest: () => onGone?.({ reason: 'crashed' }),
+            onGone: callback => { onGone = callback; },
+          };
+          handles.set(installed.manifest.id, handle);
+          return handle;
+        },
+      },
+      pluginRetirement: { admit: () => null, retire: async () => {} },
+      log: { info: noop, warn: noop },
+      hostToolPollGuardSingleton: null,
+      pluginDeviceSync: { invalidate: noop },
+      pluginLiveScreenViews: { invalidate: noop },
+      releasePluginUiRegions: noop,
+      releasePluginAppearance: noop,
+      getGhostPipeDispatcher: () => ({ onRuntimeState: noop }),
+      getGhostGrantConfirmBridge: () => null,
+      getGhostConfirmDialogBridge: () => null,
+      getGhostFormDialogBridge: () => null,
+      networkSlotSingleton: null,
+      fsSlotSingleton: null,
+      liveScreenHostSingleton: null,
+      getDesktopHostTerminalService: () => ({ disposePlugin: noop }),
+      disposePluginHostTools: noop,
+      modelPickerSingleton: null,
+      pluginInvocations: { invalidate: noop },
+      broadcastGhostRuntimeStates: noop,
+      getGhostNodeRuntimeBroker: () => ({ stop: nodeStop }),
+      getActiveAppSession: () => owner,
+      isSameAppSession: (left: typeof owner, right: typeof owner) => left === right,
+      isSameGhostMutationOwner: (expected: typeof owner) => expected === owner,
+      getGhostOwnerPushStamp: () => ({ dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation }),
+      GHOST_CARD_PENDING_CHANNEL: 'ghosts:card-pending',
+      CardActionPendingTracker,
+      randomUUID: () => 'click-id-000000000001',
+      broadcastGhostWindowPush: pendingPush,
+      notifyGhostCardRemoteChanged: remoteChange,
+      cardReplies: { clear: noop, forget: noop },
+    });
+    const runtime = api.getGhostRuntime();
+    expect(await runtime.spawn(account)).toEqual({ ok: true, state: 'running' });
+    expect(await runtime.spawn(other)).toEqual({ ok: true, state: 'running' });
+    const tracker = api.getCardActionPendingTracker();
+    const accountKey = installedGhostStoragePart(account);
+    const otherKey = installedGhostStoragePart(other);
+    tracker.begin({ callId: 'account-call', spawnCallId: 'account-call', ghostId: accountKey, sessionId: 's1', actionId: 'pr:publish', label: 'Publishing…' });
+    tracker.begin({ callId: 'other-call', spawnCallId: 'other-call', ghostId: otherKey, sessionId: 's2', actionId: 'issue:create', label: 'Creating…' });
+    expect(tracker.isLocked('account-call')).toBe(true);
+    pendingPush.mockClear();
+    remoteChange.mockClear();
+
+    if (cause === 'suspend') api.suspendCindyAccountGhosts();
+    else if (cause === 'stop') runtime.stop(accountKey);
+    else handles.get('github')?.crashForTest();
+    await Promise.resolve();
+
+    expect(tracker.view('account-call')).toBeNull();
+    expect(tracker.isLocked('account-call')).toBe(false);
+    expect(tracker.view('other-call')).toMatchObject({ actionId: 'issue:create', phase: 'pending' });
+    expect(tracker.isLocked('other-call')).toBe(true);
+    expect(pendingPush).toHaveBeenCalledExactlyOnceWith('ghosts:card-pending',
+      { callId: 'account-call', pending: null },
+      { dataOwnerId: 'owner', ownerGeneration: 1 });
+    expect(remoteChange).toHaveBeenCalledExactlyOnceWith('s1', 'account-call');
+    if (cause === 'suspend') expect(nodeStop).toHaveBeenCalledExactlyOnceWith(accountKey);
   });
 });

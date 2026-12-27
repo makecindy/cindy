@@ -79,13 +79,19 @@ export interface SidebarScrollSnapshot {
 }
 
 let programmaticScrollAt = Number.NEGATIVE_INFINITY;
+let programmaticScrollSeq = 0;
 
 export function noteSidebarProgrammaticScroll(): void {
   programmaticScrollAt = performance.now();
+  programmaticScrollSeq += 1;
 }
 
 export function sidebarProgrammaticScrollAt(): number {
   return programmaticScrollAt;
+}
+
+export function sidebarProgrammaticScrollSeq(): number {
+  return programmaticScrollSeq;
 }
 
 const INTERACTIVE_ANCHOR_SELECTOR = 'button, [role="button"], a[href], summary';

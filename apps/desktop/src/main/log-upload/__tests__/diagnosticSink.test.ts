@@ -106,6 +106,51 @@ describe('diagnosticSink', () => {
     expect(JSON.stringify(reporter.peekQueue())).not.toMatch(/PRIVATE_ALICE|Users|secret/);
   });
 
+  it.each([
+    ['[INVALID_PARAMS] SERVICE_ERROR', 'INVALID_PARAMS', 'SERVICE_ERROR'],
+    ['[IPC_ERROR] [INVALID_PARAMS] REQUEST_TIMEOUT', 'INVALID_PARAMS', 'REQUEST_TIMEOUT'],
+    ['CINDY_UPSTREAM_DISCONNECTED', 'IPC_ERROR', 'CINDY_UPSTREAM_DISCONNECTED'],
+    ['Error: CINDY_APP_UPGRADING', 'IPC_ERROR', 'CINDY_APP_UPGRADING'],
+    ['UPSTREAM_INVOKE_TIMEOUT', 'IPC_ERROR', 'UPSTREAM_INVOKE_TIMEOUT'],
+    ['DbClient not ready: /Users/alice/.cindy/db?token=secret', 'IPC_ERROR', 'DB_NOT_READY'],
+    ['PRIVATE_ALICE failed at /Users/alice?token=secret', 'IPC_ERROR', 'OTHER'],
+    ['[INVALID_PARAMS] PRIVATE_ALICE /Users/alice', 'INVALID_PARAMS', 'OTHER'],
+    ['PRIVATE_SERVICE_ERROR_ALICE', 'IPC_ERROR', 'OTHER'],
+    ['privateSERVICE_ERRORalice', 'IPC_ERROR', 'OTHER'],
+    [`${'private '.repeat(18)}xy SERVICE_ERROR_ALICE`, 'IPC_ERROR', 'OTHER'],
+  ])('projects IPC cause %s onto a closed-set code', async (rawError, reason, cause) => {
+    const reporter = new StructuredDiagnosticsReporter({
+      storage: { getItem: () => null, setItem: vi.fn(), removeItem: vi.fn() },
+      sendBatch: async () => ({ ok: true }), getAuthScope: () => 'account', getOnline: () => true,
+      getBuildVersion: () => '1.0', getRoute: () => null, getLocale: () => null, getPlatformMeta: () => null,
+      now: () => 1, randomId: () => 'batch', scheduleTimer: () => () => {}, enabled: true,
+    });
+    await reporter.start();
+    setStructuredDiagnosticRecorder(input => reporter.record(input));
+    recordSyncDiagnostic({
+      operation: 'invoke', channel: 'maker:remote-resources:list', kind: 'bot-groups', code: 'IPC_ERROR', rawError,
+    });
+    const [entry] = reporter.peekQueue();
+    expect(entry?.event).toMatchObject({
+      category: 'sync-error',
+      meta: { channel: 'maker:remote-resources:list', kind: 'bot-groups', reason, code: cause },
+    });
+    expect(JSON.stringify(reporter.peekQueue())).not.toMatch(/PRIVATE_ALICE|Users|secret|alice/);
+  });
+
+  it('adds a cause only to IPC failures and keeps the collection kind optional', () => {
+    const recorder = vi.fn();
+    setStructuredDiagnosticRecorder(recorder);
+    recordSyncDiagnostic({ operation: 'subscribe', channel: 'subscribe', code: 'INVOKE_TIMEOUT', rawError: 'SERVICE_ERROR' });
+    recordSyncDiagnostic({ operation: 'subscribe', channel: 'subscribe', code: 'IPC_ERROR', rawError: 'CINDY_UPSTREAM_SUPERSEDED' });
+    const [timeout, superseded] = recorder.mock.calls.map(([event]) => event.meta);
+    expect(timeout).toEqual({ service: 'device-link', action: 'subscribe', channel: 'subscribe', source: 'main', reason: 'INVOKE_TIMEOUT' });
+    expect(superseded).toEqual({
+      service: 'device-link', action: 'subscribe', channel: 'subscribe', source: 'main',
+      reason: 'IPC_ERROR', code: 'CINDY_UPSTREAM_SUPERSEDED',
+    });
+  });
+
   it('records TURN failures with numeric context only', () => {
     const recorder = vi.fn();
     setStructuredDiagnosticRecorder(recorder);

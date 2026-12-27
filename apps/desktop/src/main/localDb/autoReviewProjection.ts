@@ -5,7 +5,7 @@ import {
   type AutoReviewUserIntent,
 } from '@cindy/maker-shared/auto-review-intent';
 
-export const AUTO_REVIEW_PROJECTION_VERSION = 5;
+export const AUTO_REVIEW_PROJECTION_VERSION = 6;
 
 export interface StoredAutoReviewProjection {
   revision: number;
@@ -23,7 +23,7 @@ export function readAutoReviewProjection(
     throw new Error('Invalid authorization projection identity');
   }
   const { sessionId, leadId } = input;
-  const projectionVersion = 5;
+  const projectionVersion = 6;
   const installed = db
     .prepare(
       `SELECT count(*) AS count FROM sqlite_master WHERE type='trigger'
@@ -85,12 +85,11 @@ export function readAutoReviewProjection(
         }
         if (projector.isSynthetic(row))
           return JSON.stringify(state);
-        const receipt = row.agentMeta?.autoReviewUserText;
-        const isVerbatimReceiptText = typeof receipt === 'string' && row.content === receipt;
-        const reset = !isVerbatimReceiptText && projector.readText(row.content) === null;
+        const attachmentOnly = projector.isAttachmentOnlyMessage(row);
+        const reset = projector.isThirdPartyAttachment(row);
         if (row.sessionId === target && !state.sessionAmbiguous) {
           const text = projector.restore([row]) as string;
-          state.sessionIntent = projector.append(reset ? '' : state.sessionIntent, text);
+          state.sessionIntent = projector.append(reset ? '' : state.sessionIntent, text, attachmentOnly);
         }
         const review = projector.reviewState([row]);
         if (review.unverified) state.reviewUnverified = true;
@@ -99,6 +98,7 @@ export function readAutoReviewProjection(
           state.reviewIntent = projector.append(
             reset ? '' : state.reviewIntent,
             review.intent as string,
+            attachmentOnly,
           );
         state.lastEventAt = row.createdAt!;
         return JSON.stringify(state);

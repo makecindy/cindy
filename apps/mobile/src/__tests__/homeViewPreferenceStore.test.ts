@@ -154,6 +154,48 @@ describe('homeViewPreferenceStore', () => {
       selectedDevice: { deviceId: 'devB', name: 'devB' },
     });
   });
+
+  it('applies the account realm to stored and subscribed device selections', async () => {
+    const { readHomeViewPreferences, saveHomeViewPreferences, subscribeHomeViewPreferences } =
+      await import('@/session/homeViewPreferenceStore');
+    const globalOwner = 'global/account-a';
+    const cnOwner = 'cn/account-a';
+    const selectedDevice = { deviceId: 'shared-id', name: 'Authorized Mac' };
+    const onGlobalPreferences = vi.fn();
+    const onCnPreferences = vi.fn();
+    const stopGlobal = subscribeHomeViewPreferences(OWNER, onGlobalPreferences, globalOwner);
+    const stopCn = subscribeHomeViewPreferences(OWNER, onCnPreferences, cnOwner);
+    try {
+      await saveHomeViewPreferences({ selectedDevice, selectedDeviceOwner: globalOwner, sortBy: 'priority' });
+      expect(onGlobalPreferences).toHaveBeenLastCalledWith(expect.objectContaining({ selectedDevice, sortBy: 'priority' }));
+      expect(onCnPreferences).toHaveBeenLastCalledWith(expect.objectContaining({ selectedDevice: null, sortBy: 'priority' }));
+      await expect(readHomeViewPreferences(OWNER)).resolves.toMatchObject({ selectedDevice: null });
+      await expect(readHomeViewPreferences(OWNER, cnOwner)).resolves.toMatchObject({ selectedDevice: null });
+      await expect(readHomeViewPreferences(OWNER, globalOwner)).resolves.toMatchObject({ selectedDevice });
+    } finally {
+      stopGlobal();
+      stopCn();
+    }
+  });
+
+  it('clears a missing device selection only while the stored owner and device still match', async () => {
+    const { clearHomeDeviceSelection, readHomeViewPreferences, saveHomeViewPreferences } =
+      await import('@/session/homeViewPreferenceStore');
+    const selectedDevice = { deviceId: 'shared-id', name: 'Authorized Mac' };
+    const currentOwner = 'global/owner-a';
+    const savedOwner = 'global/owner-b';
+    await saveHomeViewPreferences({ selectedDevice, selectedDeviceOwner: savedOwner, sortBy: 'priority' });
+    vi.mocked(AsyncStorage.setItem).mockClear();
+
+    await clearHomeDeviceSelection(currentOwner, selectedDevice.deviceId, () => true);
+    await clearHomeDeviceSelection(savedOwner, 'previous-id', () => true);
+    expect(AsyncStorage.setItem).not.toHaveBeenCalled();
+    await expect(readHomeViewPreferences(OWNER, savedOwner)).resolves.toMatchObject({ selectedDevice });
+
+    await clearHomeDeviceSelection(savedOwner, selectedDevice.deviceId, () => true);
+    expect(AsyncStorage.setItem).toHaveBeenCalledTimes(1);
+    await expect(readHomeViewPreferences(OWNER, savedOwner)).resolves.toMatchObject({ selectedDevice: null, sortBy: 'priority' });
+  });
   beforeEach(async () => {
     vi.clearAllMocks();
     store.clear();

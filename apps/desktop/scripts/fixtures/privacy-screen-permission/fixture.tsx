@@ -14,13 +14,17 @@ const state: AwayGuardState = {
 subscription('systemGrant')(() => { state.permission = 'granted'; });
 
 void mountPage({
-  cases: ['off', 'default', 'shortcut'],
+  cases: ['off', 'default', 'shortcut', 'battery'],
   host: (ctx) => {
     if (ctx.case === 'shortcut') Object.assign(state, { enabled: true, permission: 'granted' });
     return {
       platform: 'darwin',
       osRelease: '27.3.0',
-      deviceLink: { getState: async () => ({ keepAwake: false }), setKeepAwake: async () => {}, onKeepAwakeChanged: () => () => {} },
+      deviceLink: {
+        getState: async () => ({ keepAwake: ctx.case === 'battery', keepAwakeOnBattery: false, hasBattery: ctx.case === 'battery' }),
+        setKeepAwake: async () => {},
+        onKeepAwakeChanged: () => () => {},
+      },
       windowBehavior: {
         getAwayGuardState: async () => ({ ...state }),
         setAwayGuardEnabled: async (enabled: boolean) => {
