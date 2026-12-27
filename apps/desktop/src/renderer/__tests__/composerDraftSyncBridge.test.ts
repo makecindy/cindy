@@ -13891,4 +13891,190 @@ describe('composerDraftSyncBridge', () => {
       }
     },
   );
+
+  it.each([
+    ['push-text-noop-manual', 'manual', true],
+    ['push-text-noop-sent', 'sent', true],
+    ['push-text-conflicting-draft', 'manual', false],
+    ['push-text-mismatched-richdoc', 'manual', false],
+    ['reconcile-noop-same-timestamp', 'manual', true],
+    ['reconcile-stale-same-text-future-peer', 'manual', false],
+  ] as const)(
+    'handles %s when baselining a waiting local clear',
+    async (scenario, reason, expectCleared) => {
+      setDataOwnerGeneration(ownerId, 1);
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const sessionKey = `waiting-clear-noop-${scenario}`;
+      const key = ownerPrefix + sessionKey;
+      const baseNow = Date.now();
+      const futureAt = baseNow + 60_000;
+      const isReconcile = scenario.startsWith('reconcile-');
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(baseNow + 100);
+      try {
+        const sameDoc = plainTextToComposerDocument('identical draft body');
+        const otherDoc = plainTextToComposerDocument('peer conflicting draft');
+        const differentRichDoc = {
+          type: 'doc',
+          content: [{ type: 'paragraph', content: [{ type: 'text', text: 'identical draft body', marks: [{ type: 'bold' }] }] }],
+        };
+        const file = hostImage();
+        const existingDraft: ComposerDraftRecord =
+          scenario === 'push-text-conflicting-draft'
+            ? {
+                sessionKey,
+                text: 'peer conflicting draft',
+                richDoc: otherDoc,
+                richDocText: 'peer conflicting draft',
+                attachments: [],
+                revision: 4,
+                updatedAt: futureAt,
+              }
+            : scenario === 'push-text-mismatched-richdoc'
+              ? {
+                  sessionKey,
+                  text: 'identical draft body',
+                  richDoc: differentRichDoc,
+                  richDocText: 'identical draft body',
+                  attachments: [],
+                  revision: 4,
+                  updatedAt: futureAt,
+                }
+              : scenario === 'reconcile-stale-same-text-future-peer'
+                ? {
+                    sessionKey,
+                    text: 'identical draft body',
+                    richDoc: sameDoc,
+                    richDocText: 'identical draft body',
+                    attachments: [file],
+                    revision: 4,
+                    updatedAt: futureAt + 5_000,
+                  }
+                : {
+                    sessionKey,
+                    text: 'identical draft body',
+                    richDoc: sameDoc,
+                    richDocText: 'identical draft body',
+                    attachments: isReconcile ? [file] : [],
+                    revision: 4,
+                    updatedAt: futureAt,
+                  };
+
+        const attachmentOnlyDraft: ComposerDraftRecord = {
+          sessionKey,
+          text: '',
+          attachments: [file],
+          revision: 1,
+          updatedAt: baseNow,
+        };
+        if (isReconcile) {
+          expect(writePersistedComposerDraft(key, sameDoc, futureAt)).toBe(true);
+        }
+
+        let hostDraft: ComposerDraftRecord | null = existingDraft;
+        let hostRevision = existingDraft.revision;
+        let releaseList!: () => void;
+        if (!isReconcile) {
+          localList.mockImplementationOnce(
+            () =>
+              new Promise((resolve) => {
+                releaseList = () =>
+                  resolve({
+                    revision: hostRevision,
+                    drafts: hostDraft ? [hostDraft] : [],
+                    clearedBySessionKey: {},
+                  });
+              }),
+          );
+        } else {
+          localList.mockImplementation(async () => ({
+            revision: 1,
+            drafts: [attachmentOnlyDraft],
+            clearedBySessionKey: {},
+          }));
+        }
+
+        let settleSetText!: () => void;
+        const seenMutations: ComposerDraftMutation[] = [];
+        localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+          seenMutations.push(mutation);
+          if (mutation.op === 'importLegacy') {
+            return { applied: false, draft: null, revision: 1 };
+          }
+          if (mutation.op === 'setText') {
+            return await new Promise<ComposerDraftMutateResult>((resolve) => {
+              settleSetText = () => {
+                resolve({
+                  applied: false,
+                  draft: existingDraft,
+                  revision: existingDraft.revision,
+                });
+              };
+            });
+          }
+          if (mutation.op === 'clear') {
+            const incomingAt = mutation.updatedAt ?? baseNow + 200;
+            if (hostDraft) {
+              const baseOk = mutation.baseRevision === undefined || mutation.baseRevision >= hostDraft.revision;
+              if (!baseOk && incomingAt < hostDraft.updatedAt) {
+                return { applied: false, revision: hostDraft.revision, draft: hostDraft };
+              }
+            }
+            hostRevision += 1;
+            hostDraft = null;
+            return { applied: true, revision: hostRevision, draft: null, clearedAt: incomingAt };
+          }
+          return { applied: true, draft: hostDraft, revision: hostRevision };
+        });
+
+        const bridge = createBridge({
+          isKnownLocalSession: (sid) => sid === sessionKey,
+          resolveRemoteSessionDeviceId: () => null,
+        });
+        const hydrating = bridge.hydrateOwner(ownerId, ownerPrefix);
+
+        let writing: Promise<void> | undefined;
+        if (!isReconcile) {
+          activeText.set(sessionKey, sameDoc);
+          bridge.stageLocalTextEdit(sessionKey, sameDoc);
+          writing = bridge.pushText(sessionKey, sameDoc);
+        }
+
+        await vi.waitFor(() => {
+          expect(seenMutations.some((item) => item.op === 'setText')).toBe(true);
+        });
+
+        nowSpy.mockReturnValue(baseNow + 200);
+        activeText.delete(sessionKey);
+        const clearing = bridge.pushClear(sessionKey, reason);
+        await Promise.resolve();
+        expect(seenMutations.some((item) => item.op === 'clear')).toBe(false);
+
+        settleSetText();
+        if (!isReconcile) {
+          await Promise.all([writing, clearing]);
+          releaseList();
+          await hydrating;
+        } else {
+          await Promise.all([hydrating, clearing]);
+        }
+
+        const clearMutations = seenMutations.filter((item) => item.op === 'clear');
+        expect(clearMutations).toHaveLength(1);
+        expect(clearMutations[0]).toMatchObject({
+          op: 'clear',
+          reason,
+          baseRevision: expectCleared ? existingDraft.revision : 0,
+        });
+        if (expectCleared) {
+          expect(hostDraft).toBeNull();
+          expect(activeText.get(sessionKey)).toBeUndefined();
+        } else {
+          expect(hostDraft).toEqual(existingDraft);
+          expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe(existingDraft.text);
+        }
+      } finally {
+        nowSpy.mockRestore();
+      }
+    },
+  );
 });

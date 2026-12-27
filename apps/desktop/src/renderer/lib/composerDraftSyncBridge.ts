@@ -358,6 +358,21 @@ function recordMatchesText(record: ComposerDraftRecord, text: DraftTextIdentity)
   return record.text === text.plain && JSON.stringify(docFromDraftRecord(record)) === text.richKey;
 }
 
+function isExactSetTextNoOpConfirmation(
+  res: ComposerDraftMutateResult | null | undefined,
+  sessionKey: string,
+  sent: Pick<DraftTextWrite, 'plain' | 'richKey' | 'updatedAt'>,
+  baseRevision: number | undefined,
+): res is ComposerDraftMutateResult & { draft: ComposerDraftRecord } {
+  if (!res || res.applied || !res.draft || res.clearedAt !== undefined) return false;
+  if (res.draft.sessionKey !== sessionKey || res.revision !== res.draft.revision) return false;
+  if (res.draft.text !== sent.plain || JSON.stringify(res.draft.richDoc ?? null) !== sent.richKey) return false;
+  if (baseRevision !== undefined && baseRevision < res.draft.revision && sent.updatedAt < res.draft.updatedAt) {
+    return false;
+  }
+  return true;
+}
+
 export function fromHostDraftSessionKey(sessionKey: string, remoteDeviceId?: string): string {
   if (sessionKey === COMPOSER_DRAFT_NEW_SESSION_KEY) {
     return remoteDeviceId ? remoteNewMakerDraftKey(remoteDeviceId) : NEW_MAKER_DRAFT_KEY;
@@ -3584,12 +3599,13 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             } else if (setTextRes.draft) {
               listedDrafts.set(entry.sessionKey, setTextRes.draft);
               maxRevision = Math.max(maxRevision, setTextRes.draft.revision);
-              if (!isLocalClearPending(revKey)) {
+              const pendingClear = isLocalClearPending(revKey);
+              if (!pendingClear || isExactSetTextNoOpConfirmation(setTextRes, entry.sessionKey, reconciliationWrite, 0)) {
                 lastRevisionByKey.set(
                   revKey,
                   Math.max(lastRevisionByKey.get(revKey) ?? 0, setTextRes.revision, setTextRes.draft.revision),
                 );
-                observeLiveHostDraft(revKey, setTextRes.draft.revision);
+                if (!pendingClear) observeLiveHostDraft(revKey, setTextRes.draft.revision);
               }
               if (
                 setTextRes.draft.text.trim().length > 0 ||
@@ -4210,7 +4226,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         if (!isRequestOwnerCurrent(ownerAtStart, generation, localOwner, target) || inFlightTextByKey.get(key) !== edit) return;
       }
       if (!isClearEpochCurrent(key, clearEpochAtStart)) {
-        if (target.kind === 'local' && res?.applied && isLocalClearPending(revKey)) {
+        if (
+          target.kind === 'local' &&
+          isLocalClearPending(revKey) &&
+          (res?.applied || isExactSetTextNoOpConfirmation(res, target.sessionKey, edit, baseRevision))
+        ) {
           lastRevisionByKey.set(
             revKey,
             Math.max(lastRevisionByKey.get(revKey) ?? 0, res.revision, res.draft?.revision ?? 0),
