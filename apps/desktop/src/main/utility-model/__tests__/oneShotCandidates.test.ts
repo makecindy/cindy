@@ -4565,7 +4565,7 @@ describe('utility one-shot candidates', () => {
         openSocket = () => handler.onRequestStart?.({} as Dispatcher.DispatchController, null);
         return true;
       });
-      const reply = (stop?: Stop) => fetchMock.mockImplementationOnce(async (_url, init) => {
+      const reply = (stop?: Stop, respond?: (signal: AbortSignal) => Response) => fetchMock.mockImplementationOnce(async (_url, init) => {
         const signal = init!.signal as AbortSignal;
         const hang = () => new Promise<never>((_resolve, reject) => {
           signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
@@ -4574,6 +4574,7 @@ describe('utility one-shot candidates', () => {
         init!.dispatcher!.dispatch({ path: '/example', method: 'POST' }, { onRequestStart() {} });
         if (stop === 'connecting' || stop === 'awaiting_response') return hang();
         await new Promise<void>(resolve => { sendHeaders = resolve; });
+        if (respond) return respond(signal) as never;
         if (stop) return new Response(new ReadableStream({
           start(stream) {
             stream.enqueue(new TextEncoder().encode(allow.slice(0, 20)));
@@ -4674,19 +4675,70 @@ describe('utility one-shot candidates', () => {
       }
     });
 
-    it('keeps transport fields off failures that are not timeouts', async () => {
+    const usage = { prompt_tokens: 5, completion_tokens: 2 };
+    const errorBody = (message: string) => JSON.stringify({ error: { message }, usage });
+    const rejection = (status: number, body: string, end: 'closed' | 'open' | 'closed by abort') => (signal: AbortSignal) =>
+      new Response(new ReadableStream({
+        start(stream) {
+          stream.enqueue(new TextEncoder().encode(body));
+          if (end === 'closed') stream.close();
+          else signal.addEventListener('abort', () => {
+            if (end === 'closed by abort') stream.close();
+            else stream.error(new DOMException('Aborted', 'AbortError'));
+          }, { once: true });
+        },
+      }), { status, headers: { 'content-type': 'application/json' } });
+
+    it.each([
+      ['a fully read 429', 429, errorBody('slow down'), 'closed', 'processing_response', true],
+      ['a fully read 503', 503, errorBody('unavailable'), 'closed', 'processing_response', true],
+      ['a 429 body that never ends', 429, errorBody('slow down'), 'open', 'reading_response', false],
+      ['a 429 body that only ends on cancellation', 429, errorBody('slow down'), 'closed by abort', 'reading_response', true],
+      ['a 503 body cut off by its read limit', 503, errorBody('unavailable'), 'open', 'reading_response', true],
+      ['a quota rejection that stops reading early', 429, errorBody('insufficient_quota'), 'open', 'reading_response', true],
+      ['a truncated 503 body', 503, `data: ${JSON.stringify({ usage })}\n\n${' '.repeat(5_000)}`, 'closed', 'reading_response', true],
+    ] as const)('reports %s when recording usage outlives the deadline', async (_name, status, body, end, phase, recorded) => {
+      const { reply, advance, route, failures, restore } = setup();
+      const releases: Array<() => void> = [];
+      try {
+        usageSink.record.mockClear();
+        usageSink.record.mockImplementation(() => new Promise<void>(resolve => { releases.push(resolve); }));
+        reply(undefined, rejection(status, body, end));
+        reply(undefined, rejection(status, body, end));
+        const startedAt = Date.now();
+        const pending = route('classify');
+        await advance();
+        await vi.advanceTimersByTimeAsync(startedAt + 12_100 - Date.now());
+        await advance();
+        await vi.advanceTimersByTimeAsync(12_000);
+        await expect(pending).resolves.toMatchObject({ failure: 'timeout' });
+        const expected = { reason: 'timeout', transportPhase: phase, socketWaitMs: 200, responseWaitMs: 300 };
+        expect(failures()).toEqual([expect.objectContaining(expected), expect.objectContaining(expected)]);
+        expect(usageSink.record).toHaveBeenCalledTimes(recorded ? 2 : 0);
+      } finally {
+        usageSink.record.mockImplementation(async () => {});
+        releases.forEach(release => release());
+        restore();
+      }
+    });
+
+    it.each([401, 429, 503])('keeps transport fields off a %s that is not a timeout', async (status) => {
       const { route, failures, restore } = setup();
       try {
         reportKeyRejected.mockClear();
-        fetchMock.mockResolvedValueOnce({ ok: false, status: 401, text: async () => '' } as never);
+        fetchMock.mockImplementation(async (_url, init) =>
+          rejection(status, errorBody('refused'), 'closed')(init!.signal as AbortSignal) as never);
         const pending = route('classify');
-        await vi.advanceTimersByTimeAsync(1_000);
+        await vi.advanceTimersByTimeAsync(5_000);
         await expect(pending).resolves.toMatchObject({ failure: 'http_error' });
-        expect(failures()).toHaveLength(1);
-        expect(failures()[0]).toMatchObject({ reason: 'http_error' });
-        expect(failures()[0]).not.toHaveProperty('transportPhase');
-        expect(reportKeyRejected).toHaveBeenCalledTimes(1);
+        expect(failures()).not.toHaveLength(0);
+        for (const fields of failures()) {
+          expect(fields).toMatchObject({ reason: 'http_error' });
+          expect(fields).not.toHaveProperty('transportPhase');
+        }
+        expect(reportKeyRejected).toHaveBeenCalledTimes(status === 401 ? 1 : 0);
       } finally {
+        fetchMock.mockReset();
         restore();
       }
     });
