@@ -492,6 +492,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     sessionKey: string;
     revision: number;
     hasTextBaseline?: boolean;
+    textBaseRevision?: number;
     updatedAt: number;
     snapshotAt: number;
     capturedVersion: PersistedSupersededRemoteSnapshot;
@@ -853,6 +854,12 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       dirty && dirty.gestureAt !== undefined && (overrideUpdatedAt === undefined || overrideUpdatedAt === dirty.updatedAt)
         ? dirty.gestureAt
         : undefined;
+    const lastRevision = lastRevisionByKey.get(hostRevisionKey(key, deviceId)) ?? 0;
+    const dirtyBaseRevision = dirty?.baseRevision;
+    const snapshotRevision =
+      dirtyBaseRevision !== undefined
+        ? Math.max(dirtyBaseRevision, removedIds.length > 0 ? lastRevision : 0)
+        : lastRevision;
     const written = writePersistedRemoteComposerDraft(key, {
       v: 1,
       deviceId,
@@ -860,10 +867,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       text: hasText ? textDoc : null,
       updatedAt,
       ...(gestureAt !== undefined ? { gestureAt } : {}),
-      revision:
-        dirty?.baseRevision !== undefined
-          ? dirty.baseRevision
-          : (lastRevisionByKey.get(hostRevisionKey(key, deviceId)) ?? 0),
+      revision: snapshotRevision,
+      ...(dirtyBaseRevision !== undefined && dirtyBaseRevision !== snapshotRevision
+        ? { textBaseRevision: dirtyBaseRevision }
+        : {}),
       ...(dirty ? { dirtyText: true } : {}),
       ...(pendingClear
         ? {
@@ -936,6 +943,17 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     return Math.max(now, (snapshotAt ?? 0) + 1, (replayAt ?? 0) + 1);
   }
 
+  function remoteSnapshotTextBaseRevision(snapshot: PersistedRemoteComposerDraftSnapshot): number | undefined {
+    if (snapshot.textBaseRevision !== undefined) return snapshot.textBaseRevision;
+    if (snapshot.dirtyText || snapshot.text !== null) return snapshot.revision;
+    if (snapshot.pendingClear) return snapshot.pendingClear.baseRevision ?? snapshot.revision;
+    return undefined;
+  }
+
+  function pendingSnapshotTextBaseRevision(snapshot: PendingRemoteSnapshot): number {
+    return snapshot.textBaseRevision ?? (snapshot.hasTextBaseline ? snapshot.revision : 0);
+  }
+
   function readSkippedRemoteSnapshot(localKey: string): PendingRemoteSnapshot | undefined {
     const expectedSessionKey = parseRemoteNewMakerDraftKey(localKey) ? COMPOSER_DRAFT_NEW_SESSION_KEY : localKey;
     const stored = readPersistedRemoteComposerDrafts(adapter.getOwnerPrefix()).find(
@@ -945,11 +963,13 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     if (!stored) return;
     const { deviceId, sessionKey, revision, updatedAt, pendingClear, pendingRemovedAttachmentIds } = stored.snapshot;
     const snapshotAt = Math.max(updatedAt, pendingClear?.clearedAt ?? 0);
+    const textBaseRevision = remoteSnapshotTextBaseRevision(stored.snapshot);
     return {
       deviceId,
       sessionKey,
       revision,
-      hasTextBaseline: Boolean(stored.snapshot.dirtyText || stored.snapshot.text !== null || pendingClear),
+      hasTextBaseline: textBaseRevision !== undefined && textBaseRevision > 0,
+      ...(textBaseRevision !== undefined ? { textBaseRevision } : {}),
       snapshotAt,
       capturedVersion: captureRemoteSnapshotVersion(stored.snapshot),
       updatedAt: snapshotAt,
@@ -1142,17 +1162,24 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         snapshotPendingClear,
         pendingRemovedAttachmentIds,
       } = fallback;
+      const fallbackTextBaseRevision = pendingSnapshotTextBaseRevision(fallback);
       const effectiveLocalClear = latestPendingClear(fallbackPendingClear, pendingClear);
       const effectivePendingClear =
         effectiveLocalClear &&
         (!snapshotPendingClear || effectiveLocalClear.clearedAt >= snapshotPendingClear.clearedAt)
-          ? { ...effectiveLocalClear, ...(revision > 0 ? { baseRevision: revision } : {}) }
+          ? {
+              ...effectiveLocalClear,
+              ...(fallbackTextBaseRevision > 0 || revision > 0
+                ? { baseRevision: fallbackTextBaseRevision }
+                : {}),
+            }
           : snapshotPendingClear;
       const replacement: PersistedRemoteComposerDraftSnapshot = {
         v: 1,
         deviceId,
         sessionKey,
         revision,
+        ...(fallbackTextBaseRevision !== revision ? { textBaseRevision: fallbackTextBaseRevision } : {}),
         updatedAt,
         ...(gestureAt !== undefined ? { gestureAt } : {}),
         text: snapshotText,
@@ -2697,11 +2724,13 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
                 ...(prevPending.textGestureAt !== undefined ? { textGestureAt: prevPending.textGestureAt } : {}),
               }
             : undefined;
+        const textBaseRevision = remoteSnapshotTextBaseRevision(snapshot);
         pendingRemoteSnapshots.set(localKey, {
           deviceId: snapshot.deviceId,
           sessionKey: snapshot.sessionKey,
           revision: snapshot.revision,
-          hasTextBaseline: Boolean(snapshot.dirtyText || snapshot.text !== null || snapshot.pendingClear),
+          hasTextBaseline: textBaseRevision !== undefined && textBaseRevision > 0,
+          ...(textBaseRevision !== undefined ? { textBaseRevision } : {}),
           snapshotAt,
           capturedVersion: captureRemoteSnapshotVersion(snapshot),
           updatedAt: Math.max(
@@ -2778,12 +2807,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           consumedHostClearByRevKey.delete(revKey);
         }
       }
-      const snapshotTextBaseRevision =
-        snapshot.dirtyText || snapshot.text !== null
-          ? snapshot.revision
-          : snapshot.pendingClear
-            ? (snapshot.pendingClear.baseRevision ?? snapshot.revision)
-            : 0;
+      const snapshotTextBaseRevision = remoteSnapshotTextBaseRevision(snapshot) ?? 0;
       if (snapshotTextBaseRevision > 0) {
         recoveryBaseRevisionByRevKey.set(
           revKey,
@@ -2799,7 +2823,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           reason: snapshot.pendingClear.reason,
           baseRevision:
             snapshot.pendingClear.baseRevision ??
-            (snapshot.revision > 0 ? snapshot.revision : (lastRevisionByKey.get(revKey) ?? 0)),
+            (snapshot.textBaseRevision !== undefined
+              ? snapshot.textBaseRevision
+              : snapshot.revision > 0
+                ? snapshot.revision
+                : (lastRevisionByKey.get(revKey) ?? 0)),
           clearedAt: snapshot.pendingClear.clearedAt,
           ...(snapshot.pendingClear.gestureAt !== undefined
             ? { gestureAt: snapshot.pendingClear.gestureAt }
@@ -2828,7 +2856,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           richKey: JSON.stringify(snapshot.text ?? null),
           updatedAt: snapshot.updatedAt,
           ...(snapshot.gestureAt !== undefined ? { gestureAt: snapshot.gestureAt } : {}),
-          baseRevision: snapshot.revision,
+          baseRevision: snapshotTextBaseRevision,
           version: ++nextRemoteDraftTextVersion,
         });
       }
@@ -4350,10 +4378,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             pendingSnapshot?.pendingClear,
           );
           const snapshotPendingClear = matchingSnapshot?.snapshotPendingClear;
-          const baseRevisionFromSnapshot =
-            matchingSnapshot && matchingSnapshot.hasTextBaseline && matchingSnapshot.revision > 0
-              ? matchingSnapshot.revision
-              : undefined;
+          const matchingTextBaseRevision = matchingSnapshot
+            ? pendingSnapshotTextBaseRevision(matchingSnapshot)
+            : 0;
+          const baseRevisionFromSnapshot = matchingTextBaseRevision > 0 ? matchingTextBaseRevision : undefined;
           const handoffClear =
             localPendingClear && (!snapshotPendingClear || localPendingClear.clearedAt >= snapshotPendingClear.clearedAt)
               ? {
@@ -4447,7 +4475,22 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         syncedText?.plain === plain &&
         syncedText.richKey === richKey
       ) {
+        if (window.electronAPI?.hostClientMode && remoteSessionDeviceFor(localKey, key) === target.deviceId) {
+          captureLocalComposerDraftStaging(key, textDoc, edit.updatedAt)?.();
+          captureRecoveryRetirement(key, true)?.();
+          const failedImport = failedLocalImports.get(key);
+          if (failedImport) retireFailedLocalImport(key, localKey, failedImport);
+        }
         return;
+      }
+      const existingDirty = dirtyRemoteTextByKey.get(key);
+      if (
+        edit.baseRevision === undefined &&
+        existingDirty?.baseRevision !== undefined &&
+        !syncedText &&
+        existingDirty.baseRevision < (lastRevisionByKey.get(revKey) ?? 0)
+      ) {
+        edit.baseRevision = existingDirty.baseRevision;
       }
       dirtyRemoteTextByKey.set(key, {
         ...edit,
@@ -4528,9 +4571,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       const confirmStaging = captureLocalComposerDraftStaging(key, textDoc, remoteWriteAt);
       const confirmRecovery = captureRecoveryRetirement(
         key,
-        target.kind === 'local' || Boolean(window.electronAPI?.hostClientMode && !plain.trim()),
+        target.kind === 'local' || Boolean(window.electronAPI?.hostClientMode),
       );
-      const failedImport = target.kind === 'local' ? failedLocalImports.get(key) : undefined;
+      const failedImport = failedLocalImports.get(key);
       let res = await invokeMutate(target, {
         op: 'setText',
         sessionKey: target.sessionKey,
@@ -4591,6 +4634,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           if (res.applied) confirmStaging?.();
           if (remoteSessionDeviceFor(localKey, key) === target.deviceId) {
             confirmRecovery?.();
+            if (failedImport) retireFailedLocalImport(key, localKey, failedImport);
           }
           if (res.applied) retireRemoteLegacyDraft(key, localKey, target.deviceId);
         }
@@ -5107,16 +5151,22 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           else if (pendingClearReplay) pendingClearReplay.persistedReplay = persistedReplay;
         } else if (pendingSnapshot) {
           const { deviceId, sessionKey, revision } = pendingSnapshot;
+          const fallbackTextBaseRevision = pendingSnapshotTextBaseRevision(pendingSnapshot);
+          const clearBaseRevision =
+            fallbackTextBaseRevision > 0
+              ? fallbackTextBaseRevision
+              : (pendingSnapshot.snapshotPendingClear?.baseRevision ?? 0);
           const replacement: PersistedRemoteComposerDraftSnapshot = {
             v: 1,
             deviceId,
             sessionKey,
             revision,
+            ...(fallbackTextBaseRevision !== revision ? { textBaseRevision: fallbackTextBaseRevision } : {}),
             updatedAt: pendingClearAt,
             text: null,
             pendingClear: {
               ...pendingClear,
-              baseRevision: revision > 0 ? revision : (pendingSnapshot.snapshotPendingClear?.baseRevision ?? 0),
+              baseRevision: clearBaseRevision,
             },
           };
           if (writePersistedRemoteComposerDraft(key, replacement, true, { replaceSnapshot: pendingSnapshot.capturedVersion })) {
@@ -5158,7 +5208,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         pendingSnapshot?.deviceId === target.deviceId
           ? Math.max(
               0,
-              pendingSnapshot.hasTextBaseline ? pendingSnapshot.revision : 0,
+              pendingSnapshotTextBaseRevision(pendingSnapshot),
               pendingSnapshot.snapshotPendingClear?.baseRevision ?? 0,
             )
           : undefined;

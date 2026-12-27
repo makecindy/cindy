@@ -436,6 +436,7 @@ export interface PersistedRemoteComposerDraftSnapshot {
   updatedAt: number;
   gestureAt?: number;
   revision: number;
+  textBaseRevision?: number;
   dirtyText?: boolean;
   pendingClear?: PersistedRemoteComposerDraftPendingClear;
   pendingRemovedAttachmentIds?: string[];
@@ -446,7 +447,7 @@ export function captureRemoteSnapshotVersion(
 ): PersistedSupersededRemoteSnapshot {
   const clear = snapshot.pendingClear;
   const value = JSON.stringify([
-    snapshot.sessionKey, snapshot.updatedAt, snapshot.gestureAt, snapshot.dirtyText === true,
+    snapshot.sessionKey, snapshot.updatedAt, snapshot.gestureAt, snapshot.textBaseRevision, snapshot.dirtyText === true,
     snapshot.text, clear?.reason, clear?.baseRevision, clear?.clearedAt, clear?.gestureAt,
     snapshot.pendingRemovedAttachmentIds ?? [],
   ]);
@@ -512,6 +513,12 @@ function parseStoredRemoteSnapshot(raw: string): PersistedRemoteComposerDraftSna
       typeof parsed.revision === 'number' && Number.isFinite(parsed.revision) && parsed.revision >= 0
         ? Math.floor(parsed.revision)
         : 0;
+    const textBaseRevision =
+      typeof parsed.textBaseRevision === 'number' &&
+      Number.isFinite(parsed.textBaseRevision) &&
+      parsed.textBaseRevision >= 0
+        ? Math.floor(parsed.textBaseRevision)
+        : undefined;
     const rawClear = parsed.pendingClear;
     const pendingClear: PersistedRemoteComposerDraftPendingClear | undefined =
       rawClear &&
@@ -551,6 +558,7 @@ function parseStoredRemoteSnapshot(raw: string): PersistedRemoteComposerDraftSna
         ? { gestureAt: parsed.gestureAt }
         : {}),
       revision,
+      ...(textBaseRevision !== undefined ? { textBaseRevision } : {}),
       ...(parsed.dirtyText === true ? { dirtyText: true } : {}),
       ...(pendingClear ? { pendingClear } : {}),
       ...(pendingRemovedAttachmentIds && pendingRemovedAttachmentIds.length > 0
@@ -680,6 +688,7 @@ export function removePersistedRemoteComposerDraft(
               ...current,
               ...(!current.dirtyText && current.text ? { text: null } : {}),
             };
+            if (!next.dirtyText && next.text === null && !next.pendingClear) delete next.textBaseRevision;
             if (remainingRemovedIds?.length) next.pendingRemovedAttachmentIds = remainingRemovedIds;
             else delete next.pendingRemovedAttachmentIds;
             store.setItem(key, JSON.stringify(next));
