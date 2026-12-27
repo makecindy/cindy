@@ -16036,11 +16036,11 @@ describe('composerDraftSyncBridge', () => {
       localList.mockResolvedValue({ revision: 0, drafts: [], clearedBySessionKey: {} });
       localMutate.mockRejectedValue(new Error("No handler registered for 'composer-draft:mutate'"));
 
-      let remoteDraft: ComposerDraftRecord | null = null;
+      const remoteState: { draft: ComposerDraftRecord | null } = { draft: null };
       let remoteRev = 0;
       remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
         if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
-          return { sessionKey, draft: remoteDraft, revision: remoteRev };
+          return { sessionKey, draft: remoteState.draft, revision: remoteRev };
         }
         const mutation = args[0] as ComposerDraftMutation;
         if (mutation.op === 'setText' && mutation.sessionKey === sessionKey) {
@@ -16048,7 +16048,7 @@ describe('composerDraftSyncBridge', () => {
             throw new Error('[NOT_CONNECTED] offline');
           }
           remoteRev += 1;
-          remoteDraft = {
+          remoteState.draft = {
             sessionKey,
             text: mutation.text,
             richDoc: mutation.richDoc ?? undefined,
@@ -16056,9 +16056,9 @@ describe('composerDraftSyncBridge', () => {
             revision: remoteRev,
             updatedAt: mutation.updatedAt ?? now,
           };
-          return { applied: true, revision: remoteRev, draft: remoteDraft };
+          return { applied: true, revision: remoteRev, draft: remoteState.draft };
         }
-        return { applied: true, revision: remoteRev, draft: remoteDraft };
+        return { applied: true, revision: remoteRev, draft: remoteState.draft };
       });
 
       const setItem = Storage.prototype.setItem;
@@ -16102,7 +16102,7 @@ describe('composerDraftSyncBridge', () => {
         return;
       }
 
-      expect(remoteDraft?.text).toBe('replacement draft text');
+      expect(remoteState.draft?.text).toBe('replacement draft text');
       expect(readMissingHostDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey)).toEqual([]);
       expect(readPersistedComposerDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey)).toEqual([]);
 
@@ -16118,7 +16118,7 @@ describe('composerDraftSyncBridge', () => {
       restartedRemoteDevice = targetDeviceId;
       restartedBridge.resumeLegacyDrafts();
       await restartedBridge.syncRemoteDraft(targetDeviceId, sessionKey);
-      expect(remoteDraft?.text).toBe('replacement draft text');
+      expect(remoteState.draft?.text).toBe('replacement draft text');
       expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('replacement draft text');
       restartedBridge.resetForTest();
     },
