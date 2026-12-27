@@ -1268,6 +1268,7 @@
       "operation": "Perubahan branch sedang digabungkan. Selesaikan operasi tersebut sebelum beralih",
       "occupied": "{{branch}} sudah dibuka di worktree lain dan tidak dapat dialihkan ke sini",
       "changed": "Branch atau perubahan telah berubah. Periksa direktori sebelum mencoba lagi",
+      "dirtySubmodule": "Tangani perubahan yang belum dikomit di submodul sebelum menyimpan perubahan dan beralih cabang.",
       "undoChanged": "Branch atau perubahan telah berubah. Periksa direktori sebelum mencoba lagi. Urungkan hanya tersedia selama masih di branch tujuan.",
       "restoreChanged": "Branch saat ini telah berubah. Kembali ke branch tempat Anda menyimpan perubahan sebelum memulihkan",
       "conflict": "Perubahan ini bentrok dengan branch tujuan dan tidak dapat dibawa serta. Simpan sementara atau gunakan worktree.",

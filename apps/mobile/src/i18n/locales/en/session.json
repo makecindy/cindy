@@ -1268,6 +1268,7 @@
       "operation": "Branch changes are being combined. Finish that operation before switching",
       "occupied": "{{branch}} is already open in another worktree and cannot be switched to here",
       "changed": "The branch or changes have changed. Check the directory before trying again",
+      "dirtySubmodule": "Resolve uncommitted changes in submodules before stashing and switching branches.",
       "undoChanged": "The branch or changes have changed. Check the directory before trying again. Undo is only available while still on the branch you switched to.",
       "restoreChanged": "The current branch has changed. Return to the branch where you saved these changes before restoring",
       "conflict": "These changes overlap with the target branch and cannot be brought along. Save them first or use worktree.",

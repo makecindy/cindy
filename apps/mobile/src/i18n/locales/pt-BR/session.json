@@ -1284,6 +1284,7 @@
       "operation": "As alterações dos branches estão sendo combinadas. Conclua essa operação antes de alternar",
       "occupied": "{{branch}} já está aberto em outro Worktree e não pode ser usado aqui",
       "changed": "A branch ou as alterações mudaram. Verifique o diretório antes de tentar novamente",
+      "dirtySubmodule": "Resolva as alterações não confirmadas nos submódulos antes de guardar as alterações e mudar de branch.",
       "undoChanged": "A branch ou as alterações mudaram. Verifique o diretório. Só é possível desfazer enquanto estiver na branch de destino.",
       "restoreChanged": "A branch atual mudou. Volte à branch onde salvou essas alterações antes de restaurá-las",
       "conflict": "Estas alterações entram em conflito com a branch de destino. Guarde-as primeiro ou use worktree.",
