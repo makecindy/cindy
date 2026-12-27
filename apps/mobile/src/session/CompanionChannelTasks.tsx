@@ -12,16 +12,8 @@ import { useRemoteCompanionQuery } from './useRemoteCompanionQuery';
 import type { RemoteSession } from './types';
 
 type Result<T> = { result?: { ok: boolean; value?: T } };
-type Connection = {
-  id: string;
-  botId: string;
-  channel: string;
-  service?: string;
-  identity?: { username?: string | null };
-  archivedTaskRows?: Record<string, number>;
-};
+type Connection = { id: string; botId: string; channel: string; service?: string; identity?: { username?: string | null } };
 type Lane = { sessionId: string; name: string | null; chatId: string | null; kind: string };
-type LanesPayload = { connectionId?: string; lanes: Lane[]; archivedSessionIds?: string[] };
 const client = { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: [] };
 function request(op: string, botId?: string, args?: Record<string, unknown>) {
   return [{ client, collectionId: 'teammates', actionId: 'management:settings',
@@ -52,7 +44,6 @@ export function CompanionChannelTasks({ deviceId, deviceName, botId, online, onO
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const [expanded, setExpanded] = useState<string | null>(null);
-  const [settledByConnection, setSettledByConnection] = useState<Record<string, readonly string[]>>({});
   const homeSessions = useRemoteHomeSessions();
   const caps = useRemoteCompanionQuery<Result<{ ops: string[] }>>(deviceId, REMOTE_RESOURCE_INVOKE_CHANNEL, request('caps'), { enabled: online });
   const supported = caps.value?.result?.ok && ['channels.im.list', 'channels.im.listLanes'].every(op => caps.value?.result?.value?.ops?.includes(op));
@@ -62,54 +53,11 @@ export function CompanionChannelTasks({ deviceId, deviceName, botId, online, onO
     [botId, connections.value],
   );
   const expandedConnection = rows.find(row => row.id === expanded) ?? null;
-  const lanes = useRemoteCompanionQuery<Result<LanesPayload>>(deviceId, REMOTE_RESOURCE_INVOKE_CHANNEL, request('channels.im.listLanes', botId, { id: expanded }), { enabled: online && !!supported && !!expandedConnection });
+  const lanes = useRemoteCompanionQuery<Result<{ lanes: Lane[] }>>(deviceId, REMOTE_RESOURCE_INVOKE_CHANNEL, request('channels.im.listLanes', botId, { id: expanded }), { enabled: online && !!supported && !!expandedConnection });
 
   useEffect(() => {
     setExpanded(null);
-    setSettledByConnection({});
   }, [botId, deviceId]);
-
-  useEffect(() => {
-    const activeIds = new Set(rows.map(row => row.id));
-    setSettledByConnection(previous => {
-      const keys = Object.keys(previous);
-      if (keys.every(id => activeIds.has(id))) return previous;
-      const next: Record<string, readonly string[]> = {};
-      for (const id of keys) {
-        if (activeIds.has(id)) next[id] = previous[id];
-      }
-      return next;
-    });
-  }, [rows]);
-
-  const expandedPayload = lanes.value?.result?.ok ? lanes.value.result.value : null;
-  const expandedFailed = lanes.error || lanes.value?.result?.ok === false;
-  const expandedConnectionId = expandedConnection?.id ?? null;
-  useEffect(() => {
-    if (!expandedConnectionId) return;
-    if (expandedPayload) {
-      if (expandedPayload.connectionId && expandedPayload.connectionId !== expandedConnectionId) return;
-      const coveredIds = Array.from(new Set([
-        ...expandedPayload.lanes.map(lane => lane.sessionId),
-        ...(expandedPayload.archivedSessionIds ?? []),
-      ]));
-      setSettledByConnection(previous => {
-        const existing = previous[expandedConnectionId];
-        if (existing && existing.length === coveredIds.length && existing.every((id, index) => id === coveredIds[index])) {
-          return previous;
-        }
-        return { ...previous, [expandedConnectionId]: coveredIds };
-      });
-      return;
-    }
-    if (expandedFailed) {
-      setSettledByConnection(previous => (
-        Object.hasOwn(previous, expandedConnectionId)
-          ? previous
-          : { ...previous, [expandedConnectionId]: [] }
-      ));
-    }
-  }, [expandedConnectionId, expandedFailed, expandedPayload]);
 
   const channelSessionsByPlatform = useMemo(() => {
     const grouped = new Map<string, RemoteSession[]>();
@@ -130,38 +78,17 @@ export function CompanionChannelTasks({ deviceId, deviceName, botId, online, onO
     return grouped;
   }, [botId, deviceId, homeSessions]);
 
-  const connectionsByPlatform = useMemo(() => {
-    const grouped = new Map<string, Connection[]>();
-    for (const row of rows) {
-      const key = row.channel.trim().toLowerCase();
-      const bucket = grouped.get(key);
-      if (bucket) bucket.push(row);
-      else grouped.set(key, [row]);
-    }
-    return grouped;
-  }, [rows]);
+  const connectionPlatforms = useMemo(
+    () => new Set(rows.map(row => row.channel.trim().toLowerCase())),
+    [rows],
+  );
 
-  const standaloneGroups = useMemo(() => {
-    const groups: Array<{ id: string; channel: string; sessions: RemoteSession[] }> = [];
-    for (const [channel, sessions] of channelSessionsByPlatform.entries()) {
-      const platformConnections = connectionsByPlatform.get(channel) ?? [];
-      if (platformConnections.length === 0) {
-        groups.push({ id: `channel:${channel}`, channel, sessions });
-        continue;
-      }
-      if (!platformConnections.every(conn => Object.hasOwn(settledByConnection, conn.id))) continue;
-      const coveredIds = new Set<string>();
-      for (const conn of platformConnections) {
-        for (const id of settledByConnection[conn.id] ?? []) coveredIds.add(id);
-        for (const id of Object.keys(conn.archivedTaskRows ?? {})) coveredIds.add(id);
-      }
-      const remaining = sessions.filter(session => !coveredIds.has(session.id));
-      if (remaining.length > 0) {
-        groups.push({ id: `channel:${channel}`, channel, sessions: remaining });
-      }
-    }
-    return groups;
-  }, [channelSessionsByPlatform, connectionsByPlatform, settledByConnection]);
+  const standaloneGroups = useMemo(
+    () => [...channelSessionsByPlatform.entries()]
+      .filter(([channel]) => !connectionPlatforms.has(channel))
+      .map(([channel, sessions]) => ({ id: `channel:${channel}`, channel, sessions })),
+    [channelSessionsByPlatform, connectionPlatforms],
+  );
 
   const unsupported = caps.error && requiresHostUpgrade(caps.cause) || caps.value?.result?.ok === true && !supported;
   const failed = caps.error || caps.value?.result?.ok === false || connections.error || connections.value?.result?.ok === false;

@@ -139,7 +139,7 @@ it('shows official Feishu channel sessions when no self-hosted connection exists
   expect(open).toHaveBeenCalledWith('official-feishu-1');
 });
 
-it('keeps multi-connection lanes scoped per connection, preserves archived lanes, and renders official sessions once', async () => {
+it('keeps multi-connection lanes scoped per connection while rendering standalone platforms without self-hosted connections', async () => {
   h.connections = [
     { id: 'conn-a', botId: 'bot', channel: 'feishu', identity: { username: 'bot_a' } },
     { id: 'conn-b', botId: 'bot', channel: 'feishu', identity: { username: 'bot_b' } },
@@ -182,73 +182,43 @@ it('keeps multi-connection lanes scoped per connection, preserves archived lanes
       companion: { id: 'bot', role: 'channel', channel: 'feishu' },
     },
     {
-      id: 'official-lane',
-      title: 'Official QA Group',
+      id: 'official-slack',
+      title: 'Slack Release Room',
       status: 'active',
       source: 'bot',
       deviceLinkDeviceId: 'studio',
       updatedAt: '2026-12-27T08:00:00Z',
-      companion: { id: 'bot', role: 'channel', channel: 'feishu' },
+      companion: { id: 'bot', role: 'channel', channel: 'slack' },
     },
   ];
   await render();
   expect([...host.querySelectorAll('button')].map(button => button.textContent)).toEqual([
     'Feishu · bot_a',
     'Feishu · bot_b',
+    'Slack',
   ]);
+  expect(h.requests.some(row => row.request.input.op === 'channels.im.listLanes')).toBe(false);
   await act(async () => host.querySelectorAll('button')[0]!.click());
   expect([...host.querySelectorAll('button')].map(button => button.textContent)).toEqual([
     'Feishu · bot_a',
     'Group A',
     'Feishu · bot_b',
+    'Slack',
   ]);
   await act(async () => host.querySelectorAll('button')[2]!.click());
   expect([...host.querySelectorAll('button')].map(button => button.textContent)).toEqual([
     'Feishu · bot_a',
     'Feishu · bot_b',
     'Group B',
-    'Feishu',
+    'Slack',
   ]);
   await act(async () => host.querySelectorAll('button')[3]!.click());
   expect([...host.querySelectorAll('button')].map(button => button.textContent)).toEqual([
     'Feishu · bot_a',
     'Feishu · bot_b',
-    'Feishu',
-    'Official QA Group',
+    'Slack',
+    'Slack Release Room',
   ]);
   await act(async () => host.querySelectorAll('button')[3]!.click());
-  expect(open).toHaveBeenCalledWith('official-lane');
-});
-
-it('settles an initial failed lane read so independent official sessions still appear', async () => {
-  h.connections = [{ id: 'conn-fail', botId: 'bot', channel: 'feishu', identity: { username: 'bot_fail' } }];
-  h.homeSessions = [
-    {
-      id: 'official-lane',
-      title: 'Official QA Group',
-      status: 'active',
-      source: 'bot',
-      deviceLinkDeviceId: 'studio',
-      updatedAt: '2026-12-27T08:00:00Z',
-      companion: { id: 'bot', role: 'channel', channel: 'feishu' },
-    },
-  ];
-  invoke.mockImplementationOnce(async () => ({ result: { ok: true, value: { ops: ['channels.im.list', 'channels.im.listLanes'] } } }));
-  invoke.mockImplementationOnce(async () => ({ result: { ok: true, value: { connections: h.connections } } }));
-  invoke.mockImplementationOnce(async () => ({ result: { ok: false, value: { lanes: [] } } }));
-  await render();
-  expect([...host.querySelectorAll('button')].map(button => button.textContent)).toEqual(['Feishu · bot_fail']);
-  await act(async () => host.querySelectorAll('button')[0]!.click());
-  expect(host.textContent).toContain(devices.companionProfile.readFailed);
-  expect([...host.querySelectorAll('button')].map(button => button.textContent)).toEqual([
-    'Feishu · bot_fail',
-    devices.resources.retry,
-    'Feishu',
-  ]);
-  await act(async () => host.querySelectorAll('button')[2]!.click());
-  expect([...host.querySelectorAll('button')].map(button => button.textContent)).toEqual([
-    'Feishu · bot_fail',
-    'Feishu',
-    'Official QA Group',
-  ]);
+  expect(open).toHaveBeenCalledWith('official-slack');
 });
