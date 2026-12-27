@@ -3,7 +3,7 @@ import type {
   AgentInputNetworkRecoveryReason,
   AgentInputQueuedMessage,
 } from '../../shared/agentInputQueue.js';
-import { savedRecoveryItem } from './directAttachmentDevices.js';
+import { packRecoveryRecord, readRecoveryAttachmentDevices, savedRecoveryItem, unpackRecoveryRecord, type RecoveryAttachmentDevices } from './directAttachmentDevices.js';
 import { isRestorableQueuedMessage } from '../localDb/agentInputQueueSnapshots.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import { readSavedChildTaskFailureKind, type ChildTaskTerminalFailureKind } from './childTaskFailureReceiptCore.js';
@@ -58,6 +58,7 @@ export interface SavedNetworkRecoveryWait extends NetworkRecoverySnapshot {
   remoteRead?: RemoteRunReadCheckpoint;
   endedRemoteRun?: RemoteRunReadCheckpoint;
   autoResumeStoppedAt?: number;
+  attachmentDevices?: RecoveryAttachmentDevices;
 }
 
 export function createNetworkRecoveryStore(options: {
@@ -121,7 +122,8 @@ export function createNetworkRecoveryStore(options: {
           ) {
             continue;
           }
-          const { batch: rawBatch, childTaskFailureKind: rawFailureKind, undispatchedQueueHead, ...wait } = v;
+          const { batch: rawBatch, childTaskFailureKind: rawFailureKind, undispatchedQueueHead, attachmentDevices: rawDevices, ...wait } = v;
+          const attachmentDevices = readRecoveryAttachmentDevices(rawDevices);
           const batch = v.kind === 'active-turn' ? readRecoveryBatch(rawBatch) : undefined;
           const childTaskFailureKind = readSavedChildTaskFailureKind(rawFailureKind);
           Object.defineProperty(waits, sid, {
@@ -134,6 +136,7 @@ export function createNetworkRecoveryStore(options: {
                 ? { undispatchedQueueHead: true } : {}),
               item: savedRecoveryItem(v.item),
               ...(batch ? { batch } : {}),
+              ...(attachmentDevices ? { attachmentDevices } : {}),
               ...(childTaskFailureKind !== undefined ? { childTaskFailureKind } : {}),
             },
           });
@@ -148,10 +151,10 @@ export function createNetworkRecoveryStore(options: {
     },
     readAll() {
       file.invalidateIfChanged();
-      return Object.values(file.read().waits);
+      return Object.values(file.read().waits).map(unpackRecoveryRecord);
     },
     readAllStrict() {
-      return Object.values(file.readStrict().waits);
+      return Object.values(file.readStrict().waits).map(unpackRecoveryRecord);
     },
     blocksStartupQueueResume(sessionId: string): boolean {
       file.invalidateIfChanged();
@@ -166,7 +169,7 @@ export function createNetworkRecoveryStore(options: {
           return {
             waits: {
               ...current.value.waits,
-              [value.sessionId]: { ...value, item: savedRecoveryItem(value.item) },
+              [value.sessionId]: packRecoveryRecord(value),
             },
           };
         }),
@@ -191,7 +194,7 @@ export function createNetworkRecoveryStore(options: {
           return {
             waits: {
               ...current.value.waits,
-              [value.sessionId]: { ...value, item: savedRecoveryItem(value.item) },
+              [value.sessionId]: packRecoveryRecord(value),
             },
           };
         }, { assertWritable: () => { if (!isCurrent()) throw new Error('network-recovery save is no longer current'); } }),

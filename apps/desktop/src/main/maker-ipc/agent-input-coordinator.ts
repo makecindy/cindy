@@ -103,7 +103,7 @@ import {
 } from '../remote-agent/sendDiagnostics.js';
 import { QUEUED_MESSAGE_PROJECTION, type QueuedMessageProjection } from './queuedMessageProjection.js';
 import { mergeManualQueueContent } from './manualQueueMergeCore.js';
-import { readDirectAttachmentDevices, usedDirectAttachmentDevices, type DirectAttachmentDevices } from './directAttachmentDevices.js';
+import { readDirectAttachmentDevices, type DirectAttachmentDevices } from './directAttachmentDevices.js';
 import { captureQueuedContent, isSameQueuedContent, type QueuedContentRevision } from './queuedContentRevision.js';
 import { QUEUED_TURN_BATCH, QUEUED_TURN_BATCH_ATTEMPT, type QueuedTurnBatchAttempt, QUEUE_BATCH_MAX_ITEMS, QUEUE_BATCH_MAX_CHARS, combineQueuedTurnMessages, queuedTurnBatchSource, sameQueueBatchDispatchOptions, queueBatchTextLength, queuedBatchDeliveryUncertain } from './queuedTurnBatch.js';
 import {
@@ -2221,12 +2221,6 @@ export class AgentInputCoordinator {
     }
     for (const item of staleLegacyItems) {
       this.discardQueuedMessage(sessionId, item);
-    }
-    for (const { clientId, unsentGeneration, directAttachmentDevices } of items) {
-      if (unsentGeneration || !directAttachmentDevices) continue;
-      const waiting = state.pendingQueue.find((entry) => entry.clientId === clientId);
-      const devices = waiting && usedDirectAttachmentDevices(waiting, directAttachmentDevices);
-      if (devices) waiting.directAttachmentDevices = { ...waiting.directAttachmentDevices, ...devices };
     }
     const restoredQueue: AgentInputQueuedMessage[] = [];
     let hasRestoredUnsent = false;

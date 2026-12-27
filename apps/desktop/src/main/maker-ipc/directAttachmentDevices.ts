@@ -54,6 +54,46 @@ export function savedRecoveryItem(item: AgentInputQueuedMessage): AgentInputQueu
   return saved;
 }
 
+export type RecoveryAttachmentDevices = Record<string, DirectAttachmentDevices>;
+
+interface RecoveryRecord {
+  item: AgentInputQueuedMessage;
+  batch?: { source: string; followers: AgentInputQueuedMessage[] };
+  attachmentDevices?: RecoveryAttachmentDevices;
+}
+
+export function readRecoveryAttachmentDevices(value: unknown): RecoveryAttachmentDevices | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const valid = Object.entries(value).filter(([, devices]) => isDirectAttachmentDevices(devices));
+  return valid.length > 0 ? Object.fromEntries(valid) : undefined;
+}
+
+export function packRecoveryRecord<T extends RecoveryRecord>(record: T): T {
+  const { item, batch } = record;
+  const devices = [item, ...(batch?.followers ?? [])].flatMap(member => {
+    const used = usedDirectAttachmentDevices(member, member.directAttachmentDevices);
+    return used ? [[member.clientId, used] as const] : [];
+  });
+  return {
+    ...record,
+    item: savedRecoveryItem(item),
+    ...(batch ? { batch: { ...batch, followers: batch.followers.map(savedRecoveryItem) } } : {}),
+    attachmentDevices: devices.length > 0 ? Object.fromEntries(devices) : undefined,
+  };
+}
+
+export function unpackRecoveryRecord<T extends RecoveryRecord>(record: T): T {
+  const { attachmentDevices, ...rest } = record;
+  if (!attachmentDevices) return record;
+  const restore = (item: AgentInputQueuedMessage): AgentInputQueuedMessage => {
+    const devices = Object.hasOwn(attachmentDevices, item.clientId)
+      ? usedDirectAttachmentDevices(item, attachmentDevices[item.clientId]) : undefined;
+    return devices ? { ...item, directAttachmentDevices: devices } : item;
+  };
+  const { item, batch } = record;
+  return { ...rest, item: restore(item), ...(batch ? { batch: { ...batch, followers: batch.followers.map(restore) } } : {}) } as T;
+}
+
 export function mergeDirectAttachmentDevices(items: readonly DirectAttachmentSource[]): DirectAttachmentDevices | undefined {
   const merged = Object.assign({}, ...items.map(readDirectAttachmentDevices)) as DirectAttachmentDevices;
   return Object.keys(merged).length > 0 ? merged : undefined;

@@ -1,5 +1,5 @@
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
-import { savedRecoveryItem } from './directAttachmentDevices.js';
+import { packRecoveryRecord, readRecoveryAttachmentDevices, savedRecoveryItem, unpackRecoveryRecord, type RecoveryAttachmentDevices } from './directAttachmentDevices.js';
 import { isRestorableQueuedMessage } from '../localDb/agentInputQueueSnapshots.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import { readSavedChildTaskFailureKind, type ChildTaskTerminalFailureKind } from './childTaskFailureReceiptCore.js';
@@ -32,6 +32,7 @@ export interface SavedUsageLimitWait extends UsageLimitRecoverySnapshot {
   accountSwitch?: boolean;
   savedAt: number;
   route: string;
+  attachmentDevices?: RecoveryAttachmentDevices;
 }
 
 export function createUsageLimitRecoveryStore(options: {
@@ -64,11 +65,13 @@ export function createUsageLimitRecoveryStore(options: {
             typeof v.route !== 'string' || !Number.isFinite(v.resumeAt) || v.resumeAt <= 0 ||
             !Number.isFinite(v.savedAt) || !Number.isInteger(v.attempts) || v.attempts < 0 ||
             !isRestorableQueuedMessage(v.item) || v.item.sharedTaskAuthor) continue;
-          const { batch: rawBatch, childTaskFailureKind: rawFailureKind, ...wait } = v;
+          const { batch: rawBatch, childTaskFailureKind: rawFailureKind, attachmentDevices: rawDevices, ...wait } = v;
+          const attachmentDevices = readRecoveryAttachmentDevices(rawDevices);
           const batch = v.kind === 'active-turn' ? readRecoveryBatch(rawBatch) : undefined;
           const childTaskFailureKind = readSavedChildTaskFailureKind(rawFailureKind);
           Object.defineProperty(waits, sid, { enumerable: true, configurable: true, writable: true,
             value: { ...wait, item: savedRecoveryItem(v.item), ...(batch ? { batch } : {}),
+              ...(attachmentDevices ? { attachmentDevices } : {}),
               ...(childTaskFailureKind !== undefined ? { childTaskFailureKind } : {}) } });
         }
       }
@@ -77,8 +80,8 @@ export function createUsageLimitRecoveryStore(options: {
   });
   return {
     async flush() { await Promise.all([...writes]); },
-    readAll() { file.invalidateIfChanged(); return Object.values(file.read().waits); },
-    readAllStrict() { return Object.values(file.readStrict().waits); },
+    readAll() { file.invalidateIfChanged(); return Object.values(file.read().waits).map(unpackRecoveryRecord); },
+    readAllStrict() { return Object.values(file.readStrict().waits).map(unpackRecoveryRecord); },
     blocksStartupQueueResume(sessionId: string): boolean {
       file.invalidateIfChanged();
       return file.isUnreadable() || Object.hasOwn(file.read().waits, sessionId);
@@ -89,9 +92,7 @@ export function createUsageLimitRecoveryStore(options: {
         if (!isCurrent()) return { waits: current.value.waits };
         saved = true;
         return { waits: { ...current.value.waits,
-          [value.sessionId]: { ...value, item: savedRecoveryItem(value.item),
-            ...(value.batch ? { batch: { source: value.batch.source,
-              followers: value.batch.followers.map(member => savedRecoveryItem(member)) } } : {}) },
+          [value.sessionId]: packRecoveryRecord(value),
         } };
       }));
       return saved;

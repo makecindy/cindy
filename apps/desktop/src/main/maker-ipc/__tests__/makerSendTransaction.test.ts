@@ -41,7 +41,7 @@ import type { MessageSourceDevice } from '@cindy/maker-shared/message-source';
 import { createInputEditHarness, createInputEnqueueHarness } from './inputEnqueueHarness.js';
 import { buildAttachmentOssRef } from '../../../shared/attachmentOssRef.js';
 import { createAttachmentNormalizer } from '../normalizeAttachments.js';
-import { savedRecoveryItem } from '../directAttachmentDevices.js';
+import { createNetworkRecoveryStore } from '../networkRecoveryStore.js';
 import { QueuedAttachmentOwnershipRegistry } from '../queuedAttachmentOwnership.js';
 import { ACCEPTED_ATTACHMENT_REPLAY } from '../attachmentReplay.js';
 import { promises as attachmentFs } from 'node:fs';
@@ -4887,21 +4887,29 @@ describe('maker SEND transaction', () => {
         target.onTurnEvent(session.id, 'done');
         await vi.waitFor(() => expect(delivered.length + (target.getProjection(session.id).error ? 1 : 0)).toBe(1));
       };
-      const retry = async (target: AgentInputCoordinator) => {
+      const retry = async (target: AgentInputCoordinator, sends = 1) => {
         busy = false;
         await target.retryLastError(session.id);
-        await vi.waitFor(() => expect(delivered).toHaveLength(1));
+        await vi.waitFor(() => expect(delivered).toHaveLength(sends));
       };
       return {
         sid: session.id, queue, pending, edit, finishTurn, retry, delivered, rows, upload, message, enqueue, ref, ticket,
         copies, relay, relayRef, beforeDownload, discarded,
-        reopen: (ready: Promise<void>, waiting = false) => {
+        savedItem: () => snapshot[0]!,
+        reopen: async (ready: Promise<void>, waiting?: { kind: 'queue-head' | 'active-turn'; item: AgentInputQueuedMessage }) => {
           const saved = snapshot;
+          const store = () => createNetworkRecoveryStore({
+            filePath: () => path.join(root, 'waits.json'), scopeKey: () => 'owner', log: { info() {}, warn() {} },
+          });
+          if (waiting) await store().save({
+            ...waiting, id: 'wait', sessionId: session.id, reason: 'network', error: 'offline', route: 'route',
+            firstFailedAt: 1, expiresAt: 2, savedAt: 1, onlineAttempts: 0,
+          });
           const waitRestored = Promise.withResolvers<void>();
           const reopened = createQueue({ loadQueueSnapshot: async () => {
-            if (waiting) reopened.restoreNetworkRecovery(session.id, {
-              kind: 'queue-head', item: savedRecoveryItem(saved[0]!), error: 'offline',
-            }, reopened.getGeneration(session.id));
+            for (const wait of store().readAll()) {
+              expect(reopened.restoreNetworkRecovery(session.id, wait, reopened.getGeneration(session.id))).not.toBeNull();
+            }
             waitRestored.resolve();
             await ready;
             return saved;
@@ -5019,11 +5027,37 @@ describe('maker SEND transaction', () => {
     it('delivers an edited image that was waiting for the network when the app restarted', async ({ onTestFinished }) => {
       const h = await queuedPhoneImage(onTestFinished);
       await h.edit().updateText(h.sid, 'phone-image', 'Look closer');
-      const reopened = h.reopen(Promise.resolve(), true);
+      const reopened = await h.reopen(Promise.resolve(), { kind: 'queue-head', item: h.savedItem() });
       await reopened.ensureQueueRestored(h.sid);
       expect(reopened.getProjection(h.sid)).toMatchObject({ recovery: { kind: 'queue-head' }, pendingQueue: [{ text: 'Look closer' }] });
       await h.retry(reopened);
       expect(h.delivered).toEqual([{ text: expect.stringContaining('Look closer'), images: [bytes] }]);
+    });
+
+    it('delivers an edited image again when the app restarted before the model answered', async ({ onTestFinished }) => {
+      const h = await queuedPhoneImage(onTestFinished);
+      await h.edit().updateText(h.sid, 'phone-image', 'Look closer');
+      const item = h.savedItem();
+      await h.finishTurn();
+      const reopened = await h.reopen(Promise.resolve(), { kind: 'active-turn', item });
+      await reopened.ensureQueueRestored(h.sid);
+      expect(reopened.getProjection(h.sid)).toMatchObject({ recovery: { kind: 'active-turn' }, pendingQueue: [] });
+      await h.retry(reopened, 2);
+      expect(h.delivered[1]).toEqual({ text: expect.stringContaining('Look closer'), images: [bytes] });
+    });
+
+    it('edits the image of a restored message while the rest of the queue is still loading', async ({ onTestFinished }) => {
+      const h = await queuedPhoneImage(onTestFinished);
+      await h.edit(laptop).updateText(h.sid, 'phone-image', 'Look closer');
+      const loaded = Promise.withResolvers<void>();
+      const reopened = await h.reopen(loaded.promise, { kind: 'queue-head', item: h.savedItem() });
+      const restored = reopened.ensureQueueRestored(h.sid);
+      await reopened.waitRestored;
+      await h.edit(laptop, reopened).updateContent(h.sid, h.message('phone-image', h.ref, 'Look here'));
+      loaded.resolve();
+      await restored;
+      await h.retry(reopened);
+      expect(h.delivered).toEqual([{ text: expect.stringContaining('Look here'), images: [bytes] }]);
     });
 
     describe('while another edit is still fetching the image', () => {
@@ -5108,7 +5142,7 @@ describe('maker SEND transaction', () => {
         const h = await queuedPhoneImage(onTestFinished);
         const loaded = Promise.withResolvers<void>();
         const checked = Promise.withResolvers<void>();
-        const reopened = h.reopen(loaded.promise);
+        const reopened = await h.reopen(loaded.promise);
         const result = h.edit(laptop, reopened, { boundary: () => checked.promise })
           .updateContent(h.sid, h.message('phone-image', h.ref, 'Look closer'))
           .then(() => 'saved' as const, (error: unknown) => error);
@@ -5124,7 +5158,7 @@ describe('maker SEND transaction', () => {
         const h = await queuedPhoneImage(onTestFinished);
         await h.edit(laptop).updateText(h.sid, 'phone-image', 'Look closer');
         const loaded = Promise.withResolvers<void>();
-        const reopened = h.reopen(loaded.promise, true);
+        const reopened = await h.reopen(loaded.promise, { kind: 'queue-head', item: h.savedItem() });
         const result = h.edit(laptop, reopened).updateContent(h.sid, h.message('phone-image', h.ref, 'Look away'))
           .then(() => 'saved' as const, (error: unknown) => error);
         await reopened.waitRestored;

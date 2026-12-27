@@ -2,6 +2,7 @@ import fs, { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { expectSeparateAttachmentDevices } from './recoveryAttachmentDevices.js';
 import { createUsageLimitRecoveryStore, type SavedUsageLimitWait } from '../usageLimitRecoveryStore.js';
 
 const dirs: string[] = [];
@@ -38,15 +39,9 @@ describe('durable quota waiting', () => {
     },
   );
 
-  it('neither saves nor accepts uploading devices', async () => {
+  it('keeps uploading devices apart from the saved inputs and trusts nothing else', async () => {
     const h = fixture();
-    const claimed = { ...h.record.item, directAttachmentDevices: { ticket: 'phone' } };
-    const wait = { ...h.record, item: claimed, batch: { source: 'batch', followers: [claimed] } };
-    const clean = { ...h.record, batch: { source: 'batch', followers: [h.record.item] } };
-    await h.create().save(wait);
-    expect(readFileSync(h.filePath(), 'utf8')).not.toContain('directAttachmentDevices');
-    writeFileSync(h.filePath(), JSON.stringify({ waits: { [wait.sessionId]: wait } }));
-    expect(h.create().readAllStrict()).toEqual([clean]);
+    await expectSeparateAttachmentDevices(h.record, h.create, h.filePath());
   });
 
   it('distinguishes missing and unreadable quota ledgers without overwriting them', async () => {

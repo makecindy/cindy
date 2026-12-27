@@ -36,6 +36,7 @@ import {
   type SavedNetworkRecoveryWait,
 } from '../networkRecoveryStore.js';
 import { PROVIDER_SHARE_UNAVAILABLE_MESSAGE, parseProviderShareAgentDeviceId } from '../../device-link/providerShareGuestCore.js';
+import { expectSeparateAttachmentDevices } from './recoveryAttachmentDevices.js';
 import { AgentInputCoordinator, markManualSchedulerContinuation } from '../agent-input-coordinator.js';
 import { ProviderGroupUsageLimitError } from '../../provider-group/failurePolicy.js';
 import { isStartupResumableBotSession } from '../automaticContinueEligibility.js';
@@ -1145,24 +1146,14 @@ describe('NetworkRecoveryAutoResume', () => {
 });
 
 describe('createNetworkRecoveryStore', () => {
-  it('neither saves nor accepts uploading devices', async () => {
+  it('keeps uploading devices apart from the saved inputs and trusts nothing else', async () => {
     const root = mkdtempSync(join(tmpdir(), 'cindy-net-wait-'));
     dirs.push(root);
     const filePath = () => join(root, 'waits.json');
-    const makeStore = () => createNetworkRecoveryStore({ filePath, scopeKey: () => 'owner', log: { info() {}, warn() {} } });
-    const item = makeQueuedItem('input-1', 'work');
-    const clean: SavedNetworkRecoveryWait = {
+    await expectSeparateAttachmentDevices({
       id: 'wait', sessionId: 'task', reason: 'network', firstFailedAt: 1_000, expiresAt: 2_000, onlineAttempts: 0,
-      savedAt: 1_000, route: 'route', kind: 'active-turn', error: 'offline', item, batch: { source: 'batch', followers: [item] },
-    };
-    const claimed = { ...item, directAttachmentDevices: { ticket: 'phone' } };
-    const wait = { ...clean, item: claimed, batch: { source: 'batch', followers: [claimed] } };
-    await makeStore().save(wait);
-    expect(readFileSync(filePath(), 'utf8')).not.toContain('directAttachmentDevices');
-    expect(await makeStore().saveUnless(wait, () => false)).toBe('saved');
-    expect(readFileSync(filePath(), 'utf8')).not.toContain('directAttachmentDevices');
-    writeFileSync(filePath(), JSON.stringify({ waits: { task: wait } }));
-    expect(makeStore().readAllStrict()).toEqual([clean]);
+      savedAt: 1_000, route: 'route', kind: 'active-turn', error: 'offline', item: makeQueuedItem('input-1', 'work'),
+    }, () => createNetworkRecoveryStore({ filePath, scopeKey: () => 'owner', log: { info() {}, warn() {} } }), filePath());
   });
 
   it('persists, isolates by owner, preserves unreadable files, and claims atomically once', async () => {
