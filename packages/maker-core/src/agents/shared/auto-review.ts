@@ -21,10 +21,13 @@ export type ReviewVerdict = 'auto-approve' | 'prompt' | 'prompt-each-time';
 export const MAX_AUTO_REVIEW_STATIC_TEXT_CHARS = 4_096;
 export const MAX_AUTO_REVIEW_ACTION_TEXT_CHARS = 131_072;
 
+export type LinkedRead = { path?: string; resolvedPath: string };
+
 export type ReviewableAction =
   | {
       kind: 'read';
       path?: string;
+      linkedReads?: readonly LinkedRead[];
       scope?: 'file' | 'tree';
       requireWorkspaceBoundary?: boolean;
     }
@@ -38,6 +41,7 @@ export type ReviewableAction =
   | {
       kind: 'exec';
       command: string;
+      linkedReads?: readonly LinkedRead[];
       cwd?: string;
       cwdUnknown?: boolean;
       destructivePathResolution?: 'host' | 'unavailable';
@@ -53,6 +57,7 @@ export function reviewAction(
   const aliasFirmlinks = (opts?.platform ?? process.platform) === 'darwin';
   switch (action.kind) {
     case 'read':
+      if (action.linkedReads?.length) return 'prompt-each-time';
       if (action.path && isSensitiveCredentialPath(action.path)) return 'prompt-each-time';
       if (action.requireWorkspaceBoundary && action.path
         && !isInsideWorkspace(
@@ -125,6 +130,7 @@ export function reviewAction(
       return 'prompt';
     }
     case 'exec': {
+      if (action.linkedReads?.length) return 'prompt-each-time';
       const cwdUnknown = action.cwdUnknown === true || (action.cwd !== undefined && action.cwd.trim() === '');
       const writableRoots = resolveWritableRoots(workspaceRoots, opts?.writableRoots);
       const shellVerdict = classifyShellCommand(action.command, workspaceRoots, {
@@ -5736,7 +5742,7 @@ function resolveSymlinkAwarePath(rawFullPath: string, platform: NodeJS.Platform)
 
 const MAX_BRACE_EXPANSION_ITEMS = 64;
 
-function expandBraceAlternatives(value: string, budget = MAX_BRACE_EXPANSION_ITEMS): string[] {
+export function expandBraceAlternatives(value: string, budget = MAX_BRACE_EXPANSION_ITEMS): string[] {
   let open = -1;
   let close = -1;
   let depth = 0;

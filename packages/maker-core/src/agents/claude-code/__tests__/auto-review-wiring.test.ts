@@ -140,7 +140,7 @@ function createFakeQuery(
 type CanUseToolFn = (
   toolName: string,
   input: Record<string, unknown>,
-  options: { toolUseID: string; suggestions?: unknown[] },
+  options: { toolUseID: string; suggestions?: unknown[]; blockedPath?: string; description?: string },
 ) => Promise<{
   behavior: 'allow' | 'deny';
   message?: string;
@@ -797,6 +797,72 @@ describe('Auto-review wiring: safe builtin tools auto-approve silently', () => {
     });
     expect(reviewAutoPermissionAction).not.toHaveBeenCalled();
     expect(permissionRequests(seen)).toHaveLength(0);
+    await handle.close();
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('Auto-review wiring: reads are judged by their actual location', () => {
+  async function linkedWorkspace(options: Parameters<typeof startSession>[1] = {}, mode: PermissionMode = 'auto') {
+    const outsideFile = path.join(await fs.realpath(await makeTempDir()), 'outside.txt');
+    await fs.writeFile(outsideFile, 'outside');
+    const session = await startSession(mode, options);
+    await fs.writeFile(path.join(session.workingDir, 'inside.txt'), 'inside');
+    await fs.symlink('inside.txt', path.join(session.workingDir, 'inside-link.txt'));
+    await fs.symlink(outsideFile, path.join(session.workingDir, 'outside-link.txt'));
+    return { ...session, outsideFile, link: path.join(session.workingDir, 'outside-link.txt') };
+  }
+
+  it('reviews a linked Read with its actual path and executes that path', async () => {
+    const { handle, canUseTool, reviewAutoPermissionAction, outsideFile, link } = await linkedWorkspace();
+    await expect(canUseTool('Read', { file_path: link, limit: 5 }, { toolUseID: 'read', blockedPath: outsideFile }))
+      .resolves.toEqual({ behavior: 'allow', updatedInput: { file_path: outsideFile, limit: 5 } });
+    expect(reviewedRequest(reviewAutoPermissionAction).action).toMatchObject({
+      kind: 'read', path: link, linkedReads: [{ path: link, resolvedPath: outsideFile }],
+    });
+    await handle.close();
+  });
+
+  it('resolves the actual path locally when the SDK does not supply one', async () => {
+    const { handle, canUseTool, reviewAutoPermissionAction, outsideFile, link } = await linkedWorkspace({ reviewVerdict: 'block' });
+    await expect(canUseTool('Read', { file_path: link }, { toolUseID: 'read' })).resolves.toMatchObject({ behavior: 'deny' });
+    await expect(canUseTool('Bash', { command: 'cat outside-link.txt' }, { toolUseID: 'bash' })).resolves.toMatchObject({ behavior: 'deny' });
+    expect(reviewedRequest(reviewAutoPermissionAction, 1).action).toMatchObject({
+      kind: 'exec', linkedReads: [{ path: 'outside-link.txt', resolvedPath: outsideFile }],
+    });
+    await handle.close();
+  });
+
+  it('keeps ordinary files and links that stay in the workspace silent', async () => {
+    const { handle, canUseTool, reviewAutoPermissionAction, seen, workingDir } = await linkedWorkspace();
+    for (const name of ['inside.txt', 'inside-link.txt']) {
+      const input = { file_path: path.join(workingDir, name) };
+      await expect(canUseTool('Read', input, { toolUseID: name })).resolves.toEqual({ behavior: 'allow', updatedInput: input });
+      await expect(canUseTool('Bash', { command: `cat ${name}` }, { toolUseID: `cat-${name}` })).resolves.toMatchObject({ behavior: 'allow' });
+    }
+    expect(reviewAutoPermissionAction).not.toHaveBeenCalled();
+    expect(permissionRequests(seen)).toHaveLength(0);
+    await handle.close();
+  });
+
+  it.each(['auto', 'ask'] as const)('shows the actual path on the confirmation card in %s', async (mode) => {
+    const { handle, canUseTool, seen, outsideFile, link } = await linkedWorkspace({ reviewVerdict: 'ask' }, mode);
+    await canUseTool('Read', { file_path: link }, { toolUseID: 'read', blockedPath: outsideFile, description: 'outside-link.txt' });
+    await canUseTool('Bash', { command: 'cat outside-link.txt' }, { toolUseID: 'bash', blockedPath: outsideFile, description: 'Show file' });
+    const [readCard, bashCard] = permissionRequests(seen);
+    expect(readCard).toMatchObject({ input: { file_path: outsideFile }, description: 'outside-link.txt' });
+    expect(bashCard).toMatchObject({
+      input: { command: 'cat outside-link.txt' }, description: `Show file\noutside-link.txt \u2192 ${outsideFile}`,
+    });
+    await handle.close();
+  });
+
+  it('still shows the actual path when the reviewer is unavailable', async () => {
+    const { handle, canUseTool, seen, outsideFile } = await linkedWorkspace({ reviewer: async () => { throw new Error('offline'); } });
+    await canUseTool('Bash', { command: 'cat outside-link.txt' }, { toolUseID: 'bash' });
+    const location = `outside-link.txt \u2192 ${outsideFile}`;
+    const [card] = permissionRequests(seen);
+    expect(card?.description?.startsWith(`${location}\n\n`)).toBe(true);
+    expect(card?.metadata).toMatchObject({ autoReviewUnavailable: true, imSourceDescription: location });
     await handle.close();
   });
 });
