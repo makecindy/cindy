@@ -205,13 +205,15 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
     record.expiresAt > now() && record.deliveries < GROUP_REPLY_FOLLOW_MAX_DELIVERIES;
 
   const reservations = new Set<symbol>();
+  let disposed = false;
+  const current = () => !disposed && deps.current();
 
   function readAll(): GroupReplyFollowRecord[] {
     return deps.load().filter(live);
   }
 
   function write(change: (records: Map<string, GroupReplyFollowRecord>) => void) {
-    if (!deps.current()) throw new Error('STALE_GROUP_REPLY_FOLLOW');
+    if (!current()) throw new Error('STALE_GROUP_REPLY_FOLLOW');
     const records = new Map(readAll().map(record => [keyOf(record), record]));
     change(records);
     deps.save([...records.values()].filter(live));
@@ -265,6 +267,7 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
         afterSeq: seq,
         limit: PAGE_LIMIT,
       });
+      if (!current()) return null;
       const read = readPage(outcome);
       if (!read) return null;
       replies.push(...read.messages.filter(reply => isAnswer(record, reply, thread)));
@@ -287,7 +290,7 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
       messageId: pending.lastMessageId,
       threadRootId: record.questionMessageId,
     });
-    if (result === 'retry') return;
+    if (!current() || result === 'retry') return;
     if (result === 'gone') {
       patch(key, () => null);
       return;
@@ -302,7 +305,7 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
   }
 
   async function scan(key: string) {
-    if (!deps.current()) return;
+    if (!current()) return;
     const record = readAll().find(candidate => keyOf(candidate) === key);
     if (!record) return;
     if (record.pending) {
@@ -310,7 +313,7 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
       return;
     }
     const [thread, main] = await Promise.all([collect(record, true), collect(record, false)]);
-    if (!deps.current() || !thread || !main) return;
+    if (!current() || !thread || !main) return;
     const seen = new Set<string>();
     const replies = [...thread.replies, ...main.replies]
       .filter(reply => !seen.has(reply.id) && seen.add(reply.id))
@@ -356,7 +359,7 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
   return {
     follow,
     reserve(): GroupReplyFollowReservation | string {
-      if (!deps.current()) return '跟进群回复暂不可用。';
+      if (!current()) return '跟进群回复暂不可用。';
       if (readAll().length + reservations.size >= GROUP_REPLY_FOLLOW_MAX_RECORDS) {
         return `当前账号同时跟进的群消息已达上限（${GROUP_REPLY_FOLLOW_MAX_RECORDS} 条），请稍后再试。`;
       }
@@ -372,7 +375,7 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
     },
 
     notifyGroup(groupId: string, messages?: ReadonlyArray<GroupMessageHint>) {
-      if (!deps.current()) return;
+      if (!current()) return;
       for (const record of readAll()) {
         if (record.groupId !== groupId) continue;
         const relevant = !messages || messages.some(hint => !hint
@@ -382,7 +385,7 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
     },
 
     resumeAll() {
-      if (!deps.current()) return;
+      if (!current()) return;
       const records = deps.load();
       if (records.some(record => !live(record))) write(() => undefined);
       for (const record of records.filter(live)) schedule(keyOf(record));
@@ -398,6 +401,7 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
     },
 
     dispose() {
+      disposed = true;
       for (const timer of timers.values()) clearTimeout(timer);
       timers.clear();
       reservations.clear();

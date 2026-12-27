@@ -440,6 +440,24 @@ describe('group reply follow-ups', () => {
     expect(() => second.start({ ...records[0]!, seq: '10' })).toThrow('STALE_GROUP_REPLY_FOLLOW');
   });
 
+  it('refuses new reservations and late reads after disposal', async () => {
+    const h = harness();
+    const gate = Promise.withResolvers<void>();
+    const read = h.reads.getMockImplementation()!;
+    h.reads.mockImplementationOnce(async input => { await gate.promise; return read(input); });
+    h.start();
+    h.groupMessages.push(message('late', 11));
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(h.reads).toHaveBeenCalledTimes(2);
+    h.follows.dispose();
+    gate.resolve();
+    await h.follows.flush();
+    expect(h.deliveries).toHaveLength(0);
+    expect(h.records()[0]).toMatchObject({ deliveries: 0, threadSeq: '10' });
+    expect(h.follows.reserve()).toEqual(expect.any(String));
+    expect(() => h.start()).toThrow('STALE_GROUP_REPLY_FOLLOW');
+  });
+
   it('drops the follow-up when the asking task is gone', async () => {
     const h = harness({ deliver: () => 'gone' });
     h.start();
