@@ -9,10 +9,11 @@ import {
   routeBalanceKey,
   routeBalanceSignature,
   standaloneBalanceKey,
-  useRouteBalances,
+  useRouteBalancesState,
   type RouteBalance,
 } from '@/features/model-groups/relationGraph';
 import { isSourceRouteProviderId, SOURCE_ROUTE_PROVIDER_PREFIX } from '@/features/model-groups/sourceRouteProviders';
+import { usePluginEnginesSettled } from '@/hooks/usePluginEngines';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 
@@ -44,17 +45,22 @@ function MixedBalanceReader({ config, cacheKey, onChange }: {
   cacheKey: string;
   onChange: (balances: ReadonlyMap<string, RouteBalance>) => void;
 }) {
-  const balances = useRouteBalances(config);
+  const { balances, ready } = useRouteBalancesState(config);
+  const enginesSettled = usePluginEnginesSettled();
   const signature = [...balances].map(([key, balance]) => `${key}\u0000${routeBalanceSignature(balance)}`).join('\u0001');
   const latest = useRef(balances);
   latest.current = balances;
   useEffect(() => {
     const current = latest.current;
+    const currentOwner = getDataOwnerGeneration();
     if (current.size > 0) {
-      mixedBalancesCache.set(cacheKey, current, getDataOwnerGeneration());
+      mixedBalancesCache.set(cacheKey, current, currentOwner);
+    } else {
+      if (!ready || !enginesSettled) return;
+      mixedBalancesCache.delete(cacheKey, currentOwner);
     }
     onChange(current);
-  }, [signature, cacheKey, onChange]);
+  }, [signature, cacheKey, ready, enginesSettled, onChange]);
   return null;
 }
 
