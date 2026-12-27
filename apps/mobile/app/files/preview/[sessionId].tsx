@@ -723,16 +723,24 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
     }
   }, [busyLabel, saveOriginalToPhone, showNotice, t]);
 
-  const downloadAndSaveFromLightbox = useCallback(async (item: FileBrowserGridItem) => {
+  const downloadAndSaveFromLightbox = useCallback(async (item: FileBrowserGridItem, signal: AbortSignal) => {
+    if (signal.aborted) return;
     if (exportRunRef.current) throw new Error('FILE_SAVE_FAILED');
     const run = { cancelled: false, abort: new AbortController() };
     exportRunRef.current = run;
+    const cancel = () => {
+      run.cancelled = true;
+      run.abort.abort();
+      if (exportRunRef.current === run) exportRunRef.current = null;
+    };
+    signal.addEventListener('abort', cancel, { once: true });
     try {
       await saveOriginalToPhone(item, undefined, run);
     } catch (error) {
       if (run.cancelled || (error instanceof Error && error.message === 'FILE_SAVE_CANCELLED')) return;
       throw error;
     } finally {
+      signal.removeEventListener('abort', cancel);
       if (exportRunRef.current === run) exportRunRef.current = null;
     }
   }, [saveOriginalToPhone]);
@@ -978,7 +986,7 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
                   images={lightboxImages}
                   initialUrl={lightboxImages[0].url}
                   onShareImage={() => downloadAndShare(current)}
-                  onSaveFile={saveAvailable ? () => downloadAndSaveFromLightbox(current) : undefined}
+                  onSaveFile={saveAvailable ? (_media, _uri, _mime, signal) => downloadAndSaveFromLightbox(current, signal) : undefined}
                   onClose={closePreview}
                 />
               ) : null}

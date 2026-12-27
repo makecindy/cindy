@@ -464,6 +464,34 @@ describe('Android PDF preview', () => {
     expect(state.deletedFiles).toContain('file:///cache/share/img');
   });
 
+  it('cancels a pending image download and allows another lightbox save before the old download settles', async () => {
+    state.params.relPath = 'docs/sample.png';
+    storeCachedListing(state.scope, '/repo', 'docs', [
+      { name: 'sample.png', relPath: state.params.relPath, type: 'file', size: 500, mtimeMs: 1 },
+    ]);
+    state.exportFile.mockResolvedValue('file:///sample.png');
+    const first = new AbortController();
+    state.lightboxSignal = first.signal;
+    let finish!: (uri: string) => void;
+    state.shareTemp.mockImplementationOnce(() => new Promise<string>(resolve => { finish = resolve; }))
+      .mockResolvedValue('file:///cache/share/new/sample.png');
+    state.saveFileAs = vi.fn().mockResolvedValue('saved');
+    await renderFocused(true);
+    const save = () => host.querySelector<HTMLButtonElement>('[data-testid="lightbox.save"]')!.click();
+    await act(async () => { save(); });
+    const downloadSignal = state.shareTemp.mock.calls[0][3] as AbortSignal;
+    expect(downloadSignal.aborted).toBe(false);
+    act(() => first.abort());
+    expect.soft(downloadSignal.aborted).toBe(true);
+
+    state.lightboxSignal = new AbortController().signal;
+    await act(async () => { save(); });
+    expect.soft(state.saveFileAs).toHaveBeenCalledExactlyOnceWith('file:///cache/share/new/sample.png', 'sample.png', 'image/png');
+    await act(async () => { finish('file:///cache/share/old/sample.png'); });
+    expect(state.deletedFiles).toContain('file:///cache/share/old/sample.png');
+    expect(state.saveFileAs).toHaveBeenCalledExactlyOnceWith('file:///cache/share/new/sample.png', 'sample.png', 'image/png');
+  });
+
   it('rejects the lightbox save promise on a real write failure without showing the hidden bottom notice', async () => {
     state.params.relPath = 'docs/sample.png';
     storeCachedListing(state.scope, '/repo', 'docs', [
