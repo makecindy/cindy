@@ -7690,8 +7690,17 @@ export const remoteSessionStore = {
     emit();
   },
 
-  confirmProtectedQuestion(sessionId: string, requestId: string): void {
-    if (!protectedQuestions.get(sessionId)?.some((q) => q.request.requestId === requestId)) return;
+  confirmProtectedQuestion(
+    sessionId: string,
+    requestId: string,
+    accepted?: { deviceId: string; decision: Record<string, unknown> },
+  ): void {
+    const item = protectedQuestions.get(sessionId)?.find((q) => q.request.requestId === requestId);
+    if (!item) return;
+    if (accepted) {
+      if (!this.isInteractionSourceCurrent(sessionId, accepted.deviceId)) return;
+      applyInteractionResolutionToMessages(sessionId, requestId, { item, decision: accepted.decision });
+    }
     this.settleOptimisticInteractionDismiss(sessionId, requestId, { kind: 'confirmed' });
     clearAskUserDraft(requestId);
     this.dismissInteraction(sessionId, requestId);

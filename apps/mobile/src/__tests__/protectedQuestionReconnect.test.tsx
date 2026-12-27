@@ -460,6 +460,34 @@ describe('protected async question reconciliation on reconnect', () => {
     }
   });
 
+  it.each(['accepted', 'rejected', 'no receipt'])('uses the current computer reply over a cached answer (%s)', async result => {
+    remoteSessionStore.setDeviceSessions('desktop-old', 'Previous computer', [session]);
+    remoteSessionStore.enterSessionMessageDetail(SESSION_ID);
+    remoteSessionStore.setMessages(SESSION_ID, [makeAskMessage('answered', { answers: { q1: 'Old answer' } })]);
+    remoteSessionStore.setDeviceSessions('desktop-old', 'Previous computer', []);
+    remoteSessionStore.setDeviceSessions(DEVICE_ID, 'Current computer', [session]);
+    remoteSessionStore.setPendingInteractions(SESSION_ID, [makeAsyncQuestion()], { deviceId: DEVICE_ID });
+    await act(async () => root.render(<Harness />));
+    await typeInto('interaction.ask.textInput', 'New answer');
+    expect(currentAnswer()).toMatchObject({ answers: { q1: 'Old answer' } });
+    expect(readAskUserDraft(REQUEST_ID)?.customInput).toBe('New answer');
+
+    if (result === 'no receipt') makerMocks.resolveInteraction.mockRejectedValueOnce(new Error('lost receipt'));
+    else makerMocks.resolveInteraction.mockResolvedValueOnce({ accepted: result === 'accepted' });
+    makerMocks.aroundMessagesByClientId.mockResolvedValueOnce([
+      makeAskMessage('answered', { answers: { q1: 'Computer answer' } }),
+    ]);
+    await click('interaction.ask.submitButton');
+
+    expect(makerMocks.resolveInteraction).toHaveBeenCalledTimes(1);
+    expect(makerMocks.aroundMessagesByClientId).toHaveBeenCalledTimes(result === 'accepted' ? 0 : 1);
+    expect(remoteSessionStore.getVisiblePendingInteractions(SESSION_ID)).toEqual([]);
+    expect(readAskUserDraft(REQUEST_ID)).toBeNull();
+    expect(currentAnswer()).toMatchObject({
+      status: 'answered', answers: { q1: result === 'accepted' ? 'New answer' : 'Computer answer' },
+    });
+  });
+
   it('does not treat a cached history prefix as a fresh answer', async () => {
     remoteSessionStore.setDeviceSessions(DEVICE_ID, 'Computer', [session]);
     const answer = { type: 'messages' as const, key: 'answer', messages: [

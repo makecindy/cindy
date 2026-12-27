@@ -783,11 +783,9 @@ function InteractionItem({
         await resolveInteractionResilient(maker, sessionId, currentRequestId, decision);
       }
       if (item.retainedDraft) {
-        if (retainedResolvedLocally && !retainedDraftUsedSupplement) {
-          remoteSessionStore.applyOptimisticInteractionResolution(sessionId, currentRequestId, itemSnapshot, decision);
-        }
-        remoteSessionStore.confirmProtectedQuestion(sessionId, currentRequestId);
-        if (!retainedResolvedLocally && retainedPersistedAskRow) {
+        const accepted = retainedResolvedLocally && !retainedDraftUsedSupplement && !retainedPersistedAskRow;
+        remoteSessionStore.confirmProtectedQuestion(sessionId, currentRequestId, accepted ? { deviceId, decision } : undefined);
+        if (retainedPersistedAskRow) {
           if (typeof retainedPersistedAskRow.createdAt === 'string') remoteSessionStore.mergeMessages(sessionId, [retainedPersistedAskRow]);
           findRemoteHistoryView(deviceId, sessionId)?.invalidate();
         }
