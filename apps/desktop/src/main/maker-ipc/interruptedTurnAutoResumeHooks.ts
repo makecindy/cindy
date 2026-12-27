@@ -45,6 +45,7 @@ export interface InterruptedTurnAutoResumeHookPorts<RuntimeSession extends objec
   };
   interruptedTurnAutoResumeGuard: Pick<InterruptedTurnAutoResumeGuard, 'onInterruptedTurn' | 'noteResumeSendFailed' | 'noteSourceSwitched'>;
   rearmScheduledModelPreparation?: (sessionId: string, item: AgentInputQueuedMessage) => void;
+  onScheduledStartupRejected?: (sessionId: string, item: AgentInputQueuedMessage, message: string) => void;
   settlePausedResumeIntoHistory?: boolean;
   autoResumeBookkeeping: Pick<
     AutoResumeBookkeeping,
@@ -108,7 +109,7 @@ export interface InterruptedTurnAutoResumeHookPorts<RuntimeSession extends objec
 export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends object>({
   inputCoordinator, interruptedTurnAutoResumeGuard, autoResumeBookkeeping, resumeQuotaWait, resumeNetworkWait, botFallbackInputs, modelGroupInputs, scheduledQuotaInputs, workerInputs,
   canSwitchAccountNow, observeSleepDecision, sleepGate, isLocalSleepExecution,
-  settlePausedResumeIntoHistory, rearmScheduledModelPreparation,
+  settlePausedResumeIntoHistory, rearmScheduledModelPreparation, onScheduledStartupRejected,
   saveTurnStartedAtForDeferred, beginSchedulerAutoResume, getStableSessionForTurnBoundary,
   pendingContinuationOnlyAutoResumeRebuilds, pendingRuntimeRebuildAutoResumes, closeSessionForRebuild,
   maybeApplySessionRuntimeFallback, pendingSessionRuntimeFallbackRebuilds,
@@ -351,6 +352,13 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
                   resumeQuotaWait?.(sessionId, item, signals);
                 } else if (released && !modelStartupRejection && (fallback.outcome === 'exhausted' || fallback.outcome === 'failed')) {
                   resumeNetworkWait?.(sessionId, item, signals);
+                } else if (
+                  released &&
+                  modelStartupRejection &&
+                  item.origin?.kind === 'scheduler' &&
+                  (fallback.outcome === 'exhausted' || fallback.outcome === 'failed' || fallback.outcome === 'unchanged')
+                ) {
+                  onScheduledStartupRejected?.(sessionId, item, signals.message ?? '');
                 }
                 return;
               }

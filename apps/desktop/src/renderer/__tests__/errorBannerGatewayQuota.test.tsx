@@ -49,10 +49,17 @@ describe('ErrorBanner — Cindy AI 余额不足导流', () => {
     ['custom', 'share:provider'],
     ['xd', undefined],
   ])('shows a final rate limit without a billing action for source %s on %s', (source, agentDeviceId) => {
-    render(createElement(ErrorBanner, { error: rateLimited, providerId: 'xd', errorSourceProviderId: source,
-      agentDeviceId, usageLimitRecovery: { resetAtMs: Date.now() + 60_000 },
-      onRetry: vi.fn(), onViewBalance: vi.fn() }));
+    const props = { error: rateLimited, providerId: 'xd', errorSourceProviderId: source,
+      agentDeviceId, onRetry: vi.fn(), onViewBalance: vi.fn() };
+    const { rerender } = render(createElement(ErrorBanner, props));
     expect(screen.getByText('providerError.RATE_LIMITED')).toBeTruthy();
+    expect(screen.queryByTitle('chat.errorBanner.viewBalanceTitle')).toBeNull();
+    expect(screen.queryByText('budget_exceeded')).toBeNull();
+    const resetAtMs = Date.UTC(2030, 5, 1, 10, 30);
+    const resetAt = new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short' }).format(resetAtMs);
+    rerender(createElement(ErrorBanner, { ...props, usageLimitRecovery: { resetAtMs } }));
+    expect(screen.getByText('settings.auxiliaryModels.http.429 · chat.subscriptionAccountError.poolRetryUntil')).toBeTruthy();
+    expect(translateMock).toHaveBeenCalledWith('chat.subscriptionAccountError.poolRetryUntil', { resetAt });
     expect(screen.queryByTitle('chat.errorBanner.viewBalanceTitle')).toBeNull();
     expect(screen.queryByText('budget_exceeded')).toBeNull();
     fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));

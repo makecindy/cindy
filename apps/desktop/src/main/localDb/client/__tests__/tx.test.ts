@@ -1019,6 +1019,158 @@ describe('db worker tx handlers', () => {
     }, { useInlineWorker });
   });
 
+  it.each([false, true])('sessionImport.execute commit updates workingDir and workspaceKind when recovering a legacy dialogue import (inline=%s)', async (useInlineWorker) => {
+    await withClient(async (client) => {
+      await client.exec('ALTER TABLE sessions ADD COLUMN hidden_at INTEGER');
+      await client.exec(`CREATE TABLE session_imports (
+        session_id TEXT PRIMARY KEY,
+        source TEXT NOT NULL,
+        source_session_id TEXT NOT NULL,
+        source_fingerprint TEXT,
+        source_version TEXT,
+        mode TEXT NOT NULL,
+        status TEXT NOT NULL,
+        issue TEXT,
+        original_cwd TEXT,
+        request_id TEXT,
+        imported_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`);
+      await seedSession(client, 'imp-legacy-dialogue');
+      await seedSession(client, 'imp-project');
+      await seedSession(client, 'imp-visible');
+      await client.exec("UPDATE sessions SET working_dir = NULL, workspace_kind = 'project', hidden_at = 1000 WHERE id = 'imp-legacy-dialogue'");
+      await client.exec("UPDATE sessions SET working_dir = '/repo', workspace_kind = 'project', hidden_at = 1000 WHERE id = 'imp-project'");
+      await client.exec("UPDATE sessions SET working_dir = '/managed/dialogues/keep', workspace_kind = 'dialogue', sdk_session_id = 'live-native-id', hidden_at = NULL WHERE id = 'imp-visible'");
+      await client.exec(`INSERT INTO session_imports (session_id, source, source_session_id, mode, status, original_cwd, request_id, imported_at, updated_at) VALUES
+        ('imp-legacy-dialogue', 'claude', 'legacy-1', 'handoff', 'importing', NULL, 'req-1', 1000, 1000),
+        ('imp-project', 'claude', 'proj-1', 'handoff', 'importing', '/repo', 'req-1', 1000, 1000),
+        ('imp-visible', 'claude', 'vis-1', 'native', 'ready', NULL, 'req-0', 900, 900)`);
+      await expect(client.tx('sessionImport.execute', {
+        action: 'begin',
+        now: 2000,
+        session: {
+          id: 'imp-legacy-dialogue',
+          title: 'Recovered dialogue',
+          workingDir: '/managed/dialogues/imp-legacy-dialogue-abc',
+          workspaceKind: 'dialogue',
+          model: 'default',
+          providerId: null,
+          effort: 'high',
+          permissionMode: 'auto',
+          status: 'active',
+          tokensUsed: 0,
+          userSendAt: 1000,
+          agentKind: 'cc',
+          createdAt: 1000,
+          updatedAt: 1000,
+        },
+        record: {
+          source: 'claude',
+          sourceSessionId: 'legacy-1',
+          fingerprint: '10:1000',
+          version: null,
+          mode: 'handoff',
+          originalCwd: null,
+          requestId: 'req-1',
+        },
+      })).resolves.toEqual({ created: false });
+      await expect(client.tx('sessionImport.execute', {
+        action: 'commit',
+        sessionId: 'imp-legacy-dialogue',
+        now: 2001,
+        status: 'ready',
+        mode: 'handoff',
+        issue: null,
+        unhide: true,
+        sessionPatch: {
+          sdkSessionId: null,
+          workingDir: '/managed/dialogues/imp-legacy-dialogue-abc',
+          workspaceKind: 'dialogue',
+          onlyIfHidden: true,
+        },
+      })).resolves.toEqual({ ok: true });
+      await expect(client.tx('sessionImport.execute', {
+        action: 'commit',
+        sessionId: 'imp-project',
+        now: 2002,
+        status: 'ready',
+        mode: 'handoff',
+        issue: null,
+        unhide: true,
+        sessionPatch: { sdkSessionId: null, onlyIfHidden: true },
+      })).resolves.toEqual({ ok: true });
+      await expect(client.tx('sessionImport.execute', {
+        action: 'commit',
+        sessionId: 'imp-visible',
+        now: 2003,
+        status: 'action',
+        mode: 'handoff',
+        issue: 'missing-dir',
+        unhide: true,
+        sessionPatch: {
+          sdkSessionId: null,
+          workingDir: '/managed/dialogues/clobber',
+          workspaceKind: 'project',
+          onlyIfHidden: true,
+        },
+        marker: {
+          id: 'marker-late-1',
+          clientId: 'import:imp-visible:marker',
+          content: 'late handoff marker',
+          createdAt: 2003,
+        },
+      })).resolves.toEqual({ ok: true });
+      await expect(
+        client.queryOne('SELECT working_dir, workspace_kind, hidden_at FROM sessions WHERE id = ?', ['imp-legacy-dialogue']),
+      ).resolves.toEqual({
+        working_dir: '/managed/dialogues/imp-legacy-dialogue-abc',
+        workspace_kind: 'dialogue',
+        hidden_at: null,
+      });
+      await expect(
+        client.queryOne('SELECT working_dir, workspace_kind, hidden_at FROM sessions WHERE id = ?', ['imp-project']),
+      ).resolves.toEqual({
+        working_dir: '/repo',
+        workspace_kind: 'project',
+        hidden_at: null,
+      });
+      await expect(
+        client.queryOne('SELECT working_dir, workspace_kind, sdk_session_id, hidden_at FROM sessions WHERE id = ?', ['imp-visible']),
+      ).resolves.toEqual({
+        working_dir: '/managed/dialogues/keep',
+        workspace_kind: 'dialogue',
+        sdk_session_id: 'live-native-id',
+        hidden_at: null,
+      });
+      await expect(
+        client.queryOne('SELECT mode, status, issue FROM session_imports WHERE session_id = ?', ['imp-visible']),
+      ).resolves.toEqual({
+        mode: 'native',
+        status: 'ready',
+        issue: null,
+      });
+      await expect(
+        client.queryOne('SELECT COUNT(*) AS count FROM messages WHERE session_id = ?', ['imp-visible']),
+      ).resolves.toEqual({ count: 0 });
+      await expect(client.tx('sessionImport.execute', {
+        action: 'commit',
+        sessionId: 'imp-project',
+        now: 2004,
+        status: 'ready',
+        issue: null,
+        unhide: true,
+        sessionPatch: { workingDir: '/relocated-repo' },
+      })).resolves.toEqual({ ok: true });
+      await expect(
+        client.queryOne('SELECT working_dir, workspace_kind FROM sessions WHERE id = ?', ['imp-project']),
+      ).resolves.toEqual({
+        working_dir: '/relocated-repo',
+        workspace_kind: 'project',
+      });
+    }, { useInlineWorker });
+  });
+
   it.each([false, true])('stages message publication without exposing live history or list changes (inline=%s)', async useInlineWorker => {
     await withClient(async client => {
       await seedSession(client, 's1');

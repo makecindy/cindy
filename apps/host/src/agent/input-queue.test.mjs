@@ -964,6 +964,41 @@ for (const models of [['primary', 'pi-a'], ['primary', 'pi-a', 'pi-b']]) {
   });
 }
 
+for (const outcome of ['exhausted', 'failed']) {
+  test(`scheduled Host settles a Codex model rejection when fallback is ${outcome}`, async t => {
+    t = lifoCleanup(t);
+    const { AgentStartupStoppedError, AppServerResponseError } = await import('@cindy/maker-core');
+    const h = createHarness({
+      readSession: async id => ({ id, status: 'active', agentKind: 'codex',
+        model: 'primary', workingDir: os.tmpdir(), permissionMode: 'ask', planModeEnabled: false }),
+      readModelGroupAutoSwitchMode: async () => 'enabled',
+      maybeApplySessionRuntimeFallback: async () => ({ session: null, outcome }),
+    });
+    t.after(() => h.queue.dispose());
+    const message = 'unexpected status 404 Not Found: {"error":{"code":"model_not_found"}}';
+    let attempts = 0;
+    const failures = [];
+    h.maker.createSession = async () => {
+      attempts++;
+      const rpc = new AppServerResponseError('thread/start', { code: -32000, message });
+      throw new AgentStartupStoppedError(new Error(rpc.message, { cause: rpc }));
+    };
+    const bridge = h.queue.schedulerQueue();
+    const result = await bridge.enqueuePrompt(scheduledInput({
+      onAccepted: () => assert.fail('startup rejection reached acceptance'),
+      onPersistedFailure: (reason, recovering) => failures.push({ reason, recovering }),
+    }));
+    await waitFor(() => failures.length > 0 && !bridge.isPromptTracked('scheduled-task', result.clientId));
+    assert.equal(attempts, 1);
+    assert.equal(failures.length, 1);
+    assert.ok(failures[0].reason.includes(message));
+    assert.equal(failures[0].recovering, false);
+    assert.equal(bridge.isPromptTracked('scheduled-task', result.clientId), false);
+    assert.equal(h.queue.projection('scheduled-task').pendingQueue.length, 0);
+    assert.equal(h.persisted.some(row => row.clientId === result.clientId), false);
+  });
+}
+
 for (const explicitModelRoute of [false, true]) {
   test(`scheduled Host settles a terminal Codex startup rejection (fixed route: ${explicitModelRoute})`, async t => {
     t = lifoCleanup(t);
@@ -1160,6 +1195,57 @@ test('remote task handoff inherits the target Plan intent only for plugin delega
       }),
     });
     assert.equal(h.maker.getSession(id).sendOptions.at(-1).planMode, plugin);
+  }
+});
+
+test('pluginTaskQueue enqueueInput and enqueueAgentInput inherit target Plan mode from the stored session', async t => {
+  const planBySession = new Map([
+    ['task-plan-on', true],
+    ['task-plan-off', false],
+    ['agent-plan-on', true],
+    ['agent-plan-off', false],
+  ]);
+  const persisted = new Map();
+  const h = createHarness({
+    readSession: async id => ({
+      id, status: 'active', agentKind: 'codex', model: 'stored-model',
+      workingDir: '/tmp', providerId: 'xd', permissionMode: 'ask',
+      planModeEnabled: planBySession.get(id) ?? false,
+    }),
+    persistQueueSnapshot: (id, snapshot) => { persisted.set(id, snapshot); return true; },
+    loadQueueSnapshot: id => persisted.get(id) ?? [],
+    getPersistedClientIds: id => {
+      const saved = persisted.get(id);
+      const items = Array.isArray(saved) ? saved : (saved?.items ?? saved?.pendingQueue ?? []);
+      return new Set(items.map(entry => entry.clientId));
+    },
+  });
+  t.after(() => h.queue.dispose());
+  h.queue.bindPluginTaskLifecycle({ onAccepted: async () => {}, onDiscarded() {}, onSettled() {} });
+  const pluginQueue = h.queue.pluginTaskQueue(() => true);
+
+  for (const [id, expected] of [['task-plan-on', true], ['task-plan-off', false]]) {
+    const receipt = await pluginQueue.enqueueInput(id, `plugin-task:${id}`, 'continue task', 'test-plugin', async () => {}, {
+      files: [], contextFiles: [], assertPending() {}, onQueueAcceptanceStarted() {},
+    });
+    assert.deepEqual(receipt, { ok: true });
+    await waitFor(() => h.maker.getSession(id)?.sendOptions.length === 1);
+    assert.equal(h.maker.getSession(id).options.planMode, expected);
+    assert.equal(h.maker.getSession(id).sendOptions.at(-1).planMode, expected);
+  }
+
+  for (const [id, expected] of [['agent-plan-on', true], ['agent-plan-off', false]]) {
+    const receipt = await pluginQueue.enqueueAgentInput(id, {
+      clientId: `plugin-agent:${id}`,
+      text: 'continue agent task',
+      persistedContent: 'continue agent task',
+      sourcePlugin: { pluginId: 'test-plugin' },
+      onQueueAcceptanceStarted() {},
+    }, async () => {});
+    assert.equal(receipt.ok, true);
+    await waitFor(() => h.maker.getSession(id)?.sendOptions.length === 1);
+    assert.equal(h.maker.getSession(id).options.planMode, expected);
+    assert.equal(h.maker.getSession(id).sendOptions.at(-1).planMode, expected);
   }
 });
 

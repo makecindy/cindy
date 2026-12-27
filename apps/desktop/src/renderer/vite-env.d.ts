@@ -399,12 +399,14 @@ type AgentResourceSettingsWire = {
   maxConcurrentCommands: number;
   processPriority: AgentResourceProcessPriority;
   capToolchainThreads: boolean;
+  maxDelegationDepth: number;
   isCustomized: boolean;
   customizedKeys: string[];
   defaults: {
     maxConcurrentCommands: number;
     processPriority: AgentResourceProcessPriority;
     capToolchainThreads: boolean;
+    maxDelegationDepth: number;
   };
 };
 
@@ -3314,6 +3316,7 @@ interface ElectronAPI {
             size: number;
             mtimeMs: number;
             truncated: boolean;
+            notUtf8?: boolean;
             resolvedPath?: string;
           };
         }
@@ -4637,6 +4640,7 @@ interface ElectronAPI {
     reset(): Promise<import('../shared/buddyWorkspaceSettings').BuddyWorkspaceSettingsState>;
   };
   engineRoot: {
+    source(kind: 'claude-code' | 'codex', action: 'get' | 'choose' | 'reset'): Promise<{ path: string; invalid: boolean }>;
     get(): Promise<string>;
     choose(): Promise<string>;
     reset(): Promise<string>;
@@ -4947,6 +4951,7 @@ interface ElectronAPI {
     onChanged(cb: (event: { providerId: string }) => void): () => void;
   };
   deviceLink: {
+    openWebPage(target: import('../shared/remoteWebPage').RemoteWebPageTarget): Promise<{ url: string }>;
     cloudComputerEntry(): Promise<unknown>;
     cloudComputerList(): Promise<import('../shared/cloudComputer').CloudComputerListResult>;
     cloudComputerRestoredModel?(previous: string): Promise<{ deviceId: string | null }>;
@@ -8059,7 +8064,7 @@ interface ElectronAPI {
     /** Agent 资源占用治理(命令并发上限/进程优先级/工具链限核)。 */
     agentResourceSettingsGet: () => Promise<AgentResourceSettingsWire>;
     agentResourceSettingsSet: (
-      key: 'maxConcurrentCommands' | 'processPriority' | 'capToolchainThreads',
+      key: 'maxConcurrentCommands' | 'processPriority' | 'capToolchainThreads' | 'maxDelegationDepth',
       value: number | string | boolean,
     ) => Promise<AgentResourceSettingsWire>;
     agentResourceSettingsReset: () => Promise<AgentResourceSettingsWire>;

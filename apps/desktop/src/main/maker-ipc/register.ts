@@ -386,7 +386,7 @@ import { readSshCodexModelList } from '../remote-ssh/codex-model-list.js';
 import { prepareCodexCustomContextCatalog } from '../maker-host/codex-custom-context-catalog.js';
 import { resolveConnectedDefaultProviderIdForModel } from '../maker-host/provider-route.js';
 import { bindGroupFastPolicy } from '../provider-group/fastPolicyRuntime.js';
-import { resolveConfiguredContextWindow, resolveDesktopHandoffWindow, contextWindowBudgetChangesEffectiveWindow, resolveDesktopModelContextProviderId, resolveSessionContextWindowBounds, readStoredSessionContextWindowBudget, applySessionContextWindowBudgetToCreateOpts } from '../maker-host/model-context-settings.js';
+import { resolveConfiguredContextWindow, resolveDesktopHandoffWindow, contextWindowBudgetChangesEffectiveWindow, resolveDesktopModelContextProviderId, resolveSessionContextWindowBounds, readStoredSessionContextWindowBudget } from '../maker-host/model-context-settings.js';
 import { contextWindowBudgetSettledElsewhere } from '../maker-host/sessionContextBudgetCore.js';
 import { resolveRemoteSessionContextWindowBounds, resolveSessionContextWindowCompactionPercent } from './sessionContextWindowControl.js';
 import { isSessionContextWindowBudgetCustomized, readSessionContextWindowBudget } from '../maker-host/session-context-budget-store.js';
@@ -394,7 +394,7 @@ import { MAX_CONTEXT_WINDOW_BUDGET, MIN_CONTEXT_WINDOW_BUDGET } from '../../shar
 import { getCodexHome } from '../maker-host/auth-adapters.js';
 import { configureCodexCatalogBinary } from '../agent-binaries/codexCatalogVersion.js';
 import { ensureCodexCliLauncher } from '../agent-binaries/codex-cli-launcher.js';
-import { getCachedBinaryStatus, getReadyBinaryPath, onReadyBinaryChanged } from '../agent-binaries/index.js';
+import { getCachedBinaryStatus, onReadyBinaryChanged, resolveCodexCatalogBinary } from '../agent-binaries/index.js';
 import { createAgentBinaryHotReloadHandler } from '../maker-host/agentBinaryHotReload.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { promises as fsp } from 'node:fs';
@@ -1335,6 +1335,7 @@ import {
 } from './backgroundTaskReadsCore.js';
 import { AgentInputCoordinator, type DirectInputRecoveryReceipt, markManualSchedulerContinuation, SESSION_REWIND_INPUT_LOCK_ID } from './agent-input-coordinator.desktop.js';
 import type { AgentInputSendOpts } from './agent-input-coordinator.js';
+import { isFencedStaleTerminalEvent } from './fencedStaleTerminal.js';
 import { applyQueueHold } from './queueHoldHandler.js';
 import { createAutomaticContinueEligibility, createScheduledQuotaDispatchGuard, isQuotaScheduleCurrent, isActiveCompanionFailoverSession, isStartupResumableBotSession } from './automaticContinueEligibility.js';
 import { bindSilentStopContinuationGeneration } from './silentStopContinuationBinding.js';
@@ -1565,6 +1566,7 @@ import {
   createOrcaRemoteWorkerHost,
   createOrcaRemoteWorkerSessionOpener,
   registerOrcaRemoteWorkerHandlers,
+  resolveRemoteDeviceWorkerSelection,
 } from './orcaRemoteWorkerHost.js';
 import { assertLegacyOwnedWorkerMutationAllowed, captureDesktopOwnedWorkerAccount, createOwnedWorkerReceiverHandler } from './orcaRemoteWorkerWorktreeReceiverCore.js';
 import { createScopedDesktopRecycler } from '../worktree/managedRecycle.js';
@@ -1730,7 +1732,7 @@ import {
   type AccountUsageLimit,
 } from '../usage/accountUsageLimit.js';
 import { parseGeminiInputRateLimit } from '@cindy/maker-shared/error-redaction';
-import { UsageLimitAutoResume } from './usageLimitAutoResume.js';
+import { UsageLimitAutoResume, isUsageLimitWaitRowCurrent, usageLimitSavedRoute } from './usageLimitAutoResume.js';
 import { createUsageLimitRecoveryStore, USAGE_LIMIT_WAITS_FILENAME, type SavedUsageLimitWait } from './usageLimitRecoveryStore.js';
 import {
   NETWORK_RECOVERY_MAX_WAIT_MS,
@@ -2468,14 +2470,9 @@ const usageLimitRecoveryStore = createUsageLimitRecoveryStore({
 const savedUsageLimitWaits = new Map<string, { token: number; record: SavedUsageLimitWait }>();
 let usageLimitRecoverySuspended = false;
 
-function usageLimitSavedRoute(row: Awaited<ReturnType<typeof getSessionRowSnapshot>>): string {
-  return JSON.stringify([row?.agentKind, row?.providerId, row?.model, row?.agentDeviceId, row?.remoteHostId]);
-}
-
 async function isSavedUsageLimitWaitValid(record: SavedUsageLimitWait): Promise<boolean> {
   const row = await getSessionRowSnapshot(record.sessionId);
-  if (!row || row.status !== 'active' || (row.clearedAt ?? 0) >= record.savedAt ||
-    (row.userSendAt ?? 0) > record.savedAt || usageLimitSavedRoute(row) !== record.route) return false;
+  if (!isUsageLimitWaitRowCurrent(row, record)) return false;
   const origin = record.item.origin;
   if (origin?.kind === 'scheduler' && !isIndependentSchedulerOrigin(origin)) {
     const [schedule] = await getDbClient().drizzle.select({ status: schedules.status, targetSessionId: schedules.targetSessionId })
@@ -2675,6 +2672,8 @@ const usageLimitAutoResume = new UsageLimitAutoResume({
     agentInputCoordinatorHolder?.armUsageLimitWait(sessionId, token, resumeAt) ?? false,
   isCurrent: (sessionId, token) =>
     !usageLimitRecoverySuspended && (agentInputCoordinatorHolder?.isUsageLimitWaitCurrent(sessionId, token) ?? false),
+  isLiveAcpWaitValid: async (sessionId, guard) =>
+    isUsageLimitWaitRowCurrent(await getSessionRowSnapshot(sessionId), guard),
   saveWait: async (sessionId, token, resumeAt, attempts, groupQuota, accountSwitch) => {
     const scope = activeOwnerScopeKey();
     const snapshot = agentInputCoordinatorHolder?.snapshotUsageLimitRecovery(sessionId, token);
@@ -8278,25 +8277,8 @@ async function handleSilentStopTurnEnd(
   });
 }
 
-function isFencedStaleProductTerminal(event: AgentEvent): boolean {
-  if (event.type === 'done') return true;
-  if (isTerminalTurnErrorEvent(event)) return true;
-  if (event.type !== 'status') return false;
-  const data = event.data as { isRunning?: unknown } | null | undefined;
-  return data?.isRunning === false;
-}
-
 function isFencedStaleSessionTerminal(sessionId: string, event: AgentEvent): boolean {
-  if (isTurnContinuationBoundaryEvent(event) || event.turnScope === 'background') {
-    return false;
-  }
-  return (
-    isFencedStaleProductTerminal(event) &&
-    agentInputCoordinatorHolder?.isFencedStaleTerminal(sessionId, {
-      sessionTurnGeneration: event.sessionTurnGeneration,
-      sessionInstanceId: event.sessionInstanceId,
-    }) === true
-  );
+  return isFencedStaleTerminalEvent(agentInputCoordinatorHolder, sessionId, event);
 }
 
 interface WiredSessionCloseContext {
@@ -9310,7 +9292,7 @@ export function registerTaskWriteRecovery(
 }
 
 export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions): void {
-  configureCodexCatalogBinary(() => getReadyBinaryPath('codex') ?? getCachedBinaryStatus('codex').binaryPath);
+  configureCodexCatalogBinary(resolveCodexCatalogBinary);
   unsubscribeReadyBinaryHotReload?.();
   const handleAgentBinaryHotReload = createAgentBinaryHotReloadHandler({
     ensureCodexCliLauncher,
@@ -9583,6 +9565,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     cancelPendingRemoteStart: (sessionId) => {
       cancelCoveredStartupContinuation(sessionId);
       agentInputCoordinatorHolder?.cancelLiveQuotaRecovery(sessionId);
+      usageLimitAutoResume.noteUserAction(sessionId);
+      agentInputCoordinatorHolder?.cancelUsageLimitWaitIfPresent(sessionId);
       providerGroupService?.noteUserAction(sessionId);
       cancelPendingRemoteStart(sessionId);
     },
@@ -9593,6 +9577,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   }), sessionId => {
     cancelCoveredStartupContinuation(sessionId);
     agentInputCoordinatorHolder?.cancelLiveQuotaRecovery(sessionId);
+    usageLimitAutoResume.noteUserAction(sessionId);
+    agentInputCoordinatorHolder?.cancelUsageLimitWaitIfPresent(sessionId);
     providerGroupService?.noteUserAction(sessionId);
   });
   disposePiPackagesChangedBroadcast?.();
@@ -9686,6 +9672,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     assertTrusted: (event) => assertTrustedAppRendererEvent(event as Parameters<typeof assertTrustedAppRendererEvent>[0]),
     broadcast: (channel, payload) => broadcastToAllWindows(channel, payload),
     notifyRemoteChanged: () => tapWindowBroadcast(PLUGIN_ENGINES_CHANGED_CHANNEL, {}),
+    notifyRemoteBoundByokChanged: () => tapWindowBroadcast(MAKER_PUSH.PROVIDER_CHANGED, {}),
     isDeviceLinkInvoke,
     remoteUse: {
       read: pluginEngineRemoteUse,
@@ -10339,7 +10326,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!provider || provider.source !== 'user') return null;
       const routing = provider.routing[agent];
       if (!routing || routing.disabled) return null;
-      return { baseUrl: routing.upstream, modelsUrl: routing.modelsUrl ?? null,
+      return { baseUrl: routing.upstream, modelsUrl: routing.modelsUrl ?? null, authMethod: provider.auth.method,
         catalogPresetId: routing.catalogPresetId };
     },
     getLedgerCurrency: currentLedgerCurrency,
@@ -12826,7 +12813,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     });
     await assertCurrent?.();
     await ensureRemoteReadyForSessionStart({ createOpts: opts });
-    await applySessionContextWindowBudgetToCreateOpts(target.sessionId, opts, getActiveCatalog());
     await assertCurrent?.();
     assertStartup?.();
     if (isCancelled?.()) return false;
@@ -13576,25 +13562,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             throwIpcError('PRECONDITION_FAILED', error instanceof Error ? error.message : 'Plugin engine unavailable');
           }
         }
-        const views = await readDeviceProviderViews(remoteBackgroundInvoke, request.agentDeviceId!);
-        const routing = deviceWorkerRoutingContext(views, request.agentKind);
-        const models = routing.remoteCodexModels ?? [];
-        const providers = routing.availability[request.agentKind];
-        const model = request.model ?? (request.providerId
-          ? providers.find(provider => provider.id === request.providerId)?.models[0]
-          : models[0]?.id);
-        try {
-          const selected = resolveSessionExecutionSelection({
-            selection: { agentKind: request.agentKind, model, providerId: request.providerId,
-              effort: request.effort, fastMode: request.fastMode },
-            availableAgents: [request.agentKind], availableModels: models, providerRouting: routing,
-            hasCindyAiApiKey: true,
-          });
-          return { ...request, model: selected.model, providerId: selected.providerId ?? undefined,
-            effort: selected.effort, fastMode: selected.fastMode };
-        } catch (error) {
-          throwIpcError('INVALID_PARAMS', error instanceof Error ? error.message : 'Worker model is unavailable');
-        }
+        const selected = await resolveRemoteDeviceWorkerSelection(
+          request,
+          (deviceId, opts) => readDeviceProviderViews(remoteBackgroundInvoke, deviceId, opts),
+        );
+        return { ...request, model: selected.model, providerId: selected.providerId ?? undefined,
+          effort: selected.effort, fastMode: selected.fastMode };
       },
       insertSession: async (row) => {
         await getDbClient().drizzle.insert(sessions).values(row).run();
@@ -14591,6 +14564,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   registerMakerSessionAgentSwitchHandler(makerSessionRegistry, agentSwitchDeps, (event, sessionId) => {
     if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event as Parameters<typeof assertTrustedAppRendererEvent>[0]);
     agentInputCoordinatorHolder?.cancelLiveQuotaRecovery(sessionId);
+    usageLimitAutoResume.noteUserAction(sessionId);
+    agentInputCoordinatorHolder?.cancelUsageLimitWait(sessionId);
     providerGroupService?.noteUserAction(sessionId);
   });
 
@@ -18820,7 +18795,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       settleCompanionOwner();
       const keepLocalProject = context?.keepLocalProject === true;
       if (!context?.skipCloudRetire) {
-        void activeCompanionCloud()?.retire(botId, { keepLocalProject }).catch((error: unknown) => {
+        void activeCompanionCloud()?.retire(botId, {
+          keepLocalProject,
+          ...(context?.expectedActorId ? { expectedActorId: context.expectedActorId } : {}),
+        }).catch((error: unknown) => {
           log.warn('companion cloud retire failed', { error: error instanceof Error ? error.message.slice(0, 80) : 'UNKNOWN' });
         });
       }
@@ -24082,8 +24060,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         lastRouteChange: visibleRouteChange(id, change),
         pendingMutation:
           pendingHarnessRuntimeMutation(agentSwitchPending.get(id), control.generation, agentDeviceId)
-          ?? control.pending
-          ?? userStagedSelectionProjection(agentSwitchPending.get(id), control.generation, agentDeviceId),
+          ?? userStagedSelectionProjection(agentSwitchPending.get(id), control.generation, agentDeviceId)
+          ?? control.pending,
         routeSource: {
           kind: locationKind,
           providerDeviceId: agentDeviceId ?? 'local',
@@ -25561,6 +25539,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     pendingRuntimeRebuildAutoResumes,
     closeSessionForRebuild: (sessionId) => maker.closeSession(sessionId, 'runtime-refresh'),
     rearmScheduledModelPreparation: (sessionId, item) => schedulerQueueBridgeHolder?.rearmModelPreparation(sessionId, item),
+    onScheduledStartupRejected: (sessionId, item, message) => schedulerQueueBridgeHolder?.rejectStartup(sessionId, item, message),
     maybeApplySessionRuntimeFallback, pendingSessionRuntimeFallbackRebuilds,
     providerGroupHeldErrors, providerGroupHeldTerminals, pendingSchedulerAutoResumeRunBySession,
     notifySchedulerAutoResumeFailed, autoResumeAttemptToken, log,
@@ -26813,7 +26792,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     onUsageLimitedTurnError: (sessionId, signals, item, candidateToken, providerGroupOnly) => {
       if (inputCoordinator.isDirectAcpLeadUsageLimitRecovery(sessionId, candidateToken)) {
         const resetAt = readStructuredUsageResetAt(signals);
-        if (resetAt !== null) void usageLimitAutoResume.onTurnError(sessionId, signals, candidateToken, { liveAcpResetAt: resetAt });
+        if (resetAt !== null) {
+          const savedAt = Date.now();
+          void (async () => {
+            const row = await getSessionRowSnapshot(sessionId);
+            if (!row || row.status !== 'active') {
+              inputCoordinator.cancelUsageLimitWait(sessionId, candidateToken);
+              return;
+            }
+            await usageLimitAutoResume.onTurnError(sessionId, signals, candidateToken, {
+              liveAcpResetAt: resetAt,
+              liveAcpGuard: { savedAt, route: usageLimitSavedRoute(row) },
+            });
+          })();
+        }
         return;
       }
       let schedulerPending: SchedulerAutoResumePending | undefined;

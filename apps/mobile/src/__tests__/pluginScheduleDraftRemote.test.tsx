@@ -16,6 +16,7 @@ const h = vi.hoisted(() => ({
   picker: null as any,
   sheet: null as any,
   capabilities: { supportsScheduleAgentDeviceSelection: true } as any,
+  getCapabilities: vi.fn(async (_agentKind?: string) => h.capabilities),
   ownerCurrent: true,
   translate: (key: string): string => key,
   alert: vi.fn(),
@@ -64,7 +65,7 @@ vi.mock("@/device-link/DeviceLinkContext", () => ({
 vi.mock("@/device-link/useDeviceProviders", () => ({
   useDeviceProviders: () => ({ providers: h.providers, ready: true }),
 }));
-const maker = { getCapabilities: async () => h.capabilities };
+const maker = { getCapabilities: (agentKind: string) => h.getCapabilities(agentKind) };
 vi.mock("@/device-link/useMobileMakerTransport", () => ({
   useMobileMakerTransport: () => maker,
 }));
@@ -160,6 +161,8 @@ beforeEach(() => {
   h.pluginEngines = [];
   h.remotePluginEngines = [];
   h.capabilities = { supportsScheduleAgentDeviceSelection: true };
+  h.getCapabilities.mockReset();
+  h.getCapabilities.mockImplementation(async () => h.capabilities);
   h.ownerCurrent = true;
   h.translate = (key) => key;
   h.catalogs = [
@@ -317,6 +320,71 @@ it("lists remote rows when the computer only has remote or shared providers", as
   h.providers = [];
   await renderDraft();
   expect(h.picker.unified.remote.catalogs).toBe(h.catalogs);
+});
+
+it.each([
+  { label: "Codex-only", registered: "codex", expectedCalls: ["claude-code", "codex"], deviceId: "host-codex-only" },
+  { label: "Pi-only", registered: "pi", expectedCalls: ["claude-code", "codex", "pi"], deviceId: "host-pi-only" },
+] as const)("falls back to $registered on a $label host for remote catalogs and notification support", async ({ registered, expectedCalls, deviceId }) => {
+  h.getCapabilities.mockImplementation(async (agentKind?: string) => {
+    if (agentKind !== registered) {
+      throw new Error(`Agent '${agentKind}' is not registered`);
+    }
+    return {
+      supportsScheduleAgentDeviceSelection: true,
+      supportsScheduleDesktopNotification: false,
+    };
+  });
+  await act(async () => {
+    root.render(createElement(PluginScheduleDraft, { intent, deviceId, onClose: () => {} }));
+  });
+  expect(h.getCapabilities.mock.calls.map(([kind]) => kind)).toEqual(expectedCalls);
+  expect(h.picker.unified.remote?.hostDeviceId).toBe(deviceId);
+  await act(async () => {
+    await h.picker.unified.onSelect(configuration, { deviceId: "studio" });
+  });
+  await clickButton("plugins.saveConfiguration");
+  const [, channel, [input]] = h.invoke.mock.calls[0] as unknown as [string, string, [any]];
+  expect(channel).toBe("maker:schedule:create");
+  expect(input).toMatchObject({
+    modelAgentDeviceId: "studio",
+    modelAgentKind: "codex",
+    notify: { desktop: false, feishu: false },
+  });
+});
+
+it("does not fall back to other engines when capability loading fails for a non-unregistered error", async () => {
+  vi.useFakeTimers();
+  h.getCapabilities.mockRejectedValue(
+    Object.assign(new Error("[DEVICE_OFFLINE] offline"), { code: "DEVICE_OFFLINE" }),
+  );
+  try {
+    await act(async () => {
+      root.render(createElement(PluginScheduleDraft, { intent, deviceId: "host-offline", onClose: () => {} }));
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(h.getCapabilities.mock.calls.every(([kind]) => kind === "claude-code")).toBe(true);
+    expect(h.picker.unified.remote).toBeUndefined();
+    await pickModel();
+    await clickButton("plugins.saveConfiguration");
+    expect(h.invoke).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("disables remote catalogs and allows saving after all three builtin engines are unregistered", async () => {
+  h.getCapabilities.mockImplementation(async (agentKind?: string) => {
+    throw new Error(`Agent '${agentKind}' is not registered`);
+  });
+  await act(async () => {
+    root.render(createElement(PluginScheduleDraft, { intent, deviceId: "host-none", onClose: () => {} }));
+  });
+  expect(h.getCapabilities.mock.calls.map(([kind]) => kind)).toEqual(["claude-code", "codex", "pi"]);
+  expect(h.picker.unified.remote).toBeUndefined();
+  await pickModel();
+  await clickButton("plugins.saveConfiguration");
+  expect(h.invoke).toHaveBeenCalledTimes(1);
 });
 
 it("selects local and remote plugin engines and submits acp schedule inputs", async () => {
