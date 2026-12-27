@@ -935,7 +935,6 @@ async function requestDefaultUtilityText(
   const attempts: UtilityTextAttempt[] = [];
   const settle = (result: UtilityTextResult): UtilityTextResult => {
     if (callerCancelled || opts?.signal?.aborted || !requestSnapshotStillCurrent()) return result;
-    // A reply unsuitable as an input suggestion still confirms auxiliary model availability.
     const predictionAnswered = opts?.source === 'prompt-prediction' && attempts.some(attempt => attempt.outputRejected);
     reportAuxiliaryChainOutcome?.(
       result.ok || predictionAnswered
