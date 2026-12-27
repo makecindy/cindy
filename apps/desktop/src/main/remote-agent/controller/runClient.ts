@@ -866,6 +866,15 @@ export function remoteAgentInvoker(
         : await invoke(deviceId, REMOTE_AGENT_CHANNEL, args);
     } catch (error) {
       if (error instanceof Error && error.name === 'AbortError') throw error;
+      // Local archive guards can fail while resolving the provider, before any request is sent.
+      const request = args[0];
+      if (request && typeof request === 'object' && 'op' in request && request.op === 'worker-archive' && error instanceof Error) {
+        if (error.message === '[PRECONDITION_FAILED] Worker account changed'
+          || (error instanceof DeviceLinkError && error.code === 'NOT_CONNECTED' && error.message === 'remote read account changed')) {
+          throw new Error('[REMOTE_AGENT_ACCOUNT_CHANGED] Worker account changed', { cause: error });
+        }
+        if ('code' in error && error.code === 'WORKER_STATE_CHANGED') throw error;
+      }
       throw remoteAgentLinkError(error, deviceId);
     }
     if (result.ok) return result.result;

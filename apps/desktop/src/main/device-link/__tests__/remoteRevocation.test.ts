@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { NativePluginUiState } from '../../mcp-apps/nativeState';
-import { createOrcaRemoteWorkerHost } from '../../maker-ipc/orcaRemoteWorkerHost';
+import { throwIpcError } from '../../utils/ipcValidate';
+import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
+import { createOrcaRemoteWorkerHost, type OrcaRemoteWorkerHostDeps } from '../../maker-ipc/orcaRemoteWorkerHost';
 import { remoteAgentInvoker } from '../../remote-agent/controller/runClient';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
@@ -45,7 +47,7 @@ function setup(daemon: boolean, supportsOutboundPreSendCheck = true) {
     ...deviceLink,
     routeLinkCloseForReopen, primaryPeerRestartObserver: { onLinkClose() {} }, handleProviderMetadataSourcePush() {},
     ensureInvokeLinkReady, invokeWithClosedLinkRecovery, isMemberLinkInvoke, recoverMemberInboundLink, requiresSessionLink,
-    readDeviceLinkSettings: () => settings, activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false,
+    readDeviceLinkSettings: () => settings, activeOwnerScopeKey: vi.fn(() => 'owner'), isAppSessionBoundaryPending: () => false,
     acceptedHandshakeByPeer: new Map(), openLinkCloseEpochs: epochs, revokedByRemote: revoked, openLinkInFlight: new Map(), peerAccessRevision: 0,
     daemonOutboundLinks: new Set(), isDelegatedToLiveDaemon: () => daemon,
     getActiveRemoteDaemonBridge: () => bridge,
@@ -53,7 +55,7 @@ function setup(daemon: boolean, supportsOutboundPreSendCheck = true) {
     client: { openLink: open, invoke, isLinkReady: () => false, needsLinkRecovery: () => false, isOutboundExplicitlyClosed: () => false },
     ensureOnlineForRequest: online, assertNotStandby() {}, assertBackgroundLinkAccepted() {}, responsivenessTracker: null,
     invokeProviderMetadataContinuity: (_id: string, _channel: string, _args: unknown[], run: () => unknown) => run(),
-    resolveRemoteAgentTargetWhenReady: async (id: string) => id, tryPeerInvoke: async () => null,
+    resolveRemoteAgentTargetWhenReady: vi.fn(async (id: string) => id), tryPeerInvoke: async () => null,
     isShareAvailabilityRead: () => false, resolveRemoteInvokeTimeoutMs: () => undefined,
     snapshotSubscriptions: (deviceId: string) => [{ deviceId, topics: ['sessions', 'session:detail'] }],
     sharedTaskTopics: (_id: string, topics: string[]) => topics, replayActiveSubscriptions: vi.fn(), shortDeviceRef: String,
@@ -99,14 +101,27 @@ it.each(['subscribe', 'invoke'])('retires remote status when daemon %s loses the
 
 const denied = { ok: false, error: { code: 'ACCESS_REVOKED', message: 'revoked' } } as const;
 
-it.each(['prepare', 'confirm', 'previous'])('explains locally disabled provider control during Worker archive (%s)', async phase => {
+// Use the desktop's actual provider callbacks, including the guards installed before sending.
+const register = readFileSync(new URL('../../maker-ipc/register.ts', import.meta.url), 'utf8');
+const callbacks = register.slice(register.indexOf('previousProviderReceipt: async'), register.indexOf('closeRuntime: async'));
+const archiveWiring = ts.transpileModule('const providers = {' + callbacks + '};', {
+  compilerOptions: { target: ts.ScriptTarget.ES2022 },
+}).outputText;
+
+async function setupArchive(phase: string) {
   const h = setup(false);
+  const owner = {};
+  const wiring = {
+    remoteAgentInvoker, remoteBackgroundInvoke: h.api.remoteBackgroundInvoke, throwIpcError, isProviderShareAgentDeviceId,
+    getCurrentDbClientSnapshot: vi.fn(() => owner), hasPendingRemoteStart: vi.fn(() => false),
+    maker: { getSession: () => undefined }, describeAgentDevice: () => 'Provider PC', log: { warn: vi.fn() },
+  };
+  const providers: Pick<OrcaRemoteWorkerHostDeps, 'previousProviderReceipt' | 'providerArchive' | 'deviceDisplayName'> =
+    new Function(...Object.keys(wiring), archiveWiring + 'return providers;')(...Object.values(wiring));
   const sessionId = 'worker-1';
   const previous = phase === 'previous';
   const closeRuntime = vi.fn();
   const writeRemoteLead = vi.fn();
-  const providerArchive = async (device: string, id: string, runId?: string) =>
-    remoteAgentInvoker(device, h.api.remoteBackgroundInvoke)([{ op: 'worker-archive', sessionId: id, runId, acceptsArchiveReasons: true }]);
   const host = createOrcaRemoteWorkerHost({
     getCaller: () => ({ controllerDeviceId: 'lead' }),
     readSession: async () => ({
@@ -117,16 +132,40 @@ it.each(['prepare', 'confirm', 'previous'])('explains locally disabled provider 
       },
     }),
     localRuntimeInstanceId: () => null,
-    deviceDisplayName: () => 'Provider PC',
-    providerArchive, previousProviderReceipt: providerArchive,
+    ...providers,
     closeRuntime, writeRemoteLead, openSession: vi.fn(), withSessionLock: (_id, task) => task(), now: Date.now,
   });
   const prepare = { sessionId, prepare: true };
   h.invoke.mockResolvedValue({ ok: true, result: { sessionId, runId: 'run-1', runtimeClosed: true } });
   const request = phase === 'prepare' ? prepare : await host.archive(prepare);
   h.invoke.mockClear();
-  h.settings.disabledControlDeviceIds.push('host');
   const label = previous ? '先前的供应电脑' : '供应电脑';
+  return { h, host, wiring, prepare, request, label, closeRuntime, writeRemoteLead };
+}
+
+it.each([
+  ['prepare', 'snapshot'], ['confirm', 'snapshot'], ['previous', 'snapshot'],
+  ['prepare', 'link'], ['confirm', 'link'], ['previous', 'link'],
+  ['prepare', 'starting'], ['confirm', 'starting'],
+])('explains a local change before sending Worker archive (%s, %s)', async (phase, change) => {
+  const { h, host, wiring, request, label, closeRuntime, writeRemoteLead } = await setupArchive(phase);
+  h.deps.resolveRemoteAgentTargetWhenReady.mockImplementationOnce(async device => {
+    if (change === 'snapshot') wiring.getCurrentDbClientSnapshot.mockReturnValue({});
+    if (change === 'link') h.deps.activeOwnerScopeKey.mockReturnValue('other');
+    if (change === 'starting') wiring.hasPendingRemoteStart.mockReturnValue(true);
+    return device;
+  });
+  await expect(host.archive(request)).rejects.toThrow(change === 'starting'
+    ? '[WORKER_STATE_CHANGED] Worker 正在启动，请稍后重试归档。'
+    : `[UNSUPPORTED_CAPABILITY] Worker 所在电脑的账号已变更，无法向${label}（Provider PC）确认停机，Worker 已保留。请确认两台电脑登录同一账号后重试归档。`);
+  expect(h.invoke).not.toHaveBeenCalled();
+  expect(closeRuntime).not.toHaveBeenCalled();
+  expect(writeRemoteLead).not.toHaveBeenCalled();
+});
+
+it.each(['prepare', 'confirm', 'previous'])('explains locally disabled provider control during Worker archive (%s)', async phase => {
+  const { h, host, request, prepare, label, closeRuntime, writeRemoteLead } = await setupArchive(phase);
+  h.settings.disabledControlDeviceIds.push('host');
   await expect(host.archive(request)).rejects.toThrow(
     `[UNSUPPORTED_CAPABILITY] Worker 所在电脑已关闭对${label}（Provider PC）的控制，Worker 已保留。请在 Worker 所在电脑的「设置 → 远程连接」中重新开启控制后重试归档。`,
   );

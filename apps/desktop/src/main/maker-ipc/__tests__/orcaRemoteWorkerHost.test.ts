@@ -575,7 +575,7 @@ describe('orca remote worker host', () => {
     ['REMOTE_DISABLED', 'current', /^\[UNSUPPORTED_CAPABILITY\] 未获准访问供应电脑（Provider PC）或对方已关闭远程控制，无法确认 Worker 已停止，Worker 已保留。请先检查供应电脑（Provider PC）的远程访问设置后重试归档。$/],
     ['DEVICE_LINK_ACCESS_REVOKED', 'previous', /^\[UNSUPPORTED_CAPABILITY\] 未获准访问先前的供应电脑（Old PC）或对方已关闭远程控制，无法确认 Worker 已停止，Worker 已保留。请先检查先前的供应电脑（Old PC）的远程访问设置后重试归档。$/],
     ['REMOTE_AGENT_ACCESS_DENIED', 'current', /^\[UNSUPPORTED_CAPABILITY\] 未获准访问供应电脑（Provider PC）或对方已关闭远程控制，无法确认 Worker 已停止，Worker 已保留。请先检查供应电脑（Provider PC）的远程访问设置后重试归档。$/],
-    ['REMOTE_AGENT_ACCOUNT_CHANGED', 'current', /^\[UNSUPPORTED_CAPABILITY\] 供应电脑（Provider PC）上的账号已变更，无法确认 Worker 已停止，Worker 已保留。请确认两台电脑登录同一账号后重试归档。$/],
+    ['REMOTE_AGENT_ACCOUNT_CHANGED', 'current', /^\[UNSUPPORTED_CAPABILITY\] Worker 所在电脑的账号已变更，无法向供应电脑（Provider PC）确认停机，Worker 已保留。请确认两台电脑登录同一账号后重试归档。$/],
   ] as const)('reports %s from the %s provider as unauthorized or account changed instead of generic or outdated', async (code, which, expected) => {
     const { host, deps, sessions } = setup();
     await host.open(request);
@@ -587,6 +587,7 @@ describe('orca remote worker host', () => {
       if ((which === 'current' && !payload.runId) || (which === 'previous' && deviceId === 'dev-xdpc')) {
         return { ok: true, result: { sessionId: request.sessionId, runId: 'run-1' } };
       }
+      if (code === 'REMOTE_AGENT_ACCOUNT_CHANGED') throw new Error('[PRECONDITION_FAILED] Worker account changed');
       return {
         ok: false,
         error: code.startsWith('REMOTE_AGENT_')
