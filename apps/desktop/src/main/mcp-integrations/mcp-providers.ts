@@ -1704,7 +1704,9 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             return runRemoteControl(callerSessionId, (remote) =>
               remote.listSessionQueue(target.deviceId, target.sessionId)) as ReturnType<NonNullable<XdtHelperMcpDeps['sessionQueue']>['listSessionQueue']>;
           }
-          return wrap((service, id: string, caller?: string) => service.listSessionQueue(id, caller))(target.sessionId, callerSessionId);
+          return callerSessionId !== undefined
+            ? wrap((service, id: string, caller: string) => service.listSessionQueue(id, caller))(target.sessionId, callerSessionId)
+            : wrap((service, id: string) => service.listSessionQueue(id))(target.sessionId);
         },
         listSessionQueuedCounts: wrap((service, sessionIds: string[]) =>
           service.listSessionQueuedCounts(sessionIds)),
