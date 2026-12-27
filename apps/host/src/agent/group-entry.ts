@@ -264,7 +264,6 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     const self = reader?.self ?? roomHistory?.self;
     let active = self ? followedHistory(self) : undefined;
     if (!active && !ports.profileHeld() && historyStore) {
-      // A cached page can be acknowledged before the first online detail succeeds.
       const person = roomHistory?.sameOwner() && roomHistory.self === self ? roomHistory.person
         : reader && ('projection' in reader ? reader : groupIdentity(reader.me, reader.actors, false));
       if (person && openRoomHistory(person, historyStore)) active = followedHistory(person.self);

@@ -116,7 +116,6 @@ export function chatLocalHistory(endpoint: string, current: () => boolean, onFor
       } catch { }
     },
     saveRead(roomId: string, previous: BotGroupDetail, updated: BotGroupDetail, canCommit: () => boolean): void {
-      // A receipt cannot authorize a pending page from a closed document.
       const queued = pending.get(roomId);
       if (queued ? queued.group !== previous || !queued.canCommit()
         : lastSaved.get(roomId) !== JSON.stringify({ version: 1, group: previous })) return;
