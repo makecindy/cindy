@@ -10,8 +10,9 @@ function checkRebaseNode(node: Stats | Dirent): void {
   if (!node.isFile() && !node.isDirectory() && !node.isSymbolicLink()) throw new Error('Unsafe rebase path');
 }
 
-async function occupiedPath(checkoutPath: string, file: string): Promise<string | null> {
+async function occupiedPath(checkoutPath: string, file: string, contents: string[]): Promise<string | null> {
   let current = '';
+  let link: string | null = null;
   for (const part of file.split('/')) {
     current = current ? `${current}/${part}` : part;
     const location = path.join(checkoutPath, current);
@@ -20,16 +21,21 @@ async function occupiedPath(checkoutPath: string, file: string): Promise<string 
       stat = await lstat(location);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
-      if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+      if (code === 'ENOENT' || code === 'ENOTDIR') return link;
       throw error;
     }
     checkRebaseNode(stat);
     if (current === file && stat.isDirectory()) {
-      for await (const entry of await opendir(location, { recursive: true })) checkRebaseNode(entry);
+      for await (const entry of await opendir(location, { recursive: true })) {
+        checkRebaseNode(entry);
+        if (!entry.isDirectory()) contents.push(path.relative(checkoutPath, path.join(entry.parentPath, entry.name)).split(path.sep).join('/'));
+      }
     }
-    if (current === file || !stat.isDirectory()) return current;
+    if (current === file && stat.isSymbolicLink()) contents.push(current);
+    if (current !== file && stat.isSymbolicLink()) link ??= current;
+    else if (current === file || !stat.isDirectory()) return link ?? current;
   }
-  return null;
+  return link;
 }
 
 export async function isSafeAutomaticRebase(
@@ -49,7 +55,8 @@ export async function isSafeAutomaticRebase(
     const added = split(remoteAdditions);
     if (added.length > MAX_CANDIDATE_PATHS) return false;
     const candidates = [...new Set([...added, ...split(absentLocally)])];
-    const occupied = await Promise.all(candidates.map(file => occupiedPath(checkoutPath, file)));
+    const contents: string[] = [];
+    const occupied = await Promise.all(candidates.map(file => occupiedPath(checkoutPath, file, contents)));
     const existing = [...new Set(occupied.filter((file): file is string => file !== null))];
     if (existing.length > MAX_CANDIDATE_PATHS) return false;
     if (existing.length === 0) return true;
@@ -62,7 +69,10 @@ export async function isSafeAutomaticRebase(
       '-c', 'core.ignorecase=false', 'ls-files', '--others', '-z', '--',
       ...existing.map(file => `:(literal)${file}`),
     );
-    return untracked.length === 0;
+    if (untracked.length > 0) return false;
+    if (contents.length === 0) return true;
+    const tracked = new Set((await git('ls-files', '-z', '--', ...existing.map(file => `:(literal)${file}`))).split('\0'));
+    return contents.every(file => tracked.has(file));
   } catch {
     return false;
   }

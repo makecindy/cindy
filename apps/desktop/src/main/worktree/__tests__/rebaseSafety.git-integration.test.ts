@@ -120,3 +120,82 @@ it.for(['fifo', 'socket'].flatMap(kind =>
     fs.rmSync(cwd, { recursive: true, force: true });
   }
 });
+
+it.for([
+  { name: 'Git metadata without HEAD', entry: '.git/objects/aa/object', safe: false },
+  { name: 'nested Git metadata', entry: 'a/b/.git/config', safe: false },
+  { name: 'a Git pointer file', entry: '.git', safe: false },
+  { name: 'only empty directories', entry: 'a/b/', safe: true },
+  { name: 'only tracked files', entry: 'a/kept.txt', tracked: true, safe: true },
+].flatMap(scenario => [false, true].map(ignored => ({ ...scenario, ignored }))))(
+  'automatic rebase replacing a directory with $name (ignored: $ignored)',
+  async ({ entry, tracked, safe, ignored }) => {
+    const { cwd, git, file, add } = repository();
+    const local = 'target/' + entry;
+    const create = () => fs.mkdirSync(file(entry.endsWith('/') ? local : path.posix.dirname(local)), { recursive: true });
+    try {
+      git('init', '-q', '-b', 'local');
+      add('.gitignore', (ignored ? 'target' : 'unrelated') + '\n');
+      if (tracked) {
+        create();
+        add(local, 'private');
+      }
+      git('commit', '-qm', 'base');
+      git('switch', '-qc', 'upstream');
+      if (tracked) git('rm', '-rq', 'target');
+      add('target', 'upstream');
+      git('commit', '-qm', 'upstream addition');
+      git('switch', '-q', 'local');
+      add('local.txt', 'local change');
+      git('commit', '-qm', 'local change');
+      if (!tracked) {
+        create();
+        if (!entry.endsWith('/')) fs.writeFileSync(file(local), 'private');
+      }
+      const allowed = await isSafeAutomaticRebase(cwd, 'HEAD', 'upstream', async (...args) => git(...args));
+      expect(allowed).toBe(safe);
+      if (allowed) {
+        git('rebase', '--no-autostash', 'upstream');
+        expect(fs.readFileSync(file('target'), 'utf8')).toBe('upstream');
+      } else {
+        expect(fs.readFileSync(file(local), 'utf8')).toBe('private');
+      }
+    } finally {
+      fs.rmSync(cwd, { recursive: true, force: true });
+    }
+  },
+);
+
+it.runIf(process.platform === 'win32').for([
+  { incoming: 'target', metadata: '.git' },
+  { incoming: 'target/nested', metadata: 'nested/.git' },
+])(
+  'automatic rebase keeps Git metadata behind a junction when upstream adds $incoming',
+  async ({ incoming, metadata }) => {
+    const { cwd, git, file, add } = repository();
+    const external = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-rebase-external-'));
+    const kept = path.join(external, metadata, 'objects', 'aa', 'object');
+    try {
+      git('init', '-q', '-b', 'local');
+      add('.gitignore', 'unrelated\n');
+      git('commit', '-qm', 'base');
+      git('switch', '-qc', 'upstream');
+      fs.mkdirSync(path.dirname(file(incoming)), { recursive: true });
+      add(incoming, 'upstream');
+      git('commit', '-qm', 'upstream addition');
+      git('switch', '-q', 'local');
+      add('local.txt', 'local change');
+      git('commit', '-qm', 'local change');
+      fs.mkdirSync(path.dirname(kept), { recursive: true });
+      fs.writeFileSync(kept, 'private');
+      fs.symlinkSync(external, file('target'), 'junction');
+      const allowed = await isSafeAutomaticRebase(cwd, 'HEAD', 'upstream', async (...args) => git(...args));
+      if (allowed) git('rebase', '--no-autostash', 'upstream');
+      expect(fs.existsSync(kept)).toBe(true);
+      expect(allowed).toBe(false);
+    } finally {
+      fs.rmSync(cwd, { recursive: true, force: true });
+      fs.rmSync(external, { recursive: true, force: true });
+    }
+  },
+);
