@@ -7,6 +7,7 @@ import type { ReactNode } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
+import { clearStickySessionOrigin } from '@/features/device-link/stickySessionOrigin';
 import { normalizeWorkingDirForStorage } from '../../../../shared/workingDir';
 import { __testing as ownerTesting, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
@@ -27,11 +28,16 @@ const SESSION = {
   _count: { messages: 1 },
 } as Session;
 
+const sessions = [SESSION];
+let remoteSessions: Session[] = [];
+
 const state = vi.hoisted(() => ({
   running: new Map<string, { isRunning: boolean }>(),
   listeners: new Set<() => void>(),
   confirmThree: vi.fn(),
+  listAliases: vi.fn(async () => []),
   patchLocal: vi.fn(),
+  patchMeta: vi.fn<typeof import('@/lib/sessionService').patchMeta>(),
   sessionsUpdate: vi.fn(),
   toast: { info: vi.fn(() => 'notice'), dismiss: vi.fn(), success: vi.fn(), error: vi.fn(), warning: vi.fn() },
   logWarn: vi.fn(),
@@ -48,11 +54,12 @@ vi.mock('react-i18next', () => ({
 }));
 vi.mock('react-router-dom', () => ({ useNavigate: () => vi.fn() }));
 vi.mock('@/hooks/useCCSessions', () => ({
-  useCCSessions: () => ({ sessions: [SESSION], patchLocal: state.patchLocal }),
+  useCCSessions: () => ({ sessions, patchLocal: state.patchLocal }),
 }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   remoteProjectsStore: { getDeviceName: () => '' },
-  useRemoteProjectSessions: () => [],
+  useRemoteProjectSessions: () => remoteSessions,
+  getSessionDeviceId: (id: string) => remoteSessions.find(s => s.id === id)?.deviceLinkDeviceId ?? undefined,
 }));
 vi.mock('@/hooks/useSessionRunningStatus', () => ({
   useSessionRunningStatus: () => ({ runningSessionIds: new Set<string>() }),
@@ -70,8 +77,8 @@ vi.mock('@/features/device-link/offlineInboxIntentsStore', () => ({
   useOfflineInboxIntent: () => null,
   removeOfflineInboxIntent: vi.fn(),
 }));
-vi.mock('@/hooks/useProjectPickerOptions', () => ({
-  useProjectPickerOptions: () => [{ path: '/Users/me/Existing', name: 'Existing' }],
+vi.mock('@/hooks/useRecentWorkdirs', () => ({
+  useRecentWorkdirs: () => ({ entries: [{ path: '/Users/me/Existing' }] }),
 }));
 vi.mock('@/features/scheduler/lib/scheduleSessionBinding', () => ({
   useSessionBoundSchedules: () => [],
@@ -91,8 +98,9 @@ vi.mock('../lib/sessionBindingAction', () => ({ readBindingActionState: async ()
 vi.mock('@/lib/toast', () => ({ toast: state.toast }));
 vi.mock('@/lib/desktopShortcutCommands', () => ({
   subscribeDesktopShortcutCommand: () => () => {},
+  subscribeForwardedAppShortcut: () => () => {},
 }));
-vi.mock('@/lib/sessionService', () => ({ update: state.sessionsUpdate }));
+vi.mock('@/lib/sessionService', () => ({ patchMeta: state.patchMeta, update: state.sessionsUpdate }));
 vi.mock('@/lib/recentWorkdirsStore', () => ({
   recentWorkdirsStore: { forceRefresh: async () => {} },
 }));
@@ -154,7 +162,19 @@ vi.mock('@/lib/makerChatStore', () => ({
   },
 }));
 
-const { SessionContentHeader } = await import('../SessionContentHeader');
+const { SessionContentHeader, SessionContentHeaderRegistration } = await import('../SessionContentHeader');
+const { FeatureSidebarSlotProvider, useFeatureContentHeader } = await import('../../feature-context');
+
+function Slot() { return <>{useFeatureContentHeader()}</>; }
+
+function showHeader(session: Session) {
+  return (
+    <FeatureSidebarSlotProvider isCollapsed={false}>
+      <SessionContentHeaderRegistration session={session} />
+      <Slot />
+    </FeatureSidebarSlotProvider>
+  );
+}
 
 let folder = '';
 let showOpenDirectory: ReturnType<typeof vi.fn>;
@@ -205,7 +225,7 @@ beforeEach(() => {
     electronAPI: {
       platform: 'linux',
       dialog: { showOpenDirectory },
-      localDb: { projectAliases: { updateInfo } },
+      localDb: { projectAliases: { updateInfo, list: state.listAliases, onChanged: () => () => {} } },
       sidebarSettings: {
         loadSnapshot: vi.fn(() => ({
           ...OWNER,
@@ -221,6 +241,9 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  remoteSessions = [];
+  clearStickySessionOrigin(SESSION.id);
+  state.patchMeta.mockReset();
   vi.useRealTimers();
   clearWritableDirectoryPickerGrantsForTesting();
   ownerTesting.reset();
@@ -290,4 +313,103 @@ it('does not move when the account changes during registration', async () => {
     await Promise.resolve();
   });
   expect(sessionsUpdate).not.toHaveBeenCalled();
+});
+
+it.each(['enter', 'blur'])('keeps a title draft out of the task selected by shortcut on %s', async finish => {
+  const { useAppShortcut } = await vi.importActual<typeof import('@/hooks/useAppShortcut')>('@/hooks/useAppShortcut');
+  const { useState } = await import('react');
+  const switched = vi.fn();
+  function Switcher() {
+    const [session, setSession] = useState(SESSION);
+    useAppShortcut('switch-session-2', () => {
+      switched();
+      setSession({ ...SESSION, id: 'task-2', title: 'Second task' });
+      return true;
+    });
+    return showHeader(session);
+  }
+  render(<Switcher />);
+  await act(async () => {});
+  fireEvent.doubleClick(screen.getByTitle(SESSION.title!));
+  const field = screen.getByRole('textbox');
+  fireEvent.change(field, { target: { value: 'Only belongs to A' } });
+  expect(document.activeElement).toBe(field);
+  fireEvent.keyDown(field, { key: '2', code: 'Digit2', ctrlKey: true });
+  expect(switched).toHaveBeenCalledOnce();
+  const target = screen.queryByRole('textbox') ?? document.body;
+  if (finish === 'enter') fireEvent.keyDown(target, { key: 'Enter' });
+  else fireEvent.blur(target);
+  expect.soft(state.patchLocal).not.toHaveBeenCalledWith('task-2', { title: 'Only belongs to A' });
+  expect(state.patchMeta).not.toHaveBeenCalledWith('task-2', { title: 'Only belongs to A' });
+  expect(screen.getByTitle('Second task')).toBeTruthy();
+});
+
+it.each(['enter', 'blur'])('preserves the title draft on a refresh of the same task and saves on %s', async finish => {
+  const { rerender } = render(showHeader(SESSION));
+  await act(async () => {});
+  fireEvent.doubleClick(screen.getByTitle(SESSION.title!));
+  const field = screen.getByRole('textbox');
+  fireEvent.change(field, { target: { value: 'Updated title' } });
+  rerender(showHeader({ ...SESSION, updatedAt: '2026-01-02T00:00:00Z' }));
+  expect(screen.getByDisplayValue('Updated title')).toBe(field);
+  expect(document.activeElement).toBe(field);
+  expect(state.patchMeta).not.toHaveBeenCalled();
+  if (finish === 'enter') fireEvent.keyDown(field, { key: 'Enter' });
+  else fireEvent.blur(field);
+  expect(state.patchLocal).toHaveBeenCalledExactlyOnceWith(SESSION.id, { title: 'Updated title' });
+  expect(state.patchMeta).toHaveBeenCalledExactlyOnceWith(SESSION.id, { title: 'Updated title' });
+});
+
+it('does not reload project aliases when switching tasks with stable lists', async () => {
+  const view = render(showHeader(SESSION));
+  await act(async () => {});
+  expect(state.listAliases).toHaveBeenCalledOnce();
+  view.rerender(showHeader({ ...SESSION, id: 'task-2', title: 'Second task' }));
+  expect(screen.getByTitle('Second task')).toBeTruthy();
+  view.rerender(showHeader(SESSION));
+  expect(screen.getByTitle(SESSION.title!)).toBeTruthy();
+  expect(state.listAliases).toHaveBeenCalledOnce();
+});
+
+const remote = { ...SESSION, deviceLinkDeviceId: 'device-b', deviceLinkConnectionStatus: 'connected', title: 'Remote task' } as Session;
+
+it('displays and renames the online task when the local task has the same id', async () => {
+  remoteSessions = [remote];
+  const { patchMeta } = await vi.importActual<typeof import('@/lib/sessionService')>('@/lib/sessionService');
+  state.patchMeta.mockImplementationOnce(patchMeta);
+  const invoke = vi.fn(async () => remote);
+  Object.assign(window.electronAPI, { deviceLink: { invoke } });
+  render(showHeader(SESSION));
+  await act(async () => {});
+  const displayed = screen.getByTitle(/^(Task|Remote task)$/);
+  expect.soft(displayed.title).toBe(remote.title);
+  fireEvent.doubleClick(displayed);
+  const input = screen.getByRole('textbox');
+  fireEvent.change(input, { target: { value: 'Renamed remote' } });
+  fireEvent.keyDown(input, { key: 'Enter' });
+  expect(invoke).toHaveBeenCalledExactlyOnceWith('device-b', 'local-db:sessions:patch-meta', [
+    SESSION.id, { title: 'Renamed remote' }, { titleRepeatsInput: false },
+  ]);
+});
+
+it('discards the title draft when device ownership changes for the same id', async () => {
+  const view = render(showHeader(SESSION));
+  await act(async () => {});
+  fireEvent.doubleClick(screen.getByTitle(SESSION.title!));
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Local draft' } });
+  remoteSessions = [remote];
+  view.rerender(showHeader({ ...SESSION }));
+  fireEvent.keyDown(screen.queryByRole('textbox') ?? document.body, { key: 'Enter' });
+  expect(state.patchLocal).not.toHaveBeenCalled();
+  expect(state.patchMeta).not.toHaveBeenCalled();
+  fireEvent.doubleClick(screen.getByTitle(remote.title!));
+  expect(screen.getByDisplayValue('Remote task')).toBeTruthy();
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Remote draft' } });
+  remoteSessions = [];
+  view.rerender(showHeader({ ...SESSION }));
+  fireEvent.blur(screen.queryByRole('textbox') ?? document.body);
+  expect(screen.queryByRole('textbox')).toBeNull();
+  expect(screen.getByTitle(SESSION.title!)).toBeTruthy();
+  expect(state.patchLocal).not.toHaveBeenCalled();
+  expect(state.patchMeta).not.toHaveBeenCalled();
 });
