@@ -1087,6 +1087,7 @@ function createChatServer(
       if (operation && operation.pendingSelfLeaveRoom === room) operation.selfLeaveRoom = room;
     }
     const body = data === undefined ? undefined : JSON.stringify(data);
+    let replayedAfterRefresh = false;
     return performChatHttpRequest({ url, method, headers, body }).then(async res => {
       if (!current() && !guard?.acceptResponse?.()) throw new Error('OWNER_CHANGED');
       checkRoomAccess(false, room);
@@ -1105,6 +1106,7 @@ function createChatServer(
       if (status === 401 && !retried && CHAT_REFRESHABLE_ERROR_CODES.has(code)) {
         checkRoomAccess(write, room);
         if (await refreshRejectedToken(token, !!gate) && current()) {
+          replayedAfterRefresh = true;
           return request<T>(route, method, data, actorId, true, successStatus, gate, transportRetried, guard);
         }
       }
@@ -1112,6 +1114,7 @@ function createChatServer(
       if (successStatus && status !== successStatus) throw new Error('CHAT_RESPONSE_INVALID');
       return value as T;
     }).catch(error => {
+      if (replayedAfterRefresh) throw error;
       if (method === 'GET' && !transportRetried && current() && isTransientGetTransportReset(error)) {
         return request<T>(route, method, data, actorId, retried, successStatus, gate, true, guard);
       }
