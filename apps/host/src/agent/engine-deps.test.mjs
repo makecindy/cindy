@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { configureHostOwner } from './claude-auth.mjs';
+import { companionConnectionsProvider, resolveCompanionRuntimeEnvironment } from './companion-connections.ts';
 import { createHostMcpRuntime } from './mcp-runtime.ts';
 import { createHostAgentGraph } from './runtime.ts';
 import { getDesktopClaudeReadOnlyAllowedTools } from '../../../desktop/src/main/maker-host/mcp-tool-approval-policy.ts';
@@ -68,6 +69,34 @@ test('Claude gets the desktop read-only allowed tools', { timeout: TEST_TIMEOUT_
   const graph = buildGraph(t, 'engine-deps-allowed');
   assert.deepEqual(graph.agent.deps.claudeAllowedTools, getDesktopClaudeReadOnlyAllowedTools());
   assert.ok(graph.agent.deps.claudeAllowedTools.length > 0);
+});
+
+test('every engine gets the companion environment and connections, and asks before each of their calls', { timeout: TEST_TIMEOUT_MS }, t => {
+  t = lifoCleanup(t);
+  const graph = buildGraph(t, 'engine-deps-companion', {
+    mcpProviders: [companionConnectionsProvider], resolveSessionEnvironment: resolveCompanionRuntimeEnvironment,
+  });
+  for (const { deps } of [graph.agent, graph.codex, graph.pi]) {
+    assert.equal(deps.resolveSessionEnvironment, resolveCompanionRuntimeEnvironment);
+    assert.ok(deps.mcpProviders.includes(companionConnectionsProvider));
+    for (const toolName of ['run_command', 'import_setup', 'c_0123456789ab_lookup_01234567'])
+      assert.equal(deps.getMcpToolApprovalPolicy({ serverName: companionConnectionsProvider.name, toolName, toolParams: {} }), 'prompt-each-time');
+  }
+});
+
+test('building the engines does not wait for the login shell PATH, starting any of them does', { timeout: TEST_TIMEOUT_MS }, async t => {
+  t = lifoCleanup(t);
+  let ready;
+  const graph = buildGraph(t, 'engine-deps-service-path', { servicePath: new Promise(resolve => { ready = resolve; }) });
+  let answered = 0;
+  const states = [graph.agent, graph.codex, graph.pi].map(({ deps }) =>
+    deps.auth.getState({ credentialMode: 'gateway-key' }).finally(() => { answered += 1; }));
+  const plain = buildGraph(t, 'engine-deps-service-path');
+  await Promise.all([plain.agent, plain.codex, plain.pi].map(({ deps }) => deps.auth.getState({ credentialMode: 'gateway-key' })));
+  assert.equal(answered, 0);
+  ready();
+  await Promise.all(states);
+  assert.equal(answered, 3);
 });
 
 test('Host Pi preserves explicit proxy settings and uses Host system routing for HTTPS tunnels', { timeout: TEST_TIMEOUT_MS }, async t => {
