@@ -8,6 +8,7 @@ import { EventEmitter } from "node:events";
 import test from "node:test";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import { load } from "js-yaml";
 import manifest, {
   desktopUnitWorkerCount,
   desktopUnitPool,
@@ -178,11 +179,26 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 		["apps/desktop/native/sqlite-vec/linux-x64/vec0.so", true],
 		["packages/maker-shared/src/bot-memory.ts", true],
 		["pnpm-lock.yaml", true],
+		["apps/desktop/scripts/forge-cli.mjs", true],
+		["apps/desktop/scripts/build-remote-bundles.mjs", true],
+		["apps/desktop/scripts/remote-bundle-inputs.mjs", true],
+		["apps/desktop/scripts/ensure-android-platform-tools.mjs", true],
+		["apps/desktop/scripts/ci/forge-ci-vite.ts", true],
+		["apps/desktop/scripts/ci/forge-ci-vite.test.mjs", false],
+		["apps/desktop/scripts/mcp-apps-mock.mjs", false],
 		["apps/desktop/scripts/ui-page/registry.mjs", false],
 		["packages/maker-shared/src/__tests__/bot-memory.test.ts", false],
 		["apps/mobile/src/plugins/pluginOauthCrypto.ts", false],
 		["scripts/__tests__/test-workspaces.test.mjs", false],
 	]) assert.equal(classifyCiChanges([file]).desktop_startup, expected, file);
+
+	const startupWorkflow = load(fs.readFileSync(
+		new URL("../../.github/workflows/packaged-desktop-startup.yml", import.meta.url), "utf8",
+	));
+	for (const pattern of startupWorkflow.on.pull_request.paths.filter((entry) => entry.startsWith("apps/"))) {
+		const file = pattern.replace("**", "lib.mjs").replace("*", "");
+		assert.equal(classifyCiChanges([file]).desktop_startup, true, pattern);
+	}
 
 	const desktopMainTest = classifyCiChanges(["apps/desktop/src/main/__tests__/agentToolPath.test.ts"]);
 	assert.equal(desktopMainTest.desktop_unit_mode, "targeted");

@@ -19,6 +19,9 @@ on:
       - apps/desktop/vite*.ts
       - apps/desktop/scripts/build-remote-bundles.mjs
       - apps/desktop/scripts/ci/**
+      - apps/desktop/scripts/ensure-android-platform-tools.mjs
+      - apps/desktop/scripts/forge-cli.mjs
+      - apps/desktop/scripts/remote-bundle-inputs.mjs
       - apps/desktop/scripts/smoke-packaged.mjs
       - apps/desktop/scripts/startup-packaged.mts
   workflow_dispatch:
@@ -75,8 +78,10 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # NODE_ENV 与正式打包一致；缺少它会漏掉发版包的 Electron fuses，macOS 也不会串行构建而耗尽内存。
       - name: Package Desktop
         env:
+          NODE_ENV: production
           NODE_OPTIONS: ${{ runner.os == 'macOS' && '--max-old-space-size=8192' || '--max-old-space-size=12288' }}
           CINDY_FORGE_CI_ARTIFACT: '1'
         run: pnpm --filter desktop package

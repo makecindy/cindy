@@ -89,13 +89,15 @@ test('三个平台的打包启动检查缺少、失败、取消或跳过任何�
 });
 
 test('发版候选要求的启动检查与工作流实际产生的任务一致', async () => {
-  const read = name => readFile(new URL(`../../.github/workflows/${name}`, import.meta.url), 'utf8');
+  const read = async name =>
+    (await readFile(new URL(`../../.github/workflows/${name}`, import.meta.url), 'utf8')).replaceAll('\r\n', '\n');
   const [codeql, startup] = await Promise.all([read('codeql.yml'), read('packaged-desktop-startup.yml')]);
   const caller = codeql.slice(codeql.indexOf('\n  startup:'));
   assert.match(caller, /\n    name: Packaged Desktop startup\n/);
   assert.match(caller, /uses: \.\/\.github\/workflows\/packaged-desktop-startup\.yml/);
   assert.deepEqual(JSON.parse(caller.match(/targets: '(.+)'/)[1]), startupTargets);
   assert.match(startup, /\n    name: Startup \(\$\{\{ matrix\.os \}\}\)\n/);
+  assert.match(startup, /- name: Package Desktop\n        env:\n          NODE_ENV: production\n/);
 });
 
 test('最低版本必须等于候选或已包含在候选的历史里', async () => {

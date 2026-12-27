@@ -41,7 +41,13 @@ const runRoot = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'cindy-startup-'
 const evidence = path.resolve(values.evidence ?? path.join(runRoot, 'evidence'));
 const profile = path.join(runRoot, 'profile');
 const home = path.join(runRoot, 'home');
-for (const directory of [evidence, home, path.join(profile, 'claude-code')]) mkdirSync(directory, { recursive: true });
+const windowsAppData = {
+  APPDATA: path.join(home, 'AppData', 'Roaming'),
+  LOCALAPPDATA: path.join(home, 'AppData', 'Local'),
+};
+for (const directory of [
+  evidence, home, path.join(profile, 'claude-code'), ...(platform === 'win32' ? Object.values(windowsAppData) : []),
+]) mkdirSync(directory, { recursive: true });
 
 function launchableExecutable() {
   if (platform !== 'darwin') return packagedExecutable;
@@ -52,7 +58,7 @@ function launchableExecutable() {
 }
 
 function launchEnv() {
-  const env = isolatedEnv(home);
+  const env: NodeJS.ProcessEnv = { ...isolatedEnv(home), ...(platform === 'win32' ? windowsAppData : {}) };
   for (const key of Object.keys(env)) if (/^(?:XDT_|CINDY_|VITE_|ELECTRON_)/.test(key)) delete env[key];
   return env;
 }
@@ -93,6 +99,7 @@ const tail = (file: string, lines: number) =>
   existsSync(file) ? readFileSync(file, 'utf8').trimEnd().split('\n').slice(-lines).join('\n') : '(missing)';
 
 const composer = '[role="textbox"], textarea';
+const startupCover = '[data-testid="splash-root"]';
 
 async function verifyLaunch(executable: string, step: string, expected: Expected) {
   const startedAt = Date.now();
@@ -138,7 +145,11 @@ async function verifyLaunch(executable: string, step: string, expected: Expected
       await main.screenshot({ path: path.join(evidence, `${step}-login.png`) });
     }
     await onScreen(poll('The workspace composer', deadline, async () => {
-      if (new URL(main.url()).hash.startsWith('#/cc-agent')) return await main.locator(composer).first().isVisible() || undefined;
+      if (new URL(main.url()).hash.startsWith('#/cc-agent')) {
+        if (!await main.locator(composer).first().isVisible()) return undefined;
+        assert.equal(await main.locator(startupCover).count(), 0, 'The startup cover is still over the workspace');
+        return true;
+      }
       if (expected === 'login') {
         if (await agree.isVisible()) await agree.click({ timeout: 2_000 });
         else if (await skipLogin.isEnabled({ timeout: 2_000 })) await skipLogin.click({ timeout: 2_000 });

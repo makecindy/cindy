@@ -133,6 +133,16 @@ const CROSS_APP_DESKTOP_SCRIPTS_TO_HOST_PATTERNS = Object.freeze([
 	"apps/desktop/scripts/release-regions.json",
 ]);
 
+const DESKTOP_PACKAGING_SCRIPT_PATTERNS = Object.freeze([
+	"apps/desktop/scripts/build-remote-bundles.mjs",
+	"apps/desktop/scripts/ci/**",
+	"apps/desktop/scripts/ensure-android-platform-tools.mjs",
+	"apps/desktop/scripts/forge-cli.mjs",
+	"apps/desktop/scripts/remote-bundle-inputs.mjs",
+	"apps/desktop/scripts/smoke-packaged.mjs",
+	"apps/desktop/scripts/startup-packaged.mts",
+]);
+
 export const CROSS_APP_DESKTOP_TO_REMOTE_DAEMON_PATTERNS = Object.freeze([
 	"apps/desktop/src/main/remote-desktop/**",
 	"apps/desktop/native/remote-desktop/**",
@@ -273,6 +283,10 @@ export function hostTargetedMatrix({ macos }) {
 
 function isDesktopOnlyScript(file) {
 	return file.startsWith("apps/desktop/scripts/") && !matchesAny(file, CROSS_APP_DESKTOP_SCRIPTS_TO_HOST_PATTERNS);
+}
+
+function affectsPackagedDesktop(file) {
+	return !file.startsWith("apps/desktop/scripts/") || matchesAny(file, DESKTOP_PACKAGING_SCRIPT_PATTERNS);
 }
 
 export function needsMacosHost(file) {
@@ -590,7 +604,7 @@ export function classifyCiChanges(files, options = {}) {
 			}
 
 			desktopNonUnitTestTouched = true;
-			if ((!isTestFile(file) || deletedOrRenamedSet.has(file)) && !isDesktopOnlyScript(file)) desktopStartup = true;
+			if ((!isTestFile(file) || deletedOrRenamedSet.has(file)) && affectsPackagedDesktop(file)) desktopStartup = true;
 			desktopMainTypecheck = true;
 			desktopRendererTypecheck = true;
 			desktopCompanionDb = true;
