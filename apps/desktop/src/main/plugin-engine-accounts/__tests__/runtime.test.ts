@@ -853,6 +853,42 @@ describe('plugin engine account pool', () => {
     });
   });
 
+  it('keeps expired local Antigravity windows only for eligible catalog models', async () => {
+    const { catalogQuota, pluginAccounts } = await import('../../model-groups/catalogQuota.js');
+    const { pluginEngineUsageWindows } = await import('../../menubar/collect.js');
+    const engine = 'antigravity:agy';
+    const provider = `acp-plugin:${engine}`;
+    const model = 'gemini-4-neon';
+    const now = 1_800_000_000_000;
+    const updatedAt = now - 60_000;
+    const weeklyReset = now + 86_400_000;
+    const usage = { updatedAt, windows: [
+      { label: 'Gemini · 5h', models: [model], remainingPercent: 91, windowMinutes: 300, resetsAt: now },
+      { label: 'Gemini · weekly', models: [model], remainingPercent: 72, windowMinutes: 10_080, resetsAt: weeklyReset },
+      { label: 'Claude · 5h', models: ['claude-opus-4-7'], remainingPercent: 45, windowMinutes: 300, resetsAt: now - 1 },
+    ] };
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      h.harnesses = [{ ...h.harnesses[0], key: engine, ghostId: 'antigravity', harnessId: 'agy', reportsUsage: true }];
+      h.status.set('default', { state: 'signed-in', models: [model] });
+      h.usage.set('default', usage);
+      await readPluginEnginePoolView(provider, undefined, true);
+      const quota = catalogQuota([], { now, accounts: source => pluginAccounts(source, now) });
+      const read = (id: string) => [...quota({ provider, device: 'local', account: 'default',
+        agent: 'acp', model: id, label: id, sourceName: 'Antigravity' }).pools.values()];
+      expect(pluginEngineUsageWindows(usage, now).map(w => w.kind)).toEqual(['week']);
+      expect(read(model)).toMatchObject([
+        { window: 'session', status: 'expired', reason: 'expired', updated_at: updatedAt, reset_at: now, remaining: null },
+        { window: 'week', status: 'cached', updated_at: updatedAt, reset_at: weeklyReset, remaining: 72 },
+      ]);
+      expect(read('claude-opus-4-7')).toMatchObject([{ state: 'unavailable', reason: 'no_applicable_window' }]);
+      await updatePluginEnginePool(engine, pool => ({ ...pool, accounts: pool.accounts.map(a => ({ ...a, paused: true })) }));
+      expect(read(model)).toMatchObject([{ state: 'unavailable', reason: 'no_applicable_window' }]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('keeps quota rows visible when a shared probe finishes after the confirmed tier changes', async () => {
     const engine = 'antigravity:agy';
     const provider = `acp-plugin:${engine}`;

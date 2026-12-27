@@ -468,7 +468,7 @@ function createRunnerHarness(
       defaultEffort?: string | null;
     }>;
     metaEffort?: string;
-    metaFastMode?: boolean;
+    metaFastMode?: boolean | 'ultrafast';
     metaModel?: string;
     checkModelRoute?: MakerScheduleRunnerDeps['checkModelRoute'];
     acquirePendingAgentSwitch?: MakerScheduleRunnerDeps['acquirePendingAgentSwitch'];
@@ -1525,6 +1525,75 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(h.setModel).toHaveBeenLastCalledWith('owner-new-model', { providerId: 'owner-new-source' });
     expect(mocks.setSessionFastMode).toHaveBeenLastCalledWith(SESSION_ID, override.fastMode === 'ultrafast' ? 'ultrafast' : true);
     if (override.effort) expect(h.setEffort).toHaveBeenLastCalledWith(override.effort);
+    expect(opts.prepareModelPreferences).toHaveBeenCalledOnce();
+  });
+
+  it('preserves disabled fastMode when refreshing a bound queued group route', async () => {
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    const route = { agentKind: 'pi' as const, model: 'group-model', providerId: 'group-source' };
+    Object.assign(h.session, { agentKind: route.agentKind, model: route.model });
+    mocks.getSessionProvider.mockReturnValue(route.providerId);
+    const queue = createQueueHarness({ busy: true });
+    const { runner } = createRunnerHarness(h.session, queue.deps, {
+      metaModel: route.model,
+      metaFastMode: true,
+      resolveBoundModelGroup: async () => ({ kind: 'route', route: { ...route, agentDeviceId: null } }),
+      acquirePendingAgentSwitch: async (_id, _signal, selection) => {
+        if (!selection) throw new Error('Expected a group selection');
+        return { release: vi.fn(), selection };
+      },
+      modelGroupStart: {
+        prepare: async () => null,
+        canRoute: async () => true,
+        exists: async () => true,
+        isBound: () => true,
+      },
+    });
+    const fire = runner.fire(heartbeatSchedule({
+      ...route, modelGroup: 'g', modelAgentKind: 'pi', fastMode: false, recurring: false,
+    }), createFireContext());
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    await queue.accept();
+    await vi.waitFor(() => expect(h.listenerCount()).toBe(1));
+    h.emit({ type: 'done', data: {}, source: 'pi' });
+    await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
+    expect(mocks.setSessionFastMode).toHaveBeenLastCalledWith(SESSION_ID, false);
+    expect(mocks.backfillSessionMeta.mock.calls.at(-1)?.[2]).toMatchObject({ fastMode: false });
+  });
+
+  it.each([
+    { override: { effort: 'high' as const, fastMode: false }, ownerFastMode: true },
+    { override: { effort: 'high' as const, fastMode: false }, ownerFastMode: 'ultrafast' as const },
+    { override: { providerId: 'owner-new-source', fastMode: false }, ownerFastMode: true },
+  ])('keeps owner fastMode when a queued schedule overrides another axis with default fastMode=false: $override / $ownerFastMode', async ({ override, ownerFastMode }) => {
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    h.setModel.mockImplementation(async (model: string) => { Object.assign(h.session, { model }); });
+    Object.assign(h.session, { agentKind: 'pi', model: 'queued-old-model' });
+    mocks.getSessionProvider.mockReturnValue('queued-old-source');
+    const queue = createQueueHarness({ busy: true });
+    const opts = {
+      metaModel: 'queued-old-model',
+      metaFastMode: false as boolean | 'ultrafast',
+      availableModels: [{ id: 'owner-new-model', efforts: ['low', 'high'], defaultEffort: 'low' }],
+      prepareModelPreferences: vi.fn(async (_id: string, hasOverride: boolean) => {
+        expect(hasOverride).toBe(true);
+        opts.metaModel = 'owner-new-model';
+        opts.metaFastMode = ownerFastMode;
+        Object.assign(h.session, { model: 'owner-new-model' });
+        mocks.getSessionProvider.mockReturnValue('owner-new-source');
+      }),
+    };
+    const { runner } = createRunnerHarness(h.session, queue.deps, opts);
+    const schedule = heartbeatSchedule({ agentKind: 'pi', ...override });
+    const fire = runner.fire(schedule, createFireContext());
+    const outcome = fire.catch((error: unknown) => error);
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    await queue.accept();
+    await vi.waitFor(() => expect(h.listenerCount()).toBe(1));
+    h.emit({ type: 'done', data: {}, source: 'pi' });
+    await expect(outcome).resolves.toMatchObject({ sessionId: SESSION_ID });
+    expect(mocks.setSessionFastMode).toHaveBeenLastCalledWith(SESSION_ID, ownerFastMode);
+    if ('effort' in override && override.effort) expect(h.setEffort).toHaveBeenLastCalledWith(override.effort);
     expect(opts.prepareModelPreferences).toHaveBeenCalledOnce();
   });
 
@@ -6980,6 +7049,131 @@ describe('queued one-shot explicit cross-harness and cross-device model selectio
         await vi.waitFor(() => expect(bridge.hasQueuedPrompt(SESSION_ID, 'schedule-hb')).toBe(false));
         expect(acp.send).toHaveBeenCalledTimes(1);
         expect(acp.send).toHaveBeenCalledWith(expect.stringContaining('heartbeat prompt'), { origin: SCHEDULER_TURN_ORIGIN });
+      } finally {
+        ctx.abortController.abort();
+        coordinator.clearSession(SESSION_ID);
+        settle();
+        finish();
+        await pi.close();
+        await fire.catch(() => {});
+      }
+    },
+  );
+
+  it.each(['codex', 'claude-code'] as const)(
+    'dispatches the first queued %s prompt after a completed Pi plan turn', async targetKind => {
+      let running = false;
+      let armed = true;
+      let settle!: () => void;
+      const terminal = new Promise<void>(resolve => { settle = resolve; });
+      let finish!: () => void;
+      const closed = new Promise<void>(resolve => { finish = resolve; });
+      const pi = new RealSession({
+        id: SESSION_ID, agentKind: 'pi', workDir: '.', permissionMode: 'auto', turnStallMs: 0,
+        logger: { ...createLogger(), child() { return this; } } as never,
+        capabilities: { planMode: { supported: true } } as never,
+        handle: {
+          model: 'pi-model', setInteractionResolver() {}, getPlanMode: () => armed,
+          getExecutionPlanMode: () => true, isTurnRunning: () => running,
+          send: async () => { armed = false; running = true; },
+          async *events() {
+            yield { source: 'pi', type: 'plan_mode_changed', data: { enabled: false } };
+            await terminal;
+            running = false;
+            yield { source: 'pi', type: 'done', data: { status: 'completed' } };
+            await closed;
+          },
+          close: async () => finish(),
+        } as never,
+      });
+      let sent!: () => void;
+      const dispatch = new Promise<void>(resolve => { sent = resolve; });
+      const targetModel = targetKind === 'codex' ? 'gpt-5.4' : 'claude-sonnet-4-5';
+      const targetProvider = targetKind === 'codex' ? 'openai' : 'anthropic';
+      const target = createSessionHarness(async () => ({ accepted: true }));
+      Object.assign(target.session, {
+        agentKind: targetKind, model: targetModel,
+        stablePermissionModeState: { mode: 'auto', generation: 0 },
+        stablePlanModeState: { enabled: false, generation: 0 },
+      });
+      const saved = { permissionMode: 'auto', planModeEnabled: true };
+      pi.onEvent(event => {
+        if (event.type === 'plan_mode_changed') saved.planModeEnabled = pi.getPlanMode()!;
+      });
+      await pi.send('plan only', { planMode: true });
+      await vi.waitFor(() => expect(saved.planModeEnabled).toBe(false));
+      mocks.getSessionFsSnapshot.mockResolvedValue(saved);
+      mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', agentKind: 'pi', model: pi.model, ...saved });
+      const preparations = new Map<string, SchedulerQueuedPreparation>();
+      const watchers = new Map<string, SchedulerQueuedPromptObserver>();
+      const accepted = createQueuedAcceptedCallbacks();
+      const coordinator = new AgentInputCoordinator({
+        closeSessionForRebuild: async () => {},
+        sendToAgent: async (id, text, _opts, sendOpts) => {
+          const clientId = sendOpts.persistUserMessage!.clientId;
+          await runSchedulerQueuedPreparation(clientId, preparations, () => watchers.delete(clientId));
+          await sendOpts.persistUserMessage!.onPersisted?.();
+          const content = typeof text === 'string' ? text : text.content;
+          if (typeof content !== 'string') throw new Error('Expected a text-only schedule');
+          await harness.maker.getSession(id)!.send(content, { origin: sendOpts.origin });
+          const result = { kind: 'session-dispatch', source: 'test', dispatched: true } as const;
+          await accepted.settle(id, sendOpts, result);
+          return result;
+        },
+        onAcceptedQueuedMessage: async (id, item) => { await accepted.run(id, item); },
+        onDispatchedUserTurn: () => sent(),
+        steerToAgent: async () => {}, abortSession: async () => {}, isTurnRunning: () => pi.isTurnRunning(),
+        hasPendingInteraction: () => false, getAgentKind: () => 'pi',
+        getSdkSessionId: async () => 'sdk-1', emitProjection: () => {},
+      });
+      const bridge = createSchedulerQueueBridge({
+        coordinator, isSessionBusy: () => pi.isTurnRunning(), getSessionMeta: async () => ({ id: SESSION_ID }),
+        getSessionRowSnapshot: mocks.getSessionRowSnapshot, createId: () => `pi-to-${targetKind}`, preparations,
+        discardWatchers: watchers, discardAcceptedCallback: accepted.discard,
+        enqueue: async req => {
+          const permissions = { permissionMode: 'auto' as const, planMode: req.inheritTargetPlanMode && saved.planModeEnabled };
+          req.onQueuedPermissions?.(permissions);
+          accepted.register(req.clientId, () => req.onAccepted(permissions), req.onAcceptedRollback);
+          coordinator.enqueue(req.targetSessionId, {
+            clientId: req.clientId, text: req.message, persistedContent: req.persistedContent, origin: req.origin,
+            model: pi.model, effort: '', permissionMode: 'auto', workingDir: '.',
+            createOpts: { agentKind: 'pi', model: pi.model, workingDir: '.', ...permissions,
+              userPrompt: '', makerMemoryEnabled: true, displayReasoning: 'summarized' },
+            chatMessage: { clientId: req.clientId, role: 'user', content: req.persistedContent, createdAt: new Date().toISOString() },
+          });
+        },
+      });
+      const apply = vi.fn<NonNullable<MakerScheduleRunnerDeps['applyQueuedModelSelection']>>(async (_id, selection) => {
+        harness.replaceLiveSession(target.session);
+        mocks.getSessionProvider.mockReturnValue(selection.providerId);
+        mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', ...selection, ...saved });
+        return selection;
+      });
+      const harness = createRunnerHarness(pi, bridge, {
+        acquirePendingAgentSwitch: async () => { throw new ScheduledModelSelectionBusyError('busy'); },
+        applyQueuedModelSelection: apply,
+      });
+      const ctx = createFireContext();
+      const fire = harness.runner.fire(heartbeatSchedule({ recurring: false, agentKind: targetKind,
+        modelAgentKind: targetKind, model: targetModel, providerId: targetProvider }), ctx);
+      try {
+        await vi.waitFor(() => expect(bridge.hasQueuedPrompt(SESSION_ID, 'schedule-hb')).toBe(true));
+        expect(apply).not.toHaveBeenCalled();
+        settle();
+        await vi.waitFor(() => expect(pi.getObservedCurrentTurnTerminal().kind).toBe('done'));
+        expect(pi.stablePlanModeState?.enabled).toBe(true);
+        expect(pi.getPlanMode()).toBe(false);
+        coordinator.onTurnEvent(SESSION_ID, 'done');
+        const result = await Promise.race([fire, dispatch]);
+        expect(apply).toHaveBeenCalledTimes(1);
+        expect(result).toBeUndefined();
+        target.emit({ type: 'text', data: { text: `${targetKind}-ok`, isFinal: true } });
+        target.emit({ type: 'done', data: {} });
+        coordinator.onTurnEvent(SESSION_ID, 'done');
+        await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID, resultText: `${targetKind}-ok` });
+        await vi.waitFor(() => expect(bridge.hasQueuedPrompt(SESSION_ID, 'schedule-hb')).toBe(false));
+        expect(target.send).toHaveBeenCalledTimes(1);
+        expect(target.send).toHaveBeenCalledWith(expect.stringContaining('heartbeat prompt'), { origin: SCHEDULER_TURN_ORIGIN });
       } finally {
         ctx.abortController.abort();
         coordinator.clearSession(SESSION_ID);

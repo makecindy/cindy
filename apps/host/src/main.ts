@@ -111,6 +111,7 @@ import {
 } from '@cindy/device-link';
 import { uploadPublicAsset } from '../../desktop/src/main/ossPublicUpload.js';
 import { nodeSshAccessMachine } from './ssh-access.js';
+import { nodeWebTunnelMachine } from './web-tunnel.js';
 import { AGENT_NET_UDP_PORT_ENV, parseAgentNetUdpPort } from '../../desktop/src/main/device-link/agentNetStunDiscovery.js';
 import { createHostSessionHandoff } from './agent/session-handoff.js';
 import { createHostSessionControl } from './agent/session-control.js';
@@ -122,7 +123,7 @@ import {
   createHostProfileCoexistenceMonitor, createHostProfileHoldInput, createDesktopScanner, HOST_PROFILE_IN_USE_BY_DESKTOP, HostProfileInUseError,
   type CoexistenceMonitor, type CoexistenceState,
 } from './agent/profile-coexistence.js';
-import { assertHostTaskExecutionSupported, createHostProviderExecutionCheck } from './agent/send-preflight.js';
+import { assertHostTaskExecutionSupported, createHostProviderExecutionCheck, createProviderGroupTaskCheck } from './agent/send-preflight.js';
 import { assertCreateRemoteTargetSupported, REMOTE_EXECUTION_UNSUPPORTED, remoteTargetKindOf, throwRemoteTargetUnavailable } from './agent/remoteTargetCore.js';
 import { createDedicatedScheduleSessionProvisioner } from '../../desktop/src/main/maker-ipc/dedicatedScheduleSession.js';
 import { setTaskResponsibility } from '../../desktop/src/main/maker-ipc/botTaskResponsibility.js';
@@ -380,7 +381,7 @@ import { readOrCreateApiToken } from './api-token.mjs';
 import { accountVaultKey, CindyAuthClient } from '@cindy/auth-client';
 import { readAuthAccountVaultFromStore, listSavedAccountsFromVault } from '../../desktop/src/main/authAccountVaultCore.js';
 import { hostAuthFetch } from './auth-fetch.mjs';
-import type { Effort, McpProvider, PermissionMode } from '@cindy/maker-core';
+import type { Effort, McpProvider, PermissionMode, Session } from '@cindy/maker-core';
 import { isBotToolsetProviderAvailable } from '../../desktop/src/main/maker-host/botToolsetAvailability.js';
 import { codexWorkspaceIdFromTokens, readChatgptIdTokenClaims } from '../../desktop/src/main/maker-host/codex-auth-identity.js';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../desktop/src/shared/pluginEngines.js';
@@ -2380,6 +2381,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       llamaCppPreflight: localModels.forGraph(),
       deviceLink: () => deviceLink,
       readProviderGroupBinding: id => hostProviderBindings.readProviderGroupBinding(id),
+      isProviderGroupTask,
       appVersion: layout.version,
       onSessionClose: (id, close) => {
         if (!close.transient && (close.reason === 'requested' || close.reason === 'unexpected'))
@@ -2934,6 +2936,7 @@ setSessionOpeningModelAdmission(async body => {
 });
 const { groups: hostProviderGroups, bindings: hostProviderBindings } = createHostGroupStorage(() => null);
 const assertProviderExecutionSupported = createHostProviderExecutionCheck({ hostProviderBindings, hostProviderGroups });
+const isProviderGroupTask = createProviderGroupTaskCheck({ hostProviderBindings, hostProviderGroups });
 const readSessionForRun = createHostSessionReader(botId => companionAssembly?.runtime()?.canRun(botId) === true,
   id => !!inputQueue.groupLaneAdmission(id));
 const interactionBroker = createInteractionBroker({
@@ -3106,6 +3109,7 @@ const inputQueue = createInputQueue({
   resumeInterruptedScheduleRun: (id: string, enqueue: Parameters<typeof hostScheduler.resumeInterruptedScheduleRun>[1]) =>
     hostScheduler.resumeInterruptedScheduleRun(id, enqueue),
   getOrca: () => orca,
+  checkTurnProvider: (session: Session) => agentGraph?.checkTurnProvider(session),
   readModelGroupAutoSwitchMode: hostModelGroups.readAutoSwitchMode,
   onModelGroupSessionAttached: hostModelGroups.sessionStart.attach,
   onModelGroupDispatched: hostModelGroups.sessionStart.dispatched,
@@ -6772,6 +6776,7 @@ function startDeviceLink(): void {
     deviceDirectory: () => readDeviceLinkDeviceIds(),
     listAccountDeviceViews: guard => readDeviceLinkDeviceViews(realm, guard),
     sshAccessMachine: nodeSshAccessMachine(),
+    webTunnelMachine: nodeWebTunnelMachine(),
     officialDeviceLinkFetch: (route, opts) => serverApi(route, { ...opts, baseUrl: endpoint, cache: 'no-store', redactErrorDetails: true }),
     invoke: service, subscribe: eventHub.subscribe,
     schedules: withScheduleTemplate(hostScheduler.operations, wiredMaintenance.capture),

@@ -1,3 +1,4 @@
+import { wireDeviceFileSource } from '../device-file-browser.js';
 import { wireGitReviewSource } from '../device-git-review.js';
 import { ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.js';
 import type { createOwnerBoundaryStop } from '../../agent/owner-boundary.ts';
@@ -23,6 +24,7 @@ export interface WorktreesServices extends Pick<SharedWiringServices,
 }
 
 export function wireWorktrees(ports: WorktreesServices) {
+  wireDeviceFileSource(ports);
   return {
     reviewStart: {
       queue: {
