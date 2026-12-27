@@ -1,0 +1,126 @@
+import { describe, expect, it } from 'vitest';
+
+import { parseClaudeAgentToolRule } from './claude-agent-tool-rule.js';
+
+function agent(...fields: string[]): string {
+  return ['---', 'name: reviewer', 'description: Reviews code', ...fields, '---', 'Body', ''].join('\n');
+}
+
+function ruleOf(markdown: string) {
+  const parsed = parseClaudeAgentToolRule(markdown);
+  expect(parsed?.name).toBe('reviewer');
+  return parsed?.rule;
+}
+
+describe('parseClaudeAgentToolRule', () => {
+  it.each<[string, string[]]>([
+    ['a comma-separated string', ['FIELD: Write, Edit']],
+    ['no space after the comma', ['FIELD: Write,Edit']],
+    ['spaces only', ['FIELD: Write Edit']],
+    ['a quoted string', ['FIELD: "Write, Edit"']],
+    ['a trailing comment', ['FIELD: Write, Edit # note']],
+    ['a string continued on the next line', ['FIELD: Write,', '  Edit']],
+    ['a folded string', ['FIELD: >-', '  Write,', '  Edit']],
+    ['a literal string', ['FIELD: |', '  Write', '  Edit']],
+    ['a one-line list', ['FIELD: [Write, Edit]']],
+    ['a quoted one-line list', ['FIELD: ["Write", \'Edit\']']],
+    ['a one-line list over several lines', ['FIELD: [', '  Write,', '  Edit,', ']']],
+    ['a list', ['FIELD:', '  - Write', '  - Edit']],
+    ['a list without indentation', ['FIELD:', '- Write', '- Edit']],
+    ['a list with quotes, comments and blank lines', ['FIELD: # why', '', '  - "Write" # a', '  # b', "  - 'Edit'"]],
+    ['a list item holding two names', ['FIELD:', '  - Write, Edit']],
+    ['a list with an empty item', ['FIELD:', '  - Write', '  -', '  - Edit']],
+    ['a list indented with tabs', ['FIELD:', '\t- Write', '\t- Edit']],
+    ['a repeated field, using the last one', ['FIELD: Read', 'FIELD: Write, Edit']],
+    ['a quoted field name', ['"FIELD": [Write, Edit]']],
+    ['a space before the colon', ['FIELD : Write, Edit']],
+    ['an alias', ['shared: &shared [Write, Edit]', 'FIELD: *shared']],
+    ['a merged mapping', ['shared: &shared { FIELD: [Write, Edit] }', '<<: *shared']],
+  ])('reads both limits from %s', (_label, lines) => {
+    for (const field of ['tools', 'disallowedTools']) {
+      const markdown = agent(...lines.map((line) => line.replaceAll('FIELD', field)));
+      for (const text of [markdown, markdown.replaceAll('\n', '\r\n'), `\uFEFF${markdown}`]) {
+        expect(ruleOf(text)).toEqual({ [field]: ['Write', 'Edit'] });
+      }
+    }
+  });
+
+  it('keeps commas, spaces and nested parentheses inside a command scope', () => {
+    expect(ruleOf(agent('tools: Read, Bash(git diff:*), Bash(echo (a, b))', 'disallowedTools:', '  - Bash(git push, x)', '  - mcp__my-server__*')))
+      .toEqual({ tools: ['Read', 'Bash(git diff:*)', 'Bash(echo (a, b))'], disallowedTools: ['Bash(git push, x)', 'mcp__my-server__*'] });
+  });
+
+  it('accepts the kebab-case key and prefers the documented one', () => {
+    expect(ruleOf(agent('disallowed-tools:', '  - Bash'))).toEqual({ disallowedTools: ['Bash'] });
+    expect(ruleOf(agent('disallowed-tools: Bash', 'disallowedTools: Write'))).toEqual({ disallowedTools: ['Write'] });
+  });
+
+  it('returns no limit when the agent sets none or denies nothing', () => {
+    for (const fields of [[], ['model: haiku'], ['disallowedTools:'], ['disallowedTools: []'], ['disallowedTools: ""']]) {
+      expect(ruleOf(agent(...fields))).toEqual({});
+    }
+    expect(ruleOf(agent('metadata:', '  tools: Read', '  disallowedTools: 5'))).toEqual({});
+  });
+
+  it('keeps an empty allow list as allowing nothing', () => {
+    for (const value of ['', ' []', ' ""', ' # none']) expect(ruleOf(agent(`tools:${value}`))).toEqual({ tools: [] });
+  });
+
+  it.each<[string, string[]]>([
+    ['an unclosed list', ['FIELD: [Write']],
+    ['a list without commas', ['FIELD: ["Write" "Edit"]']],
+    ['an unclosed quote', ['FIELD: "Write']],
+    ['another separator', ['FIELD: Write;Edit']],
+    ['a full-width separator', ['FIELD: Write、Edit']],
+    ['an unclosed scope', ['FIELD: Bash(git push, Write']],
+    ['a mapping', ['FIELD:', '  Write: true']],
+    ['a nested list', ['FIELD:', '  - [Write, Edit]']],
+    ['a number', ['FIELD: 5']],
+    ['a list that lost its dashes', ['FIELD:', 'Write', 'Edit']],
+    ['an unknown alias', ['FIELD: *missing']],
+  ])('marks %s as unreadable', (_label, lines) => {
+    for (const field of ['tools', 'disallowedTools']) {
+      expect(ruleOf(agent(...lines.map((line) => line.replaceAll('FIELD', field))))?.unreadable).toEqual([field]);
+    }
+  });
+
+  it('keeps the readable entries next to an unreadable one', () => {
+    expect(ruleOf(agent('tools:', '  - Read', '  - 5', 'disallowedTools:', '  - Write', '  - 5')))
+      .toEqual({ tools: ['Read'], disallowedTools: ['Write'], unreadable: ['tools', 'disallowedTools'] });
+  });
+
+  it('reads the limits when another field is not valid YAML', () => {
+    const broken = (...fields: string[]) => ['---', 'name: reviewer', 'description: Use when: needed', ...fields, '---', 'Body'].join('\n');
+    expect(ruleOf(broken('tools: [Read, Bash(git log:*)]', 'disallowedTools:', '  - "Write" # a', '  - Edit')))
+      .toEqual({ tools: ['Read', 'Bash(git log:*)'], disallowedTools: ['Write', 'Edit'] });
+    expect(ruleOf(broken())).toEqual({});
+  });
+
+  it('reads an unquoted wildcard', () => {
+    expect(ruleOf(agent('tools: *'))).toEqual({ tools: ['*'] });
+    expect(ruleOf(agent('tools: * # all'))).toEqual({ tools: ['*'] });
+  });
+
+  it('finds the header with trailing spaces, an indented end or no body', () => {
+    const fields = ['name: reviewer', 'disallowedTools: Write'];
+    for (const [open, close] of [['---  ', '---'], ['---', '---  '], ['---', '  ---'], ['---', '----']]) {
+      expect(ruleOf([open, ...fields, close, 'Body'].join('\n'))).toEqual({ disallowedTools: ['Write'] });
+      expect(ruleOf([open, ...fields, close].join('\n'))).toEqual({ disallowedTools: ['Write'] });
+    }
+  });
+
+  it('keeps the name as written', () => {
+    const nameOf = (name: string) => parseClaudeAgentToolRule(`---\nname: ${name}\n---\n`)?.name;
+    expect(nameOf('"docs" # note')).toBe('docs');
+    expect(nameOf('2026-01-01')).toBe('2026-01-01');
+  });
+
+  it('ignores files without a YAML header or a name', () => {
+    for (const text of [
+      '', '# Just markdown', '\n---\nname: a\n---\n', '---\nname: a\n', '---\ntools: Read\n---\n', '---\njust text\n---\n',
+      '---js\nmodule.exports = { name: "a" }\n---\n',
+    ]) {
+      expect(parseClaudeAgentToolRule(text)).toBeNull();
+    }
+  });
+});
