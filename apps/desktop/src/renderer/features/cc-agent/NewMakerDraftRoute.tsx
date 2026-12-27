@@ -955,7 +955,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const draftRowRef = useRef<HTMLDivElement>(null);
   const draftChipsRef = useRef<HTMLDivElement>(null);
   const draftContentRef = useRef<HTMLDivElement>(null);
-  useDraftHeaderWrapMotion(draftRowRef, draftChipsRef, draftContentRef, BRAND_ICON_SIZE);
+  useDraftHeaderWrapMotion(draftRowRef, draftChipsRef, bottomDraft ? null : draftContentRef, BRAND_ICON_SIZE);
   const isDraftToolbarNarrow = inputWidthBand <= 1;
   const { createSession: createSessionRow, hasSessions: hasLocalTasks, isLoading: localSessionsLoading, error: localSessionsError } = useCCSessionsSummary();
   const createSessionErrorRef = useRef<unknown>(null);
@@ -10355,12 +10355,169 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       ) : null}
     </>
   );
+  const draftHeader = (
+    <>
+      <ThemeBrandLockup
+        theme={activeColorTheme}
+        testId="create-agent-brand-lockup"
+        className="mb-3.5 mr-auto shrink-0"
+      />
+      <div
+        ref={draftChipsRef}
+        className="mb-3 flex min-w-0 flex-wrap items-center gap-2"
+      >
+        <DeviceSwitcherPill
+          devices={selectableDevices}
+          lastUsedAtByDeviceId={deviceLastUsedAt}
+          value={effectiveDeviceLinkDeviceId ?? null}
+          onChange={handleDeviceChange}
+          open={devicePickerOpen}
+          onOpenChange={handleDevicePickerOpenChange}
+          compact={isDraftNarrow && selectableDevices.length > 1}
+          disabled={
+            wtCreating || wtCheckoutBusy || sendInFlight || directoryRecoverySelecting
+          }
+        />
+        {projectSettingsMode && (
+          <ProjectSettingsDialog
+            key={`${effectiveDeviceLinkDeviceId}:${projectSettingsMode}:${effectiveWorkingDir}`}
+            create={projectSettingsMode === 'create'}
+            navigate={navigate}
+            project={{
+              projectKey: effectiveRemoteHostId
+                ? `remote:${encodeURIComponent(effectiveRemoteHostId)}:${effectiveWorkingDir}`
+                : `local:${effectiveWorkingDir ?? ''}`,
+              scope:
+                effectiveDeviceLinkDeviceId || effectiveRemoteHostId ? 'remote' : 'local',
+              workingDir:
+                projectSettingsMode === 'create' ? '' : (effectiveWorkingDir ?? ''),
+              remoteHostId: effectiveRemoteHostId ?? null,
+              deviceLinkDeviceId: effectiveDeviceLinkDeviceId ?? null,
+              deviceLinkDeviceName: draft.deviceLinkDeviceName ?? null,
+              deviceLinkConnectionStatus: null,
+              displayName: projectSettingsMode === 'create' ? '' : createAgentModeLabel,
+              segments: 1,
+              sessions: [],
+              latestActivityAt: '',
+            }}
+            onClose={() => setProjectSettingsMode(null)}
+            onCreated={handleWorkingDirChange}
+            onImportStarted={(job) => {
+              pendingImportRef.current = {
+                id: job.id,
+                deviceId: effectiveDeviceLinkDeviceId ?? null,
+              };
+            }}
+          />
+        )}
+        <FolderPickerPopover
+          onCreateProject={canCreateProject ? () => setProjectSettingsMode('create') : undefined}
+          open={folderPickerOpen}
+          onOpenChange={handleFolderPickerOpenChange}
+          onSelect={handleModePickerSelect}
+          projectOptions={activeProjectOptions}
+          deviceScope={folderPickerDeviceScope}
+          onRemoveRemoteProject={removeRemoteProject}
+          onAddRemoteProject={
+            hasAnyRemoteTarget || folderPickerDeviceScope
+              ? handleOpenRemoteProject
+              : undefined
+          }
+          side="bottom"
+          align="end"
+          sideOffset={6}
+        >
+          <button
+            type="button"
+            data-testid="create-agent-mode-pill"
+            disabled={
+              wtCreating || wtCheckoutBusy || sendInFlight || directoryRecoverySelecting
+            }
+            className="inline-flex h-[30px] min-w-20 max-w-[220px] items-center justify-center gap-1.5 rounded-full border border-[var(--create-agent-control-border)] bg-[var(--create-agent-control-bg)] px-3 text-12 font-medium leading-[1.167] text-[var(--create-agent-control-text)] transition-colors hover:bg-[var(--create-agent-control-bg-hover)] active:bg-[var(--create-agent-control-bg-pressed)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--create-agent-focus-ring)] disabled:cursor-not-allowed disabled:opacity-60"
+            title={effectiveWorkingDir ?? undefined}
+            aria-label={effectiveWorkingDir
+              ? `${t('newChat.collaboration.modeLabel')}: ${createAgentModeLabel}`
+              : t('newChat.collaboration.modeLabel')}
+          >
+            {effectiveWorkingDir ? <ResolvedProjectIcon directory={effectiveWorkingDir}
+              remoteHostId={effectiveRemoteHostId} deviceId={effectiveDeviceLinkDeviceId}
+              name={createAgentModeLabel} size={18} /> : <MessageSquare
+              size={12}
+              strokeWidth={2}
+              className="shrink-0 text-[var(--create-agent-control-icon)]"
+            />}
+            <span className="min-w-0 truncate">{createAgentModeLabel}</span>
+            <ChevronDown
+              size={12}
+              strokeWidth={2}
+              className="shrink-0 text-[var(--create-agent-control-icon)]"
+            />
+          </button>
+        </FolderPickerPopover>
+        <WorktreeChipsRow
+          variant="advancedOnly"
+          compact
+          cwd={effectiveWorkingDir ?? null}
+          folderPickerMode="project"
+          projectOptions={projectPickerOptions}
+          enabled={wtEnabled && !wtUseMainOnce}
+          onEnabledChange={handleWtEnabledChange}
+          onDemand={wtOnDemand}
+          onDemandSupportChange={setWtSupportsOnDemand}
+          onIsolationChange={wtCanDefer
+            ? (onDemand) => handleWtEnabledChange(true, onDemand ? 'on-demand' : 'immediate')
+            : undefined}
+          isOneOff={wtOneOff !== null}
+          oneOffSourceBranch={wtOneOff?.sourceBranch}
+          onEnableOneOff={handleWtEnableOneOff}
+          onCancelOneOff={handleWtCancelOneOff}
+          onPromoteOneOff={handleWtPromoteOneOff}
+          existingWorktree={wtExistingWorktree}
+          onSelectExistingWorktree={handleWtSelectExistingWorktree}
+          onReturnToMain={handleWtReturnToMain}
+          perProjectScope={Boolean(wtProjectKey)}
+          worktreeDefaults={!isDeviceLinkDraft && !effectiveRemoteHostId && !wtUseMainOnce
+            ? resolveLocalWorktreeDefaults(draft, effectiveWorkingDir, wtBaseRepo)
+            : undefined}
+          sourceBranch={wtSourceBranch}
+          onSourceBranchChange={handleWtSourceBranchChange}
+          preferenceSaving={wtPreferenceSaving}
+          branchPreferenceSaving={wtBranchPreferenceSaving}
+          branchPreferenceError={wtBranchPreferenceError}
+          onDefaultSourceBranchChange={setWtDefaultSource}
+          onCheckoutBranchViewChange={handleWtCheckoutBranchViewChange}
+          onDetectViewChange={handleWtDetectViewChange}
+          onCheckoutBusyChange={handleWtCheckoutBusyChange}
+          onBaseRepoChange={handleWtBaseRepoChange}
+          onRecoveryKeyDiscardSupportChange={handleWtRecoveryKeyDiscardSupportChange}
+          onConfirmedIneligibleChange={handleWtConfirmedIneligibleChange}
+          onSuggestedNameChange={handleWtNameChange}
+          onEffectiveSparseProfileChange={setWtSparseProfile}
+          worktreeDisabled={isRemoteProjectDraft}
+          sshHostId={effectiveRemoteHostId}
+          sshOwnerGeneration={dataOwnerGeneration}
+          deviceLinkDeviceId={effectiveDeviceLinkDeviceId ?? null}
+          deviceLinkReconnectEpoch={remoteDraftRefreshEpoch}
+          disabled={wtCreating || sendInFlight || directoryRecoverySelecting}
+          branchDisabled={wtBranchPreferenceLoading || wtBranchPreferenceSaving}
+          checkboxDisabled={wtPreferenceSaving}
+          onResolveBranchConflict={handleResolveBranchConflict}
+          onOrganizeWorkspace={handleOrganizeWorkspace}
+        />
+      </div>
+    </>
+  );
   const homeContent = (
     <div
       key="home"
-      className={bottomDraft ? 'mb-auto min-h-0 w-full overflow-y-auto pb-4' : 'contents'}
+      className={bottomDraft ? 'my-auto min-h-10 w-full overflow-y-auto pb-4' : 'contents'}
     >
       <div className="flex w-full flex-col items-start">
+        {bottomDraft && (
+          <div className="relative flex w-full flex-wrap items-end gap-x-4">
+            {draftHeader}
+          </div>
+        )}
         {bottomDraft && helpCard}
         {isDeviceLinkDraft && (
           <div className="mt-3 flex max-w-full items-center gap-2 self-center rounded-full border border-[var(--border-default)] bg-[var(--surface-chip)] px-3 py-1 text-12 text-[var(--text-secondary)]">
@@ -10495,8 +10652,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         <div
           data-testid="create-agent-shell"
           className={cn(
-            'relative flex h-full w-full items-center justify-center overflow-x-hidden',
-            bottomDraft ? 'overflow-y-hidden pb-5 pt-4' : 'overflow-y-auto px-3 py-8',
+            'relative flex h-full w-full items-center justify-center overflow-x-hidden overflow-y-auto',
+            bottomDraft ? 'flex-col-reverse pb-5 pt-4' : 'px-3 py-8',
             'app-wallpaper-surface bg-[var(--surface)]',
           )}
         >
@@ -10522,7 +10679,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             data-testid="create-agent-main"
             style={bottomDraft ? { maxWidth: inputWidth } : undefined}
             className={cn(
-              'relative flex h-full min-w-0 w-full flex-col items-center justify-start',
+              'relative flex h-full min-w-0 w-full flex-col items-center',
+              bottomDraft ? 'justify-end' : 'justify-start',
               !bottomDraft && showProviderOnboardingCard && 'overflow-y-auto pb-8',
               !bottomDraft && (isDraftNarrow
                 ? 'px-4 pt-[calc(max(64px,18vh)_+_32px_-_var(--content-header-h,46px))]'
@@ -10531,166 +10689,15 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           >
             <div
               ref={draftRowRef}
-              className={cn('relative flex w-full flex-wrap items-end gap-x-4', bottomDraft && 'mt-auto shrink-0')}
+              className={bottomDraft ? 'contents' : 'relative flex w-full flex-wrap items-end gap-x-4'}
               style={{ maxWidth: inputWidth }}
             >
-              <ThemeBrandLockup
-                theme={activeColorTheme}
-                testId="create-agent-brand-lockup"
-                className="mb-3.5 mr-auto shrink-0"
-              />
+              {!bottomDraft && draftHeader}
               <div
-                ref={draftChipsRef}
-                className="mb-3 flex min-w-0 flex-wrap items-center gap-2"
+                ref={draftContentRef}
+                className={bottomDraft ? 'contents' : 'flex w-full flex-col items-start gap-0'}
               >
-                <DeviceSwitcherPill
-                  devices={selectableDevices}
-                  lastUsedAtByDeviceId={deviceLastUsedAt}
-                  value={effectiveDeviceLinkDeviceId ?? null}
-                  onChange={handleDeviceChange}
-                  open={devicePickerOpen}
-                  onOpenChange={handleDevicePickerOpenChange}
-                  compact={isDraftNarrow && selectableDevices.length > 1}
-                  disabled={
-                    wtCreating || wtCheckoutBusy || sendInFlight || directoryRecoverySelecting
-                  }
-                />
-                {projectSettingsMode && (
-                  <ProjectSettingsDialog
-                    key={`${effectiveDeviceLinkDeviceId}:${projectSettingsMode}:${effectiveWorkingDir}`}
-                    create={projectSettingsMode === 'create'}
-                    navigate={navigate}
-                    project={{
-                      projectKey: effectiveRemoteHostId
-                        ? `remote:${encodeURIComponent(effectiveRemoteHostId)}:${effectiveWorkingDir}`
-                        : `local:${effectiveWorkingDir ?? ''}`,
-                      scope:
-                        effectiveDeviceLinkDeviceId || effectiveRemoteHostId ? 'remote' : 'local',
-                      workingDir:
-                        projectSettingsMode === 'create' ? '' : (effectiveWorkingDir ?? ''),
-                      remoteHostId: effectiveRemoteHostId ?? null,
-                      deviceLinkDeviceId: effectiveDeviceLinkDeviceId ?? null,
-                      deviceLinkDeviceName: draft.deviceLinkDeviceName ?? null,
-                      deviceLinkConnectionStatus: null,
-                      displayName: projectSettingsMode === 'create' ? '' : createAgentModeLabel,
-                      segments: 1,
-                      sessions: [],
-                      latestActivityAt: '',
-                    }}
-                    onClose={() => setProjectSettingsMode(null)}
-                    onCreated={handleWorkingDirChange}
-                    onImportStarted={(job) => {
-                      pendingImportRef.current = {
-                        id: job.id,
-                        deviceId: effectiveDeviceLinkDeviceId ?? null,
-                      };
-                    }}
-                  />
-                )}
-                <FolderPickerPopover
-                  onCreateProject={canCreateProject ? () => setProjectSettingsMode('create') : undefined}
-                  open={folderPickerOpen}
-                  onOpenChange={handleFolderPickerOpenChange}
-                  onSelect={handleModePickerSelect}
-                  projectOptions={activeProjectOptions}
-                  deviceScope={folderPickerDeviceScope}
-                  onRemoveRemoteProject={removeRemoteProject}
-                  onAddRemoteProject={
-                    hasAnyRemoteTarget || folderPickerDeviceScope
-                      ? handleOpenRemoteProject
-                      : undefined
-                  }
-                  side="bottom"
-                  align="end"
-                  sideOffset={6}
-                >
-                  <button
-                    type="button"
-                    data-testid="create-agent-mode-pill"
-                    disabled={
-                      wtCreating || wtCheckoutBusy || sendInFlight || directoryRecoverySelecting
-                    }
-                    className="inline-flex h-[30px] min-w-20 max-w-[220px] items-center justify-center gap-1.5 rounded-full border border-[var(--create-agent-control-border)] bg-[var(--create-agent-control-bg)] px-3 text-12 font-medium leading-[1.167] text-[var(--create-agent-control-text)] transition-colors hover:bg-[var(--create-agent-control-bg-hover)] active:bg-[var(--create-agent-control-bg-pressed)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--create-agent-focus-ring)] disabled:cursor-not-allowed disabled:opacity-60"
-                    title={effectiveWorkingDir ?? undefined}
-                    aria-label={effectiveWorkingDir
-                      ? `${t('newChat.collaboration.modeLabel')}: ${createAgentModeLabel}`
-                      : t('newChat.collaboration.modeLabel')}
-                  >
-                    {effectiveWorkingDir ? <ResolvedProjectIcon directory={effectiveWorkingDir}
-                      remoteHostId={effectiveRemoteHostId} deviceId={effectiveDeviceLinkDeviceId}
-                      name={createAgentModeLabel} size={18} /> : <MessageSquare
-                      size={12}
-                      strokeWidth={2}
-                      className="shrink-0 text-[var(--create-agent-control-icon)]"
-                    />}
-                    <span className="min-w-0 truncate">{createAgentModeLabel}</span>
-                    <ChevronDown
-                      size={12}
-                      strokeWidth={2}
-                      className="shrink-0 text-[var(--create-agent-control-icon)]"
-                    />
-                  </button>
-                </FolderPickerPopover>
-                <WorktreeChipsRow
-                  variant="advancedOnly"
-                  compact
-                  cwd={effectiveWorkingDir ?? null}
-                  folderPickerMode="project"
-                  projectOptions={projectPickerOptions}
-                  enabled={wtEnabled && !wtUseMainOnce}
-                  onEnabledChange={handleWtEnabledChange}
-                  onDemand={wtOnDemand}
-                  onDemandSupportChange={setWtSupportsOnDemand}
-                  onIsolationChange={wtCanDefer
-                    ? (onDemand) => handleWtEnabledChange(true, onDemand ? 'on-demand' : 'immediate')
-                    : undefined}
-                  isOneOff={wtOneOff !== null}
-                  oneOffSourceBranch={wtOneOff?.sourceBranch}
-                  onEnableOneOff={handleWtEnableOneOff}
-                  onCancelOneOff={handleWtCancelOneOff}
-                  onPromoteOneOff={handleWtPromoteOneOff}
-                  existingWorktree={wtExistingWorktree}
-                  onSelectExistingWorktree={handleWtSelectExistingWorktree}
-                  onReturnToMain={handleWtReturnToMain}
-                  perProjectScope={Boolean(wtProjectKey)}
-                  worktreeDefaults={!isDeviceLinkDraft && !effectiveRemoteHostId && !wtUseMainOnce
-                    ? resolveLocalWorktreeDefaults(draft, effectiveWorkingDir, wtBaseRepo)
-                    : undefined}
-                  sourceBranch={wtSourceBranch}
-                  onSourceBranchChange={handleWtSourceBranchChange}
-                  preferenceSaving={wtPreferenceSaving}
-                  branchPreferenceSaving={wtBranchPreferenceSaving}
-                  branchPreferenceError={wtBranchPreferenceError}
-                  onDefaultSourceBranchChange={setWtDefaultSource}
-                  onCheckoutBranchViewChange={handleWtCheckoutBranchViewChange}
-                  onDetectViewChange={handleWtDetectViewChange}
-                  onCheckoutBusyChange={handleWtCheckoutBusyChange}
-                  onBaseRepoChange={handleWtBaseRepoChange}
-                  onRecoveryKeyDiscardSupportChange={handleWtRecoveryKeyDiscardSupportChange}
-                  onConfirmedIneligibleChange={handleWtConfirmedIneligibleChange}
-                  onSuggestedNameChange={handleWtNameChange}
-                  onEffectiveSparseProfileChange={setWtSparseProfile}
-                  worktreeDisabled={isRemoteProjectDraft}
-                  sshHostId={effectiveRemoteHostId}
-                  sshOwnerGeneration={dataOwnerGeneration}
-                  deviceLinkDeviceId={effectiveDeviceLinkDeviceId ?? null}
-                  deviceLinkReconnectEpoch={remoteDraftRefreshEpoch}
-                  disabled={wtCreating || sendInFlight || directoryRecoverySelecting}
-                  branchDisabled={wtBranchPreferenceLoading || wtBranchPreferenceSaving}
-                  checkboxDisabled={wtPreferenceSaving}
-                  onResolveBranchConflict={handleResolveBranchConflict}
-                  onOrganizeWorkspace={handleOrganizeWorkspace}
-                />
-              </div>
-            </div>
-
-            <div
-              ref={draftContentRef}
-              className={bottomDraft ? 'contents' : 'flex w-full flex-col items-start gap-0'}
-              style={{ maxWidth: inputWidth }}
-            >
-              {bottomDraft && homeContent}
-              <div className={bottomDraft ? 'flex w-full shrink-0 flex-col' : 'contents'}>
+                {bottomDraft && homeContent}
                 <div className="w-full shrink-0">
                   {!effectiveRemoteHostId && (
                     <div className="mb-3 empty:hidden">
@@ -10862,23 +10869,23 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 {bottomDraft && (
                   <div aria-hidden="true" className={cn('mt-4 shrink-0', activePluginEngine ? 'h-5' : 'h-6')} />
                 )}
+                {!bottomDraft && homeContent}
+                <NewGoalDialog
+                  open={newGoalOpen}
+                  onOpenChange={setNewGoalOpen}
+                  onCreate={handleCreateGoal}
+                  initialObjective={newGoalInitialObjective}
+                  creationProgress={wtCreatingInfo ? (
+                    <WorktreeCreatingOverlay
+                      branchName={wtCreatingInfo.branch}
+                      startedAt={wtCreatingInfo.startedAt}
+                      progress={wtCreatingProgress}
+                    />
+                  ) : undefined}
+                  creationRecovery={directoryRecoveryNotice}
+                  creationRecoveryBusy={directoryRecoverySelecting}
+                />
               </div>
-              {!bottomDraft && homeContent}
-              <NewGoalDialog
-                open={newGoalOpen}
-                onOpenChange={setNewGoalOpen}
-                onCreate={handleCreateGoal}
-                initialObjective={newGoalInitialObjective}
-                creationProgress={wtCreatingInfo ? (
-                  <WorktreeCreatingOverlay
-                    branchName={wtCreatingInfo.branch}
-                    startedAt={wtCreatingInfo.startedAt}
-                    progress={wtCreatingProgress}
-                  />
-                ) : undefined}
-                creationRecovery={directoryRecoveryNotice}
-                creationRecoveryBusy={directoryRecoverySelecting}
-              />
             </div>
           </main>
         </div>

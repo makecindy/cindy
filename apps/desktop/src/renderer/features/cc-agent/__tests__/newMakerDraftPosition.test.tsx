@@ -123,3 +123,24 @@ it.each(['home-suggestions', 'home-zero-model'])('keeps %s scrollable above a se
   expect(composer().classList.contains('min-h-[140px]')).toBe(true);
   expect(composer().compareDocumentPosition(screen.getByTestId(id)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
+
+it('anchors the centered input to the wrapping header below the viewport-dependent padding', async () => {
+  await openDraft();
+  const row = screen.getByTestId('create-agent-brand-lockup').parentElement!;
+  expect(row.classList).toContain('relative');
+  expect(row.classList).toContain('flex-wrap');
+  expect(row.contains(composer())).toBe(true);
+  expect(row).not.toBe(screen.getByTestId('create-agent-main'));
+});
+
+it('lets the header scroll with suggestions when the bottom editor grows in a short window', async () => {
+  localStorage.setItem(positionKey, 'bottom');
+  await openDraft();
+  const scroll = (await screen.findByTestId('home-suggestions')).closest('.overflow-y-auto')!;
+  expect(scroll.contains(screen.getByTestId('create-agent-brand-lockup'))).toBe(true);
+  expect(scroll.contains(composer())).toBe(false);
+  const shell = screen.getByTestId('create-agent-shell');
+  expect(composer().closest('.overflow-y-auto')).toBe(shell);
+  expect(shell.classList).toContain('flex-col-reverse');
+  expect(screen.getByTestId('create-agent-main').classList).toContain('justify-end');
+});
