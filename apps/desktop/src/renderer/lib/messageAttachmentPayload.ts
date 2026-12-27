@@ -6,7 +6,6 @@ import type {
 import type { FileRef, ImageRef, PersistedImageRef } from '@/lib/imageRef';
 import { persistAnnotationMarks } from '@cindy/maker-shared/image-annotation-marks';
 import { getAgentInputAttachmentBlockType } from '../../shared/agentInputQueue';
-import { isRemoteMediaUrl } from '../../shared/remoteMediaUrl';
 
 export type InlineImageAttachment = {
   base64: string;
@@ -55,12 +54,6 @@ type LegacyInlineAttachmentFields = {
 
 function readLegacyInlineFields(file: AttachedFile | SerializedAttachedFile): LegacyInlineAttachmentFields {
   return file as LegacyInlineAttachmentFields;
-}
-
-export function existsOnlyOnRemoteDevice(file: AttachedFile): boolean {
-  if (!file.remoteTargetDeviceId) return false;
-  if (file.path && file.path === file.remoteStagedPath) return true;
-  return file.url ? isRemoteMediaUrl(file.url) : !file.path;
 }
 
 export function isRemoteMaterializationValid(
