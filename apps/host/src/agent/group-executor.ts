@@ -380,6 +380,7 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
           const bot = chatId.safeParse(data?.botId);
           const id = chatId.safeParse(change.entityId);
           if (id.success && (change.type === 'message.updated' || change.type === 'message.deleted')) {
+            core.noteMessageChange(roomId, id.data);
             ports.onMessageChanged(roomId, id.data, change.type === 'message.deleted', change.data);
           }
           if (change.type !== 'execution.changed' || data?.status !== 'queued' || !bot.success || !id.success || !claimable(bot.data)) continue;

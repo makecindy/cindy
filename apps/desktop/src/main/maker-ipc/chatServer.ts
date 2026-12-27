@@ -1778,6 +1778,7 @@ function createChatServer(
                   if (typeof change.entityId === 'string') {
                     const entityId = change.entityId;
                     const data = (change as { data?: { threadRootId?: string | null; revision?: unknown; message?: { threadRootId?: string | null; revision?: unknown; content?: Message['content'] } } }).data;
+                    executionCore.noteMessageChange(roomId, entityId);
                     edits.observeMessageChange(roomId, entityId, change.type === 'message.deleted', data);
                     const targetRootId = (typeof data?.threadRootId === 'string' && data.threadRootId)
                       || (typeof data?.message?.threadRootId === 'string' && data.message.threadRootId)
