@@ -112,7 +112,7 @@ function refused(): never {
   throw new Error('[UNSUPPORTED_CAPABILITY] Mixed pool account cannot be proved');
 }
 
-function defaultAccountBound(kind: SubscriptionProvider, pool: Pick<SubscriptionPoolConfig, 'legacyCodexDefault'>): boolean {
+export function defaultAccountBound(kind: SubscriptionProvider, pool: Pick<SubscriptionPoolConfig, 'legacyCodexDefault'>): boolean {
   return isNativeProviderAuthBound(kind, { repair: false })
     && (kind !== 'openai' || pool.legacyCodexDefault === true || isNativeProviderAuthSharedSystemCredential('openai', { repair: false }));
 }

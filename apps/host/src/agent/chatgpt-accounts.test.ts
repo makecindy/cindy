@@ -29,10 +29,10 @@ import { OwnerSessionStorage } from '../../../desktop/src/main/localDb/sessionSt
 import { closeCliProxyBridge } from '../../../desktop/src/main/maker-host/cli-proxy-bridge.ts';
 import { createCustomProvider } from '../../../desktop/src/main/maker-host/custom-provider-store.ts';
 import { codexAccountDisplayKey } from '../../../desktop/src/main/maker-host/codex-auth-identity.ts';
-import { bindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.ts';
+import { bindNativeProviderAuth, unbindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.ts';
 import { bindModelGroupSession, readModelGroupRoutedAccount } from '../../../desktop/src/main/model-groups/sessionBindings.ts';
-import { createSubscriptionProvider } from '../../../desktop/src/main/subscription-accounts/placement.ts';
-import { saveApiKeyPoolMembers } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.ts';
+import { createSubscriptionProvider, detachRemovedProviders, placeSubscriptionAccount } from '../../../desktop/src/main/subscription-accounts/placement.ts';
+import { apiKeyMemberForConnection, saveApiKeyPoolMembers } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.ts';
 import { accountDirectory, readAccountBinding, readOpenAiLegacyAccountsIfReadable, updatePool, writeAccountBindings } from '../../../desktop/src/main/subscription-accounts/store.ts';
 import { modelGroupCandidateKey } from '../../../desktop/src/shared/modelGroups.ts';
 import { SUBSCRIPTION_ACCOUNTS_CHANGED } from '../../../desktop/src/shared/subscriptionAccounts.ts';
@@ -584,6 +584,46 @@ test('an extra ChatGPT account works, and shows as connected, while the main acc
   const views = await f.config.publicViews();
   assert.equal(views.find((view: { id: string }) => view.id === 'openai')?.connected, true);
 });
+
+test('once the desktop app signs Cindy out of the main ChatGPT account, nothing runs or moves there and the extra account keeps working', unix, async t => {
+  const f = await fixture(t);
+  await writeAccountBindings(['task:main-task'], 'openai', 'default');
+  await writeAccountBindings(['task:task'], 'openai', SECOND);
+  const thread = await f.startedTask('task', 'openai');
+  f.hold(true);
+  unbindNativeProviderAuth('openai');
+  f.hold(false);
+
+  await f.routeTo('task', { providerId: 'openai', accountId: 'default' }, true);
+  assert.equal((await f.taskRow('task')).sdkSessionId, thread);
+  assert.equal(readAccountBinding('task:task', 'openai')?.accountId, SECOND);
+  await assert.rejects(f.runTask('main-task', 'openai'), /SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED/);
+  await f.runTask('new-task', 'openai');
+  await f.sendNext('task');
+
+  assert.deepEqual(f.launchedAs(), [SECOND, SECOND, SECOND]);
+});
+
+for (const [name, id, onItsKey] of [
+  ['an account', 'account-task', false], ['an API key', 'key-task', true], ['an API key recorded by an older version', 'legacy-task', true],
+] as const) {
+  test(`deleting a connection that ${name} was merged into never moves the old task to the main account`, unix, async t => {
+    const f = await fixture(t);
+    const work = await createSubscriptionProvider('openai', SECOND, 'Work', () => 'aaaaaaaa');
+    await placeSubscriptionAccount('openai', SECOND, 'merged');
+    await saveApiKeyPoolMembers('merged', [{ connectionId: 'merged' }, { connectionId: 'other-key' }], () => {}, undefined,
+      { 'legacy-task': { source: 'openai', connectionId: 'merged' } });
+    await writeAccountBindings(['task:account-task'], 'openai', SECOND, 'merged');
+    await writeAccountBindings(['task:key-task'], 'openai', apiKeyMemberForConnection('merged')!.id, 'merged');
+
+    await detachRemovedProviders(providerId => providerId === 'merged', () => {});
+
+    if (onItsKey) for (const extra of [{}, { resumeSessionId: '01990000-0000-7000-8000-000000000001' }])
+      await assert.rejects(f.runTask(id, 'openai', extra), /SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
+    else await f.runTask(id, work);
+    assert.deepEqual([f.launchedAs(), f.sentAs()], [onItsKey ? [] : [SECOND], []]);
+  });
+}
 
 for (const [name, from, to] of [['to a separately added ChatGPT account', MAIN, SECOND], ['back to the main ChatGPT account', SECOND, MAIN]] as const) {
   test(`switching a Codex task in progress ${name} starts a new thread on the chosen account`, unix, async t => {

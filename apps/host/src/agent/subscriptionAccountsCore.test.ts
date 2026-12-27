@@ -14,6 +14,7 @@ import { createMixedAccountAllocator } from './wave4/providerGroup/mixedAccountC
 import type { HostSubscriptionAccountFacts } from './wave4/providerGroup/subscriptionAccountFactsCore.js';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.js';
+import { bindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
 import { saveApiKeyPoolMembers } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
 import { defaultPool, readAccountBinding, updatePool, writeAccountBindings } from '../../../desktop/src/main/subscription-accounts/store.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
@@ -189,6 +190,23 @@ test('a disconnected main account does not count as connected, and an unreadable
   assert.equal(g.core.connected('anthropic'), false);
   assert.equal(g.core.unreadable('anthropic'), true);
 });
+
+for (const kind of ['anthropic', 'openai'] as const) {
+  test(`a smart route cannot pick the main ${kind} account while Cindy is not signed in to it, whatever was read before`, async t => {
+    const f = await fixture(t, [{ id: 'default' }]);
+    await updatePool('openai', () => ({ ...defaultPool(), accounts: [{ ...DEFAULT_SUBSCRIPTION_ACCOUNT }] }));
+    const pick = () => f.core.routedChange('task', kind, 'default').validate();
+
+    assert.throws(pick, /SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
+    f.known.set('default', signedIn('earlier'));
+    assert.throws(pick, /SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
+    assert.equal(f.core.connected(kind), false);
+
+    bindNativeProviderAuth(kind, { sharedSystem: true });
+    assert.doesNotThrow(pick);
+    assert.equal(f.core.connected(kind), true);
+  });
+}
 
 test('a connection that is just an API key starts the way it always did', async t => {
   const f = await fixture(t, [{ facts: signedIn('a') }]);

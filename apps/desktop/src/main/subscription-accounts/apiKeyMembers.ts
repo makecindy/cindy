@@ -128,12 +128,20 @@ export function apiKeyPoolAllowsAutoSwitch(providerId: string): boolean {
   return !read().disabledAutoSwitch?.includes(providerId);
 }
 
+function legacyBindingOf(sessionId: string | undefined, source: string) {
+  const saved = sessionId ? read().legacyBindings : undefined;
+  const binding = saved && Object.hasOwn(saved, sessionId!) ? saved[sessionId!] : undefined;
+  return binding && (binding.source === source || binding.connectionId === source) ? binding : undefined;
+}
+
 export function legacyApiKeyPoolBinding(sessionId: string | undefined, source: string): string | undefined {
-  if (!sessionId) return;
-  const saved = read().legacyBindings;
-  const binding = saved && Object.hasOwn(saved, sessionId) ? saved[sessionId] : undefined;
-  if (binding && (binding.source === source || binding.connectionId === source))
-    return apiKeyMemberForConnection(binding.connectionId)?.id;
+  const binding = legacyBindingOf(sessionId, source);
+  return binding && apiKeyMemberForConnection(binding.connectionId)?.id;
+}
+
+export function legacyApiKeyPoolBindingRemoved(sessionId: string | undefined, source: string): boolean {
+  const binding = legacyBindingOf(sessionId, source);
+  return !!binding && !apiKeyMemberForConnection(binding.connectionId);
 }
 
 export async function clearLegacyApiKeyPoolBinding(
