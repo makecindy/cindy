@@ -1716,6 +1716,12 @@ export function registerHostIpcProxies(input: {
       input.ipcMain.removeHandler(alias.channel);
       rawHandle(alias.channel, async (event, ...args) => {
         admit(event);
+        if (alias.invoke) {
+          const current = currentDocument(event.sender);
+          input.proxy.captureWindow?.(event, current);
+          const handled = alias.invoke(event, args, { id: current.id, signal: current.abort.signal });
+          if (handled) return handled;
+        }
         return handle(event, ...alias.map(args));
       });
       registered.push(alias.channel);
@@ -1728,4 +1734,5 @@ export interface HostIpcChannelAlias {
   readonly channel: string;
   readonly entry: string;
   readonly map: (args: readonly unknown[]) => unknown[];
+  readonly invoke?: (event: IpcMainInvokeEvent, args: readonly unknown[], document: { id: string; signal: AbortSignal }) => Promise<unknown> | undefined;
 }

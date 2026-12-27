@@ -45,7 +45,7 @@ export interface PeerChannel {
   readonly sessionBodies?: boolean;
   path?(): 'direct' | 'relay' | null;
   pathMetrics?(mode?: 'passive'): PeerPathMetrics;
-  setPathPreference?(preference: PathPreference): void;
+  setPathPreference?(preference: PathPreference, retryWebRtc?: boolean): void;
   directStalled?(): void;
   directAddress?(): { address: string; port: number } | null;
   onPathChange?(handler: (path: 'direct' | 'relay' | null) => void): void;
