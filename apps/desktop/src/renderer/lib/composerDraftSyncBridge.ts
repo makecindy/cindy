@@ -3228,6 +3228,21 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   ): PendingImportReconciliation {
     const key = prefix + item.sessionId;
     const importEpoch = recoveryClearStateByKey.get(key)?.unconditionalEpoch ?? 0;
+    const initialReplay = window.electronAPI?.hostClientMode ? initialReplayByKey.get(key) : undefined;
+    const retireInitialReplay =
+      initialReplay && initialReplay.updatedAt <= item.updatedAt
+        ? captureLocalComposerDraftStaging(key, initialReplay.text, initialReplay.updatedAt, true)
+        : undefined;
+    const retire = () => {
+      retireFailedLocalImport(key, item.sessionId, item);
+      if (pendingLegacySessions.has(item.sessionId)) return;
+      retireInitialReplay?.();
+      if (initialReplay && initialReplay.updatedAt <= item.updatedAt) {
+        if (initialReplayByKey.get(key) === initialReplay) initialReplayByKey.delete(key);
+        if (displayedRecoveryByKey.get(key) === initialReplay) displayedRecoveryByKey.delete(key);
+        if (restoredHostFallbacks.get(key) === initialReplay) restoredHostFallbacks.delete(key);
+      }
+    };
     return {
       sessionId: item.sessionId,
       sessionKey:
@@ -3239,9 +3254,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       ...(item.gestureAt !== undefined ? { gestureAt: item.gestureAt } : {}),
       importEpoch,
       keepOnNonAttachmentOnly: true,
-      retire: () => retireFailedLocalImport(key, item.sessionId, item),
+      retire,
       onUnreconciled: () => {
-        if (isRecoveryCleared(key, effectiveDraftTime(item), importEpoch)) retireFailedLocalImport(key, item.sessionId, item);
+        if (isRecoveryCleared(key, effectiveDraftTime(item), importEpoch)) retire();
       },
       onRemoteHandoff: () => {
         if (failedLocalImports.get(key) === item) failedLocalImports.delete(key);

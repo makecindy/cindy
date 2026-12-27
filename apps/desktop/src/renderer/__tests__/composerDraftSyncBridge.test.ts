@@ -16123,4 +16123,186 @@ describe('composerDraftSyncBridge', () => {
       restartedBridge.resetForTest();
     },
   );
+
+  it.each([
+    'reconcile-confirmed',
+    'concurrent-replay-preserved',
+    'reconcile-failure-keeps-initial',
+  ] as const)(
+    'retires captured initial marked replay by version after failed local import attachment reconciliation: %s',
+    async (mode) => {
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      setDataOwnerGeneration(ownerId, 1);
+      const sessionKey = `failed-local-import-reconcile-initial-${mode}`;
+      const key = ownerPrefix + sessionKey;
+      const now = Date.now();
+      const futureAt = now + 60_000;
+      const originalDoc = plainTextToComposerDocument('future original replay');
+      const replacementDoc = plainTextToComposerDocument('replacement local draft');
+      const concurrentDoc = plainTextToComposerDocument('concurrent window replay');
+      const attachment = {
+        id: 'att-1',
+        name: 'spec.txt',
+        mimeType: 'text/plain',
+        size: 12,
+        ext: '.txt',
+        category: 'file' as const,
+        addedAt: now - 500,
+      };
+
+      expect(writePersistedLocalComposerDraftReplay(ownerPrefix, key, {
+        v: 1,
+        text: originalDoc,
+        updatedAt: futureAt,
+        missingHostHandler: true,
+      })).toBe(true);
+      expect(writePersistedComposerDraft(key, plainTextToComposerDocument('older legacy'), now - 1_000)).toBe(true);
+
+      const hostState: { draft: ComposerDraftRecord } = {
+        draft: {
+          sessionKey,
+          text: '',
+          attachments: [attachment],
+          revision: 1,
+          updatedAt: now - 500,
+        },
+      };
+      let listMode: 'initial-empty' | 'missing-handler' | 'attachment-only' = 'initial-empty';
+      localList.mockImplementation(async () => {
+        if (listMode === 'missing-handler') {
+          throw new Error("No handler registered for 'composer-draft:list'");
+        }
+        if (listMode === 'initial-empty') {
+          return { revision: 0, drafts: [], clearedBySessionKey: {} };
+        }
+        return {
+          revision: hostState.draft.revision,
+          drafts: [hostState.draft],
+          clearedBySessionKey: {},
+        };
+      });
+
+      const setItem = Storage.prototype.setItem;
+      let blockReplayQuota = true;
+      const quota = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, storageKey, value) {
+        if (blockReplayQuota && storageKey === 'cindy.localComposerDraftReplay.v1:' + key) {
+          throw new DOMException('quota', 'QuotaExceededError');
+        }
+        setItem.call(this, storageKey, value);
+      });
+
+      let allowReconcileSetText = false;
+      localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+        if (mutation.op === 'importLegacy') {
+          throw new Error("No handler registered for 'composer-draft:mutate'");
+        }
+        if (mutation.op === 'setText' && mutation.sessionKey === sessionKey) {
+          if (!allowReconcileSetText || mode === 'reconcile-failure-keeps-initial') {
+            throw new Error('temporary host reconcile failure');
+          }
+          if (mode === 'concurrent-replay-preserved') {
+            blockReplayQuota = false;
+            expect(writePersistedLocalComposerDraftReplay(ownerPrefix, key, {
+              v: 1,
+              text: concurrentDoc,
+              updatedAt: futureAt + 2,
+              missingHostHandler: true,
+            })).toBe(true);
+          }
+          hostState.draft = {
+            ...hostState.draft,
+            text: mutation.text,
+            richDoc: mutation.richDoc ?? undefined,
+            richDocText: mutation.text,
+            revision: hostState.draft.revision + 1,
+            updatedAt: mutation.updatedAt ?? now,
+          };
+          return { applied: true, revision: hostState.draft.revision, draft: hostState.draft };
+        }
+        return { applied: true, revision: hostState.draft.revision, draft: hostState.draft };
+      });
+
+      let knownLocal = false;
+      const bridge = createBridge({
+        isKnownLocalSession: (sid) => sid === sessionKey && knownLocal,
+        resolveRemoteSessionDeviceId: () => null,
+      });
+      try {
+        await bridge.hydrateOwner(ownerId, ownerPrefix);
+        bridge.stageLocalTextEdit(sessionKey, replacementDoc);
+        activeText.set(sessionKey, replacementDoc);
+        expect(readPersistedComposerDrafts(ownerPrefix).find((draft) => draft.sessionId === sessionKey)?.text).toEqual(replacementDoc);
+        expect(readMissingHostDrafts(ownerPrefix).find((draft) => draft.sessionId === sessionKey)?.text).toEqual(originalDoc);
+
+        knownLocal = true;
+        bridge.resumeLegacyDrafts();
+        await vi.waitFor(() => {
+          expect(localMutate).toHaveBeenCalledWith(
+            expect.objectContaining({ op: 'importLegacy' }),
+            expect.anything(),
+          );
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+
+        listMode = 'attachment-only';
+        allowReconcileSetText = true;
+        localMutate.mockClear();
+        setDataOwnerGeneration(ownerId, 2);
+        await vi.waitFor(() => {
+          expect(localMutate).toHaveBeenCalledWith(
+            expect.objectContaining({
+              op: 'setText',
+              sessionKey,
+              text: 'replacement local draft',
+              baseRevision: 0,
+            }),
+            expect.anything(),
+          );
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(localMutate).not.toHaveBeenCalledWith(
+          expect.objectContaining({ op: 'importLegacy' }),
+          expect.anything(),
+        );
+      } finally {
+        quota.mockRestore();
+        bridge.resetForTest();
+      }
+
+      if (mode === 'reconcile-failure-keeps-initial') {
+        expect(hostState.draft.text).toBe('');
+        expect(readPersistedComposerDrafts(ownerPrefix).find((draft) => draft.sessionId === sessionKey)?.text).toEqual(replacementDoc);
+        expect(readMissingHostDrafts(ownerPrefix).find((draft) => draft.sessionId === sessionKey)?.text).toEqual(originalDoc);
+        return;
+      }
+
+      expect(hostState.draft.text).toBe('replacement local draft');
+      expect(hostState.draft.updatedAt).toBeLessThan(futureAt);
+      expect(readPersistedComposerDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey)).toEqual([]);
+
+      if (mode === 'concurrent-replay-preserved') {
+        expect(readMissingHostDrafts(ownerPrefix).find((draft) => draft.sessionId === sessionKey)?.text).toEqual(concurrentDoc);
+        return;
+      }
+
+      expect(readMissingHostDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey)).toEqual([]);
+
+      activeText.clear();
+      localMutate.mockClear();
+      const restartedBridge = createBridge({
+        isKnownLocalSession: (sid) => sid === sessionKey,
+        resolveRemoteSessionDeviceId: () => null,
+      });
+      try {
+        await restartedBridge.hydrateOwner(ownerId, ownerPrefix);
+        expect(localMutate).not.toHaveBeenCalled();
+        expect(hostState.draft.text).toBe('replacement local draft');
+        expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('replacement local draft');
+      } finally {
+        restartedBridge.resetForTest();
+      }
+    },
+  );
 });
