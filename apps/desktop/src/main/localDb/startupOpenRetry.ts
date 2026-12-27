@@ -1,7 +1,9 @@
-import fs from 'node:fs';
+import fs, { type BigIntStats } from 'node:fs';
 import { workspaceEntryIdentity } from '../workspace-migration/tree.js';
 
 const retryDelaysMs = [250, 750];
+
+const retryableCreateCodes = new Set(['EAGAIN', 'EBUSY', 'EINTR', 'EIO', 'ESTALE', 'ETIMEDOUT']);
 
 const retryableCodes = new Set([
   'SQLITE_IOERR_READ',
@@ -31,22 +33,38 @@ const otherOpenCodes = new Set([
   'SQLITE_IOERR_CORRUPTFS', 'SQLITE_IOERR_IN_PAGE',
 ]);
 
-export function startupOpenFailure(error: unknown, attempt: number) {
+function errorCode(error: unknown): string | undefined {
   const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
-  if (typeof code === 'string' && retryableCodes.has(code)) {
+  return typeof code === 'string' ? code : undefined;
+}
+
+export function startupCreateFailure(error: unknown, attempt: number) {
+  const fsCode = errorCode(error) ?? 'UNKNOWN';
+  const retryDelayMs = retryableCreateCodes.has(fsCode) ? retryDelaysMs[attempt - 1] : undefined;
+  return { fsCode, retryDelayMs };
+}
+
+export function startupOpenFailure(error: unknown, attempt: number) {
+  const code = errorCode(error);
+  if (code !== undefined && retryableCodes.has(code)) {
     return { sqliteCode: code, retryDelayMs: retryDelaysMs[attempt - 1] };
   }
   return {
-    sqliteCode: typeof code === 'string' && otherOpenCodes.has(code) ? code : 'UNKNOWN',
+    sqliteCode: code !== undefined && otherOpenCodes.has(code) ? code : 'UNKNOWN',
     retryDelayMs: undefined,
   };
+}
+
+export function startupOpenTargetFromStat(file: BigIntStats): string | null {
+  if (!file.isFile() || !file.ino) return null;
+  return process.platform === 'linux' ? `${file.dev}:${file.ino}` : workspaceEntryIdentity(file);
 }
 
 export function startupOpenTarget(filePath: string): string | null {
   try {
     const file = fs.statSync(filePath, { bigint: true, throwIfNoEntry: false });
     if (!file) return 'missing';
-    return file.isFile() && file.ino ? workspaceEntryIdentity(file) : null;
+    return startupOpenTargetFromStat(file);
   } catch {
     return null;
   }

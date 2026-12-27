@@ -73,6 +73,7 @@ describe('startupCore transient open retry', () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
@@ -136,21 +137,124 @@ describe('startupCore transient open retry', () => {
     expect(h.log.error).toHaveBeenCalledWith(expect.stringContaining('localDb.open.targetChanged'));
   });
 
-  it('keeps the SQLite error when exclusive creation fails with a filesystem error', async () => {
+  it('retries a transient exclusive creation error before opening SQLite', async () => {
+    const dbPath = path.join(tmpDir, 'owner-1.db');
+    const open = vi.spyOn(fs, 'openSync').mockImplementationOnce(() => {
+      throw Object.assign(new Error('exclusive create failed'), { code: 'EIO' });
+    });
+    const outcome = openOwnerDatabase(allowOpen()).then(
+      opened => { opened.db.close(); return opened.dbPath; },
+      (error: unknown) => error,
+    );
+
+    await vi.advanceTimersByTimeAsync(249);
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(h.createDb).not.toHaveBeenCalled();
+    expect(fs.existsSync(dbPath)).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await outcome).toBe(dbPath);
+    const createFlags = fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_RDWR;
+    expect(open.mock.calls.filter(([file, flags]) => file === dbPath && flags === createFlags)).toHaveLength(2);
+    expect(h.createDb).toHaveBeenCalledExactlyOnceWith(dbPath, { fileMustExist: true });
+    expect(h.runPolicy).toHaveBeenCalledOnce();
+    expect(h.log.info).toHaveBeenCalledWith(JSON.stringify({ event: 'localDb.open.recovered', attempt: 2 }));
+  });
+
+  it('rejects an external creation during exclusive creation backoff', async () => {
+    const dbPath = path.join(tmpDir, 'owner-1.db');
+    const open = vi.spyOn(fs, 'openSync').mockImplementationOnce(() => {
+      throw Object.assign(new Error('exclusive create failed'), { code: 'EIO' });
+    });
+    const outcome = openOwnerDatabase(allowOpen()).then(opened => opened.db.close(), (error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(249);
+    new Database(dbPath).close();
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(await outcome).toMatchObject({
+      code: 'MIGRATE_FAILED', message: 'Database target changed during startup',
+    });
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(h.createDb).not.toHaveBeenCalled();
+    expect(h.runPolicy).not.toHaveBeenCalled();
+    expect(h.log.error).toHaveBeenCalledWith(expect.stringContaining('localDb.open.targetChanged'));
+  });
+
+  it('keeps the original permission error when exclusive creation is denied', async () => {
     vi.spyOn(fs, 'openSync').mockImplementationOnce(() => {
       throw Object.assign(new Error('access denied'), { code: 'EACCES' });
     });
-    h.createDb.mockImplementationOnce(() => {
-      throw Object.assign(new Error('unable to open database file'), { code: 'SQLITE_CANTOPEN' });
+
+    await expect(openOwnerDatabase(allowOpen()).then(opened => opened.db.close())).rejects.toMatchObject({
+      code: 'MIGRATE_FAILED', message: 'access denied',
+    });
+    expect(h.createDb).not.toHaveBeenCalled();
+    expect(h.log.error).toHaveBeenCalledWith(JSON.stringify({
+      event: 'localDb.open.failed', attempt: 1, fsCode: 'EACCES',
+    }));
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(['new', 'existing', 'replacement'])('checks %s files on Linux with legacy stat birth times', async kind => {
+    const dbPath = path.join(tmpDir, 'owner-1.db');
+    if (kind !== 'new') new Database(dbPath).close();
+    const { createBetterSqliteDatabase } = await vi.importActual<typeof import('../betterSqliteFactory')>('../betterSqliteFactory');
+    const realStat = fs.statSync;
+    const realFstat = fs.fstatSync;
+    const realChmod = fs.chmodSync;
+    let ctime = 101n;
+    let mode = 0o644;
+    vi.stubGlobal('process', Object.create(process, { platform: { value: 'linux' } }));
+    vi.spyOn(fs, 'statSync').mockImplementation((file, options) => {
+      const stat = realStat(file, options);
+      if (file === dbPath && stat) {
+        if ('birthtimeNs' in stat) {
+          stat.ctimeNs = ctime;
+          stat.birthtimeNs = stat.ctimeNs;
+        } else {
+          stat.mode = 0o100000 | mode;
+        }
+      }
+      return stat;
+    });
+    vi.spyOn(fs, 'fstatSync').mockImplementationOnce((fd, options) => {
+      const stat = realFstat(fd, options);
+      if ('birthtimeNs' in stat) {
+        stat.ctimeNs = ctime;
+        stat.birthtimeNs = stat.ctimeNs;
+      }
+      return stat;
+    });
+    const chmod = vi.spyOn(fs, 'chmodSync').mockImplementation((file, nextMode) => {
+      if (file === dbPath) {
+        mode = Number(nextMode);
+        ctime++;
+      } else {
+        realChmod(file, nextMode);
+      }
     });
 
-    await expect(openOwnerDatabase(allowOpen())).rejects.toMatchObject({
-      code: 'MIGRATE_FAILED', message: 'unable to open database file',
+    h.createDb.mockImplementationOnce((file: string, options: Database.Options) => {
+      if (kind === 'replacement') {
+        fs.renameSync(file, file + '.moved');
+        new Database(file).close();
+      }
+      return createBetterSqliteDatabase(file, options);
     });
-    expect(h.createDb).toHaveBeenCalledOnce();
-    expect(h.log.error).toHaveBeenCalledWith(JSON.stringify({
-      event: 'localDb.open.failed', attempt: 1, sqliteCode: 'SQLITE_CANTOPEN',
-    }));
+    const outcome = openOwnerDatabase(allowOpen()).then(opened => {
+      opened.db.close();
+      return opened.dbPath;
+    }, (error: unknown) => error);
+
+    if (kind === 'replacement') {
+      expect(await outcome).toMatchObject({ code: 'MIGRATE_FAILED', message: 'Database target changed during startup' });
+      expect(realStat(dbPath, { bigint: true }).ino).not.toBe(realStat(dbPath + '.moved', { bigint: true }).ino);
+      expect(h.runPolicy).not.toHaveBeenCalled();
+    } else {
+      expect(await outcome).toBe(dbPath);
+      expect(h.runPolicy).toHaveBeenCalledOnce();
+    }
+    expect(chmod.mock.calls.filter(([file]) => file === dbPath)).toEqual([[dbPath, 0o600]]);
   });
 
   it('leaves an unverified creation alone and does not open it', async () => {

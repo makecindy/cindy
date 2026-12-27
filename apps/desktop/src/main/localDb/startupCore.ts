@@ -4,7 +4,6 @@ import { ownerScopedPath } from '../dataOwnerPath.js';
 import { recoverWorkspaceMovesAtStartup, type WorkspaceMaintenanceStartupCheck } from '../workspace-migration/service.js';
 import { repairImportedSessionTitlesAtStartup } from '../session-import/titleRepair.js';
 import { reconcileStaleAsyncAskUserRowsAtStartup } from './staleAsyncAskUserReconcile.js';
-import { workspaceEntryIdentity } from '../workspace-migration/tree.js';
 
 import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
@@ -25,7 +24,7 @@ import { installScheduleIndexWriteCounters } from './scheduleIndexWrites.js';
 import { acquireSchemaStartupLease, type SchemaMigrationLease } from './schemaMigrationLease';
 import { runSchemaStartupPolicy } from './schemaStartupPolicy';
 import { configureSqliteVecExtPath, loadSqliteVec, resetSqliteVecState } from './sqliteVecLoader';
-import { startupOpenFailure, startupOpenTarget } from './startupOpenRetry.js';
+import { startupCreateFailure, startupOpenFailure, startupOpenTarget, startupOpenTargetFromStat } from './startupOpenRetry.js';
 import * as schema from './schema';
 import { createLogger } from '../logger';
 
@@ -92,11 +91,11 @@ function createStartupTarget(dbPath: string): string | null {
     fd = fs.openSync(dbPath, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_RDWR, 0o600);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new StartupOpenTargetError('targetChanged');
-    return 'missing';
+    throw error;
   }
   try {
     const file = fs.fstatSync(fd, { bigint: true });
-    return file.isFile() && file.ino ? workspaceEntryIdentity(file) : null;
+    return startupOpenTargetFromStat(file);
   } catch {
     return null;
   } finally {
@@ -106,7 +105,7 @@ function createStartupTarget(dbPath: string): string | null {
 
 function openWithPragmas(dbPath: string, target: string | null): Database.Database {
   if (target !== null && startupOpenTarget(dbPath) !== target) throw new StartupOpenTargetError('targetChanged');
-  const db = createBetterSqliteDatabase(dbPath, { fileMustExist: target !== null && target !== 'missing' });
+  const db = createBetterSqliteDatabase(dbPath, { fileMustExist: target !== null });
   try {
     if (startupOpenTarget(dbPath) !== target) throw new StartupOpenTargetError('targetChanged');
     applyPragmas(db);
@@ -128,7 +127,7 @@ async function openWithStartupRetry(
   let target = startupOpenTarget(dbPath);
   for (let attempt = 1; ; attempt++) {
     try {
-      if (attempt === 1 && target === 'missing') {
+      if (target === 'missing') {
         target = createStartupTarget(dbPath);
         if (target === null) throw new StartupOpenTargetError('unverifiedTarget');
       }
@@ -140,16 +139,18 @@ async function openWithStartupRetry(
         log.error(JSON.stringify({ event: `localDb.open.${error.event}`, attempt, sqliteCode: 'UNKNOWN' }));
         throw error;
       }
-      const { sqliteCode, retryDelayMs } = startupOpenFailure(error, attempt);
+      const { retryDelayMs, ...failureCode } = target === 'missing'
+        ? startupCreateFailure(error, attempt)
+        : startupOpenFailure(error, attempt);
       if (retryDelayMs === undefined) {
-        log.error(JSON.stringify({ event: 'localDb.open.failed', attempt, sqliteCode }));
+        log.error(JSON.stringify({ event: 'localDb.open.failed', attempt, ...failureCode }));
         throw error;
       }
       if (target === null) {
-        log.error(JSON.stringify({ event: 'localDb.open.unverifiedTarget', attempt, sqliteCode }));
+        log.error(JSON.stringify({ event: 'localDb.open.unverifiedTarget', attempt, ...failureCode }));
         throw error;
       }
-      log.warn(JSON.stringify({ event: 'localDb.open.retry', attempt, sqliteCode, retryDelayMs }));
+      log.warn(JSON.stringify({ event: 'localDb.open.retry', attempt, ...failureCode, retryDelayMs }));
       await new Promise<void>(resolve => setTimeout(resolve, retryDelayMs));
       try {
         assertAdmission?.();
@@ -158,8 +159,8 @@ async function openWithStartupRetry(
         throw admissionError;
       }
       if (startupOpenTarget(dbPath) !== target) {
-        log.error(JSON.stringify({ event: 'localDb.open.targetChanged', attempt, sqliteCode }));
-        throw error;
+        log.error(JSON.stringify({ event: 'localDb.open.targetChanged', attempt, ...failureCode }));
+        throw target === 'missing' ? new StartupOpenTargetError('targetChanged') : error;
       }
     }
   }
