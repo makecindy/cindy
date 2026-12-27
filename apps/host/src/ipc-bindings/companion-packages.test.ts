@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import ts from 'typescript';
 import type { CompanionImportResult } from '@cindy/maker-shared/companion-import';
 import {
   HOST_IPC_CONTRACT_HEADER, HOST_IPC_FAMILIES, hostIpcFingerprint,
@@ -75,7 +76,7 @@ async function fixture(context: TestContext) {
   t.after(() => clearCurrentDbClient(client));
   setSessionOpeningModelAdmission(async body => body);
 
-  const state = { held: false, generation: 0, onEncrypt: undefined as (() => void) | undefined, onAutomation: undefined as (() => void) | undefined };
+  const state = { held: false, credentials: true, generation: 0, onEncrypt: undefined as (() => void) | undefined, onAutomation: undefined as (() => void) | undefined };
   const gate = createHostWriteAdmission(() => state.held ? 'Fixture hold' : null, () => false);
   const memory = createHostMemoryManager({ userDataDir: profileDir, ownerId });
   t.after(() => memory.dispose());
@@ -110,10 +111,10 @@ async function fixture(context: TestContext) {
         } };
       },
       automationScheduler: () => scheduler.companionAutomationScheduler(),
-      credentials: () => ({
+      credentials: () => !state.credentials ? null : ({
         encrypt(value: string) { state.onEncrypt?.(); return Buffer.from(Buffer.from(value).map(byte => byte ^ 0x5a)).toString('base64'); },
       }),
-      readCredentials: () => ({
+      readCredentials: () => !state.credentials ? null : ({
         decrypt: (value: string) => Buffer.from(Buffer.from(value, 'base64').map(byte => byte ^ 0x5a)).toString(),
       }),
       isHandedOver: () => true,
@@ -265,6 +266,41 @@ test('an invitation interrupted before anything was saved says so and works when
   const result = await host.settled((await host.invite()).requestId);
   assert.equal(result.botId, installation.botId);
   await assertInvited(host, result);
+});
+
+test('an invitation interrupted by a restart finishes once the restarted service has its credentials', { timeout: 60_000 }, async t => {
+  const host = await fixture(t);
+  let writes = 0;
+  host.state.onEncrypt = () => { if (++writes === 4) host.hold(true); };
+  await host.invite().catch(() => undefined);
+  await until(async () => writes >= 4, 'the interruption');
+  host.state.onEncrypt = undefined;
+  await until(async () => !tree(host.profileDir).some(file => file.includes('.tmp:')), 'the interrupted write to be cleaned up');
+  const { installation } = await host.entry();
+  assert.ok(installation);
+  host.state.credentials = false;
+  host.hold(false);
+  await host.resume();
+  assert.equal((await host.status(installation.requestId))?.status, 'running');
+  host.state.credentials = true;
+  await host.resume();
+  const result = await host.settled(installation.requestId);
+  assert.equal(result.status, 'complete');
+  await assertInvited(host, result);
+});
+
+test('a starting service resumes invitations only after credentials and chat connections are attached', () => {
+  const source = ts.createSourceFile('main.ts', fs.readFileSync(new URL('../main.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
+  const statements: string[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isFunctionDeclaration(node) && node.body?.statements.some(statement => statement.getText(source).startsWith('completeLiveStartup(')))
+      statements.push(...node.body.statements.map(statement => statement.getText(source)));
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  const at = (start: string) => statements.findIndex(text => text.startsWith(start));
+  assert.ok(at('productionOwner = ') >= 0 && at('completeLiveStartup(') >= 0);
+  assert.ok(at('resumeCompanionInvitations(') > Math.max(at('productionOwner = '), at('completeLiveStartup(')));
 });
 
 test('official companions invited at the same moment are all installed', { timeout: 60_000 }, async t => {
