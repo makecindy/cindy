@@ -84,6 +84,8 @@ describe('target model window refusal', () => {
       `[PRECONDITION_FAILED] Cannot switch to gpt-5.5. ${reason}`,
       `[PRECONDITION_FAILED] Cannot switch from [redacted] to [redacted]. ${reason}`,
       `[PRECONDITION_FAILED] Cannot switch from vendor/model_1:free to Vendor.X/model-2. ${reason}`,
+      `[PRECONDITION_FAILED] Cannot switch from siliconflow-cn/Qwen/Qwen3-32B to claude-opus-5-6. ${reason}`,
+      `[PRECONDITION_FAILED] Cannot switch from gemma4:31b to vendor/team/model:free. ${reason}`,
       `PRECONDITION_FAILED: Cannot switch from old to new. ${reason}`,
       `Cannot switch from old to new. ${reason}\n`,
     ])('recognizes the named-model refusal: %s', (error) => {
@@ -96,6 +98,8 @@ describe('target model window refusal', () => {
       `Synthetic upstream said: Cannot switch from old to new. ${reason}`,
       `[PRECONDITION_FAILED] Cannot switch from old to new. ${reason} Sign in again.`,
       `[PRECONDITION_FAILED] Cannot switch from old to two words. ${reason}`,
+      `[PRECONDITION_FAILED] Cannot switch from old to vendor//model. ${reason}`,
+      `[PRECONDITION_FAILED] Cannot switch from old to vendor:tag/model. ${reason}`,
       `[PRECONDITION_FAILED] Cannot switch from old. ${reason}`,
       `[PRECONDITION_FAILED] ${reason}`,
     ])('leaves a similar failure on its existing path: %s', (error) => {

@@ -244,6 +244,17 @@ describe('model-window refusal recovery', () => {
       expect(change).toHaveBeenCalledOnce();
     });
 
+    it('keeps the model pair and picker for a nested catalog target', async () => {
+      const currentModel = 'claude-opus-5-6';
+      const pendingModel = 'siliconflow-cn/Pro/deepseek-ai/DeepSeek-R1';
+      const error = `[PRECONDITION_FAILED] Cannot switch from ${currentModel} to ${pendingModel}. ${reason}`;
+      await show({ projection: { ...projection, error }, currentModel, pendingModel, onChangeModel: vi.fn() });
+      const notice = host.querySelector('[data-testid="queue.inline.error"]')!;
+      expect(notice.textContent).toContain(key);
+      expect(notice.textContent).toContain(`${currentModel} → ${pendingModel}`);
+      expect(button('changeModel').disabled).toBe(false);
+    });
+
     it('omits stale or redacted model names while keeping the reason', async () => {
       await show({ projection: named, currentModel: 'claude-opus-5-5', pendingModel: 'other' });
       expect(host.textContent).toContain(key);
