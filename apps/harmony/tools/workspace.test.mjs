@@ -365,26 +365,29 @@ test('an id inside legacy command output is not mistaken for the call it belongs
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });
   const { Workspace, taskPage } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#output-id');
-  const steps = (output, toolUseId) => {
+  const steps = (output, toolUseId, calls = [['cmd', 'Bash', 'call-a']]) => {
     let view;
     const ws = new Workspace(value => { view = value; });
     const row = (id, role, content, second, key) => ({ id, clientId: 'c-' + id, sessionId: 'task', role, content,
       createdAt: new Date(second * 1000).toISOString(), toolUseId: key });
     ws.show({ device: 'host', task: 'task', running: false, messages: taskPage([
       row('ask', 'user', 'Check the sample', 1),
-      row('cmd', 'tool_use', { toolName: 'Bash', input: { command: 'sample-check' } }, 2, 'call-a'),
+      ...calls.map(([id, toolName, key]) => row(id, 'tool_use', { toolName, input: { command: 'sample-check ' + id } }, 2, key)),
       row('out', 'tool_result', output, 3, toolUseId),
       row('final', 'assistant', 'Finished.', 4),
     ].reverse(), 'task') });
     ws.toggleWork(view.messages.find(item => item.role === 'work').id);
     return view.messages.filter(item => item.workStep).map(item => [item.id, item.status, item.workOutput]);
   };
-  const legacy = { id: 'issue-42', text: 'failed', isError: true };
-  assert.deepEqual(steps(JSON.stringify(legacy), null), [['cmd', 'error', 'failed']]);
-  assert.deepEqual(steps(legacy, null), [['cmd', 'error', 'failed']]);
-  assert.deepEqual(steps({ ...legacy, id: 'call-a' }, null), [['cmd', 'error', 'failed']]);
-  assert.deepEqual(steps(legacy, 'missing-id'), [['cmd', 'done', undefined], ['out', 'error', 'failed']]);
-  assert.deepEqual(steps({ ...legacy, toolUseId: 'missing-id' }, null), [['cmd', 'done', undefined], ['out', 'error', 'failed']]);
+  const legacy = { id: 'issue-42', text: 'sample', isError: true };
+  assert.deepEqual(steps(JSON.stringify(legacy), null), [['cmd', 'error', 'sample']]);
+  assert.deepEqual(steps(legacy, null), [['cmd', 'error', 'sample']]);
+  assert.deepEqual(steps({ ...legacy, id: 'call-a' }, null), [['cmd', 'error', 'sample']]);
+  assert.deepEqual(steps(legacy, 'missing-id'), [['cmd', 'done', undefined], ['out', 'error', 'sample']]);
+  assert.deepEqual(steps({ ...legacy, toolUseId: 'missing-id' }, null), [['cmd', 'done', undefined], ['out', 'error', 'sample']]);
+  assert.deepEqual(steps({ ...legacy, id: 'call-a' }, null, [['cmd', 'Bash', 'call-a'], ['next', 'Bash', 'call-b']]),
+    [['cmd', 'error', 'sample'], ['next', 'done', undefined]]);
+  assert.deepEqual(steps({ text: '   ', isError: true }, null, [['cmd', 'read_lead', 'call-a']]).find(([id]) => id === 'cmd'), ['cmd', 'error', undefined]);
 });
 
 test('roster changes during login do not stall the companion avatar queue', async t => {
