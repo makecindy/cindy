@@ -575,17 +575,20 @@ describe('cindy-subagent extension source', () => {
       'readFileSync',
       'join',
       'isTerminalStatus',
+      'sleepSync',
       `${helperBody}\nreturn hydrateDurableStatus;`,
     ) as (
       lstat: typeof lstatSync,
       read: typeof readFileSync,
       joinFn: typeof path.join,
       isTerminal: (state: string) => boolean,
+      sleep: (ms: number) => void,
     ) => (runDir: string, status: Record<string, unknown>) => Record<string, unknown>)(
       lstatSync,
       readFileSync,
       path.join,
       (state) => state === 'completed' || state === 'failed' || state === 'stopped',
+      () => {},
     );
 
     const runDir = mkdtempSync(path.join(os.tmpdir(), 'cindy-subagent-ext-hydrate-'));
@@ -632,6 +635,91 @@ describe('cindy-subagent extension source', () => {
       expect(hydrated.tasks[1]?.usageSegmentCount).toBeUndefined();
       expect(hydrated.usageSegments.map((seg) => seg.id)).toEqual(['child-1:1']);
       expect(hydrated.tasks[0]?.usageSegments?.map((seg) => seg.id)).toEqual(['child-1:1']);
+    } finally {
+      rmSync(runDir, { recursive: true, force: true });
+    }
+  });
+
+  it('retries transient EBUSY output-sidecar reads and defers wait completion when retries are exhausted', () => {
+    const src = CINDY_SUBAGENT_EXTENSION_SOURCE;
+    const start = src.indexOf('function readBoundedDurableText(');
+    const end = src.indexOf('function readDurableStatus(', start);
+    const helperBody = src.slice(start, end);
+    const makeHydrate = (readImpl: typeof readFileSync) => (new Function(
+      'lstatSync',
+      'readFileSync',
+      'join',
+      'isTerminalStatus',
+      'sleepSync',
+      `${helperBody}\nreturn hydrateDurableStatus;`,
+    ) as (
+      lstat: typeof lstatSync,
+      read: typeof readFileSync,
+      joinFn: typeof path.join,
+      isTerminal: (state: string) => boolean,
+      sleep: (ms: number) => void,
+    ) => (runDir: string, status: Record<string, unknown>) => Record<string, unknown>)(
+      lstatSync,
+      readImpl,
+      path.join,
+      (state) => state === 'completed' || state === 'failed' || state === 'stopped',
+      () => {},
+    );
+
+    const runDir = mkdtempSync(path.join(os.tmpdir(), 'cindy-subagent-ext-retry-'));
+    try {
+      mkdirSync(path.join(runDir, 'outputs'), { recursive: true });
+      const targetOutput = path.join(runDir, 'outputs', 'child-1.txt');
+      writeFileSync(targetOutput, 'final-answer');
+
+      let transientLeft = 2;
+      const hydrateAfterRetry = makeHydrate(((file: Parameters<typeof readFileSync>[0], enc: Parameters<typeof readFileSync>[1]) => {
+        if (file === targetOutput && transientLeft > 0) {
+          transientLeft -= 1;
+          throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+        }
+        return readFileSync(file, enc);
+      }) as typeof readFileSync);
+
+      const retried = hydrateAfterRetry(runDir, {
+        version: 1,
+        runnerInstanceId: 'inst-1',
+        state: 'running',
+        updatedAt: 1000,
+        tasks: [
+          { childId: 'child-1', status: 'completed', outputRef: 'child-1.txt', usageSegmentCount: 0 },
+        ],
+      }) as { tasks: Array<{ output?: string; _outputHydrationPending?: boolean }> };
+      expect(transientLeft).toBe(0);
+      expect(retried.tasks[0]?.output).toBe('final-answer');
+      expect(retried.tasks[0]?._outputHydrationPending).toBeUndefined();
+
+      let exhaustedAttempts = 0;
+      const hydrateExhausted = makeHydrate(((file: Parameters<typeof readFileSync>[0], enc: Parameters<typeof readFileSync>[1]) => {
+        if (file === targetOutput) {
+          exhaustedAttempts += 1;
+          throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+        }
+        return readFileSync(file, enc);
+      }) as typeof readFileSync);
+
+      const pending = hydrateExhausted(runDir, {
+        version: 1,
+        runnerInstanceId: 'inst-1',
+        state: 'running',
+        updatedAt: 1000,
+        tasks: [
+          { childId: 'child-1', status: 'completed', outputRef: 'child-1.txt', usageSegmentCount: 0 },
+          { childId: 'child-2', status: 'completed', outputRef: 'missing.txt', usageSegmentCount: 0 },
+        ],
+      }) as { tasks: Array<{ output?: string; _outputHydrationPending?: boolean }> };
+      expect(exhaustedAttempts).toBe(5);
+      expect(pending.tasks[0]?.output).toBeUndefined();
+      expect(pending.tasks[0]?._outputHydrationPending).toBe(true);
+      expect(Object.keys(pending.tasks[0]!)).not.toContain('_outputHydrationPending');
+      expect(pending.tasks[1]?._outputHydrationPending).toBeUndefined();
+
+      expect(src).toContain('return isTerminalStatus(task.status) && !task._outputHydrationPending;');
     } finally {
       rmSync(runDir, { recursive: true, force: true });
     }

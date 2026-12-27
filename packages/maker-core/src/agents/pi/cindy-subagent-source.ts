@@ -558,12 +558,40 @@ function writePrivateJson(file, value) {
 }
 
 function readBoundedDurableText(file, maxBytes) {
-  try {
-    const stat = lstatSync(file);
-    if (stat.isSymbolicLink() || !stat.isFile() || stat.size > maxBytes) return null;
-    return readFileSync(file, 'utf8');
-  } catch (err) {
-    return null;
+  return readBoundedDurableTextResult(file, maxBytes).text;
+}
+
+function isTransientDurableReadError(err) {
+  const code = err && err.code;
+  return code === 'EPERM' || code === 'EACCES' || code === 'EBUSY';
+}
+
+function readBoundedDurableTextResult(file, maxBytes) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const stat = lstatSync(file);
+      if (stat.isSymbolicLink() || !stat.isFile() || stat.size > maxBytes) {
+        return { text: null, transientFailure: false };
+      }
+      return { text: readFileSync(file, 'utf8'), transientFailure: false };
+    } catch (err) {
+      if (!isTransientDurableReadError(err)) return { text: null, transientFailure: false };
+      if (attempt >= 4) return { text: null, transientFailure: true };
+      sleepSync(Math.min(10 * (attempt + 1), 50));
+    }
+  }
+}
+
+function checkSafeOutputsDir(outputsDir) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const outputsStat = lstatSync(outputsDir);
+      return { safe: !outputsStat.isSymbolicLink() && outputsStat.isDirectory(), transientFailure: false };
+    } catch (err) {
+      if (!isTransientDurableReadError(err)) return { safe: false, transientFailure: false };
+      if (attempt >= 4) return { safe: false, transientFailure: true };
+      sleepSync(Math.min(10 * (attempt + 1), 50));
+    }
   }
 }
 
@@ -585,19 +613,19 @@ function hydrateDurableStatus(runDir, status) {
       } catch (err) { /* ignore transient partial heartbeat */ }
     }
   }
-  let outputsDirSafe = false;
-  try {
-    const outputsStat = lstatSync(join(runDir, 'outputs'));
-    outputsDirSafe = !outputsStat.isSymbolicLink() && outputsStat.isDirectory();
-  } catch (err) {
-    outputsDirSafe = false;
-  }
-  if (outputsDirSafe) {
-    for (const task of status.tasks) {
-      if (!task || typeof task.output === 'string' || typeof task.outputRef !== 'string') continue;
-      if (!/^[A-Za-z0-9._-]{1,128}\.txt$/.test(task.outputRef) || task.outputRef.startsWith('.')) continue;
-      const text = readBoundedDurableText(join(runDir, 'outputs', task.outputRef), 512 * 1024);
-      if (text !== null) task.output = text;
+  const outputsCheck = checkSafeOutputsDir(join(runDir, 'outputs'));
+  for (const task of status.tasks) {
+    if (!task || typeof task.output === 'string' || typeof task.outputRef !== 'string') continue;
+    if (!/^[A-Za-z0-9._-]{1,128}\.txt$/.test(task.outputRef) || task.outputRef.startsWith('.')) continue;
+    if (outputsCheck.safe) {
+      const readResult = readBoundedDurableTextResult(join(runDir, 'outputs', task.outputRef), 512 * 1024);
+      if (readResult.text !== null) {
+        task.output = readResult.text;
+      } else if (readResult.transientFailure) {
+        Object.defineProperty(task, '_outputHydrationPending', { value: true, enumerable: false, configurable: true });
+      }
+    } else if (outputsCheck.transientFailure) {
+      Object.defineProperty(task, '_outputHydrationPending', { value: true, enumerable: false, configurable: true });
     }
   }
   let withholdUnattributedUsage = false;
@@ -816,7 +844,9 @@ async function managementResult(params, ctx, signal, delivery) {
     if (!Number.isInteger(seconds) || seconds < 0 || seconds > 60) throw new Error('subagent: waitSeconds must be from 0 to 60');
     const deadline = Date.now() + seconds * 1000;
     let current = status;
-    while (!selectedTasks(current, childId).every(function (task) { return isTerminalStatus(task.status); })) {
+    while (!selectedTasks(current, childId).every(function (task) {
+      return isTerminalStatus(task.status) && !task._outputHydrationPending;
+    })) {
       if (signal && signal.aborted) throw new Error('subagent: wait cancelled; children remain independently controllable');
       if (Date.now() >= deadline) break;
       await new Promise(function (resolve) { setTimeout(resolve, 100); });
