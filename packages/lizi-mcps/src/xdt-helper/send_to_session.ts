@@ -768,7 +768,7 @@ export function registerSendToSessionTool(
         ? idempotency_key !== undefined
           ? await createDeduplicator.run({
               callerKey,
-              device: device ?? LOCAL_AGENT_DEVICE,
+              device: isLocalTarget ? LOCAL_AGENT_DEVICE : device,
               idempotencyKey: idempotency_key,
               signal,
               execute: (effectiveSignal) => executeCreateWithBreaker(effectiveSignal),

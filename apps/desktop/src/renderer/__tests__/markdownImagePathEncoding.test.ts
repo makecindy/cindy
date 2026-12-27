@@ -4,7 +4,7 @@ import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import { describe, expect, it } from 'vitest';
 
 import { normalizeMarkdownImageSrc } from '@/lib/localPathResolver';
-import remarkBareSpaceLocalImages from '../components/chat/remarkBareSpaceLocalImages';
+import remarkBareSpaceLocalDestinations from '../components/chat/remarkBareSpaceLocalDestinations';
 import remarkPreserveRawLocalDestinations, {
   RAW_LOCAL_IMAGE_SRC_PROP,
 } from '../components/chat/remarkPreserveRawLocalDestinations';
@@ -24,7 +24,7 @@ function normalizedImageSrc(markdown: string, workingDir = '/repo'): string | un
           return null;
         },
       },
-      remarkPlugins: [remarkBareSpaceLocalImages, remarkPreserveRawLocalDestinations],
+      remarkPlugins: [remarkBareSpaceLocalDestinations, remarkPreserveRawLocalDestinations],
       urlTransform: defaultUrlTransform,
       children: markdown,
     }),
@@ -118,6 +118,33 @@ describe('Markdown local image path encoding', () => {
     expect(normalizedImageSrc(`![hostless](xdt-image:///${path})`)).toBe(
       `xdt-file://local/?path=${encodeURIComponent(path)}`,
     );
+  });
+
+  it.each([
+    [
+      '![mac](file:///Users/test/Library/Application Support/Cindy/shot (1).png)',
+      '/Users/test/Library/Application Support/Cindy/shot (1).png',
+    ],
+    [
+      '![win](file:///C:/Program Files/Cindy/shot (1).png)',
+      'C:/Program Files/Cindy/shot (1).png',
+    ],
+    [
+      '![localhost](file://localhost/Users/test/Application Support/shot.png)',
+      '/Users/test/Application Support/shot.png',
+    ],
+  ])('loads bare-space local file:// image without angle brackets: %s', (markdown, path) => {
+    expect(normalizedImageSrc(markdown)).toBe(
+      `xdt-file://local/?path=${encodeURIComponent(path)}`,
+    );
+  });
+
+  it.each([
+    '![unc](file://nas/share/My Pictures/a.png)',
+    '![quad](file:////nas/share/My Pictures/a.png)',
+    '![encoded-unc](file:///%2Fnas/share/My Pictures/a.png)',
+  ])('does not recover bare-space network file:// image destinations: %s', (markdown) => {
+    expect(normalizedImageSrc(markdown, 'C:\\repo')).toBeUndefined();
   });
 
   it.each([

@@ -34,6 +34,7 @@ import {
   readCreatedSubscriptionProviders,
   readCreatedSubscriptionProvidersIfReadable,
   readMergedProviderAccount,
+  detachMissingProviders,
   restoreAutoMergedLegacyCodexAccounts,
   resolveSubscriptionPoolProvider,
 } from '../subscription-accounts/placement.js';
@@ -48,6 +49,7 @@ import {
   parseCatalog,
   isModelDisabled,
   isProviderDisabled,
+  runtimeCustomProviderId,
   storedCustomProviderId,
   xaiAccountKey,
   type Catalog,
@@ -722,6 +724,9 @@ export async function refreshCustomProvidersIntoCatalog(
           isCurrent,
         },
       );
+      await detachMissingProviders(new Set(next.map(config => runtimeCustomProviderId(config.id))), () => {
+        if (!isCurrent()) throw new Error('Provider list changed');
+      });
     } catch {
       log.warn('restoring pooled subscription accounts did not complete');
     }

@@ -1277,22 +1277,29 @@ describe('shadow on the other computer', () => {
   });
 
   it.each([
-    { active: 'named' as const, levels: NAMED_WORKSPACE_LEVELS },
-    { active: 'legacy' as const, levels: LEGACY_WORKSPACE_SEGMENTS.length },
-  ])('shortcuts lookups outside the workspace layout of a deep project with a $active active directory', async ({ active, levels }) => {
-    const outer = path.join(root, 'outer');
+    { active: 'named' as const, levels: NAMED_WORKSPACE_LEVELS, resume: true },
+    { active: 'expanded' as const, levels: LEGACY_WORKSPACE_SEGMENTS.length, resume: true },
+    { active: 'legacy' as const, levels: LEGACY_WORKSPACE_SEGMENTS.length, resume: false },
+  ])('shortcuts lookups outside the workspace layout of a deep project with a $active active directory', async ({ active, levels, resume }) => {
+    const outer = path.join(root, 'outer', ...Array<string>(LEGACY_WORKSPACE_SEGMENTS.length - levels).fill('nested'));
     const project = Array.from({ length: levels }, (_, index) => `d${index}`)
       .reduce((dir, name) => path.join(dir, name), outer);
     const ancestorNote = path.join(outer, 'shared', 'notes.md');
     write(path.join(project, 'probe.txt'), 'deep probe');
     write(path.join(project, 'CLAUDE.md'), `project rules\nsee ${ancestorNote}\n`);
     write(path.join(project, '.claude', 'rules', 'imports.md'), `@${path.join(outer, 'd0', 'mapped-import.md')}\n@${path.join(outer, 'imported.md')}\n`);
-    write(path.join(outer, 'd0', 'CLAUDE.md'), 'mapped ancestor\n');
-    write(path.join(outer, 'CLAUDE.md'), 'container ancestor\n');
+    const mappedRule = active === 'expanded' ? 'AGENTS.md' : 'CLAUDE.md';
+    write(path.join(outer, 'd0', mappedRule), 'mapped ancestor\n');
+    const containerRule = active === 'named' ? 'AGENTS.md' : 'CLAUDE.md';
+    write(path.join(outer, containerRule), 'container ancestor\n');
+    if (active === 'expanded') {
+      write(path.resolve(project, '../'.repeat(14), 'CLAUDE.md'), 'level 14');
+      write(path.resolve(project, '../'.repeat(15), 'CLAUDE.md'), 'level 15');
+    }
     write(path.join(outer, 'd0', 'mapped-import.md'), 'mapped import\n');
     write(path.join(outer, 'imported.md'), 'container import\n');
     const controllerKey = createHash('sha256').update('controller-1').digest('hex').slice(0, 16);
-    if (active === 'named') {
+    if (resume) {
       const store = createWorkspaceLayoutStore(path.join(root, 'host', 'workspace-layouts'), () => {});
       await store.record(controllerKey, ['sdk-1'], namedWorkspaceSegments(controllerKey));
       await store.flush();
@@ -1329,7 +1336,7 @@ describe('shadow on the other computer', () => {
       model: 'claude-opus',
       userPrompt: `inspect ${ancestorNote}`,
       permissionMode: 'default',
-      ...(active === 'named' ? { resumeSessionId: 'sdk-1' } : {}),
+      ...(resume ? { resumeSessionId: 'sdk-1' } : {}),
     }, {
       invoke: async (args) => {
         const request = JSON.parse(JSON.stringify(args[0])) as { op: string };
@@ -1370,15 +1377,35 @@ describe('shadow on the other computer', () => {
     expect(input.options.userPrompt).toBe(`inspect ${ancestorNote}`);
     const mappedAncestorDir = up(input.shadowDir, levels - 1);
     expect(mappedAncestorDir).toBe(path.join(containerDir, activeSegments[0]!));
-    expect(fs.readFileSync(path.join(mappedAncestorDir, 'CLAUDE.md'), 'utf8')).toBe('mapped ancestor\n');
+    expect(fs.readFileSync(path.join(mappedAncestorDir, mappedRule), 'utf8')).toBe('mapped ancestor\n');
     expect(fs.readFileSync(path.join(mappedAncestorDir, 'mapped-import.md'), 'utf8')).toBe('mapped import\n');
     expect(fs.existsSync(path.join(containerDir, 'CLAUDE.md'))).toBe(false);
     expect(fs.existsSync(path.join(containerDir, 'imported.md'))).toBe(false);
     const twinDir = path.resolve(twinWorkspaceDir(input.shadowDir, input.mirrorRoot)!);
+
+    expect(fs.existsSync(path.join(containerDir, containerRule))).toBe(false);
+    if (resume) {
+      expect(input.options.resumeSessionId).toBe('sdk-1');
+      const namedDir = path.join(containerDir, ...namedWorkspaceSegments(controllerKey));
+      expect(active === 'named' ? input.shadowDir : twinDir).toBe(namedDir);
+      const mapped = new ExecutorWorkspace({
+        workingDir: project,
+        aliases: shadowAliases({ ...input, virtualWorkspace: true }, project, []),
+      });
+      for (const dir of [input.shadowDir, namedDir]) {
+        expect(fs.readFileSync(mapped.resolve(path.join(dir, 'probe.txt')), 'utf8')).toBe('deep probe');
+      }
+    }
+    if (active === 'expanded') {
+      for (const level of [14, 15]) {
+        const rule = path.join(up(input.shadowDir, level), 'CLAUDE.md');
+        expect(fs.readFileSync(rule, 'utf8')).toBe(`level ${level}`);
+      }
+    }
     const sibling = path.join(containerDir, 'another-task', 'other.txt');
     const requests: Array<{ id: number; method: string; target?: string; targets?: string[]; local: boolean }> = [
       { id: 1, method: 'fs/getMetadata', target: path.join(input.shadowDir, 'probe.txt'), local: false },
-      { id: 2, method: 'fs/getMetadata', target: path.join(mappedAncestorDir, 'CLAUDE.md'), local: false },
+      { id: 2, method: 'fs/getMetadata', target: path.join(mappedAncestorDir, mappedRule), local: false },
       { id: 3, method: 'fs/getMetadata', target: path.join(twinDir, 'hello.txt'), local: false },
       { id: 4, method: 'fs/getMetadata', target: sibling, local: true },
       { id: 5, method: 'fs/getMetadata', target: containerDir, local: true },

@@ -119,6 +119,7 @@ export function bindHistoryRoot(trustedRoot: string) {
     fs.unlinkSync(filename);
   }
   function verifyOperationParents(saved: string[][], paths: { path: string; after: string | null }[]) {
+    const retained: string[] = [];
     for (const [relative, expected] of saved) {
       if (relative === undefined || !expected) throw new Error('Invalid history directory record');
       const directory = path.resolve(physical, relative);
@@ -129,9 +130,34 @@ export function bindHistoryRoot(trustedRoot: string) {
       if (!stat && prunable.has(directory)) continue;
       if (!stat?.isDirectory() || identity(stat) !== expected) throw new Error('Workspace identity changed');
       bind(directory);
+      if (directory !== physical && affected.some(entry => entry.after === null) &&
+          affected.some(entry => entry.after !== null)) retained.push(directory);
+    }
+    return retained;
+  }
+  async function withRetainedParents(parents: string[], apply: () => Promise<void>) {
+    const markers = new Map<string, string>();
+    try {
+      for (const directory of parents) {
+        if (parents.some(child => child.startsWith(directory + path.sep))) continue;
+        check();
+        const marker = path.join(directory, '.history-' + randomUUID());
+        const fd = fs.openSync(marker, 'wx', 0o600);
+        try { markers.set(marker, identity(fs.fstatSync(fd, { bigint: true }))); }
+        finally { fs.closeSync(fd); }
+      }
+      await apply();
+    } finally {
+      await Promise.all([...markers].map(async ([marker, expected]) => {
+        check();
+        const stat = fs.lstatSync(marker, { bigint: true });
+        if (!stat.isFile() || stat.nlink !== 1n || identity(stat) !== expected)
+          throw new Error('Temporary history file changed');
+        fs.unlinkSync(marker);
+      }));
     }
   }
-  return { key: directories.get(physical)!, check, read, publish, publishText, pin, remove, verifyOperationParents,
+  return { key: directories.get(physical)!, check, read, publish, publishText, pin, remove, verifyOperationParents, withRetainedParents,
     identities: () => [...directories].map(([dir, id]) => [path.relative(physical, dir), id]) };
 }
 
