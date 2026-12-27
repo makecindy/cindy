@@ -40,7 +40,8 @@ import {
   useThemedStyles,
   type ThemeColors,
 } from "@/theme";
-import { invokePlugin, loadPluginPageAssets } from "./pluginClient";
+import { invokePlugin } from "./pluginClient";
+import { preparePageAssets } from "./pluginPageAssets";
 import { PluginNativeIntent } from "./PluginNativeIntent";
 import { canPausePreview, usePluginPreviewResume } from "./usePluginPreviewResume";
 import { PluginDirectoryPicker } from "./PluginDirectoryPicker";
@@ -74,6 +75,7 @@ export function PluginPage({
   deviceId,
   pluginId,
   surface,
+  tappedAt,
   onTask,
   visible = true,
   registerBack,
@@ -83,6 +85,7 @@ export function PluginPage({
   deviceId: string;
   pluginId: string;
   surface: PluginPageSurface;
+  tappedAt?: number;
   visible?: boolean;
   registerBack?(handler: (() => void) | null): void;
   onTitle?(title: string): void;
@@ -99,11 +102,13 @@ export function PluginPage({
   const loadedCallback = useRef(onLoaded);
   loadedCallback.current = onLoaded;
   const draftOwner = useRef(getMobileAuthOwner()).current;
+  const initialTap = useRef(tappedAt);
   const draftQueue = useRef(Promise.resolve());
   const [attempt, setAttempt] = useState(0);
   const [content, setContent] = useState<{
     document: PluginPageDocument;
     assets: Record<string, PluginPageAsset>;
+    tappedAt?: number;
     dispose(): void;
     current(): boolean;
   }>();
@@ -269,15 +274,22 @@ export function PluginPage({
     const load = async () => {
       armLoadDeadline();
       try {
-        const opened = await call<PluginPageDocument>(`open:${surface}`, { modelPickerRemoteSources: true });
+        const setup = preparePageAssets(owner, deviceId, pluginId, surface);
+        const opened = await call<PluginPageDocument>(`open:${surface}`, {
+          modelPickerRemoteSources: true,
+          ...(setup.hints.assetBundleVersion ? { firstEvents: 1 } : {}),
+          ...setup.hints,
+        });
         if (!current() || loadAbandoned) {
           close(opened);
           return;
         }
-        page = opened;
+        const { assetBundle, ...document } = opened;
+        page = document;
         armLoadDeadline();
-        const assets = await loadPluginPageAssets(
+        const assets = await setup.load(
           page,
+          assetBundle,
           async (path, offset) => {
             const chunk = await call<PluginPageAsset>("asset", { path, offset });
             if (current() && !loadAbandoned) armLoadDeadline();
@@ -288,7 +300,7 @@ export function PluginPage({
         if (!visible() || loadAbandoned) return;
         clearLoadDeadline();
         documentRef.current = page;
-        setContent({ document: page, assets, dispose, current });
+        setContent({ document: page, assets, dispose, current, tappedAt: attempt === 0 ? initialTap.current : undefined });
         loadedCallback.current?.();
       } catch {
         clearLoadDeadline();
@@ -410,6 +422,7 @@ export function PluginPage({
         ? pluginPageHtml({
             document: content.document,
             assets: content.assets,
+            tappedAt: content.tappedAt,
             theme: appearance.current.mode,
             colors: pageColors(appearance.current.colors),
           })

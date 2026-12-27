@@ -35,6 +35,7 @@ describe("mobile plugin page transport", () => {
     const dom = new JSDOM(
       pluginPageHtml({
         document,
+        tappedAt: 1000,
         assets: {
           "panel.html": {
             mime: "text/html",
@@ -92,6 +93,20 @@ describe("mobile plugin page transport", () => {
       const back = vi.fn(),
         lifecycle = vi.fn();
       const helper = window.eval("window.cindyMobile");
+      const clock = vi.spyOn(window.Date, "now");
+      try {
+        clock.mockReturnValue(1711);
+        expect(helper.elapsedSinceOpenMs).toBe(711);
+        clock.mockReturnValue(2018);
+        expect(helper.elapsedSinceOpenMs).toBe(1018);
+        clock.mockReturnValue(999);
+        expect(helper.elapsedSinceOpenMs).toBeUndefined();
+        clock.mockReturnValue(121001);
+        expect(helper.elapsedSinceOpenMs).toBeUndefined();
+        expect(helper.tappedAt).toBeUndefined();
+      } finally {
+        clock.mockRestore();
+      }
       helper.onBack(back);
       helper.onLifecycle(lifecycle);
       helper.setNavigation(true, "Course");

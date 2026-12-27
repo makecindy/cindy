@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { gunzipSync } from 'node:zlib';
 import { MobilePluginPages } from '../mobilePageService.js';
 import { GhostModelPicker } from '../ghostModelPicker.js';
 import type { InstalledGhost } from '../../../shared/ghost.js';
@@ -6,10 +7,11 @@ import { toGhostPluginDetail } from '../../../renderer/features/plugin/lib/ghost
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity.js';
 import { parseRemoteResourceGetRequest, type PluginPageDocument } from '@cindy/device-link';
 function setup(
-  projection: Pick<
+  projection: Partial<Pick<
     ConstructorParameters<typeof MobilePluginPages>[0],
-    'setupAssessment' | 'runtimeState' | 'listOrder' | 'answerModelPicker' | 'readme'
-  > = {},
+    | 'asset' | 'bundle' | 'poll'
+    | 'setupAssessment' | 'runtimeState' | 'listOrder' | 'answerModelPicker' | 'readme'
+  >> = {},
 ) {
   let owner = 'a',
     now = 1_000,
@@ -26,6 +28,8 @@ function setup(
     approval: { state: 'approved', revision: 'r1' },
   } as InstalledGhost;
   const ghosts = [ghost];
+  const list = vi.fn(() => ghosts);
+  const connect = vi.fn(async () => {});
   const setEnabled = vi.fn(async (id: string, enabled: boolean) => {
     const target = ghosts.find((candidate) => installedGhostStoragePart(candidate) === id);
     if (target) target.enabled = enabled;
@@ -46,7 +50,7 @@ function setup(
       const captured = peerGeneration;
       return () => captured === peerGeneration;
     },
-    list: () => ghosts,
+    list,
     revision: () => revision,
     captureOwner: () => {
       const expected = owner;
@@ -56,11 +60,11 @@ function setup(
     clearUnread,
     setEnabled,
     taskSettings,
-    bundle: async () => [{ path: 'panel.html', mime: 'text/html', size: 3 }],
-    asset: async () => ({ mime: 'text/html', base64: 'YWJj' }),
-    connect: async () => {},
+    bundle: projection.bundle ?? (async () => [{ path: 'panel.html', mime: 'text/html', size: 3 }]),
+    asset: projection.asset ?? (async () => ({ mime: 'text/html', base64: 'YWJj' })),
+    connect,
     post,
-    poll: async () => [],
+    poll: projection.poll ?? (async () => []),
     disconnect,
     fetch,
     validateDirectory,
@@ -85,6 +89,8 @@ function setup(
     (await invoke('open:panel', {}, controller)).result as { pageId: string };
   return {
     service,
+    list,
+    connect,
     provider,
     invoke,
     open,
@@ -713,4 +719,262 @@ it('projects the same installed Details as PC, with factual unsigned trust and n
   expect((await read()).some(fact => fact.key === 'author')).toBe(false);
   h.ghost.publishingSource = { kind: 'local', source: 'manual' };
   expect((await read()).find(fact => fact.key === 'author')?.value).toBe('Cindy');
+});
+
+describe('opening a mobile plugin page', () => {
+  const inline = { assetBundleVersion: 1, multiChunkAssets: 1, gzipAssets: 1 };
+  const files = (count: number, size = 3) => Array.from({ length: count }, (_, index) => ({
+    path: index === 0 ? 'panel.html' : 'bundle-' + index + '.js',
+    mime: index === 0 ? 'text/html' : 'text/javascript',
+    size,
+  }));
+
+  it('rechecks capacity when two page connections finish with only one slot left', async () => {
+    const h = setup();
+    for (let n = 0; n < 31; n++) {
+      h.list.mockClear();
+      await h.open();
+      expect(h.list).toHaveBeenCalledTimes(3);
+    }
+    const first = Promise.withResolvers<void>();
+    const last = Promise.withResolvers<void>();
+    const connected = Promise.withResolvers<void>();
+    h.connect.mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => { connected.resolve(); return last.promise; });
+    const a = h.invoke('open:panel', inline);
+    const b = h.invoke('open:panel', inline);
+    await connected.promise;
+    const done = Promise.allSettled([a, b]);
+    first.resolve();
+    last.resolve();
+    const results = await done;
+    expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1);
+    expect(results.filter(r => r.status === 'rejected')).toHaveLength(1);
+    expect(h.disconnect).toHaveBeenCalledTimes(1);
+    await expect(h.open()).rejects.toThrow('Too many open plugin pages');
+  });
+
+  it.each([
+    { count: 3, hints: {}, lookups: 3, reads: 0 },
+    { count: 9, hints: inline, lookups: 3, reads: 0 },
+    { count: 3, hints: inline, lookups: 4, reads: 3 },
+    { count: 8, hints: inline, lookups: 5, reads: 8 },
+  ])('limits $count files to $lookups roster lookups and $reads reads per open', async ({ count, hints, lookups, reads }) => {
+    const asset = vi.fn(async (_ghost, file) => ({ mime: file.mime, base64: 'YWJj' }));
+    const h = setup({ bundle: async () => files(count), asset });
+    let cachedAssetRevision: string | undefined;
+    for (let round = 0; round < 2; round++) {
+      h.list.mockClear();
+      asset.mockClear();
+      const page = (await h.invoke('open:panel', { ...hints, cachedAssetRevision })).result as PluginPageDocument;
+      expect(h.list).toHaveBeenCalledTimes(lookups);
+      expect(asset).toHaveBeenCalledTimes(reads);
+      if (reads && round === 0) cachedAssetRevision = page.assetBundle!.revision;
+      else if (reads) expect(page.assetBundle).toEqual({ version: 1, revision: cachedAssetRevision });
+      else expect(page.assetBundle).toBeUndefined();
+    }
+  });
+
+  it.each(['changeOwner', 'changePeer', 'changeRevision'] as const)(
+    'stops before the next batch after %s and never opens a channel', async change => {
+      const pending = Promise.withResolvers<void>();
+      const started = Promise.withResolvers<void>();
+      const asset = vi.fn(async (_ghost, file) => {
+        started.resolve();
+        await pending.promise;
+        return { mime: file.mime, base64: 'YWJj' };
+      });
+      const h = setup({ asset, bundle: async () => files(8) });
+      const opened = h.invoke('open:panel', inline);
+      await started.promise;
+      expect(asset).toHaveBeenCalledTimes(4);
+      h[change]();
+      pending.resolve();
+      await expect(opened).rejects.toThrow();
+      expect(asset).toHaveBeenCalledTimes(4);
+      expect(h.connect).not.toHaveBeenCalled();
+    },
+  );
+
+  it('joins two chunks in file order only on a capable phone and rechecks warm bytes', async () => {
+    const boundary = 48 * 1024;
+    const value = Buffer.concat([Buffer.alloc(boundary, 65), Buffer.alloc(boundary, 66)]);
+    const asset = vi.fn(async (_ghost, file, offset: number) => ({
+      mime: file.mime, base64: value.subarray(offset, offset + boundary).toString('base64'),
+    }));
+    const h = setup({ asset, bundle: async () => files(1, value.length) });
+    const open = async (input: Record<string, unknown>) =>
+      (await h.invoke('open:panel', input)).result as PluginPageDocument;
+    expect((await open({ assetBundleVersion: 1, gzipAssets: 1 })).assetBundle).toBeUndefined();
+    expect(asset).not.toHaveBeenCalled();
+    const cold = await open(inline);
+    expect(gunzipSync(Buffer.from(cold.assetBundle!.gzipBase64!, 'base64'))).toEqual(value);
+    const revision = cold.assetBundle!.revision;
+    const warm = await open({ ...inline, cachedAssetRevision: revision });
+    expect(warm.assetBundle).toEqual({ version: 1, revision });
+    expect(warm.pageId).not.toBe(cold.pageId);
+    value[boundary] = 90;
+    const changed = await open({ ...inline, cachedAssetRevision: revision });
+    expect(changed.assetBundle!.revision).not.toBe(revision);
+    expect(asset.mock.calls.map(call => call[2])).toEqual([0, boundary, 0, boundary, 0, boundary]);
+  });
+
+  it('leaves oversized and incompatible pages on the chunk transport', async () => {
+    for (const sizes of [[96 * 1024 + 1], [96 * 1024, 1], [48 * 1024 + 1, 48 * 1024]]) {
+      const asset = vi.fn();
+      const h = setup({ asset, bundle: async () => files(sizes.length).map((f, i) => ({ ...f, size: sizes[i] })) });
+      const page = (await h.invoke('open:panel', inline)).result as PluginPageDocument;
+      expect(page.assetBundle).toBeUndefined();
+      expect(asset).not.toHaveBeenCalled();
+    }
+  });
+
+  it('uses the latest unread version even if a badge changes while validating a warm bundle', async () => {
+    const asset = vi.fn(async () => ({ mime: 'text/html', base64: 'YWJj' }));
+    const h = setup({ asset });
+    const first = (await h.invoke('open:panel', { assetBundleVersion: 1 })).result as PluginPageDocument;
+    expect(first.unreadAt).toBe(42);
+    await h.invoke('close', { pageId: first.pageId });
+    asset.mockImplementationOnce(async () => {
+      h.markUnread(106);
+      return { mime: 'text/html', base64: 'YWJj' };
+    });
+    const revision = first.assetBundle!.revision;
+    const next = (await h.invoke('open:panel', { assetBundleVersion: 1, cachedAssetRevision: revision })).result as PluginPageDocument;
+    expect(next.assetBundle).toEqual({ version: 1, revision });
+    expect(next.unreadAt).toBe(106);
+    await expect(h.invoke('seen', { pageId: next.pageId, seenAt: 42 })).rejects.toThrow();
+    expect(h.clearUnread).not.toHaveBeenCalled();
+    await h.invoke('seen', { pageId: next.pageId, seenAt: 106 });
+    expect(h.clearUnread).toHaveBeenCalledWith('practice', 106);
+  });
+  it('can return a prompt startup reply on the first poll without repeating a post', async () => {
+    vi.useFakeTimers();
+    try {
+      const events = [{ sequence: 1, channel: 'practice-ui', data: { warm: true } }];
+      const poll = vi.fn(async () => events).mockResolvedValueOnce([]);
+      const h = setup({ poll });
+      const { pageId } = (await h.invoke('open:panel', { firstEvents: 1 })).result as PluginPageDocument;
+      const opened = h.invoke('poll', { pageId, after: 0 });
+      await vi.advanceTimersByTimeAsync(12);
+      await h.invoke('post', { pageId, channel: 'practice-ui', data: { sync: true } });
+      await vi.advanceTimersByTimeAsync(47);
+      expect(poll).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect((await opened).result).toMatchObject({ events });
+      expect(h.post).toHaveBeenCalledTimes(1);
+      expect(poll).toHaveBeenCalledTimes(2);
+      expect(poll).toHaveBeenLastCalledWith(h.ghost, pageId, 0);
+      poll.mockResolvedValueOnce([]);
+      await h.invoke('poll', { pageId, after: 1 });
+      expect(poll).toHaveBeenCalledTimes(3);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it.each(['close', 'suspend', 'cover', 'changeOwner', 'changePeer', 'changeRevision'] as const)(
+    'discards pending initial events after %s without another local read', async operation => {
+      vi.useFakeTimers();
+      try {
+        const poll = vi.fn(async () => []);
+        const h = setup({ poll });
+        const { pageId } = (await h.invoke('open:panel', { firstEvents: 1 })).result as PluginPageDocument;
+        await h.invoke('post', { pageId, channel: 'practice-ui', data: {} });
+        const closing = expect(h.invoke('poll', { pageId, after: 0 })).rejects.toThrow();
+        await vi.advanceTimersByTimeAsync(25);
+        if (operation === 'suspend' || operation === 'close' || operation === 'cover')
+          await h.invoke(operation, { pageId, hidden: true });
+        else h[operation]();
+        await vi.advanceTimersByTimeAsync(60);
+        await closing;
+        expect(poll).toHaveBeenCalledTimes(1);
+        expect(h.post).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+  it('does not wait on legacy opens, already queued replies or pages without channels', async () => {
+    vi.useFakeTimers();
+    try {
+      const poll = vi.fn(async () => [{ sequence: 1, channel: 'practice-ui', data: {} }])
+        .mockResolvedValueOnce([]);
+      const h = setup({ poll });
+      const legacy = await h.open();
+      await h.invoke('poll', { pageId: legacy.pageId, after: 0 });
+      const page = (await h.invoke('open:panel', { firstEvents: 1 })).result as PluginPageDocument;
+      await h.invoke('poll', { pageId: page.pageId, after: 0 });
+      h.ghost.manifest.mobile!.channels = [];
+      const empty = (await h.invoke('open:panel', { firstEvents: 1 })).result as PluginPageDocument;
+      poll.mockResolvedValueOnce([]);
+      await h.invoke('poll', { pageId: empty.pageId, after: 0 });
+      expect(poll).toHaveBeenCalledTimes(3);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('bundles a declared main view and leaves the settings transport unchanged', async () => {
+    const h = setup();
+    Object.assign(h.ghost.manifest, { settingsHtml: 'panel.html', mainView: { html: 'panel.html' } });
+    const hints = { assetBundleVersion: 1, gzipAssets: 1 };
+    const main = (await h.invoke('open:mainView', hints)).result as PluginPageDocument;
+    const settings = (await h.invoke('open:settings', hints)).result as PluginPageDocument;
+    expect(main.assetBundle?.data).toEqual(['YWJj']);
+    expect(settings.assetBundle).toBeUndefined();
+  });
+  it('reads a stable asset snapshot on each lease, negotiates gzip and invalidates same-size edits', async () => {
+    let value = Buffer.from('abcd'.repeat(2500));
+    const asset = vi.fn(async () => ({ mime: 'text/html', base64: value.toString('base64') }));
+    const h = setup({
+      bundle: async () => [{ path: 'panel.html', mime: 'text/html', size: value.length }],
+      asset,
+    });
+    const open = async (input: Record<string, unknown>) => (await h.invoke('open:panel', input)).result as PluginPageDocument;
+    expect((await open({})).assetBundle).toBeUndefined();
+    expect((await open({ assetBundleVersion: 2 })).assetBundle).toBeUndefined();
+    expect(asset).not.toHaveBeenCalled();
+    const plain = await open({ assetBundleVersion: 1 });
+    expect(plain.assetBundle?.data).toEqual([value.toString('base64')]);
+    const hints = { assetBundleVersion: 1, gzipAssets: 1 };
+    const cold = await open(hints);
+    const revision = cold.assetBundle?.revision;
+    expect(revision).toEqual(plain.assetBundle?.revision);
+    expect(cold.assetBundle?.data).toBeUndefined();
+    expect(gunzipSync(Buffer.from(cold.assetBundle!.gzipBase64!, 'base64'))).toEqual(value);
+    const warm = await open({ ...hints, cachedAssetRevision: revision });
+    expect(warm.pageId).not.toBe(cold.pageId);
+    expect(warm.assetBundle).toEqual({ version: 1, revision });
+    value = Buffer.from('dcba'.repeat(2500));
+    const changed = await open({ ...hints, cachedAssetRevision: revision });
+    expect(changed.assetBundle?.revision).not.toBe(revision);
+    expect(gunzipSync(Buffer.from(changed.assetBundle!.gzipBase64!, 'base64'))).toEqual(value);
+    expect(asset).toHaveBeenCalledTimes(4);
+  });
+  it.each(['changePeer', 'changeOwner', 'changeRevision'] as const)('rejects a lease changed during a bundled read: %s', async change => {
+    const started = Promise.withResolvers<void>();
+    const chunk = Promise.withResolvers<{ mime: string; base64: string }>();
+    const h = setup({ asset: async () => { started.resolve(); return chunk.promise; } });
+    const opening = h.invoke('open:panel', { assetBundleVersion: 1 });
+    await started.promise;
+    h[change]();
+    chunk.resolve({ mime: 'text/html', base64: 'YWJj' });
+    await expect(opening).rejects.toThrow();
+  });
+  it('keeps large pages, excessive file lists and incompatible chunks on their safe paths', async () => {
+    for (const sizes of [[49153], [49152, 49152, 1], Array(9).fill(1)]) {
+      const asset = vi.fn(async () => ({ mime: 'text/html', base64: 'YQ==' }));
+      const h = setup({ asset, bundle: async () => sizes.map((size, index) => ({
+        path: index === 0 ? 'panel.html' : 'row' + index + '.html', mime: 'text/html', size,
+      })) });
+      const doc = (await h.invoke('open:panel', { assetBundleVersion: 1 })).result as PluginPageDocument;
+      expect(asset).not.toHaveBeenCalled();
+      expect(doc.assetBundle).toBeUndefined();
+    }
+    for (const value of [{ mime: 'image/png', base64: 'YWJj' }, { mime: 'text/html', base64: 'YQ==' }]) {
+      const h = setup({ asset: async () => value });
+      await expect(h.invoke('open:panel', { assetBundleVersion: 1 })).rejects.toThrow();
+    }
+  });
 });

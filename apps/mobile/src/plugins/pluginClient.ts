@@ -2,7 +2,9 @@ import {
   REMOTE_RESOURCE_INVOKE_CHANNEL,
   PLUGIN_COLLECTION,
   PLUGIN_PAGE_PRIMITIVE,
+  PLUGIN_PAGE_CHUNK_BYTES,
   PLUGIN_PAGE_MAX_BUNDLE_BYTES,
+  matchesPluginPageAssetSize,
   type PluginPageDocument,
   type PluginPageAsset,
   type RemoteActionInvokeResponse,
@@ -69,16 +71,14 @@ export async function loadPluginPageAssets(
         )
           throw new Error("PLUGIN_ASSET_INVALID");
         const chunks: string[] = [];
-        for (let offset = 0; offset < file.size; offset += 48 * 1024) {
+        for (let offset = 0; offset < file.size; offset += PLUGIN_PAGE_CHUNK_BYTES) {
           if (!current()) throw new Error("PLUGIN_PAGE_CLOSED");
           const chunk = await read(file.path, offset);
-          const expected = Math.min(48 * 1024, file.size - offset);
+          const expected = Math.min(PLUGIN_PAGE_CHUNK_BYTES, file.size - offset);
           if (
             !chunk ||
             chunk.mime !== file.mime ||
-            typeof chunk.base64 !== "string" ||
-            chunk.base64.length !== 4 * Math.ceil(expected / 3) ||
-            !/^[A-Za-z0-9+/]*={0,2}$/.test(chunk.base64)
+            !matchesPluginPageAssetSize(chunk.base64, expected)
           )
             throw new Error("PLUGIN_ASSET_INVALID");
           chunks.push(chunk.base64);

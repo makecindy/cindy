@@ -1,5 +1,6 @@
 import { PluginLifecycleInvalidated } from './pluginRetirement.js';
 import { MobilePluginPreview, type MobilePreviewReader } from './mobilePreview.js';
+import { readMobilePageBundle } from './mobilePageBundle.js';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   PLUGIN_COLLECTION,
@@ -40,6 +41,7 @@ interface Page {
   documentId?: string;
   documentSources?: Set<string>;
   channels?: string[];
+  firstEvents?: { posted: boolean; polling?: boolean };
   authorizations?: Map<string, { path: string; body?: string; running: boolean; keepAlive?: () => boolean; result?: import('@cindy/device-link').PluginPageFetchResult }>;
   id: string;
   controller: string;
@@ -154,16 +156,20 @@ export class MobilePluginPages {
   private now() {
     return this.deps.now?.() ?? Date.now();
   }
-  private ghost(id: string) {
-    return this.deps.list().find((g) => installedGhostStoragePart(g) === id) ?? fail();
+  private checkOpenCapacity() {
+    if (this.pages.size >= 32)
+      throw new RemoteResourceRegistryError('INTERNAL', 'Too many open plugin pages');
   }
-  private check(page: Page, enabled = true): InstalledGhost {
-    const ghost = this.ghost(page.plugin);
+  private ghost(id: string, installed = this.deps.list()) {
+    return installed.find((g) => installedGhostStoragePart(g) === id) ?? fail();
+  }
+  private check(page: Page, installed?: InstalledGhost[]): InstalledGhost {
+    const ghost = this.ghost(page.plugin, installed);
     if (
       !page.currentOwner() ||
       !page.currentController() ||
       this.deps.revision(ghost) !== page.revision ||
-      (enabled && !ghost.enabled)
+      !ghost.enabled
     ) {
       this.close(page);
       return fail();
@@ -592,14 +598,21 @@ export class MobilePluginPages {
       return fail();
   }
   private sweep() {
+    let installed: InstalledGhost[] | undefined;
     for (const page of this.pages.values()) {
       try {
-        this.check(page);
-        if (this.idleExpired(page)) this.close(page);
+        installed ??= this.deps.list();
+        this.check(page, installed);
+        if (this.idleExpired(page)) {
+          this.close(page);
+          installed = undefined;
+        }
       } catch {
+        installed = undefined;
         if (this.pages.has(page.id)) this.close(page);
       }
     }
+    return installed;
   }
   async confirm(pageId: string, params: GhostConfirmShowParams): Promise<boolean> {
     const page = this.source(pageId);
@@ -671,7 +684,7 @@ export class MobilePluginPages {
         return projection.list(context, request);
       },
       invoke: async (context, request) => {
-        this.sweep();
+        const installed = this.sweep();
         if (request.actionId.startsWith('management:')) {
           if (!this.deps.management)
             throw new RemoteResourceRegistryError(
@@ -799,7 +812,7 @@ export class MobilePluginPages {
         if (request.actionId.startsWith('open:')) {
           const surface = request.actionId.slice(5);
           if (!isPluginPageSurface(surface)) return fail();
-          const ghost = this.ghost(id),
+          const ghost = this.ghost(id, installed),
             mobile = parsePluginMobileDeclaration(ghost.manifest.mobile);
           const declared =
             surface === 'panel'
@@ -809,20 +822,20 @@ export class MobilePluginPages {
                 : ghost.manifest.settingsHtml;
           const entry = declared ? (mobile?.[surface] ?? declared) : undefined;
           if (!ghost.enabled || !mobile || !entry) return fail('Plugin has no mobile page');
-          if (this.pages.size >= 32)
-            throw new RemoteResourceRegistryError('INTERNAL', 'Too many open plugin pages');
+          this.checkOpenCapacity();
           const page: Page = {
             id: randomUUID(),
             plugin: id,
             controller: context.controllerDeviceId,
             modelPickerRemoteSources: input.modelPickerRemoteSources === true,
+            firstEvents: input.firstEvents === 1 && surface !== 'settings' && mobile.channels.length > 0
+              ? { posted: false } : undefined,
             revision: this.deps.revision(ghost),
             currentOwner: this.deps.captureOwner(),
             currentController: this.deps.captureController(context.controllerDeviceId),
             surface,
             active: true,
             touchedAt: this.now(),
-            unreadAt: this.deps.unread(id)?.at,
             files: [],
             confirms: new Map(),
             notices: [],
@@ -831,9 +844,22 @@ export class MobilePluginPages {
           const files = await this.deps.bundle(ghost, entry);
           this.check(page);
           page.files = files;
+          const reading = surface === 'settings' ? undefined : readMobilePageBundle(
+            entry, files, input,
+            (file, offset) => this.deps.asset(ghost, file, offset),
+            () => this.check(page),
+          );
+          let assetBundle;
+          if (reading) {
+            assetBundle = await reading;
+            this.check(page);
+          }
+          this.checkOpenCapacity();
           try {
             await this.deps.connect(ghost, page.id, mobile.channels);
             this.check(page);
+            this.checkOpenCapacity();
+            page.unreadAt = this.deps.unread(id)?.at;
           } catch (error) {
             this.close(page);
             throw error;
@@ -847,6 +873,7 @@ export class MobilePluginPages {
             entry,
             channels: mobile.channels,
             files,
+            ...(assetBundle ? { assetBundle } : {}),
             unreadAt: page.unreadAt,
           };
           return { effects: [], result };
@@ -871,6 +898,7 @@ export class MobilePluginPages {
           }
           case 'suspend': {
             page.active = false;
+            page.firstEvents = undefined;
             page.sourceHidden = false;
             this.cancelDirectory(page);
             page.modelPicker?.cancel();
@@ -909,6 +937,7 @@ export class MobilePluginPages {
               Buffer.byteLength(JSON.stringify(input.data) ?? '') > PLUGIN_PAGE_MAX_MESSAGE_BYTES
             )
               return fail();
+            if (page.firstEvents) page.firstEvents.posted = true;
             await this.deps.post(ghost, page.id, input.channel, input.data);
             this.check(page);
             return { effects: [] };
@@ -916,11 +945,28 @@ export class MobilePluginPages {
           case 'poll': {
             page.active = true;
             if (!Number.isSafeInteger(input.after) || (input.after as number) < 0) return fail();
-            const events =
+            const opening = page.firstEvents?.polling ? undefined : page.firstEvents;
+            if (opening) opening.polling = true;
+            let events =
               page.surface === 'interaction'
                 ? []
                 : await this.deps.poll(ghost, page.id, input.after as number);
             this.check(page);
+            if (opening && page.firstEvents === opening && !events.length && input.after === 0 &&
+                !page.confirms.size && !page.notices.length && !page.intents?.length &&
+                !page.modelPicker && !page.directory) {
+              await new Promise<void>(resolve => setTimeout(resolve, 60));
+              this.check(page);
+              if (this.pages.get(page.id) !== page || page.firstEvents !== opening || !page.active || page.sourceHidden)
+                return fail();
+              if (opening.posted) {
+                events = await this.deps.poll(ghost, page.id, 0);
+                this.check(page);
+              }
+            }
+            if (opening && (this.pages.get(page.id) !== page || !page.active || page.sourceHidden ||
+                page.firstEvents !== opening)) return fail();
+            if (opening) page.firstEvents = undefined;
             page.unreadAt = this.deps.unread(id)?.at;
             const result: PluginPagePoll = {
               events,
@@ -937,6 +983,7 @@ export class MobilePluginPages {
             if (typeof input.hidden !== 'boolean' || !page.active) return fail();
             page.sourceHidden = input.hidden;
             if (input.hidden) {
+              page.firstEvents = undefined;
               page.modelPicker?.cancel();
               for (const pending of page.confirms.values()) {
                 clearTimeout(pending.timer);

@@ -242,6 +242,42 @@ export interface PluginPageFile {
   mime: string;
   size: number;
 }
+export const PLUGIN_PAGE_CHUNK_BYTES = 48 * 1024;
+export const PLUGIN_PAGE_INLINE_BYTES = 2 * PLUGIN_PAGE_CHUNK_BYTES;
+export const PLUGIN_PAGE_INLINE_FILES = 8;
+export interface PluginPageAssetHints {
+  assetBundleVersion?: 1;
+  gzipAssets?: 1;
+  multiChunkAssets?: 1;
+  cachedAssetRevision?: string;
+}
+
+export function canInlinePluginPage(files: PluginPageFile[], allowMultiChunk: boolean): boolean {
+  if (!Array.isArray(files) || files.length === 0 || files.length > PLUGIN_PAGE_INLINE_FILES)
+    return false;
+  let size = 0;
+  for (const file of files) {
+    if (!Number.isSafeInteger(file?.size) || file.size < 0 ||
+        (!allowMultiChunk && file.size > PLUGIN_PAGE_CHUNK_BYTES)) return false;
+    size += file.size;
+    if (size > PLUGIN_PAGE_INLINE_BYTES) return false;
+  }
+  return true;
+}
+
+export function matchesPluginPageAssetSize(base64: unknown, bytes: number): base64 is string {
+  if (typeof base64 !== 'string' || base64.length !== 4 * Math.ceil(bytes / 3) ||
+      !/^[A-Za-z0-9+/]*={0,2}$/.test(base64)) return false;
+  const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0;
+  return base64.length / 4 * 3 - padding === bytes;
+}
+
+export interface PluginPageAssetBundle {
+  version: 1;
+  revision: string;
+  data?: string[];
+  gzipBase64?: string;
+}
 export interface PluginPageDocument {
   pageId: string;
   pluginId: string;
@@ -250,6 +286,7 @@ export interface PluginPageDocument {
   entry: string;
   channels: string[];
   files: PluginPageFile[];
+  assetBundle?: PluginPageAssetBundle;
   unreadAt?: number;
 }
 export interface PluginPageEvent {
