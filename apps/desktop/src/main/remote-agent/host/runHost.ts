@@ -83,6 +83,7 @@ import {
   GROUP_SWITCH_STATE_KEY,
   newGroupSwitchToken,
   RELAY_UNAVAILABLE_ERROR,
+  redactGuestReserveError,
   relayConnId,
   relayDecisionRequestIdFor,
   relayErrorForGuest,
@@ -343,7 +344,19 @@ export interface RemoteAgentHostDeps {
     hostSessionId: string;
     model: string;
     nativeSessionId?: string;
+    trust?: RemoteAgentControllerTrust;
+    controllerReservePercent?: number;
   }): Promise<boolean>;
+  checkHostedReserve(input: {
+    controller: string;
+    trust: RemoteAgentControllerTrust;
+    kind: Run['kind'];
+    providerId: string;
+    hostSessionId: string;
+    model: string;
+    nativeSessionId?: string | null;
+    controllerReservePercent?: number;
+  }): Promise<'ok' | 'below-reserve'>;
   groupContinuity?(): boolean;
   directGuestExecution?: {
     ownerScope(): string;
@@ -577,6 +590,7 @@ interface Run {
   pushParts: Map<string, string>;
   providerId?: string;
   authorizedModel?: string;
+  controllerReservePercent?: number;
   guestRoute?: GuestProviderRouteBinding;
   ownerRoute?: OwnerProviderRouteBinding;
   contextWindowBudget?: { requested: number | null; applied: number | null };
@@ -2665,7 +2679,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       }
       run.switchTrace?.record('startup', 'failed');
       run.switchTrace?.record('terminal', 'failed');
-      append(run, { t: 'start-failed', error: remoteAgentErrorInfo(error) });
+      const startError = run.trust === 'guest'
+        ? redactGuestReserveError(remoteAgentErrorInfo(error))
+        : remoteAgentErrorInfo(error);
+      append(run, { t: 'start-failed', error: startError });
       await finishRun(run, 'start-failed', 'navigation', !!run.handle);
     } finally {
       if (run.startupAbort === startupAbort) run.startupAbort = undefined;
@@ -3280,6 +3297,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             providerId: run.providerId,
             hostSessionId: run.hostSessionId,
             model,
+            ...(run.trust === 'owner' && run.controllerReservePercent ? { controllerReservePercent: run.controllerReservePercent } : {}),
             ...(isPlugin && nativeSessionId ? { nativeSessionId } : {}),
           }),
           new Promise<false>(resolve => {
@@ -4140,6 +4158,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     let previousCompanyTurn: Run['companyTurn'];
     let dispatchedCompanyTurn: Run['companyTurn'];
     let runtimeSelectionMutated = false;
+    let reserveReplacementOffered = false;
     try {
       if (run.closing) fail('REMOTE_AGENT_EXPIRED', 'task has ended');
       if (!delegatedRunAllowed(run)) fail('REMOTE_AGENT_UNAVAILABLE', 'this shared task is no longer authorized');
@@ -4191,6 +4210,72 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       if (access && (method === 'send' || method === 'steer') && run.providerId
         && !access.isAllowed(run.providerId, run.controller, run.authorizedModel, run.sessionId)) {
         failProviderNotAllowed();
+      }
+      const enforceHostedReserve = async (allowReplacement: boolean): Promise<void> => {
+        if (!run.providerId || !run.hostSessionId) return;
+        const wasAborted = run.abortRequested === true;
+        const assertCallStillActive = () => {
+          if (admission?.cancelled) throw new TurnDispatchRejectedError(SHARED_TURN_STOPPED_BEFORE_DISPATCH);
+          if (run.closing || run.handle !== handle || !deps.isOwnerCurrent(run.owner)) {
+            fail('REMOTE_AGENT_EXPIRED', 'task has ended');
+          }
+          if (!deps.isControllerAuthorized(run.controller) || !delegatedRunAllowed(run)) {
+            fail('REMOTE_AGENT_UNAVAILABLE', 'this shared task is no longer authorized');
+          }
+          const aborted = method === 'compactSession' ? (!wasAborted && run.abortRequested) : run.abortRequested;
+          if (aborted || (method === 'send' && run.lastSendCallId !== callId)) {
+            throw new TurnDispatchRejectedError(SHARED_TURN_STOPPED_BEFORE_DISPATCH);
+          }
+        };
+        const currentReserveModel = () => pluginEngineRun
+          ? (currentPluginEngineModel(run, handle) ?? run.authorizedModel ?? '')
+          : (run.authorizedModel ?? '');
+        for (let attempt = 0; attempt < 4; attempt += 1) {
+          const providerId: string | undefined = run.providerId;
+          const hostSessionId: string | undefined = run.hostSessionId;
+          if (!providerId || !hostSessionId) return;
+          const reserveModel = currentReserveModel();
+          const reserveStatus = await deps.checkHostedReserve({
+            controller: run.controller,
+            trust: run.trust,
+            kind: run.kind,
+            providerId,
+            hostSessionId,
+            model: reserveModel,
+            nativeSessionId: run.resumeSessionId ?? handle.id,
+            controllerReservePercent: run.controllerReservePercent,
+          }).catch(() => 'ok' as const);
+          assertCallStillActive();
+          if (run.providerId !== providerId || run.hostSessionId !== hostSessionId || currentReserveModel() !== reserveModel) {
+            continue;
+          }
+          if (reserveStatus !== 'below-reserve') return;
+          if (allowReplacement && run.lastSendCallId === callId
+            && (run.relay || run.acceptsGroupSwitch || run.groupLoad || run.pluginAccountSwitch)) {
+            const replacementFailure: RelayRunFailure = {
+              message: '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Account reached quota reserve',
+            };
+            const replacementToken = await groupSwitchOfferFor(
+              run, localGroupMember(providerId), replacementFailure, reserveModel, 'run',
+            ).catch(() => null);
+            assertCallStillActive();
+            if (replacementToken && !run.closing) {
+              reserveReplacementOffered = true;
+              append(run, { t: 'state', state: { [GROUP_SWITCH_STATE_KEY]: replacementToken } });
+              append(run, {
+                t: 'event',
+                event: { type: 'error', source: run.kind, data: { ...replacementFailure, isTerminal: true } },
+              });
+              emitState(run);
+              fail('SUBSCRIPTION_ACCOUNT_UNAVAILABLE', 'Account reached quota reserve');
+            }
+          }
+          fail('MODEL_SELECTION_UNAVAILABLE', 'Route unavailable: {"name":"","reasons":["belowReserve"]}');
+        }
+        fail('MODEL_SELECTION_UNAVAILABLE', 'Route unavailable: {"name":"","reasons":["belowReserve"]}');
+      };
+      if (method === 'steer' || method === 'compactSession') {
+        await enforceHostedReserve(false);
       }
       if (run.groupRouted && method === 'steer' && run.providerId
         && deps.groupRelay?.isMemberAllowed?.(run.providerId, PROVIDER_GROUP_LOCAL_MEMBER_KEY) === false) {
@@ -4313,6 +4398,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           }
           previousCompanyTurn = run.companyTurn;
           takeGroupNewRound(run, callId, method, rawArgs);
+          await enforceHostedReserve(true);
           if (run.groupRouted && run.providerId
             && deps.groupRelay?.isMemberAllowed?.(run.providerId, PROVIDER_GROUP_LOCAL_MEMBER_KEY) === false) {
             fail('SUBSCRIPTION_ACCOUNT_UNAVAILABLE', 'the assigned provider group member is paused or no longer available');
@@ -4400,7 +4486,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       append(run, { t: 'result', callId, ok: true, ...(value !== undefined ? { value: JSON.parse(JSON.stringify(value)) } : {}) });
       if (runtimeSelectionMutated) run.runtimeSelectionPending = false;
     } catch (error) {
-      const info = remoteAgentErrorInfo(error);
+      const rawInfo = remoteAgentErrorInfo(error);
+      const info = run.trust === 'guest' ? redactGuestReserveError(rawInfo) : rawInfo;
       if (error instanceof TurnDispatchRejectedError) {
         info.code = error.code;
         if ((method === 'send' || method === 'steer') && error.diagnostic === 'acp-image-prompt-too-large') {
@@ -4429,7 +4516,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           }
         }
         if (run.accountFailure) await run.accountFailure.delivery;
-        else if (sendFailure) {
+        else if (sendFailure && !reserveReplacementOffered) {
           await deliverAccountFailure(run, localGroupMember(run.providerId ?? ''), sendFailure, handle?.model ?? run.authorizedModel ?? '');
         }
       }
@@ -5883,6 +5970,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           sessionId: payload.sessionId,
           ...(payload.options.resumeSessionId ? { resumeSessionId: payload.options.resumeSessionId } : {}),
           authorizedModel: payload.options.model,
+          ...(trust === 'owner' && payload.options.subscriptionReservePercent
+            ? { controllerReservePercent: payload.options.subscriptionReservePercent }
+            : {}),
           acceptsImageDeliveryReceipts: payload.acceptsImageDeliveryReceipts === true,
           acceptsNativeHistoryBackup: payload.acceptsNativeHistoryBackup === true && trust === 'owner'
             && request.agentKind === 'pi' && !relayKey && !payload.options.localApplication && !!deps.nativeHistory,

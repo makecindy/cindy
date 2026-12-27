@@ -17,6 +17,7 @@ vi.mock('../../mcp-integrations/plugin-app-registry.js', () => ({ readPluginHost
 vi.mock('../../appearance-settings-store.js', () => ({ readAppearanceSettings: () => ({}) }));
 vi.mock('../../appearance-settings-ipc.js', () => ({ updateAppearanceFromSettings: boundary.setAppearance }));
 import { bindPluginUiResource, finishPluginUiAction } from '../hostUi';
+import { createPluginUiResourceResolver } from '../hostUiCore';
 import { releasePluginUiRegions } from '../visibility';
 import { markRsbWindowWebContentsId } from '../../right-sidebar-window/registry';
 import { pagePermissionSessionChanged } from '../pagePermissions';
@@ -55,6 +56,14 @@ it('binds an embedded reply view to its approved display action without task con
   expect(binding.projectContext!({ cindy: { input: { block: '0.0' }, selection: 'private', context: { token: 'private' } } }))
     .toEqual({ source: { instanceId: 'plugin', viewId: 'task', sessionId: 'task-a' }, input: { block: '0.0' }, capabilities: [] });
   await expect(binding.callHostTool!('cindy.ui.draft', { mode: 'read' }, new AbortController().signal)).rejects.toThrow();
+});
+
+it('never treats a task on another computer as a local one when remote access is not wired', async () => {
+  const assertSession = vi.fn();
+  const resolve = createPluginUiResourceResolver({ assertSession, revision: () => 'rev', bind: bindPluginUiResource });
+  await expect(resolve('renderer:1', 'task-a', { instanceId: 'plugin', viewId: 'task' }, undefined, 'device-b'))
+    .rejects.toThrow('MCP_APP_REMOTE_DEVICE_UNSUPPORTED');
+  expect(assertSession).not.toHaveBeenCalled();
 });
 
 it('keeps legacy appearance writes within the newly approved field list', async () => {
