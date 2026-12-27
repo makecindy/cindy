@@ -254,18 +254,19 @@ function InteractionPanelContent({
     setClosingAllAsync(true);
     onError(null);
     const decision = buildAskUserQuestionDecision({});
-    const isCurrent = () => remoteSessionStore.isInteractionSourceCurrent(sessionId, deviceId);
     try {
-      for (const entry of closeableAsyncAskItems) {
+      for (const original of closeableAsyncAskItems) {
+        let isCurrent = () => remoteSessionStore.isInteractionSourceCurrent(sessionId, deviceId);
         if (!isCurrent()) break;
+        const entry = remoteSessionStore.findBulkDismissTarget(sessionId, deviceId, original);
+        if (!entry) continue;
         const reqId = readRequestId(entry);
         if (!reqId) continue;
         const isRetained = entry.retainedDraft === true;
         const isEntryStillVisible = () =>
           remoteSessionStore.getVisiblePendingInteractions(sessionId, deviceId).includes(entry);
-        if (!isEntryStillVisible()) continue;
         const optimistic = !isRetained;
-        if (optimistic) remoteSessionStore.beginOptimisticInteractionDismiss(sessionId, reqId);
+        if (optimistic) isCurrent = remoteSessionStore.beginOptimisticInteractionDismiss(sessionId, reqId);
         try {
           if (isRetained) {
             let persistedAskRow: RemoteMessage | undefined;
@@ -727,8 +728,9 @@ function InteractionItem({
       remoteSessionStore.getVisiblePendingInteractions(sessionId, deviceId).includes(item) &&
       (inputProjection.queuePaused || !remoteSessionStore.getInputProjection(sessionId).queuePaused)
     );
+    let active = current;
     if (optimisticDismiss) {
-      remoteSessionStore.beginOptimisticInteractionDismiss(sessionId, currentRequestId, {
+      active = remoteSessionStore.beginOptimisticInteractionDismiss(sessionId, currentRequestId, {
         item: itemSnapshot,
         decision,
       });
@@ -780,7 +782,8 @@ function InteractionItem({
           }
         }
       } else {
-        await resolveInteractionResilient(maker, sessionId, currentRequestId, decision);
+        await resolveInteractionResilient(maker, sessionId, currentRequestId, decision, { isCurrent: active });
+        if (!active()) return;
       }
       if (item.retainedDraft) {
         const accepted = retainedResolvedLocally && !retainedDraftUsedSupplement && !retainedPersistedAskRow;
@@ -805,7 +808,7 @@ function InteractionItem({
         );
       }
     } catch (err) {
-      if (item.retainedDraft && !current()) return;
+      if (!active()) return;
       if (optimisticDismiss) {
         remoteSessionStore.settleOptimisticInteractionDismiss(sessionId, currentRequestId, {
           kind: 'restore',

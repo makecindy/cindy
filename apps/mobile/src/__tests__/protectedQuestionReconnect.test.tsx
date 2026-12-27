@@ -419,6 +419,70 @@ describe('protected async question reconciliation on reconnect', () => {
     agentKind: 'cc', userSendAt: null, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
   } as const;
 
+  it.each([
+    'regular-reject', 'regular-error', 'close-reject', 'close-synthetic', 'answer-synthetic',
+    'desktop answer', 'updated page', 'old device page', 'updated row', 'updated insert', 'archived', 'device changed', 'other device',
+  ] as const)('cleans up only this phone preview on disconnect (%s)', async scenario => {
+    const store = remoteSessionStore;
+    store.setDeviceSessions(DEVICE_ID, 'Computer', [session]);
+    const otherSession = 'unrelated';
+    const other = { ...makeAskMessage('answered', { answers: { q1: 'Other' } }), sessionId: otherSession };
+    store.setMessages(otherSession, [other]);
+    const inserted = scenario.endsWith('-synthetic') || scenario === 'updated insert';
+    const closing = scenario.startsWith('close-');
+    const question = closing ? makeAsyncQuestion() : regularQuestion();
+    const pending = makeAskMessage('pending', closing ? {} : { questions });
+    if (!inserted) store.setMessages(SESSION_ID, [pending]);
+    store.setPendingInteractions(SESSION_ID, [question], { deviceId: DEVICE_ID });
+    const result = Promise.withResolvers<{ accepted: boolean }>();
+    makerMocks.resolveInteraction.mockReturnValueOnce(result.promise);
+    makerMocks.getPendingInteractions.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => root.render(<Harness />));
+    if (!closing) await click('interaction.ask.option.2');
+    await click(closing ? 'interaction.ask.closeButton' : 'interaction.ask.submitButton');
+    expect(currentAnswer()).toMatchObject(closing ? { status: 'cancelled' } : { status: 'answered', answers: { q1: 'Beta' } });
+    const revised = makeAskMessage('pending', { questions, revision: 4 });
+    await act(async () => {
+      if (scenario === 'desktop answer') pushDesktopAnswer();
+      if (scenario === 'updated page' || scenario === 'old device page') {
+        const deviceId = scenario === 'old device page' ? 'old' : DEVICE_ID;
+        store.setLatestMessageWindow(SESSION_ID, [{ ...revised, rowid: 4 }], { moreBeyondWindow: false, deviceId });
+      } else if (scenario.startsWith('updated')) store.setMessages(SESSION_ID, [revised]);
+      if (scenario === 'archived') store.applySessionPatch(DEVICE_ID, SESSION_ID, { status: 'archived' });
+      else if (scenario === 'device changed') {
+        store.setDeviceSessions(DEVICE_ID, 'Computer', []);
+        store.setDeviceSessions('other', 'Other', [session]);
+      } else store.markDeviceOffline(scenario === 'other device' ? 'other' : DEVICE_ID);
+    });
+    expect(store.getVisiblePendingInteractions(SESSION_ID)).toEqual([]);
+    if (scenario === 'other device') expect(currentAnswer()).toMatchObject({ answers: { q1: 'Beta' } });
+    else if (scenario === 'desktop answer') expect(currentAnswer()).toMatchObject({ answers: { q1: 'Alpha' } });
+    else if (scenario.startsWith('updated')) expect(currentAnswer()).toEqual(revised.content);
+    else if (scenario === 'archived' || inserted) expect(currentAnswer()).toBeUndefined();
+    else expect(currentAnswer()).toEqual(pending.content);
+    const reconnect = scenario.endsWith('-reject') || scenario.endsWith('-synthetic') || scenario === 'regular-error';
+    const replacement = makeAskMessage('answered', { answers: { q1: 'New computer' } });
+    await act(async () => {
+      if (reconnect) {
+        store.setDeviceSessions(DEVICE_ID, 'Computer', [session]);
+        store.setPendingInteractions(SESSION_ID, [question], { deviceId: DEVICE_ID });
+      } else if (scenario === 'device changed') {
+        store.setMessages(SESSION_ID, [replacement]);
+        store.setPendingInteractions(SESSION_ID, [question], { deviceId: 'other' });
+      }
+      if (scenario === 'regular-error') result.reject(new Error('device disconnected'));
+      else result.resolve({ accepted: scenario === 'other device' });
+    });
+    if (reconnect) {
+      expect(store.getVisiblePendingInteractions(SESSION_ID)).toEqual([question]);
+      expect(currentAnswer()).toEqual(inserted ? undefined : pending.content);
+    }
+    if (scenario === 'device changed') expect(currentAnswer()).toEqual(replacement.content);
+    expect(store.getMessages(otherSession)).toEqual([other]);
+    expect(makerMocks.resolveInteraction).toHaveBeenCalledOnce();
+    expect(makerMocks.getPendingInteractions).not.toHaveBeenCalled();
+  });
+
   it.each(['missing', 'answered', 'late old answer'])('uses only the current computer page to confirm a question (%s)', async result => {
     const previous = 'desktop-old';
     remoteSessionStore.setDeviceSessions(previous, 'Previous computer', [session]);
@@ -550,6 +614,153 @@ describe('protected async question reconciliation on reconnect', () => {
     expect.soft(remoteSessionStore.getVisiblePendingInteractions(SESSION_ID)[0]?.request.requestId).toBe(REQUEST_ID);
     expect(readAskUserDraft(REQUEST_ID)?.customInput).toBe('Current draft');
   });
+
+  async function startBulkClose(revision?: number) {
+    const second = (): PendingInteraction => ({
+      persistId: 'row-b',
+      request: {
+        kind: 'ask_user_question', delivery: 'async', requestId: 'ask-b',
+        ...(revision === undefined ? {} : { revision }),
+        questions: [{ id: 'b', question: 'Second question?' }],
+      },
+    });
+    const added = makeAsyncQuestion({ persistId: 'row-c', request: { ...second().request, requestId: 'ask-c' } });
+    const visible = () => remoteSessionStore.getVisiblePendingInteractions(SESSION_ID);
+    const submitted = () => makerMocks.resolveInteraction.mock.calls.map(([id]) => id);
+    remoteSessionStore.setDeviceSessions(DEVICE_ID, 'Computer', [session]);
+    remoteSessionStore.setPendingInteractions(SESSION_ID, [makeAsyncQuestion(), second()], { deviceId: DEVICE_ID });
+    await act(async () => root.render(<Harness />));
+    const original = visible()[1];
+    let accept!: () => void;
+    const first = new Promise<{ accepted: true }>(resolve => { accept = () => resolve({ accepted: true }); });
+    makerMocks.resolveInteraction.mockReturnValueOnce(first).mockResolvedValue({ accepted: true });
+    await click('interaction.queueOverview.closeAll');
+    expect(submitted()).toEqual([REQUEST_ID]);
+    expect(visible()).toEqual([original]);
+    const refresh = async (items: PendingInteraction[]) => {
+      await act(async () => remoteSessionStore.setPendingInteractions(SESSION_ID, [...items, added], { deviceId: DEVICE_ID }));
+    };
+    return { original, second, added, visible, submitted, refresh, finish: async () => act(async () => accept()) };
+  }
+
+  it.each([
+    ['rebuilt', 'revision'], ['rebuilt', 'resolved'],
+    ['original', 'revision'], ['original', 'resolved'],
+    ['single', 'revision'], ['single', 'resolved'],
+    ['single', 'unchanged'], ['single', 'reconnect'], ['single', 'closed'],
+    ['single', 'device'], ['single', 'accepted'], ['single', 'snapshot'],
+  ] as const)('settles a %s question after %s while closing', async (path, event) => {
+    const single = path === 'single';
+    const requestId = single ? REQUEST_ID : 'ask-b';
+    const visible = () => remoteSessionStore.getVisiblePendingInteractions(SESSION_ID)
+      .find(item => item.request.requestId === requestId);
+    const batch = single ? undefined : await startBulkClose(3);
+    if (batch) {
+      if (path === 'rebuilt') await batch.refresh([batch.second()]);
+      expect(visible() === batch.original).toBe(path === 'original');
+    } else {
+      remoteSessionStore.setDeviceSessions(DEVICE_ID, 'Computer', [session]);
+      const item = makeAsyncQuestion();
+      item.request.revision = 3;
+      remoteSessionStore.setPendingInteractions(SESSION_ID, [item], { deviceId: DEVICE_ID });
+      await act(async () => root.render(<Harness />));
+    }
+    const original = visible()!;
+    const updated = { ...original, request: { ...original.request, revision: 4,
+      questions: [{ id: 'new', question: 'Revised question?' }] } };
+    let finish!: () => void;
+    makerMocks.resolveInteraction.mockReturnValueOnce(new Promise(resolve => {
+      finish = () => resolve({ accepted: event === 'accepted' });
+    }));
+    if (batch) await batch.finish();
+    else await click('interaction.ask.closeButton');
+    expect(makerMocks.resolveInteraction.mock.calls.map(([id]) => id)).toEqual(single ? [requestId] : [REQUEST_ID, requestId]);
+    expect(visible()).toBeUndefined();
+    await act(async () => {
+      if (event === 'resolved') {
+        remoteSessionStore.applyRemotePushPayload(DEVICE_ID, 'maker:interaction-dismissed', {
+          sessionId: SESSION_ID, requestId, reason: 'resolved',
+        });
+      } else if (event === 'snapshot') {
+        remoteSessionStore.setPendingInteractions(SESSION_ID, [updated], { deviceId: DEVICE_ID });
+      } else if (event !== 'unchanged') {
+        remoteSessionStore.applyRemotePushPayload(DEVICE_ID, 'maker:interaction-request', {
+          sessionId: SESSION_ID, ...updated,
+        });
+        remoteSessionStore.setPendingInteractions(SESSION_ID, [original], { deviceId: DEVICE_ID });
+      }
+    });
+    expect(visible()).toBeUndefined();
+    await act(async () => {
+      if (event === 'reconnect') {
+        remoteSessionStore.markDeviceOffline(DEVICE_ID);
+        remoteSessionStore.setDeviceSessions(DEVICE_ID, 'Computer', [session]);
+        remoteSessionStore.setPendingInteractions(SESSION_ID, [], { deviceId: DEVICE_ID });
+      } else if (event === 'closed') {
+        remoteSessionStore.applySessionPatch(DEVICE_ID, SESSION_ID, { status: 'archived' });
+      } else if (event === 'device') {
+        remoteSessionStore.setDeviceSessions(DEVICE_ID, 'Computer', []);
+        remoteSessionStore.setDeviceSessions('other', 'Other', [session]);
+        remoteSessionStore.setPendingInteractions(SESSION_ID, [], { deviceId: 'other' });
+      }
+      finish();
+    });
+    if (event === 'revision' || event === 'snapshot') expect(visible()).toEqual(updated);
+    else if (event === 'unchanged') expect(visible()).toBe(original);
+    else expect(visible()).toBeUndefined();
+    expect(makerMocks.getPendingInteractions).not.toHaveBeenCalled();
+  });
+
+  it.each(['no revision', 'same revision', 'reordered keys', 'rejected'])(
+    'closes a rebuilt ordinary question in the original batch (%s)', async scenario => {
+      const batch = await startBulkClose(scenario === 'no revision' ? undefined : 7);
+      const rebuilt = batch.second();
+      if (scenario === 'reordered keys') rebuilt.request = Object.fromEntries(Object.entries(rebuilt.request).reverse());
+      await batch.refresh([rebuilt]);
+      expect(batch.visible()[0]).toBe(rebuilt);
+      expect(rebuilt).not.toBe(batch.original);
+      expect(rebuilt).toStrictEqual(batch.original);
+      if (scenario === 'rejected') makerMocks.resolveInteraction.mockResolvedValueOnce({ accepted: false });
+      await batch.finish();
+      expect(batch.submitted()).toEqual([REQUEST_ID, 'ask-b']);
+      if (scenario === 'rejected') {
+        expect(batch.visible().find(item => item.request.requestId === 'ask-b')).toBe(rebuilt);
+        expect(onError).toHaveBeenLastCalledWith(expect.any(String));
+      } else {
+        expect(batch.visible()).toEqual([batch.added]);
+        expect(onError.mock.calls).toEqual([[null]]);
+      }
+    },
+  );
+
+  it.each(['content', 'revision', 'row', 'editing', 'handled', 'device'])(
+    'leaves a replacement out of the original batch (%s)', async scenario => {
+      const batch = await startBulkClose(7);
+      const replacement = batch.second();
+      if (scenario === 'content') replacement.request.questions = [{ id: 'b', question: 'Changed question?' }];
+      if (scenario === 'revision') replacement.request.revision = 8;
+      if (scenario === 'row') replacement.persistId = 'another-row';
+      if (scenario === 'device') {
+        await act(async () => {
+          remoteSessionStore.setDeviceSessions(DEVICE_ID, 'Computer', []);
+          remoteSessionStore.setDeviceSessions('desktop-new', 'New computer', [session]);
+          remoteSessionStore.setPendingInteractions(SESSION_ID, [replacement], { deviceId: 'desktop-new' });
+        });
+      } else {
+        await batch.refresh(scenario === 'handled' ? [] : [replacement]);
+      }
+      if (scenario === 'editing') await typeInto('interaction.ask.textInput', 'Keep my answer');
+      const before = batch.visible();
+      if (scenario === 'handled') expect(before).toEqual([batch.added]);
+      else if (scenario === 'editing') expect(before[0].retainedDraft).toBe(true);
+      else expect(before[0]).toBe(replacement);
+      await batch.finish();
+      expect(batch.submitted()).toEqual([REQUEST_ID]);
+      expect(batch.visible()).toEqual(before);
+      expect(onError.mock.calls).toEqual([[null]]);
+      if (scenario === 'editing') expect(readAskUserDraft('ask-b')?.customInput).toBe('Keep my answer');
+    },
+  );
 
   it.each([
     'before second', 'before second untouched', 'second accepted', 'second rejected', 'second disconnected',
