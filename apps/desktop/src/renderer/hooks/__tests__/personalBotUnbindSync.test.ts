@@ -623,6 +623,48 @@ describe('personal bot unbind reaches the settings list that stays mounted', () 
     expect(hook.result.current).toMatchObject({ hasSecret: true, appKey });
   });
 
+  it.each([
+    ['idle first', 4],
+    ['renewal first', 3],
+    ['second renewal', 5],
+  ] as const)(
+    'tracks the current DingTalk initialization across idle and connecting pushes (%s)',
+    async (order, reads) => {
+      setDataOwnerGeneration('owner-a', 1);
+      const initial = Promise.withResolvers<ReturnType<typeof dingtalkState>>();
+      const idle = Promise.withResolvers<ReturnType<typeof dingtalkState>>();
+      const renewed = Promise.withResolvers<ReturnType<typeof dingtalkState>>();
+      const second = Promise.withResolvers<ReturnType<typeof dingtalkState>>();
+      const saved = dingtalkState('connected', true);
+      const { read, status } = installDingTalk(async () => saved);
+      read.mockReturnValueOnce(initial.promise).mockReturnValueOnce(idle.promise).mockReturnValueOnce(renewed.promise);
+      const hook = renderHook(() => useDingTalkBot());
+      act(() => hook.result.current.setAppSecret('typed-secret'));
+      await act(async () => status.emit(dingtalkIdle));
+      await act(async () => setDataOwnerGeneration('owner-a', 2));
+      expect(read).toHaveBeenCalledTimes(3);
+      if (order === 'second renewal') {
+        read.mockReturnValueOnce(second.promise);
+        await act(async () => setDataOwnerGeneration('owner-a', 3));
+        await act(async () => renewed.resolve(saved));
+      }
+      if (order === 'renewal first') await act(async () => renewed.resolve(saved));
+      else await act(async () => idle.resolve(saved));
+      await act(async () => status.emit({ status: { kind: 'connecting' } }));
+      await act(async () => {
+        idle.resolve(saved);
+        renewed.resolve(saved);
+        second.resolve(saved);
+        initial.resolve(saved);
+      });
+      expect(hook.result.current).toMatchObject({
+        appKey: 'test-app-key', hasSecret: true, ownerUserId: 'test-owner',
+        appSecret: 'typed-secret', status: { kind: 'connecting' },
+      });
+      expect(read).toHaveBeenCalledTimes(reads);
+    },
+  );
+
   it('reloads DingTalk credentials when idle becomes connecting before pending reads resolve', async () => {
     const initial = Promise.withResolvers<ReturnType<typeof dingtalkState>>();
     const idle = Promise.withResolvers<ReturnType<typeof dingtalkState>>();
