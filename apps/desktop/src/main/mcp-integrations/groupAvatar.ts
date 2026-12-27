@@ -3,6 +3,7 @@ import type { InteractionRequest, Session } from '@cindy/maker-core';
 import { chatGroupManagementActor } from '@cindy/maker-shared/botGroupPresentation';
 import type { GroupToolOutcome } from '@cindy/mcps';
 import type { createBlobStore } from '../cindy-media/blobStore.js';
+import { createLogger } from '../logger.js';
 import type { createGroupToolAuthorityRegistry } from '../maker-ipc/botGroupToolAuthorizationCore.js';
 import type { GroupAvatarPorts } from '../maker-ipc/chatServerAgentTools.js';
 import { chatGroupCapabilities, chatId, isGroupRoom, readChatMe, readChatSnapshot, setGroupAvatar } from '../maker-ipc/chatServerGroupCore.js';
@@ -27,6 +28,19 @@ const foreign = { ok: false, errorCode: 'GROUP_AUTHORIZATION_REQUIRED',
 const invalidImage = { ok: false, errorCode: 'INVALID_IMAGE',
   message: '无法读取这张图片，请选择当前对话中已生成或附加的图片。' } as const;
 
+type AvatarStage = 'authorize' | 'inspect' | 'image-access' | 'prepare-image' | 'preview' | 'revalidate' | 'upload' | 'patch' | 'notify';
+const log = createLogger('mcp/group-avatar');
+const lastWarning = new Map<AvatarStage, number>();
+
+function warnAvatarFailure(stage: AvatarStage, error: unknown, signal?: AbortSignal) {
+  if (signal?.aborted || (error instanceof Error && error.name === 'AbortError')) return;
+  const now = Date.now();
+  const last = lastWarning.get(stage);
+  if (last !== undefined && now - last < 60_000) return;
+  lastWarning.set(stage, now);
+  log.warn({ stage, code: 'GROUP_AVATAR_FAILED' });
+}
+
 async function prepareImage(buffer: Buffer) {
   const edge = AVATAR_UPLOAD_MAX_EDGE_PX;
   const sharp = getSharp();
@@ -48,7 +62,10 @@ export async function changeGroupAvatar(
   if (!session || !permission || permission.planModeEnabled || permission.permissionMode === 'plan') return unavailable;
   const turn = session.getTurnGeneration();
   await assertTaskActionCurrent();
-  const grant = await deps.authorize(sessionId).catch(() => null);
+  const grant = await deps.authorize(sessionId).catch(error => {
+    warnAvatarFailure('authorize', error);
+    return null;
+  });
   const room = grant?.sourceGroup?.groupId;
   if (!grant || !room || !chatId.safeParse(room).success) return unavailable;
   if (grant.mode !== 'owner' || !grant.requesterId) return foreign;
@@ -89,9 +106,11 @@ export async function changeGroupAvatar(
   };
   const unsubscribe = session.onStatusChange(status => { if (status !== 'active') controller.abort(); });
   const timer = setTimeout(() => controller.abort(), 120_000);
+  let stage: AvatarStage = 'inspect';
   try {
     const target = await inspect();
     if (!target.ok) return target;
+    stage = 'image-access';
     const blob = deps.media.parseBlobUrl(url);
     if (!blob) return invalidImage;
     const readable = () => grant.deliveredImages?.().includes(url) || deps.canRead(sessionId, blob.hash);
@@ -100,8 +119,12 @@ export async function changeGroupAvatar(
     const image = await deps.media.readFile(url).then(({ buffer, mimeType }) => {
       if (!mimeType.startsWith('image/') || createHash('sha256').update(buffer).digest('hex') !== blob.hash) return null;
       return prepareImage(buffer);
-    }).catch(() => null);
+    }).catch(error => {
+      warnAvatarFailure('prepare-image', error, controller.signal);
+      return null;
+    });
     if (!image) return invalidImage;
+    stage = 'preview';
     await current();
     const title = deps.t('bots.groupChat.server.settings.changeGroupPicture');
     const request: Extract<InteractionRequest, { kind: 'permission' }> = {
@@ -116,6 +139,7 @@ export async function changeGroupAvatar(
       return { ok: false, errorCode: 'USER_CANCELLED', message: '未收到本次预览确认，群头像未更换。' };
     }
     const revalidate = async () => {
+      stage = 'revalidate';
       await current();
       await grant.refresh();
       const fresh = await inspect();
@@ -124,13 +148,17 @@ export async function changeGroupAvatar(
       await current();
     };
     await revalidate();
+    stage = 'upload';
     const avatar = await ports.upload(image, check, controller.signal);
     await revalidate();
+    stage = 'patch';
     await setGroupAvatar((route, method = 'GET', body, actor) => ports.patch(route, method, body, actor, { check, prepare: current }),
       room, target.revision, avatar, self);
+    stage = 'notify';
     ports.changed(room);
     return { ok: true, group_id: room };
-  } catch {
+  } catch (error) {
+    warnAvatarFailure(stage, error, controller.signal);
     return { ok: false, errorCode: 'GROUP_AVATAR_FAILED', message: '无法确认更换结果，请检查群头像、登录状态和群权限后再试。' };
   } finally {
     clearTimeout(timer);

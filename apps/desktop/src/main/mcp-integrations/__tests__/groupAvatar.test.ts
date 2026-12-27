@@ -6,6 +6,13 @@ import type { GroupChatAgentService } from '../../maker-ipc/chatServerAgentTools
 import { createGroupToolAuthorityRegistry, GroupToolDenial } from '../../maker-ipc/botGroupToolAuthorizationCore.js';
 import { createGroupChatToolCallbacks } from '../groupChatToolCallbacks.js';
 
+const warn = vi.hoisted(() => vi.fn());
+vi.mock('../../logger.js', async importOriginal => {
+  const logger = await importOriginal<typeof import('../../logger.js')>();
+  return { ...logger, createLogger: (scope: string) => scope === 'mcp/group-avatar'
+    ? { ...logger.createLogger(scope), warn } : logger.createLogger(scope) };
+});
+
 const groupId = '20000000-0000-4000-8000-000000000001';
 const self = '10000000-0000-4000-8000-000000000001';
 let bytes: Buffer;
@@ -46,6 +53,7 @@ function setup(mode: 'owner' | 'tools' = 'owner', delivered = false) {
     get stablePermissionModeState() { return { mode: 'bypassPermissions', generation: state.permission }; },
     stablePlanModeState: { enabled: false, generation: 1 }, runHostInteraction: confirm,
   } as unknown as Session;
+  const canRead = vi.fn(async (id: string) => id === 'session' && state.readable);
   const callbacks = createGroupChatToolCallbacks({
     getService: () => service,
     withAccountDataAccess: async (_id, operation) => operation(async () => {
@@ -58,10 +66,10 @@ function setup(mode: 'owner' | 'tools' = 'owner', delivered = false) {
         parseBlobUrl: url => url === image ? { hash: image.slice(-69, -5), ext: '.webp' } : null,
         readFile,
       },
-      canRead: async id => id === 'session' && state.readable,
+      canRead,
     },
   });
-  return { member, room, release, state, readFile, confirm, upload, patch, changed,
+  return { member, room, release, state, readFile, canRead, confirm, upload, patch, changed,
     call: (url = image) => callbacks.setAvatar!({ callerSessionId: 'session', image: url }) };
 }
 
@@ -116,6 +124,37 @@ it.each(['member', 'foreign', 'archived', 'unsupported', 'local', 'unreadable', 
   expect(h.confirm).not.toHaveBeenCalled();
   expect(h.upload).not.toHaveBeenCalled();
   expect(h.patch).not.toHaveBeenCalled();
+});
+
+it('logs only fixed diagnostics per failure stage, throttling retries and ignoring cancellation', async () => {
+  const h = setup();
+  vi.useFakeTimers();
+  warn.mockClear();
+  try {
+    h.state.answer = 'deny';
+    expect(await h.call()).toMatchObject({ errorCode: 'USER_CANCELLED' });
+    h.state.answer = 'allow';
+    h.upload.mockRejectedValueOnce(new DOMException('cancelled', 'AbortError'));
+    expect(await h.call()).toMatchObject({ ok: false });
+    expect(warn).not.toHaveBeenCalled();
+
+    const failure = Object.assign(new Error(image), { code: 'PRIVATE_ACCOUNT' });
+    h.canRead.mockRejectedValueOnce(failure).mockRejectedValueOnce(failure);
+    h.upload.mockRejectedValue(failure);
+    for (let i = 0; i < 3; i++) {
+      expect(await h.call()).toMatchObject({ ok: false, errorCode: 'GROUP_AVATAR_FAILED' });
+    }
+    expect(warn.mock.calls).toEqual([
+      [{ stage: 'image-access', code: 'GROUP_AVATAR_FAILED' }],
+      [{ stage: 'upload', code: 'GROUP_AVATAR_FAILED' }],
+    ]);
+    vi.advanceTimersByTime(60_000);
+    expect(await h.call()).toMatchObject({ errorCode: 'GROUP_AVATAR_FAILED' });
+    expect(warn).toHaveBeenCalledTimes(3);
+    expect(h.patch).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it('discards late confirmation after the preview expires', async () => {
