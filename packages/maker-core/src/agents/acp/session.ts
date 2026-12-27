@@ -2221,7 +2221,8 @@ export class AcpSession {
           }
           if (update.sessionUpdate === 'agent_message_chunk') {
             const block = asRecord(update.content);
-            if (!replay && block.type === 'text' && typeof block.text === 'string' && block.text.trim()) {
+            if (!replay && block.type === 'text' && typeof block.text === 'string' && block.text.trim()
+              && translatedEvents.some(event => event.type === 'text')) {
               delete this.turn.pendingAutoDenial;
             }
             if (translatedEvents.length > 0) {

@@ -81,16 +81,39 @@ describe('Antigravity background task receipts in assistant text', () => {
     ], 'Next reply');
   });
 
-  it('resumes after an inline closing tag split across long output chunks', () => {
+  it('resumes after a closing tag line split across long output chunks', () => {
     const t = translator();
     const start = receipt.slice(0, receipt.indexOf('Duration:')).replace('finished', 'was canceled');
     const events = [
       ...t.handleUpdate(message(start + 'x'.repeat(100_000))),
-      ...t.handleUpdate(message('y'.repeat(100_000) + '</SYSTEM_')),
-      ...t.handleUpdate(message('MESSAGE>Back to the answer.')),
+      ...t.handleUpdate(message('y'.repeat(100_000) + '\n</SYSTEM_')),
+      ...t.handleUpdate(message('MESSAGE>\nBack to the answer.')),
       ...t.finish({ stopReason: 'end_turn' }),
     ];
     checkReply(events, 'Back to the answer.');
+  });
+
+  it('keeps hiding when command output embeds the closing tag mid-line or with trailing text', () => {
+    const t = translator();
+    const start = receipt.slice(0, receipt.indexOf('Duration:'));
+    checkReply([
+      ...t.handleUpdate(message(start + 'echo </SYSTEM_MESSAGE> leaked\n</SYSTEM_MESSAGE> still output\nDuration: 1s\n')),
+      ...t.handleUpdate(message('</SYSTEM_MESSAGE>\nAnswer.')),
+      ...t.finish({ stopReason: 'end_turn' }),
+    ], 'Answer.');
+  });
+
+  it('keeps hiding a receipt split by tool updates and idle flushes within the same message', () => {
+    const t = translator();
+    const cut = receipt.indexOf('Duration:');
+    checkReply([
+      ...t.handleUpdate(message(receipt.slice(0, cut))),
+      ...t.handleUpdate({ sessionUpdate: 'tool_call', toolCallId: 'job', title: 'test', status: 'in_progress' }),
+      ...t.handleUpdate({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'thinking' } }),
+      ...t.flushPendingText(),
+      ...t.handleUpdate(message(receipt.slice(cut) + '\nDone.')),
+      ...t.finish({ stopReason: 'end_turn' }),
+    ], 'Done.');
   });
 
   it('preserves a fenced example and filters the actual notice following the fence', () => {

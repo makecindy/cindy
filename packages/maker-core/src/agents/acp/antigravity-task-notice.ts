@@ -21,6 +21,7 @@ export class AntigravityTaskNoticeFilter {
   private pending = '';
   private midLine = false;
   private hiding = false;
+  private hiddenMidLine = false;
   private fence = '';
 
   push(chunk: string): string {
@@ -62,7 +63,8 @@ export class AntigravityTaskNoticeFilter {
       }
       if (kind === 'task') {
         this.hiding = true;
-        return this.skipResult(raw, complete);
+        this.hiddenMidLine = !complete;
+        return '';
       }
       if (lineStart) return raw.slice(0, lineStart) + this.consume(raw.slice(lineStart), complete);
     }
@@ -71,23 +73,34 @@ export class AntigravityTaskNoticeFilter {
   }
 
   private skipResult(raw: string, complete: boolean): string {
-    const end = raw.indexOf(CLOSE);
-    if (end < 0) {
-      const start = raw.lastIndexOf('<');
-      if (start >= 0 && CLOSE.startsWith(raw.slice(start))) this.pending = CLOSE.slice(0, raw.length - start);
+    if (this.hiddenMidLine) {
+      this.hiddenMidLine = !complete;
       return '';
     }
-    const rest = raw.slice(end + CLOSE.length);
-    if (!complete && (rest === '' || rest === '\r')) {
-      this.pending = CLOSE + rest;
+    if (raw.startsWith(CLOSE)) {
+      const rest = raw.slice(CLOSE.length);
+      if (/^\r?\n$/.test(rest)) {
+        this.hiding = false;
+        return '';
+      }
+      if (!complete && (rest === '' || rest === '\r')) {
+        this.pending = raw;
+        return '';
+      }
+    } else if (!complete && CLOSE.startsWith(raw)) {
+      this.pending = raw;
       return '';
     }
-    this.hiding = false;
-    return /^\r?\n$/.test(rest) ? '' : this.consume(rest, complete);
+    this.hiddenMidLine = !complete;
+    return '';
   }
 
   get unconfirmedText(): string {
     return this.hiding ? '' : this.pending;
+  }
+
+  release(): string {
+    return this.hiding ? '' : this.finish();
   }
 
   finish(): string {
@@ -95,6 +108,7 @@ export class AntigravityTaskNoticeFilter {
     this.pending = '';
     this.midLine = false;
     this.hiding = false;
+    this.hiddenMidLine = false;
     this.fence = '';
     return text;
   }

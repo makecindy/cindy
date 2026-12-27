@@ -257,7 +257,7 @@ export class AcpUpdateTranslator {
         if (block.type !== 'text' || typeof block.text !== 'string' || block.text.length === 0) return events;
         this.closeThinking(events);
         const messageId = asNonEmptyString(update.messageId);
-        if (messageId && this.segmentMessageId && messageId !== this.segmentMessageId) this.flushText(events);
+        if (messageId && this.segmentMessageId && messageId !== this.segmentMessageId) this.flushText(events, true);
         if (messageId) this.segmentMessageId = messageId;
         const visible = this.taskNotices?.push(block.text) ?? block.text;
         if (!visible) return events;
@@ -366,7 +366,7 @@ export class AcpUpdateTranslator {
 
   flushPending(): AgentEvent[] {
     const events: AgentEvent[] = [];
-    this.flushText(events);
+    this.flushText(events, true);
     this.closeThinking(events);
     return events;
   }
@@ -598,8 +598,8 @@ export class AcpUpdateTranslator {
     releaseOutput(tool);
   }
 
-  private flushText(events: AgentEvent[]): void {
-    const tail = this.taskNotices?.finish();
+  private flushText(events: AgentEvent[], endsMessage = false): void {
+    const tail = endsMessage ? this.taskNotices?.finish() : this.taskNotices?.release();
     if (tail) {
       this.segmentText += tail;
       if (!this.checkingServiceNotice) events.push({ type: 'text', data: { text: tail, isFinal: false } });
