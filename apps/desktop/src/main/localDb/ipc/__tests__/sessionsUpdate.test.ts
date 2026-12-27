@@ -287,7 +287,7 @@ import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from '../../archiveBusyGuard.js';
 import * as sessionQueries from '../../sessionQueries';
 import { getDbClient } from '../../client/current';
 import { sessionToCamel, setSessionRuntimeProjector } from '../../mapper';
-import { readSessionInboxFacts } from '../../sessionInboxFacts';
+import { readSessionInboxFacts, readSessionInboxFactsBatch } from '../../sessionInboxFacts';
 import { keepInboxCountedTasks, projectHostTaskActivity } from '../../../device-link/taskActivity';
 import type { AgentIslandSessionSnapshot } from '../../../../shared/agentIsland';
 
@@ -3857,6 +3857,23 @@ it('reads the next automatic run of a task unless its last turn explicitly notif
   h.sqlite!.prepare("DELETE FROM schedule_runs").run();
   h.sqlite!.prepare("UPDATE sessions SET last_turn_inbox_policy = 'notify' WHERE id = 'codex-local'").run();
   expect(await readSessionInboxFacts('codex-local')).not.toHaveProperty('autoRuns');
+});
+
+it('reads several tasks together with the same facts as one by one', async () => {
+  h.sqlite!.exec('CREATE TABLE schedules (id TEXT, status TEXT, manual INTEGER, target_session_id TEXT, next_fire_at INTEGER)');
+  h.sqlite!.exec('CREATE TABLE schedule_runs (id TEXT, schedule_id TEXT, session_id TEXT, fired_at INTEGER, status TEXT, read_at INTEGER, pre_run_hook_result TEXT, error_msg TEXT, result_text TEXT, cost_attribution TEXT)');
+  h.sqlite!.exec("INSERT INTO schedules VALUES ('a', 'active', 0, 'codex-local', 5000), ('b', 'active', 0, 'pi-local', 6000)");
+  h.sqlite!.exec("UPDATE sessions SET last_turn_inbox_policy = 'notify' WHERE id = 'pi-local'");
+  h.sqlite!.exec("UPDATE sessions SET snoozed_until = 9000000000000000 WHERE id = 'cc-local'");
+  const ids = ['codex-local', 'cc-local', 'pi-local'];
+  const absent = Array.from({ length: 400 }, (_, index) => `absent-${index}`);
+  const together = await readSessionInboxFactsBatch([...absent, ...ids]);
+  expect([...together.keys()].sort()).toEqual([...ids].sort());
+  for (const id of ids) expect(together.get(id)).toEqual(await readSessionInboxFacts(id));
+  expect(together.get('codex-local')?.autoRuns).toEqual([{ nextFireAt: 5_000 }]);
+  expect(together.get('pi-local')).not.toHaveProperty('autoRuns');
+  expect(together.get('cc-local')?.snoozedUntil).toBeNull();
+  expect(await readSessionInboxFacts('absent-0')).toBeNull();
 });
 
 it('counts an unread teammate main conversation without counting its channel result', async () => {

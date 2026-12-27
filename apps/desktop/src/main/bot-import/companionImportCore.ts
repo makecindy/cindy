@@ -66,6 +66,8 @@ export function setCompanionImportPorts(next: CompanionImportPorts): void {
   ports = next;
 }
 
+export const companionImportEnvironment = () => ports.environment;
+
 export function captureCompanionImportOwner(write = true) {
   const scope = activeOwnerScopeKey();
   const root = ownerScopedUserDataPath();
@@ -184,7 +186,7 @@ export async function listCompanionImportSources(controller: string, options: { 
   const scope = captureCompanionImportOwner();
   const deps = readers();
   const reader = createImportSourceReader(deps);
-  const found = await discoverImportSources(deps, reader); scope.assert();
+  const found = await discoverImportSources(deps, reader, options); scope.assert();
   prune(sources);
   const result: CompanionImportSource[] = [];
   for (const source of found) {
