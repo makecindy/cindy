@@ -5,6 +5,9 @@ import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { cachedBotSkillRuntime, disposeBotSkillRuntimeCache, invalidateBotSkillRuntime } from '../botSkillRuntimeCache';
 import { projectBotSkillMounts } from '../botSkillRuntimeProjection';
+import { iterateBotSkillRuntimeSummaries } from '../botSkillRuntimeSource';
+import { botSkillRootDir } from '../botSkillStore';
+import { queryBotSkillIndex } from '../botSkillQueryIndex';
 
 const warn = vi.hoisted(() => vi.fn());
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn }) }));
@@ -373,9 +376,9 @@ it('does not reuse unobserved changes through a linked Skill file', async () => 
   }
 });
 
-function inotify() {
+function mockFileWatchers(system: NodeJS.Platform = 'linux') {
   const live = new Set<{ target: string; inode: bigint; emitter: EventEmitter }>();
-  vi.mocked(platform).mockReturnValue('linux');
+  vi.mocked(platform).mockReturnValue(system);
   vi.mocked(watch).mockImplementation((...args: unknown[]) => {
     const [target, , listener] = args;
     const emitter = new EventEmitter();
@@ -402,6 +405,87 @@ function inotify() {
   };
 }
 
+it.each([
+  { system: 'darwin', kind: 'runtime', folder: 'skills' },
+  { system: 'win32', kind: 'query', folder: 'disabled-skills' },
+] as const)('retains the recursive $system watch across imports and rebinds it on shelf replacement', async ({ system, kind, folder }) => {
+  const shelf = path.join(root, folder);
+  const directory = path.join(shelf, 'report');
+  const file = path.join(directory, 'SKILL.md');
+  await fs.mkdir(directory, { recursive: true });
+  if (kind === 'query') await fs.mkdir(path.join(root, 'skills'));
+  await fs.writeFile(file, 'Saved');
+  await fs.utimes(shelf, 1_600_000_000, 1_600_000_000);
+  const events = mockFileWatchers(system);
+  const build = vi.fn(async () => projection(await fs.readFile(file, 'utf8')));
+  const read = async () => (await cachedBotSkillRuntime(root, build, kind)).skills[0].description;
+  expect(await read()).toBe('Saved');
+  const existing = [...events.live].find(handle => handle.target === shelf)!;
+  const count = vi.mocked(watch).mock.calls.length;
+  await fs.mkdir(path.join(shelf, 'imported'));
+  expect(await read()).toBe('Saved');
+  expect(build).toHaveBeenCalledTimes(2);
+  await fs.writeFile(file, 'Hand edited');
+  existing.emitter.emit('change', 'change', path.relative(shelf, file));
+  expect(await read()).toBe('Hand edited');
+  expect(vi.mocked(watch)).toHaveBeenCalledTimes(count);
+  expect(events.live.has(existing)).toBe(true);
+  await fs.rename(shelf, path.join(root, 'previous'));
+  await fs.mkdir(directory, { recursive: true });
+  await fs.writeFile(file, 'Replacement');
+  expect(await read()).toBe('Replacement');
+  expect(events.live.has(existing)).toBe(false);
+  const current = [...events.live].find(handle => handle.target === shelf)!;
+  existing.emitter.emit('change', 'change', path.relative(shelf, file));
+  expect(await read()).toBe('Replacement');
+  expect(build).toHaveBeenCalledTimes(4);
+  await fs.writeFile(file, 'Updated');
+  current.emitter.emit('change', 'change', path.relative(shelf, file));
+  expect(await read()).toBe('Updated');
+});
+
+it('checks directly mounted skill metadata on macOS even if the initial edit event is lost', async () => {
+  mockFileWatchers('darwin');
+  const bot = 'example';
+  const home = botSkillRootDir(root, bot);
+  const dir = path.join(home, 'skills', 'report');
+  const file = path.join(dir, 'SKILL.md');
+  await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(file, '---\nname: report\ndescription: Saved\n---\nSteps');
+  const build = vi.fn(() => projectBotSkillMounts(home, iterateBotSkillRuntimeSummaries(root, bot)));
+  const read = () => cachedBotSkillRuntime(home, build);
+  const first = await read();
+  expect(first.skills[0].description).toBe('Saved');
+  expect(first).not.toHaveProperty('directSources');
+  expect(await read()).toEqual(first);
+  expect(build).toHaveBeenCalledTimes(1);
+  await fs.writeFile(file, '---\nname: report\ndescription: Fresh\n---\nSteps');
+  await fs.utimes(file, 1_600_000_000, 1_600_000_000);
+  expect((await read()).skills[0].description).toBe('Fresh');
+  expect(build).toHaveBeenCalledTimes(2);
+  await fs.unlink(file);
+  expect((await read()).skills).toEqual([]);
+});
+
+it('refreshes enabled and disabled search results on macOS without serializing source versions', async () => {
+  mockFileWatchers('darwin');
+  const bot = 'example';
+  const home = botSkillRootDir(root, bot);
+  const files = ['skills', 'disabled-skills'].map(shelf => path.join(home, shelf, 'report', 'SKILL.md'));
+  const write = async (file: string, description: string) => {
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, `---\nname: report\ndescription: ${description}\n---\nSteps`);
+  };
+  for (const file of files) await write(file, 'Saved');
+  const query = (query: string) => queryBotSkillIndex(home, root, bot, { query });
+  expect((await query('Saved')).total).toBe(2);
+  for (const file of files) await write(file, 'Updated');
+  expect((await query('Updated')).skills).toMatchObject([{ slug: 'report' }, { slug: 'report', enabled: false }]);
+  expect((await query('Saved')).total).toBe(0);
+  const index = await fs.readFile(path.join(home, '.runtime-skills', 'query-catalog.jsonl'), 'utf8');
+  expect(index).not.toContain('sourceVersion');
+});
+
 it.each(['runtime', 'query'] as const)('observes edits through a hard link created after the first read (%s)', async kind => {
   const directory = path.join(root, 'skills', 'report');
   const file = path.join(directory, 'SKILL.md');
@@ -409,7 +493,7 @@ it.each(['runtime', 'query'] as const)('observes edits through a hard link creat
   const replacement = path.join(directory, '.editor-save');
   await fs.mkdir(directory, { recursive: true });
   await fs.writeFile(file, 'First');
-  const events = inotify();
+  const events = mockFileWatchers();
   const build = vi.fn(async () => projection(await fs.readFile(file, 'utf8')));
   const read = async () => (await cachedBotSkillRuntime(root, build, kind)).skills[0].description;
   expect(await read()).toBe('First');
@@ -451,7 +535,7 @@ it.each(['runtime', 'query'] as const)('binds a Skill file watch again only when
   await fs.mkdir(directory, { recursive: true });
   if (kind === 'query') await fs.mkdir(path.join(root, 'disabled-skills'));
   await fs.writeFile(file, 'First');
-  const events = inotify();
+  const events = mockFileWatchers();
   const calls = vi.mocked(watch).mock.calls;
   const build = vi.fn(async () => projection(await fs.readFile(file, 'utf8').catch(() => 'missing')));
   const read = async () => (await cachedBotSkillRuntime(root, build, kind)).skills[0].description;
@@ -526,7 +610,7 @@ it('binds again when the watched inode is retired and its number is reused', asy
   const file = path.join(directory, 'SKILL.md');
   await fs.mkdir(directory, { recursive: true });
   await fs.writeFile(file, 'First');
-  const events = inotify();
+  const events = mockFileWatchers();
   const calls = vi.mocked(watch).mock.calls;
   const read = async () => (await cachedBotSkillRuntime(root, async () => projection(await fs.readFile(file, 'utf8')))).skills[0].description;
   expect(await read()).toBe('First');
@@ -553,7 +637,7 @@ it('tracks both case variants of a Skill file independently', async () => {
   await fs.mkdir(directory, { recursive: true });
   await fs.writeFile(upper, 'Upper');
   await fs.writeFile(backing, 'Lower');
-  const events = inotify();
+  const events = mockFileWatchers();
   const available = vi.mocked(watch).getMockImplementation()!;
   vi.mocked(watch).mockImplementation((...args) =>
     available(...[String(args[0]) === lower ? backing : args[0], ...args.slice(1)] as unknown as typeof args));
@@ -591,7 +675,7 @@ it('falls back to reading the source when a replaced Skill file cannot be watche
   const file = path.join(directory, 'SKILL.md');
   await fs.mkdir(directory, { recursive: true });
   await fs.writeFile(file, 'First');
-  const events = inotify();
+  const events = mockFileWatchers();
   const calls = vi.mocked(watch).mock.calls;
   const read = async () => (await cachedBotSkillRuntime(root, async () => projection(await fs.readFile(file, 'utf8')))).skills[0].description;
   const replace = async (text: string) => {
@@ -624,7 +708,7 @@ it('releases Skill file watches when the cache is disposed during link checks', 
   const file = path.join(directory, 'SKILL.md');
   await fs.mkdir(directory, { recursive: true });
   await fs.writeFile(file, 'First');
-  const events = inotify();
+  const events = mockFileWatchers();
   const checking = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   const lstat = fs.lstat;
@@ -646,7 +730,7 @@ it.each(['file', 'directory'] as const)('reads the source without rebuilding wat
   const file = path.join(directory, 'SKILL.md');
   await fs.mkdir(directory, { recursive: true });
   await fs.writeFile(file, 'First');
-  const events = inotify();
+  const events = mockFileWatchers();
   const available = vi.mocked(watch).getMockImplementation()!;
   vi.mocked(watch).mockImplementation((...args) => {
     if (String(args[0]) === (limited === 'file' ? file : directory)) throw Object.assign(new Error('watch limit'), { code: 'ENOSPC' });

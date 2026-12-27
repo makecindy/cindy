@@ -1,15 +1,19 @@
 import { promises as fs } from 'node:fs';
+import { platform } from 'node:os';
 import path from 'node:path';
 import {
   BOT_SKILL_MAX_BODY_BYTES, botSkillRootDir, botSkillsDir, readCompatibleBotSkillSource,
   type BotSkillSummary,
 } from './botSkillStore.js';
 import { createBotSkillFrontmatterReader, isFrontmatterBlock } from './botSkillFrontmatter.js';
+import { skillSourceVersion } from './botSkillRuntimeCache.js';
+
+export type RuntimeSkillSummary = BotSkillSummary & { sourceVersion?: string };
 
 const LINE_PREVIEW_BYTES = 4096;
 const READ_BYTES = 8192;
 
-async function readRuntimeHeader(filePath: string, slug: string, migrate = true, fullMetadata = false): Promise<BotSkillSummary> {
+async function readRuntimeHeader(filePath: string, slug: string, migrate = true, fullMetadata = false): Promise<RuntimeSkillSummary> {
   const handle = await fs.open(filePath, 'r');
   const metadata = createBotSkillFrontmatterReader(fullMetadata ? Infinity : LINE_PREVIEW_BYTES);
   let frontmatterBytes = 0;
@@ -18,8 +22,13 @@ async function readRuntimeHeader(filePath: string, slug: string, migrate = true,
   const legacyKeys: string[] = [];
   let complete = false;
   let size = 0;
+  let sourceVersion: string | undefined;
   try {
-    size = (await handle.stat()).size;
+    if (platform() === 'darwin') {
+      const stat = await handle.stat({ bigint: true });
+      size = Number(stat.size);
+      sourceVersion = skillSourceVersion(stat);
+    } else size = (await handle.stat()).size;
     const buffer = Buffer.alloc(READ_BYTES);
     let line = Buffer.alloc(0);
     let lineParts: Buffer[] = [];
@@ -80,13 +89,14 @@ async function readRuntimeHeader(filePath: string, slug: string, migrate = true,
     description: complete ? fields.get('description') ?? '' : '',
     updatedAt: complete ? fields.get('updatedAt') ?? '' : '',
     dirPath: path.dirname(filePath), filePath,
+    ...(sourceVersion ? { sourceVersion } : {}),
     frontmatterBytes: complete ? frontmatterBytes : size,
     bodyStartLine: complete ? bodyStartLine : 1,
     ...(legacy ? { requiresDiscovery: true } : {}),
   };
 }
 
-async function* iterateHeaders(userDataDir: string, botId: string, enabled: boolean, fullMetadata: boolean): AsyncGenerator<BotSkillSummary> {
+async function* iterateHeaders(userDataDir: string, botId: string, enabled: boolean, fullMetadata: boolean): AsyncGenerator<RuntimeSkillSummary> {
   const root = enabled ? botSkillsDir(userDataDir, botId) : path.join(botSkillRootDir(userDataDir, botId), 'disabled-skills');
   let directory;
   try { directory = await fs.opendir(root, { bufferSize: 32 }); }
@@ -110,11 +120,21 @@ async function* iterateHeaders(userDataDir: string, botId: string, enabled: bool
   }
 }
 
-export async function* iterateBotSkillRuntimeSummaries(userDataDir: string, botId: string): AsyncGenerator<BotSkillSummary> {
+export async function* iterateBotSkillRuntimeSummaries(userDataDir: string, botId: string): AsyncGenerator<RuntimeSkillSummary> {
   yield* iterateHeaders(userDataDir, botId, true, false);
 }
 
-export async function* iterateBotSkillQuerySummaries(userDataDir: string, botId: string): AsyncGenerator<BotSkillSummary> {
-  yield* iterateHeaders(userDataDir, botId, true, true);
-  yield* iterateHeaders(userDataDir, botId, false, true);
+export async function* iterateBotSkillQuerySummaries(
+  userDataDir: string, botId: string, onSource?: (file: string, version: string) => void,
+): AsyncGenerator<BotSkillSummary> {
+  for (const enabled of [true, false]) {
+    for await (const item of iterateHeaders(userDataDir, botId, enabled, true)) {
+      if (!item.sourceVersion) yield item;
+      else {
+        const { sourceVersion, ...summary } = item;
+        onSource?.(item.filePath, sourceVersion);
+        yield summary;
+      }
+    }
+  }
 }
