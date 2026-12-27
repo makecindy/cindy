@@ -70,3 +70,15 @@ test('a task gives its place back when it ends or moves off the share, and keeps
     { ...change({ agentDeviceId: null }), type: 'message_created' }, { ...change({ agentDeviceId: null }), sessionId: undefined },
   ]) assert.equal(sessionLeavingShare(staying), null, JSON.stringify(staying));
 });
+
+test('a shared task that fails to start gives its place back, and one that starts keeps it', async () => {
+  const f = setup();
+  assert.equal(await f.lease.start(route, { check() {} }, async () => 'running'), 'running');
+  assert.deepEqual(f.state.left, []);
+  await assert.rejects(f.lease.start(route, { check() {} }, async () => { throw new Error('tools unavailable'); }), /tools unavailable/);
+  assert.deepEqual(f.state.left, ['task']);
+  f.state.admits = false;
+  let opened = false;
+  await assert.rejects(f.lease.start(route, { check() {} }, async () => { opened = true; }), code('REMOTE_AGENT_SHARE_UNAVAILABLE'));
+  assert.deepEqual([opened, f.state.left], [false, ['task']]);
+});

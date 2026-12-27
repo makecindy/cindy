@@ -44,7 +44,8 @@ export function sessionLeavingShare(event: ShareTaskSessionChange): string | nul
 }
 
 export function createShareTaskLease(ports: ShareTaskLeasePorts) {
-  return {
+  const release = (sessionId: string) => ports.handoff.leave(sessionId);
+  const lease = {
     async acquire(route: ShareTaskRoute, scope: ShareTaskTurnScope): Promise<boolean> {
       const { sessionId, agentDeviceId, providerId, agentKind, model } = route;
       if (!isProviderShareAgentDeviceId(agentDeviceId)) throwIpcError('INVALID_PARAMS', 'A shared provider task is required');
@@ -66,8 +67,18 @@ export function createShareTaskLease(ports: ShareTaskLeasePorts) {
       }
       return ports.handoff.handoff(sessionId, admission, check, signal);
     },
-    release: (sessionId: string) => ports.handoff.leave(sessionId),
+    async start<T>(route: ShareTaskRoute, scope: ShareTaskTurnScope, open: () => Promise<T>): Promise<T> {
+      await lease.acquire(route, scope);
+      try {
+        return await open();
+      } catch (error) {
+        release(route.sessionId);
+        throw error;
+      }
+    },
+    release,
   };
+  return lease;
 }
 
 export type ShareTaskLease = ReturnType<typeof createShareTaskLease>;
