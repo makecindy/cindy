@@ -597,6 +597,51 @@ describe('useSyncedComposerDraft', () => {
     },
   );
 
+  it('clears the submitted goal on its original device after the same hook switches tasks', async () => {
+    const photo: ComposerDraftAttachment = {
+      id: 'pic', name: 'pic.png', size: 2, ext: 'png', mimeType: 'image/png', category: 'image',
+      mediaUrl: 'cindy-media://pic.png', addedAt: 1,
+    };
+    const first = { deviceId: 'one', sessionKey: 'a', text: '/goal first', revision: 7, updatedAt: 10, attachments: [] };
+    const second = { deviceId: 'two', sessionKey: 'b', text: 'saved', revision: 21, updatedAt: 20, attachments: [photo] };
+    const mutations: unknown[] = [];
+    const invoke = vi.fn(async (id: string, channel: string, args: unknown[]) => {
+      const draft = id === 'one' ? first : second;
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) return { sessionKey: draft.sessionKey, draft, revision: draft.revision };
+      const mutation = args[0] as { op: string; text?: string };
+      mutations.push([id, mutation]);
+      return { applied: true, revision: draft.revision + 1, draft: mutation.op === 'clear' ? null
+        : { ...draft, text: mutation.text, revision: draft.revision + 1 } };
+    });
+    let text = '';
+    let files: RemoteSerializedAttachment[] = [];
+    const hook = mountHook({
+      deviceId: 'one', sessionKey: 'a', connected: true, invoke: invoke as unknown as RemoteInvoke,
+      getCurrentText: () => text, getCurrentAttachments: () => files,
+      onApplyRemoteText: value => { text = value; }, onApplyRemoteAttachments: value => { files = value; },
+      onRemoteCleared: () => { text = ''; files = []; },
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    const submitted = readSyncedComposerDraftSync('one', 'a')!;
+    expect(submitted.revision).toBe(7);
+    const sent = Date.now();
+    text = '';
+    hook.rerender({ deviceId: 'two', sessionKey: 'b' });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    text = 'still typing';
+    act(() => hook.current.syncText(text));
+    const before = readSyncedComposerDraftSync('two', 'b');
+    expect(before?.attachments.map(item => item.id)).toEqual(['pic']);
+    await act(async () => { hook.current.clearSyncedDraft('sent', sent, submitted); });
+    expect(readSyncedComposerDraftSync('two', 'b')).toEqual(before);
+    expect(text).toBe('still typing');
+    expect(files.map(file => file.id)).toEqual(['pic']);
+    expect(mutations).toEqual([['one', { op: 'clear', reason: 'sent', sessionKey: 'a', baseRevision: 7, updatedAt: sent }]]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(450); });
+    expect(mutations[1]).toEqual(['two', expect.objectContaining({ op: 'setText', sessionKey: 'b', text })]);
+    expect(readSyncedComposerDraftSync('two', 'b')?.pendingClear).toBeUndefined();
+  });
+
   it('dates a clear sent after leaving at submission so newer desktop text survives', async () => {
     const desktop = { sessionKey: 's', text: 'typed on desktop', attachments: [], revision: 2, updatedAt: 3000 };
     const clears: unknown[] = [];

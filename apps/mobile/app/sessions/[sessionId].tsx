@@ -3861,17 +3861,27 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     applyComposerDraft(value, queueEditingRef.current || messageEditingRef.current ? { persist: false } : undefined);
   }, [applyComposerDraft]);
 
-  const clearDraftAfterLeaving = useCallback((submitted: ComposerDocument, submittedAt: number) => {
+  const clearDraftAfterLeaving = useCallback((
+    submitted: ComposerDocument,
+    submittedAt: number,
+    target: ReturnType<typeof readSyncedComposerDraftSync>,
+  ) => {
     const current = readComposerDocumentDraftSync(sessionId);
     if (!current || !composerDocumentsEqual(current, submitted)
       || submitted.nodes.some((node) => node.type === 'quote')) return;
     const left = draftAttachmentsAtLeaveRef.current.get(sessionId);
     const synced = left ? readSyncedComposerDraftSync(left.deviceId, sessionId) : undefined;
-    if (!left || left.any || !synced || synced.attachments.length > 0) return;
+    if (!left || left.any || !synced || synced.attachments.length > 0 || !target || target.pendingClear
+      || target.deviceId !== left.deviceId || target.sessionKey !== sessionId || target.attachments.length > 0
+      || synced.text !== target.text || synced.dirtyText
+      || synced.pendingRemovedAttachmentIds?.length || target.pendingRemovedAttachmentIds?.length
+      || (synced !== target && (!target.dirtyText || synced.revision <= target.revision
+        || syncedComposerDraftRef.current?.confirmedTextDraft(target) !== synced))
+      || synced.pendingClear) return;
     if (hasLiveComposerAttachments(sessionId)) return;
     saveComposerDocumentDraft(sessionId, emptyComposerDocument());
     saveComposerDraft(sessionId, '');
-    syncedComposerDraftRef.current?.clearSyncedDraft('sent', submittedAt);
+    syncedComposerDraftRef.current?.clearSyncedDraft('sent', submittedAt, synced);
   }, [sessionId]);
 
   const isCompanionSubpage = companionEntry.readOnly
@@ -8058,6 +8068,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       collapseComposerAfterSend();
       const commandOwner = getMobileAuthOwner();
       const submittedAt = Date.now();
+      const submittedSync = readSyncedComposerDraftSync(deviceId, sessionId);
       const commandScopeAlive = () => isMobileAuthOwnerCurrent(commandOwner)
         && outboxSessionAliveRef.current === sessionId;
       setGoalBusy(true);
@@ -8067,7 +8078,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         if (!isMobileAuthOwnerCurrent(commandOwner)) return;
         if (result.status !== undefined) remoteSessionStore.setGoalStatus(sessionId, result.status);
         if (!commandScopeAlive()) {
-          if (result.command.action !== 'open-dialog') clearDraftAfterLeaving(documentAtSend, submittedAt);
+          if (result.command.action !== 'open-dialog') clearDraftAfterLeaving(documentAtSend, submittedAt, submittedSync);
           return;
         }
         if (result.command.action === 'set') {
@@ -10894,6 +10905,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       const owner = getMobileAuthOwner();
       const draftAtSubmit = composerDocumentRef.current;
       const submittedAt = Date.now();
+      const submittedSync = readSyncedComposerDraftSync(deviceId, sessionId);
       setGoalBusy(true);
       setGoalError(null);
       try {
@@ -10911,7 +10923,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         if (!isMobileAuthOwnerCurrent(owner)) return;
         remoteSessionStore.setGoalStatus(sessionId, status ?? null);
         if (outboxSessionAliveRef.current !== sessionId) {
-          clearDraftAfterLeaving(draftAtSubmit, submittedAt);
+          clearDraftAfterLeaving(draftAtSubmit, submittedAt, submittedSync);
           return;
         }
         if (composerDocumentsEqual(composerDocumentRef.current, draftAtSubmit)) setComposerDraft('');

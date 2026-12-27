@@ -1,3 +1,15 @@
+// @vitest-environment jsdom
+import { act, renderHook } from '@testing-library/react';
+import { COMPOSER_DRAFT_GET_CHANNEL, type ComposerDraftChangedEvent } from '@cindy/device-link';
+import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
+import { resetUseSyncedComposerDraftForTest, useSyncedComposerDraft } from '@/session/useSyncedComposerDraft';
+const draftEvents = vi.hoisted(() => new Set<(device: string, event: ComposerDraftChangedEvent) => void>());
+vi.mock('@/device-link/DeviceLinkContext', () => ({
+  subscribeRemoteComposerDraftChanged: (listener: (device: string, event: ComposerDraftChangedEvent) => void) => {
+    draftEvents.add(listener);
+    return () => draftEvents.delete(listener);
+  },
+}));
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
@@ -181,7 +193,7 @@ function existingHarness(args = 'target') {
     readComposerDocumentDraftSync, readSyncedComposerDraftSync, hasLiveComposerAttachments,
     draftAttachmentsAtLeaveRef: { current: new Map<string, { deviceId: string; any: boolean }>() },
     saveComposerDocumentDraft, saveComposerDraft, syncedComposerDraftRef: { current: { clearSyncedDraft: vi.fn() } },
-    clearDraftAfterLeaving: (document: typeof initial, submittedAt: number): void => clearDraftAfterLeaving(bindings)(document, submittedAt),
+    clearDraftAfterLeaving: (document: typeof initial, submittedAt: number, target: unknown): void => clearDraftAfterLeaving(bindings)(document, submittedAt, target),
   };
   Object.assign(bindings.composerInputRef.current, {
     detachDraftForSend: vi.fn(async () => {
@@ -1016,7 +1028,8 @@ describe('existing task /goal send boundary', () => {
         await h.run();
       } finally { now.mockRestore(); }
       expect(readComposerDocumentDraftSync('existing-task')).toBeNull();
-      expect(h.bindings.syncedComposerDraftRef.current.clearSyncedDraft).toHaveBeenCalledExactlyOnceWith('sent', 1_000);
+      expect(h.bindings.syncedComposerDraftRef.current.clearSyncedDraft).toHaveBeenCalledExactlyOnceWith('sent', 1_000,
+        expect.objectContaining({ deviceId: 'host', sessionKey: 'existing-task', revision: 1 }));
     });
     it('keeps text written after coming back', async () => {
       const h = leavingHarness();
@@ -1053,6 +1066,136 @@ describe('existing task /goal send boundary', () => {
         setGoalFromSheet({ ...h.bindings, goalStatus: null, setComposerDraft: vi.fn() })({ objective: 'target' });
         await vi.waitFor(() => expect(h.bindings.setGoalBusy).toHaveBeenLastCalledWith(false));
       };
+      it.each([
+        'flush-before-leave', 'flush-pending', 'resave', 'desktop', 'not-applied',
+        'late-GET', 'reconnect-GET', 'clean-echo', 'flush-echo-before', 'flush-echo-after',
+        'local-resave', 'pending-write', 'echo-without-ack', 'different-time', 'new-revision',
+      ] as const)(
+        'tracks the submitted local edit through %s',
+        async step => {
+          vi.useFakeTimers();
+          const h = leavingHarness();
+          const key = 'existing-task';
+          const text = '/goal target';
+          const clean = ['late-GET', 'reconnect-GET', 'clean-echo', 'different-time', 'new-revision'].includes(step);
+          const initial = {
+            deviceId: 'host', sessionKey: key, text: clean ? text : '/goal tar', revision: 7, updatedAt: Date.now() - 100, attachments: [],
+          };
+          writeSyncedComposerDraft('host', key, initial);
+          let remote: typeof initial | null = initial;
+          const echo = (draft: typeof initial, sourceDeviceId = 'phone') => {
+            for (const listener of draftEvents) listener('host', {
+              sessionKey: key, op: 'setText', revision: draft.revision, updatedAt: draft.updatedAt,
+              sourceDeviceId, draft: { ...draft, sourceDeviceId },
+            });
+          };
+          let release!: () => void;
+          const delayed = new Promise<void>(resolve => { release = resolve; });
+          let reads = 0;
+          const writes: [string, number][] = [];
+          const invoke = async (_device: string, channel: string, [input]: { op: string; baseRevision: number; text: string }[]) => {
+            if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+              reads++;
+              if (step === 'late-GET') await delayed;
+              return { sessionKey: key, draft: remote, revision: 7 };
+            }
+            writes.push([input.op, input.baseRevision]);
+            const revision = (remote?.revision ?? 0) + 1;
+            remote = input.op === 'clear' ? null : { ...initial, text: input.text, revision, updatedAt: Date.now() };
+            if (remote && (step === 'flush-echo-before' || step === 'echo-without-ack')) echo(remote);
+            if (remote && (step === 'pending-write' || step === 'echo-without-ack')) await delayed;
+            return { applied: step !== 'not-applied', draft: remote, revision };
+          };
+          let current = initial.text;
+          const hook = renderHook((connected: boolean) => useSyncedComposerDraft({
+            deviceId: 'host', localDeviceId: 'phone', sessionKey: key, connected, invoke: invoke as unknown as RemoteInvoke,
+            getCurrentText: () => current, getCurrentAttachments: () => [],
+            onApplyRemoteText: value => { current = value; }, onApplyRemoteAttachments: vi.fn(), onRemoteCleared: vi.fn(),
+          }), { initialProps: true });
+          try {
+            const tick = async (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+            await tick(0);
+            Object.assign(h.bindings.syncedComposerDraftRef, { current: hook.result.current });
+            current = text;
+            if (!clean) act(() => hook.result.current.syncText(text));
+            let finish!: () => void;
+            const gate = new Promise<void>(resolve => { finish = resolve; });
+            h.bindings.maker.goal.set.mockImplementationOnce(async () => { await gate; });
+            const request = source === 'command' ? h.run()
+              : setGoalFromSheet({ ...h.bindings, goalStatus: null, setComposerDraft: vi.fn() })({ objective: 'target' });
+            await tick(1);
+            expect(h.bindings.maker.goal.set).toHaveBeenCalledOnce();
+            expect(readSyncedComposerDraftSync('host', key)?.revision).toBe(7);
+            if (step === 'late-GET') release();
+            if (step === 'reconnect-GET') {
+              hook.rerender(false);
+              await tick(0);
+              hook.rerender(true);
+            }
+            if (step !== 'flush-pending') await tick(490);
+            expect(reads).toBe(step === 'reconnect-GET' ? 2 : 1);
+            if (step === 'clean-echo' || step === 'flush-echo-after') act(() => echo(remote!));
+            if (step === 'different-time' || step === 'new-revision') {
+              remote = { ...initial, ...(step === 'different-time' ? { updatedAt: Date.now() } : { revision: 8 }) };
+              act(() => echo(remote!, 'desktop'));
+            }
+            if (step === 'local-resave') {
+              act(() => hook.result.current.syncText('changed'));
+              await tick(5);
+              act(() => hook.result.current.syncText(text));
+              await tick(490);
+            }
+            h.leave();
+            hook.unmount();
+            await tick(5);
+            const revision = step === 'pending-write' ? 7 : remote!.revision;
+            expect(readSyncedComposerDraftSync('host', key)?.revision).toBe(revision);
+            expect(writes).toEqual(clean ? [] : step === 'local-resave' ? [['setText', 7], ['setText', 8]] : [['setText', 7]]);
+            if (step === 'resave' || step === 'desktop') {
+              remote = { ...initial, text: step === 'desktop' ? 'desktop edit' : text, revision: 9, updatedAt: Date.now() };
+              writeSyncedComposerDraft('host', key, remote);
+              saveComposerDocumentDraft(key, textComposerDocument(remote.text));
+            }
+            finish();
+            await request;
+            await tick(500);
+            if (step.startsWith('flush-') || ['late-GET', 'reconnect-GET', 'clean-echo'].includes(step)) {
+              expect(writes).toEqual(clean ? [['clear', 7]] : [['setText', 7], ['clear', 8]]);
+              expect(remote).toBeNull();
+              expect(readComposerDocumentDraftSync(key)).toBeNull();
+            } else {
+              expect(writes.some(([op]) => op === 'clear')).toBe(false);
+              expect(readComposerDocumentDraftSync(key)).toEqual(textComposerDocument(remote.text));
+            }
+          } finally {
+            release();
+            await vi.advanceTimersByTimeAsync(0);
+            hook.unmount();
+            vi.useRealTimers();
+            resetUseSyncedComposerDraftForTest();
+          }
+        },
+      );
+      it('keeps the draft when setting the goal fails after leaving', async () => {
+        const h = leavingHarness();
+        h.bindings.maker.goal.set.mockImplementationOnce(async () => { h.leave(); throw new Error('offline'); });
+        await submit(h);
+        expect(h.bindings.maker.goal.set).toHaveBeenCalledOnce();
+        expect(readComposerDocumentDraftSync('existing-task')).toEqual(h.submitted);
+        expect(h.bindings.syncedComposerDraftRef.current.clearSyncedDraft).not.toHaveBeenCalled();
+      });
+      it('keeps the same command saved again at a later revision after leaving', async () => {
+        const h = leavingHarness();
+        h.bindings.maker.goal.set.mockImplementationOnce(async () => {
+          h.leave();
+          writeSyncedComposerDraft('host', 'existing-task', {
+            deviceId: 'host', sessionKey: 'existing-task', text: '/goal target', revision: 2, updatedAt: 2_000, attachments: [],
+          });
+        });
+        await submit(h);
+        expect(readComposerDocumentDraftSync('existing-task')).toEqual(h.submitted);
+        expect(h.bindings.syncedComposerDraftRef.current.clearSyncedDraft).not.toHaveBeenCalled();
+      });
       it('leaves everything in place when a file was added after coming back', async () => {
         const h = leavingHarness();
         setMobileAuthOwner('goal-attachment-owner', 'global');
