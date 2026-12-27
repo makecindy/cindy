@@ -495,7 +495,7 @@
       "highRiskDetail": "先核對指令內容，再點一次確認允許；不確定就拒絕。",
       "sessionAllowTitle": "可以只允許一次，也可以本任務總是允許",
       "scopeEditFolder": "修改「{{path}}」中的檔案",
-      "scopeReadFolder": "讀取「{{path}}」中的檔案",
+      "scopeAccessFolder": "存取「{{path}}」中的檔案（修改依目前權限）",
       "allowTitle": "允許後電腦端會繼續執行",
       "tool": "工具：{{tool}}",
       "title": "允許使用 {{tool}}？",

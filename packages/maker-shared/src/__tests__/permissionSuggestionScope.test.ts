@@ -4,7 +4,7 @@ import { describeSessionPermissionScope as describeScope, editRuleFolder, isFile
 
 const describeSessionPermissionScope = (suggestions: readonly unknown[]) => describeScope(suggestions, {
   editFolder: (path) => `edit ${path}`,
-  readFolder: (path) => `read ${path}`,
+  accessFolder: (path) => `access ${path}`,
 });
 
 const sessionRule = (rules: unknown[]) => ({
@@ -96,11 +96,11 @@ describe('describeSessionPermissionScope', () => {
     ).toBeNull();
   });
 
-  it('文件夹授权写明能改或能读的文件夹', () => {
+  it('文件夹授权写明能改或能访问的文件夹', () => {
     expect(describeSessionPermissionScope([
       sessionRule([{ toolName: 'Edit', ruleContent: '//repo/app/\\[id\\]/**' }, { toolName: 'Edit', ruleContent: '/.claude/**' }]),
       { type: 'addDirectories', directories: ['/shared'], destination: 'session' },
-    ])).toEqual(['edit /repo/app/[id]', 'Edit(/.claude/**)', 'read /shared']);
+    ])).toEqual(['edit /repo/app/[id]', 'Edit(/.claude/**)', 'access /shared']);
     expect(describeSessionPermissionScope([{ type: 'addDirectories', directories: [], destination: 'session' }])).toBeNull();
   });
 

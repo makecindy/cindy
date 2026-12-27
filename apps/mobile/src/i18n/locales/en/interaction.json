@@ -495,7 +495,7 @@
       "highRiskDetail": "Review the command, then confirm again to allow it. Deny it if you're unsure.",
       "sessionAllowTitle": "Allow once or always allow for this session",
       "scopeEditFolder": "edits to files in “{{path}}”",
-      "scopeReadFolder": "reading files in “{{path}}”",
+      "scopeAccessFolder": "accessing files in “{{path}}” (edits follow the current permissions)",
       "allowTitle": "The computer will continue after you allow this",
       "tool": "Tool: {{tool}}",
       "title": "Allow {{tool}}?",

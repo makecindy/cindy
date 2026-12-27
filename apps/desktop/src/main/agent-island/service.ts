@@ -553,7 +553,7 @@ export class AgentIslandService {
     setAgentIslandToolWording(this.state, createLocalizedToolRowWording());
     setAgentIslandSessionScopeDescriber(this.state, (suggestions) => describeSessionPermissionScope(suggestions, {
       editFolder: (path) => t('newChat.permissionPrompt.scopeEditFolder').replace('{{path}}', () => path),
-      readFolder: (path) => t('newChat.permissionPrompt.scopeReadFolder').replace('{{path}}', () => path),
+      accessFolder: (path) => t('newChat.permissionPrompt.scopeAccessFolder').replace('{{path}}', () => path),
     })?.join(t('newChat.permissionPrompt.ruleSeparator')) ?? null);
     registerCompletedUnreadHandoff(() => this.handOffCompletedUnread());
     this.getLocalizedStrings(true);

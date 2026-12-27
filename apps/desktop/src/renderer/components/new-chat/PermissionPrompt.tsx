@@ -204,7 +204,7 @@ export function PermissionPrompt({
   const scopeLabels = useMemo(
     () => describeSessionPermissionScope(sessionSuggestions, {
       editFolder: (path) => t('newChat.permissionPrompt.scopeEditFolder', { path }),
-      readFolder: (path) => t('newChat.permissionPrompt.scopeReadFolder', { path }),
+      accessFolder: (path) => t('newChat.permissionPrompt.scopeAccessFolder', { path }),
     }),
     [sessionSuggestions, t],
   );

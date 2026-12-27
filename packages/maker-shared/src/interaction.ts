@@ -566,7 +566,7 @@ export function buildPermissionReviewPresentation(
   const canAlwaysAllow = sessionSuggestions.length > 0;
   const sessionAllowScope = describeSessionPermissionScope(sessionSuggestions, {
     editFolder: (path) => presentationText(localizer, 'interaction.presentation.permission.scopeEditFolder', `修改「${path}」中的文件`, { path }),
-    readFolder: (path) => presentationText(localizer, 'interaction.presentation.permission.scopeReadFolder', `读取「${path}」中的文件`, { path }),
+    accessFolder: (path) => presentationText(localizer, 'interaction.presentation.permission.scopeAccessFolder', `访问「${path}」中的文件（修改按当前权限）`, { path }),
   });
   const sharedProviderTrust = sharedProviderCredentialTrustInfo(request);
   const sourceDescription = permissionSourceDescription(request);

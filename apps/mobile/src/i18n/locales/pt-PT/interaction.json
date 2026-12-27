@@ -499,7 +499,7 @@
       "highRiskDetail": "Reveja o comando e confirme novamente para o permitir. Recuse se tiver dúvidas.",
       "sessionAllowTitle": "Permitir uma vez ou permitir sempre para esta tarefa",
       "scopeEditFolder": "editar ficheiros em “{{path}}”",
-      "scopeReadFolder": "ler ficheiros em “{{path}}”",
+      "scopeAccessFolder": "aceder a ficheiros em “{{path}}” (as alterações seguem as permissões atuais)",
       "allowTitle": "O computador continuará depois de permitir esta ação",
       "tool": "Ferramenta: {{tool}}",
       "title": "Permitir {{tool}}?",

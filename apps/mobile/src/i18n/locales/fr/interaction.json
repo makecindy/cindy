@@ -499,7 +499,7 @@
       "highRiskDetail": "Vérifiez la commande, puis confirmez à nouveau pour l'autoriser. Refusez-la en cas de doute.",
       "sessionAllowTitle": "Autoriser une fois ou toujours pour cette tâche",
       "scopeEditFolder": "la modification des fichiers dans « {{path}} »",
-      "scopeReadFolder": "la lecture des fichiers dans « {{path}} »",
+      "scopeAccessFolder": "l’accès aux fichiers dans « {{path}} » (modifications selon les autorisations actuelles)",
       "allowTitle": "L'ordinateur continuera une fois que vous aurez autorisé cette action",
       "tool": "Outil : {{tool}}",
       "title": "Autoriser {{tool}} ?",

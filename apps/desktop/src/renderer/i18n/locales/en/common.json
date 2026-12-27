@@ -19678,7 +19678,7 @@
       "alwaysAllowScoped": "Always Allow {{scope}} in This Session",
       "alwaysAllowScopedHint": "Applies to the whole session, and only to what is listed here.",
       "scopeEditFolder": "Edits to Files in “{{path}}”",
-      "scopeReadFolder": "Reading Files in “{{path}}”",
+      "scopeAccessFolder": "Accessing Files in “{{path}}” (Edits Follow the Current Permissions)",
       "alwaysAllowSessionHint": "Applies to the whole session, not just this one request.",
       "alwaysAllowForgePlugin": "Always allow",
       "alwaysAllowForgePluginHint": "Skip future confirmation prompts when updating this locally developed plugin from the same folder.",

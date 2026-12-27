@@ -55,6 +55,18 @@ describe('scopeClaudeSessionPermissionSuggestions', () => {
     expect(scope('Write', { file_path: '/link/a.ts' }, [addDirectories('/link')])).toEqual([editRules('//link/**')]);
   });
 
+  it('reports an unexpected real path failure once and stays quiet for a missing folder', () => {
+    const failures: string[] = [];
+    const resolve = (workingDir: string) => scopeClaudeSessionPermissionSuggestions({
+      toolName: 'Write', input: { file_path: `${workingDir}/a.ts` }, suggestions: [setMode], workingDir, writableDirs: [],
+      resolveRealPaths: true, onRealPathFailure: (code) => failures.push(code),
+    });
+    expect(resolve('/cindy-missing-folder')).toEqual([editRules('//cindy-missing-folder/**')]);
+    expect(failures).toEqual([]);
+    expect(resolve('/repo\0')).toEqual([editRules('//repo\0/**')]);
+    expect(failures).toEqual(['ERR_INVALID_ARG_VALUE']);
+  });
+
   it('withdraws the grant when any folder cannot be scoped', () => {
     expect(scope('Write', { file_path: '/a.ts' }, [setMode, addDirectories('/')])).toEqual([]);
     expect(scope('Write', { file_path: '/link/a.ts' }, [setMode, addDirectories('/link', '/real?')])).toEqual([]);

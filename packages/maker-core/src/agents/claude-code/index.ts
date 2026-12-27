@@ -2737,6 +2737,7 @@ export class ClaudeCodeAgent extends BaseAgent {
               workingDir: opts.workingDir,
               writableDirs: mutableWritableDirs,
               resolveRealPaths: true,
+              onRealPathFailure: (code) => log.warn('permission folder real path unavailable', { code }),
             })),
         metadata: {
           ...(options.blockedPath ? { blockedPath: options.blockedPath } : {}),

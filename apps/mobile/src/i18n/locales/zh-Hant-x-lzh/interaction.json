@@ -495,7 +495,7 @@
       "highRiskDetail": "先核指令內容，再點一次以確認許之；未有把握則拒之。",
       "sessionAllowTitle": "可唯許一次，亦可本差事常許",
       "scopeEditFolder": "改「{{path}}」內之文件",
-      "scopeReadFolder": "讀「{{path}}」內之文件",
+      "scopeAccessFolder": "取用「{{path}}」內之文件（改動循現行權限）",
       "allowTitle": "許之，則機上續行",
       "tool": "工具：{{tool}}",
       "title": "許用 {{tool}} 乎？",

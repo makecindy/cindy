@@ -31,10 +31,12 @@ function isInside(root: string, target: string): boolean {
   return relative === '' || (relative !== '..' && !relative.startsWith(`..${api.sep}`) && !api.isAbsolute(relative));
 }
 
-function withRealPath(dir: string): string[] {
+function withRealPath(dir: string, onFailure?: (code: string) => void): string[] {
   try {
     return [...new Set([dir, realpathSync(dir)])];
-  } catch {
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code ?? 'UNKNOWN';
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') onFailure?.(code);
     return [dir];
   }
 }
@@ -51,10 +53,17 @@ export function scopeClaudeSessionPermissionSuggestions(params: {
   workingDir: string;
   writableDirs: readonly string[];
   resolveRealPaths?: boolean;
+  onRealPathFailure?: (code: string) => void;
 }): readonly unknown[] | null | undefined {
   const { toolName, suggestions, workingDir } = params;
   if (!Array.isArray(suggestions)) return suggestions;
-  const spellings = (dir: string) => (params.resolveRealPaths ? withRealPath(dir) : [dir]);
+  const failures = new Set<string>();
+  const reportFailure = (code: string) => {
+    if (failures.has(code)) return;
+    failures.add(code);
+    params.onRealPathFailure?.(code);
+  };
+  const spellings = (dir: string) => (params.resolveRealPaths ? withRealPath(dir, reportFailure) : [dir]);
   const isType = (update: unknown, type: string) => isRecord(update) && update.type === type;
 
   if (!isFileEditToolName(toolName)) {

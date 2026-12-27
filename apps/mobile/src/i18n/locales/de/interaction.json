@@ -495,7 +495,7 @@
       "highRiskDetail": "Prüfe den Befehl und bestätige erneut, um ihn zu erlauben. Lehne ihn ab, wenn du unsicher bist.",
       "sessionAllowTitle": "Einmal oder für diese Aufgabe immer erlauben",
       "scopeEditFolder": "Bearbeiten von Dateien in „{{path}}“",
-      "scopeReadFolder": "Lesen von Dateien in „{{path}}“",
+      "scopeAccessFolder": "Zugriff auf Dateien in „{{path}}“ (Änderungen gemäß den aktuellen Berechtigungen)",
       "allowTitle": "Der Computer fährt fort, sobald du dies erlaubst",
       "tool": "Tool: {{tool}}",
       "title": "{{tool}} erlauben?",

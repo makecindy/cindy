@@ -12,7 +12,7 @@ export function editRuleFolder(ruleContent: unknown): string | null {
 
 export interface SessionPermissionScopeLabels {
   editFolder(path: string): string;
-  readFolder(path: string): string;
+  accessFolder(path: string): string;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -33,7 +33,7 @@ function describeSuggestion(suggestion: unknown, labels: SessionPermissionScopeL
   if (!isRecord(suggestion)) return [null];
   if (suggestion.type === 'addDirectories') {
     if (!Array.isArray(suggestion.directories) || suggestion.directories.length === 0) return [null];
-    return suggestion.directories.map((dir) => (typeof dir === 'string' && dir.trim() ? labels.readFolder(dir) : null));
+    return suggestion.directories.map((dir) => (typeof dir === 'string' && dir.trim() ? labels.accessFolder(dir) : null));
   }
   if (suggestion.type !== 'addRules' || suggestion.behavior !== 'allow') return [null];
   if (!Array.isArray(suggestion.rules) || suggestion.rules.length === 0) return [null];
