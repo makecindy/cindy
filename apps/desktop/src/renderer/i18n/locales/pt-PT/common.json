@@ -17023,7 +17023,6 @@
       "permissionDenied": "Falta permissão para ler ou guardar este item. Corrija as permissões e tente novamente.",
       "setupDeferred": "Continue o início de sessão e a verificação na conversa com o amigo.",
       "automationInvalid": "Não foi possível converter a definição da automatização; esta não foi criada.",
-      "backgroundServiceUnsupported": "Ainda indisponível no modo de serviço em segundo plano: importar amigos de outras apps",
       "itemFailed": "Este item está incompleto. Tente novamente ou consulte os detalhes da importação.",
       "chatPartial": "O seu amigo foi criado, mas algum conteúdo não foi totalmente guardado. Os itens abaixo ainda precisam de atenção; o restante conteúdo e a conversa continuam disponíveis.",
       "imBotOwnerMissing": "Não foi encontrado nenhum ID de utilizador proprietário. Termine de ligar este bot na página Plataformas de mensagens do amigo.",

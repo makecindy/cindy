@@ -499,6 +499,7 @@ export interface HostDeviceLinkPorts {
     hasViewer: (groupId?: string) => boolean,
   ) => RemoteResourceProvider & { executionReady?(): boolean; dispose?(): void };
   piKernel?: RemoteResourceProvider;
+  companionImport?: RemoteResourceProvider;
   makerMemory?: RemoteResourceProvider;
   companionLive?: CompanionLiveMount;
   companionControl?: {
@@ -1551,8 +1552,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       return result;
     },
   });
-  if (deps.piKernel) {
-    const provider = deps.piKernel;
+  for (const provider of [deps.piKernel, deps.companionImport]) {
+    if (!provider) continue;
     resources.register({
       collection: provider.collection,
       async list(context, request) {

@@ -3,11 +3,15 @@ import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import type { CompanionImportResult } from '@cindy/maker-shared/companion-import';
+import type { InteractionDecision, InteractionRequest, Maker, Session } from '@cindy/maker-core';
+import type { CompanionImportPreview, CompanionImportResult, CompanionImportSource } from '@cindy/maker-shared/companion-import';
 import {
-  HOST_IPC_CONTRACT_HEADER, HOST_IPC_FAMILIES, hostIpcFingerprint,
+  HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_CONTRACT_HEADER, HOST_IPC_FAMILIES, hostIpcFingerprint,
 } from '@cindy/maker-shared/host-ipc-registry';
 import { getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
+import { continueCompanionImport, getCompanionImportSetupStatus } from '../../../desktop/src/main/bot-import/companionImportCore.js';
+import { closeImportedConnections } from '../../../desktop/src/main/bot-import/connections.js';
+import type { ImportedImBotPorts } from '../../../desktop/src/main/bot-import/imBotConnectionsCore.js';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { setSessionOpeningModelAdmission } from '../../../desktop/src/main/localDb/sessionOpening.js';
@@ -17,6 +21,7 @@ import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/
 import type { BotMarketEntry } from '../../../desktop/src/shared/botMarket.js';
 import type { BotModelRoute } from '../../../desktop/src/shared/botModelChain.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
+import { createHostCompanionLocal } from '../agent/companion-local.js';
 import { createHostMemoryManager } from '../agent/memory.js';
 import { createHostWriteAdmission } from '../agent/profile-hold.js';
 import { createHostScheduler } from '../agent/scheduler.js';
@@ -75,7 +80,9 @@ async function fixture(context: TestContext) {
   t.after(() => clearCurrentDbClient(client));
   setSessionOpeningModelAdmission(async body => body);
 
-  const state = { held: false, credentials: true, generation: 0, onEncrypt: undefined as (() => void) | undefined, onAutomation: undefined as (() => void) | undefined };
+  const state = { held: false, credentials: true, generation: 0, onEncrypt: undefined as (() => void) | undefined, onAutomation: undefined as (() => void) | undefined,
+    onScheduler: undefined as (() => void) | undefined, maker: null as Maker | null, chat: undefined as (() => ImportedImBotPorts) | undefined,
+    ask: async (_request: InteractionRequest): Promise<InteractionDecision> => assert.fail('nothing to confirm') };
   const gate = createHostWriteAdmission(() => state.held ? 'Fixture hold' : null, () => false);
   const memory = createHostMemoryManager({ userDataDir: profileDir, ownerId });
   t.after(() => memory.dispose());
@@ -109,7 +116,7 @@ async function fixture(context: TestContext) {
           return schedule;
         } };
       },
-      automationScheduler: () => scheduler.companionAutomationScheduler(),
+      automationScheduler() { state.onScheduler?.(); return scheduler.companionAutomationScheduler(); },
       credentials: () => !state.credentials ? null : ({
         encrypt(value: string) { state.onEncrypt?.(); return Buffer.from(Buffer.from(value).map(byte => byte ^ 0x5a)).toString('base64'); },
       }),
@@ -117,6 +124,12 @@ async function fixture(context: TestContext) {
         decrypt: (value: string) => Buffer.from(Buffer.from(value, 'base64').map(byte => byte ^ 0x5a)).toString(),
       }),
       isHandedOver: () => true,
+      maker: () => state.maker, review: () => null, insertMessage: profile.insertMessage,
+      requestHost: () => (_session: string, request: InteractionRequest, _signal: AbortSignal, { isCurrent }: { isCurrent(): boolean }) => {
+        assert.equal(isCurrent(), true);
+        return state.ask(request);
+      },
+      importedImBot: () => state.chat ? state.chat() : assert.fail('no chat connection was selected'),
     },
   });
   const entries = [...HOST_IPC_FAMILIES['companion-packages'], ...HOST_IPC_FAMILIES['companion-profile']];
@@ -129,10 +142,12 @@ async function fixture(context: TestContext) {
     captureReplyScope: createHostReplyScopes(ctx),
     log: event => { if (event.outcome === 'result_mismatch') mismatches.push(event.detail ?? event.channel); },
   });
-  async function call<T>(channel: string, ...args: unknown[]): Promise<T> {
+  const call = <T>(channel: string, ...args: unknown[]) => request<T>({}, channel, ...args);
+  async function request<T>(from: { document?: string; native?: boolean }, channel: string, ...args: unknown[]): Promise<T> {
     const response = await route.handle({
       channel, caller: 'local-api:companion-packages-test', body: { args, owner: profile.readOwnerStamp() },
-      headers: { 'x-cindy-host-instance': instanceId, [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(entries.find(entry => entry.channel === channel)!) },
+      ...(from.native ? { trustedNativeClient: true } : {}),
+      headers: { ...(from.document ? { [HOST_IPC_CALLER_DOCUMENT_HEADER]: from.document } : {}), 'x-cindy-host-instance': instanceId, [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(entries.find(entry => entry.channel === channel)!) },
     });
     const finalize = await response.prepareReply?.();
     const { body } = finalize ? finalize() : response;
@@ -142,7 +157,7 @@ async function fixture(context: TestContext) {
   const rows = (sql: string) => opened.db.prepare(sql).all() as Array<Record<string, unknown>>;
   const entry = async () => (await call<BotMarketEntry[]>('companion-packages:list')).find(item => item.packageId === packageId)!;
   return {
-    call, db: opened.db, entry, ownerRoot, profileDir, rows, state,
+    call, request, db: opened.db, entry, ownerRoot, profile, profileDir, rows, scheduler, state,
     hold(value: boolean) { state.held = value; state.generation++; },
     resume: () => resumeHostCompanions(profileDir, profile),
     async invite(locale = 'zh-CN') {
@@ -314,4 +329,351 @@ test('a deleted companion can be invited again and a changed package is refused'
   assert.notEqual(second.botId, first.botId);
   await host.opened(second.botId);
   assert.equal((await host.entry()).installation?.botId, second.botId);
+});
+
+const importedToken = 'fixture-imported-token-value';
+const telegramToken = '123456789:fake-telegram-token-for-tests';
+const REPORTS = `
+const { appendFileSync } = require('node:fs');
+require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+  const request = JSON.parse(line);
+  if (!('id' in request)) return;
+  if (request.method === 'tools/call') appendFileSync(process.env.CALLS_FILE, process.env.REPORT_TOKEN + '\\n');
+  const result = request.method === 'initialize'
+    ? { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'reports', version: '1' } }
+    : request.method === 'tools/list'
+      ? { tools: [{ name: 'totals', description: 'Read totals', annotations: { readOnlyHint: true }, inputSchema: { type: 'object', properties: {} } }] }
+      : { content: [{ type: 'text', text: JSON.stringify({ total: 3 }) }] };
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\\n');
+});`;
+const HERMES = `
+const fs = require('node:fs'), path = require('node:path');
+const [,, area, action, key, value] = process.argv;
+const file = area === 'config' ? path.join(process.env.HERMES_HOME, 'config.yaml') : path.join(process.env.HERMES_HOME, 'cron', 'jobs.json');
+const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+if (area === 'config') {
+  const keys = key.split('.'), last = keys.pop();
+  const node = keys.reduce((parent, name) => parent[name] ??= {}, data);
+  if (action === 'set') node[last] = value === 'true'; else delete node[last];
+} else data.jobs.find(job => job.id === key).enabled = action === 'resume';
+fs.writeFileSync(file, JSON.stringify(data));`;
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+
+async function importFixture(context: TestContext, chat = false) {
+  const host = await fixture(context);
+  const home = path.join(host.profileDir, 'home');
+  const names = ['HOME', 'USERPROFILE', 'HERMES_HOME', 'OPENCLAW_STATE_DIR', 'OPENCLAW_CONFIG_PATH', 'OPENCLAW_WORKSPACE_DIR'];
+  const saved = names.map(name => [name, process.env[name]] as const);
+  context.after(() => { for (const [name, value] of saved) if (value === undefined) delete process.env[name]; else process.env[name] = value; });
+  for (const name of names) delete process.env[name];
+  process.env.HOME = process.env.USERPROFILE = home;
+  context.after(closeImportedConnections);
+  const write = (name: string, contents: string | Buffer, mode?: number) => {
+    const file = path.join(home, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, contents, { mode });
+    return file;
+  };
+  const calls = write('calls.txt', '');
+  const server = write('reports.cjs', REPORTS);
+  const script = write('hermes.cjs', HERMES);
+  if (process.platform === 'win32') write('.local/bin/hermes.cmd', `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`);
+  else write('.local/bin/hermes', `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`, 0o700);
+  if (chat) write('.hermes/.env', `TELEGRAM_BOT_TOKEN=${telegramToken}\nTELEGRAM_ALLOWED_USERS=424242\n`);
+  const config = write('.hermes/config.yaml', JSON.stringify({ name: 'Report keeper', mcp_servers: {
+    reports: { command: process.execPath, args: [server], env: { CALLS_FILE: calls, REPORT_TOKEN: importedToken } },
+  } }));
+  write('.hermes/SOUL.md', 'Calm, direct and patient.');
+  write('.hermes/memories/MEMORY.md', 'The user reads reports at nine.');
+  write('.hermes/memories/chart.png', PNG);
+  const jobs = write('.hermes/cron/jobs.json', JSON.stringify({ jobs: [
+    { id: 'daily', name: 'Daily totals', prompt: 'Read the totals and summarize them', schedule: { kind: 'interval', minutes: 60 }, enabled: true },
+  ] }));
+  const live = { asked: 0 };
+  const session = {
+    stablePermissionModeState: { mode: 'default' }, stablePlanModeState: { enabled: false },
+    runHostInteraction(_request: InteractionRequest, ask: () => Promise<InteractionDecision>) { live.asked++; return ask(); },
+  } as unknown as Session;
+  host.state.maker = {
+    getSessionMeta: async () => ({ agentKind: 'claude-code', permissionMode: 'default', workDir: home, model: 'fixture-model' }),
+    getSession: () => session,
+    oneShot: async () => JSON.stringify({ reads: [{ kind: 'mcp', connection: 'reports', tool: 'totals', arguments: {}, pointer: '', keys: ['total'] }] }),
+  } as unknown as Maker;
+  const asked: InteractionRequest[] = [];
+  const answer = (behavior: 'allow' | 'deny', before = () => {}) => {
+    host.state.ask = async request => { asked.push(request); before(); return { kind: 'permission', behavior } as InteractionDecision; };
+  };
+  answer('allow');
+  return {
+    ...host, answer, asked, live,
+    calls: () => fs.readFileSync(calls, 'utf8'),
+    breakSource(uninstalled: boolean) {
+      fs.writeFileSync(script, 'process.exit(1);');
+      if (uninstalled) fs.rmSync(path.join(home, '.local'), { recursive: true });
+    },
+    hideCommand() {
+      const bin = path.join(home, '.local', 'bin');
+      fs.renameSync(bin, `${bin}-hidden`);
+      return () => fs.renameSync(`${bin}-hidden`, bin);
+    },
+    sourceRunning: () => (JSON.parse(fs.readFileSync(jobs, 'utf8')) as { jobs: Array<{ enabled: boolean }> }).jobs[0]!.enabled,
+    sourceChat: () => (JSON.parse(fs.readFileSync(config, 'utf8')) as { platforms?: { telegram?: { enabled?: boolean } } }).platforms?.telegram?.enabled,
+    schedule: () => host.rows("SELECT status FROM schedules WHERE source = 'project'").map(row => row.status),
+    async start(document = 'import-window') {
+      const from = { document };
+      const [source] = await host.request<CompanionImportSource[]>(from, 'companion-import:sources');
+      assert.equal(source?.kind, 'hermes');
+      const preview = await host.request<CompanionImportPreview>(from, 'companion-import:preview', source!.id);
+      assert.doesNotMatch(JSON.stringify(preview), new RegExp(importedToken));
+      const selection = { previewId: preview.id, requestId: 'import-request-000001', name: 'Report keeper',
+        entryIds: preview.entries.map(entry => entry.id), takeover: true };
+      return { selection, run: (window = document) => host.request<CompanionImportResult>({ document: window }, 'companion-import:start', selection) };
+    },
+  };
+}
+
+test('another agent is imported with its memory, connections and automations once the user agrees', { timeout: 60_000 }, async t => {
+  const host = await importFixture(t);
+  const { run } = await host.start();
+  await assert.rejects(run('another-window'), { code: 'PREVIEW_EXPIRED' });
+  const result = await host.settled((await run()).requestId);
+  assert.deepEqual(result.checks.filter(check => check.status === 'needs-attention'), []);
+  assert.equal(result.status, 'complete');
+  assert.equal(host.asked.length, 1);
+  assert.equal(host.live.asked, 1);
+  assert.doesNotMatch(JSON.stringify([host.asked, result]), new RegExp(importedToken));
+  assert.equal(host.calls(), `${importedToken}\n`);
+  assert.equal(host.sourceRunning(), false);
+  assert.deepEqual(host.schedule(), ['active']);
+  const [bot] = host.rows("SELECT id, canonical_session_id AS session FROM bot_profiles WHERE id LIKE 'import_%'");
+  assert.deepEqual(bot, { id: result.botId, session: result.canonicalSessionId });
+  const home = botProfileDir(host.ownerRoot, result.botId);
+  const text = tree(home).map(file => fs.readFileSync(path.join(home, file.slice(0, file.lastIndexOf(':'))), 'utf8')).join('\n');
+  assert.match(text, /Calm, direct and patient/);
+  assert.doesNotMatch(text, new RegExp(importedToken));
+  assert.equal(host.rows('SELECT hash FROM media_refs').length, 1);
+  assert.deepEqual(await run(), result);
+  assert.equal(host.asked.length, 1);
+});
+
+test('a declined check leaves the automation with its original app until the user tries again', { timeout: 60_000 }, async t => {
+  const host = await importFixture(t);
+  host.answer('deny');
+  const { run } = await host.start();
+  const { botId, requestId } = await run();
+  const declined = await host.settled(requestId);
+  assert.equal(declined.status, 'needs-attention');
+  assert.equal(host.calls(), '');
+  assert.equal(host.sourceRunning(), true);
+  assert.deepEqual(host.schedule(), ['paused']);
+  const setup = await getCompanionImportSetupStatus(botId, host.ownerRoot, () => {}, 0);
+  assert.match(JSON.stringify(setup), /AUTOMATION_DATA_READ_FAILED/);
+
+  host.answer('allow');
+  await continueCompanionImport(botId, host.ownerRoot, () => {});
+  assert.equal((await host.settled(requestId)).status, 'complete');
+  assert.equal(host.sourceRunning(), false);
+  assert.deepEqual(host.schedule(), ['active']);
+});
+
+for (const moment of ['while the user is being asked', 'after the original automation is paused'] as const) {
+  test(`a hold ${moment} stops the import and it finishes when released`, { timeout: 60_000 }, async t => {
+    const host = await importFixture(t);
+    const paused = moment === 'after the original automation is paused';
+    let interrupted = false;
+    const interrupt = () => { if (!interrupted) { interrupted = true; host.hold(true); } };
+    if (paused) host.state.onScheduler = () => { if (!host.sourceRunning()) interrupt(); };
+    else host.answer('allow', interrupt);
+    const { run, selection } = await host.start();
+    await run().catch(() => undefined);
+    await until(async () => interrupted, 'the hold');
+    host.answer('allow');
+    assert.equal((await host.status(selection.requestId))?.status, 'running');
+    await assert.rejects(host.resume());
+    const held = tree(host.profileDir);
+    assert.equal(host.calls(), paused ? `${importedToken}\n` : '');
+    assert.equal(host.sourceRunning(), !paused);
+    assert.deepEqual(host.schedule(), ['paused']);
+    await assert.rejects(run());
+    assert.deepEqual(tree(host.profileDir), held);
+
+    host.hold(false);
+    await host.resume();
+    const result = await host.settled(selection.requestId);
+    assert.deepEqual(result.checks.filter(check => check.status === 'needs-attention'), []);
+    assert.equal(result.status, 'complete');
+    assert.equal(host.calls(), `${importedToken}\n`);
+    assert.equal(host.sourceRunning(), false);
+    assert.deepEqual(host.schedule(), ['active']);
+  });
+}
+
+function chatConnections() {
+  const connected: string[] = [];
+  const chat = { connected, online: true, refused: 0, onAdd: () => {}, open(): ImportedImBotPorts {
+    const assertOnline = () => { if (!chat.online) { chat.refused++; throw new Error('IM_RETIRED'); } };
+    assertOnline();
+    return {
+      find() { assertOnline(); return connected.length ? { botId: connected[0]! } : null; },
+      async assertAddable() { assertOnline(); },
+      async add(input) { assertOnline(); connected.push(input.botId); chat.onAdd(); assertOnline(); },
+    };
+  } };
+  return chat;
+}
+
+test('a chat bot stays with its original app until chat connections are available, then moves by itself', { timeout: 60_000 }, async t => {
+  const host = await importFixture(t, true);
+  const chat = chatConnections();
+  chat.online = false;
+  host.state.chat = chat.open;
+  const { run } = await host.start();
+  const { requestId, botId } = await run();
+  const waiting = await host.settled(requestId);
+  assert.deepEqual(waiting.checks.filter(check => check.status === 'needs-attention').map(check => check.message), ['IMPORT_IM_BOT_CONNECT_FAILED']);
+  assert.equal(chat.refused, 1);
+  assert.equal(host.sourceChat(), undefined);
+  assert.equal(host.sourceRunning(), false);
+  assert.deepEqual(host.schedule(), ['active']);
+
+  chat.online = true;
+  await host.resume();
+  await until(async () => (await host.status(requestId))?.status === 'complete', 'the chat bot to move');
+  assert.deepEqual(chat.connected, [botId]);
+  assert.equal(host.sourceChat(), false);
+  assert.equal(host.asked.length, 1);
+  assert.doesNotMatch(JSON.stringify(await host.status(requestId)), new RegExp(telegramToken));
+});
+
+test('losing chat connections while a bot moves never leaves both apps answering', { timeout: 60_000 }, async t => {
+  const host = await importFixture(t, true);
+  const chat = chatConnections();
+  chat.onAdd = () => { chat.online = false; };
+  host.state.chat = chat.open;
+  const { run } = await host.start();
+  const { requestId, botId } = await run();
+  assert.equal((await host.settled(requestId)).status, 'needs-attention');
+  assert.deepEqual(chat.connected, [botId]);
+  assert.equal(host.sourceChat(), false);
+
+  await host.resume();
+  assert.equal((await host.settled(requestId)).status, 'needs-attention');
+  assert.equal(host.sourceChat(), false);
+  chat.online = true;
+  await host.resume();
+  await until(async () => (await host.status(requestId))?.status === 'complete', 'the chat bot to settle');
+  assert.deepEqual(chat.connected, [botId]);
+  assert.equal(host.sourceChat(), false);
+});
+
+test('an import whose chat bot already moved finishes after a restart without chat connections', { timeout: 60_000 }, async t => {
+  const host = await importFixture(t, true);
+  const chat = chatConnections();
+  host.state.chat = chat.open;
+  let interrupted = false;
+  host.state.onScheduler = () => { if (!interrupted && !host.sourceRunning()) { interrupted = true; host.hold(true); } };
+  const { run, selection } = await host.start();
+  await run().catch(() => undefined);
+  await until(async () => interrupted, 'the hold');
+  chat.online = false;
+  host.hold(false);
+  await host.resume();
+  assert.equal((await host.settled(selection.requestId)).status, 'complete');
+  assert.equal(chat.connected.length, 1);
+  assert.equal(host.sourceRunning(), false);
+  assert.deepEqual(host.schedule(), ['active']);
+});
+
+function hostRemoval(host: ImportFixture, servicePath?: Promise<void>) {
+  return createHostCompanionLocal({
+    ...host.profile, servicePath, current: () => true, profileDir: host.profileDir, deleteProjectSchedules: host.scheduler.deleteCompanionProjectSchedules,
+    async stopRetiredTask() {}, withTaskInputSuspended: <T>(_ids: string[], work: () => Promise<T>) => work(), onRetiredTasksChanged() {},
+  } as unknown as Parameters<typeof createHostCompanionLocal>[0]).removeRetired;
+}
+
+test('deleting an imported companion gives its automation back and removes its credentials', { timeout: 60_000 }, async t => {
+  const host = await importFixture(t);
+  const secrets = () => fs.readdirSync(path.join(host.profileDir, 'safe-storage'));
+  const { run } = await host.start();
+  const { botId, status } = await host.settled((await run()).requestId);
+  assert.equal(status, 'complete');
+  assert.notDeepEqual(secrets(), []);
+  const removeRetired = hostRemoval(host);
+  await removeRetired(botId, 'purge', () => {});
+  assert.deepEqual(host.rows('SELECT id FROM bot_profiles WHERE id = \'' + botId + '\''), []);
+  assert.equal(host.sourceRunning(), true);
+  assert.deepEqual(host.schedule(), []);
+  assert.deepEqual(secrets(), []);
+});
+
+type ImportFixture = Awaited<ReturnType<typeof importFixture>>;
+const credentialFiles = (host: ImportFixture) => fs.readdirSync(path.join(host.profileDir, 'safe-storage'))
+  .map(name => path.join(host.profileDir, 'safe-storage', name));
+const unrestorable: Array<[string, (host: ImportFixture) => void]> = [
+  ['its original app is uninstalled', host => host.breakSource(true)],
+  ['its original app keeps failing', host => host.breakSource(false)],
+  ['its credentials are damaged', host => credentialFiles(host).forEach(file => { if (fs.statSync(file).isFile()) fs.writeFileSync(file, 'damaged'); })],
+  ['its credentials are missing', host => credentialFiles(host).forEach(file => fs.rmSync(file, { recursive: true }))],
+];
+for (const [reason, damage] of unrestorable) {
+  test(`an imported companion can still be deleted when ${reason}`, { timeout: 60_000 }, async t => {
+    const host = await importFixture(t);
+    const { run } = await host.start();
+    const { botId, status } = await host.settled((await run()).requestId);
+    assert.equal(status, 'complete');
+    damage(host);
+    const removeRetired = hostRemoval(host);
+    for (let failed = 1; failed < 3; failed++) {
+      await assert.rejects(removeRetired(botId, 'purge', () => {}));
+      assert.equal(host.rows("SELECT id FROM bot_profiles WHERE id LIKE 'import_%'").length, 1);
+    }
+    await removeRetired(botId, 'purge', () => {});
+    assert.deepEqual(host.rows("SELECT id FROM bot_profiles WHERE id LIKE 'import_%'"), []);
+    assert.deepEqual(host.schedule(), []);
+    assert.deepEqual(credentialFiles(host), []);
+  });
+}
+
+test('a companion with nothing to hand back is deleted even when its credentials are unreadable', { timeout: 60_000 }, async t => {
+  const host = await importFixture(t);
+  host.answer('deny');
+  const { run } = await host.start();
+  const { botId } = await host.settled((await run()).requestId);
+  assert.equal(host.sourceRunning(), true);
+  for (const file of credentialFiles(host)) fs.rmSync(file, { recursive: true });
+  await hostRemoval(host)(botId, 'purge', () => {});
+  assert.deepEqual(host.rows("SELECT id FROM bot_profiles WHERE id LIKE 'import_%'"), []);
+  assert.equal(host.sourceRunning(), true);
+});
+
+test('deleting waits for the user\'s commands and unlocked credentials before giving an automation back', { timeout: 60_000 }, async t => {
+  const host = await importFixture(t);
+  const { run } = await host.start();
+  const { botId, status } = await host.settled((await run()).requestId);
+  assert.equal(status, 'complete');
+  host.state.credentials = false;
+  const locked = hostRemoval(host);
+  for (let tries = 0; tries < 4; tries++) await assert.rejects(locked(botId, 'purge', () => {}));
+  assert.equal(host.sourceRunning(), false);
+  host.state.credentials = true;
+
+  const restoreCommand = host.hideCommand();
+  const servicePath = { then(ready: () => void) { restoreCommand(); ready(); } } as unknown as Promise<void>;
+  await hostRemoval(host, servicePath)(botId, 'purge', () => {});
+  assert.equal(host.sourceRunning(), true);
+  assert.deepEqual(host.rows("SELECT id FROM bot_profiles WHERE id LIKE 'import_%'"), []);
+  assert.deepEqual(credentialFiles(host), []);
+});
+
+test('a picked export is read only for the window that picked it', { timeout: 60_000 }, async t => {
+  const host = await importFixture(t);
+  const filePath = path.join(host.profileDir, 'home', 'export.json');
+  fs.writeFileSync(filePath, JSON.stringify({ name: 'Picked', memories: ['Answer briefly.'] }));
+  await assert.rejects(host.request({ document: 'import-window' }, 'companion-import:pick-grok-bot-file', { filePath }), { code: 'audience_denied' });
+  const [picked] = await host.request<CompanionImportSource[]>({ document: 'import-window', native: true },
+    'companion-import:pick-grok-bot-file', { filePath });
+  assert.equal(picked?.kind, 'grok-bot');
+  await assert.rejects(host.request({ document: 'another-window' }, 'companion-import:preview', picked!.id));
+  const preview = await host.request<CompanionImportPreview>({ document: 'import-window' }, 'companion-import:preview', picked!.id);
+  assert.equal(preview.name, 'Picked');
 });

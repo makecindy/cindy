@@ -16738,7 +16738,6 @@
       "permissionDenied": "沒有權限讀取或儲存此項，修復權限後可重試。",
       "setupDeferred": "可在夥伴對話中繼續登入與驗證。",
       "automationInvalid": "自動化定義無法轉換，尚未建立。",
-      "backgroundServiceUnsupported": "背景服務模式下暫不支援從其他應用程式匯入夥伴",
       "itemFailed": "此項未完成，可重試或查看匯入詳情。",
       "chatPartial": "夥伴已建立，但部分資料未完整儲存。以下項目仍需處理；其他內容和對話可以正常使用。",
       "imBotOwnerMissing": "沒找到已繫結使用者的 ID，請到夥伴的「訊息平台」頁把這個機器人連上。",

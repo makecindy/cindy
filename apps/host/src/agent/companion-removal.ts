@@ -30,6 +30,10 @@ export function createHostCompanionRemoval(ports: {
   withTaskInputSuspended<T>(ids: string[], work: () => Promise<T>): Promise<T>;
   tasksChanged(states: ReadonlyArray<BotProfileDeletionSessionState>): void;
   onProjectChanged(): void;
+  imports: {
+    prepare(botId: string): Promise<void>;
+    finish(ownerRoot: string, botId: string, assertCurrent: () => void): Promise<void>;
+  };
 }) {
   return (botId: string, disposition: CompanionDeletionDisposition, assertRetired: () => void) => withBotProfileLocks([botId], async () => {
     const owner = ports.captureOwner();
@@ -46,6 +50,8 @@ export function createHostCompanionRemoval(ports: {
     const keepLocalProject = disposition === 'keep_project';
     const at = Date.now();
     if (profile.status !== 'archived') await owner.client.tx('bots.retireCloudCopy', { botId, at });
+    assertCurrent();
+    await ports.imports.prepare(botId);
     assertCurrent();
     const projectDir = teammateWorkspaceDir(owner.userDataDir, botId);
 
@@ -115,6 +121,7 @@ export function createHostCompanionRemoval(ports: {
         });
       });
       ports.onProjectChanged();
+      await ports.imports.finish(owner.userDataDir, botId, owner.assertCurrent).catch(() => owner.assertCurrent());
     };
 
     if (keepLocalProject) {
