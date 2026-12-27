@@ -1,4 +1,4 @@
-import { promises as fs, watch, type FSWatcher } from 'node:fs';
+import { promises as fs, watch, type BigIntStats, type FSWatcher } from 'node:fs';
 import { platform } from 'node:os';
 import path from 'node:path';
 import { createLogger } from '../logger.js';
@@ -11,18 +11,26 @@ type Projection = {
   artifacts?: string[];
   skills: { name: string; description: string; path: string; filePath: string; updatedAt?: string }[];
 };
+type BuildResult = Projection & { directSources?: { file: string; version: string }[] };
+
+export function skillSourceVersion(stat: BigIntStats): string {
+  return `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.size}`;
+}
+
 type SkillDirectories = {
   pending: Set<string>;
   indirect: Set<string>;
   files: Map<string, { inode?: string; watcher: FSWatcher }>;
   watchFile: (folder: string, file: string, inode: string) => void;
 };
+type SourceStamp = { identity: string; contents: string };
 type Entry = {
   revision: number;
   loadedRevision: number;
-  stamp: string;
+  stamp?: SourceStamp;
   watchers: FSWatcher[];
   directories?: SkillDirectories;
+  directSources?: BuildResult['directSources'];
   value?: Projection;
   loading?: Promise<Projection>;
 };
@@ -81,10 +89,13 @@ export async function disposeBotSkillRuntimeCache(): Promise<number> {
   return closures.length;
 }
 
-async function sourceStamp(root: string, shelves: string[]): Promise<string> {
+async function sourceStamp(root: string, shelves: string[]): Promise<SourceStamp> {
   const parent = await fs.stat(root, { bigint: true }).catch(() => null);
   const children = await Promise.all(shelves.map(shelf => fs.stat(path.join(root, shelf), { bigint: true }).catch(() => null)));
-  return `${parent?.dev}:${parent?.ino}/` + children.map(child => `${child?.dev}:${child?.ino}:${child?.mtimeNs}:${child?.ctimeNs}`).join('/');
+  return {
+    identity: [parent, ...children].map(dir => `${dir?.dev}:${dir?.ino}:${dir?.birthtimeNs}`).join('/'),
+    contents: children.map(child => `${child?.mtimeNs}:${child?.ctimeNs}`).join('/'),
+  };
 }
 
 async function watchSkillSource(entry: Entry, root: string, shelves: string[]) {
@@ -202,20 +213,21 @@ async function checkSkillLinks(entry: Entry, state: SkillDirectories) {
   }
 }
 
-export async function cachedBotSkillRuntime(root: string, build: () => Promise<Projection>, kind: 'runtime' | 'query' = 'runtime', activeShelf = 'skills'): Promise<Projection> {
+export async function cachedBotSkillRuntime(root: string, build: () => Promise<BuildResult>, kind: 'runtime' | 'query' = 'runtime', activeShelf = 'skills'): Promise<Projection> {
   root = path.resolve(root);
   const key = kind === 'runtime' ? root : `${root}\0query`;
   const shelves = kind === 'runtime' ? [activeShelf] : [activeShelf, 'disabled-skills'];
   const stamp = await sourceStamp(root, shelves);
   let entry = entries.get(key);
   if (!entry) {
-    entry = { revision: 0, loadedRevision: -1, stamp: '', watchers: [] };
+    entry = { revision: 0, loadedRevision: -1, watchers: [] };
     entries.set(key, entry);
   }
-  if (entry.stamp !== stamp) {
+  const replaced = entry.stamp?.identity !== stamp.identity;
+  if (replaced || entry.stamp?.contents !== stamp.contents) {
     entry.stamp = stamp;
     entry.revision++;
-    closeWatchers(entry);
+    if (replaced || entry.directories) closeWatchers(entry);
   }
   entries.delete(key);
   entries.set(key, entry);
@@ -230,7 +242,11 @@ export async function cachedBotSkillRuntime(root: string, build: () => Promise<P
       path.join(current.value.pluginRoot, 'catalog.jsonl'), current.value.skills[0].filePath,
       path.join(current.value.pluginRoot, '.claude-plugin', 'plugin.json'),
     ]);
-    const present = await Promise.all(artifacts.map(file => fs.access(file))).then(() => true, () => false);
+    const present = await Promise.all([
+      ...artifacts.map(file => fs.access(file).then(() => true)),
+      ...(current.directSources ?? []).map(async ({ file, version }) =>
+        skillSourceVersion(await fs.stat(file, { bigint: true })) === version),
+    ]).then(results => results.every(Boolean), () => false);
     if (entries.get(key) !== current) return cachedBotSkillRuntime(root, build, kind, activeShelf);
     if (present && current.loadedRevision === current.revision) return structuredClone(current.value);
     if (!present) current.revision++;
@@ -240,13 +256,15 @@ export async function cachedBotSkillRuntime(root: string, build: () => Promise<P
   const loading = (async () => {
     await previous?.catch(() => undefined);
     if (!current.watchers.length && entries.get(key) === current) await watchSkillSource(current, root, shelves);
-    let value: Projection;
+    let result: BuildResult;
     let revision: number;
     do {
       revision = current.revision;
       if (current.directories?.pending.size) await checkSkillLinks(current, current.directories);
-      value = await build();
+      result = await build();
     } while (revision !== current.revision && entries.get(key) === current);
+    const { directSources, ...value } = result;
+    current.directSources = directSources;
     current.value = value;
     current.loadedRevision = revision;
     return structuredClone(value);

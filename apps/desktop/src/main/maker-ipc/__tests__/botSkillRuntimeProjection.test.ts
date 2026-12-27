@@ -129,13 +129,15 @@ describe('complete personal Skills with bounded startup projection', () => {
       expect(await fs.readFile(last.filePath, 'utf8')).toContain('Instructions for skill-02047');
       const reads = vi.spyOn(fs, 'readFile');
       const opens = vi.spyOn(fs, 'open');
+      const stats = vi.spyOn(fs, 'stat');
       const catalogTime = (await fs.stat(path.join(mounts.pluginRoot, 'catalog.jsonl'))).mtimeMs;
       for (let turn = 0; turn < 5; turn++) expect((await collectBotOwnSkillMounts(botId, deps())).skills).toEqual(mounts.skills);
       const sourcePrefix = path.join(botSkillRootDir(userDataDir, botId), 'skills') + path.sep;
       expect(reads.mock.calls.filter(([file]) => String(file).startsWith(sourcePrefix))).toHaveLength(0);
+      expect(stats.mock.calls.filter(([file]) => String(file).startsWith(sourcePrefix))).toHaveLength(0);
       expect(opens.mock.calls.filter(([file]) => String(file).includes('catalog.jsonl'))).toHaveLength(0);
       expect((await fs.stat(path.join(mounts.pluginRoot, 'catalog.jsonl'))).mtimeMs).toBe(catalogTime);
-      reads.mockRestore(); opens.mockRestore();
+      reads.mockRestore(); opens.mockRestore(); stats.mockRestore();
     }, process.platform === 'win32' ? 120_000 : largeFixtureTimeout);
 
     it('keeps every Skill discoverable through the final query page', async () => {

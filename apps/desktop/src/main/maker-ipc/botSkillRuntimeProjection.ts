@@ -6,6 +6,7 @@ import {
   BOT_SKILL_MAX_NAME_CHARS,
   type BotSkillSummary,
 } from './botSkillStore.js';
+import type { RuntimeSkillSummary } from './botSkillRuntimeSource.js';
 
 export const BOT_SKILL_RUNTIME_INDEX_BYTES = 16 * 1024;
 
@@ -21,7 +22,7 @@ export function botSkillRuntimeSummary(item: BotSkillSummary):
   };
 }
 
-export async function projectBotSkillMounts(root: string, skills: Iterable<BotSkillSummary> | AsyncIterable<BotSkillSummary>,
+export async function projectBotSkillMounts(root: string, skills: Iterable<RuntimeSkillSummary> | AsyncIterable<RuntimeSkillSummary>,
   options: { native?: boolean } = {}) {
   const pluginRoot = path.join(root, '.runtime-skills');
   const catalogPath = path.join(pluginRoot, 'catalog.jsonl');
@@ -31,7 +32,7 @@ export async function projectBotSkillMounts(root: string, skills: Iterable<BotSk
   let chunk = '';
   let bytes = 0;
   let direct = options.native !== false;
-  let small: BotSkillSummary[] = [];
+  let small: RuntimeSkillSummary[] = [];
   let seen = false;
   const write = async (item: BotSkillSummary) => {
     if (!handle) {
@@ -73,6 +74,7 @@ export async function projectBotSkillMounts(root: string, skills: Iterable<BotSk
   if (!seen && !direct) return { pluginRoot: root, skills: [], artifacts: [] };
   if (direct) return {
     pluginRoot: root,
+    directSources: small.flatMap(item => item.sourceVersion ? [{ file: item.filePath, version: item.sourceVersion }] : []),
     skills: small.sort((a, b) => a.name.localeCompare(b.name)).map(item => ({
       name: item.name, description: item.description, path: item.dirPath, filePath: item.filePath, updatedAt: item.updatedAt,
     })),
