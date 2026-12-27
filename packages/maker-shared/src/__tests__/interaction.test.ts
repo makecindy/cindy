@@ -1627,6 +1627,13 @@ describe('interaction shared model', () => {
     expect(describePermissionAction(toolName, input)).toEqual(expected);
   });
 
+  it.each(['ghost_call', 'mcp__cindy__ghost_call', 'mcp:cindy:ghost_call', 'mcp__cindy_ghosts__ghost_call', 'mcp:cindy_ghosts:ghost_call', 'mcp_cindy_ghost_call', 'cindy___ghost_call'])(
+    'recognizes %s as a Cindy plugin call', (toolName) => {
+      expect(describePermissionAction(toolName, { ghost_id: 'notes', device: 'dev-work', tool: 'add', args: { body: 'text' } }))
+        .toEqual({ kind: 'plugin', subject: 'notes', device: 'dev-work', preview: 'add {"body":"text"}' });
+    },
+  );
+
   it('keeps forwarded browser calls as browser steps', () => {
     for (const toolName of ['mcp:cindy_browser:call_tool', 'mcp__cindy_browser__call_tool']) {
       expect(describePermissionAction(toolName, { name: 'browser', args: { action: 'open', url: 'https://example.com' } }))

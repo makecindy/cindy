@@ -1129,7 +1129,7 @@ export function permissionActionShownWhole(action: PermissionActionSummary): boo
 
 const COMMAND_TOOLS = new Set(['bash', 'powershell', 'exec', 'shell', 'run_command', 'local_shell']);
 const BROWSER_TOOL_NAME = /^[\w:.-]+$/;
-const PLUGIN_CALL_TOOL_NAME = /^(?:mcp(?:__|:)cindy(?:_ghosts)?(?:__|:))?ghost_call$/;
+const PLUGIN_CALL_TOOL_NAME = /^(?:mcp(?:__?|:)cindy(?:_ghosts)?(?:__?|:)|cindy___)?ghost_call$/;
 const FILE_READ_TOOLS = new Set(['read', 'glob', 'grep', 'find', 'ls']);
 const FILE_WRITE_TOOLS = new Set(['edit', 'write', 'multiedit', 'notebookedit', 'file_change', 'apply_patch', 'patch']);
 
