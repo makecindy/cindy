@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement, useEffect, type ReactElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   auth: { user: { id: 'owner' }, accountGeneration: 1, apiFetch: vi.fn(), getAccessToken: vi.fn(async () => 'fixture') },
   link: { status: 'offline', connectionEpoch: 1, presenceVersion: 1, invoke: vi.fn(), openLink: vi.fn(),
@@ -102,6 +102,11 @@ async function send(input: Record<string, unknown>) {
   await runner.run();
 }
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+function useLongestRetryWait() {
+  const random = vi.spyOn(Math, 'random').mockReturnValue(1);
+  onTestFinished(() => random.mockRestore());
+}
+
 beforeEach(async () => {
   h.historyWriteFails = false;
   h.focused = true;
@@ -1473,12 +1478,13 @@ it.each([false, true])('acknowledges only displayed incoming messages with exact
 });
 it.each(['periodic', 'reset', 'reconnect'] as const)('honors a rate-limited group read receipt during %s recovery', async trigger => {
   vi.useFakeTimers();
+  useLongestRetryWait();
   const sockets: Array<{ onmessage: ((event: { data: string }) => void) | null; close(): void; send: ReturnType<typeof vi.fn> }> = [];
   vi.stubGlobal('WebSocket', class {
-    readyState = 1; onmessage = null; onopen = null; onclose: (() => void) | null = null; onerror = null;
+    readyState = 1; onmessage = null; onopen = null; onclose: ((event: { code: number }) => void) | null = null; onerror = null;
     send = vi.fn();
     constructor() { sockets.push(this); }
-    close() { this.onclose?.(); }
+    close() { this.onclose?.({ code: 1006 }); }
   });
   const frame = async (value: unknown) => {
     await act(async () => sockets.at(-1)!.onmessage!({ data: JSON.stringify(value) }));
@@ -2651,6 +2657,7 @@ describe('incremental mobile group sync and 429 resilience', () => {
 
   it('recovers a hung ready actor-head request at the deadline without accepting its late response', async () => {
     vi.useFakeTimers();
+    useLongestRetryWait();
     const { opened, deliver } = fakeSockets();
     const original = h.auth.apiFetch.getMockImplementation()!;
     let release!: () => void;
@@ -2789,6 +2796,7 @@ describe('incremental mobile group sync and 429 resilience', () => {
 
   it.each([503, 429])('recovers a failed ready actor-head request without bypassing Retry-After for %s', async status => {
     vi.useFakeTimers();
+    useLongestRetryWait();
     const { opened, deliver } = fakeSockets();
     const original = h.auth.apiFetch.getMockImplementation()!;
     const retryDelay = status === 429 ? 65_000 : 1_000;
@@ -2821,6 +2829,7 @@ describe('incremental mobile group sync and 429 resilience', () => {
 
   it('reconnects on a real close and preserves exponential retries through consecutive failed sockets', async () => {
     vi.useFakeTimers();
+    useLongestRetryWait();
     const { opened, deliver } = fakeSockets();
     const tick = async (ms: number) => { await act(async () => vi.advanceTimersByTimeAsync(ms)); };
     showChat = true; await render();
@@ -2847,6 +2856,7 @@ describe('incremental mobile group sync and 429 resilience', () => {
 
   it('refreshes group HTTP history during repeated socket failures without restarting socket backoff', async () => {
     vi.useFakeTimers();
+    useLongestRetryWait();
     const { opened, deliver } = fakeSockets();
     const original = h.auth.apiFetch.getMockImplementation()!;
     let roomName = room.name;
@@ -2995,6 +3005,7 @@ describe('incremental mobile group sync and 429 resilience', () => {
 
   it.each(['disconnect', 'blur', 'account', 'background'])('discards a late group handshake after %s', async transition => {
     vi.useFakeTimers();
+    useLongestRetryWait();
     const { opened, deliver } = fakeSockets();
     let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });
