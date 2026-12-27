@@ -1369,6 +1369,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
             emitChanged(id);
             break;
           case 'lockTopic':
+          case 'renameTopic':
             await operations.manage(id, action);
             emitChanged(id);
             break;
@@ -1559,6 +1560,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     executionAvailable: false,
     hostExecutionReady: () => execution?.current() === true,
     topicLockManagement: true,
+    topicRenameManagement: true,
   });
   const sendMessage = (input: unknown, origin?: { controllerDeviceId?: string }) => {
     if (!service.sendMessage) throw new Error('CHAT_UNAVAILABLE');
