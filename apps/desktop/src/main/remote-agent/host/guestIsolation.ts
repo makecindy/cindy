@@ -94,12 +94,15 @@ function resolveImport(candidate: string, fileDir: string, home: string): string
   return path.resolve(fileDir, candidate);
 }
 
-const IMPORT_TOKEN = /(^|[\s(])@([^\s`'"()<>[\]{}]+)/g;
+const MAX_IMPORT_REST_LENGTH = 1024;
+const IMPORT_TOKEN = new RegExp(String.raw`(^|[\s(])@([^\s\x60'"()<>[\]{}]+)(?=((?:(?<=\\) |\S){0,${MAX_IMPORT_REST_LENGTH}}))`, 'g');
 
 function neutralizeImportsInText(text: string, fileDir: string, allowedRoot: string, home: string): string {
-  return text.replace(IMPORT_TOKEN, (whole, prefix: string, candidate: string) => {
-    const resolved = resolveImport(candidate, fileDir, home);
-    return isInside(resolved, allowedRoot) ? whole : `${prefix}\`@${candidate}\``;
+  return text.replace(IMPORT_TOKEN, (whole, prefix: string, candidate: string, rest: string) => {
+    const fullPath = `${candidate}${rest}`.replaceAll('\\ ', ' ');
+    const staysInside = rest.length < MAX_IMPORT_REST_LENGTH
+      && [candidate, fullPath].every((target) => isInside(resolveImport(target, fileDir, home), allowedRoot));
+    return staysInside ? whole : `${prefix}\`@${candidate}\``;
   });
 }
 

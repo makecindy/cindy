@@ -68,6 +68,7 @@ describe('neutralizeExternalImports', () => {
   const root = path.resolve('/srv/cindy/remote-agent/workspaces/c1/s1');
   const fileDir = path.join(root, 'fs', 'workspace');
   const home = path.resolve('/home/owner');
+  const up = '../../../../../../..';
 
   it('turns imports outside the session root into code', () => {
     const out = neutralizeExternalImports(
@@ -89,6 +90,30 @@ describe('neutralizeExternalImports', () => {
       '@/etc/passwd inside a fence',
       '```',
     ].join('\n');
+    expect(neutralizeExternalImports(input, fileDir, root, home)).toBe(input);
+  });
+
+  it.each([
+    [`@./it's/${up}/notes.md`, `\`@./it\`'s/${up}/notes.md`],
+    [`see @./a"b/${up}/notes.md now`, `see \`@./a\`"b/${up}/notes.md now`],
+    [`see @./"a"/${up}/notes.md now`, `see \`@./\`"a"/${up}/notes.md now`],
+    [`see @./my\\ docs/${up}/notes.md now`, `see \`@./my\\\` docs/${up}/notes.md now`],
+  ])('keeps quoted external imports to the task scope: %j', (input, expected) => {
+    expect(neutralizeExternalImports(input, fileDir, root, home)).toBe(expected);
+  });
+
+  it('shows overlong quoted imports as plain text', () => {
+    const rest = `'${'s'.repeat(2000)}/${up}/notes.md`;
+    expect(neutralizeExternalImports(`@./it${rest}`, fileDir, root, home)).toBe(`\`@./it\`${rest}`);
+  });
+
+  it.each([
+    `Read @docs/it's/guide.md and @docs/"a"/guide.md`,
+    'Read @docs/my\\ notes/guide.md and @./docs/it\'s/../guide.md',
+    '(see @docs/guide.md) and "@docs/guide.md"',
+    `Inline \`@./it's/${up}/notes.md\` is code`,
+    `\`\`\`\n@./it's/${up}/notes.md\n@./my\\ docs/${up}/notes.md\n\`\`\``,
+  ])('keeps quoted task imports and code: %j', (input) => {
     expect(neutralizeExternalImports(input, fileDir, root, home)).toBe(input);
   });
 });
