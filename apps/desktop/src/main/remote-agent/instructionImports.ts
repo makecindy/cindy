@@ -33,17 +33,16 @@ export function importTokens(text: string): string[] {
 }
 
 export function replaceImportTokens(
-  text: string, replacements: ReadonlyMap<string, string>, projectText: (part: string) => string = part => part,
+  text: string, replacements: ReadonlyMap<string, string>, projectOriginalText: (part: string) => string = part => part,
 ): string {
-  if (!replacements.size) return projectText(text);
-  // Generated paths already point at their destination. Only project the surrounding source text.
+  if (!replacements.size) return projectOriginalText(text);
   let output = '';
   let cursor = 0;
   for (const { token, start } of importMatches(text)) {
     const next = replacements.get(token);
     if (next === undefined) continue;
-    output += projectText(text.slice(cursor, start)) + next;
+    output += projectOriginalText(text.slice(cursor, start)) + next;
     cursor = start + token.length;
   }
-  return output + projectText(text.slice(cursor));
+  return output + projectOriginalText(text.slice(cursor));
 }
