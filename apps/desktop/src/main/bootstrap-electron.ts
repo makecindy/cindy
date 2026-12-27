@@ -565,7 +565,7 @@ import { isCindyPackageFilePath } from '../shared/cindyFile';
 import { posixDrivePathToWin32 } from '../shared/pathText';
 import { handleOpenFileInBrowser } from './openFileInBrowser';
 import { createWindowsFileUrlOpener } from './windowsFileUrlOpener';
-import { createDesktopReadyInitializer } from './desktopStartupLifecycle.js';
+import { createDesktopReadyInitializer, showStartupErrorBox } from './desktopStartupLifecycle.js';
 import { fetchReleaseNotes, fetchReleaseNotesIndex } from './releaseNotesService';
 import { resolveWorkspacePathCached, resolveWorkspacePathBatchCached } from './pathResolver';
 import { registerLocalDbIpc } from './localDb/ipc/registerAll';
@@ -767,7 +767,7 @@ import {
 
 import { onQuit, installQuitHandler, trackMainWindow } from './lifecycle';
 import { handOffCompletedUnread } from './agent-island/completedUnreadHandoff.js';
-import { initStartupDiagnostics, noteSystemResume, noteSystemSuspend } from './startup-diagnostics';
+import { getPreviousRunReports, initStartupDiagnostics, noteSystemResume, noteSystemSuspend } from './startup-diagnostics';
 import { createEventLoopLagMonitor } from './diagnostics/eventLoopLagMonitorCore';
 import { runSingleInstanceStartupGate } from './singleInstanceStartupGate';
 import { isRunningUnderArm64Translation } from './arm64Translation';
@@ -13000,7 +13000,19 @@ function gitSafetyWire() {
   };
 }
 
-export const bootstrapElectron = createDesktopReadyInitializer(app, startupGate.shouldRunAppReady, initializeReadyDesktop);
+export const bootstrapElectron = createDesktopReadyInitializer(
+  app, startupGate.shouldRunAppReady, initializeReadyDesktop,
+  !hostClientMode && app.hasSingleInstanceLock() ? {
+    reports: getPreviousRunReports(),
+    warn: async () => {
+      try {
+        await showStartupErrorBox(app, dialog, t('login.stalledInstance'));
+      } catch {
+        createLogger('startup-diagnostics').warn('could not show stalled instance warning');
+      }
+    },
+  } : undefined,
+);
 
 if (
   typeof require === 'function' &&

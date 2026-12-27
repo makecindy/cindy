@@ -915,6 +915,7 @@ test('owner inbound assembly stays dormant with zero production importers and le
   assert.deepEqual(
     readers.sort(),
     [
+      'agent/wave4/providerShareExecutorGuestCore.ts',
       'agent/wave4/providerShareOwnerInboundCore.ts',
       'agent/wave4/providerShareOwnerInboundJointCore.ts',
       'assembly/provider-share-owner-inbound.ts',

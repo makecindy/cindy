@@ -154,6 +154,7 @@ function ShareReserveRow({
             type="button"
             disabled={disabled}
             aria-pressed={value === null}
+            onMouseDown={(event) => event.preventDefault()}
             onClick={() => { setEditing(false); commit(null); }}
             className={cn(
               'h-7 rounded-full border px-2.5 text-12 font-medium tabular-nums transition-colors disabled:opacity-50',
@@ -174,6 +175,7 @@ function ShareReserveRow({
                 type="button"
                 disabled={disabled}
                 aria-pressed={active}
+                onMouseDown={(event) => event.preventDefault()}
                 onClick={() => { setEditing(false); commit(preset); }}
                 className={cn(
                   'h-7 rounded-full border px-2.5 text-12 font-medium tabular-nums transition-colors disabled:opacity-50',

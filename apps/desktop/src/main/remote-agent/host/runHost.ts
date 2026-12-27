@@ -148,6 +148,7 @@ import {
   createHostMemorySampler,
   evaluateMemoryPressure,
   evaluateV8HeapPressure,
+  pressureLogFields,
   readValidProcessV8Pressure,
   resolveIdleResidentReclaimPolicy,
   type HostMemoryReader,
@@ -1686,6 +1687,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             }
             active = memoryPressureActive;
             meta = {
+              ...(active ? pressureLogFields(snapshot, idleReclaimPolicy, evaluation.systemSources) : {}),
               availableMiB: Math.round(snapshot.availableBytes / (1024 * 1024)),
               totalMiB: Math.round(snapshot.totalBytes / (1024 * 1024)),
               enterMiB: Math.round(evaluation.enterBytes / (1024 * 1024)),
@@ -1701,6 +1703,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
               ? evaluateV8HeapPressure(v8Sample, processV8PressureActive, idleReclaimPolicy)
               : false;
             active = processV8PressureActive;
+            if (active && v8Sample) meta = pressureLogFields(v8Sample, idleReclaimPolicy);
           }
           if (active && pressureEligible.length > 0) {
             let taken = 0;
@@ -4091,40 +4094,50 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             throw new TurnDispatchRejectedError(SHARED_TURN_STOPPED_BEFORE_DISPATCH);
           }
         };
-        const reserveModel = pluginEngineRun
+        const currentReserveModel = () => pluginEngineRun
           ? (currentPluginEngineModel(run, handle) ?? run.authorizedModel ?? '')
           : (run.authorizedModel ?? '');
-        const reserveStatus = await deps.checkHostedReserve({
-          controller: run.controller,
-          trust: run.trust,
-          kind: run.kind,
-          providerId: run.providerId,
-          hostSessionId: run.hostSessionId,
-          model: reserveModel,
-          nativeSessionId: run.resumeSessionId ?? handle.id,
-          controllerReservePercent: run.controllerReservePercent,
-        }).catch(() => 'ok' as const);
-        assertCallStillActive();
-        if (reserveStatus !== 'below-reserve') return;
-        if (allowReplacement && run.lastSendCallId === callId
-          && (run.relay || run.acceptsGroupSwitch || run.groupLoad || run.pluginAccountSwitch)) {
-          const replacementFailure: RelayRunFailure = {
-            message: '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Account reached quota reserve',
-          };
-          const replacementToken = await groupSwitchOfferFor(
-            run, localGroupMember(run.providerId), replacementFailure, reserveModel, 'run',
-          ).catch(() => null);
+        for (let attempt = 0; attempt < 4; attempt += 1) {
+          const providerId: string | undefined = run.providerId;
+          const hostSessionId: string | undefined = run.hostSessionId;
+          if (!providerId || !hostSessionId) return;
+          const reserveModel = currentReserveModel();
+          const reserveStatus = await deps.checkHostedReserve({
+            controller: run.controller,
+            trust: run.trust,
+            kind: run.kind,
+            providerId,
+            hostSessionId,
+            model: reserveModel,
+            nativeSessionId: run.resumeSessionId ?? handle.id,
+            controllerReservePercent: run.controllerReservePercent,
+          }).catch(() => 'ok' as const);
           assertCallStillActive();
-          if (replacementToken && !run.closing) {
-            reserveReplacementOffered = true;
-            append(run, { t: 'state', state: { [GROUP_SWITCH_STATE_KEY]: replacementToken } });
-            append(run, {
-              t: 'event',
-              event: { type: 'error', source: run.kind, data: { ...replacementFailure, isTerminal: true } },
-            });
-            emitState(run);
-            fail('SUBSCRIPTION_ACCOUNT_UNAVAILABLE', 'Account reached quota reserve');
+          if (run.providerId !== providerId || run.hostSessionId !== hostSessionId || currentReserveModel() !== reserveModel) {
+            continue;
           }
+          if (reserveStatus !== 'below-reserve') return;
+          if (allowReplacement && run.lastSendCallId === callId
+            && (run.relay || run.acceptsGroupSwitch || run.groupLoad || run.pluginAccountSwitch)) {
+            const replacementFailure: RelayRunFailure = {
+              message: '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Account reached quota reserve',
+            };
+            const replacementToken = await groupSwitchOfferFor(
+              run, localGroupMember(providerId), replacementFailure, reserveModel, 'run',
+            ).catch(() => null);
+            assertCallStillActive();
+            if (replacementToken && !run.closing) {
+              reserveReplacementOffered = true;
+              append(run, { t: 'state', state: { [GROUP_SWITCH_STATE_KEY]: replacementToken } });
+              append(run, {
+                t: 'event',
+                event: { type: 'error', source: run.kind, data: { ...replacementFailure, isTerminal: true } },
+              });
+              emitState(run);
+              fail('SUBSCRIPTION_ACCOUNT_UNAVAILABLE', 'Account reached quota reserve');
+            }
+          }
+          fail('MODEL_SELECTION_UNAVAILABLE', 'Route unavailable: {"name":"","reasons":["belowReserve"]}');
         }
         fail('MODEL_SELECTION_UNAVAILABLE', 'Route unavailable: {"name":"","reasons":["belowReserve"]}');
       };

@@ -421,27 +421,41 @@ function guardAccountSwitch(
     options && options.providerId !== undefined && options.providerId === providerId && engineId !== providerId
       ? { ...options, providerId: engineId } : options;
   const assertHostedLegacyReserve = async () => {
-    if (legacyDefaultProvider === 'anthropic' && agent.kind === 'claude-code') {
-      const legacyReserve = initial.deviceHosted
-        ? resolveDesktopHostedReservePercent({
-            providerId: providerId?.trim() || 'anthropic',
-            controllerReserve: initial.subscriptionReservePercent,
-            guest: Boolean(initial.deviceHosted.guest),
-          })
-        : undefined;
-      assertLegacyClaudeQuotaAvailable(auth, currentModel, legacyReserve);
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const checkedDefault = legacyDefaultProvider;
+      const checkedProvider = providerId;
+      const checkedModel = currentModel;
+      if (checkedDefault === 'anthropic' && agent.kind === 'claude-code') {
+        const legacyReserve = initial.deviceHosted
+          ? resolveDesktopHostedReservePercent({
+              providerId: checkedProvider?.trim() || 'anthropic',
+              controllerReserve: initial.subscriptionReservePercent,
+              guest: Boolean(initial.deviceHosted.guest),
+            })
+          : undefined;
+        assertLegacyClaudeQuotaAvailable(auth, checkedModel, legacyReserve);
+        return;
+      }
+      if (checkedDefault === 'openai' && initial.deviceHosted) {
+        const legacyReserve = resolveDesktopHostedReservePercent({
+          providerId: checkedProvider?.trim() || 'openai',
+          controllerReserve: initial.subscriptionReservePercent,
+          guest: Boolean(initial.deviceHosted.guest),
+        });
+        const below = legacyReserve
+          ? await readLegacySubscriptionBelowReserve('openai', checkedModel, legacyReserve) === true
+          : false;
+        if (legacyDefaultProvider !== checkedDefault || providerId !== checkedProvider || currentModel !== checkedModel) {
+          continue;
+        }
+        if (below) {
+          throw new Error('[MODEL_SELECTION_UNAVAILABLE] Route unavailable: {"name":"","reasons":["belowReserve"]}');
+        }
+        return;
+      }
       return;
     }
-    if (legacyDefaultProvider === 'openai' && initial.deviceHosted) {
-      const legacyReserve = resolveDesktopHostedReservePercent({
-        providerId: providerId?.trim() || 'openai',
-        controllerReserve: initial.subscriptionReservePercent,
-        guest: Boolean(initial.deviceHosted.guest),
-      });
-      if (legacyReserve && await readLegacySubscriptionBelowReserve('openai', currentModel, legacyReserve) === true) {
-        throw new Error('[MODEL_SELECTION_UNAVAILABLE] Route unavailable: {"name":"","reasons":["belowReserve"]}');
-      }
-    }
+    throw new Error('[MODEL_SELECTION_UNAVAILABLE] Route unavailable: {"name":"","reasons":["belowReserve"]}');
   };
   const guardLegacySteer = Boolean(initial.deviceHosted)
     && ((legacyDefaultProvider === 'anthropic' && agent.kind === 'claude-code')

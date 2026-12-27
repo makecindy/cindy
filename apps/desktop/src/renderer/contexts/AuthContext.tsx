@@ -113,6 +113,7 @@ export interface AuthContextValue {
   accountDeletionRestored: boolean;
   credentialStoreUnavailable: boolean;
   recoveringSession: boolean;
+  localSessionBlock?: AuthState['localSessionBlock'];
   hostUnavailableReason: HostStartFailureReason | null;
   getAccountDeletionAvailability: ReturnType<
     typeof createAuthService
@@ -204,6 +205,7 @@ export function AuthProvider({
   const [hasAccountDeletionReceipt, setHasAccountDeletionReceipt] = useState(false);
   const [accountDeletionRestored, setAccountDeletionRestored] = useState(false);
   const [credentialStoreUnavailable, setCredentialStoreUnavailable] = useState(false);
+  const [localSessionBlock, setLocalSessionBlock] = useState<AuthState['localSessionBlock']>();
   const [recoveringSession, setRecoveringSession] = useState(false);
   const [hostUnavailableReason, setHostUnavailableReason] = useState<HostStartFailureReason | null>(null);
   const [loginState, setLoginState] = useState<DesktopLoginState | null>(null);
@@ -416,6 +418,7 @@ export function AuthProvider({
       setHasAccountDeletionReceipt(state.hasAccountDeletionReceipt);
       setAccountDeletionRestored(state.accountDeletionRestored);
       setCredentialStoreUnavailable(state.credentialStoreUnavailable);
+      setLocalSessionBlock(state.localSessionBlock);
       setRecoveringSession(state.recoveringSession === true);
       setHostUnavailableReason(state.hostUnavailable?.reason ?? null);
       setOwnerBoundaryPending(state.ownerBoundaryPending === true);
@@ -472,7 +475,10 @@ export function AuthProvider({
         clearWorkersCache();
         setUser(null);
         setCredentialStoreUnavailable(false);
-        setRecoveringSession(false);
+        const blocked = error instanceof Error &&
+          error.message.endsWith('Ghost skill projection boundary lock is busy or unavailable');
+        setLocalSessionBlock(blocked ? 'unavailable' : undefined);
+        setRecoveringSession(blocked);
         setOwnerBoundaryPending(false);
         setIsInitializing(false);
       });
@@ -593,9 +599,19 @@ export function AuthProvider({
       if (action.type === 'start-browser') {
         setLoginState({ step: 'browser-redirect', label: action.label });
       }
+      const stateVersion = authStateVersionRef.current;
       const result = await authServiceRef.current!.dispatchLoginAction(action);
       if (operation !== loginOperationRef.current) {
         return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
+      }
+      if (
+        (action.type === 'back' || action.type === 'reset') &&
+        result.success &&
+        localSessionBlock &&
+        authStateVersionRef.current === stateVersion
+      ) {
+        setLocalSessionBlock(undefined);
+        setRecoveringSession(false);
       }
       if (action.type === 'discover-sso-org' && result.success) {
         rememberSsoOrgIdentifier(action.org);
@@ -631,7 +647,7 @@ export function AuthProvider({
       setLoginState(presentLoginResult(result));
       return result;
     },
-    [],
+    [localSessionBlock],
   );
 
   const logout = useCallback(async () => {
@@ -780,6 +796,7 @@ export function AuthProvider({
       accountDeletionRestored,
       credentialStoreUnavailable,
       recoveringSession,
+      localSessionBlock,
       hostUnavailableReason,
       getAccountDeletionAvailability,
       requestAccountDeletionChallenge,
@@ -816,6 +833,7 @@ export function AuthProvider({
       accountDeletionRestored,
       credentialStoreUnavailable,
       recoveringSession,
+      localSessionBlock,
       hostUnavailableReason,
       getAccountDeletionAvailability,
       requestAccountDeletionChallenge,
