@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { parseArgs } from 'node:util';
+import { inspect, parseArgs } from 'node:util';
 import { chromium, type Browser, type Page } from 'playwright-core';
 import { isolatedEnv } from '../../../scripts/shared/packaged-env.mts';
 import { packagedDesktopLayout } from './ci/package-lib.mjs';
@@ -81,10 +81,13 @@ async function poll<T>(what: string, deadline: number, read: () => Promise<T | u
     } catch (error) {
       lastError = error;
     }
-    await delay(250);
+    await delay(250, undefined, { ref: false });
   }
-  throw new Error(`${what} did not appear within ${timeoutMs / 1000}s${lastError instanceof Error ? ` (${lastError.message.split('\n')[0]})` : ''}`);
+  const summary = lastError instanceof Error ? ` (${lastError.message.split('\n')[0]})` : '';
+  throw new Error(`${what} did not appear within ${timeoutMs / 1000}s${summary}`, { cause: lastError });
 }
+
+const warn = (what: string) => (error: unknown) => console.warn(`[startup] ${what}`, error);
 
 async function stop(child: ChildProcess) {
   if (child.exitCode !== null || child.signalCode !== null) return;
@@ -93,7 +96,7 @@ async function stop(child: ChildProcess) {
     const { status, stderr, error } = spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { encoding: 'utf8' });
     if (status !== 0) console.warn(`[startup] taskkill reported ${status ?? error?.message}: ${stderr?.trim()}`);
   } else child.kill('SIGTERM');
-  if (await Promise.race([exited.then(() => true), delay(15_000, false)])) return;
+  if (await Promise.race([exited.then(() => true), delay(15_000, false, { ref: false })])) return;
   child.kill('SIGKILL');
   await exited;
 }
@@ -164,13 +167,13 @@ async function verifyLaunch(executable: string, step: string, expected: Expected
     console.log(`[startup] ${step}: reached the workspace in ${Date.now() - startedAt}ms`);
   } catch (error) {
     settled = true;
-    await page?.screenshot({ path: path.join(evidence, `${step}-failed.png`), timeout: 5_000 }).catch(() => {});
+    await page?.screenshot({ path: path.join(evidence, `${step}-failed.png`), timeout: 5_000 }).catch(warn('could not capture the failed window'));
     console.error(`[startup] last page: ${page?.url() ?? '(none)'}`);
     console.error(`[startup] --- process output ---\n${tail(outputFile, 60)}`);
     console.error(`[startup] --- main log ---\n${tail(path.join(profile, 'logs', 'current.log'), 60)}`);
     throw new Error(`${step}: ${(error as Error).message}`, { cause: error });
   } finally {
-    await browser?.close().catch(() => {});
+    await browser?.close().catch(warn('could not close the debugging connection'));
     await stop(child);
   }
 }
@@ -183,11 +186,11 @@ try {
 } catch (error) {
   process.exitCode = 1;
   console.error(`[startup] FAIL ${(error as Error).message}`);
-  console.error(error);
+  console.error(inspect(error, { depth: null }));
 } finally {
   if (evidence.startsWith(runRoot) && process.exitCode) console.error(`[startup] evidence: ${evidence}`);
   else {
     await rm(runRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 })
-      .catch((error: Error) => console.warn(`[startup] could not remove ${runRoot}: ${error.message}`));
+      .catch(warn(`could not remove ${runRoot}`));
   }
 }
