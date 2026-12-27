@@ -68,6 +68,7 @@ import { scheduleNativeHistoryBackupCleanup } from './remote-agent/controller/na
 import { flushSessionPiTurnUsage, retryPendingPiUsageReceipts } from './maker-ipc/piUsageReceipts.js';
 import { onUsagePricingChanged } from './usage/pricingChanges.js';
 import { registerAccessibilitySupportIpc } from './accessibility-support-ipc.js';
+import { registerComposerClipboardIpc } from './composerClipboardIpc.js';
 import { registerWorkerPrefsOwnerScopeIpc } from './workerPrefsOwnerScopeIpc.js';
 import { randomUUID } from 'node:crypto';
 import { registerMcpAppProtocol } from './mcp-apps/sandboxProtocol.js';
@@ -523,7 +524,7 @@ import {
   getCindyVersionLockScope,
   isCindyPersonalRuntime,
 } from './cindy-make/versionRuntimeIdentity.js';
-import { createStorageIpcHandlers } from './cindy-media/storageIpc';
+import { clearLegacyImagesFromWindow, createStorageIpcHandlers } from './cindy-media/storageIpc';
 import { registerLocalAgentConfirmationIpc, cancelLocalAgentConfirmations } from './local-agent/confirmation.js';
 import { confirmInWindow, isMainConfirmationHostWindow, registerMainConfirmationIpc } from './mainConfirmation.js';
 import { disposeLocalAgentHost, localAgentConnections, localAgentDeveloperConnection, revokeLocalAgentConnections, setLocalAgentCreateVisibleSessions } from './local-agent/service.js';
@@ -827,6 +828,7 @@ import {
   isFocusedAppContentWindow,
   markAppContentWindow,
 } from './windowFocusClassifier.js';
+import { guardAppWindowNavigation, openExternalLink } from './security/appWindowNavigation.js';
 import {
   assertTrustedAppRendererEvent,
   guardTrustedAppRendererIpcOnEvent,
@@ -5336,6 +5338,7 @@ ipcMain.on('app-locale:get-preferred-system-locale-sync', (event) => {
   event.returnValue = getPreferredApplicationLocale();
 });
 registerWorkerPrefsOwnerScopeIpc(ipcMain, isTrustedAppRendererEvent);
+registerComposerClipboardIpc();
 registerOrcaWorkerLabelIpc(ipcMain, () => !hostClientMode);
 
 ipcMain.handle('deep-link:take-pending', takePendingDeepLinkFromRenderer);
@@ -6737,14 +6740,7 @@ const createWindow = (initialRoute?: '/cc-agent') => {
       return false;
     }
   };
-  mainWindow.webContents.on('will-navigate', (event, url) => {
-    if (isInternalUrl(url)) return;
-    const parsed = new URL(url);
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-      event.preventDefault();
-      shell.openExternal(url);
-    }
-  });
+  guardAppWindowNavigation(mainWindow.webContents);
   const liveProjection = registerLiveProjection(
     mainWindow,
     () => mainWindowRef === mainWindow && isTrustedAppRendererWindow(mainWindow),
@@ -6760,10 +6756,7 @@ const createWindow = (initialRoute?: '/cc-agent') => {
     if (projection) return projection;
     const { url } = details;
     if (isInternalUrl(url)) return { action: 'allow' };
-    const parsed = new URL(url);
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-      shell.openExternal(url);
-    }
+    openExternalLink(url);
     return { action: 'deny' };
   });
 
@@ -7052,8 +7045,8 @@ const registerIpcHandlers = () => {
     onSessionAttentionMarked: (sessionId) => {
       getAgentIslandService()?.handleSessionAttentionMarked(sessionId);
     },
-    onSessionManualUnreadMarked: (sessionId) =>
-      getAgentIslandService()?.handleManualUnreadMarked(sessionId) ?? { marked: false },
+    onSessionManualUnreadMarked: (sessionId, onMarked) =>
+      getAgentIslandService()?.handleManualUnreadMarked(sessionId, onMarked) ?? { marked: false },
     onListManualUnread: () =>
       getAgentIslandService()?.listManualUnreadSessionIds() ?? [],
     onSessionAttentionCleared: (sessionId, intent, expectedCompletionToken, options) =>
@@ -10982,14 +10975,11 @@ const registerIpcHandlers = () => {
     ipcMain.handle('cindy-media:legacy-images-clear', (event) =>
       runFixedDirectoryIpcAction('legacy-images-clear', async () => {
         assertTrustedAppRendererEvent(event);
-        const confirmed = await confirmFixedDirectoryClear(event, {
+        return clearLegacyImagesFromWindow(hostClientMode, () => confirmFixedDirectoryClear(event, {
           title: t('settings.about.storage.legacyImagesClearConfirmTitle'),
           message: t('settings.about.storage.legacyImagesClearConfirmDescription'),
           confirmButton: t('settings.about.storage.legacyImagesClearConfirmButton'),
-        });
-        if (!confirmed) return { cleared: false };
-        await storageHandlers.clearLegacyImagesDir();
-        return { cleared: true };
+        }), () => storageHandlers.clearLegacyImagesDir());
       }),
     );
     ipcMain.handle('cindy-media:chat-attachments-open-dir', (event) => {

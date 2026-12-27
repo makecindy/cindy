@@ -6,7 +6,7 @@ import { ProviderNameSearch } from './ProviderNameSearch';
 import { providerSearchChoices, type ProviderSearchTarget } from './providerSearch';
 import { useDialogExit } from '@/hooks/useDialogExit';
 import { WINDOW_DRAG_STYLE, WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
-import { providerEndpointBindings, canonicalProviderEndpoint, BUNDLED_CATALOG, mergeDiscoveredModelMetadata, openRouterDiscoveryCatalogUrl, type ProviderVideoApi } from '@cindy/model-providers';
+import { providerEndpointBindings, canonicalProviderEndpoint, BUNDLED_CATALOG, mergeDiscoveredModelMetadata, openRouterDiscoveryCatalogUrl, pickModelMetadata, type ProviderVideoApi } from '@cindy/model-providers';
 import { matchOfficialProviders, bindDetectedProvider, isAgentSelectableModel, isChatEligible, isLoopbackProviderUrl } from '@cindy/model-providers';
 import type { ProviderConnectionTestResult } from '../../../shared/providerConnectionTest';
 import type { DetectedProviderDraft, DetectionCatalog } from '../../../shared/providerDetection';
@@ -1995,6 +1995,9 @@ export function ProviderConnectionDialog({
       }
       const models = modelsAfterProviderEndpointEdit(rf.models, rf.modelRouteBaseUrl, rf.baseUrl)
         .map((m) => ({
+          ...pickModelMetadata(m),
+          ...(m.supportsUltrafastMode !== undefined ? { supportsUltrafastMode: m.supportsUltrafastMode } : {}),
+          ...(m.thinkingToggle !== undefined ? { thinkingToggle: m.thinkingToggle } : {}),
           id: m.id.trim(),
           name: m.name.trim(),
           mode: m.mode,

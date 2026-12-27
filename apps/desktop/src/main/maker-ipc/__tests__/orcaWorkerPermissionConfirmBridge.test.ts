@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { projectInteractionRequestForRemote } from '../../cindy-brain/ghostSetupInteractionBridge.js';
 import { MAKER_PUSH } from '../channels.js';
+import { approveSavedTeamBatch, startOrcaTeamWithPermissionGate } from '../orcaStartTeamPermissionGate.js';
 import { OrcaWorkerPermissionConfirmBridge } from '../orcaWorkerPermissionConfirmBridge.js';
 
 describe('OrcaWorkerPermissionConfirmBridge', () => {
@@ -160,4 +161,51 @@ describe('OrcaWorkerPermissionConfirmBridge', () => {
       expect(bridge.pendingSnapshots('lead-1')).toEqual([]);
     },
   );
+
+  it('does not let a non-batch start_team upgrade reuse a pending saved-team confirmation', async () => {
+    const broadcast = vi.fn();
+    const bridge = new OrcaWorkerPermissionConfirmBridge({ broadcast, timeoutMs: 1000 });
+    const startTeam = vi.fn(async () => ({ ok: true as const, teamId: 'team-1', workerPermissionMode: 'bypassPermissions' as const }));
+
+    const batchPending = approveSavedTeamBatch({
+      leadSessionId: 'lead-1',
+      batchId: 'batch-1',
+      teamId: 'team-1',
+      tool: 'create_workers',
+      approval: { saved_team_id: 'tpl-1', expected_revision: 1, workers: [{ role: 'reviewer', worker_permission_mode: 'bypassPermissions' }] },
+      workers: [{ label: 'reviewer', requestedMode: 'bypassPermissions', preview: { role: 'reviewer' } }],
+      assertCurrent() {},
+      isTeamCurrent: async () => true,
+    }, {
+      getCurrentWorkerPermissionMode: () => 'auto',
+      getLeadPermissionMode: () => 'auto',
+      getActiveTeam: async () => ({ id: 'team-1', workerPermissionMode: 'auto' }),
+      confirm: bridge,
+      copy: { title: 'confirm batch', description: 'single worker full access' },
+    });
+
+    let pendingCard: ReturnType<typeof bridge.pendingSnapshots>[number] | undefined;
+    await vi.waitFor(() => {
+      [pendingCard] = bridge.pendingSnapshots('lead-1');
+      expect(pendingCard?.request.toolName).toBe('mcp__cindy_orca__create_workers');
+    });
+
+    const requestSpy = vi.spyOn(bridge, 'request');
+    const startPending = startOrcaTeamWithPermissionGate(
+      { leadSessionId: 'lead-1', workerPermissionMode: 'bypassPermissions' },
+      {
+        getCurrentWorkerPermissionMode: () => 'auto',
+        getLeadPermissionMode: () => 'auto',
+        requestFullAccessConfirmation: (leadId) =>
+          bridge.request(leadId, { title: 'confirm default upgrade', description: 'upgrade default to full access' }),
+        startTeam,
+      },
+    );
+    await vi.waitFor(() => expect(requestSpy).toHaveBeenCalledTimes(1));
+
+    expect(bridge.resolve(pendingCard!.request.requestId, { kind: 'permission', behavior: 'allow' })).toBe(true);
+    await expect(batchPending).resolves.toMatchObject({ ok: true, confirmedUpgrade: false });
+    await expect(startPending).resolves.toMatchObject({ ok: false, errorCode: 'USER_CANCELLED' });
+    expect(startTeam).not.toHaveBeenCalled();
+  });
 });

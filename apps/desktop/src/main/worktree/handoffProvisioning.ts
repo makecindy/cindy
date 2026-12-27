@@ -1051,20 +1051,18 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
           if (assertCurrent) persistToDisk();
           else dirty = true;
         };
-        const check = () => {
-          assertCurrent?.();
-          if (!ports.isOwnerTokenCurrent(ownerToken)) throw new Error('Worktree provisioning owner changed');
-        };
         const currentTime = now();
         for (const entry of candidates) {
           if (!isCurrent()) break;
-          if (activeAttempts.has(entry.sessionId) || (!assertCurrent && needsAdmission.has(entry))) continue;
+          const stillPending = () => foreignEntries.get(entry.sessionId) === entry;
+          if (!stillPending() || activeAttempts.has(entry.sessionId) || (!assertCurrent && needsAdmission.has(entry))) continue;
 
           let lifecycle: Awaited<ReturnType<HandoffProvisioningPorts['readSessionLifecycle']>>;
           try {
             lifecycle = await ports.readSessionLifecycle(entry.sessionId);
           } catch (error) {
             if (!isCurrent()) break;
+            if (!stillPending()) continue;
             entry.status = 'failed';
             delete entry.stage;
             entry.interruptedOnRestart = true;
@@ -1078,6 +1076,7 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
             continue;
           }
           if (!isCurrent()) break;
+          if (!stillPending()) continue;
 
           if (lifecycle.state === 'missing') {
             if (!entry.ownerScopeKey || currentTime - entry.startedAt >= FOREIGN_ENTRY_TTL_MS) {
@@ -1129,9 +1128,15 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
             });
           }
           if (registered) {
+            const check = () => {
+              assertCurrent?.();
+              if (!ports.isOwnerTokenCurrent(ownerToken)) throw new Error('Worktree provisioning owner changed');
+              if (!stillPending()) throw new Error('Worktree provisioning cancelled');
+            };
             try {
               await ports.bindWorktreeToSession(entry.sessionId, registered, ...optionalAdmission(assertCurrent ? check : undefined));
               if (!isCurrent()) break;
+              if (!stillPending()) continue;
               ports.updateQueuedWorkingDir?.(entry.sessionId, registered.path);
               foreignEntries.delete(entry.sessionId);
               entries.delete(entry.sessionId);
@@ -1142,6 +1147,7 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
               continue;
             } catch (err) {
               if (!isCurrent()) break;
+              if (!stillPending()) continue;
               log.warn('reconcile worktree backfill failed', {
                 sessionId: entry.sessionId,
                 error: err instanceof Error ? err.message : String(err),

@@ -149,6 +149,10 @@ interface PtySession<Owner extends PtyOwner> {
   decoder: StringDecoder;
 }
 
+function acceptsNativeCalls(session: { exit: ExitInfo | null; stopping: boolean }): boolean {
+  return session.exit === null && !session.stopping;
+}
+
 export interface PtyManagerDeps<Owner extends PtyOwner = WebContents> {
   spawn?: PtySpawnFn;
   sink: PtyEventSink<Owner>;
@@ -282,7 +286,7 @@ export class PtyManager<Owner extends PtyOwner = WebContents> {
 
   write(id: string, data: string): void {
     const session = this.sessions.get(id);
-    if (!session || session.exit || session.stopping) return;
+    if (!session || !acceptsNativeCalls(session)) return;
     session.pendingInput += data;
     if (session.flushScheduled) return;
     session.flushScheduled = true;
@@ -293,7 +297,7 @@ export class PtyManager<Owner extends PtyOwner = WebContents> {
     const session = this.sessions.get(id);
     if (!session) return;
     session.flushScheduled = false;
-    if (session.exit || session.stopping || session.pendingInput.length === 0) return;
+    if (!acceptsNativeCalls(session) || session.pendingInput.length === 0) return;
     const chunk = session.pendingInput;
     session.pendingInput = '';
     try {
@@ -308,7 +312,7 @@ export class PtyManager<Owner extends PtyOwner = WebContents> {
 
   resize(id: string, cols: number, rows: number): void {
     const session = this.sessions.get(id);
-    if (!session || session.exit) return;
+    if (!session || !acceptsNativeCalls(session)) return;
     if (!Number.isFinite(cols) || !Number.isFinite(rows) || cols < 1 || rows < 1) return;
     if (session.cols === cols && session.rows === rows) return;
     try {
