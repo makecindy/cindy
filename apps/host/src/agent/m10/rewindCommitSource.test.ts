@@ -18,7 +18,7 @@ for await (const line of createInterface({input: process.stdin})) {
   if (method === 'thread/rollback') appendFileSync('work.txt', '/' + method + '/' + params.numTurns);
   const result = {
     initialize: {userAgent:'fixture/0.153.4', codexHome:process.cwd(), platformOs:process.platform},
-    'thread/start': {thread:{id:'source-native'},model:'gpt-5.4',modelProvider:'openai',cwd:process.cwd()},
+    'thread/start': {thread:{id:'48e00000-0000-4000-8000-0000000000a1'},model:'gpt-5.4',modelProvider:'openai',cwd:process.cwd()},
     'thread/resume': {thread:{id:params?.threadId},model:'gpt-5.4',modelProvider:'openai',cwd:process.cwd()},
     'thread/rollback': {thread:{id:params?.threadId}},
     'skills/list': {data:[]}, 'model/list': {data:[],nextCursor:null}, 'mcpServerStatus/list': {data:[],nextCursor:null},
@@ -43,7 +43,7 @@ async function fixture(t: TestContext, mode = 'local') {
   assert.ok(lease);
   const db = openForkDatabase(root);
   cleanup.push(() => db.close());
-  db.raw.prepare("UPDATE sessions SET agent_kind = 'codex'").run();
+  db.raw.prepare("UPDATE sessions SET agent_kind = 'codex', sdk_session_id = '48e00000-0000-4000-8000-0000000000a1'").run();
   const rows = () => db.raw.prepare('SELECT count(*) FROM messages WHERE rewind_at IS NOT NULL').pluck().get();
   const file = path.join(root, 'work.txt');
   fs.writeFileSync(file, 'original');
@@ -54,7 +54,7 @@ async function fixture(t: TestContext, mode = 'local') {
     async getAuthEnv() { return { CODEX_HOME: root }; }, async logout() {},
   } });
   cleanup.push(() => agent.dispose());
-  const handle = await agent.startSession({ sessionId: 'source', workingDir: root, model: 'gpt-5.4', resumeSessionId: 'source-native' });
+  const handle = await agent.startSession({ sessionId: 'source', workingDir: root, model: 'gpt-5.4', resumeSessionId: '48e00000-0000-4000-8000-0000000000a1' });
   const state = { hold: 1, generation: 1, owner: db.owner, document: 'original', entered: 0, dispatched: 0, published: 0,
     onRestore: (check: () => void) => check(), onSend: () => {}, onReply: () => {}, onSql: () => {}, validReply: () => false };
   const controller = new AbortController();

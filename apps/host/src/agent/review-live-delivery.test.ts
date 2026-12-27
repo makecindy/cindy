@@ -73,7 +73,7 @@ function trackSnapshotResources(t: TestContext, cwd: string, root: string) {
   return { track, signal: t.signal };
 }
 
-async function openSource(root: string, track: (dispose: Cleanup) => Cleanup = dispose => dispose, resumeSessionId = 'source-thread') {
+async function openSource(root: string, track: (dispose: Cleanup) => Cleanup = dispose => dispose, resumeSessionId = '48e00000-0000-4000-8000-0000000000a2') {
   const agent = new CodexAgent({ binaryPath: process.execPath, logger, runtimeConfig: {}, auth: {
     async getState() { return { authenticated: true }; }, async triggerLogin() { return { authenticated: true }; },
     async getAuthEnv() { return { CODEX_HOME: root }; }, async logout() {},
@@ -248,7 +248,7 @@ test('live review snapshots before the grant and after native receipt add no old
   assert.match(await fs.readFile('s1.history', 'utf8'), /review finding: original source/);
   assert.equal(consumes, 1);
   assert.equal((await readWire()).length, 1);
-  assert.equal((await readWire())[0].threadId, 'source-thread');
+  assert.equal((await readWire())[0].threadId, '48e00000-0000-4000-8000-0000000000a2');
   assert.match(JSON.stringify((await readWire())[0].input), /review finding: original source/);
   assert.equal(await deliverLiveReview(port, action), 'not-sent');
   await fs.writeFile('finish-turn', '');
@@ -292,7 +292,7 @@ test('live review snapshots before the grant and after native receipt add no old
     await replay(resources, 'force-restore', root, restored.session);
     const replayed = (await readWire()).slice(before);
     assert.equal(replayed.length, 2);
-    assert.ok(replayed.every(entry => entry.threadId === 'source-thread' && JSON.stringify(entry.input).includes(findings)));
+    assert.ok(replayed.every(entry => entry.threadId === '48e00000-0000-4000-8000-0000000000a2' && JSON.stringify(entry.input).includes(findings)));
     await fs.copyFile('s0', 'interrupted-source');
     const marked = new Database('interrupted-source');
     marked.prepare('UPDATE sessions SET active_turn_started_at=22 WHERE id=?').run(source);
@@ -301,7 +301,7 @@ test('live review snapshots before the grant and after native receipt add no old
     await replay(resources, 'interrupted-source', root, restored.session);
     const continued = (await readWire()).slice(beforeContinue);
     assert.equal(continued.length, 1);
-    assert.equal(continued[0].threadId, 'source-thread');
+    assert.equal(continued[0].threadId, '48e00000-0000-4000-8000-0000000000a2');
     assert.ok(continued[0].input.some(part => part.text?.includes(CONTINUE_AFTER_APP_EXIT_PROMPT)));
     await fs.copyFile('baseline', 'unrelated-live');
     await replay(resources, 'unrelated-live', root, restored.session, undefined, 'unrelated pending message');

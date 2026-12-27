@@ -28295,9 +28295,22 @@ describe('CodexAgent resume preparation', () => {
     const host = installFakeHost(agent, () => undefined);
     await expect(agent.startSession({ sessionId: 'malformed-resume', model: 'gpt-5.4',
       workingDir: '/repo', resumeSessionId: nativeId,
-    })).rejects.toThrow('saved Codex conversation ID is not valid');
+    })).rejects.toMatchObject({
+      name: 'AgentStartupStoppedError',
+      message: expect.stringContaining('saved Codex conversation ID is not valid'),
+    });
     expect(host.request.mock.calls.some(([method]) =>
       method === Method.ThreadStart || method === Method.ThreadResume)).toBe(false);
+  });
+
+  it('keeps starting a fresh remote thread when the saved id is malformed', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent, () => undefined);
+    const handle = await agent.startSession({ sessionId: 'malformed-remote-resume', model: 'gpt-5.4',
+      workingDir: '/repo', remoteHostId: 'remote-1', resumeSessionId: 'legacy-thread' });
+    expect(host.request.mock.calls.filter(([method]) => method === Method.ThreadStart)).toHaveLength(1);
+    expect(host.request.mock.calls.some(([method]) => method === Method.ThreadResume)).toBe(false);
+    await handle.close();
   });
 
   it.each(['<pending>', '<failed>'])('starts a local thread without looking up storage for the internal placeholder %s', async (nativeId) => {
