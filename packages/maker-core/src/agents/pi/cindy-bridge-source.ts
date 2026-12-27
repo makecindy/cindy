@@ -27,7 +27,7 @@ import {
 import { projectPiPackageCommandDiagnostic, projectPiManagedCommandFailure } from "../base-agent.js";
 import { shellInputRedirectionParserSource } from "../shared/shell-input-redirections.js";
 import { PI_SUBAGENT_TOOL_NAME } from "@cindy/maker-shared/agent-task";
-import { isInputItemLimitRejection, proxyRequestBodyLimit } from "@cindy/maker-shared/context-overflow-error";
+import { isInputItemLimitRejection, proxyRequestBodyLimit, REQUEST_BODY_TOO_LARGE_PHRASE_RE } from "@cindy/maker-shared/context-overflow-error";
 import { CINDY_SUBAGENT_TOOL_NAME } from "./cindy-subagent-source.js";
 import { PI_NATIVE_SUBAGENT_CALL_ENTRY, piRetryActiveBranch } from "./session-tree.js";
 import { CONTROL_MARKER_KEY_FILENAME, createControlRequestMarker, isControlMarkerKey } from "./control-request-marker.js";
@@ -6369,7 +6369,7 @@ export default async function cindyBridge(piApi: any) {
       let result;
       try {
         const branch = entryId === undefined ? null
-          : retryBranch(manager.getBranch(), entryId, ${JSON.stringify(PI_NATIVE_SUBAGENT_CALL_ENTRY)}, inputItemLimit, ${PI_REQUEST_BODY_LIMIT_400}, proxyLimit);
+          : retryBranch(manager.getBranch(), entryId, ${JSON.stringify(PI_NATIVE_SUBAGENT_CALL_ENTRY)}, inputItemLimit, ${PI_REQUEST_BODY_LIMIT_400}, proxyLimit, ${REQUEST_BODY_TOO_LARGE_PHRASE_RE});
         const entries = manager.getBranch();
         const lastAssistantIndex = entries.findLastIndex((entry: any) =>
           entry.type === 'message' && entry.message?.role === 'assistant');

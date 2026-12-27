@@ -97,8 +97,8 @@ export function isContextOverflowErrorMessage(message: string): boolean {
 }
 
 const REQUEST_BODY_TOO_LARGE_STATUS_RE = /^(?:HTTP\s+)?413[\s:]+(.+)$/is;
-const REQUEST_BODY_TOO_LARGE_PHRASE_RE =
-  /^(?:(?:request entity|payload) too large|(?:failed to buffer the request body:\s*)?length limit exceeded|upstream rejected this request as too large|request text exceeds the local 32 mib request budget(?: after image recovery)?)\.?$/i;
+export const REQUEST_BODY_TOO_LARGE_PHRASE_RE =
+  /^(?:(?:request(?: body| entity)?|payload) too large|the upstream request is too large|(?:failed to buffer the request body:\s*)?length limit exceeded|upstream rejected this request as too large|request text exceeds the local 32 mib request budget(?: after image recovery)?)\.?$/i;
 
 export const COMPACT_STILL_TOO_LARGE_MARKER = '[COMPACT_STILL_TOO_LARGE]';
 export const COMPACT_RECOVERY_FAILED_MARKER = '[COMPACT_RECOVERY_FAILED]';
@@ -155,15 +155,20 @@ function isRequestBodyTooLargeEnvelope(body: string): boolean {
   );
 }
 
+// Pi Codex keeps only error.message or the plain response body, dropping the HTTP status.
+function isPiRequestBodyLimitDetail(text: string): boolean {
+  return REQUEST_BODY_TOO_LARGE_PHRASE_RE.test(text) || proxyRequestBodyLimit(text) !== undefined;
+}
+
 export function isRecoveredRequestBodyTooLargeErrorMessage(message: string): boolean {
-  if (proxyRequestBodyLimit(message.trim())) return true;
+  if (isPiRequestBodyLimitDetail(message.trim())) return true;
   const error = readRequestBodyError(unwrapUpstreamErrorBody(message));
   return error?.type === 'proxy_error' && error.reason === 'recovered_body_too_large';
 }
 
 export function isRequestBodyTooLargeRejection(raw: string): boolean {
   const text = raw.trim();
-  if (proxyRequestBodyLimit(text)) return true;
+  if (isPiRequestBodyLimitDetail(text)) return true;
   const body = REQUEST_BODY_TOO_LARGE_STATUS_RE.exec(text)?.[1];
   if (!body) return false;
   if (/^request_too_large\b/i.test(body) || REQUEST_BODY_TOO_LARGE_PHRASE_RE.test(body)) {

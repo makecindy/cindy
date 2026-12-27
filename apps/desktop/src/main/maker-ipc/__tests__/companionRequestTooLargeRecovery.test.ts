@@ -1,7 +1,9 @@
 import { randomBytes } from 'node:crypto';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { createAnthropicCompatProxy } from '@cindy/anthropic-compat-proxy';
 import { stream } from '@earendil-works/pi-ai/api/openai-codex-responses';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   COMPACT_RECOVERY_FAILED_MARKER,
   COMPACT_STILL_TOO_LARGE_MARKER,
@@ -66,8 +68,35 @@ function makeHarness(overrides: Partial<CompanionRequestTooLargeRecoveryDeps> = 
 }
 
 describe('compactOversizedCompanionSession', () => {
-  it('recognizes a local proxy rejection after Pi Codex extracts only its message', async () => {
-    const proxy = await createAnthropicCompatProxy({ upstream: null, transformRequest: [], maxRequestBodyBytes: 4096 });
+  it.each([
+    ['local', /^request body too large: >?\d+ bytes exceeds proxy limit of 4096 bytes$/],
+    ['partial', 'Upstream rejected this request as too large.'],
+    ['json', 'Request body too large'],
+    ['text', 'Payload Too Large'],
+  ] as const)('recognizes a %s proxy rejection after Pi Codex extracts only its message', async (mode, expected) => {
+    const upstream = createServer(async (req, res) => {
+      for await (const chunk of req) void chunk;
+      res.writeHead(413, { 'content-type': mode === 'text' ? 'text/plain' : 'application/json' });
+      if (mode === 'partial') res.write('{"error":');
+      else res.end(mode === 'text' ? 'Payload Too Large' : JSON.stringify({ error: { message: 'Request body too large' } }));
+    });
+    upstream.listen(0, '127.0.0.1');
+    await once(upstream, 'listening');
+    onTestFinished(async () => {
+      upstream.closeAllConnections();
+      await new Promise<void>(resolve => upstream.close(() => resolve()));
+    });
+    const address = upstream.address();
+    if (!address || typeof address === 'string') throw new Error('Expected a loopback port');
+    const proxy = await createAnthropicCompatProxy({
+      upstream: `http://127.0.0.1:${address.port}`, transformRequest: [],
+      ...(mode === 'local' ? { maxRequestBodyBytes: 4096 } : {
+        requestSizeController: {
+          format: () => 'responses' as const,
+          control: async () => null,
+        },
+      }),
+    });
     try {
       const account = btoa(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: 'fixture' } }));
       const statuses: number[] = [];
@@ -81,6 +110,7 @@ describe('compactOversizedCompanionSession', () => {
       }).result();
       expect(statuses).toEqual([413]);
       expect(message.stopReason).toBe('error');
+      expect(message.errorMessage).toMatch(expected);
       const history: OverflowSourceMessage[] = [
         { role: 'error', clientId: 'failed', content: { sdkError: message.errorMessage }, createdAt: 200 },
       ];
@@ -236,6 +266,9 @@ describe('compactOversizedCompanionSession', () => {
   it.each([
     '413 {"error":{"type":"request_too_large","message":"Request text exceeds the local 32 MiB request budget after image recovery."}}',
     recoveredBodyTooLarge,
+    'Upstream rejected this request as too large.',
+    'Request body too large',
+    'Payload Too Large',
     'request body too large: >73170665 bytes exceeds proxy limit of 33554432 bytes',
   ])('blocks repeated recovery immediately after a prior rebuild: %s', async sdkError => {
     const history: OverflowSourceMessage[] = [

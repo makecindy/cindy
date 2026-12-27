@@ -105,6 +105,13 @@ describe('pi session tree adapter', () => {
   });
 
   it.each([
+    { spelling: 'the proxy fallback', errorMessage: 'Upstream rejected this request as too large.', requestTooLarge: true },
+    { spelling: 'a JSON error detail', errorMessage: 'Request body too large', requestTooLarge: true },
+    { spelling: 'a gzip 413 detail', errorMessage: 'The upstream request is too large.', requestTooLarge: true },
+    { spelling: 'a request size error', errorMessage: 'request too large', requestTooLarge: true },
+    { spelling: 'a plain response', errorMessage: 'Payload Too Large', requestTooLarge: true },
+    { spelling: 'the post-recovery budget', errorMessage: 'Request text exceeds the local 32 MiB request budget after image recovery.', requestTooLarge: true },
+    { spelling: 'an unrelated upload', errorMessage: 'upload failed: Payload Too Large', requestTooLarge: false },
     { spelling: 'a below-limit proxy message', errorMessage: 'request body too large: 10 bytes exceeds proxy limit of 100 bytes', requestTooLarge: false },
     { spelling: 'the BadRequest.TooLarge error type', errorMessage: '400 {"error":{"message":"Bad Request","type":"BadRequest.TooLarge"}}', requestTooLarge: true },
     { spelling: 'the max-bytes request-body wording', errorMessage: '400 {"error":{"message":"Exceeded limit on max bytes to request body : 16777216"}}', requestTooLarge: true },

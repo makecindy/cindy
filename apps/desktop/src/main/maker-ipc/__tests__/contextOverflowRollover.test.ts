@@ -2748,6 +2748,9 @@ describe('createContextOverflowRollover', () => {
     '413 {"error":{"type":"request_too_large"}}',
     '413 length limit exceeded',
     '413 Upstream rejected this request as too large.',
+    'Upstream rejected this request as too large.',
+    'Request body too large',
+    'Payload Too Large',
     'request body too large: 73166403 bytes exceeds proxy limit of 33554432 bytes',
   ])('keeps the failed request in a cold Pi handoff only for a fresh input after %s', async sdkError => {
     const deps = makeDeps([
@@ -2936,6 +2939,7 @@ describe('createContextOverflowRollover', () => {
   });
 
   it.each([
+    { sdkError: 'upload failed: Payload Too Large' }, { sdkError: '429 Request body too large' },
     { sdkError: '413' }, { sdkError: 'upload failed: HTTP 413 request_too_large' },
     { sdkError: 'HTTP 413 file upload failed' }, { sdkError: '400 invalid_request_error' },
     { sdkError: '429 request_too_large' }, { message: 'HTTP 413 request_too_large' },
@@ -3059,6 +3063,7 @@ describe('createContextOverflowRollover', () => {
 
   it.each([
     'HTTP 413 request_too_large: request body exceeds 33554432 bytes',
+    'Upstream rejected this request as too large.',
     'request body too large: >73166403 bytes exceeds proxy limit of 33554432 bytes',
   ])('excludes a newly queued companion message from handoff when preparing a Pi 413 recovery: %s', async sdkError => {
     const source = [
