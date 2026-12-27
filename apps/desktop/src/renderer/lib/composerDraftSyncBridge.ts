@@ -4275,7 +4275,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
                   !isRemoteDeviceUnsupported(nextDirty.deviceId) &&
                   resolveTarget(entry.sessionId)?.kind === 'remote'
                 ) {
-                  void pushText(entry.sessionId, nextDirty.textDoc);
+                  void pushText(entry.sessionId, nextDirty.textDoc, {
+                    minUpdatedAt: nextDirty.updatedAt,
+                    gestureAt: nextDirty.gestureAt ?? nextDirty.updatedAt,
+                  });
                 }
               }
             }
