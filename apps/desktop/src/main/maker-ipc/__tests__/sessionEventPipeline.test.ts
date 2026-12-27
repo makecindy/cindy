@@ -1062,7 +1062,17 @@ describe('production Session event pipeline', () => {
         sdkError: 'stream_closed',
         reason: 'upstream',
         errorStatus: 529,
-        toolLoop: { kind: 'pingpong', count: 4, detail: 'provider text' },
+        toolLoop: {
+          kind: 'pingpong',
+          count: 4,
+          detail: 'provider text',
+          invalidArgs: {
+            toolName: 'mcp:cindy_helper:call_tool',
+            errorCode: 'INVALID_ARGS',
+            missing: ['args'],
+            hint: 'forged detail',
+          },
+        },
         outputLimit: { outputTokens: 64, reasoningTokens: 65 },
         usageLimit: true,
         usageResetAt: 1_800_000_000_000,
@@ -1076,7 +1086,15 @@ describe('production Session event pipeline', () => {
           sdkError: 'stream_closed',
           reason: 'upstream',
           errorStatus: 529,
-          toolLoop: { kind: 'pingpong', count: 4 },
+          toolLoop: {
+            kind: 'pingpong',
+            count: 4,
+            invalidArgs: {
+              toolName: 'mcp:cindy_helper:call_tool',
+              errorCode: 'INVALID_ARGS',
+              missing: ['args'],
+            },
+          },
           outputLimit: { outputTokens: 64 },
           usageLimit: true,
           usageResetAt: 1_800_000_000_000,
@@ -1702,6 +1720,27 @@ describe('production Session event pipeline', () => {
       await h.dispose();
     },
   );
+
+  it('preserves persisted Pi usage for empty failed Done and accepts authoritative zero compaction', async () => {
+    const h = harness(undefined, 'pi');
+    const { sqlite, db, writes } = captureContextWrites();
+    try {
+      sqlite.prepare('UPDATE sessions SET context_tokens = ?, context_window = ?, context_window_runtime = ?').run(180_000, 1_000_000, 1_000_000);
+      h.emit(event('status', { isRunning: false, status: 'Done', contextTokens: 0, contextWindow: 1_000_000 }, { source: 'pi' }));
+      await Promise.all(writes);
+      expect(effects.fn('recordSessionContextSnapshot')).not.toHaveBeenCalled();
+      expect(sqlite.prepare('SELECT context_tokens FROM sessions').get()).toEqual({ context_tokens: 180_000 });
+      h.emit(event('status', { isRunning: false, status: 'Done', contextTokens: 0, contextWindow: 1_000_000,
+        contextSnapshotAuthoritative: true }, { source: 'pi', turnScope: 'background' }));
+      await Promise.all(writes);
+      expect(sqlite.prepare('SELECT context_tokens FROM sessions').get()).toEqual({ context_tokens: 0 });
+    } finally {
+      await Promise.all(writes);
+      clearCurrentDbClient(db);
+      sqlite.close();
+      await h.dispose();
+    }
+  });
 
   it('retains the persisted Claude context when a resumed turn stops before usage', async () => {
     const h = harness(undefined, 'claude-code');

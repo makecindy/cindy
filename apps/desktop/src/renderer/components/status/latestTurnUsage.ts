@@ -26,7 +26,7 @@ export interface LatestTurnUsageSummary {
   details: TurnUsageDetails;
 }
 
-function formatTurnUsagePercent(value: number | null): string | null {
+export function formatTurnUsagePercent(value: number | null): string | null {
   if (value === null || !Number.isFinite(value)) return null;
   const percent = Math.min(100, Math.max(0, value * 100));
   if (Math.abs(percent - Math.round(percent)) < 0.05) return `${Math.round(percent)}%`;
