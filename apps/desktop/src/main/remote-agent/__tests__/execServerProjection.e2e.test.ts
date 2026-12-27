@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -371,4 +372,109 @@ describe.skipIf(!fs.existsSync(CODEX) || process.platform === 'win32')('exec-ser
       fs.rmSync(root, { recursive: true, force: true });
     }
   }, 30_000);
+});
+
+describe.skipIf(!fs.existsSync(CODEX))('native exec-server request methods', () => {
+  interface Reply { id?: number; method?: string; params?: { chunk?: string }; result?: Record<string, unknown>; error?: { code: number } }
+
+  async function connect(mode?: 'normal' | 'plan' | 'readonly') {
+    const { RemoteExecutor } = await import('../executor/executor');
+    const { ExecutorGate } = await import('../executor/gate');
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-exec-methods-')));
+    const workspace = new ExecutorWorkspace({ workingDir: root });
+    const asked: ExecutorAction[] = [];
+    const executor = new RemoteExecutor({
+      workspace, gate: new ExecutorGate(workspace, mode), rgPath: 'unused',
+      confirm: async (request) => { asked.push(request as unknown as ExecutorAction); return false; },
+    });
+    const messages: Reply[] = [];
+    const closed: string[] = [];
+    let parts = '';
+    const relay = new ExecServerRelay({
+      codexPath: CODEX, cwd: root, workspace,
+      authorize: (action) => mode ? executor.check(action) : { ok: true },
+      confirm: (...args) => executor.confirm(...args),
+      env: { ...process.env, HOME: root, CODEX_HOME: root },
+      push: async (frames) => {
+        for (const frame of frames) {
+          if (frame.kind === 'close') closed.push(frame.connId);
+          if (frame.kind !== 'message') continue;
+          parts += frame.data;
+          if (!frame.more) { messages.push(JSON.parse(parts) as Reply); parts = ''; }
+        }
+      },
+    });
+    const send = (message: unknown) => relay.handle({ t: 'ws', connId: 'c1', kind: 'message', data: JSON.stringify(message) });
+    let nextId = 1;
+    const call = async (method: string, params: unknown) => {
+      const id = nextId++;
+      send({ id, method, params });
+      await expect.poll(() => messages.find((item) => item.id === id), { timeout: 5000 }).toBeDefined();
+      return messages.find((item) => item.id === id)!;
+    };
+    relay.handle({ t: 'ws', connId: 'c1', kind: 'open', path: '/ws/exec-server' });
+    expect((await call('initialize', { clientName: 'cindy-test', clientVersion: '1' })).error).toBeUndefined();
+    send({ method: 'initialized', params: {} });
+    const close = async () => {
+      relay.close();
+      await executor.close();
+      await fsp.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    };
+    return { root, messages, closed, asked, call, close };
+  }
+
+  it.each(['normal', 'plan', 'readonly'] as const)('answers an unlisted method and continues with known ones in %s mode', async (mode) => {
+    let visits = 0;
+    const server = createServer((_request, response) => { visits += 1; response.end('fixture'); });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as { port: number };
+    const { root, messages, closed, asked, call, close } = await connect(mode);
+    try {
+      const url = `http://127.0.0.1:${port}/`;
+      expect((await call('http/request', { method: 'GET', url, requestId: 'r1' })).error?.code).toBe(-32601);
+      expect(visits).toBe(0);
+      expect(asked).toEqual([]);
+
+      fs.writeFileSync(path.join(root, 'hello.txt'), 'hello');
+      const uri = pathToFileURL(path.join(root, 'hello.txt')).href;
+      const encoded = Buffer.from('hello').toString('base64');
+      expect((await call('fs/readFile', { path: uri, sandbox: null })).result).toEqual({ dataBase64: encoded });
+      expect((await call('fs/open', { handleId: 'h1', path: uri, sandbox: null })).error).toBeUndefined();
+      expect((await call('fs/readBlock', { handleId: 'h1', offset: 0, len: 16 })).result).toMatchObject({ chunk: encoded });
+      expect((await call('fs/close', { handleId: 'h1' })).error).toBeUndefined();
+      expect((await call('environment/info', null)).error).toBeUndefined();
+
+      if (mode !== 'readonly' && process.platform !== 'win32') {
+        const started = await call('process/start', {
+          processId: 'p1', argv: ['/bin/sh', '-c', 'cat'], cwd: pathToFileURL(root).href, env: {}, tty: false, pipeStdin: true,
+        });
+        expect(started.error).toBeUndefined();
+        expect((await call('process/write', { processId: 'p1', chunk: encoded, writeId: 'w1' })).result).toEqual({ status: 'accepted' });
+        await expect.poll(() => messages.filter((item) => item.method === 'process/output')
+          .map((item) => Buffer.from(item.params?.chunk ?? '', 'base64').toString()).join(''), { timeout: 5000 }).toBe('hello');
+        expect((await call('process/read', { processId: 'p1' })).error).toBeUndefined();
+        expect((await call('process/terminate', { processId: 'p1' })).error).toBeUndefined();
+        await expect.poll(() => messages.some((item) => item.method === 'process/closed'), { timeout: 5000 }).toBe(true);
+      }
+      expect(closed).toEqual([]);
+      expect(asked).toEqual([]);
+    } finally {
+      await close();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('knows every forwarded method', async () => {
+    const { FORWARDED_REQUEST_METHODS } = await import('../controller/execServerRelay');
+    const { closed, call, close } = await connect();
+    try {
+      const unknown: string[] = [];
+      for (const method of FORWARDED_REQUEST_METHODS) {
+        if (method !== 'initialize' && (await call(method, {})).error?.code === -32601) unknown.push(method);
+      }
+      expect(unknown).toEqual([]);
+      expect(closed).toEqual([]);
+    } finally { await close(); }
+  });
 });

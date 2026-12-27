@@ -163,6 +163,36 @@ const TRACKED_READ_METHODS = new Set([
   'fs/listDirectory',
 ]);
 
+export const FORWARDED_REQUEST_METHODS: ReadonlySet<string> = new Set([
+  'initialize',
+  'environment/info',
+  'environment/status',
+  'environmentConfig/read',
+  'capabilityRoots/discoverV1',
+  'capabilities/discoverV2',
+  'process/start',
+  'process/read',
+  'process/write',
+  'process/signal',
+  'process/terminate',
+  'fs/readFile',
+  'fs/open',
+  'fs/readBlock',
+  'fs/writeBlock',
+  'fs/close',
+  'fs/writeFile',
+  'fs/createDirectory',
+  'fs/getMetadata',
+  'fs/getMetadataBatch',
+  'fs/watchMissing',
+  'fs/canonicalize',
+  'fs/readDirectory',
+  'fs/walk',
+  'fs/remove',
+  'fs/copy',
+]);
+const MAX_LOGGED_UNSUPPORTED_METHODS = 16;
+
 export function execServerActions(method: string, params: unknown, cwd: string): ExecutorAction[] {
   const record = params && typeof params === 'object' ? params as Record<string, unknown> : {};
   if (method === 'process/start') {
@@ -468,6 +498,7 @@ export class ExecServerRelay {
   private flushing: Promise<void> | null = null;
   private maxPushTiming?: ReturnType<PushTiming['snapshot']>;
   private closed = false;
+  private readonly unsupportedMethods = new Set<string>();
   private readonly counts = { requests: 0, rejected: 0, pushes: 0, pushTotalMs: 0, pushMaxMs: 0, slowPushes: 0 };
 
   constructor(private readonly deps: ExecServerRelayDeps) {}
@@ -623,6 +654,10 @@ export class ExecServerRelay {
     if (message && typeof message.method === 'string' && message.id !== undefined) {
       this.counts.requests += 1;
       const key = JSON.stringify(message.id);
+      if (!FORWARDED_REQUEST_METHODS.has(message.method)) {
+        this.rejectUnsupportedMethod(connId, message.id, message.method);
+        return;
+      }
       const overlay = managedSkillOverlayRequest(message.method, message.params, this.deps.managedSkillOverlays?.() ?? []);
       if (overlay) connection.overlays.set(key, overlay);
       try {
@@ -809,6 +844,18 @@ export class ExecServerRelay {
         this.releaseReadMethod(connection, read.method);
       }
     };
+  }
+
+  private rejectUnsupportedMethod(connId: string, id: unknown, method: string): void {
+    this.counts.rejected += 1;
+    const name = /^[\w/-]{1,64}$/.test(method) ? method : 'invalid';
+    if (!this.unsupportedMethods.has(name) && this.unsupportedMethods.size < MAX_LOGGED_UNSUPPORTED_METHODS) {
+      this.unsupportedMethods.add(name);
+      this.deps.log?.warn('remote agent: exec-server request method not supported', { method: name });
+    }
+    this.sendMessage(connId, JSON.stringify({
+      id, error: { code: -32601, message: 'This request is not supported on the executing computer.' },
+    }));
   }
 
   private rejectInvalidPath(connId: string, id: unknown, message: string): void {
