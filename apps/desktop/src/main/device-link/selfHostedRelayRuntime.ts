@@ -77,6 +77,12 @@ import {
 import { deviceName } from './deviceName.js';
 import { readAccountPreference, updateAccountPreference } from './relayAccountPreferences.js';
 import {
+  finishRelayOfferRead,
+  handleRelayOfferFailure,
+  RelayOperationExpired,
+  rethrowExpiredRelayOperation,
+} from './relayAccountPreferencesCore.js';
+import {
   broadcast,
   getDeviceLinkConnectionIssue,
   getDeviceLinkPeerLinks,
@@ -251,8 +257,6 @@ let answeredAccountRequests = new Set<string>();
 let accountRequestsReading = false;
 let accountRequestsAgain = false;
 const autoDeciding = new Set<string>();
-
-class RelayOperationExpired extends Error {}
 
 function captureOwner(): () => void {
   const scope = activeOwnerScopeKey();
@@ -1530,12 +1534,10 @@ function scheduleOfferSync(): void {
       publishedOffer = key;
       if (offer) void answerAccountJoinRequests();
     })
-    .catch((error) => {
-      if (error instanceof RelayOperationExpired) return;
-      try { assertOwner(); } catch { return; }
+    .catch((error) => handleRelayOfferFailure(error, assertOwner, () => {
       offerSyncFailedAt = Date.now();
       log.warn('could not publish this computer\'s relay to the account');
-    })
+    }))
     .finally(() => {
       offerSyncing = false;
       if (offerSyncAgain) {
@@ -1665,7 +1667,7 @@ async function requestAccountInvite(
           else invite = found;
         }
       } catch (error) {
-        if (error instanceof RelayOperationExpired) throw error;
+        rethrowExpiredRelayOperation(error);
       }
     }
   } finally {
@@ -1700,7 +1702,7 @@ async function refreshAccountRelays(force: boolean): Promise<void> {
     } catch (error) {
       if (!(error instanceof RelayOperationExpired)) log.info('account relay list unavailable');
     } finally {
-      if (accountOffersReading === run) accountOffersReading = null;
+      accountOffersReading = finishRelayOfferRead(accountOffersReading, run);
     }
   })();
   accountOffersReading = run;
