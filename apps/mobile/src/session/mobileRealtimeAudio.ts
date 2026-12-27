@@ -16,6 +16,7 @@ export type MobileRealtimeAudioChunk = {
 };
 
 type NativeAudioChunkEvent = {
+  startCueInputPortTypes?: string[];
   resumedAfterInterruption?: boolean;
   interruptionReason?: number;
   captureId?: string;
@@ -260,7 +261,7 @@ async function startCustomNativeRealtimeAudio(
     finishStartCueRouteWait?.(allowed);
   };
   const readStartCueRoute = (input: Awaited<ReturnType<NativeRealtimeAudioModule['start']>>): void => {
-    if (!enableStartCue) return;
+    if (!enableStartCue || startCueRouteAllowed !== undefined) return;
     let allowed = false;
     tryMobileVoiceDiagnostics(() => {
       const ports = input?.inputPortTypes;
@@ -288,6 +289,9 @@ async function startCustomNativeRealtimeAudio(
   const deliver = (event: NativeAudioChunkEvent, drained = false): void => {
     if (event.captureId !== undefined && event.captureId !== activeCaptureId) return;
     if (event.chunkIndex <= lastChunkIndex) return;
+    if (enableStartCue && !drained && !currentCaptureDeliveredChunk && Array.isArray(event.startCueInputPortTypes)) {
+      settleStartCueRoute(event.startCueInputPortTypes.some(port => START_CUE_INPUT_PORT_TYPES.has(port)));
+    }
     currentCaptureDeliveredChunk = true;
     clearFirstChunkTimer();
     const captureId = activeCaptureId;

@@ -17232,6 +17232,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const sharedClaude = targetAgentKind === 'claude-code' && !dbRow.remoteHostId
         && isProviderShareAgentDeviceId(dbRow.agentDeviceId);
       if (sharedClaude || params.channelGuestInput === true || params.silent === true || params.expiresAtMs !== undefined || deferredRouteUntilIdle || sharedReconnectTarget || params.files?.length || params.contextFiles?.length || params.forceQueue || params.requireQueuePersistence || verifiedOwnerRequestText(params.autoReviewUserText) !== undefined || verifiedTaskReceipt || explicitClientId?.startsWith('bot-dm:') || explicitClientId?.startsWith(BOT_GROUP_CLIENT_ID_PREFIX) || explicitClientId?.startsWith('bot-authorization-resume:') || inputCoordinator.shouldQueueNewTurn(targetSessionId) || agentSwitchPending.get(targetSessionId) || handoffProvisioningHolder?.isBlocked(targetSessionId)) {
+        if (params.delivery === 'steer' && !steerFallbackReason
+          && (deferredRouteUntilIdle || sharedReconnectTarget || inputCoordinator.shouldQueueNewTurn(targetSessionId)
+            || agentSwitchPending.get(targetSessionId) || handoffProvisioningHolder?.isBlocked(targetSessionId))) {
+          steerFallbackReason = 'INPUT_BOUNDARY_BUSY';
+        }
         lockStage = 'enqueue-queued-message';
         const qClientId = explicitClientId ?? createId();
         const durableDelivery = qClientId.startsWith('schedule-delivery:')
@@ -24014,7 +24019,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           message: `queue restore incomplete for ${sessionId}`,
         };
       }
-      return { ok: true, messages: inputCoordinator.getQueueInspection(sessionId) };
+      const scope = captureDataOwnerBroadcastScope();
+      const queueStall = await readVisibleSessionQueueBlock(
+        () => isDataOwnerBroadcastScopeCurrent(scope) ? inputCoordinator.getQueueStall(sessionId) : undefined,
+        () => getSessionRowSnapshotStrict(sessionId),
+      );
+      if (!isDataOwnerBroadcastScopeCurrent(scope)) {
+        return { ok: false, errorCode: 'HOST_NOT_READY', message: 'Session owner changed' };
+      }
+      return { ok: true, messages: inputCoordinator.getQueueInspection(sessionId), ...(queueStall && { queueStall }) };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       return {
@@ -28845,7 +28858,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await assertRemoteInputControlBoundary(sid, remote, opts);
       const cid = requireClientId(clientId);
       const durable = !!opts && typeof opts === 'object' && (opts as { durableDelivery?: unknown }).durableDelivery === true;
-      if (!remote) {
+      const canClearFailedLocalChoice = !remote || readDeviceLinkModelSelectionOrigin() === 'owner';
+      if (canClearFailedLocalChoice) {
         await inputCoordinator.ensureQueueRestored(sid);
         await agentSwitchPending.restore?.(sid);
         if (!owner || owner !== getCurrentDbClientSnapshot()) {
@@ -28858,7 +28872,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           && inputCoordinator.hasKnownClientId(sid, cid)))) {
         return { ...before, inputDeliveryCancelled: false };
       }
-      const clearFailedLocalChoice = !remote
+      const clearFailedLocalChoice = canClearFailedLocalChoice
         ? prepareFailedLocalModelChoiceWithdrawal(agentSwitchPending, sid, cid, before)
         : undefined;
       const cancellation = durable ? saveCancelledInputDelivery(sid, cid) : undefined;
