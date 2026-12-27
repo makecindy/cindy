@@ -158,7 +158,6 @@ printf 'INSTALL_LOG sha256 ok\n'
 rm -rf "$TMP/extract"
 mkdir -p "$TMP/extract"
 tar xzf "$TMP/pi.tgz" -C "$TMP/extract" || { printf 'ERROR extract failed\n'; rm -rf "$TMP"; exit 7; }
-# 在换位前检查新版，保留进程退出码，避免管道掩盖启动失败。
 CANDIDATE="$TMP/extract/pi/pi"
 if ! chmod +x "$CANDIDATE" || ! V="$("$CANDIDATE" --version 2>/dev/null)"; then
   printf 'ERROR pi startup failed\n'; rm -rf "$TMP"; exit 7
