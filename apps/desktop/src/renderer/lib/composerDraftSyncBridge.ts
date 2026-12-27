@@ -4031,9 +4031,12 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         updatedAt,
       }, localOwner);
       if (!isRequestOwnerCurrent(ownerAtStart, generation, localOwner, target) || inFlightTextByKey.get(key) !== edit) return;
+      const currentDirty = target.kind === 'remote' ? dirtyRemoteTextByKey.get(key) : undefined;
       if (
         target.kind === 'remote' &&
         isClearEpochCurrent(key, clearEpochAtStart) &&
+        currentDirty &&
+        matchesDraftText(currentDirty, edit) &&
         edit.baseRevision !== undefined &&
         baseRevision !== undefined &&
         res &&
@@ -4046,13 +4049,13 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         !isRemoteDeviceUnsupported(target.deviceId)
       ) {
         lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, res.revision));
-        baseRevision = lastRevisionByKey.get(revKey);
+        baseRevision = res.revision;
         res = await invokeMutate(target, {
           op: 'setText',
           sessionKey: target.sessionKey,
           text: plain,
           richDoc: textDoc ? (textDoc as Record<string, unknown>) : null,
-          ...(baseRevision !== undefined ? { baseRevision } : {}),
+          baseRevision,
           updatedAt,
         }, localOwner);
         if (!isRequestOwnerCurrent(ownerAtStart, generation, localOwner, target) || inFlightTextByKey.get(key) !== edit) return;

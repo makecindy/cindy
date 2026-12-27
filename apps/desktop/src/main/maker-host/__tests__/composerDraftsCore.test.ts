@@ -1856,6 +1856,71 @@ describe('composerDraftsCore', () => {
     },
   );
 
+  it('includes accepted client updatedAt in no-attachment text deletion watermark across Host restart', async () => {
+    const sessionKey = 'clock-skew-empty-delete';
+    const local = { caller: 'local' } as const;
+    const store = makeStore();
+
+    clock = 1000;
+    const created = await store.mutate(
+      { op: 'setText', sessionKey, text: 'skewed body', updatedAt: 4990 },
+      local,
+    );
+    expect(created.applied).toBe(true);
+
+    const deleted = await store.mutate(
+      { op: 'setText', sessionKey, text: '', baseRevision: created.revision, updatedAt: 5000 },
+      local,
+    );
+    expect(deleted.applied).toBe(true);
+    expect(deleted.draft).toBeNull();
+    expect(deleted.clearedAt).toBe(5000);
+    expect(events.at(-1)).toMatchObject({
+      sessionKey,
+      op: 'setText',
+      draft: null,
+      revision: deleted.revision,
+      updatedAt: 5000,
+      clearedAt: 5000,
+    });
+    expect((await store.list()).clearedBySessionKey?.[sessionKey]).toBe(5000);
+    expect((await store.get(sessionKey)).clearedAt).toBe(5000);
+
+    const restarted = makeStore();
+    expect((await restarted.list()).clearedBySessionKey?.[sessionKey]).toBe(5000);
+    expect((await restarted.get(sessionKey)).clearedAt).toBe(5000);
+
+    const earlierReplay = await restarted.mutate(
+      { op: 'setText', sessionKey, baseRevision: 0, text: 'earlier skewed replay', updatedAt: 4990 },
+      local,
+    );
+    expect(earlierReplay.applied).toBe(false);
+    expect(earlierReplay.draft).toBeNull();
+    expect(earlierReplay.clearedAt).toBe(5000);
+
+    const equalReplay = await restarted.mutate(
+      { op: 'setText', sessionKey, baseRevision: 0, text: 'same-ms skewed replay', updatedAt: 5000 },
+      local,
+    );
+    expect(equalReplay.applied).toBe(false);
+    expect(equalReplay.draft).toBeNull();
+    expect(equalReplay.clearedAt).toBe(5000);
+
+    const imported = await restarted.mutate(
+      { op: 'importLegacy', entries: [{ sessionKey, text: 'legacy replay', updatedAt: 4990 }] },
+      local,
+    );
+    expect(imported.applied).toBe(false);
+    expect((await restarted.get(sessionKey)).draft).toBeNull();
+
+    const newerRecovery = await restarted.mutate(
+      { op: 'setText', sessionKey, baseRevision: 0, text: 'newer skewed recovery', updatedAt: 5001 },
+      local,
+    );
+    expect(newerRecovery.applied).toBe(true);
+    expect(newerRecovery.draft?.text).toBe('newer skewed recovery');
+  });
+
   it('keeps attachment timestamps separate from text conflict ordering while still protecting attachments from older clears', async () => {
     const store = makeStore({
       materializeAttachment: async ({ attachment }) => ({

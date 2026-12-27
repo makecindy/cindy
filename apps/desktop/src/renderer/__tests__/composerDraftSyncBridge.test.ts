@@ -12782,4 +12782,141 @@ describe('composerDraftSyncBridge', () => {
       }
     },
   );
+
+  it.each([
+    'newer-peer-push',
+    'older-peer-push',
+    'no-concurrent-push',
+  ] as const)(
+    'anchors tombstone setText retry on the rejected revision instead of concurrent peer pushes: %s',
+    async (mode) => {
+      setDataOwnerGeneration(ownerId, 1);
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const deviceId = 'mac-mini';
+      const sessionKey = `tombstone-retry-anchor-${mode}`;
+      const key = ownerPrefix + sessionKey;
+      const baseNow = Date.now();
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(baseNow);
+      try {
+        expect(writePersistedRemoteComposerDraft(key, {
+          v: 1,
+          deviceId,
+          sessionKey,
+          revision: 0,
+          updatedAt: baseNow - 2_000,
+          text: plainTextToComposerDocument('recovered offline text'),
+          dirtyText: true,
+        })).toBe(true);
+
+        const clearRevision = 2;
+        const clearedAt = baseNow - 5_000;
+        let remoteDraft: ComposerDraftRecord | null = null;
+        let remoteRevision = clearRevision;
+        const setTextCalls: Array<Extract<ComposerDraftMutation, { op: 'setText' }>> = [];
+        let releaseFirstRejection!: () => void;
+        let firstCallSeen!: () => void;
+        const firstCallPromise = new Promise<void>((resolve) => {
+          firstCallSeen = resolve;
+        });
+        const firstGate = new Promise<void>((resolve) => {
+          releaseFirstRejection = resolve;
+        });
+
+        remoteInvoke.mockImplementation(async (_device: string, channel: string, args: unknown[]) => {
+          if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+            return { sessionKey, draft: remoteDraft, revision: remoteRevision, ...(remoteDraft ? {} : { clearedAt }) };
+          }
+          if (channel !== COMPOSER_DRAFT_MUTATE_CHANNEL) {
+            return { applied: false, draft: remoteDraft, revision: remoteRevision };
+          }
+          const mutation = args[0] as ComposerDraftMutation;
+          if (mutation.op !== 'setText') {
+            return { applied: false, draft: remoteDraft, revision: remoteRevision };
+          }
+          setTextCalls.push(mutation);
+          if (setTextCalls.length === 1) {
+            firstCallSeen();
+            await firstGate;
+            return { applied: false, draft: null, revision: clearRevision, clearedAt };
+          }
+          if (remoteDraft) {
+            const stale =
+              mutation.baseRevision !== undefined &&
+              mutation.baseRevision < remoteDraft.revision &&
+              (mutation.updatedAt ?? 0) < remoteDraft.updatedAt;
+            if (stale) {
+              return { applied: false, draft: remoteDraft, revision: remoteDraft.revision };
+            }
+          }
+          remoteRevision += 1;
+          remoteDraft = {
+            sessionKey,
+            text: mutation.text,
+            ...(mutation.richDoc ? { richDoc: mutation.richDoc, richDocText: mutation.text } : {}),
+            attachments: [],
+            revision: remoteRevision,
+            updatedAt: Math.max(baseNow, mutation.updatedAt ?? baseNow),
+          };
+          return { applied: true, draft: remoteDraft, revision: remoteRevision };
+        });
+
+        const bridge = createBridge({
+          resolveRemoteSessionDeviceId: (sid) => (sid === sessionKey ? deviceId : null),
+        });
+        await bridge.hydrateOwner(ownerId, ownerPrefix);
+
+        const syncPromise = bridge.syncRemoteDraft(deviceId, sessionKey);
+        await firstCallPromise;
+
+        if (mode !== 'no-concurrent-push') {
+          const peerText = mode === 'newer-peer-push' ? 'peer newer draft' : 'peer older draft';
+          const peerUpdatedAt = mode === 'newer-peer-push' ? baseNow - 1_000 : baseNow - 3_000;
+          remoteRevision = 3;
+          remoteDraft = {
+            sessionKey,
+            text: peerText,
+            richDoc: plainTextToComposerDocument(peerText) as Record<string, unknown>,
+            richDocText: peerText,
+            attachments: [],
+            revision: remoteRevision,
+            updatedAt: peerUpdatedAt,
+            sourceDeviceId: 'peer-device',
+          };
+          remotePushCb?.({
+            deviceId,
+            channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+            payload: {
+              sessionKey,
+              op: 'setText',
+              draft: remoteDraft,
+              revision: remoteRevision,
+              updatedAt: peerUpdatedAt,
+              sourceDeviceId: 'peer-device',
+            },
+          });
+        }
+
+        releaseFirstRejection();
+        await syncPromise;
+
+        expect(setTextCalls).toHaveLength(2);
+        expect(setTextCalls[0]).toMatchObject({ op: 'setText', baseRevision: 0, text: 'recovered offline text' });
+        expect(setTextCalls[1]).toMatchObject({
+          op: 'setText',
+          baseRevision: clearRevision,
+          text: 'recovered offline text',
+        });
+
+        if (mode === 'newer-peer-push') {
+          expect(remoteDraft?.text).toBe('peer newer draft');
+          expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('peer newer draft');
+        } else {
+          expect(remoteDraft?.text).toBe('recovered offline text');
+          expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('recovered offline text');
+        }
+      } finally {
+        nowSpy.mockRestore();
+      }
+    },
+  );
 });

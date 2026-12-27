@@ -1143,14 +1143,15 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           }
           const revision = state.nextRevision++;
           delete state.drafts[sessionKey];
-          state.clearedAt[sessionKey] = Math.max(currentNow, (existingClearedAt ?? 0) + 1);
+          const deletionTimestamp = Math.max(currentNow, opUpdatedAt, (existingClearedAt ?? 0) + 1);
+          state.clearedAt[sessionKey] = deletionTimestamp;
           delete state.clearedRevision[sessionKey];
-          state.clearedTextCursor[sessionKey] = { revision, updatedAt: state.clearedAt[sessionKey] };
+          state.clearedTextCursor[sessionKey] = { revision, updatedAt: deletionTimestamp };
           recordWriteCursor(
             lastTextWriteByScopeSession,
             scopeSessionKey,
             revision,
-            state.clearedAt[sessionKey],
+            deletionTimestamp,
             sourceKey,
             parsed.updatedAt,
           );
@@ -1158,7 +1159,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
             lastAnyWriteByScopeSession,
             scopeSessionKey,
             revision,
-            state.clearedAt[sessionKey],
+            deletionTimestamp,
             sourceKey,
             parsed.updatedAt,
           );
@@ -1170,15 +1171,15 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
             op: 'setText',
             draft: null,
             revision,
-            updatedAt: state.clearedAt[sessionKey],
-            clearedAt: state.clearedAt[sessionKey],
+            updatedAt: deletionTimestamp,
+            clearedAt: deletionTimestamp,
             ...(effectiveSourceDeviceId ? { sourceDeviceId: effectiveSourceDeviceId } : {}),
           };
           return {
             applied: true,
             draft: null,
             revision,
-            clearedAt: state.clearedAt[sessionKey],
+            clearedAt: deletionTimestamp,
           };
         }
 
