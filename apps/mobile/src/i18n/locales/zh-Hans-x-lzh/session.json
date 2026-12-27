@@ -814,6 +814,8 @@
     "codexUnrecoverableToolCall": "模型所返之工具调用无可恢复。续行前宜核已有之结果，勿重复执行先前已交付之工具调用。",
     "worktreeReservationConflict": "另有文件或目录，故未能检出，内容皆已保全。惟此任务之预留工作区尚未检出，方可于执行之电脑察看隐藏项，保留 .git，仅移出确属多余者，再试之。",
     "unexecutedToolMarkup": "模型以文字述工具之调用，未能核其执行结果，此轮未竟。",
+    "codexCompactionNotConverging": "Codex 屡压上下文，所报占用未显减，故自止此轮。其因未明。欲续，先察待发之信，只读核验外事之进度。未明勿重提。",
+    "codexCompactionNotConvergingModelSwitch": "Codex 屡压上下文而止此轮。中途曾易模型，可酌情易回原模型。欲续，先察待发之信，只读核验外事之进度。未明勿重提。",
     "codexReconnectStalled": "模型断连，两分钟未复。",
     "reconnectAutoResumeDisabled": "自动续行未启。",
     "reconnectAutoResumeExhausted": "自动续行已达重试之限。",

@@ -820,6 +820,8 @@
     "codexUnrecoverableToolCall": "Le modèle a renvoyé un appel d’outil irrécupérable. Vérifiez les résultats existants avant de poursuivre et ne réexécutez pas les appels d’outil déjà transmis.",
     "worktreeReservationConflict": "Des fichiers ou dossiers supplémentaires ont bloqué l’extraction. Tout a été conservé. Si cet espace de travail attend toujours l’extraction, vérifiez aussi les éléments masqués sur l’ordinateur qui exécute la tâche. Laissez .git en place, déplacez uniquement les ajouts confirmés hors du dossier et réessayez.",
     "unexecutedToolMarkup": "Le modèle a écrit un appel d’outil sous forme de texte. L’exécution n’a pas pu être confirmée ; ce tour n’est donc pas terminé.",
+    "codexCompactionNotConverging": "Codex a arrêté ce tour après plusieurs compactages sans baisse suffisante de la taille de contexte signalée. La cause reste inconnue. Avant de continuer, vérifiez les messages en attente et consultez l’état des actions externes en lecture seule. En cas de doute, ne les relancez pas.",
+    "codexCompactionNotConvergingModelSwitch": "Codex a arrêté ce tour après plusieurs compactages du contexte. Le modèle a changé en cours de tâche. Vous pouvez revenir au modèle initial. Avant de continuer, vérifiez les messages en attente et consultez l’état des actions externes en lecture seule. En cas de doute, ne les relancez pas.",
     "codexReconnectStalled": "La connexion au modèle n’a pas été rétablie en 2 minutes.",
     "reconnectAutoResumeDisabled": "La reprise automatique est désactivée.",
     "reconnectAutoResumeExhausted": "Le nombre maximal de tentatives de reprise automatique a été atteint.",
