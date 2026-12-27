@@ -169,22 +169,32 @@ export function createChromiumProxyHelper(options: ChromiumProxyHelperOptions): 
     if (worker === target) worker = null;
     const active = stopping.get(target);
     if (active) return active;
+    let teardownError: { phase: string; code: string } | undefined;
+    const noteTeardownError = (phase: string, error: unknown): void => {
+      if (teardownError) return;
+      teardownError = { phase, code: controlledErrorCode(error) };
+      logger.warn('Chromium proxy helper teardown error', teardownError);
+    };
     try {
       target.transport.close();
-    } catch {
+    } catch (error) {
+      noteTeardownError('transport-close', error);
     }
     const terminate = setTimeout(() => {
-      try { target.child.kill('SIGTERM'); } catch {}
+      try { target.child.kill('SIGTERM'); } catch (error) { noteTeardownError('kill-sigterm', error); }
     }, 500);
     const kill = setTimeout(() => {
-      try { target.child.kill('SIGKILL'); } catch {}
+      try { target.child.kill('SIGKILL'); } catch (error) { noteTeardownError('kill-sigkill', error); }
     }, 1500);
     terminate.unref?.();
     kill.unref?.();
     let deadline: NodeJS.Timeout | undefined;
     const stopped = Promise.race([target.exited, new Promise<void>(resolve => {
       deadline = setTimeout(() => {
-        logger.warn('Chromium proxy helper did not exit before the shutdown deadline');
+        logger.warn(
+          'Chromium proxy helper did not exit before the shutdown deadline',
+          teardownError ? { phase: teardownError.phase, code: teardownError.code } : undefined,
+        );
         resolve();
       }, STOP_TIMEOUT_MS);
       deadline.unref?.();
@@ -192,8 +202,8 @@ export function createChromiumProxyHelper(options: ChromiumProxyHelperOptions): 
       clearTimeout(terminate);
       clearTimeout(kill);
       clearTimeout(deadline);
-      try { target.transport.unref(); } catch {}
-      try { target.child.unref?.(); } catch {}
+      try { target.transport.unref(); } catch (error) { noteTeardownError('transport-unref', error); }
+      try { target.child.unref?.(); } catch (error) { noteTeardownError('child-unref', error); }
       stopping.delete(target);
     });
     stopping.set(target, stopped);
@@ -293,8 +303,9 @@ export function createChromiumProxyHelper(options: ChromiumProxyHelperOptions): 
       resolveExited();
       gone();
     });
-    child.on('error', () => {
+    child.on('error', (error) => {
       if (child.pid == null) resolveExited();
+      if (!closed) warnOnce('the helper exited', { phase: 'child-error', code: controlledErrorCode(error) });
       gone();
     });
     transport.listen((line) => {

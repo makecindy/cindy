@@ -860,3 +860,68 @@ test('Windows IPC write exceptions preserve throttled sanitized diagnostics with
   spawned[1].exit(0);
   await helper.close();
 });
+
+test('Windows teardown logs a single throttled sanitized diagnostic when disconnect or kill throws', async () => {
+  const warnings = [];
+  const { spawned, spawnImpl } = win32StandIn({
+    ignoreDisconnect: true,
+    onDisconnect() {
+      throw Object.assign(new Error('disconnect secret https://user:pw@proxy.internal/x'), { code: 'EPIPE' });
+    },
+    onKill(child, signal) {
+      if (signal === 'SIGTERM') {
+        throw Object.assign(new Error('sigterm secret token'), { code: 'EPERM' });
+      }
+      if (signal === 'SIGKILL') child.exit(0);
+      return true;
+    },
+  });
+  const helper = createChromiumProxyHelper({
+    profileDir, platform: 'win32', spawnImpl,
+    assets: () => ({ binary: 'electron', script: 'worker.cjs' }),
+    logger: { warn(message, context) { warnings.push({ message, context }); } },
+  });
+
+  const warm = helper.warmUp();
+  spawned[0].ready();
+  await warm;
+
+  const closing = track(helper.close());
+  mock.timers.tick(1500);
+  await settle();
+  assert.equal(closing.settled, true);
+  assert.ifError(closing.error);
+  assert.equal(warnings.length, 1, 'multiple teardown throws must stay throttled to one warning');
+  assert.deepEqual(warnings[0].context, { phase: 'transport-close', code: 'EPIPE' });
+  assert.doesNotMatch(JSON.stringify(warnings[0]), /secret|proxy\.internal/);
+
+  const timeoutWarnings = [];
+  const timeoutRig = win32StandIn({
+    ignoreDisconnect: true,
+    onKill(_child, signal) {
+      if (signal === 'SIGTERM') {
+        throw Object.assign(new Error('sigterm secret detail'), { code: 'EPERM' });
+      }
+      return true;
+    },
+  });
+  const timeoutHelper = createChromiumProxyHelper({
+    profileDir, platform: 'win32', spawnImpl: timeoutRig.spawnImpl,
+    assets: () => ({ binary: 'electron', script: 'worker.cjs' }),
+    logger: { warn(message, context) { timeoutWarnings.push({ message, context }); } },
+  });
+
+  const warm2 = timeoutHelper.warmUp();
+  timeoutRig.spawned[0].ready();
+  await warm2;
+
+  const closingTimeout = track(timeoutHelper.close());
+  mock.timers.tick(STOP_TIMEOUT_MS);
+  await settle();
+  assert.equal(closingTimeout.settled, true);
+  assert.ifError(closingTimeout.error);
+  assert.equal(timeoutWarnings.length, 2);
+  assert.deepEqual(timeoutWarnings[0].context, { phase: 'kill-sigterm', code: 'EPERM' });
+  assert.deepEqual(timeoutWarnings[1].context, { phase: 'kill-sigterm', code: 'EPERM' });
+  assert.doesNotMatch(JSON.stringify(timeoutWarnings), /secret/);
+});
