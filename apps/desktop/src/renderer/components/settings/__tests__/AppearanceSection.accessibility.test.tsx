@@ -114,6 +114,19 @@ vi.mock('../FontFamilyPicker', () => ({ FontFamilyPicker: () => null, FontFamily
 vi.mock('../LayoutResetControl', () => ({ LayoutResetControl: () => null }));
 
 describe('AppearanceSection accessibility', () => {
+  it('persists the optional startup illustration independently of the selected theme', () => {
+    const control = () => screen.getByRole('switch', { name: 'settings.appearance.themeSplash.label' });
+    const initial = render(<AppearanceSection />);
+    expect(control().getAttribute('aria-checked')).toBe('false');
+    expect(control().getAttribute('aria-describedby')).toBe(screen.getByText('settings.appearance.themeSplash.hint').id);
+    fireEvent.click(control());
+    initial.unmount();
+    render(<AppearanceSection />);
+    expect(control().getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(control());
+    expect(control().getAttribute('aria-checked')).toBe('false');
+  });
+
   it('offers a single live window switch with a privacy notice and tracks window state', () => {
     const { rerender } = render(<AppearanceSection />);
     const selector = { name: 'settings.appearance.liveView.label' };

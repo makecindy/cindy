@@ -12,6 +12,7 @@ export function isLocalThemeId(id: string): boolean {
 export interface LocalThemeBrandConfig {
   icon?: string;
   logo?: string;
+  splashArtwork?: string;
 }
 
 export interface LocalThemeBrandBounds {

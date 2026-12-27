@@ -135,10 +135,10 @@ export function ThemeSignature({ signature, write = false, label, className, sty
   );
 }
 
-export function useActiveThemeSignature(): ThemeSignatureDecoration | undefined {
+export function useActiveBrandTheme(): Theme | null {
   const [theme, setTheme] = useState<Theme | null>(() => themeService.getCurrentTheme());
   useEffect(() => themeService.onDidChangeTheme(setTheme), []);
-  return theme?.decorations?.signature;
+  return theme;
 }
 
 let startupSignatureWritten = false;
