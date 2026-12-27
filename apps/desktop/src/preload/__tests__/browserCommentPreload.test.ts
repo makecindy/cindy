@@ -1409,4 +1409,77 @@ describe('browserCommentPreload command protocol', () => {
     expect(target.style.getPropertyValue('color')).toBe('rgb(1, 2, 3)');
     expect(target.style.getPropertyValue('opacity')).toBe('0.5');
   });
+
+  it('keeps logical padding order when a font preview survives clearing a padding preview', async () => {
+    const target = document.createElement('div');
+    target.textContent = 'Card';
+    target.setAttribute('style', 'padding-top: 12px; padding-block-start: 24px; font: var(--body-font);');
+    document.body.appendChild(target);
+    Object.defineProperty(document, 'elementsFromPoint', {
+      configurable: true,
+      value: vi.fn(() => [target]),
+    });
+
+    dispatchCommand(BROWSER_COMMENT_ENTER_MODE_CHANNEL, {
+      requestId: 'enter-logical-font-order',
+      payload: { markerNumber: 1 },
+    });
+    await expectCommandResult('enter-logical-font-order', true);
+
+    const blocker = latestOverlayShadow!.querySelector<HTMLElement>('.blocker')!;
+    blocker.dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 30 }));
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, {
+      styles: { padding: '20px', 'font-size': '20px' },
+      text: null,
+    });
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, {
+      styles: { 'font-size': '20px' },
+      text: null,
+    });
+    expect(Array.from(target.style).slice(0, 2)).toEqual(['padding-top', 'padding-block-start']);
+    expect(target.style.getPropertyValue('padding-top')).toBe('12px');
+    expect(target.style.getPropertyValue('padding-block-start')).toBe('24px');
+  });
+
+  it('keeps declarations written during raw style attribute restoration', async () => {
+    const tag = 'cindy-style-raw-restore';
+    const raw = 'font: var(--body-font); line-height: 2; color: rgb(1, 2, 3);';
+    let armed = false;
+    if (!customElements.get(tag)) {
+      class StyleRawRestoreElement extends HTMLElement {
+        static observedAttributes = ['style'];
+        attributeChangedCallback(name: string) {
+          if (name !== 'style' || !armed || this.getAttribute('style') !== raw) return;
+          armed = false;
+          this.style.setProperty('opacity', '0.5');
+        }
+      }
+      customElements.define(tag, StyleRawRestoreElement);
+    }
+    const target = document.createElement(tag);
+    target.textContent = 'Custom';
+    target.setAttribute('style', raw);
+    document.body.appendChild(target);
+    Object.defineProperty(document, 'elementsFromPoint', {
+      configurable: true,
+      value: vi.fn(() => [target]),
+    });
+
+    dispatchCommand(BROWSER_COMMENT_ENTER_MODE_CHANNEL, {
+      requestId: 'enter-raw-restore',
+      payload: { markerNumber: 1 },
+    });
+    await expectCommandResult('enter-raw-restore', true);
+
+    const blocker = latestOverlayShadow!.querySelector<HTMLElement>('.blocker')!;
+    blocker.dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 30 }));
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, {
+      styles: { color: 'rgb(255, 0, 0)' },
+      text: null,
+    });
+    armed = true;
+    dispatchNotification(BROWSER_COMMENT_DESIGN_RESET_CHANNEL);
+    expect(target.style.getPropertyValue('opacity')).toBe('0.5');
+    expect(target.style.getPropertyValue('color')).toBe('rgb(1, 2, 3)');
+  });
 });

@@ -272,13 +272,17 @@ function revertStyleRecords(records: AppliedStyleRecord[]): void {
     const backup = originalInlineStyles.get(el);
     const remaining = activeStyleRecordsFor(el);
     const untouched = backup !== undefined && el.style.cssText === backup.expectedCssText;
-    if (untouched && (remaining.length === 0 || !originalParentShorthands.has(el))) {
+    const revertsParentShorthand = records.some(
+      (r) =>
+        r.el === el &&
+        originalParentShorthands.get(el)?.has(DESIGN_PROP_PARENT_SHORTHAND[r.property] ?? ''),
+    );
+    if (untouched && (remaining.length === 0 || !revertsParentShorthand)) {
       try {
         el.style.cssText = backup.cssText;
         const restoredCssText = el.style.cssText;
         if (restoredCssText === backup.initialCssText && restoredCssText !== backup.cssText) {
           el.setAttribute('style', backup.cssText);
-          if (el.style.cssText !== restoredCssText) el.style.cssText = backup.cssText;
         }
         if (!backup.hadStyleAttribute && backup.cssText === '' && el.getAttribute('style') === '') {
           el.removeAttribute('style');
