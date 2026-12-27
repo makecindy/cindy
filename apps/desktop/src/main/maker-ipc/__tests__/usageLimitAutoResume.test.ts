@@ -455,10 +455,15 @@ describe('UsageLimitAutoResume', () => {
     expect(h.timers).toHaveLength(0);
   });
 
-  it.each(['local', 'ssh', 'remote-device', 'unknown'] as const)('handles a custom Codex gateway reset clock: %s', async kind => {
+  it.each([
+    ['local', ' Try again at 7:50 PM.', 20],
+    ['local', ' Try again at Dec 27th, 2026 7:50 PM.', 27],
+    ['ssh', ' Try again at 7:50 PM.', null],
+    ['remote-device', ' Try again at 7:50 PM.', null],
+    ['unknown', '', null],
+  ] as const)('handles a custom Codex gateway reset clock: %s%s', async (kind, hint, day) => {
     const now = new Date(2026, 11, 20, 19, 0).getTime();
-    const message = '429 usage_limit_reached: The usage limit has been reached.'
-      + (kind === 'unknown' ? '' : ' Try again at 7:50 PM.');
+    const message = '429 usage_limit_reached: The usage limit has been reached.' + hint;
     const queue = createAsyncQueue<AgentEvent>();
     translateErrorNotification({ threadId: 't', turnId: 'u', willRetry: false,
       error: { message, codexErrorInfo: 'usageLimitExceeded' } },
@@ -478,11 +483,12 @@ describe('UsageLimitAutoResume', () => {
         now: () => now, scopeKey: () => 'owner', localFamilyOf: subscriptionFamilyOf,
         readLocalLimit, readPoolReset, readRemoteProviders: async () => [], readRemoteLimit: vi.fn(), unavailable: vi.fn(),
       }) });
-    expect(await h.guard.onTurnError(route.sessionId, { ...parsed.signals, message: parsed.message })).toBe(kind === 'local');
+    expect(await h.guard.onTurnError(route.sessionId, { ...parsed.signals, message: parsed.message })).toBe(day !== null);
     expect(readLocalLimit).not.toHaveBeenCalled();
     expect(readPoolReset).not.toHaveBeenCalled();
-    if (kind === 'local') {
-      expect(h.timers[0].delayMs).toBe(50 * 60_000 + USAGE_LIMIT_RESUME_BUFFER_MS);
+    if (day !== null) {
+      const resetAt = new Date(2026, 11, day, 19, 50).getTime();
+      expect(h.timers[0].delayMs).toBe(resetAt - now + USAGE_LIMIT_RESUME_BUFFER_MS);
       await h.fireLast();
       expect(h.deps.continueSession).toHaveBeenCalledOnce();
     } else expect(h.timers).toHaveLength(0);
