@@ -310,6 +310,8 @@ async function receiveHostNotifications(frames) {
   listen('buddies', b.api.maker.onBotProfileChanged);
   listen('aliases', b.api.localDb.projectAliases.onChanged);
   listen('recent', b.api.localDb.recentWorkdirs.onChanged);
+  listen('checking', b.api.ghosts.onAssistantMessagePending);
+  listen('changed', b.api.ghosts.onAssistantMessageRewritten);
   for (let n = 0; n < 60; n++) await Promise.resolve();
   b.close();
   return JSON.parse(JSON.stringify(received));
@@ -324,6 +326,16 @@ test('Host changes to providers and buddies reach the page once each', async () 
     ['providers', { providerId: 'provider' }],
     ['buddies', { botId: 'buddy', change: 'created' }],
   ]);
+});
+
+test('a reply a plugin is checking or has changed reaches the page once each', async () => {
+  const push = (channel, payload) => ({ type: 'plugin_push', channel, payload });
+  const pending = { sessionId: 'task', clientId: 'reply', pending: true };
+  const rewritten = { sessionId: 'task', clientId: 'reply', text: 'Changed.' };
+  assert.deepEqual(await receiveHostNotifications([
+    push('ghosts:assistant-message-pending', pending),
+    push('ghosts:assistant-message-rewritten', rewritten),
+  ]), [['checking', pending], ['changed', rewritten]]);
 });
 
 test('project changes refresh the recent project list only when the project list itself changed', async () => {
