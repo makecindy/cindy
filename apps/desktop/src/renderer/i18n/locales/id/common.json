@@ -19641,6 +19641,8 @@
       "mcpCancel": "Batal",
       "alwaysAllowScoped": "Selalu izinkan {{scope}} untuk tugas ini",
       "alwaysAllowScopedHint": "Berlaku untuk seluruh tugas, dan hanya untuk cakupan yang tercantum di sini.",
+      "scopeEditFolder": "mengubah file di “{{path}}”",
+      "scopeAccessFolder": "mengakses file di “{{path}}” (perubahan mengikuti izin saat ini)",
       "alwaysAllowSessionHint": "Berlaku untuk seluruh tugas, bukan hanya permintaan kali ini.",
       "alwaysAllowForgePlugin": "Selalu izinkan",
       "alwaysAllowForgePluginHint": "Lewati konfirmasi berikutnya saat memperbarui plugin pengembangan lokal ini dari folder yang sama.",

@@ -19903,6 +19903,8 @@
       "mcpCancel": "Annuler",
       "alwaysAllowScoped": "Toujours autoriser {{scope}} dans cette tâche",
       "alwaysAllowScopedHint": "S'applique à toute la tâche, et uniquement à ce qui est listé ici.",
+      "scopeEditFolder": "la modification des fichiers dans « {{path}} »",
+      "scopeAccessFolder": "l’accès aux fichiers dans « {{path}} » (modifications selon les autorisations actuelles)",
       "alwaysAllowSessionHint": "S'applique à toute la tâche, pas seulement à cette demande.",
       "alwaysAllowForgePlugin": "Toujours autoriser",
       "alwaysAllowForgePluginHint": "Ne plus demander de confirmation lors des mises à jour de ce plugin développé localement depuis le même dossier.",
