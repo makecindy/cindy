@@ -64,6 +64,28 @@ describe('pluginHarnessModelProxy', () => {
     }
   });
 
+  it.each([
+    ['tool previews across turns', 'image/png', 40, 1, true],
+    ['PDFs across turns', 'application/pdf', 40, 1, false],
+    ['page images in one turn', 'image/png', 1, 40, false],
+    ['page images in one tool result', 'image/jpeg', 1, 40, true],
+    ['one large PDF in a tool result', 'application/pdf', 1, 1, true],
+  ] as const)('recognizes the Gemini media limit for %s followed by text', async (_, mimeType, turns, pages, tool) => {
+    const { proxy, request, outboundFetch } = await openGeminiTestProxy();
+    const page = { inlineData: { mimeType, data: 'A'.repeat(40 * 1024 * 1024 / turns / pages) } };
+    const parts = Array.from({ length: pages }, () => page);
+    const turn = { role: 'user', parts: tool ? [{ functionResponse: { name: 'preview', response: {}, parts } }] : parts };
+    try {
+      const response = await request([...Array.from({ length: turns }, () => turn), { role: 'user', parts: [{ text: 'continue' }] }]);
+      expect(response.status).toBe(413);
+      const body = await response.json() as { error: { message: string } };
+      expect(isAcpInlineMediaLimit(`ACP session/prompt failed (-32603): agent executor error: ${body.error.message}`)).toBe(true);
+      expect(outboundFetch).not.toHaveBeenCalled();
+    } finally {
+      await proxy.close();
+    }
+  });
+
   it('offers text continuation only for a local Gemini body limit explained by confirmed inline media', async () => {
     const { proxy, request, outboundFetch } = await openGeminiTestProxy();
     const media = { role: 'user', parts: [{ inlineData: { mimeType: 'image/jpeg', data: 'A'.repeat(1024 * 1024) } }] };
@@ -78,6 +100,8 @@ describe('pluginHarnessModelProxy', () => {
         [{ role: 'user', parts: [{ text: 'x'.repeat(33 * 1024 * 1024) }] }],
         [media, { role: 'user', parts: [{ text: 'x'.repeat(33 * 1024 * 1024) }] }],
         [{ role: 'user', parts: [{ text: JSON.stringify(media).repeat(33) }] }],
+        [{ role: 'user', parts: [{ functionResponse: { name: 'preview', response: { parts: Array(33).fill(media.parts[0]) } } }] }],
+        [{ role: 'user', parts: [{ inlineData: { mimeType: 'application/pdfx', data: 'A'.repeat(33 * 1024 * 1024) } }] }],
       ]) {
         const rejected = await request(contents);
         expect(rejected.status).toBe(413);

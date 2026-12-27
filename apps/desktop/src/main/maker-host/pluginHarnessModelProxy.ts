@@ -139,6 +139,18 @@ class RequestBodyAbortedError extends Error {
   }
 }
 
+interface GeminiMediaPart {
+  inlineData?: { mimeType?: unknown; data?: unknown };
+  functionResponse?: { parts?: GeminiMediaPart[] };
+}
+
+function geminiInlineMediaBytes(part: GeminiMediaPart): number {
+  const media = part?.inlineData;
+  if (typeof media?.data !== 'string' || typeof media.mimeType !== 'string'
+    || !/^(?:(?:image|audio|video)\/|application\/pdf(?:;|$))/i.test(media.mimeType)) return 0;
+  return Buffer.byteLength(media.data, 'utf8');
+}
+
 function geminiMediaExplainsBodyLimit(chunks: Buffer[], contentLength: string | undefined): boolean {
   const declaredBytes = Number(contentLength);
   if (!Number.isSafeInteger(declaredBytes) || declaredBytes <= MAX_REQUEST_BODY_BYTES) return false;
@@ -146,7 +158,11 @@ function geminiMediaExplainsBodyLimit(chunks: Buffer[], contentLength: string | 
   let depth = 0;
   let contentsDepth = 0;
   let contentsKeyEnd = -1;
-  let completeContentEnd = -1;
+  const maxInlineDataDepth = 9;
+  let closers = '';
+  let dataKeyEnd = -1;
+  let end = 0;
+  let suffix = '';
   for (let i = 0; i < prefix.length; i++) {
     const ch = prefix[i];
     if (ch === '"') {
@@ -156,20 +172,34 @@ function geminiMediaExplainsBodyLimit(chunks: Buffer[], contentLength: string | 
         else if (prefix[i] === '"') break;
       }
       if (depth === 1 && prefix.slice(start, i + 1) === '"contents"') contentsKeyEnd = i + 1;
+      if (contentsDepth && depth <= maxInlineDataDepth) {
+        if (i >= prefix.length && dataKeyEnd >= 0 && prefix.slice(dataKeyEnd, start).trim() === ':') {
+          end = i > prefix.length ? prefix.length - 1 : prefix.length;
+          suffix = '"' + closers;
+        }
+        dataKeyEnd = prefix.slice(start, i + 1) === '"data"' ? i + 1 : -1;
+      }
     } else if (ch === '{' || ch === '[') {
       if (depth === 1 && ch === '[' && contentsKeyEnd >= 0
         && prefix.slice(contentsKeyEnd, i).trim() === ':') contentsDepth = depth + 1;
       depth++;
+      if (depth <= maxInlineDataDepth) closers = (ch === '{' ? '}' : ']') + closers;
     } else if (ch === '}' || ch === ']') {
-      if (contentsDepth && depth === contentsDepth + 1 && ch === '}') completeContentEnd = i + 1;
       if (depth === contentsDepth) break;
+      if (depth <= maxInlineDataDepth) {
+        closers = closers.slice(1);
+        if (contentsDepth && ch === '}') {
+          end = i + 1;
+          suffix = closers;
+        }
+      }
       depth--;
     }
   }
-  if (completeContentEnd < 0) return false;
-  let parsed: { contents?: Array<{ parts?: Array<{ inlineData?: { mimeType?: unknown; data?: unknown } }> }> };
+  if (!end) return false;
+  let parsed: { contents?: Array<{ parts?: GeminiMediaPart[] }> };
   try {
-    parsed = JSON.parse(`${prefix.slice(0, completeContentEnd)}]}`) as typeof parsed;
+    parsed = JSON.parse(prefix.slice(0, end) + suffix) as typeof parsed;
   } catch {
     return false;
   }
@@ -178,10 +208,10 @@ function geminiMediaExplainsBodyLimit(chunks: Buffer[], contentLength: string | 
   for (const content of parsed.contents) {
     if (!Array.isArray(content?.parts)) continue;
     for (const part of content.parts) {
-      const media = part?.inlineData;
-      if (typeof media?.data === 'string' && typeof media.mimeType === 'string'
-        && /^(?:image|audio|video)\//.test(media.mimeType)) {
-        mediaBytes += Buffer.byteLength(media.data, 'utf8');
+      mediaBytes += geminiInlineMediaBytes(part);
+      const toolParts = part?.functionResponse?.parts;
+      if (Array.isArray(toolParts)) {
+        for (const toolPart of toolParts) mediaBytes += geminiInlineMediaBytes(toolPart);
       }
     }
   }
