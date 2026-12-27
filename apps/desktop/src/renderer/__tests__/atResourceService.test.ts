@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import {
   parseBrowserTabReferenceHref,
   parseDesktopWindowReferenceHref,
@@ -604,6 +605,43 @@ describe('scanAtResources context providers', () => {
       'device-1',
       'local-db:sessions:list',
       [100, 'active'],
+    );
+  });
+
+  it('skips workspace and historical task scans for a shared-task host without falling back to local reads', async () => {
+    const peer = sharedTaskHostPeer('shared-task', 'host-device');
+    stubApi({
+      workspace: { success: true, items: [{ type: 'file', name: 'a.ts', relPath: 'a.ts' }], truncated: false },
+      context: { items: [] },
+      deviceTaskSearchError: new Error('[PERMISSION_DENIED] SharedTask task access denied'),
+      deviceTasks: [],
+      tasks: [],
+      taskSearch: { results: [], vectorUsed: false, vectorSkipReason: null, poolCapped: false },
+    });
+
+    await expect(scanAtResources('/repo', 'codex', 2000, undefined, peer, {
+      includeLocalContext: true,
+      includeTaskHistory: true,
+    })).resolves.toEqual({ success: true, items: [], truncated: false });
+
+    await expect(scanAtResources('/repo', 'codex', 2000, 'notes', peer, {
+      includeLocalContext: true,
+      includeTaskHistory: true,
+    })).resolves.toEqual({ success: true, items: [], truncated: false });
+
+    expect(window.electronAPI.deviceLink.invoke).not.toHaveBeenCalled();
+    expect(window.electronAPI.maker.scanAtResources).not.toHaveBeenCalled();
+    expect(window.electronAPI.maker.listAtContext).not.toHaveBeenCalled();
+    expect(window.electronAPI.localDb.conversations.search).not.toHaveBeenCalled();
+    expect(window.electronAPI.localDb.sessions.list).not.toHaveBeenCalled();
+
+    await scanAtResources('/repo', 'codex', 2000, 'notes', 'device-1', {
+      includeTaskHistory: true,
+    });
+    expect(window.electronAPI.deviceLink.invoke).toHaveBeenCalledWith(
+      'device-1',
+      'maker:scan-at-resources',
+      ['codex', { workingDir: '/repo', cap: 2000, query: 'notes' }],
     );
   });
 

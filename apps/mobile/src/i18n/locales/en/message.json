@@ -382,6 +382,7 @@
     "saveImage": "Save image",
     "imageSaved": "Image saved",
     "saveFailed": "Couldn’t save the image. Try again.",
+    "cachedOriginal": "Showing a cached copy. It may be out of date.",
     "originalUnavailable": "Original image unavailable",
     "retryOriginal": "Retry Original Image",
     "loadingOriginal": "Loading original image…",
