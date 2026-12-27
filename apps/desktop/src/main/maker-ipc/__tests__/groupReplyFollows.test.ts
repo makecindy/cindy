@@ -221,6 +221,33 @@ describe('group reply follow-ups', () => {
     expect(h.reads).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])('continues merged scans past full pages with an earlier answer: %s', async earlier => {
+    const h = harness();
+    const gate = Promise.withResolvers<void>();
+    const read = h.reads.getMockImplementation()!;
+    h.reads.mockImplementationOnce(async input => { await gate.promise; return read(input); });
+    h.follows.follow({
+      sessionId: 'slow', groupId: GROUP, groupName: 'xd-payroll', questionMessageId: 'slow', askerActorId: ASKER, seq: '10',
+    });
+    await vi.advanceTimersByTimeAsync(1_500);
+    h.start();
+    await vi.advanceTimersByTimeAsync(1_500);
+    const quoted = { thread_root_id: null, quote: { message_id: QUESTION } };
+    for (let seq = 11; seq <= 510; seq++) {
+      h.groupMessages.push(message(String(seq), seq, earlier && seq === 11 ? quoted : { thread_root_id: null }));
+    }
+    h.groupMessages.push(message('late', 511, quoted));
+    h.follows.notifyGroup(GROUP, [{ threadRootId: null, quotedMessageId: QUESTION }]);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(h.reads).toHaveBeenCalledTimes(2);
+    gate.resolve();
+    await h.follows.flush();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(h.deliveries.map(d => d.messageId)).toEqual(earlier ? ['11', 'late'] : ['late']);
+    expect(h.records().find(r => r.questionMessageId === QUESTION)?.mainSeq).toBe('511');
+    expect(h.reads.mock.calls.filter(([input]) => !input.threadRootId && input.afterSeq === '510')).toHaveLength(1);
+  });
+
   it('accepts a main timeline reply that quotes the question', async () => {
     const h = harness();
     h.start();
