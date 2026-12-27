@@ -547,6 +547,26 @@
       "name": "SubQ Savant 1.4 Free"
     },
     {
+      "id": "glm-5.3-fast",
+      "name": "GLM-5.3 Fast"
+    },
+    {
+      "id": "kimi-k3.1-pro-fast",
+      "name": "Kimi K3.1 Pro Fast"
+    },
+    {
+      "id": "kimi-k3.2-flash",
+      "name": "Kimi K3.2 Flash"
+    },
+    {
+      "id": "subq-savant-1.4",
+      "name": "SubQ Savant 1.4"
+    },
+    {
+      "id": "subq-savant-1.5",
+      "name": "SubQ Savant 1.5"
+    },
+    {
       "id": "tinsel-alpha-free",
       "name": "Tinsel Alpha Free"
     }

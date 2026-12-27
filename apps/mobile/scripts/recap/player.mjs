@@ -83,7 +83,7 @@ window.loadRecap = async ({ history, year, locale, source, partial, reduced, cop
   function draw() {
     if (!movie) return;
     const index = locate(elapsed);
-    movie.draw(scenes[index], index, elapsed - offsets[index], title());
+    movie.draw(scenes[index], index, elapsed - offsets[index], title(), scenes.length);
     progress.value = elapsed;
     const label = scenes[index].title;
     if (byId('chapter').textContent !== label) byId('chapter').textContent = label;
@@ -314,7 +314,7 @@ window.loadRecap = async ({ history, year, locale, source, partial, reduced, cop
           poster = await createRecapMovie(temp, data, portrait, theme);
         try {
           const last = scenes.at(-1);
-          poster.draw(last, scenes.length - 1, sceneDuration(last) / 2, title());
+          poster.draw(last, scenes.length - 1, sceneDuration(last) / 2, title(), scenes.length);
           blob = await new Promise((done) => temp.toBlob(done, 'image/png'));
         } finally {
           poster.dispose?.();
