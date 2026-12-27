@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import * as botGroupChat from '../../../../shared/botGroupChat';
 import { BotGroupProcess } from '../BotGroupProcess';
 
 vi.mock('react-i18next', () => ({
@@ -19,7 +20,9 @@ afterEach(() => {
 });
 
 describe('BotGroupProcess lazy loading', () => {
-  it('defers localDb aroundClientId and listeners until the process disclosure is expanded', async () => {
+  it('defers localDb aroundClientId and listeners until the process disclosure is expanded', async ({ onTestFinished }) => {
+    const project = vi.spyOn(botGroupChat, 'projectBotGroupProcess');
+    onTestFinished(() => project.mockRestore());
     setDataOwnerGeneration('owner', 1);
     const aroundClientId = vi.fn(async () => [
       { clientId: 'src', role: 'user', content: 'Request' },
@@ -49,6 +52,7 @@ describe('BotGroupProcess lazy loading', () => {
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(aroundClientId).not.toHaveBeenCalled();
     expect(onCreated).not.toHaveBeenCalled();
+    expect(project).not.toHaveBeenCalled();
 
     await act(async () => {
       fireEvent.click(toggle);
@@ -59,6 +63,7 @@ describe('BotGroupProcess lazy loading', () => {
     expect(aroundClientId).toHaveBeenCalledWith('lane-1', 'src', { radius: 80 });
     expect(onCreated).toHaveBeenCalledTimes(1);
     expect(await screen.findByText('Intermediate step')).toBeTruthy();
+    expect(project).toHaveBeenCalledTimes(1);
     view.unmount();
   });
 });

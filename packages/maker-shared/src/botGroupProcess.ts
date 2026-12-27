@@ -126,8 +126,31 @@ export async function readBotGroupProcessNotes(
 }
 
 export type BotGroupProcessChild = ProjectableWorkChild & { text?: string };
+
+function scanBotGroupProcess(messages: readonly BotGroupProcessMessage[], visible?: BotGroupProcessMessage[]) {
+  let start = Infinity;
+  let end = -Infinity;
+  for (const row of messages) {
+    if (!isBotGroupProcessMessageVisible(row)) continue;
+    visible?.push(row);
+    if (!row.createdAt) continue;
+    const time = Date.parse(row.createdAt);
+    if (!Number.isFinite(time)) continue;
+    start = Math.min(start, time);
+    end = Math.max(end, time);
+  }
+  return start === Infinity
+    ? { startedAtMs: undefined, durationMs: undefined }
+    : { startedAtMs: start, durationMs: end - start };
+}
+
+export function getBotGroupProcessTiming(messages: readonly BotGroupProcessMessage[]) {
+  return scanBotGroupProcess(messages);
+}
+
 export function projectBotGroupProcess(messages: readonly BotGroupProcessMessage[], running: boolean) {
-  const visible = messages.filter(isBotGroupProcessMessageVisible);
+  const visible: BotGroupProcessMessage[] = [];
+  const { startedAtMs, durationMs } = scanBotGroupProcess(messages, visible);
   const pairing = buildMessageToolResultPairing(visible);
   const items: BotGroupProcessChild[] = [];
   let lastWork = -1;
@@ -155,9 +178,6 @@ export function projectBotGroupProcess(messages: readonly BotGroupProcessMessage
       if (text && !/^(?:NO_REPLY|SILENT)$/i.test(text)) items.push({ kind: 'text', key, text });
     }
   }
-  const times = visible.map(row => Date.parse(row.createdAt ?? '')).filter(Number.isFinite);
-  const startedAtMs = times.length ? Math.min(...times) : undefined;
-  const durationMs = startedAtMs === undefined ? undefined : Math.max(...times) - startedAtMs;
   return { segments: segmentTeammateWork(items, item => item.kind !== 'text'), startedAtMs, durationMs, running };
 }
 

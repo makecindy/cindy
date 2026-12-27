@@ -5,7 +5,7 @@ import { startFocusedTopicSubscription } from '@/device-link/focusedTopicSubscri
 import { ActivityIndicator, View, useWindowDimensions } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { mobileToolRowWording } from '@/i18n/toolWording';
-import { projectBotGroupProcess, readBotGroupProcessMessages, isBotGroupProcessMessageVisible, type BotGroupProcessRef, type BotGroupProcessMessage } from '@cindy/maker-shared/botGroupChat';
+import { getBotGroupProcessTiming, projectBotGroupProcess, readBotGroupProcessMessages, isBotGroupProcessMessageVisible, type BotGroupProcessRef, type BotGroupProcessMessage } from '@cindy/maker-shared/botGroupChat';
 import { projectWorkActivities, summarizeTeammateWork, teammateWorkSummaryText } from '@cindy/maker-shared/work-activity-projection';
 import { MainWindowActionButton } from '@/components/MobilePrimitives';
 import { Text } from '@/components/AppText';
@@ -70,8 +70,10 @@ function BotGroupProcessHistory({ process, deviceId, cacheKey }: { process: BotG
   const [attempt, retry] = useState(0);
   const [subscriptionFailed, setSubscriptionFailed] = useState(false);
   const [loading, setLoading] = useState(true);
-  const projection = useMemo(() => projectBotGroupProcess(result?.messages ?? [], false), [result]);
-  const title = useTeammateElapsedTitle(false, undefined, process.durationMs ?? projection.durationMs);
+  const messages = result?.messages;
+  const durationMs = useMemo(() => process.durationMs ?? (messages && getBotGroupProcessTiming(messages).durationMs),
+    [process.durationMs, messages]);
+  const title = useTeammateElapsedTitle(false, undefined, durationMs);
   useFocusEffect(useCallback(() => {
     let cancelled = false;
     let closed = false;
@@ -176,15 +178,22 @@ function BotGroupProcessHistory({ process, deviceId, cacheKey }: { process: BotG
       <Text style={{ color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption }}>{t('chat.teammateProcess.unavailable')}</Text>
       <MainWindowActionButton action={{ label: t('chat.teammateProcess.retry'), onPress: () => retry(v => v + 1) }} />
     </>}
-    {projection.segments.length
-      ? <BotGroupProcessEntries messages={result.messages} id={`group-process:${process.executionId}`} deviceId={deviceId} sessionId={process.sessionId} />
-      : !failed && !loading && <Text style={{ color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption }}>{t('chat.teammateProcess.empty')}</Text>}
+    <BotGroupProcessEntries messages={result.messages} id={`group-process:${process.executionId}`} deviceId={deviceId} sessionId={process.sessionId}
+      empty={failed || loading ? null : <Text style={{ color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption }}>{t('chat.teammateProcess.empty')}</Text>} />
   </TeammateProcess></View>;
 }
 
-export function BotGroupProcessEntries({ messages, id, deviceId, sessionId, running = false }: { messages: readonly ProcessMessage[]; id: string; deviceId: string; sessionId: string; running?: boolean }) {
-  const { t } = useTranslation();
+type ProcessEntryProps = { messages: readonly ProcessMessage[]; id: string; deviceId: string; sessionId: string };
+
+export function BotGroupProcessEntries({ messages, running = false, empty, ...props }: ProcessEntryProps & { running?: boolean; empty?: ReactNode }) {
   const projection = useMemo(() => projectBotGroupProcess(messages, running), [messages, running]);
+  if (!projection.segments.length && empty !== undefined) return empty;
+  return <BotGroupProcessSegments {...props} messages={messages} projection={projection} />;
+}
+
+function BotGroupProcessSegments({ messages, id, deviceId, sessionId, projection }: ProcessEntryProps & { projection: ReturnType<typeof projectBotGroupProcess> }) {
+  const { t } = useTranslation();
+  const { running } = projection;
   const { width } = useWindowDimensions();
   const contentLayout = useMemo(() => buildMessageContentLayout({ screenWidth: width }), [width]);
   const [payload, setPayload] = useState<MessagePayload | null>(null);
