@@ -2247,13 +2247,15 @@ function CCAgentSessionContent({
       void dispatchDeferredUiAssignment(sessionId, assignment, { appended: true }).catch(onRecoveryError);
     }
   }, [assignmentRevision, historyLoaded, isOrcaLeadSessionView, messages, remoteConn, remoteDeviceId, sessionId, t]);
+  const allowOnceRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     return subscribeWorkLouderCodexAction((action) => {
       if (action.type !== 'command') return false;
       if (!sessionId || !ownsHardwareTaskActions) return false;
       if (action.commandId === 'approval.approve' || action.commandId === 'composer.submit') {
         if (pendingPermission) {
-          respondToPermission({ behavior: 'allow' });
+          if (pendingPermission.toolName === 'cindy.group.avatar') allowOnceRef.current?.click();
+          else respondToPermission({ behavior: 'allow' });
           return true;
         }
         if (pendingPlanReview) {
@@ -7952,6 +7954,7 @@ function CCAgentSessionContent({
                 ) : pendingPermission ? (
                   <PermissionPrompt
                     permission={pendingPermission}
+                    allowOnceRef={allowOnceRef}
                     allowPersistentGrant={!remoteDeviceId || (!isSharedTaskPeer(remoteDeviceId) && !isScopedPeer(remoteDeviceId))}
                     keyboardShortcutsEnabled={ownsHardwareTaskActions}
                     companion={botChatIdentity}

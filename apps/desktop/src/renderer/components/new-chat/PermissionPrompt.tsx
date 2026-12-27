@@ -35,6 +35,7 @@ import {
 
 interface PermissionPromptProps {
   permission: PendingPermission;
+  allowOnceRef?: React.Ref<HTMLButtonElement>;
   companion?: BotChatIdentity | null;
   allowPersistentGrant?: boolean;
   keyboardShortcutsEnabled?: boolean;
@@ -119,6 +120,7 @@ const initialInteraction = { pointerId: null as number | null, spaceDown: false,
 
 export function PermissionPrompt({
   permission,
+  allowOnceRef,
   onRespond,
   companion,
   allowPersistentGrant = true,
@@ -505,6 +507,7 @@ export function PermissionPrompt({
           variant="secondary"
           palette="permission"
           size="lg"
+          ref={allowOnceRef}
           onClick={handleAllowOnce}
           disabled={submitting || awaitingPreview}
           className={allowActionClass}
