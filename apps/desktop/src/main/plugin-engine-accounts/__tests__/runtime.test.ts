@@ -31,10 +31,12 @@ const h = vi.hoisted(() => ({
   invalidateUsage: vi.fn(),
   clearCooling: vi.fn(async () => undefined),
   harnesses: [] as Array<Record<string, unknown>>,
+  ownerKey: 'owner-a:1',
+  onUsageRead: undefined as (() => Promise<void> | void) | undefined,
 }));
 
 vi.mock('../../appSessionState.js', () => ({
-  activeOwnerScopeKey: () => 'owner-a:1',
+  activeOwnerScopeKey: () => h.ownerKey,
   getDataOwnerLifetime: () => h.lifetime,
   isAppSessionBoundaryPending: () => false,
   getActiveAppSession: () => ({ dataOwnerId: 'owner-a' }),
@@ -77,6 +79,7 @@ vi.mock('../../cindy-brain/pluginHarnesses.js', () => ({
   getPluginHarnessRegistry: () => ({ list: () => h.harnesses, onChange: () => () => {} }),
   readPluginHarnessAccountStatus: vi.fn(async (_key: string, dir?: string) => h.status.get(dir ? path.basename(dir) : 'default') ?? null),
   readPluginHarnessUsage: async (_key: string, dir?: string, options?: { onProbeResult?(usage: GhostHarnessUsage | null, startedAtMs: number): void }) => {
+    await h.onUsageRead?.();
     const id = dir ? path.basename(dir) : 'default';
     const usage = h.usage.get(id);
     const fallback = h.usageFallback.get(id);
@@ -3747,5 +3750,29 @@ describe('plugin engine account model snapshots', () => {
       .rejects.toThrow(/MODEL_SELECTION_UNAVAILABLE.*belowReserve/);
     await expect(readBoundPluginEngineBelowReserve(PROVIDER, 'reserve-pick', 'flash', 10)).resolves.toBe(true);
     await expect(readBoundPluginEngineBelowReserve(PROVIDER, 'reserve-pick', 'flash', 0)).resolves.toBe(false);
+  });
+
+  it('rejects unpooled hosted plugin startup when owner changes during the reserve probe', async () => {
+    const unpooledEngine = 'unpooled-plugin:harness';
+    const unpooledProvider = `acp-plugin:${unpooledEngine}`;
+    h.harnesses = [{ key: unpooledEngine, ghostId: 'unpooled-plugin', harnessId: 'harness', name: 'Unpooled', protocol: 'acp', reportsUsage: true }];
+    h.files.clear();
+    resetPluginEngineAccountsRuntimeForTests();
+    const startSession = vi.fn(async () => ({ id: 'should-not-start', close: async () => {} }));
+    const agent = withPluginEngineAccounts({ kind: 'acp', startSession } as unknown as BaseAgent);
+    h.onUsageRead = () => { h.ownerKey = 'owner-b:2'; };
+    try {
+      await expect(agent.startSession({
+        sessionId: 'unpooled-owner-race',
+        providerId: unpooledProvider,
+        model: 'flash',
+        subscriptionReservePercent: 20,
+        deviceHosted: { workingDir: '/controller' },
+      } as StartSessionOptions)).rejects.toThrow('Subscription account owner changed');
+      expect(startSession).not.toHaveBeenCalled();
+    } finally {
+      h.onUsageRead = undefined;
+      h.ownerKey = 'owner-a:1';
+    }
   });
 });

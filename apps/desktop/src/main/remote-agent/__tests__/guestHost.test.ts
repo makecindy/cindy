@@ -66,6 +66,7 @@ function makeHost(
     checkHostedReserve?: Parameters<typeof createRemoteAgentHost>[0]['checkHostedReserve'];
     canSwitchLocalAccount?: Parameters<typeof createRemoteAgentHost>[0]['canSwitchLocalAccount'];
     groupRelay?: Parameters<typeof createRemoteAgentHost>[0]['groupRelay'];
+    compactSession?: AgentSessionHandle['compactSession'];
     onClose?: () => Promise<void>;
     isGuest?: (controller: string) => boolean;
   } = {},
@@ -118,6 +119,7 @@ function makeHost(
         },
         getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
         setInteractionResolver() {},
+        ...(options.compactSession ? { compactSession: options.compactSession } : {}),
         ...(options.isTurnRunning ? { isTurnRunning: () => options.isTurnRunning!(input) } : {}),
       };
       return handle;
@@ -2195,7 +2197,24 @@ describe('purgeController under a share write guard', () => {
         expect(stream).toContain('"code":"MODEL_SELECTION_UNAVAILABLE"');
       });
       expect(started[1].sends).toHaveLength(0);
-      expect(checkHostedReserve).toHaveBeenCalledTimes(2);
+      const compactSession = vi.fn(async () => ({ tokensBefore: 100 }));
+      const compactHost = makeHost(started, { checkHostedReserve, compactSession });
+      try {
+        await compactHost.handle(OWNER, { op: 'open', runId: RUN_1, agentKind: 'codex', payload: { json: openPayload('reserve-compact') } });
+        await waitForStarted(compactHost, OWNER, RUN_1);
+        await compactHost.handle(OWNER, { op: 'call', runId: RUN_1, callId: CALL_1, method: 'compactSession', payload: { json: [] } });
+        await vi.waitFor(async () => {
+          const poll = await compactHost.handle(OWNER, { op: 'poll', runs: [{ runId: RUN_1, cursor: 0 }], waitMs: 0 }) as { runs: Array<{ data?: string }> };
+          const stream = Buffer.from(poll.runs[0]?.data ?? '', 'base64').toString('utf8');
+          expect(stream).toContain('"t":"result"');
+          expect(stream).toContain('"ok":false');
+          expect(stream).toContain('"code":"MODEL_SELECTION_UNAVAILABLE"');
+        });
+        expect(compactSession).not.toHaveBeenCalled();
+      } finally {
+        await compactHost.dispose();
+      }
+      expect(checkHostedReserve).toHaveBeenCalledTimes(3);
     } finally {
       await host.dispose();
     }

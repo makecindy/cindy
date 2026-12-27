@@ -175,6 +175,8 @@ export function withPluginEngineAccounts<T extends BaseAgent>(agent: T): T {
               const below = await readBoundPluginEngineBelowReserve(
                 ref.providerId, options.sessionId ?? '', options.model, reservePercent, options.resumeSessionId,
               ).catch(() => undefined);
+              if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending())
+                throw new AgentStartupStoppedError(new Error('Subscription account owner changed'));
               if (below === true) {
                 throw new AgentStartupStoppedError(
                   new Error('[MODEL_SELECTION_UNAVAILABLE] Route unavailable: {"name":"","reasons":["belowReserve"]}'),

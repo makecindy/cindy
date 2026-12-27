@@ -4075,20 +4075,22 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         && !access.isAllowed(run.providerId, run.controller, run.authorizedModel, run.sessionId)) {
         failProviderNotAllowed();
       }
-      const assertCallStillActive = () => {
-        if (admission?.cancelled) throw new TurnDispatchRejectedError(SHARED_TURN_STOPPED_BEFORE_DISPATCH);
-        if (run.closing || run.handle !== handle || !deps.isOwnerCurrent(run.owner)) {
-          fail('REMOTE_AGENT_EXPIRED', 'task has ended');
-        }
-        if (!deps.isControllerAuthorized(run.controller) || !delegatedRunAllowed(run)) {
-          fail('REMOTE_AGENT_UNAVAILABLE', 'this shared task is no longer authorized');
-        }
-        if (run.abortRequested || (method === 'send' && run.lastSendCallId !== callId)) {
-          throw new TurnDispatchRejectedError(SHARED_TURN_STOPPED_BEFORE_DISPATCH);
-        }
-      };
       const enforceHostedReserve = async (allowReplacement: boolean): Promise<void> => {
         if (!run.providerId || !run.hostSessionId) return;
+        const wasAborted = run.abortRequested === true;
+        const assertCallStillActive = () => {
+          if (admission?.cancelled) throw new TurnDispatchRejectedError(SHARED_TURN_STOPPED_BEFORE_DISPATCH);
+          if (run.closing || run.handle !== handle || !deps.isOwnerCurrent(run.owner)) {
+            fail('REMOTE_AGENT_EXPIRED', 'task has ended');
+          }
+          if (!deps.isControllerAuthorized(run.controller) || !delegatedRunAllowed(run)) {
+            fail('REMOTE_AGENT_UNAVAILABLE', 'this shared task is no longer authorized');
+          }
+          const aborted = method === 'compactSession' ? (!wasAborted && run.abortRequested) : run.abortRequested;
+          if (aborted || (method === 'send' && run.lastSendCallId !== callId)) {
+            throw new TurnDispatchRejectedError(SHARED_TURN_STOPPED_BEFORE_DISPATCH);
+          }
+        };
         const reserveModel = pluginEngineRun
           ? (currentPluginEngineModel(run, handle) ?? run.authorizedModel ?? '')
           : (run.authorizedModel ?? '');
@@ -4126,7 +4128,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         }
         fail('MODEL_SELECTION_UNAVAILABLE', 'Route unavailable: {"name":"","reasons":["belowReserve"]}');
       };
-      if (method === 'steer') {
+      if (method === 'steer' || method === 'compactSession') {
         await enforceHostedReserve(false);
       }
       if (run.groupRouted && method === 'steer' && run.providerId

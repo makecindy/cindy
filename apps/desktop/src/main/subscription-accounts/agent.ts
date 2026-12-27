@@ -468,6 +468,7 @@ function guardAccountSwitch(
             if (pool && (pool.disconnected || !account || account.paused))
               throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is disabled; retry to switch accounts');
             await assertHostedLegacyReserve();
+            assertOwnerCurrent(owner);
             assertNotStopped();
           }
           if (verifyLinkedLogin) {
@@ -484,12 +485,26 @@ function guardAccountSwitch(
           if (legacyDefaultProvider) {
             assertOwnerCurrent(owner);
             await assertHostedLegacyReserve();
+            assertOwnerCurrent(owner);
             admission?.throwIfAborted();
             if (closed || generation !== dispatchGeneration) {
               throw new TurnDispatchRejectedError('Turn stopped before dispatch');
             }
           }
           return target.steer(...args);
+        };
+      if (guardLegacySteer && property === 'compactSession' && target.compactSession)
+        return async (...args: Parameters<NonNullable<AgentSessionHandle['compactSession']>>) => {
+          const generation = dispatchGeneration;
+          if (legacyDefaultProvider) {
+            assertOwnerCurrent(owner);
+            await assertHostedLegacyReserve();
+            assertOwnerCurrent(owner);
+            if (closed || generation !== dispatchGeneration) {
+              throw new TurnDispatchRejectedError('Turn stopped before dispatch');
+            }
+          }
+          return target.compactSession!(...args);
         };
       if (property === 'close' || property === 'detach') {
         const finish = target[property];
