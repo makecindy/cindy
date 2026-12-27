@@ -1300,9 +1300,9 @@ test('dispose during watch startup skips post-dispose visibility scan and opens 
   const watchers = fakeWatch(t);
   const { files } = routed(t, w);
   t.after(() => subscriptions.clearAll());
-  const lookupEntered = Promise.withResolvers<void>();
+  let lookupEntered = false;
+  let lookupSettled = false;
   const releaseLookup = Promise.withResolvers<void>();
-  const lookupSettled = Promise.withResolvers<void>();
   let pauseLookup = true;
   let drizzleReadsAfterDispose = 0;
   let disposed = false;
@@ -1314,9 +1314,9 @@ test('dispose during watch startup skips post-dispose visibility scan and opens 
       pauseLookup = false;
       return true;
     },
-    () => lookupEntered.resolve(),
+    () => { lookupEntered = true; },
     releaseLookup.promise,
-    () => lookupSettled.resolve(),
+    () => { lookupSettled = true; },
   );
   setCurrentDbClient({
     get drizzle() {
@@ -1326,11 +1326,11 @@ test('dispose during watch startup skips post-dispose visibility scan and opens 
   } as never, 'A');
   try {
     subscriptions.subscribe('phone', [fsWatchTopic(w.repo)]);
-    await lookupEntered.promise;
+    await until(() => lookupEntered);
     disposed = true;
     files.dispose();
     releaseLookup.resolve();
-    await lookupSettled.promise;
+    await until(() => lookupSettled);
     for (let turn = 0; turn < 20; turn += 1) await new Promise(resolve => setImmediate(resolve));
     assert.equal(drizzleReadsAfterDispose, 0);
     assert.equal(watchers.length, 0);
@@ -1350,7 +1350,7 @@ test('dispose while a watch batch awaits visibility skips queued follow-up scans
   await until(() => watchers.length === 1);
   let drizzleReads = 0;
   let pauseNextQuery = false;
-  const firstScanEntered = Promise.withResolvers<void>();
+  let firstScanEntered = false;
   const releaseFirstScan = Promise.withResolvers<void>();
   const gatedDrizzle = pauseOneDrizzleMethod(
     w.db.drizzle,
@@ -1360,7 +1360,7 @@ test('dispose while a watch batch awaits visibility skips queued follow-up scans
       pauseNextQuery = false;
       return true;
     },
-    () => firstScanEntered.resolve(),
+    () => { firstScanEntered = true; },
     releaseFirstScan.promise,
   );
   setCurrentDbClient({
@@ -1379,7 +1379,7 @@ test('dispose while a watch batch awaits visibility skips queued follow-up scans
 
   try {
     watchers[0].change('note.txt');
-    await firstScanEntered.promise;
+    await until(() => firstScanEntered);
     watchers[0].change('second.txt');
     // real-wait: 等待 WorkdirWatchManager 50ms 合并定时器把第二批变更推入 send 队列
     await new Promise(resolve => setTimeout(resolve, 120));
