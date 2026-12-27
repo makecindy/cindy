@@ -883,7 +883,6 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
             if ((state === 'accepted' || state === 'unknown' || state === 'removed') && cancellingSent(record)
               && (deps.retryable(error) || anchorFailureCode(error) === 'SYNC_PERMISSION_DENIED')
               && deps.canRun(record)) {
-              // A removed receipt also covers rewinds and clears. Only a confirmed cancellation can delete uploads.
               if (state === 'removed') return await finish();
               if (await settleAfterTimeout()) return;
             }
