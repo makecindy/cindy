@@ -958,12 +958,8 @@ test('maker-schedule: an automation asks its check plugin only once that plugin 
   const asked = {}, polls = {};
   const answers = { skip: { action: 'skip', ghostId: 'skip', ghostName: 'Check', reason: 'nothing new' },
     block: { action: 'block', ghostId: 'block', ghostName: 'Check', reason: 'not today' } };
-  const { runs } = await runSavedWhenDue(t, {
-    passes: plugin('pass', 'block'), skipped: plugin('skip', 'allow'), blocked: plugin('block', 'allow'),
-    'starts late': plugin('late', 'block'), 'interrupted once': plugin('interrupted', 'allow'),
-    'never ready': plugin('never', 'allow'), 'never ready, set to skip': plugin('never', 'skip'),
-  }, { pluginCheck: {
-    waitMs: 300, pollMs: 10, resolve: id => id,
+  const check = waitMs => ({ pluginCheck: {
+    waitMs, pollMs: 10, resolve: id => id,
     readiness(id) {
       polls[id] = (polls[id] ?? 0) + 1;
       if (id === 'never' || (id === 'late' && polls[id] < 3)) return null;
@@ -974,14 +970,22 @@ test('maker-schedule: an automation asks its check plugin only once that plugin 
       return answers[target.pluginId] ?? { action: 'allow' };
     },
   } });
-  assert.deepEqual(runs(), {
+  const ready = await runSavedWhenDue(t, {
+    passes: plugin('pass', 'block'), skipped: plugin('skip', 'allow'), blocked: plugin('block', 'allow'),
+    'starts late': plugin('late', 'block'), 'interrupted once': plugin('interrupted', 'allow'),
+  }, check(TEST_TIMEOUT_MS));
+  assert.deepEqual(ready.runs(), {
     passes: [['success', 'done']],
     skipped: [['skipped', 'Stopped by plugin "Check": nothing new']],
     blocked: [['failed', 'Stopped by plugin "Check": not today']],
     'starts late': [['success', 'done']], 'interrupted once': [['success', 'done']],
-    'never ready': [['failed', notReady]], 'never ready, set to skip': [['skipped', notReady]],
   });
+  const missing = await runSavedWhenDue(t, {
+    'never ready': plugin('never', 'allow'), 'never ready, set to skip': plugin('never', 'skip'),
+  }, check(300));
+  assert.deepEqual(missing.runs(), { 'never ready': [['failed', notReady]], 'never ready, set to skip': [['skipped', notReady]] });
   assert.deepEqual(asked, { pass: 1, skip: 1, block: 1, late: 1, interrupted: 2 });
+  assert.equal(polls.late, 3);
 });
 
 test('maker-schedule: production localWriteOperations stops a delete that crosses a profileHold', { timeout: TEST_TIMEOUT_MS }, async t => {
