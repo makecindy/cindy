@@ -109,6 +109,24 @@ describe('normalizeRemoteMessages', () => {
     ]);
   });
 
+  it.each([
+    ['its own result', [['result', 'x']], ['later', true, true]],
+    ['a result without an id', [['result', null]], ['later', true, true]],
+    ['a merged result', [['result', 'e']], ['later', true, true]],
+    ['no result yet', [], [undefined, undefined, false]],
+  ] as const)('keeps a later reused step paired with %s after an earlier result names a missing call', (_label, tail, expected) => {
+    const call = (id: string, toolUseId: string) => message({ id, role: 'tool_use', toolUseId, content: { toolName: 'Read' } });
+    const rows = normalizeRemoteMessages([
+      call('first', 'x'),
+      message({ id: 'missing', role: 'tool_result', toolUseId: 'd', content: 'other output', agentMeta: { toolResultIsError: false } }),
+      call('e', 'e'), call('second', 'x'),
+      ...tail.map(([id, toolUseId]) => message({ id, role: 'tool_result', toolUseId, content: 'later', agentMeta: { toolResultIsError: true } })),
+    ], { preserveSourceOrder: true });
+    const shown = (key: string) => rows.filter(row => row.key === key).map(row => [row.secondaryBody, row.toolResultIsError, row.toolSettled]);
+    expect(shown('first')).toEqual([[undefined, undefined, false]]);
+    expect(shown('second')).toEqual([expected]);
+  });
+
   it('localizes reasoning usage in persisted output-limit messages', () => {
     const items = normalizeRemoteMessages([message({ id: 'limited', role: 'error', content: JSON.stringify({
       message: 'limit', reason: 'output-limit', outputLimit: { outputTokens: 131072, reasoningTokens: 131064 },

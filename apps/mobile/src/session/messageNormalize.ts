@@ -874,7 +874,7 @@ function repeatedToolReceipts(
 
   const receipts = new Map<RemoteMessage, ReusedToolPresentation>();
   if (!repeated.size) return receipts;
-  const active = new Map<string, { name: string; view: ReusedToolPresentation } | null>();
+  const active = new Map<string, { name: string; view: ReusedToolPresentation; followedByOrphan?: boolean } | null>();
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
     if (row.role !== 'tool_use' && row.role !== 'tool_result') continue;
@@ -885,17 +885,22 @@ function repeatedToolReceipts(
     if (row.role === 'tool_use') {
       const view: ReusedToolPresentation = { settled: false, exact: false };
       receipts.set(row, view);
-      if (previous === null || (previous && !previous.view.settled)) {
+      if (previous === null || (previous && !previous.view.settled && !previous.followedByOrphan)) {
         active.set(key, null);
         continue;
       }
       const name = parseMessageToolUse(row).toolName;
-      active.set(key, { name, view });
+      const current = { name, view, followedByOrphan: false };
+      active.set(key, current);
       const next = rows[i + 1];
       if (next?.role === 'tool_result' && next.sessionId === row.sessionId
         && parent(next) === parent(row) && idFor(next) !== id) {
         const text = toolResultContentToPreview(next.content);
-        if (isToolResultOfAnotherTool({ toolUseId: id, toolName: name }, { toolUseId: idFor(next), content: text }, toolNameByUseId)) continue;
+        const nextId = idFor(next);
+        if (isToolResultOfAnotherTool({ toolUseId: id, toolName: name }, { toolUseId: nextId, content: text }, toolNameByUseId)) {
+          current.followedByOrphan = !!nextId && !toolNameByUseId.has(nextId);
+          continue;
+        }
         view.settled = true;
         if (!shouldHideToolResult(name, text)) {
           view.body = text;
