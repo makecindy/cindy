@@ -750,7 +750,6 @@ function resolveListMarker(
   if (levelDef.numFmt === 'none') {
     return { ordered: false, marker: '' };
   }
-  // A shared template alone cannot tell us whether a different instance continues the list.
   const active = ctx.activeNumbering.get(instance.abstractNumId);
   if (active !== undefined && active !== numId && !instance.startOverrides.has(0)) {
     ctx.activeNumbering.set(instance.abstractNumId, null);
