@@ -24,6 +24,7 @@ internal object ThreadCpu {
   private const val OTHER = 10
   private const val INHERIT = 11
   private const val EXPO = 15
+  private const val EXPO_QUEUE = "ncFunctionQueue"
   private const val COMM_LENGTH = 15
   private const val REDACTED_URL = "/..."
   private val unknown = ThreadSummary(null, null)
@@ -40,7 +41,7 @@ internal object ThreadCpu {
     12 to listOf("TapHttpAsync"),
     13 to listOf("pool-"),
     14 to listOf("DefaultDispatch", "DefaultExecutor"),
-    EXPO to listOf("ncFunctionQueue", "Expo JNI", "expo-updates"),
+    EXPO to listOf(EXPO_QUEUE, "Expo JNI", "expo-updates"),
     16 to listOf("glide-", "Fresco"),
     17 to listOf("Jit thread pool", "Profile Saver", "Signal Catcher"),
     18 to listOf("cindy-", "Cindy", "xdt-"),
@@ -63,20 +64,20 @@ internal object ThreadCpu {
     return rules.firstOrNull { (_, prefixes) -> prefixes.any(comm::startsWith) }?.first ?: OTHER
   }
 
-  private fun classifyAll(stats: Map<Int, ThreadStat>, pid: Int): Map<Int, ThreadTicks> {
+  private fun classifyAll(stats: Map<Int, ThreadStat>, pid: Int, expoQueues: Set<Int>): Map<Int, ThreadTicks> {
     val main = stats[pid]?.comm
-    val expoQueue = stats.values.filter { classify(0, pid, it.comm) == EXPO }.groupBy { it.comm }
-      .mapValues { (_, named) -> named.minOf { it.start ?: Long.MAX_VALUE } }
     return stats.mapValues { (tid, stat) ->
       val kind = classify(tid, pid, stat.comm)
-      val inherited = tid != pid && (stat.comm == main || (kind == EXPO && stat.start != expoQueue[stat.comm]))
+      val inherited = tid != pid && (stat.comm == main || (stat.comm == EXPO_QUEUE && expoQueues.isNotEmpty() && tid !in expoQueues))
       ThreadTicks(if (inherited) INHERIT else kind, stat.ticks, stat.start ?: 0L, stat.system)
     }
   }
 
   private fun readStat(file: File): String? = try { file.readText(Charsets.US_ASCII) } catch (_: Exception) { null }
 
-  fun read(tasks: File, process: File, pid: Int, limit: Int = MAX_THREADS): ThreadSnapshot? = try {
+  fun read(
+    tasks: File, process: File, pid: Int, limit: Int = MAX_THREADS, expoQueues: () -> Set<Int> = { emptySet() },
+  ): ThreadSnapshot? = try {
     tasks.listFiles()?.filter { numeric.matches(it.name) }?.let { listed ->
       var complete = listed.size <= limit
       val stats = HashMap<Int, ThreadStat>()
@@ -86,7 +87,7 @@ internal object ThreadCpu {
         if (parsed?.start != null) stats[tid] = parsed
         else if (task.exists()) complete = false
       }
-      ThreadSnapshot(classifyAll(stats, pid), readStat(process)?.let(::parseStat)?.ticks, complete)
+      ThreadSnapshot(classifyAll(stats, pid, expoQueues()), readStat(process)?.let(::parseStat)?.ticks, complete)
     }
   } catch (_: Exception) {
     null

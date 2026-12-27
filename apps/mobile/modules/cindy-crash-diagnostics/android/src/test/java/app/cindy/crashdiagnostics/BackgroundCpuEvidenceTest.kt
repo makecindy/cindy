@@ -87,11 +87,20 @@ class BackgroundCpuEvidenceTest {
       thread(11, "app.cindy.phone", 200)
       thread(12, "ncFunctionQueue", 150)
       thread(13, "ncFunctionQueue", 300)
+      thread(16, "ncFunctionQueue", 150)
+      thread(17, "expo-updates-1", 170)
+      thread(18, "expo-updates-1", 320)
       thread(14, "DefaultDispatch", 160)
       thread(15, "DefaultDispatch", 310)
       val process = File(root, "stat").apply { writeText(stat(10, "app.cindy.phone", 6, 6, 100)) }
-      val kinds = ThreadCpu.read(tasks, process, 10)!!.threads.mapValues { ThreadCpu.kinds[it.value.kind] }
-      assertEquals(mapOf(10 to "ui", 11 to "inherit", 12 to "expo", 13 to "inherit", 14 to "kotlin", 15 to "kotlin"), kinds)
+      fun kinds(queues: Set<Int>) =
+        ThreadCpu.read(tasks, process, 10, expoQueues = { queues })!!.threads.mapValues { ThreadCpu.kinds[it.value.kind] }
+      val reloaded = mapOf(
+        10 to "ui", 11 to "inherit", 12 to "expo", 13 to "expo", 14 to "kotlin", 15 to "kotlin", 16 to "inherit",
+        17 to "expo", 18 to "expo",
+      )
+      assertEquals(reloaded, kinds(setOf(12, 13)))
+      assertEquals(reloaded + (16 to "expo"), kinds(emptySet()))
     } finally {
       root.deleteRecursively()
     }
