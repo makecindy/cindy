@@ -958,6 +958,7 @@ interface RemoteOptimisticSendRecord {
   localDelivery?: RemoteQueueDelivery;
   retrySafe?: boolean;
   autoRecheckUntil?: number;
+  autoCheckDelivery?: RemoteQueueDelivery;
   needsDeliveryProof?: boolean;
   retryProofCurrent?: () => boolean;
   receiptEpoch?: number;
@@ -12302,6 +12303,8 @@ function remoteQueueEntry(record: RemoteOptimisticSendRecord, waiting = false): 
 function showRemoteQueueDelivery(
   sessionId: string, record: RemoteOptimisticSendRecord, delivery?: RemoteQueueDelivery,
 ): void {
+  record.autoCheckDelivery = delivery?.checking && record.autoRecheckUntil !== undefined
+    ? record.localDelivery : undefined;
   record.localDelivery = delivery;
   const clientId = record.queued.clientId;
   setState(sessionId, (state) => {
@@ -12320,7 +12323,7 @@ function invalidateRemoteQueueConfirmations(deviceId?: string): void {
       if (deviceId && record.deviceId !== deviceId) continue;
       record.receiptEpoch = (record.receiptEpoch ?? 0) + 1;
       if (record.localDelivery?.checking && !record.accepted && isRemoteOptimisticSendRegistered(sessionId, record)) {
-        showRemoteQueueDelivery(sessionId, record, { state: 'unconfirmed' });
+        showRemoteQueueDelivery(sessionId, record, record.autoCheckDelivery ?? { state: 'unconfirmed' });
       }
     }
   }
@@ -12482,8 +12485,9 @@ async function retryRemotePendingMessage(sessionId: string, clientId: string, au
   if (!record || !delivery || delivery.checking || record.dispatching || record.accepted
       || !isRemoteOptimisticSendRegistered(sessionId, record)) return;
   const deadline = record.autoRecheckUntil;
-  record.autoRecheckUntil = undefined;
+  if (!automatic) record.autoRecheckUntil = undefined;
   if (delivery.state === 'failed' && !record.needsDeliveryProof) {
+    record.autoRecheckUntil = undefined;
     showRemoteQueueDelivery(sessionId, record);
     await pumpRemoteOptimisticSends(sessionId);
     return;
@@ -12495,9 +12499,16 @@ async function retryRemotePendingMessage(sessionId: string, clientId: string, au
     .catch(() => 'unknown' as const);
   if (record.localDelivery !== checking || !isRemoteOptimisticSendRegistered(sessionId, record) || record.accepted) return;
   if (!confirmation.isCurrent() || (evidence !== 'missing' && evidence !== 'retry-safe')) {
-    showRemoteQueueDelivery(sessionId, record, { state: 'unconfirmed' });
+    if (automatic && deadline !== undefined && Date.now() <= deadline && evidence !== 'occupied') {
+      record.autoRecheckUntil = deadline;
+      scheduleRemoteOptimisticRetry(sessionId, record);
+    } else {
+      record.autoRecheckUntil = undefined;
+    }
+    showRemoteQueueDelivery(sessionId, record, record.autoCheckDelivery ?? { state: 'unconfirmed' });
     return;
   }
+  record.autoRecheckUntil = undefined;
   if (automatic && (!record.retrySafe || !deadline || Date.now() > deadline)) {
     showRemoteQueueDelivery(sessionId, record, { state: 'failed' });
     return;
@@ -12514,7 +12525,8 @@ function discardRemotePendingMessage(
   blockedCompanionDeviceId?: string,
 ): void {
   const record = remoteOptimisticSendRecords(sessionId)?.get(clientId);
-  if (!record || record.localDelivery !== delivery || delivery.checking || record.dispatching
+  if (!record || (record.localDelivery !== delivery && record.autoCheckDelivery !== delivery)
+      || delivery.checking || record.dispatching
       || record.accepted || !isRemoteOptimisticSendRegistered(sessionId, record)) return;
   if (blockedCompanionDeviceId !== undefined && (blockedCompanionDeviceId !== record.deviceId
     || !record.needsDeliveryProof || !remoteProjectsStore.hasUnverifiedOutboxOrigin(sessionId, record.deviceId, clientId))) return;
@@ -14302,13 +14314,20 @@ function reconcileRemoteMessages(sessionId: string, opts?: {
           await Promise.all([view.refresh(false, !opts?.activationRead), reconcilePendingInteractions(sessionId)]);
         }
         if (getRemoteHistoryView(sessionId) !== view || !view.isActive()) return false;
-        if (isHistoryViewUnavailable(view.getSnapshot().error)) {
+        const refreshSnapshot = view.getSnapshot();
+        if (isHistoryViewUnavailable(refreshSnapshot.error)) {
           releaseRemoteHistoryView(sessionId, view);
           return runRemoteReconcile(sessionId, { ...opts, force: true }, noteHydration);
         }
+        if (refreshSnapshot.error) {
+          const failure = classifyHistoryPrefetchError(refreshSnapshot.error);
+          if (failure.kind === 'session-terminal' || failure.kind === 'device-unsupported') {
+            throw refreshSnapshot.error;
+          }
+        }
         {
           const liveRows = opts?.force ? [...rowsAtStart.values()].filter((row) => row.isStreaming) : [];
-          const summaries = historyWorkSummaries(view.getSnapshot().items);
+          const summaries = historyWorkSummaries(refreshSnapshot.items);
           const recoveryKeys = new Set(summaries.filter((summary) => liveRows.some((row) => {
             if (summary.parentToolUseId && !row.parentToolUseId) return false;
             const createdAt = Date.parse(row.createdAt ?? '');

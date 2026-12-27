@@ -1645,6 +1645,35 @@ describe('send_to_session · sessionUrl receipt', () => {
     expect(receivedSignals).toEqual([active.signal]);
   });
 
+  it.each([
+    ['desk-a', undefined, 1],
+    ['local', 'desk-a', 1],
+    ['desk-a', 'desk-b', 2],
+    ['desk-b', 'desk-c', 2],
+  ] as const)('scopes create retries from %s to %s by destination computer', async (first, retry, count) => {
+    const registry = new XdtHelperToolRegistry();
+    let created = 0;
+    const sendToSession = vi.fn<SendToSessionCallback>(async () => ({
+      ok: true,
+      targetSessionId: `task-${++created}`,
+      agentKind: 'claude-code',
+      wakeKind: 'created',
+      targetTitle: null,
+      targetLastUserSendAt: null,
+    }));
+    registerSendToSessionTool(registry, {
+      getSessionContext: () => ({ sessionId: 'disp-a', agentKind: 'claude-code', workingDir: '/repo' }),
+      isLocalDevice: device => device === 'desk-a',
+      sendToSession,
+    });
+    const input = { message: 'run', idempotency_key: 'same-task' };
+    const create = async (device?: string) =>
+      parse(await registry.call('send_to_session', { ...input, device })).target_session_id;
+    expect(await create(first)).toBe('task-1');
+    expect(await create(retry)).toBe(`task-${count}`);
+    expect(sendToSession).toHaveBeenCalledTimes(count);
+  });
+
   it('deduplicates completed create retries by dispatcherSessionId and idempotency_key', async () => {
     let nextId = 1;
     const sendToSession = vi.fn<SendToSessionCallback>(async ({ message }) => ({
@@ -2151,6 +2180,18 @@ describe('send_to_session · sessionUrl receipt', () => {
 });
 
 describe('silence_current_turn & notify_current_turn', () => {
+  it('说明何时可以静默整轮，以及静默后发现最终交付时如何恢复提醒', () => {
+    const registry = new XdtHelperToolRegistry();
+    registerTurnNotificationTools(registry, {
+      getSessionContext: () => ({ agentKind: 'codex', workingDir: '/repo' }),
+      setCurrentTurnNotification: vi.fn(),
+    });
+
+    const description = registry.get('silence_current_turn')!.description;
+    expect(description).toContain('仅在本轮即将结束且已确认整轮结果无需用户关注时调用');
+    expect(description).toMatch(/静默后.*用户等待的最终交付或其他需要用户关注的结果.*本轮结束前调用 notify_current_turn 恢复提醒/);
+  });
+
   it('switches the active calling session turn between silent and notify and enforces caller ownership', async () => {
     let ctx: { sessionId?: string; hostCaller?: { kind: 'plugin'; pluginId: string; dataOwnerId: string; ownerGeneration: number } } = { sessionId: 'sess-live' };
     const setCurrentTurnNotification = vi.fn(({ sessionId, mode }: { sessionId: string; mode: 'silent' | 'notify' }) =>
