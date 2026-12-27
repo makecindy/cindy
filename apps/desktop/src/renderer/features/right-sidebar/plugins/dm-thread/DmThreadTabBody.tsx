@@ -420,6 +420,7 @@ function LocalDmThreadTabBody({
       focusMessageId={state.focusMessageId}
       focusNonce={state.focusNonce}
       mentions={mentions}
+      lastAssistantAt={openThread?.lastAssistantAt}
       replyCount={openThread?.replyCount}
       onRetry={ensureThread}
       onClose={handleClose}

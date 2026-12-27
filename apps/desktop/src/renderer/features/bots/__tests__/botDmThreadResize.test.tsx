@@ -7,6 +7,7 @@ import { BOT_DM_THREAD_ANCHOR_PREFIX } from '@cindy/maker-shared';
 
 const h = vi.hoisted(() => ({
   t: (key: string) => key,
+  clearAttention: vi.fn(async () => undefined),
   getProfile: vi.fn(),
   profiles: [] as import('../botStore').BotProfile[],
   openTab: vi.fn(),
@@ -68,6 +69,7 @@ vi.mock('../BotGroupTimelineItem', () => ({
 }));
 
 import { RightSidebarHostProvider } from '@/features/right-sidebar/lib/rightSidebarHostContext';
+import { addSessionAttention, clearSessionAttention, getSessionAttentionKind } from '@/lib/sessionAttentionStore';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { createIpcError } from '../../../../shared/ipc-errors';
 import { BotDmThreadsValue, useBotDmThreads } from '../botDmThreadsContext';
@@ -103,6 +105,7 @@ beforeEach(() => {
   h.list.mockReset().mockResolvedValue([]);
   h.snapshots.set('chat', { messages: [{ clientId: 'c1', role: 'user', content: 'root message' }] });
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
+    notificationClearSessionAttention: h.clearAttention,
     localDb: {
       bots: { get: h.getProfile, dmThread: { ensure: h.ensure, list: h.list } },
       messages: { aroundClientId: h.around, onCreated: (listener: (payload: { sessionId: string; message?: { clientId: string } }) => void) => {
@@ -154,6 +157,8 @@ describe('private topic read positions', () => {
   });
 
   afterEach(() => {
+    clearSessionAttention('thread-1');
+    clearSessionAttention('chat');
     vi.restoreAllMocks();
     resetBotReadStateForTests();
     setDataOwnerGeneration(null);
@@ -177,6 +182,9 @@ describe('private topic read positions', () => {
     h.list.mockResolvedValue([thread]);
     act(() => { for (const listener of h.pushListeners) listener({ sessionId: thread.sessionId }); });
     await screen.findByText('bots.groupChat.server.replyCount');
+    h.clearAttention.mockClear();
+    addSessionAttention('chat');
+    addSessionAttention(thread.sessionId);
     expect(isBotDmThreadUnread(thread)).toBe(true);
     act(() => h.readThrough!(200));
     expect(getBotLastReadAtMap()).toEqual({ 'thread:thread-1': 100 });
@@ -186,10 +194,17 @@ describe('private topic read positions', () => {
     expect(isBotDmThreadUnread(thread)).toBe(true);
     act(() => h.readThrough!(150));
     expect(isBotDmThreadUnread(thread)).toBe(true);
+    expect(h.clearAttention).not.toHaveBeenCalled();
     act(() => h.readThrough!(200));
     expect(isBotDmThreadUnread(thread)).toBe(false);
+    expect(getSessionAttentionKind(thread.sessionId)).toBeUndefined();
+    expect(getSessionAttentionKind('chat')).toBe('done');
+    expect(h.clearAttention).toHaveBeenCalledWith(thread.sessionId, 'passive', undefined, { dismissReadCompletions: true });
+    addSessionAttention(thread.sessionId);
     act(() => h.readThrough!(150));
     expect(getBotLastReadAtMap()).toEqual({ 'thread:thread-1': 200 });
+    expect(h.clearAttention).toHaveBeenCalledTimes(1);
+    expect(getSessionAttentionKind(thread.sessionId)).toBe('done');
     expect(isBotDmThreadUnread({ ...thread, lastAssistantAt: 201 })).toBe(true);
     view.unmount();
   });

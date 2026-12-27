@@ -12,6 +12,7 @@ import { makerChatStore, mapServerMessages, type ChatMessage } from '@/lib/maker
 import { ApiError } from '@/lib/httpClient';
 import { aroundClientId } from '@/lib/messageService';
 import { extractIpcError } from '@/utils/ipcError';
+import { clearSessionAttention, getSessionAttentionKind } from '@/lib/sessionAttentionStore';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
 import type { ComposerBotMention } from '@/lib/fileTypes';
@@ -21,7 +22,7 @@ import { ThreadPanel, ThreadPanelRoot } from './ThreadPanel';
 import type { ThreadPanelResize } from './useThreadPanelResize';
 import { BotGroupTimelineItem } from './BotGroupTimelineItem';
 import { usePluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
-import { botDmThreadReadKey, markBotRead } from './botReadState';
+import { botDmThreadReadKey, getBotLastReadAt, markBotRead } from './botReadState';
 
 function useRootMessage(rootSessionId: string, rootClientId: string, visible: boolean, deviceId?: string) {
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
@@ -75,7 +76,7 @@ export type BotDmThreadPanelState =
   | { kind: 'ready'; sessionId: string }
   | { kind: 'failed'; message: string };
 
-export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionId, sidebarSessionId = rootSessionId, rootClientId, state, mentions, replyCount, onRetry, onClose, resize, embedded = false, visible = true, deviceId }: {
+export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionId, sidebarSessionId = rootSessionId, rootClientId, state, mentions, replyCount, lastAssistantAt, onRetry, onClose, resize, embedded = false, visible = true, deviceId }: {
   bot: BotChatIdentity;
   rootSessionId: string;
   deviceId?: string;
@@ -84,6 +85,7 @@ export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionI
   state: BotDmThreadPanelState;
   mentions: readonly ComposerBotMention[];
   replyCount?: number;
+  lastAssistantAt?: number | null;
   onRetry: () => void;
   onClose: () => void;
   resize?: ThreadPanelResize;
@@ -108,16 +110,24 @@ export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionI
   const readableThreadId = !deviceId && visible && !pendingJump ? threadSessionId : null;
   const readOwner = useRef(getDataOwnerGeneration());
   const activeThread = useRef<string | null>(null);
+  const latestReply = useRef(lastAssistantAt);
 
   useLayoutEffect(() => {
     activeThread.current = readableThreadId;
+    latestReply.current = lastAssistantAt;
     return () => { activeThread.current = null; };
-  }, [readableThreadId]);
+  }, [readableThreadId, lastAssistantAt]);
 
   const onReadThrough = useCallback((at: number) => {
     if (!threadSessionId || activeThread.current !== threadSessionId || !isDataOwnerGenerationCurrent(readOwner.current)) return;
     if (!isWindowShown() || !document.hasFocus()) return;
-    markBotRead(botDmThreadReadKey(threadSessionId), at);
+    const key = botDmThreadReadKey(threadSessionId);
+    markBotRead(key, at);
+    // A partial history or a delayed read can trail the latest topic reply.
+    if (at > 0 && Number.isFinite(at) && at >= (latestReply.current ?? 0) && at >= (getBotLastReadAt(key) ?? 0)
+      && getSessionAttentionKind(threadSessionId) === 'done') {
+      clearSessionAttention(threadSessionId, { intent: 'passive', dismissReadCompletions: true });
+    }
   }, [threadSessionId]);
 
   useEffect(() => {

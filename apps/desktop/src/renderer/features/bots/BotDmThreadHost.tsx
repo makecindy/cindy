@@ -297,6 +297,7 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
             state={open.state}
             focusMessageId={open.focusMessageId}
             mentions={mentions}
+            lastAssistantAt={openThread?.lastAssistantAt}
             replyCount={openThread?.replyCount}
             onRetry={() => ensure(open.rootClientId)}
             onClose={close}
