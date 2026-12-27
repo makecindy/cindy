@@ -258,6 +258,7 @@ export async function runShellCommand(opts: RunCmdOptions): Promise<CmdExecution
           child.kill('SIGKILL');
         } catch {
         }
+        finish(-1);
       }
     }, CMD_TIMEOUT_MS + CMD_KILL_GRACE_MS);
   });
