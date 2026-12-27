@@ -392,12 +392,21 @@ export default {
       await page.getByRole('button', { name: await ui.t('bots.send'), exact: true }).click();
       await page.getByTestId('bot-group-timeline').getByText('限频测试话题').waitFor();
       await page.locator('[data-bot-group-message-id="t1"]').getByTestId('bot-group-topic-reply-bar').click();
-      await page.getByText('已核对 Desktop 端慢速倒计时与右侧栏选中态联动。', { exact: true }).waitFor();
-      const threadPanel = page.locator('aside');
-      await threadPanel.getByTestId('bot-group-slowmode-hint').waitFor();
-      await threadPanel.locator('textarea').fill('在话题内回复并触发 30 秒慢速冷却。');
-      await threadPanel.getByRole('button', { name: await ui.t('bots.groupChat.server.sendReply'), exact: true }).click();
-      await threadPanel.getByText('在话题内回复并触发 30 秒慢速冷却。', { exact: true }).waitFor();
+      const threadPanel = page.locator('aside.thread-panel');
+      const replies = threadPanel.locator('[data-thread-window]');
+      await replies.getByText('已核对 Desktop 端慢速倒计时与右侧栏选中态联动。', { exact: true }).waitFor();
+      const hint = threadPanel.getByTestId('bot-group-slowmode-hint');
+      await hint.waitFor();
+      const idleHint = await hint.innerText();
+      const input = threadPanel.getByRole('textbox', { name: await ui.t('bots.groupChat.server.replyPlaceholder'), exact: true });
+      const send = threadPanel.getByRole('button', { name: await ui.t('bots.groupChat.server.sendReply'), exact: true });
+      await input.fill('在话题内回复并触发 30 秒慢速冷却。');
+      await send.click();
+      await replies.getByText('在话题内回复并触发 30 秒慢速冷却。', { exact: true }).waitFor();
+      await input.fill('冷却期间不能继续发送');
+      assert.notEqual(await hint.innerText(), idleHint);
+      assert.equal(await send.isDisabled(), true, 'a second non-empty reply must respect the cooldown');
+      await input.clear();
       await ui.capture('v2-slowmode-cooldown');
       return;
     }
@@ -1791,16 +1800,9 @@ export default {
         assert.equal(thread.compactWidth, true, 'self wide bubble keeps thread entry compact');
       }
       assert.ok(Math.abs(thread.right) <= 1, `self message stays right-aligned (${thread.right}px)`);
-      const mention = await page.evaluate(() => {
-        const text = [...document.querySelectorAll('[data-bot-group-message-id="q2"] [data-testid="bot-group-self-bubble"] p')]
-          .map((p) => [...p.childNodes].find((n) => n.nodeType === 3 && n.data.includes('@Nova'))).find(Boolean);
-        const range = document.createRange();
-        const at = text.data.indexOf('@Nova');
-        range.setStart(text, at); range.setEnd(text, at + 5);
-        const box = range.getBoundingClientRect();
-        return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
-      });
-      await page.mouse.move(mention.x, mention.y);
+      const mention = page.locator('[data-bot-group-message-id="q2"] [data-testid="bot-group-self-bubble"] [data-bot-group-mention-member="b"]');
+      assert.equal(await mention.innerText(), '@Nova');
+      await mention.hover();
       const card = page.locator('[data-bot-group-mention-card]');
       await card.waitFor();
       assert.ok((await card.textContent()).includes('Nova'), 'the mention card names Nova');

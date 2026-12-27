@@ -1074,10 +1074,10 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
       {message.locked && !message.deleted ? (
         <span
           data-testid="bot-group-topic-locked-badge"
-          className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--surface-chip)] px-1.5 py-0.5 text-11 leading-none text-[var(--text-secondary)]"
+          className="inline-flex max-w-full shrink-0 items-center gap-1 rounded-full bg-[var(--surface-chip)] px-1.5 py-0.5 text-11 leading-none text-[var(--text-secondary)]"
         >
           <Lock size={10} strokeWidth={2.2} aria-hidden />
-          <span>{t('bots.groupChat.topicCard.lockedBadge')}</span>
+          <span className="[overflow-wrap:anywhere]">{t('bots.groupChat.topicCard.lockedBadge')}</span>
         </span>
       ) : null}
       {(thread || topicCard) && self ? readMark : null}
@@ -1100,7 +1100,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
             {authorAvatarNode}
           </div>
           <div className={cn('flex min-w-0 flex-1 flex-col items-start gap-1.5', sending && message.outbox?.status !== 'failed' && 'transition-opacity', sending && !message.outboxBlocked && message.outbox?.status !== 'failed' && 'opacity-60')}>
-            <span data-group-locate-part="" {...(exportHeader ? { [SHARE_EXCLUDE_ATTR]: '' } : {})} className={cn('flex min-w-0 max-w-full select-none items-center gap-1.5', message.outbox && 'transition-opacity', message.outboxBlocked && 'opacity-60')}>
+            <span data-group-locate-part="" {...(exportHeader ? { [SHARE_EXCLUDE_ATTR]: '' } : {})} className={cn('flex min-w-0 max-w-full flex-wrap select-none items-center gap-1.5', message.outbox && 'transition-opacity', message.outboxBlocked && 'opacity-60')}>
               {authorHeaderContent}
             </span>
             {exportHeader}
@@ -1337,7 +1337,7 @@ export function BotGroupChatModeDivider({
       className="my-3 flex select-none items-center gap-3 text-12 leading-[1.5] text-[var(--text-tertiary)]"
     >
       <span aria-hidden className="h-px flex-1 bg-[var(--border-default)]" />
-      <span className="shrink-0 px-1 text-center">{label}</span>
+      <span className="min-w-0 px-1 text-center [overflow-wrap:anywhere]">{label}</span>
       <span aria-hidden className="h-px flex-1 bg-[var(--border-default)]" />
     </div>
   );

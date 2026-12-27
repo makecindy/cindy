@@ -68,14 +68,19 @@ export default {
         el.style.maxWidth = '100%';
         el.style.flex = 'none';
       }, width);
-      if (ui.case === 'reply-composer') {
-        const input = subject.locator('textarea');
-        await input.fill(`Reply at ${width}px`);
-        assert.equal(await input.inputValue(), `Reply at ${width}px`);
+      if (data.replyComposer) {
+        const input = subject.getByRole('textbox');
+        if (ui.case === 'reply-composer') {
+          await input.fill(`Reply at ${width}px`);
+          assert.equal(await input.inputValue(), `Reply at ${width}px`);
+        } else {
+          assert.deepEqual(await input.locator('ol[start="7"] > li').allTextContents(), ['第一项', '第二项续行']);
+          assert.deepEqual(await input.locator('ul > li').allTextContents(), ['无序第一项', '无序第二项续行']);
+        }
         const geometry = await subject.evaluate(el => {
           const limit = el.getBoundingClientRect();
           return { overflow: el.scrollWidth - el.clientWidth,
-            outside: [...el.querySelectorAll('textarea, button')].filter(node => {
+            outside: [...el.querySelectorAll('textarea, [role="textbox"], li, button')].filter(node => {
               const r = node.getBoundingClientRect();
               return r.width > 0 && r.height > 0 && (r.left < limit.left - 1 || r.right > limit.right + 1);
             }).length };
@@ -91,6 +96,18 @@ export default {
         const width = main.getBoundingClientRect().width;
         return Math.abs(timeline.firstElementChild.getBoundingClientRect().width - Math.min(914, width - (width < 700 ? 40 : 100))) < 1;
       });
+      if (ui.case === 'topic-mode-v2-slowmode') {
+        const divider = timeline.getByTestId('bot-group-chat-mode-divider');
+        await ui.capture(`divider-${width}`, { locator: divider });
+        assert.ok(await divider.evaluate(el => el.scrollWidth <= el.clientWidth + 1),
+          `Chat mode divider must fit its column at ${width}px`);
+        const badge = timeline.getByTestId('bot-group-topic-locked-badge');
+        assert.ok(await badge.evaluate(el => {
+          const header = el.parentElement.getBoundingClientRect();
+          const box = el.getBoundingClientRect();
+          return box.width > 0 && box.left >= header.left - 1 && box.right <= header.right + 1;
+        }), `Locked badge must fit the topic header at ${width}px`);
+      }
       if (ui.case === 'reaction-hover') {
         const row = timeline.locator('[data-bot-group-message-id="hover-stacked"]');
         const more = row.getByRole('button', { name: await ui.t('chat.messageActionBar.moreActions'), exact: true });
