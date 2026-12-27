@@ -46,6 +46,7 @@ async function startRelay(clustered = false) {
   const [, udpPort, url] = (await line('ready ')).split(' ');
   return {
     url, udpPort: Number(udpPort), child, line,
+    warnings: () => lines.filter(value => value.startsWith('warn ')).map(value => JSON.parse(value.slice('warn '.length)) as unknown),
     credential: () => authorization(owner, bootstrap.ownerCertificate, 'GET', API + '/ws'),
     async command(value: string) { child.stdin.write(value + '\n'); await line('done ' + value.split(' ')[0]); },
     async device() {
@@ -142,6 +143,25 @@ describe('an error on one connection only affects that connection', () => {
     socket.resetAndDestroy();
     await relay.expectRunning();
     await relay.command('release');
+    await relay.expectRunning();
+  });
+
+  it('with one throttled diagnostic that leaves out ordinary disconnects', async () => {
+    const relay = await startRelay(true);
+    await relay.command('hold');
+    const fail = async (code: string) => {
+      const socket = await open(relay);
+      socket.write(upgrade(API + '/ws', otherNetwork));
+      await relay.line('held');
+      await relay.command('fail ' + code);
+      await relay.line('closed');
+    };
+    await fail('ECONNRESET');
+    await fail('EPIPE');
+    expect(relay.warnings()).toEqual([]);
+    await fail('ETIMEDOUT');
+    await fail('ETIMEDOUT');
+    expect(relay.warnings()).toEqual([{ code: 'ETIMEDOUT', message: 'agent-net connection upgrade failed' }]);
     await relay.expectRunning();
   });
 

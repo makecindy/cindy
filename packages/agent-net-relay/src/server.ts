@@ -1181,7 +1181,12 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
       return false;
     }
   }
-  let stateWarnedAt = -Infinity, storageWarnedAt = -Infinity;
+  let stateWarnedAt = -Infinity, storageWarnedAt = -Infinity, upgradeWarnedAt = -Infinity;
+  function upgradeFailed(error: NodeJS.ErrnoException): void {
+    if (error.code === 'ECONNRESET' || error.code === 'EPIPE' || now() - upgradeWarnedAt < 10_000) return;
+    upgradeWarnedAt = now();
+    logger.warn({ code: /^[A-Z][A-Z0-9_]{1,63}$/.test(error.code ?? '') ? error.code : 'UNKNOWN' }, 'agent-net connection upgrade failed');
+  }
   function storageUnavailable(): void {
     if (now() - storageWarnedAt < 10_000) return;
     storageWarnedAt = now();
@@ -1212,10 +1217,11 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
   const server = options.tls ? createHttpsServer(options.tls, onRequest) : createHttpServer(onRequest);
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_BYTES });
   server.on('upgrade', (req, socket, head) => {
-    socket.on('error', () => socket.destroy());
     if (closing) { socket.destroy(); return; }
     const target = forwardTarget(req);
     if (target) { router!.upgrade(req, socket, head, target); return; }
+    const onSocketError = (error: Error) => { upgradeFailed(error); socket.destroy(); };
+    socket.on('error', onSocketError);
     if (ownerless(req)) { socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); return; }
     if (draining) { socket.destroy(); return; }
     pendingUpgrades.add(socket);
@@ -1233,6 +1239,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
       if (closing || draining || socket.destroyed || !owns(principal.networkId) || !active(principal)) { socket.destroy(); return; }
       wss.handleUpgrade(req, socket, head, (ws) => {
         ws.on('error', () => undefined);
+        socket.off('error', onSocketError);
         if (closing || draining || !owns(principal.networkId) || !active(principal)) { ws.close(1012, 'network moved'); return; }
         const id = key(principal.networkId, principal.deviceId);
         const replaced = sessions.get(id);
