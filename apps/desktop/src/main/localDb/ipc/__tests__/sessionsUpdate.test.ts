@@ -4147,8 +4147,8 @@ describe('task snooze persistence', () => {
       broadcastSessionRuntimeProjection: createSessionRuntimeProjection({ broadcastSessionPatched }).broadcastSessionRuntimeProjection,
       releaseRemovedAccount,
     });
-    const saved = () => JSON.parse(h.sqlite!.prepare('SELECT scheduled_model_baseline AS value FROM sessions WHERE id = ?')
-      .get('sched-removed').value as string) as ScheduledModelBaseline;
+    const saved = () => JSON.parse((h.sqlite!.prepare('SELECT scheduled_model_baseline AS value FROM sessions WHERE id = ?')
+      .get('sched-removed') as { value: string }).value) as ScheduledModelBaseline;
     await update('sched-removed', { model: 'claude-opus-5-5', effort: 'low' });
     expect(releaseRemovedAccount).not.toHaveBeenCalled();
     expect(saved()).toEqual({ ...baseline, effort: 'low' });
