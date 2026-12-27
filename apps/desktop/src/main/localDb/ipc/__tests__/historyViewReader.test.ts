@@ -241,6 +241,24 @@ describe('host history view', () => {
     expect(details.messages[0].agentMeta).toEqual(source[1].agentMeta);
     expect(details.hasMore).toBe(true);
   });
+  it('returns the same latest page from the first outlined chunk when a steer message sits inside an earlier turn', async () => {
+    let n = 0;
+    const source: HistoryMessageSource[] = [row(n++, 'user')];
+    for (let i = 0; i < 300; i++) source.push(row(n++));
+    source.push({ ...row(n++, 'user'), agentMeta: { delivery: 'steer' } });
+    for (let i = 0; i < 5; i++) source.push(row(n++));
+    for (let i = 0; i < 6; i++) {
+      source.push(row(n++, 'user'), row(n++), { ...row(n++, 'assistant'), agentMeta: { turnCompleted: true } });
+    }
+    const outlined = reader(source.map(withHistoryArtifacts));
+    const lazy = createHistoryViewReader({ list: reader(source).list, outline: outlined.list,
+      hydrate: async (_sid, ids) => source.filter(r => ids.includes(r.id)),
+      anchor: async (_sid, id) => source.find(r => r.id === id)!, running: () => false });
+    const shape = (page: Awaited<ReturnType<typeof lazy.page>>) => ({ hasMore: page.hasMore, cursor: page.nextCursor,
+      items: page.items.map(item => item.type === 'work' ? `work:${item.summary.firstMessageId}-${item.summary.lastMessageId}`
+        : `messages:${item.messages.map(message => message.id).join(',')}`) });
+    expect(shape(await lazy.page('s', undefined, true))).toEqual(shape(await reader(source).api.page('s')));
+  });
   it('pages settled plugin work by visible groups and retains every call in details', async () => {
     const source: HistoryMessageSource[] = [row(0, 'user')];
     for (let n = 1; n <= 80; n++) {

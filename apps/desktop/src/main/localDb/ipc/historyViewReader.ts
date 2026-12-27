@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { throwIpcError } from '../../utils/ipcValidate';
 import { measureTraceOperation } from '../../performance-trace/measure';
-import { isDeliveryProseText, isSubagentParentToolUseId } from '@cindy/maker-shared/message-render';
+import { isDeliveryProseText, isSteerUserRow, isSubagentParentToolUseId } from '@cindy/maker-shared/message-render';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import {
   HISTORY_VIEW_LIMIT_MESSAGES, HISTORY_VIEW_PAGE_BYTES, HISTORY_VIEW_PAGE_ITEMS, HISTORY_DETAIL_PAGE_BYTES,
@@ -111,7 +111,8 @@ function firstId<T extends HistoryMessageSource>(item: HistoryViewItem<T>): stri
 }
 
 function isHistoryPageBoundary(row: HistoryMessageSource): boolean {
-  if (row.role === 'user' || row.role === 'system') return true;
+  if (row.role === 'user') return !isSteerUserRow(row);
+  if (row.role === 'system') return true;
   const meta = row.agentMeta as { parentUuid?: unknown; turnCompleted?: unknown } | null;
   return row.role === 'assistant' && !meta?.parentUuid && meta?.turnCompleted === true
     && typeof row.content === 'string' && isDeliveryProseText(row.content);
