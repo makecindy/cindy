@@ -139,6 +139,7 @@ import {
   projectPiRequestDiagnostics,
   CINDY_BRIDGE_EXTENSION_SOURCE } from './cindy-bridge-source.js';
 import { nativeProviderAdapterAliases } from './native-provider-adapter-source.js';
+import { parsePiPermissionPayload, PI_PERMISSION_UNREADABLE, PI_QUESTION_PREFLIGHT_TOOL_NAME } from './permission-payload.js';
 import { PI_NATIVE_DEFAULT_KEEP_RECENT_TOKENS, PI_NATIVE_DEFAULT_RESERVE_TOKENS, parsePiNativeRuntimeSettings, resolvePiNativeCompaction, resolvePiNativeReserve, type PiNativeRuntimeSettings } from './native-runtime-settings.js';
 import {
   CINDY_SUBAGENT_ENV,
@@ -4611,23 +4612,14 @@ export class PiAgent extends BaseAgent {
       let input: Record<string, unknown> = {};
       let resolvedWritePath: string | null | undefined;
       let resolvedWritableRoots: string[] | null | undefined;
-      let controlPlaneWrite = false;
-      const approvalPayload = approval.method === 'input'
-        ? approval.placeholder
-        : approval.message;
-      if (approval.title === 'cindy:permission' && approvalPayload) {
-        try {
-          const payload = JSON.parse(approvalPayload) as {
-            toolName?: unknown;
-            input?: unknown;
-            resolvedWritePath?: unknown;
-            resolvedWritableRoots?: unknown;
-            controlPlaneWrite?: unknown;
-          };
-          if (typeof payload.toolName === 'string' && payload.toolName) toolName = payload.toolName;
-          if (payload.input && typeof payload.input === 'object' && !Array.isArray(payload.input)) {
-            input = payload.input as Record<string, unknown>;
-          }
+      let requireUserDecision = false;
+      if (approval.title === 'cindy:permission') {
+        const payload = parsePiPermissionPayload(
+          approval.method === 'input' ? approval.placeholder : approval.message,
+        );
+        if (payload) {
+          toolName = payload.toolName;
+          input = payload.input;
           if (Object.hasOwn(payload, 'resolvedWritePath')) {
             resolvedWritePath = typeof payload.resolvedWritePath === 'string'
               && payload.resolvedWritePath.length > 0
@@ -4643,8 +4635,10 @@ export class PiAgent extends BaseAgent {
               ? payload.resolvedWritableRoots as string[]
               : null;
           }
-          controlPlaneWrite = payload.controlPlaneWrite === true;
-        } catch {
+          requireUserDecision = payload.controlPlaneWrite === true || payload.inputIncomplete;
+        } else if (!piSubagentApprovalDecisions.has(key)) {
+          this.deps.logger.warn('PI Subagent permission request unreadable; denying');
+          piSubagentApprovalDecisions.set(key, piPermissionDenial('system-deny', PI_PERMISSION_UNREADABLE));
         }
       }
       if ((toolName === 'write' || toolName === 'edit') && resolvedWritePath === undefined) {
@@ -4749,7 +4743,7 @@ export class PiAgent extends BaseAgent {
       };
       let cacheResolution = true;
       const resolveConfirmation = async (): Promise<PiPermissionResolution | null> => {
-        if (controlPlaneWrite) return requestUserDecision({ forcePrompt: true });
+        if (requireUserDecision) return requestUserDecision({ forcePrompt: true });
         if (adopted && permissionMode !== 'auto') return requestUserDecision({ forcePrompt: true });
         if (permissionMode === 'bypassPermissions') {
           return 'allow';
@@ -9609,50 +9603,40 @@ export class PiAgent extends BaseAgent {
         }
         proc.send({ type: 'extension_ui_response', id, confirmed: resolution === 'allow' });
       };
-      let toolName = 'tool';
-      let input: Record<string, unknown> = {};
+      const payload = parsePiPermissionPayload(method === 'input' ? event.placeholder : event.message);
+      if (!payload) {
+        this.deps.logger.warn('pi permission request unreadable; denying');
+        sendPermissionResolution(piPermissionDenial('system-deny', PI_PERMISSION_UNREADABLE));
+        return;
+      }
+      const { toolName, input } = payload;
       let resolvedCredentialPaths: string[] | null | undefined;
       let resolvedWritePath: string | null | undefined;
       let resolvedWritableRoots: string[] | null | undefined;
-      let controlPlaneWrite = false;
-      try {
-        const rawPayload = method === 'input' ? event.placeholder : event.message;
-        const payload = JSON.parse(typeof rawPayload === 'string' ? rawPayload : '{}') as {
-          toolName?: unknown;
-          input?: unknown;
-          resolvedCredentialPaths?: unknown;
-          resolvedWritePath?: unknown;
-          resolvedWritableRoots?: unknown;
-          controlPlaneWrite?: unknown;
-        };
-        if (typeof payload.toolName === 'string' && payload.toolName.length > 0) toolName = payload.toolName;
-        if (payload.input && typeof payload.input === 'object') input = payload.input as Record<string, unknown>;
-        if (Object.hasOwn(payload, 'resolvedCredentialPaths')) {
-          resolvedCredentialPaths = Array.isArray(payload.resolvedCredentialPaths)
-            && payload.resolvedCredentialPaths.length <= 64
-            && payload.resolvedCredentialPaths.every((item) => typeof item === 'string' && item.length > 0)
-            ? payload.resolvedCredentialPaths as string[]
-            : null;
-        }
-        if (Object.hasOwn(payload, 'resolvedWritePath')) {
-          resolvedWritePath = typeof payload.resolvedWritePath === 'string'
-            && payload.resolvedWritePath.length > 0
-            ? payload.resolvedWritePath
-            : null;
-        }
-        if (Object.hasOwn(payload, 'resolvedWritableRoots')) {
-          resolvedWritableRoots = Array.isArray(payload.resolvedWritableRoots)
-            && payload.resolvedWritableRoots.length <= 64
-            && payload.resolvedWritableRoots.every(
-              (root) => typeof root === 'string' && root.length > 0,
-            )
-            ? payload.resolvedWritableRoots as string[]
-            : null;
-        }
-        controlPlaneWrite = payload.controlPlaneWrite === true;
-      } catch {
+      if (Object.hasOwn(payload, 'resolvedCredentialPaths')) {
+        resolvedCredentialPaths = Array.isArray(payload.resolvedCredentialPaths)
+          && payload.resolvedCredentialPaths.length <= 64
+          && payload.resolvedCredentialPaths.every((item) => typeof item === 'string' && item.length > 0)
+          ? payload.resolvedCredentialPaths as string[]
+          : null;
       }
-      if (toolName === 'cindy:ask_user_question_preflight') {
+      if (Object.hasOwn(payload, 'resolvedWritePath')) {
+        resolvedWritePath = typeof payload.resolvedWritePath === 'string'
+          && payload.resolvedWritePath.length > 0
+          ? payload.resolvedWritePath
+          : null;
+      }
+      if (Object.hasOwn(payload, 'resolvedWritableRoots')) {
+        resolvedWritableRoots = Array.isArray(payload.resolvedWritableRoots)
+          && payload.resolvedWritableRoots.length <= 64
+          && payload.resolvedWritableRoots.every(
+            (root) => typeof root === 'string' && root.length > 0,
+          )
+          ? payload.resolvedWritableRoots as string[]
+          : null;
+      }
+      const requireUserDecision = payload.controlPlaneWrite === true || payload.inputIncomplete;
+      if (toolName === PI_QUESTION_PREFLIGHT_TOOL_NAME) {
         sendPermissionResolution(getPermissionCtx().isOrcaWorker?.()
           ? piPermissionDenial('system-deny', ORCA_WORKER_USER_QUESTION_DENIAL) : 'allow');
         return;
@@ -9799,7 +9783,7 @@ export class PiAgent extends BaseAgent {
           : 'allow';
       };
       void (async () => {
-        if (controlPlaneWrite) {
+        if (requireUserDecision) {
           sendPermissionResolution(await requestUserConfirmation({
             forcePrompt: true,
             requireExplicitDecision: true,
