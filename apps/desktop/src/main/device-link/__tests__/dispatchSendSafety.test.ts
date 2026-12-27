@@ -34,6 +34,7 @@ import {
 import { describeToolUse } from '@cindy/maker-shared/tool-use-descriptor';
 import { isAgentSelectableModel, unifiedModelEntries, type ProviderView } from '@cindy/model-providers';
 import { mergeTruncatedToolPresentation, readAcpToolPresentation } from '@cindy/maker-shared/message-normalize';
+import { providerGroupImageModelId } from '../../provider-group/router';
 import { setControllerPlatform } from '../controllerPlatform';
 import * as appSession from '../../appSessionState.js';
 import { setSharedTaskDispatchHost } from '../sharedTaskDispatch.js';
@@ -1422,6 +1423,7 @@ describe('[14] sendInvokeResultSafe — 结果超限兜底', () => {
     expect(providers[0].models.pi).toHaveLength(1200);
     expect(providers[0].models.pi[0]).not.toHaveProperty('availableInterfaces');
     expect(providers[0].models.pi[0]).not.toHaveProperty('cost');
+    expect(providers[0].models.pi[0].modalities).toEqual({ input: ['text', 'image'], output: ['text'] });
     expect(providers[0].models.pi[0].selectedInterface).toEqual({
       profileId: 'profile-0',
       providerId: 'openrouter',
@@ -1429,6 +1431,119 @@ describe('[14] sendInvokeResultSafe — 结果超限兜底', () => {
       wireModelId: 'upstream/route-0',
       defaults: {},
     });
+  });
+
+  it('maker:provider:list 二级精简保留媒体与对话模型 modalities，不把仅支持修图的 imageModels 放行到文生图路由', () => {
+    const interfaces = Array.from({ length: 6 }, (_, i) => ({
+      profileId: `profile-${i}`,
+      providerId: 'media-relay',
+      revision: 'v1',
+      api: 'openai-completions',
+      wireModelId: `upstream/route-${i}`,
+      route: { baseUrl: 'https://media.example.com/v1/extra-routing-path', wireProtocol: 'openai-chat' },
+      defaults: {},
+      compatibility: ['openai-chat', 'openai-responses'],
+      preferred: i === 0,
+    }));
+    const chatModels = Array.from({ length: 1200 }, (_, index) => ({
+      id: `media-relay/chat-${index}`,
+      name: `Chat ${index}`,
+      defaultEnabled: true,
+      contextWindow: 128_000,
+      efforts: [],
+      defaultEffort: null,
+      modalities: { input: ['text'], output: ['text'] },
+      selectedInterface: interfaces[0],
+      availableInterfaces: interfaces,
+    }));
+    const rawProvider: ProviderView = {
+      id: 'media-relay',
+      name: 'Media Relay',
+      source: 'user',
+      connected: true,
+      agents: ['pi'],
+      auth: { method: 'apiKey' },
+      routing: { pi: { upstream: 'https://media.example.com/v1', authStrategy: 'api-key-header', wireProtocol: 'openai-chat' } },
+      models: { pi: chatModels as never },
+      imageModels: [
+        {
+          id: 'media-relay/edit-only',
+          name: 'Edit Only',
+          mode: 'image_edit',
+          modalities: { input: ['image'], output: ['image'] },
+          defaultEnabled: true,
+        },
+        {
+          id: 'media-relay/text-to-image',
+          name: 'Text To Image',
+          mode: 'image_generation',
+          modalities: { input: ['text'], output: ['image'] },
+          defaultEnabled: true,
+        },
+      ],
+      videoModels: [
+        {
+          id: 'media-relay/i2v-only',
+          name: 'Image To Video',
+          mode: 'video_generation',
+          modalities: { input: ['image'], output: ['video'] },
+          defaultEnabled: true,
+        },
+      ],
+      audioModels: [
+        {
+          id: 'media-relay/tts-only',
+          name: 'TTS Only',
+          mode: 'audio_speech',
+          modalities: { input: ['text'], output: ['audio'] },
+          defaultEnabled: true,
+        },
+      ],
+    };
+    const catalog = { providers: [rawProvider] };
+    expect(Buffer.byteLength(JSON.stringify(catalog))).toBeGreaterThan(MAX_FRAME_BYTES);
+    expect(providerGroupImageModelId(rawProvider, 'media-relay', 'media-relay/edit-only')).toBeUndefined();
+    expect(providerGroupImageModelId(rawProvider, 'media-relay', 'media-relay/text-to-image')).toBe('media-relay/text-to-image');
+
+    const sendInvokeResult = vi.fn().mockImplementationOnce(() => {
+      throw tooLarge();
+    });
+    const client = mkClient({ sendInvokeResult });
+
+    const outcome = __testing.sendInvokeResultSafe(
+      client as never,
+      'desktop-controller',
+      'req-stage2-modalities',
+      { ok: true, result: catalog },
+      'maker:provider:list',
+      [],
+    );
+
+    expect(outcome).toBe(true);
+    expect(sendInvokeResult).toHaveBeenCalledTimes(2);
+    const resent = sendInvokeResult.mock.calls[1][2] as InvokeResultPayload;
+    expect(resent.ok).toBe(true);
+    if (!resent.ok) return;
+    const resentBytes = Buffer.byteLength(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'invoke-result',
+      id: 'req-stage2-modalities',
+      dst: 'desktop-controller',
+      payload: resent,
+    }));
+    expect(resentBytes).toBeLessThanOrEqual(MAX_FRAME_BYTES);
+    const compactedProvider = (resent.result as { providers: ProviderView[] }).providers[0]!;
+    expect(compactedProvider.models.pi).toHaveLength(1200);
+    expect(compactedProvider.models.pi?.[0]).not.toHaveProperty('availableInterfaces');
+    expect(compactedProvider.models.pi?.[0]?.modalities).toEqual({ input: ['text'], output: ['text'] });
+    expect(compactedProvider.imageModels?.map((item) => item.modalities)).toEqual([
+      { input: ['image'], output: ['image'] },
+      { input: ['text'], output: ['image'] },
+    ]);
+    expect(compactedProvider.videoModels?.[0]?.modalities).toEqual({ input: ['image'], output: ['video'] });
+    expect(compactedProvider.audioModels?.[0]?.modalities).toEqual({ input: ['text'], output: ['audio'] });
+    expect(providerGroupImageModelId(compactedProvider, 'media-relay', 'media-relay/edit-only')).toBeUndefined();
+    expect(providerGroupImageModelId(compactedProvider, 'media-relay', 'media-relay/text-to-image')).toBe('media-relay/text-to-image');
   });
 
   it('maker:provider:list 二级精简保留 group 与最小 magpie discoveredSource，不破坏自定义别名筛选与能力组排除', () => {

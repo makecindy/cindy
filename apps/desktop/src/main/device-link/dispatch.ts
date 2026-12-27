@@ -6354,7 +6354,6 @@ function compactRemoteProviderModel(model: unknown, dropOptionalMetadata: boolea
     delete rest.availableInterfaces;
     delete rest.discoveredCost;
     delete rest.cost;
-    delete rest.modalities;
     delete rest.nativeApis;
     delete rest.family;
     if (rest.discoveredSource && typeof rest.discoveredSource === 'object' && !Array.isArray(rest.discoveredSource)) {
