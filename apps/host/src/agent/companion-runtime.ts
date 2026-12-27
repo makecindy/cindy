@@ -898,6 +898,8 @@ export function startHostCompanionRuntime(ports: {
             else if (event.error?.code === 'RESET_REQUIRED' && typeof head === 'string' && /^\d+$/.test(head)) actorCursor = head;
             else { ws.terminate(); return; }
             recoveredCursor = true;
+            healthySince = undefined;
+            unsubscribedPings = 0;
             changesMissed = true;
             invalidate(); catchUp = true;
             void refresh().then(() => {

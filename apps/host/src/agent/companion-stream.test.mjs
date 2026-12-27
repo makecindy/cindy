@@ -942,3 +942,40 @@ test('a long connection that never confirmed its subscription keeps the reconnec
   t.mock.timers.tick(1); await setImmediate();
   assert.equal(s.sockets.length, 3);
 });
+
+test('a recovered cursor has to confirm its new subscription before the connection counts as healthy', async t => {
+  const s = stream(t, 1);
+  await setImmediate();
+  s.sockets[0].terminate();
+  t.mock.timers.tick(500); await setImmediate();
+  const ws = await s.ackReady();
+  ws.emit('message', '{"type":"subscribed","scope":"actor:human"}');
+  t.mock.timers.tick(20_000); await setImmediate();
+  ws.emit('message', '{"type":"scope_error","scope":"actor:human","error":{"code":"RESET_REQUIRED","details":{"head":"9"}}}');
+  await setImmediate();
+  assert.deepEqual(ws.sent.at(-1), { type: 'subscribe', scope: 'actor:human', after: '9' });
+  t.mock.timers.tick(10_000); await setImmediate();
+  ws.emit('pong');
+  assert.equal(ws.readyState, ws.OPEN);
+  t.mock.timers.tick(30_000); await setImmediate();
+  assert.notEqual(ws.readyState, ws.OPEN, 'an unconfirmed subscription is given up after two pings');
+  t.mock.timers.tick(999); await setImmediate();
+  assert.equal(s.sockets.length, 2);
+  t.mock.timers.tick(1); await setImmediate();
+  assert.equal(s.sockets.length, 3);
+});
+
+test('an account refresh during a service restart wait neither shortens it nor connects twice', async t => {
+  const s = stream(t, 1);
+  await setImmediate();
+  const ws = await s.ackReady();
+  ws.readyState = 0;
+  ws.emit('close', 1012);
+  await s.runtime.authChanged();
+  t.mock.timers.tick(9_999); await setImmediate();
+  assert.equal(s.sockets.length, 1);
+  t.mock.timers.tick(1); await setImmediate();
+  assert.equal(s.sockets.length, 2);
+  t.mock.timers.tick(10_000); await setImmediate();
+  assert.equal(s.sockets.length, 2);
+});
