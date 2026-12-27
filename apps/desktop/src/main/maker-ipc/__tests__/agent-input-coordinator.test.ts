@@ -15489,6 +15489,63 @@ describe('AgentInputCoordinator steer transaction', () => {
     },
   );
 
+  it.each(['screening', 'references'] as const)(
+    'auto-steer keeps discarding the canceled input when a preserving Stop follows during %s',
+    async (stage) => {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const entered = deferred<void>();
+      const h = createHarness();
+      const sid = `auto-steer-stop-replacement-preserve-${stage}`;
+      const item = makeItem(
+        `q-auto-stop-replacement-preserve-${stage}`,
+        'stopped during preparation',
+        stage === 'references'
+          ? { sessionRefs: [{ sessionId: 'source-session', deviceId: 'source-device' }] }
+          : {},
+      );
+      if (stage === 'screening') {
+        h.setScreenUserMessage(async (_sessionId, _text, queued) => {
+          if (queued?.clientId !== item.clientId) return { action: 'allow' as const };
+          entered.resolve();
+          await gate;
+          return { action: 'allow' as const };
+        });
+      } else {
+        h.resolveSessionReferences.mockImplementationOnce(async () => {
+          entered.resolve();
+          await gate;
+          return [];
+        });
+      }
+      h.setAgentKind('codex');
+      h.setRunning(true);
+      h.setLiveRunning(true);
+      h.setTurnGeneration(28);
+      await h.coordinator.ensureQueueRestored(sid);
+
+      const pending = h.coordinator.enqueueAutoSteer(sid, item);
+      await entered.promise;
+      h.coordinator.stop(sid);
+      h.setRunning(false);
+      h.setLiveRunning(false);
+      await flush();
+      h.coordinator.enqueue(sid, makeItem(`q-replacement-preserve-${stage}`, 'replacement turn'));
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+      expect(h.sendToAgent.mock.calls[0]?.[1]).toEqual({ type: 'user', content: 'replacement turn' });
+      h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+      release();
+      const result = await pending;
+      await flush();
+
+      expect(h.steerToAgent).not.toHaveBeenCalled();
+      expect(result.delivery).toBe('queued');
+      expect(result.projection.pendingQueue.map((row) => row.clientId)).toEqual([]);
+      expect(h.coordinator.getProjection(sid).pendingQueue.map((row) => row.clientId)).toEqual([]);
+    },
+  );
+
   it('auto-steer does not reapply the Stop pause after Resume during message screening', async () => {
     const gate = deferred<{ action: 'allow' }>();
     const entered = deferred<void>();
@@ -15753,6 +15810,48 @@ describe('AgentInputCoordinator steer transaction', () => {
     crashed.coordinator.enqueue(sid, makeItem('q-after-uncertain', 'ordinary send after crash'));
     await flush();
     expect(crashed.sendToAgent).not.toHaveBeenCalled();
+    blocker.resolve();
+    await pending;
+    await flush();
+  });
+
+  it('keeps an in-flight durable Auto receipt uncertain across Host shutdown', async () => {
+    const blocker = deferred<void>();
+    const entered = deferred<void>();
+    const h = createHarness({ awaitQueuePersistence: async () => {} });
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(29);
+    const sid = 'auto-steer-durable-shutdown-uncertain';
+    await h.coordinator.ensureQueueRestored(sid);
+    const item = {
+      ...makeItem('q-auto-durable-shutdown', 'durable auto awaiting acknowledgement'),
+      durableDelivery: true as const,
+    };
+    h.steerToAgent.mockImplementationOnce(async () => {
+      entered.resolve();
+      await blocker.promise;
+    });
+
+    const pending = h.coordinator.enqueueAutoSteer(sid, item, { deferDrain: true });
+    await entered.promise;
+    h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true }, 'service-shutdown');
+    await flush();
+    const saved = JSON.parse(JSON.stringify(h.persistQueueSnapshot.mock.calls.at(-1)![1]));
+    expect(saved).toEqual([
+      expect.objectContaining({ clientId: item.clientId, steerUnconfirmed: true }),
+    ]);
+    const restarted = createHarness({ awaitQueuePersistence: async () => {} });
+    restarted.setLoadQueueSnapshot(async () => saved);
+    await restarted.coordinator.ensureQueueRestored(sid);
+    await flush();
+
+    expect(restarted.coordinator.resumeRestoredQueueForStartup(sid)).toBe(false);
+    expect(restarted.coordinator.isPausedForUncertainDelivery(sid)).toBe(true);
+    expect(restarted.sendToAgent).not.toHaveBeenCalled();
+    expect(restarted.coordinator.getProjection(sid).pendingQueue.map((row) => row.clientId))
+      .toEqual([item.clientId]);
     blocker.resolve();
     await pending;
     await flush();

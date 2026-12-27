@@ -813,6 +813,7 @@ interface SessionInputState {
   lastStopPauseQueue: boolean;
   lastStopBoundary: { token: symbol; preservedQueue: boolean; pauseQueue: boolean } | null;
   lastStopEvent: { token: symbol; preservedQueue: boolean } | null;
+  lastStopDiscardToken: symbol | null;
   queuePaused: boolean;
   orcaReportsStopped?: boolean;
   queuePausedByRestore: boolean;
@@ -945,6 +946,7 @@ function createInitialInputState(
     lastStopPauseQueue: false,
     lastStopBoundary: null,
     lastStopEvent: null,
+    lastStopDiscardToken: null,
     queuePaused: false,
     queuePausedByRestore: false,
     uncertainDeliveryClientId: null,
@@ -2539,6 +2541,7 @@ export class AgentInputCoordinator {
     const generationBefore = state.generation;
     const clearBoundaryBefore = state.clearBoundaryMs;
     const stopEventBefore = state.lastStopEvent?.token ?? null;
+    const discardStopTokenBefore = state.lastStopDiscardToken;
     const isSameInputBoundary = () => {
       const currentState = this.states.get(sessionId);
       return currentState === state
@@ -2546,6 +2549,12 @@ export class AgentInputCoordinator {
         && currentState.clearBoundaryMs === clearBoundaryBefore;
     };
     const stopBoundarySinceStart = () => {
+      if (state.lastStopDiscardToken !== discardStopTokenBefore) {
+        return {
+          preservedQueue: false,
+          pauseQueue: false,
+        };
+      }
       const event = state.lastStopEvent;
       if (!event || event.token === stopEventBefore) return null;
       const boundary = state.lastStopBoundary;
@@ -3172,6 +3181,7 @@ export class AgentInputCoordinator {
       accepted = await this.steerWithinBoundary(sessionId, item, opts, observation);
     } catch (error) {
       observation.releaseUnsent?.();
+      this.settleSteerUnconfirmed(item);
       throw error;
     }
     if (observation.providerAccepted) {
@@ -3339,6 +3349,7 @@ export class AgentInputCoordinator {
     if (!state.steeringQueueClientIds.includes(item.clientId)) {
       state.steeringQueueClientIds.push(item.clientId);
     }
+    this.markSteerUnconfirmed(item);
     state.steeringRequestTokens.set(item.clientId, steerRequestToken);
     if (!steersStoredQueueItem) {
       state.directSteeringItems = [
@@ -3356,6 +3367,7 @@ export class AgentInputCoordinator {
         generation: steerGeneration,
         token: steerRequestToken,
       });
+      this.settleSteerUnconfirmed(item);
       if (markerStillPresent) {
         this.clearDirectSteeringItem(latest, item.clientId);
         if (steerOwnerTurn && latest.activeTurn === steerOwnerTurn
@@ -3384,6 +3396,7 @@ export class AgentInputCoordinator {
         steerRequestToken,
       );
       if (!ownsCurrentRequest || !matchesExpectedTurn()) {
+        this.settleSteerUnconfirmed(item);
         if (
           ownsCurrentRequest &&
           this.clearSteeringMarker(cur, item.clientId, {
@@ -3417,6 +3430,7 @@ export class AgentInputCoordinator {
           generation: steerGeneration,
           token: steerRequestToken,
         });
+        this.settleSteerUnconfirmed(item);
         if (opts?.removeFromQueue) {
           cur.pendingQueue = cur.pendingQueue.filter((q) => q.clientId !== item.clientId);
           this.removePendingCompactWaitClientId(cur, item.clientId);
@@ -3509,6 +3523,7 @@ export class AgentInputCoordinator {
             opts,
             steersStoredQueueItem,
           );
+        this.settleSteerUnconfirmed(item);
         if (clearedHere || requeued) {
           this.emit(sessionId);
         }
@@ -3613,6 +3628,7 @@ export class AgentInputCoordinator {
     } catch (err) {
       const latest = this.getState(sessionId);
       if (latest.generation !== steerGeneration) {
+        this.settleSteerUnconfirmed(item);
         this.clearSteerAbortController(sessionId, item.clientId, steerAbort);
         log.info('ignoring stale steer completion after input generation changed', {
           sessionId,
@@ -3629,6 +3645,7 @@ export class AgentInputCoordinator {
       this.clearSteerAbortController(sessionId, item.clientId, steerAbort);
 
       if (authorizationFailed) {
+        this.settleSteerUnconfirmed(item);
         if (markerStillPresent) this.clearDirectSteeringItem(latest, item.clientId);
         this.emit(sessionId);
         finishSteerRequest(false);
@@ -3640,6 +3657,7 @@ export class AgentInputCoordinator {
         ? latest.pendingQueue.find((row) => row.clientId === item.clientId)
         : undefined;
       if (queuedSteerRevocation && ownedQueuedRow && ownedQueuedRow.text === item.text) {
+        this.settleSteerUnconfirmed(item);
         if (markerStillPresent) this.clearDirectSteeringItem(latest, item.clientId);
         if (latest.activeTurn && latest.activeTurn === steerOwnerTurn
           && latest.activeTurn.latestSteeringClientId === item.clientId) {
@@ -3663,6 +3681,7 @@ export class AgentInputCoordinator {
       }
 
       if (isStaleTurnError(err)) {
+        this.settleSteerUnconfirmed(item);
         if (markerStillPresent) {
           this.clearDirectSteeringItem(latest, item.clientId);
           this.emit(sessionId);
@@ -3672,6 +3691,7 @@ export class AgentInputCoordinator {
 
       if (isNoActiveTurnError(err)) {
         if (!markerStillPresent) {
+          this.settleSteerUnconfirmed(item);
           log.info('steer no-active-turn after marker cancelled (stop/close raced)', {
             sessionId,
             clientId: item.clientId,
@@ -3681,6 +3701,7 @@ export class AgentInputCoordinator {
         }
         this.deps.reconcileTurnIdle?.(sessionId);
         if (this.deps.isTurnRunning(sessionId)) {
+          this.settleSteerUnconfirmed(item);
           this.clearDirectSteeringItem(latest, item.clientId);
           this.emit(sessionId);
           return finishSteerRequest(false);
@@ -3697,10 +3718,12 @@ export class AgentInputCoordinator {
           clientId: item.clientId,
         });
         if (fallbackKind === 'none' || latest.recovery?.kind === 'active-turn') {
+          this.settleSteerUnconfirmed(item);
           this.clearDirectSteeringItem(latest, item.clientId);
           this.emit(sessionId);
           return finishSteerRequest(false);
         }
+        this.settleSteerUnconfirmed(item);
         this.emit(sessionId);
         if (fallbackKind === 'tail') {
           this.fallbackSteerToQueueTail(sessionId, latest, item);
@@ -3729,6 +3752,7 @@ export class AgentInputCoordinator {
           latest.recovery = null;
         }
         if (imageRejected) {
+          this.settleSteerUnconfirmed(item);
           if (opts?.fallback === 'tail') {
             this.fallbackSteerToQueueTail(sessionId, latest, item);
           } else {
@@ -3738,6 +3762,8 @@ export class AgentInputCoordinator {
           }
         } else if (uncertain) {
           this.retainUnconfirmedSteer(latest, item);
+        } else {
+          this.settleSteerUnconfirmed(item);
         }
       } else if (
         isSteerDeliveryUncertainError(err) &&
@@ -3764,10 +3790,13 @@ export class AgentInputCoordinator {
           steersStoredQueueItem,
         )
       ) {
+        this.settleSteerUnconfirmed(item);
         log.info('direct steer cancelled before acceptance on stop; returned to paused queue', {
           sessionId,
           clientId: item.clientId,
         });
+      } else {
+        this.settleSteerUnconfirmed(item);
       }
       this.emit(sessionId);
       this.scheduleDrain(sessionId, 'steer-hard-failure');
@@ -3798,6 +3827,7 @@ export class AgentInputCoordinator {
         accepted.generation !== steerGeneration ||
         accepted.clearBoundaryMs !== steerClearBoundaryMs
       ) {
+        this.settleSteerUnconfirmed(item);
         log.info('steer accepted after session clear; preserving cleared replacement state', {
           sessionId,
           clientId: item.clientId,
@@ -3843,6 +3873,7 @@ export class AgentInputCoordinator {
         workerRecoverySource,
       };
       const persisted = await this.persistAcceptedUserMessage(sessionId, detachedAcceptedTurn);
+      if (persisted === 'persisted' || persisted === 'stale') this.settleSteerUnconfirmed(item);
       if (persisted === 'persisted') this.recordPersistedSteerSend(sessionId, opts);
       log.info('steer accepted after marker cancellation; persisted without reopening boundary', {
         sessionId,
@@ -3921,6 +3952,7 @@ export class AgentInputCoordinator {
     this.emit(sessionId);
 
     const persisted = await this.persistAcceptedUserMessage(sessionId, accepted.activeTurn);
+    if (persisted === 'persisted' || persisted === 'stale') this.settleSteerUnconfirmed(item);
     const settled = this.getState(sessionId);
     let releasedSteerMarker = false;
     if (this.isCurrentSteerRequest(settled, item.clientId, steerGeneration, steerRequestToken)) {
@@ -4018,6 +4050,7 @@ export class AgentInputCoordinator {
       token: stopEventToken,
       preservedQueue: state.lastStopPreservedQueue,
     };
+    if (!state.lastStopPreservedQueue) state.lastStopDiscardToken = stopEventToken;
     const startupAdmissionInput = this.pendingStartupAdmissionInput(state);
     if (lifecycle !== 'service-shutdown') {
       this.blockAutomaticOrcaReports(state);
@@ -9373,9 +9406,23 @@ export class AgentInputCoordinator {
     if (active.bypassQueuePause && this.drainRowAtFront(sessionId, state, item.clientId) === item) this.pauseBypassInputs.add(item);
   }
 
-  private retainUnconfirmedSteer(state: SessionInputState, item: AgentInputQueuedMessage): void {
-    if (item.orcaReportDelivery) item.orcaReportDelivery.steerUnconfirmed = true;
+  private markSteerUnconfirmed(item: AgentInputQueuedMessage): void {
     item.steerUnconfirmed = true;
+    if (item.orcaReportDelivery && !item.orcaReportDelivery.steerUnconfirmed) {
+      item.orcaReportDelivery = { ...item.orcaReportDelivery, steerUnconfirmed: true };
+    }
+  }
+
+  private settleSteerUnconfirmed(item: AgentInputQueuedMessage): void {
+    if (item.steerUnconfirmed === true) delete item.steerUnconfirmed;
+    if (item.orcaReportDelivery?.steerUnconfirmed) {
+      const { steerUnconfirmed: _steerUnconfirmed, ...orcaReportDelivery } = item.orcaReportDelivery;
+      item.orcaReportDelivery = orcaReportDelivery;
+    }
+  }
+
+  private retainUnconfirmedSteer(state: SessionInputState, item: AgentInputQueuedMessage): void {
+    this.markSteerUnconfirmed(item);
     this.prependQueueHeadIfMissing(state, item);
     state.queuePaused = true;
     state.queuePausedByRestore = false;
