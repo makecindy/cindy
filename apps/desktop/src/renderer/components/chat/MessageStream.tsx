@@ -923,7 +923,7 @@ function collectProgressIds(items: readonly RenderItem[], running: boolean): Set
   for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i];
     if (item.type === 'message' && item.message.role === 'user' && !isSteerUserRow(item.message)) {
-      if (isContinuationMessage(item.message)) continue;
+      if (item.pending || isContinuationMessage(item.message)) continue;
       activeTurn = false;
       hasFollowingWork = false;
     } else if (activeTurn && (item.type === 'work_group' || item.type === 'tool_segment' || item.type === 'agent_task')) {

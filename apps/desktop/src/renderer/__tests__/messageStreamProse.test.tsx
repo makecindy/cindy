@@ -137,6 +137,43 @@ describe('standalone assistant progress in the message stream', () => {
     expect(row('progress').textContent).toContain('核'.repeat(601));
   });
 
+  it('allows folding while the next question is queued and restores the only result once sent', async () => {
+    const messages = progress();
+    const queued: ChatMessage = { clientId: 'queued', role: 'user', content: 'Next question' };
+    const view = render(stream(messages, {
+      isSessionStreaming: true, pendingMessages: [queued], renderPendingMessage: message => <span>{message.content}</span>,
+    }));
+    await waitFor(() => expect(row('queued').textContent).toContain(queued.content));
+    expect(toggle()?.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.click(toggle());
+    expect(row('progress').textContent).not.toContain(prose);
+    await act(async () => {
+      view.rerender(stream([...messages, result('second'), queued, call('third')], { isSessionStreaming: true }));
+    });
+    expect(toggle()).toBeNull();
+    expect(row('progress').textContent).toContain(prose);
+  });
+
+  it.each([
+    { clientId: 'queued' },
+    { clientId: 'unsent', unsentInputReceivedAt: 1000 },
+  ])('keeps prose folded when a $clientId input appears during work', async input => {
+    const messages = progress();
+    const view = render(stream(messages, { isSessionStreaming: true }));
+    fireEvent.click(toggle());
+    await act(async () => {
+      view.rerender(stream(messages, {
+        isSessionStreaming: true, pendingMessages: [{ ...input, role: 'user', content: 'Next question' }],
+        renderPendingMessage: message => <span>{message.content}</span>,
+      }));
+    });
+    await waitFor(() => expect(row(input.clientId).textContent).toContain('Next question'));
+    expect(toggle()?.getAttribute('aria-expanded')).toBe('false');
+    expect(row('progress').textContent).not.toContain(prose);
+    fireEvent.click(toggle());
+    expect(row('progress').textContent).toContain(prose);
+  });
+
   it('preserves selected prose when a tool starts and when a new question follows a stop', async () => {
     const running = progress({ content: '核'.repeat(601) });
     const view = render(stream(running.slice(0, -1), { isSessionStreaming: true }));
