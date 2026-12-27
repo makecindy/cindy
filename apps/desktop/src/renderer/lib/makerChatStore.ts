@@ -5560,6 +5560,7 @@ function applyInputProjection(
     };
   }, { fromInputProjection: true });
   const projectedState = sessions.get(projection.sessionId);
+  syncProjectedSteerImageNames(projection.sessionId, projectedState);
   if (projectedState?.error && projectedState.errorPersistId) {
     loadActivePiPersistedErrorRow(projection.sessionId, projectedState.errorPersistId);
   }
@@ -6308,22 +6309,30 @@ function isLegacyRedactedThinkingPlaceholder(m: Message, text: string): boolean 
   return m.agentKind === 'pi' && text.trim() === '[Reasoning redacted]';
 }
 
-type SteerImageNames = { owner: DataOwnerGeneration; images: Array<[string, string | null]> };
+type SteerImageNames = {
+  owner: DataOwnerGeneration;
+  images: Array<[string, string | null]>;
+  fromProjection?: true;
+};
 const steerImageNames = new Map<string, Map<string, SteerImageNames> | 'overflow'>();
 const STEER_IMAGE_NAMES_CAP = 8;
+
+function extractSteerImageNames(message: ChatMessage | undefined): Array<[string, string | null]> {
+  if (!message?.images?.length) return [];
+  return message.images.flatMap((image): Array<[string, string | null]> => 'url' in image
+    ? [[image.url.split('/').pop() ?? '', image.originalName?.split(/[\\/]/).pop() || null]]
+    : []);
+}
 
 function withSteerImageNames(
   sessionId: string,
   message: ChatMessage | undefined,
   dispatch: () => Promise<boolean>,
 ): Promise<boolean> {
-  if (!message?.images?.length) return dispatch();
   const pending = steerImageNames.get(sessionId);
   if (pending === 'overflow') return dispatch();
-  const images = message.images.flatMap((image): Array<[string, string | null]> => 'url' in image
-    ? [[image.url.split('/').pop() ?? '', image.originalName?.split(/[\\/]/).pop() || null]]
-    : []);
-  if (images.length === 0) return dispatch();
+  const images = extractSteerImageNames(message);
+  if (images.length === 0 || !message) return dispatch();
   const entries = pending ?? new Map<string, SteerImageNames>();
   const { clientId } = message;
   if (entries.size >= STEER_IMAGE_NAMES_CAP && !entries.has(clientId)) {
@@ -6343,6 +6352,46 @@ function withSteerImageNames(
   } catch (error) {
     discard();
     throw error;
+  }
+}
+
+function syncProjectedSteerImageNames(
+  sessionId: string,
+  state: SessionChatState | undefined,
+): void {
+  if (!state) return;
+  const currentSteering = new Set(state.steeringQueueClientIds);
+  const existing = steerImageNames.get(sessionId);
+  if (existing && existing !== 'overflow') {
+    for (const [clientId, entry] of existing) {
+      if (!isDataOwnerGenerationCurrent(entry.owner)) {
+        forgetSteerImageNames(sessionId, clientId);
+        continue;
+      }
+      if (entry.fromProjection && (
+        !currentSteering.has(clientId) ||
+        state.messages.some(item => item.clientId === clientId)
+      )) {
+        forgetSteerImageNames(sessionId, clientId);
+      }
+    }
+  }
+  if (!currentSteering.size) return;
+  for (const clientId of currentSteering) {
+    const pending = steerImageNames.get(sessionId);
+    if (pending === 'overflow') return;
+    if (pending?.has(clientId)) continue;
+    if (state.messages.some(item => item.clientId === clientId)) continue;
+    const queued = state.pendingQueue.find(item => item.clientId === clientId);
+    const images = extractSteerImageNames(queued?.chatMessage);
+    if (images.length === 0) continue;
+    const entries = pending ?? new Map<string, SteerImageNames>();
+    if (entries.size >= STEER_IMAGE_NAMES_CAP) {
+      steerImageNames.set(sessionId, 'overflow');
+      return;
+    }
+    entries.set(clientId, { owner: getDataOwnerGeneration(), images, fromProjection: true });
+    steerImageNames.set(sessionId, entries);
   }
 }
 
@@ -17057,7 +17106,7 @@ function steerQueuedMessage(sessionId: string, clientId: string): Promise<boolea
     () => Promise.resolve(false),
     () => {
       markLocalSentUserMessage(sessionId, clientId);
-      return withSteerImageNames(sessionId, remoteDeviceId ? undefined : queued.chatMessage, () =>
+      return withSteerImageNames(sessionId, queued.chatMessage, () =>
         steerApi.input.steer(sessionId, queued, {
           removeFromQueue: true,
           ...getRemoteInputClearBoundaryOpts(sessionId),
@@ -18467,9 +18516,10 @@ async function sendProtectedQuestionSupplement(
     };
     const operation = beginInputProjectionOperation(sessionId, origin);
     if (state.agentStatus.isRunning && !state.turnStoppedByUser) {
-      const steered = await operation.api.input.steer(sessionId, queued, {
-        touchUserSend: true, ...getRemoteInputClearBoundaryOpts(sessionId),
-      });
+      const steered = await withSteerImageNames(sessionId, queued.chatMessage, () =>
+        operation.api.input.steer(sessionId, queued, {
+          touchUserSend: true, ...getRemoteInputClearBoundaryOpts(sessionId),
+        }));
       if (steered === true) {
         if (current()) clear();
         return;

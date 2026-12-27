@@ -150,11 +150,15 @@ export const RENAMED_BUILTIN_GHOSTS: ReadonlyArray<readonly [string, string]> = 
   ['cindy-feishu', 'xd-feishu'],
 ];
 
+type DbClientInstance = NonNullable<ReturnType<typeof getCurrentDbClientSnapshot>>['client'];
+const reconciledBuiltinGhostCardClients = new WeakSet<DbClientInstance>();
+
 export async function reconcileRenamedBuiltinGhostCards(userId: string): Promise<void> {
   const owner = getCurrentDbClientSnapshot();
   if (!owner || owner.userId !== userId) {
     throw new Error('Ghost card migration database owner is not ready');
   }
+  if (reconciledBuiltinGhostCardClients.has(owner.client)) return;
   const assertCurrent = () => {
     if (getCurrentDbClientSnapshot() !== owner) {
       throw new Error('Ghost card migration database owner is not ready');
@@ -166,6 +170,7 @@ export async function reconcileRenamedBuiltinGhostCards(userId: string): Promise
     await reassignGhostCards(fromId, toId, db);
     assertCurrent();
   }
+  reconciledBuiltinGhostCardClients.add(owner.client);
 }
 
 export async function pruneGhostCards(db: GhostCardDb = defaultDb()): Promise<number> {
