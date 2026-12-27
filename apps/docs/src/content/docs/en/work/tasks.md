@@ -7,6 +7,8 @@ sources:
   - "apps/desktop/src/renderer/features/bots/BotDmThreadHost.tsx"
   - "apps/desktop/src/renderer/components/chat/MessageActionBar.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/EmptyProjectsDialog.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/AddFolderAsProject.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/lib/projectGrouping.ts"
   - "apps/desktop/src/renderer/features/right-sidebar/plugins/review"
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSessionView.tsx"
   - "apps/desktop/src/renderer/components/settings/BotRotationSettingsCard.tsx"
@@ -205,6 +207,8 @@ In a task on desktop or mobile, select a message’s source label to open the ta
 ## Move a task to another project
 
 In the task menu (right-click the task in the sidebar, or **···** at the top of the task), open **Move session** and pick a project, or choose **Choose project folder**, **New project…** or **Move to Chat**. The task stays on the same computer and continues in its new place.
+
+If a local folder appears in the desktop sidebar but is missing from the move list, open the folder group’s menu and choose **Add folder as project**. Select the folder and create the project to make it available in the move list. This works even when all the tasks in the group are individually pinned.
 
 If the task is running, Cindy asks how to move it first. **Move when this turn ends** moves it automatically once the current turn is over, and **Cancel move** in the notice takes the request back. **Stop now and move it** stops the turn, then moves the task.
 

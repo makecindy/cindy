@@ -40,6 +40,7 @@ export interface ProjectNode {
   displayName: string;
   segments: number;
   sessions: Session[];
+  pinnedOnlySessions?: readonly Session[];
   searchableExtraSessionIds?: readonly string[];
   latestActivityAt: string;
   isPersistentLocal?: boolean;
@@ -220,6 +221,10 @@ export function filterSidebarProjectNodes(
         (vendorPredicate && !persistentProjectMatchesVendor(project, vendorPredicate)))
     ) {
       return [];
+    }
+    // 单独置顶的任务不在项目行重复展示，但文件夹菜单仍需核对任务归属。
+    if (unpinnedSessions.length === 0 && matchingSessions.length > 0) {
+      return [{ ...project, sessions: unpinnedSessions, pinnedOnlySessions: matchingSessions }];
     }
     return [withProjectSessions(project, unpinnedSessions)];
   });
