@@ -83,6 +83,22 @@ describe('Codex history on turns without tools', () => {
     expect(prepareResponsesCompatibility(request, { customTools: 'functions' }).body).toEqual(request);
   });
 
+  it('only converts undeclared custom tool history for routes whose provider does not accept custom tools', () => {
+    const request = { tool_choice: 'none', input };
+    const adapter = createCodexResponsesCompatibilityAdapter();
+    const relay = { harness: 'codex' as const, protocol: 'openai-responses' as const,
+      upstreamBase: 'https://relay.example/v1', model: 'amazon/nova-pro-v1' };
+    expect(adapter.adaptRequest(request, 1, relay, false, { customTools: 'functions' })).toBeNull();
+    adapter.releaseResponse(1);
+    const xai = { ...relay, upstreamBase: 'https://api.x.ai/v1', model: 'grok-4.6' };
+    const converted = adapter.adaptRequest(request, 2, xai, false, { customTools: 'functions' }) as {
+      input: Array<Record<string, unknown>>;
+    };
+    expect(converted.input[0]).toMatchObject({ type: 'function_call', name: 'exec', call_id: 'one' });
+    expect(converted.input[1]).toMatchObject({ type: 'function_call', name: 'apply_patch', call_id: 'two' });
+    adapter.releaseResponse(2);
+  });
+
   it('still uses the declared tool schema and response mapping on tool-enabled turns', () => {
     const adapter = createCodexResponsesCompatibilityAdapter();
     const tools = [{ type: 'custom', name: 'exec', description: 'Run a command' }];
