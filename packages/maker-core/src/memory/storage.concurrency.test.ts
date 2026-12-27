@@ -185,6 +185,32 @@ describe('conditional memory mutations', () => {
     }
   });
 
+  it('warns once per read-only FTS outage while retrying every search', async () => {
+    const db = new Database(':memory:');
+    const warn = vi.fn();
+    const logger: Logger = { trace() {}, debug() {}, info() {}, warn, error() {}, fatal() {}, child() { return logger; } };
+    const store = new MakerMemoryStore({ storageDir: dir, absWorkdir: dir, db, logger, nativeFileEdits: true });
+    try {
+      await store.init();
+      const rebuild = vi.spyOn(MemoryFts.prototype, 'rebuild');
+      for (const outage of [1, 2]) {
+        await store.write({ ...seed, mode: 'update', body: `apple${outage}` });
+        db.pragma('query_only = ON');
+        rebuild.mockClear();
+        for (let i = 0; i < 4; i++) {
+          expect(await store.search('Original')).toMatchObject([{ filename }]);
+        }
+        expect(rebuild).toHaveBeenCalledTimes(4);
+        expect(warn).toHaveBeenCalledTimes(outage);
+        db.pragma('query_only = OFF');
+        expect(await store.search('Original')).toMatchObject([{ filename }]);
+        expect(rebuild).toHaveBeenCalledTimes(5);
+      }
+    } finally {
+      db.close();
+    }
+  });
+
   it('retries a native edit when only the incremental FTS upsert fails', async () => {
     const db = new Database(':memory:');
     const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };

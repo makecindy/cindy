@@ -49,6 +49,7 @@ export class MakerMemoryStore {
   private syncedFileStats: Map<string, { mtimeMs: number; size: number }> | null = null;
   private ftsGeneration = 0;
   private ftsStale = false;
+  private ftsRepairWarned = false;
   private ftsRepair: Promise<MemoryRecord[] | undefined> | null = null;
   readonly config: MemoryConfig;
 
@@ -324,10 +325,13 @@ export class MakerMemoryStore {
     this.assertScopeOk();
     if (this.ftsGeneration !== generation) return;
     try {
-      this.fts.rebuild(records);
+      this.ftsRebuild(records);
     } catch (e) {
       if (!(e instanceof MemoryError && e.code === 'io-error')) throw e;
-      this.logger.warn('memory fts rebuild failed, checking existing hits against shards', { code: e.code });
+      if (!this.ftsRepairWarned) {
+        this.ftsRepairWarned = true;
+        this.logger.warn('memory fts rebuild failed, checking existing hits against shards', { code: e.code });
+      }
       return records;
     }
     this.syncedFileStats = stats;
@@ -347,6 +351,7 @@ export class MakerMemoryStore {
   private ftsRebuild(records: MemoryRecord[]): void {
     this.ftsGeneration++;
     this.fts.rebuild(records);
+    this.ftsRepairWarned = false;
   }
 
   async consolidate(opts: ConsolidateOptions): Promise<ConsolidateResult> {
