@@ -2863,7 +2863,7 @@ test('a rolled-back attachment keeps its revision above completed save progress'
   await saving;
   held.shift()();
   await pending;
-  assert.equal(f.receipts.find((item) => item.clickId === 'attach-rolled-back')?.status, 'rejected');
+  assert.equal(f.receipts.find((item) => item.clickId === 'attach-rolled-back')?.status, 'accepted');
   formatFail = false;
   await f.hostMessage({
     type: 'event',

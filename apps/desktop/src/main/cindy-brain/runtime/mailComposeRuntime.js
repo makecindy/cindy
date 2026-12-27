@@ -1534,6 +1534,8 @@ var cindyMail = (function () {
         );
         if (!liveForAttachment())
           return { ok: false, execution: 'not_executed', message: copy.failed };
+        if (edit.savedAttachments?.has(message.mailAttachment))
+          return { ok: true, accepted: true };
         if (edit.error) {
           if (edit.revision === attachmentRevision)
             edit.revision = Math.max(previousRevision, edit.savedRevision);
