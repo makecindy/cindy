@@ -217,17 +217,18 @@ describe('model-window refusal recovery', () => {
   });
 
   describe.each([
-    ['stale catalog', 'The remote model catalog is stale. Select the previous model or retry after the catalog refreshes.'],
-    ['unverified window', 'The target context window could not be verified in the remote catalog. Select the previous model or one with a known context window.'],
-    ['unchecked catalog', 'The remote catalog could not be checked. Select the previous model or one with a known context window.'],
-  ])('named-model refusal for %s', (_label, reason) => {
+    ['stale catalog', 'The remote model catalog is stale. Select the previous model or retry after the catalog refreshes.', 'message.queue.remoteModelCatalogStale'],
+    ['unverified window', 'The target context window could not be verified in the remote catalog. Select the previous model or one with a known context window.', 'message.queue.targetModelWindowUnverified'],
+    ['unchecked catalog', 'The remote catalog could not be checked. Select the previous model or one with a known context window.', 'message.queue.remoteModelCatalogUnchecked'],
+  ])('named-model refusal for %s', (_label, reason, key) => {
     const named = { ...projection, error: `[PRECONDITION_FAILED] Cannot switch from claude-opus-5-5 to claude-opus-5-6. ${reason}` };
 
     it('offers the picker before retry and leaves every queue action to the user', async () => {
       const change = vi.fn();
-      await show({ projection: named, onChangeModel: change });
+      await show({ projection: named, onChangeModel: change, currentModel: 'claude-opus-5-5', pendingModel: 'claude-opus-5-6' });
       const notice = host.querySelector('[data-testid="queue.inline.error"]')!;
-      expect(notice.textContent).toContain('message.queue.targetModelWindowUnverified');
+      expect(notice.textContent).toContain(key);
+      expect(notice.textContent).toContain('claude-opus-5-5 → claude-opus-5-6');
       expect(notice.textContent).not.toContain('Cannot switch');
       expect(actionIds().filter((id) => id === 'queue.inline.changeModelButton')).toHaveLength(1);
       expect(actionIds().indexOf('queue.inline.changeModelButton')).toBeLessThan(actionIds().indexOf('queue.inline.retryButton'));
@@ -241,6 +242,16 @@ describe('model-window refusal recovery', () => {
       expect(clear).toHaveBeenCalledOnce();
       expect(resume).toHaveBeenCalledOnce();
       expect(change).toHaveBeenCalledOnce();
+    });
+
+    it('omits stale or redacted model names while keeping the reason', async () => {
+      await show({ projection: named, currentModel: 'claude-opus-5-5', pendingModel: 'other' });
+      expect(host.textContent).toContain(key);
+      expect(host.textContent).not.toMatch(/claude-opus|other/);
+      await show({ projection: { ...named, error: named.error.replace('claude-opus-5-6', '[redacted]') },
+        currentModel: 'claude-opus-5-5', pendingModel: 'private-model' });
+      expect(host.textContent).toContain(key);
+      expect(host.textContent).not.toMatch(/claude-opus|redacted|private-model/);
     });
 
     it('keeps the read-only, busy and model-group rules', async () => {

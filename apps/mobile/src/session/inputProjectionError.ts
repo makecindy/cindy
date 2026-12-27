@@ -13,15 +13,26 @@ const TARGET_MODEL_WINDOW_UNVERIFIED_RE =
   /^(?:\[PRECONDITION_FAILED\]\s*|PRECONDITION_FAILED:\s*)?target context window could not be verified(?: \([^()]*\))?; runtime selection was not changed(?!\w)/;
 const DIAGNOSTIC_MODEL = String.raw`(?:\[redacted\]|[A-Za-z0-9][\w.-]*(?:/[A-Za-z0-9][\w.-]*(?::[A-Za-z0-9][\w.-]*)?)?)`;
 const REMOTE_MODEL_WINDOW_REFUSAL_RE = new RegExp(
-  String.raw`^(?:\[PRECONDITION_FAILED\]\s*|PRECONDITION_FAILED:\s*)?Cannot switch (?:from ${DIAGNOSTIC_MODEL} )?to ${DIAGNOSTIC_MODEL}\. `
-    + String.raw`(?:The remote model catalog is stale\. Select the previous model or retry after the catalog refreshes\.`
-    + String.raw`|(?:The target context window could not be verified in the remote catalog|The remote catalog could not be checked)\. `
+  String.raw`^(?:\[PRECONDITION_FAILED\]\s*|PRECONDITION_FAILED:\s*)?Cannot switch (?:from (${DIAGNOSTIC_MODEL}) )?to (${DIAGNOSTIC_MODEL})\. `
+    + String.raw`(?:(The remote model catalog is stale)\. Select the previous model or retry after the catalog refreshes\.`
+    + String.raw`|(?:The target context window could not be verified in the remote catalog|(The remote catalog could not be checked))\. `
     + String.raw`Select the previous model or one with a known context window\.)$`,
 );
 
-function isTargetModelWindowUnverifiedError(error: string): boolean {
+function modelWindowRefusal(error: string) {
   const text = error.trim();
-  return TARGET_MODEL_WINDOW_UNVERIFIED_RE.test(text) || REMOTE_MODEL_WINDOW_REFUSAL_RE.test(text);
+  if (TARGET_MODEL_WINDOW_UNVERIFIED_RE.test(text)) {
+    return { key: 'message.queue.targetModelWindowUnverified', from: null, to: null } as const;
+  }
+  const match = REMOTE_MODEL_WINDOW_REFUSAL_RE.exec(text);
+  if (!match) return null;
+  const [, from, to, stale, unchecked] = match;
+  return {
+    key: stale ? 'message.queue.remoteModelCatalogStale'
+      : unchecked ? 'message.queue.remoteModelCatalogUnchecked' : 'message.queue.targetModelWindowUnverified',
+    from: from === '[redacted]' ? null : from,
+    to: to === '[redacted]' ? null : to,
+  } as const;
 }
 
 export function isPiImageInputUnsupportedProjectionError(error: string): boolean {
@@ -39,6 +50,8 @@ export type InputProjectionErrorI18nKey =
   | 'message.queue.piImageInputUnsupported'
   | 'message.queue.modelImageInputUnsupported'
   | 'message.queue.targetModelWindowUnverified'
+  | 'message.queue.remoteModelCatalogStale'
+  | 'message.queue.remoteModelCatalogUnchecked'
   | 'message.queue.acpModelNotOffered'
   | 'message.queue.workdirMissing';
 
@@ -57,17 +70,24 @@ export function workdirBlockedQueueHeadClientId(
   return head?.clientId === recovery.clientId ? head.clientId : null;
 }
 
-export function inputProjectionErrorI18nKey(
-  error: string,
-  projection?: Pick<InputProjection, 'recovery' | 'pendingQueue' | 'queueHoldPerMessage' | 'tailRecovery'>
-    & Partial<Pick<InputProjection, 'errorRetryText'>>,
-): InputProjectionErrorI18nKey | null {
-  if (isWorkdirMissingProjectionError(error)) return 'message.queue.workdirMissing';
-  if (isCodexResumeNotReadyProjectionError(error)) return 'message.queue.codexResumeNotReady';
-  if (isPiImageInputUnsupportedProjectionError(error)) return 'message.queue.piImageInputUnsupported';
-  if (isModelImageInputUnsupportedProjectionError(error)) return 'message.queue.modelImageInputUnsupported';
-  if (isTargetModelWindowUnverifiedError(error)) return 'message.queue.targetModelWindowUnverified';
-  if (isAcpModelNotOfferedStartupError(error)) return 'message.queue.acpModelNotOffered';
+type QueueErrorProjection = Pick<InputProjection, 'recovery' | 'pendingQueue' | 'queueHoldPerMessage' | 'tailRecovery'>
+  & Partial<Pick<InputProjection, 'errorRetryText'>>;
+
+export function inputProjectionErrorI18nKey(error: string, projection?: QueueErrorProjection): InputProjectionErrorI18nKey | null {
+  return inputProjectionErrorNotice(error, projection).key;
+}
+
+export function inputProjectionErrorNotice(error: string, projection?: QueueErrorProjection): {
+  key: InputProjectionErrorI18nKey | null;
+  windowRefusal?: ReturnType<typeof modelWindowRefusal>;
+} {
+  if (isWorkdirMissingProjectionError(error)) return { key: 'message.queue.workdirMissing' };
+  if (isCodexResumeNotReadyProjectionError(error)) return { key: 'message.queue.codexResumeNotReady' };
+  if (isPiImageInputUnsupportedProjectionError(error)) return { key: 'message.queue.piImageInputUnsupported' };
+  if (isModelImageInputUnsupportedProjectionError(error)) return { key: 'message.queue.modelImageInputUnsupported' };
+  const windowRefusal = modelWindowRefusal(error);
+  if (windowRefusal) return { key: windowRefusal.key, windowRefusal };
+  if (isAcpModelNotOfferedStartupError(error)) return { key: 'message.queue.acpModelNotOffered' };
   const piCatalogMiss = /^LAZY_CREATE_FAILED: Model '[A-Za-z0-9][\w.-]*(?:\/[A-Za-z0-9][\w.-]*)*' is unavailable in the current Pi catalog\.(?: Choose a different model for this task\.)?(?![\s\S])/.test(error);
   const recovery = projection?.recovery;
   const queue: unknown = projection?.pendingQueue;
@@ -79,15 +99,15 @@ export function inputProjectionErrorI18nKey(
     const onlyHeldInFront = queue.slice(0, failedIndex)
       .every(row => projection?.queueHoldPerMessage === true && row?.held === true);
     if (failedIndex >= 0 && onlyHeldInFront) {
-      if (!piCatalogMiss) return 'message.queue.piRestoreTimeoutQueued';
+      if (!piCatalogMiss) return { key: 'message.queue.piRestoreTimeoutQueued' };
       const tail = readAgentInputTailRecovery(projection?.tailRecovery);
       if (tail?.action === 'retry' && tail.targetClientId === recovery.clientId
         && !queue.some((row, index) => index !== failedIndex && row?.clientId === recovery.clientId)
         && !isHiddenPendingQueueClientId(recovery.clientId) && !queue[failedIndex].held
         && typeof projection?.errorRetryText === 'string' && projection.errorRetryText.length > 0) {
-        return 'models.unified.draftModelUnavailable';
+        return { key: 'models.unified.draftModelUnavailable' };
       }
     }
   }
-  return null;
+  return { key: null };
 }
