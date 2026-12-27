@@ -28,6 +28,13 @@ export function pendingChatProjection(row: DurableOutboxRecord) {
   return pendingProjections.get(row.item);
 }
 
+export function canEditFailedChat(row: DurableOutboxRecord) {
+  return row.state === 'failed' && !row.suspended && !row.enqueueStarted && !!row.chat && !row.chat.messageId
+    && !row.chat.body && row.chat.input.conversationKind !== 'direct'
+    && row.item.attachmentSlots.length === (row.chat.input.attachments?.length ?? 0)
+    && row.item.attachmentSlots.every(slot => !!slot);
+}
+
 export async function enqueueChatMessage(
   store: DurableOutboxStore,
   accountId: string,
@@ -38,8 +45,14 @@ export async function enqueueChatMessage(
   afterServerSequence?: string,
   retained?: { uploads: DurableUpload[]; item: MobileOutboxItem; beforePublish?: (record: DurableOutboxRecord) => void },
   slowmodeScope?: BotGroupSlowmodeScope,
+  edit?: { draft?: NonNullable<DurableOutboxRecord['chat']>['draft']; replaces?: DurableOutboxRecord },
 ): Promise<DurableOutboxRecord> {
   if (!accountId || store.getAccountId() !== accountId) throw new Error('OUTBOX_OWNER_CHANGED');
+  const previous = edit?.replaces;
+  if (previous && (!canEditFailedChat(previous) || previous.accountId !== accountId
+    || previous.chat?.roomId !== roomId || previous.chat.input.threadRootId !== input.threadRootId)) {
+    throw new Error('OUTBOX_STALE_WRITE');
+  }
   const record: DurableOutboxRecord = {
     version: 1,
     accountId,
@@ -54,6 +67,7 @@ export async function enqueueChatMessage(
       after,
       afterServerSequence,
       ...(slowmodeScope ? { slowmodeScope } : {}),
+      ...(edit?.draft ? { draft: edit.draft } : {}),
       ...(input.alsoSendToMain && input.threadRootId ? { shareToMain: { state: 'pending' as const } } : {}),
       ...(quote ? { quote } : {}),
     },
@@ -67,7 +81,10 @@ export async function enqueueChatMessage(
     }),
   };
   const beforePublish = retained?.beforePublish;
-  await store.add(record, beforePublish ? () => beforePublish(record) : undefined);
+  await store.add(record, beforePublish ? () => beforePublish(record) : undefined, previous);
+  if (previous?.uploads.length && store.getAccountId() === accountId && !store.getSnapshot().includes(previous)) {
+    void removeOutboxFiles(previous).catch(() => undefined);
+  }
   return record;
 }
 

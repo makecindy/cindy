@@ -444,6 +444,8 @@
     "steerUnsupportedNotice": "This engine doesn’t support steering. Queued messages will be sent after the current turn.",
     "moveUp": "Move earlier",
     "moveDown": "Move later",
+    "editResend": "Edit and resend",
+    "finishDraft": "Send or clear your current draft before editing the unsent message.",
     "cancelSend": "Cancel send",
     "hold": "Pause sending",
     "releaseHold": "Resume sending",

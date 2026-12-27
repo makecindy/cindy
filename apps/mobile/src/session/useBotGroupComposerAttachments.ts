@@ -29,6 +29,12 @@ export function useBotGroupComposerAttachments({ deviceId, upload, onPicked }: {
   const [mediaAssetAttachments, setMediaAssetAttachments] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   const mediaTapAcceptedRef = useRef(false);
+  const restoredIds = useRef(new Set<string>());
+  const restoreAttachments = (items: readonly RemoteSerializedAttachment[]) => {
+    restoredIds.current = new Set(items.map(item => item.id));
+    attachmentsRef.current = [...items];
+    setAttachments(attachmentsRef.current);
+  };
   const sendingIdsRef = useRef(new Set<string>());
 
   const local = useMobileLocalAttachments({
@@ -69,7 +75,7 @@ export function useBotGroupComposerAttachments({ deviceId, upload, onPicked }: {
 
   const removeAttachment = useCallback((id: string) => {
     const removed = attachmentsRef.current.find((item) => item.id === id);
-    if (removed) discardMobileUploadedAttachment(removed, { getToken: () => getAccessTokenRef.current() });
+    if (removed && !restoredIds.current.has(id)) discardMobileUploadedAttachment(removed, { getToken: () => getAccessTokenRef.current() });
     forget([id]);
   }, [forget]);
 
@@ -82,7 +88,7 @@ export function useBotGroupComposerAttachments({ deviceId, upload, onPicked }: {
 
   useEffect(() => () => {
     for (const attachment of attachmentsRef.current) {
-      if (sendingIdsRef.current.has(attachment.id)) continue;
+      if (sendingIdsRef.current.has(attachment.id) || restoredIds.current.has(attachment.id)) continue;
       discardMobileUploadedAttachment(attachment, { getToken: () => getAccessTokenRef.current() });
     }
   }, []);
@@ -143,6 +149,7 @@ export function useBotGroupComposerAttachments({ deviceId, upload, onPicked }: {
   return {
     attachments,
     attachmentsRef,
+    restoreAttachments,
     previews,
     pendingUploads,
     pastePlaceholderCount: local.pastePlaceholderCount,

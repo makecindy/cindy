@@ -445,6 +445,8 @@
     "steerUnsupportedNotice": "Este motor no admite incorporar mensajes. Los mensajes en cola se enviarán cuando termine el turno actual.",
     "moveUp": "Mover antes",
     "moveDown": "Mover después",
+    "editResend": "Editar y reenviar",
+    "finishDraft": "Envía o borra el borrador actual antes de editar el mensaje no enviado.",
     "cancelSend": "Cancelar envío",
     "hold": "Pausar envío",
     "releaseHold": "Reanudar envío",

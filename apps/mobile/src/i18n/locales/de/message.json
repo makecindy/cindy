@@ -444,6 +444,8 @@
     "steerUnsupportedNotice": "Diese Engine unterstützt kein Einbringen. Nachrichten in der Warteschlange werden nach der aktuellen Runde gesendet.",
     "moveUp": "Nach vorne verschieben",
     "moveDown": "Nach hinten verschieben",
+    "editResend": "Bearbeiten und erneut senden",
+    "finishDraft": "Sende oder lösche zuerst deinen aktuellen Entwurf, bevor du die nicht gesendete Nachricht bearbeitest.",
     "cancelSend": "Senden abbrechen",
     "hold": "Senden pausieren",
     "releaseHold": "Senden fortsetzen",

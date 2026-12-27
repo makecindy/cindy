@@ -2893,6 +2893,60 @@ describe('group attachments', () => {
     id, name, path: `cindy-peer-attach://${id}`, ext: category === 'image' ? '.jpg' : '.pdf', size: 10, category,
     mimeType: category === 'image' ? 'image/jpeg' : 'application/pdf', ...(category === 'image' ? { url: `cindy-peer-attach://${id}` } : {}),
   });
+  function refusedMessage() {
+    const attachments = [uploaded('spec', 'spec.pdf', 'pdf'), uploaded('photo', 'photo.jpg')];
+    const input = { text: '@咪咪 update', title: 'Review', mentions: { all: false, botIds: ['mimi'] }, attachments, clientId: 'refused' };
+    const quote = { messageId: 'm1', authorName: 'Ada', authorKind: 'user', excerpt: 'Question', attachmentCount: 0, attachmentName: null, sequence: 1 };
+    return { state: 'failed', enqueueStarted: false, error: 'SLOWMODE_LIMITED', uploads: [],
+      item: { clientId: input.clientId, text: input.text, attachmentSlots: attachments },
+      chat: { roomId: 'g1', after: 2, input, quote, draft: { tracked: [{ botId: 'mimi', label: '咪咪', start: 0 }] } } };
+  }
+
+  it('edits a refused topic with its quote, ordered attachments and exact mention before resubmitting', async () => {
+    const row = refusedMessage();
+    h.chat.server = true;
+    h.chat.pending = [row];
+    const members = group().members.map(member => member.botId === 'abu' ? { ...member, name: '咪咪' } : member);
+    await render(group({ serverBacked: true, chatMode: 'topic', supportsTopicMode: true, topicPostPermission: 'all',
+      supportsAttachments: true, openPlan: null, members }), 'ready', undefined, '');
+    await click('botGroup.pending.edit.refused');
+    expect(h.chat.act).not.toHaveBeenCalled();
+    expect(h.inputs['botGroup.composer.titleInput'].value).toBe('Review');
+    expect(h.row.value).toBe('@咪咪 update');
+    expect(byId('botGroup.cancelReply')).not.toBeNull();
+    await act(async () => h.row.onChangeText('@咪咪 updated'));
+    await click('botGroup.composer.send');
+    expect(h.chat.act).toHaveBeenCalledExactlyOnceWith('send', expect.objectContaining({
+      text: '@咪咪 updated', title: 'Review', mentions: row.chat.input.mentions,
+      quote: { messageId: 'm1' }, draftQuote: row.chat.quote,
+      attachments: row.chat.input.attachments, clientId: 'uuid-1', replaces: row,
+    }));
+  });
+
+  it('keeps a newer draft and the rejected message intact when the composer is busy', async () => {
+    h.chat.server = true;
+    h.chat.pending = [refusedMessage()];
+    await render(group({ serverBacked: true, chatMode: 'topic', supportsTopicMode: true, topicPostPermission: 'all',
+      supportsAttachments: true, openPlan: null }), 'ready', undefined, '');
+    await click('botGroup.composer.newTopic');
+    await act(async () => h.inputs['botGroup.composer.titleInput'].onChangeText('New title'));
+    await click('botGroup.pending.edit.refused');
+    expect(h.inputs['botGroup.composer.titleInput'].value).toBe('New title');
+    expect(h.row.value).toBe('');
+    expect(byId('botGroup.cancelReply')).toBeNull();
+    expect(h.alert.mock.lastCall?.[0]).toBe('message.queue.finishDraft');
+    expect(h.chat.act).not.toHaveBeenCalled();
+  });
+
+  it.each([{ enqueueStarted: true }, { suspended: true }, { item: { clientId: 'refused', text: 'upload', attachmentSlots: [null] } }])(
+    'does not offer editing for an uncertain, suspended or incomplete send %j', async patch => {
+      h.chat.server = true;
+      h.chat.pending = [{ ...refusedMessage(), ...patch }];
+      await render(group({ serverBacked: true, supportsAttachments: true }), 'ready', undefined, '');
+      expect(byId('botGroup.pending.refused')).not.toBeNull();
+      expect(byId('botGroup.pending.edit.refused')).toBeNull();
+    });
+
   async function finishUpload(attachment: ReturnType<typeof uploaded>, uri = `file:///tmp/${attachment.name}`) {
     await act(async () => {
       h.local.setPending([]);
@@ -4737,6 +4791,20 @@ describe('mobile group threads', () => {
       });
     }
 
+    it('restores previously queued selection quotes separately without mentioning the quoted member', async () => {
+      h.chat.server = true;
+      const text = formatBotGroupSelectionQuotes([quoted('@阿布 去订 @')], '就这班');
+      h.chat.pending = [{ state: 'failed', enqueueStarted: false, uploads: [],
+        item: { clientId: 'selection', text, attachmentSlots: [] },
+        chat: { roomId: 'g1', after: 2, input: { text, mentions: { all: false, botIds: [] } } } }];
+      await render(conversation(), 'ready', undefined, '');
+      await click('botGroup.pending.edit.selection');
+      expect(h.row.value).toBe('就这班');
+      expect(byId('botGroup.composer.selectionQuote')?.textContent).toBe('咪咪: @阿布 去订 @');
+      await click('botGroup.composer.send');
+      expect(sends()).toEqual([expect.objectContaining({ text, mentions: { all: false, botIds: [] } })]);
+    });
+
     it('adds fragments above the typed draft, drops one, and sends the rest without calling anyone it names', async () => {
       await render(conversation(), 'ready', undefined, '');
       await act(async () => { h.row.onFocus(); h.row.onChangeText('就这班'); });
@@ -6369,6 +6437,30 @@ describe('mobile group threads', () => {
     await render({ ...data, messages: [rootMessage(), message('older', 1, { threadRootId: rootId, serverSequence: '5' }), current] }, 'ready', rootId, '');
     await act(async () => { layout('visible', 500); finish(); });
     expect(h.scrollTo).toHaveBeenLastCalledWith({ y: 400, animated: false });
+  });
+
+  it('keeps the failed reply after cancelling an edit or failing to save it, with its original destination', async () => {
+    const row = { state: 'failed', enqueueStarted: false, uploads: [],
+      item: { clientId: 'both', text: 'Review', attachmentSlots: [] },
+      chat: { roomId: 'g1', after: 1, input: { text: 'Review', threadRootId: rootId, alsoSendToMain: true, mentions: { all: false, botIds: [] } } } };
+    h.chat.server = true;
+    h.chat.pending = [row];
+    h.chat.pendingAction = vi.fn();
+    await render(threadGroup(), 'ready', rootId, '');
+    await click('botGroup.pending.edit.both');
+    await click('botGroup.cancelEdit');
+    expect(h.row.value).toBe('');
+    expect(h.chat.pendingAction).not.toHaveBeenCalled();
+    await click('botGroup.pending.edit.both');
+    expect(h.row.value).toBe('Review');
+    await act(async () => h.row.onChangeText('Updated'));
+    h.chat.act.mockRejectedValueOnce(new Error('disk full'));
+    await click('botGroup.composer.send');
+    expect(h.row.value).toBe('Updated');
+    expect(byId('botGroup.cancelEdit')).not.toBeNull();
+    await click('botGroup.composer.send');
+    expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({ alsoSendToMain: true, text: 'Updated', replaces: row }));
+    expect(byId('botGroup.cancelEdit')).toBeNull();
   });
 
   it('keeps failed second stages attached to their replies and retries only the selected stage', async () => {

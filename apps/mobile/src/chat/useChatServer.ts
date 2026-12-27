@@ -1597,6 +1597,11 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     const readyAttachments = (input.attachments as RemoteSerializedAttachment[] | undefined) ?? [];
     const pendingUploads = (input.pendingUploads as PreparedOutboxAttachment[] | undefined) ?? [];
     const onUploadsCommitted = input.onUploadsCommitted as ((adopt?: MobileAttachmentHandoffReleaseOptions['adopt']) => void) | undefined;
+    const draftQuote = (input.draftQuote ?? input.quote) as import('@cindy/maker-shared/botGroupChat').BotGroupQuoteView | undefined;
+    const edit = {
+      draft: input.draft as NonNullable<DurableOutboxRecord['chat']>['draft'],
+      replaces: input.replaces as DurableOutboxRecord | undefined,
+    };
     const sendInput = {
       ...(latest.page.snapshot.room.kind === 'direct' ? { conversationKind: 'direct' as const } : {}),
       clientId: String(input.clientId), text: String(input.text), ...(title ? { title } : {}), threadRootId,
@@ -1648,7 +1653,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
           groupId,
           sendInput,
           latest.page.messages.length,
-          input.quote as import('@cindy/maker-shared/botGroupChat').BotGroupQuoteView | undefined,
+          draftQuote,
           afterSeq,
           {
             uploads,
@@ -1663,6 +1668,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
             }),
           },
           slowmodeScope,
+          edit,
         );
       } catch (error) {
         if (uploads.length > 0) {
@@ -1677,10 +1683,11 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
         groupId,
         sendInput,
         latest.page.messages.length,
-        input.quote as import('@cindy/maker-shared/botGroupChat').BotGroupQuoteView | undefined,
+        draftQuote,
         afterSeq,
         undefined,
         slowmodeScope,
+        edit,
       );
     }
     if (!isMobileAuthOwnerCurrent(owner)) throw new Error('OWNER_CHANGED');

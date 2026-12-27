@@ -444,6 +444,8 @@
     "steerUnsupportedNotice": "当前引擎不支持插话，排队的消息会在当前这一轮结束后发送。",
     "moveUp": "提前一位",
     "moveDown": "延后一位",
+    "editResend": "编辑后重发",
+    "finishDraft": "请先发送或清空当前草稿，再编辑未发送的消息。",
     "cancelSend": "取消发送",
     "hold": "暂停发送",
     "releaseHold": "继续发送",

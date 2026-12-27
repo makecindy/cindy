@@ -269,6 +269,10 @@ export interface DurableOutboxRecord {
   deviceId: string;
   chat?: {
     roomId: string;
+    draft?: {
+      text?: string;
+      tracked?: import('@cindy/maker-shared/botGroupMentions').BotGroupTrackedMention[];
+    };
     input: import('../chat/chatServerClient').ChatSendInput;
     body?: import('../chat/chatServerClient').ChatSendBody;
     messageId?: string;
@@ -504,6 +508,7 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
     adding = false,
     expectedRecords: readonly DurableOutboxRecord[] = [],
     beforePublish?: () => void,
+    replaces?: DurableOutboxRecord,
   ): Promise<DurableOutboxRecord | null> => {
     const epoch = generation;
     await store.ready();
@@ -517,7 +522,7 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
         throw new Error("OUTBOX_STALE_WRITE");
       const next = editing ? change(current!)
         : adding && change ? Object.assign(change, { localSeq: ++lastSequence }) : change;
-      if (expectedRecords.some((expected) => !records.includes(expected)))
+      if ((replaces && !records.includes(replaces)) || expectedRecords.some((expected) => !records.includes(expected)))
         throw new Error("OUTBOX_STALE_WRITE");
       if (next && keyFor(next) !== keyFor(record)) throw new Error("OUTBOX_IDENTITY_CHANGED");
       if (next && next.item.sessionId !== record.item.sessionId
@@ -526,6 +531,14 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
       }
       if (next) await storage.setItem(keyFor(record), JSON.stringify(next));
       else await storage.removeItem(keyFor(record));
+      if (replaces && record.accountId === accountId && epoch === generation) {
+        try {
+          await storage.removeItem(keyFor(replaces));
+          if (record.accountId === accountId && epoch === generation) records = records.filter(row => row !== replaces);
+        } catch {
+          console.warn('[outbox] failed to remove replaced draft after save');
+        }
+      }
       if (record.accountId !== accountId || epoch !== generation) return next;
       try {
         beforePublish?.();
@@ -670,13 +683,14 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
       });
       return ready;
     },
-    async add(record: DurableOutboxRecord, beforePublish?: () => void) {
+    async add(record: DurableOutboxRecord, beforePublish?: () => void, replaces?: DurableOutboxRecord) {
       if (!record.accountId || (!record.deviceId && !validChatDestination(record)))
         throw new Error("OUTBOX_OWNER_REQUIRED");
       await store.ready();
       if (records.some((r) => keyFor(r) === keyFor(record)))
         throw new Error("OUTBOX_DUPLICATE_ID");
-      await mutate(record, record, true, [], beforePublish);
+      if (replaces && replaces.accountId !== record.accountId) throw new Error('OUTBOX_OWNER_CHANGED');
+      await mutate(record, record, true, [], beforePublish, replaces);
     },
     update: (
       record: DurableOutboxRecord,
