@@ -1636,6 +1636,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       });
       if (
         homeAccountGenerationRef.current !== expectedAccountGeneration
+        || getSelfHostedRelayRouteGeneration() !== expectedRelayRouteGeneration
         || !isCurrentHomeSyncTarget(device.deviceId, expectedHomeSyncGeneration)
       ) {
         return { failure: null, offline: false, superseded: true };
