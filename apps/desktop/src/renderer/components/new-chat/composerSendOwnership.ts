@@ -174,6 +174,10 @@ export function armDetachedVoiceDraftPersist(
   }
 }
 
+export function armedDetachedVoiceDraftToken(storageKey: string): object | null {
+  return armedDetachedVoiceDraft?.storageKey === storageKey ? armedDetachedVoiceDraft.token : null;
+}
+
 export function hasArmedDetachedVoiceDraft(storageKey?: string): boolean {
   if (!armedDetachedVoiceDraft) return false;
   if (storageKey === undefined) return true;

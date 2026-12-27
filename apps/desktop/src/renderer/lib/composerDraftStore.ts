@@ -663,14 +663,19 @@ function hydratePersistedDrafts(): void {
   }
 }
 
-export async function waitForComposerDraftHydration(): Promise<void> {
+export async function waitForComposerDraftHydration(options?: { retryFailed: boolean }): Promise<void> {
   if (!activeDataOwnerId) return;
   const prefix = ownerPrefix();
   if (activeHydrationPrefix !== prefix || !activeHydrationPromise) {
     hydratePersistedDrafts();
   }
   if (activeHydrationPrefix === prefix && activeHydrationPromise) {
-    await activeHydrationPromise;
+    const loading = activeHydrationPromise;
+    await loading;
+    if (options?.retryFailed && activeDataOwnerId && activeHydrationPromise === loading) {
+      activeHydrationPromise = syncBridge.hydrateOwner(activeDataOwnerId, prefix).catch(() => {});
+      await activeHydrationPromise;
+    }
   }
 }
 
@@ -1158,6 +1163,10 @@ export function trackPendingDraftAttachment(sessionId: string) {
       if (pendingDraftAttachments.delete(pending) && !hasPendingDraftAttachments(pending.sessionId)) imageBudget.request();
     },
   };
+}
+
+export function pendingDraftAttachmentTokens(sessionId: string): readonly object[] {
+  return Array.from(pendingDraftAttachments).filter(pending => pending.sessionId === sessionId);
 }
 
 export function hasPendingDraftAttachments(sessionId: string): boolean {

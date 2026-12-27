@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, UserPlus } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
 import type { PeerInboxArrival, PeerInboxPerson, PeerInboxSnapshot } from '@/../shared/peerInbox';
@@ -11,9 +10,8 @@ import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { SearchInput } from '@/components/ui/search-input';
 import { toast } from '@/components/ui/toast';
-import { resolveContextualDialogueTarget } from '@/features/cc-agent/lib/newTaskEntry';
+import { useNewTaskDraftPrefill } from '@/features/cc-agent/lib/useNewTaskDraftPrefill';
 import { ShareAvatar } from '@/features/provider-share/ShareAvatar';
-import { clearComposerVoiceDictation, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
 import { cn } from '@/lib/utils';
 
 import { patchPeerInboxPreferences, PeerInboxArrivalSelect, reportPeerInboxError } from './PeerInboxSettings';
@@ -139,7 +137,6 @@ export function PeerInboxPeople({ snapshot, onBack }: { snapshot: PeerInboxSnaps
 
 function PersonDetail({ person, snapshot }: { person: Listed; snapshot: PeerInboxSnapshot }) {
   const { t, i18n } = useTranslation();
-  const navigate = useNavigate();
   const [removing, setRemoving] = useState(false);
   const [confirmingRemove, setConfirmingRemove] = useState(false);
   useEffect(() => {
@@ -152,12 +149,7 @@ function PersonDetail({ person, snapshot }: { person: Listed; snapshot: PeerInbo
   const own = snapshot.preferences.people[person.id]?.arrival ?? 'default';
   const recent = snapshot.messages.filter(message => message.fromId === person.id || message.toId === person.id).slice(0, 20);
   const reachable = person.relation !== 'outgoing' && person.receiving;
-  const startMessage = () => {
-    const target = resolveContextualDialogueTarget();
-    clearComposerVoiceDictation(target.draftKey);
-    saveDraft(target.draftKey, { text: plainTextToTiptapDoc(t('peerInbox.people.sendDraft', { name })), attachments: [] });
-    navigate('/cc-agent/new', { state: target.routeState });
-  };
+  const startMessage = useNewTaskDraftPrefill(t('peerInbox.people.sendDraft', { name }), { recipientId: person.id });
   const remove = async () => {
     if (!confirmingRemove) {
       setConfirmingRemove(true);

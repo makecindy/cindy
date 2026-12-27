@@ -1,9 +1,7 @@
 import { Button } from '@/components/ui/button';
 import { GithubConnectButton } from '@/features/cc-agent/GithubConnectButton';
 
-import { useCallback } from 'react';
 import { Bug, ExternalLink, RefreshCw } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
 import type { MyIssuesResult } from '@/../shared/myIssues';
@@ -15,13 +13,12 @@ import { useRegisterCCAgentSidebar } from '@/features/cc-agent/useRegisterCCAgen
 import { MyIssueList } from './MyIssueList';
 import { useMyIssues } from './hooks/useMyIssues';
 import { canTrustEmptyList, selectMyIssuesNotices } from './lib/myIssuesNotices';
-import { prefillIssueCommandDraft } from './lib/startIssueChat';
+import { useStartIssueChat } from './lib/startIssueChat';
 
 const GITHUB_ISSUES_URL = 'https://github.com/makecindy/cindy/issues';
 
 export function IssueTrackerFeatureLayout() {
   const { t } = useTranslation();
-  const navigate = useNavigate();
   const isContentHeaderHidden = useIsContentHeaderHidden();
   useRegisterCCAgentSidebar();
   const { data, hasFreshData, loading, refreshing, error, refresh } = useMyIssues();
@@ -29,10 +26,7 @@ export function IssueTrackerFeatureLayout() {
   const items = data?.items ?? [];
   const hasItems = items.length > 0;
 
-  const startIssueChat = useCallback(() => {
-    const state = prefillIssueCommandDraft();
-    navigate('/cc-agent/new', { state });
-  }, [navigate]);
+  const startIssueChat = useStartIssueChat();
 
   return (
     <div className="relative flex h-full w-full flex-col bg-content-area">
