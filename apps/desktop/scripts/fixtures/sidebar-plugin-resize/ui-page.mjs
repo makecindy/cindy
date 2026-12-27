@@ -11,7 +11,7 @@ export default {
       export function PluginUiView({ sidebarHeight, sidebarViewportRef, composerPlacement, viewId }) {
         const fixtureCase = window.__uiPage.ctx.case;
         const details = composerPlacement === JSON.stringify(['details']);
-        const tall = fixtureCase === 'clipped' || (details && ['multiple', 'collapse-restored', 'collapsed-sibling'].includes(fixtureCase))
+        const tall = fixtureCase === 'clipped' || fixtureCase === 'reset-manual' || (details && ['multiple', 'collapse-restored', 'collapsed-sibling'].includes(fixtureCase))
           || (composerPlacement === JSON.stringify(['tall']) && fixtureCase === 'stacked-overflow');
         const [approvalPending, setApprovalPending] = useState(fixtureCase === 'approval');
         useEffect(() => {
@@ -46,12 +46,24 @@ export default {
     'headers-overflow': { about: 'Collapsed headers preserve existing scrolling on first resize', viewport: { width: 900, height: 600 } },
     'stacked-overflow': { about: 'Sequential shrinks of siblings each return their space to the task list', viewport: { width: 900, height: 900 } },
     'collapse-auto': { about: 'Collapsing an automatic sibling releases its old clipping', viewport: { width: 900, height: 900 } },
+    'reset-manual': { about: 'Returning the last manual section to automatic starts a fresh clipping baseline', viewport: { width: 900, height: 900 } },
   },
   async check(page, ui) {
     const separator = page.getByRole('separator', { name: 'Weekly plan' });
     await separator.waitFor();
     const pageEl = page.locator('[data-plugin-page="summary"]');
     await pageEl.waitFor();
+    if (ui.case === 'reset-manual') {
+      const list = () => separator.evaluate(el => el.closest('[data-sidebar-plugin-sections]').clientHeight);
+      const initial = await list();
+      await separator.press('ArrowDown');
+      assert.equal(await list(), initial - 8);
+      await separator.press('Enter');
+      assert.equal(await list(), initial);
+      await separator.press('ArrowDown');
+      assert.equal(await list(), initial - 8);
+      return;
+    }
     if (ui.case === 'collapse-auto') {
       const details = page.locator('[data-plugin-page="details"]');
       await details.waitFor();

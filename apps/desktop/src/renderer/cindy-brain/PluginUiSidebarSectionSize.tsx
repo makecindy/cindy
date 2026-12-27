@@ -34,6 +34,12 @@ export function useSidebarSpace(upperRef: RefObject<HTMLDivElement | null> | und
     else next.delete(key);
     manualRef.current = next;
     setManualKeys(next);
+    if (next.size === 0) {
+      pendingBaselineRef.current = undefined;
+      baselineRef.current = undefined;
+      setPendingBaseline(undefined);
+      setBaseline(undefined);
+    }
   }, []);
   const computeBaseline = useCallback((hidden: number) => {
     const element = list.current;
