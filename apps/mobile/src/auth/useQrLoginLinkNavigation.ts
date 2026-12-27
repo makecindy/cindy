@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { Alert } from 'react-native';
 import { useRouter, useSegments } from 'expo-router';
 import { useTranslation } from 'react-i18next';
@@ -27,6 +27,9 @@ export function useQrLoginLinkNavigation(): void {
   const auth = useAuth();
   const router = useRouter();
   const segments = useSegments();
+  const currentPageRef = useRef<string>(segments[0]);
+
+  useEffect(() => { currentPageRef.current = segments[0]; }, [segments]);
 
   useEffect(() => {
     if (!auth.initialized || auth.recoveringSession || !pendingQrLogin) return;
@@ -40,7 +43,7 @@ export function useQrLoginLinkNavigation(): void {
     const begin = () => {
       startQrAddAccountSession();
       void auth.beginQrLogin(payload);
-      if (segments[0] !== 'add-account') router.push('/add-account');
+      if (currentPageRef.current !== 'add-account') router.push('/add-account');
     };
     if (payload.region !== BUILD_AUTH_REGION) {
       begin();
@@ -60,5 +63,5 @@ export function useQrLoginLinkNavigation(): void {
         },
       ],
     );
-  }, [auth, pendingQrLogin, router, segments, t]);
+  }, [auth, pendingQrLogin, router, t]);
 }

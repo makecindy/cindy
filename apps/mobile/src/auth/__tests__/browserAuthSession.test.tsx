@@ -10,6 +10,7 @@ const native = vi.hoisted(() => ({
   network: new Set<(state: { isConnected: boolean }) => void>(),
   replaceRoute: vi.fn(),
   pushRoute: vi.fn(),
+  segments: ['index'],
   alert: vi.fn(),
   closeAccount: undefined as (() => void) | undefined,
   storage: new Map<string, string>(),
@@ -46,7 +47,7 @@ const native = vi.hoisted(() => ({
 
 vi.mock('expo-router', () => ({
   useRouter: () => ({ replace: native.replaceRoute, push: native.pushRoute }),
-  useSegments: () => ['index'],
+  useSegments: () => native.segments,
 }));
 vi.mock('react-i18next', async (importOriginal) => ({
   ...await importOriginal<typeof import('react-i18next')>(),
@@ -255,6 +256,7 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
     clearQrAddAccountSession();
     native.replaceRoute.mockReset();
     native.pushRoute.mockReset();
+    native.segments = ['index'];
     native.alert.mockReset();
     native.closeAccount = undefined;
     native.crossRealm = false;
@@ -2039,6 +2041,22 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
       expect(native.alert).not.toHaveBeenCalled();
       expect(auth.loginState).toEqual({ step: 'qr-region-switch', targetRegion: 'global' });
       expect(native.claimQrHandoff).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['add-account', 'sessions', 1],
+      ['index', 'add-account', 0],
+    ])('uses the page shown when confirming (%s to %s)', async (before, after, pushes) => {
+      const show = (segment: string) => act(async () => {
+        native.segments = [segment];
+        root.render(<AuthProvider><Probe /><LinkNavigation /></AuthProvider>);
+      });
+      await show(before);
+      await openLink(webLink);
+      await show(after);
+      await press(1);
+      expect(native.claimQrHandoff).toHaveBeenCalledOnce();
+      expect(native.pushRoute).toHaveBeenCalledTimes(pushes);
     });
 
     it('ignores a late confirmation after the account has signed out', async () => {
