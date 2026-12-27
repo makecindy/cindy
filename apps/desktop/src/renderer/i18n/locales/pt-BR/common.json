@@ -17087,6 +17087,7 @@
       "switchDescription": "A partir de agora, {{name}} será executado em “{{device}}”, junto com o histórico de conversa. Diretórios de trabalho, conexões e arquivos locais permanecem nos computadores onde estão.",
       "switchAction": "Mover para “{{device}}”",
       "switched": "{{name}} agora funciona em “{{device}}”",
+      "taskListAfterSwitch": "Mudar o computador principal não transfere as tarefas da barra lateral. Para atualizar a lista de tarefas do computador anterior, você ainda precisa se conectar a ele.",
       "operationResultUnknown": "Não foi possível confirmar o resultado. Atualize o status do amigo antes de tentar novamente.",
       "switchConflict": "O computador principal de {{name}} já mudou, por isso a transferência não foi feita",
       "switchOffline": "Não foi possível conectar. O computador principal de {{name}} não mudou",
