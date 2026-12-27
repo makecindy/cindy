@@ -1194,11 +1194,12 @@ describe('RsbWebviewBackend — direct WebContents actions', () => {
         [{ sessionId: 's1', tabId: 't1', webContentsId: 101 }],
         new Map([['t1', wc]]),
       );
+      const log = logger();
       const backend = new RsbWebviewBackend({
         registry,
         getActiveSessionId: () => 's1',
         bridge: { getHostWebContents: () => null, logger: logger() },
-        logger: logger(),
+        logger: log,
       });
       const emitStart = (url: string, opts?: { isMainFrame?: boolean; isInPlace?: boolean; objectEvent?: boolean }) => {
         const isMainFrame = opts?.isMainFrame ?? true;
@@ -1226,6 +1227,7 @@ describe('RsbWebviewBackend — direct WebContents actions', () => {
         expect(registry.isPinned('t1')).toBe(false);
       };
       return {
+        log,
         wc,
         emitter,
         stops,
@@ -1238,6 +1240,94 @@ describe('RsbWebviewBackend — direct WebContents actions', () => {
         assertNoLeakedListeners,
       };
     }
+
+    it.each([
+      ['https://reader:sample@dest.test:8443/hidden?code=sample#private', 'ERR_CONNECTION_REFUSED', 'ERR_CONNECTION_REFUSED (-102) loading https://dest.test:8443'],
+      ['data:text/plain,hidden', 'ERR_CONNECTION_REFUSED', 'ERR_CONNECTION_REFUSED (-102)'],
+      ['not a url?code=sample', 'failure at hidden?code=sample', 'ERR_CONNECTION_REFUSED (-102)'],
+    ])('keeps only a controlled error and the redirect origin in failures (%#)', async (destination, description, expected) => {
+      const h = navHarness();
+      h.wc.loadURLMock.mockImplementationOnce(async (url: string) => {
+        h.emitStart(url);
+        h.emitStart(destination);
+        const aborted = h.emitFail(-3, 'ERR_ABORTED', url);
+        h.emitFail(-102, description, destination);
+        throw aborted;
+      });
+      const result = await h.backend.call({ action: 'navigate', targetId: 't1', url: 'https://start.test/' } as never);
+      const warning = h.log.warn.mock.calls.find(([message]) => message === 'rsb-webview backend.call threw');
+      const error = warning?.[1].err;
+      expect(result.ok).toBe(false);
+      expect.soft(result.message).toBe(expected);
+      expect.soft(error?.message).toBe(expected);
+      expect.soft(error).not.toHaveProperty('url');
+      expect(JSON.stringify([result, warning, error?.stack])).not.toMatch(/hidden|sample|private/);
+      h.assertNoLeakedListeners();
+    });
+
+    it('returns the full redirect destination on success and keeps it out of failures', async () => {
+      const h = navHarness();
+      const destination = 'https://reader:sample@dest.test:8443/hidden?code=sample#private';
+      const redirectThen = (finish: () => void) => async (url: string) => {
+        h.emitStart(url);
+        h.emitStart(destination);
+        const aborted = h.emitFail(-3, 'ERR_ABORTED', url);
+        finish();
+        throw aborted;
+      };
+      const navigate = () => h.backend.call({ action: 'navigate', targetId: 't1', url: 'https://start.test/' } as never);
+      h.wc.loadURLMock.mockImplementationOnce(redirectThen(() => h.emitCommitAndFinish(destination)));
+      expect((await navigate()).data).toEqual({ tabId: 't1', url: destination });
+      h.wc.loadURLMock.mockImplementationOnce(redirectThen(() => h.emitFail(-102, 'ERR_CONNECTION_REFUSED', destination)));
+      const failed = await navigate();
+      const warning = h.log.warn.mock.calls.find(([message]) => message === 'rsb-webview backend.call threw');
+      const error = warning?.[1].err;
+      expect(failed.ok).toBe(false);
+      expect(error).toBeDefined();
+      expect(JSON.stringify([failed, warning, error.message, error.stack])).not.toMatch(/hidden|sample|private/);
+      h.assertNoLeakedListeners();
+    });
+
+    it.each(['old deadline', 'new completion', 'same URL', 'already redirecting'])('isolates overlapping explicit navigations (%s)', async mode => {
+      vi.useFakeTimers();
+      try {
+        const h = navHarness();
+        const first = Promise.withResolvers<void>();
+        const second = Promise.withResolvers<void>();
+        const a = 'https://first.test/start';
+        const b = mode === 'same URL' ? a : 'https://second.test/end';
+        h.wc.loadURLMock.mockImplementationOnce(() => {
+          h.emitStart(a);
+          if (mode === 'already redirecting') {
+            h.emitStart('https://redirect.test/');
+            first.reject(h.emitFail(-3, 'ERR_ABORTED', a));
+          }
+          return first.promise;
+        }).mockImplementationOnce(() => {
+          h.emitStart(b);
+          if (mode !== 'already redirecting') first.reject(h.emitFail(-3, 'ERR_ABORTED', a));
+          return second.promise;
+        });
+        const navigate = (url: string, timeoutMs: number) =>
+          h.backend.call({ action: 'navigate', targetId: 't1', url, timeoutMs } as never);
+        const old = navigate(a, 100);
+        await vi.advanceTimersByTimeAsync(10);
+        expect(h.wc.loadURLMock).toHaveBeenCalledTimes(1);
+        const current = navigate(b, 500);
+        await vi.advanceTimersByTimeAsync(mode === 'old deadline' || mode === 'already redirecting' ? 100 : 1);
+        expect(h.wc.loadURLMock).toHaveBeenCalledTimes(2);
+        h.emitCommitAndFinish(b);
+        second.resolve();
+        const [oldResult, currentResult] = await Promise.all([old, current]);
+        expect.soft(h.stops).not.toHaveBeenCalled();
+        expect.soft(oldResult.ok).toBe(false);
+        expect.soft(oldResult.message).toMatch(/ERR_ABORTED/);
+        expect(currentResult).toMatchObject({ ok: true, data: { tabId: 't1', url: b } });
+        h.assertNoLeakedListeners();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
 
     it.each([false, true])('succeeds with final URL when JS redirect finishes before loadURL rejects with ERR_ABORTED (-3) (objectEvent=%s)', async (objectEvent) => {
       const h = navHarness();

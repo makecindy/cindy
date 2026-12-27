@@ -125,6 +125,24 @@ function isMainDocumentStart(args: unknown[]): boolean {
   return args[3] === true && args[2] !== true;
 }
 
+const activeNavigations = new WeakMap<WebContents, () => void>();
+
+function navigationOrigin(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.origin : '';
+  } catch {
+    return '';
+  }
+}
+
+function redirectFailure(errno: number, destination: unknown): Error {
+  const code = errno === -3 ? 'ERR_ABORTED' : errno === -102 ? 'ERR_CONNECTION_REFUSED' : `ERR_${Math.abs(errno)}`;
+  const origin = navigationOrigin(destination);
+  return Object.assign(new Error(`${code} (${errno})${origin ? ` loading ${origin}` : ''}`), { code, errno });
+}
+
 async function loadUrlWithTimeout(
   wc: WebContents,
   url: string,
@@ -140,11 +158,15 @@ async function loadUrlWithTimeout(
   let committed = false;
   let lastError: Error | null = null;
   let settle: { resolve: (u: string) => void; reject: (e: Error) => void } | null = null;
-  const stopNavigation = () => { try { wc.stop(); } catch {} };
   let rejectGuard!: (err: Error) => void;
   const guardPromise = new Promise<never>((_resolve, reject) => { rejectGuard = reject; });
   guardPromise.catch(() => undefined);
   const failGuard = (err: Error) => { if (!guardError) { guardError = err; rejectGuard(err); } };
+  const supersede = () => failGuard(new Error('ERR_ABORTED (-3): superseded by another navigation'));
+  const stopNavigation = () => {
+    if (activeNavigations.get(wc) !== supersede) return;
+    try { wc.stop(); } catch {}
+  };
   const onAbort = () => {
     stopNavigation();
     failGuard(new Error('embedded browser control generation was replaced'));
@@ -182,9 +204,7 @@ async function loadUrlWithTimeout(
     if (errno === -3 && mainNavStarts < 2 && !committed) return;
     if (errno === -3 && (++mainAborts < mainNavStarts || mainNavStarts < 2)) return;
     if (errno !== -3 && mainNavStarts < 2) return;
-    const code = typeof args[2] === 'string' && args[2] ? args[2] : errno === -3 ? 'ERR_ABORTED' : `ERR_${Math.abs(errno)}`;
-    const failedUrl = typeof args[3] === 'string' ? args[3] : '';
-    const err = Object.assign(new Error(`${code} (${errno})${failedUrl ? ` loading ${failedUrl}` : ''}`), { code, errno, url: failedUrl });
+    const err = redirectFailure(errno, args[3]);
     lastError = err;
     const waiter = settle;
     settle = null;
@@ -200,25 +220,34 @@ async function loadUrlWithTimeout(
   });
 
   try {
+    activeNavigations.get(wc)?.();
+    activeNavigations.set(wc, supersede);
     const loadPromise = wc.loadURL(url);
     loadPromise.catch(() => undefined);
     try {
       await Promise.race([loadPromise, guardPromise]);
+      if (guardError) throw guardError;
       return url;
     } catch (err) {
       if (guardError || signal.aborted) throw guardError ?? err;
-      if (!isErrAborted(err) || mainNavStarts < 2) throw err;
+      if (mainNavStarts < 2) throw err;
       if (lastError) throw lastError;
+      if (!isErrAborted(err)) {
+        const errno = (err as { errno?: unknown } | null)?.errno;
+        throw redirectFailure(typeof errno === 'number' ? errno : 0, url);
+      }
       let finalUrl = currentUrl();
       if (!stopped) {
         const waitRedirect = new Promise<string>((resolve, reject) => { settle = { resolve, reject }; });
         waitRedirect.catch(() => undefined);
         finalUrl = await Promise.race([waitRedirect, guardPromise]);
       }
-      if (!committed) throw err;
+      if (guardError) throw guardError;
+      if (!committed) throw redirectFailure(-3, url);
       return finalUrl;
     }
   } finally {
+    if (activeNavigations.get(wc) === supersede) activeNavigations.delete(wc);
     clearTimeout(timer);
     signal.removeEventListener('abort', onAbort);
     settle = null;
