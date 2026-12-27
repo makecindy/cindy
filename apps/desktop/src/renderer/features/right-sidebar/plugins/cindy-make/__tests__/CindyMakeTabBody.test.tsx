@@ -1,12 +1,18 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { useChatSessionFileValue } from '@/components/chat/ChatSessionFileContext';
 import type { TabKindHostContext } from '../../../types';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
-vi.mock('@/components/cindy-make/CindyMakePreflightDialog', () => ({ CindyMakePreflightDialog: () => null }));
+vi.mock('@/components/cindy-make/CindyMakePreflightDialog', () => ({ CindyMakePreflightDialog: ({ request, onOpenChange }: { request: string; onOpenChange: (open: boolean, result?: 'created') => void }) => (
+  <div>
+    <span>{request}</span>
+    <button onClick={() => onOpenChange(false)}>cancel make</button>
+    <button onClick={() => onOpenChange(false, 'created')}>create make</button>
+  </div>
+) }));
 const chat = vi.hoisted(() => ({
   agentKind: 'claude-code' as 'claude-code' | 'codex' | 'pi' | 'acp',
   messages: [],
@@ -43,6 +49,43 @@ function ctx(owner: Pick<TabKindHostContext, 'remoteHostId' | 'deviceLinkDeviceI
 
 describe('CindyMakeTabBody task ownership', () => {
   afterEach(cleanup);
+
+  it('retains an untrimmed request on cancel and clears it only on creation', () => {
+    render(<CindyMakeTabBody state={{ taskSessionId: null }} ctx={ctx({ remoteHostId: null, deviceLinkDeviceId: null })} />);
+    const input = screen.getByRole('textbox') as HTMLTextAreaElement;
+    const raw = '  Keep this request\nsecond line  ';
+    fireEvent.change(input, { target: { value: raw } });
+    fireEvent.submit(input.form!);
+    expect(input.value).toBe(raw);
+    fireEvent.click(screen.getByText('cancel make'));
+    expect(input.value).toBe(raw);
+    fireEvent.submit(input.form!);
+    fireEvent.click(screen.getByText('create make'));
+    expect(input.value).toBe('');
+  });
+
+  it('does not reopen a pending request on another task', () => {
+    const local = ctx({ remoteHostId: null, deviceLinkDeviceId: null });
+    const view = render(<CindyMakeTabBody state={{ taskSessionId: null }} ctx={local} />);
+    const input = screen.getByRole('textbox') as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: 'first task' } });
+    fireEvent.submit(input.form!);
+    expect(screen.getByText('create make')).toBeTruthy();
+    view.rerender(<CindyMakeTabBody state={{ taskSessionId: null }} ctx={{ ...local, sessionId: 's2' }} />);
+    expect(screen.queryByText('create make')).toBeNull();
+  });
+
+  it('keeps a newer draft and ignores a second submit while preparing', () => {
+    render(<CindyMakeTabBody state={{ taskSessionId: null }} ctx={ctx({ remoteHostId: null, deviceLinkDeviceId: null })} />);
+    const input = screen.getByRole('textbox') as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: 'original' } });
+    fireEvent.submit(input.form!);
+    fireEvent.change(input, { target: { value: 'edited' } });
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
+    expect(screen.getByText('original')).toBeTruthy();
+    fireEvent.click(screen.getByText('create make'));
+    expect(input.value).toBe('edited');
+  });
 
   it.each([
     ['a confirmed-local task', { remoteHostId: null, deviceLinkDeviceId: null }, 'true', 'local'],

@@ -25,7 +25,7 @@ interface PiLocator {
   file: string;
 }
 
-function piSessionRoots(homeDir = os.homedir()): string[] {
+export function piSessionRoots(homeDir = os.homedir()): string[] {
   const roots = new Set<string>();
   if (process.env.PI_CODING_AGENT_SESSION_DIR) roots.add(path.resolve(process.env.PI_CODING_AGENT_SESSION_DIR));
   const agentDir = path.join(homeDir, '.pi', 'agent');
@@ -203,7 +203,7 @@ function importedPiFile(sourceSessionId: string, ctx: ReadContext): { newId: str
 async function materialize(session: SourceSession, ctx: ReadContext): Promise<NativeMaterialization> {
   const { file } = JSON.parse(session.locator) as PiLocator;
   const { newId, target } = importedPiFile(session.sourceSessionId, ctx);
-  await writeMigratedTranscript(createReadStream(file), ctx.pathFor?.(target) ?? target, { agent: 'pi', sessionId: newId, cwd: session.cwd ?? os.homedir() }, ctx.assertCurrent);
+  await writeMigratedTranscript(createReadStream(file), ctx.pathFor?.(target) ?? target, { agent: 'pi', sessionId: newId, cwd: session.cwd ?? os.homedir() }, ctx.assertCurrent, { pinned: !!ctx.pathFor });
   return { sdkSessionId: target };
 }
 

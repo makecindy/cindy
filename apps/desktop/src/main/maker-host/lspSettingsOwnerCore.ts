@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createLspPreferences } from '../stage5LocalPreferencesCore.js';
+import { resolveApprovedUserDataRoot } from '../utils/approvedUserDataRoot.js';
 import { createOverrideSettingsFile, portableOverrideSettings } from './override-settings-file.js';
 import { inspectSettingsFile, isSettingBoolean, validateOptionalSettingsFields } from './settings-inspection.js';
 
@@ -52,12 +53,30 @@ export function createLspSettingsOwner(
     lease.assertCurrent();
     authority.assertWritable();
     const root = profileDir();
-    const original = fs.lstatSync(root, { bigint: true });
+    const initialResolution = resolveApprovedUserDataRoot(root);
+    if (initialResolution.status === 'invalidated' || initialResolution.status === 'missing') {
+      throw new Error('LSP settings directory changed');
+    }
+    const original = initialResolution.status === 'approved'
+      ? initialResolution.physicalStat
+      : fs.lstatSync(root, { bigint: true });
     function current() {
       caller();
+      const live = resolveApprovedUserDataRoot(root);
+      if (initialResolution.status === 'approved') {
+        if (profileDir() !== root || live.status !== 'approved'
+            || live.physicalPath !== initialResolution.physicalPath
+            || lease.profile !== live.physicalPath
+            || live.logicalStat.dev !== initialResolution.logicalStat.dev
+            || live.logicalStat.ino !== initialResolution.logicalStat.ino
+            || !live.physicalStat.isDirectory() || !live.physicalStat.ino
+            || live.physicalStat.dev !== original.dev || live.physicalStat.ino !== original.ino)
+          throw new Error('LSP settings directory changed');
+        return;
+      }
       const now = fs.lstatSync(root, { bigint: true });
-      if (profileDir() !== root || lease.profile !== fs.realpathSync.native(root) || !now.isDirectory()
-          || !original.isDirectory() || !original.ino || original.dev !== now.dev || original.ino !== now.ino)
+      if (profileDir() !== root || live.status !== 'not-approved' || lease.profile !== fs.realpathSync.native(root)
+          || !now.isDirectory() || !original.isDirectory() || !original.ino || original.dev !== now.dev || original.ino !== now.ino)
         throw new Error('LSP settings directory changed');
     }
     function writable() {

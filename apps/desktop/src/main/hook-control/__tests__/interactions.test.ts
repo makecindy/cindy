@@ -148,6 +148,20 @@ describe('composeInteractionCard', () => {
     expect(huge.card.body.length).toBeLessThan(700);
   });
 
+  it('permission: 多文件改动先列全文件，并写明没显示的字数', () => {
+    const { card } = composeInteractionCard({
+      kind: 'permission',
+      requestId: 'int-files',
+      toolName: 'file_change',
+      input: { changes: [
+        { path: 'README.md', kind: { type: 'update' }, diff: '+x'.repeat(2000) },
+        { path: '备份.sql', kind: { type: 'delete' }, diff: '-x' },
+      ] },
+    })!;
+    expect(card.body).toContain('共 2 个文件：\n修改 README.md\n删除 备份.sql');
+    expect(card.body).toMatch(/还有 \d+ 个字没有显示/);
+  });
+
   it('permission: 超时按默认拒绝并回调 fallback', async () => {
     vi.useFakeTimers();
     try {

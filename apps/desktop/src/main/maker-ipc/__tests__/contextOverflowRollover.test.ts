@@ -835,6 +835,29 @@ describe('createContextOverflowRollover', () => {
     expect(deps.setPendingHandoff).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { history: 'only startup errors', complete: true, clear: true },
+    { history: 'an older assistant reply', complete: true, clear: false },
+    { history: 'truncated errors', complete: false, clear: false },
+  ])('handles $history before a Codex account handoff', async ({ history, complete, clear }) => {
+    const errors = [msg('error', { message: 'Startup failed' }, 'e1')];
+    const deps = makeDeps(errors, 'codex');
+    const clearNativeSession = vi.fn(async () => undefined);
+    const messages = history === 'an older assistant reply'
+      ? [msg('assistant', 'Earlier reply', 'a1'), ...errors] : errors;
+    const rollover = createContextOverflowRollover({
+      ...deps,
+      clearNativeSession,
+      needsNativeSessionHandoff: async () => true,
+      listReplayMessages: async () => ({ messages, complete }),
+    });
+
+    expect(await rollover.prepareUnhealthySession('s1')).toBe(true);
+    expect(clearNativeSession).toHaveBeenCalledTimes(clear ? 1 : 0);
+    expect(deps.commitRebuild).toHaveBeenCalledTimes(clear ? 0 : 1);
+    expect(deps.setPendingHandoff).toHaveBeenCalledTimes(clear ? 0 : 1);
+  });
+
   it('clears an unused bootstrapped native session during retain-route recovery and prepareUnhealthySession without writing a rebuild card', async () => {
     const deps = makeDeps([], 'codex');
     const clearNativeSession = vi.fn(async () => undefined);

@@ -18,10 +18,12 @@ import { isOrcaTeamModeEnabled } from './orcaTeamMode';
 
 export const OrcaTeamCardActionsContext = createContext<{ viewId: string | null } | null>(null);
 
-function MemberStatus({ member, progress, assignmentReceipt }: {
+function MemberStatus({ member, progress, assignmentReceipt, remoteLead, leadComputerName }: {
   member: TeamEnableMember;
   progress: OrcaQueuedMemberProgress['progress'];
   assignmentReceipt?: 'queued' | 'accepted';
+  remoteLead: boolean;
+  leadComputerName?: string;
 }) {
   const { t } = useTranslation();
   const { form } = member;
@@ -49,7 +51,9 @@ function MemberStatus({ member, progress, assignmentReceipt }: {
       const cause = progress.error.cause;
       const projectFailure = remoteWorkerProjectFailure(cause, form);
       const reason = projectFailure === 'branch' ? t('orca.teamChatCard.branchUnavailable')
-        : getWorkerCreationErrorMessage(cause, t, form, Boolean(form.executionDeviceId));
+        : projectFailure === 'directory' && remoteLead
+          ? t('orca.createWorker.errors.dirRejected', { device: leadComputerName || t('orca.createWorker.leadComputer') })
+          : getWorkerCreationErrorMessage(cause, t, form, Boolean(form.executionDeviceId || remoteLead));
       const failed = progress.status === 'not-created';
       return <span className={cn('inline-flex items-start gap-1', failed ? 'text-[var(--error-fg)]' : 'text-[var(--warning-fg)]')}>
         <TriangleAlert size={13} className="mt-0.5 shrink-0" aria-hidden />
@@ -179,7 +183,8 @@ function TeamCreationCard({ run }: { run: TeamEnableRun }) {
                 </div>
               </div>
               <div className="ml-auto max-w-full text-right text-12 [overflow-wrap:anywhere]">
-                <MemberStatus member={member} progress={progress} assignmentReceipt={assignmentReceipt} />
+                <MemberStatus member={member} progress={progress} assignmentReceipt={assignmentReceipt}
+                  remoteLead={Boolean(run.leadDeviceId)} leadComputerName={leadComputerName} />
               </div>
             </li>
           );

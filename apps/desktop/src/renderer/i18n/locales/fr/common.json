@@ -40,7 +40,8 @@
     "HANDOVER_UNVERIFIED": "Cindy n’a pas pu vérifier le dossier du profil ou le service en arrière-plan. Conservez les fichiers, vérifiez leur emplacement et envoyez le code ci-dessous au support.",
     "HOST_OFFLINE": "Le service en arrière-plan de Cindy est inaccessible. Lancez-le sur cet ordinateur, puis ouvrez Cindy.",
     "HOST_BUSY": "Le service en arrière-plan de Cindy démarre ou est occupé. Réessayez dans un instant. Si le problème persiste, envoyez le code ci-dessous au support.",
-    "HANDOVER_PENDING": "Le transfert du profil est inachevé. Lancez la même version du service en arrière-plan de Cindy ou une version plus récente pour continuer. Ne revenez pas à une version antérieure et ne supprimez aucun fichier manuellement."
+    "HANDOVER_PENDING": "Le transfert du profil est inachevé. Lancez la même version du service en arrière-plan de Cindy ou une version plus récente pour continuer. Ne revenez pas à une version antérieure et ne supprimez aucun fichier manuellement.",
+    "ROUTINES_WAITING": "Certains Amis ont encore d’anciennes routines qui n’ont pas été converties en automatisations. Cindy n’est donc pas passé à son service en arrière-plan. Vos routines et vos données restent intactes. Rouvrez Cindy pour réessayer. Si ce message réapparaît, envoyez à l’assistance les noms des Amis ci-dessous."
   },
   "antigravityVerification": {
     "title": "Validez votre compte Google",
@@ -3486,7 +3487,9 @@
         "downloadingTooltip": "Téléchargement en arrière-plan — redémarrez depuis la fenêtre principale une fois terminé",
         "downloadingTooltipVersion": "Téléchargement de {{version}} en arrière-plan — redémarrez depuis la fenêtre principale une fois terminé",
         "readyTooltip": "Mise à jour prête — redémarrez depuis la fenêtre principale pour l’appliquer",
-        "readyTooltipVersion": "Mise à jour {{version}} prête — redémarrez depuis la fenêtre principale pour l’appliquer"
+        "readyTooltipVersion": "Mise à jour {{version}} prête — redémarrez depuis la fenêtre principale pour l’appliquer",
+        "downloadingProgressLabel": "Téléchargement de la mise à jour",
+        "downloadingProgressLabelVersion": "Téléchargement de la version {{version}}"
       },
       "hostVersionLabel": "Version de {{name}} dans le service d’arrière-plan",
       "hostHarnessUpdateUnavailable": "Le service d’arrière-plan de Cindy gère les mises à jour des moteurs. Cette version ne permet pas de les lancer depuis le client de bureau.",
@@ -3697,6 +3700,7 @@
         "legacyImagesClearConfirmButton": "Vider le cache d'images",
         "legacyImagesCleared": "Cache d'images nettoyé",
         "legacyImagesClearFailed": "Impossible de nettoyer le cache d'images. Réessayez.",
+        "legacyImagesClearUnavailable": "Le nettoyage du cache d'images est temporairement indisponible.",
         "chatAttachmentsLabel": "Répertoire du cache des pièces jointes",
         "chatAttachmentsDescription": "Certaines pièces jointes que vous envoyez sont stockées ici. Cindy n'analyse ni ne nettoie ce répertoire automatiquement. Supprimer des fichiers peut rendre indisponibles des pièces jointes de l'historique des messages.",
         "chatAttachmentsOpenButton": "Ouvrir le répertoire",
@@ -6730,7 +6734,7 @@
     },
     "auxiliaryModels": {
       "title": "Modèles auxiliaires",
-      "description": "Utilisés pour le nommage automatique des tâches et le renommage par IA, les suggestions de prompt dans la zone de saisie, l’Aide, les résumés des tâches épinglées, les titres IM / Feishu et les vérifications de contexte de groupe, les scripts des tâches planifiées, l’option « utiliser le modèle par défaut » des questions-réponses rapides des plugins, et l’amélioration du texte dicté via BYOK.",
+      "description": "Utilisés pour le nommage automatique des tâches et le renommage par IA, les suggestions de prompt dans la zone de saisie, l’Aide, les résumés des tâches épinglées, les récapitulatifs d’avancement, les titres IM / Feishu et les vérifications de contexte de groupe, les scripts des tâches planifiées, l’option « utiliser le modèle par défaut » des questions-réponses rapides des plugins, et l’amélioration du texte dicté via BYOK.",
       "automatic": "Recommandation automatique",
       "customize": "Personnalisé",
       "preferred": {
@@ -7077,6 +7081,13 @@
         "description": "Affiche une colonne de repères à côté de la conversation, un par question : survolez pour prévisualiser la question et le début de sa réponse, cliquez pour revenir à ce tour. N'apparaît que lorsqu'il y a suffisamment de questions et que la fenêtre est assez large."
       },
       "toggleAria": "Afficher ou masquer le rail de navigation des questions"
+    },
+    "sessionRecap": {
+      "cell": {
+        "label": "Afficher le récapitulatif d’avancement",
+        "description": "Lorsque vous revenez à une tâche restée calme un certain temps, affiche un court récapitulatif automatique de ce qui a été fait et de la suite. Utilise un modèle auxiliaire. Le récapitulatif n’est jamais ajouté à la conversation ni envoyé à l’Agent."
+      },
+      "toggleAria": "Activer ou désactiver le récapitulatif d’avancement"
     },
     "worktreeModelNaming": {
       "cell": {
@@ -13542,6 +13553,10 @@
     "completeSignIn": "Finaliser la connexion",
     "preparing": "Préparation de la connexion",
     "preparingSubtitle": "Chargement des méthodes disponibles pour cette région",
+    "localBlocked": "Données locales indisponibles",
+    "stalledInstance": "Une autre instance de Cindy utilise les données locales et ne répond peut-être plus. Quittez-la avant de continuer.",
+    "quitOtherInstance": "Quittez l’autre instance de Cindy, puis réessayez.",
+    "localRetry": "Réessayez dans quelques instants.",
     "recoveringTitle": "Restauration de la connexion",
     "recoveringSubtitle": "Votre connexion enregistrée est conservée et reprendra automatiquement dès le retour du réseau",
     "signInAnotherWay": "Utiliser un autre compte",
@@ -15025,7 +15040,13 @@
       "confirmAria": "Redémarrer et appliquer la mise à jour ; les conversations admissibles reprendront automatiquement, mais les travaux en arrière-plan seront arrêtés",
       "cancelAria": "Annuler la mise à jour",
       "dismiss": "Plus tard",
-      "dismissAria": "Fermer la bannière de mise à jour pour l'instant"
+      "dismissAria": "Fermer la bannière de mise à jour pour l'instant",
+      "downloadingTitle": "Téléchargement de la version {{version}}",
+      "downloadingTitleNoVersion": "Téléchargement de la mise à jour",
+      "downloadingSubtitle": "Redémarrez pour mettre à jour une fois le téléchargement terminé",
+      "downloadingLabel": "Progression du téléchargement",
+      "downloadingTooltip": "Téléchargement de la mise à jour",
+      "downloadingTooltipVersion": "Téléchargement de la mise à jour {{version}}"
     },
     "notice": {
       "title": "Nouveautés",
@@ -15168,6 +15189,7 @@
       "regionCodeDev": "Dev",
       "viewReleaseNotes": "Voir les notes de version",
       "reopenUpdateBanner": "Mise à jour prête : cliquez pour la consulter",
+      "reopenDownloadingBanner": "Téléchargement de la mise à jour : cliquez pour la consulter",
       "downloadMobile": "Télécharger Cindy Mobile"
     },
     "accountSwitcher": {
@@ -15269,6 +15291,7 @@
       "doneCount_other": "{{count}} terminées",
       "recentTasks": "Tâches récentes",
       "silentTasks": "Tâches silencieuses",
+      "channelSessions": "Tâches de messagerie",
       "activeTasksHint": "Consulter le résultat ne termine pas la tâche.",
       "unread": "Résultat non lu",
       "outputs": "Productions",
@@ -16045,9 +16068,9 @@
         "allowMemberInvites": "Tous les membres peuvent inviter des amis",
         "allowMemberInvitesHint": "Si activé, tous les membres du groupe peuvent inviter des amis. Seuls le propriétaire et les administrateurs peuvent modifier ce réglage.",
         "allowMemberMentionAll": "Autoriser tous les membres à utiliser @tous",
-        "allowMemberMentionAllHint": "Si activé, tous les membres peuvent utiliser @tous ; sinon, seuls le propriétaire et les administrateurs le peuvent. Seuls le propriétaire et les administrateurs peuvent modifier ce réglage.",
+        "allowMemberMentionAllHint": "@Tout le monde ne mentionne que les membres humains. Si activé, tous les membres peuvent utiliser @Tout le monde ; sinon, seuls le propriétaire et les administrateurs le peuvent. Seuls le propriétaire et les administrateurs peuvent modifier ce réglage.",
         "allowMentionAllBots": "Autoriser @tous les amis",
-        "allowMentionAllBotsHint": "Seul le propriétaire du groupe peut le modifier. Tous les amis peuvent répondre : prudence en grand groupe. Sans effet sur l’IA qui répond pour vous."
+        "allowMentionAllBotsHint": "Une fois cette option activée, vous pouvez choisir « Tous les amis » séparément dans le menu @ du champ de saisie. Seul le propriétaire du groupe peut le modifier. Tous les amis peuvent répondre : prudence en grand groupe. Sans effet sur l’IA qui répond pour vous."
       },
       "errors": {
         "memberLimit": "Une conversation de groupe nécessite de 2 à 6 amis",
@@ -16163,6 +16186,8 @@
         "threadRecent": "Messages récents du fil",
         "threadNew": "Nouveaux messages du fil",
         "replyingTo": "En réponse à « {{name}} » : {{text}}",
+        "skippedEmptyFile": "Fichier vide ignoré",
+        "skippedOversizedFile": "Fichier ignoré car il dépasse la taille maximale",
         "filesUnavailable": "Certains liens pointent vers des dossiers ou des fichiers vides ou disparus. Ces éléments n’ont pas été joints.",
         "filesOutsideWorkingDir": "Les fichiers situés hors du répertoire de travail n’ont pas été joints.",
         "modelFallback": "Le modèle par défaut n’est pas défini ou ne peut pas être utilisé ; il a été remplacé par {{model}} sur l’ordinateur d’exécution.",
@@ -17068,6 +17093,7 @@
       "switchDescription": "Désormais, {{name}} s'exécute sur « {{device}} », et l'historique de conversation suit. Les répertoires de travail, les connexions et les fichiers locaux restent sur leur ordinateur actuel.",
       "switchAction": "Déplacer vers « {{device}} »",
       "switched": "{{name}} s'exécute désormais sur « {{device}} »",
+      "taskListAfterSwitch": "Changer d’ordinateur principal ne déplace pas les tâches de la barre latérale. Pour actualiser la liste des tâches de l’ancien ordinateur, connectez-vous à celui-ci.",
       "operationResultUnknown": "Le résultat n’a pas pu être confirmé. Actualisez l’état de l’ami avant de réessayer.",
       "switchConflict": "L'ordinateur principal de {{name}} a déjà changé, il n'a donc pas été déplacé",
       "switchOffline": "Connexion impossible. L'ordinateur principal de {{name}} n'a pas changé",
@@ -17215,6 +17241,8 @@
       "feishuReply": {
         "reactions": "Réactions par émoji",
         "reactionsHint": "Réagir automatiquement aux messages reçus avec un émoji.",
+        "directTopics": "Fils de messages directs",
+        "directTopicsHint": "Chaque nouveau message direct ouvre un fil distinct. Répondez dans le fil pour poursuivre la conversation.",
         "progressCard": "Carte de progression",
         "progressCardHint": "Désactivez cette option pour masquer la progression. La réponse arrive généralement dans un nouveau message à la fin de la tâche. Avant de poser une question ou de demander une confirmation, une partie du texte de la réponse peut tout de même être envoyée.",
         "saveFailed": "Échec de l’enregistrement. Réessayez."
@@ -17989,7 +18017,10 @@
           "formDone": "Traité",
           "formSubmit": "Envoyer la réponse",
           "thinking": "Réflexion…",
-          "uploadedImageAlt": "Image"
+          "uploadedImageAlt": "Image",
+          "imagesUndelivered_one": "⚠️ {{count}} image n'a pas été envoyée (dépassement de la limite par message, illisible ou échec de l'envoi).",
+          "imagesUndelivered_other": "⚠️ {{count}} images n'ont pas été envoyées (dépassement de la limite par message, illisibles ou échec de l'envoi).",
+          "imagesUndelivered_many": "⚠️ {{count}} images n'ont pas été envoyées (dépassement de la limite par message, illisibles ou échec de l'envoi)."
         },
         "common": {
           "cardExpired": "Cette carte a expiré",
@@ -18235,7 +18266,6 @@
           "autoReviewUnavailable": "La revue automatique n'a pas abouti. Confirmez si vous autorisez cette action.",
           "autoReviewReason": "La revue automatique a besoin de votre décision : {{reason}}",
           "previewUnserializable": "<sérialisation impossible>",
-          "previewTruncated": "…(tronqué)",
           "choiceReceived": "Votre choix a bien été reçu.",
           "allowedSession": "✅ Autorisé (cette tâche)",
           "allowedAlways": "✅ Autorisé (toujours)",
@@ -19873,12 +19903,22 @@
       "defer": "Pas maintenant"
     },
     "permissionPrompt": {
+      "fileCount": "Fichiers : {{total}}",
+      "fileAdd": "Ajouter",
+      "fileUpdate": "Modifier",
+      "fileDelete": "Supprimer",
+      "hiddenFiles": "Fichiers non listés : {{hidden}}",
+      "hiddenCharacters": "Caractères non affichés : {{hidden}}",
+      "viewAll": "Tout voir",
+      "showLess": "Afficher moins",
       "titleStdin": "Autoriser la saisie dans ce terminal ?",
       "titleMcpUrl": "Terminer la demande de {{server}}",
       "mcpComplete": "Terminé",
       "mcpCancel": "Annuler",
       "alwaysAllowScoped": "Toujours autoriser {{scope}} dans cette tâche",
       "alwaysAllowScopedHint": "S'applique à toute la tâche, et uniquement à ce qui est listé ici.",
+      "scopeEditFolder": "la modification des fichiers dans « {{path}} »",
+      "scopeAccessFolder": "l’accès aux fichiers dans « {{path}} » (modifications selon les autorisations actuelles)",
       "alwaysAllowSessionHint": "S'applique à toute la tâche, pas seulement à cette demande.",
       "alwaysAllowForgePlugin": "Toujours autoriser",
       "alwaysAllowForgePluginHint": "Ne plus demander de confirmation lors des mises à jour de ce plugin développé localement depuis le même dossier.",
@@ -20424,6 +20464,11 @@
     "verificationFailed": "Cindy n'a pas pu confirmer le rétablissement de la connexion ChatGPT. Vérifiez à nouveau."
   },
   "chat": {
+    "sessionRecap": {
+      "title": "Où vous en étiez",
+      "autoGenerated": "Généré automatiquement",
+      "dismiss": "Fermer le récapitulatif"
+    },
     "routeRecovery": {
       "retrying": "Nouvelle tentative en cours",
       "retryCurrentSource": "Nouvelle tentative avec la source actuelle",
@@ -21148,6 +21193,25 @@
       "oversizeBody": "Ce fichier fait {{size}}, ce qui dépasse la limite d'aperçu de {{limit}} Mo. Veuillez l'ouvrir avec l'application par défaut du système.",
       "openInSystem": "Ouvrir dans le système",
       "closeHint": "ou cliquez sur l'arrière-plan pour fermer"
+    },
+    "remoteWebPage": {
+      "opening": "Ouverture d’une page web sur {{device}}…",
+      "expiredTitle": "Cette page est fermée",
+      "expiredBody": "Revenez à la tâche et cliquez de nouveau sur le lien.",
+      "unreachableTitle": "La page ne répond pas",
+      "unreachableBody": "Vérifiez que le service web fonctionne toujours sur l’autre ordinateur, puis rechargez la page.",
+      "movedTitle": "Cette page a changé d’adresse",
+      "movedBody": "Elle pointe maintenant vers un autre port local de l’autre ordinateur. Ouvrez cette adresse depuis la tâche.",
+      "unsupported": "Mettez à jour Cindy sur {{device}} pour ouvrir ici ses pages web locales",
+      "runsElsewhere": "Cette tâche s’exécute sur un autre hôte connecté à {{device}}. L’ouverture de ses pages web locales n’est pas encore prise en charge",
+      "taskUnavailable": "Cette tâche n’est plus ouverte sur {{device}}, la page ne peut donc pas être ouverte",
+      "notInTask": "Cette adresse ne figure pas dans les messages de la tâche sur {{device}}. Si la réponse est en cours de rédaction, réessayez une fois qu’elle est terminée",
+      "portBlocked": "Ce port est utilisé par Cindy sur {{device}} et ne peut pas être ouvert",
+      "unreachable": "Aucun service web ne répond à cette adresse sur {{device}}. Vérifiez qu’il fonctionne toujours",
+      "limit": "Trop de pages de {{device}} sont ouvertes. Fermez-en quelques-unes et réessayez",
+      "disconnected": "{{device}} n’est pas connecté. Réessayez une fois la connexion rétablie",
+      "controlDisabled": "Le contrôle à distance de {{device}} est désactivé, la page ne peut donc pas être ouverte",
+      "failed": "Impossible d’ouvrir la page web sur {{device}}. Réessayez"
     },
     "remoteFile": {
       "previewFailed": "Impossible de préparer l'aperçu web. Vérifiez le répertoire et la connexion, puis réessayez.",
@@ -23685,6 +23749,7 @@
         "selectFile": "Sélectionnez un fichier à prévisualiser",
         "readFailed": "Échec de la lecture du fichier : {{message}}",
         "truncatedNotice": "Fichier volumineux, seuls les 2 premiers Mo sont affichés : ouvrez-le avec le système pour voir l'intégralité du contenu",
+        "notUtf8Notice": "Ce fichier n’est pas encodé en UTF-8 : il est ouvert en lecture seule pour préserver son contenu. Certains caractères peuvent s’afficher incorrectement",
         "editLabel": "Modifier",
         "editAriaLabel": "Modifier le fichier",
         "saveLabel": "Enregistrer",
@@ -24389,6 +24454,7 @@
         "silentRunTooltip": "En exécution silencieuse, les résultats réussis ne sont par défaut ni notifiés ni envoyés automatiquement à Feishu, WeCom ou aux groupes. Si le prompt de la tâche demande une notification dans certaines conditions, l'IA peut demander une notification. Les échecs restent notifiés selon les réglages de notification ; une même erreur peut ne pas être signalée à nouveau tant qu'elle n'est pas résolue.",
         "finishSendToFeishu": "Envoyer le résultat à FeishuBot",
         "finishSendToWecomGroup": "Envoyer le résultat au groupe WeCom",
+        "hostChatNotifyPaused": "Le service d’arrière-plan de Cindy n’envoie pas encore de messages Feishu ou WeCom. Les automatisations continuent de s’exécuter comme prévu",
         "configWecomGroup": "Configurer les notifications du groupe WeCom",
         "configFeishu": "Configurer FeishuBot",
         "finishSendToGroup": "Envoyer au groupe Cindy",
@@ -25616,6 +25682,33 @@
       "importSuccess": "{{name}} importé{{suffix}}",
       "importFailed": "Échec de l'importation du skill"
     },
+    "idle": {
+      "notice_one": "{{count}} skill n'a pas été utilisé depuis longtemps",
+      "notice_many": "{{count}} skills n'ont pas été utilisés depuis longtemps",
+      "notice_other": "{{count}} skills n'ont pas été utilisés depuis longtemps",
+      "noticeDescription": "Aucune utilisation enregistrée sur cet ordinateur au cours des {{days}} derniers jours.",
+      "review": "Examiner",
+      "dismiss": "Ne plus me rappeler ces skills",
+      "title": "Skills inutilisés depuis longtemps",
+      "description": "Aucune utilisation enregistrée sur cet ordinateur au cours des {{days}} derniers jours. Une utilisation antérieure peut ne pas avoir été enregistrée. Désactiver un skill ne le supprime pas : vous pouvez le réactiver à tout moment depuis ses détails.",
+      "lastUsed": "Dernière utilisation : {{date}}",
+      "noRecord": "Aucune trace en {{days}} jours",
+      "selectAll": "Tout sélectionner",
+      "disable": "Désactiver",
+      "disableSelected_one": "Désactiver {{count}} skill",
+      "disableSelected_many": "Désactiver {{count}} skills",
+      "disableSelected_other": "Désactiver {{count}} skills",
+      "disabled_one": "{{count}} skill désactivé. Démarrez ou redémarrez l'Agent pour l'appliquer.",
+      "disabled_many": "{{count}} skills désactivés. Démarrez ou redémarrez l'Agent pour l'appliquer.",
+      "disabled_other": "{{count}} skills désactivés. Démarrez ou redémarrez l'Agent pour l'appliquer.",
+      "undo": "Annuler",
+      "disableFailed_one": "Impossible de désactiver {{count}} skill. Réessayez.",
+      "disableFailed_many": "Impossible de désactiver {{count}} skills. Réessayez.",
+      "disableFailed_other": "Impossible de désactiver {{count}} skills. Réessayez.",
+      "enableFailed_one": "Impossible de réactiver {{count}} skill. Réessayez.",
+      "enableFailed_many": "Impossible de réactiver {{count}} skills. Réessayez.",
+      "enableFailed_other": "Impossible de réactiver {{count}} skills. Réessayez."
+    },
     "builtIn": {
       "official": "Officiel",
       "officialDetail": "Inclus et maintenu par Cindy.",
@@ -26335,6 +26428,12 @@
       "scheduleRemoteAgentLocationUnsupported": "Cet appareil ne peut pas encore exécuter l’Agent d’une tâche planifiée sur un autre appareil.",
       "scheduleDesktopNotificationUnsupported": "Cet appareil ne prend pas encore en charge les notifications de bureau",
       "scheduleBoundModelSelectionUnsupported": "Cet appareil ne peut pas encore remplacer le modèle, le fournisseur ou les paramètres de raisonnement d’une tâche planifiée liée à une tâche existante.",
+      "schedulePluginEngineUnsupported": "Cet appareil ne peut pas encore exécuter d’automatisations avec un moteur de plugin",
+      "scheduleScriptCapabilityUnsupported": "Cet appareil ne peut pas encore exécuter de scripts d’automatisation qui lancent des tâches ou lisent les réglages",
+      "schedulePluginAccountUnsupported": "Cet appareil ne peut pas encore exécuter l’automatisation de ce plugin",
+      "scheduleEventTriggerUnsupported": "Cet appareil ne peut pas encore lancer d’automatisations à partir d’un webhook ou d’un changement de PR",
+      "scheduleLegacyRoutineUnsupported": "Cet appareil ne peut pas encore exécuter les routines d’amis d’une version antérieure",
+      "schedulePluginNotReady": "Le plugin chargé de vérifier cette automatisation n’était pas prêt : cette exécution n’a pas démarré",
       "hostProfileInUseByDesktop": "Ces données sont utilisées par l’application de bureau Cindy qui s’exécute seule. Quittez-la, puis renvoyez le message.",
       "hostProfileInUseByDesktopAtStart": "Ces données sont utilisées par l’application de bureau Cindy qui s’exécute seule ; le service d’arrière-plan Cindy n’a donc pas démarré. Quittez-la, redémarrez le service d’arrière-plan Cindy, puis rouvrez cette fenêtre Cindy.",
       "hostProfileInUseByDesktopRetry": "Ces données sont utilisées par l’application de bureau Cindy qui s’exécute seule ; cette modification n’est donc pas possible pour le moment. Quittez-la, puis réessayez.",
@@ -26377,6 +26476,9 @@
       "toolUseLoopDetectedConsecutiveWithCount": "Le modèle a répété le même appel d'outil {{count}} fois, Cindy a donc arrêté ce tour pour éviter une boucle infinie. Envoyez un nouveau message pour continuer.",
       "toolUseLoopDetectedPingPongWithCount": "Le modèle alternait sans fin entre des appels d'outils, Cindy a donc arrêté ce tour après avoir détecté {{count}} appels dans la boucle. Envoyez un nouveau message pour continuer.",
       "toolUseLoopDetectedRotationWithCount": "Le modèle enchaînait des appels d'outils en rotation, Cindy a donc arrêté ce tour après avoir détecté {{count}} appels dans la boucle. Envoyez un nouveau message pour continuer.",
+      "toolUseLoopDetectedDetailTool": "Outil en échec : {{tool}}",
+      "toolUseLoopDetectedDetailCode": "Code d'erreur : {{code}}",
+      "toolUseLoopDetectedDetailMissing": "Paramètres manquants : {{keys}}",
       "credentialSaveFailed": "Impossible d'enregistrer les identifiants du bot. Veuillez réessayer."
     },
     "validation": {
@@ -26481,6 +26583,8 @@
       "firstMessageSent": "Le premier message a été envoyé à Lead.",
       "recheckTeam": "Vérifiez les réglages de l’équipe avant l’envoi sur le nouvel ordinateur.",
       "recheckMember": "Vérifiez les réglages de ce membre pour le nouvel ordinateur.",
+      "recheckLeadProject": "Le projet a changé. Vérifiez les réglages worktree de l’équipe avant l’envoi.",
+      "recheckLeadProjectMember": "Le projet du Lead a changé. Vérifiez les réglages worktree de ce membre.",
       "teamCount_one": "Équipe · {{count}} membre",
       "teamCount_many": "Équipe · {{count}} membres",
       "teamCount_other": "Équipe · {{count}} membres"
@@ -29898,6 +30002,10 @@
       "title": "Le processus d’interface de Cindy a planté",
       "description": "Le processus d’interface de la fenêtre principale a planté, ce qui a fermé Cindy. Voulez-vous en diagnostiquer la cause ? Nous préparerons un brouillon de tâche avec les détails de l’arrêt et des journaux expurgés, à vérifier avant envoi."
     },
+    "rendererOom": {
+      "title": "Le processus d’interface de Cindy a manqué de mémoire",
+      "description": "Un processus d’interface s’est arrêté par manque de mémoire, ce qui a fermé Cindy. Voulez-vous en diagnostiquer la cause ? Nous préparerons un brouillon de tâche avec les détails de l’arrêt et des journaux expurgés, à vérifier avant envoi."
+    },
     "diagnose": "Diagnostiquer le problème",
     "later": "Pas maintenant",
     "logExcerpt": "Journaux pertinents (extrait potentiellement incomplet)",
@@ -30244,6 +30352,7 @@
       "deleteMergedRouteConfirmDescription": "Les tâches déjà lancées ne sont pas affectées.",
       "delete": "Supprimer",
       "cancel": "Annuler",
+      "saveConflict": "Le routage a été modifié ailleurs. Vos modifications n’ont pas été enregistrées. Vérifiez les derniers réglages et réessayez.",
       "saveFailed": "Enregistrement impossible. Réessayez.",
       "exceptions": {
         "title": "Exceptions",
@@ -31066,8 +31175,7 @@
     "pickUiUnsupported": "Remote plugin calls cannot open file or folder pickers on the plugin’s computer. Perform this action directly on that computer.",
     "localControlDisabled": "Cet ordinateur a désactivé le contrôle à distance pour l’ordinateur cible. Réactivez-le dans les paramètres Cindy sur cet appareil.",
     "localRevoked": "Cet ordinateur a révoqué l’accès à distance pour l’ordinateur cible. Réautorisez-le dans les paramètres Cindy sur cet appareil."
-  }
-,
+  },
   "rendererOomRecovery": {
     "close": "Fermer",
     "message": "La fenêtre a été restaurée automatiquement après un manque de mémoire. Les tâches en cours ont été conservées.",
