@@ -6,13 +6,16 @@ type GitRead = (...args: string[]) => Promise<string>;
 const MAX_CANDIDATE_PATHS = 200;
 
 async function occupiedPath(checkoutPath: string, file: string): Promise<string | null> {
-  for (let current = file; current !== '.'; current = path.posix.dirname(current)) {
+  let current = '';
+  for (const part of file.split('/')) {
+    current = current ? `${current}/${part}` : part;
     try {
       const stat = await lstat(path.join(checkoutPath, current));
-      return current === file || !stat.isDirectory() ? current : null;
+      if (current === file || !stat.isDirectory()) return current;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
-      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
+      if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+      throw error;
     }
   }
   return null;

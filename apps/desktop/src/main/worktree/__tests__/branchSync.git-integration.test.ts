@@ -565,3 +565,55 @@ it.each(['move 201 files', 'ignored ancestor file'] as const)(
     }
   },
 );
+
+it.for(['ignored', 'outside', 'nested', 'tracked', 'directory'] as const)(
+  'checks ancestors of incoming files before automatic rebase: %s',
+  async (scenario, { skip }) => {
+    const { repo, req, advance } = fixture();
+    const parent = scenario === 'nested' ? 'profiles/work/config' : 'config';
+    const child = scenario === 'nested' ? 'settings/app.json' : 'app.json';
+    const file = path.join(parent, child);
+    const entry = path.join(repo, parent);
+    const tracked = scenario === 'tracked';
+    const directory = scenario === 'directory';
+    fs.mkdirSync(path.dirname(path.join(seed, file)), { recursive: true });
+    advance(file);
+    if (tracked) {
+      git(repo, 'pull', '--ff-only');
+      git(repo, 'rm', '-r', parent);
+      advance('remote-change');
+    }
+    const target = scenario === 'ignored' ? path.join(repo, 'private') : path.join(root, req.branch + '-private');
+    fs.mkdirSync(path.dirname(path.join(target, child)), { recursive: true });
+    fs.writeFileSync(path.join(target, child), 'local');
+    fs.mkdirSync(path.dirname(entry), { recursive: true });
+    if (directory) {
+      fs.mkdirSync(entry);
+    } else {
+      try {
+        fs.symlinkSync(target, entry, 'dir');
+      } catch (error) {
+        if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') skip();
+        throw error;
+      }
+      git(repo, 'config', 'core.symlinks', 'true');
+    }
+    if (tracked) git(repo, 'add', parent);
+    const head = commit(repo, '.gitignore', '/private\n/' + parent + '\n');
+    git(repo, 'fetch', 'origin');
+    const blocked = !tracked && !directory;
+    expect.soft(await readBranchSyncStatus(req, { readOnly: true })).toMatchObject({
+      blocked: 'diverged', dirtyFiles: 0, divergedConflict: blocked,
+    });
+    const result = await syncBranch({ ...req, strategy: 'rebase' });
+    if (blocked) {
+      expect.soft(result.updated).toBe(0);
+      expect.soft(git(repo, 'rev-parse', 'HEAD')).toBe(head);
+    } else {
+      expect(result).toMatchObject({ updated: 1, syncedMode: 'rebase' });
+    }
+    if (directory) expect(fs.readFileSync(path.join(repo, file), 'utf8')).toBe('remote-' + req.branch);
+    else expect(fs.readlinkSync(entry)).toBe(target);
+    expect(fs.readFileSync(path.join(target, child), 'utf8')).toBe('local');
+  },
+);
