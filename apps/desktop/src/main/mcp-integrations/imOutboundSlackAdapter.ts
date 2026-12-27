@@ -205,7 +205,8 @@ function parseSlackChannelsFromResult(
 ): Array<{ id: string; name: string | null; kind: ImOutboundTargetKind }> {
   const out: Array<{ id: string; name: string | null; kind: ImOutboundTargetKind }> = [];
   const seen = new Set<string>();
-  let recognizedStructured = false;
+  const textualBlocks: string[] = [];
+  let recognizedContainer = false;
 
   const pushChannel = (
     id: string,
@@ -221,6 +222,10 @@ function parseSlackChannelsFromResult(
 
   const inspectList = (items: unknown[]): void => {
     for (const item of items) {
+      if (typeof item === 'string') {
+        if (item.trim()) textualBlocks.push(item);
+        continue;
+      }
       if (!isRecord(item)) continue;
       const id = asString(item.id) ?? asString(item.channel_id);
       if (!id) continue;
@@ -237,27 +242,32 @@ function parseSlackChannelsFromResult(
   };
 
   if (Array.isArray(parsed)) {
-    recognizedStructured = true;
+    recognizedContainer = true;
     inspectList(parsed);
   } else if (isRecord(parsed)) {
     for (const key of ['channels', 'results', 'items', 'conversations']) {
       if (Array.isArray(parsed[key])) {
-        recognizedStructured = true;
+        recognizedContainer = true;
         inspectList(parsed[key] as unknown[]);
       }
     }
   }
 
-  const parseText = extractTextForLineParsing(parsed, text, [
-    'channels',
-    'results',
-    'items',
-    'conversations',
-    'result',
-    'text',
-  ]);
+  const parseText =
+    textualBlocks.length > 0
+      ? textualBlocks.join('\n---\n')
+      : !recognizedContainer
+        ? extractTextForLineParsing(parsed, text, [
+            'channels',
+            'results',
+            'items',
+            'conversations',
+            'result',
+            'text',
+          ])
+        : '';
 
-  if (!recognizedStructured && out.length === 0 && parseText) {
+  if (parseText) {
     const lines = parseText.split('\n');
     let pendingName: string | null = null;
     let lastEntryIndex = -1;
@@ -273,7 +283,7 @@ function parseSlackChannelsFromResult(
         continue;
       }
       const inlineMatch = line.match(
-        /([#@][^\s(|*`]+)\**\s*\(\s*`?([CDG](?=[A-Z0-9]*\d)[A-Z0-9]{7,15})`?\s*\)/,
+        /[*`]*([#@][^\s(|*`]+)[*`]*\s*\(\s*[*`]*([CDG](?=[A-Z0-9]*\d)[A-Z0-9]{7,15})[*`]*\s*\)/,
       );
       if (inlineMatch?.[1] && inlineMatch?.[2]) {
         const id = inlineMatch[2];
@@ -282,18 +292,20 @@ function parseSlackChannelsFromResult(
         pendingName = null;
         continue;
       }
-      const nameMatch = line.match(/(?:Channel\s+Name|Name)\**\s*:\s*\**([^\n,|]+)/i);
+      const nameMatch = line.match(/(?:Channel\s+Name|Name)[*`]*\s*:\s*[*`]*([^\n,|]+)/i);
       if (nameMatch?.[1]) {
         const label = cleanSlackLabel(nameMatch[1]);
         if (label) {
-          if (lastEntryIndex >= 0 && out[lastEntryIndex]?.name === null) {
-            out[lastEntryIndex]!.name = normalizeChannelName(label, out[lastEntryIndex]!.kind, true);
-          } else {
+          if (lastEntryIndex >= 0) {
+            if (out[lastEntryIndex]?.name === null) {
+              out[lastEntryIndex]!.name = normalizeChannelName(label, out[lastEntryIndex]!.kind, true);
+            }
+          } else if (!pendingName) {
             pendingName = label;
           }
         }
       } else {
-        const headingMatch = trimmed.match(/^#{1,4}\s+(?:\d+\.\s+)?(#[^\s(|*`]+)/);
+        const headingMatch = trimmed.match(/^#{1,4}\s+(?:\d+\.\s+)?[*`]*(#[^\s(|*`]+)[*`]*/);
         if (headingMatch?.[1]) {
           pendingName = cleanSlackLabel(headingMatch[1]);
           lastEntryIndex = -1;
@@ -334,7 +346,8 @@ function parseSlackUsersFromResult(
 ): Array<{ id: string; name: string | null; kind: 'dm' }> {
   const out: Array<{ id: string; name: string | null; kind: 'dm' }> = [];
   const seen = new Set<string>();
-  let recognizedStructured = false;
+  const textualBlocks: string[] = [];
+  let recognizedContainer = false;
 
   const pushUser = (id: string, name: string | null, fromMarkdown: boolean): number => {
     if (!id || seen.has(id)) return -1;
@@ -346,6 +359,10 @@ function parseSlackUsersFromResult(
 
   const inspectList = (items: unknown[]): void => {
     for (const item of items) {
+      if (typeof item === 'string') {
+        if (item.trim()) textualBlocks.push(item);
+        continue;
+      }
       if (!isRecord(item) || item.deleted === true) continue;
       const userId = asString(item.id) ?? asString(item.user_id);
       const rawChannelId = asString(item.dm_channel_id) ?? asString(item.channel_id);
@@ -368,34 +385,39 @@ function parseSlackUsersFromResult(
   };
 
   if (Array.isArray(parsed)) {
-    recognizedStructured = true;
+    recognizedContainer = true;
     inspectList(parsed);
   } else if (isRecord(parsed)) {
     for (const key of ['users', 'results', 'items', 'members']) {
       if (Array.isArray(parsed[key])) {
-        recognizedStructured = true;
+        recognizedContainer = true;
         inspectList(parsed[key] as unknown[]);
       }
     }
-    if (!recognizedStructured) {
+    if (!recognizedContainer) {
       const singleId = asString(parsed.id) ?? asString(parsed.user_id);
       if (singleId && /^[UW][A-Z0-9]{7,15}$/.test(singleId)) {
-        recognizedStructured = true;
+        recognizedContainer = true;
         inspectList([parsed]);
       }
     }
   }
 
-  const parseText = extractTextForLineParsing(parsed, text, [
-    'users',
-    'results',
-    'items',
-    'members',
-    'result',
-    'text',
-  ]);
+  const parseText =
+    textualBlocks.length > 0
+      ? textualBlocks.join('\n---\n')
+      : !recognizedContainer
+        ? extractTextForLineParsing(parsed, text, [
+            'users',
+            'results',
+            'items',
+            'members',
+            'result',
+            'text',
+          ])
+        : '';
 
-  if (!recognizedStructured && out.length === 0 && parseText) {
+  if (parseText) {
     const lines = parseText.split('\n');
     let pendingName: string | null = null;
     let lastEntryIndex = -1;
@@ -417,7 +439,7 @@ function parseSlackUsersFromResult(
         continue;
       }
       const inlineMatch = line.match(
-        /^(?:[-*•]\s+|\d+\.\s+|#{1,4}\s+|User\s*:\s*)?\**([^(\n<|*`][^(\n<|]*?)\**\s*(?:<[^>\n]+>\s*)?\(\s*`?([UW](?=[A-Z0-9]*\d)[A-Z0-9]{7,15})`?\s*\)/i,
+        /^(?:[-*•]\s+|\d+\.\s+|#{1,4}\s+|User\s*:\s*)?[*`]*([^(\n<|*`][^(\n<|*`]*?)[*`]*\s*(?:<[^>\n]+>\s*)?\(\s*[*`]*([UW](?=[A-Z0-9]*\d)[A-Z0-9]{7,15})[*`]*\s*\)/i,
       );
       if (inlineMatch?.[1] && inlineMatch?.[2]) {
         lastEntryIndex = pushUser(inlineMatch[2], inlineMatch[1], true);
@@ -425,13 +447,15 @@ function parseSlackUsersFromResult(
         continue;
       }
       const nameMatch = line.match(
-        /(?:Real\s+Name|Display\s+Name|Full\s+Name|Username|User\s+Name|Name)\**\s*:\s*\**([^\n,|]+)/i,
+        /(?:Real\s+Name|Display\s+Name|Full\s+Name|Username|User\s+Name|Name)[*`]*\s*:\s*[*`]*([^\n,|]+)/i,
       );
       if (nameMatch?.[1]) {
         const label = cleanSlackLabel(nameMatch[1]);
         if (label) {
-          if (lastEntryIndex >= 0 && out[lastEntryIndex]?.name === null) {
-            out[lastEntryIndex]!.name = label;
+          if (lastEntryIndex >= 0) {
+            if (out[lastEntryIndex]?.name === null) {
+              out[lastEntryIndex]!.name = label;
+            }
           } else if (!pendingName) {
             pendingName = label;
           }

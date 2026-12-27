@@ -1909,6 +1909,96 @@ describe('Slack adapter for cindy_im', () => {
     await helper.listTargets(deletedOnlyTargets, deletedOnlyChannels, { query: '@former' }, true, noop);
     expect(deletedOnlyTargets).toHaveLength(0);
   });
+
+  it('handles textual JSON arrays, backtick-formatted inline entries, and ID-first secondary name fields without cross-record leakage', async () => {
+    const callTool = vi.fn(async (tool: string, args?: Record<string, unknown>) => {
+      if (tool === 'listTools') {
+        return {
+          ok: true as const,
+          result: {
+            tools: [
+              { name: 'slack_list_channels', inputSchema: { properties: { limit: { type: 'integer' } } } },
+              { name: 'slack_search_users', inputSchema: { properties: { query: { type: 'string' }, limit: { type: 'integer' } } } },
+              { name: 'slack_send_message', inputSchema: { properties: { channel_id: { type: 'string' }, message: { type: 'string' } } } },
+            ],
+          },
+        };
+      }
+      if (tool === 'callTool' && args?.name === 'slack_list_channels') {
+        return {
+          ok: true as const,
+          result: {
+            content: [{
+              type: 'text',
+              text: JSON.stringify({
+                results: [
+                  '`#eng-alerts` (C01234567)',
+                  'Channel ID: C02345678\nChannel Name: #ops-primary\nName: ops-alias\n\nChannel ID: C03456789\nChannel Name: #ops-secondary',
+                ],
+              }),
+            }],
+          },
+        };
+      }
+      if (tool === 'callTool' && args?.name === 'slack_search_users') {
+        return {
+          ok: true as const,
+          result: {
+            content: [{
+              type: 'text',
+              text: JSON.stringify({
+                results: [
+                  'User ID: U01234567\nReal Name: Alex Smith\nUsername: asmith\n\nUser ID: U02345678\nReal Name: Alex Jones',
+                  'Real Name: Ada Lovelace\nUser ID: U04567890',
+                  '`Grace Hopper` (`U03456789`)',
+                ],
+              }),
+            }],
+          },
+        };
+      }
+      return { ok: false as const, error: { code: 'UNKNOWN', message: 'unexpected' } };
+    });
+
+    const bridge: SlackToolBridge = {
+      authorizeUpload: vi.fn(async () => 'authorized' as const),
+      availability: () => ({
+        connected: true,
+        bound: true,
+        serverSupportsTools: true,
+        binding: null,
+        multiTeam: true,
+        bindings: [{ teamId: 'T01', teamName: 'XD Inc' }],
+      }),
+      callTool,
+    };
+    const helper = createSlackImOutboundHelper({ getBridge: () => bridge, outboundFetch: vi.fn() });
+    const noop = () => {};
+
+    const channelTargets: Parameters<typeof helper.listTargets>[0] = [];
+    const channelStatuses: Parameters<typeof helper.listTargets>[1] = [];
+    await helper.listTargets(channelTargets, channelStatuses, { query: '#eng' }, true, noop);
+    expect(channelTargets.map((t) => ({ id: t.chat_id, name: t.name }))).toEqual([
+      { id: 'C01234567', name: '#eng-alerts' },
+    ]);
+
+    const allChannels: Parameters<typeof helper.listTargets>[0] = [];
+    await helper.listTargets(allChannels, [], {}, true, noop);
+    expect(allChannels.map((t) => ({ id: t.chat_id, name: t.name }))).toEqual([
+      { id: 'C01234567', name: '#eng-alerts' },
+      { id: 'C02345678', name: '#ops-primary' },
+      { id: 'C03456789', name: '#ops-secondary' },
+    ]);
+
+    const userTargets: Parameters<typeof helper.listTargets>[0] = [];
+    await helper.listTargets(userTargets, [], { query: '@alex' }, true, noop);
+    expect(userTargets.map((t) => ({ id: t.chat_id, name: t.name }))).toEqual([
+      { id: 'U01234567', name: 'Alex Smith' },
+      { id: 'U02345678', name: 'Alex Jones' },
+      { id: 'U04567890', name: 'Ada Lovelace' },
+      { id: 'U03456789', name: 'Grace Hopper' },
+    ]);
+  });
 });
 
 describe('personal Telegram MP4 delivery', () => {
