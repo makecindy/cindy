@@ -65,7 +65,7 @@ export async function openPluginTaskTab(
         .id;
     }
     if (tabId) {
-      if (userInitiated && !isTabPoppedOut(tabId)) {
+      if ((userInitiated || options.navigate === true) && !isTabPoppedOut(tabId)) {
         const groupId = getTabGroup(tabId);
         setGroupActiveTabId(groupId, hostSessionId, tabId);
         const globalTabId = getActiveGlobalTabId();

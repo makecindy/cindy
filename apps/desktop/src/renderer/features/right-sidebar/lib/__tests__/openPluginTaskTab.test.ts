@@ -197,7 +197,20 @@ describe('openPluginTaskTab', () => {
     },
   );
 
-  it('reveals an existing popped-out tab without stealing native focus', async () => {
+  it('selects the target tab for explicit navigate without treating it as a user toggle', async () => {
+  const global = addGlobalPluginTab('manager')!;
+  await openPluginTaskTab('task-2', 'sim');
+  const tab = getBucket('task-2').tabs[0];
+  setTabGroup(tab.id, 'left');
+  setTabGroup(global.id, 'left');
+  setActiveGlobalTabId(global.id);
+  await openPluginTaskTab('task-2', 'sim', { userInitiated: false, navigate: true });
+  expect(getActiveGlobalTabId()).toBeNull();
+  expect(getGroupActiveTabId('left', 'task-2')).toBe(tab.id);
+  expect(getBucket('task-2').activeTabId).toBe(tab.id);
+});
+
+it('reveals an existing popped-out tab without stealing native focus', async () => {
     await openPluginTaskTab('task-1', 'sim');
     const tab = getBucket('task-1').tabs[0];
     __setSidebarTabWindowsStateForTest({ [tab.id]: { windowId: 'window-1', sessionId: 'task-1', open: true } });
