@@ -4711,6 +4711,10 @@ function _softEvictIdleSessions(): void {
 function _softEvictSession(sessionId: string): void {
   releaseRemoteHistoryView(sessionId);
   invalidateMessageHistoryWindow(sessionId);
+  invalidateHistoryFetch(sessionId);
+  _historyFetchInFlight.delete(sessionId);
+  _historyFetchToken.delete(sessionId);
+  _cacheHydrateStarted.delete(sessionId);
   setState(sessionId, (s) => ({
     ...s,
     messages: [],
@@ -14391,6 +14395,7 @@ function reconcileRemoteMessages(sessionId: string, opts?: {
       flushPendingThinkingDeltaOnly(sessionId, true);
       const rowsAtStart = new Map((sessions.get(sessionId)?.messages ?? []).map((row) => [row.clientId, row]));
       const epochAtStart = _messagesEpoch.get(sessionId) ?? 0;
+      const cacheTokenAtStart = sessionCacheInvalidationToken(sessionId);
       const noteHydration = (before: readonly ChatMessage[], after: readonly ChatMessage[]) => {
         if (!flight) return;
         const previous = new Map(before.map((row) => [row.clientId, row]));
@@ -14406,8 +14411,10 @@ function reconcileRemoteMessages(sessionId: string, opts?: {
           : view.refresh(false, !opts?.activationRead),
         covered ? Promise.resolve(0) : reconcilePendingInteractions(sessionId),
       ]).then(async () => {
+        let refreshedAuthoritative = !covered;
         if (covered && opts?.coveredSince !== undefined && view.isActive()
           && view.latestReadOkStartedAt() <= opts.coveredSince) {
+          refreshedAuthoritative = true;
           await Promise.all([view.refresh(false, !opts?.activationRead), reconcilePendingInteractions(sessionId)]);
         }
         if (getRemoteHistoryView(sessionId) !== view || !view.isActive()) return false;
@@ -14469,6 +14476,14 @@ function reconcileRemoteMessages(sessionId: string, opts?: {
             noteHydration(state.messages, messages);
             return messages === state.messages ? state : { ...state, messages };
           });
+        }
+        if (
+          snapshot.ready
+          && !snapshot.stale
+          && refreshedAuthoritative
+          && sessionCacheInvalidationToken(sessionId) === cacheTokenAtStart
+        ) {
+          settleCacheHydration(sessionId);
         }
         if (snapshot.ready) noteRemoteSessionSyncCompleted(sessionId, syncToken);
         return snapshot.ready;
@@ -14597,6 +14612,8 @@ function runRemoteReconcile(sessionId: string, opts?: {
   const existingIds = new Set(state.messages.map((m) => m.clientId));
   const rowsAtStart = new Map(state.messages.map((m) => [m.clientId, m]));
   const reconcileEpochAtStart = _messagesEpoch.get(sessionId) ?? 0;
+  const originAtStart = remoteProjectsStore.getSessionDeviceId(sessionId);
+  const cacheTokenAtStart = sessionCacheInvalidationToken(sessionId);
   const viewAtRead = getRemoteHistoryView(sessionId);
   const confirmRawHistory = captureRawHistoryConfirmation(sessionId);
   const readingRawHistory = !viewAtRead || isHistoryViewUnavailable(viewAtRead.getSnapshot().error);
@@ -14652,6 +14669,13 @@ function runRemoteReconcile(sessionId: string, opts?: {
           return historyLoaded === s.historyLoaded && historyReadSource === s.historyReadSource ? s
             : { ...s, historyLoaded, historyReadSource };
         });
+        if (
+          originAtStart
+          && remoteProjectsStore.getSessionDeviceId(sessionId) === originAtStart
+          && sessionCacheInvalidationToken(sessionId) === cacheTokenAtStart
+        ) {
+          settleCacheHydration(sessionId);
+        }
         return;
       }
       const mapped = mapServerMessages(collected).filter(
@@ -14724,6 +14748,14 @@ function runRemoteReconcile(sessionId: string, opts?: {
             : EMPTY_WINDOW_ISLANDS,
         };
       });
+      if (
+        windowApplied
+        && originAtStart
+        && remoteProjectsStore.getSessionDeviceId(sessionId) === originAtStart
+        && sessionCacheInvalidationToken(sessionId) === cacheTokenAtStart
+      ) {
+        settleCacheHydration(sessionId);
+      }
       void settleRemoteQueueHeadFromHistory(sessionId, visibleHistoryRows(sessionId, collected));
     } finally {
       await interactionsSync;
