@@ -38,7 +38,11 @@ export function copilotModelsUrl(value: string): URL | undefined {
   return url;
 }
 
-function copilotEndpointApi(endpoints: unknown) {
+function copilotEndpointApi(record: Record<string, unknown>, capabilityType: unknown) {
+  const endpoints = record.supported_endpoints;
+  if (endpoints === undefined && record.vendor === 'Azure OpenAI' && capabilityType === 'chat') {
+    return 'openai-completions';
+  }
   if (!Array.isArray(endpoints)) return undefined;
   if (endpoints.includes('/responses')) return 'openai-responses';
   if (endpoints.length === 1) {
@@ -413,7 +417,7 @@ export function parseModelsListResponse(
     const openRouterSpeech = outputs.includes('speech');
     const openRouterImage = discoverOpenRouterImages && outputs.includes('image');
     const openRouterMode = openRouterSpeech ? 'audio_speech' : openRouterImage ? 'image_generation' : undefined;
-    const copilotApi = copilot ? copilotEndpointApi(record.supported_endpoints) : undefined;
+    const copilotApi = copilot ? copilotEndpointApi(record, capabilities.type) : undefined;
     const glmRealtime = glmModels && id === 'glm-realtime-flash';
     const liveRealtime = glmRealtime || googleLive;
     const openCodeGroup = openCode && typeof record.type === 'string'

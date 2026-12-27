@@ -76,6 +76,40 @@ describe("standard provider catalog", () => {
       .toEqual(['openai-chat', 'anthropic-messages']);
   });
 
+  it.each(['claude-code', 'codex', 'pi'] as const)('routes Copilot Azure OpenAI chat models without endpoint lists in %s', agent => {
+    const baseUrl = 'https://api.individual.githubcopilot.com';
+    const data = ['gpt-4o', 'gpt-4.1-2025-04-14', 'gpt-3.5-turbo-0613'].map(id => ({
+      id, vendor: 'Azure OpenAI', capabilities: { type: 'chat' },
+    }));
+    const existing = [{ id: 'gpt-4o', name: 'GPT-4o' },
+      { id: 'gpt-3.5-turbo-0613', name: 'Manual', api: 'anthropic-messages' as const }];
+    const models = mergeDiscoveredRuntimeModels(existing, parseModelsListResponse({ data }, baseUrl + '/models')!);
+    const provider = buildUserProvider({ id: 'copilot-test', name: 'Copilot', runtimes: {
+      [agent]: { baseUrl, wireProtocol: 'anthropic-messages', catalogPresetId: 'github-copilot', models },
+    } }, { presets: BUNDLED_CATALOG.presets, modelRegistry: BUNDLED_CATALOG.modelRegistry });
+    const routes = Object.fromEntries(provider.models[agent]!.map(model =>
+      [model.id, model.route?.wireProtocol ?? 'anthropic-messages']));
+    expect(routes).toEqual({
+      'gpt-4o': 'openai-chat', 'gpt-4.1-2025-04-14': 'openai-chat', 'gpt-3.5-turbo-0613': 'anthropic-messages',
+    });
+  });
+
+  it('limits the Copilot chat fallback to missing endpoints and respects declared protocols', () => {
+    const url = 'https://api.business.githubcopilot.com/models';
+    const api = (fields: object, source = url) => parseModelsListResponse({ data: [{
+      id: 'gpt-4o', vendor: 'Azure OpenAI', capabilities: { type: 'chat' }, ...fields,
+    }] }, source)?.[0].discoveredMetadata?.nativeApi;
+    expect(api({})).toBe('openai-completions');
+    expect(api({ supported_endpoints: ['/responses'] })).toBe('openai-responses');
+    expect(api({ supported_endpoints: ['/v1/messages'] })).toBe('anthropic-messages');
+    expect(api({ supported_endpoints: [] })).toBeNull();
+    expect(api({ supported_endpoints: null })).toBeUndefined();
+    expect(api({ native_api: 'openai-responses' })).toBe('openai-responses');
+    expect(api({ capabilities: { type: 'embeddings' } })).toBeUndefined();
+    expect(api({ vendor: 'Anthropic' })).toBeUndefined();
+    expect(api({}, 'https://relay.example/models')).toBeUndefined();
+  });
+
   it('clears a withdrawn Copilot Responses declaration on refresh', () => {
     const url = 'https://api.business.githubcopilot.com/models';
     const discover = (fields: object) => parseModelsListResponse({ data: [{ id: 'new-model', ...fields }] }, url)!;
