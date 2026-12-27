@@ -17,6 +17,14 @@ function waitForExit(exited: Promise<void>, ms: number): Promise<boolean> {
   });
 }
 
+function failureKind(error: unknown): { errorType: string; errorCode?: string } {
+  const { name, code } = (error ?? {}) as { name?: unknown; code?: unknown };
+  return {
+    errorType: typeof name === 'string' && /^[A-Za-z]{1,64}$/.test(name) ? name : 'unknown',
+    ...(typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? { errorCode: code } : {}),
+  };
+}
+
 export function createAcpProcessTransport(proc: NodeWorkerProcess, logger: Logger, harnessKey?: string): AcpLineTransport {
   const lineListeners = new Set<(line: string) => void>();
   const closeListeners = new Set<(info: AcpTransportClosed) => void>();
@@ -104,7 +112,7 @@ export function createAcpProcessTransport(proc: NodeWorkerProcess, logger: Logge
   });
 
   async function stopProcess(): Promise<void> {
-    try { proc.sendControl?.({ type: 'stdin-end' }); } catch { logger.warn('acp endpoint stdin could not be closed'); }
+    try { proc.sendControl?.({ type: 'stdin-end' }); } catch (error) { logger.warn('acp endpoint stdin could not be closed', failureKind(error)); }
     if (await waitForExit(exited, CLOSE_STEP_MS)) return;
     if (!closingByClient && !closedInfo) reportEof();
     try { proc.kill(); } catch { }
@@ -139,7 +147,7 @@ export function createAcpProcessTransport(proc: NodeWorkerProcess, logger: Logge
         try { method = JSON.parse(line)?.method; } catch { }
         if (!stopping && (method === 'session/cancel' || method === 'session/close')) {
           try { if (!proc.stdin.destroyed) writeLine(line); }
-          catch { logger.warn('acp endpoint control write failed after stdout ended'); }
+          catch (error) { logger.warn('acp endpoint control write failed after stdout ended', failureKind(error)); }
           return;
         }
         if (opening) return;

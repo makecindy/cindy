@@ -442,3 +442,54 @@ describe('ACP stdout EOF', () => {
     await next.ended;
   });
 });
+
+const controlFailures = [
+  ['a coded error', Object.assign(new TypeError('open /tmp/fake-home/fake-key with sk-fake-123'), { code: 'EPIPE' }),
+    { errorType: 'TypeError', errorCode: 'EPIPE' }],
+  ['an error without a code', new Error('open /tmp/fake-home/fake-key with sk-fake-123'), { errorType: 'Error' }],
+  ['a path as code and a key as name', Object.assign(new Error('sk-fake-123'), { name: 'sk-fake-123', code: '/tmp/fake-home/fake-key' }),
+    { errorType: 'unknown' }],
+  ['an overlong code', Object.assign(new Error('sk-fake-123'), { code: 'E'.repeat(65) }), { errorType: 'Error' }],
+  ['a thrown string', '/tmp/fake-home/fake-key sk-fake-123', { errorType: 'unknown' }],
+] as const;
+
+describe('ACP control channel diagnostics', () => {
+  it.each(controlFailures)('records only the kind of %s when stdin cannot be closed', async (_name, failure, kind) => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    const fake = fakeProcess();
+    fake.proc.sendControl = () => { throw failure; };
+    const done = vi.fn();
+    const closing = createAcpProcessTransport(fake.proc, logger).close().then(done);
+    await vi.advanceTimersByTimeAsync(2_999);
+    expect(fake.kills).toEqual([]);
+    expect(done).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await closing;
+    expect(fake.kills).toEqual([undefined]);
+    expect(warn.mock.calls).toEqual([['acp endpoint stdin could not be closed', kind]]);
+  });
+
+  it.each(controlFailures)('records only the kind of %s when a control write fails after stdout ended', async (_name, failure, kind) => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    const fake = fakeProcess();
+    const transport = createAcpProcessTransport(fake.proc, logger);
+    fake.stdout.emit('end');
+    vi.spyOn(fake.proc.stdin, 'write').mockImplementation(() => { throw failure; });
+    expect(() => transport.write('{"method":"session/cancel","params":{"key":"sk-fake-123"}}')).not.toThrow();
+    expect(warn.mock.calls).toEqual([['acp endpoint control write failed after stdout ended', kind]]);
+  });
+
+  it('records nothing when output ends and the control channel works', async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    const fake = fakeProcess({ exitOnStdinEnd: true });
+    const transport = createAcpProcessTransport(fake.proc, logger);
+    fake.stdout.emit('end');
+    transport.write('{"method":"session/cancel"}');
+    await vi.advanceTimersByTimeAsync(250);
+    expect(fake.controls).toEqual([{ type: 'stdin-end' }]);
+    expect(warn).not.toHaveBeenCalled();
+  });
+});
