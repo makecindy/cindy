@@ -8824,16 +8824,18 @@ describe('Chat Server result delivery and refresh', () => {
       describe('reconnect pacing', () => {
         let random: ReturnType<typeof vi.spyOn>;
         let listState: () => unknown;
+        let rooms: () => unknown;
         const failed = () => ({ status: 503, body: { error: { code: 'UNAVAILABLE' } } });
         const synced = () => ({ body: [] });
         beforeEach(() => {
           random = vi.spyOn(Math, 'random').mockReturnValue(1);
           listState = failed;
+          rooms = synced;
           const base = fixture.handle.getMockImplementation()!;
           fixture.handle.mockImplementation((route, method, body) => {
             if (route === '/me') return { body: { actor: { id: selfId }, capabilities: { conversationListStateVersion: 1 } } };
             if (route.startsWith('/conversation-list-state?')) return listState();
-            if (route.startsWith('/conversations?')) return { body: [] };
+            if (route.startsWith('/conversations?')) return rooms();
             return base(route, method, body);
           });
         });
@@ -8909,6 +8911,33 @@ describe('Chat Server result delivery and refresh', () => {
           random.mockReturnValue(value);
           socket.emit('close', 1012);
           expect(await nextSocketDelay(closedAt()!)).toBe(expected);
+        });
+
+        it.each([[0, 2_000], [1, 10_000]])('never shortens an earned backoff after a service restart close (random %s)', async (value, expected) => {
+          await vi.advanceTimersByTimeAsync(2_000);
+          await failSyncs(3);
+          listState = synced;
+          const { socket, closedAt } = await acceptSocket();
+          random.mockReturnValue(value);
+          socket.emit('close', 1012);
+          expect(await nextSocketDelay(closedAt()!)).toBe(expected);
+        });
+
+        it('restarts the backoff after a long connection whose best-effort room check failed', async () => {
+          listState = synced;
+          await vi.advanceTimersByTimeAsync(2_000);
+          expect((await service.getGroup(roomId)).ok).toBe(true);
+          listState = failed;
+          await failSyncs(3);
+          listState = synced;
+          rooms = failed;
+          fixture.handle.mockClear();
+          const { socket, closedAt } = await acceptSocket();
+          await vi.advanceTimersByTimeAsync(10_000);
+          expect(fixture.handle.mock.calls.some(([route]) => route.startsWith('/conversations?'))).toBe(true);
+          expect(closedAt()).toBeUndefined();
+          socket.emit('close', 1006);
+          expect(await nextSocketDelay(closedAt()!)).toBe(500);
         });
 
         it('serves a manual refresh and a network change at once during the service restart wait', async () => {
