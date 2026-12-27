@@ -159,14 +159,18 @@ async function withConcurrentProject(
     stored: Map<string, Schedule>;
     scheduler: Scheduler;
     sessionDirs: string[];
+    warn: ReturnType<typeof vi.fn>;
     sessionProjectDirs: Array<string | null>;
     sessionRemoteHostIds: Array<string | null>;
-    validate: ReturnType<typeof vi.fn<(schedule: Schedule) => Promise<void>>>;
+    validate: ReturnType<typeof vi.fn<(schedule: Schedule, previous?: Schedule) => Promise<void>>>;
     setDeleted: () => void;
     files: Map<string, string>;
     fileKey: (file: string) => string;
   }) => Promise<void>,
-  { realFiles = false } = {},
+  { realFiles = false, validateSchedule }: {
+    realFiles?: boolean;
+    validateSchedule?: ConstructorParameters<typeof ProjectAutomationLoader>[0]['validateSchedule'];
+  } = {},
 ): Promise<void> {
   const dir = await fs.mkdtemp(path.join(tmpdir(), 'cindy-project-concurrency-'));
   const fileKey = (file: string) => process.platform === 'win32'
@@ -177,7 +181,7 @@ async function withConcurrentProject(
   const sessionDirs: string[] = [];
   const sessionProjectDirs: Array<string | null> = [];
   const sessionRemoteHostIds: Array<string | null> = [];
-  const validate = vi.fn<(schedule: Schedule) => Promise<void>>().mockResolvedValue();
+  const validate = vi.fn<(schedule: Schedule, previous?: Schedule) => Promise<void>>().mockResolvedValue();
   const storage = {
     list: async () => [...stored.values()].map((s) => ({ ...s })),
     get: async (id: string) => stored.has(id) ? { ...stored.get(id)! } : null,
@@ -199,6 +203,7 @@ async function withConcurrentProject(
     validateModelSelection: validate,
   });
   let deleted = false;
+  const warn = vi.fn();
   const loader = new ProjectAutomationLoader({
     scheduler,
     storage: storage as ConstructorParameters<typeof ProjectAutomationLoader>[0]['storage'],
@@ -220,11 +225,12 @@ async function withConcurrentProject(
       }),
       insert: () => ({ values: () => ({ onConflictDoUpdate: async () => {} }) }),
     }) as unknown as ReturnType<ConstructorParameters<typeof ProjectAutomationLoader>[0]['getDb']>,
-    logger: { warn: vi.fn() },
+    logger: { warn },
+    validateSchedule,
     getTeammateProjectState: async (folder: string) => fileKey(folder) === fileKey(dir)
       ? deleted ? 'deleted' as const : 'active' as const : null,
   });
-  const fixture = { dir, loader, stored, scheduler, sessionDirs, sessionProjectDirs, sessionRemoteHostIds, validate,
+  const fixture = { dir, loader, stored, scheduler, warn, sessionDirs, sessionProjectDirs, sessionRemoteHostIds, validate,
     setDeleted: () => { deleted = true; }, files, fileKey };
   try {
     if (realFiles) return await run(fixture);
@@ -247,6 +253,169 @@ async function withConcurrentProject(
     await fs.rm(dir, { recursive: true, force: true });
   }
 }
+
+describe('project schedule import validation', () => {
+  async function writeConfig(dir: string, entries: ProjectScheduleConfig[]) {
+    const file = path.join(dir, ...PROJECT_AUTOMATION_REL_SEGMENTS);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, JSON.stringify({ version: 1, schedules: entries }));
+  }
+
+  it('leaves existing tasks and consent untouched until the corrected file is approved', async () => {
+    await withConcurrentProject(async ({ dir, loader, scheduler, stored }) => {
+      const repo = path.join(dir, 'repo');
+      await writeConfig(repo, [projectConfig({ id: 'legacy-old' }), projectConfig({ id: 'good-a' })]);
+      const initial = await loader.reconcile(repo);
+      await loader.reconcile(repo, initial.pendingImport!.configHash);
+      const before = structuredClone(stored);
+      expect(before.size).toBe(2);
+      const save = vi.spyOn(loader, 'saveConsent');
+      const create = vi.spyOn(scheduler, 'create');
+      const update = vi.spyOn(scheduler, 'update');
+      const remove = vi.spyOn(scheduler, 'delete');
+      const entries = [
+        projectConfig({ id: 'good-a', prompt: 'Updated' }),
+        projectConfig({ id: 'bad-cron', cronExpr: 'not-a-cron' }),
+        projectConfig({ id: 'good-b', manual: true }),
+      ];
+      await writeConfig(repo, entries);
+      const { pendingImport } = await loader.reconcile(repo);
+      expect(pendingImport?.schedules).toEqual(entries);
+      expect(await loader.loadProjectSchedules(repo)).toEqual(entries);
+      await expect(loader.reconcile(repo, pendingImport!.configHash)).rejects.toMatchObject({
+        code: 'INVALID_PARAMS', message: expect.stringMatching(/bad-cron.*not-a-cron/),
+      });
+      expect(stored).toEqual(before);
+      expect(await scheduler.list()).toEqual([...before.values()]);
+      for (const mutation of [create, update, remove, save]) expect(mutation).not.toHaveBeenCalled();
+
+      entries[1] = projectConfig({ id: 'bad-cron', cronExpr: '15 10 31 * *', timezone: 'Asia/Shanghai' });
+      await writeConfig(repo, entries);
+      const corrected = await loader.reconcile(repo, pendingImport!.configHash);
+      expect(corrected.pendingImport?.configHash).not.toBe(pendingImport!.configHash);
+      expect(stored).toEqual(before);
+      const hash = corrected.pendingImport!.configHash;
+      await expect(loader.reconcile(repo, hash)).resolves.toMatchObject({ inserted: 2, updated: 1, deleted: 1 });
+      expect(save).toHaveBeenCalledExactlyOnceWith(repo, hash);
+      expect(await scheduler.list()).toMatchObject([
+        { projectConfigId: 'good-a', prompt: 'Updated' },
+        { projectConfigId: 'bad-cron', timezone: 'Asia/Shanghai', cronExpr: '15 10 31 * *' },
+        { projectConfigId: 'good-b', manual: true },
+      ]);
+      await expect(loader.reconcile(repo)).resolves.toMatchObject({ inserted: 0, updated: 0, deleted: 0 });
+    }, { realFiles: true });
+  });
+
+  it.each([
+    ['timezone', { timezone: 'Invalid/Zone', manual: true }, /invalid-entry.*Invalid\/Zone/],
+    ['expiry', { expireAt: 1.5 }, /invalid-entry.*expireAt/],
+    ['prompt', { prompt: '  ' }, /invalid-entry.*prompt/],
+    ['host validation', {}, /invalid-entry.*model unavailable/],
+  ] as const)('checks %s before inserting the first entry', async (field, invalid, message) => {
+    await withConcurrentProject(async ({ dir, loader, stored }) => {
+      await writeConfig(dir, [projectConfig(), projectConfig({ id: 'invalid-entry', ...invalid })]);
+      const save = vi.spyOn(loader, 'saveConsent');
+      await expect(loader.reconcile(dir)).rejects.toThrow(message);
+      expect(stored.size).toBe(0);
+      expect(save).not.toHaveBeenCalled();
+    }, {
+      realFiles: true,
+      validateSchedule: async (_, config) => {
+        if (field === 'host validation' && config.id === 'invalid-entry') throw new Error('model unavailable');
+      },
+    });
+  });
+
+  it('logs only the safe cause code when preflight converts a validation error', async () => {
+    await withConcurrentProject(async ({ dir, loader, stored, warn }) => {
+      await expect(loader.reconcile(dir)).rejects.toMatchObject({
+        code: 'INVALID_PARAMS', message: expect.stringContaining('model unavailable'),
+      });
+      expect(stored.size).toBe(0);
+      expect(warn).toHaveBeenCalledExactlyOnceWith('[project-automation] preflight failed', { code: 'ECONNRESET' });
+      expect(JSON.stringify(warn.mock.calls)).not.toMatch(/model unavailable|connection closed|private|schedules\.json/);
+    }, {
+      validateSchedule: async () => {
+        const cause = Object.assign(new Error('connection closed: /private/owner/schedules.json'), { code: 'ECONNRESET' });
+        throw new Error('model unavailable', { cause });
+      },
+    });
+  });
+
+  it('checks model availability before importing any entry in an approved repository', async () => {
+    await withConcurrentProject(async ({ dir, loader, stored, validate }) => {
+      const repo = path.join(dir, 'repo');
+      await writeConfig(repo, [
+        projectConfig({ id: 'good-a' }),
+        projectConfig({ id: 'bad-model', modelAgentKind: 'claude-code', model: 'missing-model', providerId: 'p1' }),
+        projectConfig({ id: 'good-b' }),
+      ]);
+      validate.mockImplementation(async schedule => {
+        if (schedule.model === 'missing-model') throw new Error('model unavailable');
+      });
+      const save = vi.spyOn(loader, 'saveConsent');
+      const { pendingImport } = await loader.reconcile(repo);
+      expect(validate).not.toHaveBeenCalled();
+      const failure = await loader.reconcile(repo, pendingImport!.configHash).catch(error => error);
+      expect([...stored.values()].map(schedule => schedule.projectConfigId)).toEqual([]);
+      expect(save).not.toHaveBeenCalled();
+      expect(failure).toMatchObject({
+        code: 'INVALID_PARAMS', message: expect.stringMatching(/bad-model.*model unavailable/),
+      });
+    }, { realFiles: true });
+  });
+
+  it('checks a retained webhook against the updated recurrence before writing', async () => {
+    await withConcurrentProject(async ({ dir, loader, scheduler, stored }) => {
+      await writeConfig(dir, [projectConfig()]);
+      await loader.reconcile(dir);
+      const [current] = await scheduler.list();
+      await scheduler.update(current!.id, { webhookTrigger: {} });
+      const before = structuredClone(stored);
+      await writeConfig(dir, [projectConfig({ id: 'good-a' }), projectConfig({ recurring: false })]);
+      const failure = await loader.reconcile(dir).catch(error => error);
+      expect(stored).toEqual(before);
+      expect(failure).toMatchObject({
+        code: 'INVALID_PARAMS', message: expect.stringMatching(/daily.*webhook trigger requires a recurring schedule/),
+      });
+    }, { realFiles: true });
+  });
+
+  it('does not require an unavailable model again for an unchanged route', async () => {
+    await withConcurrentProject(async ({ dir, loader, validate }) => {
+      const original = projectConfig({ modelAgentKind: 'claude-code', model: 'retired', providerId: 'p1' });
+      await writeConfig(dir, [original, { ...original, id: 'second' }]);
+      await loader.reconcile(dir);
+      validate.mockImplementation(async (schedule, previous) => {
+        if (schedule.projectConfigId === 'daily' || (schedule.model && schedule.model !== previous?.model)) {
+          throw new Error('model unavailable');
+        }
+      });
+      await writeConfig(dir, [original, { ...original, id: 'second', prompt: 'Updated' }, projectConfig({ id: 'new' })]);
+      expect(await loader.reconcile(dir)).toMatchObject({ inserted: 1, updated: 1 });
+    }, { realFiles: true });
+  });
+
+  it('rejects an oversized model group when reading the manifest', async () => {
+    await withConcurrentProject(async ({ dir, loader, stored }) => {
+      await writeConfig(dir, [projectConfig(), projectConfig({ id: 'bad-group', modelGroup: 'x'.repeat(65) })]);
+      expect(await loader.reconcile(dir)).toMatchObject({ skipped: 'parse-error' });
+      expect(stored.size).toBe(0);
+    }, { realFiles: true });
+  });
+
+  it('reports all invalid entries in file order without creating the valid one', async () => {
+    await withConcurrentProject(async ({ dir, loader, stored }) => {
+      await writeConfig(dir, [
+        projectConfig(),
+        projectConfig({ id: 'bad-minute', cronExpr: '80 9 * * *' }),
+        projectConfig({ id: 'bad-fields', cronExpr: 'not-a-cron' }),
+      ]);
+      await expect(loader.reconcile(dir)).rejects.toThrow(/bad-minute.*80[\s\S]*bad-fields.*not-a-cron/);
+      expect(stored.size).toBe(0);
+    }, { realFiles: true });
+  });
+});
 
 for (const order of ['saved', 'discovered'] as const) {
   it(`keeps separate manifests when the ${order} path ends in a directory link and ..`, async ({ skip }) => {
@@ -466,6 +635,8 @@ describe('project automation concurrent mutations', () => {
       await gate.started;
       const otherDir = path.join(dir, 'other-project');
       await loader.upsertSchedule(otherDir, projectConfig());
+      const [other] = structuredClone([...stored.values()]);
+      expect(fileKey(other!.workingDir!)).toBe(fileKey(otherDir));
       stored.set('user-schedule', { ...projectSchedule({ desktop: false, feishu: false }), id: 'user-schedule', workingDir: dir, source: 'user' });
       const queuedDiscovery = loader.reconcile(dir);
       const queuedSave = expect(loader.upsertSchedule(dir, projectConfig({ id: 'late' })))
@@ -478,7 +649,7 @@ describe('project automation concurrent mutations', () => {
       await queuedSave;
       expect(await queuedDiscovery).toMatchObject({ inserted: 0, updated: 0, deleted: 0 });
       expect(await deleting).toBe(1);
-      expect([...stored.values()].map((s) => s.id)).toEqual(['schedule-2', 'user-schedule']);
+      expect([...stored.values()]).toEqual([other, expect.objectContaining({ id: 'user-schedule' })]);
       const alias = process.platform === 'win32' ? dir.toUpperCase() : dir;
       await expect(loader.upsertSchedule(alias, projectConfig())).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
       expect(await loader.reconcile(dir)).toMatchObject({ inserted: 0, updated: 0, deleted: 0 });
@@ -550,7 +721,7 @@ describe('project automation import approval', () => {
         stored.splice(stored.findIndex((s) => s.id === id), 1);
       });
       const loader = new ProjectAutomationLoader({
-        scheduler: { create, update, delete: remove } as unknown as ConstructorParameters<typeof ProjectAutomationLoader>[0]['scheduler'],
+        scheduler: { preflightProjectSchedule: vi.fn(), create, update, delete: remove } as unknown as ConstructorParameters<typeof ProjectAutomationLoader>[0]['scheduler'],
         storage: { list: async () => stored } as ConstructorParameters<typeof ProjectAutomationLoader>[0]['storage'],
         getDb: () => ({
           select: () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }),
@@ -617,7 +788,7 @@ describe('project automation import approval', () => {
         return saved;
       });
       const loader = new ProjectAutomationLoader({
-        scheduler: { create, update: vi.fn(), delete: vi.fn() } as unknown as ConstructorParameters<typeof ProjectAutomationLoader>[0]['scheduler'],
+        scheduler: { preflightProjectSchedule: vi.fn(), create, update: vi.fn(), delete: vi.fn() } as unknown as ConstructorParameters<typeof ProjectAutomationLoader>[0]['scheduler'],
         storage: { list: async () => stored } as ConstructorParameters<typeof ProjectAutomationLoader>[0]['storage'],
         getDb: () => ({
           select: () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }),
@@ -960,6 +1131,7 @@ it('defaults project automations without a timezone to the system timezone', asy
     }));
     const loader = new ProjectAutomationLoader({
       scheduler: {
+        preflightProjectSchedule: vi.fn(),
         create,
         update: vi.fn(),
         delete: vi.fn(),
