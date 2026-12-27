@@ -167,8 +167,7 @@ export async function persistRemoteReadMessages(input: {
       const isErrorChanged = toolResultIsError !== undefined && (toolResultIsError ?? undefined) !== existing.toolResultIsError;
       if (cursor || isErrorChanged || existing.content !== message.content) {
         const updated = await updateMessageContent(sessionId, existing.clientId, message.content, undefined,
-          { isCurrent, assertCommit, role: message.role, remoteReadCursor: cursor,
-            toolResultIsError: isErrorChanged ? toolResultIsError : undefined });
+          { isCurrent, assertCommit, role: message.role, remoteReadCursor: cursor, toolResultIsError });
         if (!updated) throw new Error('Remote read message was superseded');
         if (isCurrent()) broadcastMessageRow(sessionId, updated);
       }

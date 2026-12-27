@@ -111,7 +111,7 @@ const fullResult = (id: string, fullText: string, isError = false): AgentEvent =
 const status = (ids: string[], summary: string): AgentEvent =>
   ({ type: 'tool_result', data: { summary, toolUseIds: ids } });
 
-async function recover(agentKind: AgentKind, pages: AgentEvent[][], from = START) {
+async function recover(agentKind: AgentKind, pages: AgentEvent[][], from = START, isCurrent = () => true) {
   const encoded = pages.map((events) => Buffer.from(events.map((event) => JSON.stringify({ t: 'event', event }) + '\n').join('')));
   let checkpoint = from;
   const base = from.cursor;
@@ -126,7 +126,7 @@ async function recover(agentKind: AgentKind, pages: AgentEvent[][], from = START
       return { runs: [{ runId: RUN_ID, from: cursor, cursor: cursor + data.length, data: data.toString('base64') }] };
     }, async (next, events) => {
       checkpoint = await persistRemoteReadMessages({
-        sessionId: 's1', startedAt: 1, clearedAt: null, agentKind, checkpoint: next, events, isCurrent: () => true,
+        sessionId: 's1', startedAt: 1, clearedAt: null, agentKind, checkpoint: next, events, isCurrent,
       });
       return checkpoint;
     });
@@ -279,6 +279,60 @@ describe('recovered remote tool output', () => {
     expect(outcomes()).toEqual([outcome(after ? '<tool_use_error>no</tool_use_error>' : 'no', after)]);
     expect(h.sqlite!.prepare("SELECT json_extract(agent_meta, '$.model') FROM messages").pluck().get()).toBe('m');
     expect(resultWrites()).toBe(2);
+  });
+
+  describe('when live saving writes the same call during recovery', () => {
+    const CONTENTS: Record<string, string> = { ok: 'ok', failed: '<tool_use_error>no</tool_use_error>' };
+    const pair = (name: string) => outcome(CONTENTS[name], name === 'failed');
+    const recovered = (name: string) => fullResult('call', name === 'ok' ? 'ok' : 'no', name === 'failed');
+    const saveOther = (name: string) => h.sqlite!.prepare(
+      "UPDATE messages SET content = ?, agent_meta = json_set(agent_meta, '$.toolResultIsError', json(?)) WHERE client_id = 'live'",
+    ).run(CONTENTS[name], JSON.stringify(name === 'failed'));
+    const beforeRecoveryWrites = (act: () => void) => {
+      const client = h.client as { drizzle: { update: (...args: unknown[]) => unknown } };
+      const update = client.drizzle.update.bind(client.drizzle);
+      client.drizzle.update = (...args) => {
+        client.drizzle.update = update;
+        act();
+        return update(...args);
+      };
+    };
+
+    it.each([['ok', 'failed'], ['failed', 'ok']])('recovery finishing last keeps its own %s pair over %s', async (mine, other) => {
+      liveRow('done', { model: 'm', toolResultIsError: mine === 'failed' });
+      beforeRecoveryWrites(() => saveOther(other));
+      await recover('pi', [[recovered(mine), status(['call'], 'done')]]);
+      expect(outcomes()).toEqual([pair(mine)]);
+      expect(resultWrites()).toBe(3);
+      expect(h.sqlite!.prepare("SELECT json_extract(agent_meta, '$.model') FROM messages").pluck().get()).toBe('m');
+    });
+
+    it.each([['ok', 'failed'], ['failed', 'ok']])('live saving finishing last keeps its own %s pair over %s', async (other, mine) => {
+      liveRow('done', { toolResultIsError: other === 'failed' });
+      await recover('pi', [[recovered(mine)]]);
+      saveOther(other);
+      await recover('pi', [[status(['call'], 'done')]]);
+      expect(outcomes()).toEqual([pair(other)]);
+    });
+
+    it('clears the outcome saved by the other side when its own output has none', async () => {
+      liveRow('done', null);
+      beforeRecoveryWrites(() => saveOther('failed'));
+      await recover('pi', [[{ type: 'tool_result_full', data: { toolUseId: 'call', fullText: 'main' } }]]);
+      expect(outcomes()).toEqual([outcome('main', null)]);
+    });
+
+    it('leaves the other pair alone when its own output was already saved', async () => {
+      liveRow('ok', { toolResultIsError: false });
+      let checks = 0;
+      await recover('pi', [[recovered('ok')]], START, () => {
+        checks += 1;
+        if (checks === 2) saveOther('failed');
+        return true;
+      });
+      expect(outcomes()).toEqual([pair('failed')]);
+      expect(resultWrites()).toBe(2);
+    });
   });
 
   it('updates the outcome when the content is unchanged', async () => {
