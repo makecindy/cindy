@@ -164,7 +164,7 @@ import { getSystemPresence } from '../sleepAware.js';
 import { subscriptionUsageView, SUBSCRIPTION_USAGE_TTL_MS } from './usageView.js';
 import {
   apiKeyMemberForConnection, apiKeyPoolAllowsAutoSwitch, apiKeyPoolMember, apiKeyPoolMembers, poolSessionAccountNumber,
-  clearLegacyApiKeyPoolBinding, legacyApiKeyPoolBinding, poolDispatchOrder, restoreStandaloneApiKeyMember, saveApiKeyPoolMembers,
+  clearLegacyApiKeyPoolBinding, detachApiKeyMembersOfRemovedProviders, legacyApiKeyPoolBinding, poolDispatchOrder, restoreStandaloneApiKeyMember, saveApiKeyPoolMembers,
 } from './apiKeyMembers.js';
 import { poolAccountModelAvailable, poolAccountModelQuotaAvailability, poolBoundBelowReserve, poolCoolingFor, poolProfileGroups, summarizePoolScheduling } from './poolSchedulingCore.js';
 import { hasOpenAiGroupApiModel, isLocalOpenAiGroupAccountUsable, isOpenAiGroupAccountUnavailable, openAiGroupAccountResult } from '../provider-group/localOpenAiAccounts.js';
@@ -2504,14 +2504,17 @@ export async function refreshSubscriptionPoolCodexModels(
         const mapped = mapCodexAppServerModelsToCatalog(models).map(model => {
           const known = cached.get(model.id);
           if (!known) return model;
+          const supportsAudioInput = model.supportsAudioInput ?? known.supportsAudioInput;
           return { ...model,
             ...(known.contextWindowVerified ? { contextWindow: known.contextWindow, contextWindowVerified: true,
               contextWindowMax: known.contextWindowMax } : {}),
             ...(known.supportsImageInput !== undefined ? { supportsImageInput: known.supportsImageInput } : {}),
+            ...(supportsAudioInput !== undefined ? { supportsAudioInput } : {}),
             discoveredMetadata: {
               ...model.discoveredMetadata,
               ...(known.contextWindowVerified ? { contextWindow: known.contextWindow } : {}),
               ...(known.supportsImageInput !== undefined ? { supportsImageInput: known.supportsImageInput } : {}),
+              ...(supportsAudioInput !== undefined ? { supportsAudioInput } : {}),
             },
           };
         });
@@ -5180,7 +5183,10 @@ async function changeAccountPlacement(
     return;
   }
   if (!ref.created) throw new Error('Only providers created for subscription accounts can be deleted here');
-  if (accounts.some((account) => state.running.get(keyOf(kind, account.id))?.size)) throw new Error('Account is in use');
+  const members = [...accounts, ...(kind === 'openai' ? apiKeyPoolMembers(ref.providerId) : [])];
+  if (members.some((account) => state.running.get(keyOf(kind, account.id))?.size)) throw new Error('Account is in use');
+  await detachApiKeyMembersOfRemovedProviders(providerId => providerId === ref.providerId, () => assertOwner(state));
+  assertOwner(state);
   const removed = new Set(accounts.map((account) => account.id));
   await updatePool(kind, (current) => ({
     ...current, accounts: current.accounts.filter((account) => !removed.has(account.id)),

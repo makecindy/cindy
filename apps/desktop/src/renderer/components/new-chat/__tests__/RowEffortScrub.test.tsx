@@ -329,6 +329,33 @@ describe('Unified row-level effort long-press drag scrubbing', () => {
     expect(onSelectRow).not.toHaveBeenCalled();
   });
 
+  it('UnifiedModelRow: cancels dragging when a catalog refresh leaves only speed controls', () => {
+    const onEffortChange = vi.fn();
+    const onSelectRow = vi.fn();
+    const view = (fastOnly: boolean) => (
+      <UnifiedRowHost
+        configOverrides={fastOnly ? { efforts: [], effort: null, fastCapable: true } : { fastCapable: true }}
+        onEffortChange={onEffortChange}
+        onSelectRow={onSelectRow}
+      />
+    );
+    const { rerender } = render(view(false));
+    const button = screen.getByRole('option').querySelector('[data-row-quick-config]') as HTMLButtonElement;
+    fireEvent(button, createPointerEvent('pointerdown', { clientX: 200 }));
+    fireEvent(document, createPointerEvent('pointermove', { clientX: 250 }));
+    expect(button.getAttribute('aria-expanded')).toBe('true');
+
+    rerender(view(true));
+    fireEvent(document, createPointerEvent('pointerup', { clientX: 250 }));
+    expect(button.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(button, { detail: 1 });
+    expect(button.getAttribute('aria-expanded')).toBe('false');
+    expect(document.querySelector('[data-row-quick-menu]')).toBeNull();
+    expect(document.body.style.cursor).toBe('');
+    expect(onEffortChange).not.toHaveBeenCalled();
+    expect(onSelectRow).not.toHaveBeenCalled();
+  });
+
   it('UnifiedModelRow: does not start effort scrub for fast-only rows without an effort slider', () => {
     const onEffortChange = vi.fn();
     const onSelectRow = vi.fn();
