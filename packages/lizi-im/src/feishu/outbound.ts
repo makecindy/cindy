@@ -1355,23 +1355,30 @@ async function sendCardWithCompleteCommand(
   target: SendTarget,
   spec: InteractiveCardSpec,
 ): Promise<{ messageId: string }> {
-  if (spec.verbatim && spec.verbatim.full !== spec.verbatim.text) {
-    const owner = ownerGuard.firstAllowed();
-    await sendCompleteCommand(target, spec, spec.verbatim.full);
+  const owner = ownerGuard.firstAllowed();
+  const assertCurrent = () => {
     if (ownerGuard.firstAllowed() !== owner) throw new Error('[feishu/outbound] owner changed — send aborted');
+  };
+  if (spec.verbatim && spec.verbatim.full !== spec.verbatim.text) {
+    await sendCompleteCommand(target, spec, spec.verbatim.full, assertCurrent);
   }
-  return createMessage(target, 'interactive', JSON.stringify(buildInteractiveCardV1(spec)));
+  return createMessage(target, 'interactive', JSON.stringify(buildInteractiveCardV1(spec)), undefined, assertCurrent);
 }
 
-async function sendCompleteCommand(target: SendTarget, spec: InteractiveCardSpec, full: string): Promise<void> {
+async function sendCompleteCommand(
+  target: SendTarget,
+  spec: InteractiveCardSpec,
+  full: string,
+  assertCurrent: () => void,
+): Promise<void> {
   const card = buildInteractiveCardV1(completeCommandSpec(spec, full));
   if (cardRequestBytes(card) <= FEISHU_CARD_REQUEST_MAX_BYTES) {
-    await createMessage(target, 'interactive', JSON.stringify(card));
+    await createMessage(target, 'interactive', JSON.stringify(card), undefined, assertCurrent);
     return;
   }
   const bytes = Buffer.from(full, 'utf8');
   const sent = await sendFileSourceToTarget(ensureClient(), target, {
-    absPath: COMPLETE_COMMAND_FILENAME, size: bytes.length, createReadStream: () => bytes,
+    absPath: COMPLETE_COMMAND_FILENAME, size: bytes.length, createReadStream: () => bytes, assertCurrent,
   }, undefined, undefined, true);
   if (!sent.ok) throw new Error(`[feishu/outbound] complete command not sent: ${sent.reason}`);
 }
