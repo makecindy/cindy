@@ -7,6 +7,8 @@ import { createHostShareLease } from '../../assembly/provider-share-lease.js';
 import { createHostShareOwnerDelegationFactory } from '../../assembly/provider-share-owner-delegation.js';
 import type { OwnerInboundJointActiveSession } from './providerShareOwnerInboundJointCore.js';
 import type {
+  OwnerDelegationCheckInput,
+  OwnerDelegationCleanup,
   OwnerDelegationFence,
   OwnerDelegationLeaseCoreScope,
   OwnerDelegationStandbyPort,
@@ -58,6 +60,13 @@ function createFixture(options: { withStandby?: boolean } = {}) {
     delegationClears: 0,
     delegationCaptureCalls: 0,
     legacyGrantCalls: 0,
+    privateGrantCalls: 0,
+    linkedGrantCalls: 0,
+    grantTransport: 'legacy' as 'legacy' | 'private' | 'linked',
+    grantPreSendAction: null as null | 'hold' | 'bounce',
+    grantPostCommitAction: null as null | 'hold' | 'bounce',
+    cleanupTasks: [] as Readonly<OwnerDelegationCleanup>[],
+    receivePostCommitAction: null as null | 'hold' | 'bounce',
     routeCheckSignals: [] as AbortSignal[],
     standbyThrowsOnCreate: false,
     delegationThrowsOnCreate: false,
@@ -172,10 +181,49 @@ function createFixture(options: { withStandby?: boolean } = {}) {
           state.delegationCaptureCalls++;
           return { current: () => true, admit: () => {} };
         },
-        writer: () => ({
-          private: { grant: async () => null, revoke: async () => false },
-          linked: { grant: async () => null, revoke: async () => false },
-        }),
+        writer: binding => {
+          const route = {
+            server: 'https://relay.example',
+            networkId: 'net-1',
+            rootPublicKey: 'pk-1',
+            hostDeviceId: OWNER_DEVICE,
+          };
+          const runWriterGrant = async (kind: 'private' | 'linked', checkInput: OwnerDelegationCheckInput) => {
+            if (state.grantTransport !== kind) return null;
+            if (state.grantPreSendAction === 'hold') {
+              state.grantPreSendAction = null;
+              state.held = true;
+            } else if (state.grantPreSendAction === 'bounce') {
+              state.grantPreSendAction = null;
+              bounceHold();
+            }
+            const lease = { generation, expiresAt: state.wall + 60_000 };
+            const ticket = binding.reserve({ route, input: checkInput, ...lease });
+            binding.admit();
+            if (kind === 'private') state.privateGrantCalls++;
+            else state.linkedGrantCalls++;
+            await Promise.resolve();
+            if (state.grantPostCommitAction === 'hold') {
+              state.grantPostCommitAction = null;
+              state.held = true;
+            } else if (state.grantPostCommitAction === 'bounce') {
+              state.grantPostCommitAction = null;
+              bounceHold();
+            }
+            ticket.settle('delivered');
+            return lease;
+          };
+          return {
+            private: {
+              grant: checkInput => runWriterGrant('private', checkInput),
+              revoke: async () => false,
+            },
+            linked: {
+              grant: checkInput => runWriterGrant('linked', checkInput),
+              revoke: async () => false,
+            },
+          };
+        },
         routes: {
           proof: () => null,
           check: async (_input, sig) => {
@@ -210,8 +258,23 @@ function createFixture(options: { withStandby?: boolean } = {}) {
         },
         legacy: {
           grant: async (_input, gate) => {
+            if (state.grantPreSendAction === 'hold') {
+              state.grantPreSendAction = null;
+              state.held = true;
+            } else if (state.grantPreSendAction === 'bounce') {
+              state.grantPreSendAction = null;
+              bounceHold();
+            }
             gate.beforeSend();
             state.legacyGrantCalls++;
+            await Promise.resolve();
+            if (state.grantPostCommitAction === 'hold') {
+              state.grantPostCommitAction = null;
+              state.held = true;
+            } else if (state.grantPostCommitAction === 'bounce') {
+              state.grantPostCommitAction = null;
+              bounceHold();
+            }
             return { generation, expiresAt: state.wall + 60_000 };
           },
           revoke: async (_input, gate) => {
@@ -222,7 +285,10 @@ function createFixture(options: { withStandby?: boolean } = {}) {
             return { active: false };
           },
         },
-        cleanup: async () => {},
+        cleanup: async (task, beforeSend) => {
+          beforeSend();
+          state.cleanupTasks.push(task);
+        },
       }),
       lease: () => ({
         running: async () => new Map(),
@@ -242,6 +308,14 @@ function createFixture(options: { withStandby?: boolean } = {}) {
           }
           beforeWrite();
           state.receiveWrites++;
+          await Promise.resolve();
+          if (state.receivePostCommitAction === 'hold') {
+            state.receivePostCommitAction = null;
+            state.held = true;
+          } else if (state.receivePostCommitAction === 'bounce') {
+            state.receivePostCommitAction = null;
+            bounceHold();
+          }
         },
         suppress(_peer, _session, _owner, _group, beforeWrite) {
           if (state.bounceHoldOnSuppress) {
@@ -731,4 +805,155 @@ test('derived session signal aborts immediately on dispose even before parent si
   f2.controller.abort();
   assert.equal(h2.signal.aborted, true);
   assert.equal(h2.port.signal.aborted, true);
+});
+
+test('P1-1: committed legacy, private, and linked grants rejected after hold or brief hold bounce remain queued for cleanup without allowing stale writes', async () => {
+  const target = {
+    shareId: SHARE_ID,
+    memberId: MEMBER_ID,
+    guestDeviceId: GUEST_DEVICE,
+    executorDeviceId: 'other-worker',
+    ownerScope: OWNER_SCOPE,
+    ownerDeviceId: OWNER_DEVICE,
+  };
+  for (const kind of ['legacy', 'private', 'linked'] as const) {
+    for (const action of ['hold', 'bounce'] as const) {
+      const f = createFixture();
+      const handle = f.open();
+      assert.ok(handle);
+      const guard = { current() {}, check() {}, signal: handle.signal };
+      const committedGeneration = f.generation;
+      f.state.grantTransport = kind;
+      f.state.grantPostCommitAction = action;
+
+      await assert.rejects(
+        () => handle.delegation.authorize(target, kind === 'linked', guard),
+        /delegation changed/i,
+      );
+
+      if (kind === 'legacy') assert.equal(f.state.legacyGrantCalls, 1);
+      else if (kind === 'private') assert.equal(f.state.privateGrantCalls, 1);
+      else assert.equal(f.state.linkedGrantCalls, 1);
+
+      if (action === 'hold') {
+        await assert.rejects(() => handle.delegation.retry(), /Delegation cleanup pending/);
+        assert.equal(f.state.cleanupTasks.length, 0);
+        f.state.holdGeneration++;
+        f.state.held = false;
+      }
+
+      await handle.delegation.retry();
+      assert.equal(f.state.cleanupTasks.length, 1);
+      assert.equal(f.state.cleanupTasks[0]!.kind, kind);
+      assert.equal(f.state.cleanupTasks[0]!.generation, committedGeneration);
+      assert.deepEqual(f.state.cleanupTasks[0]!.input, {
+        shareId: SHARE_ID,
+        memberId: MEMBER_ID,
+        guestDeviceId: GUEST_DEVICE,
+        executorDeviceId: 'other-worker',
+      });
+
+      await handle.delegation.retry();
+      assert.equal(f.state.cleanupTasks.length, 1);
+    }
+
+    for (const preAction of ['hold', 'bounce'] as const) {
+      const f = createFixture();
+      const handle = f.open();
+      assert.ok(handle);
+      const guard = { current() {}, check() {}, signal: handle.signal };
+      f.state.grantTransport = kind;
+      f.state.grantPreSendAction = preAction;
+
+      await assert.rejects(
+        () => handle.delegation.authorize(target, kind === 'linked', guard),
+        /active check refused|owner rotated or held|delegation changed/i,
+      );
+      assert.equal(f.state.legacyGrantCalls, 0);
+      assert.equal(f.state.privateGrantCalls, 0);
+      assert.equal(f.state.linkedGrantCalls, 0);
+      f.state.held = false;
+      await handle.delegation.retry();
+      assert.equal(f.state.cleanupTasks.length, 0);
+    }
+  }
+});
+
+test('P1-2: post-commit hold or brief hold bounce on leaseScope.receive rejects stale delegate without mutating suppression or installing a lease, while fresh retry succeeds', async () => {
+  const f = createFixture();
+  const handle = f.open();
+  assert.ok(handle);
+  const captureWriteGuard = () => {
+    const ownerCheck = f.active.command.owner.capture();
+    return {
+      current() { ownerCheck(); },
+      check() { ownerCheck(); },
+      signal: handle.signal,
+    };
+  };
+
+  f.state.receivePostCommitAction = 'hold';
+  await assert.rejects(
+    () => handle.lease.delegation.delegate(REMOTE_OWNER, {
+      op: 'delegate',
+      action: 'grant',
+      shareId: SHARE_ID,
+      memberId: MEMBER_ID,
+      guestDeviceId: GUEST_DEVICE,
+      sessionId: 'post-commit-hold',
+      providerId: PROVIDER_ID,
+      model: MODEL,
+      generation: f.generation,
+      cleanupEpoch: 1,
+      fastPolicy: { group: PROVIDER_ID, revision: 1, allowFast: false },
+    }, captureWriteGuard()),
+    /owner rotated or held|active check refused/,
+  );
+  assert.equal(f.state.receiveWrites, 1);
+  assert.equal(f.state.suppressWrites, 0);
+  assert.equal(f.state.originWrites, 0);
+  assert.equal(handle.port.leases().length, 0);
+
+  f.state.holdGeneration++;
+  f.state.held = false;
+
+  f.state.receivePostCommitAction = 'bounce';
+  await assert.rejects(
+    () => handle.lease.delegation.delegate(REMOTE_OWNER, {
+      op: 'delegate',
+      action: 'grant',
+      shareId: SHARE_ID,
+      memberId: MEMBER_ID,
+      guestDeviceId: GUEST_DEVICE,
+      sessionId: 'post-commit-bounce',
+      providerId: PROVIDER_ID,
+      model: MODEL,
+      generation: f.generation,
+      cleanupEpoch: 1,
+      fastPolicy: { group: PROVIDER_ID, revision: 1, allowFast: false },
+    }, captureWriteGuard()),
+    /owner rotated or held/,
+  );
+  assert.equal(f.state.receiveWrites, 2);
+  assert.equal(f.state.suppressWrites, 0);
+  assert.equal(f.state.originWrites, 0);
+  assert.equal(handle.port.leases().length, 0);
+
+  await handle.lease.delegation.delegate(REMOTE_OWNER, {
+    op: 'delegate',
+    action: 'grant',
+    shareId: SHARE_ID,
+    memberId: MEMBER_ID,
+    guestDeviceId: GUEST_DEVICE,
+    sessionId: 'post-commit-retry-ok',
+    providerId: PROVIDER_ID,
+    model: MODEL,
+    generation: f.generation,
+    cleanupEpoch: 1,
+    fastPolicy: { group: PROVIDER_ID, revision: 1, allowFast: false },
+  }, captureWriteGuard());
+  assert.equal(f.state.receiveWrites, 3);
+  assert.equal(f.state.suppressWrites, 0);
+  assert.equal(f.state.originWrites, 1);
+  assert.equal(handle.port.leases().length, 1);
 });

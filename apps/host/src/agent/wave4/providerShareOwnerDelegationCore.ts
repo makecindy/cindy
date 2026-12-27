@@ -401,17 +401,22 @@ export function createProviderShareOwnerDelegationCore<
       },
       writer(binding) {
         assertWritable();
+        const ownerCheck = active.command.owner.capture();
+        ownerCheck();
         const wrappedBinding = {
           current: () => {
             assertWritable();
+            ownerCheck();
             binding.current();
           },
           admit: () => {
             assertWritable();
+            ownerCheck();
             binding.admit();
           },
           reserve: (task: OwnerDelegationTask) => {
             assertWritable();
+            ownerCheck();
             return binding.reserve(task);
           },
         };
@@ -420,16 +425,11 @@ export function createProviderShareOwnerDelegationCore<
           private: {
             async grant(checkInput) {
               assertWritable();
-              const ownerCheck = active.command.owner.capture();
               ownerCheck();
-              const granted = await inner.private.grant(checkInput);
-              assertWritable();
-              ownerCheck();
-              return granted;
+              return inner.private.grant(checkInput);
             },
             async revoke(revokeInput) {
               assertWritable();
-              const ownerCheck = active.command.owner.capture();
               ownerCheck();
               const ok = await inner.private.revoke(revokeInput);
               assertWritable();
@@ -440,16 +440,11 @@ export function createProviderShareOwnerDelegationCore<
           linked: {
             async grant(checkInput, callerSignal) {
               assertWritable();
-              const ownerCheck = active.command.owner.capture();
               ownerCheck();
-              const granted = await inner.linked.grant(checkInput, combineSignals(sessionSignal, callerSignal));
-              assertWritable();
-              ownerCheck();
-              return granted;
+              return inner.linked.grant(checkInput, combineSignals(sessionSignal, callerSignal));
             },
             async revoke(revokeInput, callerSignal) {
               assertWritable();
-              const ownerCheck = active.command.owner.capture();
               ownerCheck();
               const ok = await inner.linked.revoke(revokeInput, combineSignals(sessionSignal, callerSignal));
               assertWritable();
@@ -515,7 +510,7 @@ export function createProviderShareOwnerDelegationCore<
           const ownerCheck = active.command.owner.capture();
           ownerCheck();
           const combined = combineSignals(sessionSignal, guard.signal);
-          const result = await delegationSource.legacy.grant(checkInput, {
+          return delegationSource.legacy.grant(checkInput, {
             timeoutMs: guard.timeoutMs,
             signal: combined,
             beforeSend: () => {
@@ -525,9 +520,6 @@ export function createProviderShareOwnerDelegationCore<
               guard.beforeSend();
             },
           });
-          assertWritable();
-          ownerCheck();
-          return result;
         },
         async revoke(revokeInput, guard) {
           assertWritable();
