@@ -575,6 +575,7 @@ describe('applyInputProjection 自愈进行中提示', () => {
             queuedCount: state.pendingQueue.length,
             queuePaused: state.queuePaused,
             queueInteractionLocks: state.queueInteractionLocks,
+            queueHeadBlocked: makerChatStore.getLightSnapshot(SID).blockedQueueHeadClientId !== null,
           }),
         }),
       };
@@ -590,6 +591,16 @@ describe('applyInputProjection 自愈进行中提示', () => {
     expect(present('error').sidebar).toBe('error');
     expect(present('done').sidebar).toBe('done');
     expect(present('awaiting').sidebar).toBe('awaiting');
+
+    inputProjectionCb!(projection({
+      pendingQueue,
+      error: 'WORKDIR_MISSING: working directory is missing for session s1',
+      recovery: { kind: 'queue-head', clientId: 'queued-1', workdirFailureId: 'f1' },
+    }));
+    expect(makerChatStore.getLightSnapshot(SID).blockedQueueHeadClientId).toBe('queued-1');
+    expect(makerChatStore.hasQueuedInput(SID)).toBe(false);
+    expect(present()).toEqual(idle);
+    expect(present('error').sidebar).toBe('error');
 
     inputProjectionCb!(projection({ pendingQueue, queuePaused: true }));
     expect(present()).toEqual(idle);
@@ -789,6 +800,24 @@ describe('Codex 原生重连进行态与终态接管交棒', () => {
     sessionRunning: state.agentStatus.isRunning || state.isStreaming,
     continuationTurnClientId: state.continuationTurnClientId,
     projectionCapability: state.continuationInFlightProjectionCapability,
+  });
+
+  it('shows only the known Pi region guidance alongside native retry counts until recovery', () => {
+    const guidance = "This Go model requires Global regions. Select Global in your workspace's Privacy settings to use it.";
+    const retry = (source: 'pi' | 'codex', message: string) => handleStreamEvent(EMPTY_SESSION_STATE, {
+      sessionId: SID, source, type: 'error',
+      data: { message, errorStatus: 400, isTerminal: false, willRetry: true, retryAttempt: 1, maxRetries: 6 },
+    });
+    const message = JSON.stringify({ message: guidance });
+    expect(composerReconnect(retry('codex', message))?.providerGuidance).toBeUndefined();
+    expect(composerReconnect(retry('pi', message + ' suffix'))?.providerGuidance).toBeUndefined();
+    const pending = retry('pi', message);
+    expect(composerReconnect(pending)).toMatchObject({
+      recoveryAction: 'retry', attempt: 1, maxAttempts: 6, providerGuidance: guidance,
+    });
+    expect(composerReconnect(handleStreamEvent(pending, {
+      sessionId: SID, source: 'pi', type: 'text', data: { text: 'Recovered', isFinal: false },
+    }))).toBeNull();
   });
 
   it.each(['codex', 'pi'] as const)('%s reconnect overrides stale generation until substantive output or termination', (source) => {

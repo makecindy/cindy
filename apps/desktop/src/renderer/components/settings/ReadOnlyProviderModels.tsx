@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { RefreshCw } from 'lucide-react';
+import { RefreshCw, SlidersHorizontal } from 'lucide-react';
 
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 
@@ -41,6 +41,8 @@ export function ReadOnlyProviderModelSection({
   action,
   onRefresh,
   refreshing = false,
+  onConfigure,
+  configureLabel,
   testId,
 }: {
   title: string;
@@ -49,6 +51,8 @@ export function ReadOnlyProviderModelSection({
   action?: ReactNode;
   onRefresh?: () => void;
   refreshing?: boolean;
+  onConfigure?: (model: ReadOnlyProviderModel) => void;
+  configureLabel?: string;
   testId?: string;
 }) {
   const { t } = useTranslation();
@@ -100,7 +104,10 @@ export function ReadOnlyProviderModelSection({
           {models.map((model) => (
             <li
               key={model.id}
-              className="flex items-center gap-3 rounded-lg px-3 py-2 text-13"
+              className={cn(
+                'flex items-center gap-3 rounded-lg px-3 py-2 text-13',
+                onConfigure && 'transition-colors hover:bg-[var(--surface-hover)]',
+              )}
               style={{ color: 'var(--text-primary)' }}
             >
               <span className="min-w-0 flex-1">
@@ -111,6 +118,20 @@ export function ReadOnlyProviderModelSection({
                   </span>
                 )}
               </span>
+              {onConfigure && (
+                <Tip text={configureLabel ?? t('providerShare.received.modelSettings.configureAction')}>
+                  <button
+                    type="button"
+                    data-testid="provider-share-model-configure"
+                    data-settings-search-action="Open local context window and auto-compaction settings for this shared model"
+                    onClick={() => onConfigure(model)}
+                    aria-label={`${model.name} · ${configureLabel ?? t('providerShare.received.modelSettings.configureAction')}`}
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors hover:bg-[var(--settings-menu-bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]"
+                  >
+                    <SlidersHorizontal size={14} aria-hidden />
+                  </button>
+                </Tip>
+              )}
             </li>
           ))}
         </ul>

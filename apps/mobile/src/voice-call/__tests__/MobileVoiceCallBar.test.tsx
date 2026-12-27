@@ -50,6 +50,7 @@ vi.mock('react-native', async () => {
       timing: () => ({ start() {} }),
     },
     AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) },
+    Easing: { ease: () => undefined, inOut: () => () => undefined },
     I18nManager: { isRTL: false },
     Pressable: ({ children, testID, hitSlop, style, disabled, onPress }: PressableProps) => {
       const box = flattenStyle(style);
@@ -476,4 +477,28 @@ it('confirms the collapsed pill expand once with a selection haptic', async () =
   expect(onExpand).toHaveBeenCalledTimes(1);
   expect(probes.playHaptic).toHaveBeenCalledTimes(1);
   expect(probes.playHaptic).toHaveBeenCalledWith('selection');
+});
+
+const reconnectControls = [
+  { name: 'error', snapshot: { phase: 'error', error: 'connection' } as const, testID: 'voiceCall.reconnectButton' },
+  { name: 'paused', snapshot: { phase: 'paused', error: null } as const, testID: 'voiceCall.resumeButton' },
+];
+
+it.each(reconnectControls)('drops the reconnect control of the $name banner on the first press', async ({
+  snapshot,
+  testID,
+}) => {
+  const { view, host } = renderBar(snapshot);
+  expect(view.getByTestId(testID)).toBeTruthy();
+
+  await press(view, testID);
+
+  expect(host.retry).toHaveBeenCalledTimes(1);
+  expect(store.getState().snapshot.phase).toBe('connecting');
+  expect(view.queryByTestId(testID)).toBeNull();
+  expect(view.queryByTestId('voiceCall.dismissErrorButton')).toBeNull();
+  expect(view.getByTestId(muteButton)).toBeTruthy();
+  expect(view.getByTestId(endButton)).toBeTruthy();
+  store.retryCall();
+  expect(host.retry).toHaveBeenCalledTimes(1);
 });

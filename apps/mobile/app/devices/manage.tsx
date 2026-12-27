@@ -1,6 +1,6 @@
 import { ErrorNotice } from '@/components/ErrorNotice';
 import { useIsFocused, useRouter } from 'expo-router';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Linking, Pressable, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
@@ -21,7 +21,9 @@ import type { DeviceView } from '@cindy/device-link';
 import { useRevokedDevices } from '@/device-link/revokedDevicesStore';
 import { useDeviceManagement } from '@/device-link/useDeviceManagement';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
+import { useDeviceLinkTargetsAvailability } from '@/device-link/deviceLinkStateStore';
 import { useDeviceConnectionReadings } from '@/device-link/useDeviceConnectionReadings';
+import { clearMobileWolTimeout } from '@/device-link/wolStore';
 import { DeviceManagementList } from '@/device-link/DeviceManagementList';
 import { DeviceManagementDialogs } from '@/device-link/DeviceManagementDialogs';
 import { PeerUpdateConfirmModal } from '@/device-link/PeerUpdateConfirmModal';
@@ -99,7 +101,7 @@ function DeviceManagementContent() {
   const { user, apiFetch } = useAuth();
   const focused = useIsFocused();
   const manager = useDeviceManagement(apiFetch, focused, 'management');
-  const { getDeviceConnections } = useDeviceLinkActions();
+  const { getDeviceConnections, getPresenceAvailability } = useDeviceLinkActions();
   const revoked = useRevokedDevices();
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -113,18 +115,69 @@ function DeviceManagementContent() {
   );
   const connections = useDeviceConnectionReadings(focused, onlineIds, getDeviceConnections);
   const monitoring = useMultiDeviceLiveMonitoring(rows, focused, manager.loaded);
+  const waitingWakeIds = useStableValue(
+    rows
+      .filter((row) => {
+        const phase = monitoring.wolTargets.get(row.device.deviceId)?.phase;
+        return !row.device.online && (phase === 'waking' || phase === 'waiting');
+      })
+      .map((row) => row.device.deviceId),
+    (previous, next) => previous.length === next.length && previous.every((id, index) => id === next[index]),
+  );
+  const wakeTargetsAvailability = useDeviceLinkTargetsAvailability(waitingWakeIds);
 
   const [updateTarget, setUpdateTarget] = useState<PeerUpdateConfirmTarget | null>(null);
   const [updateSubmitting, setUpdateSubmitting] = useState(false);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [backgroundNotice, setBackgroundNotice] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const presenceWakeRefreshRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const refresh = useCallback(async () => {
+    setBackgroundNotice(null);
+    clearMobileWolTimeout();
     void prefetchCloudComputerEntry(apiFetch, user);
     const freshDevices = await manager.refresh();
     const freshRows = freshDevices ? toDeviceListItems(freshDevices, Date.now(), revoked) : undefined;
     await monitoring.refreshLive(freshRows);
   }, [apiFetch, manager, monitoring, revoked, user]);
+
+  useEffect(() => {
+    if (!focused || waitingWakeIds.length === 0) {
+      presenceWakeRefreshRef.current = null;
+      return;
+    }
+    const onlineReady = waitingWakeIds.filter((id) => getPresenceAvailability?.(id) === true);
+    if (onlineReady.length === 0) return;
+    const key = `${wakeTargetsAvailability.availabilityKey}:${onlineReady.join(',')}`;
+    if (presenceWakeRefreshRef.current === key) return;
+    presenceWakeRefreshRef.current = key;
+    void refresh();
+  }, [
+    focused,
+    getPresenceAvailability,
+    refresh,
+    waitingWakeIds,
+    wakeTargetsAvailability.availabilityKey,
+  ]);
+
+  const wolTimeoutNotice = useMemo(() => {
+    for (const row of rows) {
+      if (!row.device.online && monitoring.wolTargets.get(row.device.deviceId)?.timedOut) {
+        const name = deviceDisplayName(row.device.deviceId, row.device.name, manager.devices);
+        return t('devices.management.wol.feedback.timeout', { name });
+      }
+    }
+    return null;
+  }, [manager.devices, monitoring.wolTargets, rows, t]);
+  const activeNotice = backgroundNotice ?? wolTimeoutNotice;
 
   const onRequestPeerUpdate = useCallback((target: PeerUpdateConfirmTarget) => {
     setUpdateError(null);
@@ -136,6 +189,7 @@ function DeviceManagementContent() {
     setBackgroundNotice(null);
     const name = deviceDisplayName(device.deviceId, device.name, manager.devices);
     const result = await monitoring.wakeOfflineDevice(device.deviceId, proxyDeviceIds);
+    if (!mountedRef.current) return;
     if (result.ok) {
       if (result.alreadyOnline) {
         setBackgroundNotice(t('devices.management.wol.feedback.alreadyOnline', { name }));
@@ -214,11 +268,11 @@ function DeviceManagementContent() {
           />
         </ErrorNotice>
       ) : null}
-      {backgroundNotice ? (
+      {activeNotice ? (
         <ErrorNotice
           accessibilityRole="alert"
           style={styles.errorBlock}
-          message={backgroundNotice}
+          message={activeNotice}
         />
       ) : null}
       {initialLoading ? (
@@ -236,6 +290,7 @@ function DeviceManagementContent() {
         connections={connections}
         busy={manager.loading || manager.renameSaving || manager.deleteSaving}
         liveStatuses={monitoring.statuses}
+        remoteDesktopSessions={monitoring.remoteDesktopSessions}
         peerUpdates={monitoring.updates}
         onRequestPeerUpdate={onRequestPeerUpdate}
         peerUpdateSubmittingDeviceId={updateSubmitting ? updateTarget?.deviceId ?? null : null}

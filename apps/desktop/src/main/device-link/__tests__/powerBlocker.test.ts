@@ -22,6 +22,36 @@ function makeBackend() {
 }
 
 describe('KeepAwakeController', () => {
+  it.each([false, true])('applies independent policies on AC and battery when AC is set to %s', (ac) => {
+    const { backend } = makeBackend();
+    const controller = new KeepAwakeController(backend);
+    controller.apply(ac, !ac);
+    expect(controller.active).toBe(ac);
+    controller.setOnBattery(true);
+    expect(controller.active).toBe(!ac);
+    controller.setOnBattery(true);
+    controller.setOnBattery(false);
+    expect(controller.active).toBe(ac);
+    expect(backend.start).toHaveBeenCalledTimes(ac ? 2 : 1);
+    expect(backend.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the legacy strategy on battery and preserves privacy across power changes', () => {
+    const { backend } = makeBackend();
+    const controller = new KeepAwakeController(backend);
+    controller.setOnBattery(true);
+    controller.apply(true);
+    expect(controller.active).toBe(true);
+    controller.setPrivacyScreen(true);
+    controller.apply(true, false);
+    controller.setOnBattery(false);
+    controller.setOnBattery(true);
+    expect(backend.start).toHaveBeenCalledTimes(1);
+    expect(backend.stop).not.toHaveBeenCalled();
+    controller.setPrivacyScreen(false);
+    expect(controller.active).toBe(false);
+  });
+
   it.each([false, true])('隐私屏开着时不休眠,关掉后恢复用户自己的选择(用户开着=%s)', (user) => {
     const { backend } = makeBackend();
     const c = new KeepAwakeController(backend);

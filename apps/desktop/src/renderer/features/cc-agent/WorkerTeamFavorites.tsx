@@ -80,7 +80,7 @@ export function useWorkerTeamFavorites({
 }) {
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const draftScope = context && owner.dataOwnerId !== null ? JSON.stringify([
-    context.leadSessionId, context.leadHostDeviceId, owner.generation, owner.dataOwnerId, memoryScope?.key,
+    context.leadSessionId, context.leadHostDeviceId, context.sshRemote === true, owner.generation, owner.dataOwnerId, memoryScope?.key,
   ]) : null;
   const enabled = isOrcaTeamModeEnabled();
   const scope = enabled && open && canUseWorkerTeamFavorites(context) ? draftScope : null;
@@ -205,6 +205,15 @@ export function useWorkerTeamFavorites({
       ...parkWorkerTeamDraft({ ...memory, unsavedDraft: undefined }, settledMembers, baselineSignature),
       selection: undefined,
     }));
+  };
+
+  const parkUnsaved = (settledMembers: Members) => {
+    if (!canRestoreDraft) return;
+    updateMemory((memory) => {
+      if (!settledMembers.length
+        || draftSignature(settledMembers) === (memory.selection?.signature ?? baselineSignature)) return memory;
+      return { ...memory, unsavedDraft: settledMembers };
+    });
   };
 
   const canRetryOnSave = ({ source }: WorkerFavoriteProjectIssue) => activeId === null || source === 'save';
@@ -406,7 +415,7 @@ export function useWorkerTeamFavorites({
     enabled,
     available: !!scope,
     canRestoreDraft,
-    checkingAvailability: open && context?.leadIsOnCurrentComputer === true
+    checkingAvailability: open && context?.leadIsOnCurrentComputer === true && context.sshRemote !== true
       && context.capabilities?.supportsOrcaWorkerProject === undefined,
     entries,
     listReady: !!scope && list?.scope === scope,
@@ -431,6 +440,7 @@ export function useWorkerTeamFavorites({
     rename: (id: string, revision: number, name: string) => change(id, revision, name),
     remove: (id: string, revision: number) => change(id, revision),
     markTemplate,
+    parkUnsaved,
     clearSelection,
     restoreUnsaved,
   };

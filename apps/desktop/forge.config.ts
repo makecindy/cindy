@@ -2213,6 +2213,11 @@ const config: ForgeConfig = {
           target: 'preload',
         },
         {
+          entry: 'src/main/cindy-media/composerPreviewWorker.ts',
+          config: 'vite.node-worker.config.ts',
+          target: 'preload',
+        },
+        {
           entry: 'src/main/bot-import/openclawCronWorker.ts',
           config: 'vite.node-worker.config.ts',
           target: 'preload',
@@ -2243,8 +2248,18 @@ const config: ForgeConfig = {
           target: 'preload',
         },
         {
+          entry: 'src/main/cindy-media/svgPreviewProcess.ts',
+          config: 'vite.forge-icon-conversion-process.config.ts',
+          target: 'preload',
+        },
+        {
           entry: 'src/main/reviewer/reviewPdfUtilityProcess.ts',
           config: 'vite.review-pdf-process.config.ts',
+          target: 'preload',
+        },
+        {
+          entry: 'src/main/spreadsheetPreviewUtilityProcess.ts',
+          config: 'vite.spreadsheet-preview-process.config.ts',
           target: 'preload',
         },
         {

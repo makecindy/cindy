@@ -31,6 +31,7 @@ const h = vi.hoisted(() => ({
   sessionRow: {
     remoteHostId: null,
     agentKind: null,
+    scheduledModelBaseline: null,
     updatedAt: 1,
     activeTurnStartedAt: 1,
     lastTurnEndedAt: 2,
@@ -39,9 +40,13 @@ const h = vi.hoisted(() => ({
         remoteHostId: string | null;
         source?: string | null;
         agentKind: string | null;
+        providerId?: string | null;
+        scheduledModelBaseline?: string | null;
         workingDir?: string | null;
         status?: string | null;
         updatedAt?: number;
+        userSendAt?: number | null;
+        clearedAt?: number | null;
         activeTurnStartedAt?: number | null;
         lastTurnEndedAt?: number | null;
       }
@@ -51,9 +56,13 @@ const h = vi.hoisted(() => ({
         remoteHostId: string | null;
         source?: string | null;
         agentKind: string | null;
+        providerId?: string | null;
+        scheduledModelBaseline?: string | null;
         workingDir?: string | null;
         status?: string | null;
         updatedAt?: number;
+        userSendAt?: number | null;
+        clearedAt?: number | null;
         activeTurnStartedAt?: number | null;
         lastTurnEndedAt?: number | null;
       }
@@ -305,6 +314,9 @@ const VALID_REQUEST = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  h.predict.mockReset();
+  h.drainPersistQueue.mockReset();
+  h.drainPersistQueue.mockResolvedValue(undefined);
   h.handlers.clear();
   h.trusted = true;
   h.ownerScope = 'owner-a';
@@ -521,6 +533,214 @@ describe('maker:predict-prompt — DB 防御纵深(远程会话拒绝)', () => {
 
     await expect(invokePredict(VALID_REQUEST)).resolves.toEqual({ prompt: null });
     expect(h.predict).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      label: 'claude-code 基线 + acp DB',
+      dbAgentKind: 'acp',
+      baselineAgentKind: 'claude-code',
+      baselineProviderId: 'anthropic',
+      rendererAgentKind: 'claude-code',
+      staleDbAgentKind: 'acp',
+    },
+    {
+      label: 'acp 基线 + cc DB',
+      dbAgentKind: 'cc',
+      baselineAgentKind: 'acp',
+      baselineProviderId: 'acp-plugin:dsh-acp:dsh',
+      rendererAgentKind: 'acp',
+      staleDbAgentKind: 'claude-code',
+    },
+    {
+      label: 'codex 基线 + acp DB',
+      dbAgentKind: 'acp',
+      baselineAgentKind: 'codex',
+      baselineProviderId: 'openai',
+      rendererAgentKind: 'codex',
+      staleDbAgentKind: 'acp',
+    },
+    {
+      label: 'pi 基线 + cc DB',
+      dbAgentKind: 'cc',
+      baselineAgentKind: 'pi',
+      baselineProviderId: 'openrouter',
+      rendererAgentKind: 'pi',
+      staleDbAgentKind: 'claude-code',
+    },
+  ])(
+    '存在 scheduledModelBaseline（$label）时按投影引擎放行，拒绝原始 DB 引擎请求',
+    async ({ dbAgentKind, baselineAgentKind, baselineProviderId, rendererAgentKind, staleDbAgentKind }) => {
+      const scheduledModelBaseline = JSON.stringify({
+        scopeId: 'sched-1',
+        agentKind: baselineAgentKind,
+        model: 'model-base',
+        providerId: baselineProviderId,
+        effort: null,
+        fastMode: false,
+      });
+      h.sessionRow = {
+        remoteHostId: null,
+        agentKind: dbAgentKind,
+        scheduledModelBaseline,
+        updatedAt: 1,
+      };
+
+      await expect(
+        invokePredict({ ...VALID_REQUEST, agentKind: staleDbAgentKind }),
+      ).resolves.toEqual({ prompt: null });
+      expect(h.predict).not.toHaveBeenCalled();
+
+      await expect(
+        invokePredict({ ...VALID_REQUEST, agentKind: rendererAgentKind }),
+      ).resolves.toEqual({ prompt: '下一步做什么' });
+      expect(h.predict).toHaveBeenCalledTimes(1);
+      expect(h.predict).toHaveBeenCalledWith(
+        expect.objectContaining({ agentKind: rendererAgentKind }),
+      );
+    },
+  );
+
+  it('损坏的 scheduledModelBaseline 或 plugin-page 来源回落到原始 DB agentKind 校验', async () => {
+    h.sessionRow = {
+      remoteHostId: null,
+      agentKind: 'acp',
+      scheduledModelBaseline: '{broken-json',
+      updatedAt: 1,
+    };
+    await expect(invokePredict(VALID_REQUEST)).resolves.toEqual({ prompt: null });
+    await expect(invokePredict({ ...VALID_REQUEST, agentKind: 'acp' })).resolves.toEqual({
+      prompt: '下一步做什么',
+    });
+
+    _resetPromptPredictionCacheForTests();
+    h.predict.mockClear();
+    h.sessionRow = {
+      remoteHostId: null,
+      source: 'plugin-page',
+      agentKind: 'acp',
+      scheduledModelBaseline: JSON.stringify({
+        scopeId: 'sched-1',
+        agentKind: 'claude-code',
+        model: 'claude-sonnet',
+        providerId: 'anthropic',
+        effort: null,
+        fastMode: false,
+      }),
+      updatedAt: 1,
+    };
+    await expect(invokePredict(VALID_REQUEST)).resolves.toEqual({ prompt: null });
+    expect(h.predict).not.toHaveBeenCalled();
+  });
+
+  it('drain 期间清除 scheduledModelBaseline 使投影引擎变更时拒绝发起预测', async () => {
+    const baseline = JSON.stringify({
+      scopeId: 'sched-1',
+      agentKind: 'claude-code',
+      model: 'claude-sonnet',
+      providerId: 'anthropic',
+      effort: null,
+      fastMode: false,
+    });
+    h.sessionRow = {
+      remoteHostId: null,
+      agentKind: 'acp',
+      scheduledModelBaseline: baseline,
+      updatedAt: 1,
+    };
+    h.sessionRowAfterDrain = {
+      remoteHostId: null,
+      agentKind: 'acp',
+      scheduledModelBaseline: null,
+      updatedAt: 1,
+    };
+    await expect(invokePredict(VALID_REQUEST)).resolves.toEqual({ prompt: null });
+    expect(h.predict).not.toHaveBeenCalled();
+  });
+
+  it('预测在途期间清除 scheduledModelBaseline 使投影引擎变更时拒绝交付旧结果', async () => {
+    const baseline = JSON.stringify({
+      scopeId: 'sched-1',
+      agentKind: 'claude-code',
+      model: 'claude-sonnet',
+      providerId: 'anthropic',
+      effort: null,
+      fastMode: false,
+    });
+    h.sessionRow = {
+      remoteHostId: null,
+      agentKind: 'acp',
+      scheduledModelBaseline: baseline,
+      updatedAt: 1,
+    };
+    let resolveInFlight!: (value: string) => void;
+    h.predict.mockImplementationOnce(
+      () => new Promise<string>((resolve) => { resolveInFlight = resolve; }),
+    );
+    const inFlight = invokePredict(VALID_REQUEST);
+    await vi.waitFor(() => expect(h.predict).toHaveBeenCalledTimes(1));
+    h.sessionRow = {
+      remoteHostId: null,
+      agentKind: 'acp',
+      scheduledModelBaseline: null,
+      updatedAt: 1,
+    };
+    resolveInFlight('过期的基线建议');
+    await expect(inFlight).resolves.toEqual({ prompt: null });
+  });
+
+  it('drain 期间 scheduledModelBaseline 仅改模型且投影引擎不变、updatedAt 变化时保留重试', async () => {
+    const baselineA = JSON.stringify({
+      scopeId: 'sched-1',
+      agentKind: 'claude-code',
+      model: 'claude-sonnet',
+      providerId: 'anthropic',
+      effort: null,
+      fastMode: false,
+    });
+    const baselineB = JSON.stringify({
+      scopeId: 'sched-1',
+      agentKind: 'claude-code',
+      model: 'claude-opus',
+      providerId: 'anthropic',
+      effort: 'high',
+      fastMode: false,
+    });
+    h.sessionRow = {
+      remoteHostId: null,
+      agentKind: 'acp',
+      scheduledModelBaseline: baselineA,
+      updatedAt: 1,
+    };
+    h.drainPersistQueue.mockImplementationOnce(async () => {
+      h.sessionRow = { ...h.sessionRow!, scheduledModelBaseline: baselineB, updatedAt: 2 };
+    });
+    await expect(invokePredict(VALID_REQUEST)).resolves.toEqual({ prompt: null, retryable: true });
+    await expect(invokePredict(VALID_REQUEST)).resolves.toEqual({ prompt: '下一步做什么' });
+    expect(h.predict).toHaveBeenCalledTimes(1);
+  });
+
+  it('drain 期间 scheduledModelBaseline 未变仅 updatedAt 变化时保留重试', async () => {
+    const baselineA = JSON.stringify({
+      scopeId: 'sched-1',
+      agentKind: 'claude-code',
+      model: 'claude-sonnet',
+      providerId: 'anthropic',
+      effort: null,
+      fastMode: false,
+    });
+    h.sessionRow = {
+      remoteHostId: null,
+      agentKind: 'acp',
+      scheduledModelBaseline: baselineA,
+      updatedAt: 1,
+    };
+    h.drainPersistQueue.mockImplementationOnce(async () => {
+      h.sessionRow = { ...h.sessionRow!, updatedAt: 2 };
+    });
+    await expect(invokePredict(VALID_REQUEST)).resolves.toEqual({ prompt: null, retryable: true });
+    await expect(invokePredict(VALID_REQUEST)).resolves.toEqual({ prompt: '下一步做什么' });
+    expect(h.predict).toHaveBeenCalledTimes(1);
   });
 });
 

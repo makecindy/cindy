@@ -56,7 +56,11 @@ export type LiveScreenPicture = "fit" | "fill" | "zoom";
 export interface LiveScreenControlsProps {
   platform?: string;
   name: string;
-  status: { text: string; tone: "live" | "connecting" | "failed" };
+  status: {
+    text: string;
+    tone: "live" | "connecting" | "failed";
+    accessibilityLabel?: string;
+  };
   actions: LiveScreenAction[];
   volume?: { down: LiveScreenAction; up: LiveScreenAction };
   posture?: LiveScreenAction[];
@@ -457,7 +461,11 @@ function LiveScreenPanel({
                   <Text numberOfLines={1} style={styles.name}>
                     {name}
                   </Text>
-                  <Text numberOfLines={1} style={styles.status}>
+                  <Text
+                    accessibilityLabel={status.accessibilityLabel}
+                    numberOfLines={1}
+                    style={styles.status}
+                  >
                     {status.text}
                   </Text>
                 </View>

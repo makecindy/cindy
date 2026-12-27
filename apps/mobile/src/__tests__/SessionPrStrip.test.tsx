@@ -154,6 +154,11 @@ vi.mock('@/platform/OutsideTap', () => ({
 vi.mock('@/hooks/useReduceMotion', () => ({
   useReduceMotionEnabled: () => h.reduceMotion,
 }));
+vi.mock('@/components/LoopMotion', async () => {
+  const { View } = await import('react-native');
+  return { LoopMotion: ({ playing: _playing, duration: _duration, tracks: _tracks, restStyle: _restStyle, ...view }: Record<string, unknown>) =>
+    el(View as never, view) };
+});
 vi.mock('react-native', () => {
   const flatten = (style: unknown): Record<string, unknown> => {
     if (!style) return {};
@@ -1196,6 +1201,34 @@ describe('SessionPrStrip with a computer that does not offer PR reads', () => {
     expect(h.companionSheetVisible).toBe(false);
     await act(async () => { h.companionSheetOnClosed?.(); });
     expect(node.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it('collapses and releases the back handler when hidden while expanded', async () => {
+    h.refs = [ref(136)];
+    h.statuses.set(136, { status: 'open' });
+    const render = async (hidden: boolean) => {
+      await act(async () => {
+        root.render(el(SessionPrStrip, {
+          deviceId: 'dev-1',
+          sessionId: 's-1',
+          enabled: true,
+          hidden,
+          horizontalInset: 16,
+        }));
+      });
+    };
+    await render(false);
+    await expandStrip();
+    expect(node.querySelector('[data-testid="session.prStrip"]')).not.toBeNull();
+    expect(h.backHandler).not.toBeNull();
+
+    await render(true);
+    expect(node.querySelector('[data-testid="session.prStrip"]')).toBeNull();
+    expect(h.backHandler).toBeNull();
+
+    await render(false);
+    expect(node.querySelector('[data-testid="session.prStrip"]')).toBeNull();
+    expect(capsule()?.getAttribute('aria-expanded')).toBe('false');
   });
 
   it('keeps ComposerPrButton sheet active across triggerHidden changes until onClosed settles', async () => {

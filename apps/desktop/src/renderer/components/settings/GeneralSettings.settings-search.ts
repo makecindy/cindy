@@ -111,6 +111,18 @@ export const generalSettings = defineSettings({
     descriptionKey: 'settings.defaultNewTaskWorkingDir.hint',
     keywordKeys: ['settings.defaultNewTaskWorkingDir.label'],
   },
+  taskEditor: {
+    id: 'general.taskEditor',
+    tab: 'general',
+    targetId: 'settings-task-editor',
+    titleKey: 'settings.taskEditor.title',
+    sectionKey: 'settings.tabs.general',
+    descriptionKey: 'settings.taskEditor.hint',
+    keywordKeys: ['settings.taskEditor.label'],
+    options: [{ value: 'off', labelKey: 'settings.taskEditor.off' }],
+    aliases: ['VS Code', 'Cursor', 'editor', '编辑器'],
+    isVisible: ({ platform, hostClientMode }) => platform === 'darwin' && hostClientMode !== true,
+  },
   collaboration: {
     id: 'general.collaboration',
     tab: 'general',

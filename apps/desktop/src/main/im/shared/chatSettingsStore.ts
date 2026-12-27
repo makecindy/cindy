@@ -35,6 +35,7 @@ export interface StoredImChatSettings {
   members: boolean | null;
   membersPaused: boolean;
   memberLimit: ImChatMemberLimit | null;
+  receiveTopicVideos?: true;
 }
 
 interface StoredBot {
@@ -54,6 +55,7 @@ export interface ImChatSettingsUpdate {
   members?: boolean | null;
   membersPaused?: boolean;
   memberLimit?: ImChatMemberLimit | null;
+  receiveTopicVideos?: boolean;
 }
 
 function fileName(channel: ImChatSettingsChannel): string {
@@ -73,7 +75,7 @@ function emptyDocument(): StoredDocument {
 }
 
 function hasContent(entry: StoredImChatSettings): boolean {
-  return Boolean(entry.projectDir || entry.route || entry.permissionMode || entry.members !== null || entry.membersPaused || entry.memberLimit !== null);
+  return Boolean(entry.projectDir || entry.route || entry.permissionMode || entry.members !== null || entry.membersPaused || entry.memberLimit !== null || entry.receiveTopicVideos);
 }
 
 function normalizeEntry(raw: unknown): StoredImChatSettings | null {
@@ -85,6 +87,7 @@ function normalizeEntry(raw: unknown): StoredImChatSettings | null {
       ? normalizeWorkingDirForStorage(r.projectDir) : null,
     route: r.route === undefined || r.route === null ? null : parseImChatRoute(r.route),
     permissionMode: isImDefaultPermissionMode(r.permissionMode) ? r.permissionMode : null,
+    ...(r.receiveTopicVideos === true ? { receiveTopicVideos: true } : {}),
     members: typeof r.members === 'boolean' ? r.members : null,
     membersPaused: r.membersPaused === true && r.members !== false,
     memberLimit: isImChatMemberLimit(r.memberLimit) ? r.memberLimit : null,
@@ -226,6 +229,7 @@ export function writeImChatSettings(
     route: update.route === undefined ? previous?.route ?? null : update.route,
     permissionMode: update.permissionMode === undefined ? previous?.permissionMode ?? null : update.permissionMode,
     members,
+    ...((update.receiveTopicVideos ?? previous?.receiveTopicVideos) ? { receiveTopicVideos: true } : {}),
     membersPaused: update.members !== undefined
       ? false
       : members === false ? false : update.membersPaused ?? previous?.membersPaused ?? false,
@@ -264,6 +268,7 @@ export function seedImChatMembers(
       projectDir: previous?.projectDir ?? null,
       route: previous?.route ?? null,
       permissionMode: previous?.permissionMode ?? null,
+      ...(previous?.receiveTopicVideos ? { receiveTopicVideos: true } : {}),
       members: true,
       membersPaused: false,
       memberLimit: previous?.memberLimit ?? null,

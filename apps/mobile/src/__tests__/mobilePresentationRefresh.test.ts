@@ -116,7 +116,7 @@ describe('mobile localized presentation refresh', () => {
   it('rebuilds pending-send presentations when the language changes', () => {
     const source = read('app/sessions/[sessionId].tsx');
     const pendingSendProjection = source.slice(
-      source.indexOf('const pendingSendItems = useMemo'),
+      source.indexOf('const projectedSendItems = useMemo'),
       source.indexOf('const messageListItems = useMemo'),
     );
 

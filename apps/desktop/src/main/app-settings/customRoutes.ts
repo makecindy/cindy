@@ -23,7 +23,7 @@ import {
   type ModelGroupSourceRoute,
   type ModelGroupsConfig,
 } from '../../shared/modelGroups.js';
-import { isPluginEngineSelectable, pluginEngineKeyFromProviderId, type PluginEngineView } from '../../shared/pluginEngines.js';
+import { isPluginEngineSelectable, pluginEngineHostProviderIdFromProviderId, pluginEngineKeyFromProviderId, type PluginEngineView } from '../../shared/pluginEngines.js';
 import { isPluginEngineModelRouteAvailable, isPluginModelPickerRouteAvailable } from '../cindy-brain/ghostModelPicker.js';
 import { buildAiModelGroupDiscovery } from '../model-groups/aiDiscovery.js';
 import { MODEL_GROUPS_KEPT_FIELDS, readModelGroupsConfig, readStoredModelGroupsConfig, writeModelGroupsConfig } from '../model-groups/store.js';
@@ -72,7 +72,7 @@ function routeNotFound(routeId: string): RouteEditError {
 function localCandidateSelectable(candidate: Pick<ModelGroupCandidate, 'agentKind' | 'providerId' | 'model'>, ctx: CustomRouteContext): boolean | undefined {
   if (candidate.agentKind === 'acp') {
     if (!ctx.pluginEngines) return undefined;
-    return isPluginEngineModelRouteAvailable({ agentKind: 'acp', providerId: candidate.providerId, model: candidate.model, effort: '', fastMode: false }, ctx.pluginEngines);
+    return isPluginEngineModelRouteAvailable({ agentKind: 'acp', providerId: candidate.providerId, model: candidate.model, effort: '', fastMode: false }, ctx.pluginEngines, ctx.providers);
   }
   const view = ctx.providers.find((provider) => provider.id === candidate.providerId);
   if (!view || view.removed || view.subscriptionPoolAlias) return false;
@@ -147,7 +147,12 @@ function resolveCandidate(item: CandidateInput, index: number, existing: readonl
   if (item.accountId) {
     throw new RouteEditError('ACCOUNT_NOT_SUPPORTED', `${label}：设置页添加来源时不指定账号槽位；新加入的来源请省略 accountId。`);
   }
-  if (agentDeviceId) return identity;
+  if (agentDeviceId) {
+    if (agentKind === 'acp' && pluginEngineHostProviderIdFromProviderId(item.providerId)) {
+      throw new RouteEditError('MODEL_NOT_AVAILABLE', `${label}：使用本机供应商的插件引擎只能在本机运行。`);
+    }
+    return identity;
+  }
   const selectable = localCandidateSelectable(identity, ctx);
   if (selectable === undefined) {
     throw new RouteEditError('PLUGIN_ENGINES_UNAVAILABLE', `${label}：暂时读不到本机插件引擎目录，无法核实这个来源。`);

@@ -285,6 +285,11 @@ export function switchScheduleTimingMode(
   };
 }
 
+export function summarizeCron(expr: string, translate?: TFunction): string {
+  const displayExpr = expr.trim().replace(/^(?<prefix>\d+\s+\d+\s+\*\s+\*\s+)1,2,3,4,5$/, '$<prefix>1-5');
+  return summarizeConfig(cronToConfig(displayExpr), translate);
+}
+
 export function summarizeConfig(c: CodexScheduleConfig, translate?: TFunction): string {
   const time = `${pad(c.hour)}:${pad(c.minute)}`;
   const text = (key: string, fallback: string, values?: Record<string, string | number>) =>

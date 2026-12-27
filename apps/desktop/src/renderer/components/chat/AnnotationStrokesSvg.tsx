@@ -1,26 +1,72 @@
-import { memo, useMemo, type CSSProperties, type Ref } from 'react';
+import { memo, type CSSProperties } from 'react';
+import {
+  annotationInkMarks,
+  type AnnotationMark,
+} from '@cindy/maker-shared/image-annotation-marks';
 import {
   ANNOTATION_OUTLINE_COLOR,
   ANNOTATION_STROKE_COLOR,
   annotationOutlineWidth,
   annotationStrokeWidth,
-  strokeToSvgPath,
-  type AnnotationStroke,
 } from './lightboxAnnotations';
+import {
+  ANNOTATION_CROP_SHADE,
+  ANNOTATION_FONT_FAMILY,
+  annotationPaint,
+  cropBox,
+  cropShadePath,
+  type AnnotationPrimitive,
+} from './annotationMarks';
 
-export interface AnnotationDraftPathRefs {
-  outline: Ref<SVGPathElement>;
-  stroke: Ref<SVGPathElement>;
+export function AnnotationPrimitives({
+  primitives,
+  draft,
+}: {
+  primitives: readonly AnnotationPrimitive[];
+  draft?: boolean;
+}) {
+  return primitives.map((primitive, index) =>
+    primitive.type === 'path' ? (
+      <path
+        key={index}
+        d={primitive.d}
+        data-annotation-draft={draft ? '' : undefined}
+        fill={primitive.fill ?? 'none'}
+        fillOpacity={primitive.fillOpacity}
+        stroke={primitive.stroke ?? 'none'}
+        strokeWidth={primitive.stroke ? primitive.strokeWidth : undefined}
+      />
+    ) : (
+      <text
+        key={index}
+        fill={primitive.fill}
+        stroke={primitive.stroke ?? 'none'}
+        strokeWidth={primitive.stroke ? primitive.strokeWidth : undefined}
+        fontFamily={ANNOTATION_FONT_FAMILY}
+        fontSize={primitive.fontSize}
+        fontWeight={primitive.fontWeight}
+        textAnchor={primitive.anchor}
+        textRendering="geometricPrecision"
+        xmlSpace="preserve"
+        style={{ whiteSpace: 'pre' }}
+      >
+        {primitive.lines.map((line, lineIndex) => (
+          <tspan key={lineIndex} x={line.x} y={line.y}>
+            {line.text}
+          </tspan>
+        ))}
+      </text>
+    ),
+  );
 }
 
 interface AnnotationStrokesSvgProps {
-  strokes: readonly AnnotationStroke[];
+  strokes: readonly AnnotationMark[];
   naturalWidth: number;
   naturalHeight: number;
   preserveAspectRatio?: string;
   className?: string;
   style?: CSSProperties;
-  draftRefs?: AnnotationDraftPathRefs;
 }
 
 export const AnnotationStrokesSvg = memo(function AnnotationStrokesSvg({
@@ -30,17 +76,11 @@ export const AnnotationStrokesSvg = memo(function AnnotationStrokesSvg({
   preserveAspectRatio = 'none',
   className,
   style,
-  draftRefs,
 }: AnnotationStrokesSvgProps) {
-  const paths = useMemo(
-    () =>
-      strokes
-        .map((stroke) => strokeToSvgPath(stroke, naturalWidth, naturalHeight))
-        .filter((d) => d.length > 0),
-    [strokes, naturalWidth, naturalHeight],
-  );
+  const size = { width: naturalWidth, height: naturalHeight };
+  const paints = annotationInkMarks(strokes).map((mark) => annotationPaint(mark, size));
   const strokeWidth = annotationStrokeWidth(naturalWidth, naturalHeight);
-  const outlineWidth = annotationOutlineWidth(strokeWidth);
+  const crop = cropBox(strokes, size);
   return (
     <svg
       viewBox={`0 0 ${naturalWidth} ${naturalHeight}`}
@@ -53,14 +93,13 @@ export const AnnotationStrokesSvg = memo(function AnnotationStrokesSvg({
         data-annotation-layer="outline"
         fill="none"
         stroke={ANNOTATION_OUTLINE_COLOR}
-        strokeWidth={outlineWidth}
+        strokeWidth={annotationOutlineWidth(strokeWidth)}
         strokeLinecap="round"
         strokeLinejoin="round"
       >
-        {paths.map((d, i) => (
-          <path key={i} d={d} />
+        {paints.map((paint, index) => (
+          <AnnotationPrimitives key={index} primitives={paint.outline} />
         ))}
-        {draftRefs ? <path ref={draftRefs.outline} data-annotation-draft="" /> : null}
       </g>
       <g
         data-annotation-layer="stroke"
@@ -70,11 +109,18 @@ export const AnnotationStrokesSvg = memo(function AnnotationStrokesSvg({
         strokeLinecap="round"
         strokeLinejoin="round"
       >
-        {paths.map((d, i) => (
-          <path key={i} d={d} />
+        {paints.map((paint, index) => (
+          <AnnotationPrimitives key={index} primitives={paint.ink} />
         ))}
-        {draftRefs ? <path ref={draftRefs.stroke} data-annotation-draft="" /> : null}
       </g>
+      {crop ? (
+        <path
+          data-annotation-crop=""
+          d={cropShadePath(crop, size)}
+          fill={ANNOTATION_CROP_SHADE}
+          fillRule="evenodd"
+        />
+      ) : null}
     </svg>
   );
 });

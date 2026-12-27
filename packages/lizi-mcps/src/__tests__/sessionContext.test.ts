@@ -2223,10 +2223,14 @@ describe('dynamic lizi MCP session context', () => {
 
   it('isolates concurrent shared Orca servers on the same deps across distinct sessions', async () => {
     const deps = createOrcaDeps({
-      getWorkspaceInfo: vi.fn(async ({ leadSessionId }) => ({
+      getWorkspaceInfo: vi.fn<OrcaMcpDeps['getWorkspaceInfo']>(async ({ leadSessionId }) => ({
         ok: true,
-        team_id: `team-${leadSessionId}`,
-        status: 'active',
+        workflow: {
+          workflow_id: `team-${leadSessionId}`,
+          lead_session_id: leadSessionId,
+          status: 'active',
+        },
+        ui_capacity: 2,
         worker_count: leadSessionId === 'lead-a' ? 1 : 2,
         workers: [],
       })),
@@ -2250,5 +2254,18 @@ describe('dynamic lizi MCP session context', () => {
     expect(parse(resB)).toMatchObject({ ok: true, worker_count: 2 });
     expect(deps.getWorkspaceInfo).toHaveBeenCalledWith({ leadSessionId: 'lead-a' });
     expect(deps.getWorkspaceInfo).toHaveBeenCalledWith({ leadSessionId: 'lead-b' });
+  });
+
+  it('clears systemGhostRosterPrompt when getSessionContext returns undefined', () => {
+    const fallback: LiziMcpSessionContext = {
+      agentKind: 'pi',
+      workingDir: '/repo',
+      sessionId: 'sess-1',
+      systemGhostRosterPrompt: '<ghost-roster>\n{"id":"art"}\n</ghost-roster>',
+      getSessionContext: () => undefined,
+    };
+    const resolved = resolveLiziMcpSessionContext(fallback);
+    expect(resolved.workingDir).toBe('');
+    expect(resolved.systemGhostRosterPrompt).toBeUndefined();
   });
 });

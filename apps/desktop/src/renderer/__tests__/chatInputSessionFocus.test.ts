@@ -112,7 +112,7 @@ describe('ChatInput session switch focus contract', () => {
     );
     expect(chatInputSource).toContain('workLouderVoiceGestureRef.current?.cancelHeldPress();');
     expect(sessionViewSource).toContain(
-      'ownsHardwareScrollActions={ownsHardwareTaskActions}',
+      'ownsHardwareScrollActions: ownsHardwareTaskActions,',
     );
     expect(sessionViewSource).toContain("navigationMode !== 'split-pane'");
     expect(sessionViewSource).toContain("action.commandId === 'toggleTaskPin'");
@@ -281,7 +281,7 @@ describe('ChatInput session switch focus contract', () => {
     );
     expect(unlockAfterClear).not.toContain('setSendDispatchInFlight(false);');
     expect(chatInputSource).toContain(
-      'disabled || waitingForFolders || (sendDispatchInFlight && !allowTypeDuringSend)',
+      'disabled || waitingForFolders || waitingForRemoteModels || (sendDispatchInFlight && !allowTypeDuringSend)',
     );
     expect(chatInputSource).toContain('sendDispatchInFlight ||');
     expect(chatInputSource).toContain('setSendDispatchInFlight(nextSendInFlight);');

@@ -391,22 +391,6 @@ function tokenizeSimpleHookCommand(
   return tokens;
 }
 
-export function isInstalledGithubPrGateCommand(
-  command: string, env?: NodeJS.ProcessEnv, projection?: PluginSkillProjectionRemapTarget,
-): boolean {
-  if (!projection || !isCwdIndependentPrGateCommand(command, env)) return false;
-  const script = tokenizeSimpleHookCommand(command.trim(), process.platform)?.[1];
-  if (!script || path.relative(projection.skillsRoot, path.dirname(path.dirname(path.dirname(script)))) !== '') {
-    return false;
-  }
-  const ref = extractPluginSkillProjectionRef(script);
-  if (!ref || ref.identity.ghostId !== 'cindy-github' || ref.identity.namespace !== null
-    || ref.ownerKey !== extractSkillsRootOwnerKey(projection.skillsRoot)
-    || ref.skillName !== 'pr' || ref.rest.length !== 2 || ref.rest[0] !== 'scripts') return false;
-  const installed = projection.resolveStoragePart(ref.identity);
-  return installed != null && path.basename(path.dirname(path.dirname(script))) === `${installed}--pr`;
-}
-
 function isCwdIndependentAbsolutePath(value: string, platform: NodeJS.Platform): boolean {
   if (platform === 'win32') {
     return /^[A-Za-z]:[\\/]/.test(value) || /^\\\\[^\\/?*<>|"]+\\[^\\/?*<>|"]+/.test(value);

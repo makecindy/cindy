@@ -7,6 +7,7 @@ import { assertConfirmedGhostUninstallOwner } from '../confirmedGhostUninstall.j
 import { ghostUninstallPackageOptions, runGhostUninstall, runGhostUninstallInApprovalLock } from '../ghostUninstallCore.js';
 import { PluginTaskWriter } from '../../maker-ipc/pluginTaskWriterCore.js';
 import { throwIpcError } from '../../utils/ipcValidate.js';
+import { notePluginTargetFailure, pluginTargetRequestStage } from '../pluginTargetDiagnostics.js';
 import { PluginLifecycleInvalidated, PluginRetirement } from '../pluginRetirement.js';
 import fs from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -52,6 +53,7 @@ import {
   listInstalledGhostsForOwner,
 } from '../ghostAvailability.js';
 import { createTrustedBundledIdMatcher } from '../builtinGhostProvisioner.js';
+import { invalidateAgentSkillListCache } from '../../maker-ipc/agentSkillListCacheCore.js';
 
 const productionIdentityDeps = {
   onceWebContentsEvent, onWebContentsEvent, subscribeWebContentsEvents,
@@ -64,6 +66,9 @@ const productionIdentityDeps = {
   runGhostUninstall,
   runGhostUninstallInApprovalLock,
   throwIpcError,
+  notePluginTargetFailure,
+  pluginTargetRequestStage,
+  log: { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {} },
   isHostClientMode: () => false,
   assertEmbeddedPluginPipeOwner,
   embeddedPluginRuntimeBlockedReason,
@@ -108,6 +113,7 @@ const productionIdentityDeps = {
   listAvailableGhostsFrom,
   listInstalledGhostsForOwner,
   createTrustedBundledIdMatcher,
+  invalidateAgentSkillListCache,
   libraryRestartRequiredReason: (): string | null => null,
   clearStalePluginPageActivityOnKeyChange,
   getPluginSessionCleanupKey: (): string | undefined => undefined,
@@ -138,7 +144,7 @@ const productionIdentityDeps = {
 
 function instanceLookupDeps(deps: Record<string, unknown>): Record<string, unknown> {
   const owner = deps.getActiveDataOwnerPushStamp as (() => unknown) | undefined;
-  const gate = new PluginRetirement({ identity: () => ({ owner: JSON.stringify(owner?.() ?? 'fixture'), revision: 'fixture' }),
+  const gate = new PluginRetirement({ log: { warn() {} }, identity: () => ({ owner: JSON.stringify(owner?.() ?? 'fixture'), revision: 'fixture' }),
     invalidate() {}, revoke: async () => {} });
   const result: Record<string, unknown> = { pluginRetirement: gate, retirement: gate, PluginLifecycleInvalidated };
   if (deps.findGhostForInstanceId && !deps.findGhostHostToolTargetForInstanceId) {
@@ -235,8 +241,10 @@ export function createGhostProductionCallbacks<Result>(options: {
   ).outputText;
   return (deps) => {
     const merged = { ...productionIdentityDeps, ...instanceLookupDeps(deps),
+      cancelCardActionPendingForGhost: () => {},
       cardReplies: interactionCore.createCardReplyOwnership(), cardTarget: new AsyncLocalStorage(),
       invocationRuntimeGenerations: new Map(), onAppSessionInvalidated: () => {},
+      notifyLocalPluginCatalogChangeListeners: () => {},
       captureGhostMutationOwner: () => ({ dataOwnerId: 'fixture', generation: 1 }),
       activeOwnerScopeKey: () => 'fixture', desktopTaskWriter: new PluginTaskWriter(), ...deps };
     const headlessSender = Object.assign(new EventEmitter(), { isDestroyed: () => false });

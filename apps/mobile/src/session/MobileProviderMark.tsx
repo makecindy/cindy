@@ -338,7 +338,7 @@ export const MobileModelIconMark = memo(function MobileModelIconMark({
 }: MobileModelIconMarkProps) {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
-  const kind = resolveModelIconKind(icon, logoKind, customIcon);
+  const kind = resolveModelIconKind(icon, logoKind);
   if (kind) {
     const fill = color ?? colors.textSecondary;
     if (kind === 'cindy') {

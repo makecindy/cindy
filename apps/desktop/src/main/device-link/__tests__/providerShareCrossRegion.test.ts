@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
@@ -5,6 +6,7 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Envelope, InvokeResultPayload, ProviderShareReceived } from '@cindy/device-link';
+import { installSleepAware, type SleepAwareDeps } from '../../sleepAware';
 
 const TOKEN = 'a'.repeat(43);
 const CREDENTIAL = 'c'.repeat(43);
@@ -144,6 +146,10 @@ import {
   getCrossRegionReceived,
   getConfirmedCrossRegionRegionBudgets,
   getConfirmedCrossRegionReceivedRegions,
+  getMembershipConfirmedCrossRegionReceivedRegions,
+  getUnavailableCrossRegionShareIds,
+  hasUnconfirmedCrossRegionReceivedList,
+  isCrossRegionReceivedComplete,
   isCrossRegionReceivedReady,
   refreshProviderShareCrossRegion,
   restoreCrossRegionReceivedForRemoteGroup,
@@ -155,9 +161,11 @@ import {
 } from '../providerShareCrossRegion';
 import { DeviceLinkError, PROVIDER_METADATA_TRUST_MS, REMOTE_CATALOG_FRESH_MS, providerShareHostPeer } from '@cindy/device-link';
 import { sha256Hex } from '../providerShareApi';
-import { captureProviderShareGroupRecovery, findReceivedShare, getConfirmedReceivedShareIds, getReceivedShares, getReceivedSharesSnapshot, onProviderSharePeerRestart, onProviderShareReceivedChanged, isReceivedSharesReady, previewProviderShare, providerShareDirectoryRegion, refreshReceivedShares, resolveRemoteAgentTarget, resolveRemoteAgentTargetWhenReady, sendProviderShareRequest, startProviderShareGuest, stopProviderShareGuest } from '../providerShareGuest';
+import { captureProviderShareGroupRecovery, findReceivedShare, getConfirmedReceivedShareIds, getReceivedShares, getReceivedSharesSnapshot, onProviderSharePeerRestart, onProviderShareReceivedChanged, isReceivedSharesReady, previewProviderShare, providerShareDirectoryRegion, receivedShareRemoved, refreshReceivedShares, resolveRemoteAgentTarget, resolveRemoteAgentTargetWhenReady, sendProviderShareRequest, startProviderShareGuest, stopProviderShareGuest } from '../providerShareGuest';
 import { createPeerRestartNoticeTracker, reconcileReceivedShareRestartState } from '../peerRestartNotice';
 import { createProviderGroupRemoteClient } from '../../provider-group/remoteClient';
+import { CROSS_REGION_PARITY_SCENARIOS, crossRegionParityFailure, crossRegionParityShare, normalizeCrossRegionParityMarker, runCrossRegionParityScenario, type CrossRegionParityRead } from './providerShareCrossRegionParity';
+import { CROSS_REGION_PARITY_GOLDEN } from './providerShareCrossRegionParityGolden';
 
 const share = {
   shareId: 'share-x', memberId: 'member-x', providerId: 'openai', providerLabel: 'OpenAI', hostDeviceId: 'owner-pc',
@@ -1169,10 +1177,12 @@ describe('cross-region provider share', () => {
     await refreshProviderShareCrossRegion('global');
     expect(getReceivedSharesSnapshot().confirmedRegions).toContain('cn');
     expect(() => resolveRemoteAgentTarget('share:share-x')).toThrow(/REMOTE_AGENT_SHARE_UNAVAILABLE/);
+    expect(receivedShareRemoved('share-x')).toBe(false);
 
     state.responses.set('/session', { credential: null, expiresAt: null, shares: [] });
     await refreshProviderShareCrossRegion('global');
     expect(() => resolveRemoteAgentTarget('share:share-x')).toThrow(/REMOTE_AGENT_SHARE_REMOVED/);
+    expect(receivedShareRemoved('share-x')).toBe(true);
   });
 
   it('keeps the bounded peer directory when the cross-region switch is disabled', async () => {
@@ -1498,6 +1508,52 @@ describe('cross-region identity request owner boundary', () => {
       expect(state.clients[0].stopped).toBe(false);
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it('keeps the cross-region display budget on awake time after sleep', async () => {
+    vi.stubGlobal('process', Object.create(process, { platform: { value: 'darwin' } }));
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+    const crossRegionShare = { ...share, shareId: 'share-cross-wake', memberId: 'member-cross-wake',
+      owner: { ...share.owner, region: 'global' }, status: 'active' };
+    state.responses.set('/session', {
+      credential: CREDENTIAL, expiresAt: new Date(Date.now() + 86_400_000).toISOString(), shares: [crossRegionShare],
+    });
+    const events = new EventEmitter();
+    const tracker = installSleepAware({
+      platform: 'darwin',
+      subscribe: (event, listener) => {
+        events.on(event, listener);
+        return () => { events.off(event, listener); };
+      },
+      now: Date.now, getSystemIdleTime: () => Infinity, log: vi.fn(),
+      startSampling: (sample, interval) => {
+        const timer = setInterval(sample, interval);
+        return () => clearInterval(timer);
+      },
+    } satisfies SleepAwareDeps);
+    try {
+      startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() }, { userDataDir: dir });
+      await refreshReceivedShares('initial');
+      await refreshProviderShareCrossRegion('global');
+      const initial = getConfirmedCrossRegionRegionBudgets().global!;
+      expect(initial.remainingMs).toBe(PROVIDER_METADATA_TRUST_MS);
+      expect(getReceivedSharesSnapshot().regionBudget?.global).toEqual(initial);
+      state.responses.set('/session', new Error('temporarily unavailable'));
+      await vi.advanceTimersByTimeAsync(60_000);
+      events.emit('suspend');
+      await vi.advanceTimersByTimeAsync(33 * 60_000);
+      events.emit('resume');
+      const woke = getReceivedSharesSnapshot().regionBudget?.global!;
+      expect(woke.remainingMs).toBe(PROVIDER_METADATA_TRUST_MS - 60_000);
+      expect(woke.id).not.toBe(initial.id);
+      expect(woke.order).toBeGreaterThan(initial.order!);
+      expect(getReceivedSharesSnapshot().regionBudget?.global).toEqual(woke);
+    } finally {
+      tracker();
+      stopProviderShareGuest();
+      stopProviderShareCrossRegion();
+      vi.unstubAllGlobals();
     }
   });
 
@@ -1926,4 +1982,39 @@ describe('cross-region identity request owner boundary', () => {
     }
   });
 
+});
+
+describe('cross-region list and marker parity with the shared Host core', () => {
+  it.each(Object.keys(CROSS_REGION_PARITY_SCENARIOS))('matches the shared golden trace: %s', async (name) => {
+    const respond = (read: CrossRegionParityRead, region: 'cn' | 'global') => {
+      state.responses.set('/session', 'fail' in read ? crossRegionParityFailure(read.fail) : {
+        credential: read.credential ? CREDENTIAL : null,
+        expiresAt: read.credential ? new Date(Date.now() + 86_400_000).toISOString() : null,
+        shares: read.ok.map(id => crossRegionParityShare(id, region)),
+      });
+    };
+    const markerFile = path.join(dir, 'remote-agent', 'provider-share-regions.json');
+    const trace = await runCrossRegionParityScenario(name, {
+      async step(step, index) {
+        respond(step.read, step.region);
+        if (index === 0) {
+          startProviderShareCrossRegion({ changed: vi.fn() }, { userDataDir: dir });
+          await waitForCrossRegionReceived();
+        } else {
+          await refreshProviderShareCrossRegion(step.region);
+        }
+      },
+      observe: () => ({
+        received: getCrossRegionReceived().map(item => item.shareId),
+        loaded: getConfirmedCrossRegionReceivedRegions(),
+        membership: getMembershipConfirmedCrossRegionReceivedRegions(),
+        unavailable: getUnavailableCrossRegionShareIds(),
+        unconfirmed: hasUnconfirmedCrossRegionReceivedList(),
+        complete: isCrossRegionReceivedComplete(),
+        marker: normalizeCrossRegionParityMarker(fs.existsSync(markerFile) ? fs.readFileSync(markerFile, 'utf8') : null),
+      }),
+    });
+    if (process.env.CINDY_PARITY_PRINT === '1') console.log('CROSS_REGION_PARITY ' + JSON.stringify([name, trace]));
+    expect(trace).toEqual(CROSS_REGION_PARITY_GOLDEN[name]);
+  });
 });

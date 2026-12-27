@@ -235,6 +235,94 @@ describe('git-review stageOps', () => {
     await expect(runGit(['show', ':new.txt'], { cwd: repoPath })).rejects.toThrow();
   });
 
+  describe.each(['stage', 'unstage', 'discard'] as const)('%s of part of a file', (action) => {
+    const block = (value: string) => ['begin', 'a', 'b', 'c', value, 'd', 'e', 'f', 'end'];
+    const text = (...blocks: string[][]) => `${blocks.flat().join('\n')}\n`;
+
+    async function applyPart(before: string | null, after: string | null, pick: (diff: FileDiff) => number[][]) {
+      const filePath = path.join(repoPath, 'part.txt');
+      if (before !== null) await fs.writeFile(filePath, before);
+      await runGit(['add', '-A'], { cwd: repoPath });
+      await runGit(['commit', '--allow-empty', '--no-gpg-sign', '-m', 'before'], { cwd: repoPath });
+      if (after === null) await fs.rm(filePath);
+      else await fs.writeFile(filePath, after);
+      if (action === 'unstage') await runGit(['add', '-A'], { cwd: repoPath });
+      const all = await diffs();
+      const diff = (action === 'unstage' ? all.staged : all.unstaged).find((item) => item.path === 'part.txt')!;
+      const lines = pick(diff).flatMap((lineIndices, hunkIndex) => (lineIndices.length ? [{ hunkIndex, lineIndices }] : []));
+      await applyHunkSelection(scope(), await status(), action, diff, { lines });
+      return action === 'discard'
+        ? fs.readFile(filePath, 'utf8')
+        : (await runGit(['show', ':part.txt'], { cwd: repoPath })).stdout;
+    }
+
+    const added = Array.from({ length: 9 }, (_, i) => `added ${i}`);
+    const before = [block('old'), block('new'), block('old'), block('old'), block('old'), block('old')];
+    const after = [added, block('old'), block('new'), block('new'), block('old'), block('new'), block('old')];
+
+    it('changes the selected block, not an identical one elsewhere', async () => {
+      const result = await applyPart(text(...before), text(...after), (diff) => [[], diff.hunks[1].selectableLines, []]);
+      const [b1, b2, , b4, b5, b6] = before;
+      expect(result).toBe(action === 'stage'
+        ? text(b1, b2, block('new'), b4, b5, b6)
+        : text(added, b1, b2, block('old'), b4, block('new'), b6));
+    });
+
+    it('changes several blocks that are not next to each other', async () => {
+      const result = await applyPart(text(...before), text(...after), (diff) => [
+        diff.hunks[0].selectableLines, [], diff.hunks[2].selectableLines,
+      ]);
+      const [b1, b2, , b4, , b6] = before;
+      expect(result).toBe(action === 'stage'
+        ? text(added, b1, b2, block('old'), b4, block('new'), b6)
+        : text(b1, b2, block('new'), b4, block('old'), b6));
+    });
+
+    it('changes only the selected lines of a block', async () => {
+      const result = await applyPart('a\nb\nc\nd\ne\n', 'a\nB\nc\nD\ne\n', () => [[4, 5]]);
+      expect(result).toBe(action === 'stage' ? 'a\nb\nc\nD\ne\n' : 'a\nB\nc\nd\ne\n');
+    });
+
+    it('does not join lines when the file ended without a newline', async () => {
+      const result = await applyPart('a\nb', 'a\nB\nc\n', () => [[action === 'stage' ? 3 : 1]]);
+      expect(result).toBe(action === 'stage' ? 'a\nb\nc\n' : 'a\nb\nB\nc\n');
+    });
+
+    it('changes only the selected lines of a new file', async () => {
+      const result = await applyPart(null, 'a\nb\na\nc\na\n', () => [[1, 3, 4]]);
+      expect(result).toBe(action === 'stage' ? 'b\nc\na\n' : 'a\na\n');
+    });
+
+    it('changes only the selected lines of a deleted file', async () => {
+      const result = await applyPart('a\nb\na\nc\na\n', null, () => [[1, 3, 4]]);
+      expect(result).toBe(action === 'stage' ? 'a\na\n' : 'b\nc\na\n');
+    });
+
+    it('keeps the preceding newline when diff.context is 0 and only the trailing no-newline line is removed', async () => {
+      await runGit(['config', 'diff.context', '0'], { cwd: repoPath });
+      const result = action === 'stage'
+        ? await applyPart('a\nb\nb', 'a\nb\nb\n', () => [[0]])
+        : await applyPart('a\nb\nb\n', 'a\nb\nb', () => [[1]]);
+      expect(result).toBe('a\nb\n');
+    });
+
+    it('preserves CRLF when diff.context is 0 and trailing newlines change', async () => {
+      await runGit(['config', 'diff.context', '0'], { cwd: repoPath });
+      const removed = action === 'stage'
+        ? await applyPart('a\r\nb\r\nb', 'a\r\nb\r\nb\r\n', () => [[0]])
+        : await applyPart('a\r\nb\r\nb\r\n', 'a\r\nb\r\nb', () => [[1]]);
+      expect(removed).toBe('a\r\nb\r\n');
+
+      const inserted = await applyPart('a\r\nb', 'a\r\nB\r\nc\r\n', () => [[action === 'stage' ? 2 : 0]]);
+      expect(inserted).toBe(action === 'stage' ? 'a\r\nb\r\nc\r\n' : 'a\r\nb\r\nB\r\nc\r\n');
+    });
+
+    it('matches adjacent LF instead of earlier CRLF when synthesizing a missing trailing newline', async () => {
+      const result = await applyPart('h\r\ni\r\nj\nk\nb', 'h\r\ni\r\nj\nk\nB\nc\n', () => [[action === 'stage' ? 5 : 3]]);
+      expect(result).toBe(action === 'stage' ? 'h\r\ni\r\nj\nk\nb\nc\n' : 'h\r\ni\r\nj\nk\nb\nB\nc\n');
+    });
+  });
+
   it('rejects untracked discard when an intermediate directory becomes an outside symlink', async () => {
     await fs.mkdir(path.join(repoPath, 'new-dir'));
     await fs.writeFile(path.join(repoPath, 'new-dir', 'file.txt'), 'inside\n');
@@ -386,6 +474,90 @@ describe('git-review stageOps', () => {
     expect(summary.failed).toHaveLength(0);
     await expect(fs.access(loosePath)).rejects.toThrow();
     expect((await status()).files.find((file) => file.path === gitPath)).toBeUndefined();
+  });
+
+  it('discards a read-only untracked file', async () => {
+    const roPath = path.join(repoPath, 'readonly-loose.txt');
+    await fs.writeFile(roPath, 'readonly\n');
+    await fs.chmod(roPath, 0o444);
+    try {
+      const current = await status();
+      const summary = await applyFileBatch(scope(), current, 'discard', [
+        { path: 'readonly-loose.txt', oldPath: null, source: 'unstaged' },
+      ]);
+      expect(summary.failed).toHaveLength(0);
+      expect(summary.succeeded).toEqual(['readonly-loose.txt']);
+      await expect(fs.access(roPath)).rejects.toThrow();
+    } finally {
+      await fs.chmod(roPath, 0o666).catch(() => {});
+    }
+  });
+
+  it('discards a read-only hard link without clearing ReadOnly on the remaining sibling link', async () => {
+    const linkPath = path.join(repoPath, 'readonly-link-a.txt');
+    const siblingPath = path.join(repoPath, 'readonly-link-b.txt');
+    await fs.writeFile(linkPath, 'shared-readonly\n');
+    await fs.link(linkPath, siblingPath);
+    await fs.chmod(linkPath, 0o444);
+    try {
+      const current = await status();
+      const summary = await applyFileBatch(scope(), current, 'discard', [
+        { path: 'readonly-link-a.txt', oldPath: null, source: 'unstaged' },
+      ]);
+      expect(summary.failed).toHaveLength(0);
+      await expect(fs.access(linkPath)).rejects.toThrow();
+      const siblingStat = await fs.stat(siblingPath);
+      expect(siblingStat.mode & 0o222).toBe(0);
+      await expect(fs.readFile(siblingPath, 'utf8')).resolves.toBe('shared-readonly\n');
+    } finally {
+      await fs.chmod(linkPath, 0o666).catch(() => {});
+      await fs.chmod(siblingPath, 0o666).catch(() => {});
+    }
+  });
+
+  it.skipIf(process.platform !== 'win32')('reports a dedicated error when a Windows untracked file is held open for writing', async () => {
+    const lockedPath = path.join(repoPath, 'locked-loose.txt');
+    await fs.writeFile(lockedPath, 'locked\n');
+    const handle = await fs.open(lockedPath, 'r+');
+    try {
+      const current = await status();
+      const summary = await applyFileBatch(scope(), current, 'discard', [
+        { path: 'locked-loose.txt', oldPath: null, source: 'unstaged' },
+      ]);
+
+      expect(summary.succeeded).toEqual([]);
+      expect(summary.failed[0]).toMatchObject({ path: 'locked-loose.txt' });
+      expect(summary.failed[0]?.error).toBe('cannot discard file: it is in use, read-only, or you do not have permission to delete it');
+      expect(summary.failed[0]?.error).not.toContain('outside repository');
+      await expect(fs.readFile(lockedPath, 'utf8')).resolves.toBe('locked\n');
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('rejects untracked discard when an intermediate directory is replaced with a junction', async () => {
+    const nestedDir = path.join(repoPath, 'junc-dir');
+    await fs.mkdir(nestedDir);
+    await fs.writeFile(path.join(nestedDir, 'file.txt'), 'inside\n');
+    const current = await status();
+    const outsideDir = path.join(path.dirname(repoPath), `${path.basename(repoPath)}-outside-junc`);
+    await fs.mkdir(outsideDir);
+    const outsideFile = path.join(outsideDir, 'file.txt');
+    await fs.writeFile(outsideFile, 'outside\n');
+    await fs.rm(nestedDir, { recursive: true, force: true });
+    await fs.symlink(outsideDir, nestedDir, 'junction');
+
+    try {
+      const summary = await applyFileBatch(scope(), current, 'discard', [
+        { path: 'junc-dir/file.txt', oldPath: null, source: 'unstaged' },
+      ]);
+      expect(summary.succeeded).toEqual([]);
+      expect(summary.failed[0]?.error).toContain('outside repository');
+      await expect(fs.readFile(outsideFile, 'utf8')).resolves.toBe('outside\n');
+    } finally {
+      await fs.rmdir(nestedDir).catch(() => {});
+      await fs.rm(outsideDir, { recursive: true, force: true });
+    }
   });
 
   it('rejects discard writes while the repository is unborn', async () => {

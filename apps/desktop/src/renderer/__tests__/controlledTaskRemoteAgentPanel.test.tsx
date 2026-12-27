@@ -127,16 +127,19 @@ vi.mock('@/hooks/useDeviceProviders', () => ({
           unsupported: false,
         },
 }));
+const devicesProvidersSpy = vi.hoisted(() => vi.fn<(deviceIds: readonly string[]) => void>());
 vi.mock('@/hooks/useDevicesProviders', () => ({
-  useDevicesProviders: (deviceIds: readonly string[]) =>
-    new Map(
+  useDevicesProviders: (deviceIds: readonly string[]) => {
+    devicesProvidersSpy(deviceIds);
+    return new Map(
       deviceIds.map((deviceId) => [
         deviceId,
         catalogs.offline.has(deviceId)
           ? { providers: [], loading: false, error: 'DEVICE_LINK_UNREACHABLE' }
           : { providers: catalogs.byDevice[deviceId] ?? [], loading: false, error: null },
       ]),
-    ),
+    );
+  },
 }));
 vi.mock('@/state/modelVisibilityPrefs', () => ({
   isModelEnabled: () => true,
@@ -930,6 +933,269 @@ describe('远控另一台电脑时的供应商聚合路由（sourceRoutes）', (
       expect(screen.queryByText('A Model')).toBeNull();
     } finally {
       catalogs.offline.delete('device-c');
+    }
+  });
+
+  it('omits plugin-engine shares from remote-provider rail and provider catalog reads while rendering them as plugin engines', () => {
+    const agyProviderId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const agyShareKey = 'model-catalog:' + JSON.stringify(['device-b', 'share:agy']);
+    const normalShareKey = 'model-catalog:' + JSON.stringify(['device-b', 'share:abc']);
+    catalogs.byDevice[agyShareKey] = [];
+    catalogs.byDevice[normalShareKey] = catalogs.byDevice['share:abc'];
+    const onPluginSelect = vi.fn();
+    try {
+      renderControlledTaskPanel(
+        {
+          catalogHostDeviceId: 'device-b',
+          devices: [
+            {
+              deviceId: 'share:agy',
+              name: 'Google Gemini · Lizi',
+              favoriteSource: {
+                shareId: 'agy',
+                memberId: 'm1',
+                providerId: agyProviderId,
+                owner: { region: 'global' },
+              },
+            },
+            {
+              deviceId: 'share:abc',
+              name: 'S Shared · zhuyuan',
+              favoriteSource: {
+                shareId: 'abc',
+                memberId: 'm2',
+                providerId: 's-shared',
+                owner: { region: 'global' },
+              },
+            },
+          ],
+        },
+        {
+          actualRoute: false,
+          onUnifiedSelect: vi.fn(async () => true),
+          pluginEngines: {
+            engines: [
+              {
+                key: '_root__cindy-antigravity-acp:agy',
+                providerId: agyProviderId,
+                ghostId: '_root__cindy-antigravity-acp',
+                harnessId: 'agy',
+                name: 'Antigravity',
+                deviceId: 'share:agy',
+                deviceName: 'Google Gemini · Lizi',
+                availability: { state: 'available' },
+                remoteUse: { supported: true, enabled: true, shareSupported: true },
+                models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
+                permissionModes: [],
+                defaultPermissionMode: 'ask',
+              },
+            ],
+            active: null,
+            onSelect: onPluginSelect,
+          },
+        },
+      );
+
+      const railKeys = Array.from(document.querySelectorAll('[data-rail-item]')).map((el) => el.getAttribute('data-rail-item'));
+      expect(railKeys.some((key) => key?.startsWith('remote:share:agy:'))).toBe(false);
+      expect(railKeys).toContain('remote:share:abc:s-shared');
+      expect(railKeys).toContain(`plugin-engine:share:agy:${agyProviderId}`);
+
+      fireEvent.click(document.querySelector(`[data-rail-item="plugin-engine:share:agy:${agyProviderId}"]`)!);
+      expect(screen.queryByText('newChat.modelSelector.remoteEmpty')).toBeNull();
+      fireEvent.click(screen.getByText('Gemini 4 Neon'));
+      expect(onPluginSelect).toHaveBeenCalledWith(expect.objectContaining({
+        providerId: agyProviderId,
+        deviceId: 'share:agy',
+        modelId: 'gemini-4-neon',
+      }));
+    } finally {
+      delete catalogs.byDevice[agyShareKey];
+      delete catalogs.byDevice[normalShareKey];
+    }
+  });
+
+  it('skips warming provider catalogs for plugin-engine shares on the ModelSelector trigger', () => {
+    const agyProviderId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const agyShareKey = 'model-catalog:' + JSON.stringify(['device-b', 'share:agy']);
+    const normalShareKey = 'model-catalog:' + JSON.stringify(['device-b', 'share:abc']);
+    vi.mocked(prefetchDeviceProviders).mockClear();
+    render(
+      <ModelSelector
+        purpose="task-config"
+        modelId="b-model"
+        effort="high"
+        onModelChange={vi.fn()}
+        onEffortChange={vi.fn()}
+        currentProviderId="b-main"
+        vendorKey="cc"
+        deviceId="device-b"
+        remoteAgent={{
+          homeDeviceId: 'device-b',
+          catalogHostDeviceId: 'device-b',
+          selectedDeviceId: null,
+          devices: [
+            {
+              deviceId: 'share:agy',
+              name: 'Google Gemini · Lizi',
+              favoriteSource: {
+                shareId: 'agy',
+                memberId: 'm1',
+                providerId: agyProviderId,
+                owner: { region: 'global' },
+              },
+            },
+            {
+              deviceId: 'share:abc',
+              name: 'S Shared · zhuyuan',
+              favoriteSource: {
+                shareId: 'abc',
+                memberId: 'm2',
+                providerId: 's-shared',
+                owner: { region: 'global' },
+              },
+            },
+          ],
+        }}
+      />,
+    );
+    expect(prefetchDeviceProviders).toHaveBeenCalledWith(normalShareKey);
+    expect(prefetchDeviceProviders).not.toHaveBeenCalledWith(agyShareKey);
+  });
+
+  it('keeps an active session on a shared plugin engine out of remoteBrowse and source-route provider reads', () => {
+    const agyProviderId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const agyShareKey = 'model-catalog:' + JSON.stringify(['device-b', 'share:agy']);
+    const normalShareKey = 'model-catalog:' + JSON.stringify(['device-b', 'share:abc']);
+    catalogs.byDevice[agyShareKey] = [];
+    catalogs.byDevice[normalShareKey] = catalogs.byDevice['share:abc'];
+    devicesProvidersSpy.mockClear();
+    try {
+      renderControlledTaskPanel(
+        {
+          catalogHostDeviceId: 'device-b',
+          selectedDeviceId: 'share:agy',
+          devices: [
+            {
+              deviceId: 'share:agy',
+              name: 'Google Gemini · Lizi',
+              favoriteSource: {
+                shareId: 'agy',
+                memberId: 'm1',
+                providerId: agyProviderId,
+                owner: { region: 'global' },
+              },
+            },
+            {
+              deviceId: 'share:abc',
+              name: 'S Shared · zhuyuan',
+              favoriteSource: {
+                shareId: 'abc',
+                memberId: 'm2',
+                providerId: 's-shared',
+                owner: { region: 'global' },
+              },
+            },
+          ],
+        },
+        {
+          actualRoute: true,
+          modelId: 'gemini-4-neon',
+          currentProviderId: agyProviderId,
+          modelGroups: {
+            config: {
+              routes: [],
+              sourceRoutes: [{
+                id: 'auto:agy',
+                name: 'Antigravity',
+                strategy: 'expiring',
+                auto: true,
+                sources: [{ providerId: agyProviderId, agentDeviceId: 'share:agy' }],
+              }],
+            },
+            active: null,
+            onSelect: vi.fn(),
+          },
+          pluginEngines: {
+            engines: [
+              {
+                key: '_root__cindy-antigravity-acp:agy',
+                providerId: agyProviderId,
+                ghostId: '_root__cindy-antigravity-acp',
+                harnessId: 'agy',
+                name: 'Antigravity',
+                deviceId: 'share:agy',
+                deviceName: 'Google Gemini · Lizi',
+                availability: { state: 'available' },
+                remoteUse: { supported: true, enabled: true, shareSupported: true },
+                models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
+                permissionModes: [],
+                defaultPermissionMode: 'ask',
+              },
+            ],
+            active: null,
+            onSelect: vi.fn(),
+          },
+        },
+      );
+
+      const railKeys = Array.from(document.querySelectorAll('[data-rail-item]')).map((el) => el.getAttribute('data-rail-item'));
+      expect(railKeys.some((key) => key?.startsWith('remote:share:agy:'))).toBe(false);
+      expect(railKeys).toContain(`plugin-engine:share:agy:${agyProviderId}`);
+      expect(railKeys).toContain('remote:share:abc:s-shared');
+      expect(screen.queryByText('newChat.modelSelector.remoteEmpty')).toBeNull();
+      expect(within(list()).getByText('B Model')).toBeTruthy();
+
+      const queriedKeys = devicesProvidersSpy.mock.calls.flatMap(([keys]) => keys);
+      expect(queriedKeys).toContain(normalShareKey);
+      expect(queriedKeys).not.toContain(agyShareKey);
+    } finally {
+      delete catalogs.byDevice[agyShareKey];
+      delete catalogs.byDevice[normalShareKey];
+    }
+  });
+
+  it('keeps followSession active on home catalog instead of locking remoteBrowse onto an empty share', () => {
+    const emptyShareKey = 'model-catalog:' + JSON.stringify(['device-b', 'share:empty-plugin']);
+    const normalShareKey = 'model-catalog:' + JSON.stringify(['device-b', 'share:abc']);
+    catalogs.byDevice[emptyShareKey] = [];
+    catalogs.byDevice[normalShareKey] = catalogs.byDevice['share:abc'];
+    try {
+      renderControlledTaskPanel(
+        {
+          catalogHostDeviceId: 'device-b',
+          selectedDeviceId: 'share:empty-plugin',
+          devices: [
+            { deviceId: 'share:empty-plugin', name: 'Empty Share' },
+            {
+              deviceId: 'share:abc',
+              name: 'S Shared · zhuyuan',
+              favoriteSource: {
+                shareId: 'abc',
+                memberId: 'm2',
+                providerId: 's-shared',
+                owner: { region: 'global' },
+              },
+            },
+          ],
+        },
+        {
+          modelId: 'gemini-4-neon',
+          currentProviderId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+          followSession: {
+            active: true,
+            label: 'Follow companion',
+            onFollow: vi.fn(),
+          },
+        },
+      );
+
+      expect(screen.queryByText('newChat.modelSelector.remoteEmpty')).toBeNull();
+      expect(within(list()).getByText('B Model')).toBeTruthy();
+      expect(within(list()).getByText('Follow companion')).toBeTruthy();
+    } finally {
+      delete catalogs.byDevice[emptyShareKey];
+      delete catalogs.byDevice[normalShareKey];
     }
   });
 });

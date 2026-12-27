@@ -4,6 +4,8 @@ import path from 'node:path';
 
 import { loadIgnoreMatcher } from './ignore.js';
 import { scopedLogger } from './logging.js';
+import { createRipgrepStderrTracker } from './ripgrepStderr.js';
+import { createScanPathFilter, excludedPathArgs, normalizeScanRelPath } from './search/RipgrepSearcher.js';
 
 const log = scopedLogger('file-browser/listAllFiles');
 
@@ -15,6 +17,10 @@ export interface ListAllFilesArgs {
   workdir: string;
   rgPath: string;
   cap?: number;
+  exclude?: readonly string[];
+  excludeCaseInsensitive?: boolean;
+  accepts?(relPath: string): boolean;
+  projectRootOnly?: boolean;
 }
 
 export interface ListAllFilesResult {
@@ -27,8 +33,18 @@ export function listAllFiles(args: ListAllFilesArgs): Promise<ListAllFilesResult
   const cap = args.cap ?? LIST_ALL_FILES_CAP;
   const start = Date.now();
 
+  const acceptsPath = createScanPathFilter(args.exclude, args.accepts, args.excludeCaseInsensitive);
+
   return new Promise((resolve, reject) => {
-    const rgArgs = ['--files', '--null', '--hidden', '--no-messages', '--', '.'];
+    const rgArgs = [
+      '--files',
+      '--null',
+      '--hidden',
+      ...(args.projectRootOnly ? ['--no-config', '--no-follow'] : []),
+      ...excludedPathArgs(args.exclude, args.excludeCaseInsensitive),
+      '--',
+      '.',
+    ];
     let child: ChildProcessWithoutNullStreams;
     try {
       child = spawn(args.rgPath, rgArgs, {
@@ -45,6 +61,7 @@ export function listAllFiles(args: ListAllFilesArgs): Promise<ListAllFilesResult
     let truncated = false;
     let killed = false;
     let pending = '';
+    const stderr = createRipgrepStderrTracker();
 
     function killRg(reason: string) {
       if (killed) return;
@@ -68,9 +85,8 @@ export function listAllFiles(args: ListAllFilesArgs): Promise<ListAllFilesResult
       const paths = (pending + chunk).split('\0');
       pending = paths.pop()!;
       for (const raw of paths) {
-        const normalized = raw.replace(/\\/g, '/');
-        const clean = normalized.startsWith('./') ? normalized.slice(2) : normalized;
-        if (!clean) continue;
+        const clean = normalizeScanRelPath(raw);
+        if (!clean || acceptsPath?.(clean) === false) continue;
         if (files.length >= cap) {
           truncated = true;
           killRg('cap exceeded');
@@ -79,6 +95,9 @@ export function listAllFiles(args: ListAllFilesArgs): Promise<ListAllFilesResult
         files.push(clean);
       }
     });
+
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (chunk: string) => stderr.push(chunk));
 
     child.on('error', (err) => {
       log.error('rg process error', { error: String(err) });
@@ -92,7 +111,9 @@ export function listAllFiles(args: ListAllFilesArgs): Promise<ListAllFilesResult
         reject(new Error(`ripgrep killed by signal ${signal}`));
         return;
       }
-      if (!truncated && code !== null && code >= 2) {
+      const skippedPaths = code === 2 && files.length > 0 && stderr.onlySkippedPaths();
+      if (skippedPaths) log.warn('rg skipped unreadable paths', { elapsedMs, files: files.length });
+      if (!truncated && code !== null && code >= 2 && !skippedPaths) {
         log.warn('rg exited with fatal error', { code, signal, elapsedMs, files: files.length });
         reject(new Error(`ripgrep exited with code ${code}${signal ? ` (signal: ${signal})` : ''}`));
         return;

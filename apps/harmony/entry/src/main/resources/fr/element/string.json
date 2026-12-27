@@ -458,7 +458,7 @@
     },
     {
       "name": "notification_settings",
-      "value": "Notifications de session"
+      "value": "Notifications de tâches et de discussions"
     },
     {
       "name": "last_input",
@@ -2350,7 +2350,15 @@
     },
     {
       "name": "feedback_push_enabled",
-      "value": "Les notifications de tâche sont activées"
+      "value": "Notifications de tâches et de discussions activées"
+    },
+    {
+      "name": "feedback_push_task_only",
+      "value": "Notifications de tâches activées. Celles des discussions sont indisponibles."
+    },
+    {
+      "name": "feedback_push_chat_only",
+      "value": "Notifications de discussions activées. Celles des tâches sont indisponibles."
     },
     {
       "name": "feedback_push_signature",

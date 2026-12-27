@@ -148,8 +148,9 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   assert.equal((await secondHost.getScheduleStorage().listRuns(sharedPeriodic.id, 10)).length, 1);
   await secondHost.resetScheduler();
   secondHost = null;
-  const desktopOnly = await host.getScheduleStorage().insert({ ...schedule,
-    id: 'desktop-only-once', recurring: false, manual: false, intervalMs: 150, nextFireAt: Date.now() - 1_000,
+  const unsupportedOnce = await host.getScheduleStorage().insert({ ...schedule,
+    id: 'unsupported-once', recurring: false, manual: false, intervalMs: 150, status: 'paused', nextFireAt: undefined,
+    persistentSession: true, modelAgentKind: 'claude-code',
   });
   console.log('PASS shared scheduler: real script process, capability denial, SQLite run history, stop and restart without replay');
   await host.resetScheduler();
@@ -590,12 +591,31 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     useWorktree: false, notify: { desktop: false, feishu: false },
   };
   const hostBroker = createHostSchedulerScriptBroker({ plugins: () => null,
-    listProviders: async () => providers, restoreArchivedSessionForSend: async () => {} });
-  const advertised = await hostBroker.call({ method: 'host.capabilities', params: {} },
-    new Set(['sessions.dispatch', 'settings.read', 'usage.read']), { schedule: input });
-  for (const method of ['sessions.dispatch', 'settings.list_provider_share_members', 'usage.get_subscription_usage']) {
-    assert.equal(advertised.methods.find(entry => entry.method === method)?.available, false);
+    listProviders: async () => providers, restoreArchivedSessionForSend: async () => {},
+    usage: { deviceLink: () => null, held: () => false, holdGeneration: () => 0, selfDeviceId: () => null } });
+  const availability = async granted => {
+    const advertised = await hostBroker.call({ method: 'host.capabilities', params: {} },
+      new Set(granted), { schedule: input });
+    return new Map(advertised.methods.map(entry => [entry.method, entry.available]));
+  };
+  const withUsage = await availability(['sessions.dispatch', 'settings.read', 'usage.read']);
+  assert.equal(withUsage.get('usage.get_subscription_usage'), true);
+  for (const method of ['sessions.dispatch', 'settings.list_provider_share_members',
+    'usage.get_provider_usage_history', 'usage.get_provider_group']) {
+    assert.equal(withUsage.get(method), false, method);
   }
+  const withoutUsage = await availability(['sessions.dispatch', 'settings.read']);
+  for (const method of ['usage.get_subscription_usage', 'usage.get_provider_usage_history', 'usage.get_provider_group']) {
+    assert.equal(withoutUsage.get(method), false, method);
+  }
+  await assert.rejects(
+    hostBroker.call({ method: 'usage.get_provider_usage_history', params: { providerId: 'p' } },
+      new Set(['usage.read']), { schedule: input }),
+    error => error.code === 'UNSUPPORTED_CAPABILITY');
+  await assert.rejects(
+    hostBroker.call({ method: 'usage.get_subscription_usage', params: {} },
+      new Set(['settings.read']), { schedule: input }),
+    error => error.code === 'CAPABILITY_DENIED');
   const hookFile = path.join(profile, 'schedule-hook.mjs');
   await fs.writeFile(hookFile, `console.log(JSON.stringify({ hostToken: process.env.CINDY_HOST_OWNER_TOKEN ?? null,
     keyring: process.env.GNOME_KEYRING_CONTROL ?? null, path: process.env.PATH ? 'present' : 'missing',
@@ -905,8 +925,7 @@ setInterval(() => {}, 1000);
   hold = null;
   assert.equal((await invoke('resume', timer.id)).status, 'active');
   providerReads = 0;
-  assert.equal((await invoke('pause', desktopOnly.id)).status, 'paused');
-  assert.equal((await invoke('resume', desktopOnly.id)).status, 'active');
+  assert.equal((await invoke('resume', unsupportedOnce.id)).status, 'active');
 
   let run;
   for (let remaining = 150; remaining > 0; remaining -= 1) {
@@ -921,9 +940,9 @@ setInterval(() => {}, 1000);
   assert.match(run.resultText, /scheduled result/);
   assert.equal(sent.length, 1);
   assert.deepEqual(bootstrapped, [{ model: 'chosen-model', providerId: 'chosen-source' }]);
-  assert.deepEqual(await invoke('list-runs', desktopOnly.id, 10), []);
-  const persistedDesktopOnly = await invoke('get', desktopOnly.id);
-  assert.equal(persistedDesktopOnly.status, 'active', 'unsupported saved plan can be resumed without execution');
+  const refused = await invoke('list-runs', unsupportedOnce.id, 10);
+  assert.deepEqual(refused.map(row => [row.status, row.sessionId || null]), [['failed', null]],
+    'an unsupported saved plan can be resumed, runs nothing and says so once');
   assert.deepEqual(opened.db.prepare('SELECT role, content FROM messages WHERE session_id = ? ORDER BY created_at, rowid')
     .all(run.sessionId), [
     { role: 'user', content: 'fixture prompt' },
@@ -1034,6 +1053,7 @@ setInterval(() => {}, 1000);
   selectionTasks.add(selectionId);
   const readRoute = (id = selectionId) => opened.db.prepare('SELECT model, provider_id AS providerId, agent_device_id AS agentDeviceId FROM sessions WHERE id = ?').get(id);
   const readAxes = (id = selectionId) => opened.db.prepare('SELECT effort, fast_mode AS fastMode FROM sessions WHERE id = ?').get(id);
+  const readPendingChoice = () => opened.db.prepare('SELECT pending_model_choice IS NOT NULL AS saved FROM sessions WHERE id = ?').get(selectionId).saved;
   const readNativeId = id => opened.db.prepare('SELECT sdk_session_id FROM sessions WHERE id = ?').get(id).sdk_session_id;
   const relay = await startClassicDeviceLinkRelay({ devices: ['host', 'ios'] });
   const createWebSocket = (address, headers) => new WebSocket(address, { headers });
@@ -1097,6 +1117,7 @@ setInterval(() => {}, 1000);
     assert.equal(accepted.ok, true, JSON.stringify(accepted));
     assert.equal(accepted.result.pendingUntilSend, true);
     assert.deepEqual(readRoute(), before, 'the picker only stages the change');
+    assert.equal(readPendingChoice(), 0, 'Host must keep remote selections in memory');
     const axesBefore = readAxes();
     await call('maker:set-effort', selectionId, 'high');
     await call('maker:set-fast-mode', selectionId, true);
@@ -1107,6 +1128,7 @@ setInterval(() => {}, 1000);
     }
     assert.deepEqual(readRoute(), before);
     assert.deepEqual(readAxes(), axesBefore);
+    assert.equal(readPendingChoice(), 0, 'editing remote axes must not persist a local choice');
     const sendsBeforeSwitch = remoteSends.length;
     await queue.enqueue(selectionId, { clientId: 'remote-model-picked', text: 'Use the selected model' }, undefined, {});
     await waitFor(() => Boolean(queue.projection(selectionId).error) ||

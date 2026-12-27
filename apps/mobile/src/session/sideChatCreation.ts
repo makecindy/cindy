@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { isCodexResumeNotReadyProjectionError } from '@cindy/maker-shared/agent-input-projection';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, type MobileAuthOwnerGeneration } from '@/auth/authOwnerGeneration';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
@@ -75,9 +76,16 @@ function preview(parent: RemoteSession, saved: SavedChild): RemoteSession {
   };
 }
 
-export function sideChatErrorKey(error: unknown) {
-  if (/CHANNEL_NOT_ALLOWED|UNSUPPORTED_CAPABILITY|No handler/.test(String(error))) return 'session.sideChat.unsupported';
-  if (/NO_PRIOR_ASSISTANT/.test(String(error))) return 'session.sideChat.waitForReply';
+export function sideChatErrorKey(error: unknown): NonNullable<RemoteSession['sideChatCreationError']> {
+  const raw = String(error);
+  if (/CHANNEL_NOT_ALLOWED|UNSUPPORTED_CAPABILITY|No handler/.test(raw)) return 'session.sideChat.unsupported';
+  if (/NO_PRIOR_ASSISTANT/.test(raw)) return 'session.sideChat.waitForReply';
+  if (/CODEX_FORK_STATE_UNAVAILABLE/.test(raw)) {
+    return isCodexResumeNotReadyProjectionError(raw)
+      ? 'message.queue.codexResumeNotReady'
+      : 'session.sideChat.unavailable';
+  }
+  if (/FORK_UNSUPPORTED_HISTORY/.test(raw)) return 'session.sideChat.unavailable';
   return 'session.sideChat.createFailed';
 }
 
@@ -233,33 +241,23 @@ export async function discardPendingSideChat(
   }
 }
 
-export type SideChatMenuAction = 'create' | 'picker';
+export type SideChatMenuAction = 'enter' | 'list';
 
 export interface PendingSideChatMenuState {
   pending: boolean;
-}
-
-export function resolveSideChatMenuAction(
-  session: Pick<RemoteSession, 'source' | 'status'> | null | undefined,
-): SideChatMenuAction {
-  return session && session.source !== 'side-chat' && session.status === 'active'
-    ? 'create'
-    : 'picker';
 }
 
 export function consumePendingSideChatMenuAction(
   state: PendingSideChatMenuState,
   input: {
     canUseSideChats: boolean;
-    usePickerFallback: boolean;
-    session: Pick<RemoteSession, 'source' | 'status'> | null | undefined;
+    session: Pick<RemoteSession, 'source'> | null | undefined;
   },
 ): SideChatMenuAction | null {
   if (!state.pending) return null;
   state.pending = false;
-  if (!input.canUseSideChats) return null;
-  if (input.usePickerFallback) return 'picker';
-  return resolveSideChatMenuAction(input.session);
+  if (!input.canUseSideChats || !input.session) return null;
+  return input.session.source === 'side-chat' ? 'list' : 'enter';
 }
 
 export async function readPendingSideChatIds(

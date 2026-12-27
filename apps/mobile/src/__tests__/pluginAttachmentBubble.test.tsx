@@ -3,7 +3,7 @@ import { act, createElement, useImperativeHandle, useState } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 
-const viewportHarness = vi.hoisted(() => ({ list: null as any, finishReveal: null as any, renders: 0, expanded: false, accountGeneration: 1, scrollToEnd: vi.fn(), scrollToIndex: vi.fn() }));
+const viewportHarness = vi.hoisted(() => ({ list: null as any, finishReveal: null as any, renders: 0, expanded: false, accountGeneration: 1, scrollToEnd: vi.fn(), scrollToIndex: vi.fn(), memoizedCells: false }));
 const cardHarness = vi.hoisted(() => ({ read: vi.fn(() => ({})) }));
 
 vi.mock('react-native-reanimated', async () => ({
@@ -47,16 +47,25 @@ vi.mock('react-native', async () => {
     useWindowDimensions: () => ({ width: 402, height: 874, scale: 3, fontScale: 1 }),
   };
 });
-vi.mock('@legendapp/list/react-native', () => ({
-  LegendList: ({ data, renderItem, ref, ...props }: any) => {
-    viewportHarness.renders += 1;
-    viewportHarness.list = { ...props, data };
-    useImperativeHandle(ref, () => ({ scrollToEnd: viewportHarness.scrollToEnd, scrollToIndex: viewportHarness.scrollToIndex, scrollToOffset() {}, getState() { return undefined; } }));
-    return data.map((item: any, index: number) => createElement('section', { key: item.key }, renderItem({ item, index })));
-  },
-  useRecyclingState: (initial: any) => useState(initial), useViewability: () => {},
-  useViewabilityAmount: () => {},
-}));
+vi.mock('@legendapp/list/react-native', async () => {
+  const React = await import('react');
+  const MemoizedCell = React.memo(function MemoizedCell({ itemKey, data, extraData, renderItem, index, item }: any) {
+    const rendered = React.useMemo(() => renderItem({ item, index }), [itemKey, data, extraData]);
+    return createElement('section', { key: itemKey }, rendered);
+  });
+  return {
+    LegendList: ({ data, renderItem, ref, ...props }: any) => {
+      viewportHarness.renders += 1;
+      viewportHarness.list = { ...props, data };
+      useImperativeHandle(ref, () => ({ scrollToEnd: viewportHarness.scrollToEnd, scrollToIndex: viewportHarness.scrollToIndex, scrollToOffset() {}, getState() { return undefined; } }));
+      return data.map((item: any, index: number) => viewportHarness.memoizedCells
+        ? createElement(MemoizedCell, { key: item.key, itemKey: item.key, data, extraData: props.extraData, renderItem, index, item })
+        : createElement('section', { key: item.key }, renderItem({ item, index })));
+    },
+    useRecyclingState: (initial: any) => useState(initial), useViewability: () => {},
+    useViewabilityAmount: () => {},
+  };
+});
 vi.mock('lucide-react-native', () => ({
   CornerDownRight: () => null, Mail: () => null, CalendarDays: () => null, Folder: () => null, ChartColumn: () => null, Info: () => null, Clock: () => null, MapPin: () => null, Coffee: () => null, Image: () => null, Users: () => null, Star: () => null,
   Database: () => null, FileArchive: () => null, FileAudio: () => null, FileChartColumn: () => null,
@@ -110,6 +119,7 @@ import {
 import { buildMobileMessageRenderItems } from '@/session/messageRenderModel';
 import { attachCompanionStartedTasks, companionConversationItems, companionProcessItems } from '@/session/companionConversationPresentation';
 import type { RemoteMessage } from '@/session/types';
+import { collectGarbage, countAlive } from './fixtures/collectGarbage';
 const msg = (id: string, role: RemoteMessage['role'], content: unknown, extra: Partial<RemoteMessage> = {}): RemoteMessage => ({ id, clientId: id, sessionId: 's', role, content, toolUseId: null, agentMeta: null, createdAt: '2026-01-01T00:00:00Z', ...extra });
 
 it('keeps dispatch request text separate from a compact, interactive Worker sentence', async () => {
@@ -997,7 +1007,151 @@ it.each([
   }
 });
 
+const requestedTasks = [{ agent: 'worker', task: 'alpha-body', title: 'ALPHA' }, { agent: 'worker', task: 'beta-body', title: 'BETA' }];
+type RequestCountCase = {
+  input?: unknown; toolName?: string; provider?: 'pi' | 'claude-code' | 'codex' | 'acp' | null;
+  content?: Record<string, unknown>; agentMeta?: Record<string, unknown>; streaming?: boolean;
+  sessionAgentKind?: 'cc' | 'codex' | 'pi' | 'acp';
+};
+
+async function subagentCardText({ input = { tasks: requestedTasks }, toolName = 'subagent', provider = 'pi', content, agentMeta, streaming = true, sessionAgentKind }: RequestCountCase) {
+  const { i18n } = await import('@/i18n');
+  const previous = i18n.language;
+  await i18n.changeLanguage('zh-CN');
+  viewportHarness.expanded = true;
+  try {
+    const updates = provider ? new Map([['x', { provider, taskId: 'x', parentToolUseId: 'x', status: 'running' as const,
+      title: 'ALPHA · BETA', description: '2 delegated tasks' }]]) : undefined;
+    const rows = [msg('u', 'user', 'go'),
+      msg('c', 'tool_use', { toolName, input, toolUseId: 'x', ...content }, { toolUseId: 'x', agentMeta: agentMeta ?? null }),
+      ...(streaming ? [] : [msg('r', 'tool_result', 'done', { toolUseId: 'x' })])];
+    const items = buildMobileMessageRenderItems(rows, { isSessionStreaming: streaming }, updates);
+    const host = document.createElement('div');
+    const { createRoot } = await import('react-dom/client');
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const root = createRoot(host);
+    await act(async () => root.render(<MessageRenderer items={items} isSessionStreaming={streaming} sessionAgentKind={sessionAgentKind} />));
+    expect(host.querySelector('[data-testid="message.agentTaskToggle"], [data-testid="message.subagentToggle"]')).not.toBeNull();
+    const text = host.textContent!;
+    act(() => root.unmount());
+    return text;
+  } finally {
+    viewportHarness.expanded = false;
+    await i18n.changeLanguage(previous);
+  }
+}
+
+describe('Pi subagent requested task count', () => {
+  it.each<[string, RequestCountCase]>([
+    ['live', {}],
+    ['retained history', { streaming: false }],
+    ['explicit run action', { input: { action: 'run', tasks: requestedTasks } }],
+    ['ignored top-level task', { input: { agent: 'worker', task: 'top-body', tasks: requestedTasks } }],
+  ])('adds the count without replacing title or description: %s', async (_name, options) => {
+    const text = await subagentCardText(options);
+    expect(text).toContain('请求 2 项');
+    expect(text).toContain('ALPHA · BETA');
+    expect(text).toContain('2 delegated tasks');
+  });
+
+  it('adds the count to reloaded Pi history without live updates', async () => {
+    const text = await subagentCardText({ provider: null, streaming: false, sessionAgentKind: 'pi' });
+    expect(text).toContain('请求 2 项');
+  });
+
+  it('updates a mounted historical Pi card when the session agent kind arrives late or changes', async () => {
+    const { i18n } = await import('@/i18n');
+    const previous = i18n.language;
+    await i18n.changeLanguage('zh-CN');
+    viewportHarness.expanded = true;
+    viewportHarness.memoizedCells = true;
+    const { createRoot } = await import('react-dom/client');
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const host = document.createElement('div');
+    const root = createRoot(host);
+    try {
+      const items = buildMobileMessageRenderItems([
+        msg('u', 'user', 'go'),
+        msg('c', 'tool_use', { toolName: 'subagent', input: { tasks: requestedTasks }, toolUseId: 'x' }, { toolUseId: 'x' }),
+        msg('r', 'tool_result', 'done', { toolUseId: 'x' }),
+      ], { isSessionStreaming: false });
+      await act(async () => root.render(<MessageRenderer items={items} isSessionStreaming={false} />));
+      expect(host.textContent).not.toMatch(/请求 \d+ 项/);
+      await act(async () => root.render(<MessageRenderer items={items} isSessionStreaming={false} sessionAgentKind="pi" />));
+      expect(host.textContent).toContain('请求 2 项');
+      await act(async () => root.render(<MessageRenderer items={items} isSessionStreaming={false} sessionAgentKind="codex" />));
+      expect(host.textContent).not.toMatch(/请求 \d+ 项/);
+    } finally {
+      act(() => root.unmount());
+      viewportHarness.expanded = false;
+      viewportHarness.memoizedCells = false;
+      await i18n.changeLanguage(previous);
+    }
+  });
+
+  it.each<[string, RequestCountCase]>([
+    ['no live provider', { provider: null, streaming: false }],
+    ['a Codex session without live updates', { provider: null, streaming: false, sessionAgentKind: 'codex' }],
+    ['an ACP session without live updates', { provider: null, streaming: false, sessionAgentKind: 'acp' }],
+    ['a Claude session without live updates', { provider: null, streaming: false, sessionAgentKind: 'cc' }],
+    ['a live Codex update in a Pi session', { provider: 'codex', sessionAgentKind: 'pi' }],
+    ['claude provider', { provider: 'claude-code' }],
+    ['codex provider', { provider: 'codex' }],
+    ['acp provider', { provider: 'acp' }],
+    ['native tool', { toolName: 'dynamic:subagent' }],
+    ['unrenamed runtime tool without a paired card', { toolName: 'cindy_subagent' }],
+    ['other tool', { toolName: 'Agent' }],
+    ['ACP signature', { content: { acpKind: 'other' } }],
+    ['MCP signature', { content: { mcpToolName: 'subagent' } }],
+    ['other action', { input: { action: 'wait', tasks: requestedTasks } }],
+    ['single task', { input: { agent: 'worker', task: 'alpha-body' } }],
+    ['one listed task', { input: { agent: 'worker', task: 'top-body', tasks: requestedTasks.slice(0, 1) } }],
+    ['placeholder tasks', { input: { tasks: '[remote content truncated: payload too large]' } }],
+    ['incomplete entry', { input: { tasks: [requestedTasks[0], { agent: 'worker' }] } }],
+    ['placeholder entry', { input: { tasks: [requestedTasks[0], '[device-link truncated]'] } }],
+    ['truncated push', { content: { __deviceLinkTruncated: true } }],
+    ['truncated input', { input: { tasks: requestedTasks, __deviceLinkTruncated: true } }],
+    ['truncated entry', { input: { tasks: [requestedTasks[0], { ...requestedTasks[1], __deviceLinkTruncated: true }] } }],
+    ['truncated history', { agentMeta: { remoteContentTruncated: true } }],
+  ])('shows no count for an uncertain source: %s', async (_name, options) => {
+    expect(await subagentCardText(options)).not.toMatch(/请求 \d+ 项/);
+  });
+});
+
+describe('Pi subagent requested task count limit', () => {
+  const listed = (count: number) => ({ tasks: Array.from({ length: count }, (_, index) => (
+    { agent: 'worker', task: `body-${index}` })) });
+
+  it('shows the count at the per-call limit of 8', async () => {
+    expect(await subagentCardText({ input: listed(8) })).toContain('请求 8 项');
+  });
+
+  it.each([9, 80])('shows no count for %i tasks', async (count) => {
+    expect(await subagentCardText({ input: listed(count) })).not.toMatch(/请求 \d+ 项/);
+  });
+});
+
 describe('companion native read position', () => {
+  it.each([
+    ['ios', false, false],
+    ['ios', true, false],
+    ['android', false, true],
+    ['android', true, false],
+  ] as const)('tracks row visibility on %s with companion=%s when expected', async (os, companion, tracked) => {
+    const { Platform } = await import('react-native');
+    const previous = Platform.OS;
+    try {
+      Object.assign(Platform, { OS: os });
+      const items = buildMobileMessageRenderItems([msg('a', 'assistant', 'Task reply')], { isSessionStreaming: false });
+      renderClient(<MessageRenderer items={items} companion={companion} />);
+      const observers = viewportHarness.list.viewabilityConfigCallbackPairs ?? [];
+      expect(observers.some((pair: { viewabilityConfig: { id: string } }) =>
+        pair.viewabilityConfig.id === 'table-body-viewport')).toBe(tracked);
+    } finally {
+      Object.assign(Platform, { OS: previous });
+    }
+  });
+
   it('leaves ordinary task lists without the companion viewability observer', () => {
     const acknowledge = vi.fn();
     const items = buildMobileMessageRenderItems([msg('a', 'assistant', 'Task reply')], { isSessionStreaming: false });
@@ -1072,3 +1226,31 @@ describe('companion native read position', () => {
 vi.mock('@/session/RemoteAttachmentPreview', () => ({ RemoteAttachmentPreview: () => null }));
 
 vi.mock('expo-blur', () => ({ BlurView: () => null }));
+
+it('lets earlier renders of the message list go while a reply and the page around it keep changing', async () => {
+  const { createRoot } = await import('react-dom/client');
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const root = createRoot(document.createElement('div'));
+  const pages: WeakRef<object>[] = [];
+  const replies: WeakRef<object>[] = [];
+  const props: Parameters<typeof MessageRenderer>[0] = { items: [] };
+  const refreshOneInput = [
+    (turn: number) => {
+      props.items = buildMobileMessageRenderItems([msg('ask', 'user', 'Hi'), msg('reply', 'assistant', `Part ${turn}`)]);
+      replies.push(new WeakRef(props.items));
+    },
+    (turn: number) => {
+      const page = { turn };
+      pages.push(new WeakRef(page));
+      props.readingTailFresh = () => page.turn >= 0;
+    },
+  ];
+  for (let turn = 0; turn < 24; turn += 1) {
+    refreshOneInput[turn % refreshOneInput.length]!(turn);
+    await act(async () => root.render(<MessageRenderer {...props} />));
+  }
+  await collectGarbage();
+  expect(countAlive(pages)).toBeLessThanOrEqual(4);
+  expect(countAlive(replies)).toBeLessThanOrEqual(4);
+  act(() => root.unmount());
+});

@@ -4,6 +4,7 @@ import { sharedTaskHostPeer } from '@cindy/device-link';
 import { CINDY_LEARN_SOURCE_DESCRIPTION } from '../../../shared/cindyBuiltInSkills';
 import { DesktopCommandRegistry } from '../../../main/commands/registry';
 
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   addPluginSkillSetupCommands,
   commandsForHelpCard,
@@ -11,11 +12,13 @@ import {
   firstAvailableSlashCommandIndex,
   hasAvailableSlashCommand,
   hasUnavailableProjectSkillPreview,
+  invalidateSlashCommandCache,
   isCindyOfficialSlashCommand,
   isSlashCommandUnavailable,
   loadAllCommands,
   mergeCommands,
   nextAvailableSlashCommandIndex,
+  peekCachedCommands,
   pluginSkillSetupName,
   rebaseInlineRangesAfterSlashCommandRewrite,
   reconcilePiRuntimeCommandForDispatch,
@@ -113,6 +116,48 @@ describe('loadAllCommands Learn fallback', () => {
 
     await expect(loadAllCommands('claude-code', null)).resolves.toEqual([learnSkill]);
   });
+});
+
+it('pairs forced Device Link Pi reads only within one refresh', async () => {
+  stubCommandLists({ success: true, skills: [] });
+  const invoke = vi.fn(async (_device: string, _channel: string, _args: [string, { paletteRefreshId?: string }]) =>
+    ({ success: true, commands: [], skills: [] }));
+  Object.assign(window.electronAPI, { deviceLink: { invoke } });
+  await loadAllCommands('pi', '/project', { forceReload: true }, 'task-computer');
+  await loadAllCommands('pi', '/project', { forceReload: true }, 'task-computer');
+  const ids = invoke.mock.calls.map(([, , args]) => args[1].paletteRefreshId);
+  expect(ids).toEqual([expect.any(String), ids[0], expect.any(String), ids[2]]);
+  expect(ids[0]).not.toBe(ids[2]);
+});
+
+it('returns newly installed skills when forced Pi refreshes share a queued skill read', async () => {
+  stubCommandLists({ success: true, skills: [] });
+  const installed = [skill({ name: 'first' })];
+  const inspections = new Map<string, UnifiedCommand[]>();
+  let release!: () => void;
+  const blocked = new Promise<void>((resolve) => { release = resolve; });
+  const commands = vi.fn(async (_agent: string, { paletteRefreshId }: { paletteRefreshId: string }) => {
+    inspections.set(paletteRefreshId, [...installed]);
+    return { success: true, commands: [] };
+  });
+  const skills = vi.fn(async (_agent: string, { paletteRefreshId }: { paletteRefreshId: string }) => {
+    const snapshot = inspections.get(paletteRefreshId) ?? [...installed];
+    await blocked;
+    return { success: true, skills: snapshot };
+  });
+  Object.assign(window.electronAPI.maker, { listAgentCommands: commands, listAgentSkills: skills });
+  const refresh = () => loadAllCommands('pi', '/project', { forceReload: true });
+  const first = refresh();
+  const second = refresh();
+  await vi.waitFor(() => expect(commands).toHaveBeenCalledTimes(2));
+  const added = skill({ name: 'added' });
+  installed.push(added);
+  const latest = refresh();
+  await vi.waitFor(() => expect(commands).toHaveBeenCalledTimes(3));
+  release();
+  const results = await Promise.all([first, second, latest]);
+  expect(skills).toHaveBeenCalledTimes(2);
+  expect(results[2]).toContainEqual(added);
 });
 
 describe('shared-task guest palette', () => {
@@ -899,5 +944,163 @@ describe('filterSlashCommands properties from fix history', () => {
       ),
       { seed: 0x9c01, numRuns: 400 },
     );
+  });
+});
+
+describe('unified local and remote slash command cache', () => {
+  afterEach(() => {
+    setDataOwnerGeneration(null);
+    vi.useRealTimers();
+  });
+
+  function setupCacheStubs() {
+    const listDesktopCommands = vi.fn(async () => ({
+      success: true,
+      commands: [{ kind: 'desktop', name: 'clear', description: 'Clear' }] as UnifiedCommand[],
+    }));
+    const listAgentCommands = vi.fn(async () => ({
+      success: true,
+      commands: [{ kind: 'agent-builtin', name: 'compact', description: 'Compact' }] as UnifiedCommand[],
+      runtimeStatus: undefined as 'loaded' | 'pending' | undefined,
+    }));
+    const listAgentSkills = vi.fn(async (_kind: string, params?: { workingDir?: string; sessionId?: string }) => ({
+      success: true,
+      skills: [skill({ name: `skill-${params?.sessionId ?? params?.workingDir ?? 'global'}` })],
+    }));
+    const invoke = vi.fn(async (_deviceId: string, channel: string) => (
+      channel === 'maker:list-agent-commands'
+        ? { success: true, commands: [{ kind: 'agent-builtin', name: 'remote-cmd', description: '' }] }
+        : { success: true, skills: [skill({ name: 'remote-skill' })] }
+    ));
+    vi.stubGlobal('window', {
+      electronAPI: {
+        hostClientMode: false,
+        maker: { listDesktopCommands, listAgentCommands, listAgentSkills },
+        deviceLink: { invoke },
+      },
+    });
+    return { listDesktopCommands, listAgentCommands, listAgentSkills, invoke };
+  }
+
+  it('caches local reads for peekCachedCommands and preferWarmCache while keeping default loadAllCommands fresh', async () => {
+    const s = setupCacheStubs();
+    expect(peekCachedCommands('claude-code', '/alpha', { sessionId: 's1' })).toBeNull();
+
+    const first = await loadAllCommands('claude-code', '/alpha', { sessionId: 's1' });
+    expect(s.listAgentSkills).toHaveBeenCalledTimes(1);
+
+    const peeked = peekCachedCommands('claude-code', '/alpha', { sessionId: 's1' });
+    expect(peeked?.commands).toEqual(first);
+
+    const warm = await loadAllCommands('claude-code', '/alpha', { sessionId: 's1', preferWarmCache: true });
+    expect(warm).toEqual(first);
+    expect(s.listAgentSkills).toHaveBeenCalledTimes(1);
+    expect(s.listDesktopCommands).toHaveBeenCalledTimes(1);
+    expect(s.listAgentCommands).toHaveBeenCalledTimes(1);
+
+    await loadAllCommands('claude-code', '/alpha', { sessionId: 's1' });
+    expect(s.listAgentSkills).toHaveBeenCalledTimes(2);
+
+    await loadAllCommands('claude-code', '/alpha', { sessionId: 's1', preferWarmCache: true, forceReload: true });
+    expect(s.listAgentSkills).toHaveBeenCalledTimes(3);
+
+    await loadAllCommands('claude-code', '/alpha', { sessionId: 's1', preferWarmCache: true, requireReviewAvailability: true });
+    expect(s.listAgentSkills).toHaveBeenCalledTimes(4);
+  });
+
+  it('isolates cache keys across owner generation, device, agent, pluginEngine, workingDir, sessionId, and skip flags', async () => {
+    setupCacheStubs();
+    setDataOwnerGeneration('owner-a');
+    await loadAllCommands('claude-code', '/alpha', { sessionId: 's1' });
+
+    expect(peekCachedCommands('claude-code', '/alpha', { sessionId: 's1' })).not.toBeNull();
+    expect(peekCachedCommands('claude-code', '/alpha', { sessionId: 's2' })).toBeNull();
+    expect(peekCachedCommands('claude-code', '/beta', { sessionId: 's1' })).toBeNull();
+    expect(peekCachedCommands('codex', '/alpha', { sessionId: 's1' })).toBeNull();
+    expect(peekCachedCommands('claude-code', '/alpha', { sessionId: 's1', pluginEngineSkills: true })).toBeNull();
+    expect(peekCachedCommands('claude-code', '/alpha', { sessionId: 's1', skipAgentSkills: true })).toBeNull();
+    expect(peekCachedCommands('claude-code', '/alpha', { sessionId: 's1', skipAgentCommands: true })).toBeNull();
+    expect(peekCachedCommands('claude-code', '/alpha', { sessionId: 's1', allowManagedPiPackagePreview: false })).toBeNull();
+    expect(peekCachedCommands('claude-code', '/alpha', { sessionId: 's1' }, 'dev-1')).toBeNull();
+    expect(peekCachedCommands('claude-code', '/alpha', { sessionId: 's1', contextReady: false })).toBeNull();
+
+    setDataOwnerGeneration('owner-b');
+    expect(peekCachedCommands('claude-code', '/alpha', { sessionId: 's1' })).toBeNull();
+  });
+
+  it('enforces 30s TTL expiration, 64-entry LRU eviction, and scoped invalidation', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-24T00:00:00Z'));
+    setupCacheStubs();
+
+    await loadAllCommands('claude-code', '/alpha', { sessionId: 'ttl-test' });
+    await loadAllCommands('claude-code', '/remote', { sessionId: 'remote-keep' }, 'dev-remote');
+
+    vi.advanceTimersByTime(29_999);
+    expect(peekCachedCommands('claude-code', '/alpha', { sessionId: 'ttl-test' })).not.toBeNull();
+    vi.advanceTimersByTime(1);
+    expect(peekCachedCommands('claude-code', '/alpha', { sessionId: 'ttl-test' })).toBeNull();
+
+    await loadAllCommands('claude-code', '/alpha', { sessionId: 'local-inv' });
+    await loadAllCommands('claude-code', '/remote', { sessionId: 'remote-keep' }, 'dev-remote');
+    invalidateSlashCommandCache({ deviceId: null });
+    expect(peekCachedCommands('claude-code', '/alpha', { sessionId: 'local-inv' })).toBeNull();
+    expect(peekCachedCommands('claude-code', '/remote', { sessionId: 'remote-keep' }, 'dev-remote')).not.toBeNull();
+
+    invalidateSlashCommandCache();
+    expect(peekCachedCommands('claude-code', '/remote', { sessionId: 'remote-keep' }, 'dev-remote')).toBeNull();
+
+    for (let i = 0; i < 65; i += 1) {
+      await loadAllCommands('claude-code', '/alpha', { sessionId: `lru-${i}` });
+    }
+    expect(peekCachedCommands('claude-code', '/alpha', { sessionId: 'lru-0' })).toBeNull();
+    expect(peekCachedCommands('claude-code', '/alpha', { sessionId: 'lru-1' })).not.toBeNull();
+    expect(peekCachedCommands('claude-code', '/alpha', { sessionId: 'lru-64' })).not.toBeNull();
+  });
+
+  it('does not let an invalidated in-flight response repopulate the cache or queue a stale flight', async () => {
+    const s = setupCacheStubs();
+    type SkillResult = Awaited<ReturnType<typeof s.listAgentSkills>>;
+    let resolveOld!: (value: SkillResult) => void;
+    s.listAgentSkills.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveOld = resolve;
+    }));
+
+    const oldLoad = loadAllCommands('claude-code', '/alpha', { sessionId: 'stale-flight' });
+    await Promise.resolve();
+    invalidateSlashCommandCache();
+    s.listAgentSkills.mockResolvedValueOnce({ success: true, skills: [skill({ name: 'fresh-skill' })] });
+    const freshLoad = loadAllCommands('claude-code', '/alpha', {
+      sessionId: 'stale-flight',
+      forceReload: true,
+    });
+
+    expect(s.listAgentSkills).toHaveBeenCalledTimes(2);
+    await freshLoad;
+    resolveOld({ success: true, skills: [skill({ name: 'stale-skill' })] });
+    await oldLoad;
+
+    const cached = peekCachedCommands('claude-code', '/alpha', { sessionId: 'stale-flight' });
+    expect(cached?.commands.map((command) => command.name)).toContain('fresh-skill');
+    expect(cached?.commands.map((command) => command.name)).not.toContain('stale-skill');
+  });
+
+  it('never caches partial failures or pending Pi runtime status, and replays loaded Pi status on warm hit', async () => {
+    const s = setupCacheStubs();
+    s.listAgentSkills.mockResolvedValueOnce({ success: false, skills: [] });
+    await loadAllCommands('claude-code', '/alpha', { sessionId: 'fail-skill' });
+    expect(peekCachedCommands('claude-code', '/alpha', { sessionId: 'fail-skill' })).toBeNull();
+
+    s.listAgentCommands.mockResolvedValueOnce({ success: true, commands: [], runtimeStatus: 'pending' });
+    await loadAllCommands('pi', '/alpha', { sessionId: 'pi-pending' });
+    expect(peekCachedCommands('pi', '/alpha', { sessionId: 'pi-pending' })).toBeNull();
+
+    s.listAgentCommands.mockResolvedValueOnce({ success: true, commands: [], runtimeStatus: 'loaded' });
+    await loadAllCommands('pi', '/alpha', { sessionId: 'pi-loaded' });
+    expect(peekCachedCommands('pi', '/alpha', { sessionId: 'pi-loaded' })?.piRuntimeStatus).toBe('loaded');
+
+    const onPiRuntimeStatus = vi.fn();
+    await loadAllCommands('pi', '/alpha', { sessionId: 'pi-loaded', preferWarmCache: true, onPiRuntimeStatus });
+    expect(onPiRuntimeStatus).toHaveBeenCalledWith('loaded');
   });
 });

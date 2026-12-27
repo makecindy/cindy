@@ -310,6 +310,7 @@ export function CloudMcpAuthorization({
               className={i ? 'border-t border-[var(--settings-theme-card-border)]' : ''}
             >
               <McpRow
+                description={item.description}
                 config={{
                   id: item.id,
                   name: item.label,

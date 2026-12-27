@@ -493,9 +493,9 @@ describe('editing the latest message sent before the task changed engines', () =
     const args = txMock.mock.calls.find(call => call[0] === 'rewind.commit')?.[1] as RewindCommitArgs | undefined;
     expect(args).toMatchObject({ targetClientId: 'target', targetCreatedAt: 3000, requireLatestUser: true });
     const marker = JSON.parse(args?.nativeContextReset?.markerContent ?? '{}') as {
-      reason?: string; consumed?: boolean; handoff?: string;
+      reason?: string; consumed?: boolean; handoff?: string; sourceAgentKind?: string;
     };
-    expect(marker).toMatchObject({ reason: 'message-rewind', consumed: false });
+    expect(marker).toMatchObject({ reason: 'message-rewind', consumed: false, sourceAgentKind: dbAgentKind });
     expect(marker.handoff).toContain('先列出本周待办');
     expect(marker.handoff).toContain('本周待办有三项');
     expect(marker.handoff).not.toContain('看看最新回复');

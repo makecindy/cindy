@@ -1,6 +1,7 @@
 import { isSearchableSession, isTaskListSession } from '@cindy/maker-shared/session-identity';
 import {
   enforceExplicitConversationSearchResponse,
+  foldConversationSearchCase,
   matchExplicitConversationSearchText,
   parseConversationSearchQuery,
   conversationSearchResultKey,
@@ -146,10 +147,14 @@ function mergeDevicePages(
   const present = pages.filter((page): page is ConversationSearchResponse => page != null);
   if (deps.projectAliases?.size && !parseConversationSearchQuery(query).explicit) {
     const existingKeys = new Set(present.flatMap((page) => page.results.map(conversationSearchResultKey)));
-    const aliasMatches = deps.getCachedSessions().filter((session) =>
-      !existingKeys.has(conversationSearchSessionCacheKey(session)) &&
-      session.workspaceKind === 'project' && resolveProjectAliasForSessions([session], deps.projectAliases)
-        ?.toLowerCase().includes(query.toLowerCase()));
+    const matchesAlias = compileOrdinaryConversationSearch(query);
+    const aliasMatches = deps.getCachedSessions().filter((session) => {
+      if (existingKeys.has(conversationSearchSessionCacheKey(session)) || session.workspaceKind !== 'project') {
+        return false;
+      }
+      const alias = resolveProjectAliasForSessions([session], deps.projectAliases);
+      return alias != null && matchesAlias(alias);
+    });
     for (const origin of origins) present.push(searchCachedDeviceSessions(
       origin, requestForOrigin(origin, keywordRequest), aliasMatches, deps.projectAliases,
     ));
@@ -271,13 +276,13 @@ export function searchCachedDeviceSessions(
   sessions: readonly RemoteSession[],
   projectAliases?: ProjectAliasDisplayIndex,
 ): ConversationSearchResponse {
-  const query = request.query.trim().toLowerCase();
-  if (!query) return emptyConversationSearchResponse('');
+  const trimmedQuery = request.query.trim();
+  if (!trimmedQuery) return emptyConversationSearchResponse('');
 
-  const parsed = parseConversationSearchQuery(query);
+  const parsed = parseConversationSearchQuery(trimmedQuery);
   const matches = parsed.explicit
     ? (text: string) => !!matchExplicitConversationSearchText(text, parsed)
-    : (text: string) => text.toLowerCase().includes(query);
+    : compileOrdinaryConversationSearch(trimmedQuery);
   const hits: ConversationSearchResultItem[] = [];
   const status = conversationSearchStatusScope(request);
   sessions.forEach((session, index) => {
@@ -312,6 +317,16 @@ export function searchCachedDeviceSessions(
     },
     request,
   );
+}
+
+function compileOrdinaryConversationSearch(query: string): (text: string) => boolean {
+  const foldedQuery = foldConversationSearchCase(query);
+  const normalizedQuery = foldedQuery.normalize('NFC');
+  return (text) => {
+    const foldedText = foldConversationSearchCase(text);
+    return foldedText.includes(foldedQuery)
+      || foldedText.normalize('NFC').includes(normalizedQuery);
+  };
 }
 
 function sessionToSearchSummary(

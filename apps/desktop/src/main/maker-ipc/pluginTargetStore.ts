@@ -50,10 +50,11 @@ export function createPluginTargetStore(db: DbClient, assertCurrent: () => void)
       assertCurrent();
       return { ...JSON.parse(row!.payload), id: row!.id, pluginId, requestKey };
     },
-    accept: async (id, delivery) => {
+    accept: async (id, delivery, worktreeBaseStaleReason) => {
       assertCurrent();
+      const accepted = JSON.stringify({ status: 'accepted', delivery, worktreeBaseStaleReason });
       await db.drizzle.update(table).set({
-        payload: sql`json_set(${table.payload}, '$.status', 'accepted', '$.delivery', ${delivery})`,
+        payload: sql`json_patch(${table.payload}, ${accepted})`,
         revision: sql`${table.revision} + 1`,
       }).where(and(eq(table.id, id), eq(table.operation, 'target'), sql`json_extract(${table.payload}, '$.status') != 'cancelled'`));
       assertCurrent();

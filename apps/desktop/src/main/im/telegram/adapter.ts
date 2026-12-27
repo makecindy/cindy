@@ -2,9 +2,10 @@ import { captureImContext } from '../../../shared/imMessageSource';
 
 import fs from 'node:fs';
 import type { TelegramIM } from '@cindy/im';
-import { decodeTelegramLaneUserId, decodeTelegramMessageId } from '@cindy/im';
+import { decodeTelegramLaneUserId, decodeTelegramMessageId, encodeTelegramLaneUserId } from '@cindy/im';
 
 import type { ImChannelAdapter, ImOrchestratorConfig } from '../shared/types';
+import { companionConnectionRouteKeyPrefix, parseLaneRouteKey } from '../shared/imBotBindingRoute';
 import { ownerScopedUserDataPath as ownerScopedImUserDataPath } from '../../appSessionState.js';
 import {
   buildTelegramGroupContextPrefix,
@@ -72,9 +73,9 @@ export function buildTelegramAdapter(
   const connectedBotContext = (botId: string) => {
     const companion = typeof options.companionBotId === 'function' ? options.companionBotId() : options.companionBotId;
     const status = telegramIm.getStatus?.();
-    return botId && companion === botId && status?.kind === 'connected' ? status.appId : null;
+    return botId && companion === botId && status?.kind === 'connected' && telegramIm.getOwnerUserId()
+      ? status.appId : null;
   };
-  const ownerGroupTurnPolicies = new WeakSet<object>();
   return {
     channel: 'telegram',
     getBotDisplayName: () => telegramIm.botName,
@@ -109,6 +110,19 @@ export function buildTelegramAdapter(
       const appId = owner ? connectedBotContext(botId) : null;
       return appId && direct?.companionId === botId && direct.botContextId === appId &&
         direct.userId === owner ? direct.userId : undefined;
+    },
+    connectedChatForLane(botId, routeKey) {
+      const appId = connectedBotContext(botId);
+      if (!appId) return undefined;
+      const prefix = companionConnectionRouteKeyPrefix('telegram', appId);
+      const lane = parseLaneRouteKey(prefix, routeKey);
+      if (!lane || lane.kind === 'guest-dm') return undefined;
+      if (!/^-?\d+$/.test(lane.chatId) || (lane.threadId !== null && !/^\d+$/.test(lane.threadId))) return undefined;
+      const canonicalRouteKey = lane.threadId === null
+        ? `${prefix}g:${lane.chatId}`
+        : `${prefix}g:${lane.chatId}:t:${lane.threadId}`;
+      if (routeKey !== canonicalRouteKey) return undefined;
+      return encodeTelegramLaneUserId(lane.chatId, lane.threadId);
     },
     companionLane: (userId) => {
       const lane = decodeTelegramLaneUserId(userId);
@@ -159,17 +173,11 @@ export function buildTelegramAdapter(
     },
     turnPermissionPolicyFor: (event) => {
       if (!event.speaker) return undefined;
-      if (isCompanion()) {
-        return event.speaker.isOwner
-          ? undefined
-          : createTelegramGuestTurnPermissionPolicy(event.messageId, false);
-      }
-      const policy = createTelegramGuestTurnPermissionPolicy(event.messageId, event.speaker.isOwner);
-      if (event.speaker.isOwner) ownerGroupTurnPolicies.add(policy);
-      return policy;
+      if (event.speaker.isOwner === true) return undefined;
+      return createTelegramGuestTurnPermissionPolicy(event.messageId, event.speaker.isOwner);
     },
-    turnPolicyOptionalForMode: (mode, policy) =>
-      mode === 'bypassPermissions' && (isCompanion() || ownerGroupTurnPolicies.has(policy)),
+    turnPolicyOptionalForMode: (mode) =>
+      mode === 'bypassPermissions' && isCompanion(),
     groupHistoryAccessFor: (event): GroupHistoryAccessScope | undefined => {
       const lane = decodeTelegramLaneUserId(event.senderId);
       if (

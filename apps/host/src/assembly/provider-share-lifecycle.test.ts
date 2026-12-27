@@ -139,7 +139,11 @@ test('share lifecycle has no production importer, contract or implicit writer', 
   const users = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') &&
     /provider-share-lifecycle|createHostShareLifecycle/.test(fs.readFileSync(path.join(root, file), 'utf8')));
-  assert.deepEqual(users.sort(), [path.join('assembly', 'provider-share-command.ts'), path.join('assembly', 'provider-share-lifecycle.ts')]);
+  assert.deepEqual(users.sort(), [
+    path.join('assembly', 'provider-share-command.ts'),
+    path.join('assembly', 'provider-share-guest-joint.ts'),
+    path.join('assembly', 'provider-share-lifecycle.ts'),
+  ]);
   assert.equal(findHostIpcEntry('provider-share:command'), undefined);
   await f.service.refresh();
   assert.equal(f.boundaries.size + f.membership.size + f.calls.length + f.state.writes, 0);
@@ -337,7 +341,9 @@ test('a failed purge survives a restart, including saved relay scopes, and block
   const key = (value: string) => createHash('sha256').update(value).digest('hex').slice(0, 16);
   const home = path.join(f.directory, 'guest-homes', key(peer + '\0relay:via'));
   const sibling = path.join(f.directory, 'guest-homes', key(absent));
-  for (const dir of [home, sibling]) fs.mkdirSync(dir, { recursive: true });
+  const layouts = path.join(f.directory, 'workspace-layouts', key(peer + '\0relay:via'));
+  const siblingLayouts = path.join(f.directory, 'workspace-layouts', key(absent));
+  for (const dir of [home, sibling, layouts, siblingLayouts]) fs.mkdirSync(dir, { recursive: true });
   const purge = f.effects.purgeControllers;
   f.effects.purgeControllers = async (match, strict, check) => {
     await purge(match, strict, check);
@@ -361,6 +367,8 @@ test('a failed purge survives a restart, including saved relay scopes, and block
     restart.captureGuest(peer).assertCurrent();
     assert.equal(fs.existsSync(home), false);
     assert.equal(fs.existsSync(sibling), true);
+    assert.equal(fs.existsSync(layouts), false);
+    assert.equal(fs.existsSync(siblingLayouts), true);
     assert.equal(f.ledger().memberGenerationReady(f.identity, rejoined), true);
     assert.equal(f.ledger().memberGenerationReady(f.identity, joined), false);
   } finally { await restart.stop(); }

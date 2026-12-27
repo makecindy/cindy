@@ -17,7 +17,7 @@
 - 官方 CN 媒体服务签发私有 PUT 地址。客户端将用户选定的内容临时复制到应用私有缓存，计算 SHA-256，用文件流上传，再通过现有 Device Link 附件引用发送。账号凭据仅用于向 Cindy 申请上传地址。上传退出时清理临时文件，应用启动时清除上次意外退出留下的暂存文件。
 - 每条输入最多 20 个附件。当前任务内，同一文件名和内容摘要复用已上传引用。上传应答丢失时，在签名有效期内重新选择同一文件会复用对象地址；过期后重新申请。草稿只持久化附件元数据与私有引用。已提交输入通过原客户端消息 ID 核对 Host 回执。Host 明确返回尚未收到时，可重试原输入；已移除的附件从原发送记录恢复，保留随后编辑的草稿。
 - 系统分享先显示待接收内容。确认任务后才读取获准访问的外部文件、准备附件和合并文字。语音使用系统麦克风和本机中文离线识别，录音缓冲只在内存中。转写结果进入草稿，由用户点发送。
-- 通知开关包含 Push Kit token 获取、更新、绑定和退出解绑。仅在现有设备通知注册接口同时确认注册成功和可投递后显示已开启。操作系统拒绝授权或签名无效时，界面显示原因。拒绝通知仍可通过前台任务页同步结果。
+- 在「设置 → 通知」打开「任务和聊天通知」。两路都确认已注册且配置可用时显示全部开启。仅一路可用时标明是哪一路，签名无效或首次启用时两路都不可用，开关不会显示已开启。拒绝系统通知后仍可在前台同步任务。
 
 ## 验证方式
 
@@ -28,8 +28,20 @@
 | 模拟器与真实服务 | API 26，系统报告 OpenHarmony-7.0.0.105。测试使用本地 MacBook 上唯一匹配的验收任务，共验证三次真实附件发送，第二次在系统通知关闭时完成，第三次为空正文的单附件输入。测试会话保留。 |
 | 包标识 | 开发包 `com.xd.cindy.harmony.dev`，版本 `0.1.0`，本次模拟器 HAP SHA-256 为 `e38557a1a84b2b00dfaf1516560ace7eb54f7b90bd7e638399da2ade00d5ea8b`。该包为模拟器未签名产物。 |
 
+## 国内版任务和聊天通知
+
+2026-12-22，接入两套注册接口。仅在用户开启后获取 Push Kit token，并在登录恢复、token 轮换和预览设置变化时刷新。使用同一份 `platform=harmonyos`、`provider=huawei`、`appVariant=cn`、`token` 和 `preview` 分别请求 `PUT /api/device-link/push-token` 和 `PUT /v1/push-token`，各自检查 `registered` 与 `deliveryConfigured`。账号和设备从登录凭据确定。关闭通知或退出时分别 DELETE，任务确认 `deleted=true`，聊天确认 `registered=false`，并尝试让旧 Push Kit token 失效。若不能确认解绑且无法使 token 失效，界面提示重试。
+
+[点击通知](https://developer.huawei.com/consumer/cn/doc/harmonyos-references/push-scenariozed-api-request-param/)时，冷启动与运行中的应用都从 Want 读取参数。任务使用 `accountId`、`deepLink` 核对当前账号与电脑权限。聊天使用 `chatActorId`、`deepLink` 核对 Chat 当前身份和可见会话。伙伴私聊只打开已加入的会话，话题先校验根消息。若目标消息在当前页可见范围内可定位到消息，超出时进入对应会话或话题，保留手动加载历史。点击本身不提交已读或审批，消息进入可视区域后才按会话或话题提交已读。
+
+以下三张图均在 HarmonyOS 7.0 API 26 手机模拟器使用独立测试包拍摄，复用设置页并传入虚构账号及模拟回执。没有连接真实推送服务。
+
+| 两路开启 | 仅任务可用 | 签名校验失败 |
+| --- | --- | --- |
+| ![两路开启](ui-evidence/push/enabled.jpg) | ![仅任务可用](ui-evidence/push/partial.jpg) | ![签名校验失败](ui-evidence/push/unavailable.jpg) |
+
 ## 云推送与真机待验
 
-1. **应用身份。** 当前开发包实际调用 Push Kit 返回 `1000900010`（应用身份不合法）。需要匹配的华为应用标识、Push Kit 权益、发行或联调签名，以及可安装该包的鸿蒙真机。[华为 Push Kit token 指南](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-guides/push-get-token/)
-2. **服务端投递。** 模拟器在获取 token 时停止，本轮未取得华为注册或投递回执。客户端使用 `PUT /api/device-link/push-token`，候选组合为 `platform=harmonyos`、`provider=huawei`、`appVariant=cn`，由服务端维护方共同确定。服务端须支持注册、轮换、解绑和真实华为投递，并在通知点击参数中带与注册一致的 `accountId` 和现有任务 `deepLink`。还需回归已发布的 APNs/FCM 通路。
+1. **应用身份。** 早期开发包实际调用 Push Kit 返回 `1000900010`（应用身份不合法）。需要匹配的华为应用标识、Push Kit 权益、发行或联调签名，以及可安装该包的鸿蒙真机。[华为 Push Kit token 指南](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-guides/push-get-token/)
+2. **服务端投递。** 需配套服务启用国内华为通道，分别取得任务和聊天的注册及投递回执，核对预览关闭、令牌轮换、退出解绑、群聊免打扰及已读后的行为。回归已发布的 APNs 和 FCM 通路。
 3. **最终验收。** 用真实 Host 完成一次任务，关联同一条终态的服务端投递回执、签名真机锁屏收件和点击后打开的任务。再复测进程被系统回收、换账号、撤权，以及真人录音、打断和实际切网。另在模拟器锁屏期间试发过本地测试通知，未观察到可确认的锁屏卡片。通知中心点击通过的记录仅覆盖返回任务。完成真机投递验收后再核准 M3 的通知发行范围。

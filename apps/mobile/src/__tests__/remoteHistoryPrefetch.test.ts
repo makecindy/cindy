@@ -4,7 +4,8 @@ import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import type { DeviceLinkInvokeOptions } from '@/device-link/DeviceLinkContext';
 import { createMobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { clearHistoryDisk, fitsHistoryDisk, historyDiskAuthority, readHistoryDisk, writeHistoryDisk } from '@/session/remoteHistoryDiskCache';
-import { historyPrefetchInvoke, prefetchRemoteHistories } from '@/session/remoteHistoryPrefetch';
+import { historyPrefetchInvoke, prefetchRemoteHistories, clearRemoteHistoryPrefetchDeviceCapability, clearRemoteHistoryPrefetchNegativeCache } from '@/session/remoteHistoryPrefetch';
+import { setMobileDebugSink } from '@/debug/mobileDebugLog';
 import { clearRemoteHistoryViews, findRemoteHistoryView, getRemoteHistoryView, mountRemoteHistoryView } from '@/session/remoteHistoryViews';
 import { rememberRecentTask } from '@/session/recentTasks';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
@@ -416,5 +417,198 @@ describe('history read ahead after a list refresh', () => {
     const reader = { readHistoryView: vi.fn(async (_sessionId: string) => page([row('a1', 9)])) };
     await prefetchRemoteHistories(DEVICE, reader, () => true);
     expect(reader.readHistoryView.mock.calls.map(([sessionId]) => sessionId)).toEqual(['ordinary']);
+  });
+
+  it('isolates a scan-budget session failure from healthy siblings and suppresses repeated reads within cooldown', async () => {
+    setMobileAuthOwner('user-1');
+    remoteSessionStore.setDeviceSessions(DEVICE, 'Mac', [
+      session('huge', '2026-10-11T00:00:10.000Z'),
+      session('healthy', '2026-10-11T00:00:09.000Z'),
+    ]);
+    const reader = {
+      readHistoryView: vi.fn(async (sessionId: string) => {
+        if (sessionId === 'huge') {
+          throw new Error('[UNSUPPORTED_CAPABILITY] History view scan budget exceeded');
+        }
+        return page([row('h1', 9, 'healthy mobile reply')]);
+      }),
+    };
+    await prefetchRemoteHistories(DEVICE, reader, () => true);
+    expect(reader.readHistoryView.mock.calls.map(([sessionId]) => sessionId)).toEqual(['huge', 'healthy']);
+    expect((await readHistoryDisk(historyDiskAuthority(DEVICE, 'healthy')))?.items).toHaveLength(1);
+    await prefetchRemoteHistories(DEVICE, reader, () => true);
+    await prefetchRemoteHistories(DEVICE, reader, () => true);
+    expect(reader.readHistoryView.mock.calls.filter(([sessionId]) => sessionId === 'huge')).toHaveLength(1);
+  });
+
+  it('handles mid-gap terminal and structured device-unsupported errors through negative cache and controlled warn logs', async () => {
+    setMobileAuthOwner('user-1');
+    const warnings: Array<{ level: string; scope: string; args: unknown[] }> = [];
+    setMobileDebugSink((level, scope, args) => {
+      if (level === 'warn') warnings.push({ level, scope, args });
+    });
+    try {
+      const rows: RemoteMessage[] = Array.from({ length: 6 }, (_, index) => ({
+        ...row(String(index + 1), index + 1),
+        role: 'user',
+      }));
+      await writeHistoryDisk(historyDiskAuthority(DEVICE, 'gap-missing'), snapshotOf(rows.slice(0, 2)));
+      remoteSessionStore.setDeviceSessions(DEVICE, 'Mac', [
+        session('gap-missing', rows[5].createdAt),
+        session('sibling-ok', '2026-10-11T00:00:05.000Z'),
+      ]);
+      const reader = {
+        readHistoryView: vi.fn(async (sessionId: string, before?: string) => {
+          if (sessionId === 'gap-missing') {
+            if (!before) return { ...page(rows.slice(4)), hasMore: true, nextCursor: '5' };
+            throw new Error('[NOT_FOUND] History is unavailable');
+          }
+          return page([row('ok-1', 5, 'sibling reply')]);
+        }),
+      };
+      await prefetchRemoteHistories(DEVICE, reader, () => true);
+      expect(reader.readHistoryView.mock.calls.map(([id]) => id)).toEqual(['gap-missing', 'gap-missing', 'sibling-ok']);
+      expect((await readHistoryDisk(historyDiskAuthority(DEVICE, 'sibling-ok')))?.items).toHaveLength(1);
+      expect(warnings).toHaveLength(1);
+
+      await prefetchRemoteHistories(DEVICE, reader, () => true);
+      expect(reader.readHistoryView.mock.calls.filter(([id]) => id === 'gap-missing')).toHaveLength(2);
+
+      const unsupportedDevice = 'legacy-host';
+      await writeHistoryDisk(historyDiskAuthority(unsupportedDevice, 'gap-legacy'), snapshotOf(rows.slice(0, 2)));
+      remoteSessionStore.setDeviceSessions(unsupportedDevice, 'Old Mac', [
+        session('gap-legacy', rows[5].createdAt),
+        session('other-legacy', '2026-10-11T00:00:05.000Z'),
+      ]);
+      const structuredChannelErr = Object.assign(
+        new Error("channel 'local-db:messages:view' not allowed remotely"),
+        { code: 'CHANNEL_NOT_ALLOWED' },
+      );
+      const legacyReader = {
+        readHistoryView: vi.fn(async (_sessionId: string, before?: string) => {
+          if (!before) return { ...page(rows.slice(4)), hasMore: true, nextCursor: '5' };
+          throw structuredChannelErr;
+        }),
+      };
+      await prefetchRemoteHistories(unsupportedDevice, legacyReader, () => true);
+      expect(legacyReader.readHistoryView.mock.calls.map(([id]) => id)).toEqual(['gap-legacy', 'gap-legacy']);
+      await prefetchRemoteHistories(unsupportedDevice, legacyReader, () => true);
+      expect(legacyReader.readHistoryView).toHaveBeenCalledTimes(2);
+
+      clearRemoteHistoryPrefetchDeviceCapability(unsupportedDevice);
+      await prefetchRemoteHistories(unsupportedDevice, legacyReader, () => true);
+      expect(legacyReader.readHistoryView).toHaveBeenCalledTimes(4);
+      expect(reader.readHistoryView.mock.calls.filter(([id]) => id === 'gap-missing')).toHaveLength(2);
+    } finally {
+      setMobileDebugSink(undefined);
+      clearRemoteHistoryPrefetchNegativeCache();
+    }
+  });
+
+  it('keeps reading healthy siblings when one session fails a non-terminal gap fill', async () => {
+    setMobileAuthOwner('user-1');
+    try {
+      const rows: RemoteMessage[] = Array.from({ length: 6 }, (_, index) => ({
+        ...row(String(index + 1), index + 1),
+        role: 'user',
+      }));
+      await writeHistoryDisk(historyDiskAuthority(DEVICE, 'gap-flaky'), snapshotOf(rows.slice(0, 2)));
+      remoteSessionStore.setDeviceSessions(DEVICE, 'Mac', [
+        session('gap-flaky', rows[5].createdAt),
+        session('sibling-after-gap', '2026-10-11T00:00:05.000Z'),
+      ]);
+      const reader = {
+        readHistoryView: vi.fn(async (sessionId: string, before?: string) => {
+          if (sessionId === 'gap-flaky') {
+            if (!before) return { ...page(rows.slice(4)), hasMore: true, nextCursor: '5' };
+            throw new Error('[INVOKE_TIMEOUT] gap page timeout');
+          }
+          return page([row('ok-1', 5, 'sibling reply')]);
+        }),
+      };
+      await prefetchRemoteHistories(DEVICE, reader, () => true);
+      expect(reader.readHistoryView.mock.calls.map(([id]) => id)).toEqual(['gap-flaky', 'gap-flaky', 'sibling-after-gap']);
+      expect((await readHistoryDisk(historyDiskAuthority(DEVICE, 'sibling-after-gap')))?.items).toHaveLength(1);
+    } finally {
+      clearRemoteHistoryPrefetchNegativeCache();
+    }
+  });
+
+  it('does not let a stale foreground read from a previous auth owner clear the active owner negative cache', async () => {
+    setMobileAuthOwner('user-1');
+    const pendingOldOwner = Promise.withResolvers<HistoryViewPage<RemoteMessage>>();
+    const staleSource = {
+      readHistoryView: vi.fn(() => pendingOldOwner.promise),
+      readWorkDetails: vi.fn(async () => ({ version: 1 as const, messages: [], hasMore: false, nextCursor: null })),
+      setHistoryExpanded: vi.fn(async () => undefined),
+    };
+    const oldEntry = getRemoteHistoryView(DEVICE, 'shared-id', staleSource);
+    const releaseOld = mountRemoteHistoryView(oldEntry, staleSource, true);
+    const oldRefresh = oldEntry.view.refresh();
+    releaseOld();
+
+    setMobileAuthOwner('user-2');
+    clearRemoteHistoryViews();
+    remoteSessionStore.setDeviceSessions(DEVICE, 'Mac', [
+      session('shared-id', '2026-10-11T00:00:10.000Z'),
+    ]);
+    const failingReader = {
+      readHistoryView: vi.fn(async () => {
+        throw new Error('[UNSUPPORTED_CAPABILITY] History view scan budget exceeded');
+      }),
+    };
+    await prefetchRemoteHistories(DEVICE, failingReader, () => true);
+    expect(failingReader.readHistoryView).toHaveBeenCalledTimes(1);
+
+    pendingOldOwner.resolve(page([row('stale', 1)]));
+    await oldRefresh;
+
+    await prefetchRemoteHistories(DEVICE, failingReader, () => true);
+    expect(failingReader.readHistoryView).toHaveBeenCalledTimes(1);
+    clearRemoteHistoryPrefetchNegativeCache();
+  });
+
+  it('suppresses consecutive identical transient abort warnings until error code changes or prefetch recovers', async () => {
+    setMobileAuthOwner('user-1');
+    const warnings: Array<{ message: unknown; details: unknown }> = [];
+    setMobileDebugSink((level, _scope, args) => {
+      if (level === 'warn' && args[0] === 'history prefetch aborted') {
+        warnings.push({ message: args[0], details: args[1] });
+      }
+    });
+    try {
+      remoteSessionStore.setDeviceSessions(DEVICE, 'Mac', [
+        session('s-transient', '2026-10-11T00:00:10.000Z'),
+      ]);
+      let mode: 'timeout' | 'offline' | 'ok' = 'timeout';
+      const reader = {
+        readHistoryView: vi.fn(async () => {
+          if (mode === 'timeout') throw new Error('[INVOKE_TIMEOUT] timed out');
+          if (mode === 'offline') throw new Error('[PEER_OFFLINE] offline');
+          return page([row('ok-1', 10, 'ok')]);
+        }),
+      };
+      await prefetchRemoteHistories(DEVICE, reader, () => true);
+      await prefetchRemoteHistories(DEVICE, reader, () => true);
+      await prefetchRemoteHistories(DEVICE, reader, () => true);
+      expect(warnings).toHaveLength(1);
+
+      mode = 'offline';
+      await prefetchRemoteHistories(DEVICE, reader, () => true);
+      await prefetchRemoteHistories(DEVICE, reader, () => true);
+      expect(warnings).toHaveLength(2);
+
+      mode = 'ok';
+      await prefetchRemoteHistories(DEVICE, reader, () => true);
+      remoteSessionStore.setDeviceSessions(DEVICE, 'Mac', [
+        session('s-transient', '2026-10-11T00:00:20.000Z'),
+      ]);
+      mode = 'timeout';
+      await prefetchRemoteHistories(DEVICE, reader, () => true);
+      expect(warnings).toHaveLength(3);
+    } finally {
+      setMobileDebugSink(undefined);
+      clearRemoteHistoryPrefetchNegativeCache();
+    }
   });
 });

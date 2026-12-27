@@ -70,6 +70,42 @@ it('detached sidebar forwards the session and accepts a match before the start r
   expect(view.result.current.totalMatches).toBe(1);
 });
 
+it('keeps only the matching embedded startup error and allows the next search to finish', async () => {
+  vi.useFakeTimers();
+  type Listener = Parameters<typeof window.electronAPI.search.onEvent>[0];
+  let deliver!: Listener;
+  const cancel = vi.fn();
+  const start = vi.fn()
+    .mockImplementationOnce(async () => {
+      deliver({ type: 'error', searchId: 'first', message: 'Cannot enter project' });
+      deliver({ type: 'error', searchId: 'unrelated', message: 'Other failure' });
+      return { ok: true, searchId: 'first' };
+    })
+    .mockImplementationOnce(async () => {
+      deliver({ type: 'error', searchId: 'first', message: 'Stale failure' });
+      return { ok: true, searchId: 'second' };
+    });
+  vi.stubGlobal('electronAPI', { hostClientMode: false, search: {
+    start, cancel, onEvent: (fn: Listener) => { deliver = fn; return () => {}; },
+  } });
+  const view = renderHook((query: string) => useProjectSearch({
+    workdir: '/project', query, caseSensitive: false, maxMatches: 10,
+  }), { initialProps: 'first query' });
+  await act(() => vi.advanceTimersByTimeAsync(250));
+  expect(view.result.current.status).toBe('error');
+  expect(view.result.current.errorMessage).toBe('Cannot enter project');
+  act(() => deliver({ type: 'end', searchId: 'first', totalFiles: 0, totalMatches: 0, truncated: false }));
+  expect(view.result.current.status).toBe('error');
+
+  view.rerender('second query');
+  await act(() => vi.advanceTimersByTimeAsync(250));
+  expect(cancel).not.toHaveBeenCalled();
+  expect(view.result.current.status).toBe('searching');
+  expect(view.result.current.errorMessage).toBeNull();
+  act(() => deliver({ type: 'end', searchId: 'second', totalFiles: 0, totalMatches: 0, truncated: false }));
+  expect(view.result.current.status).toBe('done');
+});
+
 it('an error terminal ends the search and preserves the reason after a late start reply', async () => {
   vi.useFakeTimers();
   type Listener = Parameters<typeof window.electronAPI.search.onEvent>[0];

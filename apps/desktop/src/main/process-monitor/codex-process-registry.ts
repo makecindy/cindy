@@ -1,10 +1,17 @@
-import { ChildProcess, execFileSync } from 'node:child_process';
+import { rememberClaudeProcess } from './windows-claude-ownership.js';
+import { ChildProcess, execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import path from 'node:path';
 import { readFileSync, readlinkSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 
+const execFileAsync = promisify(execFile);
+
 import type { AgentProcessRole } from '../../shared/processMonitor.js';
-import { readWin32ProcessIdentityNative } from '../utils/win32NativeProbe.js';
+import {
+  normalizeWin32ExecutablePath,
+  readWin32ProcessIdentityNative,
+} from '../utils/win32NativeProbe.js';
 import type { MonitoredAgentKind } from './agent-scan.js';
 
 export interface RegisteredProcessIdentity {
@@ -18,13 +25,7 @@ export function normalizeProcessExecutable(
   platform: NodeJS.Platform = process.platform,
 ): string {
   if (platform !== 'win32') return executable;
-  let normalized = executable;
-  if (normalized.toLowerCase().startsWith('\\\\?\\unc\\')) {
-    normalized = `\\${normalized.slice(7)}`;
-  } else if (normalized.startsWith('\\\\?\\')) {
-    normalized = normalized.slice(4);
-  }
-  return path.win32.normalize(normalized).toLowerCase();
+  return normalizeWin32ExecutablePath(executable);
 }
 
 function digestCommand(value: string): string {
@@ -102,6 +103,36 @@ export function readRegisteredProcessIdentity(
   } catch { return null; }
 }
 
+export async function readRegisteredProcessIdentityAsync(
+  pid: number,
+  options: { allowSlowWindowsFallback?: boolean } = {},
+): Promise<RegisteredProcessIdentity | null> {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  try {
+    if (process.platform === 'win32') {
+      const native = readWin32ProcessIdentityNative(pid);
+      if (native.status === 'ok') {
+        return {
+          start: native.creationTimeTicks,
+          executable: normalizeProcessExecutable(native.executablePath, 'win32'),
+          commandHash: digestCommand(native.commandLine),
+        };
+      }
+      if (native.status === 'missing' || options.allowSlowWindowsFallback === false) return null;
+      const { program, args } = windowsIdentityPowerShellCommand(pid);
+      const { stdout } = await execFileAsync(program, args, {
+        encoding: 'utf8',
+        timeout: 5000,
+        windowsHide: true,
+      });
+      return parseWindowsPowerShellIdentity(stdout);
+    }
+    return readRegisteredProcessIdentity(pid, options);
+  } catch {
+    return null;
+  }
+}
+
 interface Registration {
   kind: MonitoredAgentKind;
   role: AgentProcessRole;
@@ -160,7 +191,11 @@ export function registerAgentProcess(
   label?: string | null,
 ): () => void {
   const identity = Symbol(`${kind}-process-${pid}`);
-  const osIdentity = role === 'task-host' ? readInitialTaskHostIdentity(pid) : null;
+  const windowsService = process.platform === 'win32' && kind === 'codex' && role === 'control-plane-service';
+  const osIdentity = role === 'task-host' || windowsService ? readInitialTaskHostIdentity(pid) : null;
+  const forgetClaude = process.platform === 'win32' && kind === 'claude' && osIdentity
+    ? rememberClaudeProcess(pid, osIdentity)
+    : undefined;
   registrations.set(pid, {
     kind,
     role,
@@ -175,6 +210,7 @@ export function registerAgentProcess(
   return () => {
     if (disposed) return;
     disposed = true;
+    forgetClaude?.();
     if (registrations.get(pid)?.identity === identity) registrations.delete(pid);
   };
 }
@@ -194,6 +230,31 @@ export function resolveAgentProcessRegistration(pid: number): AgentProcessRegist
     instanceId: registration.instanceId,
     ...(registration.osIdentity ? { osIdentity: { ...registration.osIdentity } } : {}),
   };
+}
+
+export interface RegisteredLocalAgentProcess {
+  pid: number;
+  kind: 'claude' | 'codex';
+  executablePath?: string;
+}
+
+export function listRegisteredLocalAgentProcesses(): RegisteredLocalAgentProcess[] {
+  const rows: RegisteredLocalAgentProcess[] = [];
+  for (const [pid, registration] of registrations) {
+    if (registration.kind !== 'claude' && registration.kind !== 'codex') continue;
+    if (
+      registration.codexChild &&
+      (registration.codexChild.exitCode !== null || registration.codexChild.signalCode !== null)
+    ) {
+      continue;
+    }
+    rows.push({
+      pid,
+      kind: registration.kind,
+      ...(registration.osIdentity?.executable ? { executablePath: registration.osIdentity.executable } : {}),
+    });
+  }
+  return rows;
 }
 
 export function listCodexProcessPids(): number[] {

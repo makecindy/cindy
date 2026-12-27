@@ -612,9 +612,16 @@ function readStoredTeamCollab(): CollabDraft | undefined {
   try {
     const raw = window.localStorage.getItem(ownerStorageKey(TEAM_STORAGE_KEY));
     if (raw === null) return undefined;
-    const record = JSON.parse(raw) as { team?: unknown; enabled?: unknown } | null;
+    const record = JSON.parse(raw) as { team?: unknown; enabled?: unknown; modelOverrideIds?: unknown } | null;
     const team = readNewTaskTeamDraft(record?.team);
-    return team ? { enabled: record?.enabled === true, worker: 'codex', team } : undefined;
+    if (!team) return undefined;
+    if (Array.isArray(record?.modelOverrideIds)) {
+      const overrides = new Set(record.modelOverrideIds);
+      for (const { id, values } of team.draft.members) {
+        if (overrides.has(id)) values.modelSettingsEdited = true;
+      }
+    }
+    return { enabled: record?.enabled === true, worker: 'codex', team };
   } catch {
     return undefined;
   }
@@ -918,7 +925,11 @@ function scheduleWrite(
       const members = team.draft.members.map(({ values: { modelSettingsEdited: _edited, pendingModelMemoryEdits: _pending, ...values }, ...member }) => ({
         ...member, values,
       }));
-      window.localStorage.setItem(teamKey, JSON.stringify({ enabled, team: { ...team, draft: { ...team.draft, members } } }));
+      const modelOverrideIds = team.draft.members.filter(member => member.values.modelSettingsEdited).map(member => member.id);
+      window.localStorage.setItem(teamKey, JSON.stringify({
+        enabled, modelOverrideIds: modelOverrideIds.length ? modelOverrideIds : undefined,
+        team: { ...team, draft: { ...team.draft, members } },
+      }));
     }
     preferenceSyncFallback = null;
   } catch {
@@ -1079,13 +1090,41 @@ export function setProjectWorktreePreference(repoOrCwd: string, enabled: boolean
     setWorktreePreference(enabled, mode);
     return;
   }
-  const flag = enabled === true;
-  const stored = typeof window !== 'undefined' ? readStoredDraftRecord() : undefined;
-  const storedMap = stored ? sanitizeWorktreeEnabledByProject(stored.worktreeEnabledByProject) : {};
-  const mergedMap: Record<string, boolean> = {
-    ...(stored ? storedMap : (currentDraft.worktreeEnabledByProject ?? {})),
-    [key]: flag,
+  writeProjectWorktreePreference(key, enabled === true, mode);
+}
+
+export function resetProjectWorktreePreference(repoOrCwd: string): void {
+  const key = normalizeWorktreeProjectKey(repoOrCwd);
+  if (key) writeProjectWorktreePreference(key, null);
+}
+
+export function resolveLocalWorktreeDefaults(
+  draft: NewMakerDraft,
+  workingDir: string | null | undefined,
+  baseRepo: string | null,
+) {
+  const key = normalizeWorktreeProjectKey(workingDir);
+  if (!key || key !== normalizeWorktreeProjectKey(baseRepo)) return undefined;
+  const hasAmbiguousKey = [workingDir, baseRepo].some(path => {
+    const directory = normalizeWorkingDirForStorage(path);
+    return directory !== null && (directory !== directory.trim() || directory.includes('\\'));
+  });
+  if (hasAmbiguousKey) return undefined;
+  return {
+    mode: resolveProjectWorktreeMode(draft),
+    overridden: Object.hasOwn(draft.worktreeEnabledByProject ?? {}, key),
+    onChange: (mode: WorktreeMode) => setWorktreePreference(mode !== 'main', mode),
+    onReset: () => resetProjectWorktreePreference(key),
   };
+}
+
+function writeProjectWorktreePreference(key: string, enabled: boolean | null, mode?: WorktreeMode): void {
+  const stored = typeof window !== 'undefined' ? readStoredDraftRecord() : undefined;
+  const mergedMap = stored
+    ? sanitizeWorktreeEnabledByProject(stored.worktreeEnabledByProject)
+    : { ...currentDraft.worktreeEnabledByProject };
+  if (enabled === null) delete mergedMap[key];
+  else mergedMap[key] = enabled;
   const previousModes = sanitizeWorktreeEnabledByProject(stored ? stored.worktreeOnDemandByProject : currentDraft.worktreeOnDemandByProject);
   const keys = Object.keys(mergedMap);
   if (keys.length > MAX_PROJECT_WORKTREE_PREFS) {
@@ -1105,8 +1144,9 @@ export function setProjectWorktreePreference(repoOrCwd: string, enabled: boolean
       preferenceSyncFallback = 'worktree-only';
     }
   }
+  const latest = extractStoredWorktreePreference(stored);
   currentDraft = {
-    ...currentDraft,
+    ...(latest ? mergeStoredWorktreePreference(currentDraft, latest) : currentDraft),
     worktreeEnabledByProject: mergedMap,
     worktreeOnDemandByProject,
   };
@@ -1464,6 +1504,7 @@ export function readLocalBuiltinFallbackRoute(draft: NewMakerDraft): ModelRoute 
 }
 
 export function readAppDefaultModelRoute(draft: NewMakerDraft): BotModelRoute | null {
+  const localModelGroup = draft.modelGroup?.type === 'route' && !draft.modelGroup.deviceId ? draft.modelGroup.id : undefined;
   if (draft.pluginEngine) {
     return {
       harness: 'acp',
@@ -1472,9 +1513,9 @@ export function readAppDefaultModelRoute(draft: NewMakerDraft): BotModelRoute | 
       effort: draft.pluginEngine.effort ?? '',
       fastMode: false,
       ...(draft.pluginEngine.deviceId ? { agentDeviceId: draft.pluginEngine.deviceId } : {}),
+      ...(localModelGroup ? { modelGroup: localModelGroup } : {}),
     };
   }
-  const localModelGroup = draft.modelGroup?.type === 'route' && !draft.modelGroup.deviceId ? draft.modelGroup.id : undefined;
   if (draft.remoteModelChoice) {
     const choice = draft.remoteModelChoice;
     return {
@@ -1607,9 +1648,9 @@ export function applyAppDefaultModelSelection(selection: AppDefaultModelSelectio
       ...(base.vendor === 'orca' ? { vendor: 'cc' as const } : {}),
       localBuiltinVendor: preservedLocalVendor,
       pluginEngine,
-      pluginEngineSourcePinned: true,
+      pluginEngineSourcePinned: !nextModelGroup,
       pluginModel: null,
-      modelGroup: null,
+      modelGroup: nextModelGroup,
       remoteModelChoice: undefined,
       agentDeviceId: null,
       agentDeviceName: null,
@@ -1866,6 +1907,17 @@ export function applyRemoteDraftPluginEnginePreference(
   return true;
 }
 
+function localTaskTargetPatch(draft: NewMakerDraft): Partial<NewMakerDraft> {
+  if (!draft.deviceLinkDeviceId && !draft.remoteHostId) return {};
+  return {
+    deviceLinkDeviceId: null,
+    deviceLinkDeviceName: null,
+    remoteHostId: null,
+    workingDir: null,
+    explicitNoProject: false,
+  };
+}
+
 export function applyPluginEngineDraftRoute(route: {
   providerId: string;
   modelId: string;
@@ -1877,7 +1929,6 @@ export function applyPluginEngineDraftRoute(route: {
   const previous = current.pluginEngine;
   const effort = isPluginEngineEffort(route.effort) ? route.effort : previous?.effort;
   const permissionMode = current.permissionMode ?? previous?.permissionMode ?? getDraftPermissionPreference(current);
-  const leavesRemoteTask = !!current.deviceLinkDeviceId || !!current.remoteHostId;
   patchDraft({
     ...(current.vendor === 'orca' ? { vendor: 'cc' } : {}),
     pluginEngine: {
@@ -1890,18 +1941,30 @@ export function applyPluginEngineDraftRoute(route: {
     modelGroup: null,
     pluginEngineSourcePinned: true,
     ...(current.agentDeviceId ? { agentDeviceId: null, agentDeviceName: null } : {}),
-    ...(leavesRemoteTask
-      ? {
-          deviceLinkDeviceId: null,
-          deviceLinkDeviceName: null,
-          remoteHostId: null,
-          workingDir: null,
-          explicitNoProject: false,
-        }
-      : {}),
+    ...localTaskTargetPatch(current),
   });
   pendingLocalPluginEngineNavigation = true;
   return true;
+}
+
+export function applyLocalBuiltinDraftRoute(
+  vendor: MakerVendor,
+  prefs: Pick<VendorPrefs, 'model' | 'providerId'> & { effort?: Effort },
+): void {
+  rebaseStoredDefaultTuplePreference();
+  resetRemoteDraftEngineFollow();
+  patchDraft({
+    pluginEngine: null,
+    pluginModel: null,
+    modelGroup: null,
+    remoteModelChoice: undefined,
+    agentDeviceId: null,
+    agentDeviceName: null,
+    ...localTaskTargetPatch(currentDraft),
+    sourcePinned: true,
+  });
+  patchVendorPrefs(vendor, prefs, { selectVendor: true });
+  pendingLocalPluginEngineNavigation = true;
 }
 
 export function fallbackUnavailableVendor(

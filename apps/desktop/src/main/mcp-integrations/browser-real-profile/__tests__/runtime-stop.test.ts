@@ -43,17 +43,15 @@ describe('assertManagedBrowserStopped', () => {
     ).not.toThrow();
   });
 
-  it('fails closed when status cannot be verified', () => {
-    try {
-      assertManagedBrowserStopped({
-        status: result('status', false),
-        stop: null,
-      });
-      expect.unreachable();
-    } catch (err) {
-      expect(err).toBeInstanceOf(RealProfileError);
-      expect(err).toMatchObject({ code: 'STOP_FAILED' });
-    }
+  it.each([
+    { ...result('status', false), errorCode: 'BROWSER_RUNTIME_UNAVAILABLE' as const },
+    result('status', true, {}),
+    result('status', true, { running: 'false' }),
+    result('status', true, { running: false, pid: '1234' }),
+  ])('reports a service error when status cannot be verified (%j)', (status) => {
+    expect(() => assertManagedBrowserStopped({ status, stop: null })).toThrow(
+      expect.objectContaining({ code: 'BROWSER_STATUS_UNAVAILABLE' }),
+    );
   });
 
   it('fails closed when stop returns ok:false or is missing', () => {
@@ -108,22 +106,6 @@ describe('stopManagedBrowserForProfile', () => {
 
     expect(call).toHaveBeenNthCalledWith(1, { action: 'status', profile: 'Cindy-real' });
     expect(call).toHaveBeenNthCalledWith(2, { action: 'stop', profile: 'Cindy-real' });
-  });
-
-  it('fails closed when a successful status omits a boolean running flag', () => {
-    expect(() =>
-      assertManagedBrowserStopped({
-        status: result('status', true, {}),
-        stop: null,
-      }),
-    ).toThrow(RealProfileError);
-
-    expect(() =>
-      assertManagedBrowserStopped({
-        status: result('status', true, { running: 'false' }),
-        stop: null,
-      }),
-    ).toThrow(RealProfileError);
   });
 
   it('requires a stop when CDP is down but the managed process still has a pid', () => {

@@ -163,6 +163,16 @@ describe("mobile i18n catalog parity", () => {
     },
   );
 
+  it.each([
+    ["zh-CN", "若电脑已锁屏", "锁屏控制", /当前已锁屏|未开启|需重新授权/],
+    ["en", "If the computer is locked", "Lock screen control", /computer is locked and|not enabled|needs to be re-authorized/i],
+  ] as const)("%s gives conditional advice when Windows lock state is unknown", (locale, condition, setting, diagnosis) => {
+    const message = flat.get(locale)!.get("remoteDesktop.lockScreenServiceRequired")!;
+    expect(message).toContain(condition);
+    expect(message).toContain(setting);
+    expect(message).not.toMatch(diagnosis);
+  });
+
   it("keeps static broadcast mention label tables in sync with every locale catalog", () => {
     const allLabels = new Set<string>(KNOWN_BOT_GROUP_ALL_LABELS);
     const allBotsLabels = new Set<string>(KNOWN_BOT_GROUP_ALL_BOTS_LABELS);
@@ -171,5 +181,32 @@ describe("mobile i18n catalog parity", () => {
       expect(allLabels.has(catalog.get("groupChat.mention.all")!), locale).toBe(true);
       expect(allBotsLabels.has(catalog.get("groupChat.mention.allBots")!), locale).toBe(true);
     }
+  });
+
+  it.each([
+    ["en", "Silent run"],
+    ["es", "Ejecución silenciosa"],
+    ["fr", "Exécution silencieuse"],
+    ["de", "Stille Ausführung"],
+    ["pt-PT", "Execução silenciosa"],
+    ["pt-BR", "Execução silenciosa"],
+    ["id", "Jalankan senyap"],
+    ["zh-CN", "静默运行"],
+    ["ja", "サイレント実行"],
+    ["ko", "조용히 실행"],
+    ["zh-TW", "靜默執行"],
+    ["zh-Hant-x-lzh", "默行"],
+    ["zh-Hans-x-lzh", "默行"],
+  ])("%s names silent runs without promising change detection", (locale, label) => {
+    const catalog = flat.get(locale)!;
+    expect(catalog.get("automations.form.silentWhenIdle")).toBe(label);
+    expect(catalog.get("automations.form.optionsHint")).toMatch(/AI|IA|KI/);
+  });
+
+  it.each([
+    ["zh-CN", "持续复用会在同一个任务中累计上下文。静默运行时，默认不提醒或转发成功结果。AI 可请求通知。"],
+    ["en", "Reusing a session keeps history across runs. Silent runs don’t notify or forward successful results by default. AI can request a notification."],
+  ])("%s scopes the silent default to successful results", (locale, hint) => {
+    expect(flat.get(locale)!.get("automations.form.optionsHint")).toBe(hint);
   });
 });

@@ -71,9 +71,13 @@ export function botRuntimeRefreshNeedsReplacement(snapshot: {
   return !snapshot || !snapshot.runtimeEpochBaseline || snapshot.runtimeEpochChanged;
 }
 
-export async function closeBotRuntimeIfIdle(maker: Maker, session: Session): Promise<boolean> {
-  const retryFailedRefresh = session.hasStartedClosing() && session.getStatus() === 'error'
+export function isFailedRuntimeRefresh(maker: Maker, session: Session): boolean {
+  return session.hasStartedClosing() && session.getStatus() === 'error'
     && maker.getSessionCloseReason(session) === 'runtime-refresh';
+}
+
+export async function closeBotRuntimeIfIdle(maker: Maker, session: Session): Promise<boolean> {
+  const retryFailedRefresh = isFailedRuntimeRefresh(maker, session);
   const result = await maker.closeSessionIfCurrent(
     session, 'runtime-refresh', retryFailedRefresh ? undefined : { onlyIfIdle: true },
   );

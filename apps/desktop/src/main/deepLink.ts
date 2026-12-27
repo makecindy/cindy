@@ -9,8 +9,10 @@ import { SHARE_FILE_EXTS } from '../shared/fileTypes';
 import { parseProviderShareInvitationIntent, parseSharedTaskInvitationIntent } from '@cindy/device-link';
 import { buildAgentNetSharingInvitation, parseAgentNetSharingInvitation } from '@cindy/agent-net/portable';
 import { createLogger } from './logger';
+import { parseGroupThreadLink } from '../shared/groupThreadLink';
 import { buildSessionDeepLink } from './sessionDeepLink';
 import { cancelPendingWindowHide } from './mainWindowCloseBehavior';
+import { restoreOpenFolderArgument } from './openFolderArgument';
 import { isValidGhostId } from '../shared/ghost';
 import { buildAskDeepLink, parseAskDeepLinkQuery, type DeepLinkAskPayload } from '../shared/askDeepLink';
 import { registerWindowsDeepLinkName } from './deepLinkWindowsRegistration';
@@ -21,6 +23,7 @@ import {
   isDeepLinkImBotApp,
   isDeepLinkProviderConnectId,
   matchDeepLinkPrefix,
+  matchLaunchDeepLinkPrefix,
   type DeepLinkImBotApp,
 } from '../shared/deepLinkSchemes';
 import { cancelProviderImport, createProviderImportDraftFromRest } from './provider-import/providerImport';
@@ -67,6 +70,7 @@ export type DeepLinkPayload =
 
 export function parseDeepLink(url: string): DeepLinkPayload | null {
   if (typeof url !== 'string') return null;
+  if (url.startsWith('cindy://group-thread/')) return parseGroupThreadLink(url);
   if (/^cindy:\/\/settings-link(?:[/?#]|$)/.test(url)) {
     const target = parseSettingsNavigationUrl(url);
     return target ? { type: 'settings-navigation', target } : null;
@@ -307,7 +311,11 @@ export function getDeepLinkMainWindow(): BrowserWindow | null {
 }
 
 export function handleIncomingDeepLink(url: string, source: string): void {
-  const payload = parseDeepLink(url);
+  const prefix = matchLaunchDeepLinkPrefix(url);
+  const normalized = prefix && !url.startsWith(prefix) ? prefix + url.slice(prefix.length) : url;
+  const payload: DeepLinkPayload | null = normalized === DEEP_LINK_URL_PREFIX
+    ? { type: 'focus' }
+    : parseDeepLink(normalized);
   if (!payload) {
     log.warn('ignoring unparseable deep link', { source });
     return;
@@ -450,7 +458,7 @@ export function openMainWindowSession(
 }
 
 export function openMainWindowChatMessage(groupId: string, messageId: string, threadRootId?: string, conversationKind?: 'direct'): void {
-  dispatchDeepLink({ type: 'chat-message', groupId, messageId, ...(conversationKind ? { conversationKind } : {}), ...(threadRootId ? { threadRootId } : {}) });
+  dispatchDeepLink({ type: 'chat-message', groupId, messageId, ...(conversationKind ? { conversationKind } : {}), ...(threadRootId ? { threadRootId } : {}) }, true, captureDataOwnerBroadcastScope());
 }
 
 export function sendMainWindowMessage(channel: string, payload: unknown): boolean {
@@ -486,7 +494,8 @@ function dispatchDeepLink(payload: DeepLinkPayload, shouldFocus = true, owner?: 
     return;
   }
   const win = mainWindowRef;
-  const windowReady = win && !win.isDestroyed() && win.webContents && !win.webContents.isLoading();
+  const windowReady = win && !win.isDestroyed() && win.webContents
+    && !(win.webContents.isLoadingMainFrame?.() ?? win.webContents.isLoading());
   if (payload.type === 'chat-invite' || payload.type === 'chat-invite-malformed' || payload.type === 'public-group') {
     if (!pendingChatInvitations.some(invitation => invitation.type === payload.type
       && (payload.type === 'chat-invite-malformed' || (invitation.type === 'chat-invite' && payload.type === 'chat-invite' && invitation.token === payload.token)
@@ -544,7 +553,7 @@ export function takePendingDeepLink(): DeepLinkPayload | null {
 export function findDeepLinkInArgv(argv: readonly string[]): string | null {
   for (let i = argv.length - 1; i >= 0; i--) {
     const arg = argv[i];
-    if (typeof arg === 'string' && matchDeepLinkPrefix(arg) !== null) return arg;
+    if (typeof arg === 'string' && matchLaunchDeepLinkPrefix(arg) !== null) return arg;
   }
   return null;
 }
@@ -552,14 +561,14 @@ export function findDeepLinkInArgv(argv: readonly string[]): string | null {
 export function redactConsumedDeepLinkInArgv(argv: string[], deepLink?: string): void {
   for (let i = argv.length - 1; i >= 0; i -= 1) {
     const arg = argv[i];
-    const prefix = typeof arg === 'string' ? matchDeepLinkPrefix(arg) : null;
+    const prefix = typeof arg === 'string' ? matchLaunchDeepLinkPrefix(arg) : null;
     if (arg !== deepLink && !(prefix && /^(chat-invite\/|public-group\/|provider\/|provider-share\/|shared-task\/|shared-session\?|ask(?:\/?\?|$))/.test(arg.slice(prefix.length)))) continue;
     argv[i] = `${DEEP_LINK_PRIMARY_SCHEME}://consumed`;
   }
 }
 
 export function findOpenFolderInArgv(argv: readonly string[]): string | null {
-  return findAbsolutePathAfterFlag(argv, OPEN_FOLDER_FLAG);
+  return findAbsolutePathAfterFlag(argv, OPEN_FOLDER_FLAG, restoreOpenFolderArgument);
 }
 
 function normalizeLocalFileArg(value: string): string | null {
@@ -599,29 +608,30 @@ export function findOpenShareFileInArgv(argv: readonly string[]): string | null 
   return null;
 }
 
-function findAbsolutePathAfterFlag(argv: readonly string[], flag: string): string | null {
+function findAbsolutePathAfterFlag(
+  argv: readonly string[],
+  flag: string,
+  normalize: (value: string) => string = (value) => value,
+): string | null {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (typeof arg !== 'string') continue;
     if (arg === flag) {
-      const next = argv[i + 1];
-      if (typeof next === 'string' && next.length > 0 && isAbsoluteFilesystemPath(next))
-        return next;
+      const nextRaw = argv[i + 1];
+      const next = typeof nextRaw === 'string' ? normalize(nextRaw) : null;
+      if (next !== null && next.length > 0 && isAbsoluteFilesystemPath(next)) return next;
 
       for (let j = i + 1; j < argv.length; j++) {
-        const candidate = argv[j];
-        if (
-          typeof candidate === 'string' &&
-          candidate.length > 0 &&
-          isAbsoluteFilesystemPath(candidate)
-        ) {
+        const raw = argv[j];
+        const candidate = typeof raw === 'string' ? normalize(raw) : null;
+        if (candidate !== null && candidate.length > 0 && isAbsoluteFilesystemPath(candidate)) {
           return candidate;
         }
       }
       return null;
     }
     if (arg.startsWith(`${flag}=`)) {
-      const value = arg.slice(flag.length + 1);
+      const value = normalize(arg.slice(flag.length + 1));
       return value.length > 0 && isAbsoluteFilesystemPath(value) ? value : null;
     }
   }
@@ -633,6 +643,7 @@ function isAbsoluteFilesystemPath(value: string): boolean {
   if (process.platform !== 'win32') {
     return path.posix.isAbsolute(value) || path.win32.isAbsolute(value);
   }
+  if (value.includes('"')) return false;
   return /^[a-zA-Z]:[\\/]/.test(value) || /^[/\\]{2}[^/\\]+[/\\][^/\\]+/.test(value);
 }
 

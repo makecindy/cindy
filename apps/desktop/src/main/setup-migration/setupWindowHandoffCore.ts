@@ -5,7 +5,7 @@ import { SETUP_MIGRATION_SECRETS_KEY, type SetupMigrationProgress, type SetupMig
 import type { GhostInstallConsentPrompt } from '../cindy-brain/ghostInstallConsent.js';
 import type { createSetupApplyFence, SetupWriterBinding } from './setupApplyWriterCore.js';
 
-export const SETUP_HOST_EXECUTION_VERSION = 7;
+export const SETUP_HOST_EXECUTION_VERSION = 8;
 export const SETUP_HOST_EXECUTION_SELECTION = 'local-skills';
 export { SETUP_HOST_EXECUTION_CHANNEL };
 
@@ -21,8 +21,15 @@ export const SETUP_HOST_SETTINGS_GROUPS = [
 
 export const SETUP_HOST_V5_SETTINGS_GROUPS = ['auxiliaryModels', 'collaboration', 'memory', 'silentStopAutoResume'] as const;
 
+export const SETUP_HOST_V8_SETTINGS_GROUPS = ['goal', 'pluginConcurrency', 'providerFastPolicy', 'sharedGlobalSkills'] as const;
+
 const HOST_SETTINGS_KEYS: ReadonlySet<string> = new Set(SETUP_HOST_SETTINGS_GROUPS.map(id => `settings:${id}`));
 const HOST_V5_SETTINGS_KEYS: ReadonlySet<string> = new Set(SETUP_HOST_V5_SETTINGS_GROUPS.map(id => `settings:${id}`));
+const HOST_V8_SETTINGS_KEYS: ReadonlySet<string> = new Set(SETUP_HOST_V8_SETTINGS_GROUPS.map(id => `settings:${id}`));
+
+export function isSetupHostV8SettingsKey(key: unknown): key is string {
+  return typeof key === 'string' && HOST_V8_SETTINGS_KEYS.has(key);
+}
 
 export function isSetupHostSkill(item: { state: string; localTransfer?: true },
   version: number = SETUP_HOST_EXECUTION_VERSION): boolean {
@@ -31,7 +38,8 @@ export function isSetupHostSkill(item: { state: string; localTransfer?: true },
 
 export function isSetupHostSettingsKey(key: string, version: number = SETUP_HOST_EXECUTION_VERSION): boolean {
   if (PROFILE_WRITER_KEYS.has(key)) return version >= 6;
-  return (version >= 4 && HOST_SETTINGS_KEYS.has(key)) || (version >= 5 && HOST_V5_SETTINGS_KEYS.has(key));
+  return (version >= 4 && HOST_SETTINGS_KEYS.has(key)) || (version >= 5 && HOST_V5_SETTINGS_KEYS.has(key)) ||
+    (version >= 8 && HOST_V8_SETTINGS_KEYS.has(key));
 }
 
 export function isSetupHostSettings(item: { key: string; state: string },
@@ -46,7 +54,7 @@ export function isSetupHostTransferItemKey(key: unknown): key is string {
 
 export function isSetupHostExecutionKey(key: unknown): key is string {
   return typeof key === 'string' && (key.startsWith('skill:') || HOST_SETTINGS_KEYS.has(key) ||
-    HOST_V5_SETTINGS_KEYS.has(key) || isSetupHostTransferItemKey(key));
+    HOST_V5_SETTINGS_KEYS.has(key) || HOST_V8_SETTINGS_KEYS.has(key) || isSetupHostTransferItemKey(key));
 }
 
 function supportedAt(key: string, version: number) {
@@ -116,12 +124,17 @@ export function createSetupWindowHandoff(input: {
             input.deferToDesktop(request.keys.filter(key => moving.has(key)));
           }
           const supported = request.keys.some(key => supportedAt(key, maximum));
+          if (supported && maximum < 8) {
+            const deferred = request.keys.filter(key => HOST_V8_SETTINGS_KEYS.has(key));
+            if (deferred.length) input.deferToDesktop(deferred);
+          }
           if (supported && maximum < 5) {
             const deferred = request.keys.filter(key => HOST_V5_SETTINGS_KEYS.has(key));
             if (deferred.length) input.deferToDesktop(deferred);
           }
           keys = supported && maximum < 6 ? request.keys.filter(key => !PROFILE_WRITER_KEYS.has(key)) : request.keys;
-          version = keys.some(isSetupHostTransferItemKey) ? SETUP_HOST_EXECUTION_VERSION
+          version = keys.some(key => HOST_V8_SETTINGS_KEYS.has(key)) ? SETUP_HOST_EXECUTION_VERSION
+            : keys.some(isSetupHostTransferItemKey) ? 7
             : keys.some(key => PROFILE_WRITER_KEYS.has(key)) ? 6
             : keys.some(key => HOST_V5_SETTINGS_KEYS.has(key)) ? 5 : 4;
           return { setupHostExecution: version };

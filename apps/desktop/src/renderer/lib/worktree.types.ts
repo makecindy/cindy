@@ -11,6 +11,7 @@ export interface WorktreeMeta {
   branch: string;
   sourceBranch: string;
   createdAt: string;
+  pendingCommit?: string;
   quarantinePath?: string;
   sparseProfile?: string;
   multiboxEnv?: Record<string, string>;

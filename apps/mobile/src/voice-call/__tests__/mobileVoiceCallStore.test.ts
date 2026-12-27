@@ -97,3 +97,143 @@ describe('mobileVoiceCallStore level channel', () => {
     unsubscribe();
   });
 });
+
+function erroredSnapshot(): MobileVoiceCallSnapshot {
+  return {
+    ...liveSnapshot(0, '上一段转写'),
+    phase: 'error',
+    error: 'connection',
+  };
+}
+
+function makeHost() {
+  return {
+    start: vi.fn(),
+    toggleMute: vi.fn(),
+    interrupt: vi.fn(),
+    finishUtterance: vi.fn(),
+    end: vi.fn(),
+    cancelExitCountdown: vi.fn(),
+    retry: vi.fn(),
+    refreshQuestion: vi.fn(),
+  };
+}
+
+describe('mobileVoiceCallStore retryCall', () => {
+  beforeEach(() => {
+    mobileVoiceCallStore.reset();
+  });
+
+  it('hands an errored call to the host exactly once, however many times it is asked', () => {
+    const host = makeHost();
+    mobileVoiceCallStore.setTargetAndSnapshot(TARGET, erroredSnapshot());
+    mobileVoiceCallStore.bindHost(host);
+
+    mobileVoiceCallStore.retryCall();
+    mobileVoiceCallStore.retryCall();
+
+    expect(host.retry).toHaveBeenCalledTimes(1);
+  });
+
+  it('settles an errored call into connecting before the host hears about the retry', () => {
+    const host = makeHost();
+    const phasesSeenByRetry: string[] = [];
+    host.retry.mockImplementation(() => {
+      phasesSeenByRetry.push(mobileVoiceCallStore.getState().snapshot.phase);
+    });
+    const listener = vi.fn();
+    mobileVoiceCallStore.setTargetAndSnapshot(TARGET, erroredSnapshot());
+    const unsubscribe = mobileVoiceCallStore.subscribe(listener);
+    mobileVoiceCallStore.bindHost(host);
+
+    mobileVoiceCallStore.retryCall();
+
+    expect(phasesSeenByRetry).toEqual(['connecting']);
+    const { target, snapshot } = mobileVoiceCallStore.getState();
+    expect(target).toBe(TARGET);
+    expect(snapshot).toMatchObject({
+      phase: 'connecting',
+      error: null,
+      reconnecting: null,
+      exitCountdown: null,
+    });
+    expect(listener).toHaveBeenCalledTimes(1);
+    unsubscribe();
+  });
+
+  it('reconnects a paused call the same way', () => {
+    const host = makeHost();
+    mobileVoiceCallStore.setTargetAndSnapshot(TARGET, {
+      ...liveSnapshot(0),
+      phase: 'paused',
+      exitCountdown: { reason: 'farewell', secondsRemaining: 3 },
+    });
+    mobileVoiceCallStore.bindHost(host);
+
+    mobileVoiceCallStore.retryCall();
+
+    expect(host.retry).toHaveBeenCalledTimes(1);
+    expect(mobileVoiceCallStore.getState().snapshot).toMatchObject({
+      phase: 'connecting',
+      error: null,
+      reconnecting: null,
+      exitCountdown: null,
+    });
+  });
+
+  it.each(['connecting', 'microphone', 'listening', 'thinking', 'preparing', 'speaking'] as const)(
+    'does nothing while the call is %s',
+    (phase) => {
+      const host = makeHost();
+      mobileVoiceCallStore.setTargetAndSnapshot(TARGET, { ...liveSnapshot(0), phase });
+      const before = mobileVoiceCallStore.getState().snapshot;
+      mobileVoiceCallStore.bindHost(host);
+
+      mobileVoiceCallStore.retryCall();
+
+      expect(host.retry).not.toHaveBeenCalled();
+      expect(mobileVoiceCallStore.getState().snapshot).toBe(before);
+    },
+  );
+
+  it('does nothing while the call is idle', () => {
+    const host = makeHost();
+    mobileVoiceCallStore.bindHost(host);
+
+    mobileVoiceCallStore.retryCall();
+
+    expect(host.retry).not.toHaveBeenCalled();
+    expect(mobileVoiceCallStore.getState()).toMatchObject({
+      target: null,
+      snapshot: { phase: 'idle' },
+    });
+  });
+
+  it('does nothing when no host is bound, so the call is not left in connecting on its own', () => {
+    mobileVoiceCallStore.setTargetAndSnapshot(TARGET, erroredSnapshot());
+    const before = mobileVoiceCallStore.getState().snapshot;
+    mobileVoiceCallStore.bindHost(null);
+
+    mobileVoiceCallStore.retryCall();
+
+    expect(mobileVoiceCallStore.getState().snapshot).toBe(before);
+  });
+
+  it('still ends the call and reaches the host for the other actions once it is connecting', () => {
+    const host = makeHost();
+    mobileVoiceCallStore.setTargetAndSnapshot(TARGET, erroredSnapshot());
+    mobileVoiceCallStore.bindHost(host);
+    mobileVoiceCallStore.retryCall();
+    mobileVoiceCallStore.cancelExitCountdown();
+    mobileVoiceCallStore.toggleMute();
+    mobileVoiceCallStore.interrupt();
+    mobileVoiceCallStore.finishUtterance();
+    mobileVoiceCallStore.endCall();
+
+    expect(host.cancelExitCountdown).toHaveBeenCalledTimes(1);
+    expect(host.toggleMute).toHaveBeenCalledTimes(1);
+    expect(host.interrupt).toHaveBeenCalledTimes(1);
+    expect(host.finishUtterance).toHaveBeenCalledTimes(1);
+    expect(host.end).toHaveBeenCalledTimes(1);
+  });
+});

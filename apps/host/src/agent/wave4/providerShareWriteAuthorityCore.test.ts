@@ -167,3 +167,64 @@ test('precise turns a folded scope change back into the check that actually fail
     assert.equal(await grant.precise(async () => 'ok').catch(() => 'refused'), 'ok');
   }
 });
+
+function receiptHarness(withDeliveryScope: boolean) {
+  const state = {
+    lease: lease() as ReturnType<typeof lease> | null, profile: 'p1', stamp: { dataOwnerId: 'u1', ownerGeneration: 1 },
+    scope: 'scope-1' as string | null, hold: 0, policy: 0, authenticated: true, boundary: false, held: false, endpoint: 'e1',
+  };
+  const authority = createShareWriteAuthority({
+    lease: () => state.lease, leaseProfile: () => state.profile, ownerStamp: () => state.stamp,
+    shareScope: () => state.scope, holdGeneration: () => state.hold, policyGeneration: () => state.policy,
+    isAuthenticated: () => state.authenticated, isBoundaryPending: () => state.boundary, isProfileHeld: () => state.held,
+    ...(withDeliveryScope ? { deliveryScope: () => (state.authenticated && !state.boundary ? `${state.stamp.dataOwnerId}:${state.endpoint}` : null) } : {}),
+  });
+  const holdOnly = {
+    hold() { state.held = true; state.scope = null; state.hold++; },
+    release() { state.held = false; state.scope = `scope-after-${state.hold}`; },
+  };
+  return { state, authority, holdOnly };
+}
+
+test('a write committed before a hold keeps its receipt through the hold and after release, while deliver alone cannot', () => {
+  const plain = receiptHarness(false);
+  const before = plain.authority.capture();
+  plain.holdOnly.hold();
+  assert.throws(() => before.deliver(), unavailable);
+  assert.throws(() => before.receipt(), unavailable);
+  plain.holdOnly.release();
+  assert.throws(() => before.receipt(), changed);
+
+  const { authority, holdOnly } = receiptHarness(true);
+  const grant = authority.capture();
+  holdOnly.hold();
+  grant.receipt();
+  assert.throws(() => grant.check(), unavailable);
+  holdOnly.release();
+  grant.receipt();
+  assert.throws(() => grant.deliver(), changed);
+  assert.throws(() => grant.check(), changed);
+});
+
+test('a receipt is refused once the real owner or the actual authorization moves, even with no hold involved', () => {
+  const moves: Array<[string, (s: ReturnType<typeof receiptHarness>['state'], a: ReturnType<typeof receiptHarness>['authority']) => void, (error: { code?: string; message?: string }) => boolean]> = [
+    ['account', s => { s.stamp = { dataOwnerId: 'u2', ownerGeneration: 1 }; }, changed],
+    ['owner generation', s => { s.stamp = { dataOwnerId: 'u1', ownerGeneration: 2 }; }, changed],
+    ['endpoint', s => { s.endpoint = 'e2'; }, changed],
+    ['policy generation', s => { s.policy = 1; }, changed],
+    ['signed out', s => { s.authenticated = false; }, changed],
+    ['boundary', s => { s.boundary = true; }, changed],
+    ['lease replaced', s => { s.lease = lease(); }, changed],
+    ['lease profile', s => { s.profile = 'p2'; }, changed],
+    ['delivery lost', s => { s.lease!.state.delivery = false; }, code('DELIVERY_LOST')],
+    ['invalidated', (_s, a) => a.invalidate(), changed],
+    ['closed', (_s, a) => a.close(), changed],
+  ];
+  for (const [label, move, expected] of moves) {
+    const { state, authority } = receiptHarness(true);
+    const grant = authority.capture();
+    grant.receipt();
+    move(state, authority);
+    assert.throws(() => grant.receipt(), expected, label);
+  }
+});

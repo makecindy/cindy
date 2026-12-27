@@ -39,6 +39,7 @@ async function canReuseRunningBuiltinFsMonitor(
     const probeOpts = {
       ...opts,
       disableFsMonitor: true,
+      avoidMacGitInstallPrompt: true,
       extraEnv: { GIT_OPTIONAL_LOCKS: '0' },
     };
     await exec(['fsmonitor--daemon', 'status'], worktreePath, probeOpts);
@@ -71,6 +72,7 @@ export async function inspectWorktreeStatus(
       : ['status', '--porcelain'];
     const { stdout } = await exec(statusArgs, worktreePath, {
       ...gitOpts,
+      avoidMacGitInstallPrompt: true,
       ...(reuseFsMonitor ? { reuseBuiltinFsMonitor: true } : { disableFsMonitor: true }),
       extraEnv: { GIT_OPTIONAL_LOCKS: '0' },
     });

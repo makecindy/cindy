@@ -151,6 +151,9 @@ export const GHOSTS_RESULT_FIELDS: HostIpcResultFields = {
     result: { items: 'required' },
     'result.items[]': { taskId: 'required', title: 'required', status: 'required', updatedAt: 'required', running: 'required' } satisfies ResultFields<PluginBackgroundTask>,
   },
+  'ghosts:background-tasks:reveal': {
+    result: { ok: 'required' },
+  },
   'ghosts:usage-history': {
     'result[]': { subjectId: 'required', ghostId: 'required', displayName: 'required', sourceKind: 'required' } satisfies ResultFields<PluginUsageHistoryItem>,
   },
@@ -227,6 +230,7 @@ export function ghostsIpcBindings(deps: GhostsIpcDeps): Record<string, HostIpcBi
     'ghosts:setup-status': async ([id], ctx) =>
       service().getSetupStatus(id as string, ctx.uiLocale),
     'ghosts:background-tasks:list': ([id], ctx) => service().listBackgroundTasks(id, ctx),
+    'ghosts:background-tasks:reveal': ([id, taskId], ctx) => service().revealBackgroundTask(id, taskId, ctx),
     'ghosts:usage-history': (_args, ctx) => readUsageHistory(historyDb(ctx)),
     'ghosts:usage-history-summary': ([id], ctx) => readUsageHistorySummary(historyDb(ctx), usageHistoryId(id), hostname(), Date.now()),
     'ghosts:ui-prompts': async (_args, ctx) =>

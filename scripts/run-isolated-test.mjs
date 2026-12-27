@@ -13,6 +13,8 @@ export const EXIT_ISOLATION_STOP = 78;
 export const EXIT_CLEANUP_INCOMPLETE = 79;
 export const HEAVY_DIR_NAMES = new Set(["node_modules", "offline-deps"]);
 export const HEAVY_FILE_NAMES = new Set(["deps.tar"]);
+const COMPILE_CACHE_PATH = path.join("tmp", "node-compile-cache");
+export const TSX_CACHE_DIR_NAME = `tsx-${process.geteuid ? process.geteuid() : os.userInfo().username}`;
 export const STRIPPED_ENV_KEYS = new Set([
   "LC_ALL",
   "LC_CTYPE",
@@ -62,6 +64,7 @@ export function buildIsolatedEnv({
   strictGitEnv = true,
   extraPath = [],
   extraEnv = {},
+  tsxCache = false,
   platform = process.platform,
 }) {
   const inheritedGitKeys = findInheritedGitEnvKeys(baseEnv, { platform });
@@ -77,7 +80,7 @@ export function buildIsolatedEnv({
   const xdgCache = path.join(root, "xdg-cache");
   const xdgConfig = path.join(root, "xdg-config");
   const xdgData = path.join(root, "xdg-data");
-  const compileCache = path.join(tmpDir, "node-compile-cache");
+  const compileCache = path.join(root, COMPILE_CACHE_PATH);
 
   const pathSep = platform === "win32" ? ";" : ":";
   const defaultPath = platform === "win32" ? "" : "/usr/bin:/bin";
@@ -98,7 +101,7 @@ export function buildIsolatedEnv({
     XDG_CONFIG_HOME: xdgConfig,
     XDG_DATA_HOME: xdgData,
     NODE_COMPILE_CACHE: compileCache,
-    TSX_DISABLE_CACHE: "1",
+    ...(tsxCache ? {} : { TSX_DISABLE_CACHE: "1" }),
     LANG: baseEnv.LANG || "C.UTF-8",
     CI: "1",
   };
@@ -185,7 +188,7 @@ function removeNoFollow(targetPath) {
     fs.rmSync(targetPath, { recursive: true, force: true });
   } catch {
     makeWritableNoFollow(targetPath);
-    fs.rmSync(targetPath, { recursive: true, force: true });
+    fs.rmSync(targetPath, { recursive: true, force: true, maxRetries: 3 });
   }
 }
 
@@ -199,12 +202,13 @@ function readDirectoryRestoringAccess(dirPath, { restore = true } = {}) {
   return fs.readdirSync(dirPath, { withFileTypes: true });
 }
 
-export function slimSandboxDirectory(sandboxRoot, { dryRun = false } = {}) {
+export function slimSandboxDirectory(sandboxRoot, { dryRun = false, tsxCacheOnly = false } = {}) {
   const root = path.resolve(sandboxRoot);
   const rootStat = fs.lstatSync(root);
   if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
     throw new Error(`sandbox root must be a physical directory: ${root}`);
   }
+  const compileCache = path.join(root, COMPILE_CACHE_PATH);
   const removed = [];
   const failed = [];
   const stack = [root];
@@ -223,23 +227,24 @@ export function slimSandboxDirectory(sandboxRoot, { dryRun = false } = {}) {
     const current = stack.pop();
     let entries;
     try {
-      entries = readDirectoryRestoringAccess(current, { restore: !dryRun });
+      entries = readDirectoryRestoringAccess(current, { restore: !dryRun && !tsxCacheOnly });
     } catch (err) {
-      failed.push({ path: current, code: err?.code ?? "UNKNOWN" });
+      if (!tsxCacheOnly) failed.push({ path: current, code: err?.code ?? "UNKNOWN" });
       continue;
     }
     for (const entry of entries) {
       if (entry.isSymbolicLink()) continue;
       const fullPath = path.join(current, entry.name);
       if (entry.isDirectory()) {
-        if (HEAVY_DIR_NAMES.has(entry.name)) {
+        const heavy = HEAVY_DIR_NAMES.has(entry.name) || fullPath === compileCache;
+        if (entry.name === TSX_CACHE_DIR_NAME || (heavy && !tsxCacheOnly)) {
           if (!tryRemove(fullPath)) continue;
           removed.push({ kind: "dir", path: fullPath });
           continue;
         }
-        if (entry.name === ".git") continue;
+        if (heavy || entry.name === ".git") continue;
         stack.push(fullPath);
-      } else if (entry.isFile() && HEAVY_FILE_NAMES.has(entry.name)) {
+      } else if (!tsxCacheOnly && entry.isFile() && HEAVY_FILE_NAMES.has(entry.name)) {
         if (!tryRemove(fullPath)) continue;
         removed.push({ kind: "file", path: fullPath });
       }
@@ -249,6 +254,10 @@ export function slimSandboxDirectory(sandboxRoot, { dryRun = false } = {}) {
   removed.sort((a, b) => a.path.localeCompare(b.path));
   failed.sort((a, b) => a.path.localeCompare(b.path));
   return { root, dryRun, removed, failed };
+}
+
+function dropTsxCaches(sandboxRoot) {
+  return slimSandboxDirectory(fs.realpathSync(sandboxRoot), { tsxCacheOnly: true });
 }
 
 export function cloneDirectoryCow(sourceDir, destDir, { platform = process.platform } = {}) {
@@ -413,21 +422,27 @@ Runs a test command in an isolated environment:
   - Fails closed (exit 78) if any GIT_* variable is inherited (use --scrub-git-env to strip instead)
   - Isolates HOME, TMPDIR, XDG_*, and NODE_COMPILE_CACHE under the sandbox directory
   - Shares local node --test worker capacity with other tests and builds (CI and watch mode exempt)
-  - Forces TSX_DISABLE_CACHE=1 to prevent shared /tmp/tsx-<uid> cache bloat
-  - Strips heavy rebuildable assets (node_modules, offline-deps, deps.tar) on exit while keeping logs
+  - Keeps tsx out of the shared /tmp/tsx-<uid>: sets TSX_DISABLE_CACHE=1 unless test files start in
+    batches, that is node --test with more files than workers (or globs), or a package script such as
+    pnpm test that names no test file. Such a run gets its own tsx cache inside the sandbox TMPDIR,
+    deleted on exit in every cleanup mode
+  - Strips rebuildable assets (node_modules, offline-deps, deps.tar, tsx and node compile caches) on exit
+    while keeping logs
 
 Options:
   --sandbox <dir>         Sandbox root (auto-created under os.tmpdir() if omitted)
   --cwd <dir>             Working directory for the command (default: current directory)
-  --cleanup <mode>        slim (default) | all | none
+  --cleanup <mode>        slim (default): drop the rebuildable assets above; all: drop the whole sandbox;
+                          none: drop only the tsx cache, so the next run in the same --sandbox can reuse
+                          the node compile cache
   --strict-git-env        Reject inherited GIT_* variables with exit 78 (default)
   --scrub-git-env         Drop inherited GIT_* variables instead of failing
   --extra-path <dir>      Prepend directory to PATH (repeatable)
   --env KEY=VALUE         Pass extra environment variable (repeatable; GIT_* and isolation keys such as HOME/TMPDIR/XDG_*/NODE_COMPILE_CACHE/TSX_DISABLE_CACHE are rejected)
   --receipt <file>        Write JSON execution and cleanup summary
 
-Exit codes: the command's own code; 78 on isolation violation; 79 when the command passed but slim
-cleanup could not read some directories (reported on stderr and in the receipt)
+Exit codes: the command's own code; 78 on isolation violation; 79 when the command passed but cleanup
+could not read or remove some directories (reported on stderr and in the receipt)
 `;
 
 export async function runIsolatedCli(argv = process.argv.slice(2), baseEnv = process.env) {
@@ -444,8 +459,8 @@ export async function runIsolatedCli(argv = process.argv.slice(2), baseEnv = pro
   if (options.strictGitEnv && findInheritedGitEnvKeys(baseEnv).length) {
     return runSandbox(options, baseEnv);
   }
-  return withNodeTestBudget(options.command, baseEnv, command =>
-    runSandbox({ ...options, command }, baseEnv),
+  return withNodeTestBudget(options.command, baseEnv, (command, { batched }) =>
+    runSandbox({ ...options, command, tsxCache: batched }, baseEnv),
   );
 }
 
@@ -468,6 +483,7 @@ function runSandbox(options, baseEnv) {
       strictGitEnv: options.strictGitEnv,
       extraPath: options.extraPath,
       extraEnv: options.extraEnv,
+      tsxCache: options.tsxCache,
     });
   } catch (err) {
     if (autoCreated) removeNoFollow(sandboxRoot);
@@ -475,6 +491,7 @@ function runSandbox(options, baseEnv) {
     return EXIT_ISOLATION_STOP;
   }
 
+  dropTsxCaches(sandboxRoot);
   for (const dir of built.dirs) {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
@@ -508,6 +525,8 @@ function runSandbox(options, baseEnv) {
     cleanupSummary = { mode: "all", removedRoot: sandboxRoot };
   } else if (options.cleanup === "slim") {
     cleanupSummary = { mode: "slim", ...slimSandboxDirectory(sandboxRoot) };
+  } else if (fs.existsSync(sandboxRoot)) {
+    cleanupSummary = { mode: "none", ...dropTsxCaches(sandboxRoot) };
   }
 
   const cleanupIncomplete = (cleanupSummary.failed?.length ?? 0) > 0;

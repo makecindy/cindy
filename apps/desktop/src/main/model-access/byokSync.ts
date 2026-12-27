@@ -31,6 +31,7 @@ export interface ByokOperationFence {
   refusal(): Error;
 }
 export interface ByokSyncDependencies {
+  capabilities?: readonly string[];
   cache?: ByokCache;
   onDirectoryAccepted?(): void;
   onStatusChange?(status: ByokSyncStatus): void;
@@ -121,10 +122,10 @@ function preserveBindingProjection(
     if (target) Object.assign(target, projection);
     else {
       const { upstreamGuide: _guide, upstreamAccess: _access, ...previousProvider } = prior;
-      out.push({ ...previousProvider, ...projection, imageBinding: undefined });
+      out.push({ ...previousProvider, ...projection, imageBinding: undefined, mediaModels: undefined });
     }
   }
-  return out.filter(provider => provider.models.length || provider.invalidPluginEngine || provider.pluginEngine);
+  return out.filter(provider => provider.models.length || provider.mediaModels?.length || provider.invalidPluginEngine || provider.pluginEngine);
 }
 
 export function createByokSync(deps: ByokSyncDependencies) {
@@ -301,6 +302,7 @@ export function createByokSync(deps: ByokSyncDependencies) {
     setStatus({ ...status, state: 'syncing' });
     let confirmed = false;
     try {
+      const requestedCapabilities = deps.capabilities ?? DIRECTORY_V3_CAPABILITIES;
       const options = { method: 'GET', cache: 'no-store', signal: controller.signal } as const;
       let version = directoryVersion;
       let raw: unknown;
@@ -309,7 +311,7 @@ export function createByokSync(deps: ByokSyncDependencies) {
         if (!stillActive()) return false;
         try {
           raw = await deadline(deps.fetch(BYOK_PROVIDERS_PATHS[version]!, version === 0
-            ? { ...options, headers: { "X-Cindy-Model-Capabilities": DIRECTORY_V3_CAPABILITIES.join(",") } } : options),
+            ? { ...options, headers: { "X-Cindy-Model-Capabilities": requestedCapabilities.join(",") } } : options),
             controller.signal);
           break;
         } catch (error) {
@@ -328,7 +330,7 @@ export function createByokSync(deps: ByokSyncDependencies) {
       }
       failIfFenceLost();
       if (!stillActive()) return false;
-      const capabilities = version === 0 ? DIRECTORY_V3_CAPABILITIES : [];
+      const capabilities = version === 0 ? requestedCapabilities : [];
       const parsed = parseByokProvidersResponse(raw, capabilities);
       if (!parsed.ok || parsed.value.organizationId !== owner!.organizationId)
         throw new Error('BYOK_INVALID_DIRECTORY');

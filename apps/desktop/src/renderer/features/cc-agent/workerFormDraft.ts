@@ -1,3 +1,4 @@
+import { isSubscriptionDirectModel } from '../../../shared/subscriptionModels';
 import type { WorkerModelMemoryEdit } from './workerModelMemory';
 import type { PluginEngineSelection, resolveActivePluginEngine } from '@/lib/pluginEngineSelection';
 import type { OrcaRemoteWorkerDefault } from '@cindy/maker-shared/orca-team';
@@ -385,27 +386,44 @@ interface WorkerDraftAvailability {
   modelAvailable: boolean;
 }
 
-export function canCreateWorker(draft: WorkerDraftValues, availability: WorkerDraftAvailability): boolean {
+export function unsupportedSshWorkerModel(values: WorkerDraftValues): boolean {
+  return values.pluginEngine !== null || values.modelGroup !== null || isSubscriptionDirectModel(values.model);
+}
+
+export function workerCreationIssue(
+  draft: WorkerDraftValues,
+  availability: WorkerDraftAvailability,
+): 'settings' | 'model' | 'companionGoal' | null {
   const {
     role, companion, companionLaunch, companionHasContext, projectReady, executionDevice,
     executionDeviceUnavailable, remoteDirMode, permissionSupported, pluginEngineAvailable,
     agentLocationUnsendable, customModelGroup, customModelGroupAvailable, modelAvailable,
   } = availability;
-  return (
+  const settingsReady = (
     (!draft.selectedBotKey || !!companion) &&
     projectReady &&
-    (!companionLaunch || draft.initialTask.trim().length > 0 || (companionHasContext && draft.carrySourceContext)) &&
     role.length >= 1 && role.length <= 32 &&
     (!executionDevice || remoteDirMode !== 'path' || isAbsoluteRemoteDir(draft.remoteDir.trim())) &&
-    !executionDeviceUnavailable && permissionSupported &&
-    (workerUsesCompanionDefaults(draft, companion)
-      ? companion?.kind === 'local' || executionDevice?.supportsCompanionWorker === true
-      : draft.pluginEngine
-        ? pluginEngineAvailable && !agentLocationUnsendable
-        : customModelGroup
-          ? customModelGroupAvailable
-          : modelAvailable && !agentLocationUnsendable)
+    !executionDeviceUnavailable &&
+    permissionSupported
   );
+  if (!settingsReady) return 'settings';
+  const modelReady = workerUsesCompanionDefaults(draft, companion)
+    ? companion?.kind === 'local' || executionDevice?.supportsCompanionWorker === true
+    : draft.pluginEngine
+      ? pluginEngineAvailable && !agentLocationUnsendable
+      : customModelGroup
+        ? customModelGroupAvailable
+        : modelAvailable && !agentLocationUnsendable;
+  if (!modelReady) return 'model';
+  if (companionLaunch && !draft.initialTask.trim() && !(companionHasContext && draft.carrySourceContext)) {
+    return 'companionGoal';
+  }
+  return null;
+}
+
+export function canCreateWorker(draft: WorkerDraftValues, availability: WorkerDraftAvailability): boolean {
+  return workerCreationIssue(draft, availability) === null;
 }
 
 type WorkerProjectRequest = Pick<CreateWorkerForm, 'projectPath' | 'workingDir' | 'worktree' | 'workerDialogue'>;

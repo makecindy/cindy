@@ -1,4 +1,6 @@
-export { BILLING_CURRENCY } from '../../../shared/billingCurrency';
+import { BILLING_CURRENCY } from '../../../shared/billingCurrency';
+
+export { BILLING_CURRENCY };
 
 const DECIMAL_PATTERN = /^([+-]?)(\d+)(?:\.(\d+))?$/;
 
@@ -62,6 +64,17 @@ export function formatBillingAmount(amount: string, currency: string, locale?: s
   } catch {
     return `${amount} ${currency.toUpperCase()}`;
   }
+}
+
+export function formatOutstandingDebt(
+  balance: { available: string; debtCredits?: string } | null | undefined,
+  locale: string,
+): string | null {
+  if (!balance || /[1-9]/.test(balance.available)) return null;
+  const value = balance.debtCredits;
+  if (!value || !/[1-9]/.test(value)) return null;
+  if (value.startsWith('0.00')) return `-(<${formatBillingAmount('0.01', BILLING_CURRENCY, locale)})`;
+  return formatBillingAmount(`-${value}`, BILLING_CURRENCY, locale);
 }
 
 export function formatBillingMinorAmount(

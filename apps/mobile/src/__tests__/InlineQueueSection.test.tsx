@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { InlineQueueSection, type InlineQueueSectionProps } from '@/session/InlineQueueSection';
 import type { InputProjection } from '@/session/types';
+import { ACP_MODEL_NOT_OFFERED_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import { i18n } from '@/i18n';
 
 vi.mock('react-native', async () => {
@@ -476,4 +477,36 @@ it('leaves the 44 pt auto-continue resume action without hit slop', async () => 
   expect(host.querySelector('[data-testid="queue.inline.pausedBanner"]')).not.toBeNull();
   expect(hitSlopOf(button('resume'))).toBeNull();
   expect(minHeightOf(button('resume'))).toBeGreaterThanOrEqual(44);
+});
+
+describe('ACP model not offered notice', () => {
+  const refusal = { ...projection, error: `LAZY_CREATE_FAILED: ${ACP_MODEL_NOT_OFFERED_MESSAGE}` };
+  const noticeButtons = () => [...host.querySelectorAll('[data-testid="queue.inline.error"] button[data-testid]')]
+    .map((node) => node.getAttribute('data-testid'));
+
+  it.each([
+    ['task owner', { onChangeModel: vi.fn(), onSwitchModelAndRetry: vi.fn() }],
+    ['shared-task guest', {}],
+  ])('explains the refusal to a %s with the same actions as a plain failure', async (_label, props) => {
+    await show({ projection: { ...projection, error: 'provider unavailable' }, ...props });
+    const plainButtons = noticeButtons();
+    await show({ projection: refusal, ...props });
+    const notice = host.querySelector('[data-testid="queue.inline.error"]')!;
+    expect(notice.textContent).toContain('message.queue.acpModelNotOffered');
+    expect(notice.textContent).not.toContain('session.tail.replyFailed');
+    expect(noticeButtons()).toEqual(plainButtons);
+    expect(button('changeModel')).toBeNull();
+    expect(button('resume').disabled).toBe(false);
+    await act(async () => button('retry').click());
+    expect(retry).toHaveBeenCalledOnce();
+    expect(clear).not.toHaveBeenCalled();
+    expect(resume).not.toHaveBeenCalled();
+  });
+
+  it('keeps an empty engine catalog on the generic notice', async () => {
+    await show({ projection: { ...projection, error: 'LAZY_CREATE_FAILED: The plugin engine did not load any available models when starting this session' } });
+    const notice = host.querySelector('[data-testid="queue.inline.error"]')!;
+    expect(notice.textContent).toContain('session.tail.replyFailed');
+    expect(notice.textContent).not.toContain('message.queue.acpModelNotOffered');
+  });
 });

@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { composerPetApproval, getPluginHostUi } from '@cindy/plugin-protocol';
+import { composerPetApproval, getPluginHostUi, messageActionApproval } from '@cindy/plugin-protocol';
 import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -210,6 +210,23 @@ describe('GhostInstallReceiptStore cleanup', () => {
     if (prior.state === 'approved') expect(prior.receipt.approvedComposerPet).toBeUndefined();
     await store.write(createGhostInstallReceipt({ ...base, manifest, approvedComposerPet }));
     expect(store.read('hello')).toMatchObject({ state: 'approved', receipt: { approvedComposerPet } });
+  });
+
+  it('round-trips the exact action grant and discards mismatched message permissions', async () => {
+    const base = createSetupReceipt();
+    const parsed = validateGhostManifest({
+      schemaVersion: 3, id: 'hello', name: 'Hello', version: '1.0.0', kind: 'chip', entry: 'main.js', minCindyVersion: '0.1.180',
+      tools: [{ name: 'inspect', description: 'Inspect' }],
+      mcpApps: { ui: { resources: [{ uri: 'ui://notes', file: 'index.html' }], tools: { inspect: { visibility: ['app'] } } },
+        host: { contributions: [{ id: 'notes', title: 'Notes', position: 'message.actions', tool: 'inspect', messageAccess: 'read' }] } },
+    });
+    if (!parsed.ok) throw new Error(parsed.reason);
+    const manifest = parsed.manifest;
+    const approvedMessageActions = messageActionApproval(getPluginHostUi(manifest));
+    expect(approvedMessageActions).toBeTruthy();
+    expect(createGhostInstallReceipt({ ...base, manifest, approvedMessageActions: 'invalid' }).approvedMessageActions).toBeUndefined();
+    await store.write(createGhostInstallReceipt({ ...base, manifest, approvedMessageActions }));
+    expect(store.read('hello')).toMatchObject({ state: 'approved', receipt: { approvedMessageActions } });
   });
 
   it('commits a disabled receipt without snapshot work and still verifies re-enabling', async () => {

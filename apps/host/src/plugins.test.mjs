@@ -343,6 +343,7 @@ test('page tools accept a null task without changing task-bound context', async 
     } }),
     pluginAppResult: value => value,
     createContributionSessionGatewayPorts, liveSessionContribution,
+    createHostEnterpriseMediaGate: () => async () => ({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' }),
     createCindyGhostsMcpServer: () => ({}),
     permissionModeOrAsk: mode => mode,
     resolveGhostFsSessionSnapshot: (getSession, id, instance) => {
@@ -716,11 +717,16 @@ test('runs and reaps real plugin workers through the common broker', async t => 
   const ready = new Promise(resolve => { readyResolve = resolve; });
   const echo = new Promise(resolve => { echoResolve = resolve; });
   const terminalExits = new Map();
+  const waitForTerminalExit = pid => {
+    const pty = [...terminalExits.keys()].find(item => item.pid === pid);
+    assert.ok(pty);
+    return terminalExits.get(pty);
+  };
   const terminals = new HostTerminalService({ spawn: (...args) => {
     const pty = defaultPtySpawn(...args);
     let text = '';
     pty.onData(chunk => { text += chunk; if (text.includes('managed-ready')) readyResolve(); if (text.includes('"filtered":true')) echoResolve(); });
-    terminalExits.set(pty.pid, new Promise(resolve => pty.onExit(resolve)));
+    terminalExits.set(pty, new Promise(resolve => pty.onExit(resolve)));
     return pty;
   } });
   const owner = () => ({ dataOwnerId: 'fixture-owner', ownerGeneration: 1 });
@@ -837,13 +843,13 @@ test('runs and reaps real plugin workers through the common broker', async t => 
     assert.match(resumed.chunks.map(chunk => chunk.data).join(''), /"filtered":true/);
     assert.equal((await terminalCall('terminal_list')).jobs[0].id, terminal.job.id);
     await terminalCall('terminal_stop', { id: terminal.job.id });
-    await terminalExits.get(terminal.job.pid);
+    await waitForTerminalExit(terminal.job.pid);
     assert.equal((await terminalCall('terminal_list')).jobs[0].status, 'exited');
     await terminalCall('terminal_forget', { id: terminal.job.id });
     assert.deepEqual((await terminalCall('terminal_list')).jobs, []);
     const background = await terminalCall('terminal_start', { program: { command: process.execPath, args: [path.join(dir, 'terminal.cjs')] } });
     await broker.stopAndWait('test-node');
-    await terminalExits.get(background.job.pid);
+    await waitForTerminalExit(background.job.pid);
     assert.equal(terminals.manager.has(background.job.id), false);
     assert.throws(() => process.kill(first.result.pid, 0), { code: 'ESRCH' });
     ghost.enabled = false;

@@ -511,6 +511,11 @@ it('skips recently validated targets during home collection discovery while prob
     { ...targets[0], offline: true },
     targets[1],
   ]);
+  expect(planRemoteHomeCollectionDiscovery(targets, [], validatedAt, 304_999)).toBeNull();
+  expect(planRemoteHomeCollectionDiscovery(targets, [], validatedAt, 305_000)).toEqual([
+    { ...targets[0], offline: true },
+    targets[1],
+  ]);
   const third = { deviceId: 'mac-3', deviceName: 'Mini' };
   expect(planRemoteHomeCollectionDiscovery(
     [...targets, third],

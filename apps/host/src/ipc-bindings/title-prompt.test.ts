@@ -10,6 +10,7 @@ import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionSt
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
+import { eq } from 'drizzle-orm';
 import { messages, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import type { UtilityTextRequestOptions } from '../../../desktop/src/main/utility-model/oneShotCandidatesCore.js';
 import { createHostAutoTitle, type HostAutoTitleDeps } from '../agent/auto-title.js';
@@ -176,4 +177,38 @@ test('returning to a phase cancelled during throttle shares one fresh dispatch',
     assert.deepEqual(response.body.result, expected);
   }
   assert.equal(calls.length, 2);
+});
+
+test('scheduledModelBaseline projected agentKind passes both prediction gates and rejects retired baselines', async t => {
+  const { invoke, calls, opened } = await fixture(t);
+  const ccBaseline = JSON.stringify({
+    scopeId: 'sched-1',
+    agentKind: 'claude-code',
+    model: 'claude-sonnet',
+    providerId: 'anthropic',
+    effort: null,
+    fastMode: false,
+  });
+  await opened.drizzle.update(sessions).set({
+    agentKind: 'acp',
+    providerId: 'acp-plugin:dsh-acp:dsh',
+    scheduledModelBaseline: ccBaseline,
+  }).where(eq(sessions.id, 'task'));
+
+  const staleRawDbRequest = { sessionId: 'task', agentKind: 'acp', turnGen: 1, completionRevision: 50 };
+  const projectedRequest = { sessionId: 'task', agentKind: 'claude-code', turnGen: 1, completionRevision: 50 };
+
+  assert.deepEqual((await invoke('predict-prompt', staleRawDbRequest)).body.result, { prompt: null });
+  assert.equal(calls.length, 0);
+
+  assert.deepEqual((await invoke('predict-prompt', projectedRequest)).body.result, { prompt: 'Inspect ledger' });
+  assert.equal(calls.length, 1);
+
+  await opened.drizzle.update(sessions).set({
+    scheduledModelBaseline: null,
+  }).where(eq(sessions.id, 'task'));
+
+  assert.deepEqual((await invoke('predict-prompt', projectedRequest)).body.result, { prompt: null });
+  assert.deepEqual((await invoke('predict-prompt', staleRawDbRequest)).body.result, { prompt: null });
+  assert.equal(calls.length, 1);
 });

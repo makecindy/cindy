@@ -3,8 +3,10 @@ export * from './botGroupProcess.js';
 import type { BotGroupQuoteInput, BotGroupQuoteView } from './botGroupQuote';
 import type { BotGroupLiveTaskView, BotGroupTaskCardView } from './botGroupTask';
 import { isOwnBotGroupSpeaker, isOwnBotGroupWork } from './teammateStatus.js';
+import { effectiveBotLanePermissionModeFromPolicy } from './executionPolicy.js';
 
 export * from './botGroupQuote';
+export * from './botGroupSelectionQuote.js';
 export * from './botGroupTask';
 export * from './botGroupMessageEdit';
 export * from './botGroupAttachmentLinks.js';
@@ -129,7 +131,7 @@ export const BOT_GROUP_CAPABILITY_NOTICE_CODES = [
   'GROUP_AUTHORIZATION_REQUIRED', 'GROUP_AUTHORIZATION_UNAVAILABLE', 'ATTACHMENTS_UNAVAILABLE',
   'ATTACHMENTS_DOWNLOAD_FAILED', 'ATTACHMENTS_LIMIT_REACHED', 'ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED',
   'GROUP_ASSISTANT_UNAVAILABLE', 'GROUP_ASSISTANT_DEVICE_REQUIRED', 'GROUP_ASSISTANT_DEVICE_OFFLINE',
-  'READ_ONLY_ENGINE_UNSUPPORTED',
+  'READ_ONLY_ENGINE_UNSUPPORTED', 'CHAT_ONLY_ENGINE_UNSUPPORTED',
 ] as const;
 export type BotGroupCapabilityNoticeCode = typeof BOT_GROUP_CAPABILITY_NOTICE_CODES[number];
 export const BOT_GROUP_PICTURE_AVATAR_KIND = 'image';
@@ -372,6 +374,7 @@ export interface BotGroupMessageView {
   lockedAt?: number | null;
   lockedBy?: string | null;
   canLock?: boolean;
+  canRenameTopic?: boolean;
   entryMode?: BotGroupChatMode;
   chatModeChange?: BotGroupChatModeChangeEvent;
   isSelf?: boolean;
@@ -1092,6 +1095,7 @@ export interface BotGroupSummary {
   supportsMessageDelete?: boolean;
   supportsSlowmode?: boolean;
   supportsTopicLock?: boolean;
+  supportsTopicRename?: boolean;
   supportsJoinControl?: boolean;
   joinScope?: BotGroupJoinScope;
   joinVerification?: BotGroupJoinVerification;
@@ -1229,6 +1233,8 @@ export type BotGroupErrorCode =
   | 'SLOWMODE_LIMITED'
   | 'TOPIC_LOCKED'
   | 'TOPIC_LOCK_FORBIDDEN'
+  | 'TOPIC_RENAME_FORBIDDEN'
+  | 'TOPIC_TITLE_REQUIRED'
   | 'INTERNAL';
 
 export interface BotGroupFailure {
@@ -1421,6 +1427,7 @@ export type BotGroupRemoteActionId =
   | 'delete'
   | 'deleteMessage'
   | 'lockTopic'
+  | 'renameTopic'
   | 'list-join-requests'
   | 'decide-join-request'
   | 'withdraw-join-request'
@@ -1445,6 +1452,7 @@ export interface BotGroupRemoteChatData extends BotGroupDetail {
   supportsSettingsManagement?: boolean;
   supportsAssistantManagement?: boolean;
   supportsTopicLockManagement?: boolean;
+  supportsTopicRenameManagement?: boolean;
 }
 
 export const BOT_GROUP_CLIENT_ID_PREFIX = 'bot-group:';
@@ -1486,34 +1494,28 @@ export function isChatOnlyGroupLane(routeKey: string | null | undefined): boolea
   return /^group:[^:]+:access:chat:[1-9][0-9]*(?::mask:[^:]+)?(?::plan:[^:]+|:thread:[^:]+|:talk:[^:]+|:personal-digest)?$/.test(routeKey ?? '');
 }
 
-export function createBotLanePermissionPolicy() {
-  function groupLaneGuestPolicy(routeKey: string | null | undefined): ChatLaneGuestPolicy | null {
-    const match = typeof routeKey === 'string'
-      ? /^group:[^:]+:access:tools:[1-9][0-9]*:policy:(ro|auto|full)(?::(?:plan|thread|talk):[^:]+|:personal-digest)?$/.exec(routeKey)
-      : null;
-    return match ? (match[1] as ChatLaneGuestPolicy) : null;
-  }
+export function groupLaneGuestPolicy(routeKey: string | null | undefined): ChatLaneGuestPolicy | null {
+  const match = typeof routeKey === 'string'
+    ? /^group:[^:]+:access:tools:[1-9][0-9]*:policy:(ro|auto|full)(?::(?:plan|thread|talk):[^:]+|:personal-digest)?$/.exec(routeKey)
+    : null;
+  return match ? (match[1] as ChatLaneGuestPolicy) : null;
+}
 
+export function createBotLanePermissionPolicy(
+  evaluateEffectiveMode: typeof effectiveBotLanePermissionModeFromPolicy = effectiveBotLanePermissionModeFromPolicy,
+) {
   function effectiveBotLanePermissionMode<T extends string | undefined>(
     baseMode: T,
     role: string,
     routeKey: string | null | undefined,
   ): T | 'ask' | 'auto' {
-    if (role === 'channel' && routeKey?.startsWith('im:plugin:')) {
-      const pluginLane = /^im:plugin:[0-9a-f]{12}:(guest|owner):[0-9a-f]{64}(?::(ask|auto|bypassPermissions))?$/.exec(routeKey);
-      if (pluginLane?.[1] === 'guest' || pluginLane?.[2] === 'ask') return 'ask';
-      if (pluginLane?.[2] === 'auto' && baseMode === 'bypassPermissions') return 'auto';
-    }
-    const policy = role === 'group' ? groupLaneGuestPolicy(routeKey) : null;
-    if (policy === 'ro') return 'ask';
-    if (policy === 'auto' && baseMode === 'bypassPermissions') return 'auto';
-    return baseMode;
+    return evaluateEffectiveMode(baseMode, role, routeKey);
   }
 
   return { groupLaneGuestPolicy, effectiveBotLanePermissionMode };
 }
 
-export const { groupLaneGuestPolicy, effectiveBotLanePermissionMode } = createBotLanePermissionPolicy();
+export const { effectiveBotLanePermissionMode } = createBotLanePermissionPolicy();
 
 export function isReadOnlyProjectGroupLane(routeKey: string | null | undefined): boolean {
   return groupLaneGuestPolicy(routeKey) === 'ro';
@@ -1620,6 +1622,7 @@ export type ChatGroupAction =
   | { type: 'update'; name: string; topic: string; description: string; expectedRevision: number; responseMode?: BotGroupReplyMode; speakingMode?: BotGroupSpeakingMode; allowMentionAllBots?: boolean; allowMemberMentionAll?: boolean; allowMemberInvites?: boolean; botReplyInThread?: boolean; assistant?: boolean; chatMode?: BotGroupChatMode; topicPostPermission?: BotGroupTopicPostPermission; slowmodeSeconds?: number; topicPostSlowmodeSeconds?: number; joinScope?: BotGroupJoinScope; joinVerification?: BotGroupJoinVerification; memberInvitePermission?: BotGroupInvitePermission; botInvitePermission?: BotGroupInvitePermission; disablePublicAddress?: boolean }
   | { type: 'deleteMessage'; messageId: string }
   | { type: 'lockTopic'; messageId: string; locked: boolean }
+  | { type: 'renameTopic'; messageId: string; title: string }
   | { type: 'listJoinRequests'; status?: 'pending'; before?: string; limit?: number }
   | { type: 'withdrawJoinRequest' }
   | { type: 'decideJoinRequest'; requestId: string; decision: ChatJoinRequestDecision; reason?: string }
@@ -1669,7 +1672,7 @@ export interface ChatServerApi {
     nextBefore: string | null;
   }>>;
   followThread(input: { groupId: string; rootId: string; following: boolean }): Promise<ChatServerResult<{ following: boolean }>>;
-  reply(input: { groupId: string; rootId: string; quote?: BotGroupQuoteInput; text: string; clientId: string; mentions: BotGroupMention; attachments?: BotGroupAttachmentInput[] }): Promise<ChatServerResult<{ messageId: string }>>;
+  reply(input: { groupId: string; rootId: string; quote?: BotGroupQuoteInput; text: string; clientId: string; mentions: BotGroupMention; attachments?: BotGroupAttachmentInput[]; skipRootAuthorInference?: boolean }): Promise<ChatServerResult<{ messageId: string }>>;
   editMessage?(input: {
     groupId: string;
     messageId: string;
@@ -1779,6 +1782,27 @@ export function readGroupRepository(value: unknown): GroupRepository | null {
     return parsed?.kind === 'git' ? parsed : null;
   }
   return null;
+}
+
+export function limitBotGroupTopicTitleEdit(value: string, previous = '', unchangedSuffix?: string): string {
+  const text = value.replace(/[\uD800-\uDFFF]/gu, '');
+  const limit = BOT_GROUP_TOPIC_TITLE_MAX_CHARS;
+  if (text.length <= limit) return text;
+  const head = Array.from(text.slice(0, limit * 2));
+  if (head.length <= limit && text.length <= limit * 2) return text;
+
+  let suffix = unchangedSuffix;
+  if (suffix === undefined || !previous.endsWith(suffix) || !text.endsWith(suffix) || /^[\uDC00-\uDFFF]/.test(suffix)) {
+    const before = Array.from(previous);
+    const tail = Array.from(text.slice(-limit * 2));
+    let start = 0;
+    while (start < before.length && before[start] === head[start]) start++;
+    let kept = 0;
+    while (kept < before.length - start && before.at(-kept - 1) === tail.at(-kept - 1)) kept++;
+    suffix = before.slice(before.length - kept).join('');
+  }
+  const remaining = limit - Array.from(suffix).length;
+  return remaining < 0 ? head.slice(0, limit).join('') : head.slice(0, remaining).join('') + suffix;
 }
 
 export function normalizeBotGroupTopicTitle(raw: string | null | undefined): string | null {
@@ -1930,6 +1954,38 @@ export function canLockBotGroupTopic(input: {
   }
   if (input.viewerRole !== 'owner' && input.viewerRole !== 'admin') return false;
   return input.chatMode === 'topic' || input.locked === true;
+}
+
+export function canRenameBotGroupTopic(input: {
+  supportsTopicRename?: boolean;
+  chatMode?: BotGroupChatMode | null;
+  viewerActorId?: string | null;
+  viewerRole?: BotGroupMemberRole | null;
+  threadRootId?: string | null;
+  messageAuthorId?: string | null;
+  messageAuthorKind?: 'human' | 'bot' | 'integration' | 'system' | null;
+  messageOrigin?: string | null;
+  deleted?: boolean;
+  title?: string | null;
+  entryMode?: BotGroupChatMode | null;
+  isSpecialCard?: boolean;
+}): boolean {
+  if (
+    !input.supportsTopicRename
+    || input.deleted
+    || input.threadRootId
+    || input.isSpecialCard
+    || input.messageOrigin === 'system'
+    || input.messageAuthorKind === 'system'
+  ) {
+    return false;
+  }
+  const eligible = input.chatMode === 'topic'
+    || Boolean(normalizeBotGroupTopicTitle(input.title))
+    || input.entryMode === 'topic';
+  if (!eligible) return false;
+  if (input.viewerRole === 'owner' || input.viewerRole === 'admin') return true;
+  return Boolean(input.viewerActorId && input.viewerActorId === input.messageAuthorId);
 }
 
 export function readBotGroupChatModeChangeEvent(message: {

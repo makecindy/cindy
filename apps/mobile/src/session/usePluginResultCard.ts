@@ -476,6 +476,7 @@ export function useSessionPluginResource(deviceId: string | undefined, sessionId
       : () => undefined;
     const offTopic = startFocusedTopicSubscription({ deviceId, owner: `${collectionId}:${id}:${subscriberId}`, topic: 'sessions', subscribe, unsubscribe });
     const listener = AppState.addEventListener('change', (next) => {
+      if (next === 'active' && !missed) return;
       generation += 1;
       if (next !== 'active') {
         if (next !== 'inactive' || activeInFlightPushes) missed = true;

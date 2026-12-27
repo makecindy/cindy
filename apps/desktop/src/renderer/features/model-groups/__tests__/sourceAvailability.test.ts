@@ -542,3 +542,79 @@ describe('model group candidate availability after its model leaves the provider
       .toBeUndefined();
   });
 });
+
+describe('host-routed ACP candidate availability', () => {
+  const hostProviderId = 'custom:opencode-go';
+  const pluginKey = '_root__dsh-acp:dsh';
+  const pluginProviderId = `acp-plugin:${pluginKey}`;
+  const hostRoutedProviderId = `${pluginProviderId}@${hostProviderId}`;
+  const hostCandidate: ModelGroupCandidate = {
+    agentKind: 'acp',
+    providerId: hostRoutedProviderId,
+    model: 'deepseek-v4.1-flash',
+  };
+
+  function makeOptions(opts: {
+    pluginSuspended?: boolean;
+    pluginUnavailable?: boolean;
+    hostConnected?: boolean;
+    hostModels?: string[];
+  } = {}): SourceOption[] {
+    return [
+      {
+        key: modelGroupSourceKey({ providerId: pluginProviderId }),
+        providerId: pluginProviderId,
+        label: 'DeepSeek Harness',
+        usable: !opts.pluginSuspended && !opts.pluginUnavailable,
+        pluginEngine: {
+          key: pluginKey,
+          pluginId: '_root__dsh-acp',
+          id: 'dsh',
+          providerId: pluginProviderId,
+          name: 'DeepSeek Harness',
+          suspended: opts.pluginSuspended === true,
+          availability: { state: opts.pluginUnavailable ? 'unavailable' : 'available' },
+          models: [],
+          hostModelRouting: { protocols: ['anthropic-messages', 'openai-chat'] },
+        },
+      } as unknown as SourceOption,
+      {
+        key: modelGroupSourceKey({ providerId: hostProviderId }),
+        providerId: hostProviderId,
+        label: 'OpenCode Go',
+        usable: opts.hostConnected !== false,
+        provider: {
+          id: hostProviderId,
+          name: 'OpenCode Go',
+          source: 'user',
+          connected: opts.hostConnected !== false,
+          auth: { method: 'apiKey' },
+          routing: { 'claude-code': { upstream: 'https://opencode.ai', wireProtocol: 'anthropic-messages' } },
+          models: {
+            'claude-code': (opts.hostModels ?? ['deepseek-v4.1-flash']).map((id) => ({ id, name: id, efforts: [] })),
+            codex: [],
+            pi: [],
+          },
+        } as unknown as ProviderView,
+      } as unknown as SourceOption,
+    ];
+  }
+
+  it('reports healthy when both plugin engine and host provider support the model', () => {
+    expect(candidateStatus(route, hostCandidate, makeOptions(), new Map(), t, true)).toBeUndefined();
+  });
+
+  it('reports paused or notConnected when plugin engine is suspended or unavailable', () => {
+    expect(candidateStatus(route, hostCandidate, makeOptions({ pluginSuspended: true }), new Map(), t, true))
+      .toBe('settings.remoteControl.v2.providers.status.paused');
+    expect(candidateStatus(route, hostCandidate, makeOptions({ pluginUnavailable: true }), new Map(), t, true))
+      .toBe('modelGroups.settings.notConnected');
+  });
+
+  it('reports notConnected when host provider is disconnected or drops the model', () => {
+    expect(candidateStatus(route, hostCandidate, makeOptions({ hostConnected: false }), new Map(), t, true))
+      .toBe('modelGroups.settings.notConnected');
+    expect(candidateStatus(route, hostCandidate, makeOptions({ hostModels: ['other-model'] }), new Map(), t, true))
+      .toBe('modelGroups.settings.notConnected');
+  });
+});

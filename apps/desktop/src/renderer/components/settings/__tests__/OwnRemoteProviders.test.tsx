@@ -25,6 +25,7 @@ import {
   prefetchRemotePluginEngines,
   resetPluginEnginesStoreForTests,
 } from '@/hooks/usePluginEngines';
+import { evictDeviceProviders } from '@/hooks/useDeviceProviders';
 import { useControllableDevices } from '@/hooks/useControllableDevices';
 
 vi.mock('react-i18next', () => ({
@@ -45,6 +46,19 @@ vi.mock('@/hooks/useDevicesProviders', () => ({
     return catalogs.value;
   },
 }));
+
+const refresh = vi.hoisted(() => ({
+  catalog: vi.fn(),
+  error: vi.fn(),
+}));
+vi.mock('@/lib/remoteCatalogSnapshot', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/remoteCatalogSnapshot')>();
+  return { ...actual, refreshRemoteCatalogSnapshot: refresh.catalog };
+});
+vi.mock('@/lib/toast', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/toast')>();
+  return { ...actual, toast: { ...actual.toast, error: refresh.error } };
+});
 
 const usage = vi.hoisted(() => ({
   localClaude: vi.fn(),
@@ -399,6 +413,95 @@ describe('OwnRemoteProviderRows / OwnRemoteProviderDetail', () => {
     expect(screen.getByRole('button', { name: 'settings.providers.detail.moreActionsAria' })).toBeTruthy();
   });
 
+  it('refreshes the selected computer once and shows the updated models in place', async () => {
+    const { useDevicesProviders } = await vi.importActual<typeof import('@/hooks/useDevicesProviders')>(
+      '@/hooks/useDevicesProviders',
+    );
+    const { refreshRemoteCatalogSnapshot } = await vi.importActual<typeof import('@/lib/remoteCatalogSnapshot')>(
+      '@/lib/remoteCatalogSnapshot',
+    );
+    const deviceId = 'refresh-computer';
+    const remoteCatalog = (id: string, name: string) => ({
+      providers: [provider('anthropic', {
+        models: { 'claude-code': [{ id, name, contextWindow: 200_000, efforts: [] }] },
+      })],
+    });
+    const initial = remoteCatalog('opus', 'Opus 5.5');
+    const updated = remoteCatalog('new-opus', 'New Opus');
+    let resolveRefresh!: (value: typeof updated) => void;
+    const list = vi.fn().mockResolvedValueOnce(initial).mockImplementationOnce(() => new Promise((resolve) => {
+      resolveRefresh = resolve;
+    }));
+    const originalApi = window.electronAPI;
+    window.electronAPI = {
+      ...originalApi,
+      deviceLink: {
+        invoke: async (id: string, channel: string) => channel === 'maker:provider:list' ? list(id) : {},
+      },
+    } as unknown as Window['electronAPI'];
+    refresh.catalog.mockReset().mockImplementationOnce(refreshRemoteCatalogSnapshot);
+
+    function Detail() {
+      const snapshot = useDevicesProviders([deviceId], { retainDisplaySnapshot: true }).get(deviceId);
+      const current = snapshot?.providers[0];
+      return current && snapshot ? <OwnRemoteProviderDetail entry={{
+        ...entry, key: ownRemoteProviderKey(deviceId, current.id), deviceId, provider: current,
+        modelVisibilityOverrides: snapshot.modelVisibilityOverrides,
+      }} /> : null;
+    }
+
+    try {
+      render(<Detail />);
+      expect(await screen.findByText('Opus 5.5')).toBeTruthy();
+      const button = screen.getByRole('button', { name: 'settings.providers.models.refreshBuiltinAria' }) as HTMLButtonElement;
+      act(() => {
+        button.click();
+        button.click();
+      });
+      expect(refresh.catalog).toHaveBeenCalledExactlyOnceWith(deviceId);
+      expect(button.disabled).toBe(true);
+      expect(button.getAttribute('aria-busy')).toBe('true');
+      await waitFor(() => expect(list.mock.calls).toEqual([[deviceId], [deviceId]]));
+      await act(async () => resolveRefresh(updated));
+      expect(await screen.findByText('New Opus')).toBeTruthy();
+      expect(screen.queryByText('Opus 5.5')).toBeNull();
+      expect(button.disabled).toBe(false);
+      expect(button.getAttribute('aria-busy')).toBe('false');
+    } finally {
+      cleanup();
+      evictDeviceProviders(deviceId);
+      window.electronAPI = originalApi;
+    }
+  });
+
+  it('offers a retry after a failed refresh and suppresses a late failure after the owner changes', async () => {
+    refresh.error.mockClear();
+    refresh.catalog.mockReset().mockImplementationOnce(async (deviceId: string) => {
+      evictDeviceProviders(deviceId, { error: 'offline', keepIdle: true });
+    });
+    const { unmount } = render(<OwnRemoteProviderDetail entry={entry} />);
+    const button = screen.getByRole('button', { name: 'settings.providers.models.refreshBuiltinAria' });
+    await act(async () => fireEvent.click(button));
+    expect(refresh.error).toHaveBeenCalledWith('settings.providers.models.refreshFailed', {
+      action: { label: 'settings.providers.button.retry', onClick: expect.any(Function) },
+    });
+
+    let rejectRefresh!: (error: Error) => void;
+    refresh.catalog.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => {
+      rejectRefresh = reject;
+    }));
+    act(() => refresh.error.mock.calls[0][1].action.onClick());
+    expect(refresh.catalog.mock.calls).toEqual([['mini-a'], ['mini-a']]);
+    setDataOwnerGeneration('new-owner', 1);
+    try {
+      await act(async () => rejectRefresh(new Error('offline')));
+      expect(refresh.error).toHaveBeenCalledTimes(1);
+    } finally {
+      unmount();
+      setDataOwnerGeneration(null, 0);
+    }
+  });
+
   it('shows the selected computer’s subscription quota without management actions and clears it on switching', () => {
     const subscription = {
       ...entry,
@@ -408,7 +511,10 @@ describe('OwnRemoteProviderRows / OwnRemoteProviderDetail', () => {
     expect(screen.getByRole('progressbar').getAttribute('aria-valuetext')).toBe('quotaCard.remainingPercent:{"percent":63}');
     expect(usage.remoteClaude).toHaveBeenCalledWith('mini-a', 'anthropic', { live: false });
     expect(usage.localClaude.mock.calls.every(([enabled]) => !enabled)).toBe(true);
-    expect(screen.getAllByRole('button')).toEqual([screen.getByRole('button', { name: 'settings.providers.detail.moreActionsAria' })]);
+    expect(screen.getAllByRole('button')).toEqual([
+        screen.getByRole('button', { name: 'settings.providers.detail.moreActionsAria' }),
+        screen.getByRole('button', { name: 'settings.providers.models.refreshBuiltinAria' }),
+      ]);
     expect(screen.queryByRole('link')).toBeNull();
 
     rerender(<OwnRemoteProviderDetail entry={{ ...subscription, key: ownRemoteProviderKey('mini-b', 'anthropic'), deviceId: 'mini-b' }} />);
@@ -535,7 +641,10 @@ describe('OwnRemoteProviderRows / OwnRemoteProviderDetail', () => {
       expect(rows[1].textContent).toContain('second@example.com');
       expect(within(rows[1]).getByTestId('quota-plan-badge').textContent).toBe('Max 5×');
       expect(screen.queryByText('paused@example.com')).toBeNull();
-      expect(screen.getAllByRole('button')).toEqual([screen.getByRole('button', { name: 'settings.providers.detail.moreActionsAria' })]);
+      expect(screen.getAllByRole('button')).toEqual([
+        screen.getByRole('button', { name: 'settings.providers.detail.moreActionsAria' }),
+        screen.getByRole('button', { name: 'settings.providers.models.refreshBuiltinAria' }),
+      ]);
       expect(screen.queryByRole('link')).toBeNull();
 
       rerender(<OwnRemoteProviderDetail entry={{ ...subscription, key: ownRemoteProviderKey('mini-b', 'anthropic'), deviceId: 'mini-b' }} />);

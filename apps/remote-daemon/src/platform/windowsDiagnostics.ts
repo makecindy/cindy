@@ -22,15 +22,32 @@ const LOG_FILES: Record<keyof WindowsDiagnosticFailure, string> = {
   nodeRuntime: 'node-runtime.log',
 };
 
+type WindowsStartupEvent =
+  | { event: 'started'; version: string; pid: number }
+  | { event: 'startup_failed'; code: 'DAEMON_START_FAILED' | 'NODE_RUNTIME_FAILED' | 'SPAWN_FAILED' }
+  | { event: 'rolled_back' };
+
+export function createWindowsStartupLog(logsDir: string) {
+  if (process.platform !== 'win32') return undefined;
+  const append = createDiagnosticWriter(logsDir, 'startup.log');
+  return (record: WindowsStartupEvent) => append({ time: new Date().toISOString(), ...record });
+}
+
 export function createWindowsDiagnosticLog<K extends keyof WindowsDiagnosticFailure>(
   logsDir: string,
   operation: K,
 ): WindowsDiagnosticFailure[K] {
-  const file = path.join(logsDir, LOG_FILES[operation]);
+  const append = createDiagnosticWriter(logsDir, LOG_FILES[operation]);
+  return ((...[stage, code]: Parameters<WindowsDiagnosticFailure[K]>) =>
+    append({ level: 'warn', operation, stage, code })) as WindowsDiagnosticFailure[K];
+}
+
+function createDiagnosticWriter(logsDir: string, filename: string) {
+  const file = path.join(logsDir, filename);
   let pending = Promise.resolve();
 
-  return ((...[stage, code]: Parameters<WindowsDiagnosticFailure[K]>) => {
-    const line = JSON.stringify({ level: 'warn', operation, stage, code }) + '\n';
+  return (record: object) => {
+    const line = JSON.stringify(record) + '\n';
     pending = pending.then(async () => {
       const dir = await fs.lstat(logsDir).catch((error: NodeJS.ErrnoException) => {
         if (error.code !== 'ENOENT') throw error;
@@ -48,5 +65,5 @@ export function createWindowsDiagnosticLog<K extends keyof WindowsDiagnosticFail
       await fs.appendFile(file, line, { mode: 0o600, flag: !info || rotate ? 'ax' : 'a' });
     }).catch(() => undefined);
     return pending;
-  }) as WindowsDiagnosticFailure[K];
+  };
 }

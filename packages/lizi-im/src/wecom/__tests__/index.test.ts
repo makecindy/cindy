@@ -1588,6 +1588,129 @@ describe("WecomIM routing and ownership", () => {
     }
   });
 
+  it.each([
+    {
+      label: "multi-byte name over 255 bytes",
+      filename: `${"报".repeat(83)}aa.png_backup`,
+      expectedName: `${"报".repeat(83)}aa.png`,
+    },
+    {
+      label: "ASCII name over 160 chars with long suffix",
+      filename: `${"a".repeat(156)}.png12345678901234567`,
+      expectedName: `${"a".repeat(156)}.png`,
+    },
+  ])("classifies an inbound file ($label) from the pre-truncation filename", async ({ filename, expectedName }) => {
+    const { host, secrets } = createHost();
+    secrets.set("wecom-owner-user-id", "owner");
+    const stage = vi.fn(async ({ fileName }: { fileName: string }) => ({
+      absPath: `/staging/${fileName}`,
+      discard: vi.fn(async () => {}),
+    }));
+    const cacheImage = vi.fn(async () => {
+      throw new Error("not an image");
+    });
+    const cacheMedia = vi.fn();
+    host.files = { stage };
+    host.media = {
+      cacheImage,
+      cacheMedia,
+      getCachedImage: vi.fn(async () => null),
+      resolveMediaUrl: () => null,
+    } as never;
+    const client = new FakeClient();
+    client.downloadFile.mockImplementationOnce(async () => ({ buffer: Buffer.from("plain-text"), filename }));
+    const im = new WecomIM(host, { clientFactory: () => client as never });
+    const received: IMMessageEvent[] = [];
+    im.onMessage((event) => received.push(event));
+
+    await im.init();
+    client.emit("message.file", {
+      body: {
+        msgid: `long-non-image-${expectedName.length}`,
+        aibotid: "bot-1",
+        chattype: "single",
+        from: { userid: "owner" },
+        msgtype: "file",
+        file: { url: "https://example.invalid/file" },
+      },
+    });
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+
+    expect(cacheImage).not.toHaveBeenCalled();
+    expect(cacheMedia).not.toHaveBeenCalled();
+    expect(stage).toHaveBeenCalledWith({
+      integration: "wecom",
+      buffer: Buffer.from("plain-text"),
+      fileName: expectedName,
+    });
+    expect(received[0]?.unsupported).toEqual([]);
+    expect(received[0]?.attachments).toEqual([
+      expect.objectContaining({
+        kind: "file",
+        originalName: expectedName,
+        mimeType: "application/octet-stream",
+      }),
+    ]);
+  });
+
+  it("uses fallback media MIME for inbound video and image when truncation creates a fake extension", async () => {
+    const { host, secrets } = createHost();
+    secrets.set("wecom-owner-user-id", "owner");
+    const videoName = `${"报".repeat(83)}aa.mp3_backup`;
+    const imageName = `${"报".repeat(83)}aa.png_backup`;
+    const cacheMedia = vi.fn(async ({ mimeType }: { mimeType: string }) => ({
+      absPath: "/blobs/video.mp4",
+      url: "cindy-media://blobs/video.mp4",
+      mimeType,
+      discard: vi.fn(async () => {}),
+    }));
+    const cacheImage = vi.fn(async ({ mimeType }: { mimeType: string }) => ({
+      absPath: "/blobs/image.jpg",
+      url: "cindy-media://blobs/image.jpg",
+      mimeType,
+      discard: vi.fn(async () => {}),
+    }));
+    host.media = {
+      cacheImage,
+      cacheMedia,
+      getCachedImage: vi.fn(async () => null),
+      resolveMediaUrl: () => null,
+    } as never;
+    const client = new FakeClient();
+    client.downloadFile
+      .mockResolvedValueOnce({ buffer: Buffer.from("video"), filename: videoName })
+      .mockResolvedValueOnce({ buffer: Buffer.from("image"), filename: imageName });
+    const im = new WecomIM(host, { clientFactory: () => client as never });
+    const received: IMMessageEvent[] = [];
+    im.onMessage((event) => received.push(event));
+
+    await im.init();
+    client.emit("message.video", {
+      body: {
+        msgid: "long-fake-video-ext",
+        aibotid: "bot-1",
+        chattype: "single",
+        from: { userid: "owner" },
+        msgtype: "video",
+        video: { url: "https://example.invalid/video" },
+      },
+    });
+    client.emit("message.image", {
+      body: {
+        msgid: "long-fake-image-ext",
+        aibotid: "bot-1",
+        chattype: "single",
+        from: { userid: "owner" },
+        msgtype: "image",
+        image: { url: "https://example.invalid/image" },
+      },
+    });
+    await vi.waitFor(() => expect(received).toHaveLength(2));
+
+    expect(cacheMedia).toHaveBeenCalledWith(expect.objectContaining({ mimeType: "video/mp4" }));
+    expect(cacheImage).toHaveBeenCalledWith(expect.objectContaining({ mimeType: "image/jpeg" }));
+  });
+
   it("does not download an inbound image when host.media is missing", async () => {
     const { host, secrets } = createHost();
     secrets.set("wecom-owner-user-id", "owner");

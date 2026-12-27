@@ -17,9 +17,11 @@ import {
   type TurnReplyItemKind,
 } from '@cindy/maker-shared/turn-top-anchor';
 import { userImageTileHeight } from '@cindy/maker-shared/user-image-strip';
-import type {
-  MobileMessageRenderItem,
-  MobileWorkChildItem,
+import type { SessionComposerSlot } from '@cindy/maker-shared/session-operation';
+import {
+  countRunningAgentTasks,
+  type MobileMessageRenderItem,
+  type MobileWorkChildItem,
 } from '@/session/messageRenderModel';
 import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
 
@@ -62,6 +64,36 @@ export function mobileMessageListBottomPadding(bottomOverlayHeight?: number, con
     return MOBILE_MESSAGE_LIST_BOTTOM_PADDING;
   }
   return Math.max(MOBILE_MESSAGE_LIST_BOTTOM_PADDING, Math.ceil(bottomOverlayHeight));
+}
+
+export interface SessionContentBottomInsetInput {
+  bottomOverlayHeight?: number;
+  companionInlineInteraction: boolean;
+  inlineFeedbackInteraction: boolean;
+  shareSelectionActive: boolean;
+  composerSlot: SessionComposerSlot;
+  nativeComposerFrameAvailable: boolean;
+  inlineGap: number;
+}
+
+export function resolveSessionContentBottomInset(
+  input: SessionContentBottomInsetInput,
+): number | undefined {
+  const measuredOverlayHeight = typeof input.bottomOverlayHeight === 'number'
+    && Number.isFinite(input.bottomOverlayHeight)
+    && input.bottomOverlayHeight > 0
+    ? input.bottomOverlayHeight
+    : 0;
+  if (input.companionInlineInteraction && !input.inlineFeedbackInteraction && !input.shareSelectionActive) {
+    if (input.composerSlot === 'pending-interaction') {
+      return input.inlineGap;
+    }
+    return (measuredOverlayHeight || MOBILE_MESSAGE_LIST_BOTTOM_PADDING) + input.inlineGap;
+  }
+  if (input.nativeComposerFrameAvailable && input.composerSlot === 'editable' && !input.shareSelectionActive) {
+    return measuredOverlayHeight > 0 ? measuredOverlayHeight : MOBILE_MESSAGE_LIST_BOTTOM_PADDING;
+  }
+  return undefined;
 }
 
 export function mobileMessageListNearBottomThreshold(bottomOverlayHeight?: number): number {
@@ -485,6 +517,17 @@ function findMobileTurnReplyEndIndex(
   return endIndex;
 }
 
+export function mobileSplitReplyOpening(items: readonly MobileMessageRenderItem[], tailIndex: number) {
+  const tail = items[tailIndex];
+  if (tailIndex < 1 || tail?.type !== 'message' || tail.message.kind !== 'assistant') return;
+  const previous = items[tailIndex - 1];
+  if (previous.type !== 'message' || previous.message.kind !== 'assistant') return;
+  const reply = findMobileLatestTurnReply(items);
+  if (reply && reply.index < tailIndex && findMobileTurnReplyEndIndex(items, reply.index) === tailIndex) {
+    return { key: reply.key, index: reply.index };
+  }
+}
+
 export interface MobileTurnMeasuredGeometryState {
   sizes?: ReadonlyMap<string, number>;
   positionAtIndex?: (index: number) => number | undefined;
@@ -800,7 +843,8 @@ function estimateMobileItemLead(
         ? Math.max(0, item.openTail)
         : 0;
       const previewRows = Math.min(3, Math.max(openTail, item.isStreaming === true ? Math.min(3, childCount) : 0));
-      return { heightPx: 48 + previewRows * 28, reliable: true };
+      const runningTasks = item.teammateJournal ? countRunningAgentTasks(item.children) : 0;
+      return { heightPx: 48 + previewRows * 28 + runningTasks * 48, reliable: runningTasks === 0 };
     }
     return { heightPx: 48 + Math.max(1, childCount) * 44, reliable: false };
   }

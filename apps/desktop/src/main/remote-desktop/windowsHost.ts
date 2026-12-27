@@ -101,6 +101,7 @@ async function resolveArtifacts(
         'src/standby.rs',
         'src/scroll.rs',
         'src/selection.rs',
+        'src/shortcuts.rs',
         'src/verify.rs',
       ].map((file) => path.join('windows-input', file)),
     );
@@ -258,17 +259,17 @@ async function probeWindowsDesktopSupport(): Promise<WindowsDesktopSupport | und
       windowsHide: true,
     }));
   } catch (error) {
-    if (error instanceof WindowsDesktopArtifactsMissing) return 'missing';
+    if (error instanceof WindowsDesktopArtifactsMissing) return 'installRequired';
     log.warn(
       'status failed',
       readWindowsDesktopDetail((error as { stdout?: unknown })?.stdout) ?? error,
     );
     return 'unavailable';
   }
-  const status = stdout.trim().split(' ')[0];
-  if (status === 'missing') return 'missing';
+  const status = stdout.trim();
+  if (status === 'missing' || status === 'stopped' || status === 'mismatch') return status;
   if (status !== 'ready') {
-    log.warn('lock-screen setup unavailable:', readWindowsDesktopDetail(stdout) ?? status);
+    log.warn('lock-screen setup unavailable:', readWindowsDesktopDetail(stdout) ?? 'unavailable');
     return 'unavailable';
   }
   const startedAt = performance.now();
@@ -283,7 +284,7 @@ async function probeWindowsDesktopSupport(): Promise<WindowsDesktopSupport | und
         performance.now() - startedAt >= PROBE_RETRY_WINDOW_MS
       ) {
         log.warn('service is running but refused a pipe probe', error);
-        return 'missing';
+        return 'refused';
       }
       await pause(PROBE_RETRY_MS);
     }

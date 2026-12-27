@@ -792,3 +792,24 @@ test('plugin computer groups with local engine facts have the same read-only vie
   assert.deepEqual(f.writes, []);
   assert.deepEqual(f.snapshot(), before);
 });
+
+test('the Host shows a shared computer it cannot confirm as offline under its saved name and removed only on evidence', async t => {
+  await fixture(t);
+  const runtime = createHostProviderGroupRuntime({
+    pluginGroups: null,
+    ownerKey: () => 'cloud:a:1', isBoundaryPending: () => false, deviceLink: () => null,
+    listLocalProviders: async () => [], localDeviceName: () => 'This Mac', localAppVersion: () => '9.9.9',
+    deviceLinkEndpoint: () => 'https://device-link.invalid',
+    groups: { listProviderGroups: () => ({}), readProviderGroup: () => null }, listBindings: () => ({}), readSubscriptionPoolUsage: async () => undefined,
+    receivedShares: { list: () => [], accessEpoch: () => 0, state: () => 'unavailable', removed: shareId => shareId === 'share-gone' },
+  });
+  const unknown = { ...SHARE, label: 'Kai PC' };
+  const gone = { ...SHARE, key: 'share:share-gone:anthropic', agentDeviceId: 'share:share-gone', label: 'Old PC' };
+  const resolved = await runtime.directory.resolveMembers('anthropic', { strategy: 'order', autoSwitch: true, members: [unknown, gone] } as never);
+  assert.deepEqual(resolved.map(entry => [entry.member.key, entry.label, entry.state, entry.reason ?? null]), [
+    [unknown.key, 'Kai PC', 'offline', null],
+    [gone.key, 'Old PC', 'unavailable', 'share-removed'],
+  ]);
+  assert.equal(await runtime.directory.probe('share:share-1', 'anthropic'), 'unavailable',
+    'the live check before waiting or switching still treats an unlisted share as unusable');
+});

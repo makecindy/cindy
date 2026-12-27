@@ -1,4 +1,5 @@
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
+import type { SupportedLocale } from '../../../desktop/src/shared/locale.js';
 import {
   probeRemoteAgent, RemoteCodexInstallPreflightError, type RemoteHost,
 } from '@cindy/maker-remote-ssh';
@@ -102,11 +103,11 @@ export function createHostCodexDaemonPreparation(pool: ReturnType<typeof createH
     }
   }
 
-  return async (id: string, signal?: AbortSignal, checkBeforeReply?: HostIpcHandlerContext['checkBeforeReply']) => {
+  return async (id: string, signal?: AbortSignal, checkBeforeReply?: HostIpcHandlerContext['checkBeforeReply'], requestLocale?: SupportedLocale) => {
     const admitted = pool.captureAdmission();
     checkBeforeReply?.(async () => pool.assertReplyIdentity);
     signal?.throwIfAborted();
-    const host = await pool.connectForExplicitAction(id, signal);
+    const host = await pool.connectForExplicitAction(id, signal, requestLocale);
     admitted();
     const { identity, assertTarget } = await captureSshActionTarget(pool, host);
     admitted();

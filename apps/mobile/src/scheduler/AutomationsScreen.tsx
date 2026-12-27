@@ -1,4 +1,4 @@
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Alert,
   StyleSheet,
@@ -180,6 +180,12 @@ function AutomationsDirectory({ initialDeviceId, initialScheduleId }: { initialD
     () => data.items.find((item) => item.key === selectedKey) ?? null,
     [data.items, selectedKey],
   );
+
+  const editGeneration = useRef(0);
+  const selectedAutomationKey = rawSelectedItem?.key;
+  useLayoutEffect(() => () => {
+    editGeneration.current += 1;
+  }, [focused, selectedAutomationKey]);
 
   const selectedDetailState = rawSelectedItem ? data.detailByKey[rawSelectedItem.key] : undefined;
 
@@ -418,11 +424,14 @@ function AutomationsDirectory({ initialDeviceId, initialScheduleId }: { initialD
 
   const handleOpenEdit = useCallback(
     async (target: HostedAutomationItem, closeDetailFirst: boolean) => {
+      const generation = ++editGeneration.current;
       let resolved = target;
       if (target.schedule.summaryOnly) {
         let hydrated = await loadScheduleDetail(target.deviceId, target.schedule.id);
+        if (generation !== editGeneration.current) return;
         if (hydrated && !isHydratedScheduleFresh(target.schedule, hydrated)) {
           hydrated = await loadScheduleDetail(target.deviceId, target.schedule.id, { force: true });
+          if (generation !== editGeneration.current) return;
         }
         if (!hydrated || !isHydratedScheduleFresh(target.schedule, hydrated)) {
           Alert.alert(t('automations.title'), t('automations.detail.loadConfigError'));
@@ -556,12 +565,13 @@ function AutomationsDirectory({ initialDeviceId, initialScheduleId }: { initialD
   );
 
   const handleOpenCreate = useCallback(() => {
+    editGeneration.current += 1;
     setFormState({ mode: 'create' });
   }, []);
 
   const handleOpenConnectComputer = useCallback(() => {
-    router.push('/devices/manage');
-  }, [router]);
+    guardedPush('/devices/manage');
+  }, [guardedPush]);
 
   const handleOpenComputerPicker = useCallback(() => {
     setDevicePickerSnap('half');
