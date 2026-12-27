@@ -12,8 +12,8 @@ sources:
   - "apps/desktop/src/renderer/components/settings/SettingsView.tsx"
   - "packages/cindy-tools/src/ghost/mcpServer.ts"
   - "docs/native-plugins-troubleshooting.md"
-verified: 2026-12-26
-verifiedRevision: 587b12856a46a1751a43aa2e54ccada397d88290
+verified: 2026-12-27
+verifiedRevision: 110a486fefa82984dee322719526f535f727f3c3
 ---
 
 1. Open **Plugins** in the sidebar, then open the plugin marketplace. Browse by category, combine it with the official or community filter, or search by service name. Review the permissions on the plugin’s detail page and install it.

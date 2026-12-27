@@ -268,6 +268,69 @@ it.each(['busy', 'after disconnect', 'both late', 'changed step', 'changed actio
   },
 );
 
+it.each([
+  { mode: 'satisfied', lost: true, closed: true },
+  { mode: 'removed', lost: true, closed: true },
+  { mode: 'satisfied', lost: false, closed: true },
+  { mode: 'failed', lost: true, closed: false },
+  { mode: 'pending', lost: false, closed: false },
+] as const)('rechecks the latest card after a retry ends: $mode, reply lost $lost', async ({ mode, lost, closed }) => {
+  vi.useFakeTimers();
+  h.platform.OS = 'ios';
+  h.ownerCurrent = true;
+  h.state.currentState = 'active';
+  h.epoch = 1;
+  h.alerts = [];
+  h.returned = Promise.withResolvers();
+  h.opened.mockResolvedValue({ type: 'opened' });
+  h.hold.mockReturnValue(vi.fn());
+  h.work.mockResolvedValue({ budgetMs: 25_000, end: vi.fn() });
+  const revisions: number[] = [];
+  h.request.mockImplementation(async ({ op, expectedRevision }) => {
+    if (op === 'capabilities') return { version: 1, encrypted: true, callback: 'desktop-loopback' };
+    if (op === 'start') {
+      revisions.push(expectedRevision);
+      return { id: 'transaction' + revisions.length, publicKey: 'a'.repeat(59) };
+    }
+    return { phase: 'authorizing', offer: 'sealed' };
+  });
+  const step = { ...request.steps[0], id: 'link-account' };
+  const other = { ...step, id: 'other-account', title: 'Other', action: { ...step.action, id: 'other' } };
+  const card = (revision: number, phase: string) => (
+    <PluginSetupNativeActions deviceId="desktop" disabled={false}
+      request={{ ...request, revision, steps: phase === 'removed' ? [other] : [{ ...step, phase }, other] }} />
+  );
+  const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(600); });
+  const retry = () => screen.queryByRole<HTMLButtonElement>('button', { name: 'plugins.retry' });
+  const otherStep = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Other' });
+  const mounted = render(card(1, 'pending'));
+  fireEvent.click(screen.getByRole('button', { name: 'Link' }));
+  await act(async () => { await vi.dynamicImportSettled(); });
+  await settle();
+  h.epoch++;
+  await settle();
+  h.returned = Promise.withResolvers();
+  fireEvent.click(retry()!);
+  await settle();
+  expect(revisions).toEqual([1, 1]);
+  expect(retry()).toBeNull();
+  if (mode !== 'pending') mounted.rerender(card(2, mode));
+  await settle();
+  expect(screen.queryByText('plugins.cancel')).not.toBeNull();
+  if (lost) h.epoch++;
+  else h.returned.reject(new Error('cancelled'));
+  await settle();
+  expect(h.alerts).toEqual(lost ? [] : ['plugins.actionFailed']);
+  expect(screen.queryByText('plugins.cancel') === null).toBe(closed);
+  expect(otherStep().disabled).toBe(!closed);
+  expect(revisions).toEqual([1, 1]);
+  if (closed) return;
+  expect(retry()?.disabled).toBe(false);
+  fireEvent.click(retry()!);
+  await settle();
+  expect(revisions).toEqual([1, 1, mode === 'pending' ? 1 : 2]);
+});
+
 const openPage = async (os: 'android' | 'ios') => {
   vi.useFakeTimers();
   h.platform.OS = os;

@@ -12,8 +12,8 @@ sources:
   - "apps/desktop/src/renderer/components/settings/SettingsView.tsx"
   - "packages/cindy-tools/src/ghost/mcpServer.ts"
   - "docs/native-plugins-troubleshooting.md"
-verified: 2026-12-26
-verifiedRevision: 587b12856a46a1751a43aa2e54ccada397d88290
+verified: 2026-12-27
+verifiedRevision: 110a486fefa82984dee322719526f535f727f3c3
 ---
 
 1. 在侧边栏打开 **插件**，进入 **插件市场**。你可以按用途（如「创作设计」）筛选，再选「官方」或「社区」，也可以搜索服务名称。打开详情查看所需权限，然后安装。

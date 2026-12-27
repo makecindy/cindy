@@ -116,7 +116,7 @@ export default function PluginSetupNativeForm({
         requestRevision !== initialAction.action.expectedRevision)
     )
       close();
-  }, [requestIdentity, requestRevision, disconnected, stepUnfinished]);
+  }, [requestIdentity, requestRevision, disconnected && !busy, stepUnfinished]);
   const submit = async (action: MobilePluginSetupAction) => {
     if (
       lock.current ||
