@@ -915,8 +915,6 @@ export function collectTurnFinalAssistantClientIds(messages: readonly ChatMessag
   return out;
 }
 
-// Use the grouped timeline so a hidden retry or a deferred history row cannot
-// turn the only visible reply into progress. Tools count only while work continues.
 function collectProgressIds(items: readonly RenderItem[], running: boolean): Set<string> {
   const ids = new Set<string>();
   let activeTurn = running;
