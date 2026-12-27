@@ -291,6 +291,19 @@ describe('session Agent switch UI wiring', () => {
     expect(controlAction).toContain('applied === false && rollbackPatch && deviceId');
     expect(controlAction).toContain('setError(formatRemoteError(err));');
   });
+
+  it('passes presence snapshots to the session model sheet regardless of pending switch location', () => {
+    const source = readSource('app/sessions/[sessionId].tsx');
+    const marker = "getPresenceSnapshots: currentSession.sdkSessionId && sessionAgentKind === 'claude-code'";
+    const start = source.indexOf(marker);
+    expect(start).toBeGreaterThan(-1);
+    const endMarker = '? getPresenceSnapshots : undefined';
+    const end = source.indexOf(endMarker, start);
+    expect(end).toBeGreaterThan(start);
+    const expression = source.slice(start, end + endMarker.length);
+    expect(expression).not.toContain('currentAgentDeviceId === nextAgentDeviceId');
+    expect(expression).toContain('!isScopedPeer(deviceId)');
+  });
 });
 
 describe("hostManagedSession.test.ts call-site contracts", () => {

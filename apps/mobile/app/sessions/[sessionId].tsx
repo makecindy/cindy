@@ -14810,7 +14810,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     catalogs: modelSheetRemoteCatalogs,
                     selectedDeviceId: nextAgentDeviceId,
                     getPresenceSnapshots: currentSession.sdkSessionId && sessionAgentKind === 'claude-code'
-                      && currentAgentDeviceId === nextAgentDeviceId && !isScopedPeer(deviceId) ? getPresenceSnapshots : undefined,
+                      && !isScopedPeer(deviceId) ? getPresenceSnapshots : undefined,
                     hostDeviceName: controlledComputerName,
                     hostDeviceId: deviceId,
                     providerGroup: remoteProviderGroup,

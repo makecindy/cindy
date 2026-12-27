@@ -7300,4 +7300,117 @@ describe('远程任务选择 Claude 模型时的窗口提示', () => {
     expect(within(rowFor('Opus 5')).getByText('newChat.modelSelector.unified.windowUnverified')).toBeTruthy();
     expect(screen.queryByText(/Cindy 版本不同/)).toBeNull();
   });
+  it('marks an unverified remote Claude window even when a window override is set', () => {
+    remoteProvidersRef.providers = [{
+      ...remoteSessionProviders[0]!,
+      models: { 'claude-code': [
+        { id: 'claude-opus-5', name: 'Opus 5', contextWindow: 400000, contextWindowOverride: 400000,
+          contextWindowVerified: false, efforts: ['medium'], defaultEffort: 'medium' },
+      ] },
+    }];
+    linkedDevices.list = [
+      { deviceId: 'host', name: 'Host', online: true, appVersion: '0.1.192' },
+      { deviceId: 'supplier', name: 'Supplier', online: true, appVersion: '0.1.198' },
+    ];
+    renderPanel({
+      actualRoute: true, vendorKey: 'cc', modelId: 'claude-opus-5',
+      currentProviderId: 'anthropic', remoteAgent, onUnifiedSelect: vi.fn(),
+    }, { keepInitialRail: true });
+    expect(within(rowFor('Opus 5')).getByText('newChat.modelSelector.unified.windowUnverified')).toBeTruthy();
+  });
+  it('does not mark task-host local Claude models as unverified', () => {
+    remoteProvidersRef.providers = remoteSessionProviders;
+    linkedDevices.list = [
+      { deviceId: 'host', name: 'Host', online: true, appVersion: '0.1.192' },
+      { deviceId: 'supplier', name: 'Supplier', online: true, appVersion: '0.1.198' },
+    ];
+    renderPanel({
+      actualRoute: true, vendorKey: 'cc', modelId: 'claude-opus-5',
+      currentProviderId: 'anthropic', onUnifiedSelect: vi.fn(),
+      remoteAgent: { ...remoteAgent, selectedDeviceId: null, currentAgentDeviceId: null },
+    }, { keepInitialRail: true });
+    expect(within(rowFor('Opus 5')).queryByText('newChat.modelSelector.unified.windowUnverified')).toBeNull();
+    expect(screen.queryByText(/Cindy 版本不同/)).toBeNull();
+  });
+  it('labels remote supplier favorites by their own computer without mislabeling host and shared favorites', () => {
+    remoteProvidersRef.providers = remoteSessionProviders;
+    linkedDevices.list = [
+      { deviceId: 'host', name: 'Host', online: true, appVersion: '0.1.192' },
+      { deviceId: 'supplier', name: 'Supplier', online: true, appVersion: '0.1.198' },
+    ];
+    const received = {
+      shareId: 'one', memberId: 'm1', providerId: 'anthropic', providerLabel: 'Anthropic',
+      hostDeviceId: 'host', deviceName: 'Host', status: 'active' as const, hostOnline: true, hostCapable: true,
+      owner: { displayName: 'Owner', avatarUrl: null, region: 'global' as const },
+    };
+    setDataOwnerGeneration('recipient', 1);
+    reconcileProviderShareFavorites({ ownerStamp: { dataOwnerId: 'recipient', ownerGeneration: 1 },
+      confirmedRegions: ['global'], received: [received] });
+    onTestFinished(() => { setDataOwnerGeneration(null, 0); });
+    const preferenceStore = {
+      engines: { get: () => undefined, set: () => {}, clear: () => {} },
+      favorites: {
+        items: [
+          { uid: 'fav-host', providerId: 'anthropic', modelId: 'claude-opus-5', agent: 'cc', effort: 'medium', fast: false },
+          { uid: 'fav-supplier', providerId: agentDeviceFavoriteSource({ deviceId: 'supplier', providerId: 'anthropic' }),
+            modelId: 'claude-opus-5', agent: 'cc', effort: 'medium', fast: false },
+          { uid: 'fav-share', providerId: providerShareFavoriteSource(received),
+            modelId: 'claude-opus-5', agent: 'cc', effort: 'medium', fast: false },
+        ],
+        store: { get: () => undefined, add: () => {}, update: () => {}, remove: () => {} },
+      },
+      memory: { getEffort: () => undefined, getFast: () => undefined, setEffort: () => {}, setFast: () => {} },
+    } as any;
+    renderPanel({
+      actualRoute: true, vendorKey: 'cc', modelId: 'claude-opus-5',
+      currentProviderId: 'anthropic', preferenceStore, onUnifiedSelect: vi.fn(),
+      remoteAgent: {
+        devices: [
+          { deviceId: 'supplier', name: 'Supplier' },
+          { deviceId: 'host', name: 'Host' },
+          { deviceId: 'share:one', name: 'Shared' },
+        ],
+        selectedDeviceId: null, homeDeviceId: 'host', homeDeviceName: 'Host',
+        selfDeviceId: 'self', currentAgentDeviceId: null,
+      },
+    });
+    const hostRow = document.querySelector('[data-unified-anchor="model::anthropic::claude-opus-5"]') as HTMLElement;
+    expect(hostRow).toBeTruthy();
+    expect(within(hostRow).queryByText('newChat.modelSelector.unified.windowUnverified')).toBeNull();
+    const hostFavorite = document.querySelector('[data-unified-anchor="fav::fav-host"]') as HTMLElement;
+    expect(within(hostFavorite).queryByText('newChat.modelSelector.unified.windowUnverified')).toBeNull();
+    const supplierFavorite = document.querySelector('[data-unified-anchor="fav::fav-supplier"]') as HTMLElement;
+    expect(within(supplierFavorite).getByText('newChat.modelSelector.unified.windowUnverified')).toBeTruthy();
+    const sharedFavorite = document.querySelector('[data-unified-anchor="fav::fav-share"]') as HTMLElement;
+    expect(within(sharedFavorite).queryByText('newChat.modelSelector.unified.windowUnverified')).toBeNull();
+  });
+  it('labels a remote supplier favorite while browsing this computer', () => {
+    remoteProvidersRef.providers = remoteSessionProviders;
+    linkedDevices.list = [
+      { deviceId: 'self', name: 'Self', isSelf: true, online: true, appVersion: '0.1.190' },
+      { deviceId: 'supplier', name: 'Supplier', online: true, appVersion: '0.1.198' },
+    ];
+    const preferenceStore = {
+      engines: { get: () => undefined, set: () => {}, clear: () => {} },
+      favorites: {
+        items: [
+          { uid: 'fav-supplier', providerId: agentDeviceFavoriteSource({ deviceId: 'supplier', providerId: 'anthropic' }),
+            modelId: 'claude-opus-5', agent: 'cc', effort: 'medium', fast: false },
+        ],
+        store: { get: () => undefined, add: () => {}, update: () => {}, remove: () => {} },
+      },
+      memory: { getEffort: () => undefined, getFast: () => undefined, setEffort: () => {}, setFast: () => {} },
+    } as any;
+    renderPanel({
+      actualRoute: true, vendorKey: 'cc', modelId: 'claude-opus-5',
+      currentProviderId: 'anthropic', preferenceStore, onUnifiedSelect: vi.fn(),
+      remoteAgent: {
+        devices: [{ deviceId: 'supplier', name: 'Supplier' }],
+        selectedDeviceId: null, selfDeviceId: 'self', currentAgentDeviceId: null,
+      },
+    });
+    const supplierFavorite = document.querySelector('[data-unified-anchor="fav::fav-supplier"]') as HTMLElement;
+    expect(supplierFavorite).toBeTruthy();
+    expect(within(supplierFavorite).getByText('newChat.modelSelector.unified.windowUnverified')).toBeTruthy();
+  });
 });

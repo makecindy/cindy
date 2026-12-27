@@ -2046,17 +2046,20 @@ function ModelSelectorContentView({
     });
   }, [agentKind, cc.capabilities, codex.capabilities, pi.capabilities, currentModel, providers]);
 
-  const remoteClaudeTarget = !!remoteAgent && actualRoute && !!deviceId && !isProviderShareAgentDeviceId(deviceId);
-  const remoteModelVersions = remoteClaudeTarget && (sessionEngineFilter?.currentAgent ?? currentAgentKind) === 'claude-code'
-    ? remoteModelVersionMismatch(readDeviceLinkDeviceList(), homeDeviceId ?? null, deviceId)
+  const remoteClaudeSession = !!remoteAgent && actualRoute
+    && (sessionEngineFilter?.currentAgent ?? currentAgentKind) === 'claude-code';
+  const remoteClaudeDeviceId = remoteClaudeSession && deviceId && deviceId !== homeDeviceId
+    && !isProviderShareAgentDeviceId(deviceId) && !isScopedPeer(deviceId) ? deviceId : null;
+  const remoteModelVersions = remoteClaudeDeviceId
+    ? remoteModelVersionMismatch(readDeviceLinkDeviceList(), homeDeviceId ?? null, remoteClaudeDeviceId)
     : null;
-  const remoteWindowNoticeOf = remoteClaudeTarget
-    ? (entry: UnifiedModelEntry, config: UnifiedRowConfig): string | undefined => {
+  const remoteWindowNoticeOf = remoteClaudeSession
+    ? (entry: UnifiedModelEntry, config: UnifiedRowConfig, rowDeviceId: string | null): string | undefined => {
         if (config.agent !== 'claude-code') return undefined;
+        if (!rowDeviceId || rowDeviceId === homeDeviceId
+          || isProviderShareAgentDeviceId(rowDeviceId) || isScopedPeer(rowDeviceId)) return undefined;
         const capability = entry.capabilities['claude-code'];
         if (!capability || capability.contextWindowVerified) return undefined;
-        const limit = capability.contextWindowOverride;
-        if (typeof limit === 'number' && Number.isFinite(limit) && limit > 0) return undefined;
         return t('newChat.modelSelector.unified.windowUnverified');
       }
     : undefined;

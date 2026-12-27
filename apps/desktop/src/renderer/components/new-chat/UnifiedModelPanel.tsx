@@ -335,7 +335,7 @@ export interface UnifiedModelPanelProps {
   catalogNotice?: ReactNode;
   emptyCatalogNotice?: ReactNode;
   warningNotice?: string | null;
-  rowNoticeOf?: (entry: UnifiedModelEntry, config: UnifiedRowConfig) => string | undefined;
+  rowNoticeOf?: (entry: UnifiedModelEntry, config: UnifiedRowConfig, deviceId: string | null) => string | undefined;
   remoteSources?: {
     localRailItems: readonly UnifiedRailItem[];
     localProviders: readonly ProviderView[];
@@ -2059,7 +2059,7 @@ function UnifiedModelPanelContent({
             : label
         }
         sourceNotice={[rowBlockedReason(row) ?? remoteSources?.homeUnavailableReasonOf?.(rowDeviceId, row.entry.providerId),
-          rowNoticeOf?.(row.entry, config)].filter(Boolean).join(' · ') || undefined}
+          rowNoticeOf?.(row.entry, config, rowDeviceId)].filter(Boolean).join(' · ') || undefined}
         selected={false}
         active={false}
         isFavoriteRow
@@ -2453,7 +2453,7 @@ function UnifiedModelPanelContent({
           ?? (showsSourceRow ? aggregateSourceLabel(row.entry.providerId) : undefined)}
         sourceNotice={[rowBlockedReason(row) ?? (remoteActiveDeviceId
           ? remoteSources?.homeUnavailableReasonOf?.(remoteActiveDeviceId, row.entry.providerId)
-          : undefined), rowNoticeOf?.(row.entry, config)].filter(Boolean).join(' · ') || undefined}
+          : undefined), rowNoticeOf?.(row.entry, config, deviceId ?? null)].filter(Boolean).join(' · ') || undefined}
         selected={!row.entry.upstreamAccess && isSelectedRow(row.anchor, row.entry)}
         active={sameAnchor(flyAnchor, row.anchor)}
         isFavoriteRow={!!starredFavorite}

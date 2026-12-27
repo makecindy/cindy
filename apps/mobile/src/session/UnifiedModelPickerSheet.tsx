@@ -1221,8 +1221,6 @@ function UnifiedModelPickerSheetBody(
       const capability = entry.capabilities['claude-code'];
       if (!capability || capability.contextWindowVerified || !remoteDeviceId
         || !p.existingSessionRoute || isProviderShareAgentDeviceId(remoteDeviceId)) return undefined;
-      const limit = capability.contextWindowOverride;
-      if (typeof limit === 'number' && Number.isFinite(limit) && limit > 0) return undefined;
       return t("models.picker.windowUnverified");
     }
     if (config.agent !== 'pi') return undefined;
@@ -3639,9 +3637,11 @@ function UnifiedModelPickerSheetBody(
   const showModelGroupsSection =
     (all || (shownFilter === MODEL_GROUPS_FILTER_ID && (smartRouteSubPick === BRAND_ALL || smartRouteSubPick === "custom")))
     && (modelGroupRows.length || modelGroupOptions?.managedMeta || modelGroupOptions?.unsupported);
+  const browsedRemoteDeviceId = shownRemoteCatalog?.deviceId;
   const versions = p.visible && p.existingSessionRoute && p.agentKind === 'claude-code'
-    && !p.unified.warningNotice && hostDeviceId && selectedDeviceId && !isProviderShareAgentDeviceId(selectedDeviceId)
-    ? remoteModelVersionMismatch(p.unified.remote?.getPresenceSnapshots?.(), hostDeviceId, selectedDeviceId) : null;
+    && !p.unified.warningNotice && hostDeviceId && browsedRemoteDeviceId
+    && browsedRemoteDeviceId !== hostDeviceId && !isProviderShareAgentDeviceId(browsedRemoteDeviceId)
+    ? remoteModelVersionMismatch(p.unified.remote?.getPresenceSnapshots?.(), hostDeviceId, browsedRemoteDeviceId) : null;
   return (
     <UnifiedModelPickerView
       visible={p.visible}

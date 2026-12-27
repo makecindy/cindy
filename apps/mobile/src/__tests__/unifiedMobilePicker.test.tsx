@@ -63,9 +63,12 @@ vi.mock('@/session/mobileModelPreferences', async () => {
 vi.mock('@/session/providerModelSections', () => ({buildMobileModelSections:(input:any)=>({activeSourceId:test.activeSource?test.activeSource(input):'account'})}));
 vi.mock('@/session/modelPickerRows',()=>({budgetRowDisabled:()=>false,presentPickerPrice:()=>null}));
 vi.mock('@/session/unifiedMobileModels',async importOriginal=>({...await importOriginal<any>(),mobileUnifiedEntries:(providers:any[],agents?:any,overrides?:any)=>test.entriesFor?test.entriesFor(providers,agents,overrides):test.entries}));
-vi.mock('react-i18next',()=>({useTranslation:()=>({i18n:{language:'en'},t:(key:string, options?: { provider?: string; device?: string }) =>
-  key === 'models.unified.remoteCopyUnavailableOn' ? `${options?.provider} on ${options?.device} is unavailable`
-    : key === 'models.unified.computerUnresponsive' ? `${options?.device} did not respond` : key})}));
+const translationCalls = vi.hoisted(() => ({ remoteModelVersions: [] as Array<Record<string, unknown>> }));
+vi.mock('react-i18next',()=>({useTranslation:()=>({i18n:{language:'en'},t:(key:string, options?: { provider?: string; device?: string }) => {
+  if (key === 'message.queue.remoteModelVersions') translationCalls.remoteModelVersions.push({ ...options });
+  return key === 'models.unified.remoteCopyUnavailableOn' ? `${options?.provider} on ${options?.device} is unavailable`
+    : key === 'models.unified.computerUnresponsive' ? `${options?.device} did not respond` : key;
+}})}));
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
 let root:ReturnType<typeof createRoot>;
 beforeEach(async ()=>{
@@ -74,7 +77,7 @@ beforeEach(async ()=>{
   resetRemoteAgentModelMemory();
   resetDraftModelMemory();
   resetSessionModelMemory();
-  test.prefsReady=true;test.favoritesReady=true;test.syncError=null;test.storageError=null;test.quotas={};test.pluginEngineQuotas={};test.now=0;test.entriesFor=null;test.activeSource=null;test.save.mockReset().mockImplementation(async value => {test.prefs=value;});test.prefs={favorites:[],engines:{}};test.entries=[{
+  test.prefsReady=true;test.favoritesReady=true;test.syncError=null;test.storageError=null;test.quotas={};test.pluginEngineQuotas={};test.now=0;test.entriesFor=null;test.activeSource=null;translationCalls.remoteModelVersions.length=0;test.save.mockReset().mockImplementation(async value => {test.prefs=value;});test.prefs={favorites:[],engines:{}};test.entries=[{
   providerId:'account',modelId:'model',displayName:'Model',candidates:['codex','claude-code'],recommended:'codex',nativeAgent:'codex',
   capabilities:{codex:{wireModelId:'codex/model',efforts:['medium','high'],defaultEffort:'medium',supportsFastMode:true,contextWindow:200000},
   'claude-code':{wireModelId:'model',efforts:['medium','high'],defaultEffort:'medium',supportsFastMode:false,contextWindow:200000}},
@@ -1004,6 +1007,72 @@ it('marks a remote Claude model with an unverified context window even when both
   expect(test.view.options.context).toContain('models.picker.windowUnverified');
   await act(async () => test.view.onSelect(row));
   expect(onSelect).toHaveBeenCalledOnce();
+});
+
+it('marks a remote Claude model with an unverified context window when a window override is set', async () => {
+  const onSelect = vi.fn(async () => true);
+  const entry = test.entries[0];
+  test.entries = [{ ...entry, candidates: ['claude-code'], recommended: 'claude-code', nativeAgent: 'claude-code',
+    capabilities: { 'claude-code': { ...entry.capabilities['claude-code'], contextWindowVerified: false,
+      contextWindow: 400000, contextWindowOverride: 400000 } } }];
+  await mountRemote(studioCatalog.deviceId, onSelect, studioCatalog, true, {
+    agentKind: 'claude-code', activeModelId: 'old', selectedEffort: 'high',
+    unified: { scope: 'user-device', agents: ['claude-code'], loadCapabilities: async () => ({}), onSelect,
+      remote: { catalogs: [studioCatalog], selectedDeviceId: studioCatalog.deviceId, hostDeviceId: 'host' } },
+  });
+  const row = test.view.groups.find((group: any) => group.key === remoteId).rows[0];
+  expect(row.windowNotice).toBe('models.picker.windowUnverified');
+});
+it('shows the version difference for the remote computer being browsed and hides it on local tabs', async () => {
+  const onSelect = vi.fn(async () => true);
+  const entry = test.entries[0];
+  test.entriesFor = (providers) => providers.map((provider) => ({ ...entry, providerId: provider.id,
+    candidates: ['claude-code'], recommended: 'claude-code', nativeAgent: 'claude-code',
+    capabilities: { 'claude-code': { ...entry.capabilities['claude-code'], contextWindowVerified: false } } }));
+  const officeCatalog = { ...studioCatalog, deviceId: 'device-office-pc', name: 'Office PC',
+    providers: [{ ...studioCatalog.providers[0], id: 'office-account', name: 'Office Provider',
+      subscriptionAccountKeys: ['office-login'] }] };
+  const getPresenceSnapshots = () => [
+    { deviceId: 'host', online: true, appVersion: '0.1.192' },
+    { deviceId: studioCatalog.deviceId, online: true, appVersion: '0.1.198' },
+    { deviceId: officeCatalog.deviceId, online: true, appVersion: '0.1.190' },
+  ];
+  await mountRemote(studioCatalog.deviceId, onSelect, studioCatalog, true, {
+    agentKind: 'claude-code', activeModelId: 'old', selectedEffort: 'high',
+    unified: { scope: 'user-device', agents: ['claude-code'], loadCapabilities: async () => ({}), onSelect,
+      remote: { catalogs: [studioCatalog, officeCatalog], selectedDeviceId: studioCatalog.deviceId,
+        hostDeviceId: 'host', getPresenceSnapshots } },
+  });
+  expect(test.view.warningNotice).toBe('message.queue.remoteModelVersions');
+  expect(translationCalls.remoteModelVersions.at(-1)).toMatchObject({ host: '0.1.192', supplier: '0.1.198' });
+  await act(async () => test.view.onFilter('remote:["device-office-pc","office-account"]'));
+  expect(test.view.warningNotice).toBe('message.queue.remoteModelVersions');
+  expect(translationCalls.remoteModelVersions.at(-1)).toMatchObject({ host: '0.1.192', supplier: '0.1.190' });
+  await act(async () => test.view.onFilter('all'));
+  expect(test.view.warningNotice).toBeNull();
+});
+it('shows the browsed remote version difference when the session runs on the task host', async () => {
+  const onSelect = vi.fn(async () => true);
+  const entry = test.entries[0];
+  test.entriesFor = (providers) => providers.map((provider) => ({ ...entry, providerId: provider.id,
+    candidates: ['claude-code'], recommended: 'claude-code', nativeAgent: 'claude-code',
+    capabilities: { 'claude-code': { ...entry.capabilities['claude-code'], contextWindowVerified: false } } }));
+  const officeCatalog = { ...studioCatalog, deviceId: 'device-office-pc', name: 'Office PC',
+    providers: [{ ...studioCatalog.providers[0], id: 'office-account', name: 'Office Provider',
+      subscriptionAccountKeys: ['office-login'] }] };
+  const getPresenceSnapshots = () => [
+    { deviceId: 'host', online: true, appVersion: '0.1.192' },
+    { deviceId: officeCatalog.deviceId, online: true, appVersion: '0.1.190' },
+  ];
+  await mountRemote(null, onSelect, officeCatalog, true, {
+    agentKind: 'claude-code', activeModelId: 'old', selectedEffort: 'high',
+    unified: { scope: 'user-device', agents: ['claude-code'], loadCapabilities: async () => ({}), onSelect,
+      remote: { catalogs: [officeCatalog], selectedDeviceId: null, hostDeviceId: 'host', getPresenceSnapshots } },
+  });
+  expect(test.view.warningNotice).toBeNull();
+  await act(async () => test.view.onFilter('remote:["device-office-pc","office-account"]'));
+  expect(test.view.warningNotice).toBe('message.queue.remoteModelVersions');
+  expect(translationCalls.remoteModelVersions.at(-1)).toMatchObject({ host: '0.1.192', supplier: '0.1.190' });
 });
 
 it('lists another computer\'s providers after the controlled computer\'s own',async()=>{
