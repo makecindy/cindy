@@ -86,6 +86,22 @@ describe('local video playback', () => {
     await vi.waitFor(() => expect(files[0].fd).toBe(-1));
   });
 
+  it.each([null, 'bytes=3-6', 'bytes=100-'])('answers a HEAD probe without starting a file stream (%s)', async range => {
+    const response = await handler(new Request(url, {
+      method: 'HEAD',
+      headers: range ? { Range: range } : {},
+    }));
+    expect(streams).toHaveLength(0);
+    expect(files[0].fd).toBe(-1);
+    expect(response.status).toBe(200);
+    expect(response.body).toBeNull();
+    expect(response.headers.get('Content-Type')).toBe('video/mp4');
+    expect(response.headers.get('Content-Length')).toBe('10');
+    expect(response.headers.get('Accept-Ranges')).toBe('bytes');
+    expect(response.headers.get('Cache-Control')).toBe('no-cache');
+    expect(response.headers.has('Content-Range')).toBe(false);
+  });
+
   it('stops reading on cancellation of an open-ended seek', async () => {
     fs.truncateSync(filePath, 16 * 1024 * 1024);
     const controller = new AbortController();

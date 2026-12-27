@@ -53,7 +53,13 @@ export function registerVideoProtocolHandler(): void {
       const rangeHeader = request.headers.get('range');
       const signal = request.signal;
       const opened = await videoCacheStore.openVideoFile(request.url);
-      return await buildRangedFileResponse({ ...opened, rangeHeader, cacheControl: 'no-cache', signal });
+      return await buildRangedFileResponse({
+        ...opened,
+        rangeHeader,
+        cacheControl: 'no-cache',
+        signal,
+        headOnly: request.method === 'HEAD',
+      });
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code;
       const msg = (err as Error)?.message ?? '';
