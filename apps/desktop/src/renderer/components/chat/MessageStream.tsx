@@ -17,6 +17,7 @@ import { animateFocusScroll } from './animateFocusScroll';
 import { botProcessItems, botTimeGroupRows, botTurnContinuations, botUnreadBoundaryItemKey, latestBotAvatarItemKey, latestSettledAssistantMs, tailReplyClientIds } from '@/features/bots/botConversationPresentation';
 import { isVisibleVoiceCallMessage } from '@/features/bots/voice/voiceCallPresentation';
 import { MessageViewport, type MessageViewportApi } from './MessageViewport';
+import type { MessageViewportEntry } from './useMessageViewport';
 import { PAGE_TEXT_NAVIGATION_EVENT } from '@/lib/pageTextAccess';
 export { botProcessItems, simplifyBotRenderItems } from '@/features/bots/botConversationPresentation';
 import { placeBotTaskCardsAfterIntroduction } from '@cindy/maker-shared/botCollaboration';
@@ -3913,12 +3914,13 @@ export function MessageStream({
     : null, [renderMetadataItems, focusAnchorClientId]);
   const focusNeedsWindow = Boolean(pendingFocusRequestKey && focusedRenderItemKey &&
     !visibleRenderItems.some((item) => item.key === focusedRenderItemKey));
-  const prevViewportEntriesRef = useRef<Array<{ key: string; retain: boolean }>>([]);
+  const prevViewportEntriesRef = useRef<MessageViewportEntry[]>([]);
   const viewportEntries = useMemo(() => {
-    const next = visibleMetadataItems.map((item, index) => ({
+    const next = visibleMetadataItems.map((item, index): MessageViewportEntry => ({
       key: item.key,
-      retain:
-        item.type !== 'message' ||
+      retain: item.type === 'tool_media' && item.items.every(media => media.kind === 'image' && !media.modelFile)
+        ? 'nearby'
+        : item.type !== 'message' ||
         item.message.isStreaming === true ||
         Boolean(item.message.systemCardType) ||
         (item.message.role === 'user' && visibleMetadataItems[index + 1]?.type === 'work_group'

@@ -4,6 +4,10 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const renders = vi.hoisted(() => new Map<string, number>());
+vi.mock('@/contexts/AuthContext', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/contexts/AuthContext')>(),
+  useAuth: () => ({ user: { id: 'test-owner' } }),
+}));
 
 vi.mock('@/components/chat/ChatImageView', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/components/chat/ChatImageView')>();
@@ -146,6 +150,35 @@ describe('tool images while a long conversation scrolls', () => {
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it('recycles distant tool images on entry, scroll and return to a 2700-message history', async () => {
+    const messages = Array.from({ length: 675 }, (_, index) => {
+      const batch = turn(index, { xdt_image_url: imageUrl(index) });
+      batch[0]!.images = [{ url: imageUrl(1000 + index), mimeType: 'image/png', originalName: 'input.png' }];
+      batch[3]!.content = [
+        '![local](./preview.png)', '', '```cindy-ui',
+        JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'grid', kind: 'grid', props: { columns: 2 } }),
+        JSON.stringify({ seq: 2, op: 'create', id: 'pic', parent: 'grid', kind: 'image', props: { src: imageUrl(2000 + index) } }),
+        '```',
+      ].join('\n');
+      return batch;
+    }).flat();
+    const view = await mount(messages);
+    const last = image(674)!;
+    const key = last.closest<HTMLElement>('[data-render-item-key]')!.dataset.renderItemKey;
+    expect(image(660)).toBeNull();
+    await scrollBy(-12_500);
+    expect(last.isConnected).toBe(false);
+    expect(rows().find(row => row.dataset.renderItemKey === key)?.style.height).toBe(`${ROW}px`);
+    expect(image(660)).not.toBeNull();
+    await scrollBy(12_500);
+    expect(image(674)).not.toBeNull();
+    expect(image(660)).toBeNull();
+    view.unmount();
+    await mount(messages);
+    expect(image(674)).not.toBeNull();
+    expect(image(660)).toBeNull();
   });
 
   it('keeps mounted tool images in place without rendering them again', async () => {
