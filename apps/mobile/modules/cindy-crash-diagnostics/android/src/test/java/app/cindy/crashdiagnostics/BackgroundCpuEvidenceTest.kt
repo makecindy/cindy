@@ -57,19 +57,75 @@ class BackgroundCpuEvidenceTest {
 
   @Test
   fun classifiesThreadsByStableNamePrefixAndParsesCpuTicks() {
-    assertEquals(ThreadStat("mqt_v_js", 1234L, 9_001L), ThreadCpu.parseStat(stat(77, "mqt_v_js", 1000, 234, 9_001)))
-    assertEquals(ThreadStat("a) b (c", 7L, 5L), ThreadCpu.parseStat(stat(78, "a) b (c", 3, 4, 5)))
-    assertEquals(ThreadStat("main", 42L, null), ThreadCpu.parseStat("10 (main) S 1 2 3 4 5 6 7 8 9 10 30 12 0 0"))
+    assertEquals(ThreadStat("mqt_v_js", 1234L, 9_001L, 234L), ThreadCpu.parseStat(stat(77, "mqt_v_js", 1000, 234, 9_001)))
+    assertEquals(ThreadStat("a) b (c", 7L, 5L, 4L), ThreadCpu.parseStat(stat(78, "a) b (c", 3, 4, 5)))
+    assertEquals(ThreadStat("main", 42L, null, 12L), ThreadCpu.parseStat("10 (main) S 1 2 3 4 5 6 7 8 9 10 30 12 0 0"))
     assertNull(ThreadCpu.parseStat("79 (short) S 1 2"))
     assertNull(ThreadCpu.parseStat("garbage"))
     val names = mapOf(
       "mqt_v_js" to "js", "mqt_js" to "js", "mqt_v_native" to "modules", "mqt_native_modu" to "modules",
-      "RenderThread" to "render", "HeapTaskDaemon" to "gc", "OkHttp https://" to "net",
+      "RenderThread" to "render", "HeapTaskDaemon" to "gc", "OkHttp TaskRunn" to "net",
+      "example.com/..." to "net", "e.com/... write" to "net", "p a.example.com" to "other",
       "cindy-agent-net" to "net", "agent-net-dns" to "net", "Chrome_IOThread" to "webview",
-      "ThreadPoolForeg" to "webview", "AudioTrack" to "media", "binder:1234_2" to "binder", "Jit thread pool" to "other",
+      "ThreadPoolForeg" to "webview", "AudioTrack" to "media", "binder:1234_2" to "binder", "Jit thread pool" to "art",
+      "TapHttpAsyncTas" to "tap", "pool-3-thread-1" to "pool", "DefaultDispatch" to "kotlin", "DefaultExecutor" to "kotlin",
+      "ncFunctionQueue" to "expo", "glide-source-th" to "image", "CindyCrashScene" to "cindy", "cindy-gunzip" to "cindy",
+      "unlisted" to "other",
     )
     names.forEach { (comm, kind) -> assertEquals(comm, kind, ThreadCpu.kinds[ThreadCpu.classify(2, 1, comm)]) }
     assertEquals("ui", ThreadCpu.kinds[ThreadCpu.classify(1, 1, "mqt_v_js")])
+  }
+
+  @Test
+  fun separatesNativeThreadsThatInheritTheirCreatorName() {
+    val root = Files.createTempDirectory("proc").toFile()
+    try {
+      val tasks = File(root, "task")
+      fun thread(tid: Int, comm: String, start: Long) =
+        File(tasks, "$tid").apply { mkdirs() }.resolve("stat").writeText(stat(tid, comm, 1, 1, start))
+      thread(10, "app.cindy.phone", 100)
+      thread(11, "app.cindy.phone", 200)
+      thread(12, "ncFunctionQueue", 150)
+      thread(13, "ncFunctionQueue", 300)
+      thread(14, "DefaultDispatch", 160)
+      thread(15, "DefaultDispatch", 310)
+      val process = File(root, "stat").apply { writeText(stat(10, "app.cindy.phone", 6, 6, 100)) }
+      val kinds = ThreadCpu.read(tasks, process, 10)!!.threads.mapValues { ThreadCpu.kinds[it.value.kind] }
+      assertEquals(mapOf(10 to "ui", 11 to "inherit", 12 to "expo", 13 to "inherit", 14 to "kotlin", 15 to "kotlin"), kinds)
+    } finally {
+      root.deleteRecursively()
+    }
+  }
+
+  @Test
+  fun tellsOneSpinningThreadFromManySmallOnesAndSystemTimeFromUserTime() {
+    val idle = snapshot(0, 1 to ThreadTicks(3, 0, 1), 2 to ThreadTicks(12, 0, 2), 3 to ThreadTicks(12, 0, 3))
+    val spin = snapshot(1_000, 1 to ThreadTicks(3, 20, 1), 2 to ThreadTicks(12, 970, 2, system = 600), 3 to ThreadTicks(12, 10, 3))
+    assertEquals(BusiestThread(3, 2), ThreadCpu.busiest(idle, spin, 12))
+    val spread = snapshot(1_000, 1 to ThreadTicks(3, 0, 1), 2 to ThreadTicks(12, 490, 2), 3 to ThreadTicks(12, 510, 3))
+    assertEquals(BusiestThread(2, 0), ThreadCpu.busiest(idle, spread, 12))
+    val used = snapshot(500, 2 to ThreadTicks(12, 500, 2, system = 500))
+    val reused = snapshot(1_500, 2 to ThreadTicks(12, 1_000, 9, system = 800))
+    assertEquals(BusiestThread(3, 3), ThreadCpu.busiest(used, reused, 12))
+    assertNull(ThreadCpu.busiest(used.copy(complete = false), reused, 12))
+    assertNull(ThreadCpu.busiest(null, spin, 12))
+    assertNull(ThreadCpu.busiest(idle, spin, null))
+    assertNull(ThreadCpu.busiest(idle, idle, 0))
+    assertNull(ThreadCpu.busiest(idle, spin.copy(processTicks = null), 12))
+  }
+
+  @Test
+  fun reportsNoBusiestThreadWhenItIsOutsideTheDominantKindOrMayBeMissing() {
+    val before = snapshot(0)
+    val mixed = snapshot(1_000, 1 to ThreadTicks(13, 300, 1), 2 to ThreadTicks(13, 300, 2), 3 to ThreadTicks(6, 400, 3, system = 400))
+    assertEquals(13, ThreadCpu.summarize(before, mixed, 10).dominant)
+    assertNull(ThreadCpu.busiest(before, mixed, 13))
+    val pool = (1..5).map { it to ThreadTicks(13, 149, it.toLong()) }.toTypedArray()
+    val exited = snapshot(1_000, *pool)
+    assertEquals(13, ThreadCpu.summarize(before, exited, 10).dominant)
+    assertNull(ThreadCpu.busiest(before, exited, 13))
+    val spinning = snapshot(1_000, 1 to ThreadTicks(13, 800, 1, system = 100), 2 to ThreadTicks(6, 50, 2))
+    assertEquals(BusiestThread(3, 0), ThreadCpu.busiest(before, spinning, 13))
   }
 
   private val unknown = ThreadSummary(null, null)
@@ -154,7 +210,7 @@ class BackgroundCpuEvidenceTest {
       File(tasks, "self").apply { mkdirs() }.resolve("stat").writeText(stat(13, "mqt_v_js", 99, 0, 102))
       val process = File(root, "stat").apply { writeText("10 (app.cindy) S 1 2 3 4 5 6 7 8 9 10 30 12 0 0") }
       val full = ThreadCpu.read(tasks, process, 10)
-      assertEquals(ThreadSnapshot(mapOf(10 to ThreadTicks(3, 10, 100), 11 to ThreadTicks(1, 9, 101)), 42, true), full)
+      assertEquals(ThreadSnapshot(mapOf(10 to ThreadTicks(3, 10, 100, 5), 11 to ThreadTicks(1, 9, 101, 1)), 42, true), full)
       val truncated = ThreadCpu.read(tasks, process, 10, limit = 1)!!
       assertFalse(truncated.complete)
       assertEquals(1, truncated.threads.size)
@@ -180,26 +236,34 @@ class BackgroundCpuEvidenceTest {
   @Test
   fun encodesBackgroundThreadEvidenceWithinTheSummaryLimitAndStillDecodesOlderSummaries() {
     val version = "12345.12345.12345.12345(123456789012)@12345678123412341234123456789abc"
-    val threads = ThreadEvidence(ThreadSummary(10, 61_000), native = true)
+    val threads = ThreadEvidence(ThreadSummary(18, 61_000), native = true, busiest = BusiestThread(3, 1))
     val encoded = CrashScene.encode(
       "active>background", "home>session>settings>plugins", now - 30_000, 1, 100, version, "2uuuuuuu", now - 900_000,
       cpuMs = 45_000, intervalMs = 60_000, backgroundMs = 600_000, service = "none", threads = threads,
     )!!
-    assertTrue(encoded.startsWith("c3:"))
+    assertTrue(encoded.startsWith("c4:"))
     assertTrue(encoded.toByteArray(Charsets.US_ASCII).size <= 128)
     val work = CrashScene.decode(encoded, now)!!.work!!
     assertEquals(
-      "cpu=15000/60000|bg=300000|svc=none|link=online|win=u|q=u/u|rc=u|retry=u|io=u|to=u|thr=other|js=60000|by=native",
+      "cpu=15000/60000|bg=300000|svc=none|link=online|win=u|q=u/u|rc=u|retry=u|io=u|to=u|thr=cindy|js=60000|by=native|top=75/25",
       work,
     )
     assertTrue(work.length <= 160)
     val unknown = CrashScene.encode("background", "home", now, 1, 100, threads = ThreadEvidence(ThreadSummary(null, null), false))!!
-    assertTrue(CrashScene.decode(unknown, now)!!.work!!.endsWith("|thr=u|js=u|by=js"))
+    assertTrue(CrashScene.decode(unknown, now)!!.work!!.endsWith("|thr=u|js=u|by=js|top=u/u"))
     val legacy = CrashScene.encode("active", "home", now, 1, 100, counters = "2uuuuuuu")!!
     assertTrue(legacy.startsWith("c2:"))
     assertFalse(CrashScene.decode(legacy, now)!!.work!!.contains("thr="))
-    assertNull(CrashScene.decode(legacy.replaceFirst("c2:", "c3:"), now)!!.work)
-    assertNull(CrashScene.decode(encoded.replaceFirst("c3:", "c2:"), now)!!.work)
+    assertNull(CrashScene.decode(legacy.replaceFirst("c2:", "c4:"), now)!!.work)
+    assertNull(CrashScene.decode(encoded.replaceFirst("c4:", "c2:"), now)!!.work)
+    assertNull(CrashScene.decode(encoded.replaceFirst("c4:", "c3:"), now)!!.work)
+    val released = "c3:" + legacy.removePrefix("c2:") + "a3n"
+    assertTrue(CrashScene.decode(released, now)!!.work!!.endsWith("|thr=other|js=100|by=native"))
+    val longest = CrashScene.encode(
+      "active", "home", now, 1, 100, version, "19999999", now - 900_000, 9_000_000, 9_000_000, 9_000_000, "multiple",
+      ThreadEvidence(ThreadSummary(ThreadCpu.kinds.indexOf("webview"), 9_000_000), true, BusiestThread(3, 3)),
+    )!!
+    assertTrue(CrashScene.decode(longest, now)!!.work!!.length <= 160)
   }
 
   private class FakeScheduler {

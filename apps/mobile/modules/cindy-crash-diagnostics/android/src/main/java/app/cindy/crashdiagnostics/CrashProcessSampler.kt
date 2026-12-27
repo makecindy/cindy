@@ -27,8 +27,9 @@ internal object CrashProcessSampler {
     }
     val current = ThreadCpu.read(File("/proc/self/task"), File("/proc/self/stat"), Process.myPid())
     val summary = ThreadCpu.summarize(previousThreads, current, tickMs)
+    val busiest = ThreadCpu.busiest(previousThreads, current, summary.dominant)
     previousThreads = current
-    return ThreadEvidence(summary, native)
+    return ThreadEvidence(summary, native, busiest)
   }
 
   @Suppress("DEPRECATION")
