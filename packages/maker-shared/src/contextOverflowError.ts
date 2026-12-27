@@ -131,7 +131,6 @@ export function codexCompactProxyLimit(message: string, compacting = false): { o
   if (typeof detail !== 'string') return;
   if (detail === 'Request text exceeds the local 32 MiB request budget after image recovery.'
     && (!error || (error.type === 'request_too_large' && error.reason == null))) {
-    // The local text-budget rejection reports only a strict lower bound.
     const limit = String(32 * 1024 * 1024);
     return { observed: `>${limit}`, limit };
   }
