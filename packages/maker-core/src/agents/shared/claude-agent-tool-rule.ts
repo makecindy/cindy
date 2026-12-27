@@ -8,6 +8,7 @@ const HEADER_SCHEMA = CORE_SCHEMA.extend({
 const RULE_FIELDS = ['name', 'tools', 'disallowedTools', 'disallowed-tools'] as const;
 const TOOL_ENTRY = /^(?:\*|[A-Za-z_][\w.*:-]*)(?:\([\s\S]*\))?$/;
 const SCOPE_MAY_END = /\)[\s,]/;
+const SCOPE_START = /[\s,]["']?[A-Za-z_][\w.*:-]*\(/;
 const UNREADABLE = {};
 
 type HeaderFields = Partial<Record<(typeof RULE_FIELDS)[number], unknown>>;
@@ -74,23 +75,24 @@ function validateEntries(parts: string[]): ToolEntries {
   return { entries, readable: entries.length === written.length };
 }
 
-function splitOutsideScopes(text: string): ToolEntries {
+function splitOutsideScopes(text: string, scopes: 'nested' | 'shortest'): ToolEntries {
   const parts = [''];
   let depth = 0;
-  for (const char of text) {
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index]!;
     if (depth === 0 && /[\s,]/.test(char)) {
       parts.push('');
       continue;
     }
     parts[parts.length - 1] += char;
-    if (char === '(') depth += 1;
-    else if (char === ')' && depth > 0) depth -= 1;
+    if (char === '(') depth = scopes === 'nested' ? depth + 1 : 1;
+    else if (char === ')' && depth > 0 && (scopes === 'nested' || /^["']?(?:[\s,]|$)/.test(text.slice(index + 1, index + 3)))) depth -= 1;
   }
   return depth === 0 ? validateEntries(parts) : { ...validateEntries(parts.slice(0, -1)), readable: false };
 }
 
 function allowedEntries(value: string): ToolEntries {
-  const scoped = splitOutsideScopes(value);
+  const scoped = splitOutsideScopes(value, 'nested');
   const separated = validateEntries(value.split(','));
   const endsWithOnlyScope = scoped.readable && !scoped.entries.slice(0, -1).some((entry) => entry.includes('('));
   if (endsWithOnlyScope) {
@@ -101,12 +103,25 @@ function allowedEntries(value: string): ToolEntries {
   return { entries, readable: separated.readable && entries.length === separated.entries.length };
 }
 
+function mayHoldAnotherScope(entry: string): boolean {
+  const end = entry.search(/\)["']?[\s,]/);
+  return end >= 0 && SCOPE_START.test(entry.slice(end));
+}
+
 function deniedEntries(value: string): ToolEntries {
-  const scoped = splitOutsideScopes(value);
+  const scoped = splitOutsideScopes(value, 'nested');
+  const shortest = splitOutsideScopes(value, 'shortest');
   const separated = validateEntries(value.split(','));
   const ambiguous = !scoped.readable || scoped.entries.some((entry) => SCOPE_MAY_END.test(entry));
-  const entries = separated.readable || ambiguous ? [...scoped.entries, ...separated.entries] : scoped.entries;
-  return { entries: [...new Set(entries)], readable: scoped.readable || separated.readable };
+  const entries = [
+    ...scoped.entries,
+    ...(shortest.readable ? shortest.entries : []),
+    ...(separated.readable || ambiguous ? separated.entries : []),
+  ];
+  const readable = shortest.readable
+    ? scoped.readable || separated.readable
+    : scoped.readable && !scoped.entries.some(mayHoldAnotherScope);
+  return { entries: [...new Set(entries)], readable };
 }
 
 function readToolField(value: unknown, combine: typeof allowedEntries): ToolEntries {

@@ -64,7 +64,6 @@ describe('parseClaudeAgentToolRule', () => {
     ["Bash(echo it's), Write(b's)", ["Bash(echo it's)", "Write(b's)"]],
     ["Bash(printf 'Write, Read, Edit')", ["Bash(printf 'Write, Read, Edit')"]],
     ['Read Write Bash(echo $(git log, x) done)', ['Read', 'Write', 'Bash(echo $(git log, x) done)']],
-    ['Bash(python -c "print(1) or print(2)")', ['Bash(python -c "print(1) or print(2)")']],
   ])('separates entries around parentheses in %s', (value, entries) => {
     for (const field of ['tools', 'disallowedTools']) {
       expect(ruleOf(agent(`${field}: ${value}`))).toEqual({ [field]: entries });
@@ -123,20 +122,32 @@ describe('parseClaudeAgentToolRule', () => {
     }), { numRuns: 1_000 });
   });
 
-  it('denies the entries around a scope that could end in more than one place', () => {
-    const { disallowedTools } = ruleOf(agent("disallowedTools: Bash(printf '('), Write, Bash(git push, ')')")) ?? {};
-    expect(disallowedTools).toEqual(expect.arrayContaining(["Bash(printf '(')", 'Write']));
+  it.each([
+    [["Bash(printf '('), Write, Bash(git push, ')')"], ["Bash(printf '(')", 'Write', "Bash(git push, ')')"]],
+    [["Bash(printf '(')", '  Bash(git push)'], ["Bash(printf '(')", 'Bash(git push)']],
+    [["Bash(printf '(')", '  Write', "  Bash(printf ')')"], ["Bash(printf '(')", 'Write', "Bash(printf ')')"]],
+    [["Bash(printf '('),", '  Bash(git push)'], ["Bash(printf '(')", 'Bash(git push)']],
+    [['Bash(python -c "print(1) or print(2)")'], ['Bash(python -c "print(1) or print(2)")']],
+  ])('denies the entries of every complete reading of %j', (lines, entries) => {
+    const rule = ruleOf(agent(`disallowedTools: ${lines[0]}`, ...lines.slice(1)));
+    expect(rule).toEqual({ disallowedTools: expect.arrayContaining(entries) });
+  });
+
+  it('marks a deny list unreadable when only reading it as one entry works', () => {
+    for (const value of ["Bash(printf '(') Write Bash(echo (a) b)", "Bash(printf '(') Read Bash(echo (a) b) Bash(printf ')')", "Bash(printf ') Bash (')"]) {
+      expect(ruleOf(agent('disallowedTools:', `  - ${JSON.stringify(value)}`))?.unreadable).toEqual(['disallowedTools']);
+    }
   });
 
   it('allows the only complete reading without its fragments', () => {
-    for (const value of ["Bash(printf ') Bash (')", 'Bash(printf \\) Bash f\\()', "Bash(printf '('), Write, Bash(git push, ')')"]) {
+    for (const value of ["Bash(printf ') Bash (')", 'Bash(printf \\) Bash f\\()', 'Bash(python -c "print(1) or print(2)")', "Bash(printf '('), Write, Bash(git push, ')')"]) {
       expect(ruleOf(agent('tools:', `  - ${JSON.stringify(value)}`))).toEqual({ tools: [value] });
     }
   });
 
   it('keeps every entry that commas separate, even inside an unclosed scope', () => {
     expect(ruleOf(agent('disallowedTools: Bash(git push, Bash(rm), Write')))
-      .toEqual({ disallowedTools: ['Bash(rm)', 'Write'], unreadable: ['disallowedTools'] });
+      .toEqual({ disallowedTools: ['Bash(git push, Bash(rm)', 'Write', 'Bash(rm)'], unreadable: ['disallowedTools'] });
   });
 
   it('accepts the kebab-case key and prefers the documented one', () => {
