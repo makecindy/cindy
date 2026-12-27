@@ -229,9 +229,13 @@ describe('instance retirement', () => {
     };
     const deviceSync = { refresh: vi.fn(), invalidate: vi.fn() };
     const currentGhost = () => ({ ...ghost, enabled: !suspended.has('anonymous'), approval: { state: 'approved', revision } });
-    const fixture = createGhostProductionCallbacks<{ retirement: PluginRetirement; stopInstallation(id: string): Promise<void> }>({
+    const fixture = createGhostProductionCallbacks<{
+      retirement: PluginRetirement;
+      activeControlChecks: Set<{ key: string }>;
+      stopInstallation(id: string): Promise<void>;
+    }>({
       source: new URL('../../../../../host/src/plugins/runtime.ts', import.meta.url),
-      variables: ['retirement'], functions: ['stopInstallation'], initialize: 'let installationStops = 0;',
+      variables: ['retirement', 'activeControlChecks'], functions: ['stopInstallation'],
     })({
       PluginRetirement, suspended, owner: 'owner', current: () => true, getGhost: currentGhost, pausedReason: () => undefined,
       options: { invalidateFileConfirmations() {}, manager: { list: () => [ghost] } },
@@ -243,9 +247,12 @@ describe('instance retirement', () => {
       log: { warn() {} },
     });
     const old = fixture.retirement.begin('anonymous'); old.release();
+    const unrelated = { key: 'other' };
+    fixture.activeControlChecks.add({ key: 'anonymous' }).add(unrelated).add({ key: 'anonymous' });
     let stopSettled = false;
     const stop = fixture.stopInstallation('anonymous').then(() => { stopSettled = true; });
     await vi.waitFor(() => expect(pluginPipe.drain).toHaveBeenCalledWith('anonymous'));
+    expect([...fixture.activeControlChecks]).toEqual([unrelated]);
     expect(deviceSync.invalidate).toHaveBeenCalledExactlyOnceWith('anonymous');
     expect(deviceSync.invalidate.mock.invocationCallOrder[0]).toBeLessThan(sandbox.revokeStale.mock.invocationCallOrder[0]!);
     expect(deviceSync.refresh).not.toHaveBeenCalled();
