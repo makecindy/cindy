@@ -1540,7 +1540,7 @@ function scheduleOfferSync(): void {
       offerSyncing = false;
       if (offerSyncAgain) {
         offerSyncAgain = false;
-        scheduleOfferSync();
+        withoutDeviceOperation(scheduleOfferSync);
       }
     });
 }

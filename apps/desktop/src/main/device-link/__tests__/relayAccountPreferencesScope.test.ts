@@ -217,6 +217,7 @@ vi.mock('../../maker-host/outbound-fetch.desktop.js', () => ({
 }));
 
 import {
+  buildRelayJoinLink,
   parseRelayAccountJoinBoard,
   parseRelayAccountOffers,
   RELAY_JOIN_PREFERENCE,
@@ -312,6 +313,58 @@ afterEach(async () => {
 });
 
 describe('self-hosted relay account preference scoping on account switch', () => {
+  it.each([
+    { route: 'A -> B', current: 'token-b', expected: RELAY_B },
+    { route: 'A -> B -> A', current: 'token-a', expected: RELAY_A_OTHER },
+    { route: 'A unchanged', current: 'token-a', expected: RELAY_A },
+  ])(
+    'publishes only the current offer when a join-triggered sync has a queued sync ($route)',
+    async ({ route, current, expected }) => {
+      h.config.set('account-a', emptyConfig());
+      h.config.set('account-b', serverOwnerConfig(RELAY_B, 'Relay B', 'https://relay-b.example.invalid', PK_B));
+      disposeRelay = registerSelfHostedRelayIpc();
+      await flushAsync();
+
+      let finishJoin!: () => void;
+      const waiting = new Promise<void>(resolve => { finishJoin = resolve; });
+      h.relayHttpFetch.mockImplementationOnce(async () => {
+        await waiting;
+        throw new Error('relay unavailable');
+      });
+      const link = buildRelayJoinLink({
+        baseUrl: 'https://relay.example.invalid', code: 'J'.repeat(43), ownerPublicKey: PK_A_OTHER,
+        pairSecret: 'S'.repeat(43), app: 'cindy',
+      });
+      await command({ type: 'join', link });
+      expect(h.relayHttpFetch).toHaveBeenCalledOnce();
+      h.config.set('account-a', serverOwnerConfig(RELAY_A, 'Relay A', 'https://relay-a.example.invalid', PK_A));
+      h.pauseFetch = ({ method, path }) => method === 'GET' && path.includes(RELAY_OFFERS_PREFERENCE);
+      finishJoin();
+      await flushAsync();
+      expect(h.pausedFetches).toHaveLength(1);
+      expect(h.pausedFetches[0].token).toBe('token-a');
+      h.pauseFetch = null;
+
+      if (route === 'A unchanged') {
+        for (const listener of h.stable) listener();
+        await flushAsync();
+      } else {
+        await switchOwner('account-b');
+        if (route === 'A -> B -> A') {
+          h.config.set('account-a', serverOwnerConfig(RELAY_A_OTHER, 'New A', 'https://new-a.example.invalid', PK_A_OTHER));
+          await switchOwner('account-a');
+        }
+      }
+      expect(h.writes).toHaveLength(0);
+      h.pausedFetches.shift()!.release();
+      await flushAsync();
+
+      expect(h.writes.filter(write => write.key === RELAY_OFFERS_PREFERENCE).map(write => write.token)).toEqual([current]);
+      const offers = parseRelayAccountOffers(h.serverByToken.get(current)!.get(RELAY_OFFERS_PREFERENCE)?.value);
+      expect(offers.map(item => item.relayId)).toEqual([expected]);
+    },
+  );
+
   it('stops an in-flight offer sync from writing to account B across A -> B -> A with different revisions', async () => {
     const accountBInitial = withRelayAccountOffer(null, 'device-b-other', {
       ownerDeviceName: 'B Other',
