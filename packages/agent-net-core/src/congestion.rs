@@ -479,8 +479,12 @@ impl Bbr {
         }
     }
 
-    fn advance_cycle(&mut self, now_us: u64) {
-        self.finish_calm_watch();
+    fn advance_cycle(&mut self, now_us: u64, keep_calm_verdict: bool) {
+        if keep_calm_verdict {
+            self.finish_calm_watch();
+        } else {
+            self.calm_watch = false;
+        }
         self.cycle_index = (self.cycle_index + 1) % PROBE_CYCLE.len();
         let wrapped = self.cycle_index == 0;
         if self.cycle_index == PROBE_VERDICT_PHASE {
@@ -1285,7 +1289,7 @@ impl Bbr {
             self.enter_probe_bw(now_us);
         }
         if self.mode == Mode::ProbeBw && self.cycle_phase_done(now_us, sample, bytes_in_flight) {
-            self.advance_cycle(now_us);
+            self.advance_cycle(now_us, true);
         }
         if min_rtt_expired && self.mode == Mode::ProbeBw && !sample.app_limited {
             self.mode = Mode::ProbeRtt;
@@ -1396,9 +1400,7 @@ impl Bbr {
     pub(crate) fn on_timeout(&mut self, now_us: u64, consecutive: u32, long_outage: bool) {
         self.long_outage = long_outage;
         if self.mode == Mode::ProbeBw && PROBE_CYCLE[self.cycle_index] < 1000 && self.app_idle_estimate {
-            self.calm_watch = false;
-            self.cycle_index = (self.cycle_index + 1) % PROBE_CYCLE.len();
-            self.cycle_started = now_us;
+            self.advance_cycle(now_us, false);
         }
         self.clean_rounds = 0;
         self.recovering = consecutive >= RECOVERY_TIMEOUTS;
@@ -1516,10 +1518,10 @@ mod tests {
         bbr.cycle_index = PROBE_VERDICT_PHASE - 1;
         bbr.probe_total = PROBE_MIN_PACKETS;
         bbr.probe_lost = PROBE_MIN_PACKETS;
-        bbr.advance_cycle(1_000);
+        bbr.advance_cycle(1_000, true);
         assert_eq!((bbr.cycle_index, bbr.probe_streak), (PROBE_VERDICT_PHASE, 0));
         while bbr.cycle_index != 0 {
-            bbr.advance_cycle(2_000);
+            bbr.advance_cycle(2_000, true);
         }
         assert_eq!((bbr.probe_total, bbr.probe_lost), (0, 0));
         assert_eq!(bbr.gentle_probes, GENTLE_PROBES);
@@ -1533,9 +1535,23 @@ mod tests {
         bbr.cycle_index = PROBE_VERDICT_PHASE - 1;
         bbr.gentle_probes = 0;
         bbr.queued_probes = 0;
-        bbr.advance_cycle(1_000);
+        bbr.advance_cycle(1_000, true);
         assert_eq!((bbr.cycle_index, bbr.probe_streak), (0, 1));
         assert_eq!(bbr.probe_base_bw, bbr.btl_bw);
         assert_eq!(bbr.probe_base_gain, PROBE_CYCLE[0] + PROBE_STREAK_STEP);
+    }
+
+    #[test]
+    fn timeout_drain_skip_still_judges_the_probe() {
+        let mut bbr = probing_bbr();
+        bbr.btl_bw = 1_000_000;
+        bbr.probe_streak = 2;
+        bbr.cycle_index = PROBE_VERDICT_PHASE - 1;
+        bbr.calm_watch = true;
+        bbr.app_idle_estimate = true;
+        bbr.on_timeout(1_000, 1, false);
+        assert_eq!(bbr.cycle_index, PROBE_VERDICT_PHASE);
+        assert_eq!(bbr.probe_streak, 0);
+        assert!(!bbr.calm_watch);
     }
 }
