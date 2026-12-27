@@ -481,6 +481,7 @@ export function MobileOutboxBridge() {
           ({ item }) => item.clientId === r.item.clientId,
         ) === true,
       cancel: async (r, unsentGeneration) => {
+        const epoch = connectionEpochFor(r.deviceId);
         const apply = bindOutboxProjection(
           remoteSessionStore, r.item.sessionId, r.deviceId, () => connectionEpochFor(r.deviceId),
         );
@@ -494,7 +495,15 @@ export function MobileOutboxBridge() {
         ]);
         const cancelled = result.inputDeliveryCancelled === true;
         const cancelledQueue = cancelled && result.sessionId === r.item.sessionId && Array.isArray(result.pendingQueue);
-        if (isCurrent() && (unsentGeneration || cancelledQueue)) apply(result);
+        if (isCurrent() && (unsentGeneration || cancelledQueue)) {
+          const applied = apply(result);
+          if (applied === undefined && !unsentGeneration && cancelledQueue
+            && connectionEpochFor(r.deviceId) === epoch) {
+            remoteSessionStore.withdrawInputProjectionClientId(
+              r.item.sessionId, r.item.clientId, { deviceId: r.deviceId },
+            );
+          }
+        }
         return cancelled;
       },
       history: async (r, fresh) => {

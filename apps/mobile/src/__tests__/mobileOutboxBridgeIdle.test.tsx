@@ -263,6 +263,73 @@ describe('MobileOutboxBridge idle streaming guard', () => {
     expect(projection.withdrawnQueueClientIds).toEqual(['c']);
   });
 
+  it('drops every cancelled queue item when same-session cancellations finish without a push', async () => {
+    const actual = await vi.importActual<typeof import('@/session/durableOutboxDelivery')>('@/session/durableOutboxDelivery');
+    const disk = new Map<string, string>();
+    const store = createDurableOutbox({
+      getAllKeys: async () => [...disk.keys()], getItem: async key => disk.get(key) ?? null,
+      setItem: async (key, value) => { disk.set(key, value); },
+      removeItem: async key => { disk.delete(key); },
+    });
+    const accountId = getMobileAuthOwner().accountKey;
+    await store.activate(accountId);
+    for (const [clientId, text] of [['c1', 'one'], ['c2', 'two']] as const) {
+      const item = buildOutboxItem({ sessionId: 's', clientId, text, permissionModeAtSend: 'ask',
+        readyAttachments: [], claimedUploads: [] });
+      await store.add({ version: 1, accountId, deviceId: 'pc', item, createdAt: Date.now(),
+        state: 'confirming', enqueueStarted: true, cancelRequested: true, uploads: [] });
+    }
+    await store.activate('');
+    store.subscribe(() => { h.records = [...store.getSnapshot()]; });
+    await store.activate(accountId);
+    vi.mocked(createDurableOutboxDelivery).mockImplementationOnce(deps => actual.createDurableOutboxDelivery({
+      ...deps, store, sessionPolicy: async () => 'deliver',
+    }));
+    const queued = (clientId: string, text: string) => ({ clientId, text, persistedContent: text, model: 'model',
+      workingDir: '/repo', createOpts: {}, chatMessage: { role: 'user' } });
+    let desktopQueue = [queued('c1', 'one'), queued('c2', 'two')];
+    const withdrawn: string[] = [];
+    const respond = async <T,>(value: T) => {
+      await new Promise(resolve => setTimeout(resolve, 5));
+      return value;
+    };
+    const projection = (clientId: string) => ({
+      sessionId: 's', inputDeliveryVersion: 1, pendingQueue: [...desktopQueue],
+      withdrawnQueueClientIds: [...withdrawn],
+      deliveryReceipts: [{ clientId, state: desktopQueue.some(row => row.clientId === clientId) ? 'pending' : 'removed' }],
+    });
+    h.invoke.mockImplementation(async (_deviceId, channel, args) => {
+      if (channel === 'maker:input:get-projection') {
+        const clientId = (args[1] as { deliveryClientIds: string[] }).deliveryClientIds[0]!;
+        return respond(projection(clientId));
+      }
+      if (channel === 'maker:input:remove') {
+        const clientId = args[1] as string;
+        if (!desktopQueue.some(row => row.clientId === clientId)) {
+          return respond({ ...projection(clientId), inputDeliveryCancelled: false });
+        }
+        desktopQueue = desktopQueue.filter(row => row.clientId !== clientId);
+        withdrawn.push(clientId);
+        return respond({ ...projection(clientId), inputDeliveryCancelled: true });
+      }
+      throw new Error(`unexpected channel ${channel}`);
+    });
+
+    await act(async () => root.render(createElement(MobileOutboxBridge)));
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(h.invoke.mock.calls.map(([, channel, args]) => [channel, args])).toEqual([
+      ['maker:input:get-projection', ['s', { deliveryClientIds: ['c1'] }]],
+      ['maker:input:get-projection', ['s', { deliveryClientIds: ['c2'] }]],
+      ['maker:input:remove', ['s', 'c1', { durableDelivery: true }]],
+      ['maker:input:remove', ['s', 'c2', { durableDelivery: true }]],
+    ]);
+    expect(desktopQueue).toEqual([]);
+    expect(store.getSnapshot()).toEqual([]);
+    const projectionResult = remoteSessionStore.getInputProjection('s');
+    expect(projectionResult.pendingQueue).toEqual([]);
+    expect(projectionResult.withdrawnQueueClientIds).toEqual(['c1', 'c2']);
+  });
+
   it('rechecks a denied anchor only once after idle peer recovery and reopening without new messages', async () => {
     const actual = await vi.importActual<typeof import('@/session/durableOutboxDelivery')>('@/session/durableOutboxDelivery');
     const history = vi.fn(async () => { throw Object.assign(new Error('unsupported'), { code: 'CHANNEL_NOT_ALLOWED' }); });

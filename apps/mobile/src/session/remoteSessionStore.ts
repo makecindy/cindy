@@ -6009,6 +6009,31 @@ export const remoteSessionStore = {
     commitInputProjection(sessionId, next);
   },
 
+  withdrawInputProjectionClientId(
+    sessionId: string,
+    clientId: string,
+    options: { deviceId?: string } = {},
+  ): boolean {
+    if (!sessionStateWriteAllowed(sessionId, options.deviceId)) return false;
+    const current = inputProjections.get(sessionId);
+    if (!current) return false;
+    const pendingQueue = current.pendingQueue.filter((item) => item.clientId !== clientId);
+    const alreadyWithdrawn = current.withdrawnQueueClientIds?.includes(clientId) === true;
+    if (pendingQueue.length === current.pendingQueue.length && alreadyWithdrawn) return false;
+    const withdrawnQueueClientIds = alreadyWithdrawn
+      ? current.withdrawnQueueClientIds
+      : [...(current.withdrawnQueueClientIds ?? []), clientId];
+    const { queueReceipt: _queueReceipt, ...rest } = current;
+    bumpInputProjectionAuthorityEpoch(sessionId);
+    commitInputProjection(sessionId, {
+      ...rest,
+      ...(rest.clearBoundary ? { clearBoundary: { ...rest.clearBoundary } } : {}),
+      pendingQueue,
+      withdrawnQueueClientIds,
+    });
+    return true;
+  },
+
   captureInputProjectionAuthorityEpoch(sessionId: string): number {
     return inputProjectionAuthorityEpochs.get(sessionId) ?? inputProjectionAuthorityEpochFloor;
   },
