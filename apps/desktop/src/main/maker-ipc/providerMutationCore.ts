@@ -223,6 +223,7 @@ export type ProviderMutationCore = ReturnType<typeof createProviderMutationCore>
 export interface ProviderListing {
   complete: boolean;
   ids: ReadonlySet<string>;
+  superseded?: AbortSignal;
 }
 
 export function createProviderMutationCore(deps: ProviderMutationDeps, env: ProviderMutationEnvironment) {
@@ -247,7 +248,9 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
   } = env;
 
   const modelSourceConfigGenerations = new Map<string, symbol>();
-  const withdrawalReviews = new Map<string, { revision: number; owner: ReturnType<typeof captureProviderOwnerSession> }>();
+  const withdrawalReviews = new Map<string, {
+    revision: number; owner: ReturnType<typeof captureProviderOwnerSession>; superseded: AbortSignal[];
+  }>();
   const listingReceipts = new Map<string, { providerId: string; agent: AgentKind; revision: number; configGeneration: symbol | undefined;
     owner: ReturnType<typeof captureProviderOwnerSession>; listing: ProviderListing }>();
   const listingReceiptIssuer = randomUUID();
@@ -275,7 +278,7 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
   const consumeListingReceipt = (receipt: string, providerId: string, agent: AgentKind): ProviderListing | undefined => {
     const entry = listingReceipts.get(receipt);
     const id = storedCustomProviderId(providerId);
-    return !!entry && entry.providerId === id && entry.agent === agent
+    return !!entry && !entry.listing.superseded?.aborted && entry.providerId === id && entry.agent === agent
       && getProviderRouteCredentialRevision(id) === entry.revision
       && modelSourceConfigGenerations.get(id) === entry.configGeneration ? entry.listing : undefined;
   };
@@ -951,10 +954,11 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
         const previous = await store.getCustomProvider(config.id);
         assertProviderMutationOwner(ownerAtIngress);
         if (!previous) throwIpcError('NOT_FOUND', `custom provider '${config.id}' not found`);
+        const review = options.removeWithdrawnModels ? withdrawalReviews.get(config.id) : undefined;
         if (options.removeWithdrawnModels) {
           if (Object.keys(keys).length) throwIpcError('INVALID_PARAMS', 'withdrawal removal cannot change credentials');
-          const review = withdrawalReviews.get(config.id);
-          if (!review || !providerMutationOwnerMatches(review.owner) || review.revision !== getProviderRouteCredentialRevision(config.id))
+          if (!review || review.superseded.some(signal => signal.aborted)
+            || !providerMutationOwnerMatches(review.owner) || review.revision !== getProviderRouteCredentialRevision(config.id))
             return { ok: true, withdrawnRemoved: [], withdrawnGoneIds: [] };
           const result = removeConfirmedWithdrawnModels(previous, options.removeWithdrawnModels);
           config = result.config;
@@ -1152,8 +1156,9 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
         if (stopped) throwIpcError('PRECONDITION_FAILED', PROVIDER_CREDENTIALS_NOT_WRITTEN);
         assertProviderMutationOwner(ownerAtIngress);
         if (credentialFailure) throwIpcError('INTERNAL', 'provider credential update failed and could not be rolled back');
-        if (complete && Object.values(updated.runtimes).some(runtime => runtime?.models.some(model => model.missingUpstream))) {
-          withdrawalReviews.set(config.id, { revision: getProviderRouteCredentialRevision(config.id), owner: ownerAtIngress });
+        if ((complete || review) && Object.values(updated.runtimes).some(runtime => runtime?.models.some(model => model.missingUpstream))) {
+          const superseded = review?.superseded ?? [...listings.values()].flatMap(listing => listing.superseded ?? []);
+          withdrawalReviews.set(config.id, { revision: getProviderRouteCredentialRevision(config.id), owner: ownerAtIngress, superseded });
         }
         return { ok: true, ...(speechReferenceAdded ? { speechReferenceAdded: true as const } : {}),
           ...(withdrawnResult ? { withdrawnRemoved: withdrawnResult.removed, withdrawnGoneIds: withdrawnResult.goneIds } : {}) };

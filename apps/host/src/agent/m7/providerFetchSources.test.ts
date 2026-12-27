@@ -421,6 +421,29 @@ test('a partial Host listing keeps the status but invalidates a pending removal'
   assert.equal(await status(), undefined);
 });
 
+for (const failure of ['denied', 'partial']) {
+  test(`a ${failure} Host refresh invalidates removal even without a settings write`, async t => {
+    const { sources, makeCaller, spec, update, initial, respond, read } = await refreshFixture(t);
+    const list = () => sources.modelsFetch(makeCaller(), { ...spec, savedProviderId: initial.id });
+    const config = structuredClone(initial);
+    const gone = { id: 'gone', name: 'Gone', listedUpstream: true, missingUpstream: true };
+    config.runtimes.codex.models.push(gone);
+    const listing = await list();
+    assert.equal(listing.complete, true);
+    await update([config, {}, { listingReceipts: { codex: listing.listingReceipt } }], makeCaller());
+    const before = await read();
+    assert.equal(before?.runtimes.codex?.models.at(-1)?.missingUpstream, true);
+    respond((_req, res) => {
+      if (failure === 'denied') res.writeHead(403);
+      res.end(JSON.stringify({ data: [{ id: 'other' }], has_more: true }));
+    });
+    assert.notEqual((await list()).complete, true);
+    const removal = await update([config, {}, { removeWithdrawnModels: [{ agent: 'codex', modelId: 'gone' }] }], makeCaller());
+    assert.deepEqual(removal, { ok: true, withdrawnRemoved: [], withdrawnGoneIds: [] });
+    assert.deepEqual(await read(), before);
+  });
+}
+
 test('a newer listing supersedes an older response before the settings write', async t => {
   const { sources, makeCaller, spec, update, initial, read } = await refreshFixture(t);
   const list = () => sources.modelsFetch(makeCaller(), { ...spec, savedProviderId: initial.id });

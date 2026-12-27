@@ -2385,6 +2385,77 @@ describe('provider:custom:* CRUD handlers', () => {
     expect(await remove()).toMatchObject({ withdrawnRemoved: [{ agent, modelId: 'gone' }] });
   });
 
+  it.each(['claude-code', 'codex', 'pi'] as const)('retains Flash status without allowing removal after a probe timeout for %s', async agent => {
+    mountDb();
+    const harness = new IpcHarness();
+    const id = 'glm-test';
+    const flash = 'glm-realtime-flash';
+    const baseUrl = 'https://open.bigmodel.cn/api/paas/v4';
+    const catalogPresetId = 'zhipu-glm-cn';
+    let access: 'available' | 'unavailable' | 'unknown' = 'available';
+    registerProviderHandlers(harness, makeDeps({
+      readSavedProviderRoute: () => ({ baseUrl, modelsUrl: null, catalogPresetId }),
+      readCustomProviderKeyForMutation: () => 'key',
+      fetchModels: spec => fetchProviderModels({ ...spec, probeGlmFlash: async () => access },
+        async () => Response.json({ data: [{ id: 'glm-5' }] })),
+    }));
+    await createCustomProvider({ id, name: 'GLM', runtimes: { [agent]: {
+      baseUrl, catalogPresetId, ...(agent === 'pi' && { wireProtocol: 'openai-chat' }), models: [],
+    } } });
+    const refresh = async () => {
+      const result = await harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_FETCH, {
+        agent, baseUrl, authMethod: 'apiKey', apiKey: 'key', savedProviderId: id,
+      }) as Awaited<ReturnType<typeof fetchProviderModels>>;
+      expect(result.complete).toBe(true);
+      const config = (await getCustomProvider(id))!;
+      const runtime = config.runtimes[agent]!;
+      runtime.models = mergeDiscoveredRuntimeModels(runtime.models, result.models!).map(({ missingUpstream: _old, ...model }) => ({
+        ...model, listedUpstream: true as const,
+        ...(model.id === flash && result.glmFlashProbe === 'unavailable' && { missingUpstream: true as const }),
+      }));
+      await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config, {}, { listingReceipts: { [agent]: result.listingReceipt } });
+      return (await getCustomProvider(id))!.runtimes[agent]!.models.filter(model => model.missingUpstream).map(model => model.id);
+    };
+    expect(await refresh()).toEqual([]);
+    access = 'unavailable';
+    expect(await refresh()).toEqual([flash]);
+    const stale = await getCustomProvider(id);
+    access = 'unknown';
+    expect(await refresh()).toEqual([flash]);
+    expect(await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, stale, {}, {
+      removeWithdrawnModels: [{ agent, modelId: flash }],
+    })).toMatchObject({ withdrawnRemoved: [] });
+    access = 'available';
+    expect(await refresh()).toEqual([]);
+  });
+
+  it('allows separate removals from the same complete listing until a partial refresh', async () => {
+    mountDb();
+    const harness = new IpcHarness();
+    const config = structuredClone(validConfig);
+    const runtime = config.runtimes.codex!;
+    runtime.models = ['gone', 'gone2', 'gone3'].map(id => ({ id, name: id, listedUpstream: true, missingUpstream: true }));
+    await createCustomProvider(config);
+    let complete = true;
+    registerProviderHandlers(harness, makeDeps({
+      fetchModels: async () => ({ ok: true, complete, models: [{ id: 'other', name: 'Other' }] }),
+    }));
+    const fetch = () => harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_FETCH, {
+      agent: 'codex', baseUrl: runtime.baseUrl, authMethod: 'apiKey', savedProviderId: config.id,
+    }) as Promise<{ listingReceipt: string }>;
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config, {}, { listingReceipts: { codex: (await fetch()).listingReceipt } });
+    const remove = (modelId: string) => harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config, {}, {
+      removeWithdrawnModels: [{ agent: 'codex', modelId }],
+    });
+    for (const modelId of ['gone', 'gone2']) {
+      expect(await remove(modelId)).toMatchObject({ withdrawnRemoved: [{ agent: 'codex', modelId }] });
+    }
+    complete = false;
+    await fetch();
+    expect(await remove('gone3')).toMatchObject({ withdrawnRemoved: [] });
+    expect((await getCustomProvider(config.id))!.runtimes.codex!.models.map(model => model.id)).toEqual(['gone3']);
+  });
+
   it.each(['endpoint', 'headers', 'key'] as const)('keeps a partial refresh display marker only until the %s changes', async change => {
     mountDb();
     const harness = new IpcHarness();
