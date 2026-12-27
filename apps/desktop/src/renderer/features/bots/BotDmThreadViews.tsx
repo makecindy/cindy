@@ -109,28 +109,24 @@ export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionI
   const pendingJump = visible && jump !== consumed ? jump : null;
   const readableThreadId = !deviceId && visible && !pendingJump ? threadSessionId : null;
   const readOwner = useRef(getDataOwnerGeneration());
-  const activeThread = useRef<string | null>(null);
-  const latestReply = useRef(lastAssistantAt);
-
-  useLayoutEffect(() => {
-    activeThread.current = readableThreadId;
-    latestReply.current = lastAssistantAt;
-    return () => { activeThread.current = null; };
+  const activeRead = useRef<((at: number) => void) | null>(null);
+  const onReadThrough = useCallback(function readThrough(at: number) {
+    if (!readableThreadId || activeRead.current !== readThrough || !isDataOwnerGenerationCurrent(readOwner.current)) return;
+    if (!isWindowShown() || !document.hasFocus()) return;
+    const key = botDmThreadReadKey(readableThreadId);
+    markBotRead(key, at);
+    if (at > 0 && Number.isFinite(at)
+      && typeof lastAssistantAt === 'number' && Number.isFinite(lastAssistantAt) && lastAssistantAt > 0
+      && at >= lastAssistantAt && at >= (getBotLastReadAt(key) ?? 0)
+      && getSessionAttentionKind(readableThreadId) === 'done') {
+      clearSessionAttention(readableThreadId, { intent: 'passive', dismissReadCompletions: true });
+    }
   }, [readableThreadId, lastAssistantAt]);
 
-  const onReadThrough = useCallback((at: number) => {
-    if (!threadSessionId || activeThread.current !== threadSessionId || !isDataOwnerGenerationCurrent(readOwner.current)) return;
-    if (!isWindowShown() || !document.hasFocus()) return;
-    const key = botDmThreadReadKey(threadSessionId);
-    markBotRead(key, at);
-    const latest = latestReply.current;
-    if (at > 0 && Number.isFinite(at)
-      && typeof latest === 'number' && Number.isFinite(latest) && latest > 0
-      && at >= latest && at >= (getBotLastReadAt(key) ?? 0)
-      && getSessionAttentionKind(threadSessionId) === 'done') {
-      clearSessionAttention(threadSessionId, { intent: 'passive', dismissReadCompletions: true });
-    }
-  }, [threadSessionId]);
+  useLayoutEffect(() => {
+    activeRead.current = onReadThrough;
+    return () => { activeRead.current = null; };
+  }, [onReadThrough]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {

@@ -249,7 +249,12 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
       return [{ sessionId: session.id, title: session.title, updatedAt: session.updatedAt, ...session.threadRoot }];
     }).sort((a, b) => b.updatedAt - a.updatedAt);
   }, [indexOpen, detail]);
-  const openThread = open?.rootSessionId === rootSessionId ? threads.get(open.rootClientId) : undefined;
+  const historyRoot = open && open.rootSessionId !== rootSessionId ? open.rootSessionId : null;
+  const { threads: historyThreads } = useBotDmThreadList(
+    bot.id, historyRoot, openSessionId ? [openSessionId] : [],
+    historyAvailable && windowShown && !indexOpen && !useNativeSidebar && !!openSessionId,
+  );
+  const openThread = open ? (historyRoot ? historyThreads : threads).get(open.rootClientId) : undefined;
   return (
     <BotDmThreadsProvider value={value}>
       <div ref={threadLayoutRef} className="flex h-full min-w-0 flex-1">
@@ -297,7 +302,7 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
             state={open.state}
             focusMessageId={open.focusMessageId}
             mentions={mentions}
-            lastAssistantAt={openThread?.lastAssistantAt}
+            lastAssistantAt={openThread && openThread.sessionId === openSessionId ? openThread.lastAssistantAt : undefined}
             replyCount={openThread?.replyCount}
             onRetry={() => ensure(open.rootClientId)}
             onClose={close}

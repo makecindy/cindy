@@ -420,7 +420,7 @@ function LocalDmThreadTabBody({
       focusMessageId={state.focusMessageId}
       focusNonce={state.focusNonce}
       mentions={mentions}
-      lastAssistantAt={openThread?.lastAssistantAt}
+      lastAssistantAt={panelState.kind === 'ready' && openThread?.sessionId === panelState.sessionId ? openThread.lastAssistantAt : undefined}
       replyCount={openThread?.replyCount}
       onRetry={ensureThread}
       onClose={handleClose}

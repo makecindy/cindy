@@ -2,6 +2,7 @@
 
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useCallback, type ReactNode } from 'react';
+import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BOT_DM_THREAD_ANCHOR_PREFIX } from '@cindy/maker-shared';
 
@@ -20,22 +21,31 @@ const h = vi.hoisted(() => ({
   params: new URLSearchParams(),
   snapshots: new Map<string, unknown>(),
   detached: false,
+  messages: undefined as import('@/lib/makerChatStore').ChatMessage[] | undefined,
   readThrough: undefined as ((at: number) => void) | undefined,
 }));
 
-vi.mock('react-i18next', () => ({
+vi.mock('react-i18next', async importOriginal => ({
+  ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({ t: h.t, i18n: { language: 'en' } }),
   initReactI18next: { type: '3rdParty', init: () => {} },
 }));
-vi.mock('react-router-dom', () => ({
+vi.mock('react-router-dom', async importOriginal => ({
+  ...await importOriginal<typeof import('react-router-dom')>(),
   useLocation: () => ({ state: { searchJump: h.jump } }),
   useSearchParams: () => [h.params, vi.fn()],
 }));
 vi.mock('@/features/right-sidebar/lib/openTopicTab', () => ({ openDmThreadTab: h.openTab }));
+vi.mock('@/components/chat/AssistantMessage', () => ({
+  assistantDisplayContent: (content: string) => content,
+  AssistantMessage: ({ content }: { content: string }) => <p>{content}</p>,
+}));
 vi.mock('@/lib/messageService', () => ({ aroundClientId: h.around }));
 vi.mock('@/lib/makerChatStore', () => ({
+  getRemoteHistoryView: () => undefined,
   mapServerMessages: (rows: unknown[]) => rows,
   makerChatStore: {
+    subscribeToMessageRemovals: () => () => {},
     getSnapshot: (sessionId: string) => h.snapshots.get(sessionId) ?? { messages: [] },
     subscribe: () => () => {},
     subscribeAll: () => () => {},
@@ -54,6 +64,10 @@ vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
     onBotReadThrough?: (at: number) => void;
   }) => {
     h.readThrough = onBotReadThrough;
+    if (h.messages) return <MemoryRouter><Tooltip.Provider><ConfirmDialogProvider>
+      <MessageStream sessionId={sessionIdProp} workingDir="" messages={h.messages} historyLoaded
+        header={messageStreamHeader} onBotReadThrough={onBotReadThrough} />
+    </ConfirmDialogProvider></Tooltip.Provider></MemoryRouter>;
     return <div data-thread-session={sessionIdProp} data-focus={searchJumpProp?.messageClientId}>
       {messageStreamHeader}
       {searchJumpProp && <button type="button" onClick={onSearchJumpConsumed}>Finish jump</button>}
@@ -69,6 +83,9 @@ vi.mock('../BotGroupTimelineItem', () => ({
 }));
 
 import { RightSidebarHostProvider } from '@/features/right-sidebar/lib/rightSidebarHostContext';
+import { MessageStream } from '@/components/chat/MessageStream';
+import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
+import { Tooltip } from '@/components/ui/tooltip';
 import { addSessionAttention, clearSessionAttention, getSessionAttentionKind } from '@/lib/sessionAttentionStore';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { createIpcError } from '../../../../shared/ipc-errors';
@@ -119,6 +136,7 @@ beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class {
     constructor(private callback: ResizeObserverCallback) {}
     observe(element: Element) { observed.set(element, this.callback); }
+    unobserve(element: Element) { observed.delete(element); }
     disconnect() { observed.clear(); }
   });
   vi.stubGlobal('PointerEvent', class extends MouseEvent {
@@ -157,6 +175,7 @@ describe('private topic read positions', () => {
   });
 
   afterEach(() => {
+    h.messages = undefined;
     clearSessionAttention('thread-1');
     clearSessionAttention('chat');
     vi.restoreAllMocks();
@@ -169,6 +188,63 @@ describe('private topic read positions', () => {
       ctx={{ sessionId: 'chat', tabId: 'tab', workdir: '', remoteHostId: null,
         patchState: vi.fn(), onVisibilityChange: () => () => {}, setCloseInterceptor: () => () => {} }}
       state={{ botId: 'bot', rootSessionId: 'chat', rootClientId: 'c1', threadSessionId }} />;
+
+  it.each(['sidebar', 'history'])('rechecks the %s first frame when the matching summary arrives without another focus', async entry => {
+    vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });
+    vi.stubGlobal('CSS', { escape: (value: string) => value, supports: () => false });
+    Object.assign(window.electronAPI, {
+      onSelectionContextMenuAddToChat: () => () => {},
+      onWindowFocusChange: () => () => {},
+    });
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const rootSessionId = entry === 'history' ? 'previous' : 'chat';
+    const thread = { rootSessionId, rootClientId: 'c1', sessionId: 'thread-1', lastAssistantAt: 200, replyCount: 1 };
+    const list = Promise.withResolvers<typeof thread[]>();
+    h.list.mockImplementation(input => input.rootSessionId === rootSessionId ? list.promise : Promise.resolve([]));
+    h.messages = [{ clientId: 'reply', role: 'assistant', content: 'Latest reply', createdAt: new Date(200).toISOString(), turnCompleted: true }];
+    h.snapshots.set(thread.sessionId, { messages: h.messages });
+    h.snapshots.set(rootSessionId, { messages: [{ clientId: 'c1', role: 'user', content: 'root message' }] });
+    h.profiles = [{ id: 'bot', sessions: [{ id: thread.sessionId, title: 'Earlier topic', role: 'thread', status: 'active',
+      updatedAt: 200, threadRoot: { rootSessionId, rootClientId: 'c1' } }] }] as unknown as typeof h.profiles;
+    addSessionAttention(thread.sessionId);
+    h.clearAttention.mockClear();
+    function Topics() {
+      const topics = useBotDmThreads();
+      return <button type="button" onClick={topics?.toggleIndex}>Topics</button>;
+    }
+    const view = render(entry === 'sidebar' ? sidebar(true) :
+      <BotDmThreadHost enabled bot={{ id: 'bot', name: 'Cindy' }} rootSessionId="chat" mentions={[]}>
+        <Topics />
+      </BotDmThreadHost>);
+    if (entry === 'history') {
+      fireEvent.click(screen.getByText('Topics'));
+      fireEvent.click(await screen.findByText('Earlier topic'));
+    }
+    await waitFor(() => expect(getBotLastReadAtMap()['thread:thread-1']).toBe(200));
+    expect(getSessionAttentionKind(thread.sessionId)).toBe('done');
+    expect(h.clearAttention).not.toHaveBeenCalled();
+    await act(async () => list.resolve([thread]));
+    await waitFor(() => expect(getSessionAttentionKind(thread.sessionId)).toBeUndefined());
+    expect(h.clearAttention).toHaveBeenCalledExactlyOnceWith(thread.sessionId, 'passive', undefined, { dismissReadCompletions: true });
+    view.unmount();
+  });
+
+  it.each(['inline', 'sidebar'])('ignores another session’s summary for the same %s root message', async entry => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    h.list.mockResolvedValue([{ rootClientId: 'c1', sessionId: 'other', lastAssistantAt: 150, replyCount: 1 }]);
+    addSessionAttention('thread-1');
+    h.clearAttention.mockClear();
+    const view = render(entry === 'sidebar' ? sidebar(true) :
+      <BotDmThreadHost enabled bot={{ id: 'bot', name: 'Cindy' }} rootSessionId="chat" mentions={[]}>
+        <OpenThreadButton rootClientId="c1" />
+      </BotDmThreadHost>);
+    if (entry === 'inline') fireEvent.click(screen.getByText('open topic'));
+    await waitFor(() => expect(h.readThrough).toBeDefined());
+    act(() => h.readThrough!(150));
+    expect(getSessionAttentionKind('thread-1')).toBe('done');
+    expect(h.clearAttention).not.toHaveBeenCalled();
+    view.unmount();
+  });
 
   it.each(['inline', 'sidebar'])('keeps background replies unread until the %s stream reports them', async entry => {
     const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
