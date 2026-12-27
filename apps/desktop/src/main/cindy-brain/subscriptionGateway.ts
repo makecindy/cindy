@@ -44,6 +44,7 @@ import {
   type InstalledGhost,
 } from '../../shared/ghost.js';
 import { isGhostOwnerScopeUsable, type GhostOwnerScope } from './ghostOwnerScope.js';
+import { ModelRequestReceipts } from './modelRequestReceipts.js';
 import { getDbClient } from '../localDb/client/current.js';
 import * as localDbSchema from '../localDb/schema.js';
 import { findInstalledGhostByInstanceId, installedGhostStoragePart } from '../../shared/pluginIdentity.js';
@@ -54,6 +55,7 @@ const BLOCK_REASON_MAX_CHARS = 200;
 const scopeChangedVerdict = { action: 'allow' } as const;
 
 type HookVerdict = {
+  observeUsage?: boolean;
   action: 'allow' | 'block' | 'rewrite' | 'render' | 'skip' | 'route' | 'transform' | 'context' | 'memories' | 'tool';
   tool?: ToolLifecycleVerdict;
   blocks?: GhostContextBlock[];
@@ -119,6 +121,7 @@ export interface GhostSubscriptionGatewayDeps {
   listGhosts(): InstalledGhost[];
   listGhostsAsync?(): Promise<InstalledGhost[]>;
   findGhostForDelivery?(id: string): InstalledGhost | null;
+  usageTargetSelected?(sessionId: string, pluginId?: string): boolean;
   isRunning(ghostId: string): boolean;
   isRunningInstall?(ghost: InstalledGhost): boolean;
   wake(ghost: InstalledGhost): Promise<void>;
@@ -169,6 +172,7 @@ interface PendingHook {
 export class GhostSubscriptionGateway {
   private readonly entries = new Map<string, SubEntry>();
   private readonly pendingHooks = new Map<string, PendingHook>();
+  private readonly receipts = new ModelRequestReceipts();
   private discovery: { owner: unknown; promise: Promise<InstalledGhost[]>; pause?: AbortSignal } | null = null;
   private readonly contentRecipients = new WeakMap<GhostPipeEventPush, InstalledGhost>();
   private readonly composerScopes = new WeakMap<GhostPipeEventPush, () => boolean>();
@@ -553,6 +557,30 @@ export class GhostSubscriptionGateway {
     return { action: 'allow' };
   }
 
+  hasUsageTarget(sessionId: string): boolean {
+    return this.deps.usageTargetSelected?.(sessionId) === true;
+  }
+
+  deliverModelRequestUsage(sessionId: string, rows: readonly GhostTurnUsageSegment[]): void {
+    const batches = this.receipts.take(sessionId, rows, owner => this.ownerScopeUsable(owner));
+    for (const { participant, requests } of batches.values()) {
+      const { ghostId, pluginId, owner, approval, pause } = participant;
+      try {
+        if (pause?.aborted || this.deps.hookDeliveryPauseSignal?.().aborted || !this.ownerScopeUsable(owner)
+          || !this.deps.usageTargetSelected?.(sessionId, pluginId)) continue;
+        const ghost = this.deps.findGhostForDelivery?.(pluginId);
+        if (!ghost || installedGhostStoragePart(ghost) !== ghostId || !ghostControlPointActive(ghost, 'will-model-request')
+          || ghostInstallApprovalToken(ghost.approval) !== approval
+          || !this.deps.isRunningInstall?.(ghost)) continue;
+        this.deps.sendToGhost(ghostId, {
+          type: 'event', name: 'did-model-request-usage', ts: this.deps.now(), data: { sessionId, requests },
+        }, ghost);
+      } catch {
+        this.deps.log?.warn('model request usage delivery failed', { ghostId });
+      }
+    }
+  }
+
   async screenControlPoint(
     point: GhostControlPointId,
     data: GhostControlPointData,
@@ -610,6 +638,13 @@ export class GhostSubscriptionGateway {
       return failed(ghostId, ghost.manifest.name, why);
     }
     if (runtimePoint && !toolPoint && !currentTarget()) return failed(ghostId, ghost.manifest.name, 'changed');
+    if (point === 'will-model-request' && 'phase' in data && data.phase === 'payload' && 'requestId' in data
+      && !payloadScope && !data.route.agentDeviceId && target.onFailure === 'skip-optimization' && verdict.observeUsage
+      && (verdict.action === 'allow' || (verdict.action === 'transform' && verdict.request))) {
+      this.receipts.observe(data.sessionId, data.requestId, data.requestStartedAt, {
+        ghostId, pluginId: target.pluginId, approval: controlApproval, owner: ownerScope, pause,
+      });
+    }
     if (verdict.action === 'route' && verdict.route && (spec.actions as readonly string[]).includes('route')) {
       if (point === 'will-model-request' && 'phase' in data && data.phase !== 'select') {
         return failed(ghostId, ghost.manifest.name, 'route-after-selection');
@@ -920,6 +955,7 @@ export class GhostSubscriptionGateway {
     this.pendingHooks.delete(p.hookId);
     pending.resolve({
       action: p.action,
+      ...(p.observeUsage === true ? { observeUsage: true } : {}),
       ...(typeof p.reason === 'string' ? { reason: p.reason } : {}),
       ...(typeof p.text === 'string' ? { text: p.text } : {}),
       ...(typeof p.html === 'string' ? { html: p.html } : {}),
@@ -934,6 +970,7 @@ export class GhostSubscriptionGateway {
   }
 
   dropGhost(ghostId: string): void {
+    this.receipts.drop(ghostId);
     const entry = this.entries.get(ghostId);
     if (entry) {
       entry.buffer.length = 0;
@@ -1174,9 +1211,13 @@ export class GhostTurnOriginTracker {
     if (readStatusIsRunning(ev) === true) this.kind = ev.turnOrigin?.kind ?? 'user';
   }
 
+  isUserTurn(): boolean {
+    return this.kind === 'user';
+  }
+
   acceptsInteraction(route?: { origin?: { kind?: string } }): boolean {
     if (route?.origin?.kind && route.origin.kind !== 'desktop') return false;
-    return this.kind === 'user';
+    return this.isUserTurn();
   }
 }
 

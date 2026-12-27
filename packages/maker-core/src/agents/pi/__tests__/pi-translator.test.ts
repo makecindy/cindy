@@ -2597,7 +2597,7 @@ describe('pi translator', () => {
 
   it('never reuses a payload identity after a retry, an unmetered reply or a new turn', () => {
     const ctx = createPiTranslateContext(noopLogger);
-    const { queue } = makeQueue();
+    const { queue, events } = makeQueue();
     const reply = (input?: number) => translatePiEvent(ev({ type: 'message_end', message: {
       role: 'assistant', content: [], ...(input !== undefined ? { usage: { input, output: 2 } } : {}),
     } }), queue, ctx);
@@ -2621,6 +2621,9 @@ describe('pi translator', () => {
       reply(20);
       expect(ctx.turnUsageSegments.at(-1)?.[MODEL_REQUEST_USAGE]).toEqual(identity);
       expect(Reflect.has(ctx.usageReceipts.at(-1)!, MODEL_REQUEST_USAGE)).toBe(false);
+      const published = events.filter(e => e.type === 'account_usage').at(-1);
+      expect(published?.data).toMatchObject({ usage: { segments: [{ [MODEL_REQUEST_USAGE]: identity }] } });
+      expect(JSON.stringify(published)).not.toContain(identity.requestId);
       reply(30);
       expect(ctx.turnUsageSegments.at(-1)?.[MODEL_REQUEST_USAGE]).toBeUndefined();
       beginPiModelRequest(ctx);

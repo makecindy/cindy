@@ -1,11 +1,12 @@
 import type { AgentDeps } from '@cindy/maker-core';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
+import type { GhostTurnUsageSegment } from '../../shared/ghost.js';
 import type { GhostOwnerScope } from './ghostOwnerScope.js';
 import { isPrPublishFallbackTurnOrigin, TurnPrPublishTracker } from './prPublishFallback.js';
 import type { createRuntimePluginHost } from './runtimePluginHostCore.js';
 import {
   GhostActivityTracker, GhostTapPendingQueue, GhostTurnOriginTracker, GhostTurnTranslator, isIndependentChildUsageReceipt,
-  type GhostInteractionActivityKind, type GhostSubscriptionGateway, type MinimalAgentEvent,
+  normalizeTurnUsage, readStatusIsRunning, type GhostInteractionActivityKind, type GhostSubscriptionGateway, type MinimalAgentEvent,
 } from './subscriptionGateway.js';
 import type { GhostTaskEventIndex } from './taskEventIndex.js';
 
@@ -13,7 +14,7 @@ type PrRefs = ReturnType<TurnPrPublishTracker['finishTurn']>;
 type IsEligible = ReturnType<typeof createRuntimePluginHost>['isGhostEligibleSession'];
 
 export interface GhostSessionTapPorts {
-  gateway(): Pick<GhostSubscriptionGateway, 'publish'>;
+  gateway(): Pick<GhostSubscriptionGateway, 'publish'> & Partial<Pick<GhostSubscriptionGateway, 'deliverModelRequestUsage' | 'hasUsageTarget'>>;
   isEligible: IsEligible;
   observeTool(sessionId: string, event: MinimalAgentEvent): void;
   onUnhandledPrs?(sessionId: string, prs: PrRefs): void;
@@ -101,6 +102,35 @@ export function createGhostSessionTapWith(ports: GhostSessionTapPorts, sessionId
     sink: { activity: (name, data) => publish('activity', name, data) },
   });
   let agent = initialAgent;
+  const hasUsageTarget = () => {
+    try { return ports.gateway().hasUsageTarget?.(sessionId) === true; }
+    catch { return false; }
+  };
+  const deliver = (requests?: GhostTurnUsageSegment[]) => {
+    if (!requests?.some(row => row.requestId)) return;
+    try { ports.gateway().deliverModelRequestUsage?.(sessionId, requests); }
+    catch { ports.log.warn('model request usage projection failed'); }
+  };
+  let automation: GhostTurnTranslator | undefined;
+  const observeAutomation = (ev: MinimalAgentEvent) => {
+    if (readStatusIsRunning(ev) === true && !hasUsageTarget()) {
+      automation?.dispose();
+      automation = undefined;
+      return;
+    }
+    if (!automation && readStatusIsRunning(ev) !== true) return;
+    automation ??= new GhostTurnTranslator({
+      sessionId,
+      get agent() { return agent; },
+      now: () => Date.now(),
+      sink: {
+        turnStart: () => {},
+        subagentUsage: d => deliver(d.requests),
+        turnEnd: d => deliver(d.usage?.requests),
+      },
+    });
+    automation.handleEvent(ev);
+  };
   const translator = new GhostTurnTranslator({
     sessionId,
     get agent() { return agent; },
@@ -108,10 +138,14 @@ export function createGhostSessionTapWith(ports: GhostSessionTapPorts, sessionId
     sink: {
       turnStart: d => {
         publish('turn', 'did-turn-start', d);
-        activity.beginTurn();
+        if (state !== 'ineligible' && state !== 'pr-fallback-only') activity.beginTurn();
       },
-      subagentUsage: d => publish('turn', 'did-subagent-usage', d),
+      subagentUsage: d => {
+        deliver(d.requests);
+        publish('turn', 'did-subagent-usage', d);
+      },
       turnEnd: d => {
+        deliver(d.usage?.requests);
         activity.finishTurn();
         publish('turn', 'did-turn-end', d);
       },
@@ -120,7 +154,7 @@ export function createGhostSessionTapWith(ports: GhostSessionTapPorts, sessionId
   const discardSubscription = (): void => {
     state = 'ineligible';
     pending.clear();
-    translator.dispose();
+    if (!hasUsageTarget()) translator.dispose();
     activity.reset();
   };
 
@@ -173,14 +207,23 @@ export function createGhostSessionTapWith(ports: GhostSessionTapPorts, sessionId
       catch { ports.log.warn('tool observation projection failed'); }
       origin.noteEvent(ev);
       const isChildReceipt = ev.type === 'account_usage' && isIndependentChildUsageReceipt(ev.data);
-      const isUserTurn = !ev.turnOrigin?.kind || ev.turnOrigin.kind === 'user' || isChildReceipt;
+      const userOrigin = !ev.turnOrigin?.kind || ev.turnOrigin.kind === 'user';
+      const isUserTurn = userOrigin || isChildReceipt;
       const isPrTurn = isPrPublishFallbackTurnOrigin(ev.turnOrigin?.kind);
-      if (!isUserTurn && !isPrTurn) return;
-      if (state === 'ineligible') return;
-      if (isUserTurn && state !== 'pr-fallback-only') {
-        activity.handleEvent(ev);
-        translator.handleEvent(ev);
+      if (ev.type === 'account_usage' && ev.source === 'pi' && !isChildReceipt) {
+        deliver(normalizeTurnUsage(ev.data, undefined, { sessionId, agent: 'pi' })?.requests);
       }
+      if (!userOrigin || (isChildReceipt && !origin.isUserTurn())) observeAutomation(ev);
+      if (!isUserTurn && !isPrTurn) return;
+      if (isUserTurn) {
+        if (state !== 'ineligible' && state !== 'pr-fallback-only') {
+          activity.handleEvent(ev);
+          translator.handleEvent(ev);
+        } else if (readStatusIsRunning(ev) !== true || hasUsageTarget()) {
+          translator.handleEvent(ev);
+        }
+      }
+      if (state === 'ineligible') return;
       if (state === 'eligible' || state === 'pr-fallback-only') {
         if (isPrTurn) dispatchPrPublishEvent(ev);
         return;
@@ -228,6 +271,7 @@ export function createGhostSessionTapWith(ports: GhostSessionTapPorts, sessionId
       };
       guard('activity', () => activity.finishAll());
       guard('turn', () => translator.dispose());
+      guard('automation', () => automation?.dispose());
       guard('prPublish', () => prPublishTranslator?.dispose());
       activity.reset();
       prPublishTranslator = null;
