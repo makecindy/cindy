@@ -1829,6 +1829,86 @@ describe('Slack adapter for cindy_im', () => {
       unregisterSlackToolBridge();
     }
   });
+
+  it('preserves underscores in structured channel names and keeps deleted-only user lists empty', async () => {
+    const callTool = vi.fn(async (tool: string, args?: Record<string, unknown>) => {
+      if (tool === 'listTools') {
+        return {
+          ok: true as const,
+          result: {
+            tools: [
+              {
+                name: 'slack_list_channels',
+                inputSchema: { properties: { limit: { type: 'integer' } } },
+              },
+              {
+                name: 'slack_search_users',
+                inputSchema: { properties: { query: { type: 'string' }, limit: { type: 'integer' } } },
+              },
+              { name: 'slack_send_message', inputSchema: { properties: { channel_id: { type: 'string' }, message: { type: 'string' } } } },
+            ],
+          },
+        };
+      }
+      if (tool === 'callTool' && args?.name === 'slack_list_channels') {
+        return {
+          ok: true as const,
+          result: {
+            content: [{
+              type: 'text',
+              text: JSON.stringify({
+                channels: [
+                  { id: 'C03333333', name: 'eng_', is_im: false },
+                  { id: 'C04444444', name: '_ops_', is_im: false },
+                ],
+              }),
+            }],
+          },
+        };
+      }
+      if (tool === 'callTool' && args?.name === 'slack_search_users') {
+        return {
+          ok: true as const,
+          result: {
+            content: [{
+              type: 'text',
+              text: JSON.stringify({
+                users: [{ id: 'U01234567', name: 'former', real_name: 'Former User', deleted: true }],
+              }),
+            }],
+          },
+        };
+      }
+      return { ok: false as const, error: { code: 'UNKNOWN', message: 'unexpected' } };
+    });
+
+    const bridge: SlackToolBridge = {
+      authorizeUpload: vi.fn(async () => 'authorized' as const),
+      availability: () => ({
+        connected: true,
+        bound: true,
+        serverSupportsTools: true,
+        binding: null,
+        multiTeam: true,
+        bindings: [{ teamId: 'T01', teamName: 'XD Inc' }],
+      }),
+      callTool,
+    };
+    const helper = createSlackImOutboundHelper({ getBridge: () => bridge, outboundFetch: vi.fn() });
+    const noop = () => {};
+
+    const targets: Parameters<typeof helper.listTargets>[0] = [];
+    const channels: Parameters<typeof helper.listTargets>[1] = [];
+    await helper.listTargets(targets, channels, { query: 'eng_' }, true, noop);
+    expect(targets.map((t) => ({ id: t.chat_id, name: t.name }))).toEqual([
+      { id: 'C03333333', name: '#eng_' },
+    ]);
+
+    const deletedOnlyTargets: Parameters<typeof helper.listTargets>[0] = [];
+    const deletedOnlyChannels: Parameters<typeof helper.listTargets>[1] = [];
+    await helper.listTargets(deletedOnlyTargets, deletedOnlyChannels, { query: '@former' }, true, noop);
+    expect(deletedOnlyTargets).toHaveLength(0);
+  });
 });
 
 describe('personal Telegram MP4 delivery', () => {
