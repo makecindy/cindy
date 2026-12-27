@@ -157,6 +157,24 @@ describe('DocxPreview', () => {
     expect(lists[2].closest('li')?.textContent).toContain('乙方交付');
   });
 
+  it('keeps marker-less items unmarked between bullets at the same level', async () => {
+    readDocxPreview.mockResolvedValue({
+      blocks: [
+        { kind: 'listItem', ordered: false, level: 0, text: '要点一' },
+        { kind: 'listItem', ordered: false, level: 0, text: '说明', marker: '' },
+        { kind: 'listItem', ordered: false, level: 0, text: '要点二' },
+      ],
+      truncated: false,
+    });
+    render(<DocxPreview workdir="/workspace" relPath="notes.docx" size={1234} mtimeMs={1000} />);
+
+    const items = await screen.findAllByRole('listitem');
+    const bullets = items.map((item) =>
+      item.closest('.list-none, .list-disc')?.classList.contains('list-disc'),
+    );
+    expect(bullets).toEqual([true, false, true]);
+  });
+
   it('does not guess numbers and shows a notice when ordered numbering is incomplete', async () => {
     readDocxPreview.mockResolvedValue({
       blocks: [

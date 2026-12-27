@@ -536,6 +536,7 @@ function extractParagraphText(paragraphXml: string, ctx: ParseContext): string {
 }
 
 interface NumberingLevel {
+  paragraphStyleId: string;
   start: number | null;
   numFmt: string | null;
   lvlText: string | null;
@@ -568,7 +569,12 @@ function parseNonNegativeInt(raw: string | undefined): number | null {
   return value;
 }
 
+function readParagraphStyleId(xml: string): string {
+  return /<w:pStyle\b[^>]*\bw:val=(["'])(.*?)\1/.exec(xml)?.[2]?.trim() ?? '';
+}
+
 function parseNumberingLevel(lvlContent: string): NumberingLevel {
+  const paragraphStyleId = readParagraphStyleId(lvlContent);
   const startMatch = /<w:start\b[^>]*\bw:val=(["'])(-?\d+)\1/.exec(lvlContent);
   const start = startMatch ? parseNonNegativeInt(startMatch[2]) : 1;
   const numFmtMatch = /<w:numFmt\b[^>]*\bw:val=(["'])([^"']*)\1/.exec(lvlContent);
@@ -581,7 +587,7 @@ function parseNumberingLevel(lvlContent: string): NumberingLevel {
   const isLglVal = isLglMatch ? readAttr(isLglMatch[0], 'w:val') : null;
   const isLgl =
     isLglMatch !== null && isLglVal !== '0' && isLglVal !== 'false' && isLglVal !== 'off';
-  return { start, numFmt, lvlText, lvlRestart, isLgl };
+  return { paragraphStyleId, start, numFmt, lvlText, lvlRestart, isLgl };
 }
 
 function parseNumberingDefinitions(xml: string, skipped: boolean): NumberingDefinitions {
@@ -873,12 +879,30 @@ function parseParagraphStyles(xml: string): Map<string, ParagraphStyle> {
 }
 
 function resolveParagraphNum(
-  properties: string,
+  direct: ParagraphStyle,
   style: ParagraphStyle | undefined,
+  styleId: string,
+  ctx: ParseContext,
 ): { numId: string; level: number } | null {
-  const direct = paragraphProperties(properties);
   const numId = direct.numId ?? style?.numId;
   if (!numId || numId === '0') return null;
+  if (direct.ilvl === undefined && styleId) {
+    const instance = ctx.numbering.instances.get(numId);
+    const abstractDef = instance && ctx.numbering.abstracts.get(instance.abstractNumId);
+    if (instance && abstractDef) {
+      let linkedLevel: number | undefined;
+      for (let level = 0; level <= 8; level += 1) {
+        const levelDef = getEffectiveNumberingLevel(instance, abstractDef, level);
+        if (levelDef?.paragraphStyleId !== styleId) continue;
+        if (linkedLevel !== undefined) {
+          ctx.numberingIncomplete = true;
+          return null;
+        }
+        linkedLevel = level;
+      }
+      if (linkedLevel !== undefined) return { numId, level: linkedLevel };
+    }
+  }
   const rawIlvl =
     direct.ilvl ?? (direct.numId && direct.numId !== style?.numId ? undefined : style?.ilvl) ?? '0';
   const ilvl = Number(rawIlvl);
@@ -902,15 +926,14 @@ function parseParagraphBlock(
   ctx: ParseContext,
 ): Exclude<DocxPreviewBlock, { kind: 'table' }> | null {
   const properties = currentParagraphProperties(paragraphXml);
-  const id = /<w:pStyle\b[^>]*\bw:val=(["'])(.*?)\1/.exec(properties)?.[2]?.trim() ?? '';
+  const id = readParagraphStyleId(properties);
   const style = ctx.styles.get(id);
   const direct = paragraphProperties(properties);
   const headingLevel = direct.headingLevel ?? style?.headingLevel ?? namedHeadingLevel(id) ?? 0;
   const text = extractParagraphText(paragraphXml, ctx);
-  const num = resolveParagraphNum(properties, style);
-  const removedMark = isRemovedParagraphMark(properties);
-  if (!text && (!num || removedMark)) return null;
-  const resolved = num && !removedMark ? resolveListMarker(num.numId, num.level, ctx) : null;
+  const num = isRemovedParagraphMark(properties) ? null : resolveParagraphNum(direct, style, id, ctx);
+  if (!text && !num) return null;
+  const resolved = num ? resolveListMarker(num.numId, num.level, ctx) : null;
   if (headingLevel > 0) {
     return {
       kind: 'heading',

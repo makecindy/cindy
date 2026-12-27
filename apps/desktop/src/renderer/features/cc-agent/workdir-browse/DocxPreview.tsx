@@ -134,6 +134,7 @@ function renderListGroup(group: ListGroup, key: string, depth: number, parentLev
           key={itemIndex}
           className={cn(
             'whitespace-pre-wrap break-words',
+            !group.ordered && node.item.marker === '' && 'list-none',
             group.ordered && node.item.marker === undefined && 'pl-5',
           )}
         >

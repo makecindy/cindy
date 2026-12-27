@@ -627,6 +627,36 @@ describe('readDocxPreview', () => {
     ).toBe('INVALID_PARAMS');
   });
 
+  it('resolves style-linked numbering levels and respects explicit paragraph levels', async () => {
+    const buffer = await buildZip({
+      'word/styles.xml': `<w:styles>
+        <w:style w:type="paragraph" w:styleId="Heading1"><w:pPr><w:numPr><w:numId w:val="4"/></w:numPr></w:pPr></w:style>
+        <w:style w:type="paragraph" w:styleId="Heading2"><w:pPr><w:numPr><w:numId w:val="4"/></w:numPr></w:pPr></w:style>
+      </w:styles>`,
+      'word/numbering.xml': `<w:numbering>
+        <w:abstractNum w:abstractNumId="7">
+          <w:lvl w:ilvl="0"><w:pStyle w:val="Heading1"/><w:lvlText w:val="%1."/></w:lvl>
+          <w:lvl w:ilvl="1"><w:pStyle w:val="Heading2"/><w:lvlText w:val="%1.%2."/></w:lvl>
+        </w:abstractNum>
+        <w:num w:numId="4"><w:abstractNumId w:val="7"/></w:num>
+      </w:numbering>`,
+      'word/document.xml': `<w:document><w:body>
+        <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>总则</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>定义</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>付款</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Heading2"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="4"/></w:numPr></w:pPr><w:r><w:t>附件</w:t></w:r></w:p>
+      </w:body></w:document>`,
+    });
+    const data = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
+    expect(data.blocks).toEqual([
+      { kind: 'heading', level: 1, text: '1. 总则' },
+      { kind: 'heading', level: 2, text: '1.1. 定义' },
+      { kind: 'heading', level: 1, text: '2. 付款' },
+      { kind: 'heading', level: 2, text: '3. 附件' },
+    ]);
+    expect(data.numberingIncomplete).toBeFalsy();
+  });
+
   it('resolves numeric heading styles and style-only numbering without guessing from IDs', async () => {
     const paragraph = (id: string, text: string, extra = '') =>
       `<w:p><w:pPr><w:pStyle w:val="${id}"/>${extra}</w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
