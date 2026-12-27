@@ -1246,6 +1246,38 @@ describe('NetworkRecoveryAutoResume', () => {
     expect(h3.deps.arm).toHaveBeenCalledExactlyOnceWith('s3', freshTok, expect.any(Number), 'network');
   });
 
+  it('keeps the newer connectivity-probed recovery when an older overlapping probe completes first', async () => {
+    const releases: Array<(online: boolean) => void> = [];
+    let currentToken = 0;
+    const h = createHarness({
+      probeConnectivity: vi.fn(() => new Promise<boolean>((resolve) => { releases.push(resolve); })),
+      arm: vi.fn((_id, token) => token === currentToken),
+      isCurrent: vi.fn((_id, token) => token === currentToken),
+    });
+
+    const olderTok = h.nextToken();
+    currentToken = olderTok;
+    const olderPending = h.service.onRecoverableError('s1', { code: 'LAZY_CREATE_FAILED', message: 'failed' }, olderTok);
+    await h.flushMicrotasks();
+
+    const newerTok = h.nextToken();
+    currentToken = newerTok;
+    const newerPending = h.service.onRecoverableError('s1', { code: 'REHYDRATE_FAILED', message: 'failed' }, newerTok);
+    await h.flushMicrotasks();
+    expect(releases).toHaveLength(2);
+
+    releases[0](false);
+    await expect(olderPending).resolves.toBe(false);
+    expect(h.deps.arm).not.toHaveBeenCalled();
+
+    releases[1](false);
+    await expect(newerPending).resolves.toBe(true);
+    expect(h.deps.arm).toHaveBeenCalledExactlyOnceWith('s1', newerTok, expect.any(Number), 'network');
+    expect(h.deps.cancel).toHaveBeenCalledExactlyOnceWith('s1', olderTok);
+    expect(h.service.hasWaitingSession('s1')).toBe(true);
+    expect(h.activeTimers()).toHaveLength(1);
+  });
+
   it('does not cancel a suspended wait when in-flight isEligible returns false', async () => {
     let releaseEligible!: (eligible: boolean) => void;
     let deferEligible = false;

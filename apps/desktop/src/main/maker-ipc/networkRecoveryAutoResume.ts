@@ -305,6 +305,7 @@ export class NetworkRecoveryAutoResume {
     const suspendEpoch = this.suspendEpoch;
     let isOffline = signals.isOffline ?? this.deps.isLocallyOffline?.() ?? false;
     let reason = sleepHeld ? 'network' as const : classifyNetworkRecoveryReason({ ...signals, isOffline });
+    let generation: number | null = null;
     if (
       !reason &&
       !isOffline &&
@@ -315,10 +316,10 @@ export class NetworkRecoveryAutoResume {
         signals.reason === 'LAZY_CREATE_FAILED' ||
         signals.reason === 'REHYDRATE_FAILED')
     ) {
-      const preProbeGeneration = this.generations.get(sessionId) ?? 0;
+      generation = this.bumpGeneration(sessionId);
       const online = await this.deps.probeConnectivity().catch(() => false);
       if (this.disposed || this.suspendEpoch !== suspendEpoch) return false;
-      if ((this.generations.get(sessionId) ?? 0) !== preProbeGeneration) {
+      if (this.generations.get(sessionId) !== generation) {
         this.deps.cancel(sessionId, candidateToken);
         return false;
       }
@@ -355,11 +356,11 @@ export class NetworkRecoveryAutoResume {
       return false;
     }
 
-    const generation = this.bumpGeneration(sessionId);
+    const armedGeneration = generation ?? this.bumpGeneration(sessionId);
     try {
       const armed = await this.armWait(sessionId, {
         token: candidateToken,
-        generation,
+        generation: armedGeneration,
         reason,
         firstFailedAt,
         expiresAt,
