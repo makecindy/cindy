@@ -13,7 +13,10 @@ test('plugin credential logs name an unavailable encryption service without conn
   const ownerId = 'fixture-owner';
   const connectionId = '7b9e4f10-3c62-4d8a-a5f7-1e0d9c8b7a65';
   const token = 'token-sensitive-value';
+  const previousLevel = process.env.LOG_LEVEL;
+  delete process.env.LOG_LEVEL;
   initLogger({ logDir: path.join(root, 'logs'), isPackaged: true, level: 'warn', version: 'plugin-secret-logs-fixture' });
+  if (previousLevel !== undefined) process.env.LOG_LEVEL = previousLevel;
   flushMainLogSync({ enterSyncMode: true });
   configureHostOwner({ userDataDir: root, ownerId });
   t.after(() => {

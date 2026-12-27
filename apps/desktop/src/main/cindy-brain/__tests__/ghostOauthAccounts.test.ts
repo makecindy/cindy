@@ -4226,6 +4226,37 @@ describe('identity.displayTemplate 展示名', () => {
     });
   });
 
+  it('回填失败的日志只含插件、凭据种类、阶段和错误码,令牌照常可用', async () => {
+    const accountId = '5f0c2d3e-8a41-4c57-9b1e-2f6d7a8b9c0d';
+    const vault = memoryVault({
+      [`${KEY}-client-id`]: 'cid',
+      [`${KEY}-accounts`]: JSON.stringify({
+        defaultAccountId: accountId,
+        accounts: [{ id: accountId, label: 'U0EXAMPLE1', status: 'connected', createdAt: 1 }],
+      }),
+      [`${KEY}-rt-${accountId}`]: 'rt-old',
+    });
+    const warn = vi.fn();
+    let locks = 0;
+    const mgr = new GhostOauthAccountManager({
+      vault,
+      fetchImpl: slackFetch({ team: 'acme', user: 'devuser', user_id: 'U0EXAMPLE1' }) as unknown as typeof fetch,
+      openExternal: vi.fn(),
+      logger: { info: vi.fn(), warn },
+      withMutationLock: async (_ghostId, task) => {
+        locks += 1;
+        if (locks > 1) {
+          throw Object.assign(new Error(`EACCES: permission denied, mkdir '/fake/home/locks/${accountId}'`), { code: 'EACCES' });
+        }
+        return task();
+      },
+    });
+    await expect(mgr.getFreshAccessToken(GHOST, KEY, SLACK_DECL)).resolves.toMatchObject({ ok: true });
+    await vi.waitFor(() => { expect(warn).toHaveBeenCalled(); });
+    expect(warn.mock.calls).toEqual([['ghost oauth 展示名/头像回填失败(不影响令牌获取)',
+      { ghostId: GHOST, secretKey: KEY, stage: 'identity-backfill', code: 'EACCES' }]]);
+  });
+
   it('回填幂等:已有展示名的账号刷新令牌不再拉身份端点', async () => {
     const vault = memoryVault({
       [`${KEY}-client-id`]: 'cid',

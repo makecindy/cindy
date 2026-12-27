@@ -1638,8 +1638,8 @@ export class GhostOauthAccountManager {
     } catch (err) {
       this.deps.logger?.warn('ghost oauth 展示名/头像回填失败(不影响令牌获取)', { ghostId: instanceKey,
         secretKey,
-        accountId,
-        err: String(err),
+        stage: 'identity-backfill',
+        code: credentialErrorCode(err),
       });
     }
   }

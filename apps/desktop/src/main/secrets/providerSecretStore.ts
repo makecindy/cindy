@@ -9,7 +9,7 @@ import { app, safeStorage } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { createGhostSecretStore } from './ghostSecretStoreCore.js';
+import { createGhostSecretStore, credentialErrorCode } from './ghostSecretStoreCore.js';
 import { createCompanionSecretIo } from './companionSecretCore.js';
 
 import { storedCustomProviderId } from '@cindy/model-providers';
@@ -133,8 +133,8 @@ function migrateLegacySecretsForCloudOwner(ownerId: string): void {
     log.info('legacy provider secrets migrated into owner namespace', { ownerId });
   } catch (err) {
     log.warn('legacy provider secret migration failed', {
-      ownerId,
-      err: err instanceof Error ? err.message : String(err),
+      stage: 'legacy-migration',
+      code: credentialErrorCode(err),
     });
   }
 }
