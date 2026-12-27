@@ -1177,11 +1177,24 @@ function DatabaseSlimmingSection({
       if (!restartWaitAliveRef.current) return null;
       try {
         const reply = await window.electronAPI.localDb.maintenance.restartOutcome(attempt);
-        return reply.outcome;
+        return restartWaitAliveRef.current ? reply.outcome : null;
       } catch (error) {
         const code = extractIpcError(error)?.code;
+        if (code === 'OWNER_CHANGED') return restartWaitAliveRef.current ? 'owner-changed' : null;
         if (code !== 'RESULT_UNKNOWN' && code !== 'CONNECTION_TIMEOUT') return null;
       }
+    }
+  };
+
+  const reloadLastResult = async () => {
+    try {
+      const result = await window.electronAPI.localDb.maintenance.getLastResult();
+      if (!restartWaitAliveRef.current || busyRef.current) return;
+      setPhase((current) => (
+        current.kind === 'idle' && result ? { kind: 'done', result } : current
+      ));
+    } catch {
+      return;
     }
   };
 
@@ -1207,6 +1220,18 @@ function DatabaseSlimmingSection({
       }
       if (!result.restartAttempt) return;
       const outcome = await awaitRestartOutcome(result.restartAttempt);
+      if (outcome === 'owner-changed') {
+        if (!restartWaitAliveRef.current) return;
+        busyRef.current = false;
+        setExecutionLocked(false);
+        setReportOpen(false);
+        setScanErrorKey(null);
+        setPhase({ kind: 'idle' });
+        setBackupDirectory({ selected: false });
+        releaseInteractionLock();
+        void reloadLastResult();
+        return;
+      }
       if (outcome !== 'refused' || !restartWaitAliveRef.current) return;
       busyRef.current = false;
       setExecutionLocked(false);

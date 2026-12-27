@@ -267,7 +267,7 @@ describe('icon-only button tooltip coverage', () => {
     expect(chromeButton).toContain('aria-hidden={rest.disabled ? true : undefined}');
     expect(chromeButton).not.toContain('<button type="button" title=');
     expect(sidebarButton).toContain("import { Tip } from '@/components/ui/tooltip';");
-    expect(sidebarButton).toContain('<Tip text={title ?? label} side="right">');
+    expect(sidebarButton).toContain('<Tip text={title ?? label} side="right" controlledOpen={panelOpen ? false : undefined}>');
     expect(sidebarButton).toContain('role="button"');
     expect(sidebarButton).toContain('aria-disabled="true"');
     expect(sidebarButton).toContain('tabIndex={0}');

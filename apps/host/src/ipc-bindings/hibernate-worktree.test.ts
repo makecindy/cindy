@@ -220,6 +220,7 @@ test('Node Host hibernates managed worktree, blocks under profileHold, and auto-
     },
     resolveBoundModelGroup: async () => ({ kind: 'missing' as const }),
     commitBoundModelGroupDecision: () => {},
+    remoteSourceName: () => null,
     applyPiModelSelectionUnderLock: async () => ({ status: 'applied' as const }),
     readAutoReviewHistory: async () => [],
     scriptBroker: {
@@ -647,6 +648,7 @@ test('Node Host reports gone for a missing unowned managed worktree and falls ba
     },
     resolveBoundModelGroup: async () => ({ kind: 'missing' as const }),
     commitBoundModelGroupDecision: () => {},
+    remoteSourceName: () => null,
     applyPiModelSelectionUnderLock: async () => ({ status: 'applied' as const }),
     readAutoReviewHistory: async () => [],
     scriptBroker: { call: async () => ({ ok: true, data: {} }) } as never,

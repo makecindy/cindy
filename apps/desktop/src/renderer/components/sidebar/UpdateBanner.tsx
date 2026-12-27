@@ -139,6 +139,11 @@ export function UpdateBanner({
       setConfirming(false);
       setShowLinuxInstallationDialog(true);
     }
+    if (isWindowsRuntimeMissing) {
+      setActivitySummary(null);
+      setConfirming(false);
+      setShowWindowsRuntimeDialog(true);
+    }
     const theme = document.documentElement.classList.contains('dark') ? 'dark' : 'light';
     window.electronAPI.relaunchToUpdate(theme);
   };
@@ -187,6 +192,7 @@ export function UpdateBanner({
     if (statusRef.current !== 'ready') return;
     if (hasInFlight) {
       setShowLinuxInstallationDialog(false);
+      setShowWindowsRuntimeDialog(false);
       setActivitySummary(summary);
       setConfirming(true);
     } else handleRelaunch();
@@ -208,18 +214,18 @@ export function UpdateBanner({
   };
 
   const handleWindowsRuntimeDownload = () => {
-    setShowWindowsRuntimeDialog(false);
+    handleWindowsRuntimeDialogOpenChange(false);
     void window.electronAPI.openExternal(WINDOWS_VC_RUNTIME_DOWNLOAD_URL);
-  };
-
-  const handlePrerequisiteRetry = () => {
-    const theme = document.documentElement.classList.contains('dark') ? 'dark' : 'light';
-    window.electronAPI.relaunchToUpdate(theme);
   };
 
   const handleLinuxDialogOpenChange = (open: boolean) => {
     if (!open) relaunchEpochRef.current += 1;
     setShowLinuxInstallationDialog(open);
+  };
+
+  const handleWindowsRuntimeDialogOpenChange = (open: boolean) => {
+    if (!open) relaunchEpochRef.current += 1;
+    setShowWindowsRuntimeDialog(open);
   };
 
   const isNativeBuildSwitch = status === 'ready' && !!version
@@ -263,7 +269,7 @@ export function UpdateBanner({
       {isWindowsRuntimeMissing && (
         <ConfirmDialog
           open={showWindowsRuntimeDialog}
-          onOpenChange={setShowWindowsRuntimeDialog}
+          onOpenChange={handleWindowsRuntimeDialogOpenChange}
           title={t('update.windowsRuntimeMissing.title')}
           description={t('update.windowsRuntimeMissing.description')}
           confirmText={t('update.windowsRuntimeMissing.download')}
@@ -271,8 +277,8 @@ export function UpdateBanner({
           cancelText={t('update.windowsRuntimeMissing.later')}
           autoFocusConfirm
           onConfirm={handleWindowsRuntimeDownload}
-          onTertiary={handlePrerequisiteRetry}
-          onCancel={() => setShowWindowsRuntimeDialog(false)}
+          onTertiary={() => { void probeBeforeRelaunch(); }}
+          onCancel={() => handleWindowsRuntimeDialogOpenChange(false)}
         />
       )}
       {content}

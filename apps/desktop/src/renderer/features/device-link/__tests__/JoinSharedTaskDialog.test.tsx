@@ -187,7 +187,7 @@ it('shows the saved switch read-only in standby and refreshes both lists and the
   await screen.findByText('settings.devices.standbyHint');
   expect(screen.queryByText('sharedTask.ownedLoadFailed')).toBeNull();
   expect(screen.queryByText('sharedTask.ownedEmptyTitle')).toBeNull();
-  expect(toggle().getAttribute('aria-checked')).toBe('true');
+  await waitFor(() => expect(toggle().getAttribute('aria-checked')).toBe('true'));
   expect(toggle().hasAttribute('disabled')).toBe(true);
   expect(screen.getByRole('button', { name: 'sharedTask.join' }).hasAttribute('disabled')).toBe(true);
   fireEvent.click(toggle());
@@ -697,4 +697,14 @@ it('keeps the takeover lists when the older standby list promises reject after t
   tab('joined');
   await screen.findByRole('button', { name: 'Fresh Joined Task' });
   expect(screen.queryByText('sharedTask.joinedLoadFailed')).toBeNull();
+});
+
+it('explains local standby when joining instead of suggesting retry', async () => {
+  state.account.mockImplementation(async ({ action }) => {
+    if (action === 'join') throw new Error('[DEVICE_LINK_STANDBY] another instance owns the link');
+    return [];
+  });
+  open(); fill();
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith('settings.devices.standbyHint'));
+  expect(toast.error).not.toHaveBeenCalledWith('sharedTask.retry');
 });

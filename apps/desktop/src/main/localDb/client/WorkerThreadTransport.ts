@@ -4,6 +4,7 @@ import { Worker } from 'node:worker_threads';
 import { trackMemoryWorker } from '../../process-monitor/worker-memory.js';
 
 import { memberWriter } from '../../device-link/memberWriteFence.js';
+import { markMainLoopOperation } from '../../diagnostics/eventLoopLagMonitorCore.js';
 import {
   createDbTransportError,
   DB_TRANSPORT_NOT_SENT,
@@ -572,6 +573,7 @@ export class WorkerThreadTransport implements DbTransport {
       background: item.background,
     });
     try {
+      markMainLoopOperation(`db-rpc:${normalizeLoggedOp(op)}`);
       const transferred = item.transferList.length
         ? item.transferList.reduce<number>((total, entry) => total + (entry instanceof ArrayBuffer ? entry.byteLength : 0), 0)
         : 0;
@@ -704,12 +706,14 @@ export class WorkerThreadTransport implements DbTransport {
   private handleMessage(msg: WorkerMessage): void {
     if ('memberAdmission' in msg) { this.pending.get(msg.memberAdmission)?.admitMember?.(); return; }
     if ('id' in msg) {
+      const pending = this.pending.get(msg.id);
+      const op = pending?.op ?? this.timedOut.get(msg.id)?.op;
+      if (op) markMainLoopOperation(`db-rpc:${normalizeLoggedOp(op)}`);
       this.releaseReplan(msg.id);
       if (!msg.ok && isSqliteCorruption(msg.error)) {
         this.recordCorruption(msg.error);
       }
       this.windowReplies++;
-      const pending = this.pending.get(msg.id);
       if (pending?.op === 'query' && msg.ok && Array.isArray(msg.result)) this.windowQueryRows += msg.result.length;
       const receivedAt = performance.timeOrigin + performance.now();
       if (!pending) {

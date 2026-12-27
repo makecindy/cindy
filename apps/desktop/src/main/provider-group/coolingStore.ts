@@ -67,7 +67,7 @@ export function readSubscriptionAccountCooling(): ProviderGroupPersistedCooling 
   return accountStore.read().cooling;
 }
 
-function mergeCooling(
+export function mergeCooling(
   current: ProviderGroupPersistedCooling,
   next: ProviderGroupPersistedCooling,
   now = Date.now(),
@@ -143,6 +143,28 @@ export function clearSubscriptionAccountCooling(
   scopes?: readonly string[],
 ): Promise<void> {
   return updateAccountCooling(current => clearAccountScopes(current, providerId, accountId, scopes));
+}
+
+export interface SubscriptionAccountCoolingStore {
+  read(): ProviderGroupPersistedCooling;
+  update(
+    edit: (current: ProviderGroupPersistedCooling) => ProviderGroupPersistedCooling | null,
+    assertWritable: () => void,
+  ): Promise<void>;
+}
+
+export function createSubscriptionAccountCoolingStore(): SubscriptionAccountCoolingStore {
+  const file = coolingFile('subscription-account-cooling.json', 'subscription-account-cooling');
+  return {
+    read() {
+      file.invalidateIfChanged();
+      return file.read().cooling;
+    },
+    update: (edit, assertWritable) => runDesktopProviderWork(() => file.updateAtomic((current) => {
+      const next = edit(current.value.cooling);
+      return next === null ? null : normalize({ cooling: next });
+    }, { assertWritable })).then(() => undefined),
+  };
 }
 
 export function readPluginEngineAccountCooling(): ProviderGroupPersistedCooling {

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement, useContext, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
+import { act, createElement, useContext, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -231,7 +231,12 @@ function conversation(count: number, longIds: string[] = []): RemoteMessage[] {
   });
 }
 
-function open(messages: RemoteMessage[], props: Record<string, unknown> = {}, heights: Record<string, number> = {}) {
+function open(
+  messages: RemoteMessage[],
+  props: Record<string, unknown> = {},
+  heights: Record<string, number> = {},
+  render?: (props: Record<string, unknown>) => ReactNode,
+) {
   vi.useFakeTimers();
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const items = buildMobileMessageRenderItems(messages, {});
@@ -241,16 +246,21 @@ function open(messages: RemoteMessage[], props: Record<string, unknown> = {}, he
   sim.heights = new Map(items.map(item => [item.key, heights[item.key] ?? (item.type === 'message' && String((item as any).message?.body ?? '').length > 1000 ? 1400 : 96)]));
   const host = document.createElement('div');
   const root = createRoot(host);
-  const element = ({ active = true, ...extra }: Record<string, unknown> = {}) => (
-    <MessageHistoryPositioning.Provider value={active as boolean}>
-      <MessageHistoryActive.Provider value={active as boolean}>
-        <MessageRenderer items={items} companion remoteDeviceId="desk" scrollResetKey="companion-dm"
-          topOverlayHeight={56} bottomOverlayHeight={88} contentBottomInset={88}
-          readingTail={{ clientId: messages.at(-1)!.clientId! }} readingTailFresh
-          {...props} {...extra} />
-      </MessageHistoryActive.Provider>
-    </MessageHistoryPositioning.Provider>
-  );
+  const element = ({ active = true, ...extra }: Record<string, unknown> = {}) => {
+    const rendererProps = {
+      items, companion: true, remoteDeviceId: 'desk', scrollResetKey: 'companion-dm',
+      topOverlayHeight: 56, bottomOverlayHeight: 88, contentBottomInset: 88,
+      readingTail: { clientId: messages.at(-1)!.clientId! }, readingTailFresh: true,
+      ...props, ...extra,
+    };
+    return (
+      <MessageHistoryPositioning.Provider value={active as boolean}>
+        <MessageHistoryActive.Provider value={active as boolean}>
+          {render ? render(rendererProps) : <MessageRenderer {...rendererProps} />}
+        </MessageHistoryActive.Provider>
+      </MessageHistoryPositioning.Provider>
+    );
+  };
   act(() => root.render(element()));
   const settle = () => {
     for (let round = 0; round < 20; round++) {
@@ -302,6 +312,15 @@ function drag(r: ReturnType<typeof open>, deltas: number[]) {
 const TOP_BAR = 56;
 const COMPOSER = 88;
 const entry = (readAt?: number, visit = 'visit-1') => ({ companionEntry: { visit, ...(readAt !== undefined ? { readAt } : {}) } });
+
+function LiveCompanionEntry({ host, local, fresh, ...props }: Record<string, unknown> & {
+  host?: number; local?: number | null; fresh?: boolean;
+}) {
+  const companionEntry = useCompanionEntry(
+    'live-entry', true, host, local, fresh === true,
+  );
+  return <MessageRenderer {...(props as any)} companionEntry={companionEntry} />;
+}
 
 describe('opening a one-on-one companion chat', () => {
   it('opens at the latest reply above the composer instead of a position saved on an earlier visit', () => {
@@ -563,6 +582,17 @@ describe('late information while opening a companion chat', () => {
     r.unmount();
   });
 
+  it('returns to the latest reply when the first verified host read mark arrives after a cached one', () => {
+    const r = open(conversation(36), { host: undefined, local: undefined, fresh: true }, tall(ids(31, 36)),
+      props => <LiveCompanionEntry {...props} />);
+    expect(r.view()).toMatchObject({ lastVisible: key('m36'), latestClear: true, atLatest: true });
+    r.rerender({ host: at('m30'), local: at('m30'), fresh: false });
+    expect(r.top('m32')).toBe(TOP_BAR + 64);
+    r.rerender({ host: at('m36'), local: at('m30'), fresh: true });
+    expect(r.view()).toMatchObject({ lastVisible: key('m36'), latestClear: true, atLatest: true });
+    r.unmount();
+  });
+
   it('drops a saved task position once the chat is recognised as a companion chat before fresher history arrives', () => {
     const messages = conversation(36);
     const items = buildMobileMessageRenderItems(messages, {});
@@ -619,6 +649,19 @@ describe('companion entry read position', () => {
     expect(probe.seen.at(-1)?.readAt).toBe(120);
     probe.render({ scope: 'a', host: 300, local: 120, fresh: true });
     expect(probe.seen.at(-1)).toEqual({ visit: probe.seen[0]!.visit, readAt: 300 });
+    probe.render({ scope: 'a', host: 500, local: 500, fresh: true });
+    expect(probe.seen.at(-1)?.readAt).toBe(300);
+    probe.unmount();
+  });
+
+  it('keeps the read position from the first verified host response after a cached resource appears', () => {
+    const probe = mountProbe();
+    probe.render({ scope: 'a', fresh: true });
+    expect(probe.seen.at(-1)?.readAt).toBeUndefined();
+    probe.render({ scope: 'a', host: 100, local: 120, fresh: false });
+    expect(probe.seen.at(-1)?.readAt).toBe(120);
+    probe.render({ scope: 'a', host: 300, local: 120, fresh: true });
+    expect(probe.seen.at(-1)?.readAt).toBe(300);
     probe.render({ scope: 'a', host: 500, local: 500, fresh: true });
     expect(probe.seen.at(-1)?.readAt).toBe(300);
     probe.unmount();

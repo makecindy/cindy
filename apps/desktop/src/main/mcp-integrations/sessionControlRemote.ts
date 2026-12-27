@@ -194,15 +194,18 @@ function mapTransportFailure(
 
 function controlWireSender(
   sender: RemoteSessionHandoffRequest['sender'],
+  keepGroupReplyUnavailable = false,
 ): RemoteSessionHandoffRequest['sender'] {
   if ('pluginId' in sender) return sender;
-  const { sessionRole: _sessionRole, groupReplyUnavailable: _groupReplyUnavailable, ...rest } = sender;
-  return rest;
+  const { sessionRole, groupReplyUnavailable, ...rest } = sender;
+  return keepGroupReplyUnavailable && (sessionRole === 'group' || groupReplyUnavailable === true)
+    ? { ...rest, groupReplyUnavailable: true as const }
+    : rest;
 }
 
 export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
-  const resolveWireSender = async (callerSessionId?: string) =>
-    controlWireSender(await deps.resolveSender(callerSessionId));
+  const resolveWireSender = async (callerSessionId?: string, keepGroupReplyUnavailable = false) =>
+    controlWireSender(await deps.resolveSender(callerSessionId), keepGroupReplyUnavailable);
 
   async function probeCapability(
     deviceId: string,
@@ -748,7 +751,7 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
     }) {
       let sender: RemoteSessionHandoffRequest['sender'];
       try {
-        sender = await resolveWireSender(params.callerSessionId);
+        sender = await resolveWireSender(params.callerSessionId, true);
       } catch {
         return { ok: false as const, errorCode: 'HOST_NOT_READY' as const, message: '无法确定当前调用方身份，插话未发出。' };
       }

@@ -87,6 +87,10 @@ export function formatWorktreeStorageBytes(bytes: number): string {
     : formatBytes(safe);
 }
 
+export function formatMeasuredWorktreeBytes(bytes: number, approximate: boolean): string {
+  return `${approximate ? '≥ ' : ''}${formatWorktreeStorageBytes(bytes)}`;
+}
+
 function sessionMatchesWorktree(session: Session, candidateKey: string): boolean {
   if (session.remoteHostId || session.deviceLinkDeviceId) return false;
   if (session.status === 'archived' || session.status === 'deleted') return false;

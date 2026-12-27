@@ -74,7 +74,7 @@ describe('mobileAttachmentUpload', () => {
       expect(legacy).not.toHaveBeenCalled();
     } finally { off(); }
   });
-  it.each(['cancelled', 'outbox-removed', 'account-switched'] as const)('does not retain a late upload after %s', async (reason) => {
+  it.each(['cancelled', 'outbox-removed', 'account-switched'] as const)('rejects and does not retain a late upload after %s', async (reason) => {
     const abort = new AbortController();
     let active = true;
     const retainImage = vi.fn();
@@ -85,10 +85,10 @@ describe('mobileAttachmentUpload', () => {
       return buildPeerAttachmentRef({ ...metadata, ticket: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' });
     });
     try {
-      await uploadMobileAttachmentFromFile({ name: 'photo.png', size: 4, mimeType: 'image/png' }, 'file:///source', {
+      await expect(uploadMobileAttachmentFromFile({ name: 'photo.png', size: 4, mimeType: 'image/png' }, 'file:///source', {
         token: 'token', deviceId: 'computer', signal: abort.signal, isActive: () => active,
         deps: { readFileChunk, retainImage },
-      });
+      })).rejects.toThrow('AGENT_NET_OWNER_CHANGED');
       expect(retainImage).not.toHaveBeenCalled();
     } finally { off(); }
   });

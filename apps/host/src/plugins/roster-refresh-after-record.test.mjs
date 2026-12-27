@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
+import { realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -18,6 +19,7 @@ import { sortInstalledForDisplay } from '../../../desktop/src/renderer/features/
 import { ghostInstallApprovalToken } from '../../../desktop/src/shared/ghost.ts';
 import { installedGhostStoragePart, LOCAL_PLUGIN_NAMESPACE } from '../../../desktop/src/shared/pluginIdentity.ts';
 import { createPluginCompletion } from '../agent/wave4/plugin43/lifecycle.ts';
+import { createHostPluginLifecycle } from '../assembly/plugin-lifecycle-stage5.ts';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createHostGhostManager } from '../plugins-installed.ts';
 import { createSnapshotProcess } from '../snapshot-process.mjs';
@@ -412,4 +414,60 @@ test('a hold raised right after the addition is recorded sends no timed list', a
   }, { reject: fail, committed: async (installed, b) => { id = installedGhostStoragePart(installed); await completion.finish(scope, installed, !b, true); } });
   assert.equal(readGhostRecommendationEntries().some(entry => entry.id === id), true);
   assert.equal(c.refreshes.length, 0);
+});
+
+const marketResourceId = 'c' + 'a'.repeat(24);
+const marketReleaseId = version => 'c' + (version === '1.0.1' ? '2' : '1').repeat(24);
+const marketServerRoot = 'https://plugins.invalid';
+
+async function marketAccess(c, ghostId, name, version) {
+  const archive = await writeArchive(c.profile, ghostId, name, version);
+  const bytes = await fs.readFile(archive);
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  const manifest = { schemaVersion: 3, minCindyVersion: '0.1.61', id: ghostId, name, kind: 'chip', version, entry: 'main.js',
+    tools: [{ name: 'echo', description: 'synthetic tool', parameters: { type: 'object' } }] };
+  const releaseId = marketReleaseId(version);
+  const detail = {
+    id: marketResourceId, ghostId, scope: 'public', publisherKind: 'personal', namespace: null, organizationId: null,
+    defaultInstall: false, name, description: null, author: null,
+    currentRelease: { id: releaseId, version, sha256, sizeBytes: bytes.length, publishedAt: '2026-07-23T00:00:00.000Z', manifest },
+  };
+  return {
+    releaseId, detail,
+    access: {
+      api: {
+        resolve: async () => ({ results: [{ status: 'available', key: 'selected', plugin: detail }] }),
+        detail: async () => detail,
+        download: async () => ({ url: 'https://objects.invalid/package', expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          pluginId: marketResourceId, ghostId, releaseId, namespace: null, sizeBytes: bytes.length, sha256 }),
+      },
+      fetch: async () => new Response(bytes), endpoint: () => marketServerRoot,
+      effects: { assertDocumentCurrent() {}, progress() {}, markInstalled() {} },
+    },
+  };
+}
+
+test('a market plugin update refreshes the visible list after the update time is recorded', async t => {
+  const c = await client(t);
+  const lease = { profile: realpathSync.native(c.profile), assertCurrent() {} };
+  const lifecycle = createHostPluginLifecycle({ runtime: c.runtime, log: c.log, seedRoots: () => [], provisionIdentity: () => null,
+    packaged: true, admission: () => lease });
+  const v1 = await marketAccess(c, 'cmp-market', 'Market Fixture', '1.0.0');
+  const clock = c.clock(LATER);
+  await lifecycle.installMarket(marketResourceId, { expectedReleaseId: v1.releaseId, allowSourceReplacement: false }, async () => true, v1.access);
+  clock.mock.restore();
+  assert.equal(c.refreshes.length, 1);
+  const installed = c.runtime.getGhost(installedGhostStoragePart(c.manager.list().find(ghost => ghost.manifest.id === 'cmp-market')));
+  assert.equal(installed.manifest.version, '1.0.0');
+  const v2 = await marketAccess(c, 'cmp-market', 'Market Fixture', '1.0.1');
+  const marketUpdated = 1_900_000_000_000;
+  const updatedClock = c.clock(marketUpdated);
+  await lifecycle.installMarket(marketResourceId, { expectedReleaseId: v2.releaseId,
+    expectedInstalledApproval: ghostInstallApprovalToken(installed.approval), allowSourceReplacement: false }, async () => true, v2.access);
+  updatedClock.mock.restore();
+  const updated = c.runtime.getGhost(installedGhostStoragePart(installed));
+  assert.equal(updated.manifest.version, '1.0.1');
+  assert.equal(readGhostRecommendationEntries().find(entry => entry.id === installedGhostStoragePart(updated)).updatedAt, marketUpdated);
+  assert.equal(c.refreshes.length, 2);
+  assert.equal(c.activity()['cmp-market'][1], marketUpdated);
 });

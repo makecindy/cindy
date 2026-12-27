@@ -78,6 +78,8 @@ export interface AgentInputSerializedFile {
   annotated?: boolean;
   annotationRegions?: AnnotationRegion[];
   annotationCrop?: AnnotationRegion;
+  cacheUrlShared?: boolean;
+  stagedPathShared?: boolean;
 }
 
 export interface AgentInputMention {
@@ -320,6 +322,7 @@ export interface AgentInputQueuedMessage {
         senderSessionTitle?: string;
         replyUnavailable?: true;
         groupReplyUnavailable?: true;
+        groupTaskReturnUnavailable?: true;
         dispatchReceipt?: { status?: 'done' | 'failed' | 'blocked' };
         senderBotId?: string;
         senderBotName?: string;
@@ -636,6 +639,13 @@ export function updateQueuedMessageText(
   delete updated.agentReferences;
   updateManualMergeSections(entry, updated);
   return updated;
+}
+
+export function rewriteQueuedMessageText(entry: AgentInputQueuedMessage, newText: string): AgentInputQueuedMessage {
+  const rewritten = updateQueuedMessageText({ ...entry, manualMergeSections: undefined }, newText);
+  const sections = resolveManualQueueEdit(entry, rewritten);
+  rewritten.manualMergeSections = Array.isArray(sections) ? sections : undefined;
+  return rewritten;
 }
 
 export function updateQueuedMessageContent(

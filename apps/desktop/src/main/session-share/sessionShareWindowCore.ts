@@ -86,7 +86,6 @@ export async function pickSessionShareDirectory(event: IpcMainInvokeEvent, docum
     if (draftWindows.get(draftId) !== entry || entry.document !== document.id || !sameWindow(entry, event.sender)) deny();
   };
   owned();
-  delete entry.pick;
   const result = await native.dialog.showOpenDialog(window, {
     properties: ['openDirectory', 'createDirectory'],
     ...(defaultPath ? { defaultPath } : {}),

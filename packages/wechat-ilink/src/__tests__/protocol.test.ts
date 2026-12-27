@@ -52,6 +52,22 @@ describe("pure protocol utilities", () => {
     ).toBe("```\n##### untouched ![x](url)\n```\n`*中文*` 中文");
   });
 
+  it("keeps literal underscores and asterisks that are not emphasis", () => {
+    for (const literal of [
+      "2024_年度报告_final.pdf",
+      "https://example.com/产品_介绍_v2",
+      "总价 = 5 * 数量 * 单价",
+    ]) {
+      expect(filterWechatMarkdown(literal)).toBe(literal);
+    }
+    expect(filterWechatMarkdown("* 第一项：*重点*\n* 第二项")).toBe(
+      "* 第一项：重点\n* 第二项",
+    );
+    expect(filterWechatMarkdown("请看 _重点_，***全部*** ***强调***")).toBe(
+      "请看 重点，全部 强调",
+    );
+  });
+
   it("filters image syntax in linear time for adversarial incomplete input", () => {
     const repeatedOpen = "![".repeat(50_000);
     const repeatedDestination = "![](".repeat(50_000);

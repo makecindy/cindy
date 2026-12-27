@@ -132,6 +132,34 @@ describe('reapClaudeOrphansSync', () => {
     );
   });
 
+  it('kills historical orphans launched from a registered custom managed engine root', async () => {
+    const historicalPid = 222;
+    const execFileSync = vi.fn((file: string) => {
+      if (file === 'taskkill') return '';
+      return `${historicalPid}|99999|D:\\Cindy Engines\\claude-code\\2.1.219\\claude.exe --setting-sources user`;
+    });
+    const killSpy = vi.spyOn(process, 'kill').mockImplementation(((pid: number) => {
+      if (pid === 99999) {
+        const err = new Error('missing') as NodeJS.ErrnoException;
+        err.code = 'ESRCH';
+        throw err;
+      }
+      return true;
+    }) as typeof process.kill);
+    const { registerClaudeEngineRootMarkers, reapClaudeOrphansSync } = await importReaper({ platform: 'win32', execFileSync });
+    registerClaudeEngineRootMarkers('D:\\Cindy Engines');
+
+    const result = reapClaudeOrphansSync();
+
+    expect(result.killedHistoricalOrphans).toBe(1);
+    expect(killSpy).toHaveBeenCalledWith(99999, 0);
+    expect(execFileSync).toHaveBeenCalledWith(
+      'taskkill',
+      ['/T', '/F', '/PID', String(historicalPid)],
+      expect.objectContaining({ stdio: 'ignore' }),
+    );
+  });
+
   it('treats PPID <= 4 as dead and PPID === process.pid as alive without probing', async () => {
     const systemOrphanPid = 555;
     const selfChildPid = 666;
@@ -1004,5 +1032,33 @@ describe('killPinnedWindowsProcessTree', () => {
     expect(secondLoggedReason).toBe(
       'load failed at <redacted-path> <- <redacted-path> <- <redacted-path>',
     );
+  });
+
+  it('killPinnedWindowsProcessTreeAsync maps async execFile numeric exit codes to structured outcomes', async () => {
+    const cases = [
+      [42, { status: 'identity-mismatch', via: 'powershell' }],
+      [43, { status: 'not-found', via: 'powershell' }],
+      [44, { status: 'timeout', via: 'powershell', reason: 'taskkill-wait-timeout' }],
+    ] as const;
+    for (const [exitCode, expected] of cases) {
+      const execFile = vi.fn((...args: unknown[]) => {
+        const callback = args[3] as (error: unknown) => void;
+        callback(
+          Object.assign(new Error(`Command failed: exit ${exitCode}`), {
+            code: exitCode,
+            killed: false,
+            signal: null,
+          }),
+        );
+      });
+      const { killPinnedWindowsProcessTreeAsync } = await importReaper({
+        platform: 'win32',
+        execFile,
+        nativePinnedKill: () => ({ status: 'fallback', reason: 'open-process-access-denied' }),
+      });
+
+      await expect(killPinnedWindowsProcessTreeAsync(4321, validIdentity)).resolves.toEqual(expected);
+      expect(execFile).toHaveBeenCalledTimes(1);
+    }
   });
 });

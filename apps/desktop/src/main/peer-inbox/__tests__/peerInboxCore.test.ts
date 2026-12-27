@@ -136,7 +136,7 @@ function harness(options: { thisDevice?: string | null; deviceId?: string | null
     warn: () => {},
   });
   return {
-    inbox, rows, calls, deliveries, add, usable,
+    inbox, rows, calls, deliveries, add, usable, settings,
     local: () => local,
     preference: () => normalizePeerInboxPreferences(preference),
     changed: () => changed,
@@ -589,6 +589,75 @@ describe('Cindy message inbox', () => {
       sessionId: 'bot-session-1',
       continuation: true,
     })]);
+  });
+
+  it('stops tracking an active claim when another computer takes over', async () => {
+    const h = harness();
+    const message = h.add(LIN, 'handle here');
+    await h.inbox.sync();
+    await h.inbox.act({ kind: 'handle', messageId: message.id });
+    expect(h.inbox.snapshot().processing).toEqual([message.id]);
+
+    h.settings.deviceId = 'office';
+    message.claimed = false;
+    await h.inbox.sync();
+    expect(h.inbox.snapshot().processing).toEqual([]);
+  });
+
+  it('does not renew or flush a saved claim after another computer becomes the handler', async () => {
+    const messageId = id(1);
+    const settledId = id(2);
+    const clientId = `peer-inbox:${messageId}:3`;
+    const h = harness({
+      thisDevice: 'home',
+      deviceId: 'office',
+      local: {
+        claims: {
+          [messageId]: { epoch: 3, clientId, peerId: LIN, continuation: false },
+          [settledId]: {
+            epoch: 2, peerId: KAI, continuation: false,
+            settlement: { operationId: 'peer-inbox.retry', outcome: { kind: 'reply', text: 'done' } },
+          },
+        },
+        sessions: { [messageId]: 'task-1', [settledId]: 'task-2' },
+      },
+      beforeRequest: async (path, init) => {
+        if ((path.endsWith('/claim') && (init.body as { epoch?: number } | undefined)?.epoch !== undefined)
+          || path === '/inbox/messages') {
+          throw new PeerInboxError('NOT_HANDLING_DEVICE', 409);
+        }
+      },
+    });
+    h.add(LIN, 'moved to another computer', { claimed: true });
+    h.add(KAI, 'finished on the old computer', { claimed: true });
+
+    await h.inbox.sync();
+
+    expect(h.posted('/claim')).toEqual([]);
+    expect(h.posted('/inbox/messages')).toEqual([]);
+    expect(h.inbox.snapshot().processing).toEqual([]);
+    const calls = h.calls.length;
+    h.tick(250);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(h.calls.length).toBe(calls);
+  });
+
+  it('renews a saved claim on the computer its message is routed to', async () => {
+    const messageId = id(1);
+    const clientId = `peer-inbox:${messageId}:3`;
+    const h = harness({
+      thisDevice: 'office',
+      deviceId: 'home',
+      local: {
+        claims: { [messageId]: { epoch: 3, clientId, peerId: LIN, continuation: false } },
+        sessions: { [messageId]: 'task-1' },
+      },
+    });
+    h.add(LIN, 'routed reply', { claimed: true, routeDeviceId: 'office' });
+
+    await h.inbox.sync();
+
+    expect(h.posted('/claim').map(call => call.body)).toEqual([{ epoch: 3 }]);
   });
 
   it('queries paginated conversation history filtered to one peer', async () => {

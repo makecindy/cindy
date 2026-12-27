@@ -1545,6 +1545,15 @@ export function ProviderConnectionDialog({
     const requestHeaders = authMode === 'none' ? stripCredentialHeaders(headers) : headers;
     const requestSig = providerConnectionTestRequestSignature(probeFields, authMode);
     const savedBaseline = savedBaselineFor(agent);
+    const reuseSavedHeaders = Boolean(
+      initial?.id &&
+      savedBaseline &&
+      initial.runtimes[agent]?.headersState === 'configured' &&
+      Object.keys(requestHeaders).length === 0 &&
+      authMode === 'apiKey' &&
+      baseUrl.trim() === savedBaseline.baseUrl.trim() &&
+      modelFetchCanReuseSavedCredentials(rf, savedBaseline, authMode),
+    );
     const canSendApiKey =
       authMode !== 'apiKey' ||
       !savedBaseline ||
@@ -1575,6 +1584,10 @@ export function ProviderConnectionDialog({
           ? { kind: 'saved', providerId: initial!.id, agent }
           : {
               kind: 'adhoc',
+              ...(reuseSavedHeaders ? {
+                savedProviderId: initial!.id,
+                ...(rf.modelsUrl.trim() ? { savedModelsUrl: rf.modelsUrl.trim() } : {}),
+              } : {}),
               ...(requestId ? { requestId, ...(automatic ? { strategy: 'auto' as const } : {}) } : {}),
               spec: {
                 agent,
@@ -1751,8 +1764,7 @@ export function ProviderConnectionDialog({
         const openRouterCatalog = !!openRouterDiscoveryCatalogUrl(
           baseUrl, rf.modelsUrl.trim() || (reuseSaved && authMode === 'oauth' ? initialOAuth?.modelsDiscoveryUrl : undefined),
         );
-        const sameCatalog = reuseSaved && openRouterCatalog &&
-          (authMode !== 'apiKey' || rf.apiKey.trim() === loadedKeyRef.current[agent].trim());
+        const sameCatalog = reuseSaved && openRouterCatalog;
         const rows: ModelRow[] = [
           ...current
             .filter((m) => !fetchedIds.has(m.id))
@@ -2283,9 +2295,14 @@ export function ProviderConnectionDialog({
 
   const selectedModelCount = f.models.filter((model) => model.id.trim()).length;
   const awaitingPresetChoice = detection?.signature === detectionSignature && (detection.pending || detection.preset);
+  const savesSeparateRuntime = Boolean(draft) && AGENTS.some((agent) => {
+    if (agent === 'pi' || !draft?.config.runtimes[agent]) return false;
+    const runtime = rt[agent];
+    return !followsDefaultConnection(agent, runtime, rt.pi) &&
+      (runtime.baseUrl.trim().length > 0 || runtimeHasUnsavedProtocolChoice(agent, runtime, false));
+  });
   const piOnlyHintId = simpleAdding && activeTab === 'pi' && !templateBound &&
-    selectedModelCount > 0 && !mediaOnly && !draft?.config.runtimes.codex &&
-    !draft?.config.runtimes['claude-code'] &&
+    selectedModelCount > 0 && !mediaOnly && !savesSeparateRuntime &&
     (!awaitingPresetChoice || name.trim().length > 0)
     ? fieldId('pi-only-hint')
     : undefined;

@@ -29,6 +29,7 @@ export type AgentNetAppSocket = Pick<import('./socket.js').AgentNetSocket,
     refreshLocalCandidates?(): void;
     setStunServers?(servers: readonly string[]): void;
     relayConnected?(): boolean;
+    closing?(): boolean;
     relayRttMs?(): number | null;
     relayRoute?(): RelayRoute | null;
     session?(key: string): SessionHandle | null;
@@ -309,6 +310,7 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
   private readonly probing = new WeakSet<WebSocket>();
   private relayOpen = 0;
   relayConnected(): boolean { return this.relayOpen > 0; }
+  closing(): boolean { return this.closed || this.closeTimer !== undefined; }
   setDuplicateIdentityCooldown(active: boolean): void {
     if (!this.closed) this.worker.postMessage({ type: 'duplicate-identity-cooldown', active });
   }

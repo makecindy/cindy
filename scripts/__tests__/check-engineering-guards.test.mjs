@@ -330,6 +330,21 @@ test('memoCustomComparatorPropCoverage catches omitted destructured props and al
   assert.equal(goodIgnored.filter((h) => h.rule === 'memoCustomComparatorPropCoverage').length, 0);
 });
 
+test('mobile render guards catch whole device-link subscriptions and inline screen options', () => {
+  const rulesOf = (file, code) => scanFileSource(file, code).map((h) => h.rule).filter((rule) => rule.startsWith('mobile'));
+  const page = `export function Page({ enabled }) {
+    const { invoke } = useDeviceLink();
+    return <Stack.Screen options={{ gestureEnabled: enabled }} />;
+  }`;
+  assert.deepEqual(rulesOf('apps/mobile/src/session/Page.tsx', page), ['mobileWholeDeviceLinkSubscription', 'mobileInlineScreenOptions']);
+  assert.deepEqual(rulesOf('apps/desktop/src/renderer/Page.tsx', page), []);
+  assert.deepEqual(rulesOf('apps/mobile/src/session/Page.tsx', `export function Page({ enabled }) {
+    const { invoke } = useDeviceLinkActions();
+    return <Stack.Screen options={stackGestureOptions(enabled)} />;
+  }`), []);
+  assert.deepEqual(rulesOf('apps/mobile/app/_layout.tsx', `export default () => <Stack.Screen name="settings" options={{ headerShown: false }} />;`), []);
+});
+
 test('noUnapprovedNativeMessageBox blocks dialog.showMessageBox outside allowlisted B-class files', () => {
   const bad = scanFileSource(
     'apps/desktop/src/main/someFeature.ts',

@@ -153,6 +153,7 @@ describe('ImageLightbox annotate mode', () => {
       fireEvent.click(screen.getByRole('button', { name: label('chat.media.annotateSave') }));
     });
     expect(onSave).toHaveBeenCalledWith({
+      imageSize: { width: 200, height: 100 },
       strokes: [
         {
           points: [
@@ -202,6 +203,7 @@ describe('ImageLightbox annotate mode', () => {
     pressKey({ key: 'ArrowRight', shiftKey: true });
     await act(async () => pressKey({ key: 'Enter', ctrlKey: true }));
     expect(onSave).toHaveBeenCalledExactlyOnceWith({
+      imageSize: { width: 200, height: 100 },
       strokes: [
         {
           kind: 'rect',

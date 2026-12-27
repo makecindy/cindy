@@ -8,9 +8,10 @@ import {
   annotationInkMarks,
   type AnnotationBox,
 } from '@cindy/maker-shared/image-annotation-marks';
-import { useCallback, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
+import { memo, useCallback, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
-import { Crop, Pen, TriangleAlert, X } from 'lucide-react';
+import { Crop, ImageIcon, Pen, TriangleAlert, X } from 'lucide-react';
+import type { PendingImage } from '@/hooks/useAttachments';
 
 import { useStableTranslation as useTranslation } from '@/hooks/useStableTranslation';
 import { ImageLightbox } from '@/components/chat/ImageLightbox';
@@ -24,6 +25,7 @@ import { cn } from '@/lib/utils';
 import type { AttachedFile, ImageAnnotationStroke } from '@/lib/fileTypes';
 import { shouldOpenTextLightbox } from '@/lib/filePreview';
 import { isDangerousAttachmentName } from '../../../shared/attachmentSafety';
+import { composerImagePreviewUrl } from '../../../shared/composerImagePreview';
 
 export function AttachmentRejectionStrip({
   rejections,
@@ -68,13 +70,13 @@ export function AttachmentRejectionStrip({
 
 function applyAnnotationEdit(
   file: AttachedFile,
-  result: { strokes: ImageAnnotationStroke[] },
+  result: { strokes: ImageAnnotationStroke[]; imageSize?: ImageSize },
   onUpdate: (id: string, patch: Partial<AttachedFile>) => void,
 ): void {
   if (result.strokes.length === 0) {
-    onUpdate(file.id, { annotationStrokes: undefined });
+    onUpdate(file.id, { annotationStrokes: undefined, annotationImageSize: undefined });
   } else {
-    onUpdate(file.id, { annotationStrokes: result.strokes });
+    onUpdate(file.id, { annotationStrokes: result.strokes, annotationImageSize: result.imageSize });
   }
 }
 
@@ -89,12 +91,14 @@ function croppedThumbStyle(crop: AnnotationBox, size: ImageSize): CSSProperties 
   };
 }
 
-export function ThumbnailStrip({
+export const ThumbnailStrip = memo(function ThumbnailStrip({
   attachments,
+  pendingImages,
   onRemove,
   onUpdate,
 }: {
   attachments: AttachedFile[];
+  pendingImages?: readonly PendingImage[];
   onRemove: (id: string) => void;
   onUpdate: (id: string, patch: Partial<AttachedFile>) => void;
 }) {
@@ -113,7 +117,7 @@ export function ThumbnailStrip({
               ? {
                   annotationEdit: {
                     initialStrokes: file.annotationStrokes,
-                    onSave: (result: { strokes: ImageAnnotationStroke[] }) =>
+                    onSave: (result: { strokes: ImageAnnotationStroke[]; imageSize?: ImageSize }) =>
                       applyAnnotationEdit(file, result, onUpdate),
                   },
                 }
@@ -128,8 +132,39 @@ export function ThumbnailStrip({
       {attachments.map((file) => (
         <ThumbnailItem key={file.id} file={file} onRemove={onRemove} onUpdate={onUpdate} />
       ))}
+      {pendingImages?.map(file => (
+        <div key={file.id} data-pending-image="" className="group relative h-14 w-14 shrink-0" title={file.name}>
+          <ImagePlaceholder />
+          <RemoveAttachment file={file} onRemove={onRemove} />
+        </div>
+      ))}
     </div>
     </AttachmentCollectionContext.Provider>
+  );
+});
+
+function ImagePlaceholder() {
+  return (
+    <span aria-busy="true" className="absolute inset-0 flex items-center justify-center rounded-lg bg-[var(--surface-chip)] text-[var(--text-tertiary)]">
+      <ImageIcon className="h-5 w-5" aria-hidden />
+    </span>
+  );
+}
+
+function RemoveAttachment({ file, onRemove }: { file: PendingImage; onRemove: (id: string) => void }) {
+  return (
+    <button
+      type="button"
+      className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full text-10 text-white opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
+      style={{ backgroundColor: 'var(--file-remove-bg)' }}
+      onClick={(event) => {
+        event.stopPropagation();
+        onRemove(file.id);
+      }}
+      aria-label={`Remove ${file.name}`}
+    >
+      &times;
+    </button>
   );
 }
 
@@ -183,10 +218,14 @@ function ThumbnailItem({
   }, [file, isDownloadOnly]);
 
   const isImageThumb = file.category === 'image' && Boolean(file.url || file.base64);
-  const thumbSrc = file.url ?? `data:${file.mimeType};base64,${file.base64}`;
+  const annotationSize = file.annotationStrokes?.length ? file.annotationImageSize : undefined;
+  const needsOriginalSize = file.annotationStrokes?.length && !annotationSize;
+  const thumbSrc = file.url
+    ? needsOriginalSize ? file.url : composerImagePreviewUrl(file.url)
+    : `data:${file.mimeType};base64,${file.base64}`;
   const thumbSize =
     thumbNaturalSize?.src === thumbSrc && thumbNaturalSize.width > 0 && thumbNaturalSize.height > 0
-      ? thumbNaturalSize
+      ? annotationSize ?? thumbNaturalSize
       : null;
   const thumbCrop =
     thumbSize && file.annotationStrokes ? cropBox(file.annotationStrokes, thumbSize) : null;
@@ -230,9 +269,11 @@ function ThumbnailItem({
               >
                 <img
                   src={thumbSrc}
+                  decoding="async"
                   alt={file.name}
                   className="h-full w-full object-cover"
                   draggable={false}
+                  onError={() => setThumbNaturalSize({ src: thumbSrc, width: 0, height: 0 })}
                   onLoad={(event) => {
                     setThumbNaturalSize({
                       src: thumbSrc,
@@ -241,6 +282,7 @@ function ThumbnailItem({
                     });
                   }}
                 />
+                {thumbNaturalSize?.src !== thumbSrc && <ImagePlaceholder />}
                 {file.annotationStrokes?.length && thumbSize ? (
                   <span className="pointer-events-none absolute inset-0" aria-hidden>
                     <AnnotationStrokesSvg
@@ -292,21 +334,7 @@ function ThumbnailItem({
           )}
         </button>
 
-        <button
-          type="button"
-          className={cn(
-            'absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full text-10 text-white',
-            'opacity-0 transition-opacity group-hover:opacity-100',
-          )}
-          style={{ backgroundColor: 'var(--file-remove-bg)' }}
-          onClick={(e) => {
-            e.stopPropagation();
-            onRemove(file.id);
-          }}
-          aria-label={`Remove ${file.name}`}
-        >
-          &times;
-        </button>
+        <RemoveAttachment file={file} onRemove={onRemove} />
 
         {file.category === 'image' && (file.url || file.base64) ? (
           <ImageHoverPreview
@@ -315,6 +343,7 @@ function ThumbnailItem({
             src={thumbSrc}
             alt={file.name}
             annotationStrokes={file.annotationStrokes}
+            annotationImageSize={annotationSize}
           />
         ) : null}
         {isHovered &&

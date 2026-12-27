@@ -285,6 +285,7 @@ import { createAiVirtualDisplayToolCallbacks } from './aiVirtualDisplayCallbacks
 import { createDesktopTeammateManagementCallbacks } from './teammateManagement.js';
 
 import { readSessionDelegationDepth } from '../maker-ipc/sessionDelegationDepthCore.js';
+import { readAgentResourceSettings } from '../maker-host/agent-resource-settings-store.js';
 
 let desktopSendToSessionCreateDeduplicator: ReturnType<typeof createSendToSessionCreateDeduplicator> | null = null;
 function getDesktopSendToSessionCreateDeduplicator() {
@@ -306,6 +307,9 @@ function getDesktopSendToSessionCreateBreaker() {
       readDelegationDepth: (sessionId, maxHops) => {
         const db = isAppSessionBoundaryPending() ? null : tryGetDbClient();
         return readSessionDelegationDepth(db, sessionId, maxHops);
+      },
+      limits: {
+        maxDelegationDepth: () => readAgentResourceSettings().maxDelegationDepth,
       },
       onCheckDegraded: (event) => breakerLogger.warn('send_to_session create circuit breaker check degraded', { ...event }),
       onTripped: (event) => {
@@ -356,7 +360,7 @@ export interface DesktopMcpProvidersDeps {
     channel: string,
     args: unknown[],
     options?: { preSend?: () => void; beforeDispatch?: () => void },
-  ) => ReturnType<ChatHistoryReaderDeps['invokeRemote']>;
+  ) => ReturnType<NonNullable<ChatHistoryReaderDeps['invokeRemote']>>;
   historyRemote?: import('@cindy/mcps').HistoryRemoteDeps;
   getLocalDeviceId?: () => string | null;
   captureRemoteControlTargetAccess?: (deviceId: string) => () => void;

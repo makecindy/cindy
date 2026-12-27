@@ -327,6 +327,45 @@ describe('translateRequest', () => {
       output: 'screenshot\n[image omitted: missing or unsupported image source]' }]);
   });
 
+  it('replaces inline PDF bytes with an explicit omission in tool results and user messages', () => {
+    const pdf = { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: 'JVBERi0xLjQK' } };
+    const out = translateRequest({ model: 'chatgpt/gpt-5.5', messages: [{ role: 'user', content: [
+      { type: 'tool_result', tool_use_id: 'c1', content: [
+        { type: 'text', text: 'PDF file read: /tmp/report.pdf (9 bytes)' }, pdf,
+      ] },
+      pdf,
+      { type: 'text', text: 'Summarize it.' },
+    ] }] }, { model: 'gpt-5.5' });
+
+    expect(JSON.stringify(out.input)).not.toContain('JVBERi0xLjQK');
+    expect(out.input).toEqual([
+      { type: 'function_call_output', call_id: 'c1',
+        output: expect.stringMatching(/^PDF file read: \/tmp\/report\.pdf \(9 bytes\)\n\[document omitted: /) },
+      { type: 'message', role: 'user', content: [
+        { type: 'input_text', text: expect.stringMatching(/^\[document omitted: /) },
+        { type: 'input_text', text: 'Summarize it.' },
+      ] },
+    ]);
+  });
+
+  it('keeps readable document sources available to the model', () => {
+    const plain = { type: 'document', source: { type: 'text', media_type: 'text/plain', data: 'quarterly notes' } };
+    const linked = { type: 'document', source: { type: 'url', url: 'https://example.com/report.pdf' } };
+    const out = translateRequest({ model: 'chatgpt/gpt-5.5', messages: [{ role: 'user', content: [
+      { type: 'tool_result', tool_use_id: 'c1', content: [plain, linked] },
+      plain,
+      linked,
+    ] }] }, { model: 'gpt-5.5' });
+
+    expect(out.input).toEqual([
+      { type: 'function_call_output', call_id: 'c1', output: `quarterly notes\n${JSON.stringify(linked)}` },
+      { type: 'message', role: 'user', content: [
+        { type: 'input_text', text: 'quarterly notes' },
+        { type: 'input_text', text: JSON.stringify(linked) },
+      ] },
+    ]);
+  });
+
   it('serverSideTools 恒定追加在 function tools 之后(位置固定 → 前缀稳定)', () => {
     const req: AnthropicMessagesRequest = {
       model: 'xai/grok-4.5',

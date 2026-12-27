@@ -858,6 +858,17 @@ describe('direct Chat Server client', () => {
     expect(request.mock.calls.map(call => call[0])).toEqual(['/conversations?limit=100', `/conversations?limit=100&after=${id(100)}`]);
     expect(chatRoomRow(groups[0]).host.deviceId).toBe('');
   });
+  it('rejects a cyclic group list instead of paging forever', async () => {
+    const first = Array.from({ length: 100 }, (_, n) => room(n + 1));
+    const second = Array.from({ length: 100 }, (_, n) => room(101 + n));
+    let reads = 0;
+    const request = vi.fn(async () => {
+      if (++reads > 5) throw new Error('CHAT_LIST_PAGE_LOOP');
+      return reads % 2 ? first : second;
+    });
+    await expect(createChatServerClient(request as never).list()).rejects.toThrow('INVALID_CHAT_PAGE');
+    expect(reads).toBe(3);
+  });
   it('keeps empty success distinct from denied/failed list reads', async () => {
     const request = vi.fn().mockResolvedValueOnce([]).mockRejectedValueOnce(Object.assign(new Error('FORBIDDEN'), { status: 403 }));
     const client = createChatServerClient(request);
@@ -1457,6 +1468,45 @@ it('projects authoritative reply counts, distinct responders, unread mentions an
   expect(chatGroupView({ snapshot: { ...s, reads: undefined }, messages: [root], before: null }, id(11)).messages[0].threadUnread).toBeUndefined();
   expect(chatGroupView({ snapshot: s, messages: [share], before: null, threadSources: { [reply.id]: null } }, id(11)).messages[0])
     .toMatchObject({ content: '', threadShare: { status: 'unavailable', content: '', attachments: [] } });
+});
+
+it('refreshes a reading-window root without a preview after its only loaded reply is deleted', async () => {
+  const root = { ...message(20), seq: '20', replyCount: 2 };
+  const latest = { ...message(201), seq: '201', threadRootId: root.id, authorId: id(12), author: { kind: 'human' as const, name: 'Bob' } };
+  const main = (n: number) => n === 20 ? root : { ...message(n), seq: String(n) };
+  const snapshotMessages = [latest, ...Array.from({ length: 99 }, (_, i) => main(200 - i))];
+  let rootReplyCount = 2;
+  const request = vi.fn(async (path: string) => {
+    if (path === '/me') return { actor: { id: id(11), kind: 'human' } };
+    if (path.endsWith('/snapshot')) return { ...snapshot(), cursor: '201', messages: snapshotMessages };
+    if (path.endsWith('/plans')) return [];
+    if (path.includes('/execution-failures?') || path.endsWith('/executions')) return [];
+    if (path.includes('/messages?')) {
+      const query = new URLSearchParams(path.split('?')[1]);
+      if (query.get('limit') === '1' && query.get('before') === '21') return [{ ...root, replyCount: rootReplyCount }];
+      const after = query.get('after');
+      if (after !== null) return Array.from({ length: 50 }, (_, i) => main(Number(after) + 1 + i));
+      if (query.get('before') !== null) return [];
+      return Array.from({ length: 100 }, (_, i) => main(200 - i));
+    }
+    throw new Error(path);
+  });
+  let saved: ChatHistoryState | undefined;
+  const history = createChatHistory({ api: request as any, current: () => true, newGeneration: () => 'reading',
+    store: { read: async () => saved, write: async (_, state) => { saved = state ?? undefined; } } });
+  const client = createChatServerClient(request as any, undefined, async () => history);
+  const page = await client.load(id(1));
+  const reading = await client.readingPage(id(1), page, '19', 'after');
+  expect(chatGroupView(reading.page, id(11)).messages[0]).toMatchObject({ id: root.id, replyCount: 2,
+    threadPreview: { replies: [{ id: latest.id }], responders: [{ id: latest.id }] } });
+  const shownIds = reading.page.messages.map(item => item.id);
+  rootReplyCount = 1;
+  await client.receiveChanges(id(1), { cursor: '202', changes: [{ type: 'message.deleted', entityId: latest.id,
+    data: { message: { ...latest, deleted: true }, threadRootId: root.id } }] }, '201');
+  const reloaded = await client.load(id(1), undefined, undefined, 0, undefined, { previous: page, skipMetadata: true, shownMessageIds: shownIds });
+  const replacement = chatGroupView(reloaded, id(11)).messageUpdates?.find(item => item.id === root.id);
+  expect(replacement).toMatchObject({ replyCount: 1 });
+  expect(replacement?.threadPreview).toBeUndefined();
 });
 
 it('changes explicit following without advancing the existing read cursor', async () => {
@@ -2584,6 +2634,24 @@ describe('topic mode projection, optional title send, and delete capability', ()
     expect(newClient.lifecycleCapabilities()).toMatchObject({ supportsSlowmode: true, supportsTopicLock: true });
     expect(request).toHaveBeenCalledWith(`/conversations/${id(1)}`, 'PATCH', expect.objectContaining({ slowmodeSeconds: 60, topicPostSlowmodeSeconds: 900 }), adminId);
     expect(request).toHaveBeenCalledWith(`/conversations/${id(1)}/messages/${id(23)}/lock`, 'PATCH', { locked: false, operationId: 'op-lk-2' }, undefined);
+
+    await expect(newClient.manageGroup(id(1), undefined, { type: 'renameTopic', messageId: id(23), title: '新名称' }, 'op-rn-1')).rejects.toThrow('CHAT_UNAVAILABLE');
+    caps = { groupSlowmode: 1, groupTopicLock: 1, groupTopicRename: 1 };
+    const renameClient = createChatServerClient(request as never);
+    await expect(renameClient.manageGroup(id(1), undefined, { type: 'renameTopic', messageId: id(23), title: '   ' }, 'op-rn-empty')).rejects.toThrow('TOPIC_TITLE_REQUIRED');
+    await renameClient.manageGroup(id(1), adminId, { type: 'renameTopic', messageId: id(23), title: '  2026-正式合同  ' }, 'op-rn-2');
+    expect(renameClient.lifecycleCapabilities()).toMatchObject({ supportsTopicRename: true });
+    expect(request).toHaveBeenCalledWith(`/conversations/${id(1)}/messages/${id(23)}/title`, 'PATCH', { title: '2026-正式合同', operationId: 'op-rn-2' }, adminId);
+
+    const renameView = chatGroupView(
+      { snapshot: snap, messages: [lockedRoot, switchMsg, oldMsg], before: null },
+      adminId,
+      [],
+      'group',
+      { supportsTopicRename: true },
+    );
+    expect(renameView.messages.find(m => m.id === id(23))?.canRenameTopic).toBe(true);
+    expect(renameView.messages.find(m => m.id === id(22))?.canRenameTopic).toBeUndefined();
   });
 
   it('supports join control capabilities, request-to-join, join request management, and canInviteBots gating', async () => {

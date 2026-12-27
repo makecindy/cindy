@@ -8,6 +8,7 @@ import {
   PROCESS_MONITOR_UNSUBSCRIBE_CHANNEL,
   type ProcessMonitorSample,
 } from '../../shared/processMonitor.js';
+import { engineRoot } from '../agent-binaries/managed-root.js';
 import { registerUserDataMarkers } from '../agent-process-priority.js';
 import {
   killPinnedWindowsProcessTree,
@@ -23,6 +24,7 @@ import {
 import {
   classifyMonitoredAgentCommandLine,
   isElectronNodeUtilityCommandLine,
+  registerEngineRootMarkers,
   registerPiUserDataMarkers,
   scanOsProcesses,
   scanOsProcessesSync,
@@ -111,6 +113,11 @@ export function registerProcessMonitorIpc(opts: ProcessMonitorIpcOptions = {}): 
       const userData = app.getPath('userData');
       registerUserDataMarkers(userData);
       registerPiUserDataMarkers(userData);
+      try {
+        registerEngineRootMarkers(engineRoot());
+      } catch {
+        registerEngineRootMarkers('');
+      }
     } catch (err) {
       log.warn('userData marker registration failed; static brand markers only', {
         error: err instanceof Error ? err.message : String(err),

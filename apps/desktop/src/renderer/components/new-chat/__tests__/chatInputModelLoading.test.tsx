@@ -12,7 +12,7 @@ import type { UnifiedCommand } from '@/lib/slashCommands';
 import { BUNDLED_CATALOG, buildUserProvider, type ProviderView } from '@cindy/model-providers';
 import { getProviderModelThinking, setProviderModelThinking } from '@/state/providerModelMemory';
 import { COMPOSER_DRAFT_CHANGED_CHANNEL, COMPOSER_DRAFT_NEW_SESSION_KEY, sharedTaskHostPeer } from '@cindy/device-link';
-import { sshNativeCodexProvider, sshModel } from '@/features/cc-agent/__tests__/sshModelFixtures';
+import { sshNativeCodexProvider, sshModel, sshProvider } from '@/features/cc-agent/__tests__/sshModelFixtures';
 import { useSshCodexDraftSelection } from '@/features/cc-agent/useSshCodexDraftSelection';
 import type { AgentCapabilities } from '@/hooks/useAgentCapabilities';
 import { useAttachments } from '@/hooks/useAttachments';
@@ -251,7 +251,13 @@ const attachments: ComponentProps<typeof ChatInput>['attachmentState'] = {
   pendingFileMentionsVersion: 0, consumePendingFileMentions: () => [],
   removeFile: noOp, updateFile: noOp, discardFiles: noOp, clearFiles: noOp, restoreFiles: (files) => [...files],
 };
-beforeEach(() => { h.platform = 'darwin'; h.listening = false; h.voiceDraftText = ''; h.processing = null; h.stop.mockClear(); h.cancel.mockClear(); h.selectEffort = undefined; h.selectEffortChange = undefined; h.selectPermissionMode = undefined; window.electronAPI = api; vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }); });
+function resetToasts() {
+  toast.dismissAll();
+  getToastSnapshot().splice(0).forEach((item) => item.onClose?.());
+  expect(getToastSnapshot()).toEqual([]);
+}
+
+beforeEach(() => { resetToasts(); h.platform = 'darwin'; h.listening = false; h.voiceDraftText = ''; h.processing = null; h.stop.mockClear(); h.cancel.mockClear(); h.selectEffort = undefined; h.selectEffortChange = undefined; h.selectPermissionMode = undefined; window.electronAPI = api; vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }); });
 afterEach(() => { cleanup(); __resetGhostRecentUsageStoreForTest(); clearDraft('queue-shortcut'); clearPromptRecommendationSession('queue-shortcut'); h.remoteProviders = []; h.localProviders = []; h.remoteStatus = 'ready'; h.sshCatalogHosts = []; h.sshCodex = undefined; h.setModel.mockReset(); h.confirm.mockReset(); h.ghosts = []; h.showPluginChoices = false; h.atEntries = []; h.providerCall.mockReset(); h.subscriptionAccounts = undefined; h.t = (key) => key; vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 const props = {
@@ -2399,6 +2405,39 @@ it('reads the SSH Codex catalog only after the picker asks when another engine i
   expect(h.sshCodex?.status).toBe('ready');
 });
 
+it('commits local provider Claude Code model switches in an SSH session even when remote Codex fails and no live window is reported yet', async () => {
+  h.remoteStatus = 'error';
+  h.localProviders = [{
+    ...sshProvider(
+      'codeagent',
+      [
+        sshModel('codeagent/maas-qwen4-max-aliyun-codeagent', { name: 'Qwen4 Max' }),
+        sshModel('codeagent/claude-sonnet-4-6', { name: 'Claude Sonnet 4.6' }),
+      ],
+      'claude-code',
+    ),
+    name: 'Remote Codeagent',
+    source: 'user',
+  }];
+  h.setModel.mockResolvedValueOnce({ deferred: false });
+  render(<ChatInput {...props} sessionId="ssh-cc-cold-switch" runtimeAgentKind="claude-code" vendorKey="cc"
+    deviceLinkDeviceId={null} remoteHostId="builder" hideRuntimeControls={false}
+    initialModel="codeagent/maas-qwen4-max-aliyun-codeagent" initialProviderId="codeagent"
+    initialEffort="high" onSend={vi.fn()} />);
+  await waitFor(() => expect(h.selectProvider).toBeTypeOf('function'));
+  let applied: void | boolean = false;
+  await act(async () => {
+    applied = await h.selectProvider!('codeagent', 'codeagent/claude-sonnet-4-6', 'high', false);
+  });
+  expect(applied).toBe(true);
+  expect(h.setModel).toHaveBeenCalledTimes(1);
+  expect(h.setModel.mock.calls[0].slice(0, 3)).toEqual([
+    'ssh-cc-cold-switch',
+    'codeagent/claude-sonnet-4-6',
+    'codeagent',
+  ]);
+});
+
 it('shares picker retry with the draft selection and sends the recovered host model', async () => {
   h.remoteStatus = 'error';
   const onSend = vi.fn().mockResolvedValue(true);
@@ -4110,12 +4149,21 @@ it('routes Cmd+Enter through steer when idle with a paused or held queue while k
   expect(modeOf(onSendEmpty)).toBe('queue');
 });
 
-function flushAllToasts() {
+it('closes toasts that lost their removal timers and frees their slots', () => {
+  const onClose = vi.fn();
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-  toast.dismissAll();
-  vi.advanceTimersByTime(400);
+  const stuck = ['first', 'second', 'third'].map((message) => toast.info(message, { onClose }));
+  stuck.forEach((id) => toast.dismiss(id));
   vi.useRealTimers();
-}
+  toast.info('queued');
+  expect(getToastSnapshot().map(({ message, exiting }) => [message, exiting])).toEqual([['third', true], ['second', true], ['first', true]]);
+  expect(onClose).not.toHaveBeenCalled();
+
+  resetToasts();
+  expect(onClose).toHaveBeenCalledTimes(3);
+  toast.info('visible');
+  expect(getToastSnapshot().map(({ message, exiting }) => [message, exiting])).toEqual([['visible', false]]);
+});
 
 describe('permission mode shortcut feedback', () => {
   const permissionCaps: AgentCapabilities = {
@@ -4130,7 +4178,6 @@ describe('permission mode shortcut feedback', () => {
   };
 
   function setupPermissionFeedbackHarness() {
-    flushAllToasts();
     h.deviceCapabilities = permissionCaps;
     h.t = (key: string, options?: Record<string, unknown>) => {
       if (key === 'newChat.chatInput.permissionSwitched') {
@@ -4220,7 +4267,6 @@ describe('permission mode shortcut feedback', () => {
       );
       expect(pill().getAttribute('data-highlight-signal')).toBe('3');
     } finally {
-      flushAllToasts();
       h.deviceCapabilities = null;
     }
   });
@@ -4288,7 +4334,6 @@ describe('permission mode shortcut feedback', () => {
       );
       expect(screen.getByTestId('permission-selector').getAttribute('data-highlight-signal')).toBe('1');
     } finally {
-      flushAllToasts();
       h.deviceCapabilities = null;
     }
   });
@@ -4360,7 +4405,6 @@ describe('permission mode shortcut feedback', () => {
       expect(onModeChange).not.toHaveBeenCalled();
       expect(screen.getByTestId('permission-selector').getAttribute('data-highlight-signal')).toBe('0');
     } finally {
-      flushAllToasts();
       h.deviceCapabilities = null;
     }
   });
@@ -4556,7 +4600,6 @@ describe('plan mode composer entries', () => {
   }
 
   beforeEach(() => {
-    flushAllToasts();
     unhandled.length = 0;
     process.on('unhandledRejection', recordUnhandled);
     h.deviceCapabilities = { availableModels: [], hasFastMode: false, effortLevels: [], permissionModes: [], planMode: { supported: true } };
@@ -4565,7 +4608,6 @@ describe('plan mode composer entries', () => {
     process.off('unhandledRejection', recordUnhandled);
     h.deviceCapabilities = null;
     h.setPlanMode.mockReset();
-    flushAllToasts();
   });
 
   it('rolls the toggle back without an unhandled rejection when the agent device is offline', async () => {

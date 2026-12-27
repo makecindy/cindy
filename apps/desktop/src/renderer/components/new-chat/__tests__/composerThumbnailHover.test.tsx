@@ -30,6 +30,37 @@ function floatingPreview(): Element | null {
 
 afterEach(cleanup);
 
+it('lays out edge text in source pixels on both small preview surfaces', () => {
+  const url = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+  const file: AttachedFile = {
+    ...FILE, url, annotationImageSize: { width: 8192, height: 7934 },
+    annotationStrokes: [{ kind: 'text', points: [{ x: 0.75, y: 0.95 }], text: 'TestAnnotationText' }],
+  };
+  render(<ThumbnailStrip attachments={[file]} onRemove={vi.fn()} onUpdate={vi.fn()} />);
+  fireEvent.pointerOver(screen.getByRole('button', { name: 'Preview hover.png' }));
+  const images = screen.getAllByAltText(FILE.name);
+  expect(images).toHaveLength(2);
+  for (const img of images) {
+    expect(img.getAttribute('src')).toBe(url + '?composer-preview=1');
+    Object.defineProperties(img, { naturalWidth: { value: 448 }, naturalHeight: { value: 434 } });
+    fireEvent.load(img);
+    const overlay = img.parentElement!.querySelector('svg');
+    expect(overlay?.getAttribute('viewBox')).toBe('0 0 8192 7934');
+    expect(overlay?.querySelectorAll('[data-annotation-layer="stroke"] tspan')).toHaveLength(1);
+  }
+});
+
+it('uses original geometry for legacy marked drafts until annotations are removed', () => {
+  const url = `cindy-media://blobs/${'b'.repeat(64)}.png`;
+  const file = { ...FILE, url };
+  const marked = { ...file, annotationStrokes: [{ points: [{ x: 0.5, y: 0.5 }] }] };
+  const props = { onRemove: vi.fn(), onUpdate: vi.fn() };
+  const view = render(<ThumbnailStrip {...props} attachments={[marked]} />);
+  expect(screen.getByAltText(FILE.name).getAttribute('src')).toBe(url);
+  view.rerender(<ThumbnailStrip {...props} attachments={[file]} />);
+  expect(screen.getByAltText(FILE.name).getAttribute('src')).toBe(url + '?composer-preview=1');
+});
+
 it('does not leave the hover preview floating after the opened image is closed', async () => {
   render(
     <ConfirmDialogProvider>

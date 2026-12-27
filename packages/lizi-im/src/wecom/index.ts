@@ -64,6 +64,7 @@ import {
 import {
   MAX_MEDIA_BYTES,
   mimeTypeForFilename,
+  normalizeWecomFilename,
   stageWecomDownload,
   readWecomOutboundFile,
   resolveAllowedWecomOutboundFile,
@@ -1754,10 +1755,11 @@ export class WecomIM extends BaseIM implements RichChannelIM {
       if (!this.isCurrent(client, generation)) {
         return { ok: false, type: "file:stale", label: "文件下载已取消" };
       }
+      const normalizedName = normalizeWecomFilename(downloaded.filename);
       const originalName = safeWecomFilename(downloaded.filename);
       const classified = classifyInboundAttachment(
-        mimeTypeForFilename(originalName),
-        originalName,
+        mimeTypeForFilename(normalizedName),
+        normalizedName,
       );
       if (classified.kind !== "file") {
         if (downloaded.buffer.length > MAX_MEDIA_BYTES) {
@@ -1859,12 +1861,16 @@ export class WecomIM extends BaseIM implements RichChannelIM {
         if (!this.isCurrent(client, generation)) {
           return unsupportedPayload("video:stale", "视频下载已取消");
         }
+        const normalizedName = normalizeWecomFilename(
+          downloaded.filename,
+          ".mp4",
+        );
         const originalName = safeWecomFilename(downloaded.filename, ".mp4");
         const stored = await cacheMedia({
           integration: "wecom",
           token: `${frame.body!.msgid}:video`,
           buffer: downloaded.buffer,
-          mimeType: nativeMediaMime(originalName, "av", "video/mp4"),
+          mimeType: nativeMediaMime(normalizedName, "av", "video/mp4"),
         });
         if (!this.isCurrent(client, generation)) {
           await this.discardStagedMedia(stored.discard);
@@ -2136,8 +2142,12 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     try {
       const downloaded = await client.downloadFile(image.url, image.aeskey);
       if (!this.isCurrent(client, generation)) return null;
+      const normalizedName = normalizeWecomFilename(
+        downloaded.filename,
+        ".jpg",
+      );
       const filename = safeWecomFilename(downloaded.filename, ".jpg");
-      const mimeType = nativeMediaMime(filename, "image", "image/jpeg");
+      const mimeType = nativeMediaMime(normalizedName, "image", "image/jpeg");
       const stored = await this.host.media.cacheImage({
         integration: "wecom",
         token,

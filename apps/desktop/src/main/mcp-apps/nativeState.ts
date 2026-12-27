@@ -1,3 +1,5 @@
+import type { GhostHostUi } from '@cindy/plugin-protocol';
+import { projectMessageDisplay } from './messageAction.js';
 import { PLUGIN_UI_INTEREST_LIMIT, pluginUiInterestKey, type PluginUiInterest, type PluginUiTarget, type PluginUiControlState, type PluginUiStateChange } from '../../shared/pluginUi.js';
 
 interface Interest extends PluginUiInterest { authority: object }
@@ -19,6 +21,7 @@ export class NativePluginUiState {
     owner(): string;
     remoteAvailable?(deviceId: string): boolean;
     authority(interest: PluginUiInterest): object | undefined;
+    messageHost?(instance: string): GhostHostUi | undefined;
     send(caller: string, epoch: string, updates: PluginUiStateChange[]): void;
     demand(instance: string, consumers: PluginUiInterest[]): void;
     initialRevision?: number;
@@ -170,7 +173,8 @@ export class NativePluginUiState {
     });
     const state = { ...(raw.title !== undefined ? { title: raw.title } : {}), ...(raw.value !== undefined ? { value: raw.value } : {}),
       ...(raw.disabled !== undefined ? { disabled: raw.disabled } : {}), ...(raw.visible !== undefined ? { visible: raw.visible } : {}),
-      ...(items !== undefined ? { items } : {}) };
+      ...(items !== undefined ? { items } : {}),
+      ...(raw.message !== undefined ? { message: projectMessageDisplay(this.deps.messageHost?.(instance), id, target, raw.message) } : {}) };
     const revision = ++this.revision;
     for (const { caller, group, key } of deliveries) {
       const change = { key, revision, state };

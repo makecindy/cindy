@@ -2,6 +2,7 @@ import { isContextOverflowErrorMessage } from '@cindy/maker-shared/context-overf
 import {
   isTlsCertificateErrorCode,
   matchesDeterministicUsageExhaustionText,
+  classifyProviderLimitMessage,
   readProviderBillingCode,
   redactSensitiveText,
   type ProviderBillingCode,
@@ -93,8 +94,12 @@ export function matchesQuotaExhaustedText(text: string): boolean {
 const HTTP_402_RE =
   /(?:\b(?:http|status|code|error)\b[^0-9a-z]{0,10}402\b|\(\s*402\s*\)|\b402\s+payment\s+required\b)/i;
 
+export function providerLimitFromMessage(message: string) {
+  return classifyProviderLimitMessage(message, HTTP_402_RE.test(message));
+}
+
 export function isQuotaExhaustedErrorMessage(message: string): boolean {
-  return matchesQuotaExhaustedText(message) || HTTP_402_RE.test(message);
+  return providerLimitFromMessage(message) === 'QUOTA_EXCEEDED';
 }
 
 export function isRetryableUpstream5xx(input: { retryable: boolean; status: number }): boolean {

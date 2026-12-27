@@ -313,8 +313,11 @@ test('dispatch assembly stays dormant: no production importer, channel or main w
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support')
     && /provider-group-device-dispatch|createProviderGroupDeviceDispatch|createHostProviderGroupDeviceDispatch/.test(
       fs.readFileSync(path.join(root, file), 'utf8')));
-  assert.deepEqual(readers.sort(), ['agent/wave4/providerGroup/deviceDispatchCore.ts', 'assembly/provider-group-device-dispatch.ts']
-    .map(file => path.normalize(file)));
+  assert.deepEqual(readers.sort(), [
+    'agent/wave4/providerGroup/deviceDispatchCore.ts',
+    'assembly/provider-group-device-dispatch.ts',
+    'assembly/provider-group-execution.ts',
+  ].map(file => path.normalize(file)));
   assert.equal(HOST_IPC_ENTRIES.some(entry => /device-dispatch/.test(entry.channel)), false);
   assert.match(PROVIDER_GROUP_DEVICE_DISPATCH_NOTES.dormant, /休眠/);
 });

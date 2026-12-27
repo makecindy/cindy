@@ -5,6 +5,7 @@ import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { sharedTaskHostPeer } from '@cindy/device-link';
+import { setCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { OrcaWorkerPanel } from '../OrcaWorkerPanel';
 import { requestNewWorkerFromShortcut, requestNewWorkerWhenPanelVisible } from '../lib/newWorkerShortcut';
 import { OrcaWorkersTabBody } from '../../right-sidebar/plugins/orca-workers/OrcaWorkersTabBody';
@@ -663,9 +664,35 @@ describe('OrcaWorkerPanel embedded Worker completion attention', () => {
 
   afterEach(() => {
     cleanup();
+    setCurrentAuthDeviceId(null);
     mocks.selection = {};
     mocks.sessionViewProps = null;
     mocks.remotePaneProps = null;
+  });
+
+  it('clears local done attention for a Worker running on this computer under a remote Lead', () => {
+    setCurrentAuthDeviceId('this-device');
+    const release = vi.fn();
+    const selfWorker = {
+      ...localWorker,
+      sessionId: 'proxy-on-lead',
+      executionDevice: {
+        deviceId: 'this-device',
+        remoteSessionId: 'local-worker-session',
+        deviceName: 'This computer',
+        reachable: true,
+        workingDir: '/projects/demo',
+      },
+    };
+    mocks.getSessionAttentionKind.mockImplementation((sessionId: string) =>
+      sessionId === 'local-worker-session' ? 'done' : undefined);
+    mocks.registerActiveViewedSession.mockReturnValue(release);
+    select(selfWorker);
+    render(<OrcaWorkerPanel leadSessionId="lead-1" deviceId="lead-device" viewVisible />);
+
+    expect(mocks.registerActiveViewedSession).toHaveBeenCalledExactlyOnceWith('local-worker-session', undefined);
+    expect(mocks.getSessionAttentionKind).toHaveBeenCalledWith('local-worker-session');
+    expect(mocks.clearSessionAttention).toHaveBeenCalledExactlyOnceWith('local-worker-session', { intent: 'passive' });
   });
 
   it('registers the shown local Worker, passively clears done attention, and releases on hide', () => {

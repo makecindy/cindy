@@ -121,6 +121,38 @@ describe('SseTranslator', () => {
     expect((byType(out, 'message_delta')[0].data.delta as Record<string, unknown>).stop_reason).toBe('end_turn');
   });
 
+  it('多段 reasoning summary 之间保留段落分隔,流式与 JSON 回复一致', () => {
+    const parts = ['**Inspecting files**\n\nI need the config.', '**Planning the fix**\n\nEdit one line.'];
+    const item = {
+      id: 'rs_1',
+      type: 'reasoning',
+      encrypted_content: 'SIG',
+      summary: parts.map((text) => ({ type: 'summary_text', text })),
+    };
+    const thinking = (events: AnthropicSseEvent[]) => {
+      assertSequentialBlocks(events);
+      return byType(events, 'content_block_delta')
+        .map((event) => (event.data.delta as Record<string, unknown>).thinking ?? '')
+        .join('');
+    };
+    const streamed = run([
+      { type: 'response.created', response: { id: 'r' } },
+      { type: 'response.output_item.added', output_index: 0, item: { id: 'rs_1', type: 'reasoning', summary: [] } },
+      ...parts.flatMap((text, summaryIndex) => [
+        { type: 'response.reasoning_summary_part.added', output_index: 0, summary_index: summaryIndex, part: { type: 'summary_text', text: '' } },
+        { type: 'response.reasoning_summary_text.delta', output_index: 0, summary_index: summaryIndex, delta: text.slice(0, 5) },
+        { type: 'response.reasoning_summary_text.delta', output_index: 0, summary_index: summaryIndex, delta: text.slice(5) },
+        { type: 'response.reasoning_summary_text.done', output_index: 0, summary_index: summaryIndex, text },
+      ]),
+      { type: 'response.output_item.done', output_index: 0, item },
+      { type: 'response.completed', response: { status: 'completed' } },
+    ]);
+    const json = new SseTranslator('gpt-5.5').pushJson({ id: 'r', status: 'completed', output: [item] });
+
+    expect(thinking(streamed)).toBe(parts.join('\n\n'));
+    expect(thinking(json)).toBe(parts.join('\n\n'));
+  });
+
   it('带前缀 wire model → signature / redacted data 打出处前缀(供请求侧按 provider 过滤回放)', () => {
     const t = new SseTranslator('chatgpt/gpt-5.5');
     const out: AnthropicSseEvent[] = [];

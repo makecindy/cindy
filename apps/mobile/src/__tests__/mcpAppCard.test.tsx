@@ -157,7 +157,7 @@ vi.mock('../session/mcpAppNativeDocument', () => ({
   supportsNativeViewPackages: () => state.packageNative,
 }));
 vi.mock('react-native', () => ({
-  View: ({ children, ref, onLayout }: any) => {
+  View: ({ children, ref, onLayout, style }: any) => {
     if (onLayout) state.cardLayout = onLayout;
     const element = useRef<HTMLDivElement>(null);
     useImperativeHandle(ref, () => ({
@@ -169,7 +169,7 @@ vi.mock('react-native', () => ({
       },
       measureInWindow: (callback: any) => callback(0, 100, 380, 320),
     }));
-    return createElement('div', { ref: element }, children);
+    return createElement('div', { ref: element, 'data-height': style?.height }, children);
   },
   Keyboard: { isVisible: () => state.keyboardVisible, addListener: (name: string, listener: () => void) => {
     state.keyboardListeners.set(name, listener);
@@ -632,6 +632,78 @@ it('delivers the final view-state save through device invoke during native close
   expect(close).toHaveBeenCalledOnce();
   const operations = state.invoke.mock.calls.map(([, , [, input]]) => input.op);
   expect(operations.indexOf('message')).toBeLessThan(operations.indexOf('teardown'));
+});
+
+it('delivers teardown and view-state reply immediately for file-enabled plugin cards while file-read is pending', async () => {
+  const pollResolvers: Array<(events: unknown[]) => void> = [];
+  let resolveFileRead!: (block: unknown) => void;
+  const close = vi.fn(async () => {});
+  state.prepare.mockResolvedValue({ ...nativeDocument, close });
+  state.invoke.mockImplementation(async (_device, _channel, [, input]) => {
+    if (input.op === 'open') return { ...doc, files: 1 };
+    if (input.op === 'poll') return new Promise((resolve) => { pollResolvers.push(resolve); });
+    if (input.op === 'file-read') return new Promise((resolve) => { resolveFileRead = resolve; });
+    return {};
+  });
+  await act(async () => render(<McpAppCard deviceId="device" sessionId="task" clientId="card" title="Plugin" plugin={{ name: 'Plugin' }} />));
+  const props = state.props;
+  const key = state.prepare.mock.calls[0][1];
+  const extractInjected = () => state.inject.mock.calls.map(([code]) => {
+    const dispatchEvent = vi.fn();
+    new Script(code).runInNewContext({
+      window: { dispatchEvent },
+      MessageEvent: class { data: unknown; constructor(_type: string, init: any) { this.data = init.data; } },
+    });
+    return dispatchEvent.mock.calls[0][0].data;
+  });
+  await act(async () => props.onMessage({ nativeEvent: { data: JSON.stringify({ key,
+    message: { jsonrpc: '2.0', method: 'ui/notifications/sandbox-proxy-ready' } }) } }));
+  const token = '00000000-0000-4000-8000-000000000001';
+  const fileUrl = `cindy-mcp-app://${doc.viewId}-view/__cindy/files/${token}`;
+  const fileResource = {
+    type: 'resource_link',
+    uri: 'library:note.txt',
+    name: 'note.txt',
+    _meta: { 'cindy/file': { url: fileUrl, mimeType: 'text/plain', size: 4 } },
+  };
+  pollResolvers.shift()!([{ seq: 1, message: {
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: { content: [fileResource] },
+  } }]);
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  expect(state.invoke.mock.calls.some(([, , [, input]]) => input.op === 'file-read' && input.token === token)).toBe(true);
+  state.inject.mockClear();
+
+  await act(async () => render(null));
+  const teardownMessages = extractInjected();
+  expect(teardownMessages).toHaveLength(1);
+  expect(teardownMessages[0].method).toBe('ui/resource-teardown');
+  const teardown = teardownMessages[0];
+
+  const save = { jsonrpc: '2.0', id: 'save-files', method: 'cindy/view-state/set', params: { state: { version: 1, draft: 'flushed' } } };
+  await act(async () => props.onMessage({ nativeEvent: { data: JSON.stringify({ key, message: save }) } }));
+  await act(async () => { await Promise.resolve(); });
+  state.inject.mockClear();
+
+  pollResolvers.shift()!([
+    { seq: 2, message: { jsonrpc: '2.0', id: save.id, result: {} } },
+    { seq: 3, message: { jsonrpc: '2.0', id: 'late-file-resp', result: { content: [fileResource] } } },
+    { seq: 4, message: { jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: { content: [fileResource] } } },
+  ]);
+  await act(async () => { await Promise.resolve(); });
+  expect(extractInjected()).toEqual([{ jsonrpc: '2.0', id: save.id, result: {} }]);
+
+  await act(async () => props.onMessage({ nativeEvent: { data: JSON.stringify({ key,
+    message: { jsonrpc: '2.0', id: teardown.id, result: {} } }) } }));
+  expect(close).toHaveBeenCalledOnce();
+  expect(state.invoke.mock.calls.map(([, , [, input]]) => input).filter((i) => i.op === 'teardown'))
+    .toEqual([expect.objectContaining({ alreadyNotified: true })]);
+
+  state.inject.mockClear();
+  resolveFileRead({ offset: 0, size: 4, mimeType: 'text/plain', data: 'dGVzdA==' });
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  expect(state.inject).not.toHaveBeenCalled();
 });
 
 it('disposes at one second even when App teardown and remote teardown never return', async () => {
@@ -1343,6 +1415,58 @@ it('restores a warm SDK on the phone without forwarding its cache hash into page
   expect(input.sdkCacheHashes).toEqual([hash]);
   expect(input.context).not.toHaveProperty('sdkCacheHashes');
   expect(state.prepare.mock.calls.at(-1)![0].sdk).toEqual(sdk);
+});
+
+it('restores an unchanged page on the phone without downloading it again', async () => {
+  const html = '<p>Mivo</p>'.padEnd(20_000, ' ');
+  const hash = createHash('sha256').update(html).digest('hex');
+  let opens = 0;
+  state.invoke.mockImplementation(async (_device, _channel, [, input]) => {
+    if (input.op === 'open') return ++opens === 1 ? { ...doc, html } : { ...doc, viewId: 'second', html: '', htmlRef: hash };
+    return input.op === 'poll' ? new Promise(() => {}) : {};
+  });
+  await act(async () => render(<McpAppCard deviceId="device" sessionId="task" clientId="page-one" title="App" />));
+  await act(async () => render(null));
+  await act(async () => render(<McpAppCard deviceId="device" sessionId="task" clientId="page-two" title="App" />));
+  const input = state.invoke.mock.calls.filter(([, , [, input]]) => input.op === 'open').at(-1)![2][1];
+  expect(input.htmlCacheHashes).toEqual([hash]);
+  expect(input.context).not.toHaveProperty('htmlCacheHashes');
+  expect(state.prepare.mock.calls.at(-1)![0]).toMatchObject({ viewId: 'second', html });
+});
+
+it('keeps an unmeasured card compact with a loading status, then grows to the page', async () => {
+  const frameHeight = () => container.querySelector('[data-slot]')!.parentElement!.getAttribute('data-height');
+  const send = (message: Record<string, unknown>) => act(async () => state.props.onMessage({ nativeEvent: { data: JSON.stringify({
+    key: state.prepare.mock.calls.at(-1)![1], message: { jsonrpc: '2.0', ...message },
+  }) } }));
+  await act(async () => render(<McpAppCard deviceId="device" sessionId="task" clientId="compact" title="App" />));
+  expect(container.textContent).toContain('mcpApps.loading');
+  expect(frameHeight()).toBe('80');
+  expect(state.props.style.height).toBe(320);
+  await send({ method: 'ui/notifications/initialized' });
+  expect(container.textContent).not.toContain('mcpApps.loading');
+  expect(frameHeight()).toBe('80');
+  await act(() => vi.advanceTimersByTimeAsync(1_500));
+  expect(frameHeight()).toBe('320');
+
+  await act(async () => render(<McpAppCard deviceId="device" sessionId="task" clientId="declared" title="App" initialHeight={240} />));
+  expect(container.textContent).toContain('mcpApps.loading');
+  expect(frameHeight()).toBe('240');
+});
+
+it('adopts a remembered height that finishes loading after the card opened', async () => {
+  const frameHeight = () => container.querySelector('[data-slot]')!.parentElement!.getAttribute('data-height');
+  let loaded!: (value: string | null) => void;
+  const read = vi.spyOn(AsyncStorage, 'getItem').mockImplementationOnce(() => new Promise(resolve => { loaded = resolve; }));
+  try {
+    setMobileAuthOwner('late-height-read');
+    await act(async () => render(<McpAppCard deviceId="dev" sessionId="task" clientId="late" title="App" />));
+    await act(async () => state.cardLayout!({ nativeEvent: { layout: { width: 380 } } }));
+    expect(frameHeight()).toBe('80');
+    await act(async () => loaded(JSON.stringify([[JSON.stringify(['dev', 'task', 'late']), 380, 500]])));
+    expect(frameHeight()).toBe('500');
+    expect(state.props.style.height).toBe(500);
+  } finally { read.mockRestore(); }
 });
 
 it('shows the custom service snapshot and namespace-free organization history', async () => {

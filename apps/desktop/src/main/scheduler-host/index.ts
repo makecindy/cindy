@@ -65,7 +65,7 @@ export interface SchedulerHostRuntime<Deps extends SchedulerHostStartDeps> {
   runInBackground: NonNullable<SchedulerOptions['runInBackground']>;
   canTick?: SchedulerOptions['canTick'];
   didSystemSuspendSince?: SchedulerOptions['didSystemSuspendSince'];
-  assertScheduleAvailable?: (schedule: Schedule) => void;
+  assertScheduleAvailable?: (schedule: Schedule, operation?: 'create') => void;
   assertMutationAdmitted?: () => void;
   noteMutationCommitted?: () => void;
   validateScheduleModel?: (schedule: Schedule) => Promise<void>;

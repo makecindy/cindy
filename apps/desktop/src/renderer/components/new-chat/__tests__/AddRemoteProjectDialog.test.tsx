@@ -29,6 +29,7 @@ vi.mock('../remoteBrowseAdapters', async importOriginal => {
   };
 });
 import { AddRemoteProjectDialog } from '../AddRemoteProjectDialog';
+import { useDeviceLinkProjects } from '@/hooks/useDeviceLinkProjects';
 
 afterEach(() => {
   cleanup();
@@ -545,6 +546,28 @@ describe('attached SSH links listed above the current directory', () => {
     });
 });
 
+describe('SSH hosts in background service mode', () => {
+  it('keeps the SSH host listed but greyed out with the reason, and still offers other computers', async () => {
+    stubReadySshHost();
+    mocks.devices = [{ deviceId: 'desk-2', name: 'Studio Mac' }];
+    const onProjectAdded = vi.fn();
+    render(<AddRemoteProjectDialog open onOpenChange={vi.fn()} sshUnavailableReason="hostClient.remoteTarget.ssh" onProjectAdded={onProjectAdded} />);
+    const ssh = await screen.findByRole('option', { name: /audit/ }) as HTMLOptionElement;
+    expect(ssh.disabled).toBe(true);
+    expect(ssh.textContent).toContain('hostClient.remoteTarget.ssh');
+    expect(screen.getAllByText('hostClient.remoteTarget.ssh').length).toBeGreaterThan(0);
+    await waitFor(() => expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('device:desk-2'));
+  });
+
+  it('leaves SSH selectable when no reason is given', async () => {
+    stubReadySshHost();
+    render(<AddRemoteProjectDialog open onOpenChange={vi.fn()} onProjectAdded={vi.fn()} />);
+    const ssh = await screen.findByRole('option', { name: /audit/ }) as HTMLOptionElement;
+    expect(ssh.disabled).toBe(false);
+    await waitFor(() => expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('ssh:audit'));
+  });
+});
+
 describe('remote device existing projects load failures', () => {
   it('reports a read failure instead of empty, retries through loading into the project list, and keeps Browse usable', async () => {
     mocks.devices = [{ deviceId: 'A', name: 'Studio Mac' }];
@@ -680,5 +703,66 @@ describe('remote device existing projects load failures', () => {
     });
     expect(await screen.findByTitle('/srv/fresh-after-reopen')).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+});
+
+function ProvidedDeviceProjectsDialog({ deviceId, deviceName }: { deviceId: string; deviceName: string }) {
+  const { projects, status, loading, retry } = useDeviceLinkProjects(deviceId, deviceName, true);
+  return (
+    <AddRemoteProjectDialog
+      open
+      onOpenChange={vi.fn()}
+      onProjectAdded={vi.fn()}
+      initialDeviceId={deviceId}
+      fixedDeviceId={deviceId}
+      existingDeviceProjects={{
+        deviceId,
+        loading,
+        rows: projects.map(project => ({
+          path: project.path,
+          name: project.name,
+          exists: !project.missing,
+        })),
+        failed: status === 'error',
+        onRetry: retry,
+      }}
+    />
+  );
+}
+
+describe('remote device projects provided by useDeviceLinkProjects', () => {
+  it('shows loading instead of the cached empty state when retrying after a failed read', async () => {
+    mocks.devices = [{ deviceId: 'cached-empty', name: 'Studio Mac' }];
+    let resolveRetry!: (rows: Array<{ path: string; lastUsedAt: string }>) => void;
+    let calls = 0;
+    const invoke = vi.fn(() => {
+      calls += 1;
+      if (calls === 1) return Promise.resolve([]);
+      if (calls === 2) return Promise.reject(new Error('[DEVICE_LINK_TIMEOUT] timed out'));
+      return new Promise<Array<{ path: string; lastUsedAt: string }>>(resolve => { resolveRetry = resolve; });
+    });
+    vi.stubGlobal('electronAPI', {
+      remoteSsh: { list: async () => ({ hosts: [] }) },
+      deviceLink: { invoke },
+    });
+    const first = render(<ProvidedDeviceProjectsDialog deviceId="cached-empty" deviceName="Studio Mac" />);
+    expect(await screen.findByText('newChat.addRemoteProject.existingEmpty')).toBeTruthy();
+    expect(invoke).toHaveBeenCalledTimes(1);
+    first.unmount();
+
+    render(<ProvidedDeviceProjectsDialog deviceId="cached-empty" deviceName="Studio Mac" />);
+    expect((await screen.findByRole('alert')).textContent)
+      .toContain('newChat.folderPicker.remoteProjectsLoadFailed:Studio Mac');
+    expect(invoke).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(screen.getByRole('button', { name: 'newChat.folderPicker.retryRemoteProjects' }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledTimes(3));
+    expect(screen.getByText('newChat.addRemoteProject.existingLoading')).toBeTruthy();
+    expect(screen.queryByText('newChat.addRemoteProject.existingEmpty')).toBeNull();
+
+    await act(async () => {
+      resolveRetry([{ path: '/projects/alpha', lastUsedAt: '2026-12-24T00:00:00Z' }]);
+    });
+    expect(await screen.findByTitle('/projects/alpha')).toBeTruthy();
   });
 });

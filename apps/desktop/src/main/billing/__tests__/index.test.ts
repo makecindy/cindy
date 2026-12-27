@@ -1052,14 +1052,64 @@ describe('gift card purchase IPC', () => {
       }),
     );
 
-    fetch.mockRejectedValueOnce(new ServerApiError('NOT_FOUND', 404, 'not found'));
-    await expect(create(event, {
+    const companyRequest = {
       sourceType: 'CREDIT_TOPUP',
       sourceId: 'order_1',
-      titleType: 'personal',
-      title: '张三',
-      deliveryEmail: 'user@example.com',
-    })).resolves.toEqual({ ok: false, reason: 'UNSUPPORTED' });
+      titleType: 'company',
+      title: '测试企业',
+      deliveryEmail: 'invoice@example.com',
+    };
+    await expect(create(event, companyRequest)).resolves.toEqual({ ok: false, reason: 'INVALID_PARAMS' });
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    const companyInvoice = { ...invoice, titleType: 'company', title: companyRequest.title, deliveryEmail: companyRequest.deliveryEmail };
+    const companyWithTaxId = { ...companyRequest, taxId: ' 91310000ma1k4abc2x ' };
+    fetch.mockResolvedValueOnce({ invoice: companyInvoice });
+    await expect(create(event, companyWithTaxId)).resolves.toEqual({ ok: true, invoice: companyInvoice });
+    expect(fetch).toHaveBeenLastCalledWith(
+      '/api/billing/tax-invoices',
+      expect.objectContaining({
+        method: 'POST',
+        body: { ...companyRequest, taxId: '91310000MA1K4ABC2X' },
+      }),
+    );
+
+    const overseasRequest = {
+      ...companyRequest,
+      extra: { companyAddress: ' 1 Test\nStreet\tSuite 2 ' },
+    };
+    const overseasInvoice = { ...companyInvoice, currency: 'usd' };
+    for (const overseasTaxId of [undefined, ' ab-123\t/\nUS ']) {
+      fetch.mockResolvedValueOnce({ invoice: overseasInvoice });
+      await expect(create(event, { ...overseasRequest, taxId: overseasTaxId }))
+        .resolves.toEqual({ ok: true, invoice: overseasInvoice });
+      expect(fetch).toHaveBeenLastCalledWith(
+        '/api/billing/tax-invoices',
+        expect.objectContaining({
+          body: {
+            ...companyRequest,
+            extra: { companyAddress: '1 Test Street Suite 2' },
+            ...(overseasTaxId ? { taxId: 'ab-123 / US' } : {}),
+          },
+        }),
+      );
+    }
+
+    for (const invalid of [
+      { ...overseasRequest, extra: { companyAddress: ' \n\t\x7f ' } },
+      { ...overseasRequest, extra: { companyAddress: 'a'.repeat(1001) } },
+      { ...overseasRequest, taxId: 'a'.repeat(65) },
+    ]) {
+      await expect(create(event, invalid)).resolves.toEqual({ ok: false, reason: 'INVALID_PARAMS' });
+    }
+    await expect(create(event, {
+      ...overseasRequest,
+      extra: { ...overseasRequest.extra, unknown: 'rejected' },
+    })).rejects.toThrow();
+    expect(fetch).toHaveBeenCalledTimes(4);
+
+    fetch.mockRejectedValueOnce(new ServerApiError('NOT_FOUND', 404, 'not found'));
+    await expect(create(event, companyWithTaxId)).resolves.toEqual({ ok: false, reason: 'UNSUPPORTED' });
 
     fetch.mockRejectedValueOnce(new ServerApiError('TAX_INVOICE_NOT_AVAILABLE', 409, 'conflict'));
     await expect(create(event, {

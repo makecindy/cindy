@@ -71,12 +71,14 @@ export function isLoopbackCustomAsrUrl(value: string): boolean {
   }
 }
 
+const VERSIONED_API_BASE_PATH = /(?:^|\/)v\d+[a-z0-9]*(?:\/openai)?$/i;
+
 export function resolveVoiceInputCustomAsrTranscriptionUrl(baseOrEndpointUrl: string): string {
   const parsed = new URL(baseOrEndpointUrl.trim());
   const normalizedPath = parsed.pathname.replace(/\/+$/, '');
   if (normalizedPath.endsWith('/audio/transcriptions')) {
     parsed.pathname = normalizedPath;
-  } else if (normalizedPath.endsWith('/v1')) {
+  } else if (VERSIONED_API_BASE_PATH.test(normalizedPath)) {
     parsed.pathname = `${normalizedPath}/audio/transcriptions`;
   } else {
     parsed.pathname = `${normalizedPath}/v1/audio/transcriptions`;

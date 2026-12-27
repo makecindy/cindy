@@ -69,6 +69,7 @@ function setup(mode: 'cloud' | 'local' | 'signed-out', passive = false) {
     migrateLocalProviderBindingsAfterCloudCommit: vi.fn(async () => {}),
     commitCloudAppSession: vi.fn(),
     withAccountFreeOwnerCommit: commit,
+    log: { debug: vi.fn(), warn: vi.fn(), info: vi.fn(), error: vi.fn() },
   };
   const compiled = transpileModule(
     [

@@ -235,7 +235,7 @@ export class ExecutorGate {
       return {
         ok: false,
         reason: 'This is a read-only project query on this computer: writes and commands are not allowed. '
-          + 'Call cindy_request_worktree only if the task needs an isolated checkout for edits, builds or local tests.',
+          + 'Call cindy_request_worktree if the task needs an isolated checkout for edits, builds, local tests, local commands/scripts, local plugins, or local MCP servers.',
       };
     }
     if (this.workspace.isSensitive(action.path) || this.needsCredentialConsent(action)

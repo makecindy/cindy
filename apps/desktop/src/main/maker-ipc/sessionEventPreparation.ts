@@ -259,7 +259,8 @@ export function prepareSessionEvent(
     }
     return;
   }
-  const pendingContextSnapshot = event.type === 'done' && session.agentKind === 'acp' && admitUsage?.() === false
+  const pendingContextSnapshot = (event.type === 'done' || event.type === 'error')
+    && session.agentKind === 'acp' && admitUsage?.() === false
     ? null : contextSnapshotForEvent(session, event);
   let pendingCodexAccountUsageSnapshot: unknown | null = null;
   let shouldMarkTurnStatusIdleAfterBroadcast = false;

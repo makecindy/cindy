@@ -1,5 +1,13 @@
 import type { PushOwnerStamp } from '@cindy/device-link';
+import { DB_RPC_CANCELLED, DB_TRANSPORT_NOT_SENT, isDbTransportOutcomeUnknown } from '../localDb/client/DbTransport.js';
 import { PushStagePacer, isTransientPushError } from './pushStagePacer';
+
+const MAX_VISIBILITY_RETRIES = 2;
+
+function isVisibilityReadFailure(error: unknown): boolean {
+  return isDbTransportOutcomeUnknown(error) || (typeof error === 'object' && error !== null && 'code' in error
+    && (error.code === DB_RPC_CANCELLED || error.code === DB_TRANSPORT_NOT_SENT));
+}
 
 export interface SessionActivityItem {
   payload: unknown;
@@ -9,6 +17,9 @@ export interface SessionActivityItem {
 
 export class SessionActivityPushStage {
   private readonly pending = new Map<string, SessionActivityItem>();
+  private readonly visibilityRetries = new WeakMap<SessionActivityItem, number>();
+  private readonly enqueuedAt = new WeakMap<SessionActivityItem, number>();
+  private enqueueSeq = 0;
   private readonly pacer: PushStagePacer;
 
   constructor(
@@ -32,12 +43,12 @@ export class SessionActivityPushStage {
 
   enqueue(key: string, item: SessionActivityItem): void {
     if (this.pacer.isDisposed) return;
-    this.pending.delete(key);
     this.pending.set(key, item);
+    this.enqueuedAt.set(item, ++this.enqueueSeq);
     while (this.pending.size > this.maxKeys) {
-      const oldest = this.pending.keys().next().value as string | undefined;
-      if (oldest === undefined) break;
-      this.pending.delete(oldest);
+      const stalest = this.stalestKey();
+      if (stalest === undefined) break;
+      this.pending.delete(stalest);
     }
     if (this.pacer.canDrainImmediately()) {
       const canWrite = this.writable();
@@ -82,6 +93,26 @@ export class SessionActivityPushStage {
     this.pending.clear();
   }
 
+  private stalestKey(): string | undefined {
+    let stalest: string | undefined;
+    let stalestSeq = Infinity;
+    for (const [key, item] of this.pending) {
+      const seq = this.enqueuedAt.get(item) ?? 0;
+      if (seq < stalestSeq) {
+        stalest = key;
+        stalestSeq = seq;
+      }
+    }
+    return stalest;
+  }
+
+  private moveToBack(key: string): void {
+    const latest = this.pending.get(key);
+    if (!latest) return;
+    this.pending.delete(key);
+    this.pending.set(key, latest);
+  }
+
   private async drain(): Promise<void> {
     if (!this.pacer.beginDrain()) return;
     let sentCount = 0;
@@ -101,11 +132,21 @@ export class SessionActivityPushStage {
           if (pending) await pending;
         } catch (error) {
           if (isTransientPushError(error)) break;
+          if (isVisibilityReadFailure(error)) {
+            const retries = this.visibilityRetries.get(item) ?? 0;
+            if (!isCurrent() || retries < MAX_VISIBILITY_RETRIES) {
+              if (isCurrent()) this.visibilityRetries.set(item, retries + 1);
+              this.moveToBack(key);
+              break;
+            }
+          }
           this.failed(item, error);
         }
         if (isCurrent()) {
           this.pending.delete(key);
           sentCount += 1;
+        } else {
+          this.moveToBack(key);
         }
       }
     } finally {

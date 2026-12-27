@@ -270,7 +270,10 @@ function clearQuarantineState(transitionId: string): void {
 
 type StrictLock = <T>(task: () => Promise<T>) => Promise<T>;
 
-function createStrictLock(label: string, resolveLockPath: () => string): StrictLock {
+function createStrictLock(
+  label: 'ghost-skill-projection-boundary' | 'shared-skill-roots',
+  resolveLockPath: () => string,
+): StrictLock {
   let inProcessTail: Promise<void> = Promise.resolve();
   return async <T>(task: () => Promise<T>): Promise<T> => {
     const previous = inProcessTail;
@@ -287,6 +290,13 @@ function createStrictLock(label: string, resolveLockPath: () => string): StrictL
         {
           label,
           waitMs: strictLockWaitMs,
+          onFailure: (failure) => {
+            log.warn(
+              'Ghost skill projection boundary lock failure',
+              `stage=${label}`,
+              `reason=${failure.code}`,
+            );
+          },
         },
         async (status) => {
           if (!status.held) {

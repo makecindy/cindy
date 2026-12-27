@@ -29,6 +29,9 @@ export default {
     'src/renderer/voice-input/useVoiceInput': `import { useState, useRef } from 'react'; export function useVoiceInput(editor) { const [state, setState] = useState('idle'); const current = useRef(state); const update = value => { current.current = value; setState(value); }; return { state, getState: () => current.current, isListening: state === 'listening', isBusy: state !== 'idle', speakerFiltered: state === 'listening' && window.__uiPage.ctx.case === 'voice-speaker-filtered', draftText: '', start: () => { update('listening'); return true; }, stop: async () => { update('idle'); editor?.commands.setContent('<p>Dictated message</p>'); }, cancel: async () => update('idle') }; }`,
   },
   cases: {
+    'pending-image': {
+      about: 'An image can be removed while its cache write is pending, typing stays live and send waits for the original',
+    },
     'late-attachment': {
       about: 'A cache result from the unmounted composer restores its image without replacing fresh text inside the 120ms save window',
     },
@@ -90,6 +93,35 @@ export default {
     await page.locator('[contenteditable="true"]').waitFor();
   },
   async check(page, ui) {
+    if (ui.case === 'pending-image') {
+      const editor = page.locator('.ProseMirror');
+      const send = page.getByRole('button', { name: await ui.t('newChat.sendButton.send'), exact: true });
+      const add = async () => {
+        await page.locator('input[type="file"]').setInputFiles({
+          name: 'pending.png', mimeType: 'image/png', buffer: Buffer.from('fixture-image-bytes'),
+        });
+        await page.locator('[data-pending-image]').waitFor();
+      };
+      await add();
+      await editor.click();
+      await page.keyboard.type('Typing during import');
+      assert.equal(await editor.textContent(), 'Typing during import');
+      assert.equal(await send.isDisabled(), true);
+      await ui.capture('typing-during-import');
+      await page.locator('[data-pending-image]').hover();
+      await page.getByRole('button', { name: 'Remove pending.png' }).click();
+      await page.evaluate(() => window.__composerImageCache.finish());
+      await page.locator('[data-pending-image]').waitFor({ state: 'detached' });
+      assert.equal(await page.locator('img[alt="pending.png"]').count(), 0);
+      assert.equal(await send.isEnabled(), true);
+      await add();
+      await page.evaluate(() => window.__composerImageCache.finish());
+      await page.locator('img[alt="pending.png"]').waitFor();
+      assert.equal(await send.isEnabled(), true);
+      assert.equal(await editor.textContent(), 'Typing during import');
+      await ui.capture('ready-with-original');
+      return;
+    }
     if (ui.case === 'late-attachment') {
       await page.locator('input[type="file"]').setInputFiles({
         name: 'late.png', mimeType: 'image/png', buffer: Buffer.from('fixture-image-bytes'),
@@ -101,17 +133,20 @@ export default {
       await toggle.click();
       const editor = page.locator('.ProseMirror');
       await editor.waitFor();
-      const savedBefore = await page.evaluate(() => {
+      const { initial, savedBefore } = await page.evaluate(() => {
+        const readText = () => JSON.stringify(window.__composerImageCache.getDraft()?.text ?? null);
+        const initial = readText();
         document.querySelector('.ProseMirror').editor.commands.insertContent('Keep unsaved text');
-        const saved = window.__composerImageCache.getDraft()?.text;
+        const savedBefore = readText();
         window.__composerImageCache.finish();
-        return saved;
+        return { initial, savedBefore };
       });
-      assert.ok(!JSON.stringify(savedBefore).includes('Keep unsaved text'));
+      assert.equal(savedBefore, initial);
+      assert.ok(!savedBefore.includes('Keep unsaved text'));
       await page.locator('img[alt="late.png"]').waitFor();
       assert.equal(await editor.textContent(), 'Keep unsaved text');
       await ui.capture('late-image-preserves-text');
-      await page.waitForFunction(() => JSON.stringify(window.__composerImageCache.getDraft()?.text).includes('Keep unsaved text'));
+      await page.waitForFunction(() => JSON.stringify(window.__composerImageCache.getDraft()?.text ?? null).includes('Keep unsaved text'));
       return;
     }
     if (ui.case === 'follow-up-voice') {

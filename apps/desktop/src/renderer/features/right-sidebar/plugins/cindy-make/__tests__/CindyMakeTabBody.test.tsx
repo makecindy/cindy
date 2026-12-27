@@ -8,6 +8,7 @@ import type { TabKindHostContext } from '../../../types';
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/components/cindy-make/CindyMakePreflightDialog', () => ({ CindyMakePreflightDialog: () => null }));
 const chat = vi.hoisted(() => ({
+  agentKind: 'claude-code' as 'claude-code' | 'codex' | 'pi' | 'acp',
   messages: [],
   historyLoaded: true,
   isStreaming: false,
@@ -25,9 +26,9 @@ vi.mock('@/lib/makerChatStore', () => ({
   },
 }));
 vi.mock('@/components/chat/MessageStream', () => ({
-  MessageStream: (props: { sessionId: string; workingDir: string; remoteHostId?: string | null; ownerDeviceId?: string | null }) => {
+  MessageStream: (props: { sessionId: string; workingDir: string; remoteHostId?: string | null; ownerDeviceId?: string | null; agentKind?: string }) => {
     const value = useChatSessionFileValue(props.sessionId, props.workingDir, props.remoteHostId, props.ownerDeviceId);
-    return <div data-testid="stream" data-local-confirmed={String(value.localConfirmed)} data-origin={value.origin.kind} />;
+    return <div data-testid="stream" data-local-confirmed={String(value.localConfirmed)} data-origin={value.origin.kind} data-agent-kind={props.agentKind ?? ''} />;
   },
 }));
 
@@ -53,5 +54,20 @@ describe('CindyMakeTabBody task ownership', () => {
     const stream = screen.getByTestId('stream');
     expect(stream.getAttribute('data-local-confirmed')).toBe(localConfirmed);
     expect(stream.getAttribute('data-origin')).toBe(origin);
+  });
+
+  it.each([
+    ['claude-code', 'cc'],
+    ['codex', 'codex'],
+    ['pi', 'pi'],
+    ['acp', ''],
+  ] as const)('passes the %s session agent kind to the message stream', (agentKind, expected) => {
+    chat.agentKind = agentKind;
+    try {
+      render(<CindyMakeTabBody state={{ taskSessionId: null }} ctx={ctx({ remoteHostId: null, deviceLinkDeviceId: null })} />);
+      expect(screen.getByTestId('stream').getAttribute('data-agent-kind')).toBe(expected);
+    } finally {
+      chat.agentKind = 'claude-code';
+    }
   });
 });

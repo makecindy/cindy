@@ -63,7 +63,7 @@ vi.mock('lucide-react-native', () => {
 });
 vi.mock('react-i18next', async importOriginal => ({ ...await importOriginal<typeof import('react-i18next')>(), useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) }));
-vi.mock('@cindy/maker-shared/botGroupChat', () => ({ stripBotGroupAttachmentLinks: (text: string) => text }));
+vi.mock('@cindy/maker-shared/botGroupChat', () => ({ botGroupSelectionQuoteDisplayText: (text: string) => text, stripBotGroupAttachmentLinks: (text: string) => text }));
 vi.mock('@/components/AppText', () => ({ Text: () => null }));
 vi.mock('@/components/ChatReplyIcon', () => ({ ChatReplyIcon: () => null }));
 vi.mock('@/hooks/useReduceMotion', () => ({ getCachedReduceMotionEnabled: () => true, useReduceMotionEnabled: () => true }));

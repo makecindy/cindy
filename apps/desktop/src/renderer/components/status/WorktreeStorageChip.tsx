@@ -61,6 +61,7 @@ import {
 import { useVisibleCurrentWorktreeSize } from './useVisibleCurrentWorktreeSize';
 import {
   computeWorktreeStorageViewModel,
+  formatMeasuredWorktreeBytes,
   formatWorktreeStorageBytes,
   normalizeWorktreePathKey,
   type WorktreeStorageInUseItem,
@@ -395,6 +396,7 @@ interface PopoverBodyProps {
   aliasRepo: string | null;
   isWorktreeSession: boolean;
   isRefreshing: boolean;
+  isMeasuring: boolean;
   hasMeasurement: boolean;
   measurementProgress?: string;
   retryLater?: boolean;
@@ -415,6 +417,7 @@ function WorktreeStoragePopoverBody({
   aliasRepo,
   isWorktreeSession,
   isRefreshing,
+  isMeasuring,
   hasMeasurement,
   measurementProgress,
   retryLater,
@@ -430,6 +433,7 @@ function WorktreeStoragePopoverBody({
   onClose,
 }: PopoverBodyProps) {
   const { t } = useTranslation();
+  const missingSizeLabel = isMeasuring ? t('ccAgent.worktreeStorage.measuring') : t('ccAgent.worktreeStorage.notMeasured');
 
   const reclaimableUnpushedCount = useMemo(
     () => model.reclaimableItems.filter((item) => !item.needsForceClean && item.needsUnpushedConfirm).length,
@@ -765,7 +769,7 @@ function WorktreeStoragePopoverBody({
               data-testid="worktree-storage-total"
               className="text-18 font-semibold leading-tight tracking-tight tabular-nums text-[var(--text-primary)]"
             >
-              {hasMeasurement ? formatWorktreeStorageBytes(model.totalBytes) : t('ccAgent.worktreeStorage.notMeasured')}
+              {hasMeasurement ? formatMeasuredWorktreeBytes(model.totalBytes, model.hasApproximateSize) : missingSizeLabel}
             </span>
           </div>
         </div>
@@ -781,7 +785,7 @@ function WorktreeStoragePopoverBody({
               <span className="min-w-0 truncate tabular-nums">
                 {t('ccAgent.worktreeStorage.currentSummary', {
                   name: model.currentItem.shortName,
-                  size: model.currentItem.candidate.sizeBytes === undefined ? t('ccAgent.worktreeStorage.notMeasured') : formatWorktreeStorageBytes(model.currentBytes),
+                  size: model.currentItem.candidate.sizeBytes === undefined ? missingSizeLabel : formatMeasuredWorktreeBytes(model.currentBytes, model.currentApproximate),
                 })}
               </span>
               {onOpenCurrentDir && (
@@ -881,7 +885,7 @@ function WorktreeStoragePopoverBody({
                 </span>
               </span>
               <span className="shrink-0 text-11 font-medium tabular-nums text-[var(--text-primary)]">
-                {model.inUseItems.some(item => item.candidate.sizeBytes !== undefined) ? formatWorktreeStorageBytes(model.inUseBytes) : t('ccAgent.worktreeStorage.notMeasured')}
+                {model.inUseItems.some(item => item.candidate.sizeBytes !== undefined) ? formatMeasuredWorktreeBytes(model.inUseBytes, model.inUseItems.some(item => item.approximate)) : missingSizeLabel}
               </span>
             </button>
 
@@ -910,7 +914,7 @@ function WorktreeStoragePopoverBody({
                 </span>
               </span>
               <span className="shrink-0 text-11 font-medium tabular-nums text-[var(--text-primary)]">
-                {model.reclaimableItems.some(item => item.candidate.sizeBytes !== undefined) ? formatWorktreeStorageBytes(model.reclaimableBytes) : t('ccAgent.worktreeStorage.notMeasured')}
+                {model.reclaimableItems.some(item => item.candidate.sizeBytes !== undefined) ? formatMeasuredWorktreeBytes(model.reclaimableBytes, model.reclaimableItems.some(item => item.approximate)) : model.reclaimableItems.length > 0 ? missingSizeLabel : t('ccAgent.worktreeStorage.notMeasured')}
               </span>
             </button>
           </div>
@@ -960,7 +964,7 @@ function WorktreeStoragePopoverBody({
                       </div>
                       <div className="flex shrink-0 items-center gap-1.5">
                         <span className="text-12 font-medium tabular-nums text-[var(--text-secondary)]">
-                          {item.candidate.sizeBytes === undefined ? t('ccAgent.worktreeStorage.notMeasured') : formatWorktreeStorageBytes(item.sizeBytes)}
+                          {item.candidate.sizeBytes === undefined ? missingSizeLabel : formatMeasuredWorktreeBytes(item.sizeBytes, item.approximate)}
                         </span>
                         {canClean && (
                           <Tip
@@ -1091,8 +1095,10 @@ function WorktreeStoragePopoverBody({
                       ) : nonSessionReason ? (
                         <>
                           <span className="truncate">{nonSessionReason}</span>
-                          <span aria-hidden>·</span>
-                          <span className="shrink-0 tabular-nums">{timeMeta}</span>
+                          {item.lockReason !== 'unchecked' && <>
+                            <span aria-hidden>·</span>
+                            <span className="shrink-0 tabular-nums">{timeMeta}</span>
+                          </>}
                         </>
                       ) : (
                         <span className="shrink-0 tabular-nums">{timeMeta}</span>
@@ -1126,7 +1132,7 @@ function WorktreeStoragePopoverBody({
 
                     <div className="flex shrink-0 items-center gap-1.5">
                       <span className="text-12 font-medium tabular-nums text-[var(--text-secondary)]">
-                        {item.candidate.sizeBytes === undefined ? t('ccAgent.worktreeStorage.notMeasured') : formatWorktreeStorageBytes(item.sizeBytes)}
+                        {item.candidate.sizeBytes === undefined ? missingSizeLabel : formatMeasuredWorktreeBytes(item.sizeBytes, item.approximate)}
                       </span>
                       {item.canArchive ? (
                         <Tip
@@ -1512,7 +1518,7 @@ export function WorktreeStorageChip({
     Boolean(baseRepo) &&
     typeof window.electronAPI?.worktreeCleanupCandidates === 'function';
 
-  const { data, hasLiveBranchState, hasSnapshot, isInitialLoading, isRefreshing, isStale, activeCleanAction, refresh } =
+  const { data, hasLiveBranchState, hasSnapshot, isInitialLoading, isRefreshing, isMeasuring, isStale, activeCleanAction, refresh } =
     useWorktreeStorageSnapshot({
       baseRepo,
       sessionId: currentSessionId,
@@ -1806,6 +1812,9 @@ export function WorktreeStorageChip({
   const primaryBytes = isWorktreeSession
     ? model.currentBytes
     : model.inUseBytes;
+  const primaryApproximate = isWorktreeSession
+    ? model.currentApproximate
+    : model.inUseItems.some((item) => item.approximate);
   const showPrimary = primaryBytes > 0 || (isWorktreeSession && model.currentItem?.candidate.sizeBytes === 0);
   const showReclaimable = model.reclaimableItems.length > 0 && model.reclaimableBytes > 0;
   const showDiskLow =
@@ -2126,7 +2135,7 @@ export function WorktreeStorageChip({
                         aria-hidden
                         className="shrink-0 text-[var(--workingdir-icon)]"
                       />
-                      <span>{formatWorktreeStorageBytes(primaryBytes)}</span>
+                      <span>{formatMeasuredWorktreeBytes(primaryBytes, primaryApproximate)}</span>
                     </span>
                   )}
                 </button>
@@ -2161,6 +2170,7 @@ export function WorktreeStorageChip({
                   aliasRepo={baseRepo}
                   isWorktreeSession={isWorktreeSession}
                   isRefreshing={isRefreshing || isInitialLoading}
+                  isMeasuring={isMeasuring}
                   hasMeasurement={hasMeasurement}
                   retryLater={data.retryLater}
                   measurementProgress={data.candidateCount === undefined ? undefined : t('ccAgent.worktreeStorage.measurementProgress', {

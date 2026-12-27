@@ -119,7 +119,7 @@ enum HoldToTalkExternalAction: String, Equatable, Sendable {
 final class HoldToTalkController {
   let voice: (any HoldToTalkVoiceBackend)?
   let externalMode: Bool
-  let tapMode: Bool
+  private(set) var tapMode: Bool
   let minimizeSupported: Bool
   let strings: HoldToTalkStrings
   let palette: HoldToTalkPalette
@@ -274,6 +274,13 @@ final class HoldToTalkController {
     guard !closing, !tapMode else { return }
     let next = HoldToTalkZone.at(point, cancel: cancelFrame, edit: editFrame)
     if next != zone { zone = next }
+  }
+
+  func continueHandsFree() -> Bool {
+    guard !finished, !closing, !tapMode else { return false }
+    zone = .send
+    tapMode = true
+    return true
   }
 
   func release(at point: CGPoint? = nil) {
@@ -544,28 +551,47 @@ final class HoldToTalkDriver {
     interruptCurrent(source: source)
   }
 
+  func touchCancelled(owner: AnyObject) {
+    guard owner === self.owner, let current else { return }
+    var fields = interruptionFields(for: current, source: .touchCancelled)
+    guard current.continueHandsFree() else {
+      interruptCurrent(source: .touchCancelled)
+      return
+    }
+    fields["resumed"] = true
+    onInterruption?(fields)
+    HoldToTalkPresenter.shared.announceTapControls()
+  }
+
   private func interruptCurrent(source: HoldToTalkInterruptionSource, audioReason: UInt? = nil) {
     guard let current else { return }
     if let onInterruption, !current.closing {
-      let now = ProcessInfo.processInfo.systemUptime
-      var fields: [String: Any] = [
-        "source": source.rawValue,
-        "tapMode": current.tapMode,
-        "nativeElapsedMs": Int(max(0, now - overlayStartedAt) * 1000)
-      ]
-      if let target = owner as? CindyHoldToTalkTarget {
-        fields["targetInWindow"] = target.window != nil
-        if !current.tapMode, let start = target.touchStartedAt {
-          fields["touchElapsedMs"] = Int(max(0, now - start) * 1000)
-        }
-      }
-      if let id = activeExternalSessionId, let uuid = UUID(uuidString: id) {
-        fields["holdId"] = String(uuid.uuidString.prefix(8))
-      }
+      var fields = interruptionFields(for: current, source: source)
       if let audioReason { fields["audioReason"] = audioReason }
       onInterruption(fields)
     }
     current.interrupt()
+  }
+
+  private func interruptionFields(for controller: HoldToTalkController,
+                                  source: HoldToTalkInterruptionSource) -> [String: Any] {
+    let now = ProcessInfo.processInfo.systemUptime
+    var fields: [String: Any] = [
+      "source": source.rawValue,
+      "tapMode": controller.tapMode,
+      "nativeElapsedMs": Int(max(0, now - overlayStartedAt) * 1000)
+    ]
+    if let target = owner as? CindyHoldToTalkTarget {
+      fields["targetInWindow"] = target.window != nil
+      if !controller.tapMode, let start = target.touchStartedAt {
+        fields["touchElapsedMs"] = Int(max(0, now - start) * 1000)
+        fields.merge(target.touchDiagnostics) { kept, _ in kept }
+      }
+    }
+    if let id = activeExternalSessionId, let uuid = UUID(uuidString: id) {
+      fields["holdId"] = String(uuid.uuidString.prefix(8))
+    }
+    return fields
   }
 
   @available(iOS 26.0, *)

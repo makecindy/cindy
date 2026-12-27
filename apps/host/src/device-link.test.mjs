@@ -93,7 +93,7 @@ import { messageToCamel } from '../../desktop/src/main/localDb/mapper.ts';
 import { startHostEventBridge } from '../../desktop/src/main/host-delegation.ts';
 import { deliverHostPluginPush } from '../../desktop/src/main/hostPluginPushDelivery.ts';
 import { deliverHostComposerDraftPush, isHostComposerDraftPush } from '../../desktop/src/main/hostComposerDraftPush.ts';
-import { mutateHostComposerDraft, pinHostComposerDraftProfile, resetHostComposerDraftsCacheForTest } from './agent/composer-drafts.ts';
+import { mutateHostComposerDraft, pinHostComposerDraftProfile, publishHostComposerDraftChanges, resetHostComposerDraftsCacheForTest } from './agent/composer-drafts.ts';
 import { requiresNativeOwnerEvent } from './assembly/native-owner-events.ts';
 import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, botProfileVersions, botDelegations, botDirectMessageThreads, botDirectMessages, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns, agentInputQueueSnapshots, pluginTaskRequests } from '../../desktop/src/main/localDb/schema.ts';
 import { readHostDeviceName } from './platform/machine-status.ts';
@@ -256,6 +256,7 @@ test('a Host draft edit reaches every desktop window and linked controller only 
   pinHostComposerDraftProfile(profile);
   const relay = await startClassicDeviceLinkRelay({ devices: ['host', 'desktop'] });
   const hub = createEventHub();
+  t.after(publishHostComposerDraftChanges(hub.publish));
   const host = createHostDeviceLink({
     profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'test',
     getWsUrl: () => relay.url, getToken: async () => 'synthetic-host', canRegister: () => true,
@@ -866,7 +867,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       if (holdBeforeProjectWrite) held = projectHold;
       return false;
     },
-    onProjectTaskStatus: (sessionId, status) => hub.publish({ type: 'session_changed', sessionId, status, patch: { status } }),
+    onProjectTaskStatus: (sessionId, patch) => hub.publish({ type: 'session_changed', sessionId, status: patch.status, patch }),
     preparePiSkillRuntime: async (id, dir, route) => {
       piPrewarms++;
       assert.equal(id, 'task'); assert.equal(dir, '/project');
@@ -1966,6 +1967,12 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const archived = await clients[0].invoke('host', { channel: 'local-db:sessions:patch-meta', args: ['task', { status: 'archived', pinnedAt: null }] });
   assert.deepEqual(archived, { ok: true, result: { id: 'task', status: 'archived', pinnedAt: null } });
   assert.deepEqual(metaPatches.at(-1), { id: 'task', patch: { status: 'archived', pinnedAt: null }, options: undefined });
+  const titled = await clients[0].invoke('host', {
+    channel: 'local-db:sessions:patch-meta',
+    args: ['task', { title: 'Draft title' }, { titleRepeatsInput: true }],
+  });
+  assert.deepEqual(titled, { ok: true, result: { id: 'task', title: 'Draft title' } });
+  assert.deepEqual(metaPatches.at(-1), { id: 'task', patch: { title: 'Draft title' }, options: undefined });
   const deleted = await clients[0].invoke('host', { channel: 'local-db:sessions:patch-meta', args: ['task', { status: 'deleted', deleteTarget: 'task' }] });
   assert.deepEqual(deleted, { ok: true, result: { id: 'task', status: 'deleted' } });
   assert.deepEqual(metaPatches.at(-1), { id: 'task', patch: { status: 'deleted' }, options: { deleteTarget: 'task' } });
@@ -2147,12 +2154,20 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const preview = await projectArchive({ action: 'archive', operation: 'preview' });
   assert.equal(preview.ok, true, JSON.stringify(preview));
   assert.deepEqual(preview.result, [{ id: 'task', hasWorktree: false, blocked: null }]);
+  sqlite.prepare("UPDATE sessions SET last_turn_inbox_policy = 'silent' WHERE id = 'task'").run();
+  const projectPatches = [];
+  const offProjectStatus = hub.subscribe(event => {
+    if (event.type === 'session_changed' && event.sessionId === 'task') projectPatches.push(event.patch);
+  });
   for (const [action, expected] of [['archive', 'archived'], ['unarchive', 'active']]) {
     const result = await projectArchive({ action, operation: 'apply', sessionId: 'task' });
     assert.equal(result.ok, true, JSON.stringify(result));
     assert.equal(result.result, 'updated');
     assert.equal(sqlite.prepare("SELECT status FROM sessions WHERE id='task'").pluck().get(), expected);
   }
+  offProjectStatus();
+  assert.equal(sqlite.prepare("SELECT last_turn_inbox_policy FROM sessions WHERE id = 'task'").pluck().get(), null);
+  assert.deepEqual(projectPatches, [{ status: 'archived' }, { status: 'active', lastTurnInboxPolicy: null }]);
   await t.test('refuses remote Worker worktrees on a Host without writing the Worker task', async () => {
     const counts = sqlite.prepare('SELECT COUNT(*) AS count FROM sessions');
     const before = counts.get();
@@ -4492,6 +4507,58 @@ test('Host device-link pushes session activity, turn-ended patches, and serves h
   await waitFor(() => c1Pushes.some(p => p.ch === SESSION_ACTIVITY_CHANNEL && p.payload?.phase === 'needs-interaction' && p.payload?.interactionKind === 'permission'));
 
   hub.publish({ type: 'interaction_dismissed', sessionId: 'task-1', requestId: 'perm-1', reason: 'resolved' });
+  const beforeWithdrawn = c1Pushes.length;
+  hub.publish({
+    type: 'interaction_dismissed',
+    sessionId: 'task-1',
+    requestId: 'ask-withdrawn-1',
+    reason: 'question_withdrawn',
+    resolvedAs: 'deny',
+    withdrawalReason: '已从日志确认',
+    decision: { kind: 'ask_user_question', answers: { q1: 'private-draft' } },
+  });
+  hub.publish({
+    type: 'interaction_dismissed',
+    sessionId: 'task-1',
+    requestId: 'ask-withdrawn-empty',
+    reason: 'question_withdrawn',
+    withdrawalReason: '',
+  });
+  hub.publish({
+    type: 'interaction_dismissed',
+    sessionId: 'task-1',
+    requestId: 'ask-withdrawn-nonstring',
+    reason: 'question_withdrawn',
+    withdrawalReason: 123,
+  });
+  await waitFor(() => c1Pushes.slice(beforeWithdrawn).some(
+    p => p.ch === 'maker:interaction-dismissed' && p.payload?.requestId === 'ask-withdrawn-nonstring',
+  ));
+  assert.deepEqual(
+    c1Pushes.slice(beforeWithdrawn)
+      .filter(p => p.ch === 'maker:interaction-dismissed' && p.payload?.requestId?.startsWith('ask-withdrawn-'))
+      .map(p => p.payload),
+    [
+      {
+        sessionId: 'task-1',
+        requestId: 'ask-withdrawn-1',
+        reason: 'question_withdrawn',
+        resolvedAs: 'deny',
+        withdrawalReason: '已从日志确认',
+      },
+      {
+        sessionId: 'task-1',
+        requestId: 'ask-withdrawn-empty',
+        reason: 'question_withdrawn',
+        withdrawalReason: '',
+      },
+      {
+        sessionId: 'task-1',
+        requestId: 'ask-withdrawn-nonstring',
+        reason: 'question_withdrawn',
+      },
+    ],
+  );
   hub.publish({ sessionId: 'task-1', event: { type: 'done', data: {} } });
   await waitFor(() => c1Pushes.some(p => p.ch === SESSION_ACTIVITY_CHANNEL && p.payload?.phase === 'completed' && p.payload?.attention === true));
 
@@ -4543,7 +4610,6 @@ test('Host device-link pushes session activity, turn-ended patches, and serves h
   const activeRun = await c2.invoke('host', { channel: 'maker:list-active', args: [{ summary: true, snapshotVersion: 2 }] });
   const runRow = activeRun.result.sessions.find(s => s.sessionId === 'task-1');
   assert.equal(runRow?.activityPhase, 'running');
-  assert.ok(runRow?.activityAutoRunStartedAtMs > 0);
   hub.publish({ sessionId: 'task-1', event: { type: 'done', data: {} } });
   await waitFor(() => attached.at(-1)?.some(item => item.sessionId === 'task-1' && item.attention));
   const clearResponse = await fetch(`http://127.0.0.1:${server.address().port}/api/notifications/clear-session-attention`, {

@@ -1,11 +1,13 @@
-import { renderHistoryView, resolveHistoryReadingTail, type HistoryViewController, type HistoryViewSnapshot, type HistoryWorkSummary } from '@cindy/maker-shared/message-window';
+import { historyViewLeaves, renderHistoryView, resolveHistoryReadingTail, type HistoryViewController, type HistoryViewSnapshot, type HistoryWorkSummary } from '@cindy/maker-shared/message-window';
 import type { AgentTaskUpdate } from '@cindy/maker-shared/agent-task';
+import { timedStallWork } from '@/debug/stallWork';
 import { insertMobileForkOriginItem, type MobileForkOrigin, type MobileMessageRenderItem, type MobileWorkChildItem } from './messageRenderModel';
 import type { RemoteMessage, RemoteSession } from './types';
 import { buildMobileStreamingRenderWindow, committedMobileStreamingPrefixItemCount,
   type MobileStreamingRenderPrefixCache } from './messageRenderStreamingCache';
 import { reconcileMobileMessageRenderItems } from './messageRenderReconcile';
 import { countMobileRenderItemDiffs } from './messagePresentation';
+import { resolveUntypedTaskUpdates } from './untypedTaskUpdates';
 
 export function mobileSessionHistoryBoundary(session: Pick<RemoteSession, 'source' | 'sideChatPromoted' | 'createdAt'> | null): number | undefined {
   return session?.source === 'side-chat' || session?.sideChatPromoted ? Date.parse(session.createdAt) : undefined;
@@ -48,7 +50,7 @@ export function buildMobileHistoryRenderItems(options: {
     staleTail: options.staleTail,
     isLocalUser: (row) => options.localUserClientIds?.has(row.clientId) === true,
     streaming: options.streaming,
-    build: (rows, streaming) => buildMobileStreamingRenderWindow({
+    build: (rows, streaming, _artifacts, partialWorkBySourceId) => buildMobileStreamingRenderWindow({
       messages: rows, cacheKey: key, prefixCache: renderCache.prefix, allowTruncatedTurn: false,
       options: {
         isSessionStreaming: streaming,
@@ -57,6 +59,7 @@ export function buildMobileHistoryRenderItems(options: {
         pendingQuestionIds: options.pendingQuestionIds,
         keepHiddenTurnBoundaries: options.keepHiddenTurnBoundaries,
         preserveSourceOrder: true,
+        ...(partialWorkBySourceId.size ? { partialWorkBySourceId } : {}),
       }, taskUpdates: options.taskUpdates,
     }).items,
     structure: {
@@ -102,7 +105,7 @@ export function buildMobileHistoryRenderItems(options: {
   });
 }
 
-export function buildMobileSessionRenderWindow({
+export const buildMobileSessionRenderWindow = timedStallWork('messageBuildMs', ({
   history, raw, previousRenderState, forkOrigin, errorTailClientId, activeError,
 }: {
   history: Parameters<typeof buildMobileHistoryRenderItems>[0];
@@ -120,12 +123,20 @@ export function buildMobileSessionRenderWindow({
     message: string;
     reason?: string | null;
   } | null;
-}) {
+}) => {
   if (history.snapshot.ready && raw.prefixCache) raw.prefixCache.current = null;
-  const builtWindow = history.snapshot.ready ? null : buildMobileStreamingRenderWindow(raw);
+  const { snapshot } = history;
+  const builtWindow = snapshot.ready ? null : buildMobileStreamingRenderWindow({
+    ...raw, taskUpdates: resolveUntypedTaskUpdates(raw.taskUpdates, () => [raw.messages]),
+  });
   let orderedOverlayTail: RemoteMessage | undefined;
   const historyItems = builtWindow ? builtWindow.items : buildMobileHistoryRenderItems({
-    ...history, cacheKey: raw.cacheKey, keepHiddenTurnBoundaries: raw.options.keepHiddenTurnBoundaries,
+    ...history, taskUpdates: resolveUntypedTaskUpdates(history.taskUpdates, () => [
+      history.messages,
+      ...historyViewLeaves(snapshot.items).flatMap((item) => item.type === 'messages' ? [item.messages] : []),
+      ...[...snapshot.details.values()].map((detail) => detail.messages),
+    ]),
+    cacheKey: raw.cacheKey, keepHiddenTurnBoundaries: raw.options.keepHiddenTurnBoundaries,
     onOrderedOverlayTail: row => { orderedOverlayTail = row; },
   });
   const readingTail = resolveHistoryReadingTail(
@@ -175,4 +186,4 @@ export function buildMobileSessionRenderWindow({
     prefix: committedPrefix,
     stablePrefixItemCount,
   };
-}
+});

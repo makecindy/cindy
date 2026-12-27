@@ -76,6 +76,7 @@ import { checkpointWorktreeForReuse, recycleManagedWorktree, requestWorktreeRecy
 import { restoreRecordedWorktreeWith } from '../worktree/restoreRecoveryCore';
 import * as recoveryArchive from '../worktree/recoveryArchive';
 import { restoreRecordedWorktree, restoreRecordedWorktreeOutcome } from '../worktree/restoreRecovery';
+import { restoreWorktreeFromPlan } from '../worktree/restoreMutation';
 import { newRecycleRecord, readRecycleRecord, writeRecycleRecord } from '../worktree/recycleJournal';
 import { auditRegisteredWorktrees, releaseObsoleteRecoverySnapshots } from '../worktree/recycleMaintenance';
 import { listWorktreeRecycleStatus } from '../worktree/recycleControls';
@@ -897,6 +898,11 @@ process.stdin.on('end', () => process.exit(0));
     state.registry.set(next.sessionId, next);
     state.refs.push({ id: next.sessionId, status: 'archived', source: 'desktop', currentDatabase: true, workingDir: next.path, worktreePath: next.path });
     expect(await restoreRecordedWorktree(previous.sessionId, previous.path)).toBe(false);
+    expect(await restoreWorktreeFromPlan(previous.sessionId, {
+      status: { state: 'restorable', worktreePath: previous.path, hasSnapshot: true },
+      parsed: { baseRepo: repo, name: previous.name },
+      branch: previous.branch,
+    }, restoreRecordedWorktreeOutcome)).toMatchObject({ ok: false, reason: 'in-use' });
     expect(await fs.readFile(path.join(next.path, 'draft.txt'), 'utf8')).toBe('successor contents\n');
     expect(await recycleManagedWorktree(next, { canRemove: async () => true })).toBe(true);
     expect((await readRecycleRecord(previous.path, previous.sessionId))?.generation).toBe(previous.generation);

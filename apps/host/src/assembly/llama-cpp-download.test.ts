@@ -57,7 +57,7 @@ async function fixture(t: TestContext) {
   t.after(releasePort);
   const confirmations = createHostConfirmations({ current: () => true, onRegistered() {} });
   const state = {
-    hold: 0, held: false, publications: 0, transfers: 0, services: 0, turns: false,
+    metadataStatus: 200, hold: 0, held: false, publications: 0, transfers: 0, services: 0, turns: false,
     gate: async (_signal: AbortSignal) => {}, archive: Buffer.from('archive'),
   };
   const assertWritable = () => { if (state.held) throw Error('held'); };
@@ -83,6 +83,7 @@ async function fixture(t: TestContext) {
         if (String(url).startsWith('https://api.github.com/')) return Response.json([{ tag_name: 'b123',
           assets: [{ name, size: state.archive.length, digest: 'sha256:' + sha(state.archive), browser_download_url: assetUrl }] }]);
         assert.match(String(url), /\/api\/models\/test\/repo/);
+        if (state.metadataStatus !== 200) return new Response(null, { status: state.metadataStatus });
         return Response.json({ sha: '0'.repeat(40), siblings: [
           { rfilename: input.file, lfs: { size: model.length, sha256: sha(model) } },
         ] });
@@ -155,6 +156,18 @@ async function fixture(t: TestContext) {
   assert.ok(stored());
   return { first, window, runtime, executor, owner, state, stored, profileDir, releasePort, root: path.join(profileDir, 'llamacpp-runtime') };
 }
+
+test('local model proxy preserves metadata errors and allows retry', async t => {
+  const { first, state } = await fixture(t);
+  for (const status of [401, 403, 404]) {
+    state.metadataStatus = status;
+    await assert.rejects(first.call('download', input), status === 404 ? /MODEL_NOT_FOUND/ : /DOWNLOAD_FORBIDDEN/);
+  }
+  assert.equal(state.transfers, 0);
+  state.metadataStatus = 200;
+  await first.call('download', input);
+  assert.equal(state.transfers, 1);
+});
 
 test('local model proxy publishes once through the managed provider and polls only in the originating document', { timeout: 25_000 }, async t => {
   const { first, window, state, stored } = await fixture(t);
@@ -249,6 +262,35 @@ for (const event of ['cancel', 'close', 'disconnect', 'shutdown', 'hold', 'switc
     assert.deepEqual(await fs.readdir(path.join(root, 'models')), []);
   });
 }
+
+test('a profile hold during an active turn resolves and still cancels the suspended transfer', { timeout: 20_000 }, async t => {
+  const { state, first, root, runtime } = await fixture(t);
+  const entered = Promise.withResolvers<void>();
+  const aborted = Promise.withResolvers<void>();
+  state.gate = async signal => {
+    entered.resolve();
+    await once(signal, 'abort');
+    aborted.resolve();
+    signal.throwIfAborted();
+  };
+  const work = first.call('download', input);
+  await Promise.race([entered.promise, work.then(() => assert.fail())]);
+  const blocked = assert.rejects(work, /OPERATION_CANCELLED/);
+  state.turns = true;
+  try {
+    await runtime.drain();
+    await aborted.promise;
+    await blocked;
+  } finally {
+    state.turns = false;
+    state.gate = async () => {};
+  }
+  await runtime.close();
+  assert.equal(state.publications, 1);
+  const items = await fs.readdir(root);
+  assert.ok(!items.some(name => /lock|download-/.test(name)), items.join(','));
+  assert.deepEqual(await fs.readdir(path.join(root, 'models')), []);
+});
 
 for (const event of ['cancel', 'retire', 'hold-cycle', 'account'] as const) {
   test('the final model rename rejects ' + event + ' after staging metadata', { timeout: 20_000 }, async t => {

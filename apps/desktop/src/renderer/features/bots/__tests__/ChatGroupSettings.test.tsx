@@ -913,20 +913,25 @@ it('disables unsupported lifecycle actions and terminal edits without offering u
   const peer = { actorId: 'u1', botId: 'u1', actorKind: 'human' as const, name: 'Peer', avatar: '', avatarColor: 'blue', status: 'active' as const, isOwned: false, role: 'member' as const };
   const settled = renderAt({ ...group(true), members: [...group(true).members, peer] });
   expect((row('bots.groupChat.lifecycle.dissolve') as HTMLButtonElement).disabled).toBe(true);
-  expect(queryRow('bots.groupChat.lifecycle.hide')).toBeNull();
+  expect(queryRow('bots.groupChat.lifecycle.hideOnAllDevices')).toBeNull();
   settled.update({ ...group(true), archived: true, dissolvedAt: '2026-10-15', supportsListRemoval: false });
-  expect((row('bots.groupChat.lifecycle.hide') as HTMLButtonElement).disabled).toBe(true);
+  expect((row('bots.groupChat.lifecycle.hideOnAllDevices') as HTMLButtonElement).disabled).toBe(true);
   settled.update({ ...group(true), archived: true, dissolvedAt: '2026-10-15', supportsListRemoval: true });
   expect(queryRow(key('manage'))).toBeNull();
   expect(queryRow(key('unarchive'))).toBeNull();
   expect(queryRow('My name')).toBeNull();
-  expect((row('bots.groupChat.lifecycle.hide') as HTMLButtonElement).disabled).toBe(false);
+  expect((row('bots.groupChat.lifecycle.hideOnAllDevices') as HTMLButtonElement).disabled).toBe(false);
 });
 it('does not refresh or remove the list on failed personal removal', async () => {
   mocks.manage.mockResolvedValue({ ok: false, errorCode: 'REVISION_CONFLICT' });
   renderAt({ ...group(), archived: true, supportsListRemoval: true });
-  fireEvent.click(row('bots.groupChat.lifecycle.hide'));
+  fireEvent.click(row('bots.groupChat.lifecycle.hideOnAllDevices'));
   await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
+  expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({
+    title: 'bots.groupChat.lifecycle.hideOnAllDevices',
+    confirmText: 'bots.groupChat.lifecycle.hideOnAllDevices',
+    description: 'bots.groupChat.lifecycle.hideNote',
+  }));
   expect(mocks.refresh).not.toHaveBeenCalled();
 });
 

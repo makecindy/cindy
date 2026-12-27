@@ -6,6 +6,7 @@ import { isPathWithin } from './paths.js';
 export type HookInboxLocation = {
   workingDir?: string | null;
   projectDir?: string | null;
+  requireExactWorkspaceRoot?: boolean;
 };
 
 type BindingCheck = (sessionId: string, location: HookInboxLocation) => boolean;
@@ -20,12 +21,15 @@ export function registerPersistedInboxBinding(check: BindingCheck) {
 }
 
 export function inboxLocationAllowed(
-  { workingDir, projectDir }: HookInboxLocation,
+  { workingDir, projectDir, requireExactWorkspaceRoot }: HookInboxLocation,
   roots: readonly string[],
   dialogueRoots: readonly string[],
 ): boolean {
   if (!workingDir || !path.isAbsolute(workingDir)) return false;
   const inDialogue = (dir: string) => dialogueRoots.some(root => isPathWithin(root, dir));
+  if (requireExactWorkspaceRoot) {
+    return !inDialogue(workingDir) && roots.some(root => isPathWithin(root, workingDir) && isPathWithin(workingDir, root));
+  }
   if (inDialogue(workingDir)) {
     if (!projectDir || inDialogue(projectDir)) return true;
     return roots.some(root => isPathWithin(root, projectDir) && isPathWithin(projectDir, root));

@@ -1,4 +1,5 @@
 import type { HistoryWorkLine } from './historyWorkLines.js';
+import type { ProcessMediaRef } from './toolProcessMedia.js';
 
 export const HISTORY_VIEW_VERSION = 1 as const;
 export const HISTORY_VIEW_PAGE_ITEMS = 20;
@@ -84,6 +85,7 @@ export interface HistoryWorkSummary extends HistoryWorkReference {
   anchorClientId?: string;
   artifacts?: HistoryFileArtifact[];
   pluginCalls?: HistoryPluginCall[];
+  images?: ProcessMediaRef[];
   model?: string;
   preview?: HistoryWorkSummary;
   lines?: HistoryWorkLine[];
@@ -111,6 +113,8 @@ export interface DeferredHistoryWork {
   hasRunningTools?: boolean;
   previewComplete?: boolean;
   lines?: readonly HistoryWorkLine[];
+  images?: readonly ProcessMediaRef[];
+  imageCallIds?: ReadonlySet<string>;
   awaitingDetails?: boolean;
   expanded: boolean;
   loading: boolean;

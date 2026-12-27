@@ -6,6 +6,8 @@ import { mapServerMessages, type ChatMessage } from '@/lib/makerChatStore';
 
 export function isSessionHistorySearchMessage(message: ChatMessage, botConversation?: boolean): message is ChatMessage & { role: 'user' | 'assistant' } {
   return (message.role === 'user' || message.role === 'assistant') && !isSubagentInternalMessage(message)
+    && !(message.isSyntheticTrigger && !message.systemCardType)
+    && !(message.role === 'assistant' && !message.systemCardType && message.content.trim().length === 0)
     && !(botConversation && message.role === 'assistant' && message.botPrivateReply && !message.systemCardType);
 }
 
@@ -129,7 +131,7 @@ async function* searchPages(
             keyword,
           )?.preview
         : text.trim().replace(/\s+/g, ' ').slice(0, 100);
-      if (preview === undefined) continue;
+      if (!preview) continue;
       hits.push({
         messageId: message.id,
         messageClientId: message.clientId,

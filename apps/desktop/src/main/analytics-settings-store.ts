@@ -1,4 +1,7 @@
-import { applyAnalyticsSetting, createAnalyticsPreferenceStore, DEFAULTS, MAX_SETTINGS_BYTES, normalize, type AnalyticsSettings } from './analyticsPreferenceStoreCore.js';
+import {
+  ANALYTICS_DEV_REPORTING_ENV, analyticsConsentGranted, applyAnalyticsSetting, createAnalyticsPreferenceStore, DEFAULTS,
+  isAnalyticsReportingBuild, MAX_SETTINGS_BYTES, normalize, type AnalyticsSettings,
+} from './analyticsPreferenceStoreCore.js';
 export type { AnalyticsSettings } from './analyticsPreferenceStoreCore.js';
 
 import { app } from 'electron';
@@ -125,13 +128,13 @@ export function readAnalyticsSettingsState(): OverrideSettingsState<AnalyticsSet
   return store.readState();
 }
 
-const DEV_REPORTING_ENV = 'XDT_TAPDB_DEV';
+const DEV_REPORTING_ENV = ANALYTICS_DEV_REPORTING_ENV;
 
 let buildGateLogged = false;
 
 export function isReportingBuild(): boolean {
   if (app.isPackaged === true) return true;
-  const devOptIn = process.env[DEV_REPORTING_ENV] === '1';
+  const devOptIn = isAnalyticsReportingBuild(false, process.env);
   if (!buildGateLogged) {
     buildGateLogged = true;
     log.info('analytics build gate evaluated', { packaged: false, devOptIn });
@@ -142,8 +145,7 @@ export function isReportingBuild(): boolean {
 export function isAnalyticsAllowed(): boolean {
   probeRecordOnce();
   if (!isReportingBuild()) return false;
-  const value = store.read();
-  return value.privacyConsentAccepted && value.analyticsEnabled;
+  return analyticsConsentGranted(store.read());
 }
 
 export function isAnalyticsAllowedInMemory(): boolean {

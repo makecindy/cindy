@@ -53,12 +53,14 @@ import {
   resolveProviderHttpConnection,
   isMediaUrlWithinBase,
   isProviderMediaModelPaused,
+  providerMediaGuideProtocol,
   type ProviderMediaRuntimeModel,
   type ProviderVideoConnection,
 } from './providerMediaRuntime.js';
 import { happyWanTokenPlanRoute, validateCustomVideoBody, videoRelayResultHosts } from './customVideoProtocol.js';
 import type * as videoTaskContent from './videoTaskContent.js';
 import { sniffMediaMime, additionalMp3BytesNeeded } from './sniffMediaMime.js';
+import { isSvg, SVG_MIME } from './svgDocument.js';
 import { generateSharedImage } from './sharedImageClient.js';
 import { invokeSharedImageSource, resolveSharedImageSource } from './sharedImageCatalog.js';
 import {
@@ -101,6 +103,7 @@ export interface MediaInvocationRuntime {
   imageCache: { resolveSafe: ResolveImageCacheRef };
   videoCache: { resolveSafe: ResolveImageCacheRef } | null;
   ingestMedia: ReturnType<typeof createMediaIngest>['ingestMedia'];
+  renderSvgPreview(absPath: string): Promise<Buffer | null>;
   downloadMediaResult(input: Parameters<typeof downloadMediaResultWith>[1]): ReturnType<typeof downloadMediaResultWith>;
   videoTaskContent: Pick<typeof videoTaskContent, 'fetchVideoTaskContent' | 'isVideoTaskContentRef' | 'videoTaskContentUrl'> | null;
   prepareGatewayMediaBilling(input: GatewayMediaBillingInput): Promise<GatewayMediaBillingRecorder>;
@@ -135,6 +138,10 @@ const PREPARED_INVOCATION_TTL_MS = 5 * 60 * 1_000;
 const MAX_INVOCATIONS = 128;
 const MAX_LOCAL_MEDIA_INPUT_BYTES = 50 * 1024 * 1024;
 const MAX_IMAGE_RESULT_BYTES = 32 * 1024 * 1024;
+const SVG_DELIVERY_HINT = 'svg_urls 是 SVG 原文件，把它交给用户：用 resolve_local_path 取得路径，复制到任务目录并起一个好认的 .svg 文件名，再用 deliver_files 交付。';
+const SVG_EMBEDDABLE_HINT = SVG_DELIVERY_HINT + 'xdt_image_urls 是预览图，在最终回复中只嵌入预览图一次。取不到路径，或任务目录在另一台电脑上（SSH 任务）时，改为嵌入 svg_urls 的地址，用户可以从图片另存原文件。';
+const SVG_NOT_EMBEDDABLE_HINT = SVG_DELIVERY_HINT + '有 SVG 渲染不出预览图，直接显示可能让界面卡住，所以不要在回复中嵌入 svg_urls 的地址。有 xdt_image_urls 时只嵌入它们一次；告诉用户哪些没有预览图，文件可能很复杂，打开会比较慢。取不到路径，或任务目录在另一台电脑上（SSH 任务）时，如实说明原文件已保存，但在这个任务里交付不了。';
+const SVG_REFERENCE_MESSAGE = 'SVG 不能作为参考图，请改用同一次生成返回的预览图';
 const MAX_AUDIO_RESULT_BYTES = 128 * 1024 * 1024;
 const MAX_VIDEO_RESULT_BYTES = 256 * 1024 * 1024;
 const MAX_MEDIA_RESULTS = 16;
@@ -368,8 +375,10 @@ async function resolveInvocationConnection(invocation: StoredMediaInvocation): P
       if (!current || (binding.sourceAgent &&
           !(current.sourceAgents ?? (current.sourceAgent ? [current.sourceAgent] : [])).includes(binding.sourceAgent)) ||
           ('guideProtocol' in binding && binding.guideProtocol !== undefined && current.guideProtocol !== binding.guideProtocol)) {
-        throw new MediaInvocationError('MODEL_NOT_AVAILABLE', isProviderMediaModelPaused(binding.providerId, invocation.modelId)
-          ? MODEL_PAUSED_MESSAGE : '该模型或来源已停用或不再支持本次能力，本次生成未发出');
+        if (isProviderMediaModelPaused(binding.providerId, invocation.modelId)) {
+          throw new MediaInvocationError('MODEL_PAUSED', MODEL_PAUSED_MESSAGE);
+        }
+        throw new MediaInvocationError('MODEL_NOT_AVAILABLE', '该模型或来源已停用或不再支持本次能力，本次生成未发出');
       }
     },
   };
@@ -859,6 +868,7 @@ async function readLocalMediaRef(
   } else {
     return null;
   }
+  if (mimeType === SVG_MIME) throw new MediaInvocationError('MEDIA_INPUT_INVALID', SVG_REFERENCE_MESSAGE);
   state.localInputs += 1;
   state.localBytes += buffer.byteLength;
   if (
@@ -980,6 +990,7 @@ async function localImagePath(
       '第三方 Provider 参考图必须是 Cindy 本地媒体引用',
     );
   }
+  if (resolved.mimeType === SVG_MIME) throw new MediaInvocationError('MEDIA_INPUT_INVALID', SVG_REFERENCE_MESSAGE);
   const stat = await fs.stat(resolved.absPath);
   state.localInputs += 1;
   state.localBytes += stat.size;
@@ -1101,7 +1112,11 @@ async function mediaBytes(
           const read = await file.read(probe, 0, probe.length, 0);
           probe = probe.subarray(0, read.bytesRead);
         }
-        const mimeType = sniffMediaMime(probe, extractor.mediaType ?? downloaded.headerMime ?? '');
+        const declaredMime = extractor.mediaType ?? downloaded.headerMime ?? '';
+        if (extractor.kind === 'image' && isSvg(probe, declaredMime)) {
+          return { filePath: downloaded.filePath, mimeType: SVG_MIME, dispose: downloaded.dispose };
+        }
+        const mimeType = sniffMediaMime(probe, declaredMime);
         if (!mimeType) throw new MediaInvocationError('MEDIA_RESULT_INVALID', '无法从上游字节识别媒体类型');
         assertResultMime(extractor.kind, mimeType);
         return { filePath: downloaded.filePath, mimeType, dispose: downloaded.dispose };
@@ -1152,10 +1167,40 @@ async function mediaBytes(
     throw new MediaInvocationError('MEDIA_RESULT_INVALID', '上游返回空媒体或媒体超过大小限制');
   }
   const declaredMime = extractor.mediaType ?? headerMime ?? '';
+  if (extractor.kind === 'image' && isSvg(buffer, declaredMime)) return { buffer, mimeType: SVG_MIME };
   const mimeType = sniffMediaMime(buffer, declaredMime);
   if (!mimeType) throw new MediaInvocationError('MEDIA_RESULT_INVALID', '无法从上游字节识别媒体类型');
   assertResultMime(extractor.kind, mimeType);
   return { buffer, mimeType };
+}
+
+async function ingestResult(
+  source: BlobSource & { mimeType: string; vector?: true },
+  scope: MediaAuthScope,
+  db: DbClient,
+): Promise<string> {
+  for (let attempt = 0; ; attempt += 1) {
+    assertAuthScope(scope);
+    try {
+      const stored = await runtime().ingestMedia(
+        { ...source, refs: [], assertStillValid: () => assertAuthScope(scope) },
+        db.drizzle,
+      );
+      assertAuthScope(scope);
+      return stored.url;
+    } catch (error) {
+      assertAuthScope(scope);
+      if (attempt >= 2) throw error;
+      await delay(250 * 2 ** attempt, undefined, { signal: scope.downloadContext?.signal });
+    }
+  }
+}
+
+async function renderSvg(svgUrl: string, scope: MediaAuthScope): Promise<Buffer | null> {
+  const { absPath } = runtime().blobStore.resolveSafe(svgUrl);
+  const preview = await runtime().renderSvgPreview(absPath).catch(() => null);
+  assertAuthScope(scope);
+  return preview;
 }
 
 async function materializeResults(
@@ -1189,6 +1234,7 @@ async function materializeResults(
     throw new MediaInvocationError('MEDIA_RESULT_MISSING', '上游成功响应中没有找到媒体结果');
   }
   const images: string[] = [];
+  const svgs: string[] = [];
   const videos: string[] = [];
   const audio: string[] = [];
   for (const item of found) {
@@ -1206,36 +1252,29 @@ async function materializeResults(
     }
     try {
       assertAuthScope(scope);
-      let stored: Awaited<ReturnType<MediaInvocationRuntime['ingestMedia']>>;
-      for (let attempt = 0; ; attempt += 1) {
-        assertAuthScope(scope);
-        try {
-          stored = await runtime().ingestMedia(
-            {
-              ...(media.filePath !== undefined ? { filePath: media.filePath } : { buffer: media.buffer }),
-              mimeType: media.mimeType,
-              refs: [],
-              assertStillValid: () => assertAuthScope(scope),
-            },
-            db.drizzle,
-          );
-          break;
-        } catch (error) {
-          assertAuthScope(scope);
-          if (attempt >= 2) throw error;
-          await delay(250 * 2 ** attempt, undefined, { signal: scope.downloadContext?.signal });
-        }
-      }
-      assertAuthScope(scope);
-      if (item.extractor.kind === 'image') images.push(stored.url);
-      else if (item.extractor.kind === 'video') videos.push(stored.url);
-      else audio.push(stored.url);
+      const url = await ingestResult({
+        ...(media.filePath !== undefined ? { filePath: media.filePath } : { buffer: media.buffer }),
+        mimeType: media.mimeType,
+        ...(media.mimeType === SVG_MIME ? { vector: true } : {}),
+      }, scope, db);
+      if (media.mimeType === SVG_MIME) svgs.push(url);
+      else if (item.extractor.kind === 'image') images.push(url);
+      else if (item.extractor.kind === 'video') videos.push(url);
+      else audio.push(url);
     } finally {
       await media.dispose?.();
     }
   }
+  const showPreviews = svgs.length > images.length;
+  let embeddable = true;
+  for (const svg of svgs) {
+    const preview = await renderSvg(svg, scope);
+    if (!preview) embeddable = false;
+    else if (showPreviews) images.push(await ingestResult({ buffer: preview, mimeType: 'image/png' }, scope, db));
+  }
   return {
     ...(images.length > 0 ? { xdt_image_urls: images } : {}),
+    ...(svgs.length > 0 ? { svg_urls: svgs, svg_embeddable: embeddable } : {}),
     ...(videos.length > 0 ? { xdt_video_urls: videos } : {}),
     ...(audio.length > 0
       ? { xdt_audio_tracks: audio.map((url) => ({ xdt_audio_url: url, kind: 'generated' })) }
@@ -1265,7 +1304,9 @@ function completedInvocationResult(invocation: StoredMediaInvocation): Record<st
     ...(media as Record<string, unknown>),
     ...(invocation.capability === 'image.generate' || invocation.capability === 'image.edit'
       ? {
-          hint: '请在最终回复中使用返回的 cindy-media:// 地址只嵌入展示一次；若未嵌入，客户端会用工具结果兜底展示。',
+          hint: 'svg_embeddable' in media
+            ? media.svg_embeddable ? SVG_EMBEDDABLE_HINT : SVG_NOT_EMBEDDABLE_HINT
+            : '请在最终回复中使用返回的 cindy-media:// 地址只嵌入展示一次；若未嵌入，客户端会用工具结果兜底展示。',
         }
       : {}),
     ok: true,
@@ -1600,6 +1641,27 @@ async function materializeSyncInvocation(
   }
 }
 
+async function resolvePausedRecoveryModel(
+  sourceId: string,
+  target: { providerId?: string; modelId: string; capability: MediaCapability; sourceAgent?: AgentKind },
+  scope: MediaAuthScope,
+  db: DbClient,
+) {
+  const source = await readPaidRecoverySource(sourceId, scope, db);
+  const binding = source.guide.binding;
+  if (source.state === 'prepared' || binding.executor !== 'provider-http' ||
+      !binding.guideProtocol || !binding.sourceAgent || !isByokProviderId(binding.providerId)) return null;
+  if (source.modelId !== target.modelId || source.capability !== target.capability ||
+      (target.providerId && target.providerId !== binding.providerId) ||
+      (target.sourceAgent && target.sourceAgent !== binding.sourceAgent)) {
+    throw recoveryTargetMismatch();
+  }
+  if (!isProviderMediaModelPaused(binding.providerId, source.modelId)) return null;
+  const guideProtocol = providerMediaGuideProtocol({ providerId: binding.providerId, modelId: source.modelId, agent: binding.sourceAgent });
+  if (!guideProtocol) return null;
+  return { id: source.modelId, providerId: binding.providerId, guideDriven: true, sourceAgent: binding.sourceAgent, guideProtocol };
+}
+
 async function prepareInvocation(
   providerId: string | undefined,
   modelId: string,
@@ -1630,18 +1692,24 @@ async function prepareInvocation(
       matchingModels = legacyMatches;
     }
   }
-  const model = providerId
+  const availableModel = providerId
     ? matchingModels[0]
     : (matchingModels.find((candidate) => candidate.providerId === 'xd') ??
       matchingModels[0]);
-  if (!providerId && model && (model.id !== modelId || matchingModels.length !== 1)) {
+  if (!providerId && availableModel && (availableModel.id !== modelId || matchingModels.length !== 1)) {
     log.warn('legacy media prepare resolved to available model', {
       requestedModelId: modelId,
-      resolvedProviderId: model.providerId,
-      resolvedModelId: model.id,
+      resolvedProviderId: availableModel.providerId,
+      resolvedModelId: availableModel.id,
       matchingProviderCount: matchingModels.length,
     });
   }
+  const paused = !availableModel && isProviderMediaModelPaused(providerId, modelId);
+  const pausedRecoveryModel = paused && sourceInvocationId
+    ? await resolvePausedRecoveryModel(sourceInvocationId, { providerId, modelId, capability, sourceAgent }, scope, db)
+    : null;
+  assertAuthScope(scope);
+  const model: { id: string; providerId: string; name?: string } | null = availableModel ?? pausedRecoveryModel;
   if (!model) {
     if (capability === 'image.generate' && providerId &&
         getActiveCatalog().providers.some(provider => provider.id === providerId && provider.source === 'user')) {
@@ -1652,7 +1720,7 @@ async function prepareInvocation(
         guidance: '先用 cindy_helper.list_model_providers 核对供应商和型号是否启用，以及型号是否属于所选 runtime 的连接。确认目标连接支持文生图且声明缺失时，用 configure_model_connection 为该型号补齐 mode=image_generation、modalities.input 包含 text、modalities.output 包含 image，再查模型和 Guide。',
       });
     }
-    if (isProviderMediaModelPaused(providerId, modelId)) return pausedModelFailure();
+    if (paused) return pausedModelFailure();
     return failure('MODEL_NOT_AVAILABLE', '该模型或指定 Provider 当前不可见，或不是请求的媒体类型');
   }
   const resolvedModelId = model.id;
@@ -1666,11 +1734,9 @@ async function prepareInvocation(
     protocol = 'openai';
     binding = { providerId: model.providerId, executor: 'provider-image' };
   } else if (model.providerId !== 'xd') {
-    const providerModel = resolveProviderMediaModel(
-      model.providerId,
-      resolvedModelId,
-      capability,
-    );
+    const providerModel: Pick<ProviderMediaRuntimeModel,
+      'guideDriven' | 'guideProtocol' | 'sourceAgent' | 'sourceAgents' | 'imageProtocol' | 'videoProtocol'
+    > | null = pausedRecoveryModel ?? resolveProviderMediaModel(model.providerId, resolvedModelId, capability);
     if (!providerModel) {
       return failure('MODEL_NOT_AVAILABLE', '该第三方媒体模型或执行来源当前不可用');
     }
@@ -1683,7 +1749,8 @@ async function prepareInvocation(
       assertAuthScope(scope);
       if (!connection) return failure('CONNECTION_UNAVAILABLE', '指定媒体连接的端点、鉴权或凭证未就绪；请通过模型连接工具处理');
       let resolved: Awaited<ReturnType<MediaInvocationRuntime['mediaModels']['getMediaGuide']>>;
-      try { resolved = await runtime().mediaModels.getMediaGuide({ providerId: model.providerId, agent, modelId: resolvedModelId }, guideSource); }
+      try { resolved = await runtime().mediaModels.getMediaGuide({ providerId: model.providerId, agent, modelId: resolvedModelId },
+        pausedRecoveryModel ? 'official' : guideSource); }
       catch (error) {
         if (error instanceof runtime().mediaModels.MediaGuideCompatibilityError) return failure(error.code, error.message, false, { outcomeKnown: true, allowedActions: GUIDE_FALLBACK_ACTIONS });
         if (error instanceof runtime().ServerApiError) return failure('GUIDE_SERVICE_UNAVAILABLE', '公开调用说明暂时无法读取，请稍后重试；不要改用原始 HTTP', true, { outcomeKnown: true });
@@ -1871,6 +1938,18 @@ export async function readMediaInvocationBinding(
   }
 }
 
+async function readPaidRecoverySource(sourceId: string, scope: MediaAuthScope, db: DbClient): Promise<StoredMediaInvocation> {
+  const source = await getMediaInvocation(sourceId, scope.owner, db);
+  assertAuthScope(scope);
+  if (activeInvocations.has(`${scope.owner}:${sourceId}`)) throw new MediaInvocationError('MEDIA_INVOCATION_BUSY', '原调用仍在进行，请等待后 prepare');
+  if (!source) throw new MediaInvocationError('INVOCATION_NOT_FOUND', '原调用不存在或不属于当前账号');
+  return source;
+}
+
+function recoveryTargetMismatch(): MediaInvocationError {
+  return new MediaInvocationError('RECOVERY_TARGET_MISMATCH', '复用回执必须保持原 provider、模型、能力和实际连接；请恢复原连接后重新 prepare');
+}
+
 async function preparePaidReceipt(
   guide: PreparedMediaInvocationGuide,
   sourceId: string,
@@ -1878,10 +1957,8 @@ async function preparePaidReceipt(
   db: DbClient,
   targetConnection?: Pick<ProviderVideoConnection, 'revision' | 'matchesRevision'>,
 ): Promise<{ taskId?: string; responseJson: string }> {
-  if (activeInvocations.has(`${scope.owner}:${sourceId}`)) throw new MediaInvocationError('MEDIA_INVOCATION_BUSY', '原调用仍在进行，请等待后 prepare');
-  const source = await getMediaInvocation(sourceId, scope.owner, db);
+  const source = await readPaidRecoverySource(sourceId, scope, db);
   assertAuthScope(scope);
-  if (!source) throw new MediaInvocationError('INVOCATION_NOT_FOUND', '原调用不存在或不属于当前账号');
   const targetBinding = guide.binding;
   const sourceBinding = source.guide.binding;
   if (source.modelId !== guide.modelId || source.capability !== guide.capability ||
@@ -1890,7 +1967,7 @@ async function preparePaidReceipt(
       sourceBinding.executor !== targetBinding.executor ||
       sourceBinding.providerId !== targetBinding.providerId || sourceBinding.sourceAgent !== targetBinding.sourceAgent ||
       !connectionMatchesRevision(targetConnection, targetBinding.connectionRevision, sourceBinding.connectionRevision)) {
-    throw new MediaInvocationError('RECOVERY_TARGET_MISMATCH', '复用回执必须保持原 provider、模型、能力和实际连接；请恢复原连接后重新 prepare');
+    throw recoveryTargetMismatch();
   }
   if (!['pending', 'unknown', 'failed'].includes(source.state)) throw new MediaInvocationError('RECOVERY_NOT_AVAILABLE', '原调用尚未提交或已经交付；请继续原调用');
   const receipt = readMediaInvocationReceipt(source.responseJson);
@@ -2219,7 +2296,8 @@ async function submitInvocation(
     } catch (error) {
       if (ledgerAuthorityLost(scope, invocation.owner)) return ledgerAuthorityLostResult(invocation.id);
       const expected = error instanceof MediaInvocationError ? error : null;
-      const notSubmitted = expected?.code === 'REQUEST_BUILD_FAILED' || expected?.code === 'MODEL_NOT_AVAILABLE' || expected?.code === 'CONNECTION_CHANGED';
+      const notSubmitted = expected?.code === 'REQUEST_BUILD_FAILED' || expected?.code === 'MODEL_NOT_AVAILABLE' ||
+        expected?.code === 'MODEL_PAUSED' || expected?.code === 'CONNECTION_CHANGED';
       const restored = await transitionMediaInvocation(
         {
           id: invocation.id,

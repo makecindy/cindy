@@ -242,7 +242,7 @@ vi.mock('@cindy/device-link', async (original) => ({
   resolveDesktopIceServers: async () => [],
 }));
 
-import { FILE_PEER_CHANNEL } from '@cindy/device-link';
+import { FILE_PEER_CHANNEL, sharedTaskHostPeer } from '@cindy/device-link';
 import { DEVICE_LINK_MEDIA_FETCH_CHANNEL } from '@cindy/maker-shared/device-link-contract';
 import type { AuthContextValue } from '@/auth/AuthContext';
 import { setMobileAuthOwner, __testing as authOwnerTesting } from '@/auth/authOwnerGeneration';
@@ -391,6 +391,102 @@ describe('mobile filePeer WebP preview & cache isolation', () => {
       expect(peer.opens).toHaveLength(4);
     } finally {
       reopenedAgain.releaseAll();
+    }
+  });
+
+  it.each([true, false])('requires shared task authorization even with a cached workspace image (thumbnail=%s)', async (thumbnail) => {
+    const deviceId = sharedTaskHostPeer('joined', 'desktop-1');
+    const media = { kind: 'image' as const, url: 'xdt-file://open?path=%2Fworkspace%2Fshared.png', thumbnail };
+    const bytes = thumbnail ? WEBP_PREVIEW_BYTES : PNG_BYTES;
+    h.rpc.mockResolvedValue({
+      ossKey: '', mimeType: thumbnail ? 'image/webp' : 'image/png', size: bytes.length,
+      inlineBase64: Buffer.from(bytes).toString('base64'), sourceVersion: SOURCE_VERSION,
+    });
+    const maker = createMobileMakerTransport({ deviceId, invoke: h.rpc as RemoteInvoke });
+    const openChat = () => createCachedRemoteMediaQueue(() => ({
+      deviceId,
+      fetchRemoteMedia: maker.fetchRemoteMedia,
+      apiFetch: (async () => ({})) as unknown as AuthContextValue['apiFetch'],
+      diskSource: (u) => remoteMediaDiskSource(h.userId, deviceId, u),
+    }));
+    const online = openChat();
+    expect(h.fsFiles.get((await online.queue.request(media)).url)).toEqual(bytes);
+    online.releaseAll();
+
+    h.rpc.mockRejectedValue(new Error('DEVICE_OFFLINE'));
+    const offline = openChat();
+    try {
+      await expect(offline.queue.request(media)).rejects.toThrow('DEVICE_OFFLINE');
+    } finally {
+      offline.releaseAll();
+    }
+  });
+
+  it('keeps cached workspace images readable when the computer is temporarily unreachable', async () => {
+    installDesktopPeerMock('modern');
+    const url = 'xdt-file://open?path=%2Fworkspace%2Foffline.png';
+    const maker = createMobileMakerTransport({ deviceId: 'desktop-1', invoke: h.rpc as RemoteInvoke });
+    const openChat = () => createCachedRemoteMediaQueue(() => ({
+      deviceId: 'desktop-1',
+      fetchRemoteMedia: maker.fetchRemoteMedia,
+      apiFetch: (async () => ({})) as unknown as AuthContextValue['apiFetch'],
+      diskSource: (u) => remoteMediaDiskSource(h.userId, 'desktop-1', u),
+    }));
+    const original = { kind: 'image' as const, url };
+    const thumbnail = { ...original, thumbnail: true };
+    const firstChat = openChat();
+    const cachedThumbnail = await firstChat.queue.request(thumbnail);
+    const cachedOriginal = await firstChat.queue.request(original);
+    expect(h.fsFiles.get(cachedThumbnail.url)).toEqual(WEBP_PREVIEW_BYTES);
+    expect(h.fsFiles.get(cachedOriginal.url)).toEqual(PNG_BYTES);
+    firstChat.releaseAll();
+
+    h.rpc.mockImplementation(async () => {
+      throw new Error('DEVICE_OFFLINE');
+    });
+    const offlineChat = openChat();
+    try {
+      const thumbnailMedia = await offlineChat.queue.request(thumbnail);
+      const originalMedia = await offlineChat.queue.request(original);
+      expect(h.fsFiles.get(thumbnailMedia.url)).toEqual(WEBP_PREVIEW_BYTES);
+      expect(h.fsFiles.get(originalMedia.url)).toEqual(PNG_BYTES);
+    } finally {
+      offlineChat.releaseAll();
+    }
+  });
+
+  it('keeps cached workspace images readable when the device circuit breaker is open', async () => {
+    installDesktopPeerMock('modern');
+    const url = 'xdt-file://open?path=%2Fworkspace%2Fcircuit-open.png';
+    const maker = createMobileMakerTransport({ deviceId: 'desktop-1', invoke: h.rpc as RemoteInvoke });
+    const openChat = () => createCachedRemoteMediaQueue(() => ({
+      deviceId: 'desktop-1',
+      fetchRemoteMedia: maker.fetchRemoteMedia,
+      apiFetch: (async () => ({})) as unknown as AuthContextValue['apiFetch'],
+      diskSource: (u) => remoteMediaDiskSource(h.userId, 'desktop-1', u),
+    }));
+    const original = { kind: 'image' as const, url };
+    const thumbnail = { ...original, thumbnail: true };
+    const firstChat = openChat();
+    const cachedThumbnail = await firstChat.queue.request(thumbnail);
+    const cachedOriginal = await firstChat.queue.request(original);
+    expect(h.fsFiles.get(cachedThumbnail.url)).toEqual(WEBP_PREVIEW_BYTES);
+    expect(h.fsFiles.get(cachedOriginal.url)).toEqual(PNG_BYTES);
+    firstChat.releaseAll();
+
+    h.rpc.mockImplementation(async () => {
+      throw Object.assign(new Error('target device desktop-1 is unresponsive (circuit open)'), {
+        code: 'DEVICE_UNRESPONSIVE',
+      });
+    });
+    const unresponsiveChat = openChat();
+    try {
+      const thumbnailMedia = await unresponsiveChat.queue.request(thumbnail);
+      const originalMedia = await unresponsiveChat.queue.request(original);
+      expect(h.fsFiles.get(thumbnailMedia.url)).toEqual(WEBP_PREVIEW_BYTES);
+      expect(h.fsFiles.get(originalMedia.url)).toEqual(PNG_BYTES);
+    } finally {
+      unresponsiveChat.releaseAll();
     }
   });
 

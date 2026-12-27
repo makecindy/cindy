@@ -2368,6 +2368,50 @@ test('disabling a plugin does not wait for an in-flight media preference catalog
   assert.equal(configReads, 0);
 });
 
+test('disabling a plugin does not wait for an in-flight image generation whose media catalog is still loading', async t => {
+  const browser = installSandboxSubstitute(t);
+  const catalogStarted = Promise.withResolvers<void>();
+  const catalog = Promise.withResolvers<void>();
+  let configReads = 0;
+  const f = await createRuntimeFixture(t, {
+    requiresCindyAccount: true,
+    imageCatalog: {
+      async prepare() {
+        catalogStarted.resolve();
+        return catalog.promise;
+      },
+      config() {
+        configReads += 1;
+        return { models: [], defaults: null };
+      },
+    },
+  });
+  const loaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const page = await loaded;
+  const request = page.send('send', { type: 'cindy-request', kind: 'gen_image', prompt: 'fixture', callId: 'call-1' });
+  const reply = request.then(() => 'resolved', () => 'rejected');
+  let disabling: ReturnType<typeof f.runtime.setEnabled> | undefined;
+  try {
+    await catalogStarted.promise;
+    const deadline = Promise.withResolvers<string>();
+    // real-wait: bound the test without resolving the catalog required by the old path
+    const timeout = setTimeout(() => deadline.resolve('still waiting for catalog'), 10_000);
+    try {
+      disabling = f.runtime.setEnabled(f.id, false);
+      assert.deepEqual(await Promise.race([disabling, deadline.promise]), { ok: true });
+    } finally {
+      clearTimeout(timeout);
+    }
+    await reply;
+    assert.equal(f.runtime.isPluginBusy(f.id), false);
+    assert.equal(configReads, 0);
+  } finally {
+    catalog.resolve();
+    await Promise.allSettled([reply, disabling]);
+  }
+});
+
 test('retiring a plugin leaves a legacy plugin waiting for the shared media catalog and lets the first plugin restart', async t => {
   const browser = installSandboxSubstitute(t);
   const firstCatalog = Promise.withResolvers<void>();

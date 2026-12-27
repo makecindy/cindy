@@ -232,6 +232,7 @@ function harness(
   );
   const pluginPageActivityCleaner = vi.fn(async () => {});
   const gate = new PluginRetirement({
+    log: { warn() {} },
     identity: id => { const current = installed.get(id); return current?.enabled && current.approval.state === 'approved'
       ? { owner: session.dataOwnerId, revision: current.approval.revision } : null; },
     scopeOwner: () => session.dataOwnerId, invalidate() {}, revoke: options.revoke ?? (async () => {}),

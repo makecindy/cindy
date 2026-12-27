@@ -272,6 +272,31 @@ test('Host lists older pins without duplicating recent pins or exposing hidden t
   assert.deepEqual((await readHostSessionList(db)).map(row => row.id), ['recent', 'archived-pin', 'older-pin']);
 });
 
+test('Host task pages continue older tasks with a cursor for mobile pagination', async (t) => {
+  const { sqlite, db } = sessionListDb(t);
+  const insert = sqlite.prepare(`INSERT INTO sessions
+    (id,source,status,created_at,updated_at,pinned_at,hidden_at,list_preview,list_message_count)
+    VALUES (?, 'desktop', 'active', 0, ?, ?, NULL, '', 0)`);
+  insert.run('task-a', 1, null);
+  insert.run('task-b', 2, null);
+  insert.run('task-c', 3, null);
+  insert.run('task-pin', 0, 10);
+  const first = await readHostSessionList(db, {
+    limit: 2, status: 'active', options: { includePinned: true, taskPage: true },
+  });
+  assert.deepEqual(first.sessions.map(row => row.id), ['task-c', 'task-b', 'task-pin']);
+  assert.deepEqual(first.nextCursor, { id: 'task-b', updatedAt: 2 });
+  const second = await readHostSessionList(db, {
+    limit: 2, status: 'active', options: { taskPage: true, before: first.nextCursor },
+  });
+  assert.deepEqual(second.sessions.map(row => row.id), ['task-a']);
+  assert.equal(second.nextCursor, null);
+  await assert.rejects(
+    readHostSessionList(db, { limit: 2, status: 'active', options: { taskPage: true, before: { id: '', updatedAt: 1 } } }),
+    { code: 'INVALID_PARAMS' },
+  );
+});
+
 test('Host list propagates a database failure instead of returning an empty list', async (t) => {
   const { sqlite, db } = sessionListDb(t);
   sqlite.close();

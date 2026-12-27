@@ -154,6 +154,7 @@ export const {
   pushSessionActivityToController,
   pushToTopicSubscribers,
   dropAllControllers,
+  disconnectController,
   dropControllersBeforeRevocation,
   getTrackedControllerIds,
   isControllerLinkBeforeRevocation,

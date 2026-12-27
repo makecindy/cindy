@@ -232,6 +232,63 @@ describe('useMobileLocalAttachments abandonment on scope change', () => {
     expect(harness.latest().getUploadedAttachmentId(localId)).toBeUndefined();
   });
 
+  it('tells attachments added after a voice recording starts apart from the ones already in the composer', async () => {
+    const harness = mount('session-a');
+    let attachments: RemoteSerializedAttachment[] = [];
+    vi.mocked(harness.options.onUploaded).mockImplementation((attachment) => { attachments = [...attachments, attachment]; });
+    act(() => harness.latest().enqueueUploads([imageCandidate('first.png', vi.fn())], { token: 'token' }));
+    await act(async () => { await flush(); });
+    const watch = () => harness.latest().watchForNewAttachments(() => attachments);
+
+    const duringUpload = watch();
+    await act(async () => { runtime.uploads[0].resolve(); await harness.latest().waitForPendingUploads(); });
+    expect(attachments.map(({ id }) => id)).toEqual(['att-first.png']);
+    expect(duringUpload()).toBe(false);
+
+    const afterUpload = watch();
+    attachments = attachments.map((item) => ({ ...item, path: '/host/first.png' }));
+    expect(afterUpload()).toBe(false);
+
+    act(() => harness.latest().beginPastePlaceholders(1));
+    expect(afterUpload()).toBe(true);
+    const duringPaste = watch();
+    await act(async () => { await harness.latest().addPastedImages(['file:///cache/paste.png']); });
+    expect(duringPaste()).toBe(true);
+    act(() => harness.latest().enqueueUploads([imageCandidate('next.png', vi.fn())], { token: 'token' }));
+    expect(duringPaste()).toBe(true);
+
+    act(() => harness.latest().discardAllPendingUploads());
+    attachments = [];
+    expect(duringPaste()).toBe(false);
+  });
+
+  it('still sees an attachment added during speech after an earlier paste placeholder fails', async () => {
+    const harness = mount('session-a');
+    act(() => harness.latest().beginPastePlaceholders(1));
+    const watch = harness.latest().watchForNewAttachments(() => []);
+    expect(watch()).toBe(false);
+
+    act(() => harness.latest().enqueueUploads([imageCandidate('late.png', vi.fn())], { token: 'token' }));
+    act(() => harness.latest().failPastePlaceholders());
+    expect(harness.latest().hasPastePlaceholders()).toBe(false);
+    expect(watch()).toBe(true);
+  });
+
+  it('treats a paste that lands during speech as new even when its placeholder already timed out', async () => {
+    vi.useFakeTimers();
+    try {
+      const harness = mount('session-a');
+      act(() => harness.latest().beginPastePlaceholders(1));
+      const watch = harness.latest().watchForNewAttachments(() => []);
+      act(() => { vi.advanceTimersByTime(61_000); });
+      expect(harness.latest().hasPastePlaceholders()).toBe(false);
+      await act(async () => { await harness.latest().addPastedImages(['file:///cache/late-paste.png']); });
+      expect(watch()).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('puts selected photos in the tray and closes the context panel before their originals load', async () => {
     const harness = mount('session-a');
     runtime.pickPhotos.mockResolvedValue([{
@@ -566,6 +623,42 @@ it.each([
   expect(harness.options.onError).toHaveBeenLastCalledWith(message);
   expect(runtime.recordFailure).toHaveBeenCalledExactlyOnceWith({ error, uploadKind: 'file', stage: 'composer' });
   expect(harness.latest().pendingUploads).toHaveLength(0);
+});
+
+it.each(['library', 'camera'] as const)('keeps image picker paths out of the composer and reports the original failure (%s)', async source => {
+  const harness = mount('session-a');
+  const error = Object.assign(
+    new Error("Failed to read a file 'file:///data/user/0/app/cache/ImagePicker/private.jpg'"),
+    { code: 'ERR_FAILED_TO_READ_FILE' },
+  );
+  if (source === 'library') {
+    runtime.pickPhotos.mockResolvedValue(null);
+    runtime.pickLibrary.mockRejectedValueOnce(error);
+  } else {
+    runtime.pickCamera.mockRejectedValueOnce(error);
+  }
+  await act(async () => { await harness.first.addImages(source); });
+  expect(harness.options.onError).toHaveBeenLastCalledWith('composer.upload.noFileRead');
+  expect(runtime.recordFailure).toHaveBeenCalledExactlyOnceWith({ error, uploadKind: 'image', stage: 'composer' });
+  expect(harness.latest().pendingUploads).toHaveLength(0);
+});
+
+it('maps image picker copy failures without dropping localized picker errors', async () => {
+  const harness = mount('session-a');
+  runtime.pickPhotos.mockResolvedValue(null);
+  const copyError = Object.assign(
+    new Error("Failed to write a file 'file:///cache/ImagePicker/private.jpg'"),
+    { code: 'E_FILE_NOT_COPIED' },
+  );
+  runtime.pickLibrary.mockRejectedValueOnce(copyError);
+  await act(async () => { await harness.first.addImages('library'); });
+  expect(harness.options.onError).toHaveBeenLastCalledWith('composer.upload.copyFailed');
+  expect(runtime.recordFailure).toHaveBeenCalledExactlyOnceWith({ error: copyError, uploadKind: 'image', stage: 'composer' });
+  runtime.recordFailure.mockReset();
+  runtime.pickLibrary.mockRejectedValueOnce(new Error(i18n.t('composer.upload.noImageRead')));
+  await act(async () => { await harness.first.addImages('library'); });
+  expect(harness.options.onError).toHaveBeenLastCalledWith(i18n.t('composer.upload.noImageRead'));
+  expect(runtime.recordFailure).not.toHaveBeenCalled();
 });
 
 it('reports an interrupted peer upload with user-facing copy instead of the internal code', async () => {

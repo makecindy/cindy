@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => ({
   botContextId: vi.fn(),
   attach: vi.fn(),
   note: vi.fn(),
+  pendingInput: vi.fn(() => false),
+  mirrorLocalTurns: vi.fn(() => false),
   replyInput: vi.fn(),
   hasFeishuAssociation: vi.fn(),
   resolveReplyInput: vi.fn(),
@@ -39,7 +41,11 @@ vi.mock('../channelDefaultRouteSync', () => ({ createImChannelDefaultRouteSync: 
 vi.mock('../sessionRepo', () => ({ createImSessionRepo: () => ({}) }));
 vi.mock('../cardBuilders', () => ({ createCardBuilders: () => ({}) }));
 vi.mock('../turnRunner', () => ({
-  createTurnRunner: () => ({ attachSessionOutput: mocks.attach, noteChannelTurnSource: mocks.note }),
+  createTurnRunner: () => ({
+    attachSessionOutput: mocks.attach,
+    noteChannelTurnSource: mocks.note,
+    hasPendingSessionInput: mocks.pendingInput,
+  }),
 }));
 vi.mock('../slashCommands', () => ({ createSlashHandlers: () => ({}) }));
 vi.mock('../messageHandler', () => ({ createMessageHandler: () => vi.fn(() => () => {}) }));
@@ -96,6 +102,7 @@ beforeEach(() => {
   mocks.hasFeishuAssociation.mockResolvedValue(false);
   mocks.resolveReplyInput.mockResolvedValue(null);
   mocks.note.mockReturnValue(true);
+  mocks.pendingInput.mockReturnValue(false);
   mocks.deliveryFailure.mockResolvedValue(undefined);
 });
 
@@ -394,6 +401,121 @@ describe('background output route recovery', () => {
     } finally {
       outputA.unregister();
       outputB.unregister();
+    }
+  });
+
+  it.each(['group', 'topic'] as const)('restores only the originating Telegram companion %s lane for a task callback and rechecks before final delivery', async kind => {
+    const status = vi.fn().mockReturnValue({ kind: 'connected', appId: 'tg-bot-a' });
+    const adapter = buildTelegramAdapter(
+      { getStatus: status, getOwnerUserId: () => '1001' } as unknown as TelegramIM,
+      {} as ImChannelAdapter['config'],
+      { companionBotId: 'buddy' },
+    );
+    const output = createImOrchestrator(adapter, { instanceKey: `telegram#lane-${kind}` });
+    const request = { sessionId: session.id, clientId: 'tg-group-input' };
+    const routeKey = kind === 'topic' ? 'im:telegram:tg-bot-a:g:-100123:t:77' : 'im:telegram:tg-bot-a:g:-100123';
+    const chat = kind === 'topic' ? 'g/-100123/77' : 'g/-100123';
+    try {
+      mocks.replyInput.mockResolvedValue({ im: 'telegram' });
+      mocks.limit
+        .mockResolvedValueOnce([{ source: 'bot', status: 'active' }])
+        .mockResolvedValueOnce([{ botId: 'buddy', role: 'channel', routeKey }]);
+      await withChannelTurnSource(session.id, 'other-task', () => publishChannelTurn(session, 'starting'), request);
+      expect(mocks.attach).toHaveBeenCalledExactlyOnceWith(
+        session,
+        chat,
+        expect.objectContaining({ attached: false, companionChannel: true, finalRouteCurrent: expect.any(Function) }),
+        'other-task',
+      );
+      const { finalRouteCurrent } = mocks.attach.mock.lastCall![2] as { finalRouteCurrent: () => Promise<boolean> };
+      mocks.limit
+        .mockResolvedValueOnce([{ status: 'active' }])
+        .mockResolvedValueOnce([{ botId: 'buddy', role: 'channel', routeKey }]);
+      expect(await finalRouteCurrent()).toBe(true);
+
+      mocks.limit.mockResolvedValueOnce([{ status: 'active' }]).mockResolvedValueOnce([]);
+      expect(await finalRouteCurrent()).toBe(false);
+
+      mocks.limit
+        .mockResolvedValueOnce([{ status: 'active' }])
+        .mockResolvedValueOnce([{ botId: 'buddy', role: 'channel', routeKey }]);
+      status.mockReturnValueOnce({ kind: 'disconnected' });
+      expect(await finalRouteCurrent()).toBe(false);
+
+      mocks.attach.mockClear();
+      mocks.limit
+        .mockResolvedValueOnce([{ source: 'bot', status: 'active' }])
+        .mockResolvedValueOnce([{ botId: 'buddy', role: 'channel', routeKey: routeKey.replace('tg-bot-a', 'tg-bot-b') }]);
+      await expect(
+        withChannelTurnSource(session.id, 'other-task', () => publishChannelTurn(session, 'starting'), request),
+      ).resolves.toBeUndefined();
+      expect(mocks.attach).not.toHaveBeenCalled();
+    } finally {
+      mocks.limit.mockReset();
+      mocks.limit.mockResolvedValue([nativeRow]);
+      output.unregister();
+    }
+  });
+
+  it.each(['group', 'topic'] as const)('does not restore a Telegram companion %s lane for scheduled-followup', async kind => {
+    const adapter = buildTelegramAdapter(
+      { getStatus: () => ({ kind: 'connected', appId: 'tg-bot-a' }), getOwnerUserId: () => '1001' } as unknown as TelegramIM,
+      {} as ImChannelAdapter['config'],
+      { companionBotId: 'buddy' },
+    );
+    const output = createImOrchestrator(adapter, { instanceKey: `telegram#scheduled-${kind}` });
+    const note = vi.spyOn(output.turnRunner, 'noteChannelTurnSource');
+    const routeKey = kind === 'topic' ? 'im:telegram:tg-bot-a:g:-100123:t:77' : 'im:telegram:tg-bot-a:g:-100123';
+    try {
+      mocks.limit
+        .mockResolvedValueOnce([{ source: 'bot', status: 'active' }])
+        .mockResolvedValueOnce([{ botId: 'buddy', role: 'channel', routeKey }]);
+      await withChannelTurnSource(session.id, 'scheduled-followup', () => publishChannelTurn(session, 'starting'));
+      expect(mocks.attach).not.toHaveBeenCalled();
+      expect(note).toHaveBeenCalledWith(session, 'scheduled-followup');
+    } finally {
+      output.unregister();
+    }
+  });
+
+  it.each(['missing', 'official'] as const)('suppresses cached Telegram routes for other-task when the channel link is %s', async state => {
+    const adapter = buildTelegramAdapter(
+      { getStatus: () => ({ kind: 'connected', appId: 'tg-bot-a' }), getOwnerUserId: () => '1001' } as unknown as TelegramIM,
+      {} as ImChannelAdapter['config'],
+      { companionBotId: 'buddy' },
+    );
+    const output = createImOrchestrator(adapter, { instanceKey: `telegram#suppress-${state}` });
+    const note = vi.spyOn(output.turnRunner, 'noteChannelTurnSource');
+    const request = { sessionId: session.id, clientId: 'tg-origin-input' };
+    const routeKey = officialCompanionLane('telegram', 'tg-bot-a:g:-100123').routeKey;
+    try {
+      mocks.limit
+        .mockResolvedValueOnce([{ source: 'bot', status: 'active' }])
+        .mockResolvedValueOnce(state === 'missing' ? [] : [{ botId: 'buddy', role: 'channel', routeKey }]);
+      await withChannelTurnSource(session.id, 'other-task', () => publishChannelTurn(session, 'starting'), request);
+      expect(mocks.attach).not.toHaveBeenCalled();
+      expect(note).toHaveBeenCalled();
+      expect(note.mock.calls.every(call => call[0] === session && call[1] === 'local-only')).toBe(true);
+    } finally {
+      output.unregister();
+    }
+  });
+
+  it('suppresses cached Telegram routes for other-task without a request before an early return', async () => {
+    const adapter = buildTelegramAdapter(
+      { getStatus: () => ({ kind: 'connected', appId: 'tg-bot-a' }), getOwnerUserId: () => '1001' } as unknown as TelegramIM,
+      {} as ImChannelAdapter['config'],
+      { companionBotId: 'buddy' },
+    );
+    const output = createImOrchestrator(adapter, { instanceKey: 'telegram#suppress-early' });
+    const note = vi.spyOn(output.turnRunner, 'noteChannelTurnSource');
+    try {
+      mocks.limit.mockResolvedValueOnce([{ source: 'bot', status: 'archived' }]);
+      await withChannelTurnSource(session.id, 'other-task', () => publishChannelTurn(session, 'starting'));
+      expect(note).toHaveBeenCalledWith(session, 'local-only');
+      expect(note.mock.calls.every(call => call[0] === session && call[1] === 'local-only')).toBe(true);
+    } finally {
+      output.unregister();
     }
   });
 
@@ -763,4 +885,160 @@ it('clears background reply authority when provider dispatch is rejected', async
   await publishChannelTurn(session, 'undispatched');
   expect(mocks.note).toHaveBeenCalledWith(session, undefined);
   expect(mocks.attach).not.toHaveBeenCalled();
+});
+
+describe('personal WeChat desktop reply mirroring', () => {
+  const wechatRow = { source: 'wechat', status: 'active', imBotContextId: 'bot', imUserId: 'wx-peer' };
+  function createMirrorOrchestrator() {
+    return createImOrchestrator({
+      channel: 'wechat', im: { getStatus: mocks.status }, sessions: { source: 'wechat' },
+      output: { kind: 'chunked-text' },
+    } as unknown as ImChannelAdapter, {
+      instanceKey: 'wechat-local-mirror', mirrorLocalTurns: mocks.mirrorLocalTurns,
+    });
+  }
+
+  it('attaches the bound peer for a local turn when enabled and rechecks the route before sending', async () => {
+    const output = createMirrorOrchestrator();
+    try {
+      mocks.mirrorLocalTurns.mockReturnValue(true);
+      mocks.limit.mockResolvedValue([wechatRow]);
+      await publishChannelTurn(session, 'starting');
+      expect(mocks.attach).toHaveBeenCalledExactlyOnceWith(session, 'wx-peer', expect.objectContaining({
+        attached: false, nativeChannel: true, mirrorLocal: true, finalRouteCurrent: expect.any(Function),
+      }), undefined);
+      const { finalRouteCurrent } = mocks.attach.mock.calls.at(-1)![2];
+      await expect(finalRouteCurrent()).resolves.toBe(true);
+
+      mocks.mirrorLocalTurns.mockReturnValue(false);
+      await expect(finalRouteCurrent()).resolves.toBe(false);
+      mocks.mirrorLocalTurns.mockReturnValue(true);
+      mocks.status.mockReturnValue({ kind: 'disconnected' });
+      await expect(finalRouteCurrent()).resolves.toBe(false);
+      mocks.status.mockReturnValue({ kind: 'connected', appId: 'bot' });
+      mocks.current.mockReturnValue(false);
+      await expect(finalRouteCurrent()).resolves.toBe(false);
+      mocks.current.mockReturnValue(true);
+      mocks.limit.mockResolvedValue([{ ...wechatRow, imUserId: 'another-peer' }]);
+      await expect(finalRouteCurrent()).resolves.toBe(false);
+    } finally {
+      output.unregister();
+    }
+  });
+
+  it('keeps local turns silent when the switch is off or the route is not a personal WeChat session', async () => {
+    const output = createMirrorOrchestrator();
+    try {
+      mocks.mirrorLocalTurns.mockReturnValue(false);
+      mocks.limit.mockResolvedValue([wechatRow]);
+      await publishChannelTurn(session, 'starting');
+      expect(mocks.attach).not.toHaveBeenCalled();
+      expect(mocks.note).toHaveBeenCalledWith(session, undefined);
+
+      mocks.note.mockClear();
+      mocks.attach.mockClear();
+      mocks.mirrorLocalTurns.mockReturnValue(true);
+      for (const row of [
+        undefined,
+        { ...wechatRow, source: 'desktop' },
+        { ...wechatRow, status: 'deleted' },
+        { ...wechatRow, imBotContextId: undefined },
+        { ...wechatRow, imUserId: undefined },
+        { ...wechatRow, imBotContextId: 'other-bot' },
+      ]) {
+        mocks.limit.mockResolvedValue(row ? [row] : []);
+        await publishChannelTurn(session, 'starting');
+      }
+      mocks.status.mockReturnValue({ kind: 'disconnected' });
+      mocks.limit.mockResolvedValue([wechatRow]);
+      await publishChannelTurn(session, 'starting');
+      mocks.status.mockReturnValue({ kind: 'connected', appId: 'bot' });
+      mocks.current.mockReturnValue(false);
+      await publishChannelTurn(session, 'starting');
+      expect(mocks.attach).not.toHaveBeenCalled();
+      expect(mocks.note.mock.calls.length).toBeGreaterThan(0);
+      expect(mocks.note.mock.calls.every(call => call[0] === session && call[1] === undefined)).toBe(true);
+    } finally {
+      output.unregister();
+    }
+  });
+
+  it.each(['other-task', 'scheduled-followup', 'provider-wake', 'provider-wake-local', 'local-only'] as const)(
+    'does not mirror %s turns', async (source) => {
+      const output = createMirrorOrchestrator();
+      try {
+        mocks.mirrorLocalTurns.mockReturnValue(true);
+        mocks.limit.mockResolvedValue([wechatRow]);
+        await publishChannelTurn(session, 'starting', source);
+        expect(mocks.attach.mock.calls.some(call => call[2]?.mirrorLocal === true)).toBe(false);
+      } finally {
+        output.unregister();
+      }
+    },
+  );
+
+  it('does not mirror undispatched local turns', async () => {
+    const output = createMirrorOrchestrator();
+    try {
+      mocks.mirrorLocalTurns.mockReturnValue(true);
+      mocks.limit.mockResolvedValue([wechatRow]);
+      await publishChannelTurn(session, 'undispatched');
+      expect(mocks.attach).not.toHaveBeenCalled();
+      expect(mocks.note).toHaveBeenCalledWith(session, undefined);
+    } finally {
+      output.unregister();
+    }
+  });
+
+  it('ignores non-WeChat orchestrators', async () => {
+    const telegram = createImOrchestrator({
+      channel: 'telegram', im: { getStatus: mocks.status }, sessions: { source: 'telegram' },
+      output: { kind: 'chunked-text' },
+    } as unknown as ImChannelAdapter, {
+      instanceKey: 'telegram-local-mirror', mirrorLocalTurns: mocks.mirrorLocalTurns,
+    });
+    try {
+      mocks.mirrorLocalTurns.mockReturnValue(true);
+      mocks.limit.mockResolvedValue([wechatRow]);
+      await publishChannelTurn(session, 'starting');
+      expect(mocks.attach).not.toHaveBeenCalled();
+      expect(mocks.note).toHaveBeenCalledWith(session, undefined);
+    } finally {
+      telegram.unregister();
+    }
+  });
+
+  it('refuses more than one matching WeChat orchestrator', async () => {
+    const output = createMirrorOrchestrator();
+    const second = createImOrchestrator({
+      channel: 'wechat', im: { getStatus: mocks.status }, sessions: { source: 'wechat' },
+      output: { kind: 'chunked-text' },
+    } as unknown as ImChannelAdapter, {
+      instanceKey: 'wechat-local-mirror-2', mirrorLocalTurns: mocks.mirrorLocalTurns,
+    });
+    try {
+      mocks.mirrorLocalTurns.mockReturnValue(true);
+      mocks.limit.mockResolvedValue([wechatRow]);
+      await publishChannelTurn(session, 'starting');
+      expect(mocks.attach).not.toHaveBeenCalled();
+      expect(mocks.note).toHaveBeenCalledWith(session, undefined);
+    } finally {
+      second.unregister();
+      output.unregister();
+    }
+  });
+
+  it('leaves an in-flight session to its existing output route', async () => {
+    const output = createMirrorOrchestrator();
+    try {
+      mocks.mirrorLocalTurns.mockReturnValue(true);
+      mocks.pendingInput.mockReturnValue(true);
+      mocks.limit.mockResolvedValue([wechatRow]);
+      await publishChannelTurn(session, 'starting');
+      expect(mocks.attach).not.toHaveBeenCalled();
+      expect(mocks.note).toHaveBeenCalledWith(session, undefined);
+    } finally {
+      output.unregister();
+    }
+  });
 });

@@ -57,6 +57,7 @@ import {
 import { PROFILE_UPDATE_CHANNEL, PROFILE_UPDATE_BODY_LIMIT } from '@cindy/maker-shared/host-ipc-registry';
 import { wallpaperUploadLimit } from './assembly/appearanceUpload.ts';
 import { readControlStopIntent } from './agent/hostStopCore.ts';
+import { runHostRequest } from './agent/profile-hold.ts';
 
 const JSON_HEADERS = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' };
 const HOST_PROMPT_BUFFER_BYTES = 1024 * 1024;
@@ -662,7 +663,7 @@ export function createHostServer(input) {
         const body = await readJson(request);
         if (body.instanceId !== deps.instanceId || !deps.instanceId) { send(response, 409, { error: 'host_instance_changed' }); return; }
         if (!deps.remoteControl || logoutFlight || deps.isOwnerReady?.() === false) { send(response, 409, { error: 'owner_runtime_unavailable' }); return; }
-        send(response, 200, await deps.remoteControl(body.action, body));
+        send(response, 200, await runHostRequest(() => deps.remoteControl(body.action, body)));
         return;
       }
       if (request.method === 'POST' && imControl) {

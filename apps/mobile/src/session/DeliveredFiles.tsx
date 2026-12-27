@@ -2,14 +2,15 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { AccessibilityInfo, Platform, StyleSheet, View } from 'react-native';
 import { Text } from '@/components/AppText';
 import { useTranslation } from 'react-i18next';
-import { Share } from 'lucide-react-native';
+import { ChevronDown, ChevronUp, Share } from 'lucide-react-native';
+import { DELIVERY_VISIBLE_LIMIT, deliveryFileDetail } from '@cindy/maker-shared';
 import { attachmentPreviewKind } from '@cindy/maker-shared/attachment-preview';
 import type { PayloadToolFile } from '@cindy/maker-shared/payload-summary';
 import { FileTypeIcon } from '@/components/FileTypeIcon';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme } from '@/theme';
 import { MessageContentOpenButton } from './MessageContentOpenButton';
 import { useMessageHistoryActive } from './messageHistoryActivity';
-import { formatRemoteMediaSize, type ResolveRemoteMediaFn } from './remoteMedia';
+import type { ResolveRemoteMediaFn } from './remoteMedia';
 import { nativeFileShare } from './nativeFileShare';
 
 const THUMBNAIL_SIZE = 36;
@@ -28,6 +29,7 @@ export function DeliveredFiles({ files, open, resolve, renderThumbnail }: {
   const request = useRef<AbortController | null>(null);
   const [progress, setProgress] = useState<string | null>(null);
   const [failed, setFailed] = useState('');
+  const retryFiles = useRef<PayloadToolFile[]>([]);
   const [expanded, setExpanded] = useState(false);
   useEffect(() => () => request.current?.abort(), []);
   const share = async (selection: PayloadToolFile[]) => {
@@ -35,6 +37,7 @@ export function DeliveredFiles({ files, open, resolve, renderThumbnail }: {
     const controller = new AbortController();
     request.current = controller;
     setFailed('');
+    retryFiles.current = selection;
     let current = 0;
     let presenting = false;
     try {
@@ -64,57 +67,73 @@ export function DeliveredFiles({ files, open, resolve, renderThumbnail }: {
       AccessibilityInfo.announceForAccessibilityWithOptions(failureText, { queue: true });
     }
   }, [failureText, focused]);
-  const visible = expanded ? files : files.slice(0, 5);
-  const hasImages = files.some(isImage);
+  const visible = expanded ? files : files.slice(0, DELIVERY_VISIBLE_LIMIT);
+  const toggleLabel = expanded ? t('message.richAnswer.showLess') : t('files.browser.showAll');
+  const Toggle = expanded ? ChevronUp : ChevronDown;
   const batch = files.length > 1 && resolve;
   const zip = batch && (!nativeFileShare() || files.length > 20);
   const label = t('files.browser.shareAll') + ' (' + files.length + ')' + (zip ? ' · ZIP' : '');
   return <View style={[styles.group, { backgroundColor: colors.surfaceElevated, borderColor: colors.border }]}>
     {visible.map((file, index) => {
       const name = file.name || file.title;
-      const detail = [file.title !== name ? name : name.split('.').pop()?.toUpperCase(), formatRemoteMediaSize(file.size ?? 0)].filter(Boolean).join(' · ');
+      const detail = deliveryFileDetail(name, file.size);
       const icon = <FileTypeIcon name={name} color={colors.textSecondary} size={iconSize.lg} strokeWidth={iconStroke.regular} />;
-      return <View key={file.url} style={[styles.row, { borderColor: colors.border, borderTopWidth: index ? StyleSheet.hairlineWidth : 0 }]}>
+      return <View key={file.url} style={styles.row}>
+        {index > 0 && <View style={[styles.separator, { backgroundColor: colors.border }]} />}
         <MessageContentOpenButton testID="message.delivery.open" accessibilityLabel={file.title}
           onPress={open ? () => open(file) : undefined} style={styles.file}>
-          <View style={hasImages && styles.thumbnail}>
+          <View style={[styles.thumbnail, { backgroundColor: colors.surfaceChip }]}>
             {isImage(file) ? renderThumbnail(file, THUMBNAIL_SIZE, icon) : icon}
           </View>
           <View style={styles.caption}>
             <Text numberOfLines={2} style={[styles.name, { color: colors.textPrimary }]}>{file.title}</Text>
-            <Text numberOfLines={1} style={[styles.detail, { color: colors.textSecondary }]}>{detail}</Text>
+            {!!detail && <Text numberOfLines={1} style={[styles.detail, { color: colors.textSecondary }]}>{detail}</Text>}
           </View>
         </MessageContentOpenButton>
         {resolve && <MessageContentOpenButton accessibilityLabel={t('files.browser.exportShare') + ' ' + name}
           disabled={progress !== null} busy={progress !== null} style={styles.share} onPress={() => void share([file])}>
-          <Share color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />
+          <Share color={colors.textSecondary} size={iconSize.lg} strokeWidth={iconStroke.regular} />
         </MessageContentOpenButton>}
       </View>;
     })}
-    {visible.length < files.length && <MessageContentOpenButton accessibilityLabel={t('files.browser.showAll')}
-      onPress={() => setExpanded(true)} style={styles.action}>
-      <Text style={[styles.name, { color: colors.textPrimary }]}>{t('files.browser.showAll')} ({files.length})</Text>
-    </MessageContentOpenButton>}
-    {!!failureText && <Text accessibilityLiveRegion="polite" style={[styles.detail, styles.status, { color: colors.errorText }]}>{failureText}</Text>}
+    {!!failureText && <View style={styles.row}>
+      <Text accessibilityLiveRegion="polite" style={[styles.detail, styles.caption, { color: colors.errorText }]}>{failureText}</Text>
+      <MessageContentOpenButton accessibilityLabel={t('files.preview.retry')} style={styles.action}
+        onPress={() => void share(retryFiles.current)}>
+        <Text style={[styles.actionLabel, { color: colors.textPrimary }]}>{t('files.preview.retry')}</Text>
+      </MessageContentOpenButton>
+    </View>}
     {progress ? <Text accessibilityLiveRegion="polite" style={[styles.detail, styles.status, { color: colors.textSecondary }]}>
       {t('files.browser.exporting')} {progress}
-    </Text> : batch && progress === null ? <MessageContentOpenButton accessibilityLabel={label}
-      style={[styles.action, { borderTopWidth: StyleSheet.hairlineWidth, borderColor: colors.border }]} onPress={() => void share(files)}>
-      <Share color={colors.textPrimary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
-      <Text style={[styles.name, { color: colors.textPrimary }]}>{label}</Text>
-    </MessageContentOpenButton> : null}
+    </Text> : (files.length > DELIVERY_VISIBLE_LIMIT || batch) && progress === null ? (
+      <View style={[styles.footer, { borderColor: colors.border }]}>
+        {files.length > DELIVERY_VISIBLE_LIMIT && (
+          <MessageContentOpenButton accessibilityLabel={toggleLabel} onPress={() => setExpanded(value => !value)} style={styles.action}>
+            <Text style={[styles.actionLabel, { color: colors.textSecondary }]}>{toggleLabel}</Text>
+            <Toggle size={iconSize.sm} color={colors.textSecondary} strokeWidth={iconStroke.regular} />
+          </MessageContentOpenButton>
+        )}
+        {batch && <MessageContentOpenButton accessibilityLabel={label} style={styles.action} onPress={() => void share(files)}>
+          <Share color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />
+          <Text style={[styles.actionLabel, { color: colors.textSecondary }]}>{label}</Text>
+        </MessageContentOpenButton>}
+      </View>
+    ) : null}
   </View>;
 }
 
 const styles = StyleSheet.create({
-  group: { alignSelf: 'stretch', maxWidth: 440, borderWidth: StyleSheet.hairlineWidth, borderRadius: radius.container, paddingHorizontal: spacing.md },
+  group: { alignSelf: 'stretch', maxWidth: 440, borderWidth: StyleSheet.hairlineWidth, borderRadius: radius.container, paddingLeft: spacing.md, paddingRight: spacing.xs },
   row: { flexDirection: 'row', alignItems: 'center' },
-  file: { flex: 1, flexDirection: 'row', alignItems: 'center', minHeight: 48, paddingVertical: spacing.xs, gap: spacing.sm },
-  thumbnail: { width: THUMBNAIL_SIZE, height: THUMBNAIL_SIZE, alignItems: 'center', justifyContent: 'center' },
+  separator: { position: 'absolute', top: 0, left: THUMBNAIL_SIZE + spacing.md, right: spacing.sm, height: StyleSheet.hairlineWidth },
+  file: { flex: 1, flexDirection: 'row', alignItems: 'center', minHeight: 60, paddingVertical: spacing.sm, gap: spacing.md },
+  thumbnail: { overflow: 'hidden', borderRadius: radius.control, width: THUMBNAIL_SIZE, height: THUMBNAIL_SIZE, alignItems: 'center', justifyContent: 'center' },
   caption: { flex: 1 },
-  name: { fontSize: typeScale.body, fontWeight: fontWeight.medium, lineHeight: lineHeight.body },
+  name: { fontSize: typeScale.bodySmall, fontWeight: fontWeight.medium, lineHeight: lineHeight.bodySmall },
   detail: { fontSize: typeScale.caption, lineHeight: lineHeight.caption, fontVariant: ['tabular-nums'] },
   status: { paddingVertical: spacing.sm, textAlign: 'center' },
   share: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
-  action: { flexDirection: 'row', minHeight: 44, alignItems: 'center', justifyContent: 'center', gap: spacing.xs },
+  footer: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-evenly', borderTopWidth: StyleSheet.hairlineWidth, marginRight: spacing.sm },
+  actionLabel: { flexShrink: 1, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.medium, textAlign: 'center' },
+  action: { paddingHorizontal: spacing.sm, maxWidth: '100%', flexDirection: 'row', minHeight: 44, alignItems: 'center', justifyContent: 'center', gap: spacing.xs },
 });

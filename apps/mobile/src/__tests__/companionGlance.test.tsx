@@ -226,6 +226,34 @@ it('opens attributed tasks on their own host, with existing unread and true PR t
   expect(onOpenTask).toHaveBeenCalledWith('remote', 'other-pc');
 });
 
+it('announces partner task statuses and shows the view-does-not-complete hint only on active tasks', async () => {
+  const host = document.createElement('div');
+  await act(async () => root.unmount()); root = createRoot(host);
+  h.queried = [
+    { id: 'err', title: 'Failed task', status: 'active', updatedAt: '2026-10-28T12:00:00Z', taskTeammate: { id: 'cindy-default' } },
+    { id: 'unread', title: 'Unread task', status: 'active', updatedAt: '2026-10-28T11:00:00Z', taskTeammate: { id: 'cindy-default' } },
+    { id: 'idle', title: 'Idle task', status: 'active', updatedAt: '2026-10-28T10:00:00Z', taskTeammate: { id: 'cindy-default' } },
+    { id: 'archived', title: 'Archived task', status: 'archived', updatedAt: '2026-10-27T10:00:00Z', taskTeammate: { id: 'cindy-default' } },
+  ];
+  h.activity.set('err', { phase: 'error', attention: true });
+  h.activity.set('unread', { phase: 'completed', attention: true });
+  await act(async () => root.render(<CompanionGlanceSheet visible onClose={() => {}} name="Cindy" avatar={undefined} botId="cindy-default"
+    deviceId="pc" deviceName="PC" sessionId="chat" online cloudHome={false} onOpenTask={() => {}}
+    onOpenCindy={() => {}} onSwitchHome={() => {}} />));
+  await expandSections(host, 'active', 'archived');
+  const activeSection = host.querySelector('[data-testid="companion.glance.section.active"]')!;
+  const archivedSection = host.querySelector('[data-testid="companion.glance.section.archived"]')!;
+  expect(activeSection.textContent).toContain('devices.glance.activeTasksHint');
+  expect(archivedSection.textContent).not.toContain('devices.glance.activeTasksHint');
+  const labels = [...activeSection.querySelectorAll<HTMLButtonElement>('[data-testid="companion.glance.task"]')]
+    .map(button => button.getAttribute('aria-label'));
+  expect(labels).toEqual([
+    'Failed task, devices.companions.status.failed',
+    'Unread task, devices.glance.unread',
+    'Idle task, devices.glance.canContinue',
+  ]);
+});
+
 it('mixes PRs and files by time and expands all outputs together', async () => {
   const host = document.createElement('div');
   await act(async () => root.unmount()); root = createRoot(host);

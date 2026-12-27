@@ -81,6 +81,7 @@ vi.mock('./index', () => ({
   remoteSubscribe: vi.fn(),
   remoteUnsubscribe: vi.fn(),
   disconnectAllControllers: vi.fn(),
+  disconnectOneController: vi.fn(),
   broadcast: vi.fn(),
   applyControllerPresenceListSnapshot: vi.fn(),
   captureControllerDisplayNameRequestEpoch: () => 0,
@@ -130,6 +131,7 @@ vi.mock('../device-link/index', () => ({
   remoteSubscribe: vi.fn(),
   remoteUnsubscribe: vi.fn(),
   disconnectAllControllers: vi.fn(),
+  disconnectOneController: vi.fn(),
   broadcast: vi.fn(),
   applyControllerPresenceListSnapshot: vi.fn(),
   applyControllerDisplayNameListSnapshot: vi.fn(),
@@ -183,6 +185,7 @@ import {
   handleInvoke,
   handleSubscribe,
   handleUnsubscribe,
+  handleDisconnectOne,
   handleRevoke,
   handleRestore,
   retryUnsubscribeAfterWindowGone,
@@ -237,6 +240,7 @@ function makeDeps(overrides?: Partial<DeviceLinkIpcDeps>): DeviceLinkIpcDeps {
     subscribe: vi.fn().mockResolvedValue({ ok: true, result: { ok: true } }),
     unsubscribe: vi.fn().mockResolvedValue({ ok: true, result: { ok: true } }),
     disconnectAll: vi.fn(),
+    disconnectOne: vi.fn(),
     revoke: vi.fn(),
     restore: vi.fn(),
     setDeviceControlEnabled: vi.fn(async () => []),
@@ -2183,6 +2187,14 @@ describe('device-link revoke / restore handlers', () => {
     await expect(handleRestore(deps, 42)).rejects.toThrowError(/\[INVALID_PARAMS\]/);
     expect(deps.revoke).not.toHaveBeenCalled();
     expect(deps.restore).not.toHaveBeenCalled();
+  });
+
+  it('disconnectOne 只把指定设备交给断开端口，空 id 直接拒绝', () => {
+    const deps = makeDeps();
+    expect(handleDisconnectOne(deps, ' dev-x ')).toEqual({ ok: true });
+    expect(deps.disconnectOne).toHaveBeenCalledExactlyOnceWith('dev-x');
+    expect(() => handleDisconnectOne(deps, '')).toThrowError(/\[INVALID_PARAMS\]/);
+    expect(deps.disconnectAll).not.toHaveBeenCalled();
   });
 });
 

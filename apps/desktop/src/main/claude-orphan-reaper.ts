@@ -30,6 +30,20 @@ const XDT_CLAUDE_PATH_MARKERS = [
   'apps/claude-code-bin/',
 ] as const;
 
+let runtimeClaudeEngineRootMarkers: string[] = [];
+
+export function registerClaudeEngineRootMarkers(engineRootPath: string): void {
+  runtimeClaudeEngineRootMarkers = [];
+  const slashBase = engineRootPath.trim().replace(/\\/g, '/').toLowerCase().replace(/\/+$/, '');
+  if (!engineRootPath.trim()) return;
+  for (const [base, sep] of [[slashBase, '/'], [slashBase.replace(/\//g, '\\'), '\\']] as const) {
+    runtimeClaudeEngineRootMarkers.push(
+      `${base}${sep}claude-code${sep}`,
+      `${base}${sep}agent-runtime${sep}claude-code${sep}`,
+    );
+  }
+}
+
 const POSIX_CLAUDE_CMD_RE = /(^|[\s/"'])claude(\.exe)?($|[\s"'])/;
 const POSIX_CLAUDE_CODE_CMD_RE = /(^|[\s/"'])claude-code($|[\s"'])/;
 const POSIX_PS_ROW_RE = /^(\d+)\s+(\d+)\s+(.+)$/;
@@ -438,7 +452,8 @@ async function scanClaudeProcessesAsync(): Promise<ScanResult> {
 
 function hasXdtClaudeMarker(cmdLine: string): boolean {
   const haystack = cmdLine.toLowerCase();
-  return XDT_CLAUDE_PATH_MARKERS.some((marker) => haystack.includes(marker));
+  return XDT_CLAUDE_PATH_MARKERS.some((marker) => haystack.includes(marker))
+    || runtimeClaudeEngineRootMarkers.some((marker) => haystack.includes(marker));
 }
 
 function isParentAlive(ppid: number): boolean {
@@ -525,13 +540,19 @@ function classifyPowerShellPinnedKillError(
   ) {
     return { status: 'timeout', via: 'powershell', reason: describeSafeWin32Error(err) };
   }
-  if (execErr?.status === WINDOWS_PINNED_KILL_IDENTITY_MISMATCH_EXIT_CODE) {
+  const exitCode =
+    typeof execErr?.status === 'number'
+      ? execErr.status
+      : typeof execErr?.code === 'number'
+        ? execErr.code
+        : null;
+  if (exitCode === WINDOWS_PINNED_KILL_IDENTITY_MISMATCH_EXIT_CODE) {
     return { status: 'identity-mismatch', via: 'powershell' };
   }
-  if (execErr?.status === WINDOWS_PINNED_KILL_NOT_FOUND_EXIT_CODE) {
+  if (exitCode === WINDOWS_PINNED_KILL_NOT_FOUND_EXIT_CODE) {
     return { status: 'not-found', via: 'powershell' };
   }
-  if (execErr?.status === WINDOWS_PINNED_KILL_TIMEOUT_EXIT_CODE) {
+  if (exitCode === WINDOWS_PINNED_KILL_TIMEOUT_EXIT_CODE) {
     return { status: 'timeout', via: 'powershell', reason: 'taskkill-wait-timeout' };
   }
   return { status: 'failed', via: 'powershell', reason: describeSafeWin32Error(err) };

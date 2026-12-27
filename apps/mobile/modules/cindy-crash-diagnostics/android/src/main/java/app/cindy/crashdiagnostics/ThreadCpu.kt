@@ -23,7 +23,7 @@ internal object ThreadCpu {
     2 to listOf("mqt_v_native", "mqt_native"),
     4 to listOf("RenderThread", "hwui"),
     5 to listOf("HeapTaskDaemon", "FinalizerDaemon", "FinalizerWatchd", "ReferenceQueueD", "hades", "HermesGC"),
-    6 to listOf("OkHttp", "Okio", "okhttp"),
+    6 to listOf("OkHttp", "Okio", "okhttp", "cindy-agent-net", "agent-net-"),
     7 to listOf("Chrome_", "CrBrowserMain", "CrGpuMain", "CrRendererMain", "ThreadPoolForeg", "ThreadPoolServi", "ThreadPoolSingl", "VizCompositor", "GpuMemory"),
     8 to listOf("AudioTrack", "AudioRecord", "AudioDevice", "AAudio", "MediaCodec", "CodecLooper", "ExoPlayer", "Oboe", "WebRtc"),
     9 to listOf("binder:", "HwBinder:"),

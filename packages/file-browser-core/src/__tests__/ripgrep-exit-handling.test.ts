@@ -305,6 +305,23 @@ describe('RipgrepSearcher fatal exit handling', () => {
     expect(globs.flatMap(expandBraceGlob)).toEqual(['*.alpha', '*.bravo', '*.charlie', '*.delta']);
   });
 
+  it('keeps matches whose line contains Unicode line separators', async () => {
+    const lineText = 'needle\u2028middle\u2029tail';
+    spawnHandler = () => createFakeChild(0, [
+      JSON.stringify({ type: 'match', data: { path: { text: 'a.txt' }, lines: { text: lineText }, line_number: 1, submatches: [] } }),
+    ]);
+    const RipgrepSearcher = await importSearcher();
+    const searcher = new RipgrepSearcher({ rgPath: '/fake/rg', logger: makeLogger() });
+    const events: SearchEvent[] = [];
+    searcher.on('event', (event: SearchEvent) => events.push(event));
+    const id = searcher.start({ query: 'needle', workdir: '/tmp/work', caseSensitive: true, maxMatches: 100 });
+    await waitForSearch(searcher, id);
+    expect(events).toEqual([
+      expect.objectContaining({ type: 'match', lineText }),
+      expect.objectContaining({ type: 'end', totalMatches: 1 }),
+    ]);
+  });
+
   it('finishes a failed spawn before notifying listeners and ignores its close during a retry', async () => {
     const child = createSigtermIgnoringChild();
     spawnHandler = () => child;
