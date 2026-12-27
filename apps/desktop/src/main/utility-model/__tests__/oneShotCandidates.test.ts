@@ -186,6 +186,7 @@ import { __testing as health, dismissAuxiliaryModelNotice, setAuxiliaryModelHeal
 import { resetUtilityReasoningMemory } from '../utilityReasoningPlan.js';
 import { AUTO_AUXILIARY_MODEL_CHAIN } from '../../../shared/auxiliaryModelChain.js';
 import { setAuxiliaryChainOutcomeListener } from '../auxiliaryChainOutcomeSink.js';
+import { createAuxiliaryModelHealthTracker } from '../auxiliaryModelHealth.js';
 import { trustedHttpError } from '../auxiliaryUpstreamError.js';
 
 const getProfiles = vi.mocked(getUtilityModelChainProfiles);
@@ -5402,7 +5403,7 @@ describe('utility one-shot candidates', () => {
     });
 
     const AUTO_CHAT_MODELS = ['deepseek/deepseek-v4-flash', 'tencent/hy3', 'qwen/qwen3.8-flash'];
-    it.each(['bot', 'desktop'])('continues automatic prompt prediction after invalid output for %s', async source => {
+    function predictionCore(source: string) {
       predictionRow = {
         source, agentKind: 'codex', status: 'active', workingDir: source === 'bot' ? null : 'C:\\work',
         updatedAt: 200, lastTurnEndedAt: 200,
@@ -5412,23 +5413,58 @@ describe('utility one-shot candidates', () => {
         id, nativeApi: 'openai-completions',
       }))) as never);
       readKey.mockReturnValue('xd-key');
-      fetchMock.mockResolvedValueOnce(chatOk('第一步\n第二步') as never)
-        .mockResolvedValueOnce(chatOk('“展开讲讲第一步”') as never);
       const maker = makerMock(false);
       const ports = { ownerScope: () => ownerState.key, stopped: () => false };
-      const core = createPromptRecommendationCore({
+      return createPromptRecommendationCore({
         ...ports, drain: async () => {},
         generate: params => generatePromptPredictionCore(params, {
           ...ports, locale: () => 'zh-CN', models: () => [], current: () => true,
           request: (prompt, options) => requestUtilityText(maker, prompt, options),
         }),
       });
+    }
+
+    it.each(['bot', 'desktop'])('continues automatic prompt prediction after invalid output for %s', async source => {
+      const core = predictionCore(source);
+      fetchMock.mockResolvedValueOnce(chatOk('第一步\n第二步') as never)
+        .mockResolvedValueOnce(chatOk('“展开讲讲第一步”') as never);
       const request = { sessionId: source, agentKind: 'codex', turnGen: 1, completionRevision: 200 };
       await expect(core.predict(request)).resolves.toEqual({ prompt: '展开讲讲第一步' });
       await expect(core.predict({ ...request, cacheOnly: true })).resolves.toEqual({ prompt: '展开讲讲第一步' });
       expect(fetchMock).toHaveBeenCalledTimes(2);
       expect([bodyOf(0).model, bodyOf(1).model]).toEqual(AUTO_CHAT_MODELS.slice(0, 2));
       expect(getAuxiliaryModelHealthSnapshot()).toEqual([]);
+    });
+
+    it.each([
+      { source: 'custom', count: 1 },
+      { source: 'auto', count: 3 },
+      { source: 'custom', count: 2 },
+    ] as const)('keeps auxiliary health after rejected predictions with $count $source candidates', async ({ source, count }) => {
+      const core = predictionCore('desktop');
+      chainState.source = source;
+      if (source === 'custom') chainState.refs = chainState.refs.slice(0, count);
+      const tracker = createAuxiliaryModelHealthTracker({
+        evaluate: () => [], notify: vi.fn(), now: Date.now, ownerKey: () => ownerState.key,
+      });
+      const report = vi.fn(tracker.reportChainOutcome);
+      setAuxiliaryChainOutcomeListener(report);
+      try {
+        fetchMock.mockResolvedValue(chatOk('第一步\n第二步') as never);
+        for (const completionRevision of [200, 300, 400]) {
+          predictionRow = { ...predictionRow, updatedAt: completionRevision, lastTurnEndedAt: completionRevision };
+          if (count === 2) fetchMock.mockResolvedValueOnce(rejected(429) as never);
+          await expect(core.predict({
+            sessionId: 'desktop', agentKind: 'codex', turnGen: completionRevision / 100, completionRevision,
+          })).resolves.toEqual({ prompt: null });
+        }
+        expect(fetchMock).toHaveBeenCalledTimes(3 * count);
+        expect(getAuxiliaryModelHealthSnapshot('desktop')).toEqual([]);
+        expect(tracker.get()).toEqual({ status: 'ok' });
+        expect(report.mock.calls).toEqual([['success'], ['success'], ['success']]);
+      } finally {
+        setAuxiliaryChainOutcomeListener(null);
+      }
     });
 
     it.each(AUTO_CHAT_MODELS.flatMap((id) => [
