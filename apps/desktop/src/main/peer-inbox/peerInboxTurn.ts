@@ -13,7 +13,8 @@ const log = createLogger('peer-inbox-turn');
 export type PeerInboxTurnOutcome =
   | { kind: 'reply'; text: string }
   | { kind: 'no_reply' }
-  | { kind: 'failed' };
+  | { kind: 'failed' }
+  | { kind: 'withdrawn' };
 
 type OutcomeSink = (messageId: string, sessionId: string, outcome: PeerInboxTurnOutcome, clientId?: string) => void;
 
@@ -24,9 +25,9 @@ const peerTurns = new WeakMap<Session, (generation: number) => {
 } | undefined>();
 
 export function discardPeerInboxQueuedInput(
-  sessionId: string, peerInbox: NonNullable<AgentInputQueuedMessage['peerInbox']>, clientId: string,
+  sessionId: string, peerInbox: NonNullable<AgentInputQueuedMessage['peerInbox']>, clientId: string, withdrawn = false,
 ): void {
-  outcomeSink?.(peerInbox.messageId, sessionId, { kind: 'failed' }, peerInbox.claimClientId ?? clientId);
+  outcomeSink?.(peerInbox.messageId, sessionId, { kind: withdrawn ? 'withdrawn' : 'failed' }, peerInbox.claimClientId ?? clientId);
 }
 
 export function matchesPeerInboxClaim(item: AgentInputQueuedMessage, messageId: string, clientId?: string): boolean {

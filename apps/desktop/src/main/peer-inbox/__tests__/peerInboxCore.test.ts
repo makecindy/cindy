@@ -186,6 +186,114 @@ describe('Cindy message inbox', () => {
     expect(h.rows[0]).toMatchObject({ state: 'handled', outcome: 'no_reply' });
   });
 
+  it('skips a withdrawn request on a scheduled tick before refresh and accepts a new request once', async () => {
+    const h = harness({
+      local: { lastScheduleAt: 1_700_000_000_000 - 59 * 60_000 },
+      preferences: { scheduleMinutes: 60, people: { [LIN]: { arrival: 'ask' }, [KAI]: { arrival: 'scheduled' } } },
+    });
+    const scheduled = h.add(KAI, 'scheduled');
+    h.inbox.start();
+    await h.inbox.sync();
+    h.advance(59_000);
+    const manual = h.add(LIN, 'manual');
+    await h.inbox.act({ kind: 'handle', messageId: manual.id });
+    h.advance(900);
+    await h.inbox.settle(manual.id, { kind: 'withdrawn' }, h.deliveries[0].clientId);
+    expect(h.posted('/release')).toHaveLength(1);
+    expect(manual.requestedAt).toBeNull();
+
+    // The minute tick fires 100 ms after release, before the 250 ms refresh.
+    h.advance(100);
+    h.tick(60_000);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(h.deliveries.map(item => item.messageId)).toEqual([manual.id, scheduled.id]);
+    expect(h.local().withdrawn).toEqual([manual.id]);
+
+    await h.inbox.act({ kind: 'handle', messageId: manual.id });
+    await h.inbox.sync();
+    expect(h.deliveries.map(item => item.messageId)).toEqual([manual.id, scheduled.id, manual.id]);
+    expect(manual.attempts).toBe(2);
+    expect(h.local().withdrawn).toEqual([]);
+  });
+
+  it('keeps a bounded list of withdrawn messages and drops the oldest first', async () => {
+    const earlier = Array.from({ length: 500 }, (_, index) => id(1000 + index));
+    const h = harness({ preferences: now, local: { withdrawn: earlier } });
+    const message = h.add(LIN, 'ping');
+    await h.inbox.sync();
+    await h.inbox.settle(message.id, { kind: 'withdrawn' }, h.local().claims[message.id]?.clientId);
+    expect(h.local().withdrawn).toEqual([...earlier.slice(1), message.id]);
+    expect(normalizePeerInboxLocalState({ withdrawn: [id(1), 'nope', 7, ...earlier] }).withdrawn).toEqual(earlier);
+    expect(normalizePeerInboxLocalState({ withdrawn: { [id(1)]: true } }).withdrawn).toEqual([]);
+  });
+
+  it('ignores a withdrawal that belongs to an older claim', async () => {
+    const h = harness({ preferences: now });
+    const message = h.add(LIN, 'ping');
+    await h.inbox.sync();
+    await h.inbox.settle(message.id, { kind: 'withdrawn' }, `peer-inbox:${message.id}:0`);
+    expect(h.local().withdrawn).toEqual([]);
+    expect(h.posted('/release')).toEqual([]);
+  });
+
+  it('skips a withdrawal without charging it again or letting later messages pass a capped sender', async () => {
+    const h = harness({ preferences: { arrival: 'now', hourlyCap: 2 } });
+    const first = h.add(LIN, 'withdraw me');
+    await h.inbox.sync();
+    await h.inbox.settle(first.id, { kind: 'withdrawn' }, h.deliveries[0].clientId);
+    h.advance(1_000);
+    h.add(LIN, 'next');
+    h.add(LIN, 'later');
+    h.add(KAI, 'other sender');
+    await h.inbox.sync();
+    expect(h.deliveries.map(item => item.text)).toEqual(['withdraw me', 'next', 'other sender']);
+    expect(h.local().autoRuns[LIN]).toHaveLength(2);
+    expect(h.inbox.snapshot().capped).toEqual([LIN]);
+
+    h.advance(3_599_001);
+    await h.inbox.sync();
+    expect(h.deliveries.map(item => item.text)).toEqual(['withdraw me', 'next', 'other sender', 'later']);
+    expect(h.local().autoRuns[LIN]).toHaveLength(2);
+    expect(h.inbox.snapshot().capped).toEqual([]);
+  });
+
+  it('defers a late withdrawal until this computer handles the claim again', async () => {
+    const h = harness({ preferences: now });
+    const message = h.add(LIN, 'withdraw after switching computers');
+    await h.inbox.sync();
+    h.settings.deviceId = 'office';
+    await h.inbox.sync();
+    await h.inbox.settle(message.id, { kind: 'withdrawn' }, h.deliveries[0].clientId);
+    h.tick(60_000);
+    await h.inbox.sync();
+    expect(h.posted('/release')).toEqual([]);
+    expect(h.posted('/claim')).toHaveLength(1);
+    expect(h.inbox.snapshot().processing).toEqual([]);
+
+    h.settings.deviceId = 'studio';
+    await h.inbox.sync();
+    await h.inbox.sync();
+    expect(h.posted('/release')).toHaveLength(1);
+    expect(h.local().claims).toEqual({});
+    expect(h.local().withdrawn).toEqual([message.id]);
+    expect(h.deliveries).toHaveLength(1);
+  });
+
+  it('does not spend the schedule on a withdrawn message', async () => {
+    const h = harness({ preferences: { people: { [LIN]: { arrival: 'scheduled' } }, scheduleMinutes: 60 } });
+    const message = h.add(LIN, 'ping');
+    await h.inbox.sync();
+    const firstRun = h.local().lastScheduleAt;
+    await h.inbox.settle(message.id, { kind: 'withdrawn' }, h.local().claims[message.id]?.clientId);
+    h.advance(60 * 60_000);
+    await h.inbox.sync();
+    expect(h.deliveries).toHaveLength(1);
+    expect(h.local().lastScheduleAt).toBe(firstRun);
+    h.add(LIN, 'pong');
+    await h.inbox.sync();
+    expect(h.deliveries.map(item => item.text)).toEqual(['ping', 'pong']);
+  });
+
   it('opens a task per message when the user chose that', async () => {
     const h = harness({ preferences: { ...now, receiveMode: 'message' } });
     h.add(LIN, 'one');

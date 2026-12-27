@@ -35,7 +35,7 @@ function message(messageId: string, seq: string, text = messageId): PeerInboxMes
 }
 
 function createProbe(initial: Page, followups: Page[], options: { failFollowupOnce?: boolean; maxFollowupRequests?: number } = {}) {
-  let local: PeerInboxLocalState = { threads: {}, sessions: {}, outbound: {}, autoRuns: {}, claims: {}, lastScheduleAt: null };
+  let local: PeerInboxLocalState = { threads: {}, sessions: {}, outbound: {}, autoRuns: {}, claims: {}, withdrawn: [], lastScheduleAt: null };
   let followupIndex = 0;
   let failedFollowup = false;
   let followupRequests = 0;

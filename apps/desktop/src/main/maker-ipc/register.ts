@@ -27335,7 +27335,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     onDiscardedQueuedMessage: (sessionId, item, opts) => {
       if (item.peerInbox && !opts?.mergedInto && !opts?.admissionFailed) {
-        discardPeerInboxQueuedInput(sessionId, item.peerInbox, item.clientId);
+        discardPeerInboxQueuedInput(sessionId, item.peerInbox, item.clientId, opts?.withdrawn);
       }
       void settleTaskActionInput(item).catch(() => undefined);
       notePluginTaskLifecycle(service => service.discard(sessionId, item, 'cancelled'));
