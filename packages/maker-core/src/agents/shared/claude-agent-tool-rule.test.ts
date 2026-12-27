@@ -99,8 +99,14 @@ describe('parseClaudeAgentToolRule', () => {
     }
   });
 
-  it('keeps the readable entries next to an unreadable one', () => {
-    expect(ruleOf(agent('tools:', '  - Read', '  - 5', 'disallowedTools:', '  - Write', '  - 5')))
+  it.each([
+    [[' Read, 5'], [' Write, 5']],
+    [[' [Read, 5]'], [' [Write, 5]']],
+    [['', '  - Read', '  - 5'], ['', '  - Write', '  - 5']],
+    [['', '  - Read, 5'], ['', '  - Write, 5']],
+    [[' Read, Bash(git'], [' Write, Bash(git']],
+  ])('keeps the readable entries next to an unreadable one in %j', ([tools, ...toolItems], [denied, ...deniedItems]) => {
+    expect(ruleOf(agent(`tools:${tools}`, ...toolItems, `disallowedTools:${denied}`, ...deniedItems)))
       .toEqual({ tools: ['Read'], disallowedTools: ['Write'], unreadable: ['tools', 'disallowedTools'] });
   });
 

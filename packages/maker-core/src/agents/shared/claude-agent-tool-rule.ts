@@ -61,7 +61,12 @@ function readFields(header: string): HeaderFields | null {
   }
 }
 
-function splitToolEntries(text: string, nestedScopes: boolean): string[] | null {
+interface ToolEntries {
+  entries: string[];
+  readable: boolean;
+}
+
+function splitToolEntries(text: string, nestedScopes: boolean): ToolEntries {
   const entries: string[] = [];
   let entry = '';
   let depth = 0;
@@ -75,22 +80,23 @@ function splitToolEntries(text: string, nestedScopes: boolean): string[] | null 
     if (char === '(') depth = nestedScopes ? depth + 1 : 1;
     else if (char === ')' && depth > 0) depth -= 1;
   }
-  return depth === 0 ? [...entries, entry].filter(Boolean) : null;
+  const written = [...entries, entry].filter(Boolean);
+  const valid = written.filter((candidate) => TOOL_ENTRY.test(candidate));
+  return { entries: valid, readable: depth === 0 && valid.length === written.length };
 }
 
-function readToolEntries(value: unknown): string[] | null {
-  if (value === null) return [];
-  if (typeof value !== 'string') return null;
-  for (const nestedScopes of [false, true]) {
-    const entries = splitToolEntries(value, nestedScopes);
-    if (entries?.every((entry) => TOOL_ENTRY.test(entry))) return entries;
-  }
-  return null;
+function readToolEntries(value: unknown): ToolEntries {
+  if (value === null) return { entries: [], readable: true };
+  if (typeof value !== 'string') return { entries: [], readable: false };
+  const flat = splitToolEntries(value, false);
+  if (flat.readable) return flat;
+  const nested = splitToolEntries(value, true);
+  return nested.readable ? nested : flat;
 }
 
-function readToolField(value: unknown): { entries: string[]; readable: boolean } {
+function readToolField(value: unknown): ToolEntries {
   const items = (Array.isArray(value) ? value : [value]).map(readToolEntries);
-  return { entries: items.flatMap((entries) => entries ?? []), readable: !items.includes(null) };
+  return { entries: items.flatMap((item) => item.entries), readable: items.every((item) => item.readable) };
 }
 
 export function parseClaudeAgentToolRule(markdown: string): { name: string; rule: DeviceHostedAgentToolRule } | null {
