@@ -718,6 +718,7 @@ import {
   buildQueueRowPresentation,
   confirmedQueueClientIds,
   createQueueEditTextState,
+  queueEditMessageFileIds,
   queuedMessageHasEncodedQuotes,
   queuedMessageReplyQuote,
   resolveQueueEditTextSubmission,
@@ -1175,6 +1176,7 @@ interface QueueEditingState {
   stashedDraft: string;
   stashedDocument: ComposerDocument;
   stashedAttachments: RemoteSerializedAttachment[];
+  messageFileIds: ReadonlySet<string>;
   textState: QueueEditTextState;
 }
 
@@ -1899,7 +1901,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     setComposerPreviewAttachmentId(null);
     setAttachmentError(null);
     composerAnnotationsRef.current?.forgetAllAttachments();
+    const messageFileIds = editing
+      ? queueEditMessageFileIds(editing, remoteSessionStore.getInputProjection(sessionId))
+      : null;
     for (const attachment of attachmentsById.values()) {
+      if (messageFileIds?.has(attachment.id)) continue;
       discardMobileUploadedAttachment(attachment, { getToken: () => auth.getAccessToken() });
     }
   };
@@ -8681,6 +8687,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               const projectionEpochAtRequestStart =
                 remoteSessionStore.captureInputProjectionAuthorityEpoch(sessionId);
               const projection = await maker.input.updateContent(sessionId, editingQueueItem.clientId, updated);
+              editingQueueItem.messageFileIds = queueEditMessageFileIds(editingQueueItem, projection);
               rememberSentAttachmentPreviews(editingQueueItem.clientId, sendAttachments,
                 (attachment) => attachmentPreviews[attachment.id]);
               applyProjectionIfCurrent(projection, projectionEpochAtRequestStart);
@@ -9725,14 +9732,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     attachmentsAtExit: readonly RemoteSerializedAttachment[],
   ) => {
     const stashedIds = new Set(editing.stashedAttachments.map((item) => item.id));
-    const entryFileIds = new Set(
-      (remoteSessionStore.getInputProjection(sessionId).pendingQueue
-        .find((item) => item.clientId === editing.clientId)?.files ?? [])
-        .map((item) => item.id),
-    );
+    const messageFileIds = queueEditMessageFileIds(editing, remoteSessionStore.getInputProjection(sessionId));
     const discardedIds = new Set<string>();
     for (const attachment of attachmentsAtExit) {
-      if (stashedIds.has(attachment.id) || entryFileIds.has(attachment.id)) continue;
+      if (stashedIds.has(attachment.id) || messageFileIds.has(attachment.id)) continue;
       discardMobileUploadedAttachment(attachment, { getToken: () => auth.getAccessToken() });
       discardedIds.add(attachment.id);
     }
@@ -10019,12 +10022,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       discardQueueEditTransientAttachments(previous);
     }
     const textState = createQueueEditTextState(item);
+    const messageFileIds = new Set((item.files ?? []).map((file) => file.id));
     const next: QueueEditingState = previous
       ? {
           clientId: item.clientId,
           stashedDraft: previous.stashedDraft,
           stashedDocument: previous.stashedDocument,
           stashedAttachments: previous.stashedAttachments,
+          messageFileIds,
           textState,
         }
       : {
@@ -10032,6 +10037,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           stashedDraft: draftRef.current,
           stashedDocument: composerDocumentRef.current,
           stashedAttachments: [...attachmentsRef.current],
+          messageFileIds,
           textState,
         };
     queueEditingRef.current = next;
