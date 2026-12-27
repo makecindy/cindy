@@ -1989,6 +1989,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (outboxSessionAliveRef.current !== sessionId) return;
     const projection = remoteSessionStore.getInputProjection(sessionId);
     const completed = settleEnqueueResult([], queued, accepted, {
+      queueHoldPerMessage: projection.queueHoldPerMessage,
       previous: [...before.pendingQueue, queued],
       current: projection.pendingQueue,
       previousSteeringClientIds: new Set(before.steeringQueueClientIds),
@@ -5586,6 +5587,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     });
     const vanished = computeVanishedQueueItems({
       previous,
+      queueHoldPerMessage: inputProjection.queueHoldPerMessage,
       current: inputProjection.pendingQueue,
       previousSteeringClientIds: previousSteering,
       currentSteeringClientIds: currentSteering,
@@ -5604,6 +5606,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return [...kept, ...added];
     });
   }, [
+    inputProjection.queueHoldPerMessage,
     inputProjection.pendingQueue,
     inputProjection.steeringQueueClientIds,
     inputsThatDidNotDispatch,
@@ -5629,6 +5632,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const derivedSettlingItems = useMemo(
     () => computeVanishedQueueItems({
       previous: settlingBaseline.queue,
+      queueHoldPerMessage: inputProjection.queueHoldPerMessage,
       current: inputProjection.pendingQueue,
       previousSteeringClientIds: settlingBaseline.steeringClientIds,
       currentSteeringClientIds: new Set(inputProjection.steeringQueueClientIds),
@@ -5636,6 +5640,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       locallyRemovedClientIds: inputsThatDidNotDispatch,
     }),
     [
+      inputProjection.queueHoldPerMessage,
       inputProjection.pendingQueue,
       inputProjection.steeringQueueClientIds,
       inputsThatDidNotDispatch,
@@ -10498,7 +10503,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     setControlBusy(true);
     if (!outboxConnectionDispatchBlocked) setError(null);
     let rollbackPatch: Partial<RemoteSession> | null = null;
-    let releaseModelWrite: (() => void) | undefined;
+    let releaseModelWrite: (() => boolean) | undefined;
     let writeGuard: { isLatest(): boolean; markSettled(): void } | undefined;
     let needsPostSettleReseed = false;
     if (optimisticPatch && deviceId && currentSession) {
@@ -10567,7 +10572,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       setError(formatRemoteError(err));
       return false;
     } finally {
-      releaseModelWrite?.();
+      if (releaseModelWrite?.()) {
+        needsPostSettleReseed = true;
+      }
       if (writeGuard && deviceId) {
         writeGuard.markSettled();
         remoteSessionStore.noteLocalSessionMutation(deviceId);
@@ -10680,7 +10687,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       }
       writeGuard.markSettled();
       remoteSessionStore.noteLocalSessionMutation(deviceId);
-      releasePending();
+      if (releasePending()) {
+        needsPostSettleReseed = true;
+      }
       if (needsPostSettleReseed) {
         requestPostSettleModelSync(deviceId, sessionId);
       }
@@ -11360,7 +11369,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         }
         writeGuard.markSettled();
         remoteSessionStore.noteLocalSessionMutation(deviceId);
-        releasePending();
+        if (releasePending()) {
+          needsPostSettleReseed = true;
+        }
         if (needsPostSettleReseed) {
           requestPostSettleModelSync(deviceId, sessionId);
         }
@@ -11618,7 +11629,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       }
       writeGuard.markSettled();
       remoteSessionStore.noteLocalSessionMutation(deviceId);
-      releasePending();
+      if (releasePending()) {
+        needsPostSettleReseed = true;
+      }
       if (needsPostSettleReseed) {
         requestPostSettleModelSync(deviceId, sessionId);
       }

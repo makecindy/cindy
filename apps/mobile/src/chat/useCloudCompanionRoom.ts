@@ -33,6 +33,7 @@ export function useCloudCompanionRoom(actorId: string, name: string, enabled: bo
     return saved ? { ...initial(), ...saved, status: 'ready' } : initial(); });
   const latest = useRef(state); latest.current = state;
   const generation = useRef(0);
+  const invalidation = useRef(0);
   const olderPending = useRef(false);
   const valid = () => api.current() && active.current === identity;
   const activeRoomId = state.identity === identity ? state.roomId : null;
@@ -43,14 +44,18 @@ export function useCloudCompanionRoom(actorId: string, name: string, enabled: bo
   useEffect(() => subscribeCloudConversationInvalidation(id => {
     if (id !== actorId || !valid()) return;
     generation.current++;
+    invalidation.current++;
     setState({ ...initial(), status: 'error' });
   }), [api, actorId, identity]);
   useEffect(() => {
     if (!enabled || !api.enabled) return;
     let cancelled = false;
     const before = latest.current;
+    const version = invalidation.current;
     void readCloudConversation(actorId).then(saved => {
-      if (!cancelled && saved && valid() && latest.current === before) setState({ ...initial(), ...saved, status: 'ready' });
+      if (cancelled || !saved || !valid() || invalidation.current !== version) return;
+      setState(old => old === before || (old.identity === identity && old.status === 'error')
+        ? { ...initial(), ...saved, status: 'ready' } : old);
     });
     return () => { cancelled = true; };
   }, [api, actorId, enabled, identity]);

@@ -26521,6 +26521,8 @@
       "firstMessageSent": "Le premier message a été envoyé à Lead.",
       "recheckTeam": "Vérifiez les réglages de l’équipe avant l’envoi sur le nouvel ordinateur.",
       "recheckMember": "Vérifiez les réglages de ce membre pour le nouvel ordinateur.",
+      "recheckLeadProject": "Le projet a changé. Vérifiez les réglages worktree de l’équipe avant l’envoi.",
+      "recheckLeadProjectMember": "Le projet du Lead a changé. Vérifiez les réglages worktree de ce membre.",
       "teamCount_one": "Équipe · {{count}} membre",
       "teamCount_many": "Équipe · {{count}} membres",
       "teamCount_other": "Équipe · {{count}} membres"
