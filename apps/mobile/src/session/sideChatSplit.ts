@@ -15,12 +15,19 @@ export function sideChatSplit(
   return { parentId, bounds, mainWidth, chatWidth: width - mainWidth };
 }
 
-export function visibleParentMessages(rows: readonly RemoteMessage[], parentId: string, clearedAt?: string | null, createdAt?: string) {
+export function visibleParentMessages(rows: readonly RemoteMessage[], parentId: string, clearedAt?: string | null, start = Number.NaN) {
   const cutoff = Date.parse(clearedAt ?? '');
-  const start = Date.parse(createdAt ?? '');
   return rows.filter(row => row.sessionId === parentId
     && (!Number.isFinite(cutoff) || Date.parse(row.createdAt) > cutoff)
     && (!Number.isFinite(start) || Date.parse(row.createdAt) >= start));
+}
+
+export function sideChatTurnRunning(
+  row: Pick<RemoteSession, 'activeTurnStartedAt' | 'lastTurnEndedAt'> | null,
+  phase: string | undefined, running: boolean,
+) {
+  if (phase) return phase === 'running';
+  return running || (row?.activeTurnStartedAt ?? 0) > (row?.lastTurnEndedAt ?? 0);
 }
 
 export interface SideChatPanelPreferences {

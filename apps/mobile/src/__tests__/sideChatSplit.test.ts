@@ -37,9 +37,9 @@ describe('iPhone side chat split', () => {
 
   it('keeps the history boundary when the inactive pane displays a child', () => {
     const row = (time: number) => ({ sessionId: chat.id, createdAt: new Date(time).toISOString() } as RemoteMessage);
-    expect(visibleParentMessages([row(1), row(2), row(3)], chat.id, null, new Date(2).toISOString()))
+    expect(visibleParentMessages([row(1), row(2), row(3)], chat.id, null, 2))
       .toEqual([row(2), row(3)]);
-    expect(visibleParentMessages([row(1), row(2), row(3)], chat.id, new Date(2).toISOString(), new Date(1).toISOString()))
+    expect(visibleParentMessages([row(1), row(2), row(3)], chat.id, new Date(2).toISOString(), 1))
       .toEqual([row(3)]);
   });
 

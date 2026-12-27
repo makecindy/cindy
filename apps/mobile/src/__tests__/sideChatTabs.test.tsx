@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   onSelect: vi.fn(), onCreate: vi.fn(), onClose: vi.fn(), update: vi.fn(),
 }));
 vi.mock('react-native', () => ({
+  Platform: { OS: 'ios', isPad: false },
   View: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   ScrollView: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   Pressable: ({ children, onPress, onLongPress, testID, accessibilityLabel, disabled }: {
@@ -60,17 +61,17 @@ async function manage(key: string) {
   mocks.showMenu.mockResolvedValueOnce({ kind: 'action', key });
   await act(async () => { button('session.split.tab.a').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true })); });
 }
-function render(mainActive = true, expanded = false) {
+function render(mainActive = true, expanded = false, enabled = true, rows = tabs) {
   const panel: SideChatPanel = {
-    mainActive, expanded, prefs: {}, selected: tabs[0], tabs, scope: {} as SideChatPanel['scope'],
+    mainActive, expanded, prefs: {}, selected: rows[0], tabs: rows, scope: {} as SideChatPanel['scope'],
     split: { mainWidth: 440, chatWidth: 320, parentId: 'main', bounds: { min: 280, max: 440 } },
     offset: mainActive || expanded ? 0 : 440, activeWidth: expanded ? 760 : mainActive ? 440 : 320,
     update: mocks.update, remember: vi.fn(),
   };
   act(() => root.render(<>
-    <SideChatTabs panel={panel} session={mainActive ? parent : tabs[0].row} deviceId="phone"
-      onSelect={mocks.onSelect} onCreate={mocks.onCreate} onClose={mocks.onClose} canCreate online />
-    <SideChatComposerRow panel={panel} onSelect={mocks.onSelect}><input defaultValue="draft" /></SideChatComposerRow>
+    {enabled ? <SideChatTabs panel={panel} session={mainActive ? parent : rows[0].row} deviceId="phone"
+      onSelect={mocks.onSelect} onCreate={mocks.onCreate} onClose={mocks.onClose} canCreate online /> : null}
+    <SideChatComposerRow panel={enabled ? panel : null} onSelect={mocks.onSelect}><input defaultValue="draft" /></SideChatComposerRow>
   </>));
 }
 beforeEach(() => {
@@ -84,8 +85,34 @@ beforeEach(() => {
 });
 afterEach(() => {
   act(() => root.unmount());
+  host.remove();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+it('keeps the focused input and selection across rotation and late tab discovery', () => {
+  document.body.appendChild(host);
+  render(true, false, false);
+  const input = host.querySelector('input')!;
+  input.value = 'unfinished draft';
+  input.focus();
+  input.setSelectionRange(2, 7);
+  for (const enabled of [true, false, true]) {
+    render(true, false, enabled);
+    expect(host.querySelector('input')).toBe(input);
+    expect(document.activeElement).toBe(input);
+    expect([input.selectionStart, input.selectionEnd]).toEqual([2, 7]);
+    expect(input.value).toBe('unfinished draft');
+    expect(!!button('session.split.switch')).toBe(enabled);
+  }
+});
+
+it('only shows a running indicator for an unfinished turn without a live status', () => {
+  const row = { ...tabs[0].row, id: 'c', activeTurnStartedAt: 10 };
+  render(true, false, true, [{ ...tabs[0], row: { ...row, lastTurnEndedAt: 12 } }]);
+  expect(button('session.split.tab.c').getAttribute('aria-label')).not.toContain('running');
+  render(true, false, true, [{ ...tabs[0], row: { ...row, lastTurnEndedAt: 8 } }]);
+  expect(button('session.split.tab.c').getAttribute('aria-label')).toContain('running');
 });
 
 it('keeps one composer, labels the target and uses only the arrow for switching', () => {

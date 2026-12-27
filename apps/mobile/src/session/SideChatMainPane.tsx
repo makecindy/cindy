@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { Text } from '@/components/AppText';
+import { mobileDebugLog } from '@/debug/mobileDebugLog';
+import { classifySyncErrorCode, type SyncErrorCode } from '@/debug/syncErrorCode';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { PaneViewportProvider } from '@/platform/AdaptiveWindowContext';
 import { GestureDetector } from '@/platform/gestureHandler';
@@ -9,9 +11,10 @@ import { useTheme } from '@/theme';
 import { MessageRenderer } from './MessageRenderer';
 import { buildMobileMessageRenderItems } from './messageRenderModel';
 import { listMessagesWithPayloadRetry } from './messagePaging';
-import { useSessionMessages, useSessionRunning } from './remoteSessionStore';
+import { mobileSessionHistoryBoundary } from './mobileHistoryRender';
+import { remoteSessionStore, useSessionMessages } from './remoteSessionStore';
 import { PANE_DIVIDER_BAND, useSessionPaneDivider } from './SessionPaneDivider';
-import { visibleParentMessages, type sideChatSplit } from './sideChatSplit';
+import { sideChatTurnRunning, visibleParentMessages, type sideChatSplit } from './sideChatSplit';
 import type { RemoteMessage, RemoteSession } from './types';
 
 export function SideChatMainPane({ split, parent, child, deviceId, maker, active, online, left, top, bottom, height, onResize, onReturnToMain }: {
@@ -37,9 +40,13 @@ export function SideChatMainPane({ split, parent, child, deviceId, maker, active
   const width = child ? split.chatWidth : mainWidth;
   const x = child ? left + mainWidth : left;
   const cached = useSessionMessages(sessionId, deviceId);
-  const running = useSessionRunning(sessionId) || !!preview?.activeTurnStartedAt;
+  const running = useSyncExternalStore(remoteSessionStore.subscribe, () => sideChatTurnRunning(
+    preview, remoteSessionStore.getSessionLiveActivity(sessionId, deviceId)?.phase,
+    remoteSessionStore.isSessionRunning(sessionId, deviceId),
+  ));
   const [page, setPage] = useState<RemoteMessage[] | null>(null);
   const [failed, setFailed] = useState(false);
+  const lastFailure = useRef<SyncErrorCode | null>(null);
   useEffect(() => {
     if (!active || !online || preview?.pendingLocalCreation) return;
     let disposed = false;
@@ -56,9 +63,18 @@ export function SideChatMainPane({ split, parent, child, deviceId, maker, active
         if (result.reducedByPayloadTooLarge) limits = limits.filter(limit => limit <= result.limit);
         delay = interval;
         setPage(result.messages);
+        if (lastFailure.current) {
+          mobileDebugLog('info', 'device-link', 'side chat preview recovered');
+          lastFailure.current = null;
+        }
         setFailed(false);
-      } catch {
+      } catch (error) {
         if (disposed) return;
+        const code = classifySyncErrorCode(error);
+        if (lastFailure.current !== code) {
+          mobileDebugLog('warn', 'device-link', 'side chat preview failed', { code });
+          lastFailure.current = code;
+        }
         delay = Math.min(60000, delay * 2);
         setFailed(true);
       }
@@ -71,10 +87,11 @@ export function SideChatMainPane({ split, parent, child, deviceId, maker, active
     };
   }, [active, online, maker, sessionId, running, preview?.pendingLocalCreation]);
   const rows = page ?? cached;
+  const boundary = mobileSessionHistoryBoundary(preview);
   const items = useMemo(() => buildMobileMessageRenderItems(
-    visibleParentMessages(rows, sessionId, preview?.clearedAt, child?.createdAt),
+    visibleParentMessages(rows, sessionId, preview?.clearedAt, boundary),
     { sessionId, sessionSource: preview?.source, isSessionStreaming: running },
-  ), [rows, sessionId, preview?.clearedAt, child?.createdAt, preview?.source, running]);
+  ), [rows, sessionId, preview?.clearedAt, boundary, preview?.source, running]);
   const viewport = useMemo(() => ({ x, y: top, width, height: Math.max(0, height - top - bottom) }),
     [x, top, width, height, bottom]);
   const divider = useSessionPaneDivider({

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, View, type ScrollViewInstance } from 'react-native';
+import { ActivityIndicator, Alert, Platform, Pressable, ScrollView, StyleSheet, View, type ScrollViewInstance } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { ArrowLeftRight, CircleAlert, Minimize2, Pin, Plus } from 'lucide-react-native';
 import { Text } from '@/components/AppText';
@@ -8,7 +8,7 @@ import { showActionMenu } from '@/platform/chrome';
 import { fontWeight, iconSize, spacing, typeScale, useTheme } from '@/theme';
 import { remoteSessionStore } from './remoteSessionStore';
 import { isSideChatsCacheScopeCurrent } from './sideChatsCache';
-import { sideChatTabState, type SideChatTab } from './sideChatSplit';
+import { sideChatTabState, sideChatTurnRunning, type SideChatTab } from './sideChatSplit';
 import { RenameSessionModal } from './RenameSessionModal';
 import type { SideChatPanel } from './useSideChatPanel';
 import type { RemoteSession } from './types';
@@ -33,7 +33,7 @@ function TabButton({ label, active, selected, pinned, deviceId, row, sessionId, 
   const state = useSyncExternalStore(remoteSessionStore.subscribe, () => {
     const activity = remoteSessionStore.getSessionLiveActivity(sessionId, deviceId);
     const waiting = remoteSessionStore.getPendingInteractions(sessionId, deviceId).length > 0;
-    const running = remoteSessionStore.isSessionRunning(sessionId, deviceId) || (!activity && !!row?.activeTurnStartedAt);
+    const running = sideChatTurnRunning(row, activity?.phase, remoteSessionStore.isSessionRunning(sessionId, deviceId));
     return sideChatTabState(waiting ? 'needs-interaction' : activity?.phase, running, !!activity?.attention, active);
   });
   const status = state === 'idle' ? '' : state === 'unread' ? t('devices.companions.unread')
@@ -173,18 +173,19 @@ export function SideChatComposerRow({ panel, children, onSelect }: {
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
-  if (!panel) return <>{children}</>;
-  const label = panel.mainActive ? t('session.sideChat.mainTask') : panel.selected.label;
-  const next = panel.mainActive ? panel.selected.label : t('session.sideChat.mainTask');
-  return <View style={styles.composer}>
-    <Text testID="session.split.target" numberOfLines={1}
-      style={[styles.badge, { color: colors.textPrimary, backgroundColor: colors.surfaceChip }]}>{label}</Text>
-    <View style={styles.fill}>{children}</View>
-    <Pressable accessibilityRole="button" style={styles.icon} testID="session.split.switch"
-      accessibilityLabel={t('session.sideChat.switchTarget', { target: next })}
+  if (Platform.OS !== 'ios' || Platform.isPad) return <>{children}</>;
+  const mainLabel = t('session.sideChat.mainTask');
+  return <View collapsable={false} style={panel ? styles.composer : undefined}>
+    {panel ? <Text testID="session.split.target" numberOfLines={1}
+      style={[styles.badge, { color: colors.textPrimary, backgroundColor: colors.surfaceChip }]}>
+      {panel.mainActive ? mainLabel : panel.selected.label}
+    </Text> : null}
+    <View collapsable={false} style={panel ? styles.fill : undefined}>{children}</View>
+    {panel ? <Pressable accessibilityRole="button" style={styles.icon} testID="session.split.switch"
+      accessibilityLabel={t('session.sideChat.switchTarget', { target: panel.mainActive ? panel.selected.label : mainLabel })}
       onPress={() => onSelect(panel.mainActive ? panel.selected.row : null)}>
       <ArrowLeftRight size={iconSize.lg} color={colors.textPrimary} />
-    </Pressable>
+    </Pressable> : null}
   </View>;
 }
 
