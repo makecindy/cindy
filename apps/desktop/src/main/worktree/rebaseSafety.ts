@@ -46,7 +46,12 @@ export async function isSafeAutomaticRebase(
       'ls-files', '--others', '--ignored', '--exclude-standard', '-z', '--',
       ...existing.map(file => `:(literal,icase)${file}`),
     );
-    return ignored.length === 0;
+    if (ignored.length > 0) return false;
+    const untracked = await git(
+      '-c', 'core.ignorecase=false', 'ls-files', '--others', '-z', '--',
+      ...existing.map(file => `:(literal)${file}`),
+    );
+    return untracked.length === 0;
   } catch {
     return false;
   }
