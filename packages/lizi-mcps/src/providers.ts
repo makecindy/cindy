@@ -15,6 +15,7 @@ import type {
 } from './types.js';
 import type { HostToolRuntime } from './host-tool-runtime.js';
 import { createFeishuBotMcpServer, createFeishuCardOnlyMcpServer } from './cindy_feishuBotMcpServer.js';
+import type { ManagedFeishuCardHost } from './cindy_feishuManagedCards.js';
 import { createWechatMcpServer } from './cindy_wechatMcpServer.js';
 import { createSlackMcpGatewayServer } from './cindy_slackMcpServer.js';
 import { createSchedulerHostTools, createSchedulerMcpServer } from './cindy_schedulerMcpServer.js';
@@ -31,6 +32,7 @@ import { createAndroidMcpServer } from './android/index.js';
 import { getLiziMcpSessionContext, resolveLiziMcpSessionContext, runWithLiziMcpSessionContext } from './session-context.js';
 
 export interface CreateLiziMcpProvidersOptions {
+  managedFeishuCards?: ManagedFeishuCardHost;
   enabled?: readonly LiziMcpId[];
   android?: AndroidMcpDeps;
   browser?: BrowserMcpDeps;
@@ -167,7 +169,13 @@ export function createLiziMcpProviders(
         type: 'sdk',
         name: 'cindy_feishu_bot',
         instance: createFeishuBotMcpServer({
+          managedCards: opts.managedFeishuCards ? {
+            send: (card, requestId) => opts.managedFeishuCards!.send(card, requestId, resolveLiziMcpSessionContext(ctx)),
+            update: (messageId, card) => opts.managedFeishuCards!.update(messageId, card, resolveLiziMcpSessionContext(ctx)),
+          } : undefined,
           ...(opts.feishuBot!.interactiveCard ? { interactiveCard: input => opts.feishuBot!.interactiveCard!(input, resolveLiziMcpSessionContext(ctx)) } : {}),
+          // 每个 host dep 都带上当前 tool-call 的 session:宿主据此选出这一轮真正要
+          // 出站的 bot(个人设置页那份,或触发本轮的伙伴自有连接)。
           getChatId: async () => {
             const current = resolveLiziMcpSessionContext(ctx);
             return readFeishuChatId(current) ?? await opts.feishuBot!.getOwnerOpenId(current) ?? null;
