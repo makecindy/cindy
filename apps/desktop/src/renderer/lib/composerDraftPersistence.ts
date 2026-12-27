@@ -374,7 +374,12 @@ export function updateMissingHostDraft(
     const staged = raw && parseStored(raw);
     if (!store || !staged) return undefined;
     if (text === undefined) {
-      const stagedTime = byGestureAt ? (staged.gestureAt ?? staged.updatedAt) : staged.updatedAt;
+      const stagedTime = byGestureAt
+        ? (staged.gestureAt ??
+            (staged.pendingClear && staged.updatedAt <= staged.pendingClear.clearedAt
+              ? (staged.pendingClear.gestureAt ?? staged.pendingClear.clearedAt)
+              : staged.updatedAt))
+        : staged.updatedAt;
       if (staged.missingHostHandler && (through === undefined || stagedTime <= through)) store.removeItem(storageKey);
       return undefined;
     }

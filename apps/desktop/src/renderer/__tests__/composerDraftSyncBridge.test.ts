@@ -21,6 +21,7 @@ import {
 } from '@/lib/composerDraftSyncBridge';
 import {
   COMPOSER_DRAFT_MAX_BYTES,
+  captureRemoteSnapshotVersion,
   readMissingHostDrafts,
   removePersistedComposerDraft,
   writePersistedLocalComposerDraftReplay,
@@ -15403,6 +15404,144 @@ describe('composerDraftSyncBridge', () => {
         expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe(expectedText);
         window2.resetForTest();
         window1.resetForTest();
+      } finally {
+        nowSpy.mockRestore();
+      }
+    },
+  );
+
+  it.each([
+    'pushclear-after-rollback',
+    'nested-gesture-only-replay',
+    'control-newer-clear',
+  ] as const)(
+    'arbitrates clear-only marked replay by pendingClear gesture time on restart: %s',
+    async (mode) => {
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      setDataOwnerGeneration(ownerId, 1);
+      const targetDeviceId = 'remote-host-1';
+      const sessionKey = `clear-replay-gesture-arbitration-${mode}`;
+      const key = ownerPrefix + sessionKey;
+      const futureSnapshotAt = Date.now() + 120_000;
+      const clearGestureAt = futureSnapshotAt - 110_000;
+      const replacementTextAt = mode === 'control-newer-clear'
+        ? clearGestureAt - 5_000
+        : clearGestureAt + 5_000;
+      const originalDoc = plainTextToComposerDocument('stale future snapshot');
+      const newerOfflineDoc = plainTextToComposerDocument('newer offline window text');
+
+      const initialSnapshot = {
+        v: 1 as const,
+        deviceId: targetDeviceId,
+        sessionKey,
+        text: originalDoc,
+        updatedAt: futureSnapshotAt,
+        revision: 4,
+        dirtyText: true,
+      };
+      expect(writePersistedRemoteComposerDraft(key, initialSnapshot)).toBe(true);
+
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(clearGestureAt);
+      try {
+        if (mode === 'nested-gesture-only-replay') {
+          expect(writePersistedLocalComposerDraftReplay(ownerPrefix, key, {
+            v: 1,
+            text: { type: 'doc', content: [] },
+            updatedAt: futureSnapshotAt + 1,
+            supersededSnapshot: captureRemoteSnapshotVersion(initialSnapshot),
+            missingHostHandler: true,
+            pendingClear: {
+              reason: 'manual',
+              clearedAt: futureSnapshotAt + 1,
+              gestureAt: clearGestureAt,
+            },
+          })).toBe(true);
+        } else {
+          localList.mockRejectedValueOnce(new Error("No handler registered for 'composer-draft:list'"));
+          const window1 = createBridge({
+            isKnownLocalSession: () => true,
+            resolveRemoteSessionDeviceId: () => null,
+          });
+          await window1.hydrateOwner(ownerId, ownerPrefix);
+          localMutate.mockRejectedValueOnce(new Error("No handler registered for 'composer-draft:mutate'"));
+          await window1.pushClear(sessionKey, 'manual');
+          window1.resetForTest();
+        }
+
+        expect(writePersistedRemoteComposerDraft(key, {
+          v: 1,
+          deviceId: targetDeviceId,
+          sessionKey,
+          text: newerOfflineDoc,
+          updatedAt: replacementTextAt,
+          revision: 4,
+          dirtyText: true,
+        })).toBe(true);
+
+        const hostState: { draft: ComposerDraftRecord | null } = {
+          draft: {
+            sessionKey,
+            text: 'host baseline',
+            richDoc: plainTextToComposerDocument('host baseline'),
+            richDocText: 'host baseline',
+            attachments: [],
+            revision: 4,
+            updatedAt: replacementTextAt - 10_000,
+          },
+        };
+        const mutations: ComposerDraftMutation[] = [];
+        remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+          if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+            return { sessionKey, draft: hostState.draft, revision: hostState.draft?.revision ?? 4 };
+          }
+          const mutation = args[0] as ComposerDraftMutation;
+          mutations.push(mutation);
+          if (mutation.op === 'setText') {
+            const nextRev = (hostState.draft?.revision ?? 4) + 1;
+            hostState.draft = {
+              sessionKey,
+              text: mutation.text,
+              richDoc: mutation.richDoc ?? undefined,
+              richDocText: mutation.text,
+              attachments: [],
+              revision: nextRev,
+              updatedAt: mutation.updatedAt ?? replacementTextAt,
+            };
+            return { applied: true, draft: hostState.draft, revision: nextRev };
+          }
+          if (mutation.op === 'clear') {
+            const nextRev = (hostState.draft?.revision ?? 4) + 1;
+            hostState.draft = null;
+            return { applied: true, draft: null, revision: nextRev, clearedAt: mutation.updatedAt ?? clearGestureAt };
+          }
+          return { applied: true, draft: hostState.draft, revision: hostState.draft?.revision ?? 4 };
+        });
+
+        localList.mockResolvedValueOnce({ drafts: [] });
+        const restarted = createBridge({
+          isKnownLocalSession: () => false,
+          resolveRemoteSessionDeviceId: (sid) => (sid === sessionKey ? targetDeviceId : null),
+        });
+        await restarted.hydrateOwner(ownerId, ownerPrefix);
+        await restarted.syncRemoteDraft(targetDeviceId, sessionKey);
+
+        if (mode === 'control-newer-clear') {
+          await vi.waitFor(() => {
+            expect(mutations.some((m) => m.op === 'clear')).toBe(true);
+          });
+          expect(mutations.some((m) => m.op === 'setText')).toBe(false);
+          expect(hostState.draft).toBeNull();
+          expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('');
+        } else {
+          await vi.waitFor(() => {
+            expect(mutations.some((m) => m.op === 'setText')).toBe(true);
+          });
+          expect(mutations.some((m) => m.op === 'clear')).toBe(false);
+          expect(hostState.draft?.text).toBe('newer offline window text');
+          expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('newer offline window text');
+          expect(readMissingHostDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey)).toEqual([]);
+        }
+        restarted.resetForTest();
       } finally {
         nowSpy.mockRestore();
       }

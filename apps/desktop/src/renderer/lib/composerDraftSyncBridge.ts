@@ -735,13 +735,40 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     return (clearEpochByKey.get(key) ?? 0) === expectedEpoch;
   }
 
-  function effectiveDraftTime(draft: { updatedAt: number; gestureAt?: number }): number {
-    return draft.gestureAt ?? draft.updatedAt;
+  function effectiveDraftTime(draft: {
+    updatedAt: number;
+    gestureAt?: number;
+    text?: JSONContent | null;
+    dirtyText?: boolean;
+    pendingClear?: { clearedAt: number; gestureAt?: number };
+  }): number {
+    if (draft.gestureAt !== undefined) return draft.gestureAt;
+    if (
+      draft.pendingClear &&
+      draft.updatedAt <= draft.pendingClear.clearedAt &&
+      !draft.dirtyText &&
+      (!draft.text || composerDocumentToPlainText(draft.text).trim().length === 0)
+    ) {
+      return draft.pendingClear.gestureAt ?? draft.pendingClear.clearedAt;
+    }
+    return draft.updatedAt;
   }
 
   function isDraftNewer(
-    candidate: { updatedAt: number; gestureAt?: number },
-    baseline: { updatedAt: number; gestureAt?: number },
+    candidate: {
+      updatedAt: number;
+      gestureAt?: number;
+      text?: JSONContent | null;
+      dirtyText?: boolean;
+      pendingClear?: { clearedAt: number; gestureAt?: number };
+    },
+    baseline: {
+      updatedAt: number;
+      gestureAt?: number;
+      text?: JSONContent | null;
+      dirtyText?: boolean;
+      pendingClear?: { clearedAt: number; gestureAt?: number };
+    },
   ): boolean {
     if (candidate.updatedAt !== baseline.updatedAt) {
       return candidate.updatedAt > baseline.updatedAt;
@@ -2701,10 +2728,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       if (
         remoteClear &&
         snapshot.revision <= remoteClear.revision &&
-        (snapshot.gestureAt ?? snapshot.updatedAt) <= remoteClear.clearedAt &&
+        effectiveDraftTime(snapshot) <= remoteClear.clearedAt &&
         (!snapshot.pendingClear || (snapshot.pendingClear.gestureAt ?? snapshot.pendingClear.clearedAt) <= remoteClear.clearedAt)
       ) {
-        if (legacyDraft && (legacyDraft.gestureAt ?? legacyDraft.updatedAt) <= remoteClear.clearedAt) {
+        if (legacyDraft && effectiveDraftTime(legacyDraft) <= remoteClear.clearedAt) {
           legacy.delete(localKey);
           replayCandidates.delete(localKey);
           pendingReplaySessions.delete(localKey);
@@ -2845,7 +2872,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           knownRemoteDeviceByKey.set(key, remoteDeviceId);
           const revKey = hostRevisionKey(key, remoteDeviceId);
           const remoteClear = consumedHostClearByRevKey.get(revKey);
-          if (remoteClear && (item.gestureAt ?? item.updatedAt) <= remoteClear.clearedAt) {
+          if (remoteClear && effectiveDraftTime(item) <= remoteClear.clearedAt) {
             restoredHostFallbacks.delete(key);
             retireHostPersistence(key, localKey, Math.max(remoteClear.clearedAt, item.updatedAt));
             continue;
@@ -2854,7 +2881,12 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           if (item.pendingClear) {
             const pendingClearAt = item.pendingClear.clearedAt;
             const pendingClearEffectiveAt = item.pendingClear.gestureAt ?? pendingClearAt;
-            const hasNewerText = item.updatedAt > pendingClearAt;
+            const hasNewerText = isDraftNewer(item, {
+              updatedAt: pendingClearAt,
+              ...(item.pendingClear.gestureAt !== undefined
+                ? { gestureAt: item.pendingClear.gestureAt }
+                : {}),
+            });
             if (!remoteClear || pendingClearEffectiveAt > remoteClear.clearedAt) {
               if (isRemoteDeviceUnsupported(remoteDeviceId)) {
                 pendingRemoteClearsByKey.delete(key);
@@ -2922,7 +2954,13 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             resolvedPending?.text !== undefined &&
             resolvedPending.textUpdatedAt !== undefined &&
             item.updatedAt === resolvedPending.textUpdatedAt &&
-            (!item.pendingClear || item.updatedAt > item.pendingClear.clearedAt) &&
+            (!item.pendingClear ||
+              isDraftNewer(item, {
+                updatedAt: item.pendingClear.clearedAt,
+                ...(item.pendingClear.gestureAt !== undefined
+                  ? { gestureAt: item.pendingClear.gestureAt }
+                  : {}),
+              })) &&
             composerDocumentToPlainText(item.text).trim().length > 0,
           );
           if (hasInMemoryReplayText) {
@@ -5020,6 +5058,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         v: 1,
         text: emptyDoc,
         updatedAt: pendingClearAt,
+        ...(pendingClearAt !== clearedAt ? { gestureAt: clearedAt } : {}),
         ...(supersededSnapshot ? { supersededSnapshot } : {}),
         missingHostHandler: true,
         pendingClear,
@@ -5050,6 +5089,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             sessionId: localKey,
             text: emptyDoc,
             updatedAt: pendingClearAt,
+            ...(pendingClearAt !== clearedAt ? { gestureAt: clearedAt } : {}),
             ...(supersededSnapshot ? { supersededSnapshot } : {}),
             pendingClear,
           };
