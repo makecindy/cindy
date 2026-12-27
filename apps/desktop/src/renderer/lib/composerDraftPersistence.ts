@@ -21,6 +21,7 @@ export interface PersistedLocalComposerDraftPendingClear {
 }
 
 export interface PersistedSupersededRemoteSnapshot {
+  fingerprint: string;
   deviceId: string;
   revision: number;
   updatedAt: number;
@@ -88,6 +89,8 @@ function parseStoredSupersededSnapshot(
   if (!rawSnapshot || typeof rawSnapshot !== 'object') return undefined;
   const candidate = rawSnapshot as Partial<PersistedSupersededRemoteSnapshot>;
   if (
+    typeof candidate.fingerprint !== 'string' ||
+    !candidate.fingerprint ||
     typeof candidate.deviceId !== 'string' ||
     !candidate.deviceId ||
     typeof candidate.revision !== 'number' ||
@@ -99,6 +102,7 @@ function parseStoredSupersededSnapshot(
     return undefined;
   }
   return {
+    fingerprint: candidate.fingerprint,
     deviceId: candidate.deviceId,
     revision: Math.floor(candidate.revision),
     updatedAt: candidate.updatedAt,
@@ -426,6 +430,40 @@ export interface PersistedRemoteComposerDraftSnapshot {
   pendingRemovedAttachmentIds?: string[];
 }
 
+export function captureRemoteSnapshotVersion(
+  snapshot: PersistedRemoteComposerDraftSnapshot,
+): PersistedSupersededRemoteSnapshot {
+  const clear = snapshot.pendingClear;
+  const value = JSON.stringify([
+    snapshot.sessionKey, snapshot.updatedAt, snapshot.gestureAt, snapshot.dirtyText === true,
+    snapshot.text, clear?.reason, clear?.baseRevision, clear?.clearedAt, clear?.gestureAt,
+    snapshot.pendingRemovedAttachmentIds ?? [],
+  ]);
+  let first = 0x811c9dc5;
+  let second = 5381;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    first = Math.imul(first ^ code, 16777619);
+    second = Math.imul(second, 33) ^ code;
+  }
+  return {
+    deviceId: snapshot.deviceId,
+    revision: snapshot.revision,
+    updatedAt: Math.max(snapshot.updatedAt, clear?.clearedAt ?? 0),
+    fingerprint: `${value.length}:${first >>> 0}:${second >>> 0}`,
+  };
+}
+
+export function matchesRemoteSnapshotVersion(
+  snapshot: PersistedRemoteComposerDraftSnapshot,
+  version: PersistedSupersededRemoteSnapshot,
+): boolean {
+  return snapshot.deviceId === version.deviceId &&
+    snapshot.revision === version.revision &&
+    Math.max(snapshot.updatedAt, snapshot.pendingClear?.clearedAt ?? 0) === version.updatedAt &&
+    captureRemoteSnapshotVersion(snapshot).fingerprint === version.fingerprint;
+}
+
 export interface PersistedRemoteComposerDraftEntry {
   localKey: string;
   snapshot: PersistedRemoteComposerDraftSnapshot;
@@ -517,7 +555,7 @@ export function writePersistedRemoteComposerDraft(
   ownerScopedKey: string,
   snapshot: PersistedRemoteComposerDraftSnapshot,
   preserveExistingOnFailure = false,
-  guard?: { revision: number; localUpdatedAt: number } | { replaceThrough: number },
+  guard?: { revision: number; localUpdatedAt: number } | { replaceSnapshot: PersistedSupersededRemoteSnapshot },
 ): boolean {
   const store = storage();
   if (!store) return false;
@@ -532,9 +570,9 @@ export function writePersistedRemoteComposerDraft(
       previousRaw = store.getItem(key);
       const current = previousRaw ? parseStoredRemoteSnapshot(previousRaw) : null;
       const sameTarget = current?.deviceId === snapshot.deviceId && current.sessionKey === snapshot.sessionKey;
-      if (guard && 'replaceThrough' in guard && (
+      if (guard && 'replaceSnapshot' in guard && (
         !sameTarget || current.revision !== snapshot.revision ||
-        current.updatedAt > guard.replaceThrough || (current.pendingClear?.clearedAt ?? 0) > guard.replaceThrough
+        !matchesRemoteSnapshotVersion(current, guard.replaceSnapshot)
       )) return false;
       if (sameTarget) {
         if (confirmation) {

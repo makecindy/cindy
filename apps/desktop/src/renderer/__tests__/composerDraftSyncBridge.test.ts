@@ -15081,6 +15081,73 @@ describe('composerDraftSyncBridge', () => {
     },
   );
 
+  it.each(['rolled-back', 'same-time', 'quota', 'unchanged'] as const)(
+    'only supersedes the captured deferred snapshot on restart: %s',
+    async (mode) => {
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      setDataOwnerGeneration(ownerId, 1);
+      const deviceId = 'remote-host-1';
+      const sessionKey = `deferred-replacement-${mode}`;
+      const key = ownerPrefix + sessionKey;
+      const now = Date.now();
+      const original = {
+        v: 1 as const,
+        deviceId,
+        sessionKey,
+        revision: 5,
+        updatedAt: now + 60_000,
+        dirtyText: true,
+        text: plainTextToComposerDocument('before rollback'),
+      };
+      expect(writePersistedRemoteComposerDraft(key, original)).toBe(true);
+      const bridge = createBridge({ isKnownLocalSession: (sid) => sid === sessionKey });
+      await bridge.hydrateOwner(ownerId, ownerPrefix);
+      const local = plainTextToComposerDocument('local replay');
+      activeText.set(sessionKey, local);
+      const replacement = plainTextToComposerDocument('later offline edit');
+      const saveReplacement = () => writePersistedRemoteComposerDraft(key, {
+        ...original,
+        text: replacement,
+        updatedAt: mode === 'same-time' ? original.updatedAt : now + 5_000,
+      });
+      if (mode === 'quota') {
+        const originalSetItem = Storage.prototype.setItem;
+        const quota = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, storageKey, value) {
+          if (storageKey === 'cindy.localComposerDraftReplay.v1:' + key) {
+            saveReplacement();
+            throw new DOMException('quota', 'QuotaExceededError');
+          }
+          originalSetItem.call(this, storageKey, value);
+        });
+        try {
+          bridge.stageLocalTextEdit(sessionKey, local);
+        } finally {
+          quota.mockRestore();
+        }
+        expect(readMissingHostDrafts(ownerPrefix)).toEqual([]);
+      } else {
+        bridge.stageLocalTextEdit(sessionKey, local);
+        expect(readMissingHostDrafts(ownerPrefix)).toMatchObject([{ text: local }]);
+        if (mode !== 'unchanged') expect(saveReplacement()).toBe(true);
+      }
+      bridge.resetForTest();
+      activeText.clear();
+
+      remoteInvoke.mockRejectedValue(new Error('peer offline'));
+      const restarted = createBridge({
+        isKnownLocalSession: () => false,
+        resolveRemoteSessionDeviceId: (sid) => sid === sessionKey ? deviceId : null,
+      });
+      await restarted.hydrateOwner(ownerId, ownerPrefix);
+      const expected = mode === 'unchanged' ? local : replacement;
+      expect(activeText.get(sessionKey)).toEqual(expected);
+      expect(readPersistedRemoteComposerDrafts(ownerPrefix)).toMatchObject([
+        { localKey: sessionKey, snapshot: { text: expected, dirtyText: true } },
+      ]);
+      restarted.resetForTest();
+    },
+  );
+
   it.each([
     ['snapshot-text-newer-than-gesture', 'text', true],
     ['snapshot-pending-clear-newer-than-gesture', 'pending-clear', true],
