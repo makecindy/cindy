@@ -25,6 +25,7 @@ import { createHostCompanionLocal } from '../agent/companion-local.js';
 import { createHostMemoryManager } from '../agent/memory.js';
 import { createHostWriteAdmission } from '../agent/profile-hold.js';
 import { createHostScheduler } from '../agent/scheduler.js';
+import { createHostCompanionRecovery } from '../assembly/companion-imports.js';
 import { companionPackagesFamily } from '../assembly/companion-packages.js';
 import { companionProfileFamily } from '../assembly/companion-profile.js';
 import { createHostReplyScopes } from '../assembly/manifest.js';
@@ -34,6 +35,7 @@ import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { resumeHostCompanions } from './companion-packages.js';
+import type { CompanionProfileIpcPorts } from './companion-profile.js';
 
 const ownerId = 'companion-packages-owner';
 const packageId = 'engineer-bot';
@@ -584,9 +586,91 @@ test('an import whose chat bot already moved finishes after a restart without ch
   assert.deepEqual(host.schedule(), ['active']);
 });
 
+for (const moment of ['while its chat bot is moving', 'before its automation is set up'] as const) {
+  test(`an import this computer could not finish ${moment} completes when tried again`, { timeout: 60_000 }, async t => {
+    const host = await importFixture(t, true);
+    const chat = chatConnections();
+    host.state.chat = chat.open;
+    let interrupted = false;
+    const interrupt = () => { if (!interrupted) { interrupted = true; host.hold(true); } };
+    const { readEffectiveBotModelChain } = host.profile;
+    if (moment === 'while its chat bot is moving') chat.onAdd = interrupt;
+    else host.profile.readEffectiveBotModelChain = async () => {
+      if (chat.connected.length) interrupt();
+      return readEffectiveBotModelChain();
+    };
+    const { run, selection: { requestId } } = await host.start();
+    await run().catch(() => undefined);
+    await until(async () => interrupted, 'the interruption');
+    assert.deepEqual([host.sourceRunning(), host.schedule()], [true, []]);
+    const file = path.join(host.ownerRoot, 'companion-imports', `${requestId}.json`);
+    const receipt = JSON.parse(fs.readFileSync(file, 'utf8')) as { result: CompanionImportResult };
+    assert.equal(receipt.result.status, 'running');
+    receipt.result.status = 'needs-attention';
+    receipt.result.checks.push({ entryId: 'import', status: 'needs-attention', message: 'INVALID_REQUEST' });
+    fs.writeFileSync(file, JSON.stringify(receipt));
+    host.hold(false);
+    await host.resume();
+    const { botId } = receipt.result;
+    assert.match(JSON.stringify(await getCompanionImportSetupStatus(botId, host.ownerRoot, () => {}, 0)), /INVALID_REQUEST/);
+    assert.deepEqual([host.sourceChat(), host.sourceRunning(), host.schedule()], [false, true, []]);
+
+    host.profile.readEffectiveBotModelChain = readEffectiveBotModelChain;
+    interrupted = false;
+    host.state.onScheduler = () => { if (!host.sourceRunning()) interrupt(); };
+    await continueCompanionImport(botId, host.ownerRoot, () => {}).catch(() => undefined);
+    await until(async () => interrupted, 'the hold');
+    assert.deepEqual([host.sourceChat(), host.sourceRunning(), host.schedule()], [false, false, ['paused']]);
+    host.hold(false);
+    await host.resume();
+    const result = await host.settled(requestId);
+    assert.deepEqual(result.checks.filter(check => check.status === 'needs-attention'), []);
+    assert.equal(result.status, 'complete');
+    assert.deepEqual(chat.connected, [botId]);
+    assert.equal(host.asked.length, 1);
+    assert.equal(host.calls(), `${importedToken}\n`);
+    assert.deepEqual([host.sourceChat(), host.sourceRunning(), host.schedule()], [false, false, ['active']]);
+    assert.equal(host.rows("SELECT id FROM bot_profiles WHERE id LIKE 'import_%'").length, 1);
+  });
+}
+
+test('an interrupted import continues only when the Host is ready and knows the user\'s commands', { timeout: 60_000 }, async t => {
+  const host = await importFixture(t);
+  let interrupted = false;
+  host.answer('allow', () => { if (!interrupted) { interrupted = true; host.hold(true); } });
+  const { run, selection: { requestId } } = await host.start();
+  await run().catch(() => undefined);
+  await until(async () => interrupted, 'the hold');
+  host.hold(false);
+  const restoreCommand = host.hideCommand();
+  const commands = Promise.withResolvers<void>();
+  const checked: boolean[] = [];
+  let isReady = true;
+  let resumed = 0;
+  let chatReady = () => {};
+  const recover = createHostCompanionRecovery({
+    profileDir: host.profileDir, servicePath: commands.promise,
+    profile() { resumed++; return host.profile as unknown as CompanionProfileIpcPorts; },
+    im: { onTeammatesReady(listener) { chatReady = listener; } }, isReady: () => { checked.push(isReady); return isReady; },
+  });
+  recover();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(checked, []);
+  isReady = false;
+  restoreCommand();
+  commands.resolve();
+  await until(async () => checked.length, 'the first check');
+  assert.deepEqual([resumed, (await host.status(requestId))?.status, host.sourceRunning()], [0, 'running', true]);
+  isReady = true;
+  chatReady();
+  assert.equal((await host.settled(requestId)).status, 'complete');
+  assert.deepEqual([checked, host.sourceRunning(), host.schedule()], [[false, true], false, ['active']]);
+});
+
 function hostRemoval(host: ImportFixture, servicePath?: Promise<void>) {
+  const { generation } = host.state;
   return createHostCompanionLocal({
-    ...host.profile, servicePath, current: () => true, profileDir: host.profileDir, deleteProjectSchedules: host.scheduler.deleteCompanionProjectSchedules,
+    ...host.profile, servicePath, current: () => !host.state.held && host.state.generation === generation, profileDir: host.profileDir, deleteProjectSchedules: host.scheduler.deleteCompanionProjectSchedules,
     async stopRetiredTask() {}, withTaskInputSuspended: <T>(_ids: string[], work: () => Promise<T>) => work(), onRetiredTasksChanged() {},
   } as unknown as Parameters<typeof createHostCompanionLocal>[0]).removeRetired;
 }
@@ -604,6 +688,44 @@ test('deleting an imported companion gives its automation back and removes its c
   assert.equal(host.sourceRunning(), true);
   assert.deepEqual(host.schedule(), []);
   assert.deepEqual(secrets(), []);
+});
+
+test('a deletion interrupted by a hold clears the credentials once the Host resumes', { timeout: 60_000 }, async t => {
+  const host = await importFixture(t);
+  const { run } = await host.start();
+  const { botId, status } = await host.settled((await run()).requestId);
+  assert.equal(status, 'complete');
+  host.profile.onProjectAliasesChanged = () => host.hold(true);
+  await assert.rejects(hostRemoval(host)(botId, 'purge', () => {}));
+  assert.notDeepEqual(credentialFiles(host), []);
+  await assert.rejects(host.resume());
+  assert.notDeepEqual(credentialFiles(host), []);
+
+  host.hold(false);
+  await host.resume();
+  assert.deepEqual(credentialFiles(host), []);
+  assert.deepEqual(host.rows("SELECT id FROM bot_profiles WHERE id LIKE 'import_%'"), []);
+  assert.deepEqual([host.sourceRunning(), host.schedule()], [true, []]);
+});
+
+test('deleting an import that stopped half-way gives its automation back and nothing restarts it', { timeout: 60_000 }, async t => {
+  const host = await importFixture(t);
+  let interrupted = false;
+  host.state.onScheduler = () => { if (!interrupted && !host.sourceRunning()) { interrupted = true; host.hold(true); } };
+  const { run, selection: { requestId } } = await host.start();
+  await run().catch(() => undefined);
+  await until(async () => interrupted, 'the hold');
+  assert.deepEqual([host.sourceRunning(), host.schedule()], [false, ['paused']]);
+  const [bot] = host.rows("SELECT id FROM bot_profiles WHERE id LIKE 'import_%'");
+  await assert.rejects(hostRemoval(host)(String(bot!.id), 'purge', () => {}));
+  assert.equal(host.sourceRunning(), false);
+
+  host.hold(false);
+  await hostRemoval(host)(String(bot!.id), 'purge', () => {});
+  await host.resume();
+  assert.notEqual((await host.status(requestId))?.status, 'running');
+  assert.deepEqual(host.rows("SELECT id FROM bot_profiles WHERE id LIKE 'import_%'"), []);
+  assert.deepEqual([host.sourceRunning(), host.schedule(), credentialFiles(host)], [true, [], []]);
 });
 
 type ImportFixture = Awaited<ReturnType<typeof importFixture>>;

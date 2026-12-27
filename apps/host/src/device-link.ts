@@ -108,6 +108,7 @@ import {
   type ReceivedCatalogOutboundOptions,
   type ReceivedShareReadKind,
 } from './device-link/receivedCatalogTransportCore.ts';
+import { companionImportResource } from './assembly/companion-imports.js';
 import { assembleCompanionLiveReader, type CompanionLiveMount } from './assembly/companion-live.js';
 import { catalogSendGuard } from './device-link/receivedCatalogDeliveryCore.js';
 import { createSharePeerPushRouter, type SharePeerPushSource } from './device-link/sharePeerPushCore.ts';
@@ -499,7 +500,6 @@ export interface HostDeviceLinkPorts {
     hasViewer: (groupId?: string) => boolean,
   ) => RemoteResourceProvider & { executionReady?(): boolean; dispose?(): void };
   piKernel?: RemoteResourceProvider;
-  companionImport?: RemoteResourceProvider;
   makerMemory?: RemoteResourceProvider;
   companionLive?: CompanionLiveMount;
   companionControl?: {
@@ -1552,7 +1552,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       return result;
     },
   });
-  for (const provider of [deps.piKernel, deps.companionImport]) {
+  for (const provider of [deps.piKernel, companionImportResource]) {
     if (!provider) continue;
     resources.register({
       collection: provider.collection,

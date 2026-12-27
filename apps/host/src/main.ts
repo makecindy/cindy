@@ -97,13 +97,10 @@ import { getSelectedNewMakerRoute } from '../../desktop/src/main/maker-host/newM
 import { parseTurnInboxPolicy } from '@cindy/maker-shared/live-task-priority';
 import { isModelSelectableForNewRoute, isModelVisible, type AgentKind, type ProviderView } from '@cindy/model-providers';
 import { createHostCompanionAssembly, createHostCompanionUserInput, createHostSessionReader, holdHostCompanionProfile, subscribeHostCompanionAuth } from './agent/companion-assembly.js';
-import { resumeHostCompanions } from './ipc-bindings/companion-packages.js';
+import { companionMcpProviders, createHostCompanionRecovery } from './assembly/companion-imports.js';
 import type { CompanionProfileIpcPorts } from './ipc-bindings/companion-profile.js';
-import { readRemoteCompanionImport, submitRemoteCompanionImport } from '../../desktop/src/main/bot-import/companionImportCore.js';
-import { createCompanionImportRemoteProvider } from '../../desktop/src/main/bot-import/remoteResourceCore.js';
-import { createCompanionImportProvider } from '../../desktop/src/main/bot-import/importProvider.js';
 import { restoreServicePath } from './service-path.js';
-import { companionConnectionsProvider, resolveCompanionRuntimeEnvironment } from './agent/companion-connections.js';
+import { resolveCompanionRuntimeEnvironment } from './agent/companion-connections.js';
 import { createHostCompanionStart } from './agent/companion-start.js';
 import { closeImportedConnections } from '../../desktop/src/main/bot-import/connections.js';
 import { disposeBotSkillRuntimeCache } from '../../desktop/src/main/maker-ipc/botSkillRuntimeCache.js';
@@ -2419,7 +2416,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       searchProviders: taskPlugins.searchGhostRuntimeMemories,
       beginWrite: memoryReceipts.beginWrite,
       beginRead: memoryReceipts.beginRead,
-    }), orcaMcp.bridge, companionConnectionsProvider, createCompanionImportProvider(), pluginGateway.provider]);
+    }), orcaMcp.bridge, ...companionMcpProviders, pluginGateway.provider]);
     currentMcpProviders = mcpProviders;
     ownerMcpDuplicates = createHostMcpDuplicateChoices(pluginGateway.customMcp, {
       assertWritable: () => assertHostIpcWritable(),
@@ -4354,15 +4351,8 @@ const selfHostedRelayOwner = wireHostRelayOwner(hostWiringServices,
 const hostLearn = learnRuntimeFor(hostAssemblyContext);
 const hostSettingsObservation = settingsObservationRuntimeFor(hostWiringServices, instanceId);
 const hostRegionalIm = imRegionalProductionFor(hostAssemblyContext);
-hostRegionalIm.onTeammatesReady(resumeCompanionInvitations);
-
-function resumeCompanionInvitations(): void {
-  void servicePath.then(() => {
-    if (runtime.state !== 'ready' || !account.authenticated || authClosed || hostWriteRefusal()) return;
-    return resumeHostCompanions(profileDir, hostAssemblyContext.companionProfile);
-  }).catch(error =>
-    companionLog.warn('companion invitation recovery postponed', { error: error instanceof Error ? error.name : typeof error }));
-}
+const resumeCompanionInvitations = createHostCompanionRecovery({ profileDir, profile: () => hostAssemblyContext.companionProfile, servicePath,
+  im: hostRegionalIm, isReady: () => runtime.state === 'ready' && account.authenticated && !authClosed && !hostWriteRefusal() });
 const ipcRoute = createSkillhubHostIpcRoute({
   deletionReplies: true,
   instanceId,
@@ -6798,7 +6788,6 @@ function startDeviceLink(): void {
     hasKnownInput: inputQueue.hasKnownInput,
     getWorktreeProvisioning: () => hostWorktreeProvisioning,
     piSubagent: piSubagentControl,
-    companionImport: createCompanionImportRemoteProvider({ read: readRemoteCompanionImport, submit: submitRemoteCompanionImport }),
     piKernel: agentGraph ? createHostPiKernelProvider({
       manager: agentGraph.piKernel,
       assertRead: () => { if (!agentGraph) throw new Error('Pi kernel unavailable'); },
