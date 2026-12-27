@@ -27,6 +27,7 @@ import { useImageClipboard } from './useImageClipboard';
 import { ModelLightbox } from './ModelLightbox';
 import { ImageMissingPlaceholder } from './ImageMissingPlaceholder';
 import { ChatLoadingImage } from './ChatLoadingImage';
+import { composerImagePreviewUrl } from '../../../shared/composerImagePreview';
 import { useRemoteMediaUrl } from '@/hooks/useRemoteMediaUrl';
 import { useRemoteMediaErrorRetry } from '@/hooks/useRemoteMediaErrorRetry';
 import {
@@ -167,7 +168,7 @@ export function ChatImageView({
   }
 
   const { style, className } = VARIANT_STYLES[variant];
-  const previewSrc = remote ? toRemoteMediaPreviewUrl(displaySrc) : displaySrc;
+  const previewSrc = remote ? toRemoteMediaPreviewUrl(displaySrc) : composerImagePreviewUrl(displaySrc);
   const inlineSrc =
     remote && manualRetryToken
       ? toRemoteMediaManualRetryUrl(previewSrc, manualRetryToken)

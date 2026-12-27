@@ -16,6 +16,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { parseBotGroupAttachmentLinkHref } from '../../../shared/botGroupChat';
 import { useImageLoadFailure } from './useImageLoadFailure';
 import { ChatLoadingImage } from './ChatLoadingImage';
+import { composerImagePreviewUrl } from '../../../shared/composerImagePreview';
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
 import { CHAT_CODE_CLASS, CHAT_CODE_SURFACE_CLASS, CHAT_ICON_BUTTON_CLASS } from './chatChrome';
 import { createContext, createElement, memo, useContext, useId, useCallback, useEffect, useLayoutEffect, useRef, useState, useMemo, isValidElement, type HTMLAttributes, type ReactNode } from 'react';
@@ -773,7 +774,9 @@ function LightboxImage({
     await copyImage();
   }
 
-  const previewSrc = isRemoteSrc && src ? toRemoteMediaPreviewUrl(src) : src;
+  const previewSrc = isRemoteSrc && src
+    ? toRemoteMediaPreviewUrl(src)
+    : src && !documentPreview ? composerImagePreviewUrl(src) : src;
   const inlineSrc =
     isRemoteSrc && previewSrc && remoteRetry.manualRetryToken
       ? toRemoteMediaManualRetryUrl(previewSrc, remoteRetry.manualRetryToken)
