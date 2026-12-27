@@ -392,6 +392,7 @@ describe('setup migration service', () => {
     ['control disabled', { controlEnabled: false }, 'SETUP_SOURCE_UNAVAILABLE'],
     ['self', { isSelf: true }, 'NOT_FOUND'],
     ['mobile', { platform: 'ios' }, 'NOT_FOUND'],
+    ['harmony mobile', { platform: 'harmonyos' }, 'NOT_FOUND'],
   ] as const)('rejects a %s source before remote reads', async (_name, changes, code) => {
     const listDevices = vi.fn(async () => [
       ...(changes === null ? [] : [device(changes)]),

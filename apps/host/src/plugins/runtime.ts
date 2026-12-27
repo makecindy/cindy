@@ -1,3 +1,4 @@
+import { createHostPluginEvents } from './pluginEventsCore.js';
 import { createPluginTaskOrigins } from './pluginTaskOriginCore.js';
 import { createCardDelivery } from '../agent/wave4/plugin43/cardDelivery.js';
 import { bindPluginRuntimeWindowPrompts, type HostPluginWindowPrompts } from '../agent/wave4/pluginConfirmationsCore.js';
@@ -83,7 +84,7 @@ import { installedGhostStoragePart, installedGhostPhysicalRelId, findInstalledGh
 import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { getAppCapabilities } from '../../../desktop/src/main/appCapabilities.js';
 import type { HostPluginObserveDeviceLink } from './pluginObserveRemoteStatusCore.js';
-import { activeOwnerScopeKey, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionInvalidated, type ActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
+import { activeOwnerScopeKey, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, LOCAL_DATA_OWNER_ID, onAppSessionInvalidated, type ActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
 import {
   availableGhostsIn,
   findGhostForInstanceIdIn,
@@ -246,6 +247,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   const pending = new Set<Promise<unknown>>();
   const known = new Map<string, string>();
   const suspended = new Set<string>();
+  let installationStops = 0;
   const deferredRestarts = new Set<string>();
   const resumeListeners = new Set<() => void>();
   const marketInstalls = createMarketDeferredInstalls(tick => {
@@ -1199,9 +1201,11 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   };
   const taskPlugins = createRuntimePluginHost({
     getGhostRuntime: () => runtime,
+    isRunningInstall: ghost => runtime.isRunningInstall(ghost)
+      && identityLookup.isGhostAvailableForActiveSession(installedGhostStoragePart(ghost)),
     availableGhosts: () => current() ? identityLookup.availableGhosts().map(withSuspension) : [],
-    listGhostNotificationCandidates: () => listAvailableGhostsFrom(() => listInstalledGhostsForOwner(listingScope,
-      () => ({ listAsync: () => options.manager.listNotificationCandidatesAsync() }))).then(items => items.map(withSuspension)),
+    listGhostNotificationCandidates: () => track(listAvailableGhostsFrom(() => listInstalledGhostsForOwner(listingScope,
+      () => ({ listAsync: () => options.manager.listNotificationCandidatesAsync() })))).then(items => items.map(withSuspension)),
     findGhostNotificationTarget: id => {
       if (!current()) return null;
       const ghost = options.manager.findInstalledInstance(id);
@@ -1222,6 +1226,11 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     warmNodeWorker: ghost => node.warmOnDemand(ghost),
     modelRouteSources: options.modelRouteSources,
     log,
+  });
+  const taskEvents = createHostPluginEvents({
+    taskPlugins, ownerScope: listingScope, log,
+    ownerStamp: () => current() ? getActiveDataOwnerPushStamp() : undefined,
+    plugins: () => identityLookup.availableGhosts(), tracksActivity: options.ownerId === LOCAL_DATA_OWNER_ID,
   });
   refreshRuntimePluginDefaults();
   class HostGhostPipeDispatcher extends GhostPipeDispatcher {
@@ -1604,6 +1613,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     return next;
   }
   async function stopInstallation(key: string, reason?: 'plugin-update') {
+    installationStops += 1;
     suspended.add(key);
     deviceSync.invalidate(key);
     cardDelivery.retire(key);
@@ -2108,6 +2118,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     const invocationsClosed = finish(() => invocations.close());
     taskOrigins.reset(false);
     changeChecks.dispose();
+    taskEvents.dispose();
     detachDeviceSync();
     pluginPipe.close();
     nativeUi.close();
@@ -2263,7 +2274,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
         githubOpsInFlight -= 1;
       }
     },
-    browserExtensions, taskPlugins, kv,
+    browserExtensions, taskPlugins, taskEvents, kv,
     readPublishedModels: (id: string) => (current() ? models.read(id) : {}),
     availableGhosts: () => (current() ? identityLookup.availableGhosts().map(withSuspension) : []),
     availableGhostsReadOnly: (projection: { roster?: readonly InstalledGhost[]; locale?: SupportedLocale } = {}) => (current()
@@ -2433,6 +2444,15 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       return { ownerStamp: runtimeOwner, ghost, slot, settled: false };
     },
     pauseForDesktop, resumeAfterDesktop,
+    controlPointReadiness(id: string) {
+      const signal = delivery.signal, stops = installationStops;
+      const ready = () => {
+        const ghost = findGhost(id);
+        const turnedOff = ghost?.approval.state === 'approved' && !ghost.enabled;
+        return canWritePluginProjection() && (turnedOff || !suspended.has(ghost ? installedGhostStoragePart(ghost) : id));
+      };
+      return ready() ? { isCurrent: () => !signal.aborted && stops === installationStops && ready() } : null;
+    },
     reconcileAfterMarketChange: () => reconcile(),
     noteModelAccessChanged() {
       if (!closed && !desktopPause && !restoring) options.cindyVideos?.settlement.start();

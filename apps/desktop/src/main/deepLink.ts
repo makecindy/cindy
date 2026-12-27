@@ -8,10 +8,12 @@ import { fileURLToPath } from 'node:url';
 import { SHARE_FILE_EXTS } from '../shared/fileTypes';
 import { parseProviderShareInvitationIntent, parseSharedTaskInvitationIntent } from '@cindy/device-link';
 import { buildAgentNetSharingInvitation, parseAgentNetSharingInvitation } from '@cindy/agent-net/portable';
+import { getDataOwnerLifetime } from './appSessionState';
 import { createLogger } from './logger';
 import { parseGroupThreadLink } from '../shared/groupThreadLink';
 import { buildSessionDeepLink } from './sessionDeepLink';
 import { cancelPendingWindowHide } from './mainWindowCloseBehavior';
+import { restoreOpenFolderArgument } from './openFolderArgument';
 import { isValidGhostId } from '../shared/ghost';
 import { buildAskDeepLink, parseAskDeepLinkQuery, type DeepLinkAskPayload } from '../shared/askDeepLink';
 import { registerWindowsDeepLinkName } from './deepLinkWindowsRegistration';
@@ -298,10 +300,12 @@ export function buildFocusDeepLink(source: string): string {
 
 let pendingDeepLink: DeepLinkPayload | null = null;
 let pendingDeepLinkOwner: DataOwnerBroadcastScope | undefined;
+let mainLayoutOwnerLifetime = -1;
 const pendingChatInvitations: Array<Extract<DeepLinkPayload, { type: 'chat-invite' | 'chat-invite-malformed' | 'public-group' }>> = [];
 let mainWindowRef: BrowserWindow | null = null;
 
 export function setDeepLinkMainWindow(win: BrowserWindow | null): void {
+  if (win !== mainWindowRef) mainLayoutOwnerLifetime = -1;
   mainWindowRef = win;
 }
 
@@ -487,6 +491,11 @@ function safeDeepLinkLog(payload: DeepLinkPayload) {
   return payload.type === 'chat-invite' || payload.type === 'shared-task-join' || payload.type === 'provider-share-join' || payload.type === 'local-plugin-share' || payload.type === 'gift-card' ? { type: payload.type } : payload;
 }
 
+function waitsForMainLayout(payload: DeepLinkPayload, owner?: DataOwnerBroadcastScope): boolean {
+  if (owner || (payload.type !== 'session' && payload.type !== 'project' && payload.type !== 'settings')) return false;
+  return getDataOwnerLifetime() !== mainLayoutOwnerLifetime;
+}
+
 function dispatchDeepLink(payload: DeepLinkPayload, shouldFocus = true, owner?: DataOwnerBroadcastScope): void {
   if (payload.type === 'focus') {
     if (shouldFocus) focusMainWindow();
@@ -494,7 +503,8 @@ function dispatchDeepLink(payload: DeepLinkPayload, shouldFocus = true, owner?: 
   }
   const win = mainWindowRef;
   const windowReady = win && !win.isDestroyed() && win.webContents
-    && !(win.webContents.isLoadingMainFrame?.() ?? win.webContents.isLoading());
+    && !(win.webContents.isLoadingMainFrame?.() ?? win.webContents.isLoading())
+    && !waitsForMainLayout(payload, owner);
   if (payload.type === 'chat-invite' || payload.type === 'chat-invite-malformed' || payload.type === 'public-group') {
     if (!pendingChatInvitations.some(invitation => invitation.type === payload.type
       && (payload.type === 'chat-invite-malformed' || (invitation.type === 'chat-invite' && payload.type === 'chat-invite' && invitation.token === payload.token)
@@ -533,6 +543,7 @@ export function takePendingDeepLinkFromRenderer(
   if (!mainWindowRef || mainWindowRef.isDestroyed()
     || event.sender !== mainWindowRef.webContents
     || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) return null;
+  mainLayoutOwnerLifetime = getDataOwnerLifetime();
   return takePendingDeepLink();
 }
 
@@ -567,7 +578,7 @@ export function redactConsumedDeepLinkInArgv(argv: string[], deepLink?: string):
 }
 
 export function findOpenFolderInArgv(argv: readonly string[]): string | null {
-  return findAbsolutePathAfterFlag(argv, OPEN_FOLDER_FLAG);
+  return findAbsolutePathAfterFlag(argv, OPEN_FOLDER_FLAG, restoreOpenFolderArgument);
 }
 
 function normalizeLocalFileArg(value: string): string | null {
@@ -607,29 +618,30 @@ export function findOpenShareFileInArgv(argv: readonly string[]): string | null 
   return null;
 }
 
-function findAbsolutePathAfterFlag(argv: readonly string[], flag: string): string | null {
+function findAbsolutePathAfterFlag(
+  argv: readonly string[],
+  flag: string,
+  normalize: (value: string) => string = (value) => value,
+): string | null {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (typeof arg !== 'string') continue;
     if (arg === flag) {
-      const next = argv[i + 1];
-      if (typeof next === 'string' && next.length > 0 && isAbsoluteFilesystemPath(next))
-        return next;
+      const nextRaw = argv[i + 1];
+      const next = typeof nextRaw === 'string' ? normalize(nextRaw) : null;
+      if (next !== null && next.length > 0 && isAbsoluteFilesystemPath(next)) return next;
 
       for (let j = i + 1; j < argv.length; j++) {
-        const candidate = argv[j];
-        if (
-          typeof candidate === 'string' &&
-          candidate.length > 0 &&
-          isAbsoluteFilesystemPath(candidate)
-        ) {
+        const raw = argv[j];
+        const candidate = typeof raw === 'string' ? normalize(raw) : null;
+        if (candidate !== null && candidate.length > 0 && isAbsoluteFilesystemPath(candidate)) {
           return candidate;
         }
       }
       return null;
     }
     if (arg.startsWith(`${flag}=`)) {
-      const value = arg.slice(flag.length + 1);
+      const value = normalize(arg.slice(flag.length + 1));
       return value.length > 0 && isAbsoluteFilesystemPath(value) ? value : null;
     }
   }
@@ -641,6 +653,7 @@ function isAbsoluteFilesystemPath(value: string): boolean {
   if (process.platform !== 'win32') {
     return path.posix.isAbsolute(value) || path.win32.isAbsolute(value);
   }
+  if (value.includes('"')) return false;
   return /^[a-zA-Z]:[\\/]/.test(value) || /^[/\\]{2}[^/\\]+[/\\][^/\\]+/.test(value);
 }
 

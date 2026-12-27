@@ -52,7 +52,11 @@ class CindyHoldToTalkModule : Module() {
 
     AsyncFunction("availability") { locale: String, promise: Promise ->
       val context = appContext.reactContext
-      if (destroyed.get() || context == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || !SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
+      if (destroyed.get() || context == null) {
+        promise.resolve("unavailable")
+        return@AsyncFunction
+      }
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || !SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
         promise.resolve("unsupported")
         return@AsyncFunction
       }
@@ -77,7 +81,7 @@ class CindyHoldToTalkModule : Module() {
           promise.resolve(true)
           return@checkAvailabilityApi33
         }
-        if (status == "unsupported") {
+        if (status != "needsDownload") {
           promise.resolve(false)
           return@checkAvailabilityApi33
         }
@@ -103,7 +107,7 @@ class CindyHoldToTalkModule : Module() {
           promise.resolve(false)
           return@checkAvailabilityApi33
         }
-        if (status == "unsupported" || (status == "needsDownload" && !allowDownload)) {
+        if (status != "ready" && !(status == "needsDownload" && allowDownload)) {
           startingSessions.remove(sessionId)
           promise.resolve(false)
           return@checkAvailabilityApi33
@@ -189,10 +193,10 @@ class CindyHoldToTalkModule : Module() {
         callback(status, matchedLocale)
       }
     }
-    mainHandler.postDelayed({ resolve("unsupported", null) }, AVAILABILITY_TIMEOUT_MS)
+    mainHandler.postDelayed({ resolve("unavailable", null) }, AVAILABILITY_TIMEOUT_MS)
     mainHandler.post {
       if (destroyed.get()) {
-        resolve("unsupported", null)
+        resolve("unavailable", null)
         return@post
       }
       runCatching {
@@ -226,12 +230,12 @@ class CindyHoldToTalkModule : Module() {
             }
 
             override fun onError(error: Int) {
-              resolve("unsupported", null)
+              resolve("unavailable", null)
             }
           },
         )
       }.onFailure {
-        resolve("unsupported", null)
+        resolve("unavailable", null)
       }
     }
   }

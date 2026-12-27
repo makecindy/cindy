@@ -37,6 +37,8 @@ import { enqueueAskCardPatch } from '../askCardPatchQueue';
 import * as messages from '../../../localDb/ipc/messages';
 import { drainPersistQueue, recordStartupError } from '../../../messagePersistBroadcaster.desktop';
 import { readImRuntimePorts } from '../runtimePorts';
+import { validateGhostManifest } from '../../../../shared/ghost';
+import { configurePluginHarnessRegistry, reconcilePluginHarnesses } from '../../../cindy-brain/pluginHarnesses';
 import { activateImAccountBoundary, deactivateImAccountBoundary } from '../../accountBoundary';
 import { createMessageHandler } from '../messageHandler';
 import type { ImSlashHandlers } from '../slashCommands';
@@ -3901,6 +3903,113 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     expect(next.send).toHaveBeenCalledTimes(1);
     expect(mocks.persistDispatchError).toHaveBeenCalledTimes(1);
   });
+
+  it.each(['session.wire', 'session.send', 'queued', 'other-task', 'scheduled-followup'] as const)(
+    'shows plugin-managed sign-in or action guidance for %s',
+    async (source) => {
+      const parsed = validateGhostManifest({
+        schemaVersion: 3, minCindyVersion: '0.1.61', id: 'example-plugin', name: 'Example Plugin',
+        version: '1.0.0', entry: 'main.js',
+        node: { entry: 'worker.js', protocol: 'json-rpc-stdio', entries: ['engine.js'] },
+        harnesses: [{ id: 'worker', name: 'Example Worker', protocol: 'acp', entry: 'engine.js' }],
+      });
+      if (!parsed.ok) throw new Error(parsed.reason);
+      const providerId = 'acp-plugin:example-plugin:worker';
+      const expected = 'Example Worker 需要登录。请在插件设置中完成登录后重试。';
+      configurePluginHarnessRegistry({
+        listGhosts: () => [{
+          manifest: parsed.manifest, dir: '/plugins/example-plugin', enabled: true,
+          approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000001' },
+          approvedHarnesses: ['worker'],
+        }],
+        isAvailable: () => true,
+        readAvailability: () => ({}),
+        uiLocale: () => 'zh-CN',
+        spawn: async () => { throw new Error('unexpected spawn'); },
+      });
+      reconcilePluginHarnesses();
+      try {
+        const acpRow: ImSessionRow = {
+          id: 'feishu-session', agentKind: 'acp', workingDir: '/repo', model: 'default',
+          effort: '', permissionMode: 'ask', fastMode: false, sdkSessionId: null, providerId,
+        };
+        mocks.findActiveSession.mockImplementation(async () => acpRow);
+        mocks.peekSessionById.mockImplementation(async () => acpRow);
+
+        if (source === 'session.wire') {
+          mocks.getMaker.mockReturnValue(createMakerCreateSessionFailureHarness(
+            new Error('The agent needs you to sign in before it can start a session'),
+          ));
+          await runDefaultTurn();
+          expect(String(mocks.feishuIm.sendText.mock.calls.at(-1)?.[1])).toContain(expected);
+          expect(mocks.persistDispatchError).toHaveBeenCalledExactlyOnceWith('feishu-session', {
+            source: 'session.wire', reason: 'sign_in_required',
+            message: String(mocks.feishuIm.sendText.mock.calls.at(-1)?.[1]),
+          });
+          return;
+        }
+
+        if (source === 'session.send') {
+          const wired = createSessionHarness(async () => {
+            throw new Error('LAZY_CREATE_FAILED: The agent needs you to sign in before it can start a session');
+          });
+          (wired.session as unknown as { agentKind: string }).agentKind = 'acp';
+          mocks.getMaker.mockReturnValue(createMakerHarness(wired.session));
+          await runDefaultTurn();
+          expect(String(mocks.feishuIm.sendText.mock.calls.at(-1)?.[1])).toContain(expected);
+          expect(mocks.persistDispatchError).toHaveBeenCalledExactlyOnceWith('feishu-session', {
+            source: 'session.send', reason: 'sign_in_required',
+            message: String(mocks.feishuIm.sendText.mock.calls.at(-1)?.[1]),
+          });
+          return;
+        }
+
+        const attached = createSessionHarness(async () => ({ accepted: true }));
+        (attached.session as unknown as { agentKind: string }).agentKind = 'acp';
+        mocks.getMaker.mockReturnValue(createMakerHarness(attached.session));
+        const attachedRunner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards);
+        try {
+          if (source !== 'queued') {
+            const handle = { messageId: 'attached', append: vi.fn(), replace: vi.fn(), finalize: vi.fn(), close: vi.fn() };
+            mocks.feishuIm.startStreamingText.mockResolvedValue(handle);
+            attachedRunner.attachSessionOutput(attached.session, 'ou_user', { attached: false, companionChannel: true }, source);
+            const auth = source === 'other-task';
+            attached.emit({
+              type: 'error',
+              data: {
+                isTerminal: true,
+                reason: auth ? 'acp-auth-required' : 'acp-action-required',
+                message: auth ? 'The agent needs you to sign in again.' : 'Open settings',
+              },
+            });
+            await waitForAssertion(() => expect(handle.finalize).toHaveBeenCalledTimes(1));
+            expect(handle.finalize.mock.calls[0][0]).toContain(auth ? expected : 'Example Worker：Open settings');
+            return;
+          }
+          attachedRunner.attachSessionOutput(attached.session, 'ou_user');
+          const turn = attachedRunner.runAgentTurn({
+            botContextId: 'cli_test_bot', userId: 'ou_user', userMessageId: 'msg-attached',
+            text: 'hello', attachments: [],
+          });
+          await vi.waitFor(() => expect(attached.send).toHaveBeenCalledTimes(1));
+          attached.emit({
+            type: 'error',
+            data: { isTerminal: true, reason: 'acp-auth-required', message: 'The agent needs you to sign in again.' },
+          });
+          await turn;
+          await vi.waitFor(() => expect(mocks.feishuIm.sendText).toHaveBeenCalledTimes(1));
+          expect(String(mocks.feishuIm.sendText.mock.calls.at(-1)?.[1])).toContain(expected);
+        } finally {
+          attachedRunner.disposeAllSessions();
+        }
+      } finally {
+        configurePluginHarnessRegistry({
+          listGhosts: () => [], isAvailable: () => false, readAvailability: () => ({}),
+          uiLocale: () => 'en', spawn: async () => { throw new Error('Plugin task engines are not ready'); },
+        });
+      }
+    },
+  );
 
   it('keeps an unconfirmed provider dispatch out of terminal startup records', async () => {
     setupSession(async () => {
@@ -9479,6 +9588,162 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         expect(onTurnComplete).toHaveBeenCalledTimes(1);
       } finally {
         await freshRunner?.disposeAllSessions();
+        mocks.desktopSessionRows.mockResolvedValue([]);
+        vi.useRealTimers();
+      }
+    });
+
+    it('retires a poisoned Antigravity runtime after stale model catalog retries are exhausted so the next IM message rebuilds', async () => {
+      vi.useFakeTimers();
+      let catalogRunner: ReturnType<typeof createTurnRunner> | null = null;
+      try {
+        const agyProvider = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+        const staleCatalogError = {
+          message: 'ACP session/prompt failed (-32603): failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found',
+          reason: 'acp-request-failed',
+          isTerminal: true,
+        };
+        const sentMessages: unknown[] = [];
+        const createdOpts: Array<{ id?: string; resumeSessionId?: string }> = [];
+        let makerEventListeners: Array<(event: MakerEvent) => void> = [];
+        const makeAcpHarness = () => {
+          const h = createSessionHarness(async (msg) => {
+            sentMessages.push(msg);
+            return { accepted: true };
+          }, SESSION_ID);
+          Object.assign(h.session, {
+            agentKind: 'acp',
+            resumedFromNativeSession: false,
+          });
+          return h;
+        };
+        const firstHarness = makeAcpHarness();
+        const secondHarness = makeAcpHarness();
+        const thirdHarness = makeAcpHarness();
+        const fourthHarness = makeAcpHarness();
+        const harnessSequence = [
+          firstHarness.session,
+          secondHarness.session,
+          thirdHarness.session,
+          fourthHarness.session,
+        ];
+        const agyRow: ImSessionRow = {
+          id: SESSION_ID,
+          workingDir: '/tmp/workspace',
+          workspaceKind: 'project',
+          agentKind: 'acp',
+          model: 'gemini-4-neon',
+          effort: 'xhigh',
+          permissionMode: 'default',
+          fastMode: false,
+          sdkSessionId: null,
+          remoteHostId: null,
+          providerId: agyProvider,
+          agentDeviceId: null,
+        };
+        mocks.findActiveSession.mockResolvedValue(agyRow);
+        mocks.peekSessionById.mockResolvedValue(agyRow);
+        mocks.desktopSessionRows.mockResolvedValue([{ ...agyRow, status: 'active' }]);
+
+        let activeSession: Session | undefined = firstHarness.session;
+        let createCall = 0;
+        const closeSessionIfCurrent = vi.fn(async (target: Session, reason = 'runtime-refresh') => {
+          if (activeSession === target) {
+            activeSession = undefined;
+            const targetHarness = [firstHarness, secondHarness, thirdHarness, fourthHarness]
+              .find((entry) => entry.session === target);
+            targetHarness?.getStatus.mockReturnValue('closed');
+            for (const listener of [...makerEventListeners]) {
+              listener({
+                type: 'session:closed',
+                sessionId: SESSION_ID,
+                session: target,
+                reason,
+              } as MakerEvent);
+            }
+          }
+          return 'closed' as const;
+        });
+        mocks.getMaker.mockReturnValue({
+          getSession: vi.fn(() => activeSession),
+          createSession: vi.fn(async (opts: { id?: string; resumeSessionId?: string }) => {
+            createdOpts.push({ ...opts });
+            const next = harnessSequence[createCall] ?? fourthHarness.session;
+            createCall += 1;
+            activeSession = next;
+            return next;
+          }),
+          closeSessionIfCurrent,
+          recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+          on: vi.fn((listener: (event: MakerEvent) => void) => {
+            makerEventListeners.push(listener);
+            return () => {
+              makerEventListeners = makerEventListeners.filter((c) => c !== listener);
+            };
+          }),
+        });
+
+        catalogRunner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
+          acquirePendingAgentSwitch: vi.fn(async () => () => {}),
+          prepareUnhealthySession: vi.fn(async () => false),
+        });
+        const firstDone = vi.fn();
+        await catalogRunner.runAgentTurn({
+          botContextId: BOT_ID,
+          userId: USER_ID,
+          text: 'first prompt hits stale catalog',
+          attachments: [],
+          userMessageId: 'msg-agy-catalog-1',
+          prePersistedUserMessage: { sessionId: SESSION_ID, clientId: 'client-agy-catalog-1' },
+          onTurnComplete: firstDone,
+        });
+        await vi.advanceTimersByTimeAsync(0);
+
+        firstHarness.emit({ type: 'error', data: staleCatalogError });
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(closeSessionIfCurrent).toHaveBeenCalledWith(firstHarness.session, 'runtime-refresh');
+        expect(sentMessages[1]).toEqual({ type: 'user', content: 'first prompt hits stale catalog' });
+
+        Object.assign(secondHarness.session, { resumedFromNativeSession: true });
+        secondHarness.emit({ type: 'error', data: staleCatalogError });
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(closeSessionIfCurrent).toHaveBeenCalledWith(secondHarness.session, 'runtime-refresh');
+        expect(sentMessages[2]).toEqual({ type: 'user', content: 'first prompt hits stale catalog' });
+
+        Object.assign(thirdHarness.session, { resumedFromNativeSession: true });
+        thirdHarness.emit({ type: 'error', data: staleCatalogError });
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(firstDone).toHaveBeenCalledTimes(1);
+        expect(closeSessionIfCurrent).toHaveBeenCalledWith(
+          thirdHarness.session,
+          'runtime-refresh',
+          { afterCurrentTurn: true },
+        );
+
+        const secondDone = vi.fn();
+        await catalogRunner.runAgentTurn({
+          botContextId: BOT_ID,
+          userId: USER_ID,
+          text: 'follow-up after catalog exhaustion',
+          attachments: [],
+          userMessageId: 'msg-agy-catalog-2',
+          prePersistedUserMessage: { sessionId: SESSION_ID, clientId: 'client-agy-catalog-2' },
+          onTurnComplete: secondDone,
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(activeSession).toBe(fourthHarness.session);
+        expect(sentMessages[3]).toEqual({ type: 'user', content: 'follow-up after catalog exhaustion' });
+
+        fourthHarness.emit({ type: 'error', data: { ...staleCatalogError, sdkError: 'model_not_found' } });
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(secondDone).toHaveBeenCalledTimes(1);
+        expect(closeSessionIfCurrent).not.toHaveBeenCalledWith(
+          fourthHarness.session,
+          'runtime-refresh',
+          { afterCurrentTurn: true },
+        );
+      } finally {
+        await catalogRunner?.disposeAllSessions();
         mocks.desktopSessionRows.mockResolvedValue([]);
         vi.useRealTimers();
       }

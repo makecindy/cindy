@@ -312,7 +312,7 @@ function taskRouteChanges(
   const source = sourceChanged
     ? labeledSource ?? recordedSource ?? (target.accountId ? undefined : share?.providerLabel ?? engine?.name ?? provider)
     : undefined;
-  if (sourceChanged && !source) return undefined;
+  if (sourceChanged && !source && !modelChanged && !engineChanged) return undefined;
   return {
     kind: 'pendingSwitch',
     ...(modelChanged || source ? { modelName } : {}),
