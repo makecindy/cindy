@@ -20,7 +20,9 @@ const AFTER_CINDY = '639000000200000000';
 const MANAGED_CLAUDE = 'C:\\Users\\me\\AppData\\Roaming\\CindyGlobal\\claude-code\\claude.exe';
 const USER_CLAUDE = 'C:\\Users\\me\\.local\\bin\\claude.exe';
 
-const WINDOWS_TIMES = `${AFTER_CINDY}|${CINDY_STARTED}|${AFTER_CINDY}|${MANAGED_CLAUDE}`;
+const COMMAND_HASH = 'c'.repeat(64);
+const WINDOWS_TIMES = `${AFTER_CINDY}|${CINDY_STARTED}|${AFTER_CINDY}|${MANAGED_CLAUDE}|${COMMAND_HASH}`;
+const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
 const pinnedKill = vi.fn((_pid: number, _identity: { start: string }) => ({ status: 'terminated' }));
 
 function setPlatform(platform: NodeJS.Platform): void {
@@ -43,7 +45,7 @@ async function importReaper(options: {
   execFileSync?: ExecFileSyncMock;
   spawnSync?: SpawnSyncMock;
   nativeScanner?:
-    | (() => Array<{ pid: number; ppid: number; cmdLine: string; executablePath?: string; creationTimeTicks?: string | null }> | null)
+    | (() => Array<{ pid: number; ppid: number; cmdLine: string; commandHash?: string; executablePath?: string; creationTimeTicks?: string | null }> | null)
     | 'default';
   nativePinnedKill?: (pid: number, identity: { start: string; executable: string; commandHash: string }) => unknown;
   currentProcessTicks?: string | null;
@@ -132,10 +134,10 @@ describe('reapClaudeOrphansSync', () => {
 
   it('kills historical orphans launched from a registered custom managed engine root', async () => {
     const historicalPid = 222;
-    const execFileSync = vi.fn((file: string) => {
-      if (file === 'taskkill') return '';
-      return `${historicalPid}|99999|D:\\Cindy Engines\\claude-code\\2.1.219\\claude.exe --setting-sources user`;
-    });
+    const engine = 'D:\\Cindy Engines\\claude-code\\2.1.219\\claude.exe';
+    const execFileSync = vi.fn(() =>
+      [historicalPid, 99999, AFTER_CINDY, CINDY_STARTED, AFTER_CINDY, engine, COMMAND_HASH, `${engine} --setting-sources user`].join('|'),
+    );
     const killSpy = vi.spyOn(process, 'kill').mockImplementation(((pid: number) => {
       if (pid === 99999) {
         const err = new Error('missing') as NodeJS.ErrnoException;
@@ -151,11 +153,9 @@ describe('reapClaudeOrphansSync', () => {
 
     expect(result.killedHistoricalOrphans).toBe(1);
     expect(killSpy).toHaveBeenCalledWith(99999, 0);
-    expect(execFileSync).toHaveBeenCalledWith(
-      'taskkill',
-      ['/T', '/F', '/PID', String(historicalPid)],
-      expect.objectContaining({ stdio: 'ignore' }),
-    );
+    expect(pinnedKill).toHaveBeenCalledExactlyOnceWith(historicalPid, {
+      start: AFTER_CINDY, executable: engine, commandHash: COMMAND_HASH,
+    });
   });
 
   it('treats PPID <= 4 as dead and PPID === process.pid as alive without probing', async () => {
@@ -394,7 +394,7 @@ describe('Windows parent PID reuse', () => {
     const commands: string[] = [];
     const run = (file: string): string => {
       commands.push(file);
-      return [targetPid, options.ppid, options.created, options.cindyStarted, exactStart, executable, options.cmdLine].join('|');
+      return [targetPid, options.ppid, options.created, options.cindyStarted, exactStart, executable, sha256(options.cmdLine), options.cmdLine].join('|');
     };
     vi.spyOn(process, 'kill').mockImplementation(((pid: number, signal?: string | number) => {
       if (signal !== 0) throw new Error('Real process signalling is forbidden in this test');
@@ -420,6 +420,7 @@ describe('Windows parent PID reuse', () => {
                 pid: targetPid,
                 ppid: options.ppid,
                 cmdLine: options.cmdLine,
+                commandHash: sha256(options.cmdLine),
                 creationTimeTicks: options.created,
                 executablePath: executable,
               },
@@ -511,13 +512,14 @@ describe('Windows parent PID reuse', () => {
         return { status: 'terminated' };
       });
       const ppid = phase === 'quit' ? process.pid : 4;
-      const row = [targetPid, ppid, AFTER_CINDY, CINDY_STARTED, start, MANAGED_CLAUDE, MANAGED_CLAUDE].join('|');
+      const row = [targetPid, ppid, AFTER_CINDY, CINDY_STARTED, start, MANAGED_CLAUDE, sha256(MANAGED_CLAUDE), MANAGED_CLAUDE].join('|');
       const execFileSync = vi.fn(() => row);
       const execFile = vi.fn((_file: string, _args: string[], _opts: unknown, cb: Function) => cb(null, row));
       const reaper = await importReaper({
         platform: 'win32', execFile, execFileSync, currentProcessTicks: CINDY_STARTED, nativePinnedKill: pin,
         nativeScanner: () => source === 'native' ? [{
           pid: targetPid, ppid, creationTimeTicks: start, cmdLine: MANAGED_CLAUDE, executablePath: MANAGED_CLAUDE,
+          commandHash: sha256(MANAGED_CLAUDE),
         }] : null,
       });
       const result = phase === 'quit' ? reaper.reapClaudeOrphansSync() : await reaper.reapHistoricalClaudeOrphans();
@@ -528,6 +530,35 @@ describe('Windows parent PID reuse', () => {
       expect(execFile.mock.calls.length + execFileSync.mock.calls.length).toBe(source === 'native' ? 0 : 1);
       expect(result).toMatchObject({ killedSelfSpawned: 0, killedHistoricalOrphans: 0 });
     }
+  });
+
+  it('takes the command digest from the PowerShell record, not from the flattened command line', async () => {
+    const raw = `"${MANAGED_CLAUDE}" --prompt "first\nsecond"`;
+    const record = [101, 4, AFTER_CINDY, CINDY_STARTED, AFTER_CINDY, MANAGED_CLAUDE, sha256(raw), raw.replace('\n', ' ')];
+    const { reapClaudeOrphansSync } = await importReaper({ platform: 'win32', execFileSync: vi.fn(() => record.join('|')) });
+
+    reapClaudeOrphansSync();
+
+    expect(pinnedKill).toHaveBeenCalledExactlyOnceWith(101, {
+      start: AFTER_CINDY, executable: MANAGED_CLAUDE, commandHash: sha256(raw),
+    });
+  });
+
+  it('leaves a process alone when its command line could not be read', async () => {
+    const record = [101, 4, AFTER_CINDY, CINDY_STARTED, AFTER_CINDY, MANAGED_CLAUDE, '', MANAGED_CLAUDE];
+    const { reapClaudeOrphansSync } = await importReaper({ platform: 'win32', execFileSync: vi.fn(() => record.join('|')) });
+
+    expect(reapClaudeOrphansSync()).toMatchObject({ scannedTotal: 1, killedHistoricalOrphans: 0 });
+    expect(pinnedKill).not.toHaveBeenCalled();
+  });
+
+  it('emits PowerShell records as UTF-8 and digests the command line before flattening it', async () => {
+    const { buildWindowsClaudeScanScript } = await import('../claudeOrphanReaperCore');
+    const script = buildWindowsClaudeScanScript(1);
+
+    expect(script.startsWith('[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)\n')).toBe(true);
+    expect(script).toContain('$sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($raw))');
+    expect(script.indexOf('ComputeHash')).toBeLessThan(script.indexOf('-replace'));
   });
 
   it('asks PowerShell for creation times of claude.exe and the current process only', async () => {
@@ -811,11 +842,30 @@ describe('Windows native koffi scanner', () => {
         pid: 101,
         ppid: 4,
         cmdLine: '"C:\\Users\\me\\AppData\\Roaming\\CindyGlobal\\claude-code\\claude.exe"  --flag',
+        commandHash: sha256('"C:\\Users\\me\\AppData\\Roaming\\CindyGlobal\\claude-code\\claude.exe"\r\n--flag'),
         creationTimeTicks: AFTER_CINDY,
         executablePath: MANAGED_CLAUDE,
       },
     ]);
     expect(fake.closedHandles).toEqual([100, 42]);
+  });
+
+  it.each([
+    ['line breaks', `"${MANAGED_CLAUDE}" --prompt "first\r\nsecond\nthird"`],
+    ['surrounding spaces', `"${MANAGED_CLAUDE}" --flag   `],
+    ['non-ASCII text', `"${MANAGED_CLAUDE}" --prompt "中文提示" `],
+  ])('pins the command line as the system returns it, with %s', async (_label, raw) => {
+    const { createWindowsNativeClaudeScanner } = await importReaper({ platform: 'win32' });
+    const { windowsClaudeIdentity } = await import('../claudeOrphanReaperCore');
+    const fake = createFakeKoffiBinding({ entries: [{
+      pid: 101, ppid: 4, exe: 'claude.exe', imagePath: MANAGED_CLAUDE, cmdLine: raw,
+      fileTime: 134_088_768_200_000_000n,
+    }] });
+
+    const [row] = createWindowsNativeClaudeScanner(fake.binding)()!;
+
+    expect(row!.cmdLine).not.toMatch(/[\r\n]/);
+    expect(windowsClaudeIdentity(row!)?.commandHash).toBe(sha256(raw));
   });
 
   it('falls back to QueryFullProcessImageNameW with buffer growth when NtQueryInformationProcess fails', async () => {
@@ -893,6 +943,7 @@ describe('Windows native koffi scanner', () => {
           pid: selfChildPid,
           ppid: process.pid,
           cmdLine: 'C:\\tools\\claude.exe',
+          commandHash: COMMAND_HASH,
           creationTimeTicks: AFTER_CINDY,
           executablePath: MANAGED_CLAUDE,
         },
@@ -900,6 +951,7 @@ describe('Windows native koffi scanner', () => {
           pid: orphanPid,
           ppid: 99999,
           cmdLine: MANAGED_CLAUDE,
+          commandHash: COMMAND_HASH,
           creationTimeTicks: AFTER_CINDY,
           executablePath: MANAGED_CLAUDE,
         },

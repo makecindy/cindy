@@ -5,6 +5,7 @@ import { allUserDataDirNames } from '@cindy/maker-shared/brand-identity';
 import { CURRENT_CINDY_REGION } from '../shared/brandRegion.js';
 import {
   buildWindowsClaudeScanScript,
+  hashWindowsCommandLine,
   mayReapWindowsClaude,
   parseWindowsClaudeScanLine,
   windowsClaudeIdentity,
@@ -175,7 +176,9 @@ function readCreationTimeTicksNative(
   return fileTimeToDotNetTicks(created.readBigUInt64LE(0));
 }
 
-function readProcessCommandLineNative(api: WindowsNativeClaudeApi, handle: Win32Handle): string {
+function readProcessCommandLineNative(
+  api: WindowsNativeClaudeApi, handle: Win32Handle,
+): { cmdLine: string; commandHash: string } | null {
   if (api.ntQueryInformationProcess && api.bufferAddress) {
     let bufferSize = INITIAL_COMMAND_LINE_BUFFER_BYTES;
     const returnLength = Buffer.alloc(4);
@@ -204,10 +207,11 @@ function readProcessCommandLineNative(api: WindowsNativeClaudeApi, handle: Win32
             offset >= api.layout.unicodeHeaderSize &&
             offset + byteLength <= buffer.length
           ) {
-            const text = normalizeWindowsCommandLine(
-              buffer.toString('utf16le', offset, offset + byteLength),
-            );
-            if (text.length > 0) return text;
+            const decoded = buffer.toString('utf16le', offset, offset + byteLength);
+            const cmdLine = normalizeWindowsCommandLine(decoded);
+            if (cmdLine.length > 0) {
+              return { cmdLine, commandHash: hashWindowsCommandLine(decoded.split('\0', 1)[0]!) };
+            }
           }
         }
         break;
@@ -221,7 +225,7 @@ function readProcessCommandLineNative(api: WindowsNativeClaudeApi, handle: Win32
     }
   }
 
-  return '';
+  return null;
 }
 
 function readProcessImageNative(api: WindowsNativeClaudeApi, handle: Win32Handle): string {
@@ -292,19 +296,22 @@ export function createWindowsNativeClaudeScanner(
           const pid = entry.readUInt32LE(api.layout.pidOffset);
           const ppid = entry.readUInt32LE(api.layout.ppidOffset);
           let cmdLine = '';
+          let commandHash: string | undefined;
           let executablePath = '';
           let creationTimeTicks: string | null = null;
           const handle = api.openProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
           if (!isInvalidWin32Handle(handle)) {
             try {
               executablePath = readProcessImageNative(api, handle);
-              cmdLine = readProcessCommandLineNative(api, handle);
+              const command = readProcessCommandLineNative(api, handle);
+              cmdLine = command?.cmdLine ?? '';
+              commandHash = command?.commandHash;
               if (cmdLine) creationTimeTicks = readCreationTimeTicksNative(api, handle, pid, ppid);
             } finally {
               api.closeHandle(handle);
             }
           }
-          rows.push({ pid, ppid, cmdLine: cmdLine || executablePath, creationTimeTicks, executablePath });
+          rows.push({ pid, ppid, cmdLine: cmdLine || executablePath, commandHash, creationTimeTicks, executablePath });
         }
         entry.writeUInt32LE(api.layout.size, 0);
       } while (Number(api.process32NextW(snapshot, entry)) !== 0);
