@@ -5,7 +5,7 @@ import { lstat, readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { discoverRemoteDaemon } from '../src/bridgeClient.ts';
+import { discoverRemoteDaemon, openDaemonApi } from '../src/bridgeClient.ts';
 import { buildRemoteDaemonPaths, versionDirectoryFor } from '../src/paths.ts';
 import { readDaemonRelease } from '../src/service/release.ts';
 import { computeDirectorySha256 } from '../src/upgrade/versionedStore.ts';
@@ -129,16 +129,22 @@ export function checkWindow(first, last, elapsedMs, intermediate = []) {
 
 export async function verifyLiveVideo(resources, root, version) {
   const { current, digest } = await verifyInstalledRelease(resources, root, version);
-  const link = await discoverRemoteDaemon(root);
-  check(link && link.endpoint.daemonVersion === version, 'ENDPOINT_VERSION');
-  const { endpoint, token } = link;
+  const daemon = await openDaemonApi(root).catch(() => null);
+  check(daemon, 'DAEMON_API');
+  try {
+    return await verifyRunningVideo(daemon, { resources, root, version, current, digest });
+  } finally {
+    daemon.close();
+  }
+}
+
+async function verifyRunningVideo(daemon, { resources, root, version, current, digest }) {
+  const { endpoint } = daemon;
+  check(endpoint.daemonVersion === version, 'ENDPOINT_VERSION');
   const get = async route => {
-    const response = await fetch(new URL(route, endpoint.url), {
-      headers: { authorization: 'Bearer ' + token, 'x-cindy-daemon-instance': endpoint.instanceId },
-      redirect: 'error', signal: AbortSignal.timeout(6000),
-    });
-    check(response.ok, 'DAEMON_API');
-    return response.json();
+    const response = await daemon.request(route, { timeoutMs: 6000 }).catch(() => null);
+    check(response?.status === 200, 'DAEMON_API');
+    return response.body;
   };
   const sample = async () => {
     const status = await get('/api/status');

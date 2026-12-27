@@ -34,6 +34,7 @@ import {
 import { RemoteDaemonServer } from '../edge/daemonServer.js';
 import { DeviceLinkEdge } from '../edge/deviceLinkEdge.js';
 import { RemoteDaemonEdgeManager } from '../edge/edgeManager.js';
+import { authenticateClient } from '../bridgeAuth.js';
 import { RemoteDaemonBridgeClient } from '../bridgeClient.js';
 import type { PlatformDesktopAdapter } from '../remoteDesktopService.js';
 
@@ -1233,7 +1234,8 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
       await new Promise<void>((resolve) => legacyServer.once('listening', () => resolve()));
       const legacyPort = (legacyServer.address() as { port: number }).port;
       const legacyMessages: unknown[] = [];
-      legacyServer.on('connection', (ws) => {
+      legacyServer.on('connection', async (ws) => {
+        await authenticateClient(ws, { token: 'a'.repeat(64), instanceId: 'legacy-instance' });
         ws.on('message', (raw) => {
           const msg = JSON.parse(String(raw)) as { type?: string; id?: string };
           legacyMessages.push(msg);
@@ -1281,6 +1283,7 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
           installRoot: legacyTmp,
           activeVersionDir: null,
           platform: process.platform,
+          mutualAuth: true,
         }),
         'utf8',
       );
