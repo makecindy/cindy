@@ -20482,6 +20482,7 @@
       "acpModelNotOffered": "上次啟動時，插件引擎未提供所選模型。",
       "targetModelWindowUnverified": "無法確認目標型號的視窗大小。請選回原型號，或選擇視窗大小已確認的型號，再重試傳送。",
       "remoteModelCatalogStale": "遠端模型目錄已過期。請選回原型號，或等目錄更新後再重試傳送。",
+      "remoteModelVersions": "Cindy 版本不同。任務電腦 {{host}}，提供模型的電腦 {{supplier}}。",
       "remoteModelCatalogUnchecked": "無法檢查遠端模型目錄。請選回原型號，或選擇視窗大小已確認的型號，再重試傳送。",
       "piModelUnavailable": "所選模型目前不在 Pi 的模型目錄中。請換個模型後重試。",
       "modelToolsUnsupported": "目前的模型不支援工具呼叫。請切換到支援工具呼叫的模型後再試一次。",

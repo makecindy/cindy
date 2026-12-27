@@ -20819,6 +20819,7 @@
       "acpModelNotOffered": "O mecanismo do plugin não oferecia o modelo selecionado na inicialização.",
       "targetModelWindowUnverified": "Não foi possível verificar a janela de contexto do modelo de destino. Escolha o modelo anterior ou um com janela de contexto verificada e tente enviar novamente.",
       "remoteModelCatalogStale": "O catálogo remoto de modelos está desatualizado. Escolha o modelo anterior ou aguarde a atualização do catálogo e tente enviar novamente.",
+      "remoteModelVersions": "O computador da tarefa usa o Cindy {{host}} e o que fornece o modelo usa o Cindy {{supplier}}.",
       "remoteModelCatalogUnchecked": "Não foi possível consultar o catálogo remoto de modelos. Escolha o modelo anterior ou um com janela de contexto verificada e tente enviar novamente.",
       "piModelUnavailable": "O modelo selecionado não está no catálogo de modelos do Pi no momento. Escolha outro modelo e tente novamente.",
       "modelToolsUnsupported": "Este modelo não oferece suporte a chamadas de ferramentas. Mude para um modelo compatível e tente de novo.",

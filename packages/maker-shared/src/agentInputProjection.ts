@@ -109,6 +109,20 @@ export function remoteModelWindowPair(
     ? `${current} → ${pending}\n` : '';
 }
 
+export function remoteModelVersionMismatch(
+  devices: readonly { deviceId: string; online: boolean; appVersion: string | null; isSelf?: boolean }[] | null | undefined,
+  hostDeviceId: string | null | undefined,
+  agentDeviceId: string | null | undefined,
+) {
+  if (!devices || !agentDeviceId || hostDeviceId === agentDeviceId) return null;
+  const version = (value: string | null | undefined) =>
+    typeof value === 'string' && value.length <= 64
+      ? /^v?(\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?)$/.exec(value.trim())?.[1] : undefined;
+  const host = version(devices.find(d => d.online && (hostDeviceId ? d.deviceId === hostDeviceId : d.isSelf))?.appVersion);
+  const supplier = version(devices.find(d => d.online && d.deviceId === agentDeviceId)?.appVersion);
+  return host && supplier && host !== supplier ? { host, supplier } : null;
+}
+
 export function isWorkdirMissingProjectionError(error: string | null | undefined): boolean {
   return typeof error === 'string' && error.startsWith('WORKDIR_MISSING: ');
 }

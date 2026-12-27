@@ -960,6 +960,28 @@ async function mountRemote(selectedDeviceId:string|null,onSelect=vi.fn(async()=>
   }
   return {onSelect,onClose,modelMemory};
 }
+it('shows a version difference when choosing a remote Claude model without disabling selection', async () => {
+  const onSelect = vi.fn(async () => true);
+  const entry = test.entries[0];
+  test.entries = [{ ...entry, candidates: ['claude-code'], recommended: 'claude-code', nativeAgent: 'claude-code',
+    capabilities: { 'claude-code': { ...entry.capabilities['claude-code'], contextWindowVerified: false } } }];
+  const getPresenceSnapshots = () => [
+    { deviceId: 'host', online: true, appVersion: '0.1.192' },
+    { deviceId: studioCatalog.deviceId, online: true, appVersion: '0.1.198' },
+  ];
+  await mountRemote(studioCatalog.deviceId, onSelect, studioCatalog, true, {
+    agentKind: 'claude-code', activeModelId: 'old', selectedEffort: 'high',
+    unified: { scope: 'user-device', agents: ['claude-code'], loadCapabilities: async () => ({}), onSelect,
+      remote: { catalogs: [studioCatalog], selectedDeviceId: studioCatalog.deviceId, hostDeviceId: 'host', getPresenceSnapshots } },
+  });
+  const row = test.view.groups.find((group: any) => group.key === remoteId).rows[0];
+  expect(row.config.agent).toBe('claude-code');
+  expect(row.disabled).toBe(false);
+  expect(test.view.warningNotice).toBe('message.queue.remoteModelVersions');
+  await act(async () => test.view.onSelect(row));
+  expect(onSelect).toHaveBeenCalledOnce();
+});
+
 it('lists another computer\'s providers after the controlled computer\'s own',async()=>{
   await mountRemote(null);
   expect(test.view.groups.map((g:any)=>g.key)).toEqual(['recommended',remoteId]);

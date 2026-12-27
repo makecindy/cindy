@@ -20622,6 +20622,7 @@
       "acpModelNotOffered": "The plugin engine didn’t offer the selected model at startup.",
       "targetModelWindowUnverified": "Cindy couldn’t verify the target model’s context window. Select the previous model or one with a verified context window, then retry sending.",
       "remoteModelCatalogStale": "The remote model catalog is out of date. Select the previous model or wait for the catalog to refresh, then retry sending.",
+      "remoteModelVersions": "The session host runs Cindy {{host}} and the computer providing the model runs Cindy {{supplier}}.",
       "remoteModelCatalogUnchecked": "Cindy couldn’t check the remote model catalog. Select the previous model or one with a verified context window, then retry sending.",
       "piModelUnavailable": "The selected model isn’t in Pi’s model catalog right now. Choose another model and try again.",
       "modelToolsUnsupported": "This model can’t call tools. Switch to a model that supports tool calls and try again.",
