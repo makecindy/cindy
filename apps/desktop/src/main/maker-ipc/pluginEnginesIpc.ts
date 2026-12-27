@@ -6,6 +6,7 @@ import { hostSessionIdFor } from '../remote-agent/host/sessionIdentity.js';
 import { GHOST_HARNESS_MODELS_MAX } from '@cindy/plugin-protocol';
 import type { IpcMainInvokeEvent } from 'electron';
 import { ACP_PERMISSION_MODES, supportsAcpAutoReview } from '@cindy/maker-core';
+import { redactDiagnosticText } from '@cindy/maker-shared/diagnostic-events';
 import {
   isAntigravityEngine,
   pluginEngineDefaultProviderName,
@@ -38,6 +39,7 @@ import {
   type PluginEnginePrefsInput,
   type PluginEngineView,
 } from '../../shared/pluginEngines.js';
+import { describeErrorChain } from '../utils/errorChain.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { isPluginTaskAgentDeviceId } from '../../shared/pluginTasks.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
@@ -515,6 +517,24 @@ export function pluginEngineDescriptors(
     : standalone;
 }
 
+function boundByokRemoteSnapshot(views: readonly PluginEngineView[]): string {
+  return JSON.stringify(views.filter(view => view.boundByokModels !== undefined).map(view => ({
+    key: view.key,
+    name: view.name,
+    availability: view.availability.state,
+    suspended: view.suspended === true,
+    hidden: view.hidden === true,
+    accountProviderOf: view.accountProviderOf ?? null,
+    boundByokModels: view.boundByokModels,
+    byokModelRelay: view.byokModelRelay === true,
+    hostModelRouting: view.hostModelRouting ?? null,
+    disabledModels: view.disabledModels?.map(model => model.id) ?? [],
+    permissionModes: view.permissionModes.map(({ id, displayName }) => ({ id, displayName })),
+    defaultPermissionMode: view.defaultPermissionMode,
+    pluginOwnLogin: !view.accounts?.methods.length,
+  })));
+}
+
 export interface RegisterPluginEnginesIpcOpts {
   handle(channel: string, listener: (event: IpcMainInvokeEvent, key?: unknown, extra?: unknown) => unknown): void;
   assertTrusted(event: IpcMainInvokeEvent): void;
@@ -529,6 +549,7 @@ export interface RegisterPluginEnginesIpcOpts {
     options: { fallbackToOriginal: boolean; forceRefresh?: boolean },
   ): Promise<unknown>;
   notifyRemoteChanged?(): void;
+  notifyRemoteBoundByokChanged?(): void;
   currentOwnerStamp?(): DataOwnerPushStamp;
   isCurrentOwner?(stamp: DataOwnerPushStamp): boolean;
 }
@@ -553,9 +574,11 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
   remoteUseAccess = opts.remoteUse ?? null;
   settingsAccess = opts.settings ?? null;
   accountProvidersAccess = opts.accountProviders;
+  const initialViews = listPluginEngineViews();
   let lastWindowPayload = '';
   let lastPayload = '';
-  let lastRemotePayload = JSON.stringify(remotePluginEngineViews(listPluginEngineViews(), true));
+  let lastRemotePayload = JSON.stringify(remotePluginEngineViews(initialViews, true));
+  let lastBoundByokRemotePayload = boundByokRemoteSnapshot(initialViews);
   function refreshCatalog(harness: PluginHarness, key: string, requested?: string[]) {
     const accounts = opts.accountProviders;
     if (!accounts.refreshReports || !supportsAccountModels(harness)) return;
@@ -752,6 +775,18 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
       try {
         opts.notifyRemoteChanged?.();
       } catch {
+      }
+    }
+    const boundByokRemotePayload = boundByokRemoteSnapshot(engines);
+    if (boundByokRemotePayload !== lastBoundByokRemotePayload) {
+      lastBoundByokRemotePayload = boundByokRemotePayload;
+      try {
+        opts.notifyRemoteBoundByokChanged?.();
+      } catch (error) {
+        console.warn(
+          '[plugin-engines] failed to notify remote bound BYOK change',
+          redactDiagnosticText(describeErrorChain(error), 1024),
+        );
       }
     }
     for (const listener of [...viewListeners]) {

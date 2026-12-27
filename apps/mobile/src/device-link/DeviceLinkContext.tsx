@@ -28,7 +28,7 @@ import {
 } from '@/notifications/backgroundWork';
 import { sessionOpenFor } from '@/debug/sessionOpen';
 import { invokeSendEvidence } from './invokeSendEvidence';
-import { GOAL_STATUS_CHANNEL, observeGoalStatusOffer, readGoalStatus } from './goalStatus';
+import { GOAL_STATUS_CHANNEL, observeGoalStatusOffer, observeGoalStatusPresence, readGoalStatus } from './goalStatus';
 import { invokeWithHistoryViewCapability } from './historyViewCapability';
 import { createRecoveryDiagnostics, settleMeasuredSnapshot, type RecoveryPhase } from './recoveryDiagnostics';
 import { classifySyncErrorCode } from '@/debug/syncErrorCode';
@@ -357,6 +357,7 @@ import { isFocusedRecoverySession, isRecoveringTaskScreen, subscribeRecoveryFocu
 import { createLowPriorityReadGate, isLowPriorityRead, type LatestReadHandle, type LowPriorityReadGate } from './lowPriorityReadGate';
 import { createReadInvokeDeduplicator, isDeduplicatedReadInvoke, type ReadInvokeDeduplicator } from './readInvokeDeduplicator';
 import { invokeMetricLabel, jankMetricsEnabled, recordInvokeSent, recordInvokeTransfer, recordPresenceUpdate, recordPushHandled } from '@/debug/jankMetrics';
+import { timedStallWork } from '@/debug/stallWork';
 import { localNetworkStore, type NetworkState } from '@/device-link/localNetworkStatus';
 import { ensureOnlineForRequest } from '@/device-link/connectReady';
 
@@ -463,6 +464,7 @@ export interface DeviceLinkContextValue {
   getDevicePresenceEpoch?(deviceId: string): number;
   readDeviceList(options?: { fresh?: boolean; waitForRefresh?: true }): Promise<{ devices: DeviceView[]; stale?: boolean; partial?: boolean;
     accountDirectory?: true;
+    encryptedOnly?: true;
     displayBudget?: { remainingMs: number } }>;
   beginTaskSync?(deviceId: string, sessionId: string): LatestReadHandle | undefined;
   openLink(deviceId: string): Promise<LinkAcceptPayload>;
@@ -1026,6 +1028,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       }
       return { ...result, ...(snapshot.stale ? { stale: true as const } : {}),
         ...(snapshot.value.partial === true ? { partial: true as const } : {}),
+        ...(snapshot.value.encryptedOnly === true ? { encryptedOnly: true as const } : {}),
         ...(officialRelay && !snapshot.stale && snapshot.value.partial !== true && snapshot.value.encryptedOnly !== true
           ? { accountDirectory: true as const } : {}),
         displayBudget: { remainingMs: Math.max(0, snapshot.remainingMs) } };
@@ -1960,7 +1963,9 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     const canRefreshCatalog = (deviceId: string) => client === clientRef.current
       && scopeCurrent()
       && canUsePeerData(client, deviceId)
-      && !client.needsLinkRecovery(deviceId)
+      && (!client.needsLinkRecovery(deviceId)
+        || (!sessionLinks?.ownsOutbound(deviceId)
+          && routed.isLinkReady(deviceId) && !routed.needsLinkRecovery(deviceId)))
       && (!routed.needsLinkRecovery(deviceId) || client.isLinkReady(deviceId))
       && !backgroundReleaseInFlightRef.current
       && !unresponsiveDevicesStore.has(deviceId)
@@ -2326,6 +2331,9 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         recovered: presence.recovered,
         appVersion: effectiveSnap.appVersion,
       });
+      if (presence.available) {
+        observeGoalStatusPresence(client, snap.deviceId, effectiveSnap.appVersion);
+      }
       if (shouldAdvanceDeviceAvailabilityEpoch({
         previousAvailable,
         nextAvailable: presence.available,
@@ -3222,7 +3230,26 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       else finishLatest?.sending();
       const lowPriority = opts?.background !== false && isLowPriorityRead(channel, args);
       const execute = () => channel === GOAL_STATUS_CHANNEL
-        ? readGoalStatus(client, deviceId, send)
+        ? (async () => {
+            if (!isScopedPeer(deviceId)) {
+              await recoverLinkBeforeSend(client, deviceId, preSend);
+              let waitedOpen: object | undefined;
+              const closeEpoch = userCloseEpochsRef.current.get(deviceId) ?? 0;
+              for (;;) {
+                const pendingOpen = openLinkInFlightRef.current.get(deviceId);
+                if (!pendingOpen?.pending || pendingOpen === waitedOpen) break;
+                waitedOpen = pendingOpen;
+                await pendingOpen.request.catch(() => undefined);
+                preSend();
+                if (clientRef.current !== client) throw new DeviceLinkError('NOT_CONNECTED', 'link changed');
+                if ((userCloseEpochsRef.current.get(deviceId) ?? 0) !== closeEpoch
+                  || client.isOutboundExplicitlyClosed(deviceId)) {
+                  throw new DeviceLinkError('LINK_NOT_OPEN', 'link closed');
+                }
+              }
+            }
+            return readGoalStatus(client, deviceId, send);
+          })()
         : runMobilePrReadWithSupportCache(deviceId, channel, send);
       const canCoalesce = !(opts?.preSend || opts?.onRequestWritten || opts?.onNotSent);
       const runGated = () => lowPriority
@@ -3603,7 +3630,7 @@ type RouteFrameHandlers = {
   onProjectAliasesChanged?: (deviceId: string, ownerStamp: unknown) => void;
 };
 
-function routeFrameMeasured(env: Envelope, handlers: RouteFrameHandlers): void {
+const routeFrameMeasured = timedStallWork('frameHandleMs', (env: Envelope, handlers: RouteFrameHandlers): void => {
   if (!jankMetricsEnabled() || env.kind !== 'push') {
     routeFrame(env, handlers);
     return;
@@ -3615,7 +3642,7 @@ function routeFrameMeasured(env: Envelope, handlers: RouteFrameHandlers): void {
     const channel = (env.payload as PushPayload | null)?.channel;
     recordPushHandled(typeof channel === 'string' ? channel : '(unknown)', performance.now() - started);
   }
-}
+});
 
 export function routeFrame(env: Envelope, handlers: RouteFrameHandlers = {}): void {
   const peerLinkClosed = handlePeerLinkCloseFrame(
@@ -4065,7 +4092,7 @@ async function sendOpenLink(
     liftRehydrateSuppressionOnExplicitOpen(rehydrateSuppressedDeviceIds, deviceId);
     return accepted;
   } catch (err) {
-    if (slot) settleDeviceSend(deviceId, slot, classifyLinkOpenFailure(err));
+    if (slot) settleDeviceSend(deviceId, slot, classifyLinkOpenFailure(err), err);
     throw err;
   }
 }
@@ -4139,7 +4166,7 @@ async function sendInvoke<T>(
     );
     result = await (opts?.viaTransport ? opts.viaTransport(handOff) : handOff());
   } catch (err) {
-    settleDeviceSend(deviceId, slot, preSendFailed ? 'inconclusive' : classifyDeviceSendFailure(err));
+    settleDeviceSend(deviceId, slot, preSendFailed ? 'inconclusive' : classifyDeviceSendFailure(err), err);
     throw err;
   }
   settleDeviceSend(deviceId, slot, classifyDeviceSendSuccess(channel, slot.decision === 'probe'));
@@ -4217,7 +4244,7 @@ async function sendSubscribe(
         settleDeviceSend(deviceId, slot, 'inconclusive');
         return false;
       }
-      settleDeviceSend(deviceId, slot, classifyDeviceSendFailure(err));
+      settleDeviceSend(deviceId, slot, classifyDeviceSendFailure(err), err);
       throw err;
     }
     settleDeviceSend(deviceId, slot, 'inconclusive');
@@ -4274,7 +4301,7 @@ async function sendUnsubscribe(
       if (remaining.length) await sendUnsubscribe(client, deviceId, remaining, shouldSendTopic);
       return;
     }
-    settleDeviceSend(deviceId, slot, classifyDeviceSendFailure(err));
+    settleDeviceSend(deviceId, slot, classifyDeviceSendFailure(err), err);
     throw err;
   }
   settleDeviceSend(deviceId, slot, 'inconclusive');

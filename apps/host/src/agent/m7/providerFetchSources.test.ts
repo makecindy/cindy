@@ -57,7 +57,8 @@ async function fixture(t: TestContext, writable = false, captureDocument?: Captu
   setCustomProviders([buildUserProvider({ id: 'fixture', name: 'Fixture', auth: { method: 'apiKey' },
     runtimes: { codex: { baseUrl: url, models: [{ id: 'model', name: 'Model' }] } } })]);
   let owner = { dataOwnerId: 'owner', ownerGeneration: 1 };
-  const state = { hold: 0, held: false, boundary: false, document: {}, authorized: true, beforeDispatch: () => {} };
+  const state = { hold: 0, held: false, boundary: false, document: {}, authorized: true, beforeDispatch: () => {},
+    savedHeaders: { 'x-saved': 'yes' } as Record<string, string> | null };
   const makeCaller = (abort = new AbortController()): HostIpcHandlerContext => ({
     caller: 'local', callerDocument: 'fixture-doc', owner: { ...owner }, signal: abort.signal,
     assertCallerAuthorized() { if (!state.authorized) throw Error('caller revoked'); },
@@ -76,7 +77,7 @@ async function fixture(t: TestContext, writable = false, captureDocument?: Captu
     oauthStorage: { read: readToken, readStrict: readToken, write(id, value) {
       return db.prepare('UPDATE tokens SET value=? WHERE id=?').run(value, id).changes === 1;
     }, remove: () => assert.fail() },
-    readHeaders: () => ({ 'x-saved': 'yes' }), readKey: () => 'fixture-token',
+    readHeaders: () => state.savedHeaders, readKey: () => 'fixture-token',
     outbound: (input, init, check) => hostOutbound.outboundFetch(input, init, () => { state.beforeDispatch(); check!(); }),
   });
   t.after(async () => {
@@ -137,6 +138,73 @@ test('connection checks exercise compatible wire protocols and refuse SDK-owned 
     await assert.rejects(f.sources.testConnection(f.makeCaller(), { kind: 'saved', providerId: 'fixture', agent: 'pi' }), /native SDK/);
     assert.equal(f.requests.length, count);
   }
+});
+
+test('adhoc probes never forward stored headers to a different route or auth mode', async t => {
+  const f = await fixture(t);
+  for (const change of [{ baseUrl: f.url + '/other' }, { authMethod: 'none' as const }]) {
+    const index = f.requests.length;
+    await f.sources.testConnection(f.makeCaller(), {
+      kind: 'adhoc', savedProviderId: 'fixture',
+      spec: { ...f.spec, ...change, modelId: 'model', wireProtocol: 'openai-chat' },
+    });
+    assert.equal(f.requests[index]!.headers['x-saved'], undefined);
+  }
+});
+
+test('adhoc connection probes reuse saved custom headers with explicit overrides and stripped credentials', async t => {
+  const f = await fixture(t);
+  f.state.savedHeaders = {
+    'User-Agent': 'codex_cli_rs/0.118.0',
+    originator: 'codex_cli_rs',
+    'X-Tenant': 'stored',
+    Authorization: 'Bearer stale',
+    'X-API-Key': 'stale',
+    'x-goog-api-key': 'stale',
+  };
+  const count = f.requests.length;
+  const result = await f.sources.testConnection(f.makeCaller(), {
+    kind: 'adhoc',
+    savedProviderId: 'fixture',
+    spec: {
+      ...f.spec,
+      modelId: 'model',
+      wireProtocol: 'openai-chat',
+      headers: { 'user-agent': 'explicit-agent', 'x-tenant': 'explicit', 'X-Extra': '1' },
+    },
+  });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(f.requests.length, count + 1);
+  const req = f.requests[count]!;
+  assert.equal(req.headers['user-agent'], 'explicit-agent');
+  assert.equal(req.headers.originator, 'codex_cli_rs');
+  assert.equal(req.headers['x-tenant'], 'explicit');
+  assert.equal(req.headers['x-extra'], '1');
+  assert.equal(req.headers.authorization, 'Bearer fixture-token');
+  assert.equal(req.headers['x-api-key'], undefined);
+  assert.equal(req.headers['x-goog-api-key'], undefined);
+
+  f.state.savedHeaders = null;
+  const withoutSaved = await f.sources.testConnection(f.makeCaller(), {
+    kind: 'adhoc',
+    savedProviderId: 'fixture',
+    spec: { ...f.spec, modelId: 'model', wireProtocol: 'openai-chat', headers: { 'X-Explicit': '1' } },
+  });
+  assert.equal(withoutSaved.ok, true, JSON.stringify(withoutSaved));
+  const plain = f.requests[count + 1]!;
+  assert.equal(plain.headers['x-explicit'], '1');
+  assert.equal(plain.headers.originator, undefined);
+});
+
+test('adhoc connection probes reject malformed savedProviderId', async t => {
+  const f = await fixture(t);
+  const count = f.requests.length;
+  await assert.rejects(f.sources.testConnection(f.makeCaller(), {
+    kind: 'adhoc',
+    savedProviderId: '../other',
+    spec: { ...f.spec, modelId: 'model' },
+  } as never), /INVALID_PARAMS/);
+  assert.equal(f.requests.length, count);
 });
 
 test('only the current listing can be delivered and cancellation cannot take the successor result', async t => {

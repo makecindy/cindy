@@ -468,8 +468,20 @@ export function useMobileLocalAttachments(
       enqueueUploads(candidates, { token: optionsRef.current.getAccessToken() });
       unclaimedPickerUris = unclaimedPickerUris.slice(limit);
       optionsRef.current.onPicked?.();
-    } catch (err) {
-      if (isAttachmentScopeActive()) optionsRef.current.onError(attachmentFailureMessage(err, (key) => t(key)));
+    } catch (error) {
+      if (!isAttachmentScopeActive()) return;
+      const diagnostic = attachmentFailureDiagnostic(error, key => i18n.t(key));
+      const alreadyLocalized = error instanceof Error && (
+        ['composer.upload.noFileRead', 'composer.upload.noImageRead'] as const
+      ).some(key => error.message === i18n.t(key) || error.message === t(key));
+      if (diagnostic.report && !alreadyLocalized) {
+        recordMediaUploadFailureDiagnostic({ error: diagnostic.error, uploadKind: 'image', stage: 'composer' });
+      }
+      optionsRef.current.onError(attachmentFailureMessage(
+        error,
+        key => t(key),
+        diagnostic.report && !alreadyLocalized ? 'composer.upload.noFileRead' : undefined,
+      ));
     } finally {
       void deletePickerCacheCopies(unclaimedPickerUris, 'ImagePicker');
       endPick();

@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { fork } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import sync from 'node:fs';
@@ -26,13 +25,21 @@ import { addTaskImage, taskImage, taskImageContent, taskImageHash, taskImagePath
 import { checkTaskGit, prepareIndexRefresh, refreshTaskIndex, replaceStagedEntry, setupLocalTaskGit } from '../test-support/taskGitFixture.js';
 import { taskCopyHost, type TaskCopyHostOptions } from '../test-support/taskCopyHost.js';
 import { captureLinkLogs, copyMaintenance, startCopyLink, startCopyRelay, until } from '../test-support/taskCopyLive.js';
+import { createTaskCopyPeerPool } from '../test-support/taskCopyPeerBundle.js';
 
 let linkLogs = '';
+const peerPool = createTaskCopyPeerPool();
 test.before(async () => {
   linkLogs = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-task-copy-link-log-'));
   captureLinkLogs(linkLogs);
 });
-test.after(() => fs.rm(linkLogs, { recursive: true, force: true }));
+test.after(async () => {
+  try {
+    await peerPool.dispose();
+  } finally {
+    await fs.rm(linkLogs, { recursive: true, force: true });
+  }
+});
 
 type Receive = Extract<TaskMigrationRequest, { action: 'receive' }>;
 
@@ -200,15 +207,7 @@ async function liveCopy(context: TestContext, mode = 'copy') {
   const holder: { link?: Awaited<ReturnType<typeof startCopyLink>> } = {};
   const f = await sourceHost(t, await taskCopyHost(t, {}, { taskLink: () => holder.link, bindings: mode.split('+').includes('bound') }));
   const relay = await startCopyRelay(step => t.after(step));
-  const child = fork(new URL('../test-support/task-copy-peer.ts', import.meta.url), [relay.url, mode], {
-    cwd: new URL('../../', import.meta.url),
-    execArgv: [
-      ...(process.env.CINDY_TEST_SLOW_FS === '1' ? ['--import', './src/loaders/test-slow-fs.ts'] : []),
-      '--import', './src/loaders/test-region.mjs', '--import', 'tsx', '--import', './src/loaders/register-raw.mjs',
-    ],
-    stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
-  });
-  const exit = once(child, 'exit');
+  const { child, exit } = await peerPool.acquire(relay.url, mode);
   t.after(async () => {
     if (child.connected) child.disconnect();
     // real-wait: bound the forked peer Host's shutdown so a stuck child is killed instead of orphaned
@@ -929,6 +928,40 @@ test('Host moves a task with its schedules and Goal into a real peer Host and re
   assert.deepEqual(await f.open()(null, { action: 'status', sessionId: 'task' }), settled);
   assert.equal(f.relay.actions.filter(action => action === 'receive').length, 1);
   assert.equal((await f.peer()).schedules.length, 3);
+});
+
+test('Host prepares a move of a running task with an active Goal after stopping its turn so the Goal continues on the peer', async t => {
+  let beforeGoalStop: ((id: string) => Promise<unknown> | undefined) | undefined;
+  let running!: ReturnType<typeof createArrivalQueue>;
+  const peer = fakePeer();
+  const host = await taskCopyHost(t, peer.link, { bindings: true, queue: (raw, lease) => {
+    running = createArrivalQueue(raw, [], { profile: lease.profile, current: () => lease }, {
+      beforeGoalStop: id => beforeGoalStop?.(id),
+    });
+    t.after(() => running.dispose());
+    return running;
+  } });
+  host.maker.getSession = id => running.maker.getSession(id);
+  const f = { ...await sourceHost(t, host), ...peer };
+  f.remote.plan = { peerCopy: 1, peerMove: 1, peerArrival: 1, peerBindings: 1 };
+  const owners = f.bindings ?? assert.fail('source has no binding owners');
+  await owners.seed('task');
+  beforeGoalStop = id => owners.goals.settle(id, () => 'pause', 'paused: stopped by user', () => {});
+  await running.send('task', 'work', { agentKind: 'acp', workingDir: f.project }, {});
+  assert.equal(running.isTurnRunning('task'), true);
+  const call = f.open();
+  const info = await call(null, { action: 'move-info', sessionId: 'task' });
+  assert.deepEqual([shown((info.moveInfo as { bindings: unknown }).bindings), (info.moveInfo as { blocked?: string }).blocked],
+    [['Idle', 'Once', 'Weekly', 'goal'], undefined]);
+  const started = await call(null, { ...f.start, move: { autoContinue: true, whenRunning: 'stop' } });
+  assert.equal(started.waitingForTurn, true);
+  await until(() => f.remote.received !== undefined, 'move reaches the peer');
+  await until(() => f.remote.calls.includes('receipt'), 'move settles with the peer');
+  const manifest = JSON.parse(f.remote.bytes!.manifest.toString()) as {
+    move?: { bindings?: { goals?: Array<{ status: string }> } };
+  };
+  assert.deepEqual(manifest.move?.bindings?.goals?.map(goal => goal.status), ['active']);
+  assert.ok(f.bindingLog.includes('goal-pause:task'));
 });
 
 test('Host keeps a moved Goal waiting when the peer Host fails to resume it once, and finishes only after a later receipt resumes it without resending the task input', { timeout: 120000 }, async t => {

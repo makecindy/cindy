@@ -34,6 +34,7 @@ import {
   useRemotePluginEngines,
 } from '@/hooks/usePluginEngines';
 import { invalidateModelCatalogTransportProbe, MODEL_CATALOG_TARGET_ACCESS_REVOKED } from '@/lib/invokeModelCatalog';
+import { refreshRemoteCatalogSnapshot } from '@/lib/remoteCatalogSnapshot';
 import { requestRemoteDeviceProviderModelsAutoRefresh } from '@/lib/remoteProviderModelAutoRefresh';
 import zhCN from '@/i18n/locales/zh-CN/common.json';
 import {
@@ -429,6 +430,69 @@ describe('mounted catalog recovery without a locations watcher', () => {
       window.dispatchEvent(new Event('focus'));
     });
     expect(h.invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it('surfaces an authorization gap instead of keeping cached routed catalog usable during keepCached revalidation', async () => {
+    vi.useFakeTimers();
+    const key = modelCatalogKey('share:a', 'host')!;
+    const h = createDeviceLinkHarness();
+    const hook = await renderHookFixture(() => ({
+      providers: providers.useDeviceProviders(key),
+      caps: useAgentCapabilities('claude-code', key),
+    }));
+    expect(hook.result.current.providers.providers[0]?.id).toBe('shared-a');
+    expect(hook.result.current.caps.capabilities?.availableModels[0]?.id).toBe('model-1');
+    const baseInvoke = h.invoke.getMockImplementation()!;
+    let failRouted = true;
+    h.invoke.mockImplementation(async (deviceId, channel, args) => {
+      if (failRouted && channel === CONTROLLED_MODEL_CATALOG_CHANNEL) {
+        const op = (args[0] as { channel?: string } | undefined)?.channel;
+        if (op === 'maker:provider:list' || op === 'maker:get-capabilities') {
+          throw new Error(pendingAuthorization);
+        }
+      }
+      return baseInvoke(deviceId, channel, args);
+    });
+    h.invoke.mockClear();
+    await act(async () => {
+      await refreshRemoteCatalogSnapshot('host', undefined, { keepCached: true });
+    });
+    expect(providers.getCachedDeviceProviders(key)).toBeNull();
+    expect(getCachedCapabilities('claude-code', key)).toBeNull();
+    expect(hook.result.current.providers.error).toBe(pendingAuthorization);
+    expect(hook.result.current.caps.error).toBe(pendingAuthorization);
+    expect(hook.result.current.providers.providers[0]?.id).toBe('shared-a');
+    expect(hook.result.current.caps.capabilities?.availableModels[0]?.id).toBe('model-1');
+    failRouted = false;
+    h.invoke.mockClear();
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(h.catalogReads()).toHaveLength(2);
+    expect(hook.result.current.providers.error).toBeNull();
+    expect(hook.result.current.caps.error).toBeNull();
+    expect(providers.getCachedDeviceProviders(key)?.providers[0]?.id).toBe('shared-a');
+    expect(getCachedCapabilities('claude-code', key)?.availableModels[0]?.id).toBe('model-1');
+  });
+
+  it('surfaces an authorization gap and schedules retry when a cached direct share revalidate fails', async () => {
+    vi.useFakeTimers();
+    const h = createDeviceLinkHarness();
+    const key = 'share:a';
+    const hook = await renderHookFixture(() => providers.useDeviceProviders(key));
+    expect(hook.result.current.providers[0]?.id).toBe('direct-a');
+    h.invoke.mockClear();
+    h.invoke.mockRejectedValueOnce(new Error(pendingAuthorization));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(16_000);
+      await providers.prefetchDeviceProviders(key, { revalidate: true });
+    });
+    expect(providers.getCachedDeviceProviders(key)).toBeNull();
+    expect(hook.result.current.error).toBe(pendingAuthorization);
+    expect(hook.result.current.providers[0]?.id).toBe('direct-a');
+    h.invoke.mockClear();
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(h.invoke).toHaveBeenCalledTimes(1);
+    expect(hook.result.current.error).toBeNull();
+    expect(providers.getCachedDeviceProviders(key)?.providers[0]?.id).toBe('direct-a');
   });
 });
 
