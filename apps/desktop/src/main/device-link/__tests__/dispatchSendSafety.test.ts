@@ -1277,6 +1277,227 @@ describe('[14] sendInvokeResultSafe — 结果超限兜底', () => {
     expect(sendInvokeResult).toHaveBeenCalledTimes(1);
     expect(sendInvokeResult.mock.calls[0][2]).toBe(ok);
   });
+
+  it('maker:provider:list 多运行时超大目录首发抛 PAYLOAD_TOO_LARGE → 剥离长描述后重发 ok:true 并保留全部模型', () => {
+    const longDescription = 'General-purpose chat model for coding, reasoning, and tool calls. '.repeat(28);
+    const makeModels = (count: number) => Array.from({ length: count }, (_, index) => ({
+      id: `openrouter/model-${index}`,
+      name: `Model ${index}`,
+      defaultEnabled: true,
+      contextWindow: 128_000,
+      efforts: ['low', 'high'],
+      defaultEffort: 'high',
+      description: `Model ${index} — ${longDescription}`,
+      officialDocs: 'https://openrouter.ai/models/example-docs-url-padding',
+      selectedInterface: {
+        profileId: 'chat-default',
+        providerId: 'openrouter',
+        revision: 'v1',
+        api: 'openai-completions',
+        wireModelId: `wire/model-${index}`,
+        route: { baseUrl: 'https://openrouter.ai/api/v1', wireProtocol: 'openai-chat' },
+        defaults: { description: longDescription },
+        compatibility: ['openai-chat'],
+        preferred: true,
+      },
+      availableInterfaces: [{
+        profileId: 'chat-default',
+        providerId: 'openrouter',
+        revision: 'v1',
+        api: 'openai-completions',
+        wireModelId: `wire/model-${index}`,
+        route: { baseUrl: 'https://openrouter.ai/api/v1', wireProtocol: 'openai-chat' },
+        defaults: { description: longDescription },
+        compatibility: ['openai-chat'],
+        preferred: true,
+      }],
+    }));
+    const catalog = {
+      providers: [{
+        id: 'openrouter',
+        name: 'OpenRouter',
+        connected: true,
+        agents: ['claude-code', 'codex', 'pi'],
+        models: {
+          'claude-code': makeModels(450),
+          codex: makeModels(450),
+          pi: makeModels(450),
+        },
+      }],
+    };
+    expect(Buffer.byteLength(JSON.stringify(catalog))).toBeGreaterThan(MAX_FRAME_BYTES);
+    const sendInvokeResult = vi.fn().mockImplementationOnce(() => {
+      throw tooLarge();
+    });
+    const client = mkClient({ sendInvokeResult });
+
+    const outcome = __testing.sendInvokeResultSafe(
+      client as never,
+      'android-phone',
+      'req-provider-list',
+      { ok: true, result: catalog },
+      'maker:provider:list',
+      [],
+    );
+
+    expect(outcome).toBe(true);
+    expect(sendInvokeResult).toHaveBeenCalledTimes(2);
+    const resent = sendInvokeResult.mock.calls[1][2] as InvokeResultPayload;
+    expect(resent.ok).toBe(true);
+    if (!resent.ok) return;
+    const resentBytes = Buffer.byteLength(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'invoke-result',
+      id: 'req-provider-list',
+      dst: 'android-phone',
+      payload: resent,
+    }));
+    expect(resentBytes).toBeLessThanOrEqual(MAX_FRAME_BYTES);
+    const providers = (resent.result as { providers: Array<{ models: Record<string, Array<Record<string, unknown>>> }> }).providers;
+    expect(providers[0].models['claude-code']).toHaveLength(450);
+    expect(providers[0].models.codex).toHaveLength(450);
+    expect(providers[0].models.pi).toHaveLength(450);
+    expect(providers[0].models.pi[0]).toMatchObject({
+      id: 'openrouter/model-0',
+      name: 'Model 0',
+      contextWindow: 128_000,
+      efforts: ['low', 'high'],
+      defaultEffort: 'high',
+    });
+    expect(providers[0].models.pi[0]).not.toHaveProperty('description');
+    expect(providers[0].models.pi[0]).not.toHaveProperty('officialDocs');
+    expect((providers[0].models.pi[0].selectedInterface as Record<string, unknown>).wireModelId).toBe('wire/model-0');
+    expect((providers[0].models.pi[0].selectedInterface as Record<string, unknown>).defaults).toEqual({});
+  });
+
+  it('maker:provider:list 一级去描述仍超 2 MiB 时 → 二级精简 availableInterfaces 等附属字段后重发 ok:true', () => {
+    const interfaces = Array.from({ length: 6 }, (_, i) => ({
+      profileId: `profile-${i}`,
+      providerId: 'openrouter',
+      revision: 'v1',
+      api: 'openai-completions',
+      wireModelId: `upstream/route-${i}`,
+      route: { baseUrl: 'https://openrouter.ai/api/v1/extra-routing-path', wireProtocol: 'openai-chat' },
+      defaults: {},
+      compatibility: ['openai-chat', 'openai-responses'],
+      preferred: i === 0,
+    }));
+    const models = Array.from({ length: 1200 }, (_, index) => ({
+      id: `openrouter/deep-${index}`,
+      name: `Deep ${index}`,
+      defaultEnabled: true,
+      contextWindow: 128_000,
+      efforts: ['high'],
+      defaultEffort: 'high',
+      cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
+      modalities: { input: ['text', 'image'], output: ['text'] },
+      selectedInterface: interfaces[0],
+      availableInterfaces: interfaces,
+    }));
+    const catalog = {
+      providers: [{ id: 'openrouter', name: 'OpenRouter', connected: true, agents: ['pi'], models: { pi: models } }],
+    };
+    expect(Buffer.byteLength(JSON.stringify(catalog))).toBeGreaterThan(MAX_FRAME_BYTES);
+    const sendInvokeResult = vi.fn().mockImplementationOnce(() => {
+      throw tooLarge();
+    });
+    const client = mkClient({ sendInvokeResult });
+
+    const outcome = __testing.sendInvokeResultSafe(
+      client as never,
+      'android-phone',
+      'req-stage2-catalog',
+      { ok: true, result: catalog },
+      'maker:provider:list',
+      [],
+    );
+
+    expect(outcome).toBe(true);
+    expect(sendInvokeResult).toHaveBeenCalledTimes(2);
+    const resent = sendInvokeResult.mock.calls[1][2] as InvokeResultPayload;
+    expect(resent.ok).toBe(true);
+    if (!resent.ok) return;
+    const providers = (resent.result as { providers: Array<{ models: { pi: Array<Record<string, unknown>> } }> }).providers;
+    expect(providers[0].models.pi).toHaveLength(1200);
+    expect(providers[0].models.pi[0]).not.toHaveProperty('availableInterfaces');
+    expect(providers[0].models.pi[0]).not.toHaveProperty('cost');
+    expect(providers[0].models.pi[0].selectedInterface).toEqual({
+      profileId: 'profile-0',
+      providerId: 'openrouter',
+      api: 'openai-completions',
+      wireModelId: 'upstream/route-0',
+      defaults: {},
+    });
+  });
+
+  it('maker:model-catalog:read 代理 maker:provider:list 抛 PAYLOAD_TOO_LARGE → 触发同样目录压缩并重发 ok:true', () => {
+    const longDescription = 'Catalog prose '.repeat(140);
+    const models = Array.from({ length: 1200 }, (_, index) => ({
+      id: `supplier/model-${index}`,
+      name: `Supplier ${index}`,
+      defaultEnabled: true,
+      contextWindow: 64_000,
+      efforts: [],
+      defaultEffort: null,
+      description: longDescription,
+    }));
+    const catalog = {
+      providers: [{ id: 'supplier', name: 'Supplier', connected: true, agents: ['pi'], models: { pi: models } }],
+    };
+    const sendInvokeResult = vi.fn().mockImplementationOnce(() => {
+      throw tooLarge();
+    });
+    const client = mkClient({ sendInvokeResult });
+
+    const outcome = __testing.sendInvokeResultSafe(
+      client as never,
+      'android-phone',
+      'req-proxied-catalog',
+      { ok: true, result: catalog },
+      'maker:model-catalog:read',
+      [{ op: 'read', agentDeviceId: 'supplier-pc', channel: 'maker:provider:list', args: [] }],
+    );
+
+    expect(outcome).toBe(true);
+    expect(sendInvokeResult).toHaveBeenCalledTimes(2);
+    const resent = sendInvokeResult.mock.calls[1][2] as InvokeResultPayload;
+    expect(resent.ok).toBe(true);
+    if (!resent.ok) return;
+    const providers = (resent.result as { providers: Array<{ models: { pi: Array<Record<string, unknown>> } }> }).providers;
+    expect(providers[0].models.pi).toHaveLength(1200);
+    expect(providers[0].models.pi[0]).not.toHaveProperty('description');
+  });
+
+  it('maker:provider:list 两级压缩后仍超 2 MiB 上限 → 回退为 PAYLOAD_TOO_LARGE 错误，不静默截断模型', () => {
+    const models = Array.from({ length: 16_000 }, (_, index) => ({
+      id: `massive/provider-model-identifier-with-long-name-${index}`,
+      name: `Massive Provider Model Display Name ${index}`,
+      defaultEnabled: true,
+      contextWindow: 128_000,
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: 'medium',
+    }));
+    const sendInvokeResult = vi.fn().mockImplementationOnce(() => {
+      throw tooLarge();
+    });
+    const client = mkClient({ sendInvokeResult });
+
+    const outcome = __testing.sendInvokeResultSafe(
+      client as never,
+      'android-phone',
+      'req-massive-catalog',
+      { ok: true, result: { providers: [{ id: 'massive', connected: true, models: { pi: models } }] } },
+      'maker:provider:list',
+      [],
+    );
+
+    expect(outcome).toBe(true);
+    expect(sendInvokeResult).toHaveBeenCalledTimes(2);
+    expect(sendInvokeResult.mock.calls[1][2]).toEqual({
+      ok: false,
+      error: { code: 'PAYLOAD_TOO_LARGE', message: expect.any(String) },
+    });
+  });
 });
 
 describe('[13] forwardPush — 转发失败 best-effort,不冒泡', () => {
