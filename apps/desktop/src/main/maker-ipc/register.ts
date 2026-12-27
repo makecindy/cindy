@@ -24087,8 +24087,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         lastRouteChange: visibleRouteChange(id, change),
         pendingMutation:
           pendingHarnessRuntimeMutation(agentSwitchPending.get(id), control.generation, agentDeviceId)
-          ?? control.pending
-          ?? userStagedSelectionProjection(agentSwitchPending.get(id), control.generation, agentDeviceId),
+          ?? userStagedSelectionProjection(agentSwitchPending.get(id), control.generation, agentDeviceId)
+          ?? control.pending,
         routeSource: {
           kind: locationKind,
           providerDeviceId: agentDeviceId ?? 'local',
