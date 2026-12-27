@@ -240,29 +240,38 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     reply: unknown,
     shouldPublish?: () => boolean,
   ): Promise<void> => {
-    const active = roomHistory;
+    const active = roomHistory && followedHistory(roomHistory.self);
     const isCurrent = () => !!active && active.current() && !ports.profileHeld() && active.key === historyKey(active.self);
-    if (isCurrent()) {
+    if (active) {
       const ordinary = body.following === undefined && body.muted === undefined
         && body.markedUnread === undefined && body.notificationMode === undefined
         && typeof body.readSeq === 'string' && /^\d{1,30}$/.test(body.readSeq);
       if (ordinary) {
         const threadRootId = typeof body.threadRootId === 'string' && body.threadRootId ? body.threadRootId : null;
         const requested = body.readSeq as string;
-        const replied = reply && typeof reply === 'object' && 'readSeq' in reply
-          && typeof (reply as { readSeq?: unknown }).readSeq === 'string'
-          && /^\d{1,30}$/.test((reply as { readSeq: string }).readSeq)
-          ? (reply as { readSeq: string }).readSeq
+        const row = reply && typeof reply === 'object' ? reply as Record<string, unknown> : undefined;
+        const replied = typeof row?.readSeq === 'string' && /^\d{1,30}$/.test(row.readSeq)
+          ? row.readSeq
           : requested;
         const readSeq = !threadRootId && BigInt(replied) > BigInt(requested) ? requested : replied;
         const key = threadRootId ?? 'main';
-        const existing = active!.value.committedSnapshot<Snapshot>(id)?.reads;
-        const applied = existing?.some(item => item.thread_key === key) === true
-          ? await active!.value.readState(id, { threadRootId, readSeq, following: false, muted: false }, true).catch(() => false)
-          : false;
-        if (!applied && isCurrent()) active!.value.invalidate(id, true);
+        const hadEntry = active.value.committedSnapshot<Snapshot>(id)?.reads?.some(item => item.thread_key === key) === true;
+        const validNotificationScope = row?.notificationScope === 'all'
+          || row?.notificationScope === 'mentions'
+          || row?.notificationScope === null;
+        const hasPreferences = typeof row?.following === 'boolean' && typeof row?.muted === 'boolean'
+          && (threadRootId !== null || validNotificationScope);
+        const applied = await active.value.readState(id, {
+          threadRootId,
+          readSeq,
+          following: typeof row?.following === 'boolean' ? row.following : false,
+          muted: typeof row?.muted === 'boolean' ? row.muted : false,
+          ...(typeof row?.markedUnread === 'boolean' ? { markedUnread: row.markedUnread } : {}),
+          ...(validNotificationScope ? { notificationScope: row.notificationScope } : {}),
+        }, true).catch(() => false);
+        if ((!applied || (!hadEntry && !hasPreferences)) && isCurrent()) active.value.invalidate(id, true);
       } else {
-        active!.value.invalidate(id, true);
+        active.value.invalidate(id, true);
       }
     }
     if (shouldPublish?.() === false) return;

@@ -78,6 +78,7 @@ async function chatCloud(t: TestContext, self: string, kind: 'group' | 'direct' 
     cursor: 120, readSeq: '100', gone: false, selfState: 'joined', log: [] as Array<{ cursor: number; changes: unknown[] }>,
     gate: undefined as undefined | { acceptsRoute(route: string): boolean; arrived(): void; release: Promise<void> },
     readers: false, othersRead: undefined as undefined | Array<{ thread_key: string; read_seq: string }>,
+    noMainRead: false,
     threadIndex: false, threadReads: [] as Array<{ thread_key: string; read_seq: string; following?: boolean }>,
     failPage: undefined as undefined | ((route: string) => boolean),
     chatMode: undefined as 'standard' | 'topic' | undefined, topicLock: false,
@@ -104,7 +105,7 @@ async function chatCloud(t: TestContext, self: string, kind: 'group' | 'direct' 
     if (route === `/conversations/${room}/snapshot`) {
       const window = [...state.messages].sort((left, right) => Number(left.seq) - Number(right.seq)).slice(-100).reverse();
       return { room: roomJson(), members: members(), messages: window, cursor: String(state.cursor),
-        reads: [{ thread_key: 'main', read_seq: state.readSeq, following: true, muted: false }, ...state.threadReads],
+        reads: state.noMainRead ? [...state.threadReads] : [{ thread_key: 'main', read_seq: state.readSeq, following: true, muted: false }, ...state.threadReads],
         ...(state.othersRead ? { othersRead: state.othersRead } : {}) };
     }
     const single = /^\/conversations\/([^/?]+)\/messages\/([^/?]+)$/.exec(route);
@@ -1280,4 +1281,123 @@ test('marking a group read clears unread and advances readSequence on immediate 
   await r.entry.noteReadState(r.cloud.room, { readSeq: '0', notificationMode: 'mentions' }, { readSeq: '0' });
   ok(await r.reads.getGroup(r.cloud.room, {}, owner.authority));
   assert.equal(r.cloud.snapshots(), snapshotsBefore + 1);
+});
+
+test('marking a group read with empty reads advances cacheOnly reopen before refresh and reconciles metadata on refresh', async t => {
+  const r = await rig(t);
+  r.cloud.state.noMainRead = true;
+  r.cloud.state.readSeq = '0';
+  r.cloud.state.messages = r.cloud.state.messages.map(row => Number(row.seq) > 100
+    ? { ...row, authorId: r.cloud.peerId, author: { kind: 'human', name: 'Dana' } }
+    : row);
+  const owner = window();
+  const initial = ok(await r.reads.getGroup(r.cloud.room, {}, owner.authority));
+  assert.equal(initial.readSequence, '0');
+  assert.equal(initial.serverUnread?.count, 20);
+  const latest = initial.messages.at(-1)!;
+  const controller = new AbortController();
+  const identity = buildCloudChatIdentity(
+    { actor: { id: r.self, kind: 'human', name: 'Chris' }, deviceId: 'device-1', capabilities: { conversationListStateVersion: 1 } } as never,
+    [{ id: r.self, externalId: 'owner-a', kind: 'human', name: 'Chris', disabled: false, avatar: null, homeDeviceId: null }],
+  );
+  const cloudRooms = createCloudChatRoomsCore({
+    request: (route, _signal, method, body) => r.cloud.request(route, method, body) as never,
+    shares: {
+      createChatInviteShare: async () => { throw new Error('UNUSED'); },
+      resolveChatInviteShare: async () => { throw new Error('UNUSED'); },
+      notifyChatInviteRevoked: async () => {},
+      chatInviteShareBase: () => 'https://share.invalid',
+    },
+    ossBaseUrl: () => undefined,
+    token: () => 'token',
+    outboundFetch: () => Promise.reject(new Error('UNUSED')),
+    readLocalProfiles: async () => [],
+    personalList: () => createConversationListState(),
+    onChanged: groupId => { r.entry.emitChanged(groupId); },
+    onReadStateChanged: (groupId, body, reply, shouldPublish) => r.entry.noteReadState(groupId, body, reply, shouldPublish),
+  });
+  const managed = await cloudRooms.manage({
+    authority: {
+      principal: 'owner-a',
+      requestId: randomUUID(),
+      receiptLifetime: controller.signal,
+      assertReadable() {},
+      assertWritable() {},
+      assertDeliveryCurrent() {},
+    },
+    revision: 'rev-1',
+    signal: controller.signal,
+    document: 'doc-1',
+    identity,
+    canFinalize: () => true,
+    onDispatch: () => () => {},
+  }, { groupId: r.cloud.room, action: { type: 'read', messageId: latest.id, readSeq: latest.serverSequence } });
+  assert.deepEqual(managed, { ok: true });
+  assert.equal(r.cloud.state.readSeq, '120');
+
+  const reopenedCached = ok(await r.reads.getGroup(r.cloud.room, { cacheOnly: true }, owner.authority));
+  assert.equal(reopenedCached.readSequence, '120');
+  assert.equal(reopenedCached.serverUnread?.count, 0);
+
+  const snapshotsBefore = r.cloud.snapshots();
+  r.cloud.state.noMainRead = false;
+  const refreshed = ok(await r.reads.getGroup(r.cloud.room, {}, owner.authority));
+  assert.equal(refreshed.readSequence, '120');
+  assert.equal(refreshed.serverUnread?.count, 0);
+  assert.equal(r.cloud.snapshots(), snapshotsBefore + 1);
+});
+
+test('marking a group read after a completed hold cycle still notifies changed listeners', async t => {
+  const r = await rig(t);
+  r.cloud.state.messages = r.cloud.state.messages.map(row => Number(row.seq) > 100
+    ? { ...row, authorId: r.cloud.peerId, author: { kind: 'human', name: 'Dana' } }
+    : row);
+  const owner = window();
+  const initial = ok(await r.reads.getGroup(r.cloud.room, {}, owner.authority));
+  assert.equal(initial.readSequence, '100');
+  const latest = initial.messages.at(-1)!;
+  r.hold(true);
+  r.hold(false);
+  const changedBefore = r.changed.length;
+  const controller = new AbortController();
+  const identity = buildCloudChatIdentity(
+    { actor: { id: r.self, kind: 'human', name: 'Chris' }, deviceId: 'device-1', capabilities: { conversationListStateVersion: 1 } } as never,
+    [{ id: r.self, externalId: 'owner-a', kind: 'human', name: 'Chris', disabled: false, avatar: null, homeDeviceId: null }],
+  );
+  const cloudRooms = createCloudChatRoomsCore({
+    request: (route, _signal, method, body) => r.cloud.request(route, method, body) as never,
+    shares: {
+      createChatInviteShare: async () => { throw new Error('UNUSED'); },
+      resolveChatInviteShare: async () => { throw new Error('UNUSED'); },
+      notifyChatInviteRevoked: async () => {},
+      chatInviteShareBase: () => 'https://share.invalid',
+    },
+    ossBaseUrl: () => undefined,
+    token: () => 'token',
+    outboundFetch: () => Promise.reject(new Error('UNUSED')),
+    readLocalProfiles: async () => [],
+    personalList: () => createConversationListState(),
+    onChanged: groupId => { r.entry.emitChanged(groupId); },
+    onReadStateChanged: (groupId, body, reply, shouldPublish) => r.entry.noteReadState(groupId, body, reply, shouldPublish),
+  });
+  const managed = await cloudRooms.manage({
+    authority: {
+      principal: 'owner-a',
+      requestId: randomUUID(),
+      receiptLifetime: controller.signal,
+      assertReadable() {},
+      assertWritable() {},
+      assertDeliveryCurrent() {},
+    },
+    revision: 'rev-1',
+    signal: controller.signal,
+    document: 'doc-1',
+    identity,
+    canFinalize: () => true,
+    onDispatch: () => () => {},
+  }, { groupId: r.cloud.room, action: { type: 'read', messageId: latest.id, readSeq: latest.serverSequence } });
+  assert.deepEqual(managed, { ok: true });
+  assert.equal(r.cloud.state.readSeq, '120');
+  assert.equal(r.changed.length, changedBefore + 1);
+  assert.equal(r.changed.at(-1), r.cloud.room);
 });
