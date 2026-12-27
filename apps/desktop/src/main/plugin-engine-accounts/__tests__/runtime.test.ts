@@ -1095,10 +1095,56 @@ describe('plugin engine account pool', () => {
       expect(lease?.accountId).toBe(A);
       lease?.release();
       expect(probe.mock.calls.map(([, dir]) => path.basename(dir!))).toEqual([A, A]);
+      expect(probe.mock.calls[1]?.[2]).toEqual({ force: true });
     } finally {
       vi.useRealTimers();
     }
   });
+
+  it.each(['signed-in', 'signed-out', 'unavailable'] as const)(
+    'waits for a slow forced status probe on an expired signed-out pinned account: %s',
+    async outcome => {
+      const sessionId = `stale-signed-out-${outcome}`;
+      const keys = [`task:${sessionId}`];
+      await writePluginEngineBindings(ENGINE, keys, 'default', PROVIDER);
+      const probe = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus);
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+      try {
+        probe.mockResolvedValueOnce({ state: 'signed-out' });
+        await expect(acquirePluginEngineAccount(PROVIDER, undefined, keys)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED');
+        expect(probe).toHaveBeenLastCalledWith(ENGINE, undefined, { force: true });
+
+        vi.advanceTimersByTime(61_000);
+        probe.mockClear();
+        const pending = Promise.withResolvers<Awaited<ReturnType<typeof probe>>>();
+        const entered = Promise.withResolvers<void>();
+        probe.mockImplementationOnce(() => { entered.resolve(); return pending.promise; });
+
+        const acquiring = acquirePluginEngineAccount(PROVIDER, undefined, keys);
+        const settled = vi.fn();
+        void acquiring.then(settled, settled);
+        await entered.promise;
+        expect(probe).toHaveBeenCalledWith(ENGINE, undefined, { force: true });
+
+        await vi.advanceTimersByTimeAsync(2_001);
+        expect(settled).not.toHaveBeenCalled();
+
+        if (outcome === 'signed-in') pending.resolve({ state: 'signed-in', identity: { email: 'default@example.com' } });
+        else if (outcome === 'signed-out') pending.resolve({ state: 'signed-out' });
+        else pending.resolve(null);
+
+        if (outcome === 'signed-out') {
+          await expect(acquiring).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED');
+        } else {
+          const lease = await acquiring;
+          expect(lease?.accountId).toBe('default');
+          lease?.release();
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it('leaves healthy accounts and unrelated failed reads to ordinary admission', async () => {
     const sessionId = 'healthy-bound';

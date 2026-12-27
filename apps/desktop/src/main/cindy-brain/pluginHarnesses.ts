@@ -135,11 +135,19 @@ export interface PluginHarnessUsageReadOptions {
   onProbeResult?(usage: GhostHarnessUsage | null, startedAtMs: number): void;
 }
 
+export interface PluginHarnessAccountStatusReadOptions {
+  force?: boolean;
+}
+
 export interface ReconcilablePluginHarnessRegistry extends PluginHarnessRegistry {
   readUsage(key: string, accountDir?: string, options?: PluginHarnessUsageReadOptions): Promise<GhostHarnessUsage | null>;
   invalidateUsage(key: string, accountDir?: string): void;
   recordActivity(key: string, accountDir?: string): void;
-  readAccountStatus(key: string, accountDir?: string): Promise<GhostHarnessAccountStatus | null>;
+  readAccountStatus(
+    key: string,
+    accountDir?: string,
+    options?: PluginHarnessAccountStatusReadOptions,
+  ): Promise<GhostHarnessAccountStatus | null>;
   loginAccount(key: string, accountDir: string | undefined, methodId: string, secret?: string): Promise<GhostHarnessAccountLoginResult>;
   cancelAccountLogin(key: string, accountDir: string | undefined): Promise<void>;
   readPublished(key: string): PluginHarness | undefined;
@@ -610,7 +618,7 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
       }
       return settleFlight;
     },
-    async readAccountStatus(key, accountDir) {
+    async readAccountStatus(key, accountDir, options) {
       const call = deps.callAccount;
       if (!call) return null;
       const find = () => findLive(key, (item) => !!item.accounts
@@ -618,7 +626,9 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
       const harness = find();
       if (!harness) return null;
       const raw = await call(harness.ghostId, 'accountStatus', {
-        harnessId: harness.harnessId, ...(accountDir !== undefined ? { accountDir } : {}),
+        harnessId: harness.harnessId,
+        ...(accountDir !== undefined ? { accountDir } : {}),
+        ...(options?.force ? { force: true } : {}),
       }, ACCOUNT_STATUS_TIMING);
       return find() ? parseGhostHarnessAccountStatus(raw) : null;
     },
@@ -871,8 +881,12 @@ export function resetPluginEngineSessionsForTests(): void {
   liveEngineSessions.clear();
 }
 
-export function readPluginHarnessAccountStatus(key: string, accountDir?: string): Promise<GhostHarnessAccountStatus | null> {
-  return registry.readAccountStatus(key, accountDir);
+export function readPluginHarnessAccountStatus(
+  key: string,
+  accountDir?: string,
+  options?: PluginHarnessAccountStatusReadOptions,
+): Promise<GhostHarnessAccountStatus | null> {
+  return registry.readAccountStatus(key, accountDir, options);
 }
 
 export function loginPluginHarnessAccount(

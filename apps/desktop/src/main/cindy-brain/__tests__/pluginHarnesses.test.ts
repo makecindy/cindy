@@ -441,6 +441,13 @@ describe('plugin harness registry', () => {
     await expect(r.registry.spawn('dsh-plugin:dsh', { accountDir: account })).resolves.toBe(r.process);
     expect(r.deps.spawn).toHaveBeenLastCalledWith('dsh-plugin', 'dsh', { accountDir: account });
     expect(await r.registry.readAccountStatus('dsh-plugin:dsh', account)).toEqual({ state: 'signed-in', identity: { email: 'a@example.com' } });
+    expect(call).toHaveBeenLastCalledWith('dsh-plugin', 'accountStatus',
+      { harnessId: 'dsh', accountDir: account }, expect.objectContaining({ timeoutMs: expect.any(Number) }));
+    expect(await r.registry.readAccountStatus('dsh-plugin:dsh', undefined, { force: true })).toEqual({
+      state: 'signed-in', identity: { email: 'a@example.com' },
+    });
+    expect(call).toHaveBeenLastCalledWith('dsh-plugin', 'accountStatus',
+      { harnessId: 'dsh', force: true }, expect.objectContaining({ timeoutMs: expect.any(Number) }));
     expect(await r.registry.loginAccount('dsh-plugin:dsh', account, 'api-key')).toEqual({ ok: false, error: 'invalid-secret' });
     expect(await r.registry.loginAccount('dsh-plugin:dsh', account, 'api-key', 'sk-1')).toEqual({ ok: true });
     expect(call).toHaveBeenLastCalledWith('dsh-plugin', 'accountLogin',

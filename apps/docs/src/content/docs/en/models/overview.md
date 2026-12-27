@@ -81,7 +81,7 @@ For example, if a model’s usage grows from 4 million to 8 million tokens, its 
 
 ## Antigravity account temporarily unavailable after a disconnection
 
-On the computer running the task, open **Settings → Model Providers → Antigravity**. If you see **Retry** next to the account, select it to check the sign-in status again. If the check timed out or the email address was unavailable, check the network first. You can stay signed in to Google.
+On the computer providing this model, open **Settings → Model Providers → Antigravity**. If you see **Retry** next to the account, select it to check the sign-in status again. If the check timed out or the email address was unavailable, check the network first. You can stay signed in to Google.
 
 If the task is already waiting for the network to return, Cindy rechecks any unconfirmed account identity during recovery. The task can continue once Cindy confirms the original account. If the task stopped, return to it and select **Retry**. If you see a different email address, check the account assigned to the task before deciding whether to switch.
 

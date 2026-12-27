@@ -21842,21 +21842,21 @@
     },
     "subscriptionAccountError": {
       "poolCooling": "Akun untuk model ini sedang dalam masa tunggu. Coba lagi setelah masa tunggu berakhir.",
-      "poolVerification": "Buka pengaturan penyedia model di komputer yang menjalankan tugas, selesaikan verifikasi akun, lalu coba lagi.",
+      "poolVerification": "Buka pengaturan penyedia model di komputer yang menyediakan model ini, selesaikan verifikasi akun, lalu coba lagi.",
       "unreachable": "Layanan akun Codex sementara tidak terjangkau.",
       "rechecking": "Layanan akun Codex sementara tidak terjangkau. Mencoba lagi pada {{resetAt}}.",
       "poolModelLimited": "Pemakaian langganan untuk model ini sudah mencapai batas. Kamu dapat mengganti model sekarang.",
       "poolRetryUntil": "Coba lagi setelah {{resetAt}}.",
-      "poolOtherSignedOut": "Akun langganan lain sudah keluar. Kamu dapat masuk di komputer yang menjalankan tugas lalu coba lagi.",
-      "poolUnavailable": "Tidak ada akun langganan yang tersedia untuk model ini. Ganti model atau periksa akun di komputer yang menjalankan tugas.",
+      "poolOtherSignedOut": "Akun langganan lain sudah keluar. Kamu dapat masuk di komputer yang menyediakan model ini lalu coba lagi.",
+      "poolUnavailable": "Tidak ada akun langganan yang tersedia untuk model ini. Ganti model atau periksa akun di komputer yang menyediakan model ini.",
       "limited": "Akun langganan yang dipakai tugas ini sudah mencapai batas penggunaan. Tunggu batasnya diatur ulang lalu coba lagi, atau pilih sumber model lain. Tugas ini tetap terikat ke akun semula dan tidak berganti akun otomatis.",
       "limitedUntil": "Akun langganan yang dipakai tugas ini sudah mencapai batas penggunaan. Perkiraan reset: {{resetAt}}. Tunggu sampai waktu itu lalu coba lagi, atau pilih sumber model lain. Tugas ini tetap terikat ke akun semula dan tidak berganti akun otomatis.",
-      "loginRequired": "Akun langganan yang dipakai tugas ini perlu masuk ulang. Masuk lagi ke akun tersebut di komputer yang menjalankan tugas, lalu coba lagi.",
+      "loginRequired": "Akun langganan yang dipakai tugas ini perlu masuk ulang. Masuk lagi ke akun tersebut di komputer yang menyediakan model ini, lalu coba lagi.",
       "verificationRequired": "Akun Google yang dipakai tugas ini perlu verifikasi. Buka Google di browser, masuk dengan akun itu dan selesaikan verifikasi, lalu coba lagi",
       "sourceUnavailable": "Sumber model saat ini tidak tersedia. Pilih sumber lain atau coba lagi nanti.",
       "licenseRequired": "Akun Google yang dipakai tugas ini tidak punya lisensi untuk layanan ini. Untuk akun kantor atau sekolah, minta administrator memberikan lisensi. Untuk akun pribadi, perbarui Antigravity ke versi terbaru, masuk lagi, lalu coba lagi. Kamu juga bisa beralih ke akun lain di pengaturan penyedia model.",
       "signingIn": "Akun langganan yang dipakai tugas ini sedang masuk. Selesaikan proses masuknya lalu coba lagi.",
-      "unavailable": "Akun langganan yang terikat pada tugas ini tidak bisa dipakai untuk permintaan ini. Periksa pengaturan akun di penyedia model pada komputer yang menjalankan tugas, atau pilih sumber model lain.",
+      "unavailable": "Akun langganan yang terikat pada tugas ini tidak bisa dipakai untuk permintaan ini. Periksa pengaturan akun di penyedia model pada komputer yang menyediakan model ini, atau pilih sumber model lain.",
       "providerGroupMemberPaused": "Komputer yang ditugaskan ke tugas ini sedang dijeda di grup komputernya dan tidak ada pengganti yang tersedia. Periksa pengaturan grup komputer atau pilih sumber model lain.",
       "providerGroupMemberRemoved": "Komputer yang ditugaskan ke tugas ini telah dihapus dari grup komputernya dan tidak ada pengganti yang tersedia. Periksa pengaturan grup komputer atau pilih sumber model lain.",
       "providerGroupMemberUnavailable": "Komputer yang ditugaskan ke tugas ini sedang dijeda atau tidak lagi tersedia di grup komputernya. Periksa pengaturan grup komputer atau pilih sumber model lain.",
@@ -21864,7 +21864,7 @@
       "providerGroupModelCooling": "Model {{model}} sedang dalam masa tunggu di grup komputer. Ganti model atau coba lagi setelah masa tunggu berakhir.",
       "providerGroupCoolingUntil": "Komputer di grup komputer sedang dalam masa tunggu hingga {{resetAt}}. Ganti model atau coba lagi setelah masa tunggu berakhir.",
       "providerGroupCooling": "Komputer di grup komputer sedang dalam masa tunggu. Ganti model atau coba lagi setelah masa tunggu berakhir.",
-      "legacy": "Akun langganan yang terikat pada tugas ini belum tersedia. Periksa status masuk dan penggunaan akun tersebut di komputer yang menjalankan tugas, atau pilih sumber model lain. Tugas ini tidak berganti akun otomatis."
+      "legacy": "Akun langganan yang terikat pada tugas ini belum tersedia. Periksa status masuk dan penggunaan akun tersebut di komputer yang menyediakan model ini, atau pilih sumber model lain. Tugas ini tidak berganti akun otomatis."
     },
     "forkRecovery": {
       "choose": "Pilih Penyedia lain untuk melanjutkan",
@@ -30632,8 +30632,7 @@
     "pickUiUnsupported": "Remote plugin calls cannot open file or folder pickers on the plugin’s computer. Perform this action directly on that computer.",
     "localControlDisabled": "Komputer ini menonaktifkan kendali jarak jauh untuk komputer target. Aktifkan kembali di pengaturan Cindy di perangkat ini.",
     "localRevoked": "Komputer ini mencabut akses jarak jauh untuk komputer target. Otorisasi ulang di pengaturan Cindy di perangkat ini."
-  }
-,
+  },
   "rendererOomRecovery": {
     "close": "Tutup",
     "message": "Jendela dipulihkan secara otomatis setelah kehabisan memori. Tugas yang sedang berjalan tetap dipertahankan.",

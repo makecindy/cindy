@@ -669,7 +669,9 @@ async function readStatus(
   const requestedAt = Date.now();
   const read: Promise<StatusSnapshot> = (async (): Promise<StatusSnapshot> => {
     try {
-      const status = await readPluginHarnessAccountStatus(ref.engineKey, dirOf(ref, accountId));
+      const status = force
+        ? await readPluginHarnessAccountStatus(ref.engineKey, dirOf(ref, accountId), { force: true })
+        : await readPluginHarnessAccountStatus(ref.engineKey, dirOf(ref, accountId));
       return { status, failed: status === null, at: Date.now(), requestedAt };
     } catch {
       return { status: null, failed: true, at: Date.now(), requestedAt };
@@ -1294,8 +1296,20 @@ export async function acquirePluginEngineAccount(
   const reads = (pinnedTarget ? [pinnedTarget] : providerAccounts(pool, selectionSuffix)
     .filter(account => !account.paused).map(account => account.id));
   const pending = new Set<Promise<unknown>>();
+  const readStartedAt = Date.now();
   for (const id of reads) {
-    const read = Promise.all([readStatus(state, ref, id), readUsage(state, ref, id)]);
+    const cached = state.status.get(accountKey(engineKey, id));
+    const pinnedAccount = id === pinnedTarget ? pool.accounts.find(entry => entry.id === id) : undefined;
+    const forcePinnedRefresh = id === pinnedTarget
+      && !isStatusFresh(cached, readStartedAt)
+      && (!cached
+        || cached.status?.state === 'signed-out'
+        || cached.lastKnownSignedOut === true
+        || (!!pinnedAccount && !cached.failed && !signedInFor(cached, pinnedAccount)));
+    const read = Promise.all([
+      readStatus(state, ref, id, forcePinnedRefresh ? 'retry' : false),
+      readUsage(state, ref, id),
+    ]);
     pending.add(read);
     void read.finally(() => pending.delete(read)).catch(() => {});
   }
@@ -1310,6 +1324,20 @@ export async function acquirePluginEngineAccount(
   }
 
   if (pinnedTarget) {
+    const key = accountKey(engineKey, pinnedTarget);
+    const cached = state.status.get(key);
+    const pinnedAccount = effectivePluginEnginePool(engineKey).accounts.find(entry => entry.id === pinnedTarget);
+    const flight = state.statusFlights.get(key);
+    if (
+      flight
+      && pinnedAccount
+      && cached
+      && !isStatusFresh(cached, Date.now())
+      && !cached.failed
+      && !signedInFor(cached, pinnedAccount)
+    ) {
+      await flight;
+    }
     const recheck = recheckBoundIdentity(state, ref, pinnedTarget);
     if (recheck) await recheck;
   }
