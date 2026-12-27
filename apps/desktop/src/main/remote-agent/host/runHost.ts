@@ -2104,7 +2104,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       const moved = relocated.has(source);
       const from = moved ? placements.get(source)! : path.resolve(shadowDir, ...source.split('/'));
       const sourceDir = foreignPath.resolve(realWorkspace, path.posix.dirname(source));
-      const replacements = new Map<string, string>();
+      const placeholders = new Map<string, string>();
+      const references: string[] = [];
+      const marker = randomUUID();
       for (const token of new Set(importTokens(text))) {
         if (path.win32.isAbsolute(token) || token.startsWith('~')) continue;
         for (const candidate of [token, token.replace(/[.,;:!?]+$/, '')]) {
@@ -2114,12 +2116,15 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           if (!target) continue;
           if (moved || relocated.has(resolved)) {
             const relative = path.relative(path.dirname(from), target).split(path.sep).join('/');
-            replacements.set(token, relative + token.slice(candidate.length));
+            placeholders.set(token, `${marker}-${references.length}`);
+            references.push(relative + token.slice(candidate.length));
           }
           break;
         }
       }
-      return replaceImportTokens(text, replacements, projectText);
+      if (!placeholders.size) return projectText(text);
+      const projected = projectText(replaceImportTokens(text, placeholders));
+      return projected.replace(new RegExp(`${marker}-(\\d+)`, 'g'), (_, index: string) => references[Number(index)]);
     };
     const projectBytes = (data: Buffer, source?: string): Buffer => {
       if (!payload.virtualWorkspace || data.includes(0)) return data;

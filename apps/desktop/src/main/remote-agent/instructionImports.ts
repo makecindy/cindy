@@ -1,48 +1,35 @@
 const IMPORT_TOKEN = /(^|[\s(])@([^\s`'"()<>[\]{}]+)/g;
 
-function* importMatches(text: string) {
+function mapOutsideCode(text: string, map: (part: string) => string): string {
   let fence: string | null = null;
-  let offset = 0;
-  for (const line of text.split(/(\r?\n)/)) {
-    const start = offset;
-    offset += line.length;
-    if (line === '\n' || line === '\r\n') continue;
+  return text.split(/(\r?\n)/).map((line) => {
+    if (line === '\n' || line === '\r\n') return line;
     const marker = /^\s*(```|~~~)/.exec(line)?.[1];
     if (fence) {
       if (marker === fence) fence = null;
-      continue;
+      return line;
     }
     if (marker) {
       fence = marker;
-      continue;
+      return line;
     }
-    let partStart = start;
-    for (const [index, part] of line.split(/(`+[^`]*`+)/).entries()) {
-      if (index % 2 === 0) {
-        for (const match of part.matchAll(IMPORT_TOKEN)) {
-          yield { token: match[2], start: partStart + match.index + match[1].length + 1 };
-        }
-      }
-      partStart += part.length;
-    }
-  }
+    return line.split(/(`+[^`]*`+)/).map((part, index) => (index % 2 === 1 ? part : map(part))).join('');
+  }).join('');
 }
 
 export function importTokens(text: string): string[] {
-  return Array.from(importMatches(text), ({ token }) => token);
+  const tokens: string[] = [];
+  mapOutsideCode(text, (part) => {
+    for (const match of part.matchAll(IMPORT_TOKEN)) tokens.push(match[2]);
+    return part;
+  });
+  return tokens;
 }
 
-export function replaceImportTokens(
-  text: string, replacements: ReadonlyMap<string, string>, projectOriginalText: (part: string) => string = part => part,
-): string {
-  if (!replacements.size) return projectOriginalText(text);
-  let output = '';
-  let cursor = 0;
-  for (const { token, start } of importMatches(text)) {
+export function replaceImportTokens(text: string, replacements: ReadonlyMap<string, string>): string {
+  if (!replacements.size) return text;
+  return mapOutsideCode(text, (part) => part.replace(IMPORT_TOKEN, (whole, prefix: string, token: string) => {
     const next = replacements.get(token);
-    if (next === undefined) continue;
-    output += projectOriginalText(text.slice(cursor, start)) + next;
-    cursor = start + token.length;
-  }
-  return output + projectOriginalText(text.slice(cursor));
+    return next === undefined ? whole : `${prefix}@${next}`;
+  }));
 }

@@ -864,10 +864,15 @@ function idleHandle(input: HostedStartInput): AgentSessionHandle {
 }
 
 describe('shadow on the other computer', () => {
-  it('keeps generated import paths intact when a controller ancestor is named /imports', async () => {
+  it.each(['linux', 'win32'] as const)('keeps generated imports intact and maps plain and JSON paths from %s', async platform => {
     const levels = LEGACY_WORKSPACE_SEGMENTS.length;
-    const workingDir = '/imports' + '/project'.repeat(levels - 1);
+    const workingDir = platform === 'win32'
+      ? 'C:\\imports' + '\\project'.repeat(levels - 1)
+      : '/imports' + '/project'.repeat(levels - 1);
     const ref = '../'.repeat(levels) + 'shared.md';
+    const dir = (platform === 'win32' ? path.win32 : path.posix).join(workingDir, 'notes.md');
+    const note = `see @${ref}`;
+    const content = [`@${ref}, see ${dir}`, JSON.stringify({ note, dir }), JSON.stringify({ dir, note })].join('\n');
     const inputs: HostedStartInput[] = [];
     const host = createRemoteAgentHost({
       checkHostedReserve: async () => 'ok' as const,
@@ -889,16 +894,19 @@ describe('shadow on the other computer', () => {
     try {
       await client.open('claude-code', {
         sessionId: 'task-1', virtualWorkspace: true, options: { model: 'claude-opus' },
-        workspace: { workingDir, platform: 'linux', shell: 'bash' },
-        projectFiles: [{ path: 'CLAUDE.md', data: Buffer.from(`@${ref}, see ${workingDir}/notes.md`).toString('base64') }],
+        workspace: { workingDir, platform, shell: 'bash' },
+        projectFiles: [{ path: 'CLAUDE.md', data: Buffer.from(content).toString('base64') }],
         importFiles: [{ base: 'workspace', path: ref, data: Buffer.from('shared rules').toString('base64') }],
         ancestorFiles: [], personal: { files: [] }, mcpServers: [],
       });
       const { shadowDir } = inputs[0];
       const text = fs.readFileSync(path.join(shadowDir, 'CLAUDE.md'), 'utf8');
-      const [rewritten, note] = text.split(', see ');
-      expect(note).toBe(path.join(shadowDir, 'notes.md'));
+      const [plain, ...lines] = text.split('\n');
+      const [rewritten, mapped] = plain.split(', see ');
+      expect(mapped).toBe(path.join(shadowDir, 'notes.md'));
       expect(fs.readFileSync(path.resolve(shadowDir, rewritten.slice(1)), 'utf8')).toBe('shared rules');
+      const expected = { note: `see ${rewritten}`, dir: mapped };
+      expect(lines.map(line => JSON.parse(line))).toEqual([expected, expected]);
     } finally {
       client.abandon('test-cleanup');
       host.dispose();
