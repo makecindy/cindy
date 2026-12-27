@@ -40,10 +40,11 @@ export async function writeMessageContentRow(
   autoReviewAnswer?: { text: string; acceptedAt: number; replyClientId?: string },
   assertCommit?: () => void,
   remoteReadCursor?: { runId: string; offset: number; projectionIndex?: number },
+  unlessRewound?: boolean,
 ): Promise<typeof messages.$inferSelect | undefined> {
   const serialized = safeStringify(content);
   return trackShownCardWrite(client, { sessionId, clientId, content: serialized }, () =>
-    writeSerializedContentRow(client, sessionId, clientId, serialized, autoReviewAnswer, assertCommit, remoteReadCursor));
+    writeSerializedContentRow(client, sessionId, clientId, serialized, autoReviewAnswer, assertCommit, remoteReadCursor, unlessRewound));
 }
 
 async function writeSerializedContentRow(
@@ -54,8 +55,10 @@ async function writeSerializedContentRow(
   autoReviewAnswer: { text: string; acceptedAt: number; replyClientId?: string } | undefined,
   assertCommit: (() => void) | undefined,
   remoteReadCursor: { runId: string; offset: number; projectionIndex?: number } | undefined,
+  unlessRewound: boolean | undefined,
 ): Promise<typeof messages.$inferSelect | undefined> {
   const db = client.drizzle;
+  let skipped = false;
   if (remoteReadCursor !== undefined) {
     const update = drizzleForWrite(client, assertCommit).update(messages)
       .set({
@@ -82,7 +85,11 @@ async function writeSerializedContentRow(
           inArray(messages.role, ['ask_user', 'plan_review']),
         ),
       );
-  } else await client.tx('message.updateContent', { sessionId, clientId, content: serialized }, undefined, assertCommit);
+  } else {
+    const { changes } = await client.tx('message.updateContent',
+      { sessionId, clientId, content: serialized, ...(unlessRewound ? { unlessRewound } : {}) }, undefined, assertCommit);
+    skipped = unlessRewound === true && changes === 0;
+  }
   const [row] = await db
     .select({
       id: messages.id,
@@ -98,6 +105,7 @@ async function writeSerializedContentRow(
     .from(messages)
     .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, clientId)))
     .limit(1);
+  if (skipped && row?.rewindAt != null) throwIpcError('PRECONDITION_FAILED', 'Message was undone');
   return row ? { ...row, content: serialized } : undefined;
 }
 

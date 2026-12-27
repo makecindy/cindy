@@ -43,7 +43,7 @@ import { GhostCardService, type GhostCardRow } from '../../../desktop/src/main/c
 import { MailCardService } from '../../../desktop/src/main/cindy-brain/mailCards.js';
 import { createMailDraftRecordStore } from '../../../desktop/src/main/cindy-brain/mailRecordStore.js';
 import { sanitizeGhostCardHtml } from '../../../desktop/src/main/cindy-brain/cardSanitizer.js';
-import { getGhostCard, listGhostCardsBySession, upsertGhostCard } from '../../../desktop/src/main/cindy-brain/cardStoreDb.js';
+import { getGhostCard, listGhostCardsBySession, upsertGhostCard, upsertReplyCard } from '../../../desktop/src/main/cindy-brain/cardStoreDb.js';
 import { trackCardPrRefs } from '../../../desktop/src/main/git-context/prRefsStore.js';
 import { resolveGhostFsSessionSnapshot } from '../../../desktop/src/main/maker-ipc/ghostFsSessionSnapshot.js';
 import { recordGhostCallMedia } from '../../../desktop/src/main/cindy-brain/ghostMediaLedger.js';
@@ -494,14 +494,16 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     void work.then(cleanup, cleanup);
     return work;
   };
-  const persistCard = (row: GhostCardRow): Promise<void> => {
+  const persistCardWith = <T>(row: GhostCardRow, write: () => Promise<T>): Promise<T> => {
     if (activeOwnerScopeKey() !== owner) return Promise.reject(new Error('PLUGIN_OWNER_CHANGED'));
     if (!canPersistCardFor(row.ghostId)) return Promise.reject(new Error('PLUGIN_CARD_WRITE_BLOCKED'));
     return trackCardWrite(row.ghostId, (async () => {
-      await upsertGhostCard(row);
-      if (canPersistCardFor(row.ghostId)) trackCardPrRefs(row);
+      const saved = await write();
+      if (saved !== false && canPersistCardFor(row.ghostId)) trackCardPrRefs(row);
+      return saved;
     })());
   };
+  const persistCard = (row: GhostCardRow) => persistCardWith(row, () => upsertGhostCard(row));
   const cards = new GhostCardService({
     hasCardSlot: id => { const ghost = getGhost(id); return Boolean(ghost?.enabled && ghost.manifest.card); },
     sanitize: sanitizeGhostCardHtml, persist: persistCard,
@@ -1230,7 +1232,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     plugins: () => identityLookup.availableGhosts(), tracksActivity: options.ownerId === LOCAL_DATA_OWNER_ID,
   });
   const replyFinished = createHostAssistantReplies({
-    taskPlugins, track, saveCard: persistCard, publish: options.publish, log,
+    taskPlugins, track, saveCard: row => persistCardWith(row, () => upsertReplyCard(row)), publish: options.publish, log,
     plugins: () => current() ? identityLookup.availableGhosts().map(withSuspension) : [],
     deliverySignal: () => (desktopPause ?? restoring)?.signal ?? delivery.signal,
     assertWritable() {

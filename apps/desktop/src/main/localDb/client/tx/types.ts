@@ -426,6 +426,7 @@ export interface MessageUpdateContentArgs {
   sessionId: string;
   clientId: string;
   content: string;
+  unlessRewound?: boolean;
 }
 
 export interface MessageLeaseMutateArgs {
