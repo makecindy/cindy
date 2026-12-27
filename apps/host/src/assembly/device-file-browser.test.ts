@@ -325,15 +325,22 @@ test('a thumbnail shows the image that was checked, however its path is written'
     image(path.join(workdir, fromRoot), 8);
     const up = relative.split('/').map(() => '..').join('\\');
     await refused(call('thumbnail', { workdir, relPath: `${relative}/photo.svg` }, peer));
-    for (const relPath of ['public/photo.svg', `${relative}/${up}\\public\\x/../photo.svg`, `./${root[0] === '/' ? 'C' : root[0]}:/../${fromRoot}/photo.svg`]) {
+    const mixed = `${relative}/${up}\\public\\x/../photo.svg`;
+    for (const relPath of ['public/photo.svg', ...(process.platform === 'win32' ? [mixed] : []), `./${root[0] === '/' ? 'C' : root[0]}:/../${fromRoot}/photo.svg`]) {
       const { width } = await ok(call('thumbnail', { workdir, relPath }, peer)) as unknown as { width: number };
       assert.equal(width, 8, relPath);
     }
     if (process.platform === 'win32') continue;
-    fs.rmSync(path.join(workdir, 'public\\photo.svg'), { force: true });
-    fs.symlinkSync(path.join(dir, 'photo.svg'), path.join(workdir, 'public\\photo.svg'));
-    const { width } = await ok(call('thumbnail', { workdir, relPath: 'public\\photo.svg' }, peer)) as unknown as { width: number };
-    assert.equal(width, 8, 'a file whose own name has a backslash');
+    await refused(call('thumbnail', { workdir, relPath: mixed }, peer));
+    const relPath = 'public\\photo.svg';
+    const literal = path.join(workdir, relPath);
+    fs.writeFileSync(literal, '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="4"><rect width="16" height="4"/></svg>');
+    const { width } = await ok(call('thumbnail', { workdir, relPath }, peer)) as unknown as { width: number };
+    assert.equal(width, 16, relPath);
+    fs.unlinkSync(literal);
+    fs.symlinkSync(path.join(dir, 'photo.svg'), literal);
+    await refused(call('thumbnail', { workdir, relPath }, peer));
+    fs.unlinkSync(literal);
   }
 });
 

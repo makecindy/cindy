@@ -415,13 +415,13 @@ vi.mock('react-native', async () => {
       if (typeof ref === 'function') ref(node); else if (ref) ref.current = node;
     } }, children);
   };
-  const Simple = ({ children, testID, onLayout }: any) => {
+  const Simple = ({ children, testID, onLayout, onPress }: any) => {
     React.useLayoutEffect(() => {
       if (testID !== 'message.markdownTextRun' || !onLayout) return;
       listHarness.textRuns.add(onLayout);
       return () => { listHarness.textRuns.delete(onLayout); };
     }, [testID, onLayout]);
-    return React.createElement('div', { 'data-testid': testID }, children);
+    return React.createElement('div', { 'data-testid': testID, onClick: onPress }, children);
   };
   class Value { constructor(public value: number) {} interpolate() { return 0; } setValue() {} stopAnimation() {} }
   return {
@@ -509,6 +509,7 @@ vi.mock('@/session/messageActions', async (original) => ({ ...await original<obj
 import { MessageRenderer } from '@/session/MessageRenderer';
 import { SettledPaneEdgeProvider } from '@/session/sessionPaneMotion';
 import { clearMessageReadingPositions, messageReadingPosition } from '@/session/messageReadingPosition';
+import { i18n } from '@/i18n';
 
 function makeItems(startIndex: number, count: number, reply?: string): MobileMessageRenderItem[] {
   const messages: RemoteMessage[] = [];
@@ -531,9 +532,9 @@ function makeItems(startIndex: number, count: number, reply?: string): MobileMes
 async function mountRenderer(
   Component: typeof import('@/session/MessageRenderer').MessageRenderer,
   initialProps: Record<string, unknown>,
+  container = document.createElement('div'),
 ) {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  const container = document.createElement('div');
   const root: Root = createRoot(container);
   let currentProps = { ...initialProps };
   const render = (nextProps?: Record<string, unknown>) => {
@@ -922,6 +923,29 @@ describe('Android history wait MVCP and staged prepend lifecycle', () => {
         view.render({ sidebarWidth });
         expect(listHarness.offsetY).toBe(offset);
       }
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it.each([
+    [true, true], [false, true], [false, false],
+  ])('shows the gap between read and latest messages and continues only when idle and connected (loading=%s, connected=%s)', async (loading, connected) => {
+    const rendered = document.createElement('div');
+    const onLoadEarlier = vi.fn(async () => {});
+    const [read, latest] = [makeItems(0, 1), makeItems(20, 1)];
+    const view = await mountRenderer(MessageRenderer, {
+      items: [...read, { type: 'history_gap', key: 'history-gap-read', loading }, ...latest],
+      onLoadEarlier, historyGapAvailable: connected, scrollResetKey: 'session-1',
+    }, rendered);
+    try {
+      expect(rendered.querySelectorAll('[data-testid="message.historyGap"]')).toHaveLength(1);
+      expect(rendered.textContent).toContain(i18n.t(loading ? 'message.renderer.historyGapLoading' : 'message.renderer.historyGapLoad'));
+      const button = rendered.querySelector<HTMLElement>('[data-testid="message.historyGapButton"]');
+      expect(button === null).toBe(loading);
+      onLoadEarlier.mockClear();
+      act(() => { button?.click(); });
+      expect(onLoadEarlier).toHaveBeenCalledTimes(loading || !connected ? 0 : 1);
     } finally {
       view.unmount();
     }

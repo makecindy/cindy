@@ -784,6 +784,7 @@ interface MessageActions {
   onLoadEarlier?: () => void | Promise<void>;
   onLoadNewer?: () => void | Promise<void>;
   onOpenForkOrigin?: () => void;
+  onFillHistoryGap?: () => void;
   onOpenOriginSession?: (sessionId: string, focusClientId?: string) => void;
   onOpenOrcaWorker?: (sessionId: string) => void;
   orcaWorkers?: readonly OrcaDispatchWorkerRef[];
@@ -813,6 +814,7 @@ interface MessageActions {
   busyClientId?: string | null;
   busyAction?: MobileMessageActionBusyKind | null;
   canLoadEarlier?: boolean;
+  historyGapAvailable?: boolean;
   loadingEarlier?: boolean;
   screenWidth?: number;
   isSessionStreaming?: boolean;
@@ -976,6 +978,7 @@ export function MessageRenderer(incomingProps: {
   busyClientId,
   busyAction,
   canLoadEarlier,
+  historyGapAvailable = true,
   emptyTestID,
   emptyMessage,
   bottomOverlayHeight,
@@ -1400,7 +1403,8 @@ export function MessageRenderer(incomingProps: {
   useEffect(() => {
     if (!historyActive || !historyPositioning || !listRevealed || listData !== items
       || !sessionOpenFor(remoteDeviceId, scrollResetKey)) return;
-    const index = items.findLastIndex(item => item.type !== 'pending_send' && item.type !== 'fork_origin');
+    const index = items.findLastIndex(item => item.type !== 'pending_send' && item.type !== 'fork_origin'
+      && item.type !== 'history_gap');
     if (index < 0) return;
     const opening = historyReceipt ? mobileSplitReplyOpening(items, index) : undefined;
     return observeSessionTail(remoteDeviceId, scrollResetKey, items[index].key, historyReceipt, messageListVisibility, {
@@ -2534,6 +2538,7 @@ export function MessageRenderer(incomingProps: {
   const stableForkMessage = useLatestHandler(onForkMessage);
   const stableDeleteMessage = useLatestHandler(onDeleteMessage);
   const stableOpenForkOrigin = useLatestHandler(onOpenForkOrigin);
+  const stableFillHistoryGap = useLatestHandler(historyGapAvailable ? onLoadEarlier : undefined);
   const stableOpenOriginSession = useLatestHandler(onOpenOriginSession);
   const stableOpenOrcaWorker = useLatestHandler(onOpenOrcaWorker);
   const stableOpenSourceGroup = useLatestHandler(onOpenSourceGroup);
@@ -2571,6 +2576,7 @@ export function MessageRenderer(incomingProps: {
     onForkMessage: stableForkMessage,
     onDeleteMessage: stableDeleteMessage,
     onOpenForkOrigin: stableOpenForkOrigin,
+    onFillHistoryGap: stableFillHistoryGap,
     onOpenOriginSession: stableOpenOriginSession,
     onOpenOrcaWorker: stableOpenOrcaWorker,
     orcaWorkers,
@@ -2638,6 +2644,7 @@ export function MessageRenderer(incomingProps: {
     stableDeleteMessage,
     stableForkMessage,
     stableOpenForkOrigin,
+    stableFillHistoryGap,
     stableOpenOriginSession,
     stableOpenOrcaWorker,
     orcaWorkers,
@@ -5013,6 +5020,9 @@ const RenderItemView = memo(function RenderItemView({
     case 'fork_origin':
       node = <ForkOriginMarker onOpenForkOrigin={actions.onOpenForkOrigin} />;
       break;
+    case 'history_gap':
+      node = <HistoryGapMarker loading={item.loading} onFill={actions.onFillHistoryGap} />;
+      break;
     case 'bot_started_tasks':
       node = (
         <CompanionStartedTasks standalone
@@ -5350,6 +5360,34 @@ function SourcePluginLabel({ align, plugin }: { align: 'user' | 'agent'; plugin:
       label={label}
       testID="message.sourcePlugin"
     />
+  );
+}
+
+function HistoryGapMarker({ loading, onFill }: { loading: boolean; onFill?: () => void }) {
+  const { colors } = useTheme();
+  const { t } = useTranslation();
+  const styles = useThemedStyles(makeStyles);
+  const label = t(loading ? 'message.renderer.historyGapLoading' : 'message.renderer.historyGapLoad');
+  return (
+    <View style={styles.forkOriginRow} testID="message.historyGap">
+      <View style={styles.forkOriginLine} />
+      {loading ? (
+        <View accessibilityLabel={label} accessible style={styles.forkOriginButton}>
+          <CompactActivityIndicator color={colors.textTertiary} size={iconSize.sm} />
+          <Text style={styles.forkOriginText}>{label}</Text>
+        </View>
+      ) : (
+        <MessageListActionButton
+          accessibilityLabel={label}
+          onPress={onFill}
+          style={styles.forkOriginButton}
+          testID="message.historyGapButton"
+        >
+          <Text style={styles.forkOriginText}>{label}</Text>
+        </MessageListActionButton>
+      )}
+      <View style={styles.forkOriginLine} />
+    </View>
   );
 }
 
