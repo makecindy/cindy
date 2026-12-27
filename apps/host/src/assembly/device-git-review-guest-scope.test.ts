@@ -967,3 +967,32 @@ test('guest review keeps sibling directory changes visible in the same repositor
   assert.ok(siblingDiff.diff);
   assert.equal(siblingDiff.diff.rawPatch.includes(SIBLING_CHANGE), true);
 });
+
+test('guest review on the Host judges deleted and staged files below a linked folder by where the folder leads', async (t) => {
+  const f = setupHarness(t, ({ caseDir }) => {
+    const repo = path.join(caseDir, 'linked-repo');
+    const outside = path.join(caseDir, 'outside-linked');
+    fs.mkdirSync(outside, { recursive: true });
+    initRepo(repo);
+    writeFile(path.join(repo, 'app.ts'), 'one\n');
+    writeFile(path.join(repo, 'moved', 'old.txt'), 'one\n');
+    writeFile(path.join(repo, 'moved', 'staged.txt'), 'one\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-qm', 'seed');
+    writeFile(path.join(repo, 'app.ts'), 'two\n');
+    writeFile(path.join(repo, 'moved', 'staged.txt'), 'two\n');
+    git(repo, 'add', 'moved/staged.txt');
+    fs.rmSync(path.join(repo, 'moved'), { recursive: true });
+    fs.symlinkSync(outside, path.join(repo, 'moved'), 'junction');
+    return { workingDir: repo, projectDir: repo };
+  });
+  const guest = await f.invoke<ReviewData>('get', { sessionId: 'task' }, f.guestOrigin);
+  assert.deepEqual(guest.status?.files.map(file => file.path), ['app.ts']);
+  assert.deepEqual([guest.status?.stagedCount, guest.status?.unstagedCount, guest.summary.totalFiles], [0, 1, 1]);
+  for (const [source, name] of [['unstaged', 'moved/old.txt'], ['staged', 'moved/staged.txt']] as const) {
+    const answered = await f.invoke<ReviewFileDiffData>('file-diff', { sessionId: 'task', source, path: name }, f.guestOrigin);
+    assert.equal(answered.diff, null, name);
+  }
+  const visibility = await openGuestReviewVisibility(guest.scope, { ownerId: 'owner-a' });
+  assert.deepEqual(await Promise.all(['app.ts', 'moved/old.txt', 'moved/staged.txt'].map(name => visibility.allowsPath(name, true))), [true, false, false]);
+});

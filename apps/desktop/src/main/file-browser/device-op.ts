@@ -38,6 +38,7 @@ import * as subscriptions from '../device-link/subscriptions.js';
 import { getRipgrepBinaryPath } from '../maker-host/runtime-configs.js';
 import { getRemoteFileBrowser } from './remote-deps.js';
 import {
+  admitGuestFileOp,
   bad,
   decodeWriteContent,
   encodeReadFileResult,
@@ -45,7 +46,6 @@ import {
   resolveWorkdirExecution,
   runLocalFileOp,
   SEARCH_COLLECT_MAX_MATCHES,
-  type LocalFileOpPorts,
   type RemoteOpArgs,
 } from './deviceOpLocalCore.js';
 import {
@@ -173,14 +173,8 @@ async function handleRemoteOp(args: RemoteOpArgs): Promise<unknown> {
   if (!decoded.ok) return bad('invalid contentGz');
   const writeContent = decoded.content;
 
-  let guestLimits: Pick<LocalFileOpPorts, 'searchExclude' | 'accepts'> = {};
-  if (sharedTask && exec.kind === 'local') {
-    const scope = await openSharedTaskPathScope(workdir);
-    const relPaths = args.op === 'renameEntry' ? [args.fromRel ?? '', args.toRel ?? '']
-      : [args.op === 'listAllFiles' || args.op === 'searchCollect' ? '' : args.relPath ?? ''];
-    await scope.assertReachable(relPaths, sharedTaskOperation === 'file.write');
-    guestLimits = { searchExclude: scope.exclude, accepts: scope.accepts };
-  }
+  const guestLimits = sharedTask && exec.kind === 'local'
+    ? await admitGuestFileOp(await openSharedTaskPathScope(workdir), args, sharedTaskOperation === 'file.write') : {};
   if (sharedTask && sharedTaskEndpoint) {
     const current = await assertSharedTaskWorkdir(sharedTask, args.workdir, sharedTaskOperation!);
     if (current.remoteHostId !== sharedTaskEndpoint.remoteHostId)
