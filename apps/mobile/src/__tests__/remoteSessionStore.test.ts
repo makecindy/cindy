@@ -4051,6 +4051,34 @@ describe('remoteSessionStore', () => {
     }
   });
 
+  it('reconciles an idle completion when opening another task and on a cold sync', () => {
+    const device = 'dev-1';
+    remoteSessionStore.setDeviceSessions(device, 'PC', [session('a'), session('b')]);
+    const other = { sessionId: 'b', isTurnRunning: true, activityPhase: 'running', activityAttention: false };
+    const unread = { sessionId: 'a', isTurnRunning: false, activityPhase: 'completed',
+      activityAttention: true, activityCompletionToken: 'turn-a' };
+    const snapshot = { format: 'active-sessions-v2', sessions: [other, unread] };
+    for (let sync = 0; sync < 2; sync++) {
+      remoteSessionStore.setActiveSessionSnapshots(device, snapshot);
+      expect(remoteSessionStore.getSessionLiveActivity('a')).toMatchObject({
+        phase: 'completed', attention: true, completionToken: 'turn-a',
+      });
+      expect(remoteSessionStore.isSessionRunning('a')).toBe(false);
+      expect(remoteSessionStore.isSessionRunning('b')).toBe(true);
+    }
+    const receipt = remoteSessionStore.acknowledgeSessionAttentionOptimistically('a', 'explicit');
+    expect(receipt.previous?.completionToken).toBe('turn-a');
+    remoteSessionStore.confirmOptimisticSessionAttentionCleared('a', receipt.incomingEpoch, receipt.receiptVersion);
+    remoteSessionStore.setActiveSessionSnapshots(device, snapshot);
+    expect(remoteSessionStore.getSessionLiveActivity('a')).toBeNull();
+    remoteSessionStore.setActiveSessionSnapshots(device, {
+      ...snapshot, sessions: [other, { ...unread, activityCompletionToken: 'next' }],
+    });
+    expect(remoteSessionStore.getSessionLiveActivity('a')?.completionToken).toBe('next');
+    remoteSessionStore.setActiveSessionSnapshots(device, { ...snapshot, sessions: [other] });
+    expect(remoteSessionStore.getSessionLiveActivity('a')).toBeNull();
+  });
+
   it.each(['dev-1', 'new-dev-1'])('clears absent runtime state from complete snapshots on %s', (host) => {
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
     if (host !== 'dev-1') remoteSessionStore.setDeviceIdentity([{ deviceId: host, name: 'Mac' }]);

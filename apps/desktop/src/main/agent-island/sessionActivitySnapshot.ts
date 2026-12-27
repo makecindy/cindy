@@ -1,6 +1,17 @@
 import { projectSessionActivity } from '@cindy/maker-shared/session-activity';
 import type { AgentIslandSessionActivity, AgentIslandSessionSnapshot } from '../../shared/agentIsland.js';
-import { completedReplySummary } from './state.js';
+import { AGENT_ISLAND_COMPLETED_RETENTION_MS, completedReplySummary } from './state.js';
+
+export function unreadActiveSessionRow(row: AgentIslandSessionSnapshot, now: number) {
+  if (!row.attention || (row.phase !== 'completed' && row.phase !== 'error')) return undefined;
+  if (row.phase === 'completed' && row.lastActivityAt + AGENT_ISLAND_COMPLETED_RETENTION_MS <= now) return undefined;
+  return {
+    sessionId: row.sessionId, agentKind: row.agentKind, workDir: '', capabilities: undefined, isTurnRunning: false,
+    activityPhase: row.phase, activityAttention: true, activityStartedAtMs: row.startedAt,
+    activityLastActivityAtMs: row.errorOccurredAt ?? row.lastActivityAt,
+    ...(row.completionToken ? { activityCompletionToken: row.completionToken } : {}),
+  };
+}
 
 export function safeSessionActionSummary(snapshot: AgentIslandSessionSnapshot): string {
   if (snapshot.phase === 'needs-interaction') {

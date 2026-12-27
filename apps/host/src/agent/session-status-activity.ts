@@ -2,7 +2,7 @@ import type { AgentEvent } from '@cindy/maker-core';
 import type { SchedulerEvent } from '@cindy/maker-scheduler';
 import type { ForegroundHostTaskActivity, SessionActivityPayload } from '@cindy/device-link';
 import { DeferredSessionCompletions } from '../../../desktop/src/main/agent-island/deferredSessionCompletions.js';
-import { safeSessionActionSummary, toSessionActivity } from '../../../desktop/src/main/agent-island/sessionActivitySnapshot.js';
+import { safeSessionActionSummary, toSessionActivity, unreadActiveSessionRow } from '../../../desktop/src/main/agent-island/sessionActivitySnapshot.js';
 import {
   SilencedRelayHoldRegistry,
   createSilencedHoldRunningActivity,
@@ -63,6 +63,7 @@ const MAX_STOPPED_SESSIONS = 256;
 const MAX_SILENT_STOP_PENDING = 256;
 
 export interface HostSessionActivitySummary {
+  unreadRow?: ReturnType<typeof unreadActiveSessionRow>;
   phase: AgentIslandSessionPhase;
   attention: boolean;
   completionToken?: string;
@@ -307,16 +308,12 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
     });
   };
 
+  const isDisplaySuppressed = (sessionId: string) => isSessionMuted(sessionId)
+    || !shouldNotifyAgentIslandForSession(AGENT_ISLAND_DISPLAY_CONFIG, isOrcaWorker(sessionId));
+
   const syncDisplaySuppression = () => {
     for (const [sessionId, session] of state.sessions) {
-      setAgentIslandSessionDisplaySuppressed(
-        state,
-        sessionId,
-        session.sourceDeviceId === null && (
-          isSessionMuted(sessionId)
-          || !shouldNotifyAgentIslandForSession(AGENT_ISLAND_DISPLAY_CONFIG, isOrcaWorker(sessionId))
-        ),
-      );
+      setAgentIslandSessionDisplaySuppressed(state, sessionId, session.sourceDeviceId === null && isDisplaySuppressed(sessionId));
     }
   };
 
@@ -549,13 +546,16 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
     applyCompletion(sessionId, doneEvent);
   };
 
-  const buildActivityMap = (): Map<string, HostSessionActivitySummary> => {
+  const buildActivityMap = (includeUnreadRows = false): Map<string, HostSessionActivitySummary> => {
     const map = new Map<string, HostSessionActivitySummary>();
     if (disposed) return map;
     ensureManualUnreadHydrated();
-    pruneAgentIslandSessions(state, now());
-    for (const snapshot of buildAllSessionActivitySnapshots(state)) {
+    const currentNow = now();
+    pruneAgentIslandSessions(state, currentNow);
+    for (const snapshot of buildAllSessionActivitySnapshots(state, currentNow)) {
+      const unreadRow = includeUnreadRows ? unreadActiveSessionRow(snapshot, currentNow) : undefined;
       map.set(snapshot.sessionId, {
+        ...(unreadRow && !isDisplaySuppressed(snapshot.sessionId) ? { unreadRow } : {}),
         phase: snapshot.phase,
         attention: snapshot.attention,
         ...(snapshot.completionToken ? { completionToken: snapshot.completionToken } : {}),
@@ -1023,6 +1023,8 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
       if (disposed || !sessionId) return null;
       return buildActivityMap().get(sessionId) ?? null;
     },
+
+    getRuntimeSessionActivityMap: buildActivityMap,
 
     getSessionActivityMap(ids?: Iterable<string>): Map<string, HostSessionActivitySummary> {
       ensureManualUnreadHydrated();

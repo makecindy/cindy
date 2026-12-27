@@ -29288,9 +29288,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const provisioningById = new Map(
       (handoffProvisioningHolder?.listSnapshots() ?? []).map((snap) => [snap.sessionId, snap] as const),
     );
-    const activeIds = new Set<string>();
-    const sessionsList: Array<Record<string, unknown>> = maker.listActiveSessions().map((s) => {
-      activeIds.add(s.id);
+    const activeIndexes = new Map<string, number>();
+    const sessionsList: Array<Record<string, unknown>> = maker.listActiveSessions().map((s, index) => {
+      activeIndexes.set(s.id, index);
       const activity = activityById.get(s.id);
       const prov = provisioningById.get(s.id);
       const activityLastActivityAtMs = activity?.errorOccurredAt ?? activity?.lastActivityAt;
@@ -29319,7 +29319,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       };
     });
     for (const [sessionId, prov] of provisioningById) {
-      if (activeIds.has(sessionId)) continue;
+      if (activeIndexes.has(sessionId)) continue;
       sessionsList.push({
         sessionId,
         agentKind: 'claude-code',
@@ -29339,8 +29339,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       && (options as Record<string, unknown>).snapshotVersion === 2) {
       for (const row of activityService?.listRestoredActiveSessions() ?? []) {
         if (provisioningById.has(row.sessionId)) continue;
-        const index = sessionsList.findIndex((item) => item.sessionId === row.sessionId);
-        if (index < 0) {
+        const index = activeIndexes.get(row.sessionId);
+        if (index === undefined) {
+          activeIndexes.set(row.sessionId, sessionsList.length);
           sessionsList.push(row);
           continue;
         }

@@ -10058,6 +10058,30 @@ describe('restored unread results in the phone share', () => {
     return after;
   }
 
+  it('keeps a completed task in phone snapshots across idle release until the matching read', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'island-unread-'));
+    storageDirs.push(dir);
+    mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', title: 'Report', archivedAt: null } as never);
+    mocks.readSessionInboxFacts.mockResolvedValue({ status: 'active', kind: 'task' });
+    const service = await launch(dir);
+    const meta = { sessionId: 'idle', agentKind: 'codex' } as const;
+    service.handleUserPrompt(meta, 'write the report');
+    service.handleAgentEvent(meta, textEvent('Ready.', true));
+    service.handleAgentEvent(meta, doneEvent());
+    const token = service.getLocalTaskOverview()[0]?.completionToken;
+    expect(token).toBeTruthy();
+    service.handleSessionClosed(meta.sessionId, { reason: 'process-closed' });
+    const expected = [expect.objectContaining({
+      sessionId: 'idle', isTurnRunning: false, activityAttention: true,
+      activityPhase: 'completed', activityCompletionToken: token,
+    })];
+    expect(service.listRestoredActiveSessions()).toEqual(expected);
+    service.handleSessionAttentionCleared('idle', 'explicit', 'previous', { fromRemote: true });
+    expect(service.listRestoredActiveSessions()).toEqual(expected);
+    service.handleSessionAttentionCleared('idle', 'explicit', token, { fromRemote: true });
+    expect(service.listRestoredActiveSessions()).toEqual([]);
+  });
+
   it('keeps counting an unread result after the desktop restarts, under its real title', async () => {
     const service = await restartWithUnreadResults(['s1']);
     expect(service.getForegroundTaskActivity()).toMatchObject({

@@ -4297,7 +4297,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       if (!host) return;
       await host.abortReshare(controller => isProviderSharePeer(controller) && match(controller), reshareKey);
     },
-    getSessionActivityMap: () => (current() ? activityTracker.getSessionActivityMap() : new Map()),
+    getSessionActivityMap: (includeUnreadRows = false) => current() ? activityTracker.getRuntimeSessionActivityMap(includeUnreadRows) : new Map(),
     getSessionActivitySnapshot: (sessionId: string) => {
       if (!current()) return null;
       const snapshot = activityTracker.getSessionActivitySnapshots().find(item => item.sessionId === sessionId);

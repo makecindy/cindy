@@ -1,5 +1,5 @@
 import { DeferredSessionCompletions } from './deferredSessionCompletions.js';
-import { toSessionActivity } from './sessionActivitySnapshot.js';
+import { toSessionActivity, unreadActiveSessionRow } from './sessionActivitySnapshot.js';
 import { retireReadMobileNotifications, retireAnsweredMobileNotifications } from '../device-link/notificationDismissalHost.js';
 import { app, dialog, ipcMain, screen, BrowserWindow, type Display, type OpenDialogOptions, type WebContents } from 'electron';
 import path from 'node:path';
@@ -2650,12 +2650,11 @@ export class AgentIslandService {
 
   listRestoredActiveSessions(): Array<{ sessionId: string } & Record<string, unknown>> {
     const restored = new Map<string, { sessionId: string } & Record<string, unknown>>();
-    for (const row of this.listRestoredUnreadRows()) {
-      restored.set(row.sessionId, {
-        sessionId: row.sessionId, agentKind: row.agentKind, workDir: '', capabilities: undefined, isTurnRunning: false,
-        activityPhase: row.phase, activityAttention: true, activityStartedAtMs: row.startedAt, activityLastActivityAtMs: row.lastActivityAt,
-        ...(row.completionToken ? { activityCompletionToken: row.completionToken } : {}),
-      });
+    const now = Date.now();
+    for (const row of this.getLocalTaskOverview()) {
+      if (!this.state.remoteUnreadTerminals.has(row.sessionId)) continue;
+      const unread = unreadActiveSessionRow(row, now);
+      if (unread) restored.set(row.sessionId, unread);
     }
     for (const task of this.restoredAwaitingQuestionTasks()) {
       const existing = restored.get(task.sessionId);

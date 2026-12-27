@@ -21,7 +21,8 @@ export async function listActiveSessions(storage) {
 }
 
 export function listRunningSessions(maker, options, getSessionActivityMap, listProvisioningSnapshots) {
-  const activityMap = getSessionActivityMap ? getSessionActivityMap() : null;
+  const complete = options?.summary === true && options?.snapshotVersion === 2;
+  const activityMap = getSessionActivityMap?.(complete);
   const provisioningList = listProvisioningSnapshots ? listProvisioningSnapshots() : [];
   const provisioningById = new Map(provisioningList.map((snap) => [snap.sessionId, snap]));
   const activeIds = new Set();
@@ -69,7 +70,9 @@ export function listRunningSessions(maker, options, getSessionActivityMap, listP
       ...(prov.error ? { worktreeProvisioningError: prov.error } : {}),
     });
   }
-  return options?.summary === true && options?.snapshotVersion === 2
-    ? { format: 'active-sessions-v2', sessions }
-    : sessions;
+  if (!complete) return sessions;
+  for (const [id, activity] of activityMap ?? []) {
+    if (activity.unreadRow && !activeIds.has(id) && !provisioningById.has(id)) sessions.push(activity.unreadRow);
+  }
+  return { format: 'active-sessions-v2', sessions };
 }

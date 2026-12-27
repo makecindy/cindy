@@ -45,6 +45,23 @@ function createHandler(
 }
 
 describe('maker:list-active restored awaiting questions', () => {
+  it('includes a released completion only in v2 and keeps the running row on a new turn', async () => {
+    const rows = ['released', 'busy'].map(sessionId => ({
+      sessionId, isTurnRunning: false, activityPhase: 'completed', activityAttention: true,
+      activityCompletionToken: 'done-' + sessionId,
+    }));
+    const handler = createHandler(
+      [{ id: 'busy', agentKind: 'codex', workDir: '/work', isTurnRunning: () => true }],
+      rows,
+      [{ sessionId: 'busy', phase: 'running', attention: false }],
+    );
+    const running = expect.objectContaining({ sessionId: 'busy', isTurnRunning: true, activityPhase: 'running' });
+    expect(await handler({}, { summary: true })).toEqual([running]);
+    expect(await handler({}, { summary: true, snapshotVersion: 2 })).toEqual({
+      format: 'active-sessions-v2', sessions: [running, rows[0]],
+    });
+  });
+
   it('keeps a restored question waiting when the task already has a live active row', async () => {
     const handler = createHandler(
       [{ id: 's1', agentKind: 'codex', workDir: '/work', capabilities: undefined, isTurnRunning: () => false }],

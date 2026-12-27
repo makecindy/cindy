@@ -4768,7 +4768,7 @@ const serverDeps = {
   listRunningSessions: (options: unknown) => listRunningSessions(
     agentGraph?.maker,
     options,
-    deviceLink ? () => deviceLink!.getSessionActivityMap() : undefined,
+    deviceLink?.getSessionActivityMap,
     () => hostWorktreeProvisioning?.listSnapshots() ?? [],
   ),
   refreshAuth: async () => {
