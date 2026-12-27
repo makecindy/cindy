@@ -62,6 +62,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
         'newChat.modelSelector.unified.railRecent': '最近',
         'newChat.modelSelector.unified.railSameEngine': `仅 ${options?.agent ?? ''}`,
         'newChat.modelSelector.unified.crossEngineWarning': '下一条消息将切换引擎并接续对话，较早的部分可能会压缩',
+        'chat.errorBanner.remoteModelVersions': `Cindy 版本不同。任务电脑 ${options?.host}，模型供应电脑 ${options?.supplier}。`,
         'newChat.modelSelector.category.anthropic': 'Anthropic',
         'newChat.modelSelector.category.gpt': 'OpenAI',
         'effortLevels.low': '低',
@@ -101,10 +102,11 @@ vi.mock('@/hooks/useAvailableAgents', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/hooks/useAvailableAgents')>()),
   useModelPickerAgents: () => ['claude-code', 'codex'],
 }));
-const linkedDevices = vi.hoisted(() => ({ list: null as null | Array<{ deviceId: string; name: string; online: boolean }> }));
+const linkedDevices = vi.hoisted(() => ({ list: null as null | Array<{ deviceId: string; name: string; online: boolean; isSelf?: boolean; appVersion?: string | null }> }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/features/device-link/useDeviceLinkDeviceList')>()),
   useDeviceLinkDeviceList: () => linkedDevices.list,
+  readDeviceLinkDeviceList: () => linkedDevices.list,
 }));
 vi.mock('@/hooks/useConnectedSource', () => ({
   useConnectedSource: () => ({ hasConnectedSource: true, loading: false }),
@@ -7236,5 +7238,66 @@ describe('another computer in background service mode', () => {
     expect(row.textContent).toContain('hostClient.providerGroup');
     fireEvent.click(row);
     expect(onUnifiedSelect).not.toHaveBeenCalled();
+  });
+});
+
+describe('远程任务选择 Claude 模型时的窗口提示', () => {
+  const remoteSessionProviders = [{
+    id: 'anthropic', name: 'Anthropic', source: 'builtin', agents: ['claude-code'],
+    auth: { method: 'oauth' }, routing: { 'claude-code': {} }, connected: true, remoteInvocationEnabled: true,
+    models: { 'claude-code': [
+      { id: 'claude-opus-5', name: 'Opus 5', contextWindow: 200000, contextWindowVerified: false,
+        efforts: ['medium'], defaultEffort: 'medium' },
+      { id: 'claude-opus-4', name: 'Opus 4', contextWindow: 200000, contextWindowVerified: true,
+        efforts: ['medium'], defaultEffort: 'medium' },
+    ] },
+  }];
+  const remoteAgent = {
+    devices: [{ deviceId: 'supplier', name: 'Supplier' }, { deviceId: 'host', name: 'Host' }],
+    selectedDeviceId: 'supplier',
+    homeDeviceId: 'host',
+    homeDeviceName: 'Host',
+    selfDeviceId: 'self',
+    currentAgentDeviceId: 'supplier',
+  };
+  afterEach(() => {
+    remoteProvidersRef.providers = [];
+    linkedDevices.list = null;
+  });
+  it('marks an unverified window and shows the version difference without disabling selection', async () => {
+    remoteProvidersRef.providers = remoteSessionProviders;
+    linkedDevices.list = [
+      { deviceId: 'self', name: 'Self', isSelf: true, online: true, appVersion: '0.1.190' },
+      { deviceId: 'host', name: 'Host', online: true, appVersion: '0.1.192' },
+      { deviceId: 'supplier', name: 'Supplier', online: true, appVersion: '0.1.198' },
+    ];
+    const onUnifiedSelect = vi.fn();
+    renderPanel({
+      actualRoute: true, vendorKey: 'cc', modelId: 'claude-opus-5',
+      currentProviderId: 'anthropic', remoteAgent, onUnifiedSelect,
+    }, { keepInitialRail: true });
+    const unverified = rowFor('Opus 5');
+    expect(within(unverified).getByText('newChat.modelSelector.unified.windowUnverified')).toBeTruthy();
+    expect(within(rowFor('Opus 4')).queryByText('newChat.modelSelector.unified.windowUnverified')).toBeNull();
+    expect(unverified.getAttribute('aria-disabled')).not.toBe('true');
+    expect(screen.getByText('Cindy 版本不同。任务电脑 0.1.192，模型供应电脑 0.1.198。')).toBeTruthy();
+    expect(document.body.textContent).not.toContain('0.1.190');
+    await act(async () => fireEvent.click(unverified));
+    expect(onUnifiedSelect).toHaveBeenCalledWith(expect.objectContaining({
+      providerId: 'anthropic', modelId: 'claude-opus-5', agentDevice: expect.objectContaining({ deviceId: 'supplier' }),
+    }));
+  });
+  it('keeps the unverified window notice when both computers report the same version', () => {
+    remoteProvidersRef.providers = remoteSessionProviders;
+    linkedDevices.list = [
+      { deviceId: 'host', name: 'Host', online: true, appVersion: '0.1.198' },
+      { deviceId: 'supplier', name: 'Supplier', online: true, appVersion: '0.1.198' },
+    ];
+    renderPanel({
+      actualRoute: true, vendorKey: 'cc', modelId: 'claude-opus-5',
+      currentProviderId: 'anthropic', remoteAgent, onUnifiedSelect: vi.fn(),
+    }, { keepInitialRail: true });
+    expect(within(rowFor('Opus 5')).getByText('newChat.modelSelector.unified.windowUnverified')).toBeTruthy();
+    expect(screen.queryByText(/Cindy 版本不同/)).toBeNull();
   });
 });

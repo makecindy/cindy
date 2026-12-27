@@ -334,6 +334,8 @@ export interface UnifiedModelPanelProps {
   overlayClassName?: string;
   catalogNotice?: ReactNode;
   emptyCatalogNotice?: ReactNode;
+  warningNotice?: string | null;
+  rowNoticeOf?: (entry: UnifiedModelEntry, config: UnifiedRowConfig) => string | undefined;
   remoteSources?: {
     localRailItems: readonly UnifiedRailItem[];
     localProviders: readonly ProviderView[];
@@ -489,6 +491,8 @@ function UnifiedModelPanelContent({
   compactEffortLabelOf,
   catalogNotice,
   emptyCatalogNotice,
+  warningNotice = null,
+  rowNoticeOf,
   remoteSources,
   quickConfig,
 }: UnifiedModelPanelProps & { panelRoot: React.RefObject<HTMLDivElement | null>; deferCatalog: boolean }) {
@@ -2054,7 +2058,8 @@ function UnifiedModelPanelContent({
             ? t('newChat.modelSelector.unified.remoteFavoriteUnavailable', { source: label })
             : label
         }
-        sourceNotice={rowBlockedReason(row) ?? remoteSources?.homeUnavailableReasonOf?.(rowDeviceId, row.entry.providerId)}
+        sourceNotice={[rowBlockedReason(row) ?? remoteSources?.homeUnavailableReasonOf?.(rowDeviceId, row.entry.providerId),
+          rowNoticeOf?.(row.entry, config)].filter(Boolean).join(' · ') || undefined}
         selected={false}
         active={false}
         isFavoriteRow
@@ -2446,9 +2451,9 @@ function UnifiedModelPanelContent({
         config={config}
         sourceLabel={sourceRouteLabel?.(row.entry.providerId, config.wireModelId ?? row.entry.modelId)
           ?? (showsSourceRow ? aggregateSourceLabel(row.entry.providerId) : undefined)}
-        sourceNotice={rowBlockedReason(row) ?? (remoteActiveDeviceId
+        sourceNotice={[rowBlockedReason(row) ?? (remoteActiveDeviceId
           ? remoteSources?.homeUnavailableReasonOf?.(remoteActiveDeviceId, row.entry.providerId)
-          : undefined)}
+          : undefined), rowNoticeOf?.(row.entry, config)].filter(Boolean).join(' · ') || undefined}
         selected={!row.entry.upstreamAccess && isSelectedRow(row.anchor, row.entry)}
         active={sameAnchor(flyAnchor, row.anchor)}
         isFavoriteRow={!!starredFavorite}
@@ -2590,6 +2595,19 @@ function UnifiedModelPanelContent({
           <span className="min-w-0 break-words">
             {t('newChat.modelSelector.unified.crossEngineWarning')}
           </span>
+        </div>
+      )}
+      {warningNotice && (
+        <div
+          role="note"
+          data-model-window-warning
+          className={cn(
+            'flex items-start gap-1.5 px-2.5 pb-1 pt-1.5 text-11 leading-[1.5] text-[var(--warning-fg)]',
+            'w-0 min-w-full',
+          )}
+        >
+          <TriangleAlert size={12} className="mt-0.5 shrink-0" />
+          <span className="min-w-0 break-words">{warningNotice}</span>
         </div>
       )}
       {favoritesListDeviceId && remoteFavorites.error ? <div role="status" className="px-3 py-2 text-13 text-[var(--text-secondary)]">{t(favoritesSyncFailureI18nKey(remoteFavorites.errorCode))}</div> : null}

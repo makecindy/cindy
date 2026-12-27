@@ -19252,6 +19252,7 @@
         "effortEndSmart": "Smarter",
         "railSameEngine": "{{agent}} only",
         "crossEngineWarning": "The next message switches engines and carries over the conversation. Earlier parts may be condensed.",
+        "windowUnverified": "Context window unverified",
         "favoritesSyncFailed": "Favorites could not sync. Reopen the picker to retry; the remote computer may need an update.",
         "favoritesSyncFailedUnreachable": "Favorites are not synced yet: that computer is unreachable. Reopen the picker after the connection returns.",
         "railRemoteProviderGroup": "{{provider}} · {{device}} · {{group}}",

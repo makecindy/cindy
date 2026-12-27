@@ -981,6 +981,30 @@ it('shows a version difference when choosing a remote Claude model without disab
   await act(async () => test.view.onSelect(row));
   expect(onSelect).toHaveBeenCalledOnce();
 });
+it('marks a remote Claude model with an unverified context window even when both computers run the same version', async () => {
+  const onSelect = vi.fn(async () => true);
+  const entry = test.entries[0];
+  test.entries = [{ ...entry, candidates: ['claude-code'], recommended: 'claude-code', nativeAgent: 'claude-code',
+    capabilities: { 'claude-code': { ...entry.capabilities['claude-code'], contextWindowVerified: false } } }];
+  const getPresenceSnapshots = () => [
+    { deviceId: 'host', online: true, appVersion: '0.1.198' },
+    { deviceId: studioCatalog.deviceId, online: true, appVersion: '0.1.198' },
+  ];
+  await mountRemote(studioCatalog.deviceId, onSelect, studioCatalog, true, {
+    agentKind: 'claude-code', activeModelId: 'old', selectedEffort: 'high',
+    unified: { scope: 'user-device', agents: ['claude-code'], loadCapabilities: async () => ({}), onSelect,
+      remote: { catalogs: [studioCatalog], selectedDeviceId: studioCatalog.deviceId, hostDeviceId: 'host', getPresenceSnapshots } },
+  });
+  const row = test.view.groups.find((group: any) => group.key === remoteId).rows[0];
+  expect(row.config.agent).toBe('claude-code');
+  expect(row.disabled).toBe(false);
+  expect(row.windowNotice).toBe('models.picker.windowUnverified');
+  expect(test.view.warningNotice).toBeNull();
+  await act(async () => test.view.onOptions(row));
+  expect(test.view.options.context).toContain('models.picker.windowUnverified');
+  await act(async () => test.view.onSelect(row));
+  expect(onSelect).toHaveBeenCalledOnce();
+});
 
 it('lists another computer\'s providers after the controlled computer\'s own',async()=>{
   await mountRemote(null);

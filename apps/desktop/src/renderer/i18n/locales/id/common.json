@@ -19199,6 +19199,7 @@
         "effortEndSmart": "Lebih pintar",
         "railSameEngine": "Hanya {{agent}}",
         "crossEngineWarning": "Mengganti engine akan membangun ulang konteks dan sebagian isi bisa hilang",
+        "windowUnverified": "Jendela konteks belum terverifikasi",
         "favoritesSyncFailed": "Favorit tidak bisa disinkronkan. Buka lagi pemilih model untuk mencoba; komputer jarak jauh mungkin perlu diperbarui.",
         "favoritesSyncFailedUnreachable": "Favorit belum tersinkron: komputer itu sedang tidak bisa dihubungi. Buka lagi pemilih setelah koneksi kembali.",
         "railRemoteProviderGroup": "{{provider}} · {{device}} · {{group}}",

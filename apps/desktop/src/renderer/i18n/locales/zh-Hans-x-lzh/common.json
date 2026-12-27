@@ -19128,6 +19128,7 @@
         "effortEndSmart": "更慧",
         "railSameEngine": "仅 {{agent}}",
         "crossEngineWarning": "下一讯将易引擎而续言谈，较早之言或经压缩",
+        "windowUnverified": "上下文窗口未验",
         "favoritesSyncFailed": "珍藏未能同步。请重开再试；被控之机或须更新。",
         "favoritesSyncFailedUnreachable": "珍藏暂未同步：彼机今连不上。连接复后重开即可。",
         "railRemoteProviderGroup": "{{provider}} · {{device}} · {{group}}",

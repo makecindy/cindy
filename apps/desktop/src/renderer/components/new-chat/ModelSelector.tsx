@@ -180,7 +180,9 @@ import { useDevicesProviders } from '@/hooks/useDevicesProviders';
 import { modelCatalogKey, parseModelCatalogKey, type ControlledModelFavoriteSource } from '../../../shared/controlledModelCatalog';
 import { RemoteSourceMark } from '@/components/icons/RemoteSourceMark';
 import { RouteSourceMark } from '@/components/icons/RouteSourceMark';
-import { buildUnifiedRail, remoteAgentProviders } from './unifiedModelSelection';
+import { buildUnifiedRail, remoteAgentProviders, type UnifiedRowConfig } from './unifiedModelSelection';
+import { readDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
+import { remoteModelVersionMismatch } from '@cindy/maker-shared/agent-input-projection';
 import {
   collectRemoteProviderGroups,
   providerGroupMemberOfRoute,
@@ -238,6 +240,7 @@ import {
   visibleModelUnion,
   withEffectiveModelContextWindows,
   type ProviderView,
+  type UnifiedModelEntry,
 } from '@cindy/model-providers';
 import { compactEnglishEffortLabel } from '@cindy/maker-shared/agent-capabilities';
 import type { ModelAccessAccountTier } from '../../../shared/modelAccess';
@@ -2043,6 +2046,21 @@ function ModelSelectorContentView({
     });
   }, [agentKind, cc.capabilities, codex.capabilities, pi.capabilities, currentModel, providers]);
 
+  const remoteClaudeTarget = !!remoteAgent && actualRoute && !!deviceId && !isProviderShareAgentDeviceId(deviceId);
+  const remoteModelVersions = remoteClaudeTarget && (sessionEngineFilter?.currentAgent ?? currentAgentKind) === 'claude-code'
+    ? remoteModelVersionMismatch(readDeviceLinkDeviceList(), homeDeviceId ?? null, deviceId)
+    : null;
+  const remoteWindowNoticeOf = remoteClaudeTarget
+    ? (entry: UnifiedModelEntry, config: UnifiedRowConfig): string | undefined => {
+        if (config.agent !== 'claude-code') return undefined;
+        const capability = entry.capabilities['claude-code'];
+        if (!capability || capability.contextWindowVerified) return undefined;
+        const limit = capability.contextWindowOverride;
+        if (typeof limit === 'number' && Number.isFinite(limit) && limit > 0) return undefined;
+        return t('newChat.modelSelector.unified.windowUnverified');
+      }
+    : undefined;
+
   const effortMeta = useMemo(() => {
     const levels =
       currentAgentKind === 'claude-code'
@@ -3584,6 +3602,8 @@ function ModelSelectorContentView({
                 }
               : {})}
             deviceId={deviceId}
+            {...(remoteModelVersions ? { warningNotice: t('chat.errorBanner.remoteModelVersions', remoteModelVersions) } : {})}
+            {...(remoteWindowNoticeOf ? { rowNoticeOf: remoteWindowNoticeOf } : {})}
             providerUsage={providerUsageScope}
             providerGroupUsage={providerGroupUsage}
             routeUsageMember={remoteAgent ? homeSourceRoutes.usageMember : sourceRoutes.usageMember}

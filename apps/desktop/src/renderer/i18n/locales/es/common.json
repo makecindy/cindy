@@ -19462,6 +19462,7 @@
         "effortEndSmart": "Más inteligente",
         "railSameEngine": "Solo {{agent}}",
         "crossEngineWarning": "El motor cambiará con el próximo mensaje y retomará la conversación. Es posible que se condensen las partes anteriores.",
+        "windowUnverified": "Ventana de contexto sin verificar",
         "favoritesSyncFailed": "No se pudieron sincronizar los favoritos. Vuelve a abrir el selector para intentarlo de nuevo; es posible que la computadora remota necesite una actualización.",
         "favoritesSyncFailedUnreachable": "Los favoritos aún no se han sincronizado: no se puede acceder a esa computadora. Vuelve a abrir el selector cuando se restablezca la conexión.",
         "railRemoteProviderGroup": "{{provider}} · {{device}} · {{group}}",

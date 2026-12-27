@@ -19129,6 +19129,7 @@
         "effortEndSmart": "더 똑똑하게",
         "railSameEngine": "{{agent}} 전용",
         "crossEngineWarning": "다음 메시지를 보내면 엔진이 바뀌고 대화가 이어집니다. 이전 대화의 일부는 압축될 수 있습니다.",
+        "windowUnverified": "컨텍스트 창 미확인",
         "favoritesSyncFailed": "즐겨찾기를 동기화할 수 없습니다. 선택 화면을 다시 여세요. 원격 컴퓨터를 업데이트해야 할 수 있습니다.",
         "favoritesSyncFailedUnreachable": "즐겨찾기가 아직 동기화되지 않았습니다. 그 컴퓨터에 현재 연결할 수 없습니다. 연결이 복구된 후 다시 여세요.",
         "railRemoteProviderGroup": "{{provider}} · {{device}} · {{group}}",

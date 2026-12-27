@@ -1211,9 +1211,23 @@ function UnifiedModelPickerSheetBody(
     const identity = quota?.accountIdentity;
     return identity === null ? "" : identity;
   };
-  const windowNotice = (entry: UnifiedModelEntry, config: MobileModelConfiguration, provider?: ProviderView | null) => {
+  const windowNotice = (
+    entry: UnifiedModelEntry,
+    config: MobileModelConfiguration,
+    provider?: ProviderView | null,
+    remoteDeviceId?: string | null,
+  ) => {
+    if (config.agent === 'claude-code') {
+      const capability = entry.capabilities['claude-code'];
+      if (!capability || capability.contextWindowVerified || !remoteDeviceId
+        || !p.existingSessionRoute || isProviderShareAgentDeviceId(remoteDeviceId)) return undefined;
+      const limit = capability.contextWindowOverride;
+      if (typeof limit === 'number' && Number.isFinite(limit) && limit > 0) return undefined;
+      return t("models.picker.windowUnverified");
+    }
+    if (config.agent !== 'pi') return undefined;
     const capability = entry.capabilities.pi;
-    if (config.agent !== 'pi' || !capability || capability.contextWindowVerified) return undefined;
+    if (!capability || capability.contextWindowVerified) return undefined;
     const source = isMobileSourceRouteProviderId(entry.providerId)
       ? sourceRoutes.hit(entry.providerId, capability.wireModelId, 'pi')?.providerSource
       : provider?.source;
@@ -1504,7 +1518,7 @@ function UnifiedModelPickerSheetBody(
         remoteDevice: { deviceId: catalog.deviceId, name: catalog.name },
         selected: selected && !otherChoiceActive,
         disabled: !entry.capabilities[config.agent],
-        windowNotice: windowNotice(entry, config, provider),
+        windowNotice: windowNotice(entry, config, provider, catalog.deviceId),
         subtitle: favorite
           ? [catalog.name, details].filter(Boolean).join(" · ")
           : details,
@@ -3784,7 +3798,7 @@ function UnifiedModelPickerSheetBody(
               onChange: change,
               context: [
                 rowProviderName(row),
-                windowNotice(row.entry, row.config, provider) ?? (cap?.contextWindow
+                windowNotice(row.entry, row.config, provider, row.remoteDevice?.deviceId) ?? (cap?.contextWindow
                   ? t("models.picker.contextSuffix", {
                       size: `${Math.round(cap.contextWindow / 1000)}K`,
                     })

@@ -19462,6 +19462,7 @@
         "effortEndSmart": "Plus intelligent",
         "railSameEngine": "{{agent}} uniquement",
         "crossEngineWarning": "Le moteur changera au prochain message et reprendra la conversation. Les parties précédentes pourront être condensées.",
+        "windowUnverified": "Fenêtre de contexte non vérifiée",
         "favoritesSyncFailed": "Impossible de synchroniser les favoris. Rouvrez le sélecteur pour réessayer ; l'ordinateur distant a peut-être besoin d'une mise à jour.",
         "favoritesSyncFailedUnreachable": "Les favoris ne sont pas encore synchronisés : cet ordinateur est injoignable. Rouvrez le sélecteur une fois la connexion rétablie.",
         "railRemoteProviderGroup": "{{provider}} · {{device}} · {{group}}",

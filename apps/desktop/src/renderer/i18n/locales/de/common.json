@@ -19254,6 +19254,7 @@
         "effortEndSmart": "Intelligenter",
         "railSameEngine": "Nur {{agent}}",
         "crossEngineWarning": "Mit der nächsten Nachricht wechselt die Engine und übernimmt den Gesprächsverlauf. Ältere Teile können gekürzt werden.",
+        "windowUnverified": "Kontextfenster unbestätigt",
         "favoritesSyncFailed": "Favoriten konnten nicht synchronisiert werden. Öffne die Auswahl erneut, um es noch einmal zu versuchen; der entfernte Computer benötigt möglicherweise ein Update.",
         "favoritesSyncFailedUnreachable": "Favoriten sind noch nicht synchronisiert: Der Computer ist nicht erreichbar. Öffne die Auswahl erneut, sobald die Verbindung wiederhergestellt ist.",
         "railRemoteProviderGroup": "{{provider}} · {{device}} · {{group}}",
