@@ -133,6 +133,21 @@ describe('listAllFiles error handling', () => {
     await expect(listAllFiles({ rgPath: '/fake/rg', workdir: '/tmp/work' })).rejects.toThrow(/ripgrep exited with code 2/);
   });
 
+  it('passes --no-config and --no-follow only when projectRootOnly is enabled', async () => {
+    const calls: (readonly string[])[] = [];
+    spawnHandler = (_command, actualArgs) => {
+      calls.push(actualArgs ?? []);
+      return createFakeChild(0, ['a.ts'], '\0');
+    };
+    const { listAllFiles } = await import('../listAllFiles.js');
+    await listAllFiles({ rgPath: '/fake/rg', workdir: '/tmp/work' });
+    await listAllFiles({ rgPath: '/fake/rg', workdir: '/tmp/work', projectRootOnly: true });
+    expect(calls[0]).not.toContain('--no-config');
+    expect(calls[0]).not.toContain('--no-follow');
+    expect(calls[1]).toContain('--no-config');
+    expect(calls[1]).toContain('--no-follow');
+  });
+
   it('resolves when rg exits with code 0', async () => {
     spawnHandler = () => createFakeChild(0, ['file1.ts', 'file2.js'], '\0');
 
@@ -280,6 +295,75 @@ describe('RipgrepSearcher fatal exit handling', () => {
     expect(expanded).not.toContain('*.nupkg');
     expect(args).not.toContain('-i');
     expect(args).toContain('--max-count=100');
+  });
+
+  it('emits exact case-appropriate exclude globs, skips glob-ambiguous paths, and filters them before counting', async () => {
+    let args: readonly string[] = [];
+    spawnHandler = (_command, actualArgs) => {
+      args = actualArgs ?? [];
+      return createFakeChild(0, [
+        JSON.stringify({ type: 'begin', data: { path: { text: '/tmp/work/École/a*[b]{c} /secret.txt' } } }),
+        JSON.stringify({ type: 'match', data: { path: { text: '/tmp/work/École/a*[b]{c} /secret.txt' }, lines: { text: 'needle' }, line_number: 1, submatches: [] } }),
+        JSON.stringify({ type: 'begin', data: { path: { text: '/tmp/work/École/aXXbXXcX/visible.txt' } } }),
+        JSON.stringify({ type: 'match', data: { path: { text: '/tmp/work/École/aXXbXXcX/visible.txt' }, lines: { text: 'needle' }, line_number: 1, submatches: [] } }),
+        JSON.stringify({ type: 'begin', data: { path: { text: '/tmp/work/Data/cn/visible.txt' } } }),
+        JSON.stringify({ type: 'match', data: { path: { text: '/tmp/work/Data/cn/visible.txt' }, lines: { text: 'needle' }, line_number: 1, submatches: [] } }),
+      ]);
+    };
+    const RipgrepSearcher = await importSearcher();
+    const searcher = new RipgrepSearcher({ rgPath: '/fake/rg', logger: makeLogger() });
+    const events: SearchEvent[] = [];
+    searcher.on('event', (event: SearchEvent) => events.push(event));
+    const id = searcher.start({
+      query: 'needle',
+      workdir: '/tmp/work',
+      caseSensitive: false,
+      maxMatches: 5,
+      exclude: ['data/cn', 'École/a*[b]{c} '],
+      excludeCaseInsensitive: false,
+    });
+    await waitForSearch(searcher, id);
+    const globs = args.filter((_arg, index) => index > 0 && args[index - 1] === '--glob');
+    expect(globs).toEqual(['!/data/cn', '!/data/cn/**']);
+    expect(args).not.toContain('--no-config');
+    expect(args).not.toContain('--no-follow');
+    expect(events.filter((e) => e.type === 'match').map((e) => (e as any).relPath)).toEqual([
+      'École/aXXbXXcX/visible.txt',
+      'Data/cn/visible.txt',
+    ]);
+    expect(events.at(-1)).toMatchObject({ type: 'end', totalMatches: 2, totalFiles: 2, truncated: false });
+
+    spawnHandler = (_command, actualArgs) => {
+      args = actualArgs ?? [];
+      return createFakeChild(1);
+    };
+    const idCi = searcher.start({
+      query: 'needle',
+      workdir: '/tmp/work',
+      caseSensitive: false,
+      maxMatches: 1,
+      exclude: ['data/cn', 'École/a*[b]{c} '],
+      excludeCaseInsensitive: true,
+    });
+    await waitForSearch(searcher, idCi);
+    const iglobs = args.filter((_arg, index) => index > 0 && args[index - 1] === '--iglob');
+    expect(iglobs.slice(-2)).toEqual(['!/data/cn', '!/data/cn/**']);
+  });
+
+  it('normalizes scan paths in linear time without regex backtracking on long slash runs', async () => {
+    const { normalizeScanRelPath } = await import('../search/RipgrepSearcher.js');
+    expect(normalizeScanRelPath('./foo/bar')).toBe('foo/bar');
+    expect(normalizeScanRelPath('.///foo///')).toBe('foo');
+    expect(normalizeScanRelPath('///a/b///')).toBe('a/b');
+    expect(normalizeScanRelPath('./.hidden/')).toBe('.hidden');
+    expect(normalizeScanRelPath('.hidden/')).toBe('.hidden');
+    expect(normalizeScanRelPath('./')).toBe('');
+    expect(normalizeScanRelPath('/')).toBe('');
+    expect(normalizeScanRelPath('.')).toBe('.');
+    const slashes = '/'.repeat(100_000);
+    expect(normalizeScanRelPath(`${slashes}a/b${slashes}`)).toBe('a/b');
+    expect(normalizeScanRelPath(`.${slashes}a${slashes}`)).toBe('a');
+    expect(normalizeScanRelPath(slashes)).toBe('');
   });
 
   it('handles empty lists, singletons, special glob characters, and chunk limits in buildTextFileGlobArgs', async () => {

@@ -1,5 +1,7 @@
+import type { PluginUsageSource } from '@cindy/plugin-protocol';
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
 import type { InvocationSource, PluginInvocationObserver } from '../../../desktop/src/main/plugin-usage/invocations.js';
+import type { PluginUsageReporting } from '../../../desktop/src/main/plugin-usage/reportingCore.js';
 import { PluginUsageService } from '../../../desktop/src/main/plugin-usage/service.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
 import type {
@@ -11,7 +13,9 @@ export const HOST_PLUGIN_INVOCATION_USAGE_NOTES = {
   service: '复用桌面 PluginUsageService 写本机用量表：每个绑定键（属主、属主代次、库纪元和写权保持代次）用一个服务，键变了就关掉旧的、换新的。服务的 isCurrent 同时要求写权仍在，所以绑定、受理和结算在送进库之前都会再核一次属主和写权。',
   queue: '首次绑定是异步的。绑定完成前的受理和结算先排队；目标变了或绑定失败，整队丢弃，不补记。',
   target: '每次写入前再核对插件仍是同一批准修订；改批准、停用或下线后，排队和后续的用量都不再写。',
-  reporting: '桌面的用量上报只走内存里的十分钟桶，不回读本机用量表，表里的行一律标成不上报。Host 建服务时不传上报、受理时也不给上报准入，所以 Host 写下的用量只留在本机表里：不会上报，也不会和桌面重复上报。补上报另开一包。',
+  reporting: '上报与桌面同一条路：服务带上 reporting，用量只走服务里的内存十分钟桶，不回读本机用量表。工具调用和执行在受理时取上报准入（排队的在入队时取），写库成功且准入未变才入桶；工具调用还等结果，按桌面规则记失败数。准入跟着服务走：绑定键变了、写权没了或服务关了，准入就是空，未发的桶丢弃，不补发。hold（经 invalidateReporting）和关闭会立刻中止在途请求；没有 hold 的丢写权只在请求每一跳前后的复核里生效，在途请求的回包作废，桶照样丢弃。',
+  recorded: 'plugin43 的 view 与控制点自己在同步事务里写表，写成后立刻 reportRecorded：只入桶、不再写表，同一个服务、同一份桶。要求插件仍是同一批准修订，绑定当前且有写权，否则不入桶。',
+  invalidate: 'invalidateReporting 给 hold 用：运行时暂停插件时主动让当前服务的上报失效，在途请求立即中止、未发的桶丢弃。sessionInvalidated 与桌面 onAppSessionInvalidated 同一个时机：会话边界一开始就作废当前服务的上报，关闭时退订。',
 } as const;
 
 export interface HostPluginInvocationUsageBinding {
@@ -24,23 +28,28 @@ export interface HostPluginInvocationUsagePorts {
   writable(): boolean;
   identity(ghost: InstalledGhost): PluginUsageIdentity | null;
   stillTarget(pluginId: string, revision: string): boolean;
+  reporting?(): PluginUsageReporting | null;
+  sessionInvalidated?(listener: () => void): () => void;
   deviceName: string;
   warn(): void;
 }
 
 export interface HostPluginInvocationUsage {
   observe(pluginId: string, target: HostPluginInvocationTarget, source: InvocationSource): PluginInvocationObserver | null;
+  reportRecorded(pluginId: string, identity: PluginUsageIdentity, subjectId: string, kind: PluginUsageEntryKind, source: PluginUsageSource): void;
+  invalidateReporting(): void;
   close(): Promise<void>;
 }
 
 type Queued =
-  | { kind: 'accepted'; callId: string; eventKind: PluginUsageEntryKind; at: number }
+  | { kind: 'accepted'; callId: string; eventKind: PluginUsageEntryKind; at: number; admission: number | null }
   | { kind: 'settled'; callId: string; outcome: PluginUsageOutcome };
 
 export function createHostPluginInvocationUsage(ports: HostPluginInvocationUsagePorts): HostPluginInvocationUsage {
   let active: { key: string; service: PluginUsageService } | null = null;
   let closed = false;
   const retired = new Set<Promise<void>>();
+  const unsubscribe = ports.sessionInvalidated?.(() => { active?.service.invalidateReporting(); }) ?? (() => {});
   const retire = (service: PluginUsageService) => {
     const closing = service.close().catch(() => undefined);
     retired.add(closing);
@@ -53,11 +62,14 @@ export function createHostPluginInvocationUsage(ports: HostPluginInvocationUsage
     if (active?.key === binding.key) return active.service;
     if (active) retire(active.service);
     const { key } = binding;
+    let reporting: PluginUsageReporting | null = null;
+    try { reporting = ports.reporting?.() ?? null; } catch { }
     const service = new PluginUsageService({
       client: binding.client,
       deviceName: ports.deviceName,
       warn: ports.warn,
       isCurrent: () => !closed && ports.binding()?.key === key && ports.writable(),
+      ...(reporting ? { reporting } : {}),
     });
     active = { key, service };
     return service;
@@ -69,7 +81,7 @@ export function createHostPluginInvocationUsage(ports: HostPluginInvocationUsage
   ) => {
     if (event.kind === 'accepted') {
       service.accept(handle, event.callId, source.operation ?? event.eventKind, source.sessionId ?? null, event.at,
-        event.eventKind, null, source.origin, false, check);
+        event.eventKind, event.admission, source.origin, event.eventKind === 'tool', check);
     } else {
       check();
       service.settle(handle, event.callId, event.outcome);
@@ -92,7 +104,10 @@ export function createHostPluginInvocationUsage(ports: HostPluginInvocationUsage
         return {
           isCurrent: () => sameHandle(service, pluginId, revision, existing),
           accepted: (callId, eventKind, at) => {
-            try { record(service, existing, source, check, { kind: 'accepted', callId, eventKind, at }); } catch { }
+            try {
+              record(service, existing, source, check,
+                { kind: 'accepted', callId, eventKind, at, admission: service.captureReporting() });
+            } catch { }
           },
           settled: (callId, outcome) => {
             try { record(service, existing, source, check, { kind: 'settled', callId, outcome }); } catch { }
@@ -125,7 +140,7 @@ export function createHostPluginInvocationUsage(ports: HostPluginInvocationUsage
         },
         accepted: (callId, eventKind, at) => {
           if (failed) return;
-          queued.push({ kind: 'accepted', callId, eventKind, at });
+          queued.push({ kind: 'accepted', callId, eventKind, at, admission: service.captureReporting() });
           flush();
         },
         settled: (callId, outcome) => {
@@ -135,8 +150,19 @@ export function createHostPluginInvocationUsage(ports: HostPluginInvocationUsage
         },
       };
     },
+    reportRecorded(pluginId, identity, subjectId, kind, source) {
+      try {
+        const service = serviceFor();
+        if (!service || !isActive(service) || identity.ghostId !== pluginId || !ports.stillTarget(pluginId, identity.revision)) return;
+        service.reportAccepted(subjectId, identity, Date.now(), kind, source);
+      } catch { }
+    },
+    invalidateReporting() {
+      active?.service.invalidateReporting();
+    },
     async close() {
       closed = true;
+      unsubscribe();
       if (active) retire(active.service);
       active = null;
       await Promise.allSettled([...retired]);

@@ -927,6 +927,25 @@ describe('setup migration Skill scans', () => {
     ).resolves.toBe(true);
   });
 
+  it('rejects a Desktop Skill scan when discovery or projection fails', async () => {
+    const { registerSetupMigration } = await import('../register.js');
+    registerSetupMigration({
+      getMaker: () => ({}) as never, getManagedSkillRoots: () => [], getBuiltInSkills: () => [],
+      getMainWindow: h.blocked, getLegacyMigrated: h.blocked,
+    });
+    const wanted = [{ name: 'notes', catalogScope: 'market' as const, enabled: true, origin: 'installed' as const }];
+    h.scanAllSkills.mockResolvedValueOnce({
+      skills: [],
+      sources: [{ kind: 'skill', scope: 'global', path: '', status: { state: 'error', message: 'Skill list projection failed' } }],
+    });
+    await expect(deps().localSkills(wanted)).rejects.toMatchObject({ code: 'SKILL_SCAN_FAILED' });
+    h.scanAllSkills.mockImplementationOnce(async (params) => {
+      expect(params).toMatchObject({ projects: [], requireComplete: true });
+      throw new Error('Incomplete Skill scan');
+    });
+    await expect(deps().localSkills(wanted)).rejects.toThrow('Incomplete Skill scan');
+  });
+
   it('reads the switch of the same catalog Skill when another same-name copy is listed first', async () => {
     const copy = (
       absolutePath: string,

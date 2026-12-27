@@ -24,6 +24,7 @@ export function useDeviceWol(
   const { t } = useTranslation();
   const [snapshot, setSnapshot] = useState<DeviceLinkWolStatusSnapshot | null>(null);
   const [wakePhaseById, setWakePhaseById] = useState<Record<string, DesktopWolWakePhase>>({});
+  const [wakeFailedIds, setWakeFailedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [powerBusyById, setPowerBusyById] = useState<Record<string, boolean>>({});
   const waitTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const wakeGenRef = useRef<Map<string, number>>(new Map());
@@ -32,6 +33,15 @@ export function useDeviceWol(
   const mountedRef = useRef(true);
   const requestSeqRef = useRef(0);
   const lastFetchedAtRef = useRef(0);
+  const markWakeFailed = useCallback((deviceId: string, failed: boolean) => {
+    setWakeFailedIds((prev) => {
+      if (prev.has(deviceId) === failed) return prev;
+      const next = new Set(prev);
+      if (failed) next.add(deviceId);
+      else next.delete(deviceId);
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -78,6 +88,10 @@ export function useDeviceWol(
         }
       }
       return changed ? next : prev;
+    });
+    setWakeFailedIds((prev) => {
+      const next = [...prev].filter((id) => !shouldClear(id));
+      return next.length === prev.size ? prev : new Set(next);
     });
   }, [devices]);
 
@@ -133,6 +147,7 @@ export function useDeviceWol(
       clearWaitTimer(deviceId);
       const gen = (wakeGenRef.current.get(deviceId) ?? 0) + 1;
       wakeGenRef.current.set(deviceId, gen);
+      markWakeFailed(deviceId, false);
       setWakePhaseById((prev) => ({ ...prev, [deviceId]: 'waking' }));
       try {
         const res = await wakeDevice(deviceId);
@@ -173,6 +188,7 @@ export function useDeviceWol(
               return next;
             });
             if (latestDevice && !latestDevice.online) {
+              markWakeFailed(deviceId, true);
               toast.warning(t('settings.devices.wol.timeout', { name: deviceName }));
             }
           }, WAKE_WAITING_TIMEOUT_MS);
@@ -191,6 +207,7 @@ export function useDeviceWol(
         } else if (res.errorCode === 'WOL_LAN_MISMATCH') {
           toast.error(t('settings.devices.wol.noLanProxy'));
         } else {
+          markWakeFailed(deviceId, true);
           toast.error(t('settings.devices.wol.failed', { name: deviceName }));
         }
       } catch {
@@ -200,10 +217,11 @@ export function useDeviceWol(
           delete next[deviceId];
           return next;
         });
+        markWakeFailed(deviceId, true);
         toast.error(t('settings.devices.wol.failed', { name: deviceName }));
       }
     },
-    [clearWaitTimer, t],
+    [clearWaitTimer, markWakeFailed, t],
   );
 
   const remotePower = useCallback(
@@ -329,7 +347,9 @@ export function useDeviceWol(
     remotePowerActionsOf,
     remotePowerUnavailableReasonOf,
     trustedProxyIds,
+    outdatedProxyIds,
     wakePhaseById,
+    wakeFailedIds,
     powerBusyById,
     refresh,
     refreshIfStale,

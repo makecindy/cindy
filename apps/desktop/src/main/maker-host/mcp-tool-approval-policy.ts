@@ -1,12 +1,15 @@
 import type { McpToolApprovalContext, McpToolApprovalPolicy } from '@cindy/maker-core';
 import { STARTUP_GHOST_TOOL_PREFIX } from '../../shared/ghost.js';
 import { isTeammateManagementWriteAction } from '@cindy/mcps/teammate-management';
+import { normalizeRunStep, RUN_STEPS_ALLOWED_TOOLS } from '@cindy/mcps/computer-steps';
 import {
   isProjectAccessAction,
   ORCA_TASK_ACTION_TOOLS,
   TASK_ACTION_TOOLS,
 } from '../maker-ipc/taskActionAuthorization.js';
 
+
+const RUN_STEPS_ALLOWED_STEP_TOOLS: ReadonlySet<string> = new Set(RUN_STEPS_ALLOWED_TOOLS);
 
 const READ_ONLY_MCP_TOOLS: ReadonlySet<string> = new Set([
   'cindy::ghost_list',
@@ -311,15 +314,13 @@ export function getDesktopMcpToolApprovalPolicy(
         !Array.isArray(args?.steps)
         || args.steps.length === 0
         || args.steps.some((step) => {
-          const stepObj = readJsonObject(step);
-          const stepTool = typeof stepObj?.tool === 'string' ? stepObj.tool.trim() : '';
-          const stepArgs = stepObj?.args === undefined ? {} : readJsonObject(stepObj.args);
+          const parsed = normalizeRunStep(step);
+          if (!parsed.ok || !RUN_STEPS_ALLOWED_STEP_TOOLS.has(parsed.step.tool)) return true;
+          const stepTool = parsed.step.tool;
           return (
-            !stepTool
-            || stepTool === 'run_steps'
+            stepTool === 'run_steps'
             || stepTool === 'replay_trajectory'
-            || !stepArgs
-            || stepArgs.target !== undefined
+            || parsed.step.args.target !== undefined
           );
         })
       ) {

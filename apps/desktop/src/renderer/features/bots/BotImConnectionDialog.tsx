@@ -17,7 +17,7 @@ import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import { Button } from '@/components/ui/button';
 import { Collapse } from '@/components/ui/collapse';
-import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
+import { useConfirmDialog, type ConfirmOptions } from '@/components/ui/confirm-dialog-provider';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
 import { SegmentedControl } from '@/components/ui/segmented-control';
@@ -311,6 +311,7 @@ export function BotImConnectionDialog({
                   botName={botName}
                   platform={platform}
                   deviceId={deviceId}
+                  confirmLayer="modal-nested"
                 />
               ) : null}
               {canEditIMessage ? (
@@ -502,6 +503,7 @@ export function ConnectionLanes(props: {
   deviceId?: string;
   pluginCanonicalSessionId?: string | null;
   defaultExpanded?: boolean;
+  confirmLayer?: ConfirmOptions['layer'];
 }) {
   const inRouter = useInRouterContext();
   return inRouter ? <ConnectionLanesWithRouter {...props} /> : <ConnectionLanesBody {...props} />;
@@ -515,6 +517,7 @@ function ConnectionLanesWithRouter(props: {
   deviceId?: string;
   pluginCanonicalSessionId?: string | null;
   defaultExpanded?: boolean;
+  confirmLayer?: ConfirmOptions['layer'];
 }) {
   const navigate = useNavigate();
   return <ConnectionLanesBody {...props} onOpenSession={(route) => navigate(route)} />;
@@ -528,6 +531,7 @@ function ConnectionLanesBody({
   deviceId,
   pluginCanonicalSessionId,
   defaultExpanded = false,
+  confirmLayer,
   onOpenSession,
 }: {
   api: BotImConnectionApi | null;
@@ -537,6 +541,7 @@ function ConnectionLanesBody({
   deviceId?: string;
   pluginCanonicalSessionId?: string | null;
   defaultExpanded?: boolean;
+  confirmLayer?: ConfirmOptions['layer'];
   onOpenSession?: (route: string) => void;
 }) {
   const { t } = useBotTranslation();
@@ -614,6 +619,7 @@ function ConnectionLanesBody({
     try {
       if (action === 'reset') {
         const ok = await confirm({
+          layer: confirmLayer,
           title: t('bots.channels.lanes.resetConfirm.title', { lane: name }),
           description: t(
             lane.kind === 'owner-dm' &&

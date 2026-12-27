@@ -1,3 +1,4 @@
+import type { ProviderShareAccessPort } from '../../../desktop/src/main/device-link/dispatch.js';
 import {
   createShareRecoveryRetry,
   type ShareRecoveryRetryOptions,
@@ -84,7 +85,7 @@ export type ConnectedGuests = ShareGuestGateView & { refresh(reason?: string): P
 
 export interface BoundGuests {
   lifecycle: { effects: ShareMemberEffects };
-  admission: { view: ShareGuestGateView; state(): { phase: string }; recover(): Promise<void> };
+  admission: { view: ShareGuestGateView; readonly access?: ProviderShareAccessPort; state(): { phase: string }; recover(): Promise<void> };
   guest: Required<Pick<RemoteAgentHostDeps, 'providerAccess' | 'bindGuestProviderRoute' | 'captureGuestExecution' | 'reshare'>>;
   bind(gate: { lifecycle: ConnectedGuests; open(): boolean; readSequence(): number }): void;
   settled(): Promise<void>;
@@ -216,11 +217,16 @@ export function assembleShareService<W extends ServiceWriter, G extends AccountG
     let revision = 0;
     let last: { raw: Raw; value: ShareVaultRoster } | undefined;
     let command: C;
-    function writable() {
+    function alive() {
       try {
         checkAccount();
         const state = writer.state();
-        return number === id && !!current() && state.phase === 'open' && state.generation === generation && !deps.held();
+        return number === id && !!current() && state.phase === 'open' && state.generation === generation;
+      } catch { return false; }
+    }
+    function writable() {
+      try {
+        return alive() && !deps.held();
       } catch { return false; }
     }
     function check() {
@@ -466,7 +472,7 @@ export function assembleShareService<W extends ServiceWriter, G extends AccountG
       return stopping;
     }
     return {
-      command, vault, refresh, halt, drain, writable, standby, check,
+      command, vault, refresh, halt, drain, alive, writable, standby, check,
       settle: (guard: Check): Promise<void> => (settle ?? unavailable())(guard),
       settled: () => pending,
       async start() {

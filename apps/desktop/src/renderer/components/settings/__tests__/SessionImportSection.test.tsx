@@ -90,3 +90,42 @@ it('keeps the result when progress overtakes the running status snapshot on re-e
   expect(screen.getByText('settings.sessionImport.result.retry')).toBeTruthy();
   expect(screen.queryByRole('progressbar')).toBeNull();
 });
+
+it('keeps the retried job when the previous result is dismissed while starting', async () => {
+  const startGate = Promise.withResolvers<ImportJobView>();
+  let progress!: (view: ImportJobView) => void;
+  const start = vi.fn(() => startGate.promise);
+  vi.stubGlobal('electronAPI', { localDb: { sessionImport: {
+    status: async () => job('first', 'done'),
+    start,
+    scan: async () => ({ candidates: [], sources: [], sourceErrors: [],
+      hiddenCounts: { cindy: 0, temp: 0, internal: 0, imported: 0 } }),
+    onProgress(cb: typeof progress) { progress = cb; return vi.fn(); },
+  } } });
+  render(<MemoryRouter><SessionImportSection /></MemoryRouter>);
+  await act(async () => {});
+  act(() => { fireEvent.click(screen.getByText('settings.sessionImport.result.retry')); });
+  expect(start).toHaveBeenCalledWith(['gemini:example']);
+  await act(async () => { fireEvent.click(screen.getByText('settings.sessionImport.result.done')); });
+  await act(async () => { startGate.resolve(job('retry', 'running')); });
+  expect(screen.getByRole('progressbar')).toBeTruthy();
+  act(() => progress(job('retry', 'done')));
+  expect(screen.getByText('settings.sessionImport.result.retry')).toBeTruthy();
+});
+
+it('restores the latest result when an older background import reports progress during re-entry', async () => {
+  const snapshot = Promise.withResolvers<ImportJobView>();
+  const { progress } = await showSection(() => snapshot.promise);
+  const running = { ...job('latest', 'running'), startedAt: 2 };
+  const completed = { ...job('latest', 'done'), startedAt: 2, finishedAt: 3 };
+  completed.items = completed.items.map(item => ({ ...item, status: 'action', sessionId: 'imported', issue: 'missing-dir' }));
+  act(() => {
+    progress(job('background', 'running'));
+    progress(completed);
+  });
+  await act(async () => snapshot.resolve(running));
+  act(() => progress(job('background', 'running')));
+  expect(screen.queryByRole('progressbar')).toBeNull();
+  expect(screen.getByText('settings.sessionImport.result.chooseFolder')).toBeTruthy();
+  expect(screen.getByText('settings.sessionImport.result.done')).toBeTruthy();
+});

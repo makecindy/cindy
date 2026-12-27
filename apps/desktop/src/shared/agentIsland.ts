@@ -34,7 +34,6 @@ export interface AgentIslandSessionSnapshot {
   completionToken?: string;
   completionNotification?: 'silent';
   turnInboxPolicy?: 'silent' | 'notify';
-  autoRunStartedAt?: number;
   sessionId: string;
   title: string;
   companion?: AgentIslandCompanionSnapshot;
@@ -57,6 +56,7 @@ export interface AgentIslandSessionSnapshot {
 export interface AgentIslandPermissionActionSnapshot {
   requestId: string;
   canAllowForSession: boolean;
+  sessionScope?: string;
 }
 
 export interface AgentIslandSessionActivity
