@@ -49,6 +49,7 @@ const h = vi.hoisted(() => ({
   appStateListeners: new Set<(state: string) => void>(),
   screenReader: false,
   reduceMotion: true,
+  holdAnimationStart: false,
   screenReaderListeners: new Set<(enabled: boolean) => void>(),
   closeSettings: null as null | (() => void),
   row: null as any,
@@ -433,17 +434,24 @@ vi.mock('expo-constants', () => ({ default: { executionEnvironment: 'bare' }, Ex
 vi.mock('react-native-reanimated', async () => {
   const { useRef } = await import('react');
   return {
-    default: { View: ({ children }: any) => el('div', null, children) },
+    default: { View: ({ children, style }: any) => {
+      if (!h.holdAnimationStart) return el('div', null, children);
+      const layers = [style].flat();
+      return el('div', {
+        'data-origin': layers.findLast(layer => layer?.transformOrigin)?.transformOrigin,
+        'data-transform': JSON.stringify(layers.findLast(layer => layer?.transform)?.transform),
+      }, children);
+    } },
     useSharedValue: (value: unknown) => useRef({ value }).current,
     useAnimatedRef: () => useRef(null),
     useDerivedValue: (calculate: () => unknown) => ({ get value() { return calculate(); } }),
     useAnimatedStyle: (calculate: () => any) => new Proxy({}, { get: (_target, key) => calculate()[key] }),
     useAnimatedReaction: () => {}, measure: () => null,
     withSpring: (value: unknown) => value,
-    withTiming: (value: unknown) => value,
+    withTiming: (value: unknown) => h.holdAnimationStart ? 0 : value,
     withSequence: (...values: unknown[]) => values.at(-1),
     Easing: { out: (fn: any) => fn, in: (fn: any) => fn, cubic: (t: number) => t },
-    interpolate: (value: number) => value,
+    interpolate: (value: number, input: number[], output: number[]) => output[input.indexOf(value)] ?? value,
     Extrapolation: { CLAMP: 'clamp' },
     runOnUI: (fn: any) => fn, runOnJS: (fn: any) => fn,
   };
@@ -1326,6 +1334,54 @@ describe('group timeline', () => {
     } finally {
       h.window = originalWindow;
     }
+  });
+
+  it.each([
+    { direct: true, own: false, width: 390, height: 844, inset: 0, above: false },
+    { direct: true, own: true, width: 1194, height: 834, inset: 0, above: true },
+    { direct: false, own: false, width: 1194, height: 834, inset: 0, above: true },
+    { direct: false, own: true, width: 844, height: 390, inset: 47, above: false },
+  ])('opens the long-press menu from the facing bubble edge (direct=$direct, own=$own, width=$width)', async ({ direct, own, width, height, inset, above }) => {
+    const originalWindow = h.window;
+    onTestFinished(() => { h.window = originalWindow; h.holdAnimationStart = false; });
+    const geometry = { width, height, insets: { top: 24, bottom: 20, left: inset, right: inset },
+      regularWidth: width >= 600, regularHeight: height >= 600, barEdge: 'none' as const, regions: [], reservedRegionsSupported: false };
+    const pane = sessionPaneLayout(geometry).detail;
+    const id = '11111111-1111-4111-8111-111111111111';
+    h.window = { ...h.window, width, height };
+    h.insets = geometry.insets;
+    h.reduceMotion = false;
+    h.chat.server = true;
+    h.chat.state = { kind: 'ready', group: group({ serverBacked: true, openPlan: null, conversationKind: direct ? 'direct' : 'group',
+      messages: [message(id, 1, { authorKind: 'user', isSelf: own, content: 'Short message' })] }) };
+    await act(async () => root.render(
+      <GeometryContext.Provider value={geometry}>
+        <PaneViewportProvider value={{ ...pane, height }}>
+          <BotGroupChatScreen deviceId="" deviceName="" groupId="g1" />
+        </PaneViewportProvider>
+      </GeometryContext.Provider>,
+    ));
+    const y = above ? height - 100 : 100;
+    const left = own ? spacing.lg : 54;
+    const anchor = byId('botGroup.message.press.' + id)!.parentElement!.parentElement as any;
+    anchor.measureInWindow = (callback: any) => callback(pane.x + left, y, pane.width - left - spacing.lg, 44);
+    h.holdAnimationStart = true;
+    await openTopicMenu(id);
+    const menu = byId('botGroup.thread.context.' + id)!;
+    const panel = menu.parentElement!;
+    const placement = panel.parentElement!.style;
+    expect(placement.paddingLeft).toBe(`${pane.x + left}px`);
+    expect(placement.paddingRight).toBe(`${width - pane.x - pane.width + spacing.lg}px`);
+    expect(!!byId('botGroup.messageMenu.quickReactions')).toBe(!direct);
+    const rows = menu.querySelectorAll('[data-testid*=".action."]').length;
+    const top = parseFloat(placement.paddingTop);
+    const facingEdge = above ? top + rows * 44 + (direct ? 0 : 56) : top;
+    const [{ translateY }, { scale }] = JSON.parse(panel.dataset.transform!);
+    expect(facingEdge + translateY).toBe(above ? y : y + 44);
+    expect(scale).toBeLessThan(1);
+    expect(panel.dataset.origin).toBe(`${own ? 'right' : 'left'} ${above ? 'bottom' : 'top'}`);
+    await click('botGroup.thread.context.' + id + '.action.quote');
+    expect(byId('botGroup.quote')?.textContent).toContain('Short message');
   });
 
   it('aligns a left-aligned long-press menu with the measured message anchor inside the chat pane', async () => {
