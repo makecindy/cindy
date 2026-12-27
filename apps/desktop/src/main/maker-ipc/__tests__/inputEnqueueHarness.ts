@@ -592,6 +592,7 @@ export function createInputEditHarness(coordinator: AgentInputCoordinator, optio
   editor?: MessageSourceDevice;
   ownership?: QueuedAttachmentOwnershipRegistry;
   boundary?: () => Promise<void>;
+  hydrate?: () => Promise<void>;
   materialize: (sid: string, item: AgentInputQueuedMessage, options?: { peerDeviceId?: AttachmentPeer; reportMissingSource?: boolean }) => Promise<{
     item: unknown;
     cleanupBeforeAcceptance?: () => Promise<void>;
@@ -621,7 +622,7 @@ export function createInputEditHarness(coordinator: AgentInputCoordinator, optio
     assertRemoteInputControlBoundary: options.boundary ?? (async () => {}),
     getInputSessionRow: async () => ({ clearedAt: null }),
     materializeQueuedOssAttachmentsDeferred: options.materialize,
-    hydrateQueuedAgentReferences: async (item: AgentInputQueuedMessage) => item,
+    hydrateQueuedAgentReferences: async (item: AgentInputQueuedMessage) => { await options.hydrate?.(); return item; },
     stampTurnUiLanguage: (item: AgentInputQueuedMessage) => item,
     getResolvedMainLocale: () => 'en',
     getMainClassicalStyle: () => 'prose',

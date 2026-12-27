@@ -28984,10 +28984,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const remote = isDeviceLinkInvoke();
       if (!remote) assertTrustedAppRendererEvent(event);
       const clearBoundaryPrecondition = readRemoteInputClearBoundaryPrecondition(opts);
+      const rejectSupersededEdit = () =>
+        throwIpcError('PRECONDITION_FAILED', 'QUEUE_EDIT_SUPERSEDED: the queued message was edited meanwhile');
+      const captureUneditedContent = () => {
+        if (inputCoordinator.wasQueuedContentEdited(sid, cid)) rejectSupersededEdit();
+        return inputCoordinator.captureQueuedContent(sid, cid);
+      };
       let contentBeforeEdit = inputCoordinator.captureQueuedContent(sid, cid);
       if (!contentBeforeEdit) {
         await inputCoordinator.ensureQueueRestored(sid);
-        contentBeforeEdit = inputCoordinator.captureQueuedContent(sid, cid);
+        contentBeforeEdit = captureUneditedContent();
       }
       await assertRemoteInputControlBoundary(sid, remote, opts);
       const inputGeneration = inputCoordinator.getGeneration(sid);
@@ -29017,8 +29023,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const uploaders = getDeviceLinkInvokeContext()?.sharedTask
         ? undefined
         : inputCoordinator.getQueuedDirectAttachmentDevices(sid, cid);
-      contentBeforeEdit ??= inputCoordinator.captureQueuedContent(sid, cid);
-      let keepRemoteOriginals = false;
+      contentBeforeEdit ??= captureUneditedContent();
+      let acceptedByCoordinator = false;
       const materialized = await materializeQueuedOssAttachmentsDeferred(
         sid,
         parsed,
@@ -29032,12 +29038,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         materialized.cleanupLocalMaterialization,
         {
           cleanupAfterDurable: materialized.cleanupAfterAcceptance && (() => {
-            if (!keepRemoteOriginals) materialized.cleanupAfterAcceptance?.();
+            if (acceptedByCoordinator) materialized.cleanupAfterAcceptance?.();
           }),
           parts: materialized.materializedParts,
         },
       );
-      let acceptedByCoordinator = false;
       try {
         const queuedWithAttachments = materialized.item as AgentInputQueuedMessage;
         assertCurrentInputGeneration();
@@ -29066,11 +29071,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           assertExpectedRemoteInputClearBoundary(sid, clearBoundaryPrecondition, row);
         }
         assertCurrentInputGeneration();
-        const superseded = inputCoordinator.hasQueuedContentChanged(sid, cid, contentBeforeEdit);
-        keepRemoteOriginals = superseded || !inputCoordinator.hasPendingQueueItem(sid, cid);
-        if (superseded) {
-          throwIpcError('PRECONDITION_FAILED', 'QUEUE_EDIT_SUPERSEDED: the queued message was edited meanwhile');
-        }
+        if (inputCoordinator.hasQueuedContentChanged(sid, cid, contentBeforeEdit)) rejectSupersededEdit();
         const editor = readQueuedEditorProvenance();
         const result = inputCoordinator.updateContentWithResult(
           sid,

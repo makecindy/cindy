@@ -103,7 +103,7 @@ import {
 } from '../remote-agent/sendDiagnostics.js';
 import { QUEUED_MESSAGE_PROJECTION, type QueuedMessageProjection } from './queuedMessageProjection.js';
 import { mergeManualQueueContent } from './manualQueueMergeCore.js';
-import { readDirectAttachmentDevices, type DirectAttachmentDevices } from './directAttachmentDevices.js';
+import { readDirectAttachmentDevices, usedDirectAttachmentDevices, type DirectAttachmentDevices } from './directAttachmentDevices.js';
 import { captureQueuedContent, isSameQueuedContent, type QueuedContentRevision } from './queuedContentRevision.js';
 import { QUEUED_TURN_BATCH, QUEUED_TURN_BATCH_ATTEMPT, type QueuedTurnBatchAttempt, QUEUE_BATCH_MAX_ITEMS, QUEUE_BATCH_MAX_CHARS, combineQueuedTurnMessages, queuedTurnBatchSource, sameQueueBatchDispatchOptions, queueBatchTextLength, queuedBatchDeliveryUncertain } from './queuedTurnBatch.js';
 import {
@@ -1558,6 +1558,7 @@ export class AgentInputCoordinator {
   private readonly notedFailedQueueHeads = new WeakSet<AgentInputQueuedMessage>();
   private readonly orcaBatchDispatch = new WeakMap<AgentInputQueuedMessage, 'preparing' | 'unconfirmed'>();
   private readonly restoredUnconfirmedBatch = new WeakSet<AgentInputQueuedMessage>();
+  private readonly editedQueueItems = new WeakSet<AgentInputQueuedMessage>();
   private readonly restoredQueueItems = new WeakSet<AgentInputQueuedMessage>();
   private readonly queuedRemoteCompatRefusals = new WeakSet<AgentInputQueuedMessage>();
   private readonly manualUiInputs = new WeakMap<AgentInputQueuedMessage, 'local' | 'device-link'>();
@@ -2221,6 +2222,12 @@ export class AgentInputCoordinator {
     for (const item of staleLegacyItems) {
       this.discardQueuedMessage(sessionId, item);
     }
+    for (const { clientId, unsentGeneration, directAttachmentDevices } of items) {
+      if (unsentGeneration || !directAttachmentDevices) continue;
+      const waiting = state.pendingQueue.find((entry) => entry.clientId === clientId);
+      const devices = waiting && usedDirectAttachmentDevices(waiting, directAttachmentDevices);
+      if (devices) waiting.directAttachmentDevices = { ...waiting.directAttachmentDevices, ...devices };
+    }
     const restoredQueue: AgentInputQueuedMessage[] = [];
     let hasRestoredUnsent = false;
     for (const entry of restored as SnapshotQueueItem[]) {
@@ -2408,6 +2415,10 @@ export class AgentInputCoordinator {
   captureQueuedContent(sessionId: string, clientId: string): QueuedContentRevision | undefined {
     const item = this.getState(sessionId).pendingQueue.find((entry) => entry.clientId === clientId);
     return item && captureQueuedContent(item);
+  }
+
+  wasQueuedContentEdited(sessionId: string, clientId: string): boolean {
+    return this.getState(sessionId).pendingQueue.some((entry) => entry.clientId === clientId && this.editedQueueItems.has(entry));
   }
 
   hasQueuedContentChanged(sessionId: string, clientId: string, revision: QueuedContentRevision | undefined): boolean {
@@ -5176,6 +5187,9 @@ export class AgentInputCoordinator {
     const deliveryIds = [...new Set([...(current.mergedDeliveryClientIds ?? []), ...(replacement.mergedDeliveryClientIds ?? [])])];
     if (deliveryIds.length) replacement.mergedDeliveryClientIds = deliveryIds;
     if (current.clientId === replacement.clientId) {
+      if (this.editedQueueItems.has(current) || !isSameQueuedContent(captureQueuedContent(current), replacement)) {
+        this.editedQueueItems.add(replacement);
+      }
       if (this.freshSessionInputs.has(current)) this.freshSessionInputs.add(replacement);
       this.preserveCodexAccountReadRetry(current, replacement);
       const batchPhase = this.orcaBatchDispatch.get(current);

@@ -41,6 +41,7 @@ import type { MessageSourceDevice } from '@cindy/maker-shared/message-source';
 import { createInputEditHarness, createInputEnqueueHarness } from './inputEnqueueHarness.js';
 import { buildAttachmentOssRef } from '../../../shared/attachmentOssRef.js';
 import { createAttachmentNormalizer } from '../normalizeAttachments.js';
+import { savedRecoveryItem } from '../directAttachmentDevices.js';
 import { QueuedAttachmentOwnershipRegistry } from '../queuedAttachmentOwnership.js';
 import { ACCEPTED_ATTACHMENT_REPLAY } from '../attachmentReplay.js';
 import { promises as attachmentFs } from 'node:fs';
@@ -4854,7 +4855,12 @@ describe('maker SEND transaction', () => {
         awaitQueuePersistence: async () => {},
         ...deps,
       });
-      const queue = createQueue();
+      const ownership = new QueuedAttachmentOwnershipRegistry();
+      const discarded: Array<Promise<void>> = [];
+      const queue = createQueue({
+        transferQueueAttachments: (id, from, to) => ownership.transferCurrent(id, from, to),
+        onDiscardedQueuedMessage: (id, item) => { discarded.push(ownership.discardClient(id, item.clientId)); },
+      });
       const message = (clientId: string, ref: string, text = 'Look') => {
         const images = [{ url: ref, mimeType: 'image/png', originalName: 'a.png' }];
         return {
@@ -4872,9 +4878,8 @@ describe('maker SEND transaction', () => {
       await enqueue(message('phone-image', ref));
       const pending = () => queue.getProjection(session.id).pendingQueue[0]!;
       expect(pending().files?.[0]?.url).toBe(ref);
-      const ownership = new QueuedAttachmentOwnershipRegistry();
-      const edit = (editor?: MessageSourceDevice, target = queue, boundary?: () => Promise<void>) => createInputEditHarness(target, {
-        editor, ownership, boundary,
+      const edit = (editor?: MessageSourceDevice, target = queue, waits: { boundary?: () => Promise<void>; hydrate?: () => Promise<void> } = {}) => createInputEditHarness(target, {
+        editor, ownership, ...waits,
         materialize: normalizer.materializeQueuedOssAttachmentsDeferred as Parameters<typeof createInputEditHarness>[1]['materialize'],
       });
       const finishTurn = async (target = queue) => {
@@ -4882,12 +4887,26 @@ describe('maker SEND transaction', () => {
         target.onTurnEvent(session.id, 'done');
         await vi.waitFor(() => expect(delivered.length + (target.getProjection(session.id).error ? 1 : 0)).toBe(1));
       };
+      const retry = async (target: AgentInputCoordinator) => {
+        busy = false;
+        await target.retryLastError(session.id);
+        await vi.waitFor(() => expect(delivered).toHaveLength(1));
+      };
       return {
-        sid: session.id, queue, pending, edit, finishTurn, delivered, rows, upload, message, enqueue, ref, ticket,
-        copies, relay, relayRef, beforeDownload,
-        reopen: (ready: Promise<void>) => {
+        sid: session.id, queue, pending, edit, finishTurn, retry, delivered, rows, upload, message, enqueue, ref, ticket,
+        copies, relay, relayRef, beforeDownload, discarded,
+        reopen: (ready: Promise<void>, waiting = false) => {
           const saved = snapshot;
-          return createQueue({ loadQueueSnapshot: async () => { await ready; return saved; } });
+          const waitRestored = Promise.withResolvers<void>();
+          const reopened = createQueue({ loadQueueSnapshot: async () => {
+            if (waiting) reopened.restoreNetworkRecovery(session.id, {
+              kind: 'queue-head', item: savedRecoveryItem(saved[0]!), error: 'offline',
+            }, reopened.getGeneration(session.id));
+            waitRestored.resolve();
+            await ready;
+            return saved;
+          } });
+          return Object.assign(reopened, { waitRestored: waitRestored.promise });
         },
         restart: async () => {
           const saved = snapshot;
@@ -4997,6 +5016,16 @@ describe('maker SEND transaction', () => {
       expect(h.edit(laptop).accept(claimed)).not.toHaveProperty('directAttachmentDevices');
     });
 
+    it('delivers an edited image that was waiting for the network when the app restarted', async ({ onTestFinished }) => {
+      const h = await queuedPhoneImage(onTestFinished);
+      await h.edit().updateText(h.sid, 'phone-image', 'Look closer');
+      const reopened = h.reopen(Promise.resolve(), true);
+      await reopened.ensureQueueRestored(h.sid);
+      expect(reopened.getProjection(h.sid)).toMatchObject({ recovery: { kind: 'queue-head' }, pendingQueue: [{ text: 'Look closer' }] });
+      await h.retry(reopened);
+      expect(h.delivered).toEqual([{ text: expect.stringContaining('Look closer'), images: [bytes] }]);
+    });
+
     describe('while another edit is still fetching the image', () => {
       const withoutImage = (current: AgentInputQueuedMessage, text: string): AgentInputQueuedMessage => ({
         ...current, text, files: [], persistedContent: JSON.stringify({ text }),
@@ -5080,7 +5109,7 @@ describe('maker SEND transaction', () => {
         const loaded = Promise.withResolvers<void>();
         const checked = Promise.withResolvers<void>();
         const reopened = h.reopen(loaded.promise);
-        const result = h.edit(laptop, reopened, () => checked.promise)
+        const result = h.edit(laptop, reopened, { boundary: () => checked.promise })
           .updateContent(h.sid, h.message('phone-image', h.ref, 'Look closer'))
           .then(() => 'saved' as const, (error: unknown) => error);
         loaded.resolve();
@@ -5089,6 +5118,44 @@ describe('maker SEND transaction', () => {
         checked.resolve();
         expect(await result).toMatchObject({ code: 'PRECONDITION_FAILED' });
         expect(reopened.getProjection(h.sid).pendingQueue).toMatchObject([{ text: 'Look here', files: [{ url: h.ref }] }]);
+      });
+
+      it('keeps an edit saved while the rest of the queue is still loading', async ({ onTestFinished }) => {
+        const h = await queuedPhoneImage(onTestFinished);
+        await h.edit(laptop).updateText(h.sid, 'phone-image', 'Look closer');
+        const loaded = Promise.withResolvers<void>();
+        const reopened = h.reopen(loaded.promise, true);
+        const result = h.edit(laptop, reopened).updateContent(h.sid, h.message('phone-image', h.ref, 'Look away'))
+          .then(() => 'saved' as const, (error: unknown) => error);
+        await reopened.waitRestored;
+        await h.edit(undefined, reopened).updateText(h.sid, 'phone-image', 'Look here');
+        loaded.resolve();
+        expect(await result).toMatchObject({ code: 'PRECONDITION_FAILED' });
+        expect(reopened.getProjection(h.sid).pendingQueue).toMatchObject([{ text: 'Look here', files: [{ url: h.ref }] }]);
+        await h.retry(reopened);
+        expect(h.delivered).toEqual([{ text: expect.stringContaining('Look here'), images: [bytes] }]);
+      });
+
+      it('leaves the relay original when a merge is cleaned up before the edit finishes', async ({ onTestFinished }) => {
+        const h = await queuedPhoneImage(onTestFinished);
+        h.queue.remove(h.sid, 'phone-image');
+        await h.enqueue({ ...h.message('first', h.ref, 'First'), files: undefined, persistedContent: 'First' });
+        await h.enqueue(h.message('phone-image', h.relayRef));
+        const preparing = Promise.withResolvers<void>();
+        const resume = Promise.withResolvers<void>();
+        const result = h.edit(laptop, h.queue, { hydrate: async () => { preparing.resolve(); await resume.promise; } })
+          .updateContent(h.sid, h.message('phone-image', h.relayRef, 'Look closer'));
+        await preparing.promise;
+        expect([...h.copies]).toEqual(['copy-1']);
+        h.queue.mergeManualQueue(h.sid, ['first', 'phone-image']);
+        await Promise.all(h.discarded);
+        expect([...h.copies]).toEqual([]);
+        expect([...h.relay.keys()]).toEqual(['relay/a.png']);
+        resume.resolve();
+        await result;
+        expect([...h.relay.keys()]).toEqual(['relay/a.png']);
+        await h.finishTurn();
+        expect(h.delivered).toEqual([{ text: expect.stringContaining('Look'), images: [bytes] }]);
       });
 
       it('leaves the relay original for the message it was merged into', async ({ onTestFinished }) => {
