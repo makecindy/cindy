@@ -5,7 +5,7 @@ import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const fixture = vi.hoisted(() => ({
-  root: '', packaged: true, reportFatal: vi.fn(),
+  root: '', packaged: true, isSoleDesktop: false, reportFatal: vi.fn(),
   log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 vi.mock('../../logger', () => ({ createLogger: () => fixture.log }));
@@ -13,7 +13,8 @@ vi.mock('../../userDataPath.js', () => ({ userDataPath: () => fixture.root }));
 vi.mock('../../host-client-mode.js', () => ({ isHostClientMode: () => false }));
 vi.mock('../../cindy-make/versionRuntimeIdentity.js', () => ({ isCindyPersonalRuntime: () => false }));
 vi.mock('../hostUi.js', () => ({ localDbHostUi: () => ({
-  isPackaged: () => fixture.packaged, showMessageBoxSync: () => 1, reportFatal: fixture.reportFatal,
+  isPackaged: () => fixture.packaged, isSoleDesktop: () => fixture.isSoleDesktop,
+  showMessageBoxSync: () => 1, reportFatal: fixture.reportFatal,
 }) }));
 vi.mock('../betterSqliteFactory', () => ({ createBetterSqliteDatabase: vi.fn((file: string) => new Database(file)) }));
 vi.mock('../registerCjkSeg', () => ({ ensureCjkFtsTempTriggersInstalled: () => undefined }));
@@ -58,6 +59,7 @@ describe('secondary window database readiness', () => {
 
   beforeEach(() => {
     vi.stubEnv('XDT_DB_INPROC', 'false');
+    fixture.isSoleDesktop = false;
     fixture.root = fs.mkdtempSync(path.join(os.tmpdir(), 'window-ensure-'));
     const db = new Database(runtime.getDbPathForUser(owner));
     try {
@@ -139,6 +141,83 @@ describe('secondary window database readiness', () => {
     } finally {
       clearCurrentDbClient(client);
       await client.dispose();
+    }
+  });
+
+  it('keeps a running subagent when the same database is reopened while its worker is active, and stops it without one', async () => {
+    fixture.isSoleDesktop = true;
+    const dbFile = path.join(fs.realpathSync.native(fixture.root), `${owner}.db`);
+    const seed = new Database(dbFile);
+    try {
+      seed.exec(`
+        CREATE TABLE sessions (
+          id TEXT PRIMARY KEY,
+          status TEXT NOT NULL DEFAULT 'active',
+          cleared_at INTEGER,
+          remote_host_id TEXT,
+          agent_device_id TEXT
+        );
+        CREATE TABLE subagent_runs (
+          id TEXT PRIMARY KEY,
+          session_id TEXT NOT NULL,
+          provider TEXT NOT NULL,
+          logical_agent_id TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'running',
+          capabilities TEXT NOT NULL DEFAULT '{}',
+          started_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          ended_at INTEGER,
+          rewind_at INTEGER,
+          deleted_at INTEGER
+        );
+      `);
+      seed.prepare("INSERT INTO sessions (id, status) VALUES ('session-1', 'active')").run();
+      seed.prepare("INSERT INTO subagent_runs (id, session_id, provider, logical_agent_id, status, capabilities, started_at, updated_at) VALUES ('run-1', 'session-1', 'codex', 'child', 'running', '{}', 1000, 1000)").run();
+    } finally {
+      seed.close();
+    }
+
+    // reset-modules: 模拟同一数据库重新打开时重新加载本地数据库启动模块。
+    vi.resetModules();
+    const [firstRuntime, firstDbClient, firstCurrent] = await Promise.all([
+      import('../index'),
+      import('../client/DbClient'),
+      import('../client/current'),
+    ]);
+    const worker = await firstDbClient.createDbClient({
+      userId: owner,
+      useInlineWorker: true,
+      drizzleDir: fixture.root,
+      dbPath: dbFile,
+    });
+    try {
+      await worker.query('SELECT 1');
+      firstCurrent.setCurrentDbClient(worker, owner);
+      expect(await firstRuntime.ensureReady(owner)).toEqual({ ready: true });
+      expect((await worker.queryOne<{ status: string }>(
+        'SELECT status FROM subagent_runs WHERE id = ?',
+        ['run-1'],
+      ))?.status).toBe('running');
+    } finally {
+      firstCurrent.clearCurrentDbClient(worker);
+      await worker.dispose();
+      firstRuntime.closeDb();
+    }
+
+    // reset-modules: 模拟同一数据库重新打开时重新加载本地数据库启动模块。
+    vi.resetModules();
+    const [secondRuntime] = await Promise.all([import('../index')]);
+    try {
+      expect(await secondRuntime.ensureReady(owner)).toEqual({ ready: true });
+      const reopened = new Database(dbFile);
+      try {
+        expect(reopened.prepare('SELECT status FROM subagent_runs WHERE id = ?').pluck().get('run-1'))
+          .toBe('stopped');
+      } finally {
+        reopened.close();
+      }
+    } finally {
+      secondRuntime.closeDb();
     }
   });
 

@@ -1,3 +1,5 @@
+import { isProfileLockFreeSync } from '../hostAttachConsistencyCore.js';
+import { reconcileSubagentsAtStartup } from './subagentStartup.js';
 import { installDeletedTaskVectorCleanup } from './deletedTaskVectors.js';
 import type Database from 'better-sqlite3';
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
@@ -480,6 +482,8 @@ async function openOwnerDatabase(
       const current = getCurrentDbClientSnapshot();
       if (current?.userId !== userId || !current.client.isActiveWorkerFor?.(userId, filePath)) {
         reconcileStaleAsyncAskUserRowsAtStartup(db);
+        reconcileSubagentsAtStartup(db, () =>
+          localDbHostUi().isSoleDesktop?.(path.dirname(filePath)) === true && isProfileLockFreeSync(path.dirname(filePath)));
       }
     }
   } catch (err) {

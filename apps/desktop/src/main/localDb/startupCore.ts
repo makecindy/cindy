@@ -1,3 +1,4 @@
+import { reconcileSubagentsAtStartup } from './subagentStartup.js';
 import { installDeletedTaskVectorCleanup } from './deletedTaskVectors.js';
 import fs from 'node:fs';
 import { ownerScopedPath } from '../dataOwnerPath.js';
@@ -131,6 +132,11 @@ export async function openOwnerDatabase(
     if (writerLease) {
       assertAdmission?.();
       reconcileStaleAsyncAskUserRowsAtStartup(db);
+      reconcileSubagentsAtStartup(db, () => {
+        if (!assertAdmission) return false;
+        assertAdmission();
+        return true;
+      });
     }
     writerLease?.release();
     writerLease = null;
