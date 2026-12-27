@@ -6594,7 +6594,7 @@
       },
       "tidy": {
         "label": "Memory & skill tidying",
-        "description": "Periodically deduplicates and compacts buddies' memories and skills in the background. Runs only when there is enough new activity, costs nothing when idle, and leaves no lingering session.",
+        "description": "When enough activity builds up, a model tidies buddies’ memories and skills in the background. With a cloud model, recent conversation content may go to the provider. Tidying may use quota even if nothing changes, and charges may apply.",
         "cadenceLabel": "Tidying cadence",
         "cadences": {
           "weekly": "Weekly",
@@ -6607,7 +6607,7 @@
         "toast": {
           "cadenceSaved": "Tidying cadence updated",
           "cadenceFailed": "Failed to update tidying cadence",
-          "updated": "Tidying finished ({{count}} updated)",
+          "updated": "Tidying finished ({{count}} in scope)",
           "idle": "Nothing needed tidying",
           "skipped": "No eligible buddies to tidy",
           "failed": "Memory tidying failed"

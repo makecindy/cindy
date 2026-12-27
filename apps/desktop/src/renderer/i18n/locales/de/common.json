@@ -6595,7 +6595,7 @@
       },
       "tidy": {
         "label": "Speicher- & Skill-Bereinigung",
-        "description": "Bereinigt und verdichtet die Erinnerungen und Skills deiner Freunde regelmäßig im Hintergrund. Läuft nur bei ausreichend neuer Aktivität, verursacht im Leerlauf keine Kosten und hinterlässt keine offenen Aufgaben.",
+        "description": "Bei genügend Aktivität bereinigt ein Modell die Erinnerungen und Skills deiner Freunde im Hintergrund. Bei Cloud-Modellen können Inhalte neuerer Gespräche an den Anbieter gehen. Auch ohne Änderungen kann die Bereinigung Kontingent verbrauchen oder Kosten verursachen.",
         "cadenceLabel": "Bereinigungsintervall",
         "cadences": {
           "weekly": "Wöchentlich",
@@ -6608,7 +6608,7 @@
         "toast": {
           "cadenceSaved": "Bereinigungsintervall aktualisiert",
           "cadenceFailed": "Bereinigungsintervall konnte nicht aktualisiert werden",
-          "updated": "Bereinigung abgeschlossen ({{count}} aktualisiert)",
+          "updated": "Bereinigung abgeschlossen ({{count}} einbezogen)",
           "idle": "Keine Bereinigung erforderlich",
           "skipped": "Keine passenden Freunde zum Bereinigen",
           "failed": "Speicherbereinigung fehlgeschlagen"

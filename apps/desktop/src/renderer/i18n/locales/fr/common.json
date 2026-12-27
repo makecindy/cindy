@@ -6674,7 +6674,7 @@
       },
       "tidy": {
         "label": "Nettoyage mémoire et skills",
-        "description": "Déduplique et compacte périodiquement en arrière-plan la mémoire et les skills de vos amis. Ne s’exécute que s’il y a assez d’activité récente, ne coûte rien sans changement et ne laisse aucune tâche résiduelle.",
+        "description": "Quand l’activité est suffisante, un modèle nettoie en arrière-plan la mémoire et les skills de vos amis. Avec un modèle cloud, le contenu de conversations récentes peut être transmis au fournisseur. Même sans modification, le nettoyage peut consommer du quota ou entraîner des frais.",
         "cadenceLabel": "Fréquence de nettoyage",
         "cadences": {
           "weekly": "Hebdomadaire",
@@ -6687,7 +6687,7 @@
         "toast": {
           "cadenceSaved": "Fréquence de nettoyage mise à jour",
           "cadenceFailed": "Échec de la mise à jour de la fréquence",
-          "updated": "Nettoyage terminé ({{count}} mis à jour)",
+          "updated": "Nettoyage terminé ({{count}} pris en compte)",
           "idle": "Aucun nettoyage nécessaire",
           "skipped": "Aucun ami éligible au nettoyage",
           "failed": "Échec du nettoyage de la mémoire"
