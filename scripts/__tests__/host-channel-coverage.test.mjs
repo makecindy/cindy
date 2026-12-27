@@ -473,14 +473,15 @@ test('counts exactly the plugin sync mirrors whose Host reads and writers are al
   const { values, unresolved } = hostGhostMirrorChannels(program.getSourceFile(mirrorsFile), checker, contract);
   assert.deepEqual(unresolved, []);
   assert.deepEqual(values.sort(), [
-    'sync:ghosts:errand-prefs', 'sync:ghosts:recent-usage', 'sync:ghosts:recommendations', 'sync:ghosts:workdir-prefs',
+    'sync:ghosts:builtin-status', 'sync:ghosts:errand-prefs', 'sync:ghosts:recent-usage',
+    'sync:ghosts:recommendations', 'sync:ghosts:unread', 'sync:ghosts:workdir-prefs',
   ]);
   for (const channel of ['ghosts:unread', 'ghosts:builtin-status']) {
-    assert.equal(owner({ channel, sync: true, file: main('cindy-brain/index.ts') }, new Set([...contract, ...values])), 'S:mirror');
+    assert.equal(owner({ channel, sync: true, file: main('cindy-brain/index.ts') }, new Set([...contract, ...values])), 'contract');
   }
 });
 
-test('the generated contract counts the Host-served plugin mirrors and leaves the roster-gated ones out', () => {
+test('the generated contract counts all Host-served plugin mirrors once roster writers are registered', () => {
   const root = fileURLToPath(new URL('../../', import.meta.url));
   const ts = createRequire(path.join(root, 'apps/desktop/package.json'))('typescript');
   const mainDir = path.join(root, 'apps/desktop/src/main');
@@ -493,10 +494,12 @@ test('the generated contract counts the Host-served plugin mirrors and leaves th
   const program = ts.createProgram(files, { noResolve: true, lib: ['lib.es2022.d.ts'], types: [], target: ts.ScriptTarget.ESNext });
   const checker = program.getTypeChecker();
   const contract = readContract(program, checker, createConstResolver(checker).constValues);
-  for (const channel of ['ghosts:recommendations', 'ghosts:recent-usage', 'ghosts:workdir-prefs', 'ghosts:errand-prefs']) {
+  for (const channel of [
+    'ghosts:recommendations', 'ghosts:recent-usage', 'ghosts:unread',
+    'ghosts:builtin-status', 'ghosts:workdir-prefs', 'ghosts:errand-prefs',
+  ]) {
     assert.ok(contract.has(`sync:${channel}`), channel);
   }
-  for (const channel of ['ghosts:unread', 'ghosts:builtin-status']) assert.ok(!contract.has(`sync:${channel}`), channel);
 });
 
 test('a mirror counts only when every required channel is in the contract, and an unreadable requirement fails generation', () => {

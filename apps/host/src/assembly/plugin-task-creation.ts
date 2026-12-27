@@ -1,5 +1,7 @@
 import { captureDomainAdmission } from './domain-admission.js';
 import type { SharedWiringServices } from './wiring/services.js';
+import type { WorktreesServices } from './wiring/worktrees.js';
+import { createHostPluginWorktreePorts } from '../plugins/pluginTargetWorktreeCore.js';
 import type { HostAssemblySources } from './context.js';
 import { bindRetiredTaskWriter } from './plugin-task-writer.js';
 import type { createHostPluginRuntime } from '../plugins/runtime.js';
@@ -17,7 +19,8 @@ type PluginTaskRuntime = Partial<Pick<Awaited<ReturnType<typeof createHostPlugin
   'profileDir' | 'getGhostReadOnly' | 'bindTaskExecutionPorts'>>;
 
 interface TaskCreationServices extends Partial<Pick<SharedWiringServices,
-  'profileDir' | 'admission' | 'agentGraph' | 'targetedConfirmations' | 'eventHub' | 'listProviders' | 'currentGateway' | 'runtime'>> {
+  'profileDir' | 'admission' | 'agentGraph' | 'targetedConfirmations' | 'eventHub' | 'listProviders' | 'currentGateway' | 'runtime'>>,
+  Partial<Pick<WorktreesServices, 'getWorktreeLifecycle'>> {
   hostAuxiliaryModels?: Partial<Pick<HostAuxiliaryModels, 'chain' | 'reportPluginTaskAuxiliaryFallback'>>;
   hostAutoTitle?: HostAssemblySources['titlePrompt'] & {
     schedulePluginTaskTitle?(sessionId: string, text: string, agentKind: unknown): void;
@@ -115,6 +118,9 @@ export function bindPluginTaskCreation(
     : undefined;
   runtime.bindTaskExecutionPorts({
     taskPermissions,
+    ...(services.getWorktreeLifecycle ? {
+      worktrees: createHostPluginWorktreePorts(services.getWorktreeLifecycle, () => taskWriteAdmission.readOwnerStamp()),
+    } : {}),
     ...(defaultRoute ? { defaultRoute } : {}),
     ...(graph && titles?.schedulePluginTaskTitle ? {
       scheduleAutoTitle(taskId: string, text: string, assertCurrent: () => void) {

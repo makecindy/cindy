@@ -125,6 +125,7 @@ function isComposingKey(event: KeyboardEvent): boolean {
 export type BotGroupComposerAttachments = Pick<
   UseAttachmentsReturn,
   | 'attachments'
+  | 'pendingFiles'
   | 'pendingImages'
   | 'addFiles'
   | 'addClipboardImage'
@@ -390,7 +391,7 @@ export function BotGroupComposer({
   const sendingRef = useRef(false);
   const stoppingRef = useRef(false);
   const pendingImages = attachmentState.pendingImages;
-  const pendingAttachmentCount = pendingImages?.length ?? 0;
+  const pendingAttachmentCount = attachmentState.pendingFiles?.length ?? pendingImages?.length ?? 0;
   const hasPendingAttachments = pendingAttachmentCount > 0;
   const pendingAttachmentsRef = useRef(hasPendingAttachments);
   pendingAttachmentsRef.current = hasPendingAttachments;

@@ -273,6 +273,20 @@ describe('Chat Server result delivery and refresh', () => {
   });
   afterEach(() => { service.dispose(); vi.useRealTimers(); vi.unstubAllEnvs(); fixture.config = ''; vi.clearAllMocks(); });
 
+  it('continues a forward page from its newest message when the server lists newest first', async () => {
+    const page = [105, 101].map(seq => ({ id: `50000000-0000-4000-8000-${String(seq).padStart(12, '0')}`, seq: String(seq),
+      authorId: selfId, author: { kind: 'human', name: 'Me' }, content: [{ type: 'text', text: `Message ${seq}` }],
+      createdAt: '2026-10-03T00:00:00Z', deleted: false, threadRootId: null }));
+    fixture.handle.mockImplementation(route => {
+      if (route === `/conversations/${roomId}/messages?limit=2&after=100`) return { body: page };
+      return response(route);
+    });
+    const result = await service.getGroup(roomId, { afterSequence: '100', limit: 2 });
+    if (!result.ok) throw new Error(result.errorCode);
+    expect(result.group.messages.map(message => message.sequence)).toEqual([101, 105]);
+    expect(result.group.forwardCursor).toBe('105');
+  });
+
   it.each([
     [404, 'CONVERSATION_NOT_FOUND'],
     [409, 'CONVERSATION_ARCHIVED'],
