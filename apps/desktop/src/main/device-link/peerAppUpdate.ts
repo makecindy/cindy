@@ -231,18 +231,14 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
     if (
       useCache
       && statusCache
-      && (statusCache.checked.status !== 'ready' || idleInstall?.waitingFor === 'not-ready')
+      && statusCache.checked.status !== 'ready'
       && statusCache.currentVersion === currentVersion
       && ports.now() - statusCache.at < STATUS_CACHE_TTL_MS
     ) {
       return statusCache.checked;
     }
-    const blockedPatch = idleInstall?.waitingFor === 'not-ready';
-    const checked = await ports.check({ refreshChannel: !useCache || blockedPatch });
-    if (
-      checked.status === 'available' || checked.status === 'no_installable_update' || checked.status === 'unsupported'
-      || (blockedPatch && checked.status === 'ready' && checked.channelChecked)
-    ) {
+    const checked = await ports.check({ refreshChannel: !useCache });
+    if (checked.status === 'available' || checked.status === 'no_installable_update' || checked.status === 'unsupported') {
       statusCache = { checked, currentVersion, at: ports.now() };
     } else {
       statusCache = null;
@@ -440,6 +436,7 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
   }
 
   async function handleInstallWhenIdle(
+    expectedVersion: string,
     controllerDeviceId: string,
     controllerName: string,
   ): Promise<PeerAppUpdateStatus> {
@@ -466,7 +463,13 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
       return true;
     };
     declinedRequesters.delete(controllerDeviceId);
-    if (joinExisting()) return handleStatus(controllerDeviceId, currentIdleInstall()?.waitingFor === 'not-ready');
+    if (joinExisting()) {
+      const waiting = currentIdleInstall();
+      return handleStatus(
+        controllerDeviceId,
+        waiting?.waitingFor === 'not-ready' && waiting.targetVersion !== expectedVersion,
+      );
+    }
     const checked = await runCheck(false);
     if (joinExisting()) return handleStatus(controllerDeviceId);
     const idle: IdleInstall = {
@@ -720,7 +723,7 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
       cancelIdleInstall(controllerDeviceId);
       return handleStatus(controllerDeviceId);
     }
-    if (request.whenIdle) return handleInstallWhenIdle(controllerDeviceId, controllerName);
+    if (request.whenIdle) return handleInstallWhenIdle(request.expectedVersion, controllerDeviceId, controllerName);
     return handleInstall(request.expectedVersion, controllerDeviceId, controllerName);
   }
 

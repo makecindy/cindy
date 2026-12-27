@@ -3330,6 +3330,87 @@ describe('app update forward-only policy', () => {
       }
     });
 
+    it('keeps a ready interrupted patch and queue on offline status reads and repeated same-version whenIdle', async () => {
+      const { service, readInfo } = await prepareColdStart('cached', 'idle');
+      const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+      const { createPeerAppUpdateHandler, peerIdleWait } = await import('../device-link/peerAppUpdate');
+      readAutoUpdateSettings.mockReturnValue({ autoRelaunchOnIdle: false });
+      service.initUpdateService();
+      const handler = createPeerAppUpdateHandler({
+        platform: 'darwin',
+        runtimeKind: 'desktop',
+        appVersion: () => appGetVersion(),
+        check: (options) => service.checkAppUpdateForAgent(options),
+        apply: (options) => service.applyConfirmedAppUpdateForAgent(options),
+        isBusy: async () => false,
+        captureScope: () => () => true,
+        readIdleWait: async (deviceId, targetVersion) => peerIdleWait(
+          await service.readIdleInstallBlockReasonForPeer(deviceId, targetVersion),
+          { tasksRunning: async () => false, remotelyUsed: () => false },
+        ),
+        readPolicy: () => service.readAutoUpdatePolicyForPeer(),
+        now: () => Date.now(),
+        log: { info: () => {}, warn: () => {} },
+      });
+      try {
+        await vi.advanceTimersByTimeAsync(10_000);
+        await vi.waitFor(() => expect(service.getUpdateStatus()).toBe('ready'));
+        expect(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts });
+
+        await expect(handler.handle({ action: 'install', expectedVersion: stagedVersion, whenIdle: true }, 'studio', 'Studio Mac'))
+          .resolves.toMatchObject({
+            state: 'ready',
+            targetVersion: stagedVersion,
+            idleBlockedBy: 'unknown',
+            idleInstall: { targetVersion: stagedVersion, waitingFor: 'unknown' },
+          });
+
+        fetchManifest.mockResolvedValue(null);
+        await vi.advanceTimersByTimeAsync(31_000);
+        const callsBeforeQueries = fetchManifest.mock.calls.length;
+        const expectedReady = {
+          state: 'ready',
+          targetVersion: stagedVersion,
+          idleBlockedBy: 'unknown',
+          idleInstall: { targetVersion: stagedVersion, waitingFor: 'unknown' },
+        };
+
+        await expect(handler.handle({ action: 'status' }, 'studio', 'Studio Mac')).resolves.toMatchObject(expectedReady);
+        await expect(handler.handle({ action: 'status' }, 'studio', 'Studio Mac')).resolves.toMatchObject(expectedReady);
+        await expect(handler.handle({ action: 'install', expectedVersion: stagedVersion, whenIdle: true }, 'studio', 'Studio Mac'))
+          .resolves.toMatchObject(expectedReady);
+        expect(fetchManifest).toHaveBeenCalledTimes(callsBeforeQueries);
+        expect(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts });
+        expect(spawnProcess).not.toHaveBeenCalled();
+
+        await expect(handler.handle({ action: 'status', forceRefresh: true }, 'studio', 'Studio Mac')).resolves.toMatchObject({
+          state: 'failed',
+          errorCode: 'manifest_failed',
+          idleInstall: { targetVersion: stagedVersion, waitingFor: 'unknown' },
+        });
+        expect(fetchManifest).toHaveBeenCalledTimes(callsBeforeQueries + 1);
+        await expect(handler.handle({ action: 'status' }, 'studio', 'Studio Mac')).resolves.toMatchObject(expectedReady);
+        expect(fetchManifest).toHaveBeenCalledTimes(callsBeforeQueries + 1);
+
+        const newerManifest = updateManifest('0.0.66');
+        fetchManifest.mockResolvedValue(newerManifest);
+        await expect(handler.handle({ action: 'status', forceRefresh: true }, 'studio', 'Studio Mac')).resolves.toMatchObject({
+          state: 'available',
+          targetVersion: '0.0.66',
+          channelChecked: true,
+          idleBlockedBy: 'person',
+          idleInstall: { targetVersion: '0.0.66', waitingFor: 'person' },
+        });
+        expect(fetchManifest).toHaveBeenCalledTimes(callsBeforeQueries + 2);
+        expect(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts });
+        expect(spawnProcess).not.toHaveBeenCalled();
+      } finally {
+        handler.dispose();
+        service.stopUpdateService();
+        exit.mockRestore();
+      }
+    });
+
     it('blocks peer idle install right after a same-process Mac handoff failure while still allowing a newer target', async () => {
       const { service, readInfo } = await prepareColdStart('cached', 'idle', stagedVersion, { applyAttempts: undefined });
       const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
