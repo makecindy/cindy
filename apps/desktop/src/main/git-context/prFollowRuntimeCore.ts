@@ -14,7 +14,7 @@ export const PR_FOLLOW_RUNTIME_NOTES = [
   'An automation with no recorded state runs once when the pull request already shows work of the kind it follows.',
   'The comparison waits a moment before running, so an event the cloud kept for the same automation replaces it instead of adding a run.',
   'A status read that fails at start is compared whenever that pull request is next read.',
-  'Watching starts when the receiver opens after a hold, so an automation made on the desktop meanwhile counts as an older one.',
+  'Watching starts the moment automations can be made here, so one made on the desktop before that counts as older and one made while the receiver connects does not.',
   'An event that arrives after the comparison ran, with nothing new on the pull request since, was already handled by it.',
 ] as const;
 
@@ -23,6 +23,7 @@ export interface PrFollowRuntimePorts extends Pick<PrFollowWatchDeps, 'isSession
   storage(): Pick<DrizzleScheduleStorage, 'hasSuccessfulPrRunSince' | 'lastSuccessfulMrObservation'> | null;
   statuses(): Pick<PrStatusService, 'getStatuses' | 'cachedStatuses'> | null;
   scope(): Promise<unknown>;
+  onWritesOpen?(listener: () => void): void;
   log: Required<NonNullable<PrFollowWatchDeps['log']>>;
 }
 
@@ -101,6 +102,7 @@ export function createPrFollowRuntime(ports: PrFollowRuntimePorts) {
     },
     log,
   });
+  ports.onWritesOpen?.(() => watch.open());
 
   async function refreshSchedulePr(url: string, schedule?: Schedule): Promise<number | null> {
     const service = ports.statuses();
@@ -149,7 +151,6 @@ export function createPrFollowRuntime(ports: PrFollowRuntimePorts) {
       if (isCurrent()) log.info('github app: refreshed PR statuses', { reason: refresh.reason, count: urls.length, gates: refresh.notify.length });
     },
     async catchUp(isCurrent: () => boolean): Promise<void> {
-      watch.open();
       const failed = (error: unknown) => log.warn('pr follow watch start comparison failed', { error: String(error) });
       for (const schedule of await listActive().catch(error => { failed(error); return []; })) {
         const rule = schedule.prTrigger;

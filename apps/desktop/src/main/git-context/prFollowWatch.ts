@@ -255,8 +255,8 @@ export class PrFollowWatch {
 
   private generation = 0;
 
-  open(): number {
-    return this.openedAt ??= this.now();
+  open(): void {
+    this.openedAt = this.now();
   }
 
   notifySessionIdle(sessionId: string): void {
@@ -394,7 +394,7 @@ export class PrFollowWatch {
     const signature = this.observedSignature(query)!;
     const generation = this.generation;
     const isCurrent = () => generation === this.generation;
-    const openedAt = this.open();
+    const openedAt = this.openedAt ??= this.now();
     const updatedAt = result.metadata?.updated_at;
     for (const schedule of await this.deps.listActive()) {
       const rule = schedule.prTrigger;

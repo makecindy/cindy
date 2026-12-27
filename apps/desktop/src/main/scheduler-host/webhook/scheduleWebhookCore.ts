@@ -197,7 +197,7 @@ export class ScheduleWebhookCore {
       getSchedule: (id) => scheduler.get(id),
       isBusy: (id) => scheduler.getInflightCount(id) > 0,
       runStarted: async (id, runId) => {
-        const run = (await scheduler.listRuns(id, 50)).find((item) => item.id === runId);
+        const run = await scheduler.findRun(id, runId);
         if (!run) return false;
         return !!run.sessionId || (run.status !== 'running' && run.status !== 'interrupted')
           || (await scheduler.get(id))?.executionMode === 'script';

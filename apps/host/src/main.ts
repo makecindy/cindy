@@ -4301,7 +4301,7 @@ const selfHostedRelayOwner = wireHostRelayOwner(hostWiringServices,
   { isHeldForDesktop: () => inputQueue.isHeldForDesktop(), profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
     relaySettings: () => deviceLink?.readRelaySettings() ?? null });
 const hostLearn = learnRuntimeFor(hostAssemblyContext);
-const hostPrFollow = createHostPrFollow(hostAssemblyContext, { scheduler: hostScheduler, isSessionBusy: inputQueue.isTurnRunning, log: hostLog });
+const hostPrFollow = createHostPrFollow(hostAssemblyContext, { scheduler: hostScheduler, writable: profileWritableListeners, isSessionBusy: inputQueue.isTurnRunning, log: hostLog });
 const hostSettingsObservation = settingsObservationRuntimeFor(hostWiringServices, instanceId);
 const hostRegionalIm = imRegionalProductionFor(hostAssemblyContext);
 

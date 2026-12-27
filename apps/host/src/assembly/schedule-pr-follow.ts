@@ -17,7 +17,8 @@ const statusReadTimeoutMs = 60_000;
 const startComparisonGraceMs = 10_000;
 
 export function createHostPrFollow(ctx: HostAssemblyContext, ports: {
-  scheduler: Pick<ReturnType<typeof createHostScheduler>, 'getSchedulerIfInitialized' | 'prFollow'>;
+  scheduler: Pick<ReturnType<typeof createHostScheduler>, 'getSchedulerIfInitialized' | 'prFollow' | 'onStarted'>;
+  writable: Pick<Set<() => void>, 'add'>;
   isSessionBusy(sessionId: string): boolean;
   log: PrFollowRuntimePorts['log'];
 }) {
@@ -33,6 +34,7 @@ export function createHostPrFollow(ctx: HostAssemblyContext, ports: {
     canPrecheckBusyPrWatch: (schedule: Schedule) => ports.scheduler.prFollow.canPrecheckBusyPrWatch(schedule),
     statuses: () => statuses,
     scope: async () => JSON.stringify([ctx.github.owner(), ctx.profileHoldGeneration()]),
+    onWritesOpen(listener) { ports.scheduler.onStarted(listener); ports.writable.add(listener); },
     isSessionBusy: ports.isSessionBusy,
     catchUpGraceMs: startComparisonGraceMs,
     log: ports.log,

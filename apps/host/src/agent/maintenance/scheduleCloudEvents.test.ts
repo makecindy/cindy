@@ -134,8 +134,10 @@ async function fixture(t: TestContext, { graceMs = 30 } = {}) {
     unresolvedCount: status.unresolved, conflicts: false, metadata: { updated_at: `${status.failed}-${status.unresolved}${status.updated}` },
   } as unknown as PrStatusResult));
   const seen = new Map<string, PrStatusResult>();
+  let opened = () => {};
   const follow = createPrFollowRuntime({
     scheduler: () => account.scheduler, storage: () => account.storage, scope: async () => account.owner, catchUpGraceMs: graceMs,
+    onWritesOpen(listener) { opened = listener; },
     statuses: () => ({
       async getStatuses(queries) {
         if (state.offline) throw new Error('fixture GitHub is offline');
@@ -184,7 +186,7 @@ async function fixture(t: TestContext, { graceMs = 30 } = {}) {
   return {
     cloud, fires, skipped, state, status, maintenance, follow, create, existing,
     account: () => account,
-    start() { started!(); },
+    start() { opened(); started!(); },
     waiting: () => (follow.watch as unknown as { pending: Map<string, unknown> }).pending,
     connected: () => until(() => cloud.live().length === 1, 'the cloud connection'),
     healthy: () => until(() => maintenance.githubEventsHealthy(PR), 'pull request delivery'),
@@ -194,7 +196,7 @@ async function fixture(t: TestContext, { graceMs = 30 } = {}) {
       follow.watch.reset();
       await maintenance.retire();
     },
-    async release() { state.held = false; started!(); },
+    async release() { state.held = false; opened(); started!(); },
     async switchOwner(owner: string) {
       state.held = true;
       follow.watch.reset();
@@ -298,6 +300,9 @@ test('a run that had already opened its task when writes stopped is not repeated
   const held = f.hold();
   running.resolve({ sessionId: 'task-1' });
   await held;
+  for (let index = 0; index < 60; index++) {
+    await f.account().storage.insertRun({ id: `later-${index}`, scheduleId: routine.id, firedAt: Date.now() + index, status: 'skipped' });
+  }
   await f.release();
   await f.connected();
   await quiet();
@@ -452,6 +457,25 @@ test('an automation made after the Host opened is not run for what the pull requ
   assert.deepEqual([f.fires.length, f.waiting().size], [0, 0]);
 });
 
+test('an automation made while the Host is still connecting is not run for what the pull request already showed', deadline, async t => {
+  const f = await fixture(t);
+  const older = await f.existing({ prTrigger: { url: PR, change: 'ci' } });
+  f.status.failed = 1;
+  const { scheduler } = f.account();
+  const list = scheduler.list.bind(scheduler);
+  const connecting = Promise.withResolvers<void>();
+  t.mock.method(scheduler, 'list', async (filter?: Parameters<typeof list>[0]) => { await connecting.promise; return list(filter); });
+  f.start();
+  await new Promise(resolve => setTimeout(resolve, 5));
+  await f.create({ prTrigger: { url: PR, change: 'ci' }, name: 'Made while connecting' });
+  await new Promise(resolve => setTimeout(resolve, 5));
+  connecting.resolve();
+  await f.healthy();
+  await until(() => f.fires.length > 0, 'the start comparison');
+  await quiet();
+  assert.deepEqual(f.fires.map(fire => fire.scheduleId), [older.id]);
+});
+
 test('an event that arrives after the start comparison already ran is not run again, but a newer one is', deadline, async t => {
   const f = await fixture(t);
   const review = await f.existing({ prTrigger: { url: PR, change: 'review' } });
@@ -474,6 +498,8 @@ test('an automation made on the desktop while the Host was held is compared once
   f.start();
   await f.connected();
   await f.hold();
+  await f.follow.refreshSchedulePr('https://github.com/fixture/repo/pull/8');
+  await new Promise(resolve => setTimeout(resolve, 5));
   const ci = await f.create({ prTrigger: { url: PR, change: 'ci' } });
   f.status.failed = 1;
   await new Promise(resolve => setTimeout(resolve, 5));

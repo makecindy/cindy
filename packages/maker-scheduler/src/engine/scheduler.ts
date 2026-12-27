@@ -2478,6 +2478,11 @@ export class Scheduler extends EventEmitter {
     return this.storage.listRuns(scheduleId, limit);
   }
 
+  async findRun(scheduleId: string, runId: string): Promise<ScheduleRun | null> {
+    if (this.storage.getRun) return this.storage.getRun(runId);
+    return (await this.listRuns(scheduleId, Number.MAX_SAFE_INTEGER)).find(run => run.id === runId) ?? null;
+  }
+
   async deleteRun(runId: string): Promise<void> {
     const target = await this.storage.deleteRun(runId, { excludeBotSchedules: true });
     if (!target) throw new Error(`Schedule run not found: ${runId}`);
