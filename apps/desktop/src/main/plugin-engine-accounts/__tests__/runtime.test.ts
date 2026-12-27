@@ -98,6 +98,7 @@ const {
   refreshPluginEngineAccountForSend,
   checkLocalPluginEngineCandidateAvailable,
   bindSessionPluginEngineAccount,
+  findPluginEngineAccount,
   clearSessionPluginEngineAccount,
   listPluginEnginePoolSources,
   listPluginEngineSeparateProviders,
@@ -3760,6 +3761,15 @@ it.each([A, B, undefined])('checks the native account before reusing a task pin 
   })).toBe(native !== A);
   expect(prepareChange).toHaveBeenCalledTimes(Number(native === A));
   expect(readPluginEngineBinding(ENGINE, 'native:old')?.accountId).toBe(native);
+});
+
+it('tells a removed account from one the task can use', async () => {
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool, accounts: [A, B].map(id => ({ id, paused: id === B, limit: 4, weight: 1 })),
+  }));
+  expect([A, B].map(id => findPluginEngineAccount(PROVIDER, id))).toEqual(['here', 'here']);
+  await updatePluginEnginePool(ENGINE, pool => ({ ...pool, accounts: pool.accounts.filter(item => item.id !== B) }));
+  expect(findPluginEngineAccount(PROVIDER, B)).toBe('removed');
 });
 
 it('keeps the previous pin if the selected account is removed during recovery', async () => {

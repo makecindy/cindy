@@ -7345,6 +7345,9 @@ const {
   resolveRestoreProfile: resolveScheduledBaselineRestoreProfile,
   restore: restoreScheduledPriorTaskAccounts,
   switchTo: switchScheduledTaskAccount,
+  assertAvailable: assertScheduledTaskAccountAvailable,
+  releaseRemoved: releaseRemovedScheduledTaskAccount,
+  removedAccount: removedScheduledTaskAccount,
 } = createScheduledTaskAccounts({
   getDb: () => getDbClient(),
   readTaskAccount: (sessionId, providerId) => readDesktopModelGroupTaskAccount(sessionId, providerId),
@@ -14816,6 +14819,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       } : null;
     },
     isBusy: () => isSessionInTurn(sessionId) || !!maker.getSession(sessionId)?.isTurnRunning(),
+    assertAccount: assertScheduledTaskAccountAvailable,
     resolveSelection: createScheduledModelSelectionResolver({
       readRemoteProviders: (deviceId, agent, model, providerId) =>
         readUsableAgentDeviceProviders(deviceId, agent, model, providerId, 'MODEL_SELECTION_UNAVAILABLE'),
@@ -14937,6 +14941,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       });
       return result.switched;
     },
+    removedAccount: removedScheduledTaskAccount,
     resolveRestoreProfile: resolveScheduledBaselineRestoreProfile,
     apply: (sessionId, profile) => applyScheduledProfile(sessionId, profile, undefined, undefined, { restoring: true }),
     restorePriorTaskAccounts: restoreScheduledPriorTaskAccounts,
@@ -14945,6 +14950,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
   const updateScheduledPreference = createUpdateScheduledPreference({
     broadcastSessionRuntimeProjection,
+    releaseRemovedAccount: releaseRemovedScheduledTaskAccount,
     onBaselineCleared: (sessionId, baseline) =>
       restoreScheduledPriorTaskAccounts(sessionId, baseline, { skipCurrentRowProvider: true }),
   });

@@ -3,10 +3,14 @@ import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { parseScheduledModelBaseline, type ScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
 import type { getDbClient } from '../localDb/client/current.js';
 import { sessions } from '../localDb/schema.js';
-import { bindSessionPluginEngineAccount, clearSessionPluginEngineAccount } from '../plugin-engine-accounts/runtime.js';
-import { resolveSubscriptionPoolProvider } from '../subscription-accounts/placement.js';
-import { bindSessionSubscriptionAccount, clearSessionSubscriptionAccount } from '../subscription-accounts/taskAccount.js';
-import { updateScheduledModelBaselineIfUnchanged, type ScheduledModelSelection } from './scheduledModelSelection.js';
+import { isModelGroupSessionBound } from '../model-groups/sessionBindings.js';
+import type { OnTaskAccountReplaced } from '../model-groups/taskAccountRestore.js';
+import { bindSessionPluginEngineAccount, clearSessionPluginEngineAccount, findPluginEngineAccount } from '../plugin-engine-accounts/runtime.js';
+import { isMissingSubscriptionProvider, resolveSubscriptionPoolProvider } from '../subscription-accounts/placement.js';
+import { bindSessionSubscriptionAccount, clearSessionSubscriptionAccount, findSubscriptionAccount } from '../subscription-accounts/taskAccount.js';
+import {
+  ScheduledModelSelectionBusyError, ScheduledTaskAccountRemovedError, updateScheduledModelBaselineIfUnchanged, type ScheduledModelSelection,
+} from './scheduledModelSelection.js';
 
 export async function pinRoutedLocalAccount(sessionId: string, providerId: string, accountId: string | undefined, replace = false): Promise<void> {
   if (accountId) {
@@ -26,22 +30,31 @@ function localAccountBindingSlot(providerId: string | null | undefined): string 
   return subRef ? `sub:${subRef.kind}` : null;
 }
 
-export async function unpinRoutedLocalAccount(sessionId: string, providerId: string): Promise<void> {
-  if (pluginEngineKeyFromProviderId(providerId)) {
-    await clearSessionPluginEngineAccount(sessionId, providerId).catch(() => false);
-  } else {
-    await clearSessionSubscriptionAccount(sessionId, providerId).catch(() => false);
-  }
+async function unpinTaskAccount(sessionId: string, providerId: string): Promise<void> {
+  await (pluginEngineKeyFromProviderId(providerId) ? clearSessionPluginEngineAccount : clearSessionSubscriptionAccount)(sessionId, providerId);
 }
+
+async function pinTaskAccount(
+  sessionId: string, providerId: string, accountId: string, onReplaced?: OnTaskAccountReplaced,
+): Promise<boolean> {
+  return (pluginEngineKeyFromProviderId(providerId) ? bindSessionPluginEngineAccount : bindSessionSubscriptionAccount)(
+    sessionId, providerId, accountId, { replace: true, onReplaced });
+}
+
+const findTaskAccount = (providerId: string, accountId: string) =>
+  (pluginEngineKeyFromProviderId(providerId) ? findPluginEngineAccount : findSubscriptionAccount)(providerId, accountId);
 
 export function createScheduledTaskAccounts(deps: {
   getDb: typeof getDbClient;
   readTaskAccount(sessionId: string, providerId: string): string | undefined;
   slotOf?: typeof localAccountBindingSlot;
-  pin?: typeof pinRoutedLocalAccount;
-  unpin?: typeof unpinRoutedLocalAccount;
+  find?: typeof findTaskAccount;
+  isGrouped?(sessionId: string, baseline: ScheduledModelBaseline): boolean;
+  pin?: typeof pinTaskAccount;
+  unpin?: typeof unpinTaskAccount;
 }) {
-  const { slotOf = localAccountBindingSlot, pin = pinRoutedLocalAccount, unpin = unpinRoutedLocalAccount } = deps;
+  const { slotOf = localAccountBindingSlot, find = findTaskAccount, pin = pinTaskAccount, unpin = unpinTaskAccount,
+    isGrouped = (sessionId, baseline) => isModelGroupSessionBound(sessionId, undefined, baseline) } = deps;
   async function record(sessionId: string, providerId: string): Promise<void> {
     const slot = slotOf(providerId);
     if (!slot) return;
@@ -56,16 +69,41 @@ export function createScheduledTaskAccounts(deps: {
       ...baseline,
       priorTaskAccounts: { ...existing, [providerId]: deps.readTaskAccount(sessionId, providerId) ?? null },
     }, row!.baseline!);
-    if (!updated) throw new Error('Scheduled model baseline changed before recording prior task account');
+    if (!updated) throw new ScheduledModelSelectionBusyError('Scheduled model baseline changed before recording prior task account');
+  }
+  function ownAccount(baseline: ScheduledModelBaseline): [string, string | null] | undefined {
+    const slot = baseline.agentDeviceId ? null : slotOf(baseline.providerId);
+    return slot ? Object.entries(baseline.priorTaskAccounts ?? {}).find(([providerId]) => slotOf(providerId) === slot) : undefined;
+  }
+  function losesAccount(sessionId: string, baseline: ScheduledModelBaseline): boolean {
+    const { agentDeviceId, providerId } = baseline;
+    if (agentDeviceId || !providerId) return false;
+    const own = ownAccount(baseline);
+    if (own) return own[1] !== null && find(providerId, own[1]) !== 'here';
+    const bound = slotOf(providerId) ? deps.readTaskAccount(sessionId, providerId) : undefined;
+    return !!bound && find(providerId, bound) === 'removed';
+  }
+  function removedAccount(sessionId: string, baseline: ScheduledModelBaseline): 'account' | 'provider' | 'grouped' | undefined {
+    const missing = !baseline.agentDeviceId && !!baseline.providerId && isMissingSubscriptionProvider(baseline.providerId);
+    if (!missing && !losesAccount(sessionId, baseline)) return undefined;
+    if (isGrouped(sessionId, baseline)) return missing ? undefined : 'grouped';
+    return missing ? 'provider' : 'account';
+  }
+  function assertAvailable({ agentDeviceId, providerId, accountId }: ScheduledModelSelection): void {
+    if (!agentDeviceId && providerId && accountId && find(providerId, accountId) !== 'here') throw new ScheduledTaskAccountRemovedError();
   }
   return {
     record,
+    removedAccount,
+    assertAvailable,
+    releaseRemoved(sessionId: string, baseline: ScheduledModelBaseline): ScheduledModelBaseline {
+      if (!losesAccount(sessionId, baseline)) return baseline;
+      const key = ownAccount(baseline)?.[0] ?? baseline.providerId!;
+      return { ...baseline, priorTaskAccounts: { ...baseline.priorTaskAccounts, [key]: null } };
+    },
     resolveRestoreProfile(baseline: ScheduledModelBaseline): ScheduledModelSelection {
-      if (baseline.agentDeviceId || !baseline.providerId || !baseline.priorTaskAccounts) return baseline;
-      const baselineSlot = slotOf(baseline.providerId);
-      const match = baselineSlot && Object.entries(baseline.priorTaskAccounts)
-        .find(([providerId]) => slotOf(providerId) === baselineSlot);
-      return match ? { ...baseline, accountId: match[1] } : baseline;
+      const own = ownAccount(baseline);
+      return own ? { ...baseline, accountId: own[1] } : baseline;
     },
     async restore(
       sessionId: string,
@@ -89,19 +127,32 @@ export function createScheduledTaskAccounts(deps: {
       for (const [providerId, priorAccountId] of entries) {
         const slot = slotOf(providerId);
         if (slot && slot === skipSlot) continue;
-        if (priorAccountId === null) await unpin(sessionId, providerId);
-        else await pin(sessionId, providerId, priorAccountId, true);
+        const pinned = priorAccountId !== null && await pin(sessionId, providerId, priorAccountId).catch(() => false);
+        if (!pinned) await unpin(sessionId, providerId).catch(() => {});
       }
     },
-    switchTo(sessionId: string, { agentDeviceId, providerId, accountId }: ScheduledModelSelection, restoring?: boolean) {
+    switchTo(sessionId: string, selection: ScheduledModelSelection, restoring?: boolean) {
+      const { agentDeviceId, providerId, accountId } = selection;
       if (agentDeviceId || !providerId || accountId === undefined) return undefined;
       return {
         changes: (deps.readTaskAccount(sessionId, providerId) ?? null) !== accountId,
-        async commit() {
-          if (accountId === null) return unpin(sessionId, providerId);
-          if (!restoring) await record(sessionId, providerId);
-          await pin(sessionId, providerId, accountId, true);
+        validate: () => assertAvailable(selection),
+        async prepare(): Promise<() => Promise<void>> {
+          assertAvailable(selection);
+          if (accountId !== null && !restoring) await record(sessionId, providerId);
+          const previous = deps.readTaskAccount(sessionId, providerId);
+          let rollback = async () => { if (previous) await pin(sessionId, providerId, previous); };
+          const pinned = accountId !== null && await pin(sessionId, providerId, accountId, restore => { rollback = restore; });
+          try {
+            if (!pinned) await unpin(sessionId, providerId);
+            assertAvailable(selection);
+          } catch (error) {
+            await rollback();
+            throw error;
+          }
+          return rollback;
         },
+        async commit() {},
       };
     },
   };

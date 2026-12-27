@@ -1,6 +1,8 @@
 import { activeOwnerScopeKey } from '../appSessionState.js';
 import type { OverrideSettingsFile } from '../maker-host/override-settings-file.js';
 
+export type TaskAccountLookup = 'here' | 'elsewhere' | 'removed';
+
 export type OnTaskAccountReplaced = (restore: () => Promise<void>) => void;
 
 export interface TaskAccountBindingOptions {

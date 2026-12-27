@@ -115,10 +115,15 @@ export async function applyScheduledBaselineSelection(input: {
     assertRuntimeOwnerCurrent();
     assertSharedTaskCurrent.admit();
     const effort = isPluginEngineEffort(target.effort) ? target.effort : undefined;
+    const sameAcpModelOnly =
+      atomicSelection?.taskChoice === true
+      && target.model === baseline.model
+      && (providerId == null || providerId === baseline.providerId);
     const saved = await updateScheduledPreference(
       sessionId,
       { model: target.model, effort: effort ?? null, fastMode: false },
       rawScheduledModelBaseline,
+      routeExplicit && !sameAcpModelOnly,
     );
     if (saved === false) {
       return { deferred: false, superseded: true };
@@ -131,10 +136,6 @@ export async function applyScheduledBaselineSelection(input: {
         agentSwitchIntentCanceled: true,
       });
     }
-    const sameAcpModelOnly =
-      atomicSelection?.taskChoice === true
-      && target.model === baseline.model
-      && (providerId == null || providerId === baseline.providerId);
     if (sameAcpModelOnly) {
       if (effort) markModelGroupSessionTaskEffort(sessionId, effort);
     } else if (!internalOptions.preserveModelGroupBinding) {
@@ -304,6 +305,7 @@ export async function applyScheduledBaselineSelection(input: {
       } : {}),
     },
     rawScheduledModelBaseline,
+    routeExplicit,
   );
   if (saved === false) {
     return { deferred: false, superseded: true };

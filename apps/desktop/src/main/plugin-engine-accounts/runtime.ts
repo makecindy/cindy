@@ -1,5 +1,5 @@
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
-import { needsAccountRecovery, type TaskAccountBindingOptions } from '../model-groups/taskAccountRestore.js';
+import { needsAccountRecovery, type TaskAccountBindingOptions, type TaskAccountLookup } from '../model-groups/taskAccountRestore.js';
 import { PluginEngineAccountModelUnavailableError } from './accountSelectionFailure.js';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -578,6 +578,14 @@ export async function checkLocalPluginEngineCandidateAvailable(
   options?: LocalPluginEngineCandidateProbeOptions,
 ): Promise<boolean> {
   return (await probeLocalPluginEngineCandidateAvailable(providerId, model, accountId, options)).available;
+}
+
+export function findPluginEngineAccount(providerId: string, accountId: string): TaskAccountLookup {
+  const ref = parsePluginEngineProviderId(providerId);
+  if (!ref) return 'removed';
+  const pool = effectivePluginEnginePool(ref.engineKey);
+  if (providerAccounts(pool, ref.suffix).some(account => account.id === accountId)) return 'here';
+  return pool.accounts.some(account => account.id === accountId) ? 'elsewhere' : 'removed';
 }
 
 export async function bindSessionPluginEngineAccount(

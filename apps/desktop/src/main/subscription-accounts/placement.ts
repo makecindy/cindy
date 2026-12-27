@@ -190,6 +190,10 @@ export function resolveSubscriptionPoolProvider(providerId: string | null | unde
   return legacy ? { kind: 'openai', providerId, ownAccount: legacy } : null;
 }
 
+export function isMissingSubscriptionProvider(providerId: string): boolean {
+  return CREATED_PROVIDER_ID.test(providerId) && !resolveSubscriptionPoolProvider(providerId);
+}
+
 export function pinnedOwnAccount(ref: SubscriptionPoolProviderRef): string | undefined {
   if (!ref.ownAccount) return undefined;
   if (ref.apiKey) return apiKeyMemberForConnection(ref.providerId)?.providerId === ref.providerId ? undefined : ref.ownAccount;
