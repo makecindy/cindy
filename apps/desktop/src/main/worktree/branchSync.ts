@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { access, realpath } from 'node:fs/promises';
 import { gitExec, GitExecError, readCommittedGitResult, type GitExecOpts, type GitExecResult } from './gitExec';
+import { GIT_LISTING_MAX_BUFFER } from './gitOutputLimits';
 import {
   assertMergeTreeRunsNoProgram,
   assertReadOnlyGitReady,
@@ -18,7 +19,7 @@ import type {
   BranchSyncStatus,
 } from '../../shared/worktreeBranchSync';
 
-const localOpts = { timeoutMs: 5_000, extraEnv: { LC_ALL: 'C' } };
+const localOpts = { timeoutMs: 5_000, maxBuffer: GIT_LISTING_MAX_BUFFER, extraEnv: { LC_ALL: 'C' } };
 const writeOpts = { extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' } };
 const MAX_DIVERGED_CONFLICT_FILES = 6;
 const GIT_IN_PROGRESS_MARKERS = [
@@ -51,9 +52,10 @@ function syncGit(options?: BranchSyncReadOptions): SyncGit {
   const budget = createReadOnlyGitBudget(options);
   const run = (args: readonly string[], cwd: string, extraEnv?: Record<string, string>) => {
     if (readOnly) {
-      return readOnlyGitExec(args, cwd, budget, extraEnv
-        ? { extraEnv: { LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0', ...extraEnv } }
-        : {});
+      return readOnlyGitExec(args, cwd, budget, {
+        maxBuffer: GIT_LISTING_MAX_BUFFER,
+        ...(extraEnv ? { extraEnv: { LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0', ...extraEnv } } : {}),
+      });
     }
     return gitExec(args, cwd, extraEnv ? { ...localOpts, extraEnv: { ...localOpts.extraEnv, ...extraEnv } } : localOpts);
   };

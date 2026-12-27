@@ -648,3 +648,46 @@ it('preserves quotes and newlines, drops duplicates and limits the conflict prev
     .toEqual(['a"b', 'line\nbreak', 'trailing ', '4', '5', '6']);
   expect(parseMergeTreeConflictFiles('a'.repeat(64) + '\0')).toEqual([]);
 });
+
+it.each([
+  { stop: 'the hidden file itself conflicts', incoming: 'private.conf', local: 'private.conf' },
+  { stop: 'another file conflicts', incoming: 'shared.txt', local: 'shared.txt' },
+  { stop: 'commit signing fails', incoming: 'remote.txt', local: 'local.txt', signing: true },
+  { stop: 'commit signing fails after its directory became a file', incoming: 'remote.txt', local: 'local.txt', signing: true, hidden: 'conf/private.conf' },
+])('keeps an assume-unchanged edit when replay would stop because $stop', async ({ incoming, local, signing, hidden = 'private.conf' }) => {
+  const f = fixture();
+  const edited = path.join(f.repo, hidden.split('/')[0]!);
+  fs.writeFileSync(path.join(f.repo, '.gitignore'), 'private.conf\nconf\n');
+  fs.mkdirSync(path.dirname(path.join(f.repo, hidden)), { recursive: true });
+  fs.writeFileSync(path.join(f.repo, hidden), 'base');
+  git(f.repo, 'add', '-f', '.gitignore', hidden);
+  git(f.repo, 'commit', '-m', 'tracked config');
+  git(f.repo, 'push');
+  git(seed, 'pull', '--ff-only', 'origin', f.branch);
+  const change = (cwd: string, file: string, content: string) => {
+    fs.writeFileSync(path.join(cwd, file), content);
+    git(cwd, 'add', '-f', '--', file);
+    git(cwd, 'commit', '-m', content);
+  };
+  change(seed, incoming, 'final');
+  git(seed, 'push', 'origin', f.branch);
+  change(f.repo, local, 'early');
+  change(f.repo, local, 'final');
+  if (signing) {
+    git(f.repo, 'config', 'commit.gpgSign', 'true');
+    git(f.repo, 'config', 'gpg.program', 'false');
+  }
+  git(f.repo, 'update-index', '--assume-unchanged', hidden);
+  fs.rmSync(edited, { recursive: true });
+  fs.writeFileSync(edited, 'private');
+  git(f.repo, 'fetch', 'origin');
+  const head = git(f.repo, 'rev-parse', 'HEAD');
+  git(f.repo, 'merge-tree', '--write-tree', 'HEAD', `origin/${f.branch}`);
+
+  const result = await syncBranch({ ...f.req, strategy: 'rebase' });
+
+  expect(fs.statSync(edited).isFile() && fs.readFileSync(edited, 'utf8')).toBe('private');
+  expect(result.status).toMatchObject({ blocked: 'diverged', divergedConflict: true });
+  expect(result.updated).toBe(0);
+  expect(git(f.repo, 'rev-parse', 'HEAD')).toBe(head);
+});

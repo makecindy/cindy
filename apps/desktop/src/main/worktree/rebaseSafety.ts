@@ -1,10 +1,13 @@
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import type { Dirent, Stats } from 'node:fs';
-import { lstat, opendir } from 'node:fs/promises';
+import { lstat, opendir, readFile, readlink } from 'node:fs/promises';
 
 type GitRead = (...args: string[]) => Promise<string>;
 
 const MAX_CANDIDATE_PATHS = 200;
+
+const split = (paths: string) => paths.split('\0').filter(Boolean);
 
 function checkRebaseNode(node: Stats | Dirent): void {
   if (!node.isFile() && !node.isDirectory() && !node.isSymbolicLink()) throw new Error('Unsafe rebase path');
@@ -38,6 +41,48 @@ async function occupiedPath(checkoutPath: string, file: string, contents: string
   return link;
 }
 
+async function matchesIndex(location: string, link: boolean, objectId: string): Promise<boolean> {
+  const content = link ? Buffer.from(await readlink(location)) : await readFile(location);
+  const normalized = Buffer.from(content.toString('latin1').replaceAll('\r\n', '\n'), 'latin1');
+  return [content, normalized].some(bytes =>
+    createHash(objectId.length === 64 ? 'sha256' : 'sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex') === objectId);
+}
+
+async function isDeleted(checkoutPath: string, file: string): Promise<boolean> {
+  for (let parent = path.posix.dirname(file); parent !== '.'; parent = path.posix.dirname(parent)) {
+    try {
+      return (await lstat(path.join(checkoutPath, parent))).isDirectory();
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+  }
+  return true;
+}
+
+async function hasHiddenEdits(checkoutPath: string, git: GitRead): Promise<boolean> {
+  const hidden = split(await git('ls-files', '-v', '--stage', '-z')).filter(entry => /^[a-rt-z] /.test(entry));
+  let compared = 0;
+  for (const entry of hidden) {
+    const [, mode, objectId] = entry.split(' ');
+    if (mode === '160000') continue;
+    if (entry.includes('\uFFFD')) return true;
+    const file = entry.slice(entry.indexOf('\t') + 1);
+    const location = path.join(checkoutPath, file);
+    let stat;
+    try {
+      stat = await lstat(location);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      if (await isDeleted(checkoutPath, file)) continue;
+      return true;
+    }
+    checkRebaseNode(stat);
+    if (stat.isDirectory() || ++compared > MAX_CANDIDATE_PATHS) return true;
+    if (!(await matchesIndex(location, stat.isSymbolicLink(), objectId))) return true;
+  }
+  return false;
+}
+
 export async function isSafeAutomaticRebase(
   checkoutPath: string,
   localRef: string,
@@ -50,8 +95,12 @@ export async function isSafeAutomaticRebase(
     if ((await git('rev-list', '--min-parents=2', `${base}..${localRef}`)).trim()) return false;
     const addedSince = (ref: string) =>
       git('diff', '--no-renames', '--diff-filter=A', '--name-only', '-z', ref, remoteRef);
-    const [remoteAdditions, absentLocally] = await Promise.all([addedSince(base), addedSince(localRef)]);
-    const split = (paths: string) => paths.split('\0').filter(Boolean);
+    const [remoteAdditions, absentLocally, hiddenEdits] = await Promise.all([
+      addedSince(base),
+      addedSince(localRef),
+      hasHiddenEdits(checkoutPath, git),
+    ]);
+    if (hiddenEdits) return false;
     const added = split(remoteAdditions);
     if (added.length > MAX_CANDIDATE_PATHS) return false;
     const candidates = [...new Set([...added, ...split(absentLocally)])];

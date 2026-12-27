@@ -199,3 +199,99 @@ it.runIf(process.platform === 'win32').for([
     }
   },
 );
+
+it.for([
+  { name: 'an edit to a file changed upstream', remote: 'config.json', safe: false },
+  { name: 'an edit neither side can reach', safe: false },
+  { name: 'an unedited file changed upstream', remote: 'config.json', disk: 'base\n', safe: true },
+  { name: 'an unedited file with CRLF line endings', remote: 'config.json', disk: 'base\r\n', safe: true },
+  { name: 'a file missing from disk', remote: 'config.json', disk: null, safe: true },
+].flatMap(scenario => ['assume-unchanged', 'skip-worktree'].map(flag => ({ ...scenario, flag }))))(
+  'automatic rebase with $flag hiding $name',
+  async ({ remote, disk, safe, flag }) => {
+    const { cwd, git, file, add } = repository();
+    try {
+      git('init', '-q', '-b', 'local');
+      git('config', 'core.autocrlf', 'false');
+      add('.gitignore', 'config.json\n');
+      add('config.json', 'base\n');
+      git('commit', '-qm', 'base');
+      git('switch', '-qc', 'upstream');
+      add(remote ?? 'remote.txt', 'changed\n');
+      git('commit', '-qm', 'upstream change');
+      git('switch', '-q', 'local');
+      add('local.txt', 'changed\n');
+      git('commit', '-qm', 'local change');
+      git('update-index', `--${flag}`, 'config.json');
+      if (disk === null) fs.unlinkSync(file('config.json'));
+      else fs.writeFileSync(file('config.json'), disk ?? 'private\n');
+      expect(git('status', '--porcelain')).toBe('');
+      const allowed = await isSafeAutomaticRebase(cwd, 'HEAD', 'upstream', async (...args) => git(...args));
+      expect(allowed).toBe(safe || flag === 'skip-worktree');
+    } finally {
+      fs.rmSync(cwd, { recursive: true, force: true });
+    }
+  },
+);
+
+it.for([
+  { name: 'its directory replaced by a file', replaced: 'conf/app', safe: false },
+  { name: 'a higher directory replaced by a file', replaced: 'conf', safe: false },
+  { name: 'its directory deleted', removed: 'conf/app', safe: true },
+  { name: 'every directory above it deleted', removed: 'conf', safe: true },
+])('automatic rebase with an assume-unchanged file and $name', async ({ replaced, removed, safe }) => {
+  const { cwd, git, file, add } = repository();
+  try {
+    git('init', '-q', '-b', 'local');
+    add('.gitignore', 'conf\n');
+    fs.mkdirSync(file('conf/app'), { recursive: true });
+    add('conf/app/config.json', 'base\n');
+    git('commit', '-qm', 'base');
+    git('switch', '-qc', 'upstream');
+    add('remote.txt', 'changed\n');
+    git('commit', '-qm', 'upstream change');
+    git('switch', '-q', 'local');
+    add('local.txt', 'changed\n');
+    git('commit', '-qm', 'local change');
+    git('update-index', '--assume-unchanged', 'conf/app/config.json');
+    fs.rmSync(file((replaced ?? removed)!), { recursive: true });
+    if (replaced) fs.writeFileSync(file(replaced), 'private\n');
+    expect(git('status', '--porcelain')).toBe('');
+    const allowed = await isSafeAutomaticRebase(cwd, 'HEAD', 'upstream', async (...args) => git(...args));
+    expect(allowed).toBe(safe);
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+it('stops automatic rebase when an edited assume-unchanged file has a non-UTF-8 name', async ({ skip }) => {
+  const { cwd, git, file, add } = repository();
+  try {
+    const name = Buffer.from([0xc5, 0xe4, 0xd6, 0xc3]);
+    const location = Buffer.concat([Buffer.from(file('') + path.sep), name]);
+    try {
+      fs.writeFileSync(location, 'base\n');
+    } catch {
+      skip('requires a filesystem that accepts non-UTF-8 file names');
+    }
+    if (!fs.readdirSync(cwd, { encoding: 'buffer' }).some(entry => entry.equals(name))) {
+      skip('requires a filesystem that keeps non-UTF-8 file names');
+    }
+    git('init', '-q', '-b', 'local');
+    git('add', '.');
+    git('commit', '-qm', 'base');
+    git('switch', '-qc', 'upstream');
+    add('remote.txt', 'changed\n');
+    git('commit', '-qm', 'upstream change');
+    git('switch', '-q', 'local');
+    add('local.txt', 'changed\n');
+    git('commit', '-qm', 'local change');
+    execFileSync('git', ['update-index', '--assume-unchanged', '-z', '--stdin'], { cwd, input: name });
+    fs.writeFileSync(location, 'private\n');
+    expect(git('status', '--porcelain')).toBe('');
+    const allowed = await isSafeAutomaticRebase(cwd, 'HEAD', 'upstream', async (...args) => git(...args));
+    expect(allowed).toBe(false);
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
