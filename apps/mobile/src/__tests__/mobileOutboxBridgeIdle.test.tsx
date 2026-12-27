@@ -61,6 +61,7 @@ vi.mock('@/session/durableOutboxDelivery', () => ({
   bindOutboxProjection: () => () => {},
   createDurableOutboxDelivery: vi.fn(() => ({
     run: h.deliveryRun,
+    cancelUploads: vi.fn(),
     wake: h.deliveryWake,
     stop: h.deliveryStop,
   })),
@@ -131,6 +132,7 @@ import { notifyPeerDeliveryRecovery } from '@/device-link/peerDeliveryRecovery';
 import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
 import { createDurableOutboxDelivery } from '@/session/durableOutboxDelivery';
 import type { DurableOutboxRecord } from '@/session/durableOutbox';
+import { EMPTY_INPUT_PROJECTION } from '@/session/inputProjection';
 import { MobileOutboxBridge } from '@/session/MobileOutboxBridge';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 
@@ -261,6 +263,64 @@ describe('MobileOutboxBridge idle streaming guard', () => {
     await advance();
     expect(history).toHaveBeenCalledTimes(2);
     expect(enqueue).not.toHaveBeenCalled();
+  });
+
+  it('stops only the deleted message’s active uploads and cleans it up without waiting for the watchdog', async () => {
+    const actual = await vi.importActual<typeof import('@/session/durableOutboxDelivery')>('@/session/durableOutboxDelivery');
+    const makeRecord = (sessionId: string) => ({
+      accountId: 'fixture-account', deviceId: 'pc', state: 'queued',
+      item: { sessionId, clientId: 'same-id', attachmentSlots: [null, null, null, null] },
+      uploads: [0, 1, 2, 3].map(slot => ({ slot, kind: 'file', name: 'sample.txt', size: 10 })),
+    });
+    const first = makeRecord('first');
+    const second = makeRecord('second');
+    h.records = [first, second];
+    const signals: Record<string, AbortSignal[]> = { first: [], second: [] };
+    const finish = Promise.withResolvers<void>();
+    const cleanup = vi.fn(async () => {});
+    const enqueue = vi.fn();
+    const remove = vi.fn(async (record: DurableOutboxRecord) => {
+      h.records = h.records.filter(entry => entry !== record);
+      return null;
+    });
+    vi.mocked(createDurableOutboxDelivery).mockImplementationOnce(deps => actual.createDurableOutboxDelivery({
+      ...deps,
+      store: { ...deps.store, ready: async () => {}, remove },
+      canRun: () => true,
+      sessionPolicy: async () => 'deliver',
+      projection: async record => ({ ...EMPTY_INPUT_PROJECTION, sessionId: record.item.sessionId, inputDeliveryVersion: 1 }),
+      bindProjection: () => () => {},
+      knownProjection: undefined,
+      upload: async (record, _upload, opts) => {
+        const signal = opts!.signal!;
+        signals[record.item.sessionId]!.push(signal);
+        await Promise.race([finish.promise, new Promise<void>(resolve => {
+          signal.addEventListener('abort', () => resolve(), { once: true });
+        })]);
+        throw new Error('cancelled');
+      },
+      cleanup, enqueue,
+    }));
+    try {
+      await act(async () => root.render(createElement(MobileOutboxBridge)));
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(signals.first).toHaveLength(3);
+      expect(signals.second).toHaveLength(3);
+      const cancelled = { ...first, state: 'host-owned', cleanupOutcome: 'cancelled', cancelRequested: true };
+      await act(async () => {
+        h.records = [cancelled, second];
+        h.outboxListeners.forEach(listener => listener());
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(signals.first!.map(signal => signal.aborted)).toEqual([true, true, true]);
+      expect(signals.second!.map(signal => signal.aborted)).toEqual([false, false, false]);
+      expect(cleanup).toHaveBeenCalledExactlyOnceWith(cancelled, true);
+      expect(remove).toHaveBeenCalledExactlyOnceWith(cancelled);
+      expect(enqueue).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => root.render(null));
+      finish.resolve();
+    }
   });
 
   it('parks unsent failed and suspended records but resumes for retries and settlement', async () => {

@@ -1,4 +1,5 @@
 import { projectionContainsInput, type InputDeliveryProjection } from "@cindy/device-link";
+import { outboxUploadAdoptionPrefix } from "./inFlightUploadAdoption";
 import { deletedSessionCreationDraft } from "./cancelledCreationDraft";
 import { lateVoiceRefinementPatch, settleLateVoiceRefinement } from "./lateVoiceRefinement";
 import { isExplicitRemoteNotFoundError, isMissingRemoteSessionRow } from "./newSessionWorktree";
@@ -178,6 +179,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
   const due = new Map<string, number>();
   const attempts = new Map<string, number>();
   const inFlight = new Set<string>();
+  const activeUploads = new Map<string, AbortController>();
   const requireProjection = new Set<string>();
   const anchorReads = new Set<string>();
   const blockedReads = new Set<string>();
@@ -995,7 +997,8 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
             return next;
           };
           const uploadAbort = new AbortController();
-          const isUploadStillAlive = () => !stopped && deps.isCurrent() && (updatingRecord || current(record));
+          const isUploadStillAlive = () => !uploadAbort.signal.aborted && !stopped
+            && deps.isCurrent() && (updatingRecord || current(record));
           const worker = async (): Promise<void> => {
             while (true) {
               if (firstFailure !== null || !isUploadStillAlive()) return;
@@ -1056,8 +1059,15 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
             }
           };
           const workerCount = Math.min(MAX_CONCURRENT_OUTBOX_UPLOADS, pendingUploads.length);
-          await Promise.all(Array.from({ length: workerCount }, () => worker()));
-          await writeChain;
+          const uploadKey = outboxUploadAdoptionPrefix(record);
+          activeUploads.set(uploadKey, uploadAbort);
+          try {
+            await Promise.all(Array.from({ length: workerCount }, () => worker()));
+            await writeChain;
+          } finally {
+            activeUploads.delete(uploadKey);
+          }
+          if (uploadAbort.signal.aborted) return 'uploads-cancelled' as const;
           if (!current(record)) return;
           if (firstFailure !== null) {
             uploadingSlot = firstFailedSlot;
@@ -1364,7 +1374,14 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         try {
           if (inspect) {
             await deliver(record, true);
-          } else retryable = await deliver(record) === 'retryable';
+          } else {
+            const result = await deliver(record);
+            retryable = result === 'retryable';
+            if (result === 'uploads-cancelled') {
+              due.delete(key);
+              rescan = true;
+            }
+          }
         } finally {
           inFlight.delete(key);
           if (historyOnly(record) || inspect) historyInFlight = false;
@@ -1377,6 +1394,9 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
     );
   }
   return {
+    cancelUploads(record: DurableOutboxRecord) {
+      if (activeUploads.size && !record.chat) activeUploads.get(outboxUploadAdoptionPrefix(record))?.abort();
+    },
     stop() {
       stopped = true;
     },
