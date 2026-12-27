@@ -111,24 +111,33 @@ export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionI
   const readableThreadId = !deviceId && visible && !pendingJump ? threadSessionId : null;
   const completion = useAgentIslandActivity(readableThreadId ?? '', 'completed');
   const readOwner = useRef(getDataOwnerGeneration());
-  const activeThread = useRef<string | null>(null);
+  const activeThread = useRef<{ sessionId: string; token?: string } | null>(null);
+  const token = completion?.attention ? completion.completionToken : undefined;
 
   useLayoutEffect(() => {
-    activeThread.current = readableThreadId;
+    activeThread.current = readableThreadId ? { sessionId: readableThreadId, token } : null;
     return () => { activeThread.current = null; };
-  }, [readableThreadId]);
+  }, [readableThreadId, token]);
 
   const onReadThrough = useCallback((at: number) => {
-    if (!threadSessionId || activeThread.current !== threadSessionId || !isDataOwnerGenerationCurrent(readOwner.current)) return;
-    if (!isWindowShown() || !document.hasFocus()) return;
+    const active = activeThread.current;
+    if (!threadSessionId || active?.sessionId !== threadSessionId || !Number.isFinite(at)) return;
+    const canRead = () => activeThread.current === active && isDataOwnerGenerationCurrent(readOwner.current)
+      && isWindowShown() && document.hasFocus();
+    if (!canRead()) return;
     markBotRead(botDmThreadReadKey(threadSessionId), at);
-    if (!completion?.attention || !completion.completionToken || isManualUnreadHeld(threadSessionId)) return;
-    const hasTurnStart = completion.startedAtMs !== completion.lastActivityAtMs;
-    const turnStart = hasTurnStart ? completion.startedAtMs : lastAssistantAt ?? completion.startedAtMs;
-    if (at < Math.max(lastAssistantAt ?? 0, turnStart ?? 0)) return;
-    void window.electronAPI.notificationClearSessionAttention?.(threadSessionId, 'passive', completion.completionToken)
+    if (!completion || !token || active.token !== token || isManualUnreadHeld(threadSessionId)) return;
+    const restored = completion.startedAtMs === completion.lastActivityAtMs;
+    if (at < Math.max(lastAssistantAt ?? 0, restored ? 0 : completion.startedAtMs ?? 0)) return;
+    void window.electronAPI.localDb.bots.dmThread.list({ botId: bot.id, rootSessionId })
+      .then(threads => {
+        if (!canRead() || isManualUnreadHeld(threadSessionId)) return;
+        const latest = threads.find(row => row.sessionId === threadSessionId && row.rootClientId === rootClientId)?.lastAssistantAt;
+        if (latest == null || !Number.isFinite(latest) || at < latest) return;
+        return window.electronAPI.notificationClearSessionAttention?.(threadSessionId, 'passive', token);
+      })
       .catch(() => undefined);
-  }, [threadSessionId, lastAssistantAt, completion]);
+  }, [bot.id, rootClientId, rootSessionId, threadSessionId, lastAssistantAt, completion, token]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {

@@ -187,7 +187,7 @@ describe('private topic read positions', () => {
     act(() => { for (const listener of h.pushListeners) listener({ sessionId: thread.sessionId }); });
     await screen.findByText('bots.groupChat.server.replyCount');
     expect(isBotDmThreadUnread(thread)).toBe(true);
-    act(() => h.readThrough!(200));
+    await act(async () => { h.readThrough!(200); });
     expect(getBotLastReadAtMap()).toEqual({ 'thread:thread-1': 100 });
 
     focus.mockReturnValue(true);
@@ -196,35 +196,80 @@ describe('private topic read positions', () => {
     act(() => h.readThrough!(150));
     expect(isBotDmThreadUnread(thread)).toBe(true);
     expect(h.clearAttention).not.toHaveBeenCalled();
-    act(() => h.readThrough!(200));
+    await act(async () => { h.readThrough!(200); });
     expect(isBotDmThreadUnread(thread)).toBe(false);
     expect(h.clearAttention).toHaveBeenCalledExactlyOnceWith('thread-1', 'passive', 'turn-1');
     act(() => h.readThrough!(150));
     expect(h.clearAttention).toHaveBeenCalledTimes(1);
     act(() => h.publishActivity?.([{ ...completion, startedAtMs: 210, lastActivityAtMs: 210, completionToken: 'restored' }]));
-    act(() => h.readThrough!(200));
+    await act(async () => { h.readThrough!(200); });
     expect(h.clearAttention).toHaveBeenLastCalledWith('thread-1', 'passive', 'restored');
     expect(getBotLastReadAtMap()).toEqual({ 'thread:thread-1': 200 });
     expect(isBotDmThreadUnread({ ...thread, lastAssistantAt: 201 })).toBe(true);
     view.unmount();
   });
 
-  it('rechecks an already read topic when its completion arrives and ignores an older turn', () => {
+  it.each(['loading', 'stale', 'restored'])('requires a fresh reply position when the topic summary is %s', async phase => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const row = { rootClientId: 'c1', sessionId: 'thread-1', lastAssistantAt: 160, replyCount: 1 };
+    const initial = Promise.withResolvers<typeof row[]>();
+    h.list.mockReturnValueOnce(initial.promise);
+    const view = render(sidebar(true));
+    if (phase !== 'loading') await act(async () => initial.resolve([row]));
+    const fresh = Promise.withResolvers<typeof row[]>();
+    h.list.mockReturnValue(fresh.promise);
+    const activity = phase === 'restored' ? { ...completion, startedAtMs: 310, lastActivityAtMs: 310 } : completion;
+    act(() => h.publishActivity?.([activity]));
+    act(() => h.readThrough!(160));
+    expect(getBotLastReadAtMap()).toEqual({ 'thread:thread-1': 160 });
+    expect(h.clearAttention).not.toHaveBeenCalled();
+    await act(async () => fresh.resolve([{ ...row, lastAssistantAt: 280, replyCount: 2 }]));
+    expect(h.clearAttention).not.toHaveBeenCalled();
+    await act(async () => { h.readThrough!(280); });
+    expect(h.clearAttention).toHaveBeenCalledExactlyOnceWith('thread-1', 'passive', 'turn-1');
+    view.unmount();
+    initial.resolve([]);
+  });
+
+  it('leaves the completion unread if verification fails, lacks a matching reply or outlives the panel', async () => {
     vi.spyOn(document, 'hasFocus').mockReturnValue(true);
     const view = render(sidebar(true));
+    const row = { rootClientId: 'c1', sessionId: 'thread-1', lastAssistantAt: 280, replyCount: 1 };
+    act(() => h.publishActivity?.([completion]));
+    h.list.mockRejectedValueOnce(new Error('unavailable'))
+      .mockResolvedValueOnce([{ ...row, lastAssistantAt: null }])
+      .mockResolvedValueOnce([{ ...row, sessionId: 'thread-2' }]);
+    for (let i = 0; i < 3; i++) {
+      await act(async () => { h.readThrough!(280); });
+      expect(h.clearAttention).not.toHaveBeenCalled();
+    }
+    const pending = Promise.withResolvers<typeof row[]>();
+    h.list.mockReturnValue(pending.promise);
+    act(() => h.readThrough!(280));
+    view.unmount();
+    await act(async () => pending.resolve([row]));
+    expect(h.clearAttention).not.toHaveBeenCalled();
+  });
+
+  it('rechecks an already read topic when its completion arrives and ignores an older turn', async () => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const view = render(sidebar(true));
+    const row = { rootClientId: 'c1', sessionId: 'thread-1', lastAssistantAt: 200, replyCount: 1 };
+    h.list.mockResolvedValue([row]);
     const beforeCompletion = h.readThrough!;
     act(() => beforeCompletion(200));
     act(() => h.publishActivity?.([{ ...completion, phase: 'error' }]));
-    act(() => h.readThrough!(200));
+    await act(async () => { h.readThrough!(200); });
     expect(h.clearAttention).not.toHaveBeenCalled();
     act(() => h.publishActivity?.([completion]));
     expect(h.readThrough).not.toBe(beforeCompletion);
-    act(() => h.readThrough!(200));
+    await act(async () => { h.readThrough!(200); });
     expect(h.clearAttention).toHaveBeenCalledExactlyOnceWith('thread-1', 'passive', 'turn-1');
     act(() => h.publishActivity?.([{ ...completion, startedAtMs: 250, completionToken: 'turn-2' }]));
-    act(() => h.readThrough!(200));
+    await act(async () => { h.readThrough!(200); });
     expect(h.clearAttention).toHaveBeenCalledTimes(1);
-    act(() => h.readThrough!(300));
+    h.list.mockResolvedValue([{ ...row, lastAssistantAt: 300 }]);
+    await act(async () => { h.readThrough!(300); });
     expect(h.clearAttention).toHaveBeenLastCalledWith('thread-1', 'passive', 'turn-2');
     view.unmount();
   });
