@@ -248,7 +248,8 @@ async function putBytesToOss(
     const resp = await impl(putUrl, init as RequestInit);
     if (!resp.ok) {
       const txt = await resp.text().catch(() => '');
-      log.warn(`OSS PUT rejected status=${resp.status} host=${host} body=${txt.slice(0, 200)}`);
+      const code = /<Code>([\w.-]{1,64})<\/Code>/.exec(txt)?.[1] ?? 'unknown';
+      log.warn(`OSS PUT rejected status=${resp.status} host=${host} code=${code}`);
       throw new NonRetriableOssPutError(
         Object.assign(new Error(`OSS PUT 失败 (${resp.status})`), { httpStatus: resp.status }),
         resp.status,
@@ -758,7 +759,7 @@ async function uploadLocalFile(
       await (opts.signal?.aborted ? Promise.all(sourcesClosed) : removing);
       throw error;
     }
-    log.debug(`uploaded key=${key} size=${size} ct=${contentType} integrity=sha256`);
+    log.debug(`uploaded size=${size} ct=${contentType} integrity=sha256`);
     return { key, size, contentType, sha256: prepared.sha256 };
   }
 
@@ -850,7 +851,7 @@ async function uploadLocalFile(
     await (opts.signal?.aborted ? Promise.all(sourcesClosed) : removing);
     throw error;
   }
-  log.debug(`uploaded key=${key} size=${size} ct=${contentType} integrity=sha256`);
+  log.debug(`uploaded size=${size} ct=${contentType} integrity=sha256`);
   return { key, size, contentType, sha256 };
 }
 
@@ -892,7 +893,7 @@ async function uploadBuffer(
     if (!opts.signal?.aborted) await removing;
     throw error;
   }
-  log.debug(`uploaded(buffer) key=${key} size=${size} ct=${contentType} integrity=sha256`);
+  log.debug(`uploaded(buffer) size=${size} ct=${contentType} integrity=sha256`);
   return { key, size, contentType, sha256 };
 }
 
@@ -1076,9 +1077,9 @@ async function removeRemote(key: string, assertCurrent?: () => void): Promise<vo
       timeoutMs: REMOVE_REMOTE_TIMEOUT_MS,
       ...(assertCurrent && { beforeHop: assertCurrent, beforeDispatch: assertCurrent }),
     });
-    log.debug(`removed key=${key}`);
+    log.debug('removed');
   } catch (err) {
-    log.warn(`removeRemote failed key=${key}: ${String(err)}`);
+    log.warn(`removeRemote failed: ${String(err)}`);
   }
 }
 
