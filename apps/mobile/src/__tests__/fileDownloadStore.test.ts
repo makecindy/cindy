@@ -226,3 +226,36 @@ it('keeps other computers downloading while one of them is offline', async () =>
   attempts[1]!.finish();
   expect((await near).file.name).toBe('y');
 });
+
+it('keeps the retry delay and the attempt count when unrelated presence updates arrive', async () => {
+  const { store, attempts, start, state } = setup();
+  void start('a').catch(() => undefined);
+  attempts[0]!.progress(50, 100);
+  attempts[0]!.fail('DROPPED');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(state('a')?.phase).toBe('paused');
+  store.refreshAvailability();
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(attempts).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(attempts).toHaveLength(2);
+});
+
+it('still resumes a download whose retry came due while the computer was offline', async () => {
+  const { store, attempts, start, state } = setup();
+  let online = true;
+  store.setAvailability(() => online);
+  void start('a').catch(() => undefined);
+  attempts[0]!.progress(50, 100);
+  attempts[0]!.fail('DROPPED');
+  await vi.advanceTimersByTimeAsync(0);
+  online = false;
+  store.refreshAvailability();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(attempts).toHaveLength(1);
+  online = true;
+  store.refreshAvailability();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(attempts).toHaveLength(2);
+  expect(state('a')?.phase).toBe('downloading');
+});

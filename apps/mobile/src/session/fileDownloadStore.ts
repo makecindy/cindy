@@ -56,6 +56,7 @@ interface Job {
   tried: boolean;
   estimated: boolean;
   retry: ReturnType<typeof setTimeout> | null;
+  unreachable: boolean;
 }
 
 export const FILE_DOWNLOAD_CANCELLED = 'FILE_DOWNLOAD_CANCELLED';
@@ -165,6 +166,7 @@ export function createFileDownloadStore(deps: FileDownloadStoreDeps) {
       } else {
         update(job.key, { phase: 'paused' });
         if (reachable(job)) scheduleRetry(job);
+        else job.unreachable = true;
       }
     } finally {
       if (job.controller === controller) job.controller = null;
@@ -197,15 +199,19 @@ export function createFileDownloadStore(deps: FileDownloadStoreDeps) {
     let changed = false;
     for (const job of jobs.values()) {
       const phase = states.get(job.key)?.phase;
-      if (reachable(job) && phase === 'paused') {
+      if (reachable(job) && phase === 'paused' && (job.unreachable || !quiet)) {
         if (job.retry) clearTimeout(job.retry);
         job.retry = null;
+        job.unreachable = false;
         job.attemptsWithoutProgress = 0;
         update(job.key, { phase: 'waiting' });
         changed = true;
       } else if (!reachable(job) && phase === 'waiting' && job.tried) {
+        job.unreachable = true;
         update(job.key, { phase: 'paused' });
         changed = true;
+      } else if (!reachable(job) && phase === 'paused') {
+        job.unreachable = true;
       }
     }
     if (changed || (!quiet && jobs.size)) notify();
@@ -236,7 +242,7 @@ export function createFileDownloadStore(deps: FileDownloadStoreDeps) {
           cancelledAt.delete(key);
           job = {
             key, request, controller: null, waiters: [], attemptsWithoutProgress: 0, tried: false,
-            estimated: loaded > 0, retry: null,
+            estimated: loaded > 0, retry: null, unreachable: false,
           };
           jobs.set(key, job);
           states.set(key, { phase: 'waiting', loaded, total });
