@@ -1,6 +1,7 @@
 import { SessionDrawerNavigationContext } from './SessionDrawerNavigationContext';
 import { drawerConversationTarget, taskListEntryParams } from './taskListNavigationPolicy';
 import { forwardNavigationLock } from '@/utils/navigationLock';
+import { usePendingOpenArrival } from './pendingOpen';
 import type { Href } from 'expo-router';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
@@ -115,6 +116,7 @@ export function SessionTaskLayout({ children }: {
   const navigation = useNavigation<SessionRouteParamsNavigation>();
   const router = useRouter();
   const focused = useIsFocused();
+  usePendingOpenArrival(params, focused);
   const legacyHistory = readRouteParam(params.resourceHistorySessionId) === sessionId && !!sessionId;
   const normalizedLegacyHistoryRef = useRef<{ sessionId: string; deviceId: string } | null>(null);
   if (legacyHistory && deviceId) {
@@ -485,8 +487,8 @@ export function SessionTaskLayout({ children }: {
   sessionRemovalBridgeRef.current.prepareAdvance = useCallback((target, options) =>
     prepareSessionRemovalAdvance(target, { onNoNext: dismissRemovedSidebarTask, ...options }),
   [dismissRemovedSidebarTask, prepareSessionRemovalAdvance]);
-  const runSidebarNavigation = useCallback((action: () => void) => {
-    if (!deferSendNavigationRef.current?.(action)) action();
+  const runSidebarNavigation = useCallback((action: () => boolean | void) => {
+    if (!deferSendNavigationRef.current?.(action)) return action();
   }, []);
   const switchConversation = useCallback((href: Href) => {
     const target = drawerConversationTarget(href);

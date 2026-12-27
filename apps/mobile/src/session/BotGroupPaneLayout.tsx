@@ -13,6 +13,7 @@ import { sessionReturnsToTaskList } from './sessionDrawerNavigation';
 import { useSessionPaneLayout, useSessionSidebarWidthPreference } from './ResidentHomeList';
 import { SessionListDrawer } from './SessionListDrawer';
 import { useConversationTaskDrawer } from './useConversationTaskDrawer';
+import { usePendingOpenArrival } from './pendingOpen';
 import { buildWideSessionNavLayout } from './wideSessionNav';
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
 
@@ -33,6 +34,7 @@ export function BotGroupPaneLayout({ children, sessionEntry }: {
   const headerHeight = useSessionHeaderHeight(JSON.stringify([width, height, geometry.insets, geometry.barEdge]));
   const drawerTop = paneLayout.persistent ? undefined : sharedStatusRowDrawerTop(headerHeight, geometry.insets.top);
   const params = useLocalSearchParams<{ groupId?: string | string[]; deviceId?: string | string[]; threadRootId?: string | string[] }>();
+  usePendingOpenArrival(params, focused);
   const groupId = firstParam(params.groupId);
   const deviceId = firstParam(params.deviceId);
   const threadRootId = firstParam(params.threadRootId) || undefined;
