@@ -619,6 +619,16 @@ export function createPeerInbox(ports: PeerInboxPorts) {
           applyPeerInboxPreferencePatch(normalizePeerInboxPreferences(value), action.patch));
         break;
       case 'handle':
+        if (handlesClaimHere(action.messageId)) {
+          await localWrite;
+          const state = await localState();
+          if (state.withdrawn.includes(action.messageId) && state.claims[action.messageId]?.settlement?.outcome.kind === 'failed'
+            && handlesClaimHere(action.messageId)) {
+            await flushSettlement(action.messageId);
+            if (local?.claims[action.messageId]?.settlement) throw new PeerInboxError('RELEASE_PENDING');
+          }
+          if (disposed) throw new PeerInboxError('UNAVAILABLE');
+        }
         await post(`/inbox/messages/${action.messageId}/request`, action.here ? { here: true } : {});
         break;
       case 'mark':

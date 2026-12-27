@@ -215,6 +215,106 @@ describe('Cindy message inbox', () => {
     expect(h.local().withdrawn).toEqual([]);
   });
 
+  it('orders each withdrawal retry before the next request after lease expiry', async () => {
+    let offline = false;
+    const h = harness({
+      beforeRequest: async path => {
+        if (offline && path.endsWith('/release')) throw new Error('offline');
+      },
+    });
+    const message = h.add(LIN, 'retry twice');
+    const handle = () => h.inbox.act({ kind: 'handle', messageId: message.id });
+    await handle();
+    for (const epoch of [1, 2]) {
+      offline = true;
+      await h.inbox.settle(message.id, { kind: 'withdrawn' }, h.deliveries.at(-1)!.clientId);
+      expect(h.local().claims[message.id].settlement?.outcome.kind).toBe('failed');
+      h.advance(600_000);
+      message.claimed = false;
+      offline = false;
+      const start = h.calls.length;
+      await handle();
+      await h.inbox.sync();
+      expect(h.deliveries).toHaveLength(epoch + 1);
+      expect(h.calls.slice(start).filter(c => /\/(release|request)$/.test(c.path)).map(c => c.path.split('/').at(-1)))
+        .toEqual(['release', 'request']);
+      expect(h.posted('/release').at(-1)?.body).toEqual({ epoch });
+      expect(h.local().withdrawn).toEqual([]);
+    }
+  });
+
+  it('joins an in-flight withdrawal retry after restart before requesting again', async () => {
+    const messageId = id(1);
+    let resume!: () => void;
+    const release = new Promise<void>(resolve => { resume = resolve; });
+    const h = harness({
+      local: { withdrawn: [messageId], claims: { [messageId]: {
+        epoch: 1, peerId: LIN, continuation: false, settlement: { operationId: 'retry-1', outcome: { kind: 'failed' } },
+      } } },
+      beforeRequest: async path => { if (path.endsWith('/release')) await release; },
+    });
+    const message = h.add(LIN, 'after restart', { requestedAt: '2026-12-17T00:00:00Z' });
+    message.epoch = 1;
+    const syncing = h.inbox.sync();
+    await new Promise(resolve => setImmediate(resolve));
+    expect(h.posted('/release')).toHaveLength(1);
+    const handling = h.inbox.act({ kind: 'handle', messageId });
+    await new Promise(resolve => setImmediate(resolve));
+    const early = h.posted('/request').length;
+    resume();
+    await Promise.all([syncing, handling]);
+    expect(early).toBe(0);
+    expect(h.posted('/release')).toHaveLength(1);
+    expect(h.posted('/request')).toHaveLength(1);
+    expect(h.deliveries.map(item => item.clientId)).toEqual([`peer-inbox:${messageId}:2`]);
+  });
+
+  it('does not report success while a withdrawal retry still fails or requeue on recovery', async () => {
+    let offline = true;
+    const h = harness({
+      preferences: now,
+      beforeRequest: async path => { if (offline && path.endsWith('/release')) throw new Error('offline'); },
+    });
+    const message = h.add(LIN, 'keep withdrawn');
+    await h.inbox.sync();
+    await h.inbox.settle(message.id, { kind: 'withdrawn' }, h.deliveries[0].clientId);
+    message.claimed = false;
+    await expect(h.inbox.act({ kind: 'handle', messageId: message.id })).rejects.toMatchObject({ code: 'RELEASE_PENDING' });
+    expect(h.posted('/request')).toHaveLength(0);
+    expect(h.local().claims[message.id].settlement).toBeDefined();
+    offline = false;
+    await h.inbox.sync();
+    await h.inbox.sync();
+    expect(h.deliveries).toHaveLength(1);
+    expect(h.local().withdrawn).toEqual([message.id]);
+    expect(h.local().claims).toEqual({});
+  });
+
+  it('keeps the request-first behavior when handling here after the default moved', async () => {
+    const messageId = id(1);
+    const h = harness({
+      deviceId: 'office',
+      local: { withdrawn: [messageId], claims: { [messageId]: {
+        epoch: 4, peerId: LIN, continuation: false, settlement: { operationId: 'old', outcome: { kind: 'failed' } },
+      } } },
+      beforeRequest: async path => {
+        if (path.endsWith('/request')) message.routeDeviceId = 'studio';
+        if (path.endsWith('/release')) throw new PeerInboxError('CLAIM_LOST', 409);
+      },
+    });
+    const message = h.add(LIN, 'handle on this device');
+    message.epoch = 5;
+    await h.inbox.sync();
+    const start = h.calls.length;
+    await h.inbox.act({ kind: 'handle', messageId, here: true });
+    await h.inbox.sync();
+    expect(h.calls[start].path).toBe('/inbox/messages/' + messageId + '/request');
+    expect(h.posted('/request').map(c => c.body)).toMatchObject([{ here: true }]);
+    expect(h.posted('/release').map(c => c.body)).toEqual([{ epoch: 4 }]);
+    expect(h.settings.deviceId).toBe('office');
+    expect(h.deliveries.map(item => item.clientId)).toEqual(['peer-inbox:' + messageId + ':6']);
+  });
+
   it('keeps a bounded list of withdrawn messages and drops the oldest first', async () => {
     const earlier = Array.from({ length: 500 }, (_, index) => id(1000 + index));
     const h = harness({ preferences: now, local: { withdrawn: earlier } });
