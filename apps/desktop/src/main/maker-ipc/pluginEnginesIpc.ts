@@ -649,8 +649,8 @@ export interface RegisterPluginEnginesIpcOpts {
   ): Promise<unknown>;
   notifyRemoteChanged?(): void;
   notifyRemoteBoundByokChanged?(): void;
-  currentOwnerStamp?(): DataOwnerPushStamp;
-  isCurrentOwner?(stamp: DataOwnerPushStamp): boolean;
+  currentOwnerStamp(): DataOwnerPushStamp;
+  isCurrentOwner(stamp: DataOwnerPushStamp): boolean;
 }
 
 const viewListeners = new Set<() => void>();
@@ -686,8 +686,8 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
     if (!accounts.sources(providerId)?.some(source => !source.paused && source.needsModelRefresh)) return;
     return accounts.refreshReports(providerId);
   }
-  function assertCatalogOwner(stamp: DataOwnerPushStamp | undefined) {
-    if (!stamp || !opts.isCurrentOwner?.(stamp) || accountProvidersAccess !== opts.accountProviders) {
+  function assertCatalogOwner(stamp: DataOwnerPushStamp) {
+    if (!opts.isCurrentOwner(stamp) || accountProvidersAccess !== opts.accountProviders) {
       throwIpcError('PERMISSION_DENIED', 'The account changed while refreshing plugin models');
     }
   }
@@ -705,7 +705,7 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
           && opts.remoteUse?.read(harness).enabled
           && !pluginEngineSettingsOf(harness).suspended,
       );
-      const stamp = opts.currentOwnerStamp?.();
+      const stamp = opts.currentOwnerStamp();
       const pending: Promise<void>[] = [];
       if (engines.length) {
         assertCatalogOwner(stamp);
@@ -813,7 +813,7 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
     const access = settingsAccess;
     if (!access) throwIpcError('UNSUPPORTED_CAPABILITY', 'Plugin engine settings are not available here');
     const { key, ownerStamp, ...patch } = request;
-    if (ownerStamp && !opts.isCurrentOwner?.(ownerStamp)) {
+    if (ownerStamp && !opts.isCurrentOwner(ownerStamp)) {
       throwIpcError('PERMISSION_DENIED', 'The account changed while editing the plugin engine');
     }
     const engineKey = key.replace(/~[a-z0-9]{8}$/, '');
@@ -826,14 +826,14 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
     if (needsModelsForDisable || needsModelsForEffort) {
       const refresh = refreshAccountModels(pluginEngineProviderId(key), 'full');
       if (refresh) await refresh;
-      if (settingsAccess !== access || (ownerStamp && !opts.isCurrentOwner?.(ownerStamp))) {
+      if (settingsAccess !== access || (ownerStamp && !opts.isCurrentOwner(ownerStamp))) {
         throwIpcError('PERMISSION_DENIED', 'The account changed while editing the plugin engine');
       }
     }
     const findHarness = () => getPluginHarnessRegistry().list().find((item) => item.key === engineKey);
     let harness = findHarness();
     if (harness && patch.models?.disabled) {
-      const stamp = ownerStamp ?? opts.currentOwnerStamp?.();
+      const stamp = ownerStamp ?? opts.currentOwnerStamp();
       const pending = refreshCatalog(harness, key, patch.models.ids);
       if (pending) {
         await pending;

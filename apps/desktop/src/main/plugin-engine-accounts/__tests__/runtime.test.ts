@@ -132,6 +132,11 @@ const PROVIDER = `acp-plugin:${ENGINE}`;
 const OWNER_PREFIX = createHash('sha256').update('owner-a').digest('hex').slice(0, 12);
 const A = `cindy-${OWNER_PREFIX}-00000000-0000-4000-8000-00000000000a`;
 const B = `cindy-${OWNER_PREFIX}-00000000-0000-4000-8000-00000000000b`;
+const OWNER_ACCESS = {
+  currentOwnerStamp: () => ({ dataOwnerId: 'owner-a', ownerGeneration: 1 }),
+  isCurrentOwner: (stamp: { dataOwnerId: string; ownerGeneration: number }) =>
+    stamp.dataOwnerId === 'owner-a' && stamp.ownerGeneration === 1,
+};
 
 let suiteRoot = '';
 afterAll(() => {
@@ -171,6 +176,7 @@ describe('plugin engine account pool', () => {
     let lastListArgs: unknown[] = [];
     const disabledModels = ['other'];
     const dispose = registerPluginEnginesIpc({
+      ...OWNER_ACCESS,
       handle: (channel, listener) => {
         if (channel === PLUGIN_ENGINES_INVOKE.LIST) list = (...args) => listener({} as never, ...args);
       },
@@ -230,6 +236,7 @@ describe('plugin engine account pool', () => {
     const disabledModels: string[] = [];
     let readRemote!: () => unknown;
     const dispose = registerPluginEnginesIpc({
+      ...OWNER_ACCESS,
       handle: (channel, listener) => {
         if (channel === PLUGIN_ENGINES_INVOKE.LIST) readRemote = () => listener({} as never, { includeIcons: false });
       },
@@ -312,7 +319,7 @@ describe('plugin engine account pool', () => {
         if (channel === PLUGIN_ENGINES_INVOKE.SET_PREFS) set = patch => listener({} as never, { key: ENGINE, ...patch });
       },
       assertTrusted: () => {},
-      isCurrentOwner: stamp => stamp.dataOwnerId === 'owner-a' && stamp.ownerGeneration === 1,
+      ...OWNER_ACCESS,
       broadcast: () => {},
       settings: { read: () => ({}), update, onChange: () => () => {} },
       accountProviders: {
@@ -378,7 +385,7 @@ describe('plugin engine account pool', () => {
         if (channel === PLUGIN_ENGINES_INVOKE.SET_PREFS) set = patch => listener({} as never, { key: ENGINE, ...patch });
       },
       assertTrusted: () => {},
-      isCurrentOwner: stamp => stamp.dataOwnerId === 'owner-a' && stamp.ownerGeneration === 1,
+      ...OWNER_ACCESS,
       broadcast: () => {},
       settings: { read: () => prefs as never, update: update as never, onChange: () => () => {} },
       accountProviders: {
@@ -467,6 +474,7 @@ describe('plugin engine account pool', () => {
     let remote = false;
     let list!: () => unknown;
     const dispose = registerPluginEnginesIpc({
+      ...OWNER_ACCESS,
       handle: (channel, listener) => {
         if (channel === PLUGIN_ENGINES_INVOKE.LIST) list = () => listener({} as never);
       },
@@ -596,6 +604,7 @@ describe('plugin engine account pool', () => {
     const handlers = new Map<string, (event: unknown, input?: unknown) => unknown>();
     const disabled = new Set<string>();
     const dispose = registerPluginEnginesIpc({
+      ...OWNER_ACCESS,
       handle: (channel, listener) => { handlers.set(channel, listener as (event: unknown, input?: unknown) => unknown); },
       assertTrusted: () => {},
       broadcast: () => {},
@@ -682,6 +691,7 @@ describe('plugin engine account pool', () => {
     h.harnesses = [{ ...h.harnesses[0]!, models: [{ id: 'fixed', name: 'Fixed', efforts: ['low'] }] }];
     h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, models: ['fixed', 'extra'] });
     const dispose = registerPluginEnginesIpc({
+      ...OWNER_ACCESS,
       handle: () => {},
       assertTrusted: () => {},
       broadcast: () => {},
@@ -752,6 +762,7 @@ describe('plugin engine account pool', () => {
     h.harnesses = [{ ...h.harnesses[0]!, models: [{ id: 'fixed', name: 'Fixed', efforts: ['low'] }] }];
     h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, models: ['fixed', 'extra'] });
     const dispose = registerPluginEnginesIpc({
+      ...OWNER_ACCESS,
       handle: () => {},
       assertTrusted: () => {},
       broadcast: () => {},
@@ -832,6 +843,7 @@ describe('plugin engine account pool', () => {
     h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, models: ['fixed', 'extra'] });
     h.status.set(B, { state: 'signed-in', identity: { email: 'b@example.com' }, models: ['fixed'] });
     const dispose = registerPluginEnginesIpc({
+      ...OWNER_ACCESS,
       handle: () => {}, assertTrusted: () => {}, broadcast: () => {},
       accountProviders: { refreshReports: refreshPluginEngineModelReports, list: listPluginEngineSeparateProviders, models: readPluginEnginePoolModels, sources: listPluginEnginePoolSources, onChange: () => () => {} },
     });
@@ -913,6 +925,7 @@ describe('plugin engine account pool', () => {
       broadcastChanged: () => {},
     } as unknown as Parameters<typeof configureModelSettingsActions>[0]);
     const dispose = registerPluginEnginesIpc({
+      ...OWNER_ACCESS,
       handle: () => {},
       assertTrusted: () => {},
       broadcast: () => {},
@@ -1048,6 +1061,7 @@ describe('plugin engine account pool', () => {
     let remote = false;
     let list!: () => ReturnType<typeof import('../../maker-ipc/pluginEnginesIpc.js').listPluginEngineViews>;
     const dispose = registerPluginEnginesIpc({
+      ...OWNER_ACCESS,
       handle: (channel, listener) => {
         if (channel === PLUGIN_ENGINES_INVOKE.LIST) list = listener as never;
       },
@@ -1165,7 +1179,7 @@ describe('plugin engine account pool', () => {
         if (channel === PLUGIN_ENGINES_INVOKE.SET_PREFS) set = patch => Promise.resolve(listener({} as never, { key: ENGINE, ...patch }));
       },
       assertTrusted: () => {},
-      isCurrentOwner: stamp => stamp.dataOwnerId === 'owner-a' && stamp.ownerGeneration === 1,
+      ...OWNER_ACCESS,
       broadcast: () => {},
       settings: { read: () => prefs as never, update: update as never, onChange: () => () => {} },
       accountProviders: {

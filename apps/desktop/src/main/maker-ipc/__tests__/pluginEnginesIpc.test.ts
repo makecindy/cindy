@@ -272,6 +272,8 @@ describe('plugin engines with the settings from Settings → Model providers', (
         sources: () => null,
         onChange: () => () => {},
       },
+      currentOwnerStamp: () => ({ dataOwnerId: host.owner, ownerGeneration: 1 }),
+      isCurrentOwner: (stamp) => stamp.dataOwnerId === host.owner && stamp.ownerGeneration === 1,
     }));
     const list = handlers.get(PLUGIN_ENGINES_INVOKE.LIST)!;
     const stale = list({}, { includeIcons: false, staleWhileRevalidate: true }) as PluginEngineView[];
@@ -615,6 +617,8 @@ describe('plugin engines with accounts', () => {
       settings: { read: readPluginEnginePrefs, update: updatePluginEnginePrefs, onChange: onPluginEnginePrefsChanged },
       accountProviders: { refreshReports: async () => {}, list: () => [{ suffix: 'ab12cd34', identity: 'b@example.com' }], models: () => [], sources: () => null, onChange: () => () => {} },
       readTaskUsage,
+      currentOwnerStamp: () => ({ dataOwnerId: host.owner, ownerGeneration: 1 }),
+      isCurrentOwner: (stamp) => stamp.dataOwnerId === host.owner && stamp.ownerGeneration === 1,
     }));
     await setPluginEngineRemoteUse(KEY, true);
     const list = () => handlers.get(PLUGIN_ENGINES_INVOKE.LIST)!({}) as PluginEngineView[];
@@ -864,6 +868,8 @@ describe('plugin engines with accounts', () => {
         sources: () => null,
         onChange: () => () => {},
       },
+      currentOwnerStamp: () => ({ dataOwnerId: host.owner, ownerGeneration: 1 }),
+      isCurrentOwner: (stamp) => stamp.dataOwnerId === host.owner && stamp.ownerGeneration === 1,
     }));
 
     const list = () => handlers.get(PLUGIN_ENGINES_INVOKE.LIST)!({}) as PluginEngineView[];
@@ -933,6 +939,7 @@ describe('plugin engines with accounts', () => {
         sources: () => null,
         onChange: () => () => {},
       },
+      currentOwnerStamp: () => ({ dataOwnerId: host.owner, ownerGeneration: 1 }),
       isCurrentOwner: (stamp) => stamp.dataOwnerId === host.owner && stamp.ownerGeneration === 1,
     }));
 
@@ -983,6 +990,8 @@ describe('plugin engines with accounts', () => {
       remoteUse: { read: pluginEngineRemoteUse, set: setPluginEngineRemoteUse, onChange: () => () => {} },
       settings: { read: readPluginEnginePrefs, update: updatePluginEnginePrefs, onChange: onPluginEnginePrefsChanged },
       accountProviders: { refreshReports: async () => {}, list: () => [], models: () => [], sources: () => null, onChange: () => () => {} },
+      currentOwnerStamp: () => ({ dataOwnerId: host.owner, ownerGeneration: 1 }),
+      isCurrentOwner: (stamp) => stamp.dataOwnerId === host.owner && stamp.ownerGeneration === 1,
     }));
     const usage = handlers.get(PLUGIN_ENGINES_INVOKE.USAGE)!;
     await usage({}, KEY);

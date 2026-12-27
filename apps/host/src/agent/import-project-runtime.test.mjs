@@ -45,6 +45,8 @@ test('import waits for the source plugin before falling back to a different loca
   let refreshed = false;
   const dispose = registerPluginEnginesIpc({
     handle() {}, assertTrusted() {}, broadcast() {},
+    currentOwnerStamp: () => ({ dataOwnerId: 'owner-a', ownerGeneration: 1 }),
+    isCurrentOwner: () => true,
     settings: {
       read: key => key.endsWith(':deepseek') ? { disabledModels: ['disabled'] } : {},
       update: async () => {}, onChange: () => () => {},
