@@ -317,6 +317,25 @@ describe('ChatGPT goal admission', () => {
     expect(h.send).toHaveBeenCalledTimes(2);
   });
 
+  it.each(['at 7:50 PM', 'in 50 minutes'])('resumes a custom Codex gateway goal on "Try again %s"', async hint => {
+    const now = new Date(2026, 11, 20, 19, 0).getTime();
+    vi.setSystemTime(now);
+    const provider = buildUserProvider({ id: 'gateway-a', name: 'Gateway A', runtimes: { codex: {
+      baseUrl: 'https://gateway.invalid/v1', wireProtocol: 'openai-responses',
+      models: [{ id: 'model-a', name: 'Model A' }],
+    } } });
+    setCustomProviders([provider]);
+    host.row.providerId = provider.id;
+    host.row.model = 'model-a';
+    const h = await start('codex', true);
+    h.finish({ codexErrorInfo: 'usageLimitExceeded', message: `429 usage_limit_reached: Try again ${hint}.` });
+    await vi.advanceTimersByTimeAsync(50 * 60_000 - 1);
+    expect(await h.controller.getStatus('s1')).toMatchObject({ status: 'usageLimited', usageResetAt: now + 50 * 60_000 });
+    expect(h.send).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.send).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps a genuine rejection and its exhausted-window reset despite available credits', async () => {
     const h = await start();
     h.finish({ codexErrorInfo: 'usageLimitExceeded', message: 'Usage limit reached' });
