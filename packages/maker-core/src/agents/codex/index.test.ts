@@ -14372,7 +14372,28 @@ describe('CodexAgent MCP thread context hooks', () => {
       additionalDetails: body + trailer,
       codexErrorInfo: 'other' as const,
     });
-    it.each(['fork', 'response', 'completion'] as const)(
+    it.each([
+      'connect ECONNREFUSED 127.0.0.1:50626', 'Request timed out', 'upstream unreachable',
+      'unexpected status 502 Bad Gateway', 'HTTP 403 Forbidden', 'unknown failure',
+    ])('preserves the actual fork error after a compact proxy rejection: %s', async message => {
+      const { host, handle, events } = await start();
+      try {
+        const original = host.request.getMockImplementation()!;
+        host.request.mockImplementation(async (method, params) => {
+          if (method === Method.ThreadFork) throw new Error(message);
+          return original(method, params);
+        });
+        compact(host);
+        fail(host, 'turn-1', { message: compactPrefix
+          + 'request body too large: >258724529 bytes exceeds proxy limit of 44040192 bytes' + trailer, codexErrorInfo: 'other' });
+        const terminal = () => events.filter(e => e.type === 'error' && e.data.isTerminal);
+        await waitForExpectation(() => expect(terminal()).toHaveLength(1));
+        expect(terminal()[0].data).toMatchObject({ message: `Codex automatic recovery failed: Error: ${message}` });
+        expect(handle.isTurnRunning?.()).toBe(false);
+        expect(host.request.mock.calls.filter(([m]) => m === Method.TurnStart)).toHaveLength(1);
+      } finally { await handle.close(); }
+    });
+    it.each(['fork', 'unsupported', 'mismatch', 'start', 'rpc-start', 'response', 'completion'] as const)(
       'keeps the local proxy limit when OpenAI summary recovery fails at %s', async stage => {
         const { agent, host } = setup();
         const handle = await agent.startSession({ sessionId: 'audio-task', providerId: 'openai',
@@ -14384,20 +14405,31 @@ describe('CodexAgent MCP thread context hooks', () => {
           expect(host.request.mock.calls.find(([method]) => method === Method.ThreadStart)?.[1])
             .toMatchObject({ modelProvider: 'cindy_openai' });
           const original = host.request.getMockImplementation()!;
-          if (stage === 'fork') host.request.mockImplementation(async (method, params) => {
-            if (method === Method.ThreadFork) throw new Error('fork unavailable');
+          const detail = (bytes: number) => `request body too large: >${bytes} bytes exceeds proxy limit of 44040192 bytes`;
+          host.request.mockImplementation(async (method, params) => {
+            if (method === Method.ThreadFork) {
+              if (stage === 'fork') throw new Error('fork unavailable');
+              if (stage === 'unsupported') throw new AppServerResponseError(method, { code: -32601, message: 'Method not found' });
+              if (stage === 'mismatch') return { thread: { id: 'wrong-provider' }, modelProvider: 'cindy_openai' };
+            }
+            if (method === Method.TurnStart && (stage === 'start' || stage === 'rpc-start')) {
+              const message = 'unexpected status 413 Payload Too Large: ' + detail(397063340) + trailer;
+              throw stage === 'start' ? new Error(message) : new AppServerResponseError(method, { code: -32600, message });
+            }
             return original(method, params);
           });
           host.getThreadHandlers()!.itemStarted!({ threadId: nativeId, turnId: 'turn-1',
             item: { id: 'analysis', type: 'commandExecution', command: 'analyze vocals.wav', cwd: '/repo' } });
           compact(host);
-          const detail = (bytes: number) => `request body too large: >${bytes} bytes exceeds proxy limit of 44040192 bytes`;
           fail(host, 'turn-1', { message: compactPrefix + detail(346732205) + trailer, codexErrorInfo: 'other' });
-          if (stage !== 'fork') {
+          const threadId = 'fork-thread-id';
+          const forkFailed = stage === 'fork' || stage === 'unsupported' || stage === 'mismatch';
+          if (!forkFailed) {
+            await waitForExpectation(() => expect(host.request.mock.calls.filter(([m]) => m === Method.TurnStart)[1]?.[1])
+              .toMatchObject({ threadId, input: [] }));
+          }
+          if (stage === 'response' || stage === 'completion') {
             await waitForExpectation(() => expect(handle.getCurrentTurnId?.()).toBe('turn-2'));
-            const threadId = 'fork-thread-id';
-            expect(host.request.mock.calls.filter(([m]) => m === Method.TurnStart)[1][1])
-              .toMatchObject({ threadId, input: [] });
             const error = statusError(JSON.stringify({ error: { type: 'proxy_error',
               reason: 'attachment_recovery_unavailable', message: detail(397063340) } }));
             if (stage === 'completion') {
@@ -14407,11 +14439,11 @@ describe('CodexAgent MCP thread context hooks', () => {
           const terminal = () => events.filter(e => e.type === 'error' && e.data.isTerminal);
           await waitForExpectation(() => expect(terminal()).toHaveLength(1));
           expect(terminal()[0].data).toMatchObject({
-            message: compactPrefix + detail(stage === 'fork' ? 346732205 : 397063340),
+            message: compactPrefix + detail(forkFailed ? 346732205 : 397063340),
           });
           expect(handle.isTurnRunning?.()).toBe(false);
           expect(host.request.mock.calls.filter(([m]) => m === Method.ThreadFork)).toHaveLength(1);
-          expect(host.request.mock.calls.filter(([m]) => m === Method.TurnStart)).toHaveLength(stage === 'fork' ? 1 : 2);
+          expect(host.request.mock.calls.filter(([m]) => m === Method.TurnStart)).toHaveLength(forkFailed ? 1 : 2);
         } finally { await handle.close(); }
       },
     );

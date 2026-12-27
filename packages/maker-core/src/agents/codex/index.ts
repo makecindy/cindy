@@ -4953,6 +4953,7 @@ assertRouteCurrent();
       if ((item as { type?: unknown } | undefined)?.type !== 'contextCompaction') normalModelWorkTurnIds.add(turnId);
     };
     const SUMMARY_RECOVERY = 'remote-compaction-summary';
+    const SUMMARY_PROVIDER_MISMATCH = 'Codex did not apply the summary compaction provider';
     const UNSUPPORTED_PERSISTED_ITEM_CONTEXT_RECOVERY = 'unsupported_persisted_item_context';
     const UNSUPPORTED_PERSISTED_ITEM_CONTEXT_RE =
       /\bunsupported_persisted_item_context\b|persisted response contains[\s\S]{0,160}\bcannot replay\b/i;
@@ -8251,7 +8252,7 @@ assertRouteCurrent();
         }
         if (retainHistory && resp.modelProvider !== localSummaryProvider) {
           await unsubscribeDetachedThread(nextThreadId, 'summary fallback identity mismatch', false);
-          throw new Error('Codex did not apply the summary compaction provider');
+          throw new Error(SUMMARY_PROVIDER_MISMATCH);
         }
         codexThreadModelProviderId = resp.modelProvider?.trim() || undefined;
         if (nextThreadId !== previousThreadId) {
@@ -11506,6 +11507,14 @@ assertRouteCurrent();
       });
     }
 
+    const compactProxyMessage = (
+      error: Parameters<typeof classifyCodexError>[0],
+      downshiftRejection?: CodexDownshiftModelRejection,
+    ): string | undefined => {
+      const { message } = classifyCodexError(error, downshiftRejection, false, false, true, true);
+      return codexCompactProxyLimit(message) ? message : undefined;
+    };
+
     const awaitingSummaryAfterProxyLimit = (turnId: string): boolean =>
       !!overloadRetry?.compactProxyMessage && overloadRetry.automaticRecoveryAttempted
       && threadModelProvider === localSummaryProvider
@@ -11577,7 +11586,7 @@ assertRouteCurrent();
 
       state.inFlight = true;
       publishModelRequestRetry();
-      let failedForkLimit: string | undefined;
+      let recoveryLimitMessage: string | undefined;
       void (async () => {
         if (summaryRecovery) {
           const previousProvider = threadModelProvider;
@@ -11592,14 +11601,12 @@ assertRouteCurrent();
               threadModelProvider = previousProvider;
               threadUsesWebSocket = previousWebSocket;
               await host.selectModelProvider?.(previousProvider);
-              if (state.compactProxyMessage) {
-                const message = error instanceof Error ? error.message : String(error);
-                const failure = classifyCodexError({ message });
-                if (!failure.reason && !failure.usageLimit && !failure.errorStatus
-                  && !isAuthRelatedErrorMessage(message) && !/\b(?:unauthorized|forbidden|permission denied|permission_error)\b/i.test(message)) {
-                  failedForkLimit = state.compactProxyMessage;
-                }
-              }
+              // Only a known unavailable fork leaves the original limit actionable.
+              // A transport failure may mean the request is still in flight.
+              const forkUnavailable = error instanceof AppServerResponseError
+                ? error.method === Method.ThreadFork && error.code === -32601
+                : error instanceof Error && (error.message === 'fork unavailable' || error.message === SUMMARY_PROVIDER_MISMATCH);
+              if (forkUnavailable) recoveryLimitMessage = state.compactProxyMessage;
             }
             throw error;
           }
@@ -11623,6 +11630,11 @@ assertRouteCurrent();
           reason,
           error: retryError instanceof Error ? retryError.message : String(retryError),
         });
+        if (summaryRecovery && awaitingSummaryAfterProxyLimit(currentTurnId ?? '')) {
+          const message = retryError instanceof AppServerResponseError && retryError.method === Method.TurnStart
+            ? retryError.detail : retryError instanceof Error ? retryError.message : String(retryError);
+          recoveryLimitMessage = compactProxyMessage({ message });
+        }
         quarantineTurnsAfterStartFailure('HTTP recovery turn/start retry failed', {
           ownsSession: sendGeneration === state.sendGen,
         });
@@ -11630,7 +11642,7 @@ assertRouteCurrent();
         eventQueue.push({
           type: 'error',
           data: {
-            message: failedForkLimit ?? `Codex automatic recovery failed: ${String(retryError)}`,
+            message: recoveryLimitMessage ?? `Codex automatic recovery failed: ${String(retryError)}`,
             isTerminal: true,
           },
           source: 'codex',
@@ -11776,9 +11788,7 @@ assertRouteCurrent();
       if (hasProducedOutput && !summaryRecovery && reason !== UNSUPPORTED_PERSISTED_ITEM_CONTEXT_RECOVERY) {
         return false;
       }
-      const compactMessage = summaryRecovery
-        ? classifyCodexError(error, downshiftRejection, false, false, true, true).message : undefined;
-      state.compactProxyMessage = compactMessage && codexCompactProxyLimit(compactMessage) ? compactMessage : undefined;
+      state.compactProxyMessage = summaryRecovery ? compactProxyMessage(error, downshiftRejection) : undefined;
       state.pendingAutomaticRecovery = {
         deadTurnId,
         reason,
