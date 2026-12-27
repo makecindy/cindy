@@ -203,6 +203,16 @@ describe('inbox facts reads under database load', () => {
     expect(unread()).toBe(TASKS - 1);
   });
 
+  it('stops retrying once every refused task is closed, even if nobody reads the overview', async () => {
+    refuse = true;
+    unread();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent).toBe(1);
+    for (const id of taskIds) service.handleSessionClosed(id);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(sent).toBe(1);
+  });
+
   it('reads again after the database is reinstalled for the same account', async () => {
     await loadAll();
     expect(unread()).toBe(TASKS);

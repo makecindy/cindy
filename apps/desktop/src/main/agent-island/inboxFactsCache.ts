@@ -19,6 +19,7 @@ interface FactsRead {
 export interface InboxFactsCacheDeps {
   read: (sessionIds: readonly string[]) => Promise<ReadonlyMap<string, SessionInboxFacts>>;
   databaseEpoch: () => number | undefined;
+  refresh: () => void;
   onChanged: () => void;
   onReadFailed: (error: unknown, detail: { sessions: number; attempts: number }) => void;
   onReadRecovered: (detail: { attempts: number }) => void;
@@ -145,7 +146,7 @@ export class InboxFactsCache {
     const ceiling = Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** (this.failures - 1));
     this.retryTimer = setTimeout(() => {
       this.retryTimer = undefined;
-      this.flush();
+      this.deps.refresh();
     }, ceiling * (0.5 + Math.random() / 2));
     this.retryTimer.unref?.();
   }
@@ -163,7 +164,14 @@ export class InboxFactsCache {
       const stamp = this.wanted.get(id);
       if (stamp === undefined || this.entries.get(id)?.stamp === stamp) this.failedIds.delete(id);
     }
-    if (!this.failedIds.size) this.failures = 0;
+    if (this.failedIds.size) return;
+    this.failures = 0;
+    this.cancelRetry();
+  }
+
+  private cancelRetry(): void {
+    clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
   }
 
   private followDatabase(): void {
@@ -177,8 +185,7 @@ export class InboxFactsCache {
   private forgetReads(): void {
     this.reading.clear();
     this.activeBatches.clear();
-    clearTimeout(this.retryTimer);
-    this.retryTimer = undefined;
+    this.cancelRetry();
     this.failures = 0;
     this.failedIds.clear();
     this.failureLoggedAt.clear();

@@ -452,6 +452,7 @@ export class AgentIslandService {
   private readonly inboxFacts = new InboxFactsCache({
     read: readSessionInboxFactsBatch,
     databaseEpoch: () => getCurrentDbClientSnapshot()?.clientEpoch,
+    refresh: () => { this.getLocalTaskOverview(); },
     onChanged: () => this.notifyTaskOverview(),
     onReadFailed: (error, detail) => log.warn('session inbox facts load failed', { ...detail, error: describeErrorChain(error) }),
     onReadRecovered: (detail) => log.info('session inbox facts load recovered', detail),

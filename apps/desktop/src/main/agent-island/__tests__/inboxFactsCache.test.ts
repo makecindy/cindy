@@ -16,10 +16,12 @@ function setup() {
       return read.promise;
     },
     databaseEpoch: () => 1,
+    refresh: () => cache.sync(sync.mock.lastCall![0]),
     onChanged: vi.fn(),
     onReadFailed,
     onReadRecovered,
   });
+  const sync = vi.spyOn(cache, 'sync');
   return { cache, reads, onReadFailed, onReadRecovered };
 }
 
@@ -122,6 +124,22 @@ it('starts over from the shortest delay once the refused task is no longer neede
   expect(reads.map((read) => read.ids)).toEqual([['x'], ['x'], ['x'], ['y'], ['y']]);
   expect(onReadRecovered).not.toHaveBeenCalled();
   cache.reset();
+});
+
+it('reads new tasks right away when the refused one leaves during its delay', async () => {
+  vi.spyOn(Math, 'random').mockReturnValue(1);
+  const { cache, reads, onReadRecovered } = setup();
+  cache.sync(wanted('x'));
+  for (const delay of [500, 1_000, 0]) {
+    reads.at(-1)!.reject(new Error('refused'));
+    await vi.advanceTimersByTimeAsync(delay);
+  }
+  cache.sync(wanted('y'));
+  expect(reads.map((read) => read.ids)).toEqual([['x'], ['x'], ['x'], ['y']]);
+  reads[3]!.resolve(new Map([['y', active]]));
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(reads).toHaveLength(4);
+  expect(onReadRecovered).not.toHaveBeenCalled();
 });
 
 it('reports a different cause even while refusals are being throttled', async () => {
