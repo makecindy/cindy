@@ -247,8 +247,6 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
   } = env;
 
   const modelSourceConfigGenerations = new Map<string, symbol>();
-  // A saved row can describe the last known absence across partial refreshes. Only a
-  // complete listing committed in this session can authorize a pending removal.
   const withdrawalReviews = new Map<string, { revision: number; owner: ReturnType<typeof captureProviderOwnerSession> }>();
   const listingReceipts = new Map<string, { providerId: string; agent: AgentKind; revision: number; configGeneration: symbol | undefined;
     owner: ReturnType<typeof captureProviderOwnerSession>; listing: ProviderListing }>();
