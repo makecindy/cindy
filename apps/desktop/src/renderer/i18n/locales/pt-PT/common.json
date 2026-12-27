@@ -16322,6 +16322,7 @@
       "switchDescription": "A partir de agora, {{name}} é executado em «{{device}}», juntamente com o histórico da conversa. Os diretórios de trabalho, as ligações e os ficheiros locais permanecem no computador onde estão.",
       "switchAction": "Mover para «{{device}}»",
       "switched": "{{name}} é agora executado em “{{device}}”",
+      "taskListAfterSwitch": "Mudar de computador principal não transfere as tarefas da barra lateral. Para atualizar a lista de tarefas do computador anterior, tem de se ligar a esse computador.",
       "operationResultUnknown": "Não foi possível confirmar o resultado. Atualiza o estado do amigo antes de tentares novamente.",
       "switchConflict": "O computador principal de {{name}} já foi alterado, pelo que não foi movido",
       "switchOffline": "Não foi possível ligar. O computador principal de {{name}} não mudou",
