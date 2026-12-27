@@ -99,11 +99,20 @@ async function absent(file: string) {
   await assert.rejects(fs.stat(file), { code: 'ENOENT' });
 }
 
+test('Host receiver keeps copy caps without offering moves to desktop or unknown senders', async t => {
+  const f = await fixture(t);
+  const { invoke } = target(f);
+  for (const request of [{ action: 'caps' }, { action: 'caps', peerMove: '1' }, { action: 'caps', peerMove: true }]) {
+    assert.deepEqual(await invoke(request),
+      { supported: true, deviceId: 'self', projects: [], agents: ['acp'], acpProviders: [f.providerId] });
+  }
+});
+
 test('Host receiver offers plain ACP copies only and refuses other requests before reserving anything', async t => {
   const f = await fixture(t);
   const { invoke, request, journal } = target(f);
-  assert.deepEqual(await invoke({ action: 'caps' }),
-    { supported: true, deviceId: 'self', projects: [], agents: ['acp'], acpProviders: [f.providerId] });
+  assert.deepEqual(await invoke({ action: 'caps', peerMove: 1 }),
+    { supported: true, deviceId: 'self', projects: [], taskMove: true, peerMove: 1, agents: ['acp'], acpProviders: [f.providerId] });
   const resources = { transferBytes: 1, unpackedBytes: 1, contextBytes: 1, manifestBytes: 1, repositoryBytes: 0, entries: 1 };
   assert.deepEqual(await invoke({ action: 'preflight', targetProject: null, resources }),
     { supported: true, deviceId: 'self', peerCopy: 1, peerMove: 1, peerProject: 1, peerMedia: 1 });

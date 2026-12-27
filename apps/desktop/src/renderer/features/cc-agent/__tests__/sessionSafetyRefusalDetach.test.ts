@@ -52,6 +52,7 @@ describe('CCAgentSessionView safety refusal episode callbacks', () => {
     });
 
     const setDetachedBindingKey = vi.fn();
+    const recordToolRoute = vi.fn();
     const finishSwitch = vi.fn();
     const toast = { success: vi.fn(), warning: vi.fn() };
     const switchTaskByModelGroup = sessionCallback('switchTaskByModelGroup', {
@@ -77,6 +78,7 @@ describe('CCAgentSessionView safety refusal episode callbacks', () => {
       isSameAcpModelRoute: () => false,
       stageDeviceSessionModelGroup: vi.fn(),
       stageSessionModelGroup: vi.fn(async () => ({ staged: true })),
+      recordToolRoute,
       setDetachedBindingKey,
       noteSafetyRefusalModelSwitched,
       toast,
@@ -94,6 +96,7 @@ describe('CCAgentSessionView safety refusal episode callbacks', () => {
     });
 
     expect(await switchTaskByModelGroup({ type: 'route', id: 'expert' })).toBe(true);
+    expect(recordToolRoute).toHaveBeenCalledExactlyOnceWith({ type: 'route', id: 'expert' }, 'claude-opus-4-6');
     expect(safetyRefusalEpisodeRef.current?.switchedModel).toEqual({
       model: 'claude-opus-4-6',
       source: 'staged-model-group',

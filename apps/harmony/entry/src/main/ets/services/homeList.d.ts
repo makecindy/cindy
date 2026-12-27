@@ -26,6 +26,7 @@ export interface HomeDisplay {
 export function readHomeDisplay(raw?:string): HomeDisplay;
 export function matchesHomeDisplay(row:Row, opts:HomeDisplay, now:number):boolean;
 export function orderHomeGroups(groups:HomeGroup[], manual:string[]):HomeGroup[];
+export function scheduleInboxRefresh(rows:Row[], now:number, refresh:()=>void):number;
 export function inboxGroups(rows:Row[], now:number):HomeGroup[];
 export function sortHomeRows(rows:Row[], byCreated:boolean, byPriority:boolean):Row[];
 

@@ -98,6 +98,7 @@ export interface HostCoordinatorQueueDeps {
   hasAssistantProgressAfter?: Deps['hasAssistantProgressAfter'];
   getRecoveryContextSnapshot?: Deps['getRecoveryContextSnapshot'];
   hasPendingCredentialSwitch?: Deps['hasPendingCredentialSwitch'];
+  hasPendingAgentSwitch?: (sessionId: string) => boolean;
   rewindPersistedUserMessageAfterClear?: Deps['rewindPersistedUserMessageAfterClear'];
   loadQueueSnapshot?: Deps['loadQueueSnapshot'];
   loadClearBoundary?: Deps['loadClearBoundary'];
@@ -141,12 +142,22 @@ export interface HostCoordinatorContext {
   assertCurrent(): void;
   withSshDispatch?(createOpts: unknown, send: () => ReturnType<Deps['sendToAgent']>): ReturnType<Deps['sendToAgent']>;
   withGroupDispatch?(id: string, clientId: string | undefined, autoResume: boolean, send: () => ReturnType<Deps['sendToAgent']>): ReturnType<Deps['sendToAgent']>;
-  onGroupDispatchRejected?(id: string, item: AgentInputQueuedMessage): void;
+  onGroupDispatchRejected?(id: string, item: AgentInputQueuedMessage, error?: string, queueHead?: boolean): void;
   mayStartQueuedDispatch(id: string): boolean;
   assertQueuedDispatchAllowed?(id: string): void;
   noteAborting(sessionId: string, aborting: Promise<void>): void;
   publish: Deps['emitProjection'];
   publishAuthStateChanged?(payload: Record<string, unknown>): void;
+  groupRecovery?: {
+    afterProjection(sessionId: string): void;
+    providerGroupSwitchCandidate?: Deps['providerGroupSwitchCandidate'];
+    onUsageLimitedTurnError?: Deps['onUsageLimitedTurnError'];
+    onNetworkRecoverableError?: Deps['onNetworkRecoverableError'];
+    onUserAction?(sessionId: string): void;
+    onSchedulerQueueHeadRetryClaim?: Deps['onSchedulerQueueHeadRetryClaim'];
+    onAutoUiRetry?(sessionId: string, clientId: string): void;
+    onDispatchedRetry?(sessionId: string, item: AgentInputQueuedMessage): void;
+  } | null;
   persist: NonNullable<Deps['persistQueueSnapshot']>;
   flushed: NonNullable<Deps['awaitQueuePersistence']>;
   loadQueueSnapshot: Deps['loadQueueSnapshot'];
@@ -264,6 +275,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     supportsSameTurnSteer: id => deps.getMaker()?.getSession(id)?.capabilities?.sameTurnSteer?.supported ?? null,
     isAwaitingBackgroundTasks: id => getPendingSessionRuntimeMutation(id) === null
       && deps.getMaker()?.getSession(id)?.isAwaitingBackgroundTasks?.() === true,
+    hasPendingAgentSwitch: id => deps.hasPendingAgentSwitch?.(id) === true,
     getTurnGeneration: id => deps.getMaker()?.getSession(id)?.getTurnGeneration?.() ?? null,
     getTurnSessionIdentity: id => (deps.getMaker()?.getSession(id) as object | undefined) ?? null,
     closeSessionForRebuild: async id => { await executor.closeRuntime(id); },
@@ -284,7 +296,9 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     rewindPersistedUserMessageAfterClear: deps.rewindPersistedUserMessageAfterClear,
     createUserMessage: ctx.autoResume.createUserMessage,
     touchUserSend: deps.touchUserSend ?? (async () => {}) as unknown as Deps['touchUserSend'],
-    emitProjection: ctx.publish,
+    emitProjection: ctx.groupRecovery
+      ? projection => { ctx.publish(projection); ctx.groupRecovery!.afterProjection(projection.sessionId); }
+      : ctx.publish,
     persistQueueSnapshot: ctx.persist,
     awaitQueuePersistence: ctx.flushed,
     loadQueueSnapshot: ctx.loadQueueSnapshot,
@@ -316,12 +330,12 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     },
     onRetryUndispatchedUserTurn: (id, item) => executor.onUndispatchedUserTurn(id, item, 'cancelled'),
     onRecordedDispatchRejected: notifyRecordedTaskActionDispatchRejected,
-    onUndispatchedUserTurn: (id, item, disposition) => {
+    onUndispatchedUserTurn: (id, item, disposition, error) => {
       executor.onUndispatchedUserTurn(id, item, disposition);
       if (item.clientId.startsWith('plugin-task:')) {
         ctx.pluginTaskLifecycle?.()?.onDiscarded(id, item, disposition === 'failed' ? 'failed' : 'cancelled');
       }
-      if (disposition === 'failed') ctx.onGroupDispatchRejected?.(id, item);
+      if (disposition === 'failed') ctx.onGroupDispatchRejected?.(id, item, error);
       ctx.autoResume.autoResumeBookkeeping.rollbackReplacementPreview(id, item.clientId);
       const autoResume = item.autoResume === true;
       if (autoResume) ctx.autoResume.settleUndispatchedInterruptedAutoResume(id, item);
@@ -334,6 +348,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       if (item.createOpts.remoteHostId) return;
       const refreshed = await hydrateQueuedAgentReferences(item, {
         isSessionTurnRunning: target => deps.getMaker()?.getSession(target)?.isTurnRunning?.() ?? false,
+        messageLinkDevice: () => ({ own: [deps.getLocalDeviceId?.()] }),
       });
       Object.assign(item, refreshed);
       if (refreshed.agentReferences === undefined) delete item.agentReferences;
@@ -443,6 +458,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       ctx.autoResume.onRejectedUserTurn(id, item);
     },
     onUndispatchedInputFailure: (id, item, error, location) => {
+      if (location === 'queue-head' && item.toolsDisabled) ctx.onGroupDispatchRejected?.(id, item, error, true);
       if (item.origin?.kind === 'orca' && !item.orcaReportDelivery) {
         deps.getOrca?.()?.handleRejectedInput(id, item.clientId, error, location);
       }
@@ -452,6 +468,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       void settleTaskActionInput(item).catch(() => undefined);
       const attemptToken = ctx.autoResume.autoResumeAttemptToken(item);
       if (attemptToken !== null) ctx.autoResume.autoResumeBookkeeping.discardSuppressedError(id, attemptToken);
+      if (queueHeadAttemptToken === undefined) ctx.groupRecovery?.onDispatchedRetry?.(id, item);
       const runToken = item.autoResume ? attemptToken : queueHeadAttemptToken;
       if (item.origin?.kind === 'scheduler' && item.origin.runId && runToken != null) {
         ctx.autoResume.schedulerAutoResume.settleDispatched(id, item.origin.runId, runToken);
@@ -465,6 +482,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     workerInputs: ctx.workerInputs,
     onUiRetry: (id, clientId, source, attemptToken) => {
       const bookkeeping = ctx.autoResume.autoResumeBookkeeping;
+      if (source === 'auto') ctx.groupRecovery?.onAutoUiRetry?.(id, clientId);
       bookkeeping.claimSuppressedErrorForRetry(id, clientId, source);
       if (source === 'auto' && attemptToken !== undefined) bookkeeping.bindSuppressedErrorToClient(id, attemptToken, clientId);
       if (source === 'manual') {
@@ -512,21 +530,22 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
           : undefined,
       });
     },
-    onUsageLimitedTurnError: undefined,
+    onUsageLimitedTurnError: ctx.groupRecovery?.onUsageLimitedTurnError,
     onAutoResumeDispatchFailed: undefined,
     shouldHoldTurnForSleep: () => false,
-    onNetworkRecoverableError: undefined,
+    onNetworkRecoverableError: ctx.groupRecovery?.onNetworkRecoverableError,
     isScheduledQuotaInput: undefined,
     onScheduledStartupRejected: (id, item, message) => ctx.scheduleBridge().rejectStartup(id, item, message),
     scheduledModelFallbackAllowed: (id, item) => ctx.scheduleBridge().modelFallbackAllowed(id, item),
-    onSchedulerQueueHeadRetryClaim: undefined,
+    onSchedulerQueueHeadRetryClaim: ctx.groupRecovery?.onSchedulerQueueHeadRetryClaim,
     bindSchedulerRetryDispatch: (id, runId, attemptToken, _clientId, _autoResume, turn) =>
       ctx.autoResume.schedulerAutoResume.bindDispatch(id, runId, attemptToken, turn),
     onUserAction: (id) => {
       ctx.noteQuietArchiveUserAction(id);
       ctx.turnNotificationRegistry?.onUserAction(id);
+      ctx.groupRecovery?.onUserAction?.(id);
     },
-    providerGroupSwitchCandidate: undefined,
+    providerGroupSwitchCandidate: ctx.groupRecovery?.providerGroupSwitchCandidate,
     onUserMessageQueryable: id => deps.getOrca?.()?.noteUserMessageQueryable(id),
     describeQueueBehindDispatch: undefined,
     onQueueEmptied: undefined,

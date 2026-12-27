@@ -559,6 +559,31 @@ describe('native input lifecycle', () => {
       await host.release();
     }
   });
+  it('keeps the lock-screen diagnosis when the failed Windows helper exit stops the host', async () => {
+    const c = childProcess();
+    let host!: DesktopInputHost;
+    const failure = vi.fn(() => host.stop());
+    host = new DesktopInputHost(failure, {
+      platform: 'win32',
+      resolveBinary: async () => '/test/helper',
+      readLockState: async () => 'locked',
+      spawn: () => {
+        void Promise.resolve().then(() => {
+          c.child.stdout.emit('data', Buffer.from('error input_desktop 5\n'));
+          c.exit();
+        });
+        return c.typed;
+      },
+    });
+    try {
+      await expect(host.start('1')).rejects.toThrow('DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED');
+      expect(failure).not.toHaveBeenCalled();
+    } finally {
+      host.stop();
+      c.exit();
+      await host.release();
+    }
+  });
   it('keeps DESKTOP_INPUT_UNAVAILABLE when the Windows helper cannot open an unlocked desktop', async () => {
     const c = childProcess();
     const host = new DesktopInputHost(vi.fn(), {

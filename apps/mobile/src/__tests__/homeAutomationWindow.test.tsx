@@ -17,6 +17,8 @@ import { projectDropIndexFromY, resolveVirtualizedDropIndex } from '@/session/ho
 import { reorderPinnedItemByDropIndex } from '@/session/homeSections';
 import { buildHomeProjectChildOffsets, resolveHomeProjectChildAnchor, resolveHomeProjectChildWindow, shouldWindowHomeProjectChildren } from '@/session/homeProjectChildWindow';
 import type { HomeActiveSelection } from '@/session/HomeActiveSelectionContext';
+import { homeSessionRowMetrics } from '@/session/homeSessionRowMetrics';
+import { readingLayout } from '@/theme/readingLayout';
 import { i18n } from '@/i18n';
 import { SUPPORTED_LOCALES } from '@/i18n/locale';
 import { automationGroupPreview } from '@/session/automationGroupPreview';
@@ -243,6 +245,7 @@ function renderChildren(count: number, anchor: number, old = false, activeSelect
     useAnimatedRef: () => ({}), useSharedValue: (value: number) => ({ value }), useState: () => [anchor, () => {}],
     useMemo: (factory: () => unknown) => factory(), useStableNumberArray: (values: readonly number[]) => values,
     buildHomeProjectChildOffsets, estimateHomeSessionRowHeight: () => 60,
+    useHomeSessionRowMetrics: () => homeSessionRowMetrics(readingLayout(1)),
     useHomeRowDisplay: () => ({ taskInfoFields: ['time'], viewMode: 'list' }),
     shouldWindowHomeProjectChildren, resolveHomeProjectChildWindow,
     PROJECT_CHILD_WINDOW_THRESHOLD: 20, PROJECT_CHILD_WINDOW_OVERSCAN: 4, PROJECT_CHILD_WINDOW_SIZE: 15,
@@ -388,7 +391,8 @@ it.each([6, 8])('keeps outer list spacer height equal to the rendered rows for a
     `${estimateCode}\nreturn estimateHomeProjectChildHeight;`)(
     () => rowHeight, getRemoteSessionPreviewCollapse, 5, { isSessionRunning: () => false }, viewAllHeight,
   );
-  const height = estimateHeight({ automationGroup: group }, new Set([group.key]), false, false, sidebar.sessionId);
+  const height = estimateHeight({ automationGroup: group }, new Set([group.key]), false, false,
+    homeSessionRowMetrics(readingLayout(1)), sidebar.sessionId);
   const expectedHeight = rowHeight * (1 + elements.filter(node => node.type === 'row').length)
     + viewAllHeight * elements.filter(node => node.type === 'button').length;
   const offsets = buildHomeProjectChildOffsets([height, ...Array.from({ length: 30 }, () => rowHeight)]);
@@ -434,6 +438,7 @@ it('connects native layout and scroll measurements through the real tracker to r
     useAnimatedReaction: (p: typeof prepare, r: typeof react) => { prepare = p; react = r; },
     measure, runOnJS: (callback: unknown) => callback,
     buildHomeProjectChildOffsets, estimateHomeSessionRowHeight: () => 60,
+    useHomeSessionRowMetrics: () => homeSessionRowMetrics(readingLayout(1)),
     useHomeRowDisplay: () => ({ taskInfoFields: ['time'], viewMode: 'list' }),
     shouldWindowHomeProjectChildren, resolveHomeProjectChildWindow, resolveHomeProjectChildAnchor,
     PROJECT_CHILD_WINDOW_THRESHOLD: 20, PROJECT_CHILD_WINDOW_OVERSCAN: 4,

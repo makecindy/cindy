@@ -27,6 +27,19 @@ describe('markdownToTelegramHtml', () => {
     expect(html).toContain('<code>x&lt;y</code>');
   });
 
+  it('多反引号代码跨度保留其中的单反引号且不解析 Markdown', () => {
+    const { html } = markdownToTelegramHtml('例子：``a ` b **c**``');
+    expect(html).toBe('例子：<code>a ` b **c**</code>');
+  });
+
+  it('代码跨度只匹配长度相同的最大反引号段，未闭合段保留原文', () => {
+    expect(markdownToTelegramHtml('`a``b`').html).toBe('<code>a``b</code>');
+    expect(markdownToTelegramHtml('`abc `` def`').html).toBe('<code>abc `` def</code>');
+    expect(markdownToTelegramHtml('``').html).toBe('``');
+    expect(markdownToTelegramHtml('abc ``x').html).toBe('abc ``x');
+    expect(markdownToTelegramHtml('``one`').html).toBe('``one`');
+  });
+
   it('code fence → pre/code, 内部不解析行内标记', () => {
     const { html } = markdownToTelegramHtml('```ts\nconst a = "**not bold**";\n```');
     expect(html).toContain('<pre><code class="language-ts">');
@@ -34,9 +47,42 @@ describe('markdownToTelegramHtml', () => {
     expect(html).not.toContain('<b>');
   });
 
+  it('保留转义反引号并独立识别后续代码', () => {
+    const slash = '\\';
+    const marker = '`';
+    const actual = (source: string) => markdownToTelegramHtml(source).html;
+    expect(actual(slash + marker + 'example' + slash + marker + ' and `ok`'))
+      .toBe(slash + marker + 'example' + slash + marker + ' and <code>ok</code>');
+    expect(actual(slash + marker + 'first then `ok`')).toBe(slash + marker + 'first then <code>ok</code>');
+    expect(actual(slash.repeat(2) + '`ok`')).toBe(slash.repeat(2) + '<code>ok</code>');
+    expect(actual('``a' + slash + '`b``')).toBe('<code>a' + slash + marker + 'b</code>');
+  });
+
+  it('同一行三反引号代码保留正文', () => {
+    const { html } = markdownToTelegramHtml('```abc```');
+    expect(html).toBe('<code>abc</code>');
+    expect(stripTelegramHtmlTags(html)).toBe('abc');
+  });
+
+  it('同一行三反引号后换行时保留后文和后续围栏', () => {
+    expect(markdownToTelegramHtml('```abc```\ntext').html).toBe('<code>abc</code>\ntext');
+    expect(markdownToTelegramHtml('```abc```\n```js\nlet a = 2;\n```').html).toBe(
+      '<code>abc</code>\n<pre><code class="language-js">let a = 2;</code></pre>',
+    );
+  });
+
+  it('行内三反引号不吞掉后续普通格式', () => {
+    expect(markdownToTelegramHtml('example ```demo``` end\n**later**').html).toBe(
+      'example <code>demo</code> end\n<b>later</b>',
+    );
+  });
+
   it('未闭合 fence 不炸', () => {
     const { html } = markdownToTelegramHtml('```\nabc');
     expect(html).toContain('<pre><code>abc</code></pre>');
+    expect(markdownToTelegramHtml('```python').html).toBe(
+      '<pre><code class="language-python"></code></pre>',
+    );
   });
 
   it('http(s) 链接转 <a>, 其它 scheme 保留原文', () => {
@@ -109,6 +155,25 @@ describe('markdownToTelegramHtml', () => {
     for (const part of split) {
       expect(part.startsWith('| Name | Payload |\n| --- | --- |\n')).toBe(true);
     }
+  });
+
+  it('long fenced code, tables, and boundary newlines survive synthetic chunk rendering', () => {
+    const fenced = `\n\`\`\`ts\n${'const value = `x`;\n'.repeat(240)}\`\`\`\n`;
+    const fenceChunks = chunkTelegramSource(fenced);
+    expect(fenceChunks.length).toBeGreaterThan(1);
+    expect(
+      fenceChunks.every((chunk) =>
+        markdownToTelegramHtml(chunk).html.includes('<pre><code class="language-ts">'),
+      ),
+    ).toBe(true);
+
+    const table = '| Name | Value |\n| --- | ---: |\n| alpha | 42 |';
+    expect(markdownToTelegramHtml(table).html).toBe(
+      '<pre>Name  | Value\n------+------\nalpha |    42</pre>',
+    );
+
+    const boundaryText = `\n${'x'.repeat(3200)}\n`;
+    expect(chunkTelegramSource(boundaryText).join('')).toBe(boundaryText);
   });
 });
 

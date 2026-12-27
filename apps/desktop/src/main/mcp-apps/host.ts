@@ -482,8 +482,9 @@ export class McpAppsHost {
     resolveSdkRef?: (sdk: NonNullable<McpAppDocument['sdk']>) => string | undefined,
     acceptsViewPackage = false,
     acceptsFiles = false,
+    resolveHtmlRef?: (html: string) => string | undefined,
   ): Promise<McpAppDocument> {
-    return this.openSource(caller, sessionId, clientId, hostContext, openId, undefined, resolveSdkRef, acceptsViewPackage, acceptsFiles);
+    return this.openSource(caller, sessionId, clientId, hostContext, openId, undefined, resolveSdkRef, acceptsViewPackage, acceptsFiles, resolveHtmlRef);
   }
 
   async openResource(
@@ -508,6 +509,7 @@ export class McpAppsHost {
     resolveSdkRef?: (sdk: NonNullable<McpAppDocument['sdk']>) => string | undefined,
     acceptsViewPackage = false,
     acceptsFiles = false,
+    resolveHtmlRef?: (html: string) => string | undefined,
   ): Promise<McpAppDocument> {
     const owner = this.captureOwner();
     const key = mcpAppViewOpenKey(caller, sessionId, openId ?? randomUUID());
@@ -524,7 +526,7 @@ export class McpAppsHost {
     });
     try {
       return await Promise.race([
-        this.openView(owner, caller, sessionId, clientId, hostContext, pending.abort.signal, openId, resourceBinding, resolveSdkRef, acceptsViewPackage, acceptsFiles),
+        this.openView(owner, caller, sessionId, clientId, hostContext, pending.abort.signal, openId, resourceBinding, resolveSdkRef, acceptsViewPackage, acceptsFiles, resolveHtmlRef),
         cancelled,
       ]);
     } finally {
@@ -578,6 +580,7 @@ export class McpAppsHost {
     resolveSdkRef?: (sdk: NonNullable<McpAppDocument['sdk']>) => string | undefined,
     acceptsViewPackage = false,
     acceptsFiles = false,
+    resolveHtmlRef?: (html: string) => string | undefined,
   ): Promise<McpAppDocument> {
     const assertOpeningCurrent = () => {
       signal.throwIfAborted();
@@ -676,6 +679,8 @@ export class McpAppsHost {
           ? { readyWhen: resourceBinding.readyWhen } : {}),
         ...(remoteFiles ? { files: 1 as const } : {}),
       };
+      const htmlRef = remote && document.html ? resolveHtmlRef?.(document.html) : undefined;
+      if (htmlRef) { document.htmlRef = htmlRef; document.html = ''; }
       const sdkRef = remote && document.sdk ? resolveSdkRef?.(document.sdk) : undefined;
       if (sdkRef) { document.sdkRef = sdkRef; delete document.sdk; }
       if (remote && document.sdk && Buffer.byteLength(JSON.stringify(document)) > MCP_APPS_MAX_REMOTE_BYTES) {
