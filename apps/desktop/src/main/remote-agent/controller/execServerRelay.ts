@@ -15,6 +15,7 @@ import {
 
 import { readExistingTextSync } from '../executor/files';
 import type { ExecutorAction, ExecutorGateDecision } from '../executor/gate';
+import { discoveryActions, discoveryReply, discoveryRequest, isDiscoveryMethod, type DiscoveryRequest } from './execServerDiscovery';
 import { resolveExecutorShell } from '../executor/shell';
 import { ExecutorPathError, type ExecutorAgentProjection, type ExecutorWorkspace } from '../executor/workspace';
 import type { CatastrophicDeleteShell } from '@cindy/maker-core';
@@ -84,6 +85,7 @@ interface Connection {
   starting: Map<string, string>;
   overlays: Map<string, ManagedSkillOverlayRequest>;
   batchReassembly: Map<string, BatchMetadataReassembly>;
+  discoveries: Map<string, DiscoveryRequest>;
 }
 
 function fromFileUrl(value: unknown, base: string): string | null {
@@ -203,6 +205,9 @@ export function mapExecServerParams(value: unknown, workspace: ExecutorWorkspace
   });
   if (typeof result.command === 'string') result.command = workspace.mapCommand(result.command, resolveExecutorShell().dialect);
   if (result.sandbox !== undefined) result.sandbox = mapExecServerSandbox(result.sandbox, workspace);
+  if (method === 'capabilityRoots/discoverV1' && Array.isArray(result.roots)) {
+    result.roots = result.roots.map((root) => mapExecServerParams(root, workspace));
+  }
   return mapFileData ? mapExecServerFileData(result, workspace, method) : result;
 }
 
@@ -566,6 +571,7 @@ export class ExecServerRelay {
       reads: new Map(),
       readsByMethod: new Map(),
       lastReadStallLogAt: new Map(),
+      discoveries: new Map(),
     };
     this.connections.set(connId, connection);
     const now = this.deps.now ?? Date.now;
@@ -661,6 +667,15 @@ export class ExecServerRelay {
       if (message.method === 'process/start') {
         const processId = (message.params as { processId?: unknown } | undefined)?.processId;
         if (typeof processId === 'string') connection.starting.set(key, processId);
+      }
+      if (isDiscoveryMethod(message.method)) {
+        const discovery = connection.discoveries.has(key) ? null : discoveryRequest(message.method, message.params);
+        if (!discovery) {
+          this.rejectInvalidPath(connId, message.id, 'invalid discovery request');
+          return;
+        }
+        connection.discoveries.set(key, discovery);
+        actions = discoveryActions(discovery);
       }
     }
     const id = message.id;
@@ -894,6 +909,8 @@ export class ExecServerRelay {
       });
       error.message += '. Check sandbox support and the Codex version on the executing computer before retrying with the requested restrictions.';
     }
+    const discovery = reply && reply.method === undefined ? connection.discoveries.get(JSON.stringify(reply.id)) : undefined;
+    if (discovery) value = this.limitDiscovery(discovery, reply!);
     const projected = await mapExecServerResult(value, this.deps.workspace);
     const key = reply && reply.method === undefined && reply.id !== undefined ? JSON.stringify(reply.id) : undefined;
     let outbound = projected;
@@ -909,6 +926,14 @@ export class ExecServerRelay {
     return JSON.stringify(await applyManagedSkillOverlay(overlay, outbound as Record<string, unknown>));
   }
 
+  private limitDiscovery(discovery: DiscoveryRequest, reply: JsonRecord): JsonRecord {
+    const limited = discoveryReply(discovery, reply, (action) => this.deps.authorize(action));
+    if (limited.error !== undefined && reply.error === undefined) {
+      this.deps.log?.warn('remote agent: exec-server discovery reply not recognized', { method: discovery.method });
+    }
+    return limited;
+  }
+
   private dropConnection(connId: string, notifyRemote: boolean): void {
     const connection = this.connections.get(connId);
     if (!connection || connection.closed) return;
@@ -919,6 +944,7 @@ export class ExecServerRelay {
     connection.lastReadStallLogAt.clear();
     connection.overlays.clear();
     connection.batchReassembly.clear();
+    connection.discoveries.clear();
     connection.closed = true;
     connection.abort.abort();
     this.connections.delete(connId);

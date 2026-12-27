@@ -15,6 +15,10 @@
     "recovered": "Wiederhergestellt",
     "syncingHint": "Inhalte von deinem Computer werden aktualisiert."
   },
+  "slow": {
+    "title": "Langsame Verbindung, neuer Versuch läuft",
+    "hint": "Dein Netzwerk ist langsam. Nach dem Verbinden wird automatisch synchronisiert."
+  },
   "syncFailed": "Synchronisierung fehlgeschlagen",
   "resync": "Erneut synchronisieren",
   "resyncing": "Erneute Synchronisierung",
