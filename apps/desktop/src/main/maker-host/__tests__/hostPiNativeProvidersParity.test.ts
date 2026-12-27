@@ -604,6 +604,112 @@ describe('Host and desktop Pi native providers', () => {
     }
   });
 
+  it('preserves pinned interface reasoning metadata when switching to another real preset interface', async () => {
+    const previous = h.customs;
+    const base = getBaseOfficialCatalog();
+    const resolve = async (
+      providerId: string,
+      model: string,
+      sessionId: string,
+      resumeSessionId?: string,
+      purpose?: 'preview' | 'live-refresh',
+    ) => {
+      const ctx = { workingDir: workingDir(), sessionId, resumeSessionId, purpose, providerId, model };
+      const desktop = await resolvePiNativeProviders(ctx);
+      const hostResult = await host.resolvePiNativeProviders!(ctx);
+      const native = desktop.providers.find(p => p.id === providerId)!.models[0];
+      expect(hostResult?.providers.find(p => p.id === providerId)?.models[0]).toEqual(native);
+      return native;
+    };
+    const applyCfg = (cfg: Parameters<typeof setCustomProviderConfigs>[0][number]) => {
+      h.customs = [cfg];
+      setCustomProviderConfigs([cfg]);
+    };
+    const openRouterCfg = (interfaceId: string) => ({
+      id: 'openrouter-switch-pin', name: 'OpenRouter', auth: { method: 'none' as const },
+      runtimes: { pi: {
+        catalogPresetId: 'openrouter', wireProtocol: 'openai-chat' as const,
+        baseUrl: 'https://openrouter.ai/api/v1',
+        models: [{ id: 'z-ai/glm-5.4', name: 'GLM-5.4', interfaceId }],
+      } },
+    });
+    const tokenPlanCfg = (interfaceId: string) => ({
+      id: 'token-plan-switch-pin', name: 'Token Plan', auth: { method: 'none' as const },
+      runtimes: { pi: {
+        catalogPresetId: 'aliyun-bailian-token-plan-cn', wireProtocol: 'openai-chat' as const,
+        baseUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+        models: [{ id: 'glm-5.4', name: 'GLM-5.4', interfaceId }],
+      } },
+    });
+    try {
+      configureSessionModelInterfaceStorage(() => path.join(h.userDataDir, 'model-interface-snapshots'));
+      setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
+
+      applyCfg(openRouterCfg('openrouter-openai-completions'));
+      const orCreated = await resolve('openrouter-switch-pin', 'z-ai/glm-5.4', 'or-a-to-b');
+      expect(orCreated.api).toBe('openai-completions');
+      expect(orCreated.reasoning).toBe(true);
+      const orCreatedEfforts = piSupportedEfforts(orCreated);
+      expect(orCreatedEfforts).toEqual(['low', 'high', 'max']);
+
+      applyCfg(openRouterCfg('openrouter-anthropic-messages'));
+      const orFreshB = await resolve('openrouter-switch-pin', 'z-ai/glm-5.4', 'or-b-fresh');
+      expect(orFreshB.api).toBe('anthropic-messages');
+      expect(orFreshB.reasoning).toBe(false);
+      expect(piSupportedEfforts(orFreshB)).toEqual([]);
+
+      const orResumed = await resolve('openrouter-switch-pin', 'z-ai/glm-5.4', 'or-a-to-b', 'native-resume');
+      const orLive = await resolve('openrouter-switch-pin', 'z-ai/glm-5.4', 'or-a-to-b', 'native-resume', 'live-refresh');
+      for (const native of [orResumed, orLive]) {
+        expect(native.api).toBe('openai-completions');
+        expect(native.reasoning).toBe(true);
+        expect(piSupportedEfforts(native)).toEqual(orCreatedEfforts);
+      }
+
+      const orResumedReverse = await resolve('openrouter-switch-pin', 'z-ai/glm-5.4', 'or-b-to-a');
+      expect(orResumedReverse.api).toBe('anthropic-messages');
+      expect(orResumedReverse.reasoning).toBe(false);
+      expect(piSupportedEfforts(orResumedReverse)).toEqual([]);
+
+      applyCfg(openRouterCfg('openrouter-openai-completions'));
+      const orReverseAfterSwitch = await resolve('openrouter-switch-pin', 'z-ai/glm-5.4', 'or-b-to-a', 'native-resume');
+      expect(orReverseAfterSwitch.api).toBe('anthropic-messages');
+      expect(orReverseAfterSwitch.reasoning).toBe(false);
+      expect(piSupportedEfforts(orReverseAfterSwitch)).toEqual([]);
+
+      setLocalCatalogOverrides({ ...EMPTY_MODEL_CATALOG_OVERRIDES, patches: {
+        'openrouter-switch-pin:z-ai/glm-5.4': { perAgent: { pi: { reasoningOverride: 'low-medium-high' } } },
+      } });
+      const orReverseWithOverride = await resolve('openrouter-switch-pin', 'z-ai/glm-5.4', 'or-b-to-a', 'native-resume');
+      expect(orReverseWithOverride.api).toBe('anthropic-messages');
+      expect(orReverseWithOverride.reasoning).toBe(false);
+      expect(piSupportedEfforts(orReverseWithOverride)).toEqual([]);
+      setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
+
+      applyCfg(tokenPlanCfg('aliyun-bailian-token-plan-cn-openai-completions'));
+      const tpCreated = await resolve('token-plan-switch-pin', 'glm-5.4', 'tp-a-to-b');
+      const tpCreatedEfforts = piSupportedEfforts(tpCreated);
+      expect(tpCreated.api).toBe('openai-completions');
+      expect(tpCreated.reasoning).toBe(true);
+      expect(tpCreatedEfforts.length).toBeGreaterThan(0);
+
+      applyCfg(tokenPlanCfg('aliyun-bailian-token-plan-cn-anthropic-messages'));
+      const tpFreshB = await resolve('token-plan-switch-pin', 'glm-5.4', 'tp-b-fresh');
+      expect(tpFreshB.api).toBe('anthropic-messages');
+      expect(piSupportedEfforts(tpFreshB)).not.toEqual(tpCreatedEfforts);
+
+      const tpResumed = await resolve('token-plan-switch-pin', 'glm-5.4', 'tp-a-to-b', 'native-resume');
+      expect(tpResumed.api).toBe('openai-completions');
+      expect(tpResumed.reasoning).toBe(tpCreated.reasoning);
+      expect(piSupportedEfforts(tpResumed)).toEqual(tpCreatedEfforts);
+    } finally {
+      h.customs = previous;
+      setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
+      setCustomProviderConfigs([]);
+      setActiveCatalog(base);
+    }
+  });
+
   it('refuse SuperGrok without the proxy before probing, on both sides', async () => {
     h.proxyReady = false;
     const unprobed = path.join(root, 'pi-bin-unprobed', 'pi');

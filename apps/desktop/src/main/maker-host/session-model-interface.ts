@@ -65,12 +65,23 @@ function sameEfforts(a: readonly string[] | undefined, b: readonly string[] | un
   return a.every((item, index) => item === b[index]);
 }
 
+function sameInterface(pinned: ModelInterfaceSnapshot, current?: ModelInterfaceSnapshot): boolean {
+  return current !== undefined
+    && current.profileId === pinned.profileId
+    && current.api === pinned.api
+    && current.wireModelId === pinned.wireModelId
+    && current.route.baseUrl === pinned.route.baseUrl
+    && current.route.wireProtocol === pinned.route.wireProtocol
+    && current.route.requestPath === pinned.route.requestPath;
+}
+
 function syncReasoningDefaults(
   result: ModelInterfaceSnapshot,
   model: CatalogModel,
   registry?: ModelRegistry,
 ): void {
   if (!registry || registry.schemaVersion < 6) return;
+  if (!sameInterface(result, model.selectedInterface)) return;
   const profile = registry.interfaceProfiles?.find(p => p.id === result.profileId);
   const match = registry.models.flatMap(entry => entry.routes
     .filter(r => r.providerId === result.providerId && r.modelId === model.id))[0];
@@ -86,9 +97,6 @@ function syncReasoningDefaults(
       changed = true;
     }
   } else if (!model.reasoningOverride) {
-    const sameProfile = model.selectedInterface?.profileId === result.profileId;
-    const interfaceDefines = (key: 'efforts' | 'defaultEffort' | 'reasoningOffEffort' | 'reasoningRequired') =>
-      !sameProfile && (binding?.defaults?.[key] !== undefined || profile?.defaults?.[key] !== undefined);
     if (defaults.supportsReasoning === false && model.supportsReasoning !== false) {
       delete defaults.supportsReasoning;
       changed = true;
@@ -96,19 +104,19 @@ function syncReasoningDefaults(
       delete defaults.supportsReasoning;
       changed = true;
     }
-    if (defaults.efforts !== undefined && !interfaceDefines('efforts') && !sameEfforts(defaults.efforts, model.efforts)) {
+    if (defaults.efforts !== undefined && !sameEfforts(defaults.efforts, model.efforts)) {
       delete defaults.efforts;
       changed = true;
     }
-    if (defaults.defaultEffort !== undefined && !interfaceDefines('defaultEffort') && defaults.defaultEffort !== model.defaultEffort) {
+    if (defaults.defaultEffort !== undefined && defaults.defaultEffort !== model.defaultEffort) {
       delete defaults.defaultEffort;
       changed = true;
     }
-    if (defaults.reasoningOffEffort !== undefined && !interfaceDefines('reasoningOffEffort') && defaults.reasoningOffEffort !== model.reasoningOffEffort) {
+    if (defaults.reasoningOffEffort !== undefined && defaults.reasoningOffEffort !== model.reasoningOffEffort) {
       delete defaults.reasoningOffEffort;
       changed = true;
     }
-    if (defaults.reasoningRequired !== undefined && !interfaceDefines('reasoningRequired') && defaults.reasoningRequired !== model.reasoningRequired) {
+    if (defaults.reasoningRequired !== undefined && defaults.reasoningRequired !== model.reasoningRequired) {
       delete defaults.reasoningRequired;
       changed = true;
     }
