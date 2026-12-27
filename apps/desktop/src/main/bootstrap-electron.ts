@@ -563,7 +563,7 @@ import { isCindyPackageFilePath } from '../shared/cindyFile';
 import { posixDrivePathToWin32 } from '../shared/pathText';
 import { handleOpenFileInBrowser } from './openFileInBrowser';
 import { createWindowsFileUrlOpener } from './windowsFileUrlOpener';
-import { createDesktopReadyInitializer } from './desktopStartupLifecycle.js';
+import { createDesktopReadyInitializer, showStartupErrorBox } from './desktopStartupLifecycle.js';
 import { fetchReleaseNotes, fetchReleaseNotesIndex } from './releaseNotesService';
 import { resolveWorkspacePathCached, resolveWorkspacePathBatchCached } from './pathResolver';
 import { registerLocalDbIpc } from './localDb/ipc/registerAll';
@@ -12944,12 +12944,7 @@ export const bootstrapElectron = createDesktopReadyInitializer(
     reports: getPreviousRunReports(),
     warn: async () => {
       try {
-        await dialog.showMessageBox({
-          type: 'warning',
-          title: t('login.localBlocked'),
-          message: t('login.stalledInstance'),
-          buttons: [t('login.continue')],
-        });
+        await showStartupErrorBox(app, dialog, t('login.stalledInstance'));
       } catch {
         createLogger('startup-diagnostics').warn('could not show stalled instance warning');
       }
