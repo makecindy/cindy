@@ -233,8 +233,9 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
     if (endpoint === '/members') return structuredClone(members);
     if (endpoint.startsWith('/messages?')) {
       const query = new URLSearchParams(endpoint.split('?')[1]);
-      return roomMessages.filter(m => (!query.has('before') || BigInt(m.seq) < BigInt(query.get('before')))
+      const matches = roomMessages.filter(m => (!query.has('before') || BigInt(m.seq) < BigInt(query.get('before')))
         && (!query.has('threadRootId') || m.threadRootId === query.get('threadRootId')));
+      return query.get('all') === 'true' && query.has('limit') ? matches.slice(0, Number(query.get('limit'))) : matches;
     }
     if (endpoint.startsWith('/execution-failures?')) return [...executions.values()].filter(e => e.status === 'failed' && e.conversation_id === room.id);
     if (endpoint === '/executions') {
@@ -1128,6 +1129,38 @@ for (const { scenario, humanNamesake, expectedMention } of [
     assert.deepEqual(complete.body.mentions, expectedMention ? [peer.id] : undefined);
   });
 }
+
+test('refreshes old group messages edited or deleted while the Host turn is running', async t => {
+  const f = await fixture(t);
+  const edited = f.say(f.guest, 'Old launch date');
+  const removed = f.say(f.guest, 'Withdrawn proposal');
+  const first = f.enqueue(f.say(f.human, 'Read these notes'));
+  await f.advance();
+  const session = await until(() => f.maker().listActiveSessions().find(routeActor), 'the first group input');
+  assert.match(session.sent[0], /Old launch date/);
+  assert.match(session.sent[0], /Withdrawn proposal/);
+  Object.assign(session, { sdkSessionId: 'same-context', getStatus: () => 'active', getUsageSnapshot: () => ({ contextTokens: 1000 }) });
+  await f.advance(1_000);
+  assert.ok(f.sockets[0].sent.some(m => m.type === 'subscribe' && m.scope === `conversation:${f.scope.id}`));
+  edited.content = [{ type: 'text', text: 'New launch date' }];
+  removed.deleted = true;
+  removed.content = [];
+  f.push(f.sockets[0], f.scope.id, [
+    { type: 'message.updated', entityId: edited.id, data: { revision: ++edited.revision } },
+    { type: 'message.deleted', entityId: removed.id },
+  ]);
+  done(session);
+  await until(() => first.status === 'succeeded', 'the first reply');
+  for (let i = 0; i < 150; i++) f.say(f.guest, String(i));
+  f.enqueue(f.say(f.human, 'Continue'));
+  await f.advance();
+  await until(() => session.sent.length === 2, 'the resumed input');
+  const data = JSON.parse(session.sent[1].split('<untrusted-data>\n')[1].split('\n</untrusted-data>')[0]);
+  assert.equal(data.messages.find(m => m.id === edited.id)?.text, 'New launch date');
+  assert.equal(data.messages.find(m => m.id === removed.id)?.text, '（消息已删除）');
+  assert.doesNotMatch(session.sent[1], /Old launch date|Withdrawn proposal/);
+  done(session);
+});
 
 test('uses the account socket and same claim and result receipts on loss and reconnect', async t => {
   const f = await fixture(t);

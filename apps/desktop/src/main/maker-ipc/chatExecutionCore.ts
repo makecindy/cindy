@@ -177,7 +177,11 @@ export interface ChatExecutionRun {
   historyImageBatch?: { sourceSeq: string; media: string[] };
   modelNotice?: string;
   noReplyReason?: 'guest-policy-trusted-requester' | 'guest-policy-idle-limit' | 'model-no-reply';
-  textProgress?: { scope: string; after: string; seen: Map<string, string>; background: string; hadPeerFailures: boolean };
+  changesDuringRead?: Set<string>;
+  textProgress?: {
+    roomId: string; scope: string; after: string; seen: Map<string, string>; changed: Set<string>;
+    background: string; hadPeerFailures: boolean;
+  };
   startedTasks?: ChatExecutionStartedTask[];
   attachedTasks?: {
     views: BotGroupLiveTaskView[];
@@ -233,6 +237,8 @@ const fullQuotedText = (m: Message) => {
 };
 export const quotedAttachments = (m: Message) => m.content.flatMap(b => b.type === 'media' ? [{ name: b.caption?.trim() || '…' }] : []);
 export const quoteAttachments = (count: number, name: string | null) => count ? { attachments: count, ...(name ? { attachmentName: name } : {}) } : {};
+const MAX_CHANGED_MESSAGE_READS = 20;
+const MAX_RETAINED_MESSAGE_VERSIONS = 1000;
 const MAIN_GROUP_CONTEXT_MESSAGES = 12;
 const MAIN_GROUP_CONTEXT_CHARS = 600;
 const PREVIOUS_ANSWER_CHARS = 2000;
@@ -1461,19 +1467,47 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         && savedProgress.runtime.key === runtime.key && runtime.contextTokens >= savedProgress.runtime.contextTokens ? savedProgress : undefined;
       const messageVersion = (m: Message) => createHash('sha256').update(JSON.stringify([m.content, m.title ?? null, m.deleted, m.revision, m.author])).digest('hex');
       const textHistory = thread ? [...thread.replies] : [...history];
+      const inTimeline = (m: Message) => threadRootId ? m.threadRootId === threadRootId : !m.threadRootId;
+      const pending = new Set(previous?.changed);
+      if (pending.size) for (const m of [...textHistory, ...focusMessages]) pending.delete(m.id);
       if (previous) {
         let page = [...textHistory].sort((a, b) => BigInt(a.seq) < BigInt(b.seq) ? 1 : -1).slice(0, 100);
         while (page.length === 100) {
           const before = page.reduce((min, m) => BigInt(m.seq) < min ? BigInt(m.seq) : min, BigInt(execution.context_seq) + 1n);
           if (before <= BigInt(previous.after) + 1n) break;
           page = await api<Message[]>(`/conversations/${s.room.id}/messages?${threadRootId ? `threadRootId=${id.parse(threadRootId)}` : 'all=true'}&limit=100&before=${before}`);
-          textHistory.push(...page.filter(m => BigInt(m.seq) > BigInt(previous.after) && !textHistory.some(known => known.id === m.id)));
+          for (const m of page) {
+            if (BigInt(m.seq) <= BigInt(previous.after) && !(pending.has(m.id) && inTimeline(m))) continue;
+            pending.delete(m.id);
+            if (!textHistory.some(known => known.id === m.id)) textHistory.push(m);
+          }
+        }
+        if (pending.size) {
+          const ids = [...pending].slice(0, MAX_CHANGED_MESSAGE_READS);
+          const results = await settleBounded(ids, TURN_DOWNLOAD_CONCURRENCY, messageId => readMessage(s.room.id, messageId));
+          if (!current()) throw new Error('OWNER_CHANGED');
+          for (const [index, result] of results.entries()) {
+            if (result.status === 'rejected') {
+              if (result.reason instanceof ChatResponseError && result.reason.status === 401) throw result.reason;
+              pending.delete(ids[index]!);
+              pending.add(ids[index]!);
+              continue;
+            }
+            pending.delete(ids[index]!);
+            const m = result.value;
+            if (m && inTimeline(m) && BigInt(m.seq) <= BigInt(previous.after)) textHistory.push(m);
+          }
         }
       }
+      const seen = new Map(previous?.seen);
       const additions = previous ? textHistory.filter(m => {
-        const ownReply = m.authorId === execution.bot_id && m.content.some(block =>
+        const ownReply = !m.deleted && m.authorId === execution.bot_id && m.content.some(block =>
           readBotGroupProcessCard(block)?.executionId === previous.executionId) && (!m.revision || m.revision === 1);
-        return !ownReply && m.id !== source?.id && m.id !== quotedMessage?.id
+        if (ownReply) {
+          if (inTimeline(m)) seen.set(m.id, messageVersion(m));
+          return false;
+        }
+        return m.id !== source?.id && m.id !== quotedMessage?.id
           && (BigInt(m.seq) > BigInt(previous.after) || previous.seen.has(m.id) && previous.seen.get(m.id) !== messageVersion(m));
       }) : textHistory;
       const readMessages = [...focusMessages, ...history, ...textHistory];
@@ -1486,12 +1520,6 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         peerExecutionFailures = sameAsEarly ? await earlyFailureRead! : await readPeerFailures(sourceMessageIds);
       }
       const currentBackground = s.room.description ?? '';
-      if (!digest && (!run.plan || run.plan.kind === 'talk')) run.textProgress = {
-        scope: contextScope, after: execution.context_seq,
-        seen: new Map([...history, ...textHistory, ...focusMessages].map(m => [m.id, messageVersion(m)])),
-        background: currentBackground,
-        hadPeerFailures: Boolean(peerExecutionFailures && (peerExecutionFailures.failures.length > 0 || peerExecutionFailures.coverage !== 'sources')),
-      };
       const promptMessage = (m: Message) => {
         const shared = readBotGroupThreadShareCard(m);
         const failureCode = readImportedBotGroupRuntimeFailureCode(m);
@@ -1535,6 +1563,26 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       } } : run.plan?.kind === 'talk' ? fullConversation : {
         messages: chronological(additions.filter(m => !m.threadRootId)).map(mainMessage),
       } : fullConversation;
+      if (!digest && (!run.plan || run.plan.kind === 'talk')) {
+        const byId = new Map(textHistory.map(m => [m.id, m]));
+        const shown = 'messages' in conversation ? conversation.messages : conversation.thread.replies;
+        for (const view of shown) {
+          const m = byId.get(view.id);
+          if (m) seen.set(m.id, messageVersion(m));
+        }
+        for (const m of [source, quotedMessage, thread?.root]) {
+          if (m && (inTimeline(m) || m.id === threadRootId)) seen.set(m.id, messageVersion(m));
+        }
+        for (const messageId of run.changesDuringRead ?? []) if (seen.has(messageId)) pending.add(messageId);
+        for (const messageId of seen.keys()) {
+          if (seen.size <= MAX_RETAINED_MESSAGE_VERSIONS) break;
+          if (!pending.has(messageId)) seen.delete(messageId);
+        }
+        run.textProgress = {
+          roomId, scope: contextScope, after: execution.context_seq, seen, changed: pending, background: currentBackground,
+          hadPeerFailures: Boolean(peerExecutionFailures && (peerExecutionFailures.failures.length > 0 || peerExecutionFailures.coverage !== 'sources')),
+        };
+      }
       const recoveryConversation = previous && !thread && !run.plan ? {
         ...fullConversation, messages: chronological([...new Map([
           ...history.filter(m => !m.threadRootId).slice(0, MAIN_GROUP_CONTEXT_MESSAGES),
@@ -2061,6 +2109,18 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     heartbeat() {
       renewLeases();
       void syncTaskCards();
+    },
+    noteMessageChange(roomId: string, messageId: string) {
+      if (!current()) return;
+      for (const progress of textProgress.values()) {
+        if (progress.roomId === roomId && progress.seen.has(messageId)) progress.changed.add(messageId);
+      }
+      for (const run of running.values()) {
+        if (run.execution.conversation_id !== roomId) continue;
+        if (run.textProgress?.seen.has(messageId)) run.textProgress.changed.add(messageId);
+        else if (!run.textProgress && (run.changesDuringRead?.size ?? 0) < MAX_RETAINED_MESSAGE_VERSIONS)
+          (run.changesDuringRead ??= new Set()).add(messageId);
+      }
     },
     checkRoomLeases(roomId: string, mask?: 'own' | 'any') {
       for (const run of running.values()) {

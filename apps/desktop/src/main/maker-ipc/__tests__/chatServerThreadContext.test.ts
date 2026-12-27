@@ -1,6 +1,6 @@
 import * as groupChatContract from '@cindy/maker-shared/botGroupChat';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-const fixture = vi.hoisted(() => ({ download: vi.fn(), handle: vi.fn(), profiles: [] as unknown[], workspaces: new Map<string, unknown>() }));
+const fixture = vi.hoisted(() => ({ socket: undefined as import('node:events').EventEmitter | undefined, download: vi.fn(), handle: vi.fn(), profiles: [] as unknown[], workspaces: new Map<string, unknown>() }));
 vi.mock('../../authManager.js', () => ({ getAccessToken: () => 'isolated-test-token', refresh: vi.fn(async () => true) }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://chat.cindy.app' }));
 vi.mock('../chatServerMedia.js', () => ({ createChatMedia: () => ({ upload: vi.fn(async () => []), download: fixture.download }) }));
@@ -51,7 +51,7 @@ vi.mock('node:http', async () => {
 vi.mock('node:https', async () => ({ request: (await import('node:http')).request }));
 vi.mock('ws', async () => {
   const { EventEmitter } = await import('node:events');
-  return { default: class extends EventEmitter { static OPEN = 1; readyState = 0; send = vi.fn(); close() { this.emit('close'); } } };
+  return { default: class extends EventEmitter { static OPEN = 1; readyState = 0; send = vi.fn(); constructor() { super(); fixture.socket = this; } close() { this.emit('close'); } } };
 });
 import { withChatServer } from '../chatServer.js';
 import { settleUndispatchedBotGroupTurn } from '../botGroupRuntimeFailure.js';
@@ -168,6 +168,7 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     vi.setSystemTime(new Date('2026-10-13T00:00:00Z'));
     vi.stubEnv('XDT_ISOLATED', '1');
     ids = 100; seq = 0; messages = []; hidden = new Set(); queue = new Map(); executions = new Map(); completed = []; directPosts = 0; listExecutions = false; failNextRead = new Set();
+    fixture.socket = undefined;
     fixture.workspaces.clear();
     fixture.profiles = bots.map(bot => ({ id: bot.local, displayName: bot.name, avatar: null, status: 'active' }));
     fixture.handle.mockImplementation(handle);
@@ -437,6 +438,138 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     expect(next.message).not.toContain('第一答复');
     expect(next.persistedContent).toContain('第一问');
     expect(next.persistedContent).toContain('新增背景');
+  });
+
+  function notify(message: FakeMessage, room = roomId) {
+    fixture.socket!.emit('message', JSON.stringify({
+      type: 'changes', scope: `conversation:${room}`, cursor: String(++ids),
+      changes: [{ type: message.deleted ? 'message.deleted' : 'message.updated', entityId: message.id }],
+    }));
+  }
+
+  it.each([
+    [false, false], [true, false], [false, true], [true, true],
+  ] as const)('tracks deletion of its own retained answer exactly once (Thread=%s, off page=%s)', async (inThread, offPage) => {
+    deps.readLaneContext = () => ({ key: 'native-context', contextTokens: 1000 });
+    const location = inThread ? { threadRootId: post('话题').id } : {};
+    const ask = async () => {
+      trigger(post('@Nova 继续', { mentions: [bots[0].id], ...location }));
+      await vi.advanceTimersByTimeAsync(2000);
+      const data = payload(inputs('nova').at(-1)!.message);
+      return inThread ? data.thread.replies : data.messages;
+    };
+    await ask();
+    await settle('nova', '最初的答复');
+    const answer = messages.at(-1)!;
+    expect(answer.authorId).toBe(bots[0].id);
+    expect(await ask()).not.toContainEqual(expect.objectContaining({ id: answer.id }));
+    await settle('nova', '第二次答复');
+    if (offPage) for (let i = 0; i < 150; i++) post(String(i), location);
+    answer.deleted = true;
+    answer.content = [];
+    if (offPage) notify(answer);
+    const changes = await ask();
+    expect(changes.filter((m: { id: string }) => m.id === answer.id))
+      .toEqual([expect.objectContaining({ text: '（消息已删除）' })]);
+    expect(inputs('nova').at(-1)!.message).not.toContain('最初的答复');
+    await settle('nova', '收到');
+    notify(answer);
+    expect(await ask()).not.toContainEqual(expect.objectContaining({ id: answer.id }));
+  });
+
+  it.each([false, true])('refreshes only previously shown edits and deletions outside the latest page (Thread=%s)', async inThread => {
+    deps.readLaneContext = () => ({ key: 'native-context', contextTokens: 1000 });
+    const location = inThread ? { threadRootId: post('话题').id } : {};
+    const ask = async () => {
+      trigger(post('@Nova 继续', { mentions: [bots[0].id], ...location }));
+      await vi.advanceTimersByTimeAsync(2000);
+    };
+    const edited = post('周三上线', location);
+    const removed = post('已撤回的说明', location);
+    const unchanged = post('另一条', location);
+    const unrelated = post('无关话题', { threadRootId: uuid(90) });
+    await ask();
+    expect(inputs('nova')[0].message).toContain('周三上线');
+    await settle('nova', '收到');
+    edited.content = [{ type: 'text', text: '周五上线' }];
+    removed.deleted = true;
+    removed.content = [];
+    for (let i = 0; i < 150; i++) post(String(i), location);
+    notify(edited);
+    notify(edited);
+    notify(removed);
+    notify(unchanged, uuid(92));
+    notify(unrelated);
+    notify({ ...edited, id: uuid(93) });
+    await ask();
+    const next = inputs('nova')[1];
+    for (const prompt of [next.message, next.persistedContent!]) {
+      const data = payload(prompt);
+      const messages = inThread ? data.thread.replies : data.messages;
+      expect(messages).toContainEqual(expect.objectContaining({ id: edited.id, text: '周五上线' }));
+      expect(messages).toContainEqual(expect.objectContaining({ id: removed.id, text: '（消息已删除）' }));
+      expect(prompt).not.toMatch(/周三上线|已撤回的说明|无关话题/);
+    }
+    for (const id of [unchanged.id, unrelated.id, uuid(93)]) {
+      expect(fixture.handle.mock.calls.some(([path]) => path.endsWith('/messages/' + id))).toBe(false);
+    }
+  });
+
+  it('caps individual refreshes, carries over pending changes and drops them on access changes', async () => {
+    deps.readLaneContext = () => ({ key: 'native-context', contextTokens: 1000 });
+    const old = Array.from({ length: 22 }, (_, i) => post('original ' + i));
+    const turn = async (access_revision = 1) => {
+      trigger(post('@Nova 继续', { mentions: [bots[0].id] }), { access_revision });
+      await vi.advanceTimersByTimeAsync(2000);
+      await settle('nova', '收到');
+    };
+    await turn();
+    for (let i = 0; i < 150; i++) post(String(i));
+    await turn();
+    const reads = () => fixture.handle.mock.calls.filter(([path]) => old.some(m => path.endsWith('/messages/' + m.id)));
+    expect(reads()).toHaveLength(0);
+    for (const message of old) {
+      message.content = [{ type: 'text', text: 'changed ' + message.seq }];
+      notify(message);
+    }
+    await turn();
+    expect(reads()).toHaveLength(20);
+    await turn();
+    expect(reads()).toHaveLength(22);
+    const delivered = inputs('nova').slice(2).flatMap(input => payload(input.message).messages.map((m: FakeMessage) => m.id));
+    expect(delivered.sort()).toEqual(old.map(m => m.id).sort());
+    notify(old[0]);
+    await turn(2);
+    expect(reads()).toHaveLength(22);
+    expect(inputs('nova')[4].message).not.toContain('changed ');
+  });
+
+  it('retries a failed refresh without disclosing unavailable messages or polling for unseen events', async () => {
+    deps.readLaneContext = () => ({ key: 'native-context', contextTokens: 1000 });
+    const edited = post('before');
+    const unavailable = post('private');
+    const moved = post('different thread');
+    const offline = post('offline');
+    const turn = async () => {
+      trigger(post('@Nova 继续', { mentions: [bots[0].id] }));
+      await vi.advanceTimersByTimeAsync(2000);
+      await settle('nova', '收到');
+    };
+    await turn();
+    for (let i = 0; i < 150; i++) post(String(i));
+    await turn();
+    edited.content = [{ type: 'text', text: 'updated after retry' }];
+    offline.content = [{ type: 'text', text: 'missed while offline' }];
+    hidden.add(unavailable.id);
+    moved.threadRootId = uuid(99);
+    failNextRead.add(edited.id);
+    for (const message of [edited, unavailable, moved]) notify(message);
+    await turn();
+    expect(payload(inputs('nova')[2].message).messages).toEqual([]);
+    await turn();
+    expect(payload(inputs('nova')[3].message).messages).toEqual([expect.objectContaining({ id: edited.id, text: 'updated after retry' })]);
+    const reads = (m: FakeMessage) => fixture.handle.mock.calls.filter(([path]) => path.endsWith('/messages/' + m.id)).length;
+    expect([edited, unavailable, moved, offline].map(reads)).toEqual([2, 1, 1, 0]);
   });
 
   it.each([false, true])('explains additions from older pages and restores lost/failed context (Thread=%s)', async inThread => {
