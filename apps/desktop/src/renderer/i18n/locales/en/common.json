@@ -11155,6 +11155,8 @@
             "append": "Read this AI reply and add content alongside it when you click the plugin button.",
             "transform": "Read this AI reply and temporarily hide, reorder or replace its displayed content when you click the plugin button."
           },
+          "appendFixed": "Click above the composer to append fixed text without sending.",
+          "appendDynamic": "Click above the composer to append text provided by the plugin without sending.",
           "composerPet": "Show a pet above the chat input. It receives relative pointer movements in the chat area, typing activity, caret position and session status, without message text.",
           "viewScope": "Show a plugin page ({{scope}})",
           "view": "Show a {{scope}} page using “{{name}}”",

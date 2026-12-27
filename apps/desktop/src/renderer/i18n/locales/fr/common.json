@@ -11262,6 +11262,8 @@
             "append": "Lire cette réponse de l’IA et ajouter du contenu à côté du texte original lorsque vous cliquez sur le bouton du plugin.",
             "transform": "Lire cette réponse de l’IA et masquer, réorganiser ou remplacer temporairement le contenu affiché lorsque vous cliquez sur le bouton du plugin."
           },
+          "appendFixed": "Le bouton au-dessus du champ ajoute un texte fixe sans envoyer le message.",
+          "appendDynamic": "Le bouton au-dessus du champ ajoute le texte fourni par le plugin sans envoyer le message.",
           "composerPet": "Afficher un animal au-dessus de la zone de saisie. Il reçoit les mouvements relatifs du pointeur dans la discussion, l’activité de saisie, la position du curseur et l’état de la tâche, sans le texte des messages.",
           "viewScope": "Afficher une page du plugin ({{scope}})",
           "view": "Afficher une page {{scope}} avec « {{name}} »",

@@ -2,11 +2,11 @@ import { pluginSourceTooltip } from '@cindy/maker-shared/mcp-apps';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, lazy, Suspense, type ReactNode } from 'react';
 import type { Editor } from '@tiptap/core';
 import { useTranslation } from 'react-i18next';
-import { GHOST_COMPOSER_STATE_TOPIC, isHostUiPosition, isInlineComposerAction, isDynamicComposerContribution, type GhostComposerPet, type GhostHostUiContribution, type GhostHostUiPosition } from '@cindy/plugin-protocol';
+import { isDraftAppend, validDraftAppendText, GHOST_COMPOSER_STATE_TOPIC, isHostUiPosition, isInlineComposerAction, isDynamicComposerContribution, type GhostComposerPet, type GhostHostUiContribution, type GhostHostUiPosition } from '@cindy/plugin-protocol';
 import { allowsRemotePluginStatus, getApprovedGhostHostUi, ghostInstallApprovalToken, ghostTaskEventApproved, GHOST_PIPE_CALL_MAX_TOTAL_MS, type InstalledGhost } from '../../shared/ghost';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity';
 import { useInstalledGhosts, readInstalledGhostsSnapshot } from './useInstalledGhosts';
-import { usePluginUiControl, usePluginUiControlStates } from './pluginUiControls';
+import { invalidatePluginUiControl, readPluginUiControl, usePluginUiControl, usePluginUiControlStates } from './pluginUiControls';
 import { PLUGIN_UI_INTEREST_LIMIT, type PluginActionMessage, type PluginUiControlItem, type PluginUiControlState } from '../../shared/pluginUi';
 import { MESSAGE_ACTION_BUTTON_CLASS, MESSAGE_ACTION_ICON_CLASS } from '@/components/chat/chatChrome';
 import { useMessageAction } from './PluginMessageSurface';
@@ -26,7 +26,7 @@ import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
 import { SectionCollapse } from '@/features/cc-agent/sidebar/SectionCollapse';
 import { MAIN_VIEW_ICONS } from './mainViewIcons';
 import { isPluginUiElementVisible, subscribePluginUiRegions } from './pluginUiVisibility';
-import { registerPluginUiComposerAction, type ComposerActionOutcome } from './pluginUiContext';
+import { assertPluginUiDraftWritable, appendPluginUiText, registerPluginUiComposerAction, type ComposerActionOutcome } from './pluginUiContext';
 const PluginUiView = lazy(() => import('./PluginUiView').then(module => ({ default: module.PluginUiView })));
 const openPluginUiView = async (instanceId: string, viewId: string, sessionId: string | null, input?: Record<string, unknown>, workingDir?: string) =>
   (await import('@/features/right-sidebar/lib/openPluginUiView')).openPluginUiView(instanceId, viewId, sessionId, input, workingDir);
@@ -188,7 +188,7 @@ export function usePluginUiWindowCandidates() {
 export function usePluginUiComposerCandidates(allowInline = false) {
   const directory = useContext(DirectoryContext);
   const hasControls = (position: 'composer.header' | 'composer.toolbar') =>
-    directory.get(position)?.some(entry => allowInline || !entry.inlineComposerAction && !isDynamicComposerContribution(entry.contribution)) === true;
+    directory.get(position)?.some(entry => allowInline || !entry.inlineComposerAction && !isDraftAppend(entry.contribution) && !isDynamicComposerContribution(entry.contribution)) === true;
   const toolbarEntries = directory.get('composer.toolbar') ?? NO_ENTRIES;
   return { header: hasControls('composer.header'),
     toolbar: toolbarEntries.some(entry => !entry.inlineComposerAction),
@@ -631,6 +631,13 @@ function EntryControl({ entry, sessionId, clientId, active, appearance }: { entr
   const interest = useMemo(() => ({ instanceId: entry.instanceId, id: action.id, sessionId,
     ...(entry.deviceId ? { deviceId: entry.deviceId } : {}),
     ...(clientId ? { clientId } : {}) }), [entry.instanceId, action.id, sessionId, clientId, entry.deviceId]);
+  const composer = useContext(ComposerActionContext);
+  const generation = getDataOwnerGeneration();
+  const binding = useMemo(() => ({ active: false }), [composer, entry, generation, active]);
+  useLayoutEffect(() => {
+    binding.active = active;
+    return () => { binding.active = false; };
+  }, [binding, active]);
   const observedState = usePluginUiControl(interest, entry.ghost, active && !entry.item);
   const { prepare, state } = useMessageAction(entry, sessionId, clientId, active, entry.itemState ?? observedState);
   const visible = state?.visible ?? action.visible ?? !entry.inlineComposerAction;
@@ -670,6 +677,44 @@ function EntryControl({ entry, sessionId, clientId, active, appearance }: { entr
       {waiting ? <Spinner size={14} strokeWidth={2} className={MESSAGE_ACTION_ICON_CLASS} />
         : <ActionIcon size={14} strokeWidth={2} className={MESSAGE_ACTION_ICON_CLASS} />}
     </button></Tip>;
+  }
+  if (isDraftAppend(action)) {
+    if (!composer || !header || !sessionId || composer.sessionId !== sessionId || entry.deviceId) return null;
+    const snapshot = readPluginUiControl(interest);
+    const approval = entry.ghost.approval;
+    if (!snapshot || approval.state !== 'approved' || (entry.item
+      ? !snapshot.state.items?.includes(entry.item) : snapshot.state !== observedState)) return null;
+    const text = entry.item?.appendText ?? action.appendText;
+    const current = () => binding.active && !composer.disabled && generation === getDataOwnerGeneration() &&
+      !getStickySessionDeviceId(sessionId) && readPluginUiControl(interest) === snapshot &&
+      readPluginUiEntries('composer.header').some(candidate => candidate.ghost === entry.ghost &&
+        candidate.instanceId === entry.instanceId && candidate.contribution.id === action.id) &&
+      assertPluginUiDraftWritable(sessionId) === composer.editor && !composer.editor.view.composing;
+    const append = () => {
+      try {
+        if (!current() || !validDraftAppendText(text) || state?.disabled) throw new Error('MCP_APP_DRAFT_UNAVAILABLE');
+        const result = window.electronAPI.ghosts.checkDraftAppendSync?.({
+          op: 'check-draft-append-v1', sessionId, instanceId: entry.instanceId, contributionId: action.id,
+          approvalRevision: approval.revision, stateRevision: snapshot.revision || null,
+          ownerStamp: { dataOwnerId: generation.dataOwnerId, ownerGeneration: generation.generation },
+          ...(entry.item ? { itemId: entry.item.id } : {}),
+        });
+        if (!result || result.op !== 'check-draft-append-v1' || result.ok !== true ||
+            result.text !== text || Object.keys(result).length !== 3 || !current()) {
+          if (result?.op === 'check-draft-append-v1' && result.ok === false && result.reason === 'stale')
+            invalidatePluginUiControl(interest, snapshot);
+          throw new Error('MCP_APP_DRAFT_UNAVAILABLE');
+        }
+        appendPluginUiText(sessionId, composer.editor, text);
+      } catch { toast.error(t('pluginUi.actionFailed')); }
+    };
+    return <Tip text={controlTitle} contentClassName={HEADER_TOOLTIP_CLASS}>
+      <Button type="button" variant="secondary" tone={iconOnly ? 'quiet' : 'default'} compact size="xs"
+        className={iconOnly ? HEADER_ICON_BUTTON : HEADER_BUTTON} aria-label={title}
+        disabled={!active || composer.disabled || state?.disabled}
+        onMouseDown={event => { if (event.button === 0 && composer.editor.isFocused) event.preventDefault(); }}
+        onClick={append}>{label}</Button>
+    </Tip>;
   }
   if (entry.inlineComposerAction) {
     return <InlineComposerActionButton entry={entry} active={active} disabled={state?.disabled === true}
@@ -730,7 +775,7 @@ export function PluginUiSlot({ position, toolbarGroup, ...target }: Target & {
 function ComposerSlotControls(props: Parameters<typeof PluginUiSlotControls>[0]) {
   const composer = useContext(ComposerActionContext);
   const entries = composer && composer.sessionId === props.sessionId
-    ? props.entries : props.entries.filter(entry => !entry.inlineComposerAction && !isDynamicComposerContribution(entry.contribution));
+    ? props.entries : props.entries.filter(entry => !entry.inlineComposerAction && !isDraftAppend(entry.contribution) && !isDynamicComposerContribution(entry.contribution));
   return entries.length ? <PluginUiSlotControls {...props} entries={entries} /> : null;
 }
 

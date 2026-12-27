@@ -11156,6 +11156,8 @@
             "append": "Beim Klick auf die Plugin-Schaltfläche diese KI-Antwort lesen und ergänzen.",
             "transform": "Beim Klick auf die Plugin-Schaltfläche diese KI-Antwort lesen und ihre Anzeige vorübergehend ausblenden, umordnen oder ersetzen."
           },
+          "appendFixed": "Über dem Eingabefeld festen Text anhängen, ohne zu senden.",
+          "appendDynamic": "Über dem Eingabefeld Text vom Plugin anhängen, ohne zu senden.",
           "composerPet": "Ein Haustier über dem Eingabefeld anzeigen. Es erhält relative Mausbewegungen im Chat, Tippaktivität, Cursorposition und Aufgabenstatus, ohne Nachrichtentext.",
           "viewScope": "Plugin-Seite anzeigen ({{scope}})",
           "view": "{{scope}} Seite mit „{{name}}“ anzeigen",

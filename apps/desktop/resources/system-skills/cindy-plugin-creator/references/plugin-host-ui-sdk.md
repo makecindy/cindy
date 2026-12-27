@@ -126,6 +126,17 @@ await publish();
 
 `hasConsumers(id,target?)` 只读本地缓存。`updateContribution(id,build,target?)` 在无人消费时不执行 build、不发通信；
 连续更新合并为最后一份完整小状态，返回 `{ok:true,observed:boolean}`。
+对 `composerAction:"append-text"` 动态集合，集合需要已启动的插件逻辑发布内容，声明模板本身不会启动插件。若需随时响应消费通知，应审阅常驻运行的成本及授权。在消费通知中取当前任务的 `sessionId` 后发布完整列表。
+
+```js
+await cindy.ui.updateContribution('phrases', () => ({
+  visible: true, items: [{ id: 'short', title: '简短些', appendText: '简短些' }]
+}), { sessionId });
+await cindy.ui.updateContribution('phrases', () => ({ visible: true, items: [] }), { sessionId });
+```
+
+以上第二次调用清空列表。ID 必须唯一。静态正文和每项正文长度均为 1 至 4096 个 UTF-16 码元。列表最多 512 项，单批正文合计最多 65536 个码元，包含隐藏或禁用项。非法列表报 `MCP_APP_INVALID_CONTROL_STATE`，旧状态保持不变。
+
 字段为 `title/value/disabled/visible/items`，`items` 仅用于显式声明的动态按钮集合。
 已授权的消息操作可以向指定的 `{sessionId,clientId}` 发送 [`message` 展示状态](plugin-host-ui.md#手动读取和扩展单条回复)。它只影响目标回复的阅读界面。
 省略字段恢复声明默认值，不能改变工具、静态参数、页面或权限。

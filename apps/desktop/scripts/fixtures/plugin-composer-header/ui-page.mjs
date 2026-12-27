@@ -17,6 +17,7 @@ export default {
     hidden: { about: 'Hidden header and toolbar controls release their rows and flex gaps', data: { pluginHeader: true, pluginHidden: true, headerLong: true, headerInlineHidden: true } },
     default: { about: 'Native controls occupy the full-width lane above the input card', data: { pluginHeader: true } },
     feedback: { about: 'A plugin explicitly shows, updates and clears native progress or hint text without modifying the draft', data: { pluginHeader: true, headerFeedback: true, headerRuntime: true, headerRate: true } },
+    append: { about: 'Static and dynamic plain-text actions append in order', data: { pluginHeader: true, headerDynamic: true, headerAppend: true } },
     dynamic: { about: 'An empty action collection leaves no space; twelve explicit items support selection, reorder and removal', data: { pluginHeader: true, headerDynamic: true } },
     'new-task-unchanged': { about: 'New-task drafts receive no new collection, state subscription or reserved space', data: { pluginHeader: true, headerDynamic: true, headerNewTask: true } },
     'dynamic-narrow': { about: 'A twelve-item collection uses the same compact overflow in a narrow window', viewport: { width: 320, height: 480 }, data: { pluginHeader: true, headerDynamic: true } },
@@ -39,6 +40,18 @@ export default {
       assert.equal(await page.locator('[data-header-control], [data-plugin-composer-toolbar]').count(), 0);
       const empty = await root.boundingBox(), card = await root.locator(':scope > div').last().boundingBox();
       assert.ok(empty && card && empty.height === card.height, 'new-task drafts keep their original layout');
+      return;
+    }
+    if (ui.data.headerAppend) {
+      const fixed = header.getByRole('button', { name: 'Fixed' });
+      await fixed.waitFor();
+      await page.evaluate(() => window.electronAPI.maker.mcpApps(null, { op: 'fixture-feedback', visible: true,
+        items: [{ id: 'second', title: 'Dynamic', appendText: 'B' }] }));
+      await fixed.click();
+      await header.getByRole('button', { name: 'Dynamic' }).click();
+      await fixed.click();
+      assert.deepEqual((await root.locator('.tiptap p').allTextContents()).slice(-3), ['A', 'B', 'A']);
+      await ui.capture('append');
       return;
     }
     if (ui.data.headerDynamic) {
@@ -228,7 +241,7 @@ export default {
       await tooltip.waitFor({ state: 'visible', timeout: 2000 });
       assert.ok((await tooltip.innerText()).includes(fullTitle), 'hover reveals the complete truncated title');
       const tooltipBox = await tooltip.boundingBox();
-      const viewport = page.viewportSize();
+      const viewport = await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
       assert.ok(tooltipBox && tooltipBox.x >= 0 && tooltipBox.y >= 0 &&
         tooltipBox.x + tooltipBox.width <= viewport.width + 1 &&
         tooltipBox.y + tooltipBox.height <= viewport.height + 1, 'the full title stays inside the window');

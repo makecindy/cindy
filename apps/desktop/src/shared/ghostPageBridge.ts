@@ -1,6 +1,6 @@
 import type { PluginModelPickerOptions, PluginModelPickerResult } from './pluginModelPicker';
 import type { GhostContextUsageResult, GhostHostCapabilitiesResult, GhostPipeSessionStateRequest, GhostPipeSessionStateResult } from './ghost';
-import { PLUGIN_UI_STATE_BATCH_LIMIT, type PluginUiControlState, type PluginUiInterest, type PluginUiTarget } from './pluginUi';
+import { PLUGIN_UI_INTEREST_LIMIT, PLUGIN_UI_STATE_BATCH_LIMIT, type PluginUiControlState, type PluginUiInterest, type PluginUiTarget } from './pluginUi';
 type HostMessageListener = (payload: unknown) => void;
 export function createGhostPageBridge(ports: { ping: () => Promise<{ ok: true; id: string; nativeUiConsumers?: PluginUiInterest[] }>; send: (payload: unknown) => Promise<any>; supportsDownloadConfirm?: true }) {
   const listeners = new Set<HostMessageListener>();
@@ -37,22 +37,40 @@ export function createGhostPageBridge(ports: { ping: () => Promise<{ ok: true; i
     if (uiSending || !uiUpdates.size) return;
     const pending = uiUpdates; uiUpdates = new Map();
     const active: UiUpdate[] = [];
+    const lengths: number[] = [];
     const updates: Array<{ id: string; target?: PluginUiTarget; state: PluginUiControlState }> = [];
     for (const update of pending.values()) {
       if (!hasUiConsumers(update.id, update.target)) {
         update.resolve({ ok: true, observed: false });
         continue;
       }
-      try { updates.push({ id: update.id, ...(update.target ? { target: update.target } : {}), state: update.build() }); active.push(update); }
+      try {
+        const state = update.build();
+        if (state.items !== undefined && (!Array.isArray(state.items) || state.items.length > PLUGIN_UI_INTEREST_LIMIT))
+          throw new Error('MCP_APP_INVALID_CONTROL_STATE');
+        let length = 0;
+        for (const item of state.items ?? []) {
+          if (item.appendText === undefined) continue;
+          if (typeof item.appendText !== 'string' || !item.appendText.length || item.appendText.length > 4096 ||
+              (length += item.appendText.length) > 65536) throw new Error('MCP_APP_INVALID_CONTROL_STATE');
+        }
+        updates.push({ id: update.id, ...(update.target ? { target: update.target } : {}), state });
+        lengths.push(length);
+        active.push(update);
+      }
       catch (error) { update.reject(error); }
     }
     if (!active.length) return;
     uiSending = true;
     try {
-      for (let offset = 0; offset < updates.length; offset += PLUGIN_UI_STATE_BATCH_LIMIT) {
-        const batch = updates.slice(offset, offset + PLUGIN_UI_STATE_BATCH_LIMIT);
+      for (let offset = 0; offset < updates.length; ) {
+        let end = offset, size = 0;
+        while (end < updates.length && end - offset < PLUGIN_UI_STATE_BATCH_LIMIT && size + lengths[end] <= 65536)
+          size += lengths[end++];
+        const batch = updates.slice(offset, end);
         const result = await ports.send({ type: 'ui-state-update', updates: batch });
         batch.forEach((_, index) => active[offset + index].resolve({ ok: true, observed: result?.observed?.[index] === true }));
+        offset = end;
       }
     } catch (error) { active.forEach(update => update.reject(error)); }
     finally { uiSending = false; if (uiUpdates.size) scheduleUiUpdates(); }

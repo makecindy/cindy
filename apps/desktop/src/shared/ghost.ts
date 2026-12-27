@@ -24,7 +24,7 @@ import { isValidGhostNetworkHostPattern as isValidPluginNetworkHostPattern, ghos
 export { ghostNetworkTargetMatches } from '@cindy/plugin-protocol';
 import { isGhostNavIconPath, isSafeGhostRelativePath as isSafePluginUiPath, getPluginToolUi, validateWithStoredMcpApps, ghostMcpAppsValidationError, parseGhostMcpApps } from '@cindy/plugin-protocol';
 import { type GhostUiBrowserFeature, pluginHasToolUi, pluginToolVisible, pluginUiDomains, pluginUiPermissionsExpand } from '@cindy/plugin-protocol';
-import { composerPetApproval, getPluginHostUi, hostUiApprovalSubjects, HOST_UI_CAPABILITIES, isHostUiPosition, isMessageAction, messageActionApproval, type GhostHostUi } from '@cindy/plugin-protocol';
+import { draftAppendGrant, isDraftAppend, composerPetApproval, getPluginHostUi, hostUiApprovalSubjects, HOST_UI_CAPABILITIES, isHostUiPosition, isMessageAction, messageActionApproval, type GhostHostUi } from '@cindy/plugin-protocol';
 import { GHOST_COMPOSER_STATE_EVENT, GHOST_COMPOSER_STATE_TOPIC, type GhostComposerState, type GhostSubscribeTopic } from '@cindy/plugin-protocol';
 export { GHOST_SUBSCRIBE_TOPICS, type GhostSubscribeTopic } from '@cindy/plugin-protocol';
 import { PLUGIN_APPEARANCE_FIELDS } from '@cindy/plugin-protocol/appearance';
@@ -1114,6 +1114,7 @@ export interface InstalledGhost {
   deferredDownloadHosts?: string[];
   approvedRuntimeDefaultOn?: boolean;
   approvedComposerPet?: string;
+  approvedDraftAppends?: string[];
   approvedMessageActions?: string;
   approvedFileOpenerExtensions?: string[];
   checksCapabilityApproved?: true;
@@ -1319,7 +1320,8 @@ export function getApprovedGhostHostUi(ghost: InstalledGhost): GhostHostUi | und
   const messages = !!ghost.approvedMessageActions && messageActionApproval(host) === ghost.approvedMessageActions;
   const projected = { ...host,
     ...(composerPetApproval(host) !== ghost.approvedComposerPet ? { composerPet: undefined } : {}),
-    ...(host.contributions ? { contributions: host.contributions.filter(item => isHostUiPosition(item.position)).map(item =>
+    ...(host.contributions ? { contributions: host.contributions.filter(item => isHostUiPosition(item.position) &&
+      (!isDraftAppend(item) || ghost.approvedDraftAppends?.includes(draftAppendGrant(item)))).map(item =>
       item.messageAccess === undefined || messages && isMessageAction(item) ? item : { ...item, messageAccess: undefined }) } : {}),
     ...(host.capabilities ? { capabilities: host.capabilities.filter(capability => HOST_UI_CAPABILITIES.some(known => known === capability)) } : {}),
     ...(host.appearance ? { appearance: { ...host.appearance,
@@ -2126,7 +2128,9 @@ export function diffInstalledGhostPermissionItems(
       agent: installed.checksCapabilityApproved === true ? installed.manifest.agent
         : installed.manifest.agent ? { ...installed.manifest.agent, checks: undefined, checkSources: undefined } : undefined,
     };
-    const hostItems = ghostHostUiPermissionItems(installed.manifest).filter(item =>
+    const missing = new Set(getPluginHostUi(installed.manifest)?.contributions?.filter(c =>
+      isDraftAppend(c) && !installed.approvedDraftAppends?.includes(draftAppendGrant(c))).map(c => 'ui:host:contribution:' + c.id));
+    const hostItems = ghostHostUiPermissionItems(installed.manifest).filter(item => !missing.has(item.key)).filter(item =>
       item.key.startsWith('ui:host:messageAccess:') ? item.detailArgs?.access === installed.approvedMessageActions :
         item.key !== 'ui:host:composerPet' || item.detailArgs?.access === installed.approvedComposerPet);
     const previousItems = [...hostItems, ...ghostPermissionItems(previous)];

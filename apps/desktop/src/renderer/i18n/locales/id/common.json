@@ -11140,6 +11140,8 @@
             "append": "Membaca balasan AI ini dan menambahkan konten di samping teks asli saat Anda mengeklik tombol plugin.",
             "transform": "Membaca balasan AI ini dan menyembunyikan, menyusun ulang, atau mengganti tampilan teks untuk sementara saat Anda mengeklik tombol plugin."
           },
+          "appendFixed": "Tombol di atas kolom menambahkan teks tetap tanpa mengirim.",
+          "appendDynamic": "Tombol di atas kolom menambahkan teks dari plugin tanpa mengirim.",
           "composerPet": "Tampilkan hewan di atas kotak input. Hewan menerima gerakan relatif penunjuk dalam obrolan, aktivitas mengetik, posisi kursor, dan status tugas tanpa teks pesan.",
           "viewScope": "Tampilkan halaman Plugin ({{scope}})",
           "view": "Tampilkan halaman {{scope}} memakai sumber daya “{{name}}”",

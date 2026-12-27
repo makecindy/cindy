@@ -3,7 +3,7 @@ import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv
 import { validateGhostManifest } from '@cindy/plugin-protocol';
 import { expect, it } from 'vitest';
 
-const artifacts = new URL('../../../plugin-protocol/author/v3.15.0/', import.meta.url);
+const artifacts = new URL('../../../plugin-protocol/author/v3.16.0/', import.meta.url);
 const fixture = new URL('../../../../apps/desktop/resources/system-skills/cindy-plugin-creator/references/examples/forge-simulation/', import.meta.url);
 const readJson = (base: URL, name: string) => JSON.parse(readFileSync(new URL(name, base), 'utf8'));
 
@@ -60,7 +60,14 @@ it('validates the author example and structural invalid variants in both readers
         hitArea: [{ x: 0, y: 0 }, { x: 48, y: 0 }, { x: 24, y: 32 }] },
     } },
   });
+  const append = (extra: object) => ({ ...example, mcpApps: { host: { capabilities: ['draft'], contributions: [
+    { id: 'phrase', title: 'Phrase', position: 'composer.header', composerAction: 'append-text', ...extra },
+  ] } } });
   const samples = [
+    [true, append({ appendText: 'Hello' })],
+    [true, append({ dynamicItems: true })],
+    [false, append({ appendText: 'Hello', dynamicItems: true })],
+    [false, append({ appendText: '' })],
     [true, withPet(16)],
     [false, withPet(25)],
     [true, oauthScopeParam('scope')],

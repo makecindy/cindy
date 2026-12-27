@@ -1,4 +1,4 @@
-import { getPluginHostUi, getPluginToolUi, parseGhostUi, pluginHasToolUi, pluginToolVisible, pluginUiDomains, pluginUiPermissionsExpand } from '../toolUi.js';
+import { parseGhostMcpApps, getPluginHostUi, getPluginToolUi, parseGhostUi, pluginHasToolUi, pluginToolVisible, pluginUiDomains, pluginUiPermissionsExpand } from '../toolUi.js';
 import { hostUiApprovalSubjects, isHostUiPosition, isInlineComposerAction, isDynamicComposerContribution, type GhostHostUi, type GhostHostUiContribution } from '../hostUi.js';
 import {
   GHOST_HARNESS_GUEST_WORKSPACE_ARG,
@@ -3098,4 +3098,28 @@ it('accepts a bounded global composer pet and preserves other views in legacy ma
     expect(getPluginHostUi(invalid)?.composerPet).toBeUndefined();
     expect(getPluginHostUi(invalid)?.views?.[0].id).toBe('pet');
   }
+});
+
+describe('page-free draft append', () => {
+  const button = { id: 'plain', title: 'Plain', position: 'composer.header', composerAction: 'append-text' };
+  const parse = (item: object, capabilities = ['draft'], ui?: object) =>
+    parseGhostMcpApps({ host: { capabilities, contributions: [{ ...button, ...item }] }, ui }, [], [], () => false);
+  it('requires a bounded literal or an authorized dynamic template and preserves old details', () => {
+    const appendText = '😀'.repeat(2048);
+    expect(parse({ appendText })).toBeTruthy();
+    expect(parse({ dynamicItems: true }, ['draft'], { resources: [], tools: {} })).toBeTruthy();
+    expect(parse({ appendText }, [])).toBeNull();
+    for (const invalid of [{}, { appendText: '' }, { appendText: 3 }, { appendText: appendText + '!' },
+      { appendText, dynamicItems: true }, { appendText, position: 'composer.toolbar' }, { appendText, tool: 'test' },
+      { appendText, concurrency: 'queue' }, { appendText, remoteSessions: true }]) expect(parse(invalid)).toBeNull();
+    const literal = ' <br>中文\n"😀" ';
+    const host = getPluginHostUi({ mcpApps: parse({ appendText: literal }) });
+    expect(hostUiApprovalSubjects(host!)[0].detail).toEqual(JSON.stringify({ position: 'composer.header',
+      kind: 'button', composerAction: 'append-text', appendText: literal }));
+    for (const concurrency of ['queue', 'replace'] as const) {
+      expect(hostUiApprovalSubjects({ contributions: [{ ...button, id: concurrency, composerAction: 'inline',
+        view: 'phrase', concurrency, arguments: { phrase: '说人话' } }] })).toEqual([{ key: 'contribution:' + concurrency,
+        detail: '{"position":"composer.header","kind":"button","view":"phrase","arguments":{"phrase":"说人话"}}' }]);
+    }
+  });
 });

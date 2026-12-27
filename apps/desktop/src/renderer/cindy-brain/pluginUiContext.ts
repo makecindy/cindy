@@ -1,4 +1,4 @@
-import { flushDraft, getDraft, subscribeDraftContent } from '@/lib/composerDraftStore';
+import { plainTextToTiptapDoc, flushDraft, getDraft, subscribeDraftContent } from '@/lib/composerDraftStore';
 import type { Editor, JSONContent } from '@tiptap/core';
 import { closeHistory } from '@tiptap/pm/history';
 import { Selection, type Transaction } from '@tiptap/pm/state';
@@ -131,6 +131,11 @@ export function editPluginUiDraft(editor: Editor, content: JSONContent, mode: Pl
   else tr.replaceWith(0, doc.content.size, incoming);
   if (!editor.isFocused && mode !== 'replace-selection') tr.setSelection(Selection.atEnd(tr.doc));
   dispatchComposerEdit(editor, tr, true);
+}
+
+export function appendPluginUiText(sessionId: string, editor: Editor, text: string) {
+  if (assertPluginUiDraftWritable(sessionId) !== editor || editor.view.composing) throw new Error('MCP_APP_DRAFT_UNAVAILABLE');
+  editPluginUiDraft(editor, plainTextToTiptapDoc(text), 'append');
 }
 
 export function assertPluginUiDraftWritable(sessionId: string): Editor | undefined {

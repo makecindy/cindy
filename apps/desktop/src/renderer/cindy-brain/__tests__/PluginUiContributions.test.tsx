@@ -10,12 +10,14 @@ import Document from '@tiptap/extension-document';
 import Paragraph from '@tiptap/extension-paragraph';
 import Text from '@tiptap/extension-text';
 import { getApprovedGhostHostUi, type InstalledGhost } from '../../../shared/ghost';
+import { checkDraftAppend } from '../../../main/mcp-apps/draftAppend';
 import { NativePluginUiState } from '../../../main/mcp-apps/nativeState';
 import { parsePluginUiUpdates } from '../../../main/mcp-apps/pluginUiInterests';
 import { createGhostPageBridge } from '../../../shared/ghostPageBridge';
 import type { PluginUiStateChange } from '../../../shared/pluginUi';
-import { getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
-import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { createComposerDraftSaveScheduler } from '@/lib/composerDraftSaveScheduler';
+import { getDraft, plainTextToTiptapDoc, registerDraftFlush, saveDraft } from '@/lib/composerDraftStore';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { registerPluginUiDraftEditor, pluginUiDraftSnapshot, subscribePluginUiDraft, startPluginUiComposerAction, finishPluginUiComposerAction } from '../pluginUiContext';
 import { PluginUiHost } from '../PluginUiHost';
 const installed = vi.hoisted(() => ({ ghosts: [] as InstalledGhost[] }));
@@ -54,13 +56,21 @@ beforeEach(() => {
   page.bindings.length = 0;
   page.inputs.length = 0;
   installed.ghosts = [];
-  const authority = {};
+  const authority = {
+    get ghost() { return installed.ghosts[0]; },
+    readCurrentHost: () => getApprovedGhostHostUi(installed.ghosts[0]),
+  };
   host = new NativePluginUiState({ owner: () => 'owner', authority: () => authority, demand: () => {},
+    staticDraftAppend: interest => !!installed.ghosts[0] && authority.readCurrentHost()?.contributions?.some(c =>
+      c.id === interest.id && c.composerAction === 'append-text' && !c.dynamicItems) === true,
     messageHost: () => getApprovedGhostHostUi(installed.ghosts[0]),
     send: (_caller, epoch, updates) => receive?.({ epoch, updates }) });
   invoke = vi.fn(async (_session: unknown, input: { op: string; epoch: string; entries: [] }) =>
     input.op === 'native-interest' ? { updates: host.subscribe('renderer:1', input.epoch, input.entries) } : {});
-  window.electronAPI = { maker: { mcpApps: invoke, onPluginUiState: (listener: NonNullable<typeof receive>) => {
+  window.electronAPI = { ghosts: { checkDraftAppendSync: (input: unknown) => {
+    const { dataOwnerId, generation } = getDataOwnerGeneration();
+    return checkDraftAppend([input], 'renderer:1', { dataOwnerId, ownerGeneration: generation }, () => authority, host);
+  } }, maker: { mcpApps: invoke, onPluginUiState: (listener: NonNullable<typeof receive>) => {
     receive = listener; return () => { receive = undefined; };
   }, onPluginUiAction: (listener: typeof receiveAction) => {
     receiveAction = listener; return () => {};
@@ -171,6 +181,164 @@ it('renders an icon only on assistant replies and reads the chosen reply only on
       message: { version: actions()[0].version, items: [] } }), target);
   });
   expect(edited[2].snapshot().size).toBe(1);
+});
+
+it('appends only approved static and live dynamic text without opening a page', async () => {
+  const sessionId = 'phrase-task';
+  const editor = new Editor({ extensions: [Document, Paragraph, Text], content: '<p>X</p>' });
+  let locked = false;
+  const release = registerPluginUiDraftEditor(sessionId, editor, () => locked);
+  const base = { position: 'composer.header', composerAction: 'append-text' };
+  installed.ghosts = [{ enabled: true, dir: '/fixture', approval: { state: 'approved', revision: 'one' },
+    approvedDraftAppends: ['["plain","<b>A</b>"]', '["phrases",true]'],
+    manifest: { schemaVersion: 3, id: 'append', name: 'Append', kind: 'chip', entry: 'main.js', version: '1',
+      mcpApps: { host: { capabilities: ['draft'], contributions: [
+        { ...base, id: 'plain', title: 'Plain', appendText: '<b>A</b>' },
+        { ...base, id: 'bad', title: 'Unapproved', appendText: 'X' },
+        { ...base, id: 'phrases', title: 'Collection', dynamicItems: true },
+      ] } } } }];
+  const view = render(<PluginUiProvider><PluginUiComposerActionScope sessionId={sessionId} editor={editor} disabled={false}>
+    <PluginUiSlot position="composer.header" sessionId={sessionId} />
+  </PluginUiComposerActionScope></PluginUiProvider>);
+  try {
+    await waitFor(() => expect(host.consumers('append')).toHaveLength(2));
+    expect(screen.queryByText('Unapproved')).toBeNull();
+    await act(async () => { host.publish('append', 'phrases', { sessionId }, () => ({
+      visible: true, items: [{ id: 'item', title: 'Dynamic', appendText: 'B' }] })); });
+    const plain = screen.getByRole('button', { name: 'Plain' });
+    fireEvent.click(plain);
+    fireEvent.click(screen.getByRole('button', { name: 'Dynamic' }));
+    fireEvent.click(plain);
+    locked = true;
+    fireEvent.click(plain);
+    expect(editor.getText({ blockSeparator: '|' })).toBe('X|<b>A</b>|B|<b>A</b>');
+    expect(page.mounted).not.toHaveBeenCalled();
+    expect(invoke.mock.calls.some(([, input]) => ['plugin-action', 'open-resource'].includes(input.op))).toBe(false);
+  } finally { view.unmount(); release(); editor.destroy(); }
+});
+
+it('rejects a late inline replacement after a synchronous phrase click while its draft save is pending', async () => {
+  setDataOwnerGeneration('owner', 1);
+  const sessionId = 'mixed-draft';
+  const editor = new Editor({ extensions: [Document, Paragraph, Text], content: '<p>Original</p>' });
+  const attachment = { id: 'keep', name: 'keep.txt', path: '/fixture/keep.txt', ext: '.txt',
+    size: 5, category: 'text' as const, mimeType: 'text/plain' };
+  const save = () => saveDraft(sessionId, { text: editor.getJSON(), attachments: [attachment] }, { silent: true });
+  save();
+  const scheduler = createComposerDraftSaveScheduler();
+  const stopFlush = registerDraftFlush(sessionId, () => scheduler.flush());
+  editor.on('update', () => scheduler.schedule(save));
+  const release = registerPluginUiDraftEditor(sessionId, editor, () => false);
+  const stop = subscribePluginUiDraft(sessionId, () => {});
+  installed.ghosts = [{ enabled: true, dir: '/fixture', approval: { state: 'approved', revision: 'one' },
+    approvedDraftAppends: ['["plain","A"]'],
+    manifest: { schemaVersion: 3, id: 'mixed', name: 'Mixed', kind: 'chip', entry: 'main.js', version: '1',
+      mcpApps: { ui: { resources: [{ uri: 'ui://view', file: 'view.html' }], tools: {} },
+        host: { capabilities: ['draft'], views: [{ id: 'view', title: 'View', resourceUri: 'ui://view', scope: 'task' }],
+          contributions: [
+            { id: 'plain', title: 'Append', position: 'composer.header', composerAction: 'append-text', appendText: 'A' },
+            { id: 'replace', title: 'Rewrite', position: 'composer.header', composerAction: 'inline', view: 'view', visible: true },
+          ] } } } }];
+  const view = render(<PluginUiProvider host={<PluginUiHost />}>
+    <PluginUiComposerActionScope sessionId={sessionId} editor={editor} disabled={false}>
+      <PluginUiSlot position="composer.header" sessionId={sessionId} /><PluginUiComposerActionStatus />
+    </PluginUiComposerActionScope>
+  </PluginUiProvider>);
+  try {
+    fireEvent.click(screen.getByRole('button', { name: 'Rewrite' }));
+    await waitFor(() => expect(page.bindings).toHaveLength(1));
+    const talk = (kind: string, fields = {}) => act(async () => receiveAction({ kind, sessionId, requestId: kind,
+      ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 },
+      composerAction: { ...page.bindings[0], openId: 'view', instanceId: 'mixed' }, ...fields }));
+    await talk('composer-action-start');
+    const { revision } = pluginUiDraftSnapshot(sessionId);
+    fireEvent.click(screen.getByRole('button', { name: 'Append' }));
+    await talk('draft', { mode: 'replace', revision, text: 'Late' });
+    expect(invoke).toHaveBeenCalledWith(null, expect.objectContaining({ error: 'MCP_APP_DRAFT_CHANGED', requestId: 'draft' }));
+    expect(editor.getText({ blockSeparator: '|' })).toBe('Original|A');
+    expect(getDraft(sessionId)?.attachments).toEqual([attachment]);
+    expect(page.bindings).toHaveLength(1);
+  } finally { view.unmount(); stop(); stopFlush(); release(); editor.destroy(); }
+});
+
+it('blocks detached, disabled, replaced and unapproved phrase actions before dispatch', async () => {
+  const editor = new Editor({ extensions: [Document, Paragraph, Text] });
+  const other = new Editor({ extensions: [Document, Paragraph, Text] });
+  const unregister = registerPluginUiDraftEditor('left', editor, () => false);
+  const release = registerPluginUiDraftEditor('right', other, () => false);
+  const ghost: InstalledGhost = { enabled: true, dir: '/fixture', approval: { state: 'approved', revision: 'one' },
+    approvedDraftAppends: ['["plain","A"]', '["phrases",true]'],
+    manifest: { schemaVersion: 3, id: 'isolate', name: 'Isolate', kind: 'chip', entry: 'main.js', version: '1',
+      mcpApps: { host: { capabilities: ['draft'], contributions: [
+        { id: 'plain', title: 'Fixed', position: 'composer.header', composerAction: 'append-text', appendText: 'A' },
+        { id: 'phrases', title: 'Collection', position: 'composer.header', composerAction: 'append-text', dynamicItems: true },
+      ] } } } };
+  installed.ghosts = [ghost];
+  const scene = (sessionId: string | null, target: string, activeEditor = editor) => <PluginUiProvider>
+    <PluginUiComposerActionScope sessionId={sessionId} editor={activeEditor} disabled={false}>
+      <PluginUiSlot position="composer.header" sessionId={target} />
+    </PluginUiComposerActionScope>
+  </PluginUiProvider>;
+  const view = render(scene(null, 'temporary'));
+  try {
+    for (const target of ['new', 'remote', 'guest', 'temporary']) {
+      view.rerender(scene(null, target));
+      expect(screen.queryByRole('button')).toBeNull();
+      expect(host.consumers('isolate')).toBeUndefined();
+    }
+    view.rerender(scene('left', 'left'));
+    await waitFor(() => expect(host.consumers('isolate')).toHaveLength(2));
+    const item = { id: 'one', title: 'First', appendText: 'B' };
+    const publish = (items: { id: string; title: string; appendText: string; visible?: boolean; disabled?: boolean }[]) =>
+      act(async () => { host.publish('isolate', 'phrases', { sessionId: 'left' }, () => ({ visible: true, items })); });
+    await publish([item]);
+    const first = screen.getByRole('button', { name: 'First' });
+    await act(async () => {
+      host.publish('isolate', 'phrases', { sessionId: 'left' }, () => ({ visible: true, items: [{ ...item, appendText: 'changed' }] }));
+      fireEvent.click(first);
+    });
+    expect(editor.isEmpty).toBe(true);
+    await publish([{ ...item, disabled: true }]);
+    fireEvent.click(first);
+    await publish([{ ...item, visible: false }]);
+    expect(screen.queryByRole('button', { name: 'First' })).toBeNull();
+    fireEvent.click(first);
+    await publish([]);
+    expect(screen.queryByRole('button', { name: 'First' })).toBeNull();
+    const fixed = screen.getByRole('button', { name: 'Fixed' });
+    const check = window.electronAPI.ghosts.checkDraftAppendSync;
+    for (const response of [undefined, { ghosts: [] }, { op: 'check-draft-append-v1', ok: true, text: 'mismatch' }]) {
+      Object.assign(window.electronAPI.ghosts, { checkDraftAppendSync: response && (() => response) });
+      fireEvent.click(fixed);
+      expect(editor.isEmpty).toBe(true);
+    }
+    Object.assign(window.electronAPI.ghosts, { checkDraftAppendSync: check });
+    for (const next of [[], [{ ...ghost, enabled: false }], [{ ...ghost, approvedDraftAppends: [] }]]) {
+      installed.ghosts = next;
+      fireEvent.click(fixed);
+      expect(editor.isEmpty).toBe(true);
+    }
+    installed.ghosts = [ghost];
+    editor.setEditable(false);
+    fireEvent.click(fixed);
+    editor.setEditable(true);
+    expect(editor.isEmpty).toBe(true);
+    await publish([item]);
+    const old = screen.getByRole('button', { name: 'First' });
+    view.rerender(scene('right', 'right', other));
+    fireEvent.click(old);
+    expect(other.isEmpty).toBe(true);
+    expect(editor.isEmpty).toBe(true);
+    expect(screen.queryByRole('button', { name: 'First' })).toBeNull();
+    view.rerender(scene('left', 'left', other));
+    expect(screen.queryByRole('button', { name: 'Fixed' })).toBeNull();
+    fireEvent.click(await screen.findByRole('button', { name: 'Fixed' }));
+    expect(other.isEmpty).toBe(true);
+    unregister();
+    view.rerender(scene('left', 'left'));
+    fireEvent.click(screen.getByRole('button', { name: 'Fixed' }));
+    expect(editor.isEmpty).toBe(true);
+  } finally { view.unmount(); unregister(); release(); editor.destroy(); other.destroy(); }
 });
 
 it('reveals only configured header slots and rejects stale actions across clearing, switching and reopening', async () => {

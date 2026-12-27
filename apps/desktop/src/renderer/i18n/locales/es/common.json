@@ -11262,6 +11262,8 @@
             "append": "Leer esta respuesta de la IA y añadir contenido junto al original al pulsar el botón del complemento.",
             "transform": "Leer esta respuesta de la IA y ocultar, reordenar o sustituir temporalmente el contenido mostrado al pulsar el botón del complemento."
           },
+          "appendFixed": "Añadir texto fijo desde el botón superior sin enviar.",
+          "appendDynamic": "Añadir texto del complemento desde el botón superior sin enviar.",
           "composerPet": "Mostrar una mascota sobre el cuadro de texto. Recibe los movimientos relativos del puntero en el chat, la actividad de escritura, la posición del cursor y el estado de la tarea, sin el texto del mensaje.",
           "viewScope": "Mostrar una página del complemento ({{scope}})",
           "view": "Mostrar una página {{scope}} con «{{name}}»",

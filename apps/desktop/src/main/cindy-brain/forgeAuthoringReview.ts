@@ -1,4 +1,4 @@
-import { getPluginHostUi, isDynamicComposerContribution, isInlineComposerAction } from '@cindy/plugin-protocol';
+import { isDraftAppend, getPluginHostUi, isDynamicComposerContribution, isInlineComposerAction } from '@cindy/plugin-protocol';
 import type { CindyForgeAuthoringReview } from 'cindy-tools';
 import type { GhostManifest } from '../../shared/ghost.js';
 
@@ -23,7 +23,7 @@ export function describeForgeAuthoring(manifest: GhostManifest, generatedIconEmb
     const dynamic = isDynamicComposerContribution(button);
     const header = button.position === 'composer.header';
     if (!header && !inline && button.icon) toolbarIconIgnored = true;
-    const opens = inline ? 'inline' : button.tool ? 'tool' : button.presentation === 'popover' ? 'popover' : 'sidebar';
+    const opens = isDraftAppend(button) ? 'append-text' : inline ? 'inline' : button.tool ? 'tool' : button.presentation === 'popover' ? 'popover' : 'sidebar';
     composerButtons.push({
       id: button.id,
       placement: header ? 'above-composer' : inline ? 'toolbar-start' : 'toolbar-middle',

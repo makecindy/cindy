@@ -49,6 +49,7 @@ export function createPluginInstallProgress(
         reported.uiCapabilityApproval = prompt.uiCapabilityApproval;
       }
       if (prompt.composerPetApproval !== undefined) reported.composerPetApproval = prompt.composerPetApproval;
+      if (prompt.draftAppendApproval !== undefined) reported.draftAppendApproval = prompt.draftAppendApproval;
       if (prompt.messageActionApproval !== undefined) reported.messageActionApproval = prompt.messageActionApproval;
       if (prompt.requestOutcome) {
         const inner = prompt.requestOutcome;

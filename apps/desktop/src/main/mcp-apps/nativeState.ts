@@ -1,4 +1,4 @@
-import type { GhostHostUi } from '@cindy/plugin-protocol';
+import { isDraftAppend, validDraftAppendText, type GhostHostUi } from '@cindy/plugin-protocol';
 import { projectMessageDisplay } from './messageAction.js';
 import { PLUGIN_UI_INTEREST_LIMIT, pluginUiInterestKey, type PluginUiInterest, type PluginUiTarget, type PluginUiControlState, type PluginUiStateChange } from '../../shared/pluginUi.js';
 
@@ -21,6 +21,7 @@ export class NativePluginUiState {
     owner(): string;
     remoteAvailable?(deviceId: string): boolean;
     authority(interest: PluginUiInterest): object | undefined;
+    staticDraftAppend?(entry: PluginUiInterest): boolean;
     messageHost?(instance: string): GhostHostUi | undefined;
     send(caller: string, epoch: string, updates: PluginUiStateChange[]): void;
     demand(instance: string, consumers: PluginUiInterest[]): void;
@@ -69,6 +70,16 @@ export class NativePluginUiState {
       snapshot?.owner === group.owner && snapshot.authority === entry.authority ? snapshot.change.state : undefined;
   }
 
+  draftSnapshot(caller: string, interest: PluginUiInterest, authority: object) {
+    const group = this.groups.get(caller), key = pluginUiInterestKey(interest);
+    const entry = group?.interests.get(key);
+    if (!group || group.owner !== this.deps.owner() || !entry || entry.authority !== authority ||
+        this.authority(entry) !== authority) return;
+    const latest = this.latest.get(key);
+    if (!latest) return null;
+    return latest.owner === group.owner && latest.authority === authority ? latest.change : undefined;
+  }
+
   subscribe(caller: string, epoch: string, entries: PluginUiInterest[]): PluginUiStateChange[] {
     const changed = new Set<string>();
     const retained = new Map(this.latest);
@@ -98,6 +109,7 @@ export class NativePluginUiState {
     return [...group.interests].flatMap(([key, entry]) => {
       const snapshot = this.latest.get(key);
       if (snapshot?.owner === group.owner && snapshot.authority === entry.authority) return [snapshot.change];
+      if (this.deps.staticDraftAppend?.(entry)) return [{ key, revision: 0, state: {} }];
       return entry.deviceId ? [{ key, revision: ++this.revision, state: {} }] : [];
     });
   }
@@ -141,8 +153,17 @@ export class NativePluginUiState {
   }
 
   publish(instance: string, id: string, target: PluginUiTarget | undefined, build: () => PluginUiControlState): boolean {
+    return this.prepare(instance, id, target, build, { length: 0 })();
+  }
+
+  publishBatch(instance: string, updates: readonly { id: string; target?: PluginUiTarget; state: PluginUiControlState }[]) {
+    const budget = { length: 0 };
+    return updates.map(input => this.prepare(instance, input.id, input.target, () => input.state, budget)).map(commit => commit());
+  }
+
+  private prepare(instance: string, id: string, target: PluginUiTarget | undefined, build: () => PluginUiControlState, budget: { length: number }) {
     const keys = this.byInstance.get(instance)?.get(id);
-    if (!keys?.size) return false;
+    if (!keys?.size) return () => false;
     const selected = target ? [pluginUiInterestKey({ instanceId: instance, id, ...target })] : keys;
     const deliveries: Array<{ caller: string; group: Group; key: string }> = [];
     for (const key of selected) for (const caller of this.routes.get(key) ?? []) {
@@ -151,7 +172,7 @@ export class NativePluginUiState {
       if (group && entry && group.owner === this.deps.owner() && this.authority(entry) === entry.authority)
         deliveries.push({ caller, group, key });
     }
-    if (!deliveries.length) return false;
+    if (!deliveries.length) return () => false;
     const raw = build();
     if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
         raw.title !== undefined && (typeof raw.title !== 'string' || raw.title.length > 200) ||
@@ -161,30 +182,36 @@ export class NativePluginUiState {
     const ids = new Set<string>();
     if (raw.items !== undefined && (!Array.isArray(raw.items) || raw.items.length > PLUGIN_UI_INTEREST_LIMIT))
       throw new Error('MCP_APP_INVALID_CONTROL_STATE');
+    const template = raw.items && this.deps.messageHost?.(instance)?.contributions?.find(entry => entry.id === id);
+    const append = template?.dynamicItems && isDraftAppend(template);
     const items = raw.items?.map(item => {
       if (!item || typeof item !== 'object' || typeof item.id !== 'string' || !item.id || item.id.length > 256 || ids.has(item.id) ||
           typeof item.title !== 'string' || !item.title.trim() || item.title.length > 200 ||
           item.icon !== undefined && (typeof item.icon !== 'string' || item.icon.length > 64) ||
           item.disabled !== undefined && typeof item.disabled !== 'boolean' || item.visible !== undefined && typeof item.visible !== 'boolean')
         throw new Error('MCP_APP_INVALID_CONTROL_STATE');
+      if (append && (!validDraftAppendText(item.appendText) || (budget.length += item.appendText.length) > 65536))
+        throw new Error('MCP_APP_INVALID_CONTROL_STATE');
       ids.add(item.id);
-      return { id: item.id, title: item.title, ...(item.icon !== undefined ? { icon: item.icon } : {}),
+      return { id: item.id, title: item.title, ...(append ? { appendText: item.appendText } : {}), ...(item.icon !== undefined ? { icon: item.icon } : {}),
         ...(item.disabled !== undefined ? { disabled: item.disabled } : {}), ...(item.visible !== undefined ? { visible: item.visible } : {}) };
     });
     const state = { ...(raw.title !== undefined ? { title: raw.title } : {}), ...(raw.value !== undefined ? { value: raw.value } : {}),
       ...(raw.disabled !== undefined ? { disabled: raw.disabled } : {}), ...(raw.visible !== undefined ? { visible: raw.visible } : {}),
       ...(items !== undefined ? { items } : {}),
       ...(raw.message !== undefined ? { message: projectMessageDisplay(this.deps.messageHost?.(instance), id, target, raw.message) } : {}) };
-    const revision = ++this.revision;
-    for (const { caller, group, key } of deliveries) {
-      const change = { key, revision, state };
-      this.latest.set(key, { owner: group.owner, authority: group.interests.get(key)!.authority, change });
-      let pending = this.pending.get(caller);
-      if (!pending) { pending = { group, changes: new Map() }; this.pending.set(caller, pending); }
-      pending.changes.set(key, change);
-    }
-    if (!this.scheduled) { this.scheduled = true; queueMicrotask(() => this.flush()); }
-    return true;
+    return () => {
+      const revision = ++this.revision;
+      for (const { caller, group, key } of deliveries) {
+        const change = { key, revision, state };
+        this.latest.set(key, { owner: group.owner, authority: group.interests.get(key)!.authority, change });
+        let pending = this.pending.get(caller);
+        if (!pending) { pending = { group, changes: new Map() }; this.pending.set(caller, pending); }
+        pending.changes.set(key, change);
+      }
+      if (!this.scheduled) { this.scheduled = true; queueMicrotask(() => this.flush()); }
+      return true;
+    };
   }
 
   private flush() {

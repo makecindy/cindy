@@ -30,7 +30,7 @@ async function runPluginSurfaceTool(grant: PluginPageCall, args: Record<string, 
   if (!runPageTool) throw new Error('MCP_APP_HOST_NOT_READY');
   return runPageTool(grant, args, signal);
 }
-const hostEntries = new Map<string, { ghost: InstalledGhost; host: GhostHostUi; config: AppServerConfig; owner: string; fingerprint: string }>();
+const hostEntries = new Map<string, { ghost: InstalledGhost; host: GhostHostUi; readCurrentHost(): GhostHostUi | null | undefined; config: AppServerConfig; owner: string; fingerprint: string }>();
 function readPluginHostUi(instance: string) { return hostEntries.get(instance); }
 function listPluginHostUi() { return hostEntries.values(); }
 function refreshPluginApps(
@@ -59,10 +59,10 @@ function refreshPluginApps(
       : deps.evidence(instance)?.packageSha256;
     if (!packageSha256) continue;
     const owner = activeOwnerScopeKey();
-    const assertCurrent = () => {
-      if (owner !== activeOwnerScopeKey() || !deps.available())
-        throw new Error('MCP_APP_SERVER_CHANGED');
+    const current = (requireVerified: boolean) => {
+      if (owner !== activeOwnerScopeKey() || !deps.available()) return;
       const verified = deps.verify?.(instance);
+      if (requireVerified && verified === undefined) return null;
       const latest = verified !== undefined ? verified : deps.find(instance);
       const latestSha256 = verified !== undefined ? verified?.packageSha256 : deps.evidence(instance)?.packageSha256;
       if (
@@ -70,11 +70,19 @@ function refreshPluginApps(
         (hasUi ? !hasGhostUiPermission(latest) : !getApprovedGhostHostUi(latest)) ||
         latest.approval.state !== 'approved' ||
         latest.approval.revision !== revision ||
+        JSON.stringify(latest.approvedDraftAppends) !== JSON.stringify(ghost.approvedDraftAppends) ||
         latest.approvedMessageActions !== ghost.approvedMessageActions ||
         path.resolve(latest.dir) !== directory ||
         latestSha256 !== packageSha256
-      )
-        throw new Error('MCP_APP_SERVER_CHANGED');
+      ) return;
+      return latest;
+    };
+    const assertCurrent = () => {
+      if (!current(false)) throw new Error('MCP_APP_SERVER_CHANGED');
+    };
+    const readCurrentHost = () => {
+      const latest = current(true);
+      return latest && getApprovedGhostHostUi(latest);
     };
     const ui = getPluginToolUi(ghost.manifest) ?? { resources: [], tools: {} };
     const config: AppServerConfig = {
@@ -134,10 +142,10 @@ function refreshPluginApps(
       return config;
     });
     if (host) {
-      const fingerprint = JSON.stringify([revision, packageSha256, directory, hasUi, ghost.approvedMessageActions]);
+      const fingerprint = JSON.stringify([revision, packageSha256, directory, hasUi, ghost.approvedMessageActions, ghost.approvedDraftAppends]);
       const previous = previousHostEntries.get(instance);
       hostEntries.set(instance, previous?.owner === owner && previous.fingerprint === fingerprint
-        ? previous : { ghost, host, config, owner, fingerprint });
+        ? previous : { ghost, host, readCurrentHost, config, owner, fingerprint });
     }
   }
   replacePluginAppServers(configs);

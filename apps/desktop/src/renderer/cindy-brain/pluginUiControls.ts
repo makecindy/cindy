@@ -24,6 +24,17 @@ export class PluginUiControls {
     return this.owner === this.deps.owner() ? this.consumers.get(pluginUiInterestKey(interest))?.latest?.state : undefined;
   }
 
+  current(interest: PluginUiInterest) {
+    return this.owner === this.deps.owner() ? this.consumers.get(pluginUiInterestKey(interest))?.latest : undefined;
+  }
+
+  invalidate(interest: PluginUiInterest, expected: PluginUiStateChange) {
+    const consumer = this.consumers.get(pluginUiInterestKey(interest));
+    if (!consumer || consumer.latest !== expected) return;
+    consumer.latest = { ...expected, state: { visible: false } };
+    for (const changed of consumer.listeners) changed();
+  }
+
   subscribe(interest: PluginUiInterest, changed: () => void): () => void {
     if (this.owner !== this.deps.owner()) {
       this.consumers.clear(); this.stop?.(); this.stop = undefined;
@@ -110,4 +121,12 @@ export function usePluginUiControlStates(interests: readonly PluginUiInterest[],
     return previous.current = next;
   }, [interests, active]);
   return useSyncExternalStore(subscribe, snapshot, () => NO_STATES);
+}
+
+export function readPluginUiControl(interest: PluginUiInterest) {
+  return controls.current(interest);
+}
+
+export function invalidatePluginUiControl(interest: PluginUiInterest, expected: PluginUiStateChange) {
+  controls.invalidate(interest, expected);
 }

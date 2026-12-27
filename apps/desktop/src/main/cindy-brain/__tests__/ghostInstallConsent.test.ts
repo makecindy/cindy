@@ -1067,3 +1067,17 @@ it('propagates grantForgeAlwaysAllow and throws GhostInstallConsentRecheckError 
     reviewedDigest,
   )).rejects.toBeInstanceOf(GhostInstallConsentRecheckError);
 });
+
+it('requires explicit per-button consent for a page-free draft append and rechecks changed text', async () => {
+  const make = (appendText: string) => ({ ...manifest(['api.weather.test']), mcpApps: { host: { capabilities: ['draft'], contributions: [
+    { id: 'plain', title: 'Plain', position: 'composer.header', composerAction: 'append-text', appendText },
+  ] } } });
+  const next = make('A');
+  const prompt = vi.fn<GhostInstallConsentPrompt>(async () => true);
+  const decision = await obtainGhostInstallConsent({ mode: 'prompt', prompt, initiator: 'user', origin: 'local-file' }, null, next, reviewedDigest);
+  const approval = verifyGhostPackageApproval(decision, null, next, reviewedDigest);
+  expect(approval.approvedDraftAppends).toEqual(['["plain","A"]']);
+  const old = { ...installed(next), approvedDraftAppends: approval.approvedDraftAppends };
+  await expect(obtainGhostInstallConsent({ mode: 'automatic' }, old, make('B'), reviewedDigest)).rejects.toSatisfy(isGhostInstallConsentRequiredError);
+  await expect(obtainGhostInstallConsent({ mode: 'automatic' }, installed(next), next, reviewedDigest)).rejects.toSatisfy(isGhostInstallConsentRequiredError);
+});

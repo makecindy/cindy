@@ -41,6 +41,7 @@ import { configurePluginSettings } from '../app-settings/plugins.js';
 import { notifyAppSettingsChanged } from '../app-settings/changes.js';
 import { isGhostHostUiSettingValue, type PluginUsageOperationFact, type PluginUsageSource } from '@cindy/plugin-protocol';
 import { hasActivePluginAppInstance, revokePluginAppServers, stopPluginAppInstance } from '../mcp-apps/runtime.js';
+import { checkDraftAppend } from '../mcp-apps/draftAppend.js';
 import { nativePluginUi, publishPluginUiControl } from '../mcp-apps/nativeRuntime.js';
 import { releasePluginUiRegions } from '../mcp-apps/visibility.js';
 import { releasePluginAppearance } from '../mcp-apps/appearance.js';
@@ -11183,7 +11184,19 @@ export function registerGhostIpc(
     isScanComplete: () => getGhostManager().isInstallationScanComplete(),
     warn: () => log.warn('plugin display roster scan unavailable; retaining last owner projection'),
   });
-  ipcMain.on('ghosts:list', (event) => {
+  ipcMain.on('ghosts:list', (event, ...args: unknown[]) => {
+    if (args.length) {
+      try {
+        event.returnValue = isTrustedAppRendererEvent(event) && !isGhostBoundaryPending()
+          ? checkDraftAppend(args, `renderer:${event.sender.id}`, getActiveDataOwnerPushStamp(),
+            id => pluginRetirement.hasFailed(id) ? undefined : readPluginHostUi(id), nativePluginUi)
+          : { op: 'check-draft-append-v1', ok: false, reason: 'invalid' };
+      } catch {
+        log.warn('Draft append check unavailable');
+        event.returnValue = { op: 'check-draft-append-v1', ok: false, reason: 'unavailable' };
+      }
+      return;
+    }
     const result = displayList();
     event.returnValue = isTrustedAppRendererEvent(event)
       ? { ghosts: result.ghosts.map(withGhostRestartState) }

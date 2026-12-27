@@ -39,7 +39,8 @@ export interface GhostHostUiContribution extends GhostHostUiAction {
   kind?: 'button' | 'select' | 'status';
   remoteSessions?: boolean;
   presentation?: 'sidebar' | 'popover';
-  composerAction?: 'inline';
+  composerAction?: 'inline' | 'append-text';
+  appendText?: string;
   concurrency?: 'queue' | 'replace';
   visible?: boolean;
   dynamicItems?: boolean;
@@ -145,6 +146,21 @@ function validComposerPet(pet: unknown, views?: GhostHostUiView[]): pet is Ghost
   return true;
 }
 
+export function validDraftAppendText(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 4096;
+}
+
+export function isDraftAppend(item: Record<string, unknown>): boolean {
+  return item.composerAction === 'append-text' && item.position === 'composer.header' &&
+    (item.kind === undefined || item.kind === 'button') && item.remoteSessions !== true &&
+    ['view', 'tool', 'arguments', 'presentation', 'concurrency', 'messageAccess', 'match', 'trigger', 'accept', 'options', 'iconOnly'].every(key => item[key] === undefined) &&
+    (item.dynamicItems === true ? item.appendText === undefined : validDraftAppendText(item.appendText));
+}
+
+export function draftAppendGrant(item: GhostHostUiContribution): string {
+  return JSON.stringify([item.id, item.dynamicItems === true ? true : item.appendText]);
+}
+
 export function parseGhostHostUi(
   raw: unknown,
   resources: ReadonlySet<string>,
@@ -183,6 +199,11 @@ export function parseGhostHostUi(
           (item.concurrency !== undefined && typeof item.concurrency !== 'string') ||
           (item.kind !== undefined && !['button', 'select', 'status'].includes(item.kind as string))) return null;
       ids.add(item.id);
+      if (isDraftAppend(item)) {
+        if (!Array.isArray(raw.capabilities) || !raw.capabilities.includes('draft')) return null;
+        continue;
+      }
+      if (source === 'package' && (item.composerAction === 'append-text' || item.appendText !== undefined)) return null;
       if (item.kind === 'status') {
         if (item.view !== undefined || item.tool !== undefined) return null;
       } else if (!action(item)) return null;
@@ -244,6 +265,7 @@ export function parseGhostHostUi(
     for (const command of raw.commands) {
       if (!object(command) || !id(command.id) || ids.has(command.id) || !title(command.title) || !action(command) ||
           (command.shortcut !== undefined && (typeof command.shortcut !== 'string' || !command.shortcut.trim() || command.shortcut.length > 128))) return null;
+      if (source === 'package' && (command.composerAction === 'append-text' || command.appendText !== undefined)) return null;
       ids.add(command.id);
     }
   }
@@ -278,7 +300,7 @@ export function parseStoredGhostHostUi(
   if (Array.isArray(raw.contributions)) {
     compatible.contributions = raw.contributions.filter(item => !object(item) ||
       !(EXTENDED_HOST_UI_POSITIONS as readonly unknown[]).includes(item.position) ||
-      parse({ views: raw.views, contributions: [item] }));
+      parse({ views: raw.views, capabilities: raw.capabilities, contributions: [item] }));
   }
   if (Array.isArray(raw.settings)) {
     const ids = new Set<string>();
@@ -323,6 +345,7 @@ export function hostUiApprovalSubjects(host: GhostHostUi): { key: string; detail
       tools: item.match.tools && [...item.match.tools].sort(), plugins: item.match.plugins && [...item.match.plugins].sort() };
     result.push({ key: `contribution:${item.id}`, detail: JSON.stringify({ position: item.position,
       kind: item.kind ?? 'button', ...action(item), match,
+      ...(isDraftAppend(item) ? { composerAction: 'append-text', ...(item.dynamicItems ? { dynamicItems: true } : { appendText: item.appendText }) } : {}),
       ...(item.presentation === 'popover' ? { presentation: 'popover' } : {}),
       ...(item.position === 'composer.completion' ? { trigger: item.trigger } : {}),
       ...(item.position === 'composer.attachment' && item.accept ? { accept: { extensions: item.accept.extensions && [...item.accept.extensions].sort(),

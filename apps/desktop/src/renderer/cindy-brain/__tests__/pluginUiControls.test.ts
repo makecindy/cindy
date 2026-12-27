@@ -93,3 +93,32 @@ it('ignores other targets and old-owner updates without notifying a control', as
   receive({ epoch, updates: [{ key: pluginUiInterestKey(interest), revision: 2, state: { title: 'Old owner' } }] });
   expect(changed).not.toHaveBeenCalled(); expect(controls.snapshot(interest)).toBeUndefined();
 });
+
+it('rejects only a stale snapshot and makes a fresh publication usable without replay', async () => {
+  const owner = {};
+  const key = pluginUiInterestKey(interest);
+  let publish: (revision: number) => void;
+  const controls = new PluginUiControls({
+    owner: () => owner,
+    listen: receive => {
+      publish = revision => receive({ epoch: '1', updates: [{ key, revision, state: { visible: true } }] });
+      return () => {};
+    },
+    replace: async () => ({ updates: [{ key, revision: 0, state: {} }] }),
+  });
+  const stop = controls.subscribe(interest, vi.fn());
+  expect(controls.current(interest)).toBeUndefined();
+  await Promise.resolve();
+  await Promise.resolve();
+  const initial = controls.current(interest)!;
+  expect(initial.revision).toBe(0);
+  publish!(1);
+  controls.invalidate(interest, initial);
+  expect(controls.snapshot(interest)?.visible).toBe(true);
+  controls.invalidate(interest, controls.current(interest)!);
+  expect(controls.snapshot(interest)?.visible).toBe(false);
+  publish!(2);
+  expect(controls.snapshot(interest)?.visible).toBe(true);
+  stop();
+  expect(controls.current(interest)).toBeUndefined();
+});

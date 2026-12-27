@@ -2,6 +2,7 @@
 import { act, cleanup, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { type InstalledGhost } from '../../../shared/ghost';
 import { usePluginUiWindowCandidates } from '../PluginUiContributions';
 import { useGhostPanelsSync } from '../ghostPanels';
@@ -25,7 +26,7 @@ const ghost = (id: string, name = id): InstalledGhost => ({
   approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000001' },
 });
 
-type ChangedCb = (payload: { ghosts: InstalledGhost[] }) => void;
+type ChangedCb = (payload: { ghosts: InstalledGhost[] }, stamp?: unknown) => void;
 
 const listSync = vi.fn<() => { ghosts: InstalledGhost[] }>();
 const changedCbs: ChangedCb[] = [];
@@ -237,4 +238,21 @@ describe('useInstalledGhosts(窗口级共享缓存)', () => {
     render(<Probe label="a" />);
     expect(screen.getByTestId('a').textContent).toBe('');
   });
+});
+
+it('invalidates installed permissions on owner changes and ignores late pushes from a previous generation', () => {
+  setDataOwnerGeneration('first', 1);
+  const { result } = renderHook(() => useInstalledGhosts());
+  const initial = result.current;
+  expect(initial).toHaveLength(1);
+  listSync.mockReturnValue({ ghosts: [] });
+  act(() => setDataOwnerGeneration('second', 2));
+  expect(result.current).toEqual([]);
+  act(() => changedCbs.forEach(cb => cb({ ghosts: initial }, { dataOwnerId: 'first', ownerGeneration: 1 })));
+  expect(result.current).toEqual([]);
+  act(() => setDataOwnerGeneration('first', 3));
+  act(() => changedCbs.forEach(cb => cb({ ghosts: initial }, { dataOwnerId: 'first', ownerGeneration: 1 })));
+  expect(result.current).toEqual([]);
+  act(() => changedCbs.forEach(cb => cb({ ghosts: initial }, { dataOwnerId: 'first', ownerGeneration: 3 })));
+  expect(result.current).toEqual(initial);
 });

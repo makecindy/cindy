@@ -274,7 +274,7 @@ export interface CindyForgeAuthoringReview {
     id: string;
     placement: 'toolbar-start' | 'toolbar-middle' | 'above-composer';
     label: 'icon' | 'text' | 'dynamic';
-    opens: 'inline' | 'popover' | 'sidebar' | 'tool';
+    opens: 'append-text' | 'inline' | 'popover' | 'sidebar' | 'tool';
     initiallyVisible?: boolean;
   }>;
   omittedComposerButtons?: number;

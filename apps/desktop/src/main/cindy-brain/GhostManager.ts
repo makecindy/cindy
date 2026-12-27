@@ -305,6 +305,7 @@ export interface InstalledGhostAppAuth {
   approval: { state: 'approved'; revision: string };
   packageSha256: string | null;
   uiCapabilityApproved?: true;
+  approvedDraftAppends?: string[];
   approvedMessageActions?: string;
 }
 
@@ -2275,6 +2276,7 @@ export class GhostManager {
         enabled,
         approval: { state: 'approved', revision: receipt.revision },
         packageSha256,
+        ...(receipt.approvedDraftAppends ? { approvedDraftAppends: receipt.approvedDraftAppends } : {}),
         ...(receipt.approvedMessageActions ? { approvedMessageActions: receipt.approvedMessageActions } : {}),
         ...(receipt.uiCapabilityApproved === true && pluginHasToolUi(manifest)
           ? { uiCapabilityApproved: true as const }
@@ -3512,6 +3514,7 @@ export class GhostManager {
             .filter(host => !receipt.manifest.network?.hosts.includes(host)) } : {}),
           ...runtimeDefaultOnField(receipt.approvedRuntimeDefaultOn, receipt.manifest),
           ...(receipt.approvedComposerPet ? { approvedComposerPet: receipt.approvedComposerPet } : {}),
+          ...(receipt.approvedDraftAppends ? { approvedDraftAppends: receipt.approvedDraftAppends } : {}),
           ...(receipt.approvedMessageActions ? { approvedMessageActions: receipt.approvedMessageActions } : {}),
           ...approvedFileOpenerExtensionsField(receipt.approvedFileOpenerExtensions, receipt.manifest),
           ...(receipt.checksCapabilityApproved === true ? { checksCapabilityApproved: true as const } : {}),
@@ -4417,6 +4420,7 @@ export class GhostManager {
       deferredDownloadHosts?: readonly string[];
       approvedRuntimeDefaultOn?: boolean;
       approvedComposerPet?: string;
+      approvedDraftAppends?: string[];
       approvedMessageActions?: string;
       approvedFileOpenerExtensions?: readonly string[];
       observeCapabilityApproved?: true;
@@ -4455,6 +4459,7 @@ export class GhostManager {
       deferredDownloadHosts?: readonly string[];
       approvedRuntimeDefaultOn?: boolean;
       approvedComposerPet?: string;
+      approvedDraftAppends?: string[];
       approvedMessageActions?: string;
       approvedFileOpenerExtensions?: readonly string[];
       observeCapabilityApproved?: true;
@@ -4638,6 +4643,7 @@ export class GhostManager {
           deferredDownloadHosts: opts?.deferredDownloadHosts,
           approvedRuntimeDefaultOn: opts?.approvedRuntimeDefaultOn,
           approvedComposerPet: opts?.approvedComposerPet,
+          approvedDraftAppends: opts?.approvedDraftAppends,
           approvedMessageActions: opts?.approvedMessageActions,
           approvedFileOpenerExtensions: opts?.approvedFileOpenerExtensions,
           ...(opts?.observeCapabilityApproved === true && approvedManifest.agent?.observe === true ? {observeCapabilityApproved:true as const} : {}),
@@ -4759,6 +4765,7 @@ export class GhostManager {
       deferredDownloadHosts?: readonly string[];
       approvedRuntimeDefaultOn?: boolean;
       approvedComposerPet?: string;
+      approvedDraftAppends?: string[];
       approvedMessageActions?: string;
       approvedFileOpenerExtensions?: readonly string[];
       observeCapabilityApproved?: true;
@@ -4804,6 +4811,7 @@ export class GhostManager {
       deferredDownloadHosts?: readonly string[];
       approvedRuntimeDefaultOn?: boolean;
       approvedComposerPet?: string;
+      approvedDraftAppends?: string[];
       approvedMessageActions?: string;
       approvedFileOpenerExtensions?: readonly string[];
       observeCapabilityApproved?: true;
@@ -5123,6 +5131,8 @@ export class GhostManager {
         ],
         approvedComposerPet: opts.approvedComposerPet ?? (archiveId === undefined && approvalResult.state === 'approved'
           ? approvalResult.receipt.approvedComposerPet : undefined),
+        approvedDraftAppends: opts.approvedDraftAppends ?? (archiveId === undefined && approvalResult.state === 'approved'
+          ? approvalResult.receipt.approvedDraftAppends : undefined),
         approvedMessageActions: opts.approvedMessageActions ?? (archiveId === undefined && approvalResult.state === 'approved'
           ? approvalResult.receipt.approvedMessageActions : undefined),
         approvedFileOpenerExtensions: [
@@ -5546,6 +5556,7 @@ export class GhostManager {
         approvedCindyModelActions: current.state === 'approved' ? current.receipt.approvedCindyModelActions : undefined,
         approvedHarnesses: declaredGhostHarnesses(approvedManifest).map((harness) => harness.id),
         approvedComposerPet: current.state === 'approved' ? current.receipt.approvedComposerPet : undefined,
+        approvedDraftAppends: current.state === 'approved' ? current.receipt.approvedDraftAppends : undefined,
         approvedMessageActions: current.state === 'approved' ? current.receipt.approvedMessageActions : undefined,
         approvedFileOpenerExtensions: approvedManifest.fileOpener?.extensions,
         ...(current.state === 'approved' && current.receipt.observeCapabilityApproved === true &&

@@ -85,6 +85,10 @@ export function permissionItemDetail(item: GhostPermissionItem, t: (key: string,
     return input === null ? t(`${prefix}.nullValue`) : String(input);
   };
   const named = (details: string) => t(`${prefix}.namedAccess`, { name: id, details });
+  if (subject === 'contribution' && detail.composerAction === 'append-text') {
+    const description = t(prefix + (detail.dynamicItems ? '.appendDynamic' : '.appendFixed'));
+    return summary ? description : named(detail.dynamicItems ? description : description + ' ' + value(detail.appendText));
+  }
   if (subject === 'view') {
     const scope = t(`${prefix}.scopes.${detail.scope}`);
     return summary ? t(`${prefix}.viewScope`, { scope }) : named(t(`${prefix}.view`, { scope, name: detail.resource }));

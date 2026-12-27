@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { isDataOwnerPushCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 import type { DesktopInstalledGhost } from '../../shared/ghost';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity';
@@ -6,6 +7,7 @@ import { installedGhostStoragePart } from '../../shared/pluginIdentity';
 let cachedGhosts: DesktopInstalledGhost[] | null = null;
 const storeListeners = new Set<() => void>();
 let changedSubscribed = false;
+let unsubscribeOwner: (() => void) | null = null;
 let unsubscribeChanged: (() => void) | null = null;
 
 function ensureLoaded(): DesktopInstalledGhost[] {
@@ -18,8 +20,13 @@ function ensureLoaded(): DesktopInstalledGhost[] {
   }
   if (!changedSubscribed) {
     changedSubscribed = true;
+    unsubscribeOwner = subscribeDataOwnerGeneration(() => {
+      cachedGhosts = null;
+      storeListeners.forEach((cb) => cb());
+    });
     try {
-      unsubscribeChanged = window.electronAPI.ghosts.onChanged(({ ghosts: next }) => {
+      unsubscribeChanged = window.electronAPI.ghosts.onChanged(({ ghosts: next }, ownerStamp?: unknown) => {
+        if (!isDataOwnerPushCurrent(ownerStamp)) return;
         cachedGhosts = next;
         storeListeners.forEach((cb) => cb());
       });
@@ -46,6 +53,8 @@ function resetInstalledGhostsStore(): void {
     unsubscribeChanged?.();
   } catch {
   }
+  unsubscribeOwner?.();
+  unsubscribeOwner = null;
   unsubscribeChanged = null;
   cachedGhosts = null;
   changedSubscribed = false;

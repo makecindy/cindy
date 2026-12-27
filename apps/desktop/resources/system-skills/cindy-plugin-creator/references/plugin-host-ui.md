@@ -147,11 +147,31 @@ await cindy.ui.updateContribution('job-progress', () => ({ title: '处理中 40%
 await cindy.ui.updateContribution('job-progress', () => ({ visible: false }), { sessionId });
 ```
 
+#### 单击追加纯文本
+
+只需追加短语时，在 v3 清单声明以下 `mcpApps`。没有页面时可以省略 `ui`，也可以使用 `{"resources":[],"tools":{}}`。
+
+```json
+{
+  "host": {
+    "capabilities": ["draft"],
+    "contributions": [
+      {"id":"plain","title":"说人话","position":"composer.header","composerAction":"append-text","appendText":"说人话"},
+      {"id":"phrases","title":"常用短语","position":"composer.header","composerAction":"append-text","dynamicItems":true}
+    ]
+  }
+}
+```
+
+仅已有本机 Desktop 任务支持。点击一次在草稿末尾追加一次，保留空白和换行，按纯文本处理，可逐次撤销，不发送。只能是按钮，不能同时声明页面、工具、参数、弹层、并发策略、消息动作或远程支持。静态按钮默认可见，正文只能来自清单。动态模板不能声明正文，需显式可见且发布有效条目。安装时需批准草稿能力及相应按钮。新增按钮、修改固定正文或切换静动态类型需要重新审阅。动态条目内容由插件在运行时提供。
+
+从内联页面迁移时移除该按钮的 `view`、`arguments`、`concurrency`，按上述格式声明。需要读取、替换草稿或运行自定义逻辑时继续使用原内联页面。将 `minCindyVersion` 设为首次支持该能力的实际发布版本。旧宿主会拒绝新声明，请保留兼容的旧版安装包供回退。
+
 #### 动态按钮集合
 
 在 `composer.header` 按钮上声明 `dynamicItems:true`，把它作为一组原生动作的模板。
 本能力仅用于已有本机 Desktop 任务的真实输入框；新建页、临时草稿、远程任务和共享访客不展示或执行。
-模板本身始终不渲染，也不预留固定槽位；每个实际项目继承该模板的 `tool` 或 `view`、静态参数与权限。
+模板本身始终不渲染，也不预留固定槽位；每项继承模板的动作和权限。纯文本模板按上节使用，工具和页面模板沿用静态参数。
 支持普通工具按钮及 `composerAction:"inline"` 的任务页面按钮。例如：
 
 ```json
@@ -169,8 +189,8 @@ await cindy.ui.updateContribution('actions', () => ({ visible: true, items: [
 await cindy.ui.updateContribution('actions', () => ({ visible: true, items: [] }), { sessionId });
 ```
 
-项目字段只有 `id/title/icon/disabled/visible`，ID 唯一且不随排序改变；`visible:false` 隐藏单项。
-项目不能改工具、页面、静态参数或权限。点击后将该项目 ID 作为既有 `value` 参数交给原动作；
+纯文本模板的每项还必须提供 `appendText`。工具和页面模板的项目字段只有 `id/title/icon/disabled/visible`，ID 唯一且不随排序改变；`visible:false` 隐藏单项。
+项目不能改工具、页面、静态参数或权限。工具和页面按钮点击后将该项目 ID 作为既有 `value` 参数交给原动作；
 内联页面从 `hostContext.cindy.input.value` 读取。普通工具调用会核对当前调用窗口已发布的项目，
 移除、隐藏、禁用或撤权后的项目不能继续调用。沿用通用状态限制，单次列表最多 512 项，
 每个模板仅占一份状态订阅，不为每个项目启动页面或增加轮询。
@@ -271,7 +291,7 @@ await app.callServerTool({ name: 'cindy.ui.draft', arguments: {
 
 ### 手动读取和扩展单条回复
 
-在已核实支持 `messageAccess` 的桌面版本上，可为本机任务的 AI 回复增加一个纯图标工具按钮。把已核实的最低客户端版本写入 `minCindyVersion`。作者声明版本 v3.15.0 和客户端版本号各自独立。旧客户端会忽略新字段，工具缺少 `cindy_ui.message` 时应直接结束，不能改为查找最新消息。
+在已核实支持 `messageAccess` 的桌面版本上，可为本机任务的 AI 回复增加一个纯图标工具按钮。把已核实的最低客户端版本写入 `minCindyVersion`。作者声明版本 v3.16.0 和客户端版本号各自独立。旧客户端会忽略新字段，工具缺少 `cindy_ui.message` 时应直接结束，不能改为查找最新消息。
 
 ```json
 {

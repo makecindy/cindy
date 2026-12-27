@@ -1,3 +1,4 @@
+import { isDraftAppend } from '@cindy/plugin-protocol';
 import { allowsRemotePluginStatus } from '../../shared/ghost.js';
 import { onRemoteStatusAccessChanged, remoteStatusAvailable } from './remoteStatus.js';
 import { webContents } from 'electron';
@@ -9,6 +10,10 @@ import { parsePluginUiInterests, parsePluginUiUpdates } from './pluginUiInterest
 
 export const nativePluginUi = new NativePluginUiState({
   owner: activeOwnerScopeKey,
+  staticDraftAppend(interest) {
+    const item = readPluginHostUi(interest.instanceId)?.host.contributions?.find(c => c.id === interest.id);
+    return !!item && !item.dynamicItems && isDraftAppend(item);
+  },
   messageHost(instance) {
     const entry = readPluginHostUi(instance);
     entry?.config.plugin!.assertCurrent();
@@ -20,6 +25,7 @@ export const nativePluginUi = new NativePluginUiState({
     if (!entry || entry.owner !== activeOwnerScopeKey()) return;
     const item = entry.host.contributions?.find(item => item.id === interest.id);
     if (!item || item.position === 'message.body' || item.position === 'tool.body') return;
+    if (isDraftAppend(item) && (!interest.sessionId || interest.clientId || interest.deviceId)) return;
     if (interest.deviceId && !allowsRemotePluginStatus(entry.ghost, item)) return;
     return entry;
   },
@@ -38,5 +44,5 @@ export { parsePluginUiInterests };
 
 export function publishPluginUiControl(instance: string, raw: unknown) {
   const updates = parsePluginUiUpdates(instance, raw);
-  return { ok: true, observed: updates.map(input => nativePluginUi.publish(instance, input.id, input.target, () => input.state)) };
+  return { ok: true, observed: nativePluginUi.publishBatch(instance, updates) };
 }

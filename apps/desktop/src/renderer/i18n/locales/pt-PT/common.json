@@ -11262,6 +11262,8 @@
             "append": "Ler esta resposta da IA e adicionar conteúdo junto do original ao clicar no botão do plugin.",
             "transform": "Ler esta resposta da IA e ocultar, reordenar ou substituir temporariamente o conteúdo apresentado ao clicar no botão do plugin."
           },
+          "appendFixed": "O botão acima do campo adiciona texto fixo sem enviar.",
+          "appendDynamic": "O botão acima do campo adiciona texto do plugin sem enviar.",
           "composerPet": "Mostrar um animal acima da caixa de texto. Recebe os movimentos relativos do ponteiro na conversa, a atividade de escrita, a posição do cursor e o estado da tarefa, sem o texto da mensagem.",
           "viewScope": "Mostrar uma página do plugin ({{scope}})",
           "view": "Mostrar uma página {{scope}} com «{{name}}»",
