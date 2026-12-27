@@ -2729,6 +2729,91 @@ describe('teammate reply previews', () => {
       expect(feishuIm.sendMarkdownText).toHaveBeenCalledTimes(2);
     });
 
+    const startRemoteTurn = (sessionId = 'remote-s1') =>
+      emitRemotePush('execution-host', 'local-db:sessions:activity', { sessionId, phase: 'running' });
+
+    async function startTwoCompletionCalls() {
+      const { initNotificationService } = await freshService();
+      const feishuIm = makeFeishuIm('ou_owner');
+      const firstSend = Promise.withResolvers<void>();
+      const slowWait = Promise.withResolvers<void>();
+      feishuIm.sendMarkdownText.mockImplementationOnce(() => firstSend.promise);
+      drainPersistQueue.mockResolvedValueOnce(undefined).mockReturnValueOnce(slowWait.promise);
+      initNotificationService(baseDeps(feishuIm));
+      await invokeHandler(remotePayload());
+      await invokeHandler(remotePayload());
+      expect(feishuIm.sendMarkdownText).toHaveBeenCalledTimes(1);
+      const resumeSlowCall = async () => {
+        slowWait.resolve();
+        await flushAsync();
+      };
+      return { feishuIm, firstSend, resumeSlowCall };
+    }
+
+    it.each(['during', 'after'])('sends once when the next turn starts %s the first send and a slower call resumes', async turnStarts => {
+      const { feishuIm, firstSend, resumeSlowCall } = await startTwoCompletionCalls();
+      if (turnStarts === 'during') startRemoteTurn();
+      firstSend.resolve();
+      await flushAsync();
+      if (turnStarts === 'after') startRemoteTurn();
+      await resumeSlowCall();
+      expect(feishuIm.sendMarkdownText).toHaveBeenCalledTimes(1);
+
+      await invokeHandler(remotePayload());
+      await invokeHandler(remotePayload());
+      expect(feishuIm.sendMarkdownText).toHaveBeenCalledTimes(2);
+    });
+
+    it('lets the slower call deliver the completion when the first send fails after the next turn started', async () => {
+      const { feishuIm, firstSend, resumeSlowCall } = await startTwoCompletionCalls();
+      startRemoteTurn();
+      firstSend.reject(new Error('send failed'));
+      await flushAsync();
+      await resumeSlowCall();
+      expect(feishuIm.sendMarkdownText).toHaveBeenCalledTimes(2);
+
+      await invokeHandler(remotePayload());
+      await invokeHandler(remotePayload());
+      expect(feishuIm.sendMarkdownText).toHaveBeenCalledTimes(3);
+    });
+
+    it('does not reuse a turn record after the oldest turn counter is evicted', async () => {
+      const { initNotificationService } = await freshService();
+      const feishuIm = makeFeishuIm('ou_owner');
+      initNotificationService(baseDeps(feishuIm));
+
+      startRemoteTurn();
+      await invokeHandler(remotePayload());
+      for (let index = 0; index < 2048; index += 1) startRemoteTurn(`other-${index}`);
+      startRemoteTurn();
+      await invokeHandler(remotePayload());
+      expect(feishuIm.sendMarkdownText).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps the shared record and delivers the next turn after concurrent completions evict the counter', async () => {
+      const { initNotificationService } = await freshService();
+      const feishuIm = makeFeishuIm('ou_owner');
+      initNotificationService(baseDeps(feishuIm));
+      startRemoteTurn();
+      await invokeHandler(remotePayload());
+
+      const waiting = Promise.withResolvers<void>();
+      drainSessionActiveTurnWrites.mockImplementation(id => id === 'remote-s1' ? Promise.resolve() : waiting.promise);
+      const notify = registeredHandlers.get('notification:show-session-event')!;
+      try {
+        await Promise.all(Array.from({ length: 2048 }, (_, index) => notify({}, remotePayload(`other-${index}`))));
+        await invokeHandler(remotePayload());
+        expect(feishuIm.sendMarkdownText).toHaveBeenCalledTimes(1);
+        startRemoteTurn();
+        await invokeHandler(remotePayload());
+        expect(feishuIm.sendMarkdownText).toHaveBeenCalledTimes(2);
+      } finally {
+        waiting.resolve();
+        await flushAsync();
+      }
+      expect(feishuIm.sendMarkdownText).toHaveBeenCalledTimes(2050);
+    });
+
     it('keeps local session Feishu dedup unchanged and isolated from remote turn-start signals', async () => {
       const { initNotificationService } = await freshService();
       const feishuIm = makeFeishuIm('ou_owner');

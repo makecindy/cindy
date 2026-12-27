@@ -183,6 +183,8 @@ let nextAlertDeliveryOrder = 0;
 const pendingFeishuReplies = new Set<string>();
 const pendingFeishuFallbacks = new Map<string, number>();
 const remoteFeishuTurnEpochs = new Map<string, number>();
+const sentRemoteFeishuTurns = new Map<string, true>();
+let nextRemoteFeishuTurnEpoch = 0;
 let stopRemoteTurnStartSubscription: (() => void) | null = null;
 type ReplyNotificationChannel = 'desktop' | 'mobile' | 'feishu';
 
@@ -194,13 +196,19 @@ function remoteFeishuNotificationKey(scope: string | number, deviceId: string, s
   return `${scope}:remote:${JSON.stringify([deviceId, sessionId])}:feishu`;
 }
 
+function beginRemoteFeishuTurn(key: string): number {
+  const epoch = ++nextRemoteFeishuTurnEpoch;
+  rememberBoundedMapEntry(remoteFeishuTurnEpochs, key, epoch);
+  return epoch;
+}
+
 function resetRemoteFeishuReplyNotification(deviceId: string, sessionId: string): void {
   const ownerScope = captureDataOwnerBroadcastScope();
   const ownerKey = ownerScope.ownerScopeKey ?? JSON.stringify(ownerScope.ownerStamp ?? null);
   const feishuKey = remoteFeishuNotificationKey(ownerKey, deviceId, sessionId);
   const existing = notifiedReplies.get(feishuKey);
   if (existing && !('eventId' in existing)) notifiedReplies.delete(feishuKey);
-  rememberBoundedMapEntry(remoteFeishuTurnEpochs, feishuKey, (remoteFeishuTurnEpochs.get(feishuKey) ?? 0) + 1);
+  beginRemoteFeishuTurn(feishuKey);
 }
 
 function alertOrder(alertEventId: string, deliveryOrder: number): NotifiedAlert['order'] {
@@ -493,12 +501,12 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
       const remoteFeishuKey = payload.remoteDeviceId
         ? remoteFeishuNotificationKey(ownerKey, payload.remoteDeviceId, sessionId)
         : undefined;
-      const remoteFeishuTurnEpoch = remoteFeishuKey
-        ? (remoteFeishuTurnEpochs.get(remoteFeishuKey) ?? 0)
-        : undefined;
       const safeTitle = title.trim() || sessionId.slice(0, 8);
       const wantDesktop = (channels?.desktop ?? true) && deps.isTaskAlertShownElsewhere?.(kind) !== true;
       const wantFeishu = channels?.feishu === true;
+      const remoteFeishuTurnEpoch = remoteFeishuKey && wantFeishu && kind === 'done'
+        ? remoteFeishuTurnEpochs.get(remoteFeishuKey) ?? beginRemoteFeishuTurn(remoteFeishuKey)
+        : undefined;
       if (markAttention) markSessionNeedsAttention(sessionId);
       if (markAttention && isSessionNotificationsMutedSync(sessionId)) return;
 
@@ -718,15 +726,18 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
           }
         }
         const isRemoteFeishuTurnCurrent = () => remoteFeishuKey === undefined
-          || (remoteFeishuTurnEpochs.get(remoteFeishuKey) ?? 0) === remoteFeishuTurnEpoch;
+          || remoteFeishuTurnEpochs.get(remoteFeishuKey) === remoteFeishuTurnEpoch;
         if (wantFeishu && kind === 'done' && !wasReplyNotified(feishuKey, eventId)) {
           const pendingKey = `${feishuKey}:${eventId ?? (remoteFeishuTurnEpoch !== undefined ? `remote:${remoteFeishuTurnEpoch}` : 'pending')}`;
+          const trackTurn = !eventId && remoteFeishuTurnEpoch !== undefined;
+          if (trackTurn && sentRemoteFeishuTurns.has(pendingKey)) return;
           if (!pendingFeishuReplies.has(pendingKey) && !isFeishuReplyPending(feishuKey, eventId)) {
             pendingFeishuReplies.add(pendingKey);
             if (!eventId && remoteFeishuKey === undefined) pendingFeishuFallbacks.set(feishuKey, Date.now());
             try {
               const body = teammate ? notificationPreview(detail ?? '', 240, getNotificationImageLabel()) || fallbackBody : undefined;
               const accepted = await sendFeishuMessage(feishuIm, notificationTitle, kind, body);
+              if (accepted && trackTurn) rememberBoundedMapEntry(sentRemoteFeishuTurns, pendingKey, true);
               if (accepted && isRemoteFeishuTurnCurrent()) {
                 rememberBoundedMapEntry(notifiedReplies, feishuKey, eventId ? { eventId } : { fallbackSentAt: Date.now() });
               }
