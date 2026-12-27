@@ -620,6 +620,30 @@ describe('Pi MCP request lifecycle', () => {
     expect(h.client.needsReconnect).toBe(true);
   });
 
+  it('reconnects an expired session before returning the non-replayed call error', async () => {
+    let status = 200;
+    const h = gatewayWithFetch(vi.fn(async (_url, options) => {
+      const body = JSON.parse(String(options?.body));
+      if (body.method === 'initialize') {
+        return Response.json({ result: {} }, { headers: { 'mcp-session-id': 'reconnected-session' } });
+      }
+      return Response.json({ result: {}, ...(status === 404 ? {} : { content: [{ type: 'text', text: 'ok' }] }) }, {
+        status,
+        headers: status === 200 ? { 'mcp-session-id': 'fixture-session' } : {},
+      });
+    }));
+    const reconnect = vi.fn(async () => ({ client: h.client, tools: [{ name: 'ghost_call', inputSchema: {
+      type: 'object', properties: { ghost_id: { type: 'string' } }, required: ['ghost_id'],
+    } }] }));
+    h.gateway.registerReconnect('cindy', reconnect);
+    await h.client.initialize();
+    status = 404;
+
+    await expect(h.call()).rejects.toThrow(/HTTP 404.*not replayed/);
+
+    expect(reconnect).toHaveBeenCalledTimes(1);
+  });
+
   it('bounds broad discovery, pages all tools, and inspects the full searchable description', async () => {
     const h = gatewayWithFetch(vi.fn());
     const description = 'Documentation '.repeat(200) + 'needle';

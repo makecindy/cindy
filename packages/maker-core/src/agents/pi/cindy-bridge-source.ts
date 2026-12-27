@@ -4253,6 +4253,13 @@ class CindyMcpGateway {
           ? { name: resolved.helperCommand, args: resolved.args } : resolved.args,
       }, signal);
     } catch (error) {
+      if (error instanceof McpBridgeError && /^HTTP (?:404|410)$/.test(error.message)
+        && resolved.tool.client.needsReconnect) {
+        try {
+          await this.recover(resolved.tool.serverName, signal);
+        } catch {
+        }
+      }
       throw new Error(
         'MCP tool ' + resolved.tool.serverName + '/' + resolved.tool.name + ' failed: ' +
         safeMcpFailure(error) + (resolved.tool.client.needsReconnect
