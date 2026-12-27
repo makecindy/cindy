@@ -866,4 +866,44 @@ describe('memory editing unsaved changes', () => {
     await flush();
     expect(screen.getByTestId('route').textContent).toBe('/task/2');
   });
+
+  async function reopenDraft(api: Api) {
+    await leaveByShortcut();
+    await returnToSettings();
+    await openDetailAndEdit(api);
+  }
+
+  async function reopenConflictedDraft(api: Api) {
+    api.update.mockRejectedValueOnce(createIpcError('PRECONDITION_FAILED', BOT_MEMORY_CHANGED));
+    installApi(api);
+    renderSettingsRoutes();
+    await openDetailAndEdit(api);
+    await editBody('Draft from old base');
+    api.setStored({ ...detail, body: 'Server newer body', updatedAt: '2026-09-24T00:00:00.000Z' });
+    await reopenDraft(api);
+    expect(screen.getByText('settings.memory.entries.changed')).toBeTruthy();
+  }
+
+  it('keeps a conflicted draft in conflict after leaving again, without writing it', async () => {
+    const api = makeApi();
+    await reopenConflictedDraft(api);
+    for (let round = 0; round < 2; round += 1) {
+      await reopenDraft(api);
+      expect(bodyValue()).toBe('Draft from old base');
+      expect(screen.getByText('settings.memory.entries.changed')).toBeTruthy();
+    }
+    expect(api.update).toHaveBeenCalledTimes(1);
+    expect((await api.read()).body).toBe('Server newer body');
+  });
+
+  it('keeps text typed during an unresolved conflict and asks again', async () => {
+    const api = makeApi();
+    await reopenConflictedDraft(api);
+    await editBody('Typed during conflict');
+    await reopenDraft(api);
+    expect(bodyValue()).toBe('Typed during conflict');
+    expect(screen.getByText('settings.memory.entries.changed')).toBeTruthy();
+    expect(screen.getByText('Server newer body')).toBeTruthy();
+    expect(api.update).toHaveBeenCalledTimes(1);
+  });
 });

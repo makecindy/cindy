@@ -617,6 +617,7 @@ function MemoryEditor({
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inFlight = useRef<Promise<boolean> | null>(null);
   const blocked = useRef(staleDraft);
+  const staleBase = useRef(staleDraft ? cachedDraft?.baseUpdatedAt : undefined);
   const composing = useRef(false);
   const fieldsRef = useRef<HTMLDivElement>(null);
 
@@ -698,6 +699,7 @@ function MemoryEditor({
     });
     if (discard) {
       blocked.current = false;
+      staleBase.current = undefined;
       memoryDrafts.delete(draftKey, owner);
       draft.current = { title: saved.current.title, body: saved.current.body };
       shown.current = draft.current;
@@ -729,7 +731,7 @@ function MemoryEditor({
     }
     const pendingDraft: MemoryDraft = {
       ...draft.current,
-      baseUpdatedAt: saved.current.updatedAt,
+      baseUpdatedAt: staleBase.current ?? saved.current.updatedAt,
     };
     if (!memoryDrafts.set(draftKey, pendingDraft, owner)) return;
     const flight = inFlight.current;
@@ -780,6 +782,7 @@ function MemoryEditor({
     const next = await resolveLatest();
     if (!next) return;
     blocked.current = false;
+    staleBase.current = undefined;
     memoryDrafts.delete(draftKey, owner);
     saved.current = next;
     draft.current = { title: next.title, body: next.body };
@@ -795,6 +798,7 @@ function MemoryEditor({
     const next = await resolveLatest();
     if (!next) return;
     blocked.current = false;
+    staleBase.current = undefined;
     saved.current = next;
     setLatest(null);
     await save();
