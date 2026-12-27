@@ -7,7 +7,7 @@ import type { PeerLinks } from '@cindy/agent-net';
 import { FILE_BROWSER_EVENT_CHANNEL, FILE_BROWSER_REMOTE_OP_CHANNEL, parseFsWatchTopic,
   type InvokePayload, type PushOwnerStamp } from '@cindy/device-link';
 import { assertInsideWorkdir, getSensitiveMediaBlocklist, isDirectoryArchiveAllowed, isPathAllowedAgainst,
-  type DirEntry, type SearcherLogger } from '@cindy/file-browser-core';
+  type SearcherLogger } from '@cindy/file-browser-core';
 import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { captureSharedTaskPeer, sharedTaskFileOperation } from '../../../desktop/src/main/device-link/sharedTaskDispatch.js';
@@ -24,7 +24,7 @@ import { captureDeviceController, type DeviceReviewAuthority } from './deviceGit
 export const DEVICE_FILE_BROWSER_NOTES = {
   arrival: 'A request is bound to the link, sign-in, account database and hold generation it arrived with, before the dispatcher waits for anything. A replaced link or a finished hold never lets an older request through.',
   visibility: 'A folder that belongs to a session is judged by the nearest session folder above it: hidden companion sessions stay hidden. Folder contents, lists, searches and change notices for a wider folder leave out hidden, sensitive and profile files, and links to them. A folder no session uses behaves as it does on Desktop, because phones browse folders before they start a task.',
-  paths: 'The checks read a relative path exactly as the file operation does, so a backslash cannot mean one file here and another there. A read is judged by where the file really is; a change also by where the entry itself is, since renaming or deleting a link changes the folder that holds it. The requested folder is resolved once, and that same folder is checked and opened. Whole-folder lists and searches ignore relPath, so the folder itself is checked. A list or search leaves protected files out before it counts, because a total or a truncated flag that still counted them would let someone guess their text one character at a time. System names for the same disk, such as /System/Volumes/Data on macOS or a share of this computer on Windows, are refused because they hide where a file really is. A home folder that is itself a blocked system folder, such as /root, does not hide the workspaces in it.',
+  paths: 'The checks read a relative path exactly as the file operation does, so a backslash cannot mean one file here and another there. A read is judged by where the file really is; a change also by where the entry itself is, since renaming or deleting a link changes the folder that holds it. The requested folder is resolved once, and that same folder is checked and opened. Whole-folder lists and searches ignore relPath, run ripgrep with --no-config --no-follow so inherited RIPGREP_CONFIG_PATH cannot follow symlinks, and apply one path-acceptance filter before counting so protected files, links or totals never leak and nearby siblings are kept. System names for the same disk, such as /System/Volumes/Data on macOS or a share of this computer on Windows, are refused because they hide where a file really is. A home folder that is itself a blocked system folder, such as /root, does not hide the workspaces in it.',
   profile: 'The Cindy profile holds sign-ins and databases. Only folders that sessions use inside it can be reached, also through a linked profile path. A folder that holds the profile or a hidden companion folder cannot be renamed or deleted.',
   watches: 'A change watch belongs to the sign-in it started under and survives a hold. When that sign-in is replaced it sends nothing more, and the next subscription starts a new one. Access and the names it may send are checked again for every batch of changes, so a folder that is hidden later stops at once. While the account database is briefly closed, changes are left out and the watch stays.',
   transfers: 'fileUrl and exports need the media transfer that Host does not serve yet, so caps does not offer them and they answer REMOTE_UNSUPPORTED.',
@@ -83,6 +83,9 @@ function captureArrival(ports: DeviceFilePorts, peer: string) {
 
 const fold = (file: string) => process.platform === 'darwin' ? file.toLowerCase() : file;
 const inside = (root: string, file: string) => !isPathAllowedAgainst(fold(file), [fold(root)]);
+const toPosixRel = (root: string, target: string) => path.relative(root, target).split(path.sep).join('/');
+const normalizeRelCandidate = (root: string, relPath: string) =>
+  path.resolve(root, process.platform === 'win32' ? relPath.replace(/\\/g, '/') : relPath);
 
 function ancestors(file: string) {
   const found: string[] = [];
@@ -156,15 +159,23 @@ async function openedFolder(...args: Parameters<typeof resolveRequestedWorkdir>)
   return { exec, workdir: exec.kind === 'local' ? path.resolve(workdir) : workdir };
 }
 
-async function protectedBelow(workdir: string, profileDir: string) {
+async function createFolderScanPolicy(workdir: string, profileDir: string) {
   const root = await realTarget(workdir);
   const kept = [...await sensitivePaths(), await realTarget(profileDir), ...await hiddenFolders()];
   const blocked = kept.filter(entry => entry !== root && inside(root, entry));
   const refused = blocked.map(fold);
+  const accepts = (relPath: string) => {
+    const candidate = normalizeRelCandidate(root, relPath);
+    return inside(root, candidate) && isPathAllowedAgainst(fold(candidate), refused);
+  };
   return {
     root,
-    paths: blocked.map(entry => path.relative(root, entry).split(path.sep).join('/')),
-    shown: (relPath: string) => isPathAllowedAgainst(fold(path.join(root, relPath)), refused),
+    accepts,
+    scanOptions: {
+      projectRootOnly: true as const,
+      searchExclude: blocked.map(entry => toPosixRel(root, entry)),
+      accepts,
+    },
   };
 }
 
@@ -203,25 +214,18 @@ export function createDeviceFileBrowser(ports: DeviceFilePorts) {
     const whole = WHOLE_FOLDER_OPS.has(input.op);
     const targets = input.op === 'renameEntry' ? [input.fromRel ?? '', input.toRel ?? ''] : [whole ? '' : input.relPath ?? ''];
     await assertReachable(ports.profileDir, workdir, targets, write, !!shared);
-    const listing = input.op === 'listDir';
-    const kept = whole || listing ? await protectedBelow(path.join(workdir, assertInsideWorkdir(workdir, targets[0])), ports.profileDir) : null;
+    const policy = whole || input.op === 'listDir' ? await createFolderScanPolicy(workdir, ports.profileDir) : null;
     await sharedWorkdir();
     admitted();
-    const result = await runLocalFileOp(whole && kept ? kept.root : workdir, input, decoded.content, {
-      rgPath: ports.rgPath, logger: ports.logger, assertWritable: arrival.assertWritable, searchExclude: kept?.paths, accepts: kept?.shown,
+    const result = await runLocalFileOp(policy ? policy.root : workdir, input, decoded.content, {
+      rgPath: ports.rgPath,
+      logger: ports.logger,
+      assertWritable: arrival.assertWritable,
+      ...policy?.scanOptions,
     });
     await sharedWorkdir();
     arrival.assertCurrent(operation);
-    if (!kept) return result;
-    if (listing) {
-      const entries = result as DirEntry[];
-      if (entries.every(entry => entry.symlinkTarget === undefined)) return entries;
-      const { shown } = await protectedBelow(workdir, ports.profileDir);
-      arrival.assertCurrent(operation);
-      return entries.filter(entry => entry.symlinkTarget === undefined || shown(entry.symlinkTarget));
-    }
-    const listed = result as { matches?: { relPath: string }[] };
-    return listed.matches ? { ...listed, matches: listed.matches.filter(match => kept.shown(match.relPath)) } : result;
+    return result;
   }
 
   function drop(topicDir: string, entry = watches.get(topicDir)) {
@@ -246,7 +250,7 @@ export function createDeviceFileBrowser(ports: DeviceFilePorts) {
       if (exec.kind === 'ssh') return drop(topicDir, entry);
       const visible = async () => {
         await assertReachable(ports.profileDir, workdir, [''], false, false);
-        return protectedBelow(workdir, ports.profileDir);
+        return createFolderScanPolicy(workdir, ports.profileDir);
       };
       await visible();
       if (!wanted() || !current()) return drop(topicDir, entry);
@@ -255,9 +259,9 @@ export function createDeviceFileBrowser(ports: DeviceFilePorts) {
       const send = async () => {
         const batch = changes;
         changes = [];
-        const { shown } = await visible();
+        const { accepts } = await visible();
         if (!wanted()) return drop(topicDir, entry);
-        for (const event of batch) if (shown(event.relPath)) ports.push(FILE_BROWSER_EVENT_CHANNEL, { ...event, workdir: topicDir }, owner);
+        for (const event of batch) if (accepts(event.relPath)) ports.push(FILE_BROWSER_EVENT_CHANNEL, { ...event, workdir: topicDir }, owner);
       };
       const manager = new WorkdirWatchManager(event => {
         if (!wanted()) return drop(topicDir, entry);

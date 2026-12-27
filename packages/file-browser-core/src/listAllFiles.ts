@@ -5,7 +5,7 @@ import path from 'node:path';
 import { loadIgnoreMatcher } from './ignore.js';
 import { scopedLogger } from './logging.js';
 import { createRipgrepStderrTracker } from './ripgrepStderr.js';
-import { excludedPathArgs } from './search/RipgrepSearcher.js';
+import { createScanPathFilter, excludedPathArgs, normalizeScanRelPath } from './search/RipgrepSearcher.js';
 
 const log = scopedLogger('file-browser/listAllFiles');
 
@@ -18,7 +18,9 @@ export interface ListAllFilesArgs {
   rgPath: string;
   cap?: number;
   exclude?: readonly string[];
+  excludeCaseInsensitive?: boolean;
   accepts?(relPath: string): boolean;
+  projectRootOnly?: boolean;
 }
 
 export interface ListAllFilesResult {
@@ -31,8 +33,18 @@ export function listAllFiles(args: ListAllFilesArgs): Promise<ListAllFilesResult
   const cap = args.cap ?? LIST_ALL_FILES_CAP;
   const start = Date.now();
 
+  const acceptsPath = createScanPathFilter(args.exclude, args.accepts, args.excludeCaseInsensitive);
+
   return new Promise((resolve, reject) => {
-    const rgArgs = ['--files', '--null', '--hidden', ...excludedPathArgs(args.exclude), '--', '.'];
+    const rgArgs = [
+      '--files',
+      '--null',
+      '--hidden',
+      ...(args.projectRootOnly ? ['--no-config', '--no-follow'] : []),
+      ...excludedPathArgs(args.exclude, args.excludeCaseInsensitive),
+      '--',
+      '.',
+    ];
     let child: ChildProcessWithoutNullStreams;
     try {
       child = spawn(args.rgPath, rgArgs, {
@@ -73,9 +85,8 @@ export function listAllFiles(args: ListAllFilesArgs): Promise<ListAllFilesResult
       const paths = (pending + chunk).split('\0');
       pending = paths.pop()!;
       for (const raw of paths) {
-        const normalized = raw.replace(/\\/g, '/');
-        const clean = normalized.startsWith('./') ? normalized.slice(2) : normalized;
-        if (!clean || args.accepts?.(clean) === false) continue;
+        const clean = normalizeScanRelPath(raw);
+        if (!clean || acceptsPath?.(clean) === false) continue;
         if (files.length >= cap) {
           truncated = true;
           killRg('cap exceeded');

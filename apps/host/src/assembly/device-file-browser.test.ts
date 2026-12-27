@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
@@ -36,6 +37,17 @@ process.once('exit', () => fs.rmSync(base, { recursive: true, force: true }));
 
 const PRIVATE = 'marker-d3-private';
 const guestPeer = sharedTaskGuestPeer('shared', 'member', 'guest');
+
+function findRealRg(): string | null {
+  const exe = process.platform === 'win32' ? 'rg.exe' : 'rg';
+  const bundled = path.resolve(import.meta.dirname, '../../..', 'ripgrep-bin', `${process.platform}-${process.arch}`, exe);
+  for (const candidate of [bundled, 'rg']) {
+    if (spawnSync(candidate, ['--version'], { stdio: 'ignore', windowsHide: true }).status === 0) return candidate;
+  }
+  return null;
+}
+
+const REAL_RG = findRealRg();
 
 async function until(condition: () => boolean) {
   for (let turn = 0; turn < 200_000; turn++) {
@@ -341,6 +353,146 @@ test('a folder listing neither shows nor counts hidden folders, and leaves out l
   w.sql.exec("INSERT INTO bot_profiles VALUES('bot','active',NULL); INSERT INTO bot_session_links VALUES('companion','bot')");
   assert.ok((await names({ relPath: '' })).includes('friend'), 'a companion that is shown again keeps its links');
   await refused(call('listDir', { workdir: w.root, relPath: 'team', maxEntries: 1 }), /DIRECTORY_TOO_LARGE/);
+});
+
+test('protected symlinks neither consume maxEntries nor leak docMode across phone, writable guest and read-only guest', async t => {
+  const w = setup(t);
+  const { call, state } = routed(t, w);
+  fs.rmSync(path.join(w.repo, 'src'), { recursive: true, force: true });
+  const inner = path.join(w.repo, 'inner');
+  fs.mkdirSync(inner, { recursive: true });
+  fs.writeFileSync(path.join(inner, 'secret.md'), '# hidden');
+  fs.writeFileSync(path.join(w.companion, 'secret.md'), '# hidden');
+  w.sql.prepare("INSERT INTO sessions(id,status,working_dir,source) VALUES('inner-hidden','idle',stored(?),'bot')").run(inner);
+  for (const [name, target] of [
+    ['inner-link', inner],
+    ['friend', w.companion],
+    ['keys', w.ssh],
+    ['profile-link', w.profileDir],
+  ]) {
+    fs.symlinkSync(target, path.join(w.repo, name), 'junction');
+  }
+  fs.mkdirSync(path.join(w.repo, 'box'), { recursive: true });
+  fs.symlinkSync(inner, path.join(w.repo, 'box', 'hidden-docs'), 'junction');
+  fs.symlinkSync(w.companion, path.join(w.root, 'plain', 'nested'), 'junction');
+  fs.symlinkSync(w.ssh, path.join(w.root, 'plain', 'keys'), 'junction');
+  fs.symlinkSync(w.profileDir, path.join(w.root, 'plain', 'data'), 'junction');
+
+  const actors: Array<[string, string, boolean]> = [
+    ['phone', 'phone', true],
+    ['writable guest', guestPeer, true],
+    ['read-only guest', guestPeer, false],
+  ];
+  for (const [label, peer, canWrite] of actors) {
+    state.canWrite = canWrite;
+    const listed = await call('listDir', { workdir: w.repo, relPath: '', maxEntries: 2 }, peer) as { name: string }[];
+    assert.deepEqual(listed.map(entry => entry.name).sort(), ['box', 'note.txt'], `${label}: maxEntries counts only visible entries`);
+    const docs = await call('listDir', { workdir: w.repo, relPath: '', docMode: true }, peer) as { name: string }[];
+    assert.deepEqual(docs.map(entry => entry.name), ['note.txt'], `${label}: docMode ignores protected symlink descendants`);
+  }
+  const plain = await call('listDir', { workdir: w.root, relPath: 'plain', maxEntries: 1 }, 'phone') as { name: string }[];
+  assert.deepEqual(plain.map(entry => entry.name), ['note.txt'], 'phone: plain subdir maxEntries ignores protected symlinks');
+});
+
+test('RIPGREP_CONFIG_PATH with --follow cannot traverse workspace symlinks into protected folders across phone, writable guest and read-only guest', { skip: !REAL_RG }, async t => {
+  const w = setup(t);
+  const { call, state } = routed(t, w, REAL_RG!);
+  fs.rmSync(path.join(w.repo, 'outside'), { force: true });
+  const leak = 'marker-rg-follow-secret-99123';
+  const inner = path.join(w.repo, 'inner');
+  fs.mkdirSync(inner, { recursive: true });
+  w.sql.prepare("INSERT INTO sessions(id,status,working_dir,source) VALUES('inner-hidden','idle',stored(?),'bot')").run(inner);
+  for (const dir of [inner, w.companion, w.ssh, w.profileDir]) {
+    fs.writeFileSync(path.join(dir, 'secret.txt'), `${leak}\n`);
+  }
+  fs.symlinkSync(inner, path.join(w.repo, 'public-inner'), 'junction');
+  fs.symlinkSync(w.companion, path.join(w.repo, 'public-companion'), 'junction');
+  fs.symlinkSync(w.ssh, path.join(w.repo, 'public-ssh'), 'junction');
+  fs.symlinkSync(w.profileDir, path.join(w.repo, 'public-profile'), 'junction');
+  if (process.platform !== 'win32') {
+    fs.symlinkSync(path.join(inner, 'secret.txt'), path.join(w.repo, 'public-file.txt'));
+  }
+
+  const rgConfig = path.join(w.root, 'follow.rgconf');
+  fs.writeFileSync(rgConfig, '--follow\n');
+  const prevConfig = process.env.RIPGREP_CONFIG_PATH;
+  process.env.RIPGREP_CONFIG_PATH = rgConfig;
+  t.after(() => {
+    if (prevConfig === undefined) delete process.env.RIPGREP_CONFIG_PATH;
+    else process.env.RIPGREP_CONFIG_PATH = prevConfig;
+  });
+
+  const actors: Array<[string, string, boolean]> = [
+    ['phone', 'phone', true],
+    ['writable guest', guestPeer, true],
+    ['read-only guest', guestPeer, false],
+  ];
+  for (const [label, peer, canWrite] of actors) {
+    state.canWrite = canWrite;
+    const listed = await call('listAllFiles', { workdir: w.repo, relPath: undefined }, peer) as { files: string[]; truncated: boolean; error?: string };
+    assert.equal(listed.error, undefined, `${label}: listAllFiles should succeed`);
+    assert.deepEqual(listed.files, ['note.txt'], `${label}: listAllFiles must ignore RIPGREP_CONFIG_PATH --follow`);
+    const found = await call('searchCollect', { workdir: w.repo, relPath: undefined, query: leak }, peer) as {
+      matches: { relPath: string }[]; totalMatches: number; totalFiles: number; truncated: boolean;
+    };
+    assert.deepEqual(found, { matches: [], truncated: false, totalMatches: 0, totalFiles: 0 }, `${label}: searchCollect must ignore RIPGREP_CONFIG_PATH --follow`);
+  }
+});
+
+test('whole-folder lists and searches keep nearby metacharacter, trailing-space and case-only siblings visible while excluding protected folders', { skip: !REAL_RG }, async t => {
+  const w = setup(t);
+  const { call, state } = routed(t, w, REAL_RG!);
+  const needle = 'marker-sibling-needle-4421';
+  const hiddenBracket = path.join(w.repo, 'data [x]');
+  const visibleParen = path.join(w.repo, 'data (x)');
+  const visibleDigit = path.join(w.repo, 'data 1x2');
+  const hiddenSpace = path.join(w.repo, 'trail ');
+  const visibleNoSpace = path.join(w.repo, 'trail');
+  const hiddenLower = path.join(w.repo, 'secret-case');
+  const visibleUpper = path.join(w.repo, 'Secret-case');
+  const dirsToCreate = [hiddenBracket, visibleParen, visibleDigit];
+  if (process.platform !== 'win32') dirsToCreate.push(hiddenSpace, visibleNoSpace);
+  if (process.platform === 'linux') dirsToCreate.push(hiddenLower, visibleUpper);
+  for (const dir of dirsToCreate) {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'item.txt'), `${needle}\n${needle}\n`);
+  }
+  const addHidden = w.sql.prepare("INSERT INTO sessions(id,status,working_dir,source) VALUES(?,'idle',stored(?),'bot')");
+  addHidden.run('hidden-bracket', hiddenBracket);
+  if (process.platform !== 'win32') addHidden.run('hidden-space', hiddenSpace);
+  if (process.platform === 'linux') addHidden.run('hidden-case', hiddenLower);
+
+  const expectedVisible = [
+    'data (x)/item.txt',
+    'data 1x2/item.txt',
+    ...(process.platform !== 'win32' ? ['trail/item.txt'] : []),
+    ...(process.platform === 'linux' ? ['Secret-case/item.txt'] : []),
+  ].sort();
+
+  const actors: Array<[string, string, boolean]> = [
+    ['phone', 'phone', true],
+    ['writable guest', guestPeer, true],
+    ['read-only guest', guestPeer, false],
+  ];
+  for (const [label, peer, canWrite] of actors) {
+    state.canWrite = canWrite;
+    const listed = await call('listAllFiles', { workdir: w.repo, relPath: undefined, cap: expectedVisible.length + 1 }, peer) as { files: string[]; truncated: boolean };
+    assert.deepEqual(listed.files.slice().sort(), [...expectedVisible, 'note.txt'].sort(), `${label}: listAllFiles preserves nearby siblings without truncating on protected dirs`);
+    assert.equal(listed.truncated, false, `${label}: listAllFiles must not truncate`);
+    const found = await call('searchCollect', { workdir: w.repo, relPath: undefined, query: needle, maxMatches: expectedVisible.length * 2 }, peer) as {
+      matches: { relPath: string }[]; totalMatches: number; totalFiles: number; truncated: boolean;
+    };
+    const matchedFiles = [...new Set(found.matches.map(m => m.relPath))].sort();
+    assert.deepEqual(matchedFiles, expectedVisible, `${label}: searchCollect preserves nearby siblings`);
+    assert.equal(found.totalMatches, expectedVisible.length * 2, `${label}: totalMatches counts only visible siblings`);
+    assert.equal(found.totalFiles, expectedVisible.length, `${label}: totalFiles counts only visible siblings`);
+    assert.equal(found.truncated, true, `${label}: maxMatches reached exactly on visible matches`);
+    const uncapped = await call('searchCollect', { workdir: w.repo, relPath: undefined, query: needle, maxMatches: expectedVisible.length * 2 + 1 }, peer) as {
+      totalMatches: number; totalFiles: number; truncated: boolean;
+    };
+    assert.equal(uncapped.truncated, false, `${label}: protected matches must not trigger truncation`);
+    assert.equal(uncapped.totalMatches, expectedVisible.length * 2, `${label}: uncapped totalMatches`);
+  }
 });
 
 test('a linked profile path still opens its session folders and nothing else', async t => {

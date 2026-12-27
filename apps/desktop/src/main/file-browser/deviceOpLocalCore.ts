@@ -38,6 +38,7 @@ export interface LocalFileOpPorts {
   assertWritable?(): void;
   searchExclude?: readonly string[];
   accepts?(relPath: string): boolean;
+  projectRootOnly?: boolean;
 }
 
 const DEVICE_READ_MAX_JSON_BYTES = 1_800_000;
@@ -243,7 +244,11 @@ function localSearchCollect(ports: LocalFileOpPorts, q: {
   totalMatches: number;
   totalFiles: number;
 }> {
-  const searcher = new RipgrepSearcher({ rgPath: ports.rgPath(), logger: ports.logger });
+  const searcher = new RipgrepSearcher({
+    rgPath: ports.rgPath(),
+    logger: ports.logger,
+    projectRootOnly: ports.projectRootOnly ?? true,
+  });
   const matches: SearchMatch[] = [];
   return new Promise((resolve, reject) => {
     searcher.on('event', (evt: SearchEvent) => {
@@ -260,7 +265,7 @@ function localSearchCollect(ports: LocalFileOpPorts, q: {
         reject(new Error(evt.message));
       }
     });
-    searcher.start({ ...q, exclude: ports.searchExclude });
+    searcher.start({ ...q, exclude: ports.searchExclude, accepts: ports.accepts });
   });
 }
 
@@ -346,7 +351,14 @@ export async function runLocalFileOp(
     }
     case 'listAllFiles': {
       try {
-        return await listAllFiles({ workdir, rgPath: ports.rgPath(), cap: args.cap, exclude: ports.searchExclude, accepts: ports.accepts });
+        return await listAllFiles({
+          workdir,
+          rgPath: ports.rgPath(),
+          cap: args.cap,
+          exclude: ports.searchExclude,
+          accepts: ports.accepts,
+          projectRootOnly: ports.projectRootOnly ?? true,
+        });
       } catch (err) {
         return { files: [] as string[], truncated: false, elapsedMs: 0, error: String(err) };
       }

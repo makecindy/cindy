@@ -4,6 +4,8 @@ export interface SearchQuery {
   caseSensitive: boolean;
   maxMatches: number;
   exclude?: readonly string[];
+  excludeCaseInsensitive?: boolean;
+  accepts?(relPath: string): boolean;
 }
 
 export interface SubmatchSpan {
