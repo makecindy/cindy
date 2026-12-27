@@ -89,18 +89,29 @@ function splitOutsideScopes(text: string): ToolEntries {
   return depth === 0 ? validateEntries(parts) : { ...validateEntries(parts.slice(0, -1)), readable: false };
 }
 
-function readToolEntries(value: unknown): ToolEntries {
-  if (value === null) return { entries: [], readable: true };
-  if (typeof value !== 'string') return { entries: [], readable: false };
-  const scoped = splitOutsideScopes(value);
-  const separated = validateEntries(value.split(','));
-  const ambiguous = !scoped.readable || scoped.entries.some((entry) => SCOPE_MAY_END.test(entry));
-  const accepted = separated.readable || ambiguous ? [...scoped.entries, ...separated.entries] : scoped.entries;
-  return { entries: [...new Set(accepted)], readable: scoped.readable || separated.readable };
+function hasSingleEnd(entry: string): boolean {
+  const balanced = ['"', "'"].every((quote) => entry.split(quote).length % 2 === 1);
+  return balanced && !SCOPE_MAY_END.test(entry) && !/\\[()]/.test(entry);
 }
 
-function readToolField(value: unknown): ToolEntries {
-  const items = (Array.isArray(value) ? value : [value]).map(readToolEntries);
+function allowedEntries(scoped: ToolEntries, separated: ToolEntries): ToolEntries {
+  if (scoped.readable && scoped.entries.every(hasSingleEnd)) return scoped;
+  if (separated.readable && !scoped.readable) return separated;
+  const entries = scoped.entries.filter((entry) => separated.entries.includes(entry));
+  return { entries, readable: separated.readable && entries.length === separated.entries.length };
+}
+
+function deniedEntries(scoped: ToolEntries, separated: ToolEntries): ToolEntries {
+  const ambiguous = !scoped.readable || scoped.entries.some((entry) => SCOPE_MAY_END.test(entry));
+  const entries = separated.readable || ambiguous ? [...scoped.entries, ...separated.entries] : scoped.entries;
+  return { entries: [...new Set(entries)], readable: scoped.readable || separated.readable };
+}
+
+function readToolField(value: unknown, combine: typeof allowedEntries): ToolEntries {
+  const items = (Array.isArray(value) ? value : [value]).map((item): ToolEntries => {
+    if (typeof item !== 'string') return { entries: [], readable: item === null };
+    return combine(splitOutsideScopes(item), validateEntries(item.split(',')));
+  });
   return { entries: items.flatMap((item) => item.entries), readable: items.every((item) => item.readable) };
 }
 
@@ -108,8 +119,8 @@ export function parseClaudeAgentToolRule(markdown: string): { name: string; rule
   const header = headerText(markdown);
   const fields = readFields(header ?? '');
   if (typeof fields.name !== 'string' || !fields.name) return null;
-  const tools = fields.tools === undefined ? null : readToolField(fields.tools);
-  const disallowedTools = readToolField(fields.disallowedTools ?? fields['disallowed-tools'] ?? null);
+  const tools = fields.tools === undefined ? null : readToolField(fields.tools, allowedEntries);
+  const disallowedTools = readToolField(fields.disallowedTools ?? fields['disallowed-tools'] ?? null, deniedEntries);
   const unreadable = [
     ...(tools && !tools.readable ? ['tools' as const] : []),
     ...(disallowedTools.readable ? [] : ['disallowedTools' as const]),
