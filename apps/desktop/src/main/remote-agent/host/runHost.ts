@@ -147,6 +147,7 @@ import {
   createHostMemorySampler,
   evaluateMemoryPressure,
   evaluateV8HeapPressure,
+  pressureLogFields,
   readValidProcessV8Pressure,
   resolveIdleResidentReclaimPolicy,
   type HostMemoryReader,
@@ -1672,6 +1673,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             }
             active = memoryPressureActive;
             meta = {
+              ...(active ? pressureLogFields(snapshot, idleReclaimPolicy, evaluation.systemSources) : {}),
               availableMiB: Math.round(snapshot.availableBytes / (1024 * 1024)),
               totalMiB: Math.round(snapshot.totalBytes / (1024 * 1024)),
               enterMiB: Math.round(evaluation.enterBytes / (1024 * 1024)),
@@ -1687,6 +1689,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
               ? evaluateV8HeapPressure(v8Sample, processV8PressureActive, idleReclaimPolicy)
               : false;
             active = processV8PressureActive;
+            if (active && v8Sample) meta = pressureLogFields(v8Sample, idleReclaimPolicy);
           }
           if (active && pressureEligible.length > 0) {
             let taken = 0;
@@ -2233,11 +2236,15 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         forkWorkspacesFor(guestScopeOf(run.controller, run.relayKey), payload.options.resumeSessionId),
       );
       const workspaceScope = controllerDir(guestScopeOf(run.controller, run.relayKey));
-      const workspaceSegments = payload.options.resumeSessionId
+      const preferredSegments = payload.options.resumeSessionId
         ? await workspaceLayouts.read(workspaceScope, payload.options.resumeSessionId)
         : payload.acceptsWorkspaceNames
           ? newWorkspaceSegments(controllerDir(run.controller), payload.workspace.workingDir, payload.workspace.platform)
           : LEGACY_WORKSPACE_SEGMENTS;
+      const needsDeeperLayout = payload.virtualWorkspace && payload.options.resumeSessionId && run.kind === 'claude-code'
+        && payload.ancestorFiles.some((file) => (file.name === 'CLAUDE.md' || file.name === 'CLAUDE.local.md')
+          && file.up >= preferredSegments.length && file.up < LEGACY_WORKSPACE_SEGMENTS.length);
+      const workspaceSegments = needsDeeperLayout ? LEGACY_WORKSPACE_SEGMENTS : preferredSegments;
       run.workspaceSegments = payload.virtualWorkspace ? workspaceSegments : undefined;
       const previousMirrorRoots = run.forkWorkspaceIds.map((id) => path.join(shadowSessionRoot(run.controller, id), 'fs'));
       let guestHome: string | undefined;
@@ -2589,6 +2596,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         );
       }
       run.terminalOwnership = new RemoteTurnTerminalOwnership();
+      if (needsDeeperLayout && payload.options.resumeSessionId) {
+        await workspaceLayouts.expand(workspaceScope, payload.options.resumeSessionId);
+      }
       const layoutSaved = run.workspaceSegments
         && workspaceLayouts.record(workspaceScope, [handle.id, handle.requestSessionId], run.workspaceSegments);
       if (run.trust === 'guest' || run.forkWorkspaceIds.length) {

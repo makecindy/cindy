@@ -14311,20 +14311,43 @@ describe('CodexAgent MCP thread context hooks', () => {
       await handle.send({ type: 'user', content: 'Finish my existing work.' });
       return { host, handle, events };
     }
-    function compact(host: ReturnType<typeof installFakeHost>, turnId = 'turn-1') {
-      host.getThreadHandlers()!.itemStarted!({ threadId: nativeId, turnId, item: { id: 'compact', type: 'contextCompaction' } });
+    function compact(host: ReturnType<typeof installFakeHost>, turnId = 'turn-1', threadId = nativeId) {
+      host.getThreadHandlers()!.itemStarted!({ threadId, turnId, item: { id: 'compact', type: 'contextCompaction' } });
     }
-    function fail(host: ReturnType<typeof installFakeHost>, turnId = 'turn-1', error: { message: string; codexErrorInfo: CodexErrorInfo } = failure) {
+    function fail(host: ReturnType<typeof installFakeHost>, turnId = 'turn-1', error: { message: string; codexErrorInfo: CodexErrorInfo } = failure, threadId = nativeId) {
       const h = host.getThreadHandlers()!;
-      h.error!({ threadId: nativeId, turnId, willRetry: false, error });
-      h.turnCompleted!({ threadId: nativeId, turn: { id: turnId, status: 'failed', error } });
+      h.error!({ threadId, turnId, willRetry: false, error });
+      h.turnCompleted!({ threadId, turn: { id: turnId, status: 'failed', error } });
     }
-    it.each([false, true])('retains task history via a native fork, with partial output=%s', async (partial) => {
+    const proxy413 = {
+      message: 'unexpected status 413 Payload Too Large: {"error":{"type":"proxy_error","reason":"request_body_too_large"}}',
+      codexErrorInfo: 'other' as const,
+    };
+    const budgetMessage = 'Request text exceeds the local 32 MiB request budget after image recovery.';
+    const budgetBody = JSON.stringify({ error: { type: 'request_too_large', message: budgetMessage } });
+    const compactPrefix = 'Error running remote compact task: unexpected status 413 Payload Too Large: ';
+    const trailer = ', url: http://127.0.0.1:50626/responses';
+    const splitBudgetError = {
+      message: 'Error running remote compact task',
+      additionalDetails: 'unexpected status 413 Payload Too Large: ' + budgetBody + trailer,
+      codexErrorInfo: 'other' as const,
+    };
+    it.each([
+      { partial: false, error: failure },
+      { partial: true, error: failure },
+      { partial: true, error: proxy413 },
+      { partial: true, error: splitBudgetError },
+      { partial: true, error: { message: compactPrefix + budgetMessage + trailer, codexErrorInfo: 'other' as const } },
+      { partial: true, error: { message: compactPrefix + budgetBody + trailer, codexErrorInfo: 'other' as const } },
+      { partial: true, error: { message: 'unexpected status 413 Payload Too Large', additionalDetails: budgetBody, codexErrorInfo: 'other' as const } },
+      { partial: true, error: { message: 'HTTP 413: request body too large: 40000000 bytes exceeds proxy limit of 33554432 bytes', codexErrorInfo: 'other' as const } },
+      { partial: true, error: { message: 'unexpected status 413', additionalDetails: 'request body too large: >33554432 bytes exceeds proxy limit of 33554432 bytes', codexErrorInfo: 'other' as const } },
+    ])('retains task history via a native fork for $error.message, with partial output=$partial', async ({ partial, error }) => {
       const { host, handle, events } = await start();
       if (partial) host.getThreadHandlers()!.itemStarted!({ threadId: nativeId, turnId: 'turn-1',
         item: { id: 'tool-done', type: 'commandExecution', command: 'echo done', cwd: '/repo' } });
       compact(host);
-      fail(host);
+      fail(host, 'turn-1', error);
       await waitForExpectation(() => expect(handle.getCurrentTurnId?.()).toBe('turn-2'));
 
       const resume = host.request.mock.calls.find(([m]) => m === Method.ThreadFork)![1];
@@ -14334,13 +14357,72 @@ describe('CodexAgent MCP thread context hooks', () => {
       expect(turns[1][1]).toMatchObject({ threadId: 'fork-thread-id', input: partial ? [] : [{ type: 'text', text: 'Finish my existing work.' }] });
       expect(events.some(e => e.type === 'done' || e.type === 'error' && (e.data as { isTerminal?: boolean }).isTerminal)).toBe(false);
       expect(events.filter(e => e.type === 'session_id')).toContainEqual({ type: 'session_id', data: 'fork-thread-id', source: 'codex' });
-      fail(host);
+      fail(host, 'turn-1', error);
       expect(handle.getCurrentTurnId?.()).toBe('turn-2');
-      compact(host, 'turn-2');
-      fail(host, 'turn-2');
+      compact(host, 'turn-2', 'fork-thread-id');
+      fail(host, 'turn-2', error, 'fork-thread-id');
       await waitForExpectation(() => expect(handle.isTurnRunning?.()).toBe(false));
       expect(host.request.mock.calls.filter(([m]) => m === Method.TurnStart)).toHaveLength(2);
+      expect(host.request.mock.calls.filter(([m]) => m === Method.ThreadFork)).toHaveLength(1);
       await handle.close();
+    });
+    const statusError = (body: string) => ({
+      message: 'unexpected status 413 Payload Too Large',
+      additionalDetails: body + trailer,
+      codexErrorInfo: 'other' as const,
+    });
+    it.each([
+      { completedOnly: false, error: splitBudgetError, observed: '>33554432', limit: '33554432' },
+      { completedOnly: true, error: splitBudgetError, observed: '>33554432', limit: '33554432' },
+      { completedOnly: false, error: statusError(budgetMessage), observed: '>33554432', limit: '33554432' },
+      { completedOnly: true, error: statusError(budgetBody), observed: '>33554432', limit: '33554432' },
+      ...[false, true].map(completedOnly => ({
+        completedOnly, observed: '>322142586', limit: '44040192',
+        error: statusError(JSON.stringify({ error: { type: 'proxy_error', reason: 'attachment_recovery_unavailable',
+          message: 'request body too large: >322142586 bytes exceeds proxy limit of 44040192 bytes' } })),
+      })),
+    ])('keeps proxy limit $limit when summary compaction also fails with $error.message (completed only=$completedOnly)', async ({ completedOnly, error, observed, limit }) => {
+      const { host, handle, events } = await start();
+      try {
+        compact(host);
+        fail(host, 'turn-1', {
+          message: 'Error running remote compact task: unexpected status 413 Payload Too Large: ' +
+            'request body too large: >258724529 bytes exceeds proxy limit of 44040192 bytes',
+          codexErrorInfo: 'other',
+        });
+        await waitForExpectation(() => expect(handle.getCurrentTurnId?.()).toBe('turn-2'));
+        const threadId = 'fork-thread-id';
+        compact(host, 'turn-2', threadId);
+        if (completedOnly) {
+          host.getThreadHandlers()!.turnCompleted!({ threadId, turn: { id: 'turn-2', status: 'failed', error } });
+        } else fail(host, 'turn-2', error, threadId);
+        await waitForExpectation(() => expect(handle.isTurnRunning?.()).toBe(false));
+        const terminal = () => events.filter(e => e.type === 'error' && (e.data as { isTerminal?: boolean }).isTerminal);
+        await waitForExpectation(() => expect(terminal()).toHaveLength(1));
+        expect(terminal()[0].data).toMatchObject({
+          message: 'Error running remote compact task: unexpected status 413 Payload Too Large: ' +
+            `request body too large: ${observed} bytes exceeds proxy limit of ${limit} bytes`,
+        });
+        expect(host.request.mock.calls.filter(([m]) => m === Method.ThreadFork)).toHaveLength(1);
+      } finally { await handle.close(); }
+    });
+    it.each([
+      { compacting: true, message: 'unexpected status 413 Payload Too Large' },
+      { compacting: true, message: 'HTTP 413: {"reason":"request_body_too_large"}' },
+      { compacting: true, message: proxy413.message + ' HTTP 403' },
+      { compacting: true, message: compactPrefix + budgetBody.replace(budgetMessage, 'Upstream rejected this request as too large.') },
+      { compacting: true, message: compactPrefix + budgetBody.replace('request_too_large', 'permission_error') },
+      { compacting: false, message: compactPrefix + budgetBody },
+      { compacting: false, message: proxy413.message },
+    ])('does not fork for $message with compacting=$compacting', async ({ compacting, message }) => {
+      const { host, handle } = await start();
+      try {
+        if (compacting) compact(host);
+        fail(host, 'turn-1', { message, codexErrorInfo: 'other' });
+        await waitForExpectation(() => expect(handle.isTurnRunning?.()).toBe(false));
+        expect(host.request.mock.calls.filter(([m]) => m === Method.ThreadFork)).toHaveLength(0);
+        expect(host.request.mock.calls.filter(([m]) => m === Method.TurnStart)).toHaveLength(1);
+      } finally { await handle.close(); }
     });
     it.each([
       { format: 'provider code', message: 'Error running remote compact task: code: provider_invalid_request / 400', partial: false, completedOnly: false },

@@ -137,6 +137,29 @@ describe('model and IM settings native persistence', () => {
     expect(await updateHostSettings(caller, await request('pluginCindy', { set: { inflightLimits: [{ ghostId: 'fixture-plugin', limit: 3 }] } }))).toMatchObject({ saved: true });
     expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toMatchObject({ ...previous, inflightLimits: { 'fixture-plugin': 3 } });
   });
+  it.each(['ask', 'bypassPermissions'])('keeps a local-only %s plugin permission while the rest stays editable', async permissionMode => {
+    configureAdditionalNativeOperations({ plugins: nativePluginSettings } as never);
+    const dir = path.join(context.root, 'owners', 'test-first'); fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, 'ghost-errand-prefs.json');
+    const saved = (id: string) => JSON.parse(fs.readFileSync(file, 'utf8')).errand[id];
+    fs.writeFileSync(file, JSON.stringify({ errand: {
+      'fixture-plugin': { permissionMode, effort: 'high' }, 'other-plugin': { permissionMode: 'plan' },
+    } }));
+    expect(await getHostSettings(caller, 'pluginErrand')).toMatchObject({ status: 'ready', value: {
+      permissions: [{ ghostId: 'other-plugin', permissionMode: 'plan' }],
+      routes: [{ ghostId: 'fixture-plugin', effort: 'high' }],
+    } });
+
+    expect(await updateHostSettings(caller, await request('pluginErrand', { clear: ['routes', 'permissions'] }))).toMatchObject({ saved: true });
+    expect(saved('fixture-plugin')).toEqual({ permissionMode });
+    expect(saved('other-plugin')).toBeUndefined();
+
+    const permissions = (mode: string) => ({ set: { permissions: [{ ghostId: 'fixture-plugin', permissionMode: mode }] } });
+    await expect(request('pluginErrand', permissions(permissionMode)).then(change => updateHostSettings(caller, change))).rejects.toThrow();
+    expect(saved('fixture-plugin')).toEqual({ permissionMode });
+    expect(await updateHostSettings(caller, await request('pluginErrand', permissions('plan')))).toMatchObject({ saved: true });
+    expect(saved('fixture-plugin')).toEqual({ permissionMode: 'plan' });
+  });
   it('passive reads do not claim legacy files or create defaults', async () => {
     for (const domain of ['subagentModel', 'auxiliaryModel', 'imGlobal', 'imFeishu', 'imWechat'] as const) {
       expect(await getHostSettings(caller, domain)).toMatchObject({ status: 'ready', customizedKeys: [] });

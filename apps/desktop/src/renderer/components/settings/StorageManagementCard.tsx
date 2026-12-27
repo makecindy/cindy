@@ -461,8 +461,9 @@ export function StorageManagementCard() {
       if (!result.cleared) return;
       toast.success(t(dir.clearedKey));
       void refreshStats();
-    } catch {
-      toast.error(t(dir.clearFailedKey));
+    } catch (error) {
+      toast.error(t(extractIpcError(error)?.code === 'UNSUPPORTED_CAPABILITY'
+        ? 'settings.about.storage.legacyImagesClearUnavailable' : dir.clearFailedKey));
     } finally {
       directoryCleanupBusyRef.current = false;
     }

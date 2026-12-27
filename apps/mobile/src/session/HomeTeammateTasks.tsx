@@ -17,9 +17,9 @@ import {
   spacing,
   typeScale,
   useTheme,
-  useThemedStyles,
   type ThemeColors,
 } from '@/theme';
+import { useReadingThemedStyles } from '@/theme/useReadingStyles';
 import { useWallpaperReadingSurface } from '@/theme/useWallpaperReadingSurface';
 import { useWallpaper } from '@/theme/wallpaper';
 import { useMinuteNow } from '@/utils/useMinuteNow';
@@ -90,7 +90,7 @@ export const MobileTaskStatusGlyph = memo(function MobileTaskStatusGlyph({
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
-  const styles = useThemedStyles(makeStyles);
+  const styles = useReadingThemedStyles(makeStyles);
   if (status === 'error') {
     return (
       <View style={styles.glyphSlot} testID="mobile.taskGlyph.error">
@@ -156,7 +156,7 @@ export const MobileTaskStatusGlyph = memo(function MobileTaskStatusGlyph({
 });
 
 export const TaskRowAge = memo(function TaskRowAge({ timestampMs }: { timestampMs: number }) {
-  const styles = useThemedStyles(makeStyles);
+  const styles = useReadingThemedStyles(makeStyles);
   const { t } = useTranslation();
   const now = useMinuteNow();
   if (!Number.isFinite(timestampMs) || timestampMs <= 0) return null;
@@ -172,7 +172,7 @@ export const TaskRowAge = memo(function TaskRowAge({ timestampMs }: { timestampM
 });
 
 export function useTeammateTaskStyles() {
-  return useThemedStyles(makeStyles);
+  return useReadingThemedStyles(makeStyles);
 }
 
 export const HomeTeammateNestedTasks = memo(function HomeTeammateNestedTasks({
@@ -192,7 +192,7 @@ export const HomeTeammateNestedTasks = memo(function HomeTeammateNestedTasks({
 }) {
   const { t } = useTranslation();
   const { colors, mode } = useTheme();
-  const styles = useThemedStyles(makeStyles);
+  const styles = useReadingThemedStyles(makeStyles);
   const wallpaper = useWallpaper();
   const readingSurface = useWallpaperReadingSurface(wallpaper);
   const activeSelection = useHighlightedHomeSelection();
@@ -301,7 +301,7 @@ export const HomeTeammatesStripActiveTasks = memo(function HomeTeammatesStripAct
 }) {
   const { t } = useTranslation();
   const { colors, mode } = useTheme();
-  const styles = useThemedStyles(makeStyles);
+  const styles = useReadingThemedStyles(makeStyles);
   const wallpaper = useWallpaper();
   const readingSurface = useWallpaperReadingSurface(wallpaper);
   const activeSelection = useHighlightedHomeSelection();
@@ -313,21 +313,19 @@ export const HomeTeammatesStripActiveTasks = memo(function HomeTeammatesStripAct
   const uniquePartnerCount = new Set(entries.map((entry) => entry.teammateKey)).size;
   const workingCount = entries.filter((entry) => entry.item.status === 'running').length;
   const hasError = entries.some((entry) => entry.item.status === 'error');
-  const hasAwaiting = entries.some((entry) => entry.item.status === 'awaiting');
+  const awaitingCount = entries.filter((entry) => entry.item.status === 'awaiting').length;
+  const hasAwaiting = awaitingCount > 0;
   const hasUnreadDone = entries.some((entry) => entry.item.unreadDone);
 
-  const summaryLabel =
-    workingCount > 0 && workingCount < entries.length
-      ? `${t('devices.sessionImport.groupTasks', { count: entries.length })} · ${t('devices.list.menu.inbox.working')} ${workingCount}`
-      : workingCount > 0
-        ? `${t('devices.list.menu.inbox.working')} ${workingCount}`
-        : t('devices.sessionImport.groupTasks', { count: entries.length });
-  const summaryStatusLabels = [
-    ...(hasError ? [t(mobileTaskStatusLabelKey('error'))] : []),
-    ...(hasAwaiting ? [t(mobileTaskStatusLabelKey('awaiting'))] : []),
-    ...(hasUnreadDone ? [t(mobileTaskStatusLabelKey('pending', true))] : []),
-  ];
-  const toggleAccessibilityLabel = [summaryLabel, ...summaryStatusLabels].filter(Boolean).join(', ');
+  const summaryLabel = hasAwaiting
+    ? t('devices.companions.needsResponse', { count: awaitingCount })
+    : '';
+  const toggleAccessibilityLabel = [
+    summaryLabel || (expanded ? t('devices.companions.collapseNested') : t('devices.companions.expandNested')),
+    hasError && t(mobileTaskStatusLabelKey('error')),
+    workingCount > 0 && t(mobileTaskStatusLabelKey('running')),
+    hasUnreadDone && t(mobileTaskStatusLabelKey('pending', true)),
+  ].filter(Boolean).join(', ');
 
   const visibleEntries = showAll ? entries : entries.slice(0, MAX_NESTED_PREVIEW);
   const hiddenCount = entries.length - visibleEntries.length;

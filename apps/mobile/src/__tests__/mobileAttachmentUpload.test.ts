@@ -1,6 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
-import { apiFetchRaw } from '@/api/client';
+import { __testing as authOwnerTesting, rememberMobileAccessToken, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { apiFetchRaw, registerAccountUnavailableHandler } from '@/api/client';
 import { clearMobileAgentNetMediaRoutes, resetMobileAgentNetMediaRoutes } from '@/device-link/agentNetMediaRouteStore';
 import { installPeerStreamTransport, installPeerUpload } from '@/device-link/peerFileRegistry';
 import { installMobileAgentNetMedia } from '@/device-link/agentNetMediaRegistry';
@@ -826,6 +826,34 @@ describe('mobileAttachmentUpload', () => {
       token: 'token-1',
       body: { key: 'cindy/device-link/user-1/photo.png' },
     });
+  });
+
+  it('does not sign out the new account when discarding with the old token reports it unavailable', async () => {
+    const signOut = vi.fn();
+    const dispose = registerAccountUnavailableHandler(signOut);
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ error: { code: 'ACCOUNT_UNAVAILABLE' } }), { status: 401 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const path = buildAttachmentOssRef({ ossKey: 'cindy/device-link/user-1/photo.png' });
+    const discard = async (token: string) => {
+      fetchMock.mockClear();
+      discardMobileUploadedAttachment({ path }, { getToken: async () => token });
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    };
+    try {
+      setMobileAuthOwner('account-a');
+      rememberMobileAccessToken('token-a');
+      setMobileAuthOwner('account-b');
+      rememberMobileAccessToken('token-b');
+      await discard('token-a');
+      expect(signOut).not.toHaveBeenCalled();
+      await discard('token-b');
+      expect(signOut).toHaveBeenCalledOnce();
+    } finally {
+      dispose();
+      authOwnerTesting.reset();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('does not call the media DELETE endpoint for non-OSS attachments or when delete fails', async () => {

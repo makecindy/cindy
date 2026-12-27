@@ -108,6 +108,7 @@ export async function watchPrivacyInput(
   const child = effectiveRuntime.spawn(await effectiveRuntime.resolveBinary());
   const closed = new Promise<void>((resolve) => child.once('close', () => resolve()));
   let stopped = false;
+  let exited = false;
   let watching = false;
   let buffer = '';
   let pending: { expected: string; done(error?: Error): void } | undefined;
@@ -120,9 +121,11 @@ export async function watchPrivacyInput(
     clearTimeout(coverageDeadline);
     pending?.done(error);
     child.stdin.end();
-    const timer = setTimeout(() => child.kill(), 1000);
-    timer.unref();
-    child.once('exit', () => clearTimeout(timer));
+    if (!exited) {
+      const timer = setTimeout(() => child.kill(), 1000);
+      timer.unref();
+      child.once('exit', () => clearTimeout(timer));
+    }
     return closed;
   };
   const fail = (error = new Error('DESKTOP_PRIVACY_UNAVAILABLE')) => {
@@ -167,9 +170,12 @@ export async function watchPrivacyInput(
   const ready = wait('ready');
   child.stderr.resume();
   child.on('error', () => fail());
-  child.on('exit', () => fail());
+  child.on('exit', () => {
+    exited = true;
+    if (watching) fail();
+  });
+  child.on('close', () => fail());
   if (process.platform === 'win32') {
-    child.on('close', () => fail());
     child.stdout.on('end', () => fail());
     child.stdout.on('error', () => fail());
   }
@@ -193,12 +199,13 @@ export async function watchPrivacyInput(
     }
   });
   heartbeat = setInterval(() => {
+    if (exited) return;
     if (child.stdin.writableLength > 1024) fail();
     else child.stdin.write('ping\n');
   }, 1000);
   try {
     await ready;
-    if (stopped) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+    if (stopped || exited) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
     watching = true;
     return {
       ...(process.platform === 'win32' ? { verifyCoverage } : {}),

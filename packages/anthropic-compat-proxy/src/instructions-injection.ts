@@ -53,25 +53,39 @@ function isDeveloperTextPart(part: unknown): part is { text: string } {
     || part.type === 'output_text';
 }
 
-function inputHasDeveloperInstructions(body: unknown, productInstructions: string): boolean {
+export function inputHasDeveloperInstructions(
+  body: unknown,
+  productInstructions: string,
+  textPartSeparator?: '' | '\n\n',
+): boolean {
   if (!productInstructions || !isPlainObject(body) || !Array.isArray(body.input)) return false;
   for (const item of body.input) {
     if (!isPlainObject(item) || item.role !== 'developer') continue;
     if (typeof item.content === 'string') {
+      if (textPartSeparator === '\n\n' && !item.content.trim()) continue;
       if (item.content.includes(productInstructions)) return true;
       continue;
     }
     if (!Array.isArray(item.content)) continue;
     const textParts: string[] = [];
     for (const part of item.content) {
-      if (!isDeveloperTextPart(part)) continue;
-      if (part.text.includes(productInstructions)) return true;
-      textParts.push(part.text);
+      let text: string;
+      if (isDeveloperTextPart(part)) {
+        text = part.text;
+      } else if (textPartSeparator !== undefined && isPlainObject(part)
+        && part.type === 'refusal' && typeof part.refusal === 'string') {
+        text = part.refusal;
+      } else {
+        continue;
+      }
+      if (textPartSeparator === '\n\n' && !text.trim()) continue;
+      if (text.includes(productInstructions)) return true;
+      textParts.push(text);
     }
-    if (
-      textParts.length > 1
-      && (textParts.join('').includes(productInstructions) || textParts.join('\n').includes(productInstructions))
-    ) {
+    if (textParts.length < 2) continue;
+    if (textPartSeparator !== undefined) {
+      if (textParts.join(textPartSeparator).includes(productInstructions)) return true;
+    } else if (textParts.join('').includes(productInstructions) || textParts.join('\n').includes(productInstructions)) {
       return true;
     }
   }
