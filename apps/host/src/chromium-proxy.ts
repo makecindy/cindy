@@ -119,7 +119,8 @@ interface Worker {
   transport: ReturnType<typeof createChromiumProxyWorkerTransport>;
   ready: Promise<void>;
   isReady: () => boolean;
-  request: (message: Record<string, unknown>, timeoutMs: number) => Promise<string>;
+  request: (message: Record<string, unknown>, timeoutMs: number, unrefTimer?: boolean) => Promise<string>;
+  abortPending: (reason: string) => void;
   exited: Promise<void>;
 }
 
@@ -129,6 +130,8 @@ export function createChromiumProxyHelper(options: ChromiumProxyHelperOptions): 
   const assets = options.assets ?? defaultAssets;
   const platform = options.platform ?? process.platform;
   let worker: Worker | null = null;
+  const stopping = new Map<Worker, Promise<void>>();
+  const pinging = new WeakSet<Worker>();
   let state: ChromiumProxyHelperState = 'not-started';
   let retryAt = 0;
   let backoff = FIRST_BACKOFF_MS;
@@ -141,11 +144,21 @@ export function createChromiumProxyHelper(options: ChromiumProxyHelperOptions): 
     log.warn('Chromium proxy helper unavailable — using the fallback for system proxy settings', { reason });
   }
 
-  function stopWorker(target: Worker): Promise<void> {
+  function stopWorker(target: Worker, reason = 'stopped'): Promise<void> {
+    target.abortPending(reason);
     if (worker === target) worker = null;
-    target.transport.close();
-    const terminate = setTimeout(() => target.child.kill('SIGTERM'), 500);
-    const kill = setTimeout(() => target.child.kill('SIGKILL'), 1500);
+    const active = stopping.get(target);
+    if (active) return active;
+    try {
+      target.transport.close();
+    } catch {
+    }
+    const terminate = setTimeout(() => {
+      try { target.child.kill('SIGTERM'); } catch {}
+    }, 500);
+    const kill = setTimeout(() => {
+      try { target.child.kill('SIGKILL'); } catch {}
+    }, 1500);
     terminate.unref?.();
     kill.unref?.();
     let deadline: NodeJS.Timeout | undefined;
@@ -156,8 +169,14 @@ export function createChromiumProxyHelper(options: ChromiumProxyHelperOptions): 
         resolve();
       }, STOP_TIMEOUT_MS);
       deadline.unref?.();
-    })]);
-    return stopped.finally(() => { clearTimeout(terminate); clearTimeout(kill); clearTimeout(deadline); });
+    })]).finally(() => {
+      clearTimeout(terminate);
+      clearTimeout(kill);
+      clearTimeout(deadline);
+      stopping.delete(target);
+    });
+    stopping.set(target, stopped);
+    return stopped;
   }
 
   function deferRestart(reason: string, nextState: 'backoff' | 'unavailable' = 'backoff'): void {
@@ -169,7 +188,7 @@ export function createChromiumProxyHelper(options: ChromiumProxyHelperOptions): 
 
   function fail(target: Worker, reason: string): void {
     if (worker !== target) return;
-    void stopWorker(target);
+    void stopWorker(target, reason);
     if (!closed) deferRestart(reason);
   }
 
@@ -201,34 +220,49 @@ export function createChromiumProxyHelper(options: ChromiumProxyHelperOptions): 
     const readyPromise = new Promise<void>((resolve, reject) => { resolveReady = resolve; rejectReady = reject; });
     readyPromise.catch(() => {});
     const exited = new Promise<void>(resolve => { child.once('exit', () => resolve()); child.once('error', () => resolve()); });
+    const abortPending = (reason: string) => {
+      const error = new ChromiumProxyUnavailableError(reason);
+      rejectReady(error);
+      for (const entry of pending.values()) entry.reject(error);
+      pending.clear();
+    };
     const self: Worker = {
       child,
       transport,
       ready: readyPromise,
       isReady: () => ready,
+      abortPending,
       exited,
-      request(message, timeoutMs) {
+      request(message, timeoutMs, unrefTimer = false) {
+        if (!transport.canWrite()) {
+          return Promise.reject(new ChromiumProxyUnavailableError('write failed'));
+        }
         const id = ++sequence;
         return new Promise<string>((resolve, reject) => {
           const timer = setTimeout(() => { pending.delete(id); reject(new ChromiumProxyUnavailableError('no answer in time')); }, timeoutMs);
+          if (unrefTimer) timer.unref?.();
+          const failWrite = () => {
+            const entry = pending.get(id);
+            if (!entry) return;
+            pending.delete(id);
+            entry.reject(new ChromiumProxyUnavailableError('write failed'));
+          };
           pending.set(id, {
             resolve: (value) => { clearTimeout(timer); resolve(value); },
             reject: (error) => { clearTimeout(timer); reject(error); },
           });
-          transport.write(JSON.stringify({ id, ...message }), (error) => {
-            if (error) {
-              pending.get(id)?.reject(new ChromiumProxyUnavailableError('write failed'));
-              pending.delete(id);
-            }
-          });
+          try {
+            transport.write(JSON.stringify({ id, ...message }), (error) => {
+              if (error) failWrite();
+            });
+          } catch {
+            failWrite();
+          }
         });
       },
     };
     const gone = () => {
-      const error = new ChromiumProxyUnavailableError('the helper exited');
-      rejectReady(error);
-      for (const entry of pending.values()) entry.reject(error);
-      pending.clear();
+      abortPending('the helper exited');
       fail(self, 'the helper exited');
     };
     child.once('exit', gone);
@@ -260,7 +294,15 @@ export function createChromiumProxyHelper(options: ChromiumProxyHelperOptions): 
   }
 
   function checkAlive(target: Worker): void {
-    target.request({ method: 'ping' }, PING_TIMEOUT_MS).catch(() => fail(target, 'no answer to a ping'));
+    if (closed || worker !== target || pinging.has(target)) return;
+    pinging.add(target);
+    target.request({ method: 'ping' }, PING_TIMEOUT_MS, true).then(
+      () => { pinging.delete(target); },
+      () => {
+        pinging.delete(target);
+        fail(target, 'no answer to a ping');
+      },
+    );
   }
 
   return {
@@ -299,10 +341,17 @@ export function createChromiumProxyHelper(options: ChromiumProxyHelperOptions): 
           })]);
         } finally { clearTimeout(timer); }
       }
+      if (closed) throw new ChromiumProxyUnavailableError('stopped');
+      if (worker !== target) throw new ChromiumProxyUnavailableError('restarting');
+      const remainingMs = deadline - now();
+      if (remainingMs <= 0) throw new ChromiumProxyUnavailableError('not ready yet');
       try {
-        return await target.request({ method: 'resolve', url: helperUrl(url) }, Math.max(1, deadline - now()));
+        return await target.request({ method: 'resolve', url: helperUrl(url) }, remainingMs);
       } catch (error) {
-        if (error instanceof ChromiumProxyUnavailableError && error.message.includes('no answer in time')) checkAlive(target);
+        if (error instanceof ChromiumProxyUnavailableError) {
+          if (error.message.includes('no answer in time')) checkAlive(target);
+          else if (error.message.includes('write failed')) fail(target, 'write failed');
+        }
         throw error;
       }
     },
@@ -311,9 +360,14 @@ export function createChromiumProxyHelper(options: ChromiumProxyHelperOptions): 
       closed = true;
       state = 'stopped';
       if (worker) {
-        worker.child.ref?.();
-        await stopWorker(worker);
+        void stopWorker(worker, 'stopped');
       }
+      const stops: Promise<void>[] = [];
+      for (const [target, stop] of stopping) {
+        target.child.ref?.();
+        stops.push(stop);
+      }
+      await Promise.all(stops);
     },
   };
 }
