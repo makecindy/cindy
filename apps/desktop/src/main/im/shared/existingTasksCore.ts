@@ -1,4 +1,3 @@
-import path from 'node:path';
 import { and, desc, eq, exists, inArray, isNull, not, or, sql } from 'drizzle-orm';
 
 import { HOOK_CHAT_WORKSPACE_ALIAS } from '../../../shared/hookControlIpc.js';
@@ -15,7 +14,7 @@ import { getManagedWorktreeBasePath } from '../../../shared/managedWorktreePaths
 import type { SessionSource } from '../../../shared/sessionSource.js';
 import { normalizeWorkingDirForStorage } from '../../../shared/workingDir.js';
 import { HOOK_REFOLLOW_FINGERPRINT } from '../../hook-control/defaultRouteFollow.js';
-import { isPathWithin } from '../../hook-control/paths.js';
+import { availableProjectRoots } from '../../hook-control/paths.js';
 import { getDbClient } from '../../localDb/client/current.js';
 import { drizzleForWrite } from '../../localDb/client/drizzleProxy.js';
 import { botSessionLinks, sessions } from '../../localDb/schema.js';
@@ -109,10 +108,13 @@ function officialWorkspaceOf(row: TaskRow): string | null {
   const dir = row.workingDir && normalizeWorkingDirForStorage(row.workingDir);
   if (!dir) return null;
   const project = getManagedWorktreeBasePath(dir) ?? dir;
-  return Object.entries(getImProjectPorts()?.projectWorkspaces() ?? {})
-    .filter(([alias]) => alias !== HOOK_CHAT_WORKSPACE_ALIAS)
+  const ports = getImProjectPorts();
+  const projects = Object.entries(ports?.projectWorkspaces() ?? {}).filter(([alias]) => alias !== HOOK_CHAT_WORKSPACE_ALIAS);
+  const available = availableProjectRoots(
+    projects.map(([, root]) => root), Object.values(ports?.removedProjects?.() ?? {}), project);
+  return projects
     .sort((a, b) => b[1].length - a[1].length)
-    .find(([, base]) => isPathWithin(path.resolve(base), project))?.[0] ?? null;
+    .find(([, base]) => available.includes(base))?.[0] ?? null;
 }
 
 function personalScopeOf(row: TaskRow, channel: ImDefaultSettingsChannel): TaskScope | null {

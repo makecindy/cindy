@@ -1,4 +1,5 @@
 import type { ProjectCatalogEntry, ProjectRemovalChange } from './projectWorkspaces.js';
+import { isPathWithin } from './paths.js';
 import { planProjectWorkspaces, releasedProjectNames } from './projectWorkspaces.js';
 import type { SlackHookStore } from './store.js';
 
@@ -73,6 +74,10 @@ export function createProjectWorkspaceSync(deps: ProjectWorkspaceSyncDeps): Proj
       isRegistered: catalog.isRegistered,
       ...(change ? { change } : {}),
     });
+    if (change?.removed && !Object.values(plan.removed).some((root) =>
+      isPathWithin(root, change.directory) && isPathWithin(change.directory, root))) {
+      throw new Error('IM project is no longer available');
+    }
     const releasedNames = plan.changed
       ? releasedProjectNames(
           { workspaces: state.workspaces, retired: state.retiredWorkspaces ?? {}, removed: state.removedProjects ?? {} },

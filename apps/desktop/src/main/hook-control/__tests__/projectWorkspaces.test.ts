@@ -445,6 +445,19 @@ describe('createProjectWorkspaceSync', () => {
     expect(f.mem.state().workspaces).toEqual({ app: '/app' });
   });
 
+  it('移除途中项目被侧栏隐藏: 报错而不是假装已移除; 已移除的再移除一次仍算成功', async () => {
+    const f = removalFixture({ workspaces: { app: '/app', docs: '/docs' } }, [
+      { path: '/app', name: 'app' }, { path: '/docs', name: 'docs' },
+    ]);
+    f.catalog.hidden.add('/app');
+    await expect(f.sync.setProjectRemoved('/app', true)).rejects.toThrow('no longer available');
+    expect(f.mem.state().removedProjects ?? {}).toEqual({});
+
+    await f.sync.setProjectRemoved('/docs', true);
+    await f.sync.setProjectRemoved('/docs', true);
+    expect(f.mem.state().removedProjects).toEqual({ docs: '/docs' });
+  });
+
   it('项目列表没就绪时移除报错, 不假装成功', async () => {
     const mem = memoryStore({ projectCatalogMigrated: true, workspaces: { app: '/app' } });
     const sync = createProjectWorkspaceSync({

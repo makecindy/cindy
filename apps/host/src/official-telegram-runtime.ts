@@ -93,6 +93,7 @@ export function hostOfficialHookConnection(
     retiredWorkspaceNames: Object.keys(config.retiredWorkspaces ?? {}).filter(
       name => !Object.hasOwn(config.workspaces, name),
     ),
+    removedProjectRoots: Object.values(config.removedProjects ?? {}),
     createdAt: 0,
   };
 }
@@ -227,6 +228,7 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
       projectSync = workspaceSync;
       projectPorts = createHostImProjectPorts({
         workspaces: () => store.get().workspaces,
+        removedProjects: () => store.get().removedProjects ?? {},
         syncWorkspaces: () => trackProjectSync(workspaceSync.run()),
         async loadCatalog() {
           const catalog = await readImProjectCatalog(ports.readHiddenProjects);
@@ -241,7 +243,7 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
       syncProjectPorts();
       return {
         syncProjectWorkspaces: () => trackProjectSync(workspaceSync.run()),
-        listRecentSessions: () => { assertCurrent(); return listRecentHookSessions(store.get().workspaces); },
+        listRecentSessions: () => { assertCurrent(); const { workspaces, removedProjects } = store.get(); return listRecentHookSessions(workspaces, removedProjects); },
         dispatcher: createHookDispatcher({
           resolveCompanionTarget: ports.resolveCompanionTarget,
           getConnection: id => ports.isCurrent() ? hostOfficialHookConnection(id, store.get(), ports) : null,

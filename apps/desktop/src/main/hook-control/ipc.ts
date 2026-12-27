@@ -586,6 +586,9 @@ function offlineHookView(current: SlackHookStore): SlackHookView {
   const { workspaces, removedProjects } = current.get();
   return { ...disabledHookView(), workspaces, removedProjects };
 }
+export function currentImRemovedProjects(): Readonly<Record<string, string>> {
+  return store?.get().removedProjects ?? {};
+}
 export function currentPluginImProjectWorkspaces(): Readonly<Record<string, string>> {
   return store?.get().workspaces ?? {};
 }
@@ -724,6 +727,7 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
           retiredWorkspaceNames: Object.keys(config.retiredWorkspaces ?? {}).filter(
             (name) => !Object.hasOwn(config.workspaces, name),
           ),
+          removedProjectRoots: Object.values(config.removedProjects ?? {}),
           createdAt: 0,
         };
       },
@@ -890,7 +894,10 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
       dispatcher,
       getAccountFingerprint: currentAccountFingerprint,
       accountInitiallyActive: false,
-      listRecentSessions: () => listRecentHookSessions(store!.get().workspaces),
+      listRecentSessions: () => {
+        const { workspaces, removedProjects } = store!.get();
+        return listRecentHookSessions(workspaces, removedProjects);
+      },
       syncProjectWorkspaces: () => projectWorkspaceSync.run(),
       listAgentModels: listHookAgentModels,
       openExternalUrl: (url) => {

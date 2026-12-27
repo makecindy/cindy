@@ -1,6 +1,7 @@
 import { createLogger } from '../../logger.js';
 import { getDesktopProviderService } from '../../maker-host/createDesktopProviderService.js';
 import {
+  currentImRemovedProjects,
   currentPluginImProjectWorkspaces,
   loadImControlProjectCatalog,
   readPluginImProjectCatalog,
@@ -19,6 +20,7 @@ export function wireFeishuGroupProjectPorts(): void {
   setControlProjectCatalogSource(loadImControlProjectCatalog);
   setImProjectPorts({
     projectWorkspaces: () => currentPluginImProjectWorkspaces(),
+    removedProjects: () => currentImRemovedProjects(),
     syncProjectWorkspaces: async () => {
       await readPluginImProjectCatalog();
     },

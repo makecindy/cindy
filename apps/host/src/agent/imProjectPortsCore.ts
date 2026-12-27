@@ -13,6 +13,7 @@ import {
 
 export interface HostImProjectPortsDeps {
   workspaces(): Readonly<Record<string, string>>;
+  removedProjects(): Readonly<Record<string, string>>;
   syncWorkspaces(): Promise<unknown>;
   loadCatalog(): Promise<ControlProjectCatalog | null>;
   routePorts: Parameters<typeof resolveSharedImProjectConfig>[0];
@@ -29,6 +30,7 @@ export interface HostImProjectPorts extends ImProjectPorts {
 export function createHostImProjectPorts(deps: HostImProjectPortsDeps): HostImProjectPorts {
   return {
     projectWorkspaces: () => (deps.isCurrent() ? deps.workspaces() : {}),
+    removedProjects: () => (deps.isCurrent() ? deps.removedProjects() : {}),
     async syncProjectWorkspaces() {
       deps.assertCurrent();
       await deps.syncWorkspaces();

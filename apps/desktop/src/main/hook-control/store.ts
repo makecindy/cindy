@@ -83,6 +83,7 @@ export interface HookConnectionConfig {
   companionBotId?: string | null;
   workspaces: Record<string, string>;
   retiredWorkspaceNames?: readonly string[];
+  removedProjectRoots?: readonly string[];
   createdAt: number;
 }
 
@@ -803,6 +804,7 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
       if (raw.version !== 2 || !isSettingsRecord(raw.accounts) || !isSettingsRecord(raw.accounts[fingerprint])) return null;
       return viewOf({
         version: 2, urlOverride: null, workspaces: parseWorkspaces(raw.workspaces),
+        removedProjects: parseWorkspaces(raw.removedProjects),
         accounts: { [fingerprint]: parseAccount(raw.accounts[fingerprint]) },
       }, fingerprint);
     },
