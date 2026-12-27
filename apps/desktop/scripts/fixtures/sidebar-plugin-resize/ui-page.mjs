@@ -7,15 +7,20 @@ export default {
   notCovered: 'McpAppCard controller/sandbox rendering and native material; covered by unit tests',
   stubs: {
     'src/renderer/cindy-brain/PluginUiView': `
-      import { useState } from 'react';
-      export function PluginUiView({ sidebarHeight, sidebarViewportRef, composerPlacement }) {
+      import { useEffect, useState } from 'react';
+      export function PluginUiView({ sidebarHeight, sidebarViewportRef, composerPlacement, viewId }) {
         const fixtureCase = window.__uiPage.ctx.case;
         const details = composerPlacement === JSON.stringify(['details']);
         const tall = fixtureCase === 'clipped' || (details && ['multiple', 'collapse-restored'].includes(fixtureCase));
         const [approvalPending, setApprovalPending] = useState(fixtureCase === 'approval');
+        useEffect(() => {
+          const requestApproval = () => setApprovalPending(true);
+          window.addEventListener('fixture-request-approval', requestApproval);
+          return () => window.removeEventListener('fixture-request-approval', requestApproval);
+        }, []);
         return <div>
           {approvalPending && <button type="button" style={{ display: 'block', height: 96 }} onClick={() => setApprovalPending(false)}>Approve tool</button>}
-          <div ref={sidebarViewportRef} data-plugin-page={details ? 'details' : 'summary'} style={{ height: sidebarHeight ?? (tall ? 420 : 132), overflowY: 'auto', padding: 12 }}>
+          <div ref={sidebarViewportRef} data-plugin-view={viewId} data-plugin-page={details ? 'details' : 'summary'} style={{ height: sidebarHeight ?? (tall ? 420 : viewId === 'alternate' ? 250 : 132), overflowY: 'auto', padding: 12 }}>
             <div style={{ height: 600 }}>Fixture plugin content</div>
           </div>
         </div>;
@@ -195,18 +200,27 @@ export default {
       await page.keyboard.press('ArrowDown');
       await expectHeight(shrunk);
       await ui.capture('clipped-resize');
-      if (ui.case === 'approval') {
-        const savedHeight = () => page.evaluate(() => Object.entries(localStorage).find(([key]) => key.startsWith('height.'))?.[1]);
-        const beforeApproval = await savedHeight();
-        assert.ok(Number(beforeApproval) > 0);
+      const savedHeight = () => page.evaluate(() => Object.entries(localStorage).find(([key]) => key.startsWith('height.'))?.[1]);
+      const beforeApproval = await savedHeight();
+      assert.ok(Number(beforeApproval) > 0);
+      if (ui.case === 'clipped') {
+        const before = await separator.evaluate(el => el.parentElement.parentElement.clientHeight);
+        const waitForListHeight = height => page.waitForFunction(expected =>
+          document.querySelector('[aria-label="Weekly plan"][role="separator"]')?.parentElement.parentElement.clientHeight === expected, height);
+        await page.evaluate(() => window.dispatchEvent(new Event('fixture-request-approval')));
+        await approval.waitFor();
+        await waitForListHeight(before + 96);
         await approval.click();
         await approval.waitFor({ state: 'detached' });
-        await expectHeight(shrunk);
-        assert.equal(await savedHeight(), beforeApproval);
-        await separator.focus();
-        await page.keyboard.press('Enter');
-        await expectHeight(automaticHeight);
+        await waitForListHeight(before);
+      } else {
+        await approval.click();
+        await approval.waitFor({ state: 'detached' });
       }
+      await expectHeight(shrunk);
+      assert.equal(await savedHeight(), beforeApproval);
+      await separator.press('Enter');
+      await expectHeight(automaticHeight);
       return;
     }
     const box = await pageEl.boundingBox();
@@ -233,5 +247,21 @@ export default {
     await page.keyboard.press('Enter');
     assert.equal(await page.evaluate(() => Object.entries(localStorage).some(([key]) => key.startsWith('height.'))), false);
     await page.waitForFunction(() => Math.abs(document.querySelector('[data-plugin-page]').getBoundingClientRect().height - 132) < 1);
+    const switchView = async view => {
+      await page.evaluate(() => window.dispatchEvent(new Event('fixture-switch-sidebar-view')));
+      await page.locator(`[data-plugin-view="${view}"]`).waitFor();
+    };
+    await separator.press('ArrowUp');
+    await switchView('alternate');
+    assert.equal(Math.round((await pageEl.boundingBox()).height), 250);
+    await separator.press('ArrowUp');
+    await switchView('view');
+    assert.equal(Math.round((await pageEl.boundingBox()).height), 140);
+    await page.evaluate(() => window.dispatchEvent(new Event('fixture-remount-sidebar')));
+    await page.locator('[data-sidebar-mount="1"]').waitFor();
+    await separator.waitFor();
+    assert.equal(Math.round((await pageEl.boundingBox()).height), 140);
+    await switchView('alternate');
+    assert.equal(Math.round((await pageEl.boundingBox()).height), 258);
   },
 };

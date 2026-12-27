@@ -919,7 +919,7 @@ function PluginUiSidebarSection({ entry, sessionId, storageKey, availableHeight,
   const view = getApprovedGhostHostUi(entry.ghost)?.views?.find(view => view.id === entry.contribution.view);
   const available = !!view && (view.scope !== 'task' || sessionId && !getStickySessionDeviceId(sessionId));
   const title = state?.title ?? entry.contribution.title;
-  const size = useSidebarSectionSize('height.' + storageKey, availableHeight, limit,
+  const size = useSidebarSectionSize('height.' + JSON.stringify([storageKey, view?.id]), availableHeight, limit,
     !!(visible && available && expanded && state?.visible !== false), title, viewportRef, setSectionBudget);
   if (state?.visible === false) return null;
   return <div ref={root} className="min-w-0">
