@@ -963,7 +963,7 @@ export async function closeAllTabs(sessionId: string): Promise<void> {
   }
 }
 
-export async function setActiveTab(sessionId: string, tabId: string | null, options?: { userInitiated?: boolean }): Promise<void> {
+export async function setActiveTab(sessionId: string, tabId: string | null, options?: { userInitiated?: boolean; navigate?: boolean }): Promise<void> {
   const prev = getBucket(sessionId);
   if (tabId !== null && !isSidebarTabWindow() && isTabPoppedOut(tabId)) {
     const focus = window.electronAPI?.sidebarTabWindow?.focus;

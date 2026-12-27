@@ -246,6 +246,24 @@ describe('SidebarTabWindowsController', () => {
     expect(win.show).not.toHaveBeenCalled();
   });
 
+  it('reveals a hidden pop-out for explicit navigate without marking it user-initiated', () => {
+    const h = makeHarness();
+    h.controller.open(request('tab-a'));
+    const win = h.created[0];
+    h.controller.markRendererReady(h.wc(win));
+    h.controller.markPresentationReady(h.wc(win));
+    win.emitWindowEvent('hide');
+    win.show.mockClear();
+    win.focus.mockClear();
+    expect(h.controller.focus('tab-a', { userInitiated: false, navigate: true })).toBe(true);
+    expect(win.show).toHaveBeenCalled();
+    expect(win.focus).toHaveBeenCalled();
+    expect(h.sends.filter(({ channel }) => channel === SIDEBAR_TAB_WINDOW_ASSIGNED_CHANNEL).at(-1)).toMatchObject({
+      channel: SIDEBAR_TAB_WINDOW_ASSIGNED_CHANNEL,
+      payload: { revealTabId: 'tab-a' },
+    });
+  });
+
   it('updates a hidden preview host without showing it and rejects stale tab ownership', () => {
     const h = makeHarness();
     h.controller.open(request('tab-a'));

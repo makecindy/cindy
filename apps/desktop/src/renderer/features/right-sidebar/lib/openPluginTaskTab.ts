@@ -59,7 +59,7 @@ export async function openPluginTaskTab(
           ...(targetSessionId ? { targetSessionId, targetDeviceId } : {}),
         }));
       }
-      await setActiveTab(hostSessionId, existing.id, { userInitiated });
+      await setActiveTab(hostSessionId, existing.id, { userInitiated, ...(options.navigate === true ? { navigate: true } : {}) });
     } else {
       tabId = (await addTab(hostSessionId, 'plugin-task', { instanceId, ...resource } satisfies PluginTaskTabState))
         .id;
