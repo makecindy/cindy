@@ -12,6 +12,7 @@ class AgentNetLan(context: Context, private val id: String, private val port: In
   txt: Map<String, String>, private val emit: (Map<String, Any>) -> Unit) {
   private val manager = context.getSystemService(Context.NSD_SERVICE) as NsdManager
   private val main = Handler(Looper.getMainLooper())
+  private val localServiceName = "cindy-$id"
   private var closed = false
   private var desired = txt
   private var advertised = txt
@@ -28,8 +29,9 @@ class AgentNetLan(context: Context, private val id: String, private val port: In
     override fun onStartDiscoveryFailed(type: String, code: Int) {}
     override fun onStopDiscoveryFailed(type: String, code: Int) {}
     override fun onServiceFound(info: NsdServiceInfo) { main.post {
-      if (!closed && info.serviceName.startsWith("cindy-") && info.serviceName.length <= 128 && peers.size < 128) {
-        peers[info.serviceName] = info; enqueue(info.serviceName)
+      val name = info.serviceName
+      if (!closed && name != localServiceName && name.startsWith("cindy-") && name.length <= 128 && peers.size < 128) {
+        peers[name] = info; enqueue(name)
       }
     } }
     override fun onServiceLost(info: NsdServiceInfo) { main.post { peers.remove(info.serviceName) } }
@@ -55,7 +57,7 @@ class AgentNetLan(context: Context, private val id: String, private val port: In
     if (closed || registration != null) return
     advertised = desired
     val info = NsdServiceInfo().apply {
-      serviceName = "cindy-$id"; serviceType = "_cindy-agentnet._udp."; setPort(this@AgentNetLan.port)
+      serviceName = localServiceName; serviceType = "_cindy-agentnet._udp."; setPort(this@AgentNetLan.port)
       advertised.forEach { (key, value) -> setAttribute(key, value) }
     }
     val listener = object : NsdManager.RegistrationListener {
@@ -111,7 +113,7 @@ class AgentNetLan(context: Context, private val id: String, private val port: In
   }
   fun close() {
     if (closed) return
-    closed = true; main.removeCallbacksAndMessages(null); peers.clear(); pending.clear(); queued.clear()
+    closed = true; main.removeCallbacks(refresh); peers.clear(); pending.clear(); queued.clear()
     try { manager.stopServiceDiscovery(discovery) } catch (_: Exception) {}
     unregister()
   }
