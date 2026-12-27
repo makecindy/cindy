@@ -199,6 +199,12 @@ export interface InteractiveCardSpec {
   body: string;
   buttons: InteractiveCardButton[];
   buttonLayout?: 'row' | 'list';
+  verbatim?: InteractiveCardVerbatim;
+}
+
+export interface InteractiveCardVerbatim {
+  text: string;
+  full: string;
 }
 
 export type StreamingPlanItemStatus = 'pending' | 'in_progress' | 'completed';

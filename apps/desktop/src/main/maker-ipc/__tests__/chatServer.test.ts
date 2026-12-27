@@ -59,11 +59,12 @@ vi.mock('../chatLocalHistory.js', () => ({ chatLocalHistory: () => ({ read: () =
 vi.mock('../chatMigrationReceipts.js', () => ({ chatMigrationReceipts: () => ({ read: migration.read, save: migration.save }) }));
 vi.mock('electron', () => ({ net: { fetch: videoPut }, app: { get isPackaged() { return fixture.packaged; }, getPath: () => '/isolated' },
   nativeImage: { createFromBuffer: () => ({ isEmpty: () => false, getSize: () => ({ width: 1, height: 1 }) }) } }));
-const fsFault = vi.hoisted(() => ({ lstat: null as Error | null }));
+const fsFault = vi.hoisted(() => ({ lstat: null as Error | null, output: undefined as { file: string; size: number } | undefined }));
 vi.mock('../../dialogue-workspace-settings.js', () => ({ readDialogueWorkspaceSettings: () => ({ directory: '/test/group-workspace', isCustomized: true }) }));
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   const lstat = (async (...args: Parameters<typeof actual.lstat>) => {
+    if (fsFault.output && args[0] === fsFault.output.file) return { isFile: () => true, size: fsFault.output.size };
     if (fsFault.lstat) throw fsFault.lstat;
     return actual.lstat(...args);
   }) as typeof actual.lstat;
@@ -2528,6 +2529,89 @@ describe('Chat Server result delivery and refresh', () => {
   });
   const terminal = { sessionId: 'lane', activeInputClientId: null, outcome: 'done' as const, resultText: 'Finished reply' };
   const deliveries = () => fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'complete');
+  async function startArtifactStep(names: string[], reported?: { name: string; size: number }) {
+    const workDir = await mkdtemp(path.join(os.tmpdir(), 'division-step-'));
+    onTestFinished(async () => {
+      fsFault.output = undefined;
+      await rm(workDir, { recursive: true, force: true });
+    });
+    deps.workDir = {
+      prepare: vi.fn().mockResolvedValue({ ok: true, workDir, branch: null, ownerSessionId: null }),
+      snapshot: vi.fn().mockResolvedValue(new Map()), changedFiles: vi.fn().mockResolvedValue(names),
+      trashGroupFolder: vi.fn(),
+    };
+    const planId = '80000000-0000-4000-8000-000000000001';
+    const plan = { id: planId, revision: 1, source_message_id: execution.source_message_id, request_text: 'Build',
+      organizer_id: botId, creator_id: selfId, status: 'running', current_step: 0, kind: 'work',
+      steps: [{ position: 0, botId, botName: 'Bot', task: 'Build', status: 'running' },
+        { position: 1, botId, botName: 'Bot', task: 'Check', status: 'pending' }] };
+    fixture.handle.mockImplementation((route) => {
+      if (route === '/executions/claim') {
+        const next = claimed ? null : { ...execution, access_mode: 'owner', plan_id: planId, plan_step: 0 };
+        claimed = true;
+        return { body: { execution: next } };
+      }
+      if (route.includes('/plans')) return { body: [plan] };
+      if (route.endsWith(`/messages/${execution.source_message_id}`)) return { body: { id: execution.source_message_id, seq: '1',
+        authorId: selfId, author: { kind: 'human', name: 'Me' }, content: [{ type: 'text', text: 'Build' }], deleted: false, threadRootId: null } };
+      return response(route);
+    });
+    await start();
+    const { writeFile } = await import('node:fs/promises');
+    for (const name of names) {
+      if (reported?.name === name) fsFault.output = { file: path.join(workDir, name), size: reported.size };
+      else await writeFile(path.join(workDir, name), name === '__init__.py' ? '' : 'valid');
+    }
+  }
+
+  it.each(['empty', 'oversized', 'mixed', 'silent'] as const)('settles a division step with %s artifacts', async mode => {
+    const { createChatMediaCore } = await import('../chatServerMediaCore.js');
+    const ports = { fetch: vi.fn().mockResolvedValue(new Response()), readMedia: vi.fn(), supportedMime: () => false,
+      cacheGeneration: () => 0, captureCacheValidity: () => () => {}, isTransientGetTransportReset: () => false,
+      persistentImageCache: () => null };
+    const api = vi.fn().mockResolvedValue({ id: 'report', uploadUrl: 'https://upload.example.test/report' });
+    fixture.upload.mockImplementation(createChatMediaCore(ports, api, () => true, 'https://chat.example.test').upload);
+    const names = mode === 'mixed' ? ['__init__.py', 'large.bin', 'report.txt']
+      : [mode === 'oversized' ? 'large.bin' : '__init__.py'];
+    await startArtifactStep(names, { name: 'large.bin', size: 100 * 1024 * 1024 + 1 });
+    await service.settleLaneTurn(mode === 'silent' ? { ...terminal, resultText: 'NO_REPLY' } : terminal);
+    await vi.advanceTimersByTimeAsync(32000);
+    expect(deliveries()).toHaveLength(1);
+    expect(deps.workDir!.changedFiles).toHaveBeenCalledOnce();
+    const content = deliveries()[0][2].content;
+    if (mode === 'silent') expect(content[0].text).not.toContain('NO_REPLY');
+    else expect(content[0].text).toContain(terminal.resultText);
+    if (mode !== 'oversized') {
+      expect(content[0].text).toContain('__init__.py');
+      expect(content[0].text).toContain(t('bots.groupChat.assistant.skippedEmptyFile'));
+    }
+    if (mode === 'oversized' || mode === 'mixed') {
+      expect(content[0].text).toContain('large.bin');
+      expect(content[0].text).toContain(t('bots.groupChat.assistant.skippedOversizedFile'));
+    }
+    expect(ports.fetch).toHaveBeenCalledTimes(mode === 'mixed' ? 1 : 0);
+    if (mode === 'mixed') expect(content).toContainEqual({ type: 'media', mediaId: 'report', caption: 'report.txt' });
+    else expect(api).not.toHaveBeenCalled();
+  });
+
+  it.each([new Error('ECONNRESET'), new Error('ETIMEDOUT'), new ChatResponseError('UPSTREAM_FAILED', 503)])(
+    'retries a division artifact at the size limit after %s', async error => {
+      fixture.upload.mockRejectedValueOnce(error).mockResolvedValueOnce([{ type: 'media', mediaId: 'ok' }]);
+      await startArtifactStep(['limit.bin'], { name: 'limit.bin', size: 100 * 1024 * 1024 });
+      await service.settleLaneTurn(terminal);
+      expect(deliveries()).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(16000);
+      expect(fixture.upload).toHaveBeenCalledTimes(2);
+      for (const [, , files] of fixture.upload.mock.calls) {
+        expect(files.map(file => file.name)).toEqual(['limit.bin']);
+      }
+      expect(deliveries()).toHaveLength(1);
+      expect(deliveries()[0][2].content).toContainEqual({ type: 'media', mediaId: 'ok' });
+      expect(deps.dispatch).toHaveBeenCalledOnce();
+    },
+  );
+
+
 
   it.each(['source', 'queue'])('keeps chat-only recovery live and accepts its %s terminal', async identity => {
     let source = '';
@@ -5489,6 +5573,57 @@ describe('Chat Server result delivery and refresh', () => {
     for (const detail of [reason, 'EFFORT_UNSUPPORTED', 'localDiagnostic', 'reasoning effort']) {
       expect(JSON.stringify(fixture.handle.mock.calls)).not.toContain(detail);
     }
+  });
+
+  it('shows a rejected effort recovery diagnostic when an upgraded group is read by its legacy local id', async () => {
+    const source = '10000000-0000-4000-8000-000000000077';
+    service.dispose();
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
+    service = withChatServer({
+      listGroups: vi.fn(async () => ({ ok: true, groups: [{ id: source, name: 'Upgraded group', members: [] }] })),
+      dispose: vi.fn(),
+    } as unknown as BotGroupChatService, deps);
+    const migrator = await import('../chatServerMigration.js');
+    const imported = vi.spyOn(migrator, 'migrateLocalGroups').mockImplementation(async input => {
+      input.onRoom?.(source, roomId);
+      return new Map([[source, roomId]]);
+    });
+    onTestFinished(() => { imported.mockRestore(); });
+    const root = { id: execution.source_message_id, seq: '1', authorId: selfId, author: { kind: 'human', name: 'Me' },
+      content: [{ type: 'text', text: '@Bot hello' }], mentions: [botId], origin: 'user', deleted: false,
+      threadRootId: null, createdAt: new Date().toISOString() };
+    const task = { ...execution, access_mode: 'owner', requester_id: selfId, target_thread_root_id: root.id };
+    const member = { id: botId, kind: 'bot', name: 'Bot', state: 'joined', role: 'member', ownerActorId: selfId };
+    deps.ensureLane = vi.fn(async () => ({ ok: false as const, errorCode: 'EFFORT_UNSUPPORTED', message: 'unsupported' }));
+    let failed = false;
+    fixture.handle.mockImplementation((route, _method, body) => {
+      if (route === '/executions/claim') {
+        const next = claimed ? null : task;
+        claimed = true;
+        return { body: { execution: next } };
+      }
+      if (body?.action === 'fail') failed = true;
+      if (route === '/conversations?limit=100') return { body: [room(roomId)] };
+      if (route.endsWith('/snapshot')) return { body: { room: { ...room(roomId), chat_mode: 'topic' },
+        members: [member], messages: [root], cursor: '1' } };
+      if (route.endsWith('/members')) return { body: [member] };
+      if (route.endsWith('/messages/' + root.id)) return { body: root };
+      if (route.includes('/messages?') && !route.includes('threadRootId=')) return { body: [root] };
+      if (route.includes('/execution-failures?')) return { body: failed ? [
+        { ...task, status: 'failed', failure_code: 'RUNTIME_ERROR' },
+      ] : [] };
+      return response(route);
+    });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(deps.ensureLane).toHaveBeenCalledOnce();
+    const authority = { assertReadable: () => {}, assertWritable: () => {} };
+    const localThread = await withChatRoomAuthority(authority, source, () => service.chatServer!.thread({ groupId: source, rootId: root.id }));
+    if (!localThread.ok) throw new Error(localThread.errorCode);
+    expect(localThread.executionFailures?.[0]?.localDiagnostic?.errorCode).toBe('BOT_EFFORT_UNSUPPORTED');
+    const localGroup = await withChatRoomAuthority(authority, source, () => service.getGroup(source, { sourceMessageIds: [root.id] }));
+    expect(localGroup.ok && localGroup.group.executionFailures?.[0]?.localDiagnostic?.errorCode).toBe('BOT_EFFORT_UNSUPPORTED');
+    const unscoped = await service.chatServer!.thread({ groupId: source, rootId: root.id });
+    expect(JSON.stringify(unscoped)).not.toContain('BOT_EFFORT_UNSUPPORTED');
   });
 
   it.each([

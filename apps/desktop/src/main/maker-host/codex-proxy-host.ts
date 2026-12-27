@@ -36,7 +36,7 @@ import {
   type RoutingDescriptor,
 } from '@cindy/model-providers';
 import { reconcileOutboundReasoningEffort } from './outbound-reasoning-effort.js';
-import { createPiProviderFetch, handlePiProviderRequest, invocationModelRecord, nativeBridgeApiKey, readBoundedResponseText, requiresNativeProviderAuth } from './pi-provider-transport.js';
+import { createPiProviderFetch, handlePiProviderRequest, invocationModelRecord, lunaChatToolPayload, nativeBridgeApiKey, readBoundedResponseText, requiresNativeProviderAuth } from './pi-provider-transport.js';
 import { compactOversizedCodexExec, normalizeProviderRequest, normalizeAgnesResponsesSearch, normalizeUnsupportedCodexWebSearch, normalizeMiniMaxResponsesRequest, normalizeRepeatedResponseToolCallIdsFromBody, normalizeKimiToolHistory, resolveProviderCompatibilityProfile } from '@cindy/model-compat';
 import { createCodexResponsesCompatibilityAdapter, sanitizeXaiTools, hasCacheOnlySearchProhibition, sanitizeByteDanceSeedTools, normalizeByteDanceSeedInput, sanitizeByteDanceSeedReasoning, normalizeStrictGatewayHistory, normalizeDeepSeekV41ToolHistory, sanitizeDeepSeekV4CustomTools, replaceResponsesToolResultImagesWithNotice } from '@cindy/model-compat';
 import { bearerAccessTokenFromHeaders } from './chatgpt-bridge-auth-invalidation.js';
@@ -1807,7 +1807,18 @@ function createChatBridgeDecision(
     rewriteModel: (model: string) => route.routing.modelInterface?.wireModelId ?? rewriteChatBridgeModel(model, stripPrefix),
     capabilities,
     ...(relay.onUpstreamError ? { onUpstreamError: relay.onUpstreamError } : {}),
-  }, { logger: log, fetchImpl: relay.fetchImpl });
+  }, { logger: log, fetchImpl: (input, init) => {
+    if (typeof init?.body === 'string') {
+      try {
+        const parsed: unknown = JSON.parse(init.body);
+        const next = lunaChatToolPayload(parsed, { api: 'openai-completions', id: realModel });
+        if (next !== parsed) return relay.fetchImpl(input, { ...init, body: JSON.stringify(next) });
+      } catch {
+        return relay.fetchImpl(input, init);
+      }
+    }
+    return relay.fetchImpl(input, init);
+  } });
   return {
     localHandler: ({ rawBody, parsedBody, ctx, res }) => {
       let body = prepareLocalBridgeBody({
