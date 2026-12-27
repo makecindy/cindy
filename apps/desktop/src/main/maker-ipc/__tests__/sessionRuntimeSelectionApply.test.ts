@@ -162,6 +162,7 @@ async function selectPoolModel(
   }) }) }) } } as never, 'fixture-owner');
   setSessionProvider(id, 'openai');
   return { select, pendingSwitches, needsSubscriptionAccountHandoff, requiresCodexThreadHostTransfer, getSession: () => active,
+    releaseRuntime: () => { active = undefined; },
     catalog, row, live, log, resolveWindow, closeSession, rehydrate, prepareModelWindowSwitch, choices,
     stage: (configStaged: boolean) => select(id, target, 'openai', undefined, undefined,
       { source: 'user', configStaged }),
@@ -284,7 +285,10 @@ describe('Pi model changes under the session lock', () => {
     return { ...f, refresh };
   }
 
-  it.each(['direct', 'queued'])('dispatches repeated %s runs following the live Pi route across 90%% usage', async entry => {
+  it.each([
+    { entry: 'direct', cold: false }, { entry: 'queued', cold: false },
+    { entry: 'direct', cold: true }, { entry: 'queued', cold: true },
+  ])('dispatches repeated $entry runs following the Pi route across 90% usage (cold: $cold)', async ({ entry, cold }) => {
     const f = await scheduledPiSession();
     const { id, model, providerId, contextWindow } = f.row;
     const listeners = new Set<(event: AgentEvent) => void>();
@@ -306,7 +310,8 @@ describe('Pi model changes under the session lock', () => {
     const runner = new MakerScheduleRunner({
       maker: {
         getSession: f.getSession, getSessionMeta: async () => ({ ...f.row, workDir: '/fixture' }),
-        createSession: async () => f.live, isSessionAlive: () => true, listActiveSessions: () => [f.live],
+        createSession: async () => f.live, isSessionAlive: () => !!f.getSession(),
+        listActiveSessions: () => f.getSession() ? [f.live] : [],
         getCapabilities: () => ({ availableModels: [] }), recyclePiRuntimeIfResourcesDrifted: async () => false,
       } as unknown as Maker,
       getDb: () => ({ update: () => ({ set: () => ({ where: vi.fn() }) }) }) as never,
@@ -323,6 +328,7 @@ describe('Pi model changes under the session lock', () => {
       schedulerQueue: entry === 'queued' ? {
         isSessionBusy: () => true, hasQueuedPrompt: () => false, isPromptTracked: () => true, removeQueuedPrompt: vi.fn(),
         enqueuePrompt: async request => {
+          if (cold) f.releaseRuntime();
           await request.onPreparing?.();
           await request.onAccepted({ permissionMode: 'ask', planMode: false });
           await send(request.text, { origin: request.origin });
@@ -342,6 +348,7 @@ describe('Pi model changes under the session lock', () => {
     };
     for (const [index, tokens] of [224_999, 225_000, 237_500, 237_500].entries()) {
       f.row.contextTokens = tokens;
+      if (cold && entry === 'direct') f.releaseRuntime();
       await expect(runner.fire(schedule, {
         runId: `run-${index}`, firedAt: Date.now(), signal: new AbortController().signal,
       }), `dispatch at ${tokens}/${contextWindow}`).resolves.toMatchObject({ sessionId: id });
@@ -351,6 +358,7 @@ describe('Pi model changes under the session lock', () => {
       expect(f.live.setModel.mock.invocationCallOrder[index]).toBeLessThan(send.mock.invocationCallOrder[index]!);
       expect(f.row.sdkSessionId).toBe('native-history');
     }
+    expect(f.rehydrate).toHaveBeenCalledTimes(cold ? 4 : 0);
     expect(f.prepareModelWindowSwitch).not.toHaveBeenCalled();
     expect(f.closeSession).not.toHaveBeenCalled();
   });
@@ -383,6 +391,21 @@ describe('Pi model changes under the session lock', () => {
     await expect(f.refresh()).resolves.toMatchObject({ contextWindowConfirmationRequired: 200_000 });
     expect(f.live.setModel).toHaveBeenCalledOnce();
     expect(f.closeSession).toHaveBeenCalledOnce();
+    expect(f.row.sdkSessionId).toBe('native-history');
+  });
+
+  it.each([true, false])('checks the restored Pi window when live usage is initially zero (verified: %s)', async windowVerified => {
+    const f = await scheduledPiSession();
+    f.releaseRuntime();
+    f.live.getUsageSnapshot = () => ({ contextTokens: 0, contextWindow: f.row.contextWindow });
+    f.live.previewModelSwitch.mockResolvedValue({
+      action: 'hot', targetContextWindow: f.row.contextWindow, windowVerified, reason: '',
+    });
+    const result = await f.refresh();
+    expect(f.rehydrate).toHaveBeenCalledOnce();
+    expect(result.contextWindowConfirmationRequired).toBe(windowVerified ? undefined : f.row.contextWindow);
+    expect(f.live.setModel).toHaveBeenCalledTimes(windowVerified ? 1 : 0);
+    expect(f.closeSession).toHaveBeenCalledTimes(windowVerified ? 0 : 1);
     expect(f.row.sdkSessionId).toBe('native-history');
   });
 

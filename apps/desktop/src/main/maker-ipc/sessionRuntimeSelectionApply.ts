@@ -1088,6 +1088,12 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         (currentRuntimeModel !== model || currentProviderId !== targetRouteProviderId);
       const sessionContextWindowBudget = await readStoredSessionContextWindowBudget(sessionId);
       const piConfigurationRefresh = runtimeAgentKind === 'pi' && internalOptions.refreshPiConfiguration === true;
+      const modelSelectionOrigin = internalOptions.deviceLinkModelSelectionOrigin;
+      const localWindowRebuild = modelSelectionOrigin === undefined &&
+        !runtimeStatus.orcaRole && !parseOrcaRemoteLead(runtimeStatus.orcaRemoteLead);
+      const followingLocalPiRoute = piConfigurationRefresh && localWindowRebuild &&
+        internalOptions.routeChangeAttribution?.by === 'scheduler' && !internalOptions.applyingUnattendedSelection &&
+        !runtimeStatus.remoteHostId && !runtimeStatus.agentDeviceId && !isDeviceLinkInvoke();
       let piPreview = runtimeAgentKind === 'pi' && (runtimeRouteChanged || piConfigurationRefresh) && liveSessionBeforeRouteChange
         ? await liveSessionBeforeRouteChange.previewModelSwitch?.(model, {
             providerId: targetRouteProviderId,
@@ -1204,8 +1210,10 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
               currentRuntimeModel = liveSessionBeforeRouteChange.model;
               runtimeRouteChanged =
                 currentRuntimeModel !== model || currentProviderId !== targetRouteProviderId;
-              if (internalOptions.deviceLinkModelSelectionOrigin === 'owner' && runtimeRouteChanged) {
+              if ((modelSelectionOrigin === 'owner' && runtimeRouteChanged) ||
+                  (followingLocalPiRoute && !runtimeRouteChanged)) {
                 piPreview = await liveSessionBeforeRouteChange.previewModelSwitch?.(model, { providerId: targetRouteProviderId });
+                assertRuntimeOwnerCurrent();
               }
             }
           }
@@ -1219,12 +1227,9 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
       let modelWindowRebuilt = false;
       let verifiedScheduledPiRefresh = false;
       let ownerPiFinalWindow = false;
-      const modelSelectionOrigin = internalOptions.deviceLinkModelSelectionOrigin;
       const ownerWindowRebuild = modelSelectionOrigin === 'owner' && !runtimeStatus.remoteHostId;
       const allowRuntimeTargetWindow = ownerWindowRebuild && !runtimeStatus.orcaRole &&
         !parseOrcaRemoteLead(runtimeStatus.orcaRemoteLead);
-      const localWindowRebuild = modelSelectionOrigin === undefined &&
-        !runtimeStatus.orcaRole && !parseOrcaRemoteLead(runtimeStatus.orcaRemoteLead);
       const unattendedWindowRebuild = internalOptions.applyingUnattendedSelection === true && localWindowRebuild;
       const resolveWindowForRoute = (
         agentKind: AgentKind,
@@ -1410,9 +1415,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           if (isSessionInTurn(sessionId)) return deferLockedSelection();
         }
         const inTurn = isSessionInTurn(sessionId);
-        verifiedScheduledPiRefresh = piConfigurationRefresh && !runtimeRouteChanged && !inTurn &&
-          internalOptions.routeChangeAttribution?.by === 'scheduler' && !unattendedWindowRebuild &&
-          localWindowRebuild && !runtimeStatus.remoteHostId && !runtimeStatus.agentDeviceId && !isDeviceLinkInvoke() &&
+        verifiedScheduledPiRefresh = followingLocalPiRoute && !runtimeRouteChanged && !inTurn &&
           piPreview?.action === 'hot' && piPreview.windowVerified &&
           modelSwitchPreservesContextWindow(verifiedCurrentWindow, piPreview.targetContextWindow) &&
           modelSwitchPreservesContextWindow(verifiedCurrentWindow, verifiedTargetWindow);
