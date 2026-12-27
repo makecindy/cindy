@@ -16,7 +16,8 @@ import { hasSendToSessionLock, withSendToSessionLock } from '../../../maker-ipc/
 import { setSessionOpeningModelAdmission, type SessionOpenBody } from '../../sessionOpening';
 import { runSessionImportTransaction } from '../../worker/opHandlers/sessionImportTx';
 import * as projectRoot from '../../../projectDirectoryRoot.js';
-import { projectForUserTask, readNewTaskWorkspaceKind, projectForNewTask, resolveSessionProject } from '../../../mcp-integrations/projectManagementCore';
+import { readCreateSessionOpts } from '../../../maker-ipc/sessionRequest.js';
+import { projectForMakerSession, projectForUserTask, readNewTaskWorkspaceKind, projectForNewTask, resolveSessionProject } from '../../../mcp-integrations/projectManagementCore';
 import { createUserSession } from '../createUserSession';
 import type { CreateWorktreeReq, CreateWorktreeResp } from '../../../worktree/types';
 import { WORKTREE_PROVISIONING_CHANNELS, type WorktreeProvisioningProgress } from '../../../../shared/worktreeProvisioning';
@@ -3242,6 +3243,30 @@ it('keeps a new local task in an existing visible project folder that is not reg
   await expect(invokeCreate({
     id: 'from-hidden-existing-project', workingDir: projectDir, workspaceKind: 'project', agentKind: 'codex', model: 'fixture',
   })).resolves.toMatchObject({ workspaceKind: 'dialogue', projectDir: null });
+});
+
+it.each(['direct', 'bootstrap', 'deferred'])('keeps device project selection for visible sessions only (%s)', async route => {
+  const root = normalizeWorkingDirForStorage(realpathSync(h.userDataDir!))!;
+  const workingDir = path.join(root, 'phone-selection');
+  await mkdir(workingDir);
+  h.sqlite!.prepare(`
+    INSERT INTO sessions (id, working_dir, project_dir, agent_kind, workspace_kind, source, status, created_at, updated_at)
+    VALUES ('phone-existing', ?, ?, 'codex', 'project', 'desktop', 'active', 1, 1)
+  `).run(workingDir, workingDir);
+  const channel = route === 'deferred' ? 'maker:session:create-and-enqueue' : 'maker:create-session';
+  const create = (id: string) => runDeviceLinkInvokeContext({
+    channel, controllerDeviceId: 'phone', controllerPlatform: 'ios',
+  }, async () => {
+    const body = { id, workingDir, workspaceKind: 'project', agentKind: 'codex', model: 'fixture' };
+    if (route === 'direct') return invokeCreate(body);
+    const opts = readCreateSessionOpts(body);
+    const membership = await projectForMakerSession(opts, route === 'deferred' ? 'deferred' : 'bootstrap');
+    if (route === 'bootstrap') return { ...opts, ...membership };
+    return invokeCreate({ ...body, ...membership });
+  });
+  await expect(create('phone-visible')).resolves.toMatchObject({ workspaceKind: 'project', workingDir, projectDir: workingDir });
+  await writeFile(path.join(root, 'sidebar-settings.json'), JSON.stringify({ hiddenProjectKeys: [`local:${workingDir}`] }));
+  await expect(create('phone-hidden')).resolves.toMatchObject({ workspaceKind: 'dialogue', workingDir, projectDir: null });
 });
 
 it('excludes non-sidebar project sessions and non-ready or shared imports from the visible project fallback', async () => {

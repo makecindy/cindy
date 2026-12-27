@@ -464,6 +464,19 @@ export async function registeredTaskProject(dir: string): Promise<string | null>
   throw new Error(result.message);
 }
 
+export async function projectForMakerSession(
+  opts: { workingDir?: string; projectDir?: string | null; workspaceKind?: string; orcaRole?: string | null },
+  stage: 'bootstrap' | 'deferred',
+  workingDir = opts.workingDir,
+) {
+  if (!opts.orcaRole && opts.workspaceKind === 'project' && opts.projectDir === undefined && workingDir) {
+    // Deferred creation resolves membership in createUserSession. Passing an inferred
+    // directory as an explicit project would require it to be registered again.
+    return stage === 'deferred' ? {} : projectForUserTask(workingDir);
+  }
+  return projectForNewTask(workingDir, opts.projectDir);
+}
+
 export async function projectForNewTask(workingDir?: string, projectDir?: string | null) {
   if (projectDir === null || (!workingDir && projectDir === undefined))
     return { projectDir: null, workspaceKind: 'dialogue' as const };
