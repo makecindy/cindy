@@ -1,3 +1,4 @@
+import { isScopedPeer } from '@cindy/device-link';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import type { VoiceExitDecision } from '../../shared/voiceConversation.js';
 import type { AgentKind } from '@cindy/maker-core';
@@ -117,20 +118,21 @@ async function readVoiceCompanionBindingRow(
     row.botStatus === 'deleting' ||
     row.source !== 'bot' ||
     row.remoteHostId ||
-    row.agentDeviceId
+    isProviderShareAgentDeviceId(row.agentDeviceId) ||
+    isScopedPeer(row.agentDeviceId)
   )
     return null;
   return row;
 }
 
-export async function readVoiceCompanionBinding(
+export async function readVoiceCompanionCallBinding(
   botId: string,
   sessionId: string,
-): Promise<Route | 'realtime-only' | null> {
+): Promise<Route | 'remote' | 'acp' | null> {
   const row = await readVoiceCompanionBindingRow(botId, sessionId);
   const providerId = row?.providerId?.trim();
   if (!row || !providerId) return null;
-  if (row.agentKind === 'acp') return 'realtime-only';
+  if (row.agentKind === 'acp') return row.agentDeviceId ? 'remote' : 'acp';
   const model = row.model?.trim();
   const agentKind =
     row.agentKind === 'cc' || row.agentKind === 'claude-code'
@@ -138,7 +140,16 @@ export async function readVoiceCompanionBinding(
       : row.agentKind === 'codex' || row.agentKind === 'pi'
         ? row.agentKind
         : null;
-  return model && agentKind ? { providerId, model, agentKind } : null;
+  if (!model || !agentKind) return null;
+  return row.agentDeviceId ? 'remote' : { providerId, model, agentKind };
+}
+
+export async function readVoiceCompanionBinding(
+  botId: string,
+  sessionId: string,
+): Promise<Route | 'realtime-only' | null> {
+  const binding = await readVoiceCompanionCallBinding(botId, sessionId);
+  return typeof binding === 'string' ? 'realtime-only' : binding;
 }
 
 export async function isVoiceCompanionBindingValid(

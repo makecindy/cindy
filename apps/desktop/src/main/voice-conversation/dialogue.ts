@@ -40,7 +40,7 @@ import {
 import {
   isVoiceCompanionBindingValid,
   isVoiceSessionBindingValid,
-  readVoiceCompanionBinding,
+  readVoiceCompanionCallBinding,
   readVoiceCompanionRoute,
   readVoiceSessionRoute,
 } from './semanticExit.js';
@@ -378,8 +378,10 @@ function formatMainChatTurnTime(
 }
 
 export class CompanionSpeechUnsupportedError extends Error {
-  constructor() {
-    super('call_model_unavailable');
+  constructor(reason: 'remote' | 'acp' = 'acp') {
+    super(reason === 'remote'
+      ? 'The model is on another computer. Speech synthesis is not supported yet.'
+      : 'This companion does not support speech synthesis calls.');
   }
 }
 
@@ -688,11 +690,11 @@ export class CompanionCallDialogue {
     const isCompanion = Boolean(this.input.botId);
     if (!this.db) throw new Error('call_model_unavailable');
     if (this.input.botId) {
-      const binding = await readVoiceCompanionBinding(this.input.botId, this.input.sessionId);
+      const binding = await readVoiceCompanionCallBinding(this.input.botId, this.input.sessionId);
       this.assertActive();
       if (!binding) throw new Error('call_model_unavailable');
-      if (binding === 'realtime-only' && this.input.mode !== 'realtime') {
-        throw new CompanionSpeechUnsupportedError();
+      if (typeof binding === 'string' && this.input.mode !== 'realtime') {
+        throw new CompanionSpeechUnsupportedError(binding);
       }
     } else if (!(await this.hasValidTargetBinding())) {
       throw new Error('call_model_unavailable');
@@ -1788,11 +1790,11 @@ export class CompanionCallDialogue {
     if (forceHandoff) return result;
     if (reportUnsupportedSpeech && this.input.botId && this.input.mode !== 'realtime') {
       const binding = await withReadTimeout(
-        readVoiceCompanionBinding(this.input.botId, this.input.sessionId),
+        readVoiceCompanionCallBinding(this.input.botId, this.input.sessionId),
         LIVE_CONTEXT_READ_TIMEOUT_MS,
       ).catch(() => null);
-      if (binding === 'realtime-only' && !this.ended && this.current())
-        throw new CompanionSpeechUnsupportedError();
+      if (typeof binding === 'string' && !this.ended && this.current())
+        throw new CompanionSpeechUnsupportedError(binding);
     }
     return true;
   }
