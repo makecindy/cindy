@@ -149,6 +149,7 @@ export function createChromiumProxyHelper(options: ChromiumProxyHelperOptions): 
   let worker: Worker | null = null;
   const stopping = new Map<Worker, Promise<void>>();
   const pinging = new WeakSet<Worker>();
+  const teardownErrors = new WeakMap<Worker, { phase: string; code: string }>();
   let state: ChromiumProxyHelperState = 'not-started';
   let retryAt = 0;
   let backoff = FIRST_BACKOFF_MS;
@@ -164,36 +165,38 @@ export function createChromiumProxyHelper(options: ChromiumProxyHelperOptions): 
     );
   }
 
+  function noteTeardownError(target: Worker, phase: string, error: unknown): void {
+    if (teardownErrors.has(target)) return;
+    const detail = { phase, code: controlledErrorCode(error) };
+    teardownErrors.set(target, detail);
+    logger.warn('Chromium proxy helper teardown error', detail);
+  }
+
   function stopWorker(target: Worker, reason = 'stopped'): Promise<void> {
     target.abortPending(reason);
     if (worker === target) worker = null;
     const active = stopping.get(target);
     if (active) return active;
-    let teardownError: { phase: string; code: string } | undefined;
-    const noteTeardownError = (phase: string, error: unknown): void => {
-      if (teardownError) return;
-      teardownError = { phase, code: controlledErrorCode(error) };
-      logger.warn('Chromium proxy helper teardown error', teardownError);
-    };
     try {
       target.transport.close();
     } catch (error) {
-      noteTeardownError('transport-close', error);
+      noteTeardownError(target, 'transport-close', error);
     }
     const terminate = setTimeout(() => {
-      try { target.child.kill('SIGTERM'); } catch (error) { noteTeardownError('kill-sigterm', error); }
+      try { target.child.kill('SIGTERM'); } catch (error) { noteTeardownError(target, 'kill-sigterm', error); }
     }, 500);
     const kill = setTimeout(() => {
-      try { target.child.kill('SIGKILL'); } catch (error) { noteTeardownError('kill-sigkill', error); }
+      try { target.child.kill('SIGKILL'); } catch (error) { noteTeardownError(target, 'kill-sigkill', error); }
     }, 1500);
     terminate.unref?.();
     kill.unref?.();
     let deadline: NodeJS.Timeout | undefined;
     const stopped = Promise.race([target.exited, new Promise<void>(resolve => {
       deadline = setTimeout(() => {
+        const recorded = teardownErrors.get(target);
         logger.warn(
           'Chromium proxy helper did not exit before the shutdown deadline',
-          teardownError ? { phase: teardownError.phase, code: teardownError.code } : undefined,
+          recorded ? { phase: recorded.phase, code: recorded.code } : undefined,
         );
         resolve();
       }, STOP_TIMEOUT_MS);
@@ -202,8 +205,8 @@ export function createChromiumProxyHelper(options: ChromiumProxyHelperOptions): 
       clearTimeout(terminate);
       clearTimeout(kill);
       clearTimeout(deadline);
-      try { target.transport.unref(); } catch (error) { noteTeardownError('transport-unref', error); }
-      try { target.child.unref?.(); } catch (error) { noteTeardownError('child-unref', error); }
+      try { target.transport.unref(); } catch (error) { noteTeardownError(target, 'transport-unref', error); }
+      try { target.child.unref?.(); } catch (error) { noteTeardownError(target, 'child-unref', error); }
       stopping.delete(target);
     });
     stopping.set(target, stopped);
@@ -267,7 +270,9 @@ export function createChromiumProxyHelper(options: ChromiumProxyHelperOptions): 
       exited,
       request(message, timeoutMs, unrefTimer = false) {
         if (!transport.canWrite()) {
-          warnOnce('write failed', { phase: 'write-preflight', code: 'CHANNEL_DISCONNECTED' });
+          if (worker === self && !closed) {
+            warnOnce('write failed', { phase: 'write-preflight', code: 'CHANNEL_DISCONNECTED' });
+          }
           return Promise.reject(new ChromiumProxyUnavailableError('write failed'));
         }
         const id = ++sequence;
@@ -278,7 +283,11 @@ export function createChromiumProxyHelper(options: ChromiumProxyHelperOptions): 
             const entry = pending.get(id);
             if (!entry) return;
             pending.delete(id);
-            warnOnce('write failed', { phase, code: controlledErrorCode(error) });
+            if (worker === self && !closed) {
+              warnOnce('write failed', { phase, code: controlledErrorCode(error) });
+            } else {
+              noteTeardownError(self, phase, error);
+            }
             entry.reject(new ChromiumProxyUnavailableError('write failed'));
           };
           pending.set(id, {
@@ -305,7 +314,11 @@ export function createChromiumProxyHelper(options: ChromiumProxyHelperOptions): 
     });
     child.on('error', (error) => {
       if (child.pid == null) resolveExited();
-      if (!closed) warnOnce('the helper exited', { phase: 'child-error', code: controlledErrorCode(error) });
+      if (worker === self && !closed) {
+        warnOnce('the helper exited', { phase: 'child-error', code: controlledErrorCode(error) });
+      } else {
+        noteTeardownError(self, 'child-error', error);
+      }
       gone();
     });
     transport.listen((line) => {

@@ -925,3 +925,73 @@ test('Windows teardown logs a single throttled sanitized diagnostic when disconn
   assert.deepEqual(timeoutWarnings[1].context, { phase: 'kill-sigterm', code: 'EPERM' });
   assert.doesNotMatch(JSON.stringify(timeoutWarnings), /secret/);
 });
+
+test('retiring Windows worker errors use teardown diagnostics without consuming the active worker warning slot', async () => {
+  const warnings = [];
+  let failActiveWrite = false;
+  const { spawned, spawnImpl } = win32StandIn({
+    ignoreDisconnect: true,
+    onSend(child, _message, done) {
+      if (child === spawned[0] || failActiveWrite) {
+        throw Object.assign(new Error('ipc closed secret'), { code: 'ERR_IPC_CHANNEL_CLOSED' });
+      }
+      done?.(null);
+      return true;
+    },
+    onKill(child, signal) {
+      if (child === spawned[0] && signal === 'SIGKILL') {
+        child.emit('error', Object.assign(new Error('kill SIGKILL EPERM'), { code: 'EPERM' }));
+      }
+      return true;
+    },
+  });
+  const helper = createChromiumProxyHelper({
+    profileDir, platform: 'win32', spawnImpl,
+    assets: () => ({ binary: 'electron', script: 'worker.cjs' }),
+    logger: { warn(message, context) { warnings.push({ message, context }); } },
+  });
+
+  const warm = helper.warmUp();
+  spawned[0].ready();
+  await warm;
+
+  const firstFail = track(helper.resolveProxy('https://retire-first.example.test/'));
+  await settle();
+  assert.equal(firstFail.settled, true);
+  assert.equal(helper.state(), 'backoff');
+  assert.equal(warnings.length, 1);
+
+  mock.timers.tick(FIRST_BACKOFF_MS);
+  await settle();
+  const activeReq = track(helper.resolveProxy('https://retire-active.example.test/'));
+  await settle();
+  assert.equal(spawned.length, 2);
+  spawned[1].ready();
+  await settle();
+  spawned[1].reply(spawned[1].sent[0].id, 'DIRECT');
+  await settle();
+  assert.equal(activeReq.value, 'DIRECT');
+  assert.equal(helper.state(), 'ready');
+
+  mock.timers.tick(500);
+  await settle();
+  assert.equal(warnings.length, 2);
+  assert.match(warnings[1].message, /teardown error/);
+  assert.deepEqual(warnings[1].context, { phase: 'child-error', code: 'EPERM' });
+
+  failActiveWrite = true;
+  const secondFail = track(helper.resolveProxy('https://retire-second.example.test/'));
+  await settle();
+  assert.equal(secondFail.settled, true);
+  assert.equal(warnings.length, 3, 'retiring worker error must not consume replacement worker diagnostic slot');
+  assert.match(warnings[2].message, /unavailable/);
+  assert.deepEqual(warnings[2].context, {
+    reason: 'write failed',
+    phase: 'write-sync',
+    code: 'ERR_IPC_CHANNEL_CLOSED',
+  });
+
+  spawned[0].exit(0);
+  spawned[1].exit(0);
+  await helper.close();
+});
