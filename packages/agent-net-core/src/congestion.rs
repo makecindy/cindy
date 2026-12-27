@@ -1409,6 +1409,15 @@ impl Bbr {
             self.compared_cycles = 0;
             self.overflowing = false;
             self.compensation = 1000;
+            self.probe_streak = 0;
+            self.queued_probes = 0;
+            self.probe_base_bw = 0;
+            self.probe_base_gain = 1000;
+            self.low_queue_probe_step = LOW_QUEUE_PROBE_GAIN - 1000;
+            self.low_queue_probe_bw = 0;
+            self.round_stalled = false;
+            self.last_round_stalled = false;
+            self.stalled_rounds = 0;
         }
     }
 }
@@ -1437,4 +1446,30 @@ fn isqrt(value: u64) -> u64 {
         y = (x + value / x) / 2;
     }
     x
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn path_change_timeouts_forget_probe_history_of_the_old_path() {
+        let mut bbr = Bbr::new(10 * 1200, 4 * 1200, 1 << 20, None, false);
+        bbr.probe_streak = 3;
+        bbr.queued_probes = 2;
+        bbr.probe_base_bw = 5_000_000;
+        bbr.probe_base_gain = 1500;
+        bbr.low_queue_probe_step = 400;
+        bbr.low_queue_probe_bw = 4_000_000;
+        bbr.round_stalled = true;
+        bbr.last_round_stalled = true;
+        bbr.stalled_rounds = 2;
+
+        bbr.on_timeout(1_000_000, PATH_CHANGE_TIMEOUTS, false);
+
+        assert!(bbr.mode == Mode::Startup);
+        assert_eq!((bbr.probe_streak, bbr.queued_probes, bbr.probe_base_bw, bbr.probe_base_gain), (0, 0, 0, 1000));
+        assert_eq!((bbr.low_queue_probe_step, bbr.low_queue_probe_bw), (LOW_QUEUE_PROBE_GAIN - 1000, 0));
+        assert_eq!((bbr.round_stalled, bbr.last_round_stalled, bbr.stalled_rounds), (false, false, 0));
+    }
 }
