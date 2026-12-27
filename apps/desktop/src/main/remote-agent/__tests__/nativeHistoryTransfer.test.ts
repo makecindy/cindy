@@ -78,6 +78,20 @@ describe('native history transfer', () => {
     expect(h.restore).not.toHaveBeenCalled();
   });
 
+  it('preserves JSONL separators in the verified Pi checkpoint text', async () => {
+    const h = setup();
+    const text = 'first\u2028second\u2029last';
+    const message = { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text }] };
+    const file = '{"type":"session"}\r\n' + JSON.stringify({ type: 'message', message }) + '\n';
+    await fs.writeFile(h.sourceFile, file);
+    const result = await h.source('scope', { action: 'export', kind: 'pi', nativeId: '/session.jsonl' }, root, () => {}, {
+      assistantSha256: createHash('sha256').update(text).digest('hex'), assertUnchanged: () => {},
+    }) as { id: string };
+    expect(await h.source('scope', { action: 'read', id: result.id, offset: 0 }, root, () => {}))
+      .toEqual({ data: Buffer.from(file).toString('base64') });
+    await h.source('scope', { action: 'release', id: result.id }, root, () => {});
+  });
+
   it('negotiates only the verified tail and refuses a Pi file that started the next turn', async () => {
     const h = setup();
     const first = '{"type":"session"}\n';

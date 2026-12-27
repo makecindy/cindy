@@ -18,6 +18,7 @@
     "./tool-lifecycle": "./src/agents/shared/tool-lifecycle.ts",
     "./customization-scanner": "./src/agents/shared/customization-worker-api.ts",
     "./pi-extension-ui": "./src/agents/pi/extension-ui-capabilities.ts",
+    "./jsonl-lines": "./src/agents/shared/jsonl-lines.ts",
     "./pi-subagent-runs": "./src/agents/pi/pi-subagent-runs.ts",
     "./skill-scan-limits": "./src/agents/shared/skill-scan-limits.ts",
     "./handover-gate": "./src/handover-gate.ts",
