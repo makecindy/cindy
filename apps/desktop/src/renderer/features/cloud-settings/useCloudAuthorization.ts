@@ -172,14 +172,19 @@ export function useCloudAuthorization(
         }
       } catch {
       }
-      const listed = await listAll(++sequence.current);
-      const item = listed?.find((entry) => entry.id === pending.itemId);
-      if (!item) throw new Error('UNREADABLE');
-      viaList.current = true;
-      const took =
-        pending.intent === 'disconnect' ? item.status !== 'connected' : item.status === 'connected';
-      if (took) return 'done';
-      return pending.until !== undefined && Date.now() < pending.until ? 'pending' : 'notDone';
+      const listSeq = ++sequence.current;
+      try {
+        const listed = await listAll(listSeq);
+        const item = listed?.find((entry) => entry.id === pending.itemId);
+        if (!item) throw new Error('UNREADABLE');
+        viaList.current = true;
+        const took =
+          pending.intent === 'disconnect' ? item.status !== 'connected' : item.status === 'connected';
+        if (took) return 'done';
+        return pending.until !== undefined && Date.now() < pending.until ? 'pending' : 'notDone';
+      } finally {
+        if (current() && sequence.current === listSeq) setLoading(false);
+      }
     },
     onSettled: (verdict, pending) => {
       if (!current() || operationRef.current?.operationId !== pending.operationId) {

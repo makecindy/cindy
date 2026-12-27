@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -254,6 +254,10 @@ const xd = {
 const openai = {
   id: 'openai', name: 'OpenAI', source: 'builtin', agents: ['codex'], auth: { method: 'oauth', native: 'codex' },
   routing: {}, models: { codex: [] }, connected: true,
+} as unknown as ProviderView;
+const xai = {
+  id: 'xai', name: 'xAI', source: 'builtin', agents: ['codex'], auth: { method: 'oauth', native: 'xai' },
+  routing: {}, models: { codex: [] }, connected: false, removed: false,
 } as unknown as ProviderView;
 const ollama = {
   id: MANAGED_OLLAMA_PROVIDER_ID, name: 'Ollama', source: 'user', agents: ['pi'], auth: { method: 'none' },
@@ -681,6 +685,41 @@ describe('providers page capabilities', () => {
     fireEvent.pointerDown(trigger!, { button: 0, ctrlKey: false });
     expect(await screen.findByText('settings.providers.xd.sync.refresh')).toBeTruthy();
     expect(screen.queryByText('settings.providers.xd.sync.rotate')).toBeNull();
+  });
+
+  it('suppresses the xAI login failure toast for an unknown setup result', async () => {
+    const xaiOAuthLogin = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('SETUP_UNKNOWN'))
+      .mockRejectedValueOnce(new Error('LOGIN_FAILED'));
+    renderPage(xai, true, [], undefined, (source) => {
+      source.api = new Proxy(source.api, {
+        get: (api, key) =>
+          key === 'maker'
+            ? new Proxy(api.maker, {
+                get: (maker, makerKey) =>
+                  makerKey === 'xaiOAuthLogin' ? xaiOAuthLogin : Reflect.get(maker, makerKey),
+              })
+            : Reflect.get(api, key),
+      });
+    });
+    await screen.findByTestId('provider-detail-scroll');
+    const authorize = await screen.findByRole('button', { name: 'settings.providers.button.authorize' });
+
+    await act(async () => {
+      fireEvent.click(authorize);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(xaiOAuthLogin).toHaveBeenCalledWith('browser');
+    expect(toast.error).not.toHaveBeenCalled();
+
+    await act(async () => {
+      fireEvent.click(authorize);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(toast.error).toHaveBeenCalledWith('settings.connections.xai.toast.loginFailed');
   });
 
   it('keeps desktop behavior and remote device gating unchanged and guards reorder writes when order becomes unavailable', async () => {

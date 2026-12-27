@@ -761,6 +761,166 @@ describe('326 cloud provider setup disconnect recovery (real useCloudAuthorizati
     expect(toastCalls.warning).toHaveBeenCalledWith('settings.ghosts.remote.unknown');
     expect(toastCalls.error).not.toHaveBeenCalled();
   });
+
+  it('clears loading when reconnect verification replaces an in-flight list read', async () => {
+    vi.useFakeTimers();
+    let disconnected = false;
+    let reconnectLists = 0;
+    let resolveFirstList: ((value: ManagementResult) => void) | undefined;
+    const client = {
+      manage: vi.fn(async (command: { operation: string; operationId?: string }): Promise<ManagementResult> => {
+        if (command.operation === 'list') {
+          if (reconnectLists > 0) {
+            reconnectLists += 1;
+            if (reconnectLists === 2)
+              return new Promise<ManagementResult>((resolve) => {
+                resolveFirstList = resolve;
+              });
+            return {
+              kind: 'page',
+              section: 'providers',
+              offset: 0,
+              items: [makeOAuthPanelItem('00000000-0000-4000-8000-000000000402', 'connected')],
+            };
+          }
+          if (disconnected) throw new Error('CLOUD_SETTINGS_UNAVAILABLE');
+          return {
+            kind: 'page',
+            section: 'providers',
+            offset: 0,
+            items: [makeOAuthPanelItem('00000000-0000-4000-8000-000000000402')],
+          };
+        }
+        if (command.operation === 'status') throw new Error('STATUS_FAILED');
+        if (disconnected) throw new Error('CLOUD_SETTINGS_UNAVAILABLE');
+        throw new Error(`unexpected ${command.operation}`);
+      }),
+    } as unknown as CloudSettingsClient;
+
+    const { result, rerender } = renderHook(
+      ({ online }: { online: boolean }) =>
+        useCloudAuthorization({ client, online, active: true, name: 'cloud-1' }, 'providers'),
+      { initialProps: { online: true } },
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    disconnected = true;
+    await act(async () => {
+      await result.current.run(result.current.items[0]!, result.current.items[0]!.actions[0]!);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(61_000);
+    });
+    expect(result.current.settling).toBe(true);
+    expect(result.current.checking).toBe(false);
+
+    rerender({ online: false });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    reconnectLists = 1;
+    await act(async () => {
+      rerender({ online: true });
+      for (let index = 0; index < 8; index += 1) await Promise.resolve();
+    });
+
+    expect(resolveFirstList).toBeDefined();
+    expect(result.current.settling).toBe(false);
+    expect(result.current.loading).toBe(false);
+
+    resolveFirstList?.({
+      kind: 'page',
+      section: 'providers',
+      offset: 0,
+      items: [makeOAuthPanelItem('00000000-0000-4000-8000-000000000402', 'connected')],
+    });
+    await act(async () => {
+      for (let index = 0; index < 4; index += 1) await Promise.resolve();
+    });
+    expect(result.current.loading).toBe(false);
+  });
+
+  it('records one throttled controlled diagnostic when setup-result fails', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.now() + 120_000);
+    const logToMain = vi.fn();
+    vi.stubGlobal('electronAPI', { logToMain });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let actionSeq = 1;
+    const client = {
+      manage: vi.fn(async (command: { operation: string; operationId?: string }): Promise<ManagementResult> => {
+        if (command.operation === 'list') {
+          return {
+            kind: 'page',
+            section: 'providers',
+            offset: 0,
+            items: [makeSetupItem(`00000000-0000-4000-8000-00000000090${actionSeq++}`)],
+          };
+        }
+        if (command.operation === 'run') {
+          return { kind: 'operation', operationId: command.operationId!, phase: 'succeeded' };
+        }
+        throw new Error(`unexpected ${command.operation}`);
+      }),
+    } as unknown as CloudSettingsClient;
+    const send = vi.fn(async (request: CloudProviderWrite) => {
+      if (request.op === 'setup-stage') {
+        return { version: 1, ownerGeneration: 1, revision: 1, value: { stageId: 'stage-diagnostic' } };
+      }
+      if (request.op === 'setup-result') throw new Error('INVALID_RECEIPT');
+      throw new Error(`unexpected ${request.op}`);
+    });
+    const { result } = renderHook(() => {
+      const auth = useCloudAuthorization(
+        { client, online: true, active: true, name: 'cloud-1' },
+        'providers',
+        { all: true },
+      );
+      const setup = useCloudProviderSetup({ supported: true, scopeKey: 'dev-1', send: send as never, auth });
+      return { auth, setup };
+    });
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    try {
+      await act(async () => {
+        await expect(result.current.setup.source!.builtinApiKeyStore('openai', 'sk-first')).rejects.toThrow(
+          'SETUP_UNKNOWN',
+        );
+      });
+      await act(async () => {
+        await expect(result.current.setup.source!.builtinApiKeyStore('openai', 'sk-second')).rejects.toThrow(
+          'SETUP_UNKNOWN',
+        );
+      });
+      expect(logToMain).toHaveBeenCalledTimes(1);
+      expect(logToMain).toHaveBeenCalledWith(
+        'warn',
+        'CloudProviderSetup',
+        'provider setup read failed ' +
+          JSON.stringify({ operation: 'setup-result', stage: 'read', code: 'INVALID_RECEIPT' }),
+      );
+      expect(JSON.stringify(logToMain.mock.calls)).not.toContain('sk-first');
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      await act(async () => {
+        await expect(result.current.setup.source!.builtinApiKeyStore('openai', 'sk-third')).rejects.toThrow(
+          'SETUP_UNKNOWN',
+        );
+      });
+      expect(logToMain).toHaveBeenCalledTimes(2);
+    } finally {
+      warn.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe('326 UI callers: SETUP_UNKNOWN copy suppression and same-modal ID reuse', () => {

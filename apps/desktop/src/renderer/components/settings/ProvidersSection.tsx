@@ -1448,8 +1448,8 @@ function XaiHeader({
         } else {
           toast.error(t('settings.connections.xai.toast.loginFailed'));
         }
-      } catch {
-        if (attempt === loginAttempt.current)
+      } catch (error) {
+        if (attempt === loginAttempt.current && !isCloudSetupUnknownError(error))
           toast.error(t('settings.connections.xai.toast.loginFailed'));
       } finally {
         unsubscribe?.();
