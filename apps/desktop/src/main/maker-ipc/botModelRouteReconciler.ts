@@ -153,6 +153,7 @@ export function createBotModelRouteReconciler(deps: {
   apply(sessionId: string, route: RuntimeRoute, current: RuntimeRoute, options?: RouteApplyOptions): Promise<RuntimeRoute | void>;
   readAppliedGroup?(sessionId: string): Promise<{ providerId: string; groupDeviceId: string | null } | null>;
   onSelectionAccepted?(sessionId: string, expectedBaseline?: string | null): Promise<void | boolean>;
+  beforeRememberConflict?(sessionId: string): Promise<boolean | void> | boolean | void;
   applied?: { get(sessionId: string): Promise<string | undefined>; set(sessionId: string, key: string): Promise<void> };
   pickModelGroup?(groupId: string, saved: RuntimeRoute, options: { dryRun: boolean; localOnly?: boolean; context?: { effort: string; taskEffort?: true } }):
     Promise<BotModelGroupPick | null>;
@@ -161,19 +162,22 @@ export function createBotModelRouteReconciler(deps: {
   const configured = new Map<string, string>();
   const log = createLogger('bot-model-route');
   let nextWriteWarningAt = 0;
+  const warnWriteFailure = (error: unknown) => {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    if (code === 'OWNER_CHANGED' || code === 'ABORT_ERR' || code === 'ECANCELED' ||
+        (error instanceof Error && error.name === 'AbortError')) return;
+    const now = Date.now();
+    if (now < nextWriteWarningAt) return;
+    nextWriteWarningAt = now + 60_000;
+    log.warn('bot route marker write failed', {
+      code: ['ENOSPC', 'EACCES', 'EPERM', 'EIO', 'EROFS', 'EAGAIN', 'EDQUOT'].includes(code ?? '') ? code : 'UNKNOWN',
+    });
+  };
   const saveAppliedRoute = async (sessionId: string, key: string) => {
     try {
       await deps.applied?.set(sessionId, key);
     } catch (error) {
-      const code = (error as NodeJS.ErrnoException | null)?.code;
-      if (code === 'OWNER_CHANGED' || code === 'ABORT_ERR' || code === 'ECANCELED' ||
-          (error instanceof Error && error.name === 'AbortError')) return;
-      const now = Date.now();
-      if (now < nextWriteWarningAt) return;
-      nextWriteWarningAt = now + 60_000;
-      log.warn('bot route marker write failed', {
-        code: ['ENOSPC', 'EACCES', 'EPERM', 'EIO', 'EROFS', 'EAGAIN', 'EDQUOT'].includes(code ?? '') ? code : 'UNKNOWN',
-      });
+      warnWriteFailure(error);
     }
   };
   const revisions = new Map<string, number>();
@@ -317,8 +321,19 @@ export function createBotModelRouteReconciler(deps: {
               !pendingBaseline &&
               isIpcError(error) && error.code === 'MODEL_SELECTION_UNAVAILABLE' &&
               'reason' in error && error.reason === 'BOUND_CODEX_SUBSCRIPTION') {
+            let persistApplied = true;
+            if (deps.beforeRememberConflict) {
+              try {
+                persistApplied = (await deps.beforeRememberConflict(sessionId)) !== false;
+              } catch (barrierError) {
+                warnWriteFailure(barrierError);
+                persistApplied = false;
+              }
+            }
+            if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
+            if ((revisions.get(sessionId) ?? 0) !== revision) continue;
             configured.set(sessionId, persistKey);
-            await saveAppliedRoute(sessionId, persistKey);
+            if (persistApplied) await saveAppliedRoute(sessionId, persistKey);
           }
           throw error;
         }

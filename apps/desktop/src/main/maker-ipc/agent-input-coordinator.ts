@@ -1539,6 +1539,7 @@ export class AgentInputCoordinator {
   private readonly restoredUnconfirmedBatch = new WeakSet<AgentInputQueuedMessage>();
   private readonly restoredQueueItems = new WeakSet<AgentInputQueuedMessage>();
   private readonly queuedRemoteCompatRefusals = new WeakSet<AgentInputQueuedMessage>();
+  private readonly boundCodexSubscriptionConflicts = new WeakSet<AgentInputQueuedMessage>();
   private readonly manualUiInputs = new WeakMap<AgentInputQueuedMessage, 'local' | 'device-link'>();
   private readonly priorityInputs = new WeakSet<AgentInputQueuedMessage>();
   private readonly ownerManualCompanionFailoverItems = new WeakSet<AgentInputQueuedMessage>();
@@ -1815,6 +1816,18 @@ export class AgentInputCoordinator {
 
   retryQueueSnapshotPersistence(sessionId: string): void {
     this.maybePersistQueueSnapshot(sessionId);
+  }
+
+  async persistBoundCodexSubscriptionConflictBarrier(sessionId: string): Promise<boolean> {
+    const state = this.states.get(sessionId);
+    const active = state?.activeTurn;
+    if (!state || !active || active.persisted || !active.item) return true;
+    this.boundCodexSubscriptionConflicts.add(active.item);
+    if (!this.deps.persistQueueSnapshot) return true;
+    if (!this.restoredQueueSessions.has(sessionId)) return false;
+    await this.maybePersistQueueSnapshot(sessionId);
+    await this.deps.awaitQueuePersistence?.(sessionId);
+    return true;
   }
 
   getQueueControlSnapshot(
@@ -4873,6 +4886,7 @@ export class AgentInputCoordinator {
     }
     if (state.queuedRoute) rebaseQueuedItemRoute(item, state.queuedRoute);
     this.queuedRemoteCompatRefusals.delete(item);
+    this.boundCodexSubscriptionConflicts.delete(item);
     delete item.held;
     state.pendingQueue.push(item);
     this.rememberEnqueuedClientId(state, item.clientId);
@@ -5069,6 +5083,9 @@ export class AgentInputCoordinator {
     if (deliveryIds.length) replacement.mergedDeliveryClientIds = deliveryIds;
     if (current.clientId === replacement.clientId) {
       this.preserveCodexAccountReadRetry(current, replacement);
+      if (this.boundCodexSubscriptionConflicts.has(current)) {
+        this.boundCodexSubscriptionConflicts.add(replacement);
+      }
       const batchPhase = this.orcaBatchDispatch.get(current);
       if (batchPhase) {
         this.orcaBatchDispatch.set(replacement, batchPhase);
@@ -6296,13 +6313,14 @@ export class AgentInputCoordinator {
     if (!state) return;
     const items = this.computeQueueSnapshotItems(sessionId, state);
     const orcaReportsStopped = state.orcaReportsStopped === true;
-    const heldAccountRetry = (item: AgentInputQueuedMessage) => this.codexAccountReadRetries.has(item)
+    const heldRetryOnRestore = (item: AgentInputQueuedMessage) =>
+      (this.codexAccountReadRetries.has(item) || this.boundCodexSubscriptionConflicts.has(item))
       && items.some(saved => saved.clientId === item.clientId);
     const activeItem = state.activeTurn?.item;
-    const accountRetryPausedOnRestore = (activeItem != null && heldAccountRetry(activeItem))
-      || state.pendingQueue.some(heldAccountRetry);
+    const retryPausedOnRestore = (activeItem != null && heldRetryOnRestore(activeItem))
+      || state.pendingQueue.some(heldRetryOnRestore);
     const queuePausedByUser = items.length > 0
-      && ((state.queuePaused && !state.queuePausedByRestore) || accountRetryPausedOnRestore);
+      && ((state.queuePaused && !state.queuePausedByRestore) || retryPausedOnRestore);
     const json = JSON.stringify([items, orcaReportsStopped, queuePausedByUser]);
     if (this.lastQueueSnapshotJson.get(sessionId) === json) return;
     this.lastQueueSnapshotJson.set(sessionId, json);
@@ -7315,6 +7333,7 @@ export class AgentInputCoordinator {
     for (const item of items) {
       this.pauseBypassInputs.delete(item);
       this.queuedRemoteCompatRefusals.delete(item);
+      this.boundCodexSubscriptionConflicts.delete(item);
       this.persistedBatchFollowers.delete(item);
     }
     state.staleLiveIdleSinceMs = null;
@@ -8003,6 +8022,12 @@ export class AgentInputCoordinator {
         latest.stickyError = null;
         latest.recovery = { kind: 'queue-head', clientId: head.clientId };
         if (!deliveryUncertain) this.undispatchedQueueHeadRecoveries.add(latest.recovery);
+        const boundCodexSubscriptionConflict = isBoundCodexSubscriptionConflict({
+          message: latest.error ?? undefined,
+          reason: isIpcError(err) && 'reason' in err && typeof err.reason === 'string' ? err.reason : undefined,
+        });
+        if (boundCodexSubscriptionConflict) this.boundCodexSubscriptionConflicts.add(head);
+        else this.boundCodexSubscriptionConflicts.delete(head);
         if (err instanceof RemoteAccountReadUnavailable && this.manualUiInputs.has(head) && !isAutomaticOriginItem(head)
           && !head.sourcePlugin && !head.botTaskCoordination) {
           if (this.drainRowAtFront(sessionId, latest, head.clientId) !== head) {
@@ -8078,8 +8103,7 @@ export class AgentInputCoordinator {
           !isNetworkRecoveryCandidateCurrent(latest)
         ) {
           const parsedCode = parseAgentErrorCode(latest.error ?? '')?.code;
-          const recoveryReason = isIpcError(err) && 'reason' in err && err.reason === 'BOUND_CODEX_SUBSCRIPTION'
-            ? err.reason : parsedCode;
+          const recoveryReason = boundCodexSubscriptionConflict ? 'BOUND_CODEX_SUBSCRIPTION' : parsedCode;
           this.notifyNetworkRecoverableError(
             sessionId,
             head,
@@ -8442,6 +8466,7 @@ export class AgentInputCoordinator {
           parseAgentErrorCode(result.message)?.code === REMOTE_COMPAT_QUEUE_REFUSAL) {
         this.queuedRemoteCompatRefusals.add(item);
       }
+      this.boundCodexSubscriptionConflicts.delete(item);
       observeSendDiagnostic(() => { this.failedQueueHeads.add(item); });
       this.recordPreAcceptFailure(item, active, result);
       log.warn('send not dispatched; restored queue head', {

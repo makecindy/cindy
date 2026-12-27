@@ -46,6 +46,37 @@ describe('permanent Bot model selection', () => {
     }
   });
 
+  it('persists the conflict barrier before saving the route marker and skips persistence when barrier fails', async () => {
+    const { read, apply } = harness();
+    const conflict = Object.assign(new Error('conflict'), { code: 'MODEL_SELECTION_UNAVAILABLE', reason: 'BOUND_CODEX_SUBSCRIPTION' });
+    apply.mockRejectedValue(conflict);
+    const order: string[] = [];
+    const set = vi.fn(async () => { order.push('applied:set'); });
+    const beforeRememberConflict = vi.fn()
+      .mockImplementationOnce(async () => { order.push('barrier'); return true; })
+      .mockImplementationOnce(async () => false)
+      .mockRejectedValueOnce(new Error('sqlite unavailable'));
+    const reconcile = createBotModelRouteReconciler({
+      ownerEpoch: () => 'owner',
+      read,
+      apply,
+      beforeRememberConflict,
+      applied: { get: async () => undefined, set },
+    });
+
+    await expect(reconcile('persisted')).rejects.toBe(conflict);
+    expect(order).toEqual(['barrier', 'applied:set']);
+    await reconcile('persisted');
+    expect(apply).toHaveBeenCalledTimes(1);
+
+    await expect(reconcile('not-restored')).rejects.toBe(conflict);
+    await expect(reconcile('write-failed')).rejects.toBe(conflict);
+    expect(set.mock.calls.map(([id]) => id)).toEqual(['persisted', 'persisted']);
+    await reconcile('not-restored');
+    await reconcile('write-failed');
+    expect(apply).toHaveBeenCalledTimes(3);
+  });
+
   it('reapplies the persisted lane override if saving the companion default fails', async () => {
     const h = harness();
     const override = { ...h.state.chain[0]!, model: 'plugin-override' };

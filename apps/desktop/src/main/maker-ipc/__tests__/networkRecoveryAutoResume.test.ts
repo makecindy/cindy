@@ -38,6 +38,7 @@ import {
 } from '../networkRecoveryStore.js';
 import { PROVIDER_SHARE_UNAVAILABLE_MESSAGE, parseProviderShareAgentDeviceId } from '../../device-link/providerShareGuestCore.js';
 import { AgentInputCoordinator, markManualSchedulerContinuation } from '../agent-input-coordinator.js';
+import { createBotModelRouteReconciler } from '../botModelRouteReconciler.js';
 import { ProviderGroupUsageLimitError } from '../../provider-group/failurePolicy.js';
 import { isStartupResumableBotSession } from '../automaticContinueEligibility.js';
 import { readHostAutoContinueInterruption } from '../../localDb/sessionInterruptionBoot.js';
@@ -1398,6 +1399,113 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     expect(coordinator.getProjection('conflict').pendingQueue.map(item => item.clientId)).toEqual(['original']);
     expect(onNetworkRecoverableError).not.toHaveBeenCalled();
   });
+
+  it.each(['persisted', 'snapshot-write-failed'] as const)(
+    'keeps a bound subscription conflict blocked across restart within an hour (%s)',
+    async mode => {
+      const now = Date.now();
+      const sid = `bot-conflict-restart-${mode}`;
+      const conflict = Object.assign(new Error(`[MODEL_SELECTION_UNAVAILABLE] ${ORIGINAL_SUBSCRIPTION_REQUIRED_MESSAGE}`), {
+        code: 'MODEL_SELECTION_UNAVAILABLE',
+        reason: 'BOUND_CODEX_SUBSCRIPTION',
+      });
+      let savedSnapshot: {
+        items: AgentInputQueuedMessage[];
+        orcaReportsStopped: boolean;
+        queuePausedByUser: boolean;
+      } = { items: [], orcaReportsStopped: false, queuePausedByUser: false };
+      let savedAppliedKey: string | undefined;
+      const order: string[] = [];
+
+      const createStack = (failSnapshotWrite: boolean) => {
+        const appliedApply = vi.fn(async () => { throw conflict; });
+        const dispatched: string[] = [];
+        let coordinator!: AgentInputCoordinator;
+        const reconcile = createBotModelRouteReconciler({
+          ownerEpoch: () => 'owner',
+          read: async () => ({
+            chain: [{ harness: 'codex', model: 'gpt-5', providerId: 'openai-sub-b', effort: 'medium', fastMode: false }],
+            current: { agentKind: 'codex', model: 'gpt-5', providerId: 'openai', effort: 'medium', fastMode: false },
+            hasRuntimeOverride: false,
+          }),
+          apply: appliedApply,
+          beforeRememberConflict: (sessionId) => coordinator.persistBoundCodexSubscriptionConflictBarrier(sessionId),
+          applied: {
+            get: async () => savedAppliedKey,
+            set: async (_id, key) => {
+              order.push('applied:set');
+              savedAppliedKey = key;
+            },
+          },
+        });
+        coordinator = new AgentInputCoordinator(createCoordinatorDeps({
+          now: () => now + 60_000,
+          loadQueueSnapshot: async () => ({
+            items: structuredClone(savedSnapshot.items),
+            orcaReportsStopped: savedSnapshot.orcaReportsStopped,
+            queuePausedByUser: savedSnapshot.queuePausedByUser,
+          }),
+          persistQueueSnapshot: async (_id, items, orcaReportsStopped = false, queuePausedByUser = false) => {
+            if (failSnapshotWrite && queuePausedByUser) throw new Error('disk full');
+            if (queuePausedByUser) order.push('snapshot:paused');
+            savedSnapshot = {
+              items: structuredClone(items),
+              orcaReportsStopped,
+              queuePausedByUser,
+            };
+          },
+          sendToAgent: async (sessionId, _wireMsg, _createOpts, sendOpts) => {
+            await reconcile(sessionId);
+            dispatched.push(sendOpts?.persistUserMessage?.clientId ?? 'unknown');
+            await sendOpts?.persistUserMessage?.onPersisted?.(sendOpts.signal);
+            return { kind: 'session-dispatch' as const, source: 'test', dispatched: true as const };
+          },
+        }));
+        return { coordinator, appliedApply, dispatched };
+      };
+
+      const live = createStack(mode === 'snapshot-write-failed');
+      await live.coordinator.ensureQueueRestored(sid);
+      await live.coordinator.enqueue(sid, { ...makeQueuedItem('original', 'hello'), hostAcceptedAtMs: now - 60_000 });
+      await vi.waitFor(() => expect(live.coordinator.getProjection(sid).error).toBe(conflict.message));
+      expect(live.dispatched).toEqual([]);
+
+      if (mode === 'persisted') {
+        expect(order).toEqual(['snapshot:paused', 'applied:set']);
+        expect(savedSnapshot.queuePausedByUser).toBe(true);
+        expect(savedAppliedKey).toBeTruthy();
+
+        const restarted = createStack(false);
+        await restarted.coordinator.ensureQueueRestored(sid);
+        expect(restarted.coordinator.getProjection(sid).queuePaused).toBe(true);
+        expect(restarted.coordinator.resumeRestoredQueueForStartup(sid)).toBe(false);
+        await Promise.resolve();
+        expect(restarted.dispatched).toEqual([]);
+
+        await restarted.coordinator.enqueue(sid, { ...makeQueuedItem('follow-up', 'next'), hostAcceptedAtMs: now }, {
+          resumeRestorePausedQueue: true,
+        });
+        expect(restarted.coordinator.getProjection(sid).queuePaused).toBe(true);
+        expect(restarted.dispatched).toEqual([]);
+
+        restarted.coordinator.resume(sid);
+        await vi.waitFor(() => expect(restarted.dispatched).toEqual(['original']));
+        restarted.coordinator.onTurnEvent(sid, 'done');
+        await vi.waitFor(() => expect(restarted.dispatched).toEqual(['original', 'follow-up']));
+        expect(restarted.appliedApply).not.toHaveBeenCalled();
+      } else {
+        expect(savedAppliedKey).toBeUndefined();
+        expect(savedSnapshot.queuePausedByUser).toBe(false);
+
+        const restarted = createStack(false);
+        await restarted.coordinator.ensureQueueRestored(sid);
+        expect(restarted.coordinator.resumeRestoredQueueForStartup(sid)).toBe(true);
+        await vi.waitFor(() => expect(restarted.coordinator.getProjection(sid).error).toBe(conflict.message));
+        expect(restarted.dispatched).toEqual([]);
+        expect(restarted.appliedApply).toHaveBeenCalledOnce();
+      }
+    },
+  );
 
   it('settles a classified network failure that expired while Desktop was closed without restarting the turn', async () => {
     const sessionId = 'expired-model-recovery';
