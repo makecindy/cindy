@@ -667,7 +667,17 @@
       "loadFailed": "Akses model tidak bisa dimuat. Buka lagi pengaturan ini.",
       "saveFailed": "Akses model tidak bisa disimpan. Coba lagi.",
       "needsUpdate": "Perbarui Cindy di komputer penyedia sebelum mengatur akses model.",
-      "followsPool": "Koneksi ini telah digabungkan ke '{{pool}}'; model yang tersedia dari jarak jauh mengikuti '{{pool}}' — ubah di sana. Batasan model untuk setiap anggota di bawah tetap dapat diatur di sini."
+      "followsPool": "Koneksi ini telah digabungkan ke '{{pool}}'; model yang tersedia dari jarak jauh mengikuti '{{pool}}' — ubah di sana. Batasan model untuk setiap anggota di bawah tetap dapat diatur di sini.",
+      "shareReserve": {
+        "title": "Cadangan kuota minimum untuk jarak jauh & berbagi",
+        "followRouting": "Ikuti Grup model",
+        "followRoutingValue": "Ikuti Grup model · {{percent}}%",
+        "hintFollowActive": "Secara default mengikuti Grup model lokal (langsung memblokir panggilan jarak jauh & berbagi saat sisa ≤ {{percent}}%, tanpa antre atau coba ulang). Penggunaan lokal langsung tidak terpengaruh.",
+        "hintFollowOff": "Secara default mengikuti Grup model lokal (saat ini 0% / nonaktif; jika diatur 1–99%, panggilan langsung diblokir saat mencapai batas tanpa antre). Penggunaan lokal langsung tidak terpengaruh.",
+        "hintOff": "Diatur ke 0% (nonaktif). Panggilan jarak jauh dan berbagi tidak diblokir dan dapat memakai seluruh kuota.",
+        "hintCustom": "Langsung memblokir panggilan jarak jauh & berbagi pada akun saat sisa ≤ {{percent}}% (langsung gagal tanpa antre atau coba ulang jika tidak ada cadangan). Penggunaan lokal langsung tidak terpengaruh.",
+        "presetsAria": "Preset cadangan kuota berbagi"
+      }
     },
     "entry": {
       "label": "Jarak jauh & berbagi",
@@ -7997,7 +8007,7 @@
         },
         "form": {
           "workspacesCardTitle": "Proyek dan model",
-          "workspacesCardDescription": "Dipakai bersama oleh semua bot resmi. Proyek berasal dari sidebar — buat, ganti nama, atau hapus di sana. Perubahan lewat /model di obrolan ikut muncul di sini.",
+          "workspacesCardDescription": "Dipakai bersama oleh semua bot resmi. Proyek berasal dari sidebar — buat atau ganti nama di sana. Menghapus di sini tidak mengubah sidebar. Perubahan lewat /model di obrolan ikut muncul di sini.",
           "workspacesBoundCount_one": "{{count}} proyek",
           "workspacesBoundCount_other": "{{count}} proyek",
           "aliasPlaceholder": "Alias, misalnya my-server",
@@ -8010,7 +8020,26 @@
           "defaultProjectFullAccessWarning": "Proyek default “{{name}}” berizin Akses penuh: @mention dari grup mana pun dijalankan dengan akses penuh di dalamnya.",
           "sharedSettingsPointer": "Proyek, model, dan izin dipakai bersama oleh semua bot resmi.",
           "sharedSettingsPointerAction": "Buka Pengaturan",
-          "workspacesCardDescriptionWithPlugins": "Bot resmi dan Plugin IM berbagi konfigurasi ini. Proyek berasal dari sidebar; untuk membuat, mengganti nama, atau menghapus, lakukan dari sidebar. Jika diubah lewat /model di IM, perubahan ikut terlihat di sini. Model dan izin yang diatur khusus per grup atau chat pribadi di Plugin tidak terpengaruh."
+          "workspacesCardDescriptionWithPlugins": "Bot resmi dan Plugin IM berbagi konfigurasi ini. Proyek berasal dari sidebar; untuk membuat atau mengganti nama, lakukan dari sidebar. Menghapus di sini tidak mengubah sidebar. Jika diubah lewat /model di IM, perubahan ikut terlihat di sini. Model dan izin yang diatur khusus per grup atau chat pribadi di Plugin tidak terpengaruh."
+        },
+        "removeProject": {
+          "confirm": "Hapus",
+          "cancel": "Batal",
+          "aria": "Hapus {{name}} dari IM",
+          "title": "Hapus “{{name}}” dari IM?",
+          "description": "Proyek ini tidak bisa lagi dipilih untuk tugas baru di aplikasi pesan. File, tugas, dan proyek di sidebar tetap ada, dan Anda bisa menambahkannya lagi kapan saja.",
+          "descriptionBuddy": "Proyek ini tidak bisa lagi dipilih untuk tugas baru di aplikasi pesan. Tugas dan otomatisasi milik Rekan tetap berjalan, filenya tetap ada, dan Anda bisa menambahkannya lagi kapan saja.",
+          "effectDefault": "Ini proyek default. Setelah dihapus, default menjadi “{{chat}}”.",
+          "effectChosen": "Dipilih di: {{places}}. Tugas baru di sana tidak lagi memakainya sampai Anda menambahkannya kembali.",
+          "effectChosenMore": "Dipilih di: {{places}} dan {{count}} lainnya. Tugas baru di sana tidak lagi memakainya sampai Anda menambahkannya kembali.",
+          "effectTasks_one": "Ada {{count}} tugas bot resmi di proyek ini. Tugas tetap ada, tetapi pesan baru tidak akan melanjutkannya.",
+          "effectTasks_other": "Ada {{count}} tugas bot resmi di proyek ini. Tugas tetap ada, tetapi pesan baru tidak akan melanjutkannya.",
+          "effectChats": "Obrolan yang memilihnya di bot resmi atau Plugin IM perlu memilih proyek lagi.",
+          "ownBot": "bot {{app}} Anda",
+          "unnamedChat": "Obrolan tanpa nama",
+          "removedTitle": "Proyek yang dihapus",
+          "restore": "Tambahkan lagi",
+          "restoreAria": "Tambahkan lagi {{name}}"
         },
         "binding": {
           "copyLink": "Salin tautan",
@@ -8029,7 +8058,8 @@
           "saveFailed": "Gagal menyimpan",
           "toggleFailed": "Gagal mengalihkan",
           "actionFailed": "Operasi gagal",
-          "addProjectFailed": "Gagal menambahkan proyek"
+          "addProjectFailed": "Gagal menambahkan proyek",
+          "removeProjectFailed": "Gagal menghapus proyek"
         },
         "loginRequired": "Masuk dulu ke akun {{appName}}; koneksi akan pulih otomatis setelah masuk.",
         "standbyHint": "Instance Cindy lain di komputer ini sedang memakai koneksi Slack. Tutup instance itu, lalu nyalakan sakelar ini lagi untuk mengambil alih.",
@@ -16761,6 +16791,7 @@
       "permissionDenied": "Izin untuk membaca atau menyimpan item ini tidak ada. Perbaiki izin, lalu coba lagi.",
       "setupDeferred": "Login dan verifikasi bisa dilanjutkan di obrolan Rekan.",
       "automationInvalid": "Definisi otomasi tidak dapat dikonversi dan belum dibuat.",
+      "backgroundServiceUnsupported": "Belum tersedia dalam mode layanan latar belakang: impor Rekan dari aplikasi lain",
       "itemFailed": "Item ini belum selesai. Coba lagi atau lihat detail impor.",
       "chatPartial": "Rekan sudah dibuat, tetapi sebagian konten tidak tersimpan sepenuhnya. Item di bawah masih perlu ditangani; konten dan obrolan lain tetap bisa dipakai.",
       "imBotOwnerMissing": "User ID pemilik tidak ditemukan. Selesaikan koneksi bot ini di halaman “Platform pesan” milik Rekan.",
@@ -20536,6 +20567,9 @@
       "byokModelRelayRevoked": "Izin untuk menggunakan model BYOK perusahaan tidak lagi berlaku. Pastikan kamu masih memiliki akses, lalu coba lagi.",
       "byokPluginBindingRemoved": "Administrator menonaktifkan mesin plugin ini untuk model tersebut. Pilih model lain untuk melanjutkan.",
       "acpModelNotOffered": "Mesin plugin tidak menyediakan model yang dipilih saat dimulai.",
+      "targetModelWindowUnverified": "Jendela konteks model tujuan tidak dapat diverifikasi. Pilih model sebelumnya atau model dengan jendela konteks yang sudah diverifikasi, lalu coba kirim lagi.",
+      "remoteModelCatalogStale": "Katalog model jarak jauh sudah kedaluwarsa. Pilih model sebelumnya atau tunggu hingga katalog diperbarui, lalu coba kirim lagi.",
+      "remoteModelCatalogUnchecked": "Katalog model jarak jauh tidak dapat diperiksa. Pilih model sebelumnya atau model dengan jendela konteks yang sudah diverifikasi, lalu coba kirim lagi.",
       "piModelUnavailable": "Model yang dipilih saat ini tidak ada di katalog model Pi. Pilih model lain, lalu coba lagi.",
       "modelToolsUnsupported": "Model ini tidak mendukung pemanggilan alat. Beralihlah ke model yang mendukungnya, lalu coba lagi.",
       "turnPolicyUnsupported": "Mesin ini tidak mendukung konfirmasi izin per pesan yang diperlukan obrolan ini. Pilih mesin lain seperti Codex, lalu kirim ulang dari obrolan asal.",

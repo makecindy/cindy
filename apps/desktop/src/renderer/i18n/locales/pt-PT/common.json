@@ -673,7 +673,17 @@
       "loadFailed": "Não foi possível carregar o acesso aos modelos. Volte a abrir estas definições.",
       "saveFailed": "Não foi possível guardar o acesso aos modelos. Tente novamente.",
       "needsUpdate": "Atualize o Cindy no computador do fornecedor para gerir o acesso aos modelos.",
-      "followsPool": "Esta ligação foi integrada em “{{pool}}”, por isso os modelos remotos seguem “{{pool}}”. Altere lá. Os limites de membros abaixo continuam a poder ser definidos aqui."
+      "followsPool": "Esta ligação foi integrada em “{{pool}}”, por isso os modelos remotos seguem “{{pool}}”. Altere lá. Os limites de membros abaixo continuam a poder ser definidos aqui.",
+      "shareReserve": {
+        "title": "Reserva mínima de quota para uso remoto e partilhado",
+        "followRouting": "Seguir Roteamento inteligente",
+        "followRoutingValue": "Seguir Roteamento inteligente · {{percent}}%",
+        "hintFollowActive": "Segue por predefinição Roteamento inteligente local (bloqueia imediatamente chamadas remotas e partilhadas com ≤ {{percent}}% restante, sem fila nem nova tentativa). O uso local direto não é afetado.",
+        "hintFollowOff": "Segue por predefinição Roteamento inteligente local (atualmente 0% / desativado; entre 1 e 99%, bloqueia imediatamente ao atingir o limite sem fila). O uso local direto não é afetado.",
+        "hintOff": "Definido para 0% (desativado). As chamadas remotas e partilhadas não são bloqueadas e podem usar toda a quota.",
+        "hintCustom": "Bloqueia imediatamente chamadas remotas e partilhadas de uma conta com ≤ {{percent}}% restante (devolve erro sem fila nem nova tentativa se não houver alternativa). O uso local direto não é afetado.",
+        "presetsAria": "Predefinições de reserva mínima de quota partilhada"
+      }
     },
     "entry": {
       "label": "Acesso remoto e partilha",
@@ -8096,7 +8106,7 @@
         },
         "form": {
           "workspacesCardTitle": "Projetos e modelos",
-          "workspacesCardDescription": "Partilhado por todos os bots oficiais. Os projetos vêm da barra lateral: crie, mude o nome ou remova aí. As alterações feitas com /model numa conversa também aparecem aqui.",
+          "workspacesCardDescription": "Partilhado por todos os bots oficiais. Os projetos vêm da barra lateral: crie ou mude o nome aí. Remover um projeto aqui não altera a barra lateral. As alterações feitas com /model numa conversa também aparecem aqui.",
           "workspacesBoundCount_one": "{{count}} projeto",
           "workspacesBoundCount_other": "{{count}} projetos",
           "aliasPlaceholder": "Alias, por exemplo, my-server",
@@ -8110,7 +8120,27 @@
           "sharedSettingsPointer": "Os projetos, modelos e permissões são partilhados por todos os bots oficiais.",
           "sharedSettingsPointerAction": "Abrir definições",
           "workspacesBoundCount_many": "{{count}} projetos",
-          "workspacesCardDescriptionWithPlugins": "Partilhado por todos os bots oficiais e plugins de mensagens. Os projetos vêm da barra lateral: crie, mude o nome ou remova aí. As alterações feitas com /model numa conversa também aparecem aqui. Os modelos e permissões alterados para uma única conversa num plugin não são afetados."
+          "workspacesCardDescriptionWithPlugins": "Partilhado por todos os bots oficiais e plugins de mensagens. Os projetos vêm da barra lateral: crie ou mude o nome aí. Remover um projeto aqui não altera a barra lateral. As alterações feitas com /model numa conversa também aparecem aqui. Os modelos e permissões alterados para uma única conversa num plugin não são afetados."
+        },
+        "removeProject": {
+          "confirm": "Remover",
+          "cancel": "Cancelar",
+          "aria": "Remover {{name}} das mensagens",
+          "title": "Remover «{{name}}» das mensagens?",
+          "description": "Deixa de ser possível escolhê-lo para novas tarefas nas aplicações de mensagens. Os ficheiros, as tarefas e o projeto na barra lateral mantêm-se, e pode voltar a adicioná-lo quando quiser.",
+          "descriptionBuddy": "Deixa de ser possível escolhê-lo para novas tarefas nas aplicações de mensagens. As tarefas e automatizações do próprio amigo continuam a funcionar, os ficheiros mantêm-se e pode voltar a adicioná-lo quando quiser.",
+          "effectDefault": "Este é o projeto predefinido. Depois de removido, a predefinição passa a ser «{{chat}}».",
+          "effectChosen": "Selecionado em: {{places}}. As novas tarefas deixam de o usar até o voltar a adicionar.",
+          "effectChosenMore": "Selecionado em: {{places}} e mais {{count}}. As novas tarefas deixam de o usar até o voltar a adicionar.",
+          "effectTasks_one": "Há {{count}} tarefa de bots oficiais neste projeto. Mantém-se, mas as novas mensagens não a vão continuar.",
+          "effectTasks_other": "Há {{count}} tarefas de bots oficiais neste projeto. Mantêm-se, mas as novas mensagens não as vão continuar.",
+          "effectTasks_many": "Há {{count}} tarefas de bots oficiais neste projeto. Mantêm-se, mas as novas mensagens não as vão continuar.",
+          "effectChats": "As conversas que o escolheram num bot oficial ou plugin de mensagens terão de escolher outro projeto.",
+          "ownBot": "o seu bot do {{app}}",
+          "unnamedChat": "Conversa sem nome",
+          "removedTitle": "Projetos removidos",
+          "restore": "Voltar a adicionar",
+          "restoreAria": "Voltar a adicionar {{name}}"
         },
         "binding": {
           "copyLink": "Copiar ligação",
@@ -8129,7 +8159,8 @@
           "saveFailed": "Falha ao guardar",
           "toggleFailed": "Falha ao alternar",
           "actionFailed": "Falha na operação",
-          "addProjectFailed": "Falha ao adicionar o projeto"
+          "addProjectFailed": "Falha ao adicionar o projeto",
+          "removeProjectFailed": "Falha ao remover o projeto"
         },
         "loginRequired": "Inicie primeiro sessão na sua conta {{appName}}; a ligação é retomada automaticamente após iniciar sessão.",
         "standbyHint": "Outra instância do Cindy neste computador está a usar a ligação ao Slack. Feche-a e volte a ativar este interruptor para assumir a ligação.",
@@ -16992,6 +17023,7 @@
       "permissionDenied": "Falta permissão para ler ou guardar este item. Corrija as permissões e tente novamente.",
       "setupDeferred": "Continue o início de sessão e a verificação na conversa com o amigo.",
       "automationInvalid": "Não foi possível converter a definição da automatização; esta não foi criada.",
+      "backgroundServiceUnsupported": "Ainda indisponível no modo de serviço em segundo plano: importar amigos de outras apps",
       "itemFailed": "Este item está incompleto. Tente novamente ou consulte os detalhes da importação.",
       "chatPartial": "O seu amigo foi criado, mas algum conteúdo não foi totalmente guardado. Os itens abaixo ainda precisam de atenção; o restante conteúdo e a conversa continuam disponíveis.",
       "imBotOwnerMissing": "Não foi encontrado nenhum ID de utilizador proprietário. Termine de ligar este bot na página Plataformas de mensagens do amigo.",
@@ -20785,6 +20817,9 @@
       "byokModelRelayRevoked": "A autorização para utilizar os modelos BYOK da empresa deixou de ser válida. Verifique se ainda tem acesso e tente novamente.",
       "byokPluginBindingRemoved": "O administrador desativou este motor de plugin para o modelo. Escolhe outro modelo para continuar.",
       "acpModelNotOffered": "O motor do plugin não disponibilizou o modelo selecionado ao iniciar.",
+      "targetModelWindowUnverified": "Não foi possível verificar a janela de contexto do modelo de destino. Escolha o modelo anterior ou um com a janela de contexto verificada e volte a tentar enviar.",
+      "remoteModelCatalogStale": "O catálogo remoto de modelos está desatualizado. Escolha o modelo anterior ou aguarde a atualização do catálogo e volte a tentar enviar.",
+      "remoteModelCatalogUnchecked": "Não foi possível consultar o catálogo remoto de modelos. Escolha o modelo anterior ou um com a janela de contexto verificada e volte a tentar enviar.",
       "piModelUnavailable": "O modelo selecionado não está atualmente no catálogo de modelos do Pi. Escolha outro modelo e tente novamente.",
       "modelToolsUnsupported": "Este modelo não suporta chamadas de ferramentas. Mude para um modelo compatível e tente novamente.",
       "turnPolicyUnsupported": "Este motor não permite confirmar as permissões de cada mensagem como a conversa exige. Escolha outro, como o Codex, e reenvie a mensagem na conversa original.",

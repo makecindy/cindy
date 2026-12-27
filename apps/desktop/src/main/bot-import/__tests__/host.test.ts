@@ -2262,5 +2262,5 @@ it('keeps failed recaptures and ordinary skills out of executable archives', asy
   expect(retryRef.digest).not.toBe(originalRef.digest);
   expect(env.skillArchives ?? {}).toEqual({});
   const { withImportedSkillResources } = await import('../skillResources.js');
-  await expect(withImportedSkillResources(env, () => {}, async variables => variables.CINDY_IMPORTED_SKILLS ?? 'ordinary command')).resolves.toBe('ordinary command');
+  await expect(withImportedSkillResources(env, h.store, () => {}, async variables => variables.CINDY_IMPORTED_SKILLS ?? 'ordinary command')).resolves.toBe('ordinary command');
 });

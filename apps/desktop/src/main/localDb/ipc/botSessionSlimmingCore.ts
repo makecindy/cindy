@@ -1,6 +1,7 @@
 import { createId } from '@paralleldrive/cuid2';
 import { eq } from 'drizzle-orm';
 import { extractIpcError } from '../../../shared/ipcError.js';
+import { invalidateShownCards } from '../../git-context/shownCards.js';
 import type { AgentHandoffPendingRegistry } from '../../maker-ipc/agentHandoff.js';
 import { coordinateBotCanonicalReplacement } from '../../maker-ipc/botCanonicalReplacementCoordinator.js';
 import { isSessionClearInProgress } from '../../maker-ipc/clearSessionBoundary.js';
@@ -672,8 +673,12 @@ export async function compactBotActiveSessionPrefixes(
           },
           undefined,
           ports.assertWritable,
-        );
+        ).catch((error: unknown) => {
+          invalidateShownCards(ports.client, row.sessionId);
+          throw error;
+        });
         batches += 1;
+        if (result.compactedRows > 0) invalidateShownCards(ports.client, row.sessionId);
         compactedRows += result.compactedRows;
         originalBytes += result.originalBytes;
         deletedSubagentTranscriptRows += result.deletedSubagentTranscriptRows ?? 0;

@@ -2126,6 +2126,47 @@ it('does not retry a rate-limited POST when a later room settles during delivery
   expect(attempts).toBe(2);
 });
 
+it.each([false, true])('cancels a queued chat image during upload persistence without posting or restoring it (unmount: %s)', async unmount => {
+  showChat = true;
+  await render();
+  const account = getMobileAuthOwner().accountKey;
+  const clientId = 'cancel-image';
+  const file = { name: 'photo.jpg', mimeType: 'image/jpeg', size: 42 };
+  await act(async () => {
+    await enqueueChatMessage(mobileDurableOutbox, account, id, {
+      clientId, text: '', mentions: { all: false, botIds: [] },
+    }, 0, undefined, undefined, {
+      item: buildOutboxItem({ clientId, sessionId: id, text: '', permissionModeAtSend: 'default', readyAttachments: [],
+        claimedUploads: [{ localId: 'picked', failed: false, kind: 'image', name: file.name }] }),
+      uploads: [{ ...file, slot: 0, fileName: 'slot-0.jpg', kind: 'image' }],
+    });
+  });
+  expect(chat.pending?.[0]).toMatchObject({ state: 'queued', enqueueStarted: false });
+  const { default: storage } = await import('@react-native-async-storage/async-storage');
+  let cancellation: Promise<unknown> | undefined;
+  vi.mocked(storage.setItem).mockImplementationOnce(async (key, value) => {
+    if (JSON.parse(value).item?.attachmentSlots[0]) {
+      cancellation = chat.pendingAction!(clientId, 'cancel').catch(error => error);
+      if (unmount) { root!.unmount(); root = undefined; }
+    }
+    h.disk.set(key, value);
+  });
+  const client = createChatServerClient((path, method = 'GET', body) => h.auth.apiFetch(`/v1${path}`, { method, body, assertCurrent() {} }));
+  const runner = createChatOutboxDelivery({ store: mobileDurableOutbox, client, current: () => true,
+    canRun: () => true, accessLost: forgetChatMessages,
+    upload: async () => ({ ...file, id: self, ext: '.jpg', category: 'image', path: '' }) });
+  await act(async () => {
+    await runner.send(false);
+    expect(cancellation).toBeDefined();
+    expect.soft(await cancellation).toBeUndefined();
+    await mobileDurableOutbox.activate('');
+    await mobileDurableOutbox.activate(account);
+    await runner.send(true);
+  });
+  expect.soft(h.auth.apiFetch.mock.calls.filter(([path, options]) => path.endsWith('/messages') && options?.method === 'POST')).toHaveLength(0);
+  expect(mobileDurableOutbox.getSnapshot()).toEqual([]);
+});
+
 it.each([400, 403])('can cancel a definitely refused %s send after reload and unblock the next message', async status => {
   showChat = true; await render();
   const original = h.auth.apiFetch.getMockImplementation()!;
