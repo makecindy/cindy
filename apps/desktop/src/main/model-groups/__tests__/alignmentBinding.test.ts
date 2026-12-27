@@ -1251,7 +1251,7 @@ describe('persisted alignment', () => {
     }, 'recover', { scheduled: true });
     expect(result).toEqual({ switched: false });
     expect(guard).toHaveBeenCalled();
-    expect(evaluateTurnRouting).not.toHaveBeenCalled();
+    expect(evaluateTurnRouting).toHaveBeenCalledTimes(1);
     expect(readModelGroupSessionBinding('recover')?.pickedKey).toBe(targetKey);
     expect(readModelGroupSessionBinding('recover')?.alignment).toBeUndefined();
   });
@@ -1281,7 +1281,7 @@ describe('persisted alignment', () => {
       assertRouteCurrent: vi.fn(),
     }, sessionId, { scheduled: true });
     expect(result).toEqual({ switched: false });
-    expect(evaluateTurnRouting).not.toHaveBeenCalled();
+    expect(evaluateTurnRouting).toHaveBeenCalledTimes(1);
     expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(targetKeyAcct);
     expect(readModelGroupSessionBinding(sessionId)?.alignment).toBeUndefined();
   });
@@ -1331,7 +1331,7 @@ describe('persisted alignment', () => {
       assertRouteCurrent: vi.fn(),
     }, sessionId, { scheduled: true });
     expect(result).toEqual({ switched: false });
-    expect(evaluateTurnRouting).not.toHaveBeenCalled();
+    expect(evaluateTurnRouting).toHaveBeenCalledTimes(1);
     expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(targetKey);
     expect(readModelGroupSessionBinding(sessionId)?.alignment).toBeUndefined();
   });
@@ -1357,7 +1357,7 @@ describe('persisted alignment', () => {
       assertRouteCurrent: vi.fn(),
     }, 'recover-canceled', { scheduled: true });
     expect(result).toEqual({ switched: false });
-    expect(evaluateTurnRouting).not.toHaveBeenCalled();
+    expect(evaluateTurnRouting).toHaveBeenCalledTimes(1);
     expect(readModelGroupSessionBinding('recover-canceled')?.pickedKey).toBe(targetKey);
   });
 
@@ -1388,7 +1388,7 @@ describe('persisted alignment', () => {
       assertRouteCurrent: vi.fn(),
     }, sessionId, { scheduled: true });
     expect(result).toEqual({ switched: false });
-    expect(evaluateTurnRouting).not.toHaveBeenCalled();
+    expect(evaluateTurnRouting).toHaveBeenCalledTimes(1);
     expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(targetKeyAcct);
   });
 
@@ -1415,7 +1415,7 @@ describe('persisted alignment', () => {
       assertRouteCurrent: vi.fn(),
     }, sessionId, { scheduled: true });
     expect(result).toEqual({ switched: false });
-    expect(evaluateTurnRouting).not.toHaveBeenCalled();
+    expect(evaluateTurnRouting).toHaveBeenCalledTimes(1);
     expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(targetKey);
     expect(readModelGroupSessionBinding(sessionId)?.alignment).toBeUndefined();
   });
@@ -1444,7 +1444,7 @@ describe('persisted alignment', () => {
       assertRouteCurrent: vi.fn(),
     }, sessionId, { scheduled: true });
     expect(result).toEqual({ switched: false });
-    expect(evaluateTurnRouting).not.toHaveBeenCalled();
+    expect(evaluateTurnRouting).toHaveBeenCalledTimes(1);
     expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(targetKey);
     expect(readModelGroupSessionBinding(sessionId)?.alignment).toBeUndefined();
   });
@@ -1463,7 +1463,7 @@ describe('persisted alignment', () => {
       assertRouteCurrent: vi.fn(),
     }, 'recover-post-retire');
     expect(result).toEqual({ switched: false });
-    expect(evaluateTurnRouting).not.toHaveBeenCalled();
+    expect(evaluateTurnRouting).toHaveBeenCalledTimes(1);
     expect(readModelGroupSessionBinding('recover-post-retire')?.pickedKey).toBe(targetKey);
     expect(readModelGroupSessionBinding('recover-post-retire')?.alignment).toBeUndefined();
   });
@@ -1494,7 +1494,7 @@ describe('persisted alignment', () => {
       assertRouteCurrent: vi.fn(),
     }, sessionId, { scheduled: true });
     expect(result).toEqual({ switched: false });
-    expect(evaluateTurnRouting).not.toHaveBeenCalled();
+    expect(evaluateTurnRouting).toHaveBeenCalledTimes(1);
     expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(targetKeyAcct);
   });
 
@@ -1520,7 +1520,7 @@ describe('persisted alignment', () => {
       assertRouteCurrent: vi.fn(),
     }, sessionId, { scheduled: true });
     expect(result).toEqual({ switched: false });
-    expect(evaluateTurnRouting).not.toHaveBeenCalled();
+    expect(evaluateTurnRouting).toHaveBeenCalledTimes(1);
     expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(targetKey);
   });
 
@@ -1750,9 +1750,38 @@ describe('persisted alignment', () => {
       assertRouteCurrent: vi.fn(),
     }, 'recover-marker');
     expect(result).toEqual({ switched: false });
-    expect(evaluateTurnRouting).not.toHaveBeenCalled();
+    expect(evaluateTurnRouting).toHaveBeenCalledTimes(1);
     expect(readModelGroupSessionBinding('recover-marker')?.pickedKey).toBe(targetKey);
     expect(readModelGroupSessionBinding('recover-marker')?.recoveryTargetKey).toBeUndefined();
+  });
+
+  it('evaluates image routing after repairing a recovered binding', async () => {
+    const sessionId = 'recover-image';
+    expect(bindModelGroupSession(sessionId, selection, fromKey, now - 10)).toBe(true);
+    expect(markModelGroupRecoveryTarget(sessionId, targetKey)).toBe(true);
+    const evaluateTurnRouting = vi.fn(async () => ({
+      action: 'switch' as const, cause: 'image-input' as const, selection, groupName: 'Group',
+      fromLabel: to.providerId, toLabel: from.providerId, crossEngine: false, crossLocation: false,
+      target: { agentKind: from.agentKind, providerId: from.providerId, model: from.model, agentDeviceId: null },
+    }));
+    const applySameEngineRoute = vi.fn(async () => ({ effectiveProviderId: from.providerId }));
+    const performCrossSwitch = vi.fn(async () => ({ switched: false }));
+    const result = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        ...row, providerId: to.providerId, model: to.model, contextTokens: 0, contextWindow: 128_000, permissionMode: 'default',
+      }),
+      evaluateTurnRouting,
+      applySameEngineRoute,
+      performCrossSwitch,
+      commitRoutePick: vi.fn(),
+      writeSwitchNote: vi.fn(async () => {}),
+      describeCause: (cause, detail) => describeModelGroupTurnSwitchCause(() => '', cause, detail),
+      assertRouteCurrent: vi.fn(),
+    }, sessionId, { hasImages: true });
+    expect(result).toMatchObject({ switched: true, decision: { cause: 'image-input' } });
+    expect(evaluateTurnRouting).toHaveBeenCalledTimes(1);
+    expect(applySameEngineRoute).toHaveBeenCalledWith(expect.objectContaining({ providerId: from.providerId }));
+    expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(fromKey);
   });
 
   it('keeps the alignment retryable when scheduled baseline retirement fails before clearing it', async () => {
@@ -2297,7 +2326,7 @@ describe('persisted alignment', () => {
       assertRouteCurrent: vi.fn(),
     }, sessionId, { scheduled: true });
     expect(result).toEqual({ switched: false });
-    expect(evaluateTurnRouting).not.toHaveBeenCalled();
+    expect(evaluateTurnRouting).toHaveBeenCalledTimes(1);
     expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(targetKeyAcct);
   });
 

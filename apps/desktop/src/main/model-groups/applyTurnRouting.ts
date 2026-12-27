@@ -488,7 +488,7 @@ export async function runModelGroupBeforeSend(
           bindingBlocked = true;
           throwIpcError('PRECONDITION_FAILED', 'The selected route could not be saved');
         }
-        return { switched: false };
+        return execute();
       }
       if (markedKey && !binding.alignment && !markedMatchesLive) {
         ports.assertRouteCurrent?.();
@@ -532,7 +532,7 @@ export async function runModelGroupBeforeSend(
             bindingBlocked = true;
             throwIpcError('PRECONDITION_FAILED', 'The selected route could not be saved');
           }
-          return { switched: false };
+          return execute();
         }
       }
     }
