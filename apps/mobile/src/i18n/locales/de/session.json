@@ -860,7 +860,8 @@
     "providerRateLimited": "Der Anbieter begrenzt die Anfragerate. Warte einen Moment und versuche es erneut.",
     "providerQuotaExhausted": "Nicht genügend Kontingent oder Guthaben im Modellanbieter-Konto. Bitte prüfe dein Konto.",
     "providerQuotaExhaustedWithProvider": "Dein {{provider}}-Konto hat nicht genügend Kontingent oder Guthaben. Bitte prüfe dein Konto.",
-    "usageLimitReachedWithProvider": "Dein {{provider}}-Konto hat das Nutzungslimit erreicht"
+    "usageLimitReachedWithProvider": "Dein {{provider}}-Konto hat das Nutzungslimit erreicht",
+    "acpPolicyRefusal": "Die Engine hat diesen Durchgang gemäß ihrer Zugriffsrichtlinie abgelehnt."
   },
   "row": {
     "markRead": "Als gelesen markieren",

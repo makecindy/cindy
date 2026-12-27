@@ -194,6 +194,8 @@ Agent(或入口)能做到时,在 `initialize` 结果的**顶层** `_meta` 里声
 规则按它们判断,例如群聊里不能删除文件。没有声明的 Agent 收不到这类轮次,聊天里提示当前引擎不支持,本人私聊的普通消息
 照常运行;任务处在「全部允许」时这类轮次同样不运行,与内置引擎一致。声明了就必须做到,做不到时不要声明。
 
+**发起者身份与策略拒绝（可选消费）**:Cindy 会在每条 `session/prompt` 与 `_session/steering` 请求的 `_meta.cindy.actor` 上默认按 append-only 方式附带发起者身份投影 `{ version: 1, kind: "owner" | "automation" | "guest" | "unknown", surface?: string }`（无需在 `initialize` 协商，旧引擎可安全忽略）。该字段仅作只读元数据，不改变 Cindy 宿主自身权限判定。当引擎需要基于自身访问策略拒绝本轮（且不希望 Cindy 按模型安全拒答触发换模型重试）时，可在 `session/prompt` 返回 `stopReason: "refusal"` 同时附带 `_meta.cindy.refusal: { kind: "policy", message?: string }`；Cindy 会清洗并截断 `message` 后按策略拒绝终止本轮。
+
 ### 入口进程
 
 用户在任务里选了你的引擎后,Cindy 以插件 Node 运行时的「原样 stdio」模式启动 `entry`(与

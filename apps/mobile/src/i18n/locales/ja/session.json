@@ -860,7 +860,8 @@
     "providerRateLimited": "プロバイダーがリクエストを制限しています。少し待ってから再試行してください。",
     "providerQuotaExhausted": "モデルプロバイダーアカウントのクォータまたは残高が不足しています。プロバイダーのアカウントを確認してください。",
     "providerQuotaExhaustedWithProvider": "{{provider}} アカウントのクォータまたは残高が不足しています。アカウント状態を確認してください。",
-    "usageLimitReachedWithProvider": "{{provider}} アカウントの利用上限に達しました"
+    "usageLimitReachedWithProvider": "{{provider}} アカウントの利用上限に達しました",
+    "acpPolicyRefusal": "エンジンのアクセスポリシーにより、このターンは拒否されました。"
   },
   "row": {
     "markRead": "既読にする",

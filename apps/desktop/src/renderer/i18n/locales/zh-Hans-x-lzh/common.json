@@ -20641,7 +20641,8 @@
       "usageLimitReachedWithProvider": "{{provider}} 账号已届用量上限",
       "usageLimitReachedWithResetWithProvider": "{{provider}} 账号已届用量上限，计于 {{resetAt}} 复。",
       "usageLimitReachedNoResetWithProvider": "{{provider}} 账号已届用量上限。请俟限复，或更他型再试。",
-      "invalidEncryptedContentWithProvider": "{{provider}} 未能读部分密志。可归原供方，或另起新事以续。"
+      "invalidEncryptedContentWithProvider": "{{provider}} 未能读部分密志。可归原供方，或另起新事以续。",
+      "acpPolicyRefusal": "引擎依其准入之规，拒此一轮之请。"
     },
     "backgroundActivity": {
       "status": "后台子差事方行，模型耗用未止…",

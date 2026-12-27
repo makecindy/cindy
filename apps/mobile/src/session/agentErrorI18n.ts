@@ -4,6 +4,7 @@ import { parseOutputLimitDetails, isReasoningDominatedOutputLimit } from '@cindy
 import { isContextOverflowErrorMessage, isContextOverflowReason } from '@cindy/maker-shared/context-overflow-error';
 import {
   ACP_ACTION_REQUIRED_REASON,
+  ACP_POLICY_REFUSAL_REASON,
   formatAcpActionRequiredMessage,
   readAcpActionRequiredDetails,
   CLAUDE_REFUSAL_FALLBACK_UNAVAILABLE_MESSAGE,
@@ -57,7 +58,7 @@ function isRequestContextOverflow(message: string, reason: unknown): boolean {
 }
 
 export function isTransientRetryableAgentError(message: string, reason?: unknown): boolean {
-  if (reason === ACP_ACTION_REQUIRED_REASON) return false;
+  if (reason === ACP_ACTION_REQUIRED_REASON || reason === ACP_POLICY_REFUSAL_REASON) return false;
   const reasonStr = typeof reason === 'string' ? reason : undefined;
   if (isProviderSafetyRefusalError(message, reasonStr)) return false;
   if (parseGeminiInputRateLimit(message) !== null) return false;
@@ -79,7 +80,7 @@ export function requiresAgentErrorConfigurationChange(message: string): boolean 
 }
 
 export function describeNonRetryableAgentError(text: string, reason?: unknown): string | null {
-  if (reason === ACP_ACTION_REQUIRED_REASON) return null;
+  if (reason === ACP_ACTION_REQUIRED_REASON || reason === ACP_POLICY_REFUSAL_REASON) return null;
   const companionGuidance = companionModelRequiredGuidance(text);
   if (companionGuidance) return companionGuidance;
   if (text.includes('[REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED]')) return i18n.t('session.remoteError.REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED');
@@ -152,6 +153,9 @@ export function localizeAgentError(
     queuedModelUnavailable?: boolean;
   },
 ): string | null {
+  if (reason === ACP_POLICY_REFUSAL_REASON) {
+    return message.trim() || i18n.t('session.tail.acpPolicyRefusal');
+  }
   if (reason === ACP_ACTION_REQUIRED_REASON) {
     return formatAcpActionRequiredMessage(
       message,

@@ -1,6 +1,6 @@
 import { localizeSubscriptionSelectionError } from '@cindy/maker-shared/subscription-selection';
 import { omittedImageName } from '@/lib/omittedImageName';
-import { ACP_ACTION_REQUIRED_REASON, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
+import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { ModelGroupRecoveryDetails } from './ModelGroupRecoveryDetails';
 import { PluginActionRequiredNotice } from './PluginActionRequiredNotice';
 import type { ModelGroupRecoveryStop } from '../../../shared/modelGroupRecoveryStop';
@@ -1129,6 +1129,18 @@ export function ErrorBanner({
     return (
       <ErrorNotice ref={bannerRef} className={cn('mx-auto', className)} style={style}
         tone="neutral" message={t('chat.errorBanner.imageOmitted', { name: omittedName })} onDismiss={onCancel} />
+    );
+  }
+
+  if (errorReason === ACP_POLICY_REFUSAL_REASON) {
+    return (
+      <ErrorNotice
+        ref={bannerRef}
+        className={cn('mx-auto', className)}
+        style={style}
+        message={error.trim() || t('chat.errorBanner.acpPolicyRefusal')}
+        onDismiss={onCancel}
+      />
     );
   }
 

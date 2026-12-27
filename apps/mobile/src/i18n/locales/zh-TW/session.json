@@ -860,7 +860,8 @@
     "providerRateLimited": "供應商目前限制請求頻率。請稍後再試。",
     "providerQuotaExhausted": "模型供應商帳戶配額或餘額不足，請檢查供應商帳戶",
     "providerQuotaExhaustedWithProvider": "{{provider}} 帳戶配額或餘額不足，請檢查帳戶狀態",
-    "usageLimitReachedWithProvider": "{{provider}} 帳號已達到用量上限"
+    "usageLimitReachedWithProvider": "{{provider}} 帳號已達到用量上限",
+    "acpPolicyRefusal": "引擎根據其存取策略拒絕了本輪請求。"
   },
   "row": {
     "markRead": "已讀",

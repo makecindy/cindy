@@ -20649,7 +20649,8 @@
       "usageLimitReachedWithProvider": "{{provider}} 帳號已達到用量上限",
       "usageLimitReachedWithResetWithProvider": "{{provider}} 帳號已達到用量上限，預計於 {{resetAt}} 恢復。",
       "usageLimitReachedNoResetWithProvider": "{{provider}} 帳號已達到用量上限。請等待用量上限重設，或切換其他模型後再重試。",
-      "invalidEncryptedContentWithProvider": "{{provider}} 無法讀取部分歷史內容。可切回原供應商，或在新任務中繼續。"
+      "invalidEncryptedContentWithProvider": "{{provider}} 無法讀取部分歷史內容。可切回原供應商，或在新任務中繼續。",
+      "acpPolicyRefusal": "引擎根據其存取策略拒絕了本輪請求。"
     },
     "backgroundActivity": {
       "status": "背景子任務執行中，模型用量仍在消耗…",

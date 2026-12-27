@@ -74,6 +74,7 @@ import { WORKTREE_PROVISIONING_LOCK_ID } from '../../shared/worktreeProvisioning
 import {
   ACP_BYOK_MODEL_RELAY_REVOKED_REASON,
   ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON,
+  ACP_POLICY_REFUSAL_REASON,
   PROVIDER_SAFETY_REFUSAL_REASON,
   isProviderSafetyRefusalError,
   isSafetyRefusalStopReason,
@@ -1231,6 +1232,7 @@ function isSafetyRefusalTurnFailure(
   message: string | null | undefined,
   signals?: Omit<InterruptedTurnErrorSignals, 'message'> & { stopReason?: string },
 ): boolean {
+  if (signals?.reason === ACP_POLICY_REFUSAL_REASON) return false;
   return isSafetyRefusalStopReason(signals?.stopReason)
     || signals?.sdkError === 'content_filter'
     || signals?.codexErrorInfo === 'cyberPolicy'

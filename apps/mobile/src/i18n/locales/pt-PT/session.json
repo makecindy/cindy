@@ -866,7 +866,8 @@
     "providerRateLimited": "O fornecedor está a limitar a frequência dos pedidos. Aguarde um momento e tente novamente.",
     "providerQuotaExhausted": "Quota ou saldo insuficiente na conta do fornecedor de modelos. Verifica a conta do fornecedor.",
     "providerQuotaExhaustedWithProvider": "A tua conta {{provider}} não tem quota ou saldo suficiente. Verifica o estado da conta.",
-    "usageLimitReachedWithProvider": "A tua conta {{provider}} atingiu o limite de utilização"
+    "usageLimitReachedWithProvider": "A tua conta {{provider}} atingiu o limite de utilização",
+    "acpPolicyRefusal": "O motor recusou este pedido de acordo com a sua política de acesso."
   },
   "row": {
     "markRead": "Marcar como lida",
