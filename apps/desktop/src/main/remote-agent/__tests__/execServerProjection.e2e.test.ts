@@ -3,11 +3,12 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { ExecServerRelay } from '../controller/execServerRelay';
 import { ExecutorWorkspace } from '../executor/workspace';
-import type { ExecutorAction } from '../executor/gate';
+import { RemoteExecutor } from '../executor/executor';
+import { ExecutorGate, type ExecutorAction } from '../executor/gate';
 
 const REPO = path.resolve(__dirname, '../../../../../..');
 const CODEX = path.join(REPO, 'apps', 'codex-package-bin', process.platform + '-' + process.arch, 'bin', process.platform === 'win32' ? 'codex.exe' : 'codex');
@@ -227,6 +228,67 @@ describe.skipIf(!fs.existsSync(CODEX))('native exec-server workspace projection'
       expect(actions.at(-1)).toEqual({ kind: 'write', path: target });
     } finally {
       relay.close();
+      await fsp.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  });
+});
+
+describe.skipIf(!fs.existsSync(CODEX))('native exec-server message forwarding', () => {
+  it.each(['normal', 'plan', 'readonly'] as const)('answers single messages and closes on anything else in %s mode', async (mode) => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-exec-forward-')));
+    fs.writeFileSync(path.join(root, 'hello.txt'), 'hello');
+    const workspace = new ExecutorWorkspace({ workingDir: root });
+    const confirm = vi.fn(async () => false as const);
+    const executor = new RemoteExecutor({ workspace, gate: new ExecutorGate(workspace, mode), rgPath: 'unused', confirm });
+    const messages: Array<{ id?: number; method?: string; params?: { chunk?: string }; result?: unknown; error?: unknown }> = [];
+    const closed: string[] = [];
+    let parts = '';
+    const relay = new ExecServerRelay({
+      codexPath: CODEX, cwd: root, workspace,
+      authorize: (action) => executor.check(action),
+      confirm: (...args) => executor.confirm(...args),
+      env: { ...process.env, HOME: root, CODEX_HOME: root },
+      push: async (frames) => {
+        for (const frame of frames) {
+          if (frame.kind === 'close') closed.push(frame.connId);
+          if (frame.kind !== 'message') continue;
+          parts += frame.data;
+          if (!frame.more) { messages.push(JSON.parse(parts)); parts = ''; }
+        }
+      },
+    });
+    const raw = (data: string) => relay.handle({ t: 'ws', connId: 'c1', kind: 'message', data });
+    const reply = async (id: number) => {
+      await expect.poll(() => messages.find((item) => item.id === id), { timeout: 5000 }).toBeDefined();
+      return messages.find((item) => item.id === id)!;
+    };
+    const hello = pathToFileURL(path.join(root, 'hello.txt')).href;
+    const read = (id: number) => ({ id, method: 'fs/readFile', params: { path: hello, sandbox: null } });
+    try {
+      relay.handle({ t: 'ws', connId: 'c1', kind: 'open', path: '/ws/exec-server' });
+      raw(JSON.stringify({ id: 1, method: 'initialize', params: { clientName: 'cindy-test', clientVersion: '1' } }));
+      expect((await reply(1)).error).toBeUndefined();
+      raw(JSON.stringify({ method: 'initialized', params: {} }, null, 2));
+      raw(JSON.stringify(read(2), null, 2));
+      expect((await reply(2)).result).toEqual({ dataBase64: Buffer.from('hello').toString('base64') });
+      if (mode !== 'readonly') {
+        raw(JSON.stringify({ id: 3, method: 'process/start', params: {
+          processId: 'echo', argv: process.platform === 'win32' ? ['cmd.exe', '/c', 'echo hello'] : ['/bin/sh', '-c', 'echo hello'],
+          cwd: pathToFileURL(root).href, env: process.platform === 'win32' ? { SystemRoot: process.env.SystemRoot } : {}, tty: false,
+        } }));
+        expect((await reply(3)).error).toBeUndefined();
+        await expect.poll(() => messages.some((item) => item.method === 'process/closed'), { timeout: 5000 }).toBe(true);
+        expect(Buffer.concat(messages.filter((item) => item.method === 'process/output')
+          .map((item) => Buffer.from(item.params?.chunk ?? '', 'base64'))).toString().trim()).toBe('hello');
+      }
+      expect(closed).toEqual([]);
+      raw([read(4), read(5)].map((item) => JSON.stringify(item)).join('\n'));
+      await expect.poll(() => closed, { timeout: 5000 }).toEqual(['c1']);
+      expect(messages.filter((item) => item.id === 4 || item.id === 5)).toEqual([]);
+      expect(confirm).not.toHaveBeenCalled();
+    } finally {
+      relay.close();
+      await executor.close();
       await fsp.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
