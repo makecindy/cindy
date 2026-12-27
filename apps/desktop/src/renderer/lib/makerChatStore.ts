@@ -5229,7 +5229,7 @@ function applyInputProjection(
   const previous = sessions.get(projection.sessionId)?.remoteQueueSnapshot;
   if (snapshot && previous?.host === snapshot.host && previous.sequence >= snapshot.sequence) return;
   if (snapshot && previous && previous.host !== snapshot.host && opts.supersedeQueries !== false) {
-    void requestInputProjection(projection.sessionId, undefined, undefined, snapshot.host).catch(() => undefined);
+    void requestInputProjection(projection.sessionId, undefined, { restartHost: snapshot.host }).catch(() => undefined);
     return;
   }
   const knownClearBoundary = observedRemoteInputClearBoundary(projection.sessionId);
@@ -5616,10 +5616,14 @@ function markSessionHasUserMessage(sessionId: string): void {
 function requestInputProjection(
   sessionId: string,
   pinnedDeviceId?: string,
-  hostRecovery?: { isCurrent: () => boolean },
-  restartHost?: string,
+  options: {
+    hostRecovery?: { isCurrent: () => boolean };
+    restartHost?: string;
+    queueRefreshOnly?: boolean;
+  } = {},
 ): Promise<InputProjectionRequestResult | undefined> {
   if (!sessionId) return Promise.resolve(undefined);
+  const { hostRecovery, restartHost } = options;
   const origin = pinnedDeviceId ?? getStickySessionDeviceId(sessionId);
   if (origin) {
     const existing = remoteInputProjectionRequests.get(sessionId);
@@ -5641,6 +5645,14 @@ function requestInputProjection(
   const epoch = beginInputProjectionRequest(sessionId, origin);
   const clearGeneration = rendererClearGenerationBySession.get(sessionId) ?? 0;
   const api = origin ? makerApiForDevice(origin) : makerApiFor(sessionId);
+  const noteFailure = (error: unknown) => {
+    if (!origin || !isCurrentInputProjectionRequest(sessionId, origin, epoch, dataOwner)) return;
+    if (options.queueRefreshOnly) {
+      const probe = remoteInputProjectionProbeStateBySession.get(sessionId);
+      if (probe?.status === 'ready' && isRemoteInputProjectionProbeStateCurrent(sessionId, probe, origin)) return;
+    }
+    noteRemoteInputProjectionFailure(sessionId, origin, dataOwner, clearGeneration, error);
+  };
   let request!: RemoteInputProjectionRequest;
   let promise: Promise<InputProjectionRequestResult>;
   try {
@@ -5678,9 +5690,7 @@ function requestInputProjection(
       },
       (error) => {
         request.settled = true;
-        if (origin && isCurrentInputProjectionRequest(sessionId, origin, epoch, dataOwner)) {
-          noteRemoteInputProjectionFailure(sessionId, origin, dataOwner, clearGeneration, error);
-        }
+        noteFailure(error);
         throw error;
       },
     );
@@ -5694,9 +5704,7 @@ function requestInputProjection(
       settled: true,
       promise: rejected,
     };
-    if (origin && isCurrentInputProjectionRequest(sessionId, origin, epoch, dataOwner)) {
-      noteRemoteInputProjectionFailure(sessionId, origin, dataOwner, clearGeneration, error);
-    }
+    noteFailure(error);
     void rejected.catch((err) => log.warn('get input projection failed:', err));
     return rejected;
   }
@@ -12115,7 +12123,7 @@ function applyInputProjectionOperationResponse(
   const previous = sessions.get(sessionId)?.remoteQueueSnapshot;
   if (trackQueueSnapshot(Boolean(operation.origin)) && previous && projection.queueSnapshot) {
     if (previous.host !== projection.queueSnapshot.host) {
-      void requestInputProjection(sessionId, operation.origin, undefined, projection.queueSnapshot.host).catch(() => undefined);
+      void requestInputProjection(sessionId, operation.origin, { restartHost: projection.queueSnapshot.host }).catch(() => undefined);
       return false;
     }
     if (previous.sequence >= projection.queueSnapshot.sequence) return false;
@@ -14754,7 +14762,7 @@ async function reconcileHostConnection(isCurrent: () => boolean): Promise<void> 
       try {
         const runtimeAtRead = sessions.get(id)?.agentStatus;
         await requestInputProjection(id, undefined, {
-          isCurrent: () => sessionCurrent() && sessions.get(id)?.agentStatus === runtimeAtRead,
+          hostRecovery: { isCurrent: () => sessionCurrent() && sessions.get(id)?.agentStatus === runtimeAtRead },
         });
         if (!sessionCurrent()) continue;
         const applied = await runRemoteReconcile(id, {
@@ -19888,6 +19896,9 @@ export const makerChatStore = {
   __oldestMessageRowForTest: oldestMessageRow,
   reconcileOpenSessionOrigins,
   reconcileRemoteMessages,
+  refreshRemoteQueue(sessionId: string, deviceId: string): void {
+    void requestInputProjection(sessionId, deviceId, { queueRefreshOnly: true }).catch(() => undefined);
+  },
   getLastInboundEventAt,
   finalizeStuckRemoteTurn,
   reconcilePendingInteractions,

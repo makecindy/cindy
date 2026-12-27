@@ -673,7 +673,17 @@
       "loadFailed": "No se pudo cargar el acceso al modelo. Vuelve a abrir esta configuración.",
       "saveFailed": "No se pudo guardar el acceso al modelo. Inténtalo de nuevo.",
       "needsUpdate": "Actualiza Cindy en la computadora del proveedor para administrar el acceso al modelo.",
-      "followsPool": "Esta conexión se fusionó con «{{pool}}», así que sus modelos remotos siguen a «{{pool}}». Cámbialos allí. Los límites de miembros de abajo se pueden seguir ajustando aquí."
+      "followsPool": "Esta conexión se fusionó con «{{pool}}», así que sus modelos remotos siguen a «{{pool}}». Cámbialos allí. Los límites de miembros de abajo se pueden seguir ajustando aquí.",
+      "shareReserve": {
+        "title": "Reserva mínima de cuota para uso remoto y compartido",
+        "followRouting": "Seguir Enrutamiento inteligente",
+        "followRoutingValue": "Seguir Enrutamiento inteligente · {{percent}}%",
+        "hintFollowActive": "Por defecto sigue Enrutamiento inteligente local (bloquea de inmediato llamadas remotas y compartidas con ≤ {{percent}}% restante, sin cola ni reintentos). El uso local directo no cambia.",
+        "hintFollowOff": "Por defecto sigue Enrutamiento inteligente local (actualmente 0% / desactivado; con 1–99% bloquea de inmediato al alcanzar el umbral sin cola). El uso local directo no cambia.",
+        "hintOff": "Establecido en 0% (desactivado). Las llamadas remotas y compartidas no se bloquean y pueden usar toda la cuota.",
+        "hintCustom": "Bloquea de inmediato las llamadas remotas y compartidas de una cuenta con ≤ {{percent}}% restante (devuelve error sin cola ni reintentos si no hay alternativa). El uso local directo no cambia.",
+        "presetsAria": "Niveles de reserva mínima de cuota compartida"
+      }
     },
     "entry": {
       "label": "Remoto y compartido",
@@ -6674,7 +6684,7 @@
       },
       "tidy": {
         "label": "Limpieza de memoria y habilidades",
-        "description": "Depura y compacta periódicamente en segundo plano la memoria y las habilidades de tus amigos. Solo se ejecuta cuando hay suficiente actividad nueva, no consume recursos si no hay cambios y no deja tareas residuales.",
+        "description": "Cuando se acumula suficiente actividad, un modelo depura en segundo plano la memoria y las habilidades de tus amigos. Si usas un modelo en la nube, el proveedor puede recibir contenido de conversaciones recientes. Incluso sin cambios, la limpieza puede consumir cuota o generar costes.",
         "cadenceLabel": "Frecuencia de limpieza",
         "cadences": {
           "weekly": "Semanal",
@@ -6687,7 +6697,7 @@
         "toast": {
           "cadenceSaved": "Frecuencia de limpieza actualizada",
           "cadenceFailed": "No se pudo actualizar la frecuencia de limpieza",
-          "updated": "Limpieza completada ({{count}} actualizados)",
+          "updated": "Limpieza completada ({{count}} incluidos)",
           "idle": "No hizo falta limpiar nada",
           "skipped": "No hay amigos pendientes de limpieza",
           "failed": "Error al limpiar la memoria"
@@ -20785,6 +20795,9 @@
       "byokModelRelayRevoked": "La autorización para usar los modelos BYOK de la empresa ya no es válida. Comprueba que sigues teniendo acceso y vuelve a intentarlo.",
       "byokPluginBindingRemoved": "Tu administrador desactivó este motor de complemento para el modelo. Elige otro modelo para continuar.",
       "acpModelNotOffered": "El motor del complemento no ofrecía el modelo seleccionado al iniciarse.",
+      "targetModelWindowUnverified": "No se pudo verificar la ventana de contexto del modelo de destino. Elige el modelo anterior o uno con una ventana verificada y vuelve a enviar el mensaje.",
+      "remoteModelCatalogStale": "El catálogo de modelos remoto está desactualizado. Elige el modelo anterior o espera a que se actualice el catálogo y vuelve a enviar el mensaje.",
+      "remoteModelCatalogUnchecked": "No se pudo consultar el catálogo de modelos remoto. Elige el modelo anterior o uno con una ventana de contexto verificada y vuelve a enviar el mensaje.",
       "piModelUnavailable": "El modelo seleccionado no está ahora en el catálogo de modelos de Pi. Elige otro modelo y vuelve a intentarlo.",
       "modelToolsUnsupported": "Este modelo no puede llamar a herramientas. Cambia a un modelo que admita llamadas a herramientas y vuelve a intentarlo.",
       "turnPolicyUnsupported": "Este motor no admite la confirmación de permisos por mensaje que requiere este chat. Elige otro motor, como Codex, y reenvía el mensaje desde el chat original.",

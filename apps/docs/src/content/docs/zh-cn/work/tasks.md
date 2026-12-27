@@ -38,6 +38,8 @@ sources:
   - "apps/desktop/src/main/maker-ipc/chatExecutionSettlement.ts"
   - "apps/desktop/src/main/maker-ipc/chatServerMediaCore.ts"
   - "apps/mobile/src/session/InlineQueueSection.tsx"
+  - "apps/mobile/src/session/inputProjectionError.ts"
+  - "packages/maker-shared/src/agentInputProjection.ts"
   - "apps/mobile/src/session/AutoContinueNotice.tsx"
   - "apps/mobile/app/sessions/new.tsx"
   - "apps/mobile/src/session/WorktreeBranchSheet.ios.tsx"
@@ -177,6 +179,8 @@ verifiedRevision: 1a2cafbabfe7baf03ef8898ccb6fdb80364d77a5
 在输入框旁选择模型，发送下一条消息。切换引擎后，点对话中的切换提示可以查看交接内容。如果显示工作记录数量，再点下方的交接标题即可查看详情。切回原引擎时，提示会说明是否恢复了原会话，以及离开期间的记录是否经过压缩。压缩只影响本次交接，仍可向上翻看原消息。
 
 在桌面端，如果 Cindy 提示无法确认 Pi 任务已使用的上下文，消息会保留在队列里。此时 Cindy 无法判断目标模型能否容纳已有上下文。提示会列出已知的当前模型和目标模型名称。点 **请选择模型和供应商**，选回原模型或选择上下文窗口不小于原模型的模型，再重试发送队首消息。要使用窗口更小的模型，可以新建任务。伙伴主对话是长期共享的会话，不能靠新建任务绕过；可以在伙伴设置里选择 **重启伙伴** 重建上下文（历史记录和待发消息会保留，失败的待切换模型选择会被清理），重启后重新选择可用或上下文窗口较小的模型，再发送消息。
+
+跨设备切换远程模型后，如果发送失败，先看队列提示。若远程模型目录已过期，可等目录刷新后重试。若无法检查目录或核实目标型号的窗口大小，在手机上点 **切换模型**，在桌面端点 **请选择模型和供应商**，选回原型号或选择窗口大小已核实的型号。如果消息仍在队首，手机上点 **重试发送**，桌面端点 **重试**。未改选时，重试会再次尝试上次的选择。
 
 手机上遇到模型额度用完时，如果卡片显示自动继续时间，可以等到该时间，也可以点 **取消自动继续** 停止本次等待。点卡片标题查看错误详情、手动重试或打开诊断。
 

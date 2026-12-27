@@ -667,7 +667,17 @@
       "loadFailed": "Der Modellzugriff konnte nicht geladen werden. Öffne diese Einstellungen erneut.",
       "saveFailed": "Der Modellzugriff konnte nicht gespeichert werden. Versuche es erneut.",
       "needsUpdate": "Aktualisiere Cindy auf dem Computer des Anbieters, um den Modellzugriff zu verwalten.",
-      "followsPool": "Diese Verbindung wurde in „{{pool}}“ zusammengeführt; die remote nutzbaren Modelle folgen „{{pool}}“. Ändere sie dort. Die Mitgliederlimits unten lassen sich weiterhin hier festlegen."
+      "followsPool": "Diese Verbindung wurde in „{{pool}}“ zusammengeführt; die remote nutzbaren Modelle folgen „{{pool}}“. Ändere sie dort. Die Mitgliederlimits unten lassen sich weiterhin hier festlegen.",
+      "shareReserve": {
+        "title": "Mindest-Kontingentreserve für Remote & Teilen",
+        "followRouting": "Smartes Routing folgen",
+        "followRoutingValue": "Smartes Routing folgen · {{percent}}%",
+        "hintFollowActive": "Folgt standardmäßig lokalem Smartes Routing (blockiert Remote- & geteilte Aufrufe sofort bei ≤ {{percent}}% Rest; keine Warteschlange, kein automatischer Neuversuch). Direkte lokale Nutzung bleibt unberührt.",
+        "hintFollowOff": "Folgt standardmäßig lokalem Smartes Routing (aktuell 0% / aus; bei 1–99% wird bei Erreichen sofort ohne Warteschlange blockiert). Direkte lokale Nutzung bleibt unberührt.",
+        "hintOff": "Auf 0% (aus) gesetzt. Remote- und geteilte Aufrufe werden nicht blockiert und können das gesamte Kontingent nutzen.",
+        "hintCustom": "Blockiert Remote- & geteilte Aufrufe für ein Konto sofort bei ≤ {{percent}}% Rest (Fehler statt Warteschlange, wenn kein Ersatz verfügbar ist). Direkte lokale Nutzung bleibt unberührt.",
+        "presetsAria": "Voreinstellungen für die geteilte Kontingentreserve"
+      }
     },
     "entry": {
       "label": "Remote & Freigabe",
@@ -6595,7 +6605,7 @@
       },
       "tidy": {
         "label": "Speicher- & Skill-Bereinigung",
-        "description": "Bereinigt und verdichtet die Erinnerungen und Skills deiner Freunde regelmäßig im Hintergrund. Läuft nur bei ausreichend neuer Aktivität, verursacht im Leerlauf keine Kosten und hinterlässt keine offenen Aufgaben.",
+        "description": "Bei genügend Aktivität bereinigt ein Modell die Erinnerungen und Skills deiner Freunde im Hintergrund. Bei Cloud-Modellen können Inhalte neuerer Gespräche an den Anbieter gehen. Auch ohne Änderungen kann die Bereinigung Kontingent verbrauchen oder Kosten verursachen.",
         "cadenceLabel": "Bereinigungsintervall",
         "cadences": {
           "weekly": "Wöchentlich",
@@ -6608,7 +6618,7 @@
         "toast": {
           "cadenceSaved": "Bereinigungsintervall aktualisiert",
           "cadenceFailed": "Bereinigungsintervall konnte nicht aktualisiert werden",
-          "updated": "Bereinigung abgeschlossen ({{count}} aktualisiert)",
+          "updated": "Bereinigung abgeschlossen ({{count}} einbezogen)",
           "idle": "Keine Bereinigung erforderlich",
           "skipped": "Keine passenden Freunde zum Bereinigen",
           "failed": "Speicherbereinigung fehlgeschlagen"
@@ -20554,6 +20564,9 @@
       "byokModelRelayRevoked": "Die Berechtigung zur Nutzung der BYOK-Modelle des Unternehmens ist nicht mehr gültig. Prüfe, ob du weiterhin Zugriff hast, und versuche es dann erneut.",
       "byokPluginBindingRemoved": "Dein Administrator hat diese Plugin-Engine für das Modell deaktiviert. Wähle ein anderes Modell, um fortzufahren.",
       "acpModelNotOffered": "Beim Start bot die Plugin-Engine das ausgewählte Modell nicht an.",
+      "targetModelWindowUnverified": "Das Kontextfenster des Zielmodells konnte nicht bestätigt werden. Wähle das bisherige Modell oder eines mit bestätigtem Kontextfenster und versuche erneut zu senden.",
+      "remoteModelCatalogStale": "Der entfernte Modellkatalog ist veraltet. Wähle das bisherige Modell oder warte, bis der Katalog aktualisiert wurde. Versuche dann erneut zu senden.",
+      "remoteModelCatalogUnchecked": "Der entfernte Modellkatalog konnte nicht geprüft werden. Wähle das bisherige Modell oder eines mit bestätigtem Kontextfenster und versuche erneut zu senden.",
       "piModelUnavailable": "Das ausgewählte Modell ist derzeit nicht im Pi-Modellkatalog enthalten. Wähle ein anderes Modell und versuche es erneut.",
       "modelToolsUnsupported": "Dieses Modell unterstützt keine Tool-Aufrufe. Wechsle zu einem Modell, das Tool-Aufrufe unterstützt, und versuche es erneut.",
       "turnPolicyUnsupported": "Diese Unterhaltung erfordert eine Berechtigungsabfrage pro Nachricht. Wechsle zu einer anderen Engine wie Codex und sende die Nachricht im ursprünglichen Chat erneut.",

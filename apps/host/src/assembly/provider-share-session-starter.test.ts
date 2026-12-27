@@ -108,7 +108,7 @@ function setupJoint(
     hostedRuns.set(deviceId, stats);
     const oldHost = machine.host;
     void oldHost.dispose();
-    const newHost = createRemoteAgentHost({
+    const newHost = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       async startHosted(input: HostedStartInput) {
         const resumeId = input.options.resumeSessionId;

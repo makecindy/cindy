@@ -552,13 +552,13 @@ export function PeerFileTransport() {
       range?: FilePeerRange,
       preview?: NormalizedFilePeerPreview,
       videoCompat?: FilePeerVideoCompat,
-      setup?: { image?: boolean; requireStream?: () => boolean; assertUploadCurrent?: () => void;
+      setup?: { image?: boolean; requireStream?: () => boolean; requireDirectStream?: boolean; assertUploadCurrent?: () => void;
         onInterrupted?: () => void; resumeOnly?: boolean },
     ): Promise<LocalMedia | null> => {
       const { image, requireStream, assertUploadCurrent } = setup ?? {};
       const current = captureDevice(device);
       if (!current() || signal?.aborted) throw new Error("FILE_PEER_CANCELLED");
-      const trace = readTrace || nextFileTrace();
+      const trace = readTrace ?? nextFileTrace();
       const remaining = cooldown.current.remaining(device) ||
         (image && connection?.device !== device ? imageProbeCooldown.remaining(device) : 0);
       if (remaining) {
@@ -786,6 +786,10 @@ export function PeerFileTransport() {
             trace,
             ms: Date.now() - startedAt,
             transport: streams.current.has(id) ? "agent-net-session" : "webrtc",
+            ...(url === null && {
+              path: streams.current.has(id) ? peerStreamPath(device) ?? "unknown" : connection.path,
+              requireDirectStream: setup?.requireDirectStream === true,
+            }),
           });
         }
         void command('stats', [id]).then((raw) => {
@@ -1305,16 +1309,17 @@ export function PeerFileTransport() {
             let handle: ReturnType<File["open"]> | undefined;
             let deliveryRejected: unknown;
             try {
+              const trace = options?.trace ?? nextFileTrace();
               await transfer(
                 device,
                 null,
                 signal,
+                trace,
                 undefined,
                 undefined,
                 undefined,
                 undefined,
-                undefined,
-                { requireStream, assertUploadCurrent: options?.assertCurrent },
+                { requireStream, requireDirectStream: options?.requireDirectStream, assertUploadCurrent: options?.assertCurrent },
               );
               check();
               const active = connection;
@@ -1330,6 +1335,7 @@ export function PeerFileTransport() {
               busy = true;
               handle = new File(uri).open();
               const transferStartedAt = Date.now();
+              const sessionStream = streams.current.get(active.id);
               const ensureStreamDataAllowed = () => {
                 check();
                 if (
@@ -1452,6 +1458,12 @@ export function PeerFileTransport() {
               );
               const ms = Date.now() - transferStartedAt;
               mobileDebugLog("debug", "files", "peer attachment uploaded", {
+                trace,
+                transport: sessionStream ? "agent-net-session" : "webrtc",
+                path: sessionStream && streams.current.get(active.id) === sessionStream
+                  ? peerStreamPath(device) ?? "unknown"
+                  : active.path,
+                requireDirectStream: options?.requireDirectStream === true,
                 bytes: metadata.size,
                 transferMs: ms,
                 stream: active.streamAttachments === true,

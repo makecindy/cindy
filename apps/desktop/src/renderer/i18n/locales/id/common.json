@@ -667,7 +667,17 @@
       "loadFailed": "Akses model tidak bisa dimuat. Buka lagi pengaturan ini.",
       "saveFailed": "Akses model tidak bisa disimpan. Coba lagi.",
       "needsUpdate": "Perbarui Cindy di komputer penyedia sebelum mengatur akses model.",
-      "followsPool": "Koneksi ini telah digabungkan ke '{{pool}}'; model yang tersedia dari jarak jauh mengikuti '{{pool}}' — ubah di sana. Batasan model untuk setiap anggota di bawah tetap dapat diatur di sini."
+      "followsPool": "Koneksi ini telah digabungkan ke '{{pool}}'; model yang tersedia dari jarak jauh mengikuti '{{pool}}' — ubah di sana. Batasan model untuk setiap anggota di bawah tetap dapat diatur di sini.",
+      "shareReserve": {
+        "title": "Cadangan kuota minimum untuk jarak jauh & berbagi",
+        "followRouting": "Ikuti Grup model",
+        "followRoutingValue": "Ikuti Grup model · {{percent}}%",
+        "hintFollowActive": "Secara default mengikuti Grup model lokal (langsung memblokir panggilan jarak jauh & berbagi saat sisa ≤ {{percent}}%, tanpa antre atau coba ulang). Penggunaan lokal langsung tidak terpengaruh.",
+        "hintFollowOff": "Secara default mengikuti Grup model lokal (saat ini 0% / nonaktif; jika diatur 1–99%, panggilan langsung diblokir saat mencapai batas tanpa antre). Penggunaan lokal langsung tidak terpengaruh.",
+        "hintOff": "Diatur ke 0% (nonaktif). Panggilan jarak jauh dan berbagi tidak diblokir dan dapat memakai seluruh kuota.",
+        "hintCustom": "Langsung memblokir panggilan jarak jauh & berbagi pada akun saat sisa ≤ {{percent}}% (langsung gagal tanpa antre atau coba ulang jika tidak ada cadangan). Penggunaan lokal langsung tidak terpengaruh.",
+        "presetsAria": "Preset cadangan kuota berbagi"
+      }
     },
     "entry": {
       "label": "Jarak jauh & berbagi",
@@ -6580,7 +6590,7 @@
       },
       "tidy": {
         "label": "Perapian memori & Skill",
-        "description": "Secara berkala menghapus duplikat dan merapatkan memori serta Skill rekan di latar belakang. Hanya berjalan saat ada cukup aktivitas baru, tidak memakan biaya saat menganggur, dan tidak meninggalkan tugas.",
+        "description": "Saat aktivitas sudah cukup, model merapikan memori dan Skill rekan di latar belakang. Jika memakai model cloud, isi percakapan terbaru mungkin dikirim ke penyedia. Meski tidak ada perubahan, perapian bisa memakai kuota atau menimbulkan biaya.",
         "cadenceLabel": "Irama perapian",
         "cadences": {
           "weekly": "Mingguan",
@@ -6593,7 +6603,7 @@
         "toast": {
           "cadenceSaved": "Irama perapian diperbarui",
           "cadenceFailed": "Irama perapian tidak dapat diperbarui",
-          "updated": "Perapian selesai ({{count}} diperbarui)",
+          "updated": "Perapian selesai (mencakup {{count}} rekan)",
           "idle": "Tidak ada yang perlu dirapikan",
           "skipped": "Tidak ada rekan yang memenuhi syarat untuk dirapikan",
           "failed": "Perapian memori gagal"
@@ -20536,6 +20546,9 @@
       "byokModelRelayRevoked": "Izin untuk menggunakan model BYOK perusahaan tidak lagi berlaku. Pastikan kamu masih memiliki akses, lalu coba lagi.",
       "byokPluginBindingRemoved": "Administrator menonaktifkan mesin plugin ini untuk model tersebut. Pilih model lain untuk melanjutkan.",
       "acpModelNotOffered": "Mesin plugin tidak menyediakan model yang dipilih saat dimulai.",
+      "targetModelWindowUnverified": "Jendela konteks model tujuan tidak dapat diverifikasi. Pilih model sebelumnya atau model dengan jendela konteks yang sudah diverifikasi, lalu coba kirim lagi.",
+      "remoteModelCatalogStale": "Katalog model jarak jauh sudah kedaluwarsa. Pilih model sebelumnya atau tunggu hingga katalog diperbarui, lalu coba kirim lagi.",
+      "remoteModelCatalogUnchecked": "Katalog model jarak jauh tidak dapat diperiksa. Pilih model sebelumnya atau model dengan jendela konteks yang sudah diverifikasi, lalu coba kirim lagi.",
       "piModelUnavailable": "Model yang dipilih saat ini tidak ada di katalog model Pi. Pilih model lain, lalu coba lagi.",
       "modelToolsUnsupported": "Model ini tidak mendukung pemanggilan alat. Beralihlah ke model yang mendukungnya, lalu coba lagi.",
       "turnPolicyUnsupported": "Mesin ini tidak mendukung konfirmasi izin per pesan yang diperlukan obrolan ini. Pilih mesin lain seperti Codex, lalu kirim ulang dari obrolan asal.",

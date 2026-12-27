@@ -5637,6 +5637,22 @@ describe('Bot adapters in the shared event pipeline', () => {
     await h.dispose();
   });
 
+  it.each(['max_tokens', 'max_turn_requests'] as const)('settles ACP group-lane %s as an error', async stopReason => {
+    const h = harness();
+    const settleLaneTurn = vi.fn(async () => true);
+    (h.deps as unknown as { botGroupChatServiceHolder: unknown }).botGroupChatServiceHolder = { settleLaneTurn };
+    h.deps.agentInputCoordinatorHolder.getActiveInputClientId.mockReturnValue('bot-group:g1:turn:bot-a');
+    h.emit(event('done', {
+      type: 'acp/prompt_end', status: 'completed', stopReason, result: 'partial',
+    }));
+    await microtasks();
+    expect(settleLaneTurn).toHaveBeenCalledWith(expect.objectContaining({
+      activeInputClientId: 'bot-group:g1:turn:bot-a', outcome: 'error', resultText: 'partial',
+      failureDiagnostic: expect.objectContaining({ stage: 'runtime' }),
+    }));
+    await h.dispose();
+  });
+
   it.each([false, true])('preserves a confirmed Codex budget error for the group notice (recovery pending=%s)', async pending => {
     const h = harness();
     const settleLaneTurn = vi.fn(async (_terminal: BotGroupLaneTerminal) => true);

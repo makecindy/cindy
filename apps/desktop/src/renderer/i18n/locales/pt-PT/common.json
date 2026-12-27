@@ -673,7 +673,17 @@
       "loadFailed": "Não foi possível carregar o acesso aos modelos. Volte a abrir estas definições.",
       "saveFailed": "Não foi possível guardar o acesso aos modelos. Tente novamente.",
       "needsUpdate": "Atualize o Cindy no computador do fornecedor para gerir o acesso aos modelos.",
-      "followsPool": "Esta ligação foi integrada em “{{pool}}”, por isso os modelos remotos seguem “{{pool}}”. Altere lá. Os limites de membros abaixo continuam a poder ser definidos aqui."
+      "followsPool": "Esta ligação foi integrada em “{{pool}}”, por isso os modelos remotos seguem “{{pool}}”. Altere lá. Os limites de membros abaixo continuam a poder ser definidos aqui.",
+      "shareReserve": {
+        "title": "Reserva mínima de quota para uso remoto e partilhado",
+        "followRouting": "Seguir Roteamento inteligente",
+        "followRoutingValue": "Seguir Roteamento inteligente · {{percent}}%",
+        "hintFollowActive": "Segue por predefinição Roteamento inteligente local (bloqueia imediatamente chamadas remotas e partilhadas com ≤ {{percent}}% restante, sem fila nem nova tentativa). O uso local direto não é afetado.",
+        "hintFollowOff": "Segue por predefinição Roteamento inteligente local (atualmente 0% / desativado; entre 1 e 99%, bloqueia imediatamente ao atingir o limite sem fila). O uso local direto não é afetado.",
+        "hintOff": "Definido para 0% (desativado). As chamadas remotas e partilhadas não são bloqueadas e podem usar toda a quota.",
+        "hintCustom": "Bloqueia imediatamente chamadas remotas e partilhadas de uma conta com ≤ {{percent}}% restante (devolve erro sem fila nem nova tentativa se não houver alternativa). O uso local direto não é afetado.",
+        "presetsAria": "Predefinições de reserva mínima de quota partilhada"
+      }
     },
     "entry": {
       "label": "Acesso remoto e partilha",
@@ -6674,7 +6684,7 @@
       },
       "tidy": {
         "label": "Organização de memória e Skills",
-        "description": "Remove duplicações e compacta periodicamente em segundo plano as memórias e Skills dos amigos. Só é executada quando existe atividade suficiente, não consome recursos sem alterações e não deixa tarefas residuais.",
+        "description": "Quando há atividade suficiente, um modelo organiza as memórias e as Skills dos amigos em segundo plano. Com modelos na nuvem, o conteúdo de conversas recentes pode ser enviado ao fornecedor. Mesmo sem alterações, a organização pode consumir quota ou gerar custos.",
         "cadenceLabel": "Frequência de organização",
         "cadences": {
           "weekly": "Semanal",
@@ -6687,7 +6697,7 @@
         "toast": {
           "cadenceSaved": "Frequência de organização atualizada",
           "cadenceFailed": "Falha ao atualizar a frequência",
-          "updated": "Organização concluída ({{count}} atualizados)",
+          "updated": "Organização concluída ({{count}} incluídos)",
           "idle": "Nada precisava de organização",
           "skipped": "Nenhum amigo elegível para organização",
           "failed": "Falha ao organizar a memória"
@@ -20785,6 +20795,9 @@
       "byokModelRelayRevoked": "A autorização para utilizar os modelos BYOK da empresa deixou de ser válida. Verifique se ainda tem acesso e tente novamente.",
       "byokPluginBindingRemoved": "O administrador desativou este motor de plugin para o modelo. Escolhe outro modelo para continuar.",
       "acpModelNotOffered": "O motor do plugin não disponibilizou o modelo selecionado ao iniciar.",
+      "targetModelWindowUnverified": "Não foi possível verificar a janela de contexto do modelo de destino. Escolha o modelo anterior ou um com a janela de contexto verificada e volte a tentar enviar.",
+      "remoteModelCatalogStale": "O catálogo remoto de modelos está desatualizado. Escolha o modelo anterior ou aguarde a atualização do catálogo e volte a tentar enviar.",
+      "remoteModelCatalogUnchecked": "Não foi possível consultar o catálogo remoto de modelos. Escolha o modelo anterior ou um com a janela de contexto verificada e volte a tentar enviar.",
       "piModelUnavailable": "O modelo selecionado não está atualmente no catálogo de modelos do Pi. Escolha outro modelo e tente novamente.",
       "modelToolsUnsupported": "Este modelo não suporta chamadas de ferramentas. Mude para um modelo compatível e tente novamente.",
       "turnPolicyUnsupported": "Este motor não permite confirmar as permissões de cada mensagem como a conversa exige. Escolha outro, como o Codex, e reenvie a mensagem na conversa original.",

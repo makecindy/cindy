@@ -13,6 +13,9 @@ const mocks = vi.hoisted(() => ({
   own: [] as Array<Omit<OwnDecisionModel, 'execution_mode' | 'capabilities'> & Partial<Pick<OwnDecisionModel, 'execution_mode' | 'capabilities'>>>,
   utility: vi.fn(),
   fetch: vi.fn(),
+  acquire: vi.fn(),
+  legacyBelowReserve: vi.fn(async () => undefined as boolean | undefined),
+  hostedReserve: vi.fn(() => undefined as number | undefined),
 }));
 
 vi.mock('../ownModels.js', () => ({
@@ -29,7 +32,13 @@ vi.mock('../../utility-model/oneShotCandidates.js', () => ({ requestUtilityText:
 vi.mock('../../maker-host/index.js', () => ({ getMaker: () => ({}) }));
 vi.mock('../../maker-host/outbound-fetch.desktop.js', () => ({ outboundFetch: mocks.fetch }));
 vi.mock('../../maker-host/anthropic-responses-bridge-host.js', () => ({ getChatgptBridgeAuthForDispatch: vi.fn() }));
-vi.mock('../../subscription-accounts/runtime.js', () => ({ acquireSubscriptionAccount: vi.fn() }));
+vi.mock('../../subscription-accounts/runtime.js', () => ({
+  acquireSubscriptionAccount: mocks.acquire,
+  readLegacySubscriptionBelowReserve: mocks.legacyBelowReserve,
+}));
+vi.mock('../../device-link/providerShareReserveRuntime.js', () => ({
+  resolveDesktopHostedReservePercent: mocks.hostedReserve,
+}));
 vi.mock('../../secrets/providerSecretStore.js', () => ({ readCustomProviderKey: () => 'fixture-api-key' }));
 
 import { createRemoteDecisionJobs } from '../remoteDecisionJobs.js';
@@ -332,7 +341,7 @@ describe('end-to-end client to remote agent host decisions', () => {
     });
 
     const guestPeer = providerShareGuestPeer('share-alpha', 'member-1', 'guest-dev');
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async () => { throw new Error('unused'); },
       isControllerAuthorized: () => true,
@@ -456,7 +465,7 @@ describe('end-to-end client to remote agent host decisions', () => {
         usage: { input_tokens: 200, output_tokens: 0, input_tokens_details: { cached_tokens: 20 } },
       });
     });
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true, startHosted: async () => { throw new Error('unused'); },
       isControllerAuthorized: () => true, controllerTrust: () => 'guest',
       providerAccess: { resolve: async () => model.provider_id, isAllowed: id => id === model.provider_id },
@@ -530,7 +539,7 @@ describe('end-to-end client to remote agent host decisions', () => {
     });
 
     const guestPeer = providerShareGuestPeer('share-alpha', 'member-1', 'guest-dev');
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async () => { throw new Error('unused'); },
       isControllerAuthorized: () => true,
@@ -680,7 +689,7 @@ describe('end-to-end client to remote agent host decisions', () => {
     const memberRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-remote-decisions-member-'));
     const memberUsageCalls: Array<{ controller: string; usage: unknown }> = [];
     const memberCommands: Array<{ controller: string; command: unknown }> = [];
-    const memberHost = createRemoteAgentHost({
+    const memberHost = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async () => { throw new Error('unused'); },
       isControllerAuthorized: () => true,
@@ -704,7 +713,7 @@ describe('end-to-end client to remote agent host decisions', () => {
     const groupUsageCalls: Array<{ controller: string; usage: { kind: string; providerId: string | null; memberKey: string; samples: Array<{ inputTokens: number; outputTokens: number; turns: number }> } }> = [];
     const guestA = providerShareGuestPeer('share-group', 'member-a', 'dev-a');
     const guestB = providerShareGuestPeer('share-group', 'member-b', 'dev-b');
-    const groupHost = createRemoteAgentHost({
+    const groupHost = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async () => { throw new Error('unused'); },
       isControllerAuthorized: () => true,
@@ -829,4 +838,41 @@ it('does not expose or run a desktop-only System One model for remote devices', 
   expect(result).toMatchObject({ ok: false, errorCode: 'MODEL_NOT_AUTHORIZED', outcomeKnown: true });
   expect(mocks.fetch).not.toHaveBeenCalled();
   expect(mocks.utility).not.toHaveBeenCalled();
+});
+
+it('applies the host reserve to remote native and text decisions', async () => {
+  mocks.hostedReserve.mockReturnValue(20);
+  mocks.acquire.mockReset().mockRejectedValueOnce(
+    new Error('[MODEL_SELECTION_UNAVAILABLE] Route unavailable: {"name":"","reasons":["belowReserve"]}'),
+  );
+  const nativeModel = {
+    id: 'gpt-5-mini', provider_id: 'openai', name: 'OpenAI · GPT-5 Mini',
+    modelName: 'GPT-5 Mini', source: 'own', subscription: true, agentKind: 'codex',
+    nativeAuth: 'subscription_pool', ...OPENAI_DECISION_EXECUTION,
+  } satisfies OwnDecisionModel;
+  mocks.own = [nativeModel];
+  const blocked = await runHostedDecision({
+    providerId: 'openai', model: 'gpt-5-mini', questions, state: 'x', executionMode: 'native', ownComputer: true,
+    assertAllowed: () => {}, signal: new AbortController().signal,
+  });
+  expect(blocked).toMatchObject({ ok: false, errorCode: 'UPSTREAM_UNAVAILABLE', outcomeKnown: true });
+  expect(mocks.acquire).toHaveBeenCalledWith('openai', expect.any(String), [], false, expect.objectContaining({
+    remote: true, ownComputer: true, reservePercent: 20,
+  }));
+
+  mocks.utility.mockReset().mockResolvedValueOnce({ ok: false, reason: 'no_candidate', attempts: [] });
+  const textModel = {
+    id: 'gpt-5', provider_id: 'openai', name: 'OpenAI · GPT-5',
+    modelName: 'GPT-5', source: 'own', subscription: true, agentKind: 'codex',
+    ...SIMULATED_DECISION_EXECUTION,
+  } satisfies OwnDecisionModel;
+  mocks.own = [textModel];
+  await runHostedDecision({
+    providerId: 'openai', model: 'gpt-5', questions, state: 'x', ownComputer: true,
+    assertAllowed: () => {}, signal: new AbortController().signal,
+  });
+  expect(mocks.utility).toHaveBeenCalledWith(expect.anything(), expect.any(String), expect.objectContaining({
+    reservePercent: 20,
+  }));
+  mocks.hostedReserve.mockReturnValue(undefined);
 });

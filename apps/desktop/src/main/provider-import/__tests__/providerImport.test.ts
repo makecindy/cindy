@@ -7,12 +7,16 @@ import {
   beginProviderImportConfirm,
   cancelProviderImport,
   clearProviderImportDraftsForTest,
+  createLocalProviderImport,
   createProviderImportDraftFromRest,
   createProviderImportDraftFromFile,
   createProviderImportDraftsFromFile,
+  editLocalProviderImport,
   finishProviderImportConfirm,
+  localProviderImportDraft,
   previewProviderImport,
 } from '../providerImport.js';
+import type { LocalSourceEntry } from '../local/sources.js';
 
 import { validateCustomProviderConfig } from '../../maker-host/custom-provider-store.js';
 import { applyRuntimeFillFields, type RuntimeFillDraft } from '../../../renderer/lib/customProviderRuntimeFill.js';
@@ -983,4 +987,87 @@ it.each(['claude-code', 'codex'] as const)('saves Pi models filled into %s with 
   expect(buildUserProvider(config).models[agent]?.some(model => model.efforts.some(effort => effort === 'minimal' || effort === 'ultra'))).toBe(false);
   expect({ source, target }).toEqual(before);
   expect(applyRuntimeFillFields({ ...target, models: [] }, source, ['models'], { sourceAgent: 'pi', targetAgent: 'pi' }).models).toEqual(source.models);
+});
+
+describe('local provider import with reserved display names', () => {
+  afterEach(() => {
+    clearProviderImportDraftsForTest();
+  });
+
+  function localEntry(name: string): LocalSourceEntry {
+    return {
+      ref: `codex:${name}`,
+      name,
+      endpoints: [
+        {
+          agent: 'codex',
+          protocol: 'openai-responses',
+          baseUrl: 'https://relay.example.test/v1',
+          apiKey: 'sk-local-secret',
+          models: [{ id: 'gpt-5', name: 'gpt-5', defaultEnabled: true }],
+        },
+      ],
+    };
+  }
+
+  it.each(['OpenAI', 'Anthropic', 'Gemini', 'xAI', 'Cindy', 'LM Studio', '我的供应商'])(
+    'creates a valid local draft for display name %s while preserving its generated local id',
+    (displayName) => {
+      const entry = localEntry(displayName);
+      const item = createLocalProviderImport('codex', entry, SCOPE, async () => entry);
+      expect(item.issue).toBeUndefined();
+      expect(item.name).toBe(displayName);
+
+      const draft = localProviderImportDraft(item.importId, SCOPE);
+      expect(draft.kind).toBe('custom');
+      if (draft.kind !== 'custom') throw new Error('wrong import kind');
+      expect(draft.config.id).toMatch(/^local-[0-9a-f]{32}$/);
+      expect(draft.config.name).toBe(displayName);
+    },
+  );
+
+  it('keeps local draft valid and preserves its id when edited to a reserved display name', () => {
+    const entry = localEntry('Custom Relay');
+    const created = createLocalProviderImport('codex', entry, SCOPE, async () => entry);
+    expect(created.issue).toBeUndefined();
+    const initialDraft = localProviderImportDraft(created.importId, SCOPE);
+    if (initialDraft.kind !== 'custom') throw new Error('wrong import kind');
+    const initialId = initialDraft.config.id;
+
+    const updated = editLocalProviderImport(
+      created.importId,
+      {
+        name: 'OpenAI',
+        endpoints: [
+          {
+            baseUrl: 'https://relay.example.test/v1',
+            protocol: 'openai-responses',
+            apiKey: 'sk-local-secret',
+          },
+        ],
+      },
+      SCOPE,
+    );
+    expect(updated.issue).toBeUndefined();
+    expect(updated.name).toBe('OpenAI');
+
+    const updatedDraft = localProviderImportDraft(created.importId, SCOPE);
+    if (updatedDraft.kind !== 'custom') throw new Error('wrong import kind');
+    expect(updatedDraft.config.id).toBe(initialId);
+    expect(updatedDraft.config.name).toBe('OpenAI');
+  });
+
+  it('still rejects explicit reserved data.id while allowing a valid id with display name OpenAI', () => {
+    const reservedFile = Buffer.from(
+      JSON.stringify(customPayload({ id: 'openai', name: 'OpenAI' })),
+      'utf8',
+    );
+    expect(() => createProviderImportDraftFromFile(reservedFile, SCOPE)).toThrow(/data\.id is reserved/);
+    expect(createProviderImportDraftFromRest(importRest(customPayload({ id: 'openai', name: 'OpenAI' })))).toBeNull();
+
+    const importId = createDraft(customPayload({ id: 'custom-openai', name: 'OpenAI' }));
+    const preview = previewProviderImport(importId, SCOPE, []);
+    expect(preview.providerId).toMatch(/^custom-openai-/);
+    expect(preview.name).toBe('OpenAI');
+  });
 });

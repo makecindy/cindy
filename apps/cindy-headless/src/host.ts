@@ -1,4 +1,5 @@
 import type { ChildProcess } from 'node:child_process';
+import { errorMonitor } from 'node:events';
 import { access, appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -155,8 +156,31 @@ function piAuth(profile: HeadlessProfile): AuthAdapter {
   };
 }
 
-function jsonLogger(): Logger {
-  const write = (level: string, message: string, context?: Record<string, unknown>) => process.stderr.write(`${JSON.stringify({ level, message, ...context })}\n`);
+const brokenLogStreams = new WeakSet<NodeJS.WritableStream>();
+
+function isBrokenPipe(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return code === 'EPIPE' || code === 'EOF';
+}
+
+export function jsonLogger(stream: NodeJS.WritableStream = process.stderr): Logger {
+  const onWrite = (error?: Error | null) => {
+    if (!error || !isBrokenPipe(error) || brokenLogStreams.has(stream)) return;
+    brokenLogStreams.add(stream);
+    stream.once(errorMonitor, (emitted: Error) => {
+      if (emitted === error) stream.once('error', () => {});
+    });
+  };
+  const write = (level: string, message: string, context?: Record<string, unknown>) => {
+    if (brokenLogStreams.has(stream)) return;
+    const line = `${JSON.stringify({ level, message, ...context })}\n`;
+    try {
+      stream.write(line, onWrite);
+    } catch (error) {
+      if (!isBrokenPipe(error)) throw error;
+      brokenLogStreams.add(stream);
+    }
+  };
   const result: Logger = { trace: (m, c) => write('trace', m, c), debug: (m, c) => write('debug', m, c), info: (m, c) => write('info', m, c), warn: (m, c) => write('warn', m, c), error: (m, c) => write('error', m, c), fatal: (m, c) => write('fatal', m, c), child: () => result };
   return result;
 }
