@@ -4,6 +4,7 @@ import type { SubscriptionPoolView } from '../../desktop/src/shared/subscription
 import { activeOwnerScopeKey, getActiveAppSession, isAppSessionBoundaryPending } from '../../desktop/src/main/appSessionState.js';
 import { readPluginHarnessUsage } from '../../desktop/src/main/cindy-brain/pluginHarnesses.js';
 import { listPluginEngineViews } from '../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
+import { createLogger } from '../../desktop/src/main/logger.js';
 import { collectMenubarInputs } from '../../desktop/src/main/menubar/collect.js';
 import { readLocalPluginAccountQuotaModels, readPluginEnginePoolSnapshot } from '../../desktop/src/main/plugin-engine-accounts/runtime.js';
 import { projectProviderAccountUsage } from '../../desktop/src/main/quota-overview/providerAccountUsage.js';
@@ -13,6 +14,21 @@ import { isReadableProviderQuotaSource } from '../../desktop/src/main/subscripti
 import { readHostCodexAccountUsage } from './agent/codexAccountUsageCore.js';
 import type { HostUsageService } from './agent/usage-service.js';
 import { readDefaultSubscriptionPoolView } from './device-link-usage-plugins.js';
+
+const log = createLogger('host-provider-account-usage');
+const lastFailure = new Map<string, number>();
+
+function recordCollectionFailure(scope: string, error: unknown): void {
+  const stage = scope.split(':', 1)[0] ?? 'unknown';
+  const code: unknown = error instanceof Error ? Object.getOwnPropertyDescriptor(error, 'code')?.value : undefined;
+  const reason = code === 'ETIMEDOUT' || code === 'ECONNRESET' || code === 'EACCES' || code === 'SQLITE_BUSY'
+    ? code : error instanceof TypeError ? 'TYPE_ERROR' : 'COLLECTION_FAILED';
+  const key = stage + ':' + reason;
+  const now = performance.now();
+  if (now - (lastFailure.get(key) ?? -Infinity) < 60_000) return;
+  lastFailure.set(key, now);
+  log.warn('quota collection failed', { stage, reason });
+}
 
 export async function readHostProviderAccountUsage(
   listProviders: () => Promise<ProviderView[]>,
@@ -27,7 +43,7 @@ export async function readHostProviderAccountUsage(
   if (!current() || !getActiveAppSession().dataOwnerId) return unavailable;
   const pools = new Map<string, Promise<SubscriptionPoolView>>();
   const collected = await collectMenubarInputs({
-    nowMs: Date.now(), now: Date.now,
+    nowMs: Date.now(), now: Date.now, onError: recordCollectionFailure,
     listProviders: async () => {
       const providers = await listProviders();
       if (!current()) return [];
@@ -39,7 +55,10 @@ export async function readHostProviderAccountUsage(
         if (pinnedOwnAccount(ref)) return { ...provider, subscriptionPoolAlias: true as const };
         const reading = readDefaultSubscriptionPoolView(provider.id);
         pools.set(provider.id, reading);
-        const pool = await reading.catch(() => null);
+        const pool = await reading.catch(error => {
+          recordCollectionFailure('pool', error);
+          return null;
+        });
         if (!pool?.configured) return provider;
         const connected = pool.accounts.some(account => !account.paused && (account.status === 'ready' || account.status === 'limited'));
         return { ...provider, connected: provider.connected || connected, subscriptionAccountPool: ref.kind };

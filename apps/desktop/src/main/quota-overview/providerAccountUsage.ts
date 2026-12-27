@@ -64,7 +64,8 @@ export function projectProviderAccountUsage(
       : ADAPTIVE_QUOTA_TIERS.officialProviderApi.idleThrottleMs;
     const times = quotaObservationTimes(source, liveWindows);
     const observed = times.filter((at): at is number => at !== null && Number.isSafeInteger(at) && at > 0);
-    const updatedAtMs = observed.reduce<number | null>((latest, at) => Math.max(latest ?? 0, at), null);
+    const updatedAtMs = source.family === 'claude' && observed.length < times.length ? null
+      : observed.reduce<number | null>((latest, at) => Math.max(latest ?? 0, at), null);
     const oldReading = liveWindows.some(window => window.observationUnconfirmed)
       || observed.some(at => nowMs - at >= maxAgeMs)
       || (source.pooled && source.quotaObservedAtMs !== undefined && observed.length < times.length);

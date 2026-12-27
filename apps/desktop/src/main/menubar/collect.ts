@@ -4,7 +4,7 @@ import { currentCopilotUsage } from '../../shared/copilotUsage.js';
 import { isBailianPersonalUsageRoute } from '../../shared/bailianPersonalUsage.js';
 import { isDedicatedBailianCodingUsageConnection } from '../../shared/bailianCodingUsage.js';
 import { isDisplayOnlyQuota } from './snapshot.js';
-import { confirmedClaudeUsageObservation, confirmedCodexBucketObservation } from '../subscription-accounts/usageView.js';
+import { confirmedClaudeUsageObservation, confirmedClaudeWindowObservation, confirmedCodexBucketObservation } from '../subscription-accounts/usageView.js';
 import { isAntigravityEngine } from '@cindy/maker-shared/branding';
 import { currentMimoTokenPlanSnapshot } from '../../shared/mimoTokenPlanUsage.js';
 import { currentStepFunPlanBuckets } from '../../shared/stepFunPlanUsage.js';
@@ -20,6 +20,7 @@ import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy
 import { GENERIC_BUCKET_KEYS, isCodexBucketStale, matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
 import type {
   ClaudeSubscriptionUsageSnapshot,
+  ClaudeUsageWindow,
   XaiSubscriptionUsageSnapshot,
 } from '@cindy/maker-shared/subscription-usage';
 import { isXaiWeeklyUsageCurrent } from '@cindy/maker-shared/subscription-usage';
@@ -695,25 +696,30 @@ export function subscriptionAccountUsageWindows(
   }
   const snapshot = usage.claude ?? null;
   const rejected = snapshot?.rateLimitStatus === 'rejected' ? snapshot.representativeClaim : null;
-  return claudeUsageWindows(snapshot, nowMs, rejected);
+  return claudeUsageWindows(snapshot, nowMs, { rejected });
 }
 
-function claudeUsageWindows(snapshot: ClaudeSubscriptionUsageSnapshot | null, nowMs: number, rejected?: string | null): MenubarWindowInput[] {
+function claudeUsageWindows(
+  snapshot: ClaudeSubscriptionUsageSnapshot | null, nowMs: number, routing?: { rejected?: string | null },
+): MenubarWindowInput[] {
+  const rejected = routing?.rejected;
   const windows: MenubarWindowInput[] = [];
-  const add = (kind: MenubarWindowInput['kind'], minutes: number, utilization: unknown, resetsAt: unknown,
+  const add = (kind: MenubarWindowInput['kind'], minutes: number, window: ClaudeUsageWindow,
     label?: string, modelId?: string | null) => {
-    if (typeof utilization !== 'number' || !Number.isFinite(utilization)) return;
-    const resetsAtMs = liveResetMs(resetsAt as number | null | undefined, nowMs);
+    const exhausted = (kind === 'session' && rejected === 'five_hour') || (kind === 'week' && rejected === 'seven_day');
+    const utilization = exhausted ? 100 : window.utilization;
+    if (!Number.isFinite(utilization)) return;
+    const resetsAtMs = liveResetMs(window.resetsAt, nowMs);
     if (resetsAtMs === undefined) return;
+    const observedAtMs = confirmedClaudeWindowObservation(snapshot, window);
     windows.push({ kind, label: label ?? null, ...(modelId ? { claudeScopeId: modelId } : {}),
+      ...(!routing ? { observedAtMs, observationUnconfirmed: observedAtMs === null } : {}),
       usedPercent: clampPercent(utilization), resetsAtMs, windowMinutes: minutes });
   };
-  const fiveHour = snapshot?.fiveHour;
-  const sevenDay = snapshot?.sevenDay;
-  if (fiveHour) add('session', FIVE_HOUR_MINUTES, rejected === 'five_hour' ? 100 : fiveHour.utilization, fiveHour.resetsAt);
-  if (sevenDay) add('week', WEEK_MINUTES, rejected === 'seven_day' ? 100 : sevenDay.utilization, sevenDay.resetsAt);
+  if (snapshot?.fiveHour) add('session', FIVE_HOUR_MINUTES, snapshot.fiveHour);
+  if (snapshot?.sevenDay) add('week', WEEK_MINUTES, snapshot.sevenDay);
   for (const scoped of snapshot?.scoped ?? []) {
-    add('scoped', WEEK_MINUTES, scoped.utilization, scoped.resetsAt, scoped.modelDisplayName, scoped.modelId);
+    add('scoped', WEEK_MINUTES, scoped, scoped.modelDisplayName, scoped.modelId);
   }
   return windows;
 }
@@ -814,8 +820,7 @@ export function claudeSource(
   const limit = claudeAccountUsageLimit(snapshot, undefined, nowMs);
   const windows = claudeUsageWindows(snapshot, nowMs);
   const observedAt = confirmedClaudeUsageObservation(snapshot);
-  const stale = windows.length ? observedAt === null
-    : [snapshot?.fiveHour, snapshot?.sevenDay, ...(snapshot?.scoped ?? [])].some(window =>
+  const stale = !windows.length && [snapshot?.fiveHour, snapshot?.sevenDay, ...(snapshot?.scoped ?? [])].some(window =>
       Number.isFinite(window?.utilization) && liveResetMs(window?.resetsAt, nowMs) === undefined);
   const customName = customSubscriptionProviderName(provider);
   return {

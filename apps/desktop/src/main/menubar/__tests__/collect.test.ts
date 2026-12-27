@@ -1325,6 +1325,20 @@ describe('collectMenubarInputs', () => {
         { ...pool.accounts[0], usage: { claude: snapshot }, usageUpdatedAt: fullRead.updatedAt },
       ] }, NOW);
     const read = (snapshot: typeof partial, now = NOW) => projectProviderAccountUsage(sources(snapshot), claude.id, now).accounts[0];
+    const fresh = { ...fullRead, updatedAt: NOW - 60_000 };
+    const retained = mergeClaudeSubscriptionUsageSnapshot(fresh, {
+      source: 'unified-headers', updatedAt: NOW, fiveHour: { utilization: 45, resetsAt: nowSec + 30 },
+    });
+    expect(read(retained)).toMatchObject({ status: 'available', updatedAtMs: fresh.updatedAt,
+      windows: [{ usedPercent: 20 }, { usedPercent: 35 }, { usedPercent: 60 }] });
+    expect(read(retained, NOW + 120_000)).toMatchObject({ status: 'stale', updatedAtMs: fresh.updatedAt });
+    const mixed = mergeClaudeSubscriptionUsageSnapshot(fresh, {
+      source: 'unified-headers', updatedAt: NOW, fiveHour: { utilization: 45, resetsAt: nowSec + 10 },
+    });
+    expect(read(mixed)).toMatchObject({ status: 'stale', updatedAtMs: null });
+    expect(read(mixed, NOW + 10_000)).toMatchObject({ status: 'available', updatedAtMs: fresh.updatedAt });
+    expect(read({ ...fresh, scoped: [{ ...fresh.scoped[0], updatedAt: NOW - 180_000 }] }))
+      .toMatchObject({ status: 'stale', updatedAtMs: fresh.updatedAt });
     expect(sources(partial)[0].updatedAtMs).toBe(NOW);
     expect(read(partial)).toMatchObject({ status: 'stale', updatedAtMs: null,
       windows: [{ usedPercent: 45 }, { usedPercent: 35 }, { usedPercent: 60 }] });
