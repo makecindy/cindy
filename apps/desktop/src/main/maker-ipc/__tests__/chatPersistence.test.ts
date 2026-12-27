@@ -18,6 +18,8 @@ vi.mock('../../cindy-media/ledger.js', () => ({ hasRef: async () => false, pinBl
   removeRefById: state.remove, removeRefs: state.remove }));
 import { chatLocalHistory } from '../chatLocalHistory.js';
 import type { BotGroupDetail } from '../../../shared/botGroupChat.js';
+import { createGroupThreadWrites, type GroupThreadWritePorts } from '../groupThreadWritesCore.js';
+import { ChatResponseError } from '../chatServerErrors.js';
 import { chatSendJournal } from '../chatSendJournal.js';
 import { createChatThreadIndexCache, THREAD_INDEX_CACHE_VERSION, type CachedRoomThreadIndex } from '../chatThreadIndexCache.js';
 import { accessBotGroupOutbox, commandBotGroupOutbox } from '../botGroupOutboxStorage.js';
@@ -331,6 +333,34 @@ it('replays the frozen intent after restart, compacts its receipt and fences ano
   state.owner = { dataOwnerId: 'b', generation: 2 };
   expect(() => restarted.save('late', 'signature', intent)).toThrow('OWNER_CHANGED');
   expect(chatSendJournal('https://chat.example', () => true).read('send', 'signature')).toBeNull();
+});
+
+it('keeps unresolved thread posts on disk across restarts and drops only definitively refused intents', async () => {
+  const groupId = '40000000-0000-4000-8000-000000000211';
+  const rootId = '40000000-0000-4000-8000-000000000212';
+  const input = { groupId, rootId, text: 'Hello', clientId: 'thread-retry', mentions: { all: false, botIds: [] } };
+  const api = vi.fn().mockRejectedValueOnce(new ChatResponseError('TIMEOUT', 408))
+    .mockResolvedValueOnce({ id: 'stored' }).mockRejectedValueOnce(new ChatResponseError('TOPIC_LOCKED', 409))
+    .mockResolvedValueOnce({ id: 'after-unlock' });
+  const resolveReply = vi.fn().mockResolvedValueOnce({ recipients: ['original'] }).mockResolvedValue({ recipients: ['new'] });
+  const start = (endpoint = 'https://chat.example') => createGroupThreadWrites({
+    journal: { endpoint, current: () => true }, self: () => 'self', resolveGroup: async () => groupId,
+    replySnapshot: () => undefined, resolveReply, namedBroadcastMentions: () => ({}), caps: () => ({}),
+    api, changed: vi.fn(),
+  } as unknown as GroupThreadWritePorts);
+  await expect(start().reply(input)).rejects.toThrow('TIMEOUT');
+  await expect(start().reply({ ...input, text: 'changed' })).rejects.toThrow('INVALID_INPUT');
+  expect(await start().reply(input)).toEqual({ messageId: 'stored' });
+  expect(api.mock.calls[1]).toEqual(api.mock.calls[0]);
+  expect(resolveReply).toHaveBeenCalledOnce();
+  expect(await start().reply(input)).toEqual({ messageId: 'stored' });
+  expect(api).toHaveBeenCalledTimes(2);
+  const other = 'https://other.example';
+  await expect(start(other).reply(input)).rejects.toThrow('TOPIC_LOCKED');
+  expect(await start(other).reply(input)).toEqual({ messageId: 'after-unlock' });
+  expect(resolveReply).toHaveBeenCalledTimes(3);
+  expect(await start().reply(input)).toEqual({ messageId: 'stored' });
+  expect(api).toHaveBeenCalledTimes(4);
 });
 
 it('restores independent queued messages and holds media until a durable removal', async () => {

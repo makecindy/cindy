@@ -23,11 +23,13 @@ import { ShareSelectionBar } from '@/components/chat/ShareSelectionBar';
 import { shareSelectionStore, useShareSelectionActive } from '@/components/chat/shareSelectionStore';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
 import type { BotGroupAttachment, BotGroupDetail, BotGroupExecutionFailureView, BotGroupMemberView, BotGroupMessageView, BotGroupQuoteDisplay, BotGroupQuoteView, ChatServerApi } from '../../../shared/botGroupChat';
+import { discardThreadRecoveries, forgetThreadRecovery, readThreadRecovery, writeThreadRecovery } from '@/lib/threadReplyRecovery';
+import { recoverThreadReply, rememberThreadReply } from './botGroupThreadReplies';
 import { useBotGroupQuoteDraft } from './useBotGroupQuoteDraft';
 import { BotGroupSelectionQuoteButton } from './BotGroupSelectionQuoteButton';
 import { botGroupQuoteFromMessage, isBotGroupMessageQuotable, isBotGroupMessageEditable, patchBotGroupMessageAttachments, resolveBotGroupQuote } from '../../../shared/botGroupChat';
 import { useBotGroupMessageEdit } from './useBotGroupMessageEdit';
-import { botGroupAttachmentPreview, botGroupThreadDraftKey, refreshPendingBotGroupAttachments } from './botGroupAttachments';
+import { botGroupAttachmentPreview, botGroupAttachmentScope, botGroupThreadDraftKey, refreshPendingBotGroupAttachments } from './botGroupAttachments';
 import { applyOptimisticBotGroupThreadRead, refreshBotGroups } from './botGroupStore';
 import { canMentionAllInBotGroup, groupOwnBotGroupMessageFailures, mergeBotGroupMessages } from './botGroupPresentation';
 import { BotGroupComposer, type BotGroupComposerHandle, type BotGroupOutgoingMessage, type BotGroupSendOutcome } from './BotGroupComposer';
@@ -57,10 +59,14 @@ import { Checkbox } from '@/components/ui/checkbox';
 const key = (name: string) => `bots.groupChat.server.${name}`;
 const api = () => window.electronAPI.maker.chatServer;
 const richReplyAttempts = { owner: getDataOwnerGeneration().dataOwnerId, ids: new Map<string, string>() };
-function richReplyClientId(key: string): string {
+function richReplyClientId(key: string, scope: string): string {
   const owner = getDataOwnerGeneration().dataOwnerId;
   if (richReplyAttempts.owner !== owner) { richReplyAttempts.owner = owner; richReplyAttempts.ids.clear(); }
-  const clientId = richReplyAttempts.ids.get(key) ?? crypto.randomUUID();
+  const saved = readThreadRecovery(scope);
+  const persisted = saved && typeof saved === 'object' && 'attempt' in saved && saved.attempt === key
+    && 'clientId' in saved && typeof saved.clientId === 'string' ? saved.clientId : undefined;
+  const clientId = richReplyAttempts.ids.get(key) ?? persisted ?? crypto.randomUUID();
+  writeThreadRecovery(scope, { clientId, attempt: key });
   richReplyAttempts.ids.delete(key);
   richReplyAttempts.ids.set(key, clientId);
   if (richReplyAttempts.ids.size > 256) richReplyAttempts.ids.delete(richReplyAttempts.ids.keys().next().value!);
@@ -376,7 +382,8 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     if (cache.size > 20) cache.delete(cache.keys().next().value!);
   }, [windowKey, root, replies, executionFailures, hasMore, pageBefore]);
 
-  const clearHistory = useCallback((wholeRoom = true) => {
+  const clearHistory = useCallback((wholeRoom = true, lostAccess = false) => {
+    if (lostAccess) discardThreadRecoveries(wholeRoom ? botGroupAttachmentScope(group.id) : botGroupThreadDraftKey(group.id, rootId));
     historyEpochRef.current++;
     hasReadRef.current = false;
     setHasRead(false);
@@ -392,7 +399,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     readBeforeRef.current = null; setReadBefore(null); setFollowing(undefined);
     latestFloorRef.current = Number.POSITIVE_INFINITY;
     latestCeilingRef.current = Number.NEGATIVE_INFINITY;
-  }, [group.id, windowKey]);
+  }, [group.id, rootId, windowKey]);
 
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
@@ -422,7 +429,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
         sourceMessageIds: [...new Set([...shown.map(message => message.id), ...extraSources])], markRead });
       if (!current()) return;
       if (!result.ok) {
-        if (threadAccessLost(result.errorCode)) clearHistory(result.errorCode !== 'MESSAGE_NOT_FOUND');
+        if (threadAccessLost(result.errorCode)) clearHistory(result.errorCode !== 'MESSAGE_NOT_FOUND', true);
         setErrorCode(result.errorCode); return;
       }
       if (markRead && result.readBefore !== undefined) {
@@ -530,7 +537,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
           if (!current()) return null;
           if (!earlier.ok) {
             if (threadAccessLost(earlier.errorCode)) {
-              clearHistory(earlier.errorCode !== 'MESSAGE_NOT_FOUND'); setErrorCode(earlier.errorCode);
+              clearHistory(earlier.errorCode !== 'MESSAGE_NOT_FOUND', true); setErrorCode(earlier.errorCode);
             }
             return null;
           }
@@ -837,6 +844,17 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   };
   const attachmentScope = botGroupThreadDraftKey(group.id, rootId);
   const attachmentState = useAttachments(attachmentScope);
+  const recoveredScope = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (!hasRead || !root || recoveredScope.current === attachmentScope) return;
+    if (root.deleted) { discardThreadRecoveries(attachmentScope); return; }
+    if (readOnly || root.locked) return;
+    recoveredScope.current = attachmentScope;
+    const recovered = recoverThreadReply(attachmentScope, members);
+    if (!recovered) return;
+    attachmentState.restoreFiles(recovered.files);
+    if (!topicMode) setAlsoSend(recovered.alsoSend);
+  }, [hasRead, readOnly, root, attachmentScope, members, attachmentState.restoreFiles, topicMode]);
   const canDropAttachments = visible && !sharing && !readOnly && Boolean(root && !root.deleted && !root.locked);
   const {
     dragOver,
@@ -854,6 +872,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   const sendReply = async (input: Omit<Parameters<ChatServerApi['reply']>[0], 'groupId' | 'rootId'>) => {
     const owner = getDataOwnerGeneration();
     const toMain = !topicMode && alsoSend;
+    rememberThreadReply(attachmentScope, input.clientId, quoteDraft, toMain);
     const result = await api().reply({ groupId: group.id, rootId, ...input });
     if (result.ok && isDataOwnerGenerationCurrent(owner)) {
       setAlsoSend(false);
@@ -901,20 +920,27 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     if (!canSendRichAnswer) return false;
     const owner = getDataOwnerGeneration();
     const attemptKey = JSON.stringify([group.id, rootId, sourceMessage.id, text]);
-    const input = { text, clientId: richReplyClientId(attemptKey),
+    const scope = `${attachmentScope}:card:${sourceMessage.id}`;
+    let clientId: string;
+    try { clientId = richReplyClientId(attemptKey, scope); } catch { return false; }
+    const input = { text, clientId,
       mentions: botGroupRichAnswerMentions({ assistantEnabled: group.assistantEnabled, authorKind: sourceMessage.authorKind, authorBotId: sourceMessage.authorBotId, members }) };
     onSendStart({ ...input, attachments: [], quote: null });
     try {
       const result = await api().reply({ groupId: group.id, rootId, ...input, skipRootAuthorInference: true });
       if (!isDataOwnerGenerationCurrent(owner)) return false;
       onSendSettled(input.clientId, result.ok ? { ok: true, messageId: result.messageId } : { ok: false });
-      if (result.ok) { richReplyAttempts.ids.delete(attemptKey); onSent(); }
+      if (result.ok) {
+        forgetThreadRecovery(scope, input.clientId);
+        richReplyAttempts.ids.delete(attemptKey);
+        onSent();
+      }
       return result.ok;
     } catch {
       if (isDataOwnerGenerationCurrent(owner)) onSendSettled(input.clientId, { ok: false });
       return false;
     }
-  }, [canSendRichAnswer, group.assistantEnabled, group.id, members, onSendSettled, onSendStart, onSent, rootId]);
+  }, [canSendRichAnswer, attachmentScope, group.assistantEnabled, group.id, members, onSendSettled, onSendStart, onSent, rootId]);
   const quoteSourceMap = useMemo(
     () => new Map(quoteSources.map((message) => [message.id, message])),
     [quoteSources],

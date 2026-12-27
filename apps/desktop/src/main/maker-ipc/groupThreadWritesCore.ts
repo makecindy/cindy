@@ -1,11 +1,12 @@
 import { z } from 'zod';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { botGroupMentionAudience } from '@cindy/maker-shared/botGroupMentions';
 import type { ChatHistory } from '@cindy/maker-shared/chat-history';
 import { BOT_GROUP_ATTACHMENTS_MAX, buildBotGroupQuoteCard, type BotGroupQuoteView, buildBotGroupThreadShareCard, botGroupThreadShareOperationId, type BotGroupMention } from '../../shared/botGroupChat.js';
 import type { BotGroupChatServiceDeps, BotGroupPreparedAttachments } from './botGroupChatService.js';
 import { chatId as id, chatOperationId as operationId, type Member, type Message, type Room, type Snapshot } from './chatServerGroupCore.js';
 import type { ChatContentBlock } from './chatServerMigration.js';
+import { chatSendJournal } from './chatSendJournal.js';
 import { ChatResponseError } from './chatServerErrors.js';
 import { isShareableThreadReply, threadPreviewAttachments, threadPreviewText } from './chatServerThreads.js';
 import type { createChatGroupSend } from './chatGroupSend.js';
@@ -13,6 +14,7 @@ import type { createChatMedia } from './chatServerMedia.js';
 import type { GroupWriteAdmission } from './cloudGroupRoomsCore.js';
 
 export interface GroupThreadWritePorts {
+  journal?: { endpoint: string; current(): boolean };
   self(): string;
   groupRoom(id: string): Promise<string>;
   resolveGroup(id: string): Promise<string>;
@@ -42,7 +44,9 @@ export function createGroupThreadWrites(deps: GroupThreadWritePorts, admission?:
     body: { operationId: string; threadRootId: string; replyToId?: string; content: ChatContentBlock[]; mentions: string[]; mentionAudience?: Message['mentionAudience'] };
     prepared?: BotGroupPreparedAttachments;
   }
+  const journal = deps.journal && chatSendJournal<ThreadPost['body']>(deps.journal.endpoint, deps.journal.current);
   const postedThreads = new Map<string, ThreadPost>();
+  const inFlight = new Map<string, { signature: string; promise: Promise<{ messageId: string }> }>();
   const commitThreadPost = (post: ThreadPost) => {
     if (post.prepared) {
       assertCurrent?.();
@@ -108,18 +112,40 @@ export function createGroupThreadWrites(deps: GroupThreadWritePorts, admission?:
     }
   }
 
+  const replyInput = z.object({ groupId: id, rootId: id, text: z.string().trim().max(8000), clientId: operationId,
+    mentions: z.object({ all: z.boolean(), allBots: z.boolean().optional(), botIds: z.array(z.string()).max(100) }),
+    quote: z.object({ messageId: id }).strict().optional(),
+    attachments: z.array(z.unknown()).max(BOT_GROUP_ATTACHMENTS_MAX).optional(),
+    skipRootAuthorInference: z.boolean().optional(),
+  }).refine(value => value.text.length > 0 || !!value.attachments?.length);
+
   async function reply(input: unknown) {
     assertCurrent?.();
-    const i = z.object({ groupId: id, rootId: id, text: z.string().trim().max(8000), clientId: operationId,
-      mentions: z.object({ all: z.boolean(), allBots: z.boolean().optional(), botIds: z.array(z.string()).max(100) }),
-      quote: z.object({ messageId: id }).strict().optional(),
-      attachments: z.array(z.unknown()).max(BOT_GROUP_ATTACHMENTS_MAX).optional(),
-      skipRootAuthorInference: z.boolean().optional(),
-    }).refine(value => value.text.length > 0 || !!value.attachments?.length).parse(input);
+    const i = replyInput.parse(input);
     i.groupId = await resolveGroup(i.groupId);
-    const key = JSON.stringify(i);
-    let post = postedThreads.get(key);
     const snapshot = await deps.replySnapshot(i.groupId);
+    assertCurrent?.();
+    const key = JSON.stringify(['thread', deps.self(), i.groupId, i.rootId, i.clientId]);
+    const signature = createHash('sha256').update(JSON.stringify(i)).digest('hex');
+    const active = inFlight.get(key);
+    if (active) {
+      if (active.signature !== signature) throw new Error('INVALID_INPUT');
+      return active.promise;
+    }
+    const promise = sendReply(i, snapshot, key, signature);
+    inFlight.set(key, { signature, promise });
+    try { return await promise; } finally { inFlight.delete(key); }
+  }
+
+  async function sendReply(i: z.infer<typeof replyInput>, snapshot: Snapshot | undefined, key: string, signature: string) {
+    const saved = journal?.read(key, signature);
+    if (saved?.receipt) return { messageId: saved.receipt };
+    const cacheKey = JSON.stringify([key, signature]);
+    let post: ThreadPost | undefined = postedThreads.get(cacheKey);
+    if (!post && saved?.intent) {
+      if (saved.intent.operationId !== i.clientId || saved.intent.threadRootId !== i.rootId) throw new Error('INVALID_INPUT');
+      post = { body: saved.intent };
+    }
     if (!post && i.mentions.all && deps.caps().supportsMemberMentionAll) {
       const snap = await recentSnapshot(i.groupId);
       const selfMember = snap.members.find(m => m.id === deps.self());
@@ -137,6 +163,7 @@ export function createGroupThreadWrites(deps: GroupThreadWritePorts, admission?:
       throw new Error(prepared && !prepared.ok && prepared.errorCode !== 'INVALID_PARAMS' ? prepared.errorCode : 'INVALID_ATTACHMENT');
     }
     let posted: { id: string };
+    let posting = false;
     try {
       if (!post) {
         assertCurrent?.();
@@ -149,7 +176,8 @@ export function createGroupThreadWrites(deps: GroupThreadWritePorts, admission?:
           ...namedBroadcastMentions(i.mentions, recipients),
           ...(deps.caps().supportsMentionAudiences && botGroupMentionAudience(i.mentions) ? { mentionAudience: botGroupMentionAudience(i.mentions) } : {}) },
           prepared: prepared?.ok ? prepared : undefined };
-        postedThreads.set(key, post);
+        journal?.save(key, signature, post.body, i.groupId);
+        postedThreads.set(cacheKey, post);
         if (postedThreads.size > 128) {
           const oldest = postedThreads.keys().next().value!;
           commitThreadPost(postedThreads.get(oldest)!);
@@ -157,21 +185,26 @@ export function createGroupThreadWrites(deps: GroupThreadWritePorts, admission?:
         }
       }
       assertCurrent?.();
+      posting = true;
       posted = await api<{ id: string }>(`/conversations/${i.groupId}/messages`, 'POST', post.body);
     } catch (error) {
-      if (!post || (error instanceof ChatResponseError && error.status >= 400 && error.status < 500 && error.status !== 408)) {
+      if (!posting || (error instanceof ChatResponseError && error.status >= 400 && error.status < 500 && error.status !== 408)) {
         const rejected = post ? post.prepared : prepared?.ok ? prepared : undefined;
         if (rejected) {
           assertCurrent?.();
           await rejected.discard();
         }
         if (post) post.prepared = undefined;
-        postedThreads.delete(key);
+        postedThreads.delete(cacheKey);
+        if (posting && journal) {
+          try { journal.discard(key, signature); } catch {}
+        }
       }
       throw error;
     }
     if (canFinalize?.() !== false) {
       commitThreadPost(post);
+      journal?.confirm(key, signature, posted.id);
       changed(i.groupId);
     }
     return { messageId: posted.id };

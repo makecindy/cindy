@@ -1,13 +1,15 @@
+import { z } from 'zod';
+import { forgetThreadRecovery, readThreadRecovery, writeThreadRecovery } from '@/lib/threadReplyRecovery';
 import { useCallback, useSyncExternalStore } from 'react';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import {
   captureDraftDiscardToken, getDraft, isDraftDiscardTokenCurrent, setBotGroupThreadAttachmentUrls,
-  subscribeDraftContent, type ComposerDraftDiscardToken,
+  saveDraft, subscribeDraftContent, type ComposerDraftDiscardToken,
 } from '@/lib/composerDraftStore';
 import type { AttachedFile } from '@/lib/fileTypes';
-import type { BotGroupMemberView, BotGroupMention } from '../../../shared/botGroupChat';
+import { formatBotGroupSelectionQuotes, type BotGroupMemberView, type BotGroupMention, type BotGroupQuoteView } from '../../../shared/botGroupChat';
 import type { BotGroupTrackedMention } from './botGroupMentions';
-import { botGroupAttachmentSignature } from './botGroupAttachments';
+import { botGroupAttachmentSignature, botGroupDraftDoc, toBotGroupAttachmentInputs } from './botGroupAttachments';
 
 export interface BotGroupThreadReplyAttempt {
   text: string;
@@ -22,6 +24,44 @@ export interface BotGroupThreadReplyAttempt {
   tracked: readonly BotGroupTrackedMention[];
   sending: boolean;
   errorKey?: string;
+}
+
+const recovery = z.object({
+  clientId: z.string().uuid(), draft: z.string().max(8000), alsoSend: z.boolean(),
+  mentions: z.object({ all: z.boolean(), allBots: z.boolean().optional(), botIds: z.array(z.string()).max(100) }),
+  tracked: z.array(z.object({ botId: z.string(), label: z.string(), start: z.number().int().nonnegative(), replyAuthor: z.literal(true).optional() })),
+  quote: z.object({ messageId: z.string(), authorName: z.string(), authorKind: z.enum(['user', 'bot']), excerpt: z.string(),
+    attachmentCount: z.number(), attachmentName: z.string().nullable(), sequence: z.number().nullable(), originalDeleted: z.boolean().optional() }).nullable(),
+  quotes: z.array(z.object({ authorName: z.string(), text: z.string() })),
+  files: z.array(z.object({ id: z.string(), name: z.string(), path: z.string(), ext: z.string(), size: z.number(),
+    category: z.enum(['image', 'pdf', 'text', 'office', 'file']), mimeType: z.string(), url: z.string().optional(),
+    originalName: z.string().optional(), annotated: z.boolean().optional() })),
+});
+
+export function rememberThreadReply(scope: string, clientId: string, quote: BotGroupQuoteView | null, alsoSend: boolean) {
+  const attempt = getBotGroupThreadReplyAttempt(scope);
+  if (!attempt || attempt.clientId !== clientId) return;
+  const { draft, mentions, tracked, prepared } = attempt;
+  const quotes = getDraft(scope)?.botGroupSelectionQuotes ?? [];
+  writeThreadRecovery(scope, { clientId, draft, mentions, tracked, quote, alsoSend, quotes,
+    files: toBotGroupAttachmentInputs(prepared ?? []) });
+}
+
+export function recoverThreadReply(scope: string, roster: readonly BotGroupMemberView[]) {
+  if (getBotGroupThreadReplyAttempt(scope) || getDraft(scope)) return;
+  const raw = readThreadRecovery(scope);
+  if (!raw) return;
+  const parsed = recovery.safeParse(raw);
+  if (!parsed.success) return;
+  const { clientId, draft, mentions, tracked, files, quote, quotes, alsoSend } = parsed.data;
+  saveDraft(scope, { text: draft ? botGroupDraftDoc(draft) : null, attachments: files, botGroupQuote: quote ?? undefined,
+    botGroupSelectionQuotes: quotes, botGroupMentions: tracked });
+  setBotGroupThreadReplyAttempt(scope, {
+    clientId, draft, mentions, tracked, roster, files, prepared: files, quoteMessageId: quote?.messageId,
+    text: formatBotGroupSelectionQuotes(quotes, draft.trim()), attachmentSignature: botGroupAttachmentSignature(files),
+    sending: false, errorKey: 'newChat.remoteOutbox.deliveryUnconfirmed',
+  });
+  return { files, alsoSend };
 }
 
 interface HeldAttempt {
@@ -76,6 +116,7 @@ export function setBotGroupThreadReplyAttempt(scope: string, value: BotGroupThre
       }),
     });
   } else {
+    if (existing) forgetThreadRecovery(scope, existing.value.clientId);
     existing?.unsubscribe();
     attempts.delete(token.ownerScopedKey);
   }

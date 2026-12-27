@@ -4,6 +4,9 @@ description: "选择文件夹、使用隔离副本，并在同一任务中继续
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/features/bots/ChatThreadPanel.tsx"
+  - "apps/desktop/src/renderer/features/bots/botGroupThreadReplies.ts"
+  - "apps/desktop/src/main/maker-ipc/groupThreadWritesCore.ts"
   - "apps/desktop/src/renderer/features/bots/BotDmThreadHost.tsx"
   - "apps/desktop/src/renderer/features/bots/BotHomeComputerSetting.tsx"
   - "apps/desktop/src/renderer/features/bots/CloudCompanionOfflineView.tsx"
@@ -85,8 +88,8 @@ sources:
   - "packages/maker-core/src/agents/claude-code/translator.ts"
   - "apps/mobile/src/session/ComposerPalettePanel.tsx"
   - "apps/mobile/src/session/useAtResourcePalette.ts"
-verified: 2026-12-26
-verifiedRevision: 1a2cafbabfe7baf03ef8898ccb6fdb80364d77a5
+verified: 2026-12-27
+verifiedRevision: 0e8a74102e44be2eb7c763c53ddfe4ed058b5d92
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
@@ -253,6 +256,12 @@ verifiedRevision: 1a2cafbabfe7baf03ef8898ccb6fdb80364d77a5
 在新任务或已有任务中，点一下消息输入框。macOS 默认使用 **Option+空格**，Windows、Linux X11 和接有外接键盘的手机或平板使用 **Ctrl+Shift+空格**。按住快捷键说话，满 450 毫秒后，松开组合中的任意一个键就会结束录音。想免提录音时，轻点一次开始，再轻点一次结束。转写会填入输入框，你可以先修改，再发送。
 
 桌面端可以在**设置 → 语音输入**中更换快捷键。使用 Wayland 时，请先在那里设置快捷键，再将光标放入 Cindy 输入框中使用。
+
+## 重启后继续发送群聊话题回复
+
+如果发送时桌面端意外关闭，用同一账号重新打开原话题。话题仍可回复且输入框没有新草稿时，Cindy 会恢复上次未确认的回复，等你决定是否发送。
+
+先查看话题里是否已有这条回复。如果还没有，直接发送恢复的内容，Cindy 会沿用上次的发送记录。修改正文再发送会创建一条新消息。
 
 ## 从一条消息开始话题
 

@@ -1,3 +1,4 @@
+import { discardThreadRecoveries } from './threadReplyRecovery';
 import type { AttachedFile } from '@/lib/fileTypes';
 import type { BrowserCommentDraftItem } from '@/lib/browserComments';
 import type { ChatQuote } from '@/lib/chatQuotes';
@@ -1087,6 +1088,7 @@ export function discardDraft(
 }
 
 export function discardDraftTree(sessionId: string): void {
+  discardThreadRecoveries(sessionId);
   const root = draftKey(sessionId);
   const keys = new Set([root, ...drafts.keys(), ...draftDiscardGenerations.keys(), ...listeners.keys()]);
   for (const key of keys) {

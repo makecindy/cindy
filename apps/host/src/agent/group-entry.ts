@@ -1203,6 +1203,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       () => { assertController(); return active.current(); }, endpoint,
       (url, init) => hostOutbound.outboundFetch(url, init, assertController));
     const thread = createGroupThreadWrites({
+      journal: { endpoint, current: () => { assertController(); return active.current() && canPublish(); } },
       self: () => person.self, groupRoom: resolve, resolveGroup: resolve,
       recentSnapshot: roomSnapshot, replySnapshot: roomSnapshot,
       cachedSnapshot: id => recent?.room.id === id ? recent : undefined, history: () => undefined,

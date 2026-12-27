@@ -150,6 +150,15 @@ export function chatSendJournal<T>(
       };
     },
     save(key: string, signature: string, intent: T, roomId?: string) { write(key, { version: 1, signature, intent, roomId }); },
+    discard(key: string, signature: string) {
+      check();
+      const filename = file(key);
+      const value = JSON.parse(readWithoutRepair(key) ?? 'null');
+      if (value?.version !== 1 || value.signature !== signature || !value.intent) return;
+      fs.rmSync(`${filename}.bak`, { force: true });
+      fs.rmSync(filename, { force: true });
+      pending?.update(filename);
+    },
     forgetRoom(roomId: string) {
       check();
       if (!roomId) return;
