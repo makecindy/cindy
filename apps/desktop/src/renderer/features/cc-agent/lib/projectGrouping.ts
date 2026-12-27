@@ -40,6 +40,7 @@ export interface ProjectNode {
   displayName: string;
   segments: number;
   sessions: Session[];
+  pinnedOnlySessions?: readonly Session[];
   searchableExtraSessionIds?: readonly string[];
   latestActivityAt: string;
   isPersistentLocal?: boolean;
@@ -220,6 +221,9 @@ export function filterSidebarProjectNodes(
         (vendorPredicate && !persistentProjectMatchesVendor(project, vendorPredicate)))
     ) {
       return [];
+    }
+    if (unpinnedSessions.length === 0 && matchingSessions.length > 0) {
+      return [{ ...project, sessions: unpinnedSessions, pinnedOnlySessions: matchingSessions }];
     }
     return [withProjectSessions(project, unpinnedSessions)];
   });

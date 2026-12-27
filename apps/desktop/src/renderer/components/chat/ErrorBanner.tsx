@@ -33,8 +33,11 @@ import { providerDisplayNameById } from '@/lib/providerDisplayName';
 import {
   isCodexResumeNotReadyProjectionError,
   isWorkdirMissingProjectionError,
+  readRemoteModelWindowRefusal,
+  remoteModelWindowPair,
 } from '@cindy/maker-shared/agent-input-projection';
 import {
+  codexCompactProxyLimit,
   isRequestBodyTooLargeAfterRecovery,
   isRequestBodyTooLargeErrorMessage,
 } from '@cindy/maker-shared/context-overflow-error';
@@ -145,6 +148,7 @@ interface ErrorBannerProps {
   remoteHostId?: string;
   deviceLinkDeviceId?: string | null;
   modelId?: string;
+  pendingModelId?: string;
   providerId?: string | null;
   onSwitchToClaudeSubscription?: () => Promise<void>;
   onViewBalance?: () => void;
@@ -231,6 +235,7 @@ export function ErrorBanner({
   agentDeviceId,
   deviceLinkDeviceId,
   modelId,
+  pendingModelId,
   providerId,
   onSwitchToClaudeSubscription,
   onViewBalance,
@@ -326,6 +331,8 @@ export function ErrorBanner({
   });
   const isOversizedHistoryError =
     agentKind === 'codex' && errorReason === 'codex_history_oversized';
+  const compactLimit = agentKind === 'codex' && !errorReason && isLocalAuthSession && sessionSource === 'desktop'
+    ? codexCompactProxyLimit(error) : undefined;
   const isLocalCompanionPi =
     sessionSource === 'bot' && agentKind === 'pi' && !isAnyRemoteSession && !agentDeviceId;
   const isCompanionRequestTooLarge =
@@ -465,6 +472,7 @@ export function ErrorBanner({
   const attachmentSourceUnavailable = parseAttachmentSourceUnavailable(ipcRefusal);
   const isAttachmentSourceUnavailable = attachmentSourceUnavailable !== null;
   const unavailableAttachmentName = attachmentSourceUnavailable?.name;
+  const remoteWindow = readRemoteModelWindowRefusal(ipcRefusal?.code === 'PRECONDITION_FAILED' ? ipcRefusal.message : error);
   const windowRefused = ipcRefusal?.code === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN';
   const usageUnknown = ipcRefusal?.code === 'MODEL_CONTEXT_USAGE_UNKNOWN';
   const companionModelRequired = ipcRefusal?.code === 'PRECONDITION_FAILED'
@@ -476,7 +484,7 @@ export function ErrorBanner({
   const piModelUnavailable = agentKind === 'pi' && inputNotDispatched && !isRecoverable
     && isPiModelUnavailableStartupError(error);
   const reselectRequired = windowRefused || companionModelRequired || byokBindingRemoved || modelChangeRequired;
-  const reselectModel = reselectRequired || usageUnknown || acpModelNotOffered || piModelUnavailable ? onReselectFailedModel : undefined;
+  const reselectModel = reselectRequired || remoteWindow || usageUnknown || acpModelNotOffered || piModelUnavailable ? onReselectFailedModel : undefined;
   const preconditionMessage = ipcRefusal?.code === 'PRECONDITION_FAILED' ? ipcRefusal.message : undefined;
   const isRemoteResumeRejected = isRemoteAgentResumeRejectedError(error);
   const isAttachmentAccessDenied = remoteErrorCode === 'DEVICE_LINK_MEDIA_ACCESS_DENIED';
@@ -561,8 +569,8 @@ export function ErrorBanner({
   const isSessionOwnerRefused = isClaudeSessionOwnerRefusedError(error, errorReason);
   const hideRetry = hideRetryBase || safetyRefusalNeedsModelSwitch || errorReason === REQUEST_BUDGET_EXCEEDED_REASON
     || (isSessionOwnerRefused && Boolean(providerGroupSwitch ?? modelGroupSwitch));
-  const safeRetryText = !continueWithText && !hideRetry && retryText ? retryText : null;
-  const switchRetryText = !continueWithText && !hideRetryBase && retryText ? retryText : null;
+  const safeRetryText = !compactLimit && !continueWithText && !hideRetry && retryText ? retryText : null;
+  const switchRetryText = !compactLimit && !continueWithText && !hideRetryBase && retryText ? retryText : null;
   const canRetryQueueHead = queuedSendRecovery && Boolean(safeRetryText) && !isRecoverable;
   let showQueuedSendRecovery = canRetryQueueHead && remoteErrorCode === 'REMOTE_AGENT_UNAVAILABLE'
     && Boolean(agentDeviceId && !isProviderShareAgentDeviceId(agentDeviceId));
@@ -607,7 +615,7 @@ export function ErrorBanner({
   };
   const continueLabel = continueWithText ? t('chat.errorBanner.continueWithText')
     : isReconnectStalled ? t('chat.errorBanner.silentStopContinueTitle')
-    : continueSavedReply ? t('chat.interruptedBanner.continueAction') : undefined;
+    : compactLimit || continueSavedReply ? t('chat.interruptedBanner.continueAction') : undefined;
   const handleRetry = (capturedRecoveryClientId?: string | null) =>
     executeRetry(safeRetryText, retryAction, capturedRecoveryClientId);
   const recoverySwitch = providerGroupSwitch ?? modelGroupSwitch;
@@ -707,6 +715,9 @@ export function ErrorBanner({
     showQueuedSendRecovery = canRetryQueueHead;
   } else if (companionModelRequired) {
     displayError = t('chat.errorBanner.companionModelRequired');
+  } else if (remoteWindow) {
+    displayError = remoteModelWindowPair(remoteWindow, modelId, pendingModelId) + t(`chat.errorBanner.${remoteWindow.reason}`);
+    hasSpecialGuidance = false;
   } else if (windowRefused || usageUnknown) {
     displayError = modelSwitchErrorText(new Error(error), t);
     if (usageUnknown && sessionSource === 'bot' && !isAnyRemoteSession && !agentDeviceId) {
@@ -715,6 +726,9 @@ export function ErrorBanner({
     hasSpecialGuidance = false;
   } else if (piCloudContextRecovery) {
     displayError = piCloudContextRecovery;
+  } else if (compactLimit) {
+    displayError = t('chat.errorBanner.codexCompactProxyLimit', { ...compactLimit, interpolation: { escapeValue: false } });
+    hasSpecialGuidance = false;
   } else if (isCompanionRequestStillTooLarge) {
     displayError = t('chat.errorBanner.requestStillTooLarge');
     hasSpecialGuidance = false;
@@ -1397,7 +1411,7 @@ export function ErrorBanner({
               disabled={forkStripEncryptedRunning || switchingRecoverySource}
               loading={retrying}
               onClick={() => void handleRetry()}
-              title={continueWithText ? continueLabel : t((isReconnectStalled || continueSavedReply) ? 'chat.errorBanner.silentStopContinueTitle' : 'chat.errorBanner.retryTitle')}
+              title={continueWithText || compactLimit ? continueLabel : t((isReconnectStalled || continueSavedReply) ? 'chat.errorBanner.silentStopContinueTitle' : 'chat.errorBanner.retryTitle')}
             >
               {continueLabel ? <Play size={12} /> : <RotateCcw size={12} />}
               {continueLabel ?? t('chat.errorBanner.retry')}

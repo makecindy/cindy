@@ -279,7 +279,7 @@ describe('native history transfer', () => {
 
 it('accepts the trailing release that older controllers send after a successful restore', async () => {
   const h = setup();
-  const host = createRemoteAgentHost({
+  const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
     nativeHistory: h.target, isAgentAvailable: () => true, startHosted: vi.fn(),
     isControllerAuthorized: () => true, controllerTrust: () => 'owner',
     captureOwner: () => 'owner', isOwnerCurrent: () => true, runsRoot: root,
@@ -297,7 +297,7 @@ it('accepts the trailing release that older controllers send after a successful 
 
 it('only advertises and accepts native transfer for same-account callers', async () => {
   const nativeHistory = vi.fn(async (..._args: unknown[]) => ({ ok: true }));
-  const host = createRemoteAgentHost({
+  const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
     nativeHistory, isAgentAvailable: () => true, startHosted: vi.fn(),
     isControllerAuthorized: () => true, controllerTrust: controller => controller === 'guest' ? 'guest' : 'owner',
     captureOwner: () => 'owner', isOwnerCurrent: () => true, runsRoot: root,

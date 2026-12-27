@@ -371,7 +371,7 @@ describe('standby client production entry points (all identities/providers are l
     fs.writeFileSync(history, 'fake native history');
     fs.writeFileSync(index, JSON.stringify({ [digest]: { controller: peer, hostSessionIds: [], nativeIds: ['fake-native'] } }));
     const purge = vi.fn(async () => {});
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       startHosted: async () => { throw new Error('no engine in cleanup regression'); },
       isAgentAvailable: () => true, isControllerAuthorized: () => false,
       captureOwner: () => f.scope, isOwnerCurrent: owner => owner === f.scope,

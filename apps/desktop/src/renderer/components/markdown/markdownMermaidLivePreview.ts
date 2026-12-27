@@ -53,6 +53,12 @@ export const mermaidLocaleFacet = Facet.define<string, string>({
   combine: (values) => values[0] ?? 'default',
 });
 
+type ActiveViewGetter = () => EditorView | null;
+
+export const mermaidActiveViewFacet = Facet.define<ActiveViewGetter, ActiveViewGetter | null>({
+  combine: (values) => values[0] ?? null,
+});
+
 const FENCE_OPEN_MERMAID_BACKTICK_RE = /^ {0,3}`{3,}\s*mermaid(?:[ \t][^`]*)?$/;
 const FENCE_OPEN_MERMAID_TILDE_RE = /^ {0,3}~{3,}\s*mermaid(?:[ \t].*)?$/;
 const FENCE_OPEN_OTHER_BACKTICK_RE = /^ {0,3}`{3,}[^`]*$/;
@@ -345,17 +351,23 @@ class MermaidWidget extends WidgetType {
     editBtn.addEventListener('click', (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
+      const relocateBlock = captureBlockRelocator(view, root, this.source);
       const detail: MermaidEditOpenDetail = {
         source: this.source,
         applyEdit: (newSource: string): MermaidEditApplyResult => {
-          const target = resolveBlockAtLivePos(view, root, this.source);
-          if (target == null) {
+          const getActiveView = view.state.facet(mermaidActiveViewFacet);
+          const activeView = getActiveView ? getActiveView() : view;
+          const target =
+            activeView === view
+              ? resolveBlockAtLivePos(view, root, this.source)
+              : activeView && relocateBlock(activeView);
+          if (activeView == null || target == null) {
             log.warn('applyEdit: live pos not inside any matching block, skipping');
             return 'target-missing';
           }
           const stripped = newSource.replace(/\r?\n+$/, '');
           const insert = stripped.length > 0 ? stripped + '\n' : '';
-          view.dispatch({
+          activeView.dispatch({
             changes: { from: target.bodyFrom, to: target.bodyEnd, insert },
           });
           return 'applied';
@@ -441,6 +453,19 @@ export function resolveBlockAtLivePos(
     }
   }
   return null;
+}
+
+function captureBlockRelocator(
+  view: EditorView,
+  root: HTMLElement,
+  source: string,
+): (nextView: EditorView) => MermaidBlock | null {
+  const openedDoc = view.state.doc;
+  const opened = resolveBlockAtLivePos(view, root, source);
+  return (nextView) => {
+    if (!opened || !nextView.state.facet(EditorView.editable)) return null;
+    return openedDoc.eq(nextView.state.doc) ? opened : null;
+  };
 }
 
 export const markdownMermaidDecorationField = StateField.define<DecorationSet>({

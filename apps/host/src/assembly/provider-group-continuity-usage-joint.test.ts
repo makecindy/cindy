@@ -242,7 +242,7 @@ function setup(t: TestContext, options: { withUsage?: boolean; withContinuity?: 
   };
   let currentBundle: HostProviderGroupRemoteBundle | null = makeBundle();
   const remote = createHostProviderGroupRemote();
-  const makeSource = () => createHostProviderGroupRemoteSource({
+  const makeSource = () => createHostProviderGroupRemoteSource({ readLocalReservePercent: () => 0, 
     bundle: () => currentBundle,
     localDeviceId: () => SELF,
     isProfileHeld: isHeld,

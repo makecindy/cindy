@@ -3,6 +3,7 @@ import access from '@ohos.abilityAccessCtrl';
 import util from '@ohos.util';
 
 const PLAYBACK_LEVEL_INTERVAL_MS = 50;
+const PCM16_MONO_BYTES_PER_SAMPLE = 2;
 
 function playbackLevel(buffer, byteOffset, byteLength) {
   const samples = new Int16Array(buffer, byteOffset, byteLength / 2);
@@ -25,7 +26,8 @@ export async function callAudio(options) {
     playId = null,
     played = 0,
     lastLevelMs = 0,
-    pendingFinish = null;
+    pendingFinish = null,
+    chunkIndex = 0;
   const queue = [],
     base64 = new util.Base64Helper();
   const stream = (samplingRate) => ({
@@ -71,8 +73,19 @@ export async function callAudio(options) {
       throw Error('CALL_CANCELLED');
     }
     microphone.on('readData', (pcm) => {
-      if (!closed && !muted && options.canStart())
-        options.onChunk({ pcm16: pcm.slice(0), timestampSource: 'delivery' });
+      if (closed || muted || !options.canStart()) return;
+      const deliveredAt = Date.now();
+      options.onChunk({
+        pcm16: pcm.slice(0),
+        trace: {
+          capturedAt: deliveredAt,
+          convertedAt: deliveredAt,
+          chunkIndex: chunkIndex++,
+          sampleRate: options.sampleRate,
+          durationMs: (pcm.byteLength * 1000) / (options.sampleRate * PCM16_MONO_BYTES_PER_SAMPLE),
+        },
+        timestampSource: 'delivery',
+      });
     });
     microphone.on('audioInterrupt', (event) => {
       if (!closed && event.eventType === audio.InterruptType.INTERRUPT_TYPE_BEGIN)

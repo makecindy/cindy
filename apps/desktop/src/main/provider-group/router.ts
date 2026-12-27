@@ -72,6 +72,7 @@ export type ProviderGroupPickInput = {
   exclude?: ReadonlySet<string>;
   fresh?: boolean;
   reservePercent?: number;
+  localReservePercent?: number;
   quotaRebalance?: string;
   onPicked?(memberKey: string): void;
   reserveFor?: string;
@@ -332,6 +333,10 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
           const evidence = await recoverPoolCooling(input.providerId, r.member, input.model, options.remote, options.ownComputer, input.preview === true);
           if (evidence && input.preview) recovered.set(r.member.key, evidence);
         }));
+      const memberReserve = (member: ProviderGroupMember): number =>
+        member.kind === 'local'
+          ? Math.max(input.reservePercent ?? 0, input.localReservePercent ?? 0)
+          : (input.reservePercent ?? 0);
       const schedules = new Map<string, SubscriptionPoolScheduling>();
       if (!pluginGroup && deps.readPoolScheduling && !input.quotaRebalance) await Promise.all(resolved
         .filter(r => !r.pending && !r.providerContinuity?.stale && r.member.kind !== 'share'
@@ -342,8 +347,9 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
             ? providerGroupImageModelId(r.view, input.providerId, input.model) : input.model;
           if (!model) return;
           const options = poolReadOptions(input, r.member);
+          const effectiveReserve = memberReserve(r.member);
           const factsKey = JSON.stringify([r.member.agentDeviceId ?? '', r.member.providerId,
-            input.providerId, r.member.key, model, options.remote, options.ownComputer, input.capability, input.reservePercent]);
+            input.providerId, r.member.key, model, options.remote, options.ownComputer, input.capability, effectiveReserve || undefined]);
           const known = previewSchedules.get(factsKey);
           if (input.preview && known && deps.now() - known.at < PROVIDER_GROUP_PREVIEW_FACTS_MS) {
             schedules.set(r.member.key, known.summary);
@@ -355,7 +361,7 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
               deps.readPoolScheduling!(r.member, model, {
                 ...options,
                 ...(input.capability ? { capability: input.capability } : {}),
-                ...(input.reservePercent ? { reservePercent: input.reservePercent } : {}),
+                ...(effectiveReserve > 0 ? { reservePercent: effectiveReserve } : {}),
               }).catch(() => null),
               new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), PROVIDER_GROUP_USAGE_READ_TIMEOUT_MS); }),
             ]);
@@ -388,7 +394,8 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
             && cooledUntil(r.member.key) === null
           : usable(r);
         const minWindowLeft = schedule?.minWindowLeft ?? (schedule ? undefined : quota.minWindowLeft);
-        const belowReserve = !!input.reservePercent && minWindowLeft != null && minWindowLeft <= input.reservePercent;
+        const effectiveReserve = memberReserve(r.member);
+        const belowReserve = effectiveReserve > 0 && minWindowLeft != null && minWindowLeft <= effectiveReserve;
         const residentLoad = pluginGroup ? 0 : deps.externalResident?.(input.providerId, r.member.key) ?? 0;
         return {
           key: r.member.key,
