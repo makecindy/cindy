@@ -158,6 +158,10 @@
   "renderer": {
     "sourcePeer": "Do Cindy de {{name}}",
     "sourcePeerUnnamed": "Uma mensagem do Cindy",
+    "turnChanges": {
+      "title": "{{count}} arquivos alterados",
+      "partial": "Somente as alterações capturadas com exatidão são exibidas"
+    },
     "sourceLocalApp": "Enviado pelo aplicativo local “{{name}}”",
     "sourceLocalAppId": "ID do aplicativo: {{id}}",
     "failedSamplingAttempt": "Esta resposta não foi concluída. Seu conteúdo serve apenas como referência.",
@@ -167,6 +171,8 @@
     "jumpToBottom": "Ir para o fim",
     "openForkOrigin": "Abrir mensagem de origem da ramificação",
     "viewForkOrigin": "Ver origem da ramificação",
+    "historyGapLoading": "Carregando as mensagens intermediárias",
+    "historyGapLoad": "Carregar as mensagens intermediárias",
     "emptyMessages": "Nenhuma mensagem ainda",
     "historyNotCached": "Nenhum histórico em cache neste celular. Conecte-se ao computador para sincronizar.",
     "syncing": "Sincronizando",
@@ -379,6 +385,7 @@
     "saveImage": "Salvar imagem",
     "imageSaved": "Imagem salva",
     "saveFailed": "Não foi possível salvar a imagem. Tente novamente.",
+    "cachedOriginal": "Você está vendo uma cópia em cache que pode estar desatualizada.",
     "originalUnavailable": "Imagem original indisponível",
     "retryOriginal": "Recarregar imagem original",
     "loadingOriginal": "Carregando imagem original…",

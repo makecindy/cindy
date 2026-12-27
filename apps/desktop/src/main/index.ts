@@ -3,6 +3,7 @@ import './personalBuildMonitor.js';
 import { configureWindowsDirectoryPin } from './utils/pinnedDirectory.js';
 import { configureWindowsAtomicRename } from './windowsAtomicRename.js';
 import './personalLaunchCwd.js';
+import './loopback-tunnel/ownLoopbackPorts.js';
 import fixPath from 'fix-path';
 import { ensureMacPackageManagerPath } from './agentToolPath.js';
 import { app, dialog, protocol, utilityProcess } from 'electron';

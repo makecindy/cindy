@@ -2281,6 +2281,7 @@ it.each([
   ['light', 'MCP_APP_FILES_LOCAL_ONLY', 'mcpApps.filesOnExecutionComputer'],
   ['dark', 'MCP_APP_FILES_LOCAL_ONLY', 'mcpApps.filesOnExecutionComputer'],
   ['light', 'MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY', 'mcpApps.openOnPluginComputer'],
+  ['light', 'MCP_APP_REMOTE_DEVICE_UNSUPPORTED', 'mcpApps.remoteDeviceUnsupported'],
 ])('shows the remote placeholder in %s mode for %s', async (mode, reason, key) => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
@@ -2334,6 +2335,7 @@ it.each([
 it.each([
   ['open', 'MCP_APP_FILES_LOCAL_ONLY', 'mcpApps.filesOnExecutionComputer'],
   ['open', 'MCP_APP_INVALID_CSP_DOMAIN', 'mcpApps.invalidCspDomain'],
+  ['open', 'MCP_APP_REMOTE_DEVICE_UNSUPPORTED', 'mcpApps.remoteDeviceUnsupported'],
   ['open', 'MCP_PLUGIN_CSP_DOMAIN_NOT_DECLARED', 'mcpApps.pluginCspRejected'],
   ['sandbox', 'MCP_APP_SANDBOX_FAILED', 'mcpApps.loadFailed'],
   ['initialize', 'MCP_APP_INITIALIZATION_FAILED', 'mcpApps.loadFailed'],
@@ -3056,4 +3058,45 @@ it.each([false, true])('reopens a retained session card every time its conversat
       await card.ready(view);
     }
   } finally { await card.dispose(); }
+});
+
+it('routes a local plugin view to a remote session target only when opening its resource', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  vi.stubGlobal('matchMedia', () => ({ matches: false }));
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private callback: (entries: Array<{ isIntersecting: boolean }>) => void) {}
+    observe(element: Element) { state.intersections.set(element, this.callback); }
+    disconnect() {}
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  const invoke = vi.fn(async (_session: string, input: { op: string }) =>
+    input.op === 'open-resource' ? { viewId: 'plugin-view', transport: 'sandbox', prefersBorder: true } : {});
+  vi.stubGlobal('electronAPI', { maker: { mcpApps: invoke } });
+  state.deviceId = 'device-b';
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    const contextSource = { read: () => ({ context: { sessionId: 'task-b' } }), subscribe: () => () => {} };
+    await act(async () => root.render(<McpAppCard sessionId="task-b" clientId="plugin:view" title="Plugin"
+      source={{ instanceId: 'plugin', viewId: 'view' }} targetDeviceId="device-b" contextSource={contextSource} />));
+    await act(async () => [...state.intersections.values()][0]([{ isIntersecting: true }]));
+    expect(state.controllers).toHaveLength(1);
+    const controller = state.controllers[0];
+    expect(controller.open.mock.calls[0][0]).toMatchObject({
+      cindy: { context: { sessionId: 'task-b', deviceId: 'device-b' } },
+    });
+    await controller.invoke('task-b', { op: 'open-resource', clientId: 'plugin:view', source: { instanceId: 'plugin', viewId: 'view' } });
+    expect(invoke).toHaveBeenCalledWith('task-b', expect.objectContaining({
+      op: 'open-resource', deviceId: 'device-b', source: { instanceId: 'plugin', viewId: 'view' },
+    }));
+    await controller.invoke('task-b', { op: 'poll', viewId: 'plugin-view', after: 0 });
+    expect(invoke).toHaveBeenLastCalledWith('task-b', { op: 'poll', viewId: 'plugin-view', after: 0 });
+    await controller.invoke('task-b', { op: 'teardown', viewId: 'plugin-view', alreadyNotified: true });
+    expect(invoke).toHaveBeenLastCalledWith('task-b', { op: 'teardown', viewId: 'plugin-view', alreadyNotified: true });
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
 });

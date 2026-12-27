@@ -36,6 +36,7 @@ import { usePickerPluginEngines } from '@/hooks/usePickerPluginEngines';
 import { createLogger } from '@/lib/logger';
 import { PLUGIN_ENGINE_DEFAULT_MODEL, type PluginEngineSelection } from '@/lib/pluginEngineSelection';
 import { pluginEngineHostProviderIdFromProviderId } from '../../../shared/pluginEngines';
+import { extractIpcError } from '@/utils/ipcError';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 
@@ -391,7 +392,8 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
       return true;
     } catch (error) {
       log.warn('save failed', error);
-      toast.error(t('modelGroups.settings.saveFailed'));
+      toast.error(!target && extractIpcError(error)?.code === 'REVISION_CONFLICT'
+        ? t('modelGroups.settings.saveConflict') : t('modelGroups.settings.saveFailed'));
       return false;
     }
   }, [target, t]);
@@ -968,7 +970,7 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
                           {route.strategy === 'weighted' && (
                             <span className="flex items-center">
                               <WeightInput
-                                key={`${key}:${modelGroupWeight(candidate.weight)}`}
+                                key={JSON.stringify([route.id, key])}
                                 value={modelGroupWeight(candidate.weight)}
                                 label={t('modelGroups.settings.weightAria', { name: label })}
                                 onCommit={(weight) => patchCandidate(key, (item) => {

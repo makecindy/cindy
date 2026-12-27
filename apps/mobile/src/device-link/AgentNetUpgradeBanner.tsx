@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { Waypoints, X } from 'lucide-react-native';
@@ -33,28 +33,37 @@ export function AgentNetUpgradeBanner({
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const [opening, setOpening] = useState(false);
-  const [feedback, setFeedback] = useState<{ kind: 'opened' | 'failed'; text: string } | null>(null);
+  const [result, setResult] = useState<'opened' | 'failed' | null>(null);
+  const latestRequest = useRef(0);
+  const hasOpenAction = Boolean(canOpenSettings && onOpenSettings);
 
   useEffect(() => {
-    setFeedback(null);
+    setResult(null);
     setOpening(false);
   }, [deviceName, mode]);
 
   const handleOpen = useCallback(async () => {
     if (!onOpenSettings || opening) return;
+    const request = ++latestRequest.current;
     setOpening(true);
-    setFeedback(null);
+    setResult(null);
+    let outcome: 'opened' | 'failed';
     try {
       await onOpenSettings();
-      setFeedback({ kind: 'opened', text: t('devices.management.agentNetUpgrade.openedOnComputer', { name: deviceName }) });
+      outcome = 'opened';
     } catch {
-      setFeedback({ kind: 'failed', text: t('devices.management.agentNetUpgrade.openFailed') });
-    } finally {
-      setOpening(false);
+      outcome = 'failed';
     }
-  }, [deviceName, onOpenSettings, opening, t]);
+    if (request !== latestRequest.current) return;
+    setResult(outcome);
+    setOpening(false);
+  }, [onOpenSettings, opening]);
 
-  const hasOpenAction = Boolean(canOpenSettings && onOpenSettings);
+  const feedback = mode === 'enable' && result === 'failed'
+    ? t('devices.management.agentNetUpgrade.openFailed')
+    : result === 'opened' && hasOpenAction
+      ? t('devices.management.agentNetUpgrade.openedOnComputer', { name: deviceName })
+      : null;
   const title = mode === 'enable'
     ? t('devices.management.agentNetUpgrade.enableTitle')
     : t('devices.management.agentNetUpgrade.updateTitle');
@@ -78,7 +87,7 @@ export function AgentNetUpgradeBanner({
           <Waypoints color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />
           <View style={styles.barCopy}>
             <Text numberOfLines={2} style={styles.barText}>
-              {feedback ? feedback.text : description}
+              {feedback ?? description}
             </Text>
           </View>
         </View>
@@ -149,7 +158,7 @@ export function AgentNetUpgradeBanner({
             style={styles.feedbackText}
             testID={`${testIDPrefix}.feedback`}
           >
-            {feedback.text}
+            {feedback}
           </Text>
         ) : null}
       </View>

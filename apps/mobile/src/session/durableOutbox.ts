@@ -4,7 +4,7 @@ import { managedWorktreeBaseRepo } from '@cindy/maker-shared/worktree-paths';
 import type { AnnotationRegion } from "@cindy/maker-shared/image-annotation";
 import type { MobileOrcaEnableOptions } from '@/device-link/mobileMakerTransport';
 import type { HostModelGroupResult } from './hostModelGroups';
-import { historyViewLeaves, type HistoryViewSnapshot, type HistoryWorkSummary } from '@cindy/maker-shared/message-window';
+import { historyLoadedItems, historyViewLeaves, type HistoryViewSnapshot, type HistoryWorkSummary } from '@cindy/maker-shared/message-window';
 import type { NewSessionDraft } from "./newSession";
 import type { ComposerDocument } from './composerDocument';
 import type { MobileOutboxItem } from "./sessionOutbox";
@@ -73,6 +73,25 @@ export function isDurableHistoryAnchor(value: unknown): value is DurableHistoryA
     && Number.isFinite(Date.parse(anchor.createdAt))
     && typeof anchor.rowid === 'number'
     && Number.isFinite(anchor.rowid);
+}
+
+export function historySnapshotAgedOutAnchor(
+  snapshot: HistoryViewSnapshot<RemoteMessage>,
+  anchor?: Pick<RemoteMessage, 'createdAt' | 'rowid'>,
+): boolean {
+  if (!snapshot.ready || !anchor) return false;
+  const sentAt = Date.parse(anchor.createdAt);
+  if (!Number.isFinite(sentAt) || !Number.isFinite(anchor.rowid)) return false;
+  const leaves = historyViewLeaves(historyLoadedItems(snapshot));
+  const first = leaves.find(item => item.type === 'messages'
+    ? item.messages.length > 0
+    : Number.isFinite(item.summary.startedAtMs) && item.summary.startedAtMs > 0);
+  if (first?.type === 'work') return sentAt < first.summary.startedAtMs;
+  const oldest = first?.type === 'messages' ? first.messages[0] : undefined;
+  if (!oldest || !Number.isFinite(oldest.rowid)) return false;
+  const oldestAt = Date.parse(oldest.createdAt);
+  return Number.isFinite(oldestAt)
+    && (sentAt < oldestAt || (sentAt === oldestAt && anchor.rowid! < oldest.rowid!));
 }
 
 const MAX_TIMELINE_ANCHOR_IDS_PER_SOURCE = 16;
