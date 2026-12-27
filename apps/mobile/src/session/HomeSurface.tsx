@@ -6923,7 +6923,7 @@ function HomeSessionRowInner({
     automationGroupSessionIds: highlightSidebarSelection ? group?.sessionIds : item.automationGroup?.sessionIds,
     automationGroupExpanded: groupExpanded,
   }));
-  const active = useShownSelection(isCurrent, opens, highlightSidebarSelection);
+  const active = useShownSelection(isCurrent, opens, highlightSidebarSelection, groupExpanded ? undefined : group?.sessionIds);
   const groupChevronVisible = !!group && !selectionMode;
   const showDraftIndicator = readBooleanField(item.session, 'hasDraft')
     || readBooleanField(item.session, 'hasPausedQueue')

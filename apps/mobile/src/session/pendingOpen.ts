@@ -109,10 +109,6 @@ export function usePendingOpen() {
   }, []);
 }
 
-export function handOverPendingOpen(target: PendingOpenTarget) {
-  if (current?.held && sameTarget(current.target, target)) current.cancel();
-}
-
 export function cancelWaitingOpen() {
   if (!current?.sent) current?.cancel();
 }
@@ -126,8 +122,12 @@ export function usePendingOpenArrival(params: object, focused: boolean, beside =
   })));
   useLayoutEffect(() => {
     if (!focused) return;
-    const mine = shownPage = JSON.parse(page);
     listBeside = beside;
+    if (!beside && current?.held) current.cancel();
+  }, [beside, focused, page]);
+  useLayoutEffect(() => {
+    if (!focused) return;
+    const mine = shownPage = JSON.parse(page);
     current?.arrive();
     return () => {
       if (shownPage !== mine) return;
@@ -135,7 +135,7 @@ export function usePendingOpenArrival(params: object, focused: boolean, beside =
       listBeside = false;
       if (current?.held) current.cancel();
     };
-  }, [beside, focused, page]);
+  }, [focused, page]);
 }
 
 export function usePendingOpenPhase(target: PendingOpenTarget, becomesCurrent = false): PendingOpenPhase {
@@ -147,8 +147,11 @@ export function usePendingOpenPhase(target: PendingOpenTarget, becomesCurrent = 
   return useSyncExternalStore(subscribe, read, read);
 }
 
-export function useShownSelection(selected: boolean | undefined, target: PendingOpenTarget, alwaysYields = true): boolean | undefined {
-  const read = () => selected && (!current || sameTarget(current.target, target) || !alwaysYields && !current.fromBeside
+export function useShownSelection(selected: boolean | undefined, target: PendingOpenTarget, alwaysYields = true, members?: readonly string[]): boolean | undefined {
+  const opensHere = (open: RowOpen) => sameTarget(open.target, target) || !alwaysYields && !!members?.includes(open.target.id);
+  const read = () => selected && (!current || opensHere(current) || !alwaysYields && !current.fromBeside
     || current.held && shownPage?.sessionId === target.id);
-  return useSyncExternalStore(subscribe, read, read);
+  const shown = useSyncExternalStore(subscribe, read, read);
+  useLayoutEffect(() => { if (shown && current?.held && opensHere(current)) current.cancel(); }, [shown]);
+  return shown;
 }

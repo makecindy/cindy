@@ -613,11 +613,20 @@ describe('the light itself', () => {
     const chosen = { id: null as string | null, listeners: new Set<() => void>() };
     const choose = (id: string | null) => act(() => { chosen.id = id; for (const listener of [...chosen.listeners]) listener(); });
     const highlighted = () => Platform.OS === 'ios';
-    const TaskRow = ({ id }: { id: string }) => {
-      const { active, opens } = useRow({ session: { id, deviceLinkDeviceId: 'mac' } }, false, undefined, highlighted(), false,
-        () => useSyncExternalStore(listener => { chosen.listeners.add(listener); return () => { chosen.listeners.delete(listener); }; }, () => chosen.id) === id,
+    const useChosen = () => useSyncExternalStore(listener => { chosen.listeners.add(listener); return () => { chosen.listeners.delete(listener); }; }, () => chosen.id);
+    const TaskRow = ({ id, group }: { id: string; group?: { items: object[]; sessionIds: string[] } }) => {
+      const { active, opens } = useRow({ session: { id, deviceLinkDeviceId: 'mac' }, pendingInteractionCount: 0, automationGroup: group }, false, group, highlighted(), false,
+        () => { const now = useChosen(); return now === id || !!now && !!group?.sessionIds.includes(now); },
         useShownSelection, resolveMobileSessionRowStatus);
-      return <div data-late={id} data-active={active ? 'yes' : 'no'}><PendingOpenFill {...opens} becomesCurrent hidden={active} /></div>;
+      return <div data-late={group ? 'group' : id} data-active={active ? 'yes' : 'no'}><PendingOpenFill {...opens} becomesCurrent hidden={active} /></div>;
+    };
+    const runs = { items: [{ id: 'x', hasUnreadFailedRun: true }, { id: 'b' }].map(({ id, ...scheduleInfo }) => ({ session: { id, deviceLinkDeviceId: 'mac' }, pendingInteractionCount: 0, scheduleInfo })), sessionIds: ['x', 'b'] };
+    const folds = new Set<(next: boolean) => void>();
+    const setFolded = (next: boolean) => { for (const fold of folds) fold(next); };
+    const Runs = () => {
+      const [fold, setFold] = useState(false);
+      useLayoutEffect(() => { folds.add(setFold); return () => { folds.delete(setFold); }; }, []);
+      return fold ? <TaskRow id="x" group={runs} /> : <TaskRow id="b" />;
     };
     const on = () => [...host.querySelectorAll(`[data-beside="${topKey()}"] [data-late]`)]
       .filter(row => row.getAttribute('data-active') === 'yes' || row.querySelector('i[data-opacity="1"]'))
@@ -636,7 +645,7 @@ describe('the light itself', () => {
       h.List = function ListWithLateRows(props: any) {
         const { key } = useContext(NavigationContext as Context<any>);
         return <><PlainList {...props} /><aside data-beside={key}>
-          {['a', 'b', 'c'].map(id => <TaskRow key={id} id={id} />)}
+          <TaskRow id="a" /><Runs /><TaskRow id="c" />
           <div data-late="topic"><PendingOpenFill kind="task" id="topic" deviceId="mac" /></div>
         </aside></>;
       };
@@ -698,6 +707,46 @@ describe('the light itself', () => {
       expect(on()).toEqual(['b']);
       act(() => setMobileAuthOwner('second'));
       expect(on()).toEqual([]);
+    });
+
+    it('hands over to the group that was folded over the run it opened, not to the run the group itself would open', () => {
+      openFromA('b');
+      act(() => setFolded(true));
+      expect(on()).toEqual([]);
+      choose('b');
+      expect(on()).toEqual(['group']);
+      act(() => setFolded(false));
+      expect(on()).toEqual(['b']);
+      expect(host.querySelector(`[data-beside="${topKey()}"] i`)).toBeNull();
+    });
+
+    it.each([true, false])('does not take the open page for the tapped one when only the list folds or unfolds (away=%s)', away => {
+      h.collapsed = !away;
+      openTask('a'); choose('a');
+      stalled = [];
+      task('b'); settle();
+      const sent = stalled.length;
+      h.collapsed = away;
+      render();
+      task('c'); settle();
+      expect(stalled).toHaveLength(sent);
+      expect(on()).toContain('b');
+      expect(on()).not.toContain('c');
+      land();
+      expect(names()).toEqual(['home', 'b']);
+      advance(motionDuration.exit);
+      expect(on().includes('b')).toBe(!away);
+    });
+
+    it('drops the kept light when the list folds away before it caught up', () => {
+      openFromA('b');
+      expect(on()).toEqual(['b']);
+      h.collapsed = true;
+      render();
+      expect(host.querySelector(`[data-beside="${topKey()}"] i`)).toBeNull();
+      h.collapsed = false;
+      render();
+      expect(on()).toEqual(['a']);
     });
 
     it.each(['a folded-away list', 'an iPad'])('fades on arrival as before with %s', kind => {
