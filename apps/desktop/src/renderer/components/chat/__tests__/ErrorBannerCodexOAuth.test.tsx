@@ -1566,9 +1566,10 @@ describe('ErrorBanner OpenAI connection recovery', () => {
   });
 
   it('localizes tool-loop terminal errors and keeps guard details out of the copy', () => {
+    const raw = '上游模型 m 连续 3 次 Edit 调用因同类参数错误(missing_required_field)被拒';
     render(
       <ErrorBanner
-        error="tool_use_loop_detected: missing_required_field"
+        error={raw}
         errorReason="tool_use_loop_detected"
         toolLoop={{ kind: 'contract', count: 3 }}
         retryText="retry this turn"
@@ -1577,7 +1578,9 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     );
 
     expect(screen.getByText('logic.errors.toolUseLoopDetectedWithCount')).toBeTruthy();
-    expect(screen.queryByText('tool_use_loop_detected: missing_required_field')).toBeNull();
+    expect(screen.queryByText(raw)).toBeNull();
+    fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
+    expect(document.querySelector('pre')?.textContent).toBe(raw);
   });
 
   it('shows failed tool and invalid-args reason in expandable tool-loop details', () => {

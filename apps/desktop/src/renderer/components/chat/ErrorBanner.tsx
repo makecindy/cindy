@@ -1166,7 +1166,7 @@ export function ErrorBanner({
       }
       explain={!isAttachmentAccessDenied ? explain : undefined}
       details={!isAttachmentSourceUnavailable && !pluginManagedSignIn && canShowErrorDetails && preconditionMessage !== displayError
-        ? (errorReason === 'tool_use_loop_detected' ? toolLoopFailureDetails : preconditionMessage ?? error)
+        ? toolLoopFailureDetails ?? preconditionMessage ?? error
         : undefined}
       onDiagnose={
         onDiagnose && !pluginManagedSignIn

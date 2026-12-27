@@ -317,7 +317,7 @@ export function ErrorMessageCard({
       description={isAttachmentAccessDenied ? t('chat.errorBanner.attachmentAccessDeniedRecovery')
         : kind === 'reply-error' && !pluginManagedSignIn && renderProviderErrorExplanation(message, text, t)}
       explain={resolvedExplain}
-      details={showRawToggle ? (reason === 'tool_use_loop_detected' ? toolLoopFailureDetails : message) : undefined}
+      details={showRawToggle ? toolLoopFailureDetails ?? message : undefined}
       actions={pluginManagedSignIn ? (
         <PluginEngineSignInAction engineKey={pluginManagedSignIn.key} pluginInstanceId={pluginManagedSignIn.ghostId} />
       ) : kind === 'reply-error' && requiresDifferentModel(i18nKey) && onReselectFailedModel ? (

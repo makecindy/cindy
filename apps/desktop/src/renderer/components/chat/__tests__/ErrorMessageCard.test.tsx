@@ -166,16 +166,19 @@ describe('ErrorMessageCard', () => {
   });
 
   it('localizes tool-loop terminal errors without exposing the internal category', () => {
+    const raw = '上游模型 m 连续 3 次 Edit 调用因同类参数错误(missing_required_field)被拒';
     render(
       createElement(ErrorMessageCard, {
-        message: '内部熔断详情：missing_required_field',
+        message: raw,
         reason: 'tool_use_loop_detected',
         toolLoop: { kind: 'contract', count: 3 },
       }),
     );
 
     expect(screen.getByText('logic.errors.toolUseLoopDetectedWithCount')).toBeTruthy();
-    expect(screen.queryByText('内部熔断详情：missing_required_field')).toBeNull();
+    expect(screen.queryByText(raw)).toBeNull();
+    fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
+    expect(document.querySelector('pre')?.textContent).toBe(raw);
   });
 
   it('shows a sanitized invalid-args summary in expandable tool-loop details', () => {
