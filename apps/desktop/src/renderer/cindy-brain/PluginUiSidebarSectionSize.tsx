@@ -359,5 +359,5 @@ export function useSidebarSectionSize(key: string, available: number, limit: num
       <span className="h-0.5 w-8 rounded-full bg-sidebar-border group-hover:bg-sidebar-action-icon group-focus-visible:bg-sidebar-action-icon" />
     </div>
   );
-  return { viewRef: setViewViewport, height, handle };
+  return { viewRef: setViewViewport, height, previewing: preview !== undefined, handle };
 }

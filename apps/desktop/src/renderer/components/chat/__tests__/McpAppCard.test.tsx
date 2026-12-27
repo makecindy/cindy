@@ -969,6 +969,55 @@ it.each([false, true].flatMap(retentionV2 => [false, true].map(reportInManualMod
   }
 });
 
+it('ignores plugin height reports during an uncommitted sidebar preview and restores the previous automatic height', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('electronAPI', { mcpAppRetentionV2: false, maker: { mcpApps: vi.fn(async () => ({})) } });
+  setDataOwnerGeneration('sidebar-preview-owner', 1);
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(360);
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  vi.stubGlobal('matchMedia', () => ({ matches: false }));
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private callback: (entries: Array<{ isIntersecting: boolean }>) => void) {}
+    observe(element: Element) { state.intersections.set(element, this.callback); }
+    disconnect() {}
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  const container = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(container);
+  const viewport = createRef<HTMLDivElement>();
+  const renderSidebar = (sidebarHeight?: number, preview = false) => act(async () => {
+    root.render(<McpAppCard sessionId={null} clientId="plugin:preview" title="Sidebar"
+      chrome="panel" sizing="sidebar-section" sidebarHeight={sidebarHeight} sidebarHeightPreview={preview}
+      sidebarViewportRef={viewport} source={{ instanceId: 'plugin', viewId: 'preview' }} />);
+  });
+  try {
+    await renderSidebar();
+    await act(async () => state.intersections.get(container.querySelector('dialog')!)!([{ isIntersecting: true }]));
+    const controller = state.controllers.at(-1)!;
+    const report = (height: number) => controller.message({ method: 'ui/notifications/size-changed', params: { height } });
+    await act(async () => {
+      controller.message({ method: 'ui/notifications/initialized' });
+      controller.message({ method: 'ui/notifications/sandbox-result-delivered' });
+      report(132);
+    });
+    expect(viewport.current?.style.height).toBe('132px');
+    await renderSidebar(232, true);
+    expect(viewport.current?.style.height).toBe('232px');
+    await act(async () => report(232));
+    await renderSidebar();
+    expect(viewport.current?.style.height).toBe('132px');
+    await act(async () => root.render(null));
+    await renderSidebar();
+    expect(viewport.current?.style.height).toBe('132px');
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    setDataOwnerGeneration(null);
+    vi.useRealTimers();
+  }
+});
+
 it('keeps a saved manual sidebar height and restores the plugin’s one-time measurement on reset', async () => {
   vi.useFakeTimers();
   vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(360);

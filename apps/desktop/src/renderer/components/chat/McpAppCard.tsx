@@ -214,6 +214,7 @@ interface McpAppCardProps {
   chrome?: 'card' | 'panel';
   sizing?: 'content' | 'fill' | 'sidebar-section';
   sidebarHeight?: number;
+  sidebarHeightPreview?: boolean;
   sidebarViewportRef?: Ref<HTMLDivElement>;
   source?: McpAppResourceSource | 'session';
   pageSessionDeviceId?: string | null;
@@ -303,7 +304,7 @@ export function McpAppCard(props: McpAppCardProps) {
   return <InteractiveMcpAppCard key={ownerKey} {...props} deviceId={deviceId} targetDeviceId={explicitTargetDeviceId} retentionV2={retentionV2} />;
 }
 
-function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, deviceId, targetDeviceId, plugin, source, composerPlacement, contextSource, onUnavailable, petSurface, onPageReady, onManagePlugin, customMcp, initialHeight, chrome = 'card', sizing = 'content', sidebarHeight, sidebarViewportRef, retentionV2 }: McpAppCardProps & { deviceId?: string; targetDeviceId?: string; retentionV2: boolean }) {
+function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, deviceId, targetDeviceId, plugin, source, composerPlacement, contextSource, onUnavailable, petSurface, onPageReady, onManagePlugin, customMcp, initialHeight, chrome = 'card', sizing = 'content', sidebarHeight, sidebarHeightPreview, sidebarViewportRef, retentionV2 }: McpAppCardProps & { deviceId?: string; targetDeviceId?: string; retentionV2: boolean }) {
   const { t, i18n } = useTranslation();
   const [canFullscreen, setCanFullscreen] = useState(false);
   const appTitle = title || t('mcpApps.appName');
@@ -340,6 +341,8 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
   const [mode, setMode] = useState('inline');
   const modeRef = useRef(mode); modeRef.current = mode;
   const manualHeight = sidebarSection && mode === 'inline' ? sidebarHeight : undefined;
+  const previewHeight = manualHeight !== undefined && sidebarHeightPreview === true;
+  const previewHeightRef = useRef(previewHeight); previewHeightRef.current = previewHeight;
   const fixed = sizing === 'fill' || mode === 'fullscreen';
   const fixedViewport = fixed || manualHeight !== undefined;
   const fixedRef = useRef(fixed); fixedRef.current = fixed;
@@ -652,7 +655,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
         if (message.method === mcpAppSandboxNotice.sizeChanged) {
           if (initialized && resultDelivered) sizeDelivered = true;
           const value = message.params?.height;
-          if (!fixedRef.current && visibleRef.current && typeof value === 'number' && Number.isFinite(value) && value > 0) {
+          if (!previewHeightRef.current && !fixedRef.current && visibleRef.current && typeof value === 'number' && Number.isFinite(value) && value > 0) {
             measuredWidth = element.clientWidth;
             const nextHeight = fixedViewportRef.current ? McpAppHeightGuard.clamp(value) : heightGuard.accept(value);
             latestHeight = nextHeight;

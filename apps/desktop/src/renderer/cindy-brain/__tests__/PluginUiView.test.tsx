@@ -7,10 +7,11 @@ import { type InstalledGhost } from '../../../shared/ghost';
 const presenter = vi.hoisted(() => ({ active: true, updates: [] as Array<Record<string, unknown>>,
   card: undefined as undefined | { deviceId?: string; targetDeviceId?: string; sessionId?: string | null },
   source: undefined as undefined | { read(): Record<string, unknown>; subscribe(changed: () => void): () => void } }));
-vi.mock('@/components/chat/McpAppCard', () => ({ McpAppCard: ({ contextSource, deviceId, targetDeviceId, sessionId, sidebarHeight, sidebarViewportRef, source }: {
+vi.mock('@/components/chat/McpAppCard', () => ({ McpAppCard: ({ contextSource, deviceId, targetDeviceId, sessionId, sidebarHeight, sidebarHeightPreview, sidebarViewportRef, source }: {
   contextSource: { read(): Record<string, unknown>; subscribe(changed: () => void): () => void };
   deviceId?: string; targetDeviceId?: string; sessionId?: string | null;
   sidebarHeight?: number;
+  sidebarHeightPreview?: boolean;
   sidebarViewportRef?: Ref<HTMLDivElement>;
   source: { messageActionId?: string };
 }) => {
@@ -19,7 +20,7 @@ vi.mock('@/components/chat/McpAppCard', () => ({ McpAppCard: ({ contextSource, d
   useEffect(() => {
     if (presenter.active) return contextSource.subscribe(() => presenter.updates.push(contextSource.read()));
   }, [contextSource, presenter.active]);
-  return sidebarViewportRef ? <div ref={sidebarViewportRef} style={{ height: sidebarHeight }} data-action-id={source.messageActionId} /> : null;
+  return sidebarViewportRef ? <div ref={sidebarViewportRef} style={{ height: sidebarHeight }} data-preview={String(sidebarHeightPreview)} data-action-id={source.messageActionId} /> : null;
 } }));
 import { PluginUiView } from '../PluginUiView';
 
@@ -34,15 +35,17 @@ const ghost: InstalledGhost = { enabled: true, dir: '/fixture',
 
 it('forwards the sidebar viewport and height alongside the message action source', () => {
   const viewport = createRef<HTMLDivElement>();
-  const view = (height: number) => <PluginUiView ghost={ghost} viewId="view" sessionId="task" sizing="sidebar-section"
-    sidebarHeight={height} sidebarViewportRef={viewport} messageActionId="reply-action" />;
-  const { rerender } = render(view(280));
+  const view = (height: number, preview = false) => <PluginUiView ghost={ghost} viewId="view" sessionId="task" sizing="sidebar-section"
+    sidebarHeight={height} sidebarHeightPreview={preview} sidebarViewportRef={viewport} messageActionId="reply-action" />;
+  const { rerender } = render(view(280, true));
   const mountedViewport = viewport.current;
   expect(mountedViewport?.style.height).toBe('280px');
+  expect(mountedViewport?.dataset.preview).toBe('true');
   expect(mountedViewport?.dataset.actionId).toBe('reply-action');
   rerender(view(360));
   expect(viewport.current).toBe(mountedViewport);
   expect(viewport.current?.style.height).toBe('360px');
+  expect(viewport.current?.dataset.preview).toBe('false');
 });
 
 it('coalesces streaming content, flushes completion, and skips unchanged message values', () => {
