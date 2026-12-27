@@ -2521,10 +2521,13 @@ export function createAgentHandoffPendingRegistry(
           if (genOf(sessionId) !== gen) return null;
           if (loadOf(sessionId) !== load) continue;
           if (pending.get(sessionId) !== entry) return null;
+          const keepEmptyReplay = entry.replay?.text === '' && entry.text === omittedHistoryNotice(HANDOFF_TERMINATOR);
           const composed: Entry = {
             ...entry,
             text: decorate ? decorate(entry.text) : entry.text,
-            replay: entry.replay && decorate ? { ...entry.replay, text: decorate(entry.replay.text) } : entry.replay,
+            replay: entry.replay && decorate && !keepEmptyReplay
+              ? { ...entry.replay, text: decorate(entry.replay.text) }
+              : entry.replay,
             decorated: true,
           };
           pending.set(sessionId, composed);

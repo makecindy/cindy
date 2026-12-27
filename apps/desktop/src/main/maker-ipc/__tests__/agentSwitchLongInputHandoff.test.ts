@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import type { SessionSendOptions, UserMessage } from '@cindy/maker-core';
 import {
+  buildForkOriginHandoff,
   buildHandoff,
   buildUserReplayHandoff,
   composeForkOriginHandoff,
@@ -52,11 +53,12 @@ async function switchThenSend(input: string, options: {
   to?: Engine;
   parkedTokens?: number | null;
   resumeFails?: boolean;
-  messages?: { role: string; content: unknown; createdAt: number; rowid: number }[];
+  messages?: { role: string; content: unknown; createdAt: number; rowid: number; clientId?: string }[];
   window?: number;
   forkParentId?: string;
+  retryClientId?: string;
 } = {}) {
-  const { from = 'claude-code', to = 'codex', parkedTokens, resumeFails, messages = history, window = WINDOW, forkParentId } = options;
+  const { from = 'claude-code', to = 'codex', parkedTokens, resumeFails, messages = history, window = WINDOW, forkParentId, retryClientId } = options;
   const row = {
     id: 's1', agentKind: DB_KIND[from], model: 'source-model', providerId: PROVIDER[from],
     status: 'active', remoteHostId: null, orcaRole: null, sdkSessionId: 'native-source',
@@ -141,7 +143,10 @@ async function switchThenSend(input: string, options: {
     sessionId: row.id, targetAgentKind: to, model: 'target-model', providerId: PROVIDER[to],
   });
   const result = await createMakerSendTransaction(sendDeps as MakerSendTransactionDeps).sendToAgentAccepted(
-    row.id, input, undefined, { persistUserMessage: { clientId: 'input-1', content: input } },
+    row.id, input, undefined, {
+      persistUserMessage: { clientId: retryClientId ?? 'input-1', content: input },
+      ...(retryClientId ? { retryUserClientId: retryClientId } : {}),
+    },
   );
   expect(result).toMatchObject({ accepted: true });
   const message = send.mock.calls[0]![0];
@@ -233,6 +238,53 @@ describe('handoff when a long message follows an engine switch', () => {
     expect(roomy.wire).toContain(LATEST_REQUEST);
   });
 
+  describe('retrying a refused message in a forked task', () => {
+    const forkParentId = '00000000-0000-4000-8000-000000000000';
+    const retryClientId = 'refused';
+    const refused = (content: string) => [
+      { role: 'user', clientId: retryClientId, content, createdAt: 201, rowid: 201 },
+      { role: 'error', content: { reason: 'provider-safety-refusal', message: 'Blocked' }, createdAt: 202, rowid: 202 },
+    ];
+
+    it('sends only the message when it is the whole history and fills the window', async () => {
+      const input = '字'.repeat(100_000);
+      const { wire, boundary, markConsumed } = await switchThenSend(input, {
+        forkParentId, retryClientId, messages: refused(input),
+      });
+      expect(boundary).toMatchObject({ handoff: NOTICE, handoffTokens: 34, consumed: false });
+      expect(wire).toBe(input);
+      expect(estimateHandoffTokens(wire)).toBe(100_000);
+      expect(markConsumed).toHaveBeenCalledOnce();
+    });
+
+    it('still names the origin when earlier records accompany the retry', async () => {
+      const input = 'Refused request.';
+      const { wire } = await switchThenSend(input, {
+        forkParentId, retryClientId, messages: [...history, ...refused(input)],
+      });
+      expect(wire).toContain(forkParentId);
+      expect(wire).toContain(LATEST_REQUEST);
+      expect(wire.split(input)).toHaveLength(2);
+    });
+
+    it('still names the origin when the only message is short', async () => {
+      const input = 'Refused request.';
+      const { wire, boundary } = await switchThenSend(input, {
+        forkParentId, retryClientId, messages: refused(input),
+      });
+      expect(boundary.handoff).toContain(input);
+      expect(wire).toBe(`${buildForkOriginHandoff(forkParentId)}\n\n${input}`);
+    });
+
+    it('keeps the fixed notice when earlier records do not fit beside the retry', async () => {
+      const input = '字'.repeat(100_000);
+      const { wire } = await switchThenSend(input, {
+        forkParentId, retryClientId, messages: [...history, ...refused(input)],
+      });
+      expect(wire).toBe(`${NOTICE}\n\n${input}`);
+    });
+  });
+
   it('still hands over recent records when they fit', async () => {
     const { boundary } = await switchThenSend('a'.repeat(55_000));
     expect(boundary.handoff).toContain(LATEST_REQUEST);
@@ -283,8 +335,8 @@ describe('handoff limits', () => {
     fromLabel: 'Claude Code', toLabel: 'Codex', fromAgentKind: 'claude-code', toAgentKind: 'codex',
     reason: 'agent-switch', targetContextWindow: WINDOW, nextInputChars: 65_000,
   };
-  const edit = {
-    role: 'tool_use', createdAt: 1,
+  const subagentEdit = {
+    role: 'tool_use', createdAt: 1, agentMeta: { parentToolUseId: 'toolu_parent' },
     content: { toolUseId: 't1', toolName: 'Edit', input: { file_path: '/repo/a.ts' } },
   };
   const result = { role: 'tool_result', createdAt: 2, content: { toolUseId: 't1', content: 'done' } };
@@ -292,9 +344,16 @@ describe('handoff limits', () => {
   it.each([
     { name: 'records cut off by the query', messages: [], options: { sqlTruncated: true } },
     { name: 'a hidden tool result', messages: [result], options: { includeToolResults: false } },
-    { name: 'a file change', messages: [edit], options: {} },
   ])('reports omitted history for $name', ({ messages, options }) => {
     expect(buildHandoff(messages, { ...noRoom, ...options }).handoff).toBe(NOTICE);
+  });
+
+  it('reports omitted history when only the work summary has content', () => {
+    const roomy = buildHandoff([subagentEdit], { ...noRoom, nextInputChars: 0 });
+    expect(roomy.workLedgerCount).toBe(1);
+    expect(roomy.handoff).toContain('- /repo/a.ts');
+    expect(roomy.handoff).not.toContain('== Conversation replay ==');
+    expect(buildHandoff([subagentEdit], noRoom).handoff).toBe(NOTICE);
   });
 
   it('adds no notice for a retry of the only message', async () => {
