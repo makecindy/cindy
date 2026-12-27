@@ -1,4 +1,4 @@
-import type { AgentEvent, ManualCompactResult, Session } from '@cindy/maker-core';
+import type { AgentEvent, ManualCompactReading, ManualCompactResult, Session } from '@cindy/maker-core';
 import { isRemoteAgentDeviceSource } from '../../shared/providerShare.js';
 import { withRehydrateCloseSuppressed } from '../maker-host/rehydrateCloseSuppression.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -15,12 +15,13 @@ export interface AcpCompactionRow {
   agentDeviceId: string | null;
   sdkSessionId: string | null;
   contextTokens: number | null;
+  contextWindow?: number | null;
 }
 
 export interface AcpCompactableSession {
   agentKind: string;
   isTurnRunning(): boolean;
-  compactSession(instructions?: string, beforeDispatch?: () => Promise<void>): Promise<ManualCompactResult>;
+  compactSession(instructions?: string, beforeDispatch?: () => Promise<void>, reading?: ManualCompactReading): Promise<ManualCompactResult>;
   onEvent?(listener: (event: AgentEvent) => void): () => void;
 }
 
@@ -44,9 +45,8 @@ const ACP_COMPACTION_EVENT_WAIT_MS = 5_000;
 function watchCompactionCompletion(
   session: AcpCompactableSession,
   onTimeout: () => void,
-): { done: Promise<void>; dispose(): void } {
+): { wait(): Promise<void>; dispose(): void } {
   let boundarySeen = false;
-  let doneSeen = false;
   let settled = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let resolveDone!: () => void;
@@ -58,20 +58,21 @@ function watchCompactionCompletion(
     if (timedOut) onTimeout();
     resolveDone();
   };
-  timer = setTimeout(() => finish(true), ACP_COMPACTION_EVENT_WAIT_MS);
   const unsubscribe = session.onEvent!((event) => {
     if (settled) return;
     if (event.type === 'compact_boundary'
       && (event.data as { trigger?: unknown } | null)?.trigger === 'manual') {
       boundarySeen = true;
-    } else if (event.type === 'status') {
+    } else if (boundarySeen && event.type === 'status') {
       const data = event.data as { isRunning?: unknown; status?: unknown } | null;
-      if (data?.isRunning === false && data?.status === 'Done') doneSeen = true;
+      if (data?.isRunning === false && data?.status === 'Done') finish(false);
     }
-    if (boundarySeen && doneSeen) finish(false);
   });
   return {
-    done,
+    wait() {
+      if (!settled) timer = setTimeout(() => finish(true), ACP_COMPACTION_EVENT_WAIT_MS);
+      return done;
+    },
     dispose() {
       unsubscribe();
       if (!settled) {
@@ -80,6 +81,18 @@ function watchCompactionCompletion(
         resolveDone();
       }
     },
+  };
+}
+
+function savedCompactionReading(row: AcpCompactionRow): ManualCompactReading | undefined {
+  const contextTokens = typeof row.contextTokens === 'number' && Number.isFinite(row.contextTokens) && row.contextTokens > 0
+    ? Math.floor(row.contextTokens) : undefined;
+  const contextWindow = typeof row.contextWindow === 'number' && Number.isFinite(row.contextWindow) && row.contextWindow > 0
+    ? Math.floor(row.contextWindow) : undefined;
+  if (contextTokens === undefined && contextWindow === undefined) return undefined;
+  return {
+    ...(contextTokens !== undefined ? { contextTokens } : {}),
+    ...(contextWindow !== undefined ? { contextWindow } : {}),
   };
 }
 
@@ -135,9 +148,12 @@ export async function compactAcpSessionNatively(
       });
     }
     let result: ManualCompactResult;
+    const reading = !live && deps.restorePolicy !== 'host' ? savedCompactionReading(row) : undefined;
+    const beforeDispatch = remote ? hooks.beforeRemoteDelivery ?? hooks.beforeDelivery : hooks.beforeDelivery;
     try {
-      result = await session.compactSession(instructions,
-        remote ? hooks.beforeRemoteDelivery ?? hooks.beforeDelivery : hooks.beforeDelivery);
+      result = reading
+        ? await session.compactSession(instructions, beforeDispatch, reading)
+        : await session.compactSession(instructions, beforeDispatch);
     } catch (error) {
       if (isManualCompactUnsupported(error)) {
         if (remote) throwIpcError('UNSUPPORTED_CAPABILITY', 'This plugin engine does not offer native compaction');
@@ -148,7 +164,7 @@ export async function compactAcpSessionNatively(
       }
       throw error;
     }
-    if (completionWatch && !result.noop) await completionWatch.done;
+    if (completionWatch && !result.noop) await completionWatch.wait();
     deps.log.info('plugin engine compacted in its own session', { sessionId, ...result });
     const savedBefore = row.contextTokens && row.contextTokens > 0 ? row.contextTokens : undefined;
     return { result: !result.noop && result.tokensBefore === undefined && savedBefore !== undefined
