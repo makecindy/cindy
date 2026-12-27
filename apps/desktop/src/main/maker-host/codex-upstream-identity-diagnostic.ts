@@ -16,7 +16,6 @@ export type CodexUpstreamIdentityDiagnostic = {
 
 const MAX_PARSED_BODY_BYTES = 256 * 1024;
 const MODEL_HEAD_BYTES = 2048;
-const MODEL_HEAD_RE = /"model"\s*:\s*"([^"\\\r\n]{1,200})"/;
 const LOG_THROTTLE_MS = 30_000;
 const MAX_LOG_THROTTLE_KEYS = 64;
 
@@ -43,6 +42,51 @@ export function __resetCodexUpstreamIdentityLogThrottleForTests(): void {
   lastLoggedAt.clear();
 }
 
+function topLevelModelInHead(head: string): string | undefined {
+  let depth = 0;
+  let i = 0;
+  while (i < head.length) {
+    const ch = head[i];
+    if (ch === '"') {
+      let j = i + 1;
+      while (j < head.length && head[j] !== '"') {
+        j += head[j] === '\\' ? 2 : 1;
+      }
+      if (j >= head.length) return undefined;
+      if (depth === 1) {
+        let k = j + 1;
+        while (k < head.length && /\s/.test(head[k])) k++;
+        if (head[k] === ':') {
+          if (head.slice(i + 1, j) !== 'model') {
+            i = j + 1;
+            continue;
+          }
+          k++;
+          while (k < head.length && /\s/.test(head[k])) k++;
+          if (head[k] !== '"') return undefined;
+          let end = k + 1;
+          while (end < head.length && head[end] !== '"') {
+            end += head[end] === '\\' ? 2 : 1;
+          }
+          if (end >= head.length) return undefined;
+          try {
+            const value: unknown = JSON.parse(head.slice(k, end + 1));
+            return typeof value === 'string' && value ? value : undefined;
+          } catch {
+            return undefined;
+          }
+        }
+      }
+      i = j + 1;
+      continue;
+    }
+    if (ch === '{' || ch === '[') depth++;
+    else if (ch === '}' || ch === ']') depth--;
+    i++;
+  }
+  return undefined;
+}
+
 export function upstreamRequestModel(body: Buffer): string | undefined {
   if (body.length === 0) return undefined;
   if (body.length <= MAX_PARSED_BODY_BYTES) {
@@ -56,7 +100,7 @@ export function upstreamRequestModel(body: Buffer): string | undefined {
     }
   }
   const head = body.subarray(0, MODEL_HEAD_BYTES).toString('utf8');
-  return MODEL_HEAD_RE.exec(head)?.[1];
+  return topLevelModelInHead(head);
 }
 
 export function upstreamOriginatorCategory(

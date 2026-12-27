@@ -49,6 +49,22 @@ describe('upstreamRequestModel', () => {
     const body = Buffer.from(JSON.stringify({ input: 'x'.repeat(4096), model: 'gpt-6.3-astra' }));
     expect(upstreamRequestModel(body)).toBe('gpt-6.3-astra');
   });
+
+  it('extracts only a top-level model within the bounded head of an oversized body', () => {
+    const huge = 'x'.repeat(300 * 1024);
+    expect(upstreamRequestModel(Buffer.from(JSON.stringify({ model: 'gpt-6.3-astra', input: huge })))).toBe('gpt-6.3-astra');
+    expect(upstreamRequestModel(Buffer.from(JSON.stringify({
+      tools: [{ schema: { model: 'PRIVATE-TOOL-EXAMPLE' } }],
+      model: 'gpt-6.3-astra',
+      input: huge,
+    })))).toBe('gpt-6.3-astra');
+    expect(upstreamRequestModel(Buffer.from(JSON.stringify({
+      tools: [{ schema: { model: 'PRIVATE-TOOL-EXAMPLE' } }],
+      input: huge,
+      model: 'gpt-6.3-astra',
+    })))).toBeUndefined();
+    expect(upstreamRequestModel(Buffer.from(`{"tools":[{"schema":{"model":"PRIVATE-TOOL-EXAMPLE"}}],"input":"${huge}"}`))).toBeUndefined();
+  });
 });
 
 describe('buildCodexUpstreamIdentityDiagnostic', () => {
