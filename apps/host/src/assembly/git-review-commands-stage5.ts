@@ -311,6 +311,7 @@ export function assembleGitReviewWrites(
       },
       readStatus,
       readDiffs,
+      verifyDiscardTracking: true,
     },
     capture,
   );

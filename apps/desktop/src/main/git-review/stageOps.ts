@@ -72,7 +72,7 @@ function findFileForTarget(
   ) ?? null;
 }
 
-function assertFreshFileTarget(
+export function assertFreshFileTarget(
   status: ReviewStatus,
   source: 'staged' | 'unstaged',
   target: ReviewFileTarget,

@@ -57,6 +57,10 @@ const gitPath = { ...text, maxLength: 4096 };
 const files = object({ sessionId: id, targets: list(object({
   path: gitPath, oldPath: { ...gitPath, nullable: true }, source: { ...text, enum: ['staged', 'unstaged'] },
 })) });
+const guardedTarget = object({
+  path: gitPath, oldPath: { ...gitPath, nullable: true }, source: { ...text, enum: ['unstaged'] },
+  expectedUntracked: flag,
+});
 const discarded = object({
   data: GIT_REVIEW_IPC.find(entry => entry.channel === 'git-review:get')!.result,
   operation: object({ action: { ...text, enum: ['discard'] }, succeeded: list(text),
@@ -172,7 +176,11 @@ const workerCreateResult = object({
 
 export const WAVE4_WORKER_LIFECYCLE_IPC: readonly HostIpcEntry[] = [
   { ...native, channel: 'git-review:discard-all', params: [files], result: discarded },
+  { ...native, channel: 'git-review:discard-all:v2', params: [object({ sessionId: id,
+    targets: list(guardedTarget) })], result: discarded },
   { ...native, channel: 'git-review:discard-file', params: [files], result: discarded },
+  { ...native, channel: 'git-review:discard-file:v2', params: [object({ sessionId: id,
+    targets: { ...list(guardedTarget), maxItems: 1 } })], result: discarded },
   { ...native, channel: 'git-review:discard-hunk', params: [object({
     sessionId: id, diff: json, hunkIndex: integer, ignoreWhitespace: optional(flag),
   })], result: discarded },

@@ -1755,6 +1755,51 @@ describe('host IPC proxy git-review discard stale guard', () => {
     return { proxy, doc, ipc, close: () => controller.abort() };
   }
 
+  it.each([
+    { entry: discardFileEntry, fingerprint: '98af1d6c311da842' },
+    { entry: discardAllEntry, fingerprint: 'a513b68704200c41' },
+  ])('preserves the old contract and upgrades only with a matching offer: $entry.channel', async ({ entry, fingerprint }) => {
+    expect(hostIpcFingerprint(entry)).toBe(fingerprint);
+    const guarded = findHostIpcEntry(entry.channel + ':v2')!;
+    const target = { path: 'notes.md', oldPath: null, source: 'unstaged', expectedUntracked: false };
+    const request = { sessionId: 'session-1', targets: [target] };
+    expect(checkHostIpcArgs(entry, [request])).not.toBeNull();
+    expect(checkHostIpcArgs(guarded, [request])).toBeNull();
+    for (const offer of [guarded, { ...guarded, contractVersion: 99 }]) {
+      const host = createGitReviewHost(channel => Response.json({ ok: true, result: channel === getEntry.channel
+        ? makeReviewData([{ path: target.path, isUntracked: false }]) : makeDiscardResult([target.path]) }),
+        [getEntry, entry, offer]);
+      try {
+        await host.proxy.invoke(entry, [request], host.doc);
+        if (offer === guarded) {
+          expect(host.ipc).toEqual([{ channel: guarded.channel, contract: hostIpcFingerprint(guarded), args: [request] }]);
+        } else {
+          expect(host.ipc.map(call => call.channel)).toEqual([getEntry.channel, entry.channel]);
+          expect(checkHostIpcArgs(entry, host.ipc[1]!.args)).toBeNull();
+        }
+      } finally {
+        host.close();
+      }
+    }
+  });
+
+  it.each(['rejected', 'timeout'])('never repeats a %s v2 discard over the legacy channel', async outcome => {
+    const guarded = findHostIpcEntry('git-review:discard-all:v2')!;
+    const host = createGitReviewHost(() => {
+      if (outcome === 'timeout') throw new DOMException('Timed out', 'TimeoutError');
+      return Response.json({ ok: false, error: { code: 'STALE_DIFF', message: 'stale' } }, { status: 409 });
+    }, [getEntry, discardAllEntry, guarded]);
+    try {
+      const request = { sessionId: 'session-1', targets: [
+        { path: 'notes.md', oldPath: null, source: 'unstaged', expectedUntracked: true },
+      ] };
+      await expect(host.proxy.invoke(discardAllEntry, [request], host.doc)).rejects.toThrow();
+      expect(host.ipc).toEqual([{ channel: guarded.channel, contract: hostIpcFingerprint(guarded), args: [request] }]);
+    } finally {
+      host.close();
+    }
+  });
+
   it.each([discardFileEntry, discardAllEntry])(
     'checks git-review:get and strips expectedUntracked to match legacy Host wire schema on %s',
     async entry => {

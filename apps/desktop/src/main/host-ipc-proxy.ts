@@ -821,6 +821,16 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       }
       throw error;
     });
+    if (entry.channel === 'git-review:discard-file' || entry.channel === 'git-review:discard-all') {
+      const targets = (args[0] as { targets?: unknown } | null)?.targets;
+      const guarded = findHostIpcEntry(entry.channel + ':v2')!;
+      if (offered.get(guarded.channel) === hostIpcFingerprint(guarded) && !mismatched.has(guarded.channel) &&
+          Array.isArray(targets) && targets.some(target => target?.expectedUntracked !== undefined)) {
+        const problem = checkHostIpcArgs(guarded, args);
+        if (problem) throw createIpcError('INVALID_PARAMS', problem);
+        entry = guarded;
+      }
+    }
     const piPreRunHook = entry.channel === 'maker:schedule:generate-pre-run-hook' &&
       args[0] != null && typeof args[0] === 'object' && 'agentKind' in args[0] && args[0].agentKind === 'pi';
     if (piPreRunHook || draftBotCreate || SCHEDULE_V2_CHANNELS.has(entry.channel)) {

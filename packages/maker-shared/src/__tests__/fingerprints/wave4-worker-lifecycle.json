@@ -1,6 +1,8 @@
 {
   "git-review:discard-all": "a513b68704200c41",
+  "git-review:discard-all:v2": "c6cbc3f49d0c87f4",
   "git-review:discard-file": "98af1d6c311da842",
+  "git-review:discard-file:v2": "d94db39aa114043e",
   "git-review:discard-hunk": "527fe0e82f8238e2",
   "git-review:push": "4f670361e708dcbc",
   "maker:schedule:generate-pre-run-hook": "30ecccc02876992b",
