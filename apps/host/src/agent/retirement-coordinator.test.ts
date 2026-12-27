@@ -661,6 +661,16 @@ test('recovery file stays fingerprinted outside valid authorization and rejects 
     }],
   ];
 
+  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+    for (const name of ['grant.json', 'app-session.json', 'device-link-settings.json']) {
+      trackedCases.push([`unreadable ${name}`, root => {
+        const { dir, recoveryFile } = setupAuthorizedDesktopService(root);
+        chmodSync(name === 'grant.json' ? grantPath(dir) : join(root, name), 0);
+        return recoveryFile;
+      }]);
+    }
+  }
+
   for (let i = 0; i < trackedCases.length; i++) {
     const [label, setup] = trackedCases[i];
     const root = join(base, `tracked-${i}`);

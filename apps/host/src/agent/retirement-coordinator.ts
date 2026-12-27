@@ -122,10 +122,8 @@ async function readRegularJson(path: string, maxBytes = RECOVERY_JSON_MAX_BYTES)
   if (!before || !before.isFile() || before.nlink !== 1n || before.size > maxBytes) {
     return null;
   }
-  const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT' || error.code === 'ELOOP') return null;
-    throw error;
-  });
+  // Without readable authorization evidence, keep the full recovery fingerprint.
+  const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)).catch(() => null);
   if (!handle) return null;
   try {
     const opened = await handle.stat({ bigint: true });
