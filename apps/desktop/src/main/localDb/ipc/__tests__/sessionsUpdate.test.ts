@@ -36,6 +36,7 @@ import * as schema from '../../schema';
 import type { DbClient } from '../../client/DbClient';
 import { createDrizzleProxy } from '../../client/drizzleProxy';
 import { createDbClientForHandle } from '../../client/createDbClientForHandle';
+import { registerUnicodeLower } from '../../registerUnicodeLower';
 import { tx as runDbTransaction } from '../../worker/opHandlers/tx';
 import type { SessionRouteLock } from '../../sessionRouteLock';
 import { normalizeWorkingDirForStorage } from '../../../../shared/workingDir';
@@ -302,6 +303,7 @@ const importSchema = readFileSync(new URL('../../../../../drizzle/0139_clammy_mo
 
 function createDb(): void {
   const sqlite = new Database(':memory:');
+  registerUnicodeLower(sqlite);
   sqlite.exec(`
     CREATE TABLE bot_session_links(session_id TEXT, bot_id TEXT, role TEXT, route_key TEXT, archived_at INTEGER);
     CREATE TABLE bot_profiles(id TEXT, status TEXT, hidden_at INTEGER);
@@ -3757,6 +3759,8 @@ it('keeps a new local task in an existing visible project when only null-project
     Object.defineProperty(process, 'platform', { value: 'win32' });
     expect(await readNewTaskWorkspaceKind(winProject)).toBe('project');
     expect(await projectForUserTask(winProject)).toEqual({ workspaceKind: 'project', projectDir: winProject });
+    expect(await readNewTaskWorkspaceKind('C:/école')).toBe('project');
+    expect(await projectForUserTask('C:/école')).toEqual({ workspaceKind: 'project', projectDir: 'C:/école' });
     expect(await readNewTaskWorkspaceKind('C:/Ecole')).toBe('dialogue');
   } finally {
     Object.defineProperty(process, 'platform', platform);
@@ -3783,6 +3787,8 @@ it.each([true, false])('preserves Windows non-ASCII project paths (ready import:
     Object.defineProperty(process, 'platform', { value: 'win32' });
     expect(await readNewTaskWorkspaceKind(directory)).toBe('project');
     expect(await projectForUserTask(directory)).toEqual({ workspaceKind: 'project', projectDir: directory });
+    expect(await readNewTaskWorkspaceKind('C:/école')).toBe('project');
+    expect(await projectForUserTask('C:/école')).toEqual({ workspaceKind: 'project', projectDir: 'C:/école' });
     expect(await readNewTaskWorkspaceKind('C:/Ecole')).toBe('dialogue');
   } finally {
     Object.defineProperty(process, 'platform', platform);

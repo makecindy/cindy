@@ -11,6 +11,7 @@ import { createDbClientForHandle } from '../createDbClientForHandle.js';
 import { WorkerThreadTransport } from '../WorkerThreadTransport.js';
 import type { DbClient } from '../DbClient.js';
 import { buildDbWorkerBundle } from '../../__tests__/dbWorkerTestUtils.js';
+import { createWorkerDatabase } from '../../worker/runtime.js';
 
 import { memberFenceVersion, memberWriter } from '../../../device-link/memberWriteFence.js';
 import { createDbClient } from '../DbClient.js';
@@ -71,6 +72,22 @@ describe('DbClient', () => {
       }
     }
   });
+});
+
+it.each(['file', 'inline', 'handle'])('lowercases Unicode project paths in the %s database', async mode => {
+  const query = 'SELECT cindy_unicode_lower(?) AS path';
+  const db = mode === 'file'
+    ? createWorkerDatabase(Database, {}, { postLog: vi.fn(), postVecStatus: vi.fn() })
+    : mode === 'handle' ? new Database(':memory:') : undefined;
+  const client = mode === 'inline' ? await createDbClient({ useInlineWorker: true })
+    : mode === 'handle' && db ? createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) }) : undefined;
+  try {
+    const row = client ? await client.queryOne(query, ['C:/École']) : db!.prepare(query).get('C:/École');
+    expect(row).toEqual({ path: 'c:/école' });
+  } finally {
+    await client?.dispose();
+    db?.close();
+  }
 });
 
 it.each(['file', 'inline', 'handle'])('checks the captured member generation inside the %s transaction', async mode => {

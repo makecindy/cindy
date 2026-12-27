@@ -21,6 +21,7 @@ import { isHostLeaseDatabaseName, isVerifiedHostLeaseSchema, scanWorktreeReferen
 import { installDeletedTaskVectorCleanup } from '../deletedTaskVectors.js';
 import { installHistorySessionWriteCounters } from '../historySessionWrites.js';
 import { installScheduleIndexWriteCounters } from '../scheduleIndexWrites.js';
+import { registerUnicodeLower } from '../registerUnicodeLower.js';
 import { PROJECT_ARCHIVE_GUARD_SQL } from '../projectArchiveGuard.js';
 import { ACTIVE_REMOTE_WORKER_PROXY_SQL, ATTACHED_OWNED_REMOTE_WORKER_SQL, activeRemoteWorkerArchiveError } from '../orcaRemoteWorkerArchiveGuard.js';
 import { deleteDeletedSessionViewStates, saveMcpAppViewState, viewStateCardSql, assertViewStateCard } from '../worker/opHandlers/mcpAppViewState.js';
@@ -114,6 +115,7 @@ const updatePluginPage = ${updatePluginPage.toString()};
 const installDeletedTaskVectorCleanup = ${installDeletedTaskVectorCleanup.toString()};
 const installHistorySessionWriteCounters = ${installHistorySessionWriteCounters.toString()};
 const installScheduleIndexWriteCounters = ${installScheduleIndexWriteCounters.toString()};
+const registerUnicodeLower = ${registerUnicodeLower.toString()};
 const isSqliteCorruption = ${isSqliteCorruption.toString()};
 const createCorruptDbUnavailableError = ${createCorruptDbUnavailableError.toString()};
 let corruptionError = null;
@@ -502,6 +504,7 @@ function createDatabase(opts) {
   const nextDb = new Database(dbPath, dbOpts);
   try {
     applyPragmas(nextDb);
+    registerUnicodeLower(nextDb);
     registerCjkSeg(nextDb);
     ensureCjkFtsTempTriggersInstalled(nextDb);
     installHistorySessionWriteCounters(nextDb);

@@ -196,9 +196,9 @@ function workingDirSqlEquals(
   }
   const stripped = normalizedWorkingDirSqlColumn(column, true);
   if (/^[a-z]:\/$/.test(key)) {
-    return sql`(lower(rtrim(${stripped}, '/')) = ${key.slice(0, 2)} AND substr(${stripped}, 3, 1) = '/')`;
+    return sql`(cindy_unicode_lower(rtrim(${stripped}, '/')) = ${key.slice(0, 2)} AND substr(${stripped}, 3, 1) = '/')`;
   }
-  return sql`lower(rtrim(${stripped}, '/')) IN (${key}, lower(${normalizeWorkingDirForStorage(directory)}))`;
+  return sql`cindy_unicode_lower(rtrim(${stripped}, '/')) = ${key}`;
 }
 
 function workingDirSqlGroupsToProject(
@@ -213,25 +213,10 @@ function workingDirSqlGroupsToProject(
     return column === sessions.projectDir ? workingDirSqlEquals(column, directory) : sql`0 = 1`;
   }
   const isWin = windows && isWindowsPathLike(key);
-  const target = isWin ? sql`lower(${normalizedWorkingDirSqlColumn(column, true)})` : sql`${column}`;
-  const worktreeAfterPrefix = (prefix: SQL | string, isRoot: boolean): SQL => {
-    const remainder = sql`ltrim(substr(${target}, length(${prefix}) + 1), '/')`;
-    if (isRoot) {
-      return sql`(substr(${target}, 1, length(${prefix})) = ${prefix} AND ${worktreeSuffixSqlMatches(remainder)})`;
-    }
-    return sql`(substr(${target}, 1, length(${prefix})) = ${prefix} AND substr(${target}, length(${prefix}) + 1, 1) = '/' AND ${worktreeSuffixSqlMatches(remainder)})`;
-  };
-  let worktreeMatch: SQL;
-  if (!isWin) {
-    worktreeMatch = worktreeAfterPrefix(key, key === '/');
-  } else if (/^[a-z]:\/$/.test(key)) {
-    worktreeMatch = worktreeAfterPrefix(key, true);
-  } else {
-    worktreeMatch = or(
-      worktreeAfterPrefix(key, false),
-      worktreeAfterPrefix(sql`lower(${normalized})`, false),
-    )!;
-  }
+  const target = isWin ? sql`cindy_unicode_lower(${normalizedWorkingDirSqlColumn(column, true)})` : sql`${column}`;
+  const prefix = key.endsWith('/') ? key : `${key}/`;
+  const remainder = sql`ltrim(substr(${target}, length(${prefix}) + 1), '/')`;
+  const worktreeMatch = sql`(substr(${target}, 1, length(${prefix})) = ${prefix} AND ${worktreeSuffixSqlMatches(remainder)})`;
   return or(workingDirSqlEquals(column, directory), worktreeMatch)!;
 }
 
