@@ -9,7 +9,8 @@ import ts from 'typescript';
 import { WebSocketServer } from 'ws';
 import { accountVaultKey, type AuthRegion, type AuthTokenPair } from '@cindy/auth-client';
 import { PROTOCOL_VERSION } from '@cindy/device-link';
-import { beginAppSessionBoundary, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
+import { acquireHostAdmission } from '@cindy/maker-core/handover-gate';
+import { beginAppSessionBoundary, getActiveAppSession, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { emptyAuthAccountVault, writeAuthAccountVaultToStore } from '../../../desktop/src/main/authAccountVaultCore.js';
 import { readGhostSkillProjectionBoundaryState } from '../../../desktop/src/main/authBoundaryQuarantine.js';
 import { AUTH_SESSION_KEY } from '../../../desktop/src/main/authCredentialKeys.js';
@@ -17,8 +18,9 @@ import { writeResourceSessionToVault } from '../../../desktop/src/main/authRefre
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { RemoteDaemonServer } from '../../../remote-daemon/src/edge/daemonServer.js';
 import { RemoteDaemonEdgeManager, type RevocableEdgeCredentialStore } from '../../../remote-daemon/src/edge/edgeManager.js';
-import { createHostAccountSwitcher } from '../auth/account-switch.js';
+import { createHostAccountSwitcher, HostAccountError } from '../auth/account-switch.js';
 import { serializeHostSession } from '../auth/device-identity.mjs';
+import { hasLocalModeTransition, leaveLocalStartup } from '../auth/local-mode.js';
 import { attachHostToRemoteDaemon, type AttachedHostRemoteDaemonBridge } from '../remote-daemon-bridge.js';
 import { createOwnerBoundaryStop, runOwnerBoundary } from './owner-boundary.js';
 import { createHostEdgeRetirement } from './remote-daemon-revocation.js';
@@ -293,8 +295,13 @@ async function createAccountSwitchDaemonHarness(
   t: TestContext,
   options: { initialOwner: 'owner-a' | null; failEnsureOwner?: string; holdAttach?: boolean },
 ) {
+  let occupancy: Awaited<ReturnType<typeof acquireHostAdmission>> | undefined;
+  t.after(() => occupancy?.release());
   const f = await fixture(t);
   f.bridge.dispose();
+  occupancy = await acquireHostAdmission(fs.realpathSync(f.dir), {
+    verifyRetirement: async () => {}, fenceDatabases: async () => {},
+  }, true);
   const appDataDir = path.join(f.dir, 'appData');
   fs.mkdirSync(appDataDir, { recursive: true });
   configureUserDataDir(f.dir);
@@ -389,6 +396,10 @@ async function createAccountSwitchDaemonHarness(
 
   const bindings: Record<string, unknown> = {
     profileDir: f.dir,
+    localAdmission: occupancy.admission,
+    hasLocalModeTransition,
+    getActiveAppSession,
+    leaveLocalStartup,
     createHostEdgeRetirement,
     hostLog: { warn: () => {}, info: () => {} },
     unattended: undefined,
@@ -473,8 +484,8 @@ async function createAccountSwitchDaemonHarness(
     },
     hostProfile: { dispatchProjection: () => 1 },
     ensureRuntime: async (ownerId: string) => {
-      if (options.failEnsureOwner === ownerId) throw new Error('OPEN_TARGET_FAILED');
       ensureSnapshots.push({ owner: ownerId, intentExists: fs.existsSync(f.intent), clears: f.clears });
+      if (options.failEnsureOwner === ownerId) throw new HostAccountError('OPEN_TARGET_FAILED', 503);
       activeOwner = ownerId;
       runtime.state = 'ready';
     },
@@ -554,6 +565,23 @@ adoptAuthenticatedAccount = (...args) => { __origAdopt(...args); account = __sta
   };
 }
 
+test('a pending local mode transition blocks account switching without detaching the daemon', async t => {
+  const h = await createAccountSwitchDaemonHarness(t, { initialOwner: 'owner-a' });
+  await h.wired.maybeAttachHostRemoteDaemon();
+  const bridge = h.wired.getBridge();
+  assert(bridge);
+  fs.writeFileSync(path.join(h.f.dir, '.host-local-mode-transition.json'), '{}');
+  await assert.rejects(
+    h.wired.accountSwitcher.switchAccount({ accountKey: accountVaultKey('global', 'owner-b') }),
+    { code: 'PRECONDITION_FAILED' },
+  );
+  assert.equal(h.wired.getActiveOwner(), 'owner-a');
+  assert.equal(h.wired.getDaemonOwner(), 'owner-a');
+  assert.equal(h.wired.getBridge(), bridge);
+  assert.deepEqual(h.ensureSnapshots, []);
+  assert.equal(h.attachCalls.length, 1);
+});
+
 test('account switch via activateRuntime reattaches the daemon and reconciles pending revocation without withAppSessionBoundary', async t => {
   const h = await createAccountSwitchDaemonHarness(t, { initialOwner: 'owner-a' });
   await h.wired.maybeAttachHostRemoteDaemon();
@@ -609,14 +637,21 @@ test('account switch rollback via reopenPreviousRuntime reattaches the daemon an
   assert.equal(h.wired.getDaemonOwner(), 'owner-a');
   const beforeRollbackAttachCount = h.attachCalls.length;
   h.f.failCleanup(true);
-  await assert.rejects(h.wired.accountSwitcher.switchAccount({ accountKey: accountVaultKey('global', 'owner-b') }));
+  await assert.rejects(
+    h.wired.accountSwitcher.switchAccount({ accountKey: accountVaultKey('global', 'owner-b') }),
+    { code: 'OPEN_TARGET_FAILED' },
+  );
   await h.waitFor(() =>
     h.wired.getBridge() !== null &&
     h.wired.getDaemonOwner() === 'owner-a' &&
     !fs.existsSync(h.f.intent) &&
     h.delegatedStates.some(entry => entry.owner === 'owner-a' && entry.delegated === true),
   );
-  assert.deepEqual(h.ensureSnapshots, [{ owner: 'owner-a', intentExists: true, clears: 0 }]);
+  assert.deepEqual(h.ensureSnapshots, [
+    { owner: 'owner-b', intentExists: true, clears: 0 },
+    { owner: 'owner-a', intentExists: true, clears: 0 },
+  ]);
+  assert.equal(h.wired.getActiveOwner(), 'owner-a');
   assert.equal(h.getAppSessionBoundaryCalls(), 1);
   assert.equal(h.attachCalls.length, beforeRollbackAttachCount + 1);
   assert(h.attachCalls.every(call => call.boundaryPending === false));
