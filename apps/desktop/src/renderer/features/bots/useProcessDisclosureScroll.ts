@@ -115,7 +115,11 @@ export function useProcessDisclosureScroll(
       if (inspecting.current && content?.style.minHeight && element.scrollTop < previousTop.current) {
         content.style.minHeight = `${Math.min(parseFloat(content.style.minHeight), viewportContentHeight(element, content))}px`;
       }
-      if (inspecting.current && atBottom(element) && element.scrollTop > previousTop.current) resumeFollow();
+      if (inspecting.current && atBottom(element) && element.scrollTop > previousTop.current) {
+        const previousGap = previousSize.current.height - previousSize.current.viewport - previousTop.current;
+        const roundedAtEnd = previousGap <= 1 && element.scrollTop - previousTop.current <= 1;
+        if (!roundedAtEnd) resumeFollow();
+      }
       rememberPosition(element);
       return !inspecting.current && (keepFollowing || atBottom(element));
     },

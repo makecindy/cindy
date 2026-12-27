@@ -6682,6 +6682,28 @@ describe('thread previews and posting to the main chat', () => {
     expect(scroller.scrollTop).toBe(200);
   });
 
+  it.each(['main', 'topic'])('keeps %s inspection when the bottom rounds up by one pixel', async context => {
+    const scroller = await renderProcessScroller(context);
+    let height = 1400;
+    Object.defineProperties(scroller, {
+      scrollHeight: { configurable: true, get: () => height }, clientHeight: { configurable: true, value: 600 },
+    });
+    const content = scroller.firstElementChild as HTMLElement;
+    vi.spyOn(content, 'getBoundingClientRect').mockImplementation(() => ({ height: height - 0.125 }) as DOMRect);
+    scroller.scrollTop = 800;
+    fireEvent.scroll(scroller);
+    await act(async () => fireEvent.click(scroller.querySelector('button[data-scroll-disclosure-header]')!));
+    const reserve = content.style.minHeight;
+    expect(parseFloat(reserve)).toBeCloseTo(1399.875);
+    height++;
+    fireEvent.scroll(scroller);
+    scroller.scrollTop++;
+    fireEvent.scroll(scroller);
+    expect(content.style.minHeight).toBe(reserve);
+    fireEvent.wheel(scroller, { deltaY: 1 });
+    expect(content.style.minHeight).toBe('');
+  });
+
   it.each(['main', 'topic'])('keeps %s inspection through a queued auto-follow notification', async context => {
     const observed = new Map<Element, ResizeObserverCallback>();
     vi.stubGlobal('ResizeObserver', class {
