@@ -59,8 +59,8 @@ function readLegacyInlineFields(file: AttachedFile | SerializedAttachedFile): Le
 
 export function existsOnlyOnRemoteDevice(file: AttachedFile): boolean {
   if (!file.remoteTargetDeviceId) return false;
-  if (file.url) return isRemoteMediaUrl(file.url);
-  return !file.path || file.path === file.remoteStagedPath;
+  if (file.path && file.path === file.remoteStagedPath) return true;
+  return file.url ? isRemoteMediaUrl(file.url) : !file.path;
 }
 
 export function isRemoteMaterializationValid(

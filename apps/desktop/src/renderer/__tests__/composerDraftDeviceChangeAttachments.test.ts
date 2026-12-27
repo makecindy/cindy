@@ -148,6 +148,21 @@ describe('draft attachments after a task moves to another computer', () => {
     ]);
   });
 
+  it.each([['another computer', 'computer-c'], ['this computer', null]])(
+    'ignores the file path of an image whose media address was not rewritten when the task moves to %s',
+    async (_name, next) => {
+      hostAttachments = {
+        'computer-b': [{ ...image, stagedPath: '/stored-on-b/shot.png', mediaUrl: blobUrl('b').replace('cindy-media', 'CINDY-MEDIA'), addedAt: 1 }],
+      };
+      await openOn('computer-b');
+      await openOn('computer-c');
+      await openOn(next);
+      await editDraft();
+      expect(added).toEqual([]);
+      expect(getDraft(sessionId)?.attachments.map(({ id }) => id)).toEqual(['image']);
+    },
+  );
+
   it('registers only the newly picked file when the task comes back to this computer, and keeps the other one through its removal', async () => {
     hostAttachments = { 'computer-b': [{ ...pdf, stagedPath: '/stored-on-b/report.pdf', addedAt: 1 }] };
     await openOn('computer-b');
