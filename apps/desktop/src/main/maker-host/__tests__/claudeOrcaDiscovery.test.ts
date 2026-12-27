@@ -96,7 +96,6 @@ function fixture(saved = true, runtimeConfig = runtime, progressiveDisclosure?: 
       const search = options.env.ENABLE_TOOL_SEARCH;
       const list = await tools(options.mcpServers.cindy_orca.instance);
       if (next) {
-        // Exercise the SDK instance cache independently of the outer session rebuild.
         options.env.ENABLE_TOOL_SEARCH = search === 'false' ? 'true' : 'false';
         await handle.syncMcpServers!();
         const synced = setMcpServers.mock.calls.at(-1)?.[0].cindy_orca;
