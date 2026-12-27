@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 type NativeEvents = Partial<Record<'onTouchStart' | 'onTouchEnd' | 'onTouchCancel' | 'onFocus' | 'onBlur',
-  (event: { nativeEvent: { timestamp: number; touches: readonly unknown[] } }) => void>>;
+  (event: { nativeEvent: { touches: readonly unknown[] } }) => void>>;
 const native = vi.hoisted(() => ({ events: new Map<string, unknown>() }));
 
 vi.mock('react-native', () => ({
@@ -52,9 +52,9 @@ const spansFor = (text: string) => tokenizeCode(text, 'ts').filter((token) => to
 let root: Root;
 let container: HTMLDivElement;
 
-const blocks = (texts: readonly string[]) => texts.map((text, index) => createElement(HighlightedCodeText, {
+const blocks = (texts: readonly string[], selectable = true) => texts.map((text, index) => createElement(HighlightedCodeText, {
   key: index, SpanComponent: 'span' as never, allowIosUITextView: false,
-  language: 'ts', selectable: true, styles, text,
+  language: 'ts', selectable, styles, text,
 }));
 const render = (texts: readonly string[]) => act(async () => root.render(
   createElement(MessageHistoryActive, { value: true }, blocks(texts)),
@@ -159,103 +159,160 @@ describe('Android text selection while blocks wait for colour', () => {
   const texts = [1, 2, 3, 4].map(longCode);
   const full = texts.map(spansFor);
   const withoutPressed = [full[0], full[1], full[2], 0];
-  let clock = 0;
   const fire = (name: keyof NativeEvents, touches = 0) => act(async () => {
     const events = native.events.get(texts[3]!) as NativeEvents | undefined;
-    events?.[name]?.({ nativeEvent: { timestamp: clock, touches: Array.from({ length: touches }) } });
+    events?.[name]?.({ nativeEvent: { touches: Array.from({ length: touches }) } });
   });
+  const pass = async (ms: number) => {
+    for (let left = ms; left > 0; left -= 10) await act(async () => { vi.advanceTimersByTime(Math.min(left, 10)); });
+  };
   const tap = async () => {
     await fire('onTouchStart', 1);
-    clock += 60;
+    await pass(60);
     await fire('onTouchEnd');
+  };
+  const tapToFocus = async (focusDelay = 0) => {
+    await tap();
+    await pass(focusDelay);
     await fire('onFocus');
   };
-  const longPress = async (selectedAfter = 400, liftedAfter = 600) => {
+  const longPress = async () => {
     await fire('onTouchStart', 1);
-    clock += selectedAfter;
+    await pass(400);
     await fire('onFocus');
-    clock += liftedAfter - selectedAfter;
+    await pass(200);
     await fire('onTouchEnd');
   };
+  const scrollPast = async () => {
+    await fire('onTouchStart', 1);
+    await pass(120);
+    await fire('onTouchCancel');
+  };
+  const show = (active: boolean, selectable: boolean) => act(async () => root.render(
+    createElement(MessageHistoryActive, { value: active }, blocks(texts, selectable)),
+  ));
 
   beforeEach(async () => {
-    clock = 1_000;
     await render(texts);
     expect(spanCounts()).toEqual([full[0], 0, 0, 0]);
   });
 
   it('leaves a pressed block alone across batches while the other blocks get their colours', async () => {
     await fire('onTouchStart', 1);
-    await colourAll();
+    await pass(1_000);
     expect(spanCounts()).toEqual(withoutPressed);
-    clock += 100;
-    await fire('onTouchEnd');
-    await colourAll();
-    expect(spanCounts()).toEqual(full);
   });
 
-  it.each([
-    ['a long press', longPress],
-    ['a long press that the system recognises early', () => longPress(280, 300)],
-    ['a double tap', async () => { await tap(); clock += 120; await tap(); }],
-  ])('keeps the selection made by %s until the block loses focus', async (_name, select) => {
-    await select();
-    await colourAll();
+  it.each([60, 120, 200, 290])('leaves the block alone through a double tap with %i ms between taps', async (gap) => {
+    await tapToFocus();
+    await pass(gap);
+    expect(spanCounts()[3]).toBe(0);
+    await tap();
+    await pass(1_000);
     expect(spanCounts()).toEqual(withoutPressed);
     await fire('onBlur');
     await colourAll();
     expect(spanCounts()).toEqual(full);
   });
 
-  it('keeps the selection when the list is scrolled or the selected text is tapped', async () => {
-    await longPress();
-    clock += 1_000;
-    await fire('onTouchStart', 1);
-    clock += 80;
-    await fire('onTouchCancel');
-    clock += 1_000;
-    await tap();
-    await colourAll();
+  it('waits for the focus that follows a tap instead of colouring first', async () => {
+    await tapToFocus(120);
+    await pass(1_000);
     expect(spanCounts()).toEqual(withoutPressed);
   });
 
-  it('keeps holding while one finger stays down after another is lifted', async () => {
-    await fire('onTouchStart', 1);
-    clock += 100;
-    await fire('onTouchStart', 2);
-    clock += 50;
-    await fire('onTouchEnd', 1);
-    await colourAll();
+  it.each([['a tap', () => tapToFocus()], ['a long press', longPress]])(
+    'holds the block after %s and colours it once focus is lost', async (_name, touch) => {
+      await touch();
+      await pass(1_000);
+      expect(spanCounts()).toEqual(withoutPressed);
+      await fire('onBlur');
+      await colourAll();
+      expect(spanCounts()).toEqual(full);
+    },
+  );
+
+  it('keeps holding a focused block when the list is scrolled', async () => {
+    await longPress();
+    await scrollPast();
+    await pass(1_000);
     expect(spanCounts()).toEqual(withoutPressed);
-    clock += 50;
+  });
+
+  it('holds a block that takes focus without a touch', async () => {
+    await fire('onFocus');
+    await pass(1_000);
+    expect(spanCounts()).toEqual(withoutPressed);
+  });
+
+  it('keeps holding while one finger stays down and colours the block after the last one is lifted', async () => {
+    await fire('onTouchStart', 1);
+    await fire('onTouchStart', 2);
+    await fire('onTouchEnd', 1);
+    await pass(1_000);
+    expect(spanCounts()).toEqual(withoutPressed);
     await fire('onTouchEnd');
     await colourAll();
     expect(spanCounts()).toEqual(full);
   });
 
-  it.each([
-    ['a tap', tap],
-    ['a scroll that starts on the block', async () => {
-      await fire('onTouchStart', 1);
-      clock += 120;
-      await fire('onTouchCancel');
-    }],
-    ['a slow press that never takes focus', async () => {
-      await fire('onTouchStart', 1);
-      clock += 600;
-      await fire('onTouchEnd');
-    }],
-  ])('colours the block after %s', async (_name, touch) => {
-    await touch();
+  it('keeps holding a finger that stays down when the block loses focus', async () => {
+    await tapToFocus();
+    await fire('onTouchStart', 1);
+    await fire('onBlur');
+    await pass(1_000);
+    expect(spanCounts()).toEqual(withoutPressed);
+  });
+
+  it('colours the block in the next batch after a scroll that starts on it', async () => {
+    await scrollPast();
+    await pass(50);
+    expect(spanCounts()[3]).toBe(full[3]);
+  });
+
+  it('colours the block shortly after a tap that never takes focus', async () => {
+    await tap();
+    await pass(290);
+    expect(spanCounts()[3]).toBe(0);
+    await pass(60);
+    expect(spanCounts()[3]).toBe(full[3]);
+  });
+
+  it('starts over when the block is pressed again while waiting for focus', async () => {
+    await tap();
+    await pass(200);
+    await fire('onTouchStart', 1);
+    await pass(1_000);
+    expect(spanCounts()).toEqual(withoutPressed);
+    await fire('onTouchEnd');
+    await pass(290);
+    expect(spanCounts()[3]).toBe(0);
     await colourAll();
     expect(spanCounts()).toEqual(full);
   });
 
-  it('colours a held block once its page is left, because the native text is replaced there', async () => {
+  it.each([
+    ['its page is left', false, true],
+    ['its text stops being selectable', true, false],
+  ])('stops holding once %s, because the native text is replaced there', async (_name, active, selectable) => {
     await longPress();
-    await act(async () => root.render(createElement(MessageHistoryActive, { value: false }, blocks(texts))));
+    await show(active, selectable);
     await colourAll();
     expect(spanCounts()).toEqual(full);
+  });
+
+  it.each([
+    ['its page is left', () => show(false, true)],
+    ['its text stops being selectable', () => show(true, false)],
+    ['it unmounts', () => act(async () => root.render(null))],
+  ])('leaves no timer behind when %s right after a tap', async (_name, leave) => {
+    await fire('onTouchStart', 1);
+    await pass(1_000);
+    await fire('onTouchEnd');
+    expect(vi.getTimerCount()).toBe(1);
+    await leave();
+    await pass(120);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('stops watching touches once a block has its colours', async () => {

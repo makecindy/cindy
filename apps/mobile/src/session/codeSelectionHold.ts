@@ -1,49 +1,47 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useMessageHistoryActive } from './messageHistoryActivity';
 
-const LONG_PRESS_MIN_MS = 350;
-const MULTI_TAP_MAX_GAP_MS = 300;
+const FOCUS_AFTER_TOUCH_MS = 300;
 
 interface NativeTouch {
-  readonly nativeEvent: { readonly timestamp: number; readonly touches: readonly unknown[] };
+  readonly nativeEvent: { readonly touches: readonly unknown[] };
 }
 
 function createSelectionTracker(setHeld: (held: boolean) => void) {
   let touching = false;
   let focused = false;
-  let maySelect = false;
-  let startedAt = 0;
-  let tappedAt = -Infinity;
-  const settle = () => {
-    maySelect &&= touching || focused;
-    setHeld(touching || maySelect);
+  let focusWait: ReturnType<typeof setTimeout> | undefined;
+  const cancelFocusWait = () => {
+    clearTimeout(focusWait);
+    focusWait = undefined;
   };
-  const finishTouch = ({ nativeEvent: { timestamp, touches } }: NativeTouch) => {
-    touching = touches.length > 0;
-    maySelect ||= timestamp - startedAt >= LONG_PRESS_MIN_MS;
-    settle();
+  const settle = () => {
+    cancelFocusWait();
+    setHeld(touching || focused);
   };
   return {
+    cancelFocusWait,
     release: () => {
-      touching = focused = maySelect = false;
+      touching = focused = false;
       settle();
     },
     handlers: {
-      onTouchStart: ({ nativeEvent: { timestamp } }: NativeTouch) => {
-        if (touching) return;
+      onTouchStart: () => {
         touching = true;
-        startedAt = timestamp;
-        maySelect ||= timestamp - tappedAt <= MULTI_TAP_MAX_GAP_MS;
         settle();
       },
-      onTouchEnd: (event: NativeTouch) => {
-        tappedAt = event.nativeEvent.timestamp;
-        finishTouch(event);
+      onTouchEnd: ({ nativeEvent: { touches } }: NativeTouch) => {
+        touching = touches.length > 0;
+        cancelFocusWait();
+        focusWait = setTimeout(settle, FOCUS_AFTER_TOUCH_MS);
       },
-      onTouchCancel: finishTouch,
+      onTouchCancel: ({ nativeEvent: { touches } }: NativeTouch) => {
+        touching = touches.length > 0;
+        settle();
+      },
       onFocus: () => {
         focused = true;
-        maySelect ||= touching;
+        settle();
       },
       onBlur: () => {
         focused = false;
@@ -55,7 +53,8 @@ function createSelectionTracker(setHeld: (held: boolean) => void) {
 
 export function useSelectionHold() {
   const [held, setHeld] = useState(false);
-  const { handlers, release } = useMemo(() => createSelectionTracker(setHeld), []);
+  const { cancelFocusWait, handlers, release } = useMemo(() => createSelectionTracker(setHeld), []);
+  useEffect(() => cancelFocusWait, [cancelFocusWait]);
   return { held, handlers, release };
 }
 
