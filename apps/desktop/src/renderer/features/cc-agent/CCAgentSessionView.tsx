@@ -8248,6 +8248,18 @@ function CCAgentSessionContent({
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
+                              void window.electronAPI?.worktreeDismissProvisioning?.(sessionId);
+                            }}
+                            className="order-last shrink-0 rounded-full px-1.5 py-0.5 text-11 font-medium text-[var(--error-fg)] transition-colors hover:bg-foreground/10"
+                          >
+                            {t('ccAgent.layout.worktreeRunInProject')}
+                          </button>
+                        ) : null}
+                        {worktreeCreation.canRetry && sessionId ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
                               void window.electronAPI?.worktreeRetryProvisioning?.(sessionId);
                             }}
                             className="shrink-0 rounded-full px-1.5 py-0.5 text-11 font-medium text-[var(--error-fg)] transition-colors hover:bg-foreground/10"

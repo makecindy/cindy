@@ -12,6 +12,9 @@ import { createHandoffProvisioningService } from '../handoffProvisioning';
 import { isWorktreeCreationQueueBusy, resetWorktreeConcurrencyForTest } from '../worktreeConcurrency';
 import { configureWorktreeManagerPorts } from '../WorktreeManagerPorts';
 import * as worktreeManager from '../WorktreeManager';
+import { acquireWorktreeRuntimeLease, releaseWorktreeRuntimeLease } from '../runtimeLeases';
+import * as worktreeStore from '../worktreeStore';
+import { getUserDataDir } from '../../userDataPath';
 import { prepareHandoffWorktree } from '../../maker-ipc/handoffWorktree';
 
 let root = '';
@@ -151,5 +154,64 @@ describe('handoffProvisioning real-git integration', () => {
 
     await worktreeManager.removeWorktreeForSession('git-prov-1');
     await worktreeManager.removeWorktreeForSession('git-prov-2');
+  });
+
+  it.each([
+    'intact', 'edited', 'missing', 'not checked out', 'not checked out but edited', 'not checked out but in use',
+  ].map((state, index) => [state, `retry-${index}`]))('creates another worktree on retry only when the registered one cannot be used (%s)', async (state, id) => {
+    const created = await worktreeManager.createWorktreeForHandoff({ sessionId: id, baseRepo: repoDir, name: id, sourceBranch: 'main' });
+    if (!created.ok) throw new Error(JSON.stringify(created));
+    const old = created.meta.path;
+    await fs.mkdir(path.join(getUserDataDir(), '.dev-instances'), { recursive: true });
+    if (state === 'missing') await fs.rm(old, { recursive: true });
+    if (state.startsWith('not checked out')) {
+      await fs.rm(path.join(old, 'README.md'));
+      await worktreeStore.set(id, { ...worktreeManager.getForSession(id)!, backgroundCheckoutPending: true });
+    }
+    if (state.endsWith('edited')) await fs.writeFile(path.join(old, 'mine.txt'), 'keep me');
+    const lease = state === 'not checked out but in use' ? await acquireWorktreeRuntimeLease('someone', old) : null;
+    const bound: string[] = [];
+    const discard = vi.fn(async () => {});
+    const token = {};
+    const service = createHandoffProvisioningService({
+      requiresAdmissionLease: false, getUserDataDir: () => userDataDir, getOwnerScopeKey: () => 'owner-git-int',
+      captureOwnerToken: () => token, isOwnerTokenCurrent: value => value === token,
+      readSessionLifecycle: async () => ({ state: 'active', boundWorktreePath: null, localProjectDir: repoDir }),
+      getRegisteredWorktree: worktreeManager.getForSession,
+      canReplaceRegisteredWorktree: worktreeManager.canReplaceRegisteredWorktree,
+      bindWorktreeToSession: async (_id, meta) => { bound.push(meta.path); },
+      setProvisioningLock: () => {}, isQueueBusy: async () => false, discardOrphanWorktree: discard,
+      createWorktree: ({ sessionId, workingDir, sourceRef, signal, onStageChange, onNameSelected }) => prepareHandoffWorktree({
+        getForSession: worktreeManager.getForSession, listAll: worktreeManager.listAll, detectCwd: worktreeManager.detectCwd,
+        suggestName: worktreeManager.suggestName, listBranches: worktreeManager.listBranches,
+        resolveCommit: worktreeManager.revParseCommit, createWorktree: worktreeManager.createWorktreeForHandoff,
+        createId: () => sessionId, resolveFreshSource: async (_base, fallback) => ({ sourceBranch: fallback, fetched: false }),
+      }, undefined, workingDir, { sourceRef, signal, onStageChange, onNameSelected }),
+    });
+    try {
+      expect(await service.recordFailure({ sessionId: id, baseRepo: aliasDir, sourceBranch: 'HEAD', error: 'failed' })).toMatchObject({ ok: true });
+      const result = await service.retryProvisioning(id);
+      await service.whenIdle(id);
+      expect(discard).not.toHaveBeenCalled();
+      if (state === 'intact' || state === 'edited') {
+        expect(result).toEqual({ ok: true });
+        expect(bound).toEqual([old]);
+      } else if (state === 'missing' || state === 'not checked out') {
+        expect(service.getSnapshot(id)).toBeNull();
+        expect(bound).toHaveLength(1);
+        expect(bound[0]).not.toBe(old);
+        expect(await fs.readFile(path.join(bound[0]!, 'README.md'), 'utf8')).toBe('hello\n');
+      } else {
+        expect(result).toMatchObject({ ok: false, errorCode: 'PRECONDITION_FAILED' });
+        expect(bound).toEqual([]);
+        expect(worktreeManager.getForSession(id)?.path).toBe(old);
+        expect(await service.dismissFailure(id)).toEqual({ ok: true });
+      }
+      if (state !== 'missing') expect((await fs.stat(old)).isDirectory()).toBe(true);
+      if (state.endsWith('edited')) expect(await fs.readFile(path.join(old, 'mine.txt'), 'utf8')).toBe('keep me');
+    } finally {
+      service.cancelProvisioning(id);
+      if (lease) await releaseWorktreeRuntimeLease(lease);
+    }
   });
 });

@@ -75,6 +75,16 @@ export function bindMaintenanceScheduleMount(sources: () => MaintenanceScheduleM
       if (!retry) throwIpcError('PRECONDITION_FAILED', 'Worktree provisioning service is not ready');
       return retry(sessionId.trim());
     },
+    'worktree:provisioning:record-failure': async ([input]) => {
+      const record = captured().recordProvisioningFailure;
+      if (!record) throwIpcError('PRECONDITION_FAILED', 'Worktree provisioning service is not ready');
+      return record(input);
+    },
+    'worktree:provisioning:dismiss': async ([sessionId]) => {
+      const dismiss = captured().dismissProvisioning;
+      if (!dismiss) throwIpcError('PRECONDITION_FAILED', 'Worktree provisioning service is not ready');
+      return dismiss(sessionId);
+    },
   };
 }
 
@@ -97,6 +107,11 @@ const snapshot = {
 const progress = {
   phase: 'required', percent: 'optional', filesDone: 'optional', filesTotal: 'optional', bytesText: 'optional',
 } as const satisfies ResultFields<WorktreeProvisioningProgress>;
+const provisioningFields = {
+  result: { ok: 'required', snapshot: 'optional', errorCode: 'optional', message: 'optional' },
+  'result.snapshot': snapshot,
+  'result.snapshot.progress': progress,
+} as const;
 export const maintenanceScheduleMountFamily = {
   ports: { maintenanceScheduleMount: 'lazy' },
   family: 'maintenance-schedule-mount',
@@ -112,11 +127,9 @@ export const maintenanceScheduleMountFamily = {
     'maker:memory:reset': {
       result: { removedEntries: 'optional', removedBytes: 'optional' } satisfies ResultFields<MemoryResetResult>,
     },
-    'worktree:provisioning:retry': {
-      result: { ok: 'required', snapshot: 'optional', errorCode: 'optional', message: 'optional' },
-      'result.snapshot': snapshot,
-      'result.snapshot.progress': progress,
-    },
+    'worktree:provisioning:retry': provisioningFields,
+    'worktree:provisioning:record-failure': provisioningFields,
+    'worktree:provisioning:dismiss': provisioningFields,
   },
   bind: ctx => bindMaintenanceScheduleMount(() => ctx.maintenanceScheduleMount),
 } satisfies HostFamilyAssembly;

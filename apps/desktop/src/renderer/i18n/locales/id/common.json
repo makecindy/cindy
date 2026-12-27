@@ -22102,6 +22102,7 @@
       "chatPlaceholder": "Ayo lanjut mengobrol…",
       "worktreeCreating": "Membuat worktree…",
       "worktreeFailed": "Gagal membuat worktree",
+      "worktreeRunInProject": "Jalankan di proyek asli",
       "extraDirsSaveFailed": "Gagal menyimpan direktori tambahan",
       "chatDropAreaAria": "Area seret dan lepas berkas di obrolan",
       "openWorkingDirAria": "Buka direktori kerja di pengelola berkas sistem",

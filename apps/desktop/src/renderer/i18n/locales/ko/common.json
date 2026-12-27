@@ -22008,6 +22008,7 @@
       "chatPlaceholder": "계속 이야기해 봐요…",
       "worktreeCreating": "worktree 생성 중",
       "worktreeFailed": "worktree 생성 실패",
+      "worktreeRunInProject": "원래 프로젝트에서 실행",
       "extraDirsSaveFailed": "추가 디렉터리를 저장하지 못했습니다",
       "chatDropAreaAria": "채팅 파일 드롭 영역",
       "openWorkingDirAria": "작업 디렉터리를 시스템 파일 관리자에서 열기",

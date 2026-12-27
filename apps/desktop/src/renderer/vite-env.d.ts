@@ -5428,6 +5428,12 @@ interface ElectronAPI {
     errorCode?: string;
     message?: string;
   }>;
+  worktreeRecordProvisioningFailure?: (
+    input: import('../shared/worktreeProvisioning').WorktreeProvisioningFailureInput,
+  ) => Promise<import('../shared/worktreeProvisioning').WorktreeProvisioningActionResult>;
+  worktreeDismissProvisioning?: (
+    sessionId: string,
+  ) => Promise<import('../shared/worktreeProvisioning').WorktreeProvisioningActionResult>;
   onWorktreeProvisioningChanged?: (
     callback: (payload: {
       sessionId: string;

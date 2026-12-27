@@ -46,6 +46,8 @@ const owner = () => {
   return { dataOwnerId, ownerGeneration };
 };
 
+const failedCreation = (sessionId: string, baseRepo: string) => ({ sessionId, baseRepo, sourceBranch: 'main', error: 'clone failed' });
+
 async function fixture(t: TestContext, options: { withoutAdmission?: boolean } = {}) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'maint-mount-')));
   roots.push(root);
@@ -92,6 +94,8 @@ async function fixture(t: TestContext, options: { withoutAdmission?: boolean } =
     'task', 'local', 'active', JSON.stringify({ endpointId: 'whk_fixture' }));
   db.prepare('INSERT INTO sessions (id, status, workspace_kind, working_dir, project_dir) VALUES (?, ?, ?, ?, ?)').run(
     'retry-task', 'active', 'project', repo, repo);
+  db.prepare('INSERT INTO sessions (id, status, workspace_kind, working_dir, project_dir) VALUES (?, ?, ?, ?, ?)').run(
+    'new-task', 'active', 'project', repo, repo);
   const sql = drizzle(db, { schema });
   const client = createDbClientForHandle({ db, drizzle: sql });
   setCurrentDbClient(client, 'owner-a');
@@ -136,7 +140,7 @@ async function fixture(t: TestContext, options: { withoutAdmission?: boolean } =
     readSessionLifecycle: async sessionId => {
       const row = db.prepare('SELECT status FROM sessions WHERE id = ?').get(sessionId) as { status: string } | undefined;
       if (!row) return { state: 'missing' };
-      return row.status === 'active' ? { state: 'active', boundWorktreePath: null } : { state: 'terminal' };
+      return row.status === 'active' ? { state: 'active', boundWorktreePath: null, localProjectDir: repo } : { state: 'terminal' };
     },
     getRegisteredWorktree: sessionId => sessionId === 'retry-task' ? {
       sessionId, name: 'retry', path: worktree, baseRepo: repo, branch: 'cindy/retry', sourceBranch: 'main', createdAt: '2026-12-13T00:00:00.000Z',
@@ -148,7 +152,7 @@ async function fixture(t: TestContext, options: { withoutAdmission?: boolean } =
       assertCurrent?.();
       db.prepare('UPDATE sessions SET working_dir = ?, worktree_path = ? WHERE id = ? AND status = ?').run(meta.path, meta.path, sessionId, 'active');
     },
-    setProvisioningLock: () => {},
+    setProvisioningLock: () => {}, canReplaceRegisteredWorktree: async () => false,
     createWorktree: unexpected, discardOrphanWorktree: unexpected, isQueueBusy: async () => false,
   });
 
@@ -199,7 +203,7 @@ async function fixture(t: TestContext, options: { withoutAdmission?: boolean } =
     assert.equal(reply.ok, true, `${channel} ${JSON.stringify(reply.error)}`);
     return reply.result;
   };
-  const sessionRow = () => db.prepare('SELECT working_dir, worktree_path FROM sessions WHERE id = ?').get('retry-task');
+  const sessionRow = (id = 'retry-task') => db.prepare('SELECT working_dir, worktree_path FROM sessions WHERE id = ?').get(id) as { working_dir: string; worktree_path: string | null };
   const secrets = () => fs.existsSync(path.join(ownerRoot, 'schedule-webhooks'))
     ? fs.readdirSync(path.join(ownerRoot, 'schedule-webhooks'), { recursive: true }).map(String).sort() : [];
   const snapshot = () => ({
@@ -240,11 +244,31 @@ test('every channel runs the real scheduler, receiver, Maker and provisioning se
   assert.equal((await f.ok('worktree:provisioning:retry', 'retry-task')).errorCode, 'NOT_FOUND');
 });
 
+test('a failed new task is recorded in the profile and can be released without moving the task', async t => {
+  const f = await fixture(t);
+  const before = f.sessionRow('new-task');
+  const recorded = await f.ok('worktree:provisioning:record-failure', failedCreation('new-task', f.repo));
+  assert.equal(recorded.ok, true);
+  assert.equal(recorded.snapshot.status, 'failed');
+  const read = () => fs.existsSync(f.provisioningFile)
+    ? JSON.parse(fs.readFileSync(f.provisioningFile, 'utf8')).entries.filter((entry: any) => entry.sessionId === 'new-task') : [];
+  assert.deepEqual(read().map((entry: any) => [entry.ownerScopeKey, entry.status, entry.workingDir]), [['owner-a', 'failed', f.repo]]);
+  for (const bad of [{}, { ...failedCreation('new-task', f.repo), error: 1 }]) {
+    assert.equal((await f.call('worktree:provisioning:record-failure', bad)).ok, false);
+  }
+  assert.equal((await f.ok('worktree:provisioning:record-failure', failedCreation('missing', f.repo))).ok, false);
+  for (let click = 0; click < 2; click++) assert.deepEqual(await f.ok('worktree:provisioning:dismiss', 'new-task'), { ok: true });
+  assert.deepEqual(read(), []);
+  assert.deepEqual(f.sessionRow('new-task'), before);
+  assert.equal(before.worktree_path, null);
+});
+
 test('non-native and unadmitted callers are refused before any service runs', async t => {
   const f = await fixture(t);
   const before = f.snapshot();
   const calls: Array<[string, unknown[]]> = [
     ['maker:memory:reset', ['claude-code']], ['worktree:provisioning:retry', ['retry-task']],
+    ['worktree:provisioning:record-failure', [failedCreation('retry-task', '/repo')]], ['worktree:provisioning:dismiss', ['retry-task']],
     ['maker:schedule:webhook-set-secret', ['task']], ['maker:schedule:webhook-status', ['task']],
     ['maker:schedule:webhook-receiver', []], ['maker:schedule:webhook-account', []],
     ['maker:schedule:webhook-release', ['whk_fixture']], ['maker:schedule:webhook-restore', ['task']],

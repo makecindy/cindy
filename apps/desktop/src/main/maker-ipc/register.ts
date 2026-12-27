@@ -7135,7 +7135,8 @@ export function createAutomationUserTurnGitBaselineHooks(): AutomationUserTurnGi
 export function isGoalInputBlocked(sessionId: string): boolean {
   return !agentInputCoordinatorHolder
     || agentInputCoordinatorHolder.shouldQueueNewTurn(sessionId)
-    || hasPendingAgentInteractionForSession(sessionId);
+    || hasPendingAgentInteractionForSession(sessionId)
+    || handoffProvisioningHolder?.isBlocked(sessionId) === true;
 }
 
 export async function ensureGoalInputReady(sessionId: string): Promise<boolean> {
@@ -9489,7 +9490,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       !isAppSessionBoundaryPending(),
     readSessionLifecycle: async (sessionId) => {
       const [row] = await getDbClient()
-        .drizzle.select({ status: sessions.status, workingDir: sessions.workingDir, worktreePath: sessions.worktreePath })
+        .drizzle.select({ status: sessions.status, workingDir: sessions.workingDir, worktreePath: sessions.worktreePath, remoteHostId: sessions.remoteHostId })
         .from(sessions)
         .where(eq(sessions.id, sessionId))
         .limit(1);
@@ -9497,10 +9498,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (row.status === 'deleted' || row.status === 'archived') return { state: 'terminal' };
       return {
         state: 'active',
+        localProjectDir: row.remoteHostId ? null : row.workingDir,
         boundWorktreePath: row.worktreePath && row.workingDir === row.worktreePath ? row.worktreePath : null,
       };
     },
     getRegisteredWorktree: (sessionId) => worktreeManager.getForSession(sessionId),
+    canReplaceRegisteredWorktree: worktreeManager.canReplaceRegisteredWorktree,
     bindWorktreeToSession: async (sessionId, meta, assertCurrent) => {
       await withSessionRouteLock(sessionId, async () => {
         assertCurrent?.();
@@ -26734,6 +26737,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   };
 
   const inputCoordinator: AgentInputCoordinator = new AgentInputCoordinator({
+    mayStartQueuedDispatch: (sessionId) => !handoffProvisioningHolder?.isBlocked(sessionId),
+    holdRestorePausedQueue: (acceptedAtMs?: number) => handoffProvisioningHolder?.holdsRestoredQueue(acceptedAtMs) ?? false,
+    resolveRestoredWorkingDir: async (sessionId) => {
+      const row = await getSessionRowSnapshot(sessionId);
+      return !row?.remoteHostId && row?.worktreePath && row.workingDir === row.worktreePath ? row.worktreePath : null;
+    },
     sendToSessionHint: confirmedSendToSessionHint,
     sessionReadHint: confirmedSessionReadHint,
     remoteAutoBridgeWake: {

@@ -85,6 +85,7 @@ import { canRetryLongPathCheckout, restoreMissingLongPaths } from './longPathChe
 import { withCheckoutQueue, withMultiboxHeavyOpQueue, withRepoWorktreeQueue } from './worktreeConcurrency';
 import {
   acquireWorktreeRuntimeLease,
+  readWorktreeRuntimePaths,
   reapAbandonedWorktreeRuntimeLeases,
   recordWorktreeRuntimeLeaseChild,
   reclaimOrphanedWorktreeRuntimeLeases,
@@ -1421,6 +1422,15 @@ function createAbortError(reason?: unknown): Error {
 
 export function hasActiveBackgroundCheckout(sessionId: string): boolean {
   return activeBackgroundCheckouts.has(sessionId);
+}
+
+export async function canReplaceRegisteredWorktree(meta: WorktreeMeta): Promise<boolean> {
+  if (hasActiveBackgroundCheckout(meta.sessionId)) return false;
+  if (await isWorktreeDirectoryAbsentOnDisk(meta.path)) return true;
+  if (!meta.backgroundCheckoutPending) return false;
+  const inUse = await readWorktreeRuntimePaths().catch(() => null);
+  return inUse !== null && !inUse.has(await physicalWorktreeKey(meta.path))
+    && !(await isIncompleteCheckoutWorktreeDirty(meta.path));
 }
 
 export async function awaitBackgroundCheckout(sessionId: string): Promise<void> {

@@ -9,6 +9,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableConfig } from 'drizzle-orm/sqlite-core';
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
 import { DrizzleScheduleStorage } from '../../../desktop/src/main/scheduler-host/storage.js';
+import type { HandoffProvisioningService } from '../../../desktop/src/main/worktree/handoffProvisioning.js';
 import { createMaintenanceServices, type ReceiverPorts } from './maintenance-services.js';
 import { createModelOperationScope } from './wiring/services.js';
 
@@ -108,7 +109,11 @@ test('provisioning rechecks the captured hold generation before publication', as
   let writes = 0;
   const provisioning = { async retryProvisioning(_id: string, check?: () => void) {
     await resume.promise; check?.(); writes++; return { ok: true as const };
-  } };
+  }, async recordFailure(_input: unknown, check?: () => void) {
+    await resume.promise; check?.(); writes++; return { ok: true as const };
+  }, async dismissFailure(_id: string, check?: () => void) {
+    await resume.promise; check?.(); writes++; return { ok: true as const };
+  } } as unknown as HandoffProvisioningService;
   const manager = createMaintenanceServices({
     current: () => current, holdGeneration: () => generation, assertWritable() {}, receiver: () => null,
     provisioning: () => provisioning, scheduler: { createFromTemplate: () => assert.fail(), getSchedulerIfInitialized: () => null },
@@ -117,10 +122,11 @@ test('provisioning rechecks the captured hold generation before publication', as
   current = lease;
   const captured = manager.capture()!;
   assert.equal(captured.createFromTemplate, null);
-  const job = captured.retryProvisioning!('old');
+  const jobs = [captured.retryProvisioning!('old'), captured.dismissProvisioning!('old'),
+    captured.recordProvisioningFailure!({ sessionId: 'old', baseRepo: '/repo', sourceBranch: 'main', error: 'failed' })];
   generation++;
   resume.resolve();
-  await assert.rejects(job, /retired/);
+  for (const job of jobs) await assert.rejects(job, /retired/);
   assert.equal(writes, 0);
 });
 

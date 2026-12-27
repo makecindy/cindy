@@ -780,6 +780,81 @@ test('scheduler cleanup distinguishes restore-pending from accepted input', asyn
   assert.equal(bridge.hasPendingInput('empty'), false);
 });
 
+for (const resumeOnUserInput of [undefined, false, true]) {
+  test(`a new Host message waits behind restored worktree input (resumeOnUserInput=${resumeOnUserInput})`, async t => {
+    t = lifoCleanup(t);
+    const id = 'worktree-hold-host';
+    const old = {
+      clientId: 'old',
+      text: 'go',
+      persistedContent: 'go',
+      model: 'stored-model',
+      effort: '',
+      permissionMode: 'ask',
+      workingDir: '/tmp',
+      chatMessage: { clientId: 'old', role: 'user', content: 'go' },
+      createOpts: { agentKind: 'claude-code', model: 'stored-model', workingDir: '/tmp' },
+    };
+    let saved = { items: [old], queuePausedByUser: false };
+    const h = createHarness({
+      loadQueueSnapshot: async () => JSON.parse(JSON.stringify(saved)),
+      persistQueueSnapshot: async (_sid, items, _stopped, paused = false) => {
+        saved = JSON.parse(JSON.stringify({ items, queuePausedByUser: paused }));
+      },
+      holdRestorePausedQueue: () => true,
+    });
+    t.after(() => h.queue.dispose());
+    await h.queue.ensureQueueRestored(id);
+    assert.deepEqual(h.maker.sessions.get(id)?.sent ?? [], []);
+    assert.equal(h.queue.projection(id).queuePaused, true);
+    assert.deepEqual(h.queue.projection(id).pendingQueue.map(item => item.clientId), ['old']);
+    await h.queue.enqueue(id, { clientId: 'next', text: 'next' }, undefined, {});
+    const expected = ['old', 'next'];
+    if (resumeOnUserInput !== undefined) {
+      await h.queue.stop(id, { keepQueue: true, pauseQueue: true, resumeOnUserInput });
+      await h.queue.enqueue(id, { clientId: 'fresh', text: 'fresh' }, undefined, {});
+      expected.push('fresh');
+    }
+    await waitFor(() => saved.queuePausedByUser && saved.items.length === expected.length);
+    assert.deepEqual(h.maker.sessions.get(id)?.sent ?? [], []);
+    assert.deepEqual(h.queue.projection(id).pendingQueue.map(item => item.clientId), expected);
+    assert.equal(h.queue.projection(id).queuePaused, true);
+    await h.queue.resume(id);
+    await waitFor(() => h.maker.sessions.get(id)?.sent.length === 1);
+    const session = h.maker.sessions.get(id);
+    assert.equal(h.queue.projection(id).queuePaused, false);
+    for (let i = 1; i < expected.length; i++) {
+      session.emit({ type: 'done', data: {} });
+      await waitFor(() => session.sent.length === i + 1);
+    }
+    assert.deepEqual(session.sent, ['go', ...expected.slice(1)]);
+    assert.deepEqual(h.queue.projection(id).pendingQueue, []);
+  });
+}
+
+test('a new message does not release an ordinary restored queue on the Host', async t => {
+  t = lifoCleanup(t);
+  const id = 'ordinary-restored-host';
+  const old = {
+    clientId: 'old', text: 'go', persistedContent: 'go', model: 'stored-model', effort: '', permissionMode: 'ask', workingDir: '/tmp',
+    hostAcceptedAtMs: Date.now() - 2 * 60 * 60_000,
+    chatMessage: { clientId: 'old', role: 'user', content: 'go' },
+    createOpts: { agentKind: 'claude-code', model: 'stored-model', workingDir: '/tmp' },
+  };
+  const h = createHarness({
+    loadQueueSnapshot: async () => ({ items: [old], queuePausedByUser: false }),
+    persistQueueSnapshot: async () => {},
+    holdRestorePausedQueue: () => false,
+  });
+  t.after(() => h.queue.dispose());
+  await h.queue.ensureQueueRestored(id);
+  await h.queue.enqueue(id, { clientId: 'next', text: 'next' }, undefined, {});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(h.maker.sessions.get(id)?.sent ?? [], []);
+  assert.equal(h.queue.projection(id).queuePaused, true);
+  assert.deepEqual(h.queue.projection(id).pendingQueue.map(item => item.clientId), ['old', 'next']);
+});
+
 test('a task a desktop moved to another computer takes no input and starts no turn on the Host', async t => {
   t = lifoCleanup(t);
   const h = createHarness(); t.after(() => h.queue.dispose());

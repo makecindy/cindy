@@ -22414,6 +22414,7 @@
       "chatPlaceholder": "Vamos continuar conversando…",
       "worktreeCreating": "Criando worktree",
       "worktreeFailed": "Falha ao criar worktree",
+      "worktreeRunInProject": "Executar no projeto original",
       "extraDirsSaveFailed": "Falha ao salvar diretórios adicionais",
       "chatDropAreaAria": "Área para soltar arquivos da conversa",
       "openWorkingDirAria": "Abrir diretório de trabalho no gerenciador de arquivos do sistema",

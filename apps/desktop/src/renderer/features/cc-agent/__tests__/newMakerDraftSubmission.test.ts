@@ -456,6 +456,7 @@ async function submit(options: {
   modelNaming?: boolean;
   switchOwnerDuringNaming?: boolean;
   switchOwnerDuringCreate?: boolean;
+  switchOwnerDuringWorktreeCreate?: boolean;
   titlePreview?: string;
   remoteCreateEmpty?: boolean;
   localModelIssueText?: string;
@@ -468,6 +469,8 @@ async function submit(options: {
   writableDirs?: string[];
   finishPluginCheckout?: (request: { name: string; sourceBranch: string }) => Promise<void>;
   onFirstSend?: () => void;
+  worktreeFailure?: 'create' | 'throws' | 'task archived' | 'task update';
+  recordProvisioningFailure?: (input: unknown) => Promise<unknown>;
   toastError?: ReturnType<typeof vi.fn>;
 } = {}) {
   const providers = options.providers ?? [provider()];
@@ -585,6 +588,9 @@ async function submit(options: {
   });
   const createWorktree = vi.fn(async () => {
     leaveGoalPage('worktree');
+    if (options.switchOwnerDuringWorktreeCreate) { currentOwner = false; finishWorktree(); }
+    if (options.worktreeFailure === 'throws') throw new Error('worktree fixture failed');
+    if (options.worktreeFailure === 'create') return { ok: false as const, error: { kind: 'unknown', message: 'worktree fixture failed' } };
     return { ok: true as const, meta: { path: worktreePath, branch: 'cindy/creator' } };
   });
   precreatedWorktreeTesting.setLedgerApi({
@@ -604,6 +610,7 @@ async function submit(options: {
     getNewMakerWorktreeBranchPreference: async () => null,
     deviceLink: { invoke: invokeRemote },
     worktreeCreate: createWorktree,
+    worktreeRecordProvisioningFailure: options.recordProvisioningFailure,
     ghosts: { routeNewTask: options.pluginRoute },
     localDb: { sessions: { create: ipcCreate }, messages: { list: async () => [{ role: 'user', createdAt: '2026-10-31T00:00:00.000Z' }], create: createNote } }, maker: {
     enableOrca,
@@ -872,7 +879,9 @@ async function submit(options: {
     commitRemoteSessionHandoff: () => {}, rememberRecoverableHandoff: vi.fn(),
     deliverRecoverableHandoff: (_id: string, deliver: () => Promise<boolean>) => deliver(),
     getBranchName: (name: string) => `cindy/${name}`,
-    sessionService: { touchUserSend: vi.fn(async () => {}), get: async () => ({ status: 'active' }), update: async () => {} },
+    sessionService: { touchUserSend: vi.fn(async () => {}), get: async () => ({ status: options.worktreeFailure === 'task archived' ? 'archived' : 'active' }), update: async () => {
+      if (options.worktreeFailure === 'task update') throw new Error('worktree fixture failed');
+    } },
     crossAgentConvertService: { detect: async () => ({ items: [] }) },
     refreshWorktreeForSession: async () => {},
     worktreeCreationStore: {
@@ -881,6 +890,7 @@ async function submit(options: {
       set: vi.fn((_id: string, state: { status: string; name?: string }) => {
         if (state.status === 'failed') finishWorktree();
       }),
+      syncHostProvisioning: vi.fn(() => finishWorktree()),
     },
     saveComposerDraft: vi.fn(),
     setDraftPermissionMode: vi.fn(),
@@ -2215,6 +2225,58 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(result.createWorktree).toHaveBeenCalledWith(expect.objectContaining({
       onDemand: true, agentKind: 'pi', sourceBranch: 'release', sparseProfile: 'client',
     }));
+  });
+
+  it.each(['create', 'throws', 'task archived', 'task update'] as const)(
+    'hands a failed worktree over to the app and keeps the first message unsent (%s)', async worktreeFailure => {
+      const snapshot = { sessionId: 'created', status: 'failed', startedAt: 1, error: 'worktree fixture failed' };
+      const recordProvisioningFailure = vi.fn(async () => ({ ok: true, snapshot }));
+      const result = await submit({
+        agentKind: 'pi', worktreeFailure, recordProvisioningFailure,
+        worktree: { enabled: true, onDemand: true, sourceBranch: 'release', sparseProfile: 'client' },
+      });
+      const { worktreeCreationStore: store, restoreRemoteOptimisticDraft } = result.environment;
+      expect(recordProvisioningFailure).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        sessionId: 'created', baseRepo: '/fixture/repo', sourceBranch: 'release',
+        onDemand: true, agentKind: 'pi', sparseProfile: 'client', error: expect.stringMatching(/\S/),
+      }));
+      expect(store.syncHostProvisioning).toHaveBeenCalledExactlyOnceWith('created', snapshot);
+      expect(store.set).not.toHaveBeenCalledWith('created', expect.objectContaining({ status: 'failed' }));
+      expect(restoreRemoteOptimisticDraft).toHaveBeenCalledExactlyOnceWith('created', expect.objectContaining({
+        text: plainTextToTiptapDoc('hello'),
+      }));
+      expect(result.sendMessage).not.toHaveBeenCalled();
+    });
+
+  it.each([
+    ['refuses', async () => ({ ok: false, errorCode: 'PRECONDITION_FAILED' })],
+    ['fails', async () => { throw new Error('fixture record failed'); }],
+    ['cannot be reached', undefined],
+  ] as const)('still shows the failure and keeps the message when the app %s to record it', async (_label, recordProvisioningFailure) => {
+    const result = await submit({
+      worktreeFailure: 'create', recordProvisioningFailure, worktree: { enabled: true, sourceBranch: 'main' },
+    });
+    const { worktreeCreationStore: store, restoreRemoteOptimisticDraft } = result.environment;
+    expect(store.syncHostProvisioning).not.toHaveBeenCalled();
+    expect(store.set).toHaveBeenLastCalledWith('created', expect.objectContaining({ status: 'failed', error: 'worktree fixture failed' }));
+    await vi.waitFor(() => expect(restoreRemoteOptimisticDraft).toHaveBeenCalledOnce());
+    expect(result.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('does not record or restore a failed worktree into the next account after switching accounts during creation', async () => {
+    const recordProvisioningFailure = vi.fn(async () => ({ ok: true, snapshot: { sessionId: 'created', status: 'failed' } }));
+    const result = await submit({
+      worktreeFailure: 'create', switchOwnerDuringWorktreeCreate: true, recordProvisioningFailure,
+      worktree: { enabled: true, onDemand: true, sourceBranch: 'main' },
+    });
+    await new Promise<void>(resolve => { setTimeout(resolve, 0); });
+    const { worktreeCreationStore: store, restoreRemoteOptimisticDraft } = result.environment;
+    expect(result.createWorktree).toHaveBeenCalledOnce();
+    expect(recordProvisioningFailure).not.toHaveBeenCalled();
+    expect(store.syncHostProvisioning).not.toHaveBeenCalled();
+    expect(store.set).not.toHaveBeenCalledWith('created', expect.objectContaining({ status: 'failed' }));
+    expect(restoreRemoteOptimisticDraft).not.toHaveBeenCalled();
+    expect(result.sendMessage).not.toHaveBeenCalled();
   });
 
   it('drops the local worktree create reply before updating the next account’s send time', async () => {

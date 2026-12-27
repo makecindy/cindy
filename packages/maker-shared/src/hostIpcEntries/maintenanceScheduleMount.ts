@@ -66,6 +66,12 @@ const provisioningSnapshot = object({
   error: optional(text),
   interruptedOnRestart: optional(boolean),
 });
+const provisioningResult = object({
+  ok: boolean,
+  snapshot: optional(provisioningSnapshot),
+  errorCode: optional(choice('NOT_FOUND', 'PRECONDITION_FAILED', 'INTERNAL')),
+  message: optional(text),
+});
 const local = { contractVersion: 1, audience: ['local'], sender: 'trusted-app-renderer', nativeOnly: true } as const;
 const read = { ...local, access: 'read' } as const;
 const write = { ...local, access: 'write', timeoutMs: 60_000, awaitsAcceptedWork: true } as const;
@@ -88,14 +94,18 @@ export const MAINTENANCE_SCHEDULE_MOUNT_IPC: readonly HostIpcEntry[] = [
   { ...write, channel: 'maker:schedule:webhook-rotate-url', params: [id], result: object({ url: text }) },
   { ...write, channel: 'maker:schedule:webhook-set-secret', params: [id, optional(text)], result: object({ secret: optional(text) }) },
   { ...read, channel: 'maker:schedule:webhook-status', params: [id], result: nullable(webhookStatus) },
+  { ...write, channel: 'worktree:provisioning:dismiss', params: [id], result: provisioningResult },
+  {
+    ...write, channel: 'worktree:provisioning:record-failure',
+    params: [object({
+      sessionId: id, baseRepo: bounded(32768), sourceBranch: bounded(1024), name: optional(text),
+      onDemand: optional(boolean), agentKind: optional(text), sparseProfile: optional(text), error: text,
+    })],
+    result: provisioningResult,
+  },
   {
     ...write, channel: 'worktree:provisioning:retry', timeoutMs: 300_000,
     params: [id],
-    result: object({
-      ok: boolean,
-      snapshot: optional(provisioningSnapshot),
-      errorCode: optional(choice('NOT_FOUND', 'PRECONDITION_FAILED', 'INTERNAL')),
-      message: optional(text),
-    }),
+    result: provisioningResult,
   },
 ];

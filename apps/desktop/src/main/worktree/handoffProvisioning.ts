@@ -9,6 +9,7 @@ import type { PrepareHandoffWorktreeResult } from '../maker-ipc/handoffWorktree.
 import type { WorktreeMeta } from './types.js';
 import {
   WORKTREE_PROVISIONING_LOCK_ID,
+  type WorktreeProvisioningFailureInput,
   type WorktreeProvisioningProgress,
   type WorktreeProvisioningSnapshot,
   type WorktreeProvisioningStage,
@@ -25,6 +26,7 @@ export const DEFAULT_FAST_WAIT_MS = 3_000;
 
 export const INTERRUPTED_PROVISIONING_MESSAGE =
   '应用重启导致 worktree 创建中断，请重试创建或删除该任务。';
+const CORRUPT_RECORD_MESSAGE = '该任务的 worktree 创建记录已损坏，无法重试，请选择在原项目里运行。';
 
 export interface PersistedProvisioningEntry {
   sessionId: string;
@@ -54,8 +56,10 @@ export interface HandoffProvisioningPorts {
   ) => Promise<{
     state: 'active' | 'terminal' | 'missing';
     boundWorktreePath?: string | null;
+    localProjectDir?: string | null;
   }>;
   getRegisteredWorktree?: (sessionId: string) => WorktreeMeta | null;
+  canReplaceRegisteredWorktree?: (meta: WorktreeMeta) => Promise<boolean>;
   bindWorktreeToSession: (sessionId: string, meta: WorktreeMeta, assertCurrent?: () => void) => Promise<void>;
   updateQueuedWorkingDir?: (sessionId: string, worktreePath: string) => void;
   setProvisioningLock: (sessionId: string, locked: boolean) => void;
@@ -213,6 +217,10 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
   const foreignEntries = new Map<string, PersistedProvisioningEntry>();
   const listeners = new Set<(sessionId: string, snapshot: WorktreeProvisioningSnapshot | null) => void>();
   let loadedFromDisk = false;
+  let restoredQueueHold = false;
+  let lastCorruptArchiveAt = 0;
+  let archiveCorruptFileOnWrite = false;
+  let recordReadFailed = false;
   const reconciledOwners = new WeakSet<object>();
   const reconcilingOwners = new WeakMap<object, Promise<void>>();
   const needsAdmission = new WeakSet<PersistedProvisioningEntry>();
@@ -226,57 +234,131 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
     if (loadedFromDisk) return;
     loadedFromDisk = true;
     const file = filePath();
-    if (!file) return;
+    if (!file) {
+      restoredQueueHold = true;
+      return;
+    }
     try {
-      const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as { entries?: unknown };
-      if (!Array.isArray(parsed.entries)) return;
-      for (const raw of parsed.entries) {
-        const item = raw as Partial<PersistedProvisioningEntry> | null;
-        if (
-          !item ||
-          typeof item.sessionId !== 'string' ||
-          !item.sessionId ||
-          typeof item.baseRepo !== 'string' ||
-          !item.baseRepo ||
-          typeof item.workingDir !== 'string' ||
-          !item.workingDir ||
-          (item.status !== 'provisioning' && item.status !== 'failed') ||
-          typeof item.startedAt !== 'number'
-        ) {
-          continue;
-        }
-        const entry: PersistedProvisioningEntry = {
-          sessionId: item.sessionId,
-          baseRepo: item.baseRepo,
-          workingDir: item.workingDir,
-          ...(typeof item.dispatcherSessionId === 'string'
-            ? { dispatcherSessionId: item.dispatcherSessionId }
-            : {}),
-          ...(typeof item.sourceRef === 'string' ? { sourceRef: item.sourceRef } : {}),
-          ...(item.onDemand === true && typeof item.agentKind === 'string' ? { onDemand: true as const, agentKind: item.agentKind } : {}),
-          ...(typeof item.sparseProfile === 'string' ? { sparseProfile: item.sparseProfile } : {}),
-          ...(typeof item.name === 'string' ? { name: item.name } : {}),
-          status: item.status,
-          ...(item.stage === 'queued' || item.stage === 'creating' ? { stage: item.stage } : {}),
-          startedAt: item.startedAt,
-          ...(typeof item.error === 'string' ? { error: item.error } : {}),
-          ...(item.interruptedOnRestart === true ? { interruptedOnRestart: true } : {}),
-          ...(typeof item.ownerScopeKey === 'string' ? { ownerScopeKey: item.ownerScopeKey } : {}),
-        };
-        foreignEntries.set(entry.sessionId, entry);
+      const prefix = FILE_NAME + '.corrupt-';
+      for (const name of fs.readdirSync(path.dirname(file))) {
+        if (!name.startsWith(prefix)) continue;
+        const match = /^(\d+)-\d+(?:-\d+)?$/.exec(name.slice(prefix.length));
+        if (match) lastCorruptArchiveAt = Math.max(lastCorruptArchiveAt, Number(match[1]));
       }
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-        log.warn('worktree provisioning state file unreadable', {
-          error: error instanceof Error ? error.message : String(error),
-        });
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') restoredQueueHold = true;
+    }
+    let contents: string;
+    try {
+      contents = fs.readFileSync(file, 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+      restoredQueueHold = true;
+      recordReadFailed = true;
+      log.warn('worktree provisioning state file unreadable', { code: (error as NodeJS.ErrnoException).code });
+      return;
+    }
+    let parsed: { version?: unknown; entries?: unknown };
+    try {
+      parsed = JSON.parse(contents);
+      if (!parsed || typeof parsed !== 'object' || (parsed.version !== undefined && parsed.version !== 1) || !Array.isArray(parsed.entries)) {
+        throw new Error('Invalid worktree provisioning state');
       }
+    } catch {
+      restoredQueueHold = true;
+      archiveCorruptFileOnWrite = true;
+      log.warn('worktree provisioning state file invalid', {});
+      return;
+    }
+    const ownerScope = ports.getOwnerScopeKey();
+    const seenEntryOwners = new Map<string, string | null>();
+    for (const raw of parsed.entries as unknown[]) {
+      const item = raw && typeof raw === 'object' && !Array.isArray(raw)
+        ? raw as Partial<PersistedProvisioningEntry>
+        : null;
+      const sessionId = item && typeof item.sessionId === 'string' && item.sessionId ? item.sessionId : null;
+      if (!sessionId) {
+        restoredQueueHold = true;
+        archiveCorruptFileOnWrite = true;
+        log.warn('worktree provisioning state entry unrecognized', {});
+        continue;
+      }
+      const validOwner = typeof item?.ownerScopeKey === 'string' && item.ownerScopeKey ? item.ownerScopeKey : null;
+      const duplicate = seenEntryOwners.has(sessionId);
+      const previousOwner = seenEntryOwners.get(sessionId) ?? null;
+      if (!duplicate) seenEntryOwners.set(sessionId, validOwner);
+      const crossOwnerDuplicate = duplicate && (previousOwner === null || validOwner === null || previousOwner !== validOwner);
+      if (crossOwnerDuplicate) { restoredQueueHold = true; archiveCorruptFileOnWrite = true; }
+      if (duplicate) log.warn('worktree provisioning state entry duplicated', { sessionId });
+      const normalizedCorrupt = Boolean(item && item.error === CORRUPT_RECORD_MESSAGE && item.baseRepo === '' && item.workingDir === '');
+      const valid = Boolean(item &&
+        typeof item.baseRepo === 'string' && item.baseRepo &&
+        typeof item.workingDir === 'string' && item.workingDir &&
+        (item.status === 'provisioning' || item.status === 'failed') &&
+        typeof item.startedAt === 'number' &&
+        validOwner);
+      if (duplicate || normalizedCorrupt || !valid) {
+        foreignEntries.set(sessionId, {
+          sessionId,
+          baseRepo: '',
+          workingDir: '',
+          status: 'failed',
+          startedAt: typeof item?.startedAt === 'number' ? item.startedAt : 0,
+          error: CORRUPT_RECORD_MESSAGE,
+          ownerScopeKey: (crossOwnerDuplicate ? ownerScope ?? validOwner ?? previousOwner : validOwner ?? previousOwner ?? ownerScope) ?? '',
+        });
+        if (duplicate || !normalizedCorrupt) archiveCorruptFileOnWrite = true;
+        continue;
+      }
+      const entry: PersistedProvisioningEntry = {
+        sessionId,
+        baseRepo: item!.baseRepo!,
+        workingDir: item!.workingDir!,
+        ...(typeof item!.dispatcherSessionId === 'string'
+          ? { dispatcherSessionId: item!.dispatcherSessionId }
+          : {}),
+        ...(typeof item!.sourceRef === 'string' ? { sourceRef: item!.sourceRef } : {}),
+        ...(item!.onDemand === true && typeof item!.agentKind === 'string' ? { onDemand: true as const, agentKind: item!.agentKind } : {}),
+        ...(typeof item!.sparseProfile === 'string' ? { sparseProfile: item!.sparseProfile } : {}),
+        ...(typeof item!.name === 'string' ? { name: item!.name } : {}),
+        status: item!.status!,
+        ...(item!.stage === 'queued' || item!.stage === 'creating' ? { stage: item!.stage } : {}),
+        startedAt: item!.startedAt!,
+        ...(typeof item!.error === 'string' ? { error: item!.error } : {}),
+        ...(item!.interruptedOnRestart === true ? { interruptedOnRestart: true } : {}),
+        ...(typeof item!.ownerScopeKey === 'string' ? { ownerScopeKey: item!.ownerScopeKey } : {}),
+      };
+      foreignEntries.set(entry.sessionId, entry);
+    }
+  }
+
+  function archiveCorruptFile(file: string): boolean {
+    const stamp = now();
+    const stem = `${file}.corrupt-${restoredQueueHold ? '' : 'entry-'}${stamp}-${process.pid}`;
+    let backup = stem;
+    for (let i = 1; fs.existsSync(backup); i += 1) backup = `${stem}-${i}`;
+    try {
+      fs.renameSync(file, backup);
+      if (restoredQueueHold) lastCorruptArchiveAt = Math.max(lastCorruptArchiveAt, stamp);
+      log.warn('worktree provisioning state file archived', { backup });
+      archiveCorruptFileOnWrite = false;
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        archiveCorruptFileOnWrite = false;
+        return true;
+      }
+      log.warn('worktree provisioning state file archive failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return false;
     }
   }
 
   function persistToDisk(): void {
     const file = filePath();
-    if (!file) return;
+    if (!file || recordReadFailed) return;
+    if (archiveCorruptFileOnWrite && !archiveCorruptFile(file)) return;
     const merged = new Map<string, PersistedProvisioningEntry>();
     for (const [id, entry] of foreignEntries) merged.set(id, entry);
     for (const [id, entry] of entries) merged.set(id, entry);
@@ -871,6 +953,9 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
       if (!entry) {
         return { ok: false, errorCode: 'NOT_FOUND', message: '该任务没有待重试的 worktree 创建记录。' };
       }
+      if (entry.error === CORRUPT_RECORD_MESSAGE || !entry.baseRepo || !entry.workingDir) {
+        return { ok: false, errorCode: 'PRECONDITION_FAILED', message: CORRUPT_RECORD_MESSAGE };
+      }
       if (entry.status !== 'failed' || activeAttempts.has(sessionId)) {
         return {
           ok: false,
@@ -918,13 +1003,18 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
 
       let registered: WorktreeMeta | null = null;
       try {
-        const candidate = ports.getRegisteredWorktree?.(sessionId) ?? null;
+        let candidate = ports.getRegisteredWorktree?.(sessionId) ?? null;
+        const ownerScope = entry.ownerScopeKey ?? ports.getOwnerScopeKey();
+        if (candidate
+          && !getRegisteredWorktreeRejection({ ...candidate, backgroundCheckoutPending: undefined }, entry.baseRepo, ownerScope)
+          && await ports.canReplaceRegisteredWorktree?.(candidate)) {
+          if (!stillCurrent()) {
+            return { ok: false, errorCode: 'PRECONDITION_FAILED', message: '账号或任务状态已变化。' };
+          }
+          candidate = null;
+        }
         if (candidate) {
-          const rejection = getRegisteredWorktreeRejection(
-            candidate,
-            entry.baseRepo,
-            entry.ownerScopeKey ?? ports.getOwnerScopeKey(),
-          );
+          const rejection = getRegisteredWorktreeRejection(candidate, entry.baseRepo, ownerScope);
           if (rejection) {
             if (stillCurrent()) {
               entry.status = 'failed';
@@ -1000,6 +1090,60 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
       return { ok: true, snapshot };
     },
 
+    async recordFailure(
+      input: WorktreeProvisioningFailureInput,
+      assertCurrent?: () => void,
+    ): Promise<RetryProvisioningResult> {
+      const { sessionId } = input;
+      const ownerToken = ports.captureOwnerToken();
+      const lifecycle = await ports.readSessionLifecycle(sessionId);
+      assertCurrent?.();
+      const ownerScopeKey = ports.getOwnerScopeKey();
+      if (!ownerToken || !ownerScopeKey || !ports.isOwnerTokenCurrent(ownerToken)) {
+        return { ok: false, errorCode: 'PRECONDITION_FAILED', message: '账号或任务状态已变化。' };
+      }
+      const existing = service.getSnapshot(sessionId);
+      if (existing) return { ok: true, snapshot: existing };
+      if (lifecycle.state !== 'active' || lifecycle.boundWorktreePath || !lifecycle.localProjectDir) {
+        return { ok: false, errorCode: 'PRECONDITION_FAILED', message: '该任务不需要重试创建 worktree。' };
+      }
+      const entry: PersistedProvisioningEntry = {
+        sessionId,
+        baseRepo: ports.getRegisteredWorktree?.(sessionId)?.baseRepo ?? input.baseRepo,
+        workingDir: lifecycle.localProjectDir,
+        sourceRef: input.sourceBranch,
+        ...(input.onDemand ? { onDemand: true, agentKind: input.agentKind } : {}),
+        ...(input.sparseProfile ? { sparseProfile: input.sparseProfile } : {}),
+        ...(input.name ? { name: input.name } : {}),
+        status: 'failed',
+        startedAt: now(),
+        error: sanitizeProvisioningError(input.error),
+        ownerScopeKey,
+      };
+      entries.set(sessionId, entry);
+      persistToDisk();
+      ports.setProvisioningLock(sessionId, true);
+      const snapshot = toSnapshot(entry);
+      emitChange(sessionId, snapshot);
+      return { ok: true, snapshot };
+    },
+
+    async dismissFailure(sessionId: string, assertCurrent?: () => void): Promise<RetryProvisioningResult> {
+      await service.reconcileForCurrentOwner(assertCurrent).catch(() => undefined);
+      assertCurrent?.();
+      const entry = readOwnedEntry(sessionId);
+      if (!entry) return { ok: true };
+      if (entry.status !== 'failed' || activeAttempts.has(sessionId)) {
+        return { ok: false, errorCode: 'PRECONDITION_FAILED', message: 'worktree 正在创建中，请等待本次重试结束。' };
+      }
+      entries.delete(sessionId);
+      foreignEntries.delete(sessionId);
+      persistToDisk();
+      ports.setProvisioningLock(sessionId, false);
+      emitChange(sessionId, null);
+      return { ok: true };
+    },
+
     cancelProvisioning(sessionId: string): void {
       ensureLoadedFromDisk();
       const attempt = activeAttempts.get(sessionId);
@@ -1040,6 +1184,7 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
           return false;
         };
         if (!isCurrent()) return;
+        if (archiveCorruptFileOnWrite && restoredQueueHold) persistToDisk();
         const ownerScope = ports.getOwnerScopeKey();
         const candidates = [...foreignEntries.values()].filter((entry) =>
           isEntryOwnedByCurrent(entry, ownerScope),
@@ -1095,8 +1240,8 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
             foreignEntries.delete(entry.sessionId);
             entries.delete(entry.sessionId);
             recordChange();
+            ports.setProvisioningLock(entry.sessionId, false);
             if (needsAdmission.has(entry)) {
-              ports.setProvisioningLock(entry.sessionId, false);
               emitChange(entry.sessionId, null);
             }
             continue;
@@ -1128,7 +1273,7 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
               error: err instanceof Error ? err.message : String(err),
             });
           }
-          if (registered) {
+          if (registered && entry.status !== 'failed') {
             try {
               await ports.bindWorktreeToSession(entry.sessionId, registered, ...optionalAdmission(assertCurrent ? check : undefined));
               if (!isCurrent()) break;
@@ -1172,7 +1317,7 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
     },
 
     enforceLockIfBlocked(sessionId: string): boolean {
-      const blocked = readOwnedEntry(sessionId) !== null;
+      const blocked = service.isBlocked(sessionId);
       if (blocked) {
         ports.setProvisioningLock(sessionId, true);
       }
@@ -1181,6 +1326,12 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
 
     isBlocked(sessionId: string): boolean {
       return readOwnedEntry(sessionId) !== null;
+    },
+
+    holdsRestoredQueue(acceptedAtMs?: number): boolean {
+      ensureLoadedFromDisk();
+      return restoredQueueHold || (lastCorruptArchiveAt > 0 &&
+        (typeof acceptedAtMs !== 'number' || !Number.isFinite(acceptedAtMs) || acceptedAtMs <= lastCorruptArchiveAt));
     },
 
     getSnapshot(sessionId: string): WorktreeProvisioningSnapshot | null {

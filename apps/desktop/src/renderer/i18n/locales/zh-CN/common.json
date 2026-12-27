@@ -22008,6 +22008,7 @@
       "chatPlaceholder": "继续聊一聊…",
       "worktreeCreating": "正在创建 worktree…",
       "worktreeFailed": "创建 worktree 失败",
+      "worktreeRunInProject": "在原项目里运行",
       "extraDirsSaveFailed": "附加目录保存失败",
       "chatDropAreaAria": "对话区文件拖放区域",
       "openWorkingDirAria": "在系统文件管理器中打开工作目录",

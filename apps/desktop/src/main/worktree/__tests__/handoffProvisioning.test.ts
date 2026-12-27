@@ -1,3 +1,4 @@
+import syncFs from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,8 +11,13 @@ import {
   WORKTREE_PROVISIONING_LOCK_ID,
   type HandoffProvisioningPorts,
 } from '../handoffProvisioning.js';
+import { StartupQueuedInputResumeRunner } from '../../maker-ipc/startupQueuedInputResume.js';
 import { AgentInputCoordinator } from '../../maker-ipc/agent-input-coordinator.js';
-import { retryWorktreeProvisioning } from '../worktreeMaintenanceInputCore.js';
+import {
+  dismissWorktreeProvisioning,
+  recordWorktreeProvisioningFailure,
+  retryWorktreeProvisioning,
+} from '../worktreeMaintenanceInputCore.js';
 import type { WorktreeMeta } from '../types.js';
 import type { WorktreeProvisioningSnapshot } from '../../../shared/worktreeProvisioning.js';
 import { prepareHandoffWorktree, type PrepareHandoffWorktreeResult } from '../../maker-ipc/handoffWorktree.js';
@@ -1263,5 +1269,949 @@ describe('handoffProvisioning', () => {
     });
     await h.service.whenIdle('s-slow-ref');
     expect(h.boundWorktrees.get('s-slow-ref')?.sourceBranch).toBe('refs/remotes/origin/release/2.x');
+  });
+});
+
+describe('new task whose worktree could not be created', () => {
+  const failure = {
+    sessionId: 'task', baseRepo: '/repo', sourceBranch: 'release', name: 'cindy/pick',
+    onDemand: true, agentKind: 'codex', sparseProfile: 'client', error: 'No space left on device',
+  };
+  const createTask = async (overrides: Partial<HandoffProvisioningPorts> = {}) => {
+    const project = { state: 'active' as const, boundWorktreePath: null, localProjectDir: '/repo/app' };
+    const create = vi.fn<HandoffProvisioningPorts['createWorktree']>(async ({ sessionId }) =>
+      ({ ok: true, sessionId, meta: makeMeta(sessionId) }));
+    const h = await createHarness({ readSessionLifecycle: async () => project, createWorktree: create, ...overrides });
+    return {
+      ...h, create, journal: path.join(h.userDataDir, 'worktree-provisioning.json'),
+      record: (input: Partial<typeof failure> = {}) =>
+        recordWorktreeProvisioningFailure({ ...failure, ...input }, () => h.service),
+      dismiss: () => dismissWorktreeProvisioning('task', () => h.service),
+      retry: () => retryWorktreeProvisioning('task', () => h.service),
+    };
+  };
+
+  it('keeps blocking sends in every window and after a restart', async () => {
+    const h = await createTask();
+    const snapshot = { sessionId: 'task', status: 'failed', name: 'cindy/pick', error: 'No space left on device' };
+    expect(await h.record()).toMatchObject({ ok: true, snapshot });
+    expect(h.changes).toEqual([{ sessionId: 'task', snapshot: expect.objectContaining(snapshot) }]);
+    expect(h.service.isBlocked('task')).toBe(true);
+    expect(h.locks.get('task')).toBe(true);
+
+    const locks = new Map<string, boolean>();
+    const restarted = createHandoffProvisioningService({ ...h.ports, setProvisioningLock: (id, locked) => { locks.set(id, locked); } });
+    await restarted.reconcileForCurrentOwner();
+    expect(restarted.isBlocked('task')).toBe(true);
+    expect(locks.get('task')).toBe(true);
+    expect(restarted.listSnapshots()).toMatchObject([snapshot]);
+    expect(h.create).not.toHaveBeenCalled();
+  });
+
+  it('retries with the choices made for the task and then lets the user send', async () => {
+    const h = await createTask();
+    await h.record();
+    expect(await h.retry()).toMatchObject({ ok: true });
+    await h.service.whenIdle('task');
+    expect(h.create).toHaveBeenCalledOnce();
+    expect(h.create.mock.calls[0]![0]).toMatchObject({
+      sessionId: 'task', workingDir: '/repo/app', sourceRef: 'release', onDemand: true, agentKind: 'codex', sparseProfile: 'client',
+    });
+    expect(h.boundWorktrees.get('task')).toEqual(makeMeta('task'));
+    expect(h.service.isBlocked('task')).toBe(false);
+    expect(h.locks.get('task')).toBe(false);
+    expect(h.changes.at(-1)).toEqual({ sessionId: 'task', snapshot: null });
+  });
+
+  it('continues with the worktree that was already created when only the last step failed', async () => {
+    const meta = { ...makeMeta('task'), baseRepo: '/real/repo' };
+    const h = await createTask({ getRegisteredWorktree: () => meta, canReplaceRegisteredWorktree: async () => false });
+    await h.record();
+    expect(await h.retry()).toEqual({ ok: true });
+    expect(h.boundWorktrees.get('task')).toEqual(meta);
+    expect(h.create).not.toHaveBeenCalled();
+    expect(h.discarded).toEqual([]);
+  });
+
+  it('runs in the original project without creating, sending or deleting anything', async () => {
+    const h = await createTask({ getRegisteredWorktree: () => makeMeta('task') });
+    await h.record();
+    expect(await Promise.all([h.dismiss(), h.dismiss()])).toEqual([{ ok: true }, { ok: true }]);
+    expect(h.service.isBlocked('task')).toBe(false);
+    expect(h.locks.get('task')).toBe(false);
+    expect(h.changes.filter(change => change.snapshot === null)).toHaveLength(1);
+    await expect(fs.stat(h.journal)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await h.retry()).toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
+    expect(h.create).not.toHaveBeenCalled();
+    expect(h.boundWorktrees.size).toBe(0);
+    expect(h.discarded).toEqual([]);
+  });
+
+  it('refuses to leave while a retry is running and keeps the worktree it creates', async () => {
+    const gate = deferred<PrepareHandoffWorktreeResult>();
+    const create = vi.fn(() => gate.promise);
+    const h = await createTask({ createWorktree: create });
+    await h.record();
+    await h.retry();
+    expect(await h.dismiss()).toMatchObject({ ok: false, errorCode: 'PRECONDITION_FAILED' });
+    expect(h.service.isBlocked('task')).toBe(true);
+    expect(create.mock.calls).toHaveLength(1);
+    gate.resolve({ ok: true, sessionId: 'task', meta: makeMeta('task') });
+    await h.service.whenIdle('task');
+    expect(h.boundWorktrees.get('task')).toEqual(makeMeta('task'));
+    expect(h.discarded).toEqual([]);
+  });
+
+  it.each(['retry', 'dismiss'] as const)('settles on one outcome when two windows choose differently (%s first)', async first => {
+    const gate = deferred<PrepareHandoffWorktreeResult>();
+    const create = vi.fn(() => gate.promise);
+    const h = await createTask({ createWorktree: create });
+    await h.record();
+    const results = first === 'retry'
+      ? await Promise.all([h.retry(), h.dismiss()])
+      : (await Promise.all([h.dismiss(), h.retry()])).reverse();
+    gate.resolve({ ok: true, sessionId: 'task', meta: makeMeta('task') });
+    await h.service.whenIdle('task');
+    expect(results.filter(result => result.ok)).toHaveLength(1);
+    expect(create).toHaveBeenCalledTimes(results[0]!.ok ? 1 : 0);
+    expect(h.boundWorktrees.size).toBe(results[0]!.ok ? 1 : 0);
+    expect(h.service.isBlocked('task')).toBe(false);
+    expect(h.discarded).toEqual([]);
+  });
+
+  it('always leaves a way out when every retry fails', async () => {
+    const h = await createTask({ createWorktree: async () => ({ ok: false, message: 'not a git repository' }) });
+    await h.record();
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await h.retry();
+      await h.service.whenIdle('task');
+      expect(h.service.getSnapshot('task')).toMatchObject({ status: 'failed', error: 'not a git repository' });
+      expect(h.locks.get('task')).toBe(true);
+    }
+    expect(await h.dismiss()).toEqual({ ok: true });
+    expect(h.locks.get('task')).toBe(false);
+  });
+
+  it.each([
+    ['already runs in its worktree', { state: 'active', boundWorktreePath: '/wt', localProjectDir: '/wt' }],
+    ['runs on another machine', { state: 'active', boundWorktreePath: null, localProjectDir: null }],
+    ['is archived', { state: 'terminal' }],
+    ['belongs to another account', { state: 'missing' }],
+  ] as const)('does not block a task that %s', async (_label, lifecycle) => {
+    const h = await createTask({ readSessionLifecycle: async () => lifecycle });
+    expect(await h.record()).toMatchObject({ ok: false, errorCode: 'PRECONDITION_FAILED' });
+    expect(h.service.isBlocked('task')).toBe(false);
+    expect(h.locks.size).toBe(0);
+    await expect(fs.stat(h.journal)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('does not record for the next account when the user switches meanwhile', async () => {
+    const lookup = deferred<{ state: 'active'; boundWorktreePath: null; localProjectDir: string }>();
+    const read = vi.fn(() => lookup.promise);
+    const h = await createTask({ readSessionLifecycle: read });
+    const pending = h.record();
+    await vi.waitFor(() => expect(read).toHaveBeenCalled());
+    h.switchOwner('owner-b');
+    lookup.resolve({ state: 'active', boundWorktreePath: null, localProjectDir: '/repo' });
+    expect(await pending).toMatchObject({ ok: false, errorCode: 'PRECONDITION_FAILED' });
+    expect(h.locks.size).toBe(0);
+  });
+
+  it.each([
+    { sessionId: ' ' }, { baseRepo: 'relative' }, { sourceBranch: '--force' }, { sparseProfile: '../x' },
+  ])('rejects invalid input %j', async input => {
+    const h = await createTask();
+    await expect(h.record(input)).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    expect(h.locks.size).toBe(0);
+  });
+});
+
+describe('retrying a task dispatched in the background', () => {
+  const settle = async () => {
+    for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve));
+  };
+
+  it.each([
+    ['its registered worktree when that is intact', false, false],
+    ['a new worktree when the registered one is missing or incomplete', true, false],
+    ['the original project when the user chooses that', true, true],
+  ] as const)('runs the queued message once in %s', async (_label, replace, leave) => {
+    const id = 'dispatched';
+    const registered = makeMeta(id);
+    const fresh = makeMeta(id, '/repo/.cindy-worktrees/fresh');
+    const sendToAgent = vi.fn(async (_id: string, _message: unknown, _createOpts: unknown, options: { onVendorTurnReserved?: (turn: number) => void }) => {
+      options.onVendorTurnReserved?.(1);
+      return { kind: 'session-dispatch', source: 'test', dispatched: true };
+    });
+    const queue = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
+      sendToAgent, steerToAgent: vi.fn(), abortSession: vi.fn(), isTurnRunning: () => false,
+      hasPendingInteraction: () => false, getAgentKind: () => null, getSdkSessionId: vi.fn(async () => null),
+      createUserMessage: vi.fn(async () => {}), touchUserSend: vi.fn(async () => {}), emitProjection: vi.fn(),
+    } as never);
+    const create = vi.fn<HandoffProvisioningPorts['createWorktree']>()
+      .mockResolvedValueOnce({ ok: false, message: 'first attempt failed' })
+      .mockResolvedValue({ ok: true, sessionId: id, meta: fresh });
+    const h = await createHarness({
+      isQueueBusy: async () => true, createWorktree: create, getRegisteredWorktree: () => registered,
+      canReplaceRegisteredWorktree: async () => replace,
+      setProvisioningLock: (sid, locked) => queue.setInteractionLock(sid, WORKTREE_PROVISIONING_LOCK_ID, locked, { preserveOnStop: true }),
+      updateQueuedWorkingDir: (sid, dir) => queue.updateQueuedWorkingDir(sid, dir),
+    });
+    await h.service.beginProvisioning({ sessionId: id, baseRepo: '/repo', workingDir: '/repo' });
+    await h.service.whenIdle(id);
+    queue.enqueue(id, {
+      clientId: 'first', text: 'go', persistedContent: 'go', model: 'model', effort: 'medium', permissionMode: 'default', workingDir: '/repo',
+      chatMessage: { clientId: 'first', role: 'user', content: 'go', isStreaming: false, createdAt: '2026-06-07T00:00:00.000Z' },
+      createOpts: { agentKind: 'claude-code', workingDir: '/repo', model: 'model', effort: 'medium', permissionMode: 'default' },
+    } as never);
+    await settle();
+    expect(sendToAgent).not.toHaveBeenCalled();
+
+    expect(await (leave ? h.service.dismissFailure(id) : h.service.retryProvisioning(id))).toMatchObject({ ok: true });
+    await h.service.whenIdle(id);
+    const target = replace ? fresh : registered;
+    await vi.waitFor(() => expect(sendToAgent).toHaveBeenCalled());
+    await settle();
+    expect(sendToAgent).toHaveBeenCalledOnce();
+    if (leave) expect(JSON.stringify(sendToAgent.mock.calls[0])).not.toContain('.cindy-worktrees');
+    else expect(JSON.stringify(sendToAgent.mock.calls[0])).toContain(target.path);
+    expect(create).toHaveBeenCalledTimes(replace && !leave ? 2 : 1);
+    expect(h.boundWorktrees.get(id)).toEqual(leave ? undefined : target);
+    expect(h.discarded).toEqual([]);
+  });
+
+  const corruptMessage = '该任务的 worktree 创建记录已损坏，无法重试，请选择在原项目里运行。';
+  const queuedItem = (workingDir = '/repo') => ({
+    clientId: 'first', text: 'go', persistedContent: 'go', model: 'model', effort: 'medium', permissionMode: 'default', workingDir,
+    chatMessage: { clientId: 'first', role: 'user' as const, content: 'go', isStreaming: false, createdAt: '2026-06-07T00:00:00.000Z' },
+    createOpts: { agentKind: 'claude-code', workingDir, model: 'model', effort: 'medium', permissionMode: 'default' },
+    hostAcceptedAtMs: Date.now(),
+  });
+  const makeSender = () => vi.fn(async (_id: string, _message: unknown, _createOpts: unknown, options: { onVendorTurnReserved?: (turn: number) => void }) => {
+    options.onVendorTurnReserved?.(1);
+    return { kind: 'session-dispatch', source: 'test', dispatched: true };
+  });
+  const makeQueue = (
+    sendToAgent: ReturnType<typeof makeSender>,
+    restarted: ReturnType<typeof createHandoffProvisioningService>,
+    extra: Record<string, unknown> = {},
+  ) => new AgentInputCoordinator({
+    mayStartQueuedDispatch: (sid: string) => !restarted.isBlocked(sid),
+    closeSessionForRebuild: async () => {},
+    sendToAgent, steerToAgent: vi.fn(), abortSession: vi.fn(async () => {}), isTurnRunning: () => false,
+    hasPendingInteraction: () => false, getAgentKind: () => null, getSdkSessionId: vi.fn(async () => null),
+    createUserMessage: vi.fn(async () => {}), touchUserSend: vi.fn(async () => {}), emitProjection: vi.fn(),
+    loadQueueSnapshot: async () => [queuedItem()],
+    holdRestorePausedQueue: restarted.holdsRestoredQueue,
+    ...extra,
+  } as never);
+  const runStartup = async (queue: AgentInputCoordinator, id: string) => new StartupQueuedInputResumeRunner({
+    isCurrent: () => true, isEligible: async () => true, listCandidateSessionIds: async () => [id],
+    ensureQueueRestored: sid => queue.ensureQueueRestored(sid),
+    resumeSessionQueue: sid => queue.resumeRestoredQueueForStartup(sid),
+    setTimer: () => null, clearTimer: () => {}, log: () => {},
+  }).run();
+
+  it.each([
+    ['queue', 'dismiss'], ['queue', 'retry'], ['record', 'dismiss'], ['record', 'retry'], ['record', 'registered'], ['record', 'early retry'],
+  ] as const)('waits for a click after a restart that restores the %s first, then runs once (%s)', async (first, choice) => {
+    const id = 'dispatched';
+    const fresh = makeMeta(id, '/repo/.cindy-worktrees/fresh');
+    const live = { queue: null as AgentInputCoordinator | null };
+    const create = vi.fn<HandoffProvisioningPorts['createWorktree']>()
+      .mockResolvedValueOnce({ ok: false, message: 'first attempt failed' })
+      .mockResolvedValue({ ok: true, sessionId: id, meta: fresh });
+    const h = await createHarness({
+      isQueueBusy: async () => true, createWorktree: create,
+      setProvisioningLock: (sid, locked) => { live.queue?.setInteractionLock(sid, WORKTREE_PROVISIONING_LOCK_ID, locked, { preserveOnStop: true }); },
+      updateQueuedWorkingDir: (sid, dir) => live.queue?.updateQueuedWorkingDir(sid, dir),
+    });
+    await h.service.beginProvisioning({ sessionId: id, baseRepo: '/repo', workingDir: '/repo' });
+    await h.service.whenIdle(id);
+
+    const restarted = createHandoffProvisioningService({
+      ...h.ports,
+      ...(choice === 'registered' ? { getRegisteredWorktree: () => fresh } : {}),
+    });
+    const sendToAgent = makeSender();
+    const queue = live.queue = makeQueue(sendToAgent, restarted);
+    if (first === 'record') await restarted.reconcileForCurrentOwner();
+    if (choice === 'registered') {
+      expect(restarted.isBlocked(id)).toBe(true);
+      expect(h.boundWorktrees.has(id)).toBe(false);
+      expect(queue.getProjection(id).queueInteractionLocks).toContain(WORKTREE_PROVISIONING_LOCK_ID);
+    }
+    if (choice === 'early retry') {
+      expect(await restarted.retryProvisioning(id)).toMatchObject({ ok: true });
+      await restarted.whenIdle(id);
+      await queue.ensureQueueRestored(id);
+      const queued = queue.getProjection(id).pendingQueue[0]!;
+      expect(queued.workingDir).toBe(fresh.path);
+      expect(queued.createOpts.workingDir).toBe(fresh.path);
+    }
+    await runStartup(queue, id);
+    await settle();
+    if (choice === 'early retry') {
+      await vi.waitFor(() => expect(sendToAgent).toHaveBeenCalledOnce());
+      expect(sendToAgent.mock.calls[0]![2]).toMatchObject({ workingDir: fresh.path });
+      return;
+    }
+    expect(sendToAgent).not.toHaveBeenCalled();
+    expect(await (choice === 'dismiss' ? restarted.dismissFailure(id) : restarted.retryProvisioning(id))).toMatchObject({ ok: true });
+    await restarted.whenIdle(id);
+    await vi.waitFor(() => expect(sendToAgent).toHaveBeenCalled());
+    await settle();
+    expect(sendToAgent).toHaveBeenCalledOnce();
+    expect(JSON.stringify(sendToAgent.mock.calls[0]).includes(fresh.path)).toBe(choice !== 'dismiss');
+  });
+
+  it('treats a corrupt entry with a recognizable task as failed for that task only', async () => {
+    const id = 'dispatched';
+    const h = await createHarness();
+    const file = path.join(h.userDataDir, 'worktree-provisioning.json');
+    await fs.writeFile(file, JSON.stringify({ version: 1, entries: [{ sessionId: id }] }));
+    const restarted = createHandoffProvisioningService(h.ports);
+    expect(restarted.holdsRestoredQueue()).toBe(false);
+    expect(restarted.isBlocked(id)).toBe(true);
+    expect(restarted.isBlocked('other')).toBe(false);
+    await restarted.reconcileForCurrentOwner();
+    expect(h.locks.get(id)).toBe(true);
+    expect(restarted.getSnapshot(id)).toMatchObject({ status: 'failed', error: corruptMessage });
+    expect(await restarted.retryProvisioning(id)).toEqual({ ok: false, errorCode: 'PRECONDITION_FAILED', message: corruptMessage });
+    expect(h.locks.get(id)).toBe(true);
+    const sendToAgent = makeSender();
+    const queue = makeQueue(sendToAgent, restarted);
+    await runStartup(queue, 'other');
+    await vi.waitFor(() => expect(sendToAgent).toHaveBeenCalledOnce());
+    expect(sendToAgent.mock.calls[0]![0]).toBe('other');
+    expect(sendToAgent.mock.calls[0]![2]).toMatchObject({ workingDir: '/repo' });
+    expect(await restarted.beginProvisioning({ sessionId: 'other-wt', baseRepo: '/repo', workingDir: '/repo' })).toMatchObject({ state: 'ready' });
+    expect(restarted.isBlocked('other-wt')).toBe(false);
+    expect(h.boundWorktrees.get('other-wt')).toBeDefined();
+    expect(await restarted.dismissFailure(id)).toEqual({ ok: true });
+    expect(restarted.isBlocked(id)).toBe(false);
+    expect(h.locks.get(id)).toBe(false);
+  });
+
+  it.each(['truncated', 'directory'] as const)('holds the restored queue after a %s record file until continue, then runs once in the original project', async kind => {
+    const id = 'dispatched';
+    const h = await createHarness();
+    const file = path.join(h.userDataDir, 'worktree-provisioning.json');
+    const original = '{"entries":[';
+    if (kind === 'truncated') await fs.writeFile(file, original);
+    else await fs.mkdir(file);
+    const restarted = createHandoffProvisioningService(h.ports);
+    expect(restarted.holdsRestoredQueue()).toBe(true);
+    expect(restarted.isBlocked(id)).toBe(false);
+    expect(restarted.isBlocked('other')).toBe(false);
+    const sendToAgent = makeSender();
+    const queue = makeQueue(sendToAgent, restarted);
+    await runStartup(queue, id);
+    await settle();
+    expect(sendToAgent).not.toHaveBeenCalled();
+    expect(queue.getProjection(id).pendingQueue).toHaveLength(1);
+    queue.resume(id);
+    await vi.waitFor(() => expect(sendToAgent).toHaveBeenCalledOnce());
+    await settle();
+    expect(sendToAgent).toHaveBeenCalledOnce();
+    expect(sendToAgent.mock.calls[0]![0]).toBe(id);
+    expect(sendToAgent.mock.calls[0]![2]).toMatchObject({ workingDir: '/repo' });
+    expect(await queue.resumeRestoredQueueForStartup(id)).toBe(false);
+    await settle();
+    expect(sendToAgent).toHaveBeenCalledOnce();
+    const otherSend = makeSender();
+    const newQueue = makeQueue(otherSend, restarted, {
+      loadQueueSnapshot: async () => [],
+    });
+    await newQueue.ensureQueueRestored('unrelated');
+    newQueue.enqueue('unrelated', queuedItem() as never);
+    await vi.waitFor(() => expect(otherSend).toHaveBeenCalledOnce());
+    expect(await restarted.beginProvisioning({ sessionId: 'other', baseRepo: '/repo', workingDir: '/repo' })).toMatchObject({ state: 'ready' });
+    const files = await fs.readdir(h.userDataDir);
+    const backup = files.find(name => name.startsWith('worktree-provisioning.json.'));
+    if (kind === 'truncated') {
+      expect(backup).toBeDefined();
+      expect(await fs.readFile(path.join(h.userDataDir, backup!), 'utf8')).toBe(original);
+    } else {
+      expect(backup).toBeUndefined();
+      expect((await fs.stat(file)).isDirectory()).toBe(true);
+    }
+  });
+
+  it('archives a corrupt record file before writing new state', async () => {
+    const gate = deferred<PrepareHandoffWorktreeResult>();
+    const h = await createHarness({ isQueueBusy: async () => true, createWorktree: () => gate.promise });
+    const file = path.join(h.userDataDir, 'worktree-provisioning.json');
+    const original = '{"entries":[';
+    await fs.writeFile(file, original);
+    const restarted = createHandoffProvisioningService(h.ports);
+    expect(restarted.holdsRestoredQueue()).toBe(true);
+    expect(await restarted.beginProvisioning({ sessionId: 'new-task', baseRepo: '/repo', workingDir: '/repo', fastWaitMs: 0 }))
+      .toMatchObject({ state: 'provisioning' });
+    const backups = (await fs.readdir(h.userDataDir)).filter(name => name.startsWith('worktree-provisioning.json.'));
+    expect(backups).toHaveLength(1);
+    expect(await fs.readFile(path.join(h.userDataDir, backups[0]!), 'utf8')).toBe(original);
+    expect(JSON.parse(await fs.readFile(file, 'utf8'))).toMatchObject({
+      version: 1, entries: [{ sessionId: 'new-task', status: 'provisioning' }],
+    });
+    restarted.cancelProvisioning('new-task');
+    gate.resolve({ ok: false, message: 'cancelled' });
+    await restarted.whenIdle('new-task');
+  });
+
+  it('uses the bound worktree for queued input after exiting before the updated queue is saved', async () => {
+    const id = 'dispatched';
+    const fresh = makeMeta(id, '/repo/.cindy-worktrees/fresh');
+    const h = await createHarness({
+      isQueueBusy: async () => true,
+      createWorktree: vi.fn<HandoffProvisioningPorts['createWorktree']>()
+        .mockResolvedValueOnce({ ok: false, message: 'first attempt failed' })
+        .mockResolvedValue({ ok: true, sessionId: id, meta: fresh }),
+    });
+    await h.service.beginProvisioning({ sessionId: id, baseRepo: '/repo', workingDir: '/repo' });
+    await h.service.whenIdle(id);
+    expect(await h.service.retryProvisioning(id)).toMatchObject({ ok: true });
+    await h.service.whenIdle(id);
+    const restarted = createHandoffProvisioningService(h.ports);
+    expect(restarted.isBlocked(id)).toBe(false);
+    const sendToAgent = makeSender();
+    const queue = makeQueue(sendToAgent, restarted, {
+      resolveRestoredWorkingDir: async (sid: string) => {
+        const lifecycle = h.lifecycles.get(sid);
+        return lifecycle?.worktreePath && lifecycle.workingDir === lifecycle.worktreePath ? lifecycle.worktreePath : null;
+      },
+    });
+    await queue.ensureQueueRestored(id);
+    const queued = queue.getProjection(id).pendingQueue[0]!;
+    expect(queued.workingDir).toBe(fresh.path);
+    expect(queued.createOpts.workingDir).toBe(fresh.path);
+    await runStartup(queue, id);
+    await vi.waitFor(() => expect(sendToAgent).toHaveBeenCalledOnce());
+    await settle();
+    expect(sendToAgent).toHaveBeenCalledOnce();
+    expect(sendToAgent.mock.calls[0]![2]).toMatchObject({ workingDir: fresh.path });
+  });
+
+
+  const corruptRecordFile = async (userDataDir: string, content = '{"entries":[') => {
+    const file = path.join(userDataDir, 'worktree-provisioning.json');
+    await fs.writeFile(file, content);
+    return file;
+  };
+  const extraQueuedItem = (clientId: string, text: string) => ({
+    ...queuedItem(),
+    clientId,
+    text,
+    persistedContent: text,
+    chatMessage: { ...queuedItem().chatMessage, clientId, content: text },
+  });
+  const writeDuplicateRecord = async (
+    userDataDir: string,
+    first: Record<string, unknown>,
+    second: Record<string, unknown>,
+  ) => {
+    const file = path.join(userDataDir, 'worktree-provisioning.json');
+    await fs.writeFile(file, JSON.stringify({ version: 1, entries: [first, second] }));
+  };
+
+  it('does not auto-send a restored resumable Worker report while the worktree record is corrupt', async () => {
+    const id = 'dispatched';
+    const h = await createHarness();
+    await corruptRecordFile(h.userDataDir);
+    const service = createHandoffProvisioningService(h.ports);
+    await service.reconcileForCurrentOwner();
+    const send = makeSender();
+    const report = {
+      ...queuedItem(),
+      clientId: 'report-1',
+      origin: { kind: 'orca', senderLabel: 'worker-1' },
+      orcaReportDelivery: { workerId: 'worker-1' },
+    };
+    const queue = makeQueue(send, service, {
+      loadQueueSnapshot: async () => [report],
+      canRestoreOrcaReport: async () => true,
+    });
+    await runStartup(queue, id);
+    await settle();
+    expect(send).not.toHaveBeenCalled();
+    expect(queue.getQueueControlSnapshot(id).pendingQueue.map(item => item.clientId)).toEqual(['report-1']);
+    expect(queue.getProjection(id).queuePaused).toBe(true);
+    queue.resume(id);
+    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+    await settle();
+    expect(send.mock.calls[0]?.[0]).toBe(id);
+    expect(send.mock.calls[0]?.[2]).toMatchObject({ workingDir: '/repo' });
+  });
+
+  it('queues a manual message behind both restored messages until continue', async () => {
+    const id = 'dispatched';
+    const h = await createHarness();
+    await corruptRecordFile(h.userDataDir);
+    const service = createHandoffProvisioningService(h.ports);
+    await service.reconcileForCurrentOwner();
+    const send = makeSender();
+    let saved = {
+      items: [queuedItem(), extraQueuedItem('second', 'go again')],
+      queuePausedByUser: false,
+    };
+    const queue = makeQueue(send, service, {
+      loadQueueSnapshot: async () => saved,
+      persistQueueSnapshot: (_sid: string, items: typeof saved.items, _stopped: boolean, paused = false) => {
+        saved = JSON.parse(JSON.stringify({ items, queuePausedByUser: paused }));
+      },
+    });
+    await runStartup(queue, id);
+    await settle();
+    expect(send).not.toHaveBeenCalled();
+    queue.enqueue(id, extraQueuedItem('next', 'next') as never, {
+      resumeRestorePausedQueue: true,
+      manualUiSend: true,
+    });
+    await settle();
+    expect(send).not.toHaveBeenCalled();
+    expect(queue.getProjection(id).queuePaused).toBe(true);
+    expect(saved.queuePausedByUser).toBe(true);
+    expect(saved.items.map(item => item.clientId)).toEqual(['first', 'second', 'next']);
+    queue.resume(id);
+    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+    for (const count of [2, 3]) {
+      queue.onTurnEvent(id, 'done');
+      await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(count));
+    }
+    expect(send.mock.calls.map(call => (call[1] as { content: string }).content)).toEqual(['go', 'go again', 'next']);
+    expect(queue.getProjection(id).queuePaused).toBe(false);
+  });
+
+  it('does not resend restored messages after the corrupt record file was archived and the app restarts', async () => {
+    const id = 'dispatched';
+    const h = await createHarness();
+    await corruptRecordFile(h.userDataDir);
+    const service = createHandoffProvisioningService(h.ports);
+    await service.reconcileForCurrentOwner();
+    const send = makeSender();
+    let saved = { items: [queuedItem()], queuePausedByUser: false };
+    const queue = makeQueue(send, service, {
+      loadQueueSnapshot: async () => saved,
+      persistQueueSnapshot: (_sid: string, items: typeof saved.items, _stopped: boolean, paused = false) => {
+        saved = JSON.parse(JSON.stringify({ items, queuePausedByUser: paused }));
+      },
+    });
+    await runStartup(queue, id);
+    await settle();
+    expect(send).not.toHaveBeenCalled();
+    expect(saved.queuePausedByUser).toBe(true);
+    expect(await service.beginProvisioning({ sessionId: 'other', baseRepo: '/repo', workingDir: '/repo' }))
+      .toMatchObject({ state: 'ready' });
+    expect((await fs.readdir(h.userDataDir)).some(name => name.startsWith('worktree-provisioning.json.'))).toBe(true);
+    const restarted = createHandoffProvisioningService(h.ports);
+    expect(restarted.holdsRestoredQueue(saved.items[0].hostAcceptedAtMs)).toBe(false);
+    const nextSend = makeSender();
+    const nextQueue = makeQueue(nextSend, restarted, {
+      loadQueueSnapshot: async () => saved,
+      persistQueueSnapshot: async () => {},
+    });
+    await runStartup(nextQueue, id);
+    await settle();
+    expect(nextSend).not.toHaveBeenCalled();
+    expect(nextQueue.getProjection(id).queuePaused).toBe(true);
+  });
+
+  it('keeps restored messages blocked after a crash before the paused queue snapshot is flushed', async () => {
+    const id = 'dispatched';
+    const h = await createHarness({ now: Date.now });
+    const stale = { items: [queuedItem()], queuePausedByUser: false };
+    await corruptRecordFile(h.userDataDir);
+    const service = createHandoffProvisioningService(h.ports);
+    await service.reconcileForCurrentOwner();
+    const send = makeSender();
+    const queue = makeQueue(send, service, {
+      loadQueueSnapshot: async () => JSON.parse(JSON.stringify(stale)),
+      persistQueueSnapshot: async () => {},
+    });
+    await runStartup(queue, id);
+    await settle();
+    expect(send).not.toHaveBeenCalled();
+    const restarted = createHandoffProvisioningService(h.ports);
+    expect(restarted.holdsRestoredQueue()).toBe(true);
+    const nextSend = makeSender();
+    const nextQueue = makeQueue(nextSend, restarted, {
+      loadQueueSnapshot: async () => JSON.parse(JSON.stringify(stale)),
+      persistQueueSnapshot: async () => {},
+    });
+    await runStartup(nextQueue, id);
+    await settle();
+    expect(nextSend).not.toHaveBeenCalled();
+    expect(nextQueue.getProjection(id).queuePaused).toBe(true);
+  });
+
+  it('preserves a saved user pause when the worktree record is corrupt', async () => {
+    const id = 'dispatched';
+    const h = await createHarness();
+    await corruptRecordFile(h.userDataDir);
+    const service = createHandoffProvisioningService(h.ports);
+    await service.reconcileForCurrentOwner();
+    const send = makeSender();
+    let saved = { items: [queuedItem()], queuePausedByUser: true };
+    const queue = makeQueue(send, service, {
+      loadQueueSnapshot: async () => JSON.parse(JSON.stringify(saved)),
+      persistQueueSnapshot: (_sid: string, items: typeof saved.items, _stopped: boolean, paused = false) => {
+        saved = JSON.parse(JSON.stringify({ items, queuePausedByUser: paused }));
+      },
+    });
+    await runStartup(queue, id);
+    await settle();
+    expect(send).not.toHaveBeenCalled();
+    expect(saved.queuePausedByUser).toBe(true);
+    expect(queue.resumeRestoredQueueForStartup(id)).toBe(false);
+    queue.resume(id);
+    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+    await settle();
+    expect(send.mock.calls[0]?.[2]).toMatchObject({ workingDir: '/repo' });
+  });
+
+  it('auto-releases an ordinary restore-paused legacy queue', async () => {
+    const id = 'dispatched';
+    const h = await createHarness();
+    const send = makeSender();
+    let saved = { items: [queuedItem()], queuePausedByUser: false };
+    const queue = makeQueue(send, h.service, {
+      loadQueueSnapshot: async () => JSON.parse(JSON.stringify(saved)),
+      persistQueueSnapshot: (_sid: string, items: typeof saved.items, _stopped: boolean, paused = false) => {
+        saved = JSON.parse(JSON.stringify({ items, queuePausedByUser: paused }));
+      },
+      holdRestorePausedQueue: () => false,
+    });
+    await queue.ensureQueueRestored(id);
+    expect(queue.getProjection(id).queuePaused).toBe(true);
+    expect(saved.queuePausedByUser).toBe(false);
+    await runStartup(queue, id);
+    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+    await settle();
+    expect(queue.getProjection(id).queuePaused).toBe(false);
+    expect(queue.getQueueControlSnapshot(id).pendingQueue).toEqual([]);
+  });
+
+  it('persists a user pause for a legacy snapshot when a worktree record is corrupt', async () => {
+    const id = 'dispatched';
+    const h = await createHarness();
+    await corruptRecordFile(h.userDataDir);
+    const service = createHandoffProvisioningService(h.ports);
+    await service.reconcileForCurrentOwner();
+    const send = makeSender();
+    let saved = { items: [queuedItem()], queuePausedByUser: false };
+    const queue = makeQueue(send, service, {
+      loadQueueSnapshot: async () => JSON.parse(JSON.stringify(saved)),
+      persistQueueSnapshot: (_sid: string, items: typeof saved.items, _stopped: boolean, paused = false) => {
+        saved = JSON.parse(JSON.stringify({ items, queuePausedByUser: paused }));
+      },
+    });
+    await runStartup(queue, id);
+    await settle();
+    expect(send).not.toHaveBeenCalled();
+    expect(queue.getProjection(id).queuePaused).toBe(true);
+    expect(saved.queuePausedByUser).toBe(true);
+    expect(await queue.resumeRestoredQueueForStartup(id)).toBe(false);
+    await settle();
+    expect(send).not.toHaveBeenCalled();
+    queue.resume(id);
+    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+    await settle();
+    await vi.waitFor(() => expect(saved.queuePausedByUser).toBe(false));
+  });
+
+  it('does not auto-send an unconfirmed restored report or let a new message jump ahead of it', async () => {
+    const id = 'dispatched';
+    const h = await createHarness();
+    const service = createHandoffProvisioningService(h.ports);
+    const send = makeSender();
+    const report = {
+      ...queuedItem(),
+      clientId: 'report-1',
+      origin: { kind: 'orca', senderLabel: 'worker-1' },
+      orcaReportDelivery: { workerId: 'worker-1' },
+      orcaBatchDispatch: 'unconfirmed',
+    };
+    const queue = makeQueue(send, service, {
+      loadQueueSnapshot: async () => [report],
+      canRestoreOrcaReport: async () => true,
+    });
+    await runStartup(queue, id);
+    await settle();
+    expect(send).not.toHaveBeenCalled();
+    queue.enqueue(id, extraQueuedItem('next', 'next') as never, {
+      resumeRestorePausedQueue: true,
+      manualUiSend: true,
+    });
+    await settle();
+    expect(send).not.toHaveBeenCalled();
+    expect(queue.getProjection(id).pendingQueue.map(item => item.clientId)).toEqual(['report-1', 'next']);
+  });
+
+  it('limits a same-account same-task duplicate record to that task', async () => {
+    const id = 'dispatched';
+    const h = await createHarness();
+    const duplicate = {
+      sessionId: id,
+      baseRepo: '/repo',
+      workingDir: '/repo',
+      ownerScopeKey: 'owner-a',
+      status: 'failed',
+      startedAt: 10,
+    };
+    await writeDuplicateRecord(h.userDataDir, duplicate, duplicate);
+    const service = createHandoffProvisioningService(h.ports);
+    await service.reconcileForCurrentOwner();
+    expect(service.holdsRestoredQueue()).toBe(false);
+    expect(service.isBlocked(id)).toBe(true);
+    const send = makeSender();
+    const queue = makeQueue(send, service, {
+      loadQueueSnapshot: async () => [queuedItem()],
+    });
+    await runStartup(queue, 'unaffected');
+    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+    await settle();
+    expect(send.mock.calls[0]?.[0]).toBe('unaffected');
+    await service.dismissFailure(id);
+    expect(createHandoffProvisioningService(h.ports).holdsRestoredQueue()).toBe(false);
+  });
+
+  it.each([
+    ['cross-account', { ownerScopeKey: 'owner-a' }, { ownerScopeKey: 'owner-b' }],
+    ['unclear owner', { ownerScopeKey: 'owner-a' }, {}],
+  ] as const)('keeps %s duplicate record conservative for other tasks', async (_label, firstOwner, secondOwner) => {
+    const id = 'dispatched';
+    const h = await createHarness();
+    const base = { sessionId: id, baseRepo: '/repo', workingDir: '/repo', status: 'failed', startedAt: 10 };
+    await writeDuplicateRecord(h.userDataDir, { ...base, ...firstOwner }, { ...base, ...secondOwner });
+    const service = createHandoffProvisioningService(h.ports);
+    await service.reconcileForCurrentOwner();
+    expect(service.holdsRestoredQueue()).toBe(true);
+    const send = makeSender();
+    const queue = makeQueue(send, service, {
+      loadQueueSnapshot: async () => [queuedItem()],
+    });
+    await runStartup(queue, 'unaffected');
+    await settle();
+    expect(send).not.toHaveBeenCalled();
+    expect(queue.getProjection('unaffected').queuePaused).toBe(true);
+    queue.resume('unaffected');
+    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+    await settle();
+    expect(send.mock.calls[0]?.[0]).toBe('unaffected');
+  });
+
+  it('archives truncated records at startup without waiting for another write', async () => {
+    const stamp = Date.now();
+    const h = await createHarness({ now: () => stamp });
+    await corruptRecordFile(h.userDataDir);
+    const service = createHandoffProvisioningService(h.ports);
+    await service.reconcileForCurrentOwner();
+    const backup = 'worktree-provisioning.json.corrupt-' + stamp + '-' + process.pid;
+    expect(await fs.readdir(h.userDataDir)).toEqual([backup]);
+    expect(await fs.readFile(path.join(h.userDataDir, backup), 'utf8')).toBe('{"entries":[');
+    expect(service.holdsRestoredQueue(stamp + 1)).toBe(true);
+    const restarted = createHandoffProvisioningService(h.ports);
+    await restarted.reconcileForCurrentOwner();
+    expect(restarted.holdsRestoredQueue(stamp)).toBe(true);
+    expect(restarted.holdsRestoredQueue(stamp + 1)).toBe(false);
+  });
+
+  it.each(['EACCES', 'EBUSY'])('never renames or replaces a record file after a read failure (%s)', async code => {
+    const h = await createHarness();
+    const file = path.join(h.userDataDir, 'worktree-provisioning.json');
+    const original = '{"version":1,"entries":[]}';
+    await fs.writeFile(file, original);
+    const service = createHandoffProvisioningService(h.ports);
+    const read = vi.spyOn(syncFs, 'readFileSync').mockImplementationOnce(() => {
+      throw Object.assign(new Error(code), { code });
+    });
+    try {
+      await service.reconcileForCurrentOwner();
+      expect(read).toHaveBeenCalledWith(file, 'utf8');
+    } finally {
+      read.mockRestore();
+    }
+    expect(service.holdsRestoredQueue()).toBe(true);
+    expect(await fs.readdir(h.userDataDir)).toEqual([path.basename(file)]);
+    await service.beginProvisioning({ sessionId: 'other', baseRepo: '/repo', workingDir: '/repo' });
+    await service.whenIdle('other');
+    expect(await fs.readdir(h.userDataDir)).toEqual([path.basename(file)]);
+    expect(await fs.readFile(file, 'utf8')).toBe(original);
+  });
+
+  it.each(['insert', 'stop'] as const)('releases an ordinary user-paused queue as before (%s)', async action => {
+    const h = await createHarness();
+    const send = makeSender();
+    let running = true;
+    const queue = makeQueue(send, h.service, {
+      loadQueueSnapshot: async () => [],
+      isTurnRunning: () => running,
+      steerToAgent: vi.fn(async () => ({ accepted: true, dispatched: true })),
+    });
+    await queue.ensureQueueRestored('ordinary');
+    const manual = { manualUiSend: true, resumeRestorePausedQueue: true };
+    for (const text of ['a', 'b', 'c']) queue.enqueue('ordinary', extraQueuedItem(text, text) as never, manual);
+    queue.stop('ordinary', { keepQueue: true, pauseQueue: true });
+    await settle();
+    running = false;
+    queue.onTurnEvent('ordinary', 'done');
+    await settle();
+    expect(queue.getProjection('ordinary').queuePaused).toBe(true);
+    running = true;
+    if (action === 'insert') {
+      const row = queue.getProjection('ordinary').pendingQueue.find(item => item.clientId === 'b')!;
+      expect(await queue.steer('ordinary', row as never, { removeFromQueue: true })).toBe(true);
+    } else {
+      queue.stop('ordinary', { keepQueue: true, pauseQueue: true, resumeOnUserInput: true });
+      queue.enqueue('ordinary', extraQueuedItem('next', 'next') as never, manual);
+    }
+    running = false;
+    queue.onTurnEvent('ordinary', 'done');
+    const expected = action === 'insert' ? ['a', 'c'] : ['a', 'b', 'c', 'next'];
+    for (let n = 1; n <= expected.length; n++) {
+      await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(n));
+      queue.onTurnEvent('ordinary', 'done');
+    }
+    expect(send.mock.calls.map(call => (call[1] as { content: string }).content)).toEqual(expected);
+    expect(queue.getProjection('ordinary').queuePaused).toBe(false);
+  });
+
+  it.each(['mixed', 'another-worktree'] as const)('preserves a legacy snapshot across early archive (%s)', async mode => {
+    const id = 'dispatched';
+    const h = await createHarness({ now: Date.now });
+    const other = { sessionId: 'other', baseRepo: '/repo', workingDir: '/repo', ownerScopeKey: 'owner-a', status: 'provisioning', startedAt: Date.now() };
+    await corruptRecordFile(h.userDataDir, mode === 'mixed'
+      ? JSON.stringify({ version: 1, entries: [null, other] }) : '{"entries":[');
+    const snapshot = { items: [queuedItem()], queuePausedByUser: false };
+    const service = createHandoffProvisioningService(h.ports);
+    await service.reconcileForCurrentOwner();
+    expect(service.holdsRestoredQueue()).toBe(true);
+    if (mode === 'another-worktree') {
+      await service.beginProvisioning({ sessionId: 'other', baseRepo: '/repo', workingDir: '/repo' });
+      await service.whenIdle('other');
+    }
+    expect((await fs.readdir(h.userDataDir)).some(name => name.includes('.corrupt-'))).toBe(true);
+    const restarted = createHandoffProvisioningService(h.ports);
+    await restarted.reconcileForCurrentOwner();
+    const send = makeSender();
+    const queue = makeQueue(send, restarted, {
+      loadQueueSnapshot: async () => structuredClone(snapshot),
+    });
+    await runStartup(queue, id);
+    await settle();
+    expect(send).not.toHaveBeenCalled();
+    queue.resume(id);
+    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+  });
+
+  it.each([false, true])('keeps a user pause across another stop (resumeOnUserInput=%s)', async resumeOnUserInput => {
+    const id = 'dispatched';
+    const h = await createHarness();
+    const send = makeSender();
+    const queue = makeQueue(send, h.service, { holdRestorePausedQueue: () => true });
+    await runStartup(queue, id);
+    queue.stop(id, { keepQueue: true, pauseQueue: true, resumeOnUserInput, discardActiveInput: true });
+    await settle();
+    queue.enqueue(id, extraQueuedItem('new', 'next') as never, { manualUiSend: true, resumeRestorePausedQueue: true });
+    await settle();
+    expect(send).not.toHaveBeenCalled();
+    expect(queue.getProjection(id).queuePaused).toBe(true);
+    expect(queue.getProjection(id).pendingQueue.map(item => item.clientId)).toEqual(['first', 'new']);
+    queue.resume(id);
+    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+  });
+
+  it('uses only the latest whole-file archive and releases newer snapshots', async () => {
+    const h = await createHarness();
+    const at = Date.now() - 1000;
+    for (const suffix of [`${at}-123-2`, `${at - 500}-321`, `entry-${at + 500}-456`]) {
+      await fs.writeFile(path.join(h.userDataDir, 'worktree-provisioning.json.corrupt-' + suffix), 'bad');
+    }
+    const service = createHandoffProvisioningService(h.ports);
+    expect(service.holdsRestoredQueue()).toBe(true);
+    expect(service.holdsRestoredQueue(at)).toBe(true);
+    expect(service.holdsRestoredQueue(at + 1)).toBe(false);
+    const send = makeSender();
+    const queue = makeQueue(send, service, {
+      loadQueueSnapshot: async () => [{ ...queuedItem(), hostAcceptedAtMs: at + 1 }],
+    });
+    await runStartup(queue, 'newer');
+    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+  });
+
+  it('still shows the queue as paused after a new message is inserted into the running turn', async () => {
+    const id = 'dispatched';
+    const h = await createHarness();
+    await corruptRecordFile(h.userDataDir);
+    const service = createHandoffProvisioningService(h.ports);
+    const send = makeSender();
+    const queue = makeQueue(send, service, {
+      steerToAgent: vi.fn(async () => ({ accepted: true, dispatched: true })),
+      isTurnRunning: () => true,
+      loadQueueSnapshot: async () => [queuedItem(), extraQueuedItem('second', 'second')],
+    });
+    await runStartup(queue, id);
+    const manual = { resumeRestorePausedQueue: true, manualUiSend: true };
+    const inserted = extraQueuedItem('inserted', 'inserted') as never;
+    queue.enqueue(id, inserted, manual);
+    expect(await queue.steer(id, inserted, { removeFromQueue: true })).toBe(true);
+    await settle();
+    expect(queue.getProjection(id).pendingQueue.map(item => item.clientId)).toEqual(['first', 'second']);
+    expect(send).not.toHaveBeenCalled();
+    expect(queue.getProjection(id).queuePaused).toBe(true);
+    queue.resume(id);
+    expect(queue.getProjection(id).queuePaused).toBe(false);
+  });
+
+  it('keeps other paused messages waiting if a queued insertion falls back to a new turn', async () => {
+    const id = 'dispatched';
+    const h = await createHarness();
+    const send = makeSender();
+    const queue = makeQueue(send, h.service, { holdRestorePausedQueue: () => true });
+    await runStartup(queue, id);
+    const inserted = extraQueuedItem('inserted', 'inserted') as never;
+    queue.enqueue(id, inserted, { manualUiSend: true, resumeRestorePausedQueue: true });
+    await queue.steer(id, inserted, { removeFromQueue: true });
+    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+    expect((send.mock.calls[0]?.[1] as { content: string }).content).toBe('inserted');
+    queue.onTurnEvent(id, 'done');
+    await settle();
+    expect(queue.getProjection(id).queuePaused).toBe(true);
+    expect(queue.getProjection(id).pendingQueue.map(item => item.clientId)).toEqual(['first']);
+    expect(send).toHaveBeenCalledOnce();
+    queue.resume(id);
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+    expect((send.mock.calls[1]?.[1] as { content: string }).content).toBe('go');
+  });
+
+  it('leaves no lock behind when the task was archived before the record was restored', async () => {
+    const h = await createHarness({ isQueueBusy: async () => true, createWorktree: async () => ({ ok: false, message: 'failed' }) });
+    await h.service.beginProvisioning({ sessionId: 'archived', baseRepo: '/repo', workingDir: '/repo' });
+    await h.service.whenIdle('archived');
+    const restarted = createHandoffProvisioningService({ ...h.ports, readSessionLifecycle: async () => ({ state: 'terminal' }) });
+    expect(restarted.enforceLockIfBlocked('archived')).toBe(true);
+    await restarted.reconcileForCurrentOwner();
+    expect(restarted.isBlocked('archived')).toBe(false);
+    expect(h.locks.get('archived')).toBe(false);
+  });
+
+  it.each([
+    ['another project', { baseRepo: '/elsewhere' }],
+    ['another account', { ownerStamp: { dataOwnerId: 'owner-b' } }],
+    ['a pending cleanup', { quarantinePath: '/quarantine' }],
+  ] as const)('never replaces a worktree registered for %s', async (_label, other) => {
+    const canReplace = vi.fn(async () => true);
+    const create = vi.fn<HandoffProvisioningPorts['createWorktree']>().mockResolvedValue({ ok: false, message: 'failed' });
+    const h = await createHarness({
+      isQueueBusy: async () => true, createWorktree: create, canReplaceRegisteredWorktree: canReplace,
+      getRegisteredWorktree: () => ({ ...makeMeta('kept'), backgroundCheckoutPending: true, ...other }) as WorktreeMeta,
+    });
+    await h.service.beginProvisioning({ sessionId: 'kept', baseRepo: '/repo', workingDir: '/repo' });
+    await h.service.whenIdle('kept');
+    expect(await h.service.retryProvisioning('kept')).toMatchObject({ ok: false, errorCode: 'PRECONDITION_FAILED' });
+    expect(canReplace).not.toHaveBeenCalled();
+    expect(create).toHaveBeenCalledOnce();
+    expect(h.service.isBlocked('kept')).toBe(true);
   });
 });

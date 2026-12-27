@@ -703,6 +703,8 @@ export interface AgentInputCoordinatorDeps {
   ) => void | Promise<void>;
   loadClearBoundary?: (sessionId: string) => Promise<unknown>;
   loadQueueSnapshot?: (sessionId: string) => Promise<AgentInputQueuedMessage[] | AgentInputQueueSnapshotState>;
+  resolveRestoredWorkingDir?: (sessionId: string) => Promise<string | null | undefined>;
+  holdRestorePausedQueue?: (acceptedAtMs?: number) => boolean;
   getPersistedClientIds?: (sessionId: string, clientIds: string[], batchRecoveryIds?: ReadonlySet<string>) => Promise<Set<string>>;
   getQueueAttachmentReceipts?: (sessionId: string, clientId: string) => QueuedAttachmentReceipt[];
   restoreQueueAttachments?: (sessionId: string, clientId: string, receipts: QueuedAttachmentReceipt[]) => void;
@@ -786,6 +788,7 @@ type AgentInputSendFailure = Extract<
 >;
 
 interface SessionInputState {
+  workingDirBeforeRestore?: string;
   lastUserActionAt: number | null;
   queuedRoute: Pick<AgentInputCreateOpts, 'model' | 'providerId' | 'effort' | 'fastMode'> | null;
   pendingQueue: AgentInputQueuedMessage[];
@@ -2161,6 +2164,16 @@ export class AgentInputCoordinator {
       }
     }
     if (hasRestoredUnsent) recordUnsentInputDiagnostic('restore', 'snapshot');
+    const resolvedWorkingDir = restoredQueue.length > 0
+      ? await this.deps.resolveRestoredWorkingDir?.(sessionId) : undefined;
+    const restoredWorkingDir = resolvedWorkingDir ?? state.workingDirBeforeRestore;
+    if (restoredWorkingDir !== undefined) {
+      for (const item of restoredQueue) {
+        item.workingDir = restoredWorkingDir;
+        item.createOpts = { ...item.createOpts, workingDir: restoredWorkingDir };
+      }
+      delete state.workingDirBeforeRestore;
+    }
     const appliedSavedQueuePause = savedQueuePausedByUser && (!state.queuePaused || state.queuePausedByRestore)
       && state.activeTurn === null && !this.deps.isTurnRunning(sessionId)
       && (restoredQueue.length > 0 || boundaryFilteredItems.some(item =>
@@ -2222,10 +2235,10 @@ export class AgentInputCoordinator {
       ? [quotaHead, ...restoredQueue, ...state.pendingQueue.filter(item => item !== quotaHead)]
       : [...restoredQueue, ...state.pendingQueue];
     const unconfirmedReport = restoredQueue.find(item => item.orcaReportDelivery?.steerUnconfirmed || this.restoredUnconfirmedBatch.has(item));
-    if (unconfirmedReport) {
+    if (unconfirmedReport || restoredQueue.some(item => this.deps.holdRestorePausedQueue?.(item.hostAcceptedAtMs))) {
       state.queuePaused = true;
       state.queuePausedByRestore = false;
-      state.uncertainDeliveryClientId = unconfirmedReport.clientId;
+      if (unconfirmedReport) state.uncertainDeliveryClientId = unconfirmedReport.clientId;
     } else if (!state.queuePaused && (wasQuiet || state.orcaReportsStopped === true)) {
       state.queuePaused = true;
       state.queuePausedByRestore = true;
@@ -2377,7 +2390,7 @@ export class AgentInputCoordinator {
       !this.isQueueRestored(sessionId) ||
       this.isDispatchBoundaryBusy(sessionId, state) ||
       state.lastUserActionAt !== null ||
-      !this.canAutoReleaseRestorePausedQueue(state)
+      !this.canAutoReleaseRestorePausedQueue(state, WORKTREE_PROVISIONING_LOCK_ID)
     ) {
       return false;
     }
@@ -2392,7 +2405,12 @@ export class AgentInputCoordinator {
     return true;
   }
 
-  private canAutoReleaseRestorePausedQueue(state: SessionInputState): boolean {
+  private hasHeldRestorePause(state: SessionInputState, exceptClientId?: string): boolean {
+    return state.queuePaused && !state.queuePausedByRestore && state.pendingQueue.some(item =>
+      item.clientId !== exceptClientId && this.deps.holdRestorePausedQueue?.(item.hostAcceptedAtMs) === true);
+  }
+
+  private canAutoReleaseRestorePausedQueue(state: SessionInputState, allowedLock?: string): boolean {
     const head = this.queueDispatchHead(state) ?? state.pendingQueue[0];
     const now = this.deps.now?.() ?? Date.now();
     return Boolean(
@@ -2405,7 +2423,7 @@ export class AgentInputCoordinator {
       !state.error &&
       !state.autoResumePending &&
       !state.queueAbortPending &&
-      state.queueInteractionLocks.length === 0 &&
+      state.queueInteractionLocks.every(lock => lock === allowedLock) &&
       state.pendingQueue.every(item => {
         if (isAutomaticOriginItem(item)) return true;
         const acceptedAt = item.hostAcceptedAtMs;
@@ -3146,7 +3164,7 @@ export class AgentInputCoordinator {
     const steerVendorTurnGeneration = this.deps.getTurnGeneration?.(sessionId) ?? null;
     const steerRuntime = this.deps.getTurnSessionIdentity?.(sessionId);
     this.clearErrorUnlessQueueHeadBlocked(state, item.clientId);
-    if (!opts?.controlInput && (opts?.removeFromQueue === true || state.pendingQueue.length === 0)) {
+    if (!opts?.controlInput && (state.pendingQueue.length === 0 || (opts?.removeFromQueue === true && !this.hasHeldRestorePause(state, item.clientId)))) {
       state.queuePaused = false;
       state.queuePausedByRestore = false;
     }
@@ -3861,8 +3879,9 @@ export class AgentInputCoordinator {
       state.pendingQueue.length > 0
       || (this.deps.loadQueueSnapshot && !this.restoredQueueSessions.has(sessionId))
     ));
+    const keepsRestoreHold = this.hasHeldRestorePause(state);
     state.queuePaused = shouldPause;
-    state.queuePausedByRestore = shouldPause && (
+    state.queuePausedByRestore = shouldPause && !keepsRestoreHold && (
       opts?.resumeOnUserInput === true || (isServiceShutdown && !wasUserPaused)
     );
     for (const queued of state.pendingQueue) {
@@ -4949,8 +4968,9 @@ export class AgentInputCoordinator {
   }
 
   updateQueuedWorkingDir(sessionId: string, workingDir: string): void {
-    const state = this.states.get(sessionId);
-    if (!state || state.pendingQueue.length === 0) return;
+    const state = this.getState(sessionId);
+    if (!this.isQueueRestored(sessionId)) state.workingDirBeforeRestore = workingDir;
+    if (state.pendingQueue.length === 0) return;
     let changed = false;
     state.pendingQueue = state.pendingQueue.map((entry) => {
       if (entry.workingDir === workingDir && entry.createOpts.workingDir === workingDir) {
@@ -9663,7 +9683,7 @@ export class AgentInputCoordinator {
     this.clearSteeringMarker(state, item.clientId);
     state.queueEditLocks.delete(item.clientId);
     const hadOtherPausedQueueItems =
-      !removeFromQueue &&
+      (!removeFromQueue || this.hasHeldRestorePause(state, item.clientId)) &&
       state.queuePaused &&
       state.pendingQueue.some((queued) => queued.clientId !== item.clientId);
     this.movePreparedItemToQueueFront(state, item);
@@ -9674,7 +9694,7 @@ export class AgentInputCoordinator {
     ) {
       this.clearCredentialSwitchWait(state);
     }
-    if (!removeFromQueue) {
+    if (!removeFromQueue || hadOtherPausedQueueItems) {
       this.priorityInputs.add(item);
     }
     if (hadOtherPausedQueueItems) {
