@@ -117,6 +117,13 @@ export interface TeammateInboxTaskSession {
   lastUserMessageOrigin?: unknown;
 }
 
+export function isTeammateChannelTask(session: {
+  source?: unknown;
+  companion?: { role?: unknown } | null;
+}): boolean {
+  return session.source === 'bot' && session.companion?.role === 'channel';
+}
+
 export function isAutomaticInputOriginKind(kind: unknown): boolean {
   return kind === 'scheduler' || kind === 'goal' || kind === 'orca' || kind === 'session';
 }

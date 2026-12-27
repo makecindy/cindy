@@ -40,7 +40,8 @@
     "HANDOVER_UNVERIFIED": "Cindy konnte den Profilordner oder den Hintergrunddienst nicht verifizieren. Behalte die Dateien, prüfe den Profilpfad und sende den Code unten an den Support.",
     "HOST_OFFLINE": "Der Cindy-Hintergrunddienst ist nicht erreichbar. Starte ihn auf diesem Computer und öffne dann Cindy.",
     "HOST_BUSY": "Der Cindy-Hintergrunddienst startet gerade oder ist beschäftigt. Versuche es später erneut. Bleibt die Antwort aus, sende den Code unten an den Support.",
-    "HANDOVER_PENDING": "Die Profilübergabe ist unvollständig. Starte dieselbe oder eine neuere Version des Cindy-Hintergrunddienstes, um fortzufahren. Verwende keine ältere Version und lösche keine Dateien manuell."
+    "HANDOVER_PENDING": "Die Profilübergabe ist unvollständig. Starte dieselbe oder eine neuere Version des Cindy-Hintergrunddienstes, um fortzufahren. Verwende keine ältere Version und lösche keine Dateien manuell.",
+    "ROUTINES_WAITING": "Einige Freunde haben noch ältere Routinen, die nicht in Automatisierungen umgewandelt wurden. Cindy hat daher noch nicht zum Hintergrunddienst gewechselt. Deine Routinen und Daten sind unverändert. Öffne Cindy erneut, um es noch einmal zu versuchen. Erscheint die Meldung wieder, sende die unten genannten Freunde an den Support."
   },
   "antigravityVerification": {
     "title": "Google-Konto bestätigen",
@@ -3438,7 +3439,9 @@
         "downloadingTooltip": "Wird im Hintergrund heruntergeladen — nach Abschluss im Hauptfenster neu starten",
         "downloadingTooltipVersion": "Version {{version}} wird im Hintergrund heruntergeladen — nach Abschluss im Hauptfenster neu starten",
         "readyTooltip": "Update ist bereit — im Hauptfenster neu starten, um es anzuwenden",
-        "readyTooltipVersion": "Update {{version}} ist bereit — im Hauptfenster neu starten, um es anzuwenden"
+        "readyTooltipVersion": "Update {{version}} ist bereit — im Hauptfenster neu starten, um es anzuwenden",
+        "downloadingProgressLabel": "Update-Download",
+        "downloadingProgressLabelVersion": "Version {{version}} wird heruntergeladen"
       },
       "hostVersionLabel": "{{name}}-Version im Hintergrunddienst",
       "hostHarnessUpdateUnavailable": "Der Cindy-Hintergrunddienst verwaltet Engine-Updates. Diese Version unterstützt keine Updates über den Desktop-Client.",
@@ -3649,6 +3652,7 @@
         "legacyImagesClearConfirmButton": "Bildcache leeren",
         "legacyImagesCleared": "Bildcache geleert",
         "legacyImagesClearFailed": "Der Bildcache konnte nicht bereinigt werden. Versuch es erneut.",
+        "legacyImagesClearUnavailable": "Die Bereinigung des Bildcaches ist vorübergehend nicht verfügbar.",
         "chatAttachmentsLabel": "Cache-Verzeichnis für Nachrichtenanhänge",
         "chatAttachmentsDescription": "Einige deiner gesendeten Anhänge werden hier gespeichert. Cindy durchsucht oder bereinigt dieses Verzeichnis nicht automatisch. Durch das Löschen von Dateien können Anhänge im Nachrichtenverlauf nicht mehr verfügbar sein.",
         "chatAttachmentsOpenButton": "Verzeichnis öffnen",
@@ -6651,7 +6655,7 @@
     },
     "auxiliaryModels": {
       "title": "Hilfsmodelle",
-      "description": "Wird für automatische Aufgabentitel und KI-Umbenennung, Prompt-Vorschläge im Eingabefeld, Hilfe, Zusammenfassungen angehefteter Aufgaben, IM-/Feishu-Titel und Gruppenkontextprüfungen, Skripte geplanter Aufgaben, Plugin-Schnellfragen mit „Standard folgen“ und BYOK-Sprachnachbearbeitung verwendet.",
+      "description": "Wird für automatische Aufgabentitel und KI-Umbenennung, Prompt-Vorschläge im Eingabefeld, Hilfe, Zusammenfassungen angehefteter Aufgaben, Rückblicke auf den letzten Stand, IM-/Feishu-Titel und Gruppenkontextprüfungen, Skripte geplanter Aufgaben, Plugin-Schnellfragen mit „Standard folgen“ und BYOK-Sprachnachbearbeitung verwendet.",
       "automatic": "Automatische Empfehlung",
       "customize": "Benutzerdefiniert",
       "preferred": {
@@ -6998,6 +7002,13 @@
         "description": "Zeigt neben dem Chat eine Spalte mit Markierungen, eine pro Frage: Bewege den Mauszeiger darüber, um die Frage und den Anfang der Antwort als Vorschau zu sehen. Klicke darauf, um zu dieser Runde zurückzuspringen. Erscheint nur, wenn genügend Fragen vorhanden sind und das Fenster breit genug ist."
       },
       "toggleAria": "Fragen-Navigationsleiste umschalten"
+    },
+    "sessionRecap": {
+      "cell": {
+        "label": "Rückblick auf den letzten Stand anzeigen",
+        "description": "Wenn du zu einer Aufgabe zurückkehrst, in der eine Weile nichts passiert ist, erscheint ein kurzer, automatisch erstellter Rückblick: was erledigt wurde und was als Nächstes ansteht. Dafür wird ein Hilfsmodell verwendet. Der Rückblick wird weder zur Unterhaltung hinzugefügt noch an den Agent gesendet."
+      },
+      "toggleAria": "Rückblick auf den letzten Stand umschalten"
     },
     "worktreeModelNaming": {
       "cell": {
@@ -14871,7 +14882,13 @@
       "confirmAria": "Neu starten und Update anwenden; Geeignete Gesprächsaufgaben werden automatisch fortgesetzt, Hintergrundarbeit wird beendet",
       "cancelAria": "Update abbrechen",
       "dismiss": "Später",
-      "dismissAria": "Update-Banner vorerst schließen"
+      "dismissAria": "Update-Banner vorerst schließen",
+      "downloadingTitle": "Version {{version}} wird heruntergeladen",
+      "downloadingTitleNoVersion": "Update wird heruntergeladen",
+      "downloadingSubtitle": "Nach Abschluss neu starten, um zu aktualisieren",
+      "downloadingLabel": "Downloadfortschritt",
+      "downloadingTooltip": "Update wird heruntergeladen",
+      "downloadingTooltipVersion": "Update {{version}} wird heruntergeladen"
     },
     "notice": {
       "title": "Neuigkeiten",
@@ -15013,6 +15030,7 @@
       "regionCodeDev": "Dev",
       "viewReleaseNotes": "Versionshinweise ansehen",
       "reopenUpdateBanner": "Update bereit – zum Prüfen klicken",
+      "reopenDownloadingBanner": "Update wird heruntergeladen – zum Prüfen klicken",
       "downloadMobile": "Cindy Mobile herunterladen"
     },
     "accountSwitcher": {
@@ -15112,6 +15130,7 @@
       "doneCount_other": "{{count}} erledigt",
       "recentTasks": "Letzte Aufgaben",
       "silentTasks": "Stille Aufgaben",
+      "channelSessions": "Nachrichten-Aufgaben",
       "activeTasksHint": "Das Ansehen von Ergebnissen schließt die Aufgabe nicht ab.",
       "unread": "Ungelesenes Ergebnis",
       "outputs": "Ergebnisse",
@@ -16889,6 +16908,7 @@
       "switchDescription": "Ab jetzt läuft {{name}} auf „{{device}}“ und der Chatverlauf zieht mit um. Arbeitsverzeichnisse, Verbindungen und lokale Dateien bleiben auf ihrem bisherigen Computer.",
       "switchAction": "Auf „{{device}}“ verschieben",
       "switched": "{{name}} läuft jetzt auf „{{device}}“",
+      "taskListAfterSwitch": "Beim Wechsel des Hauptcomputers bleiben die Aufgaben in der Seitenleiste auf ihren Geräten. Um die Aufgabenliste des bisherigen Computers zu aktualisieren, musst du dich mit ihm verbinden.",
       "operationResultUnknown": "Das Ergebnis konnte nicht bestätigt werden. Aktualisiere den Status des Freundes, bevor du es erneut versuchst.",
       "switchConflict": "Der Hauptcomputer von {{name}} wurde bereits geändert, daher wurde nichts verschoben",
       "switchOffline": "Verbindung fehlgeschlagen. Der Hauptcomputer von {{name}} wurde nicht geändert",
@@ -17036,6 +17056,8 @@
       "feishuReply": {
         "reactions": "Emoji-Reaktionen",
         "reactionsHint": "Automatisch mit einem Emoji auf eingehende Nachrichten reagieren.",
+        "directTopics": "Threads in Direktnachrichten",
+        "directTopicsHint": "Jede neue Direktnachricht startet einen eigenen Thread. Antworte im Thread, um das Gespräch fortzusetzen.",
         "progressCard": "Fortschrittskarte",
         "progressCardHint": "Wenn die Karte deaktiviert ist, wird kein Fortschritt angezeigt. Die Antwort kommt meist nach Abschluss der Aufgabe als neue Nachricht. Bevor eine Frage gestellt oder um Bestätigung gebeten wird, kann dennoch schon ein Teil des Antworttexts gesendet werden.",
         "saveFailed": "Speichern fehlgeschlagen. Bitte erneut versuchen."
@@ -17799,7 +17821,9 @@
           "formDone": "Erledigt",
           "formSubmit": "Antwort senden",
           "thinking": "Denke nach…",
-          "uploadedImageAlt": "Bild"
+          "uploadedImageAlt": "Bild",
+          "imagesUndelivered_one": "⚠️ {{count}} Bild wurde nicht gesendet (über dem Limit pro Nachricht, nicht lesbar oder Hochladen/Versenden fehlgeschlagen).",
+          "imagesUndelivered_other": "⚠️ {{count}} Bilder wurden nicht gesendet (über dem Limit pro Nachricht, nicht lesbar oder Hochladen/Versenden fehlgeschlagen)."
         },
         "common": {
           "cardExpired": "Diese Karte ist abgelaufen",
@@ -19679,6 +19703,8 @@
       "mcpCancel": "Abbrechen",
       "alwaysAllowScoped": "{{scope}} in dieser Aufgabe immer erlauben",
       "alwaysAllowScopedHint": "Gilt für die gesamte Aufgabe und nur für die hier aufgeführten Elemente.",
+      "scopeEditFolder": "Bearbeiten von Dateien in „{{path}}“",
+      "scopeAccessFolder": "Zugriff auf Dateien in „{{path}}“ (Änderungen gemäß den aktuellen Berechtigungen)",
       "alwaysAllowSessionHint": "Gilt für die gesamte Aufgabe, nicht nur für diese Anfrage.",
       "alwaysAllowForgePlugin": "Immer erlauben",
       "alwaysAllowForgePluginHint": "Künftige Bestätigungen beim Aktualisieren dieses lokal entwickelten Plugins aus demselben Ordner überspringen.",
@@ -20213,6 +20239,11 @@
     "verificationFailed": "Cindy konnte nicht bestätigen, ob die ChatGPT-Anmeldung wiederhergestellt ist. Prüfe es erneut."
   },
   "chat": {
+    "sessionRecap": {
+      "title": "Letzter Stand",
+      "autoGenerated": "Automatisch erstellt",
+      "dismiss": "Rückblick schließen"
+    },
     "routeRecovery": {
       "retrying": "Automatischer Wiederholungsversuch",
       "retryCurrentSource": "Erneuter Versuch mit der aktuellen Quelle",
@@ -25337,6 +25368,28 @@
       "importPickerSubtitle": "{{name}} · {{description}}",
       "importSuccess": "{{name}} importiert{{suffix}}",
       "importFailed": "Skill konnte nicht importiert werden"
+    },
+    "idle": {
+      "notice_one": "{{count}} Skill wurde länger nicht genutzt",
+      "notice_other": "{{count}} Skills wurden länger nicht genutzt",
+      "noticeDescription": "Auf diesem Computer wurde in den letzten {{days}} Tagen keine Nutzung erfasst.",
+      "review": "Ansehen",
+      "dismiss": "Nicht mehr an diese Skills erinnern",
+      "title": "Länger nicht genutzte Skills",
+      "description": "Auf diesem Computer wurde in den letzten {{days}} Tagen keine Nutzung erfasst. Frühere Nutzung wurde möglicherweise nicht aufgezeichnet. Beim Deaktivieren wird kein Skill gelöscht. Du kannst ihn jederzeit in den Skill-Details wieder aktivieren.",
+      "lastUsed": "Zuletzt genutzt: {{date}}",
+      "noRecord": "{{days}} Tage ohne Eintrag",
+      "selectAll": "Alle auswählen",
+      "disable": "Deaktivieren",
+      "disableSelected_one": "{{count}} Skill deaktivieren",
+      "disableSelected_other": "{{count}} Skills deaktivieren",
+      "disabled_one": "{{count}} Skill deaktiviert. Starte den Agent oder starte ihn neu, um die Änderung anzuwenden.",
+      "disabled_other": "{{count}} Skills deaktiviert. Starte den Agent oder starte ihn neu, um die Änderung anzuwenden.",
+      "undo": "Rückgängig",
+      "disableFailed_one": "{{count}} Skill konnte nicht deaktiviert werden. Versuche es erneut.",
+      "disableFailed_other": "{{count}} Skills konnten nicht deaktiviert werden. Versuche es erneut.",
+      "enableFailed_one": "{{count}} Skill konnte nicht wieder aktiviert werden. Versuche es erneut.",
+      "enableFailed_other": "{{count}} Skills konnten nicht wieder aktiviert werden. Versuche es erneut."
     },
     "builtIn": {
       "official": "Offiziell",
@@ -30721,8 +30774,7 @@
     "pickUiUnsupported": "Remote plugin calls cannot open file or folder pickers on the plugin’s computer. Perform this action directly on that computer.",
     "localControlDisabled": "Dieser Computer hat die Fernsteuerung für den Zielcomputer deaktiviert. Aktiviere sie in den Cindy-Einstellungen auf diesem Gerät erneut.",
     "localRevoked": "Dieser Computer hat den Fernzugriff für den Zielcomputer widerrufen. Autorisiere ihn in den Cindy-Einstellungen auf diesem Gerät erneut."
-  }
-,
+  },
   "rendererOomRecovery": {
     "close": "Schließen",
     "message": "Das Fenster wurde nach einem Speicherüberlauf automatisch wiederhergestellt. Laufende Aufgaben wurden beibehalten.",
