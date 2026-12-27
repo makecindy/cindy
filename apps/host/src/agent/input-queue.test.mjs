@@ -3145,6 +3145,44 @@ test('restart restores a paused durable queue and deduplicates accepted input', 
   } finally { await restarted.queue.dispose(); }
 });
 
+test('Host only blocks the same unfinished startup dispatch and lets the next head run', async t => {
+  const id = 'startup-recovery';
+  let rows = ['first', 'second'].map(clientId => ({
+    clientId, text: clientId, persistedContent: clientId, hostAcceptedAtMs: Date.now(),
+    chatMessage: { clientId, role: 'user', content: clientId }, createOpts: startupRow,
+  }));
+  let beforeAcceptance;
+  const first = createHarness({
+    loadQueueSnapshot: async () => rows,
+    persistQueueSnapshot: async (_, items) => { rows = structuredClone(items); },
+    persistMessage: async (_, row) => {
+      if (row.role === 'user') beforeAcceptance = structuredClone(rows);
+    },
+  });
+  t.after(() => first.queue.dispose());
+  await first.queue.ensureQueueRestored(id);
+  assert.equal(first.queue.resumeRestoredQueueForStartup(id), true);
+  await waitFor(() => first.maker.getSession(id)?.sent.length === 1);
+  const restart = async persisted => {
+    const h = createHarness({
+      loadQueueSnapshot: async () => structuredClone(beforeAcceptance),
+      persistQueueSnapshot: async () => {},
+      getPersistedClientIds: async () => new Set(persisted),
+    });
+    t.after(() => h.queue.dispose());
+    await h.queue.ensureQueueRestored(id);
+    return h;
+  };
+  const interrupted = await restart([]);
+  assert.equal(interrupted.queue.resumeRestoredQueueForStartup(id), false);
+  assert.equal((await interrupted.queue.getProjection(id)).queuePaused, true);
+  assert.equal(interrupted.maker.getSession(id), null);
+  const accepted = await restart(['first']);
+  assert.equal(accepted.queue.resumeRestoredQueueForStartup(id), true);
+  await waitFor(() => accepted.maker.getSession(id)?.sent.length === 1);
+  assert.deepEqual(accepted.maker.getSession(id).sent, ['second']);
+});
+
 test('startup auto-resume unlocks unpaused pre-restart queue on Host while preserving explicit Stop pause', async t => {
   const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-host-startup-queue-'));
   let sqlite;
