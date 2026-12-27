@@ -242,6 +242,7 @@ describe('sendToSession ordering', () => {
   it('rolls back Orca accepted side effects when dispatch is cancelled after accepted', () => {
     const dispatchBlock = extractDispatchOrEnqueueOrcaInterAgentMessageSource();
     const serviceDispatchBlock = extractOrcaTeamServiceDispatchResolvedWorkerSource();
+    const acceptance = extractWorkerDispatchAcceptanceSource();
     const workerCreateBlock = extractOrcaWorkerCreateHandlerSource();
     const desktopTeamBinding = extractDesktopOrcaTeamBindingSource();
 
@@ -283,20 +284,20 @@ describe('sendToSession ordering', () => {
     expectOrder(dispatcherWiring, 'hasSendToSessionLock: (sessionId) => sendToSessionLocks.has(sessionId),', 'withSendToSessionLock,');
     expectOrder(dispatcherWiring, 'withSendToSessionLock,', 'prepareUnhealthySession: (sessionId) =>');
 
-    expect(serviceDispatchBlock).toMatch(/let acceptedSnapshot:\s+\| \{/);
-    expect(serviceDispatchBlock).toContain('if (!acceptedSnapshot) return;');
-    expect(serviceDispatchBlock).toContain('const rollbackAccepted = async (): Promise<void> => {');
-    expect(serviceDispatchBlock).toContain('previousStatus: snapshot.previousStatus,');
-    expect(serviceDispatchBlock).toContain('previousPending: snapshot.previousPending,');
-    expect(serviceDispatchBlock).toContain('previousManualInterrupt: snapshot.previousManualInterrupt,');
+    expect(acceptance).toMatch(/let acceptedSnapshot:\s+\| \{/);
+    expect(acceptance).toContain('if (!acceptedSnapshot) return;');
+    expect(acceptance).toContain('const rollbackAccepted = async (): Promise<void> => {');
+    expect(acceptance).toContain('previousStatus: snapshot.previousStatus,');
+    expect(acceptance).toContain('previousPending: snapshot.previousPending,');
+    expect(acceptance).toContain('previousManualInterrupt: snapshot.previousManualInterrupt,');
     expect(serviceDispatchBlock).toContain('onAcceptedCommit: commitAccepted,');
-    expect(serviceDispatchBlock).toContain('const currentWorkers = await deps.listWorkersByLead(link.leadSessionId);');
-    expect(serviceDispatchBlock).toContain('const currentWorker = currentWorkers.find((worker) => worker.id === target.id);');
-    expect(serviceDispatchBlock).toContain("if (!currentWorker) throw new Error('worker no longer belongs to an active team');");
-    expect(serviceDispatchBlock).toContain('previousStatus: currentWorker.status,');
+    expect(acceptance).toContain('const currentWorkers = await deps.listWorkersByLead(link.leadSessionId);');
+    expect(acceptance).toContain('const currentWorker = currentWorkers.find((worker) => worker.id === target.id);');
+    expect(acceptance).toContain("if (!currentWorker) throw new Error('worker no longer belongs to an active team');");
+    expect(acceptance).toContain('previousStatus: currentWorker.status,');
     expect(serviceDispatchBlock).toContain('onAcceptedRollback: rollbackAccepted,');
-    expectOrder(serviceDispatchBlock, 'const currentWorkers = await deps.listWorkersByLead(link.leadSessionId);', "await deps.updateWorkerStatus(target.id, 'running');");
-    expectOrder(serviceDispatchBlock, 'acceptedSnapshot = {', "await deps.updateWorkerStatus(target.id, 'running');");
+    expectOrder(acceptance, 'const currentWorkers = await deps.listWorkersByLead(link.leadSessionId);', "await deps.updateWorkerStatus(target.id, 'running');");
+    expectOrder(acceptance, 'acceptedSnapshot = {', "await deps.updateWorkerStatus(target.id, 'running');");
     expect(orcaTeamServiceSource).toContain('await deps.updateWorkerStatus(params.worker.id, params.previousStatus);');
     expect(workerCreateBlock).toContain('await deps.createWorker({');
     expect(desktopTeamBinding).toContain('createWorker: (params, check) => orcaLifecycleService.createWorker(params, check),');
@@ -341,6 +342,25 @@ describe('sendToSession ordering', () => {
     expectOrder(coordinatorBlock, 'sendOpts,', 'result.outcome');
     expect(coordinatorBlock).toContain('await orcaInterAgentDispatcher.rollbackQueuedOrcaInterAgentAcceptedCallback(');
     expect(coordinatorBlock).toContain('orcaInterAgentDispatcher.discardQueuedOrcaInterAgentAcceptedCallback(item.clientId);');
+  });
+
+  it('registers only verified restored Lead dispatches before running the queued callback', () => {
+    const hook = extractBetween(
+      source,
+      'onAcceptedQueuedMessage: async (sessionId, item, restoredFromSnapshot)',
+      'onUserMessagePersisting:',
+    );
+    const register = 'orcaInterAgentDispatcher.registerQueuedOrcaInterAgentAcceptedCallback(';
+    expect(countOccurrences(hook, register)).toBe(1);
+    expect(hook.replace(/\s+/g, ' ')).toContain([
+      "if (restoredFromSnapshot && item.origin?.kind === 'orca' && !item.orcaReportDelivery) {",
+      'const restoredAcceptance = await orcaTeamService.prepareRestoredLeadDispatchAcceptance(sessionId, item);',
+      'if (restoredAcceptance) {',
+      register,
+      'item.clientId, restoredAcceptance.accepted, restoredAcceptance.rollback, restoredAcceptance.commit);',
+      '} }',
+    ].join(' '));
+    expectOrder(hook, register, 'await orcaInterAgentDispatcher.runQueuedOrcaInterAgentAcceptedCallback(');
   });
 
   it('keeps queued Orca lead/worker items structured-cloneable', () => {
@@ -1088,6 +1108,7 @@ describe('sendToSession ordering', () => {
     const serviceSendBlock = extractOrcaTeamServiceSendToWorkerSource();
     const serviceDispatchBoundaryBlock = extractOrcaTeamServiceDispatchToWorkerSource();
     const serviceDispatchBlock = extractOrcaTeamServiceDispatchResolvedWorkerSource();
+    const acceptance = extractWorkerDispatchAcceptanceSource();
     const depsBlock = extractBetween(
       source,
       'const orcaTeamService = createOrcaTeamService(orcaRemoteWorkers.wrapTeamDeps({',
@@ -1099,11 +1120,12 @@ describe('sendToSession ordering', () => {
       'const execution = await dispatchResolvedWorker({',
     );
     expect(serviceDispatchBlock).toContain('result = await deps.dispatchWorkerMessage({');
-    expect(serviceDispatchBlock).toContain('const onAccepted = async (): Promise<void> => {');
-    expect(serviceDispatchBlock).toContain("await deps.updateWorkerStatus(target.id, 'running');");
-    expect(serviceDispatchBlock).toContain('deps.broadcastOrcaWorkerChanged(link.leadSessionId);');
-    expect(serviceDispatchBlock).toContain('currentPending = setPending(target.sessionId, {');
-    expect(serviceDispatchBlock).toContain(
+    expect(acceptance).toContain('return { onAccepted, rollbackAccepted, commitAccepted };');
+    expect(acceptance).toContain('const onAccepted = async (): Promise<void> => {');
+    expect(acceptance).toContain("await deps.updateWorkerStatus(target.id, 'running');");
+    expect(acceptance).toContain('deps.broadcastOrcaWorkerChanged(link.leadSessionId);');
+    expect(acceptance).toContain('currentPending = setPending(target.sessionId, {');
+    expect(acceptance).toContain(
       'await markPendingReady(target.sessionId, currentPending);',
     );
     expect(serviceDispatchBlock).toContain('onAcceptedRollback: rollbackAccepted,');
@@ -1116,7 +1138,7 @@ describe('sendToSession ordering', () => {
     expect(depsBlock).toContain('onAccepted,');
     expect(depsBlock).toContain('onAcceptedRollback,');
     expect(depsBlock).toContain('onAcceptedCommit,');
-    expect(serviceDispatchBlock).toContain('deps.clearManualInterrupt(target.sessionId);');
+    expect(acceptance).toContain('deps.clearManualInterrupt(target.sessionId);');
     expect(depsBlock).toContain(
       'getWorkerQueuePaused: (sessionId) => inputCoordinator.isQueuePaused(sessionId),',
     );
@@ -1124,18 +1146,20 @@ describe('sendToSession ordering', () => {
 
   it('rolls back only the pending entry written after sendToWorker dispatch is accepted', () => {
     const serviceDispatchBlock = extractOrcaTeamServiceDispatchResolvedWorkerSource();
+    const acceptance = extractWorkerDispatchAcceptanceSource();
 
     expect(serviceDispatchBlock).not.toContain('hadPendingBefore');
+    expect(acceptance).not.toContain('hadPendingBefore');
     expect(orcaTeamServiceSource).toContain('if (autoBridge.get(sessionId) !== current) return false;');
     expect(orcaTeamServiceSource).toContain('autoBridge.set(sessionId, previous);');
     expect(orcaTeamServiceSource).toContain('autoBridge.delete(sessionId);');
-    expect(serviceDispatchBlock).toContain('previousPending: autoBridge.get(target.sessionId),');
-    expect(serviceDispatchBlock).toContain('let currentPending: AutoBridgeState | undefined;');
-    expect(serviceDispatchBlock).toContain('await rollbackAcceptedDispatchState({');
+    expect(acceptance).toContain('previousPending: autoBridge.get(target.sessionId),');
+    expect(acceptance).toContain('let currentPending: AutoBridgeState | undefined;');
+    expect(acceptance).toContain('await rollbackAcceptedDispatchState({');
     expect(orcaTeamServiceSource).toContain('const workers = await deps.listWorkersByLead(params.worker.leadSessionId);');
     expect(orcaTeamServiceSource).toContain("if (currentWorker?.status !== 'running') return true;");
     expect(serviceDispatchBlock).toContain('result = await deps.dispatchWorkerMessage({');
-    expectOrder(serviceDispatchBlock, 'currentPending = setPending(target.sessionId, {', 'await markPendingReady(target.sessionId, currentPending);');
+    expectOrder(acceptance, 'currentPending = setPending(target.sessionId, {', 'await markPendingReady(target.sessionId, currentPending);');
     expectOrder(orcaTeamServiceSource, 'if (autoBridge.get(sessionId) !== current) return false;', "if (currentWorker?.status !== 'running') return true;");
     expectOrder(orcaTeamServiceSource, "if (currentWorker?.status !== 'running') return true;", 'await deps.updateWorkerStatus(params.worker.id, params.previousStatus);');
     expect(serviceDispatchBlock).toContain('dispatchOutcome: dispatchFailureFromThrown(err, params.dispatchMeta),');
@@ -1223,6 +1247,14 @@ function extractOrcaTeamServiceDispatchToWorkerSource(): string {
   expect(block).toBeTruthy();
   if (!block) throw new Error('OrcaTeamService dispatchToWorker source block not found');
   return block;
+}
+
+function extractWorkerDispatchAcceptanceSource(): string {
+  return extractBetween(
+    orcaTeamServiceSource,
+    'function createWorkerDispatchAcceptance(',
+    'async function dispatchResolvedWorker(',
+  );
 }
 
 function extractOrcaTeamServiceDispatchResolvedWorkerSource(): string {

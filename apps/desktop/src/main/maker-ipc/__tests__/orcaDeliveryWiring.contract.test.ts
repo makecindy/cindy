@@ -14,7 +14,16 @@ describe('Orca delivery authority wiring', () => {
   });
 
   it('uses the delivery guard at acceptance and at deferred acknowledgement', () => {
-    expect(service).toMatch(/assertAcceptedCurrent\s*=\s*params\.assertDeliveryCurrent\s*\?\?\s*params\.assertCurrent/);
+    const acceptance = service.match(/function createWorkerDispatchAcceptance\([\s\S]*?\n  \}\r?\n/)?.[0] ?? '';
+    const dispatch = service.match(/async function dispatchResolvedWorker\([\s\S]*?\n  \}\r?\n/)?.[0] ?? '';
+    expect(dispatch).toMatch(
+      /createWorkerDispatchAcceptance\(\s*target,\s*link,\s*params\.assertDeliveryCurrent\s*\?\?\s*params\.assertCurrent,?\s*\)/,
+    );
+    const onAccepted = acceptance.slice(acceptance.indexOf('const onAccepted = async'));
+    const guarded = onAccepted.split('await assertAcceptedCurrent?.();');
+    expect(guarded).toHaveLength(3);
+    expect(guarded[1]).toContain('await withWorkerTransition(');
+    expect(guarded[1]).toContain('await markPendingReady(');
     expect(service).toMatch(
       /assertDeliveryCurrent:\s*await deps\.captureDeliveryAuthority\?\.\(link\.leadSessionId, params\.hostContinuation \? true : undefined\)/,
     );
