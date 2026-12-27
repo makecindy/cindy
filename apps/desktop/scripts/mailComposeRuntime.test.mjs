@@ -2752,3 +2752,131 @@ test('an attachment pick rejected by a save error during its waiting render is n
   await f.advance(2000);
   assert.equal(f.current().attachments.some((file) => file.filename === 'race.txt'), false);
 });
+
+test('a rolled-back attachment keeps its revision above completed save progress', async () => {
+  let armWriteHold = false;
+  let armRenderOnSelect = false;
+  let holdRender = false;
+  const writeStarted = Promise.withResolvers();
+  const releaseWrite = Promise.withResolvers();
+  const renderHeld = Promise.withResolvers();
+  const held = [];
+  let formatFail = true;
+  const f = fixture({
+    richText: true,
+    selectAccount: async () => {
+      if (armRenderOnSelect) {
+        armRenderOnSelect = false;
+        holdRender = true;
+      }
+      return null;
+    },
+    appContext: async () => {
+      if (!holdRender) return;
+      holdRender = false;
+      renderHeld.resolve();
+      await new Promise((resolve) => held.push(resolve));
+    },
+    write: async (request) => {
+      if (request.send) return null;
+      if (armWriteHold) {
+        armWriteHold = false;
+        writeStarted.resolve();
+        await releaseWrite.promise;
+        return null;
+      }
+      if (!formatFail || !request.attachments.some((a) => a.filename === 'first.txt')) return null;
+      f.externalEdit({
+        body: 'Changed',
+        bodyHtml: '<html><body><p>Changed</p></body></html>',
+        attachments: [
+          ...JSON.parse(request.fields.attachmentItems),
+          ...request.attachments.map((a, index) => ({ key: 'part-first-' + index, filename: a.filename, bytes: a.bytes, contentId: a.contentId })),
+        ],
+      });
+      return { ok: true, data: { readBack: f.current() } };
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  await f.card('change', { ...f.cardValues(), body: 'Typed', bodyHtml: '<p>Typed</p>' });
+  armWriteHold = true;
+  const saving = f.advance(2000);
+  await writeStarted.promise;
+  armRenderOnSelect = true;
+  const pending = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-rolled-back',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'first.txt', bytes: 8, contentId: 'cid-first' },
+  });
+  await renderHeld.promise;
+  releaseWrite.resolve();
+  await saving;
+  held.shift()();
+  await pending;
+  assert.equal(f.receipts.find((item) => item.clickId === 'attach-rolled-back')?.status, 'rejected');
+  formatFail = false;
+  await f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-after-rollback',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'second.txt', bytes: 7 },
+  });
+  assert.equal(f.receipts.find((item) => item.clickId === 'attach-after-rollback')?.status, 'accepted');
+  await f.advance(2000);
+  assert.deepEqual(f.current().attachments.map((a) => a.filename), ['first.txt', 'second.txt']);
+});
+
+test('an attachment flushed away during its waiting render is reported rejected', async () => {
+  let armRenderOnSelect = false;
+  let holdRender = false;
+  const renderHeld = Promise.withResolvers();
+  const held = [];
+  const f = fixture({
+    richText: true,
+    selectAccount: async () => {
+      if (armRenderOnSelect) {
+        armRenderOnSelect = false;
+        holdRender = true;
+      }
+      return null;
+    },
+    appContext: async () => {
+      if (!holdRender) return;
+      holdRender = false;
+      renderHeld.resolve();
+      await new Promise((resolve) => held.push(resolve));
+    },
+    write: (request) => request.attachments.some((a) => a.filename === 'lost.txt')
+      ? { ok: false, execution: 'not_executed', message: '保存失败' }
+      : null,
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  armRenderOnSelect = true;
+  const pending = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-flushed-away',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'lost.txt', bytes: 6 },
+  });
+  await renderHeld.promise;
+  await f.tool('get');
+  await f.card('change', { ...f.cardValues(), subject: 'New subject' });
+  held.shift()();
+  await pending;
+  assert.deepEqual(
+    f.receipts.find((item) => item.clickId === 'attach-flushed-away'),
+    { type: 'card-action-ack', clickId: 'attach-flushed-away', status: 'rejected', note: '未能完成，请先核对邮箱中的草稿和已发送邮件。' },
+  );
+});

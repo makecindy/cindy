@@ -1514,13 +1514,15 @@ var cindyMail = (function () {
           return { ok: false, execution: 'not_executed', message: copy.failed };
         if (edit.error) {
           if (edit.revision === attachmentRevision) {
-            edit.revision = previousRevision;
+            edit.revision = Math.max(previousRevision, edit.savedRevision);
             edit.additions = (edit.additions || []).filter(a => a !== message.mailAttachment);
             if (edit.fields.bodyHtml === nextBodyHtml) edit.fields.bodyHtml = previousBodyHtml;
           }
           const currentError = edit.error;
           return { ok: false, execution: currentError.execution || 'not_executed', message: currentError.message || copy.failed };
         }
+        if (!(edit.additions || []).includes(message.mailAttachment) && edit.savedRevision < attachmentRevision)
+          return { ok: false, execution: 'not_executed', message: copy.failed };
         scheduleMailSave(key, record.callId, copy.failed);
         return { ok: true, accepted: true };
       }
