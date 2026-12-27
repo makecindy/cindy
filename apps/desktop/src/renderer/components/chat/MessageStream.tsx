@@ -333,7 +333,7 @@ import { AgentTaskCard } from './AgentTaskCard';
 import { TurnChangesCard } from './TurnChangesCard';
 import { useBotGeneratedFileDeliveries } from '@/features/bots/useBotGeneratedFileDeliveries';
 import { GeneratedFilesCard, generatedFilesCheckKey } from './GeneratedFilesCard';
-import { WorkGroupBlock, type WorkGroupChild } from './WorkGroupBlock';
+import { WorkFoldImagesMounted, WorkGroupBlock, type WorkGroupChild } from './WorkGroupBlock';
 import {
   extractAnchorCardId,
   extractGhostCardId,
@@ -3918,7 +3918,8 @@ export function MessageStream({
   const viewportEntries = useMemo(() => {
     const next = visibleMetadataItems.map((item, index): MessageViewportEntry => ({
       key: item.key,
-      retain: item.type === 'tool_media' && item.items.every(media => media.kind === 'image' && !media.modelFile)
+      retain: item.type === 'work_group' ||
+        (item.type === 'tool_media' && item.items.every(media => media.kind === 'image' && !media.modelFile))
         ? 'nearby'
         : item.type !== 'message' ||
         item.message.isStreaming === true ||
@@ -7679,7 +7680,8 @@ export function MessageStream({
                           <ImageGalleryContext.Provider value={sessionImageGallery}>
                           <ImageGalleryScopeContext.Provider value={item.key}>
                             {(() => {
-                    if (!messageViewport.shouldMount(viewportEntries[itemIndex])) {
+                    const shouldMount = messageViewport.shouldMount(viewportEntries[itemIndex]);
+                    if (!shouldMount && item.type !== 'work_group') {
                       return (
                                   <div key={item.key} data-render-item-key={item.key}
                         data-message-client-id={item.type === 'message' ? item.message.clientId : undefined}
@@ -7799,20 +7801,21 @@ export function MessageStream({
 
                     if (item.type === 'work_group') {
                       return (
-                        <WorkGroupRenderItemView
-                          key={item.key}
-                          item={item}
-                          context={workGroupRenderContext}
-                          focusClientId={focusedRenderItemKey === item.key ? focusMessageClientId : undefined}
-                          focusRequestKey={focusedRenderItemKey === item.key ? pendingFocusRequestKey : undefined}
-                          highlightClientId={focusedRenderItemKey === item.key ? highlightMessageClientId : undefined}
-                          onJumpToMessage={onJumpToMessage}
-                          startsUnread={botUnreadBoundaryKey === item.key}
-                          groupTimestamp={botTimeGroupsByRow.get(item.key)}
-                          compact={false}
-                          companionAvatar={simplifiedBotConversation ? botAvatarFor(item.key) : undefined}
-                          companionContinuation={simplifiedBotConversation && botContinuationKeys.has(item.key)}
-                        />
+                        <WorkFoldImagesMounted.Provider key={item.key} value={shouldMount}>
+                          <WorkGroupRenderItemView
+                            item={item}
+                            context={workGroupRenderContext}
+                            focusClientId={focusedRenderItemKey === item.key ? focusMessageClientId : undefined}
+                            focusRequestKey={focusedRenderItemKey === item.key ? pendingFocusRequestKey : undefined}
+                            highlightClientId={focusedRenderItemKey === item.key ? highlightMessageClientId : undefined}
+                            onJumpToMessage={onJumpToMessage}
+                            startsUnread={botUnreadBoundaryKey === item.key}
+                            groupTimestamp={botTimeGroupsByRow.get(item.key)}
+                            compact={false}
+                            companionAvatar={simplifiedBotConversation ? botAvatarFor(item.key) : undefined}
+                            companionContinuation={simplifiedBotConversation && botContinuationKeys.has(item.key)}
+                          />
+                        </WorkFoldImagesMounted.Provider>
                       );
                     }
 

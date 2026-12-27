@@ -181,6 +181,30 @@ describe('tool images while a long conversation scrolls', () => {
     expect(image(660)).toBeNull();
   }, 30_000);
 
+  it('recycles command images in collapsed work groups while preserving the strip height', async () => {
+    const messages = Array.from({ length: 200 }, (_, index) => {
+      const batch = turn(index, {
+        text: 'ok',
+        cindy_process_media: [{ kind: 'image', url: imageUrl(index), source: 'command' }],
+      });
+      batch[1]!.toolName = 'Bash';
+      return batch;
+    }).flat();
+    await mount(messages);
+    const last = image(199)!;
+    const strip = last.closest<HTMLElement>('[data-work-fold-images]')!;
+    const tileHeight = strip.querySelector<HTMLElement>('[data-user-image-strip]')!.dataset.tileHeight;
+    expect(image(185)).toBeNull();
+    await scrollBy(-9_000);
+    expect(last.isConnected).toBe(false);
+    expect(strip.isConnected).toBe(true);
+    expect(strip.style.height).toBe(`${tileHeight}px`);
+    expect(image(185)).not.toBeNull();
+    await scrollBy(9_000);
+    expect(image(199)).not.toBeNull();
+    expect(image(185)).toBeNull();
+  }, 30_000);
+
   it('keeps mounted tool images in place without rendering them again', async () => {
     await mount(history());
     const last = image(TURNS - 1);
