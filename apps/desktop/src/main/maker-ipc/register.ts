@@ -1437,6 +1437,12 @@ import {
   type OrcaInterAgentDispatcher,
   type OrcaInterAgentMessageSource,
 } from './orcaInterAgentDispatcher.js';
+import { createOrcaPeerCollabStore } from '../localDb/orcaPeerCollabStore.js';
+import {
+  createDbOrcaTeamResolvers,
+  createOrcaPeerCollabHub,
+  type OrcaPeerCollabHub,
+} from './orcaPeerCollabHub.js';
 import { resolveOrcaImageAttachmentInput } from './orcaImageAttachments.js';
 import { buildOrcaQueueDispatchNote } from './orcaQueueNote.js';
 import { createOrcaWorkerReportQueue, type OrcaWorkerReportQueue } from './orcaWorkerReportQueue.js';
@@ -2319,6 +2325,7 @@ function preparePaletteProjectSkillLinks(workingDir: unknown): Promise<ProjectSk
 }
 const workerTurnStartSequencer = createWorkerTurnStartSequencer(log);
 let orcaTeamServiceForEvents: OrcaTeamService | null = null;
+let orcaPeerCollabHubForEvents: OrcaPeerCollabHub | null = null;
 let orcaWorkerReportQueueForBridge: OrcaWorkerReportQueue | null = null;
 let orcaRemoteWorkersForHost: OrcaRemoteWorkers | null = null;
 let settlePendingSessionRuntimeControlHolder: ((sessionId: string, reason: string) => void) | null =
@@ -4981,9 +4988,10 @@ interface OrcaCollabService {
   controlSession: ReturnType<typeof createSessionControlService>['controlSession'];
   listSessionQueue: (
     sessionId: string,
+    callerSessionId?: string,
   ) => Promise<
     | { ok: true; messages: SessionQueueInspectionEntry[] }
-    | { ok: false; errorCode: 'NOT_FOUND' | 'HOST_NOT_READY' | 'INTERNAL'; message: string }
+    | { ok: false; errorCode: 'NOT_FOUND' | 'NOT_AUTHORIZED' | 'HOST_NOT_READY' | 'INTERNAL'; message: string }
   >;
   readExpiredSessionInput: typeof readExpiredSessionInput;
   listSessionQueuedCounts: (
@@ -15828,6 +15836,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       inheritSourcePermissionMode,
     } = params;
     const dispatchReceipt = readTaskActionDispatchReceipt(targetSessionId, dispatcherSessionId);
+    if (!origin && !params.sourcePlugin && targetSessionId && dispatcherSessionId && orcaPeerCollabHubForEvents) {
+      const peerSendAuth = await orcaPeerCollabHubForEvents.authorizeOrdinarySessionSend(
+        targetSessionId,
+        dispatcherSessionId,
+      );
+      if (!peerSendAuth.allowed) {
+        return {
+          ok: false,
+          errorCode: 'PERMISSION_DENIED',
+          message: peerSendAuth.message,
+        };
+      }
+    }
     const senderIdentity = await readSenderIdentity(origin ? undefined : dispatcherSessionId, undefined, targetSessionId);
     const { dispatcherRole, ...senderFields } = senderIdentity;
     const groupTaskReturnUnavailable = !origin && !params.sourcePlugin && dispatcherRole === 'group'
@@ -17869,8 +17890,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       controlSession: (params) => handoffSessionControl
         ? handoffSessionControl.controlSession(params)
         : Promise.resolve(notReadyControl),
-      listSessionQueue: (sessionId) => handoffSessionControl
-        ? handoffSessionControl.listSessionQueue(sessionId)
+      listSessionQueue: (sessionId, callerSessionId) => handoffSessionControl
+        ? handoffSessionControl.listSessionQueue(sessionId, callerSessionId)
         : Promise.resolve(notReadyControl),
       steerSession: (params) => handoffSessionControl
         ? handoffSessionControl.steerSession(params)
@@ -21631,6 +21652,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     hasSendToSessionLock: (sessionId) => sendToSessionLocks.has(sessionId),
     archiveWorkerSession: async (sessionId, beforeMutation) => {
       const workerRecycleScope = captureSessionRecycleScope();
+      await orcaPeerCollabHubForEvents?.handleWorkerArchivedOrRemoved({ workerSessionId: sessionId }).catch(() => undefined);
       await archiveSingleWorkerSession(sessionId, beforeMutation);
       await beforeMutation?.();
       scheduleWorktreeRecycleForStatusChange(sessionId, 'archived', workerRecycleScope);
@@ -21778,6 +21800,44 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     log,
   }));
   orcaTeamServiceForEvents = orcaTeamService;
+  const orcaPeerCollabHub = createOrcaPeerCollabHub({
+    store: createOrcaPeerCollabStore(),
+    ...createDbOrcaTeamResolvers(),
+    getCoordinator: () => inputCoordinator,
+    dispatchPeerMessage: (params) =>
+      dispatchOrEnqueueOrcaInterAgentMessage({
+        targetSessionId: params.targetSessionId,
+        rawContent: params.body,
+        initialTaskClientId: params.messageId,
+        source: 'worker',
+        senderLabel: params.senderLabel,
+        senderSessionId: params.senderSessionId,
+        ...(params.senderWorkerId ? { workerId: params.senderWorkerId } : {}),
+        delivery: params.delivery,
+        peerDelivery: true,
+        peerDeliveryMeta: {
+          messageKind: params.messageKind,
+          expectsReply: params.expectsReply,
+          ...(params.replyToMessageIds?.length
+            ? {
+                replyToMessageId: params.replyToMessageIds[0],
+                replyToMessageIds: params.replyToMessageIds,
+              }
+            : {}),
+          ...(params.correctsMessageId ? { correctsMessageId: params.correctsMessageId } : {}),
+          ...(params.assignmentId ? { assignmentId: params.assignmentId } : {}),
+          linkEpoch: params.linkEpoch,
+          teamMessageId: params.messageId,
+          teamMessageRevision: 1,
+        },
+        meta: {
+          source: 'maker-ipc/orca-peer-collab',
+          context: `peer_message/${params.senderSessionId}/${params.targetSessionId}`,
+        },
+      }),
+    awaitQueuePersistence: awaitAgentInputQueueSnapshotPersistence,
+  });
+  orcaPeerCollabHubForEvents = orcaPeerCollabHub;
   startupOrcaWorkerContinuationHolder = async (sessionId, assertCurrent, enqueue) => {
     const result = await orcaTeamService.dispatchWorkerTask({
       targetSessionId: sessionId,
@@ -23874,8 +23934,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     createId,
   });
 
-  const listSessionQueueForControl: NonNullable<typeof orcaCollabServiceHolder>['listSessionQueue'] = async (sessionId) => {
+  const listSessionQueueForControl: NonNullable<typeof orcaCollabServiceHolder>['listSessionQueue'] = async (
+    sessionId,
+    callerSessionId,
+  ) => {
     try {
+      if (orcaPeerCollabHubForEvents) {
+        const auth = await orcaPeerCollabHubForEvents.authorizeSessionQueueRead(sessionId, callerSessionId);
+        if (!auth.allowed) {
+          return { ok: false, errorCode: auth.errorCode, message: auth.message };
+        }
+      }
       const meta = await maker.getSessionMeta(sessionId);
       if (!meta) {
         return { ok: false, errorCode: 'NOT_FOUND', message: `session ${sessionId} not found` };
@@ -27237,7 +27306,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       notePluginTaskLifecycle(service => service.discard(sessionId, item, 'cancelled'));
       const expiry = opts?.expired && item.origin?.kind === 'session' && item.expiresAtMs !== undefined
         ? { senderSessionId: item.origin.senderSessionId, expiresAtMs: item.expiresAtMs } : undefined;
-      const sealPeer = Boolean(item.orcaPeerDelivery) && !opts?.admissionFailed;
+      const sealPeer = Boolean(item.orcaPeerDelivery) && !opts?.mergedInto && !opts?.admissionFailed;
       if (sealPeer || ((expiry || item.durableDelivery === true || opts?.sealDelivery) && !opts?.mergedInto && !opts?.admissionFailed)) {
         const clientIds = new Set([item.clientId, ...(item.mergedDeliveryClientIds ?? [])]);
         for (const clientId of clientIds) void saveCancelledInputDelivery(sessionId, clientId, expiry).catch((error) => {
@@ -27371,6 +27440,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     getPersistedClientIds: getPersistedInputClientIds,
     readPersistedInputReceipts: readPersistedInputReceiptStates,
+    verifyRestoredPeerQueueItems: (sid, items) =>
+      orcaPeerCollabHubForEvents ? orcaPeerCollabHubForEvents.verifyRestoredPeerQueueItems(sid, items) : Promise.resolve(new Map()),
+    validatePeerDequeue: (sid, item, mode) =>
+      orcaPeerCollabHubForEvents ? orcaPeerCollabHubForEvents.validatePeerDequeue(sid, item, mode) : Promise.resolve({ action: 'allow' as const }),
     getQueueAttachmentReceipts: (sid, cid) => queuedAttachmentOwnership.getCurrentReceipts(sid, cid),
     restoreQueueAttachments: (sid, cid, receipts) => {
       if (queuedAttachmentOwnership.getCurrentOwnerId(sid, cid)) return;

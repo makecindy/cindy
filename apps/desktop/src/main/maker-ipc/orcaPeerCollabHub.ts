@@ -1,0 +1,1228 @@
+import { randomUUID } from 'node:crypto';
+import {
+  isOrcaPeerDeliveryItem,
+  isUncertainPeerSteerItem,
+  type AgentInputQueuedMessage,
+  type OrcaPeerMessageKind,
+} from '../../shared/agentInputQueue.js';
+import type {
+  OrcaPeerCollabStore,
+  OrcaTeamLinkDecisionSource,
+  OrcaTeamLinkRecord,
+  OrcaTeamMessageChannelKind,
+  OrcaTeamMessageDeliveryMode,
+  OrcaTeamMessageRecord,
+} from '../localDb/orcaPeerCollabStore.js';
+import {
+  getActiveTeamByLead,
+  getTeamById,
+  getTeamByWorkerSession,
+  listWorkersByTeamIncludingArchived,
+} from '../localDb/orcaTeamStore.js';
+import type { AgentInputCoordinator } from './agent-input-coordinator.js';
+import type { DispatchOrcaInterAgentMessageResult } from './orcaInterAgentDispatcher.js';
+import { isOrcaPeerCollabEnabled } from './orcaPeerCollabMode.js';
+
+export interface OrcaPeerTeamMemberContext {
+  teamId: string;
+  leadSessionId: string;
+  role: 'lead' | 'worker';
+  workerId?: string;
+  workerLabel?: string;
+  workerStatus?: string;
+  isRemote?: boolean;
+  supportsPeerCollab?: boolean;
+}
+
+export interface OrcaPeerTeamRosterWorker {
+  workerId: string;
+  sessionId: string;
+  label: string;
+  status: string;
+  isRemote: boolean;
+  supportsPeerCollab: boolean;
+}
+
+export interface OrcaPeerTeamRoster {
+  teamId: string;
+  leadSessionId: string;
+  status: string;
+  workers: OrcaPeerTeamRosterWorker[];
+}
+
+export interface OrcaPeerVoidNotice {
+  teamId: string;
+  messageId: string;
+  senderSessionId: string;
+  recipientSessionId: string;
+  reasonCode: string;
+  reasonMessage: string;
+}
+
+export interface OrcaPeerOwnQueuedMessageView {
+  messageId: string;
+  requestId: string;
+  position: number;
+  status: string;
+  revision: number;
+  body: string;
+  editable: boolean;
+  cancellable: boolean;
+  mergeable: boolean;
+  consuming: boolean;
+  uncertain: boolean;
+}
+
+export interface OrcaPeerCollabHubDeps {
+  store: OrcaPeerCollabStore;
+  isEnabled?: () => boolean;
+  resolveTeamContext: (sessionId: string) => Promise<OrcaPeerTeamMemberContext | null>;
+  resolveTeamById: (teamId: string) => Promise<OrcaPeerTeamRoster | null>;
+  getCoordinator: () => AgentInputCoordinator | null;
+  dispatchPeerMessage: (params: {
+    targetSessionId: string;
+    senderSessionId: string;
+    senderWorkerId?: string;
+    senderLabel: string;
+    messageId: string;
+    linkEpoch: number;
+    messageKind: OrcaPeerMessageKind;
+    expectsReply: boolean;
+    replyToMessageIds?: string[];
+    correctsMessageId?: string;
+    assignmentId?: string | null;
+    body: string;
+    delivery: OrcaTeamMessageDeliveryMode;
+  }) => Promise<DispatchOrcaInterAgentMessageResult>;
+  awaitQueuePersistence?: (sessionId: string) => Promise<void>;
+  notifyVoidedMessages?: (notices: OrcaPeerVoidNotice[]) => void | Promise<void>;
+  now?: () => number;
+}
+
+export type OrcaPeerAuthVerdict =
+  | { allowed: true }
+  | { allowed: false; errorCode: 'NOT_AUTHORIZED'; message: string };
+
+export interface OrcaPeerCollabHub {
+  isEnabled(): boolean;
+  setTeamLinks(params: {
+    teamId: string;
+    actor: OrcaTeamLinkDecisionSource;
+    changes: Array<{
+      memberASessionId: string;
+      memberBSessionId: string;
+      action: 'connect' | 'disconnect';
+    }>;
+  }): Promise<
+    | { ok: true; links: OrcaTeamLinkRecord[]; voidedMessages: OrcaTeamMessageRecord[] }
+    | { ok: false; errorCode: string; message: string; lockedPair?: [string, string] }
+  >;
+  listTeamLinks(params: {
+    teamId: string;
+    memberSessionId?: string;
+    activeOnly?: boolean;
+  }): Promise<{ ok: true; links: OrcaTeamLinkRecord[] } | { ok: false; errorCode: string; message: string; links: [] }>;
+  sendPeerMessage(params: {
+    teamId?: string;
+    senderSessionId: string;
+    recipientSessionId: string;
+    requestId: string;
+    messageKind?: OrcaPeerMessageKind;
+    expectsReply?: boolean;
+    replyToMessageId?: string;
+    replyToMessageIds?: string[];
+    correctsMessageId?: string;
+    assignmentId?: string | null;
+    body: string;
+    delivery?: OrcaTeamMessageDeliveryMode;
+  }): Promise<
+    | {
+        ok: true;
+        deduplicated: boolean;
+        message: OrcaTeamMessageRecord;
+        effectiveMessage: OrcaTeamMessageRecord;
+        dispatchMode?: 'dispatched' | 'queued' | 'steered';
+        steerFallbackReason?: string;
+      }
+    | {
+        ok: false;
+        deduplicated?: boolean;
+        errorCode: string;
+        message: string;
+        record?: OrcaTeamMessageRecord;
+        existingMessage?: OrcaTeamMessageRecord;
+      }
+  >;
+  recordLeadReportAdoption(params: {
+    teamId: string;
+    reporterSessionId: string;
+    leadSessionId: string;
+    reportId: string;
+    adoptedMessageIds: string[];
+    correctsMessageId?: string;
+    summary?: string;
+  }): Promise<
+    | { ok: true; deduplicated: boolean; message: OrcaTeamMessageRecord }
+    | { ok: false; errorCode: string; message: string; existingMessage?: OrcaTeamMessageRecord }
+  >;
+  getLeadReportAdoption(params: {
+    teamId: string;
+    reportId: string;
+  }): Promise<{
+    ok: boolean;
+    errorCode?: string;
+    report: OrcaTeamMessageRecord | null;
+    adoptedMessages: OrcaTeamMessageRecord[];
+    correctionsByAdoptedId: Record<string, OrcaTeamMessageRecord[]>;
+  }>;
+  getPeerQueueStatus(params: {
+    callerSessionId: string;
+    targetSessionId: string;
+  }): Promise<
+    | {
+        ok: true;
+        targetSessionId: string;
+        totalQueuedCount: number;
+        ownQueuedCount: number;
+        otherQueuedCount: number;
+        ownMessages: OrcaPeerOwnQueuedMessageView[];
+      }
+    | { ok: false; errorCode: string; message: string }
+  >;
+  editPeerQueuedMessage(params: {
+    callerSessionId: string;
+    targetSessionId: string;
+    messageId: string;
+    body: string;
+    expectedRevision?: number;
+  }): Promise<
+    | { ok: true; message: OrcaTeamMessageRecord }
+    | { ok: false; errorCode: string; message: string; record?: OrcaTeamMessageRecord }
+  >;
+  cancelPeerQueuedMessage(params: {
+    callerSessionId: string;
+    targetSessionId: string;
+    messageId: string;
+  }): Promise<
+    | { ok: true; message: OrcaTeamMessageRecord }
+    | { ok: false; errorCode: string; message: string; record?: OrcaTeamMessageRecord }
+  >;
+  mergePeerQueuedMessages(params: {
+    callerSessionId: string;
+    targetSessionId: string;
+    messageIds: string[];
+    mergedBody: string;
+  }): Promise<
+    | { ok: true; survivor: OrcaTeamMessageRecord; absorbed: OrcaTeamMessageRecord[] }
+    | { ok: false; errorCode: string; message: string }
+  >;
+  verifyRestoredPeerQueueItems(
+    sessionId: string,
+    items: readonly AgentInputQueuedMessage[],
+  ): Promise<Map<string, { action: 'allow'; updatedText?: string } | { action: 'discard'; reason: string } | { action: 'keep' }>>;
+  validatePeerDequeue(
+    sessionId: string,
+    item: AgentInputQueuedMessage,
+    mode: 'turn' | 'steer',
+  ): Promise<{ action: 'allow'; updatedText?: string } | { action: 'discard'; reason: string } | { action: 'defer'; reason: string }>;
+  handleWorkerArchivedOrRemoved(params: {
+    teamId?: string;
+    workerSessionId: string;
+    reasonCode?: string;
+    reasonMessage?: string;
+  }): Promise<{ voidedMessages: OrcaTeamMessageRecord[] }>;
+  listTeamMessages(params: {
+    teamId: string;
+    callerSessionId: string;
+    channelKind?: OrcaTeamMessageChannelKind;
+    limit?: number;
+  }): Promise<
+    | { ok: true; messages: OrcaTeamMessageRecord[] }
+    | { ok: false; errorCode: string; message: string; messages: [] }
+  >;
+  authorizeSessionQueueRead(targetSessionId: string, callerSessionId?: string): Promise<OrcaPeerAuthVerdict>;
+  authorizeOrdinarySessionSend(targetSessionId: string, callerSessionId?: string): Promise<OrcaPeerAuthVerdict>;
+}
+
+function isWorkerActiveStatus(status: string | undefined): boolean {
+  return status !== 'archived' && status !== 'closed' && status !== 'deleted';
+}
+
+function normalizeReplyIds(single?: string, list?: string[]): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of [...(single ? [single] : []), ...(list ?? [])]) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    result.push(trimmed);
+  }
+  return result;
+}
+
+function peerMessageIdOf(item: AgentInputQueuedMessage): string {
+  return item.orcaPeerDelivery?.teamMessageId ?? item.clientId;
+}
+
+function peerRawBodyOf(item: AgentInputQueuedMessage): string {
+  if (item.origin?.kind === 'orca' && typeof item.origin.displayText === 'string') {
+    return item.origin.displayText;
+  }
+  return item.text;
+}
+
+export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCollabHub {
+  const checkEnabled = (): boolean => (deps.isEnabled ?? isOrcaPeerCollabEnabled)();
+  const now = (): number => (deps.now ?? Date.now)();
+
+  async function emitVoidNoticesOnce(records: OrcaTeamMessageRecord[]): Promise<void> {
+    const voided = records.filter((rec) => rec.deliveryStatus === 'voided_disconnected' && rec.voidNotifiedAt === null);
+    if (voided.length === 0) return;
+    const claimed = await deps.store.markVoidNotified({
+      messageIds: voided.map((rec) => rec.id),
+      now: now(),
+    });
+    if (claimed.claimedMessages.length === 0 || !deps.notifyVoidedMessages) return;
+    await deps.notifyVoidedMessages(
+      claimed.claimedMessages.map((rec) => ({
+        teamId: rec.teamId,
+        messageId: rec.id,
+        senderSessionId: rec.senderSessionId,
+        recipientSessionId: rec.recipientSessionId,
+        reasonCode: rec.errorCode ?? 'LINK_DISCONNECTED',
+        reasonMessage: rec.errorMessage ?? 'Peer link was disconnected',
+      })),
+    );
+  }
+
+  function discardFromCoordinator(sessionId: string, clientId: string): void {
+    const coordinator = deps.getCoordinator();
+    if (!coordinator) return;
+    if (coordinator.hasPendingQueueItem(sessionId, clientId)) {
+      coordinator.remove(sessionId, clientId);
+    }
+  }
+
+  async function setTeamLinks(params: {
+    teamId: string;
+    actor: OrcaTeamLinkDecisionSource;
+    changes: Array<{
+      memberASessionId: string;
+      memberBSessionId: string;
+      action: 'connect' | 'disconnect';
+    }>;
+  }) {
+    if (!checkEnabled()) {
+      return { ok: false as const, errorCode: 'PEER_COLLAB_DISABLED', message: 'Orca peer collaboration is disabled' };
+    }
+    const roster = await deps.resolveTeamById(params.teamId);
+    if (!roster || roster.status !== 'active') {
+      return { ok: false as const, errorCode: 'TEAM_NOT_ACTIVE', message: 'Orca team is not active' };
+    }
+    const workerBySession = new Map(roster.workers.map((w) => [w.sessionId, w]));
+    for (const change of params.changes) {
+      if (change.memberASessionId === change.memberBSessionId) {
+        return { ok: false as const, errorCode: 'INVALID_PAIR', message: 'Cannot link a worker to itself' };
+      }
+      const wA = workerBySession.get(change.memberASessionId);
+      const wB = workerBySession.get(change.memberBSessionId);
+      if (!wA || !wB || !isWorkerActiveStatus(wA.status) || !isWorkerActiveStatus(wB.status)) {
+        return { ok: false as const, errorCode: 'INVALID_MEMBER', message: 'Both endpoints must be active workers in this team' };
+      }
+      if (change.action === 'connect') {
+        if (wA.isRemote || wB.isRemote) {
+          return {
+            ok: false as const,
+            errorCode: 'CROSS_DEVICE_UNSUPPORTED',
+            message: 'Cross-device peer collaboration links are not enabled in this phase',
+          };
+        }
+        if (!wA.supportsPeerCollab || !wB.supportsPeerCollab) {
+          return {
+            ok: false as const,
+            errorCode: 'UNSUPPORTED_CAPABILITY',
+            message: 'One or more workers do not support peer collaboration',
+          };
+        }
+      }
+    }
+    const res = await deps.store.setLinksBatch({
+      teamId: params.teamId,
+      actor: params.actor,
+      changes: params.changes,
+      now: now(),
+    });
+    if (!res.ok) {
+      return {
+        ok: false as const,
+        errorCode: res.errorCode,
+        message: res.message,
+        ...(res.lockedPair ? { lockedPair: res.lockedPair } : {}),
+      };
+    }
+    const voidedMessages = res.voidedMessages ?? [];
+    for (const msg of voidedMessages) {
+      discardFromCoordinator(msg.recipientSessionId, msg.id);
+    }
+    await emitVoidNoticesOnce(voidedMessages);
+    return {
+      ok: true as const,
+      links: res.links ?? [],
+      voidedMessages,
+    };
+  }
+
+  async function listTeamLinks(params: {
+    teamId: string;
+    memberSessionId?: string;
+    activeOnly?: boolean;
+  }) {
+    if (!checkEnabled()) {
+      return { ok: false as const, errorCode: 'PEER_COLLAB_DISABLED', message: 'Orca peer collaboration is disabled', links: [] as [] };
+    }
+    const links = await deps.store.listLinks(params);
+    return { ok: true as const, links };
+  }
+
+  async function sendPeerMessage(params: {
+    teamId?: string;
+    senderSessionId: string;
+    recipientSessionId: string;
+    requestId: string;
+    messageKind?: OrcaPeerMessageKind;
+    expectsReply?: boolean;
+    replyToMessageId?: string;
+    replyToMessageIds?: string[];
+    correctsMessageId?: string;
+    assignmentId?: string | null;
+    body: string;
+    delivery?: OrcaTeamMessageDeliveryMode;
+  }) {
+    if (!checkEnabled()) {
+      return { ok: false as const, errorCode: 'PEER_COLLAB_DISABLED', message: 'Orca peer collaboration is disabled' };
+    }
+    const body = params.body.trim();
+    if (!body) {
+      return { ok: false as const, errorCode: 'EMPTY_MESSAGE', message: 'Peer message body cannot be empty' };
+    }
+    const [senderCtx, recipientCtx] = await Promise.all([
+      deps.resolveTeamContext(params.senderSessionId),
+      deps.resolveTeamContext(params.recipientSessionId),
+    ]);
+    if (
+      !senderCtx
+      || !recipientCtx
+      || senderCtx.role !== 'worker'
+      || recipientCtx.role !== 'worker'
+      || senderCtx.teamId !== recipientCtx.teamId
+      || (params.teamId && senderCtx.teamId !== params.teamId)
+    ) {
+      return { ok: false as const, errorCode: 'NOT_AUTHORIZED', message: 'Sender and recipient must be active workers in the same team' };
+    }
+    if (!isWorkerActiveStatus(senderCtx.workerStatus) || !isWorkerActiveStatus(recipientCtx.workerStatus)) {
+      return { ok: false as const, errorCode: 'MEMBER_INACTIVE', message: 'Sender or recipient worker is inactive' };
+    }
+    if (senderCtx.isRemote || recipientCtx.isRemote) {
+      return { ok: false as const, errorCode: 'CROSS_DEVICE_UNSUPPORTED', message: 'Cross-device peer messaging is unsupported' };
+    }
+    if (senderCtx.supportsPeerCollab === false || recipientCtx.supportsPeerCollab === false) {
+      return { ok: false as const, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Peer runtime does not support peer collaboration' };
+    }
+
+    const replyToMessageIds = normalizeReplyIds(params.replyToMessageId, params.replyToMessageIds);
+    const messageKind: OrcaPeerMessageKind =
+      params.messageKind
+      ?? (params.correctsMessageId
+        ? 'correction'
+        : replyToMessageIds.length > 0
+          ? 'reply'
+          : 'request');
+    const expectsReply =
+      params.expectsReply
+      ?? (messageKind === 'request');
+    const delivery: OrcaTeamMessageDeliveryMode = params.delivery ?? 'queue';
+
+    const reserved = await deps.store.reservePeerMessage({
+      teamId: senderCtx.teamId,
+      senderSessionId: params.senderSessionId,
+      recipientSessionId: params.recipientSessionId,
+      requestId: params.requestId,
+      messageKind,
+      expectsReply,
+      ...(replyToMessageIds.length ? { replyToMessageIds } : {}),
+      ...(params.correctsMessageId ? { correctsMessageId: params.correctsMessageId } : {}),
+      ...(params.assignmentId !== undefined ? { assignmentId: params.assignmentId } : {}),
+      body,
+      deliveryMode: delivery,
+      now: now(),
+    });
+    if (!reserved.ok) {
+      return {
+        ok: false as const,
+        errorCode: reserved.errorCode,
+        message: reserved.message,
+        ...(reserved.existingMessage ? { existingMessage: reserved.existingMessage } : {}),
+      };
+    }
+    const reservedMsg = reserved.message!;
+    const effectiveMsg = reserved.effectiveMessage ?? reservedMsg;
+    if (reserved.deduplicated) {
+      if (effectiveMsg.deliveryStatus === 'rejected' || effectiveMsg.deliveryStatus === 'uncertain') {
+        return {
+          ok: false as const,
+          deduplicated: true,
+          errorCode:
+            effectiveMsg.errorCode
+            ?? (effectiveMsg.deliveryStatus === 'uncertain' ? 'DELIVERY_UNKNOWN' : 'DELIVERY_REJECTED'),
+          message: effectiveMsg.errorMessage ?? 'Original peer delivery did not succeed',
+          record: effectiveMsg,
+          existingMessage: reservedMsg,
+        };
+      }
+      return {
+        ok: true as const,
+        deduplicated: true,
+        message: reservedMsg,
+        effectiveMessage: effectiveMsg,
+      };
+    }
+
+    const dispatchResult = await deps.dispatchPeerMessage({
+      targetSessionId: params.recipientSessionId,
+      senderSessionId: params.senderSessionId,
+      senderWorkerId: senderCtx.workerId,
+      senderLabel: senderCtx.workerLabel ?? params.senderSessionId,
+      messageId: reservedMsg.id,
+      linkEpoch: reservedMsg.linkEpoch!,
+      messageKind,
+      expectsReply,
+      ...(replyToMessageIds.length ? { replyToMessageIds } : {}),
+      ...(params.correctsMessageId ? { correctsMessageId: params.correctsMessageId } : {}),
+      ...(params.assignmentId !== undefined ? { assignmentId: params.assignmentId } : {}),
+      body,
+      delivery,
+    });
+
+    if (dispatchResult.ok) {
+      const nextStatus =
+        dispatchResult.mode === 'steered' || dispatchResult.mode === 'dispatched'
+          ? 'accepted'
+          : dispatchResult.steerFallbackReason === 'STEER_UNCERTAIN'
+            ? 'uncertain'
+            : 'queued';
+      const finalized = await deps.store.finalizeDelivery({
+        id: reservedMsg.id,
+        nextStatus,
+        ...(nextStatus === 'uncertain' ? { errorCode: 'DELIVERY_UNKNOWN', errorMessage: 'Peer steer outcome unknown' } : {}),
+        now: now(),
+      });
+      const finalMsg = finalized.ok && finalized.message ? finalized.message : reservedMsg;
+      if (nextStatus === 'uncertain') {
+        return {
+          ok: false as const,
+          errorCode: 'DELIVERY_UNKNOWN',
+          message: 'Peer steer outcome unknown',
+          record: finalMsg,
+        };
+      }
+      return {
+        ok: true as const,
+        deduplicated: false,
+        message: finalMsg,
+        effectiveMessage: finalMsg,
+        dispatchMode: dispatchResult.mode,
+        ...(dispatchResult.steerFallbackReason ? { steerFallbackReason: dispatchResult.steerFallbackReason } : {}),
+      };
+    }
+
+    const outcomeCode =
+      'code' in dispatchResult.dispatchOutcome
+        ? dispatchResult.dispatchOutcome.code
+        : dispatchResult.dispatchOutcome.reason;
+    const isUncertain =
+      dispatchResult.steerFallbackReason === 'STEER_UNCERTAIN'
+      || outcomeCode === 'DELIVERY_UNKNOWN';
+    const finalized = await deps.store.finalizeDelivery({
+      id: reservedMsg.id,
+      nextStatus: isUncertain ? 'uncertain' : 'rejected',
+      errorCode: outcomeCode,
+      errorMessage: dispatchResult.dispatchOutcome.message,
+      now: now(),
+    });
+    const finalMsg = finalized.ok && finalized.message ? finalized.message : reservedMsg;
+    return {
+      ok: false as const,
+      errorCode: isUncertain ? 'DELIVERY_UNKNOWN' : outcomeCode,
+      message: dispatchResult.dispatchOutcome.message,
+      record: finalMsg,
+    };
+  }
+
+  async function recordLeadReportAdoption(params: {
+    teamId: string;
+    reporterSessionId: string;
+    leadSessionId: string;
+    reportId: string;
+    adoptedMessageIds: string[];
+    correctsMessageId?: string;
+    summary?: string;
+  }) {
+    if (!checkEnabled()) {
+      return { ok: false as const, errorCode: 'PEER_COLLAB_DISABLED', message: 'Orca peer collaboration is disabled' };
+    }
+    const res = await deps.store.recordLeadReportAdoption({
+      teamId: params.teamId,
+      reporterSessionId: params.reporterSessionId,
+      leadSessionId: params.leadSessionId,
+      reportId: params.reportId,
+      adoptedMessageIds: params.adoptedMessageIds,
+      ...(params.correctsMessageId ? { correctsMessageId: params.correctsMessageId } : {}),
+      ...(params.summary !== undefined ? { summary: params.summary } : {}),
+      now: now(),
+    });
+    if (!res.ok) {
+      return {
+        ok: false as const,
+        errorCode: res.errorCode,
+        message: res.message,
+        ...(res.existingMessage ? { existingMessage: res.existingMessage } : {}),
+      };
+    }
+    return {
+      ok: true as const,
+      deduplicated: Boolean(res.deduplicated),
+      message: res.message!,
+    };
+  }
+
+  async function getLeadReportAdoption(params: { teamId: string; reportId: string }) {
+    if (!checkEnabled()) {
+      return {
+        ok: false,
+        errorCode: 'PEER_COLLAB_DISABLED',
+        report: null,
+        adoptedMessages: [],
+        correctionsByAdoptedId: {},
+      };
+    }
+    const res = await deps.store.getLeadReportByReportId(params);
+    return { ok: true, ...res };
+  }
+
+  async function getPeerQueueStatus(params: { callerSessionId: string; targetSessionId: string }) {
+    if (!checkEnabled()) {
+      return { ok: false as const, errorCode: 'PEER_COLLAB_DISABLED', message: 'Orca peer collaboration is disabled' };
+    }
+    const [callerCtx, targetCtx] = await Promise.all([
+      deps.resolveTeamContext(params.callerSessionId),
+      deps.resolveTeamContext(params.targetSessionId),
+    ]);
+    if (!callerCtx || !targetCtx || callerCtx.teamId !== targetCtx.teamId || targetCtx.role !== 'worker') {
+      return { ok: false as const, errorCode: 'NOT_AUTHORIZED', message: 'Caller cannot inspect target worker queue status' };
+    }
+    if (callerCtx.role === 'worker' && params.callerSessionId !== params.targetSessionId) {
+      const link = await deps.store.getLink({
+        teamId: callerCtx.teamId,
+        memberASessionId: params.callerSessionId,
+        memberBSessionId: params.targetSessionId,
+      });
+      if (!link || link.status !== 'active') {
+        return { ok: false as const, errorCode: 'LINK_NOT_ACTIVE', message: 'Active peer link required to inspect queue status' };
+      }
+    }
+
+    const coordinator = deps.getCoordinator();
+    if (!coordinator) {
+      return { ok: false as const, errorCode: 'HOST_NOT_READY', message: 'Input coordinator is unavailable' };
+    }
+    await coordinator.ensureQueueRestored(params.targetSessionId).catch(() => undefined);
+    const snapshot = coordinator.getQueueControlSnapshot(params.targetSessionId);
+    const inspection = coordinator.getQueueInspection(params.targetSessionId);
+    const consumingIds = new Set(inspection.filter((e) => e.consuming).map((e) => e.queuedMessageId));
+    const peerItems = snapshot.pendingQueue.filter(isOrcaPeerDeliveryItem);
+    const peerIds = peerItems.map(peerMessageIdOf);
+
+    const inspectedMap = new Map<
+      string,
+      { state: 'actionable' | 'voided' | 'settled' | 'missing'; message: OrcaTeamMessageRecord | null }
+    >();
+    if (peerIds.length > 0) {
+      try {
+        const inspected = await deps.store.inspectPeerQueueItems({
+          messageIds: peerIds,
+          voidStale: true,
+          now: now(),
+        });
+        const voidedToNotify: OrcaTeamMessageRecord[] = [];
+        for (const entry of inspected) {
+          inspectedMap.set(entry.id, { state: entry.state, message: entry.message });
+          if (entry.state === 'voided') {
+            discardFromCoordinator(params.targetSessionId, entry.id);
+            if (entry.message) voidedToNotify.push(entry.message);
+          }
+        }
+        await emitVoidNoticesOnce(voidedToNotify);
+      } catch {
+        return {
+          ok: false as const,
+          errorCode: 'STORAGE_UNAVAILABLE',
+          message: 'Peer message storage temporarily unavailable; queued items preserved',
+        };
+      }
+    }
+
+    let totalQueuedCount = 0;
+    let ownQueuedCount = 0;
+    const ownMessages: OrcaPeerOwnQueuedMessageView[] = [];
+    for (const item of snapshot.pendingQueue) {
+      const isPeer = isOrcaPeerDeliveryItem(item);
+      const msgId = peerMessageIdOf(item);
+      const inspected = isPeer ? inspectedMap.get(msgId) : undefined;
+      if (isPeer && inspected && inspected.state !== 'actionable') {
+        continue;
+      }
+      totalQueuedCount += 1;
+      const isOwn = isPeer && item.origin?.kind === 'orca' && item.origin.senderSessionId === params.callerSessionId;
+      if (isOwn) {
+        ownQueuedCount += 1;
+        const consuming = consumingIds.has(item.clientId);
+        const uncertain = isUncertainPeerSteerItem(item);
+        const record = inspected?.message;
+        const isSpecial =
+          item.orcaPeerDelivery?.messageKind === 'reply'
+          || item.orcaPeerDelivery?.messageKind === 'correction'
+          || Boolean(item.orcaPeerDelivery?.replyToMessageId)
+          || Boolean(item.orcaPeerDelivery?.replyToMessageIds?.length)
+          || Boolean(item.orcaPeerDelivery?.correctsMessageId)
+          || Boolean(item.orcaPeerDelivery?.assignmentId);
+        ownMessages.push({
+          messageId: msgId,
+          requestId: record?.requestId ?? '',
+          position: totalQueuedCount,
+          status: record?.deliveryStatus ?? (uncertain ? 'uncertain' : 'queued'),
+          revision: record?.revision ?? item.orcaPeerDelivery?.teamMessageRevision ?? 1,
+          body: record?.body ?? peerRawBodyOf(item),
+          editable: !consuming && !uncertain && !item.held,
+          cancellable: !consuming && !uncertain && !item.held,
+          mergeable: !consuming && !uncertain && !item.held && !isSpecial,
+          consuming,
+          uncertain,
+        });
+      }
+    }
+
+    return {
+      ok: true as const,
+      targetSessionId: params.targetSessionId,
+      totalQueuedCount,
+      ownQueuedCount,
+      otherQueuedCount: totalQueuedCount - ownQueuedCount,
+      ownMessages,
+    };
+  }
+
+  async function editPeerQueuedMessage(params: {
+    callerSessionId: string;
+    targetSessionId: string;
+    messageId: string;
+    body: string;
+    expectedRevision?: number;
+  }) {
+    if (!checkEnabled()) {
+      return { ok: false as const, errorCode: 'PEER_COLLAB_DISABLED', message: 'Orca peer collaboration is disabled' };
+    }
+    const callerCtx = await deps.resolveTeamContext(params.callerSessionId);
+    const targetCtx = await deps.resolveTeamContext(params.targetSessionId);
+    if (!callerCtx || !targetCtx || callerCtx.teamId !== targetCtx.teamId) {
+      return { ok: false as const, errorCode: 'NOT_AUTHORIZED', message: 'Caller is not in target team' };
+    }
+    const coordinator = deps.getCoordinator();
+    if (!coordinator) {
+      return { ok: false as const, errorCode: 'HOST_NOT_READY', message: 'Input coordinator is unavailable' };
+    }
+    await coordinator.ensureQueueRestored(params.targetSessionId).catch(() => undefined);
+    const editLockId = `peer_edit_${randomUUID().replace(/-/g, '')}`;
+    try {
+      coordinator.setEditLock(params.targetSessionId, params.messageId, true, { editLockId });
+    } catch {
+      const existing = await deps.store.getMessageById({
+        teamId: callerCtx.teamId,
+        messageId: params.messageId,
+        callerSessionId: params.callerSessionId,
+        callerRole: callerCtx.role,
+      });
+      const rec = existing.ok ? (existing.message ?? undefined) : undefined;
+      const code =
+        rec?.deliveryStatus === 'accepted' || rec?.deliveryStatus === 'delivered'
+          ? 'ALREADY_DELIVERED'
+          : rec?.deliveryStatus === 'uncertain'
+            ? 'UNCERTAIN_LOCKED'
+            : 'NOT_QUEUED';
+      return { ok: false as const, errorCode: code, message: 'Queued peer message is no longer editable', ...(rec ? { record: rec } : {}) };
+    }
+    try {
+      const res = await deps.store.editMessage({
+        teamId: callerCtx.teamId,
+        messageId: params.messageId,
+        callerSessionId: params.callerSessionId,
+        body: params.body,
+        ...(params.expectedRevision !== undefined ? { expectedRevision: params.expectedRevision } : {}),
+        now: now(),
+      });
+      if (!res.ok) {
+        return {
+          ok: false as const,
+          errorCode: res.errorCode,
+          message: res.message,
+          ...(res.record ? { record: res.record } : {}),
+        };
+      }
+      const updated = res.message!;
+      coordinator.updatePeerQueuedMessageText(params.targetSessionId, params.messageId, updated.body, updated.revision);
+      await coordinator.awaitLatestSnapshotPersistence(params.targetSessionId);
+      await deps.awaitQueuePersistence?.(params.targetSessionId);
+      return { ok: true as const, message: updated };
+    } finally {
+      try {
+        coordinator.setEditLock(params.targetSessionId, params.messageId, false, { editLockId });
+      } catch {}
+    }
+  }
+
+  async function cancelPeerQueuedMessage(params: {
+    callerSessionId: string;
+    targetSessionId: string;
+    messageId: string;
+  }) {
+    if (!checkEnabled()) {
+      return { ok: false as const, errorCode: 'PEER_COLLAB_DISABLED', message: 'Orca peer collaboration is disabled' };
+    }
+    const callerCtx = await deps.resolveTeamContext(params.callerSessionId);
+    const targetCtx = await deps.resolveTeamContext(params.targetSessionId);
+    if (!callerCtx || !targetCtx || callerCtx.teamId !== targetCtx.teamId) {
+      return { ok: false as const, errorCode: 'NOT_AUTHORIZED', message: 'Caller is not in target team' };
+    }
+    const coordinator = deps.getCoordinator();
+    if (!coordinator) {
+      return { ok: false as const, errorCode: 'HOST_NOT_READY', message: 'Input coordinator is unavailable' };
+    }
+    await coordinator.ensureQueueRestored(params.targetSessionId).catch(() => undefined);
+    const editLockId = `peer_cancel_${randomUUID().replace(/-/g, '')}`;
+    try {
+      coordinator.setEditLock(params.targetSessionId, params.messageId, true, { editLockId });
+    } catch {
+      const existing = await deps.store.getMessageById({
+        teamId: callerCtx.teamId,
+        messageId: params.messageId,
+        callerSessionId: params.callerSessionId,
+        callerRole: callerCtx.role,
+      });
+      const rec = existing.ok ? (existing.message ?? undefined) : undefined;
+      const code =
+        rec?.deliveryStatus === 'accepted' || rec?.deliveryStatus === 'delivered'
+          ? 'ALREADY_DELIVERED'
+          : rec?.deliveryStatus === 'uncertain'
+            ? 'UNCERTAIN_LOCKED'
+            : 'NOT_QUEUED';
+      return { ok: false as const, errorCode: code, message: 'Queued peer message is no longer cancellable', ...(rec ? { record: rec } : {}) };
+    }
+    try {
+      const res = await deps.store.cancelMessage({
+        teamId: callerCtx.teamId,
+        messageId: params.messageId,
+        callerSessionId: params.callerSessionId,
+        now: now(),
+      });
+      if (!res.ok) {
+        return {
+          ok: false as const,
+          errorCode: res.errorCode,
+          message: res.message,
+          ...(res.record ? { record: res.record } : {}),
+        };
+      }
+      coordinator.remove(params.targetSessionId, params.messageId);
+      await coordinator.awaitLatestSnapshotPersistence(params.targetSessionId);
+      await deps.awaitQueuePersistence?.(params.targetSessionId);
+      return { ok: true as const, message: res.message! };
+    } finally {
+      try {
+        coordinator.setEditLock(params.targetSessionId, params.messageId, false, { editLockId });
+      } catch {}
+    }
+  }
+
+  async function mergePeerQueuedMessages(params: {
+    callerSessionId: string;
+    targetSessionId: string;
+    messageIds: string[];
+    mergedBody: string;
+  }) {
+    if (!checkEnabled()) {
+      return { ok: false as const, errorCode: 'PEER_COLLAB_DISABLED', message: 'Orca peer collaboration is disabled' };
+    }
+    const callerCtx = await deps.resolveTeamContext(params.callerSessionId);
+    const targetCtx = await deps.resolveTeamContext(params.targetSessionId);
+    if (!callerCtx || !targetCtx || callerCtx.teamId !== targetCtx.teamId) {
+      return { ok: false as const, errorCode: 'NOT_AUTHORIZED', message: 'Caller is not in target team' };
+    }
+    const link = await deps.store.getLink({
+      teamId: callerCtx.teamId,
+      memberASessionId: params.callerSessionId,
+      memberBSessionId: params.targetSessionId,
+    });
+    if (!link || link.status !== 'active') {
+      return { ok: false as const, errorCode: 'LINK_DISCONNECTED', message: 'Peer link is not active' };
+    }
+    const coordinator = deps.getCoordinator();
+    if (!coordinator) {
+      return { ok: false as const, errorCode: 'HOST_NOT_READY', message: 'Input coordinator is unavailable' };
+    }
+    await coordinator.ensureQueueRestored(params.targetSessionId).catch(() => undefined);
+    const lockId = `peer_merge_${randomUUID().replace(/-/g, '')}`;
+    const merged = coordinator.mergePeerQueuedMessages(params.targetSessionId, {
+      callerSessionId: params.callerSessionId,
+      clientIds: params.messageIds,
+      message: params.mergedBody,
+      expectedLinkEpoch: link.linkEpoch,
+      lockSurvivorEditLockId: lockId,
+    });
+    if (!merged.ok) {
+      return { ok: false as const, errorCode: merged.reason, message: `Peer merge rejected: ${merged.reason}` };
+    }
+    try {
+      await coordinator.awaitLatestSnapshotPersistence(params.targetSessionId);
+      await deps.awaitQueuePersistence?.(params.targetSessionId);
+    } catch {
+      merged.rollback?.();
+      return {
+        ok: false as const,
+        errorCode: 'SNAPSHOT_PERSIST_FAILED',
+        message: 'Failed to persist merged queue snapshot; original queued messages preserved',
+      };
+    }
+
+    let dbMerged: Awaited<ReturnType<OrcaPeerCollabStore['mergeMessages']>>;
+    try {
+      dbMerged = await deps.store.mergeMessages({
+        teamId: callerCtx.teamId,
+        survivorMessageId: merged.survivorClientId,
+        absorbedMessageIds: merged.mergedClientIds,
+        callerSessionId: params.callerSessionId,
+        mergedBody: params.mergedBody,
+        now: now(),
+      });
+    } catch {
+      try {
+        coordinator.setEditLock(params.targetSessionId, merged.survivorClientId, false, { editLockId: lockId });
+      } catch {}
+      return {
+        ok: false as const,
+        errorCode: 'MERGE_PERSIST_FAILED',
+        message: 'Failed to record merge destination in message center',
+      };
+    }
+    if (!dbMerged.ok) {
+      try {
+        coordinator.setEditLock(params.targetSessionId, merged.survivorClientId, false, { editLockId: lockId });
+      } catch {}
+      return {
+        ok: false as const,
+        errorCode: dbMerged.errorCode,
+        message: dbMerged.message,
+      };
+    }
+    coordinator.updatePeerQueuedMessageText(
+      params.targetSessionId,
+      dbMerged.survivor!.id,
+      dbMerged.survivor!.body,
+      dbMerged.survivor!.revision,
+    );
+    await deps.awaitQueuePersistence?.(params.targetSessionId).catch(() => undefined);
+    try {
+      coordinator.setEditLock(params.targetSessionId, merged.survivorClientId, false, { editLockId: lockId });
+    } catch {}
+    return {
+      ok: true as const,
+      survivor: dbMerged.survivor!,
+      absorbed: dbMerged.absorbed ?? [],
+    };
+  }
+
+  async function verifyRestoredPeerQueueItems(
+    _sessionId: string,
+    items: readonly AgentInputQueuedMessage[],
+  ) {
+    const verdicts = new Map<
+      string,
+      { action: 'allow'; updatedText?: string } | { action: 'discard'; reason: string } | { action: 'keep' }
+    >();
+    const peerItems = items.filter(isOrcaPeerDeliveryItem);
+    if (peerItems.length === 0) return verdicts;
+    if (!checkEnabled()) {
+      for (const item of peerItems) {
+        verdicts.set(item.clientId, { action: 'discard', reason: 'PEER_COLLAB_DISABLED' });
+      }
+      return verdicts;
+    }
+
+    try {
+      for (const item of peerItems) {
+        if (item.mergedDeliveryClientIds?.length && item.origin?.kind === 'orca' && item.origin.senderSessionId) {
+          const senderCtx = await deps.resolveTeamContext(item.origin.senderSessionId);
+          if (senderCtx) {
+            await deps.store.mergeMessages({
+              teamId: senderCtx.teamId,
+              survivorMessageId: peerMessageIdOf(item),
+              absorbedMessageIds: [...item.mergedDeliveryClientIds],
+              callerSessionId: item.origin.senderSessionId,
+              mergedBody: peerRawBodyOf(item),
+              allowAlreadyMerged: true,
+              now: now(),
+            });
+          }
+        }
+      }
+      const inspected = await deps.store.inspectPeerQueueItems({
+        messageIds: peerItems.map(peerMessageIdOf),
+        voidStale: true,
+        now: now(),
+      });
+      const byId = new Map(inspected.map((entry) => [entry.id, entry]));
+      const voidedToNotify: OrcaTeamMessageRecord[] = [];
+      for (const item of peerItems) {
+        const entry = byId.get(peerMessageIdOf(item));
+        if (!entry) {
+          verdicts.set(item.clientId, { action: 'discard', reason: 'NOT_FOUND' });
+          continue;
+        }
+        if (entry.state === 'actionable') {
+          verdicts.set(item.clientId, {
+            action: 'allow',
+            ...(entry.message ? { updatedText: entry.message.body } : {}),
+          });
+        } else if (entry.state === 'voided') {
+          if (entry.message) voidedToNotify.push(entry.message);
+          verdicts.set(item.clientId, { action: 'discard', reason: 'LINK_DISCONNECTED' });
+        } else {
+          verdicts.set(item.clientId, { action: 'discard', reason: 'ALREADY_SETTLED' });
+        }
+      }
+      await emitVoidNoticesOnce(voidedToNotify);
+      return verdicts;
+    } catch {
+      for (const item of peerItems) {
+        verdicts.set(item.clientId, { action: 'keep' });
+      }
+      return verdicts;
+    }
+  }
+
+  async function validatePeerDequeue(
+    _sessionId: string,
+    item: AgentInputQueuedMessage,
+    mode: 'turn' | 'steer',
+  ): Promise<{ action: 'allow'; updatedText?: string } | { action: 'discard'; reason: string } | { action: 'defer'; reason: string }> {
+    if (!isOrcaPeerDeliveryItem(item)) return { action: 'allow' };
+    if (!checkEnabled()) {
+      return { action: 'discard', reason: 'PEER_COLLAB_DISABLED' };
+    }
+    const messageId = peerMessageIdOf(item);
+    try {
+      const res = await deps.store.claimForDequeue({
+        messageId,
+        ...(item.mergedDeliveryClientIds?.length ? { mergedMessageIds: [...item.mergedDeliveryClientIds] } : {}),
+        ...(item.orcaPeerDelivery?.linkEpoch !== undefined ? { expectedLinkEpoch: item.orcaPeerDelivery.linkEpoch } : {}),
+        markAccepted: mode === 'turn',
+        now: now(),
+      });
+      if (res.ok) {
+        return {
+          action: 'allow',
+          ...(res.message ? { updatedText: res.message.body } : {}),
+        };
+      }
+      if (res.record && res.record.deliveryStatus === 'voided_disconnected') {
+        await emitVoidNoticesOnce([res.record]).catch(() => undefined);
+      }
+      return { action: 'discard', reason: res.errorCode };
+    } catch {
+      return { action: 'defer', reason: 'STORAGE_UNAVAILABLE' };
+    }
+  }
+
+  async function handleWorkerArchivedOrRemoved(params: {
+    teamId?: string;
+    workerSessionId: string;
+    reasonCode?: string;
+    reasonMessage?: string;
+  }) {
+    if (!checkEnabled()) return { voidedMessages: [] };
+    const teamId = params.teamId ?? (await deps.resolveTeamContext(params.workerSessionId))?.teamId;
+    if (!teamId) return { voidedMessages: [] };
+    const voidedMessages = await deps.store.voidPendingForMember({
+      teamId,
+      memberSessionId: params.workerSessionId,
+      reasonCode: params.reasonCode ?? 'MEMBER_ARCHIVED',
+      reasonMessage: params.reasonMessage ?? 'Peer worker was archived or removed',
+      now: now(),
+    });
+    for (const msg of voidedMessages) {
+      discardFromCoordinator(msg.recipientSessionId, msg.id);
+    }
+    await emitVoidNoticesOnce(voidedMessages);
+    return { voidedMessages };
+  }
+
+  async function listTeamMessages(params: {
+    teamId: string;
+    callerSessionId: string;
+    channelKind?: OrcaTeamMessageChannelKind;
+    limit?: number;
+  }) {
+    if (!checkEnabled()) {
+      return { ok: false as const, errorCode: 'PEER_COLLAB_DISABLED', message: 'Orca peer collaboration is disabled', messages: [] as [] };
+    }
+    const callerCtx = await deps.resolveTeamContext(params.callerSessionId);
+    if (!callerCtx || callerCtx.teamId !== params.teamId) {
+      return { ok: false as const, errorCode: 'NOT_AUTHORIZED', message: 'Caller does not belong to this team', messages: [] as [] };
+    }
+    const messages = await deps.store.listMessages({
+      teamId: params.teamId,
+      callerSessionId: params.callerSessionId,
+      callerRole: callerCtx.role,
+      ...(params.channelKind ? { channelKind: params.channelKind } : {}),
+      ...(params.limit !== undefined ? { limit: params.limit } : {}),
+    });
+    return { ok: true as const, messages };
+  }
+
+  async function authorizeSessionQueueRead(
+    targetSessionId: string,
+    callerSessionId?: string,
+  ): Promise<OrcaPeerAuthVerdict> {
+    if (!checkEnabled()) return { allowed: true };
+    if (!callerSessionId || callerSessionId === targetSessionId) return { allowed: true };
+    const [targetCtx, callerCtx] = await Promise.all([
+      deps.resolveTeamContext(targetSessionId),
+      deps.resolveTeamContext(callerSessionId),
+    ]);
+    if (!targetCtx) return { allowed: true };
+    if (!callerCtx || callerCtx.teamId !== targetCtx.teamId) {
+      return {
+        allowed: false,
+        errorCode: 'NOT_AUTHORIZED',
+        message: 'Cross-team or external direct queue inspection is not authorized for Orca team members',
+      };
+    }
+    if (callerCtx.role === 'lead') return { allowed: true };
+    return {
+      allowed: false,
+      errorCode: 'NOT_AUTHORIZED',
+      message: 'Orca workers cannot directly inspect another team member raw session queue',
+    };
+  }
+
+  async function authorizeOrdinarySessionSend(
+    targetSessionId: string,
+    callerSessionId?: string,
+  ): Promise<OrcaPeerAuthVerdict> {
+    if (!checkEnabled()) return { allowed: true };
+    if (!callerSessionId || callerSessionId === targetSessionId) return { allowed: true };
+    const [targetCtx, callerCtx] = await Promise.all([
+      deps.resolveTeamContext(targetSessionId),
+      deps.resolveTeamContext(callerSessionId),
+    ]);
+    if (callerCtx?.role === 'worker' && targetCtx) {
+      return {
+        allowed: false,
+        errorCode: 'NOT_AUTHORIZED',
+        message: 'Orca workers cannot bypass team links via ordinary session send',
+      };
+    }
+    if (targetCtx?.role === 'worker' && callerCtx && callerCtx.teamId !== targetCtx.teamId) {
+      return {
+        allowed: false,
+        errorCode: 'NOT_AUTHORIZED',
+        message: 'Cross-team ordinary session send to an Orca worker is not authorized',
+      };
+    }
+    return { allowed: true };
+  }
+
+  return {
+    isEnabled: checkEnabled,
+    setTeamLinks,
+    listTeamLinks,
+    sendPeerMessage,
+    recordLeadReportAdoption,
+    getLeadReportAdoption,
+    getPeerQueueStatus,
+    editPeerQueuedMessage,
+    cancelPeerQueuedMessage,
+    mergePeerQueuedMessages,
+    verifyRestoredPeerQueueItems,
+    validatePeerDequeue,
+    handleWorkerArchivedOrRemoved,
+    listTeamMessages,
+    authorizeSessionQueueRead,
+    authorizeOrdinarySessionSend,
+  };
+}
+
+export function createDbOrcaTeamResolvers(options?: {
+  supportsPeerCollab?: (worker: { sessionId: string; isRemote: boolean }) => boolean;
+}): Pick<OrcaPeerCollabHubDeps, 'resolveTeamContext' | 'resolveTeamById'> {
+  const checkSupport = options?.supportsPeerCollab ?? (({ isRemote }) => !isRemote);
+  return {
+    resolveTeamContext: async (sessionId: string): Promise<OrcaPeerTeamMemberContext | null> => {
+      const workerTeam = await getTeamByWorkerSession(sessionId).catch(() => null);
+      if (workerTeam) {
+        const workers = await listWorkersByTeamIncludingArchived(workerTeam.id).catch(() => []);
+        const worker = workers.find((w) => w.sessionId === sessionId);
+        const isRemote = Boolean(worker?.executionDevice);
+        return {
+          teamId: workerTeam.id,
+          leadSessionId: workerTeam.leadSessionId,
+          role: 'worker',
+          ...(worker ? { workerId: worker.id, workerLabel: worker.label ?? worker.role ?? worker.sessionId, workerStatus: worker.status } : {}),
+          isRemote,
+          supportsPeerCollab: checkSupport({ sessionId, isRemote }),
+        };
+      }
+      const leadTeam = await getActiveTeamByLead(sessionId).catch(() => null);
+      if (leadTeam) {
+        return {
+          teamId: leadTeam.id,
+          leadSessionId: leadTeam.leadSessionId,
+          role: 'lead',
+          isRemote: false,
+          supportsPeerCollab: true,
+        };
+      }
+      return null;
+    },
+    resolveTeamById: async (teamId: string): Promise<OrcaPeerTeamRoster | null> => {
+      const team = await getTeamById(teamId).catch(() => null);
+      if (!team) return null;
+      const workers = await listWorkersByTeamIncludingArchived(team.id).catch(() => []);
+      return {
+        teamId: team.id,
+        leadSessionId: team.leadSessionId,
+        status: team.status,
+        workers: workers.map((worker) => {
+          const isRemote = Boolean(worker.executionDevice);
+          return {
+            workerId: worker.id,
+            sessionId: worker.sessionId,
+            label: worker.label ?? worker.role ?? worker.sessionId,
+            status: worker.status,
+            isRemote,
+            supportsPeerCollab: checkSupport({ sessionId: worker.sessionId, isRemote }),
+          };
+        }),
+      };
+    },
+  };
+}

@@ -4,6 +4,7 @@ import { createBotProfileTransactions } from './botCreateProfileTx.js';
 import { applyManualAcpRebuild } from '../../manualAcpRebuild.js';
 import { applyRestoredModelRoute } from '../../restoreModelRouteCore.js';
 import { updateOrcaIdentity, markOrcaMemberRole, promoteOrcaSideChatLead } from './orcaMemberTx.js';
+import { runOrcaPeerCollabTransaction } from './orcaPeerCollabTx.js';
 import { runReviewStartTransaction } from './reviewStartReceiptTx.js';
 import { REVIEW_SOURCE_LEASE_CLIENT_ID, reviewSourceLeaseToken } from '../../../reviewer/reviewSourceLease.js';
 import { readReviewRunOwner } from '../../../../shared/reviewRun.js';
@@ -172,6 +173,8 @@ function dispatchTransaction(db: Database.Database, args: unknown, assertCommit?
       return orcaArchiveWorkersByTeam(db, txArgs);
     case 'orca.reconcileInactiveTeamWorkersForLead':
       return orcaReconcileInactiveTeamWorkersForLead(db, txArgs);
+    case 'orcaPeerCollab.tx':
+      return runOrcaPeerCollabTransaction(db, txArgs);
     case 'sessions.renameTitles':
       return sessionsRenameTitles(db, txArgs);
     case 'sessions.setStatus':

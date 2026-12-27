@@ -18,7 +18,15 @@ import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { DEFAULT_ORCA_WORKER_PERMISSION_MODE, resolveOrcaWorkerPermissionMode, type OrcaWorkerPermissionMode } from '../../../desktop/src/shared/orca-worker-permission-mode.js';
 import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorker.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
-import { listQueuedOrcaReportSessionIds } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
+import {
+  awaitAgentInputQueueSnapshotPersistence,
+  listQueuedOrcaReportSessionIds,
+} from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
+import { createOrcaPeerCollabStore } from '../../../desktop/src/main/localDb/orcaPeerCollabStore.js';
+import {
+  createDbOrcaTeamResolvers,
+  createOrcaPeerCollabHub,
+} from '../../../desktop/src/main/maker-ipc/orcaPeerCollabHub.js';
 import { isManagedDialogueWorkspace } from '../../../desktop/src/main/localDb/dialogueWorkspace.js';
 import { getSessionRowSnapshotStrict } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
 import * as store from '../../../desktop/src/main/localDb/orcaTeamStore.js';
@@ -501,6 +509,43 @@ export function createHostOrca(ports: HostOrcaPorts) {
     return result.ok ? { ...result, targetTitle: result.targetTitle ?? null,
       targetLastUserSendAt: result.targetLastUserSendAt ?? null } : result;
   }
+  const peerCollabHub = createOrcaPeerCollabHub({
+    store: createOrcaPeerCollabStore(),
+    ...createDbOrcaTeamResolvers(),
+    getCoordinator: () => coordinator(),
+    dispatchPeerMessage: (params) =>
+      dispatch({
+        targetSessionId: params.targetSessionId,
+        rawContent: params.body,
+        initialTaskClientId: params.messageId,
+        source: 'worker',
+        senderLabel: params.senderLabel,
+        senderSessionId: params.senderSessionId,
+        ...(params.senderWorkerId ? { workerId: params.senderWorkerId } : {}),
+        delivery: params.delivery,
+        peerDelivery: true,
+        peerDeliveryMeta: {
+          messageKind: params.messageKind,
+          expectsReply: params.expectsReply,
+          ...(params.replyToMessageIds?.length
+            ? {
+                replyToMessageId: params.replyToMessageIds[0],
+                replyToMessageIds: params.replyToMessageIds,
+              }
+            : {}),
+          ...(params.correctsMessageId ? { correctsMessageId: params.correctsMessageId } : {}),
+          ...(params.assignmentId ? { assignmentId: params.assignmentId } : {}),
+          linkEpoch: params.linkEpoch,
+          teamMessageId: params.messageId,
+          teamMessageRevision: 1,
+        },
+        meta: {
+          source: 'host-orca/peer-collab',
+          context: `peer_message/${params.senderSessionId}/${params.targetSessionId}`,
+        },
+      }),
+    awaitQueuePersistence: awaitAgentInputQueueSnapshotPersistence,
+  });
   const team = createOrcaTeamService(remoteWorkers.wrapTeamDeps({
     captureControlAuthority: async () => {
       const assertCurrent = captureAuthority();
@@ -550,7 +595,10 @@ export function createHostOrca(ports: HostOrcaPorts) {
     },
     hasSendToSessionLock: hasSessionRouteLock,
     withSessionSendLock: withSessionRouteLock,
-    archiveWorkerSession: store.archiveSingleWorkerSession,
+    archiveWorkerSession: async (sessionId, beforeMutation) => {
+      await peerCollabHub.handleWorkerArchivedOrRemoved({ workerSessionId: sessionId }).catch(() => undefined);
+      await store.archiveSingleWorkerSession(sessionId, beforeMutation);
+    },
     getManualInterrupt, clearManualInterrupt,
     restoreManualInterrupt: (id, snapshot) => restoreManualInterrupt(id, snapshot as Parameters<typeof restoreManualInterrupt>[1]),
     forgetWorkerSession: forgetKnownOrcaWorkerSession,
@@ -1157,7 +1205,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
     workerLifecyclePorts,
     memberPorts: { ...memberPorts, disableOrca: endTeam }, captureMemberRequest,
     publishWorkerChanged,
-    projectContext, markMemberRole, updateMember, initialize, register, team, createWorker, dispatcher, workerReportQueue, admitLead, assertWorkerOptions, switchFocus, endTeam,
+    projectContext, markMemberRole, updateMember, initialize, register, team, peerCollabHub, createWorker, dispatcher, workerReportQueue, admitLead, assertWorkerOptions, switchFocus, endTeam,
     remoteWorkers, seedWorkerPermissionMode, workerPreference, readSettings,
     workerRolesOwnerId: owner?.userId ?? null,
     workerRoles: {

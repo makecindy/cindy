@@ -241,9 +241,12 @@ export interface OrcaPeerDelivery {
   messageKind?: OrcaPeerMessageKind;
   expectsReply?: boolean;
   replyToMessageId?: string;
+  replyToMessageIds?: readonly string[];
   correctsMessageId?: string;
   assignmentId?: string;
   linkEpoch?: number;
+  teamMessageId?: string;
+  teamMessageRevision?: number;
 }
 
 export function isOrcaPeerDeliveryItem(

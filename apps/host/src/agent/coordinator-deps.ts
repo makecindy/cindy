@@ -333,6 +333,14 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     loadClearBoundary: deps.loadClearBoundary,
     getPersistedClientIds: deps.getPersistedClientIds,
     readPersistedInputReceipts: deps.readPersistedInputReceipts,
+    verifyRestoredPeerQueueItems: (id, items) => {
+      const hub = deps.getOrca?.()?.peerCollabHub;
+      return hub ? hub.verifyRestoredPeerQueueItems(id, items) : Promise.resolve(new Map());
+    },
+    validatePeerDequeue: (id, item, mode) => {
+      const hub = deps.getOrca?.()?.peerCollabHub;
+      return hub ? hub.validatePeerDequeue(id, item, mode) : Promise.resolve({ action: 'allow' as const });
+    },
     onUserMessagePersisting: (id, item) => ctx.attachmentOwnership.markPersistenceStarted(id, item.clientId),
     onUserMessagePersisted: (id, item) => { void ctx.attachmentOwnership.settleDurable(id, item.clientId); },
     onUserMessagePersistenceFailed: (id, item, options) => {
@@ -439,7 +447,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       if (item.peerInbox && !opts?.mergedInto && !opts?.admissionFailed) {
         discardPeerInboxQueuedInput(id, item.peerInbox, item.clientId);
       }
-      const sealPeer = isOrcaPeerDeliveryItem(item) && !opts?.admissionFailed;
+      const sealPeer = isOrcaPeerDeliveryItem(item) && !opts?.mergedInto && !opts?.admissionFailed;
       if (sealPeer || ((item.durableDelivery === true || opts?.sealDelivery) && !opts?.mergedInto && !opts?.admissionFailed)) {
         ctx.sealDiscardedInput(id, item);
       }

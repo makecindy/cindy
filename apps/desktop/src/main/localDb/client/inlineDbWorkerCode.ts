@@ -13,6 +13,7 @@ import { applyManualAcpRebuild, pendingAcpRebuild } from '../manualAcpRebuild.js
 import { applyRestoredModelRoute } from '../restoreModelRouteCore.js';
 import { assertMemberFence, memberFenceVersion } from '../../device-link/memberWriteFence.js';
 import { updateOrcaIdentity, markOrcaMemberRole, promoteOrcaSideChatLead } from '../worker/opHandlers/orcaMemberTx.js';
+import { runOrcaPeerCollabTransaction } from '../worker/opHandlers/orcaPeerCollabTx.js';
 import { runReviewStartTransaction } from '../worker/opHandlers/reviewStartReceiptTx.js';
 import { REVIEW_SOURCE_LEASE_CLIENT_ID, reviewSourceLeaseToken } from '../../reviewer/reviewSourceLease.js';
 import { readReviewRunOwner } from '../../../shared/reviewRun.js';
@@ -98,6 +99,7 @@ const promoteOrcaSideChatLead = ${promoteOrcaSideChatLead.toString()};
 const runGoalEditTransaction = ${runGoalEditTransaction.toString()};
 const commitGoalEdit = ${commitGoalEdit.toString()};
 const runReviewStartTransaction = ${runReviewStartTransaction.toString()};
+const runOrcaPeerCollabTransaction = ${runOrcaPeerCollabTransaction.toString()};
 const reviewSourceLeaseToken = ${reviewSourceLeaseToken.toString()};
 const readReviewRunOwner = ${readReviewRunOwner.toString()};
 const REVIEW_SOURCE_LEASE_CLIENT_ID = ${JSON.stringify(REVIEW_SOURCE_LEASE_CLIENT_ID)};
@@ -714,6 +716,8 @@ function dispatchTransaction(readyDb, payload, admitted) {
       return messageUpdateContent(readyDb, request.args);
     case 'reviewStart.receipt':
       return runReviewStartTransaction(readyDb, request.args, messageLeaseMutate, REVIEW_SOURCE_LEASE_CLIENT_ID, reviewSourceLeaseToken, readReviewRunOwner);
+    case 'orcaPeerCollab.tx':
+      return runOrcaPeerCollabTransaction(readyDb, request.args);
     case 'message.leaseMutate':
       return messageLeaseMutate(readyDb, request.args);
     case 'message.rewindUserAfterClear':

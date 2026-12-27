@@ -78,6 +78,7 @@ export interface DispatchOrcaInterAgentMessageParams {
   rawContent: string;
   source: OrcaInterAgentMessageSource;
   senderLabel: string;
+  senderSessionId?: string;
   workerId?: string;
   reportClientId?: string;
   initialTaskClientId?: string;
@@ -1181,8 +1182,9 @@ async function resolveOrcaWorkerRole<TSessionMeta>(
 
 async function resolveOrcaSenderSessionId<TSessionMeta>(
   deps: OrcaInterAgentDispatcherDeps<TSessionMeta>,
-  params: Pick<DispatchOrcaInterAgentMessageParams, 'source' | 'workerId'>,
+  params: Pick<DispatchOrcaInterAgentMessageParams, 'source' | 'workerId' | 'senderSessionId'>,
 ): Promise<string | undefined> {
+  if (params.senderSessionId?.trim()) return params.senderSessionId.trim();
   if (!params.workerId || !deps.resolveWorkerSessionLink) return undefined;
   try {
     const link = await deps.resolveWorkerSessionLink(params.workerId);
