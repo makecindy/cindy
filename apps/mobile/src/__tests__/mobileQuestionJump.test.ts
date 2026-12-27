@@ -4,8 +4,15 @@ import { createRoot } from 'react-dom/client';
 import { HistoryViewController, projectHistoryView, type HistoryViewPage } from '@cindy/maker-shared/message-window';
 import { expect, it, vi } from 'vitest';
 import {
-  extendMobileQuestionLocation, locateMobileQuestion, MOBILE_QUESTION_NEWER_AUTO_LIMIT,
+  extendMobileQuestionLocation,
+  locateMobileQuestion,
+  MOBILE_QUESTION_NEWER_AUTO_LIMIT,
+  resolveMobileAskQuestionSourceTarget,
 } from '../session/mobileQuestionJump';
+import {
+  collectMobileAskContextSourceMessages,
+  toMobileAskQuestionContextMessages,
+} from '../session/askUserContextMessages';
 import type { RemoteMessage } from '../session/types';
 import { useMobileQuestionReading } from '../session/useMobileQuestionJump';
 import { setMobileDebugSink } from '../debug/mobileDebugLog';
@@ -477,4 +484,86 @@ it('finds a linked early message through the question jump once the first histor
   const result = await locateMobileQuestion(input);
   expect(result?.kind).toBe('section');
   expect(mergeRaw).not.toHaveBeenCalled();
+});
+
+it('collects mobile ask context messages from historyView snapshot even when live rawMessages is empty', async () => {
+  const userMsg = row('u-1', 1, 'user');
+  const draftMsg: RemoteMessage = { ...row('asst-1', 2, 'assistant'), content: 'Draft copy ready' };
+  const askMsg: RemoteMessage = {
+    ...row('ask-1', 3, 'ask_user'),
+    content: { requestId: 'req-1', status: 'pending', questions: [{ id: 'q1', question: 'Send it?' }] },
+  };
+  const laterMsg: RemoteMessage = { ...row('asst-2', 4, 'assistant'), content: 'Continuing other work' };
+  const tail = new HistoryViewController<RemoteMessage>({
+    page: async () => historyPage([userMsg, draftMsg, askMsg, laterMsg], 'older-cursor'),
+    details: async () => ({ version: 1 as const, messages: [], hasMore: false, nextCursor: null }),
+    expanded: async () => {},
+  });
+  await tail.refresh();
+
+  const collected = collectMobileAskContextSourceMessages(tail.getSnapshot(), []);
+  expect(collected.map((entry) => entry.clientId)).toEqual(['u-1', 'asst-1', 'ask-1', 'asst-2']);
+
+  const subagentInternal: RemoteMessage = {
+    ...row('sub-1', 5, 'assistant'),
+    content: 'Subagent note',
+    agentMeta: { parentUuid: 'toolu_01SubagentTest' },
+  };
+  const legacyUuidAssistant: RemoteMessage = {
+    ...row('legacy-1', 5.5, 'assistant'),
+    content: 'Visible legacy transcript reply',
+    agentMeta: { parentUuid: '123e4567-e89b-12d3-a456-426614174000' },
+  };
+  const askTool: RemoteMessage = {
+    ...row('tu-ask', 6, 'tool_use'),
+    content: { toolName: 'AskUserQuestion', toolUseId: 'tu-ask-1', input: {} },
+  };
+  const context = toMobileAskQuestionContextMessages([...collected, subagentInternal, legacyUuidAssistant, askTool]);
+  expect(context.map((entry) => entry.clientId)).toEqual(['u-1', 'asst-1', 'ask-1', 'asst-2', 'legacy-1']);
+});
+
+it('resolves a cold pending ask anchor via around while filtering subagent internals and boundaries', async () => {
+  const userOld = row('u-old', 10, 'user');
+  const draftOld: RemoteMessage = { ...row('asst-old', 11, 'assistant'), content: 'Draft from earlier turn' };
+  const subagentRow: RemoteMessage = {
+    ...row('sub-old', 12, 'assistant'),
+    content: 'Hidden subagent reply',
+    agentMeta: { parentUuid: 'toolu_01SubagentOld' },
+  };
+  const emptyRow: RemoteMessage = { ...row('empty-old', 13, 'assistant'), content: '' };
+  const askOld: RemoteMessage = {
+    ...row('ask-old', 14, 'ask_user'),
+    content: { requestId: 'req-old', status: 'pending', questions: [{ id: 'q1', question: 'Publish now?' }] },
+  };
+  const around = vi.fn(async () => [
+    userOld,
+    draftOld,
+    subagentRow,
+    emptyRow,
+    askOld,
+    row('other-session', 15, 'assistant', 'elsewhere'),
+  ]);
+
+  const resolved = await resolveMobileAskQuestionSourceTarget({
+    anchorClientId: 'ask-old',
+    requestId: 'req-old',
+    questions: [{ id: 'q1', question: 'Publish now?' }],
+    sessionId: 'session',
+    clearedAtMs: null,
+    around,
+    isCurrent: () => true,
+  });
+  expect(around).toHaveBeenCalledExactlyOnceWith('session', 'ask-old', { radius: 20 });
+  expect(resolved).toBe('asst-old');
+
+  const blocked = await resolveMobileAskQuestionSourceTarget({
+    anchorClientId: 'ask-old',
+    requestId: 'req-old',
+    questions: [{ id: 'q1', question: 'Publish now?' }],
+    sessionId: 'session',
+    clearedAtMs: 14_000,
+    around,
+    isCurrent: () => true,
+  });
+  expect(blocked).toBeNull();
 });

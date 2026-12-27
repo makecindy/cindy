@@ -6040,8 +6040,15 @@ export const remoteSessionStore = {
       .filter((item) => !isInteractionResolveSuppressed(sessionId, item))
       .map((item) => {
         const requestId = item.request.requestId;
+        const normalized =
+          typeof item.persistId === 'string' && item.persistId.trim()
+            ? item
+            : (() => {
+                const fromReq = readString(item.request, 'persistId');
+                return fromReq ? { ...item, persistId: fromReq } : item;
+              })();
         return pickFresherInteraction(
-          item,
+          normalized,
           typeof requestId === 'string' ? currentByRequestId.get(requestId) : undefined,
         );
       }));
@@ -6742,7 +6749,7 @@ export const remoteSessionStore = {
       if (sessionId && request && acceptSessionStateSource(sessionId, deviceId, sessionInteractionSources)) {
         this.applyInteractionRequest(sessionId, {
           request: request as PendingInteraction['request'],
-          persistId: readString(payload, 'persistId') ?? undefined,
+          persistId: readString(payload, 'persistId') ?? readString(request, 'persistId') ?? undefined,
         });
       }
       return;

@@ -1,6 +1,8 @@
+import { findAskQuestionContextTarget, type AskQuestion } from '@cindy/maker-shared/interaction';
 import { isSteerUserRow } from '@cindy/maker-shared/message-render';
 import { historyLoadedItems, historyViewLeaves, type HistoryViewController } from '@cindy/maker-shared/message-window';
 import type { MobileMakerTransport } from '../device-link/mobileMakerTransport';
+import { toMobileAskQuestionContextMessages } from './askUserContextMessages';
 import type { RemoteMessage } from './types';
 
 type HistoryView = HistoryViewController<RemoteMessage>;
@@ -139,4 +141,43 @@ export async function extendMobileQuestionLocation({
   if (!isCurrent()) return null;
   if (successor && await section.appendFollowingPage(successor.id, isCurrent)) return 'extended';
   return isCurrent() ? connect() : null;
+}
+
+export async function resolveMobileAskQuestionSourceTarget({
+  anchorClientId,
+  requestId,
+  questions,
+  sessionId,
+  sideChatBoundary,
+  clearedAtMs,
+  around,
+  isCurrent,
+}: {
+  anchorClientId: string;
+  requestId?: string;
+  questions?: readonly AskQuestion[];
+  sessionId: string;
+  sideChatBoundary?: number;
+  clearedAtMs: number | null;
+  around: MobileMakerTransport['aroundMessagesByClientId'];
+  isCurrent: () => boolean;
+}): Promise<string | null> {
+  if (!isCurrent()) return null;
+  const rows = await around(sessionId, anchorClientId, { radius: 20 });
+  if (!isCurrent() || !Array.isArray(rows)) return null;
+  const visibleRows = rows.filter((row) => {
+    if (row.sessionId !== sessionId) return false;
+    const ms = Date.parse(row.createdAt);
+    return (sideChatBoundary === undefined || Number.isNaN(ms) || ms >= sideChatBoundary)
+      && (clearedAtMs === null || Number.isNaN(ms) || ms > clearedAtMs);
+  });
+  const resolved = findAskQuestionContextTarget(toMobileAskQuestionContextMessages(visibleRows), {
+    persistId: anchorClientId,
+    requestId,
+    questions,
+    isPending: true,
+    assumeNewerMessages: true,
+  });
+  if (!resolved || resolved.resolveAroundAnchor) return null;
+  return resolved.clientId;
 }
