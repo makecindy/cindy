@@ -635,6 +635,68 @@ it('does not guess a direct route during storage outages and accepts redelivery 
   }
 });
 
+it.each(['corrupt-json', 'roots-error', 'binding-error'])(
+  'delivers and dedupes native direct topic replies when directTopics is disabled (%s)',
+  async (failure) => {
+    const scope = (await import('../moduleScope.js')).getScope();
+    const restoreHost = installTopicStorage(scope);
+    const secrets = scope.host!.secrets;
+    const events = collectMessages();
+    scope.directTopics = () => false;
+    try {
+      await connect();
+      if (failure === 'corrupt-json') {
+        secrets.write('feishu_bot_topic_roots', '{not-json');
+      } else {
+        const failedKey = failure === 'roots-error' ? 'feishu_bot_topic_roots' : 'feishu_bot_card_binding';
+        secrets.readResult = (name) =>
+          name.endsWith(failedKey) ? { kind: 'error' } : { kind: 'missing' };
+      }
+      await receiveDirect('om_r1', 'om_old', 'omt_old');
+      await receiveDirect('om_r1', 'om_old', 'omt_old');
+      await receiveDirect('om_r2', 'om_old', 'omt_old');
+      expect(events.map(e => [e.messageId, e.scopeKey])).toEqual([
+        ['om_r1', 'feishu-topic:om_old:omt_old:oc_chat1'],
+        ['om_r2', 'feishu-topic:om_old:omt_old:oc_chat1'],
+      ]);
+    } finally {
+      restoreHost();
+      delete scope.directTopics;
+    }
+  },
+);
+
+it('fails closed on corrupt topic roots when directTopics is enabled and accepts redelivery after repair', async () => {
+  const scope = (await import('../moduleScope.js')).getScope();
+  const restoreHost = installTopicStorage(scope);
+  const secrets = scope.host!.secrets;
+  const events = collectMessages();
+  scope.directTopics = () => true;
+  try {
+    await connect();
+    await receiveDirect('om_origin');
+    const savedRoots = secrets.read('feishu_bot_topic_roots')!;
+    secrets.write('feishu_bot_topic_roots', '{not-json');
+    await expect(receiveDirect('om_new')).rejects.toThrow('FEISHU_DIRECT_TOPIC_UNAVAILABLE');
+    await expect(receiveDirect('om_reply', 'om_origin', 'omt_thread')).rejects.toThrow('FEISHU_DIRECT_TOPIC_UNAVAILABLE');
+    await expect(receiveDirect('om_native', 'om_old', 'omt_old')).rejects.toThrow('FEISHU_DIRECT_TOPIC_UNAVAILABLE');
+    expect(events).toHaveLength(1);
+    secrets.write('feishu_bot_topic_roots', savedRoots);
+    await receiveDirect('om_new');
+    await receiveDirect('om_reply', 'om_origin', 'omt_thread');
+    await receiveDirect('om_native', 'om_old', 'omt_old');
+    expect(events.map(e => [e.messageId, e.scopeKey])).toEqual([
+      ['om_origin', 'feishu-root:om_origin:oc_chat1'],
+      ['om_new', 'feishu-root:om_new:oc_chat1'],
+      ['om_reply', 'feishu-root:om_origin:oc_chat1'],
+      ['om_native', 'feishu-topic:om_old:omt_old:oc_chat1'],
+    ]);
+  } finally {
+    restoreHost();
+    delete scope.directTopics;
+  }
+});
+
 it('keeps direct topic routes across setting changes and reconnects', async () => {
   const scope = (await import('../moduleScope.js')).getScope();
   const restoreHost = installTopicStorage(scope);

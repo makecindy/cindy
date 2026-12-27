@@ -1096,10 +1096,13 @@ async function processClaimedMessage(
       const lane = [botAppId, senderOpenId, key].join(':');
       const route = storage.resolveDirectTopic(lane, rootId, initial);
       if (route === 'unavailable') {
-        abandonInboundTurn(botAppId, messageId);
-        throw new DirectTopicUnavailableError('FEISHU_DIRECT_TOPIC_UNAVAILABLE');
+        if (initial || directTopics()) {
+          abandonInboundTurn(botAppId, messageId);
+          throw new DirectTopicUnavailableError('FEISHU_DIRECT_TOPIC_UNAVAILABLE');
+        }
+      } else if (route === 'root') {
+        directScope = key;
       }
-      if (route === 'root') directScope = key;
     }
   }
 
