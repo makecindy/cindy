@@ -1,11 +1,3 @@
-import path from 'node:path';
-
-export function relativeBetween(fromDir: string, to: string): string {
-  const anchor = `/${Array.from({ length: 64 }, () => 'a').join('/')}`;
-  const relative = path.posix.relative(path.posix.join(anchor, fromDir), path.posix.join(anchor, to));
-  return relative || '.';
-}
-
 const IMPORT_TOKEN = /(^|[\s(])@([^\s`'"()<>[\]{}]+)/g;
 
 function mapOutsideCode(text: string, map: (part: string) => string): string {

@@ -812,6 +812,19 @@ describe('collectInstructionImports', () => {
     expect(personal.memory).toBe('memory @RTK.md and @tools.md');
   });
 
+  it('keeps sibling directory names when rewriting a nested import back into the project', async () => {
+    const project = path.join(root, 'proj');
+    write(path.join(root, 'a', 'rules.md'), '@../proj/notes.md');
+    write(path.join(project, 'notes.md'), 'notes');
+    const claude = { path: 'CLAUDE.md', data: b64('@../a/rules.md') };
+    const files = await collectInstructionImports(
+      { workingDir: project, projectFiles: [claude], ancestorFiles: [], personal: { files: [] } },
+      { env: {}, home: root },
+    );
+    expect(text(claude.data)).toBe('@../a/rules.md');
+    expect(text(files.find(file => file.path === '../a/rules.md')!.data)).toBe('@../proj/notes.md');
+  });
+
   it('follows imports five levels deep, like Claude Code', async () => {
     const project = path.join(root, 'proj');
     for (let level = 1; level <= 7; level += 1) write(path.join(project, `l${level}.md`), `@l${level + 1}.md`);
@@ -1290,7 +1303,8 @@ describe('shadow on the other computer', () => {
     write(path.join(project, 'probe.txt'), 'deep probe');
     const original = `project rules\nsee ${ancestorNote}\n`;
     const ref = '../'.repeat(levels) + 'imported.md';
-    write(path.join(project, 'CLAUDE.md'), `${original}@${ref},\n\`@${ref}\`\n`);
+    const missing = '../'.repeat(levels + 1) + 'a/imported.md';
+    write(path.join(project, 'CLAUDE.md'), `${original}@${ref},\n\`@${ref}\`\n@${missing}\n`);
     write(path.join(project, '.claude', 'rules', 'imports.md'), `@${path.join(outer, 'd0', 'mapped-import.md')}\n@${path.join(outer, 'imported.md')}\n`);
     const mappedRule = active === 'expanded' ? 'AGENTS.md' : 'CLAUDE.md';
     write(path.join(outer, 'd0', mappedRule), 'mapped ancestor\n');
@@ -1301,7 +1315,7 @@ describe('shadow on the other computer', () => {
       write(path.resolve(project, '../'.repeat(15), 'CLAUDE.md'), 'level 15');
     }
     write(path.join(outer, 'd0', 'mapped-import.md'), 'mapped import\n');
-    write(path.join(outer, 'imported.md'), 'container import\n@nested/detail.txt\n@d0/mapped-import.md\n');
+    write(path.join(outer, 'imported.md'), 'container import\n@nested/detail.txt\n@d0/mapped-import.md\n@a/mapped-import.md\n');
     write(path.join(outer, 'nested', 'detail.txt'), 'nested import');
     const controllerKey = createHash('sha256').update('controller-1').digest('hex').slice(0, 16);
     if (resume) {
@@ -1389,15 +1403,17 @@ describe('shadow on the other computer', () => {
     expect(read(path.join(session, 'imports'))).toBe('personal import');
     const remote = read(path.join(input.shadowDir, 'CLAUDE.md'));
     const rewritten = remote.match(/^@(.+),$/m)![1];
-    expect(remote).toBe(`${original}@${rewritten},\n\`@${ref}\`\n`);
+    expect(remote).toBe(`${original}@${rewritten},\n\`@${ref}\`\n@${missing}\n`);
     const copy = path.resolve(input.shadowDir, rewritten);
     expect(copy).not.toBe(path.join(containerDir, 'imported.md'));
     expect(path.extname(copy)).toBe('.md');
     const nested = path.resolve(path.dirname(copy), read(copy).match(/^container import\n@(.+)$/m)![1]);
     expect(path.extname(nested)).toBe('.txt');
     expect(read(nested)).toBe('nested import');
-    const mapped = path.resolve(path.dirname(copy), read(copy).trim().split('\n')[2].slice(1));
+    const copyLines = read(copy).trim().split('\n');
+    const mapped = path.resolve(path.dirname(copy), copyLines[2].slice(1));
     expect(mapped).toBe(path.join(up(input.shadowDir, levels - 1), 'mapped-import.md'));
+    expect(copyLines[3]).toBe('@a/mapped-import.md');
     const rules = path.join(input.shadowDir, '.claude', 'rules');
     const refs = read(path.join(rules, 'imports.md')).trim().split('\n').map(line => path.resolve(rules, line.slice(1)));
     expect(refs).toEqual([path.join(up(input.shadowDir, levels - 1), 'mapped-import.md'), copy]);

@@ -73,7 +73,7 @@ import { EXEC_SERVER_WS_PATH } from '../controller/execServerRelay';
 import { RemoteAgentRemoteError, RemoteAgentRunClient, type RemoteAgentInvoke, type RemoteAgentPoller } from '../controller/runClient';
 import { EventLog, waitForAny } from '../eventLog';
 import { createExecServerShortcut, type ExecServerShortcutLayout } from './execServerShortcut';
-import { importTokens, relativeBetween, replaceImportTokens } from '../instructionImports';
+import { importTokens, replaceImportTokens } from '../instructionImports';
 import { LEGACY_WORKSPACE_SEGMENTS, newWorkspaceSegments, twinWorkspaceDir, type WorkspaceSegments } from '../workspaceNames';
 import { createWorkspaceLayoutStore } from './workspaceLayout';
 import { createExecServerStartupBatch } from './execServerStartupBatch';
@@ -2068,12 +2068,13 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     const rewriteImports = (text: string, source: string): string => {
       const moved = relocated.has(source);
       const from = moved ? placements.get(source)! : path.resolve(shadowDir, ...source.split('/'));
+      const sourceDir = foreignPath.resolve(realWorkspace, path.posix.dirname(source));
       const replacements = new Map<string, string>();
       for (const token of new Set(importTokens(text))) {
         if (path.win32.isAbsolute(token) || token.startsWith('~')) continue;
         for (const candidate of [token, token.replace(/[.,;:!?]+$/, '')]) {
-          const key = path.posix.join(path.posix.dirname(source), candidate.replace(/\\/g, '/'));
-          const resolved = placements.has(key) ? key : relativeBetween('', key);
+          const original = foreignPath.resolve(sourceDir, candidate);
+          const resolved = foreignPath.relative(realWorkspace, original).split(foreignPath.sep).join('/');
           const target = placements.get(resolved);
           if (!target) continue;
           if (moved || relocated.has(resolved)) {

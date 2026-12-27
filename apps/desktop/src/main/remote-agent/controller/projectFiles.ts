@@ -9,7 +9,7 @@ import { isSkillDisabled } from '@cindy/maker-core';
 import { codexHomeDir as resolveCodexHomeDir } from '../../../shared/codexHome.js';
 
 import { isShareCredentialPath } from '../credentials';
-import { importTokens, relativeBetween, replaceImportTokens } from '../instructionImports';
+import { importTokens, replaceImportTokens } from '../instructionImports';
 import { listManagedSkillFiles, managedSkillDigest } from '../managedSkillDigest';
 import {
   ANCESTOR_INSTRUCTION_FILES,
@@ -666,6 +666,7 @@ export async function collectInstructionImports(
   while (queue.length) {
     const importer = queue.shift()!;
     if (importer.hops >= MAX_IMPORT_HOPS) continue;
+    const placedDir = path.resolve(importer.base === 'workspace' ? workingDir : configDir, importer.placedDir);
     const replacements = new Map<string, string>();
     for (const token of new Set(importTokens(importer.text))) {
       const resolved = await resolveToken(token, importer.localDir);
@@ -698,7 +699,7 @@ export async function collectInstructionImports(
           }
         }
       }
-      const rewritten = relativeBetween(importer.placedDir, placed);
+      const rewritten = toPosix(path.relative(placedDir, resolved.target)) || '.';
       const original = resolved.consumed.replace(/\\/g, '/');
       const sameRelative = !path.isAbsolute(resolved.consumed) && !resolved.consumed.startsWith('~')
         && path.posix.normalize(original) === path.posix.normalize(rewritten);
