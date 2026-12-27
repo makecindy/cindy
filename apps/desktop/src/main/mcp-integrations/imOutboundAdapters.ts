@@ -2448,14 +2448,18 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
       }
       if (shouldInclude('wecom', 'official', filter)) listOfficialWecom(channels, explicitFilter);
       if (shouldInclude('dingtalk', 'official', filter)) listOfficialDingtalk(channels, explicitFilter);
+      const slackTargets: ImOutboundTargetEntry[] = [];
       if (shouldInclude('slack', 'official', filter)) {
-        jobs.push(slackHelper.listTargets(targets, channels, filter, explicitFilter, assertCurrent));
+        jobs.push(slackHelper.listTargets(slackTargets, channels, filter, explicitFilter, assertCurrent));
       }
 
       await Promise.all(jobs);
       assertCurrent();
 
-      const filtered = targets.filter((entry) => matchesQuery(entry, filter.query));
+      const filtered = [
+        ...targets.filter((entry) => matchesQuery(entry, filter.query)),
+        ...slackTargets,
+      ];
       return { targets: filtered, channels };
     },
 

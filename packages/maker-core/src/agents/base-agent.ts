@@ -263,6 +263,13 @@ export class PiByomRouteAbsentError extends Error {
   }
 }
 
+export class PiLocalSignInRequiredError extends Error {
+  constructor() {
+    super('[REMOTE_PROVIDER_UNSUPPORTED] This Pi provider requires a local sign-in. Choose another provider or start a local task.');
+    this.name = 'PiLocalSignInRequiredError';
+  }
+}
+
 export class PiNativeProviderProxyNotReadyError extends Error {
   readonly code = 'PI_NATIVE_PROVIDER_PROXY_NOT_READY';
 
@@ -650,6 +657,8 @@ export interface AgentDeps {
     snapshotRoot?: string;
     startupTraceId?: string;
     palettePreview?: boolean;
+    paletteRefreshId?: string;
+    forceReload?: boolean;
   }) => Promise<{
     extensions: string[];
     skills: Array<{ path: string; name: string; description?: string }>;

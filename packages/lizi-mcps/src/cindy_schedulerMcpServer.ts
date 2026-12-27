@@ -32,6 +32,7 @@ export interface SchedulerMcpSessionCtx {
   workingDir: string;
   getSessionContext?: () => LiziMcpSessionContext | undefined;
   sessionId?: string;
+  sessionInstanceId?: string;
   vendorOptions?: Record<string, unknown>;
   hostCaller?: LiziMcpSessionContext['hostCaller'];
 }
@@ -191,7 +192,7 @@ function createSchedulerCore(
     if (cached) return cached;
     const registry = new SchedulerToolRegistry(new InvalidArgsFeedback(sessionCtx ? getSessionContext : undefined));
 
-    registerScheduleListTool(registry, deps);
+    registerScheduleListTool(registry, deps, getSessionContext);
     registerScheduleGetTool(registry, deps);
     registerScheduleWebhookTools(registry, deps);
     registerScheduleListEventSourcesTool(registry, deps);

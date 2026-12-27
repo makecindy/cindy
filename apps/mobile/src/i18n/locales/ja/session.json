@@ -854,6 +854,7 @@
     "modelAccessDeniedWithProvider": "現在の {{provider}} アカウントはこのモデルへのアクセス権がありません。モデルを切り替えるか、アクセス権を確認してください。",
     "claudeSessionLoginMismatch": "現在のログインではこの Claude Code タスクを再開できません。開始時のアカウントまたは API キーに戻すか、新しいタスクを開始してください。",
     "requestBudgetExceeded": "このリクエストは利用可能な予算を超えています。リクエストを短くするか、予算に余裕のあるモデルを選んでから、もう一度お試しください。",
+    "providerRateLimited": "プロバイダーがリクエストを制限しています。少し待ってから再試行してください。",
     "providerQuotaExhausted": "モデルプロバイダーアカウントのクォータまたは残高が不足しています。プロバイダーのアカウントを確認してください。",
     "providerQuotaExhaustedWithProvider": "{{provider}} アカウントのクォータまたは残高が不足しています。アカウント状態を確認してください。",
     "usageLimitReachedWithProvider": "{{provider}} アカウントの利用上限に達しました"

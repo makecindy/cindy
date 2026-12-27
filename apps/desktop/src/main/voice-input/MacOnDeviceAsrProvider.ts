@@ -598,7 +598,13 @@ export function warmMacOnDeviceSpeechAssets(locale: string): void {
   assetWarmupRequested.add(normalized);
   void checkMacOnDeviceSpeechAvailability(normalized)
     .then((status) => {
-      if (status !== 'needsDownload') return;
+      if (status !== 'needsDownload') {
+        const cached = availabilityCache.get(normalized);
+        if (cached !== 'ready' && cached !== 'unsupported') {
+          assetWarmupRequested.delete(normalized);
+        }
+        return;
+      }
       return transport.prepareAssets(normalized).then((installed) => {
         if (installed) {
           availabilityCache.set(normalized, 'ready');

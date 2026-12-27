@@ -27,8 +27,8 @@ export function diagnosticRef(id: string | undefined): string {
 }
 
 const RESOURCE_COLLECTIONS = new Set([
-  'teammates', 'bot-groups', 'plugins', 'plugin-results', 'mail', 'cindy-make',
-  'companion-import', 'pi-kernel', 'maker-memory', 'skills',
+  'teammates', 'bot-groups', 'plugins', 'plugin-results', 'plugin-identities', 'mail-messages', 'cindy-make',
+  'companion-import', 'pi-kernel', 'maker-memory', 'skills', 'session-import',
 ]);
 
 export function diagnosticOperation(payload: InvokePayload): string {

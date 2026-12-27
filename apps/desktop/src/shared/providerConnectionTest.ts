@@ -16,9 +16,29 @@ export interface ProviderConnectionProbeSpec {
 }
 export type ProviderConnectionTestInput = (
   | { kind: 'saved'; providerId: string; agent: AgentKind }
-  | { kind: 'adhoc'; spec: ProviderConnectionProbeSpec }
+  | { kind: 'adhoc'; spec: ProviderConnectionProbeSpec; savedProviderId?: string; savedModelsUrl?: string }
 ) & { requestId?: string; strategy?: 'auto' };
 export type ProviderConnectionTestRequest = ProviderConnectionTestInput | { kind: 'cancel'; requestId: string };
+
+export function mergeStoredProbeHeaders(
+  storedHeaders: Record<string, string> | null | undefined,
+  explicitHeaders: Record<string, string> | undefined,
+): Record<string, string> | undefined {
+  if (!storedHeaders) return explicitHeaders;
+  const explicitNames = new Set(
+    Object.keys(explicitHeaders ?? {}).map((name) => name.toLowerCase()),
+  );
+  const merged: Record<string, string> = {};
+  for (const [name, value] of Object.entries(storedHeaders)) {
+    const lower = name.toLowerCase();
+    if (lower === 'authorization' || lower === 'x-api-key' || lower === 'x-goog-api-key') continue;
+    if (explicitNames.has(lower)) continue;
+    merged[name] = value;
+  }
+  for (const [name, value] of Object.entries(explicitHeaders ?? {})) merged[name] = value;
+  return Object.keys(merged).length > 0 ? merged : undefined;
+}
+
 export type ProtocolProbeDecision = 'success' | 'next' | 'blocked' | 'inconclusive' | 'cancelled';
 export interface ProtocolProbeAttempt extends ProviderProtocolCandidate {
   code?: ProviderErrorCode;

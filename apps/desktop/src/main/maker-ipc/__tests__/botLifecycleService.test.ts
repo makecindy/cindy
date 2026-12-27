@@ -461,6 +461,23 @@ describe('Bot lifecycle coordinator', () => {
     );
   });
 
+  it('forwards expectedActorId to onDeleted when deleting via a cloud actor alias', async () => {
+    const onDeleted = vi.fn();
+    await service({ onDeleted }).run({
+      botId: 'bot-1',
+      action: 'delete',
+      keepLocalProject: false,
+    }, undefined, { expectedActorId: 'actor-1' });
+    expect(onDeleted).toHaveBeenCalledWith(
+      'bot-1',
+      expect.any(Function),
+      expect.objectContaining({
+        keepLocalProject: false,
+        expectedActorId: 'actor-1',
+      }),
+    );
+  });
+
   it.each(['database busy', 'transient lock', 'persistent lock'])('preserves the project and sessions through %s', async (failure) => {
     const owner = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-keep-project-'));
     onTestFinished(() => fs.rm(owner, { recursive: true, force: true }));

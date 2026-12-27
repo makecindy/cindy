@@ -2,7 +2,8 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { expect, it, vi } from 'vitest';
-import { projectImportedSkill, withImportedSkillResources } from '../skillResources.js';
+import { projectImportedSkill } from '../skillProjection.js';
+import { withImportedSkillResources } from '../skillResources.js';
 import { captureSkillArchive } from '../skillArchive.js';
 import type { CompanionEnvironment } from '../environment.js';
 

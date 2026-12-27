@@ -93,6 +93,48 @@ describe('git-review diffParser', () => {
     });
   });
 
+  it.each(['plan b/notes.txt', 'team b/draft b/notes.txt', '资料 b/概览.md'])(
+    'keeps a repeated unquoted path in a turn patch without raw metadata: %s',
+    (path) => {
+      const patch = `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-old\n+new\n`;
+      const opts = { source: 'turn', idPrefix: 'review' } as const;
+      const diff = parseGitDiff(patch, opts);
+
+      expect(diff).toMatchObject({ path, id: `turn:review:${path}`, additions: 1, deletions: 1, rawPatch: patch });
+      expect(parseGitDiffs(patch, opts)).toEqual([diff]);
+      expect(parseGitDiff(patch, { ...opts, pathHint: 'selected.txt' }).path).toBe('selected.txt');
+    },
+  );
+
+  it('keeps old turn links while reading the corrected paths in a saved multi-file patch', () => {
+    const before = 'diff --git a/readme.txt b/readme.txt\n@@ -1 +1 @@\n-old\n+new\n';
+    const changed = 'diff --git a/plan b/notes.txt b/plan b/notes.txt\n@@ -1 +1 @@\n-old\n+new\n';
+    const raw = before + changed;
+    const opts = { source: 'turn', idPrefix: 'example' } as const;
+    const stats = { oldPath: null, status: 'modified', additions: 1, deletions: 1 } as const;
+    const previous = [
+      { ...stats, path: 'readme.txt', id: 'turn:example:readme.txt' },
+      { ...stats, path: 'notes.txt b/plan b/notes.txt', id: 'turn:example:notes.txt b/plan b/notes.txt' },
+    ];
+    const current = parseGitDiffs(raw, opts);
+    const saved = parseGitDiffs(raw, { ...opts, storedTurnFiles: previous });
+
+    expect(saved[0]).toEqual(current[0]);
+    expect(saved[1]).toEqual({ ...current[1], id: previous[1]!.id });
+    expect(saved.find(diff => diff.id === previous[1]!.id)?.path).toBe('plan b/notes.txt');
+    expect(parseGitDiffs(raw, { ...opts, storedTurnFiles: current })).toEqual(current);
+    expect(parseGitDiffs(raw, { ...opts, storedTurnFiles: previous.slice(1) })).toEqual(current);
+    expect(parseGitDiffs(raw, { ...opts, storedTurnFiles: [...previous].reverse() })).toEqual(current);
+    expect(parseGitDiffs(raw, {
+      ...opts,
+      storedTurnFiles: [previous[0]!, { ...previous[1]!, additions: 2 }],
+    })).toEqual(current);
+    expect(parseGitDiffs(raw, {
+      ...opts,
+      storedTurnFiles: [previous[0]!, { ...previous[1]!, id: 'turn:other:notes.txt b/plan b/notes.txt' }],
+    })).toEqual(current);
+  });
+
   it('uses textual rename paths when an unquoted diff header is ambiguous', () => {
     const diff = parseGitDiff(
       'diff --git a/plan b/old.txt b/plan b/new.txt\n' +

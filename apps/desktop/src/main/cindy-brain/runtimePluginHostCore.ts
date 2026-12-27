@@ -15,7 +15,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { isGhostCardModelRouteAvailable } from './ghostModelPicker.js';
 import type { GhostOwnerScope } from './ghostOwnerScope.js';
 import { createRuntimeContextProviders } from './runtimeContext.js';
-import { createRuntimePluginControl, type RuntimePluginDispatchTarget } from './runtimeControl.js';
+import { createRuntimePluginControl, markRuntimePluginResultLogged, type RuntimePluginDispatchTarget } from './runtimeControl.js';
 import { createStaticPromptProvider } from './staticPrompt.js';
 import { GhostSubscriptionGateway, isGhostEligibleSessionRow, isGhostSessionSwitchEligibleRow,
   isPrPublishFallbackEligibleRow,
@@ -307,7 +307,7 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
         point,
         error: err instanceof Error ? err.message : String(err),
       });
-      if (target.onFailure === 'allow') return { action: 'allow' };
+      if (target.onFailure === 'allow') return markRuntimePluginResultLogged({ action: 'allow' });
       return { action: target.onFailure, ghostId: target.pluginId, ghostName: target.pluginId, reason: '', failure: true };
     }
   }

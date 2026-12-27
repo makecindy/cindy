@@ -31,10 +31,10 @@ import {
   resolveMemoryScopeKey,
   snapshotManagedSkillGrants,
 } from '@cindy/maker-core';
-import { isProviderSharePeer, isScopedPeer, parseProviderSharePeer, providerShareHostPeer } from '@cindy/device-link';
+import { isLegacyRemoteChannelDenial, isProviderSharePeer, isScopedPeer, parseProviderSharePeer, providerShareHostPeer } from '@cindy/device-link';
 import type { RelaySwitchTrace } from '../relaySwitchLogging';
 import { createLogger } from '../../logger.js';
-import { createSleepTimeoutGate, isLocalSleepExecution, REMOTE_AGENT_WAKE_GATE, remoteWakeNow } from '../../sleepAware.js';
+import { isLocalSleepExecution, REMOTE_AGENT_WAKE_GATE, remoteWakeNow } from '../../sleepAware.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../appSessionState.js';
 import { getClientEndpoint } from '../../clientEndpointsService.js';
 import { canSwitchSharedHistoryOnRestoreFailure } from '../../../shared/sharedTaskRecovery.js';
@@ -138,7 +138,6 @@ function sharedProviderCredentialFallbackNotice(ownerName?: string): string {
 const sharedPollers = new WeakMap<DeviceAgentServiceDeps['remoteInvoke'], Map<string, RemoteAgentPoller>>();
 const remoteReadSleepGate = {
   now: remoteWakeNow,
-  shareRefusalNow: createSleepTimeoutGate('remote-agent-stream').now,
   hold: REMOTE_AGENT_WAKE_GATE.isHeld,
   subscribeAwake: REMOTE_AGENT_WAKE_GATE.subscribeAwake,
 };
@@ -1648,6 +1647,10 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       });
       return await Promise.race([startup, cancelled]);
     } catch (error) {
+      if (error instanceof Error && 'code' in error && error.code === 'CHANNEL_NOT_ALLOWED'
+        && !isLegacyRemoteChannelDenial(error.code, error.message)) {
+        error.message = error.message.replace(/^\[REMOTE_AGENT_UNAVAILABLE\]/, '[REMOTE_AGENT_ACCESS_DENIED]');
+      }
       if (confirmedStoppedStartup(error) || error instanceof ProviderGroupUsageLimitError) {
         throw new AgentStartupStoppedError(error);
       }

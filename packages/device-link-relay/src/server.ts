@@ -179,7 +179,14 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
   });
   route('GET', /^\/api\/device-link\/relay\/pair\/([0-9a-f-]{36})$/, async ({ req, res, url, params }) => {
     const wait = Math.min(Math.max(Number(url.searchParams.get('wait') ?? 0) * 1000, 0), MAX_POLL_WAIT_MS);
-    const result = await pairing.poll(params[0], headerValue(req.headers[POLL_TOKEN_HEADER]), Number.isFinite(wait) ? wait : 0);
+    const disconnected = new AbortController();
+    res.once('close', () => disconnected.abort());
+    const result = await pairing.poll(
+      params[0],
+      headerValue(req.headers[POLL_TOKEN_HEADER]),
+      Number.isFinite(wait) ? wait : 0,
+      disconnected.signal,
+    );
     sendJson(res, 200, result);
   });
 

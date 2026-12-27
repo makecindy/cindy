@@ -19,6 +19,11 @@ const EXISTING_TASKS = [
   existingTask('t4', '改结账页文案', { personal: false, workspace: 'demo-shop' }),
 ];
 
+const PROJECT_USES = [
+  { workspace: 'demo-shop', channel: 'telegram', scope: 'chat', name: '产品讨论组' },
+  { workspace: 'Buddy 小美', channel: 'feishu', scope: 'default', name: null },
+];
+
 const FEISHU_DEDICATED = [{
   id: 'a1b2c3d4e5f6',
   botId: 'bot-dash',
@@ -47,6 +52,8 @@ export default {
     'telegram-existing': { about: 'Telegram bot page: two existing sessions do not follow the model here, one click switches them', data: { telegramCompanion: null, open: 'telegram', existingTasks: EXISTING_TASKS }, viewport: { width: 800, height: 1500 } },
     'change-all': { about: 'Shared settings > Change all models: pick once, see what changes, apply to bots, projects and existing sessions', data: { telegramCompanion: null, changeAll: true, existingTasks: EXISTING_TASKS } },
     'change-all-narrow': { about: 'Change all models at 320px', data: { telegramCompanion: null, changeAll: true, existingTasks: EXISTING_TASKS }, viewport: { width: 320, height: 1000 } },
+    projects: { about: 'Projects and models: remove a default project and a buddy folder after seeing what changes, then add one back', data: { projectsPage: true, telegramCompanion: null, existingTasks: EXISTING_TASKS, projectUses: PROJECT_USES } },
+    'projects-narrow': { about: 'Projects and models at 320px', data: { projectsPage: true, telegramCompanion: null, existingTasks: EXISTING_TASKS, projectUses: PROJECT_USES }, viewport: { width: 320, height: 1300 } },
     'telegram-companion': { about: 'Telegram page handed to a teammate: Cindy-only rows fold away', data: { telegramCompanion: 'bot-mei', open: 'telegram' } },
     'telegram-fixed-model': { about: 'Telegram bot page whose default model is fixed: the first row of the model picker returns to automatic selection', data: { telegramCompanion: null, open: 'telegram', fixedModel: true } },
     'telegram-project': { about: 'Telegram page with a project: project picker + direct jump row to Projects and models', data: { telegramCompanion: null, telegramProject: '/Users/me/Projects/demo-shop', open: 'telegram' } },
@@ -126,6 +133,32 @@ export default {
       await confirm.click();
       await page.getByText(await ui.t('settings.imBot.changeAll.done', { count: 4 }), { exact: true }).waitFor();
       await entry.waitFor();
+      return;
+    }
+    if (ui.data.projectsPage) {
+      const text = (key, options) => ui.t(`settings.remoteControl.hook.removeProject.${key}`, options);
+      await page.getByText(await ui.t('settings.imBot.list.projects'), { exact: true }).click();
+      const removeButton = async (name) => page.getByRole('button', { name: await text('aria', { name }), exact: true });
+      const confirm = page.getByRole('button', { name: await text('confirm'), exact: true }).last();
+      await (await removeButton('demo-shop')).waitFor();
+      assert.equal(await (await removeButton(await ui.t('settings.tina.chat.title'))).count(), 0);
+      await ui.capture('list');
+      for (const name of ['demo-shop', 'Buddy 小美']) {
+        await (await removeButton(name)).click();
+        await page.getByText(await text('title', { name }), { exact: true }).waitFor();
+        await page.getByText(await text(name === 'demo-shop' ? 'description' : 'descriptionBuddy'), { exact: true }).waitFor();
+        const isDefault = page.getByText(await text('effectDefault', { chat: await ui.t('settings.tina.chat.title') }), { exact: true });
+        assert.equal(await isDefault.count(), name === 'demo-shop' ? 1 : 0);
+        await ui.capture(name === 'demo-shop' ? 'confirm-default' : 'confirm-buddy');
+        await confirm.click();
+        await (await removeButton(name)).waitFor({ state: 'detached' });
+      }
+      await page.getByRole('button', { name: new RegExp(await text('removedTitle')) }).click();
+      const restore = page.getByRole('button', { name: await text('restoreAria', { name: 'Buddy 小美' }), exact: true });
+      await restore.waitFor();
+      await ui.capture('removed');
+      await restore.click();
+      await (await removeButton('Buddy 小美')).waitFor();
       return;
     }
     if (!ui.data.open) {

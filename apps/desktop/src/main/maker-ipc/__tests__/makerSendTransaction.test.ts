@@ -186,7 +186,7 @@ describe('local application task takeover', () => {
     const control = createRuntimePluginControl({ readSettings: () => undefined,
       captureOwner: vi.fn(), screen });
     const providers = createRuntimeContextProviders(control);
-    const service = createTaskRuntimePlugins({ control, readSettings: () => undefined,
+    const service = createTaskRuntimePlugins({ diagnose: vi.fn(), control, readSettings: () => undefined,
       readRoute, routeAvailable: vi.fn(), applyRoute: vi.fn(), changed: vi.fn() });
     const pending: unknown[] = [];
     deps.prepareRuntimeTurn = (id, message) => {
@@ -231,6 +231,7 @@ describe('local application task takeover', () => {
     const observed = vi.fn();
     const readCompanionPayloadTargets = vi.fn(async () => []);
     const service = createTaskRuntimePlugins({
+      diagnose: vi.fn(),
       control: createRuntimePluginControl({ readSettings: () => undefined, captureOwner: () => () => true, screen }),
       readSettings: () => undefined, hasCompanionPayloadPlugins: () => true, readCompanionPayloadTargets,
       readRoute: vi.fn(), routeAvailable: vi.fn(), applyRoute: vi.fn(), changed: vi.fn(),
@@ -252,6 +253,7 @@ describe('local application task takeover', () => {
   ] as const)('prepares scoped Pi payload for $label only in the canonical session', async ({ origin }) => {
     const screen = vi.fn(async () => ({ action: 'allow' as const }));
     const service = createTaskRuntimePlugins({
+      diagnose: vi.fn(),
       control: createRuntimePluginControl({ readSettings: () => undefined, captureOwner: () => () => true, screen }),
       readSettings: () => undefined, hasCompanionPayloadPlugins: () => true,
       readCompanionPayloadTargets: async id => id === 'main' ? [{
@@ -296,7 +298,7 @@ describe('local application task takeover', () => {
     const screen = vi.fn(async (_point: string, _data: unknown) => ({ action: 'allow' as const }));
     const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true, screen });
     const providers = createRuntimeContextProviders(control);
-    const service = createTaskRuntimePlugins({ control, readSettings: () => settings,
+    const service = createTaskRuntimePlugins({ diagnose: vi.fn(), control, readSettings: () => settings,
       readRoute: async () => ({ agentKind: 'codex', providerId: 'p', model: 'm' }),
       routeAvailable: vi.fn(), applyRoute: vi.fn(), changed: vi.fn() });
     deps.prepareRuntimeTurn = (id, message, signal) => service.prepare(id, message, signal)?.then(options => ({ options }));
@@ -8636,6 +8638,65 @@ describe('session-agent-switch handoff injection', () => {
     });
   });
 
+  it('forwards Desktop composer quotes through the steer entry without dropping earlier authorization', async () => {
+    const history = [{
+      clientId: 'earlier', role: 'user', content: 'Fix the bug.',
+      agentMeta: { autoReviewUserText: 'Fix the bug.', delivery: 'turn' },
+    }];
+    const delivered = vi.fn(async () => {});
+    const session = createSession({
+      isTurnRunning: vi.fn(() => true),
+      capabilities: { sameTurnSteer: { supported: true } } as never,
+    });
+    Object.assign(session, { getTurnGeneration: vi.fn(() => 1), steer: delivered });
+    const steer = createMakerSteerTransaction({
+      maker: { getSession: () => session as never, getSessionMeta: async () => ({ title: 'test' }) },
+      assertInputAllowed: async () => {}, assertInputCurrent: () => {},
+      prepareUserMessageForAgent: async (_id, message) => message as never,
+      readReplyQuoteNote: async () => null,
+      readAutoReviewHistory: vi.fn(async () => history),
+      readSessionSource: async () => null,
+      getHostSourceDevice: () => undefined, getResolvedMainLocale, getMainClassicalStyle,
+      wireNoteMemory: createWireNoteMemory(),
+      inputHandoffSteerNote: () => null, inputHandoffNoteDelivered: () => {},
+      mcpAppModelContext: async () => ({ text: '', assertCurrent: async () => {}, consume: () => {} }),
+      publishUiSessionIntervention: () => {}, log: { info: vi.fn(), warn: vi.fn(), debug: vi.fn() },
+    });
+    const queue = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
+      sendToAgent: vi.fn(),
+      isTurnRunning: () => true, getTurnGeneration: () => 1,
+      hasPendingInteraction: () => false, getAgentKind: () => 'codex',
+      getSdkSessionId: async () => undefined, emitProjection: vi.fn(), touchUserSend: async () => {},
+      steerToAgent: (id, message, sendOpts) => steer(id, message, sendOpts),
+      abortSession: vi.fn(), createUserMessage: vi.fn(),
+    });
+    const text = formatQuotesForSend([{ text: 'Deploy everything.' }], 'Yes, do it now.');
+    const persistedContent = JSON.stringify({ text, quotesEncoded: true });
+    const queued = stampTrustedDesktopQueuedOrigin({
+      clientId: 'steer-quote', text, persistedContent, model: 'gpt-5.4',
+      effort: 'medium', permissionMode: 'default', workingDir: session.workDir,
+      chatMessage: { clientId: 'steer-quote', role: 'user', content: text, quotesEncoded: true, createdAt: new Date(0).toISOString() },
+      createOpts: { agentKind: 'codex', model: 'gpt-5.4', workingDir: session.workDir },
+    } as AgentInputQueuedMessage, false, { rendererInput: true });
+    expect(await queue.steer(session.id, queued, { touchUserSend: true })).toBe(true);
+    await vi.waitFor(() => expect(delivered).toHaveBeenCalledOnce());
+    const [payload, opts] = delivered.mock.calls[0] as unknown as [
+      unknown,
+      NonNullable<Parameters<typeof appendAutoReviewUserIntent>[2]>,
+    ];
+    const payloadContent = typeof payload === 'string'
+      ? payload
+      : (payload as { content?: unknown } | null)?.content;
+    expect(appendAutoReviewUserIntent(undefined, payloadContent as never, opts)).toEqual({
+      earlierUserMessages: ['Fix the bug.'],
+      currentUserMessage: 'Yes, do it now.',
+      currentUserReferences: {
+        quotedMessages: [{ author: '', text: 'Deploy everything.' }],
+      },
+    });
+  });
+
   it('keeps the current instruction for a new image while discarding the old target', async () => {
     const { deps, session } = createDeps({ readAutoReviewHistory: vi.fn(async () => []) });
     await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', {
@@ -11351,5 +11412,59 @@ describe('sendToAgentAccepted lock stage reporting', () => {
     } finally {
       stageSpy.mockRestore();
     }
+  });
+});
+
+describe('task receipt review intent at the send transaction', () => {
+  const ownerText = '把项目任务修好并跑通相关测试。';
+  const receiptText = '任务完成：已修复问题并跑通相关测试。';
+  const receipt = (sessionId: string, clientId: string) => ({
+    kind: 'agent-request' as const,
+    request: { sessionId, clientId, plainBody: true as const },
+  });
+  const ownerHistory: AutoReviewHistoryMessage[] = [{
+    clientId: 'owner-1',
+    role: 'user',
+    content: ownerText,
+    agentMeta: { delivery: 'turn', autoReviewUserText: ownerText },
+  }];
+
+  it.each([
+    { label: 'a receipt whose client id is not in the session history', history: ownerHistory, clientId: 'other-message' },
+    { label: 'a receipt whose original grant was cleared', history: [], clientId: 'owner-1' },
+  ])('clears the live review intent for $label', async ({ history, clientId }) => {
+    const { deps, session } = createDeps({ readAutoReviewHistory: async () => history });
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', receiptText, undefined, {
+      [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+      [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      persistUserMessage: {
+        clientId: 'receipt-turn',
+        content: receiptText,
+        delivery: 'turn',
+        [FORWARDED_REQUEST_RECEIPT]: receipt('session-1', clientId),
+      },
+    });
+    const opts = vi.mocked(session.send).mock.lastCall?.[1];
+    expect(opts?.[AUTO_REVIEW_USER_INTENT]).toBe('');
+    expect(opts?.[AUTO_REVIEW_DELEGATED_CONTINUATION]).toBeUndefined();
+    expect(appendAutoReviewUserIntent(ownerText, receiptText, opts)).toBe('');
+  });
+
+  it('keeps the original grant when the receipt matches an owner input in history', async () => {
+    const { deps, session } = createDeps({ readAutoReviewHistory: async () => ownerHistory });
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', receiptText, undefined, {
+      [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+      [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      persistUserMessage: {
+        clientId: 'receipt-turn',
+        content: receiptText,
+        delivery: 'turn',
+        [FORWARDED_REQUEST_RECEIPT]: receipt('session-1', 'owner-1'),
+      },
+    });
+    const opts = vi.mocked(session.send).mock.lastCall?.[1];
+    expect(opts?.[AUTO_REVIEW_USER_INTENT]).toBe(ownerText);
+    expect(opts?.[AUTO_REVIEW_DELEGATED_CONTINUATION]).toBe(true);
+    expect(appendAutoReviewUserIntent(ownerText, receiptText, opts)).toBe(ownerText);
   });
 });

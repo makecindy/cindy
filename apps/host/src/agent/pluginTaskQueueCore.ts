@@ -116,6 +116,7 @@ export function createPluginTaskQueue(owner: PluginQueueOwner) {
         assertTaskPending: content.assertPending,
         onQueueAcceptanceStarted: content.onQueueAcceptanceStarted,
         requireDurable: true,
+        inheritTargetPlanMode: true,
         sourcePlugin: { pluginId },
         autoReviewUserText: text,
         async validateTarget() {
@@ -147,6 +148,7 @@ export function createPluginTaskQueue(owner: PluginQueueOwner) {
         ...(input.onAccepted ? { onFirstGroupInputAccepted: input.onAccepted } : {}),
         ...(input.firstInput ? { handoffFirstInput: true as const } : {}),
         requireDurable: true,
+        inheritTargetPlanMode: true,
         sourcePlugin: input.sourcePlugin,
         async validateTarget() {
           await guard();
