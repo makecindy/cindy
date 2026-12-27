@@ -402,6 +402,8 @@ describe('existing task attachment send boundary', () => {
     ['pending', 'attachment-retain', 'composer.upload.copyFailed'],
     ['ready', 'attachment-source', 'session.screen.attachmentsNotCarriedBack'],
     ['pending', 'attachment-prepare', 'composer.upload.noImageRead'],
+    ['pending', 'attachment-prepare', 'interaction.contextSheet.photoNotReadable'],
+    ['pending', 'attachment-prepare', 'interaction.contextSheet.icloudTimeout'],
     ['pending', 'attachment-prepare', 'composer.upload.prepareFailed'],
     ['late', 'attachment-prepare', 'composer.upload.prepareFailed'],
     ['ready', 'outbox-save', 'session.outbox.saveFailed'],
@@ -440,7 +442,7 @@ describe('existing task attachment send boundary', () => {
     if (phase === 'outbox-save') storage.setItem.mockRejectedValueOnce(failure);
     if (phase === 'attachment-retain') attachmentFs.copyAsync.mockRejectedValueOnce(failure);
     if (phase === 'attachment-prepare') prepare.mockRejectedValueOnce(
-      message === 'composer.upload.noImageRead' ? new Error(message) : failure,
+      message === 'composer.upload.prepareFailed' ? failure : new Error(message),
     );
     await h.run();
     expect(store.getSnapshot()).toHaveLength(0);

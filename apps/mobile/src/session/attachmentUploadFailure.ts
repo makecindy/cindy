@@ -48,9 +48,17 @@ const SILENT_ATTACHMENT_FAILURE_KEYS = [
   'composer.upload.emptyImage',
 ] as const;
 
+const PREPARATION_FAILURE_KEYS = [
+  ...SILENT_ATTACHMENT_FAILURE_KEYS,
+  'composer.upload.noFileRead',
+  'composer.upload.noImageRead',
+  'composer.upload.timeout',
+  'interaction.contextSheet.photoNotReadable',
+  'interaction.contextSheet.icloudTimeout',
+] as const;
+
 export function attachmentPreparationFailureMessage(error: unknown, translate: (key: string) => string): string {
-  const known = [...SILENT_ATTACHMENT_FAILURE_KEYS, 'composer.upload.noFileRead', 'composer.upload.noImageRead', 'composer.upload.timeout'];
-  if (error instanceof Error && known.some(key => error.message === translate(key))) return error.message;
+  if (error instanceof Error && PREPARATION_FAILURE_KEYS.some(key => error.message === translate(key))) return error.message;
   return attachmentFailureMessage(error, translate, 'composer.upload.prepareFailed');
 }
 

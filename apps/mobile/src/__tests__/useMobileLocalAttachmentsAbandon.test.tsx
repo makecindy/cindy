@@ -20,6 +20,7 @@ const runtime = vi.hoisted(() => ({
   uploads: [] as Array<{ name: string; resolve: () => void }>,
   discarded: [] as unknown[],
   pickPhotos: vi.fn(),
+  getAssetInfo: vi.fn(async (id: string) => ({ localUri: `file:///photos/${id}.jpg`, width: 10, height: 10 })),
   pickCamera: vi.fn(),
   pickLibrary: vi.fn(),
   pickDocument: vi.fn(),
@@ -46,11 +47,9 @@ vi.mock('expo-image-picker', () => ({
 }));
 vi.mock('@/session/deferredPhotoLibrary', () => ({ pickDeferredLibraryPhotos: runtime.pickPhotos }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ getAccessToken: async () => 'token' }) }));
-vi.mock('@/session/useContextSheetMediaAssets', () => ({
-  resolveContextSheetMediaAssetForUpload: async (asset: { filename: string }) => ({
-    uri: `file:///photos/${asset.filename}`, filename: asset.filename, width: 10, height: 10, optimized: true,
-  }),
-}));
+vi.mock('expo-media-library', () => ({}));
+vi.mock('expo-media-library/legacy', () => ({ getAssetInfoAsync: runtime.getAssetInfo }));
+vi.mock('expo-image-manipulator', () => ({}));
 vi.mock('expo-file-system/legacy', () => ({
   documentDirectory: 'file:///docs/',
   cacheDirectory: 'file:///cache/',
@@ -91,6 +90,7 @@ beforeEach(() => {
   runtime.uploads = [];
   runtime.discarded = [];
   runtime.pickPhotos.mockReset();
+  runtime.getAssetInfo.mockReset();
   runtime.pickCamera.mockReset();
   runtime.pickLibrary.mockReset();
   runtime.pickDocument.mockReset();
@@ -521,6 +521,28 @@ it('restores share source order when concurrent uploads complete in reverse orde
 describe('recent photos added together', () => {
   const photo = (name: string) => ({ id: name, uri: `ph://${name}`, filename: `${name}.jpg` }) as never;
   const finish = (name: string) => runtime.uploads.find((upload) => upload.name === `${name}.jpg`)!.resolve();
+
+  it.each(['photoNotReadable', 'icloudTimeout'] as const)('keeps the iCloud hint for %s', async reason => {
+    vi.useFakeTimers();
+    try {
+      const harness = mount('session-a');
+      runtime.getAssetInfo.mockImplementationOnce(() => reason === 'icloudTimeout'
+        ? new Promise<never>(() => {})
+        : Promise.resolve({ localUri: '', width: 10, height: 10 }));
+      await act(async () => {
+        harness.first.enqueueUploads(contextSheetMediaUploadCandidates([photo('cloud')]), { token: 'token' });
+        await vi.advanceTimersByTimeAsync(61_000);
+        await harness.first.waitForPendingUploads();
+      });
+      expect(runtime.getAssetInfo).toHaveBeenCalledWith('cloud');
+      expect(runtime.uploads).toHaveLength(0);
+      expect(harness.options.onError).toHaveBeenLastCalledWith(
+        i18n.t(`interaction.contextSheet.${reason}`), { uploadLocalId: expect.any(String) },
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('return to the picked order in the task and new-task composers', async () => {
     const harness = mount('session-a');
