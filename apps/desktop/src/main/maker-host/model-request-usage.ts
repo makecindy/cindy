@@ -107,7 +107,7 @@ export class ModelRequestUsageTurn {
           return;
         }
         this.responses.set(usage.responseId, key);
-        if (current) this.lineage.set(key, { current, parent });
+        if (current) this.lineage.set(key, { current, parent: scope.previousResponseId ? parent : undefined });
       } else {
         const event = asRecord(value);
         const id = event?.type === 'message_start' ? asRecord(event.message)?.id : event?.id;

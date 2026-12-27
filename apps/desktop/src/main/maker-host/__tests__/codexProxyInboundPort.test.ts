@@ -307,18 +307,35 @@ it('applies the child readback gate to full and incremental collaboration WebSoc
     await host.disposeCodexProxy();
   }
 });
-it.each(['Claude JSON', 'Claude SSE', 'Codex HTTP', 'Codex WebSocket'].flatMap(route =>
-  [false, true].flatMap(child => (route.startsWith('Codex') ? [false, true] : [false]).map(linked => ({ route, child, linked })))))(
-  'links $route payload to one normalized usage row through the proxy (registered child $child, previous request $linked)',
-  async ({ route, child, linked }) => {
+const usageRoutes = ['Claude JSON', 'Claude SSE', 'Codex HTTP', 'Codex WebSocket'];
+const usageCases = usageRoutes.flatMap(route => [false, true].flatMap(child => {
+  const cases = [{ route, child, linked: false, rewrite: 'fold' }];
+  if (route.startsWith('Codex')) {
+    const rewrites = child ? ['fold', 'truncate', 'compaction', 'context_compaction', 'reparent'] : ['fold'];
+    for (const rewrite of rewrites) cases.push({ route, child, linked: true, rewrite });
+  }
+  return cases;
+}));
+
+it.each(usageCases)(
+  'links $route payload to one normalized usage row through the proxy (registered child $child, previous request $linked, $rewrite)',
+  async ({ route, child, linked, rewrite }) => {
     const claude = route.startsWith('Claude');
     const agent = claude ? 'claude-code' : 'codex';
-    const sessionId = 'usage-' + route + (child ? '-child' : '') + (linked ? '-linked' : '');
+    const sessionId = 'usage-' + route + (child ? '-child' : '') + (linked ? '-linked' : '') + '-' + rewrite;
     const threadId = child ? 'registered-thread' : 'root';
     const turnId = 'turn';
     const requestId = 'upstream';
     const readSettings = () => ({ 'will-model-request': [{ pluginId: 'usage', onFailure: 'allow' as const }] });
     const seen: Array<{ requestId: string; requestStartedAt: number }> = [];
+    const patch = {
+      input: [
+        { type: 'function_call_output', call_id: 'usage-call', output: 'folded' },
+        ...(rewrite === 'compaction' || rewrite === 'context_compaction' ? [{ type: rewrite, encrypted_content: 'compact' }] : []),
+      ],
+      ...(rewrite === 'truncate' ? { truncation: 'auto' } : {}),
+      ...(rewrite === 'reparent' ? { previous_response_id: 'other' } : {}),
+    };
     const childCurrent = (thread: string, root: string, session: string) =>
       child && thread === threadId && root === 'root' && session === sessionId;
     const readbackCurrent = (thread: string, root: string, session: string, instance: string, tool: string) =>
@@ -334,7 +351,7 @@ it.each(['Claude JSON', 'Claude SSE', 'Codex HTTP', 'Codex WebSocket'].flatMap(r
         if (!claude && child && 'request' in data && data.request) {
           return {
             action: 'transform', ghostId: 'usage', ghostName: 'Usage', readbackTool: 'read_original',
-            request: { ...data.request, input: [{ type: 'function_call_output', call_id: 'usage-call', output: 'folded' }] },
+            request: { ...data.request, ...patch },
           };
         }
         return { action: 'allow' };
@@ -398,7 +415,7 @@ it.each(['Claude JSON', 'Claude SSE', 'Codex HTTP', 'Codex WebSocket'].flatMap(r
           client_metadata: { 'x-codex-turn-metadata': JSON.stringify({ thread_id: threadId, turn_id: turnId, request_kind: 'turn' }) },
         }), model: 'gpt-5', input: child ? [{ type: 'function_call_output', call_id: 'usage-call', output: 'original' }] : [], previous_response_id: 'prior' };
       const expectedRequest = !claude && child
-        ? { ...request, input: [{ type: 'function_call_output', call_id: 'usage-call', output: 'folded' }] }
+        ? { ...request, ...patch }
         : request;
       const message = { type: 'message', id: requestId, usage: { input_tokens: 20, output_tokens: 5, cache_read_input_tokens: 10 } };
       const completed = { type: 'response.completed', response: {
@@ -471,7 +488,7 @@ it.each(['Claude JSON', 'Claude SSE', 'Codex HTTP', 'Codex WebSocket'].flatMap(r
       else expect(usage).toMatchObject(counts);
       expect(usage.requests).toEqual([{
         ...counts, ...seen[0], agentRole: child ? 'subagent' : 'main', includedInTurnTotal: !independent,
-        ...(linked ? { previousRequestId: parent.requestId } : {}),
+        ...(linked && rewrite === 'fold' ? { previousRequestId: parent.requestId } : {}),
         ...(child ? { usageId: expect.any(String), subagentId: expect.any(String) } : {}),
       }]);
       expect(JSON.stringify(usage)).not.toMatch(/upstream|usage-private|registered-thread/);
