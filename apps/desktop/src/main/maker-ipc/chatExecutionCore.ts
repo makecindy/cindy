@@ -444,10 +444,24 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         isAssistant(m) ? [BOT_GROUP_ASSISTANT_NAME] : [memberName(m, members), publicMemberName(m, members),
           chatGroupHumanDisplayName(m), m.nickname || m.displayName || m.name]);
     },
+    resolveTeammateMentions: async (roomId, speakerId, text) => {
+      if (!ports.supportsTeammateMentions || !text.includes('@')) return [];
+      const snapshot = await readSnapshot(roomId);
+      const roster = mentionableTeammates(snapshot, speakerId);
+      if (!roster) return [];
+      return resolveBotGroupMentions(text, { members: roster.members, allLabels: [] })
+        .botIds.filter(target => roster.teammateIds.has(target));
+    },
     edit: (roomId, messageId, actorId, body) => api<{ revision?: number }>(`/conversations/${roomId}/messages/${id.parse(messageId)}`, 'PATCH', body, actorId),
     readMessage: (roomId, messageId) => readMessage(roomId, messageId),
     refusal: error => error instanceof ChatResponseError
-      ? { final: !retryableResponse(error), retryAt: error.retryAt, gone: [403, 404, 409, 410].includes(error.status) } : { final: false, gone: false },
+      ? {
+        final: !retryableResponse(error),
+        retryAt: error.retryAt,
+        gone: [403, 404, 409, 410].includes(error.status),
+        mentionsRefused: (error.status === 400 && error.message === 'INVALID_INPUT')
+          || ([400, 409].includes(error.status) && ['MENTION_NOT_MEMBER', 'MENTION_UNAVAILABLE'].includes(error.message)),
+      } : { final: false, gone: false },
     get readTask() { return deps.readGroupTaskStatus; }, storedReply: ports.storedReply,
     inputSender: ports.inputSender,
     labels: () => ({ task: t('bots.groupChat.task.label'), untitled: t('bots.groupChat.task.untitled'),
@@ -796,8 +810,11 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     const message = formatGroupRequest({ words, heading: t('bots.groupChat.task.othersSaid'), background: others.lines });
     const visible = formatGroupRequest({ words, heading: t('bots.groupChat.task.othersSaid'), background: visibleOthers.lines });
     const speaker = s.members.find(m => m.id === source.authorId);
-    const lane = { sessionId: run.sessionId, inTask: run.inTask, clientId: run.clientId };
-    Object.assign(run, { sessionId: card.taskId, inTask: true, clientId: botGroupCardTaskClientId(execution.id, execution.epoch) });
+    const lane = { sessionId: run.sessionId, inTask: run.inTask, clientId: run.clientId, mentionable: run.mentionable };
+    Object.assign(run, {
+      sessionId: card.taskId, inTask: true, clientId: botGroupCardTaskClientId(execution.id, execution.epoch),
+      mentionable: mentionableTeammates(s, execution.bot_id),
+    });
     const dispatched = await dispatchWithRestartRetry(run, { targetSessionId: card.taskId, clientId: run.clientId, message, persistedContent: visible,
       ...(attachments.length ? { attachments } : {}),
       autoReviewUserText: { kind: 'agent-request', request: { sessionId: card.taskId, clientId: run.clientId, plainBody: true, delegatedText: ownerText } },
