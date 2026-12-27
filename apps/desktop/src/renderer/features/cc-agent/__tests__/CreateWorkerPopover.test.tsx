@@ -416,6 +416,7 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
       data-effort={props.effort ?? ''}
     >
       {props.modelId}
+      <button type="button" data-testid="navigate-to-providers" onClick={() => props.onNavigateToProviders?.()} />
       <button data-testid="pick-plugin-engine" onClick={() => props.pluginEngines?.onSelect({ providerId: 'acp-plugin:dsh-acp:dsh', modelId: 'dsh-pro' })} />
       <button data-testid="pick-plugin-engine-merged" onClick={() => {
         props.pluginEngines?.onSelect({ providerId: 'acp-plugin:dsh-acp:dsh', modelId: 'dsh-pro' });
@@ -11787,5 +11788,49 @@ describe('CreateWorkerPopover Lead default & full-route memory', () => {
     expect(mocks.deviceProviderReads).toContain('remote-studio');
     expect(mocks.capabilityReads.some((entry) => entry.deviceId === 'remote-studio')).toBe(true);
     expect(mocks.pluginEngineCalls.some((entry) => entry.enabled && entry.hostDeviceId === 'remote-studio')).toBe(true);
+  });
+
+  it('cancels an emptied new-task team when navigating to providers from single mode', async () => {
+    setDataOwnerGeneration('navigate-after-empty-team');
+    const draftKey = 'new-task-navigate-providers';
+    const scope = newTaskWorkerTeamDraftScope(getDataOwnerGeneration(), draftKey, null)!;
+    const onCancel = vi.fn();
+    const onClose = vi.fn();
+    const editDraft: WorkerTeamDraft = {
+      members: [{ id: 'dev', values: { ...createWorkerDraft(false), selectedRole: 'developer' } }],
+      pinnedDevices: [],
+      customRoles: [],
+    };
+    const user = userEvent.setup();
+    render(
+      <Tooltip.Provider>
+        <CreateWorkerPopover
+          open
+          onClose={onClose}
+          onCreate={vi.fn()}
+          projectSelectionEnabled={false}
+          teamEnable={{
+            leadName: 'Lead',
+            newTask: { draftKey, onCancel },
+            editDraft,
+            onSubmit: vi.fn(),
+          }}
+        />
+      </Tooltip.Provider>,
+    );
+
+    const canvas = within(await screen.findByTestId('worker-team-canvas'));
+    await user.click(canvas.getByRole('button', { name: 'orca.createWorker.templates.developer.name' }));
+    const settings = within(screen.getByRole('complementary', { name: 'orca.teamView.memberSettings' }));
+    await user.click(settings.getByRole('button', { name: 'orca.teamView.removeMember' }));
+    await user.click(screen.getByRole('radio', { name: 'orca.teamMode.single' }));
+    expect(onCancel).not.toHaveBeenCalled();
+    await user.click(await screen.findByTestId('navigate-to-providers'));
+
+    expect(onCancel).toHaveBeenCalledOnce();
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(mocks.navigate).toHaveBeenCalledOnce();
+    expect(readWorkerTeamDraftMemory(scope).draft).toBeUndefined();
+    expect(readWorkerTeamDraftMemory(scope).confirmedDraft).toBeUndefined();
   });
 });
