@@ -2597,16 +2597,19 @@ describe('PluginMarketService 自定义市场 detail/install', () => {
     return sourceIds.keyId()!;
   }
 
-  async function installedAlphaWithUpdate(record: { source?: 'local-market' | 'git-market'; binding?: (sourceKey: string, rawManifestSha256: string) => object }) {
+  async function installedAlphaWithUpdate(record: { source?: 'local-market' | 'git-market'; binding?: (sourceKey: string, rawManifestSha256: string) => object; oldFields?: Record<string, unknown>; nextFields?: Record<string, unknown> }) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-custom-fixture-'));
     roots.push(root);
     const dir = writeLocalMarket(root, 'team-lib', [{ rel: 'plugins/alpha', id: 'alpha', version: '2.0.0' }]);
+    if (record.nextFields) {
+      fs.writeFileSync(path.join(dir, 'plugins', 'alpha', 'ghost.json'), JSON.stringify(ghostManifest('alpha', '2.0.0', record.nextFields)));
+    }
     const h = harness([], [{ name: 'team-lib', dir }]);
     const installedDir = path.join(root, 'installed-alpha');
     fs.mkdirSync(installedDir, { recursive: true });
-    const rawManifest = JSON.stringify(ghostManifest('alpha', '1.0.0'));
+    const rawManifest = JSON.stringify(ghostManifest('alpha', '1.0.0', record.oldFields));
     fs.writeFileSync(path.join(installedDir, 'ghost.json'), rawManifest);
-    runtime.ghosts = [{ manifest: ghostManifest('alpha', '1.0.0'), dir: installedDir, enabled: true }];
+    runtime.ghosts = [{ manifest: ghostManifest('alpha', '1.0.0', record.oldFields), dir: installedDir, enabled: true }];
     const sourceKey = marketSourceKey({ type: 'local', path: dir });
     const rawManifestSha256 = crypto.createHash('sha256').update(rawManifest).digest('hex');
     const pluginId = customMarketPluginId('team-lib', 'alpha');
@@ -2614,7 +2617,7 @@ describe('PluginMarketService 自定义市场 detail/install', () => {
       pluginId, ghostId: 'alpha', releaseId: customMarketReleaseId('team-lib', 'alpha', '1.0.0'), version: '1.0.0',
       sha256: 'custom-unverified', scope: 'public', organizationId: null, source: record.source ?? 'local-market',
       installed: true, updatedAt: '2026-07-30T02:00:00.000Z', sourceKey,
-      manifestDigest: ghostManifestDigest(ghostManifest('alpha', '1.0.0')), rawManifestSha256,
+      manifestDigest: ghostManifestDigest(ghostManifest('alpha', '1.0.0', record.oldFields)), rawManifestSha256,
       ...(record.binding
         ? { sourceIdBinding: record.binding(sourceKey, rawManifestSha256) as NonNullable<PluginMarketInstallationRecord['sourceIdBinding']> }
         : {}),
@@ -2701,6 +2704,33 @@ describe('PluginMarketService 自定义市场 detail/install', () => {
       }
     },
   );
+
+  it('waits for the user when an update turns off the task settings card', async () => {
+    const { h, pluginId } = await installedAlphaWithUpdate({
+      oldFields: { agent: { tasks: true } },
+      nextFields: { agent: { tasks: true }, showTaskPreferences: false },
+    });
+    const old = runtime.ghosts[0];
+    const prompt = vi.fn<PluginMarketInstallContext['consent']['prompt']>(async () => false);
+
+    const held = await h.service.snapshot();
+    expect(held.items[0]).toMatchObject({ installState: 'update-available', updateRequiresConsent: true });
+    const detail = await h.service.detail(pluginId);
+    const update = () => h.service.install(pluginId, { expectedReleaseId: detail.releaseId, expectedManifest: detail.manifest,
+      expectedInstalledApproval: APPROVED_INSTALL_TOKEN }, { consent: { prompt, initiator: 'user' } });
+    await expect(update()).rejects.toMatchObject({ code: 'MUTATION_CANCELLED' });
+    expect(runtime.install).not.toHaveBeenCalled();
+    expect(runtime.ghosts).toEqual([old]);
+    expect(h.ledger.installationForGhost('alpha')?.version).toBe('1.0.0');
+
+    prompt.mockResolvedValue(true);
+    await update();
+    expect(prompt.mock.lastCall?.[0]).toMatchObject({
+      origin: 'custom-market',
+      facts: { kind: 'update', added: [{ key: 'agent:tasks' }], risks: [{ consequence: 'unrestrictedTasks' }] },
+    });
+    expect(runtime.install).toHaveBeenCalledOnce();
+  });
 
   it('holds a background update whose actual source changed and asks before switching', async () => {
     const keyId = await currentSourceKeyId();

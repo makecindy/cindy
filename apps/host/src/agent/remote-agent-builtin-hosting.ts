@@ -9,6 +9,7 @@ import {
 } from '../../../desktop/src/main/maker-host/session-provider-store.js';
 import {
   hostedStartOptions,
+  startHostedAfterFastPolicy,
   type HostedContextWindowBudgetResolver,
 } from '../../../desktop/src/main/remote-agent/host/hostedStartOptions.js';
 import { guestProviderModelIds, resolveSharedProviderId } from '../../../desktop/src/main/remote-agent/host/providerAccess.js';
@@ -41,6 +42,7 @@ export interface HostBuiltinRemoteHostingPorts {
     providerId: () => string | null | undefined,
     requireGroupPolicy?: boolean,
   ): StartSessionOptions['fastModePolicy'] | undefined;
+  bindLocalGroupFastPolicy?(providerId: string, hostSessionId: string): Promise<void>;
   purge?: {
     claudeTranscripts(hostSessionIds: readonly string[]): Promise<void>;
     claudeArtifacts(nativeIds: readonly string[]): Promise<void>;
@@ -85,18 +87,29 @@ export function createHostBuiltinRemoteHosting(ports: HostBuiltinRemoteHostingPo
     },
     async startHosted(input) {
       if (input.guest) throw new Error('[REMOTE_AGENT_UNSUPPORTED] Shared-provider guests cannot start tasks on this computer yet');
-      if (input.groupProviderId) throw new Error('[REMOTE_AGENT_UNSUPPORTED] Provider groups are not available on this computer');
-      input.assertStartupCurrent?.();
-      const fastModePolicy = ports.createFastModePolicy?.(
-        input.hostSessionId,
-        () => getSessionProvider(input.hostSessionId) ?? input.options.providerId,
-        input.requireGroupFastPolicy,
+      if (input.groupProviderId && !ports.bindLocalGroupFastPolicy) {
+        throw new Error('[REMOTE_AGENT_UNSUPPORTED] Provider groups are not available on this computer');
+      }
+      maker();
+      return startHostedAfterFastPolicy(
+        input,
+        async (providerId, hostSessionId) => {
+          input.assertStartupCurrent?.();
+          await ports.bindLocalGroupFastPolicy!(providerId, hostSessionId);
+        },
+        () => {
+          const fastModePolicy = ports.createFastModePolicy?.(
+            input.hostSessionId,
+            () => getSessionProvider(input.hostSessionId) ?? input.options.providerId,
+            input.requireGroupFastPolicy,
+          );
+          return maker().startHostedAgentSession(input.kind, {
+            ...hostedStartOptions(input),
+            ...(input.options.contextWindowBudget !== undefined ? { contextWindowBudget: input.options.contextWindowBudget } : {}),
+            ...(fastModePolicy ? { fastModePolicy } : {}),
+          });
+        },
       );
-      return maker().startHostedAgentSession(input.kind, {
-        ...hostedStartOptions(input),
-        ...(input.options.contextWindowBudget !== undefined ? { contextWindowBudget: input.options.contextWindowBudget } : {}),
-        ...(fastModePolicy ? { fastModePolicy } : {}),
-      });
     },
     forkHosted: async (kind, options) => maker().forkSdkSession(kind, options),
     ...(ports.settleContextWindowBudget ? { settleContextWindowBudget: ports.settleContextWindowBudget } : {}),

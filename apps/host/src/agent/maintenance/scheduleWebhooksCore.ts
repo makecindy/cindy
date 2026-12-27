@@ -94,6 +94,7 @@ export function createScheduleWebhooksCore(admission: DomainAdmission | undefine
     }),
     remoteChanged: () => receiver?.authChanged(false),
     githubEventsHealthy: (url: string) => receiver?.githubEventsHealthy(url) === true,
+    status: (schedule: Schedule) => receiver?.status(schedule) ?? null,
     stop: () => serialize(async () => {
       const current = receiver;
       receiver = null;

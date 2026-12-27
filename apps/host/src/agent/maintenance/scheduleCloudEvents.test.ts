@@ -221,6 +221,29 @@ test('a webhook event runs its automation once, and the same delivery sent again
   assert.equal(f.fires.length, 1);
 });
 
+test('an ordinary webhook automation shows the same address and counters as the desktop once the Host listens', deadline, async t => {
+  const f = await fixture(t);
+  const plain = await f.create({});
+  const shown = (schedule: Schedule) => f.maintenance.capture()?.webhookStatus(schedule) ?? null;
+  const unlisted = { ...plain, webhookTrigger: { endpointId: 'not-listening' } } as Schedule;
+  assert.equal(shown(unlisted), null);
+  f.start();
+  await f.maintenance.pluginEventsIdle();
+  assert.equal(shown(unlisted), null, 'a cloud link that was never opened is not reported as signed out');
+  const routine = await f.create({ webhookTrigger: {} });
+  await f.connected();
+  await until(() => shown(routine)?.url !== undefined, 'the endpoint address');
+  f.cloud.push(routine.id, 'b1', [{ deliveryId: 'd1', event: 'deploy' }]);
+  await until(() => f.fires.length === 1 && f.cloud.acked.includes('b1'), 'the run');
+  const status = shown(routine);
+  assert.deepEqual([status?.receiver, status?.url, status?.connected, status?.received],
+    ['cloud', `https://webhook.invalid/${routine.id}`, true, 1]);
+  const viewed = f.maintenance.capture()!.webhookReceiver()!.operations['maker:schedule:webhook-status'];
+  assert.deepEqual(status, await viewed(routine.id));
+  await f.hold();
+  assert.equal(shown(routine), null);
+});
+
 test('events from before the Host first opened are recorded as skipped, and a paused automation never runs', deadline, async t => {
   const f = await fixture(t);
   const [open, paused] = [await f.create({ webhookTrigger: {} }), await f.create({ webhookTrigger: {} })];

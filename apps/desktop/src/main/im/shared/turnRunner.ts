@@ -114,6 +114,7 @@ import {
   type AutoReviewHistory,
 } from '../../maker-ipc/autoReviewUserIntent';
 import { bindingStore } from '../binding';
+import { isFeishuDirectRoot, taskBindingIdentity } from '../bindingSnapshot';
 import { buildImUserMessage } from './inboundMessage';
 import { buildImChannelNote, type ImChannelNoteSource } from './channelNote';
 import { clearPendingTurnChangeSets } from '../../turn-change-set/store';
@@ -211,6 +212,8 @@ import {
   isChannelFallbackCandidateError,
   isChannelOverloadError,
   isChannelOverloadRetryable,
+  isPoisonedAcpRuntimeCatalogError,
+  poisonedAcpCloseWarning,
   isPreDispatchAccountSwitchError,
   isPreDispatchFallbackCandidateError,
   requiresAcpTransientRuntimeRebuild,
@@ -237,6 +240,7 @@ import type { ImCardBuilders } from './cardBuilders';
 import type { ImChannelAdapter } from './types';
 import {
   companionLaneRouteKey,
+  isFeishuPrivateTopic,
   type ImCompanionRouteDeps,
   type ImCompanionSessionTarget,
 } from './imBotBindingRoute';
@@ -951,12 +955,8 @@ export function createTurnRunner(
     scopeKey?: string,
     opts: { createCompanion?: boolean; skipBinding?: boolean } = {},
   ): Promise<RouteTarget | CompanionRouteUnavailable | null> {
-    const targetSessionId = opts.skipBinding ? undefined : bindingStore.get({
-      channel,
-      botContextId,
-      userId,
-      ...(scopeKey ? { scopeKey } : {}),
-    });
+    const identity = taskBindingIdentity(channel, botContextId, userId, scopeKey);
+    const targetSessionId = opts.skipBinding ? undefined : bindingStore.get(identity);
     if (targetSessionId) {
       const db = getDbClient().drizzle;
       const rows = await db
@@ -987,12 +987,7 @@ export function createTurnRunner(
       log.warn(
         `binding hit but target session=...${targetSessionId.slice(-8)} missing/invalid — auto-detaching`,
       );
-      void bindingStore.detach({
-        channel,
-        botContextId,
-        userId,
-        ...(scopeKey ? { scopeKey } : {}),
-      });
+      void bindingStore.detach(identity);
     }
     const companionTarget = await resolveCompanionRouteTarget(
       botContextId,
@@ -1933,7 +1928,7 @@ export function createTurnRunner(
           ...(item.telegramDirectReply ? { telegramDirectReply: item.telegramDirectReply } : {}),
           ...(item.imessageDirectReply ? { imessageDirectReply: item.imessageDirectReply } : {}),
           ...(item.channelToolScope?.channel === 'feishu' && item.channelToolScope.requesterIsOwner
-            && item.turn.scopeKey?.startsWith('feishu-topic:') && item.channelToolScope.im.getOwnerOpenId()
+            && isFeishuPrivateTopic(item.turn.scopeKey) && item.channelToolScope.im.getOwnerOpenId()
             ? { feishuReply: { botContextId: item.channelToolScope.botId,
               ownerId: item.channelToolScope.im.getOwnerOpenId()!, scopeKey: item.turn.scopeKey,
               ...(item.channelToolScope.parentMessageId ? { parentMessageId: item.channelToolScope.parentMessageId } : {}) } } : {}) },
@@ -3125,7 +3120,7 @@ export function createTurnRunner(
       const botId = transport.getBotAppId();
       const owner = transport.getOwnerOpenId();
       const generation = captureImAccountGeneration();
-      const lane = state.scopeKey?.startsWith('feishu-topic:') ? state.scopeKey : state.userId;
+      const lane = isFeishuPrivateTopic(state.scopeKey) ? state.scopeKey : state.userId;
       const outputUserId = state.userId;
       const outputScopeKey = state.scopeKey;
       const root = state.workingDir;
@@ -3273,7 +3268,10 @@ export function createTurnRunner(
     return session.hasStartedClosing() ? 'closing' : null;
   }
 
-  async function ensureSessionWired(target: RouteTarget, userId: string): Promise<SessionState> {
+  async function ensureSessionWired(route: RouteTarget, userId: string): Promise<SessionState> {
+    const target = route.attached && isFeishuDirectRoot(channel, userId, route.scopeKey)
+      ? { ...route, scopeKey: undefined }
+      : route;
     const existing = sessionStates.get(target.row.id);
     if (existing) {
       if (existing.detachDrainPromise) {
@@ -6136,6 +6134,18 @@ export function createTurnRunner(
       }
     }
     if (turn) settleTurnTerminal(turn);
+    if (
+      deps.acquirePendingAgentSwitch &&
+      !failedSession.remoteHostId &&
+      !failedSession.agentDeviceId &&
+      isPoisonedAcpRuntimeCatalogError(errData, undefined, state.providerId)
+    ) {
+      const maker = getMaker();
+      if (typeof maker.closeSessionIfCurrent === 'function') {
+        await maker.closeSessionIfCurrent(failedSession, 'runtime-refresh', { afterCurrentTurn: true })
+          .catch((error: unknown) => log.warn(poisonedAcpCloseWarning('closeSessionIfCurrent', error)));
+      }
+    }
     if (finishDeferredDetachIfIdle(state)) return;
     if (forgetIfClosedAndIdle(state, 'maker session closed after terminal turn error')) return;
     maybeDispatchNextQueued(state, userId);

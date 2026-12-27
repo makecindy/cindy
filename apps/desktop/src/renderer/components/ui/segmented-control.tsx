@@ -197,7 +197,7 @@ export function SegmentedControl<T extends string>({
               event.preventDefault();
               const target = enabled[(next + enabled.length) % enabled.length];
               buttons.current.get(target.value)?.focus();
-              if (target.value !== value) onValueChange(target.value);
+              if (target.value !== value || target.value !== option.value) onValueChange(target.value);
             }}
           >
             {option.label}
