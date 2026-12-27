@@ -112,15 +112,33 @@ describe('mobile session page async controls', () => {
     expect(busy.mock.calls).toEqual([[{ clientId: 'requested', kind: 'delete' }], [null]]);
   });
 
-  it('resyncs once per recovered online connection without reloading on unchanged ticks', () => {
-    const bindings = { connectionEpoch: 1, status: 'online', syncedConnectionEpochRef: { current: 1 }, latchOutboxTransportHold: vi.fn(), load: vi.fn() };
-    const run = () => effect(['connectionEpoch', 'latchOutboxTransportHold', 'load', 'status'], bindings)();
+  it('resyncs once per recovered online connection without reloading on unchanged ticks or consuming epochs while backgrounded or blocked', () => {
+    const bindings = {
+      appStateActive: false,
+      connectionEpoch: 1,
+      status: 'online',
+      syncedConnectionEpochRef: { current: 1 },
+      messageScreenFocusedRef: { current: true },
+      messageAppActiveRef: { current: false },
+      remoteHistoryAvailable: false,
+      sessionSyncBlocked: true,
+      latchOutboxTransportHold: vi.fn(),
+      load: vi.fn(),
+    };
+    const run = () => effect(['appStateActive', 'connectionEpoch', 'latchOutboxTransportHold', 'load', 'remoteHistoryAvailable', 'sessionSyncBlocked', 'status'], bindings)();
     run();
     bindings.connectionEpoch = 2; bindings.status = 'offline'; run();
     expect(bindings.load).not.toHaveBeenCalled();
-    bindings.status = 'online'; run(); run();
+    bindings.status = 'online'; run();
+    expect(bindings.load).not.toHaveBeenCalled();
+    expect(bindings.syncedConnectionEpochRef.current).toBe(1);
+    bindings.appStateActive = true; bindings.messageAppActiveRef.current = true; bindings.remoteHistoryAvailable = true; run();
+    expect(bindings.load).not.toHaveBeenCalled();
+    expect(bindings.syncedConnectionEpochRef.current).toBe(1);
+    bindings.sessionSyncBlocked = false; run(); run();
     expect(bindings.load).toHaveBeenCalledTimes(1);
-    expect(bindings.latchOutboxTransportHold).toHaveBeenCalledExactlyOnceWith(null);
+    expect(bindings.syncedConnectionEpochRef.current).toBe(2);
+    expect(bindings.latchOutboxTransportHold).toHaveBeenCalledWith(null);
   });
 
   it('resyncs only a same-device availability recovery and leaves initial or switched devices to mount', () => {
