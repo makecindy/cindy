@@ -298,7 +298,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
           && (threadRootId !== null || validNotificationScope);
         const history = active.value;
         const allowed = () => isCurrent() && canPublish() && shouldPublish?.() !== false;
-        const applied = await historyWriter.run(allowed, () => history.readState(id, {
+        const result = await historyWriter.run(allowed, () => history.readState(id, {
           threadRootId,
           readSeq,
           following: typeof row?.following === 'boolean' ? row.following : false,
@@ -306,9 +306,9 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
           ...(typeof row?.markedUnread === 'boolean' ? { markedUnread: row.markedUnread } : {}),
           ...(validNotificationScope ? { notificationScope: row.notificationScope } : {}),
         }, true, true)).catch(() => false);
-        updatedMain = applied && !threadRootId;
-        if (options?.emitOnlyIfChanged && !applied) return;
-        if ((!applied || (!hadEntry && !hasPreferences)) && isCurrent()) active.value.invalidate(id, true);
+        updatedMain = result === true && !threadRootId;
+        if (options?.emitOnlyIfChanged && result !== true) return;
+        if ((result === false || (result === true && !hadEntry && !hasPreferences)) && isCurrent()) active.value.invalidate(id, true);
       } else {
         active.value.invalidate(id, true);
       }

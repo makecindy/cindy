@@ -81,7 +81,7 @@ async function chatCloud(t: TestContext, self: string, kind: 'group' | 'direct' 
     cursor: 120, readSeq: '100', gone: false, selfState: 'joined', log: [] as Array<{ cursor: number; changes: unknown[] }>,
     gate: undefined as undefined | { acceptsRoute(route: string): boolean; arrived(): void; release: Promise<void> },
     readers: false, othersRead: undefined as undefined | Array<{ thread_key: string; read_seq: string }>,
-    noMainRead: false, failMe: false,
+    noMainRead: false, failMe: false, failSnapshot: false,
     threadIndex: false, threadReads: [] as Array<{ thread_key: string; read_seq: string; following?: boolean }>,
     failPage: undefined as undefined | ((route: string) => boolean),
     chatMode: undefined as 'standard' | 'topic' | undefined, topicLock: false,
@@ -110,6 +110,7 @@ async function chatCloud(t: TestContext, self: string, kind: 'group' | 'direct' 
       throw Object.assign(new Error('CONVERSATION_NOT_FOUND'), { status: 404 });
     }
     if (route === `/conversations/${room}/snapshot`) {
+      if (state.failSnapshot) throw Object.assign(new Error('SERVER_ERROR'), { status: 500 });
       const window = [...state.messages].sort((left, right) => Number(left.seq) - Number(right.seq)).slice(-100).reverse();
       return { room: roomJson(), members: members(), messages: window, cursor: String(state.cursor),
         reads: state.noMainRead ? [...state.threadReads] : [{ thread_key: 'main', read_seq: state.readSeq, following: true, muted: false }, ...state.threadReads],
@@ -1355,24 +1356,44 @@ test('a pushed read never commits a pending display page after its original writ
   assert.equal(fs.existsSync(r.savedFile()), false);
 });
 
-test('first cached page keeps a newer pushed read when an older POST finishes last', async t => {
+async function pushedReadBeforeReply(t: TestContext, seq: number) {
   const { r, initial, position, reportRead } = await unreadRoom(t);
   await r.following();
   const gate = r.cloud.gateRoute(route => route.endsWith('/read'));
-  const reporting = reportRead(initial.messages.find(row => row.sequence === 115)!);
+  const reporting = reportRead(initial.messages.find(row => row.sequence === seq)!);
   await gate.arrived;
   try {
     r.cloud.state.readSeq = '120';
     r.cloud.push(`actor:${r.self}`, 7, [
       { type: 'read.changed', entityId: r.cloud.room, data: { threadRootId: null, readSeq: '120', following: true, muted: false } },
     ]);
-    await until('newer read from another device', async () => (await position())[0] === '120');
+    await until('the pushed read on the cached page', async () => (await position())[0] === '120');
   } finally { gate.release(); }
   assert.deepEqual(await reporting, { ok: true });
   assert.deepEqual(await position(), ['120', 0]);
+  return { r, position };
+}
+
+test('first cached page keeps a newer pushed read when an older POST finishes last', async t => {
+  const { r, position } = await pushedReadBeforeReply(t, 115);
   r.flush();
   r.restart();
   assert.deepEqual(await position(), ['120', 0]);
+});
+
+for (const seq of [120, 115]) {
+  test(`a pushed read at 120 before the POST reply at ${seq} keeps group details fresh without a snapshot`, async t => {
+    const { r, position } = await pushedReadBeforeReply(t, seq);
+    const snapshots = r.cloud.snapshots();
+    assert.deepEqual(await position(false), ['120', 0]);
+    assert.equal(r.cloud.snapshots(), snapshots);
+  });
+}
+
+test('a pushed read before its POST reply keeps group details available when snapshots fail', async t => {
+  const { r, position } = await pushedReadBeforeReply(t, 120);
+  r.cloud.state.failSnapshot = true;
+  assert.deepEqual(await position(false), ['120', 0]);
 });
 
 for (const seq of [120, 115]) {
