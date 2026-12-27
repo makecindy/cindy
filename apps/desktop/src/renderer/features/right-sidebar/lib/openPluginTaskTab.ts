@@ -14,6 +14,7 @@ export async function openPluginTaskTab(
   instanceId: string,
   options: {
     userInitiated?: boolean;
+    navigate?: boolean;
     resourceViewId?: string;
     resourceInput?: Record<string, unknown>;
     resourceWorkingDir?: string;
@@ -80,6 +81,6 @@ export async function openPluginTaskTab(
     }
   }
   if (route === 'attached' || route === 'routed') {
-    requestRightSidebarVisibility('open', { sessionId: hostSessionId, userInitiated });
+    requestRightSidebarVisibility('open', { sessionId: hostSessionId, userInitiated, ...(options.navigate === true ? { navigate: true } : {}) });
   }
 }

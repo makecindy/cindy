@@ -125,7 +125,7 @@ export function PluginUiHost() {
             await openPluginUiView(action.instanceId, action.viewId, typeof action.sessionId === 'string' ? action.sessionId : null,
               action.input && typeof action.input === 'object' && !Array.isArray(action.input) ? action.input as Record<string, unknown> : undefined,
               undefined,
-              { userInitiated: false });
+              { userInitiated: false, navigate: true });
             result = { opened: true };
           } else if (action.kind === 'draft' && typeof action.sessionId === 'string' &&
             (typeof action.text === 'string' || action.document !== undefined)) {

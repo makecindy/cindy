@@ -28,6 +28,7 @@ vi.mock('react-i18next', async (original) => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 import { PluginUiHost } from '../PluginUiHost';
+import { openPluginUiView } from '@/features/right-sidebar/lib/openPluginUiView';
 import { InteractionPromptHost } from '@/components/interaction-portal/InteractionPromptHost';
 import { setSlotElement } from '@/components/interaction-portal/store';
 import { McpAppPermissionPrompt } from '@/components/chat/McpAppPermissionPrompt';
@@ -470,4 +471,14 @@ it.each([1, 3])('avoids full draft transfers for caret and selection changes wit
     await act(async () => editor.commands.setTextSelection({ from: 2, to: 6 }));
     expect(invoke).not.toHaveBeenCalled();
   } finally { release(); editor.destroy(); }
+});
+
+it('keeps explicit plugin view navigation while marking the open as non-user', async () => {
+  vi.mocked(openPluginUiView).mockResolvedValue(undefined);
+  render(<PluginUiHost />);
+  await act(async () => receive({ requestId: 'open-view', ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 },
+    kind: 'open', instanceId: 'notes', viewId: 'board', sessionId: 'task-a' }));
+  expect(openPluginUiView).toHaveBeenCalledWith('notes', 'board', 'task-a', undefined, undefined,
+    { userInitiated: false, navigate: true });
+  expect(invoke).toHaveBeenLastCalledWith(null, expect.objectContaining({ requestId: 'open-view', result: { opened: true } }));
 });

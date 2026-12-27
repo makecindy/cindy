@@ -410,9 +410,8 @@ describe('OrcaWorkflowRoute source invariants', () => {
     expect(mainLayoutSource).toContain('const windowState = getRsbWindowUiState();');
     expect(mainLayoutSource).toContain('const currentSessionId = rightSidebarSessionIdRef.current;');
     expect(mainLayoutSource).toContain('sessionId: targetSessionId');
-    expect(mainLayoutSource).toContain(
-      "if (visibility === 'open' && opts.userInitiated !== false)",
-    );
+    expect(mainLayoutSource).toContain('navigatesToBackgroundSession({');
+    expect(mainLayoutSource).toContain("if (opts.userInitiated !== false) userReveal.mark(targetSessionId);");
     expect(mainLayoutSource).toContain('navigateToSessionRef.current?.(targetSessionId)');
   });
 

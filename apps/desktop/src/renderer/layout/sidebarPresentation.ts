@@ -23,6 +23,14 @@ export function passiveRevealOnBackgroundOpen(opts: {
   return opts.visibility === 'open' && !opts.userInitiated && opts.wasCollapsed;
 }
 
+export function navigatesToBackgroundSession(opts: {
+  visibility: 'open' | 'close';
+  userInitiated: boolean;
+  navigate?: boolean;
+}): boolean {
+  return opts.visibility === 'open' && (opts.userInitiated || opts.navigate === true);
+}
+
 const NON_SESSION_SEGMENTS = new Set(['new', 'new-dialogue', 'scheduled', 'files', 'orca', 'boot']);
 export function isTaskSessionRoute(pathname: string, search = ''): boolean {
   pathname = normalizePathname(pathname);

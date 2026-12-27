@@ -210,7 +210,7 @@ import { botRouteForOwnedSession, createSessionEntryNavigator, findBotProfileFor
 import { createPassiveRevealMarker } from '@/layout/passiveRevealMarker';
 import { createUserRevealMarker } from '@/layout/userRevealMarker';
 import { rightSidebarExpansionReady, rightSidebarRetractOnUnready } from '@/layout/rightSidebarReadiness';
-import { isTaskSessionHandoffRoute, isTaskSessionRoute, isTasklessPageRoute, keepsRevealMarkerOnEmptySession, passiveRevealOnBackgroundOpen, rewritesRevealSource } from '@/layout/sidebarPresentation';
+import { isTaskSessionHandoffRoute, isTaskSessionRoute, isTasklessPageRoute, keepsRevealMarkerOnEmptySession, navigatesToBackgroundSession, passiveRevealOnBackgroundOpen, rewritesRevealSource } from '@/layout/sidebarPresentation';
 import { readRemoteBots } from '@/features/bots/useRemoteBots';
 import { useSessionEntryLocationCommits } from '@/features/bots/useSessionEntryLocationCommits';
 import { islandEntryRouteState, requestIslandEntryAlertDisposal } from '@/features/bots/islandEntryAlert';
@@ -1324,9 +1324,14 @@ function MainLayoutContent() {
       } else if (targetSessionId) {
         const wasCollapsed = readCollapsedFor(targetSessionId, opts.partnerScope);
         writeCollapsedFor(targetSessionId, targetCollapsed, opts.partnerScope);
-        if (visibility === 'open' && opts.userInitiated !== false) {
+        if (navigatesToBackgroundSession({
+          visibility,
+          userInitiated: opts.userInitiated !== false,
+          navigate: opts.navigate,
+        })) {
           programReveal.drop(targetSessionId);
-          userReveal.mark(targetSessionId);
+          if (opts.userInitiated !== false) userReveal.mark(targetSessionId);
+          else programReveal.mark(targetSessionId);
           navigateToSessionRef.current?.(targetSessionId);
         } else if (
           passiveRevealOnBackgroundOpen({

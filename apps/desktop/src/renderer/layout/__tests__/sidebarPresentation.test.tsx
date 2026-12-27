@@ -6,6 +6,7 @@ import {
   isTaskSessionRoute,
   isTasklessPageRoute,
   keepsRevealMarkerOnEmptySession,
+  navigatesToBackgroundSession,
   passiveRevealOnBackgroundOpen,
   rewritesRevealSource,
   useSidebarPresentation,
@@ -151,4 +152,11 @@ it('marks a background program open passive only when the pane was really closed
   expect(passiveRevealOnBackgroundOpen({ ...open, wasCollapsed: false })).toBe(false);
   expect(passiveRevealOnBackgroundOpen({ ...open, userInitiated: true, wasCollapsed: true })).toBe(false);
   expect(passiveRevealOnBackgroundOpen({ visibility: 'close', userInitiated: false, wasCollapsed: false })).toBe(false);
+});
+
+it('navigates a background session for explicit plugin opens without making them user toggles', () => {
+  expect(navigatesToBackgroundSession({ visibility: 'open', userInitiated: true })).toBe(true);
+  expect(navigatesToBackgroundSession({ visibility: 'open', userInitiated: false, navigate: true })).toBe(true);
+  expect(navigatesToBackgroundSession({ visibility: 'open', userInitiated: false })).toBe(false);
+  expect(navigatesToBackgroundSession({ visibility: 'close', userInitiated: false, navigate: true })).toBe(false);
 });
