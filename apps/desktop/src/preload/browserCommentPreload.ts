@@ -120,15 +120,30 @@ function styleEntries(style: CSSStyleDeclaration): Map<string, string> {
   return entries;
 }
 
+function sameDeclarationOrder(a: CSSStyleDeclaration, b: CSSStyleDeclaration): boolean {
+  return a.length === b.length && Array.from(a).every((name, index) => b.item(index) === name);
+}
+
 function setStyleAndCheck(el: HTMLElement, property: string, value: string, priority: string): boolean {
   const expected = styleEntries(el.style);
-  el.style.setProperty(property, value, priority);
   const probe = document.createElement('div');
   probe.style.setProperty(property, value, priority);
+  const changes = styleEntries(probe.style);
+  probe.style.cssText = el.style.cssText;
+  if (!sameDeclarationOrder(probe.style, el.style)) {
+    probe.style.cssText = '';
+    for (const name of expected.keys()) {
+      const orderOnlyValue = el.style.getPropertyValue(name) || 'initial';
+      probe.style.setProperty(name, orderOnlyValue, el.style.getPropertyPriority(name));
+    }
+  }
+  probe.style.setProperty(property, value, priority);
+  el.style.setProperty(property, value, priority);
+  if (!sameDeclarationOrder(probe.style, el.style)) return false;
   if (value === '') {
     for (const name of DESIGN_PROP_LONGHANDS[property] ?? [property]) expected.delete(name);
   }
-  for (const [name, entry] of styleEntries(probe.style)) expected.set(name, entry);
+  for (const [name, entry] of changes) expected.set(name, entry);
   const actual = styleEntries(el.style);
   return actual.size === expected.size && [...expected].every(([name, entry]) => actual.get(name) === entry);
 }

@@ -483,6 +483,43 @@ describe('browserCommentPreload command protocol', () => {
     expect(target.style.getPropertyValue('padding-block-start')).toBe('24px');
   });
 
+  it('restores padding order when writing the shorthand moves a physical longhand past its logical counterpart', async () => {
+    const target = document.createElement('div');
+    target.setAttribute('style', 'padding-top: 12px; padding-block-start: 24px;');
+    document.body.appendChild(target);
+    Object.defineProperty(document, 'elementsFromPoint', {
+      configurable: true,
+      value: vi.fn(() => [target]),
+    });
+    dispatchCommand(BROWSER_COMMENT_ENTER_MODE_CHANNEL, {
+      requestId: 'enter-shorthand-order',
+      payload: { markerNumber: 1 },
+    });
+    await expectCommandResult('enter-shorthand-order', true);
+    latestOverlayShadow!.querySelector<HTMLElement>('.blocker')!
+      .dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 30 }));
+
+    const setProperty = CSSStyleDeclaration.prototype.setProperty;
+    vi.spyOn(CSSStyleDeclaration.prototype, 'setProperty').mockImplementation(function (
+      this: CSSStyleDeclaration, property, value, priority,
+    ) {
+      if (property === 'padding' && this.getPropertyValue('padding-block-start')) {
+        this.removeProperty('padding-top');
+      }
+      setProperty.call(this, property, value, priority);
+    });
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, {
+      styles: { padding: '20px' },
+      text: null,
+    });
+    expect(target.style.item(0)).toBe('padding-block-start');
+    expect(target.style.paddingTop).toBe('20px');
+    dispatchNotification(BROWSER_COMMENT_DESIGN_RESET_CHANNEL);
+    expect(Array.from(target.style)).toEqual(['padding-top', 'padding-block-start']);
+    expect(target.style.paddingTop).toBe('12px');
+    expect(target.style.getPropertyValue('padding-block-start')).toBe('24px');
+  });
+
   it('keeps page style changes made during a preview while restoring the affected properties', async () => {
     const target = document.createElement('div');
     target.textContent = 'Card';
@@ -1187,6 +1224,48 @@ describe('browserCommentPreload command protocol', () => {
       expect(target.style.getPropertyValue('border-radius')).toBe('6px');
       expect(target.style.getPropertyValue('color')).toBe('rgb(1, 2, 3)');
     }
+  });
+
+  it('keeps the reordered margin declarations when resetting a color preview', async () => {
+    const tag = 'cindy-style-reordered-margins';
+    if (!customElements.get(tag)) {
+      customElements.define(tag, class extends HTMLElement {
+        static observedAttributes = ['style'];
+        reordered = false;
+        attributeChangedCallback() {
+          if (this.reordered || !this.style.color) return;
+          this.reordered = true;
+          const left = this.style.removeProperty('margin-left');
+          this.style.setProperty('margin-left', left);
+        }
+      });
+    }
+    const target = document.createElement(tag);
+    target.textContent = 'Custom';
+    target.setAttribute('style', 'margin-left: 8px; margin-inline-start: 16px;');
+    document.body.appendChild(target);
+    Object.defineProperty(document, 'elementsFromPoint', {
+      configurable: true,
+      value: vi.fn(() => [target]),
+    });
+    dispatchCommand(BROWSER_COMMENT_ENTER_MODE_CHANNEL, {
+      requestId: 'enter-reordered-margins',
+      payload: { markerNumber: 1 },
+    });
+    await expectCommandResult('enter-reordered-margins', true);
+
+    const blocker = latestOverlayShadow!.querySelector<HTMLElement>('.blocker')!;
+    blocker.dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 30 }));
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, {
+      styles: { color: 'rgb(255, 0, 0)' },
+      text: null,
+    });
+    expect(Array.from(target.style)).toEqual(['margin-inline-start', 'color', 'margin-left']);
+
+    dispatchNotification(BROWSER_COMMENT_DESIGN_RESET_CHANNEL);
+    expect(Array.from(target.style)).toEqual(['margin-inline-start', 'margin-left']);
+    expect(target.style.marginLeft).toBe('8px');
+    expect(target.style.getPropertyValue('margin-inline-start')).toBe('16px');
   });
 
   it('keeps styles appended by a custom element attributeChangedCallback during preview', async () => {
