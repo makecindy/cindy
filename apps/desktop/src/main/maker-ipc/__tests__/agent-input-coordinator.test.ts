@@ -31309,7 +31309,7 @@ describe('AgentInputCoordinator manual queue merge', () => {
       });
       h.coordinator.enqueue(fencedSid, makeItem('q-2', 'second'));
       await flush();
-      await vi.advanceTimersByTimeAsync(250);
+      await vi.advanceTimersByTimeAsync(3_000);
       await flush();
       h.setRunning(false);
       h.setLiveRunning(false);

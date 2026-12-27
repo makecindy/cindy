@@ -2003,6 +2003,10 @@ export function ghostPermissionBaselineKey(manifest: GhostManifest): string {
   return ghostPermissionProjectionFingerprint(manifest);
 }
 
+export function ghostMayStartUnrestrictedTask(manifest: GhostManifest | undefined): boolean {
+  return manifest?.showTaskPreferences === false && manifest.agent?.tasks === true;
+}
+
 export function diffGhostPermissionItems(
   prev: GhostManifest,
   next: GhostManifest,
@@ -2036,6 +2040,10 @@ function compareGhostPermissionItems(
     }
     if (item.key === 'file-opener' && ghostFileOpenerWithinCap(next.fileOpener, prev.fileOpener)) {
       unchanged.push(item);
+      continue;
+    }
+    if (item.key === 'agent:tasks' && ghostMayStartUnrestrictedTask(next) && !ghostMayStartUnrestrictedTask(prev)) {
+      added.push(item);
       continue;
     }
     if (!prevKeys.has(item.key)) {
