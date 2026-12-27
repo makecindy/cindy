@@ -89,10 +89,15 @@ export async function resolveSessionUsageReset(
     }
     family = deps.localFamilyOf(route.agentKind, providerId);
   }
-  if (!family || scope !== deps.scopeKey()) return null;
+  if (scope !== deps.scopeKey()) return null;
+  const local = !route.remoteHostId && !route.agentDeviceId;
+  const localCodexLimit = local && providerId && route.agentKind === 'codex'
+    && signals.codexErrorInfo === 'usageLimitExceeded';
+  if (!family && !localCodexLimit) return null;
   const fromError = readTurnUsageResetAt(signals, deps.now(), {
-    localTimeZoneTrusted: !route.remoteHostId && !route.agentDeviceId,
+    localTimeZoneTrusted: local,
   });
+  if (!family) return fromError;
   let boundReset = fromError;
   if (fromError === null || signals.usageResetAt === undefined) {
     try {

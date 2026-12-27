@@ -339,8 +339,9 @@ export function useOrcaWorkerCreationDialog({
     }
   };
   const archiveExistingMember = async (workerId: string, confirm: WorkerArchiveConfirm) => {
-    if (!appendTeam || !currentEntry || viewing || archivePending.current || identityPending.current || settingsPending.current || memberSave.current) return;
-    const existingWorkers = currentEntry.workers.filter(worker => isActiveWorkerStatus(worker.status));
+    const latest = currentAppendEntry();
+    if (!latest?.appendTeam || archivePending.current || identityPending.current || settingsPending.current || memberSave.current) return;
+    const existingWorkers = latest.workers.filter(worker => isActiveWorkerStatus(worker.status));
     const target = existingWorkers.find(worker => worker.workerId === workerId);
     const isCurrent = isCurrentAppend;
     if (!target || !isCurrent()) return;
@@ -357,7 +358,7 @@ export function useOrcaWorkerCreationDialog({
         close();
         return;
       }
-      if (activeWorkers.length === 0 || rosterTeamId(leadSessionId, result.workers) !== appendTeam.id) {
+      if (activeWorkers.length === 0 || rosterTeamId(leadSessionId, result.workers) !== latest.appendTeam.id) {
         close();
         return;
       }

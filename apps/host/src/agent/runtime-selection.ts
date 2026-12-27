@@ -50,6 +50,7 @@ import { resolveDeviceHandoffWindow } from '../../../desktop/src/main/remote-age
 import { isScheduledDeviceAgentTask } from './send-preflight.js';
 import { REMOTE_EXECUTION_UNSUPPORTED, remoteTargetKindOf, throwRemoteTargetUnavailable } from './remoteTargetCore.js';
 import { storedSessionOptions } from './input-queue.mjs';
+import { activeHostClaudeAccounts } from './claudeAccountsCore.js';
 import type { createHostScheduleAgentLocation } from './scheduler-agent-location.js';
 import {
   createCanApplyAutomaticRuntimeSelection,
@@ -147,6 +148,7 @@ import { COMPANION_SESSION_IDS_LIMIT, type AgentHandoffPendingRegistry } from '.
 import { createSessionRuntimeFallbackSettingsFile } from '../../../desktop/src/main/maker-host/sessionRuntimeFallbackSettingsCore.ts';
 import { getUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { createPendingSessionRuntimeControlSettlement } from '../../../desktop/src/main/maker-ipc/pendingSessionRuntimeControlSettlement.ts';
+import { MAKER_PUSH } from '../../../desktop/src/main/maker-ipc/channels.js';
 import { publishAgentEvent } from './turn-executor.mjs';
 import { createHostTurnSettlement } from './turn-settlement.ts';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
@@ -160,11 +162,9 @@ import {
 import { modelGroupCandidateAccountId, modelGroupCandidateKey } from '../../../desktop/src/shared/modelGroups.js';
 import { readSessionBoundPluginEngineAccount } from '../../../desktop/src/main/plugin-engine-accounts/runtime.js';
 import {
-  bindSessionSubscriptionAccount,
   clearSessionSubscriptionAccount,
   hasConflictingSessionSubscriptionAccounts,
   readSessionBoundSubscriptionAccount,
-  resetTaskSubscriptionBinding,
 } from '../../../desktop/src/main/subscription-accounts/taskAccount.js';
 import { resolveSubscriptionPoolProvider } from '../../../desktop/src/main/subscription-accounts/placement.js';
 import { isNoopScheduledModelBaseline, parseScheduledModelBaseline } from '../../../desktop/src/shared/scheduledModelBaseline.js';
@@ -1039,6 +1039,10 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       maker: permissionMaker, assertPermissionSettingsEditable: assertReviewSettingsUnlocked,
       broadcastSessionPatched: (patchedSessionId, patch) => broadcastSessionPatched(patchedSessionId, patch),
       syncBotLinkedLanePermissions: botPermissionSync.syncBotLinkedLanePermissions,
+      onBotPermissionChanged: botId => deps.publish({
+        type: 'plugin_push', channel: MAKER_PUSH.BOT_PROFILE_CHANGED, payload: { botId, change: 'updated' },
+        ownerStamp: deps.readOwnerStamp ? deps.readOwnerStamp() : getActiveDataOwnerPushStamp(),
+      }),
       markRemoteSettingPersistedInsideHandler: () => {},
       log: deps.log,
     }), sessionId, mode, remote, beforeMutation);
@@ -1355,7 +1359,6 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
           return subRef ? `sub:${subRef.kind}` : null;
         },
         clearPreparedTaskAccount: (sid, providerId) => clearSessionSubscriptionAccount(sid, providerId, assertRoute),
-        usesLocalSubscriptionAccounts: (providerId) => !!resolveSubscriptionPoolProvider(providerId),
         applySameEngineRoute: ({ sessionId: sid, model, providerId, effort, fastMode, effortExplicit, fastExplicit, applyingUnattendedSelection, routeChangeAttribution }) =>
           applySessionRuntimeSelection(
             sid,
@@ -1375,16 +1378,13 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
               routeChangeAttribution,
             },
           ),
-        performCrossSwitch: async ({ sessionId: sid, targetAgentKind, agentDeviceId, model, providerId, effort, fastMode, skipBootstrap, routeChangeAttribution, accountId, accountChanges }) => {
+        usesLocalSubscriptionAccounts: providerId => activeHostClaudeAccounts()?.serves(providerId) ?? false,
+        performCrossSwitch: async ({ sessionId: sid, targetAgentKind, agentDeviceId, model, providerId, effort, fastMode, skipBootstrap,
+          routeChangeAttribution, accountId, accountChanges }) => {
           assertRoute?.();
           if (targetAgentKind === 'acp') return { switched: false };
-          const bound = accountId ? readSessionBoundSubscriptionAccount(sid, providerId) : undefined;
-          const moves = accountChanges === true || (!!accountId && !!bound && bound !== accountId);
-          const warnPinFailure = (operation: 'bind' | 'clear' | 'rollback', error: unknown) => {
-            const raw = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
-            const code = typeof raw === 'string' && /^[A-Z0-9_]{1,64}$/.test(raw) ? raw : 'UNKNOWN';
-            deps.log.warn('host subscription account pin failed during switch', { sessionId: sid, operation, code });
-          };
+          const localSubscriptionAccount = accountChanges
+            ? activeHostClaudeAccounts()?.routedChange(sid, providerId, accountId) : undefined;
           return performSessionAgentSwitch(agentSwitchDeps, {
             sessionId: sid,
             targetAgentKind,
@@ -1399,29 +1399,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
             preserveModelGroupBinding: true,
             assertSelectionCurrent: assertRoute,
             routeChangeAttribution,
-            ...(!agentDeviceId ? {
-              localSubscriptionAccount: {
-                changes: moves,
-                ...(moves ? { prepare: async () => {
-                  const ref = resolveSubscriptionPoolProvider(providerId);
-                  return resetTaskSubscriptionBinding(sid, accountId && ref ? {
-                    providerId: ref.kind,
-                    accountId,
-                    ...(ref.providerId !== ref.kind ? { via: ref.providerId } : {}),
-                  } : undefined, () => { assertRoute?.(); }, (error) => warnPinFailure('rollback', error));
-                } } : {}),
-                commit: async () => {
-                  const ref = resolveSubscriptionPoolProvider(providerId);
-                  if (!moves && accountId && ref) {
-                    await bindSessionSubscriptionAccount(sid, providerId, accountId, { assertCurrent: assertRoute })
-                      .catch(error => { warnPinFailure('bind', error); return false; });
-                  } else if (moves && !accountId && ref) {
-                    await clearSessionSubscriptionAccount(sid, providerId, assertRoute)
-                      .catch(error => { warnPinFailure('clear', error); return false; });
-                  }
-                },
-              },
-            } : {}),
+            ...(localSubscriptionAccount ? { localSubscriptionAccount } : {}),
           });
         },
         writeSwitchNote: async (sid, note, clientId) => {

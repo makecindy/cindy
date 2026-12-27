@@ -87,9 +87,9 @@ async function fixture(t: TestContext, options: { withHandoverLease?: boolean } 
   return { call, route, manager, runtime, state, layout, profile, file, store, seedSource, occupancy, cleanup };
 }
 
-test('the eight native routes resolve through the production family and preserve the recovery wire shape', async t => {
+test('the nine native routes resolve through the production family and preserve the recovery wire shape', async t => {
   const f = await fixture(t);
-  assert.equal(f.route.manifest().entries.length, 8);
+  assert.equal(f.route.manifest().entries.length, 9);
   assert.equal((await f.call('ghosts:legacy-recovery-status', [], { trustedNativeClient: false })).status, 403);
   for (const key of ['ghosts:legacy-recovery-status', 'ghosts:retry-legacy-recovery']) {
     assert.deepEqual((await f.call(key, [])).body, { ok: true, result: { state: 'none', legacyPluginCount: 0, canRetry: false } });
@@ -184,6 +184,27 @@ test('add and refresh return the checked out source and remove it under the same
   assert.equal(refreshed.body.ok, true, JSON.stringify(refreshed.body));
   assert.equal((await f.call('plugin-market:remove-source', [name])).status, 200);
   assert.equal(f.store.get(name), null);
+});
+
+test('a folder picked in the window becomes a local source, and a replaced or untrusted folder is refused', async t => {
+  const f = await fixture(t);
+  const folder = path.join(f.profile, 'picked');
+  await fs.mkdir(path.join(folder, '.claude-plugin'), { recursive: true });
+  await fs.writeFile(path.join(folder, '.claude-plugin', 'marketplace.json'), JSON.stringify({ name: 'picked-market', plugins: [] }));
+  const { dev, ino } = await fs.stat(folder, { bigint: true });
+  const picked = { path: folder, dev: String(dev), ino: String(ino) };
+  const channel = 'plugin-market:pick-local-source';
+  assert.equal((await f.call(channel, [picked], { trustedNativeClient: false })).status, 403);
+  await fs.rename(folder, folder + '-moved');
+  await fs.cp(folder + '-moved', folder, { recursive: true });
+  const replaced = await f.call(channel, [picked]);
+  assert.equal(replaced.body.error?.code, 'PRECONDITION_FAILED', JSON.stringify(replaced.body));
+  assert.equal(f.store.get('picked-market', { repair: false }), null);
+  await fs.rm(folder, { recursive: true });
+  await fs.rename(folder + '-moved', folder);
+  const added = await f.call(channel, [picked]);
+  assert.equal(added.body.ok, true, JSON.stringify(added.body));
+  assert.deepEqual([added.body.result.name, f.store.get('picked-market')?.source], ['picked-market', { type: 'local', path: folder }]);
 });
 
 for (const channel of ['ghosts:uninstall', 'plugin-market:uninstall']) {

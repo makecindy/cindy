@@ -2028,7 +2028,9 @@ export function listSubscriptionPoolSources(providerId: string): LocalSubscripti
         ...(accountKey ? { accountKey } : {}),
         paused: account.paused,
         running: state.running.get(keyOf(found.kind, account.id))?.size ?? 0,
-        usable: !account.paused && !disconnected && (!cached || (cached.auth.authenticated && !cached.unavailable)),
+        usable: !account.paused && !disconnected
+          && (account.id !== 'default' || defaultAccountBound(found.kind))
+          && (!cached || (cached.auth.authenticated && !cached.unavailable)),
         ...(supportedModelIds ? { supportedModelIds } : {}),
       };
     });
@@ -2105,6 +2107,7 @@ export function validateRoutedSubscriptionAccount(providerId: string, accountId:
     : !native ? 'not-in-target-pool'
       : cached?.unavailable ? 'account-read-failed'
         : native.paused || disconnectedFor(pool, ref.kind, accountId) || cached?.auth.authenticated === false
+          || (accountId === 'default' && !defaultAccountBound(ref.kind))
           ? 'unavailable' : null;
   if (status) log.warn('subscription route account could not be selected', { reason: status });
   return status === null;
@@ -2481,14 +2484,17 @@ export async function refreshSubscriptionPoolCodexModels(
         const mapped = mapCodexAppServerModelsToCatalog(models).map(model => {
           const known = cached.get(model.id);
           if (!known) return model;
+          const supportsAudioInput = model.supportsAudioInput ?? known.supportsAudioInput;
           return { ...model,
             ...(known.contextWindowVerified ? { contextWindow: known.contextWindow, contextWindowVerified: true,
               contextWindowMax: known.contextWindowMax } : {}),
             ...(known.supportsImageInput !== undefined ? { supportsImageInput: known.supportsImageInput } : {}),
+            ...(supportsAudioInput !== undefined ? { supportsAudioInput } : {}),
             discoveredMetadata: {
               ...model.discoveredMetadata,
               ...(known.contextWindowVerified ? { contextWindow: known.contextWindow } : {}),
               ...(known.supportsImageInput !== undefined ? { supportsImageInput: known.supportsImageInput } : {}),
+              ...(supportsAudioInput !== undefined ? { supportsAudioInput } : {}),
             },
           };
         });
