@@ -6012,6 +6012,10 @@
         "title": "同步電腦端回覆到微信",
         "hint": "開啟後，繫結的個人微信對話中由電腦端發起的輪次，助手終稿也會傳送給對應的微信聯絡人；不同步中間進度、工具呼叫或錯誤。"
       },
+      "longTaskProcessingNotice": {
+        "title": "長任務處理中提醒",
+        "hint": "開啟後，執行耗時較長的任務時，個人微信會在等待期間定期傳送「任務仍在處理中」提示；關閉後只保留「正在輸入」狀態，正常回覆、提問與授權確認以及任務完成或失敗通知不受影響。"
+      },
       "unbind": {
         "title": "解綁個人微信？",
         "description": "解綁會停止收發、刪除本機微信憑證並清理未完成的執行。已建立的 Cindy 任務、歷史訊息和已儲存附件會保留。",
@@ -6026,7 +6030,8 @@
         "workingDirSaved": "微信新對話工作目錄已更新",
         "workingDirReset": "微信新對話已恢復使用預設目錄",
         "workingDirFailed": "更新工作目錄失敗，請重新選擇",
-        "syncDesktopRepliesFailed": "更新電腦端回覆同步開關失敗，請重試"
+        "syncDesktopRepliesFailed": "更新電腦端回覆同步開關失敗，請重試",
+        "longTaskProcessingNoticeFailed": "更新長任務處理中提醒開關失敗，請重試"
       },
       "companion": {
         "assigned": "由繫結的夥伴回覆",

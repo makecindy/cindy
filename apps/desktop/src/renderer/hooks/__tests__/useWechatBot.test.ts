@@ -36,6 +36,7 @@ function installWechatApi(initial: WechatBotState = disconnectedState()) {
     workingDir: null,
     workingDirAvailable: true,
     syncDesktopReplies: false,
+    longTaskProcessingNotice: true,
   };
   const settingsListeners = new Set<(state: WechatChannelSettingsState) => void>();
   const api = {
@@ -50,7 +51,8 @@ function installWechatApi(initial: WechatBotState = disconnectedState()) {
     })),
     resetWorkingDirectory: vi.fn(async () => channelState),
     setCompanion: vi.fn(async (botId: string | null) => ({ ...channelState, companionBotId: botId })),
-    setSyncDesktopReplies: vi.fn(async (enabled: boolean) => ({ ...channelState, syncDesktopReplies: enabled })),
+    setSyncDesktopReplies: vi.fn(async (enabled: boolean): Promise<WechatChannelSettingsState> => ({ ...channelState, syncDesktopReplies: enabled })),
+    setLongTaskProcessingNotice: vi.fn(async (enabled: boolean): Promise<WechatChannelSettingsState> => ({ ...channelState, longTaskProcessingNotice: enabled })),
     onStateChange: vi.fn((callback: (state: WechatBotState) => void) => {
       listeners.add(callback);
       return () => listeners.delete(callback);
@@ -229,6 +231,55 @@ describe('useWechatBot', () => {
 
     act(() => pushSettings({ version: 1, workingDir: 'D:/pushed', workingDirAvailable: true }));
     expect(result.current.channelSettings).toMatchObject({ workingDir: 'D:/pushed', syncDesktopReplies: true });
+  });
+
+  it('toggles the long-task processing notice and keeps it across legacy write responses', async () => {
+    const { api, pushSettings } = installWechatApi();
+    const { result } = renderHook(() => useWechatBot());
+    await waitFor(() => expect(result.current.channelSettings?.longTaskProcessingNotice).toBe(true));
+
+    await act(async () => {
+      expect(await result.current.setLongTaskProcessingNotice(false)).toBe(true);
+    });
+    expect(api.setLongTaskProcessingNotice).toHaveBeenCalledWith(false);
+    expect(result.current.channelSettings?.longTaskProcessingNotice).toBe(false);
+
+    api.setCompanion.mockResolvedValueOnce({ version: 1, workingDir: null, workingDirAvailable: true, companionBotId: 'bot-1' });
+    await act(async () => {
+      expect(await result.current.setCompanion('bot-1')).toBe(true);
+    });
+    expect(result.current.channelSettings).toMatchObject({ companionBotId: 'bot-1', longTaskProcessingNotice: false });
+
+    api.resetWorkingDirectory.mockResolvedValueOnce({ version: 1, workingDir: null, workingDirAvailable: true });
+    await act(async () => {
+      await result.current.resetWorkingDirectory();
+    });
+    expect(result.current.channelSettings?.longTaskProcessingNotice).toBe(false);
+
+    api.chooseWorkingDirectory.mockResolvedValueOnce({
+      canceled: false,
+      state: { version: 1, workingDir: 'D:/new', workingDirAvailable: true },
+    });
+    await act(async () => {
+      await result.current.chooseWorkingDirectory();
+    });
+    expect(result.current.channelSettings).toMatchObject({ workingDir: 'D:/new', longTaskProcessingNotice: false });
+
+    act(() => pushSettings({ version: 1, workingDir: 'D:/pushed', workingDirAvailable: true }));
+    expect(result.current.channelSettings).toMatchObject({ workingDir: 'D:/pushed', longTaskProcessingNotice: false });
+
+    api.setLongTaskProcessingNotice.mockResolvedValueOnce({ version: 1, workingDir: null, workingDirAvailable: true });
+    await act(async () => {
+      expect(await result.current.setLongTaskProcessingNotice(true)).toBe(true);
+    });
+    expect(result.current.channelSettings?.longTaskProcessingNotice).toBe(true);
+
+    api.setLongTaskProcessingNotice.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => {
+      expect(await result.current.setLongTaskProcessingNotice(false)).toBe(false);
+    });
+    expect(toast.error).toHaveBeenCalledWith('settings.wechatBot.toasts.longTaskProcessingNoticeFailed');
+    expect(result.current.channelSettings?.longTaskProcessingNotice).toBe(true);
   });
 
   it('isolates cached settings and late mutations across account switches', async () => {

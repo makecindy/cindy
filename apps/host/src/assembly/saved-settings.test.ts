@@ -85,7 +85,7 @@ test('saved settings routes project saved settings and leave existing and missin
   await fs.writeFile(path.join(f.profile, 'android-automation-settings.json'), '{"defaultDeviceSerial":"  fixture ","adbPathOverride":null}');
   await fs.writeFile(path.join(f.profile, 'lsp-mode-settings.json'), '{bad JSON');
   await fs.writeFile(path.join(account, 'provider-share-received-notes.json'), '{"notes":{"device":"  A\\nB  "}}');
-  await fs.writeFile(path.join(account, 'wechat-channel.json'), JSON.stringify({ workingDir: f.root, companionBotId: 'buddy', syncDesktopReplies: true }));
+  await fs.writeFile(path.join(account, 'wechat-channel.json'), JSON.stringify({ workingDir: f.root, companionBotId: 'buddy', syncDesktopReplies: true, longTaskProcessingNotice: false }));
   for (const entry of HOST_IPC_FAMILIES['saved-settings']) {
     for (const caller of ['device-link:peer', 'local-api:browser']) {
       const reply = await f.ipcRoute.handle({
@@ -107,7 +107,7 @@ test('saved settings routes project saved settings and leave existing and missin
   });
   assert.deepEqual(await f.invoke('wechatBot:get-channel-settings:v2'), {
     version: 1, workingDir: normalizeWorkingDirForStorage(f.root), companionBotId: 'buddy', workingDirAvailable: true,
-    syncDesktopReplies: true,
+    syncDesktopReplies: true, longTaskProcessingNotice: false,
   });
   const previous = f.owner();
   Object.assign(f.state, { dataOwnerId: 'B', ownerGeneration: 2 });
@@ -115,7 +115,7 @@ test('saved settings routes project saved settings and leave existing and missin
   assert.deepEqual(await f.invoke(notes, f.owner()), {});
   assert.deepEqual(await f.invoke('wechatBot:get-channel-settings'), { version: 1, workingDir: null, workingDirAvailable: true });
   assert.deepEqual(await f.invoke('wechatBot:get-channel-settings:v2'), {
-    version: 1, workingDir: null, workingDirAvailable: true, syncDesktopReplies: false,
+    version: 1, workingDir: null, workingDirAvailable: true, syncDesktopReplies: false, longTaskProcessingNotice: true,
   });
   assert.deepEqual(await snapshot(f.profile), before);
   assert.deepEqual(f.responses.slice(0, 5), [200, 200, 200, 200, 200]);

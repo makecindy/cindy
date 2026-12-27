@@ -2944,7 +2944,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     getChannelSettings: async (): Promise<{
       version: 1;
       workingDir: string | null;
-      workingDirAvailable: boolean; companionBotId?: string; syncDesktopReplies?: boolean;
+      workingDirAvailable: boolean; companionBotId?: string; syncDesktopReplies?: boolean; longTaskProcessingNotice?: boolean;
     }> => {
       try {
         return await ipcRenderer.invoke('wechatBot:get-channel-settings:v2');
@@ -2954,25 +2954,28 @@ contextBridge.exposeInMainWorld('electronAPI', {
       }
     },
     setCompanion: (botId: string | null, options?: { allowReassign?: boolean }): Promise<{
-      version: 1; workingDir: string | null; workingDirAvailable: boolean; companionBotId?: string; syncDesktopReplies?: boolean;
+      version: 1; workingDir: string | null; workingDirAvailable: boolean; companionBotId?: string; syncDesktopReplies?: boolean; longTaskProcessingNotice?: boolean;
     }> => ipcRenderer.invoke('wechatBot:set-companion', botId, options),
     setSyncDesktopReplies: (enabled: boolean): Promise<{
-      version: 1; workingDir: string | null; workingDirAvailable: boolean; companionBotId?: string; syncDesktopReplies?: boolean;
+      version: 1; workingDir: string | null; workingDirAvailable: boolean; companionBotId?: string; syncDesktopReplies?: boolean; longTaskProcessingNotice?: boolean;
     }> => ipcRenderer.invoke('wechatBot:set-sync-desktop-replies', enabled),
+    setLongTaskProcessingNotice: (enabled: boolean): Promise<{
+      version: 1; workingDir: string | null; workingDirAvailable: boolean; companionBotId?: string; syncDesktopReplies?: boolean; longTaskProcessingNotice?: boolean;
+    }> => ipcRenderer.invoke('wechatBot:set-long-task-processing-notice', enabled),
     chooseWorkingDirectory: (): Promise<
       | {
           canceled: true;
-          state?: { version: 1; workingDir: string | null; workingDirAvailable: boolean; companionBotId?: string; syncDesktopReplies?: boolean };
+          state?: { version: 1; workingDir: string | null; workingDirAvailable: boolean; companionBotId?: string; syncDesktopReplies?: boolean; longTaskProcessingNotice?: boolean };
         }
       | {
           canceled: false;
-          state: { version: 1; workingDir: string | null; workingDirAvailable: boolean; companionBotId?: string; syncDesktopReplies?: boolean };
+          state: { version: 1; workingDir: string | null; workingDirAvailable: boolean; companionBotId?: string; syncDesktopReplies?: boolean; longTaskProcessingNotice?: boolean };
         }
     > => ipcRenderer.invoke('wechatBot:choose-working-directory'),
     resetWorkingDirectory: (): Promise<{
       version: 1;
       workingDir: string | null;
-      workingDirAvailable: boolean; companionBotId?: string; syncDesktopReplies?: boolean;
+      workingDirAvailable: boolean; companionBotId?: string; syncDesktopReplies?: boolean; longTaskProcessingNotice?: boolean;
     }> => ipcRenderer.invoke('wechatBot:reset-working-directory'),
     onStateChange: fanOutWechatBotStateChange,
     onChannelSettingsChange: fanOutWechatChannelSettingsChange,

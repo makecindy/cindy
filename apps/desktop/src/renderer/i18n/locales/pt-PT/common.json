@@ -6151,6 +6151,10 @@
         "title": "Sincronizar respostas do computador para o WeChat",
         "hint": "Quando ativado, as respostas finais dos turnos iniciados no computador numa conversa pessoal do WeChat associada também são enviadas ao contacto do WeChat correspondente. O progresso, as chamadas de ferramentas e os erros não são sincronizados."
       },
+      "longTaskProcessingNotice": {
+        "title": "Avisos de tarefas longas em curso",
+        "hint": "Quando ativado, o WeChat pessoal envia periodicamente um aviso de que uma tarefa longa ainda está em curso. Quando desativado, o estado «a escrever», as respostas normais, as perguntas e pedidos de aprovação e os avisos de conclusão ou falha mantêm-se iguais."
+      },
       "unbind": {
         "title": "Desassociar WeChat pessoal?",
         "description": "A desassociação interrompe as mensagens, remove as credenciais locais do WeChat e limpa as tarefas por concluir. As tarefas existentes da Cindy, o histórico e os anexos guardados são mantidos.",
@@ -6165,7 +6169,8 @@
         "workingDirSaved": "Diretório de trabalho para novas conversas do WeChat atualizado",
         "workingDirReset": "As novas conversas do WeChat utilizam agora o diretório predefinido",
         "workingDirFailed": "Não foi possível atualizar o diretório de trabalho. Selecione-o novamente.",
-        "syncDesktopRepliesFailed": "Não foi possível atualizar a sincronização de respostas do computador. Tente novamente."
+        "syncDesktopRepliesFailed": "Não foi possível atualizar a sincronização de respostas do computador. Tente novamente.",
+        "longTaskProcessingNoticeFailed": "Não foi possível atualizar os avisos de tarefas longas. Tente novamente."
       },
       "companion": {
         "assigned": "As respostas são enviadas pelo amigo associado",

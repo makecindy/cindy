@@ -6073,6 +6073,10 @@
         "title": "Sync desktop replies to WeChat",
         "hint": "When on, final replies to desktop-local turns in a bound personal WeChat conversation are also sent to its WeChat contact. Progress, tool calls, and errors are not synced."
       },
+      "longTaskProcessingNotice": {
+        "title": "Long-running request reminders",
+        "hint": "When on, personal WeChat periodically sends a “still working on it” notice while a long-running request is in progress. When off, typing status, normal replies, questions and approval requests, and completion or failure notices are unchanged."
+      },
       "unbind": {
         "title": "Unbind personal WeChat?",
         "description": "Unbinding stops messaging, removes local WeChat credentials, and clears unfinished tasks. Existing Cindy sessions, history, and saved attachments remain.",
@@ -6087,7 +6091,8 @@
         "workingDirSaved": "Working directory for new WeChat conversations updated",
         "workingDirReset": "New WeChat conversations now use the default directory",
         "workingDirFailed": "Could not update the working directory. Select it again.",
-        "syncDesktopRepliesFailed": "Could not update desktop reply sync. Try again."
+        "syncDesktopRepliesFailed": "Could not update desktop reply sync. Try again.",
+        "longTaskProcessingNoticeFailed": "Could not update long-running request reminders. Try again."
       },
       "companion": {
         "assigned": "Replies come from the linked buddy",

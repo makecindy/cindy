@@ -104,6 +104,13 @@ export function WechatBotSection({
               onChange={(enabled) => void controller.setSyncDesktopReplies(enabled)}
             />
           )}
+          {!host && typeof controller.channelSettings?.longTaskProcessingNotice === 'boolean' && (
+            <WechatLongTaskProcessingNoticeSetting
+              checked={controller.channelSettings?.longTaskProcessingNotice !== false}
+              pending={controller.isUpdatingLongTaskProcessingNotice}
+              onChange={(enabled) => void controller.setLongTaskProcessingNotice(enabled)}
+            />
+          )}
         </>
       }
     />
@@ -131,6 +138,7 @@ export function WechatBotSectionView({
     ReturnType<typeof useWechatBot>,
     'isUpdatingWorkingDir' | 'chooseWorkingDirectory' | 'resetWorkingDirectory'
     | 'isUpdatingSyncDesktopReplies' | 'setSyncDesktopReplies'
+    | 'isUpdatingLongTaskProcessingNotice' | 'setLongTaskProcessingNotice'
   >;
   routeSummary: import('./ImDefaultSettingsSection').ImDefaultSettingsSummary | null;
   defaultSettings: React.ReactNode;
@@ -485,6 +493,35 @@ export function WechatSyncDesktopRepliesSetting({
   );
 }
 
+export function WechatLongTaskProcessingNoticeSetting({
+  checked,
+  pending,
+  onChange,
+}: {
+  checked: boolean;
+  pending: boolean;
+  onChange: (enabled: boolean) => void;
+}) {
+  const { t } = useTranslation();
+  const title = t('settings.wechatBot.longTaskProcessingNotice.title');
+  return (
+    <section className="flex items-start justify-between gap-3" aria-label={title}>
+      <div className="min-w-0">
+        <h3 className="text-13 font-medium text-[var(--settings-section-title)]">{title}</h3>
+        <p className="mt-1 text-12 leading-[1.55] text-[var(--settings-section-desc)]">
+          {t('settings.wechatBot.longTaskProcessingNotice.hint')}
+        </p>
+      </div>
+      <Switch data-setting-id={imBotSettings.wechat.id}
+        checked={checked}
+        onCheckedChange={onChange}
+        disabled={pending}
+        aria-label={title}
+      />
+    </section>
+  );
+}
+
 const STATUS_TONE: Record<WechatBotPhase, ImBotStatusTone> = {
   disconnected: 'off',
   authorizing: 'progress',
@@ -524,8 +561,9 @@ export function WechatBotSettings() {
   const { confirm } = useConfirmDialog();
   const wechat = useWechatBot();
   const { state, channelSettings, isAuthorizing, isUnbinding, isUpdatingWorkingDir, isUpdatingSyncDesktopReplies,
+    isUpdatingLongTaskProcessingNotice,
     authorize, cancelAuthorization, unbind, chooseWorkingDirectory, resetWorkingDirectory, setSyncDesktopReplies,
-    isUpdatingCompanion } = wechat;
+    setLongTaskProcessingNotice, isUpdatingCompanion } = wechat;
 
   const authorizationSteps = (
     <ol className="mt-1 grid gap-2 rounded-xl border border-[var(--border-default)] bg-[var(--surface-chip)] px-4 py-3 text-12 leading-[1.55] text-[var(--text-secondary)]">
@@ -639,6 +677,17 @@ export function WechatBotSettings() {
                   checked={channelSettings?.syncDesktopReplies === true}
                   pending={isUpdatingSyncDesktopReplies}
                   onChange={(enabled) => void setSyncDesktopReplies(enabled)}
+                />
+              </SettingsBlock>
+            </SettingsCard>
+          )}
+          {typeof channelSettings?.longTaskProcessingNotice === 'boolean' && (
+            <SettingsCard>
+              <SettingsBlock>
+                <WechatLongTaskProcessingNoticeSetting
+                  checked={channelSettings?.longTaskProcessingNotice !== false}
+                  pending={isUpdatingLongTaskProcessingNotice}
+                  onChange={(enabled) => void setLongTaskProcessingNotice(enabled)}
                 />
               </SettingsBlock>
             </SettingsCard>

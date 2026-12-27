@@ -213,6 +213,7 @@ export function createImRegionalWechat(ports: Ports) {
         instanceScope,
         getDbClient() { identity(); return client; },
         isCompatibilityDisabled: () => bound.isCompatibilityDisabled(),
+        processingNoticesEnabled() { writable(); return readWechatChannelSettings(root).longTaskProcessingNotice !== false; },
         captureAccountGeneration: () => lease.epoch,
         isAccountGenerationCurrent(token) {
           try { delivery(); return token === lease.epoch; } catch { return false; }

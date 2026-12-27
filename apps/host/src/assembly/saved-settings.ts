@@ -117,7 +117,7 @@ export const savedSettingsFamily = {
     'wechatBot:get-channel-settings:v2': {
       result: {
         version: 'required', workingDir: 'required', companionBotId: 'optional',
-        syncDesktopReplies: 'optional', workingDirAvailable: 'required',
+        syncDesktopReplies: 'optional', longTaskProcessingNotice: 'optional', workingDirAvailable: 'required',
       },
     },
   },

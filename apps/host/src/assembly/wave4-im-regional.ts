@@ -43,7 +43,7 @@ const wechatChannelSettingsFields = {
     workingDir: 'required',
     companionBotId: 'optional',
     workingDirAvailable: 'required',
-  } satisfies ResultFields<Omit<ReturnType<typeof readWechatChannelSettings>, 'syncDesktopReplies'>>,
+  } satisfies ResultFields<Omit<ReturnType<typeof readWechatChannelSettings>, 'syncDesktopReplies' | 'longTaskProcessingNotice'>>,
 } as const;
 const wechatChannelSettingsWithSyncFields = {
   result: {
@@ -51,6 +51,7 @@ const wechatChannelSettingsWithSyncFields = {
     workingDir: 'required',
     companionBotId: 'optional',
     syncDesktopReplies: 'optional',
+    longTaskProcessingNotice: 'optional',
     workingDirAvailable: 'required',
   } satisfies ResultFields<ReturnType<typeof readWechatChannelSettings>>,
 } as const;
@@ -76,6 +77,7 @@ const resultFields = {
   'wechatBot:reset-working-directory': wechatChannelSettingsFields,
   'wechatBot:set-companion': wechatChannelSettingsFields,
   'wechatBot:set-sync-desktop-replies': wechatChannelSettingsWithSyncFields,
+  'wechatBot:set-long-task-processing-notice': wechatChannelSettingsWithSyncFields,
   'wechatBot:unbind': okFields,
   'wecomGroupNotification:clear': wecomNotificationStateFields,
   'wecomGroupNotification:get-state': wecomNotificationStateFields,

@@ -6012,6 +6012,10 @@
         "title": "同步電腦端之覆於微信",
         "hint": "開之，則所繫個人微信言談中自電腦端所起之輪，助手終稿亦送達對應微信聯絡人；惟不並傳中間進度、工具呼叫及誤。"
       },
+      "longTaskProcessingNotice": {
+        "title": "長任務處理中提醒",
+        "hint": "開之，則行耗時較長之差事時，個人微信於候待之際，定期傳「事猶在理中」之訊；閉之，則惟存「正在輸入」之態，常覆、問答、授權之確認及成敗之告，皆無所礙。"
+      },
       "unbind": {
         "title": "解繫個人微信？",
         "description": "解繫則止收遣、刪此機微信憑證，並清未竟之行。已立之 Cindy 差事、舊訊與已存附件皆留。",
@@ -6026,7 +6030,8 @@
         "workingDirSaved": "微信新言談之工作目錄已更",
         "workingDirReset": "微信新言談已復用常例目錄",
         "workingDirFailed": "工作目錄更之未成，請重擇",
-        "syncDesktopRepliesFailed": "電腦端回覆同步之開關未成，請重試"
+        "syncDesktopRepliesFailed": "電腦端回覆同步之開關未成，請重試",
+        "longTaskProcessingNoticeFailed": "長任務處理中提醒之開關未成，請重試"
       },
       "companion": {
         "assigned": "由所繫同伴應答",

@@ -176,13 +176,13 @@ it('rejects a startup-queued WeChat operation if the owner changes before activa
   } finally { unbind.mockRestore(); }
 });
 
-it('queues reset-working-directory, cancel-authorization, and set-sync-desktop-replies while IM startup activates the account boundary', async () => {
+it('queues reset-working-directory, cancel-authorization, and switch updates while IM startup activates the account boundary', async () => {
   const ownerRoot = path.join(h.root, 'A');
   const workDir = path.join(ownerRoot, 'work');
   fs.mkdirSync(workDir, { recursive: true });
   fs.writeFileSync(
     path.join(ownerRoot, 'wechat-channel.json'),
-    JSON.stringify({ version: 1, workingDir: workDir, syncDesktopReplies: false }),
+    JSON.stringify({ version: 1, workingDir: workDir, syncDesktopReplies: false, longTaskProcessingNotice: true }),
   );
   await stopImConnection('restart');
   h.ready.mockClear();
@@ -192,12 +192,21 @@ it('queues reset-working-directory, cancel-authorization, and set-sync-desktop-r
   const reset = call('reset-working-directory');
   const cancel = call('cancel-authorization');
   const syncReplies = call('set-sync-desktop-replies', true);
+  const longTaskNotice = call('set-long-task-processing-notice', false);
   expect(h.ready).not.toHaveBeenCalled();
   starting.resolve();
   await expect(reset).resolves.toMatchObject({ version: 1, workingDir: null, workingDirAvailable: true });
   await expect(cancel).resolves.toEqual({ ok: true });
   await expect(syncReplies).resolves.toMatchObject({ version: 1, workingDir: null, workingDirAvailable: true, syncDesktopReplies: true });
+  await expect(longTaskNotice).resolves.toMatchObject({
+    version: 1, workingDir: null, workingDirAvailable: true, syncDesktopReplies: true, longTaskProcessingNotice: false,
+  });
   expect(h.ready).toHaveBeenCalledOnce();
+
+  const legacy = await call('get-channel-settings');
+  expect(legacy).not.toHaveProperty('syncDesktopReplies');
+  expect(legacy).not.toHaveProperty('longTaskProcessingNotice');
+  await expect(call('set-long-task-processing-notice', 'no')).rejects.toThrow('WECHAT_LONG_TASK_PROCESSING_NOTICE_INVALID');
 });
 
 it('rejects startup-queued WeChat settings and cancel operations if the owner changes before activation finishes', async () => {
@@ -214,11 +223,13 @@ it('rejects startup-queued WeChat settings and cancel operations if the owner ch
   const reset = call('reset-working-directory');
   const cancel = call('cancel-authorization');
   const syncReplies = call('set-sync-desktop-replies', true);
+  const longTaskNotice = call('set-long-task-processing-notice', false);
   h.owner = 'B';
   starting.resolve();
   await expect(reset).rejects.toThrow('WECHAT_WORKING_DIR_UPDATE_FAILED');
   await expect(cancel).rejects.toThrow('[PRECONDITION_FAILED] Domestic IM ownership changed');
   await expect(syncReplies).rejects.toThrow('[PRECONDITION_FAILED] Domestic IM ownership changed');
+  await expect(longTaskNotice).rejects.toThrow('[PRECONDITION_FAILED] Domestic IM ownership changed');
   expect(fs.readFileSync(settingsB, 'utf8')).toBe(originalB);
 });
 

@@ -47,6 +47,7 @@ const wechatChannelSettings = object({
 const wechatChannelSettingsWithSync = object({
   ...wechatChannelSettings.properties,
   syncDesktopReplies: optional(flag),
+  longTaskProcessingNotice: optional(flag),
 });
 
 const wecomNotificationState = object({
@@ -86,6 +87,7 @@ export const WAVE4_IM_REGIONAL_IPC = [
     ],
     result: wechatChannelSettings,
   },
+  { ...native, channel: 'wechatBot:set-long-task-processing-notice', access: 'write', params: [flag], result: wechatChannelSettingsWithSync },
   { ...native, channel: 'wechatBot:set-sync-desktop-replies', access: 'write', params: [flag], result: wechatChannelSettingsWithSync },
   { ...native, channel: 'wechatBot:unbind', access: 'write', params: [], result: okResult },
   { ...native, channel: 'wecomGroupNotification:clear', access: 'write', params: [], result: wecomNotificationState },
