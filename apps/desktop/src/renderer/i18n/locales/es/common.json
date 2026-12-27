@@ -18235,7 +18235,6 @@
           "autoReviewUnavailable": "La revisión automática no terminó. Confirma si quieres permitir esta acción.",
           "autoReviewReason": "La revisión automática necesita que decidas: {{reason}}",
           "previewUnserializable": "<no se puede serializar>",
-          "previewTruncated": "…(truncado)",
           "choiceReceived": "Recibimos tu elección.",
           "allowedSession": "✅ Permitido (esta tarea)",
           "allowedAlways": "✅ Permitido (siempre)",
@@ -19873,6 +19872,14 @@
       "defer": "Ahora no"
     },
     "permissionPrompt": {
+      "fileCount": "Archivos: {{total}}",
+      "fileAdd": "Añadir",
+      "fileUpdate": "Modificar",
+      "fileDelete": "Eliminar",
+      "hiddenFiles": "Archivos no incluidos en la lista: {{hidden}}",
+      "hiddenCharacters": "Caracteres no mostrados: {{hidden}}",
+      "viewAll": "Ver todo",
+      "showLess": "Mostrar menos",
       "titleStdin": "¿Permitir entrada en este terminal?",
       "titleMcpUrl": "Completar la solicitud de {{server}}",
       "mcpComplete": "Listo",
@@ -21148,6 +21155,25 @@
       "oversizeBody": "Este archivo ocupa {{size}} y supera el límite de {{limit}}MB para la vista previa. Ábrelo con la aplicación predeterminada del sistema.",
       "openInSystem": "Abrir con el sistema",
       "closeHint": "o haz clic en el fondo para cerrar"
+    },
+    "remoteWebPage": {
+      "opening": "Abriendo una página web en {{device}}…",
+      "expiredTitle": "Esta página está cerrada",
+      "expiredBody": "Vuelve a la tarea y haz clic otra vez en el enlace.",
+      "unreachableTitle": "La página no responde",
+      "unreachableBody": "Comprueba que el servicio web siga en ejecución en el otro equipo y vuelve a cargar la página.",
+      "movedTitle": "Esta página se ha movido a otra dirección",
+      "movedBody": "Ahora apunta a otro puerto local del otro equipo. Abre esa dirección desde la tarea.",
+      "unsupported": "Actualiza Cindy en {{device}} para abrir aquí sus páginas web locales",
+      "runsElsewhere": "Esta tarea se ejecuta en otro host conectado a {{device}}. Todavía no se pueden abrir sus páginas web locales",
+      "taskUnavailable": "Esta tarea ya no está abierta en {{device}}, así que no se puede abrir la página",
+      "notInTask": "Esta dirección no aparece en los mensajes de la tarea en {{device}}. Si la respuesta aún se está escribiendo, inténtalo de nuevo cuando termine",
+      "portBlocked": "Cindy usa este puerto en {{device}} y no se puede abrir",
+      "unreachable": "Ningún servicio web responde en esta dirección de {{device}}. Comprueba que siga en ejecución",
+      "limit": "Hay demasiadas páginas de {{device}} abiertas. Cierra algunas e inténtalo de nuevo",
+      "disconnected": "{{device}} no está conectado. Inténtalo de nuevo cuando vuelva la conexión",
+      "controlDisabled": "El control remoto de {{device}} está desactivado, así que no se puede abrir la página",
+      "failed": "No se pudo abrir la página web en {{device}}. Inténtalo de nuevo"
     },
     "remoteFile": {
       "previewFailed": "No se pudo preparar la vista previa web. Revisa el directorio y la conexión y vuelve a intentarlo.",
@@ -23685,6 +23711,7 @@
         "selectFile": "Selecciona un archivo para obtener una vista previa",
         "readFailed": "Error al leer el archivo: {{message}}",
         "truncatedNotice": "El archivo es grande; solo se muestran los primeros 2 MB. Ábrelo en el sistema para ver todo el contenido",
+        "notUtf8Notice": "El archivo no está codificado en UTF-8, así que se abre en modo de solo lectura para no dañar su contenido. Es posible que algunos caracteres no se muestren correctamente",
         "editLabel": "Editar",
         "editAriaLabel": "Editar archivo",
         "saveLabel": "Guardar",
@@ -26377,6 +26404,9 @@
       "toolUseLoopDetectedConsecutiveWithCount": "El modelo repitió la misma llamada a una herramienta {{count}} veces. Cindy detuvo este turno para evitar un bucle infinito. Envía un mensaje nuevo para continuar.",
       "toolUseLoopDetectedPingPongWithCount": "El modelo alternaba repetidamente entre llamadas a herramientas. Cindy detectó {{count}} llamadas en el bucle y detuvo este turno. Envía un mensaje nuevo para continuar.",
       "toolUseLoopDetectedRotationWithCount": "El modelo recorría repetidamente las mismas llamadas a herramientas. Cindy detectó {{count}} llamadas en el bucle y detuvo este turno para evitar que fuera infinito. Envía un mensaje nuevo para continuar.",
+      "toolUseLoopDetectedDetailTool": "Herramienta con error: {{tool}}",
+      "toolUseLoopDetectedDetailCode": "Código de error: {{code}}",
+      "toolUseLoopDetectedDetailMissing": "Parámetros faltantes: {{keys}}",
       "credentialSaveFailed": "No se pudieron guardar las credenciales del bot. Vuelve a intentarlo."
     },
     "validation": {

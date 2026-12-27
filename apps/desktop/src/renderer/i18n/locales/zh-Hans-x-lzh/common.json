@@ -17917,7 +17917,6 @@
           "autoReviewUnavailable": "自动审批未竟，请确认是否许此操作。",
           "autoReviewReason": "自动审批待君决之：{{reason}}",
           "previewUnserializable": "<不可序列化>",
-          "previewTruncated": "…（已截）",
           "choiceReceived": "君之所择，已收悉。",
           "allowedSession": "✅ 已许（此差事）",
           "allowedAlways": "✅ 已许（恒许）",
@@ -19542,6 +19541,14 @@
       "defer": "暂不取"
     },
     "permissionPrompt": {
+      "fileCount": "凡 {{total}} 文件：",
+      "fileAdd": "增",
+      "fileUpdate": "改",
+      "fileDelete": "删",
+      "hiddenFiles": "尚有 {{hidden}} 文件未列",
+      "hiddenCharacters": "尚有 {{hidden}} 字未示",
+      "viewAll": "观全部",
+      "showLess": "收",
       "titleStdin": "可向终端输入乎？",
       "titleMcpUrl": "应 {{server}} 之请",
       "mcpComplete": "已毕",
@@ -20796,6 +20803,25 @@
       "oversizeBody": "此卷大小为 {{size}}，逾 {{limit}}MB 先览之限。请以系统预设应用开之。",
       "openInSystem": "以系统应用开",
       "closeHint": "或点背景以阖"
+    },
+    "remoteWebPage": {
+      "opening": "方启「{{device}}」之网页……",
+      "expiredTitle": "此页已闭",
+      "expiredBody": "请返任务，复点其链接。",
+      "unreachableTitle": "网页无应",
+      "unreachableBody": "请察彼机网页之服务尚行否，而后重载。",
+      "movedTitle": "网页已徙他址",
+      "movedBody": "今指彼机之别端口，请自任务启其址。",
+      "unsupported": "请更新「{{device}}」之 Cindy，而后可于此启其本地网页",
+      "runsElsewhere": "此任务行于「{{device}}」所连之他主机，尚不能启其本地网页",
+      "taskUnavailable": "此任务于「{{device}}」已闭，网页不可启",
+      "notInTask": "「{{device}}」任务之讯息中无此址；若答复未毕，请俟其成而再试",
+      "portBlocked": "此端口为「{{device}}」之 Cindy 所用，不可启",
+      "unreachable": "「{{device}}」此址无应，请察网页之服务尚行否",
+      "limit": "所启「{{device}}」之网页过多，请闭其数页而再试",
+      "disconnected": "未通「{{device}}」，俟连接复原可再试",
+      "controlDisabled": "「{{device}}」之远程控制已闭，网页不可启",
+      "failed": "未能启「{{device}}」之网页，请再试"
     },
     "remoteFile": {
       "previewFailed": "网页先览未能备妥，请察目录与连接后再试",
@@ -23212,6 +23238,7 @@
         "selectFile": "择一卷以先览",
         "readFailed": "读卷未成：{{message}}",
         "truncatedNotice": "卷颇大，仅截示前 2 MB —— 于系统中启之以览全文",
+        "notUtf8Notice": "此卷非 UTF-8 编码，恐损其文，故仅可阅而不可改。部分字符或显示有误",
         "editLabel": "修",
         "editAriaLabel": "修卷",
         "saveLabel": "存之",
@@ -25883,6 +25910,9 @@
       "toolUseLoopDetectedConsecutiveWithCount": "模型重复调用同一工具 {{count}} 次，Cindy 已止此轮，以免陷无尽循环。遣新讯即可续之。",
       "toolUseLoopDetectedPingPongWithCount": "模型于数工具调用间往复循环，Cindy 察此轮已调用 {{count}} 次，遂止之。遣新讯即可续之。",
       "toolUseLoopDetectedRotationWithCount": "模型轮转调用数工具不休，Cindy 察此轮已调用 {{count}} 次，遂止之。遣新讯即可续之。",
+      "toolUseLoopDetectedDetailTool": "失效工具：{{tool}}",
+      "toolUseLoopDetectedDetailCode": "错误码：{{code}}",
+      "toolUseLoopDetectedDetailMissing": "所缺参数：{{keys}}",
       "credentialSaveFailed": "憑證未存，請重試"
     },
     "validation": {

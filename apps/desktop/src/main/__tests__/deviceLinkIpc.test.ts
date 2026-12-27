@@ -92,6 +92,7 @@ vi.mock('./index', () => ({
   }),
 }));
 vi.mock('../device-link/index', () => ({
+  onRemoteLinkClosed: () => () => undefined,
   getDeviceLinkStatus: () => 'online',
   noteControllerDisplayName: vi.fn(),
   getDeviceLinkPeerLinks: () => ({ links: [], relayRttMs: null }),
