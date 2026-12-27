@@ -4,6 +4,7 @@ import type { InstalledGhost } from '../../../shared/ghost.js';
 import type { RuntimePluginSettings } from '../../../shared/pluginRuntime.js';
 import { createRuntimePluginControl, type CompanionPayloadTarget } from '../../cindy-brain/runtimeControl.js';
 import { createRuntimePluginHost } from '../../cindy-brain/runtimePluginHostCore.js';
+import { createToolResultRetention } from '../../cindy-brain/toolResultRetention.js';
 import { GhostSubscriptionGateway } from '../../cindy-brain/subscriptionGateway.js';
 import { clearAllSessionRuntimeAxes } from '../../maker-host/session-effort-store.js';
 import { clearAllSessionProviders } from '../../maker-host/session-provider-store.js';
@@ -260,6 +261,56 @@ describe('model request plugin diagnostics', () => {
     expect(screen).toHaveBeenCalledTimes(4);
   });
 
+  it('delivers concurrent large requests across harnesses after a slow verdict without changing the wire projection', async () => {
+    vi.useFakeTimers();
+    const provider = {
+      manifest: { schemaVersion: 2, id: 'fold-plugin', name: 'Fold', version: '1.0.0',
+        kind: 'chip', entry: 'main.js', subscribe: { hooks: ['will-model-request'] } },
+      dir: '/fixture/fold-plugin', enabled: true, approval: { state: 'approved', revision: 'installed-v1' },
+    } as InstalledGhost;
+    const log = { warn: vi.fn(), info: vi.fn() };
+    const folded = { model: 'm', messages: [{ role: 'user', content: 'folded' }] };
+    const gateway = new GhostSubscriptionGateway({
+      listGhosts: () => [provider], isRunning: () => true, wake: vi.fn(async () => {}),
+      sendToGhost: (id, payload) => {
+        if ('hookId' in payload && typeof payload.hookId === 'string') {
+          setTimeout(() => gateway.handleVerdict(id, {
+            type: 'event-verdict', hookId: payload.hookId, action: 'transform', request: folded,
+          }), 1_500);
+        }
+      },
+      now: Date.now, log,
+    });
+    const settings: RuntimePluginSettings = {
+      'will-model-request': [{ pluginId: 'fold-plugin', onFailure: 'skip-optimization' }],
+    };
+    const readSettings = () => settings;
+    const control = createRuntimePluginControl({
+      readSettings, captureOwner: () => () => true, now: Date.now,
+      screen: (...args) => gateway.screenControlPoint(...args),
+    });
+    const diagnose = vi.fn();
+    const runner = createModelRequestPayloadRunner({
+      control: () => control, readSettings, diagnose, retention: createToolResultRetention({ maxTotalBytes: 0 }),
+    });
+    const token = '0123456789abcdef';
+    const large = 'x'.repeat(2_800_000);
+    for (let round = 0; round < 5; round++) {
+      const pending = (['codex', 'cc', 'pi', 'acp'] as const).map(agentKind => runner.runPayload({
+        sessionId: agentKind,
+        route: agentKind === 'acp'
+          ? { agentKind, harnessId: 'local', providerId: 'p', model: 'm' }
+          : { agentKind, providerId: 'p', model: 'm' },
+        request: { model: 'm', messages: [{ role: 'tool', content: agentKind === 'pi' ? '__cindy_retained__:' + token : large }] },
+        preRetained: agentKind === 'pi' ? [{ token, preview: '', chars: large.length }] : undefined,
+      }));
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(await Promise.all(pending)).toEqual(Array(4).fill({ kind: 'transformed', request: folded }));
+    }
+    expect(log.warn).not.toHaveBeenCalled();
+    expect(diagnose).not.toHaveBeenCalled();
+  });
+
   it('keeps existing timeout and fused warnings without duplicating plugin diagnostics', async () => {
     vi.useFakeTimers();
     const provider = {
@@ -284,7 +335,7 @@ describe('model request plugin diagnostics', () => {
       isRunning: id => running.has(id),
       wake: vi.fn(async () => {}),
       sendToGhost: (_ghostId, payload) => { sent.push(payload); },
-      now: () => 1_000,
+      now: Date.now,
       newHookId: () => `hook-${sent.length + 1}`,
       log,
     });
@@ -303,8 +354,8 @@ describe('model request plugin diagnostics', () => {
       readSettings: () => settings,
       diagnose,
     });
-    const run = () => runner.runPayload({
-      sessionId: 'task',
+    const run = (sessionId = 'task') => runner.runPayload({
+      sessionId,
       route: { agentKind: 'pi', providerId: 'p', model: 'm' },
       request: { model: 'm', messages: [{ role: 'user', content: 'history' }] },
     });
@@ -328,8 +379,28 @@ describe('model request plugin diagnostics', () => {
       'control point unanswered',
     ]);
     expect(log.warn.mock.calls.filter(([event]) => event === 'control point unanswered').at(-1))
-      .toEqual(['control point unanswered', expect.objectContaining({ why: 'fused' })]);
+      .toEqual(['control point unanswered', expect.objectContaining({
+        why: 'fused', sessionId: 'task', timeoutMs: 1_000,
+        payloadChars: JSON.stringify({ model: 'm', messages: [{ role: 'user', content: 'history' }] }).length,
+      })]);
     expect(diagnose).not.toHaveBeenCalled();
+
+    const answer = async (pending: ReturnType<typeof run>, expected: number) => {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent).toHaveLength(expected);
+      const request = { model: 'm', messages: [{ role: 'user', content: 'folded' }] };
+      gateway.handleVerdict('fold-plugin', { type: 'event-verdict', hookId: 'hook-' + expected, action: 'transform', request });
+      expect(await pending).toEqual({ kind: 'transformed', request });
+    };
+    await answer(run('unrelated'), 4);
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(await run()).toEqual({ kind: 'degraded' });
+    await vi.advanceTimersByTimeAsync(1);
+    const probe = run();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await run()).toEqual({ kind: 'degraded' });
+    await answer(probe, 5);
+    await answer(run(), 6);
   });
 
   it('does not duplicate plugin-unchanged when an onFailure=allow or companion target times out', async () => {
@@ -519,7 +590,7 @@ describe('model request plugin diagnostics', () => {
     expect(diagnose.mock.calls).toEqual([['payload', 'plugin-unchanged']]);
   });
 
-  it.each(['before dispatch', 'after transform', 'recheck timeout'])('reports companion rollback for %s', async phase => {
+  it.each(['before dispatch', 'after transform', 'gateway timeout', 'recheck timeout', 'late transform'])('rechecks companion transforms for %s', async phase => {
     vi.useFakeTimers();
     try {
       const provider = {
@@ -533,19 +604,20 @@ describe('model request plugin diagnostics', () => {
         wake: vi.fn(async () => {}),
         sendToGhost: (id, payload) => {
           if ('hookId' in payload && typeof payload.hookId === 'string') {
-            gateway.handleVerdict(id, { type: 'event-verdict', hookId: payload.hookId, action: 'transform',
-              request: { model: 'm', messages: [{ role: 'user', content: 'folded' }] } });
+            setTimeout(() => gateway.handleVerdict(id, { type: 'event-verdict', hookId: payload.hookId, action: 'transform',
+              request: { model: 'm', messages: [{ role: 'user', content: 'folded' }] } }), phase === 'late transform' ? 990 : 0);
           }
         },
-        now: () => 0,
+        now: Date.now,
       });
       const readSettings = () => undefined;
       const control = createRuntimePluginControl({
-        readSettings, captureOwner: () => () => true, now: () => 0,
+        readSettings, captureOwner: () => () => true, now: Date.now,
         screen: (...args) => gateway.screenControlPoint(...args),
       });
       const diagnose = vi.fn();
-      const runner = createModelRequestPayloadRunner({ control: () => control, readSettings, diagnose });
+      const changed = vi.fn();
+      const runner = createModelRequestPayloadRunner({ control: () => control, readSettings, diagnose, changed });
       let checks = 0;
       const pending = runner.runPayload({
         sessionId: 'task',
@@ -558,16 +630,26 @@ describe('model request plugin diagnostics', () => {
             isGrantCurrent: () => phase !== 'before dispatch',
             isConversationCurrent: async () => {
               checks++;
-              if (checks === 3) return new Promise<boolean>(() => {});
+              if (phase === 'late transform' && checks >= 2) {
+                return new Promise<boolean>(resolve => setTimeout(() => resolve(true), 100));
+              }
+              if (checks === 3 || (phase === 'gateway timeout' && checks === 2)) return new Promise<boolean>(() => {});
               return checks !== 2 || phase !== 'after transform';
             },
           },
         }],
       });
-      await vi.advanceTimersByTimeAsync(1000);
+      await vi.advanceTimersByTimeAsync(1_200);
+      if (phase === 'late transform') {
+        expect(await pending).toEqual({ kind: 'transformed', request: { model: 'm', messages: [{ role: 'user', content: 'folded' }] } });
+        expect(changed).toHaveBeenCalledOnce();
+        expect(diagnose).not.toHaveBeenCalled();
+        return;
+      }
+      expect(changed).not.toHaveBeenCalled();
       expect(await pending).toEqual({ kind: 'unchanged' });
-      expect(checks).toBe(phase === 'before dispatch' ? 1 : phase === 'after transform' ? 2 : 3);
-      expect(diagnose.mock.calls).toEqual([['payload', phase === 'recheck timeout' ? 'optimization-budget' : 'selection-changed']]);
+      expect(checks).toBe(phase === 'before dispatch' ? 1 : phase === 'after transform' || phase === 'gateway timeout' ? 2 : 3);
+      expect(diagnose.mock.calls).toEqual([['payload', phase.endsWith('timeout') ? 'optimization-budget' : 'selection-changed']]);
     } finally {
       vi.useRealTimers();
     }

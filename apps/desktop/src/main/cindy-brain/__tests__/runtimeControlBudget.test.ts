@@ -89,3 +89,35 @@ it('isolates Codex descendant request waits from the parent turn budget', async 
   expect(screen).toHaveBeenCalledTimes(9);
   expect(screen.mock.calls.map(call => call[3])).toEqual(Array(9).fill(1000));
 });
+
+it('shares one capped payload allowance across optimizers even after a route consumed its request budget', async () => {
+  let clock = 0;
+  const settings: RuntimePluginSettings = {
+    'will-model-request': ['a', 'b'].map(pluginId => ({ pluginId, onFailure: 'skip-optimization' })),
+  };
+  const waits: number[] = [];
+  const control = createRuntimePluginControl({
+    readSettings: () => settings,
+    captureOwner: () => () => true,
+    now: () => clock,
+    screen: async (_point, _data, _target, timeoutMs) => {
+      waits.push(timeoutMs!);
+      clock += Math.min(2_500, timeoutMs!);
+      return { action: 'allow' };
+    },
+  });
+  const request = (payloadChars: number) => {
+    const budget = control.requestBudget();
+    const finish = budget.start();
+    clock += 1_000;
+    finish();
+    return control.run('will-model-request', 'task',
+      async () => ({ sessionId: 'task', route: { agentKind: 'pi' as const, providerId: 'p', model: 'm' },
+        phase: 'payload' as const, request: {} }),
+      async () => undefined, undefined, undefined, budget, { payloadChars });
+  };
+  await request(8_000_000);
+  await request(8_000_000);
+  await expect(request(100)).rejects.toMatchObject({ action: 'skip-optimization' });
+  expect(waits).toEqual([4_000, 1_500, 4_000, 1_500]);
+});

@@ -144,6 +144,7 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
     const skipOptimization = targets?.some((target) => target.onFailure === 'skip-optimization');
 
     let pluginRequest = input.request;
+    let payloadChars = 0;
     let retainedForPlugin: ModelRequestRetainedItem[] | undefined;
     let localKeptTexts: Map<string, string> | undefined;
     let inputError: Error | undefined = input.failure
@@ -206,7 +207,10 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
             publicItems.push({ token, chars: declaredChars, preview });
           }
         }
-        if (publicItems.length) retainedForPlugin = publicItems;
+        if (publicItems.length) {
+          retainedForPlugin = publicItems;
+          payloadChars = publicItems.reduce((sum, item) => sum + item.chars, JSON.stringify(pluginRequest).length);
+        }
       } else {
         try {
           const compacted = compactModelRequestForPlugin(
@@ -220,6 +224,7 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
               .slice(0, 16),
             GHOST_MODEL_REQUEST_MAX_CHARS,
           );
+          payloadChars = compacted.sourceChars;
           pluginRequest = compacted.request;
           const keepTokens = new Set<string>(compacted.retained?.map((item) => item.token) ?? []);
           for (const token of keepTokens) activeTokens.add(token);
@@ -322,7 +327,6 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
           if (input.isReadbackAvailable && (!verdict.readbackTool ||
             !await input.isReadbackAvailable(verdict.ghostId, verdict.readbackTool).catch(() => false))) return;
           assertRuntimeRequestShape(data.request!, verdict.request);
-          deps.changed?.(input.sessionId, verdict.ghostId, 'payload');
           return { ...data, request: verdict.request };
         }
       },
@@ -331,6 +335,7 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
       budget,
       {
         companionPayloadTargets,
+        payloadChars,
         explicitTaskSelection: input.explicitTaskSelection,
         independentTurnBudget: input.independentTurnBudget,
         onCompanionRewrite: onCompanionRewrite && (check => onCompanionRewrite(async () => {
@@ -345,6 +350,7 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
           }
         })),
         onDiagnostic: (reason) => diagnose(input.sessionId, reason),
+        onApplied: pluginId => deps.changed?.(input.sessionId, pluginId, 'payload'),
       },
     );
 

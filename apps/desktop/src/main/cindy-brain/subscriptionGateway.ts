@@ -47,11 +47,14 @@ import { isGhostOwnerScopeUsable, type GhostOwnerScope } from './ghostOwnerScope
 import { getDbClient } from '../localDb/client/current.js';
 import * as localDbSchema from '../localDb/schema.js';
 import { findInstalledGhostByInstanceId, installedGhostStoragePart } from '../../shared/pluginIdentity.js';
-import { markRuntimePluginResultLogged, RUNTIME_PLUGIN_SCOPE_CHANGED, RUNTIME_PLUGIN_RESULT_CURRENT, type RuntimePluginControlResult, type RuntimePluginDispatchTarget, type PayloadPluginScope, type NewTaskPluginScope } from './runtimeControl.js';
+import { isPayloadOptimization, MODEL_PAYLOAD_WAIT_CAP_MS, modelPayloadRecheckMs, markRuntimePluginResultLogged, RUNTIME_PLUGIN_ALLOW_REASON, RUNTIME_PLUGIN_RESULT_CURRENT, type RuntimePluginControlResult, type RuntimePluginDispatchTarget, type PayloadPluginScope, type NewTaskPluginScope } from './runtimeControl.js';
 
 const BLOCK_REASON_MAX_CHARS = 200;
 
+const MODEL_PAYLOAD_COOLDOWN_MS = 30_000;
+const MAX_PAYLOAD_TIMEOUT_SESSIONS = 128;
 const scopeChangedVerdict = { action: 'allow' } as const;
+const recheckExpiredVerdict = { action: 'allow' } as const;
 
 type HookVerdict = {
   action: 'allow' | 'block' | 'rewrite' | 'render' | 'skip' | 'route' | 'transform' | 'context' | 'memories' | 'tool';
@@ -157,6 +160,7 @@ interface SubEntry {
   hookFails: number;
   pointFails: number;
   pointFused: boolean;
+  payloadTimeouts: Map<string, { fails: number; retryAt: number }>;
   hookFused: boolean;
   ownerScope: unknown;
 }
@@ -267,6 +271,7 @@ export class GhostSubscriptionGateway {
         hookFused: false,
         pointFails: 0,
         pointFused: false,
+        payloadTimeouts: new Map(),
         ownerScope: undefined,
       };
       this.entries.set(ghostId, e);
@@ -414,6 +419,7 @@ export class GhostSubscriptionGateway {
     e.buffer.length = 0;
     e.pendingDropped = 0;
     e.ownerScope = undefined;
+    e.payloadTimeouts.clear();
     for (const [hookId, pending] of this.pendingHooks) {
       if (pending.ghostId !== ghostId) continue;
       this.pendingHooks.delete(hookId);
@@ -570,7 +576,9 @@ export class GhostSubscriptionGateway {
     const ghost = findTarget();
     const failed = (ghostId: string, ghostName: string, why: string): RuntimePluginControlResult => {
       this.deps.onControlPointFailure?.('rejected');
-      this.deps.log?.warn('control point unanswered', { ghostId, point, onFailure: target.onFailure, why });
+      const payload = point === 'will-model-request' && 'phase' in data && data.phase === 'payload'
+        ? { sessionId: data.sessionId, payloadChars: target.payloadChars, timeoutMs } : undefined;
+      this.deps.log?.warn('control point unanswered', { ghostId, point, onFailure: target.onFailure, why, ...payload });
       if (target.onFailure === 'allow') return markRuntimePluginResultLogged({ action: 'allow' });
       return { action: target.onFailure, ghostId, ghostName, reason: '', failure: true };
     };
@@ -599,9 +607,18 @@ export class GhostSubscriptionGateway {
       || (data.route.agentKind === 'acp' ? !data.route.harnessId
         : !(['pi', 'cc', 'codex'] as readonly string[]).includes(data.route.agentKind)))) return { action: 'allow' };
     const newTaskScope = point === 'will-start-task' ? target.newTaskScope : undefined;
+    const optimizationSession = point === 'will-model-request' && 'phase' in data && data.phase === 'payload' && isPayloadOptimization(target)
+      ? data.sessionId : undefined;
+    const timeoutCap = optimizationSession ? MODEL_PAYLOAD_WAIT_CAP_MS : spec.timeoutMs;
+    const timeoutState = optimizationSession ? e.payloadTimeouts.get(optimizationSession) : undefined;
+    if (timeoutState?.retryAt) {
+      const now = this.deps.now();
+      if (now < timeoutState.retryAt) return failed(ghostId, ghost.manifest.name, 'fused');
+      timeoutState.retryAt = now + MODEL_PAYLOAD_COOLDOWN_MS;
+    }
     const verdict = e.pointFused ? null : await this.askControlPoint(ghost, e, point, data,
-      Math.min(spec.timeoutMs, timeoutMs ?? spec.timeoutMs), ownerScope, pause,
-      payloadScope && { ...payloadScope, installationCurrent: currentTarget }, newTaskScope);
+      Math.min(timeoutCap, timeoutMs ?? spec.timeoutMs), ownerScope, pause,
+      payloadScope && { ...payloadScope, installationCurrent: currentTarget }, newTaskScope, optimizationSession);
     if (!this.ownerScopeUsable(ownerScope)) return { action: 'allow' };
     if (newTaskScope && !newTaskScope.resolutionCurrent()) return failed(ghostId, ghost.manifest.name, 'changed');
     if (toolPoint && !currentTarget()) return { action: 'allow' };
@@ -651,7 +668,11 @@ export class GhostSubscriptionGateway {
     if (runtimePoint && verdict.action !== 'allow') return failed(ghostId, ghost.manifest.name, 'invalid-verdict');
     if (verdict.action !== 'allow') this.deps.onControlPointFailure?.('rejected');
     const allow = checked({ action: 'allow' });
-    if (verdict === scopeChangedVerdict) Object.defineProperty(allow, RUNTIME_PLUGIN_SCOPE_CHANGED, { value: true });
+    if (verdict === scopeChangedVerdict || verdict === recheckExpiredVerdict) {
+      Object.defineProperty(allow, RUNTIME_PLUGIN_ALLOW_REASON, {
+        value: verdict === scopeChangedVerdict ? 'selection-changed' : 'optimization-budget',
+      });
+    }
     return allow;
   }
 
@@ -678,6 +699,7 @@ export class GhostSubscriptionGateway {
     pause?: AbortSignal,
     payloadScope?: PayloadPluginScope & { installationCurrent: () => boolean },
     newTaskScope?: NewTaskPluginScope,
+    optimizationSession?: string,
   ): Promise<HookVerdict | null> {
     if (pause?.aborted || newTaskScope?.signal.aborted) return null;
     const ghostId = installedGhostStoragePart(ghost);
@@ -695,6 +717,9 @@ export class GhostSubscriptionGateway {
           resolveVerdict(verdict);
           return;
         }
+        clearTimeout(timer);
+        timer = setTimeout(() => resolveVerdict(recheckExpiredVerdict), modelPayloadRecheckMs(deadline - this.deps.now()));
+        timer.unref?.();
         void payloadScope.isConversationCurrent().then(current => {
           if (!current || !payloadScope.isGrantCurrent() || pause?.aborted) {
             resolveVerdict(scopeChangedVerdict);
@@ -709,10 +734,13 @@ export class GhostSubscriptionGateway {
     });
     const stopWatchingPause = pause && this.watchHookDeliveryPause(pause, hookId, resolveVerdict);
     const stopWatchingRequest = newTaskScope && this.watchHookDeliveryPause(newTaskScope.signal, hookId, resolveVerdict);
-    const timer = setTimeout(() => {
+    let timedOut = false;
+    let timer = setTimeout(() => {
       const awaitingVerdict = this.pendingHooks.delete(hookId);
-      if (awaitingVerdict) this.deps.onControlPointFailure?.('timeout');
-      if (awaitingVerdict || payloadScope) resolveVerdict(null);
+      if (!awaitingVerdict) return;
+      timedOut = true;
+      this.deps.onControlPointFailure?.('timeout');
+      resolveVerdict(null);
     }, timeoutMs);
     timer.unref?.();
     let deliverFailure: string | null = null;
@@ -769,6 +797,17 @@ export class GhostSubscriptionGateway {
     if (verdict === null) {
       if (!this.ownerScopeUsable(ownerScope) || pause?.aborted || newTaskScope?.signal.aborted
         || newTaskScope?.resolutionCurrent() === false) return null;
+      if (timedOut && optimizationSession) {
+        const fails = (e.payloadTimeouts.get(optimizationSession)?.fails ?? 0) + 1;
+        const retryAt = fails >= GHOST_HOOK_FUSE_THRESHOLD ? this.deps.now() + MODEL_PAYLOAD_COOLDOWN_MS : 0;
+        e.payloadTimeouts.delete(optimizationSession);
+        if (e.payloadTimeouts.size >= MAX_PAYLOAD_TIMEOUT_SESSIONS) e.payloadTimeouts.delete(e.payloadTimeouts.keys().next().value!);
+        e.payloadTimeouts.set(optimizationSession, { fails, retryAt });
+        const detail = { ghostId, point, sessionId: optimizationSession, timeoutMs, fails };
+        this.deps.log?.warn('ghost control point failed', { ...detail, why: 'timeout' });
+        if (retryAt) this.deps.log?.warn('ghost control points fused; failures follow user policy', { ...detail, retryAt });
+        return null;
+      }
       e.pointFails += 1;
       this.deps.log?.warn('ghost control point failed', { ghostId, point, why: deliverFailure ?? 'timeout', fails: e.pointFails });
       if (e.pointFails >= GHOST_HOOK_FUSE_THRESHOLD && !e.pointFused) {
@@ -778,6 +817,7 @@ export class GhostSubscriptionGateway {
       if (!deliverFailure && (point === 'will-tool-call' || point === 'did-tool-result')) return { action: 'allow' };
       return null;
     }
+    if (optimizationSession) e.payloadTimeouts.delete(optimizationSession);
     e.pointFails = 0;
     return verdict;
   }
