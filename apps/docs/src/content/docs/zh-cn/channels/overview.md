@@ -4,6 +4,8 @@ description: "在 IM 机器人设置中连接聊天渠道，验证第一条消�
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/components/settings/ImChatSettingsSection.tsx"
+  - "apps/desktop/src/main/im/feishu/generatedRepliesCore.ts"
   - "apps/desktop/src/renderer/components/settings/ImBotSection.tsx"
   - "apps/desktop/src/renderer/components/settings/HookConnectionsSection.tsx"
   - "apps/desktop/src/renderer/components/settings/FeishuBotSection.tsx"
@@ -17,8 +19,8 @@ sources:
   - "apps/desktop/src/main/hook-control/outbound.ts"
   - "apps/desktop/src/main/mcp-integrations/imOutboundAdapters.ts"
   - "packages/lizi-im/src/telegram/index.ts"
-verified: 2026-12-17
-verifiedRevision: 50b6f4c3becea4a4747593f637c2879fe0544ad2
+verified: 2026-12-27
+verifiedRevision: 50dadf491cf586bc806baf6057340ff370b5af15
 ---
 
 在桌面打开 **设置 → IM 机器人**，选择自己的聊天平台。可选方式随账号、版本和服务配置而变化。
@@ -32,6 +34,12 @@ verifiedRevision: 50b6f4c3becea4a4747593f637c2879fe0544ad2
 | Telegram / Discord | 创建机器人，把平台签发的 Bot Token 填入设置表单，按要求指定可以发起任务的用户。 |
 
 保存后在目标平台私聊机器人，发送「回复：已连接」。收到回复再测试群聊。在群里使用时，将机器人加入目标群并按设置中的唤起方式发送消息。
+
+## 让个人飞书机器人直接回复本轮文档
+
+在桌面 **设置 → IM 机器人 → 飞书** 打开已连接的个人机器人，展开目标群，勾选 **自动回传本轮生成的文档**。默认关闭，随时可在同一处取消勾选。此项不改变谁能向机器人提问。
+
+群成员发起请求后，Cindy 可将本轮用内置文档工具生成并核实的 Word、Excel、PowerPoint 或 PDF 文件直接回复到原消息。普通本地文件和脚本生成的文件仍按原权限处理。如果提示送达状态不明，先查看原消息下的回复，避免重复发送。
 
 ## 在飞书私聊中分开讨论多个问题
 
