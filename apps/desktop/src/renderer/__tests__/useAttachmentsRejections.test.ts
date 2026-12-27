@@ -342,6 +342,28 @@ describe('useAttachments inline rejections', () => {
     clearDraft(sessionId);
   });
 
+  it('skips image recovery when the draft is discarded during the fallback read', async () => {
+    const sessionId = 'discard-during-image-read';
+    const cache = vi.fn().mockResolvedValue({ url: 'cindy-media://blobs/late.png' });
+    const read = mockPathCacheFailure(cache);
+    const pending = deferred<Awaited<ReturnType<typeof read>>>();
+    read.mockReturnValueOnce(pending.promise);
+    const { result, unmount } = renderHook(() => useAttachments(sessionId));
+    let add!: Promise<void>;
+    await act(async () => { add = result.current.addFiles(fileListOf([{ name: 'paste.png', size: 3 }])); });
+    expect(read).toHaveBeenCalledOnce();
+    act(() => discardDraft(sessionId));
+    await act(async () => {
+      pending.resolve({ success: true, data: 'AP+A', size: 3, truncated: false });
+      await add;
+    });
+    expect(cache).not.toHaveBeenCalled();
+    expect(result.current.attachments).toHaveLength(0);
+    expect(getDraft(sessionId)?.attachments ?? []).toHaveLength(0);
+    expect(toastWarning).not.toHaveBeenCalled();
+    unmount();
+  });
+
   it('keeps the send fallback and warning if buffering also fails', async () => {
     const cache = vi.fn().mockRejectedValue(new Error('unavailable'));
     mockPathCacheFailure(cache);

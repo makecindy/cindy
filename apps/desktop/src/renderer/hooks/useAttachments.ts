@@ -820,7 +820,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
                 filePath: attachmentPath,
                 encoding: 'base64',
               });
-              if (isCancelled(item)) {
+              if (isCancelled(item) || !getAttachmentDestination(operationScope).active) {
                 cleanupStagedChatAttachmentFiles([{ path: stagedAttachmentPath ?? '' }]);
                 continue;
               }
@@ -832,10 +832,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
                 clearPending(item);
                 continue;
               }
-              if (
-                imageCacheKey && result.data && !result.truncated &&
-                isDataOwnerGenerationCurrent(operationScope.dataOwner)
-              ) {
+              if (imageCacheKey && result.data && !result.truncated) {
                 let stage: 'decode' | 'cache' = 'decode';
                 try {
                   const buffer = base64ToUint8Array(result.data);
@@ -923,7 +920,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
       });
       settleUserAddedAttachments(operationScope, ready, pluginSources, onBeforeCommit);
     },
-    [registerPendingFile, isAttachmentOperationScopeCurrent, pushScopedRejections, settleUserAddedAttachments, t],
+    [getAttachmentDestination, registerPendingFile, isAttachmentOperationScopeCurrent, pushScopedRejections, settleUserAddedAttachments, t],
   );
 
   const readClipboardImage = useCallback(
