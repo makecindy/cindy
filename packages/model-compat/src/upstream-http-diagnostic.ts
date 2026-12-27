@@ -9,8 +9,6 @@ export function responsesInputItemCount(body: unknown): number | undefined {
   return undefined;
 }
 
-// Follow the same error envelopes as maker-shared's isInputItemLimitRejection.
-// Only unwrap complete messages, never search arbitrary fields or quoted fragments.
 function upstreamErrorMessage(value: unknown, depth = 0): string | undefined {
   if (depth > 6 || value == null) return undefined;
   if (typeof value === 'string') {
