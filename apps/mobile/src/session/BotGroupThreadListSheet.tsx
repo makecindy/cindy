@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, AppState, Linking, Pressable, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Linking, Pressable, StyleSheet, View } from 'react-native';
 import { BellRing, CircleDot, GitPullRequest, Lock, MessagesSquare, Search, X } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import {
@@ -15,6 +15,7 @@ import {
   type BotGroupThreadSummary,
 } from '@cindy/maker-shared/botGroupChat';
 import { chatRateLimitDeadline, type ChatThreadListOptions, type ChatThreadListPage } from '@/chat/chatServerClient';
+import { getEffectiveAppState, subscribeAppForegroundState } from '@/platform/appForegroundState';
 import {
   botGroupCodeRefLabel,
   botGroupThreadActivityAt,
@@ -214,7 +215,7 @@ export function BotGroupThreadListSheet({
   const rateLimitUntilRef = useRef(0);
   const rateLimitRetriesRef = useRef(0);
   const rateLimitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [appActive, setAppActive] = useState(() => AppState.currentState === 'active');
+  const [appActive, setAppActive] = useState(() => getEffectiveAppState() === 'active');
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
   const activeVisible = visible && appActive;
@@ -226,8 +227,8 @@ export function BotGroupThreadListSheet({
   const runHeadFetchRef = useRef<(mode: 'query' | 'live') => void>(() => undefined);
 
   useEffect(() => {
-    setAppActive(AppState.currentState === 'active');
-    const sub = AppState.addEventListener('change', nextState => {
+    setAppActive(getEffectiveAppState() === 'active');
+    const sub = subscribeAppForegroundState(nextState => {
       setAppActive(nextState === 'active');
     });
     return () => sub.remove();

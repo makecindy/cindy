@@ -16,6 +16,7 @@ import { useWallpaper, WallpaperContext, wallpaperRaisedFill, wallpaperReadingFi
 import { ProcessDisclosureViewport } from '@/session/useProcessDisclosureViewport';
 import { consumeRenderErrorBoundary } from '@/debug/renderErrorBoundary';
 import { hasActiveNativeModal, presentNativeActionMenu } from '@/session/nativeModalPresentation';
+import { reconcileForegroundStateFromNative, resetAppForegroundStateForTests } from '@/platform/appForegroundState';
 import { ApiError } from '@/api/client';
 
 const testThemeContext = createContext('light');
@@ -123,7 +124,8 @@ vi.mock('@/session/SelectionMenuText', () => ({
       'data-style': JSON.stringify(Object.assign({}, ...[style].flat(Infinity).filter(Boolean))) }, children);
   },
 }));
-vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => null }));
+vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: (name: string) => name === 'CindyBackgroundWork'
+  ? { getForegroundState: async () => ({ appState: 'active', windowSceneState: 'foregroundActive' }) } : null }));
 vi.mock('expo-file-system', () => ({ Directory: class {}, File: class {}, Paths: { cache: 'file:///test-cache' } }));
 vi.mock('expo-web-browser', () => ({ openBrowserAsync: vi.fn(async () => ({})) }));
 vi.mock('@/components/ChatReplyIcon', () => ({ ChatReplyIcon: () => null }));
@@ -705,6 +707,7 @@ afterEach(async () => {
     root.unmount();
     for (const dismiss of h.informationalAlertDismissals.splice(0)) dismiss();
   });
+  resetAppForegroundStateForTests();
   vi.useRealTimers();
 });
 
@@ -3241,11 +3244,16 @@ describe('group settings', () => {
     expect(byId('botGroup.settings')).not.toBeNull();
   }
 
-  it.each(['ios', 'android'])('acknowledges visible personal mentions while preserving the draft and keeps offscreen or covered mentions unread (%s)', async platform => {
+  it.each([['ios', 'active'], ['android', 'active'], ['ios', 'iOS confirms foreground']])(
+    'acknowledges visible personal mentions while preserving the draft and keeps offscreen or covered mentions unread (%s, %s)', async (platform, state) => {
     vi.useFakeTimers();
     h.platform.OS = platform;
+    if (state !== 'active') {
+      h.appState = 'background';
+      expect(await reconcileForegroundStateFromNative('device-link-init', { force: true })).toBe(true);
+    }
     h.chat.server = true; h.chat.verified = true;
-    const room = 'personal-mention-draft-' + platform;
+    const room = 'personal-mention-draft-' + platform + (state === 'active' ? '' : '-reconciled');
     const first = message('qa-first-' + platform, 1, { authorName: 'Nana', authorBotId: 'nana', authorKind: 'user', isSelf: false, content: '@我 第一条' });
     const second = message('qa-second-' + platform, 2, { ...first, id: 'qa-second-' + platform, sequence: 2, createdAt: 2000, content: '@我 第二条' });
     let unread = [second, first].map(item => ({ messageId: item.id, sequence: String(item.sequence), authorName: 'Nana', text: item.content }));
@@ -4455,6 +4463,26 @@ describe('direct server group presentation', () => {
   });
 });
 
+
+it('acknowledges the measured group tail when iOS confirms foreground', async () => {
+  h.appState = 'background';
+  h.chat.server = true;
+  h.chat.markRead = vi.fn(async () => {});
+  await render(group({ messages: [message('incoming', 12, { authorKind: 'user', isSelf: false })], plans: [], openPlan: null }));
+  await act(async () => {
+    h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
+    h.scroll.onContentSizeChange(400, 400);
+  });
+  expect(h.chat.markRead).not.toHaveBeenCalled();
+  await act(async () => {
+    expect(await reconcileForegroundStateFromNative('device-link-init', { force: true })).toBe(true);
+  });
+  expect(h.chat.markRead).toHaveBeenLastCalledWith(['incoming']);
+  await act(async () => { h.appStateListeners.forEach(listener => listener('background')); });
+  h.chat.markRead.mockClear();
+  await act(async () => { h.scroll.onContentSizeChange(400, 400); });
+  expect(h.chat.markRead).not.toHaveBeenCalled();
+});
 
 it.each([true, false])('acknowledges other humans at the measured visible tail (direct: %s)', async server => {
   h.chat.server = server;

@@ -98,21 +98,21 @@ beforeEach(() => {
   h.link.onRemoteResourceChanged.mockImplementation((listener) => { h.listeners.add(listener); return () => h.listeners.delete(listener); });
   h.link.invoke.mockImplementation(async (_deviceId: string, channel: string) => channel === 'maker:remote-resources:get' ? resource('官网') : { effects: [] });
 });
-afterEach(() => { act(() => root?.unmount()); root = undefined; vi.useRealTimers(); });
+afterEach(() => {
+  act(() => root?.unmount()); root = undefined;
+  resetAppForegroundStateForTests();
+  vi.useRealTimers();
+});
 
 it('loads the computer group when iOS confirms foreground after a background launch', async () => {
   h.appState.currentState = 'background';
-  try {
-    await render();
-    expect(reads()).toHaveLength(0);
-    await act(async () => {
-      expect(await reconcileForegroundStateFromNative('device-link-init', { force: true })).toBe(true);
-    });
-    expect(reads()).toHaveLength(1);
-    expect(result.state).toMatchObject({ kind: 'ready', group: { id: 'g1' } });
-  } finally {
-    resetAppForegroundStateForTests();
-  }
+  await render();
+  expect(reads()).toHaveLength(0);
+  await act(async () => {
+    expect(await reconcileForegroundStateFromNative('device-link-init', { force: true })).toBe(true);
+  });
+  expect(reads()).toHaveLength(1);
+  expect(result.state).toMatchObject({ kind: 'ready', group: { id: 'g1' } });
 });
 
 it('reads the group with the chat primitive and follows its change pushes', async () => {
@@ -304,7 +304,8 @@ it('forwards only the measured message to a read-capable host without a re-read 
   expect(reads()).toHaveLength(1);
 });
 
-it.each(['receipt', 'local'])('replays a %s read after leaving the group without reopening it', async kind => {
+it.each([['receipt', 'active'], ['local', 'active'], ['receipt', 'iOS confirms foreground']])(
+  'replays a %s read after leaving the group without reopening it (%s)', async (kind, state) => {
   const snapshot = resource('Room');
   Object.assign(snapshot.blocks[0]!.data, {
     supportsReadReceipts: kind === 'receipt', supportsLocalReadSync: kind === 'local',
@@ -325,6 +326,10 @@ it.each(['receipt', 'local'])('replays a %s read after leaving the group without
   await renderRecovery();
   expect(readWrites()).toHaveLength(1);
   failed = false;
+  if (state !== 'active') {
+    h.appState.currentState = 'background';
+    expect(await reconcileForegroundStateFromNative('device-link-init', { force: true })).toBe(true);
+  }
   h.link.getPresenceAvailability.mockReturnValue(true); h.link.connectionEpoch++;
   await renderRecovery();
   expect(readWrites()).toHaveLength(2);
