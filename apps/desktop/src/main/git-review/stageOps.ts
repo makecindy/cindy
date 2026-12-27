@@ -3,7 +3,7 @@ import { constants, promises as fs, lstatSync, statSync } from 'node:fs';
 import path from 'node:path';
 
 import { checkGitReviewDispatch, GitRunError, runGit } from './gitRunner.js';
-import { readFileDiff } from './diffReader.js';
+import { LARGE_TEXT_THRESHOLD_BYTES, readFileDiff } from './diffReader.js';
 import { formatPatchForSelection, PatchFormatError } from './patchFormatter.js';
 import { readStatus } from './statusReader.js';
 import type {
@@ -499,7 +499,13 @@ async function resolvePatchDiffAndSelection(
     ? currentDiff.index.oldOid
     : `:0:${currentDiff.path}`;
   try {
-    const { stdout } = await runGit(['cat-file', 'blob', '--end-of-options', oldObject], { cwd: scope.repoRoot });
+    const readOptions = { cwd: scope.repoRoot, maxStdoutBytes: LARGE_TEXT_THRESHOLD_BYTES };
+    const { stdout: size } = await runGit(['cat-file', '-s', '--end-of-options', oldObject], readOptions);
+    if (!/^\d+$/.test(size.trim())) rejectHiddenWhitespaceMapping();
+    if (Number(size) > LARGE_TEXT_THRESHOLD_BYTES) {
+      throw new GitReviewStageError('partial stage is not supported for large-text files');
+    }
+    const { stdout } = await runGit(['cat-file', 'blob', '--end-of-options', oldObject], readOptions);
     return hydrateWhitespaceHiddenStageDiff(currentDiff, selection, stdout);
   } catch (err) {
     if (err instanceof GitRunError) rejectHiddenWhitespaceMapping(err.stderr || err.message);

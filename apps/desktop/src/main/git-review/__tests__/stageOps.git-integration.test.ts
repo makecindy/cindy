@@ -694,6 +694,31 @@ describe('git-review stageOps', () => {
         : '  const 名称 = 1;\n    const 保持 = 2;\n');
     });
 
+    it('rejects an oversized index blob before reading its contents even when the worktree shrinks', async () => {
+      const fullPath = path.join(repoPath, 'file.txt');
+      const original = 'one\ntwo\nthree\nfour\nfive\nsix\n';
+      const worktree = original.replace('one', 'ONE');
+      await fs.writeFile(fullPath, original.trimEnd().padEnd(Math.floor(4.4 * 1024 * 1024), ' ') + '\n');
+      await runGit(['add', 'file.txt'], { cwd: repoPath });
+      const indexOid = async () => (await runGit(['rev-parse', ':file.txt'], { cwd: repoPath })).stdout;
+      const before = await indexOid();
+      await fs.writeFile(fullPath, worktree);
+      const current = await status();
+      const options = { ignoreWhitespace: true };
+      const diff = await readFileDiff(scope(), 'unstaged', current.files[0]!, options);
+      expect(diff.hunks).toHaveLength(1);
+      const run = vi.fn(runLocalGit);
+      await expect(withGitExecutionBackend({ run, runBuffer: runLocalGitBuffer }, () =>
+        applyHunkSelection(scope(), current, 'stage', diff, selectHunk(diff), options),
+      )).rejects.toMatchObject({
+        name: 'GitReviewStageError',
+        message: 'partial stage is not supported for large-text files',
+      });
+      expect(run.mock.calls.some(([args]) => args[0] === 'cat-file' && args[1] === 'blob')).toBe(false);
+      expect(await indexOid()).toBe(before);
+      expect(await fs.readFile(fullPath, 'utf8')).toBe(worktree);
+    });
+
     it('fails closed without modifying the index when the old index blob cannot match the hidden-whitespace hunk', async () => {
       const oldText = '  first = 1;\n  second = 2;\n';
       const newText = '    first = 10;\n    second = 2;\n';
