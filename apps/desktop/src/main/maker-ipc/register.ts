@@ -18822,7 +18822,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       settleCompanionOwner();
       const keepLocalProject = context?.keepLocalProject === true;
       if (!context?.skipCloudRetire) {
-        void activeCompanionCloud()?.retire(botId, { keepLocalProject }).catch((error: unknown) => {
+        void activeCompanionCloud()?.retire(botId, {
+          keepLocalProject,
+          ...(context?.expectedActorId ? { expectedActorId: context.expectedActorId } : {}),
+        }).catch((error: unknown) => {
           log.warn('companion cloud retire failed', { error: error instanceof Error ? error.message.slice(0, 80) : 'UNKNOWN' });
         });
       }
