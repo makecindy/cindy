@@ -14,7 +14,7 @@ import { LIST_PREVIEW_EXTRACT_SQL, LATEST_VISIBLE_PREVIEW_FILTER_SQL } from './s
 import { finalizePlainPreview, sessionToCamel, type SessionRowWithCount } from './mapper';
 import { sessionListRevision } from './ipc/sessionListSingleFlight.js';
 import { withSyncReadBatch } from '../readBatchScope.js';
-import { markMainLoopOperation } from '../diagnostics/eventLoopLagMonitorCore.js';
+import { scanPreviewRows } from './previewScan.js';
 import { projectSessionContextWindow, type ContextWindowSession } from '../../shared/sessionContextWindow';
 
 const OUTER_SESSION_ID_SQL = sql`${sql.identifier('sessions')}.${sql.identifier('id')}`;
@@ -151,18 +151,9 @@ export async function readSessionListWithPreviews(
   const rows = await read();
   assertCurrent();
   if (!rows.length) return rows;
-  markMainLoopOperation('sessions:list:preview');
-  let sliceStart = performance.now();
-  for (let i = 0; i < rows.length; i++) {
-    if (i > 0 && (i % 64 === 0 || performance.now() - sliceStart >= 16)) {
-      await new Promise<void>(resolve => setImmediate(resolve));
-      assertCurrent();
-      markMainLoopOperation('sessions:list:preview');
-      sliceStart = performance.now();
-    }
-    const row = rows[i]!;
+  await scanPreviewRows(rows, 'sessions:list:preview', assertCurrent, row => {
     row.preparedPreview = formatListPreview(row);
-  }
+  });
   if (revision === sessionListRevision()) return rows;
 
   const current = await read();

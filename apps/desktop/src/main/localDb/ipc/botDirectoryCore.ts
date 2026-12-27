@@ -14,6 +14,7 @@ import { botProfileDir } from '../../maker-ipc/botProfileFolder.js';
 import { collectTaskResponsibilityScopes, readBotResponsibilityScope } from '../../maker-ipc/botTaskResponsibility.js';
 import type { DbClient } from '../client/DbClient.js';
 import { extractMessagePreview } from '../mapper.js';
+import { scanPreviewRows } from '../previewScan.js';
 import { botProfiles, botProfileVersions, botRuntimeSnapshots, botSessionLinks, messages, sessions } from '../schema.js';
 import { parseJson, readBotGender } from './botProfileWriterCore.js';
 
@@ -118,17 +119,14 @@ export async function readBotDirectoryChatPreview(
       .orderBy(desc(messages.createdAt))
       .limit(limit).offset(offset);
     assertCurrent?.();
-    for (const row of rows) {
-      if (typeof row.parentUuid === 'string' && isSubagentParentToolUseId(row.parentUuid)) continue;
+    const latest = await scanPreviewRows(rows, 'bots:directory:preview', assertCurrent, row => {
+      if (typeof row.parentUuid === 'string' && isSubagentParentToolUseId(row.parentUuid)) return;
       const preview = extractMessagePreview(row.content, row.role);
-      if (preview) {
-        return {
-          preview,
-          createdAt: row.createdAt ?? null,
-          role: row.role === 'user' ? 'user' : 'assistant',
-        };
-      }
-    }
+      if (!preview) return;
+      const role: BotChatRole = row.role === 'user' ? 'user' : 'assistant';
+      return { preview, createdAt: row.createdAt ?? null, role };
+    });
+    if (latest) return latest;
     if (rows.length < limit) break;
     offset += rows.length;
     limit = offset < CANONICAL_PREVIEW_SCAN ? CANONICAL_PREVIEW_SCAN - offset : CANONICAL_PREVIEW_SCAN;
@@ -144,6 +142,7 @@ async function countCanonicalUnread(
   clearedAt: number | null,
   lastReadAt: number | null,
   running: boolean,
+  assertCurrent: () => void,
 ): Promise<number> {
   if (!canonicalSessionId || lastReadAt === null) return 0;
   const boundary = clearedAt !== null ? Math.max(clearedAt, lastReadAt) : lastReadAt;
@@ -168,8 +167,11 @@ async function countCanonicalUnread(
       )
       .orderBy(desc(messages.createdAt), desc(messages.id))
       .limit(CANONICAL_UNREAD_SCAN).offset(offset);
-    count += rows.filter(row => !(typeof row.parentUuid === 'string' && isSubagentParentToolUseId(row.parentUuid))
-      && Boolean(extractMessagePreview(row.content, 'assistant'))).length;
+    assertCurrent();
+    await scanPreviewRows(rows, 'bots:directory:unread', assertCurrent, row => {
+      if (typeof row.parentUuid === 'string' && isSubagentParentToolUseId(row.parentUuid)) return;
+      if (extractMessagePreview(row.content, 'assistant')) count++;
+    });
     if (count >= CANONICAL_UNREAD_SCAN || rows.length < CANONICAL_UNREAD_SCAN) return Math.min(count, CANONICAL_UNREAD_SCAN);
     offset += rows.length;
   }
@@ -232,13 +234,15 @@ export async function readBotProfileProjection(
   const canonicalClearedAt = byId.get(canonicalSessionId ?? '')?.clearedAt ?? null;
   owner.assertCurrent();
   const running = canonicalSessionId !== null && ports.isTurnRunning(canonicalSessionId);
-  const latestMessage = await readBotDirectoryChatPreview(db, canonicalSessionId, canonicalClearedAt, running);
+  const assertCurrent = () => owner.assertCurrent();
+  const latestMessage = await readBotDirectoryChatPreview(db, canonicalSessionId, canonicalClearedAt, running, false, assertCurrent);
   const unreadCount = await countCanonicalUnread(
     db,
     canonicalSessionId,
     canonicalClearedAt,
     lastReadAt,
     running,
+    assertCurrent,
   );
   const config = normalizeBotToolCapabilities(parseJson(version?.capabilitiesJson ?? '{}'));
   const modelChain = await ports.readModelChain(config);
