@@ -86,7 +86,6 @@ function readMainThreadCpuUs(platform: NodeJS.Platform): number | undefined {
     const { user, system } = process.threadCpuUsage();
     return user + system;
   } catch {
-    // A missing sample must not turn into a zero-CPU interval or stop the monitor.
     return undefined;
   }
 }
@@ -184,7 +183,6 @@ export function createEventLoopLagMonitor(options: EventLoopLagMonitorOptions): 
       if (lagMs > maxObservedLagMs) maxObservedLagMs = lagMs;
       if (!peak || lagMs > peak.lagMs) {
         const recentTags = readTags(Math.max(15_000, lagMs + sampleIntervalMs));
-        // Compare CPU to the same timer interval, even if the warning is emitted much later.
         const mainThreadCpuMs = lastCpuUs !== undefined && previousCpuUs !== undefined
           ? Math.round((lastCpuUs - previousCpuUs) / 1000) : undefined;
         peak = {
