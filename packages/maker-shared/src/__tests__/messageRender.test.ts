@@ -1667,6 +1667,43 @@ describe('message render todo grouping', () => {
     });
   });
 
+  it('checks partial Task cards at their own turn and keeps the raw index for the pinned plan', () => {
+    const partial = [
+      tool('first', 'TaskCreate', { subject: 'Investigate' }),
+      result('first', 'Task #1 created successfully: Investigate'),
+      tool('second', 'TaskCreate', { subject: 'Verify' }),
+    ];
+    const options = { taskHistoryMayBeIncomplete: true, keyPrefix: 'inline' };
+    expect(findMessageTodoInsertions(partial, options).size).toBe(0);
+    expect(getLatestMessageTodoState(partial, options)).toMatchObject({
+      isResolved: false, insertion: null, latestInsertionIndex: 2,
+    });
+    const rows = [
+      ...partial,
+      { role: 'user', clientId: 'new-turn', content: 'Next task' },
+      tool('next', 'TaskCreate', { subject: 'Review' }),
+      tool('last', 'TaskCreate', { subject: 'Deliver' }),
+      result('last', 'Task #4 created successfully: Deliver'),
+      result('second', 'Task #2 created successfully: Verify'),
+      result('next', 'Task #3 created successfully: Review'),
+    ];
+    expect([...findMessageTodoInsertions(rows, options).keys()]).toEqual([5]);
+    expect(findMessageTodoInsertions(rows, options).get(5)?.key).toBe('inline-next');
+    expect([...findMessageTodoInsertions(rows).keys()]).toEqual([2, 5]);
+  });
+
+  it('does not duplicate a card when a delayed tool result also carries a plan event', () => {
+    const messages = [
+      { role: 'user', clientId: 'start', content: 'Start' },
+      tool('first', 'TaskCreate', { subject: 'Investigate' }),
+      tool('second', 'TaskCreate', { subject: 'Verify' }),
+      { role: 'user', clientId: 'next', content: 'Continue' },
+      { ...result('first', 'Task #1 created successfully: Investigate'), toolName: 'TaskCreate' },
+    ];
+    const cards = findMessageTodoInsertions(messages, { taskHistoryMayBeIncomplete: true });
+    expect([...cards.keys()]).toEqual([4]);
+  });
+
   it('treats a visible real user row as the boundary of the first Task session in a paged window', () => {
     const newUserTurn: MessageRenderSourceMessageLike = {
       role: 'user',

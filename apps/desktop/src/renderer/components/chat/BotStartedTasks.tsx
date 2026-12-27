@@ -57,8 +57,8 @@ export interface BotStartedTask {
 
 function isSendToSession(message: ChatMessage): boolean {
   const name = message.toolName ?? '';
-  if (/send_to_session$/.test(name)) return true;
-  if (!/call_tool$/.test(name)) return false;
+  if (name.endsWith('send_to_session')) return true;
+  if (!name.endsWith('call_tool')) return false;
   let input = message.toolInput as { name?: unknown } | string | null | undefined;
   if (typeof input === 'string') { try { input = JSON.parse(input) as { name?: unknown }; } catch { return false; } }
   return typeof input === 'object' && input?.name === 'send_to_session';
@@ -108,6 +108,7 @@ export function collectReplyAccessPrompts(turn: readonly ChatMessage[]): ReplyAc
   for (const message of turn) {
     if (message.role === 'tool_use' && message.toolUseId && isSendToSession(message)) sends.add(message.toolUseId);
   }
+  if (!sends.size) return [];
   const found = new Map<string | null, ReplyAccessPrompt>();
   for (const message of turn) {
     if (message.role !== 'tool_result' || !message.toolUseId || !sends.has(message.toolUseId)) continue;
@@ -133,6 +134,7 @@ export function collectBotStartedTasks(turn: readonly ChatMessage[]): BotStarted
     if (tool) orcaCalls.set(message.toolUseId, tool);
     else if (isSendToSession(message)) sends.add(message.toolUseId);
   }
+  if (!sends.size && !orcaCalls.size) return [];
   const tasks = new Map<string, BotStartedTask>();
   const workers = new Map<string, BotStartedTask>();
   const orcaResults = new Map<string, unknown>();

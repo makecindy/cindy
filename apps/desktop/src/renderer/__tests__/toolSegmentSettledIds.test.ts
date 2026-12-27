@@ -80,6 +80,29 @@ describe('tool_segment settledIds', () => {
     expect([...segment.resultMap]).toEqual([['step1', 'latest'], ['step2', 'latest']]);
   });
 
+  it('keeps updated search results separate from the next command reusing the id', () => {
+    const rows = [
+      mkUser('start'),
+      repeatedTool('search', 'web_search'),
+      { ...mkResult('summary', 'call_dup', 'partial'), toolResultIsError: true },
+      repeatedTool('refresh', 'web_search'),
+      mkTool('other', 'Read'),
+      mkResult('read', 'tu-other', 'text'),
+      { ...mkResult('search-final', 'call_dup', 'complete'), toolResultIsError: false },
+      repeatedTool('command', 'Bash'),
+    ];
+    const pending = findToolSegment(rows);
+    expect(pending.resultMap.get('search')).toBe('complete');
+    expect(pending.resultMap.get('refresh')).toBe('complete');
+    expect(pending.resultMap.get('other')).toBe('text');
+    expect(pending.settledIds.has('command')).toBe(false);
+    const final = findToolSegment([...rows, { ...mkResult('error', 'call_dup', 'failed'), toolResultIsError: true }]);
+    expect(final.resultMap.get('command')).toBe('failed');
+    expect(final.resultIsErrorMap?.get('search')).toBe(false);
+    expect(final.resultIsErrorMap?.get('refresh')).toBe(false);
+    expect(final.resultIsErrorMap?.get('command')).toBe(true);
+  });
+
   it('preserves orphan result lookup in a partial history window', () => {
     const segment = findToolSegment([mkResult('orphan', 'call_dup', 'existing'), repeatedTool('visible')]);
     expect(segment.resultMap.get('visible')).toBe('existing');

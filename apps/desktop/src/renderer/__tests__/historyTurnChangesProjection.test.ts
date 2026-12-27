@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { HistoryViewController } from '@cindy/maker-shared/message-window';
-import { buildMessageStreamRenderProjection } from '../components/chat/MessageStream';
+import { buildMessageStreamRenderProjection, buildRenderItems } from '../components/chat/MessageStream';
 import type { ChatMessage, HistoryChatMessage } from '../lib/makerChatStore';
 import type { TurnChangeSetSummary } from '../../shared/turnChangeSet';
 
@@ -35,6 +35,30 @@ async function render(rows: ChatMessage[], streaming = false) {
   }
 }
 describe('history-view changed files cards', () => {
+  it('groups changes once without reordering cards for the same turn', () => {
+    let reads = 0;
+    const turns: ChatMessage[] = Array.from({ length: 100 }, (_, i) => ({
+      role: 'user', clientId: `user-${i}`, content: 'Edit the file',
+    }));
+    const changes = turns.map((turn, i) => ({
+      ...changeSet,
+      id: `set-${i}`,
+      get anchorClientId() { reads++; return turn.clientId; },
+    }));
+    const items = buildRenderItems(turns, undefined, undefined, {
+      turnChangeSets: [
+        { ...changeSet, id: 'first', anchorClientId: 'user-2' },
+        ...changes.reverse(),
+        { ...changeSet, id: 'other', anchorClientId: 'outside' },
+      ],
+    }).items;
+    const keys = items.filter(row => row.type === 'turn_changes').map(row => row.changeSet.id);
+    const expected = turns.map((_, i) => `set-${i}`);
+    expected.splice(2, 0, 'first');
+    expect(keys).toEqual(expected);
+    expect(reads).toBeLessThanOrEqual(turns.length * 2);
+  });
+
   it('keeps the completed five-file card before the next streaming turn', async () => {
     const rows: ChatMessage[] = [
       { clientId: 'user-1', role: 'user', content: 'Edit five files' },

@@ -1358,6 +1358,29 @@ describe('buildRenderItems — key stability', () => {
     },
   );
 
+  it('does not rescan the first task for every later plan in a partial history window', () => {
+    const readsForTurns = (turns: number) => {
+      const messages: ChatMessage[] = [];
+      let reads = 0;
+      for (let turn = 0; turn < turns; turn++) {
+        const call = mkTool(`plan-${turn}`, 'TaskList');
+        if (turn === 0) Object.defineProperty(call, 'toolName', {
+          enumerable: true,
+          get() { reads++; return 'TaskList'; },
+        });
+        messages.push(mkUser(`user-${turn}`), call, mkResult(`result-${turn}`, `tu-plan-${turn}`,
+          JSON.stringify({ tasks: [
+            { id: `${turn}-1`, subject: 'Inspect', status: 'in_progress' },
+            { id: `${turn}-2`, subject: 'Verify', status: 'pending' },
+          ] })));
+      }
+      const { items } = buildRenderItems(messages, undefined, undefined, { historyWindowIncomplete: true });
+      expect(items.filter(item => item.type === 'agent_plan')).toHaveLength(turns);
+      return reads;
+    };
+    expect(readsForTurns(80)).toBeLessThanOrEqual(readsForTurns(8) * 2);
+  });
+
   it('keeps independent Task plans with delayed results across user turns', () => {
     const messages: ChatMessage[] = [];
     const lateResults: ChatMessage[] = [];
