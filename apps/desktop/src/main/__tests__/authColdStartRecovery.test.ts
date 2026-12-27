@@ -207,6 +207,7 @@ return {
     delegatedAuthState: delegatedHostAuth.state,
   }),
   invalidateSession,
+  hasAcceptedRefreshToken: token => lastAcceptedRefreshToken === token,
   activateRuntime: (token = null) => {
     lastAcceptedRefreshToken = token;
     accessToken = 'test-expired';
@@ -375,6 +376,9 @@ function setup(random = 0) {
     invalidateCanaryFlagCache: vi.fn(),
     invalidateAccountDeletionReceiptPresenceCache: vi.fn(),
     clearPerAccountIntegrationsInBackground: vi.fn(),
+    clearPerAccountIntegrations: vi.fn(async () => {}),
+    reloadPerAccountIntegrationsFromDisk: vi.fn(async () => {}),
+    scheduleReplacementIntegrationReloadRetries: vi.fn(),
     commitActiveAppSession: vi.fn(),
     isOwnerChangeShellPending: vi.fn(() => false),
     isLoginFlowCommitSealed: () => false,
@@ -2878,6 +2882,56 @@ describe('delegated profile avatar picker', () => {
 describe('runtime refresh account isolation', () => {
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
+
+  it.each(['failed switch', 'same account', 'successful switch'])(
+    'applies ACCOUNT_UNAVAILABLE to the committed runtime identity after rotation: %s',
+    async mode => {
+      const h = setup();
+      h.activateRuntime('test-refresh');
+      h.useProductionCandidates();
+      h.deps.expireRuntimeAuth.mockImplementation(h.productionExpireRuntimeAuth);
+      const otherKey = accountVaultKey('global', 'other');
+      h.vault.resources[otherKey] = { realm: 'global', refreshToken: 'fixture-B' };
+      const same = mode === 'same account';
+      const failed = mode === 'failed switch';
+      if (!same) {
+        h.saved.session = { version: 1, realm: 'global', refreshToken: 'fixture-B' };
+        h.vault.activeAccountKey = otherKey;
+      }
+      if (failed) h.deps.accountSwitchTeardown.mockRejectedValueOnce(new Error('teardown failed'));
+      const membership = same ? h.ok.data.membership : { id: 'other', kind: 'personal', passportId: 'passport-other' };
+      h.request.mockResolvedValueOnce({ ...h.ok, data: { ...h.ok.data, membership } })
+        .mockResolvedValueOnce({ ok: false, status: 403, data: { error: { code: 'ACCOUNT_UNAVAILABLE' } } });
+
+      await expect(h.runtimeRefresh()).resolves.toBe(!failed);
+      expect(h.state().user?.id).toBe(failed || same ? 'original' : 'other');
+      expect(h.saved.session.refreshToken).toBe(h.ok.data.refreshToken);
+      expect(h.vault.resources[same ? ORIGINAL_KEY : otherKey].refreshToken).toBe(h.ok.data.refreshToken);
+      if (failed) {
+        expect(h.deps.commitCloudAppSession).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(h.backoff.runtimeRemaining(0));
+      } else {
+        expect(h.hasAcceptedRefreshToken(h.ok.data.refreshToken)).toBe(true);
+        await expect(h.runtimeRefresh()).resolves.toBe(false);
+      }
+
+      expect(h.request).toHaveBeenCalledTimes(2);
+      expect(h.request.mock.calls[1]?.[0]).toBe(h.ok.data.refreshToken);
+      if (failed) {
+        expect(h.vault.resources[ORIGINAL_KEY]?.refreshToken).toBe('test-refresh');
+        expect(h.vault.resources[otherKey]?.refreshToken).toBe(h.ok.data.refreshToken);
+        expect(h.saved.session.refreshToken).toBe(h.ok.data.refreshToken);
+        expect(h.state()).toMatchObject({ isAuthenticated: true, user: { id: 'original' } });
+        expect(h.deps.expireRuntimeAuth).not.toHaveBeenCalled();
+        expect(h.backoff.runtimeRemaining(0)).toBeGreaterThan(0);
+      } else {
+        expect(h.vault.resources[same ? ORIGINAL_KEY : otherKey]).toBeUndefined();
+        expect(h.vault.resources[same ? otherKey : ORIGINAL_KEY]?.refreshToken).toBe(same ? 'fixture-B' : 'test-refresh');
+        expect(h.state()).toMatchObject({ isAuthenticated: false, user: null, recoveringSession: false });
+        expect(h.deps.notifySessionExpired).toHaveBeenCalledExactlyOnceWith('account-unavailable');
+      }
+    },
+  );
 
   it.each(['same', 'disk-other', 'late', 'transient'])('handles ACCOUNT_UNAVAILABLE for %s', async mode => {
     const h = setup();

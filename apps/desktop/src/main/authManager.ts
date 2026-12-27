@@ -6896,7 +6896,6 @@ export async function refresh(options?: { serverRejectedToken?: boolean }): Prom
         scheduleRefreshRetryAfterTransientFailure(refreshEpoch);
         return false;
       }
-      lastAcceptedRefreshToken = data.refreshToken;
       if (!canRestoreAuthSessionForMembership(AUTH_REGION, refreshRealm, data.membership.kind)) {
         log.warn(
           `runtime refresh rejected cross-realm personal session realm=${refreshRealm} buildRegion=${AUTH_REGION}`,
@@ -6955,6 +6954,7 @@ export async function refresh(options?: { serverRejectedToken?: boolean }): Prom
             }
             accessToken = data.accessToken;
             currentUser = nextUser;
+            lastAcceptedRefreshToken = data.refreshToken;
             commitCloudAppSession(currentUser.id, authRealmChanged);
           },
         });
@@ -7015,6 +7015,7 @@ export async function refresh(options?: { serverRejectedToken?: boolean }): Prom
           }
           accessToken = data.accessToken;
           currentUser = nextUser;
+          lastAcceptedRefreshToken = data.refreshToken;
           commitCloudAppSession(currentUser.id, authRealmChanged);
         },
       });
