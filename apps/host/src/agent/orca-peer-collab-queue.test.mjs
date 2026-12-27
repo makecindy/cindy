@@ -83,6 +83,14 @@ async function flushAsync(ticks = 14) {
   }
 }
 
+async function settleUntil(check, what, timeoutMs = 10_000) {
+  const deadline = performance.now() + timeoutMs;
+  while (!check()) {
+    if (performance.now() > deadline) throw new Error(`condition not reached: ${what}`);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
 async function withPeerCollabFlag(enabled, fn) {
   const prev = process.env.CINDY_ORCA_PEER_COLLAB;
   if (enabled) process.env.CINDY_ORCA_PEER_COLLAB = '1';
@@ -267,10 +275,12 @@ test('1.05-N: Host isolates uncertain peer steer across direct/queued, in-flight
     ), { kind: 'uncertain', reason: 'STEER_UNCERTAIN', isolated: true });
     assert.equal(steerAttempts, 2);
 
-    for (let i = 0; i < 4; i += 1) {
+    for (let expected = 2; expected <= 4; expected += 1) {
       live.emit({ type: 'done' });
-      await flushAsync();
+      await settleUntil(() => live.sent.length === expected, `1.05-N:sent-${expected}`);
     }
+    live.emit({ type: 'done' });
+    await settleUntil(() => !coord.getProjection(sid).turnInProgress, '1.05-N:done');
     assert.deepEqual(live.sent.slice(1), ['user input', 'lead input', 'other peer input']);
 
     await awaitAgentInputQueueSnapshotPersistence(sid);
@@ -361,20 +371,22 @@ test('1.06-N: Host preserves per-item hold, user queue pause, and restore protec
     assert.equal(coord2.getQueueControlSnapshot(sid).pendingQueue.find((i) => i.clientId === 'h-held')?.held, true);
 
     coord2.resume(sid);
-    await flushAsync();
+    await settleUntil(() => (h2.maker.getSession(sid)?.sent.length ?? 0) === 1, '1.06-N:normal-sent');
     const live2 = h2.maker.getSession(sid);
     assert.ok(live2);
     assert.deepEqual(live2.sent, ['normal item']);
 
     live2.emit({ type: 'done' });
+    await settleUntil(() => !coord2.getProjection(sid).turnInProgress, '1.06-N:normal-done');
     await flushAsync();
     assert.deepEqual(live2.sent, ['normal item']);
 
     coord2.releaseHold(sid);
-    await flushAsync();
+    await settleUntil(() => live2.sent.length === 2, '1.06-N:held-sent');
     assert.deepEqual(live2.sent, ['normal item', 'held item']);
 
     live2.emit({ type: 'done' });
+    await settleUntil(() => !coord2.getProjection(sid).turnInProgress, '1.06-N:held-done');
     await flushAsync();
     assert.deepEqual(live2.sent, ['normal item', 'held item']);
     assert.equal(coord2.hasUncertainPeerSteerItem(sid, 'h-peer-uncertain'), true);
@@ -389,7 +401,7 @@ test('1.06-N: Host preserves per-item hold, user queue pause, and restore protec
     assert.equal(hRestore.maker.getSession(restoreSid), null);
 
     coordRestore.resume(restoreSid);
-    await flushAsync();
+    await settleUntil(() => (hRestore.maker.getSession(restoreSid)?.sent.length ?? 0) === 1, '1.06-N:restore-sent');
     const liveRestore = hRestore.maker.getSession(restoreSid);
     assert.ok(liveRestore);
     assert.deepEqual(liveRestore.sent, ['restored user']);
@@ -572,7 +584,7 @@ test('1.08-N: Host enforces stored UUID matching, durable SQLite receipt across 
 
     coord.enqueue(sid, makeItem('h-turn-b', 'turn B work'));
     live.emit({ type: 'done' });
-    await flushAsync();
+    await settleUntil(() => live.sent.length === 2, '1.08-N:turn-b-sent');
     assert.deepEqual(live.sent.slice(1), ['turn B work']);
     const turnBGen = live.getTurnGeneration();
     assert.notEqual(turnBGen, initialGen);
@@ -675,13 +687,15 @@ test('1.09-N: Host defaults OFF, restores complete legacy snapshot (user/lead/he
       ['h-leg-user', 'h-leg-lead', 'h-leg-held', 'h-leg-report'],
     );
     coord.resume(legacySid);
-    await flushAsync(40);
+    await settleUntil(() => (h.maker.getSession(legacySid)?.sent.length ?? 0) === 1, '1.09-N:legacy-user-sent');
     const live = h.maker.getSession(legacySid);
     assert.ok(live);
-    for (let i = 0; i < 3; i += 1) {
+    for (let expected = 2; expected <= 3; expected += 1) {
       live.emit({ type: 'done' });
-      await flushAsync();
+      await settleUntil(() => live.sent.length === expected, `1.09-N:legacy-${expected}`);
     }
+    live.emit({ type: 'done' });
+    await settleUntil(() => !coord.getProjection(legacySid).turnInProgress, '1.09-N:legacy-done');
     assert.deepEqual(live.sent, ['legacy user', 'legacy lead', 'legacy report']);
     assert.deepEqual(coord.getQueueControlSnapshot(legacySid).pendingQueue.map((i) => i.clientId), ['h-leg-held']);
 
@@ -740,11 +754,12 @@ test('1.09-N: Host defaults OFF, restores complete legacy snapshot (user/lead/he
     await coordOff.ensureQueueRestored(rollbackSid);
     assert.equal(coordOff.hasUncertainPeerSteerItem(rollbackSid, 'h-rollback-peer'), true);
     coordOff.resume(rollbackSid);
-    await flushAsync(40);
+    await settleUntil(() => (hOff.maker.getSession(rollbackSid)?.sent.length ?? 0) === 1, '1.09-N:rollback-user-sent');
     const liveOff = hOff.maker.getSession(rollbackSid);
     assert.ok(liveOff);
     assert.deepEqual(liveOff.sent, ['user after rollback']);
     liveOff.emit({ type: 'done' });
+    await settleUntil(() => !coordOff.getProjection(rollbackSid).turnInProgress, '1.09-N:rollback-done');
     await flushAsync();
     assert.deepEqual(liveOff.sent, ['user after rollback']);
     assert.equal(coordOff.hasUncertainPeerSteerItem(rollbackSid, 'h-rollback-peer'), true);
@@ -778,8 +793,9 @@ test('1.10-N: Host separates alternating peer senders via real dispatcher (8/9),
       coord.enqueue(sid, makeItem('hp-user', 'user'));
       coord.enqueue(sid, makeLeadItem('hp-lead', 'lead'));
       while (coord.hasPendingQueuedWork(sid)) {
+        const prevSent = live.sent.length;
         live.emit({ type: 'done' });
-        await flushAsync();
+        await settleUntil(() => live.sent.length > prevSent, `1.10-N:${mode}:next-turn`);
       }
       const sent = live.sent.slice(1);
       assert.equal(sent.indexOf('user'), mode === 'alternate' ? 8 : 1, mode);
@@ -811,8 +827,9 @@ test('1.10-N: Host separates alternating peer senders via real dispatcher (8/9),
       })).ok, true);
     }
     while (coord.hasPendingQueuedWork(sidNoSender)) {
+      const prevSent = live.sent.length;
       live.emit({ type: 'done' });
-      await flushAsync();
+      await settleUntil(() => live.sent.length > prevSent, '1.10-N:no-sender:next-turn');
     }
     assert.equal(live.sent.slice(1).length, 2);
   });
@@ -838,8 +855,9 @@ test('1.10-N: Host separates alternating peer senders via real dispatcher (8/9),
     }
     coord.enqueue(sidLegacyRep, makeItem('h-leg-u', 'user'));
     while (coord.hasPendingQueuedWork(sidLegacyRep)) {
+      const prevSent = live.sent.length;
       live.emit({ type: 'done' });
-      await flushAsync();
+      await settleUntil(() => live.sent.length > prevSent, '1.10-N:legacy-rep:next-turn');
     }
     const sent = live.sent.slice(1);
     assert.equal(sent.length, 2);
@@ -858,8 +876,9 @@ test('1.10-N: Host separates alternating peer senders via real dispatcher (8/9),
     coordStream.move(sidStream, 'hm-3', 0);
     for (let turn = 1; turn <= 12; turn += 1) {
       if (turn >= 4) coordStream.enqueue(sidStream, makeItem(`hm-${turn}`, `msg ${turn}`));
+      const prevSent = liveStream.sent.length;
       liveStream.emit({ type: 'done' });
-      await flushAsync();
+      await settleUntil(() => liveStream.sent.length > prevSent, `1.10-N:stream-${turn}`);
     }
     assert.deepEqual(
       liveStream.sent.slice(1),
@@ -1621,10 +1640,19 @@ test('1.07-N: Host enforces actual engine handoff boundary for pre-engine failur
         meta: { source: 'host-pr1-test', context: sc.stage },
       });
       steerAttempt = false;
-      live.emit({ type: 'done' });
-      await flushAsync(40);
-      live.emit({ type: 'done' });
-      await flushAsync(40);
+      if (sc.expectedTurnRan) {
+        live.emit({ type: 'done' });
+        await settleUntil(
+          () => live.sent.some((entry) => JSON.stringify(entry).includes(`payload-${sc.stage}`)),
+          `${sc.stage}:fallback-ran`,
+        );
+        live.emit({ type: 'done' });
+        await settleUntil(() => !coord.getProjection(sid).turnInProgress, `${sc.stage}:fallback-done`);
+      } else {
+        live.emit({ type: 'done' });
+        await settleUntil(() => !coord.getProjection(sid).turnInProgress, `${sc.stage}:idle`);
+        await flushAsync(20);
+      }
       const ranFallback = live.sent.some((entry) => JSON.stringify(entry).includes(`payload-${sc.stage}`));
       assert.equal(engineCalled, sc.expectedEngineCalls, sc.stage);
       assert.equal(coord.hasUncertainPeerSteerItem(sid, cid), sc.expectedIsolated, sc.stage);
@@ -1727,7 +1755,7 @@ test('1.05-N/1.06-N/1.08-N/1.09-N: Host enforces truthful duplicate receipts, re
     const turnGen = live.getTurnGeneration();
     coord.enqueue(sid, makeItem('host-turn-b', 'turn-b-body'));
     live.emit({ type: 'done' });
-    await flushAsync(40);
+    await settleUntil(() => coord.getActiveInputClientId(sid) === 'host-turn-b', 'r4:turn-b-active');
     assert.equal(coord.getActiveInputClientId(sid), 'host-turn-b');
 
     const effectsOnTurnB = [];
@@ -1828,7 +1856,10 @@ test('1.10-N: Host preserves full batch order and visible queue-head recovery on
       };
 
       live.emit({ type: 'done' });
-      await flushAsync(40);
+      await settleUntil(
+        () => coord.getProjection(sid).recovery?.kind === 'queue-head',
+        `${sc.name}:read-error-recovery`,
+      );
       await awaitAgentInputQueueSnapshotPersistence(sid);
 
       const midProj = coord.getProjection(sid);
@@ -1848,11 +1879,14 @@ test('1.10-N: Host preserves full batch order and visible queue-head recovery on
 
       coord.deps.readPersistedInputReceipts = origRead;
       await h.queue.retryLastError(sid);
-      await flushAsync(40);
+      await settleUntil(() => live.sent.length === 2, `${sc.name}:peer-batch-sent`);
       live.emit({ type: 'done' });
-      await flushAsync(40);
+      await settleUntil(() => live.sent.length === 3, `${sc.name}:user-after-sent`);
       live.emit({ type: 'done' });
-      await flushAsync(40);
+      await settleUntil(
+        () => !coord.getProjection(sid).turnInProgress && coord.getProjection(sid).pendingQueue.length === 0,
+        `${sc.name}:drained`,
+      );
       await awaitAgentInputQueueSnapshotPersistence(sid);
 
       const deliveredTurns = live.sent.slice(1).map(String);
@@ -1995,7 +2029,7 @@ test('1.08-N: Host unifies batch recovery (preparing/unconfirmed), cold-start re
       assert.equal(h.maker.getSession(sid), null, `${sc.name}:no-auto-resend-on-done`);
 
       coord.resume(sid);
-      await flushAsync(56);
+      await settleUntil(() => (h.maker.getSession(sid)?.sent.length ?? 0) === 1, `${sc.name}:engine-created-on-resume`);
       await awaitAgentInputQueueSnapshotPersistence(sid);
 
       const live = h.maker.getSession(sid);
@@ -2087,7 +2121,7 @@ test('1.08-N: Host unifies batch recovery (preparing/unconfirmed), cold-start re
       assert.equal(retryRemoved.ok, false, `removed:${reason}:retry-blocked`);
 
       coord.resume(sid);
-      await flushAsync(56);
+      await settleUntil(() => (h.maker.getSession(sid)?.sent.length ?? 0) === 1, `removed:${reason}:sent`);
       await awaitAgentInputQueueSnapshotPersistence(sid);
       const sent = (h.maker.getSession(sid)?.sent ?? []).map(String);
       assert.equal(sent.length, 1, `removed:${reason}:only-second-sent`);
@@ -2127,7 +2161,7 @@ test('1.08-N: Host unifies batch recovery (preparing/unconfirmed), cold-start re
     };
     assert.equal(await cErr.checkPeerDeliveryReceipt(errSid, errIds[0]), 'read-error');
     cErr.resume(errSid);
-    await flushAsync(40);
+    await settleUntil(() => cErr.getProjection(errSid).recovery?.kind === 'queue-head', 'read-error:recovery');
     await awaitAgentInputQueueSnapshotPersistence(errSid);
     assert.ok(errThrown >= 2);
     assert.equal(hErr.maker.getSession(errSid), null);
@@ -2139,7 +2173,7 @@ test('1.08-N: Host unifies batch recovery (preparing/unconfirmed), cold-start re
     );
     cErr.deps.readPersistedInputReceipts = origErrRead;
     await hErr.queue.retryLastError(errSid);
-    await flushAsync(56);
+    await settleUntil(() => (hErr.maker.getSession(errSid)?.sent.length ?? 0) === 1, 'read-error:retried-sent');
     const errSent = (hErr.maker.getSession(errSid)?.sent ?? []).map(String);
     assert.equal(errSent.length, 1);
     assert.equal(errSent[0].includes('err-unconfirmed-0'), true);
@@ -2168,16 +2202,18 @@ test('1.08-N: Host unifies batch recovery (preparing/unconfirmed), cold-start re
     await hLive1.queue.enqueueOrca(liveCrashSid, makePeerItem('real-u1', 'real-batch-one'), () => {}, () => {});
     await hLive1.queue.enqueueOrca(liveCrashSid, makePeerItem('real-u2', 'real-batch-two'), () => {}, () => {});
     let live1Entered = 0;
+    let live1Accepted = 0;
     let releaseCrashedSend;
     const crashedSendGate = new Promise((resolve) => { releaseCrashedSend = resolve; });
     live1.send = async (_m, opts) => {
       live1Entered += 1;
       await opts?.onAccepted?.();
+      live1Accepted += 1;
       await crashedSendGate;
       throw new Error('simulated process crash');
     };
     live1.emit({ type: 'done' });
-    await flushAsync(60);
+    await settleUntil(() => live1Accepted === 1, 'live-crash:accepted');
     await awaitAgentInputQueueSnapshotPersistence(liveCrashSid);
     assert.equal(live1Entered, 1);
     assert.deepEqual(
@@ -2217,7 +2253,7 @@ test('1.08-N: Host unifies batch recovery (preparing/unconfirmed), cold-start re
     assert.equal(hLive2.maker.getSession(liveCrashSid), null);
 
     cLive2.resume(liveCrashSid);
-    await flushAsync(60);
+    await settleUntil(() => (hLive2.maker.getSession(liveCrashSid)?.sent.length ?? 0) === 1, 'live-crash:resumed-sent');
     await awaitAgentInputQueueSnapshotPersistence(liveCrashSid);
     const live2Sent = (hLive2.maker.getSession(liveCrashSid)?.sent ?? []).map(String);
     assert.equal(live2Sent.length, 1);
