@@ -1075,6 +1075,8 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
             'ghosts:notify': 'ghosts.onNotify',
             'ghosts:user-message-blocked': 'ghosts.onUserMessageBlocked',
             'ghosts:user-message-rewritten': 'ghosts.onUserMessageRewritten',
+            'ghosts:assistant-message-rewritten': 'ghosts.onAssistantMessageRewritten',
+            'ghosts:assistant-message-pending': 'ghosts.onAssistantMessagePending',
             'ghosts:hook-fused': 'ghosts.onHookFused',
             'ghosts:confirm-request': 'ghosts.onConfirmRequest',
             'ghosts:confirm-dismissed': 'ghosts.onConfirmDismissed',

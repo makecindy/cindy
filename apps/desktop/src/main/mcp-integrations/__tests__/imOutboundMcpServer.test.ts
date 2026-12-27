@@ -13,6 +13,8 @@ import {
   type SlackToolBridge,
 } from '../../hook-control/slackToolBridge.js';
 import { dingtalkIm, telegramIm, wechatIm } from '../../im/index.js';
+import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../../maker-ipc/agent-input-coordinator.js';
+import { readTaskActionInput } from '../../maker-ipc/taskActionInput.js';
 import type { PeerOutboundPort } from '../../peer-inbox/peerInboxOutboundCore.js';
 import { createDesktopImOutboundAdapter, hashPayload, PersonalIdempotencyCache, withTempFile } from '../imOutboundAdapters.js';
 import {
@@ -273,8 +275,7 @@ describe('cindy_im caller authorizer lifecycle', () => {
       getActiveAccountScopeKey: () => state.accountScope,
       isAppSessionBoundaryPending: () => state.boundaryPending,
       getSessionInstanceId: () => state.sessionInstanceId,
-      getInputBoundary: () => state.inputBoundary,
-      getInputKey: () => state.inputKey,
+      getInputState: () => ({ boundary: state.inputBoundary, key: state.inputKey, groupInput: false }),
       readChannelScope: () => state.channelScope,
       resolveFeishuPlacement: overrides?.resolveFeishuPlacement,
       isSharedGuestTurnActive: () => state.sharedGuestTurnActive,
@@ -458,6 +459,7 @@ describe('cindy_im MCP server (v2 full surface)', () => {
   });
 
   async function createHarness(options: {
+    authorizeCaller?: ReturnType<typeof createImOutboundCallerAuthorizer>;
     workingDir?: string;
     remoteHostId?: string;
     authorizeFile?: (ctx: unknown, file: string) => Promise<boolean>;
@@ -579,13 +581,13 @@ describe('cindy_im MCP server (v2 full surface)', () => {
         workingDir: options.workingDir ?? os.tmpdir(),
         ...(options.remoteHostId ? { remoteHostId: options.remoteHostId } : {}),
       }),
-      authorizeCaller: async () => ({
+      authorizeCaller: options.authorizeCaller ?? (async () => ({
         assertCurrent: () => {
           if (!valid) throw new ImOutboundError('CALLER_CHANGED', 'Account changed');
         },
         ...(options.scope ? { scope: options.scope } : {}),
         ...(options.feishuPlacement ? { feishuPlacement: options.feishuPlacement } : {}),
-      }),
+      })),
       authorizeFile,
       adapter,
       ...(options.peer ? { peer: options.peer } : {}),
@@ -606,6 +608,59 @@ describe('cindy_im MCP server (v2 full surface)', () => {
     };
     return { call, client, adapter, authorizeFile, invalidate: () => { valid = false; } };
   }
+
+  it.each([
+    ['bot-group:g1:t1:b1', undefined, 'cloud-group'],
+    ['group-task:t1:1', undefined, 'cloud-group'],
+    ['retry-1', 'bot-group:g1:t1:b1', 'cloud-group'],
+    ['legacy', undefined, 'im-bot'],
+  ] as const)('reports the guest source for %s on an owner route', async (clientId, supersedesUserClientId, surface) => {
+    const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
+      sendToAgent: async () => { throw new Error('unexpected send'); },
+      steerToAgent: async () => {},
+      abortSession: async () => {},
+      isTurnRunning: () => true,
+      isLiveTurnRunning: () => true,
+      hasPendingInteraction: () => false,
+      getAgentKind: () => 'claude-code',
+      getSdkSessionId: async () => 'sdk',
+      createUserMessage: vi.fn<AgentInputCoordinatorDeps['createUserMessage']>(),
+      touchUserSend: vi.fn<AgentInputCoordinatorDeps['touchUserSend']>(),
+      emitProjection: () => {},
+    });
+    await coordinator.steer('sess-1', {
+      clientId, supersedesUserClientId, channelGuestInput: true, autoReviewUserText: '',
+      text: 'hello', persistedContent: 'hello', model: 'model', effort: '', permissionMode: 'ask',
+      workingDir: os.tmpdir(),
+      chatMessage: { clientId, role: 'user', content: 'hello' },
+      createOpts: { agentKind: 'claude-code', workingDir: os.tmpdir(), model: 'model' },
+    });
+    const db = {};
+    const getInputState = (id: string) => readTaskActionInput(id, () => undefined, coordinator);
+    const authorizeCaller = createImOutboundCallerAuthorizer({
+      getDb: () => db,
+      getActiveAccountScopeKey: () => 'acct-1',
+      isAppSessionBoundaryPending: () => false,
+      getSessionInstanceId: () => 'inst-1',
+      getInputState,
+      readChannelScope: () => null,
+      isSharedGuestTurnActive: () => false,
+      isActiveInputAccountScoped: id => coordinator.isActiveInputAccountScoped(id),
+      loadSessionRow: async () => ({
+        source: 'bot', status: 'active', botId: 'b1', botRole: 'group', botRouteKey: 'group:g1:access:owner:1',
+      }),
+    });
+    const h = await createHarness({ authorizeCaller });
+    const denied = {
+      isError: true,
+      body: { ok: false, errorCode: 'PERMISSION_DENIED', error: `External surface "${surface}" does not allow capability "outboundIm".` },
+    };
+    expect(await h.call('list_targets')).toEqual(denied);
+    expect(await h.call('send_message', { target_id: 'official:telegram:bind-1:group:-100888', text: 'test' })).toEqual(denied);
+    expect(h.adapter.listTargets).not.toHaveBeenCalled();
+    expect(h.adapter.sendMessage).not.toHaveBeenCalled();
+  });
 
   it('reports send_file limits in MiB for adapter and fallback formatting', async () => {
     const h = await createHarness({

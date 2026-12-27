@@ -8,6 +8,8 @@ import { BOT_DM_THREAD_ANCHOR_PREFIX } from '@cindy/maker-shared';
 const h = vi.hoisted(() => ({
   t: (key: string) => key,
   getProfile: vi.fn(),
+  clearAttention: vi.fn(),
+  publishActivity: undefined as ((rows: Partial<import('../../../../shared/agentIsland').AgentIslandSessionActivity>[]) => void) | undefined,
   profiles: [] as import('../botStore').BotProfile[],
   openTab: vi.fn(),
   ensure: vi.fn(),
@@ -93,6 +95,7 @@ const AVAILABLE = 1200;
 let restoreGeometry: (() => void) | undefined;
 
 beforeEach(() => {
+  h.clearAttention.mockReset().mockResolvedValue(undefined);
   h.locationKey = 'default';
   h.jump = null;
   h.params = new URLSearchParams();
@@ -105,6 +108,8 @@ beforeEach(() => {
   h.list.mockReset().mockResolvedValue([]);
   h.snapshots.set('chat', { messages: [{ clientId: 'c1', role: 'user', content: 'root message' }] });
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
+    agentIsland: { onSessionActivity: (listener: typeof h.publishActivity) => { h.publishActivity = listener; } },
+    notificationClearSessionAttention: h.clearAttention,
     localDb: {
       bots: { get: h.getProfile, dmThread: { ensure: h.ensure, list: h.list } },
       messages: { aroundClientId: h.around, onCreated: (listener: (payload: { sessionId: string; message?: { clientId: string } }) => void) => {
@@ -156,10 +161,13 @@ describe('private topic read positions', () => {
   });
 
   afterEach(() => {
+    act(() => h.publishActivity?.([]));
     vi.restoreAllMocks();
     resetBotReadStateForTests();
     setDataOwnerGeneration(null);
   });
+
+  const completion = { sessionId: 'thread-1', phase: 'completed', attention: true, startedAtMs: 120, completionToken: 'turn-1' } as const;
 
   const sidebar = (active: boolean, shellVisible = true, threadSessionId = 'thread-1') =>
     <DmThreadTabBody active={active} shellVisible={shellVisible}
@@ -176,11 +184,12 @@ describe('private topic read positions', () => {
       </BotDmThreadHost>);
     if (entry === 'inline') fireEvent.click(screen.getByText('open topic'));
     await screen.findByText('bots.groupChat.server.replies');
+    act(() => h.publishActivity?.([completion]));
     h.list.mockResolvedValue([thread]);
     act(() => { for (const listener of h.pushListeners) listener({ sessionId: thread.sessionId }); });
     await screen.findByText('bots.groupChat.server.replyCount');
     expect(isBotDmThreadUnread(thread)).toBe(true);
-    act(() => h.readThrough!(200));
+    await act(async () => { h.readThrough!(200); });
     expect(getBotLastReadAtMap()).toEqual({ 'thread:thread-1': 100 });
 
     focus.mockReturnValue(true);
@@ -188,11 +197,82 @@ describe('private topic read positions', () => {
     expect(isBotDmThreadUnread(thread)).toBe(true);
     act(() => h.readThrough!(150));
     expect(isBotDmThreadUnread(thread)).toBe(true);
-    act(() => h.readThrough!(200));
+    expect(h.clearAttention).not.toHaveBeenCalled();
+    await act(async () => { h.readThrough!(200); });
     expect(isBotDmThreadUnread(thread)).toBe(false);
+    expect(h.clearAttention).toHaveBeenCalledExactlyOnceWith('thread-1', 'passive', 'turn-1');
     act(() => h.readThrough!(150));
+    expect(h.clearAttention).toHaveBeenCalledTimes(1);
+    act(() => h.publishActivity?.([{ ...completion, startedAtMs: 210, lastActivityAtMs: 210, completionToken: 'restored' }]));
+    await act(async () => { h.readThrough!(200); });
+    expect(h.clearAttention).toHaveBeenLastCalledWith('thread-1', 'passive', 'restored');
     expect(getBotLastReadAtMap()).toEqual({ 'thread:thread-1': 200 });
     expect(isBotDmThreadUnread({ ...thread, lastAssistantAt: 201 })).toBe(true);
+    view.unmount();
+  });
+
+  it.each(['loading', 'stale', 'restored'])('requires a fresh reply position when the topic summary is %s', async phase => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const row = { rootClientId: 'c1', sessionId: 'thread-1', lastAssistantAt: 160, replyCount: 1 };
+    const initial = Promise.withResolvers<typeof row[]>();
+    h.list.mockReturnValueOnce(initial.promise);
+    const view = render(sidebar(true));
+    if (phase !== 'loading') await act(async () => initial.resolve([row]));
+    const fresh = Promise.withResolvers<typeof row[]>();
+    h.list.mockReturnValue(fresh.promise);
+    const activity = phase === 'restored' ? { ...completion, startedAtMs: 310, lastActivityAtMs: 310 } : completion;
+    act(() => h.publishActivity?.([activity]));
+    act(() => h.readThrough!(160));
+    expect(getBotLastReadAtMap()).toEqual({ 'thread:thread-1': 160 });
+    expect(h.clearAttention).not.toHaveBeenCalled();
+    await act(async () => fresh.resolve([{ ...row, lastAssistantAt: 280, replyCount: 2 }]));
+    expect(h.clearAttention).not.toHaveBeenCalled();
+    await act(async () => { h.readThrough!(280); });
+    expect(h.clearAttention).toHaveBeenCalledExactlyOnceWith('thread-1', 'passive', 'turn-1');
+    view.unmount();
+    initial.resolve([]);
+  });
+
+  it('leaves the completion unread if verification fails, lacks a matching reply or outlives the panel', async () => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const view = render(sidebar(true));
+    const row = { rootClientId: 'c1', sessionId: 'thread-1', lastAssistantAt: 280, replyCount: 1 };
+    act(() => h.publishActivity?.([completion]));
+    h.list.mockRejectedValueOnce(new Error('unavailable'))
+      .mockResolvedValueOnce([{ ...row, lastAssistantAt: null }])
+      .mockResolvedValueOnce([{ ...row, sessionId: 'thread-2' }]);
+    for (let i = 0; i < 3; i++) {
+      await act(async () => { h.readThrough!(280); });
+      expect(h.clearAttention).not.toHaveBeenCalled();
+    }
+    const pending = Promise.withResolvers<typeof row[]>();
+    h.list.mockReturnValue(pending.promise);
+    act(() => h.readThrough!(280));
+    view.unmount();
+    await act(async () => pending.resolve([row]));
+    expect(h.clearAttention).not.toHaveBeenCalled();
+  });
+
+  it('rechecks an already read topic when its completion arrives and ignores an older turn', async () => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const view = render(sidebar(true));
+    const row = { rootClientId: 'c1', sessionId: 'thread-1', lastAssistantAt: 200, replyCount: 1 };
+    h.list.mockResolvedValue([row]);
+    const beforeCompletion = h.readThrough!;
+    act(() => beforeCompletion(200));
+    act(() => h.publishActivity?.([{ ...completion, phase: 'error' }]));
+    await act(async () => { h.readThrough!(200); });
+    expect(h.clearAttention).not.toHaveBeenCalled();
+    act(() => h.publishActivity?.([completion]));
+    expect(h.readThrough).not.toBe(beforeCompletion);
+    await act(async () => { h.readThrough!(200); });
+    expect(h.clearAttention).toHaveBeenCalledExactlyOnceWith('thread-1', 'passive', 'turn-1');
+    act(() => h.publishActivity?.([{ ...completion, startedAtMs: 250, completionToken: 'turn-2' }]));
+    await act(async () => { h.readThrough!(200); });
+    expect(h.clearAttention).toHaveBeenCalledTimes(1);
+    h.list.mockResolvedValue([{ ...row, lastAssistantAt: 300 }]);
+    await act(async () => { h.readThrough!(300); });
+    expect(h.clearAttention).toHaveBeenLastCalledWith('thread-1', 'passive', 'turn-2');
     view.unmount();
   });
 
@@ -226,6 +306,7 @@ describe('private topic read positions', () => {
     vi.spyOn(document, 'hasFocus').mockReturnValue(true);
     const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
     const view = render(sidebar(true));
+    act(() => h.publishActivity?.([completion]));
     const first = h.readThrough!;
     visibility.mockReturnValue('hidden');
     act(() => first(200));
@@ -247,6 +328,7 @@ describe('private topic read positions', () => {
     const currentOwner = h.readThrough!;
     view.unmount();
     act(() => currentOwner(500));
+    expect(h.clearAttention).not.toHaveBeenCalled();
     expect(getBotLastReadAtMap()).toEqual({});
   });
 });

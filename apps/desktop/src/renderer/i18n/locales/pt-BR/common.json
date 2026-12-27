@@ -6674,7 +6674,7 @@
       },
       "tidy": {
         "label": "Organização de memória e Skills",
-        "description": "Remove duplicidades e compacta periodicamente em segundo plano as memórias e Skills dos amigos. Só executa quando há atividade suficiente, não consome recursos sem mudanças e não deixa tarefas extras.",
+        "description": "Quando há atividade suficiente, um modelo organiza as memórias e as Skills dos amigos em segundo plano. Com modelos na nuvem, o conteúdo de conversas recentes pode ser enviado ao provedor. Mesmo sem alterações, a organização pode consumir cota ou gerar custos.",
         "cadenceLabel": "Frequência de organização",
         "cadences": {
           "weekly": "Semanal",
@@ -6687,7 +6687,7 @@
         "toast": {
           "cadenceSaved": "Frequência de organização atualizada",
           "cadenceFailed": "Falha ao atualizar a frequência",
-          "updated": "Organização concluída ({{count}} atualizados)",
+          "updated": "Organização concluída ({{count}} incluídos)",
           "idle": "Nada precisava ser organizado",
           "skipped": "Nenhum amigo elegível para organização",
           "failed": "Falha ao organizar a memória"
@@ -20785,6 +20785,9 @@
       "byokModelRelayRevoked": "A autorização para usar os modelos BYOK da empresa não é mais válida. Verifique se você ainda tem acesso e tente novamente.",
       "byokPluginBindingRemoved": "O administrador desativou este mecanismo de plugin para o modelo. Escolha outro modelo para continuar.",
       "acpModelNotOffered": "O mecanismo do plugin não oferecia o modelo selecionado na inicialização.",
+      "targetModelWindowUnverified": "Não foi possível verificar a janela de contexto do modelo de destino. Escolha o modelo anterior ou um com janela de contexto verificada e tente enviar novamente.",
+      "remoteModelCatalogStale": "O catálogo remoto de modelos está desatualizado. Escolha o modelo anterior ou aguarde a atualização do catálogo e tente enviar novamente.",
+      "remoteModelCatalogUnchecked": "Não foi possível consultar o catálogo remoto de modelos. Escolha o modelo anterior ou um com janela de contexto verificada e tente enviar novamente.",
       "piModelUnavailable": "O modelo selecionado não está no catálogo de modelos do Pi no momento. Escolha outro modelo e tente novamente.",
       "modelToolsUnsupported": "Este modelo não oferece suporte a chamadas de ferramentas. Mude para um modelo compatível e tente de novo.",
       "turnPolicyUnsupported": "Este mecanismo não permite confirmar as permissões de cada mensagem como o chat exige. Escolha outro, como o Codex, e reenvie a mensagem no chat original.",
