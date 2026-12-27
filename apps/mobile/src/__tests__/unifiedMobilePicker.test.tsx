@@ -1589,7 +1589,11 @@ it('keeps a listed share in the Source page while it has no models, and explains
   expect(test.view.emptyHint).toBe('models.picker.noResults');
 });
 
-it('keeps a resolved host-routed plugin favorite under its provider and matching brand', async () => {
+it.each([
+  { models: ['claude-sonnet-4-6', 'gpt-5.5', 'gemini-3-pro'], brands: ['anthropic', 'openai', 'google'] },
+  { models: ['gpt-5.5', 'gemini-3-pro'], brands: ['anthropic', 'openai', 'google'] },
+  { models: ['gpt-5.5', 'gemini-3-pro', 'llama-3'], brands: ['anthropic', 'openai', 'google', 'meta'] },
+])('keeps a resolved host-routed plugin favorite under its provider and matching brand with $models', async ({ models, brands }) => {
   const providerId = 'byok-fixture';
   const routeProviderId = 'acp-plugin:mock-engine:droid@byok-fixture';
   const modelId = 'claude-sonnet-4-6';
@@ -1601,7 +1605,7 @@ it('keeps a resolved host-routed plugin favorite under its provider and matching
   const selectPlugin = vi.fn(async () => true);
   test.prefs.favorites = [{ uid: 'saved', providerId: routeProviderId, modelId, agent: 'claude-code', effort: 'low', fast: false }];
   const entry = test.entries[0];
-  test.entries = [entry, ...[modelId, 'gpt-5.5', 'gemini-3-pro'].map(id => ({
+  test.entries = [entry, ...models.map(id => ({
     ...entry, providerId, modelId: id, displayName: id,
     capabilities: { ...entry.capabilities, codex: { ...entry.capabilities.codex, wireModelId: id } },
   }))];
@@ -1618,6 +1622,7 @@ it('keeps a resolved host-routed plugin favorite under its provider and matching
   expect(favorites()).toBeUndefined();
   await act(async () => test.view.onFilter(providerId));
   expect(favorites()).toHaveLength(1);
+  expect(test.view.subTabs?.tabs.map((tab: any) => tab.key)).toEqual(['all', ...brands]);
   await act(async () => test.view.subTabs.onSelect('openai'));
   expect(favorites()).toBeUndefined();
   await act(async () => test.view.subTabs.onSelect('anthropic'));
