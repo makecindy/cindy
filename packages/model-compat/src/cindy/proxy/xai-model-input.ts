@@ -1,3 +1,4 @@
+import { ambiguousToolHistoryIds } from "../../providers/history.js";
 import type { RecoveryRule, RequestTransform } from "./types.js";
 
 const XAI_PASSTHROUGH_INPUT_TYPES = new Set([
@@ -511,7 +512,16 @@ export function sanitizeXaiModelInputBody(
 
   let changed = wrappedSingleItem;
   const input: unknown[] = [];
+  let ambiguous: Set<string> | undefined;
   for (const raw of source.input) {
+    if (isPlainObject(raw) && (raw.type === "custom_tool_call" || raw.type === "custom_tool_call_output")
+      && typeof raw.call_id === "string") {
+      ambiguous ??= ambiguousToolHistoryIds(source.input);
+      if (ambiguous.has(raw.call_id)) {
+        input.push(raw);
+        continue;
+      }
+    }
     if (isXaiUnsupportedInputItem(raw, { supportsReasoning })) {
       changed = true;
       continue;

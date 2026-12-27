@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer';
 import { Transform, type TransformCallback } from 'node:stream';
 import { TextDecoder } from 'node:util';
 
+import { ambiguousToolHistoryIds } from '../providers/history.js';
 import { unwrapFreeformToolInput } from '../upstream/responses/apply-patch-envelope.js';
 import { routedCustomToolWireName } from '../upstream/responses/custom-tool-compat.js';
 import { shortenResponsesItemId } from './proxy/transform.js';
@@ -450,6 +451,8 @@ export function adaptUndeclaredCustomToolHistory(body: unknown, lowerNamespaces:
       || typeof item.name !== 'string' || !item.name) continue;
     callIds.add(item.call_id);
   }
+  if (!callIds.size) return body;
+  for (const id of ambiguousToolHistoryIds(body.input)) callIds.delete(id);
   if (!callIds.size) return body;
   return {
     ...body,

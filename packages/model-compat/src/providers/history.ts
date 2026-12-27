@@ -135,7 +135,7 @@ function hasUnambiguousRepeatedToolKinds(input: unknown[], calls: number[], outp
     return type === 'custom_tool_call' || type === 'custom_tool_call_output';
   };
   const firstCustom = isCustom(calls[0] ?? outputs[0]!);
-  if (!calls.some(index => isCustom(index) !== firstCustom)
+  if (!(firstCustom && calls.length > 1) && !calls.some(index => isCustom(index) !== firstCustom)
     && !outputs.some(index => isCustom(index) !== firstCustom)) return true;
   if (calls.length !== outputs.length) return false;
   const previousOutput = new Map<boolean, number>();
@@ -148,21 +148,42 @@ function hasUnambiguousRepeatedToolKinds(input: unknown[], calls: number[], outp
   return true;
 }
 
+function indexToolHistory(input: unknown[]) {
+  const callsById = new Map<string, number[]>();
+  const outputsById = new Map<string, number[]>();
+  const add = (map: Map<string, number[]>, id: string, index: number) => {
+    const indexes = map.get(id);
+    if (indexes) indexes.push(index);
+    else map.set(id, [index]);
+  };
+  for (const [index, item] of input.entries()) {
+    const callId = responseToolCallId(item, false);
+    if (callId) add(callsById, callId, index);
+    const outputId = responseToolCallId(item, true);
+    if (outputId) add(outputsById, outputId, index);
+  }
+  return { callsById, outputsById };
+}
+
+export function ambiguousToolHistoryIds(input: unknown[]): Set<string> {
+  const { callsById, outputsById } = indexToolHistory(input);
+  const ambiguous = new Set<string>();
+  for (const [id, calls] of callsById) {
+    const outputs = outputsById.get(id) ?? [];
+    if ((calls.length > 1 || outputs.length > 1) && !hasUnambiguousRepeatedToolKinds(input, calls, outputs)) {
+      ambiguous.add(id);
+    }
+  }
+  return ambiguous;
+}
+
 export function normalizeRepeatedResponseToolCallIds(
   body: Record<string, unknown>,
 ): Record<string, unknown> | null {
   if (!Array.isArray(body.input)) return null;
 
   const input = body.input;
-  const callsById = new Map<string, number[]>();
-  const outputsById = new Map<string, number[]>();
-  for (let index = 0; index < input.length; index += 1) {
-    const callId = responseToolCallId(input[index], false);
-    if (callId) callsById.set(callId, [...(callsById.get(callId) ?? []), index]);
-    const outputId = responseToolCallId(input[index], true);
-    if (outputId) outputsById.set(outputId, [...(outputsById.get(outputId) ?? []), index]);
-  }
-
+  const { callsById, outputsById } = indexToolHistory(input);
   const occupiedIds = new Set([...callsById.keys(), ...outputsById.keys()]);
   const callIdByIndex = new Map<number, string>();
   const outputIdByIndex = new Map<number, string>();
