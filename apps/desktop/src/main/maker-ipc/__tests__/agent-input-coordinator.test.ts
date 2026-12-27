@@ -23068,6 +23068,34 @@ describe('worker auto-bridge report yield after model routing failure', () => {
     expect(restored.sendToAgent).toHaveBeenCalledTimes(3);
   });
 
+  it.each([
+    ['Continue after an error', CONTINUE_AFTER_ERROR_PROMPT, ['report-1']],
+    ['Continue after an app exit', CONTINUE_AFTER_APP_EXIT_PROMPT, ['report-1', 'report-2', 'report-3']],
+    ['a typed message', 'new user message', ['report-1', 'report-2']],
+  ])('keeps every restored report when %s resumes the paused queue', async (_label, text, reportIds) => {
+    const restored = createHarness({ awaitQueuePersistence: async () => {} });
+    const saved = reportIds.map(id => {
+      const report = JSON.parse(JSON.stringify(workerReport(id, id)));
+      report.orcaReportDelivery.recoveryBlocked = true;
+      return report;
+    });
+    restored.setLoadQueueSnapshot(async () => saved);
+    await restored.coordinator.ensureQueueRestored(sid);
+    await flush();
+    expect(restored.sendToAgent).not.toHaveBeenCalled();
+    restored.coordinator.enqueue(sid, makeItem('input', text), { resumeRestorePausedQueue: true });
+    await flush();
+    expect(persistedIds(restored)).toEqual(['input']);
+    expect(restored.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(reportIds);
+    expect(latestSnapshotClientIds(restored.persistQueueSnapshot)).toEqual(reportIds);
+    for (const _id of reportIds) {
+      finishTurn(restored, sid);
+      await flush();
+    }
+    expect(persistedIds(restored)).toEqual(['input', ...reportIds]);
+    expect(restored.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+  });
+
   it('keeps reports behind queued user messages in original order when yielding a failed report head', async () => {
     const h = createHarness();
     await h.coordinator.ensureQueueRestored(sid);

@@ -2607,7 +2607,7 @@ export class AgentInputCoordinator {
     const preservesSharedReconnect = liveQuotaSendPending && automaticOrigin;
     const uiContinuation = isUiContinuationItem(item) && !preservesSharedReconnect;
     const reportsWereStopped = state.orcaReportsStopped === true;
-    const yieldsToUserInput = !automaticOrigin && !schedulerOrigin && !item.sourcePlugin
+    const yieldsToUserInput = !uiContinuation && !automaticOrigin && !schedulerOrigin && !item.sourcePlugin
       && item.origin?.kind !== 'orca' && item.origin?.kind !== 'scheduler' && item.origin?.kind !== 'session';
     if (!automaticOrigin) state.orcaReportsStopped = false;
     const existingRecovery = state.recovery;
