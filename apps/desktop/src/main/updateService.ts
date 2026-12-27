@@ -468,7 +468,6 @@ export async function readIdleInstallBlockReasonForPeer(
   targetVersion?: string,
 ): Promise<AutoRelaunchBlockReason | null> {
   if (isSleepWorkHeld()) return 'busy';
-  if (isInterruptedMacUpdateForPeerTarget(targetVersion)) return 'not-ready';
   if (await hasBusyTasks(requesterDeviceId)) {
     lastTaskBusyAtMs = Date.now();
     return 'busy';

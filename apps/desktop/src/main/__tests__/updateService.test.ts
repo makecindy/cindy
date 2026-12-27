@@ -3258,11 +3258,12 @@ describe('app update forward-only policy', () => {
       }
     });
 
-    it.each(['fresh', 'status', 'poll', 'repeat'])('allows peer idle install immediately when an interrupted patch is ready and the manifest moves to a newer target version (%s)', async (entry) => {
+    it.each(['fresh', 'status', 'poll', 'repeat', 'recent-busy'])('allows peer idle install once idle when an interrupted patch is ready and the manifest moves to a newer target version (%s)', async (entry) => {
       const { service, readInfo } = await prepareColdStart('cached', 'idle');
       const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
       const { createPeerAppUpdateHandler, peerIdleWait, PEER_APP_UPDATE_APPLY_DELAY_MS } = await import('../device-link/peerAppUpdate');
       if (entry !== 'fresh') readAutoUpdateSettings.mockReturnValue({ autoRelaunchOnIdle: false });
+      let busy = false;
       service.initUpdateService();
       const handler = createPeerAppUpdateHandler({
         platform: 'darwin',
@@ -3270,7 +3271,7 @@ describe('app update forward-only policy', () => {
         appVersion: () => appGetVersion(),
         check: (options) => service.checkAppUpdateForAgent(options),
         apply: (options) => service.applyConfirmedAppUpdateForAgent(options),
-        isBusy: async () => false,
+        isBusy: async () => busy,
         captureScope: () => () => true,
         readIdleWait: async (deviceId, targetVersion) => peerIdleWait(
           await service.readIdleInstallBlockReasonForPeer(deviceId, targetVersion),
@@ -3285,7 +3286,15 @@ describe('app update forward-only policy', () => {
         await vi.waitFor(() => expect(service.getUpdateStatus()).toBe('ready'));
         expect(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts });
 
-        if (entry !== 'fresh') {
+        if (entry === 'recent-busy') {
+          powerMonitorGetSystemIdleState.mockReturnValue('idle');
+          powerMonitorGetSystemIdleTime.mockReturnValue(3600);
+          busy = true;
+          service.setUpdateAutoRelaunchBusyProbe(() => busy);
+          const queued = await handler.handle({ action: 'install', expectedVersion: stagedVersion, whenIdle: true }, 'studio', 'Studio Mac');
+          expect.soft(queued).toMatchObject({ busy: true, idleInstall: { targetVersion: stagedVersion, waitingFor: 'tasks' } });
+          busy = false;
+        } else if (entry !== 'fresh') {
           await expect(handler.handle({ action: 'install', expectedVersion: stagedVersion, whenIdle: true }, 'studio', 'Studio Mac'))
             .resolves.toMatchObject({ idleInstall: { targetVersion: stagedVersion, waitingFor: 'unknown' } });
           await vi.advanceTimersByTimeAsync(30_000);
@@ -3315,6 +3324,15 @@ describe('app update forward-only policy', () => {
             .resolves.toMatchObject({ state: 'downloading', targetVersion: '0.0.66' });
         } else {
           await vi.advanceTimersByTimeAsync(30_000);
+          if (entry === 'recent-busy') {
+            const waiting = await handler.handle({ action: 'status' }, 'studio', 'Studio Mac');
+            expect.soft(waiting).toMatchObject({ busy: false, idleInstall: { targetVersion: '0.0.66', waitingFor: 'tasks' } });
+            await vi.advanceTimersByTimeAsync(29_999);
+            expect(spawnProcess).not.toHaveBeenCalled();
+            expect(exit).not.toHaveBeenCalled();
+            expect(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts });
+            await vi.advanceTimersByTimeAsync(1);
+          }
           await expect(handler.handle({ action: 'status' }, 'studio', 'Studio Mac'))
             .resolves.toMatchObject({ state: 'downloading', targetVersion: '0.0.66' });
         }
