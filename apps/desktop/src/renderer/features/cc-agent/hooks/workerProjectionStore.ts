@@ -586,6 +586,9 @@ function writeWorkersSnapshot(
       workers: entry.snapshot.workers,
     };
   }
+  const membersChanged =
+    !sameWorkerList(entry.snapshot.workers, workers) ||
+    (workers.length > 0 && entry.snapshot.leadDeviceId !== nextLeadDeviceId);
   entry.snapshot = {
     ...entry.snapshot,
     workers,
@@ -594,7 +597,8 @@ function writeWorkersSnapshot(
     requestId,
     updatedAt: timestamp,
   };
-  emitEntry(entry);
+  for (const listener of entry.listeners) listener();
+  if (membersChanged) emitGlobal();
   return { leadSessionId, requestId, status: status === 'applied' ? 'applied' : 'failed', workers };
 }
 
