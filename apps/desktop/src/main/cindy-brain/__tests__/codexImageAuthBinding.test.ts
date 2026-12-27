@@ -2,7 +2,12 @@
 import { BUNDLED_CATALOG } from '@cindy/model-providers';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { createAccountCodexImageChannel, getCodexImageAuthBinding, setCodexImageAuthBinding } from '../codexImageAuthBinding.js';
+import {
+  createAccountCodexImageChannel,
+  createCodexImageAuthAcquirer,
+  getCodexImageAuthBinding,
+  setCodexImageAuthBinding,
+} from '../codexImageAuthBinding.js';
 
 afterEach(() => setCodexImageAuthBinding(null));
 
@@ -72,6 +77,41 @@ describe('codexImageAuthBinding', () => {
     await expect(channel.generateImage({ model, prompt: 'fixture' })).rejects.toThrow('Account moved');
     expect(fetchImplementation).toHaveBeenCalledOnce();
     expect(auth.release).toHaveBeenCalledTimes(2);
+  });
+
+  it('forwards host share reserve percent to remote image account acquisition only', async () => {
+    const acquireSubscriptionAccount = vi.fn(async () => ({
+      account: { id: 'acc-1' },
+      assertDispatchable: () => {},
+      observeFailure: () => {},
+      release: () => {},
+    }));
+    const acquire = createCodexImageAuthAcquirer({
+      resolveSubscriptionPoolProvider: ((id: string) => ({
+        kind: 'openai' as const,
+        providerId: id,
+        created: id !== 'openai',
+      })) as never,
+      acquireSubscriptionAccount: acquireSubscriptionAccount as never,
+      getChatgptBridgeAuthForDispatch: vi.fn() as never,
+      invalidateChatgptBridgeAuth: vi.fn() as never,
+      readRemoteReservePercent: () => 15,
+    });
+
+    const remoteLease = await acquire('openai', 'openai/gpt-image-2', true);
+    remoteLease.release();
+    expect(acquireSubscriptionAccount).toHaveBeenCalledWith('openai', 'openai/gpt-image-2', [], false, {
+      remote: true,
+      capability: 'image.generate',
+      reservePercent: 15,
+    });
+
+    const localLease = await acquire('openai-sub-1', 'openai-sub-1/gpt-image-2', false);
+    localLease.release();
+    expect(acquireSubscriptionAccount).toHaveBeenLastCalledWith('openai-sub-1', 'openai-sub-1/gpt-image-2', [], false, {
+      remote: false,
+      capability: 'image.generate',
+    });
   });
 
 });

@@ -33,6 +33,7 @@ import { acquirePageTextAccess } from '@/lib/pageTextAccess';
 import { useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { clearBotGroupDetails, preloadBotGroupDetail } from '../botGroupDetailCache';
 import { BotGroupChatView } from '../BotGroupChatView';
+import zhCN from '../../../i18n/locales/zh-CN/common.json';
 import { ChatThreadPanel } from '../ChatThreadPanel';
 import { RightSidebarHostProvider, type RightSidebarHostBridge } from '@/features/right-sidebar/lib/rightSidebarHostContext';
 import { GroupMaskContext, type GroupMaskPresentation } from '../groupMaskPresentation';
@@ -2770,7 +2771,7 @@ describe('BotGroupChatView', () => {
       select(from, to);
       const formats = new Map<string, string>();
       fireEvent.copy(input, {
-        clipboardData: { clearData: () => formats.clear(), setData: (type: string, text: string) => formats.set(type, text) },
+        clipboardData: { clearData: () => formats.clear(), getData: (type: string) => formats.get(type) ?? '', setData: (type: string, text: string) => formats.set(type, text) },
       });
       return formats.get('text/plain');
     }
@@ -2824,14 +2825,14 @@ describe('BotGroupChatView', () => {
       });
       const partial = new Map<string, string>();
       fireEvent.copy(input, {
-        clipboardData: { clearData: () => partial.clear(), setData: (type: string, text: string) => partial.set(type, text) },
+        clipboardData: { clearData: () => partial.clear(), getData: (type: string) => partial.get(type) ?? '', setData: (type: string, text: string) => partial.set(type, text) },
       });
       expect(partial.get('text/plain')).toBe('irst\n\nsec');
     }
     act(() => { editor.commands.selectAll(); });
     const formats = new Map<string, string>();
     fireEvent.copy(input, {
-      clipboardData: { clearData: () => formats.clear(), setData: (type: string, text: string) => formats.set(type, text) },
+      clipboardData: { clearData: () => formats.clear(), getData: (type: string) => formats.get(type) ?? '', setData: (type: string, text: string) => formats.set(type, text) },
     });
     expect(formats.get('text/plain')).toBe(draft);
     paste(formats.get('text/plain')!);
@@ -3200,6 +3201,68 @@ describe('BotGroupChatView', () => {
       mocks.voiceBusy = false;
       mocks.stopVoice.mockClear();
     }
+  });
+
+  it.each([
+    ['@所有人 帮忙', []],
+    ['@所有人 @张三 帮忙', ['zhang']],
+  ] as const)('explains a people-only broadcast for %s after enabling both broadcasts without reopening the group', async (value, botIds) => {
+    const labels = new Map(Object.entries(zhCN.bots.groupChat.mention).map(([key, label]) => [`bots.groupChat.mention.${key}`, label]));
+    const original = mocks.t;
+    const translate = vi.spyOn(mocks, 't').mockImplementation((key, options) => labels.get(key) ?? original(key, options));
+    onTestFinished(() => { translate.mockRestore(); });
+    const buddy = { ...detail().members[0]!, actorKind: 'bot' as const };
+    const group = detail({
+      serverBacked: true, assistantEnabled: true, supportsMentionAudiences: true, supportsMemberMentionAll: true,
+      allowMemberMentionAll: false, allowMentionAllBots: false, messages: [],
+      members: [
+        { ...buddy, botId: 'self', name: '群主', actorKind: 'human', isSelf: true, role: 'owner' },
+        ...(botIds.length ? [{ ...buddy, botId: 'zhang', name: '张三', actorKind: 'human' as const, isOwned: false }] : []),
+        { ...buddy, botId: 'assistant', name: 'Cindy', assistant: true },
+        ...Array.from({ length: 6 }, (_, index) => ({ ...buddy, botId: `bot-${index}`, name: `伙伴${index}` })),
+      ],
+    });
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group });
+    renderView();
+    const input = await screen.findByRole('textbox');
+    act(() => input.focus());
+    fireEvent.change(input, { target: { value: '@', selectionStart: 1 } });
+    await screen.findByRole('option', { name: /所有人/ });
+    expect(screen.queryByRole('option', { name: /所有伙伴/ })).toBeNull();
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: { ...group, allowMemberMentionAll: true, allowMentionAllBots: true } });
+    act(() => mocks.pushes.forEach(push => push({ groupId: 'g1', change: 'updated' })));
+    await screen.findByRole('option', { name: /所有伙伴/ });
+    fireEvent.change(input, { target: { value } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledOnce());
+    expect(lastSend().mentions).toEqual({ all: true, botIds });
+    expect(mocks.toastInfo).toHaveBeenCalledExactlyOnceWith('@所有人 只提醒真人。要唤醒所有伙伴，请用 @所有伙伴。', expect.anything());
+  });
+
+  it.each([
+    ['@bots 帮忙', { all: false, allBots: true, botIds: [] }, 0],
+    ['@咪咪 帮忙', { all: false, botIds: ['mimi'] }, 0],
+    ['@所有人 @咪咪 帮忙', { all: true, botIds: ['mimi'] }, 0],
+    ['@所有人 @bots 帮忙', { all: true, allBots: true, botIds: [] }, 0],
+    ['@所有人 帮忙', { all: true, botIds: [] }, 1],
+    ['@张三 帮忙', { all: false, botIds: ['zhang'] }, 0],
+    ['@所有人 @张三 帮忙', { all: true, botIds: ['zhang'] }, 1],
+    ['@所有人 @张三 @咪咪 帮忙', { all: true, botIds: ['zhang', 'mimi'] }, 0],
+  ] as const)('only explains people-only broadcasts in thread replies for %s', async (value, mentions, notices) => {
+    const group = detail({
+      serverBacked: true, supportsMentionAudiences: true, allowMentionAllBots: true,
+      members: [
+        ...detail().members,
+        { ...detail().members[0]!, botId: 'zhang', name: '张三', actorKind: 'human', isOwned: false },
+      ],
+    });
+    render(<Tooltip.Provider><ChatThreadPanel group={group} rootId="u1" onClose={vi.fn()} /></Tooltip.Provider>);
+    const input = await screen.findByRole('textbox');
+    fireEvent.change(input, { target: { value } });
+    fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.server.sendReply' }));
+    await waitFor(() => expect(mocks.reply).toHaveBeenCalledOnce());
+    expect(mocks.reply.mock.calls[0]![0].mentions).toEqual(mentions);
+    expect(mocks.toastInfo).toHaveBeenCalledTimes(notices);
   });
 
   it('lists local buddies before Everyone with recent speaker first and inserts the chosen buddy', async () => {
@@ -5826,6 +5889,61 @@ it('shows the NEW unread divider for server groups from readSequence across stal
     await screen.findByText('Live reply');
     expect(screen.queryByTestId('bot-group-new-messages')).toBeNull();
   } finally { mocks.cachedGroup = null; focus.mockRestore(); resetBotReadStateForTests(); }
+});
+
+it('does not acknowledge cached unread messages when the live detail read fails', async () => {
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  const manage = vi.fn().mockResolvedValue({ ok: true });
+  window.electronAPI.maker.chatServer.manage = manage;
+  mocks.cachedGroup = detail({
+    serverBacked: true, historyRevision: 'rev-a', readSequence: '1', hasMoreBefore: true,
+    pageOldestSequence: 10, serverUnread: { count: 5, mentioned: false },
+    messages: [msg({ id: 'm10', sequence: 10, serverSequence: '10', content: 'Cached 10' }), msg({ id: 'm11', sequence: 11, serverSequence: '11', content: 'Cached 11' })],
+  });
+  let fail!: () => void;
+  mocks.getBotGroup.mockImplementation((_groupId: string, options?: { afterSequence?: string }) => options?.afterSequence !== undefined
+    ? Promise.resolve({ ok: true, group: detail({
+        serverBacked: true, historyRevision: 'rev-a', readSequence: '1', hasMoreBefore: true, pageOldestSequence: 10, forwardCursor: '2',
+        messages: [msg({ id: 'm2', sequence: 2, serverSequence: '2', content: 'Unread 2' })],
+      }) })
+    : new Promise((_resolve, reject) => { fail = () => reject(new Error('offline')); }));
+  try {
+    renderView();
+    await waitFor(() => expect(fail).toBeTypeOf('function'));
+    await act(async () => fail());
+    act(() => window.dispatchEvent(new Event('focus')));
+    expect(manage).not.toHaveBeenCalled();
+    expect(document.querySelector('[data-bot-group-message-id="m11"]')).toBeNull();
+  } finally { mocks.cachedGroup = null; focus.mockRestore(); resetBotReadStateForTests(); }
+});
+
+it('prefetches the unread window instead of flashing cached tail messages while the live detail read is pending', async () => {
+  const cached = detail({
+    serverBacked: true, historyRevision: 'rev-a', readSequence: '1', hasMoreBefore: true,
+    pageOldestSequence: 10, serverUnread: { count: 5, mentioned: false },
+    messages: [msg({ id: 'm10', sequence: 10, serverSequence: '10', content: 'Cached 10' }), msg({ id: 'm11', sequence: 11, serverSequence: '11', content: 'Cached 11' })],
+  });
+  mocks.cachedGroup = cached;
+  let finishLive!: (value: unknown) => void;
+  let finishForward!: (value: unknown) => void;
+  mocks.getBotGroup.mockImplementation((_groupId: string, options?: { afterSequence?: string }) => options?.afterSequence !== undefined
+    ? new Promise(resolve => { finishForward = resolve; })
+    : new Promise(resolve => { finishLive = resolve; }));
+  try {
+    renderView();
+    await waitFor(() => expect(finishForward).toBeTypeOf('function'));
+    expect(mocks.getBotGroup.mock.calls.filter(([, options]) => (options as { afterSequence?: string } | undefined)?.afterSequence === '1')).toHaveLength(1);
+    expect(screen.queryByText('Cached 11')).toBeNull();
+    expect(screen.queryByText('Cached 10')).toBeNull();
+    await act(async () => finishForward({ ok: true, group: detail({
+      serverBacked: true, historyRevision: 'rev-a', readSequence: '1', hasMoreBefore: true, pageOldestSequence: 10,
+      forwardCursor: '2', messages: [msg({ id: 'm2', sequence: 2, serverSequence: '2', content: 'Unread 2' })],
+    }) }));
+    await act(async () => finishLive({ ok: true, group: cached }));
+    expect(await screen.findByText('Unread 2')).toBeTruthy();
+    expect(screen.queryByText('Cached 11')).toBeNull();
+    expect(mocks.getBotGroup.mock.calls.filter(([, options]) => (options as { afterSequence?: string } | undefined)?.afterSequence === '1')).toHaveLength(1);
+  } finally { mocks.cachedGroup = null; resetBotReadStateForTests(); }
 });
 
 it('does not mark messages already read on another device as NEW when reopening from cache', async () => {
@@ -12406,7 +12524,7 @@ it('keeps the pasted ordered list start when the document has content outside th
   const secondTo = secondFrom + 'second item'.length;
   act(() => { input.focus(); editor.commands.setTextSelection({ from: secondFrom, to: secondTo }); });
   const formats = new Map<string, string>();
-  fireEvent.copy(input, { clipboardData: { clearData: () => formats.clear(), setData: (type: string, text: string) => formats.set(type, text) } });
+  fireEvent.copy(input, { clipboardData: { clearData: () => formats.clear(), getData: (type: string) => formats.get(type) ?? '', setData: (type: string, text: string) => formats.set(type, text) } });
   expect(formats.get('text/plain')).toBe('8. second item');
   act(() => { input.focus(); editor.commands.setTextSelection({ from: firstFrom, to: secondTo }); });
   fireEvent.paste(input, { clipboardData: { items: [], getData: (type: string) => type === 'text/plain' ? formats.get('text/plain')! : '' } });

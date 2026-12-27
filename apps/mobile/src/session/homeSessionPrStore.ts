@@ -607,7 +607,23 @@ export function refreshHomeSessionPr(
       if (pending.isCancelled?.()) {
         cancelled = true;
         if (previousEntry) {
-          entries.set(key, { ...previousEntry, inflight: false, cancelLoad: undefined });
+          entries.set(key, {
+            ...previousEntry,
+            inflight: false,
+            cancelLoad: undefined,
+            ...(next.value !== previousSnapshot
+              ? { value: next.value, persist: previousEntry.persist ?? next.persist }
+              : {}),
+          });
+        } else if (next.value !== previousSnapshot) {
+          entries.set(key, {
+            ...next,
+            fetchedAt: Number.NEGATIVE_INFINITY,
+            refreshKey: undefined,
+            statusAt: undefined,
+            inflight: false,
+            cancelLoad: undefined,
+          });
         } else {
           entries.delete(key);
         }

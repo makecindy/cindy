@@ -34,6 +34,7 @@ import { effectiveXdGatewayBaseUrl } from '../model-access/effectiveEndpoint.js'
 import { MANAGED_OLLAMA_PROVIDER_ID, isManagedSidecarProviderId } from '../../shared/localModelRuntime.js';
 import { parseAuxiliaryModelRef, type ParsedAuxiliaryModelRef } from '../../shared/auxiliaryModelChain.js';
 import { requestUtilityTextWithinTimeout } from './utilityTextTimeout.js';
+import type { UtilityTransportTrace } from './utilityTransportTrace.js';
 import {
   MAX_REASONING_REQUESTS,
   buildUtilityRequestPlan,
@@ -106,6 +107,7 @@ export type UtilityTextRequestOptions = {
   model?: string;
   pinnedProfileId?: string;
   bypassAuxiliaryModelHealth?: boolean;
+  reservePercent?: number;
 };
 
 export const DEDICATED_AUTO_REVIEW_CANDIDATES = Object.freeze([
@@ -163,6 +165,7 @@ export type AutoReviewAuxiliaryFallback = (
 export interface OneShotCandidatesPorts {
   getCatalog?: typeof getActiveCatalog;
   acquireSubscriptionAccount?: typeof import('../subscription-accounts/runtime.js').acquireSubscriptionAccount;
+  readLegacySubscriptionBelowReserve: typeof import('../subscription-accounts/runtime.js').readLegacySubscriptionBelowReserve;
   createUsageRecorder?: (attribution: AuxiliaryAttribution) => AuxiliaryUsageRecorder;
 
   readClaudeApiKey: typeof import('../maker-host/auth-adapters.js').readClaudeApiKey;
@@ -267,7 +270,7 @@ async function observedStream(response: Parameters<typeof readUtilityTextStream>
 }
 async function observeRejectedResponse(
   response: Parameters<typeof readUtilityTextStream>[0] & { status: number; headers?: { get(key: string): string | null } },
-  wire: string, model: string, secrets: string[], requestText: (string | undefined)[],
+  wire: string, model: string, secrets: string[], requestText: (string | undefined)[], onBodyRead?: () => void,
 ): Promise<Extract<UtilityTextExecutionFailure, { reason: 'http_error' }>> {
   const metadata: Extract<UtilityTextExecutionFailure, { reason: 'http_error' }> = { reason: 'http_error', httpStatus: response.status };
   if (response.status === 402) metadata.quotaExhausted = true;
@@ -301,6 +304,7 @@ async function observeRejectedResponse(
     if (auxiliaryRequestContext.getStore()?.collect) {
       attachUpstreamMessage(metadata, extractUpstreamMessage(raw, complete, response.headers?.get?.('content-type') ?? '', secrets, requestText));
     }
+    if (complete) onBodyRead?.();
     const observed = parseAuxiliaryResponse(raw, wire);
     await recordUsage(observed.tokens, wire, model, observed.model, true);
   } catch {
@@ -691,7 +695,7 @@ function createCustomAutoReviewFallback(): AutoReviewAuxiliaryFallback | undefin
 async function requestDedicatedAutoReviewCandidateText(
   prompt: string,
   candidate: DedicatedAutoReviewCandidate,
-  opts: { timeoutMs: number; signal?: AbortSignal; sessionId?: string },
+  opts: { timeoutMs: number; signal?: AbortSignal; sessionId?: string; transportTrace?: UtilityTransportTrace },
 ): Promise<UtilityTextResult> {
   const { systemPrompt, evidence } = splitAutoReviewPrompt(prompt);
   const profile: UtilityModelProfile = {
@@ -739,6 +743,7 @@ async function requestDedicatedAutoReviewCandidateText(
         maxTokens: DEDICATED_AUTO_REVIEW_MAX_TOKENS,
         timeoutMs: requestOpts?.timeoutMs ?? opts.timeoutMs,
         signal: requestOpts?.signal ?? opts.signal,
+        transportTrace: opts.transportTrace,
         onUnauthorized: () => reportCindyGatewayKeyRejected(apiKey),
       }),
     }], evidence, [], {
@@ -1135,6 +1140,7 @@ async function requestExplicitProviderText(
       validateResponse: opts.validateResponse,
       beforeDispatch: opts.beforeDispatch,
       routeStillCurrent,
+      reservePercent: opts.reservePercent,
     });
   }
 
@@ -1329,6 +1335,7 @@ async function requestBuiltinProviderText(
     validateResponse?: (text: string) => boolean;
     beforeDispatch?: (route: UtilityTextDispatchRoute) => Promise<boolean>;
     routeStillCurrent?: () => boolean;
+    reservePercent?: number;
   },
 ): Promise<UtilityTextResult> {
   const profile: UtilityModelProfile = {
@@ -1436,11 +1443,19 @@ async function requestBuiltinProviderText(
         let creds: Awaited<ReturnType<typeof getChatgptBridgeAuth>>;
         let credentialStillCurrent: (() => boolean) | undefined;
         try {
+          const normalizedModel = catalogModel ? input.model.replace(/^chatgpt\//, '').replace(/\[1m\]$/, '') : undefined;
           lease = await ports.acquireSubscriptionAccount?.(
-            input.provider.id, catalogModel ? input.model.replace(/^chatgpt\//, '').replace(/\[1m\]$/, '') : undefined,
-            [], false, { resuming: false },
+            input.provider.id, normalizedModel,
+            [], false, { resuming: false, ...(input.reservePercent ? { reservePercent: input.reservePercent } : {}) },
           ) ?? null;
           if (signal.aborted) return cancelledUtilityTextResult(profile);
+          if (!lease && input.reservePercent) {
+            const belowReserve = await ports.readLegacySubscriptionBelowReserve('openai', normalizedModel, input.reservePercent);
+            if (signal.aborted) return cancelledUtilityTextResult(profile);
+            if (belowReserve === true) {
+              return { ok: false, reason: 'no_candidate', attempts: [skippedAttempt(profile, 'not_authenticated')] };
+            }
+          }
           if (lease) {
             lease.assertDispatchable();
             lease.running(true);
@@ -1965,8 +1980,10 @@ async function requestProviderHttpText(input: {
   credentialStillCurrent?: () => boolean | Promise<boolean>;
   routeStillCurrent?: () => boolean;
   onUnauthorized?: () => void;
+  transportTrace?: UtilityTransportTrace;
 }): Promise<string> {
   const controller = utilityRequestDeadline(input.signal, input.timeoutMs ?? 90_000);
+  const trace = input.transportTrace;
   let currentWire: ProviderWire | undefined;
   let dispatches = 0;
   let started = false;
@@ -1988,10 +2005,16 @@ async function requestProviderHttpText(input: {
         })
         .flatMap(([, value]) => [value, value.replace(/^[A-Za-z][A-Za-z0-9._-]*\s+/, '')]);
     };
+    const bodyRead = () => {
+      if (!controller.signal.aborted) trace?.observe('complete');
+    };
     const rejected = (response: Awaited<ReturnType<typeof undiciFetch>>, step: UtilityRequestStep) =>
-      observeRejectedResponse(response, step.wire, targetFor(step).model, secretsFor(step), [input.prompt, instructions]);
+      observeRejectedResponse(response, step.wire, targetFor(step).model, secretsFor(step), [input.prompt, instructions], bodyRead);
     const read = (response: Awaited<ReturnType<typeof undiciFetch>>, step: UtilityRequestStep) =>
-      observedStream(response, step.wire, targetFor(step).model, raw => checkProviderEnvelope(raw, response.status, secretsFor(step), [input.prompt, instructions]), input.onText);
+      observedStream(response, step.wire, targetFor(step).model, raw => {
+        bodyRead();
+        return checkProviderEnvelope(raw, response.status, secretsFor(step), [input.prompt, instructions]);
+      }, input.onText);
     const buildBody = (step: UtilityRequestStep, raisedBudget?: number): Record<string, unknown> => {
       const { model, defaultMaxTokens } = targetFor(step);
       const minimal = step.minimalBody === true;
@@ -2060,18 +2083,21 @@ async function requestProviderHttpText(input: {
       return !input.routeStillCurrent || input.routeStillCurrent();
     };
     const context = auxiliaryRequestContext.getStore();
-    const observe: Parameters<typeof undiciFetch>[2] = context ? event => {
+    const observe: Parameters<typeof undiciFetch>[2] = context || trace ? event => {
+      trace?.observe(event);
+      if (!context) return;
       if (event === 'dispatch') dispatches += 1;
       else started = true;
     } : undefined;
     const send = async (step: UtilityRequestStep, body: Record<string, unknown>) => {
       controller.signal.throwIfAborted();
+      trace?.observe('prepare');
       if (!(await canDispatch())) {
         throw new UtilityTextExecutionError({ reason: 'request_failed' });
       }
       controller.signal.throwIfAborted();
       const target = targetFor(step);
-      return undiciFetch(target.endpoint, {
+      const received = await undiciFetch(target.endpoint, {
         method: 'POST',
         signal: controller.signal,
         headers: {
@@ -2080,6 +2106,8 @@ async function requestProviderHttpText(input: {
         },
         body: JSON.stringify(body),
       }, observe);
+      trace?.observe('response');
+      return received;
     };
 
     const memoryKey = input.memoryKey
@@ -2185,6 +2213,7 @@ async function requestProviderHttpText(input: {
       wire: step.wire,
       step: utilityRequestStepKey(step),
       requests,
+      ...(text && !controller.signal.aborted ? trace?.fields() : {}),
     });
     if (!text) {
       if (step.wire === 'chat-completions') {

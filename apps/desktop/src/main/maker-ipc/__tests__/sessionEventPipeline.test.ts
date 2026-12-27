@@ -1062,7 +1062,17 @@ describe('production Session event pipeline', () => {
         sdkError: 'stream_closed',
         reason: 'upstream',
         errorStatus: 529,
-        toolLoop: { kind: 'pingpong', count: 4, detail: 'provider text' },
+        toolLoop: {
+          kind: 'pingpong',
+          count: 4,
+          detail: 'provider text',
+          invalidArgs: {
+            toolName: 'mcp:cindy_helper:call_tool',
+            errorCode: 'INVALID_ARGS',
+            missing: ['args'],
+            hint: 'forged detail',
+          },
+        },
         outputLimit: { outputTokens: 64, reasoningTokens: 65 },
         usageLimit: true,
         usageResetAt: 1_800_000_000_000,
@@ -1076,7 +1086,15 @@ describe('production Session event pipeline', () => {
           sdkError: 'stream_closed',
           reason: 'upstream',
           errorStatus: 529,
-          toolLoop: { kind: 'pingpong', count: 4 },
+          toolLoop: {
+            kind: 'pingpong',
+            count: 4,
+            invalidArgs: {
+              toolName: 'mcp:cindy_helper:call_tool',
+              errorCode: 'INVALID_ARGS',
+              missing: ['args'],
+            },
+          },
           outputLimit: { outputTokens: 64 },
           usageLimit: true,
           usageResetAt: 1_800_000_000_000,
@@ -2227,6 +2245,25 @@ describe('production Session event pipeline', () => {
         sessionId: 'task',
         status: 'error',
         diagnostic: expectedDiagnostic,
+      }),
+    );
+    await h.dispose();
+  });
+
+  it.each(['max_tokens', 'max_turn_requests'])('reports ACP %s as a Worker failure with partial output', async (stopReason) => {
+    const h = harness();
+    h.emit(event('done', {
+      type: 'acp/prompt_end', status: 'completed', stopReason, result: 'partial',
+    }, { source: undefined, sessionInstanceId: h.session.instanceId, sessionTurnGeneration: 0 }));
+    await microtasks();
+    expect(h.deps.onPluginTaskTerminal).toHaveBeenCalledWith('task', {
+      instanceId: h.session.instanceId, generation: 0,
+    }, 'completed', undefined, undefined);
+    expect(h.deps.onSuccessfulProductTurn).toHaveBeenCalledTimes(1);
+    expect(h.deps.onUnsuccessfulProductTurn).not.toHaveBeenCalled();
+    expect(h.deps.orcaTeamServiceForEvents.handleWorkerTerminalTurn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: 'error', finalText: 'partial', diagnostic: `Turn ended with status: ${stopReason}`,
       }),
     );
     await h.dispose();
@@ -5596,6 +5633,22 @@ describe('Bot adapters in the shared event pipeline', () => {
     await microtasks();
     expect(settleLaneTurn).toHaveBeenCalledWith(expect.objectContaining({
       sessionId: 'task', activeInputClientId: 'bot-group:g1:turn:bot-a', outcome: 'done', resultText: '我来补充',
+    }));
+    await h.dispose();
+  });
+
+  it.each(['max_tokens', 'max_turn_requests'] as const)('settles ACP group-lane %s as an error', async stopReason => {
+    const h = harness();
+    const settleLaneTurn = vi.fn(async () => true);
+    (h.deps as unknown as { botGroupChatServiceHolder: unknown }).botGroupChatServiceHolder = { settleLaneTurn };
+    h.deps.agentInputCoordinatorHolder.getActiveInputClientId.mockReturnValue('bot-group:g1:turn:bot-a');
+    h.emit(event('done', {
+      type: 'acp/prompt_end', status: 'completed', stopReason, result: 'partial',
+    }));
+    await microtasks();
+    expect(settleLaneTurn).toHaveBeenCalledWith(expect.objectContaining({
+      activeInputClientId: 'bot-group:g1:turn:bot-a', outcome: 'error', resultText: 'partial',
+      failureDiagnostic: expect.objectContaining({ stage: 'runtime' }),
     }));
     await h.dispose();
   });

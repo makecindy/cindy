@@ -1,3 +1,7 @@
+import { realpath } from 'node:fs/promises';
+import path from 'node:path';
+import { statEntry } from '@cindy/file-browser-core';
+
 export interface ReusableUploadRecord {
   key: string;
   size: number;
@@ -201,6 +205,90 @@ export function startCoordinatedExportJob(
     });
   });
   return { ok: true, transferId, size: job.size, mtimeMs: deps.mtimeMs };
+}
+
+export const EXPORT_JOB_LINGER_MS = 10 * 60 * 1000;
+
+export interface FileExportRequest {
+  relPath?: string;
+  maxBytes?: number;
+  videoCompat?: string;
+  reusable?: boolean;
+  skipCache?: boolean;
+}
+
+export interface FileExportScope extends Pick<ExportUploadJobDeps, 'ownerScope' | 'resolveCompat' | 'upload'> {
+  readonly dedupScope: readonly string[];
+  assertCurrent(): void;
+}
+
+export function createFileExports<TScope extends FileExportScope>(onError: (transferId: string, err: unknown) => void) {
+  const jobs = new Map<string, ExportJobState>();
+  const scopes = new Map<string, TScope>();
+  const coordinator = createExportUploadCoordinator<ExportJobState>();
+  const setTerminal = (transferId: string, job: ExportJobState): void => {
+    jobs.set(transferId, job);
+    const timer = setTimeout(() => { jobs.delete(transferId); scopes.delete(transferId); }, EXPORT_JOB_LINGER_MS);
+    timer.unref?.();
+  };
+  const bad = (message: string) => ({ ok: false as const, message });
+
+  return {
+    async start(workdir: string, args: FileExportRequest, scopeOf: () => TScope) {
+      try {
+        const scope = scopeOf();
+        const st = await statEntry(workdir, args.relPath ?? '');
+        if (args.maxBytes !== undefined && st.size > args.maxBytes) {
+          return bad('REMOTE_FILE_TOO_LARGE');
+        }
+        const realAbs = await realpath(path.join(workdir, st.relPath));
+        const realRoot = await realpath(workdir);
+        if (realAbs !== realRoot && !realAbs.startsWith(realRoot + path.sep)) {
+          return bad(`path escapes workdir: ${st.relPath}`);
+        }
+        const videoCompat = args.videoCompat === 'mp4' ? 'mp4' : undefined;
+        const dedupKey = JSON.stringify([
+          scope.ownerScope, ...scope.dedupScope, realAbs, st.size, st.mtimeMs, args.maxBytes ?? null, videoCompat ?? null,
+        ]);
+        const started = startCoordinatedExportJob(coordinator, {
+          ownerScope: scope.ownerScope,
+          dedupKey,
+          reuseKey: `${dedupKey}:reusable`,
+          realAbs,
+          initialSize: st.size,
+          mtimeMs: st.mtimeMs,
+          maxBytes: args.maxBytes,
+          videoCompat,
+          reusable: args.reusable === true,
+          skipCache: args.skipCache === true,
+          jobs,
+          setTerminal,
+          assertCurrent: scope.assertCurrent,
+          resolveCompat: scope.resolveCompat,
+          upload: scope.upload,
+          onError,
+        });
+        if (!scopes.has(started.transferId)) scopes.set(started.transferId, scope);
+        return started;
+      } catch (err) {
+        return bad(String(err));
+      }
+    },
+    status(transferId: string | undefined, readable: (scope: TScope) => boolean = () => true) {
+      const job = jobs.get(transferId ?? '');
+      const scope = scopes.get(transferId ?? '');
+      if (!job || !scope || !readable(scope)) return bad(`unknown transfer: ${transferId ?? '<none>'}`);
+      return {
+        ok: true as const,
+        state: job.state,
+        key: job.key,
+        message: job.message,
+        size: job.size,
+        uploaded: job.uploaded,
+        ...(job.mimeType ? { mimeType: job.mimeType } : {}),
+      };
+    },
+  };
 }
 
 export function createSingleFlightMap<T>() {

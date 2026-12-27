@@ -19,6 +19,14 @@ export function getVideoSettlementObserver(): VideoSettlementObserver | undefine
   return desktopObserver;
 }
 
+const TASK_QUERY_TEMPLATE = /^[A-Za-z0-9_.-]{1,64}=\{taskId\}$/;
+
+function isTaskQueryTemplate(template: string): boolean {
+  const split = template.indexOf('?');
+  const pathname = template.slice(0, split);
+  return !/[\\?#]/.test(pathname) && !pathname.includes('{taskId}') && TASK_QUERY_TEMPLATE.test(template.slice(split + 1));
+}
+
 export function videoSettlementTask(input: {
   owner: string | null;
   baseUrl: string;
@@ -28,14 +36,16 @@ export function videoSettlementTask(input: {
   model: string;
 }): VideoSettlementTask | null {
   if (!input.owner || input.method !== 'GET' || !input.taskId || !input.path.includes('{taskId}')) return null;
+  const taskQuery = input.path.includes('?');
+  if (taskQuery && !isTaskQueryTemplate(input.path)) return null;
   try {
     const base = new URL(input.baseUrl);
     const path = input.path.replaceAll('{taskId}', encodeURIComponent(input.taskId))
       .replaceAll('{model}', encodeURIComponent(input.model));
     if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password ||
-        !path.startsWith('/') || path.startsWith('//') || /[\\\\?#]/.test(path)) return null;
+        !path.startsWith('/') || path.startsWith('//') || (!taskQuery && /[\\?#]/.test(path))) return null;
     const url = new URL(path, base.origin);
-    if (url.origin !== base.origin || url.pathname !== path) return null;
+    if (url.origin !== base.origin || url.pathname + url.search !== path) return null;
     return { owner: input.owner, taskId: input.taskId, gatewayOrigin: base.origin, pollPath: path };
   } catch {
     return null;

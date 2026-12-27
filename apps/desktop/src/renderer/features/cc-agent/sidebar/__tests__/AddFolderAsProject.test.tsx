@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
@@ -8,7 +8,8 @@ import { __testing as ownerTesting, setDataOwnerGeneration } from '@/contexts/da
 import { recentWorkdirsStore } from '@/lib/recentWorkdirsStore';
 import type { HostProjectAliasesSnapshot } from '@cindy/maker-shared/project-alias-sync';
 import type { Session } from '@/lib/ccAgent.types';
-import type { ProjectNode } from '../../lib/projectGrouping';
+import { useProjectPickerOptions } from '@/hooks/useProjectPickerOptions';
+import { filterSidebarProjectNodes, groupSessions, type ProjectNode } from '../../lib/projectGrouping';
 import { AddFolderAsProjectDialog, AddFolderAsProjectMenuItem } from '../AddFolderAsProject';
 import { ProjectMenuItems } from '../sections/ProjectNode';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
@@ -115,6 +116,7 @@ function installHost({
       localDb: {
         recentWorkdirs: { list },
         projectAliases: {
+          list: vi.fn().mockResolvedValue([]),
           snapshot: vi.fn().mockResolvedValue(snapshot),
           onChanged: vi.fn(() => () => {}),
           iconImage: vi.fn().mockResolvedValue(null),
@@ -171,6 +173,31 @@ afterEach(() => {
 });
 
 describe('adding an unregistered local folder group as a project', () => {
+  it('[platform: win32] lets a folder whose only task is pinned enter the move picker after confirmation', async () => {
+    const folder = 'F:/工作目录';
+    const host = installHost({ platform: 'win32', picked: folder });
+    const time = '2026-12-01T00:00:00.000Z';
+    const task = session(folder, { status: 'active', userSendAt: time, pinnedAt: time, updatedAt: time });
+    const groups = groupSessions([task], { includePinnedInProjects: true, localPlatform: 'win32' });
+    const [row] = filterSidebarProjectNodes(groups.projects, { hideEmptyProjects: false });
+    expect(groups.pinned).toEqual([task]);
+    expect(row.sessions).toEqual([]);
+    const view = await renderMenu(row);
+    const picker = renderHook(useProjectPickerOptions);
+    expect(picker.result.current).toEqual([]);
+
+    fireEvent.click(screen.getByRole('menuitem', { name: ITEM }));
+    const create = await screen.findByRole('button', { name: 'projectSettings.createAction' });
+    await waitFor(() => expect((create as HTMLButtonElement).disabled).toBe(false));
+    expect(host.updateInfo).not.toHaveBeenCalled();
+    fireEvent.click(create);
+    await waitFor(() => expect(picker.result.current.map((item) => item.path)).toEqual([folder]));
+    expect(host.updateInfo).toHaveBeenCalledTimes(1);
+    view.unmount();
+    await renderMenu(row);
+    expect(screen.queryByRole('menuitem', { name: ITEM })).toBeNull();
+  });
+
   it('registers only after the user confirms the folder in the picker and then in the create form', async () => {
     const host = installHost();
     await renderMenu(folderGroup());

@@ -1314,6 +1314,32 @@ test('targets-request settles a steered note whose turn ends before the steer fi
   assert.deepEqual(late.result, { instanceId: live.instanceId, generation: 1, outcome: 'completed' });
 });
 
+test('targets-request settles a note whose turn ends while plugins are paused for desktop', async t => {
+  const f = await boundTargetQueue(t);
+  const target = { kind: 'task', id: f.taskId };
+  assert.equal((await f.call({ kind: 'send', requestKey: 'paused', target, text: 'Paused note' })).data.delivery, 'queue');
+  await waitUntil(() => f.maker.getSession(f.taskId)?.sent.length === 1, 'the note must start a turn');
+  const live = f.maker.getSession(f.taskId)!;
+  f.queue.holdForDesktop(HOLD_MESSAGE);
+  f.runtime.pauseForDesktop(HOLD_MESSAGE);
+  live.emit({ type: 'done', data: { status: 'completed' } });
+  await waitUntil(async () => f.queue.acceptedInputProvenance(f.taskId) === null
+    && (await f.queue.getProjection(f.taskId)).turnInProgress !== true, 'the turn must finish while plugins are paused');
+  assert.equal(f.db.prepare(`SELECT 1 FROM plugin_task_requests WHERE operation = 'target' AND request_key = 'paused'
+    AND json_extract(payload, '$.terminal') IS NOT NULL`).get(), undefined);
+  assert.equal(await f.queue.releaseDesktopHold(), true);
+  const restarted = f.sandbox.waitForPage(f.sandbox.pages.length + 1);
+  assert.equal(await f.runtime.resumeAfterDesktop(), true);
+  const resumed = await restarted;
+  const receipt = await resumed.send('send', { type: 'targets-request', kind: 'get', requestKey: 'paused' }) as {
+    ok: boolean; data: { status: string; settled: boolean; result?: { outcome: string } };
+  };
+  assert.equal(receipt.ok, true);
+  assert.equal(receipt.data.status, 'accepted');
+  assert.equal(receipt.data.settled, true, 'a receipt whose turn ended during the desktop pause must settle');
+  assert.equal(receipt.data.result?.outcome, 'completed');
+});
+
 test('targets-request delegates a scoped note to a bot only once Host review is attached and reviews it with that scope', async t => {
   const f = await boundTargetQueue(t, { delegation: true, companions: ['bot-d'] });
   const pluginId = installedGhostStoragePart(f.installed.get('query-full')!);
@@ -4017,6 +4043,7 @@ async function runSignedTask(t: TestContext, requested: string, restart?: Restar
           events.push(String(patch.permissionMode));
         },
         async syncBotLinkedLanePermissions() {},
+        onBotPermissionChanged() {},
         markRemoteSettingPersistedInsideHandler() { assert.fail(); },
       }, key, next, remote),
     });

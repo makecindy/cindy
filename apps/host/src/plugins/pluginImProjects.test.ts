@@ -120,10 +120,11 @@ async function sharedProjects(t: TestContext) {
   const { alpha, beta } = dirs as { alpha: string; beta: string };
   setSharedProjectPref('alpha', { permissionMode: 'ask' });
   setSharedProjectPref('beta', { permissionMode: 'bypassPermissions' });
-  const state: { onSync?(): void } = {};
+  const state: { onSync?(): void; removed?: Record<string, string> } = {};
   const ports = createHostImProjectPorts({
-    workspaces: () => dirs,
+    workspaces: () => dirs, removedProjects: () => state.removed ?? {},
     async syncWorkspaces() { state.onSync?.(); },
+    loadCatalog: async () => null,
     routePorts: {} as never, listProviders: async () => localTaskCatalog().views,
     isCurrent: () => true, assertCurrent() {}, log: { warn() {} },
   });

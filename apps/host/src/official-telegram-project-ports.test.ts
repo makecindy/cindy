@@ -122,7 +122,7 @@ test('an explicit project sync refreshes the shared list even while every offici
 
 test('installed project ports are released by reference', () => {
   const deps = {
-    workspaces: () => ({}), syncWorkspaces: async () => {}, routePorts: {} as never,
+    workspaces: () => ({}), removedProjects: () => ({}), syncWorkspaces: async () => {}, loadCatalog: async () => null, routePorts: {} as never,
     listProviders: async () => [], isCurrent: () => true, assertCurrent() {}, log: { warn() {} },
   };
   const older = createHostImProjectPorts(deps);

@@ -85,7 +85,7 @@ export function pluginAccounts(s: Source, now: number, pool?: QuotaRoutingPoolSu
     const cached = pool?.accounts.find(item => item.id === a.id && !item.paused);
     return { id: a.id, state: !usable ? 'unavailable' : a.usable ? 'ready' : 'limited',
       coolingScopes: usable ? a.coolingScopes ?? cached?.coolingScopes : undefined,
-      updated: usage?.updatedAt, windows: usage ? pluginEngineUsageWindows(usage, now) : usable ? cached?.windows : [],
+      updated: usage?.updatedAt, windows: usage ? pluginEngineUsageWindows(usage, now, { includeExpired: true }) : usable ? cached?.windows : [],
       balances: usage?.balances?.map(b => ({ amount: Number(b.amount), currency: b.currency })) };
   }) ?? null;
 }

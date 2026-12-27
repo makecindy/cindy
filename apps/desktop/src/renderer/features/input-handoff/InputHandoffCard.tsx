@@ -321,6 +321,11 @@ function InputHandoffStepDialog({
   onClose: () => void;
 }) {
   const { t } = useTranslation();
+  const formKey = JSON.stringify([sessionId, inputHandoffStepKey(snapshot)]);
+  const place = JSON.stringify([snapshot.source.origin, snapshot.command]);
+  const [draft, setDraft] = useState<{ key: string; place: string; values: InputHandoffValues } | null>(null);
+  if (draft && (draft.key !== formKey || (!open && draft.place !== place))) setDraft(null);
+  else if (draft && draft.place !== place) setDraft({ ...draft, place });
   const mode = inputHandoffDialogMode(snapshot);
   const formId = `input-handoff-${snapshot.requestId}`;
   const revisionKey = `${snapshot.requestId}:${snapshot.revision}`;
@@ -376,12 +381,21 @@ function InputHandoffStepDialog({
         <InputHandoffDeviceCode snapshot={snapshot} />
         {mode === 'fields' && (
           <InputHandoffStepForm
-            key={inputHandoffStepKey(snapshot)}
+            key={formKey}
+            open={open}
             formId={formId}
             snapshot={snapshot}
             busy={busy}
             inputBlocked={inputBlocked}
-            onSubmit={onSubmit}
+            plainDraft={draft?.values ?? {}}
+            onPlainChange={(id, value) => setDraft((current) => ({
+              key: formKey, place, values: { ...current?.values, [id]: value },
+            }))}
+            onSubmit={async (values, action) => {
+              const accepted = await onSubmit(values, action);
+              if (accepted) setDraft((current) => current?.values === draft?.values ? null : current);
+              return accepted;
+            }}
             onStart={onStart}
           />
         )}

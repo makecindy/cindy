@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { describe, expect, it } from 'vitest';
 import { isUnsupportedResponsesImageErrorPayload } from '@cindy/responses-chat-bridge';
-import { PROVIDER_MODEL_CATALOG, buildUserProvider, providerModelRecord } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, PROVIDER_MODEL_CATALOG, buildUserProvider, providerModelRecord } from '@cindy/model-providers';
 import { invocationModelRecord, NATIVE_BRIDGE_SESSION_HEADER } from '../pi-provider-transport.js';
 import { claudeProviderReasoningNamespace, createClaudeProviderBridge } from '../claude-provider-bridge.js';
 
@@ -57,6 +57,24 @@ const chatStream = [
 ].map(frame => `data: ${JSON.stringify(frame)}\r\n\r\n`).join('') + 'data: [DONE]\r\n\r\n';
 
 describe('Claude Code custom provider translation', () => {
+  const message = 'The parameter `input` specified in the request are not valid: Invalid input: Maximum of 1000 items allowed in input. Request id: req-synthetic-1';
+  it.each([
+    JSON.stringify({ code: 'InvalidParameter', message, param: '', type: 'BadRequest' }),
+    JSON.stringify({ message: 'Gateway - ' + JSON.stringify({ error: { message } }) }),
+    JSON.stringify({ error: { message: JSON.stringify({ detail: message }) } }),
+    'InvalidParameter: ' + message,
+  ])('recognizes the gateway input parameter limit without logging the request id (%#)', async body => {
+    const events: unknown[] = [];
+    const messages = Array.from({ length: 1301 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: 'hello' }));
+    const result = await runBridge('openai-responses', true, '', () => {}, {
+      onDiagnostic: event => events.push(event),
+      fetchImpl: async () => new Response(body, { status: 400 }),
+    }, 'max', false, {}, { model: 'tongyi/deepseek-v4.1-flash-1214', messages });
+    expect(result.status).toBe(400);
+    expect(JSON.parse(result.body).error.message).toBe(body);
+    expect(events).toEqual([{ event: 'upstream-http-error', status: 400, reason: 'input-item-limit', inputItemCount: 1301 }]);
+  });
+
   it.each([
     ['limit', 400, { event: 'upstream-http-error', status: 400, reason: 'input-item-limit', inputItemCount: 1 }],
     ['echo', 400, { event: 'upstream-http-error', status: 400, reason: 'unknown', inputItemCount: 1 }],
@@ -405,5 +423,29 @@ describe('OpenCode Go session identity through the native Claude bridge (#5325)'
     expect(result.status).toBe(200);
     expect(sent?.get(NATIVE_BRIDGE_SESSION_HEADER)).toBeNull();
     expect(sent?.get('x-opencode-session')).toBeNull();
+  });
+
+  it('sets reasoning_effort to none for GPT-6 Luna Chat tool requests in both native and fallback paths', async () => {
+    const provider = buildUserProvider({ id: 'custom-luna', name: 'Custom Luna', runtimes: {
+      'claude-code': { baseUrl: 'https://supplier.example/v1', wireProtocol: 'openai-chat', models: [{ id: 'gpt-6-luna', name: 'GPT-6 Luna' }] },
+    } }, { modelRegistry: BUNDLED_CATALOG.modelRegistry });
+    const row = invocationModelRecord(provider.models['claude-code']![0], 'https://supplier.example/v1', 'openai-completions')!;
+    expect(row.efforts).toContain('max');
+    const requestBody = {
+      model: 'gpt-6-luna',
+      tools: [{ name: 'lookup', input_schema: { type: 'object', properties: { q: { type: 'string' } } } }],
+    };
+    for (const extras of [
+      { model: row, nativeUpstream: 'https://supplier.example/v1', efforts: row.efforts },
+      { efforts: ['low', 'medium', 'high', 'xhigh', 'max'] as const },
+    ]) {
+      let sentBody: Record<string, unknown> | undefined;
+      const result = await runBridge('openai-chat', true, chatStream, (_url, init) => {
+        sentBody = JSON.parse(String(init?.body));
+      }, extras, 'max', false, {}, requestBody);
+      expect(result.status).toBe(200);
+      expect(sentBody?.reasoning_effort).toBe('none');
+      expect(sentBody?.tools).toEqual([expect.objectContaining({ type: 'function' })]);
+    }
   });
 });

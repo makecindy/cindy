@@ -96,6 +96,7 @@ import { remoteSessionStore, sessionPendingWrites } from '../session/remoteSessi
 import { getRemoteHistoryView, mountRemoteHistoryView } from '../session/remoteHistoryViews';
 import { normalizeRemoteMessages } from '../session/messageNormalize';
 import type { RemoteMessage, RemoteSession } from '../session/types';
+import { useDeviceProviders } from '../device-link/useDeviceProviders';
 import { getDeviceFetchEpoch, getDeviceProvidersGen, subscribeDeviceProviders, subscribeDeviceProvidersGen } from '../device-link/deviceProvidersCache';
 import { cachedHostModelGroups, resetHostModelGroupsCacheForTests, useHostModelGroupsState } from '../session/hostModelGroups';
 import { useRemoteAgentCatalogs } from '../session/useRemoteAgentCatalogs';
@@ -914,6 +915,45 @@ describe('Provider device roster reads', () => {
     expect(context.getConnectionState?.('M')?.usingRetainedDirect).toBe(true);
     expect(mutating).not.toHaveBeenCalled();
     mutating.mockRestore();
+  });
+
+  it('retries model auto-refresh when only the old computer reconnects after upgrading', async () => {
+    const deviceId = 'picker-upgrade';
+    const client = transport.clients.at(-1)!;
+    const presence = (online: boolean) => act(async () => client.presenceChanged({
+      deviceId, deviceName: 'Host', platform: 'darwin', appVersion: online ? 'new' : 'old',
+      online, remoteControlEnabled: online, busy: false, lastSeenAt: 1,
+    }));
+    function Picker({ open }: { open: boolean }) {
+      useDeviceProviders(deviceId, open);
+      return null;
+    }
+    const show = (open: boolean) => act(async () => render(createElement(Picker, { open })));
+    const refresh = vi.fn();
+    client.openLink.mockResolvedValue(accepted());
+    client.invoke.mockImplementation(async (_id, { channel }) => {
+      if (channel === 'maker:provider:models-auto-refresh') {
+        refresh();
+        if (refresh.mock.calls.length === 1) {
+          return { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: 'unsupported' } };
+        }
+        return { ok: true, result: { ok: true } };
+      }
+      return { ok: true, result: { providers: [] } };
+    });
+    await act(async () => client.statusChanged('online'));
+    await act(async () => { await context.openLink(deviceId); });
+    const epoch = context.connectionEpoch;
+    await show(true);
+    await show(false);
+    await show(true);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    await show(false);
+    await presence(false);
+    await presence(true);
+    expect(context.connectionEpoch).toBe(epoch);
+    await show(true);
+    expect(refresh).toHaveBeenCalledTimes(2);
   });
 
   it('trusts Worker run state only while the computer link advertises Worker activity', async () => {
@@ -1997,6 +2037,27 @@ describe('Provider pre-send link recovery', () => {
       expect(read()).toEqual({ phase: 'before_handoff', retryCount: 1 });
       await act(async () => pending[1].resolve());
       expect(read()).toBeNull();
+    });
+
+    it.each([
+      ['CINDY_UPSTREAM_DISCONNECTED', 'SYNC_PEER_APP_DISCONNECTED'],
+      ['CINDY_APP_UPGRADING', 'SYNC_PEER_APP_UPGRADING'],
+      ['CINDY_DAEMON_UPGRADING', 'SYNC_PEER_APP_UPGRADING'],
+      ['CINDY_UPSTREAM_SUPERSEDED', 'SYNC_PEER_APP_SWITCHING'],
+      ['REMOTE_DAEMON_STOPPED', 'SYNC_PEER_APP_SWITCHING'],
+      ['DAEMON_OWNER_UNAVAILABLE', 'SYNC_PEER_APP_SWITCHING'],
+      ['UPSTREAM_INVOKE_TIMEOUT', 'SYNC_PEER_APP_TIMEOUT'],
+    ])('names a computer that answers without its app (%s) and sends the subscription once', async (message, errorCode) => {
+      const client = transport.clients[0];
+      client.openLink.mockResolvedValue(accepted(supported));
+      client.invoke.mockResolvedValue({ ok: false, error: { code: 'IPC_ERROR', message } });
+      vi.mocked(mobileDebugLog).mockClear();
+      const { done } = await subscribe();
+      await act(async () => { await done; });
+      expect(await done).toMatchObject({ message });
+      expect(mobileDebugLog).toHaveBeenCalledWith('info', 'device-link', 'recovery phase',
+        expect.objectContaining({ phase: 'subscription', outcome: 'failed', errorCode }));
+      expect(sentOn(client, 'device-link:subscribe')).toHaveLength(1);
     });
 
     it('counts the existing resend after a timeout', async () => {

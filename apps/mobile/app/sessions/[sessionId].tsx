@@ -284,7 +284,7 @@ import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
 import { focusRecoverySession } from '@/device-link/foregroundRecovery';
 import { sessionOpenFor } from '@/debug/sessionOpen';
 import { buildRemoteHistoryFreshnessKey, findRemoteHistoryView, useRemoteHistoryView } from '@/session/remoteHistoryView';
-import { HistoryViewHandoff, historyAfter, historyViewEndMs, isHistoryViewUnavailable } from '@cindy/maker-shared/message-window';
+import { HistoryViewHandoff, earlierHistoryAfter, historyAfter, historyViewEndMs, isHistoryViewUnavailable } from '@cindy/maker-shared/message-window';
 import { ErrorNotice, ErrorNoticeAction } from '@/components/ErrorNotice';
 import {
   consumePendingSideChatMenuAction,
@@ -310,6 +310,8 @@ import { useSideChatCount } from '@/session/useSideChatCount';
 import { SessionTaskLayout, type SessionTaskChrome } from '@/session/SessionTaskLayout';
 import { buildMobileSessionRenderWindow, mobileSessionHistoryBoundary } from '@/session/mobileHistoryRender';
 import { createMobileMakerTransport } from '@/device-link/mobileMakerTransport';
+import { insertMobileTurnChanges } from '@/session/mobileTurnChanges';
+import { useMobileTurnChanges } from '@/session/useMobileTurnChanges';
 import { useForkRecovery } from '@/session/useForkRecovery';
 import { startFocusedTopicSubscription } from '@/device-link/focusedTopicSubscription';
 import { InteractionPanel, type MobilePlanViewerState } from '@/session/InteractionPanel';
@@ -904,6 +906,10 @@ import {
   refreshMobileVoiceDictionary,
 } from '@/session/mobileVoiceDictionaryCache';
 import {
+  applyMobileVoiceInteractionSoundToCredential,
+  hydrateMobileVoiceInteractionSounds,
+} from '@/session/mobileVoiceInteractionSoundStore';
+import {
   playMobileVoiceInputEndCue,
 } from '@/session/mobileVoiceCue';
 import {
@@ -941,7 +947,7 @@ import {
   findHistoryWindowGap,
   historyWindowGapKey,
 } from '@/session/historyWindowGap';
-import { isHiddenSyntheticTriggerItem, type MobileMessageRenderItem } from '@/session/messageRenderModel';
+import { dropSyntheticTriggerItems, isHiddenSyntheticTriggerItem, type MobileMessageRenderItem } from '@/session/messageRenderModel';
 import { deriveMyQuestions, currentMyQuestion } from '@/session/myQuestions';
 import { mergeLoadedWithIndexedQuestions } from '@/session/mobileNavIndex';
 import { useMobileNavIndex } from '@/session/useMobileNavIndex';
@@ -1531,17 +1537,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const sideChatBoundary = mobileSessionHistoryBoundary(currentSession);
   const unfilteredHistoryView = useRemoteHistoryView(deviceId, sessionId, maker,
     () => messageScreenFocusedRef.current && messageAppActiveRef.current, remoteHistoryAvailable && !creationBlocksReads);
+  const currentClearedAt = Date.parse(currentSession?.clearedAt ?? '');
+  const clearedAtMs = Number.isFinite(currentClearedAt) ? currentClearedAt : null;
   const historyView = useMemo(() => ({ ...unfilteredHistoryView,
-    snapshot: historyAfter(unfilteredHistoryView.snapshot, sideChatBoundary)!,
-  }), [unfilteredHistoryView.view, unfilteredHistoryView.snapshot, unfilteredHistoryView.cacheRestoring, sideChatBoundary]);
+    snapshot: earlierHistoryAfter(historyAfter(unfilteredHistoryView.snapshot, sideChatBoundary)!,
+      clearedAtMs === null ? null : clearedAtMs + 1),
+  }), [unfilteredHistoryView.view, unfilteredHistoryView.snapshot, unfilteredHistoryView.cacheRestoring, sideChatBoundary, clearedAtMs]);
   useEffect(() => {
     if (messageScreenFocusedRef.current && messageAppActiveRef.current) historyView.view.setActive(true);
   }, [connectionEpoch, messageReloadRevision, historyView.view]);
   const routeFocusKey = routeFocusClientId
     ? `${sessionId}:${routeFocusClientId}:${routeFocusRequestKey ?? 'default'}`
     : null;
-  const currentClearedAt = Date.parse(currentSession?.clearedAt ?? '');
-  const clearedAtMs = Number.isFinite(currentClearedAt) ? currentClearedAt : null;
   const questionReading = useMobileQuestionReading({
     accountGeneration: auth.accountGeneration, deviceId, sessionId, tail: historyView.view,
     clearedAtMs, sideChatBoundary, remoteHistoryAvailable, routeFocusKey,
@@ -1987,11 +1994,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (outboxSessionAliveRef.current !== sessionId) return;
     const projection = remoteSessionStore.getInputProjection(sessionId);
     const completed = settleEnqueueResult([], queued, accepted, {
+      queueHoldPerMessage: projection.queueHoldPerMessage,
       previous: [...before.pendingQueue, queued],
       current: projection.pendingQueue,
       previousSteeringClientIds: new Set(before.steeringQueueClientIds),
       currentSteeringClientIds: new Set(projection.steeringQueueClientIds),
-      hiddenClientIds: confirmedHistoryUserClientIds(historyView.view.getSnapshot(), remoteSessionStore.getMessages(sessionId)),
+      hiddenClientIds: confirmedHistoryUserClientIds(historyView.view.getSnapshot(), remoteSessionStore.getMessages(sessionId),
+        remoteSessionStore.getSessionDeviceId(sessionId) === deviceId ? { sessionId, clientIds: new Set([clientId]) } : undefined),
       locallyRemovedClientIds: new Set(),
     });
     if (completed.length > 0) {
@@ -2003,7 +2012,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
     setSettlingQueueItems((current) => accepted ? mergeSettlingItems(current, completed)
       : current.filter((item) => item.clientId !== clientId));
-  }, [sessionId, setSettlingQueueItems, historyView.view]);
+  }, [sessionId, deviceId, setSettlingQueueItems, historyView.view]);
   const [settlingBaselineState, setSettlingBaseline] = useState<{
     sessionId: string;
     queue: readonly QueuedRemoteMessage[];
@@ -5473,9 +5482,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   });
   useFocusEffect(useCallback(() => invalidateHistoryRecoveryNavigation, [invalidateHistoryRecoveryNavigation]));
   const isMessageListStreaming = remoteSessionRunning || currentTurnStreaming;
-  const confirmationFallback = isHistoryViewUnavailable(historyView.snapshot.error) ? rawMessages : EMPTY_MESSAGES;
-  const confirmedUserClientIds = useMemo(() => confirmedHistoryUserClientIds(historyView.snapshot, confirmationFallback),
-    [historyView.snapshot, confirmationFallback]);
   const agedOutConfirmedOutboxClientIds = useMemo(() => {
     if (!historyView.snapshot.ready || taskOutboxRecords.length === 0) return EMPTY_CLIENT_IDS;
     const ids = new Set<string>();
@@ -5493,6 +5499,23 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     return ids.size > 0 ? ids : EMPTY_CLIENT_IDS;
   }, [historyView.snapshot, taskOutboxRecords]);
   const rawHistoryDeviceId = remoteSessionStore.getSessionDeviceId(sessionId);
+  const pendingHistoryScope = useMemo(() => {
+    if (rawHistoryDeviceId !== deviceId) return undefined;
+    const previous = settlingBaseline.queue === inputProjection.pendingQueue ? EMPTY_SETTLING_ITEMS : settlingBaseline.queue;
+    if (!previous.length && !settlingQueueItems.length && !optimisticUserState.items.length) return undefined;
+    const clientIds = new Set([
+      ...previous.map(item => item.clientId),
+      ...settlingQueueItems.map(item => item.clientId),
+      ...optimisticUserState.items.map(entry => entry.message.clientId),
+    ]);
+    return { sessionId, clientIds };
+  }, [rawHistoryDeviceId, deviceId, sessionId, settlingBaseline.queue, inputProjection.pendingQueue,
+    settlingQueueItems, optimisticUserState.items]);
+  const confirmationMessages = pendingHistoryScope || isHistoryViewUnavailable(historyView.snapshot.error)
+    ? rawMessages : EMPTY_MESSAGES;
+  const confirmedUserClientIds = useMemo(() => confirmedHistoryUserClientIds(
+    historyView.snapshot, confirmationMessages, pendingHistoryScope, agedOutConfirmedOutboxClientIds,
+  ), [historyView.snapshot, confirmationMessages, pendingHistoryScope, agedOutConfirmedOutboxClientIds]);
   const messageHandoffActive = useMemo(() => hasActiveOutboxHandoff(
     durableOutboxRecords,
     { deviceId, sessionId },
@@ -5584,6 +5607,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     });
     const vanished = computeVanishedQueueItems({
       previous,
+      queueHoldPerMessage: inputProjection.queueHoldPerMessage,
       current: inputProjection.pendingQueue,
       previousSteeringClientIds: previousSteering,
       currentSteeringClientIds: currentSteering,
@@ -5602,6 +5626,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return [...kept, ...added];
     });
   }, [
+    inputProjection.queueHoldPerMessage,
     inputProjection.pendingQueue,
     inputProjection.steeringQueueClientIds,
     inputsThatDidNotDispatch,
@@ -5627,6 +5652,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const derivedSettlingItems = useMemo(
     () => computeVanishedQueueItems({
       previous: settlingBaseline.queue,
+      queueHoldPerMessage: inputProjection.queueHoldPerMessage,
       current: inputProjection.pendingQueue,
       previousSteeringClientIds: settlingBaseline.steeringClientIds,
       currentSteeringClientIds: new Set(inputProjection.steeringQueueClientIds),
@@ -5634,6 +5660,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       locallyRemovedClientIds: inputsThatDidNotDispatch,
     }),
     [
+      inputProjection.queueHoldPerMessage,
       inputProjection.pendingQueue,
       inputProjection.steeringQueueClientIds,
       inputsThatDidNotDispatch,
@@ -5755,6 +5782,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           options: {
             autoResumePending: inputProjection.autoResumePending,
             preserveSourceOrder: effectiveOptimisticUsers.length > 0,
+            retainSyntheticTriggers: !companionChat,
             isSessionStreaming: !detachedReading && isMessageListStreaming,
             renderOrphanTaskUpdates: !detachedReading && makerTurnRunning,
             sessionId,
@@ -5771,15 +5799,19 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           taskUpdates: detachedReading ? undefined : taskUpdates, pendingQuestionIds,
           pendingHandoff: detachedReading ? undefined : handoff.pending,
           staleTail: detachedReading ? undefined : handoff.tail, localUserClientIds,
+          retainSyntheticTriggers: !companionChat,
         },
         forkOrigin, errorTailClientId, activeError, previousRenderState: previousRenderItemsRef.current,
       });
     },
     [pendingQuestionIds, companionChat, effectiveOptimisticUsers, currentSession?.source, localUserClientIds, renderMessageStructureToken, renderHistorySnapshot, renderHistoryView, detachedReading, handoff.pending, handoff.tail, errorTailClientId, activeError, forkOrigin, i18nInstance.language, inputProjection.autoResumePending, isMessageListStreaming, makerTurnRunning, messageStructureToken, projectedMessages, projectedMessageStructureChangedIndexes, sessionId, taskUpdates],
   );
-  const renderItems = useMemo(() => !companionChat && optimisticClientIds.size === 0 ? renderWindow.items : renderWindow.items.filter((item) =>
-    !isHiddenSyntheticTriggerItem(item) && !(item.type === 'message' && optimisticClientIds.has(item.message.source.clientId))),
-  [companionChat, renderWindow.items, optimisticClientIds]);
+  const renderItems = useMemo(() => {
+    const visible = dropSyntheticTriggerItems(renderWindow.items);
+    return optimisticClientIds.size === 0
+      ? visible
+      : visible.filter((item) => !(item.type === 'message' && optimisticClientIds.has(item.message.source.clientId)));
+  }, [renderWindow.items, optimisticClientIds]);
   renderItemsForHoldToTalkRef.current = renderItems;
   useHistoryClearedDiagnostics(displayedHistory({
     identity: `${auth.accountGeneration}:${deviceId}:${sessionId}:${sideChatBoundary ?? ''}`,
@@ -5788,11 +5820,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     section: questionReading.active ? { view: questionReading.active.section, snapshot: questionReading.snapshot } : null,
   }));
   const timelineItems = useMemo(
-    () => companionChat
-      ? companionProcessItems(renderWindow.items, isMessageListStreaming)
-      : isSharedTaskPeer(deviceId)
-        ? renderWindow.items
-        : attachCompanionStartedTasks(renderWindow.items),
+    () => {
+      if (companionChat) return companionProcessItems(renderWindow.items, isMessageListStreaming);
+      const visible = dropSyntheticTriggerItems(renderWindow.items);
+      return isSharedTaskPeer(deviceId) ? visible : attachCompanionStartedTasks(visible);
+    },
     [companionChat, deviceId, isMessageListStreaming, renderWindow.items],
   );
   const loadedMyQuestions = useMemo(
@@ -6599,14 +6631,17 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       void openLink(deviceId).catch(() => undefined);
       void refreshMobileVoiceDictionary(deviceId, () => maker.getVoiceDictionary());
       void hydrateMobileSpokenLocale();
+      await hydrateMobileVoiceInteractionSounds().catch(() => undefined);
+      if (voiceStartupSeqRef.current !== startupSeq) return;
       const prewarmedVoice = await (takePrewarmedMobileVoiceAsr(deviceId) ?? Promise.resolve(null));
       let localVoiceInputHistory: readonly string[] | undefined;
       void getMobileVoiceInputHistoryForHost(deviceId, prewarmedVoice?.credential.settings?.voiceInputHistory)
         .then((history) => { localVoiceInputHistory = history; }, () => undefined);
       void hydrateMobileVoiceDictionary(deviceId).catch(() => undefined);
       claimedPrewarm = prewarmedVoice;
-      const credential = prewarmedVoice?.credential
+      const rawCredential = prewarmedVoice?.credential
         ?? createMobileCindyVoiceCredential(deviceId);
+      const credential = applyMobileVoiceInteractionSoundToCredential(rawCredential, deviceId);
       const voiceContext = prewarmedVoice
         ? prewarmedVoice.voiceContext
         : new MobileCindyVoiceRunContext(
@@ -7376,10 +7411,24 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     () => withVoiceSendPreview(projectedSendItems, voiceSendBubble.item),
     [projectedSendItems, voiceSendBubble.item],
   );
+  const turnChanges = useMobileTurnChanges({
+    deviceId, sessionId, owner: outboxOwner, invoke,
+    syncKey: appStateActive && remoteHistoryAvailable ? contentRecoveryKey : null,
+    enabled: !!currentSession && !companionChat
+      && !isDeviceAccessRevoked && !isScopedPeer(listedSession?.deviceLinkDeviceId),
+  });
+  const timelineWithTurnChanges = useMemo(
+    () => {
+      if (companionChat || turnChanges.length === 0) return timelineItems;
+      const withChanges = insertMobileTurnChanges(renderWindow.items, turnChanges);
+      return isSharedTaskPeer(deviceId) ? withChanges : attachCompanionStartedTasks(withChanges);
+    },
+    [companionChat, deviceId, renderWindow.items, timelineItems, turnChanges],
+  );
   const confirmedViewUserClientIds = historyView.snapshot.ready ? confirmedUserClientIds : undefined;
   const messageListItems = useMemo(
-    () => detachedReading ? timelineItems : mergePendingSendItems(timelineItems, pendingSendItems, optimisticClientIds, confirmedViewUserClientIds),
-    [detachedReading, timelineItems, pendingSendItems, optimisticClientIds, confirmedViewUserClientIds],
+    () => detachedReading ? timelineWithTurnChanges : mergePendingSendItems(timelineWithTurnChanges, pendingSendItems, optimisticClientIds, confirmedViewUserClientIds),
+    [detachedReading, timelineWithTurnChanges, pendingSendItems, optimisticClientIds, confirmedViewUserClientIds],
   );
   const preparingActivityPhase = useSyncExternalStore(
     remoteSessionStore.subscribe,
@@ -7637,7 +7686,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const companionItemsStructureKey = companionChat ? messageListItems.map((item) => item.key).join('\u0000') : null;
   const messageListStructureKey = useMemo(
     () => ({}),
-    [pendingSendItems, renderItemsStructureKey, optimisticClientIds, companionItemsStructureKey],
+    [pendingSendItems, renderItemsStructureKey, optimisticClientIds, companionItemsStructureKey, turnChanges],
   );
   const shareExpandableBlockIds = useMemo(
     () =>
@@ -10477,7 +10526,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     setControlBusy(true);
     if (!outboxConnectionDispatchBlocked) setError(null);
     let rollbackPatch: Partial<RemoteSession> | null = null;
-    let releaseModelWrite: (() => void) | undefined;
+    let releaseModelWrite: (() => boolean) | undefined;
     let writeGuard: { isLatest(): boolean; markSettled(): void } | undefined;
     let needsPostSettleReseed = false;
     if (optimisticPatch && deviceId && currentSession) {
@@ -10546,7 +10595,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       setError(formatRemoteError(err));
       return false;
     } finally {
-      releaseModelWrite?.();
+      if (releaseModelWrite?.()) {
+        needsPostSettleReseed = true;
+      }
       if (writeGuard && deviceId) {
         writeGuard.markSettled();
         remoteSessionStore.noteLocalSessionMutation(deviceId);
@@ -10659,7 +10710,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       }
       writeGuard.markSettled();
       remoteSessionStore.noteLocalSessionMutation(deviceId);
-      releasePending();
+      if (releasePending()) {
+        needsPostSettleReseed = true;
+      }
       if (needsPostSettleReseed) {
         requestPostSettleModelSync(deviceId, sessionId);
       }
@@ -11339,7 +11392,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         }
         writeGuard.markSettled();
         remoteSessionStore.noteLocalSessionMutation(deviceId);
-        releasePending();
+        if (releasePending()) {
+          needsPostSettleReseed = true;
+        }
         if (needsPostSettleReseed) {
           requestPostSettleModelSync(deviceId, sessionId);
         }
@@ -11597,7 +11652,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       }
       writeGuard.markSettled();
       remoteSessionStore.noteLocalSessionMutation(deviceId);
-      releasePending();
+      if (releasePending()) {
+        needsPostSettleReseed = true;
+      }
       if (needsPostSettleReseed) {
         requestPostSettleModelSync(deviceId, sessionId);
       }
@@ -14972,6 +15029,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     busyAction={messageActionBusy?.kind ?? null}
                     busyClientId={messageActionBusy?.clientId ?? null}
                     canLoadEarlier={canLoadEarlierReading}
+                    historyGapAvailable={remoteHistoryAvailable}
                     detachedReading={detachedReading}
                     detachedReadingPosition={questionReading.position}
                     onExitDetachedReading={returnToLiveHistory}
@@ -15135,6 +15193,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                           modelSwitchedSinceRefusal={modelSwitchedSinceRefusal}
                           onRecoverHistory={canRecoverHistory ? () => void recoverReadableHistory() : undefined}
                           sessionSource={currentSession?.source}
+                          currentModel={currentSession?.model}
+                          pendingModel={agentSwitchIntent?.model}
                           providerId={currentSession?.providerId}
                           providerName={errorProviderName(currentSession?.providerId)}
                           onClearError={clearQueueError}

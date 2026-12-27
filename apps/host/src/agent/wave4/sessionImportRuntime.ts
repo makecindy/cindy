@@ -10,11 +10,12 @@ import type { ProviderView } from '@cindy/model-providers';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.js';
 import { dialogueWorkspaceRoots } from '../../../../desktop/src/main/dialogue-workspace-settings.js';
+import { ensureDialogueWorkspaceDirAsync } from '../../../../desktop/src/main/localDb/dialogueWorkspace.js';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
 import { codexImportedThreadModelProviderId } from '../../../../desktop/src/main/maker-host/codex-credential-switch.js';
 import { createCodexLocalSessions } from '../../../../desktop/src/main/maker-host/codexLocalSessionsCore.js';
 import { resolveDefaultScheduleRouteFromProviders } from '../../../../desktop/src/main/maker-host/schedulerModelRouteCore.js';
-import { listPluginEngineViews } from '../../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
+import { listPluginEngineViewsForAdmission } from '../../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { readAtResourceRootGrants } from '../../../../desktop/src/main/projectDirectoryStore.js';
 import { importJob } from '../../../../desktop/src/main/session-import/executor.js';
 import { importExecution, type ImportRuntime } from '../../../../desktop/src/main/session-import/sessionImportOwnership.js';
@@ -25,7 +26,7 @@ import type { ProjectOperationResource } from '../../../../desktop/src/main/util
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import { normalizeWorkingDirForStorage } from '../../../../desktop/src/shared/workingDir.js';
 import { createImportProjectOperations } from '../../assembly/import-project-operations.js';
-import { getHostDocumentLifetime } from '../../ipc/document-lifetime.js';
+import { capturePickedDirectory, getHostDocumentLifetime } from '../../ipc/document-lifetime.js';
 import { hostChatAttachments, hostMediaIngest, hostMediaJournal } from '../../media-store.js';
 import { resolveHostAppDataDir } from '../../profile-path.mjs';
 import { getHostNewMakerDefaultsByVendor, getHostNewTaskDraftSelection } from '../remote-draft-preferences.js';
@@ -58,20 +59,31 @@ export function isRecordedRootSpelling(recorded: string, directory: string, plat
   return stored === directory.replaceAll('\\', '/') && recorded === stored;
 }
 
-function destination(directory: string) {
+function destination(request: HostIpcHandlerContext, directory: string, sessionId: string) {
   if (!path.isAbsolute(directory) || path.resolve(directory) !== directory) unavailable();
   const grant = () => readAtResourceRootGrants([directory])
-    .find(item => !item.attachmentScope && isRecordedRootSpelling(item.root.path, directory))?.root ?? unavailable();
+    .find(item => !item.attachmentScope && isRecordedRootSpelling(item.root.path, directory))?.root;
+  function pickedDirectory() {
+    const selection = capturePickedDirectory(request, sessionId, directory) ?? unavailable();
+    selection.assertCurrent();
+    return () => selection.assertCurrent();
+  }
   const original = grant();
-  const live = resolvePersistedProjectRootSync(original);
+  if (!original) return pickedDirectory();
+  let live: typeof original;
+  try {
+    live = resolvePersistedProjectRootSync(original);
+  } catch {
+    return pickedDirectory();
+  }
   return () => {
     assertProjectRootSync(live);
-    const current = grant();
+    const current = grant() ?? unavailable();
     if (!sameProjectRootIdentity(current, original)) unavailable();
   };
 }
 
-function capture(ports: Ports, request: HostIpcHandlerContext, directory?: string) {
+function capture(ports: Ports, request: HostIpcHandlerContext, directory?: string, sessionId?: string) {
   const doc = request.callerDocument;
   if (request.caller !== 'local' || !doc || !request.assertCallerAuthorized || !request.registerReplyCheck) unavailable();
   const lifetime = getHostDocumentLifetime(request);
@@ -114,7 +126,7 @@ function capture(ports: Ports, request: HostIpcHandlerContext, directory?: strin
 
   const reply = () => committed ? operationReply() : write();
   write();
-  if (directory !== undefined) verifyDirectory = destination(directory);
+  if (directory !== undefined) verifyDirectory = destination(request, directory, sessionId ?? unavailable());
   request.registerReplyCheck(() => {
     try { reply(); return true; } catch { return false; }
   });
@@ -216,7 +228,7 @@ export function createHostSessionImportRuntime(ports: Ports) {
   }
 
   const runtime = createSessionImportRuntimeCore({
-    listPluginEngineViews,
+    listPluginEngineViews: listPluginEngineViewsForAdmission,
     preferred: route,
     fallback: route,
     codex() { check(); return codex; },
@@ -245,6 +257,16 @@ export function createHostSessionImportRuntime(ports: Ports) {
     sessionCreated(...args) { check(); ports.sessionCreated(...args); },
     appPath: name => name === 'userData' ? profile : resolveHostAppDataDir(),
     dialogues: dialogueWorkspaceRoots,
+    async allocateDialogueWorkspace(sessionId, nowMs, onLeafCreated, assertAuthorized) {
+      const verify = () => {
+        check();
+        assertAuthorized?.();
+      };
+      verify();
+      const dir = await ensureDialogueWorkspaceDirAsync(sessionId, nowMs, onLeafCreated, verify);
+      verify();
+      return dir;
+    },
   });
   const imports = operations.sessionImport({
     ...runtime,
@@ -290,7 +312,7 @@ export function createHostSessionImportRuntime(ports: Ports) {
       return run({ origin, cancelling: job }, () => imports.cancel(id));
     },
     async relocate(ctx: HostIpcHandlerContext, id: string, directory: string) {
-      const origin = capture(ports, ctx, directory);
+      const origin = capture(ports, ctx, directory, id);
       return run({ origin }, async () => {
         await imports.relocate(id, directory);
         origin.committed();

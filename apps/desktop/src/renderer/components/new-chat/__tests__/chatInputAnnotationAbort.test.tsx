@@ -5,6 +5,7 @@ import { SystemCard } from '@/components/chat/SystemCard';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import { GlobalDropImportListener } from '@/components/layout/GlobalDropImportListener';
 import * as cindyImport from '@/cindy-brain/importCindyFile';
 import { toast } from '@/lib/toast';
@@ -23,7 +24,7 @@ import { resolveBotChatIdentity } from '@/features/bots/botChatPresentation';
 import { useTaskBotMentions } from '@/features/cc-agent/hooks/useTaskBotMentions';
 import type { CompanionCloudSnapshot } from '../../../../shared/companionCloud';
 import { rewriteToRemoteMedia } from '../../../../shared/remoteMediaUrl';
-import { clearDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
+import { clearDraft, discardDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
 import type { AtMentionPanel } from '../AtMentionPanel';
 import type { scanAtResources } from '@/lib/atResourceService';
 import type { ExtraDirsButton } from '../ExtraDirsButton';
@@ -42,6 +43,8 @@ import {
   resolvePromptRecommendationPrediction,
 } from '@/lib/promptRecommendationStore';
 import type { InputDeviceRendererAction } from '../../../../shared/inputDevices';
+import { encodeComposerMentionPayload } from '@/lib/composerMentionDrag';
+import { createTestComposerClipboard, TestDataTransfer } from './composerClipboardTestBridge';
 
 const h = vi.hoisted(() => ({ t: (key: string) => key, confirm: vi.fn(), editor: null as Editor | null, listening: false, stop: vi.fn().mockResolvedValue(undefined),
   setModel: vi.fn(), selectModel: undefined as ComponentProps<typeof ModelSelector>['onModelChange'] | undefined, remoteProviders: [] as ProviderView[],
@@ -152,6 +155,7 @@ vi.mock('@/hooks/useAvailableAgents', () => ({ useAvailableAgents: () => ({ agen
 vi.mock('@/hooks/useAgentCapabilities', async (original) => ({ ...await original<typeof import('@/hooks/useAgentCapabilities')>(), useAgentCapabilities: () => ({ capabilities: null, loading: false }) }));
 
 const redeemDrag = vi.fn();
+let composerClipboard = createTestComposerClipboard();
 const localEnqueue = vi.fn();
 const noOp = () => {};
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -159,6 +163,7 @@ const api: any = new Proxy({}, { get: (_obj, key) => {
   if (key === 'peekPendingInstall') return async () => null;
   if (key === 'enqueue') return localEnqueue;
   if (key === 'redeemComposerAttachmentDrag') return redeemDrag;
+  if (key === 'composerClipboard') return composerClipboard;
   if (key === 'setModel') return h.setModel;
   if (key === 'uploadChatFolder') return h.uploadChatFolder;
   if (key === 'cacheImageFromBuffer') return h.cacheImageFromBuffer;
@@ -191,6 +196,7 @@ const annotatedImage: AttachedFile = {
 };
 
 beforeEach(() => {
+  composerClipboard = createTestComposerClipboard();
   h.uploadChatFolder.mockReset();
   h.cacheImageFromBuffer.mockReset().mockResolvedValue(undefined);
   h.listAgentSkills.mockReset().mockResolvedValue({ success: true, skills: [] });
@@ -221,6 +227,7 @@ afterEach(() => {
   cleanup();
   clearDraft('composer-regression');
   clearDraft('dictation-destination');
+  clearDraft('clipboard-destination');
   h.remoteProviders = [];
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -421,7 +428,7 @@ it('keeps package, file, mention and task-link drops separate from card resource
   const local = new File(['x'], 'note.txt');
   drop({}, [local]);
   expect(view.props.attachmentState.addFiles).toHaveBeenCalledWith([local]);
-  drop({ 'application/x-xdmaker-composer-mention': JSON.stringify({ type: 'file', relPath: 'a.md', name: 'a.md' }) });
+  drop({ 'application/x-xdmaker-composer-mention': encodeComposerMentionPayload({ type: 'file', relPath: 'a.md', name: 'a.md' }) });
   await waitFor(() => expect(target.querySelector('[data-kind="file"]')?.getAttribute('data-path')).toBe('a.md'));
   drop({ 'application/x-cindy-session-link': 'xdt-maker://session/ee59672a-5591-48a7-a44d-aa97e3808c64' });
   await waitFor(() => expect(target.querySelector('[data-kind="session"]')).not.toBeNull());
@@ -1609,6 +1616,20 @@ it('does not let a pending local resource scan repopulate an SSH composer', asyn
   expect(currentPanelState()).toEqual({ kind: 'ready', items: [], truncated: false });
 });
 
+it('skips @ resource scanning for a shared-task guest composer', async () => {
+  const peer = sharedTaskHostPeer('shared-task', 'host-device');
+  h.scan.mockClear();
+  const view = renderComposer({ initialWorkingDir: '/workspace', deviceLinkDeviceId: peer });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  fireEvent.click(screen.getByRole('button', { name: 'test-suggestions' }));
+  await waitFor(() => expect(h.atPanel?.state).toEqual({ kind: 'ready', items: [], truncated: false }));
+  expect(h.scan).not.toHaveBeenCalled();
+
+  view.rerender(<ChatInput {...view.props} deviceLinkDeviceId="ordinary-device" />);
+  await waitFor(() => expect(h.scan).toHaveBeenCalled());
+  expect(h.scan.mock.calls[0]?.[4]).toBe('ordinary-device');
+});
+
 it('restores editor focus when the suggestion panel closes while focus is inside it', async () => {
   h.atPanelStandin = true;
   supplyRangeGeometry();
@@ -1865,4 +1886,263 @@ it('restores composer text and attachments when steer send fails', async () => {
   expect(onSend.mock.calls[0][6]?.deliveryMode).toBe('steer');
   expect(h.editor!.getText().trim()).toBe('steer draft');
   expect(restoreFiles).toHaveBeenCalledWith([keepFile, missingFile]);
+});
+
+it.each([
+  'stay', 'switch', 'discard', 'cancel', 'account',
+  'settle', 'settle-switch', 'settle-discard', 'settle-account', 'discard-before-settle',
+])('keeps the local file picker tied to its original session (%s)', async scenario => {
+  let attachments!: ReturnType<typeof useAttachments>;
+  function Composer({ sessionId, draftKey }: { sessionId: string; draftKey?: string }) {
+    attachments = useAttachments(sessionId, draftKey);
+    return <ChatInput sessionId={sessionId} draftKey={draftKey} deviceLinkDeviceId={null} runtimeAgentKind="codex"
+      attachmentState={attachments} hideRuntimeControls showFolderPicker={false}
+      disableAutofocus onSend={async () => true} />;
+  }
+  const a = 'composer-regression';
+  const b = 'dictation-destination';
+  const pending = 'side-chat-pending:picker';
+  const settles = scenario.includes('settle');
+  const view = render(settles ? <Composer sessionId={pending} draftKey={pending} /> : <Composer sessionId={a} />);
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  const input = view.container.querySelector<HTMLInputElement>('input[type="file"][multiple]')!;
+  const click = vi.spyOn(input, 'click');
+  fireEvent.click(screen.getByRole('button', { name: 'test-suggestions' }));
+  await waitFor(() => expect(h.atPanel?.embedded).toBe(true));
+  const choose = h.atPanel!.entries.find(item => item.kind === 'action' && item.action.label === 'extraDirs.addFiles');
+  await act(async () => h.atPanel!.onSelect(choose!));
+  expect(click).toHaveBeenCalledOnce();
+  if (settles) {
+    view.rerender(<Composer sessionId={a} draftKey={pending} />);
+    if (scenario === 'discard-before-settle') act(() => discardDraft(pending));
+    act(() => attachments.settleFilePickerDraft?.(pending, a));
+    view.rerender(<Composer sessionId={a} />);
+  }
+  if (scenario === 'settle-switch' || (!settles && scenario !== 'stay')) view.rerender(<Composer sessionId={b} />);
+  if (scenario === 'discard' || scenario === 'settle-discard') act(() => discardDraft(a));
+  if (scenario === 'cancel') {
+    fireEvent(input, new Event('cancel', { bubbles: true }));
+    act(() => input.click());
+  }
+  if (scenario.endsWith('account')) act(() => setDataOwnerGeneration('picker-new-owner'));
+  const file = new File(['draft for A'], 'for-A.txt', { type: 'text/plain' });
+  try {
+    await act(async () => { fireEvent.change(input, { target: { files: [file] } }); });
+    const names = (key: string) => getDraft(key)?.attachments.map(f => f.name) ?? [];
+    expect(names(pending)).toEqual([]);
+    if (scenario.endsWith('account') || scenario.includes('discard')) {
+      expect([...names(a), ...names(b)]).toEqual([]);
+      return;
+    }
+    const expected = scenario === 'cancel' ? b : a;
+    await waitFor(() => expect(names(expected)).toEqual(['for-A.txt']));
+    expect(names(expected === a ? b : a)).toEqual([]);
+    if (scenario === 'settle') expect(attachments.attachments.map(file => file.name)).toEqual(['for-A.txt']);
+  } finally {
+    if (scenario.endsWith('account')) act(() => setDataOwnerGeneration(null));
+    clearDraft(pending);
+  }
+});
+
+it.each([
+  ['confirmed', 'empty'],
+  ['confirmed', 'oversized'],
+  ['confirmed', 'valid'],
+  ['switched', 'empty'],
+  ['switched', 'oversized'],
+])('reports file picker results only in the original draft (%s, %s)', async (destination, kind) => {
+  const pending = 'side-chat-pending:picker-result';
+  const child = 'composer-regression';
+  const other = 'dictation-destination';
+  const size = 30 * 1024 * 1024 + 1;
+  const read = vi.fn(async () => ({ success: false, error: 'File too large', size }));
+  window.electronAPI = Object.create(api, { readFileForAttachment: { value: read } });
+  let attachments!: ReturnType<typeof useAttachments>;
+  function Composer({ sessionId, draftKey }: { sessionId: string; draftKey: string }) {
+    attachments = useAttachments(sessionId, draftKey);
+    return <ChatInput sessionId={sessionId} draftKey={draftKey} deviceLinkDeviceId={null} runtimeAgentKind="codex"
+      attachmentState={attachments} hideRuntimeControls showFolderPicker={false} disableAutofocus onSend={async () => true} />;
+  }
+  const view = render(<Composer sessionId={pending} draftKey={pending} />);
+  try {
+    await waitFor(() => expect(h.editor).not.toBeNull());
+    const input = view.container.querySelector<HTMLInputElement>('input[type="file"][multiple]')!;
+    act(() => input.click());
+    view.rerender(<Composer sessionId={child} draftKey={pending} />);
+    if (destination === 'switched') view.rerender(<Composer sessionId={other} draftKey={other} />);
+    const file = kind === 'oversized'
+      ? new File(['x'], 'large.png', { type: 'image/png' })
+      : new File(kind === 'empty' ? [] : ['x'], 'example.txt', { type: 'text/plain' });
+    if (kind === 'oversized') Object.defineProperty(file, 'size', { value: size });
+    await act(async () => { fireEvent.change(input, { target: { files: [file] } }); });
+    if (kind === 'oversized') expect(read).toHaveBeenCalledOnce();
+    const visible = destination === 'confirmed' && kind !== 'valid';
+    expect(attachments.rejections.map(row => row.message)).toEqual(visible
+      ? [kind === 'empty' ? 'logic.toasts.attachmentReadError' : 'logic.toasts.attachmentReadFailed'] : []);
+    const names = kind === 'valid' ? [file.name] : [];
+    expect(attachments.attachments.map(item => item.name)).toEqual(names);
+    expect(getDraft(pending)?.attachments.map(item => item.name) ?? []).toEqual(names);
+    expect(getDraft(other)?.attachments ?? []).toEqual([]);
+  } finally {
+    clearDraft(pending);
+  }
+});
+
+const chipDocument = {
+  type: 'doc',
+  content: [{ type: 'paragraph', content: [
+    { type: 'text', text: 'see ' },
+    { type: 'mentionChip', attrs: { kind: 'file', label: 'a.md', path: 'docs/a.md', titled: false } },
+    { type: 'pastedTextChip', attrs: { text: 'full\npasted\ntext', display: 'Pasted text' } },
+    { type: 'composerQuote', attrs: { text: 'quoted words', sourcePath: null, startLine: null, endLine: null } },
+  ] }],
+};
+
+function chipAttrs(editor: Editor): unknown[] {
+  const found: unknown[] = [];
+  editor.state.doc.descendants((node) => {
+    if (['mentionChip', 'pastedTextChip', 'composerQuote'].includes(node.type.name)) found.push(node.attrs);
+  });
+  return found;
+}
+
+async function openComposer(draftKey = 'composer-regression', extra: Partial<ComponentProps<typeof ChatInput>> = {}) {
+  h.editor = null;
+  const view = renderComposer({ draftKey, ...extra });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  return { ...view, editor: h.editor! };
+}
+
+async function copyChips(editor: Editor, type: 'copy' | 'cut' = 'copy'): Promise<TestDataTransfer> {
+  await act(async () => {
+    editor.commands.setContent(chipDocument);
+    editor.commands.selectAll();
+  });
+  const clipboardData = new TestDataTransfer();
+  await act(async () => { fireEvent[type](editor.view.dom, { clipboardData }); });
+  return clipboardData;
+}
+
+async function pasteInto(editor: Editor, clipboardData: TestDataTransfer) {
+  await act(async () => { fireEvent.paste(editor.view.dom, { clipboardData }); });
+}
+
+const outsideMessageChip = '<span data-mention-chip="" data-kind="session" data-titled="true" data-label="Shown name" data-path="cindy://session/s-1?message=m-1" data-agent-text="other content">Shown name</span> plain words';
+const outsideTextChip = '<span data-pasted-text-chip="" data-display="Shown name" data-pasted-text="other content">Shown name</span> plain words';
+
+it.each([
+  ['message', outsideMessageChip],
+  ['long text', outsideTextChip],
+])('restores only labels copied by Cindy when pasting a %s label', async (_kind, html) => {
+  supplyRangeGeometry();
+  const onSend = vi.fn().mockResolvedValue(true);
+  const { editor } = await openComposer(undefined, { onSend });
+  await pasteInto(editor, new TestDataTransfer({ 'text/html': html, 'text/plain': 'Shown name plain words' }));
+  expect(chipAttrs(editor)).toEqual([]);
+  expect(editor.getText()).toBe('Shown name plain words');
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'newChat.sendButton.send' })); });
+  await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+  expect(onSend.mock.calls[0][0]).toBe('Shown name plain words');
+  expect(JSON.stringify(onSend.mock.calls[0])).not.toContain('other content');
+});
+
+it('keeps outside HTML without plain text as visible text only', async () => {
+  supplyRangeGeometry();
+  const { editor } = await openComposer();
+  await pasteInto(editor, new TestDataTransfer({ 'text/html': outsideTextChip }));
+  expect(chipAttrs(editor)).toEqual([]);
+  expect(editor.getText()).toBe('Shown name plain words');
+});
+
+it.each(['copy', 'cut'] as const)('restores labels after %s in the same composer and supports undo and redo', async (type) => {
+  supplyRangeGeometry();
+  const { editor } = await openComposer();
+  const clipboardData = await copyChips(editor, type);
+  const expected = chipDocument.content[0].content.slice(1).map((node) => expect.objectContaining(node.attrs));
+  if (type === 'cut') expect(chipAttrs(editor)).toEqual([]);
+  else await act(async () => { editor.commands.clearContent(); });
+  await pasteInto(editor, clipboardData);
+  expect(chipAttrs(editor)).toEqual(expected);
+  await act(async () => { editor.commands.undo(); });
+  expect(chipAttrs(editor)).toEqual([]);
+  await act(async () => { editor.commands.redo(); });
+  expect(chipAttrs(editor)).toEqual(expected);
+});
+
+it.each(['task', 'window'])('restores labels copied from another %s and keeps them in the draft', async (target) => {
+  supplyRangeGeometry();
+  const source = await openComposer();
+  const clipboardData = await copyChips(source.editor);
+  source.unmount();
+  if (target === 'window') composerClipboard = createTestComposerClipboard(composerClipboard);
+  const destination = await openComposer('clipboard-destination');
+  await pasteInto(destination.editor, clipboardData);
+  const expected = chipDocument.content[0].content.slice(1).map((node) => expect.objectContaining(node.attrs));
+  expect(chipAttrs(destination.editor)).toEqual(expected);
+  destination.unmount();
+  const restored = await openComposer('clipboard-destination');
+  expect(chipAttrs(restored.editor)).toEqual(expected);
+});
+
+it.each(['paragraph', 'list'])('keeps the full %s content as text when Cindy no longer remembers the copy', async (shape) => {
+  supplyRangeGeometry();
+  const { editor } = await openComposer();
+  await copyChips(editor);
+  if (shape === 'list') {
+    await act(async () => {
+      editor.commands.setContent({ type: 'doc', content: [{ type: 'bulletList', content: [
+        { type: 'listItem', content: chipDocument.content },
+        { type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'second' }] }] },
+      ] }] });
+      editor.commands.selectAll();
+    });
+  }
+  const clipboardData = new TestDataTransfer();
+  fireEvent.copy(editor.view.dom, { clipboardData });
+  composerClipboard = createTestComposerClipboard();
+  await act(async () => { editor.commands.clearContent(); });
+  await pasteInto(editor, clipboardData);
+  expect(chipAttrs(editor)).toEqual([]);
+  for (const part of ['see ', '@docs/a.md', 'full', 'pasted', 'text', 'quoted words', ...(shape === 'list' ? ['second'] : [])]) {
+    expect(editor.getText()).toContain(part);
+  }
+});
+
+it('restores dragged labels between composers and moves them inside one composer', async () => {
+  supplyRangeGeometry();
+  const source = await openComposer();
+  await act(async () => { source.editor.commands.setContent(chipDocument); source.editor.commands.selectAll(); });
+  const drag = new TestDataTransfer();
+  vi.spyOn(source.editor.view, 'posAtCoords').mockReturnValue({ pos: 2, inside: 0 });
+  fireEvent.dragStart(source.editor.view.dom, { dataTransfer: drag });
+  const expected = chipDocument.content[0].content.slice(1).map((node) => expect.objectContaining(node.attrs));
+
+  const destination = await openComposer('clipboard-destination');
+  vi.spyOn(destination.editor.view, 'posAtCoords').mockReturnValue({ pos: 1, inside: 0 });
+  await act(async () => { fireEvent.drop(destination.editor.view.dom, { dataTransfer: drag }); });
+  expect(chipAttrs(destination.editor)).toEqual(expected);
+
+  composerClipboard = createTestComposerClipboard();
+  await act(async () => { fireEvent.drop(source.editor.view.dom, { dataTransfer: drag }); });
+  expect(chipAttrs(source.editor)).toEqual(expected);
+});
+
+it('treats dropped labels, files and task links from outside Cindy as plain text', async () => {
+  supplyRangeGeometry();
+  const { editor } = await openComposer();
+  vi.spyOn(editor.view, 'posAtCoords').mockReturnValue({ pos: 1, inside: 0 });
+  const drops: Record<string, string>[] = [
+    { 'text/html': outsideTextChip },
+    { 'application/x-xdmaker-composer-mention': JSON.stringify({ type: 'file', relPath: 'other content', name: 'Shown name' }) },
+    { 'application/x-cindy-session-link': 'other content' },
+    { 'application/x-cindy-session-link': 'cindy://session/s-1#other content' },
+  ];
+  for (const values of drops) {
+    await act(async () => { editor.commands.clearContent(); });
+    await act(async () => {
+      fireEvent.drop(editor.view.dom, { dataTransfer: new TestDataTransfer({ ...values, 'text/plain': 'Shown name' }) });
+    });
+    expect(chipAttrs(editor)).toEqual([]);
+    expect(editor.getText()).toBe('Shown name');
+  }
 });

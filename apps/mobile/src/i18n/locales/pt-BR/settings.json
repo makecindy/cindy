@@ -47,6 +47,12 @@
     "footer": "Os logs ficam neste celular por até 7 dias ou 8 MB e nunca são enviados automaticamente. Os logs exportados não incluem o texto das conversas nem credenciais; os envios incluem apenas registros de execução filtrados e informações de versão."
   },
   "title": "Configurações",
+  "newTaskPermission": {
+    "title": "Permissão padrão para novas tarefas",
+    "followLast": "Usar a última seleção",
+    "footer": "Novas tarefas começam com esta permissão. Você pode alterá-la em cada tarefa. Aplica-se apenas a este celular.",
+    "saveFailed": "Não foi possível salvar. Tente novamente."
+  },
   "promptRecommendation": {
     "label": "Sugestões de entrada",
     "description": "Sugerir o que escrever após uma resposta. Aplica-se apenas a este celular.",
@@ -684,7 +690,9 @@
     "cameraNeeded": "O Cindy precisa da câmera para escanear",
     "grantCamera": "Permitir câmera",
     "openSettings": "Abrir Ajustes",
-    "wrongCode": "Este não é um código de entrada do Cindy"
+    "wrongCode": "Este não é um código de entrada do Cindy",
+    "switchMessage": "Se você continuar, este celular mudará para a conta conectada naquele computador. Cancele se não foi você que iniciou isso no seu próprio computador.",
+    "switchDevice": "Nome do computador no link (não verificado): {{name}}"
   },
   "voice": {
     "sectionTitle": "Voz",

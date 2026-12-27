@@ -63,6 +63,10 @@ function makeHost(
     sharedImage?: Pick<Parameters<typeof createRemoteAgentHost>[0], 'generateSharedImage' | 'groupRelay' | 'sharedImageMemberAllowed' | 'reshare'>;
     decisions?: Pick<Parameters<typeof createRemoteAgentHost>[0], 'decisions' | 'groupRelay' | 'decisionMemberAllowed' | 'reshare'>;
     readLimits?: Parameters<typeof createRemoteAgentHost>[0]['readLimits'];
+    checkHostedReserve?: Parameters<typeof createRemoteAgentHost>[0]['checkHostedReserve'];
+    canSwitchLocalAccount?: Parameters<typeof createRemoteAgentHost>[0]['canSwitchLocalAccount'];
+    groupRelay?: Parameters<typeof createRemoteAgentHost>[0]['groupRelay'];
+    compactSession?: AgentSessionHandle['compactSession'];
     onClose?: () => Promise<void>;
     isGuest?: (controller: string) => boolean;
   } = {},
@@ -75,6 +79,9 @@ function makeHost(
     directGuestExecution: options.directGuestExecution,
     isAgentAvailable: () => true,
     ...(options.readLimits ? { readLimits: options.readLimits } : {}),
+    checkHostedReserve: options.checkHostedReserve ?? (async () => 'ok'),
+    ...(options.canSwitchLocalAccount ? { canSwitchLocalAccount: options.canSwitchLocalAccount } : {}),
+    ...(options.groupRelay ? { groupRelay: options.groupRelay } : {}),
     startHosted: async (input) => {
       const record: Started = { input, sends: [], calls: [] };
       started.push(record);
@@ -112,6 +119,7 @@ function makeHost(
         },
         getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
         setInteractionResolver() {},
+        ...(options.compactSession ? { compactSession: options.compactSession } : {}),
         ...(options.isTurnRunning ? { isTurnRunning: () => options.isTurnRunning!(input) } : {}),
       };
       return handle;
@@ -1043,6 +1051,60 @@ describe('workspace layout across updates', () => {
     } finally { await host.dispose(); }
     expect(forkHosted.mock.calls[0]?.[1].workingDir).toBe(expected(controller, 'task-1'));
     expect(await run(controller, resume('task-2', 'native-child'))).toBe(expected(controller, 'task-2'));
+  });
+
+  it.each([
+    { restart: false, locked: false },
+    { restart: true, locked: false },
+    { restart: false, locked: true },
+    { restart: true, locked: true },
+  ])('forks from the expanded layout after continuing a conversation (restart: $restart, locked: $locked)', async ({ restart, locked }) => {
+    const started: Started[] = [];
+    const directories: Array<string | undefined> = [];
+    const options = {
+      nativeId: 'native-source',
+      forkHosted: async (_kind: string, input: { workingDir?: string }) => {
+        directories.push(input.workingDir);
+        return { newSdkSessionId: 'native-child', uuidMap: new Map<string, string>() };
+      },
+    };
+    const remove = fsp.rm;
+    const removal = vi.spyOn(fsp, 'rm').mockImplementation(async (file, opts) => {
+      if (locked && String(file).endsWith('.json') && String(file).startsWith(path.join(runsRoot, 'workspace-layouts') + path.sep)) {
+        throw Object.assign(new Error('locked'), { code: 'EACCES' });
+      }
+      return remove(file, opts);
+    });
+    let host = makeHost(started, options);
+    try {
+      await host.handle(OWNER, { op: 'open', runId: RUN_1, agentKind: 'claude-code', payload: { json: fresh('task-1') } });
+      await waitForStarted(host, OWNER, RUN_1);
+      expect(started[0].input.shadowDir).toBe(namedDir(OWNER, 'task-1'));
+      await host.handle(OWNER, { op: 'close', runId: RUN_1, mode: 'close', reason: 'navigation' });
+      const json = {
+        ...resume('task-1', options.nativeId),
+        workspace: { workingDir: '/d'.repeat(20), platform: 'darwin', shell: 'zsh' },
+        ancestorFiles: [{ up: 15, name: 'CLAUDE.md', data: Buffer.from('rules').toString('base64') }],
+      };
+      await host.handle(OWNER, { op: 'open', runId: RUN_2, agentKind: 'claude-code', payload: { json } });
+      await waitForStarted(host, OWNER, RUN_2);
+      expect(started[1].input.shadowDir).toBe(shadowDir(OWNER, 'task-1'));
+      await host.handle(OWNER, { op: 'call', runId: RUN_2, callId: CALL_1, method: 'send',
+        payload: { json: [{ content: 'continue', attachments: [] }] } });
+      await vi.waitFor(() => expect(started[1].sends).toHaveLength(1));
+      await host.handle(OWNER, { op: 'close', runId: RUN_2, mode: 'close', reason: 'navigation' });
+      if (restart) {
+        locked = false;
+        await host.dispose();
+        host = makeHost([], options);
+      }
+      await host.handle(OWNER, { op: 'fork', sourceSessionId: 'task-1', newSessionId: 'task-2',
+        agentKind: 'claude-code', sourceSdkSessionId: options.nativeId, model: 'claude-opus', upToMessageId: 'latest' });
+      expect(directories).toEqual([started[1].input.shadowDir]);
+    } finally {
+      removal.mockRestore();
+      await host.dispose();
+    }
   });
 
   it('forgets the directory records of a removed user', async () => {
@@ -2103,5 +2165,139 @@ describe('purgeController under a share write guard', () => {
         await host2.dispose();
       }
     } finally { vi.restoreAllMocks(); await host.dispose(); }
+  });
+
+  it('blocks live hosted send and steer turns when checkHostedReserve reports below-reserve, redacting guest errors', async () => {
+    const started: Started[] = [];
+    const checkHostedReserve = vi.fn(async () => 'below-reserve' as const);
+    const host = makeHost(started, { checkHostedReserve });
+    try {
+      await host.handle(GUEST, { op: 'open', runId: RUN_1, agentKind: 'claude-code', payload: { json: openPayload('reserve-guest') } });
+      await waitForStarted(host, GUEST, RUN_1);
+      await host.handle(GUEST, { op: 'call', runId: RUN_1, callId: CALL_1, method: 'send', payload: { json: [{ content: 'hi', attachments: [] }] } });
+      await vi.waitFor(async () => {
+        const poll = await host.handle(GUEST, { op: 'poll', runs: [{ runId: RUN_1, cursor: 0 }], waitMs: 0 }) as { runs: Array<{ data?: string }> };
+        const stream = Buffer.from(poll.runs[0]?.data ?? '', 'base64').toString('utf8');
+        expect(stream).toContain('"t":"result"');
+        expect(stream).toContain('"ok":false');
+        expect(stream).toContain('"code":"REMOTE_AGENT_UNAVAILABLE"');
+        expect(stream).toContain('owner quota reserve');
+        expect(stream).not.toContain('MODEL_SELECTION_UNAVAILABLE');
+      });
+      expect(started[0].sends).toHaveLength(0);
+
+      await host.handle(OWNER, { op: 'open', runId: RUN_2, agentKind: 'claude-code', payload: { json: openPayload('reserve-owner') } });
+      await waitForStarted(host, OWNER, RUN_2);
+      await host.handle(OWNER, { op: 'call', runId: RUN_2, callId: CALL_1, method: 'send', payload: { json: [{ content: 'hi', attachments: [] }] } });
+      await vi.waitFor(async () => {
+        const poll = await host.handle(OWNER, { op: 'poll', runs: [{ runId: RUN_2, cursor: 0 }], waitMs: 0 }) as { runs: Array<{ data?: string }> };
+        const stream = Buffer.from(poll.runs[0]?.data ?? '', 'base64').toString('utf8');
+        expect(stream).toContain('"t":"result"');
+        expect(stream).toContain('"ok":false');
+        expect(stream).toContain('"code":"MODEL_SELECTION_UNAVAILABLE"');
+      });
+      expect(started[1].sends).toHaveLength(0);
+      const compactSession = vi.fn(async () => ({ tokensBefore: 100 }));
+      const compactHost = makeHost(started, { checkHostedReserve, compactSession });
+      try {
+        await compactHost.handle(OWNER, { op: 'open', runId: RUN_1, agentKind: 'codex', payload: { json: openPayload('reserve-compact') } });
+        await waitForStarted(compactHost, OWNER, RUN_1);
+        await compactHost.handle(OWNER, { op: 'call', runId: RUN_1, callId: CALL_1, method: 'compactSession', payload: { json: [] } });
+        await vi.waitFor(async () => {
+          const poll = await compactHost.handle(OWNER, { op: 'poll', runs: [{ runId: RUN_1, cursor: 0 }], waitMs: 0 }) as { runs: Array<{ data?: string }> };
+          const stream = Buffer.from(poll.runs[0]?.data ?? '', 'base64').toString('utf8');
+          expect(stream).toContain('"t":"result"');
+          expect(stream).toContain('"ok":false');
+          expect(stream).toContain('"code":"MODEL_SELECTION_UNAVAILABLE"');
+        });
+        expect(compactSession).not.toHaveBeenCalled();
+      } finally {
+        await compactHost.dispose();
+      }
+      expect(checkHostedReserve).toHaveBeenCalledTimes(3);
+    } finally {
+      await host.dispose();
+    }
+  });
+
+  it('offers a healthy local replacement account when a live hosted send hits reserve', async () => {
+    const started: Started[] = [];
+    const canSwitchLocalAccount = vi.fn(async () => true);
+    const checkHostedReserve = vi.fn(async () => 'below-reserve' as const);
+    const host = makeHost(started, {
+      checkHostedReserve,
+      canSwitchLocalAccount,
+      groupRelay: {
+        plan: async () => ({ kind: 'local' }),
+        connect: () => { throw new Error('unused'); },
+        noteStartFailure: () => false,
+        noteRunFailure: () => false,
+        trackRun: () => ({ setRunning: () => {}, release: () => {} }),
+        forget: async () => {},
+      },
+    });
+    try {
+      await host.handle(GUEST, {
+        op: 'open',
+        runId: RUN_1,
+        agentKind: 'claude-code',
+        payload: { json: openPayload('reserve-switch-guest', { acceptsGroupSwitch: true }) },
+      });
+      await waitForStarted(host, GUEST, RUN_1);
+      await host.handle(GUEST, { op: 'call', runId: RUN_1, callId: CALL_1, method: 'send', payload: { json: [{ content: 'hi', attachments: [] }] } });
+      await vi.waitFor(async () => {
+        const poll = await host.handle(GUEST, { op: 'poll', runs: [{ runId: RUN_1, cursor: 0 }], waitMs: 0 }) as { runs: Array<{ data?: string }> };
+        const stream = Buffer.from(poll.runs[0]?.data ?? '', 'base64').toString('utf8');
+        expect(stream).toContain('"providerGroupSwitch"');
+        expect(stream).toContain('"code":"SUBSCRIPTION_ACCOUNT_UNAVAILABLE"');
+      });
+      expect(canSwitchLocalAccount).toHaveBeenCalledWith(expect.objectContaining({ model: 'claude-opus' }));
+      expect(started[0].sends).toHaveLength(0);
+    } finally {
+      await host.dispose();
+    }
+  });
+
+  it('does not dispatch send if abort arrives while the reserve probe is pending', async () => {
+    const started: Started[] = [];
+    let resolveProbe!: (value: 'ok' | 'below-reserve') => void;
+    const probePending = new Promise<'ok' | 'below-reserve'>(resolve => { resolveProbe = resolve; });
+    let probeEntered!: () => void;
+    const entered = new Promise<void>(resolve => { probeEntered = resolve; });
+    const host = makeHost(started, {
+      checkHostedReserve: async () => {
+        probeEntered();
+        return probePending;
+      },
+    });
+    try {
+      await host.handle(OWNER, {
+        op: 'open',
+        runId: RUN_1,
+        agentKind: 'claude-code',
+        payload: { json: openPayload('reserve-abort-race') },
+      });
+      await waitForStarted(host, OWNER, RUN_1);
+      await host.handle(OWNER, { op: 'call', runId: RUN_1, callId: CALL_1, method: 'send', payload: { json: [{ content: 'hi', attachments: [] }] } });
+      await entered;
+      const abortCallId = '33333333-3333-4333-8333-333333333334';
+      await host.handle(OWNER, { op: 'call', runId: RUN_1, callId: abortCallId, method: 'abort', payload: { json: [] } });
+      await vi.waitFor(async () => {
+        const poll = await host.handle(OWNER, { op: 'poll', runs: [{ runId: RUN_1, cursor: 0 }], waitMs: 0 }) as { runs: Array<{ data?: string }> };
+        const stream = Buffer.from(poll.runs[0]?.data ?? '', 'base64').toString('utf8');
+        expect(stream).toContain(`"callId":"${abortCallId}"`);
+        expect(stream).toContain('"ok":true');
+      });
+      resolveProbe('ok');
+      await vi.waitFor(async () => {
+        const poll = await host.handle(OWNER, { op: 'poll', runs: [{ runId: RUN_1, cursor: 0 }], waitMs: 0 }) as { runs: Array<{ data?: string }> };
+        const stream = Buffer.from(poll.runs[0]?.data ?? '', 'base64').toString('utf8');
+        expect(stream).toContain(`"callId":"${CALL_1}"`);
+        expect(stream).toContain('"code":"TURN_DISPATCH_REJECTED"');
+      });
+      expect(started[0].sends).toHaveLength(0);
+    } finally {
+      await host.dispose();
+    }
   });
 });
