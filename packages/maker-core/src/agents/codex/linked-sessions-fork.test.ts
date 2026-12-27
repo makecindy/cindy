@@ -132,7 +132,11 @@ describe('CodexAgent.forkSdkSession with linked sessions directory', () => {
     const physicalSessionsDir = path.join(historyHome, 'sessions', '2026', '12', '17');
     await fs.mkdir(accountHome, { recursive: true });
     await fs.mkdir(physicalSessionsDir, { recursive: true });
-    await fs.symlink(path.join(historyHome, 'sessions'), path.join(accountHome, 'sessions'), 'dir');
+    await fs.symlink(
+      path.join(historyHome, 'sessions'),
+      path.join(accountHome, 'sessions'),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
 
     sourceRolloutPath = path.join(physicalSessionsDir, `rollout-2026-12-17T10-00-00-${SOURCE_THREAD_ID}.jsonl`);
     await fs.writeFile(
