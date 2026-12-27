@@ -176,6 +176,18 @@ describe('Host owner-scoped desktop events', () => {
 });
 
 describe('Host main.ts wiring', () => {
+  it('resumes interrupted invitations only after credentials and chat connections are attached', () => {
+    const main = read(path.join(hostSrc, 'main.ts'));
+    const at = (text: string) => {
+      const index = main.indexOf(text);
+      assert.ok(index >= 0 && main.indexOf(text, index + 1) < 0, text);
+      return index;
+    };
+    const attached = at('\n  completeLiveStartup({ credentials,');
+    assert.ok(at('\n  productionOwner = startHostProductionOwnerWithLocalGroupRooms(') < attached);
+    assert.ok(at('\n  resumeCompanionInvitations();\n}') > attached);
+  });
+
   it('leaves worktree reconciliation to the profile monitor after input release', () => {
     const main = read(path.join(hostSrc, 'main.ts'));
     const monitor = call(main, 'createHostProfileCoexistenceMonitor(');

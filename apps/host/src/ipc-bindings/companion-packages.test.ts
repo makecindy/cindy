@@ -3,7 +3,6 @@ import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import ts from 'typescript';
 import type { CompanionImportResult } from '@cindy/maker-shared/companion-import';
 import {
   HOST_IPC_CONTRACT_HEADER, HOST_IPC_FAMILIES, hostIpcFingerprint,
@@ -287,20 +286,6 @@ test('an invitation interrupted by a restart finishes once the restarted service
   const result = await host.settled(installation.requestId);
   assert.equal(result.status, 'complete');
   await assertInvited(host, result);
-});
-
-test('a starting service resumes invitations only after credentials and chat connections are attached', () => {
-  const source = ts.createSourceFile('main.ts', fs.readFileSync(new URL('../main.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
-  const statements: string[] = [];
-  const visit = (node: ts.Node): void => {
-    if (ts.isFunctionDeclaration(node) && node.body?.statements.some(statement => statement.getText(source).startsWith('completeLiveStartup(')))
-      statements.push(...node.body.statements.map(statement => statement.getText(source)));
-    ts.forEachChild(node, visit);
-  };
-  visit(source);
-  const at = (start: string) => statements.findIndex(text => text.startsWith(start));
-  assert.ok(at('productionOwner = ') >= 0 && at('completeLiveStartup(') >= 0);
-  assert.ok(at('resumeCompanionInvitations(') > Math.max(at('productionOwner = '), at('completeLiveStartup(')));
 });
 
 test('official companions invited at the same moment are all installed', { timeout: 60_000 }, async t => {
