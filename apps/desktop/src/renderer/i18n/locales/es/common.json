@@ -22218,6 +22218,8 @@
     },
     "botTaskLetter": {
       "replied": "respondió",
+      "ownReply": "mi respuesta",
+      "ownReplyToggle": "Mostrar u ocultar la respuesta a «{{title}}»",
       "toggle": "Mostrar u ocultar la respuesta de «{{title}}»",
       "openTask": "Abrir tarea"
     },

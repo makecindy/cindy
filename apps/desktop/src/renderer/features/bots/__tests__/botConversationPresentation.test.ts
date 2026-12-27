@@ -1,9 +1,18 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { ChatMessage } from '@/lib/makerChatStore';
+import type { ChatMessage, HistoryChatMessage } from '@/lib/makerChatStore';
+import {
+  HistoryViewHandoff,
+  projectHistoryView,
+  renderHistoryView,
+  type HistoryViewSnapshot,
+  type HistoryViewController,
+} from '@cindy/maker-shared/message-window';
 import { groupWorkRuns, type MessageRenderItem, type ToolSegmentRenderItem, type RenderItem } from '@/components/chat/messageWorkGroups';
 import { readBotGroupProcessMessages, projectBotGroupProcess, type BotGroupProcessMessage } from '@cindy/maker-shared/botGroupChat';
-import { botProcessItems, botTimeGroupRows, botTurnContinuations, botUnreadBoundaryItemKey, latestBotAvatarItemKey, latestSettledAssistantMs, simplifyBotRenderItems, tailReplyClientIds } from '../botConversationPresentation';
+import { buddyLetterReplyTargets, botProcessItems, botTimeGroupRows, botTurnContinuations, botUnreadBoundaryItemKey, isBuddyTaskLetterMessage, latestBotAvatarItemKey, latestSettledAssistantMs, simplifyBotRenderItems, tailReplyClientIds } from '../botConversationPresentation';
 import { collectBotMessageTimeGroups, findFirstUnreadBotReplyClientId } from '../botConversationTimeline';
+import { confirmRemoteUsers, projectRemoteUsers, reserveRemoteUser } from '../../../lib/remoteUserHandoff';
+import { cloudTranscriptMessageToChatMessage } from '../useCompanionCloudScrollback';
 
 const message = (id: string, role: ChatMessage['role'], content = id,
   extra: Partial<ChatMessage> = {}): MessageRenderItem => ({
@@ -910,5 +919,843 @@ describe('botProcessItems duration', () => {
         deferred: { owner: {}, key: 'k', expanded: false, loading: false, failed: false, previewComplete: false, toggle: vi.fn(), retry: vi.fn() } },
     ], false);
     expect(unknownDuration[0]?.type === 'work_group' && unknownDuration[0].durationMs).toBeUndefined();
+  });
+});
+
+describe('buddy letter reply capsule targets', () => {
+  const raw = (id: string, role: ChatMessage['role'], extra: Partial<ChatMessage> = {}): ChatMessage =>
+    ({ clientId: id, role, content: id, ...extra }) as ChatMessage;
+  const letter = (id: string, extra: Partial<ChatMessage> = {}) => raw(id, 'user', {
+    automationOrigin: {
+      kind: 'session', senderSessionId: 'sender-1', senderSessionTitle: 'Sender task',
+    },
+    ...extra,
+  });
+  const reply = (id: string, replyToClientId: string, extra: Partial<ChatMessage> = {}) =>
+    raw(id, 'assistant', { replyToClientId, ...extra });
+
+  it('marks only replies whose target is a buddy or task letter', () => {
+    const messages = [
+      letter('letter-1'),
+      reply('reply-1', 'letter-1'),
+      raw('owner-1', 'user'),
+      reply('reply-owner', 'owner-1'),
+      reply('reply-missing', 'nope'),
+      raw('reply-unattributed', 'assistant'),
+    ];
+    const targets = buddyLetterReplyTargets(messages);
+    expect([...targets.keys()]).toEqual(['reply-1']);
+    expect(targets.get('reply-1')).toEqual({ senderSessionId: 'sender-1', senderTitle: 'Sender task' });
+  });
+
+  it('falls back to the sender bot name when the letter has no session title', () => {
+    const messages = [
+      raw('letter-1', 'user', {
+        automationOrigin: { kind: 'session', senderSessionId: 'sender-1', senderBotName: 'Buddy A' },
+      }),
+      reply('reply-1', 'letter-1'),
+    ];
+    expect(buddyLetterReplyTargets(messages).get('reply-1')).toEqual({
+      senderSessionId: 'sender-1', senderTitle: 'Buddy A',
+    });
+  });
+
+  it.each([
+    ['orca origin', { automationOrigin: { kind: 'session' as const, orca: true as const, senderSessionId: 's1' } }],
+    ['group request origin', { automationOrigin: { kind: 'session' as const, groupRequest: { roomId: 'r1' } as never } }],
+    ['group thread origin', { automationOrigin: { kind: 'session' as const, groupThread: { roomId: 'r1', threadId: 't1' } as never } }],
+    ['scheduler origin', { automationOrigin: { kind: 'scheduler' as const, scheduleId: 'sch-1' } }],
+    ['hook source', { hookSource: { scheduleId: 'hook:1' } as never }],
+    ['plugin source', { sourcePlugin: { pluginId: 'plugin-1' } }],
+    ['plugin return origin', { automationOrigin: {
+      kind: 'session' as const, senderSessionId: 'sender-1', senderSessionTitle: 'Sender task',
+      pluginReply: { pluginId: 'plugin-1', name: 'IM Bridge' },
+    } }],
+  ])('does not treat a %s message as a buddy letter', (_label, extra) => {
+    const target = letter('letter-1', extra as Partial<ChatMessage>);
+    expect(isBuddyTaskLetterMessage(target)).toBe(false);
+    expect(buddyLetterReplyTargets([target, reply('reply-1', 'letter-1')]).size).toBe(0);
+  });
+
+  it('does not mark system card replies', () => {
+    const messages = [letter('letter-1'), reply('reply-1', 'letter-1', { systemCardType: 'mcp-app' })];
+    expect(buddyLetterReplyTargets(messages).size).toBe(0);
+  });
+
+  it('does not mark the owner answer when a buddy letter is steered into the owner turn', () => {
+    const messages = [
+      raw('owner-1', 'user'),
+      letter('letter-1', { delivery: 'steer' }),
+      reply('reply-1', 'letter-1'),
+    ];
+    expect(buddyLetterReplyTargets(messages).size).toBe(0);
+  });
+
+  it('marks a reply to a second buddy letter in a letter-opened turn', () => {
+    const messages = [
+      letter('letter-1'),
+      letter('letter-2'),
+      reply('reply-1', 'letter-2'),
+    ];
+    expect(buddyLetterReplyTargets(messages).has('reply-1')).toBe(true);
+  });
+
+  it('does not collapse a reply whose turn opener is outside the loaded window', () => {
+    const messages = [
+      letter('letter-1', { delivery: 'steer' }),
+      reply('reply-1', 'letter-1'),
+    ];
+    expect(buddyLetterReplyTargets(messages).size).toBe(0);
+  });
+
+  it('resolves the turn opener and target from history rows outside the loaded window', () => {
+    const history = [
+      letter('letter-1'),
+      reply('reply-1', 'letter-1'),
+      raw('owner-1', 'user'),
+      reply('reply-owner', 'owner-1'),
+    ];
+    const live = [
+      letter('letter-2'),
+      reply('reply-2', 'letter-2'),
+    ];
+    const targets = buddyLetterReplyTargets(live, history);
+    expect([...targets.keys()]).toEqual(['reply-1', 'reply-2']);
+    expect(targets.get('reply-1')).toEqual({ senderSessionId: 'sender-1', senderTitle: 'Sender task' });
+    expect(targets.has('reply-owner')).toBe(false);
+  });
+
+  it('keeps an older tail letter before the snapshot so it cannot replace the turn opener', () => {
+    const tail = [
+      letter('old-letter', { createdAt: '2026-12-25T10:00:01.000Z' }),
+      raw('prompt', 'user', { createdAt: '2026-12-25T10:00:02.000Z' }),
+      letter('steered-letter', { delivery: 'steer', createdAt: '2026-12-25T10:00:03.000Z' }),
+      reply('answer', 'steered-letter', { createdAt: '2026-12-25T10:00:04.000Z' }),
+    ];
+    const history = [tail[1]!];
+    const displayed = projectRemoteUsers(tail, new Set(history.map((message) => message.clientId)));
+    expect(buddyLetterReplyTargets(tail, history).size).toBe(0);
+    expect(buddyLetterReplyTargets(displayed, history).size).toBe(0);
+  });
+
+  it('merges chronological tail and snapshot rows without timestamps before classifying replies', () => {
+    const tail = [
+      letter('old-letter'),
+      raw('prompt', 'user'),
+      letter('steered-letter', { delivery: 'steer' }),
+      reply('answer', 'steered-letter'),
+    ];
+    expect(buddyLetterReplyTargets(tail, [tail[1]!]).size).toBe(0);
+    const collapsed = [letter('letter-1'), reply('reply-1', 'letter-1')];
+    expect(buddyLetterReplyTargets(collapsed, [collapsed[0]!]).has('reply-1')).toBe(true);
+  });
+
+  it('keeps a live user-directed reply when the history snapshot still targets the buddy letter', () => {
+    const letterRow = letter('letter-1', { createdAt: '2026-12-25T10:00:00.000Z' });
+    const steered = raw('steer-1', 'user', { delivery: 'steer', createdAt: '2026-12-25T10:00:01.000Z' });
+    const snapshotReply = reply('reply-1', 'letter-1', { createdAt: '2026-12-25T10:00:02.000Z', isStreaming: true });
+    const liveReply = reply('reply-1', 'steer-1', { createdAt: '2026-12-25T10:00:02.000Z', turnCompleted: true });
+    expect(buddyLetterReplyTargets([letterRow, steered, liveReply], [letterRow, snapshotReply], undefined,
+      { tail: new Set(['reply-1']) }).has('reply-1')).toBe(false);
+    expect(buddyLetterReplyTargets(
+      [letterRow, steered, { ...liveReply, isStreaming: true, turnCompleted: false }],
+      [letterRow, snapshotReply],
+      undefined,
+      { pending: new Set(['reply-1']) },
+    ).has('reply-1')).toBe(false);
+  });
+
+  it('keeps live user-directed attribution without timestamps when the snapshot lags', () => {
+    const letterRow = letter('letter-1');
+    const steered = raw('steer-1', 'user', { delivery: 'steer' });
+    const snapshotReply = reply('reply-1', 'letter-1');
+    const liveReply = reply('reply-1', 'steer-1', { turnCompleted: true });
+    expect(buddyLetterReplyTargets([letterRow, steered, liveReply], [letterRow, snapshotReply], undefined,
+      { tail: new Set(['reply-1']) }).has('reply-1')).toBe(false);
+  });
+
+  it('keeps snapshot attribution when a fresh snapshot supersedes a settled cached tail row', () => {
+    const historyRow = (id: string, role: ChatMessage['role'], extra: Partial<ChatMessage> = {}): HistoryChatMessage =>
+      ({ id, clientId: id, role, content: id, ...extra }) as HistoryChatMessage;
+    const snapshotRows = [
+      historyRow('letter-1', 'user', {
+        createdAt: '2026-12-25T10:00:00.000Z',
+        automationOrigin: { kind: 'session', senderSessionId: 'sender-1', senderSessionTitle: 'Sender task' },
+      }),
+      historyRow('steer-1', 'user', { createdAt: '2026-12-25T10:00:01.000Z', delivery: 'steer' }),
+      historyRow('reply-1', 'assistant', {
+        createdAt: '2026-12-25T10:00:02.000Z', replyToClientId: 'steer-1', turnCompleted: true,
+      }),
+    ];
+    const cachedRows = snapshotRows.map((row) => row.clientId === 'reply-1'
+      ? { ...row, replyToClientId: 'letter-1' } : row);
+    const snapshot: HistoryViewSnapshot<HistoryChatMessage> = {
+      items: projectHistoryView(snapshotRows, false),
+      details: new Map(),
+      expanded: new Set(),
+      nextCursor: null,
+      hasMore: false,
+      loading: false,
+      ready: true,
+      error: null,
+    };
+    const handoff = new HistoryViewHandoff<HistoryChatMessage>((row) => row.isStreaming === true);
+    const state = handoff.reconcile(snapshot, cachedRows);
+    expect(state.pending.size).toBe(0);
+    expect(state.tail.size).toBe(0);
+    const rendered = renderHistoryView<HistoryChatMessage, HistoryChatMessage>({
+      view: {} as HistoryViewController<HistoryChatMessage>,
+      snapshot,
+      liveMessages: cachedRows,
+      streaming: false,
+      isLive: (row) => row.isStreaming === true,
+      pendingHandoff: state.pending,
+      staleTail: state.tail,
+      build: (rows) => [...rows],
+      structure: {
+        placeholder: () => { throw new Error('prose only'); },
+        children: () => undefined,
+        sourceIds: () => [],
+        rebuild: (item) => item,
+      },
+    });
+    expect(rendered.find((row) => row.clientId === 'reply-1')?.replyToClientId).toBe('steer-1');
+    expect(buddyLetterReplyTargets(cachedRows, snapshotRows, undefined,
+      { pending: state.pending, tail: state.tail }).has('reply-1')).toBe(false);
+  });
+
+  it('keeps history ordering timestamps when overlaying live rows during handoff', () => {
+    const historyRow = (id: string, role: ChatMessage['role'], extra: Partial<ChatMessage> = {}): HistoryChatMessage =>
+      ({ id, clientId: id, role, content: id, ...extra }) as HistoryChatMessage;
+    const snapshotRows = [
+      historyRow('letter-1', 'user', {
+        createdAt: '2026-12-25T10:00:10.000Z',
+        automationOrigin: { kind: 'session', senderSessionId: 'sender-1', senderSessionTitle: 'Sender task' },
+      }),
+      historyRow('user-1', 'user', { createdAt: '2026-12-25T10:00:20.000Z' }),
+      historyRow('steer-1', 'user', {
+        createdAt: '2026-12-25T10:00:30.000Z', delivery: 'steer',
+        automationOrigin: { kind: 'session', senderSessionId: 'sender-1', senderSessionTitle: 'Sender task' },
+      }),
+      historyRow('answer', 'assistant', {
+        createdAt: '2026-12-25T10:00:40.000Z', replyToClientId: 'steer-1', turnCompleted: true,
+      }),
+    ];
+    const cachedRows = snapshotRows.map((row) => row.clientId === 'user-1'
+      ? { ...row, createdAt: '2026-12-25T10:00:05.000Z', cacheReceipt: { run: 'live', order: 1 } }
+      : row);
+    const snapshot: HistoryViewSnapshot<HistoryChatMessage> = {
+      items: projectHistoryView(snapshotRows, false),
+      details: new Map(),
+      expanded: new Set(),
+      nextCursor: null,
+      hasMore: false,
+      loading: false,
+      ready: true,
+      error: null,
+    };
+    const handoff = new HistoryViewHandoff<HistoryChatMessage>((row) => row.isStreaming === true);
+    const state = handoff.reconcile(snapshot, cachedRows);
+    expect([...state.tail]).toEqual(['user-1']);
+    const rendered = renderHistoryView<HistoryChatMessage, HistoryChatMessage>({
+      view: {} as HistoryViewController<HistoryChatMessage>,
+      snapshot,
+      liveMessages: cachedRows,
+      streaming: false,
+      isLive: (row) => row.isStreaming === true,
+      pendingHandoff: state.pending,
+      staleTail: state.tail,
+      build: (rows) => [...rows],
+      structure: {
+        placeholder: () => { throw new Error('prose only'); },
+        children: () => undefined,
+        sourceIds: () => [],
+        rebuild: (item) => item,
+      },
+    });
+    expect(rendered.map((row) => row.clientId)).toEqual(['letter-1', 'user-1', 'steer-1', 'answer']);
+    expect(rendered.find((row) => row.clientId === 'user-1')?.createdAt).toBe('2026-12-25T10:00:20.000Z');
+    expect(buddyLetterReplyTargets(cachedRows, snapshotRows, undefined,
+      { pending: state.pending, tail: state.tail }).has('answer')).toBe(false);
+  });
+
+  it('keeps authoritative snapshot order for equal timestamps when cached tail order disagrees', () => {
+    const historyRow = (id: string, role: ChatMessage['role'], extra: Partial<ChatMessage> = {}): HistoryChatMessage =>
+      ({ id, clientId: id, role, content: id, ...extra }) as HistoryChatMessage;
+    const sender = { kind: 'session' as const, senderSessionId: 'sender-1', senderSessionTitle: 'Sender task' };
+    const createdAt = '2026-12-25T10:00:00.000Z';
+    const oldLetter = historyRow('old-letter', 'user', { createdAt, rowid: 11, automationOrigin: sender });
+    const prompt = historyRow('prompt', 'user', { createdAt, rowid: 12 });
+    const steeredLetter = historyRow('steered-letter', 'user', {
+      createdAt, rowid: 13, delivery: 'steer', automationOrigin: sender,
+    });
+    const answer = historyRow('answer', 'assistant', {
+      createdAt, rowid: 14, replyToClientId: 'steered-letter', turnCompleted: true,
+    });
+    const snapshotRows = [oldLetter, prompt, steeredLetter, answer];
+    const cachedRows = [oldLetter, steeredLetter, answer, prompt];
+    const snapshot: HistoryViewSnapshot<HistoryChatMessage> = {
+      items: projectHistoryView(snapshotRows, false),
+      details: new Map(),
+      expanded: new Set(),
+      nextCursor: null,
+      hasMore: false,
+      loading: false,
+      ready: true,
+      error: null,
+    };
+    const handoff = new HistoryViewHandoff<HistoryChatMessage>((row) => row.isStreaming === true);
+    const state = handoff.reconcile(snapshot, cachedRows);
+    expect(state.pending.size).toBe(0);
+    expect(state.tail.size).toBe(0);
+    const rendered = renderHistoryView<HistoryChatMessage, HistoryChatMessage>({
+      view: {} as HistoryViewController<HistoryChatMessage>,
+      snapshot,
+      liveMessages: cachedRows,
+      streaming: false,
+      isLive: (row) => row.isStreaming === true,
+      pendingHandoff: state.pending,
+      staleTail: state.tail,
+      build: (rows) => [...rows],
+      structure: {
+        placeholder: () => { throw new Error('prose only'); },
+        children: () => undefined,
+        sourceIds: () => [],
+        rebuild: (item) => item,
+      },
+    });
+    expect(rendered.map((row) => row.clientId)).toEqual(['old-letter', 'prompt', 'steered-letter', 'answer']);
+    const displayed = projectRemoteUsers(cachedRows, new Set(snapshotRows.map((row) => row.clientId)));
+    const overlay = { pending: state.pending, tail: state.tail };
+    expect(buddyLetterReplyTargets(displayed, snapshotRows, undefined, overlay).size).toBe(0);
+  });
+
+  it('restores pending-handoff slot order before attributing replies', () => {
+    const historyRow = (id: string, role: ChatMessage['role'], extra: Partial<ChatMessage> = {}): HistoryChatMessage =>
+      ({ id, clientId: id, role, content: id, ...extra }) as HistoryChatMessage;
+    const sender = { kind: 'session' as const, senderSessionId: 'sender-1', senderSessionTitle: 'Sender task' };
+    const letter = historyRow('letter', 'user', {
+      createdAt: '2026-12-25T10:00:00.000Z', automationOrigin: sender,
+    });
+    const userPrompt = historyRow('user-prompt', 'user', {
+      createdAt: '2026-12-25T10:00:02.000Z', isPendingPersist: true,
+    });
+    const steeredLetter = historyRow('steered-letter', 'user', {
+      createdAt: '2026-12-25T10:00:03.000Z', delivery: 'steer', automationOrigin: sender,
+    });
+    const firstReply = historyRow('first-reply', 'assistant', {
+      createdAt: '2026-12-25T10:00:04.000Z', replyToClientId: 'letter', turnCompleted: true,
+    });
+    const secondReply = historyRow('second-reply', 'assistant', {
+      createdAt: '2026-12-25T10:00:01.000Z', replyToClientId: 'steered-letter', turnCompleted: true,
+    });
+    const cachedRows = [letter, secondReply, userPrompt, steeredLetter, firstReply];
+    const snapshot: HistoryViewSnapshot<HistoryChatMessage> = {
+      items: projectHistoryView([letter], false),
+      details: new Map(),
+      expanded: new Set(),
+      nextCursor: null,
+      hasMore: false,
+      loading: false,
+      ready: true,
+      error: null,
+      stale: true,
+    };
+    const handoff = new HistoryViewHandoff<HistoryChatMessage>((row) => row.isStreaming === true);
+    handoff.reconcile(snapshot, [
+      letter,
+      { ...firstReply, isStreaming: true },
+      { ...secondReply, isStreaming: true },
+    ]);
+    const state = handoff.reconcile(snapshot, cachedRows);
+    expect([...state.pending]).toEqual(['first-reply', 'second-reply']);
+    const rendered = renderHistoryView<HistoryChatMessage, HistoryChatMessage>({
+      view: {} as HistoryViewController<HistoryChatMessage>,
+      snapshot,
+      liveMessages: cachedRows,
+      streaming: false,
+      isLive: (row) => row.isStreaming === true,
+      pendingHandoff: state.pending,
+      staleTail: state.tail,
+      isLocalUser: (row) =>
+        row.role === 'user'
+        && (row.isPendingPersist === true || !!row.blockedByGhost || !!row.localSendPrecedingClientIds),
+      build: (rows) => [...rows],
+      structure: {
+        placeholder: () => { throw new Error('prose only'); },
+        children: () => undefined,
+        sourceIds: () => [],
+        rebuild: (item) => item,
+      },
+    });
+    expect(rendered.map((row) => row.clientId)).toEqual([
+      'letter', 'first-reply', 'user-prompt', 'steered-letter', 'second-reply',
+    ]);
+    const overlay = { pending: state.pending, tail: state.tail };
+    expect([...buddyLetterReplyTargets(cachedRows, [letter], undefined, overlay).keys()]).toEqual(['first-reply']);
+  });
+
+  it('restores pending-handoff slot order for empty history snapshots', () => {
+    const historyRow = (id: string, role: ChatMessage['role'], extra: Partial<ChatMessage> = {}): HistoryChatMessage =>
+      ({ id, clientId: id, role, content: id, ...extra }) as HistoryChatMessage;
+    const sender = { kind: 'session' as const, senderSessionId: 'sender-1', senderSessionTitle: 'Sender task' };
+    const letter = historyRow('letter', 'user', {
+      createdAt: '2026-12-25T10:00:00.000Z', automationOrigin: sender,
+    });
+    const userPrompt = historyRow('user-prompt', 'user', {
+      createdAt: '2026-12-25T10:00:02.000Z', isPendingPersist: true,
+    });
+    const steeredLetter = historyRow('steered-letter', 'user', {
+      createdAt: '2026-12-25T10:00:03.000Z', delivery: 'steer', automationOrigin: sender,
+    });
+    const firstReply = historyRow('first-reply', 'assistant', {
+      createdAt: '2026-12-25T10:00:04.000Z', replyToClientId: 'letter', turnCompleted: true,
+    });
+    const secondReply = historyRow('second-reply', 'assistant', {
+      createdAt: '2026-12-25T10:00:01.000Z', replyToClientId: 'steered-letter', turnCompleted: true,
+    });
+    const cachedRows = [letter, secondReply, userPrompt, steeredLetter, firstReply];
+    const snapshot: HistoryViewSnapshot<HistoryChatMessage> = {
+      items: projectHistoryView([], false),
+      details: new Map(),
+      expanded: new Set(),
+      nextCursor: null,
+      hasMore: false,
+      loading: false,
+      ready: true,
+      error: null,
+      stale: true,
+    };
+    const handoff = new HistoryViewHandoff<HistoryChatMessage>((row) => row.isStreaming === true);
+    handoff.reconcile(snapshot, [
+      letter,
+      { ...firstReply, isStreaming: true },
+      { ...secondReply, isStreaming: true },
+    ]);
+    const state = handoff.reconcile(snapshot, cachedRows);
+    expect([...state.pending]).toEqual(['first-reply', 'second-reply']);
+    const rendered = renderHistoryView<HistoryChatMessage, HistoryChatMessage>({
+      view: {} as HistoryViewController<HistoryChatMessage>,
+      snapshot,
+      liveMessages: cachedRows,
+      streaming: false,
+      isLive: (row) => row.isStreaming === true,
+      pendingHandoff: state.pending,
+      staleTail: state.tail,
+      isLocalUser: (row) =>
+        row.role === 'user'
+        && (row.isPendingPersist === true || !!row.blockedByGhost || !!row.localSendPrecedingClientIds),
+      build: (rows) => [...rows],
+      structure: {
+        placeholder: () => { throw new Error('prose only'); },
+        children: () => undefined,
+        sourceIds: () => [],
+        rebuild: (item) => item,
+      },
+    });
+    expect(rendered.map((row) => row.clientId)).toEqual([
+      'letter', 'first-reply', 'user-prompt', 'steered-letter', 'second-reply',
+    ]);
+    const overlay = { pending: state.pending, tail: state.tail };
+    expect([...buddyLetterReplyTargets(cachedRows, [], undefined, overlay).keys()]).toEqual(['first-reply']);
+  });
+
+  it('keeps live-only pending replies after snapshot rows before attributing replies', () => {
+    const historyRow = (id: string, role: ChatMessage['role'], extra: Partial<ChatMessage> = {}): HistoryChatMessage =>
+      ({ id, clientId: id, role, content: id, ...extra }) as HistoryChatMessage;
+    const sender = { kind: 'session' as const, senderSessionId: 'sender-1', senderSessionTitle: 'Sender task' };
+    const letter = historyRow('letter', 'user', {
+      createdAt: '2026-12-25T10:00:10.000Z', automationOrigin: sender,
+    });
+    const userPrompt = historyRow('user', 'user', {
+      createdAt: '2026-12-25T10:00:20.000Z',
+    });
+    const steeredLetter = historyRow('steered-letter', 'user', {
+      createdAt: '2026-12-25T10:00:30.000Z', delivery: 'steer', automationOrigin: sender,
+    });
+    const answer = historyRow('answer', 'assistant', {
+      createdAt: '2026-12-25T10:00:15.000Z', replyToClientId: 'steered-letter', turnCompleted: true,
+    });
+    const snapshotRows = [letter, userPrompt, steeredLetter];
+    const live = [letter, userPrompt, steeredLetter, answer];
+    const snapshot: HistoryViewSnapshot<HistoryChatMessage> = {
+      items: projectHistoryView(snapshotRows, false),
+      details: new Map(),
+      expanded: new Set(),
+      nextCursor: null,
+      hasMore: false,
+      loading: false,
+      ready: true,
+      error: null,
+      stale: true,
+    };
+    const handoff = new HistoryViewHandoff<HistoryChatMessage>((row) => row.isStreaming === true);
+    handoff.reconcile(snapshot, [...snapshotRows, { ...answer, isStreaming: true }]);
+    const state = handoff.reconcile(snapshot, live);
+    expect([...state.pending]).toEqual(['answer']);
+    const rendered = renderHistoryView<HistoryChatMessage, HistoryChatMessage>({
+      view: {} as HistoryViewController<HistoryChatMessage>,
+      snapshot,
+      liveMessages: live,
+      streaming: false,
+      isLive: (row) => row.isStreaming === true,
+      pendingHandoff: state.pending,
+      staleTail: state.tail,
+      build: (rows) => [...rows],
+      structure: {
+        placeholder: () => { throw new Error('prose only'); },
+        children: () => undefined,
+        sourceIds: () => [],
+        rebuild: (item) => item,
+      },
+    });
+    expect(rendered.map((row) => row.clientId)).toEqual(['letter', 'user', 'steered-letter', 'answer']);
+    const overlay = { pending: state.pending, tail: state.tail };
+    expect(buddyLetterReplyTargets(live, snapshotRows, undefined, overlay).size).toBe(0);
+  });
+
+  it('keeps live-only pending replies after snapshot rows without timestamps', () => {
+    const historyRow = (id: string, role: ChatMessage['role'], extra: Partial<ChatMessage> = {}): HistoryChatMessage =>
+      ({ id, clientId: id, role, content: id, ...extra }) as HistoryChatMessage;
+    const sender = { kind: 'session' as const, senderSessionId: 'sender-1', senderSessionTitle: 'Sender task' };
+    const letter = historyRow('letter', 'user', { automationOrigin: sender });
+    const userPrompt = historyRow('user', 'user');
+    const steeredLetter = historyRow('steered-letter', 'user', {
+      delivery: 'steer', automationOrigin: sender,
+    });
+    const answer = historyRow('answer', 'assistant', {
+      replyToClientId: 'steered-letter', turnCompleted: true,
+    });
+    const snapshotRows = [letter, userPrompt, steeredLetter];
+    const live = [letter, answer, userPrompt, steeredLetter];
+    const overlay = { pending: new Set(['answer']) };
+    expect(buddyLetterReplyTargets(live, snapshotRows, undefined, overlay).size).toBe(0);
+  });
+
+  it('keeps local-send anchors when ordering live rows against an awaited history snapshot', () => {
+    const historyRow = (id: string, role: ChatMessage['role'], extra: Partial<ChatMessage> = {}): HistoryChatMessage =>
+      ({ id, clientId: id, role, content: id, ...extra }) as HistoryChatMessage;
+    const sender = { kind: 'session' as const, senderSessionId: 'sender-1', senderSessionTitle: 'Sender task' };
+    const letterRow = historyRow('letter', 'user', {
+      createdAt: '2026-12-25T10:00:10.000Z', automationOrigin: sender,
+    });
+    const steeredLetter = historyRow('steered-letter', 'user', {
+      createdAt: '2026-12-25T10:00:30.000Z', delivery: 'steer', automationOrigin: sender,
+    });
+    const answer = historyRow('answer', 'assistant', {
+      createdAt: '2026-12-25T10:00:40.000Z', replyToClientId: 'steered-letter', turnCompleted: true,
+    });
+    const localUser = reserveRemoteUser(historyRow('user', 'user', {
+      createdAt: '2026-12-25T10:00:05.000Z',
+    }), [letterRow]);
+    const live = [localUser, steeredLetter, answer];
+    const snapshot: HistoryViewSnapshot<HistoryChatMessage> = {
+      items: projectHistoryView([letterRow], false),
+      details: new Map(),
+      expanded: new Set(),
+      nextCursor: null,
+      hasMore: false,
+      loading: false,
+      ready: true,
+      error: null,
+      stale: true,
+    };
+    const handoff = new HistoryViewHandoff<HistoryChatMessage>((row) => row.isStreaming === true);
+    const state = handoff.reconcile(snapshot, live);
+    expect([...state.tail]).toEqual(['steered-letter', 'answer']);
+    const rendered = renderHistoryView<HistoryChatMessage, HistoryChatMessage>({
+      view: {} as HistoryViewController<HistoryChatMessage>,
+      snapshot,
+      liveMessages: live,
+      streaming: false,
+      isLive: (row) => row.isStreaming === true,
+      pendingHandoff: state.pending,
+      staleTail: state.tail,
+      precedingAssistantIds: (row) => row.awaitingPrecedingAssistantIds ?? row.localSendPrecedingClientIds,
+      isLocalUser: (row) =>
+        row.role === 'user'
+        && (row.isPendingPersist === true || !!row.blockedByGhost || !!row.localSendPrecedingClientIds),
+      build: (rows) => [...rows],
+      structure: {
+        placeholder: () => { throw new Error('prose only'); },
+        children: () => undefined,
+        sourceIds: () => [],
+        rebuild: (item) => item,
+      },
+    });
+    expect(rendered.map((row) => row.clientId)).toEqual(['letter', 'user', 'steered-letter', 'answer']);
+    expect(buddyLetterReplyTargets(live, [letterRow], undefined,
+      { pending: state.pending, tail: state.tail }).size).toBe(0);
+  });
+
+  it('honors confirmed-send predecessor anchors when ordering live rows against history', () => {
+    const historyRow = (id: string, role: ChatMessage['role'], extra: Partial<ChatMessage> = {}): HistoryChatMessage =>
+      ({ id, clientId: id, role, content: id, ...extra }) as HistoryChatMessage;
+    const sender = { kind: 'session' as const, senderSessionId: 'sender-1', senderSessionTitle: 'Sender task' };
+    const letterRow = historyRow('letter', 'user', {
+      createdAt: '2026-12-25T10:00:00.000Z', automationOrigin: sender,
+    });
+    const hostUser = historyRow('user', 'user', { createdAt: '2026-12-25T10:00:05.000Z' });
+    const answer = historyRow('answer', 'assistant', {
+      createdAt: '2026-12-25T10:00:10.000Z', replyToClientId: 'letter', turnCompleted: true,
+    });
+    const reservedUser = reserveRemoteUser(hostUser, [letterRow, answer]);
+    const historyIds = new Set(['letter', 'user']);
+    const confirmed = confirmRemoteUsers(
+      [letterRow, answer, reservedUser],
+      new Set(['letter', 'user']),
+      historyIds,
+    );
+    const confirmedUser = confirmed.find((row) => row.clientId === 'user');
+    expect(confirmedUser?.awaitingPrecedingAssistantIds).toEqual(['letter', 'answer']);
+    expect(confirmedUser?.localSendPrecedingClientIds).toBeUndefined();
+    const snapshotRows = [letterRow, hostUser];
+    const snapshot: HistoryViewSnapshot<HistoryChatMessage> = {
+      items: projectHistoryView(snapshotRows, false),
+      details: new Map(),
+      expanded: new Set(),
+      nextCursor: null,
+      hasMore: false,
+      loading: false,
+      ready: true,
+      error: null,
+      stale: true,
+    };
+    const handoff = new HistoryViewHandoff<HistoryChatMessage>((row) => row.isStreaming === true);
+    const state = handoff.reconcile(snapshot, confirmed);
+    expect([...state.tail]).toEqual(['answer']);
+    const rendered = renderHistoryView<HistoryChatMessage, HistoryChatMessage>({
+      view: {} as HistoryViewController<HistoryChatMessage>,
+      snapshot,
+      liveMessages: confirmed,
+      streaming: false,
+      isLive: (row) => row.isStreaming === true,
+      pendingHandoff: state.pending,
+      staleTail: state.tail,
+      precedingAssistantIds: (row) => row.awaitingPrecedingAssistantIds ?? row.localSendPrecedingClientIds,
+      isLocalUser: (row) =>
+        row.role === 'user'
+        && (row.isPendingPersist === true || !!row.blockedByGhost || !!row.localSendPrecedingClientIds),
+      build: (rows) => [...rows],
+      structure: {
+        placeholder: () => { throw new Error('prose only'); },
+        children: () => undefined,
+        sourceIds: () => [],
+        rebuild: (item) => item,
+      },
+    });
+    expect(rendered.map((row) => row.clientId)).toEqual(['letter', 'answer', 'user']);
+    const overlay = { pending: state.pending, tail: state.tail };
+    expect([...buddyLetterReplyTargets(confirmed, snapshotRows, undefined, overlay).keys()]).toEqual(['answer']);
+  });
+
+  it('ignores a tail-only buddy letter rejected by the history overlay', () => {
+    const historyRow = (id: string, role: ChatMessage['role'], extra: Partial<ChatMessage> = {}): HistoryChatMessage =>
+      ({ id, clientId: id, role, content: id, ...extra }) as HistoryChatMessage;
+    const sender = { kind: 'session' as const, senderSessionId: 'sender-1', senderSessionTitle: 'Sender task' };
+    const user = historyRow('user', 'user', { createdAt: '2026-12-25T10:00:20.000Z' });
+    const steeredLetter = historyRow('steered-letter', 'user', {
+      createdAt: '2026-12-25T10:00:30.000Z', delivery: 'steer', automationOrigin: sender,
+    });
+    const answer = historyRow('answer', 'assistant', {
+      createdAt: '2026-12-25T10:00:40.000Z', replyToClientId: 'steered-letter', turnCompleted: true,
+    });
+    const staleLetter = historyRow('stale-letter', 'user', {
+      createdAt: '2026-12-25T10:00:25.000Z', automationOrigin: sender,
+    });
+    const snapshotRows = [user, steeredLetter, answer];
+    const live = [user, staleLetter, steeredLetter, answer];
+    const snapshot: HistoryViewSnapshot<HistoryChatMessage> = {
+      items: projectHistoryView(snapshotRows, false),
+      details: new Map(),
+      expanded: new Set(),
+      nextCursor: null,
+      hasMore: false,
+      loading: false,
+      ready: true,
+      error: null,
+    };
+    const handoff = new HistoryViewHandoff<HistoryChatMessage>((row) => row.isStreaming === true);
+    const state = handoff.reconcile(snapshot, live);
+    expect(state.pending.size).toBe(0);
+    expect(state.tail.size).toBe(0);
+    const rendered = renderHistoryView<HistoryChatMessage, HistoryChatMessage>({
+      view: {} as HistoryViewController<HistoryChatMessage>,
+      snapshot,
+      liveMessages: live,
+      streaming: false,
+      isLive: (row) => row.isStreaming === true,
+      pendingHandoff: state.pending,
+      staleTail: state.tail,
+      build: (rows) => [...rows],
+      structure: {
+        placeholder: () => { throw new Error('prose only'); },
+        children: () => undefined,
+        sourceIds: () => [],
+        rebuild: (item) => item,
+      },
+    });
+    expect(rendered.map((row) => row.clientId)).toEqual(['user', 'steered-letter', 'answer']);
+    const displayed = projectRemoteUsers(live, new Set(snapshotRows.map((row) => row.clientId)));
+    const overlay = { pending: state.pending, tail: state.tail };
+    expect(buddyLetterReplyTargets(displayed, snapshotRows, undefined, overlay).has('answer')).toBe(false);
+    expect(buddyLetterReplyTargets(live, snapshotRows, undefined, overlay).size).toBe(0);
+  });
+
+  it('reuses unchanged reply target objects across streaming deltas', () => {
+    const messages = [
+      letter('letter-1'),
+      reply('reply-1', 'letter-1'),
+      reply('streaming', 'letter-1', { isStreaming: true, content: 'half' }),
+    ];
+    const before = buddyLetterReplyTargets(messages);
+    const after = buddyLetterReplyTargets([
+      messages[0]!,
+      messages[1]!,
+      { ...messages[2]!, content: 'half plus more' },
+    ], [], before);
+    expect(after.get('reply-1')).toBe(before.get('reply-1'));
+    expect(after.size).toBe(before.size);
+
+    const changedLetter = letter('letter-1', {
+      automationOrigin: { kind: 'session', senderSessionId: 'sender-1', senderSessionTitle: 'Renamed task' },
+    });
+    const renamed = buddyLetterReplyTargets([changedLetter, reply('reply-1', 'letter-1')], [], before);
+    expect(renamed.get('reply-1')).not.toBe(before.get('reply-1'));
+    expect(renamed.get('reply-1')).toEqual({ senderSessionId: 'sender-1', senderTitle: 'Renamed task' });
+  });
+
+  it('ignores subagent inputs when tracking the top-level letter turn opener', () => {
+    const messages = [
+      letter('letter-1'),
+      raw('subagent-input', 'user', { parentToolUseId: 'toolu_01J00000000000000000000000' }),
+      reply('subagent-answer', 'letter-1', { parentToolUseId: 'toolu_01J00000000000000000000000' }),
+      reply('answer', 'letter-1'),
+    ];
+    const targets = buddyLetterReplyTargets(messages);
+    expect([...targets.keys()]).toEqual(['answer']);
+    expect(targets.get('answer')).toEqual({ senderSessionId: 'sender-1', senderTitle: 'Sender task' });
+  });
+
+  it('keeps an existing capsule when loaded subagent details add a subagent input', () => {
+    const messages = [
+      letter('letter-1'),
+      reply('answer', 'letter-1'),
+    ];
+    const previous = buddyLetterReplyTargets(messages);
+    expect(previous.has('answer')).toBe(true);
+    const details = [
+      letter('letter-1'),
+      raw('subagent-input', 'user', { parentToolUseId: 'toolu_01J00000000000000000000000' }),
+    ];
+    const targets = buddyLetterReplyTargets(messages, details, previous);
+    expect([...targets.keys()]).toEqual(['answer']);
+    expect(targets.get('answer')).toBe(previous.get('answer'));
+  });
+
+  it('ignores subagent internal rows when marking tail replies', () => {
+    const messages: ChatMessage[] = [
+      reply('early', 'letter-1'),
+      raw('subagent-input', 'user', { parentToolUseId: 'toolu_01J00000000000000000000000' }),
+      raw('late-tool', 'tool_use', { toolUseId: 'toolu_01J00000000000000000000000' }),
+    ];
+    expect(tailReplyClientIds(messages).size).toBe(0);
+  });
+
+  it('ignores rejected cached letters when the history snapshot is empty', () => {
+    const historyRow = (id: string, role: ChatMessage['role'], extra: Partial<ChatMessage> = {}): HistoryChatMessage =>
+      ({ id, clientId: id, role, content: id, ...extra }) as HistoryChatMessage;
+    const sender = { kind: 'session' as const, senderSessionId: 'sender-1', senderSessionTitle: 'Sender task' };
+    const pendingUser = historyRow('user', 'user', {
+      createdAt: '2026-12-25T10:00:20.000Z', isPendingPersist: true,
+    });
+    const staleLetter = historyRow('stale-letter', 'user', {
+      createdAt: '2026-12-25T10:00:25.000Z', automationOrigin: sender,
+    });
+    const steeredLetter = historyRow('steered-letter', 'user', {
+      createdAt: '2026-12-25T10:00:30.000Z', delivery: 'steer', automationOrigin: sender,
+      cacheReceipt: { run: 'live', order: 1 },
+    });
+    const answer = historyRow('answer', 'assistant', {
+      createdAt: '2026-12-25T10:00:40.000Z', replyToClientId: 'steered-letter', turnCompleted: true,
+      cacheReceipt: { run: 'live', order: 2 },
+    });
+    const live = [pendingUser, staleLetter, steeredLetter, answer];
+    const snapshotRows: HistoryChatMessage[] = [];
+    const snapshot: HistoryViewSnapshot<HistoryChatMessage> = {
+      items: projectHistoryView(snapshotRows, false),
+      details: new Map(),
+      expanded: new Set(),
+      nextCursor: null,
+      hasMore: false,
+      loading: false,
+      ready: true,
+      error: null,
+    };
+    const handoff = new HistoryViewHandoff<HistoryChatMessage>((row) => row.isStreaming === true);
+    const state = handoff.reconcile(snapshot, live);
+    expect([...state.tail]).toEqual(['steered-letter', 'answer']);
+    const rendered = renderHistoryView<HistoryChatMessage, HistoryChatMessage>({
+      view: {} as HistoryViewController<HistoryChatMessage>,
+      snapshot,
+      liveMessages: live,
+      streaming: false,
+      isLive: (row) => row.isStreaming === true,
+      pendingHandoff: state.pending,
+      staleTail: state.tail,
+      isLocalUser: (row) =>
+        row.role === 'user'
+        && (row.isPendingPersist === true || !!row.blockedByGhost || !!row.localSendPrecedingClientIds),
+      build: (rows) => [...rows],
+      structure: {
+        placeholder: () => { throw new Error('prose only'); },
+        children: () => undefined,
+        sourceIds: () => [],
+        rebuild: (item) => item,
+      },
+    });
+    expect(rendered.map((row) => row.clientId)).toEqual(['user', 'steered-letter', 'answer']);
+    const displayed = projectRemoteUsers(live, new Set(snapshotRows.map((row) => row.clientId)));
+    const overlay = { pending: state.pending, tail: state.tail };
+    expect(buddyLetterReplyTargets(displayed, snapshotRows, undefined, overlay).has('answer')).toBe(false);
+    expect(buddyLetterReplyTargets(live, snapshotRows, undefined, overlay).size).toBe(0);
+  });
+
+  it('keeps a cloud-only prompt as the turn opener after local hot-window pruning', () => {
+    const oldLetter = letter('old-letter', {
+      createdAt: '2026-12-25T10:00:00.000Z',
+      files: [{ name: 'old.pdf', path: '/old.pdf' }],
+    });
+    const cloudPrompt = cloudTranscriptMessageToChatMessage({
+      id: 'prompt',
+      seq: '1',
+      role: 'user',
+      text: 'Please stop',
+      createdAt: Date.parse('2026-12-25T10:00:01.000Z'),
+    });
+    const steeredLetter = letter('steered-letter', {
+      createdAt: '2026-12-25T10:00:02.000Z',
+      delivery: 'steer',
+      files: [{ name: 'steer.pdf', path: '/steer.pdf' }],
+    });
+    const answer = reply('answer', 'steered-letter', {
+      createdAt: '2026-12-25T10:00:03.000Z',
+      turnCompleted: true,
+      files: [{ name: 'answer.pdf', path: '/answer.pdf' }],
+    });
+    const history = [oldLetter, steeredLetter, answer];
+    const displayed = [oldLetter, cloudPrompt, steeredLetter, answer];
+    const overlay = { pending: new Set<string>(), tail: new Set<string>() };
+    expect(buddyLetterReplyTargets(displayed, history, undefined, overlay).size).toBe(0);
+  });
+
+  it('does not mark replies that still need reply access from the owner', () => {
+    const messages = [
+      letter('letter-1'),
+      reply('reply-1', 'letter-1', {
+        replyAccess: [{ block: 'remote-control', deviceId: null, delivered: false }],
+      }),
+    ];
+    expect(buddyLetterReplyTargets(messages).size).toBe(0);
   });
 });

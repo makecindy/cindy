@@ -1,8 +1,10 @@
-import { collapseLegacyIdleGapCards, groupTeammateProcess, isSteerUserRow } from '@cindy/maker-shared/message-render';
+import { collapseLegacyIdleGapCards, groupTeammateProcess, isSteerUserRow, isSubagentInternalMessage } from '@cindy/maker-shared/message-render';
 import { isContinuationMessage } from '@cindy/maker-shared/synthetic-trigger';
 import { hasRichAnswer } from '@cindy/maker-shared/rich-answer';
 import { botTaskResultKey, readBotCollaborationMeta } from '@cindy/maker-shared/botCollaboration';
+import { orderPendingHandoffLiveMessages, precedingAssistantAnchors } from '@cindy/maker-shared/message-window';
 import { HISTORY_GAP_SPLIT_MS } from '@/lib/historyGap';
+import { isCloudScrollbackMessage, mergeCloudPrependMessages } from '@/features/bots/useCompanionCloudScrollback';
 import { collectBotTurnContinuations } from '@cindy/maker-shared/botTimeline';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import {
@@ -298,6 +300,7 @@ export function tailReplyClientIds(messages: readonly ChatMessage[]): ReadonlySe
   let superseded = false;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]!;
+    if (isSubagentInternalMessage(message)) continue;
     const hiddenBefore = message.hiddenThinkingBefore === true;
     const hiddenAfter = message.hiddenThinkingAfter === true;
     if (message.role === 'user') {
@@ -328,6 +331,311 @@ export function tailReplyClientIds(messages: readonly ChatMessage[]): ReadonlySe
     if (hiddenBefore) activityAfter = true;
   }
   return ids;
+}
+
+export interface BuddyLetterReplyTarget {
+  senderSessionId?: string;
+  senderTitle?: string | null;
+}
+
+export interface BuddyHistoryOverlay {
+  pending?: ReadonlySet<string>;
+  tail?: ReadonlySet<string>;
+}
+
+export function isBuddyTaskLetterMessage(
+  message: Pick<ChatMessage, 'role' | 'automationOrigin' | 'hookSource' | 'sourcePlugin'> | undefined,
+): boolean {
+  return message?.role === 'user'
+    && !message.hookSource
+    && !message.sourcePlugin
+    && message.automationOrigin?.kind === 'session'
+    && !message.automationOrigin.orca
+    && !message.automationOrigin.groupRequest
+    && !message.automationOrigin.groupThread
+    && !message.automationOrigin.pluginReply;
+}
+
+function isLocalHistoryOverlayRow(message: ChatMessage): boolean {
+  return message.isLocalSystemCard === true
+    || (message.role === 'user'
+      && (message.isPendingPersist === true || Boolean(message.blockedByGhost)
+        || Boolean(message.localSendPrecedingClientIds)));
+}
+
+function isRenderedHistoryOverlayRow(message: ChatMessage, overlay: BuddyHistoryOverlay): boolean {
+  return message.isStreaming === true
+    || isLocalHistoryOverlayRow(message)
+    || (message.role === 'assistant' && overlay.pending?.has(message.clientId) === true)
+    || overlay.tail?.has(message.clientId) === true;
+}
+
+function timelineOrderedMessages(
+  messages: readonly ChatMessage[],
+  historyMessages: readonly ChatMessage[],
+  overlay?: BuddyHistoryOverlay,
+  cloudMessages: readonly ChatMessage[] = [],
+  historyClearedAtMs: number | null = null,
+): ChatMessage[] {
+  const tailById = new Map<string, ChatMessage>();
+  for (const message of messages) {
+    if (!tailById.has(message.clientId)) tailById.set(message.clientId, message);
+  }
+  const historyById = new Map<string, ChatMessage>();
+  for (const message of historyMessages) {
+    if (!historyById.has(message.clientId)) historyById.set(message.clientId, message);
+  }
+  const overlaysHistory = (message: ChatMessage) => message.isStreaming === true
+    || (message.role === 'assistant' && overlay?.pending?.has(message.clientId) === true)
+    || (overlay?.tail?.has(message.clientId) === true && !isLocalHistoryOverlayRow(message));
+  const historyIds = new Set(historyMessages.map((message) => message.clientId));
+  const restorePendingOrder = (sequence: readonly ChatMessage[]): ChatMessage[] =>
+    orderPendingHandoffRows(sequence, overlay?.pending, historyIds);
+  const orderedMessages = restorePendingOrder(messages);
+  const tailMessages = overlay
+    ? orderedMessages.filter((message) => historyById.has(message.clientId)
+      || isRenderedHistoryOverlayRow(message, overlay))
+    : orderedMessages;
+  const effective = (message: ChatMessage) => {
+    const tail = tailById.get(message.clientId);
+    const history = historyById.get(message.clientId);
+    if (!tail || !history) return tail ?? history ?? message;
+    return overlaysHistory(tail)
+      ? { ...tail, createdAt: history.createdAt ?? tail.createdAt, rowid: history.rowid ?? tail.rowid }
+      : history;
+  };
+  const combined: ChatMessage[] = [];
+  const seen = new Set<string>();
+  for (const message of [...historyMessages, ...tailMessages]) {
+    if (seen.has(message.clientId)) continue;
+    seen.add(message.clientId);
+    combined.push(effective(message));
+  }
+  const stamps = combined.map((message) => {
+    const stamp = Date.parse(message.createdAt ?? '');
+    return Number.isFinite(stamp) ? stamp : null;
+  });
+  const isLiveOnlyPending = (message: ChatMessage) => message.role === 'assistant'
+    && overlay?.pending?.has(message.clientId) === true
+    && !historyIds.has(message.clientId);
+  if (stamps.every((stamp): stamp is number => stamp !== null)) {
+    const sorted = combined
+      .map((message, index) => ({ message, index, stamp: stamps[index]! }))
+      .filter((entry) => !isLiveOnlyPending(entry.message))
+      .sort((a, b) => a.stamp - b.stamp || a.index - b.index)
+      .map((entry) => entry.message);
+    const combinedById = new Map(combined.map((message) => [message.clientId, message]));
+    let historyEnd = -1;
+    sorted.forEach((message, index) => {
+      if (historyIds.has(message.clientId)) historyEnd = index;
+    });
+    let previousLiveEnd = historyEnd;
+    const placedPending = new Set<string>();
+    for (const message of orderedMessages) {
+      if (!combinedById.has(message.clientId) || historyIds.has(message.clientId)) continue;
+      if (!isLiveOnlyPending(message)) {
+        const index = sorted.indexOf(combinedById.get(message.clientId)!);
+        if (index >= 0) previousLiveEnd = Math.max(previousLiveEnd, index);
+        continue;
+      }
+      if (placedPending.has(message.clientId)) continue;
+      placedPending.add(message.clientId);
+      const insertAt = Math.min(previousLiveEnd + 1, sorted.length);
+      sorted.splice(insertAt, 0, combinedById.get(message.clientId)!);
+      previousLiveEnd = insertAt;
+    }
+    return mergeCloudPrependMessages(cloudMessages, placeLocalHistoryRows(
+      placePrecedingAssistantRows(restorePendingOrder(sorted), orderedMessages, historyIds, overlay),
+      tailMessages,
+      historyIds,
+    ), historyClearedAtMs);
+  }
+  const historyIndex = new Map<string, number>();
+  historyMessages.forEach((message, index) => {
+    if (!historyIndex.has(message.clientId)) historyIndex.set(message.clientId, index);
+  });
+  const anchors: Array<{ message: ChatMessage; history: number; tail: number }> = [];
+  let previousHistory = -1;
+  tailMessages.forEach((message, tail) => {
+    const history = historyIndex.get(message.clientId);
+    if (history !== undefined && history > previousHistory) {
+      anchors.push({ message: historyMessages[history]!, history, tail });
+      previousHistory = history;
+    }
+  });
+  if (anchors.length === 0) {
+    return mergeCloudPrependMessages(cloudMessages, placeLocalHistoryRows(
+      placePrecedingAssistantRows(restorePendingOrder(combined), orderedMessages, historyIds, overlay),
+      tailMessages,
+      historyIds,
+    ), historyClearedAtMs);
+  }
+  const ordered: ChatMessage[] = [];
+  const emitted = new Set<string>();
+  const emit = (message: ChatMessage) => {
+    const resolved = effective(message);
+    if (emitted.has(resolved.clientId)) return;
+    emitted.add(resolved.clientId);
+    ordered.push(resolved);
+  };
+  let historyCursor = 0;
+  let tailCursor = 0;
+  for (const anchor of anchors) {
+    for (; historyCursor < anchor.history; historyCursor++) emit(historyMessages[historyCursor]!);
+    for (; tailCursor < anchor.tail; tailCursor++) {
+      const message = tailMessages[tailCursor]!;
+      if (!historyIds.has(message.clientId) && !isLiveOnlyPending(message)) emit(message);
+    }
+    emit(anchor.message);
+    historyCursor = anchor.history + 1;
+    tailCursor = anchor.tail + 1;
+  }
+  for (; historyCursor < historyMessages.length; historyCursor++) emit(historyMessages[historyCursor]!);
+  for (; tailCursor < tailMessages.length; tailCursor++) {
+    const message = tailMessages[tailCursor]!;
+    if (!historyIds.has(message.clientId) && !isLiveOnlyPending(message)) emit(message);
+  }
+  for (const message of combined) emit(message);
+  return mergeCloudPrependMessages(cloudMessages, placeLocalHistoryRows(
+    placePrecedingAssistantRows(restorePendingOrder(ordered), orderedMessages, historyIds, overlay),
+    tailMessages,
+    historyIds,
+  ), historyClearedAtMs);
+}
+
+function placePrecedingAssistantRows(
+  ordered: readonly ChatMessage[],
+  messages: readonly ChatMessage[],
+  historyIds: ReadonlySet<string>,
+  overlay?: BuddyHistoryOverlay,
+): ChatMessage[] {
+  const liveAssistantIds = new Set(messages.filter((message) =>
+    message.role === 'assistant'
+    && (message.isStreaming === true
+      || overlay?.pending?.has(message.clientId) === true
+      || (overlay?.tail?.has(message.clientId) === true && message.isLocalSystemCard !== true)))
+    .map((message) => message.clientId));
+  const anchors = precedingAssistantAnchors(
+    messages,
+    historyIds,
+    (message) => message.awaitingPrecedingAssistantIds ?? message.localSendPrecedingClientIds,
+    (id) => liveAssistantIds.has(id),
+  );
+  if (anchors.size === 0) return ordered as ChatMessage[];
+  const byId = new Map(ordered.map((message) => [message.clientId, message]));
+  const moved = new Set<string>();
+  for (const message of messages) {
+    const anchorId = anchors.get(message.clientId);
+    if (!anchorId || historyIds.has(message.clientId) || !byId.has(message.clientId)) continue;
+    moved.add(message.clientId);
+  }
+  if (moved.size === 0) return ordered as ChatMessage[];
+  const placed = ordered.filter((message) => !moved.has(message.clientId));
+  for (const message of messages) {
+    const anchorId = anchors.get(message.clientId);
+    if (!anchorId || !moved.has(message.clientId)) continue;
+    const row = byId.get(message.clientId)!;
+    const before = placed.findIndex((candidate) => candidate.clientId === anchorId);
+    placed.splice(before < 0 ? placed.length : before, 0, row);
+  }
+  return placed;
+}
+
+function placeLocalHistoryRows(
+  ordered: readonly ChatMessage[],
+  messages: readonly ChatMessage[],
+  historyIds: ReadonlySet<string>,
+): ChatMessage[] {
+  const byId = new Map(ordered.map((message) => [message.clientId, message]));
+  const isLocal = (message: ChatMessage) =>
+    !historyIds.has(message.clientId) && isLocalHistoryOverlayRow(message);
+  if (!ordered.some(isLocal)) return ordered as ChatMessage[];
+  const placed = ordered.filter((message) => !isLocal(message));
+  const placedIds = new Set(placed.map((message) => message.clientId));
+  let beforeClientId: string | undefined;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const row = byId.get(messages[index]!.clientId);
+    if (!row) continue;
+    if (placedIds.has(row.clientId)) {
+      beforeClientId = row.clientId;
+      continue;
+    }
+    if (!isLocal(row)) continue;
+    const before = beforeClientId === undefined
+      ? -1
+      : placed.findIndex((message) => message.clientId === beforeClientId);
+    placed.splice(before < 0 ? placed.length : before, 0, row);
+    placedIds.add(row.clientId);
+    beforeClientId = row.clientId;
+  }
+  return placed;
+}
+
+function orderPendingHandoffRows(
+  sequence: readonly ChatMessage[],
+  pending: ReadonlySet<string> | undefined,
+  historyIds: ReadonlySet<string>,
+): ChatMessage[] {
+  if (!pending?.size) return [...sequence];
+  const liveById = new Map<string, ChatMessage>();
+  for (const message of sequence) {
+    if (message.role === 'assistant' && !liveById.has(message.clientId)) {
+      liveById.set(message.clientId, message);
+    }
+  }
+  return orderPendingHandoffLiveMessages(sequence, pending, liveById, historyIds);
+}
+
+export function buddyLetterReplyTargets(
+  messages: readonly ChatMessage[],
+  historyMessages: readonly ChatMessage[] = [],
+  previous?: ReadonlyMap<string, BuddyLetterReplyTarget>,
+  overlay?: BuddyHistoryOverlay,
+  historyClearedAtMs: number | null = null,
+): ReadonlyMap<string, BuddyLetterReplyTarget> {
+  const cloudMessages = messages.filter(isCloudScrollbackMessage);
+  const localMessages = cloudMessages.length === 0
+    ? messages
+    : messages.filter((message) => !isCloudScrollbackMessage(message));
+  const overlayMessages = overlay
+    ? localMessages.filter((message) => isRenderedHistoryOverlayRow(message, overlay))
+    : localMessages;
+  const ordered = historyMessages.length === 0
+    ? mergeCloudPrependMessages(
+        cloudMessages,
+        orderPendingHandoffRows(overlayMessages, overlay?.pending, new Set()),
+        historyClearedAtMs,
+      )
+    : timelineOrderedMessages(
+        localMessages, historyMessages, overlay, cloudMessages, historyClearedAtMs);
+  const byClientId = new Map(ordered.map((message) => [message.clientId, message]));
+  const targets = new Map<string, BuddyLetterReplyTarget>();
+  let turnOpener: ChatMessage | null = null;
+  for (const message of ordered) {
+    if (isSubagentInternalMessage(message)) continue;
+    if (startsNewTurn(message)) {
+      turnOpener = message;
+      continue;
+    }
+    if (message.role !== 'assistant' || !message.replyToClientId || message.systemCardType) continue;
+    if (message.replyAccess?.length) continue;
+    if (!turnOpener || !isBuddyTaskLetterMessage(turnOpener)) continue;
+    const target = byClientId.get(message.replyToClientId);
+    if (!isBuddyTaskLetterMessage(target) || target?.automationOrigin?.kind !== 'session') continue;
+    const senderSessionId = target.automationOrigin.senderSessionId || undefined;
+    const senderTitle = target.automationOrigin.senderSessionTitle
+      ?? target.automationOrigin.senderBotName
+      ?? null;
+    const prior = previous?.get(message.clientId);
+    targets.set(message.clientId, prior && prior.senderSessionId === senderSessionId
+      && prior.senderTitle === senderTitle
+      ? prior
+      : {
+          ...(senderSessionId ? { senderSessionId } : {}),
+          senderTitle,
+        });
+  }
+  return targets;
 }
 
 function startsNewTurn(message: ChatMessage): boolean {

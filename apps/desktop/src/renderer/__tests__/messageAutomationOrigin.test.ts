@@ -98,6 +98,20 @@ describe('toMessageAutomationOrigin', () => {
     expect(toMessageAutomationOrigin({ kind: 'desktop' })).toBeUndefined();
   });
 
+  it('preserves plugin-return provenance on normalized session origins', () => {
+    expect(
+      toMessageAutomationOrigin({
+        kind: 'session',
+        senderSessionId: 'child-task',
+        pluginReply: { pluginId: 'plugin-1', name: 'IM Bridge' },
+      }),
+    ).toEqual({
+      kind: 'session',
+      senderSessionId: 'child-task',
+      pluginReply: { pluginId: 'plugin-1', name: 'IM Bridge' },
+    });
+  });
+
   it('keeps a generic, non-navigable session origin when the host redacted the sender', () => {
     expect(toMessageAutomationOrigin({ kind: 'session' })).toEqual({ kind: 'session' });
     expect(toMessageAutomationOrigin({ kind: 'session', senderSessionId: '  ' })).toEqual({ kind: 'session' });

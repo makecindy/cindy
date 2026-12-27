@@ -1,6 +1,7 @@
 import type {
   MessageSourceGroupRequest,
   MessageSourceGroupThread,
+  MessageSourcePluginReply,
 } from '@cindy/maker-shared/message-source';
 
 export interface MessageSchedulerOrigin {
@@ -19,6 +20,7 @@ export interface MessageSessionOrigin {
   senderBotName?: string;
   groupThread?: MessageSourceGroupThread;
   groupRequest?: MessageSourceGroupRequest;
+  pluginReply?: MessageSourcePluginReply;
   orcaSenderLabel?: string;
   orcaAutoBridgeBatchCount?: number;
   orcaAutoBridge?: true;
