@@ -108,7 +108,10 @@ export interface PrepareSessionEventDeps extends InteractionDismissedDeps {
     SessionTurnActivityTracker,
     'isSessionInTurn' | 'setSessionInTurn'
   >;
-  readonly productTurnWallClockTracker: Pick<ProductTurnWallClockTracker, 'start' | 'finish'>;
+  readonly productTurnWallClockTracker: Pick<
+    ProductTurnWallClockTracker,
+    'start' | 'finish' | 'cancelPendingContinuation'
+  >;
   readonly productTurnUsageTargetTracker: Pick<ProductTurnUsageTargetTracker, 'clear'>;
   readonly advanceSessionTurnBoundaryGeneration: (sessionId: string) => number;
   readonly gitSnapshotCoordinator: Pick<
@@ -343,7 +346,7 @@ export function prepareSessionEvent(
       }
       if (
         (event.source === 'claude-code' || event.source === 'codex' || event.source === 'pi') &&
-        admitUsage?.() !== false && !deps.turnModelPromiseBySession.has(session.id)
+        admitUsage?.() !== false && (!wasInTurn || !deps.turnModelPromiseBySession.has(session.id))
       ) {
         deps.turnModelPromiseBySession.set(session.id, deps.readSessionModelForUsage(session.id));
       }
@@ -456,8 +459,8 @@ export function prepareSessionEvent(
     finalizeTurnChangeSet(session.id, null, 'partial');
     settleAutoResumeAttemptOnTerminalError(deps, session, event);
     shouldMarkTurnTerminalIdleAfterBroadcast = true;
-    if (admitUsage?.() !== false && (event.source === 'claude-code' || event.source === 'codex' || event.source === 'pi')) {
-      deps.turnModelPromiseBySession.delete(session.id);
+    if (event.source === 'claude-code') {
+      deps.productTurnWallClockTracker.cancelPendingContinuation(session.id);
     }
     const { errData, message: terminalErrorMessage, signals: terminalErrorSignals } =
       readTerminalTurnErrorSignals(attributedEvent, broadcastEvent, {
