@@ -1,6 +1,7 @@
 /** @vitest-environment jsdom */
 
 import { render, screen } from '@testing-library/react';
+import type { ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { InstalledGhost } from '../../../../shared/ghost';
 import { CONTENT_HEADER_HEIGHT_PX, ContentHeaderSlot } from '@/components/layout/ContentHeader';
@@ -69,10 +70,12 @@ function HeaderSlotView({
   sidebarVisible = true,
   isSidebarRail = false,
   rightSidebarAvailable = false,
+  warnings,
 }: {
   sidebarVisible?: boolean;
   isSidebarRail?: boolean;
   rightSidebarAvailable?: boolean;
+  warnings?: ReactNode;
 } = {}) {
   return (
     <FeatureSidebarSlotProvider isCollapsed={!sidebarVisible}>
@@ -81,8 +84,9 @@ function HeaderSlotView({
         showCollapsedActions={!sidebarVisible}
         isSidebarRail={isSidebarRail}
         rightSidebarAvailable={rightSidebarAvailable}
-        contentHasDragBand
+        reserveDragBand
       >
+        {warnings}
         <GhostMainViewHost />
       </ContentHeaderSlot>
     </FeatureSidebarSlotProvider>
@@ -153,12 +157,26 @@ describe('GhostMainViewHost', () => {
     expect(mocks.navigate).not.toHaveBeenCalled();
   });
 
+  it('keeps window controls above global warnings without remounting the plugin', () => {
+    const { container, rerender } = renderInHeaderSlot({
+      warnings: <div role="alert">Credentials unavailable</div>,
+    });
+    const webview = screen.getByTestId('webview');
+    const band = screen.getByTestId('content-header-drag-band');
+    expect(container.firstElementChild).toBe(band);
+    expect(band.nextElementSibling?.firstElementChild).toBe(screen.getByRole('alert'));
+    rerender(<HeaderSlotView />);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByTestId('webview')).toBe(webview);
+    expect(container.firstElementChild).toBe(band);
+  });
+
   it('reserves one draggable row when a narrow docked sidebar overlaps the window controls', () => {
     const { container } = renderInHeaderSlot();
-    const band = screen.getByTestId('ghost-main-view-drag-band');
-    expect(container.firstElementChild?.contains(band)).toBe(true);
+    const band = screen.getByTestId('content-header-drag-band');
+    expect(container.firstElementChild).toBe(band);
     expect(band.style.marginLeft).toBe('var(--docked-sidebar-chrome-overlap, 0px)');
-    expect(band.nextElementSibling).toBe(screen.getByTestId('webview'));
+    expect(band.nextElementSibling?.contains(screen.getByTestId('webview'))).toBe(true);
   });
 
   it.each([
@@ -172,7 +190,7 @@ describe('GhostMainViewHost', () => {
         </PaneAtWindowTopProvider>
       </PaneAtWindowLeftProvider>,
     );
-    expect(screen.getByTestId('ghost-main-view-drag-band').style.marginLeft).toBe('');
+    expect(screen.getByTestId('content-header-drag-band').style.marginLeft).toBe('');
   });
 
   it.each([
@@ -236,7 +254,7 @@ describe('GhostMainViewHost', () => {
         rightSidebarAvailable,
       });
       const header = container.querySelector('header');
-      const band = screen.queryByTestId('ghost-main-view-drag-band');
+      const band = screen.queryByTestId('content-header-drag-band');
       const owners = [header, band].filter((owner): owner is HTMLElement => owner != null);
 
       expect(header !== null).toBe(dragOwner === 'header');
@@ -250,7 +268,7 @@ describe('GhostMainViewHost', () => {
       if (band) {
         expect(band.getAttribute('aria-hidden')).toBe('true');
         expect(band.style.height).toBe(`${CONTENT_HEADER_HEIGHT_PX}px`);
-        expect(band.nextElementSibling).toBe(screen.getByTestId('webview'));
+        expect(band.nextElementSibling?.contains(screen.getByTestId('webview'))).toBe(true);
       }
       if (dragOwner === 'none') {
         const webview = screen.getByTestId('webview');
@@ -262,23 +280,23 @@ describe('GhostMainViewHost', () => {
   it('removes and restores the drag band as mac fullscreen changes in place', () => {
     const { rerender } = renderInHeaderSlot();
     const webview = screen.getByTestId('webview');
-    expect(screen.getByTestId('ghost-main-view-drag-band').nextElementSibling).toBe(webview);
+    expect(screen.getByTestId('content-header-drag-band').nextElementSibling?.contains(webview)).toBe(true);
 
     mocks.isFullscreen = true;
     rerender(<HeaderSlotView />);
-    expect(screen.queryByTestId('ghost-main-view-drag-band')).toBeNull();
+    expect(screen.queryByTestId('content-header-drag-band')).toBeNull();
     expect(webview.parentElement?.firstElementChild).toBe(webview);
 
     mocks.isFullscreen = false;
     rerender(<HeaderSlotView />);
-    expect(screen.getByTestId('ghost-main-view-drag-band').nextElementSibling).toBe(webview);
+    expect(screen.getByTestId('content-header-drag-band').nextElementSibling?.contains(webview)).toBe(true);
   });
 
   it('replaces an unavailable route with the Plugin page before mounting a webview', () => {
     mocks.routeCapable = [];
     render(<GhostMainViewHost />);
     expect(screen.queryByTestId('webview')).toBeNull();
-    expect(screen.queryByTestId('ghost-main-view-drag-band')).toBeNull();
+    expect(screen.queryByTestId('content-header-drag-band')).toBeNull();
     expect(mocks.navigate).toHaveBeenCalledWith('/plugins', { replace: true });
   });
 
@@ -361,10 +379,10 @@ describe('GhostMainViewHost', () => {
   it.each(['crashed', 'fused'])('reuses the existing %s recovery state', (state) => {
     mocks.runtimeState = state;
     renderInHeaderSlot();
-    const band = screen.getByTestId('ghost-main-view-drag-band');
+    const band = screen.getByTestId('content-header-drag-band');
     const error = screen.getByTestId('error');
-    expect(band.parentElement).toBe(error.parentElement);
-    expect(band.nextElementSibling).toBe(error);
+    expect(band.nextElementSibling?.contains(error)).toBe(true);
+    expect(error.parentElement?.firstElementChild).toBe(error);
     expect(error.textContent).toBe(state);
     expect(screen.queryByTestId('webview')).toBeNull();
   });

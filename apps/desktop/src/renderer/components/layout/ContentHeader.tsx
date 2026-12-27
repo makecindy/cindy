@@ -10,6 +10,7 @@ import {
   CHROME_ACTIONS_MAC_RIGHT_EDGE,
   chromeActionsHitHoleWidth,
 } from './chromeActionsGeometry';
+import { WINDOW_DRAG_STYLE } from './windowDrag';
 
 export const CONTENT_HEADER_HEIGHT_PX = 46;
 
@@ -39,7 +40,7 @@ interface ContentHeaderProps {
   sidebarWidth?: number;
   rightSidebarAvailable: boolean;
   hidden: boolean;
-  contentHasDragBand?: boolean;
+  reserveDragBand?: boolean;
   trailing?: ReactNode;
 }
 
@@ -50,7 +51,7 @@ export function ContentHeader({
   sidebarWidth,
   rightSidebarAvailable,
   hidden,
-  contentHasDragBand,
+  reserveDragBand,
   trailing,
 }: ContentHeaderProps) {
   const { isMac, isFullscreen } = useMacFullscreen();
@@ -71,7 +72,22 @@ export function ContentHeader({
   const isInvisibleChrome = !sidebarVisible && !showCollapsedActions;
 
   if (hidden) {
-    return !contentHasDragBand && atLeft && atTop ? (
+    if (reserveDragBand) {
+      if (isFullscreen) return null;
+      return (
+        <div
+          aria-hidden="true"
+          data-testid="content-header-drag-band"
+          className="shrink-0"
+          style={{
+            height: CONTENT_HEADER_HEIGHT_PX,
+            marginLeft: atLeft && atTop ? 'var(--docked-sidebar-chrome-overlap, 0px)' : undefined,
+            ...WINDOW_DRAG_STYLE,
+          }}
+        />
+      );
+    }
+    return atLeft && atTop ? (
       <div aria-hidden className="shrink-0" style={{
         height: `calc(${CONTENT_HEADER_HEIGHT_PX}px * sign(var(--docked-sidebar-chrome-overlap, 0px)))`,
       }} />
@@ -140,7 +156,7 @@ export function ContentHeaderSlot({
   isSidebarRail,
   sidebarWidth,
   rightSidebarAvailable,
-  contentHasDragBand,
+  reserveDragBand,
   trailing,
   children,
 }: Omit<ContentHeaderProps, 'hidden'> & { children: ReactNode }) {
@@ -153,7 +169,7 @@ export function ContentHeaderSlot({
         isSidebarRail={isSidebarRail}
         sidebarWidth={sidebarWidth}
         rightSidebarAvailable={rightSidebarAvailable}
-        contentHasDragBand={contentHasDragBand}
+        reserveDragBand={reserveDragBand}
         hidden={hidden}
         trailing={trailing}
       />
