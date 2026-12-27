@@ -279,6 +279,8 @@ describe('normalizeUserMessage — device-link 出方向 OSS 引用物化', () =
     ['windows file lock failure', Object.assign(new Error('EBUSY: resource busy or locked'), {
       code: 'EBUSY',
     }), 'local_storage_failed'],
+    ['offline computer', Object.assign(new Error('offline'), { code: 'DEVICE_OFFLINE' }), 'peer_unavailable'],
+    ['computer that is not reached yet', Object.assign(new Error('not reached'), { code: 'NOT_CONNECTED' }), 'peer_unavailable'],
   ] as const)('classifies %s as %s on both send paths', async (_label, error, reason) => {
     const ref = buildAttachmentOssRef({ ossKey: 'k/file', size: 3, sha256: ATTACHMENT_SHA256 });
     downloadToFile.mockRejectedValue(error);

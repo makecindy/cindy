@@ -790,6 +790,74 @@ it('measures relayRttMs from relay-probe to relay-pong and ignores unsolicited p
   }
 });
 
+it('waits longer for a probe answer once the relay round trip is known to be slow', async () => {
+  vi.useFakeTimers();
+  try {
+    const identity = generateIdentity('portable-slow-rtt');
+    const { bootstrap } = createPrivateNetwork('Slow relay client', identity);
+    let receive: BinarySocket['onmessage'] = null;
+    const send = vi.fn();
+    const ws: BinarySocket = {
+      readyState: 1,
+      bufferedAmount: 0,
+      binaryType: '',
+      onerror: null,
+      onclose: null,
+      get onmessage() { return receive; },
+      set onmessage(cb) { receive = cb; },
+      send,
+      close() {},
+    };
+    const api = new PortableAgentNetClient('https://relay.example.test', {
+      identity,
+      sign: async (text) => signature(identity.signingPrivateKey, text),
+      random: async () => Buffer.alloc(32, 29).toString('base64url'),
+    }, bootstrap.ownerCertificate, bootstrap.rootPublicKey, {
+      verifyCertificate,
+      assertCurrent() {},
+      sha256: (value) => createHash('sha256').update(value).digest('base64url'),
+      createWebSocket: () => ws,
+    });
+    const pending = api.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    ws.onmessage!({ data: JSON.stringify({
+      type: 'hello',
+      deviceId: identity.deviceId,
+      protocolVersion: 2,
+      relayProbe: true,
+      devices: [{ certificate: bootstrap.ownerCertificate, name: 'Phone', online: true, remoteControlEnabled: false, capabilities: [] }],
+      delegations: [],
+    }) });
+    const uplink = await pending;
+    const closed = vi.fn();
+    uplink.once('close', closed);
+    try {
+      expect(uplink.relayProbeAgeMs?.()).toBeNull();
+      uplink.probeRelay?.();
+      await vi.advanceTimersByTimeAsync(9_000);
+      expect(uplink.relayProbeAgeMs?.()).toBe(9_000);
+      ws.onmessage!({ data: '{"type":"relay-pong"}' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(uplink.relayProbeAgeMs?.()).toBeNull();
+      expect(uplink.relayRttMs).toBe(9_000);
+
+      await vi.advanceTimersByTimeAsync(15_000);
+      const probes = send.mock.calls.length;
+      uplink.probeRelay?.();
+      expect(send.mock.calls.length).toBeGreaterThanOrEqual(probes);
+      const age = uplink.relayProbeAgeMs?.() ?? 0;
+      await vi.advanceTimersByTimeAsync(35_900 - age);
+      expect(closed).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(closed).toHaveBeenCalledExactlyOnceWith(1006);
+    } finally {
+      uplink.close();
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it.each(['portable', 'node'] as const)('syncs clock offset from Date header and retries once on %s 401 PROOF_INVALID', async kind => {
   const serverSkewMs = 180_000;
   const timestamps: number[] = [];

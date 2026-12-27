@@ -144,6 +144,7 @@ port.on('message', (message) => {
       onDelegationRequests(requests) { send({ type: 'delegation-requests', requests }); },
       onDelegations(delegations) { send({ type: 'delegations', delegations }); },
       onPathChanged(id, path) { ids.add(id); send({ type: 'path', id, path }); snapshot(); },
+      onPeerDial(id, report) { send({ type: 'peer-dial', id, report }); },
       onRelayReplaced() { if (message.reportRelayReplacements) send({ type: 'relay-replaced' }); },
       onRelayClosed(closeCode, serverReason, localReason, grant) { send({ type: 'relay-closed', code: closeCode, serverReason, localReason, grant }); },
       onUdpRebound(reason) { send({ type: 'udp-rebound', reason }); },

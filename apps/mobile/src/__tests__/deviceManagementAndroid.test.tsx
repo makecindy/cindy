@@ -306,6 +306,7 @@ vi.mock("@/device-link/agentNetRuntime", () => ({
   isMobileAgentNetDirectoryPending: () => false,
   mobileAgentNetShouldUseLegacyPeer: () => false,
   subscribeMobileAgentNetDirectory: () => () => {},
+  subscribeMobileAgentNetReachability: () => () => {},
 }));
 vi.mock("@/session/useRemoteCompanionQuery", () => ({
   useRemoteCompanionQuery: (...args: unknown[]) => {

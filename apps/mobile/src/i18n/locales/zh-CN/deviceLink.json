@@ -15,6 +15,10 @@
     "recovered": "已恢复",
     "syncingHint": "正在更新电脑上的内容。"
   },
+  "slow": {
+    "title": "连接较慢，正在重试",
+    "hint": "当前网络较慢，连上后会自动同步。"
+  },
   "syncFailed": "同步失败",
   "resync": "重新同步",
   "resyncing": "正在重新同步",

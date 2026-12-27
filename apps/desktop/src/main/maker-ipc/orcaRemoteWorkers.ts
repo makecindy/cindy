@@ -1099,7 +1099,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
         return {
           ok: false,
           errorCode:
-            (code === 'INVOKE_TIMEOUT' || code === 'DEVICE_OFFLINE' || code === 'LINK_NOT_OPEN')
+            (code === 'INVOKE_TIMEOUT' || code === 'DEVICE_OFFLINE' || code === 'NOT_CONNECTED' || code === 'LINK_NOT_OPEN')
               ? 'REMOTE_AGENT_DEVICE_UNREACHABLE'
               : 'INTERNAL',
           message: `在 ${name} 上创建 Worker 失败：${err instanceof Error ? err.message : String(err)}`,

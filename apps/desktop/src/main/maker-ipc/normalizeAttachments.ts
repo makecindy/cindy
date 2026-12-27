@@ -355,7 +355,7 @@ function attachmentFailureReason(cause: unknown): string {
           ? `download_http_${status}` : 'download_failed';
       }
       case 'ENOENT': case 'ENOTDIR': return 'source_unavailable';
-      case 'DEVICE_OFFLINE': return 'peer_unavailable';
+      case 'DEVICE_OFFLINE': case 'NOT_CONNECTED': return 'peer_unavailable';
     }
     if (code && LOCAL_STORAGE_ERROR_CODES.has(code)) return 'local_storage_failed';
     const status = typeof error.status === 'number' ? error.status

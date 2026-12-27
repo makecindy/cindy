@@ -8,6 +8,7 @@ import {
   AgentNetClockOffsetStore, extractDateHeader, sharedAgentNetClockOffsets,
 } from '@cindy/agent-net-protocol';
 import { concatBytes, fromBase64Url, toBase64Url, utf8 } from './portableBytes.js';
+import { relayProbeTimeoutMs } from './relayDialBudget.js';
 import { SocketEvents } from './socketEvents.js';
 import type { SocketClient, SocketUplink } from './socketPorts.js';
 
@@ -1028,17 +1029,22 @@ class PortableUplink extends SocketEvents implements SocketUplink {
   private keepaliveTimer: ReturnType<typeof setInterval> | null = null;
   private lastProbeAt = -Infinity;
   private lastInboundAt = -Infinity;
+  private relayConnectMs: number | null = null;
 
+  relayProbeAgeMs(): number | null {
+    return this.probeTimer === null ? null : performance.now() - this.lastProbeAt;
+  }
   probeRelay(): void {
     const now = performance.now();
+    const timeoutMs = relayProbeTimeoutMs(RELAY_PROBE_TIMEOUT_MS, this.relayRttMs, this.relayConnectMs);
     if (!this.supportsRelayProbe || this.closed || this.probeTimer || now - this.lastProbeAt < RELAY_PROBE_TIMEOUT_MS) return;
     this.lastProbeAt = now;
     this.probeTimer = setTimeout(() => {
       this.probeTimer = null;
-      if (performance.now() - now > 2 * RELAY_PROBE_TIMEOUT_MS) return;
+      if (performance.now() - now > 2 * timeoutMs) return;
       this.close();
       this.emitClose(1006);
-    }, RELAY_PROBE_TIMEOUT_MS);
+    }, timeoutMs);
     (this.probeTimer as { unref?: () => void }).unref?.();
     try { this.ws.send('{"type":"relay-probe"}'); } catch { this.close(); this.emitClose(1006); }
   }
@@ -1098,6 +1104,7 @@ class PortableUplink extends SocketEvents implements SocketUplink {
   }
   static open(ws: BinarySocket, client: PortableAgentNetClient, askUdp = false, handshakeTimeoutMs = HANDSHAKE_TIMEOUT_MS): Promise<PortableUplink> {
     const uplink = new PortableUplink(ws);
+    const openedAt = performance.now();
     return new Promise((resolve, reject) => {
       let established = false, receivedHello = false;
       const timer = setTimeout(() => fail(new Error('AGENT_NET_HANDSHAKE_TIMEOUT')), handshakeTimeoutMs);
@@ -1152,6 +1159,7 @@ class PortableUplink extends SocketEvents implements SocketUplink {
               uplink.notifications = message.notifications === true;
               uplink.udp = askUdp ? udpCredentials((message as { udp?: unknown }).udp) : null;
               uplink.lastInboundAt = performance.now();
+              uplink.relayConnectMs = uplink.lastInboundAt - openedAt;
               if (uplink.supportsRelayProbe) uplink.startKeepalive();
               receivedHello = true; established = true; clearTimeout(timer); resolve(uplink);
             } else {

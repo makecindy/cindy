@@ -5,7 +5,7 @@ import { PROVIDER_SHARE_DIRECT_SIGNAL_CAPABILITY } from '@cindy/device-link-prot
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { describe, it, expect, vi } from 'vitest';
 import { REMOTE_AGENT_CHANNEL, REMOTE_AGENT_READ_WAIT_MS } from '../remoteAgent.js';
-import { DeviceLinkClient, LINK_OPEN_LOST, DeviceLinkUnsentInvokeError, DeviceLinkRegistrationRemovedError, SERVER_RETRY_MAX_WAIT_MS, SYSTEM_SUSPEND_RECONNECT_HOLD_MS, computeReconnectDelayMs, type WsLike, type WsWireGuard } from '../client.js';
+import { DeviceLinkClient, LINK_OPEN_LOST, PEER_UNREACHABLE, DeviceLinkUnsentInvokeError, DeviceLinkRegistrationRemovedError, SERVER_RETRY_MAX_WAIT_MS, SYSTEM_SUSPEND_RECONNECT_HOLD_MS, computeReconnectDelayMs, type WsLike, type WsWireGuard } from '../client.js';
 import {
   PROTOCOL_VERSION,
   DeviceLinkError,
@@ -14257,6 +14257,59 @@ describe('repeated link-open on the controlled device', () => {
       h.client.stop();
       expect(h.client.getInboundSessionToken('phone')).toBeUndefined();
     } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+});
+
+describe('a computer that is listed online but not reached yet', () => {
+  const unreachable = (h: Harness, id: string, src?: string) => h.current().push({ v: PROTOCOL_VERSION, kind: 'relay-error', id,
+    ...(src ? { src } : {}), payload: { code: PEER_UNREACHABLE, message: 'dialing', dst: 'dev-b' } } as unknown as Envelope);
+  const opens = (h: Harness) => h.current().sent.filter(e => e.kind === 'link-open');
+
+  it('fails the request as not connected and lets the next one try again at once', async () => {
+    const h = makeHarness({ backoffOfflineLinkOpen: true });
+    const states: string[] = [];
+    h.client.onPeerRouteStateChanged(change => { states.push(change.state); });
+    h.client.start(); await tick(); h.current().ack();
+    try {
+      const first = h.client.openLink('dev-b', {});
+      unreachable(h, opens(h)[0]!.id!);
+      await expect(first).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+      const second = h.client.openLink('dev-b', {});
+      expect(opens(h)).toHaveLength(2);
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: opens(h)[1]!.id, src: 'dev-b', payload: { appVersion: '1', allowlistHash: 'hash' } });
+      await expect(second).resolves.toMatchObject({ allowlistHash: 'hash' });
+      expect(states).not.toContain('offline');
+    } finally { h.client.stop(); }
+  });
+
+  it('closes an open link without announcing the computer as offline', async () => {
+    const h = makeHarness();
+    const states: string[] = [];
+    h.client.onPeerRouteStateChanged(change => { states.push(change.state); });
+    h.client.start(); await tick(); h.current().ack();
+    try {
+      const opened = h.client.openLink('dev-b', {});
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: opens(h)[0]!.id, src: 'dev-b', payload: { appVersion: '1', allowlistHash: 'hash',
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT], transportStreamId: 'remote-stream' } });
+      await opened;
+      expect(h.client.isLinkReady('dev-b')).toBe(true);
+      const invoke = h.client.invoke('dev-b', { channel: 'maker:list', args: [] });
+      unreachable(h, h.current().sent.find(e => e.kind === 'invoke')!.id!);
+      await expect(invoke).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+      expect(h.client.isLinkReady('dev-b')).toBe(false);
+      expect(states).not.toContain('offline');
+    } finally { h.client.stop(); }
+  });
+
+  it('ignores the local-only code when another computer sends it', async () => {
+    const h = makeHarness();
+    h.client.start(); await tick(); h.current().ack();
+    try {
+      const opened = h.client.openLink('dev-b', {});
+      unreachable(h, opens(h)[0]!.id!, 'dev-b');
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: opens(h)[0]!.id, src: 'dev-b', payload: { appVersion: '1', allowlistHash: 'hash' } });
+      await expect(opened).resolves.toMatchObject({ allowlistHash: 'hash' });
+    } finally { h.client.stop(); }
   });
 });
 

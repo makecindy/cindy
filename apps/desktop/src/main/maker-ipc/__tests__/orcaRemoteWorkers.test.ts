@@ -476,6 +476,18 @@ describe('openRemoteWorker', () => {
     expect(store.addRemoteWorker).not.toHaveBeenCalled();
   });
 
+  it.each(['DEVICE_OFFLINE', 'NOT_CONNECTED'])('reports a device that cannot be reached before the Worker opens as unreachable (%s)', async (code) => {
+    const { workers } = setup({
+      handle: (_d, channel) => channel === 'maker:orca:remote-worker:caps' ? fail(code, 'not reached') : undefined,
+    });
+    await expect(workers.openRemoteWorker(openInput)).resolves.toMatchObject({
+      ok: false,
+      errorCode: 'REMOTE_AGENT_DEVICE_UNREACHABLE',
+    });
+    expect(store.addRemoteWorker).not.toHaveBeenCalled();
+    workers.stop();
+  });
+
   it('reports an outdated device as unsupported', async () => {
     const { workers } = setup({
       handle: (_d, channel) =>
