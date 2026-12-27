@@ -3,7 +3,7 @@ import { getCurrentDbClientSnapshot } from '../../desktop/src/main/localDb/clien
 import { readRemoteTaskPage } from '../../desktop/src/main/localDb/ipc/remoteTaskPage.js';
 import {
   isSessionImAttachedInDb,
-  prepareSessionListPreviews,
+  readSessionListWithPreviews,
   projectSessionDetail,
   projectSessionListRows,
   selectOrdinarySessionListRows,
@@ -43,13 +43,8 @@ export async function readHostSessionList(db: DbClient['drizzle'], body?: Record
   const assertCurrent = () => {
     if (getCurrentDbClientSnapshot() !== snapshot) throwIpcError('PRECONDITION_FAILED', 'Session owner changed');
   };
-  const read = async (query: Parameters<typeof selectOrdinarySessionListRows>[1]) => {
-    const rows = await selectOrdinarySessionListRows(db, query);
-    assertCurrent();
-    await prepareSessionListPreviews(rows, assertCurrent);
-    assertCurrent();
-    return rows;
-  };
+  const read = (query: Parameters<typeof selectOrdinarySessionListRows>[1]) =>
+    readSessionListWithPreviews(() => selectOrdinarySessionListRows(db, query), assertCurrent);
   if (optionRecord?.taskPage === true) {
     let before: { updatedAt: number; id: string } | undefined;
     if (optionRecord.before !== undefined) {
@@ -73,6 +68,7 @@ export async function readHostSessionList(db: DbClient['drizzle'], body?: Record
     });
   }
   const rows = await read({ cap, statusFilter, includePinned, includePluginSession: true });
+  assertCurrent();
   return projectSessionListRows(rows);
 }
 

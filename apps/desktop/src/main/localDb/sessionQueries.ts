@@ -12,6 +12,7 @@ import { ordinaryTaskSourceFilter } from './sessionVisibility.js';
 import { SESSION_LIST_IM_CHANNEL_SQL } from './sessionListProjection.sql';
 import { LIST_PREVIEW_EXTRACT_SQL, LATEST_VISIBLE_PREVIEW_FILTER_SQL } from './sessionListProjection';
 import { finalizePlainPreview, sessionToCamel, type SessionRowWithCount } from './mapper';
+import { sessionListRevision } from './ipc/sessionListSingleFlight.js';
 import { withSyncReadBatch } from '../readBatchScope.js';
 import { markMainLoopOperation } from '../diagnostics/eventLoopLagMonitorCore.js';
 import { projectSessionContextWindow, type ContextWindowSession } from '../../shared/sessionContextWindow';
@@ -136,8 +137,20 @@ export function projectSessionReadResult(
   return { ...sessionToCamel(projectSessionContextWindow(row, resolve)), localAppToolPolicy: localAppToolPolicy(row.id) };
 }
 
-export async function prepareSessionListPreviews(rows: readonly SessionListRow[], assertCurrent: () => void): Promise<void> {
-  if (!rows.length) return;
+function formatListPreview(row: SessionListRow) {
+  return row.session.listPreview
+    ? finalizePlainPreview(row.session.listPreview, row.session.listPreviewRole)
+    : finalizePlainPreview(row.latestMessageExtract, row.latestMessageRole);
+}
+
+export async function readSessionListWithPreviews(
+  read: () => Promise<SessionListRow[]>,
+  assertCurrent: () => void,
+): Promise<SessionListRow[]> {
+  const revision = sessionListRevision();
+  const rows = await read();
+  assertCurrent();
+  if (!rows.length) return rows;
   markMainLoopOperation('sessions:list:preview');
   let sliceStart = performance.now();
   for (let i = 0; i < rows.length; i++) {
@@ -148,10 +161,21 @@ export async function prepareSessionListPreviews(rows: readonly SessionListRow[]
       sliceStart = performance.now();
     }
     const row = rows[i]!;
-    row.preparedPreview = row.session.listPreview
-      ? finalizePlainPreview(row.session.listPreview, row.session.listPreviewRole)
-      : finalizePlainPreview(row.latestMessageExtract, row.latestMessageRole);
+    row.preparedPreview = formatListPreview(row);
   }
+  if (revision === sessionListRevision()) return rows;
+
+  const current = await read();
+  assertCurrent();
+  const previous = new Map(rows.map(row => [row.session.id, row]));
+  for (const row of current) {
+    const old = previous.get(row.session.id);
+    row.preparedPreview = old && old.session.listPreview === row.session.listPreview
+      && old.session.listPreviewRole === row.session.listPreviewRole
+      && old.latestMessageExtract === row.latestMessageExtract && old.latestMessageRole === row.latestMessageRole
+      ? old.preparedPreview : formatListPreview(row);
+  }
+  return current;
 }
 
 export function projectSessionListRows(

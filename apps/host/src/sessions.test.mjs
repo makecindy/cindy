@@ -307,6 +307,36 @@ test('companion history also yields while projecting saved list previews', async
   assert.equal(delivered, true);
 });
 
+test('Host list and mobile page reflect writes during preview preparation', async t => {
+  const { sqlite, db } = sessionListDb(t);
+  const client = createDbClientForHandle({ db: sqlite, drizzle: db });
+  const insert = sqlite.prepare(`INSERT INTO sessions
+    (id, source, status, created_at, updated_at, list_preview, list_message_count)
+    VALUES (?, 'desktop', 'active', 0, ?, ?, 1)`);
+  for (let i = 0; i < 200; i++) insert.run(`task-${i}`, i, `**Before ${i}**`);
+  for (const taskPage of [false, true]) {
+    const text = taskPage ? 'New page' : 'New list';
+    setImmediate(() => client.exec("UPDATE sessions SET list_preview = ? WHERE id = 'task-199'", [`**${text}**`]));
+    const result = await readHostSessionList(client.drizzle, { limit: 200, status: 'active', options: { taskPage } });
+    assert.equal((taskPage ? result.sessions : result)[0].preview, text);
+  }
+});
+
+test('companion history omits links removed while formatting previews', async t => {
+  const { readCompanionHistory } = await import('../../desktop/src/main/localDb/ipc/botHistoryCore.ts');
+  const { sqlite, db } = sessionListDb(t);
+  const client = createDbClientForHandle({ db: sqlite, drizzle: db });
+  const insert = sqlite.prepare(`INSERT INTO sessions (id, source, status, created_at, updated_at, list_preview)
+    VALUES (?, 'bot', 'archived', 0, ?, ?)`);
+  for (let i = 0; i < 200; i++) insert.run(`bot-${i}`, i, `**History ${i}**`);
+  sqlite.exec(`INSERT INTO bot_session_links (bot_id, session_id, role, archived_at)
+    SELECT 'bot', id, 'history', updated_at FROM sessions`);
+  setImmediate(() => client.exec("DELETE FROM bot_session_links WHERE session_id = 'bot-199'"));
+  const rows = await readCompanionHistory({ client, assertCurrent() {} }, 'bot');
+  assert.equal(rows.length, 199);
+  assert.equal(rows[0].id, 'bot-198');
+});
+
 test('Host drops a list if the database is replaced while preparing previews', async t => {
   const { sqlite, db } = sessionListDb(t);
   const insert = sqlite.prepare(`INSERT INTO sessions

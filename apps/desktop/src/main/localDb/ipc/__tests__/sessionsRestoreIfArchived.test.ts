@@ -552,6 +552,48 @@ describe('large session list recovery', () => {
     }
   });
 
+  it.each(['refresh', 'shared', 'cached', 'page'])('keeps a mute written during preview preparation (%s)', async mode => {
+    const { runDeviceLinkInvokeContext } = await import('../../../device-link/invoke-context.js');
+    const insert = h.sqlite!.prepare(`INSERT INTO sessions
+      (id, created_at, updated_at, list_preview, list_preview_role, list_message_count, im_channel)
+      VALUES (?, 1, ?, ?, 'assistant', 1, '')`);
+    for (let i = 0; i < 200; i++) insert.run(`task-${i}`, i, `**${mode} ${i}**`);
+    const channel = 'local-db:sessions:list';
+    const list = h.handlers.get(channel)!;
+    const update = h.handlers.get('local-db:sessions:update')!;
+    type Row = { id: string; notificationsMuted: boolean };
+    const read = async (): Promise<Row[]> => {
+      if (mode !== 'page') return await list({}, 200, 'active', { fresh: mode === 'refresh' }) as Row[];
+      const result = await runDeviceLinkInvokeContext({ controllerDeviceId: 'phone', channel }, () =>
+        list({}, 200, 'active', { taskPage: true })) as { sessions: Row[] };
+      return result.sessions;
+    };
+    const mute = async () => {
+      await update({}, 'task-100', { notificationsMuted: true });
+      return read();
+    };
+    let afterWrite: Promise<Row[]> | undefined;
+    const scheduleWrite = () => setImmediate(() => { afterWrite = mute(); });
+    if (mode === 'cached') {
+      await read();
+      scheduleWrite();
+    }
+    const render = previews.markdownPreviewText;
+    const spy = vi.spyOn(previews, 'markdownPreviewText').mockImplementationOnce((text, options) => {
+      if (mode !== 'cached') scheduleWrite();
+      return render(text, options);
+    });
+    try {
+      const initial = await read();
+      expect(afterWrite).toBeDefined();
+      const next = await afterWrite!;
+      expect([initial, next].map(rows => rows.find(row => row.id === 'task-100')?.notificationsMuted))
+        .toEqual([true, true]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('rejects a stale owner during cold preview backfill on a remote page', async () => {
     const { runDeviceLinkInvokeContext } = await import('../../../device-link/invoke-context.js');
     h.captureOwner = true;
