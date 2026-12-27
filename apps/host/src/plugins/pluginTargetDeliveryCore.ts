@@ -21,6 +21,7 @@ import type {
 import type { PluginTaskRoute as PluginTargetRoute } from '../../../desktop/src/shared/pluginTasks.js';
 import type { PluginTaskQueue } from '../agent/pluginTaskQueueCore.js';
 import type { HostPluginTargetProjects } from './pluginTargetProjectCore.js';
+import type { HostPluginTargetWorktrees, HostPluginWorktreePlace } from './pluginTargetWorktreeCore.js';
 import type { HostPluginInvocationPorts } from './pluginInvocationLedgerCore.js';
 import { hostBlobStore, hostMediaIngest } from '../media-store.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
@@ -47,6 +48,7 @@ export interface HostPluginTargetDeliveryPorts {
   queue(): PluginTaskQueue | null;
   admit(): () => void;
   projects?: HostPluginTargetProjects;
+  worktrees?: Pick<HostPluginTargetWorktrees, 'available' | 'create'>;
   delegation?: HostPluginTargetDelegationPorts;
   invocations?: HostPluginInvocationPorts;
 }
@@ -143,8 +145,13 @@ export function createHostPluginTargetDelivery(ports: HostPluginTargetDeliveryPo
     assertCreatePermission: (pluginId, permissionMode) =>
       projects().assertCreatePermission(pluginId, permissionMode, current().guard),
     assertProjectDispatch: (pluginId, taskId) => projects().assertDispatch(pluginId, taskId, current().guard),
-    create: (pluginId, project, taskId, title, route, guard, autoTitle, permissionMode) =>
-      projects().create({ pluginId, project, taskId, title, route, autoTitle, permissionMode }, guard),
+    async create(pluginId, project, taskId, title, route, guard, autoTitle, permissionMode, worktree) {
+      const open = (place?: HostPluginWorktreePlace) =>
+        projects().create({ pluginId, project, taskId, title, route, autoTitle, permissionMode, place }, guard);
+      if (!worktree) return open();
+      const worktrees = ports.worktrees ?? fail('UNSUPPORTED_CAPABILITY');
+      return worktrees.create({ taskId, project, baseRef: worktree.baseRef }, guard, open);
+    },
     scheduleAutoTitle: (pluginId, taskId, text) => ports.projects?.scheduleAutoTitle(pluginId, taskId, text),
     async send(pluginId, taskId, clientId, text, guard, validateTarget, delivery, images = [], options) {
       guard();
@@ -206,7 +213,7 @@ export function createHostPluginTargetDelivery(ports: HostPluginTargetDeliveryPo
     if (request.kind !== 'send') return false;
     if ((request.invocationId !== undefined && !invocations) || (request.delegation !== undefined && !ports.delegation)) return true;
     if (request.target?.kind !== 'project') return false;
-    if (request.useWorktree === true) return true;
+    if (request.useWorktree === true && ports.worktrees?.available() !== true) return true;
     const route = request.route as Partial<PluginTargetRoute> | undefined;
     return !ports.projects || route === undefined || (typeof route === 'object' && route !== null
       && (route.modelGroup !== undefined || route.agentDeviceId !== undefined || route.agentKind === 'acp'));

@@ -1051,6 +1051,42 @@ describe('installed Plugin disclosure', () => {
     expect(container.querySelector('.plugin-installed-preview-stack')).toBeNull();
   });
 
+  it('clears the retained preview icon when an installed plugin icon is removed', () => {
+    const iconUrl = 'https://plugins.example.invalid/preview-v1.png';
+    const item = {
+      ...commandPlugin,
+      id: 'preview-removal',
+      name: 'Preview Removal',
+      origin: 'public' as const,
+      marketUpdate: null,
+      iconDataUrl: iconUrl,
+    };
+    const { container, rerender } = render(
+      <InstalledPluginDisclosure
+        expanded={false}
+        controlsId="installed-overflow"
+        totalCount={4}
+        previewItems={[item]}
+        onToggle={vi.fn()}
+      />,
+    );
+    const previewImg = container.querySelector('.plugin-installed-preview-card img');
+    expect(previewImg?.getAttribute('src')).toBe(iconUrl);
+    fireEvent.load(previewImg!);
+
+    rerender(
+      <InstalledPluginDisclosure
+        expanded={false}
+        controlsId="installed-overflow"
+        totalCount={4}
+        previewItems={[{ ...item, iconDataUrl: undefined }]}
+        onToggle={vi.fn()}
+      />,
+    );
+    expect(container.querySelector('.plugin-installed-preview-card img')).toBeNull();
+    expect(container.querySelector('.plugin-installed-preview-card svg')).not.toBeNull();
+  });
+
   it('keeps collapsed overflow hidden and inert until expanded', () => {
     const { rerender, container } = render(
       <InstalledPluginOverflow id="installed-overflow" expanded={false}>

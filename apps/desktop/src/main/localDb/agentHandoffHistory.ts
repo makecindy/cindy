@@ -108,7 +108,12 @@ function hasMatchingReplayReceipt(row: { role: string; clientId: string; agentMe
         && extractAutoReviewComposerQuotes(envelope).length > 0;
     }
     if (Array.isArray(references) && readAgentInputReferences(references, envelope.text).length !== references.length) return false;
-    return intent === receipt || (envelope.quotesEncoded === true && !intent.trim());
+    if (intent === receipt || (envelope.quotesEncoded === true && !intent.trim())) return true;
+    const lines = envelope.text.split('\n');
+    return receipt === '' && isAsyncQuestionReplyClientId(row.clientId)
+      && !(Array.isArray(references) && references.length)
+      && lines.every((line: string) => line.length === 0 || line.startsWith('> '))
+      && lines.some((line: string) => line.length > 2 && line.slice(2).trim().length > 0);
   } catch {
     return false;
   }

@@ -10,7 +10,11 @@ import {
 
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
-import { checkForUpdateWithToast } from '@/lib/checkForUpdateWithToast';
+import {
+  checkForUpdateWithToast,
+  isSameVersionAppUpdate,
+  readyUpdateWarningKey,
+} from '@/lib/checkForUpdateWithToast';
 import { Switch } from '@/components/ui/switch';
 import { Select } from '@/components/ui/select';
 import { Button } from '@/components/ui/button';
@@ -1299,7 +1303,7 @@ function AppVersionRow({
   label: string;
 }) {
   const { t } = useTranslation();
-  const { status, version, download } = useUpdateStatus();
+  const { status, version, errorCode, download } = useUpdateStatus();
   const [checking, setChecking] = useState(false);
   const checkingRef = useRef(false);
   const mountedRef = useRef(true);
@@ -1317,7 +1321,10 @@ function AppVersionRow({
   const isDownloading = status === 'downloading' || status === 'superseding';
   const isReady = status === 'ready';
   const isChecking = !isDownloading && (checking || status === 'checking');
-  const downloadingVersion = status === 'downloading' ? version : undefined;
+  const readyWarningKey = isReady ? readyUpdateWarningKey(errorCode) : undefined;
+  const isNativeBuildSwitch = isReady && !readyWarningKey && isSameVersionAppUpdate(version);
+  const downloadingVersion =
+    status === 'downloading' && !isSameVersionAppUpdate(version) ? version : undefined;
   const toastTargetVersion = status === 'superseding' ? undefined : version;
   const downloadPercent =
     download && typeof download.total === 'number' && download.total > 0
@@ -1334,19 +1341,25 @@ function AppVersionRow({
       ? progressPercent !== null
         ? t('settings.about.checkForUpdates.downloadingProgress', { progress: progressPercent })
         : t('settings.about.checkForUpdates.downloading')
-      : isReady
-        ? t('settings.about.checkForUpdates.ready')
-        : t('settings.about.checkForUpdates.button');
+      : isNativeBuildSwitch
+        ? t('update.banner.nativeBuildTitle')
+        : isReady
+          ? t('settings.about.checkForUpdates.ready')
+          : t('settings.about.checkForUpdates.button');
 
   const buttonTooltip = isDownloading
     ? downloadingVersion
       ? t('settings.about.checkForUpdates.downloadingTooltipVersion', { version: downloadingVersion })
       : t('settings.about.checkForUpdates.downloadingTooltip')
-    : isReady
-      ? version
-        ? t('settings.about.checkForUpdates.readyTooltipVersion', { version })
-        : t('settings.about.checkForUpdates.readyTooltip')
-      : t('settings.about.checkForUpdates.tooltip');
+    : isNativeBuildSwitch
+      ? t('update.banner.nativeBuildSubtitle')
+      : readyWarningKey
+        ? t(readyWarningKey)
+        : isReady
+          ? version
+            ? t('settings.about.checkForUpdates.readyTooltipVersion', { version })
+            : t('settings.about.checkForUpdates.readyTooltip')
+          : t('settings.about.checkForUpdates.tooltip');
 
   const handleCheck = async () => {
     if (!canCheckForUpdates || checkingRef.current) return;

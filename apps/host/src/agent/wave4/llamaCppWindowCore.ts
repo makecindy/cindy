@@ -18,7 +18,7 @@ type Ports = Pick<Parameters<typeof createHostLlamaCppRuntime>[0], 'profileDir' 
 };
 const errors = new Set([
   'BUSY', 'RUNTIME_OWNED_ELSEWHERE', 'DISK_SPACE', 'UNSUPPORTED', 'INVALID_MODEL',
-  'MODEL_NOT_FOUND', 'MODEL_INCOMPLETE', 'DOWNLOAD_CHECKSUM', 'RELEASE_UNAVAILABLE',
+  'MODEL_NOT_FOUND', 'MODEL_INCOMPLETE', 'DOWNLOAD_CHECKSUM', 'DOWNLOAD_FORBIDDEN', 'RELEASE_UNAVAILABLE',
   'PORT_CONFLICT', 'NOT_INSTALLED', 'START_FAILED', 'START_TIMEOUT', 'STOP_TIMEOUT',
   'PROVIDER_CONFLICT', 'OWNER_CHANGED', 'OPERATION_CANCELLED',
 ]);
@@ -165,7 +165,7 @@ export function createLlamaCppWindowCore(ports: Ports) {
     },
     async hold() {
       job?.cancel.abort();
-      await runtime.prepareDesktopHold();
+      if (!ports.hasActiveTurn()) await runtime.prepareDesktopHold();
       await Promise.allSettled([...pending]);
     },
     async close() {
