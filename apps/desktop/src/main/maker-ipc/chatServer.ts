@@ -205,7 +205,14 @@ export function splitChatMessageText(text: string, max = CHAT_MESSAGE_TEXT_MAX):
   return pieces;
 }
 type ChatRequestAuthority = Pick<RoomAuthority, 'assertReadable' | 'assertWritable'>;
-type RoomOperation = { authority: ChatRequestAuthority; room?: string; revision: number; checkMembership?: () => void };
+type RoomOperation = {
+  authority: ChatRequestAuthority;
+  room?: string;
+  revision: number;
+  checkMembership?: () => void;
+  pendingSelfLeaveRoom?: string;
+  selfLeaveRoom?: string;
+};
 let membershipRevision = 0;
 const roomOperation = new AsyncLocalStorage<RoomOperation | undefined>();
 
@@ -289,14 +296,20 @@ function createChatServer(
   let savedShadows = JSON.stringify(deps.companionCloud?.homes.persistedShadows() ?? []);
   let connected = false;
   const revokedAt = new Map<string, number>();
+  const kickedAt = new Map<string, number>();
   function checkRoomAccess(write: boolean, room?: string) {
     const operation = roomOperation.getStore();
     if (!operation) return;
+    const isRevoked = (target?: string) => Boolean(
+      target
+      && (revokedAt.get(target) ?? 0) > operation.revision
+      && !(operation.selfLeaveRoom === target && (kickedAt.get(target) ?? 0) <= operation.revision),
+    );
     operation.checkMembership ??= () => {
-      if (operation.room && (revokedAt.get(operation.room) ?? 0) > operation.revision) throw new Error('ROOM_ACCESS_REVOKED');
+      if (isRevoked(operation.room) || isRevoked(operation.selfLeaveRoom)) throw new Error('ROOM_ACCESS_REVOKED');
     };
     operation.checkMembership();
-    if (room && (revokedAt.get(room) ?? 0) > operation.revision) throw new Error('ROOM_ACCESS_REVOKED');
+    if (isRevoked(room)) throw new Error('ROOM_ACCESS_REVOKED');
     operation.authority.assertReadable(operation.room);
     if (room && room !== operation.room) operation.authority.assertReadable(room);
     if (write) operation.authority.assertWritable(room ?? operation.room);
@@ -1066,6 +1079,13 @@ function createChatServer(
     const room = /^\/conversations\/([^/?]+)/.exec(route)?.[1];
     const write = method !== 'GET';
     checkRoomAccess(write, room);
+    if (write && room && method === 'POST' && route === `/conversations/${room}/members`
+      && data && typeof data === 'object'
+      && (data as { action?: unknown; actorId?: unknown }).action === 'leave'
+      && (data as { actorId?: unknown }).actorId === selfId) {
+      const operation = roomOperation.getStore();
+      if (operation && operation.pendingSelfLeaveRoom === room) operation.selfLeaveRoom = room;
+    }
     const body = data === undefined ? undefined : JSON.stringify(data);
     return performChatHttpRequest({ url, method, headers, body }).then(async res => {
       if (!current() && !guard?.acceptResponse?.()) throw new Error('OWNER_CHANGED');
@@ -1876,7 +1896,9 @@ function createChatServer(
                   ?? (change.data as { action?: unknown } | undefined)?.action;
                 if (typeof change.entityId === 'string' && changeActorId === selfId) {
                   if (['left', 'removed', 'banned'].includes(String(changeState ?? ''))) {
-                    revokedAt.set(change.entityId, ++membershipRevision);
+                    const next = ++membershipRevision;
+                    revokedAt.set(change.entityId, next);
+                    if (changeState !== 'left') kickedAt.set(change.entityId, next);
                     void cleanupDetachedRoom(change.entityId, 'left');
                   } else if (changeState === 'joined' || changeState === 'join') noteRoomTouched(change.entityId);
                 }
@@ -3589,6 +3611,9 @@ function createChatServer(
         optimisticReads.forgetRoom(target);
         changed(target); return { listState: personalList.get(target) };
       }
+      const selfLeave = action.type === 'member' && action.action === 'leave' && Boolean(selfId) && action.actorId === selfId;
+      const operation = selfLeave ? roomOperation.getStore() : undefined;
+      if (operation) operation.pendingSelfLeaveRoom = target;
       const managed = await groupManagement.manage(target, action);
       if (action.type === 'read' || action.type === 'notifications') return {};
       if (action.type === 'listJoinRequests') {
