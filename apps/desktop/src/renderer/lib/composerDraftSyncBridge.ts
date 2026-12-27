@@ -2424,9 +2424,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           deviceId: snapshot.deviceId,
           sessionKey: snapshot.sessionKey,
           reason: snapshot.pendingClear.reason,
-          ...(snapshot.pendingClear.baseRevision !== undefined
-            ? { baseRevision: snapshot.pendingClear.baseRevision }
-            : {}),
+          baseRevision:
+            snapshot.pendingClear.baseRevision ??
+            (snapshot.revision > 0 ? snapshot.revision : (lastRevisionByKey.get(revKey) ?? 0)),
           clearedAt: snapshot.pendingClear.clearedAt,
         });
       }
@@ -2513,14 +2513,14 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
                   continue;
                 }
               } else {
-                const baseRevision = lastRevisionByKey.get(revKey);
+                const baseRevision = lastRevisionByKey.get(revKey) ?? 0;
                 pendingRemoteClearsByKey.set(key, {
                   ownerId,
                   localKey,
                   deviceId: remoteDeviceId,
                   sessionKey: remoteSessionKey,
                   reason: item.pendingClear.reason,
-                  ...(baseRevision !== undefined ? { baseRevision } : {}),
+                  baseRevision,
                   clearedAt: pendingClearAt,
                 });
                 pendingRemoteRemovedByKey.delete(key);
@@ -3860,14 +3860,14 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
               ? {
                   reason: localPendingClear.reason,
                   clearedAt: localPendingClear.clearedAt,
-                  baseRevision: lastRevisionByKey.get(revKey) ?? baseRevisionFromSnapshot,
+                  baseRevision: lastRevisionByKey.get(revKey) ?? baseRevisionFromSnapshot ?? 0,
                 }
               : snapshotPendingClear
                 ? {
                     reason: snapshotPendingClear.reason,
                     clearedAt: snapshotPendingClear.clearedAt,
                     baseRevision:
-                      lastRevisionByKey.get(revKey) ?? snapshotPendingClear.baseRevision ?? baseRevisionFromSnapshot,
+                      snapshotPendingClear.baseRevision ?? lastRevisionByKey.get(revKey) ?? baseRevisionFromSnapshot ?? 0,
                   }
                 : undefined;
           const remoteClear = consumedHostClearByRevKey.get(revKey);
@@ -4540,7 +4540,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           revision,
           updatedAt: pendingClearAt,
           text: null,
-          pendingClear: { ...pendingClear, ...(revision > 0 ? { baseRevision: revision } : {}) },
+          pendingClear: {
+            ...pendingClear,
+            baseRevision: revision > 0 ? revision : (pendingSnapshot.snapshotPendingClear?.baseRevision ?? 0),
+          },
         }, true, { replaceThrough: pendingSnapshot.snapshotAt })) {
           pendingSnapshot.snapshotAt = Math.max(pendingSnapshot.snapshotAt, pendingClearAt);
         }

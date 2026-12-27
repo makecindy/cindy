@@ -559,6 +559,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
     baseRevision: number | undefined,
     clientUpdatedAt: number | undefined,
     opUpdatedAt: number,
+    rejectEqual = false,
   ): boolean {
     if (baseRevision === undefined || baseRevision >= cursor.revision) {
       return false;
@@ -568,9 +569,13 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
       clientUpdatedAt !== undefined &&
       cursor.clientUpdatedAt !== undefined
     ) {
-      return clientUpdatedAt < cursor.clientUpdatedAt;
+      return rejectEqual
+        ? clientUpdatedAt <= cursor.clientUpdatedAt
+        : clientUpdatedAt < cursor.clientUpdatedAt;
     }
-    return opUpdatedAt < cursor.updatedAt;
+    return rejectEqual
+      ? opUpdatedAt <= cursor.updatedAt
+      : opUpdatedAt < cursor.updatedAt;
   }
 
   async function cleanupSupersededMaterialized(
@@ -1073,9 +1078,19 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         const textCursor = existing || clearedCursor
           ? currentTextWriteCursor(scopeSessionKey, existing, clearedCursor)
           : undefined;
+        const rejectEqualDeletion =
+          (!existing || existing.text.trim().length === 0) &&
+          parsed.text.trim().length > 0;
         if (
           textCursor &&
-          isStaleAgainstCursor(textCursor, sourceKey, parsed.baseRevision, parsed.updatedAt, opUpdatedAt)
+          isStaleAgainstCursor(
+            textCursor,
+            sourceKey,
+            parsed.baseRevision,
+            parsed.updatedAt,
+            opUpdatedAt,
+            rejectEqualDeletion,
+          )
         ) {
           return {
             applied: false,

@@ -1753,6 +1753,109 @@ describe('composerDraftsCore', () => {
     expect(result.draft?.attachments.map(item => item.id)).toEqual(['second']);
   });
 
+  it.each([
+    'deleted-with-attachment',
+    'deleted-with-attachment-restarted',
+    'cleared-then-attachment-restarted',
+    'deleted-empty-no-attachment',
+    'newer-than-deletion',
+  ] as const)(
+    'rejects timestamp-equal recovery writes against text deletions while allowing live current-revision writes: %s',
+    async (mode) => {
+      const sessionKey = `equal-ts-${mode}`;
+      const local = { caller: 'local' } as const;
+      const store = makeStore();
+      const attachment = {
+        id: 'kept-att',
+        name: 'a.png',
+        mimeType: 'image/png',
+        size: 128,
+        ext: '.png',
+        category: 'image',
+        mediaUrl: BLOB_A,
+      } as const;
+
+      clock = 5000;
+      await store.mutate({ op: 'setText', sessionKey, text: 'discarded body', updatedAt: 5000 }, local);
+      let currentRevision = 1;
+      let deletionAt = 5000;
+      if (mode === 'cleared-then-attachment-restarted') {
+        const cleared = await store.mutate(
+          { op: 'clear', sessionKey, reason: 'manual', baseRevision: 1, updatedAt: 5000 },
+          local,
+        );
+        deletionAt = cleared.clearedAt!;
+        clock = deletionAt + 5;
+        const added = await store.mutate({ op: 'addAttachment', sessionKey, attachment, updatedAt: clock }, local);
+        currentRevision = added.revision;
+      } else if (mode === 'deleted-empty-no-attachment') {
+        const deleted = await store.mutate(
+          { op: 'setText', sessionKey, text: '', baseRevision: 1, updatedAt: 5000 },
+          local,
+        );
+        deletionAt = deleted.clearedAt!;
+        currentRevision = deleted.revision;
+      } else {
+        const added = await store.mutate({ op: 'addAttachment', sessionKey, attachment, updatedAt: 5000 }, local);
+        const deleted = await store.mutate(
+          { op: 'setText', sessionKey, text: '', baseRevision: added.revision, updatedAt: 5000 },
+          local,
+        );
+        deletionAt = deleted.draft!.updatedAt;
+        currentRevision = deleted.revision;
+      }
+
+      const targetStore =
+        mode === 'deleted-with-attachment-restarted' || mode === 'cleared-then-attachment-restarted'
+          ? makeStore()
+          : store;
+
+      const recoveryUpdatedAt = mode === 'newer-than-deletion' ? deletionAt + 1 : deletionAt;
+      const recovery = await targetStore.mutate(
+        {
+          op: 'setText',
+          sessionKey,
+          baseRevision: 0,
+          text: 'discarded body',
+          updatedAt: recoveryUpdatedAt,
+        },
+        local,
+      );
+
+      if (mode === 'newer-than-deletion') {
+        expect(recovery.applied).toBe(true);
+        expect(recovery.draft?.text).toBe('discarded body');
+        expect(recovery.draft?.attachments.map((item) => item.id)).toEqual(['kept-att']);
+        return;
+      }
+
+      expect(recovery.applied).toBe(false);
+      if (mode === 'deleted-empty-no-attachment') {
+        expect(recovery.draft).toBeNull();
+        expect(recovery.clearedAt).toBe(deletionAt);
+      } else {
+        expect(recovery.draft?.text).toBe('');
+        expect(recovery.draft?.attachments.map((item) => item.id)).toEqual(['kept-att']);
+      }
+
+      const liveWrite = await targetStore.mutate(
+        {
+          op: 'setText',
+          sessionKey,
+          baseRevision: currentRevision,
+          text: 'live rewrite at same ms',
+          updatedAt: deletionAt,
+        },
+        local,
+      );
+      expect(liveWrite.applied).toBe(true);
+      expect(liveWrite.draft?.text).toBe('live rewrite at same ms');
+      if (mode !== 'deleted-empty-no-attachment') {
+        expect(liveWrite.draft?.attachments.map((item) => item.id)).toEqual(['kept-att']);
+      }
+    },
+  );
+
   it('keeps attachment timestamps separate from text conflict ordering while still protecting attachments from older clears', async () => {
     const store = makeStore({
       materializeAttachment: async ({ attachment }) => ({
