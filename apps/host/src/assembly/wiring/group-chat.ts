@@ -15,7 +15,7 @@ import type { HostAssemblySources } from '../context.js';
 import type { SharedWiringServices } from './services.js';
 
 export interface GroupChatServices extends Pick<SharedWiringServices,
-  'agentGraph' | 'captureOwnerCredentials' | 'currentGateway' | 'insertSessionMessage'
+  'admission' | 'agentGraph' | 'captureOwnerCredentials' | 'captureOwnerDecrypt' | 'currentGateway' | 'insertSessionMessage'
   | 'listProviders' | 'runtime' | 'taskWriteAdmission'
 > {
   readonly companionAutomations: Pick<HostCompanionPackagePorts, 'automationLoader' | 'automationScheduler'>;
@@ -42,6 +42,8 @@ export function wireGroupChat(ports: GroupChatServices) {
       packageRoot: () => ports.layout.botPackagesDir,
       memory: () => ports.agentGraph?.maker.makerMemory,
       credentials: authorize => ports.captureOwnerCredentials('codec', authorize),
+      readCredentials: authorize => ports.captureOwnerDecrypt(authorize),
+      isHandedOver: () => ports.admission !== null,
     },
     companionProfile: {
       ...ports.taskWriteAdmission, ...ports.companionProfilePorts,
