@@ -32,6 +32,8 @@ import { acquireSendToSessionLock } from '../../../desktop/src/main/maker-ipc/se
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { admitHostProfile } from '../agent/handover-admission.js';
+import { createInputQueue } from '../agent/input-queue.mjs';
+import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
 import { createHostTaskBusy } from '../agent/session-close.js';
 import { bindTaskRestoreRetention } from '../agent/task-restore.js';
 import { createWave4RuntimeOwners } from '../agent/wave4/runtimeOwners.js';
@@ -720,6 +722,46 @@ for (const omitted of ['worktrees', 'orca', 'acknowledgeSessionRead', 'clearSess
     assert.equal(f.effectsLog.length, 0);
   });
 }
+
+test('closing a promoted side chat settles an ordinary queued turn before archiving', { timeout: 30_000 }, async context => {
+  const t = lifoCleanup(context);
+  const f = await fixture(t);
+  const maker = createFakeMaker();
+  const queue = createInputQueue({
+    getMaker: () => maker, getOwner: getCurrentDbClientSnapshot, hub: f.events,
+    readSession: async (id: string) => ({ id, status: 'active', agentKind: 'pi', model: 'stored-model', workingDir: f.workspaceDir }),
+    persistMessage: async () => {}, readAuthorizationHistory: async () => [], sent() {}, admitLocalRoute: async () => {},
+  } as never);
+  t.after(() => queue.dispose());
+  Object.assign(f.services.inputQueue!, queue);
+  Object.assign(f.services.hostSessionStop!.busy!, createHostTaskBusy({
+    maker: () => maker,
+    queue: {
+      isTurnRunning: queue.isTurnRunning,
+      isTurnRecovering: queue.isTurnRecovering,
+      isTurnSettling: queue.isTurnSettling,
+      isTurnContinuationPending: queue.isTurnContinuationPending,
+      hasPendingQueuedWork: queue.hasPendingQueuedWork,
+      hasQueuedItems: queue.hasQueuedItems,
+    },
+    isProvisional: () => false, hasPendingInteraction: () => false, hasBackgroundActivity: () => false,
+  }));
+  const id = 'linked-side';
+  const a = await f.window('win-close-running');
+  const sent = Promise.withResolvers<void>();
+  t.after(maker.onSent((sessionId: string) => { if (sessionId === id) sent.resolve(); }));
+  await queue.enqueue(id, { clientId: 'ordinary-turn', text: 'hello' });
+  await sent.promise;
+  const session = maker.getSession(id)!;
+  assert.equal(queue.isTurnRunning(id), true);
+  const res = await a.call(patchMeta, [id, { status: 'archived', archiveSideChatParentId: 'patch-target' }]);
+  assert.equal(res.status, 200, await res.text());
+  assert.equal(session.aborted, 1);
+  assert.equal(queue.isTurnRunning(id), false);
+  assert.equal(maker.getSession(id), null);
+  assert.equal(f.cold("SELECT status AS value FROM sessions WHERE id = 'linked-side'"), 'archived');
+  assert.equal(f.cold("SELECT status AS value FROM sessions WHERE id = 'patch-target'"), 'active');
+});
 
 test('busy.forArchive enforces recovering turns, background tasks, provisional sessions, and missing maker fail-closed', async t => {
   const f = await fixture(t);

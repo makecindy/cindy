@@ -461,6 +461,29 @@ test('deleting a task also deletes a side chat that shares its worktree', async 
   assert.equal(getForRead('s'), null);
 });
 
+test('failed worktree reads log only controlled registry diagnostics', async t => {
+  initLogger({ isDev: false, level: 'warn', logDir });
+  flushMainLogSync({ enterSyncMode: true });
+  const f = await worktreeFixture(t);
+  const log = () => fs.readFileSync(getCurrentMainLogPath(), 'utf8');
+  for (const [stage, code, content] of [
+    ['type', 'NOT_FILE', null], ['parse', 'INVALID_JSON', 'private-fixture-text'], ['validate', 'INVALID_REGISTRY', '{}'],
+  ] as const) {
+    if (content === null) fs.mkdirSync(f.registry);
+    else fs.writeFileSync(f.registry, content);
+    const before = log().length;
+    await assert.rejects(f.patch('plain', { status: 'archived' }), /PRECONDITION_FAILED.*Worktree registrations are unavailable/);
+    flushMainLogSync({ enterSyncMode: true });
+    const lines = log().slice(before).split('\n').filter(line => line.includes('worktree registry read failed'));
+    assert.equal(lines.length, 1);
+    assert.ok(lines[0].includes(stage) && lines[0].includes(code));
+    assert.doesNotMatch(lines[0], /record-effects-|worktrees.json|private-fixture-text|SyntaxError|Unexpected token|invalid worktree registry/i);
+    if (content === null) fs.rmdirSync(f.registry);
+    else fs.unlinkSync(f.registry);
+    assert.equal(f.task('plain').status, 'active');
+  }
+});
+
 test('distinguishes missing registrations from damaged or transferring registrations', async t => {
   const states: Record<string, (file: string, entry: Record<string, unknown>) => void> = {
     missing() {},

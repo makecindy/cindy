@@ -48,17 +48,28 @@ function directoryId(directory: string) {
 
 function readRegistry(profileDir: string, sessionId: string) {
   let registry: Record<string, WorktreeMeta> = {};
+  let stage = 'stat';
   try {
     for (const name of ['worktrees.json', 'worktrees.json.bak']) {
       const file = path.join(profileDir, name);
+      stage = 'stat';
       const stat = lstatSync(file, { bigint: true, throwIfNoEntry: false });
       if (!stat) continue;
+      stage = 'type';
       if (!stat.isFile()) throw new Error('Invalid registry file');
-      const data: unknown = JSON.parse(readFileSync(file, 'utf8'));
+      stage = 'read';
+      const text = readFileSync(file, 'utf8');
+      stage = 'parse';
+      const data: unknown = JSON.parse(text);
+      stage = 'validate';
       registry = normalizeWorktreeRegistry(data && typeof data === 'object' && 'worktrees' in data ? data.worktrees : undefined);
       break;
     }
-  } catch {
+  } catch (error) {
+    const errno = (error as NodeJS.ErrnoException | null)?.code;
+    const code = stage === 'type' ? 'NOT_FILE' : stage === 'parse' ? 'INVALID_JSON' : stage === 'validate' ? 'INVALID_REGISTRY'
+      : errno && ['EACCES', 'EPERM', 'EIO', 'EBUSY', 'ENOENT', 'EMFILE', 'ENOTDIR'].includes(errno) ? errno : 'IO_ERROR';
+    log.warn('worktree registry read failed', { stage, code });
     return refused('Worktree registrations are unavailable');
   }
   for (const [key, entry] of Object.entries(registry)) {

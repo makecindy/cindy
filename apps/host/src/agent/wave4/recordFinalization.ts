@@ -27,7 +27,7 @@ export interface RecordFinalizationSources extends RecordEffectSources, Pick<Ses
     assertClosable?(id: string, check: Check): Promise<void>;
   };
   markManuallyRenamed(id: string): void;
-  closeRuntime(id: string): Promise<unknown>;
+  closeRuntime(id: string, options?: { stopSideChat: Check }): Promise<unknown>;
   pinned(id: string): void;
   drainHistories(): Promise<void>;
   clearAttention(id: string, intent: 'explicit'): Promise<unknown>;
@@ -62,7 +62,7 @@ export function createRecordFinalization(sources: RecordFinalizationSources) {
         check();
         if (linked) {
           recycler.assertCanStop(id, resources);
-          await sources.closeRuntime(id);
+          await sources.closeRuntime(id, { stopSideChat: check });
         }
         check();
       }
