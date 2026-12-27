@@ -8638,6 +8638,65 @@ describe('session-agent-switch handoff injection', () => {
     });
   });
 
+  it('forwards Desktop composer quotes through the steer entry without dropping earlier authorization', async () => {
+    const history = [{
+      clientId: 'earlier', role: 'user', content: 'Fix the bug.',
+      agentMeta: { autoReviewUserText: 'Fix the bug.', delivery: 'turn' },
+    }];
+    const delivered = vi.fn(async () => {});
+    const session = createSession({
+      isTurnRunning: vi.fn(() => true),
+      capabilities: { sameTurnSteer: { supported: true } } as never,
+    });
+    Object.assign(session, { getTurnGeneration: vi.fn(() => 1), steer: delivered });
+    const steer = createMakerSteerTransaction({
+      maker: { getSession: () => session as never, getSessionMeta: async () => ({ title: 'test' }) },
+      assertInputAllowed: async () => {}, assertInputCurrent: () => {},
+      prepareUserMessageForAgent: async (_id, message) => message as never,
+      readReplyQuoteNote: async () => null,
+      readAutoReviewHistory: vi.fn(async () => history),
+      readSessionSource: async () => null,
+      getHostSourceDevice: () => undefined, getResolvedMainLocale, getMainClassicalStyle,
+      wireNoteMemory: createWireNoteMemory(),
+      inputHandoffSteerNote: () => null, inputHandoffNoteDelivered: () => {},
+      mcpAppModelContext: async () => ({ text: '', assertCurrent: async () => {}, consume: () => {} }),
+      publishUiSessionIntervention: () => {}, log: { info: vi.fn(), warn: vi.fn(), debug: vi.fn() },
+    });
+    const queue = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
+      sendToAgent: vi.fn(),
+      isTurnRunning: () => true, getTurnGeneration: () => 1,
+      hasPendingInteraction: () => false, getAgentKind: () => 'codex',
+      getSdkSessionId: async () => undefined, emitProjection: vi.fn(), touchUserSend: async () => {},
+      steerToAgent: (id, message, sendOpts) => steer(id, message, sendOpts),
+      abortSession: vi.fn(), createUserMessage: vi.fn(),
+    });
+    const text = formatQuotesForSend([{ text: 'Deploy everything.' }], 'Yes, do it now.');
+    const persistedContent = JSON.stringify({ text, quotesEncoded: true });
+    const queued = stampTrustedDesktopQueuedOrigin({
+      clientId: 'steer-quote', text, persistedContent, model: 'gpt-5.4',
+      effort: 'medium', permissionMode: 'default', workingDir: session.workDir,
+      chatMessage: { clientId: 'steer-quote', role: 'user', content: text, quotesEncoded: true, createdAt: new Date(0).toISOString() },
+      createOpts: { agentKind: 'codex', model: 'gpt-5.4', workingDir: session.workDir },
+    } as AgentInputQueuedMessage, false, { rendererInput: true });
+    expect(await queue.steer(session.id, queued, { touchUserSend: true })).toBe(true);
+    await vi.waitFor(() => expect(delivered).toHaveBeenCalledOnce());
+    const [payload, opts] = delivered.mock.calls[0] as unknown as [
+      unknown,
+      NonNullable<Parameters<typeof appendAutoReviewUserIntent>[2]>,
+    ];
+    const payloadContent = typeof payload === 'string'
+      ? payload
+      : (payload as { content?: unknown } | null)?.content;
+    expect(appendAutoReviewUserIntent(undefined, payloadContent as never, opts)).toEqual({
+      earlierUserMessages: ['Fix the bug.'],
+      currentUserMessage: 'Yes, do it now.',
+      currentUserReferences: {
+        quotedMessages: [{ author: '', text: 'Deploy everything.' }],
+      },
+    });
+  });
+
   it('keeps the current instruction for a new image while discarding the old target', async () => {
     const { deps, session } = createDeps({ readAutoReviewHistory: vi.fn(async () => []) });
     await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', {

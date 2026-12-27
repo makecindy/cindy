@@ -2,6 +2,7 @@ import { PI_SUBAGENT_THINKING_LEVELS } from '@cindy/maker-shared/agent-task';
 import { createPiCacheInputTracker } from './cache-input.js';
 import { CINDY_PI_WINDOW_STATUS } from './context-estimate.js';
 import { CONTROL_MARKER_KEY_FILENAME, createControlRequestMarker, isControlMarkerKey } from './control-request-marker.js';
+import { fitPiSubagentApprovalPayload, PI_SUBAGENT_APPROVAL_BUDGET_BYTES, PI_SUBAGENT_APPROVAL_TOO_LARGE } from './permission-payload.js';
 
 export const CINDY_SUBAGENT_RUNNER_FILENAME = 'cindy-subagent-runner.cjs';
 
@@ -10,6 +11,7 @@ export const CINDY_SUBAGENT_RUNNER_SOURCE = String.raw`'use strict';
 const { spawn, spawnSync } = require('node:child_process');
 const { createHash, createHmac, randomBytes, randomUUID } = require('node:crypto');
 const createPiCacheInputTracker = ${createPiCacheInputTracker.toString()};
+const fitApprovalPayload = ${fitPiSubagentApprovalPayload.toString()};
 let controlMarkerKey = '';
 const controlRequestMarker = ${createControlRequestMarker.toString()}({
   key: () => controlMarkerKey || undefined,
@@ -304,6 +306,9 @@ function main() {
     ? Math.floor(config.timeoutMs)
     : 30 * 60 * 1000;
   const concurrency = Math.max(1, Math.min(8, Number.isFinite(config.concurrency) ? Math.floor(config.concurrency) : 4));
+  // Every running child can publish one request, and the Host refuses a
+  // status.json over 2 MiB, so the lanes share one budget.
+  const approvalBudgetBytes = Math.floor(${PI_SUBAGENT_APPROVAL_BUDGET_BYTES} / Math.max(1, Math.min(concurrency, config.tasks.length)));
   const resultBudgetBytes = Math.max(4096, Math.floor(MAX_RESULT_BYTES / Math.max(1, config.tasks.length)));
   const tasks = config.tasks.map(function (task, index) {
     return {
@@ -1050,6 +1055,25 @@ function main() {
             }
             return;
           }
+          // The Host decides from this payload, so it must stay valid JSON:
+          // pass it whole, or shorten only the long text inside it.
+          const permission = event.title === 'cindy:permission';
+          const payloadKey = event.method === 'input' ? 'placeholder' : 'message';
+          let payload;
+          if ((permission || event.title === 'cindy:turn-change-capture') && typeof event[payloadKey] === 'string') {
+            payload = fitApprovalPayload(event[payloadKey], approvalBudgetBytes);
+            if (payload === null && permission) {
+              send(task, {
+                type: 'extension_ui_response',
+                id: event.id,
+                ...(event.method === 'input'
+                  ? { value: 'system-deny:' + ${JSON.stringify(PI_SUBAGENT_APPROVAL_TOO_LARGE)} }
+                  : { confirmed: false }),
+              });
+              return;
+            }
+            if (payload === null) payload = '{}';
+          }
           const pending = {
             id: typeof event.id === 'string' ? event.id : 'approval-' + randomUUID(),
             method: typeof event.method === 'string' ? event.method : 'confirm',
@@ -1057,6 +1081,7 @@ function main() {
             message: typeof event.message === 'string' ? event.message.slice(0, 32000) : undefined,
             placeholder: typeof event.placeholder === 'string' ? event.placeholder.slice(0, 32000) : undefined,
           };
+          if (payload !== undefined) pending[payloadKey] = payload;
           // Parallel tool calls raise their approvals in the same turn, so a
           // single replacement slot silently orphaned every request but the
           // last. Queue them instead; the child is blocked on all of them.

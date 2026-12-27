@@ -1822,7 +1822,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
           try {
             if (reviewSetting === 'permission') {
               await commitSessionPermissionModeWith({
-                ...ports, broadcastSessionPatched() {}, syncBotLinkedLanePermissions: async () => {},
+                ...ports, broadcastSessionPatched() {}, syncBotLinkedLanePermissions: async () => {}, onBotPermissionChanged() {},
               }, task, 'default');
             } else {
               await createSetSessionPlanMode({
