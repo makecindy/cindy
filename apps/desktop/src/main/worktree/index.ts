@@ -22,7 +22,7 @@ import {
   setWorktreeAutoCleanupPolicy,
 } from './idleWorktreeCleanup';
 import { openMultiboxUi } from './multibox';
-import { parseWorktreeCleanup, parseWorktreePolicy, retryWorktreeProvisioning } from './worktreeMaintenanceInputCore.js';
+import { parseWorktreeCleanup, parseWorktreePolicy, retryWorktreeProvisioning, recordWorktreeProvisioningFailure, dismissWorktreeProvisioning } from './worktreeMaintenanceInputCore.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke } from '../device-link/invoke-context';
 import { registerDeviceLinkInvokeHandler } from '../device-link/invoke-registry';
@@ -428,14 +428,30 @@ export function registerWorktreeIpc(
     return service.listSnapshots();
   });
 
+  const loadProvisioningService = async () =>
+    (await import('../maker-ipc/register.js')).getHandoffProvisioningService();
+
   ipcMain.handle(WORKTREE_PROVISIONING_CHANNELS.RETRY, async (event, sessionId: unknown) => {
     if (isDeviceLinkInvoke()) {
       throwIpcError('PERMISSION_DENIED', 'worktree:provisioning:retry is local only');
     }
     assertTrustedAppRendererEvent(event);
-    return retryWorktreeProvisioning(sessionId, async () => {
-      const { getHandoffProvisioningService } = await import('../maker-ipc/register.js');
-      return getHandoffProvisioningService();
-    });
+    return retryWorktreeProvisioning(sessionId, loadProvisioningService);
+  });
+
+  ipcMain.handle(WORKTREE_PROVISIONING_CHANNELS.RECORD_FAILURE, async (event, input: unknown) => {
+    if (isDeviceLinkInvoke()) {
+      throwIpcError('PERMISSION_DENIED', 'worktree:provisioning:record-failure is local only');
+    }
+    assertTrustedAppRendererEvent(event);
+    return recordWorktreeProvisioningFailure(input, loadProvisioningService);
+  });
+
+  ipcMain.handle(WORKTREE_PROVISIONING_CHANNELS.DISMISS, async (event, sessionId: unknown) => {
+    if (isDeviceLinkInvoke()) {
+      throwIpcError('PERMISSION_DENIED', 'worktree:provisioning:dismiss is local only');
+    }
+    assertTrustedAppRendererEvent(event);
+    return dismissWorktreeProvisioning(sessionId, loadProvisioningService);
   });
 }

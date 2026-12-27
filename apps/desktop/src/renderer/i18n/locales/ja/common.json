@@ -22050,6 +22050,7 @@
       "chatPlaceholder": "続けてやり取りしましょう…",
       "worktreeCreating": "worktree を作成中",
       "worktreeFailed": "worktree の作成に失敗しました",
+      "worktreeRunInProject": "元のプロジェクトで実行",
       "extraDirsSaveFailed": "追加ディレクトリを保存できませんでした",
       "chatDropAreaAria": "チャットのファイルドロップ領域",
       "openWorkingDirAria": "作業ディレクトリをシステムのファイルマネージャーで開く",

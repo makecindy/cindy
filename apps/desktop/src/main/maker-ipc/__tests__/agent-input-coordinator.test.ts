@@ -28275,8 +28275,9 @@ describe('Goal input boundary', () => {
   it('uses the actual coordinator FIFO, approval locks, Stop and restore boundaries', async () => {
     const h = createHarness();
     let pendingInteraction = false;
-    const gate = new Function('agentInputCoordinatorHolder', 'hasPendingAgentInteractionForSession', compiled)(
-      h.coordinator, () => pendingInteraction,
+    let worktreeFailed = false;
+    const gate = new Function('agentInputCoordinatorHolder', 'hasPendingAgentInteractionForSession', 'handoffProvisioningHolder', compiled)(
+      h.coordinator, () => pendingInteraction, { isBlocked: () => worktreeFailed },
     );
     expect(await gate.ensureGoalInputReady('goal-task')).toBe(true);
     h.coordinator.setInteractionLock('goal-task', 'approval', true);
@@ -28295,6 +28296,8 @@ describe('Goal input boundary', () => {
     expect(await gate.ensureGoalInputReady('goal-task')).toBe(false);
     pendingInteraction = false;
     expect(await gate.ensureGoalInputReady('goal-task')).toBe(true);
+    worktreeFailed = true;
+    expect(await gate.ensureGoalInputReady('goal-task')).toBe(false);
   });
 });
 

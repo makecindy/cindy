@@ -101,6 +101,8 @@ export interface HostCoordinatorQueueDeps {
   hasPendingAgentSwitch?: (sessionId: string) => boolean;
   rewindPersistedUserMessageAfterClear?: Deps['rewindPersistedUserMessageAfterClear'];
   loadQueueSnapshot?: Deps['loadQueueSnapshot'];
+  resolveRestoredWorkingDir?: Deps['resolveRestoredWorkingDir'];
+  holdRestorePausedQueue?: Deps['holdRestorePausedQueue'];
   loadClearBoundary?: Deps['loadClearBoundary'];
   getPersistedClientIds?: Deps['getPersistedClientIds'];
   resolveSessionReferences?: Deps['resolveSessionReferences'];
@@ -211,6 +213,8 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     assertNewInputAccepted: deps.maintenance?.assertAccepting,
     remoteAutoBridgeWake: undefined,
     mayStartQueuedDispatch: id => !deps.maintenance?.closed && ctx.mayStartQueuedDispatch(id),
+    resolveRestoredWorkingDir: deps.resolveRestoredWorkingDir,
+    holdRestorePausedQueue: deps.holdRestorePausedQueue,
     async assertQueuedOrcaAuthority(id, item) {
       if (!ctx.mayStartQueuedDispatch(id)) throw new Error('The service is not accepting new input');
       if (item.origin?.kind === 'orca') await deps.getOrca?.()?.assertQueuedExecution(id, item.origin, item);

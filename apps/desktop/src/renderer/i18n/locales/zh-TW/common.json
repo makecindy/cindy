@@ -22050,6 +22050,7 @@
       "chatPlaceholder": "繼續聊一聊…",
       "worktreeCreating": "正在建立 worktree",
       "worktreeFailed": "worktree 建立失敗",
+      "worktreeRunInProject": "在原專案中執行",
       "extraDirsSaveFailed": "附加目錄儲存失敗",
       "chatDropAreaAria": "對話區檔案拖放區域",
       "openWorkingDirAria": "在系統檔案管理器中開啟工作目錄",

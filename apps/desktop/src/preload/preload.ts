@@ -5787,6 +5787,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
     errorCode?: string;
     message?: string;
   }> => ipcRenderer.invoke('worktree:provisioning:retry', sessionId),
+  worktreeRecordProvisioningFailure: (
+    input: import('../shared/worktreeProvisioning').WorktreeProvisioningFailureInput,
+  ): Promise<import('../shared/worktreeProvisioning').WorktreeProvisioningActionResult> =>
+    ipcRenderer.invoke('worktree:provisioning:record-failure', input),
+  worktreeDismissProvisioning: (
+    sessionId: string,
+  ): Promise<import('../shared/worktreeProvisioning').WorktreeProvisioningActionResult> =>
+    ipcRenderer.invoke('worktree:provisioning:dismiss', sessionId),
   onWorktreeProvisioningChanged: fanOutWorktreeProvisioningChanged,
   onWorktreeCreateProgress: fanOutWorktreeCreateProgress,
 

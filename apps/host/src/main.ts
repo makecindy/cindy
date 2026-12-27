@@ -498,7 +498,7 @@ import { isWorktreeCreationQueueBusy } from '../../desktop/src/main/worktree/wor
 import { promoteProjectQuery } from '../../desktop/src/main/hook-control/promoteProjectQuery.js';
 import { prepareHandoffWorktree } from '../../desktop/src/main/maker-ipc/handoffWorktree.js';
 import { hostHandoffSourceResolvers } from './agent/handoff-source-resolvers.js';
-import { getForSession, getMultiboxEnvForWorkingDir, listAll, revParseCommit } from '../../desktop/src/main/worktree/WorktreeManager.js';
+import { canReplaceRegisteredWorktree, getForSession, getMultiboxEnvForWorkingDir, listAll, revParseCommit } from '../../desktop/src/main/worktree/WorktreeManager.js';
 import { shouldKeepSilentDispatchOpen, type QuietArchiveAttempt } from '../../desktop/src/main/scheduler-host/quietRunArchiveCore.js';
 import { createHostQuietRunArchive } from './agent/scheduler-quiet-archive.js';
 import { requireBuiltinAgentKind } from '../../desktop/src/main/maker-host/engineKind.ts';
@@ -1632,8 +1632,6 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   };
   configureProvisionalSessions(dataDir, { onSwept: sessionId => eventHub.publish({ type: 'session_changed', action: 'delete', sessionId }) });
   await sweepLeftoverProvisionalSessions();
-  await hostWorktreeProvisioning?.reconcileForCurrentOwner().catch(error =>
-    hostLog.warn('worktree provisioning reconcile failed', { error }));
   sharedGlobalSkills.open();
   botDirectory.open();
   void sharedGlobalSkills.ensureSharedGlobalSkills();
@@ -2480,6 +2478,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     if (makerMemory.isEnabled()) await makerMemory.enable();
     runtime.agents = [...agentGraph.maker.listAvailableAgents()];
     runtime.agentLane = currentGateway() ? 'gateway-key' : 'claude-subscription';
+    await ensureHostWorktreeProvisioning().reconcileForCurrentOwner().catch(error =>
+      hostLog.warn('worktree provisioning reconcile failed', { error }));
     inputQueue.startIdleRelease();
   }
   if (claudeBinary) {
@@ -3106,6 +3106,11 @@ const inputQueue = createInputQueue({
   assertLearnRevisionSendAvailable: (id: string) => hostLearn.assertRevisionSendAvailable(id),
   supportsScheduledDeviceAgent: true,
   isWorktreeProvisioningBlocked: (id: string) => hostWorktreeProvisioning?.isBlocked(id) ?? false,
+  holdRestorePausedQueue: (acceptedAtMs?: number) => hostWorktreeProvisioning?.holdsRestoredQueue(acceptedAtMs) ?? false,
+  resolveRestoredWorkingDir: async (id: string) => {
+    const row = await getSessionRowSnapshot(id);
+    return !row?.remoteHostId && row?.worktreePath && row.workingDir === row.worktreePath ? row.worktreePath : null;
+  },
   resumeInterruptedScheduleRun: (id: string, enqueue: Parameters<typeof hostScheduler.resumeInterruptedScheduleRun>[1]) =>
     hostScheduler.resumeInterruptedScheduleRun(id, enqueue),
   getOrca: () => orca,
@@ -3193,7 +3198,10 @@ const inputQueue = createInputQueue({
   persistMessage: insertSessionMessage,
   deliverCodexGeneratedImage: generatedImages.deliverCodexGeneratedImage,
   persistQueueSnapshot: saveAgentInputQueueSnapshot,
-  loadQueueSnapshot: loadAgentInputQueueSnapshotState,
+  loadQueueSnapshot: async (sessionId: string) => {
+    hostWorktreeProvisioning?.enforceLockIfBlocked(sessionId);
+    return loadAgentInputQueueSnapshotState(sessionId);
+  },
   getPersistedClientIds: getPersistedInputClientIds,
   hasAnyPersistedMessage: hasAnyPersistedSessionMessage,
   markStarted: markSessionTurnStartedDurable,
@@ -6167,28 +6175,7 @@ function initHostUsageRuntime(ownerScope: string): void {
   };
 }
 
-function startDeviceLink(): void {
-  if (deviceLink) return;
-  const realm = (account.realm ?? resolveHostRegion()) as 'cn' | 'global';
-  const endpoint = readAuthEndpoints(realm).deviceLinkApiBaseUrl;
-  if (!endpoint) throw new Error('The endpoint manifest does not contain a Device Link relay');
-  const hostMediaFetch: MediaTransferPorts['deviceLinkApiFetch'] = <T>(
-    apiPath: string,
-    opts?: Parameters<MediaTransferPorts['deviceLinkApiFetch']>[1],
-  ): Promise<T> =>
-    serverApi<T>(apiPath, { ...opts, baseUrl: endpoint, cache: 'no-store', redactErrorDetails: true });
-  const hostMediaRoute = new DirectMediaRouteState(() => Date.now());
-  const hostMediaTransfer = createMediaTransfer({
-    fetch: (url, init) => hostOutbound.outboundFetch(url, init),
-    uploadFetch: (url, init) => hostOutbound.outboundFetch(url, init),
-    deviceLinkApiFetch: hostMediaFetch,
-    officialDeviceLinkApiFetch: hostMediaFetch,
-    requireAppCapability: () => undefined,
-    mediaRouteForUpload: () => hostMediaRoute,
-  });
-  configureHostComposerDraftAttachmentDownloader((ossKey, destination, integrity) =>
-    hostMediaTransfer.downloadToFile(ossKey, destination, integrity),
-  );
+function ensureHostWorktreeProvisioning(): HandoffProvisioningService {
   const worktree = hostWorktreeLifecycle ?? (hostWorktreeLifecycle = createHostWorktreeLifecycle(profileDir));
   if (!hostWorktreeProvisioning) {
     hostWorktreeProvisioning = createHandoffProvisioningService({
@@ -6202,7 +6189,7 @@ function startDeviceLink(): void {
         !inputQueue.profileHoldReason(),
       readSessionLifecycle: async (sessionId) => {
         const [row] = await getDbClient()
-          .drizzle.select({ status: sessionTable.status, workingDir: sessionTable.workingDir, worktreePath: sessionTable.worktreePath })
+          .drizzle.select({ status: sessionTable.status, workingDir: sessionTable.workingDir, worktreePath: sessionTable.worktreePath, remoteHostId: sessionTable.remoteHostId })
           .from(sessionTable)
           .where(eq(sessionTable.id, sessionId))
           .limit(1);
@@ -6210,10 +6197,12 @@ function startDeviceLink(): void {
         if (row.status === 'deleted' || row.status === 'archived') return { state: 'terminal' };
         return {
           state: 'active',
+          localProjectDir: row.remoteHostId ? null : row.workingDir,
           boundWorktreePath: row.worktreePath && row.workingDir === row.worktreePath ? row.worktreePath : null,
         };
       },
       getRegisteredWorktree: (sessionId) => getForSession(sessionId),
+      canReplaceRegisteredWorktree,
       bindWorktreeToSession: async (sessionId, meta, assertCurrent) => {
         await withSessionRouteLock(sessionId, async () => {
           assertCurrent?.();
@@ -6294,9 +6283,35 @@ function startDeviceLink(): void {
       },
     });
     setSessionActivityProvisioningLookup(hostWorktreeProvisioning.getSnapshot);
-    void hostWorktreeProvisioning.reconcileForCurrentOwner().catch(error =>
-      hostLog.warn('worktree provisioning reconcile failed', { error }));
   }
+  return hostWorktreeProvisioning;
+}
+
+function startDeviceLink(): void {
+  if (deviceLink) return;
+  const realm = (account.realm ?? resolveHostRegion()) as 'cn' | 'global';
+  const endpoint = readAuthEndpoints(realm).deviceLinkApiBaseUrl;
+  if (!endpoint) throw new Error('The endpoint manifest does not contain a Device Link relay');
+  const hostMediaFetch: MediaTransferPorts['deviceLinkApiFetch'] = <T>(
+    apiPath: string,
+    opts?: Parameters<MediaTransferPorts['deviceLinkApiFetch']>[1],
+  ): Promise<T> =>
+    serverApi<T>(apiPath, { ...opts, baseUrl: endpoint, cache: 'no-store', redactErrorDetails: true });
+  const hostMediaRoute = new DirectMediaRouteState(() => Date.now());
+  const hostMediaTransfer = createMediaTransfer({
+    fetch: (url, init) => hostOutbound.outboundFetch(url, init),
+    uploadFetch: (url, init) => hostOutbound.outboundFetch(url, init),
+    deviceLinkApiFetch: hostMediaFetch,
+    officialDeviceLinkApiFetch: hostMediaFetch,
+    requireAppCapability: () => undefined,
+    mediaRouteForUpload: () => hostMediaRoute,
+  });
+  configureHostComposerDraftAttachmentDownloader((ossKey, destination, integrity) =>
+    hostMediaTransfer.downloadToFile(ossKey, destination, integrity),
+  );
+  const worktree = hostWorktreeLifecycle ?? (hostWorktreeLifecycle = createHostWorktreeLifecycle(profileDir));
+  void ensureHostWorktreeProvisioning().reconcileForCurrentOwner().catch(error =>
+    hostLog.warn('worktree provisioning reconcile failed', { error }));
   setSessionActivityTurnRunningLookup(inputQueue.isTurnRunning);
   if (!inputQueue.profileHoldReason()) {
     void worktree.reconcilePendingSafeDirectoryCleanups().catch(error =>

@@ -1,13 +1,14 @@
 import { captureCompanionSchedules, type CompanionScheduleSource } from '../agent/m8/companionSchedulesCore.js';
 import type { createHostScheduler } from '../agent/scheduler.js';
-import type { createHandoffProvisioningService } from '../../../desktop/src/main/worktree/handoffProvisioning.js';
+import type { createHandoffProvisioningService, HandoffProvisioningService } from '../../../desktop/src/main/worktree/handoffProvisioning.js';
+import { dismissWorktreeProvisioning, recordWorktreeProvisioningFailure } from '../../../desktop/src/main/worktree/worktreeMaintenanceInputCore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { createScheduleWebhooksCore } from '../agent/maintenance/scheduleWebhooksCore.js';
 import { createPluginEventReceiverKeeper } from '../agent/maintenance/pluginEventReceiverCore.js';
 
 type HostScheduler = CompanionScheduleSource & Pick<ReturnType<typeof createHostScheduler>, 'createFromTemplate' | 'getSchedulerIfInitialized'>
   & Partial<Pick<ReturnType<typeof createHostScheduler>, 'onStarted' | 'taskMoveBindings'>>;
-type Provisioning = Pick<ReturnType<typeof createHandoffProvisioningService>, 'retryProvisioning'>;
+type Provisioning = HandoffProvisioningService;
 type WebhookResources = Parameters<typeof createScheduleWebhooksCore>[1];
 type Lease = WebhookResources['lifetime'] & { assertDeliveryCurrent?(): void };
 export type ReceiverPorts = Omit<WebhookResources, 'scheduler' | 'lifetime'>;
@@ -66,6 +67,17 @@ export function createMaintenanceServices(ports: {
       if (!scheduler || scheduler !== ports.scheduler.getSchedulerIfInitialized())
         throwIpcError('PRECONDITION_FAILED', 'Scheduler retired');
     };
+    const provision = <Args extends unknown[], T>(run: (service: Provisioning, check: () => void, ...args: Args) => Promise<T>) =>
+      provisioning && (async (...args: Args) => {
+        const check = () => {
+          assertCurrent();
+          if (ports.provisioning() !== provisioning) throwIpcError('PRECONDITION_FAILED', 'Provisioning retired');
+        };
+        check();
+        const value = await run(provisioning, check, ...args);
+        deliver();
+        return value;
+      });
     return {
       assertCurrent,
       deliver,
@@ -89,16 +101,11 @@ export function createMaintenanceServices(ports: {
           return track(owner.settle(id, decide, () => { checkScheduler(); check(); }));
         },
       }))(ports.scheduler.taskMoveBindings),
-      retryProvisioning: provisioning && (async (sessionId: string) => {
-        const check = () => {
-          assertCurrent();
-          if (ports.provisioning() !== provisioning) throwIpcError('PRECONDITION_FAILED', 'Provisioning retired');
-        };
-        check();
-        const value = await provisioning.retryProvisioning(sessionId, check);
-        deliver();
-        return value;
-      }),
+      retryProvisioning: provision((service, check, sessionId: string) => service.retryProvisioning(sessionId, check)),
+      recordProvisioningFailure: provision((service, check, input: unknown) =>
+        recordWorktreeProvisioningFailure(input, () => service, check)),
+      dismissProvisioning: provision((service, check, sessionId: unknown) =>
+        dismissWorktreeProvisioning(sessionId, () => service, check)),
       async isPluginEventSchedule(id: unknown) {
         if (typeof id !== 'string' || !scheduler) return false;
         checkScheduler();

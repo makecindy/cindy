@@ -8,5 +8,7 @@
   "maker:schedule:webhook-rotate-url": "b1b416a03c0b462c",
   "maker:schedule:webhook-set-secret": "d038f932bc26ede6",
   "maker:schedule:webhook-status": "8942750e0808b462",
+  "worktree:provisioning:dismiss": "d7ec6703100ad554",
+  "worktree:provisioning:record-failure": "e2393e270a0a05cd",
   "worktree:provisioning:retry": "43013025371817ea"
 }

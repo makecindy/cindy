@@ -662,6 +662,7 @@ export function createInputQueue(deps) {
       },
     });
     const mayStartQueuedDispatch = id => !closing && !ownerStopping && !profileHold
+      && !deps.isWorktreeProvisioningBlocked?.(id)
       && !states.get(id)?.removalHolds && !deps.isLearnRevisionIsolated?.(id) && deps.mayStartCompanionDispatch?.(id) !== false;
     const assertQueuedDispatchAllowed = id => {
       assertCurrent();
@@ -1021,7 +1022,7 @@ export function createInputQueue(deps) {
       });
     }
     function exclusiveTurnBlocked(id) {
-      return coordinator.shouldQueueNewTurn(id) || executor.isRunning(id)
+      return deps.isWorktreeProvisioningBlocked?.(id) || coordinator.shouldQueueNewTurn(id) || executor.isRunning(id)
         || deps.getMaker().getSession(id)?.isTurnRunning?.() === true
         || (deps.interactions?.pending(id)?.length ?? 0) > 0;
     }

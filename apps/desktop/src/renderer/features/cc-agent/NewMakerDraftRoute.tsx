@@ -8019,6 +8019,29 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 emitAutoTitlePreviewCleared(newSession.id);
                 clearSessionStarting(newSession.id);
               };
+              const worktreeRequest = {
+                ...onDemandWorktreeRequest(wt.onDemand && !shouldEnableCollab, persistedAgentKind, routeAgentDeviceId),
+                sessionId: newSession.id,
+                baseRepo,
+                sourceBranch: wt.sourceBranch.trim() || 'HEAD',
+                ...(wt.sparseProfile ? { sparseProfile: wt.sparseProfile } : {}),
+              };
+              const failWorktreeCreation = async (error: string) => {
+                if (!isCurrentDataOwner()) return;
+                const recorded = await window.electronAPI.worktreeRecordProvisioningFailure?.({
+                  ...worktreeRequest, name: branchName, error,
+                }).catch((err) => {
+                  log.warn('[draft worktree send] record worktree failure failed', err);
+                  return null;
+                });
+                if (!isCurrentDataOwner()) return;
+                if (recorded?.snapshot) {
+                  worktreeCreationStore.syncHostProvisioning(newSession.id, recorded.snapshot);
+                } else {
+                  worktreeCreationStore.set(newSession.id, { status: 'failed', name: branchName, error });
+                }
+                restoreFirstMessageDraft();
+              };
               try {
                 rehomedFiles = await rehomeDraftAttachments(files, newSession.id, {
                   draftKey: NEW_MAKER_DRAFT_KEY,
@@ -8050,21 +8073,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     name: branchName,
                   });
                 }
-                const resp = await window.electronAPI.worktreeCreate({
-                  ...onDemandWorktreeRequest(wt.onDemand && !shouldEnableCollab, persistedAgentKind, routeAgentDeviceId),
-                  sessionId: newSession.id,
-                  baseRepo,
-                  name,
-                  sourceBranch: wt.sourceBranch.trim() || 'HEAD',
-                  ...(wt.sparseProfile ? { sparseProfile: wt.sparseProfile } : {}),
-                });
+                const resp = await window.electronAPI.worktreeCreate({ ...worktreeRequest, name });
                 if (!resp.ok) {
-                  worktreeCreationStore.set(newSession.id, {
-                    status: 'failed',
-                    name: branchName,
-                    error: resp.error.message ?? resp.error.kind,
-                  });
-                  restoreFirstMessageDraft();
+                  await failWorktreeCreation(resp.error.message ?? resp.error.kind);
                   return;
                 }
                 if (resp.temporaryLocation) toast.warning(t('ccAgent.draft.worktreeTemporaryLocation'));
@@ -8083,12 +8094,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   return null;
                 });
                 if (latestSession?.status !== 'active') {
-                  worktreeCreationStore.set(newSession.id, {
-                    status: 'failed',
-                    name: branchName,
-                    error: t('ccAgent.draft.sessionInactive'),
-                  });
-                  restoreFirstMessageDraft();
+                  await failWorktreeCreation(t('ccAgent.draft.sessionInactive'));
                   return;
                 }
                 try {
@@ -8096,12 +8102,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   sessionsStore.patchLocal(newSession.id, { workingDir: newDir });
                 } catch (err) {
                   log.error('[draft worktree send] update session workingDir failed', err);
-                  worktreeCreationStore.set(newSession.id, {
-                    status: 'failed',
-                    name: branchName,
-                    error: err instanceof Error ? err.message : String(err),
-                  });
-                  restoreFirstMessageDraft();
+                  await failWorktreeCreation(err instanceof Error ? err.message : String(err));
                   return;
                 }
                 await refreshWorktreeForSession(newSession.id);
@@ -8234,12 +8235,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 worktreeCreationStore.clear(newSession.id);
               } catch (err) {
                 log.error('[draft worktree send]', err);
-                worktreeCreationStore.set(newSession.id, {
-                  status: 'failed',
-                  name: branchName,
-                  error: err instanceof Error ? err.message : String(err),
-                });
-                restoreFirstMessageDraft();
+                await failWorktreeCreation(err instanceof Error ? err.message : String(err));
               }
             })();
 

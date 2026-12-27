@@ -22199,6 +22199,7 @@
       "chatPlaceholder": "Lass uns weiterchatten…",
       "worktreeCreating": "Worktree wird erstellt",
       "worktreeFailed": "Worktree konnte nicht erstellt werden",
+      "worktreeRunInProject": "Im ursprünglichen Projekt ausführen",
       "extraDirsSaveFailed": "Zusätzliche Verzeichnisse konnten nicht gespeichert werden",
       "chatDropAreaAria": "Dateiablagebereich im Chat",
       "openWorkingDirAria": "Arbeitsverzeichnis im Dateimanager des Systems öffnen",

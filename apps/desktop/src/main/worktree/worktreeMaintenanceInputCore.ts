@@ -1,7 +1,9 @@
 import type { HandoffProvisioningService } from './handoffProvisioning.js';
 import path from 'node:path';
 import { WORKTREE_AUTO_CLEANUP_DAYS_OPTIONS, WORKTREE_DIRECT_CLEANUP_MAX_PATHS, type WorktreeAutoCleanupPolicyPatch } from '../../shared/worktreeWorkspaceClutter.js';
+import { isValidWorktreeSparseProfileId } from '../../shared/worktreeSparseProfile.js';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
+import { checkWorktreeSourceRef } from './sourceRef.js';
 
 export function parseWorktreeCleanup(input: unknown) {
   const body = requireObject(input);
@@ -51,14 +53,41 @@ export function parseWorktreePolicy(input: unknown) {
   return patch;
 }
 
+type ProvisioningLookup = () => HandoffProvisioningService | null | Promise<HandoffProvisioningService | null>;
+
+async function requireProvisioning(getService: ProvisioningLookup) {
+  return (await getService()) ?? throwIpcError('PRECONDITION_FAILED', 'Worktree provisioning service is not ready');
+}
+
+export async function recordWorktreeProvisioningFailure(input: unknown, getService: ProvisioningLookup, assertCurrent?: () => void) {
+  const { name, onDemand, agentKind, sparseProfile, error, ...body } = requireObject(input);
+  const sessionId = requireString(body.sessionId, 'sessionId').trim();
+  const baseRepo = requireString(body.baseRepo, 'baseRepo');
+  const source = checkWorktreeSourceRef(requireString(body.sourceBranch, 'sourceBranch'));
+  if (!sessionId || !path.isAbsolute(baseRepo) || baseRepo.includes('\0') || !source.ok
+    || (sparseProfile !== undefined && !isValidWorktreeSparseProfileId(sparseProfile))) {
+    throwIpcError('INVALID_PARAMS', 'Invalid worktree creation failure');
+  }
+  return (await requireProvisioning(getService)).recordFailure({
+    sessionId, baseRepo, sourceBranch: source.value, sparseProfile,
+    ...(typeof name === 'string' ? { name } : {}),
+    ...(onDemand === true && typeof agentKind === 'string' ? { onDemand, agentKind } : {}),
+    error: typeof error === 'string' ? error : '',
+  }, assertCurrent);
+}
+
+export async function dismissWorktreeProvisioning(sessionId: unknown, getService: ProvisioningLookup, assertCurrent?: () => void) {
+  const id = requireString(sessionId, 'sessionId').trim();
+  return (await requireProvisioning(getService)).dismissFailure(id, assertCurrent);
+}
+
 export async function retryWorktreeProvisioning(
   sessionId: unknown,
-  getService: () => HandoffProvisioningService | null | Promise<HandoffProvisioningService | null>,
+  getService: ProvisioningLookup,
   assertCurrent?: () => void,
 ) {
   if (typeof sessionId !== 'string' || !sessionId.trim()) throwIpcError('INVALID_PARAMS', 'sessionId required');
-  const service = await getService();
-  if (!service) throwIpcError('PRECONDITION_FAILED', 'Worktree provisioning service is not ready');
+  const service = await requireProvisioning(getService);
   assertCurrent?.();
   return assertCurrent ? service.retryProvisioning(sessionId.trim(), assertCurrent) : service.retryProvisioning(sessionId.trim());
 }

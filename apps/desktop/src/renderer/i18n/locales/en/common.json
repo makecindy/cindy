@@ -22197,6 +22197,7 @@
       "chatPlaceholder": "Let's keep chatting…",
       "worktreeCreating": "Creating worktree…",
       "worktreeFailed": "Worktree creation failed",
+      "worktreeRunInProject": "Run in original project",
       "extraDirsSaveFailed": "Failed to save additional directories",
       "chatDropAreaAria": "Chat file drop area",
       "openWorkingDirAria": "Open working directory in the system file manager",
