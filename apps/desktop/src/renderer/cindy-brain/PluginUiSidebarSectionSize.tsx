@@ -179,6 +179,20 @@ function visibleBodyHeight(element: HTMLElement, viewport?: HTMLElement | null) 
   return Math.max(0, Math.min(bounds.bottom, bottom) - Math.max(bounds.top, top));
 }
 
+function transitionTimeMs(value: string) {
+  const time = parseFloat(value);
+  if (!Number.isFinite(time)) return 0;
+  return value.trim().endsWith('ms') ? time : time * 1000;
+}
+
+function maxTransitionMs(element: HTMLElement) {
+  const style = getComputedStyle(element);
+  const durations = (style.transitionDuration || '').split(',');
+  const delays = (style.transitionDelay || '').split(',');
+  return Math.max(0, ...durations.map((duration, index) =>
+    transitionTimeMs(duration) + transitionTimeMs(delays[index % delays.length] ?? '0')));
+}
+
 export function useSidebarSectionSize(key: string, available: number, limit: number, active: boolean, label: string,
   viewportRef?: RefObject<HTMLDivElement | null>, space?: SidebarSectionSpace) {
   const [ratio, setRatio] = useState(() => readRatio(key));
@@ -196,6 +210,8 @@ export function useSidebarSectionSize(key: string, available: number, limit: num
   const renderedAvailableRef = useRef(available);
   const wasManualRef = useRef(false);
   const skipSyncRef = useRef(false);
+  const resetSyncRef = useRef(false);
+  const resetSyncTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const sidebarSpace = space;
   const clearPreview = useCallback((revert: boolean) => {
     if (revert && previewRef.current !== undefined && previewRef.current !== baseHeightRef.current) {
@@ -249,6 +265,7 @@ export function useSidebarSectionSize(key: string, available: number, limit: num
     const previousAvailable = renderedAvailableRef.current;
     const previousHeight = renderedHeightRef.current;
     const currentHeight = viewViewport.getBoundingClientRect().height;
+    const wasManual = wasManualRef.current;
     const manual = height !== undefined;
     renderedAvailableRef.current = available;
     renderedHeightRef.current = currentHeight;
@@ -257,6 +274,11 @@ export function useSidebarSectionSize(key: string, available: number, limit: num
     if (!skip && previousAvailable === available && sidebarSpace && previousHeight !== undefined &&
         currentHeight !== previousHeight && (manual || wasManualRef.current)) {
       sidebarSpace.syncManual(currentHeight - previousHeight);
+    }
+    if (wasManual && !manual && previousAvailable === available && maxTransitionMs(viewViewport) > 0) {
+      resetSyncRef.current = true;
+    } else if (manual) {
+      resetSyncRef.current = false;
     }
     wasManualRef.current = manual;
   }, [active, available, height, sidebarSpace, viewViewport]);
@@ -272,7 +294,35 @@ export function useSidebarSectionSize(key: string, available: number, limit: num
     }
     if (!autoHeight) return;
     const viewport = viewportRef?.current;
-    const measure = () => setMeasured(visibleBodyHeight(viewViewport, viewport));
+    const syncResetHeight = () => {
+      if (!resetSyncRef.current || !sidebarSpace) return;
+      const currentHeight = viewViewport.getBoundingClientRect().height;
+      const previousHeight = renderedHeightRef.current;
+      if (previousHeight === undefined || currentHeight === previousHeight) return;
+      renderedHeightRef.current = currentHeight;
+      sidebarSpace.syncManual(currentHeight - previousHeight);
+    };
+    const measure = () => {
+      setMeasured(visibleBodyHeight(viewViewport, viewport));
+      syncResetHeight();
+    };
+    const onTransitionEnd = (event: Event) => {
+      if (event.target !== viewViewport) return;
+      resetSyncRef.current = false;
+      if (resetSyncTimerRef.current !== undefined) {
+        clearTimeout(resetSyncTimerRef.current);
+        resetSyncTimerRef.current = undefined;
+      }
+      measure();
+    };
+    viewViewport.addEventListener('transitionend', onTransitionEnd);
+    if (resetSyncRef.current) {
+      resetSyncTimerRef.current = setTimeout(() => {
+        resetSyncTimerRef.current = undefined;
+        resetSyncRef.current = false;
+        measure();
+      }, maxTransitionMs(viewViewport) + 100);
+    }
     measure();
     const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure);
     observer?.observe(viewViewport);
@@ -284,8 +334,14 @@ export function useSidebarSectionSize(key: string, available: number, limit: num
     return () => {
       observer?.disconnect();
       viewport?.removeEventListener('scroll', measure);
+      viewViewport.removeEventListener('transitionend', onTransitionEnd);
+      if (resetSyncTimerRef.current !== undefined) {
+        clearTimeout(resetSyncTimerRef.current);
+        resetSyncTimerRef.current = undefined;
+      }
+      resetSyncRef.current = false;
     };
-  }, [active, autoHeight, key, viewViewport, viewportRef, cancel]);
+  }, [active, autoHeight, key, viewViewport, viewportRef, cancel, sidebarSpace]);
 
   function commit(pixels?: number) {
     if (!available) return;

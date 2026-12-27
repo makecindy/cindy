@@ -155,6 +155,44 @@ it('keeps the in-memory height on storage failure and throttles sanitized logs',
   );
 });
 
+it('syncs the final height when resetting a manual section through a height transition', () => {
+  vi.useFakeTimers();
+  const resizeCallbacks: ResizeObserverCallback[] = [];
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(private callback: ResizeObserverCallback) { resizeCallbacks.push(callback); }
+    observe() {}
+    disconnect() {}
+  });
+  localStorage.setItem('height.reset', '0.25');
+  const syncManual = vi.fn();
+  const space = {
+    setManual: vi.fn(), stageBaseline: vi.fn(), commitBaseline: vi.fn(), syncManual,
+    cancelBaseline: vi.fn(), resetBaseline: vi.fn(), refresh: vi.fn(),
+  };
+  let renderedHeight = 200;
+  const viewport = document.createElement('div');
+  viewport.style.transitionDuration = '0.2s';
+  vi.spyOn(viewport, 'getBoundingClientRect').mockImplementation(() => ({ height: renderedHeight }) as DOMRect);
+  const { result } = renderHook(() => useSidebarSectionSize('height.reset', 800, 640, true, 'Panel', undefined, space));
+  act(() => result.current.viewRef(viewport));
+  expect(result.current.height).toBe(200);
+  act(() => controls(result.current.handle).onKeyDown(key('Enter')));
+  expect(result.current.height).toBeUndefined();
+  expect(syncManual).not.toHaveBeenCalled();
+  renderedHeight = 180;
+  act(() => resizeCallbacks.at(-1)!([], {} as ResizeObserver));
+  expect(syncManual).toHaveBeenLastCalledWith(-20);
+  renderedHeight = 132;
+  act(() => resizeCallbacks.at(-1)!([], {} as ResizeObserver));
+  expect(syncManual).toHaveBeenLastCalledWith(-48);
+  expect(syncManual).toHaveBeenCalledTimes(2);
+  act(() => { viewport.dispatchEvent(new Event('transitionend')); });
+  renderedHeight = 150;
+  act(() => resizeCallbacks.at(-1)!([], {} as ResizeObserver));
+  expect(syncManual).toHaveBeenCalledTimes(2);
+  vi.useRealTimers();
+});
+
 function SpaceHarness({ upperRef }: { upperRef?: React.RefObject<HTMLDivElement | null> }) {
   const fallback = useRef<HTMLDivElement>(null);
   const { list, available, limit } = useSidebarSpace(upperRef ?? fallback, 'owner');
