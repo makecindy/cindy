@@ -240,6 +240,53 @@ describe('short tool output followed by a status label', () => {
     expect(label(['shot'], 'done')?.content).toContain(media.url);
   });
 
+  it.each([true, false])('keeps a labelled result cached through 64 later results when media is %s', async (withMedia) => {
+    const media = { kind: 'image' as const, url: `cindy-media://blobs/${'a'.repeat(64)}.png` };
+    use('shot');
+    const saved = full('shot', 'x');
+    if (withMedia) {
+      vi.mocked(materializeToolProcessMedia).mockResolvedValueOnce([media]);
+      await persistToolProcessMedia(SESSION, saved!.persistId, 'x', [{ kind: 'image', data: '' }]);
+    }
+    const other = (index: number) => {
+      use(`other-${index}`);
+      full(`other-${index}`, `result ${index}`);
+    };
+    for (let index = 0; index < 63; index += 1) other(index);
+    label(['shot'], 'done');
+    other(63);
+    const replayed = full('shot', 'x');
+    expect(replayed).toBeNull();
+    const later = label(['shot'], 'done');
+    expect(later).toMatchObject({ persistId: saved?.persistId, toolResultIsError: false });
+    if (withMedia) expect(later?.content).toContain(media.url);
+    else expect(later?.content).toBe('x');
+    await drainPersistQueue();
+    expect(updateMessageContent).toHaveBeenCalledTimes(withMedia ? 1 : 0);
+    expect(patchMessageAgentMetaWithResult).not.toHaveBeenCalled();
+  });
+
+  it('dates early short output by the label and early long output by its arrival', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      for (const [id, output] of [['short', 'x'], ['long', 'a much longer output']] as const) {
+        vi.setSystemTime(1_000);
+        full(id, output);
+        vi.setSystemTime(1_100);
+        use(id);
+        vi.setSystemTime(4_100);
+        label([id], 'done');
+      }
+      await drainPersistQueue();
+      expect(createdToolResults()).toEqual([
+        expect.objectContaining({ content: 'x', createdAt: 4_100 }),
+        expect.objectContaining({ content: 'a much longer output', createdAt: 1_101 }),
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps short output over a one-step summary and leaves multi-step summaries unchanged', async () => {
     const summary = 'Checked the branch and listed files';
     use('one');

@@ -2107,10 +2107,13 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     let content = summary;
     for (const id of ids) {
       const buffered = pending.get(id);
-      if (buffered && (buffered.text.length > content.length || (isSingleTool && buffered.hasOutput))) {
+      const isLonger = buffered !== undefined && buffered.text.length > content.length;
+      if (buffered && (isLonger || (isSingleTool && buffered.hasOutput))) {
         content = buffered.text;
-        createdAt = clampAfterToolUse(sessionId, id, buffered.createdAt, createdAtMap);
-        usedBufferedContent = true;
+        if (isLonger) {
+          createdAt = clampAfterToolUse(sessionId, id, buffered.createdAt, createdAtMap);
+          usedBufferedContent = true;
+        }
         bufferedIsError = buffered.isError;
         bufferedHasOutput = buffered.hasOutput;
       }
@@ -2148,6 +2151,10 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       const prevLength = prevMeta?.fullLength ?? prev?.length;
       const keepsOutput = isSingleTool && prevMeta?.hasOutput === true;
       if (prevLength === undefined || content.length <= prevLength || keepsOutput) {
+        if (keepsOutput && prev !== undefined && content.length > prevMeta.fullLength) {
+          contentMap.delete(existing);
+          contentMap.set(existing, prev);
+        }
         if (backgroundState) releaseBackgroundStateForToolUses(sessionId, backgroundState, ids);
         if (
           prev === undefined ||
