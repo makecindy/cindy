@@ -79,6 +79,8 @@
     "cameraPermission": "相机权限未开，请于系统设置中允许 {{appName}} 使用相机。",
     "photoPermission": "照片权限未开，请于系统设置中允许 {{appName}} 访问照片。",
     "noFileRead": "未读得可上传之卷。",
+    "preparing": "附件尚在备办，请稍候再发。",
+    "prepareFailed": "附件未备妥，请再试。",
     "copyFailed": "附件复制未成，请重选文件后再试。"
   },
   "voice": {

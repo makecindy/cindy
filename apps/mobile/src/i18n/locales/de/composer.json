@@ -79,6 +79,8 @@
     "cameraPermission": "Der Kamerazugriff ist deaktiviert. Erlaube {{appName}} in den Systemeinstellungen den Zugriff auf die Kamera.",
     "photoPermission": "Der Fotozugriff ist deaktiviert. Erlaube {{appName}} in den Systemeinstellungen den Zugriff auf Fotos.",
     "noFileRead": "Keine hochladbare Datei gelesen.",
+    "preparing": "Der Anhang wird noch verarbeitet. Versuche es gleich noch einmal.",
+    "prepareFailed": "Der Anhang konnte nicht vorbereitet werden. Versuche es erneut.",
     "copyFailed": "Der Anhang konnte nicht kopiert werden. Wähle die Datei erneut aus und versuche es noch einmal."
   },
   "voice": {

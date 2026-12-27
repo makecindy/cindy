@@ -1486,7 +1486,7 @@ it.each(['ios-native', 'android-webview', 'message-edit-resend'] as const)('only
   expect(taskAutoArchive.getState(currentSession.id)).toBe('cancelled');
   finishHandoff();
   await running;
-  expect(setAttachmentError).toHaveBeenCalledWith('composer.upload.noFileRead');
+  expect(setAttachmentError).toHaveBeenCalledWith('composer.upload.prepareFailed');
   expect(mobileDebugLog).toHaveBeenCalledWith('warn', 'device-link', 'send attempt failed', {
     client: 'cid-1', phase: 'attachment-prepare',
   });

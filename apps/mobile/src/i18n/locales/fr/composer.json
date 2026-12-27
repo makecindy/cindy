@@ -79,6 +79,8 @@
     "cameraPermission": "L'accès à l'appareil photo est désactivé. Autorisez {{appName}} à utiliser l'appareil photo dans les réglages du système.",
     "photoPermission": "L'accès aux photos est désactivé. Autorisez {{appName}} à accéder aux photos dans les réglages du système.",
     "noFileRead": "Aucun fichier envoyable n'a été lu.",
+    "preparing": "Le traitement de la pièce jointe est en cours. Réessayez dans un instant.",
+    "prepareFailed": "Impossible de préparer la pièce jointe. Réessayez.",
     "copyFailed": "Impossible de copier la pièce jointe. Sélectionnez à nouveau le fichier et réessayez."
   },
   "voice": {

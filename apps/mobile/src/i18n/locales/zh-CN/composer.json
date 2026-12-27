@@ -79,6 +79,8 @@
     "cameraPermission": "相机权限未开启，请在系统设置里允许 {{appName}} 使用相机。",
     "photoPermission": "照片权限未开启，请在系统设置里允许 {{appName}} 访问照片。",
     "noFileRead": "没有读取到可上传的文件。",
+    "preparing": "附件正在处理中，请稍后再发送。",
+    "prepareFailed": "附件准备失败，请重试。",
     "copyFailed": "附件复制失败，请重新选择文件后再试。"
   },
   "voice": {

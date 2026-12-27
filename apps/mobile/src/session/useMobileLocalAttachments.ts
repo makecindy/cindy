@@ -8,7 +8,7 @@ import { retainComposerAttachmentFile } from './durableOutboxFiles';
 import * as ImagePicker from 'expo-image-picker';
 import { isAutoRecoveringRemoteError } from '@/device-link/remoteStatus';
 import { i18n } from '@/i18n';
-import { AttachmentCopyError, attachmentFailureDiagnostic, attachmentFailureMessage } from '@/session/attachmentUploadFailure';
+import { AttachmentCopyError, attachmentFailureDiagnostic, attachmentFailureMessage, attachmentPreparationFailureMessage } from '@/session/attachmentUploadFailure';
 import { pickDeferredLibraryPhotos } from '@/session/deferredPhotoLibrary';
 import {
   MOBILE_MAX_ATTACHMENTS,
@@ -43,8 +43,8 @@ import type { RemoteSerializedAttachment } from '@/session/types';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { recordMediaUploadFailureDiagnostic } from '@/debug/structuredDiagnosticEvents';
 
-function logPickerFailure(kind: 'image' | 'file') {
-  mobileDebugLog('warn', 'files', 'attachment upload failed', { phase: 'picker', kind });
+function logUploadFailure(phase: 'picker' | 'paste' | 'prepare' | 'preupload', kind: 'image' | 'file') {
+  mobileDebugLog('warn', 'files', 'attachment upload failed', { phase, kind });
 }
 
 export interface UseMobileLocalAttachmentsOptions {
@@ -168,6 +168,7 @@ export function useMobileLocalAttachments(
         pastePlaceholderBatchesRef.current = [];
         setPastePlaceholderCount(0);
         flushPastePlaceholderWaiters();
+        logUploadFailure('paste', 'image');
         optionsRef.current.onError(t('composer.upload.pasteTimeout'));
       }, PASTE_PLACEHOLDER_TIMEOUT_MS);
     } else {
@@ -200,6 +201,7 @@ export function useMobileLocalAttachments(
     if (!isAttachmentScopeActive()) return;
     if (pastePlaceholderBatchesRef.current.length === 0) return;
     shiftPastePlaceholderBatch();
+    logUploadFailure('paste', 'image');
     optionsRef.current.onError(t('composer.upload.clipboardReadFailed'));
   };
 
@@ -265,12 +267,13 @@ export function useMobileLocalAttachments(
         }
       }
     },
-    onFailed: (err, localId, candidate) => {
+    onFailed: (err, localId, candidate, phase) => {
       const candidateScopeKey = candidate.attachmentScopeKey;
       if (candidateScopeKey != null && (
         optionsRef.current.attachmentScopeKey !== candidateScopeKey
         || candidate.attachmentScopeGeneration !== attachmentScopeGenerationRef.current
       )) return;
+      logUploadFailure(phase, candidate.kind);
       const diagnostic = attachmentFailureDiagnostic(err, (key) => i18n.t(key));
       if (diagnostic.report) {
         recordMediaUploadFailureDiagnostic({
@@ -282,7 +285,9 @@ export function useMobileLocalAttachments(
         });
       }
       optionsRef.current.onError(
-        attachmentFailureMessage(err, (key) => i18n.t(key)),
+        phase === 'prepare'
+          ? attachmentPreparationFailureMessage(err, key => i18n.t(key))
+          : attachmentFailureMessage(err, key => i18n.t(key)),
         { uploadLocalId: localId },
       );
     },
@@ -479,7 +484,7 @@ export function useMobileLocalAttachments(
       const alreadyLocalized = error instanceof Error && (
         ['composer.upload.noFileRead', 'composer.upload.noImageRead'] as const
       ).some(key => error.message === i18n.t(key) || error.message === t(key));
-      if (diagnostic.report) logPickerFailure('image');
+      if (diagnostic.report) logUploadFailure('picker', 'image');
       if (diagnostic.report && !alreadyLocalized) {
         recordMediaUploadFailureDiagnostic({ error: diagnostic.error, uploadKind: 'image', stage: 'composer' });
       }
@@ -511,7 +516,7 @@ export function useMobileLocalAttachments(
       const uri = asset?.uri?.trim();
       const name = asset?.name?.trim();
       if (!asset || !uri || !name) {
-        logPickerFailure('file');
+        logUploadFailure('picker', 'file');
         optionsRef.current.onError(t('composer.upload.noFileRead'));
         return;
       }
@@ -523,7 +528,7 @@ export function useMobileLocalAttachments(
         const info = await FileSystem.getInfoAsync(uri);
         if (!isAttachmentScopeActive()) return;
         if (!info.exists || info.isDirectory) {
-          logPickerFailure('file');
+          logUploadFailure('picker', 'file');
           optionsRef.current.onError(t('composer.upload.noFileRead'));
           return;
         }
@@ -531,8 +536,10 @@ export function useMobileLocalAttachments(
           size = info.size;
         }
       } catch {
+        if (!isAttachmentScopeActive()) return;
+        // The picker size can still be used when the metadata query fails.
+        mobileDebugLog('warn', 'files', 'attachment metadata unavailable', { phase: 'picker', kind: 'file' });
       }
-      if (!isAttachmentScopeActive()) return;
       if (getRemainingSlots() <= 0) {
         optionsRef.current.onError(t('composer.upload.maxAttachments', { count: MOBILE_MAX_ATTACHMENTS }));
         return;
@@ -550,7 +557,7 @@ export function useMobileLocalAttachments(
       if (!isAttachmentScopeActive()) return;
       const diagnostic = attachmentFailureDiagnostic(error, key => i18n.t(key));
       if (diagnostic.report) {
-        logPickerFailure('file');
+        logUploadFailure('picker', 'file');
         recordMediaUploadFailureDiagnostic({ error: diagnostic.error, uploadKind: 'file', stage: 'composer' });
       }
       optionsRef.current.onError(attachmentFailureMessage(error, key => t(key), 'composer.upload.noFileRead'));
@@ -599,7 +606,9 @@ export function useMobileLocalAttachments(
         };
       }), { token: optionsRef.current.getAccessToken() }, replacesPastePlaceholder);
     } catch (err) {
-      if (isAttachmentScopeActive()) optionsRef.current.onError(attachmentFailureMessage(err, (key) => t(key)));
+      if (!isAttachmentScopeActive()) return;
+      logUploadFailure('paste', 'image');
+      optionsRef.current.onError(attachmentFailureMessage(err, key => t(key), 'composer.upload.clipboardReadFailed'));
     }
   };
 

@@ -79,6 +79,8 @@
     "cameraPermission": "Izin kamera belum aktif. Izinkan {{appName}} memakai kamera di pengaturan sistem.",
     "photoPermission": "Izin foto belum aktif. Izinkan {{appName}} mengakses foto di pengaturan sistem.",
     "noFileRead": "Tidak ada berkas yang terbaca untuk diunggah.",
+    "preparing": "Lampiran masih diproses. Coba kirim lagi sebentar lagi.",
+    "prepareFailed": "Gagal menyiapkan lampiran. Coba lagi.",
     "copyFailed": "Gagal menyalin lampiran. Pilih ulang file lalu coba lagi."
   },
   "voice": {

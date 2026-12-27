@@ -647,6 +647,85 @@ it.each(['missing', 'unnamed', 'photo', 'cancelled'] as const)('records picker f
   }
 });
 
+it('records a failed document stat and still uses the picker size for a readable file', async () => {
+  const harness = mount('session-a');
+  const sink = vi.fn();
+  setMobileDebugSink(sink);
+  try {
+    const uri = 'file:///cache/DocumentPicker/private.pdf';
+    runtime.pickDocument.mockResolvedValueOnce({ canceled: false, assets: [{ uri, name: 'private.pdf', size: 313 * 1024 }] });
+    runtime.fileInfo.mockRejectedValueOnce(new Error(uri));
+    await act(async () => { await harness.first.addDocument(); });
+    expect(harness.options.onPicked).toHaveBeenCalledOnce();
+    expect(harness.options.onError).toHaveBeenCalledExactlyOnceWith(null);
+    expect(sink).toHaveBeenCalledExactlyOnceWith('warn', 'files', ['attachment metadata unavailable', {
+      phase: 'picker', kind: 'file',
+    }]);
+  } finally {
+    setMobileDebugSink(undefined);
+  }
+});
+
+it.each(['paste', 'clipboard', 'timeout', 'preupload'] as const)('records a safe %s failure in the mobile debug log', async stage => {
+  const harness = mount('session-a', async () => { throw new Error('FILE_PEER_TIMEOUT private.png'); });
+  const sink = vi.fn();
+  setMobileDebugSink(sink);
+  try {
+    if (stage === 'timeout') vi.useFakeTimers();
+    if (stage === 'paste') {
+      harness.options.getAccessToken = () => { throw new Error('file:///private.png'); };
+      harness.rerender('session-a');
+    }
+    act(() => harness.latest().beginPastePlaceholders(1));
+    await act(async () => {
+      if (stage === 'clipboard') harness.latest().failPastePlaceholders();
+      else if (stage === 'timeout') vi.advanceTimersByTime(60_000);
+      else await harness.latest().addPastedImages(['file:///cache/cindy-composer-paste-private.png']);
+      await harness.latest().waitForPendingUploads();
+    });
+    if (stage === 'preupload') {
+      expect(harness.options.onError).toHaveBeenLastCalledWith(
+        i18n.t('composer.upload.timeout'), { uploadLocalId: expect.any(String) },
+      );
+      expect(runtime.recordFailure).toHaveBeenCalledOnce();
+    } else {
+      expect(harness.options.onError).toHaveBeenLastCalledWith(
+        stage === 'timeout' ? 'composer.upload.pasteTimeout' : 'composer.upload.clipboardReadFailed',
+      );
+    }
+    expect(sink).toHaveBeenCalledExactlyOnceWith('warn', 'files', ['attachment upload failed', {
+      phase: stage === 'preupload' ? 'preupload' : 'paste', kind: 'image',
+    }]);
+  } finally {
+    if (stage === 'timeout') vi.useRealTimers();
+    setMobileDebugSink(undefined);
+  }
+});
+
+it('keeps a shared preparation failure safe when preupload resumes after handoff', async () => {
+  const harness = mount('session-a');
+  const error = new Error('Cannot convert file:///cache/private.png');
+  let fail!: (error: Error) => void;
+  const conversion = new Promise<never>((_, reject) => { fail = reject; });
+  const resolve = vi.fn(() => conversion);
+  runtime.pickPhotos.mockResolvedValueOnce([{ ...imageCandidate('private.png', vi.fn()), resolve }]);
+  await act(async () => {
+    await harness.first.addImages('library');
+    const handoff = await harness.first.beginOutboxAttachmentHandoff();
+    const preparing = handoff.prepare();
+    fail(error);
+    await expect(preparing).rejects.toBe(error);
+    handoff.release(false);
+    await harness.first.waitForPendingUploads();
+  });
+  expect(resolve).toHaveBeenCalledOnce();
+  expect(runtime.uploads).toHaveLength(0);
+  expect(harness.options.onError).toHaveBeenLastCalledWith(
+    i18n.t('composer.upload.prepareFailed'), { uploadLocalId: expect.any(String) },
+  );
+  expect(runtime.recordFailure).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ error, stage: 'composer' }));
+});
+
 it('does not present a copy error when the document picker is cancelled', async () => {
   const harness = mount('session-a');
   runtime.pickDocument.mockResolvedValue({ canceled: true, assets: null });

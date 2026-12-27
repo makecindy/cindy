@@ -379,12 +379,31 @@ vi.mock('expo-file-system', () => ({ Directory: class {} }));
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: { getAllKeys: async () => [] } }));
 
 describe('existing task attachment send boundary', () => {
+  it.each(['ATTACHMENT_HANDOFF_BUSY', 'ATTACHMENT_DELIVERING'])('reports %s as a busy attachment', async code => {
+    const h = existingHarness();
+    h.bindings.composerDocumentRef.current = textComposerDocument('draft');
+    const setAttachmentError = vi.fn();
+    const mobileDebugLog = vi.fn();
+    Object.assign(h.bindings, {
+      pendingUploads: [{ localId: 'upload' }], getPendingUploadCount: () => 1,
+      beginOutboxAttachmentHandoff: async () => { throw new Error(code); },
+      setAttachmentError, mobileDebugLog, attachmentPreparationFailureMessage,
+    });
+    await h.run();
+    expect(h.bindings.mobileDurableOutbox.add).not.toHaveBeenCalled();
+    expect(setAttachmentError).toHaveBeenCalledExactlyOnceWith('composer.upload.preparing');
+    expect(mobileDebugLog).toHaveBeenCalledExactlyOnceWith('warn', 'device-link', 'send attempt failed', {
+      client: 'ordinary-message'.slice(-8), phase: 'attachment-prepare',
+    });
+  });
+
   it.each([
     ['ready', 'attachment-retain', 'composer.upload.copyFailed'],
     ['pending', 'attachment-retain', 'composer.upload.copyFailed'],
     ['ready', 'attachment-source', 'session.screen.attachmentsNotCarriedBack'],
     ['pending', 'attachment-prepare', 'composer.upload.noImageRead'],
-    ['pending', 'attachment-prepare', 'composer.upload.noFileRead'],
+    ['pending', 'attachment-prepare', 'composer.upload.prepareFailed'],
+    ['late', 'attachment-prepare', 'composer.upload.prepareFailed'],
     ['ready', 'outbox-save', 'session.outbox.saveFailed'],
   ] as const)('keeps the %s attachment and reports a safe %s failure before retry', async (state, phase, message) => {
     const h = existingHarness();
@@ -403,11 +422,15 @@ describe('existing task attachment send boundary', () => {
     const release = vi.fn();
     const prepare = vi.fn(async () => ready ? [] : [{ source, localId: 'upload' }]);
     let sourceAvailable = phase !== 'attachment-source';
-    h.bindings.composerDocumentRef.current = emptyComposerDocument();
+    let awaitingPaste = state === 'late';
+    h.bindings.composerDocumentRef.current = awaitingPaste ? textComposerDocument('draft') : emptyComposerDocument();
     Object.assign(h.bindings, {
       Platform: { OS: 'ios' }, getMobileAuthOwner: () => ({ accountKey: 'owner' }),
       attachments: files, attachmentsRef: { current: files }, getUploadedSource: () => sourceAvailable ? source : undefined,
-      pendingUploads: ready ? [] : [{ localId: 'upload' }], getPendingUploadCount: () => ready ? 0 : 1,
+      pendingUploads: ready || awaitingPaste ? [] : [{ localId: 'upload' }],
+      getPendingUploadCount: () => ready || awaitingPaste ? 0 : 1,
+      hasPastePlaceholders: () => awaitingPaste,
+      waitForPastePlaceholdersSettled: async () => { awaitingPaste = false; },
       beginOutboxAttachmentHandoff: async () => ({ prepare, release }),
       formatRemoteError, mobileDebugLog, mobileDurableOutbox: store, setAttachmentError, attachmentPreparationFailureMessage,
       retainOutboxFile, removeOutboxFiles, durableOutboxUploadUri, outboxAttachmentNeedsLocalBytes,

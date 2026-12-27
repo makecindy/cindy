@@ -8283,12 +8283,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         if (!isMobileAuthOwnerCurrent(ownerAtSend)) return;
         const requiresAttachmentHandoff = !independent && (!resourceRefAtSend || willHaveAttachments
           || attachmentsRef.current.length > 0 || getPendingUploadCount() > 0 || hasPastePlaceholders());
-        if (willHaveAttachments) attachmentPhase = 'attachment-prepare';
+        if (requiresAttachmentHandoff) attachmentPhase = 'attachment-prepare';
         const handoff = requiresAttachmentHandoff ? await beginOutboxAttachmentHandoff() : null;
         let record: DurableOutboxRecord | undefined;
         let committed = false;
         try {
           const pendingSources = handoff ? await handoff.prepare() : [];
+          attachmentPhase = undefined;
           if (!sendScopeStillAlive() || !isMobileAuthOwnerCurrent(ownerAtSend)) return;
           const readyAttachments = independent ? [] : [...attachmentsRef.current];
           const readyPreviews = readyAttachments.map((attachment) => attachmentPreviews[attachment.id] ?? null);

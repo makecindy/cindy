@@ -79,6 +79,8 @@
     "cameraPermission": "El acceso a la cámara está desactivado. Permite que {{appName}} use la cámara en la configuración del sistema.",
     "photoPermission": "El acceso a las fotos está desactivado. Permite que {{appName}} acceda a las fotos en la configuración del sistema.",
     "noFileRead": "No se leyó ningún archivo cargable.",
+    "preparing": "El archivo adjunto se está procesando. Intenta enviarlo de nuevo en unos instantes.",
+    "prepareFailed": "No se pudo preparar el archivo adjunto. Inténtalo de nuevo.",
     "copyFailed": "No se pudo copiar el archivo adjunto. Vuelve a elegir el archivo e inténtalo de nuevo."
   },
   "voice": {

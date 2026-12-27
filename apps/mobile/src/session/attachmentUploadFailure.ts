@@ -1,6 +1,8 @@
 import { formatRemoteError } from '@cindy/maker-shared/device-link-contract';
 
 const FAILURE_KEYS: ReadonlyArray<readonly [marker: string, key: string]> = [
+  ['ATTACHMENT_HANDOFF_BUSY', 'composer.upload.preparing'],
+  ['ATTACHMENT_DELIVERING', 'composer.upload.preparing'],
   ['FILE_PEER_CANCELLED', 'composer.upload.interrupted'],
   ['FILE_PEER_TIMEOUT', 'composer.upload.timeout'],
   ['FILE_PEER_UNAVAILABLE', 'composer.upload.peerUnavailable'],
@@ -47,9 +49,9 @@ const SILENT_ATTACHMENT_FAILURE_KEYS = [
 ] as const;
 
 export function attachmentPreparationFailureMessage(error: unknown, translate: (key: string) => string): string {
-  const known = [...SILENT_ATTACHMENT_FAILURE_KEYS, 'composer.upload.noImageRead', 'composer.upload.timeout'];
+  const known = [...SILENT_ATTACHMENT_FAILURE_KEYS, 'composer.upload.noFileRead', 'composer.upload.noImageRead', 'composer.upload.timeout'];
   if (error instanceof Error && known.some(key => error.message === translate(key))) return error.message;
-  return attachmentFailureMessage(error, translate, 'composer.upload.noFileRead');
+  return attachmentFailureMessage(error, translate, 'composer.upload.prepareFailed');
 }
 
 export type AttachmentFailureDiagnostic =
