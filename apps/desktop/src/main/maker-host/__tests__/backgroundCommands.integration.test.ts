@@ -194,7 +194,10 @@ it('暂停队列时退出：遗言没进队列就不删 meta，留给下次启�
   const report = capture2.mock.calls[0]?.[0] as { sessionId?: string; text?: string; persistedContent?: string };
   expect(report.sessionId).toBe('sess-pause');
   expect(report.persistedContent).toBe(stored.persistedContent);
-  expect(report.text).toBe(stored.text);
+  const liveHint = '，可用 terminal_read 读取。';
+  expect(stored.text.endsWith(liveHint)).toBe(true);
+  expect(report.text).toBe(stored.text.slice(0, -liveHint.length) + '：' + started.logPath);
+  await expect(access(started.logPath)).resolves.toBeUndefined();
   expect(report.text).toContain('宿主请求终止');
   expect(report.text).toMatch(/完整日志|日志快照|暂时无法读取日志/);
   expect(report.text).not.toContain('观察中断');
