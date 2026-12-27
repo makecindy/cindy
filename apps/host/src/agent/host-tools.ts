@@ -141,7 +141,6 @@ export function createHostToolService(options: Options) {
       getSession: options.getSession, confirm: createTaskActionConfirmation({ getSession: options.getSession, t: options.t }),
     }) : async () => ({ ok: false, errorCode: 'HOST_NOT_READY', message: 'Task input authority is unavailable.' }),
   });
-  // Desktop's history callbacks do not carry the caller through directory and transport waits.
   const historyCaller = new AsyncLocalStorage<string | undefined>();
   const historyBlocked = (id: string | undefined) => !id || options.isSessionCallerBlocked?.(id)
     || options.companionHistory?.isCallerBlocked?.(id);
