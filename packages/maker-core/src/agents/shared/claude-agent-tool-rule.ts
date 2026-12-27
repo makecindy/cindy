@@ -7,6 +7,7 @@ const HEADER_SCHEMA = CORE_SCHEMA.extend({
 });
 const RULE_FIELDS = ['name', 'tools', 'disallowedTools', 'disallowed-tools'] as const;
 const TOOL_ENTRY = /^(?:\*|[A-Za-z_][\w.*:-]*)(?:\([\s\S]*\))?$/;
+const SCOPE_MAY_END = /\)[\s,]/;
 const UNREADABLE = {};
 
 type HeaderFields = Partial<Record<(typeof RULE_FIELDS)[number], unknown>>;
@@ -91,11 +92,11 @@ function splitOutsideScopes(text: string): ToolEntries {
 function readToolEntries(value: unknown): ToolEntries {
   if (value === null) return { entries: [], readable: true };
   if (typeof value !== 'string') return { entries: [], readable: false };
-  const readings = [splitOutsideScopes(value), validateEntries(value.split(','))];
-  return {
-    entries: [...new Set(readings.flatMap((reading) => reading.entries))],
-    readable: readings.some((reading) => reading.readable),
-  };
+  const scoped = splitOutsideScopes(value);
+  const separated = validateEntries(value.split(','));
+  const ambiguous = !scoped.readable || scoped.entries.some((entry) => SCOPE_MAY_END.test(entry));
+  const accepted = separated.readable || ambiguous ? [...scoped.entries, ...separated.entries] : scoped.entries;
+  return { entries: [...new Set(accepted)], readable: scoped.readable || separated.readable };
 }
 
 function readToolField(value: unknown): ToolEntries {

@@ -1,3 +1,4 @@
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { parseClaudeAgentToolRule } from './claude-agent-tool-rule.js';
@@ -61,6 +62,8 @@ describe('parseClaudeAgentToolRule', () => {
     ["Bash(echo 'a ( b'), Write(x)", ["Bash(echo 'a ( b')", 'Write(x)']],
     ['Write, "Bash(git push, x)"', ['Write', 'Bash(git push, x)']],
     ["Bash(echo it's), Write(b's)", ["Bash(echo it's)", "Write(b's)"]],
+    ["Bash(printf 'Write, Read, Edit')", ["Bash(printf 'Write, Read, Edit')"]],
+    ["Bash(printf 'Write, Read, Edit'), Glob", ["Bash(printf 'Write, Read, Edit')", 'Glob']],
     ['Bash(python -c "print(1) or print(2)")', ['Bash(python -c "print(1) or print(2)")']],
     ['Bash(python -c ") or print(")', ['Bash(python -c ")', 'or', 'print(")', 'Bash(python -c ") or print(")']],
     ["Bash(printf '('), Write(')')", ["Bash(printf '('), Write(')')", "Bash(printf '(')", "Write(')')"]],
@@ -70,6 +73,28 @@ describe('parseClaudeAgentToolRule', () => {
       expect(ruleOf(agent(`${field}: ${value}`))).toEqual({ [field]: entries });
       expect(ruleOf(agent(`${field}:`, `  - ${value}`))).toEqual({ [field]: entries });
     }
+  });
+
+  it('returns exactly the written entries when each scope can only end in one place', () => {
+    const words = fc.array(fc.constantFrom('git', 'Write', 'Read', ',', ' ', '"', "'", ':*', '-m', '(x)', '((y))'), { maxLength: 8 });
+    const scope = words.map((parts) => parts.join('')).filter((text) => !/\)[\s,]/.test(text));
+    const entry = fc.oneof(
+      fc.constantFrom('Read', 'Write', '*', 'mcp__server__tool-a'),
+      scope.map((text) => `Bash(${text})`),
+    );
+    fc.assert(fc.property(fc.uniqueArray(entry, { minLength: 1, maxLength: 5 }), (entries) => {
+      for (const lines of [
+        ['disallowedTools: |-', `  ${entries.join(', ')}`],
+        ['disallowedTools:', ...entries.map((text) => `  - ${JSON.stringify(text)}`)],
+      ]) {
+        expect(ruleOf(agent(...lines))).toEqual({ disallowedTools: entries });
+      }
+    }));
+  });
+
+  it('keeps every entry when a scope could end in more than one place', () => {
+    const { disallowedTools } = ruleOf(agent("disallowedTools: Bash(printf '('), Write, Bash(git push, ')')")) ?? {};
+    expect(disallowedTools).toEqual(expect.arrayContaining(["Bash(printf '(')", 'Write']));
   });
 
   it('keeps every entry that commas separate, even inside an unclosed scope', () => {
