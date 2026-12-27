@@ -33,7 +33,7 @@ import { verifyMobileAgentNetModeProof } from './agentNetMode';
 import { clearMobileAgentNetRefusal, mobileAgentNetIdentityRefused, recordMobileAgentNetRefusal } from './agentNetRefusal';
 import { connectMobileAgentNetSharingSession, mobileAgentNetSharingMediaTarget, mobileAgentNetSharingReachable,
   mobileAgentNetSharingSession, setMobileAgentNetPrivateSharingSupport, useMobileAgentNetSharingSessions } from './agentNetSharing';
-import { DeviceLinkRegistrationRemovedError, isScopedPeer } from '@cindy/device-link';
+import { DeviceLinkRegistrationRemovedError, isScopedPeer, shortDeviceRef } from '@cindy/device-link';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 
 let current: { socket: AgentNetSocket; guard(): void; liveDirectory: boolean } | null = null;
@@ -46,6 +46,23 @@ const directoryListeners = new Set<() => void>();
 export function subscribeMobileAgentNetDirectory(listener: () => void): () => void {
   directoryListeners.add(listener);
   return () => { directoryListeners.delete(listener); };
+}
+const reachabilityListeners = new Set<() => void>();
+export function subscribeMobileAgentNetReachability(listener: () => void): () => void {
+  reachabilityListeners.add(listener);
+  return () => { reachabilityListeners.delete(listener); };
+}
+const failedDialListeners = new Set<(peer: string) => void>();
+export function subscribeMobileAgentNetFailedDial(listener: (peer: string) => void): () => void {
+  failedDialListeners.add(listener);
+  return () => { failedDialListeners.delete(listener); };
+}
+function notifyReachability(): void { for (const listener of reachabilityListeners) listener(); }
+let relayRetryingAttempt: number | null = null;
+function noteRelayRetrying(attempt: number, retrying: boolean): void {
+  if ((relayRetryingAttempt === attempt) === retrying) return;
+  relayRetryingAttempt = retrying ? attempt : null;
+  notifyReachability();
 }
 export function isMobileAgentNetDirectoryPending(): boolean {
   return isMobileAgentNetActive() && (!live() || current?.liveDirectory !== true);
@@ -130,6 +147,14 @@ export function mobileAgentNetPeerState(peer: string): 'online' | 'offline' | nu
   const socket = live();
   if (!socket || !isMobileAgentNetActive() || !socket.knowsPeer(peer)) return null;
   return socket.canConnectSession(peer) ? 'online' : 'offline';
+}
+export function isMobileAgentNetPeerSlow(peer: string): boolean {
+  if (isScopedPeer(peer) || !isMobileAgentNetActive()) return false;
+  const socket = live();
+  if (!socket || !socket.knowsPeer(peer) || socket.pathTo(peer) !== null) return false;
+  if (socket.isRetryingPeer(peer)) return true;
+  return relayRetryingAttempt === openAttempt && !socket.relayConnected()
+    && (isMobileAgentNetDirectoryPending() || socket.supports(peer));
 }
 export function mobileAgentNetPeerRoute(peer: string, mode?: 'passive') {
   const snapshot = live()?.peerSnapshot(peer, mode);
@@ -553,6 +578,27 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
         const target = current?.guard === guard ? peerConnectedAt : connectedDuringOpen;
         if (path) target.set(deviceId, performance.now()); else target.delete(deviceId);
         updateDeliveryPath(deviceId, relayReconnected && path === 'relay' ? null : path, true);
+        notifyReachability();
+      },
+      onPeerDialSlow: () => { if (attempt === openAttempt) notifyReachability(); },
+      onPeerDial: (deviceId, report) => {
+        if (attempt !== openAttempt) return;
+        mobileDebugLog(report.outcome === 'failed' ? 'warn' : 'info', 'device-link', 'agent-net dial', {
+          peer: shortDeviceRef(deviceId),
+          outcome: report.outcome,
+          attempt: report.attempt,
+          reason: report.reason,
+          waitedMs: report.elapsedMs,
+          limitMs: report.timeoutMs,
+          limitBasis: report.timeoutBasis,
+          rttMs: report.rttMs,
+          route: report.route,
+          lanTried: report.lanTried,
+          listedOnline: report.listedOnline,
+          relayConnected: report.relayConnected,
+        });
+        if (report.outcome === 'failed' && report.listedOnline) for (const listener of failedDialListeners) listener(deviceId);
+        notifyReachability();
       },
       onDirectAddress: (deviceId, address) => {
         if (attempt !== openAttempt) return;
@@ -567,6 +613,7 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
         if (attempt !== openAttempt) return;
         if (receivedLiveDirectory) observeRelayEvent('reconnected');
         relayReconnected = receivedLiveDirectory;
+        noteRelayRetrying(attempt, false);
         const route = current?.socket.relayRoute?.();
         mobileDebugLog('info', 'device-link', 'agent-net relay connected', {
           attempt: connectAttempt,
@@ -576,6 +623,7 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
       onRelayConnectFailed: (reason, connectAttempt, retryMs) => {
         if (attempt !== openAttempt) return;
         if (retryMs > 0) observeRelayEvent('retry');
+        noteRelayRetrying(attempt, true);
         if (connectAttempt === 1 || connectAttempt === 3 || connectAttempt % 10 === 0) {
           mobileDebugLog('warn', 'device-link', 'agent-net relay connect failed', {
             reason,
