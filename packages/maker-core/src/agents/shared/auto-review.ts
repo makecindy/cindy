@@ -5,6 +5,12 @@ import { gitGrepShortOptionsAreReadOnly } from './git-grep-options.js';
 
 import { gitWriteNeedsConsent, repositoryRunningPrograms } from './git-execution-guard.js';
 import {
+  alternateDollarQuoteReadings,
+  dollarQuoteEnd,
+  normalizeDollarQuotes,
+  type ShellQuoteOptions,
+} from './shell-input-redirections.js';
+import {
   isDotenvCredentialPath,
   isSensitiveCredentialPath,
   SENSITIVE_CREDENTIAL_GLOB_PATTERNS,
@@ -22,10 +28,13 @@ export type ReviewVerdict = 'auto-approve' | 'prompt' | 'prompt-each-time';
 export const MAX_AUTO_REVIEW_STATIC_TEXT_CHARS = 4_096;
 export const MAX_AUTO_REVIEW_ACTION_TEXT_CHARS = 131_072;
 
+export type LinkedRead = { path?: string; resolvedPath: string };
+
 export type ReviewableAction =
   | {
       kind: 'read';
       path?: string;
+      linkedReads?: readonly LinkedRead[];
       scope?: 'file' | 'tree';
       requireWorkspaceBoundary?: boolean;
     }
@@ -39,6 +48,7 @@ export type ReviewableAction =
   | {
       kind: 'exec';
       command: string;
+      linkedReads?: readonly LinkedRead[];
       cwd?: string;
       cwdUnknown?: boolean;
       destructivePathResolution?: 'host' | 'unavailable';
@@ -54,6 +64,7 @@ export function reviewAction(
   const aliasFirmlinks = (opts?.platform ?? process.platform) === 'darwin';
   switch (action.kind) {
     case 'read':
+      if (action.linkedReads?.length) return 'prompt-each-time';
       if (action.path && isSensitiveCredentialPath(action.path)) return 'prompt-each-time';
       if (action.requireWorkspaceBoundary && action.path
         && !isInsideWorkspace(
@@ -126,6 +137,7 @@ export function reviewAction(
       return 'prompt';
     }
     case 'exec': {
+      if (action.linkedReads?.length) return 'prompt-each-time';
       const cwdUnknown = action.cwdUnknown === true || (action.cwd !== undefined && action.cwd.trim() === '');
       const writableRoots = resolveWritableRoots(workspaceRoots, opts?.writableRoots);
       const shellVerdict = classifyShellCommand(action.command, workspaceRoots, {
@@ -1015,7 +1027,8 @@ function segmentHasSideEffectRedirectOrSubstitution(segment: string): boolean {
   return OUTPUT_REDIRECTION.test(redirectScan) || COMMAND_SUBSTITUTION.test(segment);
 }
 
-function tokenize(segment: string, tokenizeOpts?: { powerShellQuotes?: boolean }): string[] {
+function tokenize(source: string, tokenizeOpts?: ShellQuoteOptions): string[] {
+  const segment = normalizeDollarQuotes(source, tokenizeOpts);
   const tokens: string[] = [];
   let token = '';
   let tokenStarted = false;
@@ -1403,9 +1416,10 @@ type ShellSeparator = 'and' | 'or' | 'pipe' | 'sequence' | 'background' | 'end';
 type ExecutableSegment = { text: string; fromPipe: boolean; separatorAfter: ShellSeparator };
 
 function splitExecutableSegments(
-  command: string,
-  splitOpts?: { powerShellQuotes?: boolean },
+  source: string,
+  splitOpts?: ShellQuoteOptions,
 ): ExecutableSegment[] {
+  const command = normalizeDollarQuotes(source, splitOpts);
   const out: ExecutableSegment[] = [];
   let start = 0;
   let fromPipe = false;
@@ -1780,6 +1794,7 @@ const MAX_EXEC_REVIEW_DEPTH = 6;
 
 function commandRunsRemoteFetch(command: string, depth = 0): boolean {
   if (depth >= MAX_EXEC_REVIEW_DEPTH) return true;
+  if (alternateDollarQuoteReadings(command).some((reading) => commandRunsRemoteFetch(reading, depth))) return true;
   for (const { text } of splitExecutableSegments(command)) {
     const tokens = unwrapWrappers(tokenize(text));
     const bin = executableName(tokens[0] ?? '');
@@ -1868,6 +1883,8 @@ function substitutionBodies(text: string): string[] {
         if (c === "'" && !dq) { sq = !sq; continue; }
         if (c === '"' && !sq) { dq = !dq; continue; }
         if (sq || dq) continue;
+        const dollarEnd = dollarQuoteEnd(text, j);
+        if (dollarEnd > j) { j = dollarEnd - 1; continue; }
         if (c === '#' && (j === i + 2 || /[\s(){}<>;&|]/.test(text[j - 1]))) {
           while (j + 1 < text.length && text[j + 1] !== '\n') j++;
           continue;
@@ -1927,6 +1944,8 @@ function powerShellNeedsConsent(tokens: string[]): boolean {
 }
 
 function highImpactExecutionNeedsConsent(command: string, depth = 0): boolean {
+  if (alternateDollarQuoteReadings(command)
+    .some((reading) => highImpactExecutionNeedsConsent(reading, depth))) return true;
   let pipeCarriesRemoteContent = false;
   for (const { text, fromPipe, separatorAfter } of splitExecutableSegments(command)) {
     const normalized = text.replace(/['"\\]/g, '');
@@ -2718,7 +2737,10 @@ function scopedDestructionReadingNeedsConsent(
   depth = 0,
   scanPowerShellDotNet = true,
 ): boolean {
-  const blocks = braceBlockPayloads(command);
+  const powerShellQuotes = (opts.platform ?? process.platform) === 'win32';
+  if (alternateDollarQuoteReadings(command, { powerShellQuotes }).some((reading) =>
+    scopedDestructionNeedsConsent(reading, workspaceRoots, opts, depth, scanPowerShellDotNet))) return true;
+  const blocks = braceBlockPayloads(normalizeDollarQuotes(command, { powerShellQuotes }));
   if (blocks.payloads.length > 0 || blocks.unbalanced) {
     if ((blocks.unbalanced || depth >= MAX_EXEC_REVIEW_DEPTH)
       && EXECUTABLE_SCRIPT_BLOCK.test(command)) return true;
@@ -2733,7 +2755,6 @@ function scopedDestructionReadingNeedsConsent(
   let currentCwd: string | undefined = opts.cwd ?? workspaceRoots[0];
   let currentCwdUnknown = opts.cwdUnknown === true;
   let upstreamOperands: string[] | null = null;
-  const powerShellQuotes = (opts.platform ?? process.platform) === 'win32';
   for (const { text: segment, fromPipe, separatorAfter } of splitExecutableSegments(command, { powerShellQuotes })) {
     const unwrapped = unwrapCommand(tokenize(segment, { powerShellQuotes }), currentCwd, currentCwdUnknown);
     const tokens = unwrapped.tokens;
@@ -4781,6 +4802,8 @@ function shellReadingReadsDotenv(
   depth = 0,
 ): boolean {
   if (depth >= MAX_EXEC_REVIEW_DEPTH) return true;
+  if (alternateDollarQuoteReadings(command)
+    .some((reading) => shellCommandReadsDotenv(reading, workspaceRoots, opts, depth))) return true;
   const credentialText = opts.credentialTextTransform ?? ((text: string) => text);
   const selectorMatcher = opts.sourceFileSelectors ? shareSelectorCouldMatchCredential : selectorCouldMatchCredential;
   const selectorCouldMatch = (value: string) => selectorMatcher(credentialText(value));
@@ -5212,6 +5235,8 @@ function isReadOnlyShellReading(
   if (typeof command !== 'string') return false;
   if (command.length > MAX_AUTO_REVIEW_STATIC_TEXT_CHARS) return false;
   if (command.trim().length === 0) return false;
+  if (alternateDollarQuoteReadings(command)
+    .some((reading) => !isReadOnlyShellInspectionCommand(reading, workspaceRoots, opts))) return false;
   if (shellCommandReadsDotenv(command, workspaceRoots, opts)) return false;
   const variants = deterministicScanVariants(command);
   if ([command, stripExpansions(command), substituteDefaults(command)]
@@ -5330,6 +5355,9 @@ function classifyShellReading(
   if (typeof command !== 'string') return 'prompt';
   if (command.length > MAX_AUTO_REVIEW_STATIC_TEXT_CHARS) return 'prompt';
   if (command.trim().length === 0) return 'prompt';
+  const alternateVerdicts = alternateDollarQuoteReadings(command)
+    .map((reading) => classifyShellCommand(reading, workspaceRoots, opts));
+  if (alternateVerdicts.includes('prompt-each-time')) return 'prompt-each-time';
   if (shellCommandReadsDotenv(command, workspaceRoots, opts)) return 'prompt-each-time';
   const { deEscaped, quotesOnly, deGlobbed, deExpanded, deExpandedGlob, deSubstituted } = deterministicScanVariants(command);
   if ([command, stripExpansions(command), substituteDefaults(command)]
@@ -5349,7 +5377,7 @@ function classifyShellReading(
     [deEscaped, quotesOnly, deGlobbed, deExpanded, deExpandedGlob, deSubstituted].some((text) => re.test(text)));
   const segments = splitTopLevelSegments(command);
   if (segments.length === 0) return 'prompt';
-  let needsPrompt = false;
+  let needsPrompt = alternateVerdicts.includes('prompt');
   let trackedCwd: string | undefined = opts.cwd ?? workspaceRoots[0];
   let trackedCwdUnknown = opts.cwdUnknown === true;
   const aliasFirmlinks = (opts.platform ?? process.platform) === 'darwin';
@@ -5827,7 +5855,7 @@ function resolveSymlinkAwarePath(rawFullPath: string, platform: NodeJS.Platform)
 
 const MAX_BRACE_EXPANSION_ITEMS = 64;
 
-function expandBraceAlternatives(value: string, budget = MAX_BRACE_EXPANSION_ITEMS): string[] {
+export function expandBraceAlternatives(value: string, budget = MAX_BRACE_EXPANSION_ITEMS): string[] {
   let open = -1;
   let close = -1;
   let depth = 0;
@@ -6213,6 +6241,8 @@ function executableSubstitutionBodies(
         if (c === "'" && !dq) { sq = !sq; continue; }
         if (c === '"' && !sq) { dq = !dq; continue; }
         if (sq || dq) continue;
+        const dollarEnd = dollarQuoteEnd(text, j);
+        if (dollarEnd > j) { j = dollarEnd - 1; continue; }
         if (c === '(') depth += 1;
         else if (c === ')') depth -= 1;
       }
@@ -6295,7 +6325,12 @@ function scanCatastrophicDeleteReading(
   depth: number,
 ): CatastrophicDeleteMatch | null {
   if (depth > MAX_EXEC_REVIEW_DEPTH) return null;
-  const blocks = braceBlockPayloads(command);
+  const powerShellQuotes = opts.platform === 'win32';
+  for (const reading of alternateDollarQuoteReadings(command, { powerShellQuotes })) {
+    const hit = scanCatastrophicDeleteCommand(reading, workspaceRoots, opts, depth);
+    if (hit) return hit;
+  }
+  const blocks = braceBlockPayloads(normalizeDollarQuotes(command, { powerShellQuotes }));
   for (const inner of blocks.payloads) {
     if (inner.trim().length > 0) {
       const hit = scanCatastrophicDeleteCommand(inner, workspaceRoots, opts, depth + 1);
@@ -6306,7 +6341,6 @@ function scanCatastrophicDeleteReading(
   let currentCwdUnknown = opts.cwdUnknown === true;
   const subshellCwdStack: Array<{ cwd?: string; cwdUnknown: boolean }> = [];
   let pipedTargets: PipedCatastrophicTarget[] = [];
-  const powerShellQuotes = opts.platform === 'win32';
   for (const { text: segment, separatorAfter } of splitExecutableSegments(command, { powerShellQuotes })) {
     const subshellBounds = opts.shellKind === 'posix' ? subshellBoundaryCounts(segment) : { opens: 0, closes: 0 };
     for (let o = 0; o < subshellBounds.opens; o += 1) {

@@ -1,3 +1,4 @@
+import type { InstalledGhost } from '../../shared/ghost.js';
 import type { GhostAssistantScreenResult } from './subscriptionGateway.js';
 
 const NON_SUCCESS_DONE_STATUSES = new Set(['failed', 'cancelled', 'interrupted']);
@@ -7,6 +8,10 @@ export function isSuccessfulAssistantReplyDoneData(data: unknown): boolean {
   const record = data as Record<string, unknown>;
   if (record.is_error === true) return false;
   return typeof record.status !== 'string' || !NON_SUCCESS_DONE_STATUSES.has(record.status);
+}
+
+export function hasEnabledAssistantReplyHook(ghosts: readonly Pick<InstalledGhost, 'enabled' | 'manifest'>[]): boolean {
+  return ghosts.some((g) => g.enabled && g.manifest.subscribe?.hooks?.includes('will-assistant-message'));
 }
 
 export interface AssistantRenderCard {

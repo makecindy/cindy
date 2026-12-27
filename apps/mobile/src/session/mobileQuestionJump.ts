@@ -1,5 +1,5 @@
 import { isSteerUserRow } from '@cindy/maker-shared/message-render';
-import { historyViewLeaves, type HistoryViewController } from '@cindy/maker-shared/message-window';
+import { historyLoadedItems, historyViewLeaves, type HistoryViewController } from '@cindy/maker-shared/message-window';
 import type { MobileMakerTransport } from '../device-link/mobileMakerTransport';
 import type { RemoteMessage } from './types';
 
@@ -69,7 +69,7 @@ export async function locateMobileQuestion({
       && (clearedAtMs === null || ms > clearedAtMs);
   };
   const inTailSnapshot = (snapshot: ReturnType<HistoryView['getSnapshot']>) => snapshot.ready
-    && (historyViewLeaves(snapshot.items).some(item => item.type === 'messages' && item.messages.some(visible))
+    && (historyViewLeaves(historyLoadedItems(snapshot)).some(item => item.type === 'messages' && item.messages.some(visible))
       || [...snapshot.details.entries()].some(([key, detail]) => snapshot.expanded.has(key) && detail.messages.some(visible)));
   const initialSnapshot = tail.getSnapshot();
   if (detachedReading && inTailSnapshot(initialSnapshot)) {

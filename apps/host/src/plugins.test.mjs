@@ -329,6 +329,7 @@ test('page tools accept a null task without changing task-bound context', async 
     createPluginAppRegistry: () => ({ setPluginPageToolRunner(runner) { runPageTool = runner; } }),
     dataOwnerStorageKey: value => value,
     createMcpAppRevisionKeyStore: () => ({ get: () => 'revision' }),
+    createHostPluginWindowApps: () => ({ environment: () => undefined, downloadFile: async () => ({}), invoke: async () => ({}) }),
     createMcpAppsService: () => ({ host: {}, assertSession: async () => {}, authorizeCall: async () => ({}) }),
     createAnswerPluginCall: ports => ({ call: () => answerStep(ports) }),
     extractIpcError, throwIpcError,

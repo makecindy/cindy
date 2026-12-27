@@ -218,7 +218,7 @@ describe('runQuitDisposers', () => {
     return imRegistration;
   }
 
-  it.each(['recheck', 'both', 'mismatch', 'legacy', 'success', 'retire', 'launch'])(
+  it.each(['recheck', 'both', 'mismatch', 'legacy', 'routines', 'success', 'retire', 'launch'])(
     'settles IM once before post-async cleanup during handover (%s)', async mode => {
       vi.useFakeTimers();
       const { onQuit, runQuitDisposers, observeQuitSteps } = await freshLifecycle();
@@ -232,7 +232,7 @@ describe('runQuitDisposers', () => {
       });
       const pendingManagedRetirement = vi.fn(() => {
         if (mode === 'recheck' || mode === 'both') throw refused;
-        return mode === 'mismatch' || mode === 'legacy' ? undefined : proceed;
+        return ['mismatch', 'legacy', 'routines'].includes(mode) ? undefined : proceed;
       });
       let finish!: () => void;
       const closed = new Promise<void>(resolve => { finish = resolve; });
@@ -246,7 +246,8 @@ describe('runQuitDisposers', () => {
       });
       const deps = {
         onQuit, resolveBusinessUserDataDir, pendingManagedRetirement, stopImConnection, retireDesktopTransports,
-        hasManagedRetirement: () => mode !== 'legacy',
+        hasManagedRetirement: () => mode !== 'legacy' && mode !== 'routines',
+        routineHandover: { blocked: async () => mode === 'routines' },
         process: { platform: 'darwin', argv: ['--handover-to-host'], env: {} },
         app: { isPackaged: true, getPath: () => watchdogTmpDir },
         getActiveAppSession: () => ({ dataOwnerId: 'synthetic', generation: 1 }),
@@ -255,7 +256,7 @@ describe('runQuitDisposers', () => {
       onQuit('after-im', after, 'post-async');
       const quitting = runQuitDisposers();
       await vi.advanceTimersByTimeAsync(0);
-      const ordinary = ['recheck', 'both', 'mismatch'].includes(mode);
+      const ordinary = ['recheck', 'both', 'mismatch', 'routines'].includes(mode);
       expect(stopImConnection.mock.calls).toEqual([[ordinary ? 'quit' : 'profile-handover']]);
       expect(after).not.toHaveBeenCalled();
       expect(proceed).not.toHaveBeenCalled();
@@ -1786,6 +1787,39 @@ describe('installQuitHandler render-process-gone', () => {
       handler(undefined, contents, { reason: 'oom', exitCode: 9 });
       await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(1));
       expect(mocks.logger.error).toHaveBeenCalledWith(expect.stringContaining('reason=oom'));
+    } finally {
+      restore();
+    }
+  });
+
+  it.each([
+    ['still on the recovery page', '/cc-agent/new', false, '/cc-agent/original'],
+    ['navigated to another task', '/cc-agent/other', false, '/cc-agent/other'],
+    ['dismissed the recovery notice', '/cc-agent/new', true, '/cc-agent/new'],
+  ] as const)('returns to the right task after a second OOM when %s', async (_, route, dismissed, expected) => {
+    let url = new URL('file:///app/index.html#/cc-agent/original');
+    const contents = Object.assign(new EventEmitter(), {
+      id: 1,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      getURL: () => url.href,
+      loadURL: vi.fn(async (target: string) => { url = new URL(target); }),
+      send: vi.fn(),
+    });
+    const { handler, app, restore } = await installAndGrabHandler(contents);
+    try {
+      handler(undefined, contents, { reason: 'oom', exitCode: 9 });
+      contents.emit('did-finish-load');
+      expect(url.hash).toBe('#/cc-agent/new');
+      url.hash = route;
+      if (dismissed) url.search = '';
+
+      handler(undefined, contents, { reason: 'oom', exitCode: 9 });
+      contents.emit('did-finish-load');
+      expect(contents.loadURL).toHaveBeenCalledTimes(2);
+      expect(url.searchParams.get('oomRoute')).toBe(expected);
+      expect(contents.send).toHaveBeenLastCalledWith('main-renderer:oom-recovered', { reason: 'oom', route: expected });
+      expect(app.exit).not.toHaveBeenCalled();
     } finally {
       restore();
     }

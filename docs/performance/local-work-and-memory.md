@@ -44,6 +44,8 @@ node --test scripts/__tests__/run-ts7-typecheck.test.mjs scripts/__tests__/vites
 
 RSS 已包含同一进程内的工作线程。各字段有重叠，不能相加后再从 RSS 中扣除。数据库初始化日志中的 `sqliteCacheTargetKiB` 和 `sqliteMmapLimitBytes` 是配置值。若上表中各项稳定而进程私有内存持续增长，需要结合系统分配器和内存映射工具继续定位。
 
+对照本地 `released idle runtime` 和远程 `gently reclaiming cold idle run` 日志时，查看 `trigger=memory-pressure` 的记录。`pressureSources` 列出决策样本中达到触发条件的所有信号，可同时包含可用内存不足（`available`）、系统告警（`system`）、压缩内存（`compressed`）、V8 堆（`v8-heap`）和机器码（`v8-code`）。单独出现 `hysteresis` 表示本次没有信号达到进入阈值，但尚未退出压力状态。样本中有读数时，日志还记录 `v8HeapUsedBytes`、`v8HeapLimitBytes`、`v8CodeCommittedBytes` 和 `v8CodeLimitBytes`。这些是回收决策使用的数值，判断回收效果还要看后续的 `memory-usage`。
+
 ARM64 主进程沿用 V8 启动时的正则编译策略。Electron 加载业务入口时已经初始化 V8，此时再用 `v8.setFlagsFromString` 切换到 `--regexp-interpret-all`，在 macOS arm64 的 Electron 42.11.16 上可触发 `SIGTRAP`，导致主窗口无法创建。无需再设置 `XDT_REGEXP_NATIVE`。排查长时间运行后的机器码压力时，继续观察上表的 `mainCodeSpaceCommittedBytes` 和空闲会话回收情况；V8 堆代码统计只用于区分代码类别变化，不参与回收判断。
 
 V8 默认只回收长时间没有执行的字节码。仍被引用的函数一旦有了基线编译（Sparkplug）代码，机器码和字节码会继续保留，即使之后不再执行。主进程的模块函数大多一直可达，关闭会话不会让这部分变小，占用会随用过的功能增多而累积。ARM64 主进程因此在 `startDesktop()` 开头请求 `--flush-baseline-code`，减少这一个累积来源。它不处理其他机器码来源，目前也没有证据证明它能消除机器码保留区耗尽导致的闪退。

@@ -81,6 +81,7 @@ export interface ResolvedProviderGroupMember {
 }
 
 export interface ResolveMembersOptions {
+  pluginModel?: string;
   skipUsage?: boolean;
   quickMs?: number;
   enough?(resolved: ResolvedProviderGroupMember): boolean;
@@ -397,7 +398,7 @@ export function createProviderGroupDirectory(deps: ProviderGroupDirectoryDeps): 
           for (const member of config.members) if (member.agentDeviceId) pluginGroups.invalidate(member.agentDeviceId);
         }
         const peers = config.members.some(member => member.kind === 'device') ? await readDevices().catch(() => []) : [];
-        return pluginGroups.resolve(_providerId, config, peers, options?.skipUsage === true);
+        return pluginGroups.resolve(_providerId, config, peers, options?.skipUsage === true, options?.pluginModel);
       }
       if (options?.fresh) {
         devices = null;

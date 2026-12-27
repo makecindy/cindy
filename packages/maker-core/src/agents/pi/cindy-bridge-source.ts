@@ -589,6 +589,8 @@ function bashCommandMutatesPiPackages(input: unknown): boolean {
   if (!input || typeof input !== 'object') return false;
   const command = (input as Record<string, unknown>).command;
   if (typeof command !== 'string') return false;
+  if (alternateDollarQuoteReadings(command)
+    .some((reading) => bashCommandMutatesPiPackages({ command: reading }))) return true;
   const variables = new Map<string, string>();
   for (const words of bashStaticCommandSegments(command)) {
     if (bashStaticCommandMutatesPiPackages(words, variables)) return true;
@@ -1142,6 +1144,14 @@ function bashInputReadEvidence(input: unknown): BashInputReadEvidence {
   if (!input || typeof input !== 'object') return { targets: [], unresolved: false };
   const command = (input as Record<string, unknown>).command;
   if (typeof command !== 'string') return { targets: [], unresolved: false };
+  const evidence = [command, ...alternateDollarQuoteReadings(command)].map(bashCommandInputReadEvidence);
+  return {
+    targets: [...new Set(evidence.flatMap((reading) => reading.targets))],
+    unresolved: evidence.some((reading) => reading.unresolved),
+  };
+}
+
+function bashCommandInputReadEvidence(command: string): BashInputReadEvidence {
   const parsed = parseShellInputRedirections(command);
   const globBudget = bashGlobBudget();
   let unresolved = parsed.hasUnresolvedTarget;
@@ -4914,7 +4924,7 @@ function lunaChatToolPayload(payload, model) {
   if (model?.api !== 'openai-completions' || !Array.isArray(payload?.tools)
       || typeof payload.reasoning_effort !== 'string' || !payload.reasoning_effort || payload.reasoning_effort === 'none') return payload;
   const id = payload.model ?? model.id;
-  if (typeof id !== 'string' || !/(^|\/)gpt-6-luna(?:\[1m\])?$/.test(id)
+  if (typeof id !== 'string' || !/(^|[/.])gpt-6-luna(?:\[1m\])?$/i.test(id)
       || !payload.tools.some(tool => tool?.type === 'function')) return payload;
   return { ...payload, reasoning_effort: 'none' };
 }

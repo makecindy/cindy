@@ -82,6 +82,12 @@ describe('usage limit recovery detection', () => {
     ).toBe(new Date(2026, 0, 27, 15, 5).getTime());
   });
 
+  it.each(['1st', '2nd', '3rd', '11th', '22nd', '23rd', '27th'])('parses Codex reset dates with ordinal days (%s)', day => {
+    const error = { codexErrorInfo: 'usageLimitExceeded', message: `Try again at Feb ${day}, 2026 3:05 PM.` };
+    expect(extractUsageLimitRecoveryHint(error, NOW)?.resetAtMs).toBe(new Date(2026, 1, parseInt(day, 10), 15, 5).getTime());
+    expect(extractUsageLimitRecoveryHint(error, NOW, { localTimeZoneTrusted: false })?.resetAtMs).toBeNull();
+  });
+
   it('drops zone-less clock times when the local time zone is not trusted (SSH sessions)', () => {
     const remote = { localTimeZoneTrusted: false };
     expect(

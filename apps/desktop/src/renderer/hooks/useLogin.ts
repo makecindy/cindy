@@ -10,6 +10,7 @@ export interface UseLoginReturn {
   loginState: ReturnType<typeof useAuth>['loginState'];
   dataOwnerGeneration: ReturnType<typeof useAuth>['dataOwnerGeneration'];
   credentialStoreUnavailable: ReturnType<typeof useAuth>['credentialStoreUnavailable'];
+  localSessionBlock?: ReturnType<typeof useAuth>['localSessionBlock'];
   recoveringSession: ReturnType<typeof useAuth>['recoveringSession'];
   hostUnavailableReason: ReturnType<typeof useAuth>['hostUnavailableReason'];
   hasAccountDeletionReceipt: boolean;
@@ -31,6 +32,7 @@ export function useLogin({ autoLoad = true }: { autoLoad?: boolean } = {}): UseL
     dataOwnerGeneration,
     credentialStoreUnavailable,
     recoveringSession,
+    localSessionBlock,
     hostUnavailableReason,
     loadLoginState,
     dispatchLoginAction,
@@ -162,6 +164,7 @@ export function useLogin({ autoLoad = true }: { autoLoad?: boolean } = {}): UseL
     dataOwnerGeneration,
     credentialStoreUnavailable,
     recoveringSession,
+    localSessionBlock,
     hostUnavailableReason,
     hasAccountDeletionReceipt,
     getAccountDeletionStatus,

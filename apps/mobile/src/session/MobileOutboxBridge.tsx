@@ -362,9 +362,8 @@ export function MobileOutboxBridge() {
       canSkipPreSendProjection: (r) => !r.creation && r.clearBoundaryMs !== undefined,
       staleClearBoundary: (error) =>
         formatRemoteError(error).includes("REMOTE_OPTIMISTIC_INPUT_CLEARED"),
-      trace: (event, fields) => mobileDebugLog("debug", "device-link", event, {
-        ...fields, appState: getEffectiveAppState(),
-      }),
+      trace: (event, fields, level = "debug") => mobileDebugLog(level, "device-link", event,
+        level === "warn" ? fields : { ...fields, appState: getEffectiveAppState() }),
       session: (r) => maker(r).getSession(r.item.sessionId),
       confirmMissingCreationSession: (r, error) => maker(r).confirmMissingCreationSession(r.item.sessionId, error),
       bindProjection: (r) => {

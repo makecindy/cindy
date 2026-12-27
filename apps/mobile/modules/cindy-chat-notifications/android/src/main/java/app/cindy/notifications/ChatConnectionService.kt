@@ -6,10 +6,13 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -45,6 +48,8 @@ class ChatConnectionService : Service() {
       state.configure(value)
     }
     fun clear() { state.clear() }
+    @Volatile private var appForegrounded: (() -> Unit)? = null
+    internal fun onAppForegrounded() { appForegrounded?.invoke() }
     private const val TAG = "ChatConnectionService"
     private const val CHANNEL = "chat-background"
     private const val ID = 7041
@@ -60,7 +65,13 @@ class ChatConnectionService : Service() {
   @Volatile private var active: ChatConnection? = null
   @Volatile private var stopped = false
   @Volatile private var failedAuthToken: String? = null
-  private var retry = 1000L
+  private val backoff = ChatReconnectBackoff(SystemClock::elapsedRealtime)
+  private val retryConnect = Runnable {
+    if (active?.let { current(it) } == true) configuration?.let { next -> executeIfActive { connect(next) } }
+  }
+  private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+    override fun onAvailable(network: Network) = resumeReconnect(backoff::networkAvailable)
+  }
   private var cursor = Instant.now().minusSeconds(60).toString()
   private var cursorId = "00000000-0000-0000-0000-000000000000"
   private var drainPending = false
@@ -72,7 +83,14 @@ class ChatConnectionService : Service() {
       handler.postDelayed({
         drainPending = false
         active?.takeIf { current(it) }?.let { config ->
-          executeIfActive { try { drain(config) } catch (_: Exception) { socket?.close(1000, "Reconnect") } }
+          executeIfActive {
+            if (!current(config)) return@executeIfActive
+            val connection = backoff.readyConnection()
+            try {
+              drain(config)
+              connection?.let(backoff::drained)
+            } catch (_: Exception) { if (connection != null) socket?.let { closeForReconnect(it, connection) } }
+          }
         }
       }, 2000)
     }
@@ -95,6 +113,9 @@ class ChatConnectionService : Service() {
   override fun onCreate() {
     super.onCreate()
     state.onServiceCreated { handler.removeCallbacks(refresh); handler.post(refresh) }
+    appForegrounded = { resumeReconnect(backoff::resume) }
+    runCatching { getSystemService(ConnectivityManager::class.java)?.registerDefaultNetworkCallback(networkCallback) }
+      .onFailure { Log.w(TAG, "stage=network-callback error=${it.javaClass.simpleName}") }
   }
   private fun promoteToForeground(config: ChatConnection?): Boolean {
     return try {
@@ -156,6 +177,9 @@ class ChatConnectionService : Service() {
   }
   override fun onDestroy() {
     stopped = true; state.onServiceDestroyed(); active = null; tasks.close()
+    appForegrounded = null
+    runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(networkCallback) }
+      .onFailure { Log.w(TAG, "stage=network-callback-unregister error=${it.javaClass.simpleName}") }
     handler.removeCallbacksAndMessages(null); socket?.cancel(); socket = null
     http.dispatcher.cancelAll(); executor.shutdownNow()
     runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
@@ -193,6 +217,7 @@ class ChatConnectionService : Service() {
       return
     }
     active = config
+    handler.removeCallbacks(retryConnect)
     socket?.cancel()
     socket = null
     if (config.base.isEmpty() || config.actor.isEmpty()) return
@@ -202,6 +227,7 @@ class ChatConnectionService : Service() {
     }
     if (old?.owner != config.owner) { cursor = Instant.now().minusSeconds(60).toString(); cursorId = "00000000-0000-0000-0000-000000000000" }
     val request = Request.Builder().url(config.base.replaceFirst("https:", "wss:") + "/v1/ws").build()
+    val connection = backoff.connecting(config.owner)
     socket = http.newWebSocket(request, object : WebSocketListener() {
       override fun onOpen(ws: WebSocket, response: Response) {
         if (!current(config)) { ws.cancel(); return }
@@ -218,7 +244,7 @@ class ChatConnectionService : Service() {
                 check(frame.getString("actorId") == config.actor)
                 failedAuthToken = null
                 ws.send(JSONObject().put("type", "subscribe").put("scope", "actor:${config.actor}").put("after", "0").toString())
-                retry = 1000; scheduleDrain()
+                backoff.ready(connection); scheduleDrain()
               }
               "changes" -> {
                 scheduleDrain()
@@ -229,7 +255,7 @@ class ChatConnectionService : Service() {
                 if (!head.isNullOrBlank()) {
                   scheduleDrain()
                   ws.send(JSONObject().put("type", "subscribe").put("scope", "actor:${config.actor}").put("after", head).toString())
-                } else ws.close(1000, "Reconnect")
+                } else closeForReconnect(ws, connection)
               }
               "error" -> {
                 val errCode = frame.optJSONObject("error")?.optString("code") ?: ""
@@ -237,15 +263,20 @@ class ChatConnectionService : Service() {
                   failedAuthToken = config.token
                 }
                 requestRefresh(true)
-                ws.close(1000, "Reconnect")
+                closeForReconnect(ws, connection)
               }
             }
-          } catch (_: Exception) { ws.close(1000, "Reconnect") }
+          } catch (_: Exception) { closeForReconnect(ws, connection) }
         }
+      }
+      override fun onClosing(ws: WebSocket, code: Int, reason: String) {
+        backoff.closing(connection, code)
+        backoff.ended(connection)
+        ws.close(1000, null)
       }
       override fun onClosed(ws: WebSocket, code: Int, reason: String) {
         if (socket === ws) socket = null
-        reconnect(config)
+        reconnect(config, connection)
       }
       override fun onFailure(ws: WebSocket, error: Throwable, response: Response?) {
         if (socket === ws) socket = null
@@ -253,18 +284,34 @@ class ChatConnectionService : Service() {
           failedAuthToken = config.token
           requestRefresh(true)
         }
-        reconnect(config)
+        reconnect(config, connection)
       }
     })
   }
-  private fun reconnect(config: ChatConnection) {
+  private fun reconnect(config: ChatConnection, connection: ChatReconnectBackoff.Connection) {
+    backoff.ended(connection)
     if (!current(config)) return
     if (failedAuthToken == config.token) {
       markAuthParked()
       return
     }
-    val delay = retry; retry = minOf(retry * 2, 30000)
-    handler.postDelayed({ configuration?.takeIf { current(config) }?.let { next -> executeIfActive { connect(next) } } }, delay)
+    handler.post {
+      if (stopped) return@post
+      val delay = backoff.disconnected(connection) ?: return@post
+      handler.removeCallbacks(retryConnect)
+      handler.postDelayed(retryConnect, delay)
+    }
+  }
+  private fun closeForReconnect(ws: WebSocket, connection: ChatReconnectBackoff.Connection) {
+    backoff.ended(connection)
+    ws.close(1000, "Reconnect")
+  }
+  private fun resumeReconnect(resume: () -> Boolean) {
+    handler.post {
+      if (stopped || active?.token == failedAuthToken || !resume()) return@post
+      handler.removeCallbacks(retryConnect)
+      retryConnect.run()
+    }
   }
   private fun drain(config: ChatConnection) {
     for (page in 0 until 10) {

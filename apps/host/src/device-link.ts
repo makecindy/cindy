@@ -2952,7 +2952,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     authority: { dispatch, access, controllerAllowed, readDeviceLinkSettings: settings.readDeviceLinkSettings },
     current: () => current() && botBoundary.hasRemoteBotSessionLookup(),
     assertWritable: refuseWhileHeld, holdGeneration: () => deps.profileHoldGeneration?.() ?? 0,
-    push: dispatch.pushToTopicSubscribers,
+    push: dispatch.pushToTopicSubscribers, inspectDeviceLinkSettings: settings.inspectDeviceLinkSettings,
   });
   const historyQuery = createDeviceHistoryQuery(deviceFiles.transport(client), peer => {
     const controller = dispatch.captureInboundController(peer);
