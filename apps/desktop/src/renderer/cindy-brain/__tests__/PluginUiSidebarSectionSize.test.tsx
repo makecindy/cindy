@@ -193,6 +193,40 @@ it('syncs the final height when resetting a manual section through a height tran
   vi.useRealTimers();
 });
 
+it('does not track a reset transition when a preview is cancelled', () => {
+  vi.useFakeTimers();
+  const resizeCallbacks: ResizeObserverCallback[] = [];
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(private callback: ResizeObserverCallback) { resizeCallbacks.push(callback); }
+    observe() {}
+    disconnect() {}
+  });
+  const syncManual = vi.fn();
+  const space = {
+    setManual: vi.fn(), stageBaseline: vi.fn(), commitBaseline: vi.fn(), syncManual,
+    cancelBaseline: vi.fn(), resetBaseline: vi.fn(), refresh: vi.fn(),
+  };
+  let renderedHeight = 132;
+  const viewport = document.createElement('div');
+  viewport.style.transitionDuration = '0.2s';
+  Object.defineProperty(viewport, 'clientHeight', { get: () => renderedHeight, configurable: true });
+  vi.spyOn(viewport, 'getBoundingClientRect').mockImplementation(() => ({ height: renderedHeight }) as DOMRect);
+  const { result } = renderHook(() => useSidebarSectionSize('height.cancel', 800, 640, true, 'Panel', undefined, space));
+  act(() => result.current.viewRef(viewport));
+  act(() => controls(result.current.handle).onPointerDown(pointer(300)));
+  renderedHeight = 212;
+  act(() => controls(result.current.handle).onPointerMove(pointer(220)));
+  expect(syncManual).toHaveBeenCalledWith(80);
+  const callsBeforeCancel = syncManual.mock.calls.length;
+  renderedHeight = 132;
+  act(() => controls(result.current.handle).onKeyDown(key('Escape')));
+  const callback = resizeCallbacks.at(-1)!;
+  renderedHeight = 120;
+  act(() => callback([], {} as ResizeObserver));
+  expect(syncManual).toHaveBeenCalledTimes(callsBeforeCancel);
+  vi.useRealTimers();
+});
+
 function SpaceHarness({ upperRef }: { upperRef?: React.RefObject<HTMLDivElement | null> }) {
   const fallback = useRef<HTMLDivElement>(null);
   const { list, available, limit } = useSidebarSpace(upperRef ?? fallback, 'owner');

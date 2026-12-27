@@ -275,9 +275,9 @@ export function useSidebarSectionSize(key: string, available: number, limit: num
         currentHeight !== previousHeight && (manual || wasManualRef.current)) {
       sidebarSpace.syncManual(currentHeight - previousHeight);
     }
-    if (wasManual && !manual && previousAvailable === available && maxTransitionMs(viewViewport) > 0) {
+    if (!skip && wasManual && !manual && previousAvailable === available && maxTransitionMs(viewViewport) > 0) {
       resetSyncRef.current = true;
-    } else if (manual) {
+    } else if (manual || skip) {
       resetSyncRef.current = false;
     }
     wasManualRef.current = manual;
