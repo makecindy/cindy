@@ -448,6 +448,7 @@ it('rejects valid local companion and model-group members from an SSH saved team
       createSessionId: () => 'worker-session',
       buildCreateOptsWithStderr: opts => opts,
       bootstrapSession: bootstrap,
+      warmPluginEnginePoolAccounts: async () => {},
       addOrUpdateWorker: async () => {}, markOrcaRoleIfNeeded: async () => {},
       closeWorkerSession: async () => {}, archiveWorkerSession: async () => {},
       forgetWorkerSession: () => {}, removeWorker: async () => {},
@@ -751,6 +752,7 @@ it.each([
         sessions.set(id, { ...workerRow, workingDir: opts.workingDir ?? null, worktreePath: worktrees.get(id)?.path });
         return { session: { id, agentKind: 'codex' }, didInjectOrcaInstructions: true, didInjectProjectContext: false };
       },
+      warmPluginEnginePoolAccounts: async () => {},
       async addOrUpdateWorker(record) {
         expect(record).not.toHaveProperty('worktreeBranch');
         expect(record).toMatchObject({ id: worker.id, sessionId: nextSessionId, teamId: worker.teamId });

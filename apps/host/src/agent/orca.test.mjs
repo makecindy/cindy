@@ -739,6 +739,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       assertTrusted: () => {},
       broadcast: () => {},
       accountProviders: {
+        refreshReports: async () => {},
         list: () => [],
         sources: () => null,
         models: (_id, pending) => {

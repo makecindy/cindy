@@ -206,7 +206,7 @@ export interface PluginEngineSettingsAccess {
 let settingsAccess: PluginEngineSettingsAccess | null = null;
 
 export interface PluginEngineAccountProvidersAccess {
-  refreshReports?(providerId: string): Promise<void>;
+  refreshReports(providerId: string): Promise<void>;
   sources(providerId: string): readonly {
     paused?: boolean;
     admissible?: boolean;
@@ -417,7 +417,7 @@ function refreshPluginEngineAccountReportsForAdmission(
 ): Promise<void> | undefined {
   const key = pluginEngineKeyFromProviderId(providerId);
   const accounts = accountProvidersAccess;
-  if (!key || !accounts?.refreshReports || pluginEngineHostProviderIdFromProviderId(providerId)) return;
+  if (!key || !accounts || pluginEngineHostProviderIdFromProviderId(providerId)) return;
   const engineKey = key.replace(/~[a-z0-9]{8}$/, '');
   const harness = getPluginHarnessRegistry().list().find(item => item.key === engineKey);
   if (!harness || !supportsAccountModels(harness) || pluginEngineSettingsOf({ key }).suspended) return;
@@ -680,7 +680,7 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
   let lastBoundByokRemotePayload = boundByokRemoteSnapshot(initialViews);
   function refreshCatalog(harness: PluginHarness, key: string, requested?: string[]) {
     const accounts = opts.accountProviders;
-    if (!accounts.refreshReports || !supportsAccountModels(harness)) return;
+    if (!supportsAccountModels(harness)) return;
     if (requested?.every(id => harness.models?.some(model => model.id === id))) return;
     const providerId = pluginEngineProviderId(key);
     if (!accounts.sources(providerId)?.some(source => !source.paused && source.needsModelRefresh)) return;
@@ -700,13 +700,16 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
       const staleWhileRevalidate = input && typeof input === 'object' && !Array.isArray(input)
         && (input as { staleWhileRevalidate?: unknown }).staleWhileRevalidate === true;
       const fresh = forceRefresh || !staleWhileRevalidate;
-      const engines = getPluginHarnessRegistry().list().filter(supportsAccountModels);
+      const engines = getPluginHarnessRegistry().list().filter(
+        harness => supportsAccountModels(harness)
+          && opts.remoteUse?.read(harness).enabled
+          && !pluginEngineSettingsOf(harness).suspended,
+      );
       const stamp = opts.currentOwnerStamp?.();
       const pending: Promise<void>[] = [];
-      if (engines.length && opts.accountProviders.refreshReports) {
+      if (engines.length) {
         assertCatalogOwner(stamp);
         for (const harness of engines) {
-          if (!opts.remoteUse?.read(harness).enabled || pluginEngineSettingsOf(harness).suspended) continue;
           const refresh = refreshCatalog(harness, harness.key);
           if (refresh) {
             if (fresh) pending.push(refresh);

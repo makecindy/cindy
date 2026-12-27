@@ -28,6 +28,7 @@ export interface PluginEnginePoolConfig {
 export interface PluginEngineBinding {
   accountId: string;
   via?: string;
+  provisional?: true;
 }
 
 interface PoolFile {
@@ -101,6 +102,7 @@ export function normalizePluginEngineAccountsFile(raw: unknown): PoolFile {
     bindings[key] = {
       accountId: binding.accountId,
       ...(typeof binding.via === 'string' && binding.via.length <= 300 ? { via: binding.via } : {}),
+      ...(binding.provisional === true ? { provisional: true as const } : {}),
     };
   }
   return { engines, bindings };
@@ -156,9 +158,9 @@ export async function writePluginEngineBindings(
   keys: readonly string[],
   accountId: string,
   via?: string,
-  { onReplaced, assertCurrent }: TaskAccountBindingOptions = {},
+  { onReplaced, assertCurrent, provisional }: TaskAccountBindingOptions & { provisional?: true } = {},
 ): Promise<void> {
-  const through = via ? { via } : {};
+  const through = { ...(via ? { via } : {}), ...(provisional ? { provisional: true as const } : {}) };
   let restore: (() => Promise<void>) | undefined;
   await updateAtomically(({ value }) => {
     if (onReplaced && keys.length === 1) {

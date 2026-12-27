@@ -458,7 +458,7 @@ export interface OrcaWorkerCreationDeps {
     didInjectProjectContext: boolean;
     releaseIfCurrent?: () => Promise<void>;
   }>;
-  warmPluginEnginePoolAccounts?(providerId: string, model: string): Promise<void>;
+  warmPluginEnginePoolAccounts(providerId: string, model: string): Promise<void>;
   admitPluginEngineWorker?(target: {
     providerId: string | null;
     model: string;
@@ -1440,7 +1440,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
       let admitted: Awaited<ReturnType<NonNullable<typeof deps.admitPluginEngineWorker>>>;
       try {
         if (!workerLocation.agentDeviceId && pluginProviderId && pluginModel !== 'default') {
-          await deps.warmPluginEnginePoolAccounts?.(pluginProviderId, pluginModel);
+          await deps.warmPluginEnginePoolAccounts(pluginProviderId, pluginModel);
           await assertCurrent?.();
         }
         admitted = await deps.admitPluginEngineWorker({

@@ -1246,7 +1246,7 @@ export interface PluginEngineAccountLease {
   recheckDispatch(model: string | undefined): Promise<unknown> | undefined;
   assertDispatchable(model?: string): void;
   observeFailure(error: unknown, model: string | undefined, phase: 'start' | 'run'): boolean;
-  bind(keys: string[], via?: string, assertWritable?: () => void): Promise<void>;
+  bind(keys: string[], via?: string, assertWritable?: () => void, provisional?: boolean): Promise<void>;
   reserveForTask(taskId: string): void;
   prepareQuotaDispatch(): void;
   running(active: boolean, model?: string): void;
@@ -1335,13 +1335,15 @@ export async function acquirePluginEngineAccount(
   const selectionSuffix = binding ? accountSuffix(pool, binding.accountId) : ref.suffix;
   const selectionProvider = pluginEngineProviderId(engineKey, selectionSuffix);
   const boundConfig = binding && pool.accounts.find(account => account.id === binding!.accountId);
-  if (options.resuming === false && boundConfig && !boundConfig.paused && pluginAccountModelSource(engineKey, model) === 'reported') {
+  const provisionalTarget = !options.resuming && !routedAccountId && binding?.provisional === true
+    ? binding.accountId : undefined;
+  if (options.resuming === false && !provisionalTarget && boundConfig && !boundConfig.paused && pluginAccountModelSource(engineKey, model) === 'reported') {
     await readStatus(state, ref, boundConfig.id);
     assertOwner(state);
   }
-  const rebind = options.resuming === false && !!binding
+  const rebind = options.resuming === false && !!binding && !provisionalTarget
     && (!boundConfig || boundConfig.paused || readPluginEngineAccountBlocked(engineKey, binding.accountId, model));
-  const pinnedTarget = routedAccountId ?? (binding && !rebind ? binding.accountId : undefined);
+  const pinnedTarget = routedAccountId ?? (binding && !rebind && !provisionalTarget ? binding.accountId : undefined);
 
   const reads = (pinnedTarget ? [pinnedTarget] : providerAccounts(pool, selectionSuffix)
     .filter(account => !account.paused).map(account => account.id));
@@ -1442,12 +1444,15 @@ export async function acquirePluginEngineAccount(
       if (!member.paused) primary.limit = Math.min(primary.limit, member.limit);
     }
     const strategy = providerStrategy(latest, selectionSuffix);
-    const picked = pinnedTarget === undefined ? pickRouteMember(members, strategy, {
+    const preferred = provisionalTarget && !exclude?.has(provisionalTarget)
+      ? members.find(entry => entry.id === provisionalTarget && entry.usable && !entry.paused && entry.running < entry.limit)
+      : undefined;
+    const picked = pinnedTarget === undefined && !preferred ? pickRouteMember(members, strategy, {
       exclude, lastPicked: state.lastPicked.get(selectionProvider),
       weightCounters: state.weightCounters.get(selectionProvider),
     }) : null;
     weightStep = picked?.weightStep;
-    let choice = pinnedTarget ?? picked?.key ?? null;
+    let choice = pinnedTarget ?? preferred?.id ?? picked?.key ?? null;
     if (!choice && pending.size) return { waitFor: Promise.race(pending) };
     let pinned = pinnedTarget !== undefined;
     if (!choice && rebind && binding && boundConfig && !boundConfig.paused) {
@@ -1638,9 +1643,12 @@ export async function acquirePluginEngineAccount(
       changed(engineKey);
       return true;
     },
-    async bind(ids, via = providerId, assertWritable) {
+    async bind(ids, via = providerId, assertWritable, provisional = false) {
       assertCurrent();
-      await writePluginEngineBindings(engineKey, ids, selected, via, { assertCurrent: assertWritable });
+      await writePluginEngineBindings(engineKey, ids, selected, via, {
+        assertCurrent: assertWritable,
+        ...(provisional ? { provisional: true as const } : {}),
+      });
       assertCurrent();
     },
     reserveForTask(taskId) {

@@ -134,7 +134,7 @@ function register(
     handle: (channel, listener) => { handlers.set(channel, listener as (event: unknown, input?: unknown) => unknown); },
     assertTrusted: () => {},
     broadcast: (_channel, payload) => { pushes.push(payload as PluginEngineView[]); },
-    accountProviders: accountProviders ?? { list: () => [], models: () => [], sources: () => null, onChange: () => () => {} },
+    accountProviders: accountProviders ?? { refreshReports: async () => {}, list: () => [], models: () => [], sources: () => null, onChange: () => () => {} },
     notifyRemoteChanged: remoteChanged,
     notifyRemoteBoundByokChanged: remoteBoundByokChanged,
     isDeviceLinkInvoke: () => deviceLink,
@@ -263,6 +263,7 @@ describe('plugin engines with the settings from Settings → Model providers', (
       remoteUse: { read: pluginEngineRemoteUse, set: setPluginEngineRemoteUse, onChange: () => () => {} },
       settings: { read: readPluginEnginePrefs, update: updatePluginEnginePrefs, onChange: onPluginEnginePrefsChanged },
       accountProviders: {
+        refreshReports: async () => {},
         list: () => [],
         models: (_providerId, pending, options) => {
           if (!options?.allowStale) pending?.push(refresh.promise);
@@ -612,7 +613,7 @@ describe('plugin engines with accounts', () => {
       isDeviceLinkInvoke: () => deviceLink,
       remoteUse: { read: pluginEngineRemoteUse, set: setPluginEngineRemoteUse, onChange: () => () => {} },
       settings: { read: readPluginEnginePrefs, update: updatePluginEnginePrefs, onChange: onPluginEnginePrefsChanged },
-      accountProviders: { list: () => [{ suffix: 'ab12cd34', identity: 'b@example.com' }], models: () => [], sources: () => null, onChange: () => () => {} },
+      accountProviders: { refreshReports: async () => {}, list: () => [{ suffix: 'ab12cd34', identity: 'b@example.com' }], models: () => [], sources: () => null, onChange: () => () => {} },
       readTaskUsage,
     }));
     await setPluginEngineRemoteUse(KEY, true);
@@ -814,6 +815,7 @@ describe('plugin engines with accounts', () => {
       models: [{ id: hydrogen, name: 'Hydrogen' }],
       accounts: { methods: [{ id: 'api-key', label: 'API Key', kind: 'secret' }] },
     })], {
+      refreshReports: async () => {},
       list: () => [{ suffix: 'ab12cd34' }],
       models: () => [],
       sources: id => id === 'acp-plugin:' + key ? sources : sources.slice(0, 1),
@@ -856,6 +858,7 @@ describe('plugin engines with accounts', () => {
       broadcast: () => {},
       settings: { read: readPluginEnginePrefs, update: updatePluginEnginePrefs, onChange: onPluginEnginePrefsChanged },
       accountProviders: {
+        refreshReports: async () => {},
         list: (key) => key === AGY_KEY ? [{ suffix: 'ab12cd34', identity: 'dash@google.com' }] : [],
         models: () => [],
         sources: () => null,
@@ -921,6 +924,7 @@ describe('plugin engines with accounts', () => {
       broadcast: () => {},
       settings: { read: readPluginEnginePrefs, update: updatePluginEnginePrefs, onChange: onPluginEnginePrefsChanged },
       accountProviders: {
+        refreshReports: async () => {},
         list: () => [
           { suffix: 'ab12cd34', identity: 'b@example.com' },
           { suffix: 'cd56ef78', identity: 'c@example.com' },
@@ -978,7 +982,7 @@ describe('plugin engines with accounts', () => {
       isDeviceLinkInvoke: () => deviceLink,
       remoteUse: { read: pluginEngineRemoteUse, set: setPluginEngineRemoteUse, onChange: () => () => {} },
       settings: { read: readPluginEnginePrefs, update: updatePluginEnginePrefs, onChange: onPluginEnginePrefsChanged },
-      accountProviders: { list: () => [], models: () => [], sources: () => null, onChange: () => () => {} },
+      accountProviders: { refreshReports: async () => {}, list: () => [], models: () => [], sources: () => null, onChange: () => () => {} },
     }));
     const usage = handlers.get(PLUGIN_ENGINES_INVOKE.USAGE)!;
     await usage({}, KEY);

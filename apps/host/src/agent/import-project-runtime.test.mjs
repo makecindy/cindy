@@ -50,6 +50,7 @@ test('import waits for the source plugin before falling back to a different loca
       update: async () => {}, onChange: () => () => {},
     },
     accountProviders: {
+      refreshReports: async () => {},
       list: () => [], sources: () => null, onChange: () => () => {},
       models(id, pending) {
         if (id !== prefix + 'deepseek') return [];

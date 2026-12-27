@@ -110,7 +110,7 @@ interface HostOrcaPorts {
   assertProviderExecutionSupported(sessionId: string, providerId?: string | null): void;
   readProviderViews(): Promise<ProviderView[]>;
   readClaudeApiKey(): string | null;
-  warmPluginEnginePoolAccounts: NonNullable<CreatePorts['warmPluginEnginePoolAccounts']>;
+  warmPluginEnginePoolAccounts: CreatePorts['warmPluginEnginePoolAccounts'];
   admitPluginEngine: NonNullable<CreatePorts['admitPluginEngineWorker']>;
   selfDeviceId(): string | null;
   remoteInvoke(deviceId: string, channel: string, args: unknown[], assertRequestCurrent?: () => void): Promise<InvokeResultPayload>;

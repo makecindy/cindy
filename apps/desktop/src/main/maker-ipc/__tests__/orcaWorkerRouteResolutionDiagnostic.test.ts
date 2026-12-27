@@ -150,6 +150,7 @@ function setupMain(options: {
       didInjectOrcaInstructions: true,
       didInjectProjectContext: false,
     })),
+    warmPluginEnginePoolAccounts: vi.fn(async () => undefined),
     addOrUpdateWorker: vi.fn(async () => undefined),
     markOrcaRoleIfNeeded: vi.fn(async () => undefined),
     dispatchWorkerTask: vi.fn(async (params) => ({

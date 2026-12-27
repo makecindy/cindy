@@ -184,6 +184,7 @@ describe('plugin engine account pool', () => {
       },
       settings: { read: () => ({ disabledModels }), update: async () => {}, onChange: () => () => {} },
       accountProviders: {
+        refreshReports: refreshPluginEngineModelReports,
         list: listPluginEngineSeparateProviders, sources: listPluginEnginePoolSources, models: readPluginEnginePoolModels, onChange: () => () => {},
       },
     });
@@ -237,6 +238,7 @@ describe('plugin engine account pool', () => {
       broadcast: () => {},
       settings: { read: () => ({ disabledModels }), update: async () => {}, onChange: () => () => {} },
       accountProviders: {
+        refreshReports: refreshPluginEngineModelReports,
         list: listPluginEngineSeparateProviders,
         models: readPluginEnginePoolModels,
         sources: listPluginEnginePoolSources,
@@ -314,6 +316,7 @@ describe('plugin engine account pool', () => {
       broadcast: () => {},
       settings: { read: () => ({}), update, onChange: () => () => {} },
       accountProviders: {
+        refreshReports: refreshPluginEngineModelReports,
         list: listPluginEngineSeparateProviders,
         models: readPluginEnginePoolModels,
         sources: listPluginEnginePoolSources,
@@ -379,6 +382,7 @@ describe('plugin engine account pool', () => {
       broadcast: () => {},
       settings: { read: () => prefs as never, update: update as never, onChange: () => () => {} },
       accountProviders: {
+        refreshReports: refreshPluginEngineModelReports,
         list: listPluginEngineSeparateProviders,
         models: readPluginEnginePoolModels,
         sources: listPluginEnginePoolSources,
@@ -471,6 +475,7 @@ describe('plugin engine account pool', () => {
       broadcast,
       notifyRemoteChanged,
       accountProviders: {
+        refreshReports: refreshPluginEngineModelReports,
         list: listPluginEngineSeparateProviders,
         models: readPluginEnginePoolModels,
         sources: listPluginEnginePoolSources,
@@ -600,6 +605,7 @@ describe('plugin engine account pool', () => {
         onChange: () => () => {},
       },
       accountProviders: {
+        refreshReports: refreshPluginEngineModelReports,
         list: listPluginEngineSeparateProviders,
         models: readPluginEnginePoolModels,
         sources: listPluginEnginePoolSources,
@@ -680,6 +686,7 @@ describe('plugin engine account pool', () => {
       assertTrusted: () => {},
       broadcast: () => {},
       accountProviders: {
+        refreshReports: refreshPluginEngineModelReports,
         list: listPluginEngineSeparateProviders,
         models: readPluginEnginePoolModels,
         sources: listPluginEnginePoolSources,
@@ -709,8 +716,9 @@ describe('plugin engine account pool', () => {
       expect(opening).toBeUndefined();
       expect(fallback).toBeUndefined();
       expect(readsBeforeListing).toBe(0);
-      expect(beforeRefresh).toMatchObject([{ model: 'fixed', effort: 'low' }, [{ models: [{ id: 'fixed' }] }], undefined]);
-      expect(readPluginHarnessAccountStatus).toHaveBeenCalledTimes(1);
+      expect(beforeRefresh).toMatchObject([{ model: 'fixed', effort: 'low' }, undefined, undefined]);
+      expect(readPluginHarnessAccountStatus).toHaveBeenCalledTimes(3);
+      await expect(catalog).resolves.toMatchObject([{ models: [{ id: 'fixed' }, { id: 'extra' }] }]);
       await expect(extra).resolves.toMatchObject({ model: 'extra', effort: 'high' });
     } finally {
       deferred.resolve(h.status.get(A)!);
@@ -748,6 +756,7 @@ describe('plugin engine account pool', () => {
       assertTrusted: () => {},
       broadcast: () => {},
       accountProviders: {
+        refreshReports: refreshPluginEngineModelReports,
         list: listPluginEngineSeparateProviders,
         models: readPluginEnginePoolModels,
         sources: listPluginEnginePoolSources,
@@ -782,7 +791,7 @@ describe('plugin engine account pool', () => {
       expect(beforeRefresh).toEqual([true, undefined]);
       expect(await batch).toEqual([fixedRoute, extraRoute, null, null]);
       expect(await extraCheck).toBe(true);
-      expect(readPluginHarnessAccountStatus).toHaveBeenCalledTimes(1);
+      expect(readPluginHarnessAccountStatus).toHaveBeenCalledTimes(3);
 
       const id = (await inspectAppDefaultModel()).available.find(item => item.route.model === 'extra')!.id;
       const teammate = () => resolveTeammateModelSelections([{ id, effort: 'high' }], { assertOwner: () => {} });
@@ -824,7 +833,7 @@ describe('plugin engine account pool', () => {
     h.status.set(B, { state: 'signed-in', identity: { email: 'b@example.com' }, models: ['fixed'] });
     const dispose = registerPluginEnginesIpc({
       handle: () => {}, assertTrusted: () => {}, broadcast: () => {},
-      accountProviders: { list: listPluginEngineSeparateProviders, models: readPluginEnginePoolModels, sources: listPluginEnginePoolSources, onChange: () => () => {} },
+      accountProviders: { refreshReports: refreshPluginEngineModelReports, list: listPluginEngineSeparateProviders, models: readPluginEnginePoolModels, sources: listPluginEnginePoolSources, onChange: () => () => {} },
     });
     const save = vi.fn(async () => {});
     let current = true;
@@ -908,6 +917,7 @@ describe('plugin engine account pool', () => {
       assertTrusted: () => {},
       broadcast: () => {},
       accountProviders: {
+        refreshReports: refreshPluginEngineModelReports,
         list: listPluginEngineSeparateProviders,
         models: readPluginEnginePoolModels,
         sources: listPluginEnginePoolSources,
@@ -972,7 +982,7 @@ describe('plugin engine account pool', () => {
       expect((await listPromise).routes.find((r: { id: string }) => r.id === extraRouteId)).toMatchObject({ available: true });
       expect((await getPromise).route.candidates[0]).not.toHaveProperty('available', false);
       expect((await updateMetaPromise).route).toMatchObject({ id: extraRouteId, name: 'Extra renamed', available: true });
-      expect(readPluginHarnessAccountStatus).toHaveBeenCalledTimes(1);
+      expect(readPluginHarnessAccountStatus).toHaveBeenCalledTimes(3);
 
       const callsBeforeDelete = pluginEngines.mock.calls.length;
       expect(await callRoutes({ action: 'delete', routeId: extraRouteId })).toMatchObject({ deleted: true });
@@ -1045,6 +1055,7 @@ describe('plugin engine account pool', () => {
       isDeviceLinkInvoke: () => remote,
       broadcast: () => {},
       accountProviders: {
+        refreshReports: refreshPluginEngineModelReports,
         list: listPluginEngineSeparateProviders,
         models: readPluginEnginePoolModels,
         sources: listPluginEnginePoolSources,
@@ -1158,6 +1169,7 @@ describe('plugin engine account pool', () => {
       broadcast: () => {},
       settings: { read: () => prefs as never, update: update as never, onChange: () => () => {} },
       accountProviders: {
+        refreshReports: refreshPluginEngineModelReports,
         list: listPluginEngineSeparateProviders,
         models: readPluginEnginePoolModels,
         sources: listPluginEnginePoolSources,
@@ -1246,7 +1258,7 @@ describe('plugin engine account pool', () => {
         })).resolves.toMatchObject({
           disabledModels: [{ id: 'fixed' }, { id: 'extra' }],
         });
-        expect(statusCallsBeforeUpdate).toEqual([1]);
+        expect(statusCallsBeforeUpdate).toEqual([3]);
       } finally {
         vi.useRealTimers();
       }
@@ -3174,6 +3186,69 @@ describe('plugin engine account pool', () => {
     };
     await expect(preparePluginEngineModelSwitch('revoked', row, 'neon', deps)).rejects.toThrow('access revoked');
     expect(readPluginEngineBinding(ENGINE, 'task:revoked')?.accountId).toBe(A);
+  });
+
+  it.each([null, 'old'] as const)('keeps a model-switch replacement provisional until native validation succeeds (sdkSessionId=%s)', async (sdkSessionId) => {
+    const C = `cindy-${OWNER_PREFIX}-00000000-0000-4000-8000-00000000000c`;
+    await updatePluginEnginePool(ENGINE, () => ({
+      strategy: 'order',
+      accounts: [
+        { id: A, paused: false, limit: 4, weight: 1 },
+        { id: B, paused: false, limit: 4, weight: 1 },
+        { id: C, paused: false, limit: 4, weight: 1 },
+      ],
+    }));
+    h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'hydrogen', name: 'Hydrogen' }] }];
+    h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, models: ['neon'] });
+    h.status.set(B, { state: 'signed-in', identity: { email: 'b@example.com' } });
+    h.status.set(C, { state: 'signed-in', identity: { email: 'c@example.com' } });
+    await readPluginEnginePoolView(PROVIDER, undefined, true);
+    const taskId = sdkSessionId ? 'model-provisional-started' : 'model-provisional-unstarted';
+    await writePluginEngineBindings(ENGINE, sdkSessionId ? [`task:${taskId}`, `native:${sdkSessionId}`] : [`task:${taskId}`], A, PROVIDER);
+    const row = { status: 'active', providerId: PROVIDER, agentKind: 'acp', model: 'neon', sdkSessionId };
+    const rebuild = vi.fn(async (_id: string, assertCurrent: () => void) => { assertCurrent(); });
+    expect(await preparePluginEngineModelSwitch(taskId, row, 'hydrogen', { isRunning: () => false, rebuild })).toBe(true);
+    expect(readPluginEngineBinding(ENGINE, `task:${taskId}`)).toEqual({ accountId: B, via: PROVIDER, provisional: true });
+
+    const offered: Record<string, string[]> = { [B]: ['base'], [C]: ['base'] };
+    const attempted: string[] = [];
+    const closed: string[] = [];
+    const agent = {
+      kind: 'acp',
+      async startSession(options: StartSessionOptions): Promise<AgentSessionHandle> {
+        const id = path.basename(options[NATIVE_SUBSCRIPTION_ACCOUNT]!.configDir);
+        attempted.push(id);
+        const models = offered[id]!;
+        return {
+          id: `native-${id}`,
+          model: models.includes(options.model ?? '') ? options.model : models[0],
+          negotiatedCapabilities: { availableModels: models.map(model => ({ id: model, displayName: model })) },
+          events: async function* () {},
+          close: async () => { closed.push(id); },
+        } as unknown as AgentSessionHandle;
+      },
+    } as unknown as BaseAgent;
+    const start = () => withPluginEngineAccounts(agent)
+      .startSession({ providerId: PROVIDER, sessionId: taskId, model: 'hydrogen', workingDir: '/w' } as StartSessionOptions);
+
+    await expect(start()).rejects.toMatchObject({
+      name: 'AgentStartupStoppedError', code: 'PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE',
+    });
+    expect(attempted).toEqual([B, C]);
+    expect(closed).toEqual([B, C]);
+    expect(readPluginEngineBinding(ENGINE, `task:${taskId}`)).toEqual({ accountId: B, via: PROVIDER, provisional: true });
+
+    attempted.length = 0;
+    closed.length = 0;
+    offered[C] = ['base', 'hydrogen'];
+    const handle = await start();
+    expect(handle.id).toBe(`native-${C}`);
+    expect(handle.model).toBe('hydrogen');
+    expect(attempted).toEqual([B, C]);
+    expect(closed).toEqual([B]);
+    expect(readPluginEngineBinding(ENGINE, `task:${taskId}`)).toEqual({ accountId: C, via: PROVIDER });
+    expect(readPluginEngineBinding(ENGINE, `native:native-${C}`)).toEqual({ accountId: C, via: PROVIDER });
+    await handle.close();
   });
 
   it('rebuilds a bound task once on the account reporting the extra model and retains the old native binding', async () => {
