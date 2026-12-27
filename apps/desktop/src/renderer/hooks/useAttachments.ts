@@ -860,12 +860,12 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
                   const buffer = base64ToUint8Array(result.data);
                   if (buffer.byteLength > 0 && buffer.byteLength === result.size) {
                     stage = 'cache';
-                    cached = await window.electronAPI.cacheImageFromBuffer({
+                    cached = await waitForFile(pendingFile(item), window.electronAPI.cacheImageFromBuffer({
                       sessionId: imageCacheKey,
                       buffer,
                       mimeType: item.mimeType,
                       suggestedName: item.name,
-                    });
+                    }), late => cleanupRemovedCachedImage(late ?? undefined)) ?? null;
                   }
                 } catch (err) {
                   log.warn('cacheImageFromBuffer fallback failed', {

@@ -517,7 +517,7 @@ describe('useAttachments inline rejections', () => {
     }
   });
 
-  it('cleans up a cancelled image during buffer recovery', async () => {
+  it('releases the batch and cleans up a cancelled image during buffer recovery', async () => {
     const pending = deferred<{ url: string }>();
     const cache = vi.fn(() => pending.promise);
     mockPathCacheFailure(cache);
@@ -525,12 +525,15 @@ describe('useAttachments inline rejections', () => {
     Object.assign(window.electronAPI, { cleanupCachedImages });
     const { result, unmount } = renderHook(() => useAttachments('cancel-buffer'));
     let add!: Promise<void>;
-    await act(async () => { add = result.current.addFiles(fileListOf([{ name: 'paste.png', size: 3 }])); });
+    await act(async () => {
+      add = result.current.addFiles(fileListOf([{ name: 'paste.png', size: 3 }, { name: 'doc.pdf', size: 10 }]));
+    });
     expect(cache).toHaveBeenCalledOnce();
-    act(() => result.current.removeFile(result.current.pendingImages![0]!.id));
+    await act(async () => { result.current.removeFile(result.current.pendingImages![0]!.id); });
+    expect(result.current.attachments.map(file => file.name)).toEqual(['doc.pdf']);
     const url = 'xdt-image://cancel-buffer/late.png';
     await act(async () => { pending.resolve({ url }); await add; });
-    expect(result.current.attachments).toEqual([]);
+    expect(result.current.attachments.map(file => file.name)).toEqual(['doc.pdf']);
     expect(cleanupCachedImages).toHaveBeenCalledWith([url]);
     unmount();
     clearDraft('cancel-buffer');
