@@ -24,6 +24,7 @@ import { decodeSendOptions, encodeSendOptions } from '../../remote-agent/wire.js
 import {
   materializeTurnPermissionPolicy,
   resolveCanonicalForceConfirmToolCall,
+  resolveExecutionActorFromTurnContext,
   resolveImBotTurnPermissionPolicy,
   resolvePeerInboxTurnPermissionPolicy,
   resolveSharedTaskGuestTurnPermissionPolicy,
@@ -354,5 +355,68 @@ describe('executionPolicyBridgeCore wire compatibility and 4-engine invariants',
         channelGuest: Boolean(restoredSelf.feishuGuestScope || restoredSelf.channelGuestInput),
       }).zone,
     ).toBe('self');
+  });
+
+  it('derives structured execution actors from turn context across owner, automation, guest, and unknown sources', () => {
+    expect(resolveExecutionActorFromTurnContext({ sharedTaskGuest: true })).toEqual({
+      version: 1,
+      kind: 'guest',
+      surface: 'shared-task',
+    });
+    expect(resolveExecutionActorFromTurnContext({ peerInboxGuest: true })).toEqual({
+      version: 1,
+      kind: 'guest',
+      surface: 'peer-inbox',
+    });
+    expect(resolveExecutionActorFromTurnContext({ feishuGuest: true })).toEqual({
+      version: 1,
+      kind: 'guest',
+      surface: 'im-bot',
+    });
+    expect(resolveExecutionActorFromTurnContext({ channelGuest: true })).toEqual({
+      version: 1,
+      kind: 'guest',
+      surface: 'im-bot',
+    });
+    expect(resolveExecutionActorFromTurnContext({ turnPolicyRequesterAuthority: 'unknown' })).toEqual({
+      version: 1,
+      kind: 'unknown',
+      surface: 'im-bot',
+    });
+    expect(resolveExecutionActorFromTurnContext({ originKind: 'scheduler' })).toEqual({
+      version: 1,
+      kind: 'automation',
+      surface: 'scheduler',
+    });
+    expect(resolveExecutionActorFromTurnContext({ autoResume: true })).toEqual({
+      version: 1,
+      kind: 'automation',
+      surface: 'session-handoff',
+    });
+    expect(resolveExecutionActorFromTurnContext({ companion: true })).toEqual({
+      version: 1,
+      kind: 'owner',
+      surface: 'companion',
+    });
+    expect(resolveExecutionActorFromTurnContext({ sourcePlugin: true })).toEqual({
+      version: 1,
+      kind: 'automation',
+      surface: 'plugin-task',
+    });
+    expect(resolveExecutionActorFromTurnContext({ originKind: 'orca' })).toEqual({
+      version: 1,
+      kind: 'automation',
+      surface: 'session-handoff',
+    });
+    expect(resolveExecutionActorFromTurnContext({ fromMobileClient: true })).toEqual({
+      version: 1,
+      kind: 'owner',
+      surface: 'mobile',
+    });
+    expect(resolveExecutionActorFromTurnContext({})).toEqual({
+      version: 1,
+      kind: 'owner',
+      surface: 'desktop',
+    });
   });
 });

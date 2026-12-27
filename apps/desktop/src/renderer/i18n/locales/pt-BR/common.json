@@ -21031,7 +21031,8 @@
       "usageLimitReachedWithProvider": "Sua conta {{provider}} atingiu o limite de uso",
       "usageLimitReachedWithResetWithProvider": "Sua conta {{provider}} atingiu o limite de uso. Previsão de redefinição em {{resetAt}}.",
       "usageLimitReachedNoResetWithProvider": "Sua conta {{provider}} atingiu o limite de uso. Aguarde a redefinição ou troque para outro modelo.",
-      "invalidEncryptedContentWithProvider": "{{provider}} não consegue ler parte do histórico criptografado. Volte ao provedor original ou continue em uma nova tarefa."
+      "invalidEncryptedContentWithProvider": "{{provider}} não consegue ler parte do histórico criptografado. Volte ao provedor original ou continue em uma nova tarefa.",
+      "acpPolicyRefusal": "O mecanismo recusou esta solicitação conforme sua política de acesso."
     },
     "backgroundActivity": {
       "status": "Subtarefas em segundo plano em execução, ainda consumindo uso do modelo…",
