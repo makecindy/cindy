@@ -16,6 +16,7 @@ import { projectOrcaQuestionRows } from '@/session/orcaQuestionRows';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { homeNavigationOwner } from '@/session/useHomeMode';
 import {
+  createMobileLiveActivityScopeMatcher,
   projectTaskBadgeCounts,
   type MobileLiveActivityFilterScope,
   type TaskBadgeCounts,
@@ -102,10 +103,23 @@ function readFilteredBadgeCounts(
   });
   if (readyPeers.size === 0 && online.length === 0 && link.status !== 'online') return undefined;
   const onlineRows = new Set(online);
+  const homeMetadata = readHomeTaskFilterMetadata(accountId);
+  const matchesScope = createMobileLiveActivityScopeMatcher(filterScope, {
+    nowMs,
+    cloudTeammateIds,
+    cindyTeammateIds,
+    homeMetadata,
+    scheduleIndex: homeMetadata?.scheduleIndex,
+    readActivity: (session) => remoteSessionStore.getSessionLiveActivity(session.id, session.deviceLinkDeviceId),
+    pendingInteractionCount: (session) =>
+      remoteSessionStore.getPendingInteractions(session.id, session.deviceLinkDeviceId).length,
+  });
   const { pendingCounts, visibleWorkers } = projectOrcaQuestionRows(
     sessions,
     remoteSessionStore,
     (session) => onlineRows.has(session) && !session.cacheSeeded && !session.pendingLocalCreation,
+    true,
+    (lead) => matchesScope(lead),
   );
   return projectTaskBadgeCounts(
     online,
@@ -120,7 +134,7 @@ function readFilteredBadgeCounts(
       inboxCompletePreviewIds: remoteSessionStore.getInboxCompletePreviewIds(),
       cloudTeammateIds,
       cindyTeammateIds,
-      homeMetadata: readHomeTaskFilterMetadata(accountId),
+      homeMetadata,
     },
   );
 }

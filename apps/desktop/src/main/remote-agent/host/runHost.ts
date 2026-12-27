@@ -1746,17 +1746,29 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
 
   const imagePreparation = new WeakMap<Run, Promise<void>>();
 
+  function stripRemoteImagePath(stream: { t?: string; event?: AgentEvent }): { t?: string; event?: AgentEvent } {
+    const data = stream.event?.data as Record<string, unknown> | null;
+    if (data?.kind !== 'generation') return stream;
+    const metadata = { ...data };
+    delete metadata.path;
+    return { ...stream, event: { ...stream.event!, data: { ...metadata, pathOrigin: 'remote-agent' } } };
+  }
+
   function append(run: Run, item: unknown, upstream?: GeneratedImageUpstream): void {
     let stream = item as { t?: string; event?: AgentEvent };
-    if (stream.t === 'event' && stream.event?.type === 'image' && stream.event.source === 'codex') {
-      const data = stream.event.data as Record<string, unknown> | null;
+    const isCodexImage = stream.t === 'event' && stream.event?.type === 'image' && stream.event.source === 'codex';
+    if (isCodexImage) {
+      const data = stream.event!.data as Record<string, unknown> | null;
       if (data?.kind === 'generation') {
-        stream = { ...stream, event: { ...stream.event, data: { ...data, deliveryEpoch: run.imageDeliveryEpoch } } };
+        stream = { ...stream, event: { ...stream.event!, data: { ...data, deliveryEpoch: run.imageDeliveryEpoch } } };
         item = stream;
       }
     }
-    const prepare = stream.t === 'event' && stream.event?.type === 'image'
-      && stream.event.source === 'codex' && deps.prepareImageEvent && run.hostSessionId;
+    const prepare = isCodexImage && Boolean(deps.prepareImageEvent && run.hostSessionId);
+    if (isCodexImage && !prepare) {
+      stream = stripRemoteImagePath(stream);
+      item = stream;
+    }
     const previous = imagePreparation.get(run);
     if (prepare || previous) {
       const pending = (previous ?? Promise.resolve()).then(async () => {
@@ -1765,12 +1777,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           try {
             next = { ...stream, event: await deps.prepareImageEvent!(run.hostSessionId!, stream.event!, upstream, run.acceptsImageDeliveryReceipts === true) };
           } catch {
-            const data = stream.event!.data as Record<string, unknown> | null;
-            if (data?.kind === 'generation') {
-              const metadata = { ...data };
-              delete metadata.path;
-              next = { ...stream, event: { ...stream.event!, data: { ...metadata, pathOrigin: 'remote-agent' } } };
-            }
+            next = stripRemoteImagePath(stream);
           }
         }
         if (deps.isOwnerCurrent(run.owner) && deps.isControllerAuthorized(run.controller)) appendPrepared(run, next);
@@ -1958,14 +1965,18 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     let virtualParent = shadowDir;
     const mappedAncestors: string[] = [];
     const taskAncestors: string[] = [payload.workspace.workingDir];
+    const workspaceRoot = path.join(mirrorRoot, 'workspace');
+    const resolvedWorkspaceRoot = path.resolve(workspaceRoot);
     const mappedLevels = payload.virtualWorkspace ? workspaceSegments.length : MAX_ANCESTOR_LEVELS;
     for (let up = 1; up <= mappedLevels; up += 1) {
       const nextReal = foreignPath.dirname(realParent);
       if (nextReal === realParent) break;
       realParent = nextReal;
-      virtualParent = path.dirname(virtualParent);
-      mappedAncestors[up] = virtualParent;
       taskAncestors[up] = realParent;
+      const nextVirtual = path.dirname(virtualParent);
+      if (payload.virtualWorkspace && path.resolve(nextVirtual) === resolvedWorkspaceRoot) continue;
+      virtualParent = nextVirtual;
+      mappedAncestors[up] = virtualParent;
       pathAliases.push({ from: realParent, to: virtualParent });
     }
     const twinDir = payload.virtualWorkspace ? twinWorkspaceDir(shadowDir, mirrorRoot) : null;
@@ -1977,13 +1988,13 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       for (;;) {
         const nextTwin = path.dirname(twinParent);
         const nextReal = foreignPath.dirname(twinReal);
-        if (nextTwin === twinParent || nextTwin === resolvedMirrorRoot || nextReal === twinReal || foreignPath.dirname(nextReal) === nextReal) break;
+        if (nextTwin === twinParent || nextTwin === resolvedMirrorRoot || nextTwin === resolvedWorkspaceRoot
+          || nextReal === twinReal || foreignPath.dirname(nextReal) === nextReal) break;
         twinParent = nextTwin;
         twinReal = nextReal;
       }
       twinMappedRoot = twinParent;
     }
-    const workspaceRoot = path.join(mirrorRoot, 'workspace');
     const twinTopSegment = twinDir ? path.relative(workspaceRoot, path.resolve(twinDir)).split(path.sep)[0] : '';
     const ancestorAbsence = payload.virtualWorkspace && payload.ancestorMarkers
       ? payload.ancestorMarkers.levels.flatMap(({ up, present }) => {
@@ -2034,6 +2045,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       if (file.up > segments.length - 1) continue;
       let dir = shadowDir;
       for (let level = 0; level < file.up; level += 1) dir = path.dirname(dir);
+      if (payload.virtualWorkspace && path.resolve(dir) === resolvedWorkspaceRoot) continue;
       if (!inside(dir, mirrorRoot)) continue;
       await writeNew(path.join(dir, file.name), instructionBytes(projectBytes(Buffer.from(file.data, 'base64')), dir));
     }
@@ -2071,7 +2083,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       const base = file.base === 'workspace' ? shadowDir : sessionRoot;
       const target = path.resolve(base, ...file.path.split('/'));
       const allowed = file.base === 'workspace'
-        ? inside(target, mirrorRoot)
+        ? payload.virtualWorkspace ? inside(target, virtualParent) : inside(target, mirrorRoot)
         : inside(target, sessionRoot) && target !== mirrorRoot && !inside(target, mirrorRoot);
       if (!allowed) continue;
       await writeNew(target, markdownBytes(projectBytes(Buffer.from(file.data, 'base64')), target));

@@ -184,7 +184,8 @@ export function ConfirmDialog({
             }}
             onCloseAutoFocus={(event) => {
               const trigger = takeConfirmationMenuTrigger(event.target);
-              const target = restoreFocusTarget?.() ?? trigger;
+              const preferred = restoreFocusTarget?.();
+              const target = preferred?.isConnected ? preferred : trigger;
               if (target?.isConnected) {
                 event.preventDefault();
                 target.focus({ preventScroll: true });

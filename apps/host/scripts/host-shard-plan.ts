@@ -4,6 +4,7 @@ export const hostPlatforms: HostPlatform[] = ['ubuntu', 'macos', 'windows'];
 export const hostTestWorkers: Record<HostPlatform, number> = { ubuntu: 3, macos: 2, windows: 3 };
 export const windowsLiveTermination = ['src/assembly/agent-termination-executor.test.ts', 'src/assembly/wave4-worker-lifecycle.test.ts'];
 export const shardFileMarker = 'Host shard file: ';
+const heavyReview = /\/private-review-(cards|run|settlement)\.test\.ts$/;
 
 export function hostPlatformOf(nodePlatform: string): HostPlatform {
   if (nodePlatform === 'win32') return 'windows';
@@ -15,36 +16,36 @@ export function serialOn(platform: HostPlatform, startupMutex: ReadonlySet<strin
   return (file: string) => platform === 'windows' && (startupMutex.has(file) || windowsLiveTermination.includes(file));
 }
 
+function wallInRunOrder(sortedFiles: string[], weight: (file: string) => number, platform: HostPlatform) {
+  const lanes = Array.from({ length: hostTestWorkers[platform] }, () => 0);
+  for (const file of sortedFiles) lanes[lanes.indexOf(Math.min(...lanes))] += weight(file);
+  return Math.max(0, ...lanes);
+}
+
+function insertSorted(files: string[], file: string) {
+  const at = files.findIndex(other => other > file);
+  return at < 0 ? [...files, file] : [...files.slice(0, at), file, ...files.slice(at)];
+}
+
 export function planHostShards(files: string[], weight: (file: string) => number, count: number, platform: HostPlatform, startupMutex: ReadonlySet<string>) {
-  const workers = hostTestWorkers[platform];
   const serial = serialOn(platform, startupMutex);
-  const shards = Array.from({ length: count }, () => ({ files: [] as string[], ms: 0, parallelMs: 0, longestMs: 0, serialMs: 0 }));
-  const wallWith = (shard: typeof shards[number], file: string) => {
-    const ms = weight(file);
-    return serial(file)
-      ? Math.max(shard.longestMs, shard.parallelMs / workers) + shard.serialMs + ms
-      : Math.max(shard.longestMs, ms, (shard.parallelMs + ms) / workers) + shard.serialMs;
-  };
+  const shards = Array.from({ length: count }, () => ({ files: [] as string[], ms: 0, parallel: [] as string[], serialMs: 0 }));
   for (const file of [...files].sort((a, b) => weight(b) - weight(a) || (a < b ? -1 : a > b ? 1 : 0))) {
-    const target = shards.reduce((best, candidate) => wallWith(candidate, file) < wallWith(best, file) ? candidate : best);
     const ms = weight(file);
+    const apart = heavyReview.test(file) ? shards.filter(shard => !shard.files.some(other => heavyReview.test(other))) : shards;
+    const { shard: target } = (apart.length > 0 ? apart : shards).map(shard => ({ shard, wall: shard.serialMs + (serial(file)
+      ? wallInRunOrder(shard.parallel, weight, platform) + ms
+      : wallInRunOrder(insertSorted(shard.parallel, file), weight, platform)) }))
+      .reduce((best, next) => next.wall < best.wall || (next.wall === best.wall && next.shard.ms < best.shard.ms) ? next : best);
     target.files.push(file);
     target.ms += ms;
-    if (serial(file)) {
-      target.serialMs += ms;
-    } else {
-      target.parallelMs += ms;
-      target.longestMs = Math.max(target.longestMs, ms);
-    }
+    if (serial(file)) target.serialMs += ms;
+    else target.parallel = insertSorted(target.parallel, file);
   }
   return shards;
 }
 
 export function predictedWall(files: string[], weight: (file: string) => number, platform: HostPlatform, serial: (file: string) => boolean) {
-  const lanes = Array.from({ length: hostTestWorkers[platform] }, () => 0);
-  for (const file of files.filter(file => !serial(file))) {
-    const lane = lanes.indexOf(Math.min(...lanes));
-    lanes[lane] += weight(file);
-  }
-  return Math.max(0, ...lanes) + files.filter(serial).reduce((sum, file) => sum + weight(file), 0);
+  return wallInRunOrder(files.filter(file => !serial(file)).sort(), weight, platform)
+    + files.filter(serial).reduce((sum, file) => sum + weight(file), 0);
 }

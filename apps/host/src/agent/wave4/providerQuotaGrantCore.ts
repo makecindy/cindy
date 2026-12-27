@@ -7,6 +7,7 @@ import { getProviderRouteCredentialRevision, isProviderRouteMutationInProgress }
 import { providerQuotaRoute } from '../../../../desktop/src/main/host-window-adapters/providerQuotaWindowCore.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import { isBailianCodingUsageRoute, isDedicatedBailianCodingUsageConnection } from '../../../../desktop/src/shared/bailianCodingUsage.js';
+import { isKimiCodingProvider } from '../../../../desktop/src/shared/kimiCodingUsage.js';
 import { PROVIDER_ACCOUNT_USAGE_AGENTS, type ProviderAccountUsageRequest } from '../../../../desktop/src/shared/providerAccountUsage.js';
 import { requireHostWindowBinding } from '../../ipc/document-lifetime.js';
 import { hostOutbound } from '../../outbound.mjs';
@@ -72,13 +73,35 @@ export function createQuotaGrantCore(ports: Wave4ModelProvidersServices, life: A
       copilotCredentialReader: p => p.auth.oauth ? config.oauth.readCopilotUsageCredential(id, p.auth.oauth) : null,
       oauthReader: () => config.oauth.readCachedGenericOAuthAccessToken(id, current.auth.oauth),
     };
+    const oauth = current.auth.method === 'oauth' ? current.auth.oauth : undefined;
+    const credentialRevision = getProviderRouteCredentialRevision(providerId);
+    const assertRouteCurrent = () => {
+      if (provider() !== current || isProviderRouteMutationInProgress(providerId)
+        || getProviderRouteCredentialRevision(providerId) !== credentialRevision) denied();
+    };
+    if (route === 'credential') {
+      if (receipt) denied();
+      if (oauth && isKimiCodingProvider(current, agent)) {
+        scope.assertCurrent();
+        assertRouteCurrent();
+        try {
+          await config.oauth.refreshGenericOAuthIfNeeded(id, oauth);
+        } catch {
+          scope.assertCurrent();
+          assertRouteCurrent();
+          return { kind: 'usage', value: { status: 'unavailable', error: 'auth' } };
+        }
+        scope.assertCurrent();
+        assertRouteCurrent();
+      }
+    }
     const revision = () => {
-      if (provider() !== current || isProviderRouteMutationInProgress(providerId)) denied();
+      assertRouteCurrent();
       const keys = plan === 'coding' ? routes.map(a => config.readKey(providerId, a))
         : route === 'credential' ? [resolveProviderAccountUsage(providerId, agent, readers)]
         : current.auth.method === 'apiKey' ? PROVIDER_ACCOUNT_USAGE_AGENTS.map(a => config.readKey(providerId, a)) : [];
       if (plan === 'coding' && (!keys[0] || new Set<typeof keys[number]>(keys).size !== 1)) denied();
-      return createHmac('sha256', key).update(JSON.stringify([current, getProviderRouteCredentialRevision(providerId), keys])).digest('hex');
+      return createHmac('sha256', key).update(JSON.stringify([current, credentialRevision, keys])).digest('hex');
     };
     const binding = revision();
     const check = () => {
@@ -89,7 +112,6 @@ export function createQuotaGrantCore(ports: Wave4ModelProvidersServices, life: A
       try { scope.assertDelivery(); return revision() === binding; } catch { return false; }
     });
     if (route === 'credential') {
-      if (receipt) denied();
       const value = await readScopedProviderUsage(input, readers, {
         identity: binding, current: check,
         outbound: (url, init) => {
