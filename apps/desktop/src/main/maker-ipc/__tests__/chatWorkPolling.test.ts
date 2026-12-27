@@ -332,6 +332,29 @@ it('keeps direct work available and ignores an old in-flight failure after recon
   expect(nextAccount.probe).toHaveBeenCalledOnce();
 });
 
+it('checks once after a reconnect without restarting the idle or failure backoff', async () => {
+  const f = fixture(1);
+  f.poller.tick();
+  await vi.advanceTimersByTimeAsync(60_000);
+  f.probe.mockClear();
+  f.poller.reset(true);
+  await vi.advanceTimersByTimeAsync(14_000);
+  expect(f.probe).toHaveBeenCalledOnce();
+
+  f.probe.mockClear();
+  f.probe.mockRejectedValue(new Error('REQUEST_TIMEOUT'));
+  f.poller.reset(true);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(f.probe).toHaveBeenCalledTimes(1);
+  f.poller.reset(true);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(f.probe).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(3_900);
+  expect(f.probe).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(2_100);
+  expect(f.probe).toHaveBeenCalledTimes(3);
+});
+
 it('holds concurrent authentication renewals without erasing a longer rate limit on release', () => {
   const gate = createWorkRequestGate(errorInfo);
   const first = gate.hold(), second = gate.hold();

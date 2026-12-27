@@ -361,8 +361,18 @@ function rememberInterruptedMacUpdate(version: string, channelEpoch: number, app
   interruptedMacUpdate = { version, channelEpoch, applyAttempts: Math.max(knownAttempts, recordedAttempts) };
 }
 
+function isInterruptedMacUpdateForReadyPatch(): boolean {
+  return getInterruptedMacApplyAttempts(readyVersion, readyChannelEpoch) !== undefined;
+}
+
+function isInterruptedMacUpdateForPeerTarget(targetVersion?: string): boolean {
+  return targetVersion === undefined || readyVersion === targetVersion
+    ? isInterruptedMacUpdateForReadyPatch()
+    : false;
+}
+
 function hasUserActionInstallBlocker(): boolean {
-  return getInterruptedMacApplyAttempts(readyVersion, readyChannelEpoch) !== undefined
+  return isInterruptedMacUpdateForReadyPatch()
     || lastErrorCode === WINDOWS_UPDATER_RUNTIME_MISSING_ERROR_CODE
     || lastErrorCode === LINUX_INSTALLATION_UNSUPPORTED_ERROR_CODE;
 }
@@ -424,7 +434,6 @@ async function getAutoRelaunchBlockReasonForCurrentState(): Promise<AutoRelaunch
   if (!initialSettings.autoRelaunchOnIdle) return 'disabled';
   if (isDev()) return 'dev';
   if (currentStatus !== 'ready') return 'not-ready';
-  if (hasUserActionInstallBlocker()) return 'not-ready';
   if (isRelaunching || autoRelaunchInProgress) return 'relaunching';
   if (
     initialSettings.autoUpdateWindow
@@ -445,6 +454,11 @@ async function getAutoRelaunchBlockReasonForCurrentState(): Promise<AutoRelaunch
     lastBusyAtMs = nowMs;
     return 'busy';
   }
+  if (!enabled) return 'disabled';
+  if (dev) return 'dev';
+  if (status !== 'ready') return 'not-ready';
+  if (hasUserActionInstallBlocker()) return 'not-ready';
+  if (relaunching) return 'relaunching';
 
   return getAutoRelaunchBlockReason({
     enabled,
@@ -464,6 +478,7 @@ async function getAutoRelaunchBlockReasonForCurrentState(): Promise<AutoRelaunch
 
 export async function readIdleInstallBlockReasonForPeer(
   requesterDeviceId?: string,
+  targetVersion?: string,
 ): Promise<AutoRelaunchBlockReason | null> {
   if (isSleepWorkHeld()) return 'busy';
   if (await hasBusyTasks(requesterDeviceId)) {
@@ -471,6 +486,7 @@ export async function readIdleInstallBlockReasonForPeer(
     return 'busy';
   }
   if (isSleepWorkHeld()) return 'busy';
+  if (isInterruptedMacUpdateForPeerTarget(targetVersion)) return 'not-ready';
   return getAutoRelaunchBlockReason({
     enabled: true,
     isDev: false,
@@ -592,6 +608,7 @@ async function requestAutoRelaunch(
     }
 
     if (isSleepWorkHeld()) return { accepted: false, blockReason: 'busy' };
+    if (hasUserActionInstallBlocker()) return { accepted: false, blockReason: 'not-ready' };
     lastAutoRelaunchBlockReason = null;
     autoRelaunchInProgress = true;
     log.info('auto relaunch conditions met (%s), applying update v%s', reason, readyVersion ?? '<unknown>');
@@ -1960,6 +1977,7 @@ function executeUpdateLinux(debPath: string, installation: LinuxUserInstallation
 interface RelaunchOptions {
   shouldProceed?: () => boolean;
   autoPolicy?: AutoRelaunchPolicy;
+  isUnattended?: () => boolean;
 }
 
 async function executeRelaunch(theme: 'light' | 'dark', options?: RelaunchOptions): Promise<void> {
@@ -2072,6 +2090,19 @@ async function executeRelaunchUnguarded(
       setStatus('ready', { version: readyVersion ?? undefined, errorCode: LINUX_INSTALLATION_UNSUPPORTED_ERROR_CODE });
       return;
     }
+    if (lastErrorCode === LINUX_INSTALLATION_UNSUPPORTED_ERROR_CODE) {
+      lastErrorCode = undefined;
+    }
+  }
+
+  const isUnattendedAutoRelaunch = (): boolean =>
+    options?.autoPolicy !== undefined && (options.isUnattended?.() ?? true);
+
+  if (isUnattendedAutoRelaunch() && isInterruptedMacUpdateForReadyPatch()) {
+    log.info('executeRelaunch() cancelled — staged update requires manual installation');
+    isRelaunching = false;
+    autoRelaunchInProgress = false;
+    return;
   }
 
   const subagentGate = await reclaimSubagentRunnersForRelaunch({
@@ -2100,7 +2131,11 @@ async function executeRelaunchUnguarded(
   const sleepHeld = autoPolicy === 'scheduled'
     ? holdScheduledRelaunchForSleep('apply')
     : autoPolicy !== undefined && isSleepWorkHeld();
-  if (sleepHeld || (options?.shouldProceed && !options.shouldProceed())) {
+  if (
+    sleepHeld
+    || (isUnattendedAutoRelaunch() && isInterruptedMacUpdateForReadyPatch())
+    || (options?.shouldProceed && !options.shouldProceed())
+  ) {
     log.info('executeRelaunch() cancelled by caller condition; patch remains staged');
     isRelaunching = false;
     autoRelaunchInProgress = false;
@@ -2415,9 +2450,11 @@ export type AgentConfirmedAppUpdateResult =
 export async function applyConfirmedAppUpdateForAgent(options: {
   expectedVersion?: string;
   unattended?: boolean;
+  isUnattended?: () => boolean;
   beforeRelaunch: () => Promise<boolean>;
   beforeSpawn?: () => boolean;
 }): Promise<AgentConfirmedAppUpdateResult> {
+  const isUnattended = (): boolean => options.isUnattended?.() ?? Boolean(options.unattended);
   const currentVersion = app.getVersion();
   const targetVersionChanged = (
     actualVersion: string | undefined,
@@ -2528,6 +2565,10 @@ export async function applyConfirmedAppUpdateForAgent(options: {
     }
     return targetNotReady;
   }
+  const userActionRequired: AgentConfirmedAppUpdateResult = {
+    status: 'failed', reason: '已下载的更新需要手动确认重启后才能安装。', errorCode: 'relaunch_not_started',
+  };
+  if (isUnattended() && isInterruptedMacUpdateForReadyPatch()) return userActionRequired;
   if (!await options.beforeRelaunch()) return relaunchCancelled;
   if (betaReleaseInProgress || isRelaunching || autoRelaunchInProgress) return relaunchInProgress;
   const changedBeforeRelaunch = versionChanged();
@@ -2535,10 +2576,11 @@ export async function applyConfirmedAppUpdateForAgent(options: {
   if (!stagedTargetMatches() || !readyVersion) {
     return targetNotReady;
   }
+  if (isUnattended() && isInterruptedMacUpdateForReadyPatch()) return userActionRequired;
   const targetVersion = readyVersion;
   let cancelledBeforeSpawn: AgentConfirmedAppUpdateResult | null = null;
   await executeRelaunch(resolvedRelaunchTheme, {
-    ...(options.unattended ? { autoPolicy: 'idle' as const } : {}),
+    ...(isUnattended() ? { autoPolicy: 'idle' as const, isUnattended } : {}),
     shouldProceed: () => {
       cancelledBeforeSpawn = versionChanged()
         ?? (!stagedTargetMatches() ? targetNotReady : null)

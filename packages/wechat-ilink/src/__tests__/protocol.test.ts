@@ -68,6 +68,29 @@ describe("pure protocol utilities", () => {
     );
   });
 
+  it.each([
+    "面积是 3*4 和 5*6 平方米",
+    "计算 a*b 和 c*d 的和",
+    "**面积 3*4**",
+    "2*(1+3)*单价*数量",
+    "**注意**iOS 用户",
+    "iOS**重点**内容",
+    "**结论**3*4 和 5*6",
+  ])("keeps multiplication and bold asterisks in %s", (literal) => {
+    expect(filterWechatMarkdown(literal)).toBe(literal);
+  });
+
+  it("still handles emphasis and code around the multiplication rule", () => {
+    expect(filterWechatMarkdown("这是*重点*内容")).toBe("这是重点内容");
+    for (const literal of [
+      "这是 *word* 写法",
+      "这是 **重点** 内容",
+      "写作 `3*4 和 5*6` 即可",
+    ]) {
+      expect(filterWechatMarkdown(literal)).toBe(literal);
+    }
+  });
+
   it("filters image syntax in linear time for adversarial incomplete input", () => {
     const repeatedOpen = "![".repeat(50_000);
     const repeatedDestination = "![](".repeat(50_000);

@@ -607,7 +607,7 @@ describe('sessionShareImport', () => {
     expect(content0).toContain('2-doc.pdf');
 
     const imgIngest = cindyMediaMock.ingestCalls.find((c) => Buffer.from(c.buffer).equals(IMG1_BYTES));
-    expect(imgIngest?.refs).toEqual([{ refKind: 'import', refId: result.sessionId, originKind: 'user' }]);
+    expect(imgIngest?.refs).toEqual([{ refKind: 'import', refId: result.sessionId, originSessionId: result.sessionId, originKind: 'user' }]);
     expect(fs.existsSync(path.join(tmpRoot, 'cc-agent', 'images', result.sessionId, 'img-1.png'))).toBe(false);
     expect(fs.existsSync(path.join(sharedMediaRoot, result.sessionId, '2-doc.pdf'))).toBe(true);
   });
@@ -942,7 +942,7 @@ describe('sessionShareImport', () => {
 
     const call = cindyMediaMock.ingestCalls.find((c) => Buffer.from(c.buffer).equals(mp3));
     expect(call?.mimeType).toBe('audio/mpeg');
-    expect(call?.refs).toEqual([{ refKind: 'import', refId: result.sessionId, originKind: 'user' }]);
+    expect(call?.refs).toEqual([{ refKind: 'import', refId: result.sessionId, originSessionId: result.sessionId, originKind: 'user' }]);
 
     const hash = createHash('sha256').update(mp3).digest('hex');
     const expectedAbs = path.join(tmpRoot, 'cindy-media', 'blobs', hash.slice(0, 2), `${hash}.mp3`);
@@ -1005,7 +1005,7 @@ describe('sessionShareImport', () => {
     const call = cindyMediaMock.ingestCalls.find((c) => Buffer.from(c.buffer).equals(bytes));
     expect(call).toBeDefined();
     expect(call!.mimeType).toBe('image/png');
-    expect(call!.refs).toEqual([{ refKind: 'import', refId: result.sessionId, originKind: 'user' }]);
+    expect(call!.refs).toEqual([{ refKind: 'import', refId: result.sessionId, originSessionId: result.sessionId, originKind: 'user' }]);
     const txArgs = dbMock.txCalls[0].args as { messages: Array<{ content: string }> };
     expect(txArgs.messages[0].content).toContain(`cindy-media://blobs/${hash}.png`);
     expect(cindyMediaMock.removeSessionRefsCalls).toHaveLength(0);
