@@ -23,7 +23,7 @@ import { captureDeviceController, type DeviceReviewAuthority } from './deviceGit
 
 export const DEVICE_FILE_BROWSER_NOTES = {
   arrival: 'A request is bound to the link, sign-in, account database and hold generation it arrived with, before the dispatcher waits for anything. A replaced link or a finished hold never lets an older request through.',
-  visibility: 'A folder that belongs to a session is judged by the nearest session folder above it: hidden companion sessions stay hidden. Folder contents, lists, searches and change notices for a wider folder leave out hidden, sensitive and profile files. A folder no session uses behaves as it does on Desktop, because phones browse folders before they start a task.',
+  visibility: 'A folder that belongs to a session is judged by the nearest session folder above it: hidden companion sessions stay hidden. Folder contents, lists, searches and change notices for a wider folder leave out hidden, sensitive and profile files, and links to them. A folder no session uses behaves as it does on Desktop, because phones browse folders before they start a task.',
   paths: 'The checks read a relative path exactly as the file operation does, so a backslash cannot mean one file here and another there. A read is judged by where the file really is; a change also by where the entry itself is, since renaming or deleting a link changes the folder that holds it. The requested folder is resolved once, and that same folder is checked and opened. Whole-folder lists and searches ignore relPath, so the folder itself is checked. A list or search leaves protected files out before it counts, because a total or a truncated flag that still counted them would let someone guess their text one character at a time. System names for the same disk, such as /System/Volumes/Data on macOS or a share of this computer on Windows, are refused because they hide where a file really is. A home folder that is itself a blocked system folder, such as /root, does not hide the workspaces in it.',
   profile: 'The Cindy profile holds sign-ins and databases. Only folders that sessions use inside it can be reached, also through a linked profile path. A folder that holds the profile or a hidden companion folder cannot be renamed or deleted.',
   watches: 'A change watch belongs to the sign-in it started under and survives a hold. When that sign-in is replaced it sends nothing more, and the next subscription starts a new one. Access and the names it may send are checked again for every batch of changes, so a folder that is hidden later stops at once. While the account database is briefly closed, changes are left out and the watch stays.',
@@ -160,10 +160,11 @@ async function protectedBelow(workdir: string, profileDir: string) {
   const root = await realTarget(workdir);
   const kept = [...await sensitivePaths(), await realTarget(profileDir), ...await hiddenFolders()];
   const blocked = kept.filter(entry => entry !== root && inside(root, entry));
+  const refused = blocked.map(fold);
   return {
     root,
     paths: blocked.map(entry => path.relative(root, entry).split(path.sep).join('/')),
-    shown: (relPath: string) => isPathAllowedAgainst(fold(path.join(root, relPath)), blocked.map(fold)),
+    shown: (relPath: string) => isPathAllowedAgainst(fold(path.join(root, relPath)), refused),
   };
 }
 
@@ -212,7 +213,13 @@ export function createDeviceFileBrowser(ports: DeviceFilePorts) {
     await sharedWorkdir();
     arrival.assertCurrent(operation);
     if (!kept) return result;
-    if (listing) return (result as DirEntry[]).filter(entry => kept.shown(entry.name));
+    if (listing) {
+      const entries = result as DirEntry[];
+      if (entries.every(entry => entry.symlinkTarget === undefined)) return entries;
+      const { shown } = await protectedBelow(workdir, ports.profileDir);
+      arrival.assertCurrent(operation);
+      return entries.filter(entry => entry.symlinkTarget === undefined || shown(entry.symlinkTarget));
+    }
     const listed = result as { matches?: { relPath: string }[] };
     return listed.matches ? { ...listed, matches: listed.matches.filter(match => kept.shown(match.relPath)) } : result;
   }

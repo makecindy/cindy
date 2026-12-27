@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { listAllFiles } from '../listAllFiles.js';
 import { RipgrepSearcher } from '../search/RipgrepSearcher.js';
 import type { SearchEvent, SearchMatch } from '../search/types.js';
 import { KNOWN_TEXT_FILENAMES, SUPPORTED_TEXT_EXTS } from '../textFileExts.js';
@@ -103,6 +104,7 @@ describe('RipgrepSearcher brace glob real rg equivalence', () => {
     const found = await runSearcherMatches(dir, 'needle', true, 3, excluded);
     expect(found.hits).toEqual([1, 2, 3].map((line) => `open/Data [x]/a.json:${line}`));
     expect(await runSearcherMatches(dir, 'needle', true, 4, excluded)).toMatchObject({ total: 3, truncated: false });
+    expect(await listAllFiles({ workdir: dir, rgPath: 'rg', cap: 1, exclude: excluded })).toMatchObject({ files: ['open/Data [x]/a.json'], truncated: false });
   });
 
   it.skipIf(!hasRealRg)('matches the exact same files as individual --iglob arguments across extensions, dotfiles, compound exts, and filenames', async () => {

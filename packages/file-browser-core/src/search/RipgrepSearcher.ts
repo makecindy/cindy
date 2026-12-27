@@ -92,6 +92,11 @@ export const TEXT_FILE_GLOB_ARGS: readonly string[] = buildTextFileGlobArgs(
   KNOWN_TEXT_FILENAMES,
 );
 
+export function excludedPathArgs(paths: readonly string[] = []): string[] {
+  return paths.map((relPath) => `!/${relPath.replace(/[\\*?[\]{}]/g, '?')}`)
+    .flatMap((glob) => ['--iglob', glob, '--iglob', `${glob}/**`]);
+}
+
 interface RgJsonBegin {
   type: 'begin';
   data: { path: { text?: string } | { bytes: string } };
@@ -193,8 +198,7 @@ export class RipgrepSearcher extends EventEmitter {
       `--max-count=${query.maxMatches}`,
       '--hidden',
       ...TEXT_FILE_GLOB_ARGS,
-      ...(query.exclude ?? []).map((relPath) => `!/${relPath.replace(/[\\*?[\]{}]/g, '?')}`)
-        .flatMap((glob) => ['--iglob', glob, '--iglob', `${glob}/**`]),
+      ...excludedPathArgs(query.exclude),
     ];
     if (!query.caseSensitive) args.push('-i');
     if (this.projectRootOnly) args.push('--no-config', '--no-follow');

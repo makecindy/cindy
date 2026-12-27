@@ -130,6 +130,8 @@ it('separates complete enumeration from tree presentation filters', async () => 
   expect((await listDir(root, 'dist')).map(e => e.relPath)).toEqual(['dist/app.js']);
   await expect(listDir(root, '', null, { maxEntries: 2 })).rejects.toThrow('DIRECTORY_TOO_LARGE');
   await expect(listDir(root, '', null, { maxEntries: NaN })).rejects.toThrow('Invalid');
+  const accepts = (name: string) => name.startsWith('.') || name === 'dist';
+  for (const opts of [{ maxEntries: 2 }, {}]) expect((await listDir(root, '', null, { ...opts, accepts })).map(e => e.name).sort()).toEqual(['.env', 'dist']);
   await expect(listDir(root, '../')).rejects.toThrow('escapes');
 });
 

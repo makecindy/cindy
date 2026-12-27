@@ -136,6 +136,7 @@ async function resolveDirectoryLink(realRoot: string, abs: string): Promise<{ ab
 export interface ListDirOptions {
   maxEntries?: number;
   docMode?: boolean;
+  accepts?(name: string): boolean;
 }
 
 const DOC_MODE_EXTS = new Set([
@@ -236,7 +237,7 @@ async function hasDocDescendant(
   return hasDocDescendantInner(realRoot, abs, relPath, matcher, { v: false }, ancestors);
 }
 
-async function readDirentsWithLimit(abs: string, maxEntries: number): Promise<Dirent[]> {
+async function readDirentsWithLimit(abs: string, maxEntries: number, accepts?: (name: string) => boolean): Promise<Dirent[]> {
   const bufferSize = Math.min(maxEntries + 1, OPENDIR_MAX_BUFFER_SIZE);
   const dir = await fs.opendir(abs, { bufferSize });
   const dirents: Dirent[] = [];
@@ -244,6 +245,7 @@ async function readDirentsWithLimit(abs: string, maxEntries: number): Promise<Di
     for (;;) {
       const entry = await dir.read();
       if (entry === null) return dirents;
+      if (accepts?.(entry.name) === false) continue;
       if (dirents.length >= maxEntries) {
         throw new Error('DIRECTORY_TOO_LARGE');
       }
@@ -282,10 +284,10 @@ export async function listDir(
     return folders;
   })();
   const dirents = opts.maxEntries !== undefined
-    ? await readDirentsWithLimit(abs, opts.maxEntries)
-    : opts.docMode
+    ? await readDirentsWithLimit(abs, opts.maxEntries, opts.accepts)
+    : (opts.docMode
       ? await readDocDirents(abs)
-      : await fs.readdir(abs, { withFileTypes: true });
+      : await fs.readdir(abs, { withFileTypes: true })).filter(entry => opts.accepts?.(entry.name) !== false);
   const docAncestors = opts.docMode ? new Set(await loadAncestors()) : undefined;
 
   const candidates: (DirEntry | null)[] = [];

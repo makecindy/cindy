@@ -283,6 +283,7 @@ export async function runLocalFileOp(
       return listDir(workdir, args.relPath ?? '', matcher, {
         docMode: args.includeIgnored === true ? false : args.docMode,
         maxEntries: args.maxEntries,
+        accepts: ports.accepts,
       });
     }
     case 'readFile': {
@@ -345,7 +346,7 @@ export async function runLocalFileOp(
     }
     case 'listAllFiles': {
       try {
-        return await listAllFiles({ workdir, rgPath: ports.rgPath(), cap: args.cap, accepts: ports.accepts });
+        return await listAllFiles({ workdir, rgPath: ports.rgPath(), cap: args.cap, exclude: ports.searchExclude, accepts: ports.accepts });
       } catch (err) {
         return { files: [] as string[], truncated: false, elapsedMs: 0, error: String(err) };
       }
@@ -366,7 +367,7 @@ export async function runLocalFileOp(
         const st = await statEntry(workdir, relPath);
         if (st.type !== 'file')
           return { ok: false as const, code: 'THUMB_FAILED' as const, message: 'not a file' };
-        const abs = path.resolve(workdir, relPath);
+        const abs = path.join(workdir, st.relPath);
         const realAbs = await fsp.realpath(abs);
         const realRoot = await fsp.realpath(workdir);
         if (realAbs !== realRoot && !realAbs.startsWith(realRoot + path.sep)) {

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { loadIgnoreMatcher } from './ignore.js';
 import { scopedLogger } from './logging.js';
 import { createRipgrepStderrTracker } from './ripgrepStderr.js';
+import { excludedPathArgs } from './search/RipgrepSearcher.js';
 
 const log = scopedLogger('file-browser/listAllFiles');
 
@@ -16,6 +17,7 @@ export interface ListAllFilesArgs {
   workdir: string;
   rgPath: string;
   cap?: number;
+  exclude?: readonly string[];
   accepts?(relPath: string): boolean;
 }
 
@@ -30,7 +32,7 @@ export function listAllFiles(args: ListAllFilesArgs): Promise<ListAllFilesResult
   const start = Date.now();
 
   return new Promise((resolve, reject) => {
-    const rgArgs = ['--files', '--null', '--hidden', '--', '.'];
+    const rgArgs = ['--files', '--null', '--hidden', ...excludedPathArgs(args.exclude), '--', '.'];
     let child: ChildProcessWithoutNullStreams;
     try {
       child = spawn(args.rgPath, rgArgs, {

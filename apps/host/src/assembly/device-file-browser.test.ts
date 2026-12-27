@@ -296,6 +296,53 @@ test('path escapes, sensitive files, the Cindy profile and hidden companion fold
   assert.deepEqual(await names(w.root, 'team'), ['companion']);
 });
 
+test('a thumbnail shows the image that was checked, however its path is written', async t => {
+  const w = setup(t);
+  const { call } = routed(t, w);
+  const image = (dir: string, width: number) => {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'photo.svg'), `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="4"><rect width="${width}" height="4"/></svg>`);
+  };
+  for (const [dir, workdir, peer] of [[w.companion, w.root, 'phone'], [w.profileDir, w.root, 'phone'], [w.ssh, home, 'phone'], [path.join(w.repo, 'inner'), w.repo, guestPeer]] as const) {
+    if (peer === guestPeer) w.sql.prepare("UPDATE sessions SET working_dir = stored(?) WHERE id = 'companion'").run(dir);
+    image(dir, 32);
+    image(path.join(workdir, 'public'), 8);
+    const relative = path.relative(workdir, dir).split(path.sep).join('/');
+    const { root } = path.parse(dir);
+    const fromRoot = path.relative(root, dir).split(path.sep).join('/');
+    image(path.join(workdir, fromRoot), 8);
+    const up = relative.split('/').map(() => '..').join('\\');
+    await refused(call('thumbnail', { workdir, relPath: `${relative}/photo.svg` }, peer));
+    for (const relPath of ['public/photo.svg', `${relative}/${up}\\public\\x/../photo.svg`, `./${root[0] === '/' ? 'C' : root[0]}:/../${fromRoot}/photo.svg`]) {
+      const { width } = await ok(call('thumbnail', { workdir, relPath }, peer)) as unknown as { width: number };
+      assert.equal(width, 8, relPath);
+    }
+    if (process.platform === 'win32') continue;
+    fs.rmSync(path.join(workdir, 'public\\photo.svg'), { force: true });
+    fs.symlinkSync(path.join(dir, 'photo.svg'), path.join(workdir, 'public\\photo.svg'));
+    const { width } = await ok(call('thumbnail', { workdir, relPath: 'public\\photo.svg' }, peer)) as unknown as { width: number };
+    assert.equal(width, 8, 'a file whose own name has a backslash');
+  }
+});
+
+test('a folder listing neither shows nor counts hidden folders, and leaves out links to them', async t => {
+  const w = setup(t);
+  const { call } = routed(t, w);
+  const names = async (input: object) => (await call('listDir', { workdir: w.root, ...input }) as { name: string; symlinkTarget?: string }[]).map(entry => entry.name).sort();
+  for (const [name, target] of [['friend', w.companion], ['data', w.profileDir], ['open', w.plain], ['crew', path.join(w.root, 'team')]])
+    fs.symlinkSync(target!, path.join(w.root, name!), 'junction');
+  fs.symlinkSync(w.companion, path.join(w.root, 'plain', 'nested'), 'junction');
+
+  const top = await names({ relPath: '' });
+  assert.deepEqual(top.filter(name => ['friend', 'data', 'open', 'crew'].includes(name)), ['crew', 'open']);
+  assert.deepEqual(await names({ relPath: 'plain' }), ['note.txt']);
+  fs.writeFileSync(path.join(w.root, 'team', 'plan.txt'), PRIVATE);
+  for (const limit of [{}, { maxEntries: 1 }, { docMode: true }]) assert.deepEqual(await names({ relPath: 'team', ...limit }), ['plan.txt']);
+  w.sql.exec("INSERT INTO bot_profiles VALUES('bot','active',NULL); INSERT INTO bot_session_links VALUES('companion','bot')");
+  assert.ok((await names({ relPath: '' })).includes('friend'), 'a companion that is shown again keeps its links');
+  await refused(call('listDir', { workdir: w.root, relPath: 'team', maxEntries: 1 }), /DIRECTORY_TOO_LARGE/);
+});
+
 test('a linked profile path still opens its session folders and nothing else', async t => {
   const w = setup(t);
   const linked = path.join(base, path.basename(w.root) + '-linked');
@@ -374,6 +421,7 @@ test('file lists and searches leave out sensitive, profile and hidden files belo
 const args = process.argv.slice(2);
 const ascii = text => text.replace(/[A-Z]/g, letter => letter.toLowerCase());
 const left = ${honours} ? args.filter(arg => arg.startsWith('!/')).map(arg => ascii(arg.slice(2))) : [];
+require('node:fs').writeFileSync(${JSON.stringify(rg)} + '.left', args.filter(arg => arg.startsWith('!/')).join());
 const names = ${JSON.stringify(names)}.filter(name => !left.some(dir => (ascii(name) + '/').startsWith(dir + '/')));
 process.stdout.write(args[0] === '--files' ? names.map(name => './' + name + '\\0').join('') : names.map(name =>
   JSON.stringify({ type: 'match', data: { path: { text: ${JSON.stringify(base)} + '/' + name }, lines: { text: 'hit' }, line_number: 1, submatches: [] } }) + '\\n').join(''));
@@ -384,6 +432,7 @@ process.stdout.write(args[0] === '--files' ? names.map(name => './' + name + '\\
     for (const [op, input] of [['listAllFiles', {}], ['searchCollect', { query: 'hit' }]] as const) {
       const reply = await call(op, { workdir: base, relPath: undefined, ...input }) as { totalMatches?: number };
       assert.match(JSON.stringify(reply), /plain/);
+      assert.match(fs.readFileSync(rg + '.left', 'utf8'), /companion/, 'hidden folders are never walked');
       assert.doesNotMatch(JSON.stringify(reply), /\.ssh|companion|CindyHost|cole/);
       if (honours && op === 'searchCollect') assert.equal(reply.totalMatches, 1);
     }
