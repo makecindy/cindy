@@ -10355,7 +10355,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       ) : null}
     </>
   );
-  // Keep the same suggestion batch and import scan when the editor changes sides.
   const homeContent = (
     <div
       key="home"
@@ -10860,7 +10859,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   />
                   {!bottomDraft && draftNotices}
                 </div>
-                {/* Reserve the session gap (2.5 + 1.5) and context control (ring only for plugin engines). */}
                 {bottomDraft && (
                   <div aria-hidden="true" className={cn('mt-4 shrink-0', activePluginEngine ? 'h-5' : 'h-6')} />
                 )}
