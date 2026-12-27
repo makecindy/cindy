@@ -1,3 +1,4 @@
+import type { GroupToolOutcome } from '@cindy/mcps';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   buildGroupReplyFollowMessage,
@@ -42,7 +43,7 @@ function harness(options: {
   let clock = 1_000_000;
   const groupMessages: FakeMessage[] = [];
   const deliveries: GroupReplyFollowDelivery[] = [];
-  const reads = vi.fn(async (input: { groupId: string; threadRootId?: string; afterSeq: string; limit: number }) => {
+  const reads = vi.fn(async (input: { groupId: string; threadRootId?: string; afterSeq: string; limit: number }): Promise<GroupToolOutcome> => {
     const after = BigInt(input.afterSeq);
     const rows = groupMessages
       .filter(m => BigInt(m.seq) > after)
@@ -508,6 +509,43 @@ describe('group reply follow-ups', () => {
     h.follows.notifyGroup(GROUP);
     await h.follows.flush();
     expect(h.deliveries.map(d => d.messageId)).toEqual(['answer', 'answer', 'later']);
+  });
+
+  it.each(['read', 'delivery', 'persistent'] as const)('preserves one merged signal after a %s failure', async failure => {
+    let attempts = 0;
+    const h = harness({ deliver: () => failure === 'delivery' && !attempts++ ? 'retry' : 'delivered' });
+    const gate = Promise.withResolvers<void>();
+    const read = h.reads.getMockImplementation()!;
+    h.reads.mockImplementationOnce(async input => { await gate.promise; return read(input); });
+    h.follows.follow({
+      sessionId: 'slow', groupId: GROUP, groupName: 'xd-payroll', questionMessageId: 'slow', askerActorId: ASKER, seq: '10',
+    });
+    await vi.advanceTimersByTimeAsync(1_500);
+    h.start();
+    await vi.advanceTimersByTimeAsync(1_500);
+    h.groupMessages.push(message('answer', 11), message('later', 12));
+    h.follows.notifyGroup(GROUP, [{ threadRootId: QUESTION, quotedMessageId: null }]);
+    await vi.advanceTimersByTimeAsync(1_500);
+    let failures = 0;
+    h.reads.mockImplementation(async input => {
+      if (input.threadRootId === QUESTION && (failure === 'persistent' || (failure === 'read' && failures === 0))) {
+        failures++;
+        return { ok: false, errorCode: 'SERVICE_ERROR', message: '' };
+      }
+      return read(input);
+    });
+    gate.resolve();
+    await vi.advanceTimersByTimeAsync(15_000);
+    const target = h.records().find(r => r.questionMessageId === QUESTION);
+    if (failure === 'persistent') {
+      expect(failures).toBe(2);
+      expect(target).toMatchObject({ deliveries: 0, threadSeq: '10' });
+    } else {
+      expect(target).toMatchObject({ deliveries: 1, threadSeq: '12' });
+      expect(h.deliveries.at(-1)?.messageId).toBe('later');
+      if (failure === 'delivery') expect(h.deliveries[1]!.clientId).toBe(h.deliveries[0]!.clientId);
+    }
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('drops the follow-up when the asking task is gone', async () => {
