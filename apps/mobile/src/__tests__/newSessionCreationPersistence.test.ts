@@ -1,4 +1,10 @@
-import type { Dispatch, SetStateAction } from 'react';
+import { createElement, type Dispatch, type SetStateAction } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { DeviceLinkError } from '@cindy/device-link';
+import { isAutoRecoveringRemoteError } from '../device-link/remoteStatus';
+import { EMPTY_INPUT_PROJECTION } from '../session/inputProjection';
+import { usePendingOutboxActions } from '../session/usePendingSendActions';
+import { i18n } from '../i18n';
 import { reserveNewSessionCreation, prepareNewSessionCreation, newSessionCreationPreparationServices } from '@/session/prepareNewSessionCreation';
 import type { NewSessionDraft } from '@/session/newSession';
 import type { WorktreeCreateRequest } from '@/session/newSessionWorktree';
@@ -20,6 +26,7 @@ import { createDurableOutboxDelivery } from '../session/durableOutboxDelivery';
 import type { InputProjection, QueuedRemoteMessage, RemoteSession } from '../session/types';
 import { closeMobileSideChat } from '../session/sideChatClose';
 
+vi.mock('react-native', () => ({ Alert: { alert: vi.fn() } }));
 const disk = vi.hoisted(() => ({
   data: new Map<string, string>(),
   fail: false,
@@ -1907,7 +1914,66 @@ it.each(['not-found', 'deleted'] as const)(
   },
 );
 
-it('keeps retrying a failed cancel-requested side chat record across concurrent error updates', async () => {
+it('cleans up a queued side chat cancellation after retry times out and the account is reactivated', async () => {
+  const accountId = getMobileAuthOwner().accountKey;
+  const item = buildOutboxItem({ clientId: 'retry-cancel', sessionId: 'child', text: 'hello',
+    permissionModeAtSend: 'ask', readyAttachments: [], claimedUploads: [] });
+  await mobileDurableOutbox.add({
+    version: 1, accountId, deviceId: 'pc', createdAt: 1, item, uploads: [],
+    state: 'confirming', cancelRequested: true, enqueueStarted: true,
+    prepared: { clientId: item.clientId } as QueuedRemoteMessage,
+  });
+  const row = { id: 'child', parentSessionId: 'parent', status: 'active', source: 'side-chat' } as RemoteSession;
+  const missing = new Error('[NOT_FOUND] Session 不存在');
+  const cancel = vi.fn<() => Promise<boolean>>()
+    .mockRejectedValueOnce(new Error('cancel failed'))
+    .mockRejectedValueOnce(new DeviceLinkError('INVOKE_TIMEOUT', 'timed out'));
+  const enqueue = vi.fn(async () => EMPTY_INPUT_PROJECTION);
+  const deliver = (deleted = false) => createDurableOutboxDelivery({
+    store: mobileDurableOutbox, isCurrent: () => true, canRun: () => true,
+    projection: async () => {
+      if (deleted) throw missing;
+      return { ...EMPTY_INPUT_PROJECTION, sessionId: item.sessionId, inputDeliveryVersion: 1 };
+    },
+    session: async () => { throw missing; },
+    prepare: async () => { throw new Error('unexpected prepare'); },
+    upload: async () => { throw new Error('unexpected upload'); },
+    enqueue, cancel, history: async () => false, bindProjection: () => () => {},
+    cleanup: async () => {}, discardUploads: () => {}, retryable: isAutoRecoveringRemoteError,
+    describe: String, confirmationMessage: 'confirm', clearedMessage: 'cleared',
+  }).run();
+  await deliver();
+  expect(getCurrentMobileOutboxRecords()[0]).toMatchObject({ state: 'failed', cancelRequested: true });
+  let actions!: ReturnType<typeof usePendingOutboxActions>;
+  function Screen() {
+    actions = usePendingOutboxActions({
+      deviceId: 'pc', deviceName: 'Computer', sessionId: item.sessionId, router: { push: vi.fn() },
+      outboxSessionAliveRef: { current: item.sessionId }, setError: vi.fn(), setQueueSelectedClientId: vi.fn(), t: i18n.t,
+    });
+    return null;
+  }
+  renderToStaticMarkup(createElement(Screen));
+  actions.retryOutboxItem(item.clientId);
+  await vi.waitFor(() => expect(getCurrentMobileOutboxRecords()[0].state).toBe('queued'));
+  await deliver();
+  expect(cancel).toHaveBeenCalledTimes(2);
+  expect(getCurrentMobileOutboxRecords()[0]).toMatchObject({ state: 'queued', cancelRequested: true });
+  await expect(closeMobileSideChat({
+    row, parentId: 'parent', shardId: 'pc', maker: { getSession: async () => row },
+    readLocalSession: () => row, invokePatchMeta: async () => {}, confirm: async () => true,
+    isCurrent: () => true, cancelOutbox: cancelSideChatOutboxRecords, discardPending: async () => {},
+    removePendingId: async () => {}, clearDraft: vi.fn(), applyClosedStatus: vi.fn(),
+  })).resolves.toBe('closed');
+  expect.soft(mobileDurableOutbox.getSnapshot()[0]).toMatchObject({ state: 'host-owned', cleanupOutcome: 'cancelled' });
+  await deliver(true);
+  await mobileDurableOutbox.activate('');
+  await mobileDurableOutbox.activate(accountId);
+  expect(mobileDurableOutbox.getSnapshot()).toEqual([]);
+  expect(enqueue).not.toHaveBeenCalled();
+});
+
+it.each([['failed', 'failed'], ['failed', 'queued'], ['queued', 'failed'], ['queued', 'queued']] as const)(
+  'keeps retrying a %s cancel-requested side chat record across concurrent error updates to %s', async (state, nextState) => {
   const accountId = getMobileAuthOwner().accountKey;
   const item = buildOutboxItem({
     clientId: 'failed-cancel-race',
@@ -1922,7 +1988,7 @@ it('keeps retrying a failed cancel-requested side chat record across concurrent 
     accountId,
     deviceId: 'pc',
     createdAt: 1,
-    state: 'failed',
+    state,
     cancelRequested: true,
     enqueueStarted: true,
     prepared: { clientId: item.clientId } as QueuedRemoteMessage,
@@ -1947,7 +2013,7 @@ it('keeps retrying a failed cancel-requested side chat record across concurrent 
       await new Promise<void>(resolve => { release = resolve; });
     }
   };
-  const concurrentUpdate = mobileDurableOutbox.update(record, { error: 'second error' });
+  const concurrentUpdate = mobileDurableOutbox.update(record, { state: nextState, error: 'second error' });
   await writeEntered;
   disk.onSetItem = undefined;
   const closing = closeMobileSideChat({

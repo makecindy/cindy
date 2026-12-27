@@ -98,11 +98,10 @@ export async function cancelSideChatOutboxRecords(sessionId: string, deviceId: s
     !record.chat && record.deviceId === deviceId && record.item.sessionId === sessionId;
   const records = getCurrentMobileOutboxRecords().filter(matches);
   for (const record of records) {
-    const allowFailedCancelRequested = record.state === 'failed' && record.cancelRequested === true;
     let current = record;
     while ((current.state === 'queued' || current.state === 'failed')
       && !current.historyConfirmed
-      && (!current.cancelRequested || (allowFailedCancelRequested && current.state === 'failed'))) {
+      && (!current.cancelRequested || record.cancelRequested)) {
       try {
         await mobileDurableOutbox.update(current, {
           state: 'host-owned',
