@@ -20,7 +20,7 @@ import { createDbClientForHandle } from '../../../desktop/src/main/localDb/clien
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { configureSqliteVecExtPath } from '../../../desktop/src/main/localDb/sqliteVecLoader.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
-import { initLogger, getCurrentMainLogPath } from '../../../desktop/src/main/logger.js';
+import { flushMainLogSync, initLogger, getCurrentMainLogPath } from '../../../desktop/src/main/logger.js';
 import { getActiveCatalog, setManagedProviders } from '../../../desktop/src/main/maker-host/active-catalog.js';
 import {
   hasCustomProviderKey,
@@ -53,6 +53,18 @@ const REALM = 'cn';
 const FAKE_KEY_A = 'fake-enterprise-key-alpha-9911';
 const FAKE_KEY_B = 'fake-enterprise-key-beta-8822';
 const FAKE_LOCAL_KEY = 'fake-local-custom-key-do-not-fallback-7733';
+
+const SUITE_LOG_DIR = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), 'host-byok-runtime-logs-')));
+initLogger({ logDir: SUITE_LOG_DIR, isPackaged: true, level: 'debug', version: 'host-byok-runtime-fixture' });
+test.after(() => {
+  flushMainLogSync({ enterSyncMode: true });
+  try {
+    fs.rmSync(SUITE_LOG_DIR, { recursive: true, force: true });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code !== 'EBUSY' && code !== 'EPERM') throw error;
+  }
+});
 
 function providersPayload(
   orgId: string,
@@ -137,17 +149,27 @@ async function createHostByokFixture(
     ownerId?: string;
     profileMode?: 'exclusive' | 'shared';
     now?: () => number;
+    onCatalogChanged?: () => void;
     serverApi: <T>(path: string, opts: ApiFetchOptions) => Promise<T>;
   },
 ) {
+  const cleanups: Array<() => unknown> = [];
+  const after = (step: () => unknown) => { cleanups.push(step); };
+  t.after(async () => {
+    let firstError: unknown;
+    while (cleanups.length > 0) {
+      const step = cleanups.pop()!;
+      try { await step(); } catch (err) { firstError ??= err; }
+    }
+    if (firstError !== undefined) throw firstError;
+  });
+
   const rawRoot = await mkdtemp(join(fs.realpathSync.native(tmpdir()), 'host-byok-runtime-'));
   const root = fs.realpathSync.native(rawRoot);
   const profileDir = join(root, 'profile');
-  const logDir = join(profileDir, 'logs');
-  fs.mkdirSync(logDir, { recursive: true });
-  t.after(() => rm(root, { recursive: true, force: true }));
+  fs.mkdirSync(profileDir, { recursive: true });
+  after(() => rm(root, { recursive: true, force: true }));
 
-  initLogger({ userDataDir: profileDir, isPackaged: true, logDir });
   const ownerId = options.ownerId ?? OWNER_A;
   configureAppDataDir(root);
   configureHostOwner({ userDataDir: profileDir, ownerId, mode: 'cloud' });
@@ -163,7 +185,7 @@ async function createHostByokFixture(
   });
   const dbClient = createDbClientForHandle(db);
   setCurrentDbClient(dbClient, ownerId);
-  t.after(() => {
+  after(() => {
     clearCurrentDbClient(dbClient);
     db.db.close();
   });
@@ -202,12 +224,15 @@ async function createHostByokFixture(
       if (held) throw Object.assign(new Error('Profile is currently held for desktop'), { code: 'PRECONDITION_FAILED' });
     },
     onStatusChange: (status) => { statusEvents.push(status); },
-    onCatalogChanged: () => { catalogChanges += 1; },
+    onCatalogChanged: () => {
+      catalogChanges += 1;
+      options.onCatalogChanged?.();
+    },
     onPricingChanged: () => { pricingChanges += 1; },
     onCodexRoutesChanged: () => { codexChanges += 1; },
     now: options.now,
   });
-  t.after(() => {
+  after(() => {
     runtime.close();
     setManagedProviders([]);
     setByokPricing({});
@@ -222,7 +247,7 @@ async function createHostByokFixture(
     isProfileHeld: () => held,
     profileHoldGeneration: () => holdGen,
   });
-  t.after(async () => { await providerConfig.close(); });
+  after(async () => { await providerConfig.close(); });
   await providerConfig.loadCatalog({ disableFetch: true });
 
   const instanceId = 'host-byok-rt-test-1';
@@ -263,9 +288,10 @@ async function createHostByokFixture(
   };
 
   return {
+    after,
     root,
     profileDir,
-    logDir,
+    logDir: SUITE_LOG_DIR,
     credentials,
     runtime,
     providerConfig,
@@ -636,7 +662,7 @@ test('offline unexpired cache (<24h) keeps working while expired cache (>24h) fa
     modelAccessApiBaseUrl: () => 'https://model-access.invalid',
     now: () => clock,
   });
-  t.after(() => freshOffline.close());
+  f.after(() => freshOffline.close());
   freshOffline.setOwner(OWNER_A, REALM, ORG_A, 2);
   assert.equal(readByokCredential('byok-offline', 'codex'), FAKE_KEY_A, 'unexpired offline cache (<24h) must load and stay usable');
   assert.equal(await freshOffline.sync(), false);
@@ -710,7 +736,7 @@ test('offline unexpired cache (<24h) keeps working while expired cache (>24h) fa
     modelAccessApiBaseUrl: () => 'https://model-access.invalid',
     now: () => clock,
   });
-  t.after(() => expiredColdStart.close());
+  f.after(() => expiredColdStart.close());
   expiredColdStart.setOwner(OWNER_A, REALM, ORG_A, 3);
   assert.equal(readByokCredential('byok-offline', 'codex'), null, 'expired cache (>24h) on cold start must not be loaded');
   assert.equal(isInstalledByokProvider('byok-offline'), false);
@@ -735,7 +761,223 @@ test('single-writer boundary: shared profile mode refuses sync and never writes 
   const retryReply = await f.callIpc('model-access:byok-retry');
   assert.equal(retryReply.status, 409);
   assert.equal((retryReply.body as { error?: { code?: string } }).error?.code, 'PRECONDITION_FAILED');
+  await f.runtime.getDisplayProviders();
+  await f.runtime.getStatus();
   assert.equal(serverCalls, 0);
   assert.equal(f.writeCount, 0);
   assert.equal(readByokCredential('byok-acme', 'codex'), null);
+});
+
+test('throttled read refresh recovers after startup failure, tracks server updates without loops, auto-resyncs on 24h expiry, and defers during hold', async (t) => {
+  let clock = 1_700_000_000_000;
+  let stage: 'startup-fail' | 'v1' | 'v2' | 'expiry-offline' | 'expiry-resync' | 'post-hold' = 'startup-fail';
+  let providerFetches = 0;
+  let credFetches = 0;
+  let catalogChangeNotifications = 0;
+  let nextStageSettled = Promise.withResolvers<void>();
+  let v1Gate = Promise.withResolvers<void>();
+  let v1FetchDispatched = Promise.withResolvers<void>();
+  let runtimeRef: ReturnType<typeof createHostByokRuntime> | null = null;
+
+  const f = await createHostByokFixture(t, {
+    profileMode: 'exclusive',
+    now: () => clock,
+    onCatalogChanged: () => {
+      catalogChangeNotifications += 1;
+      void runtimeRef?.getDisplayProviders();
+      void runtimeRef?.getStatus();
+    },
+    serverApi: async (requestPath) => {
+      if ((BYOK_PROVIDERS_PATHS as readonly string[]).includes(requestPath)) {
+        providerFetches += 1;
+        if (stage === 'startup-fail' || stage === 'expiry-offline') {
+          nextStageSettled.resolve();
+          throw new ServerApiError('BYOK_UNAVAILABLE', 503, 'transient error');
+        }
+        if (stage === 'v1') {
+          v1FetchDispatched.resolve();
+          await v1Gate.promise;
+          return providersPayload(ORG_A, 'rev-1', [{
+            id: 'byok-acme',
+            connectionRevision: 1,
+            models: [{ id: 'acme/model-v1', agents: ['codex'] }],
+          }]) as never;
+        }
+        if (stage === 'v2') {
+          return providersPayload(ORG_A, 'rev-2', [{
+            id: 'byok-acme',
+            connectionRevision: 2,
+            models: [{ id: 'acme/model-v2', agents: ['codex'] }],
+          }]) as never;
+        }
+        if (stage === 'expiry-resync') {
+          return providersPayload(ORG_A, 'rev-3', [{
+            id: 'byok-acme',
+            connectionRevision: 3,
+            models: [{ id: 'acme/model-v3', agents: ['codex'] }],
+          }]) as never;
+        }
+        return providersPayload(ORG_A, 'rev-4', [{
+          id: 'byok-acme',
+          connectionRevision: 4,
+          models: [{ id: 'acme/model-v4', agents: ['codex'] }],
+        }]) as never;
+      }
+      if (requestPath === BYOK_CREDENTIALS_PATH) {
+        credFetches += 1;
+        const rev = stage === 'v1' ? 1 : stage === 'v2' ? 2 : stage === 'expiry-resync' ? 3 : 4;
+        const apiKey = stage === 'v2' || stage === 'post-hold' ? FAKE_KEY_B : FAKE_KEY_A;
+        queueMicrotask(() => nextStageSettled.resolve());
+        return credentialsPayload(ORG_A, [{ providerId: 'byok-acme', connectionRevision: rev, status: 'ready', apiKey }]) as never;
+      }
+      throw new Error(`unexpected path ${requestPath}`);
+    },
+  });
+  runtimeRef = f.runtime;
+
+  f.runtime.setOwner(OWNER_A, REALM, ORG_A, 1);
+  f.runtime.syncBackground();
+  await nextStageSettled.promise;
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(providerFetches, 1);
+  assert.equal((await f.runtime.getStatus()).state, 'failed');
+
+  clock += 30_000;
+  stage = 'v1';
+  assert.deepEqual(await f.runtime.getDisplayProviders(), []);
+  assert.equal((await f.runtime.getStatus()).state, 'failed');
+  assert.equal(providerFetches, 1, 'failed startup sync must still obey the 60s read throttle');
+
+  clock += 30_000;
+  nextStageSettled = Promise.withResolvers<void>();
+  const immediateRead = await f.runtime.getDisplayProviders();
+  assert.deepEqual(immediateRead, [], 'read must return immediately without awaiting background refresh');
+  await v1FetchDispatched.promise;
+  assert.deepEqual(await f.runtime.getDisplayProviders(), []);
+  await f.runtime.getStatus();
+  assert.equal(providerFetches, 2, 'concurrent reads within 60s must trigger only one background request');
+  v1Gate.resolve();
+  await nextStageSettled.promise;
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(readByokCredential('byok-acme', 'codex'), FAKE_KEY_A);
+  assert.equal(providerFetches, 2, 'catalog change notification re-reads must not trigger refresh loops');
+  assert.equal(credFetches, 1);
+
+  clock += 45_000;
+  stage = 'v2';
+  await f.runtime.getDisplayProviders();
+  await f.runtime.getStatus();
+  assert.equal(providerFetches, 2, 'reads within 60s after success must not trigger another fetch');
+
+  clock += 16_000;
+  nextStageSettled = Promise.withResolvers<void>();
+  await f.runtime.getDisplayProviders();
+  await f.runtime.getDisplayProviders();
+  await nextStageSettled.promise;
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(providerFetches, 3, 'normal catalog read after 60s refreshes server model and key updates once');
+  assert.equal(credFetches, 2);
+  assert.equal(readByokCredential('byok-acme', 'codex'), FAKE_KEY_B);
+  const v2Views = await f.providerConfig.publicViews(false);
+  assert.deepEqual(v2Views.find((p) => p.id === 'byok-acme')?.models.codex?.map((m) => m.id), ['acme/model-v2']);
+  assert.ok(catalogChangeNotifications >= 2);
+
+  stage = 'expiry-offline';
+  nextStageSettled = Promise.withResolvers<void>();
+  clock += 24 * 3_600_000 + 1;
+  assert.deepEqual(await f.runtime.getDisplayProviders(), [], 'expired read immediately clears stale catalog while resync starts in background');
+  await nextStageSettled.promise;
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(providerFetches, 4, '24h expiry must immediately attempt a replacement sync');
+
+  clock += 10_000;
+  assert.deepEqual(await f.runtime.getDisplayProviders(), []);
+  assert.deepEqual(await f.runtime.getStatus(), { state: 'failed', providers: [] });
+  assert.equal(providerFetches, 4, 'repeated reads while offline after 24h expiry must still obey the 60s throttle');
+
+  stage = 'expiry-resync';
+  clock += 51_000;
+  nextStageSettled = Promise.withResolvers<void>();
+  assert.deepEqual(await f.runtime.getDisplayProviders(), []);
+  await nextStageSettled.promise;
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(providerFetches, 5, 'throttled read after 60s recovers once server comes back online after 24h expiry');
+  assert.equal(credFetches, 3);
+  assert.equal(readByokCredential('byok-acme', 'codex'), FAKE_KEY_A);
+  const v3Views = await f.providerConfig.publicViews(false);
+  assert.deepEqual(v3Views.find((p) => p.id === 'byok-acme')?.models.codex?.map((m) => m.id), ['acme/model-v3']);
+
+  stage = 'post-hold';
+  clock += 61_000;
+  f.setHeld(true);
+  await f.runtime.getDisplayProviders();
+  await f.runtime.getStatus();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(providerFetches, 5, 'reads during profile hold must not dispatch network requests');
+
+  nextStageSettled = Promise.withResolvers<void>();
+  f.setHeld(false);
+  f.runtime.resumeAfterProfileHold();
+  f.runtime.resumeAfterProfileHold();
+  await nextStageSettled.promise;
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(providerFetches, 6, 'releasing profile hold must resume deferred refresh exactly once');
+  assert.equal(credFetches, 4);
+  assert.equal(readByokCredential('byok-acme', 'codex'), FAKE_KEY_B);
+});
+
+test('cold start with expired BYOK cache blocks fallback to same-id local custom key without blocking user-named byok-* custom providers', async (t) => {
+  let clock = 1_700_000_000_000;
+  const f = await createHostByokFixture(t, {
+    profileMode: 'exclusive',
+    now: () => clock,
+    serverApi: async (requestPath) => {
+      if ((BYOK_PROVIDERS_PATHS as readonly string[]).includes(requestPath)) {
+        return providersPayload(ORG_A, 'rev-cold-1', [{
+          id: 'byok-acme',
+          models: [{ id: 'acme/codex', agents: ['codex'] }],
+        }]) as never;
+      }
+      if (requestPath === BYOK_CREDENTIALS_PATH) {
+        return credentialsPayload(ORG_A, [{ providerId: 'byok-acme', status: 'ready', apiKey: FAKE_KEY_A }]) as never;
+      }
+      throw new Error(`unexpected path ${requestPath}`);
+    },
+  });
+
+  f.runtime.setOwner(OWNER_A, REALM, ORG_A, 1);
+  assert.equal(await f.runtime.sync(), true);
+  assert.equal(readByokCredential('byok-acme', 'codex'), FAKE_KEY_A);
+  f.runtime.close();
+
+  f.credentials.write(
+    ownerStoragePrefix(OWNER_A) + customProviderSecretStorageKey('byok-acme', 'codex'),
+    FAKE_LOCAL_KEY,
+  );
+  f.credentials.write(
+    ownerStoragePrefix(OWNER_A) + customProviderSecretStorageKey('byok-user-custom', 'codex'),
+    FAKE_KEY_B,
+  );
+
+  clock += 25 * 3_600_000;
+  const coldOffline = createHostByokRuntime({
+    ownerId: OWNER_A,
+    credentials: f.credentials,
+    profileMode: 'exclusive',
+    serverApi: async () => { throw new ServerApiError('BYOK_UNAVAILABLE', 503, 'offline'); },
+    modelAccessApiBaseUrl: () => 'https://model-access.invalid',
+    now: () => clock,
+  });
+  f.after(() => coldOffline.close());
+  coldOffline.setOwner(OWNER_A, REALM, ORG_A, 2);
+
+  assert.equal(readByokCredential('byok-acme', 'codex'), null, 'expired cache credentials must not load on cold start');
+  assert.equal(isInstalledByokProvider('byok-acme'), true, 'expired cache provider id must remain guarded on cold start');
+  assert.equal(f.providerConfig.readKey('byok-acme', 'codex'), null, 'cold start with expired cache must refuse fallback to same-id local custom key');
+  assert.equal(f.providerConfig.readKey('byok-user-custom', 'codex'), FAKE_KEY_B, 'unrelated user-created byok-* custom provider must still read its local key');
+  assert.equal(await coldOffline.sync(), false);
+  assert.equal(f.providerConfig.readKey('byok-acme', 'codex'), null, 'failed offline sync must keep blocking same-id local custom key fallback');
+
+  coldOffline.setOwner(OWNER_B, REALM, ORG_B, 3);
+  assert.equal(isInstalledByokProvider('byok-acme'), false, 'switching owner must clear previous owner expired provider guards');
 });

@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { BYOK_CREDENTIALS_PATH, BYOK_PROVIDERS_PATHS, isByokImageMode, type ProviderView } from '@cindy/model-providers';
+import { BYOK_CREDENTIALS_PATH, BYOK_PROVIDERS_PATHS, isByokImageMode, parseByokProvidersResponse, type ProviderView } from '@cindy/model-providers';
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import { setManagedProviders } from '../../../desktop/src/main/maker-host/active-catalog.js';
 import { beginProviderRouteMutation } from '../../../desktop/src/main/maker-host/provider-route.js';
@@ -20,6 +20,20 @@ import type { HostCodexCustomProviderHostChange } from './provider-admin.js';
 const log = createLogger('host-byok-runtime');
 const BYOK_CACHE_KEY_RE = /^byok_cache_[a-f0-9]{64}$/;
 const BYOK_CACHE_TTL_MS = 86_400_000;
+const BYOK_READ_REFRESH_INTERVAL_MS = 60_000;
+
+function readExpiredCacheProviderIds(owner: ByokOwner, raw: string): string[] {
+  if (!owner.cacheScope) return [];
+  const saved = JSON.parse(raw) as Record<string, unknown>;
+  if (saved?.scope !== owner.cacheScope || saved?.organizationId !== owner.organizationId) return [];
+  const capabilities =
+    Array.isArray(saved.capabilities) && saved.capabilities.every((item): item is string => typeof item === 'string')
+      ? saved.capabilities
+      : [];
+  const catalog = parseByokProvidersResponse(saved.catalog, capabilities, true);
+  if (!catalog.ok || catalog.value.organizationId !== owner.organizationId) return [];
+  return catalog.value.providers.map((provider) => provider.id);
+}
 
 export interface HostByokCredentialStore extends HostByokSnapshotSource {
   read(key: string): string | null;
@@ -107,6 +121,9 @@ export function createHostByokRuntime(options: HostByokRuntimeOptions) {
   let activeOwnerParams: { userId: string; realm: string; orgId: string; generation: number } | null = null;
   let lastOwnerKey: string | null = null;
   let deferredSync = false;
+  let lastSyncAttemptAt: number | null = null;
+  let activeSyncToken: symbol | null = null;
+  let inNotification = false;
   let inOwnerReset = false;
   let suppressCacheLoad = false;
   let loadedFromCache = false;
@@ -128,11 +145,11 @@ export function createHostByokRuntime(options: HostByokRuntimeOptions) {
   const scheduleExpiryTimer = () => {
     clearExpiryTimer();
     if (!isExclusive || closed || cachedExpiresAt === null) return;
-    const delayMs = Math.max(0, cachedExpiresAt - now());
+    const delayMs = Math.max(0, cachedExpiresAt - now()) + 1;
     if (delayMs > 2_147_483_647) return;
     expiryTimer = setTimeout(() => {
       expiryTimer = null;
-      expireCachedIfNeeded();
+      if (!expireCachedIfNeeded(true)) scheduleExpiryTimer();
     }, delayMs);
     expiryTimer.unref?.();
   };
@@ -207,25 +224,36 @@ export function createHostByokRuntime(options: HostByokRuntimeOptions) {
     } finally {
       for (const gate of gates) gate();
       if (!closed && !isDeepStrictEqual(previousCodexState, byokCodexHostState(installedDirectory, installed))) {
+        const wasInNotification = inNotification;
+        inNotification = true;
         try { options.onCodexRoutesChanged?.(); } catch { log.warn('Codex Host refresh notification failed'); }
+        finally { inNotification = wasInNotification; }
       }
     }
 
     if (closed) return;
-    try { options.onCatalogChanged?.(); } catch { log.warn('enterprise catalog change notification failed'); }
-    try { options.onPricingChanged?.(); } catch { log.warn('enterprise reference price notification failed'); }
-    if (cindyAutoChanged) {
-      try { options.onCindyAutoModelsChanged?.(); } catch { log.warn('Cindy Auto refresh notification failed'); }
+    const wasInNotification = inNotification;
+    inNotification = true;
+    try {
+      try { options.onCatalogChanged?.(); } catch { log.warn('enterprise catalog change notification failed'); }
+      try { options.onPricingChanged?.(); } catch { log.warn('enterprise reference price notification failed'); }
+      if (cindyAutoChanged) {
+        try { options.onCindyAutoModelsChanged?.(); } catch { log.warn('Cindy Auto refresh notification failed'); }
+      }
+    } finally {
+      inNotification = wasInNotification;
     }
   };
 
-  const expireCachedIfNeeded = (): boolean => {
+  const expireCachedIfNeeded = (resyncOnTransition = false): boolean => {
     if (!isCacheExpired()) return false;
     if (cacheExpired && installed.length === 0 && installedDirectory.length === 0) return true;
     const priorIds = new Set([...expiredProviderIds, ...installedDirectory.map((provider) => provider.id)]);
     cacheExpired = true;
     expiredProviderIds = priorIds;
     cachedExpiresAt = null;
+    lastSyncAttemptAt = null;
+    activeSyncToken = null;
     clearExpiryTimer();
     const ownerSnapshot = activeOwnerParams;
     inOwnerReset = true;
@@ -238,6 +266,10 @@ export function createHostByokRuntime(options: HostByokRuntimeOptions) {
     } finally {
       suppressCacheLoad = false;
       inOwnerReset = false;
+    }
+    if (resyncOnTransition && !closed && activeOwnerParams) {
+      if (isHeld()) deferredSync = true;
+      else syncBackground(0);
     }
     return true;
   };
@@ -272,8 +304,13 @@ export function createHostByokRuntime(options: HostByokRuntimeOptions) {
             if (closed || suppressCacheLoad || !owner.cacheScope) return null;
             try {
               const raw = read(byokCacheKey(owner));
-              const saved = raw ? parseByokCache(owner, raw, now) : null;
-              if (!saved) return null;
+              if (!raw) return null;
+              const saved = parseByokCache(owner, raw, now);
+              if (!saved) {
+                const expiredIds = readExpiredCacheProviderIds(owner, raw);
+                if (expiredIds.length > 0) expiredProviderIds = new Set([...expiredProviderIds, ...expiredIds]);
+                return null;
+              }
               pendingCacheExpiresAt = saved.expiresAt;
               loadedFromCache = true;
               return { catalog: saved.catalog, connections: saved.connections, capabilities: saved.capabilities };
@@ -358,15 +395,55 @@ export function createHostByokRuntime(options: HostByokRuntimeOptions) {
       : null,
   });
 
+  function runTrackedSync(signal: AbortSignal | undefined, ownToken: symbol | null): Promise<boolean> {
+    const startIdentity = coordinator.identity;
+    const startHoldGen = holdGeneration();
+    const previousAttemptAt = lastSyncAttemptAt;
+    const currentTime = now();
+    lastSyncAttemptAt = currentTime;
+    if (ownToken) activeSyncToken = ownToken;
+    return coordinator.sync(signal, 0).then(
+      (result) => {
+        if (!closed && coordinator.identity === startIdentity && !isHeld() && holdGeneration() === startHoldGen) {
+          lastSyncAttemptAt = now();
+        }
+        return result;
+      },
+      (error) => {
+        if (
+          !closed &&
+          coordinator.identity === startIdentity &&
+          (isHeld() || holdGeneration() !== startHoldGen) &&
+          lastSyncAttemptAt === currentTime
+        ) {
+          lastSyncAttemptAt = previousAttemptAt;
+        }
+        throw error;
+      },
+    ).finally(() => {
+      if (ownToken && activeSyncToken === ownToken) activeSyncToken = null;
+    });
+  }
+
   function syncBackground(minimumIntervalMs = 0): void {
-    if (!isExclusive || closed || !activeOwnerParams) return;
+    if (!isExclusive || closed || !activeOwnerParams || inNotification) return;
     if (isHeld()) {
       deferredSync = true;
       return;
     }
-    expireCachedIfNeeded();
+    expireCachedIfNeeded(false);
+    if (activeSyncToken !== null) return;
+    const currentTime = now();
+    if (
+      minimumIntervalMs > 0 &&
+      lastSyncAttemptAt !== null &&
+      currentTime >= lastSyncAttemptAt &&
+      currentTime - lastSyncAttemptAt < minimumIntervalMs
+    ) {
+      return;
+    }
     deferredSync = false;
-    void coordinator.sync(undefined, minimumIntervalMs).catch(() => undefined);
+    void runTrackedSync(undefined, Symbol('byok-sync')).catch(() => undefined);
   }
 
   return {
@@ -383,6 +460,8 @@ export function createHostByokRuntime(options: HostByokRuntimeOptions) {
         ownerIdentity = {};
         cacheExpired = false;
         expiredProviderIds = new Set();
+        lastSyncAttemptAt = null;
+        activeSyncToken = null;
         clearExpiryTimer();
       }
       if (!activeOwnerParams) deferredSync = false;
@@ -395,16 +474,26 @@ export function createHostByokRuntime(options: HostByokRuntimeOptions) {
       return changed;
     },
     async getStatus(): Promise<ByokStatus> {
-      return isExclusive && expireCachedIfNeeded() ? { state: 'failed', providers: [] } : coordinator.getStatus();
+      if (isExclusive) {
+        const expired = expireCachedIfNeeded(true);
+        syncBackground(BYOK_READ_REFRESH_INTERVAL_MS);
+        if (expired) return { state: 'failed', providers: [] };
+      }
+      return coordinator.getStatus();
     },
     async getDisplayProviders(onUnavailable?: () => void): Promise<ProviderView[]> {
-      return isExclusive && expireCachedIfNeeded() ? [] : coordinator.getDisplayProviders(onUnavailable);
+      if (isExclusive) {
+        const expired = expireCachedIfNeeded(true);
+        syncBackground(BYOK_READ_REFRESH_INTERVAL_MS);
+        if (expired) return [];
+      }
+      return coordinator.getDisplayProviders(onUnavailable);
     },
-    peekMedia: (): HostByokMediaDirectory | null => (closed || (isExclusive && expireCachedIfNeeded()) ? null : coordinator.readMedia()),
-    readMedia: async (): Promise<HostByokMediaDirectory | null> => (closed || (isExclusive && expireCachedIfNeeded()) ? null : coordinator.awaitMedia()),
+    peekMedia: (): HostByokMediaDirectory | null => (closed || (isExclusive && expireCachedIfNeeded(true)) ? null : coordinator.readMedia()),
+    readMedia: async (): Promise<HostByokMediaDirectory | null> => (closed || (isExclusive && expireCachedIfNeeded(true)) ? null : coordinator.awaitMedia()),
     refreshMedia: async (): Promise<void> => {
       if (closed) return;
-      if (isExclusive) expireCachedIfNeeded();
+      if (isExclusive) expireCachedIfNeeded(false);
       await coordinator.refreshMedia();
     },
     async sync(signal?: AbortSignal): Promise<boolean> {
@@ -413,13 +502,18 @@ export function createHostByokRuntime(options: HostByokRuntimeOptions) {
         if (isExclusive && activeOwnerParams) deferredSync = true;
         return coordinator.sync(signal);
       }
-      if (isExclusive) expireCachedIfNeeded();
+      if (isExclusive) expireCachedIfNeeded(false);
       deferredSync = false;
-      return coordinator.sync(signal);
+      if (!isExclusive || !activeOwnerParams) return coordinator.sync(signal);
+      return runTrackedSync(signal, activeSyncToken === null ? Symbol('byok-sync') : null);
     },
     syncBackground,
-    cancel: () => coordinator.cancel(),
+    cancel: () => {
+      activeSyncToken = null;
+      coordinator.cancel();
+    },
     notifyWriteAuthorityLost() {
+      activeSyncToken = null;
       if (isExclusive && activeOwnerParams) deferredSync = true;
       coordinator.notifyWriteAuthorityLost();
     },
@@ -434,6 +528,8 @@ export function createHostByokRuntime(options: HostByokRuntimeOptions) {
       activeOwnerParams = null;
       lastOwnerKey = null;
       deferredSync = false;
+      lastSyncAttemptAt = null;
+      activeSyncToken = null;
       cachedExpiresAt = null;
       pendingCacheExpiresAt = null;
       cacheExpired = false;
