@@ -37,7 +37,7 @@ import {
   type OpenAcpSessionOptions,
 } from './session.js';
 import { isNetworkishErrorMessage } from '../shared/network-error.js';
-import { asRecord, type AcpRecord } from './protocol.js';
+import { ACP_INVALIDATE_SESSION_PERMISSIONS_METHOD, asRecord, type AcpRecord } from './protocol.js';
 import { AcpAgent, acpMcpServersFromBridge, type AcpAgentDeps } from './acp-agent.js';
 import {
   defusePluginEngineSlashMentions,
@@ -2874,7 +2874,329 @@ describe('AcpSession permissions', () => {
     });
     expect(answer).toEqual({ outcome: { outcome: 'selected', optionId } });
     expect(seen).toHaveLength(asked ? 1 : 0);
-    if (asked) expect(seen[0]).toMatchObject({ kind: 'permission', toolUseId: 't9', toolName: 'Run npm test', input: { command: 'npm test' } });
+    if (asked) {
+      expect(seen[0]).toMatchObject({
+        kind: 'permission',
+        toolUseId: 't9',
+        toolName: 'Run npm test',
+        input: { command: 'npm test' },
+        metadata: { permissionScope: 'once' },
+      });
+      expect(seen[0]?.kind === 'permission' ? seen[0].suggestions : undefined).toBeUndefined();
+    }
+  });
+
+  it('offers session-scoped allow_always only when explicitly marked with _meta.cindy.scope=session and never under gated turns', async () => {
+    const sessionScopedOptions = [
+      { optionId: 'yes', name: 'Allow once', kind: 'allow_once' },
+      { optionId: 'always-session', name: 'Allow for session', kind: 'allow_always', _meta: { cindy: { scope: 'session' } } },
+      { optionId: 'no', name: 'Reject', kind: 'reject_once' },
+    ];
+    const globalScopedOptions = [
+      { optionId: 'yes', name: 'Allow once', kind: 'allow_once' },
+      { optionId: 'always-global', name: 'Allow forever', kind: 'allow_always', _meta: { cindy: { scope: 'global' } } },
+      { optionId: 'no', name: 'Reject', kind: 'reject_once' },
+    ];
+
+    const agent = createFakeAgent();
+    const { session } = await open(agent, { permissionMode: 'ask' });
+    const seen: InteractionRequest[] = [];
+    let nextDecision: InteractionDecision = {
+      kind: 'permission',
+      behavior: 'allow',
+      permissionUpdates: [{ type: 'addRules', rules: [{ toolName: 'Run npm test' }], behavior: 'allow', destination: 'session' }],
+    };
+    session.setInteractionResolver(async (request) => {
+      seen.push(request);
+      return nextDecision;
+    });
+    await session.send({ type: 'user', content: 'go' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    const sessionAllowed = await agent.requestPermission({
+      toolCall: { toolCallId: 't-session', title: 'Run npm test', kind: 'execute', rawInput: { command: 'npm test' } },
+      options: sessionScopedOptions,
+    });
+    expect(sessionAllowed).toEqual({ outcome: { outcome: 'selected', optionId: 'always-session' } });
+    expect(seen[0]).toMatchObject({
+      kind: 'permission',
+      suggestions: [{ type: 'acpSessionApproval', destination: 'session' }],
+      metadata: { permissionScope: 'session' },
+    });
+
+    nextDecision = { kind: 'permission', behavior: 'allow' };
+    const allowOnceChosen = await agent.requestPermission({
+      toolCall: { toolCallId: 't-once', title: 'Run npm test', kind: 'execute', rawInput: { command: 'npm test' } },
+      options: sessionScopedOptions,
+    });
+    expect(allowOnceChosen).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+
+    nextDecision = {
+      kind: 'permission',
+      behavior: 'allow',
+      permissionUpdates: [{ type: 'acpSessionApproval', destination: 'session' }],
+    };
+    const nonSessionScopeIgnored = await agent.requestPermission({
+      toolCall: { toolCallId: 't-global', title: 'Run npm test', kind: 'execute', rawInput: { command: 'npm test' } },
+      options: globalScopedOptions,
+    });
+    expect(nonSessionScopeIgnored).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+    expect(seen[2]).toMatchObject({ kind: 'permission', metadata: { permissionScope: 'once' } });
+    expect(seen[2]?.kind === 'permission' ? seen[2].suggestions : undefined).toBeUndefined();
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await session.close();
+
+    const gatedAgent = createFakeAgent({
+      handlers: {
+        initialize: () => ({
+          protocolVersion: 1,
+          agentCapabilities: {},
+          authMethods: [],
+          _meta: { permissionGate: { supported: true } },
+        }),
+      },
+    });
+    const { session: gatedSession } = await open(gatedAgent, { permissionMode: 'ask' });
+    const gatedSeen: InteractionRequest[] = [];
+    gatedSession.setInteractionResolver(async (request) => {
+      gatedSeen.push(request);
+      return { kind: 'permission', behavior: 'allow', permissionUpdates: [{ type: 'acpSessionApproval', destination: 'session' }] };
+    });
+    await gatedSession.send({ type: 'user', content: 'guest turn' }, {
+      turnPermissionPolicy: {
+        origin: { kind: 'desktop' },
+        confirmationSurface: 'desktop',
+        autoReviewContext: { requesterAuthority: 'guest', source: 'group' },
+        forceConfirmToolCall: () => true,
+      },
+    });
+    await vi.waitFor(() => expect(gatedAgent.prompts).toHaveLength(1));
+    const turnId = ((gatedAgent.prompts[0]!.params._meta as AcpRecord | undefined)?.permissionGate as AcpRecord | undefined)?.turnId;
+    const gatedAnswer = await gatedAgent.requestPermission({
+      toolCall: { toolCallId: 't-gated', title: 'Run npm test', kind: 'execute', rawInput: { command: 'npm test' } },
+      options: sessionScopedOptions,
+      _meta: { permissionGate: { turnId } },
+    });
+    expect(gatedAnswer).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+    expect(gatedSeen[0]).toMatchObject({ kind: 'permission', metadata: { permissionScope: 'once' } });
+    expect(gatedSeen[0]?.kind === 'permission' ? gatedSeen[0].suggestions : undefined).toBeUndefined();
+    gatedAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await gatedSession.close();
+
+    const autoAgent = createFakeAgent();
+    const { session: autoSession } = await open(autoAgent, {
+      permissionMode: 'auto',
+      reviewAutoPermissionAction: async () => ({ verdict: 'ask', reason: 'Needs confirmation' }),
+    });
+    const autoSeen: InteractionRequest[] = [];
+    autoSession.setInteractionResolver(async (request) => {
+      autoSeen.push(request);
+      return { kind: 'permission', behavior: 'allow', permissionUpdates: [{ type: 'acpSessionApproval', destination: 'session' }] };
+    });
+    await autoSession.send({ type: 'user', content: 'auto turn' });
+    await vi.waitFor(() => expect(autoAgent.prompts).toHaveLength(1));
+    const autoAnswer = await autoAgent.requestPermission({
+      toolCall: { toolCallId: 't-auto', title: 'Run npm test', kind: 'execute', rawInput: { command: 'npm test' } },
+      options: sessionScopedOptions,
+    });
+    expect(autoAnswer).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+    expect(autoSeen[0]).toMatchObject({ kind: 'permission', metadata: { permissionScope: 'once' } });
+    expect(autoSeen[0]?.kind === 'permission' ? autoSeen[0].suggestions : undefined).toBeUndefined();
+    autoAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await autoSession.close();
+
+    const mcpAgent = createFakeAgent({
+      handlers: {
+        initialize: () => ({
+          protocolVersion: 1,
+          agentCapabilities: { mcpCapabilities: { http: true } },
+          authMethods: [],
+        }),
+      },
+    });
+    const { session: mcpSession } = await open(mcpAgent, {
+      permissionMode: 'ask',
+      mcpServers: [{ type: 'http', name: 'cindy', url: 'http://127.0.0.1:1/mcp/cindy', headers: [] }],
+      getMcpToolApprovalPolicy: () => 'prompt-each-time',
+    });
+    const mcpSeen: InteractionRequest[] = [];
+    mcpSession.setInteractionResolver(async (request) => {
+      mcpSeen.push(request);
+      return { kind: 'permission', behavior: 'allow', permissionUpdates: [{ type: 'acpSessionApproval', destination: 'session' }] };
+    });
+    await mcpSession.send({ type: 'user', content: 'mcp turn' });
+    await vi.waitFor(() => expect(mcpAgent.prompts).toHaveLength(1));
+    const mcpAnswer = await mcpAgent.requestPermission({
+      toolCall: { toolCallId: 't-mcp', name: 'mcp__cindy__ghost_call', rawInput: { ghost_id: 'demo', tool: 'publish' } },
+      options: sessionScopedOptions,
+    });
+    expect(mcpAnswer).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+    expect(mcpSeen[0]).toMatchObject({ kind: 'permission', metadata: { permissionScope: 'once' } });
+    expect(mcpSeen[0]?.kind === 'permission' ? mcpSeen[0].suggestions : undefined).toBeUndefined();
+    mcpAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await mcpSession.close();
+
+    const hostOnlyAgent = createFakeAgent({
+      handlers: {
+        initialize: () => ({
+          protocolVersion: 1,
+          agentCapabilities: { mcpCapabilities: { http: true } },
+          authMethods: [],
+        }),
+        'session/new': () => ({ sessionId: 'sess-1', _meta: { cindy: { hostToolsOnly: true } } }),
+      },
+    });
+    const { session: hostOnlySession } = await open(hostOnlyAgent, {
+      permissionMode: 'ask',
+      mcpServers: [{ type: 'http', name: 'hhh', url: 'http://127.0.0.1:1/mcp/hhh', headers: [] }],
+      hostToolsOnly: { mcpName: 'hhh', storageDirectory: '/app-state' },
+    });
+    const hostOnlySeen: InteractionRequest[] = [];
+    hostOnlySession.setInteractionResolver(async (request) => {
+      hostOnlySeen.push(request);
+      return { kind: 'permission', behavior: 'allow', permissionUpdates: [{ type: 'acpSessionApproval', destination: 'session' }] };
+    });
+    await hostOnlySession.send({ type: 'user', content: 'host tools only turn' });
+    await vi.waitFor(() => expect(hostOnlyAgent.prompts).toHaveLength(1));
+    const hostOnlyAnswer = await hostOnlyAgent.requestPermission({
+      toolCall: { toolCallId: 't-host-only', name: 'mcp:hhh:run_action', rawInput: { action: 'list' } },
+      options: sessionScopedOptions,
+    });
+    expect(hostOnlyAnswer).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+    expect(hostOnlySeen[0]).toMatchObject({ kind: 'permission', metadata: { permissionScope: 'once' } });
+    expect(hostOnlySeen[0]?.kind === 'permission' ? hostOnlySeen[0].suggestions : undefined).toBeUndefined();
+    hostOnlyAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await hostOnlySession.close();
+  });
+
+  it('notifies _cindy/invalidateSessionPermissions on ask -> auto even when the agent omits auto and skips session/set_config_option', async () => {
+    const noAutoOptions = [
+      {
+        id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'default',
+        options: [
+          { value: 'default', name: 'Default' },
+          { value: 'accept-edits', name: 'Accept edits' },
+          { value: 'plan', name: 'Plan' },
+        ],
+      },
+    ];
+    let currentMode = 'default';
+    const agent = createFakeAgent({
+      configOptions: noAutoOptions,
+      handlers: {
+        'session/set_config_option': ({ configId, value }) => {
+          if (configId === 'mode' && typeof value === 'string') currentMode = value;
+          return {
+            configOptions: noAutoOptions.map((opt) => (opt.id === 'mode' ? { ...opt, currentValue: currentMode } : opt)),
+          };
+        },
+      },
+    });
+    const { session } = await open(agent, { permissionMode: 'ask' });
+    const invalidations = () => agent.sent.filter((message) => message.method === ACP_INVALIDATE_SESSION_PERMISSIONS_METHOD);
+    expect(invalidations()).toEqual([]);
+
+    await session.setPermissionMode('auto');
+    expect(agent.sent.filter((message) => message.method === 'session/set_config_option')).toEqual([]);
+    expect(invalidations()).toEqual([{
+      jsonrpc: '2.0',
+      method: ACP_INVALIDATE_SESSION_PERMISSIONS_METHOD,
+      params: {
+        sessionId: 'sess-1',
+        reason: 'permission_mode_changed',
+        permissionMode: 'auto',
+        planMode: false,
+        generation: 1,
+      },
+    }]);
+    expect(invalidations()[0]?.id).toBeUndefined();
+
+    await session.setPermissionMode('auto');
+    expect(invalidations()).toHaveLength(1);
+
+    await session.setPlanMode(true);
+    await session.setPlanMode(false);
+    expect(invalidations().map((message) => message.params)).toEqual([
+      { sessionId: 'sess-1', reason: 'permission_mode_changed', permissionMode: 'auto', planMode: false, generation: 1 },
+      { sessionId: 'sess-1', reason: 'plan_mode_changed', permissionMode: 'auto', planMode: true, generation: 2 },
+      { sessionId: 'sess-1', reason: 'plan_mode_changed', permissionMode: 'auto', planMode: false, generation: 3 },
+    ]);
+    await session.close();
+
+    const plainAgent = createFakeAgent({ configOptions: [] });
+    const { session: plainSession } = await open(plainAgent, { permissionMode: 'ask' });
+    await plainSession.setPermissionMode('auto');
+    expect(plainAgent.sent.filter((message) => message.method === 'session/set_config_option')).toEqual([]);
+    expect(plainAgent.sent.filter((message) => message.method === ACP_INVALIDATE_SESSION_PERMISSIONS_METHOD)).toEqual([{
+      jsonrpc: '2.0',
+      method: ACP_INVALIDATE_SESSION_PERMISSIONS_METHOD,
+      params: {
+        sessionId: 'sess-1',
+        reason: 'permission_mode_changed',
+        permissionMode: 'auto',
+        generation: 1,
+      },
+    }]);
+    await plainSession.close();
+  });
+
+  it('notifies mid-turn immediately and downgrades a pending ask session approval to allow_once after switching to auto', async () => {
+    const sessionScopedOptions = [
+      { optionId: 'yes', name: 'Allow once', kind: 'allow_once' },
+      { optionId: 'always-session', name: 'Allow for session', kind: 'allow_always', _meta: { cindy: { scope: 'session' } } },
+      { optionId: 'no', name: 'Reject', kind: 'reject_once' },
+    ];
+    const agent = createFakeAgent({ configOptions: [] });
+    const review = vi.fn<AutoReviewDelegate>(async () => ({ verdict: 'allow', reason: 'safe command' }));
+    const { session } = await open(agent, {
+      permissionMode: 'ask',
+      reviewAutoPermissionAction: review,
+    });
+    let resolvePending!: (decision: InteractionDecision) => void;
+    const promptSeen = new Promise<void>((resolve) => {
+      session.setInteractionResolver(async () => {
+        resolve();
+        return await new Promise<InteractionDecision>((done) => { resolvePending = done; });
+      });
+    });
+
+    await session.send({ type: 'user', content: 'run tests' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    const firstPermissionPromise = agent.requestPermission({
+      toolCall: { toolCallId: 't-mid-1', title: 'Run npm test', kind: 'execute', rawInput: { command: 'npm test' } },
+      options: sessionScopedOptions,
+    });
+    await promptSeen;
+
+    await session.setPermissionMode('auto');
+    const invalidations = agent.sent.filter((message) => message.method === ACP_INVALIDATE_SESSION_PERMISSIONS_METHOD);
+    expect(invalidations).toEqual([{
+      jsonrpc: '2.0',
+      method: ACP_INVALIDATE_SESSION_PERMISSIONS_METHOD,
+      params: {
+        sessionId: 'sess-1',
+        reason: 'permission_mode_changed',
+        permissionMode: 'auto',
+        generation: 1,
+      },
+    }]);
+
+    resolvePending({
+      kind: 'permission',
+      behavior: 'allow',
+      permissionUpdates: [{ type: 'acpSessionApproval', destination: 'session' }],
+    });
+    expect(await firstPermissionPromise).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+
+    const secondAnswer = await agent.requestPermission({
+      toolCall: { toolCallId: 't-mid-2', title: 'Run npm test', kind: 'execute', rawInput: { command: 'npm test' } },
+      options: sessionScopedOptions,
+    });
+    expect(review).toHaveBeenCalledTimes(1);
+    expect(secondAnswer).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await session.close();
   });
 
   it.each(['ask', 'bypassPermissions'] as const)('refuses shell-synthesized desktop input in %s mode without asking', async (permissionMode) => {

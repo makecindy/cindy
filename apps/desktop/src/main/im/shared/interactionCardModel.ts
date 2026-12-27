@@ -157,6 +157,21 @@ export function buildPermissionAllowAlwaysDecision(request: SessionPermissionReq
     && hasProviderShareCredentialSessionApproval(request.suggestions)) {
     return { kind: 'permission', behavior: 'allow', permissionUpdates: [PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL] };
   }
+  const acpSessionSuggestion = request.suggestions?.find(
+    (entry): entry is Record<string, unknown> =>
+      !!entry
+      && typeof entry === 'object'
+      && !Array.isArray(entry)
+      && (entry as Record<string, unknown>).type === 'acpSessionApproval'
+      && (entry as Record<string, unknown>).destination === 'session',
+  );
+  if (acpSessionSuggestion) {
+    return {
+      kind: 'permission',
+      behavior: 'allow',
+      permissionUpdates: [{ type: 'acpSessionApproval', destination: 'session' }],
+    };
+  }
   return {
     kind: 'permission',
     behavior: 'allow',

@@ -41,6 +41,7 @@ import type { MessageSourcePlugin } from '@cindy/maker-shared/message-source';
 import type { Effort, PermissionMode, UserContentBlock, UserMessage } from '../../types/common.js';
 import type { ContextUsageData } from '../../types/context-usage.js';
 import type { AgentEvent, InteractionRequest, InteractionResolver, UsageSnapshot } from '../../types/events.js';
+import { createSessionPermissionUpdate, hasSessionPermissionUpdates } from '../../types/permissions.js';
 import { createAsyncQueue } from '../shared/async-queue.js';
 import { detectSupportedImageMime } from '../shared/image-compressor.js';
 import { getDefaultImageResizer } from '../shared/image-resizer.js';
@@ -117,6 +118,7 @@ import {
   ACP_ELICITATION_CREATE_METHOD,
   ACP_ERROR_AUTH_REQUIRED,
   ACP_ERROR_RESOURCE_NOT_FOUND,
+  ACP_INVALIDATE_SESSION_PERMISSIONS_METHOD,
   ACP_PERMISSION_GATE_SCOPE,
   ACP_PROTOCOL_VERSION,
   ACP_SET_MCP_SERVERS_METHOD,
@@ -131,6 +133,7 @@ import {
   type AcpCindyActionRequired,
   type AcpCindyClassifiedError,
   type AcpCindyError,
+  type AcpSessionPermissionsInvalidationReason,
   asRecord,
   normalizeAvailableCommandNames,
   normalizeConfigOptions,
@@ -1206,6 +1209,7 @@ export class AcpSession {
   private permissionMode: 'ask' | 'bypassPermissions' = 'ask';
   private lastNonPlanModeValue: string | null = null;
   private selectedPermissionMode: PermissionMode = 'ask';
+  private sessionPermissionGeneration = 0;
   private backgroundPermission: Pick<ActiveTurn, 'permissionTurnId' | 'gate'> | null = null;
   private resolver: InteractionResolver | null = null;
   private turn: ActiveTurn | null = null;
@@ -1813,10 +1817,14 @@ export class AcpSession {
     if (mode === 'auto' && !this.capabilities.permissionModes.some((entry) => entry.id === 'auto')) {
       throw new NotSupportedError("permissionMode='auto'", { supported: false, reason: 'sdk-missing' });
     }
+    const previousSelected = this.selectedPermissionMode;
     const previousEffective = this.permissionMode;
     this.applyPermissionMode(mode);
     if (!this.initialDirectoryBriefingPending && previousEffective !== this.permissionMode) {
       this.directoryGrantsDirty = true;
+    }
+    if (mode !== previousSelected) {
+      this.invalidateSessionPermissions('permission_mode_changed');
     }
     await this.applyAgentMode(mode);
   }
@@ -1841,6 +1849,7 @@ export class AcpSession {
       if (option.currentValue !== planEntry.value) {
         await this.setConfigValue(option.id, planEntry.value);
         this.invalidateReviewContext();
+        this.invalidateSessionPermissions('plan_mode_changed');
       }
       return;
     }
@@ -1854,6 +1863,7 @@ export class AcpSession {
     if (targetValue && targetValue !== option.currentValue) {
       await this.setConfigValue(option.id, targetValue);
       this.invalidateReviewContext();
+      this.invalidateSessionPermissions('plan_mode_changed');
     }
   }
 
@@ -3276,6 +3286,19 @@ export class AcpSession {
     if (this.turn && !this.turn.compaction) this.emitRunningStatus(now);
   }
 
+  private invalidateSessionPermissions(reason: AcpSessionPermissionsInvalidationReason): void {
+    this.sessionPermissionGeneration += 1;
+    if (this.connection.closed) return;
+    const planMode = this.getPlanMode();
+    this.connection.notify(ACP_INVALIDATE_SESSION_PERMISSIONS_METHOD, {
+      sessionId: this.id,
+      reason,
+      permissionMode: this.selectedPermissionMode,
+      ...(planMode !== null ? { planMode } : {}),
+      generation: this.sessionPermissionGeneration,
+    });
+  }
+
   private applyPermissionMode(mode: PermissionMode): void {
     const changed = mode !== this.selectedPermissionMode;
     this.selectedPermissionMode = mode;
@@ -3518,6 +3541,7 @@ export class AcpSession {
     const options = normalizePermissionOptions(params.options);
     const reject = firstOfKind(options, ['reject_once']);
     const allowOnce = firstOfKind(options, ['allow_once']);
+    const allowSessionAlways = options.find((option) => option.kind === 'allow_always' && option.scope === 'session');
     const fields = normalizeToolCallFields(params.toolCall);
     const child = this.subagents.get(params.sessionId);
     const permission = this.turn ?? this.backgroundPermission;
@@ -3667,11 +3691,11 @@ export class AcpSession {
       });
       return rejectDecision(formatPermissionDenial('system', 'Agent did not offer an allow option for this tool call.'));
     };
-    const allowDecision = async (): Promise<AcpPermissionOutcome> => {
-      if (!allowOnce) return rejectMissingAllowOption();
+    const allowDecision = async (option: AcpPermissionOption | undefined = allowOnce): Promise<AcpPermissionOutcome> => {
+      if (!option) return rejectMissingAllowOption();
       await this.captureBeforeAllowedToolCall(toolCall);
       if (signal.aborted || this.closing || this.turn?.cancelTimer) return { outcome: 'cancelled' };
-      return selected(allowOnce);
+      return selected(option);
     };
     if (this.reviewMode) {
       const allowed = await isAcpReviewToolCallAllowed(toolCall, this.cwd, this.reviewReadGrants);
@@ -3917,6 +3941,20 @@ export class AcpSession {
     const forwardAbort = (): void => controller.abort();
     signal.addEventListener('abort', forwardAbort, { once: true });
     this.interactionControllers.add(controller);
+    const permissionGenerationAtRequest = this.sessionPermissionGeneration;
+    const inLiveAutoReview = this.selectedPermissionMode === 'auto' && this.getPlanMode() !== true;
+    const canOfferSessionAllow = Boolean(
+      allowSessionAlways
+      && !this.reviewMode
+      && !this.hostToolsOnly
+      && !gate
+      && !inAutoReview
+      && !inLiveAutoReview
+      && mcpPolicy !== 'prompt-each-time'
+      && !turnPolicyForcePrompt
+      && !nonOwnerImAction
+      && !autoReviewDecision?.unavailable,
+    );
     const baseRequest: InteractionRequest = {
       kind: 'permission',
       requestId: `acp-permission-${randomUUID()}`,
@@ -3925,13 +3963,26 @@ export class AcpSession {
       input: requestInput,
       ...(toolCall.title ? { title: toolCall.title } : {}),
       displayName: acpToolDisplayName(toolCall),
+      ...(canOfferSessionAllow
+        ? {
+            suggestions: [
+              createSessionPermissionUpdate({
+                type: 'acpSessionApproval',
+              }),
+            ],
+          }
+        : {}),
       metadata: {
-        permissionScope: 'once',
+        permissionScope: canOfferSessionAllow ? 'session' : 'once',
         ...(toolCall.kind ? { acpToolKind: toolCall.kind } : {}),
         ...(policyToolName ? { acpPolicyToolName: policyToolName } : {}),
         ...(toolCall.name ? { acpReportedToolName: toolCall.name } : {}),
         ...(toolCall.locations?.length ? { acpLocations: toolCall.locations } : {}),
-        acpOptions: options.map((option) => ({ name: option.name, kind: option.kind })),
+        acpOptions: options.map((option) => ({
+          name: option.name,
+          kind: option.kind,
+          ...(option.scope ? { scope: option.scope } : {}),
+        })),
       },
     };
     const request = annotatePermissionRequestForAutoReview(baseRequest, autoReviewDecision);
@@ -3975,7 +4026,12 @@ export class AcpSession {
         });
         return rejectDecision(formatPermissionDenial('user', denialReason));
       }
-      return await allowDecision();
+      const chosenOption = canOfferSessionAllow
+        && this.sessionPermissionGeneration === permissionGenerationAtRequest
+        && hasSessionPermissionUpdates(decision)
+        ? allowSessionAlways
+        : allowOnce;
+      return await allowDecision(chosenOption);
     } catch {
       if (controller.signal.aborted) return { outcome: 'cancelled' };
       if (autoReviewDecision?.unavailable) {
@@ -4365,8 +4421,12 @@ export class AcpSession {
     const option = findModeOption(this.configOptions);
     if (!option || option.currentValue === modeId) return;
     if (!option.options.some((entry) => entry.value === modeId)) return;
+    const prevPlanMode = this.getPlanMode();
     this.configOptions = this.configOptions.map((entry) => entry.id === option.id ? { ...entry, currentValue: modeId } : entry);
     this.rememberNonPlanMode();
+    if (this.getPlanMode() !== prevPlanMode) {
+      this.sessionPermissionGeneration += 1;
+    }
     this.invalidateReviewContext();
   }
 

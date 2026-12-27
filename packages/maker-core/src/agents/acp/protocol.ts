@@ -25,6 +25,9 @@ export type AcpElicitationResult =
 
 export const ACP_STEERING_METHOD = '_session/steering';
 export const ACP_SET_MCP_SERVERS_METHOD = '_session/set_mcp_servers';
+export const ACP_INVALIDATE_SESSION_PERMISSIONS_METHOD = '_cindy/invalidateSessionPermissions';
+
+export type AcpSessionPermissionsInvalidationReason = 'permission_mode_changed' | 'plan_mode_changed';
 
 export const ACP_PERMISSION_GATE_SCOPE = 'all-tool-calls';
 
@@ -232,11 +235,13 @@ export interface AcpToolCallFields {
 }
 
 export type AcpPermissionOptionKind = 'allow_once' | 'allow_always' | 'reject_once' | 'reject_always';
+export type AcpPermissionOptionScope = 'session';
 
 export interface AcpPermissionOption {
   optionId: string;
   name: string;
   kind: AcpPermissionOptionKind | string;
+  scope?: AcpPermissionOptionScope;
 }
 
 export type AcpPermissionOutcome =
@@ -397,7 +402,9 @@ export function normalizePermissionOptions(raw: unknown): AcpPermissionOption[] 
     const optionId = asNonEmptyString(option.optionId);
     const name = asNonEmptyString(option.name);
     const kind = asNonEmptyString(option.kind);
-    return optionId && name && kind ? [{ optionId, name, kind }] : [];
+    if (!optionId || !name || !kind) return [];
+    const scope = asRecord(asRecord(option._meta).cindy).scope === 'session' ? 'session' as const : undefined;
+    return [{ optionId, name, kind, ...(scope ? { scope } : {}) }];
   });
 }
 
