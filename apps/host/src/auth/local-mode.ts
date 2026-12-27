@@ -170,6 +170,13 @@ export function leaveLocalStartup(profile: string, lease: Lease): void {
   } finally { disk.close(); }
 }
 
+export function readsStartupChoice(profile: string, lease: Lease) {
+  try {
+    const disk = openProfile(profile, lease);
+    try { return disk.mode(); } finally { disk.close(); }
+  } catch { return undefined; }
+}
+
 export function readsLocalStartup(profile: string, lease: Lease) {
   try { return readHostStartupMode(profile, lease) === 'local'; } catch { return false; }
 }

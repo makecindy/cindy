@@ -448,6 +448,92 @@ test('CLI login after local mode starts the account next time and a later logout
   assert.match(diagnostics.join('\n'), /startup mode could not be updated/);
 });
 
+async function hostLocalSwitch(profile, beforePrepared = async () => {}) {
+  const { createHostLocalMode } = await import('./auth/local-mode.ts');
+  const { createOwnerBoundaryStop } = await import('./agent/owner-boundary.ts');
+  const { ownerDatabasePath } = await import('../../desktop/src/main/localDb/modelDefaultsProfile.ts');
+  const { DatabaseSync } = await import('node:sqlite');
+  let active = { mode: 'signed-out', owner: null, generation: 1, dbEpoch: 1 };
+  const lease = { profile: fs.realpathSync.native(profile), assertCurrent() {} };
+  const core = createHostLocalMode({
+    profile: lease.profile, admission: () => lease, snapshot: () => active,
+    boundary: createOwnerBoundaryStop({ beginStop() {} }),
+    beginHostOwnerHandoff: async () => () => {},
+    drain: async () => {}, closeRuntime: async () => {},
+    prepare: async (target, physical) => {
+      await beforePrepared();
+      const file = ownerDatabasePath(physical, target.owner);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      const db = new DatabaseSync(file);
+      try { db.exec('CREATE TABLE history(value TEXT)'); } finally { db.close(); }
+    },
+    verifyCloudOwner() {}, retireCloudSession: async () => {}, confirmNewLocalProfile: () => true,
+    publish(target) { active = { ...target, generation: active.generation + 1, dbEpoch: active.dbEpoch + 1 }; },
+    state: () => active,
+  });
+  return { enter: () => core.enterLocal(() => {}), status: async () => ({ running: true, runtime: { owner: active.owner } }) };
+}
+
+for (const moment of ['before the sign-in is committed', 'while the sign-in is being committed', 'and is still switching to after the sign-in is committed', 'after the sign-in has finished']) {
+  test(`CLI login keeps the local space a running Host switched to ${moment}`, async t => {
+    const { root, profile } = await skillBoundaryProfile(t);
+    const auth = await fakeLoginAuth({ social: [], phone: true });
+    t.after(auth.close);
+    const { login, records, diagnostics } = await loginEnvironment(t, root, profile, auth.port);
+    const { AUTH_SESSION_KEY } = await import('../../desktop/src/main/authCredentialKeys.ts');
+    const { AUTH_ACCOUNT_VAULT_LOCK_FILE } = await import('../../desktop/src/main/authRefreshCommit.ts');
+    const { withCrossProcessLock } = await import('../../desktop/src/main/device-link/crossProcessLock.ts');
+    const stillSwitching = moment === 'and is still switching to after the sign-in is committed';
+    const preparing = Promise.withResolvers();
+    const signedIn = Promise.withResolvers();
+    const host = await hostLocalSwitch(profile, async () => {
+      preparing.resolve();
+      if (stillSwitching) await signedIn.promise;
+    });
+    let reads = 0;
+    let switched = Promise.resolve();
+    let held = Promise.resolve();
+    const readStatus = async () => {
+      const reply = await host.status();
+      if (++reads !== 2) return reply;
+      if (moment === 'before the sign-in is committed') await host.enter();
+      if (moment === 'while the sign-in is being committed' || stillSwitching) {
+        const locked = Promise.withResolvers();
+        held = withCrossProcessLock(path.join(profile, AUTH_ACCOUNT_VAULT_LOCK_FILE), { label: 'test-hold', waitMs: 1000 }, async () => {
+          locked.resolve();
+          await new Promise(resolve => setImmediate(resolve));
+          switched = host.enter();
+          await (stillSwitching ? preparing.promise : switched);
+          assert.equal(records.has(AUTH_SESSION_KEY), false);
+        });
+        await locked.promise;
+      }
+      return reply;
+    };
+    await login({ readStatus }, undefined, ['--method=phone'], phoneTerminal(['13800138000', '012345'], []));
+    signedIn.resolve();
+    await held;
+    await switched;
+    if (moment === 'after the sign-in has finished') await host.enter();
+    assert.equal(records.has(AUTH_SESSION_KEY), true);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(profile, 'app-session.json'), 'utf8')).activeMode, 'local');
+    assert.equal(diagnostics.some(line => /stays in the local space/.test(line)), moment !== 'after the sign-in has finished');
+  });
+}
+
+test('CLI login still leaves the local space when a running Host without an account started there', async t => {
+  const { root, profile } = await skillBoundaryProfile(t);
+  const auth = await fakeLoginAuth({ social: [], phone: true });
+  t.after(auth.close);
+  const { login, diagnostics } = await loginEnvironment(t, root, profile, auth.port);
+  const session = path.join(profile, 'app-session.json');
+  fs.writeFileSync(session, '{"activeMode":"local"}');
+  await login({ readStatus: async () => ({ running: true, runtime: { owner: null } }) },
+    undefined, ['--method=phone'], phoneTerminal(['13800138000', '012345'], []));
+  assert.equal(JSON.parse(fs.readFileSync(session, 'utf8')).activeMode, 'cloud');
+  assert.equal(diagnostics.some(line => /stays in the local space/.test(line)), false);
+});
+
 test('browser CLI login finishes with the address pasted from another device and never echoes it', async t => {
   const { root, profile } = await skillBoundaryProfile(t);
   const auth = await fakeLoginAuth();

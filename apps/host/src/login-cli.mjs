@@ -15,7 +15,7 @@ import { AuthApiError, CindyAuthClient, discoverSsoOrgRealm, parseAuthSessionRec
 import { readAuthEndpoints } from './auth/endpoints.mjs';
 import { runHostLogin } from './auth/login.mjs';
 import { hostPackageRegion } from './auth/region-policy.ts';
-import { hasLocalModeTransition, leaveLocalStartup } from './auth/local-mode.ts';
+import { hasLocalModeTransition, leaveLocalStartup, readsStartupChoice } from './auth/local-mode.ts';
 import { AUTH_SESSION_KEY } from '../../desktop/src/main/authCredentialKeys.ts';
 import {
   applyLoginCredentialsToVault,
@@ -276,6 +276,8 @@ export async function runLoginCommand(argv, io = {}) {
     persistSession: async (record, membership, pair) => {
       if (cloudGuest) await initializeCloudHostAccess(userDataDir);
       await assertNoDesktopOnProfile(deps.scanDesktops ?? createDesktopScanner(userDataDir));
+      const lease = { profile: fs.realpathSync.native(userDataDir), assertCurrent() {} };
+      const startupBefore = readsStartupChoice(userDataDir, lease);
       const now = await (deps.readStatus ?? readHostProcessStatus)(userDataDir);
       serveLoginAdmission(now)(membership);
       if (now.running === true && now.runtime?.owner && !isGhostSkillProjectionBoundaryStableForOwner(membership.id)) {
@@ -306,7 +308,11 @@ export async function runLoginCommand(argv, io = {}) {
         } : undefined,
         commitOwner: (options) => withGhostSkillProjectionOwnerCommit(options),
       });
-      try { leaveLocalStartup(userDataDir, { profile: fs.realpathSync.native(userDataDir), assertCurrent() {} }); }
+      try {
+        if (!startupBefore || startupBefore === 'local') leaveLocalStartup(userDataDir, lease);
+        else if (hasLocalModeTransition(userDataDir) || readsStartupChoice(userDataDir, lease) === 'local')
+          err('Signed in, but Cindy Host switched to the local space meanwhile and stays in the local space. To use this account, stop Cindy Host and run cindy-host login again.');
+      }
       catch { err('Signed in, but the startup mode could not be updated. If Cindy Host still opens the local space after a restart, sign in again.'); }
     },
     authApiBaseUrl: endpoints.authApiBaseUrl,
