@@ -573,6 +573,7 @@ import {
   deriveAutoTitleSeed,
   getAgentInputAttachmentBlockType,
   isAutomaticInputOriginKind,
+  isOrcaPeerDeliveryItem,
   shouldTouchInputActivity,
   normalizeAgentInputClearBoundaryMs,
   sanitizeSessionRefDevices,
@@ -27044,6 +27045,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (shouldTouchInputActivity(item, true)) void touchSessionActivityInDb(sessionId);
       void settleTaskActionInput(item).catch(() => undefined);
       orcaInterAgentDispatcher.discardQueuedOrcaInterAgentAcceptedCallback(item.clientId);
+      if (isOrcaPeerDeliveryItem(item) && orcaPeerCollabHubForEvents) {
+        await orcaPeerCollabHubForEvents.confirmPeerMessageDelivered({ sessionId, item, mode: 'steer' }).catch(() => undefined);
+      }
+    },
+    onPeerSteerUncertain: async (sessionId, item) => {
+      if (isOrcaPeerDeliveryItem(item) && orcaPeerCollabHubForEvents) {
+        await orcaPeerCollabHubForEvents.markPeerMessageUncertain({ sessionId, item }).catch(() => undefined);
+      }
+    },
+    onPeerSteerReconciled: async (sessionId, item) => {
+      if (isOrcaPeerDeliveryItem(item) && orcaPeerCollabHubForEvents) {
+        await orcaPeerCollabHubForEvents.confirmPeerMessageDelivered({ sessionId, item, mode: 'reconcile' }).catch(() => undefined);
+      }
     },
     getSchedulerRunSignal: (sessionId, item) => schedulerQueueBridgeHolder?.runSignalFor(sessionId, item),
     onAcceptedQueuedMessage: async (sessionId, item, restoredFromSnapshot): Promise<void> => {
@@ -27113,6 +27127,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         void touchSessionActivityInDb(sessionId, preVendorDispatchAt);
       }
       void settleTaskActionInput(item).catch(() => undefined);
+      if (isOrcaPeerDeliveryItem(item) && orcaPeerCollabHubForEvents) {
+        await orcaPeerCollabHubForEvents.confirmPeerMessageDelivered({ sessionId, item, mode: 'turn' }).catch(() => undefined);
+      }
       if (item.autoResume === true && item.autoResumeInfo?.reason === USAGE_LIMIT_RESET_AUTO_RESUME_REASON) {
         settleProviderGroupContinuation(sessionId, true);
       }

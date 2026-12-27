@@ -689,6 +689,8 @@ export interface AgentInputCoordinatorDeps {
     restoredFromSnapshot?: boolean,
   ) => void | Promise<void>;
   onSteerAccepted?: (sessionId: string, item: AgentInputQueuedMessage) => void | Promise<void>;
+  onPeerSteerUncertain?: (sessionId: string, item: AgentInputQueuedMessage) => void | Promise<void>;
+  onPeerSteerReconciled?: (sessionId: string, item: AgentInputQueuedMessage) => void | Promise<void>;
   workerInputs?: WeakSet<object>;
   bindSchedulerRetryDispatch?: (sessionId: string, runId: string, attemptToken: number, clientId: string,
     autoResume: boolean, turn: { sessionInstanceId: string; turnGeneration: number }) => (() => void) | undefined;
@@ -2528,30 +2530,39 @@ export class AgentInputCoordinator {
         restoredQueue.push(queued);
       }
     }
-    if (this.deps.verifyRestoredPeerQueueItems && restoredQueue.some(isOrcaPeerDeliveryItem)) {
-      const peerItems = restoredQueue.filter(isOrcaPeerDeliveryItem);
-      const verdicts = await this.deps.verifyRestoredPeerQueueItems(sessionId, peerItems).catch(() => null);
-      if (verdicts) {
-        let modified = false;
-        for (let i = restoredQueue.length - 1; i >= 0; i -= 1) {
-          const entry = restoredQueue[i]!;
-          if (!isOrcaPeerDeliveryItem(entry)) continue;
-          const verdict = verdicts.get(entry.clientId);
-          if (!verdict || verdict.action === 'keep') continue;
-          if (verdict.action === 'discard') {
-            restoredQueue.splice(i, 1);
-            this.discardQueuedMessage(sessionId, entry);
-            modified = true;
-          } else if (
-            verdict.action === 'allow'
-            && verdict.updatedText !== undefined
-            && verdict.updatedText !== (entry.origin?.kind === 'orca' ? entry.origin.displayText : undefined)
-          ) {
-            restoredQueue[i] = rebuildQueuedOrcaPeerMessage(entry, verdict.updatedText);
-            modified = true;
+    if (this.deps.verifyRestoredPeerQueueItems) {
+      const peerItems = restoredQueue.filter(
+        (entry) =>
+          isOrcaPeerDeliveryItem(entry)
+          && !isUncertainPeerSteerItem(entry)
+          && !this.orcaBatchDispatch.has(entry),
+      );
+      if (peerItems.length > 0) {
+        const verdicts = await this.deps.verifyRestoredPeerQueueItems(sessionId, peerItems).catch(() => null);
+        if (verdicts) {
+          let modified = false;
+          for (let i = restoredQueue.length - 1; i >= 0; i -= 1) {
+            const entry = restoredQueue[i]!;
+            if (!isOrcaPeerDeliveryItem(entry) || isUncertainPeerSteerItem(entry) || this.orcaBatchDispatch.has(entry)) {
+              continue;
+            }
+            const verdict = verdicts.get(entry.clientId);
+            if (!verdict || verdict.action === 'keep') continue;
+            if (verdict.action === 'discard') {
+              restoredQueue.splice(i, 1);
+              this.discardQueuedMessage(sessionId, entry);
+              modified = true;
+            } else if (
+              verdict.action === 'allow'
+              && verdict.updatedText !== undefined
+              && verdict.updatedText !== (entry.origin?.kind === 'orca' ? entry.origin.displayText : undefined)
+            ) {
+              restoredQueue[i] = rebuildQueuedOrcaPeerMessage(entry, verdict.updatedText);
+              modified = true;
+            }
           }
+          if (modified) this.lastQueueSnapshotJson.delete(sessionId);
         }
-        if (modified) this.lastQueueSnapshotJson.delete(sessionId);
       }
     }
     if (hasRestoredUnsent) recordUnsentInputDiagnostic('restore', 'snapshot');
@@ -4014,6 +4025,43 @@ export class AgentInputCoordinator {
         return false;
       }
     }
+    if (!opts?.controlInput && isOrcaPeerDeliveryItem(item) && this.deps.validatePeerDequeue) {
+      let verdict: { action: 'allow'; updatedText?: string } | { action: 'discard'; reason: string } | { action: 'defer'; reason: string };
+      try {
+        verdict = await this.deps.validatePeerDequeue(sessionId, item, 'steer');
+      } catch {
+        verdict = { action: 'defer', reason: 'STORAGE_UNAVAILABLE' };
+      }
+      if (verdict.action === 'discard') {
+        if (steersStoredQueueItem) {
+          const latestState = this.getState(sessionId);
+          const idx = latestState.pendingQueue.findIndex((queued) => queued.clientId === item.clientId);
+          if (idx >= 0) {
+            const [removed] = latestState.pendingQueue.splice(idx, 1);
+            if (removed) this.discardQueuedMessage(sessionId, removed);
+            this.emit(sessionId);
+          }
+        }
+        observation.policyBlocked = true;
+        observation.failureReason = 'STEER_REJECTED';
+        observation.failureMessage = verdict.reason;
+        return false;
+      }
+      if (verdict.action === 'defer') {
+        return false;
+      }
+      if (
+        verdict.updatedText !== undefined
+        && verdict.updatedText !== (item.origin?.kind === 'orca' ? item.origin.displayText : undefined)
+      ) {
+        item = rebuildQueuedOrcaPeerMessage(item, verdict.updatedText);
+        if (steersStoredQueueItem) {
+          const latestState = this.getState(sessionId);
+          const idx = latestState.pendingQueue.findIndex((queued) => queued.clientId === item.clientId);
+          if (idx >= 0) latestState.pendingQueue[idx] = item;
+        }
+      }
+    }
     if (!itemAlreadyOwnedByHost) item = stampHostAcceptedAt(item, steerClearBoundaryMs);
     if (
       state.steeringQueueClientIds.length > 0 ||
@@ -4593,6 +4641,7 @@ export class AgentInputCoordinator {
           observation.failureReason = 'STEER_UNCERTAIN';
           observation.uncertainIsolated = true;
           this.emit(sessionId);
+          await Promise.resolve(this.deps.onPeerSteerUncertain?.(sessionId, item)).catch(() => undefined);
           this.scheduleDrain(sessionId, 'peer-steer-uncertain-isolated');
           return finishSteerRequest(false);
         }
@@ -6747,6 +6796,7 @@ export class AgentInputCoordinator {
     this.rememberEnqueuedClientId(latest, receipt.clientId);
     this.emit(sessionId);
     await this.deps.awaitQueuePersistence?.(sessionId);
+    await Promise.resolve(this.deps.onPeerSteerReconciled?.(sessionId, item)).catch(() => undefined);
     return { applied: true, clientId: receipt.clientId, status: 'confirmed' };
   }
 
@@ -10917,7 +10967,7 @@ export class AgentInputCoordinator {
     correlation?: PeerSteerCorrelation,
   ): void {
     item.orcaPeerDelivery = {
-      ...item.orcaPeerDelivery,
+      ...(item.orcaPeerDelivery ?? {}),
       peerRole: 'peer',
       steerState: 'uncertain',
       ...(correlation?.messageUuid ? { steerMessageUuid: correlation.messageUuid } : {}),

@@ -173,6 +173,7 @@ export interface OrcaInterAgentSendToSessionInternalParams {
   onAcceptedRollback?: () => void | Promise<void>;
   onAcceptedCommit?: () => void | Promise<void>;
   origin?: AgentInputQueuedMessage['origin'];
+  orcaPeerDelivery?: OrcaPeerDelivery;
   userMessage?: UserMessage;
 }
 
@@ -848,6 +849,7 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
           onAcceptedRollback: params.onAcceptedRollback,
           onAcceptedCommit: params.onAcceptedCommit,
           origin,
+          ...(params.peerDelivery === true ? { orcaPeerDelivery: peerDeliveryPayload() } : {}),
           ...(userMessage !== undefined ? { userMessage } : {}),
         });
         if (result.ok) {

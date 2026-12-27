@@ -487,9 +487,12 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
         deps.getOrca?.()?.handleRejectedInput(id, item.clientId, error, location);
       }
     },
-    onDispatchedUserTurn: (id, item, preVendorDispatchAt, queueHeadAttemptToken) => {
+    onDispatchedUserTurn: async (id, item, preVendorDispatchAt, queueHeadAttemptToken) => {
       if (shouldTouchInputActivity(item, !!deps.touchUserSend)) void deps.touchSessionActivity?.(id, preVendorDispatchAt);
       void settleTaskActionInput(item).catch(() => undefined);
+      if (isOrcaPeerDeliveryItem(item)) {
+        await deps.getOrca?.()?.peerCollabHub.confirmPeerMessageDelivered({ sessionId: id, item, mode: 'turn' }).catch(() => undefined);
+      }
       const attemptToken = ctx.autoResume.autoResumeAttemptToken(item);
       if (attemptToken !== null) ctx.autoResume.autoResumeBookkeeping.discardSuppressedError(id, attemptToken);
       if (queueHeadAttemptToken === undefined) ctx.groupRecovery?.onDispatchedRetry?.(id, item);
@@ -498,10 +501,23 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
         ctx.autoResume.schedulerAutoResume.settleDispatched(id, item.origin.runId, runToken);
       }
     },
-    onSteerAccepted: (id, item) => {
+    onSteerAccepted: async (id, item) => {
       if (shouldTouchInputActivity(item, !!deps.touchUserSend)) void deps.touchSessionActivity?.(id);
       void settleTaskActionInput(item).catch(() => undefined);
       deps.getOrca?.()?.dispatcher.discardQueuedOrcaInterAgentAcceptedCallback(item.clientId);
+      if (isOrcaPeerDeliveryItem(item)) {
+        await deps.getOrca?.()?.peerCollabHub.confirmPeerMessageDelivered({ sessionId: id, item, mode: 'steer' }).catch(() => undefined);
+      }
+    },
+    onPeerSteerUncertain: async (id, item) => {
+      if (isOrcaPeerDeliveryItem(item)) {
+        await deps.getOrca?.()?.peerCollabHub.markPeerMessageUncertain({ sessionId: id, item }).catch(() => undefined);
+      }
+    },
+    onPeerSteerReconciled: async (id, item) => {
+      if (isOrcaPeerDeliveryItem(item)) {
+        await deps.getOrca?.()?.peerCollabHub.confirmPeerMessageDelivered({ sessionId: id, item, mode: 'reconcile' }).catch(() => undefined);
+      }
     },
     workerInputs: ctx.workerInputs,
     onUiRetry: (id, clientId, source, attemptToken) => {

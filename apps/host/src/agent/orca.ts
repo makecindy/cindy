@@ -13,7 +13,8 @@ import type { ProviderView } from '@cindy/model-providers';
 import { and, desc, eq, gte, isNull } from 'drizzle-orm';
 
 import { dbToMakerEngineKind } from '../../../desktop/src/shared/agentKindConversion.js';
-import type { AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.js';
+import { isOrcaPeerDeliveryItem, type AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.js';
+import { isOrcaPeerCollabEnabled } from '../../../desktop/src/main/maker-ipc/orcaPeerCollabMode.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { DEFAULT_ORCA_WORKER_PERMISSION_MODE, resolveOrcaWorkerPermissionMode, type OrcaWorkerPermissionMode } from '../../../desktop/src/shared/orca-worker-permission-mode.js';
 import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorker.js';
@@ -225,6 +226,46 @@ export function createHostOrca(ports: HostOrcaPorts) {
     }
   }
   const localExecution = (id?: string) => !id || id === 'local' || id === ports.selfDeviceId();
+  const peerCollabStore = createOrcaPeerCollabStore();
+  async function assertPeerExecution(
+    targetSessionId: string,
+    senderSessionId: string,
+    expectedLinkEpoch?: number,
+  ): Promise<void> {
+    if (!isOrcaPeerCollabEnabled()) {
+      throwIpcError('PERMISSION_DENIED', 'Peer collaboration is disabled');
+    }
+    if (!senderSessionId || senderSessionId === targetSessionId) {
+      throwIpcError('PERMISSION_DENIED', 'Peer collaboration sender is invalid');
+    }
+    const [targetTeam, senderTeam] = await Promise.all([
+      store.getTeamByWorkerSession(targetSessionId),
+      store.getTeamByWorkerSession(senderSessionId),
+    ]);
+    if (!targetTeam || !senderTeam || targetTeam.status !== 'active' || targetTeam.id !== senderTeam.id) {
+      throwIpcError('PERMISSION_DENIED', 'Peer collaboration team is not active');
+    }
+    const workers = await store.listWorkersByTeamIncludingArchived(targetTeam.id);
+    const targetWorker = workers.find((w) => w.sessionId === targetSessionId);
+    const senderWorker = workers.find((w) => w.sessionId === senderSessionId);
+    const isActiveLocalWorker = (worker: typeof targetWorker): boolean =>
+      Boolean(worker && worker.archived !== true && !worker.executionDevice);
+    if (!isActiveLocalWorker(targetWorker) || !isActiveLocalWorker(senderWorker)) {
+      throwIpcError('PERMISSION_DENIED', 'Peer collaboration worker is not active');
+    }
+    const link = await peerCollabStore.getLink({
+      teamId: targetTeam.id,
+      memberASessionId: senderSessionId,
+      memberBSessionId: targetSessionId,
+    });
+    if (
+      !link
+      || link.status !== 'active'
+      || (expectedLinkEpoch !== undefined && link.linkEpoch !== expectedLinkEpoch)
+    ) {
+      throwIpcError('PERMISSION_DENIED', 'Peer collaboration link is not active');
+    }
+  }
   async function assertQueuedExecution(id: string, origin: Extract<AgentInputQueuedMessage['origin'], { kind: 'orca' }>,
     item?: AgentInputQueuedMessage) {
     assertOwner();
@@ -238,6 +279,15 @@ export function createHostOrca(ports: HostOrcaPorts) {
           !origin.senderSessionId || !expectedLeadSenderIds.includes(origin.senderSessionId) || item?.fromDeviceLinkClient !== true)
         throwIpcError('PERMISSION_DENIED', 'Collaboration assignment is no longer active');
       await assertOrcaTaskExecution(id, row);
+      assertOwner();
+      return;
+    }
+    if (item && isOrcaPeerDeliveryItem(item)) {
+      if (!row || row.status !== 'active' || row.orcaRole !== 'worker' || !origin.senderSessionId) {
+        throwIpcError('PERMISSION_DENIED', 'Peer collaboration target is unavailable');
+      }
+      await assertOrcaTaskExecution(id, row);
+      await assertPeerExecution(id, origin.senderSessionId, item.orcaPeerDelivery?.linkEpoch);
       assertOwner();
       return;
     }
@@ -358,7 +408,15 @@ export function createHostOrca(ports: HostOrcaPorts) {
       const { targetSessionId: id, clientId, persistedContent, origin, onAccepted } = params;
       const assertCurrent = captureAuthority();
       const opts = await readStartOptions(id);
-      if (origin?.kind === 'orca') await assertQueuedExecution(id, origin);
+      if (origin?.kind === 'orca') {
+        await assertQueuedExecution(
+          id,
+          origin,
+          params.orcaPeerDelivery
+            ? ({ origin, orcaPeerDelivery: params.orcaPeerDelivery } as AgentInputQueuedMessage)
+            : undefined,
+        );
+      }
       assertCurrent();
       const wasLive = !!maker().getSession(id);
       let writeStarted = false;
@@ -510,7 +568,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
       targetLastUserSendAt: result.targetLastUserSendAt ?? null } : result;
   }
   const peerCollabHub = createOrcaPeerCollabHub({
-    store: createOrcaPeerCollabStore(),
+    store: peerCollabStore,
     ...createDbOrcaTeamResolvers(),
     getCoordinator: () => coordinator(),
     dispatchPeerMessage: (params) =>

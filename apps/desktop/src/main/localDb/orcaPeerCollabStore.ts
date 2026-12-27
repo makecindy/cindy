@@ -43,6 +43,7 @@ export interface OrcaPeerCollabStore {
       memberBSessionId: string;
       action: 'connect' | 'disconnect';
     }>;
+    excludeMessageIds?: string[];
     now?: number;
   }): Promise<OrcaPeerCollabTxResult>;
   listLinks(params: {
@@ -84,6 +85,8 @@ export interface OrcaPeerCollabStore {
   finalizeDelivery(params: {
     id: string;
     nextStatus: 'queued' | 'accepted' | 'delivered' | 'uncertain' | 'rejected';
+    allowFromVoidedOrUncertain?: boolean;
+    mergedMessageIds?: string[];
     errorCode?: string | null;
     errorMessage?: string | null;
     now?: number;
@@ -92,6 +95,7 @@ export interface OrcaPeerCollabStore {
     teamId?: string;
     messageId: string;
     mergedMessageIds?: string[];
+    mergedBody?: string;
     expectedLinkEpoch?: number;
     markAccepted?: boolean;
     now?: number;
@@ -103,7 +107,7 @@ export interface OrcaPeerCollabStore {
   }): Promise<
     Array<{
       id: string;
-      state: 'actionable' | 'voided' | 'settled' | 'missing';
+      state: 'actionable' | 'voided' | 'settled' | 'uncertain' | 'missing';
       message: OrcaTeamMessageRecord | null;
       activeLinkEpoch: number | null;
     }>
@@ -135,11 +139,16 @@ export interface OrcaPeerCollabStore {
     messageIds: string[];
     now?: number;
   }): Promise<{ claimedIds: string[]; claimedMessages: OrcaTeamMessageRecord[] }>;
+  listPendingVoidNotices(params?: {
+    teamId?: string;
+    limit?: number;
+  }): Promise<OrcaTeamMessageRecord[]>;
   voidPendingForMember(params: {
     teamId: string;
     memberSessionId: string;
     reasonCode: string;
     reasonMessage: string;
+    excludeMessageIds?: string[];
     now?: number;
   }): Promise<OrcaTeamMessageRecord[]>;
   listMessages(params: {
@@ -181,6 +190,7 @@ export function createOrcaPeerCollabStore(
           memberBSessionId: c.memberBSessionId,
           action: c.action,
         })),
+        ...(params.excludeMessageIds?.length ? { excludeMessageIds: params.excludeMessageIds } : {}),
       }),
     listLinks: async (params) => {
       const res = await runTx({
@@ -235,6 +245,8 @@ export function createOrcaPeerCollabStore(
         action: 'finalizeDelivery',
         id: params.id,
         nextStatus: params.nextStatus,
+        ...(params.allowFromVoidedOrUncertain ? { allowFromVoidedOrUncertain: true } : {}),
+        ...(params.mergedMessageIds?.length ? { mergedMessageIds: params.mergedMessageIds } : {}),
         ...(params.errorCode !== undefined ? { errorCode: params.errorCode } : {}),
         ...(params.errorMessage !== undefined ? { errorMessage: params.errorMessage } : {}),
         now: params.now ?? Date.now(),
@@ -245,6 +257,7 @@ export function createOrcaPeerCollabStore(
         ...(params.teamId ? { teamId: params.teamId } : {}),
         messageId: params.messageId,
         ...(params.mergedMessageIds?.length ? { mergedMessageIds: params.mergedMessageIds } : {}),
+        ...(params.mergedBody !== undefined ? { mergedBody: params.mergedBody } : {}),
         ...(params.expectedLinkEpoch !== undefined ? { expectedLinkEpoch: params.expectedLinkEpoch } : {}),
         ...(params.markAccepted !== undefined ? { markAccepted: params.markAccepted } : {}),
         now: params.now ?? Date.now(),
@@ -297,6 +310,14 @@ export function createOrcaPeerCollabStore(
         ? { claimedIds: res.claimedIds ?? [], claimedMessages: res.claimedMessages ?? [] }
         : { claimedIds: [], claimedMessages: [] };
     },
+    listPendingVoidNotices: async (params) => {
+      const res = await runTx({
+        action: 'listPendingVoidNotices',
+        ...(params?.teamId ? { teamId: params.teamId } : {}),
+        ...(params?.limit !== undefined ? { limit: params.limit } : {}),
+      });
+      return res.ok && res.messages ? res.messages : [];
+    },
     voidPendingForMember: async (params) => {
       const res = await runTx({
         action: 'voidPendingForMember',
@@ -304,6 +325,7 @@ export function createOrcaPeerCollabStore(
         memberSessionId: params.memberSessionId,
         reasonCode: params.reasonCode,
         reasonMessage: params.reasonMessage,
+        ...(params.excludeMessageIds?.length ? { excludeMessageIds: params.excludeMessageIds } : {}),
         now: params.now ?? Date.now(),
       });
       return res.ok && res.voidedMessages ? res.voidedMessages : [];
