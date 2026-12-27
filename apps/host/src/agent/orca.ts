@@ -466,11 +466,14 @@ export function createHostOrca(ports: HostOrcaPorts) {
       await queue.ensureQueueRestored(id);
       const snapshot = queue.getQueueControlSnapshot(id);
       const inspection = queue.getQueueInspection(id);
+      const orcaSources = queue.getOrcaQueueInspectionSources(id);
       return {
         pendingQueue: snapshot.pendingQueue, steeringClientIds: snapshot.steeringQueueClientIds,
         consumingClientIds: inspection.filter(item => item.consuming).map(item => item.queuedMessageId),
         inspectionMessages: inspection.map(item => ({ ...item, source:
-          item.source === 'orca' ? 'lead' as const : item.source === 'scheduler' ? 'scheduler' as const : 'user' as const })),
+          item.source === 'orca'
+            ? orcaSources.get(item.queuedMessageId) === 'peer' || orcaSources.get(item.queuedMessageId) === 'worker' ? 'worker' as const : 'lead' as const
+            : item.source === 'scheduler' ? 'scheduler' as const : 'user' as const })),
         isWorking: ports.input.isTurnRunning(id), willQueue: queue.shouldQueueNewTurn(id) || hasSessionRouteLock(id),
         queuePaused: queue.isQueuePaused(id),
       };
@@ -563,7 +566,8 @@ export function createHostOrca(ports: HostOrcaPorts) {
       return { stopOutcome: result?.status ?? 'no-active-turn', queuePaused: coordinator().isQueuePaused(id) };
     },
     getWorkerQueuePaused: id => coordinator().isQueuePaused(id),
-    getActiveInputClientId: id => coordinator().getActiveInputClientId(id),
+    getActiveInputClientId: (id, vendorGeneration) => coordinator().getActiveInputClientId(id, vendorGeneration),
+    getActiveTurnDeliveredInputs: (id, opts) => coordinator().getActiveTurnDeliveredInputs(id, opts),
     async sendAutoBridgeToLead(id, message, workerId, _report, reportClientId, sourceMessageClientId) {
       const result = await dispatch({ targetSessionId: id, rawContent: message, workerId, reportClientId,
         ...(sourceMessageClientId ? { senderMessageClientId: sourceMessageClientId } : {}),

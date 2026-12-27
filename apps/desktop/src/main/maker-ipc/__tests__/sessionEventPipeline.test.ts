@@ -6925,6 +6925,150 @@ describe('auto-resume turn-ended marker hold', () => {
       await h.dispose();
     }
   });
+
+  it('captures active turn delivered inputs before prepareSessionEvent clears activeTurn on done, error, and stale late terminal events', async () => {
+    const h = harness(undefined, 'claude-code');
+    const sid = h.session.id;
+    let running = false;
+    let generation = 1;
+    let sentTurns = 0;
+    const runtimeIdentity = { id: sid, instanceId: h.session.instanceId };
+    const coordinator = new AgentInputCoordinator({
+      emitProjection: () => {},
+      getSdkSessionId: async () => `sdk-${sid}`,
+      getAgentKind: () => 'claude-code',
+      closeSessionForRebuild: async () => {},
+      isTurnRunning: () => running,
+      hasPendingInteraction: () => false,
+      getTurnGeneration: () => generation,
+      getTurnSessionIdentity: () => runtimeIdentity,
+      supportsSameTurnSteer: () => true,
+      isOrcaPeerCollabEnabled: () => true,
+      sendToAgent: async (_sessionId, _message, _createOpts, sendOpts) => {
+        sendOpts.onVendorTurnReserved?.(generation);
+        await sendOpts.persistUserMessage?.onPersisted?.();
+        running = true;
+        sentTurns += 1;
+        return { kind: 'session-dispatch', source: 'pipeline-test', dispatched: true };
+      },
+      steerToAgent: async () => {},
+      abortSession: async () => { running = false; },
+      createUserMessage: async (_sessionId, row) => ({ id: `msg-${row.clientId}` }) as never,
+      touchUserSend: async () => {},
+    });
+    const capturedCalls: Array<{
+      delivered: ReturnType<AgentInputCoordinator['getActiveTurnDeliveredInputs']> | undefined;
+      vendorTurnGeneration?: number;
+    }> = [];
+    Object.assign(h.dependencies, {
+      agentInputCoordinatorHolder: coordinator,
+      orcaTeamServiceForEvents: {
+        ...h.dependencies.orcaTeamServiceForEvents,
+        captureWorkerTerminalTurn: (_sessionId: string, opts?: {
+          deliveredTurn?: ReturnType<AgentInputCoordinator['getActiveTurnDeliveredInputs']>;
+          vendorTurnGeneration?: number;
+        }) => {
+          capturedCalls.push({
+            delivered: opts?.deliveredTurn,
+            vendorTurnGeneration: opts?.vendorTurnGeneration,
+          });
+          return {
+            sessionId: _sessionId,
+            manualInterrupt: null,
+            autoBridgeIdentity: null,
+            deliveredTurn: opts?.deliveredTurn ?? null,
+          };
+        },
+      },
+    });
+
+    const waitUntil = async (check: () => boolean) => {
+      for (let i = 0; i < 64 && !check(); i += 1) {
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      if (!check()) throw new Error('timed out waiting for coordinator turn');
+    };
+
+    try {
+      coordinator.enqueue(sid, {
+        clientId: 'peer-q1',
+        text: '[From Orca Peer PeerA (message_id: peer-q1)]\nquestion 1',
+        persistedContent: JSON.stringify({ orcaSource: 'worker', content: 'question 1' }),
+        model: 'claude-sonnet-4-6',
+        effort: 'medium',
+        permissionMode: 'default',
+        workingDir: '/tmp',
+        chatMessage: { clientId: 'peer-q1', role: 'user', content: 'question 1' },
+        createOpts: { agentKind: 'claude-code', model: 'claude-sonnet-4-6', workingDir: '/tmp', permissionMode: 'default', orcaRole: 'worker' },
+        origin: { kind: 'orca', senderLabel: 'PeerA', senderSessionId: 'peer-a', displayText: 'question 1' },
+        orcaPeerDelivery: { peerRole: 'peer', messageKind: 'request', expectsReply: true },
+      });
+      await waitUntil(() => sentTurns === 1);
+      await coordinator.steerControlInputWithOutcome(
+        sid,
+        {
+          item: {
+            clientId: 'user-steer-1',
+            text: 'user steer',
+            persistedContent: 'user steer',
+            model: 'claude-sonnet-4-6',
+            effort: 'medium',
+            permissionMode: 'default',
+            workingDir: '/tmp',
+            chatMessage: { clientId: 'user-steer-1', role: 'user', content: 'user steer' },
+            createOpts: { agentKind: 'claude-code', model: 'claude-sonnet-4-6', workingDir: '/tmp', permissionMode: 'default', orcaRole: 'worker' },
+          },
+        },
+        { session: runtimeIdentity, turnGeneration: 1 },
+      );
+
+      running = false;
+      h.emit({
+        ...event('done', { result: 'ok' }),
+        sessionTurnGeneration: 1,
+        sessionInstanceId: h.session.instanceId,
+      });
+      expect(coordinator.getActiveTurnDeliveredInputs(sid)).toBeNull();
+      expect(capturedCalls[0]?.delivered?.inputs.map((i) => i.clientId)).toEqual(['peer-q1', 'user-steer-1']);
+      expect(capturedCalls[0]?.delivered?.provenanceComplete).toBe(true);
+
+      generation = 2;
+      coordinator.enqueue(sid, {
+        clientId: 'peer-q2',
+        text: '[From Orca Peer PeerA (message_id: peer-q2)]\nquestion 2',
+        persistedContent: JSON.stringify({ orcaSource: 'worker', content: 'question 2' }),
+        model: 'claude-sonnet-4-6',
+        effort: 'medium',
+        permissionMode: 'default',
+        workingDir: '/tmp',
+        chatMessage: { clientId: 'peer-q2', role: 'user', content: 'question 2' },
+        createOpts: { agentKind: 'claude-code', model: 'claude-sonnet-4-6', workingDir: '/tmp', permissionMode: 'default', orcaRole: 'worker' },
+        origin: { kind: 'orca', senderLabel: 'PeerA', senderSessionId: 'peer-a', displayText: 'question 2' },
+        orcaPeerDelivery: { peerRole: 'peer', messageKind: 'request', expectsReply: true },
+      });
+      await waitUntil(() => sentTurns === 2);
+
+      h.emit({
+        ...event('done', { result: 'stale-turn-1' }),
+        sessionTurnGeneration: 1,
+        sessionInstanceId: h.session.instanceId,
+      });
+      expect(capturedCalls[1]?.delivered).toBeNull();
+      expect(
+        coordinator.getActiveTurnDeliveredInputs(sid, { vendorTurnGeneration: 2 })?.inputs.map((i) => i.clientId),
+      ).toEqual(['peer-q2']);
+
+      running = false;
+      h.emit({
+        ...event('error', { message: 'fatal runtime crash', reason: 'sdk_crash' }),
+        sessionTurnGeneration: 2,
+        sessionInstanceId: h.session.instanceId,
+      });
+      expect(capturedCalls[2]?.delivered?.inputs.map((i) => i.clientId)).toEqual(['peer-q2']);
+    } finally {
+      await h.dispose();
+    }
+  });
 });
 
 describe('queued turns whose terminal arrives late', () => {
