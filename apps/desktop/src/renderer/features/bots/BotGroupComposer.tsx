@@ -484,10 +484,14 @@ export function BotGroupComposer({
   }, [text, voice.displayText]);
   useRefitBotGroupComposerInputOnResize(textareaRef);
 
-  const explainPeopleOnlyBroadcast = (mentions: BotGroupMention) => {
-    if (allowMentionAll && allowMentionAllBots && mentions.all && !mentions.allBots && !mentions.botIds.length) {
-      toast.info(t('bots.groupChat.mention.peopleOnlyNotice'), { duration: 5000 });
+  const explainPeopleOnlyBroadcast = (mentions: BotGroupMention, roster = members) => {
+    if (!allowMentionAll || !allowMentionAllBots || !mentions.all || mentions.allBots) return;
+    // botIds also contains explicitly mentioned people.
+    if (mentions.botIds.length) {
+      const named = new Set(mentions.botIds);
+      if (roster.some(member => member.actorKind !== 'human' && named.has(member.botId))) return;
     }
+    toast.info(t('bots.groupChat.mention.peopleOnlyNotice'), { duration: 5000 });
   };
 
   const sendThreadReply = async () => {
@@ -536,7 +540,7 @@ export function BotGroupComposer({
       updateBotGroupThreadReplyAttempt(draftKey, attempt.clientId, { prepared });
       onSendStart?.({ clientId: attempt.clientId, text: attempt.text, mentions,
         attachments: prepared.map(botGroupAttachmentPreview), quote: quoteView });
-      explainPeopleOnlyBroadcast(mentions);
+      explainPeopleOnlyBroadcast(mentions, attempt.roster);
       const result = await sendReply({ text: attempt.text, clientId: attempt.clientId, mentions,
         ...(quoteView ? { quote: { messageId: quoteView.messageId } } : {}),
         ...(prepared.length ? { attachments: toBotGroupAttachmentInputs(prepared) } : {}),

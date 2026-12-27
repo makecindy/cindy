@@ -3203,7 +3203,10 @@ describe('BotGroupChatView', () => {
     }
   });
 
-  it('explains a people-only broadcast when sending after enabling both broadcasts without reopening the group', async () => {
+  it.each([
+    ['@所有人 帮忙', []],
+    ['@所有人 @张三 帮忙', ['zhang']],
+  ] as const)('explains a people-only broadcast for %s after enabling both broadcasts without reopening the group', async (value, botIds) => {
     const labels = new Map(Object.entries(zhCN.bots.groupChat.mention).map(([key, label]) => [`bots.groupChat.mention.${key}`, label]));
     const original = mocks.t;
     const translate = vi.spyOn(mocks, 't').mockImplementation((key, options) => labels.get(key) ?? original(key, options));
@@ -3214,6 +3217,7 @@ describe('BotGroupChatView', () => {
       allowMemberMentionAll: false, allowMentionAllBots: false, messages: [],
       members: [
         { ...buddy, botId: 'self', name: '群主', actorKind: 'human', isSelf: true, role: 'owner' },
+        ...(botIds.length ? [{ ...buddy, botId: 'zhang', name: '张三', actorKind: 'human' as const, isOwned: false }] : []),
         { ...buddy, botId: 'assistant', name: 'Cindy', assistant: true },
         ...Array.from({ length: 6 }, (_, index) => ({ ...buddy, botId: `bot-${index}`, name: `伙伴${index}` })),
       ],
@@ -3228,28 +3232,37 @@ describe('BotGroupChatView', () => {
     mocks.getBotGroup.mockResolvedValue({ ok: true, group: { ...group, allowMemberMentionAll: true, allowMentionAllBots: true } });
     act(() => mocks.pushes.forEach(push => push({ groupId: 'g1', change: 'updated' })));
     await screen.findByRole('option', { name: /所有伙伴/ });
-    fireEvent.change(input, { target: { value: '@所有人 帮忙' } });
+    fireEvent.change(input, { target: { value } });
     fireEvent.keyDown(input, { key: 'Enter' });
     await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledOnce());
-    expect(lastSend().mentions).toEqual({ all: true, botIds: [] });
+    expect(lastSend().mentions).toEqual({ all: true, botIds });
     expect(mocks.toastInfo).toHaveBeenCalledExactlyOnceWith('@所有人 只提醒真人。要唤醒所有伙伴，请用 @所有伙伴。', expect.anything());
   });
 
   it.each([
-    ['@bots 帮忙', { all: false, allBots: true, botIds: [] }],
-    ['@咪咪 帮忙', { all: false, botIds: ['mimi'] }],
-    ['@所有人 @咪咪 帮忙', { all: true, botIds: ['mimi'] }],
-    ['@所有人 @bots 帮忙', { all: true, allBots: true, botIds: [] }],
-    ['@所有人 帮忙', { all: true, botIds: [] }],
-  ] as const)('only explains people-only broadcasts in thread replies for %s', async (value, mentions) => {
-    const group = detail({ serverBacked: true, supportsMentionAudiences: true, allowMentionAllBots: true });
+    ['@bots 帮忙', { all: false, allBots: true, botIds: [] }, 0],
+    ['@咪咪 帮忙', { all: false, botIds: ['mimi'] }, 0],
+    ['@所有人 @咪咪 帮忙', { all: true, botIds: ['mimi'] }, 0],
+    ['@所有人 @bots 帮忙', { all: true, allBots: true, botIds: [] }, 0],
+    ['@所有人 帮忙', { all: true, botIds: [] }, 1],
+    ['@张三 帮忙', { all: false, botIds: ['zhang'] }, 0],
+    ['@所有人 @张三 帮忙', { all: true, botIds: ['zhang'] }, 1],
+    ['@所有人 @张三 @咪咪 帮忙', { all: true, botIds: ['zhang', 'mimi'] }, 0],
+  ] as const)('only explains people-only broadcasts in thread replies for %s', async (value, mentions, notices) => {
+    const group = detail({
+      serverBacked: true, supportsMentionAudiences: true, allowMentionAllBots: true,
+      members: [
+        ...detail().members,
+        { ...detail().members[0]!, botId: 'zhang', name: '张三', actorKind: 'human', isOwned: false },
+      ],
+    });
     render(<Tooltip.Provider><ChatThreadPanel group={group} rootId="u1" onClose={vi.fn()} /></Tooltip.Provider>);
     const input = await screen.findByRole('textbox');
     fireEvent.change(input, { target: { value } });
     fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.server.sendReply' }));
     await waitFor(() => expect(mocks.reply).toHaveBeenCalledOnce());
     expect(mocks.reply.mock.calls[0]![0].mentions).toEqual(mentions);
-    expect(mocks.toastInfo).toHaveBeenCalledTimes(value === '@所有人 帮忙' ? 1 : 0);
+    expect(mocks.toastInfo).toHaveBeenCalledTimes(notices);
   });
 
   it('lists local buddies before Everyone with recent speaker first and inserts the chosen buddy', async () => {
