@@ -157,6 +157,23 @@ export function createHostCompanionProfileWriter<T = undefined>(ports: HostCompa
   });
 }
 
+export function createHostCompanionMemory(captureOwner: () => BotDirectoryOwner,
+  memory: () => Pick<ReturnType<typeof createHostMemoryManager>, 'getStore'> | null | undefined) {
+  return createBotMemoryService({
+    async readBot(botId) {
+      const owner = captureOwner();
+      return readBotMemoryOwner(botId, owner.client, owner.assertCurrent,
+        () => ensureBotWorkspaceDir(owner.userDataDir, botId));
+    },
+    async getStore(scopeKey) {
+      const manager = memory();
+      if (!manager) throwIpcError('MAKER_MEMORY_NOT_READY', 'Memory is not ready');
+      return manager.getStore(scopeKey, { skipDisabledCheck: true });
+    },
+    requestRefresh: async () => {},
+  });
+}
+
 export function createHostCompanionLocal(ports: HostCompanionLocalPorts) {
   const captureOwner = () => {
     const scope = activeOwnerScopeKey();
@@ -195,19 +212,7 @@ export function createHostCompanionLocal(ports: HostCompanionLocalPorts) {
 
   const writer = createHostCompanionProfileWriter({ ...ports, captureOwner });
 
-  const memory = createBotMemoryService({
-    async readBot(botId) {
-      const owner = captureOwner();
-      return readBotMemoryOwner(botId, owner.client, owner.assertCurrent,
-        () => ensureBotWorkspaceDir(owner.userDataDir, botId));
-    },
-    async getStore(scopeKey) {
-      const manager = ports.memory();
-      if (!manager) throwIpcError('MAKER_MEMORY_NOT_READY', 'Memory is not ready');
-      return manager.getStore(scopeKey, { skipDisabledCheck: true });
-    },
-    requestRefresh: async () => {},
-  });
+  const memory = createHostCompanionMemory(captureOwner, ports.memory);
 
   async function deliverToCanonical(botId: string, message: string, clientId: string, attachments?: BotGroupAttachment[], home?: HostCompanionHome) {
     if (!ports.remoteControlEnabled()) return { ok: false as const, errorCode: 'REMOTE_CONTROL_DISABLED' };

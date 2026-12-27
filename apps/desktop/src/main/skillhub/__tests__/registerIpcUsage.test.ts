@@ -170,6 +170,9 @@ vi.mock('../usageIndexer', () => ({
   requestLocalSkillUsageAnalyticsRefresh,
 }));
 
+const findIdleSkills = vi.fn();
+vi.mock('../idleSkillsCore', () => ({ findIdleSkills }));
+
 vi.mock('../installService.desktop', () => installServiceMocks);
 vi.mock('../importLocalSkill.desktop', () => importLocalSkillMocks);
 
@@ -1175,6 +1178,39 @@ describe('registerSkillhubIpc usage handlers', () => {
       client: readyClient,
     });
     expect(result).toEqual({ success: true, summary: { totalUseCount: 1 }, refreshing: false });
+  });
+
+  it('checks idle Skills only against the scanned list and the current account database', async () => {
+    const sender = { id: 91, on: vi.fn(), once: vi.fn() };
+    const idle = handlers.get('skillhub:get-idle-skills')!;
+    await expect(idle({ sender })).rejects.toThrow('Refresh the Skill list');
+    expect(findIdleSkills).not.toHaveBeenCalled();
+
+    const source = fs.realpathSync.native(fs.mkdtempSync(path.join(fixtureRoot, 'idle-')));
+    getAllowedProjectRoots.mockResolvedValue([source]);
+    scanAllSkills.mockResolvedValueOnce({ sources: [], skills: [{
+      id: 'demo', kind: 'skill', name: 'demo', absolutePath: source, discoveredPath: source, scope: 'project', projectRoot: source,
+    }] });
+    await handlers.get('skillhub:scan')!({ sender }, { projects: [] });
+    const answer = { status: 'ready', windowDays: 30, skills: [] };
+    findIdleSkills.mockResolvedValue(answer);
+    expect(await idle({ sender })).toBe(answer);
+    expect(findIdleSkills).toHaveBeenLastCalledWith(expect.objectContaining({
+      client: defaultDbClient, refreshing: false, records: [expect.objectContaining({ skill: expect.objectContaining({ id: 'demo' }) })],
+    }));
+
+    requestLocalSkillUsageAnalyticsRefresh.mockReturnValue(Promise.resolve());
+    await idle({ sender });
+    expect(findIdleSkills).toHaveBeenLastCalledWith(expect.objectContaining({ refreshing: true }));
+
+    findIdleSkills.mockImplementationOnce(async () => {
+      getCurrentDbClientSnapshot.mockReturnValue({ client: { id: 'other' }, userId: 'local-v1', clientEpoch: 2 });
+      return answer;
+    });
+    await expect(idle({ sender })).rejects.toThrow('localDb not ready');
+
+    getCurrentDataOwnerId.mockReturnValue('owner-b');
+    await expect(idle({ sender })).rejects.toThrow('Refresh the Skill list');
   });
 
   it('returns a structured failure when usage summary still fails', async () => {

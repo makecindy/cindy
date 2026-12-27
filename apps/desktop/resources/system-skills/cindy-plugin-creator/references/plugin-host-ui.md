@@ -226,8 +226,10 @@ await app.callServerTool({ name: 'cindy.ui.draft', arguments: {
 在有值时发布 `visible: true`，清空后恢复隐藏，减少空态占位。
 
 本机插件已获 `agent.hostTools: ["history"]` 授权时，可在 `statusbar` 或 `statusbar.trailing` 的
-`kind:"status"` 条目加 `remoteSessions:true`，显示同账号已连接且允许远控的电脑上的任务、伙伴主聊和私聊话题状态。
-默认关闭。共享访客、SSH、按钮和选择框不支持。状态由查看端插件提供，不转发工具或补取远端数据。
+`kind:"status"` 或 `kind:"button"` 条目加 `remoteSessions:true`，在查看端显示同账号已连接且允许远控的电脑上的任务、伙伴主聊和私聊话题状态。
+按钮需指定 `tool`，或指定 `view` 且 `presentation:"popover"`；点击后在查看端运行本机已安装的同一插件（页面或工具），
+使用查看端插件已获批准的宿主工具组，不转发目标电脑上的插件工具或页面。
+默认关闭。共享任务访客、SSH 和选择框不支持；离线、撤权或关闭远控时入口隐藏或不可用。状态由查看端插件提供，不补取远端数据。
 
 状态栏按钮默认使用与工作目录标签一致的 12 号字。`fontSize` 可设为数字 12、13 或 14，其他值沿用默认字号。
 
