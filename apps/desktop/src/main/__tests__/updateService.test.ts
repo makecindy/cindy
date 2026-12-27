@@ -4365,6 +4365,55 @@ describe('splash 启动下载 0% 显式广播', () => {
     expect(payloads[payloads.length - 1]).toMatchObject({ progress: 100 });
   });
 
+  it.each([false, true])('streams slow bytes and repeated retries without extra logs (wasReady=%s)', async (wasReady) => {
+    const { sends, progressSends } = makeProgressCollector();
+    const service = await freshUpdateService('darwin');
+    if (wasReady) {
+      mockDownloadSuccess();
+      expect(await service.checkForUpdate(updateManifest('0.0.65'))).toBe('ready');
+      sends.length = 0;
+    }
+    const progressLogs = () => logInfo.mock.calls.filter(([msg]) => String(msg).includes('broadcastUpdateProgress')).length;
+    const samples: Array<{ payload: SentIpc['payload'] | undefined; logs: number }> = [];
+    const sample = () => samples.push({ payload: progressSends().at(-1)?.payload, logs: progressLogs() });
+    download.mockImplementation(async (opts: {
+      targetPath: string;
+      onProgress: (e: object) => void;
+      onRetry: (e: object) => void;
+    }) => {
+      const total = 1024 ** 3;
+      const tick = (loaded: number, speedBps: number) => {
+        opts.onProgress({ loaded, total, percent: loaded / total * 100, speedBps });
+      };
+      tick(1024, 1024);
+      sample();
+      vi.advanceTimersByTime(200);
+      tick(4096, 2048);
+      sample();
+      for (const attempt of [2, 3]) {
+        opts.onRetry({ attempt, delayMs: 1000, cause: new Error('connection reset') });
+        sample();
+      }
+      fs.mkdirSync(path.join(TEST_USER_DATA, 'updates'), { recursive: true });
+      fs.writeFileSync(opts.targetPath, 'update');
+      return { path: opts.targetPath, size: 123 };
+    });
+    vi.useFakeTimers();
+    try {
+      expect(await service.checkForUpdate(updateManifest('0.0.66'))).toBe('ready');
+      expect(samples[1].payload).toMatchObject({
+        progress: 0, received: 4096, total: 1024 ** 3, download: { loaded: 4096, speedBps: 2048 },
+      });
+      expect(samples[1].logs).toBe(samples[0].logs);
+      for (const attempt of [2, 3]) {
+        expect(samples[attempt].payload).toMatchObject({ download: { phase: 'retrying', attempt } });
+        expect(samples[attempt].logs).toBe(samples[0].logs + 1);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('announces a retry and verification on the splash channel before the next byte', async () => {
     const { progressSends } = makeProgressCollector();
     download.mockImplementation(
@@ -4414,6 +4463,139 @@ describe('splash 启动下载 0% 显式广播', () => {
 
     expect(await service.checkForUpdate(updateManifest('0.0.66'))).toBe('ready');
     expect(progressCountWhenDownloadStarted).toBe(0);
+  });
+});
+
+describe('update-get-status download snapshot', () => {
+  beforeEach(() => {
+    readAutoUpdateSettings.mockReturnValue({ autoRelaunchOnIdle: false });
+  });
+
+  it('omits download fields while idle and after the update becomes ready', async () => {
+    download.mockImplementation(async ({ targetPath }: { targetPath: string }) => {
+      fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+      fs.writeFileSync(targetPath, 'update');
+      return { path: targetPath, size: 123 };
+    });
+    const service = await freshUpdateService('darwin');
+    service.initUpdateService();
+    try {
+      const idle = ipcHandlers.get('update-get-status')?.() as Record<string, unknown>;
+      expect(idle).toMatchObject({ status: 'idle' });
+      expect(idle).not.toHaveProperty('download');
+      expect(idle).not.toHaveProperty('downloadingVersion');
+
+      expect(await service.checkForUpdate(updateManifest('0.0.65'))).toBe('ready');
+      const ready = ipcHandlers.get('update-get-status')?.() as Record<string, unknown>;
+      expect(ready).toMatchObject({ status: 'ready', version: '0.0.65' });
+      expect(ready).not.toHaveProperty('download');
+      expect(ready).not.toHaveProperty('downloadingVersion');
+    } finally {
+      service.stopUpdateService();
+    }
+  });
+
+  it('returns the live download snapshot and target version while downloading', async () => {
+    let finish!: () => void;
+    download.mockImplementation(
+      ({
+        targetPath,
+        onProgress,
+      }: {
+        targetPath: string;
+        onProgress: (event: { loaded: number; total: number; percent: number; speedBps: number }) => void;
+      }) =>
+        new Promise((resolve) => {
+          onProgress({ loaded: 40, total: 123, percent: 32.5, speedBps: 10 });
+          finish = () => {
+            fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+            fs.writeFileSync(targetPath, 'update');
+            resolve({ path: targetPath, size: 123 });
+          };
+        }),
+    );
+    const service = await freshUpdateService('darwin');
+    service.initUpdateService();
+    try {
+      const pending = service.checkForUpdate(updateManifest('0.0.65'));
+      await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+      const snapshot = ipcHandlers.get('update-get-status')?.() as {
+        status: string;
+        downloadingVersion?: string;
+        download?: { phase: string; loaded: number; total: number | null; speedBps: number; percent: number | null };
+      };
+      expect(snapshot).toMatchObject({ status: 'downloading', downloadingVersion: '0.0.65' });
+      expect(snapshot.download).toMatchObject({
+        phase: 'downloading',
+        loaded: 40,
+        total: 123,
+        speedBps: 10,
+      });
+      expect(snapshot.download?.percent).toBeCloseTo((40 / 123) * 100, 5);
+      finish();
+      expect(await pending).toBe('ready');
+    } finally {
+      service.stopUpdateService();
+    }
+  });
+
+  it('returns the downloading target and snapshot while a newer update supersedes a ready one', async () => {
+    let finishSecond!: () => void;
+    download.mockImplementation(
+      ({
+        targetPath,
+        onProgress,
+      }: {
+        targetPath: string;
+        onProgress?: (event: { loaded: number; total: number; percent: number; speedBps: number }) => void;
+      }) => {
+        if (download.mock.calls.length === 2) {
+          return new Promise((resolve) => {
+            onProgress?.({ loaded: 30, total: 123, percent: 24.4, speedBps: 5 });
+            finishSecond = () => {
+              fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+              fs.writeFileSync(targetPath, 'update');
+              resolve({ path: targetPath, size: 123 });
+            };
+          });
+        }
+        fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+        fs.writeFileSync(targetPath, 'update');
+        return Promise.resolve({ path: targetPath, size: 123 });
+      },
+    );
+    const service = await freshUpdateService('darwin');
+    service.initUpdateService();
+    try {
+      expect(await service.checkForUpdate(updateManifest('0.0.65'))).toBe('ready');
+      const pending = service.checkForUpdate(updateManifest('0.0.66'));
+      await vi.waitFor(() => expect(finishSecond).toBeTypeOf('function'));
+      const snapshot = ipcHandlers.get('update-get-status')?.() as {
+        status: string;
+        version?: string;
+        downloadingVersion?: string;
+        download?: { phase: string; loaded: number; total: number | null; speedBps: number };
+      };
+      expect(snapshot).toMatchObject({
+        status: 'superseding',
+        version: '0.0.65',
+        downloadingVersion: '0.0.66',
+      });
+      expect(snapshot.download).toMatchObject({
+        phase: 'downloading',
+        loaded: 30,
+        total: 123,
+        speedBps: 5,
+      });
+      finishSecond();
+      expect(await pending).toBe('ready');
+      const ready = ipcHandlers.get('update-get-status')?.() as Record<string, unknown>;
+      expect(ready).toMatchObject({ status: 'ready', version: '0.0.66' });
+      expect(ready).not.toHaveProperty('download');
+      expect(ready).not.toHaveProperty('downloadingVersion');
+    } finally {
+      service.stopUpdateService();
+    }
   });
 });
 
