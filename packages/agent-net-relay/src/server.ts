@@ -36,6 +36,9 @@ import { clientAddressOf, plainAddress, trustedProxies } from './clientAddress.j
 export const MAX_GRANTS_PER_NETWORK = 4096;
 export const MAX_ACTIVE_GRANTS_PER_HOST = 512;
 
+const STATE_WRITE_ERROR_CODES = new Set(['ENOSPC', 'EDQUOT', 'EACCES', 'EPERM', 'EROFS', 'EIO', 'EMFILE', 'ENFILE', 'ENOENT',
+  'STATE_UNAVAILABLE', 'STATE_CONTENDED']);
+
 export class AgentNetError extends Error {
   constructor(readonly status: number, readonly code: string, message = code, readonly retryAfter?: number) { super(message); }
 }
@@ -1472,7 +1475,11 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
         })();
       void cleanup.catch(() => logger.error({}, 'agent-net state cleanup failed')).finally(() => { sweeping = false; });
     } else if (disconnectedDevices.length > 0) {
-      void store.transaction((state) => applyLastSeen(state)).catch(() => logger.error({}, 'agent-net state cleanup failed'));
+      void store.transaction((state) => applyLastSeen(state)).catch((error: unknown) => {
+        const raw = (error as { code?: unknown } | null)?.code;
+        const code = typeof raw === 'string' && STATE_WRITE_ERROR_CODES.has(raw) ? raw : 'unknown';
+        logger.error({ stage: 'last-seen', code }, 'agent-net state cleanup failed');
+      });
     }
   }, 30_000);
   unrefTimer(sweep);

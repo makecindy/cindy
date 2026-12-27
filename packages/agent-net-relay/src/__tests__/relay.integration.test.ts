@@ -15,6 +15,7 @@ import WebSocket from 'ws';
 import { API, AgentNetClockOffsetStore, encodeDatagrams, sharingOriginsPayload, delegationPayload, MAX_CONTROL_BYTES, PROVIDER_SHARE_MEMBERSHIPS_FEATURE, providerShareMembershipsValid, type DeviceCertificate } from '@cindy/agent-net-protocol';
 import { startAgentNetRelay, type Bootstrap, type RelayHandle, type RelayOptions } from '../server.js';
 import { Store } from '../store.js';
+import { RelayStateUnavailableError } from '../clusterStore.js';
 import { generateIdentity, issueCertificate, publicBytes, createJoinRequest, approveJoin, createDelegation, createRequestProof, signature, type Identity,
   createTenantJoinRequest, verifyTenantPairingProof, tenantVerifyCode } from '../identity.js';
 import { AppError } from '@cindy/device-link-sharing/errors';
@@ -1329,6 +1330,70 @@ describe('independent V2 relay', () => {
       }
     },
   );
+
+  it.each([
+    ['a listed code', () => Object.assign(new Error("ENOSPC: no space left on device, open '/private/relay-secret'"), { code: 'ENOSPC' }), 'ENOSPC'],
+    ['an unlisted error', () => Object.assign(new Error('/private/relay-secret'), { code: '/private/relay-secret' }), 'unknown'],
+    ['unavailable cluster state', () => new RelayStateUnavailableError('STATE_UNAVAILABLE', { cause: new Error('/private/relay-secret') }), 'STATE_UNAVAILABLE'],
+  ])('logs only a controlled diagnostic when the follow-up lastSeenAt write fails with %s', async (_label, failure, code) => {
+    let clock = Date.now();
+    const logged: Array<{ fields: Record<string, unknown>; message: string }> = [];
+    const record = (fields: Record<string, unknown>, message: string) => { logged.push({ fields, message }); };
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const f = await fixture({ now: () => clock, logger: { info: record, warn: record, error: record } });
+      const first = await f.join('first-device');
+      const second = await f.join('second-device');
+      const clockFetch: typeof fetch = async (input, init) => {
+        const response = await fetch(input, init);
+        const headers = new Headers(response.headers);
+        headers.set('date', new Date(clock).toUTCString());
+        return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+      };
+      const clockOffsets = new AgentNetClockOffsetStore(() => clock);
+      const connect = async (member: typeof first) => {
+        const api = new AgentNetClient(f.relay.url, member.identity, member.certificate, f.rootPublicKey, undefined, { fetch: clockFetch, clockOffsets });
+        const link = await api.connect();
+        f.uplinks.push(link);
+        const published = once(link, 'directory');
+        link.presence(true, ['files']);
+        await published;
+        return link;
+      };
+
+      const origTx = Store.prototype.transaction;
+      let mode: 'pass' | 'hold' | 'fail' = 'pass';
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      const txSpy = vi.spyOn(Store.prototype, 'transaction').mockImplementation(function (this: Store, update) {
+        const current = mode;
+        mode = 'pass';
+        if (current === 'fail') return Promise.reject(failure());
+        if (current === 'hold') return gate.then(() => origTx.call(this, update));
+        return origTx.call(this, update);
+      });
+
+      const firstClosed = once(await connect(first), 'close');
+      clock += 90_001;
+      mode = 'hold';
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect((await firstClosed)[0]).toBe(1001);
+
+      const secondClosed = once(await connect(second), 'close');
+      clock += 90_001;
+      mode = 'fail';
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect((await secondClosed)[0]).toBe(1001);
+
+      await vi.waitFor(() => expect(logged.filter(entry => entry.message === 'agent-net state cleanup failed'))
+        .toEqual([{ fields: { stage: 'last-seen', code }, message: 'agent-net state cleanup failed' }]));
+      for (const secret of ['relay-secret', 'no space left', 'second-device']) expect(JSON.stringify(logged)).not.toContain(secret);
+      release();
+      await Promise.allSettled(txSpy.mock.results.map(result => result.value as Promise<unknown>));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('preserves broadcast when lastSeenAt write fails and guards fast reconnect against stale sweep writes', async () => {
     const start = Date.now();
