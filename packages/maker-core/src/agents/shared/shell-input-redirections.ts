@@ -6,6 +6,15 @@ export type ParsedShellInputRedirections = {
   hasUnresolvedTarget: boolean;
 };
 
+export function dollarQuoteEnd(command: string, start: number): number {
+  if (command[start] !== '$') return start;
+  if (command[start + 1] === '$') return start + 2;
+  if (command[start + 1] !== "'") return start;
+  let cursor = start + 2;
+  while (cursor < command.length && command[cursor] !== "'") cursor += command[cursor] === '\\' ? 2 : 1;
+  return Math.min(cursor + 1, command.length);
+}
+
 export function readShellRedirectionTarget(
   command: string,
   start: number,
@@ -41,6 +50,12 @@ export function readShellRedirectionTarget(
       continue;
     }
     if (char === '$' || char.charCodeAt(0) === 96) unresolved = true;
+    const dollarEnd = dollarQuoteEnd(command, cursor);
+    if (dollarEnd > cursor) {
+      target += command.slice(cursor, dollarEnd);
+      cursor = dollarEnd;
+      continue;
+    }
     if (char === '*' || char === '?' || char === '[' || char === '{'
       || (char === '~' && target.length === 0)) mayExpand = true;
     if (char === "'" || char === '"') {
@@ -85,6 +100,12 @@ export function parseShellInputRedirections(
       continue;
     }
 
+    const dollarEnd = dollarQuoteEnd(command, index);
+    if (dollarEnd > index) {
+      stripped += command.slice(index, dollarEnd);
+      index = dollarEnd;
+      continue;
+    }
     if (char === '\\' && index + 1 < command.length) {
       if (command[index + 1] !== '\n') stripped += char + command[index + 1];
       index += 2;
@@ -163,7 +184,8 @@ export function parseShellInputRedirections(
 export function shellInputRedirectionParserSource(): string {
   const helperName = readShellRedirectionTarget.name;
   const parserName = parseShellInputRedirections.name;
-  if (!helperName || !parserName) throw new Error('Shell input redirection parser names are unavailable');
+  const dollarQuoteName = dollarQuoteEnd.name;
+  if (!helperName || !parserName || !dollarQuoteName) throw new Error('Shell input redirection parser names are unavailable');
   const aliases = [
     helperName === 'readShellRedirectionTarget'
       ? ''
@@ -171,10 +193,14 @@ export function shellInputRedirectionParserSource(): string {
     parserName === 'parseShellInputRedirections'
       ? ''
       : `const parseShellInputRedirections = ${parserName};`,
+    dollarQuoteName === 'dollarQuoteEnd'
+      ? ''
+      : `const dollarQuoteEnd = ${dollarQuoteName};`,
   ].filter(Boolean);
   return [
     readShellRedirectionTarget.toString(),
     parseShellInputRedirections.toString(),
+    dollarQuoteEnd.toString(),
     ...aliases,
   ].join('\n');
 }
