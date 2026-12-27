@@ -481,6 +481,12 @@
       "submitting": "送信中"
     },
     "permission": {
+      "fileCount": "ファイル {{total}} 件：",
+      "fileAdd": "追加",
+      "fileUpdate": "変更",
+      "fileDelete": "削除",
+      "hiddenFiles": "ほか {{hidden}} 件のファイルは未表示",
+      "hiddenCharacters": "残り {{hidden}} 文字は未表示",
       "titleStdin": "端末への入力を許可しますか？",
       "titleMcpUrl": "{{server}} のリクエストを完了",
       "highRiskTitle": "高リスクの権限は再確認が必要です",

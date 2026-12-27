@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { parseAuthSessionRecord, serializeAuthSessionRecord, type AuthMembership, type AuthRegion } from '@cindy/auth-client';
+import { accountVaultKey, parseAuthSessionRecord, serializeAuthSessionRecord, type AuthMembership, type AuthRegion } from '@cindy/auth-client';
 import { commitVolatileAppSession, getActiveDataOwnerPushStamp } from '../../../../desktop/src/main/appSessionState.js';
 import { emptyAuthAccountVault, readAuthAccountVaultFromStore, writeAuthAccountVaultToStore, writePassportSessionToVaultCore, type AuthVaultStore } from '../../../../desktop/src/main/authAccountVaultCore.js';
 import { AUTH_SESSION_KEY } from '../../../../desktop/src/main/authCredentialKeys.js';
@@ -31,6 +31,7 @@ async function fixture(t: TestContext, legacy = false) {
   const previous = process.env.CINDY_HOST_APP_DATA_DIR;
   if (process.platform === 'linux') process.env.CINDY_HOST_APP_DATA_DIR = tmp;
   const state = {
+    issued: '',
     held: false, hold: 0, live: true, writes: 0, calls: 0, published: 0, signOuts: 0, consumed: 0,
     restored: true, marketRevision: 'first', realm: 'cn' as AuthRegion, access: '',
     beforeReturn: async () => {}, afterClear: () => {}, beforeClear: () => {}, afterNotice: () => {},
@@ -68,8 +69,8 @@ async function fixture(t: TestContext, legacy = false) {
   function membership(id: string): AuthMembership {
     return { id, passportId: 'passport-' + id, kind: 'personal', role: 'owner', displayName: id, email: null, orgId: null, orgName: null };
   }
-  function login(id: string, realm: AuthRegion = 'cn') {
-    const vault = emptyAuthAccountVault();
+  function login(id: string, realm: AuthRegion = 'cn', keepSaved = false) {
+    const vault = keepSaved ? readAuthAccountVaultFromStore(store) : emptyAuthAccountVault();
     const pair = { membership: membership(id), accessToken: randomUUID(), refreshToken: randomUUID() };
     writePassportSessionToVaultCore(vault, {
       realm, passportId: pair.membership.passportId!, accountRefreshToken: randomUUID(), memberships: [pair.membership],
@@ -131,7 +132,8 @@ async function fixture(t: TestContext, legacy = false) {
           state.calls++;
           const id = ports.owner().id!;
           await state.beforeReturn();
-          data = { accessToken: randomUUID(), refreshToken: randomUUID(), membership: membership(state.returnedOwner || id) };
+          state.issued = randomUUID();
+          data = { accessToken: randomUUID(), refreshToken: state.issued, membership: membership(state.returnedOwner || id) };
         } else if (route === '/api/auth/account/refresh') data = { accountToken: randomUUID(), accountRefreshToken: randomUUID() };
         else if (route === '/api/me/identities') data = { contacts: [contact] };
         else if (route === '/api/me/contact/change/current/verify') data = { changeTicket: randomUUID(), type: 'email', expiresAt };
@@ -236,7 +238,7 @@ test('joined refresh checks every original document, abort signal and authority 
 
 for (const transition of ['switch', 'realm', 'generation'] as const) {
   test('refresh never transfers authority across ' + transition, async t => {
-    const { bridge, state, caller, pause, login } = await fixture(t);
+    const { bridge, state, caller, pause, login, ports } = await fixture(t);
     const gate = pause();
     const first = bridge.refreshAuthSession(caller().request);
     await gate.started;
@@ -248,12 +250,16 @@ for (const transition of ['switch', 'realm', 'generation'] as const) {
     assert.deepEqual(result.map(r => r.status), ['rejected', 'rejected', 'fulfilled']);
     assert.equal(state.calls, 2);
     assert.equal(state.published, 1);
+    const vault = readAuthAccountVaultFromStore(ports.store);
+    assert.deepEqual(Object.keys(vault.resources), [vault.activeAccountKey]);
+    assert.ok(vault.resources[vault.activeAccountKey!].refreshToken === state.issued);
   });
 }
 
 for (const edge of ['hold', 'release', 'navigate', 'foreign response'] as const) {
-  test('refresh writes nothing when retired before commit by ' + edge, async t => {
+  test('refresh retired before commit by ' + edge + ' saves only its own rotated credential', async t => {
     const f = await fixture(t);
+    const before = f.ports.store.read(AUTH_SESSION_KEY);
     const ctx = f.caller();
     const gate = f.pause();
     const task = f.bridge.refreshAuthSession(ctx.request);
@@ -263,10 +269,36 @@ for (const edge of ['hold', 'release', 'navigate', 'foreign response'] as const)
     if (edge === 'navigate') ctx.navigate();
     if (edge === 'foreign response') f.state.returnedOwner = 'B';
     gate.resume();
-    await assert.rejects(task);
-    assert.deepEqual([f.state.writes, f.state.published], [0, 0]);
+    await assert.rejects(task, error => !String(error).includes(f.state.issued));
+    assert.equal(f.state.published, 0);
+    if (edge === 'foreign response') {
+      assert.equal(f.state.writes, 0);
+      assert.ok(f.ports.store.read(AUTH_SESSION_KEY) === before);
+      return;
+    }
+    const vault = readAuthAccountVaultFromStore(f.ports.store);
+    assert.ok(vault.resources[accountVaultKey('cn', 'A')].refreshToken === f.state.issued);
+    assert.ok(parseAuthSessionRecord(f.ports.store.read(AUTH_SESSION_KEY))?.refreshToken === f.state.issued);
   });
 }
+
+test('refresh finishing after an account switch updates only the account it renewed', async t => {
+  const f = await fixture(t);
+  const gate = f.pause();
+  const task = f.bridge.refreshAuthSession(f.caller().request);
+  await gate.started;
+  f.login('B', 'cn', true);
+  const session = f.ports.store.read(AUTH_SESSION_KEY);
+  const access = f.state.access;
+  const next = readAuthAccountVaultFromStore(f.ports.store).resources[accountVaultKey('cn', 'B')];
+  gate.resume();
+  await assert.rejects(task);
+  const vault = readAuthAccountVaultFromStore(f.ports.store);
+  assert.ok(vault.resources[accountVaultKey('cn', 'A')].refreshToken === f.state.issued);
+  assert.equal(vault.activeAccountKey, accountVaultKey('cn', 'B'));
+  assert.deepEqual(vault.resources[accountVaultKey('cn', 'B')], next);
+  assert.ok(f.ports.store.read(AUTH_SESSION_KEY) === session && f.state.access === access);
+});
 
 test('real sign-out commit is fenced immediately before clearing credentials', async t => {
   const f = await fixture(t);

@@ -444,12 +444,26 @@ async function pollRegistrationInBackground(
       const isOurAttempt = () =>
         attempt > 0 && S().credentialAttempt === attempt && storage.readCredentials()?.appId === success.clientId;
       try {
+        if (!assertWritable) {
+          if (runId !== S().registrationRunId || !isAccountScopeCurrent(accountScope)) return;
+          const credentialAttempt = S().credentialAttempt;
+          const cancelEpoch = S().cancelEpoch;
+          await loadFeishuSdk();
+          if (
+            runId !== S().registrationRunId ||
+            S().credentialAttempt !== credentialAttempt ||
+            S().cancelEpoch !== cancelEpoch
+          ) return;
+          if (!isAccountScopeCurrent(accountScope)) return;
+          getScope().requestGuard?.assertCurrent();
+        }
         const saved = await runInAccountScope(accountScope, async () => {
           const writable = () => {
             if (runId !== S().registrationRunId) {
               throw new Error('[IM_NOT_READY] Feishu registration cancelled');
             }
             if (!isAccountScopeCurrent(accountScope)) throw new Error('[IM_NOT_READY] IM account changed during registration');
+            getScope().requestGuard?.assertCurrent();
             assertWritable?.();
           };
           if (runId !== S().registrationRunId) return null;

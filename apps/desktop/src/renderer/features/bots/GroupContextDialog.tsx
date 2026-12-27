@@ -1,12 +1,14 @@
 import * as Dialog from '@radix-ui/react-dialog';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { BOT_GROUP_MESSAGE_MAX_CHARS } from '@cindy/maker-shared/botGroupChat';
 import type { RenderItem } from '@/components/chat/messageWorkGroups';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import {
+  getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
 import { botGroupAttachmentScope, botGroupAttachmentSignature } from './botGroupAttachments';
 import { botGroupSendSignature, enqueueBotGroupSend } from './botGroupOutbox';
@@ -26,19 +28,25 @@ export default function GroupContextDialog({ request, onClose }: {
 }) {
   const { t } = useTranslation();
   const { groups, loaded } = useBotGroupList();
+  const currentOwner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  const ownerCurrent = currentOwner.dataOwnerId === request.owner.dataOwnerId
+    && currentOwner.generation === request.owner.generation;
   const [snapshot] = useState(() => groupContextText(request.items, request.selectedIds, t('chat.groupContext.user')));
   const [text, setText] = useState(snapshot.text);
   const [groupId, setGroupId] = useState('');
   const [busy, setBusy] = useState(false);
   const sending = useRef(false);
   const lastAttempt = useRef<{ signature: string; clientId: string; enqueueOperationId: string } | null>(null);
+  useEffect(() => {
+    if (!ownerCurrent && !sending.current) onClose(false);
+  }, [ownerCurrent, onClose]);
   const options = groups.filter(canForwardToGroup).map(group => ({
     value: group.id,
     label: [group.name, group.orgName, group.external && t('bots.groupChat.externalBadge')].filter(Boolean).join(' · '),
   }));
   const body = text.trim();
   const tooLong = body.length > BOT_GROUP_MESSAGE_MAX_CHARS;
-  const ready = !busy && body.length > 0 && !tooLong && options.some(option => option.value === groupId);
+  const ready = ownerCurrent && !busy && body.length > 0 && !tooLong && options.some(option => option.value === groupId);
 
   async function send() {
     if (!ready || sending.current || !isDataOwnerGenerationCurrent(request.owner)) return;

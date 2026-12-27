@@ -8,6 +8,7 @@ import { DOCUMENT_LIFETIME_CONTROL, DOCUMENT_LIFETIME_MS } from '../../desktop/s
 import { createEventHub } from './events.mjs';
 import { createHostConfirmations } from './host-confirmations.ts';
 import { createHostIpcRoute } from './ipc-route.mjs';
+import { onHostMainWindowConnected } from './ipc/document-lifetime.ts';
 import { createHostServer } from './server.mjs';
 
 const owner = { dataOwnerId: 'original', ownerGeneration: 3 };
@@ -395,4 +396,40 @@ test('window key refusals log fixed stage and reason codes', async t => {
     'x-cindy-host-instance': 'host', [HOST_WINDOW_KEY_HEADER]: rejected.publicKeySpki } });
   assert.equal(reply.status, 403);
   assert.deepEqual(rejected.warnings, [warning('window_key', 'WINDOW_KEY_BIND_REJECTED')]);
+});
+
+test('only a main window accepted with its signature is announced as connected, on every connection and to late listeners, for its own Host', async t => {
+  let connected = 0, elsewhere = 0;
+  const off = onHostMainWindowConnected('host', () => { connected++; });
+  t.after(off);
+  t.after(onHostMainWindowConnected('another-host', () => { elsewhere++; }));
+  t.after(onHostMainWindowConnected('host', () => { throw new Error('synthetic listener failure'); }));
+  const before = connected;
+  const f = await fixture(t);
+  const a = await f.subscribe();
+  const doc = documentId();
+  assert.equal((await a.post(doc, a.signed(doc, 'main', 1, generateKeyPairSync('ed25519').privateKey))).status, 403);
+  assert.equal((await a.post(doc, a.signed(doc, 'secondary'))).status, 200);
+  const unsigned = await (await fixture(t, { trusted: false })).subscribe();
+  assert.equal((await unsigned.post(documentId(), { operation: 'open', born: Date.now() })).status, 200);
+  assert.equal(connected, before);
+  const first = documentId();
+  const opened = await a.post(first, a.signed(first, 'main'));
+  assert.equal(opened.status, 200);
+  assert.equal(connected, before + 1);
+  assert.equal(f.published.length, 0);
+  assert.equal((await a.post(first, { operation: 'renew', ticket: opened.body.result, sent: Date.now() })).status, 200);
+  assert.equal((await a.invoke(first, opened.body.result)).status, 200);
+  assert.equal(connected, before + 1);
+  await a.close();
+  const b = await f.subscribe();
+  await b.bind();
+  assert.equal(connected, before + 2);
+  let late = 0;
+  onHostMainWindowConnected('host', () => { late++; })();
+  assert.equal(late, 1);
+  off();
+  const c = await f.subscribe();
+  await c.bind();
+  assert.deepEqual([connected, late, elsewhere], [before + 2, 1, 0]);
 });

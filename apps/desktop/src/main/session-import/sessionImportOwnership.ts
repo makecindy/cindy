@@ -5,7 +5,7 @@ import type { DbClient } from '../localDb/client/DbClient.js';
 import type * as desktop from './sessionImportRuntime.desktop.js';
 
 export type ImportRuntime = Pick<typeof desktop, 'resolveRoute' | 'sendProgress' | 'sessionCreated' | 'media'
-  | 'modelProvider'> & {
+  | 'modelProvider' | 'allocateDialogueWorkspace'> & {
   codex(): Promise<Pick<Awaited<ReturnType<typeof desktop.codex>>, 'getDesktopCodexHome' | 'findLatestStateDb' |
     'readRawThreadRow' | 'dumpCodexThreadStateRows' | 'importSharedCodexThread' | 'discoverExternalCodexHomesSync' |
     'readProjectlessThreadIds' | 'readSessionIndex' | 'normalizeThreadRow'>>;

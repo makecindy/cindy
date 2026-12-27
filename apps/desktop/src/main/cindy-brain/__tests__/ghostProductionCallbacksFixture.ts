@@ -7,6 +7,7 @@ import { assertConfirmedGhostUninstallOwner } from '../confirmedGhostUninstall.j
 import { ghostUninstallPackageOptions, runGhostUninstall, runGhostUninstallInApprovalLock } from '../ghostUninstallCore.js';
 import { PluginTaskWriter } from '../../maker-ipc/pluginTaskWriterCore.js';
 import { throwIpcError } from '../../utils/ipcValidate.js';
+import { notePluginTargetFailure, pluginTargetRequestStage } from '../pluginTargetDiagnostics.js';
 import { PluginLifecycleInvalidated, PluginRetirement } from '../pluginRetirement.js';
 import fs from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -65,6 +66,9 @@ const productionIdentityDeps = {
   runGhostUninstall,
   runGhostUninstallInApprovalLock,
   throwIpcError,
+  notePluginTargetFailure,
+  pluginTargetRequestStage,
+  log: { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {} },
   isHostClientMode: () => false,
   assertEmbeddedPluginPipeOwner,
   embeddedPluginRuntimeBlockedReason,

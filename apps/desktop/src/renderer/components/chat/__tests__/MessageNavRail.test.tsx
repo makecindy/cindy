@@ -849,6 +849,108 @@ describe('MessageNavRail', () => {
     expect(ownImPreview?.className).not.toContain('chat-own-bubble');
   });
 
+  it('本人排队回答提问的预览气泡也应用 chat-own-bubble，但不染已回答的 ask_user 卡片和访客看到的房主回答', async () => {
+    const sharedPeer = sharedTaskHostPeer('host-device-1', 'task-share-1');
+    const row = { role: 'user' as const, createdAt: '2026-12-15T10:30:00Z' };
+    const entries = deriveNavRailEntries([
+      {
+        role: 'ask_user',
+        clientId: 'ask-card-1',
+        askUserStatus: 'answered',
+        askUserRequestId: 'req-card-1',
+        content: '要继续吗？',
+        askUserReply: '继续',
+        createdAt: '2026-12-15T10:29:00Z',
+      },
+      {
+        ...row,
+        clientId: 'question-reply:req-queued-1:1',
+        content: '选方案 B',
+      },
+      {
+        ...row,
+        clientId: 'question-reply:req-im-1:1',
+        content: '飞书回答方案 A',
+        hookSource: { im: 'feishu', origin: { sender: { name: 'Me', isOwner: true } } },
+      },
+      {
+        ...row,
+        clientId: 'question-reply:req-guest-1:1',
+        content: '访客回答方案 C',
+        sharedAuthorName: 'Guest',
+        sharedAuthorAccountId: 'acct-guest',
+      },
+    ]);
+    expect(entries.map((entry) => ({ id: entry.id, isOwn: Boolean(entry.isOwn), isAnswer: Boolean(entry.isAnswer) }))).toEqual([
+      { id: 'ask-card-1', isOwn: true, isAnswer: true },
+      { id: 'question-reply:req-queued-1:1', isOwn: true, isAnswer: true },
+      { id: 'question-reply:req-im-1:1', isOwn: true, isAnswer: true },
+      { id: 'question-reply:req-guest-1:1', isOwn: false, isAnswer: true },
+    ]);
+
+    const root = buildScrollContainer(1000, []);
+    const ownerView = render(
+      <MemoryRouter>
+        <MessageNavRail
+          entries={entries}
+          scrollRef={{ current: root }}
+          contentMaxWidth={880}
+          bottomOffset={200}
+          onJump={vi.fn()}
+          viewerAccountId="acct-owner"
+        />
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(ownerView.container.querySelectorAll('[data-message-nav-index]')).toHaveLength(4));
+    const ownerTicks = Array.from(ownerView.container.querySelectorAll<HTMLButtonElement>('[data-message-nav-index]'));
+
+    fireEvent.mouseEnter(ownerTicks[0]);
+    const cardPreview = screen.getByText('继续').closest('[class*="rounded"]');
+    expect(cardPreview?.className).toContain('--msg-user-bg');
+    expect(cardPreview?.className).not.toContain('chat-own-bubble');
+
+    fireEvent.mouseEnter(ownerTicks[1]);
+    const ownReplyPreview = screen.getByText('选方案 B').closest('[class*="rounded"]');
+    expect(ownReplyPreview?.className).toContain('--msg-user-bg');
+    expect(ownReplyPreview?.className).toContain('chat-own-bubble');
+
+    fireEvent.mouseEnter(ownerTicks[2]);
+    const imReplyPreview = screen.getByText('飞书回答方案 A').closest('[class*="rounded"]');
+    expect(imReplyPreview?.className).toContain('--msg-user-bg');
+    expect(imReplyPreview?.className).not.toContain('chat-own-bubble');
+
+    fireEvent.mouseEnter(ownerTicks[3]);
+    expect(screen.getByText('访客回答方案 C').closest('[class*="rounded"]')).toBeNull();
+    ownerView.unmount();
+
+    const guestView = render(
+      <MemoryRouter>
+        <MessageNavRail
+          entries={entries}
+          scrollRef={{ current: root }}
+          contentMaxWidth={880}
+          bottomOffset={200}
+          onJump={vi.fn()}
+          viewerAccountId="acct-guest"
+          remoteDeviceId={sharedPeer}
+        />
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(guestView.container.querySelectorAll('[data-message-nav-index]')).toHaveLength(4));
+    const guestTicks = Array.from(guestView.container.querySelectorAll<HTMLButtonElement>('[data-message-nav-index]'));
+
+    fireEvent.mouseEnter(guestTicks[1]);
+    const hostReplyPreview = screen.getByText('选方案 B').closest('[class*="rounded"]');
+    expect(hostReplyPreview?.className).toContain('--msg-user-bg');
+    expect(hostReplyPreview?.className).not.toContain('chat-own-bubble');
+
+    fireEvent.mouseEnter(guestTicks[3]);
+    const guestOwnReplyPreview = screen.getByText('访客回答方案 C').closest('[class*="rounded"]');
+    expect(guestOwnReplyPreview?.className).toContain('--msg-user-bg');
+    expect(guestOwnReplyPreview?.className).toContain('chat-own-bubble');
+    guestView.unmount();
+  });
+
   it('长导轨按住拖动滚出虚拟窗口时保活起手刻度按钮，松手后释放捕获、正常跳转并清理起手节点', async () => {
     const onJump = vi.fn();
     const longEntries: NavRailEntry[] = Array.from({ length: 80 }, (_, idx) => ({

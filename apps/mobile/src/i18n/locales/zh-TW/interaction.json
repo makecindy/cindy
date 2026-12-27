@@ -481,6 +481,12 @@
       "submitting": "提交中"
     },
     "permission": {
+      "fileCount": "共 {{total}} 個檔案：",
+      "fileAdd": "新增",
+      "fileUpdate": "修改",
+      "fileDelete": "刪除",
+      "hiddenFiles": "還有 {{hidden}} 個檔案沒有列出",
+      "hiddenCharacters": "還有 {{hidden}} 個字沒有顯示",
       "titleStdin": "允許向終端機傳送輸入？",
       "titleMcpUrl": "完成 {{server}} 的請求",
       "highRiskTitle": "高風險授權需要二次確認",

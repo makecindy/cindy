@@ -1369,6 +1369,19 @@ export class Session {
     };
   }
 
+  reconcileStaleIdleTurnBoundary(): boolean {
+    if (this.status !== 'active' || this.isTurnRunning()) return false;
+    const control = this.turnControlState;
+    if (!control) return false;
+    this.clearTurnControl(control.generation);
+    this.currentTurnOrigin = null;
+    this.currentTurnAttemptToken = null;
+    this.clearTurnStallWatchdog();
+    this.cancelAbortRecovery();
+    this.clearTerminalErrorDrain();
+    return true;
+  }
+
   async requestGracefulStop(): Promise<SessionGracefulStopResult> {
     const reservation = this.sendReservation;
     if (reservation) return this.requestGracefulStopForReservation(reservation);
@@ -1525,6 +1538,10 @@ export class Session {
   countPendingWakeContinuations(): number {
     if (this.status === 'closed' || this.status === 'error') return 0;
     return this.handle.countPendingWakeContinuations?.() ?? 0;
+  }
+
+  isAwaitingBackgroundTasks(): boolean {
+    return this.status === 'active' && this.handle.isAwaitingBackgroundTasks?.() === true;
   }
 
   beginTurnContinuationWait(continuationId?: number): TurnContinuationState | null {
@@ -3265,7 +3282,11 @@ export class Session {
         message: `Repeated tool calls (${verdict.count}) indicate a tool loop; this turn was interrupted. You can send the next message to continue.`,
         isTerminal: true,
         reason: 'tool_use_loop_detected',
-        toolLoop: { kind: verdict.reason, count: verdict.count },
+        toolLoop: {
+          kind: verdict.reason,
+          count: verdict.count,
+          ...(verdict.invalidArgs ? { invalidArgs: verdict.invalidArgs } : {}),
+        },
       },
       source: this.eventSource,
     });

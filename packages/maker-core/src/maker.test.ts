@@ -1936,6 +1936,32 @@ describe('Maker before-start lifecycle hook', () => {
 });
 
 describe('Maker start-option lifecycle hooks', () => {
+  it.each([false, true])('passes the prepared options to the turn hook after worker checks (remote=%s)', async remote => {
+    const order: string[] = [];
+    let prepared: CreateSessionOptions | undefined;
+    const handle = createHandle({ id: 'worker-turn' });
+    handle.send = async () => { order.push('send'); };
+    const maker = new Maker({
+      agents: { codex: createAgent(async () => handle) }, storage: createStorage(), logger: createLogger(),
+      lifecycleHooks: {
+        prepareStartOptions(_, options) { prepared = options; },
+        async beforeSessionPublish() { order.push('verify'); },
+        async beforeTurn(_session, _signal, start) {
+          expect(start).toBe(prepared);
+          order.push('turn');
+        },
+      },
+    });
+    try {
+      const session = await maker.createSession({ id: 'worker-turn', agentKind: 'codex',
+        workingDir: '/repo', model: 'm', vendorOptions: { orcaRemoteWorker: remote } });
+      expect(prepared).toBeDefined();
+      expect(order).toEqual(remote ? ['verify'] : []);
+      await session.send('first');
+      expect(order).toEqual(remote ? ['verify', 'verify', 'turn', 'send'] : ['turn', 'send']);
+    } finally { await maker.shutdown(); }
+  });
+
   it('prepares mutable start options before the agent and marks success before publish', async () => {
     const order: string[] = [];
     const startSession = vi.fn(async (opts: CreateSessionOptions) => {

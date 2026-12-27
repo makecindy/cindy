@@ -1,5 +1,6 @@
 import {
   JS_ERROR_NAMES,
+  MAX_JS_ERROR_FRAMES,
   safeJsErrorBundleSource,
   type JS_ERROR_KINDS,
 } from "./diagnosticEvents";
@@ -15,13 +16,14 @@ import { consumeRenderErrorBoundary } from "./renderErrorBoundary";
 import { recordJsErrorDiagnostic } from "./structuredDiagnosticEvents";
 
 export const LAUNCH_WINDOW_MS = 20_000;
-const MAX_FRAMES = 3;
+const DEFAULT_FRAMES = 3;
+const NESTED_UPDATE_REASON = "react_error_185";
 const FRAME_POSITION =
   /^(?:\s*at\s.*:|(?:\s*(?:(?:global|eval|module)\s+code|(?:get|set|bound|async)\s+[^\s@]+|[^\s@]*))@(?:.*:)?)(\d{1,9}):(\d{1,9})\)?\s*$/;
 const MINIFIED_REACT_ERROR_RE = /\bMinified React error #([1-9]\d{0,3})\b/;
 const UPDATE_UUID_RE = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const REASON_PATTERNS: readonly (readonly [RegExp, string])[] = [
-  [/\bMaximum update depth exceeded\b/i, "react_error_185"],
+  [/\bMaximum update depth exceeded\b/i, NESTED_UPDATE_REASON],
   [/\bToo many re-renders\b/i, "react_error_301"],
   [/\bRendered (?:more|fewer) hooks than\b|\border of Hooks\b/i, "react_hooks_mismatch"],
   [/\b(?:Maximum )?[Cc]all stack size exceeded\b/, "call_stack_exceeded"],
@@ -92,9 +94,14 @@ function readJsBundleSource(): string | undefined {
   }
 }
 
+function frameLimit(reason: string | undefined): number {
+  return reason === NESTED_UPDATE_REASON ? MAX_JS_ERROR_FRAMES : DEFAULT_FRAMES;
+}
+
 function extractStackFrames(
   stack: string,
   fields: Record<string, number | string>,
+  limit: number,
 ): number {
   let frame = 0;
   for (const line of stack.split("\n", 64)) {
@@ -103,7 +110,7 @@ function extractStackFrames(
     frame += 1;
     fields[`line${frame}`] = Number(match[1]);
     fields[`column${frame}`] = Number(match[2]);
-    if (frame === MAX_FRAMES) break;
+    if (frame === limit) break;
   }
   return frame;
 }
@@ -115,6 +122,7 @@ function isFrameCoordinate(value: unknown): value is number {
 function extractStructuredFrames(
   frames: readonly unknown[],
   fields: Record<string, number | string>,
+  limit: number,
 ): number {
   let frame = 0;
   for (let index = 0; index < frames.length && index < 64; index += 1) {
@@ -125,7 +133,7 @@ function extractStructuredFrames(
     frame += 1;
     fields[`line${frame}`] = Math.round(lineNumber);
     fields[`column${frame}`] = Math.round(column);
-    if (frame === MAX_FRAMES) break;
+    if (frame === limit) break;
   }
   return frame;
 }
@@ -162,9 +170,9 @@ export function describeExceptionData(
     ? (row.extraData as { rawStack?: unknown })
     : undefined;
   const rawStack = typeof extraData?.rawStack === "string" ? extraData.rawStack : undefined;
-  const parsedRawFrames = rawStack ? extractStackFrames(rawStack, fields) : 0;
+  const parsedRawFrames = rawStack ? extractStackFrames(rawStack, fields, frameLimit(reason)) : 0;
   if (parsedRawFrames === 0 && Array.isArray(row.stack)) {
-    extractStructuredFrames(row.stack, fields);
+    extractStructuredFrames(row.stack, fields, frameLimit(reason));
   }
   const hasComponentStack =
     typeof row.componentStack === "string" && row.componentStack.trim().length > 0;
@@ -188,7 +196,7 @@ export function describeJsError(
   if (reason) fields.reason = reason;
   const stack = safeStringProp(error, "stack");
   if (!stack) return fields;
-  extractStackFrames(stack, fields);
+  extractStackFrames(stack, fields, frameLimit(reason));
   return fields;
 }
 

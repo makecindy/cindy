@@ -6,6 +6,7 @@ import { transferableAbortController } from 'node:util';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_MANIFEST_CHANNEL } from '@cindy/device-link';
 import { BOT_SETTINGS_ACTION_ID } from '../../../../shared/botRemoteSettings';
+import zhCN from '../../../i18n/locales/zh-CN/common.json';
 import { ChatGroupSettings } from '../ChatGroupSettings';
 import { BotGroupAssistantDeviceCard } from '../BotGroupAssistantDeviceCard';
 import { readPinnedBotGroups, writePinnedBotGroups } from '../teammatesSectionPrefs';
@@ -88,8 +89,12 @@ const mocks = vi.hoisted(() => ({
 const profiles = vi.hoisted(() => ({
   list: [{ id: 'bot', name: 'Partner', status: 'active', sessions: [] as Array<{ id: string }>, capabilities: {}, skills: [] as string[] }],
 }));
+const broadcastHints: Record<string, string> = {
+  'bots.groupChat.settings.allowMemberMentionAllHint': zhCN.bots.groupChat.settings.allowMemberMentionAllHint,
+  'bots.groupChat.settings.allowMentionAllBotsHint': zhCN.bots.groupChat.settings.allowMentionAllBotsHint,
+};
 const translate = (key: string, options?: { name?: string }) =>
-  typeof options?.name === 'string' ? `${key}:${options.name}` : key;
+  typeof options?.name === 'string' ? `${key}:${options.name}` : broadcastHints[key] ?? key;
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: translate }),
   initReactI18next: { type: '3rdParty', init: () => {} },
@@ -441,6 +446,16 @@ it('hides member invitation controls from ordinary members and on older servers'
   expect(screen.queryByRole('switch', { name: 'bots.groupChat.settings.allowMemberInvites' })).toBeNull();
   view.update({ ...group(true), supportsMemberInvites: false });
   expect(screen.queryByRole('switch', { name: 'bots.groupChat.settings.allowMemberInvites' })).toBeNull();
+});
+
+it('shows owners who @everyone reaches and how to mention all buddies separately', () => {
+  renderAt({ ...group(), supportsMemberMentionAll: true, allowMemberMentionAll: true,
+    supportsMentionAudiences: true, allowMentionAllBots: true,
+    members: group().members.map(member => ({ ...member, role: member.isSelf ? 'owner' : 'member' })),
+  }, 'manage');
+  const { all, allBots } = zhCN.bots.groupChat.mention;
+  expect(screen.getByText(new RegExp(`@${all} 只提醒人类成员`))).toBeTruthy();
+  expect(screen.getByText(new RegExp(`开启后，可在输入框的 @ 菜单中单独选择「${allBots}」`))).toBeTruthy();
 });
 
 it.each(['owner', 'admin'] as const)('lets a %s toggle member @everyone permission from default off', async role => {
@@ -913,20 +928,25 @@ it('disables unsupported lifecycle actions and terminal edits without offering u
   const peer = { actorId: 'u1', botId: 'u1', actorKind: 'human' as const, name: 'Peer', avatar: '', avatarColor: 'blue', status: 'active' as const, isOwned: false, role: 'member' as const };
   const settled = renderAt({ ...group(true), members: [...group(true).members, peer] });
   expect((row('bots.groupChat.lifecycle.dissolve') as HTMLButtonElement).disabled).toBe(true);
-  expect(queryRow('bots.groupChat.lifecycle.hide')).toBeNull();
+  expect(queryRow('bots.groupChat.lifecycle.hideOnAllDevices')).toBeNull();
   settled.update({ ...group(true), archived: true, dissolvedAt: '2026-10-15', supportsListRemoval: false });
-  expect((row('bots.groupChat.lifecycle.hide') as HTMLButtonElement).disabled).toBe(true);
+  expect((row('bots.groupChat.lifecycle.hideOnAllDevices') as HTMLButtonElement).disabled).toBe(true);
   settled.update({ ...group(true), archived: true, dissolvedAt: '2026-10-15', supportsListRemoval: true });
   expect(queryRow(key('manage'))).toBeNull();
   expect(queryRow(key('unarchive'))).toBeNull();
   expect(queryRow('My name')).toBeNull();
-  expect((row('bots.groupChat.lifecycle.hide') as HTMLButtonElement).disabled).toBe(false);
+  expect((row('bots.groupChat.lifecycle.hideOnAllDevices') as HTMLButtonElement).disabled).toBe(false);
 });
 it('does not refresh or remove the list on failed personal removal', async () => {
   mocks.manage.mockResolvedValue({ ok: false, errorCode: 'REVISION_CONFLICT' });
   renderAt({ ...group(), archived: true, supportsListRemoval: true });
-  fireEvent.click(row('bots.groupChat.lifecycle.hide'));
+  fireEvent.click(row('bots.groupChat.lifecycle.hideOnAllDevices'));
   await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
+  expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({
+    title: 'bots.groupChat.lifecycle.hideOnAllDevices',
+    confirmText: 'bots.groupChat.lifecycle.hideOnAllDevices',
+    description: 'bots.groupChat.lifecycle.hideNote',
+  }));
   expect(mocks.refresh).not.toHaveBeenCalled();
 });
 

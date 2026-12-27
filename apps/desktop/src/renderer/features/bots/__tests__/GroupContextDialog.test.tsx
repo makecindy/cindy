@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BOT_GROUP_MESSAGE_MAX_CHARS } from '@cindy/maker-shared/botGroupChat';
-import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import GroupContextDialog from '../GroupContextDialog';
 import { continueGroupContext } from '../continueGroupContext';
 
@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   append: vi.fn(),
   flush: vi.fn(),
   occupied: vi.fn(),
+  hydrate: vi.fn(() => Promise.resolve()),
   error: vi.fn(),
 }));
 
@@ -32,13 +33,17 @@ vi.mock('@/features/cc-agent/lib/newTaskEntry', () => ({
   resolveLocalDialogueTarget: () => ({ draftKey: 'local', routeState: { deviceId: null } }),
 }));
 vi.mock('@/lib/composerDraftStore', () => ({
-  flushDraft: mocks.flush, getDraftPresence: mocks.occupied, appendQuoteToDraft: mocks.append,
+  flushDraft: mocks.flush,
+  getDraftPresence: mocks.occupied,
+  appendQuoteToDraft: mocks.append,
+  waitForComposerDraftHydration: mocks.hydrate,
 }));
 
 afterEach(() => {
   cleanup();
   mocks.group.archived = false;
   vi.resetAllMocks();
+  mocks.hydrate.mockResolvedValue(undefined);
 });
 
 function preview() {
@@ -86,14 +91,41 @@ describe('group handoff', () => {
     expect(mocks.enqueue.mock.calls[1][0]).toEqual(mocks.enqueue.mock.calls[0][0]);
   });
 
-  it('preserves an existing draft and otherwise opens only a local quote', () => {
+  it('closes the preview when the same-account owner generation advances', async () => {
+    const { onClose, send } = preview();
+    expect(send.disabled).toBe(false);
+    const current = getDataOwnerGeneration();
+    act(() => {
+      setDataOwnerGeneration(current.dataOwnerId, current.generation + 1);
+    });
+    await waitFor(() => expect(onClose).toHaveBeenCalledWith(false));
+    expect(mocks.enqueue).not.toHaveBeenCalled();
+  });
+
+  it('waits for draft hydration, preserves an existing draft, and aborts on stale owner', async () => {
     const push = vi.fn();
+    let releaseHydration!: () => void;
+    mocks.hydrate.mockImplementationOnce(() => new Promise<void>(resolve => { releaseHydration = resolve; }));
     mocks.occupied.mockReturnValueOnce(true);
-    expect(continueGroupContext('text', push)).toBe(false);
+    const occupiedPromise = continueGroupContext('text', push);
+    expect(mocks.flush).not.toHaveBeenCalled();
+    releaseHydration();
+    await expect(occupiedPromise).resolves.toBe('occupied');
     expect(mocks.flush).toHaveBeenCalledWith('local');
     expect(mocks.append).not.toHaveBeenCalled();
     expect(push).not.toHaveBeenCalled();
-    expect(continueGroupContext('/run', push)).toBe(true);
+
+    let releaseStale!: () => void;
+    mocks.hydrate.mockImplementationOnce(() => new Promise<void>(resolve => { releaseStale = resolve; }));
+    const stalePromise = continueGroupContext('stale', push);
+    const owner = getDataOwnerGeneration();
+    setDataOwnerGeneration(owner.dataOwnerId, owner.generation + 1);
+    releaseStale();
+    await expect(stalePromise).resolves.toBe('stale');
+    expect(mocks.append).not.toHaveBeenCalled();
+    expect(push).not.toHaveBeenCalled();
+
+    await expect(continueGroupContext('/run', push)).resolves.toBe('continued');
     expect(mocks.append).toHaveBeenCalledWith('local', { text: '/run' });
     expect(push).toHaveBeenCalledWith('/cc-agent/new', { deviceId: null });
   });

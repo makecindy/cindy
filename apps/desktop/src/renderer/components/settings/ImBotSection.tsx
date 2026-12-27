@@ -449,6 +449,16 @@ function ImBotPages({
     const companionRows = def.id === 'wechat' || def.id === 'x' || def.id === 'slack' ? null : def.id;
     const hasCompanionBots = companionConnections.some((conn) => conn.channel === def.id);
     const personalName = mine?.name ?? t('settings.imBot.ways.personal');
+    const personalSetupHint = () => {
+      if (!mine?.configured) return t(`settings.imBot.ways.personalSetupHint.${def.id}`);
+      if (def.id === 'wechat') {
+        return t('settings.imBot.ways.wechatOnlyOne', {
+          bot: personalName,
+          target: t('settings.imBot.replyTarget.label'),
+        });
+      }
+      return t('settings.imBot.ways.personalOnlyOne');
+    };
     const replySummary = (companionId: string | null | undefined) => {
       const name = companionName(companionId);
       return name ? t('settings.imBot.replyTarget.summary', { name }) : t('settings.imBot.list.cindyReplies');
@@ -470,7 +480,7 @@ function ImBotPages({
           <SettingsRow
             wrap
             title={t('settings.imBot.ways.personalSetupTitle')}
-            hint={mine?.configured ? t('settings.imBot.ways.personalOnlyOne') : t(`settings.imBot.ways.personalSetupHint.${def.id}`)}
+            hint={personalSetupHint()}
             value={mine?.configured ? t('settings.imBot.ways.added') : undefined}
             chevron={!mine?.configured}
             disabled={mine?.configured}

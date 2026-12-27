@@ -92,7 +92,6 @@ export interface TaskInboxRow {
   createdAt: number;
   updatedAt?: number | null;
   createdBySession?: string | null;
-  orcaRole?: string | null;
   companionBotId?: string | null;
   companionRole: string | null;
   companionName: string | null;
@@ -517,7 +516,6 @@ export async function queryVisibleTaskInboxRows(
       createdAt: sessions.createdAt,
       updatedAt: sessions.updatedAt,
       createdBySession: sessions.createdBySession,
-      orcaRole: sessions.orcaRole,
       companionBotId: companionBotIdSql,
       companionRole: companionRoleSql,
       companionName: includeContent ? companionNameSql : sql<null>`NULL`,
@@ -684,8 +682,6 @@ export async function projectTaskInboxView<V extends TaskInboxViewMode = TaskInb
           : taskInboxSection(
               {
                 status: row.status,
-                orcaRole: row.orcaRole,
-                createdAt: toIso(row.createdAt),
                 pinnedAt: toIso(row.pinnedAt),
                 snoozedUntil: toIso(row.snoozedUntil),
                 snoozedAt: toIso(row.snoozedAt),
@@ -702,7 +698,6 @@ export async function projectTaskInboxView<V extends TaskInboxViewMode = TaskInb
                 unread,
                 following,
                 quietRun,
-                autoRunStartedAtMs: activity?.autoRunStartedAtMs,
                 teammate: teammateFiltered ? false : isTeammateTask,
                 projectMuted,
                 autoRuns: row.terminalErrorAt == null ? deps.autoRunTimings?.get(row.id) : undefined,

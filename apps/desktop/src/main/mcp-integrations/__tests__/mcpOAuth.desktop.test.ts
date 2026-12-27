@@ -1,11 +1,12 @@
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({
   owner: {} as object | null,
   secrets: new Map<string, string>(),
   token: null as string | null,
+  failWrite: false,
   log: { warn: vi.fn(), info: vi.fn() },
 }));
 
@@ -30,6 +31,7 @@ vi.mock('../../secrets/providerSecretStore.js', () => ({
   customMcpOAuthStorage: (digest: string) => ({
     read: () => state.secrets.get(digest) ?? '',
     write: (value: string) => {
+      if (state.failWrite) throw new Error('MCP_OAUTH_STORAGE_FAILED');
       if (value) state.secrets.set(digest, value);
       else state.secrets.delete(digest);
     },
@@ -39,7 +41,15 @@ vi.mock('../../logger.js', () => ({
   createLogger: () => state.log,
 }));
 
-import { desktopMcpOAuth, forgetMcpOAuth } from '../mcpOAuth.desktop.js';
+import { AppConnection } from '../../mcp-apps/connection.js';
+import { desktopMcpOAuth, forgetMcpOAuth, setMcpOAuthReloginListener } from '../mcpOAuth.desktop.js';
+
+afterEach(() => {
+  setMcpOAuthReloginListener(undefined);
+  state.owner = {};
+  state.secrets.clear();
+  state.failWrite = false;
+});
 
 function grant(origin: string, tokens: { access_token?: string; refresh_token?: string } = {}) {
   return {
@@ -63,6 +73,79 @@ function grant(origin: string, tokens: { access_token?: string; refresh_token?: 
     expires: Date.now() + 3600_000,
   };
 }
+
+it.each(['rejected', 'rotated'])('notifies only after a tool call leaves OAuth needing login (%s refresh)', async outcome => {
+  let refreshes = 0;
+  let calls = 0;
+  const server = createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    res.setHeader('Content-Type', 'application/json');
+    if (req.url === '/token') {
+      refreshes++;
+      if (outcome === 'rejected') return void res.writeHead(400).end(JSON.stringify({ error: 'invalid_grant' }));
+      return void res.end(JSON.stringify({ access_token: 'access-2', token_type: 'Bearer', expires_in: 3600 }));
+    }
+    if (req.method !== 'POST') return void res.writeHead(405).end();
+    const { method, id } = JSON.parse(body);
+    if (id == null) return void res.writeHead(202).end();
+    if (method === 'tools/call') {
+      calls++;
+      if (req.headers.authorization !== 'Bearer access-2') return void res.writeHead(401).end();
+    }
+    const result = method === 'initialize'
+      ? { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'mock', version: '1' } }
+      : { content: [] };
+    res.end(JSON.stringify({ jsonrpc: '2.0', id, result }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const origin = 'http://127.0.0.1:' + (server.address() as { port: number }).port;
+  const config = { id: 'tools', name: 'Tools', transport: 'http' as const, url: origin + '/mcp', headers: {} };
+  const oauth = desktopMcpOAuth(config)!;
+  const connection = new AppConnection({ ...config, oauth });
+  try {
+    const changed = vi.fn(() => desktopMcpOAuth(config)!.state());
+    setMcpOAuthReloginListener(changed);
+    oauth.write(JSON.stringify(grant(origin)));
+    const client = await connection.getClient();
+    expect(changed).not.toHaveBeenCalled();
+    const call = () => client.callTool({ name: 'assets', arguments: {} });
+    const results = await Promise.allSettled([call(), call()]);
+    expect(refreshes).toBe(1);
+    if (outcome === 'rejected') {
+      expect(calls).toBe(2);
+      expect(results.map(result => result.status)).toEqual(['rejected', 'rejected']);
+      expect(changed).toHaveBeenCalledExactlyOnceWith();
+      expect(changed).toHaveReturnedWith('needs_relogin');
+    } else {
+      expect(results.map(result => result.status)).toEqual(['fulfilled', 'fulfilled']);
+      expect(oauth.state()).toBe('connected');
+      expect(changed).not.toHaveBeenCalled();
+    }
+  } finally {
+    await connection.close();
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+it('does not notify for obsolete bindings, previous owners or failed writes', () => {
+  const config = { id: 'assets', name: 'Assets', transport: 'http' as const, url: 'https://example.test/mcp', headers: {} };
+  const changed = vi.fn();
+  setMcpOAuthReloginListener(changed);
+  const original = desktopMcpOAuth(config)!;
+  original.write(JSON.stringify(grant('https://example.test')));
+  const replacement = desktopMcpOAuth({ ...config, url: 'https://example.test/other' })!;
+  expect(() => original.markRelogin()).toThrow('MCP_OAUTH_CHANGED');
+  state.owner = {};
+  expect(() => replacement.markRelogin()).toThrow('MCP_OAUTH_CHANGED');
+  const current = desktopMcpOAuth(config)!;
+  state.failWrite = true;
+  expect(() => current.markRelogin()).toThrow('MCP_OAUTH_STORAGE_FAILED');
+  expect(current.state()).toBe('connected');
+  expect(changed).not.toHaveBeenCalled();
+});
 
 it('persists needs-relogin state after refresh rejection until reconnecting or disconnecting', async () => {
   const authSeen: Array<string | null> = [];

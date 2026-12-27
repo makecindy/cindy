@@ -319,7 +319,9 @@ test('only live native documents may enter any IM operation', async t => {
   await f.open('second');
   const before = fs.readFileSync(f.file);
   const cases: [string, unknown?][] = [
-    [hook.SHARED_PREFS_GET], [hook.SHARED_PREFS_SET, { workspace: 'demo', patch: { effort: 'high' } }],
+    [hook.SHARED_PREFS_GET], [`${hook.SHARED_PREFS_GET}:v2`],
+    [hook.SHARED_PREFS_SET, { workspace: 'demo', patch: { effort: 'high' } }],
+    [`${hook.SHARED_PREFS_SET}:v2`, { workspace: 'demo', patch: { worktreeMode: 'direct' } }],
     [hook.WORKSPACE_PROVIDER_SOURCE_SET, { workspace: 'demo', channel: 'shared' }],
     [hook.SET_LIFECYCLE_ANNOUNCEMENT, { enabled: false }], [hook.SET_SLACK_COMMUNICATIONS, { ...team, enabled: true }],
     [hook.SET_X_COMPANION, { botId: 'bot', expectedBotId: null }],
@@ -635,4 +637,43 @@ test('a retired window cannot publish queued preferences behind another windowâ€
   assert.deepEqual(await a.run(hook.SHARED_PREFS_GET), { prefs: { prefs: [] } });
   assert.equal(f.pushes.filter(e => e.channel === changed.SHARED_PREFS_CHANGED).length, 0);
   assert.equal((await a.run(key, projectPrefs)).prefs.prefs[0].model, 'local');
+});
+
+test('shared prefs v2 persists worktreeMode while v1 strips it and rejects v2 fields', async t => {
+  const f = await fixture(t);
+  const a = await f.open('v2');
+  const getV2 = `${hook.SHARED_PREFS_GET}:v2`;
+  const setV2 = `${hook.SHARED_PREFS_SET}:v2`;
+
+  assert.equal((await a.call(hook.SHARED_PREFS_SET, { workspace: 'p4repo', patch: { worktreeMode: 'direct' } })).status, 400);
+  assert.equal((await a.call(setV2, { workspace: 'p4repo', patch: { worktreeMode: 'bogus' } })).status, 400);
+
+  const savedDirect = await a.run(setV2, { workspace: 'p4repo', patch: { worktreeMode: 'direct' } });
+  assert.deepEqual(savedDirect, {
+    prefs: {
+      prefs: [{
+        workspace: 'p4repo', teamId: null, model: null, effort: null, agentKind: null, permissionMode: null,
+        worktreeMode: 'direct',
+      }],
+    },
+  });
+  assert.deepEqual(await a.run(getV2), savedDirect);
+  assert.deepEqual(await a.run(hook.SHARED_PREFS_GET), { prefs: { prefs: [] } });
+
+  await a.run(setV2, { workspace: 'p4repo', patch: { model: 'claude-opus-4-6' } });
+  assert.deepEqual(await a.run(hook.SHARED_PREFS_GET), {
+    prefs: {
+      prefs: [{
+        workspace: 'p4repo', teamId: null, model: 'claude-opus-4-6', effort: null, agentKind: null, permissionMode: null,
+      }],
+    },
+  });
+  assert.deepEqual(await a.run(getV2), {
+    prefs: {
+      prefs: [{
+        workspace: 'p4repo', teamId: null, model: 'claude-opus-4-6', effort: null, agentKind: null, permissionMode: null,
+        worktreeMode: 'direct',
+      }],
+    },
+  });
 });

@@ -2,6 +2,7 @@ import { chatCompatibilityCapabilities } from '@cindy/model-compat';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { ChatSseTranslator } from '../chat-sse-translator.js';
 import {
   translateResponsesRequest,
   translateResponsesRequestWithContext,
@@ -289,6 +290,26 @@ describe('translateResponsesRequest', () => {
     expect(tool.content).toContain('[media omitted');
     expect(tool.content).not.toContain('QUJD');
     expect(tool.content).not.toContain('file_123');
+  });
+
+  it.each(['', '  '])('replays a zero-argument tool call (%j) as an empty object, not an invented input field', (args) => {
+    const stream = new ChatSseTranslator('m');
+    stream.push({ id: 'chatcmpl_1', choices: [{
+      delta: { tool_calls: [{ index: 0, id: 'c1', function: { name: 'list_tabs', arguments: args } }] },
+      finish_reason: 'tool_calls',
+    }] });
+    const completed = stream.finish().at(-1) as {
+      response: { output: NonNullable<Exclude<ResponsesRequest['input'], string>> };
+    };
+    expect(completed.response.output).toEqual([expect.objectContaining({ type: 'function_call', arguments: args })]);
+
+    const out = translateResponsesRequest(base({
+      input: [...completed.response.output, { type: 'function_call_output', call_id: 'c1', output: 'ok' }],
+    }));
+    expect(out.messages[0]).toMatchObject({
+      role: 'assistant',
+      tool_calls: [{ id: 'c1', function: { name: 'list_tabs', arguments: '{}' } }],
+    });
   });
 
   it('injects a reasoning_content placeholder on tool-call assistant messages for thinking models', () => {

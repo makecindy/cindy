@@ -306,7 +306,7 @@ export class HybridAsrProvider implements AsrProvider {
     localFlush: Promise<FlushResult>,
     priorLocal: TranscriptEvent | null,
   ): Promise<FlushResult | 'pending'> {
-    if (this.cloudFailed) return 'error';
+    if (this.cloudFailed || this.fallbackActivated) return 'error';
     const startedAt = Date.now();
     const remaining = (): number => Math.max(0, this.cloudFlushBudgetMs - (Date.now() - startedAt));
     if (this.preferLocalFinalOnSlowStart && this.localReady && !this.localFailed

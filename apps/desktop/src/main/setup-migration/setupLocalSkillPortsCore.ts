@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { SetupSnapshotSkill } from '@cindy/device-link';
 import type { ImportLocalParams, importLocalSkill, inspectLocalSkill } from '../skillhub/importLocalSkill.js';
-import type { Skill } from '../skillhub/scanner.js';
+import type { ScanResult, Skill } from '../skillhub/scanner.js';
 import type { SetupWriter } from './setupExecutionCore.js';
 import type { SetupTransferApplyDeps } from './transferApply.js';
 import { requestSetupTransfer } from './transfer.js';
@@ -15,6 +15,19 @@ export type SetupPreviewSkill = Pick<SetupSnapshotSkill, 'name' | 'catalogScope'
 };
 export type TargetSkillFact = { enabled: boolean; conflict?: false } | { conflict: true };
 type RemoteReply = { ok: true; result: unknown } | { ok: false; error: { code: string; message: string } };
+
+export function setupSkillScanOptions() {
+  return { projects: [], requireComplete: true };
+}
+
+export function setupScannedSkills(result: Partial<ScanResult> | undefined, target: 'Host' | 'Desktop'): Skill[] {
+  if (!Array.isArray(result?.skills) || result.sources?.some(
+    source => source.scope === 'global' && source.kind === 'skill' && source.status.state === 'error',
+  )) {
+    throw Object.assign(new Error(`${target} skill scan failed`), { code: 'SKILL_SCAN_FAILED' });
+  }
+  return result.skills;
+}
 
 function isGlobalSetupSkill(skill: Skill): boolean {
   return skill.scope === 'global' && skill.kind === 'skill' && !skill.builtIn && !skill.managedByPlugin;
@@ -71,10 +84,20 @@ export function setupLocalSkillState(list: () => Promise<readonly Skill[]>) {
   };
 }
 
-export function setupSkillLookup(list: (requireUnique?: string) => Promise<Skill[]>, busy: (name: string) => unknown) {
-  return async (name: string) => {
+export function setupSkillLookup(list: () => Promise<readonly Skill[]>, busy: (name: string) => unknown) {
+  return async (name: string, wanted?: SetupPreviewSkill) => {
     if (busy(name)) throw new Error('Skill busy');
-    const skill = (await list(name)).find((candidate) => (candidate.registrySkillName ?? candidate.name) === name);
+    const candidates = (await list()).filter((skill) =>
+      isGlobalSetupSkill(skill) && (skill.registrySkillName ?? skill.name) === name);
+    let skill: Skill | undefined;
+    if (wanted) {
+      const sameSource = candidates.filter((candidate) => isSameSkillSource(candidate, wanted));
+      if (sameSource.length > 1) throw new Error('Ambiguous migration target');
+      skill = sameSource[0];
+    } else {
+      if (candidates.length > 1) throw new Error('Ambiguous migration target');
+      skill = candidates[0];
+    }
     if (busy(name)) throw new Error('Skill busy');
     return skill ? { absolutePath: skill.absolutePath, enabled: skill.cindyEnabled !== false,
       version: skill.registryEntry?.version ?? null, catalogScope: skill.registryEntry?.catalogScope ?? null } : null;

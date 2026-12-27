@@ -76,6 +76,7 @@ export function hostRuntimeLayout() {
     webDir: release ? resource('web') : path.join(desktop, '.vite', 'renderer', 'main_window'),
     shimPath: release ? resource('web', 'shim.js') : path.join(root, 'apps', 'web', 'shim.js'),
     sessionImportProbe: release ? path.join(root, 'bin', 'session-import-probe.cjs') : path.join(desktop, 'src/main/session-import/importDirectoryProcess.ts'),
+    svgPreview: release ? path.join(root, 'bin', 'svg-preview.cjs') : path.join(desktop, 'src/main/cindy-media/svgPreviewProcess.ts'),
     snapshotWorker: release ? path.join(root, 'bin', 'snapshot-worker.cjs') : path.join(desktop, 'src', 'main', 'cindy-brain', 'ghostSnapshotWorkerProcess.ts'),
     wechatSilkWorker: release ? path.join(root, 'bin', 'silk-worker.mjs') : path.join(desktop, 'src', 'main', 'im', 'wechat', 'silkWorker.ts'),
     libraryWorker: release ? path.join(root, 'bin', 'library-worker.mjs') : null,
