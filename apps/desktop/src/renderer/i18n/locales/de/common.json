@@ -8894,7 +8894,7 @@
       "title": "Geräteverknüpfung",
       "description": "Geräte, die mit demselben Feishu-Konto angemeldet sind, können einander finden. Sobald „Steuerung erlauben“ aktiviert ist, können deine anderen Geräte {{appName}} auf diesem Computer fernsteuern.",
       "allowControl": "Geräten mit demselben Konto die Steuerung dieses Computers erlauben",
-      "allowControlHint": "Diese Einstellung wird auf diesem Computer gespeichert und bleibt nach einem Kontowechsel unverändert. Wenn aktiviert, können andere Geräte mit dem aktuellen Konto diesen Computer ohne Freigabe jeder einzelnen Verbindung steuern. Während der Fernsteuerung wird ein sichtbarer Hinweis angezeigt, und du kannst die Verbindung jederzeit trennen.",
+      "allowControlHint": "Diese Einstellung wird für jedes Konto separat auf diesem Computer gespeichert. Wenn aktiviert, können andere Geräte mit dem aktuellen Konto diesen Computer ohne Freigabe jeder einzelnen Verbindung steuern. Während der Fernsteuerung wird ein sichtbarer Hinweis angezeigt, und du kannst die Verbindung jederzeit trennen.",
       "keepAwake": "Computer wach halten",
       "linkStatus": {
         "stopped": "Nicht verbunden",
@@ -11710,6 +11710,7 @@
         "retry": "Erneut versuchen",
         "readFailed": "Plugins konnten nicht gelesen werden.",
         "unknown": "Das Ergebnis ist nicht bestätigt. Frage den ursprünglichen Vorgang ab, um es zu prüfen.",
+        "receiptLost": "Das Ergebnis des Vorgangs ist unbekannt. Prüfe den aktuellen Stand.",
         "success": "Auf dem Zielcomputer abgeschlossen.",
         "cancelled": "Abgebrochen.",
         "actionFailed": "Der Vorgang ist fehlgeschlagen. Aktualisiere die Liste, bevor du es erneut versuchst.",

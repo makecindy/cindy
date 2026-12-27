@@ -51,6 +51,7 @@ async function makeI18n(lng: 'en' | 'zh-CN' = 'zh-CN') {
       },
       en: {
         translation: {
+          'usageHistory.byModel.col.hitRate': 'Cache hit rate',
           'todaySpend.claude.windowSegment': '{{label}} {{remaining}} left',
           'todaySpend.tooltip.sessionUsed': 'Task cost {{cost}}',
           'todaySpend.codex.sessionValueLabel': 'Session value {{cost}}',
@@ -429,6 +430,11 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
       expect(usage).toBeNull();
     } else {
       expect(usage && within(usage).queryByText(`${expected} tokens`)).not.toBeNull();
+      if (recordedTaskTokens === undefined) {
+        expect(usage?.textContent).toContain('Cache hit rate 0%');
+      } else {
+        expect(usage?.textContent).not.toContain('Cache hit rate');
+      }
     }
   });
 

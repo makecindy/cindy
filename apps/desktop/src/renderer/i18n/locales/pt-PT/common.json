@@ -8983,7 +8983,7 @@
       "title": "Ligação de dispositivos",
       "description": "Os dispositivos com sessão iniciada na mesma conta Feishu podem detetar-se mutuamente. Quando «Permitir controlo» está ativado, os seus outros dispositivos podem controlar remotamente o {{appName}} nesta máquina.",
       "allowControl": "Permitir que dispositivos da mesma conta controlem esta máquina",
-      "allowControlHint": "Esta definição é guardada nesta máquina e mantém-se igual ao mudar de conta. Quando ativada, outros dispositivos da conta atual podem controlar esta máquina sem aprovação por ligação. É apresentado um indicador visível durante o controlo, e pode desligar a qualquer momento.",
+      "allowControlHint": "Esta definição é guardada nesta máquina separadamente para cada conta. Quando ativada, outros dispositivos da conta atual podem controlar esta máquina sem aprovação por ligação. É apresentado um indicador visível durante o controlo, e pode desligar a qualquer momento.",
       "keepAwake": "Manter o computador ativo",
       "linkStatus": {
         "stopped": "Sem ligação",
@@ -11817,6 +11817,7 @@
         "retry": "Tentar novamente",
         "readFailed": "Não foi possível ler os plugins.",
         "unknown": "O resultado não está confirmado. Consulte a operação original para o verificar.",
+        "receiptLost": "O resultado da operação é desconhecido. Verifique o estado atual.",
         "success": "Concluído no computador de destino.",
         "cancelled": "Cancelado.",
         "actionFailed": "A operação falhou. Atualize a lista antes de tentar novamente.",

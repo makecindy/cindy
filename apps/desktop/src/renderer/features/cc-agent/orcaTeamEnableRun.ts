@@ -60,7 +60,7 @@ export function getTeamEnableDisplay(run: TeamEnableRun, snapshot: OrcaMemberCre
         model: formatWorkerModelName({
           modelId,
           modelName: modelId === selectedModelId && selectedModelId ? modelLabel : undefined,
-          pluginModelName: form.agent === 'acp' ? form.model : undefined,
+          pluginModelName: form.agent === 'acp' && modelId === selectedModelId && selectedModelId ? form.model : undefined,
           routeName: worker?.modelGroupRouteName ?? modelLabel,
         }),
         effort: form.modelGroup ? worker?.effort : selectedModelId ? form.effort : undefined,

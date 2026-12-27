@@ -6001,7 +6001,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         (effectiveWorkingDir && !effectiveRemoteHostId
           ? selectedWorktree.existingWorktreePath
           : null) || effectiveWorkingDir || '',
-        effectiveRemoteHostId,
+        effectiveRemoteHostId ?? effectiveDeviceLinkDeviceId ?? null,
       ) || undefined;
       let wantsWorktree =
         !!selectedWorkingDir && selectedWorktree.enabled && selectedWorktree.confirmedIneligible !== true;
@@ -6109,7 +6109,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         try {
           if (remoteDeviceId && !isCurrentDataOwner()) return;
           const branchView = wtCheckoutBranchViewRef.current;
-          const baseWorkingDir = effectiveWorkingDir?.trim() || undefined;
+          const baseWorkingDir = newTaskTargetWorkingDir(
+            effectiveWorkingDir ?? '', effectiveRemoteHostId ?? effectiveDeviceLinkDeviceId ?? null,
+          ) || undefined;
           const displayedBranch =
             branchView?.cwd === baseWorkingDir &&
             branchView?.deviceId === (remoteDeviceId ?? null)
@@ -7100,7 +7102,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         (effectiveWorkingDir && !isRemoteProjectDraft
           ? selectedWorktree.existingWorktreePath
           : null) || effectiveWorkingDir || '',
-        effectiveRemoteHostId,
+        effectiveRemoteHostId ?? effectiveDeviceLinkDeviceId ?? null,
       ) || undefined;
       if (
         selectedWorktree.confirmedIneligible !== true &&
@@ -7216,7 +7218,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         try {
           if (isDeviceLinkDraft && !isCurrentDataOwner()) return;
           const branchView = wtCheckoutBranchViewRef.current;
-          const baseWorkingDir = effectiveWorkingDir?.trim() || undefined;
+          const baseWorkingDir = newTaskTargetWorkingDir(
+            effectiveWorkingDir ?? '', effectiveRemoteHostId ?? effectiveDeviceLinkDeviceId ?? null,
+          ) || undefined;
           const displayedBranch =
             branchView?.cwd === baseWorkingDir &&
             branchView?.deviceId === (effectiveDeviceLinkDeviceId ?? null)
@@ -8919,7 +8923,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           (effectiveWorkingDir && !isRemoteProjectDraft
             ? selectedWorktree.existingWorktreePath
             : null) || effectiveWorkingDir || '',
-          effectiveRemoteHostId,
+          effectiveRemoteHostId ?? effectiveDeviceLinkDeviceId ?? null,
         ) || undefined;
         if (
           selectedWorktree.confirmedIneligible !== true &&
@@ -8999,7 +9003,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         }
         clearPendingLocalWorkdirModelRestore({ keepRestoredOverlay: true });
         const branchView = wtCheckoutBranchViewRef.current;
-        const baseWorkingDir = effectiveWorkingDir?.trim() || undefined;
+        const baseWorkingDir = newTaskTargetWorkingDir(
+          effectiveWorkingDir ?? '', effectiveRemoteHostId ?? effectiveDeviceLinkDeviceId ?? null,
+        ) || undefined;
         const displayedBranch =
           branchView?.cwd === baseWorkingDir &&
           branchView?.deviceId === (effectiveDeviceLinkDeviceId ?? null)
