@@ -337,6 +337,24 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       }
       if (current(record)) await finish();
     };
+    const settleAfterTimeout = async () => {
+      const observed = deps.observedHistory?.(record);
+      if (observed) {
+        await finishHistory(false, isDurableHistoryAnchor(observed) ? observed : undefined);
+        return true;
+      }
+      const epoch = deps.connectionEpoch?.(record.deviceId);
+      const history = await readHistoryForSettlement(record).catch((readError: unknown) => {
+        if (current(record)) traceAnchorFailure(readError);
+        return undefined;
+      });
+      if (history?.kind === 'found' && current(record) && deps.canRun(record)
+        && deps.connectionEpoch?.(record.deviceId) === epoch) {
+        await finishHistory(false, history.anchor);
+        return true;
+      }
+      return false;
+    };
     const recoverHistoryAnchor = async () => {
       const key = id(record);
       const canRead = () => current(record) && deps.canRun(record) && !deps.retainedInView?.(record);
@@ -805,21 +823,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         }
         if (deps.retryable(error) && (inspectSent(record) || cancellingSent(record))
           && (retryDeadline === undefined || retryDeadline <= Date.now())) {
-          const observed = deps.observedHistory?.(record);
-          if (observed) {
-            await finishHistory(false, isDurableHistoryAnchor(observed) ? observed : undefined);
-            return;
-          }
-          const epoch = deps.connectionEpoch?.(record.deviceId);
-          const history = await readHistoryForSettlement(record).catch((readError: unknown) => {
-            if (current(record)) traceAnchorFailure(readError);
-            return undefined;
-          });
-          if (history?.kind === 'found' && current(record) && deps.canRun(record)
-            && deps.connectionEpoch?.(record.deviceId) === epoch) {
-            await finishHistory(false, history.anchor);
-            return;
-          }
+          if (await settleAfterTimeout()) return;
         }
         throw error;
       }
@@ -871,7 +875,15 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
           }
         }
         if (projection.inputDeliveryVersion === 1) {
-          const cancelled = await deps.cancel(record);
+          let cancelled: boolean;
+          try {
+            cancelled = await deps.cancel(record);
+          } catch (error) {
+            if (!current(record)) return;
+            if ((state === 'accepted' || state === 'unknown') && cancellingSent(record)
+              && deps.retryable(error) && deps.canRun(record) && await settleAfterTimeout()) return;
+            throw error;
+          }
           if (!current(record)) return;
           if (cancelled) await finish(true);
           else {

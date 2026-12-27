@@ -3230,6 +3230,26 @@ describe("app-owned delivery and reconciliation", () => {
     expect(deps.cancel).not.toHaveBeenCalled();
     expect(deps.enqueue).not.toHaveBeenCalled();
   });
+  it.each(['accepted', 'unknown'] as const)('checks off-page history after a restored v1 remove timeout (%s)', async (state) => {
+    const first = await setup();
+    await first.store.add({ ...message(), state: 'confirming', cancelRequested: true, enqueueStarted: true,
+      sendAtMs: 1, retrySafe: true, prepared: { clientId: 'id-1' } as QueuedRemoteMessage });
+    first.deactivate();
+    const { store, deps } = await setup(first.storage);
+    const anchor = { createdAt: '2026-12-01T00:00:00.000Z', rowid: 48 };
+    deps.projection.mockResolvedValue(projection('id-1', state));
+    deps.cancel.mockRejectedValue(new DeviceLinkError('INVOKE_TIMEOUT', 'timed out'));
+    deps.history.mockResolvedValue(anchor);
+    const cacheHistory = vi.fn(async () => true);
+    await createDurableOutboxDelivery({
+      ...deps, observedHistory: () => false, cacheHistory, retryable: isAutoRecoveringRemoteError,
+    }).run();
+    expect(deps.history).toHaveBeenCalledTimes(1);
+    expect(cacheHistory).toHaveBeenCalledWith(expect.anything(), anchor);
+    expect(store.getSnapshot()).toEqual([]);
+    expect(deps.cleanup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cleanupOutcome: 'accepted' }), false);
+    expect(deps.enqueue).not.toHaveBeenCalled();
+  });
   it('keeps the remote anchor when a cancelled legacy send is visible without a rowid', async () => {
     const { store, deps } = await setup();
     await store.add({ ...message(), state: 'confirming', cancelRequested: true, enqueueStarted: true,
