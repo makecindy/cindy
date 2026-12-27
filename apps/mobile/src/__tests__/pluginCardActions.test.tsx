@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement, forwardRef, useImperativeHandle, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { Keyboard } from 'react-native';
+import { AppState, Keyboard } from 'react-native';
 import { GHOST_CARD_PENDING_UNCONFIRMED_MS } from '@cindy/maker-shared/ghost-card-action';
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { __resetTaskPluginShortcutsForTest, useTaskPluginShortcuts } from "../plugins/useTaskPluginShortcuts";
@@ -1706,6 +1706,54 @@ it('keeps a card preview when an in-flight poll fails as the app goes to the bac
   });
   await act(async () => vi.advanceTimersByTimeAsync(0));
   expect(container.querySelector('[data-testid="plugin-preview"]')).toBe(preview);
+});
+
+it('waits silently for active before fetching a card preview resource requested during inactive', async () => {
+  vi.useFakeTimers();
+  const intent = { id: 'preview-1', kind: 'preview', pluginId: 'design', ghostName: 'Design', url: 'http://localhost:1234/draft' };
+  h.invoke.mockImplementation(async (_device, _channel, [request]) => ({ result:
+    request.actionId === 'open-interaction' ? { pageId: 'card-page' } :
+    request.actionId === 'poll' ? { confirms: [], intents: [intent] } :
+    request.actionId === 'preview:fetch' ? { status: 200, mime: 'text/plain', base64: '', revision: 'rev-1' } : {} }));
+  const container = document.createElement('div'), root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  const previousState = AppState.currentState;
+  const setAppState = (state: 'active' | 'inactive') => act(async () => {
+    AppState.currentState = state;
+    h.appStateChange(state);
+  });
+  try {
+    await openCardPreview(root, container);
+    previewModule.retainsPreviewOnBackground = true;
+    await setAppState('inactive');
+    expect(h.preview.reconnecting).toBe(false);
+    const controller = new AbortController();
+    const pending = h.preview.readPreview(intent.url, 0, undefined, undefined, controller.signal);
+    const settled = vi.fn();
+    void pending.then(settled, settled);
+    await act(async () => { await Promise.resolve(); });
+    expect(settled).not.toHaveBeenCalled();
+    expect(h.invoke).not.toHaveBeenCalledWith('device', expect.any(String), [expect.objectContaining({ actionId: 'preview:fetch' })]);
+    await setAppState('active');
+    await pending;
+    expect(h.invoke).toHaveBeenCalledWith('device', expect.any(String), [expect.objectContaining({
+      actionId: 'preview:fetch',
+      input: { pageId: 'card-page', intentId: 'preview-1', url: intent.url, offset: 0 },
+    })]);
+    await setAppState('inactive');
+    const cancelledController = new AbortController();
+    const cancelled = h.preview.readPreview(intent.url, 49152, 'rev-1', undefined, cancelledController.signal);
+    const cancelledOutcome = vi.fn();
+    void cancelled.then(cancelledOutcome, cancelledOutcome);
+    cancelledController.abort();
+    await act(async () => { await Promise.resolve(); });
+    expect(cancelledOutcome).toHaveBeenCalledWith(expect.objectContaining({ message: 'PLUGIN_PAGE_CLOSED' }));
+    const fetchCount = h.invoke.mock.calls.filter(([, , [request]]) => request.actionId === 'preview:fetch').length;
+    await setAppState('active');
+    expect(h.invoke.mock.calls.filter(([, , [request]]) => request.actionId === 'preview:fetch')).toHaveLength(fetchCount);
+  } finally {
+    AppState.currentState = previousState;
+  }
 });
 
 it('does not fetch a preview resource that was cancelled while waiting for the resume receipt', async () => {

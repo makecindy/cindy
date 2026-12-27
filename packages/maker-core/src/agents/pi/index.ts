@@ -310,6 +310,7 @@ import {
   setPiTranslateModel,
   translatePiEvent,
   usageSnapshotOf,
+  piDoneUsageSnapshot,
   piSubagentUsage,
   piTurnUsageOf,
   type PiTranslateContext,
@@ -3982,6 +3983,7 @@ export class PiAgent extends BaseAgent {
       };
     }
     const ctx: PiTranslateContext = createPiTranslateContext(this.deps.logger, { model: initialWireModel });
+    ctx.preserveUnmeasuredContext = Boolean(opts.resumeSessionId);
     const oneShotTipState: OneShotState = { displayed: new Map(), pity: new Map() };
     piToolMarkupProjection(ctx).attachTerminalQueue(queue);
     const announcedPlanCalls = new Set<string>();
@@ -6121,6 +6123,15 @@ export class PiAgent extends BaseAgent {
       }
     };
 
+    const restoreContextTokensFromTree = async (): Promise<number> => {
+      try {
+        const response = await proc.request({ type: 'get_tree' });
+        if (response.success) return piContextTokensFromTree(response.data);
+      } catch { }
+      this.deps.logger.warn('pi context usage recovery failed', { diagnostic: 'PI_CONTEXT_TREE_UNAVAILABLE' });
+      return 0;
+    };
+
     const readRetryHistory = async (compactHistory: boolean, entryId?: string) => {
       if (compactHistory) {
         const nonce = randomBytes(16).toString('hex');
@@ -6532,6 +6543,7 @@ export class PiAgent extends BaseAgent {
             throw new Error('Native Pi history is unavailable; refusing an empty replacement');
           }
           await opts.onInvalidResumeSession?.(opts.resumeSessionId).catch(() => undefined);
+          ctx.preserveUnmeasuredContext = false;
           this.deps.logger.warn('pi resume session file missing, starting fresh session', {
             resumeSessionId: opts.resumeSessionId,
           });
@@ -6551,6 +6563,7 @@ export class PiAgent extends BaseAgent {
                 `pi resume of ${opts.resumeSessionId} failed and CAS did not clear it (concurrent owner replaced it) — aborting fresh fallback to avoid overwriting the newer resume identity`,
               );
             }
+            ctx.preserveUnmeasuredContext = false;
             this.deps.logger.warn('pi resume failed, starting fresh session', {
               resumeSessionId: opts.resumeSessionId,
               error: switched.error,
@@ -6631,6 +6644,9 @@ export class PiAgent extends BaseAgent {
       };
       if (typeof stateData.model?.contextWindow === 'number' && stateData.model.contextWindow > 0) {
         ctx.contextWindow = stateData.model.contextWindow;
+      }
+      if (runtimeCaptureStage === 'switch_session') {
+        ctx.contextTokens = await restoreContextTokensFromTree();
       }
       if (
         (typeof stateData.sessionFile !== 'string' || stateData.sessionFile.length === 0) &&
@@ -8181,7 +8197,7 @@ export class PiAgent extends BaseAgent {
                     type: 'status',
                     data: {
                       status: 'Done',
-                      ...usageSnapshotOf(ctx),
+                      ...piDoneUsageSnapshot(ctx),
                       isRunning: false,
                     },
                     source: 'pi',
@@ -8240,7 +8256,7 @@ export class PiAgent extends BaseAgent {
                       type: 'status',
                       data: {
                         status: 'Done',
-                        ...usageSnapshotOf(ctx),
+                        ...piDoneUsageSnapshot(ctx),
                         isRunning: false,
                       },
                       source: 'pi',
@@ -8827,6 +8843,7 @@ export class PiAgent extends BaseAgent {
             ? contextUsage.contextWindow
             : ctx.contextWindow;
         ctx.contextTokens = contextTokens;
+        ctx.contextMeasured = true;
         ctx.contextWindow = contextWindow;
         return {
           tree,
@@ -8838,12 +8855,14 @@ export class PiAgent extends BaseAgent {
       },
 
       async getContextUsage() {
-        const stats = await proc.request({ type: 'get_session_stats' });
-        if (!stats.success) {
-          throw new Error(`pi get_session_stats failed: ${stats.error ?? 'unknown'}`);
+        const generation = ctx.turnGeneration;
+        const previousContextTokens = ctx.contextTokens;
+        const stats = await proc.request({ type: 'get_session_stats' }).catch(() => undefined);
+        if (!stats?.success) {
+          deps.logger.warn('pi context stats unavailable', { diagnostic: 'PI_CONTEXT_STATS_UNAVAILABLE' });
         }
         const contextUsage = (
-          stats.data as
+          (stats?.success ? stats.data : undefined) as
             | {
                 contextUsage?: {
                   tokens?: number | null;
@@ -8852,7 +8871,14 @@ export class PiAgent extends BaseAgent {
               }
             | undefined
         )?.contextUsage;
-        const totalTokens = typeof contextUsage?.tokens === 'number' && contextUsage.tokens >= 0 ? contextUsage.tokens : ctx.contextTokens;
+        const nativeTokens = contextUsage?.tokens;
+        const validNativeTokens = typeof nativeTokens === 'number' && Number.isFinite(nativeTokens) && nativeTokens >= 0;
+        const recoveredTokens = validNativeTokens
+          ? nativeTokens
+          : previousContextTokens > 0 ? previousContextTokens : await restoreContextTokensFromTree();
+        const totalTokens = generation === ctx.turnGeneration && previousContextTokens === ctx.contextTokens
+          ? recoveredTokens : ctx.contextTokens;
+        ctx.contextTokens = totalTokens;
         const nativeCapacity =
           typeof contextUsage?.contextWindow === 'number' && contextUsage.contextWindow > 0
             ? contextUsage.contextWindow
@@ -9078,7 +9104,11 @@ export class PiAgent extends BaseAgent {
         { includeFiles: false },
       ),
       opts.includeManagedPiPackages && this.deps.resolvePiManagedPackageResources
-        ? this.deps.resolvePiManagedPackageResources({ palettePreview: opts.palettePreview }).catch(() => undefined)
+        ? this.deps.resolvePiManagedPackageResources({
+            palettePreview: opts.palettePreview,
+            paletteRefreshId: opts.paletteRefreshId,
+            forceReload: opts.forceReload === true,
+          }).catch(() => undefined)
         : undefined,
       this.deps.getManagedSkills?.(),
     ]);

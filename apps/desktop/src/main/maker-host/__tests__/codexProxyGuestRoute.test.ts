@@ -1145,6 +1145,63 @@ describe('Codex proxy gated WebSocket passthrough for OpenAI OAuth sessions', ()
     expect((await sendAndReceiveJson(sibling, next)).type).toBe('response.completed');
   });
 
+  it('recovers a child response.failed larger than the capacity inspection cap over HTTP', async () => {
+    const error = { code: 'invalid_encrypted_content', message: 'Could not verify the input' };
+    const upstream = await startLoopbackWsUpstream((ws, body) => {
+      ws.send(JSON.stringify(Array.isArray(body.input) && body.input.length
+        ? {
+            type: 'response.failed',
+            response: {
+              id: 'resp_failed',
+              error,
+              instructions: 'Keep the system instructions echoed by the failed response. '.repeat(1500),
+              tools: [{ type: 'custom', name: 'exec', description: 'x'.repeat(16 * 1024) }],
+            },
+          }
+        : { type: 'response.completed' }));
+    });
+    const received: string[] = [];
+    upstream.server.removeAllListeners('request');
+    upstream.server.on('request', async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      received.push(Buffer.concat(chunks).toString('utf8'));
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ id: 'resp_retry', output: [] }));
+    });
+    const host = createLiveCodexHost({
+      upstreamUrl: upstream.url, encryptedRetry: true, extraOpenAiProviders: new Set(['native-loopback']),
+    });
+    host.setCodexProxyAuthInjection('oauth-bearer');
+    setSessionProvider('native-session', 'native-loopback');
+    host.registerComposed('native-session', 'native-root', 'prompt');
+    await host.ensureCodexProxyReady();
+    const endpoint = host.getCodexProxyEndpoint();
+    const url = wsUrl(endpoint);
+    const client = await openClientWs(url, collabHeaders);
+    const request = {
+      model: 'gpt-5.5',
+      input: [
+        { type: 'reasoning', id: 'rs_old', summary: [], encrypted_content: 'old-ciphertext' },
+        { type: 'message', role: 'user', content: 'keep-me' },
+      ],
+    };
+    const outcome = new Promise<string>(resolve => {
+      client.once('message', () => resolve('error delivered'));
+      client.once('close', () => resolve('disconnected'));
+    });
+    client.send(JSON.stringify({ type: 'response.create', ...request }));
+    expect(await outcome).toBe('disconnected');
+    await expectUpgradeStatus(url, collabHeaders, 426);
+    const result = await fetch(endpoint + '/v1/responses', {
+      method: 'POST', headers: { ...collabHeaders, 'content-type': 'application/json' }, body: JSON.stringify(request),
+    });
+    expect(await result.json()).toMatchObject({ id: 'resp_retry' });
+    expect(received).toHaveLength(1);
+    expect(received[0]).not.toContain('old-ciphertext');
+    expect(received[0]).toContain('keep-me');
+  });
+
   it.each([
     { encryptedRetry: false, code: 'invalid_encrypted_content' },
     { encryptedRetry: true, code: 'invalid_api_key' },

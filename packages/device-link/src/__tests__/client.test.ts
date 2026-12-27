@@ -439,6 +439,16 @@ describe('outbound invoke admission', () => {
   });
 
   it.each([
+    ['get', 'mail-messages', { ref: { collectionId: 'mail-messages' } }],
+    ['get', 'plugin-identities', { ref: { collectionId: 'plugin-identities' } }],
+    ['list', 'session-import', { collectionId: 'session-import' }],
+  ] as const)('projects registered resource %s to collection %s', (op, collection, input) => {
+    const channel = `maker:remote-resources:${op}`;
+    expect(diagnosticOperation({ channel, args: [input] })).toBe(`${channel}:${collection}`);
+    expect(diagnosticResourceCollection({ channel, args: [input] })).toBe(collection);
+  });
+
+  it.each([
     ['local-db:sessions:list', [{ collectionId: 'teammates' }], undefined],
     ['maker:remote-resources:list', [], 'other'],
     ['maker:remote-resources:list', [null], 'other'],
@@ -17607,6 +17617,41 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
       h.client.stop();
       vi.useRealTimers();
     }
+  });
+
+  it.each(['maker:list-agent-commands', 'maker:list-agent-skills'] as const)(
+    'coalesces concurrent forced %s reads across palette refresh IDs',
+    async (channel) => {
+      const coalescer = new RemoteListingReadCoalescer(() => 0);
+      const send = vi.fn(async () => ({ ok: true as const, result: [] }));
+      const reads = Array.from({ length: 4 }, (_, index) => coalescer.run(
+        'scope', 'desktop', { channel, args: ['pi', { forceReload: true, paletteRefreshId: String(index) }] },
+        'foreground', 5_000, undefined, (_priority, _budget, execute) => execute(), send,
+      ));
+      await Promise.all(reads);
+      expect(send).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each([true, false])('avoids old paired inspections when merging forced Pi reads (dispatched=%s)', async (dispatched) => {
+    const coalescer = new RemoteListingReadCoalescer(() => 0);
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => { release = resolve; });
+    const read = (paletteRefreshId: string) => coalescer.run(
+      'scope', 'desktop', { channel: 'maker:list-agent-skills', args: ['pi', { forceReload: true, paletteRefreshId }] },
+      'foreground', 5_000, undefined, (_priority, _budget, execute) => dispatched ? execute() : blocked.then(execute),
+      async ({ payload }) => {
+        const options = payload.args?.[1] as { paletteRefreshId?: string };
+        await blocked;
+        return { ok: true, result: options.paletteRefreshId === 'old' ? ['first'] : ['first', 'added'] };
+      },
+    );
+    const active = dispatched ? read('active') : null;
+    const old = read('old');
+    const latest = read('latest');
+    release();
+    await Promise.all([active, old]);
+    await expect(latest).resolves.toMatchObject({ result: ['first', 'added'] });
   });
 
   it('reports pre-write backpressure after one admission attempt', async () => {

@@ -2372,6 +2372,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       orca: ownerOrca,
       readSessionForRun,
       isSessionInTurn: (id: string) => inputQueue.isTurnRunning(id),
+      hasQueuedWorkerUserInput: id => inputQueue.hasQueuedWorkerUserInput(id),
       wakeSession: (id: string, reason: string) => inputQueue.wakeSession(id, reason),
       isProfileHeld: () => inputQueue.isHeldForDesktop(),
       profileHoldGeneration: inputQueue.profileHoldGeneration,
@@ -6758,8 +6759,8 @@ function startDeviceLink(): void {
     atContext: check => assembleAtContext(hostAssemblyContext, undefined, check),
     abortRuntimeSession: (id, assertAuthority) => inputQueue.abortSession(id, assertAuthority),
     closeRuntimeSession: (id, rawOpts) => hostSessionStop.close(id, rawOpts),
-    onProjectTaskStatus: (sessionId, status) => {
-      eventHub.publish({ type: 'session_changed', sessionId, status, patch: { status } });
+    onProjectTaskStatus: (sessionId, patch) => {
+      eventHub.publish({ type: 'session_changed', sessionId, status: patch.status, patch });
     },
     preparePiSkillRuntime: (id, workingDir, route) => {
       const assertPreparationCurrent = inputQueue.capturePiSkillPreparation(id);

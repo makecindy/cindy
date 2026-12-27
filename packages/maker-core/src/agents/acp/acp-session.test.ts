@@ -1329,6 +1329,101 @@ describe('AcpSession turns', () => {
     expect(translator.openToolCount()).toBe(0);
   });
 
+  it.each([
+    { title: 'Read file' },
+    { status: 'in_progress' },
+  ])('tracks a fresh tool started by a partial update %j', fields => {
+    const translator = new AcpUpdateTranslator({ blockIdPrefix: 'partial-tool' });
+    const update = { sessionUpdate: 'tool_call_update', toolCallId: 'fresh' } as const;
+    const started = translator.handleUpdate({ ...update, ...fields, rawInput: { path: 'example.js' } });
+    expect(started).toMatchObject([{ type: 'tool_use', data: { toolUseId: 'fresh' } }]);
+    expect(translator.openToolCount()).toBe(1);
+
+    const completed = translator.handleUpdate({ ...update, status: 'completed', rawOutput: 'ok' });
+    expect(completed).toContainEqual({
+      type: 'tool_result', data: { summary: 'done', toolUseIds: ['fresh'] },
+    });
+    expect(translator.openToolCount()).toBe(0);
+  });
+
+  it('keeps ignoring late updates for settled tools after the settled window rolls over', () => {
+    const translator = new AcpUpdateTranslator({ blockIdPrefix: 'late-tool-window' });
+    for (let index = 0; index < 8; index += 1) {
+      translator.handleUpdate({
+        sessionUpdate: 'tool_call',
+        toolCallId: `steps-${index}`,
+        title: 'Run update_steps',
+        status: 'completed',
+      });
+    }
+    translator.finish({ stopReason: 'end_turn' });
+    for (let index = 0; index < 1024; index += 1) {
+      translator.handleUpdate({
+        sessionUpdate: 'tool_call',
+        toolCallId: `tool-${index}`,
+        title: 'Run command',
+        status: 'completed',
+      });
+    }
+    translator.finish({ stopReason: 'end_turn' });
+
+    const lateEvents = Array.from({ length: 8 }, (_, index) => translator.handleUpdate({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `steps-${index}`,
+      title: 'Run update_steps',
+      rawInput: { steps: [{ status: 'completed' }] },
+    }));
+
+    expect(lateEvents).toEqual(Array.from({ length: 8 }, () => []));
+    expect(translator.openTools()).toEqual([]);
+    expect(translator.openToolCount()).toBe(0);
+
+    const starting = new AcpUpdateTranslator({ blockIdPrefix: 'tool-update-start' });
+    const started = starting.handleUpdate({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'fresh',
+      title: 'Read file',
+      status: 'in_progress',
+    });
+    expect(started).toHaveLength(1);
+    expect(starting.openToolCount()).toBe(1);
+  });
+
+  it('keeps ignoring late in-progress updates with metadata for settled tools after the settled window rolls over', () => {
+    const translator = new AcpUpdateTranslator({ blockIdPrefix: 'late-tool-window-progress' });
+    for (let index = 0; index < 8; index += 1) {
+      translator.handleUpdate({
+        sessionUpdate: 'tool_call',
+        toolCallId: `steps-${index}`,
+        title: 'Run update_steps',
+        status: 'completed',
+      });
+    }
+    translator.finish({ stopReason: 'end_turn' });
+    for (let index = 0; index < 1024; index += 1) {
+      translator.handleUpdate({
+        sessionUpdate: 'tool_call',
+        toolCallId: `tool-${index}`,
+        title: 'Run command',
+        status: 'completed',
+      });
+    }
+    translator.finish({ stopReason: 'end_turn' });
+
+    const lateEvents = Array.from({ length: 8 }, (_, index) => translator.handleUpdate({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `steps-${index}`,
+      title: 'Run update_steps',
+      kind: 'other',
+      status: 'in_progress',
+      rawInput: { steps: [{ status: 'completed' }] },
+    }));
+
+    expect(lateEvents).toEqual(Array.from({ length: 8 }, () => []));
+    expect(translator.openTools()).toEqual([]);
+    expect(translator.openToolCount()).toBe(0);
+  });
+
   it('streams thinking, text segments and tool calls in the shapes the built-in engines use', async () => {
     const agent = createFakeAgent();
     const { session, events } = await open(agent);
