@@ -1461,14 +1461,20 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
             return { kind: 'session-dispatch' as const, source: 'test', dispatched: true as const };
           },
         }));
-        return { coordinator, appliedApply, dispatched };
+        return { coordinator, reconcile, appliedApply, dispatched };
       };
 
       const live = createStack(mode === 'snapshot-write-failed');
       await live.coordinator.ensureQueueRestored(sid);
+      await expect(live.reconcile.profileChanged(sid)).rejects.toBe(conflict);
+      await expect(live.reconcile(sid)).rejects.toBe(conflict);
+      expect(savedAppliedKey).toBeUndefined();
+      expect(savedSnapshot.queuePausedByUser).toBe(false);
+      expect(live.appliedApply).toHaveBeenCalledTimes(2);
       await live.coordinator.enqueue(sid, { ...makeQueuedItem('original', 'hello'), hostAcceptedAtMs: now - 60_000 });
       await vi.waitFor(() => expect(live.coordinator.getProjection(sid).error).toBe(conflict.message));
       expect(live.dispatched).toEqual([]);
+      expect(live.appliedApply).toHaveBeenCalledTimes(3);
 
       if (mode === 'persisted') {
         expect(order).toEqual(['snapshot:paused', 'applied:set']);

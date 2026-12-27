@@ -22616,7 +22616,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }),
     onSelectionAccepted: (sessionId, expectedBaseline) => updateScheduledPreference(sessionId, null, expectedBaseline),
     beforeRememberConflict: (sessionId) =>
-      agentInputCoordinatorHolder?.persistBoundCodexSubscriptionConflictBarrier(sessionId),
+      agentInputCoordinatorHolder?.persistBoundCodexSubscriptionConflictBarrier(sessionId) ?? 'skip',
     withSessionLock: withSendToSessionLock,
     pickModelGroup: async (groupId, _saved, { localOnly, ...options }) => {
       const pick = await pickModelGroupRoute(groupId, { ...options, ...(localOnly ? { readOnlyLocal: true } : {}) });

@@ -1818,16 +1818,23 @@ export class AgentInputCoordinator {
     this.maybePersistQueueSnapshot(sessionId);
   }
 
-  async persistBoundCodexSubscriptionConflictBarrier(sessionId: string): Promise<boolean> {
+  async persistBoundCodexSubscriptionConflictBarrier(
+    sessionId: string,
+  ): Promise<'persisted' | 'memory-only' | 'skip'> {
     const state = this.states.get(sessionId);
     const active = state?.activeTurn;
-    if (!state || !active || active.persisted || !active.item) return true;
+    if (
+      !state || !active || !active.sendStarted || active.persisted || !active.item ||
+      active.item.autoResume || active.stoppedByUser || state.queueAbortPending
+    ) {
+      return 'skip';
+    }
     this.boundCodexSubscriptionConflicts.add(active.item);
-    if (!this.deps.persistQueueSnapshot) return true;
-    if (!this.restoredQueueSessions.has(sessionId)) return false;
+    if (!this.deps.persistQueueSnapshot) return 'persisted';
+    if (!this.restoredQueueSessions.has(sessionId)) return 'memory-only';
     await this.maybePersistQueueSnapshot(sessionId);
     await this.deps.awaitQueuePersistence?.(sessionId);
-    return true;
+    return 'persisted';
   }
 
   getQueueControlSnapshot(

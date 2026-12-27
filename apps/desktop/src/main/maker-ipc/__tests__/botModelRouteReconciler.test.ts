@@ -46,16 +46,17 @@ describe('permanent Bot model selection', () => {
     }
   });
 
-  it('persists the conflict barrier before saving the route marker and skips persistence when barrier fails', async () => {
+  it('persists the conflict barrier before saving the route marker and skips caching when no barrier applies', async () => {
     const { read, apply } = harness();
     const conflict = Object.assign(new Error('conflict'), { code: 'MODEL_SELECTION_UNAVAILABLE', reason: 'BOUND_CODEX_SUBSCRIPTION' });
     apply.mockRejectedValue(conflict);
     const order: string[] = [];
-    const set = vi.fn(async () => { order.push('applied:set'); });
-    const beforeRememberConflict = vi.fn()
-      .mockImplementationOnce(async () => { order.push('barrier'); return true; })
-      .mockImplementationOnce(async () => false)
-      .mockRejectedValueOnce(new Error('sqlite unavailable'));
+    const set = vi.fn(async (_id: string, _key: string) => { order.push('applied:set'); });
+    const beforeRememberConflict = vi.fn<(_id: string) => Promise<'persisted' | 'memory-only' | 'skip'>>()
+      .mockImplementationOnce(async () => { order.push('barrier'); return 'persisted'; })
+      .mockImplementationOnce(async () => 'memory-only')
+      .mockRejectedValueOnce(new Error('sqlite unavailable'))
+      .mockImplementationOnce(async () => 'skip');
     const reconcile = createBotModelRouteReconciler({
       ownerEpoch: () => 'owner',
       read,
@@ -64,17 +65,43 @@ describe('permanent Bot model selection', () => {
       applied: { get: async () => undefined, set },
     });
 
+    await expect(reconcile.profileChanged('idle-profile-edit')).rejects.toBe(conflict);
+    expect(beforeRememberConflict).not.toHaveBeenCalled();
+    expect(set).not.toHaveBeenCalled();
+
     await expect(reconcile('persisted')).rejects.toBe(conflict);
     expect(order).toEqual(['barrier', 'applied:set']);
     await reconcile('persisted');
-    expect(apply).toHaveBeenCalledTimes(1);
+    expect(apply).toHaveBeenCalledTimes(2);
 
     await expect(reconcile('not-restored')).rejects.toBe(conflict);
     await expect(reconcile('write-failed')).rejects.toBe(conflict);
+    await expect(reconcile('no-active-turn')).rejects.toBe(conflict);
     expect(set.mock.calls.map(([id]) => id)).toEqual(['persisted', 'persisted']);
     await reconcile('not-restored');
     await reconcile('write-failed');
-    expect(apply).toHaveBeenCalledTimes(3);
+    expect(apply).toHaveBeenCalledTimes(5);
+
+    beforeRememberConflict.mockResolvedValueOnce('persisted');
+    await expect(reconcile('idle-profile-edit')).rejects.toBe(conflict);
+    beforeRememberConflict.mockResolvedValueOnce('persisted');
+    await expect(reconcile('no-active-turn')).rejects.toBe(conflict);
+    expect(apply).toHaveBeenCalledTimes(7);
+
+    let releaseBackground!: () => void;
+    apply
+      .mockImplementationOnce(() => new Promise((_, reject) => { releaseBackground = () => reject(conflict); }))
+      .mockRejectedValueOnce(conflict);
+    beforeRememberConflict.mockResolvedValueOnce('persisted');
+    const background = reconcile.profileChanged('overlap');
+    await vi.waitFor(() => expect(releaseBackground).toBeTypeOf('function'));
+    const send = reconcile('overlap');
+    releaseBackground();
+    await expect(background).rejects.toBe(conflict);
+    await expect(send).rejects.toBe(conflict);
+    expect(beforeRememberConflict).toHaveBeenLastCalledWith('overlap');
+    await reconcile('overlap');
+    expect(apply).toHaveBeenCalledTimes(9);
   });
 
   it('reapplies the persisted lane override if saving the companion default fails', async () => {

@@ -146,6 +146,8 @@ export function createBotModelRouteApplier(deps: {
   };
 }
 
+type ConflictRememberDecision = 'persisted' | 'memory-only' | 'skip';
+
 export function createBotModelRouteReconciler(deps: {
   ownerEpoch(): string;
   withSessionLock?<T>(sessionId: string, run: () => Promise<T>): Promise<T>;
@@ -153,7 +155,7 @@ export function createBotModelRouteReconciler(deps: {
   apply(sessionId: string, route: RuntimeRoute, current: RuntimeRoute, options?: RouteApplyOptions): Promise<RuntimeRoute | void>;
   readAppliedGroup?(sessionId: string): Promise<{ providerId: string; groupDeviceId: string | null } | null>;
   onSelectionAccepted?(sessionId: string, expectedBaseline?: string | null): Promise<void | boolean>;
-  beforeRememberConflict?(sessionId: string): Promise<boolean | void> | boolean | void;
+  beforeRememberConflict?(sessionId: string): Promise<ConflictRememberDecision> | ConflictRememberDecision;
   applied?: { get(sessionId: string): Promise<string | undefined>; set(sessionId: string, key: string): Promise<void> };
   pickModelGroup?(groupId: string, saved: RuntimeRoute, options: { dryRun: boolean; localOnly?: boolean; context?: { effort: string; taskEffort?: true } }):
     Promise<BotModelGroupPick | null>;
@@ -182,6 +184,7 @@ export function createBotModelRouteReconciler(deps: {
   };
   const revisions = new Map<string, number>();
   const inFlight = new Map<string, Promise<void>>();
+  const inFlightCanRememberConflict = new WeakSet<Promise<void>>();
   const withModelGroupPick = async (
     route: RuntimeRoute | null,
     chain: readonly BotModelRoute[],
@@ -254,10 +257,19 @@ export function createBotModelRouteReconciler(deps: {
     }
     return epoch;
   };
-  const reconcile = async (sessionId: string, sessionLockHeld = false): Promise<void> => {
-    const epoch = syncOwner();
-    const existing = inFlight.get(sessionId);
-    if (existing && !sessionLockHeld) return existing;
+  const reconcile = async (
+    sessionId: string,
+    sessionLockHeld = false,
+    rememberConflict = true,
+  ): Promise<void> => {
+    let epoch = syncOwner();
+    while (!sessionLockHeld) {
+      const existing = inFlight.get(sessionId);
+      if (!existing) break;
+      if (!rememberConflict || inFlightCanRememberConflict.has(existing)) return existing;
+      await existing.catch(() => undefined);
+      epoch = syncOwner();
+    }
     const run = async () => {
       for (;;) {
         const revision = revisions.get(sessionId) ?? 0;
@@ -317,23 +329,25 @@ export function createBotModelRouteReconciler(deps: {
         } catch (error) {
           if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
           if ((revisions.get(sessionId) ?? 0) !== revision) continue;
-          if (!modelGroupPick && !state.hasTaskChoice && !state.chain[0]?.modelGroup &&
+          if (rememberConflict && !modelGroupPick && !state.hasTaskChoice && !state.chain[0]?.modelGroup &&
               !pendingBaseline &&
               isIpcError(error) && error.code === 'MODEL_SELECTION_UNAVAILABLE' &&
               'reason' in error && error.reason === 'BOUND_CODEX_SUBSCRIPTION') {
-            let persistApplied = true;
+            let decision: ConflictRememberDecision = 'persisted';
             if (deps.beforeRememberConflict) {
               try {
-                persistApplied = (await deps.beforeRememberConflict(sessionId)) !== false;
+                decision = await deps.beforeRememberConflict(sessionId);
               } catch (barrierError) {
                 warnWriteFailure(barrierError);
-                persistApplied = false;
+                decision = 'memory-only';
               }
             }
             if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
             if ((revisions.get(sessionId) ?? 0) !== revision) continue;
-            configured.set(sessionId, persistKey);
-            if (persistApplied) await saveAppliedRoute(sessionId, persistKey);
+            if (decision !== 'skip') {
+              configured.set(sessionId, persistKey);
+              if (decision === 'persisted') await saveAppliedRoute(sessionId, persistKey);
+            }
           }
           throw error;
         }
@@ -350,13 +364,13 @@ export function createBotModelRouteReconciler(deps: {
       }
     };
     if (sessionLockHeld) return run();
-    const operation = deps.withSessionLock ? deps.withSessionLock(sessionId, run) : run();
-    inFlight.set(sessionId, operation);
-    try {
-      await operation;
-    } finally {
+    const raw = deps.withSessionLock ? deps.withSessionLock(sessionId, run) : run();
+    const operation: Promise<void> = raw.finally(() => {
       if (inFlight.get(sessionId) === operation) inFlight.delete(sessionId);
-    }
+    });
+    inFlight.set(sessionId, operation);
+    if (rememberConflict) inFlightCanRememberConflict.add(operation);
+    return operation;
   };
   const invalidate = (sessionId: string): void => {
     syncOwner();
@@ -475,7 +489,7 @@ export function createBotModelRouteReconciler(deps: {
     },
     profileChanged(sessionId: string): Promise<void> {
       invalidate(sessionId);
-      return reconcile(sessionId);
+      return reconcile(sessionId, false, false);
     },
     async preview(
       sessionId: string,
