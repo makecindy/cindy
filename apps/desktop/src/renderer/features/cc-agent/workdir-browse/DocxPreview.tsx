@@ -285,7 +285,7 @@ export function DocxPreview({
   const hasUnresolvedNumbering =
     Boolean(numberingIncomplete) ||
     blocks.some((block) => block.kind === 'listItem' && block.ordered && block.marker === undefined);
-  if (blocks.length === 0) {
+  if (blocks.length === 0 && !truncated) {
     return (
       <div className="flex h-full w-full items-center justify-center px-8 text-13 text-[var(--cmd-palette-item-meta)]">
         {t('ccAgent.workdirBrowse.fileBody.docx.empty')}

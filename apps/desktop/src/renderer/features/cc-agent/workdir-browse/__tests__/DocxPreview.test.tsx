@@ -230,6 +230,13 @@ describe('DocxPreview', () => {
     expect(await screen.findByText('文档内容为空')).toBeTruthy();
   });
 
+  it('shows the truncation notice instead of the empty state when no blocks survive', async () => {
+    readDocxPreview.mockResolvedValueOnce({ blocks: [], truncated: true });
+    render(<DocxPreview workdir="/workspace" relPath="truncated.docx" size={1234} mtimeMs={1000} />);
+    expect(await screen.findByText('文档内容较多，已截断显示部分内容')).toBeTruthy();
+    expect(screen.queryByText('文档内容为空')).toBeNull();
+  });
+
   it('falls back to the unrenderable placeholder when parsing fails', async () => {
     readDocxPreview.mockRejectedValue(new Error('[INVALID_PARAMS] invalid archive'));
     render(<DocxPreview workdir="/workspace" relPath="broken.docx" size={12} mtimeMs={1000} />);

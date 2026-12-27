@@ -790,6 +790,13 @@ function resolveListMarker(
       counters.delete(deeper);
     }
   }
+  // Legal-style children can reference a parent even when it displays no number.
+  const start = getEffectiveStart(instance, abstractDef, level);
+  if (start !== null) {
+    const prev = counters.get(level);
+    counters.set(level, prev === undefined ? start : prev + 1);
+    ctx.numberingCounters.set(numId, counters);
+  }
   if (levelDef.numFmt === 'bullet') {
     return { ordered: false };
   }
@@ -803,16 +810,7 @@ function resolveListMarker(
     return { ordered: true };
   }
   ctx.activeNumbering.set(instance.abstractNumId, numId);
-  const start = getEffectiveStart(instance, abstractDef, level);
-  if (start === null) {
-    ctx.numberingIncomplete = true;
-    return { ordered: true };
-  }
-  ctx.numberingCounters.set(numId, counters);
-  const prev = counters.get(level);
-  const current = prev === undefined ? start : prev + 1;
-  counters.set(level, current);
-  if (levelDef.lvlText === null) {
+  if (start === null || levelDef.lvlText === null) {
     ctx.numberingIncomplete = true;
     return { ordered: true };
   }

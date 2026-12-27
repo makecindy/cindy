@@ -356,6 +356,28 @@ describe('readDocxPreview', () => {
     ]);
   });
 
+  it.each(['bullet', 'none'])('counts %s parents referenced by legal-style children', async (format) => {
+    const numberingXml = `<w:numbering>
+      <w:abstractNum w:abstractNumId="1">
+        <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="${format}"/></w:lvl>
+        <w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:isLgl/><w:lvlText w:val="%1.%2."/></w:lvl>
+      </w:abstractNum>
+      <w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>
+    </w:numbering>`;
+    const body = [0, 1, 0, 1].map((level) =>
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="${level}"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Item</w:t></w:r></w:p>`,
+    ).join('');
+    const data = await parseDocxBuffer(await buildZip({
+      'word/document.xml': `<w:document><w:body>${body}</w:body></w:document>`,
+      'word/numbering.xml': numberingXml,
+    }));
+    const parent = format === 'bullet' ? undefined : '';
+    expect(data.numberingIncomplete).toBeUndefined();
+    expect(data.blocks.map((block) => block.kind === 'listItem' && block.marker)).toEqual([
+      parent, '1.1.', parent, '2.1.',
+    ]);
+  });
+
   it('advances numbering counters for numbered headings and table cells sharing a numId', async () => {
     const numberingXml = `<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
       <w:abstractNum w:abstractNumId="20">
