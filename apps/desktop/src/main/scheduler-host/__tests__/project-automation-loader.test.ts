@@ -1169,13 +1169,15 @@ describe('project automation read cache and atomic write boundaries', () => {
   });
 
   it('cleans up partial temp files and preserves the primary write error on atomic save failure', async () => {
-    const dir = await fs.mkdtemp(path.join(tmpdir(), 'cindy-project-atomic-fail-'));
+    const root = await fs.mkdtemp(path.join(tmpdir(), 'cindy-project-atomic-fail-'));
+    const dir = path.join(root, 'workspace', 'project');
     const file = path.join(dir, ...PROJECT_AUTOMATION_REL_SEGMENTS);
     const { loader, logger } = createSimpleLoader();
     const realWriteFile = fs.writeFile.bind(fs);
     const realRename = fs.rename.bind(fs);
     const realRm = fs.rm.bind(fs);
     try {
+      await fs.mkdir(dir, { recursive: true });
       const writeSpy = vi.spyOn(fs, 'writeFile').mockImplementationOnce((async (target, data, options) => {
         await realWriteFile(target, String(data).slice(0, 8), options as never);
         throw Object.assign(new Error('no space left'), { code: 'ENOSPC' });
@@ -1237,7 +1239,7 @@ describe('project automation read cache and atomic write boundaries', () => {
       }
     } finally {
       vi.restoreAllMocks();
-      await fs.rm(dir, { recursive: true, force: true });
+      await fs.rm(root, { recursive: true, force: true });
     }
   });
 });
