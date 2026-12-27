@@ -1313,7 +1313,7 @@ it('keeps a single optimistic message during a 429 cooldown and hands it off to 
   }
 });
 
-it('resumes queued group texts behind a rejected text after restart without retrying it', async () => {
+it.each(['group', 'direct'] as const)('resumes queued %s texts behind a rejected text after restart without retrying it', async kind => {
   vi.useFakeTimers();
   const root = mkdtempSync(path.join(tmpdir(), 'cindy-group-text-'));
   tempRoots.push(root);
@@ -1328,11 +1328,12 @@ it('resumes queued group texts behind a rejected text after restart without retr
   mocks.getBotGroup.mockResolvedValue({ ok: true, group: { messages: [] } });
   mocks.send.mockResolvedValueOnce({ ok: false, errorCode: 'INVALID_PARAMS', message: 'refused' })
     .mockImplementation(async input => ({ ok: true, messageId: input.clientId }));
-  await enqueueBotGroupSend(draft({ clientId: 'rejected-text' }));
+  const conversation = kind === 'direct' ? { conversationKind: kind } : {};
+  await enqueueBotGroupSend(draft({ ...conversation, clientId: 'rejected-text' }));
   await vi.waitFor(() => expect(getBotGroupOutbox('g1')[0]).toMatchObject({ status: 'failed', retryable: false }));
   for (const clientId of ['first-text', 'second-text']) {
     await main.command(sender, { action: 'enqueue', owner, enqueueOperationId: clientId,
-      entry: { ...draft({ clientId }), createdAt: 1, status: 'sending', attachments: [], after: 0 } });
+      entry: { ...draft({ ...conversation, clientId }), createdAt: 1, status: 'sending', attachments: [], after: 0 } });
   }
   resetBotGroupOutboxForTests();
   main = open();
@@ -1340,7 +1341,7 @@ it('resumes queued group texts behind a rejected text after restart without retr
   vi.stubGlobal('window', new EventTarget());
   const stop = startBotGroupOutbox();
   try {
-    await enqueueBotGroupSend(draft({ groupId: 'g2', clientId: 'control-text' }));
+    await enqueueBotGroupSend(draft({ ...conversation, groupId: 'g2', clientId: 'control-text' }));
     await vi.advanceTimersByTimeAsync(15_000);
     expect(visible('g2', [])).toEqual(['control-text:sent']);
     expect(visible('g1', [])).toEqual(['rejected-text:failed', 'first-text:sent', 'second-text:sent']);

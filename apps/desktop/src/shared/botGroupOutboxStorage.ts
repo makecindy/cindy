@@ -30,7 +30,6 @@ export function requiresBotGroupOutboxManualRetry(row: { status: BotGroupOutboxS
 
 export function isBotGroupOutboxSendPending(row: {
   status: BotGroupOutboxStoredEntry['status'];
-  input: Pick<BotGroupSendInput, 'groupId' | 'conversationKind'>;
   files?: unknown;
   retryable?: unknown;
   retryAt?: number;
@@ -38,9 +37,9 @@ export function isBotGroupOutboxSendPending(row: {
 }): boolean {
   if (row.status !== 'failed') return row.status === 'sending';
   if (requiresBotGroupOutboxManualRetry(row)) return false;
-  const rejectedGroupText = row.input.conversationKind === undefined && Array.isArray(row.files) && row.files.length === 0
+  const rejectedText = Array.isArray(row.files) && row.files.length === 0
     && row.retryable === false && row.retryAt === undefined && row.errorKey === BOT_GROUP_OUTBOX_SEND_FAILED;
-  return !rejectedGroupText;
+  return !rejectedText;
 }
 
 export function isExplicitBotGroupOutboxSubmission(row: Pick<BotGroupOutboxStoredEntry, 'coordinated' | 'enqueueOperationId'>): boolean {

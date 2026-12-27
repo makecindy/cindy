@@ -191,11 +191,14 @@ function plainText(clientId: string, groupId = 'room') {
   return row;
 }
 
-it('keeps a rejected text but releases its group queue in FIFO order across restart', async () => {
+it.each(['group', 'direct'] as const)('keeps a rejected text but releases its %s queue in FIFO order across restart', async kind => {
   const rejected = plainText('rejected-text'); const first = plainText('first-text'); const second = plainText('second-text');
   const control = plainText('control-text', 'other');
   let storage = make(); const sender = windowSender().sender;
-  for (const row of [rejected, first, second, control]) await enqueue(storage, sender, row);
+  for (const row of [rejected, first, second, control]) {
+    if (kind === 'direct') row.input.conversationKind = kind;
+    await enqueue(storage, sender, row);
+  }
   const deliver = vi.fn<(input: BotGroupSendInput) => Promise<BotGroupSendResult>>(async input =>
     input.clientId === rejected.input.clientId ? { ok: false, errorCode: 'INVALID_PARAMS', message: 'refused' }
       : { ok: true, messageId: input.clientId });
@@ -227,6 +230,27 @@ it.each(['PERMISSION_DENIED', 'NOT_FOUND', 'AUTH_REQUIRED', 'SERVICE_ERROR', 'SL
     expect(success).not.toHaveBeenCalled();
   },
 );
+
+it.each([
+  ['attachment', { files: [{ url: 'cindy-media://image.png' }] }],
+  ['cooldown', { retryAt: 1 }],
+  ['retryable failure', { retryable: true }],
+  ['permission error', { errorKey: 'bots.groupChat.errors.permissionDenied' }],
+] as const)('keeps a direct %s ahead of later texts on recovery', async (_reason, overrides) => {
+  const sender = windowSender().sender;
+  const head = plainText('head'); const next = plainText('next');
+  head.input.conversationKind = next.input.conversationKind = 'direct';
+  const storage = make();
+  await enqueue(storage, sender, head);
+  await enqueue(storage, sender, next);
+  const saved = JSON.parse(readFileSync(file(head), 'utf8'));
+  writeFileSync(file(head), JSON.stringify({ ...saved, status: 'failed', retryable: false,
+    errorKey: 'bots.groupChat.composer.sendFailed', ...overrides }));
+  const reopened = make();
+  const execution = await claim(reopened, sender, next);
+  await expect(reopened.send(sender, next.input as unknown as BotGroupSendInput, execution, success)).rejects.toThrow('WAITING_FOR_HEAD');
+  expect(success).not.toHaveBeenCalled();
+});
 
 it('snapshot does not claim, competing windows cannot steal, same-owner repair preserves an active claim', async () => {
   const storage = make(); const a = windowSender().sender; const b = windowSender().sender; const row = draft('a');
