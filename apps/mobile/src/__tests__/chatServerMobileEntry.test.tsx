@@ -2125,6 +2125,59 @@ it('keeps an uncertain send frozen and uncancellable when a later attempt is rej
   await expect(chat.pendingAction!('uncertain-first', 'cancel')).rejects.toThrow('MESSAGE_ALREADY_SENDING');
 });
 
+it('locates a blocked room across threads and drains in order only after the original retry gets a receipt', async () => {
+  const account = getMobileAuthOwner().accountKey;
+  const otherRoom = '00000000-0000-4000-8000-000000000003';
+  const original = h.auth.apiFetch.getMockImplementation()!;
+  const posts: { operationId: string }[] = [];
+  let accepted = false;
+  h.auth.apiFetch.mockImplementation(async (path, options) => {
+    if (path.endsWith('/messages') && options?.method === 'POST') {
+      posts.push(options.body);
+      if (posts.length === 1) throw new Error('response lost');
+      if (options.body.operationId === 'first' && !accepted) throw Object.assign(new Error('Rejected later'), { status: 400 });
+      return { id: `receipt-${options.body.operationId}` };
+    }
+    return original(path, options);
+  });
+  const enqueue = (clientId: string, roomId = id, thread?: string) => enqueueChatMessage(mobileDurableOutbox, account, roomId,
+    { clientId, text: 'Fixture message', threadRootId: thread, mentions: { all: false, botIds: [] } }, 0);
+  const client = createChatServerClient((path, method = 'GET', body) => h.auth.apiFetch(`/v1${path}`, { method, body, assertCurrent() {} }));
+  const runner = createChatOutboxDelivery({ store: mobileDurableOutbox, client, current: () => true, canRun: () => true, accessLost: forgetChatMessages });
+  await enqueue('first');
+  await runner.send(false);
+  await enqueue('second');
+  await enqueue('reply', id, self);
+  await runner.send(false);
+  expect(posts).toEqual([posts[0], posts[0]]);
+  await mobileDurableOutbox.activate('');
+  await mobileDurableOutbox.activate(account);
+  function Mounted() {
+    useChatOutboxDelivery(account);
+    chat = useBotGroupChat(host, id, threadRootId);
+    return null;
+  }
+  threadRootId = self;
+  await render(Mounted);
+  expect(chat.pending.map(row => row.item.clientId)).toEqual(['reply']);
+  expect(chat.server && chat.pendingBlocker).toEqual({ clientId: 'first', threadRootId: undefined });
+  await act(async () => { await enqueue('independent', otherRoom); });
+  expect(posts.map(post => post.operationId)).toEqual(['first', 'first', 'independent']);
+  threadRootId = undefined;
+  await render(Mounted);
+  expect(chat.pending.map(row => row.item.clientId)).toEqual(['first', 'second']);
+  await act(async () => { await chat.pendingAction!('first', 'retry'); });
+  expect(posts[3]).toEqual(posts[0]);
+  expect(chat.pending[0]).toMatchObject({ state: 'failed', enqueueStarted: true });
+  await expect(chat.pendingAction!('first', 'cancel')).rejects.toThrow('MESSAGE_ALREADY_SENDING');
+  accepted = true;
+  await act(async () => { await chat.pendingAction!('first', 'retry'); });
+  expect(posts[4]).toEqual(posts[0]);
+  expect(posts.map(post => post.operationId)).toEqual(['first', 'first', 'independent', 'first', 'first', 'second', 'reply']);
+  expect(chat.server && chat.pendingBlocker).toBeUndefined();
+  expect(mobileDurableOutbox.getSnapshot().every(row => row.chat?.messageId)).toBe(true);
+});
+
 
 it('keeps main history in memory and on disk when only the thread root is missing', async () => {
   showChat = true; await render();
@@ -2843,21 +2896,37 @@ describe('incremental mobile group sync and 429 resilience', () => {
     }
   });
 
-  it('applies contiguous WS message.created directly into ChatHistory with zero HTTP calls and ACKs after commit', async () => {
+  it.each([0, 60_000])('subscribes after a %i ms group sync, applies contiguous WS messages without HTTP and ACKs after commit', async delay => {
+    vi.useFakeTimers();
     const { opened, deliver } = fakeSockets();
     const msg1 = { id: self, seq: '1', authorId: self, author: { kind: 'human', name: 'Me' }, content: [{ type: 'text', text: 'First' }], createdAt: '2026-11-26T01:00:00Z', deleted: false, threadRootId: null };
     const msg2Id = '00000000-0000-4000-8000-000000000202';
     const msg2 = { id: msg2Id, seq: '2', authorId: self, author: { kind: 'human', name: 'Me' }, content: [{ type: 'text', text: 'Live push' }], createdAt: '2026-11-26T01:01:00Z', deleted: false, threadRootId: null };
     const original = h.auth.apiFetch.getMockImplementation()!;
+    let gate: Promise<void> | undefined;
     h.auth.apiFetch.mockImplementation(async (path, options) => {
       if (path === '/v1/actors') return [];
-      if (path.endsWith('/snapshot')) return { room, members: [{ id: self, kind: 'human', state: 'joined', name: 'Me', ownerActorId: self, ownerName: '', role: 'member', avatar: null }], messages: [msg1], cursor: '1' };
+      if (path.endsWith('/snapshot')) {
+        await gate;
+        return { ...await original(path, options), messages: [msg1] };
+      }
       if (path.includes('/messages?')) return [msg1];
       return original(path, options);
     });
     showChat = true; await render();
     const ws = opened.at(-1)!;
+    h.auth.apiFetch.mockClear();
+    let release!: () => void;
+    gate = new Promise<void>(resolve => { release = resolve; });
+    const snapshots = () => h.auth.apiFetch.mock.calls.filter(([path]) => path.endsWith('/snapshot'));
     await deliver(ws, { type: 'ready', actorId: self });
+    expect(snapshots()).toHaveLength(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(delay); });
+    expect(opened).toHaveLength(1);
+    expect(ws.close).not.toHaveBeenCalled();
+    expect(ws.send).not.toHaveBeenCalled();
+    await act(async () => { release(); });
+    expect(snapshots()).toHaveLength(1);
     expect(ws.send).toHaveBeenCalledWith(JSON.stringify({ type: 'subscribe', scope: `conversation:${id}`, after: '1' }));
 
     h.auth.apiFetch.mockClear();
@@ -2872,6 +2941,79 @@ describe('incremental mobile group sync and 429 resilience', () => {
     expect(h.auth.apiFetch).not.toHaveBeenCalled();
     expect(ws.send).toHaveBeenCalledWith(JSON.stringify({ type: 'ack', scope: `conversation:${id}`, cursor: '2' }));
     expect(ws.close).not.toHaveBeenCalled();
+  });
+
+  function mockActorHead(readHead: () => Promise<string>) {
+    const original = h.auth.apiFetch.getMockImplementation()!;
+    h.auth.apiFetch.mockImplementation(async (path, options) => {
+      if (path === '/v1/me') return { actor: { id: self, kind: 'human' }, capabilities: { conversationListStateVersion: 1 } };
+      if (path.startsWith('/v1/conversation-list-state?')) return [];
+      if (path.startsWith('/v1/changes?scope=actor:')) return { head: await readHead() };
+      return original(path, options);
+    });
+  }
+
+  it.each(['disconnect', 'blur', 'account', 'background'])('discards a late group handshake after %s', async transition => {
+    vi.useFakeTimers();
+    const { opened, deliver } = fakeSockets();
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const readHead = vi.fn(async () => '8').mockImplementationOnce(async () => { await gate; return '7'; });
+    mockActorHead(readHead);
+    showChat = true; await render();
+    const ws = opened[0]!;
+    await act(async () => { await vi.advanceTimersByTimeAsync(12_000); });
+    await deliver(ws, { type: 'ready', actorId: self });
+    expect(readHead).toHaveBeenCalledOnce();
+    await act(async () => { await vi.advanceTimersByTimeAsync(18_000); });
+    expect(ws.close).not.toHaveBeenCalled();
+    if (transition === 'disconnect') {
+      await act(async () => { ws.close(); await vi.advanceTimersByTimeAsync(999); });
+      expect(opened).toHaveLength(1);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    } else if (transition === 'background') {
+      await act(async () => {
+        for (const state of ['background', 'active']) {
+          h.appState = state;
+          for (const listener of h.foreground) listener(state);
+        }
+      });
+    } else {
+      if (transition === 'blur') h.focused = false;
+      else h.auth.accountGeneration++;
+      await render();
+    }
+    expect(ws.close).toHaveBeenCalledOnce();
+    if (transition !== 'blur') {
+      await deliver(opened[1]!, { type: 'ready', actorId: self });
+      expect(opened[1]!.send).toHaveBeenCalledWith(JSON.stringify({ type: 'subscribe', scope: `actor:${self}`, after: '8' }));
+    }
+    h.auth.apiFetch.mockClear();
+    await act(async () => { release(); await vi.advanceTimersByTimeAsync(60_000); });
+    expect(ws.send).not.toHaveBeenCalled();
+    expect(h.auth.apiFetch).not.toHaveBeenCalled();
+    expect(opened).toHaveLength(transition === 'blur' ? 1 : 2);
+  });
+
+  it.each([7_000, 29_000])('times out an unready group socket and respects a %i ms handshake retry delay', async wait => {
+    vi.useFakeTimers();
+    const { opened, deliver } = fakeSockets();
+    const readHead = vi.fn(async () => '8');
+    mockActorHead(readHead);
+    showChat = true; await render();
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    expect(opened[0]!.close).toHaveBeenCalledOnce();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    readHead.mockRejectedValueOnce({ status: 429, retryAt: Date.now() + wait });
+    await deliver(opened[1]!, { type: 'ready', actorId: self });
+    expect(opened[1]!.close).toHaveBeenCalledOnce();
+    h.auth.apiFetch.mockClear();
+    await act(async () => { await vi.advanceTimersByTimeAsync(wait - 1); });
+    expect(opened).toHaveLength(2);
+    expect(h.auth.apiFetch).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    await deliver(opened[2]!, { type: 'ready', actorId: self });
+    expect(opened[2]!.send).toHaveBeenCalledWith(JSON.stringify({ type: 'subscribe', scope: `conversation:${id}`, after: '1' }));
   });
 
   it('shows fresh messages immediately on open and degrades secondary 429 metadata without 30s stall, while still enforcing 403 revocation', async () => {

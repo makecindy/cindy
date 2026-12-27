@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { createId } from '@paralleldrive/cuid2';
 
+import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { createLogger } from '@/lib/logger';
 import {
   truncateHelpHistory,
@@ -19,6 +20,7 @@ export interface HelpThreadState {
 }
 
 let state: HelpThreadState = { messages: [], pending: false };
+let ownerId = getDataOwnerGeneration().dataOwnerId;
 const listeners = new Set<() => void>();
 
 let askEpoch = 0;
@@ -34,21 +36,30 @@ function setState(next: HelpThreadState): void {
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 
-function persistDebounced(): void {
-  if (persistTimer) clearTimeout(persistTimer);
-  persistTimer = setTimeout(() => {
-    persistTimer = null;
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ messages: state.messages }));
-    } catch (err) {
-      log.warn('persist failed', { error: err instanceof Error ? err.message : String(err) });
-    }
-  }, PERSIST_DEBOUNCE_MS);
+function storageKey(): string | null {
+  return ownerId ? `${STORAGE_KEY}:${encodeURIComponent(ownerId)}` : null;
 }
 
-function clearPersisted(): void {
+function persistNow(): void {
+  persistTimer = null;
+  const key = storageKey();
+  if (!key) return;
   try {
-    localStorage.removeItem(STORAGE_KEY);
+    localStorage.setItem(key, JSON.stringify({ messages: state.messages }));
+  } catch (err) {
+    log.warn('persist failed', { error: err instanceof Error ? err.message : String(err) });
+  }
+}
+
+function persistDebounced(): void {
+  if (persistTimer) clearTimeout(persistTimer);
+  persistTimer = setTimeout(persistNow, PERSIST_DEBOUNCE_MS);
+}
+
+function clearPersisted(key: string | null): void {
+  if (!key) return;
+  try {
+    localStorage.removeItem(key);
   } catch (err) {
     log.warn('clear persisted failed', { error: err instanceof Error ? err.message : String(err) });
   }
@@ -73,8 +84,11 @@ export function markMessageFeedbackSubmitted(messageId: string, draftId: string)
 }
 
 function hydrate(): void {
+  clearPersisted(STORAGE_KEY);
+  const key = storageKey();
+  if (!key) return;
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(key);
     if (!raw) return;
     const parsed = JSON.parse(raw) as { messages?: unknown };
     if (!parsed || !Array.isArray(parsed.messages)) return;
@@ -89,6 +103,20 @@ function hydrate(): void {
 }
 
 hydrate();
+
+subscribeDataOwnerGeneration(() => {
+  const nextOwnerId = getDataOwnerGeneration().dataOwnerId;
+  if (nextOwnerId === ownerId) return;
+  if (persistTimer) {
+    clearTimeout(persistTimer);
+    persistNow();
+  }
+  askEpoch += 1;
+  ownerId = nextOwnerId;
+  state = { messages: [], pending: false };
+  hydrate();
+  emit();
+});
 
 export function appendUserMessage(content: string): void {
   const message: HelpMessage = { id: createId(), role: 'user', content };
@@ -124,12 +152,12 @@ export function resetHelpThread(): void {
     persistTimer = null;
   }
   setState({ messages: [], pending: false });
-  clearPersisted();
+  clearPersisted(storageKey());
 }
 
 export async function askHelp(content: string, locale: HelpLocale): Promise<void> {
   const trimmed = content.trim();
-  if (!trimmed || state.pending) return;
+  if (!trimmed || state.pending || !ownerId) return;
   appendUserMessage(trimmed);
   setPending(true);
   const epoch = askEpoch;
@@ -165,6 +193,7 @@ export function __resetHelpThreadStoreForTest(): void {
     persistTimer = null;
   }
   askEpoch = 0;
+  ownerId = getDataOwnerGeneration().dataOwnerId;
   state = { messages: [], pending: false };
 }
 

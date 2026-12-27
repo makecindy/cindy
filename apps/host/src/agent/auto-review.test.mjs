@@ -42,7 +42,7 @@ async function mockGateway(t) {
   return { url: `http://127.0.0.1:${server.address().port}`, requests, set(fn) { answer = fn; } };
 }
 
-async function fixture(t, { credential = 'fake-gateway-key', customChain } = {}) {
+async function fixture(t, { credential = 'fake-gateway-key', customChain, hasQueuedWorkerUserInput } = {}) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-auto-review-'));
   t.after(() => { configureHostOwner({ userDataDir: profile, ownerId: null }); fs.rmSync(profile, { recursive: true, force: true }); });
   configureHostOwner({ userDataDir: profile, ownerId: 'auto-review-owner' });
@@ -64,6 +64,7 @@ async function fixture(t, { credential = 'fake-gateway-key', customChain } = {})
       readKey: () => null,
     },
     bridge: () => null,
+    hasQueuedWorkerUserInput,
     logger: silent,
   });
   const request = {
@@ -122,6 +123,16 @@ test('without the authorization context the action is not reviewed and needs con
   assert.equal(decision.verdict, 'ask');
   assert.equal(decision.unavailable, true);
   assert.equal(f.gateway.requests.length, 0);
+});
+
+test('queued Worker input requires confirmation even after a gateway approval', { timeout: TEST_TIMEOUT_MS }, async t => {
+  t = lifoCleanup(t);
+  let queued = true;
+  const f = await fixture(t, { hasQueuedWorkerUserInput: id => queued && id === 'auto-review-task' });
+  f.review.setContextResolver(async request => request);
+  assert.equal((await f.decide()).verdict, 'ask');
+  queued = false;
+  assert.equal((await f.decide()).verdict, 'allow');
 });
 
 test('the dedicated gateway candidate reviews the action', { timeout: TEST_TIMEOUT_MS }, async t => {

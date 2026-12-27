@@ -15,6 +15,7 @@ import { Text, TextInput } from "@/components/AppText";
 import { monoFont, spacing, textStyles, useTheme } from "@/theme";
 import { writeClipboardText } from "@/session/messageActions";
 import { PreviewIconButton, PreviewToolbar } from "./PreviewChrome";
+import { lowerSearchText } from "./textPreviewPages";
 
 const MAX_LINE_CHARACTERS = 4_096;
 
@@ -78,17 +79,14 @@ export function TextDocumentPreview({
     () => (linesProp ? clipLongPreviewLines(linesProp) : splitTextPreviewLines(text)),
     [linesProp, text],
   );
-  const hits = useMemo(
-    () =>
-      query && !find
-        ? lines.flatMap((line, index) =>
-            line.toLocaleLowerCase().includes(query.toLocaleLowerCase())
-              ? [index]
-              : [],
-          )
-        : [],
-    [find, lines, query],
-  );
+  const hits = useMemo(() => {
+    if (!query || find) return [];
+    const needle = lowerSearchText(query);
+    if (!needle) return [];
+    return lines.flatMap((line, index) =>
+      lowerSearchText(line).includes(needle) ? [index] : [],
+    );
+  }, [find, lines, query]);
   const jump = (index: number) => {
     const next = (index + hits.length) % hits.length;
     if (!hits.length) return;

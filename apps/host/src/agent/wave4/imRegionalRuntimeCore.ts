@@ -433,11 +433,19 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
         host.retireCleanly(prior);
       } else {
         try {
-          ports.admission()?.assertCurrent();
           host.retireCleanly(prior);
         } catch {
           host.releaseRetired();
         }
+      }
+    } else if (previous?.phase === 'take') {
+      const prior = previous;
+      previous = undefined;
+      previousConnectionLost = false;
+      try {
+        if (!host.retireCleanly(prior)) host.releaseRetired();
+      } catch {
+        host.releaseRetired();
       }
     } else {
       host.releaseRetired();

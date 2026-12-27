@@ -14,12 +14,15 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-it('limits the player to the local TapTap Play phone action', () => {
-  expect(isPlayPreview('taptap-play', source)).toBe(true);
-  expect(isPlayPreview('other', source)).toBe(false);
-  expect(isPlayPreview('taptap-play', source.split('?')[0])).toBe(false);
-  expect(isPlayPreview('taptap-play', source.replace('/_m/index', '/_mv/wall'))).toBe(false);
-  expect(isPlayPreview('taptap-play', source.replace('127.0.0.1', 'example.org'))).toBe(false);
+it.each(['taptap-play', '_root__taptap-play'])('limits the player to the local phone action of %s', pluginId => {
+  expect(isPlayPreview(pluginId, source)).toBe(true);
+  expect(isPlayPreview(pluginId, source.split('?')[0])).toBe(false);
+  expect(isPlayPreview(pluginId, source.replace('/_m/index', '/_mv/wall'))).toBe(false);
+  expect(isPlayPreview(pluginId, source.replace('127.0.0.1', 'example.org'))).toBe(false);
+});
+
+it.each(['other', '_root__other', '_ns__acme__taptap-play'])('keeps the ordinary preview for %s', pluginId => {
+  expect(isPlayPreview(pluginId, source)).toBe(false);
 });
 
 it('keeps project data on device and the game on its own isolated origin', async () => {

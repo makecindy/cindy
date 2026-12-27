@@ -13,6 +13,7 @@ import {
 } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { queuedAsyncQuestionReplyRequestId } from '@cindy/maker-shared/interaction';
 import { isDesktopOwnUserBubble } from '@/appearance/userBubblePreference';
 import { formatAbsolute } from '@/hooks/useRelativeTime';
 import { SessionNavigationModeProvider } from '@/features/cc-agent/embeddedSessionNavigation';
@@ -29,6 +30,7 @@ import {
   NAV_RAIL_MIN_ENTRIES,
   NAV_RAIL_PROMPT_MAX_CHARS,
   NAV_RAIL_RANGE_BOTTOM_EDGE_PX,
+  clipPreviewText,
   hasNavRailRoom,
   nearestOwnNavIndex,
   pickActiveNavIdFromMounted,
@@ -120,7 +122,8 @@ function NavRailPreview({ entry, preview, sessionId, viewerAccountId, remoteDevi
   preserveDuringScrub?: boolean;
 }) {
   if (!preview) return null;
-  const ownBubble = !entry.isAnswer && !entry.orcaSource && isDesktopOwnUserBubble(entry.sender, {
+  const isCardAnswer = Boolean(entry.isAnswer && !queuedAsyncQuestionReplyRequestId(entry.id));
+  const ownBubble = !isCardAnswer && !entry.orcaSource && isDesktopOwnUserBubble(entry.sender, {
     accountId: viewerAccountId ?? null,
     remoteDeviceId,
   });
@@ -1110,8 +1113,8 @@ export const MessageNavRail = memo(function MessageNavRail({
                     aria-label={t('chat.messageNavRail.jumpAria', {
                       index: fullIdx + 1,
                       preview: entry.isAnswer
-                        ? `${t('chat.messageNavRail.answeredQuestion')} · ${preview.slice(0, NAV_RAIL_PROMPT_MAX_CHARS)}`
-                        : preview.slice(0, NAV_RAIL_PROMPT_MAX_CHARS),
+                        ? `${t('chat.messageNavRail.answeredQuestion')} · ${clipPreviewText(preview, NAV_RAIL_PROMPT_MAX_CHARS)}`
+                        : clipPreviewText(preview, NAV_RAIL_PROMPT_MAX_CHARS),
                     })}
                     aria-describedby={descriptionId}
                     tabIndex={dimmed ? -1 : undefined}

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHostSchedulerRecoveryRegistry } from './schedulerRecoveryRegistryCore.ts';
 
-function build(state: { usage?: boolean; network?: boolean } = {}) {
+function build(state: { usage?: boolean; network?: boolean; owner?: string; suspended?: boolean } = {}) {
   const calls: string[] = [];
   const microtasks: Array<() => void> = [];
   const registry = createHostSchedulerRecoveryRegistry({
@@ -19,6 +19,8 @@ function build(state: { usage?: boolean; network?: boolean } = {}) {
     failureDetail: message => `detail:${message}`,
     log: { info() {} },
     queueMicrotask: fn => { microtasks.push(fn); },
+    ...(state.owner !== undefined ? { ownerKey: () => state.owner! } : {}),
+    ...(state.suspended !== undefined ? { isUsageWaitSuspended: () => state.suspended === true } : {}),
   });
   return { registry, calls, microtasks };
 }
@@ -165,4 +167,31 @@ test('a retried network wait is finished only if its candidate is gone after the
   microtasks[0]!();
   assert.equal(registry.get('s'), undefined);
   assert.ok(calls.includes('clear-network:s'));
+});
+
+test('usage-wait suspension guards reconcile, rebinding shifts tokens cleanly, and settleOtherOwners clears only foreign owners', () => {
+  const state = { usage: false, owner: 'owner-a', suspended: true };
+  const { registry } = build(state);
+  const failures: string[] = [];
+  registry.onAutoResumeFailed('s1', 'run-a', err => { failures.push(`s1:${err}`); });
+  registry.onAutoResumeFailed('s2', 'run-b', err => { failures.push(`s2:${err}`); });
+  const pending = registry.openUsageLimit('s1', 'run-a', 2, 'quota');
+  pending.providerGroupPending = false;
+  registry.reconcile('s1');
+  registry.reconcileUsageWaits();
+  assert.equal(registry.get('s1')?.usageLimitToken, 2);
+  assert.equal(registry.rebindUsageLimitToken('s1', 'wrong', 1), false);
+  assert.equal(registry.rebindUsageLimitToken('s1', 'run-a', 1), true);
+  assert.equal(registry.get('s1')?.usageLimitToken, 1);
+  state.owner = 'owner-b';
+  const foreign = registry.openUsageLimit('s2', 'run-b', 3, 'quota-b');
+  foreign.providerGroupPending = false;
+  registry.settleOtherOwners();
+  assert.deepEqual(failures, ['s1:detail:quota']);
+  assert.equal(registry.get('s1'), undefined);
+  assert.equal(registry.get('s2')?.runId, 'run-b');
+  state.suspended = false;
+  registry.reconcileUsageWaits();
+  assert.deepEqual(failures, ['s1:detail:quota', 's2:detail:quota-b']);
+  assert.equal(registry.get('s2'), undefined);
 });

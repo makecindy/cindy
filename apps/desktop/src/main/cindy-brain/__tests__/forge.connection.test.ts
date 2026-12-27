@@ -14,7 +14,7 @@ describe('FORGE_GUIDE · Cindy Connection 凭证章节', () => {
       '不允许 `*.example.com` 通配',
       'POST / PUT / PATCH / DELETE',
       '显式调用 `ghost_forge_install` 安装',
-      '要求用户手输相同 id',
+      '展示插件名、id 与精确请求',
       '个人身份与手动导入不签发',
       '临时例外，只对 root 实例生效',
       '不得借例外跳过',
@@ -22,5 +22,6 @@ describe('FORGE_GUIDE · Cindy Connection 凭证章节', () => {
     ]) {
       expect(FORGE_GUIDE).toContain(marker);
     }
+    expect(FORGE_GUIDE).not.toContain('手输');
   });
 });

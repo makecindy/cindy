@@ -47,6 +47,12 @@
     "footer": "Os registos ficam neste telemóvel durante um máximo de 7 dias ou até 8 MB e nunca são carregados automaticamente. Os registos exportados excluem o texto das conversas e as credenciais; os carregamentos enviam apenas registos de execução filtrados e informações da versão."
   },
   "title": "Definições",
+  "newTaskPermission": {
+    "title": "Permissão predefinida para novas tarefas",
+    "followLast": "Usar a última seleção",
+    "footer": "As novas tarefas começam com esta permissão. Pode alterá-la em cada tarefa. Aplica-se apenas a este telemóvel.",
+    "saveFailed": "Não foi possível guardar. Tente novamente."
+  },
   "promptRecommendation": {
     "label": "Sugestões de escrita",
     "description": "Sugerir o que escrever após uma resposta. Aplica-se apenas a este telemóvel.",

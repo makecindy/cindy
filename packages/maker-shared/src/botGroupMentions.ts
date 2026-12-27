@@ -1,3 +1,4 @@
+import { findInlineCodeRanges } from './mathMarkdown.js';
 import type { BotGroupMention } from './botGroupChat.js';
 
 export function botGroupMentionAudience(mentions: BotGroupMention): 'humans' | 'bots' | 'everyone' | undefined {
@@ -569,9 +570,23 @@ export function formatBotGroupMentionPreview(text: string): string {
   const parts: string[] = [];
   let collected = 0;
   for (const raw of text.split(/\r?\n/)) {
-    const line = stripMentionMarkdownLinks(stripMentionMarkdownBlockPrefixes(raw))
+    const content = stripMentionMarkdownBlockPrefixes(raw).replaceAll('\0', ' ');
+    const ranges = findInlineCodeRanges(content);
+    let masked = '';
+    let cursor = 0;
+    for (const [index, [start, end]] of ranges.entries()) {
+      masked += content.slice(cursor, start) + `\0${index}\0`;
+      cursor = end;
+    }
+    masked += content.slice(cursor);
+    const line = stripMentionMarkdownLinks(masked)
       .replace(/(\*\*|__|~~|`)/g, '')
       .replace(/(^|[\s(（])[*_]([^*_\s][^*_]*)[*_](?=$|[\s.,;:!?)）])/g, '$1$2')
+      .replace(/\0(\d+)\0/g, (_, index) => {
+        const [start, end] = ranges[Number(index)];
+        const width = content.slice(start, end).match(/^`+/)![0].length;
+        return content.slice(start + width, end - width);
+      })
       .replace(/\s+/g, ' ')
       .trim();
     if (!line) continue;

@@ -15,7 +15,7 @@
 
 ## 旧 Forge 实例的显式原位更新
 
-无 namespace、迁移状态仍为 pending 的旧 Forge 实例，可以由用户明确要求的 `ghost_forge_install` 原位更新。条件：同 ghostId 只有一个 active 实例；原批准回执仍是 agent-forge；实例键、物理裸目录、revision、原包来源哈希和已批准清单互相一致；没有市场来源，也没有发布者降级或其他换源。满足时复用同实例更新事务，保持 namespace 缺省、pending 状态、原数据标识、配置和账号，不推断归属、不换源归档，也不记录调试身份确认。旧实例前缀匹配当前组织时会取得组织 OIDC，所以组织成员的新清单只要声明了 `oidc-token`，每次更新都按企业自测要求展示请求域名并手输 id 确认，取消则不落位；个人身份不弹此确认。传了 `install_copy` 或 `namespace` 时不走本例外；`target_instance_id` 只能指向这个旧实例本身。
+无 namespace、迁移状态仍为 pending 的旧 Forge 实例，可以由用户明确要求的 `ghost_forge_install` 原位更新。条件：同 ghostId 只有一个 active 实例；原批准回执仍是 agent-forge；实例键、物理裸目录、revision、原包来源哈希和已批准清单互相一致；没有市场来源，也没有发布者降级或其他换源。满足时复用同实例更新事务，保持 namespace 缺省、pending 状态、原数据标识、配置和账号，不推断归属、不换源归档，也不记录调试身份确认。旧实例前缀匹配当前组织时会取得组织 OIDC，所以组织成员的新清单只要声明了 `oidc-token`，每次更新都按企业自测要求展示插件信息与精确请求域名并经用户确认，取消则不落位；个人身份不弹此确认。传了 `install_copy` 或 `namespace` 时不走本例外；`target_instance_id` 只能指向这个旧实例本身。
 
 确认前冻结原实例 revision 和来源哈希，持 owner 租约和安装锁后复核，Manager 写包前再复核一次。账号、实例或回执变化，并发更新、包替换或来源冲突，都拒绝旧请求。新包仍按原安装权限、Broker/OIDC、OAuth 客户端变更和技能快照规则处理，不提升 trust；普通手动导入继续按 manual 通道换源，不能借本例外保留 Forge 资格。原回执的 packageSha256 是归档来源指纹，不能从已展开文件反算：旧清单核对 approved 投影，新包字节核对 inspect/pack 哈希。回归见 `legacyForgeUpdate.test.ts`。
 

@@ -1,6 +1,6 @@
 import { copilotModelsUrl, isOpenRouterChatImageModel, openAiSpecializedModelDefaults } from './modelDiscovery.js';
 import { isImplicitEmbeddingModel } from './classification.js';
-import { isLegacyMiniMaxPlanSeed, isMiniMaxPlanDeepSeekFlash, miniMaxPlanModelMetadata } from './miniMaxPlanModelMetadata.js';
+import { isLegacyMiniMaxPlanSeed, isMiniMaxPlanDeepSeekFlash, miniMaxPlanModelMetadata, stripLegacyMiniMaxPlanMetadata } from './miniMaxPlanModelMetadata.js';
 import { previousModelGenerations, generationCapabilities } from './modelGeneration.js';
 import { alignModelApiRoute, availableModelInterfaces, providerInterfaceModelRoute, hasDeclaredProviderInterface, providerBaseUrlForApi } from './providerInterfaceRoutes.js';
 import { defaultWireProtocol, providerWireProtocolForApi } from './wireProtocol.js';
@@ -674,11 +674,11 @@ export function buildUserProvider(
           if (withoutTrailingSlashes(route.baseUrl) !== withoutTrailingSlashes(planRoute.baseUrl) ||
               route.wireProtocol !== planRoute.wireProtocol ||
               !miniMaxPlanModelMetadata(m.id, oauth, route)) continue;
-          publishedPlanDefaults = mergeModelMetadata(model.discoveredMetadata, pickModelMetadata({
+          publishedPlanDefaults = stripLegacyMiniMaxPlanMetadata(mergeModelMetadata(model.discoveredMetadata, pickModelMetadata({
             ...model,
             efforts: model.reasoning === false ? [] : model.reasoningEfforts,
             defaultEffort: model.reasoningDefaultEffort,
-          }));
+          })));
           break;
         }
       }
@@ -692,12 +692,13 @@ export function buildUserProvider(
             miniMaxPlanModelMetadata(m.id, oauth, candidate.route))
         : m.selectedInterface;
       const interfaceDefaults = metadataInterface?.defaults;
-      const publishedContextMax = interfaceDefaults?.contextWindowMax ?? publishedPlanDefaults?.contextWindowMax;
+      const planContextMax = interfaceDefaults?.contextWindowMax ?? publishedPlanDefaults?.contextWindowMax
+        ?? m.contextWindowMax ?? m.discoveredMetadata?.contextWindowMax;
       const planFallback = planMetadata?.contextWindow !== undefined &&
         publishedPlanDefaults?.contextWindow === undefined &&
         interfaceDefaults?.contextWindow === undefined &&
-        publishedContextMax !== undefined && publishedContextMax < planMetadata.contextWindow
-        ? { ...planMetadata, contextWindow: publishedContextMax }
+        planContextMax !== undefined && planContextMax < planMetadata.contextWindow
+        ? { ...planMetadata, contextWindow: planContextMax }
         : planMetadata;
       const defaults = imported || catalogDefaults || presetDefaults || openAiSpecialized || planMetadata
         ? mergeModelMetadata(
