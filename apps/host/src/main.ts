@@ -99,7 +99,10 @@ import { isModelSelectableForNewRoute, isModelVisible, type AgentKind, type Prov
 import { createHostCompanionAssembly, createHostCompanionUserInput, createHostSessionReader, holdHostCompanionProfile, subscribeHostCompanionAuth } from './agent/companion-assembly.js';
 import { resumeHostCompanions } from './ipc-bindings/companion-packages.js';
 import type { CompanionProfileIpcPorts } from './ipc-bindings/companion-profile.js';
+import { restoreServicePath } from './service-path.js';
+import { companionConnectionsProvider, resolveCompanionRuntimeEnvironment } from './agent/companion-connections.js';
 import { createHostCompanionStart } from './agent/companion-start.js';
+import { closeImportedConnections } from '../../desktop/src/main/bot-import/connections.js';
 import { disposeBotSkillRuntimeCache } from '../../desktop/src/main/maker-ipc/botSkillRuntimeCache.js';
 import { createHostCompanionProjectNamer, type HostCompanionProfilePorts } from './agent/companion-local.js';
 import { createCompanionProjectIo } from '../../desktop/src/main/companion-cloud/projectHostCore.js';
@@ -774,6 +777,7 @@ if (command === 'providers') {
 } else {
 const PORT = Number(process.env.CINDY_HOST_PORT ?? '3456');
 if (!Number.isInteger(PORT) || PORT < 0 || PORT > 65535) throw new Error('CINDY_HOST_PORT must be a valid port');
+const servicePath = restoreServicePath();
 const profileDir = resolveHostDataDir();
 configureUserDataDir(profileDir);
 if (unattended) await assertUnattendedDesktopIdle(unattended);
@@ -2417,7 +2421,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       searchProviders: taskPlugins.searchGhostRuntimeMemories,
       beginWrite: memoryReceipts.beginWrite,
       beginRead: memoryReceipts.beginRead,
-    }), orcaMcp.bridge, pluginGateway.provider]);
+    }), orcaMcp.bridge, companionConnectionsProvider, pluginGateway.provider]);
     currentMcpProviders = mcpProviders;
     ownerMcpDuplicates = createHostMcpDuplicateChoices(pluginGateway.customMcp, {
       assertWritable: () => assertHostIpcWritable(),
@@ -2441,6 +2445,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       claudeProxy,
       providerConfig,
       mcpRuntime,
+      resolveSessionEnvironment: resolveCompanionRuntimeEnvironment,
+      servicePath,
       companion: createHostCompanionStart({
         getMaker: () => {
           if (!agentGraph) throw new Error('Companion runtime is unavailable');
@@ -2713,7 +2719,6 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   });
   if (!inputQueue.isHeldForDesktop()) await migrateAssembledBotResources(hostAssemblyContext).catch(reportSkillRecoveryError);
   runtime.state = 'ready';
-  resumeCompanionInvitations();
   hostLearn.recover();
   recoverNativeSkillUninstalls?.(getActiveDataOwnerPushStamp(), instanceId).catch(reportSkillRecoveryError);
   recoverSkillInstalls?.(getActiveDataOwnerPushStamp()).catch(reportSkillRecoveryError);
@@ -2831,6 +2836,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         accountVaultKey(accountRealm, ownerId), !hostWriteRefusal() && !accountSwitcher.isBusy()) };
   }, current: originalRuntimeCurrent });
   selfHostedRelayOwner.bindOwnerRuntime({ credentials, current: originalRuntimeCurrent });
+  resumeCompanionInvitations();
 }
 
 function projectWorktreeProtected(id: string) {
@@ -5362,6 +5368,7 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
     await attempt(() => hostLearn.retire());
     const drainingOrca = orca?.close();
     orca = null;
+    const closingConnections = closeImportedConnections();
     fileConfirmation.cleanupAll('session_closed');
     wave4Confirmations?.close();
     if (!wave4Confirmations) hostConfirmations?.close();
@@ -5399,6 +5406,7 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
     await attempt(() => hostSsh?.close());
     hostSsh = null;
     await attempt(() => drainingOrca);
+    await attempt(() => closingConnections);
     await attempt(() => inputQueue.dispose());
     await attempt(() => (agentGraph?.maker as { shutdown?: () => Promise<void> } | undefined)?.shutdown?.());
     await attempt(() => inputQueue.drainHistories());

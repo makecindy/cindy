@@ -75,7 +75,7 @@ if (args.includes('status')) {
 
 interface FakeAccount { signedIn?: boolean; broken?: boolean; usedPercent?: number }
 
-async function fixture(context: TestContext, accounts: Record<string, FakeAccount> = {}) {
+async function fixture(context: TestContext, accounts: Record<string, FakeAccount> = {}, graphExtra: Record<string, unknown> = {}) {
   const t = lifoCleanup(context);
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-claude-accounts-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -130,7 +130,7 @@ async function fixture(context: TestContext, accounts: Record<string, FakeAccoun
   const mcpRuntime = createHostMcpRuntime({ appServerIds: () => [], getRemoteMcpBridgeToken: () => null });
   t.after(() => mcpRuntime.close());
   const graph = createHostAgentGraph({ userDataDir: profile, harnessRoot, gateway: null, getManagedSkills: () => [], binaryPath,
-    mcpRuntime, mcpProviders: [], storage: new OwnerSessionStorage({ db: () => client }), isProfileHeld: () => held, providerConfig: config } as never);
+    mcpRuntime, mcpProviders: [], storage: new OwnerSessionStorage({ db: () => client }), isProfileHeld: () => held, providerConfig: config, ...graphExtra } as never);
   t.after(() => graph.maker.shutdown?.());
 
   const calls = (kind: string) => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)) : [])
@@ -494,4 +494,58 @@ test('with the record of which accounts are separate unreadable, new tasks are r
   await f.runTask('old-task', 'anthropic');
 
   assert.deepEqual(f.launchedAs(), [THIRD]);
+});
+
+test('a companion task on an extra Claude account waits for servicePath, resolves its environment, and launches in that account\'s folder', unix, async t => {
+  let releasePath!: () => void;
+  let markWaitingOnPath!: () => void;
+  let pathAwaited = false;
+  const waitingOnPath = new Promise<void>(resolve => { markWaitingOnPath = resolve; });
+  const rawServicePath = new Promise<void>(resolve => { releasePath = resolve; });
+  const servicePath = {
+    then<TResult1 = void, TResult2 = never>(
+      onfulfilled?: ((value: void) => TResult1 | PromiseLike<TResult1>) | null,
+      onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
+    ) {
+      pathAwaited = true;
+      markWaitingOnPath();
+      return rawServicePath.then(onfulfilled, onrejected);
+    },
+  } as unknown as Promise<void>;
+  const resolvedSessions: string[] = [];
+  let assertCurrentCalls = 0;
+  const f = await fixture(t, { default: { signedIn: false } }, {
+    servicePath,
+    resolveSessionEnvironment: async (sessionId: string) => {
+      resolvedSessions.push(sessionId);
+      return { identity: 'companion-extra-account-env', assertCurrent: () => { assertCurrentCalls += 1; } };
+    },
+  });
+  const providerId = await createSubscriptionProvider('anthropic', SECOND, 'Work', () => 'aaaaaaaa');
+
+  await f.config.claudeAccounts.warm();
+  const authStatus = await f.graph.maker.getAgentAuthState('claude-code');
+  assert.equal(typeof authStatus.authenticated, 'boolean');
+  assert.equal(pathAwaited, false);
+
+  const running = f.runTask('companion-extra-account', providerId, {
+    botRuntimeProfile: {
+      botId: 'imported-bot',
+      profileVersion: 1,
+      skillPolicy: { mode: 'inherit', configured: [], catalog: [] },
+      mcpPolicy: { mode: 'inherit', configured: [], catalog: [] },
+      toolsetPolicy: { mode: 'inherit', configured: [], catalog: [] },
+    },
+  });
+  await waitingOnPath;
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(f.launchedAs(), []);
+  assert.deepEqual(resolvedSessions, []);
+
+  releasePath();
+  await running;
+
+  assert.deepEqual(f.launchedAs(), [SECOND]);
+  assert.deepEqual(resolvedSessions, ['companion-extra-account']);
+  assert.ok(assertCurrentCalls > 0);
 });

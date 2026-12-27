@@ -1929,7 +1929,8 @@ export abstract class BaseAgent {
   }
 
   getAuthState(options?: AuthAdapterOptions) {
-    return this.deps.auth.getState(options);
+    const { auth } = this.deps;
+    return auth.peekState ? auth.peekState(options) : auth.getState(options);
   }
 
   triggerLogin(opts?: AuthLoginOptions) {
