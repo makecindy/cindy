@@ -263,6 +263,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     },
   }];
   scheduledAgentHost = createRemoteAgentHost({
+    checkHostedReserve: async () => 'ok',
     runtimeSelectionDeviceId: () => remotePeer,
     bindOwnerProviderRoute: bindHostedSessionProvider,
     runsRoot: path.join(profile, 'remote-agent-host'),

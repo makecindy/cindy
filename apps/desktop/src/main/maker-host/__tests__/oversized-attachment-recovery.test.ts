@@ -679,6 +679,7 @@ it('leaves audio at the byte limit untouched without opening session storage', a
 });
 
 it.each([
+  ['tool', 'nested-wav'], ['user', 'nested-wav'],
   ['tool', 'memory'], ['tool', 'spool'], ['tool', 'owner-changed'], ['tool', 'save-failed'], ['user', 'memory'], ['user', 'spool'],
 ] as const)('recovers Responses %s audio through HTTP: %s', async (source, mode) => {
   const getUserDataDir = () => state.root;
@@ -700,14 +701,34 @@ it.each([
   const address = upstream.address();
   if (!address || typeof address === 'string') throw new Error('test server address unavailable');
   const controller = service.createRequestSizeController(() => state.resolved);
+  const wav = mode === 'nested-wav';
   const proxy = await createAnthropicCompatProxy({
-    upstream: `http://127.0.0.1:${address.port}`, transformRequest: [], maxRequestBodyBytes: mode === 'memory' ? 12000 : 7000,
-    requestSizeController: { ...controller, control: (body, wire, policy) => controller.control(body, wire,
+    upstream: `http://127.0.0.1:${address.port}`, transformRequest: [],
+    maxRequestBodyBytes: wav ? 42 * 1024 * 1024 : mode === 'memory' ? 12000 : 7000,
+    requestSizeController: wav ? controller : { ...controller, control: (body, wire, policy) => controller.control(body, wire,
       { ...policy, triggerBytes: 6000, targetBytes: 5200 }) },
   });
-  const clip = Buffer.concat([Buffer.from('OggS'), Buffer.alloc(2996, 3)]);
-  const audio = (bytes: Buffer) => ({ type: 'input_audio', audio_url: `data:audio/ogg;base64,${bytes.toString('base64')}` });
-  const recent = audio(Buffer.concat([clip, Buffer.from('new')]));
+  const wave = (size: number) => {
+    const bytes = Buffer.alloc(size);
+    bytes.write('RIFF');
+    bytes.writeUInt32LE(size - 8, 4);
+    bytes.write('WAVEfmt ', 8);
+    bytes.writeUInt32LE(16, 16);
+    bytes.writeUInt16LE(1, 20);
+    bytes.writeUInt16LE(1, 22);
+    bytes.writeUInt32LE(44100, 24);
+    bytes.writeUInt32LE(88200, 28);
+    bytes.writeUInt16LE(2, 32);
+    bytes.writeUInt16LE(16, 34);
+    bytes.write('data', 36);
+    bytes.writeUInt32LE(size - 44, 40);
+    return bytes;
+  };
+  const clip = wav ? wave(32 * 1024 * 1024) : Buffer.concat([Buffer.from('OggS'), Buffer.alloc(2996, 3)]);
+  const audio = (bytes: Buffer) => wav
+    ? { type: 'input_audio', input_audio: { data: bytes.toString('base64'), format: 'wav' } }
+    : { type: 'input_audio', audio_url: `data:audio/ogg;base64,${bytes.toString('base64')}` };
+  const recent = audio(wav ? wave(3000) : Buffer.concat([clip, Buffer.from('new')]));
   const call = { type: 'custom_tool_call', call_id: 'c1', name: 'listen', input: 'takes' };
   const note = { type: 'input_text', text: 'Two takes' };
   const content = [note, audio(clip), recent];
@@ -717,9 +738,12 @@ it.each([
     : { type: 'message', role: 'user', content };
   const tail = [{ role: 'assistant', content: 'Take two is clearer.' }, { role: 'user', content: 'Continue.' }];
   try {
-    const response = await fetch(`${proxy.url}/v1/responses`, { method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ input: [call, output, ...tail] }) });
-    await response.text();
+    const route = wav && source === 'tool' ? '/v1/responses/compact' : '/v1/responses';
+    const body = JSON.stringify({ model: 'gpt-6.3-astra', input: [call, output, ...tail] });
+    if (wav) expect(Buffer.byteLength(body)).toBeGreaterThan(42 * 1024 * 1024);
+    const response = await fetch(proxy.url + route, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+    const result = await response.text();
+    if (wav) expect(response.status, result).toBe(200);
     expect(state.ingest).toHaveBeenCalledOnce();
     if (mode === 'owner-changed' || mode === 'save-failed') {
       expect(response.status).toBe(413);
@@ -733,7 +757,7 @@ it.each([
     const { input } = JSON.parse(received[0].toString());
     expect(input).toEqual([call, { ...output, [container]: [note, { type: 'input_text', text: expect.stringContaining('Audio omitted') }, recent] }, ...tail]);
     const file = preservedLocalPath(input[1][container][1].text);
-    expect(path.extname(file)).toBe('.ogg');
+    expect(path.extname(file)).toBe(wav ? '.wav' : '.ogg');
     expect((await readFile(file)).equals(clip)).toBe(true);
     expect(state.addRef).toHaveBeenCalledWith(expect.objectContaining({ refKind: 'session-attachment', refId: state.resolved }), expect.anything());
   } finally {
