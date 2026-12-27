@@ -582,6 +582,8 @@ class ChatNotificationLifecycleTest {
     val waited = backoff()
     repeat(5) { waited.dropAfter(aliveMs = 0, drained = false) }
     assertEquals(30_000L, waited.dropAfter(aliveMs = 0, drained = false, closeCode = 1012))
+    random = 0.0
+    assertEquals(15_000L, waited.dropAfter(aliveMs = 0, drained = false, closeCode = 1012))
   }
 
   @Test
@@ -607,21 +609,36 @@ class ChatNotificationLifecycleTest {
     backoff.closing(old, 1012)
     clock += 60_000
     assertNull(backoff.disconnected(old))
-    assertFalse(backoff.resume())
     assertEquals(8_000L, backoff.disconnected(next))
     assertNull(backoff.disconnected(next))
     assertEquals(16_000L, backoff.dropAfter(aliveMs = 0, drained = false))
   }
 
   @Test
-  fun resumeSkipsOnlyAPendingReconnect() {
+  fun resumeSkipsThePendingWaitButKeepsEarnedBackoff() {
     val backoff = backoff()
     assertFalse(backoff.resume())
     repeat(4) { backoff.dropAfter(aliveMs = 0, drained = false) }
     assertTrue(backoff.resume())
     assertFalse(backoff.resume())
+    assertEquals(16_000L, backoff.dropAfter(aliveMs = 0, drained = false))
+    assertEquals(30_000L, backoff.dropAfter(aliveMs = 0, drained = false))
+  }
+
+  @Test
+  fun resumeDuringConnectionAttemptShortensOnlyItsNextWait() {
+    val backoff = backoff()
+    repeat(4) { backoff.dropAfter(aliveMs = 0, drained = false) }
     val connection = backoff.connecting("owner-a")
+    backoff.ready(connection)
     assertFalse(backoff.resume())
     assertEquals(1_000L, backoff.disconnected(connection))
+    assertEquals(30_000L, backoff.dropAfter(aliveMs = 0, drained = false))
+
+    val replaced = backoff.connecting("owner-a")
+    assertFalse(backoff.resume())
+    val next = backoff.connecting("owner-a")
+    assertNull(backoff.disconnected(replaced))
+    assertEquals(30_000L, backoff.disconnected(next))
   }
 }

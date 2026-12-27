@@ -84,6 +84,7 @@ class ChatConnectionService : Service() {
         drainPending = false
         active?.takeIf { current(it) }?.let { config ->
           executeIfActive {
+            if (!current(config)) return@executeIfActive
             val connection = backoff.readyConnection()
             try {
               drain(config)
@@ -291,14 +292,19 @@ class ChatConnectionService : Service() {
       markAuthParked()
       return
     }
-    val delay = backoff.disconnected(connection) ?: return
-    handler.removeCallbacks(retryConnect)
-    handler.postDelayed(retryConnect, delay)
+    handler.post {
+      if (stopped) return@post
+      val delay = backoff.disconnected(connection) ?: return@post
+      handler.removeCallbacks(retryConnect)
+      handler.postDelayed(retryConnect, delay)
+    }
   }
   private fun resumeReconnect() {
-    if (stopped || !backoff.resume()) return
-    handler.removeCallbacks(retryConnect)
-    handler.post(retryConnect)
+    handler.post {
+      if (stopped || !backoff.resume()) return@post
+      handler.removeCallbacks(retryConnect)
+      retryConnect.run()
+    }
   }
   private fun drain(config: ChatConnection) {
     for (page in 0 until 10) {
