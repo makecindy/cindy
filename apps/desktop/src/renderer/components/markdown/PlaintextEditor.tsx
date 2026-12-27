@@ -44,10 +44,13 @@ import { diffLineHighlight, isDiffLanguage } from './codemirrorDiffLines';
 import {
   clamp,
   findMarkdownTableAtLine,
+  flushPendingMarkdownTableEdits,
+  hasPendingMarkdownTableEdit,
   markdownTableDecorationField,
   collectMarkdownTableBlocks,
   collectMarkdownTableHiddenRanges,
   runHistoryCommandPreservingScroll,
+  tableDraftChangeFacet,
   tableMenuLabelsFacet,
   type MarkdownTableBlock,
   type TableMenuLabels,
@@ -91,6 +94,8 @@ export interface PlaintextEditorSelectionLineRange {
 
 export interface PlaintextEditorHandle {
   getValue: () => string;
+  hasPendingChanges: () => boolean;
+  flushPendingChanges: () => void;
   insertMarkdownTableAt: (coords?: { x: number; y: number }) => void;
   setValue: (next: string) => void;
   search: PlaintextEditorSearchHandle;
@@ -103,6 +108,7 @@ export interface PlaintextEditorHandle {
 export interface PlaintextEditorProps {
   initialValue: string;
   onChange?: (value: string) => void;
+  onPendingEditChange?: (pending: boolean) => void;
   readOnly?: boolean;
   wordWrap?: boolean;
   showLineNumbers?: boolean;
@@ -919,6 +925,7 @@ export const PlaintextEditor = forwardRef<PlaintextEditorHandle, PlaintextEditor
     {
       initialValue,
       onChange,
+      onPendingEditChange,
       readOnly = false,
       wordWrap,
       showLineNumbers,
@@ -1010,6 +1017,8 @@ export const PlaintextEditor = forwardRef<PlaintextEditorHandle, PlaintextEditor
 
     const onChangeRef = useRef(onChange);
     onChangeRef.current = onChange;
+    const onPendingEditChangeRef = useRef(onPendingEditChange);
+    onPendingEditChangeRef.current = onPendingEditChange;
     const onScrollRef = useRef(onScroll);
     onScrollRef.current = onScroll;
 
@@ -1076,6 +1085,11 @@ export const PlaintextEditor = forwardRef<PlaintextEditorHandle, PlaintextEditor
       ref,
       () => ({
         getValue: () => cmViewRef.current?.state.doc.toString() ?? '',
+        hasPendingChanges: () =>
+          cmViewRef.current ? hasPendingMarkdownTableEdit(cmViewRef.current) : false,
+        flushPendingChanges: () => {
+          if (cmViewRef.current) flushPendingMarkdownTableEdits(cmViewRef.current);
+        },
         insertMarkdownTableAt: (coords) => {
           const view = cmViewRef.current;
           if (!view || !isMarkdown || readOnly) return;
@@ -1141,6 +1155,7 @@ export const PlaintextEditor = forwardRef<PlaintextEditorHandle, PlaintextEditor
           ? [
               docSearchRangesField,
               markdownTableDecorationField,
+              tableDraftChangeFacet.of((pending) => onPendingEditChangeRef.current?.(pending)),
               tableLabelsCompartment.of(tableMenuLabelsFacet.of(tableMenuLabelsRef.current)),
               markdownFormattingKeymap,
               markdownLivePreviewPlugin,

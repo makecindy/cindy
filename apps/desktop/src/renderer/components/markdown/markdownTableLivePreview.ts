@@ -24,9 +24,14 @@ export const tableMenuLabelsFacet = Facet.define<TableMenuLabels, TableMenuLabel
   combine: (values) => values[0] ?? defaultTableMenuLabels,
 });
 
+export const tableDraftChangeFacet = Facet.define<(pending: boolean) => void, ((pending: boolean) => void) | null>({
+  combine: (values) => values[0] ?? null,
+});
+
 const tableMenuCleanup = new WeakMap<HTMLElement, () => void>();
 const tableFocusOutCleanup = new WeakMap<HTMLElement, () => void>();
 const tableResizeCleanup = new WeakMap<HTMLElement, () => void>();
+const tableDraftFlush = new WeakMap<Element, () => void>();
 const closingTableViews = new WeakSet<EditorView>();
 
 const tableViewLifecycle = ViewPlugin.define((view) => {
@@ -622,6 +627,20 @@ class MarkdownTableWidget extends WidgetType {
           if (wrapper.isConnected && view.state.doc === doc) this.commitTable(view, wrapper);
         }, { once: true });
       }
+      if (wrapper.querySelector('[data-draft]')) {
+        queueMicrotask(() => {
+          if (!closingTableViews.has(view)) notifyTableDraftChange(view);
+        });
+      }
+    });
+    tableDraftFlush.set(wrapper, () => {
+      const active = getTableCellFromTarget(wrapper, document.activeElement);
+      const selection = active && getCellSelectionOffsets(active);
+      const tableIndex = getTableWidgetIndex(view, wrapper);
+      this.commitTable(view, wrapper, { preserveFocus: true });
+      if (active) {
+        focusRebuiltTableCell(view, tableIndex, Number(active.dataset.row), Number(active.dataset.column), selection);
+      }
     });
 
     const table = document.createElement('table');
@@ -768,6 +787,12 @@ class MarkdownTableWidget extends WidgetType {
       cell.appendChild(handle);
     }
 
+    const syncDraft = () => {
+      const wasPending = hasPendingMarkdownTableEdit(view);
+      cell.toggleAttribute('data-draft', isComposingTableCell(cell) || getCellText(cell) !== model.text);
+      if (hasPendingMarkdownTableEdit(view) !== wasPending) notifyTableDraftChange(view);
+    };
+
     cell.addEventListener('keydown', (event) => {
       const isMac = window.electronAPI.platform === 'darwin';
       const mod = isMac ? event.metaKey : event.ctrlKey;
@@ -782,6 +807,7 @@ class MarkdownTableWidget extends WidgetType {
       if (mod && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'b') {
         event.preventDefault();
         toggleStrongInTableCell(cell);
+        syncDraft();
         return;
       }
       if (
@@ -790,6 +816,7 @@ class MarkdownTableWidget extends WidgetType {
       ) {
         event.preventDefault();
         insertTableCellBreak(cell);
+        syncDraft();
         return;
       }
       if (event.key === 'Enter') {
@@ -812,10 +839,12 @@ class MarkdownTableWidget extends WidgetType {
     });
     cell.addEventListener('compositionstart', () => {
       cell.dataset.composing = 'true';
+      syncDraft();
     });
     cell.addEventListener('compositionend', () => {
       delete cell.dataset.composing;
       cell.dataset.sourceText = getCellEditingText(cell);
+      syncDraft();
       window.requestAnimationFrame(() => {
         renderActiveCell(cell);
       });
@@ -823,6 +852,7 @@ class MarkdownTableWidget extends WidgetType {
     cell.addEventListener('input', () => {
       if (isComposingTableCell(cell)) return;
       cell.dataset.sourceText = getCellEditingText(cell);
+      syncDraft();
       renderActiveCell(cell);
     });
     cell.addEventListener('mouseup', () => {
@@ -983,6 +1013,22 @@ class MarkdownTableWidget extends WidgetType {
   }
 }
 
+export function hasPendingMarkdownTableEdit(view: EditorView): boolean {
+  return view.dom.querySelector('[data-draft]') !== null;
+}
+
+export function flushPendingMarkdownTableEdits(view: EditorView): void {
+  for (const table of [...view.dom.querySelectorAll('.cm-md-table-widget')].reverse()) {
+    if (table.querySelector('[data-draft]') && !table.querySelector('[data-composing]')) {
+      tableDraftFlush.get(table)?.();
+    }
+  }
+}
+
+function notifyTableDraftChange(view: EditorView): void {
+  view.state.facet(tableDraftChangeFacet)?.(hasPendingMarkdownTableEdit(view));
+}
+
 function dispatchTableChange(
   view: EditorView,
   spec: {
@@ -1010,6 +1056,7 @@ function focusRebuiltTableCell(
   tableIndex: number,
   rowIndex: number,
   columnIndex: number,
+  selection: { from: number; to: number } | null = null,
 ): void {
   window.requestAnimationFrame(() => {
     const widgets = view.dom.querySelectorAll<HTMLElement>('.cm-md-table-widget');
@@ -1034,6 +1081,7 @@ function focusRebuiltTableCell(
     setActiveTableCell(widget, target);
     renderTableCells(widget, target);
     placeCaretAtEnd(target);
+    if (selection) renderActiveCell(target, selection);
   });
 }
 
@@ -1340,11 +1388,10 @@ function renderTableCells(root: Element, active: HTMLTableCellElement | null): v
   if (active) renderActiveCell(active);
 }
 
-function renderActiveCell(cell: HTMLTableCellElement): void {
+function renderActiveCell(cell: HTMLTableCellElement, selection = getCellSelectionOffsets(cell)): void {
   if (isComposingTableCell(cell)) return;
   if (document.activeElement !== cell) return;
   const source = getCellText(cell);
-  const selection = getCellSelectionOffsets(cell);
   renderInlineMarkdown(cell, source, selection ? [selection] : []);
   if (selection) {
     setCellSelection(
