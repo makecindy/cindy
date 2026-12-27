@@ -222,7 +222,6 @@ export function filterSidebarProjectNodes(
     ) {
       return [];
     }
-    // 单独置顶的任务不在项目行重复展示，但文件夹菜单仍需核对任务归属。
     if (unpinnedSessions.length === 0 && matchingSessions.length > 0) {
       return [{ ...project, sessions: unpinnedSessions, pinnedOnlySessions: matchingSessions }];
     }
