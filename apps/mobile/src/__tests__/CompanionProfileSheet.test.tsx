@@ -26,6 +26,7 @@ vi.mock('@/session/CompanionSettingsRow', () => ({ CompanionSettingsRow: () => n
 vi.mock('@/session/CompanionChoice', () => ({ CompanionChoice: () => null }));
 vi.mock('@/session/CompanionSheet', () => ({ CompanionSheet: () => null }));
 vi.mock('@/session/CompanionProfileArtifacts', () => ({ CompanionProfileArtifacts: () => null }));
+vi.mock('@/session/CompanionChannelTasks', () => ({ CompanionChannelTasks: () => null }));
 vi.mock('@/theme', async () => ({ ...await import('@/theme/tokens'), useTheme: () => ({ colors: {} }), useThemedStyles: () => ({}) }));
 vi.mock('@/session/companionProfileData', async original => ({ ...await original<object>(), loadCompanionProfile: (...args: unknown[]) => h.read(...args) }));
 vi.mock('@/session/CompanionProfileNativeView', () => ({ CompanionProfileNativeView: (p: any) => { h.view = p; return p.models; } }));

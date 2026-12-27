@@ -10,11 +10,15 @@ import {
 
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
-import { checkForUpdateWithToast } from '@/lib/checkForUpdateWithToast';
+import {
+  checkForUpdateWithToast,
+  isSameVersionAppUpdate,
+  readyUpdateWarningKey,
+} from '@/lib/checkForUpdateWithToast';
 import { Switch } from '@/components/ui/switch';
 import { Select } from '@/components/ui/select';
 import { Button } from '@/components/ui/button';
-import { downloadPercentLabel } from '@/components/ui/download-meter';
+import { DownloadMeter, downloadPercentLabel } from '@/components/ui/download-meter';
 import { Spinner } from '@/components/ui/spinner';
 import {
   buildAutoUpdateWindowOptions,
@@ -375,6 +379,52 @@ function AgentVersionRow({
   );
 }
 
+function LocalEngineRow({ kind }: { kind: 'claude-code' | 'codex' }) {
+  const { t } = useTranslation();
+  const [source, setSource] = useState<{ path: string; invalid: boolean }>();
+  const [busy, setBusy] = useState(false);
+  const api = window.electronAPI.engineRoot;
+  useEffect(() => {
+    let disposed = false;
+    void api.source(kind, 'get').then(value => {
+      if (!disposed) setSource(value);
+    }).catch(() => {
+      if (!disposed) setSource({ path: '', invalid: true });
+    });
+    return () => { disposed = true; };
+  }, [api, kind]);
+
+  async function change(action: 'choose' | 'reset') {
+    setBusy(true);
+    try {
+      setSource(await api.source(kind, action));
+    } catch {
+      toast.error(t('settings.about.storage.localEngineError'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const name = kind === 'codex' ? 'Codex' : 'Claude Code';
+  return (
+    <SettingsRow wrap title={name}
+      hint={<><span className="[overflow-wrap:anywhere]">{source?.path || (source && !source.invalid && t('settings.about.storage.managedEngine'))}</span>
+        <br />{source?.invalid && <>{t('settings.about.storage.localEngineError')}<br /></>}
+        {t('settings.about.storage.engineRootHint')}</>}
+      trailing={<div className="flex flex-wrap gap-2">
+        <Button data-settings-search-action="Choose a local Windows engine executable" variant="secondary" size="sm" disabled={busy || !source}
+          aria-label={name + ' — ' + t('settings.about.storage.localEngine')} onClick={() => void change('choose')}>
+          {t('settings.about.storage.localEngine')}
+        </Button>
+        {(source?.path || source?.invalid) && <Button data-settings-search-action="Restore the managed Windows engine" variant="secondary" size="sm" disabled={busy}
+          aria-label={name + ' — ' + t('settings.about.storage.managedEngine')} onClick={() => void change('reset')}>
+          {t('settings.about.storage.managedEngine')}
+        </Button>}
+      </div>}
+    />
+  );
+}
+
 function EngineRootRow() {
   const { t } = useTranslation();
   const [root, setRoot] = useState('');
@@ -417,6 +467,10 @@ function EngineRootRow() {
           </Button>}
         </div>}
       />
+      {window.electronAPI.platform === 'win32' && <>
+        <LocalEngineRow kind="claude-code" />
+        <LocalEngineRow kind="codex" />
+      </>}
     </SettingsBlock>
   );
 }
@@ -1299,7 +1353,7 @@ function AppVersionRow({
   label: string;
 }) {
   const { t } = useTranslation();
-  const { status, version, download } = useUpdateStatus();
+  const { status, version, errorCode, download, downloadingVersion } = useUpdateStatus();
   const [checking, setChecking] = useState(false);
   const checkingRef = useRef(false);
   const mountedRef = useRef(true);
@@ -1317,16 +1371,24 @@ function AppVersionRow({
   const isDownloading = status === 'downloading' || status === 'superseding';
   const isReady = status === 'ready';
   const isChecking = !isDownloading && (checking || status === 'checking');
-  const downloadingVersion = status === 'downloading' ? version : undefined;
-  const toastTargetVersion = status === 'superseding' ? undefined : version;
-  const downloadPercent =
-    download && typeof download.total === 'number' && download.total > 0
-      ? downloadPercentLabel(download.percent)
-      : null;
-  const progressPercent =
-    downloadPercent !== null && downloadPercent > 0 && downloadPercent < 100
-      ? downloadPercent
-      : null;
+  const readyWarningKey = isReady ? readyUpdateWarningKey(errorCode) : undefined;
+  const isNativeBuildSwitch = isReady && !readyWarningKey && isSameVersionAppUpdate(version);
+  const rawDownloadingTarget = isDownloading
+    ? (downloadingVersion ?? (status === 'downloading' ? version : undefined))
+    : undefined;
+  const downloadingTarget =
+    rawDownloadingTarget && !isSameVersionAppUpdate(rawDownloadingTarget)
+      ? rawDownloadingTarget
+      : undefined;
+  const toastTargetVersion = status === 'superseding'
+    ? undefined
+    : (version ?? (status === 'downloading' ? downloadingVersion : undefined));
+  const trustedDownload = download
+    ? typeof download.total === 'number' && download.total > 0
+      ? download
+      : { ...download, percent: null }
+    : undefined;
+  const progressPercent = trustedDownload ? downloadPercentLabel(trustedDownload.percent) : null;
 
   const buttonLabel = isChecking
     ? t('settings.about.checkForUpdates.checking')
@@ -1334,19 +1396,25 @@ function AppVersionRow({
       ? progressPercent !== null
         ? t('settings.about.checkForUpdates.downloadingProgress', { progress: progressPercent })
         : t('settings.about.checkForUpdates.downloading')
-      : isReady
-        ? t('settings.about.checkForUpdates.ready')
-        : t('settings.about.checkForUpdates.button');
+      : isNativeBuildSwitch
+        ? t('update.banner.nativeBuildTitle')
+        : isReady
+          ? t('settings.about.checkForUpdates.ready')
+          : t('settings.about.checkForUpdates.button');
 
   const buttonTooltip = isDownloading
-    ? downloadingVersion
-      ? t('settings.about.checkForUpdates.downloadingTooltipVersion', { version: downloadingVersion })
+    ? downloadingTarget
+      ? t('settings.about.checkForUpdates.downloadingTooltipVersion', { version: downloadingTarget })
       : t('settings.about.checkForUpdates.downloadingTooltip')
-    : isReady
-      ? version
-        ? t('settings.about.checkForUpdates.readyTooltipVersion', { version })
-        : t('settings.about.checkForUpdates.readyTooltip')
-      : t('settings.about.checkForUpdates.tooltip');
+    : isNativeBuildSwitch
+      ? t('update.banner.nativeBuildSubtitle')
+      : readyWarningKey
+        ? t(readyWarningKey)
+        : isReady
+          ? version
+            ? t('settings.about.checkForUpdates.readyTooltipVersion', { version })
+            : t('settings.about.checkForUpdates.readyTooltip')
+          : t('settings.about.checkForUpdates.tooltip');
 
   const handleCheck = async () => {
     if (!canCheckForUpdates || checkingRef.current) return;
@@ -1368,43 +1436,62 @@ function AppVersionRow({
     }
   };
 
+  const trailing = (
+    <div className="flex min-w-0 items-center gap-2.5">
+      <span
+        title={versionDetail}
+        className="truncate text-13 font-medium tabular-nums text-[var(--settings-section-title)]"
+      >
+        {versionDisplay}
+      </span>
+      {canCheckForUpdates && (
+        <Button
+          type="button"
+          data-settings-search-action="Check for app updates immediately"
+          variant="secondary"
+          size="sm"
+          compact
+          className="-mr-1 tabular-nums"
+          disabled={isChecking}
+          aria-busy={isChecking || undefined}
+          title={buttonTooltip}
+          onClick={() => void handleCheck()}
+        >
+          {isChecking || isDownloading ? (
+            <Spinner size={12} />
+          ) : isReady ? (
+            <Check size={12.5} strokeWidth={2} aria-hidden className="text-[var(--status-success)]" />
+          ) : (
+            <RefreshCw size={12.5} strokeWidth={1.75} aria-hidden />
+          )}
+          <span>{buttonLabel}</span>
+        </Button>
+      )}
+    </div>
+  );
+
+  if (isDownloading && trustedDownload) {
+    const progressLabel = downloadingTarget
+      ? t('settings.about.checkForUpdates.downloadingProgressLabelVersion', {
+          version: downloadingTarget,
+        })
+      : t('settings.about.checkForUpdates.downloadingProgressLabel');
+    return (
+      <SettingsField
+        id={id}
+        title={<span title={versionDetail}>{label}</span>}
+        action={trailing}
+      >
+        <DownloadMeter label={progressLabel} progress={trustedDownload} />
+      </SettingsField>
+    );
+  }
+
   return (
     <SettingsRow
       id={id}
       title={<span title={versionDetail}>{label}</span>}
-      trailing={
-        <div className="flex min-w-0 items-center gap-2.5">
-          <span
-            title={versionDetail}
-            className="truncate text-13 font-medium tabular-nums text-[var(--settings-section-title)]"
-          >
-            {versionDisplay}
-          </span>
-          {canCheckForUpdates && (
-            <Button
-              type="button"
-              data-settings-search-action="Check for app updates immediately"
-              variant="secondary"
-              size="sm"
-              compact
-              className="-mr-1 tabular-nums"
-              disabled={isChecking}
-              aria-busy={isChecking || undefined}
-              title={buttonTooltip}
-              onClick={() => void handleCheck()}
-            >
-              {isChecking || isDownloading ? (
-                <Spinner size={12} />
-              ) : isReady ? (
-                <Check size={12.5} strokeWidth={2} aria-hidden className="text-[var(--status-success)]" />
-              ) : (
-                <RefreshCw size={12.5} strokeWidth={1.75} aria-hidden />
-              )}
-              <span>{buttonLabel}</span>
-            </Button>
-          )}
-        </div>
-      }
+      trailing={trailing}
     />
   );
 }

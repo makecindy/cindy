@@ -81,7 +81,7 @@ export interface SendToSessionCreateBreakerLimits {
   callerDailyLimit?: number;
   hostDailyWindowMs?: number;
   hostDailyLimit?: number;
-  maxDelegationDepth?: number;
+  maxDelegationDepth?: number | (() => number);
   maxTrackedCallers?: number;
   logThrottleMs?: number;
 }
@@ -297,10 +297,19 @@ export function createSendToSessionCreateBreaker(
     limits.hostDailyLimit,
     DEFAULT_SEND_TO_SESSION_CREATE_BREAKER_LIMITS.hostDailyLimit,
   );
-  const maxDelegationDepth = clampNonNegativeInt(
-    limits.maxDelegationDepth,
-    DEFAULT_SEND_TO_SESSION_CREATE_BREAKER_LIMITS.maxDelegationDepth,
-  );
+  const resolveMaxDelegationDepth = (): number => {
+    const configured = limits.maxDelegationDepth;
+    if (typeof configured === 'function') {
+      return clampNonNegativeInt(
+        configured(),
+        DEFAULT_SEND_TO_SESSION_CREATE_BREAKER_LIMITS.maxDelegationDepth,
+      );
+    }
+    return clampNonNegativeInt(
+      configured,
+      DEFAULT_SEND_TO_SESSION_CREATE_BREAKER_LIMITS.maxDelegationDepth,
+    );
+  };
   const maxTrackedCallers = clampPositiveInt(
     limits.maxTrackedCallers,
     DEFAULT_SEND_TO_SESSION_CREATE_BREAKER_LIMITS.maxTrackedCallers,
@@ -486,6 +495,7 @@ export function createSendToSessionCreateBreaker(
       if (input.signal?.aborted) {
         return input.cancelledResult();
       }
+      const maxDelegationDepth = resolveMaxDelegationDepth();
       if (input.callerSessionId && options.readDelegationDepth && maxDelegationDepth > 0) {
         let depth = 0;
         try {

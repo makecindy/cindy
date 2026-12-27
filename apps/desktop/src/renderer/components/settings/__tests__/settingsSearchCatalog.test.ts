@@ -189,6 +189,19 @@ describe('settings discoverability regressions', () => {
       }
     }
   });
+  it('finds the computer automation switch by its session sync hint', () => {
+    const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
+    for (const lng of ['zh-CN', 'en']) {
+      const query = searchI18n.t('settings.computerUse.directControl.toggleHint', { lng });
+      const result = searchSettings(documents, query).find(
+        ({ entry }) => entry.id === 'settings.computerUse.directControl.title',
+      );
+      expect(result?.entry, query).toMatchObject({
+        tab: 'computer-use',
+        targetId: 'settings-search-settings-computerUse-directControl-title',
+      });
+    }
+  });
   it('finds the wallpaper picker by each selectable wallpaper name', () => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
     for (const lng of ['zh-CN', 'en']) {

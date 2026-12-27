@@ -4,11 +4,27 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { listAllFiles } from '../listAllFiles.js';
 import { RipgrepSearcher } from '../search/RipgrepSearcher.js';
 import type { SearchEvent, SearchMatch } from '../search/types.js';
 import { KNOWN_TEXT_FILENAMES, SUPPORTED_TEXT_EXTS } from '../textFileExts.js';
 
-const hasRealRg = spawnSync('rg', ['--version'], { stdio: 'ignore', windowsHide: true }).status === 0;
+function resolveRealRg(): string | null {
+  const exe = process.platform === 'win32' ? 'rg.exe' : 'rg';
+  const bundled = path.resolve(
+    import.meta.dirname,
+    '../../../../apps/ripgrep-bin',
+    `${process.platform}-${process.arch}`,
+    exe,
+  );
+  for (const candidate of ['rg', bundled]) {
+    if (spawnSync(candidate, ['--version'], { stdio: 'ignore', windowsHide: true }).status === 0) return candidate;
+  }
+  return null;
+}
+
+const REAL_RG = resolveRealRg();
+const hasRealRg = REAL_RG !== null;
 const tempDirs: string[] = [];
 
 afterEach(async () => {
@@ -34,7 +50,7 @@ function runLegacyRgMatches(workdir: string, query: string, caseSensitive: boole
   ];
   let stdout = '';
   try {
-    stdout = execFileSync('rg', args, { cwd: workdir, encoding: 'utf8', windowsHide: true });
+    stdout = execFileSync(REAL_RG!, args, { cwd: workdir, encoding: 'utf8', windowsHide: true });
   } catch (err) {
     const execErr = err as { status?: number; stdout?: string };
     if (execErr.status !== 1) throw err;
@@ -57,19 +73,34 @@ function runSearcherMatches(
   query: string,
   caseSensitive: boolean,
   maxMatches = 1000,
-): Promise<{ hits: string[]; truncated: boolean }> {
+  exclude?: string[],
+  extra?: { excludeCaseInsensitive?: boolean; projectRootOnly?: boolean },
+): Promise<{ hits: string[]; truncated: boolean; total: number; totalFiles: number }> {
   const searcher = new RipgrepSearcher({
-    rgPath: 'rg',
+    rgPath: REAL_RG!,
     logger: { debug() {}, info() {}, warn() {}, error() {} },
+    projectRootOnly: extra?.projectRootOnly,
   });
   const matches: SearchMatch[] = [];
   return new Promise((resolve, reject) => {
-    const searchId = searcher.start({ query, workdir, caseSensitive, maxMatches });
+    const searchId = searcher.start({
+      query,
+      workdir,
+      caseSensitive,
+      maxMatches,
+      exclude,
+      excludeCaseInsensitive: extra?.excludeCaseInsensitive,
+    });
     searcher.on('event', (ev: SearchEvent) => {
       if (ev.searchId !== searchId) return;
       if (ev.type === 'match') matches.push(ev);
       else if (ev.type === 'end') {
-        resolve({ hits: matches.map((m) => `${m.relPath}:${m.lineNumber}`).sort(), truncated: ev.truncated });
+        resolve({
+          hits: matches.map((m) => `${m.relPath}:${m.lineNumber}`).sort(),
+          truncated: ev.truncated,
+          total: ev.totalMatches,
+          totalFiles: ev.totalFiles,
+        });
       } else if (ev.type === 'error') reject(new Error(ev.message));
     });
   });
@@ -89,6 +120,95 @@ describe('RipgrepSearcher brace glob real rg equivalence', () => {
     const limited = await runSearcherMatches(dir, 'needle', true, 200);
     expect(limited.hits).toHaveLength(200);
     expect(limited.truncated).toBe(true);
+  });
+
+  it.skipIf(!hasRealRg)('neither returns nor counts matches in an excluded folder while keeping nearby siblings visible', async () => {
+    const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-rg-exclude-')));
+    tempDirs.push(dir);
+    const trailingAscii = process.platform !== 'win32';
+    const excluded = [
+      'data [x]',
+      ...(trailingAscii ? ['École '] : []),
+      '私の　助手',
+      'no\u00a0break',
+      'end　',
+      'one.json/a.json',
+    ];
+    const folders = [
+      'data [x]/deep',
+      'data (x)',
+      'data 1x2',
+      'open/Data [x]',
+      ...(trailingAscii ? ['École ', 'École'] : []),
+      '私の　助手',
+      'no\u00a0break',
+      'end　',
+      'end',
+      'one.json',
+    ];
+    for (const name of folders) {
+      await fs.mkdir(path.join(dir, name), { recursive: true });
+      await fs.writeFile(path.join(dir, name, 'a.json'), 'needle\n'.repeat(3));
+    }
+    const visibleFiles = [
+      'data (x)/a.json',
+      'data 1x2/a.json',
+      'end/a.json',
+      ...(trailingAscii ? ['École/a.json'] : []),
+      'open/Data [x]/a.json',
+    ].sort();
+    const expectedHits = visibleFiles.flatMap((file) => [1, 2, 3].map((line) => `${file}:${line}`)).sort();
+
+    const found = await runSearcherMatches(dir, 'needle', true, expectedHits.length, excluded);
+    expect(found.hits).toEqual(expectedHits);
+    expect(found.totalFiles).toBe(visibleFiles.length);
+    expect(await runSearcherMatches(dir, 'needle', true, expectedHits.length + 1, excluded)).toMatchObject({
+      total: expectedHits.length,
+      totalFiles: visibleFiles.length,
+      truncated: false,
+    });
+    const listed = await listAllFiles({ workdir: dir, rgPath: REAL_RG!, cap: visibleFiles.length, exclude: excluded });
+    expect(listed.files.slice().sort()).toEqual(visibleFiles);
+    expect(listed.truncated).toBe(false);
+
+    const caseDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-rg-case-')));
+    tempDirs.push(caseDir);
+    await fs.mkdir(path.join(caseDir, 'Secret'), { recursive: true });
+    await fs.writeFile(path.join(caseDir, 'Secret', 'a.json'), 'needle\n');
+    const csListed = await listAllFiles({ workdir: caseDir, rgPath: REAL_RG!, exclude: ['secret'], excludeCaseInsensitive: false });
+    expect(csListed.files).toEqual(['Secret/a.json']);
+    const csSearch = await runSearcherMatches(caseDir, 'needle', true, 10, ['secret'], { excludeCaseInsensitive: false });
+    expect(csSearch.hits).toEqual(['Secret/a.json:1']);
+    const ciListed = await listAllFiles({ workdir: caseDir, rgPath: REAL_RG!, exclude: ['secret'], excludeCaseInsensitive: true });
+    expect(ciListed.files).toEqual([]);
+  });
+
+  it.skipIf(!hasRealRg)('ignores RIPGREP_CONFIG_PATH --follow when projectRootOnly is true, while default preserves user config', async () => {
+    const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-rg-cfg-')));
+    const outside = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-rg-out-')));
+    const cfgDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-rg-rc-')));
+    tempDirs.push(dir, outside, cfgDir);
+    await fs.writeFile(path.join(dir, 'local.txt'), 'needle\n');
+    await fs.writeFile(path.join(outside, 'secret.txt'), 'needle\n');
+    await fs.symlink(outside, path.join(dir, 'link'), 'junction');
+    const cfg = path.join(cfgDir, 'rg.conf');
+    await fs.writeFile(cfg, '--follow\n');
+    const prev = process.env.RIPGREP_CONFIG_PATH;
+    process.env.RIPGREP_CONFIG_PATH = cfg;
+    try {
+      const isolatedFiles = await listAllFiles({ workdir: dir, rgPath: REAL_RG!, projectRootOnly: true });
+      expect(isolatedFiles.files).toEqual(['local.txt']);
+      const isolatedSearch = await runSearcherMatches(dir, 'needle', true, 10, undefined, { projectRootOnly: true });
+      expect(isolatedSearch.hits).toEqual(['local.txt:1']);
+
+      const localFiles = await listAllFiles({ workdir: dir, rgPath: REAL_RG! });
+      expect(localFiles.files.slice().sort()).toEqual(['link/secret.txt', 'local.txt']);
+      const localSearch = await runSearcherMatches(dir, 'needle', true, 10);
+      expect(localSearch.hits).toEqual(['link/secret.txt:1', 'local.txt:1']);
+    } finally {
+      if (prev === undefined) delete process.env.RIPGREP_CONFIG_PATH;
+      else process.env.RIPGREP_CONFIG_PATH = prev;
+    }
   });
 
   it.skipIf(!hasRealRg)('matches the exact same files as individual --iglob arguments across extensions, dotfiles, compound exts, and filenames', async () => {

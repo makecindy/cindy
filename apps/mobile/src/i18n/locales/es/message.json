@@ -158,6 +158,10 @@
   "renderer": {
     "sourcePeer": "Del Cindy de {{name}}",
     "sourcePeerUnnamed": "Un mensaje de Cindy",
+    "turnChanges": {
+      "title": "Se modificaron {{count}} archivos",
+      "partial": "Solo se muestran los cambios registrados con exactitud"
+    },
     "sourceLocalApp": "Enviado por la aplicación local “{{name}}”",
     "sourceLocalAppId": "ID de la aplicación: {{id}}",
     "failedSamplingAttempt": "Esta respuesta no se completó. Su contenido es sólo de referencia.",
@@ -379,6 +383,7 @@
     "saveImage": "Guardar imagen",
     "imageSaved": "Imagen guardada",
     "saveFailed": "No se pudo guardar la imagen. Vuelve a intentarlo.",
+    "cachedOriginal": "Estás viendo una copia en caché que podría estar desactualizada.",
     "originalUnavailable": "Imagen original no disponible",
     "retryOriginal": "Reintentar imagen original",
     "loadingOriginal": "Cargando imagen original…",
@@ -426,6 +431,7 @@
     "targetModelWindowUnverified": "Ahora no se puede verificar la ventana de contexto del modelo de destino, así que no se cambió el modelo. Elige un modelo disponible en la lista de modelos y luego reanuda el envío de la cola.",
     "acpModelNotOffered": "El motor del complemento no ofreció el modelo seleccionado. El propietario de la tarea puede probar a elegir otro modelo junto al cuadro de mensaje y volver a intentarlo. Si no hay modelos disponibles, comprueba la conexión del motor.",
     "workdirMissing": "El directorio de trabajo de esta tarea ya no existe, así que tu mensaje no se envió. Restaura el directorio y vuelve a intentarlo, o inicia una nueva tarea.",
+    "workdirMissingStatus": "Sin enviar, falta la carpeta de trabajo",
     "credentialSwitchWait": "Esperando a que finalice otra tarea Codex; se enviará automáticamente una vez hecho",
     "aborting": "Deteniendo; los mensajes en cola permanecerán aquí",
     "paused": "Cola en pausa; los mensajes en cola no se enviarán automáticamente",

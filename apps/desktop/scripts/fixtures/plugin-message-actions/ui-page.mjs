@@ -1,11 +1,35 @@
 export default {
   name: 'plugin-message-actions', entry: './fixture.tsx',
   viewport: { width: 760, height: 460 },
-  real: 'AssistantMessage, MarkdownRenderer, MessageActionBar, PluginUiProvider, plugin message display and selection',
+  real: 'MessageStream, AssistantMessage, MarkdownRenderer, MessageActionBar, PluginUiProvider, plugin message display and selection',
   notCovered: 'Electron process boundary and tool execution, covered by message action IPC tests',
-  cases: { default: { about: 'Read one reply, add paragraph and table cell notes, then restore the original' } },
+  cases: {
+    default: { about: 'Read one reply, add paragraph and table cell notes, then restore the original' },
+    table: { about: 'Keep the current row visible when another batch arrives above the viewport' },
+  },
   async check(page, ui) {
     const action = page.getByRole('button', { name: '术语注解', exact: true });
+    if (ui.case === 'table') {
+      const scroll = page.locator('[data-scroll-container]').first();
+      await scroll.evaluate(el => { el.scrollTop = el.scrollHeight; });
+      await page.locator('tbody tr').last().hover();
+      await action.click();
+      const notes = page.locator('td [data-cindy-message-addition]');
+      await notes.nth(9).waitFor({ state: 'attached' });
+      const row = page.locator('tbody tr').nth(44);
+      await row.evaluate(el => {
+        const viewport = el.closest('[data-scroll-container]');
+        viewport.scrollTop += el.getBoundingClientRect().top - viewport.getBoundingClientRect().top - 8;
+      });
+      await ui.capture('reading');
+      const top = await row.evaluate(el => el.getBoundingClientRect().top);
+      await page.evaluate(() => window.dispatchEvent(new Event('next-batch')));
+      await notes.nth(29).waitFor({ state: 'attached' });
+      await ui.capture('updated');
+      const shift = await row.evaluate(el => el.getBoundingClientRect().top) - top;
+      if (Math.abs(shift) > 1) throw new Error(`Table reading position shifted by ${shift}px`);
+      return;
+    }
     await page.locator('main p').first().hover();
     await action.waitFor();
     if (await action.textContent()) throw new Error('Expected an icon-only action');

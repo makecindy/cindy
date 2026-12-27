@@ -17,6 +17,7 @@ import * as schema from '../../../../desktop/src/main/localDb/schema.js';
 import { forgetProjectRootIdentity, recordProjectRoot } from '../../../../desktop/src/main/projectDirectoryStore.js';
 import { geminiAdapter } from '../../../../desktop/src/main/session-import/sources/gemini.js';
 import type { ImportJobView } from '../../../../desktop/src/main/session-import/types.js';
+import { recordClientDirectorySelection, takeClientDirectorySelections } from '../../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
 import { configureAppDataDir } from '../../../../desktop/src/main/userDataPath.js';
 import { pinDirectory } from '../../../../desktop/src/main/utils/pinnedDirectory.js';
 import { normalizeWorkingDirForStorage } from '../../../../desktop/src/shared/workingDir.js';
@@ -141,7 +142,7 @@ async function fixture(t: TestContext, legacy = false) {
     const ticket = documents.control(scope, 'open', Date.now(), undefined, undefined);
     const retire = () => documents.control(scope, 'retire', null, null, null);
     cleanup.after(() => { retire(); });
-    function call() {
+    function call(args: unknown[] = [], packet?: unknown, relocate = false) {
       const abort = new AbortController();
       const checks: Array<() => boolean> = [];
       const ctx: HostIpcHandlerContext = {
@@ -149,10 +150,10 @@ async function fixture(t: TestContext, legacy = false) {
         assertCallerAuthorized() { getHostDocumentLifetime(ctx); },
         registerReplyCheck(check) { checks.push(check); },
       };
-      documents.bind(ctx, scope, ticket, () => state.stream, false, []);
+      documents.bind(ctx, scope, ticket, () => state.stream, false, args, packet, undefined, relocate);
       return { ctx, abort, valid: () => checks.length > 0 && checks.every(check => check()) };
     }
-    return { call, retire };
+    return { call, retire, scope };
   }
   const window = open();
   const count = () => raw.prepare('SELECT count(*) FROM sessions').pluck().get();
@@ -326,6 +327,21 @@ test('relocate accepts the root recorded in the storage form of the picked direc
   assert.deepEqual(await f.move(), { ok: true });
   await f.wait();
   assert.equal(f.read(), normalizeWorkingDirForStorage(f.project));
+});
+
+test('relocate refuses a picked selection that expires before the final write', { timeout }, async t => {
+  const f = await relocation(t);
+  const window = f.open();
+  const scope = { instance: 'host', document: window.scope.document, sessionId: f.id, owner: window.scope.owner };
+  const signal = new AbortController().signal;
+  await recordClientDirectorySelection(scope, signal, f.project);
+  const [selection] = takeClientDirectorySelections(scope, signal, [f.project]);
+  const request = window.call([{ sessionId: f.id, workingDir: f.project }], [selection], true);
+  let reached = false;
+  f.state.before = async () => { reached = true; selection.expiresAt = Date.now() - 1; };
+  await assert.rejects(f.runtime.relocate(request.ctx, f.id, f.project));
+  assert.ok(reached);
+  assert.equal(f.read(), 'old');
 });
 
 for (const [name, spelling] of [['trailing separator', (p: string) => p + path.sep],

@@ -158,6 +158,15 @@ describe('buildSelectableMarkdownHtml 本地路径不出死链', () => {
     expect(html).toContain('<a href="https://example.com/a.ts">站点</a>');
   });
 
+  it('keeps balanced parentheses in markdown link destinations rendered as links', () => {
+    const html = buildSelectableMarkdownHtml(
+      '见 [Python](https://en.wikipedia.org/wiki/Python_(programming_language)) 文档',
+    );
+    expect(html).toContain(
+      '<p>见 <a href="https://en.wikipedia.org/wiki/Python_(programming_language)">Python</a> 文档</p>',
+    );
+  });
+
   it('加粗 / 删除线里的 http(s) 链接仍是可点 <a>,外层套强调标签', () => {
     expect(buildSelectableMarkdownHtml('打开 **https://example.com/a** 看')).toContain(
       '<strong><a href="https://example.com/a">https://example.com/a</a></strong>',

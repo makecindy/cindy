@@ -208,6 +208,7 @@ await app.callServerTool({ name: 'cindy.ui.draft', arguments: {
 | `workdir.menu` | 本机任务输入框下方的工作目录菜单，可声明多个页面或工具动作 |
 | `message.actions` | 消息操作栏末尾，可声明[手动读取和扩展单条回复](#手动读取和扩展单条回复) |
 | `message.menu` | 消息「更多」菜单内部 |
+| `message.selection` | 选中 AI 回复正文时的浮动操作条 |
 | `turn.footer` | 已结束的 AI 消息末尾 |
 | `message.body` | 消息正文的可选展示 |
 | `tool.body` | 工具详情的可选展示 |
@@ -225,8 +226,10 @@ await app.callServerTool({ name: 'cindy.ui.draft', arguments: {
 在有值时发布 `visible: true`，清空后恢复隐藏，减少空态占位。
 
 本机插件已获 `agent.hostTools: ["history"]` 授权时，可在 `statusbar` 或 `statusbar.trailing` 的
-`kind:"status"` 条目加 `remoteSessions:true`，显示同账号已连接且允许远控的电脑上的任务、伙伴主聊和私聊话题状态。
-默认关闭。共享访客、SSH、按钮和选择框不支持。状态由查看端插件提供，不转发工具或补取远端数据。
+`kind:"status"` 或 `kind:"button"` 条目加 `remoteSessions:true`，在查看端显示同账号已连接且允许远控的电脑上的任务、伙伴主聊和私聊话题状态。
+按钮需指定 `tool`，或指定 `view` 且 `presentation:"popover"`；点击后在查看端运行本机已安装的同一插件（页面或工具），
+使用查看端插件已获批准的宿主工具组，不转发目标电脑上的插件工具或页面。
+默认关闭。共享任务访客、SSH 和选择框不支持；离线、撤权或关闭远控时入口隐藏或不可用。状态由查看端插件提供，不补取远端数据。
 
 状态栏按钮默认使用与工作目录标签一致的 12 号字。`fontSize` 可设为数字 12、13 或 14，其他值沿用默认字号。
 
@@ -240,6 +243,8 @@ await app.callServerTool({ name: 'cindy.ui.draft', arguments: {
 不在菜单内嵌选择框、状态条或任意页面。`match.roles` 可区分用户消息和 AI 消息。
 例如 `{"id":"open-message","title":"打开任务页面","position":"message.menu","view":"board"}`。
 菜单显示插件来源，点击沿同一已安装插件的页面/工具入口执行；只有菜单打开时才订阅该菜单项状态，关闭立即释放。
+
+`message.selection` 只支持按钮，引用 `view` 或 `tool`，支持 `match.roles`；选区两端须在同一条 `assistant` 正文内，跨消息、正文外、取消、复制或滚动后隐藏，原有引用、跨消息引用与侧边追问不变。点击时才把文字快照（最多 128000 字符）交给动作：页面从 `hostContext.cindy.input.selection` 读取，工具参数收到 `selection`，静态 `arguments` 继续合并；未点击不共享，其他位置不接受选区输入，沿原审批、会话、权限和 `value` 校验；不支持 `presentation:"popover"`、`select` 或 `status`。
 
 正文位置只引用页面；`match.roles/tools/plugins` 限定候选。原文默认可读，用户选择后才打开页面，
 不可用时回原文。需要正文内容时声明任务页面及 `context`；内容来自已有展示投影，不另查消息数据库。

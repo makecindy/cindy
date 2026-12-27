@@ -607,7 +607,7 @@ it.each(['light', 'dark'] as const)('keeps group activity and task waits quiet w
     item: { ...item.item, ref: { collectionId: 'bot-groups', kind: 'bot-group', id: 'group' }, display: { title: 'Team', teammateActivity: { phase: 'needs-interaction' } } } };
   groups.items = [group];
   const taskSummary = {
-    inbox: [], working: [], snoozed: [], archived: [], allTasks: [], sidebarTasks: [],
+    inbox: [], working: [], snoozed: [], archived: [], channelTasks: [], allTasks: [], sidebarTasks: [],
     inboxCount: 1, workingCount: 0, snoozedCount: 0, archivedCount: 0, awaitingCount: 0, errorCount: 0, unreadDoneCount: 1, unreadDoneKeys: [],
   };
   const renderGroup = (overrides = {}) => render(0, {
@@ -1318,4 +1318,137 @@ it('attempts failed fallback pin cleanup only once per owner and scopes in-fligh
     resolveOwnerB?.({ effects: [], pinned: true, pinnedAt: 2_000 });
     await Promise.resolve();
   });
+});
+
+it('renders a single pin divider between pinned and unpinned avatars in the strip and removes it when uniform or unpinned', async () => {
+  const pinnedBot = {
+    key: 'host:bot-pinned',
+    host: { deviceId: 'host', deviceName: 'Mac' },
+    item: {
+      ref: { collectionId: 'teammates', kind: 'bot', id: 'bot-pinned' },
+      revision: '1',
+      links: [],
+      display: { title: 'PinnedBot', timestamp: 100, pinned: true, pinnedAt: 2_000 },
+    },
+  };
+  const unpinnedBot = {
+    key: 'host:bot-plain',
+    host: { deviceId: 'host', deviceName: 'Mac' },
+    item: {
+      ref: { collectionId: 'teammates', kind: 'bot', id: 'bot-plain' },
+      revision: '1',
+      links: [],
+      display: { title: 'PlainBot', timestamp: 500, pinned: false },
+    },
+  };
+  const pinnedGroup = {
+    key: 'chat:grp-pinned',
+    host: { deviceId: '', deviceName: '' },
+    item: {
+      ref: { collectionId: 'bot-groups', kind: 'bot-group', id: 'grp-pinned' },
+      revision: '1',
+      links: [],
+      display: { title: 'PinnedGroup', timestamp: 50 },
+    },
+  };
+  roster.error = null;
+  roster.items = [unpinnedBot];
+  groups.items = [pinnedGroup];
+
+  await render(0, { viewMode: 'icons' });
+  expect(byId('home.teammatesStrip.pinDivider')).toBeNull();
+
+  await act(async () => {
+    await setMobileBotGroupPinned('owner', 'grp-pinned', true, 3_000);
+  });
+  roster.items = [unpinnedBot, pinnedBot];
+  await render(0, { viewMode: 'icons' });
+
+  const strip = byId('home.teammatesStrip')!;
+  const divider = byId('home.teammatesStrip.pinDivider')!;
+  expect(divider).not.toBeNull();
+  expect(divider.getAttribute('data-fill')).toBe(palettes.dark.border);
+  const stripChildIds = Array.from(strip.children).map((node) => node.getAttribute('data-testid'));
+  expect(stripChildIds).toEqual([
+    'home.teammatesStrip.menu.group..grp-pinned',
+    'home.teammatesStrip.menu.bot.host.bot-pinned',
+    'home.teammatesStrip.pinDivider',
+    'home.teammatesStrip.menu.bot.host.bot-plain',
+  ]);
+
+  roster.items = [pinnedBot];
+  await render(0, { viewMode: 'icons' });
+  expect(byId('home.teammatesStrip.pinDivider')).toBeNull();
+
+  roster.items = [unpinnedBot];
+  await render(0, { viewMode: 'icons' });
+  expect(byId('home.teammatesStrip.pinDivider')).not.toBeNull();
+
+  const groupAvatar = byId('home.teammatesStrip.group..grp-pinned')!;
+  await act(async () => groupAvatar.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })));
+  await act(async () => byId('home.teammatesStrip.menu.group..grp-pinned.menu.item.unpin')!.click());
+  expect(byId('home.teammatesStrip.pinDivider')).toBeNull();
+});
+
+it.each([
+  { pinned: false, retry: false },
+  { pinned: true, retry: false },
+  { pinned: false, retry: true },
+])('keeps the confirmed toggle across a refresh without new data and accepts later revisions (pinned=$pinned, failed reversal=$retry)', async ({ pinned, retry }) => {
+  const bot = (revision: string) => ({
+    key: 'host:bot-host',
+    host: { deviceId: 'host', deviceName: 'Mac' },
+    item: {
+      ref: { collectionId: 'teammates', kind: 'bot', id: 'bot-host' },
+      revision,
+      links: [],
+      display: { title: 'Nova', timestamp: Number(revision) * 100, pinned, pinnedAt: pinned ? 1000 : 0 },
+    },
+  });
+  roster.error = null;
+  roster.items = [bot('1')];
+  groups.items = [];
+
+  let confirm!: () => void;
+  let finishRefresh!: () => void;
+  let failReversal!: () => void;
+  const previousRefresh = roster.refresh;
+  h.invoke.mockImplementationOnce(() => new Promise((resolve) => {
+    confirm = () => resolve({ effects: [], pinned: !pinned, pinnedAt: pinned ? 0 : 1500 });
+  }));
+  roster.refresh = vi.fn(() => new Promise<void>((resolve) => { finishRefresh = resolve; }));
+  const displayed = () => byId('entry.bot.bot-host')?.getAttribute('data-pinned');
+  const toggle = () => act(async () => byId('swipePin.bot.bot-host')!.click());
+
+  try {
+    await render(0);
+    await toggle();
+    expect(displayed()).toBe(String(!pinned));
+    roster.items = [bot('2')];
+    await render(0);
+    expect(displayed()).toBe(String(!pinned));
+    await act(async () => confirm());
+    expect(displayed()).toBe(String(!pinned));
+    expect(roster.refresh).toHaveBeenCalledTimes(1);
+
+    if (retry) {
+      h.invoke.mockImplementationOnce(() => new Promise((_, reject) => {
+        failReversal = () => reject(new Error('NETWORK_DOWN'));
+      }));
+      await toggle();
+      expect(displayed()).toBe(String(pinned));
+    }
+    await act(async () => finishRefresh());
+    if (retry) {
+      await act(async () => failReversal());
+      expect(h.alert).toHaveBeenCalledWith('devices.companions.pinFailed');
+    }
+    expect(displayed()).toBe(String(!pinned));
+
+    roster.items = [bot('3')];
+    await render(0);
+    expect(displayed()).toBe(String(pinned));
+  } finally {
+    roster.refresh = previousRefresh;
+  }
 });

@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import matter from 'gray-matter';
 
-import { memoryScopeDirName, resolveMemoryScopeKey, SUBSCOPE_MERGE_RECEIPT } from '@cindy/maker-core';
+import { activeMemoryScopeDirNames, localMemoryPathIdentity, resolveMemoryScopeKey, SUBSCOPE_MERGE_RECEIPT } from '@cindy/maker-core';
 
 import { ownerScopedUserDataPath } from '../appSessionState';
 import { isDialogueWorkdir } from '../dialogue-workspace-settings';
@@ -136,18 +136,9 @@ async function matchesStoredScopePath(dir: string, expectedPath: string): Promis
     const meta: unknown = JSON.parse(bytes.toString('utf8'));
     const absPath = meta && typeof meta === 'object' && 'absPath' in meta ? meta.absPath : undefined;
     if (typeof absPath !== 'string' || !absPath) return false;
-    const storedDirName = memoryScopeDirName(absPath);
-    const expectedDirName = path.basename(dir);
-    const matchesDirName = process.platform === 'win32'
-      ? storedDirName.toLowerCase() === expectedDirName.toLowerCase()
-      : storedDirName === expectedDirName;
-    if (!matchesDirName) return false;
     if (absPath.startsWith('ssh:') || expectedPath.startsWith('ssh:')) return absPath === expectedPath;
-    const storedPath = path.resolve(absPath);
-    const sourcePath = path.resolve(expectedPath);
-    return process.platform === 'win32'
-      ? storedPath.toLowerCase() === sourcePath.toLowerCase()
-      : storedPath === sourcePath;
+    if (!path.isAbsolute(absPath) || !path.isAbsolute(expectedPath)) return false;
+    return localMemoryPathIdentity(absPath) === localMemoryPathIdentity(expectedPath);
   } catch {
     return false;
   }
@@ -188,22 +179,22 @@ export async function collectLearnProfile(
     if (originWorkdir && !isDialogueWorkdir(originWorkdir)) {
       const key = await resolveMemoryScopeKey(originWorkdir);
       scopedLabel = path.basename(originWorkdir);
-      const canonicalDir = memoryScopeDirName(key);
-      const legacyDir = memoryScopeDirName(originWorkdir);
-      const scopeDirs = [{ name: canonicalDir, isLegacy: false }];
-      if (legacyDir !== canonicalDir) scopeDirs.push({ name: legacyDir, isLegacy: true });
       const seenScopeDirs = new Set<string>();
-      for (const { name, isLegacy } of scopeDirs) {
-        const scopedDir = await resolveScopedMemoryDirectory(root, name);
-        if (!scopedDir) continue;
-        const scopeIdentity = process.platform === 'win32' ? scopedDir.toLowerCase() : scopedDir;
-        if (seenScopeDirs.has(scopeIdentity)) continue;
-        seenScopeDirs.add(scopeIdentity);
-        if (isLegacy && !(await matchesStoredScopePath(scopedDir, originWorkdir))) continue;
-        const isActive = await fs.lstat(path.join(scopedDir, SUBSCOPE_MERGE_RECEIPT)).then(
-          () => false, (error: NodeJS.ErrnoException) => error.code === 'ENOENT',
-        );
-        if (isActive) scopedFiles.push(...(await listShardFiles(scopedDir, ['user', 'feedback', 'project'])));
+      const memoryRoot = await resolveScopedMemoryDirectory(root, '');
+      for (const scope of new Set([key, originWorkdir])) {
+        if (!memoryRoot) break;
+        for (const name of activeMemoryScopeDirNames(memoryRoot, scope)) {
+          const scopedDir = await resolveScopedMemoryDirectory(root, name);
+          if (!scopedDir) continue;
+          const scopeIdentity = localMemoryPathIdentity(scopedDir);
+          if (seenScopeDirs.has(scopeIdentity) || !(await matchesStoredScopePath(scopedDir, scope))) break;
+          seenScopeDirs.add(scopeIdentity);
+          const isActive = await fs.lstat(path.join(scopedDir, SUBSCOPE_MERGE_RECEIPT)).then(
+            () => false, (error: NodeJS.ErrnoException) => error.code === 'ENOENT',
+          );
+          if (isActive) scopedFiles.push(...(await listShardFiles(scopedDir, ['user', 'feedback', 'project'])));
+          break;
+        }
       }
     }
 

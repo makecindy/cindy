@@ -84,6 +84,11 @@ export interface HostPluginWindowPrompts {
   resolveForm(caller: HostIpcHandlerContext, raw: unknown): Promise<{ handled: boolean }>;
   resolveModelPicker(caller: HostIpcHandlerContext, raw: unknown): Promise<{ handled: boolean; accepted: boolean }>;
   handleConfirmRequest(id: string, payload: unknown, isCurrent?: () => boolean): Promise<GhostPipeConfirmResult>;
+  confirmCompanionAllow?(
+    id: string,
+    prompt: { title: string; body: string; confirmText: string; cancelText: string },
+    isCurrent: () => boolean,
+  ): Promise<boolean>;
   requestForgeOidcInstallConfirm(
     facts: ForgeOidcInstallConfirmFacts,
     guard?: { isCurrent?: () => boolean; signal?: AbortSignal },
@@ -584,6 +589,41 @@ export function createHostPluginWindowPrompts(ports: HostPluginWindowPromptsPort
         return confirmSlot.handleRequest(id, payload);
       } finally {
         confirmGuard = null;
+      }
+    },
+    async confirmCompanionAllow(id, prompt, isCurrent) {
+      const ghost = isRuntimeAvailable() ? runtimeBinding?.getGhost(id) ?? null : null;
+      const original = ghost ? captureOriginalPrompt({ isCurrent }, true) : null;
+      if (!ghost || !original) throw Object.assign(new Error('HOST_NOT_READY'), { code: 'HOST_NOT_READY' });
+      const abort = new AbortController();
+      const pending = confirmPending.get(id) ?? new Set<AbortController>();
+      confirmPending.set(id, pending);
+      pending.add(abort);
+      const timeoutId = setTimeout(() => abort.abort(), confirmTimeoutMs);
+      timeoutId.unref?.();
+      const signal = AbortSignal.any([original.registration.signal, abort.signal]);
+      try {
+        return await ports.confirmations.confirmDocument({
+          registration: original.registration,
+          signal,
+          assertCurrent() {
+            if (signal.aborted || !original.isReplyCurrent()) expired();
+          },
+        }, {
+          ghostId: id,
+          ghostName: ghost.manifest.name,
+          ...(ghost.iconDataUrl ? { iconDataUrl: ghost.iconDataUrl } : {}),
+          title: prompt.title,
+          body: prompt.body,
+          confirmText: prompt.confirmText,
+          cancelText: prompt.cancelText,
+          danger: false,
+        }) && original.isReplyCurrent();
+      } finally {
+        clearTimeout(timeoutId);
+        pending.delete(abort);
+        if (!pending.size && confirmPending.get(id) === pending) confirmPending.delete(id);
+        original.release();
       }
     },
     async resolveForm(caller, raw) {

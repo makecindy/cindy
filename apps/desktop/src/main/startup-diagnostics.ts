@@ -5,6 +5,7 @@ import path from 'node:path';
 import { isRunningUnderArm64Translation } from './arm64Translation';
 import { createLogger } from './logger';
 import { readProcessStartTimes } from './processIdentity';
+import { logLinuxInputMethodEnv } from './linuxInputMethodEnv';
 
 const log = createLogger('startup-diagnostics');
 
@@ -671,7 +672,8 @@ export function formatAbnormalExitDiagnosis(
     `${beatIntervalSec !== null ? `, heartbeat interval ${beatIntervalSec}s` : ''}) — ` +
     `no graceful shutdown was recorded; ` +
     `likely native crash, external kill, or main-process hang. ` +
-    `If lastHeartbeatAt is much earlier than the disappearance time, the main event loop was hung. ` +
+    `A heartbeat gap alone cannot confirm a hang. Check this PID's logs after lastHeartbeatAt for ` +
+    `"failed to persist run marker" and compare nearby [memory-usage] eventLoopDelayP99Ms and eventLoopDelayMaxMs samples. ` +
     evidenceHint
   );
 }
@@ -801,6 +803,7 @@ function scheduleReusedPidCheck(store: RunMarkerStore, stillRunning: PreviousRun
 
 export function initStartupDiagnostics(): void {
   if (_store) return;
+  logLinuxInputMethodEnv();
   try {
     crashReporter.start({ uploadToServer: false });
     log.info(`crashReporter started (local-only), dumps dir: ${app.getPath('crashDumps')}`);

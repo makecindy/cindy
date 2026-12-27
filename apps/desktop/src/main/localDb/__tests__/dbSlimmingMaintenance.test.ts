@@ -18,7 +18,7 @@ import {
   runDbSlimmingMaintenance,
 } from '../dbSlimmingMaintenance';
 import { runPendingDbSlimmingAtStartup } from '../dbSlimmingStartup';
-import { readDbSlimmingAuxSummary } from '../dbSlimmingScan';
+import { readDbSlimmingAuxSummary, readDbSlimmingScan } from '../dbSlimmingScan';
 import {
   DbSlimmingCancelledError,
   DbSlimmingWorkerPreReplacementError,
@@ -1827,6 +1827,65 @@ describe('runDbSlimmingMaintenance', () => {
     expect(readDbSlimmingRequest(tmpDir)).toBeNull();
   });
 
+  it.each([false, true])('resumes a verified rollback when the displaced corrupt replacement is empty (default backup=%s)', async (backupEnabled) => {
+    const source = backupEnabled ? `${dbFilePath}.slimming-backup` : `${dbFilePath}.slimming-${REQUEST_ID}.rollback`;
+    const previous = `${source}.${REQUEST_ID}.previous`;
+    const work = `${dbFilePath}.slimming-${REQUEST_ID}.work`;
+    const displaced = `${work}.displaced`;
+    createMarkerDatabase(source, 'original');
+    if (backupEnabled) createMarkerDatabase(previous, 'older backup');
+    fs.writeFileSync(dbFilePath, '');
+    const pending = request({ phase: 'replacement-installed', backupEnabled });
+    writeDbSlimmingRequest(tmpDir, pending);
+
+    const rename = fs.renameSync.bind(fs);
+    const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (String(from) === displaced && String(to) === work) {
+        throw Object.assign(new Error('locked'), { code: 'EPERM' });
+      }
+      return rename(from, to);
+    });
+
+    const first = await runPendingDbSlimmingAtStartup({
+      userDataDir: tmpDir,
+      dbFilePath,
+      ownerId: pending.ownerId,
+      leaseKind: 'writer',
+      loadVectorExtension: () => false,
+      runMaintenance: runDbSlimmingMaintenance,
+      log,
+    });
+    renameSpy.mockRestore();
+
+    expect(first.originalDatabaseReady).toBe(false);
+    expect(readMarker(dbFilePath)).toBe('original');
+    expect(fs.lstatSync(displaced, { bigint: true }).size).toBe(0n);
+    const durable = readDbSlimmingRequest(tmpDir)!;
+    expect(durable.displacedRollbackVerified).toBe(true);
+
+    const second = await runPendingDbSlimmingAtStartup({
+      userDataDir: tmpDir,
+      dbFilePath,
+      ownerId: pending.ownerId,
+      leaseKind: 'writer',
+      loadVectorExtension: () => false,
+      runMaintenance: runDbSlimmingMaintenance,
+      log,
+    });
+
+    expect(second).toMatchObject({
+      handled: true,
+      originalDatabaseReady: true,
+      result: { status: 'failed', reason: 'cleanup-failed', originalDatabaseRestored: true },
+    });
+    expect(readMarker(dbFilePath)).toBe('original');
+    if (backupEnabled) expect(readMarker(source)).toBe('older backup');
+    else expect(fs.existsSync(source)).toBe(false);
+    expect(fs.existsSync(previous)).toBe(false);
+    expect(fs.existsSync(displaced)).toBe(false);
+    expect(readDbSlimmingRequest(tmpDir)).toBeNull();
+  });
+
   it.each([true, false])('retains a different checkpointed database after rollback rename fails (source installed=%s)', async (sourceInstalled) => {
     createMarkerDatabase(dbFilePath, 'unique checkpointed data');
     const pending = request();
@@ -2804,6 +2863,75 @@ describe('adoptDbSlimmingBackup', () => {
     }
     expect(readDbSlimmingAuxSummary(dbFilePath)).toMatchObject({
       compactableToolResultCount: 0, compactableToolResultBytes: 0,
+    });
+  });
+
+  it.each([
+    { archived: 0, includeActiveTasks: false, messages: 0, auxiliary: 3 },
+    { archived: 1, includeActiveTasks: false, messages: 1, auxiliary: 3 },
+    { archived: 1, includeActiveTasks: true, messages: 3, auxiliary: 2 },
+  ])('reports auxiliary cleanup with archived=$archived and includeActiveTasks=$includeActiveTasks', async ({
+    archived, includeActiveTasks, messages, auxiliary,
+  }) => {
+    const db = new Database(dbFilePath);
+    try {
+      db.exec(`
+        CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'desktop', updated_at INTEGER NOT NULL);
+        CREATE TABLE messages (id TEXT PRIMARY KEY, client_id TEXT NOT NULL, tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, role TEXT NOT NULL, content TEXT NOT NULL, session_id TEXT NOT NULL, created_at INTEGER NOT NULL);
+        CREATE TABLE chat_cache_rooms (namespace TEXT NOT NULL, room_id TEXT NOT NULL, state TEXT NOT NULL, version INTEGER NOT NULL);
+        CREATE TABLE chat_cache_messages (namespace TEXT NOT NULL, room_id TEXT NOT NULL, message_id TEXT NOT NULL, payload TEXT NOT NULL);
+        CREATE TABLE subagent_runs (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, status TEXT NOT NULL, ended_at INTEGER, updated_at INTEGER NOT NULL);
+        CREATE TABLE subagent_transcript_entries (sequence INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, entry TEXT NOT NULL);
+      `);
+      const bigOutput = JSON.stringify({ exitCode: 0, stdout: 'L'.repeat(12 * 1024) });
+      db.exec(`
+        INSERT INTO sessions (id, status, source, updated_at) VALUES ('bot-active', 'active', 'bot', 9000);
+        INSERT INTO chat_cache_rooms VALUES ('ns-1', 'room-1', '{"_cachedAt":1}', 1);
+        INSERT INTO chat_cache_messages VALUES ('ns-1', 'room-1', 'cm-1', '${'C'.repeat(4096)}');
+        INSERT INTO subagent_runs VALUES ('run-old', 'bot-active', 'completed', 300, 300);
+        INSERT INTO subagent_transcript_entries (run_id, entry) VALUES ('run-old', 'old-transcript');
+      `);
+      const insertMessage = db.prepare(
+        'INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+      );
+      insertMessage.run('m-bot-tool-old', 'c-to', 'bot-active', 'tool_result', bigOutput, 200);
+      insertMessage.run('m-bot-ctx', 'c-ctx', 'bot-active', 'context_rebuild', 'rebuild', 500);
+      if (archived) {
+        db.exec(`
+          INSERT INTO sessions VALUES ('archive', 'archived', 'desktop', 400);
+          INSERT INTO subagent_runs VALUES ('run-archive', 'archive', 'completed', 300, 300);
+          INSERT INTO subagent_transcript_entries (run_id, entry) VALUES ('run-archive', 'target-transcript');
+        `);
+        insertMessage.run('m-archive', 'c-archive', 'archive', 'user', 'hello', 200);
+      }
+      if (includeActiveTasks) db.exec("UPDATE sessions SET updated_at = 900 WHERE id = 'bot-active'");
+    } finally {
+      db.close();
+    }
+
+    const scan = readDbSlimmingScan({ dbFilePath, archivedBeforeMs: 1_000, includeActiveTasks });
+    expect(scan.messageCount).toBe(messages);
+    expect(scan.auxReclaimableCount).toBe(auxiliary);
+    const req = request({
+      archivedBeforeMs: 1_000,
+      includeActiveTasks,
+      scannedAt: Date.now(),
+      messageCount: scan.messageCount,
+      estimatedMessageBytes: scan.estimatedMessageBytes,
+    });
+    writeDbSlimmingRequest(tmpDir, req);
+    const outcome = await runDbSlimmingMaintenance({
+      userDataDir: tmpDir,
+      dbFilePath,
+      request: req,
+      log,
+    });
+    expect(outcome.result).toMatchObject({
+      status: 'completed',
+      activeTaskCount: includeActiveTasks ? 1 : 0,
+      deletedTaskCount: 0,
+      archivedTaskCount: archived,
+      messageCount: scan.messageCount + (scan.auxReclaimableCount ?? 0),
     });
   });
 });

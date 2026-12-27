@@ -273,6 +273,60 @@ describe('PlanActionCard 快捷键不跟着菜单一起触发', () => {
     keyOn(document.body, 'Enter');
     expect(onRespond).toHaveBeenCalledWith('p2', true);
   });
+
+  it.each(['Enter', 'Escape'])('处理完权限确认后仍按住 %s，不会处理随后出现的计划，松开再按才生效', (key) => {
+    const onPermission = vi.fn();
+    const onRespond = vi.fn();
+    const onCancel = vi.fn();
+    const { rerender } = render(createElement(PermissionPrompt, {permission: permission(), onRespond: onPermission}));
+    keyOn(document.body, key);
+    expect(onPermission).toHaveBeenCalledOnce();
+    rerender(createElement(PlanActionCard, {requestId: 'p3', onRespond, onCancel}));
+    keyOn(document.body, key, {repeat: true});
+    expect(onRespond).not.toHaveBeenCalled();
+    expect(onCancel).not.toHaveBeenCalled();
+    keyOn(document.body, key);
+    if (key === 'Enter') expect(onRespond).toHaveBeenCalledExactlyOnceWith('p3', true);
+    else expect(onCancel).toHaveBeenCalledExactlyOnceWith('p3');
+  });
+
+  const feedbackInput = () => screen.queryByRole('textbox') as HTMLTextAreaElement | null;
+  const openFeedback = () => fireEvent.click(screen.getByText('newChat.planReview.feedbackPlaceholder'));
+
+  it('按住 Esc 退出反馈框后，不会接着取消计划', () => {
+    const onCancel = vi.fn();
+    render(createElement(PlanActionCard, {requestId: 'p4', onRespond: vi.fn(), onCancel}));
+    openFeedback();
+    keyOn(feedbackInput()!, 'Escape');
+    expect(feedbackInput()).toBeNull();
+    keyOn(document.body, 'Escape', {repeat: true});
+    expect(onCancel).not.toHaveBeenCalled();
+    keyOn(document.body, 'Escape');
+    expect(onCancel).toHaveBeenCalledExactlyOnceWith('p4');
+  });
+
+  it('按住回车打开反馈框时，不会直接发出已有批注', () => {
+    const onRespond = vi.fn();
+    render(createElement(PlanActionCard, {
+      requestId: 'p5', onRespond, onCancel: vi.fn(),
+      annotations: [{id: 'a1', quote: 'step', comment: 'why'}],
+    }));
+    openFeedback();
+    expect(fireEvent.keyDown(feedbackInput()!, {key: 'Enter', repeat: true})).toBe(false);
+    expect(onRespond).not.toHaveBeenCalled();
+    keyOn(feedbackInput()!, 'Enter');
+    expect(onRespond).toHaveBeenCalledExactlyOnceWith('p5', false, expect.stringContaining('why'));
+  });
+
+  it('反馈框忽略按住 Esc 的重复按键，保留已写内容', () => {
+    render(createElement(PlanActionCard, {requestId: 'p6', onRespond: vi.fn(), onCancel: vi.fn()}));
+    openFeedback();
+    fireEvent.change(feedbackInput()!, {target: {value: 'draft'}});
+    keyOn(feedbackInput()!, 'Escape', {repeat: true});
+    expect(feedbackInput()?.value).toBe('draft');
+    keyOn(feedbackInput()!, 'Escape');
+    expect(feedbackInput()).toBeNull();
+  });
 });
 
 describe('AskUserQuestionPrompt 数字键只在无人认领时作答', () => {
