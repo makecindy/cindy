@@ -267,7 +267,6 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
         for (let index = 0; index < rows.length; index++) {
           const bytes = Buffer.byteLength(JSON.stringify(rows[index]), 'utf8');
           if (scannedRows >= rowBudget || scannedBytes + bytes > MAX_HISTORY_SCAN_BYTES) {
-            // Rows arrive newest first. Keep the prefix so projection can find a complete turn.
             if (index > 0) {
               chunks.push(rows.slice(0, index).reverse());
               stale = true;
