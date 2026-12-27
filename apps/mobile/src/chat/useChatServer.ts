@@ -1386,15 +1386,23 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     }
     if (action === 'cancel') {
       if (row.enqueueStarted || row.state === 'sending') throw new Error('MESSAGE_ALREADY_SENDING');
-      await mobileDurableOutbox.remove(row);
-      cancelAdoptedInFlightUploads(row);
-      for (const upload of row.uploads) {
+      const owner = getMobileAuthOwner();
+      const cancelled = await mobileDurableOutbox.cancelPending(row, current => {
+        if (!isMobileAuthOwnerCurrent(owner) || owner.accountKey !== current.accountId) throw new Error('OWNER_CHANGED');
+        if (current.enqueueStarted || current.state === 'sending' || current.chat?.messageId) {
+          throw new Error('MESSAGE_ALREADY_SENDING');
+        }
+        return 'remove';
+      });
+      if (!cancelled) return;
+      cancelAdoptedInFlightUploads(cancelled);
+      for (const upload of cancelled.uploads) {
         if (upload.pendingTransfer?.transferId) {
           void cancelNativeBackgroundUpload(upload.pendingTransfer.transferId).catch(() => undefined);
         }
       }
-      if (row.uploads.length > 0) {
-        void removeOutboxFiles(row).catch(() => undefined);
+      if (cancelled.uploads.length > 0) {
+        void removeOutboxFiles(cancelled).catch(() => undefined);
       }
     } else if (row.state === 'failed' && !row.suspended) {
       await mobileDurableOutbox.update(row, { state: 'queued', error: undefined });

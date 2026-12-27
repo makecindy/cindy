@@ -1,4 +1,5 @@
 import type { ProviderShareGroupState } from '@cindy/device-link';
+import { readHostProviderShareReserve } from '../../../desktop/src/main/device-link/providerShareReserveRuntime.js';
 import { readTurnUsageResetAt } from '../../../desktop/src/main/goal-host/usageLimit.js';
 import type { ResolvedProviderGroupMember } from '../../../desktop/src/main/provider-group/directory.js';
 import type { ProviderGroupOwnerScope } from '../../../desktop/src/main/provider-group/runtime.js';
@@ -53,6 +54,7 @@ export interface HostShareGroupGuestRuntimeDeps {
     nativeSessionId?: string,
   ): Promise<boolean>;
   readResetAt?: ShareGroupRelayPorts['readResetAt'];
+  readLocalReservePercent?: ShareGroupRelayPorts['readLocalReservePercent'];
   now?: () => number;
 }
 
@@ -104,6 +106,10 @@ export function createHostShareGroupGuestRuntime(deps: HostShareGroupGuestRuntim
       owner: { router: scope.router, externalLoad: scope.externalLoad, isCurrent },
       now,
       readResetAt,
+      readLocalReservePercent: providerId => {
+        check();
+        return (deps.readLocalReservePercent ?? readHostProviderShareReserve)(providerId);
+      },
       readGroup: providerId => { check(); return source.readGroup(providerId); },
       capture: () => check,
       admit: check,
