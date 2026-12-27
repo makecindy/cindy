@@ -15236,6 +15236,7 @@
       "hideFailed": "仲間の表示・非表示を変更できませんでした。",
       "moreActions": "{{name}} のその他の操作",
       "viewIcons": "アバター",
+      "viewCompact": "コンパクトリスト",
       "showCollapsedTeammateAvatars": "折りたたみ時にアバターを表示",
       "sectionExpand": "仲間を展開",
       "showLess": "折りたたむ",

@@ -280,6 +280,10 @@ In your buddy’s settings on desktop, check or change **Main Computer**. If tha
 
 The buddy’s conversation history follows the buddy. Sidebar sessions stay on their respective computers, as do working directories, connections and local files. If the sidebar can’t read sessions from the previous computer, you can still see what’s already loaded. Reconnect to that computer to refresh its list. To see only sessions on this computer, select only **Local** under **Session scope**.
 
+## Change the buddy list layout
+
+In the desktop sidebar, click **Switch view style** next to the buddies heading and choose **Compact list**. Each row still shows the name, time, latest message, and status. If you see avatars when the section is collapsed, click **+N** to return to your last list layout. The default is **List**. This computer remembers the choice separately for each account.
+
 ## Pin a buddy
 
 Right-click a buddy in the desktop sidebar and choose **Pin**. You can pin buddies on this computer or another connected computer. Your other devices show the same pin when they connect to the computer that runs the buddy. Unpin from any connected device to update the others.

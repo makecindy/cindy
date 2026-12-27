@@ -15236,6 +15236,7 @@
       "hideFailed": "未能變更夥伴的隱藏狀態",
       "moreActions": "{{name}} 的更多操作",
       "viewIcons": "頭像",
+      "viewCompact": "精簡列表",
       "showCollapsedTeammateAvatars": "收起時顯示頭像",
       "sectionExpand": "展開夥伴",
       "showLess": "收起",

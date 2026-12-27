@@ -15236,6 +15236,7 @@
       "hideFailed": "동반자 숨김 상태를 변경하지 못했습니다.",
       "moreActions": "{{name}} 추가 작업",
       "viewIcons": "아바타",
+      "viewCompact": "간결한 목록",
       "showCollapsedTeammateAvatars": "접었을 때 아바타 표시",
       "sectionExpand": "동반자 펼치기",
       "showLess": "접기",
