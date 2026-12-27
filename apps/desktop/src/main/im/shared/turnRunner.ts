@@ -211,6 +211,8 @@ import {
   isChannelFallbackCandidateError,
   isChannelOverloadError,
   isChannelOverloadRetryable,
+  isPoisonedAcpRuntimeCatalogError,
+  poisonedAcpCloseWarning,
   isPreDispatchAccountSwitchError,
   isPreDispatchFallbackCandidateError,
   requiresAcpTransientRuntimeRebuild,
@@ -6136,6 +6138,18 @@ export function createTurnRunner(
       }
     }
     if (turn) settleTurnTerminal(turn);
+    if (
+      deps.acquirePendingAgentSwitch &&
+      !failedSession.remoteHostId &&
+      !failedSession.agentDeviceId &&
+      isPoisonedAcpRuntimeCatalogError(errData, undefined, state.providerId)
+    ) {
+      const maker = getMaker();
+      if (typeof maker.closeSessionIfCurrent === 'function') {
+        await maker.closeSessionIfCurrent(failedSession, 'runtime-refresh', { afterCurrentTurn: true })
+          .catch((error: unknown) => log.warn(poisonedAcpCloseWarning('closeSessionIfCurrent', error)));
+      }
+    }
     if (finishDeferredDetachIfIdle(state)) return;
     if (forgetIfClosedAndIdle(state, 'maker session closed after terminal turn error')) return;
     maybeDispatchNextQueued(state, userId);

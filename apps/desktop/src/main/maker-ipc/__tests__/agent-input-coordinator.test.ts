@@ -2707,6 +2707,160 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     expect(second.recovery).toMatchObject({ clientId: 'queued', workdirFailureId: expect.any(String) });
     expect(second.recovery).not.toEqual(first.recovery);
   });
+  it('counts idle time before the first inspection when a deferred drain has not run', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const h = createHarness(), sid = 'delayed-drain';
+      h.coordinator.enqueue(sid, makeItem('first', 'work', {
+        origin: { kind: 'session', senderSessionId: 'sender', displayText: 'work' },
+      }), { deferDrain: true });
+      vi.setSystemTime(Date.now() + 61_000);
+      expect(h.coordinator.getQueueStall(sid)).toEqual({ queuedMessageId: 'first', reason: 'dispatch_blocked' });
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledOnce();
+      expect(h.coordinator.getQueueStall(sid)).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cancels the idle head recheck when closing without waking queued input', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const h = createHarness(), sid = 'idle-head-close';
+      h.setHasPendingCredentialSwitch(() => true);
+      h.coordinator.enqueue(sid, makeItem('first', 'queued', {
+        origin: { kind: 'session', senderSessionId: 'sender', displayText: 'queued' },
+      }));
+      await flush();
+      await vi.advanceTimersByTimeAsync(59000);
+      h.coordinator.onSessionClosed(sid, { wakeQueuedInput: false });
+      h.setHasPendingCredentialSwitch(null);
+      await vi.advanceTimersByTimeAsync(61000);
+      expect(h.sendToAgent).not.toHaveBeenCalled();
+      expect(h.coordinator.getQueueInspection(sid)).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the idle head recheck when a queued steer falls back before delivery', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const h = createHarness(), sid = 'idle-head-steer';
+      h.setHasPendingCredentialSwitch(() => true);
+      const item = makeItem('first', 'queued', {
+        origin: { kind: 'session', senderSessionId: 'sender', displayText: 'queued' },
+      });
+      h.coordinator.enqueue(sid, item);
+      await flush();
+      await vi.advanceTimersByTimeAsync(59000);
+      await expect(h.coordinator.steer(sid, item, { removeFromQueue: true })).resolves.toBe(true);
+      await flush();
+      expect(h.steerToAgent).not.toHaveBeenCalled();
+      expect(h.sendToAgent).not.toHaveBeenCalled();
+      h.setHasPendingCredentialSwitch(null);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(h.sendToAgent).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['source', 'size'])('rechecks an unsent session follower after screening splits the batch by %s', async split => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const h = createHarness(), sid = 'idle-head-split';
+      const screened: string[] = [];
+      h.setScreenUserMessage(async (_sid, _text, item) => {
+        screened.push(item.clientId);
+        return item.clientId === 'first'
+          ? { action: 'rewrite', text: split === 'source' ? '/command' : 'x'.repeat(32_000), ghostId: 'g', ghostName: 'G' }
+          : { action: 'allow' };
+      });
+      h.setRunning(true);
+      for (const id of ['first', 'second']) h.coordinator.enqueue(sid, makeSessionBatchItem(id));
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'done');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(screened).toEqual(['first', 'second']);
+      expect(queuedSendClientIds(h.sendToAgent.mock.calls[0]![3])).toEqual(['first']);
+
+      h.setHasPendingCredentialSwitch(() => true);
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'done');
+      await vi.advanceTimersByTimeAsync(59_000);
+      expect(h.sendToAgent).toHaveBeenCalledOnce();
+      h.setHasPendingCredentialSwitch(null);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+      expect(queuedSendClientIds(h.sendToAgent.mock.calls[1]![3])).toEqual(['second']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the idle head recheck deadline across directory and text changes', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const h = createHarness(), sid = 'idle-head-edit';
+      h.setHasPendingCredentialSwitch(() => true);
+      h.coordinator.enqueue(sid, makeItem('first', 'original', {
+        origin: { kind: 'session', senderSessionId: 'sender', displayText: 'original' },
+      }));
+      await flush();
+      await vi.advanceTimersByTimeAsync(59000);
+      h.coordinator.updateQueuedWorkingDir(sid, '/new-dir');
+      h.coordinator.updateText(sid, 'first', 'edited');
+      h.setHasPendingCredentialSwitch(null);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(h.sendToAgent).toHaveBeenCalledOnce();
+      expect(h.sendToAgent.mock.calls[0]?.[1]).toMatchObject({ content: 'edited' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('tracks only a continuously idle visible head and rechecks admission once', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const h = createHarness(), sid = 'idle-head';
+      h.setHasPendingCredentialSwitch(() => true);
+      const stall = () => h.coordinator.getQueueStall(sid);
+      for (const id of ['first', 'second']) h.coordinator.enqueue(sid, makeItem(id, id, {
+        origin: { kind: 'session', senderSessionId: 'sender', displayText: id },
+      }));
+      await flush();
+      await vi.advanceTimersByTimeAsync(59000);
+      expect(stall()).toBeUndefined();
+      h.setRunning(true);
+      await vi.advanceTimersByTimeAsync(61000);
+      expect(stall()).toBeUndefined();
+      h.setRunning(false);
+      h.setPendingInteraction(true);
+      await vi.advanceTimersByTimeAsync(61000);
+      expect(stall()).toBeUndefined();
+      h.setPendingInteraction(false);
+      h.coordinator.setExecutionPaused(sid, true);
+      await vi.advanceTimersByTimeAsync(61000);
+      expect(stall()).toBeUndefined();
+      h.coordinator.setExecutionPaused(sid, false);
+      await flush();
+      await vi.advanceTimersByTimeAsync(61000);
+      expect(stall()).toEqual({ queuedMessageId: 'first', reason: 'dispatch_blocked' });
+      expect(h.sendToAgent).not.toHaveBeenCalled();
+      h.coordinator.remove(sid, 'first');
+      await flush();
+      expect(stall()).toBeUndefined();
+      h.setHasPendingCredentialSwitch(null);
+      await vi.advanceTimersByTimeAsync(61000);
+      expect(h.sendToAgent).toHaveBeenCalledOnce();
+      expect(stall()).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('does not suggest model retry or replay an unconfirmed session delivery on resume', async () => {
     const h = createHarness(), sid = 'uncertain-model-delivery';
     h.sendToAgent.mockRejectedValueOnce(turnDispatchUnconfirmedError('[MODEL_SELECTION_UNAVAILABLE] Unconfirmed'));
@@ -2715,6 +2869,12 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     }));
     await flush();
     expect(h.coordinator.getVisibleQueueBlock(sid)).toBeUndefined();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000);
+    try {
+      expect(h.coordinator.getQueueStall(sid)).toEqual({ queuedMessageId: 'first', reason: 'delivery_unknown' });
+    } finally {
+      clock.mockRestore();
+    }
     const result = await runSessionExecutionAction({ targetSessionId: sid, action: 'resume', beforeMutation: async () => {} },
       { coordinator: h.coordinator, persist: async () => {}, compact: async () => {} });
     await flush();
@@ -9941,6 +10101,34 @@ describe('AgentInputCoordinator send transaction', () => {
       expect(projection.recovery).toEqual({ kind: 'queue-head', clientId: 'q-steer-image' });
     },
   );
+
+  it.each(['unsupported', 'oversized'])('counts idle time after the dispatch boundary clears following done for a rejected image steer (%s)', async failure => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const h = createHarness(), sid = 'image-steer-boundary';
+      h.coordinator.enqueue(sid, makeItem('original', 'start'));
+      await flush();
+      const item = makeItem('image', 'describe the screenshot');
+      h.coordinator.enqueue(sid, item);
+      await flush();
+      h.steerToAgent.mockRejectedValueOnce(failure === 'unsupported'
+        ? createModelImageInputUnsupportedError()
+        : new TurnDispatchRejectedError('oversized', { diagnostic: 'acp-image-prompt-too-large' }));
+      await expect(h.coordinator.steer(sid, item, { removeFromQueue: true })).resolves.toBe(false);
+      h.setLiveRunning(false);
+      h.coordinator.onTurnEvent(sid, 'done');
+      await flush();
+      expect(h.coordinator.getProjection(sid).recovery).toEqual({ kind: 'queue-head', clientId: 'image' });
+
+      h.setRunning(false);
+      h.coordinator.refreshTailRecovery(sid);
+      vi.setSystemTime(Date.now() + 61_000);
+      expect(h.coordinator.getQueueStall(sid)).toEqual({ queuedMessageId: 'image', reason: 'retry_required' });
+      expect(h.sendToAgent).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('retries a queue-head recovery when an external live reservation clears without a terminal event', async () => {
     vi.useFakeTimers();
