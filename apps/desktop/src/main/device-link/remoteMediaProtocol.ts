@@ -17,7 +17,7 @@ import { isVideoCoverUrl } from '../../shared/videoCoverUrl';
 import { parseRangeHeader } from '../videoProtocol';
 import * as blobStore from '../cindy-media/blobStore.desktop';
 import * as ledger from '../cindy-media/ledger';
-import { buildRangedFileResponse, buildRangedMediaResponse } from '../cindy-media/rangeResponse';
+import { buildRangedFileResponse, buildRangedMediaResponse, mediaResponseBody } from '../cindy-media/rangeResponse';
 import { restrictSvg } from '../cindy-media/svgDocument';
 import { svgPreviewResponder } from '../cindy-media/svgPreview.desktop';
 import { VIDEO_COVER_MIME, videoCoverResponse } from '../cindy-media/videoCover';
@@ -782,10 +782,7 @@ function serveLocal(
   const totalSize = buffer.byteLength;
   const range = parseRangeHeader(rangeHeader, totalSize);
   const view = range ? buffer.subarray(range.start, range.end + 1) : buffer;
-  const body = view.buffer instanceof ArrayBuffer
-    ? new Uint8Array(view.buffer, view.byteOffset, view.byteLength)
-    : new Uint8Array(view);
-  return new Response(body, {
+  return new Response(mediaResponseBody(view), {
     status: range ? 206 : 200,
     headers: {
       'Content-Type': entry.mimeType,
