@@ -275,22 +275,25 @@ class ChatConnectionService : Service() {
         ws.close(1000, null)
       }
       override fun onClosed(ws: WebSocket, code: Int, reason: String) {
-        if (socket === ws) socket = null
+        releaseSocket(ws)
         reconnect(config, connection)
       }
       override fun onFailure(ws: WebSocket, error: Throwable, response: Response?) {
-        if (socket === ws) socket = null
-        if (response?.code == 401) {
-          failedAuthToken = config.token
-          requestRefresh(true)
-        }
-        reconnect(config, connection)
+        releaseSocket(ws)
+        reconnect(config, connection, unauthorized = response?.code == 401)
       }
     })
   }
-  private fun reconnect(config: ChatConnection, connection: ChatReconnectBackoff.Connection) {
+  private fun releaseSocket(ws: WebSocket) {
+    executeIfActive { if (socket === ws) socket = null }
+  }
+  private fun reconnect(config: ChatConnection, connection: ChatReconnectBackoff.Connection, unauthorized: Boolean = false) {
     backoff.ended(connection)
     if (!current(config)) return
+    if (unauthorized) {
+      failedAuthToken = config.token
+      requestRefresh(true)
+    }
     if (failedAuthToken == config.token) {
       markAuthParked()
       return
