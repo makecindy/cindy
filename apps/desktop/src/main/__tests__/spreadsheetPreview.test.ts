@@ -243,6 +243,23 @@ describe('readSpreadsheetPreview', () => {
     expect(details.rows[1][1]).toBe('yes');
   });
 
+  it('formats linked values and falls back to the URL only for an empty label', async () => {
+    const workbook = new ExcelJS.Workbook();
+    const hyperlink = 'https://example.com/report';
+    workbook.addWorksheet('Report').addRow([
+      { text: 'Details', hyperlink }, 12.5, 0, false, true, new Date(Date.UTC(2026, 0, 15)), '',
+    ]);
+    const zip = await JSZip.loadAsync(await workbook.xlsx.writeBuffer());
+    const sheet = 'xl/worksheets/sheet1.xml';
+    const xml = await zip.file(sheet)!.async('string');
+    zip.file(sheet, xml.replace(/<hyperlink ref="A1"[^>]*\/>/, link =>
+      Array.from('ABCDEFG', column => link.replace('A1', column + '1')).join('')));
+    const buffer = await zip.generateAsync({ type: 'nodebuffer' });
+
+    const data = await readSpreadsheetPreview({ filePath: ABS }, makeDeps(buffer));
+    expect(data.rows).toEqual([['Details', '12.5', '0', 'FALSE', 'TRUE', '2026-01-15', hyperlink]]);
+  });
+
   it('renders a translated shared formula when there is no cached result', async () => {
     const workbook = new ExcelJS.Workbook();
     const sheet = workbook.addWorksheet('Report');
