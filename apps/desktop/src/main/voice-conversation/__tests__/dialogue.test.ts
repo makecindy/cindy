@@ -919,7 +919,7 @@ it('generates a speech reply once on the model computer without local generation
   h.sqlite!.prepare("UPDATE sessions SET agent_device_id = 'other-device' WHERE id = 'main'").run();
   h.remote.mockResolvedValueOnce('{"say":"Hello."}');
   const call = await start();
-  expect(h.probe.mock.calls[0][0]).toBe('other-device');
+  expect(h.probe).toHaveBeenCalledExactlyOnceWith('other-device');
   await call.submit('input', 'Hi', false);
   await vi.waitFor(() => expect(storedRecord()?.record.turns).toHaveLength(2));
   expect(h.remote).toHaveBeenCalledOnce();
