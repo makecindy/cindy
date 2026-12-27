@@ -1,3 +1,4 @@
+import type { GroupToolOutcome } from '@cindy/mcps';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   buildGroupReplyFollowMessage,
@@ -35,14 +36,15 @@ function message(id: string, seq: number, extra: Partial<FakeMessage> = {}): Fak
 }
 
 function harness(options: {
-  deliver?: (input: GroupReplyFollowDelivery) => GroupReplyFollowDeliveryResult;
+  deliver?: (input: GroupReplyFollowDelivery) => GroupReplyFollowDeliveryResult | Promise<GroupReplyFollowDeliveryResult>;
+  current?: () => boolean;
   records?: GroupReplyFollowRecord[];
 } = {}) {
   let stored: GroupReplyFollowRecord[] = structuredClone(options.records ?? []);
   let clock = 1_000_000;
   const groupMessages: FakeMessage[] = [];
   const deliveries: GroupReplyFollowDelivery[] = [];
-  const reads = vi.fn(async (input: { groupId: string; threadRootId?: string; afterSeq: string; limit: number }) => {
+  const reads = vi.fn(async (input: { groupId: string; threadRootId?: string; afterSeq: string; limit: number }): Promise<GroupToolOutcome> => {
     const after = BigInt(input.afterSeq);
     const rows = groupMessages
       .filter(m => BigInt(m.seq) > after)
@@ -58,11 +60,11 @@ function harness(options: {
       deliveries.push(input);
       return options.deliver ? options.deliver(input) : 'delivered';
     },
-    current: () => true,
+    current: options.current ?? (() => true),
     now: () => clock,
   });
-  const start = () => follows.follow({
-    sessionId: 'task-1', groupId: GROUP, groupName: 'xd-payroll', questionMessageId: QUESTION, askerActorId: ASKER, seq: '10',
+  const start = (groupId = GROUP, questionMessageId = QUESTION) => follows.follow({
+    sessionId: groupId === GROUP ? 'task-1' : groupId, groupId, groupName: 'xd-payroll', questionMessageId, askerActorId: ASKER, seq: '10',
   });
   return {
     follows, start, reads, deliveries, groupMessages,
@@ -74,6 +76,111 @@ function harness(options: {
 describe('group reply follow-ups', () => {
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); });
+
+  it('lets another group finish while the first group is reading and serializes questions within a group', async () => {
+    const h = harness();
+    const gate = Promise.withResolvers<void>();
+    const read = h.reads.getMockImplementation()!;
+    h.reads.mockImplementationOnce(async input => { await gate.promise; return read(input); });
+    h.start();
+    h.start(GROUP, 'question-2');
+    h.start('fast');
+    h.groupMessages.push(message('one', 11), message('two', 12, { thread_root_id: 'question-2' }));
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(h.deliveries.map(d => d.groupId)).toEqual(['fast']);
+    expect(h.reads).toHaveBeenCalledTimes(4);
+    const drained = vi.fn();
+    const flush = h.follows.flush().then(drained);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(drained).not.toHaveBeenCalled();
+    gate.resolve();
+    await flush;
+    expect(h.deliveries.map(d => [d.groupId, d.messageId])).toEqual([['fast', 'one'], [GROUP, 'one'], [GROUP, 'two']]);
+    expect(h.records().map(r => r.deliveries)).toEqual([1, 1, 1]);
+  });
+
+  it('bounds concurrent deliveries and gives a waiting group a turn before draining a busy group', async () => {
+    const gate = Promise.withResolvers<GroupReplyFollowDeliveryResult>();
+    const h = harness({ deliver: input => input.groupId === GROUP ? gate.promise : new Promise(resolve => {
+      setTimeout(() => resolve('delivered'), 100);
+    }) });
+    h.start();
+    h.start(GROUP, 'question-2');
+    for (const group of ['b', 'c', 'd', 'e']) h.start(group);
+    h.groupMessages.push(message('one', 11), message('two', 12, { thread_root_id: 'question-2' }));
+    const flush = h.follows.flush();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.deliveries.map(d => d.groupId)).toEqual([GROUP, 'b', 'c', 'd']);
+    expect(h.reads).toHaveBeenCalledTimes(8);
+    gate.resolve('delivered');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.deliveries.map(d => d.groupId)).toEqual([GROUP, 'b', 'c', 'd', 'e']);
+    await vi.advanceTimersByTimeAsync(100);
+    await flush;
+    expect(h.deliveries.at(-1)).toMatchObject({ groupId: GROUP, messageId: 'two' });
+    expect(h.records().every(record => record.deliveries === 1 && !record.pending)).toBe(true);
+  });
+
+  it('coalesces queued scans without losing a newer reply behind a pending delivery', async () => {
+    const gate = Promise.withResolvers<GroupReplyFollowDeliveryResult>();
+    const h = harness({ deliver: vi.fn().mockReturnValueOnce(gate.promise).mockReturnValue('delivered') });
+    h.start();
+    h.groupMessages.push(message('first', 11));
+    await vi.advanceTimersByTimeAsync(1_500);
+    h.groupMessages.push(message('later', 12));
+    for (let index = 0; index < 3; index++) {
+      h.follows.notifyGroup(GROUP);
+      await vi.advanceTimersByTimeAsync(1_500);
+    }
+    expect(h.deliveries).toHaveLength(1);
+    expect(h.reads).toHaveBeenCalledTimes(2);
+    gate.resolve('retry');
+    await h.follows.flush();
+    expect(h.deliveries.map(d => d.messageId)).toEqual(['first', 'first', 'later']);
+    expect(h.deliveries[1]!.clientId).toBe(h.deliveries[0]!.clientId);
+    expect(h.reads).toHaveBeenCalledTimes(4);
+    expect(h.records()[0]).toMatchObject({ deliveries: 2, threadSeq: '12' });
+  });
+
+  it('keeps a group occupied until both reads settle even when one rejects', async () => {
+    const h = harness();
+    const gate = Promise.withResolvers<void>();
+    const read = h.reads.getMockImplementation()!;
+    h.reads.mockRejectedValueOnce(new Error('offline')).mockImplementationOnce(async input => {
+      await gate.promise;
+      return read(input);
+    });
+    h.start();
+    h.start(GROUP, 'question-2');
+    h.groupMessages.push(message('two', 12, { thread_root_id: 'question-2' }));
+    const flush = h.follows.flush();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.reads).toHaveBeenCalledTimes(2);
+    gate.resolve();
+    await flush;
+    expect(h.deliveries.map(d => d.messageId)).toEqual(['two']);
+    expect(h.records()[0]).toMatchObject({ deliveries: 0, threadSeq: '10', mainSeq: '10' });
+  });
+
+  it.each(['dispose', 'owner change'])('drops queued and late reads on %s', async reason => {
+    let current = true;
+    const h = harness({ current: () => current });
+    const gate = Promise.withResolvers<void>();
+    const read = h.reads.getMockImplementation()!;
+    h.reads.mockImplementationOnce(async input => { await gate.promise; return read(input); });
+    h.start();
+    h.start(GROUP, 'question-2');
+    for (let i = 0; i < 101; i++) h.groupMessages.push(message('reply-' + i, 11 + i));
+    const flush = h.follows.flush();
+    await vi.advanceTimersByTimeAsync(0);
+    if (reason === 'dispose') h.follows.dispose();
+    else current = false;
+    gate.resolve();
+    await flush;
+    expect(h.reads).toHaveBeenCalledTimes(2);
+    expect(h.deliveries).toEqual([]);
+    expect(h.records().every(r => !r.pending && r.threadSeq === '10')).toBe(true);
+  });
 
   it('uses the client id prefix that register.ts lists as a durable delivery', () => {
     expect(GROUP_REPLY_FOLLOW_CLIENT_ID_PREFIX).toBe('group-reply-follow:');
@@ -117,6 +224,33 @@ describe('group reply follow-ups', () => {
     h.follows.notifyGroup(GROUP, [null]);
     await h.follows.flush();
     expect(h.reads).toHaveBeenCalled();
+  });
+
+  it.each([false, true])('continues merged scans past full pages with an earlier answer: %s', async earlier => {
+    const h = harness();
+    const gate = Promise.withResolvers<void>();
+    const read = h.reads.getMockImplementation()!;
+    h.reads.mockImplementationOnce(async input => { await gate.promise; return read(input); });
+    h.follows.follow({
+      sessionId: 'slow', groupId: GROUP, groupName: 'xd-payroll', questionMessageId: 'slow', askerActorId: ASKER, seq: '10',
+    });
+    await vi.advanceTimersByTimeAsync(1_500);
+    h.start();
+    await vi.advanceTimersByTimeAsync(1_500);
+    const quoted = { thread_root_id: null, quote: { message_id: QUESTION } };
+    for (let seq = 11; seq <= 510; seq++) {
+      h.groupMessages.push(message(String(seq), seq, earlier && seq === 11 ? quoted : { thread_root_id: null }));
+    }
+    h.groupMessages.push(message('late', 511, quoted));
+    h.follows.notifyGroup(GROUP, [{ threadRootId: null, quotedMessageId: QUESTION }]);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(h.reads).toHaveBeenCalledTimes(2);
+    gate.resolve();
+    await h.follows.flush();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(h.deliveries.map(d => d.messageId)).toEqual(earlier ? ['11', 'late'] : ['late']);
+    expect(h.records().find(r => r.questionMessageId === QUESTION)?.mainSeq).toBe('511');
+    expect(h.reads.mock.calls.filter(([input]) => !input.threadRootId && input.afterSeq === '510')).toHaveLength(1);
   });
 
   it('accepts a main timeline reply that quotes the question', async () => {
@@ -379,6 +513,43 @@ describe('group reply follow-ups', () => {
     h.follows.notifyGroup(GROUP);
     await h.follows.flush();
     expect(h.deliveries.map(d => d.messageId)).toEqual(['answer', 'answer', 'later']);
+  });
+
+  it.each(['read', 'timeout', 'delivery', 'persistent'] as const)('preserves one merged signal after a %s failure', async failure => {
+    let attempts = 0;
+    const h = harness({ deliver: () => failure === 'delivery' && !attempts++ ? 'retry' : 'delivered' });
+    const gate = Promise.withResolvers<void>();
+    const read = h.reads.getMockImplementation()!;
+    h.reads.mockImplementationOnce(async input => { await gate.promise; return read(input); });
+    h.follows.follow({
+      sessionId: 'slow', groupId: GROUP, groupName: 'xd-payroll', questionMessageId: 'slow', askerActorId: ASKER, seq: '10',
+    });
+    await vi.advanceTimersByTimeAsync(1_500);
+    h.start();
+    await vi.advanceTimersByTimeAsync(1_500);
+    h.groupMessages.push(message('answer', 11), message('later', 12));
+    h.follows.notifyGroup(GROUP, [{ threadRootId: QUESTION, quotedMessageId: null }]);
+    await vi.advanceTimersByTimeAsync(1_500);
+    let failures = 0;
+    h.reads.mockImplementation(async input => {
+      if (input.threadRootId === QUESTION && (failure === 'persistent' || ((failure === 'read' || failure === 'timeout') && failures === 0))) {
+        failures++;
+        return { ok: false, errorCode: failure === 'timeout' ? 'REQUEST_TIMEOUT' : 'SERVICE_ERROR', message: '' };
+      }
+      return read(input);
+    });
+    gate.resolve();
+    await vi.advanceTimersByTimeAsync(15_000);
+    const target = h.records().find(r => r.questionMessageId === QUESTION);
+    if (failure === 'persistent') {
+      expect(failures).toBe(2);
+      expect(target).toMatchObject({ deliveries: 0, threadSeq: '10' });
+    } else {
+      expect(target).toMatchObject({ deliveries: 1, threadSeq: '12' });
+      expect(h.deliveries.at(-1)?.messageId).toBe('later');
+      if (failure === 'delivery') expect(h.deliveries[1]!.clientId).toBe(h.deliveries[0]!.clientId);
+    }
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('drops the follow-up when the asking task is gone', async () => {
