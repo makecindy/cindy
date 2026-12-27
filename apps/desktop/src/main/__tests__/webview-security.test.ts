@@ -30,6 +30,7 @@ import {
   LOGIN_CAPTCHA_PARTITION,
 } from '../../shared/webviewPartition';
 import { getEffectiveAppShortcuts } from '../../shared/appShortcuts';
+import { installNativeTrackpad } from '../nativeTrackpad';
 import { CURRENT_APP_ID } from '../../shared/brandRegion';
 import * as appSessionState from '../appSessionState';
 import * as appShortcuts from '../app-shortcuts/index';
@@ -301,6 +302,39 @@ describe('installBrowserGuestHandlers(main-owned popup)', () => {
     contents.getOpenHandler = () => openHandler;
     return contents;
   }
+
+  it('keeps one set of browser listeners when the same guest attaches repeatedly', async () => {
+    const trackpad = await vi.importActual<typeof import('../nativeTrackpad')>('../nativeTrackpad');
+    const host = makeContents(1);
+    const guest = Object.assign(makeContents(42), { debugger: new EventEmitter() });
+    const other = Object.assign(makeContents(43), { debugger: new EventEmitter() });
+    installWebviewHardener();
+    const created = app.listeners('web-contents-created').at(-1) as (...args: unknown[]) => void;
+    try {
+      vi.mocked(installNativeTrackpad).mockImplementation((owner, contents, current) => {
+        trackpad.installNativeTrackpad(owner, contents, current, {
+          platform: 'darwin', load: () => null, window: () => null,
+        });
+      });
+      created({}, host);
+      const counts = Array.from({ length: 12 }, () => {
+        host.emit('did-attach-webview', {}, guest);
+        return guest.listenerCount('render-process-gone');
+      });
+      expect(counts).toEqual(Array(12).fill(1));
+      expect(guest.listenerCount('before-input-event')).toBe(1);
+      expect(guest.debugger.listenerCount('message')).toBe(1);
+      expect(guest.ipc.listenerCount(RSB_NOOPENER_HINT_CHANNEL)).toBe(1);
+      host.emit('did-attach-webview', {}, other);
+      expect(other.listenerCount('render-process-gone')).toBe(1);
+      guest.emit('destroyed');
+      other.emit('destroyed');
+      expect(host.listenerCount('destroyed')).toBe(0);
+    } finally {
+      app.removeListener('web-contents-created', created);
+      vi.mocked(installNativeTrackpad).mockReset();
+    }
+  });
 
   it.each([
     ['darwin', true],

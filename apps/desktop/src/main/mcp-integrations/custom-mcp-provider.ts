@@ -32,6 +32,7 @@ function headerEnvVar(id: string, headerName: string): string {
 export class CustomMcpProvider implements McpProvider {
   readonly name: string;
   readonly displayName: string;
+  readonly remoteCustomMcp = true;
   private readonly config: CustomMcpConfig;
   private readonly tokenReader: (id: string) => string | null;
   readonly supportsApps: boolean;

@@ -1,4 +1,11 @@
 import {
+  NOTIFY_ACTION_DETAIL_MAX_LENGTH,
+  NOTIFY_ACTION_MAX_OPTIONS,
+  NOTIFY_ACTION_OPTION_MAX_LENGTH,
+  NOTIFY_ACTION_QUESTION_MAX_LENGTH,
+  NOTIFY_BODY_MAX_LENGTH,
+} from '@cindy/device-link';
+import {
   answerKey,
   askAnswerError,
   buildAskUserQuestionDecision,
@@ -154,6 +161,15 @@ function notYetConnected(error: unknown): boolean {
   return ['NOT_CONNECTED', 'BACKPRESSURE', 'DEVICE_OFFLINE'].includes(errorCode(error));
 }
 
+function truncateNotifyText(text: string, limit: number): string {
+  let preview = '';
+  for (const character of text) {
+    if (preview.length + character.length > limit) break;
+    preview += character;
+  }
+  return preview;
+}
+
 function notificationDecision(
   alert: Exclude<NotificationActionRequest, { kind: 'reply' }>,
   pending: readonly PendingInteractionLike[],
@@ -175,11 +191,22 @@ function notificationDecision(
   if (!review) return null;
   const { question, labels, options } = review;
   const { answer, shownQuestion, shownBody, shownOptions, shownDetails } = alert;
-  const full = [question.question, ...labels.map((label, index) => `${index + 1}. ${label}`)].join('\n');
-  if (shownQuestion !== undefined ? shownQuestion !== question.question || !full.startsWith(shownBody) : full !== shownBody) return null;
-  if (JSON.stringify(labels) !== JSON.stringify(shownOptions)) return null;
-  const details = options.map((option) => option.description ?? '');
-  if (JSON.stringify(details.some(Boolean) ? details : []) !== JSON.stringify(shownDetails)) return null;
+  const text = question.question.trim();
+  const full = [text, ...labels.map((label, index) => `${index + 1}. ${label}`)].join('\n');
+  const body = truncateNotifyText(full, NOTIFY_BODY_MAX_LENGTH);
+  const expectedQuestion = body.length < full.length ? truncateNotifyText(text, NOTIFY_ACTION_QUESTION_MAX_LENGTH) : undefined;
+  if (shownQuestion !== expectedQuestion) return null;
+  if (shownBody !== body) {
+    const agentNetRetryCodePointLimits = [160, 140, 80];
+    const characters = Array.from(body);
+    if (!agentNetRetryCodePointLimits.some(limit => shownBody === characters.slice(0, limit).join(''))) return null;
+  }
+  const offered = labels.length > 0 && labels.length <= NOTIFY_ACTION_MAX_OPTIONS
+    && labels.every((label) => label.length <= NOTIFY_ACTION_OPTION_MAX_LENGTH && !hasControlCharacter(label));
+  if (!offered && question.answerConstraints?.choices) return null;
+  if (JSON.stringify(offered ? labels : []) !== JSON.stringify(shownOptions)) return null;
+  const details = options.map((option) => truncateNotifyText(option.description?.trim() ?? '', NOTIFY_ACTION_DETAIL_MAX_LENGTH));
+  if (JSON.stringify(offered && details.some(Boolean) ? details : []) !== JSON.stringify(shownDetails)) return null;
   let value: string;
   if ('option' in answer) {
     if (!labels.includes(answer.option)) return null;

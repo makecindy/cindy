@@ -8,6 +8,7 @@ import {
   setVisualMockAgentNetPreferences,
   subscribeVisualMockAgentNetPreferences,
 } from '@/debug/visualMock';
+import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { ActionInfoRow, SettingsGroup, SettingsSwitchRow } from '@/session/SettingsGroupRows';
 import { getActiveSelfHostedRelay } from './selfHostedRelayRouting';
 import { MobileAgentNetEngine } from './agentNetNative';
@@ -15,12 +16,12 @@ import { ensureMobileAgentNetIdentity } from './agentNetIdentity';
 import { readMobileAgentNetDirectory, writeMobileAgentNetDirectory } from './agentNetDirectoryCache';
 import { DEVICE_LINK_DEVICE_LIST_TIMEOUT_MS } from './networkWaitBudgets';
 import { setMobileAgentNetPreferences, useMobileAgentNetPreferences, waitForMobileAgentNetPreferences } from './agentNetPreferences';
+import { mobileAgentNetEnableFailureCode, mobileAgentNetEnableFailureKey, mobileAgentNetRejoinFailureKey, prepareMobileAgentNetEnable,
+  rejoinMobileDeviceForAgentNet, retryMobileAgentNetAfterRefusal } from './deviceRejoin';
 import {
   isMobileAgentNetReenrollmentApprovalReason,
   useMobileAgentNetIdentityRefusalReason,
 } from './agentNetRefusal';
-import { mobileAgentNetEnableFailureKey, mobileAgentNetRejoinFailureKey, prepareMobileAgentNetEnable, rejoinMobileDeviceForAgentNet,
-  retryMobileAgentNetAfterRefusal } from './deviceRejoin';
 
 const NOOP_UNSUBSCRIBE = () => undefined;
 const IDLE_VISUAL_MOCK_AGENT_NET_PREFERENCES = { enabled: false, onlyEncrypted: false };
@@ -57,30 +58,46 @@ export function AgentNetSettingsGroup({ deviceName }: { deviceName: string }) {
     if (busy) return;
     if (MOBILE_VISUAL_MOCK_ENABLED) { setVisualMockAgentNetPreferences(patch); return; }
     const owner = getMobileAuthOwner();
+    let stage: 'check' | 'listed' | 'identity' | 'directory' | 'rejoin' | 'preferences' = 'check';
     setBusy(true); setMessage(null);
     try {
       if (patch.enabled) {
         if (!nativeAvailable || !configured || !auth.deviceId) throw new Error('AGENT_NET_UNAVAILABLE');
         const options = { deviceId: auth.deviceId, deviceName, getAccessToken: auth.getAccessToken };
         await prepareMobileAgentNetEnable({
-          identity: () => ensureMobileAgentNetIdentity(options),
-          refreshDirectory: async identity => writeMobileAgentNetDirectory(identity, await identity.api.directory()),
-          hasLocalDirectory: async identity => !!(await readMobileAgentNetDirectory(identity)),
+          identity: () => { stage = 'identity'; return ensureMobileAgentNetIdentity(options); },
+          refreshDirectory: async identity => {
+            stage = 'directory';
+            await writeMobileAgentNetDirectory(identity, await identity.api.directory());
+          },
+          hasLocalDirectory: async identity => {
+            stage = 'directory';
+            return !!(await readMobileAgentNetDirectory(identity));
+          },
           official: () => getActiveSelfHostedRelay() === null,
           listed: async () => {
+            stage = 'listed';
             try {
               const list = await auth.apiFetch<{ devices: { deviceId: string }[] }>('/api/device-link/devices', {
                 baseUrl: getOfficialDeviceLinkApiBaseUrl(), timeoutMs: DEVICE_LINK_DEVICE_LIST_TIMEOUT_MS, cache: 'no-store' });
               return list.devices.some(device => device.deviceId === options.deviceId);
             } catch { return null; }
           },
-          rejoin: rejoinMobileDeviceForAgentNet,
+          rejoin: () => { stage = 'rejoin'; return rejoinMobileDeviceForAgentNet(); },
         });
       }
+      stage = 'preferences';
       if (!isMobileAuthOwnerCurrent(owner)) throw new Error('AGENT_NET_OWNER_CHANGED');
       await setMobileAgentNetPreferences(patch);
-    } catch (error) { if (isMobileAuthOwnerCurrent(owner)) setMessage(t(mobileAgentNetEnableFailureKey(error))); }
-    finally { setBusy(false); }
+    } catch (error) {
+      if (isMobileAuthOwnerCurrent(owner)) {
+        mobileDebugLog('warn', 'device-link', 'agent-net enable failed', {
+          stage,
+          code: mobileAgentNetEnableFailureCode(error),
+        });
+        setMessage(t(mobileAgentNetEnableFailureKey(error)));
+      }
+    } finally { setBusy(false); }
   }
   async function rejoin() {
     if (busy) return;

@@ -12,7 +12,13 @@ import { managedCutoverExitCode } from '../../desktop/src/main/profileHandoverRe
 import { hostFeishuCompanionPorts } from './feishu-companion-routes.js';
 import { confirmCloudGuestWhenOnline, readCloudGuest } from '@cindy/auth-client/linux-cloud';
 import { createCloudGuestBinding } from './cloud-guest-binding.js';
-import { createCloudGuestCommands } from './cloud-guest-commands.js';
+import {
+  CLOUD_GUEST_RETRY_MS,
+  createCloudGuestCommandController,
+  createCloudGuestCommands,
+  matchesCloudGuestToken,
+  type CloudGuestIdentity,
+} from './cloud-guest-commands.js';
 import { resolveAutomaticProjectIcon } from '../../desktop/src/main/projectAutomaticIcon.js';
 import { assembleProjectAliases } from './assembly/project-aliases.js';
 import { readProjectIconImage, readProjectInfo } from '../../desktop/src/main/projectInfoCore.js';
@@ -199,7 +205,7 @@ import { clearModelVisibilityMirror, getModelVisibilityMirrorSnapshot, getModelV
 import { clearClaudeSessionRoutes, onClaudeSessionRouteChange } from '../../desktop/src/main/maker-host/claude-session-route-registry.js';
 import { createMediaTransfer, DirectMediaRouteState, type MediaTransferPorts } from '../../desktop/src/main/device-link/mediaTransfer.js';
 import { createSessionPreferenceWriter } from '../../desktop/src/main/maker-ipc/sessionModelPreferenceCore.js';
-import { getHostComposerDraft, configureHostComposerDraftAttachmentDownloader, configureHostComposerDraftWrites, drainHostComposerDrafts } from './agent/composer-drafts.js';
+import { getHostComposerDraft, configureHostComposerDraftAttachmentDownloader, configureHostComposerDraftWrites, drainHostComposerDrafts, publishHostComposerDraftChanges } from './agent/composer-drafts.js';
 import { createRemoteProviderAccessStore } from '../../desktop/src/main/maker-host/remoteProviderAccessStoreCore.js';
 import { createClaudeSubscriptionUsageReader } from '../../desktop/src/main/usage/claudeSubscriptionUsageRefresh.js';
 import { parseClaudeOAuthUsageResponse } from '../../desktop/src/shared/claudeSubscriptionUsage.js';
@@ -341,7 +347,6 @@ import { createHostMemoryStatusReader } from './ipc-bindings/maker-memory.js';
 import { readPluginEnginePoolSnapshot, readPluginEngineSessionAccountSnapshot } from '../../desktop/src/main/plugin-engine-accounts/runtime.js';
 import { readHostSessionContextWindowRoute } from './ipc-bindings/maker-context-window.js';
 import { readHostRemoteContextWindowCatalog } from './assembly/wiring/provider-directory.js';
-import { resolveModelCompactionPct } from '../../desktop/src/main/maker-host/model-context-limit-store.js';
 import { createHostBotGroupOutboxRuntime } from './ipc-bindings/maker-bot-group-outbox-runtime.js';
 import { hostBlobStore } from './media-store.js';
 import { readHostModelVisibility } from './ipc-bindings/model-visibility.js';
@@ -1261,6 +1266,7 @@ function invalidateHostSession(_reason: string): Promise<void> {
       ran = true;
       server.freezeOwnerRequests();
       authClosed = true;
+      cloudGuestCommands.stop();
       endAuthRefreshes();
       release = await beginHostOwnerHandoff();
       if (deleted) loginFlow.dispose();
@@ -1304,34 +1310,70 @@ const serverApi = createHostServerApi({
   invalidate: invalidateHostSession, locale: () => Intl.DateTimeFormat().resolvedOptions().locale,
 });
 const pluginAutomationAccount = createHostPluginAutomationAccounts({ request: serverApi, state: () => ({ realm: account.realm, authenticated: account.authenticated, closed: authClosed, identityReady: remoteIdentityReady, deviceId: currentDeviceId }) });
-let cloudGuestCommands: ReturnType<typeof createCloudGuestCommands> | null | undefined;
-function startCloudGuestCommands(): void {
-  if (cloudGuestCommands !== undefined) {
-    if (!authClosed) cloudGuestCommands?.start();
-    return;
+const cloudGuestCommandLog = createLogger('cloud-guest-commands');
+let lastCloudGuestEndpointWarnAt = -Infinity;
+const readCloudGuestModelAccessBaseUrl = (realm?: 'cn' | 'global' | null): string | null => {
+  try {
+    return readAuthEndpoints((realm ?? account.realm ?? resolveHostRegion()) as 'cn' | 'global').modelAccessApiBaseUrl ?? null;
+  } catch {
+    const now = Date.now();
+    if (now - lastCloudGuestEndpointWarnAt >= CLOUD_GUEST_RETRY_MS) {
+      lastCloudGuestEndpointWarnAt = now;
+      cloudGuestCommandLog.warn('cloud_guest_commands.unavailable', 'code=endpoints_unavailable');
+    }
+    return null;
   }
-  cloudGuestCommands = null;
-  const log = createLogger('cloud-guest-commands');
-  void readCloudGuest().then(guest => {
-    if (!guest || authClosed) return;
+};
+const readCloudGuestTarget = (guest: CloudGuestIdentity): { baseUrl: string; token: string } | null => {
+  if (authClosed || shuttingDown || isAppSessionBoundaryPending()) return null;
+  const baseUrl = readCloudGuestModelAccessBaseUrl();
+  const token = currentSessionToken;
+  if (!baseUrl || !matchesCloudGuestToken(token, guest)) return null;
+  return { baseUrl, token: token! };
+};
+const cloudGuestCommands = createCloudGuestCommandController({
+  readGuest: readCloudGuest,
+  isReady: guest => readCloudGuestTarget(guest) !== null,
+  createRunner: guest => {
     const route = '/api/model-access/personal/cloud-computer/host-commands';
-    const base = () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').modelAccessApiBaseUrl;
-    const post = (suffix: string, body: unknown) => serverApi(route + suffix, {
-      baseUrl: () => base() ?? '',
-      method: 'POST', body, timeoutMs: 15_000, cache: 'no-store', redactErrorDetails: true, skipSessionInvalidation: true,
-      expectedErrors: [{ status: 403 }, { status: 404 }],
-    });
-    cloudGuestCommands = createCloudGuestCommands({
+    const post = (suffix: string, body: unknown) => {
+      const target = readCloudGuestTarget(guest);
+      if (!target) return Promise.reject(new Error('CLOUD_GUEST_ACCOUNT_MISMATCH'));
+      const assertCurrent = () => {
+        const current = readCloudGuestTarget(guest);
+        if (!current || current.token !== target.token || current.baseUrl !== target.baseUrl) {
+          throw new Error('CLOUD_GUEST_ACCOUNT_MISMATCH');
+        }
+      };
+      return serverApi(route + suffix, {
+        baseUrl: target.baseUrl,
+        token: target.token,
+        method: 'POST',
+        body,
+        timeoutMs: 15_000,
+        cache: 'no-store',
+        redactErrorDetails: true,
+        skipAutoRefresh: true,
+        skipSessionInvalidation: true,
+        authAdmission: () => false,
+        beforeHop: assertCurrent,
+        beforeDispatch: assertCurrent,
+        expectedErrors: [{ status: 403 }, { status: 404 }],
+      });
+    };
+    return createCloudGuestCommands({
       dir: path.join(os.homedir(), '.local', 'state', 'cindy-cloud', guest.requestId, 'commands'),
-      ready: () => Boolean(currentSessionToken && base()) && !authClosed,
+      ready: () => readCloudGuestTarget(guest) !== null,
       take: () => post('/take', {}),
       report: (id, report) => post(`/${id}/result`, report),
-      log,
+      log: cloudGuestCommandLog,
     });
-    cloudGuestCommands.start();
-  }, (error: unknown) => {
-    log.warn('cloud_guest_commands.unavailable', error instanceof Error ? error.message : String(error));
-  });
+  },
+  log: cloudGuestCommandLog,
+});
+function startCloudGuestCommands(): void {
+  if (authClosed || shuttingDown) return;
+  cloudGuestCommands.start();
 }
 
 function endAuthRefreshes(): void {
@@ -2067,7 +2109,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     },
     requestFileConfirmation: (id, payload) => fileConfirmation.request(id, payload),
     invalidateFileConfirmations: id => fileConfirmation.invalidate(id),
-    pluginWindowPrompts: wiredConfirmations.pluginWindowPrompts,
+    pluginWindowPrompts: wiredConfirmations.pluginWindowPrompts, pipeInteractions: interactions,
+    deviceLink: () => deviceLink,
     appContext: () => hostAppContext({ region: resolveHostRegion(), locale: Intl.DateTimeFormat().resolvedOptions().locale,
       authenticated: account.authenticated, user: accountUser,
       boundaryPending: isAppSessionBoundaryPending(), session: getActiveAppSession() }),
@@ -2372,6 +2415,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       orca: ownerOrca,
       readSessionForRun,
       isSessionInTurn: (id: string) => inputQueue.isTurnRunning(id),
+      hasQueuedWorkerUserInput: id => inputQueue.hasQueuedWorkerUserInput(id),
       wakeSession: (id: string, reason: string) => inputQueue.wakeSession(id, reason),
       isProfileHeld: () => inputQueue.isHeldForDesktop(),
       profileHoldGeneration: inputQueue.profileHoldGeneration,
@@ -2673,7 +2717,10 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         hasDraft: async id => (await getHostComposerDraft(id)).draft !== null,
         log: companionProfilePorts.log,
       };
-    }, { log: companionProfilePorts.log });
+    }, {
+      log: companionProfilePorts.log,
+      readSettings: async () => (await readHostCollaborationSettings(profileDir)).botRotation,
+    });
   }
   const accountEpoch = getActiveDataOwnerPushStamp().ownerGeneration;
   const accountRealm = account.realm;
@@ -2787,6 +2834,7 @@ const { maintenance, lifecycle: maintenanceLifecycle, supervision: maintenanceSu
 });
 
 const eventHub = createEventHub();
+const stopComposerDraftPush = publishHostComposerDraftChanges(event => eventHub.publish(event));
 const projectSearch = assembleProjectSearch({
   currentOwner: () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp(),
   held: () => inputQueue.isHeldForDesktop(),
@@ -3358,6 +3406,7 @@ const hostScheduler = createHostScheduler({
   modelGroupStart: hostModelGroups.sessionStart,
   resolveBoundModelGroup: (request) => hostModelGroups.resolveBoundScheduleModelGroup(request),
   commitBoundModelGroupDecision: (decisionId) => hostModelGroups.commitTurnRoutePick(decisionId),
+  remoteSourceName: (agentDeviceId) => deviceLink?.getKnownDeviceName(agentDeviceId) ?? null,
   applyPiModelSelectionUnderLock: (assertSelectionCurrent, id, model, providerId, previousRoute, options) =>
     runtimeSelection.imSessionControl.applyPiImModelSelectionUnderLock(id, model, providerId, previousRoute, {
       ...options, assertSelectionCurrent,
@@ -3598,12 +3647,7 @@ const hostSessionControl = createHostSessionControl({
       },
     );
     if (!route) return null;
-    return {
-      ...route,
-      compactionPercent: route.settledElsewhere
-        ? null
-        : resolveModelCompactionPct(getActiveCatalog(), route.agent, route.providerId, route.modelId),
-    };
+    return route;
   },
   commitSessionContextWindowBudget: async ({ sessionId, budget, beforeMutation }) => {
     await runtimeSelection.assertReviewSettingsUnlocked(sessionId);
@@ -4069,6 +4113,7 @@ deletionFlight = createAccountDeletionRetirement({
   refresh: () => authRefreshFlight, scheduleRefresh: scheduleAuthRefresh,
   signOut(realm) {
     authClosed = true;
+    cloudGuestCommands.stop();
     remoteIdentityReady = false;
     currentSessionToken = null;
     accountUser = null;
@@ -4203,7 +4248,7 @@ const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiri
   deviceLink: () => deviceLink,
   messageTurn, ownerBoundary, ownerLocations, pendingHandoff, piSubagentControl, profileDir,
   profileHolds, profileWritableListeners, projectAuthState, publishCompanionProfileChanged,
-  readSessionForRun, readSessionOwnerStamp, refreshByokOwner, runtime, runtimeCreatePorts, serverApi,
+  readSessionForRun, readSessionOwnerStamp, refreshByokOwner, runtime, runtimeCreatePorts, runtimeSelection, serverApi,
   sessionDraftPorts, skillhubMarketFetch, startupResume, taskWriteAdmission,
   get account() { return account; },
   get accountUser() { return accountUser; },
@@ -4291,6 +4336,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
     botGroupOutbox: hostBotGroupOutbox.botGroupOutbox,
     skillhub: {
       readCloudUserId: () => account.authenticated ? accountUser?.id ?? null : null,
+      prepareSharedSkills: () => sharedGlobalSkills.ensureSharedGlobalSkills(),
       registerUninstallRecovery: recovery => { recoverNativeSkillUninstalls = recovery; },
       registerUninstallHandoff: (handoff, draining) => { nativeSkillHandoff = handoff; nativeSkillDraining = draining; },
       getProjectSkillMaker: () => agentGraph?.maker,
@@ -4746,6 +4792,7 @@ const serverDeps = {
     logoutInFlight = true;
     liveRuntime.retire(); stopWave4Ingress();
     authClosed = true;
+    cloudGuestCommands.stop();
     loginFlow.cancel();
     await accountSwitcher.waitForIdle();
     authClosed = true;
@@ -5225,6 +5272,7 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
   retireMaintenanceHolder('deviceLink');
   configureHostComposerDraftAttachmentDownloader(null);
   remoteIdentityReady = false;
+  cloudGuestCommands.stop();
   endAuthRefreshes();
   coexistenceMonitor?.stop(); coexistenceMonitor = null;
   const errors: unknown[] = [];
@@ -5411,6 +5459,7 @@ const accountSwitcher = createHostAccountSwitcher({
       beforeDispose: async () => {
         server.freezeOwnerRequests();
         authClosed = true;
+        cloudGuestCommands.stop();
         endAuthRefreshes();
         releaseBoundary = await beginHostOwnerHandoff();
         return steps.beforeDispose?.();
@@ -5462,6 +5511,7 @@ const accountSwitcher = createHostAccountSwitcher({
   disposeRuntime: disposeOwnerRuntime,
   activateRuntime: async ({ ownerId, realm, pair }) => {
     authClosed = true;
+    cloudGuestCommands.stop();
     endAuthRefreshes();
     await authRefreshFlight;
     if (invalidation) await invalidation.catch(() => undefined);
@@ -5477,6 +5527,9 @@ const accountSwitcher = createHostAccountSwitcher({
     void orca?.startRemoteWorkers().catch(error =>
       console.warn('[host] Orca remote Worker restore deferred:', error instanceof Error ? error.message : String(error)));
     scheduleAuthRefresh();
+    if (process.platform === 'linux') {
+      startCloudGuestCommands();
+    }
   },
   reopenPreviousRuntime: async ({ ownerId, realm }) => {
     authClosed = false;
@@ -5491,6 +5544,7 @@ const accountSwitcher = createHostAccountSwitcher({
   commitVolatileCloud: (ownerId) => commitVolatileAppSession('cloud', ownerId, true),
   enterErrorState: (reason) => {
     authClosed = true;
+    cloudGuestCommands.stop();
     endAuthRefreshes();
     commitVolatileAppSession('signed-out', null, true);
     runtime.state = 'error';
@@ -5558,6 +5612,7 @@ const localModeCutover = localAdmission ? createLocalModeCutover({
   async closeRuntime(check) {
     check();
     authClosed = true;
+    cloudGuestCommands.stop();
     endAuthRefreshes();
     loginFlow.cancel();
     await retireRemoteDaemon('account-switch');
@@ -6756,8 +6811,8 @@ function startDeviceLink(): void {
     atContext: check => assembleAtContext(hostAssemblyContext, undefined, check),
     abortRuntimeSession: (id, assertAuthority) => inputQueue.abortSession(id, assertAuthority),
     closeRuntimeSession: (id, rawOpts) => hostSessionStop.close(id, rawOpts),
-    onProjectTaskStatus: (sessionId, status) => {
-      eventHub.publish({ type: 'session_changed', sessionId, status, patch: { status } });
+    onProjectTaskStatus: (sessionId, patch) => {
+      eventHub.publish({ type: 'session_changed', sessionId, status: patch.status, patch });
     },
     preparePiSkillRuntime: (id, workingDir, route) => {
       const assertPreparationCurrent = inputQueue.capturePiSkillPreparation(id);
@@ -6946,7 +7001,7 @@ const runStop = (owner: HostStopOwner) => {
     identityReady: remoteIdentityReady, boundaryPending: isAppSessionBoundaryPending(),
     ownershipLost: cutoverSignal?.aborted === true }) ? remoteDaemonBridge : null;
   shuttingDown = true;
-  cloudGuestCommands?.stop();
+  cloudGuestCommands.stop();
   maintenanceLifecycle.onBoundary();
   stopMemoryLog();
   authClosed = true;
@@ -6980,6 +7035,7 @@ const runStop = (owner: HostStopOwner) => {
       maintenanceLifecycle.dispose();
       hostRegionalIm.disposeListeners();
       sessionControlAdmission?.dispose();
+      stopComposerDraftPush();
       releaseOwnerBoundary();
       hostModelGroups.dispose();
       hostBotGroupOutbox.dispose();

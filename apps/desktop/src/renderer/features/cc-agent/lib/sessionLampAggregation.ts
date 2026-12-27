@@ -7,6 +7,7 @@ import {
 import { getStartingSessionIds } from '@/lib/sessionStartingStore';
 import { getSessionDeviceId, remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { type AttentionKind } from '@/lib/sessionAttentionStore';
+import { isRestoredAwaitingQuestion } from '@/lib/restoredAwaitingQuestions';
 
 const TONE_RANK: Record<AttentionKind, number> = { error: 3, awaiting: 2, done: 1 };
 
@@ -65,10 +66,11 @@ export function dotToneOf(
   attentionKinds: ReadonlyMap<string, AttentionKind>,
   urgentSessionIds: ReadonlySet<string>,
 ): AttentionKind | null {
-  if (!notifications.has(id)) return null;
+  const restored = isRestoredAwaitingQuestion(id);
+  if (!notifications.has(id)) return restored ? 'awaiting' : null;
   const kind = attentionKinds.get(id);
   if (kind === 'error' || urgentSessionIds.has(id)) return 'error';
-  if (kind === 'awaiting') return 'awaiting';
+  if (kind === 'awaiting' || restored) return 'awaiting';
   return 'done';
 }
 

@@ -32,6 +32,8 @@ import {
 } from '../remote-agent/host/idleReclaimPolicy.js';
 
 
+export type InstanceCloseSource = 'task' | 'host';
+
 export interface CodexHttpBridge {
   port: number;
   token: string;
@@ -44,7 +46,7 @@ export interface CodexHttpBridge {
   unregisterThreadContext(threadId: string, expectedSessionInstanceId?: string): void;
   registerSessionCtx(sessionId: string, ctx: LiziMcpSessionContext): void;
   unregisterSessionCtx(sessionId: string, expectedCtx?: LiziMcpSessionContext): void;
-  closeSessionInstance(sessionInstanceId: string): void;
+  closeSessionInstance(sessionInstanceId: string, closedBy: InstanceCloseSource): void;
   registerSessionToken(sessionId: string, token: string): number;
   unregisterSessionToken(sessionId: string, expectedToken?: string, generation?: number): void;
   mcpSessionCount(): number;
@@ -61,7 +63,7 @@ export interface StartCodexHttpBridgeOptions {
   additionalBearerTokens?: () => readonly string[];
   appServerNames?: readonly string[];
   maxTransportsPerOwner?: number;
-  maxTotalOwnedTransports?: number;
+  maxOwners?: number;
   ownedTransportIdleTimeoutMs?: number;
   ownedTransportHandshakeGraceMs?: number;
   memoryPressure?: () => boolean;
@@ -73,6 +75,8 @@ export interface StartCodexHttpBridgeOptions {
   maxRequestBodyBytes?: number;
   logger: Logger;
 }
+
+type OwnedTransportRejection = 'instance_limit' | 'server_connection_limit';
 
 interface DispatchOpts {
   req: http.IncomingMessage;
@@ -92,12 +96,12 @@ interface DispatchOpts {
   sessionTokenCtx?: LiziMcpSessionContext;
   ownerSessionId?: string;
   ownerSessionInstanceId?: string;
-  isOwnerLive?: (sessionId: string) => boolean;
+  isOwnerLive?: () => boolean;
   isInstanceGenerationCurrent?: () => boolean;
   threadInstanceQuery: string | null;
   onToolCallResult?: (receipt: ObservedMcpToolCallResult) => void;
   maxRequestBodyBytes: number;
-  prepareOwnedTransportSlot?: (transports: Map<string, SessionTransport>, ownerKey: string | null) => boolean;
+  reserveOwnedTransport?: (transports: Map<string, SessionTransport>, ownerKey: string | null) => OwnedTransportRejection | null;
   onTransportInitialized?: (transports: Map<string, SessionTransport>, ownerKey: string | null, sessionId: string) => void;
   onTransportClosed?: () => void;
   onTransportRequestSettled?: (transports: Map<string, SessionTransport>, ownerKey: string | null, sessionId: string) => void;
@@ -113,6 +117,15 @@ interface SessionTransport {
   lastActivityAt: number;
   lastActivitySeq: number;
   activeRequests: number;
+}
+
+type RetiredInstanceRegistration = 'root' | 'discovery' | 'none';
+type RetiredRequestPhase = 'initialize' | 'initialized' | 'event_stream' | 'tool_call' | 'other' | 'unknown';
+
+interface RetiredInstance {
+  closedBy: InstanceCloseSource;
+  registration: RetiredInstanceRegistration;
+  reportedPhases: Set<RetiredRequestPhase>;
 }
 
 interface BlockedToolCall {
@@ -147,7 +160,7 @@ const ORPHAN_TRANSPORT_SWEEP_INTERVAL_MS = 2 * 60 * 1000;
 const MAX_ORPHAN_TRANSPORTS = 128;
 const MAX_TOTAL_ORPHAN_TRANSPORTS = 128;
 const MAX_TRANSPORTS_PER_OWNER = 4;
-const MAX_OWNED_TRANSPORTS = 96;
+const MAX_OWNERS = 64;
 const OWNED_TRANSPORT_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
 const OWNED_TRANSPORT_HANDSHAKE_GRACE_MS = 30 * 1000;
 let nextTransportActivitySeq = 0;
@@ -200,6 +213,7 @@ function withMcpRouteIdentity(
 }
 const INIT_BODY_MAX_BYTES = 1 * 1024 * 1024;
 const POST_INIT_BODY_MAX_BYTES = 64 * 1024 * 1024;
+const RETIRED_REQUEST_BODY_MAX_BYTES = 64 * 1024;
 
 const liveBridges = new Set<CodexHttpBridge>();
 function countLiveBridgeMcpSessions(): number {
@@ -229,7 +243,7 @@ async function startCodexHttpBridge(
   const liveDescendantInstanceByThread = new Map<string, string>();
   const toolCancellation = new AppToolCancellation();
   const discoveryContexts = new Map<string, LiziMcpSessionContext>();
-  const retiredInstances = new Set<string>();
+  const retiredInstances = new Map<string, RetiredInstance>();
   const instanceHandshakes = new Map<string, { generation: number; pending: number }>();
   const sessionCtxById = new Map<string, LiziMcpSessionContext[]>();
   const sessionTokenBySessionId = new Map<string, Array<{ token: string; generation: number }>>();
@@ -284,7 +298,7 @@ async function startCodexHttpBridge(
   const ownedDuplicateIdleTimeoutMs =
     opts.ownedDuplicateIdleTimeoutMs ?? OWNED_DUPLICATE_TRANSPORT_IDLE_TIMEOUT_MS;
   const maxTransportsPerOwner = Math.max(1, opts.maxTransportsPerOwner ?? MAX_TRANSPORTS_PER_OWNER);
-  const maxTotalOwnedTransports = Math.max(1, opts.maxTotalOwnedTransports ?? MAX_OWNED_TRANSPORTS);
+  const maxOwners = Math.max(1, opts.maxOwners ?? MAX_OWNERS);
   const ownedTransportIdleTimeoutMs = Math.max(
     0,
     opts.ownedTransportIdleTimeoutMs ?? OWNED_TRANSPORT_IDLE_TIMEOUT_MS,
@@ -326,12 +340,12 @@ async function startCodexHttpBridge(
   const compareTransportActivity = (a: SessionTransport, b: SessionTransport): number =>
     a.lastActivityAt - b.lastActivityAt || a.lastActivitySeq - b.lastActivitySeq;
 
-  const pruneOwnedTransports = (
-    now: number,
-    protectedSessionId?: string,
-    pressure = false,
-    reserve = 0,
-  ): boolean => {
+  const isTransportBusy = (entry: SessionTransport, now: number): boolean =>
+    entry.activeRequests > 0
+    || (ownedTransportHandshakeGraceMs > 0 && now - entry.initializedAt < ownedTransportHandshakeGraceMs);
+
+  const pruneOwnedTransportsUnderPressure = (now: number, protectedSessionId?: string): void => {
+    if (!isOwnedTransportPressure()) return;
     const entries: Array<{
       transports: Map<string, SessionTransport>;
       sessionId: string;
@@ -344,48 +358,94 @@ async function startCodexHttpBridge(
         if (ownerKey) entries.push({ transports, sessionId, entry, ownerKey });
       }
     }
-    if (entries.length === 0) return true;
     entries.sort((a, b) => compareTransportActivity(a.entry, b.entry));
     const newestByOwner = new Map<string, string>();
     for (const item of entries) newestByOwner.set(item.ownerKey, item.sessionId);
-    let overflow = Math.max(0, entries.length - (maxTotalOwnedTransports - reserve));
-    if (overflow <= 0 && !pressure) return true;
     for (const { transports, sessionId, entry, ownerKey } of entries) {
-      if (entry.activeRequests > 0 || sessionId === protectedSessionId) continue;
-      if (ownedTransportHandshakeGraceMs > 0 && now - entry.initializedAt < ownedTransportHandshakeGraceMs) continue;
-      if (overflow > 0) {
-        closeTransport(transports, sessionId);
-        overflow -= 1;
-        continue;
-      }
-      if (!pressure) continue;
+      if (isTransportBusy(entry, now) || sessionId === protectedSessionId) continue;
       if (newestByOwner.get(ownerKey) === sessionId) continue;
       if (now - entry.lastActivityAt < ownedTransportIdleTimeoutMs) continue;
       closeTransport(transports, sessionId);
     }
-    return overflow <= 0;
   };
 
-  const prepareOwnedTransportSlot = (
+  const pendingInitializes = new Map<string, Map<Map<string, SessionTransport>, number>>();
+
+  const acquireOwnerSlot = (ownerKey: string, now: number): boolean => {
+    if (pendingInitializes.has(ownerKey)) return true;
+    const owners = new Map<string, {
+      sessions: Array<{ transports: Map<string, SessionTransport>; sessionId: string }>;
+      latest: SessionTransport;
+      busy: boolean;
+    }>();
+    for (const transports of transportsByServer.values()) {
+      for (const [sessionId, entry] of transports) {
+        const key = transportOwnerKey(entry);
+        if (!key) continue;
+        if (key === ownerKey) return true;
+        const owner = owners.get(key);
+        if (!owner) {
+          owners.set(key, {
+            sessions: [{ transports, sessionId }],
+            latest: entry,
+            busy: pendingInitializes.has(key) || isTransportBusy(entry, now),
+          });
+          continue;
+        }
+        owner.sessions.push({ transports, sessionId });
+        owner.busy ||= isTransportBusy(entry, now);
+        if (compareTransportActivity(owner.latest, entry) < 0) owner.latest = entry;
+      }
+    }
+    let occupied = owners.size;
+    for (const key of pendingInitializes.keys()) if (!owners.has(key)) occupied += 1;
+    if (occupied < maxOwners) return true;
+    const [evicted] = [...owners]
+      .filter(([, owner]) => !owner.busy)
+      .sort(([, a], [, b]) => compareTransportActivity(a.latest, b.latest));
+    if (!evicted) return false;
+    const [evictedKey, { sessions }] = evicted;
+    for (const { transports, sessionId } of sessions) closeTransport(transports, sessionId);
+    log.info('closed MCP sessions of the least recently active Agent instance to free a slot', {
+      ownerKey: ownerLogId(evictedKey), closed: sessions.length, maxOwners,
+    });
+    return true;
+  };
+
+  const reserveOwnedTransport = (
     transports: Map<string, SessionTransport>,
     ownerKey: string | null,
-  ): boolean => {
-    if (!ownerKey) return true;
+  ): { rejection: OwnedTransportRejection } | { rejection: null; release: () => void } => {
+    if (!ownerKey) return { rejection: null, release: () => {} };
     const now = Date.now();
+    const pending = pendingInitializes.get(ownerKey)?.get(transports) ?? 0;
     const owned = [...transports.entries()]
       .filter(([, entry]) => transportOwnerKey(entry) === ownerKey)
-      .sort(([, a], [, b]) => a.lastActivityAt - b.lastActivityAt);
-    if (owned.length < maxTransportsPerOwner) return pruneOwnedTransports(now, undefined, false, 1);
-    let remainingToEvict = owned.length - (maxTransportsPerOwner - 1);
+      .sort(([, a], [, b]) => compareTransportActivity(a, b));
+    let remainingToEvict = owned.length + pending - (maxTransportsPerOwner - 1);
     for (const [sessionId, entry] of owned) {
       if (remainingToEvict <= 0) break;
-      if (entry.activeRequests > 0) continue;
-      if (ownedTransportHandshakeGraceMs > 0 && now - entry.initializedAt < ownedTransportHandshakeGraceMs) continue;
+      if (isTransportBusy(entry, now)) continue;
       closeTransport(transports, sessionId);
       remainingToEvict -= 1;
     }
-    if (remainingToEvict > 0) return false;
-    return pruneOwnedTransports(now, undefined, false, 1);
+    if (remainingToEvict > 0) return { rejection: 'server_connection_limit' };
+    if (!acquireOwnerSlot(ownerKey, now)) return { rejection: 'instance_limit' };
+    const byServer = pendingInitializes.get(ownerKey) ?? new Map<Map<string, SessionTransport>, number>();
+    byServer.set(transports, pending + 1);
+    pendingInitializes.set(ownerKey, byServer);
+    let released = false;
+    return {
+      rejection: null,
+      release: () => {
+        if (released) return;
+        released = true;
+        const remaining = (byServer.get(transports) ?? 1) - 1;
+        if (remaining > 0) byServer.set(transports, remaining);
+        else byServer.delete(transports);
+        if (byServer.size === 0) pendingInitializes.delete(ownerKey);
+      },
+    };
   };
 
   const pruneOwnedTransportsForOwner = (
@@ -468,7 +528,7 @@ async function startCodexHttpBridge(
         pruneOwnedTransportsForOwner(transports, ownerKey, now, true);
       }
     }
-    pruneOwnedTransports(now, undefined, isOwnedTransportPressure());
+    pruneOwnedTransportsUnderPressure(now);
     syncOrphanSweepTimer();
   };
 
@@ -521,7 +581,19 @@ async function startCodexHttpBridge(
       }
 
       const instanceQuery = url.searchParams.get('instance');
-      if (sessionQuery === null && instanceQuery && retiredInstances.has(instanceQuery)) {
+      const retiredInstance = sessionQuery === null && instanceQuery
+        ? retiredInstances.get(instanceQuery) : undefined;
+      if (retiredInstance) {
+        const serverKnown = transportsByServer.has(decodeMcpServerName(url.pathname) ?? '');
+        void readRetiredRequestPhase(req).then((phase) => {
+          const { closedBy, registration, reportedPhases } = retiredInstance;
+          if (!phase || reportedPhases.has(phase)) return;
+          reportedPhases.add(phase);
+          const needsReview = closedBy === 'host' && registration !== 'none';
+          log[needsReview ? 'warn' : 'info']('rejected MCP request from ended Agent instance', {
+            phase, closedBy, registration, serverKnown,
+          });
+        }).catch(() => undefined);
         res.statusCode = 410;
         res.end();
         return;
@@ -573,7 +645,7 @@ async function startCodexHttpBridge(
         log.warn('rejected scoped remote token for non-collab server', { serverName });
         return;
       }
-      const boundContext = appServer || serverName === 'cindy'
+      const boundContext = appServer || serverName === 'cindy' || serverName === 'cindy_orca'
         ? sessionTokenCtx ?? (instanceQuery === null ? undefined
           : threadContextStore.getContextForSessionInstanceId(instanceQuery) ?? discoveryContexts.get(instanceQuery))
         : undefined;
@@ -613,11 +685,13 @@ async function startCodexHttpBridge(
         instanceHandshakes.set(handshakeInstance, handshake);
       }
       const generation = handshake?.generation;
+      const ownerRegistration = sessionQuery === null ? undefined : sessionCtxById.get(sessionQuery);
+      let releaseReservation: (() => void) | undefined;
       try {
         await dispatchToTransport({
           req,
           res,
-          createMcpServer: () => createMcpServer(serverName === 'cindy' ? boundContext : undefined),
+          createMcpServer: () => createMcpServer(serverName === 'cindy' || serverName === 'cindy_orca' ? boundContext : undefined),
           transports,
           serverName,
           serverNames,
@@ -631,17 +705,22 @@ async function startCodexHttpBridge(
           sessionTokenCtx,
           ownerSessionId: sessionQuery ?? undefined,
           ownerSessionInstanceId,
-          isOwnerLive: (id) => sessionCtxById.has(id),
+          isOwnerLive: sessionQuery === null ? undefined : () => sessionCtxById.get(sessionQuery) === ownerRegistration,
           isInstanceGenerationCurrent: handshake ? () => handshake.generation === generation : undefined,
           threadInstanceQuery: sessionQuery === null ? instanceQuery : null,
           remoteBotHelper: isScopedRemoteToken && serverName === REMOTE_BOT_HELPER_SERVER_NAME,
           maxRequestBodyBytes,
-          prepareOwnedTransportSlot,
+          reserveOwnedTransport: (serverTransports, ownerKey) => {
+            const reservation = reserveOwnedTransport(serverTransports, ownerKey);
+            if (reservation.rejection === null) releaseReservation = reservation.release;
+            return reservation.rejection;
+          },
           onTransportInitialized: (serverTransports, ownerKey, sessionId) => {
+            releaseReservation?.();
             const now = Date.now();
             if (ownerKey) pruneOwnedTransportsForOwner(serverTransports, ownerKey, now, false);
             else pruneOrphanTransports(now, false, sessionId);
-            pruneOwnedTransports(now, sessionId, isOwnedTransportPressure());
+            pruneOwnedTransportsUnderPressure(now, sessionId);
             syncOrphanSweepTimer();
           },
           onTransportClosed: syncOrphanSweepTimer,
@@ -649,7 +728,7 @@ async function startCodexHttpBridge(
             const now = Date.now();
             if (ownerKey) pruneOwnedTransportsForOwner(serverTransports, ownerKey, now, false);
             else pruneOrphanTransports(now, false);
-            pruneOwnedTransports(now, sessionId, isOwnedTransportPressure());
+            pruneOwnedTransportsUnderPressure(now, sessionId);
             syncOrphanSweepTimer();
           },
           onToolCallResult: (receipt: ObservedMcpToolCallResult) => {
@@ -657,7 +736,7 @@ async function startCodexHttpBridge(
             const targetSessionId = sessionQuery ?? alsCtx?.sessionId;
             const targetInstanceId = ownerSessionInstanceId ?? alsCtx?.sessionInstanceId;
             if (!targetSessionId) return;
-            const unwrapped = unwrapCindyCallTool(receipt.serverName, receipt.toolName, receipt.input);
+            const unwrapped = unwrapProgressiveCallTool(receipt.serverName, receipt.toolName, receipt.input);
             const normalizedReceipt = unwrapped
               ? { ...receipt, toolName: unwrapped.name, input: unwrapped.args }
               : receipt;
@@ -677,6 +756,7 @@ async function startCodexHttpBridge(
           },
         });
       } finally {
+        releaseReservation?.();
         if (handshake && handshakeInstance !== undefined && --handshake.pending === 0) {
           instanceHandshakes.delete(handshakeInstance);
         }
@@ -761,15 +841,19 @@ async function startCodexHttpBridge(
     }
   };
 
-  const closeSessionInstance = (sessionInstanceId: string): void => {
+  const closeSessionInstance = (sessionInstanceId: string, closedBy: InstanceCloseSource): void => {
+    const registration = [...liveRootInstanceByThread.values()].includes(sessionInstanceId) ? 'root'
+      : discoveryContexts.has(sessionInstanceId) ? 'discovery' : 'none';
     for (const [threadId, instanceId] of liveRootInstanceByThread) {
       if (instanceId === sessionInstanceId) liveRootInstanceByThread.delete(threadId);
     }
     for (const [threadId, instanceId] of liveDescendantInstanceByThread) {
       if (instanceId === sessionInstanceId) liveDescendantInstanceByThread.delete(threadId);
     }
-    retiredInstances.add(sessionInstanceId);
-    if (retiredInstances.size > 4096) retiredInstances.delete(retiredInstances.values().next().value!);
+    if (!retiredInstances.has(sessionInstanceId)) {
+      retiredInstances.set(sessionInstanceId, { closedBy, registration, reportedPhases: new Set() });
+    }
+    if (retiredInstances.size > 4096) retiredInstances.delete(retiredInstances.keys().next().value!);
     const handshake = instanceHandshakes.get(sessionInstanceId);
     if (handshake) handshake.generation++;
     let closed = 0;
@@ -1231,14 +1315,26 @@ async function dispatchToTransport(opts: DispatchOpts): Promise<void> {
     : ownerSessionId
       ? `sess:${ownerSessionId}`
       : null;
-  if (opts.prepareOwnedTransportSlot && !opts.prepareOwnedTransportSlot(transports, ownerKey)) {
+  const closedOwnerStatus = (): 401 | 410 | null => {
+    if (isOwnerLive?.() === false) return 401;
+    return isInstanceGenerationCurrent?.() === false ? 410 : null;
+  };
+  const closedStatus = closedOwnerStatus();
+  if (closedStatus !== null) {
+    res.statusCode = closedStatus;
+    res.end();
+    return;
+  }
+  const rejection = opts.reserveOwnedTransport?.(transports, ownerKey);
+  if (rejection) {
     res.statusCode = 503;
     res.setHeader('Retry-After', '1');
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.end('Too many active MCP sessions');
     log.warn('rejected MCP initialize because all transport slots are busy', {
       serverName,
-      ownerKey: prefixId(ownerKey ?? undefined),
+      ownerKey: ownerKey && ownerLogId(ownerKey),
+      reason: rejection,
     });
     return;
   }
@@ -1274,7 +1370,7 @@ async function dispatchToTransport(opts: DispatchOpts): Promise<void> {
     onToolsListProjection: (diagnostic) => {
       log.info('antigravity catalog tools/list projection', { ...diagnostic });
     },
-  });
+  }, log);
   transport.onclose = () => {
     if (transport.sessionId) {
       transports.delete(transport.sessionId);
@@ -1289,8 +1385,7 @@ async function dispatchToTransport(opts: DispatchOpts): Promise<void> {
   try {
     await mcpServer.connect(transport);
     await transport.handleRequest(req, res, body);
-    const ownerGone = ownerSessionId !== undefined && isOwnerLive && !isOwnerLive(ownerSessionId);
-    if (transport.sessionId && (ownerGone || isInstanceGenerationCurrent?.() === false)) {
+    if (transport.sessionId && closedOwnerStatus() !== null) {
       transports.delete(transport.sessionId);
       opts.onTransportClosed?.();
       void closeMcpServerOnce().catch((e: unknown) => {
@@ -1316,12 +1411,12 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return prototype === Object.prototype || prototype === null;
 }
 
-function unwrapCindyCallTool(server: unknown, tool: unknown, value: unknown): { name: string; args: Record<string, unknown> } | null {
-  if (server !== 'cindy' || tool !== 'call_tool' || !isPlainObject(value)) return null;
+function unwrapProgressiveCallTool(server: unknown, tool: unknown, value: unknown): { name: string; args: Record<string, unknown> } | null {
+  if ((server !== 'cindy' && server !== 'cindy_orca') || tool !== 'call_tool' || !isPlainObject(value)) return null;
   if (Object.keys(value).some(key => key !== 'name' && key !== 'args')) return null;
   const name = value.name;
   const args = value.args;
-  if (typeof name !== 'string' || name.length === 0 || name.trim() !== name || name === 'call_tool' || name === 'list_tools' || name.startsWith('ghost_start_')) return null;
+  if (typeof name !== 'string' || name.length === 0 || name.trim() !== name || name === 'call_tool' || name === 'list_tools' || (server === 'cindy' && name.startsWith('ghost_start_'))) return null;
   if (args !== undefined && !isPlainObject(args)) return null;
   return { name, args: args ?? {} };
 }
@@ -1491,6 +1586,22 @@ async function readJsonBody(
   return JSON.parse(text);
 }
 
+async function readRetiredRequestPhase(req: http.IncomingMessage): Promise<RetiredRequestPhase | null> {
+  if (req.method === 'DELETE') return null;
+  if (req.method === 'GET') return 'event_stream';
+  if (req.method !== 'POST') return 'other';
+  if (!req.headers['mcp-session-id']) return 'initialize';
+  const length = Number(req.headers['content-length']);
+  if (!(length > 0 && length <= RETIRED_REQUEST_BODY_MAX_BYTES)) return 'unknown';
+  try {
+    const body = await readJsonBody(req, RETIRED_REQUEST_BODY_MAX_BYTES);
+    if (hasToolCall(body)) return 'tool_call';
+    return (body as { method?: unknown } | null)?.method === 'notifications/initialized' ? 'initialized' : 'other';
+  } catch {
+    return 'unknown';
+  }
+}
+
 function extractCodexThreadId(body: unknown): string | undefined {
   const messages = Array.isArray(body) ? body : [body];
   let fromToolCall: string | undefined;
@@ -1528,6 +1639,11 @@ function extractCodexThreadIdFromMessage(message: unknown): string | undefined {
   if (!meta || typeof meta !== 'object') return undefined;
   const threadId = (meta as { threadId?: unknown }).threadId;
   return typeof threadId === 'string' && threadId.trim() ? threadId : undefined;
+}
+
+function ownerLogId(ownerKey: string): string {
+  const [kind, id] = ownerKey.split(':', 2);
+  return `${kind}:${prefixId(id)}`;
 }
 
 function prefixId(value: string | undefined): string | null {

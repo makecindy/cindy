@@ -25,6 +25,7 @@ export interface CodexHttpMcpServerConfig {
 export interface McpProvider {
   name: string;
   displayName?: string;
+  readonly remoteCustomMcp?: boolean;
   capability?: {
     title: string;
     description: string;

@@ -73,7 +73,7 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
   const [owned, setOwned] = useState<SharedTaskOwnedItem[] | null>(null);
   const [joined, setJoined] = useState<SharedTaskListItem[] | null>(null);
   const [standby, setStandby] = useState(false);
-  const [listErrors, setListErrors] = useState({ owned: false, joined: false });
+  const [listErrors, setListErrors] = useState<{ owned: 'failed' | 'standby' | null; joined: 'failed' | 'standby' | null }>({ owned: null, joined: null });
   const [invitation, setInvitation] = useState('');
   const [errors, setErrors] = useState<{ invitation?: string }>({});
   const [success, setSuccess] = useState<{ sharedTaskId: string; title: string } | null>(null);
@@ -112,7 +112,7 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
     setSuccess(null);
     setOwned(null);
     setJoined(null);
-    setListErrors({ owned: false, joined: false });
+    setListErrors({ owned: null, joined: null });
     setStandby(true);
   }, [invalidateLists]);
   const loadList = useCallback(async (kind: 'owned' | 'joined', bypassRemoteDisabledCooldown = false) => {
@@ -139,11 +139,15 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
       if (!current()) return;
       if (kind === 'owned') setOwned(excludeClosedOwnedShares(visible));
       else setJoined(visible);
-      setListErrors(previous => ({ ...previous, [kind]: false }));
+      setListErrors(previous => ({ ...previous, [kind]: null }));
     } catch (error) {
       if (!current()) return;
-      if (embedded && extractIpcError(error)?.code === 'DEVICE_LINK_STANDBY') enterStandby();
-      else setListErrors(previous => ({ ...previous, [kind]: true }));
+      if (extractIpcError(error)?.code === 'DEVICE_LINK_STANDBY') {
+        if (embedded) enterStandby();
+        else setListErrors(previous => ({ ...previous, [kind]: 'standby' }));
+      } else {
+        setListErrors(previous => ({ ...previous, [kind]: 'failed' }));
+      }
     } finally {
       if (sequence === slot.sequence) {
         slot.loading = false;
@@ -196,8 +200,7 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
       }
       setState(result); setDetailError(null);
     } catch (error) {
-      const key = !item.deviceId && extractIpcError(error)?.code === 'DEVICE_LINK_STANDBY'
-        ? 'settings.devices.standbyHint' : sharedTaskErrorKey(error);
+      const key = sharedTaskErrorKey(error);
       if (current()) {
         setState(null);
         setDetailError(item.owned && (key === 'sharedTask.unavailable' || key === 'sharedTask.retry')
@@ -209,7 +212,7 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
   useEffect(() => {
     epoch.current++; targetEpoch.current++; invalidateLists();
     setTab(embedded ? 'owned' : 'join'); setManualOpen(false); setTarget(initialTarget); setState(null); setDetailError(null);
-    setOwned(null); setJoined(null); setListErrors({ owned: false, joined: false });
+    setOwned(null); setJoined(null); setListErrors({ owned: null, joined: null });
     setInvitation(isDataOwnerGenerationCurrent(invitationOwner.current) ? initialInvitation ?? '' : '');
     setErrors({}); setSuccess(null); setConfirm(null);
     pending.current = false; setBusy(false);
@@ -473,7 +476,8 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
     const items = kind === 'owned' ? owned : joined;
     return <>
       {!embedded && <p className="mb-5 text-13 text-[var(--text-secondary)]">{t(kind === 'owned' ? 'sharedTask.ownedManageIntro' : 'sharedTask.joinedManageIntro')}</p>}
-      {listErrors[kind] && <div className="mb-4 flex items-center justify-between gap-3 text-13" role="status"><p>{t(kind === 'owned' ? 'sharedTask.ownedLoadFailed' : 'sharedTask.joinedLoadFailed')}</p><Button variant="secondary" onClick={() => void loadList(kind)}>{t('sharedTask.retryAction')}</Button></div>}
+      {listErrors[kind] === 'standby' && <div className="mb-4" role="status">{notice(t('settings.devices.standbyHint'), true)}</div>}
+      {listErrors[kind] === 'failed' && <div className="mb-4 flex items-center justify-between gap-3 text-13" role="status"><p>{t(kind === 'owned' ? 'sharedTask.ownedLoadFailed' : 'sharedTask.joinedLoadFailed')}</p><Button variant="secondary" onClick={() => void loadList(kind)}>{t('sharedTask.retryAction')}</Button></div>}
       {items === null ? !listErrors[kind] && <p role="status" className="text-13 text-[var(--text-secondary)]">{t('sharedTask.loadingOwned')}</p>
         : !items.length ? <>{empty(kind === 'owned' ? 'sharedTask.ownedEmptyTitle' : 'sharedTask.joinedEmptyTitle', kind === 'owned' ? 'sharedTask.ownedEmptyHint' : 'sharedTask.joinedEmptyHint')}
           {kind === 'joined' && !embedded && <div className="text-center"><Button variant="secondary" onClick={() => switchTab('join')}>{t('sharedTask.joinTab')}</Button></div>}</>

@@ -34,6 +34,8 @@ Connect your providers in Settings and confirm at least one model is available o
 
 If the desktop app cannot confirm smart routing, open the session and check the current model and group. If your message already appears in the conversation, you do not need to resend it. If detaching fails, the picker keeps the original group visible. Check that the computer is online and try again.
 
+If a pending model switch is blocked because Cindy cannot verify context usage, select **Keep current model** below the message queue. Your queued messages and draft stay in place. Select **Retry** when you want to send the queued message.
+
 If every member is unavailable, check the connections, remaining allowance and whether the computers hosting them are online.
 
 ## Keep backup sources in reserve
@@ -43,6 +45,8 @@ Choose **Auto** and set each source to **Primary**, **Backup** or **Fallback**. 
 Within a tier, routing considers remaining quota, concurrent sessions and recent performance. Messages with images favor available sources that can read them. Automatic switches also take the length of the existing conversation into account.
 
 To use a subscription before a metered connection, set the subscription to **Primary** and the metered connection to **Fallback**.
+
+When a plugin model runs out of quota during a turn, other models on the same connection can still take over. If the connection itself is unavailable, automatic switching skips its models.
 
 If a turn hits an account limit after an automatic switch to a plugin source, the notice names the source used for the failed turn. When Cindy cannot confirm the source, the notice still shows the reset time if known.
 

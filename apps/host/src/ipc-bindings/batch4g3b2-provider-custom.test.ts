@@ -34,6 +34,8 @@ import {
 } from '../../../desktop/src/main/maker-host/provider-presentation-store.ts';
 import { bindGeminiImageConnection, geminiImageConnectionId } from '../../../desktop/src/main/maker-host/gemini-image-connection.ts';
 import { GEMINI_CHAT_ENDPOINT } from '../../../desktop/src/shared/geminiApiConnection.ts';
+import { apiKeyPoolMembers, saveApiKeyPoolMembers } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.ts';
+import { accountProviderId, createSubscriptionProvider, placeSubscriptionAccount } from '../../../desktop/src/main/subscription-accounts/placement.ts';
 import { createProviderGroupStore } from '../../../desktop/src/main/provider-group/storeCore.ts';
 import { createProviderGroupBindings } from '../../../desktop/src/main/provider-group/bindings.ts';
 import { withProviderGroupMutation } from '../../../desktop/src/main/provider-group/managementScope.ts';
@@ -795,6 +797,36 @@ test('15. a hold that lands while a settings write takes its file lock is refuse
   assert.equal(bytes('local-codex-provider-prefs.json'), namesBefore, 'no presentation write in the hold');
   await f.release();
   assert.equal(bytes('local-codex-provider-prefs.json'), namesBefore, 'nothing follows on release');
+});
+
+test('23. deleting a connection gives back what was merged into it, and a failed delete can be retried', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const f = await createFixture(t);
+  for (const id of ['fixture-a', 'fixture-b']) {
+    await f.invoke('maker:provider:custom:create', connection({ id }), { codex: KEY_1 });
+  }
+  const account = `cindy-${'a'.repeat(12)}-11111111-1111-4111-8111-111111111111`;
+  const providerId = await createSubscriptionProvider('openai', account, 'Fixture', () => '11111111');
+  await placeSubscriptionAccount('openai', account, 'fixture-a');
+  await saveApiKeyPoolMembers('fixture-a', [{ connectionId: 'fixture-a' }, { connectionId: 'fixture-b' }], () => {});
+  const state = () => ({
+    account: accountProviderId('openai', account),
+    members: apiKeyPoolMembers().map(member => [member.connectionId, member.providerId]),
+    keys: ['fixture-a', 'fixture-b'].map(id => f.connection(id).key),
+  });
+
+  f.hold();
+  const merged = state();
+  await assert.rejects(f.invoke('maker:provider:custom:delete', 'fixture-a'));
+  assert.deepEqual(state(), merged, 'a held Host changes nothing');
+  await f.release();
+
+  const restore = f.failNext('DELETE', () => {});
+  await assert.rejects(f.invoke('maker:provider:custom:delete', 'fixture-a'));
+  restore();
+  assert.deepEqual(state(), { account: providerId, members: [['fixture-b', 'fixture-b']], keys: [KEY_1, KEY_1] });
+
+  assert.deepEqual(await f.invoke('maker:provider:custom:delete', 'fixture-a'), { ok: true });
+  assert.deepEqual(state(), { account: providerId, members: [['fixture-b', 'fixture-b']], keys: [null, KEY_1] });
 });
 
 async function seedLegacy(f: Fixture) {

@@ -39,7 +39,7 @@ function writePreferences(
 }
 
 export function canonicalizeNewMakerWorktreeBaseRepo(baseRepo: string): string {
-  return path.resolve(baseRepo.trim());
+  return path.resolve(baseRepo.startsWith('/') ? baseRepo : baseRepo.trim());
 }
 
 export function getNewMakerWorktreeBranchPreference(

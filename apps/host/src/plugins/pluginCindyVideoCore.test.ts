@@ -67,6 +67,28 @@ test('a gateway video lands in the plugin gallery and its final settlement is bi
   assert.deepEqual(f.holds, [{ callId: 'call-1', budgetMs: 360_000 }, { callId: 'call-1', released: true }]);
 });
 
+test('cancelling a pending video catalog wait ends the video request without reaching the gateway', async t => {
+  const started = Promise.withResolvers<void>();
+  const prepared = Promise.withResolvers<void>();
+  const f = await videoFixture(t, {
+    prepare: () => { started.resolve(); return prepared.promise; },
+  });
+  const controller = new AbortController();
+  const pending = f.send({ kind: 'gen_video', prompt: 'p', callId: 'c1' }, controller.signal);
+  try {
+    await started.promise;
+    controller.abort();
+    const result = await Promise.race([pending, new Promise<null>(resolve => setImmediate(() => resolve(null)))]);
+    assert.ok(result, 'the video request stayed waiting for the catalog after cancellation');
+    assert.equal(result.ok, false);
+    assert.match(String(result.message), /插件页面已不可用/);
+    notCharged(f);
+  } finally {
+    prepared.resolve();
+    await pending;
+  }
+});
+
 test('a settled gateway video refreshes today\'s spend once for its account', async t => {
   const f = await videoFixture(t);
   const pushes = collectTodaySpendPushes(cleanup => t.after(cleanup));

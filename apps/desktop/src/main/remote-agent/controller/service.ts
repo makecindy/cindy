@@ -34,7 +34,7 @@ import {
 import { isProviderSharePeer, isScopedPeer, parseProviderSharePeer, providerShareHostPeer } from '@cindy/device-link';
 import type { RelaySwitchTrace } from '../relaySwitchLogging';
 import { createLogger } from '../../logger.js';
-import { createSleepTimeoutGate, isLocalSleepExecution, REMOTE_AGENT_WAKE_GATE, remoteWakeNow } from '../../sleepAware.js';
+import { isLocalSleepExecution, REMOTE_AGENT_WAKE_GATE, remoteWakeNow } from '../../sleepAware.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../appSessionState.js';
 import { getClientEndpoint } from '../../clientEndpointsService.js';
 import { canSwitchSharedHistoryOnRestoreFailure } from '../../../shared/sharedTaskRecovery.js';
@@ -138,7 +138,6 @@ function sharedProviderCredentialFallbackNotice(ownerName?: string): string {
 const sharedPollers = new WeakMap<DeviceAgentServiceDeps['remoteInvoke'], Map<string, RemoteAgentPoller>>();
 const remoteReadSleepGate = {
   now: remoteWakeNow,
-  shareRefusalNow: createSleepTimeoutGate('remote-agent-stream').now,
   hold: REMOTE_AGENT_WAKE_GATE.isHeld,
   subscribeAwake: REMOTE_AGENT_WAKE_GATE.subscribeAwake,
 };
@@ -964,7 +963,8 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
           servers: new Map([[client.mcpName ?? 'client', { url: client.url, headers: { authorization: `Bearer ${client.token}` } }]]),
           dispose() {},
         };
-        const extra = await deps.prepareMcpBridge(deps.mcpProviders(), deps.logger, {
+        const providers = deps.mcpProviders();
+        const extra = await deps.prepareMcpBridge(providers, deps.logger, {
           agentKind: kind,
           sessionId: startOpts.sessionId,
           ...(startOpts.sessionInstanceId ? { sessionInstanceId: startOpts.sessionInstanceId } : {}),
@@ -977,8 +977,14 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
           mcpCallerAttested: true,
           ...(input.agentKind === 'acp' ? { recordMcpToolResults: true } : {}),
         });
+        const customMcpServerNames = new Set(
+          providers
+            .filter(p => p.remoteCustomMcp === true && !['cindy', 'cindy_memory', 'cindy_group_history', 'cindy_project'].includes(p.name))
+            .map(p => p.name),
+        );
         return {
           servers: mcpTargets(extra),
+          ...(customMcpServerNames.size ? { customMcpServerNames } : {}),
           dispose: () => extra?.disposeSessionCtx?.(),
           closeSessionInstance: () => extra?.closeSessionInstance?.(),
           ...(extra?.takeMcpToolResult ? { takeMcpToolResult: extra.takeMcpToolResult } : {}),

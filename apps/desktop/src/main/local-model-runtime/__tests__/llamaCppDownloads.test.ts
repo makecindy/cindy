@@ -552,6 +552,75 @@ describe('managed llama.cpp downloads', () => {
     expect(result.revision).toBe('b'.repeat(40));
     expect(result.files.map((f) => f.name)).toEqual(['a.gguf']);
   });
+  it('classifies repository metadata failures without exposing the raw transport error', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockRejectedValueOnce(new TypeError('fetch failed'));
+    await expect(
+      resolveRepository('owner/repo', new AbortController().signal, { ...ports, fetch: fetchMock }),
+    ).rejects.toThrow('DOWNLOAD_NETWORK');
+    fetchMock.mockRejectedValueOnce(new DOMException('The operation timed out', 'TimeoutError'));
+    await expect(
+      resolveRepository('owner/repo', new AbortController().signal, { ...ports, fetch: fetchMock }),
+    ).rejects.toThrow('DOWNLOAD_TIMEOUT');
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 403 }));
+    await expect(
+      resolveRepository('owner/repo', new AbortController().signal, { ...ports, fetch: fetchMock }),
+    ).rejects.toThrow('DOWNLOAD_FORBIDDEN');
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 404 }));
+    await expect(
+      resolveRepository('owner/repo', new AbortController().signal, { ...ports, fetch: fetchMock }),
+    ).rejects.toThrow('MODEL_NOT_FOUND');
+  });
+  it('keeps caller cancellation as an abort instead of a network failure', async () => {
+    const controller = new AbortController();
+    const fetchMock = vi.fn<typeof fetch>(async () => {
+      controller.abort();
+      throw new DOMException('cancelled', 'AbortError');
+    });
+    await expect(
+      resolveRepository('owner/repo', controller.signal, { ...ports, fetch: fetchMock }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+  });
+  it('keeps caller admission failures from the repository fetch unchanged', async () => {
+    const refusal = Object.assign(new Error('[PRECONDITION_FAILED] Profile ownership changed'), {
+      code: 'PRECONDITION_FAILED',
+    });
+    const fetchMock = vi.fn<typeof fetch>().mockRejectedValueOnce(refusal);
+    await expect(
+      resolveRepository('owner/repo', new AbortController().signal, { ...ports, fetch: fetchMock }),
+    ).rejects.toBe(refusal);
+  });
+  it.each([
+    [401, 'DOWNLOAD_FORBIDDEN'],
+    [403, 'DOWNLOAD_FORBIDDEN'],
+    [404, 'DOWNLOAD_NOT_FOUND'],
+    [410, 'DOWNLOAD_NOT_FOUND'],
+    [400, 'DOWNLOAD_FAILED'],
+  ] as const)('classifies an immediate HTTP %s download response as %s', async (status, code) => {
+    const dir = await tempDir();
+    const dest = path.join(dir, 'model.gguf');
+    try {
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status })));
+      await expect(
+        downloadLlamaCppAsset(asset, dest, 'hf', new AbortController().signal, () => {}),
+      ).rejects.toThrow(code);
+      expect(await readdir(dir)).toEqual([]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+  it('classifies an unreachable download host as a network failure', async () => {
+    const dir = await tempDir();
+    const dest = path.join(dir, 'model.gguf');
+    try {
+      vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('fetch failed'); }));
+      await expect(
+        downloadLlamaCppAsset(asset, dest, 'hf', new AbortController().signal, () => {}, false, noRetry),
+      ).rejects.toThrow('DOWNLOAD_NETWORK');
+      expect(await readdir(dir)).toEqual([]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
   it('only promotes verified bytes and keeps redirects on the allowed hosts', async () => {
     const dir = await tempDir();
     const fetchMock = vi.fn().mockImplementation(async () => new Response(bytes));
