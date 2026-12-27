@@ -2,7 +2,7 @@ import { CandidateExchange, normalizeCandidates, type LocalCandidate } from './c
 import {
   AGENT_NET_SESSION_V1, AGENT_NET_SESSION_V2, ChannelEvents, EARLY_BODY_EVENT_BYTES, MAX_EARLY_SESSION_BYTES,
   SESSION_BODY_HEADER_BYTES, SESSION_BODY_KIND,
-  SESSION_LANE_KINDS, SESSION_LANE_PRIORITY, classifyNatMapping, formatPeerRelayDiagnosticsLog,
+  SESSION_LANE_KINDS, SESSION_LANE_PRIORITY, classifyNatMapping, dialTimeoutMs, formatPeerRelayDiagnosticsLog,
   formatPeerRouteEventLog, formatTransportDiagnosticsLog, isPrivateCandidateAddress, isUsableIpv6Candidate,
   type PeerChannel, type PeerChannelResetItem, type PeerChannelSendGuard, type PortMapController, type PortMappingEntry, type RosterEntry, type SessionBodyWriter, type SessionLaneName,
   type SessionWire, type Transport, type TransportDiagnostics, type TransportOptions, type RelayRoute, type PathPreference, type PeerPathMetrics, type UdpRebindReason, type NetworkChangedOptions,
@@ -582,9 +582,7 @@ export class NativeTransport implements Transport {
     if ('link' in address) await this.relayUdpSettled();
     const key = toBase64Url(Uint8Array.from(entry.id.match(/../g)!, part => parseInt(part, 16)));
     const id = await this.call<number>({ op: 'connect', key, address });
-    const budgetMs = typeof dial.timeoutMs === 'number' && Number.isFinite(dial.timeoutMs) && dial.timeoutMs > 0
-      ? Math.min(12_000, Math.max(100, Math.round(dial.timeoutMs)))
-      : 3_000;
+    const budgetMs = dialTimeoutMs(dial.timeoutMs);
     return new Promise((resolve, reject) => {
       if (this.closed) { reject(new Error('NATIVE_TRANSPORT_CLOSED')); return; }
       this.waiting.set(id, { resolve, reject, deadline: now() + budgetMs });
