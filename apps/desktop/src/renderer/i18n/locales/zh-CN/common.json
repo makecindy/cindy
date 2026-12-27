@@ -29207,7 +29207,7 @@
       "mergeDescription": "这个供应商的所有账号会移到对方，它不再出现在供应商列表和新任务里。已有任务继续用原来的账号。",
       "mergeConfirm": "并入",
       "deleteTitle": "删除 {{name}}？",
-      "deleteDescription": "Cindy 不再使用这个供应商里的账号。账号在这台电脑上的命令行登录和对话记录会保留。",
+      "deleteDescription": "Cindy 不再使用这个供应商里的账号。账号在这台电脑上的命令行登录和对话记录会保留。并入的 API Key 会恢复成单独的供应商。",
       "deleteConfirm": "删除",
       "deleteInUse": "有任务正在使用这个供应商的账号，请等任务结束后再删除。",
       "signInQuestion": "新账号放在哪里？",

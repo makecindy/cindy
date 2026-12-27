@@ -29204,7 +29204,7 @@
       "mergeDescription": "這個供應商的所有帳號會移到對方，它不再出現在供應商列表和新任務中。現有任務繼續使用原來的帳號。",
       "mergeConfirm": "併入",
       "deleteTitle": "刪除 {{name}}？",
-      "deleteDescription": "Cindy 不再使用這個供應商裡的帳號。帳號在這台電腦上的命令列登入和對話紀錄會保留。",
+      "deleteDescription": "Cindy 不再使用這個供應商裡的帳號。帳號在這台電腦上的命令列登入和對話紀錄會保留。併入的 API Key 會恢復成單獨的供應商。",
       "deleteConfirm": "刪除",
       "deleteInUse": "有任務正在使用這個供應商的帳號，請等任務結束後再刪除。",
       "signInQuestion": "新帳號要放在哪裡？",

@@ -29769,7 +29769,7 @@
       "mergeDescription": "Tous les comptes de ce fournisseur passent à l'autre fournisseur, et celui-ci n'apparaît plus dans la liste des fournisseurs ni pour les nouvelles tâches. Les tâches existantes gardent leurs comptes.",
       "mergeConfirm": "Fusionner",
       "deleteTitle": "Supprimer {{name}} ?",
-      "deleteDescription": "Cindy n'utilise plus les comptes de ce fournisseur. Leurs connexions CLI et l'historique des conversations restent sur cet ordinateur.",
+      "deleteDescription": "Cindy n'utilise plus les comptes de ce fournisseur. Leurs connexions CLI et l'historique des conversations restent sur cet ordinateur. Les clés API fusionnées avec lui redeviennent des fournisseurs distincts.",
       "deleteConfirm": "Supprimer",
       "deleteInUse": "Une tâche utilise un compte de ce fournisseur. Supprimez-le une fois la tâche terminée.",
       "signInQuestion": "Où placer le nouveau compte ?",

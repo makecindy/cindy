@@ -29204,7 +29204,7 @@
       "mergeDescription": "此供方诸号尽归彼处，此供方不复见于列中与新务。旧务仍用原号。",
       "mergeConfirm": "并",
       "deleteTitle": "删 {{name}}乎？",
-      "deleteDescription": "Cindy 不复用此供方之号。其于本机之命令行登录与旧话皆存。",
+      "deleteDescription": "Cindy 不复用此供方之号。其于本机之命令行登录与旧话皆存。所并 API Key，复自成一供方。",
       "deleteConfirm": "删",
       "deleteInUse": "有务方用此供方之号，俟其毕而后删。",
       "signInQuestion": "新号置于何处？",

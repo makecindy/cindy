@@ -29322,7 +29322,7 @@
       "mergeDescription": "Semua akun penyedia ini pindah ke penyedia tujuan, dan penyedia ini tidak lagi muncul di daftar penyedia atau untuk tugas baru. Tugas yang ada tetap memakai akun aslinya.",
       "mergeConfirm": "Gabungkan",
       "deleteTitle": "Hapus {{name}}?",
-      "deleteDescription": "Cindy tidak lagi memakai akun di penyedia ini. Login CLI dan riwayat obrolan akun ini di komputer ini tetap disimpan.",
+      "deleteDescription": "Cindy tidak lagi memakai akun di penyedia ini. Login CLI dan riwayat obrolan akun ini di komputer ini tetap disimpan. Kunci API yang digabungkan ke penyedia ini akan kembali menjadi penyedia sendiri.",
       "deleteConfirm": "Hapus",
       "deleteInUse": "Ada tugas yang memakai akun penyedia ini. Hapus setelah tugasnya selesai.",
       "signInQuestion": "Akun baru mau ditaruh di mana?",
