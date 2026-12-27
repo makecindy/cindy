@@ -6576,7 +6576,7 @@
       },
       "tidy": {
         "label": "Perapian memori & Skill",
-        "description": "Secara berkala menghapus duplikat dan merapatkan memori serta Skill rekan di latar belakang. Hanya berjalan saat ada cukup aktivitas baru, tidak memakan biaya saat menganggur, dan tidak meninggalkan tugas.",
+        "description": "Saat aktivitas sudah cukup, model merapikan memori dan Skill rekan di latar belakang. Jika memakai model cloud, isi percakapan terbaru mungkin dikirim ke penyedia. Meski tidak ada perubahan, perapian bisa memakai kuota atau menimbulkan biaya.",
         "cadenceLabel": "Irama perapian",
         "cadences": {
           "weekly": "Mingguan",
@@ -6589,7 +6589,7 @@
         "toast": {
           "cadenceSaved": "Irama perapian diperbarui",
           "cadenceFailed": "Irama perapian tidak dapat diperbarui",
-          "updated": "Perapian selesai ({{count}} diperbarui)",
+          "updated": "Perapian selesai (mencakup {{count}} rekan)",
           "idle": "Tidak ada yang perlu dirapikan",
           "skipped": "Tidak ada rekan yang memenuhi syarat untuk dirapikan",
           "failed": "Perapian memori gagal"
