@@ -29,6 +29,7 @@ export interface ProviderGroupFastPolicyBinding {
   deviceId?: string | null;
   sessionId: string;
   controllerDeviceId?: string;
+  relay?: string;
 }
 
 const failed = (message: string): never => { throw new Error(`[REMOTE_AGENT_UNAVAILABLE] ${message}`); };
@@ -51,7 +52,11 @@ export function createProviderGroupInboundFastPolicy(ports: ProviderGroupInbound
     assertCurrent();
     const command: RemoteAgentFastPolicy = {
       group: input.group, revision: state.revision, allowFast: state.allowFast,
-      binding: { sessionId: input.sessionId, ...(input.controllerDeviceId ? { controllerDeviceId: input.controllerDeviceId } : {}) },
+      binding: {
+        sessionId: input.sessionId,
+        ...(input.controllerDeviceId ? { controllerDeviceId: input.controllerDeviceId } : {}),
+        ...(input.relay ? { relay: input.relay } : {}),
+      },
     };
     if (input.deviceId) {
       try {

@@ -2463,6 +2463,48 @@ it('refuses a control start that waited through a revoke instead of switching co
   expect(h.controller.state?.controlling).toBe(false);
 });
 
+it('refuses a control start that waited through a lock-screen stop instead of switching control back on', async () => {
+  const h = harness(),
+    { lease } = await h.start();
+  let started!: () => void;
+  let finishLock!: () => void;
+  h.deps.startInput = vi
+    .fn()
+    .mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          started = resolve;
+        }),
+    )
+    .mockResolvedValue(undefined);
+  h.deps.lockScreen = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        finishLock = resolve;
+      }),
+  );
+  h.deps.videoBackground = vi.fn();
+  const starting = h.controller.request('phone', { op: 'control', lease, enabled: true });
+  await Promise.resolve();
+  const waiting = h.controller.request('phone', { op: 'control', lease, enabled: true });
+  await Promise.resolve();
+  const stopping = h.controller.request('phone', { op: 'stop', lease, lockScreen: true });
+  try {
+    const failing = Promise.all([
+      expect(starting).rejects.toThrow('DESKTOP_LEASE_EXPIRED'),
+      expect(waiting).rejects.toThrow('DESKTOP_LEASE_EXPIRED'),
+    ]);
+    started();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(vi.mocked(h.deps.startInput).mock.calls.length).toBe(1);
+    expect(h.controller.state?.controlling).toBe(false);
+    await failing;
+  } finally {
+    finishLock();
+    await stopping;
+  }
+});
+
 it('rejects a queued media control start whose caller already gave up waiting', async () => {
   const h = harness(),
     { lease } = await h.start();

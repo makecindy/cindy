@@ -133,7 +133,7 @@ async function fixture(t: TestContext) {
     ownerId: OWNER,
     execution: () => undefined,
     taskWindow: () => state.window,
-    observeDevices: { link: () => state.deviceLink, canUseDeviceLink: () => state.canUseDeviceLink, now: () => state.now },
+    remoteDevices: { link: () => state.deviceLink, canUseDeviceLink: () => state.canUseDeviceLink, now: () => state.now },
     hostRequests: {
       media: () => null,
       machineStatus: async () => { throw new Error('unexpected machine status request'); },

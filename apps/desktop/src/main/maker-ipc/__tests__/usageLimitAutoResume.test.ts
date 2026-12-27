@@ -6,6 +6,8 @@ import {
   USAGE_LIMIT_RESUME_BUFFER_MS,
   UsageLimitAutoResume,
   isAccountUsageLimitError,
+  isUsageLimitWaitRowCurrent,
+  usageLimitSavedRoute,
   type UsageLimitAutoResumeDeps,
 } from '../usageLimitAutoResume';
 import { readTurnUsageResetAt } from '../../goal-host/usageLimit';
@@ -755,5 +757,52 @@ describe('Gemini paid input tokens per minute (#11719)', () => {
     h.timers[0]!.fn();
     await h.flush();
     expect(h.deps.continueSession).not.toHaveBeenCalled();
+  });
+});
+
+describe('direct ACP live wait guard', () => {
+  it('cancels instead of continuing once the stored route or status changed', async () => {
+    const isLiveAcpWaitValid = vi.fn(async () => false);
+    const saveWait = vi.fn(async () => true);
+    const h = harness({ isLiveAcpWaitValid, saveWait });
+    const guard = { route: '["acp",null,"fixture",null,null]', savedAt: NOW };
+    expect(await h.guard.onTurnError('s1', LIMIT, { liveAcpResetAt: RESET_AT, liveAcpGuard: guard })).toBe(true);
+    expect(saveWait).not.toHaveBeenCalled();
+    await h.fireLast();
+    expect(isLiveAcpWaitValid).toHaveBeenCalledWith('s1', guard);
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+    expect(h.deps.cancel).toHaveBeenCalledWith('s1', 1);
+  });
+
+  it('continues while the stored route and status remain current', async () => {
+    const isLiveAcpWaitValid = vi.fn(async () => true);
+    const h = harness({ isLiveAcpWaitValid });
+    const guard = { route: '["acp",null,"fixture",null,null]', savedAt: NOW };
+    expect(await h.guard.onTurnError('s1', LIMIT, { liveAcpResetAt: RESET_AT, liveAcpGuard: guard })).toBe(true);
+    await h.fireLast();
+    expect(isLiveAcpWaitValid).toHaveBeenCalledWith('s1', guard);
+    expect(h.deps.continueSession).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('usage limit wait row validation', () => {
+  const row = {
+    status: 'active', agentKind: 'acp', providerId: null, model: 'fixture',
+    agentDeviceId: null, remoteHostId: null, clearedAt: null, userSendAt: null,
+  };
+  const guard = { savedAt: NOW, route: usageLimitSavedRoute(row) };
+
+  it('rejects route, status, clear-boundary, and user-send changes', () => {
+    expect(isUsageLimitWaitRowCurrent(row, guard)).toBe(true);
+    expect(isUsageLimitWaitRowCurrent({ ...row, status: 'archived' }, guard)).toBe(false);
+    expect(isUsageLimitWaitRowCurrent({ ...row, status: 'deleted' }, guard)).toBe(false);
+    expect(isUsageLimitWaitRowCurrent({ ...row, agentKind: 'claude-code' }, guard)).toBe(false);
+    expect(isUsageLimitWaitRowCurrent({ ...row, providerId: 'other' }, guard)).toBe(false);
+    expect(isUsageLimitWaitRowCurrent({ ...row, model: 'other' }, guard)).toBe(false);
+    expect(isUsageLimitWaitRowCurrent({ ...row, agentDeviceId: 'device-2' }, guard)).toBe(false);
+    expect(isUsageLimitWaitRowCurrent({ ...row, remoteHostId: 'remote-2' }, guard)).toBe(false);
+    expect(isUsageLimitWaitRowCurrent({ ...row, clearedAt: NOW }, guard)).toBe(false);
+    expect(isUsageLimitWaitRowCurrent({ ...row, userSendAt: NOW + 1 }, guard)).toBe(false);
+    expect(isUsageLimitWaitRowCurrent(null, guard)).toBe(false);
   });
 });

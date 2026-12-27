@@ -326,20 +326,23 @@ test('the organization budget is peeked without loading, clearing or announcing 
   assert.equal((await quota())?.balances?.[0]?.remaining, 4);
 });
 
-test('a read never asks a plugin engine to recheck its accounts', async t => {
-  const f = await fixture(t);
-  const host = await f.open('owner');
-  const engine = { key: 'demo:engine', ghostId: 'demo', name: 'Demo', availability: { state: 'available' }, accounts: { methods: [{ id: 'browser' }] } };
-  t.mock.method(getPluginHarnessRegistry(), 'list', () => [engine] as never);
-  const models = t.mock.fn((_providerId: string, _pending?: Promise<unknown>[], _options?: { passive?: boolean }) => []);
-  t.after(registerPluginEnginesIpc({
-    handle() {}, assertTrusted() {}, broadcast() {}, notifyRemoteChanged() {},
-    accountProviders: { list: () => [{ suffix: 'second' }], models, onChange: () => () => {} },
-  }));
-  models.mock.resetCalls();
-  await host.inspect({ providerId: 'openai' });
-  assert.deepEqual(models.mock.calls.map(call => call.arguments[2]?.passive), [true, true]);
-});
+for (const declared of [false, true]) {
+  test(`a read never asks a plugin engine ${declared ? 'that lists its own models ' : ''}to recheck its accounts`, async t => {
+    const f = await fixture(t);
+    const host = await f.open('owner');
+    const engine = { key: 'demo:engine', ghostId: 'demo', name: 'Demo', availability: { state: 'available' }, accounts: { methods: [{ id: 'browser' }] },
+      ...(declared ? { models: [{ id: 'fixed', name: 'Fixed', efforts: ['low'] }] } : {}) };
+    t.mock.method(getPluginHarnessRegistry(), 'list', () => [engine] as never);
+    const models = t.mock.fn((_providerId: string, _pending?: Promise<unknown>[], _options?: { passive?: boolean }) => []);
+    t.after(registerPluginEnginesIpc({
+      handle() {}, assertTrusted() {}, broadcast() {}, notifyRemoteChanged() {},
+      accountProviders: { list: () => [{ suffix: 'second' }], models, onChange: () => () => {} },
+    }));
+    models.mock.resetCalls();
+    await host.inspect({ providerId: 'openai' });
+    assert.deepEqual(models.mock.calls.map(call => call.arguments[2]?.passive), [true, true]);
+  });
+}
 
 test('a plugin engine without saved usage keeps its connection state', async t => {
   const f = await fixture(t);

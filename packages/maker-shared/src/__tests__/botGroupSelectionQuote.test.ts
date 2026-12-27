@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   BOT_GROUP_SELECTION_QUOTE_MAX_CHARS,
   botGroupOwnWords,
+  botGroupSelectionQuoteDisplayText,
   clipBotGroupSelection,
   formatBotGroupSelectionQuotes,
   parseBotGroupSelectionQuotes,
@@ -42,9 +43,31 @@ describe('group selection quotes', () => {
     expect(summary(formatBotGroupSelectionQuotes(quotes, ''))).toBe('小满: 周六 8:10 有票');
   });
 
+  it.each(['\u2028', '\u2029'])('keeps a pasted separator in a selection quote: %j', (separator) => {
+    const text = clipBotGroupSelection('first' + separator + 'second\nthird');
+    const quotes = [
+      { authorName: 'A', text: 'older' },
+      { authorName: 'B', text },
+    ];
+    const content = formatBotGroupSelectionQuotes(quotes, 'reply');
+    expect(parseBotGroupSelectionQuotes(content)).toEqual({ quotes, body: 'reply' });
+    expect(botGroupOwnWords(content)).toBe('reply');
+    expect(botGroupMessageSummaryText({ content })).toBe('reply');
+
+    const typed = '> B: ' + text;
+    expect(parseBotGroupSelectionQuotes(typed)).toEqual({ quotes: [], body: typed });
+  });
+
   it('clips a long fragment without cutting a character in half', () => {
     const clipped = clipBotGroupSelection(`\n${'x'.repeat(BOT_GROUP_SELECTION_QUOTE_MAX_CHARS - 1)}😀尾巴`);
     expect(clipped).toBe(`${'x'.repeat(BOT_GROUP_SELECTION_QUOTE_MAX_CHARS - 1)}…`);
     expect(clipBotGroupSelection('\r\n一\r\n二\n')).toBe('一\n二');
+  });
+
+  it('shows quoted fragments with their speaker and leaves ordinary messages untouched', () => {
+    const quotes = [{ authorName: '小满', text: '@咪咪 周六 8:10 有票' }, { authorName: '咪咪', text: '收到' }];
+    expect(botGroupSelectionQuoteDisplayText(formatBotGroupSelectionQuotes(quotes, '就这班'))).toBe('小满: @咪咪 周六 8:10 有票\n\n咪咪: 收到\n\n就这班');
+    expect(botGroupSelectionQuoteDisplayText(formatBotGroupSelectionQuotes([quotes[0]!], ''))).toBe('小满: @咪咪 周六 8:10 有票');
+    expect(botGroupSelectionQuoteDisplayText('普通消息')).toBe('普通消息');
   });
 });

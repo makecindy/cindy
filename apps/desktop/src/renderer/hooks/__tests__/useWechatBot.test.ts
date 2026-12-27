@@ -3,6 +3,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { toast } from '@/lib/toast';
 import { __testing, useWechatBot } from '../useWechatBot';
 
 vi.mock('react-i18next', () => ({
@@ -177,6 +178,30 @@ describe('useWechatBot', () => {
     });
     expect(result.current.channelSettings?.workingDir).toBeNull();
     expect(api.resetWorkingDirectory).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps existing settings without showing an error when remote directory picking is canceled without state', async () => {
+    const { api } = installWechatApi();
+    const initial: WechatChannelSettingsState = {
+      version: 1,
+      workingDir: 'D:/kept',
+      workingDirAvailable: true,
+      companionBotId: 'bot-1',
+      syncDesktopReplies: true,
+    };
+    api.getChannelSettings.mockResolvedValueOnce(initial);
+    const { result } = renderHook(() => useWechatBot());
+    await waitFor(() => expect(result.current.channelSettings).toEqual(initial));
+
+    api.chooseWorkingDirectory.mockResolvedValueOnce({ canceled: true } as Awaited<ReturnType<typeof api.chooseWorkingDirectory>>);
+    await act(async () => {
+      await result.current.chooseWorkingDirectory();
+    });
+
+    expect(result.current.channelSettings).toEqual(initial);
+    expect(__testing.getCache().channelSettings).toEqual(initial);
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(toast.success).not.toHaveBeenCalled();
   });
 
   it('toggles desktop reply sync and keeps it across legacy write responses', async () => {

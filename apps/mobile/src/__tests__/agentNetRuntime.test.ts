@@ -861,6 +861,61 @@ it('supplements peer official region STUN on mobile official network without cha
   }
 });
 
+it('forgets WebRTC retries after stopping the runtime even when the old transport closes later', async () => {
+  fake.enabled = true;
+  fake.agentNetOnly = false;
+  Object.assign(fake.presentation, { rtcOffer: vi.fn(), rtcAnswer: vi.fn(), rtcSend: vi.fn(), rtcClose: vi.fn(),
+    rtcSuspend: vi.fn(), addListener: () => ({ remove() {} }) });
+  const retryMaps: Map<string, unknown>[] = [];
+  fake.createTransport.mockImplementation(async (_engine, options) => {
+    const retryMemory = options.webrtcRetryMemory as Map<string, unknown>;
+    retryMaps.push(retryMemory);
+    return {
+      supports: () => false,
+      close: async () => {
+        await Promise.resolve();
+        retryMemory.set('desktop', { failures: 4, negotiationFailures: 4, retryAt: 0 });
+      },
+    };
+  });
+  fake.open.mockImplementation(async options => {
+    const transport = await options.bindings.createTransport({});
+    const socket = Object.assign(new EventEmitter(), { restrictPeers: vi.fn(), close: vi.fn(),
+      replaceRelayConnection: vi.fn(), networkChanged: vi.fn() });
+    socket.close.mockImplementation(() => {
+      void transport.close();
+      socket.emit('close', 1000);
+    });
+    return socket;
+  });
+  fake.rawFetch.mockResolvedValue({ devices: [{ deviceId: 'phone' }] });
+  fake.identity.mockResolvedValue({
+    api: {
+      base: 'https://agent-net.cindy.com.cn',
+      identity: { deviceId: 'phone' },
+      certificate: { networkId: 'account:mobile', expiresAt: Date.now() + 48 * 60 * 60_000 },
+    },
+    signer: {},
+    newTransportEngine: async () => ({ destroy: vi.fn() }),
+  });
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 404 })));
+  try {
+    await openMobileAgentNetSocket({ deviceId: 'phone', deviceName: 'Phone', getAccessToken: async () => 'unit-only' });
+    expect(retryMaps).toHaveLength(1);
+    stopMobileAgentNetRuntime();
+    await Promise.resolve();
+    expect(retryMaps[0].size).toBe(1);
+
+    await openMobileAgentNetSocket({ deviceId: 'phone', deviceName: 'Phone', getAccessToken: async () => 'unit-only' });
+    expect(retryMaps).toHaveLength(2);
+    expect(retryMaps[1]).not.toBe(retryMaps[0]);
+    expect(retryMaps[1].size).toBe(0);
+  } finally {
+    stopMobileAgentNetRuntime();
+    vi.unstubAllGlobals();
+  }
+});
+
 it('enumerates multi-interface local candidates with OTA fallback and wires Fake-IP DoH bypass into NativeTransport', async () => {
   fake.enabled = true;
   fake.agentNetOnly = false;

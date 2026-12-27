@@ -83,6 +83,57 @@ describe('buildAgentIslandRemoteSessionInputs', () => {
     }
   });
 
+  it('keeps a cross-computer Worker session out of island cards and local visibility', () => {
+    clearRemoteSessionActivity();
+    const worker = remoteSession('remote-worker', 'device-a', {
+      orcaRole: null,
+      orcaRemoteLead: {
+        leadDeviceId: 'lead-device',
+        leadDeviceName: 'Lead computer',
+        leadSessionId: 'lead',
+        leadTitle: 'Lead task',
+        workerLabel: 'developer',
+      },
+    });
+    try {
+      applyRemoteSessionActivity('device-a', {
+        sessionId: worker.id,
+        phase: 'running',
+        compactDetail: '',
+        attention: false,
+      });
+      expect(buildAgentIslandRemoteSessionInputs([worker], MACHINE_ALL, getRemoteSessionActivity)).toEqual([]);
+      const context: SidebarVisibilityContext = {
+        rules: {
+          mode: 'tasks',
+          hideAutomations: false,
+          hideIm: false,
+          hideTaskCreated: false,
+          creators: 'all',
+          projects: 'all',
+          vendor: 'all',
+          lastActivity: 'all',
+        },
+        hiddenProjectKeys: new Set(),
+        pinnedProjectKeys: new Set(),
+        taskCreatorIndex: new Map(),
+        localPlatform: 'darwin',
+        now: 2_001,
+      };
+      const localVisibility = buildAgentIslandSidebarVisibilityInput(
+        [
+          { id: 'l-normal', status: 'active', workingDir: '/repo', workspaceKind: 'project', agentKind: 'cc', source: 'desktop' } as Session,
+          { id: 'l-entity', status: 'active', workingDir: '/repo', workspaceKind: 'project', agentKind: 'cc', source: 'desktop', orcaRole: null, orcaRemoteLead: worker.orcaRemoteLead } as Session,
+        ],
+        context,
+        { dataOwnerId: 'owner-1', ownerGeneration: 4 },
+      );
+      expect(localVisibility.knownSessionIds).toEqual(['l-normal']);
+    } finally {
+      clearRemoteSessionActivity();
+    }
+  });
+
   it('keeps shared replay tombstones out of lamps and island cards after reconnect', () => {
     clearRemoteSessionActivity();
     const peer = sharedTaskHostPeer('shared-task', 'host-device');

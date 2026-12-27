@@ -1,3 +1,5 @@
+import { registerComposerClipboardContent, resolveComposerClipboardContent } from './composerClipboardOrigin';
+
 export const COMPOSER_MENTION_MIME = 'application/x-xdmaker-composer-mention';
 
 export interface ComposerFileMentionPayload {
@@ -19,12 +21,14 @@ export type ComposerMentionPayload =
 export function encodeComposerMentionPayload(
   payload: ComposerMentionPayload,
 ): string {
-  return JSON.stringify(payload);
+  return registerComposerClipboardContent('mention', JSON.stringify(payload)) ?? '';
 }
 
 export function decodeComposerMentionPayload(
-  raw: string,
+  id: string,
 ): ComposerMentionPayload | null {
+  const raw = id ? resolveComposerClipboardContent('mention', id) : null;
+  if (raw === null) return null;
   try {
     const parsed = JSON.parse(raw) as Partial<ComposerMentionPayload>;
     if (parsed.type !== 'file' && parsed.type !== 'directory') return null;

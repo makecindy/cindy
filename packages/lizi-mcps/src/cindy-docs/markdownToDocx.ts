@@ -14,6 +14,7 @@ import {
   type IParagraphOptions,
   type ParagraphChild,
 } from 'docx';
+import { decodeHTMLStrict } from 'entities';
 import { marked, type Token, type Tokens } from 'marked';
 
 import {
@@ -54,6 +55,19 @@ interface InlineStyle {
   italics?: boolean;
   strike?: boolean;
   color?: string;
+}
+
+function decodeTextReferences(text: string): string {
+  const pattern = /&(?:#[0-9]{1,7}|#[xX][\da-fA-F]{1,6}|[a-zA-Z][a-zA-Z0-9]+);/g;
+  return text.replace(pattern, (reference) => {
+    const decoded = decodeHTMLStrict(reference);
+    const code = decoded.charCodeAt(0);
+    const invalidControl = code < 32 && code !== 9 && code !== 10 && code !== 13;
+    if (invalidControl || code === 0xfffe || code === 0xffff) {
+      return reference;
+    }
+    return decoded;
+  });
 }
 
 function inlineRuns(
@@ -139,7 +153,10 @@ function inlineRuns(
         }
         const text =
           (token as { text?: string; raw?: string }).text ?? (token as { raw?: string }).raw ?? '';
-        if (text.length > 0) out.push(new TextRun({ text, ...style }));
+        const plain = token.type === 'text' && (token as Tokens.Text).escaped === false;
+        if (text.length > 0) {
+          out.push(new TextRun({ text: plain ? decodeTextReferences(text) : text, ...style }));
+        }
         break;
       }
     }

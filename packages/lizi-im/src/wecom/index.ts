@@ -64,6 +64,7 @@ import {
 import {
   MAX_MEDIA_BYTES,
   mimeTypeForFilename,
+  normalizeWecomFilename,
   stageWecomDownload,
   readWecomOutboundFile,
   resolveAllowedWecomOutboundFile,
@@ -75,6 +76,7 @@ const BOT_ID_SECRET_KEY = "wecom-bot-id";
 const BOT_SECRET_SECRET_KEY = "wecom-bot-secret";
 const OWNER_USER_ID_SECRET_KEY = "wecom-owner-user-id";
 const LIFECYCLE_ANNOUNCEMENT_SECRET_KEY = "wecom-lifecycle-announcement";
+const CARD_FULL_TEXT_FILENAME = "cindy-approval.txt";
 const CALLBACK_TTL_MS = 4 * 60_000;
 const CALLBACK_QUEUE_CAPACITY = 64;
 const STREAM_SAFE_TIMEOUT_MS = 2 * 60_000 + 45_000;
@@ -763,6 +765,9 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     if (built.longBodyMarkdown) {
       await this.sendCardMarkdown(client, targetId, built.longBodyMarkdown);
     }
+    if (built.verbatimFileText !== undefined) {
+      await this.sendCardFile(client, generation, targetId, built.verbatimFileText);
+    }
 
     if (!this.isCurrent(client, generation)) throw new Error("WECOM_NOT_CONNECTED");
     await client.sendMessage(targetId, {
@@ -798,11 +803,12 @@ export class WecomIM extends BaseIM implements RichChannelIM {
   ): Promise<void> {
     const record = this.cardRegistry.get(messageId);
     if (!record) return;
+    const verbatim = spec.verbatim ?? record.spec.verbatim;
     record.spec = spec;
     if (opts?.questionRespondentId !== undefined) {
       record.questionRespondentId = opts.questionRespondentId;
     }
-    const visibleSpec = withOwnerDmNote(spec, record.ownerDmNote);
+    const visibleSpec = withOwnerDmNote(verbatim ? { ...spec, verbatim } : spec, record.ownerDmNote);
     const built = buildWecomTemplateCard(visibleSpec, messageId);
     const client = this.client;
     if (!client || !client.isConnected) return;
@@ -842,6 +848,16 @@ export class WecomIM extends BaseIM implements RichChannelIM {
         markdown: { content: chunk },
       });
     }
+  }
+
+  private async sendCardFile(client: WSClient, generation: number, targetId: string, text: string): Promise<void> {
+    if (!this.isCurrent(client, generation)) throw new Error("WECOM_NOT_CONNECTED");
+    const uploaded = await client.uploadMedia(Buffer.from(text, "utf8"), {
+      type: "file",
+      filename: CARD_FULL_TEXT_FILENAME,
+    });
+    if (!this.isCurrent(client, generation)) throw new Error("WECOM_NOT_CONNECTED");
+    await client.sendMediaMessage(targetId, "file", uploaded.media_id);
   }
 
   async startStreamingText(
@@ -1754,10 +1770,11 @@ export class WecomIM extends BaseIM implements RichChannelIM {
       if (!this.isCurrent(client, generation)) {
         return { ok: false, type: "file:stale", label: "文件下载已取消" };
       }
+      const normalizedName = normalizeWecomFilename(downloaded.filename);
       const originalName = safeWecomFilename(downloaded.filename);
       const classified = classifyInboundAttachment(
-        mimeTypeForFilename(originalName),
-        originalName,
+        mimeTypeForFilename(normalizedName),
+        normalizedName,
       );
       if (classified.kind !== "file") {
         if (downloaded.buffer.length > MAX_MEDIA_BYTES) {
@@ -1859,12 +1876,16 @@ export class WecomIM extends BaseIM implements RichChannelIM {
         if (!this.isCurrent(client, generation)) {
           return unsupportedPayload("video:stale", "视频下载已取消");
         }
+        const normalizedName = normalizeWecomFilename(
+          downloaded.filename,
+          ".mp4",
+        );
         const originalName = safeWecomFilename(downloaded.filename, ".mp4");
         const stored = await cacheMedia({
           integration: "wecom",
           token: `${frame.body!.msgid}:video`,
           buffer: downloaded.buffer,
-          mimeType: nativeMediaMime(originalName, "av", "video/mp4"),
+          mimeType: nativeMediaMime(normalizedName, "av", "video/mp4"),
         });
         if (!this.isCurrent(client, generation)) {
           await this.discardStagedMedia(stored.discard);
@@ -2136,8 +2157,12 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     try {
       const downloaded = await client.downloadFile(image.url, image.aeskey);
       if (!this.isCurrent(client, generation)) return null;
+      const normalizedName = normalizeWecomFilename(
+        downloaded.filename,
+        ".jpg",
+      );
       const filename = safeWecomFilename(downloaded.filename, ".jpg");
-      const mimeType = nativeMediaMime(filename, "image", "image/jpeg");
+      const mimeType = nativeMediaMime(normalizedName, "image", "image/jpeg");
       const stored = await this.host.media.cacheImage({
         integration: "wecom",
         token,

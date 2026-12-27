@@ -427,6 +427,47 @@ describe('listSessionTasks 历史条目状态推导', () => {
     expect(running[0].title).toHaveLength(96);
     expect(running[0].title.endsWith('…')).toBe(true);
   });
+
+  it('ACP 子代理历史标题取 name,不被延迟写入的描述覆盖', () => {
+    const { completed } = listSessionTasks({
+      messages: [
+        toolUse('c1', 'acp-subagent-1', 'acp:subagent', { name: 'Counter', description: 'Count the rows' }),
+        toolResult('r1', 'acp-subagent-1', 'Verified 42 by the child'),
+      ],
+      taskUpdates: undefined,
+      isSessionStreaming: false,
+    });
+    expect(completed).toHaveLength(1);
+    expect(completed[0]).toMatchObject({ provider: 'acp', title: 'Counter' });
+  });
+
+  it('ACP 子代理历史无 title 时标题回退到 description', () => {
+    const { completed } = listSessionTasks({
+      messages: [
+        toolUse('c1', 'acp-subagent-1', 'acp:subagent', { description: 'Count the rows' }),
+        toolResult('r1', 'acp-subagent-1', 'Verified 42 by the child'),
+      ],
+      taskUpdates: undefined,
+      isSessionStreaming: false,
+    });
+    expect(completed).toHaveLength(1);
+    expect(completed[0]).toMatchObject({ provider: 'acp', title: 'Count the rows' });
+  });
+
+  it('ACP 子代理 live update 缺 title 时标题回退到 description', () => {
+    const { running } = listSessionTasks({
+      messages: [toolUse('c1', 'acp-subagent-1', 'acp:subagent', { description: 'Count the rows' })],
+      taskUpdates: aliasedMap(makeUpdate({
+        taskId: 'acp-subagent-1',
+        provider: 'acp',
+        status: 'running',
+        description: 'Count the rows',
+      })),
+      isSessionStreaming: true,
+    });
+    expect(running).toHaveLength(1);
+    expect(running[0]).toMatchObject({ provider: 'acp', title: 'Count the rows' });
+  });
 });
 
 describe('listSessionTasks 共用 subagent_runs 状态', () => {

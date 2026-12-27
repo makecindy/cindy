@@ -666,6 +666,29 @@ describe('appBadgeService', () => {
     expect(listed).toEqual(['s-manual']);
   });
 
+  it('broadcasts marked event before onSessionManualUnreadMarked publishes activity and avoids duplicate sends', async () => {
+    const order: string[] = [];
+    const service = await freshService('darwin', {
+      onSessionManualUnreadMarked: async (_sessionId, onMarked) => {
+        const result = { marked: true, completionToken: 'manual:tok-order' };
+        onMarked?.(result);
+        order.push('publish-activity');
+        return result;
+      },
+    });
+    webContentsSend.mockImplementation((channel: string) => {
+      if (channel === service.SESSION_ATTENTION_MARKED_CHANNEL) order.push('broadcast-marked');
+    });
+
+    const accepted = await registeredHandlers.get('notification:mark-session-unread')?.({}, 's-order');
+    expect(accepted).toEqual({ marked: true, completionToken: 'manual:tok-order' });
+    expect(order).toEqual(['broadcast-marked', 'publish-activity']);
+    expect(service.hasSessionAttention('s-order')).toBe(true);
+    expect(
+      webContentsSend.mock.calls.filter(([ch]) => ch === service.SESSION_ATTENTION_MARKED_CHANNEL),
+    ).toHaveLength(1);
+  });
+
   it('clear IPC with stale expectedCompletionToken does not clear badge or broadcast cleared', async () => {
     const onClear = vi.fn().mockReturnValue(false);
     const service = await freshService('darwin', { onSessionAttentionCleared: onClear });
