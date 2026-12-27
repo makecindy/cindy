@@ -225,6 +225,7 @@ async function openPeerFileCache(owner: string) {
           ossKey: "",
           size: hit.size,
           mimeType: hit.mimeType,
+          version: metadata.version,
           preview: true,
         };
         if (recordPeerMedia(result, copy.uri, dispose)) return result;

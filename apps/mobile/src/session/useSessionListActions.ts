@@ -79,6 +79,7 @@ export function canMarkSessionUnread(
     liveActivity: ReturnType<typeof remoteSessionStore.getSessionLiveActivity>;
     runStatus?: ReturnType<typeof remoteSessionStore.getSessionRunStatus>;
     hasUnreadScheduleRuns?: boolean;
+    hasPendingInteraction?: boolean;
   },
 ): boolean {
   if (!session || session.status !== 'active' || session.source === 'plugin-page') return false;
@@ -88,7 +89,7 @@ export function canMarkSessionUnread(
     && (session._count !== undefined
       ? session._count.messages === 0
       : !session.lastTurnEndedAt && !session.userSendAt);
-  if (emptyDraft || state.isOffline || state.hasUnreadScheduleRuns) return false;
+  if (emptyDraft || state.isOffline || state.hasUnreadScheduleRuns || state.hasPendingInteraction) return false;
   if (state.runStatus?.isRunning || state.runStatus?.sideTaskRunning) return false;
   if (
     state.liveActivity
@@ -1277,6 +1278,12 @@ export function useSessionListActions(options?: {
       runStatus: actionSheetSession ? remoteSessionStore.getSessionRunStatus(actionSheetSession.id) : undefined,
       hasUnreadScheduleRuns: actionSheetSession
         ? (getCachedUnreadRunIdsRef.current?.(actionSheetSession.id)?.length ?? 0) > 0
+        : false,
+      hasPendingInteraction: actionSheetSession
+        ? remoteSessionStore.getPendingInteractions(
+            actionSheetSession.id,
+            actionSheetSession.deviceLinkDeviceId ?? actionSheetSession.canonicalDeviceId,
+          ).length > 0
         : false,
     }),
     markSessionUnread,

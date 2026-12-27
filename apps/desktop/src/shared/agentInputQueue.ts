@@ -1,3 +1,4 @@
+import { parseToolLoopErrorDetails, type ToolLoopErrorDetails } from '@cindy/maker-shared/tool-loop-error';
 import type { AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { followingQueueSeparator, manualQueueEditApproval, resolveManualQueueEdit, type ManualQueueSection } from './manualQueueEdit.js';
 import { isWindowsPathLike } from './workingDir.js';
@@ -35,28 +36,12 @@ import {
 
 export type { AgentInputReference } from '@cindy/maker-shared/agent-input-projection';
 
-export type AgentInputToolLoopKind = 'consecutive' | 'pingpong' | 'rotation' | 'contract';
+export type AgentInputToolLoopKind = ToolLoopErrorDetails['kind'];
 
-export interface AgentInputToolLoopDetails {
-  kind: AgentInputToolLoopKind;
-  count: number;
-}
+export type AgentInputToolLoopDetails = ToolLoopErrorDetails;
 
 export function parseAgentInputToolLoopDetails(value: unknown): AgentInputToolLoopDetails | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const raw = value as { kind?: unknown; count?: unknown };
-  if (
-    raw.kind !== 'consecutive' &&
-    raw.kind !== 'pingpong' &&
-    raw.kind !== 'rotation' &&
-    raw.kind !== 'contract'
-  ) {
-    return null;
-  }
-  if (!Number.isSafeInteger(raw.count) || typeof raw.count !== 'number' || raw.count < 1 || raw.count > 100_000) {
-    return null;
-  }
-  return { kind: raw.kind, count: raw.count };
+  return parseToolLoopErrorDetails(value) ?? null;
 }
 
 export type AgentInputFileCategory = 'image' | 'pdf' | 'text' | 'office' | 'file';

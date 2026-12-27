@@ -1,5 +1,5 @@
 import path from 'node:path';
-import type { Scheduler } from '@cindy/maker-scheduler';
+import type { Schedule, Scheduler } from '@cindy/maker-scheduler';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { ScheduleWebhookCore, type ScheduleWebhookHostOptions, type WebhookLogger } from '../../../../desktop/src/main/scheduler-host/webhook/scheduleWebhookCore.js';
 import { createWebhookManagementCore } from '../../../../desktop/src/main/maker-ipc/webhookManagementCore.js';
@@ -89,6 +89,7 @@ export function createScheduleWebhooksCore(admission: DomainAdmission | undefine
       }
     }),
     remoteChanged: () => receiver?.authChanged(false),
+    status: (schedule: Schedule) => receiver?.status(schedule) ?? null,
     stop: () => serialize(async () => {
       const current = receiver;
       receiver = null;

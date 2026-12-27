@@ -4,36 +4,8 @@ import path from 'node:path';
 
 import type { Routine, RoutineState } from '@cindy/maker-scheduler';
 
-import { createLogger } from '../logger.js';
 import { getScheduler, getScheduleStorage } from '../scheduler-host/index.desktop.js';
-
-const log = createLogger('maker-ipc:bot-v1-routines');
-
-export function v1RoutinesFile(ownerRoot: string): string {
-  return path.join(ownerRoot, 'routines', 'routines.json');
-}
-
-async function readStateWithRaw(file: string): Promise<{ state: RoutineState | null; unreadable: string | null }> {
-  let raw: string;
-  try {
-    raw = await readFile(file, 'utf8');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { state: null, unreadable: null };
-    throw error;
-  }
-  try {
-    const state = JSON.parse(raw) as Partial<RoutineState> | null;
-    if (!state || typeof state !== 'object' || !Array.isArray(state.routines)) throw new Error('not a routine state');
-    return { state: state as RoutineState, unreadable: null };
-  } catch (error) {
-    log.warn('V1 routines file unreadable; left as it is', { error: String(error) });
-    return { state: null, unreadable: raw };
-  }
-}
-
-async function readState(file: string): Promise<RoutineState | null> {
-  return (await readStateWithRaw(file)).state;
-}
+import { readV1RoutineState, v1RoutinesFile } from './v1RoutineHandoverCore.js';
 
 export interface V1RoutineSlice {
   routines: Routine[];
@@ -43,7 +15,7 @@ export interface V1RoutineSlice {
 }
 
 export async function readV1RoutineSlice(ownerRoot: string, botId: string): Promise<V1RoutineSlice> {
-  const { state, unreadable } = await readStateWithRaw(v1RoutinesFile(ownerRoot));
+  const { state, unreadable } = await readV1RoutineState(ownerRoot);
   const routines = (state?.routines ?? []).filter((routine): routine is Routine => !!routine && typeof routine === 'object'
     && routine.botId === botId && typeof routine.id === 'string');
   const ids = new Set(routines.map((routine) => routine.id));
@@ -113,7 +85,7 @@ export async function removeV1Routine(ownerRoot: string, id: string): Promise<vo
   if (await getScheduleStorage().get(scheduleId)) await getScheduler().delete(scheduleId, { internalRoutine: true });
   const file = v1RoutinesFile(ownerRoot);
   await serialized(file, async () => {
-    const state = await readState(file);
+    const { state } = await readV1RoutineState(ownerRoot);
     if (!state?.routines.some((routine) => routine?.id === id)) return;
     const next: RoutineState = {
       ...state,
