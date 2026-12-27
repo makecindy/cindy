@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement as el, forwardRef, useImperativeHandle, type ReactNode } from 'react';
+import { createHash } from 'node:crypto';
 import { createRoot, type Root } from 'react-dom/client';
 import { expect, vi, it, beforeEach, afterEach } from 'vitest';
 import * as client from '@/plugins/pluginClient';
@@ -73,8 +74,8 @@ afterEach(() => {
 const html = '<html><body>panel</body></html>';
 const file = { path: 'panel.html', mime: 'text/html', size: html.length };
 const page = { pageId: 'a', entry: file.path, surface: 'panel', pluginId: 'example', title: 'Panel', channels: [], files: [file] };
-const show = (visible: boolean, onLoaded?: () => void, deviceId = 'device') => act(async () => root.render(el(PluginPage, {
-  visible, deviceId, pluginId: 'example', surface: 'panel', onTask: vi.fn(), onLoaded,
+const show = (visible: boolean, onLoaded?: () => void, deviceId = 'device', tappedAt?: number) => act(async () => root.render(el(PluginPage, {
+  visible, deviceId, pluginId: 'example', surface: 'panel', onTask: vi.fn(), onLoaded, tappedAt,
 })));
 const changeAppState = (state: string) => act(async () => {
   h.state = state;
@@ -82,6 +83,59 @@ const changeAppState = (state: string) => act(async () => {
 });
 const ready = (pageId: string) => act(async () => {
   await h.props!.onMessage({ nativeEvent: { data: JSON.stringify({ type: 'ready', pageId }) } });
+});
+
+it('asks for a new page on every open and keeps asset hints out of the WebView', async () => {
+  const previous = h.owner;
+  h.owner = { accountKey: 'fixture', generation: 2 };
+  const data = [btoa(html)];
+  const revision = createHash('sha256').update(JSON.stringify([page.entry, page.files, data])).digest('hex');
+  const opens: unknown[] = [];
+  const polls: string[] = [];
+  const surfaces: string[] = [];
+  h.invoke.mockImplementation(async (_device, _channel, [action], options) => {
+    options?.preSend?.();
+    if (action.actionId === 'open:panel') {
+      opens.push(action.input);
+      const assetBundle = { version: 1, revision, ...(opens.length === 1 ? { data } : {}) };
+      return { result: { ...page, pageId: String(opens.length), assetBundle, unreadAt: opens.length * 20,
+        badgeUpdates: true, badgeAlerts: true, nativeOnlyData: "not-in-document" } };
+    }
+    if (action.actionId === 'poll') {
+      polls.push(action.input.pageId);
+      return { result: { events: [], confirms: [] } };
+    }
+    if (action.actionId === 'asset') surfaces.push(action.input.path);
+    return { result: {} };
+  });
+  const loaded = vi.fn();
+  try {
+    await show(true, loaded, 'device', 300001);
+    await ready('1');
+    await act(async () => root.render(null));
+    await show(true, loaded, 'device', 900007);
+    await ready('1');
+    await ready('2');
+    const first = { modelPickerRemoteSources: true, assetBundleVersion: 1, multiChunkAssets: 1, gzipAssets: 1, firstEvents: 1 };
+    expect(opens).toEqual([first, { ...first, cachedAssetRevision: revision }]);
+    expect(loaded).toHaveBeenCalledTimes(2);
+    expect(surfaces).toEqual([]);
+    expect(polls).toEqual(['1', '2']);
+    const props = h.props as unknown as { source: { html: string } };
+    expect(props.source.html).toContain('"tappedAt":900007');
+    expect(props.source.html).not.toContain('"tappedAt":300001');
+    expect(props.source.html).toContain(data[0]);
+    expect(props.source.html).not.toContain(revision);
+    expect(props.source.html).not.toContain('assetBundle');
+    expect(props.source.html).not.toContain('not-in-document');
+    expect(props.source.html).not.toContain('"badgeAlerts"');
+    expect(props.source.html).not.toContain('"badgeUpdates"');
+    expect(props.source.html).toContain('"unreadAt":40');
+    expect(props.source.html).not.toContain('"unreadAt":20');
+  } finally {
+    await act(async () => root.render(null));
+    h.owner = previous;
+  }
 });
 
 it('preserves a covered plugin preview without polling under notification center and releases it on blur', async () => {

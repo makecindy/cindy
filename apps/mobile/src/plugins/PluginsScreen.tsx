@@ -163,6 +163,7 @@ function PluginDirectory() {
   const [selected, setSelected] = useState<{
     row: HostedRemoteCollectionItem;
     surface?: PluginPageSurface;
+    tappedAt?: number;
   }>();
   const noticeScope = JSON.stringify([
     selected?.row.key,
@@ -512,6 +513,7 @@ function PluginDirectory() {
     row: HostedRemoteCollectionItem,
     surface?: PluginPageSurface,
   ) => {
+    const tappedAt = Date.now();
     if (!list.isOnline(row.host)) {
       void showDetail(row);
       return;
@@ -528,7 +530,7 @@ function PluginDirectory() {
     market.closeDetail();
     setDetailOpen(false);
     setSettingsOpen(false);
-    setSelected({ row, surface: action.id.slice(5) as PluginPageSurface });
+    setSelected({ row, surface: action.id.slice(5) as PluginPageSurface, tappedAt });
   };
   const openTask = useCallback(
     (sessionId: string) => {
@@ -1359,6 +1361,7 @@ function PluginDirectory() {
                   deviceId={selected.row.host.deviceId}
                   pluginId={selected.row.item.ref.id}
                   surface={selected.surface}
+                  tappedAt={selected.tappedAt}
                   onTask={openTask}
                   registerBack={registerBack}
                   onTitle={setPageTitle}

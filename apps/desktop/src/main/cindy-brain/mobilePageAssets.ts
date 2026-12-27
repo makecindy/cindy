@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { InstalledGhost } from '../../shared/ghost.js';
 import { isSafeGhostRelativePath } from '../../shared/ghost.js';
 import {
+  PLUGIN_PAGE_CHUNK_BYTES,
   PLUGIN_PAGE_MAX_BUNDLE_BYTES,
   type PluginPageFile,
   type PluginPageAsset,
@@ -15,7 +16,6 @@ import {
 } from './ghostContentTree.js';
 import { ghostFileMime } from './runtime/ghostFiles.js';
 
-const CHUNK_BYTES = 48 * 1024;
 const snapshots = new WeakMap<PluginPageFile, { stat: BigIntStats; root: string }>();
 const WEB_FILE = /\.(?:html|js|mjs|css|json|txt|png|jpe?g|gif|webp|svg|ico|woff2?)$/i;
 
@@ -72,7 +72,7 @@ export async function readMobilePageChunk(
   try {
     const stat = await handle.stat({ bigint: true });
     if (!sameStableFileState(snapshot.stat, stat)) throw new Error('PLUGIN_ASSET_CHANGED');
-    const bytes = Buffer.alloc(Math.min(CHUNK_BYTES, file.size - offset));
+    const bytes = Buffer.alloc(Math.min(PLUGIN_PAGE_CHUNK_BYTES, file.size - offset));
     const result = await handle.read(bytes, 0, bytes.length, offset);
     if (result.bytesRead !== bytes.length) throw new Error('PLUGIN_ASSET_CHANGED');
     await resolveGhostContentPath(ghost.dir, file.path, {

@@ -3,11 +3,13 @@ import type { PluginPageAsset, PluginPageDocument } from "@cindy/device-link";
 export interface PageConfig {
   document: PluginPageDocument;
   assets: Record<string, PluginPageAsset>;
+  tappedAt?: number;
   theme: "light" | "dark";
   colors: Record<string, string>;
 }
 
 export function bootstrap(config: PageConfig) {
+  const tappedAt = config.tappedAt;
   const native = (
     window as unknown as {
       ReactNativeWebView: { postMessage(value: string): void };
@@ -56,6 +58,11 @@ export function bootstrap(config: PageConfig) {
   Object.defineProperty(window, "cindyMobile", {
     value: Object.freeze({
       version: 1,
+      get elapsedSinceOpenMs() {
+        if (typeof tappedAt !== "number" || !Number.isSafeInteger(tappedAt)) return;
+        const elapsed = Date.now() - tappedAt;
+        return elapsed >= 0 && elapsed <= 120_000 ? elapsed : undefined;
+      },
       setNavigation: (canGoBack: boolean, title?: string) =>
         send({ type: "navigation", canGoBack: canGoBack === true, title }),
       onBack: (listener: () => void) => {
