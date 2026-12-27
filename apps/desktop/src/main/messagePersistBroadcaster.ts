@@ -542,6 +542,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
             },
           }),
       broadcastOwnerScope: ownerScope,
+      skipExistingLookup: true,
     });
   }
 

@@ -1183,6 +1183,7 @@ export async function createMessage(
     deferMediaRefs?: boolean;
     expectedClearBoundaryMs?: number | null;
     requireNoUserMessage?: boolean;
+    skipExistingLookup?: MessageWriteOptions['skipExistingLookup'];
     broadcastOwnerScope?: DataOwnerBroadcastScope | null;
   },
 ): Promise<Message> {

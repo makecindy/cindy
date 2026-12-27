@@ -9,6 +9,8 @@ const h = vi.hoisted(() => ({
   worker: null as EventEmitter | null,
   holds: (_req: RpcRequest): boolean => false,
   refuses: (_req: RpcRequest): boolean => false,
+  stalled: null as Array<() => void> | null,
+  requests: [] as RpcRequest[],
   warn: vi.fn(),
   held: [] as Array<() => void>,
   scope: { current: true },
@@ -30,6 +32,11 @@ vi.mock('node:worker_threads', async importOriginal => {
         h.worker = this;
       }
       postMessage(req: RpcRequest) {
+        h.requests.push(req);
+        if (h.stalled) h.stalled.push(() => { this.run(req); });
+        else this.run(req);
+      }
+      private run(req: RpcRequest) {
         const held = h.holds(req);
         const deliver = (reply: object) => {
           const emit = () => { this.emit('message', { id: req.id, ...reply }); };
@@ -83,6 +90,7 @@ vi.mock('../../../device-link/broadcast-tap', () => ({
 import { clearCurrentDbClient, setCurrentDbClient } from '../../client/current';
 import { createDbClient, type DbClient } from '../../client/DbClient';
 import { createMessage } from '../messages';
+import { drainPersistQueue, onStandaloneTextEvent } from '../../../messagePersistBroadcaster.desktop';
 
 const RPC_TIMEOUT_MS = 30_000;
 const body = { clientId: 'reply', role: 'assistant' as const, content: 'done' };
@@ -112,6 +120,15 @@ async function recover() {
   }
 }
 
+async function resumeWorker() {
+  const queued = h.stalled ?? [];
+  h.stalled = null;
+  for (const run of queued) {
+    run();
+    await flush();
+  }
+}
+
 const channels = () => h.broadcast.mock.calls.map(call => call[0] as string);
 function effects() {
   const count = (channel: string) => channels().filter(name => name === channel).length;
@@ -136,6 +153,8 @@ describe('message writes whose database reply is lost', () => {
     h.holds = () => false;
     h.refuses = () => false;
     h.held = [];
+    h.stalled = null;
+    h.requests = [];
     h.scope.current = true;
     h.sqlite = new Database(':memory:');
     h.sqlite.exec(`
@@ -196,6 +215,55 @@ describe('message writes whose database reply is lost', () => {
     await createMessage('s1', body);
     expect(storedRows()).toBe(1);
     expect(effects()).toEqual(once);
+  });
+
+  it.each([
+    ['only the write', 1],
+    ['the write and its read-back', 2],
+  ])('keeps an assistant reply and publishes it once when a stalled worker outlasts %s', async (_name, timeouts) => {
+    h.stalled = [];
+    const clientId = onStandaloneTextEvent('s1', 'done')!;
+    const drained = drainPersistQueue();
+    for (let elapsed = 0; elapsed < timeouts; elapsed += 1) await expireRpc();
+    expect(storedRows()).toBe(0);
+
+    await resumeWorker();
+    await drained;
+    expect(storedRows()).toBe(1);
+    expect(effects()).toEqual(once);
+    await createMessage('s1', { ...body, clientId });
+    expect(storedRows()).toBe(1);
+    expect(effects()).toEqual(once);
+  });
+
+  it('writes an assistant reply without looking it up first', async () => {
+    h.requests = [];
+    onStandaloneTextEvent('s1', 'done');
+    await flush();
+    await drainPersistQueue();
+    expect(h.requests.slice(0, 2).map(isInsert)).toEqual([true, false]);
+    expect(h.requests.filter(isInsert)).toHaveLength(1);
+    expect(storedRows()).toBe(1);
+    expect(effects()).toEqual(once);
+  });
+
+  it('returns the stored row without publishing again when the skipped lookup hides a duplicate', async () => {
+    const first = await createMessage('s1', body);
+    h.requests = [];
+    await expect(createMessage('s1', { ...body, content: 'changed' }, { skipExistingLookup: true })).resolves.toEqual(first);
+    expect(h.requests.map(isInsert)).toEqual([true, false]);
+    expect(storedRows()).toBe(1);
+    expect(effects()).toEqual(once);
+  });
+
+  it('never stores other messages after reporting that a stalled worker lost them', async () => {
+    h.stalled = [];
+    const failed = expect(createMessage('s1', body)).rejects.toMatchObject({ code: 'DB_TRANSPORT_OUTCOME_UNKNOWN' });
+    await expireRpc();
+    await failed;
+    await resumeWorker();
+    expect(storedRows()).toBe(0);
+    expect(effects()).toEqual(none);
   });
 
   it('keeps the unknown outcome when the read-back fails and still publishes on the late reply', async () => {

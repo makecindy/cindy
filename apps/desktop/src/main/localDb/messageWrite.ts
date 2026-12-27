@@ -30,6 +30,7 @@ export interface MessageWriteOptions {
   onPublished?: () => void;
   publicationGuard?: MessagePublicationGuard;
   requireNoUserMessage?: boolean;
+  skipExistingLookup?: boolean;
   assertCommit?: () => void;
   onLateCommit?: (row: MessageRow) => Promise<unknown>;
 }
@@ -149,7 +150,7 @@ export async function writeMessageRow(
     throw new Error('expectedClearBoundaryMs must be null or a non-negative finite number');
   }
 
-  if (!guarded) {
+  if (!guarded && !opts?.skipExistingLookup) {
     const existing = await db
       .select()
       .from(messages)
