@@ -270,7 +270,7 @@ export function useSessionListActions(options?: {
     };
     const releasePending = sessionPendingWrites.track(session.id, fields);
     const finishInboxWrite = localPatch.snoozedUntil !== undefined
-      ? beginOnlineInboxWrite(userIdRef.current, rpcDeviceId, session.id)
+      ? beginOnlineInboxWrite(userIdRef.current, rpcDeviceId, session.id, localPatch.snoozedUntil)
       : undefined;
     let inboxConfirmed = false;
     const restoreSession = (reseed: boolean) => {
@@ -422,6 +422,7 @@ export function useSessionListActions(options?: {
     session: RemoteSession,
     kind: 'complete' | 'snooze' | 'undo-complete',
     snoozedUntil?: string | null,
+    alreadySent?: boolean,
   ): Promise<boolean> | null => {
     const devices = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
     if (!devices) return null;
@@ -437,7 +438,7 @@ export function useSessionListActions(options?: {
       const run = () => {
         const promise =
           kind === 'undo-complete'
-            ? removeMobileOfflineInboxIntent(userIdRef.current, devices.rpcDeviceId, session.id)
+            ? removeMobileOfflineInboxIntent(userIdRef.current, devices.rpcDeviceId, session.id, { keepSent: true })
             : kind === 'complete'
               ? queueMobileOfflineInboxComplete(
                   userIdRef.current,
@@ -452,6 +453,7 @@ export function useSessionListActions(options?: {
                   session.id,
                   rawHostSession,
                   snoozedUntil ?? null,
+                  alreadySent,
                 );
         void promise.then(
           () => resolve(true),
@@ -714,7 +716,7 @@ export function useSessionListActions(options?: {
         }
         void patchSession(session, { snoozedUntil: until }).catch((err: unknown) => {
           if (isInboxModeRef.current() && isOfflineInboxTransientError(err)) {
-            void applyOfflineInboxAction(session, 'snooze', until);
+            void applyOfflineInboxAction(session, 'snooze', until, true);
             return;
           }
           Alert.alert(t('devices.list.alert.actionFailed'), t('devices.list.menu.inbox.snoozeFailed'));
@@ -882,7 +884,7 @@ export function useSessionListActions(options?: {
         () => {},
         (err: unknown) => {
           if (isInboxModeRef.current() && isOfflineInboxTransientError(err)) {
-            if (applyOfflineInboxAction(session, 'snooze', until)) {
+            if (applyOfflineInboxAction(session, 'snooze', until, true)) {
               return;
             }
           }

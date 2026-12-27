@@ -155,7 +155,7 @@ describe('mobile offlineInboxIntents', () => {
       const off = subscribeMobileOfflineInboxIntents(() => { nested.push(replay()); });
       const running = replay();
       try {
-        await vi.waitFor(() => expect(asyncStorageMock.setItem).toHaveBeenCalledTimes(3));
+        await vi.waitFor(() => expect(asyncStorageMock.setItem).toHaveBeenCalledTimes(4));
         expect(patchMeta).toHaveBeenCalledOnce();
         expect(patchMeta).toHaveBeenCalledWith(scope[1], next.id, { snoozedUntil: until });
         expect(nested).toHaveLength(1);
@@ -180,6 +180,280 @@ describe('mobile offlineInboxIntents', () => {
       expect(patchMeta).not.toHaveBeenCalled();
       expect(getMobileOfflineInboxIntent(scope[1], row.id)).toBeUndefined();
       expect(getMobileOfflineInboxIntent('dev-2', row.id)).toMatchObject(other);
+    });
+  });
+
+  describe('a follow-up queued before the computer confirmed the reminder', () => {
+    const scope = ['user-a', 'dev-1', 'sess-1'] as const;
+    const pending = () => getMobileOfflineInboxIntent('dev-1', 'sess-1');
+    const at = (offset: number) => new Date(Date.now() + offset).toISOString();
+    const HOUR = 3_600_000;
+    function computer(skew: number) {
+      const first = at(24 * HOUR);
+      const second = at(48 * HOUR);
+      const phone = makeSession({ snoozedUntil: at(12 * HOUR), snoozedAt: at(skew - HOUR) });
+      let host: RemoteSession = { ...phone };
+      let tick = 0;
+      let next: 'ok' | 'lost' | 'late' | 'unsent' = 'ok';
+      let release: (() => void) | undefined;
+      const patchMeta = vi.fn(async (_device: string, _id: string, patch: Partial<RemoteSession>) => {
+        const mode = next;
+        next = 'ok';
+        if (mode === 'unsent') throw new Error('NOT_CONNECTED');
+        const stamp = patch.status !== undefined || patch.snoozedUntil === null ? null : at(skew + (tick += 1000));
+        host = { ...host, ...patch, snoozedAt: stamp, ...(patch.status !== undefined ? { snoozedUntil: null } : {}) };
+        const reply = { ...host };
+        if (mode === 'lost') throw new Error('TIMEOUT');
+        if (mode === 'late') await new Promise<void>(resolve => { release = resolve; });
+        return reply;
+      });
+      const replay = () => replayMobileOfflineInboxIntentsForDevice({
+        userId: scope[0], deviceId: scope[1],
+        getIntents: getMobileOfflineInboxIntentsForDevice, getCurrentIntent: getMobileOfflineInboxIntent,
+        removeIntent: removeMobileOfflineInboxIntent, isStillCurrent: () => true,
+        getCachedFreshSession: () => undefined, fetchFreshSession: async () => ({ ...host }),
+        isRunning: () => false, checkActiveBoundAutomation: async () => 'none',
+        checkActiveOwnedSharedTask: async () => 'inactive', preflightWorktree: async () => 'clean',
+        patchMeta, applyPatchedSession: vi.fn(), markAutomationTaskRead: vi.fn(),
+        notifyRejected: vi.fn(), notifySnoozeFailed: vi.fn(),
+      });
+      const act = async (action: 'archive' | 'reschedule' | 'cancel') => {
+        if (action === 'archive') await queueMobileOfflineInboxComplete(...scope, phone);
+        else await queueMobileOfflineInboxSnooze(...scope, phone, action === 'cancel' ? null : second);
+      };
+      const expected = (action: 'archive' | 'reschedule' | 'cancel') => action === 'archive'
+        ? { status: 'archived', snoozedUntil: null }
+        : { status: 'active', snoozedUntil: action === 'cancel' ? null : second };
+      return {
+        phone, first, second, patchMeta, replay, act, expected,
+        host: () => host,
+        change: (patch: Partial<RemoteSession>) => { host = { ...host, ...patch }; },
+        send: (mode: 'lost' | 'late' | 'unsent') => { next = mode; },
+        waiting: () => vi.waitFor(() => expect(release).toBeDefined()),
+        answer: () => release!(),
+      };
+    }
+    const restart = async () => {
+      __testing.reset();
+      await hydrateMobileOfflineInboxIntents(scope[0]);
+    };
+
+    it.each(
+      (['archive', 'reschedule', 'cancel'] as const).flatMap(action =>
+        (['late', 'lost'] as const).flatMap(reply =>
+          [-600_000, 600_000].map(skew => ({ action, reply, skew })))),
+    )('still applies $action when the reply is $reply and the computer clock is off by $skew ms', async ({ action, reply, skew }) => {
+      const { phone, first, replay, act, expected, host, send, waiting, answer } = computer(skew);
+      await queueMobileOfflineInboxSnooze(...scope, phone, first);
+      send(reply);
+      const running = replay();
+      if (reply === 'late') await waiting();
+      else await running;
+      await act(action);
+      if (reply === 'late') answer();
+      await running;
+      await replay();
+      expect(host()).toMatchObject(expected(action));
+      expect(pending()).toBeUndefined();
+    });
+
+    it.each(['before', 'after'] as const)('recognizes its own reminder when the app restarts %s the follow-up', async when => {
+      const { phone, first, replay, act, expected, host, send } = computer(0);
+      await queueMobileOfflineInboxSnooze(...scope, phone, first);
+      send('lost');
+      await replay();
+      if (when === 'before') await restart();
+      await act('archive');
+      if (when === 'after') await restart();
+      await replay();
+      expect(host()).toMatchObject(expected('archive'));
+    });
+
+    it.each(['lost', 'unsent'] as const)('keeps the third action when the second send is %s', async reply => {
+      const { phone, first, replay, act, expected, host, send } = computer(0);
+      await queueMobileOfflineInboxSnooze(...scope, phone, first);
+      send('lost');
+      await replay();
+      await act('reschedule');
+      send(reply);
+      await replay();
+      await restart();
+      await act('archive');
+      await replay();
+      expect(host()).toMatchObject(expected('archive'));
+      expect(pending()).toBeUndefined();
+    });
+
+    it.each(['archive', 'reschedule', 'cancel'] as const)('remembers the sent reminder across an undone completion before %s', async action => {
+      const { phone, first, replay, act, expected, host, send } = computer(0);
+      await queueMobileOfflineInboxSnooze(...scope, phone, first);
+      send('lost');
+      await replay();
+      await act('archive');
+      await removeMobileOfflineInboxIntent(...scope, { keepSent: true });
+      expect(pending()).toBeUndefined();
+      await act(action);
+      await replay();
+      expect(host()).toMatchObject(expected(action));
+    });
+
+    it.each(['archive', 'reschedule', 'cancel'] as const)('still drops %s when the computer set a newer reminder', async action => {
+      const { phone, first, patchMeta, replay, act, host, change, send } = computer(0);
+      await queueMobileOfflineInboxSnooze(...scope, phone, first);
+      send('lost');
+      await replay();
+      await act(action);
+      const newer = { snoozedUntil: at(72 * HOUR), snoozedAt: at(60_000) };
+      change(newer);
+      await replay();
+      expect(patchMeta).toHaveBeenCalledOnce();
+      expect(host()).toMatchObject({ status: 'active', ...newer });
+      expect(pending()).toBeUndefined();
+    });
+
+    it('does not carry a sent reminder to another computer or account', async () => {
+      const { phone, first, replay, send } = computer(0);
+      await queueMobileOfflineInboxSnooze(...scope, phone, first);
+      send('lost');
+      await replay();
+      expect(pending()?.sentSnoozedUntil).toEqual([first]);
+      await queueMobileOfflineInboxComplete(scope[0], 'dev-2', scope[2], phone);
+      expect(getMobileOfflineInboxIntent('dev-2', scope[2])).not.toHaveProperty('sentSnoozedUntil');
+      await removeMobileOfflineInboxIntent(...scope, { keepSent: true });
+      await hydrateMobileOfflineInboxIntents('user-b');
+      await queueMobileOfflineInboxComplete('user-b', scope[1], scope[2], phone);
+      expect(pending()).not.toHaveProperty('sentSnoozedUntil');
+    });
+  });
+
+  it('keeps a reminder in flight to its own account, computer and task until the request ends', async () => {
+    const until = new Date(Date.now() + 86_400_000).toISOString();
+    const raw = makeSession();
+    const sentFor = async (userId: string, deviceId: string, sessionId: string) => {
+      await hydrateMobileOfflineInboxIntents(userId);
+      await queueMobileOfflineInboxComplete(userId, deviceId, sessionId, makeSession({ id: sessionId }));
+      const sent = getMobileOfflineInboxIntent(deviceId, sessionId)?.sentSnoozedUntil;
+      await removeMobileOfflineInboxIntent(userId, deviceId, sessionId);
+      return sent;
+    };
+    await hydrateMobileOfflineInboxIntents('user-a');
+    const settle = beginOnlineInboxWrite('user-a', 'dev-1', raw.id, until);
+    expect(await sentFor('user-a', 'dev-1', raw.id)).toEqual([until]);
+    expect(await sentFor('user-a', 'dev-1', 'sess-2')).toBeUndefined();
+    expect(await sentFor('user-a', 'dev-2', raw.id)).toBeUndefined();
+    expect(await sentFor('user-b', 'dev-1', raw.id)).toBeUndefined();
+    await settle?.(false);
+    expect(await sentFor('user-a', 'dev-1', raw.id)).toBeUndefined();
+  });
+
+  describe('sending a reminder while its sent time is still being saved', () => {
+    const scope = ['user-a', 'dev-1', 'sess-1'] as const;
+    const pending = () => getMobileOfflineInboxIntent('dev-1', 'sess-1');
+    const at = (offset: number) => new Date(Date.now() + offset).toISOString();
+    const HOUR = 3_600_000;
+    const saved = (userId: string = scope[0]) => [...storage].find(([key]) => key.endsWith(userId))?.[1] ?? '';
+
+    async function setup() {
+      const target = at(10 * HOUR);
+      const phone = makeSession();
+      let cached: RemoteSession = { ...phone };
+      await queueMobileOfflineInboxSnooze(...scope, phone, target);
+      let reply!: () => void;
+      const patchMeta = vi.fn((_device: string, _id: string, patch: Record<string, unknown>) =>
+        new Promise<RemoteSession>(resolve => { reply = () => resolve(makeSession({ ...patch, snoozedAt: at(0) })); }));
+      const replay = () => replayMobileOfflineInboxIntentsForDevice({
+        userId: scope[0], deviceId: scope[1],
+        getIntents: getMobileOfflineInboxIntentsForDevice, getCurrentIntent: getMobileOfflineInboxIntent,
+        removeIntent: removeMobileOfflineInboxIntent, isStillCurrent: () => true,
+        getCachedFreshSession: () => cached, fetchFreshSession: async () => ({ ...cached }),
+        isRunning: () => false, checkActiveBoundAutomation: async () => 'none',
+        checkActiveOwnedSharedTask: async () => 'inactive', preflightWorktree: async () => 'clean',
+        patchMeta, applyPatchedSession: vi.fn(), markAutomationTaskRead: vi.fn(),
+        notifyRejected: vi.fn(), notifySnoozeFailed: vi.fn(),
+      });
+      const stall = () => {
+        let release: (() => void) | undefined;
+        asyncStorageMock.setItem.mockImplementationOnce((key: string, value: string) => new Promise<void>(resolve => {
+          release = () => { storage.set(key, value); resolve(); };
+        }));
+        return () => release!();
+      };
+      return {
+        target, phone, patchMeta, replay, stall, reply: () => reply(),
+        change: (patch: Partial<RemoteSession>) => { cached = { ...cached, ...patch }; },
+      };
+    }
+
+    it('sends once without waiting for the save', async () => {
+      const { target, patchMeta, replay, stall, reply } = await setup();
+      const release = stall();
+      const running = replay();
+      await vi.waitFor(() => expect(patchMeta).toHaveBeenCalledOnce());
+      expect(patchMeta).toHaveBeenCalledWith(scope[1], scope[2], { snoozedUntil: target });
+      expect(saved()).not.toContain('sentSnoozedUntil');
+      expect(pending()?.sentSnoozedUntil).toEqual([target]);
+      reply();
+      release();
+      await running;
+      expect(patchMeta).toHaveBeenCalledOnce();
+      expect(pending()).toBeUndefined();
+      expect(saved()).toBe('');
+    });
+
+    it('sends once when the save fails', async () => {
+      const { target, patchMeta, replay, reply } = await setup();
+      asyncStorageMock.setItem.mockImplementationOnce(async () => { throw new Error('disk full'); });
+      const running = replay();
+      await vi.waitFor(() => expect(patchMeta).toHaveBeenCalledOnce());
+      expect(patchMeta).toHaveBeenCalledWith(scope[1], scope[2], { snoozedUntil: target });
+      reply();
+      await running;
+      expect(patchMeta).toHaveBeenCalledOnce();
+      expect(pending()).toBeUndefined();
+    });
+
+    it('does not send when the computer already has a newer reminder', async () => {
+      const { patchMeta, replay, change } = await setup();
+      change({ snoozedUntil: at(18 * HOUR), snoozedAt: at(60_000) });
+      await replay();
+      expect(patchMeta).not.toHaveBeenCalled();
+      expect(pending()).toBeUndefined();
+    });
+
+    it.each(['complete', 'reschedule'] as const)('keeps a newer %s when the earlier save finishes late', async action => {
+      const { phone, patchMeta, replay, stall, reply } = await setup();
+      const later = at(20 * HOUR);
+      const release = stall();
+      const running = replay();
+      await vi.waitFor(() => expect(patchMeta).toHaveBeenCalledOnce());
+      const changed = action === 'complete'
+        ? queueMobileOfflineInboxComplete(...scope, phone)
+        : queueMobileOfflineInboxSnooze(...scope, phone, later);
+      release();
+      await changed;
+      reply();
+      await running;
+      expect(pending()?.kind).toBe(action === 'complete' ? 'complete' : 'snooze');
+      expect(saved()).toContain(action === 'complete' ? '"kind":"complete"' : `"snoozedUntil":"${later}"`);
+      __testing.reset();
+      await hydrateMobileOfflineInboxIntents(scope[0]);
+      expect(pending()?.kind).toBe(action === 'complete' ? 'complete' : 'snooze');
+      if (action === 'reschedule') expect(pending()?.snoozedUntil).toBe(later);
+    });
+
+    it('leaves nothing saved when the save finishes after the queue was cleared', async () => {
+      const { patchMeta, replay, stall, reply } = await setup();
+      const release = stall();
+      const running = replay();
+      await vi.waitFor(() => expect(patchMeta).toHaveBeenCalledOnce());
+      await clearAllMobileOfflineInboxIntents();
+      await hydrateMobileOfflineInboxIntents('user-b');
+      release();
+      reply();
+      await running;
+      expect(saved()).toBe('');
+      expect(saved('user-b')).toBe('');
+      expect(pending()).toBeUndefined();
     });
   });
 

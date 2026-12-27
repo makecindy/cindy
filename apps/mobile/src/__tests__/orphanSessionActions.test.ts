@@ -67,6 +67,7 @@ function fixture() {
     captureMobileRemoteControlScope: () => () => true,
     goBackToHome: vi.fn(), prepareSessionRemovalAdvance: undefined as undefined | ((target: unknown, options?: unknown) => { commit: () => boolean; cancel: () => void }),
     Alert: { alert: vi.fn() }, humanizeRemoteError: String,
+    userIdRef: { current: 'owner' }, beginOnlineInboxWrite: vi.fn(() => undefined),
     animateListChange: undefined, t: (key: string) => key,
     withNewSessionCreationRemoval: (_sid: string, _device: string, _status: string, remove: () => Promise<unknown>) => remove(),
   };
