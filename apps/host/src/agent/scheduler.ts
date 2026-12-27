@@ -25,7 +25,7 @@ import { stabilizeHookCommand, type PluginSkillProjectionRemapTarget } from '../
 import { isManagedScheduledTarget, createScheduledTargetRestorer } from '../../../desktop/src/main/scheduler-host/restore-target.js';
 import { withQuietRunArchive } from '../../../desktop/src/main/scheduler-host/quietRunArchive.js';
 import type { PluginAutomationAccountFactory } from '../../../desktop/src/main/device-link/pluginAutomationHostCore.js';
-import { ownTeammateProjectPrimaryModel, ownTeammateProjectState, readOwnTeammateProject } from '../../../desktop/src/main/scheduler-host/ownTeammateProject.js';
+import { isProjectModeTeammateProject, ownTeammateProjectPrimaryModel, ownTeammateProjectState, readOwnTeammateProject } from '../../../desktop/src/main/scheduler-host/ownTeammateProject.js';
 import { resolveTeammateScheduleModel } from '../../../desktop/src/main/scheduler-host/teammateScheduleModel.js';
 import { withTeammateHomeGuard, type TeammateProjectHomeCheck } from '../../../desktop/src/main/scheduler-host/teammateHomeGuard.js';
 import { FeishuScheduleStorage as DrizzleScheduleStorage } from '../../../desktop/src/main/scheduler-host/feishuScheduleStorage.js';
@@ -175,6 +175,11 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     const held = ports.profileHold();
     if (held) throw holdError(held);
   };
+  async function assertProjectWorkspace(workingDir: string | null | undefined) {
+    if (!await isProjectModeTeammateProject(workingDir))
+      throwIpcError('INVALID_PARAMS', 'Project automation requires a local V2 buddy project');
+  }
+
   const gapOf = (schedule: HostScheduleShape, addsWebhook?: boolean) =>
     hostScheduleGap(schedule, { agentLocation: !!ports.agentLocation, primaryHost: !!ports.automationAccount }, addsWebhook);
   function assertSupportedSchedule(schedule: HostScheduleShape, addsWebhook?: boolean) {
@@ -597,11 +602,15 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     ...(projects ? {
       getTeammateProjectState: ownTeammateProjectState,
       supportsProjectDesktopNotification: supportsScheduleDesktopNotification,
+      async validateProjectWorkspace(workingDir) {
+        const assertOwner = captureScheduledOwnerGuard();
+        await assertProjectWorkspace(workingDir);
+        assertOwner();
+        assertActive();
+      },
       async validateProjectSchedule(schedule, config) {
         const assertOwner = captureScheduledOwnerGuard();
-        const project = await readOwnTeammateProject(schedule.workingDir);
-        if (!project?.botId || !await readTeammateProjectMode(project.botId))
-          throwIpcError('INVALID_PARAMS', 'Project automation requires a local V2 buddy project');
+        await assertProjectWorkspace(schedule.workingDir);
         assertOwner();
         assertActive();
         assertSupportedSchedule(schedule);

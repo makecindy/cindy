@@ -75,6 +75,7 @@ export interface SchedulerHostRuntime<Deps extends SchedulerHostStartDeps> {
   getTeammateProjectState?(workingDir: string): Promise<TeammateProjectState | null>;
   supportsProjectDesktopNotification?: boolean;
   validateProjectSchedule?: ConstructorParameters<typeof ProjectAutomationLoader>[0]['validateSchedule'];
+  validateProjectWorkspace?: ConstructorParameters<typeof ProjectAutomationLoader>[0]['validateProjectWorkspace'];
   touchUserSendInDb?: (sessionId: string, atMs?: number) => Promise<void>;
   beforeReset(): Promise<void>;
 }
@@ -359,6 +360,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
       ...(runtime.getTeammateProjectState ? { getTeammateProjectState: runtime.getTeammateProjectState } : {}),
       supportsDesktopNotification: runtime.supportsProjectDesktopNotification,
       validateSchedule: runtime.validateProjectSchedule,
+      validateProjectWorkspace: runtime.validateProjectWorkspace,
     });
     promptRunner.attachScheduler(scheduler);
     scriptRunner.attachScheduler(scheduler);

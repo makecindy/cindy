@@ -24,9 +24,8 @@ import {
   attachmentPlaceholder, chatAttachmentName, chatGroupCapabilities, chatId, createChatGroupProjection,
   groupAssistantId, readChatActors, readChatMe, type ChatRequest,
 } from '../../../../desktop/src/main/maker-ipc/chatServerGroupCore.js';
-import { readTeammateProjectMode } from '../../../../desktop/src/main/maker-ipc/botWorkspaceRuntime.js';
 import { groupBotModelRoute, groupBotModelRouteOverrideOf } from '../../../../desktop/src/shared/groupBotSettings.js';
-import { ownTeammateProjectPrimaryModel, readOwnTeammateProject } from '../../../../desktop/src/main/scheduler-host/ownTeammateProject.js';
+import { isProjectModeTeammateProject, ownTeammateProjectPrimaryModel } from '../../../../desktop/src/main/scheduler-host/ownTeammateProject.js';
 import { resolveTeammateScheduleModel } from '../../../../desktop/src/main/scheduler-host/teammateScheduleModel.js';
 import { createHostGroupChatRequest } from '../../agent/group-chat-request.js';
 import { createHostSessionMovePorts } from '../../agent/session-move.js';
@@ -1275,9 +1274,11 @@ export function batchThreeSources(s: BatchSource, source: {
       getSessionMeta: id => (maker() ?? missing()).getSessionMeta(id),
       isSessionInTurn: s.inputQueue.isTurnRunning, hasPendingQueuedWork: s.inputQueue.hasPendingQueuedWork,
       getClaudeSessionBackgroundActivity: source.background,
+      async validateProjectWorkspace(workingDir) {
+        if (!await isProjectModeTeammateProject(workingDir)) missing();
+      },
       async validateSchedule(input, config) {
-        const project = await readOwnTeammateProject(input.workingDir);
-        if (!project?.botId || !await readTeammateProjectMode(project.botId)) missing();
+        if (!await isProjectModeTeammateProject(input.workingDir)) missing();
         const inherited = await resolveTeammateScheduleModel(input, {
           follows: async () => config.followTeammateModel === true, isOwnProject: async () => true,
           primaryModel: dir => ownTeammateProjectPrimaryModel(dir, config =>

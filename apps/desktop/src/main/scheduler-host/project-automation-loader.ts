@@ -1,4 +1,5 @@
 import { lstatSync, promises as fs } from 'node:fs';
+import { extractSafeTransportErrorCode } from '../utils/errorChain.js';
 import { pinDirectory } from '../utils/pinnedDirectory.js';
 import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -7,12 +8,12 @@ import { and, eq, isNotNull } from 'drizzle-orm';
 
 import {
   resolveSystemTimezone,
+  validateProjectScheduleInput,
   type CreateScheduleInput,
   type Logger,
   type Schedule,
   type ScheduleNotifyConfig,
   type Scheduler,
-  type UpdateScheduleInput,
 } from '@cindy/maker-scheduler';
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 
@@ -112,6 +113,7 @@ export class ProjectAutomationLoader {
       getTeammateProjectState?: (workingDir: string) => Promise<TeammateProjectState | null>;
       supportsDesktopNotification?: boolean;
       validateSchedule?: (schedule: ProjectCreateScheduleInput, config: ProjectScheduleConfig) => Promise<void>;
+      validateProjectWorkspace?: (workingDir: string) => Promise<void>;
     },
   ) {}
 
@@ -210,11 +212,16 @@ export class ProjectAutomationLoader {
     const configIds = new Set(read.schedules.map((config) => config.id));
 
     const removed = existing.filter((s) => !s.projectConfigId || !configIds.has(s.projectConfigId));
-    const changed = removed.length > 0 || read.schedules.some((config) => {
+    const changes = new Map<ProjectScheduleConfig, ProjectCreateScheduleInput>();
+    for (const config of read.schedules) {
       const current = byConfigId.get(config.id);
-      return !current || schedulesDiffer(current, config, current.workingDir ?? workingDir,
-        this.deps.supportsDesktopNotification);
-    });
+      if (!current) {
+        changes.set(config, scheduleConfigToCreateInput(config, workingDir, this.deps.supportsDesktopNotification));
+      } else if (schedulesDiffer(current, config, current.workingDir ?? workingDir, this.deps.supportsDesktopNotification)) {
+        changes.set(config, scheduleConfigToUpdateInput(config, workingDir, this.deps.supportsDesktopNotification));
+      }
+    }
+    const changed = removed.length > 0 || changes.size > 0;
     if (changed && approvedHash !== read.configHash
       && !teammateState) {
       const pendingImport = {
@@ -225,38 +232,56 @@ export class ProjectAutomationLoader {
       return { workingDir, inserted: 0, updated: 0, deleted: 0, skipped: null, pendingImport };
     }
 
+    if (changed) {
+      const errors: string[] = [];
+      let hostChecked = false;
+      for (const config of read.schedules) {
+        const change = changes.get(config);
+        try {
+          if (change) {
+            hostChecked = true;
+            await this.deps.validateSchedule?.(change, config);
+            await this.deps.scheduler.preflightProjectSchedule(change, byConfigId.get(config.id));
+          } else {
+            const input = scheduleConfigToCreateInput(config, workingDir, this.deps.supportsDesktopNotification);
+            const current = byConfigId.get(config.id);
+            validateProjectScheduleInput({ ...input, targetSessionId: current?.targetSessionId,
+              executionMode: current?.executionMode, scriptConfig: current?.scriptConfig });
+            if (current?.executionMode !== 'script' && config.followTeammateModel === true && !config.model?.trim()) {
+              hostChecked = true;
+              await this.deps.validateSchedule?.(input, config);
+            }
+          }
+        } catch (error) {
+          if (isNodeError(error) && error.code && error.code !== 'INVALID_PARAMS') throw error;
+          if (error instanceof Error && 'cause' in error) {
+            this.deps.logger.warn?.('[project-automation] preflight failed', { code: extractSafeTransportErrorCode(error) });
+          }
+          errors.push(config.id + ': ' + (error instanceof Error ? error.message : String(error)));
+        }
+      }
+      if (errors.length) throwInvalidParams(errors.join('\n'));
+      if (!hostChecked && read.schedules.length > 0) await this.deps.validateProjectWorkspace?.(workingDir);
+    }
+
     let inserted = 0;
     let updated = 0;
     let deleted = 0;
 
-    for (const config of read.schedules) {
+    for (const [config, input] of changes) {
       const current = byConfigId.get(config.id);
       if (!current) {
-        const input = scheduleConfigToCreateInput(config, workingDir, this.deps.supportsDesktopNotification);
-        if (this.deps.validateSchedule) await this.deps.validateSchedule(input, config);
         await this.deps.scheduler.create(input);
         inserted += 1;
-        continue;
-      }
-      if (schedulesDiffer(current, config, current.workingDir ?? workingDir,
-        this.deps.supportsDesktopNotification)) {
-        if (this.deps.validateSchedule) {
-          const input = scheduleConfigToCreateInput(config, workingDir, this.deps.supportsDesktopNotification);
-          await this.deps.validateSchedule(input, config);
-        }
-        await this.deps.scheduler.update(
-          current.id,
-          scheduleConfigToUpdateInput(config, workingDir, this.deps.supportsDesktopNotification),
-        );
+      } else {
+        await this.deps.scheduler.update(current.id, input);
         updated += 1;
       }
     }
 
-    for (const schedule of existing) {
-      if (!schedule.projectConfigId || !configIds.has(schedule.projectConfigId)) {
-        await this.deps.scheduler.delete(schedule.id);
-        deleted += 1;
-      }
+    for (const schedule of removed) {
+      await this.deps.scheduler.delete(schedule.id);
+      deleted += 1;
     }
 
     const result: ReconcileResult = {
@@ -683,11 +708,6 @@ export type ProjectCreateScheduleInput = CreateScheduleInput & {
   projectConfigId: string;
 };
 
-type ProjectUpdateScheduleInput = UpdateScheduleInput & {
-  source: 'project';
-  projectConfigId: string;
-};
-
 function scheduleConfigToCreateInput(
   config: ProjectScheduleConfig,
   workingDir: string,
@@ -730,7 +750,7 @@ function scheduleConfigToUpdateInput(
   config: ProjectScheduleConfig,
   workingDir: string,
   supportsDesktopNotification?: boolean,
-): ProjectUpdateScheduleInput {
+): ProjectCreateScheduleInput {
   const input = scheduleConfigToCreateInput(config, workingDir, supportsDesktopNotification);
   return input.persistentSession ? input : { ...input, targetSessionId: undefined };
 }

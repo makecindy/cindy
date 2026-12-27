@@ -108,6 +108,7 @@ async function fixture(t: TestContext) {
   const services = {
     ...ports, logger: {}, supportsDesktopNotification: false, getScheduler: (): Scheduler | null => scheduler,
     validateSchedule: () => state.validate(),
+    validateProjectWorkspace: async () => {},
     listActiveSessions: () => [{ id: 'session', workDir: state.workDir ?? repo,
       isTurnRunning: () => state.busy === 'turn', listBackgroundTasks: () => state.busy === 'background' ? ['task'] : [] }],
     getSessionMeta: async () => ({ title: 'active' }), isSessionInTurn: () => state.busy === 'controller',

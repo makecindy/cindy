@@ -263,6 +263,15 @@ function normalizeScriptConfig(
 
 const PLUGIN_ENGINE_PROVIDER_PREFIX = 'acp-plugin:';
 
+export function validateProjectScheduleInput(input: CreateScheduleInput & { source: 'project' }): void {
+  nextCronOrMonthlyFire(input.cronExpr, Date.now(), input.timezone);
+  normalizeExpireAt(input.expireAt);
+  validateScheduleExecutionShape({
+    ...input, prompt: input.prompt ?? '', manual: input.manual ?? false, workspaceKind: 'project',
+    scriptConfig: input.scriptConfig ?? undefined, webhookTrigger: undefined,
+  });
+}
+
 function validateScheduleExecutionShape(
   schedule: Pick<Schedule, 'primaryHostKey' | 'agentKind' | 'executionMode' | 'scriptConfig' | 'workspaceKind' | 'workingDir' | 'useWorktree' | 'targetSessionId' | 'persistentSession' | 'prompt' | 'silentWhenIdle' | 'modelAgentKind' | 'modelAgentDeviceId' | 'agentDeviceId' | 'model' | 'providerId' | 'webhookTrigger' | 'prTrigger' | 'recurring' | 'manual'>,
   opts: { checkAgentPrompt: boolean } = { checkAgentPrompt: true },
@@ -2506,9 +2515,18 @@ export class Scheduler extends EventEmitter {
     });
   }
 
+  async preflightProjectSchedule(
+    input: CreateScheduleInput & { source: 'project'; projectConfigId: string },
+    current?: Schedule,
+  ): Promise<void> {
+    if (current) await this.updateUnlocked(current.id, input, undefined, { current });
+    else await this.createSchedule(input, undefined, { id: input.projectConfigId });
+  }
+
   private async createSchedule(
     input: CreateScheduleInput,
     move?: Parameters<Scheduler['restoreMovedSchedule']>[1],
+    preview?: { id: string },
   ): Promise<Schedule> {
     if ((input as Partial<Schedule>).source === 'bot') throw new Error('invalid schedule source');
     if (input.primaryHostKey !== undefined && (typeof input.primaryHostKey !== 'string' ||
@@ -2528,7 +2546,7 @@ export class Scheduler extends EventEmitter {
     }
     input = this.normalizeManagedWorkingDir(input);
     const now = this.clock.now();
-    const id = move?.id ?? this.generateId();
+    const id = preview?.id ?? move?.id ?? this.generateId();
     const manual = input.manual ?? false;
     nextCronOrMonthlyFire(input.cronExpr, now, input.timezone);
     let firstFireAt: number | undefined;
@@ -2575,6 +2593,7 @@ export class Scheduler extends EventEmitter {
     this.assertScheduleAvailable?.(schedule, 'create');
     await this.validateModelSelection?.(schedule);
     this.assertWorkingDirNotFenced(schedule);
+    if (preview) return schedule;
     const inserted = await this.trackScheduleWrite(() => this.storage.insert(schedule));
     this.schedulesWithKnownCleanCheck.add(id);
     if (inserted.status === 'active') this.activeSchedules.set(id, inserted);
@@ -2607,7 +2626,9 @@ export class Scheduler extends EventEmitter {
     return { ...plugin, pluginId: this.resolvePreRunPlugin(plugin.pluginId) };
   }
 
-  private async updateUnlocked(id: string, patch: UpdateScheduleInput, expected?: ScheduleMutationGuard): Promise<Schedule> {
+  private async updateUnlocked(
+    id: string, patch: UpdateScheduleInput, expected?: ScheduleMutationGuard, preview?: { current: Schedule },
+  ): Promise<Schedule> {
     if ((patch as Partial<Schedule>).source === 'bot') throw new Error('invalid schedule source');
     patch = this.normalizeManagedWorkingDir(patch);
     if (
@@ -2628,7 +2649,7 @@ export class Scheduler extends EventEmitter {
     if (Object.prototype.hasOwnProperty.call(patch, 'preRunHook') && patch.preRunHook === null) {
       updates.preRunHook = undefined;
     }
-    const existing = await this.get(id);
+    const existing = preview?.current ?? await this.get(id);
     if (!existing) throw new Error(`Schedule not found: ${id}`);
     if (Object.prototype.hasOwnProperty.call(patch, 'primaryHostKey') && patch.primaryHostKey !== existing.primaryHostKey) {
       throw new Error('The automation binding cannot be changed');
@@ -2817,6 +2838,7 @@ export class Scheduler extends EventEmitter {
       if (nextSchedule.status === 'active') updates.status = 'expired';
     }
     this.assertWorkingDirNotFenced(nextSchedule);
+    if (preview) return nextSchedule;
     const updated = await this.trackScheduleWrite(() => this.storage.update(id, updates, existing));
     if (!updated) return this.updateUnlocked(id, patch, expected);
     this.resetPersistentPrecheck(id);
