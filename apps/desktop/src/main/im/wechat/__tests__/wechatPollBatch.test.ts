@@ -1,0 +1,204 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import Database from 'better-sqlite3';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { WechatInboundMessage, WechatPollResult } from '@cindy/wechat-ilink';
+import type { DbClient } from '../../../localDb/client/DbClient';
+import { tx as runTx } from '../../../localDb/worker/opHandlers/tx';
+import { WechatIM } from '../WechatIM';
+import { WechatTaskStore } from '../taskStore';
+import { blockingLiveTransport, deps, fakeDb, host } from './wechatFixtures';
+
+const key = Buffer.alloc(32, 3);
+beforeEach(() => { vi.useFakeTimers(); });
+afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
+
+function openDatabase() {
+  const sql = new Database(':memory:');
+  sql.exec(`CREATE TABLE sessions(id TEXT PRIMARY KEY NOT NULL, status TEXT DEFAULT 'active', cleared_at INTEGER,
+      list_preview TEXT, list_preview_role TEXT, list_message_count INTEGER);
+    CREATE TABLE messages(id TEXT PRIMARY KEY, client_id TEXT, session_id TEXT, role TEXT, content TEXT, created_at INTEGER);
+    CREATE TABLE media_blobs(hash TEXT PRIMARY KEY, ext TEXT, mime_type TEXT, bytes INTEGER, is_cache INTEGER, created_at INTEGER, last_access_at INTEGER);
+    CREATE TABLE media_refs(id TEXT PRIMARY KEY, hash TEXT, ref_kind TEXT, ref_id TEXT, origin_session_id TEXT, origin_kind TEXT, origin_id TEXT, label TEXT, created_at INTEGER);
+    INSERT INTO sessions(id) VALUES('main');`);
+  sql.exec(fs.readFileSync(path.resolve(process.cwd(), 'drizzle/0082_daffy_calypso.sql'), 'utf8')
+    .replaceAll('--> statement-breakpoint', ''));
+  const failures: Error[] = [];
+  const db = fakeDb({
+    query: (async (q: string, p: unknown[] = []) => sql.prepare(q).all(...p)) as DbClient['query'],
+    queryOne: (async (q: string, p: unknown[] = []) => sql.prepare(q).get(...p)) as DbClient['queryOne'],
+    exec: (async (q: string, p: unknown[] = []) => sql.prepare(q).run(...p)) as DbClient['exec'],
+    tx: (async (name: string, args: unknown) => {
+      if (name === 'wechatCommitPollBatch' && failures.length) throw failures.shift();
+      return runTx(sql, { name, args } as never);
+    }) as DbClient['tx'],
+  });
+  return { sql, db, failures };
+}
+
+async function setup() {
+  const { sql, db, failures } = openDatabase();
+  await new WechatTaskStore(db, key).activateBindingEpoch({ bindingEpoch: 'epoch', expectedActiveEpoch: null, now: Date.now() });
+  const credentials = JSON.stringify({ bindingEpoch: 'epoch', botToken: 'synthetic', ilinkBotId: 'bot', userId: 'owner',
+    baseUrl: 'https://example.invalid', boundAt: 1 });
+  const feed: WechatPollResult[] = [];
+  const polledFrom: string[] = [];
+  let wake: (() => void) | undefined;
+  const transport = blockingLiveTransport();
+  transport.poll = vi.fn(async (cursor: string, signal: AbortSignal) => {
+    polledFrom.push(cursor);
+    while (!feed.length) {
+      await new Promise<void>((resolve, reject) => {
+        wake = resolve;
+        signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })), { once: true });
+      });
+    }
+    return feed.shift()!;
+  });
+  const sent: string[] = [];
+  transport.sendMessage = vi.fn(async ({ clientId, text }) => { sent.push(text); return { clientId }; });
+  transport.getTypingTicket = vi.fn(async () => { throw new Error('unavailable'); });
+  const im = new WechatIM(deps({
+    host: host({ secretRead: n => n === 'wechat_data_key_v1' ? key.toString('base64') : n === 'wechat_credentials_epoch' ? credentials : null }),
+    getDbClient: () => db, createTransport: () => transport, now: () => Date.now(),
+  }));
+  const executed: string[] = [];
+  im.attachTurnRuntime({ publishExpiry: vi.fn(),
+    repo: { findActiveSession: async () => ({ id: 'main' }) },
+    runner: {
+      stopActiveTurn: vi.fn(), disposeAllSessions: vi.fn(async () => undefined),
+      dispatchAgentTurn: async (input: { beforeProviderStart(): Promise<void> }) => {
+        const row = sql.prepare("SELECT payload_json FROM wechat_inbox WHERE status='dispatching'").pluck().get() as string;
+        executed.push(JSON.parse(row).text);
+        await input.beforeProviderStart();
+        return { kind: 'accepted', terminal: Promise.resolve({ kind: 'done' }) };
+      },
+    } } as never);
+  vi.spyOn(im, 'sendText').mockResolvedValue({ messageId: 'prompt' });
+  await im.init();
+  await vi.advanceTimersByTimeAsync(100);
+  let sequence = 100;
+  let cursor = 0;
+  const message = (text: string, senderId = 'owner'): WechatInboundMessage => {
+    sequence += 1;
+    return { messageId: `message:${sequence}`, senderId, contextToken: 'ctx', text, media: [], createdAt: Date.now() + sequence };
+  };
+  return {
+    sql, sent, executed, failures, polledFrom, message,
+    async ask(request: unknown, senderId = 'owner') {
+      const decision = im.handleTextInteraction(senderId, request as never, { timeoutMs: 600_000 });
+      const settled = vi.fn();
+      void decision.then(settled);
+      await vi.advanceTimersByTimeAsync(10);
+      return { decision, settled };
+    },
+    async deliver(messages: WechatInboundMessage[]) {
+      cursor += 1;
+      feed.push({ cursor: `c${cursor}`, messages });
+      wake?.();
+      await vi.advanceTimersByTimeAsync(5_000);
+    },
+    rows: () => (sql.prepare('SELECT payload_json AS payload, status FROM wechat_inbox ORDER BY rowid').all() as
+      Array<{ payload: string; status: string }>).map(row => [JSON.parse(row.payload).text, row.status]),
+    cursor: () => sql.prepare('SELECT sync_cursor FROM wechat_sync_state WHERE is_active=1').pluck().get(),
+    async close() { await im.dispose(); sql.close(); },
+  };
+}
+
+const permission = { kind: 'permission', requestId: 'r1', toolName: 'Bash', input: { command: 'ls' } };
+const plan = { kind: 'plan_review', requestId: 'r2', plan: 'Update the docs' };
+const question = { kind: 'ask_user_question', requestId: 'r3', questions: [{ question: '环境', options: [{ label: '测试' }, { label: '生产' }] }] };
+
+it.each([
+  { request: permission, reply: '允许', expected: { behavior: 'allow' } },
+  { request: permission, reply: '拒绝', expected: { behavior: 'deny' } },
+  { request: plan, reply: '批准', expected: { behavior: 'allow' } },
+  { request: question, reply: '2', expected: { answers: { 环境: '生产' } } },
+])('runs messages that follow a $request.kind reply of $reply in the same batch', async ({ request, reply, expected }) => {
+  const f = await setup();
+  try {
+    const { decision } = await f.ask(request);
+    await f.deliver([f.message(reply), f.message('看一下日志')]);
+    await expect(decision).resolves.toMatchObject(expected);
+    expect(f.executed).toEqual(['看一下日志']);
+    expect(f.rows().map(([text]) => text)).toEqual(['看一下日志']);
+    expect(f.cursor()).toBe('c1');
+  } finally { await f.close(); }
+});
+
+it('accepts a valid reply right after an invalid one', async () => {
+  const f = await setup();
+  try {
+    const { decision } = await f.ask(permission);
+    await f.deliver([f.message('等一下'), f.message('允许'), f.message('看一下日志')]);
+    await expect(decision).resolves.toMatchObject({ behavior: 'allow' });
+    expect(f.executed).toEqual(['看一下日志']);
+    expect(f.sent).toHaveLength(2);
+  } finally { await f.close(); }
+});
+
+it('keeps every message as a reply while no valid answer has arrived', async () => {
+  const f = await setup();
+  try {
+    const { settled } = await f.ask(permission);
+    await f.deliver([f.message('等一下'), f.message('我想想')]);
+    expect(settled).not.toHaveBeenCalled();
+    expect(f.rows()).toEqual([]);
+    expect(f.sent).toHaveLength(2);
+  } finally { await f.close(); }
+});
+
+it('does not let another sender answer or end the pending interaction', async () => {
+  const f = await setup();
+  try {
+    const { decision, settled } = await f.ask(permission);
+    await f.deliver([f.message('允许', 'guest')]);
+    expect(settled).not.toHaveBeenCalled();
+    await f.deliver([f.message('允许', 'guest'), f.message('等一下'), f.message('允许')]);
+    await expect(decision).resolves.toMatchObject({ behavior: 'allow' });
+    expect(f.rows().map(([text]) => text)).toEqual(['允许', '允许']);
+  } finally { await f.close(); }
+});
+
+it('tracks each sender separately when both have a pending interaction', async () => {
+  const f = await setup();
+  try {
+    const owner = await f.ask(permission);
+    const guest = await f.ask({ ...permission, requestId: 'r4' }, 'guest');
+    await f.deliver([f.message('允许'), f.message('拒绝', 'guest'), f.message('看一下日志')]);
+    await expect(owner.decision).resolves.toMatchObject({ behavior: 'allow' });
+    await expect(guest.decision).resolves.toMatchObject({ behavior: 'deny' });
+    expect(f.rows().map(([text]) => text)).toEqual(['看一下日志']);
+  } finally { await f.close(); }
+});
+
+it('leaves the interaction and cursor untouched until the batch is stored', async () => {
+  const f = await setup();
+  try {
+    const { decision, settled } = await f.ask(permission);
+    const batch = [f.message('允许'), f.message('看一下日志')];
+    f.failures.push(new Error('disk busy'));
+    await f.deliver(batch);
+    expect({ cursor: f.cursor(), rows: f.rows(), executed: f.executed }).toEqual({ cursor: '', rows: [], executed: [] });
+    expect(settled).not.toHaveBeenCalled();
+    await f.deliver(batch);
+    await expect(decision).resolves.toMatchObject({ behavior: 'allow' });
+    expect(f.executed).toEqual(['看一下日志']);
+    expect(f.polledFrom.slice(0, 2)).toEqual(['', '']);
+    await f.deliver([batch[1]!]);
+    expect(f.executed).toEqual(['看一下日志']);
+  } finally { await f.close(); }
+});
+
+it.each([
+  { order: ['允许', '看一下日志', '/stop'] },
+  { order: ['/stop', '允许', '看一下日志'] },
+])('lets /stop win over replies in the same batch: $order', async ({ order }) => {
+  const f = await setup();
+  try {
+    const { decision } = await f.ask(permission);
+    await f.deliver(order.map(text => f.message(text)));
+    await expect(decision).resolves.toMatchObject({ behavior: 'deny', reason: 'wechat_user_stopped' });
+    expect(f.executed).toEqual([]);
+  } finally { await f.close(); }
+});

@@ -39,6 +39,7 @@ export default {
     'shortcuts-unsupported-macos': { about: 'macOS 13 neither exposes nor indexes the unsupported away shortcut', data: { tab: 'shortcuts', osRelease: '22.6.0', awayOverride: true } },
     'personalization-custom': { about: 'Custom auxiliary slots forward search IDs to real model selector buttons', data: { tab: 'personalization', customAuxiliary: true } },
     'worktree-model-naming': { about: 'Model naming defaults off, can be found in search, and clears its override on reset', data: { tab: 'personalization', worktreeModelNaming: true } },
+    'session-recap': { about: 'Progress recap defaults on, can be found in search, and clears its override on reset', data: { tab: 'personalization', sessionRecap: true } },
     'accessories-escape': { about: 'Escape returns from a device through Accessories to keyboard shortcuts', data: { tab: 'shortcuts' } },
     'pi-return': { about: 'Returning from Pi extensions restores the location in General', data: { tab: 'general' } },
     'tab-switch': { about: 'Committed settings tabs paint at full opacity with normal motion enabled', data: { tab: 'personalization', tabSwitch: true } },
@@ -317,6 +318,23 @@ export default {
       await row.getByRole('button', { name: await ui.t('settings.defaults.restore'), exact: true }).click();
       assert.equal(await toggle.getAttribute('aria-checked'), 'false');
       assert.equal(await page.evaluate(() => localStorage.getItem('worktree.modelNaming.enabled')), null);
+      return;
+    }
+    if (ui.data.sessionRecap) {
+      const search = page.getByRole('combobox', { name: await ui.t('settings.search.ariaLabel') });
+      await search.fill(await ui.t('settings.sessionRecap.cell.label'));
+      await page.locator('[id="settings-search-result-personalization.sessionRecap"]').click();
+      const row = panel.locator('#settings-session-recap');
+      const toggle = row.getByRole('switch');
+      const stored = () => page.evaluate(() => localStorage.getItem('chat.sessionRecap.enabled'));
+      assert.equal(await toggle.getAttribute('aria-checked'), 'true');
+      await ui.capture('recap-default');
+      await toggle.click();
+      assert.equal(await toggle.getAttribute('aria-checked'), 'false');
+      assert.equal(await stored(), 'false');
+      await row.getByRole('button', { name: await ui.t('settings.defaults.restore'), exact: true }).click();
+      assert.equal(await toggle.getAttribute('aria-checked'), 'true');
+      assert.equal(await stored(), null);
       return;
     }
     if (ui.data.tabSwitch) {

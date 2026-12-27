@@ -571,6 +571,50 @@ describe('BrowserTabBody host Escape handling for page comments', () => {
     expect(document.activeElement).toBe(address);
   });
 
+  it('releases guest focus when exiting comment mode via the toolbar toggle so the next Escape exits maximize', async () => {
+    wrapper.appendChild(webview.value);
+    const { container } = render(createElement(MaximizedHarness));
+    const harness = container.firstElementChild as HTMLElement;
+    await enterSelectingMode();
+    expect(document.activeElement).toBe(webview.value);
+
+    const exitButton = screen.getByRole('button', { name: 'rightSidebar.browser.exitCommentMode' });
+    fireEvent.mouseDown(exitButton);
+    fireEvent.click(exitButton);
+
+    expect(screen.queryByText('rightSidebar.browser.commentModeHint')).toBeNull();
+    expect(document.activeElement).not.toBe(webview.value);
+    expect(harness.dataset.maximized).toBe('true');
+    const nextEscape = dispatchEscape(document.activeElement!);
+    expect(nextEscape.defaultPrevented).toBe(true);
+    expect(harness.dataset.maximized).toBe('false');
+  });
+
+  it('releases guest focus on navigation exit while preserving focus already moved to the host', async () => {
+    wrapper.appendChild(webview.value);
+    render(createElement(MaximizedHarness));
+    await enterSelectingMode();
+    expect(document.activeElement).toBe(webview.value);
+
+    act(() => {
+      webview.value.dispatchEvent(new Event('did-navigate'));
+    });
+
+    expect(screen.queryByText('rightSidebar.browser.commentModeHint')).toBeNull();
+    expect(document.activeElement).not.toBe(webview.value);
+
+    await enterSelectingMode();
+    expect(document.activeElement).toBe(webview.value);
+    const address = screen.getByRole('button', { name: 'file:///tmp/page.html' });
+    address.focus();
+
+    const exitButton = screen.getByRole('button', { name: 'rightSidebar.browser.exitCommentMode' });
+    fireEvent.mouseDown(exitButton);
+    fireEvent.click(exitButton);
+
+    expect(document.activeElement).toBe(address);
+  });
+
   it('cancels pending popover when Esc fires on host body outside the popover, unless voice is busy', async () => {
     const view = render(
       createElement(BrowserTabBody, {

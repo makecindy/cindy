@@ -87,8 +87,8 @@ export function formatWorktreeStorageBytes(bytes: number): string {
     : formatBytes(safe);
 }
 
-export function formatMeasuredWorktreeBytes(bytes: number, approximate: boolean): string {
-  return `${approximate ? '≥ ' : ''}${formatWorktreeStorageBytes(bytes)}`;
+export function formatMeasuredWorktreeBytes(bytes: number, approximate: boolean, format = formatWorktreeStorageBytes): string {
+  return `${approximate ? '≥ ' : ''}${format(bytes)}`;
 }
 
 function sessionMatchesWorktree(session: Session, candidateKey: string): boolean {
