@@ -86,6 +86,7 @@ import {
   selectSessionWithCount,
   isSessionImAttachedInDb,
   projectSessionDetail,
+  readSessionListWithPreviews,
   projectSessionListRows,
   type SessionListRow,
 } from '../sessionQueries';
@@ -113,7 +114,6 @@ import {
   sessionCreateToRow,
   sessionPatchToRow,
   normalizeRemoteHostId,
-  finalizePlainPreview,
 } from '../mapper';
 import { ensureDialogueWorkspaceDir } from '../dialogueWorkspace';
 import { recomputePrRefsForSession } from '../../git-context/prRefsStore';
@@ -1082,6 +1082,7 @@ export function registerSessionIpc(
       if (usageHistory) assertTrustedAppRendererEvent(event);
       const ownerScope = captureSessionReadOwner();
       const snapshot = readCurrentDbClientSnapshot();
+      const assertCurrent = () => assertSessionReadOwnerCurrent(ownerScope);
       const db = snapshot?.client.drizzle ?? getDbClient().drizzle;
       const userId = snapshot?.userId ?? readCurrentDbClientUserId();
       const clientEpoch = snapshot?.clientEpoch ?? 0;
@@ -1134,11 +1135,12 @@ export function registerSessionIpc(
         return readRemoteTaskPage({
           limit: Math.min(cap, 200), before, includePinned,
           resolveContextWindow: opts.resolveContextWindow,
-          assertCurrent: () => assertSessionReadOwnerCurrent(ownerScope),
+          assertCurrent,
           async read(size, cursor, pins) {
-            const rows = await settleSessionRead(ownerScope, selectOrdinarySessionListRows(db, {
-              cap: size, statusFilter, includePinned: pins, separatePinned: true, before: cursor, includePluginSession: true,
-            }));
+            const rows = await settleSessionRead(ownerScope, readSessionListWithPreviews(() =>
+              selectOrdinarySessionListRows(db, {
+                cap: size, statusFilter, includePinned: pins, separatePinned: true, before: cursor, includePluginSession: true,
+              }), assertCurrent));
             scheduleSessionListProjectionBackfill(rows);
             return rows;
           },
@@ -1147,15 +1149,20 @@ export function registerSessionIpc(
       const loadRows = async () => {
         if (ids?.length === 0) return { rows: [], queryElapsedMs: 0, mapElapsedMs: 0 };
         const queryStartedAt = performance.now();
-        const rows = await settleSessionRead(ownerScope, selectOrdinarySessionListRows(db, { cap, statusFilter, includePinned, before, ids, includePluginSession: true }));
-        const mapStartedAt = performance.now();
+        let queryMs = 0;
+        const rows = await settleSessionRead(ownerScope, readSessionListWithPreviews(async () => {
+          const start = performance.now();
+          const result = await selectOrdinarySessionListRows(db, { cap, statusFilter, includePinned, before, ids, includePluginSession: true });
+          queryMs += performance.now() - start;
+          return result;
+        }, assertCurrent));
         scheduleSessionListProjectionBackfill(rows);
         const mapped = projectSessionListRows(rows, opts.resolveContextWindow);
         const mapFinishedAt = performance.now();
         return {
           rows: mapped,
-          queryElapsedMs: Math.round(mapStartedAt - queryStartedAt),
-          mapElapsedMs: Math.round(mapFinishedAt - mapStartedAt),
+          queryElapsedMs: Math.round(queryMs),
+          mapElapsedMs: Math.round(mapFinishedAt - queryStartedAt - queryMs),
         };
       };
       const loadUsageHistoryRows = async () => {
@@ -2554,7 +2561,7 @@ function scheduleSessionListProjectionBackfill(rows: readonly SessionListRow[]):
     const sessionId = row.session.id;
     const item = pendingSessionListProjectionBackfill.get(sessionId) ?? { id: sessionId };
     if (!row.session.listPreview && row.latestMessageExtract != null) {
-      const preview = finalizePlainPreview(row.latestMessageExtract, row.latestMessageRole);
+      const preview = row.preparedPreview;
       if (preview != null) {
         item.preview = preview;
         item.role = row.latestMessageRole;

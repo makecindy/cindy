@@ -194,6 +194,84 @@ describe('eventLoopLagMonitorCore', () => {
     monitor.stop();
   });
 
+  it('keeps the suppressed stall sample and tags when the cooldown ends after recovery', () => {
+    let now = 10_000;
+    const logger = { info: vi.fn(), warn: vi.fn() };
+    const monitor = createEventLoopLagMonitor({
+      logger, now: () => now,
+      createHistogram: () => ({ enable: vi.fn(), disable: vi.fn(), reset: vi.fn(), max: 0, percentile: () => 0 }),
+    });
+    try {
+      now += 12_670;
+      vi.advanceTimersByTime(500);
+      markMainLoopOperation('db-rpc:query', now);
+      now += 14_000;
+      vi.advanceTimersByTime(500);
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+      for (let i = 0; i < 32; i++) {
+        markMainLoopOperation(`timer:recovered-${i}`, now);
+        now += 500;
+        vi.advanceTimersByTime(500);
+      }
+      expect(logger.warn).toHaveBeenCalledTimes(2);
+      expect(logger.warn.mock.calls[1]![1]).toMatchObject({
+        lagMs: 13_500, driftMs: 13_500, suppressedEvents: 1, recentTags: ['db-rpc:query'],
+      });
+    } finally {
+      monitor.stop();
+    }
+  });
+
+  it('reports the original Linux main-thread CPU interval even when a second freeze is logged after recovery', () => {
+    let now = 10_000;
+    const logger = { info: vi.fn(), warn: vi.fn() };
+    const cpu = vi.spyOn(process, 'threadCpuUsage').mockReturnValue({ user: 100_000, system: 50_000 });
+    const monitor = createEventLoopLagMonitor({
+      logger, platform: 'linux', now: () => now,
+      createHistogram: () => ({ enable: vi.fn(), disable: vi.fn(), reset: vi.fn(), max: 0, percentile: () => 0 }),
+    });
+    const tick = (elapsed: number, user: number, system: number) => {
+      now += elapsed;
+      cpu.mockReturnValue({ user, system });
+      vi.advanceTimersByTime(500);
+    };
+    try {
+      tick(500, 200_000, 60_000);
+      markMainLoopOperation('sessions:list:preview', now);
+      tick(12_670, 12_200_000, 260_000);
+      expect(logger.warn.mock.calls[0]![1]).toMatchObject({
+        sampleEndAtMs: 23_170, sampleElapsedMs: 12_670, mainThreadCpuMs: 12_200,
+      });
+      markMainLoopOperation('db-rpc:query', now);
+      tick(14_000, 12_203_000, 261_000);
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+      for (let i = 0; i < 32; i++) tick(500, 12_300_000, 270_000);
+      expect(logger.warn.mock.calls[1]![1]).toMatchObject({
+        sampleEndAtMs: 37_170, sampleElapsedMs: 14_000, mainThreadCpuMs: 4,
+        lagMs: 13_500, recentTags: ['db-rpc:query'],
+      });
+    } finally {
+      monitor.stop();
+      cpu.mockRestore();
+    }
+  });
+
+  it('still logs a Linux freeze if the thread CPU counter fails', () => {
+    let now = 10_000;
+    const logger = { info: vi.fn(), warn: vi.fn() };
+    const cpu = vi.spyOn(process, 'threadCpuUsage').mockImplementation(() => { throw new Error('unavailable'); });
+    const monitor = createEventLoopLagMonitor({ logger, platform: 'linux', now: () => now });
+    try {
+      now += 17_160;
+      vi.advanceTimersByTime(500);
+      expect(logger.warn.mock.calls[0]![1]).toMatchObject({ sampleEndAtMs: now, sampleElapsedMs: 17_160 });
+      expect(logger.warn.mock.calls[0]![1]).not.toHaveProperty('mainThreadCpuMs');
+    } finally {
+      monitor.stop();
+      cpu.mockRestore();
+    }
+  });
+
   it('bounds and expires operation tags while rejecting unsafe characters', () => {
     for (let i = 0; i < 12; i += 1) {
       markMainLoopOperation(`op-${i}`, 10_000 + i * 100);
