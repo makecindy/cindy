@@ -138,6 +138,7 @@ import { botOpenRoute } from './botNavigation';
 import {
   isPinnedBotGroupsStorageEvent,
   readCollapsedTeammateAvatars,
+  readLocallyHiddenBotGroupIds,
   readPinnedBotGroups,
   readTeammatesSectionCollapsed,
   readTeammatesViewMode,
@@ -671,7 +672,8 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
     ...roster.visible.filter(bot => !hasMultipleCindys || !cindyOptions.some(option => option.bot === bot)),
     ...visibleRemoteBots.filter(bot => !hasMultipleCindys || !cindyOptions.some(option => option.bot === bot)),
   ];
-  const visibleGroups = groups.filter(group => !group.archived);
+  const hiddenGroupIds = useMemo(() => new Set(readLocallyHiddenBotGroupIds(dataOwnerId)), [dataOwnerId, groups]);
+  const visibleGroups = groups.filter(group => !group.archived && !hiddenGroupIds.has(group.id));
 
   useEffect(() => {
     const previous = previousSelectedGroupRef.current;
@@ -732,11 +734,11 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
   const cindyPinnedAt = Math.max(0, ...cindyOptions.map(({ bot }) => 'deviceId' in bot ? 0 : bot.pinnedAt ?? 0));
   const visibleChats = [
     ...visibleBots.map(bot => ({ kind: 'bot' as const, bot,
-      legacyPinnedAt: 'deviceId' in bot ? 0 : bot.pinnedAt ?? 0,
+      legacyPinnedAt: 'deviceId' in bot ? bot.pinnedAt ?? 0 : bot.pinnedAt ?? 0,
       activityAt: 'activityAt' in bot ? bot.activityAt : bot.lastMessageAt ?? bot.createdAt })),
     ...visibleGroups.map(group => ({ kind: 'group' as const, group,
       legacyPinnedAt: pinnedGroups[group.id] ?? 0, activityAt: botGroupActivityAt(group) })),
-    ...(showCindy && currentCindy ? [{ kind: 'cindy' as const, legacyPinnedAt: cindyPinnedAt,
+    ...(showCindy && currentCindy ? [{ kind: 'cindy' as const, legacyPinnedAt: Math.max(cindyPinnedAt, ...cindyOptions.map(({ bot }) => 'deviceId' in bot ? bot.pinnedAt ?? 0 : 0)),
       activityAt: Math.max(...cindyOptions.map(option => 'activityAt' in option.bot ? option.bot.activityAt : option.bot.lastMessageAt ?? option.bot.createdAt)) }] : []),
   ];
 
