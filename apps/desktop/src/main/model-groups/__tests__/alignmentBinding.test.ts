@@ -2530,4 +2530,85 @@ describe('persisted alignment', () => {
       candidates: () => [{ ...from, accountId: 'acct-b' }, from],
     })).toBe(accountBKey);
   });
+
+  it('blocks the send and keeps the plan when scheduled baseline retarget rejects', async () => {
+    const sessionId = 'accountless-retarget-reject';
+    const sameBase = { agentKind: 'codex' as const, providerId: from.providerId, model: from.model };
+    const accountAKey = modelGroupCandidateKey({ ...sameBase, accountId: 'acct-a' });
+    expect(bindModelGroupSession(sessionId, selection, accountAKey, now - 10)).toBe(true);
+    const bound = readModelGroupSessionBinding(sessionId)!;
+    const pending = { id: '8'.repeat(64), routeId: selection.id, targetKey: fromKey };
+    expect(setModelGroupAlignment([{ sessionId, from: bound, alignment: pending }])).toBe(true);
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: from.providerId, model: from.model,
+      agentDeviceId: null, accountId: 'acct-a', effort: 'high', fastMode: false,
+    });
+    await expect(runModelGroupBeforeSend({
+      readSession: async () => ({
+        ...row, effort: 'low', fastMode: true, contextTokens: 0, contextWindow: 128_000,
+        scheduledModelBaseline: rawBaseline, permissionMode: 'default',
+      }),
+      readTaskAccount: () => 'acct-a',
+      evaluateTurnRouting: vi.fn(async () => alignmentDecision({ ...from })),
+      applySameEngineRoute: vi.fn(),
+      performCrossSwitch: vi.fn(),
+      commitRoutePick: vi.fn(),
+      retargetScheduledBaseline: vi.fn(async () => { throw Object.assign(new Error('locked'), { code: 'SQLITE_BUSY' }); }),
+      assertRouteCurrent: vi.fn(),
+    }, sessionId, { scheduled: true })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(readModelGroupSessionBinding(sessionId)).toMatchObject({ pickedKey: accountAKey, alignment: pending });
+  });
+
+  it('applies a retained account alignment on an ordinary send when the prepared task account matches the target', async () => {
+    const sessionId = 'ordinary-account-alignment';
+    const accountA = { ...from, accountId: 'acct-a' };
+    const accountB = { ...from, accountId: 'acct-b' };
+    const fromAccountKey = modelGroupCandidateKey(accountA);
+    const targetAccountKey = modelGroupCandidateKey(accountB);
+    expect(bindModelGroupSession(sessionId, selection, fromAccountKey, now - 10)).toBe(true);
+    const bound = readModelGroupSessionBinding(sessionId)!;
+    const pending = { id: 'b'.repeat(64), routeId: selection.id, targetKey: targetAccountKey };
+    expect(setModelGroupAlignment([{ sessionId, from: bound, alignment: pending }])).toBe(true);
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: from.providerId, model: from.model,
+      agentDeviceId: null, effort: null, fastMode: false,
+    });
+    const accountConfig: ModelGroupsConfig = {
+      routes: [{ ...config.routes[0]!, candidates: [{ ...accountA, weight: 2 }, { ...accountB, weight: 6 }] }],
+    };
+    const readTaskAccount = (_sid: string, _providerId: string, nativeSessionId?: string | null) =>
+      nativeSessionId === 'sdk-a' ? 'acct-a' : 'acct-b';
+    const evaluateTurnRouting = vi.fn<RunModelGroupBeforeSendPorts['evaluateTurnRouting']>((id, current, turn) =>
+      evaluateModelGroupBeforeSend({
+        readBinding: readModelGroupBindingForDispatch,
+        clearAlignment: (sid, expected) => { clearModelGroupAlignments(expected.routeId, expected.id, sid); },
+        config: () => accountConfig,
+        now: () => now,
+        readTaskAccount,
+        candidateFacts: async route => route.candidates.map(candidate => ({
+          available: true, modelName: candidate.model, sourceName: candidate.providerId, contextWindow: 128_000, windows: null,
+        })),
+      }, id, current, turn));
+    const performCrossSwitch = vi.fn(async () => ({ switched: true }));
+    const retireScheduledBaseline = vi.fn(async () => true);
+    const result = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        ...row, providerId: from.providerId, model: from.model, sdkSessionId: 'sdk-a',
+        contextTokens: 0, contextWindow: 128_000, scheduledModelBaseline: rawBaseline, permissionMode: 'default',
+      }),
+      readTaskAccount,
+      evaluateTurnRouting,
+      applySameEngineRoute: vi.fn(),
+      performCrossSwitch,
+      commitRoutePick: vi.fn(),
+      retireScheduledBaseline,
+      assertRouteCurrent: vi.fn(),
+      usesLocalSubscriptionAccounts: () => true,
+    }, sessionId);
+    expect(result).toMatchObject({ switched: true, decision: { cause: 'alignment', target: { accountId: 'acct-b' } } });
+    expect(performCrossSwitch).toHaveBeenCalledWith(expect.objectContaining({ accountId: 'acct-b', accountChanges: true }));
+    expect(retireScheduledBaseline).toHaveBeenCalledOnce();
+    expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(targetAccountKey);
+    expect(readModelGroupSessionBinding(sessionId)?.alignment).toBeUndefined();
+  });
 });

@@ -589,9 +589,20 @@ export async function runModelGroupBeforeSend(
             agentDeviceId: row.agentDeviceId ?? null,
             ...(retargetAccountId ? { accountId: retargetAccountId } : {}),
           };
-          const retargeted = await (ports.assertRouteCurrent
-            ? ports.retargetScheduledBaseline?.(sessionId, row.scheduledModelBaseline!, retargetTarget, ports.assertRouteCurrent)
-            : ports.retargetScheduledBaseline?.(sessionId, row.scheduledModelBaseline!, retargetTarget));
+          let retargeted = false;
+          try {
+            retargeted = await (ports.assertRouteCurrent
+              ? ports.retargetScheduledBaseline?.(sessionId, row.scheduledModelBaseline!, retargetTarget, ports.assertRouteCurrent)
+              : ports.retargetScheduledBaseline?.(sessionId, row.scheduledModelBaseline!, retargetTarget)) ?? false;
+          } catch (error) {
+            ports.assertRouteCurrent?.();
+            log.warn('model group failed to retarget scheduled baseline', {
+              sessionId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+            bindingBlocked = true;
+            throwIpcError('PRECONDITION_FAILED', 'The scheduled baseline could not be retargeted');
+          }
           if (!retargeted) {
             bindingBlocked = true;
             throwIpcError('PRECONDITION_FAILED', 'The scheduled baseline could not be retargeted');
@@ -720,7 +731,8 @@ export async function runModelGroupBeforeSend(
         overrideSelection,
         ...(excludedCandidateKeys.size > 0 ? { excludedCandidateKeys } : {}),
         ...(options.forceCurrentUnavailable ? { forceCurrentUnavailable: true } : {}),
-        ...(scheduledBaselineHold ? { alignmentOnly: true, useBindingAccount: true } : {}),
+        ...(scheduledBaselineHold ? { alignmentOnly: true } : {}),
+        ...(scheduledBaselineHold || binding?.alignment ? { useBindingAccount: true } : {}),
         ...(ports.assertRouteCurrent ? { assertRouteCurrent: ports.assertRouteCurrent } : {}),
         ...(options.hardDisabledOnly ? { hardDisabledOnly: true } : {}),
       });
@@ -1090,7 +1102,8 @@ export async function runModelGroupBeforeSend(
               overrideSelection,
               excludedCandidateKeys,
               ...(options.forceCurrentUnavailable ? { forceCurrentUnavailable: true } : {}),
-              ...(scheduledBaselineHold ? { alignmentOnly: true, useBindingAccount: true } : {}),
+              ...(scheduledBaselineHold ? { alignmentOnly: true } : {}),
+              ...(scheduledBaselineHold || binding?.alignment ? { useBindingAccount: true } : {}),
               ...(ports.assertRouteCurrent ? { assertRouteCurrent: ports.assertRouteCurrent } : {}),
               ...(options.hardDisabledOnly ? { hardDisabledOnly: true } : {}),
             });
