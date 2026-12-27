@@ -432,12 +432,18 @@ function codexRequestTurn(threadId: string, headers: RequestTransformCtx['header
     ? metadata.turn_id : null;
 }
 
-function modelRequestScope(sessionId: string, headers: RequestTransformCtx['headers'], frame?: unknown) {
+function modelRequestScope(sessionId: string, headers: RequestTransformCtx['headers'], request: unknown,
+  providerId: string | null | undefined, webSocket = false) {
   const threadId = selectedThreadIdFromHeaders(headers);
   if (threadToSession.get(threadId) !== sessionId) return;
   if (sessionToThread.get(sessionId) === threadId && headerValue(headers, 'x-openai-subagent')) return;
-  const turnId = codexRequestTurn(threadId, headers, frame);
-  return turnId ? { threadId, turnId } : undefined;
+  const turnId = codexRequestTurn(threadId, headers, webSocket ? request : undefined);
+  if (!turnId) return;
+  const previousResponseId = isPlainObject(request) && typeof request.previous_response_id === 'string'
+    && request.truncation !== 'auto' && !(Array.isArray(request.input) && request.input.some(item =>
+      isPlainObject(item) && (item.type === 'compaction' || item.type === 'context_compaction')))
+    ? request.previous_response_id : undefined;
+  return { threadId, turnId, providerId, previousResponseId };
 }
 
 function beginResponsesAttempt(threadId: string, headers: RequestTransformCtx['headers']): (() => void) | undefined {
@@ -4471,7 +4477,7 @@ async function createCodexProxyHandle(
         const adjusted = target ? policy(decision, {
           ...target,
           onRequestIdentity: identity => {
-            const scope = modelRequestScope(sessionId, ctx.headers);
+            const scope = modelRequestScope(sessionId, ctx.headers, body, target.providerId);
             if (scope) bindHttpModelRequest(ctx.headers, sessionId, identity, scope);
           },
         }, ctx) : decision;
@@ -4508,7 +4514,7 @@ async function createCodexProxyHandle(
             {
               ...identity,
               onRequestIdentity: requestIdentity => {
-                const scope = modelRequestScope(sessionId, ctx.headers, parsed);
+                const scope = modelRequestScope(sessionId, ctx.headers, parsed, identity.providerId, true);
                 if (!scope) return;
                 const record = captureModelResponse(sessionId, requestIdentity, scope);
                 if (record) onUsage(record);

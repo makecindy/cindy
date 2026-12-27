@@ -1,6 +1,7 @@
 import sharp from 'sharp';
 import type { ResponseObserver } from '@cindy/anthropic-compat-proxy';
-import { MODEL_REQUEST_SOURCE, MODEL_SUBAGENT_USAGE } from '@cindy/maker-core/tool-lifecycle';
+import { captureModelResponse } from '../model-request-usage.js';
+import { createModelRequestIdentity, MODEL_REQUEST_SOURCE, MODEL_SUBAGENT_USAGE } from '@cindy/maker-core/tool-lifecycle';
 import { createRuntimePluginControl } from '../../cindy-brain/runtimeControl.js';
 import { GhostTurnTranslator } from '../../cindy-brain/subscriptionGateway.js';
 import { createRuntimeModelRequestProxyPolicy } from '../../maker-ipc/runtimeModelRequestCore.js';
@@ -307,12 +308,12 @@ it('applies the child readback gate to full and incremental collaboration WebSoc
   }
 });
 it.each(['Claude JSON', 'Claude SSE', 'Codex HTTP', 'Codex WebSocket'].flatMap(route =>
-  [false, true].map(child => ({ route, child }))))(
-  'links $route payload to one normalized usage row through the proxy (registered child $child)',
-  async ({ route, child }) => {
+  [false, true].flatMap(child => (route.startsWith('Codex') ? [false, true] : [false]).map(linked => ({ route, child, linked })))))(
+  'links $route payload to one normalized usage row through the proxy (registered child $child, previous request $linked)',
+  async ({ route, child, linked }) => {
     const claude = route.startsWith('Claude');
     const agent = claude ? 'claude-code' : 'codex';
-    const sessionId = 'usage-' + route + (child ? '-child' : '');
+    const sessionId = 'usage-' + route + (child ? '-child' : '') + (linked ? '-linked' : '');
     const threadId = child ? 'registered-thread' : 'root';
     const turnId = 'turn';
     const requestId = 'upstream';
@@ -365,6 +366,20 @@ it.each(['Claude JSON', 'Claude SSE', 'Codex HTTP', 'Codex WebSocket'].flatMap(r
     const translator = new GhostTurnTranslator({
       sessionId, agent, now: Date.now, sink: { turnStart: vi.fn(), turnEnd: end, subagentUsage: separate },
     });
+    const parent = createModelRequestIdentity();
+    if (linked) {
+      translator.handleEvent({ type: 'status', source: agent, data: { isRunning: true } });
+      const scope = { threadId, turnId: 'earlier', providerId: 'openai' };
+      captureModelResponse(sessionId, parent, scope)!({
+        type: 'response.completed', response: { id: 'prior', usage: { input_tokens: 12, output_tokens: 3 } },
+      });
+      const prior = { inputTokens: 12, outputTokens: 3 };
+      translator.handleEvent({ type: 'done', source: agent, data: { usage: { ...prior, segments: [
+        { ...prior, [MODEL_REQUEST_SOURCE]: { agent, ...scope } },
+      ] } } });
+      expect(end.mock.calls[0]![0].usage.requests[0]).toMatchObject(parent);
+      end.mockClear();
+    }
     translator.handleEvent({ type: 'status', source: agent, data: { isRunning: true } });
     try {
       if (codex) await codex.ensureCodexProxyReady();
@@ -456,6 +471,7 @@ it.each(['Claude JSON', 'Claude SSE', 'Codex HTTP', 'Codex WebSocket'].flatMap(r
       else expect(usage).toMatchObject(counts);
       expect(usage.requests).toEqual([{
         ...counts, ...seen[0], agentRole: child ? 'subagent' : 'main', includedInTurnTotal: !independent,
+        ...(linked ? { previousRequestId: parent.requestId } : {}),
         ...(child ? { usageId: expect.any(String), subagentId: expect.any(String) } : {}),
       }]);
       expect(JSON.stringify(usage)).not.toMatch(/upstream|usage-private|registered-thread/);

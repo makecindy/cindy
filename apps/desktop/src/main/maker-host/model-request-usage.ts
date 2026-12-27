@@ -4,7 +4,9 @@ import type { GhostTurnUsageSegment } from '../../shared/ghost.js';
 import { createUsagePricingObserver, readResponseUsage } from './model-usage-pricing.js';
 
 type RecordResponse = (body: unknown) => void;
-type Scope = { threadId: string; turnId: string };
+type Scope = { threadId: string; turnId: string; providerId?: string | null; previousResponseId?: string };
+type ResponseLink = { requestId?: string; ambiguous?: boolean };
+const MAX_RECENT_RESPONSES = 256;
 const MAX_OBSERVATIONS_PER_TURN = 4096;
 const turns = new Map<string, ModelRequestUsageTurn>();
 const httpRequests = new WeakMap<object, RecordResponse>();
@@ -13,12 +15,47 @@ const validId = (id: unknown): id is string => typeof id === 'string' && !!id.tr
 const codexKey = (scope: Scope, input: number, output: number, cached: number) =>
   JSON.stringify([scope.threadId, scope.turnId, input, output, cached]);
 
+export class ModelResponseHistory {
+  private readonly recent = new Map<string, ResponseLink>();
+
+  private key(scope: Scope, id: string) {
+    return JSON.stringify([scope.threadId, scope.providerId, id]);
+  }
+
+  parent(scope: Scope) {
+    if (validId(scope.previousResponseId)) return this.recent.get(this.key(scope, scope.previousResponseId));
+  }
+
+  capture(scope: Scope, id: string, value: unknown) {
+    const key = this.key(scope, id);
+    const existing = this.recent.get(key);
+    if (existing) {
+      existing.ambiguous = true;
+      return;
+    }
+    const event = asRecord(value);
+    const response = asRecord(event?.response) ?? event;
+    if (!response || (event?.type !== 'response.completed' && response.status !== 'completed')
+      || event?.type === 'response.incomplete' || (response.status != null && response.status !== 'completed') || response.error
+      || (scope.previousResponseId && 'previous_response_id' in response && response.previous_response_id !== scope.previousResponseId)
+      || (Array.isArray(response.output) && response.output.some(item => {
+        const type = asRecord(item)?.type;
+        return type === 'compaction' || type === 'context_compaction';
+      }))) return;
+    const link: ResponseLink = {};
+    this.recent.set(key, link);
+    if (this.recent.size > MAX_RECENT_RESPONSES) this.recent.delete(this.recent.keys().next().value!);
+    return link;
+  }
+}
+
 export class ModelRequestUsageTurn {
   private readonly links = new Map<string, ModelRequestIdentity | null>();
   private readonly responses = new Map<string, string>();
   private readonly claimed = new Map<string, GhostTurnUsageSegment | null>();
+  private readonly lineage = new Map<string, { current: ResponseLink; parent?: ResponseLink }>();
 
-  constructor(private readonly sessionId: string) {
+  constructor(private readonly sessionId: string, private readonly history = new ModelResponseHistory()) {
     turns.set(sessionId, this);
   }
 
@@ -30,15 +67,25 @@ export class ModelRequestUsageTurn {
         if (row && identity) {
           row.requestId = identity.requestId;
           row.requestStartedAt = identity.requestStartedAt;
+          const current = this.lineage.get(key)?.current;
+          if (current) current.requestId = identity.requestId;
+        }
+      }
+      for (const [key, row] of this.claimed) {
+        const parent = this.lineage.get(key)?.parent;
+        if (row?.requestId && parent?.requestId && !parent.ambiguous && parent.requestId !== row.requestId) {
+          row.previousRequestId = parent.requestId;
         }
       }
     }
     this.links.clear();
     this.responses.clear();
     this.claimed.clear();
+    this.lineage.clear();
   }
 
   observe(identity: ModelRequestIdentity, scope?: Scope): RecordResponse {
+    const parent = scope && this.history.parent(scope);
     let previous: string | undefined;
     return value => {
       if (turns.get(this.sessionId) !== this) return;
@@ -52,6 +99,7 @@ export class ModelRequestUsageTurn {
         const usage = readResponseUsage(value);
         if (!usage || !validId(usage.responseId)) return;
         key = codexKey(scope, usage.inputTokens, usage.outputTokens, usage.cacheReadTokens);
+        const current = this.history.capture(scope, usage.responseId, value);
         const duplicate = this.responses.get(usage.responseId);
         if (duplicate) {
           this.links.set(duplicate, null);
@@ -59,6 +107,7 @@ export class ModelRequestUsageTurn {
           return;
         }
         this.responses.set(usage.responseId, key);
+        if (current) this.lineage.set(key, { current, parent });
       } else {
         const event = asRecord(value);
         const id = event?.type === 'message_start' ? asRecord(event.message)?.id : event?.id;

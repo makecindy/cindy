@@ -7204,6 +7204,7 @@ export interface GhostTurnUsageSegment {
   includedInTurnTotal?: boolean;
   requestId?: string;
   requestStartedAt?: number;
+  previousRequestId?: string;
   inputTokens?: number;
   outputTokens?: number;
   cacheReadTokens?: number;
