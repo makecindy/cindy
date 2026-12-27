@@ -603,6 +603,7 @@ export function VoiceInputOverlay() {
     const pendingMute = audioMutePromisesRef.current.get(recordingId);
     if (!pendingMute) return;
     await pendingMute;
+    if (!audioMutePromisesRef.current.delete(recordingId)) return;
     try {
       const result = await window.electronAPI.voiceInput.restoreSystemAudio({ recordingId });
       if (!result.ok) {
@@ -610,8 +611,6 @@ export function VoiceInputOverlay() {
       }
     } catch (restoreError) {
       log.warn('system audio restore failed:', restoreError instanceof Error ? restoreError.message : String(restoreError));
-    } finally {
-      audioMutePromisesRef.current.delete(recordingId);
     }
   }, []);
 
@@ -1617,6 +1616,13 @@ export function VoiceInputOverlay() {
           runIdRef.current = null;
           ownedRunIdRef.current = null;
           resolveDoneWaiters();
+          if (!closingRef.current) {
+            const recordingId = recordingIdRef.current;
+            void stopEngine()
+              .catch(() => log.warn('global voice input device shutdown failed'))
+              .then(() => restoreSystemAudioForRecording(recordingId));
+            if (recognizedText) audioAccumulatorRef.current.clear();
+          }
           break;
         }
         case 'usage':
@@ -1643,7 +1649,15 @@ export function VoiceInputOverlay() {
       subscribed = false;
       unsubscribe();
     };
-  }, [formatVoiceInputError, requestCodexSessionExpiredPrompt, resolveDoneWaiters, setVoiceState, showSpeakerFiltered]);
+  }, [
+    formatVoiceInputError,
+    requestCodexSessionExpiredPrompt,
+    resolveDoneWaiters,
+    restoreSystemAudioForRecording,
+    setVoiceState,
+    showSpeakerFiltered,
+    stopEngine,
+  ]);
 
   useEffect(() => {
     const unsubscribe = window.electronAPI.voiceInput.onGlobalOverlayCommand((command: GlobalOverlayCommand) => {
