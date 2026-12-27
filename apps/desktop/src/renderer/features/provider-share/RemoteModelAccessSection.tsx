@@ -47,8 +47,8 @@ function ShareReserveRow({
   const skipBlurCommit = useRef(false);
 
   useEffect(() => {
-    if (!editing) setDraft(String(effective));
-  }, [effective, editing]);
+    if (!editing && !disabled) setDraft(String(effective));
+  }, [disabled, effective, editing]);
 
   const parsed = draft.trim() === '' ? null : /^\d+$/.test(draft.trim()) ? Number(draft.trim()) : Number.NaN;
   const outOfRange = parsed !== null && (!Number.isFinite(parsed) || parsed < 0 || parsed > MAX_SHARE_RESERVE_PERCENT);
@@ -216,6 +216,7 @@ export function RemoteModelAccessSection({ providerId, deviceId, poolName }: {
   const [view, setView] = useState<RemoteModelAccessView | null>(null);
   const [viewOwner, setViewOwner] = useState(owner);
   const [error, setError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [reserveSaving, setReserveSaving] = useState(false);
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -224,16 +225,17 @@ export function RemoteModelAccessSection({ providerId, deviceId, poolName }: {
     let active = true;
     let sequence = 0;
     setView(null);
+    setSaveError(null);
     const load = async () => {
       const request = ++sequence;
       try {
         const next = await providerShareManagementCommand({ action: 'get-model-access', providerId }, deviceId);
         if (!active || request !== sequence || !isDataOwnerGenerationCurrent(owner)) return;
-        if (next?.version !== 1) { setError(key + 'needsUpdate'); return; }
-        setView(next); setViewOwner(owner); setError(null);
+        if (next?.version !== 1) { setError(key + 'needsUpdate'); setSaveError(null); return; }
+        setView(next); setViewOwner(owner); setError(null); setSaveError(null);
       } catch (reason) {
         if (active && request === sequence && isDataOwnerGenerationCurrent(owner)) {
-          setView(null); setError(key + (isProviderManagementOutdated(reason) ? 'needsUpdate' : 'loadFailed'));
+          setView(null); setError(key + (isProviderManagementOutdated(reason) ? 'needsUpdate' : 'loadFailed')); setSaveError(null);
         }
       }
     };
@@ -249,7 +251,7 @@ export function RemoteModelAccessSection({ providerId, deviceId, poolName }: {
     if (!currentView || reserveSaving) return;
     const request = ++reserveSeq.current;
     setReserveSaving(true);
-    setError(null);
+    setSaveError(null);
     try {
       const next = await providerShareManagementCommand({
         action: 'set-model-access',
@@ -258,17 +260,23 @@ export function RemoteModelAccessSection({ providerId, deviceId, poolName }: {
         shareReservePercent: nextReserve,
       }, deviceId);
       if (request === reserveSeq.current && isDataOwnerGenerationCurrent(owner)) {
-        if (next?.version !== 1) { setError(key + 'needsUpdate'); return; }
-        setView(next); setViewOwner(owner); setError(null);
+        if (next?.version !== 1) { setError(key + 'needsUpdate'); setSaveError(null); return; }
+        setView(next); setViewOwner(owner); setError(null); setSaveError(null);
       }
     } catch (reason) {
       if (request === reserveSeq.current && isDataOwnerGenerationCurrent(owner)) {
-        setError(key + (isProviderManagementOutdated(reason) ? 'needsUpdate' : 'saveFailed'));
+        if (isProviderManagementOutdated(reason)) {
+          setError(key + 'needsUpdate');
+          setSaveError(null);
+        } else {
+          setSaveError(key + 'saveFailed');
+        }
       }
     } finally {
       if (request === reserveSeq.current) setReserveSaving(false);
     }
   };
+  const visibleError = error ?? saveError;
   return (
     <SettingsSection className="mt-6 shrink-0" testId="remote-model-access" headingLevel={3}
       title={t(key + 'title')} description={poolName !== undefined ? t(key + 'followsPool', { pool: poolName }) : t(key + 'description')}>
@@ -287,7 +295,7 @@ export function RemoteModelAccessSection({ providerId, deviceId, poolName }: {
           />
         )}
       </SettingsCard>
-      {error && <ErrorNotice role="alert" message={t(error)} />}
+      {visibleError && <ErrorNotice role="alert" message={t(visibleError)} />}
       {open && currentView && <RemoteModelAccessDialog providerId={providerId} deviceId={deviceId} returnFocusTo={trigger.current}
         onClose={() => setOpen(false)} onSaved={(next) => { setView(next); setOpen(false); }} />}
     </SettingsSection>

@@ -1643,8 +1643,16 @@ async function snapshot(
           && claudeThrottle.activitySeq > claudeThrottle.refreshedActivitySeq
           && sameAccount(current) && current?.usage?.claudeUsage != null
           && (() => {
-            const left = providerGroupMemberUsageState(current.usage, undefined, Date.now(), 'claude-code').minWindowLeft;
-            return left != null && left <= nearReservePercent + NEAR_RESERVE_BUFFER_PERCENT;
+            const now = Date.now();
+            const threshold = nearReservePercent + NEAR_RESERVE_BUFFER_PERCENT;
+            const globalLeft = providerGroupMemberUsageState(current.usage, undefined, now, 'claude-code').minWindowLeft;
+            if (globalLeft != null && globalLeft <= threshold) return true;
+            const scoped = current.usage.claudeUsage.scoped ?? [];
+            return scoped.some(window =>
+              Number.isFinite(window.utilization)
+              && (!window.resetsAt || window.resetsAt * 1000 > now)
+              && Math.max(0, Math.min(100, 100 - window.utilization)) <= threshold,
+            );
           })();
         const claudeUsageReuseTtlMs = nearReserveActive ? NEAR_RESERVE_USAGE_TTL_MS : SUBSCRIPTION_USAGE_TTL_MS;
         const reuseUsage = claudeHeld || (
