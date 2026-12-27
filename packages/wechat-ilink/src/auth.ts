@@ -9,6 +9,7 @@ import type {
   WechatAuthChallenge,
   WechatAuthorizationObserver,
   WechatCredentials,
+  WechatPollFailureCode,
 } from "./types.js";
 
 function requiredString(value: unknown, field: string): string {
@@ -51,6 +52,7 @@ interface ActiveAuthorization {
   pollBaseUrl: string;
   localTokens: string[];
   createdAt: number;
+  pollFailure?: WechatPollFailureCode;
 }
 
 const AUTHORIZATION_TTL_MS = 5 * 60_000;
@@ -74,7 +76,9 @@ function authorizationAborted(cause?: unknown): WechatIlinkError {
   );
 }
 
-function isTransientPollFailure(error: unknown): boolean {
+function isTransientPollFailure(
+  error: unknown,
+): error is WechatIlinkError & { code: WechatPollFailureCode } {
   return (
     error instanceof WechatIlinkError &&
     error.retryable &&
@@ -252,6 +256,15 @@ export class IlinkAuthorization {
     }
   }
 
+  private reportPoll(
+    status: "poll-retrying" | "poll-recovered",
+    code: WechatPollFailureCode,
+  ): void {
+    void Promise.resolve()
+      .then(() => this.observer.onEvent?.({ status, code }))
+      .catch(() => undefined);
+  }
+
   private async pollStatus(
     active: ActiveAuthorization,
     verificationCode: string | undefined,
@@ -263,12 +276,17 @@ export class IlinkAuthorization {
         throw authorizationTimeout();
       }
       try {
-        return await this.api.pollQr(
+        const response = await this.api.pollQr(
           active.qrCode,
           verificationCode,
           signal,
           active.pollBaseUrl,
         );
+        if (active.pollFailure && response !== IlinkApiClient.pollTimeout && !signal.aborted) {
+          this.reportPoll("poll-recovered", active.pollFailure);
+          delete active.pollFailure;
+        }
+        return response;
       } catch (error) {
         if (signal.aborted) throw authorizationAborted(error);
         if (!isTransientPollFailure(error)) throw error;
@@ -276,6 +294,10 @@ export class IlinkAuthorization {
         if (delayMs === undefined) throw error;
         if (Date.now() + delayMs - active.createdAt > AUTHORIZATION_TTL_MS) {
           throw authorizationTimeout(error);
+        }
+        if (!active.pollFailure) {
+          active.pollFailure = error.code;
+          this.reportPoll("poll-retrying", error.code);
         }
         await waitForRetry(delayMs, signal);
       }

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { TencentIlinkTransport } from "../index.js";
+import { TencentIlinkTransport, type WechatAuthorizationObserver } from "../index.js";
 
 type Reply = (init?: RequestInit) => Promise<Response>;
 
@@ -43,6 +43,7 @@ const confirmed = json({
 async function startAuthorization(
   polls: Reply[],
   requestVerificationCode?: () => Promise<string>,
+  onEvent?: WechatAuthorizationObserver["onEvent"],
 ) {
   const startedAt = Date.now();
   const pollUrls: URL[] = [];
@@ -51,7 +52,7 @@ async function startAuthorization(
   const transport = new TencentIlinkTransport({
     baseUrl: "https://ilinkai.weixin.qq.com",
     botAgent: "Cindy/1.0.0",
-    authorizationObserver: { requestVerificationCode },
+    authorizationObserver: { requestVerificationCode, onEvent },
     fetch: async (input, init) => {
       const url = new URL(String(input));
       if (url.pathname.endsWith("/get_bot_qrcode")) {
@@ -111,6 +112,38 @@ describe("QR authorization during a transient failure", () => {
     expect(run.polledQrCodes()).toEqual(["qr-1", "qr-1", "qr-1"]);
     expect(run.qrRequests()).toBe(1);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([
+    ["NETWORK_ERROR", connectionReset],
+    ["HTTP_ERROR", httpStatus(503)],
+  ])("reports %s and recovery once even if diagnostics fail", async (code, failure) => {
+    const onEvent = vi.fn()
+      .mockImplementationOnce(() => { throw new Error("observer failed"); })
+      .mockRejectedValueOnce(new Error("observer rejected"));
+    const run = await startAuthorization([failure, connectionReset, confirmed], undefined, onEvent);
+    await vi.advanceTimersByTimeAsync(1_500);
+
+    expect(run.pollTimes).toEqual([0, 500, 1_500]);
+    expect(run.settled).toHaveBeenCalledWith({ result: "bound", detail: "bot-id" });
+    expect(onEvent.mock.calls).toEqual([
+      [{ status: "poll-retrying", code }],
+      [{ status: "poll-recovered", code }],
+    ]);
+  });
+
+  it("does not count a local long-poll timeout as recovery", async () => {
+    const onEvent = vi.fn();
+    const run = await startAuthorization(
+      [connectionReset, hangUntilAborted, httpStatus(503), confirmed], undefined, onEvent,
+    );
+    await vi.advanceTimersByTimeAsync(36_000);
+    expect(run.pollTimes).toEqual([0, 500, 35_500, 36_000]);
+    expect(onEvent.mock.calls).toEqual([
+      [{ status: "poll-retrying", code: "NETWORK_ERROR" }],
+      [{ status: "waiting" }],
+      [{ status: "poll-recovered", code: "NETWORK_ERROR" }],
+    ]);
   });
 
   it("recovers on the last allowed retry with growing delays", async () => {

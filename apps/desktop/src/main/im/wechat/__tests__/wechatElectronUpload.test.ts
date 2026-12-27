@@ -3,7 +3,9 @@ import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 type NetFetch = (input: string | Request, init?: RequestInit) => Promise<Response>;
-type TransportFactory = (args: Record<string, never>) => import('@cindy/wechat-ilink').TencentIlinkTransport;
+type TransportFactory = (args: {
+  onAuthorizationEvent?: (event: import('@cindy/wechat-ilink').WechatAuthorizationEvent) => void;
+}) => import('@cindy/wechat-ilink').TencentIlinkTransport;
 
 const mocks = vi.hoisted(() => ({
   netFetch: vi.fn<NetFetch>(),
@@ -144,6 +146,32 @@ beforeEach(() => {
     const { pathname, search } = new URL(String(input));
     return fetch(`${origin}${pathname}${search}`, init);
   });
+});
+
+it('forwards QR retry and recovery through the Electron transport factory', async () => {
+  vi.useFakeTimers();
+  try {
+    mocks.netFetch
+      .mockResolvedValueOnce(Response.json({ qrcode: 'qr-fixture', qrcode_img_content: 'https://weixin.qq.com/qr-fixture' }))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({
+        status: 'confirmed', bot_token: 'fake-token', ilink_bot_id: 'bot-id',
+        ilink_user_id: 'user-id', baseurl: 'https://ilinkai.weixin.qq.com',
+      }));
+    const onAuthorizationEvent = vi.fn();
+    const transport = mocks.createTransport!({ onAuthorizationEvent });
+    const { signal } = new AbortController();
+    const challenge = await transport.beginAuthorization(signal);
+    const binding = transport.waitAuthorization(challenge, signal);
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(binding).resolves.toMatchObject({ botId: 'bot-id' });
+    expect(onAuthorizationEvent.mock.calls).toEqual([
+      [{ status: 'poll-retrying', code: 'HTTP_ERROR' }],
+      [{ status: 'poll-recovered', code: 'HTTP_ERROR' }],
+    ]);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 describe('personal WeChat uploads through Electron', () => {
