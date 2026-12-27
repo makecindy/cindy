@@ -6674,7 +6674,7 @@
       },
       "tidy": {
         "label": "Nettoyage mémoire et skills",
-        "description": "Déduplique et compacte périodiquement en arrière-plan la mémoire et les skills de vos amis. Ne s’exécute que s’il y a assez d’activité récente, ne coûte rien sans changement et ne laisse aucune tâche résiduelle.",
+        "description": "Quand l’activité est suffisante, un modèle nettoie en arrière-plan la mémoire et les skills de vos amis. Avec un modèle cloud, le contenu de conversations récentes peut être transmis au fournisseur. Même sans modification, le nettoyage peut consommer du quota ou entraîner des frais.",
         "cadenceLabel": "Fréquence de nettoyage",
         "cadences": {
           "weekly": "Hebdomadaire",
@@ -6687,7 +6687,7 @@
         "toast": {
           "cadenceSaved": "Fréquence de nettoyage mise à jour",
           "cadenceFailed": "Échec de la mise à jour de la fréquence",
-          "updated": "Nettoyage terminé ({{count}} mis à jour)",
+          "updated": "Nettoyage terminé ({{count}} pris en compte)",
           "idle": "Aucun nettoyage nécessaire",
           "skipped": "Aucun ami éligible au nettoyage",
           "failed": "Échec du nettoyage de la mémoire"
@@ -20757,6 +20757,7 @@
       "targetModelLabel": "Modèle cible : {{model}}",
       "companionModelRequired": "Choisissez un modèle disponible pour cette conversation ou configurez celui de votre ami dans Réglages → Fournisseurs de modèles → Routage intelligent sur son ordinateur principal, puis réessayez le message initial.",
       "companionDefaultModelHint": "{{message}} Si vous venez de changer le modèle par défaut des amis, vous pouvez rétablir le précédent dans Fournisseurs → Routage intelligent. Si le changement échoue toujours, ouvrez les réglages des amis et choisissez « Redémarrer l’ami » pour reconstruire le contexte (l’historique des conversations et les messages en attente sont conservés, et la sélection de modèle en attente qui a échoué est effacée) ; choisissez ensuite un modèle disponible ou avec une fenêtre de contexte plus petite, puis renvoyez votre message.",
+      "codexCompactProxyLimit": "La demande de compression de Codex ({{observed}} octets) dépasse la limite du proxy local ({{limit}} octets). À la reprise, Cindy reconstruira le contexte à partir de l’historique enregistré.",
       "companionRequestTooLarge": "Cette conversation avec votre ami a dépassé la limite de taille du proxy local. Compactez-la ou reconstruisez-la pour conserver la progression texte et la file d’attente.",
       "requestStillTooLarge": "La requête dépasse encore la limite de taille après compactage ou reconstruction. Rien n’a été renvoyé ; raccourcissez le message ou retirez les pièces jointes volumineuses.",
       "compactAndRecoverCompanion": "Compacter et reprendre",
@@ -20784,6 +20785,9 @@
       "byokModelRelayRevoked": "L’autorisation d’utiliser les modèles BYOK de l’entreprise n’est plus valide. Vérifiez que vous y avez toujours accès, puis réessayez.",
       "byokPluginBindingRemoved": "Votre administrateur a désactivé ce moteur de plugin pour ce modèle. Choisissez un autre modèle pour continuer.",
       "acpModelNotOffered": "Au démarrage, le moteur du plugin ne proposait pas le modèle sélectionné.",
+      "targetModelWindowUnverified": "Impossible de vérifier la fenêtre de contexte du modèle cible. Choisissez le modèle précédent ou un modèle dont la fenêtre a été vérifiée, puis réessayez l’envoi.",
+      "remoteModelCatalogStale": "Le catalogue de modèles distant est obsolète. Choisissez le modèle précédent ou attendez la mise à jour du catalogue, puis réessayez l’envoi.",
+      "remoteModelCatalogUnchecked": "Impossible de consulter le catalogue de modèles distant. Choisissez le modèle précédent ou un modèle dont la fenêtre de contexte a été vérifiée, puis réessayez l’envoi.",
       "piModelUnavailable": "Le modèle sélectionné ne figure pas actuellement dans le catalogue de modèles de Pi. Choisissez un autre modèle, puis réessayez.",
       "modelToolsUnsupported": "Ce modèle ne peut pas appeler d’outils. Choisissez un modèle qui prend en charge les appels d’outils, puis réessayez.",
       "turnPolicyUnsupported": "Ce moteur ne peut pas confirmer les autorisations pour chaque message de ce chat. Choisissez un autre moteur, comme Codex, puis renvoyez le message dans le chat d’origine.",
@@ -29038,6 +29042,7 @@
     "invalidCspDomain": "L’aperçu a été bloqué car la politique de sécurité du contenu de l’application contient un domaine invalide.",
     "pluginCspRejected": "La page a demandé un domaine non déclaré et a été bloquée.",
     "openOnPluginComputer": "Ouvrez cette page sur l’ordinateur qui exécute ce plugin.",
+    "remoteDeviceUnsupported": "L’ouverture ici n’est pas encore prise en charge.",
     "filesOnExecutionComputer": "Afficher le contenu du fichier sur l'ordinateur d'exécution",
     "awaitingApproval": "En attente de votre approbation",
     "pendingApprovals": "{{count}} demandes en attente d’approbation",

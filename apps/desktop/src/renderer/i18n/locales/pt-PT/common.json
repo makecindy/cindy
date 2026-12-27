@@ -6674,7 +6674,7 @@
       },
       "tidy": {
         "label": "Organização de memória e Skills",
-        "description": "Remove duplicações e compacta periodicamente em segundo plano as memórias e Skills dos amigos. Só é executada quando existe atividade suficiente, não consome recursos sem alterações e não deixa tarefas residuais.",
+        "description": "Quando há atividade suficiente, um modelo organiza as memórias e as Skills dos amigos em segundo plano. Com modelos na nuvem, o conteúdo de conversas recentes pode ser enviado ao fornecedor. Mesmo sem alterações, a organização pode consumir quota ou gerar custos.",
         "cadenceLabel": "Frequência de organização",
         "cadences": {
           "weekly": "Semanal",
@@ -6687,7 +6687,7 @@
         "toast": {
           "cadenceSaved": "Frequência de organização atualizada",
           "cadenceFailed": "Falha ao atualizar a frequência",
-          "updated": "Organização concluída ({{count}} atualizados)",
+          "updated": "Organização concluída ({{count}} incluídos)",
           "idle": "Nada precisava de organização",
           "skipped": "Nenhum amigo elegível para organização",
           "failed": "Falha ao organizar a memória"
@@ -20757,6 +20757,7 @@
       "targetModelLabel": "Modelo de destino: {{model}}",
       "companionModelRequired": "Escolha um modelo disponível para esta conversa ou configure o modelo do amigo em Definições → Fornecedores de modelos → Encaminhamento inteligente no computador principal. Depois, tente enviar novamente a mensagem original.",
       "companionDefaultModelHint": "{{message}} Se acabou de alterar o modelo predefinido dos amigos, pode voltar ao anterior em Fornecedores → Roteamento inteligente. Se a mudança continuar a falhar, abra as definições dos amigos e escolha «Reiniciar amigo» para reconstruir o contexto (o histórico de conversas e as mensagens pendentes são mantidos e a seleção de modelo pendente que falhou é limpa); depois escolha um modelo disponível ou com uma janela de contexto menor e volte a enviar.",
+      "codexCompactProxyLimit": "O pedido de compactação do Codex ({{observed}} bytes) excedeu o limite do proxy local ({{limit}} bytes). Ao continuar, a Cindy reconstruirá o contexto a partir do histórico guardado.",
       "companionRequestTooLarge": "Esta conversa com o seu amigo excedeu o limite de tamanho do proxy local. Compacte ou reconstrua a conversa para manter o progresso em texto e a fila pendente.",
       "requestStillTooLarge": "O pedido ainda excede o limite de tamanho após compactação ou reconstrução. Nada foi reenviado; reduza a mensagem ou remova anexos grandes antes de tentar novamente.",
       "compactAndRecoverCompanion": "Compactar e retomar amigo",
@@ -20784,6 +20785,9 @@
       "byokModelRelayRevoked": "A autorização para utilizar os modelos BYOK da empresa deixou de ser válida. Verifique se ainda tem acesso e tente novamente.",
       "byokPluginBindingRemoved": "O administrador desativou este motor de plugin para o modelo. Escolhe outro modelo para continuar.",
       "acpModelNotOffered": "O motor do plugin não disponibilizou o modelo selecionado ao iniciar.",
+      "targetModelWindowUnverified": "Não foi possível verificar a janela de contexto do modelo de destino. Escolha o modelo anterior ou um com a janela de contexto verificada e volte a tentar enviar.",
+      "remoteModelCatalogStale": "O catálogo remoto de modelos está desatualizado. Escolha o modelo anterior ou aguarde a atualização do catálogo e volte a tentar enviar.",
+      "remoteModelCatalogUnchecked": "Não foi possível consultar o catálogo remoto de modelos. Escolha o modelo anterior ou um com a janela de contexto verificada e volte a tentar enviar.",
       "piModelUnavailable": "O modelo selecionado não está atualmente no catálogo de modelos do Pi. Escolha outro modelo e tente novamente.",
       "modelToolsUnsupported": "Este modelo não suporta chamadas de ferramentas. Mude para um modelo compatível e tente novamente.",
       "turnPolicyUnsupported": "Este motor não permite confirmar as permissões de cada mensagem como a conversa exige. Escolha outro, como o Codex, e reenvie a mensagem na conversa original.",
@@ -29038,6 +29042,7 @@
     "invalidCspDomain": "A pré-visualização foi bloqueada porque a política de segurança de conteúdos da aplicação inclui um domínio inválido.",
     "pluginCspRejected": "A página solicitou um domínio não declarado e foi bloqueada.",
     "openOnPluginComputer": "Abra esta página no computador que está a executar este plugin.",
+    "remoteDeviceUnsupported": "Ainda não é possível abrir aqui.",
     "filesOnExecutionComputer": "Ver o conteúdo do ficheiro no computador de execução",
     "awaitingApproval": "A aguardar a sua aprovação",
     "pendingApprovals": "{{count}} aprovações pendentes",

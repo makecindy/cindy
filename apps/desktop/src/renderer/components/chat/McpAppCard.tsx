@@ -66,7 +66,7 @@ const appFailureCodes = new Set([
   'MCP_APP_OWNER_ONLY', 'MCP_APP_OWNER_UNAVAILABLE', 'MCP_APP_CONNECTION_CLOSED',
   'MCP_APP_CONNECTION_LIMIT', 'MCP_APP_INVALID_POLL', 'MCP_APP_CHANNEL_NOT_ALLOWED',
   'MCP_APP_INVALID_CSP_DOMAIN', 'MCP_PLUGIN_UNAVAILABLE', 'MCP_PLUGIN_CSP_DOMAIN_NOT_DECLARED',
-  'CHANNEL_NOT_ALLOWED', 'CHANNEL_NOT_FOUND', 'UNKNOWN_CHANNEL', 'NOT_FOUND',
+  'MCP_APP_REMOTE_DEVICE_UNSUPPORTED', 'CHANNEL_NOT_ALLOWED', 'CHANNEL_NOT_FOUND', 'UNKNOWN_CHANNEL', 'NOT_FOUND',
 ]);
 const MCP_APP_DEFAULT_HEIGHT = 320;
 const MCP_APP_SIDEBAR_LOADING_HEIGHT = 48;
@@ -320,7 +320,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     ...(targetDeviceId ? [targetDeviceId] : []), declaredSource?.instanceId, declaredSource?.viewId, composerActionId]);
   const mountedNavigationKey = useRef<string | undefined>(undefined);
   const pendingNavigationClose = useRef<{ key: string; controller: McpAppController } | undefined>(undefined);
-  const [error, setError] = useState<ReturnType<typeof mcpAppFailureKey> | 'mcpApps.pluginRevoked' | 'mcpApps.invalidCspDomain' | 'mcpApps.pluginCspRejected' | 'mcpApps.filesOnExecutionComputer' | 'mcpApps.unauthorized' | 'mcpApps.httpClientError' | 'mcpApps.httpServerError' | 'mcpApps.networkError'>();
+  const [error, setError] = useState<ReturnType<typeof mcpAppFailureKey> | 'mcpApps.pluginRevoked' | 'mcpApps.invalidCspDomain' | 'mcpApps.pluginCspRejected' | 'mcpApps.filesOnExecutionComputer' | 'mcpApps.remoteDeviceUnsupported' | 'mcpApps.unauthorized' | 'mcpApps.httpClientError' | 'mcpApps.httpServerError' | 'mcpApps.networkError'>();
   const [loading, setLoading] = useState(true);
   const heights = desktopMcpAppHeights;
   const heightKey = JSON.stringify(targetDeviceId
@@ -622,6 +622,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
         if (isPageSession && /MCP_APP_PLUGIN_DISABLED/.test(String(error))) setError('mcpApps.sessionDisabled');
         else if (isPageSession && /MCP_APP_PLUGIN_UNINSTALLED/.test(String(error))) setError('mcpApps.sessionUninstalled');
         else if (/\bMCP_APP_INVALID_CSP_DOMAIN\b/.test(String(error))) setError('mcpApps.invalidCspDomain');
+        else if (/\bMCP_APP_REMOTE_DEVICE_UNSUPPORTED\b/.test(String(error))) setError('mcpApps.remoteDeviceUnsupported');
         else setError(/MCP_APP_FILES_LOCAL_ONLY/.test(String(error)) ? 'mcpApps.filesOnExecutionComputer' : /MCP_PLUGIN_CSP_DOMAIN_NOT_DECLARED/.test(String(error)) ? 'mcpApps.pluginCspRejected' : (plugin || isPageSession) && /MCP_PLUGIN_UNAVAILABLE|MCP_APP_SERVER_CHANGED|MCP_APP_VIEW_UNAVAILABLE/.test(String(error)) ? 'mcpApps.pluginRevoked' : mcpInitializeFailureKey(error) ?? mcpAppFailureKey(error));
         setMode('inline');
         dispose();
@@ -1010,7 +1011,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
   const showSpinner = loading && visible && !revealed;
   const pluginUnavailable = isPageSession &&
     (error === 'mcpApps.sessionDisabled' || error === 'mcpApps.sessionUninstalled');
-  const canRetryHere = error && error !== 'mcpApps.openOnPluginComputer';
+  const canRetryHere = error && error !== 'mcpApps.openOnPluginComputer' && error !== 'mcpApps.remoteDeviceUnsupported';
   const frameHeight = height ?? (rememberLayout ? mcpAppInitialHeight(initialHeight) : undefined) ?? MCP_APP_DEFAULT_HEIGHT;
   const sidebarHeight = height ?? MCP_APP_SIDEBAR_LOADING_HEIGHT;
   const frameMount = (

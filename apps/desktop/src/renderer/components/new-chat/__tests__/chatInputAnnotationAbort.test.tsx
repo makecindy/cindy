@@ -24,7 +24,7 @@ import { resolveBotChatIdentity } from '@/features/bots/botChatPresentation';
 import { useTaskBotMentions } from '@/features/cc-agent/hooks/useTaskBotMentions';
 import type { CompanionCloudSnapshot } from '../../../../shared/companionCloud';
 import { rewriteToRemoteMedia } from '../../../../shared/remoteMediaUrl';
-import { clearDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
+import { clearDraft, discardDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
 import type { AtMentionPanel } from '../AtMentionPanel';
 import type { scanAtResources } from '@/lib/atResourceService';
 import type { ExtraDirsButton } from '../ExtraDirsButton';
@@ -1886,6 +1886,106 @@ it('restores composer text and attachments when steer send fails', async () => {
   expect(onSend.mock.calls[0][6]?.deliveryMode).toBe('steer');
   expect(h.editor!.getText().trim()).toBe('steer draft');
   expect(restoreFiles).toHaveBeenCalledWith([keepFile, missingFile]);
+});
+
+it.each([
+  'stay', 'switch', 'discard', 'cancel', 'account',
+  'settle', 'settle-switch', 'settle-discard', 'settle-account', 'discard-before-settle',
+])('keeps the local file picker tied to its original session (%s)', async scenario => {
+  let attachments!: ReturnType<typeof useAttachments>;
+  function Composer({ sessionId, draftKey }: { sessionId: string; draftKey?: string }) {
+    attachments = useAttachments(sessionId, draftKey);
+    return <ChatInput sessionId={sessionId} draftKey={draftKey} deviceLinkDeviceId={null} runtimeAgentKind="codex"
+      attachmentState={attachments} hideRuntimeControls showFolderPicker={false}
+      disableAutofocus onSend={async () => true} />;
+  }
+  const a = 'composer-regression';
+  const b = 'dictation-destination';
+  const pending = 'side-chat-pending:picker';
+  const settles = scenario.includes('settle');
+  const view = render(settles ? <Composer sessionId={pending} draftKey={pending} /> : <Composer sessionId={a} />);
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  const input = view.container.querySelector<HTMLInputElement>('input[type="file"][multiple]')!;
+  const click = vi.spyOn(input, 'click');
+  fireEvent.click(screen.getByRole('button', { name: 'test-suggestions' }));
+  await waitFor(() => expect(h.atPanel?.embedded).toBe(true));
+  const choose = h.atPanel!.entries.find(item => item.kind === 'action' && item.action.label === 'extraDirs.addFiles');
+  await act(async () => h.atPanel!.onSelect(choose!));
+  expect(click).toHaveBeenCalledOnce();
+  if (settles) {
+    view.rerender(<Composer sessionId={a} draftKey={pending} />);
+    if (scenario === 'discard-before-settle') act(() => discardDraft(pending));
+    act(() => attachments.settleFilePickerDraft?.(pending, a));
+    view.rerender(<Composer sessionId={a} />);
+  }
+  if (scenario === 'settle-switch' || (!settles && scenario !== 'stay')) view.rerender(<Composer sessionId={b} />);
+  if (scenario === 'discard' || scenario === 'settle-discard') act(() => discardDraft(a));
+  if (scenario === 'cancel') {
+    fireEvent(input, new Event('cancel', { bubbles: true }));
+    act(() => input.click());
+  }
+  if (scenario.endsWith('account')) act(() => setDataOwnerGeneration('picker-new-owner'));
+  const file = new File(['draft for A'], 'for-A.txt', { type: 'text/plain' });
+  try {
+    await act(async () => { fireEvent.change(input, { target: { files: [file] } }); });
+    const names = (key: string) => getDraft(key)?.attachments.map(f => f.name) ?? [];
+    expect(names(pending)).toEqual([]);
+    if (scenario.endsWith('account') || scenario.includes('discard')) {
+      expect([...names(a), ...names(b)]).toEqual([]);
+      return;
+    }
+    const expected = scenario === 'cancel' ? b : a;
+    await waitFor(() => expect(names(expected)).toEqual(['for-A.txt']));
+    expect(names(expected === a ? b : a)).toEqual([]);
+    if (scenario === 'settle') expect(attachments.attachments.map(file => file.name)).toEqual(['for-A.txt']);
+  } finally {
+    if (scenario.endsWith('account')) act(() => setDataOwnerGeneration(null));
+    clearDraft(pending);
+  }
+});
+
+it.each([
+  ['confirmed', 'empty'],
+  ['confirmed', 'oversized'],
+  ['confirmed', 'valid'],
+  ['switched', 'empty'],
+  ['switched', 'oversized'],
+])('reports file picker results only in the original draft (%s, %s)', async (destination, kind) => {
+  const pending = 'side-chat-pending:picker-result';
+  const child = 'composer-regression';
+  const other = 'dictation-destination';
+  const size = 30 * 1024 * 1024 + 1;
+  const read = vi.fn(async () => ({ success: false, error: 'File too large', size }));
+  window.electronAPI = Object.create(api, { readFileForAttachment: { value: read } });
+  let attachments!: ReturnType<typeof useAttachments>;
+  function Composer({ sessionId, draftKey }: { sessionId: string; draftKey: string }) {
+    attachments = useAttachments(sessionId, draftKey);
+    return <ChatInput sessionId={sessionId} draftKey={draftKey} deviceLinkDeviceId={null} runtimeAgentKind="codex"
+      attachmentState={attachments} hideRuntimeControls showFolderPicker={false} disableAutofocus onSend={async () => true} />;
+  }
+  const view = render(<Composer sessionId={pending} draftKey={pending} />);
+  try {
+    await waitFor(() => expect(h.editor).not.toBeNull());
+    const input = view.container.querySelector<HTMLInputElement>('input[type="file"][multiple]')!;
+    act(() => input.click());
+    view.rerender(<Composer sessionId={child} draftKey={pending} />);
+    if (destination === 'switched') view.rerender(<Composer sessionId={other} draftKey={other} />);
+    const file = kind === 'oversized'
+      ? new File(['x'], 'large.png', { type: 'image/png' })
+      : new File(kind === 'empty' ? [] : ['x'], 'example.txt', { type: 'text/plain' });
+    if (kind === 'oversized') Object.defineProperty(file, 'size', { value: size });
+    await act(async () => { fireEvent.change(input, { target: { files: [file] } }); });
+    if (kind === 'oversized') expect(read).toHaveBeenCalledOnce();
+    const visible = destination === 'confirmed' && kind !== 'valid';
+    expect(attachments.rejections.map(row => row.message)).toEqual(visible
+      ? [kind === 'empty' ? 'logic.toasts.attachmentReadError' : 'logic.toasts.attachmentReadFailed'] : []);
+    const names = kind === 'valid' ? [file.name] : [];
+    expect(attachments.attachments.map(item => item.name)).toEqual(names);
+    expect(getDraft(pending)?.attachments.map(item => item.name) ?? []).toEqual(names);
+    expect(getDraft(other)?.attachments ?? []).toEqual([]);
+  } finally {
+    clearDraft(pending);
+  }
 });
 
 const chipDocument = {
