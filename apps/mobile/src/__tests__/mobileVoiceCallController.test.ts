@@ -4,6 +4,8 @@ import {
   type RemoteVoiceCallPushPayload,
 } from '@cindy/device-link';
 import { setStructuredDiagnosticSink } from '@/debug/structuredDiagnosticEvents';
+import { encodeBytesToBase64, encodeWatchAudioFrame } from '@/watch-voice/protocol';
+import { startWatchVoiceCallAudio, watchVoiceAudioBridge } from '@/watch-voice/watchAudioHandle';
 import {
   MobileVoiceCallController,
   type MobileVoiceCallControllerDeps,
@@ -909,6 +911,115 @@ describe('MobileVoiceCallController', () => {
       expect(h.captures[0]!.setMuted.mock.calls).toEqual([[true, 1], [false, 2]]);
       h.captures[0]!.emit(LIVE, 80, 2);
       await h.expectOnlyLive(80);
+    });
+
+    it.each(['older phone build', 'watch', 'harmony'])('stays muted until capture without rounds resumes on %s', async (source) => {
+      const h = makeCaptureHarness({ rounds: false });
+      const calls: unknown[][] = [];
+      let resume!: () => void;
+      const holdResume = (apply: (muted: boolean) => Promise<void>): SetMuted => async (...args) => {
+        calls.push(args);
+        await apply(args[0]);
+        if (!args[0]) await new Promise<void>((resolve) => { resume = resolve; });
+      };
+      let emit!: (marker: number, durationMs: number) => void;
+      if (source === 'watch') {
+        watchVoiceAudioBridge.bindTransport({
+          sendEvent: async () => true,
+          sendAudioFrame: async () => true,
+          isReachable: () => true,
+          getNegotiatedCodec: () => 'pcm16',
+          getActiveCallId: () => null,
+        });
+        h.startAudioImpl.mockImplementation(async (audio) => {
+          const handle = await startWatchVoiceCallAudio(audio);
+          return { ...handle, setCaptureMuted: holdResume(handle.setCaptureMuted) };
+        });
+        emit = (marker, durationMs) => {
+          const payload = new Uint8Array(new Int16Array(durationMs * 16).fill(marker).buffer);
+          watchVoiceAudioBridge.handleUplinkFrameBase64(encodeBytesToBase64(encodeWatchAudioFrame({
+            direction: 'uplink', codec: 'pcm16', flags: 0, sampleRate: 16_000, seq: 0, generation: 0, timestampMs: 0, itemId: '', payload,
+          })));
+        };
+      } else {
+        h.startAudioImpl.mockImplementation(async (audio) => {
+          emit = (marker, durationMs) => {
+            const chunk = makePcmChunk(durationMs * 32);
+            new Int16Array(chunk.pcm16).fill(marker);
+            audio.onChunk(source === 'harmony' ? { ...chunk, timestampSource: 'delivery' } : chunk);
+          };
+          const { setAllowBackground, ...harmonyHandle } = h.audioHandle;
+          return {
+            ...harmonyHandle,
+            ...(source === 'harmony' ? {} : { setAllowBackground }),
+            setCaptureMuted: holdResume(async () => undefined),
+          };
+        });
+      }
+      try {
+        await h.controller.start();
+        await h.controller.toggleMute();
+        const unmuting = h.controller.toggleMute();
+        await vi.advanceTimersByTimeAsync(1);
+        emit(MUTED, 80);
+        await h.expectOnlyLive(0);
+        expect(h.controller.getSnapshot().muted).toBe(true);
+        resume();
+        await unmuting;
+        expect(h.controller.getSnapshot().muted).toBe(false);
+        emit(LIVE, 80);
+        await h.expectOnlyLive(80);
+        expect(calls).toEqual([[true], [false]]);
+      } finally {
+        watchVoiceAudioBridge.resetForTests();
+      }
+    });
+
+    it('ignores capture without rounds that resumes after its call was replaced', async () => {
+      let resume!: () => void;
+      const h = makeCaptureHarness({
+        rounds: false,
+        setMuted: (muted) => muted ? Promise.resolve() : new Promise<void>((resolve) => { resume = resolve; }),
+      });
+      await h.controller.start();
+      await h.controller.toggleMute();
+      const unmuting = h.controller.toggleMute();
+      await vi.advanceTimersByTimeAsync(1);
+      await h.controller.end();
+      await h.controller.start();
+      await h.controller.toggleMute();
+      resume();
+      await unmuting;
+      h.captures[1]!.emit(MUTED, 80);
+      await h.expectOnlyLive(0);
+      expect(h.controller.getSnapshot().muted).toBe(true);
+    });
+
+    it.each([true, false])('reopens capture without rounds when unmute lands before its receipt=%s', async (early) => {
+      let finishOpening: (() => void) | undefined;
+      let hold = false;
+      const h = makeCaptureHarness({
+        rounds: false,
+        opening: () => hold ? new Promise<void>((resolve) => { finishOpening = resolve; }) : undefined,
+      });
+      await h.controller.start();
+      await h.controller.toggleMute();
+      hold = true;
+      h.captures[0]!.lose(true);
+      await vi.advanceTimersByTimeAsync(60);
+      const capture = h.captures[1]!;
+      capture.emit(MUTED, 80);
+      if (early) await h.controller.toggleMute();
+      finishOpening!();
+      await vi.advanceTimersByTimeAsync(1);
+      if (!early) {
+        capture.emit(MUTED, 80);
+        await h.controller.toggleMute();
+      }
+      capture.emit(LIVE, 80);
+      await h.expectOnlyLive(80);
+      expect(capture.setMuted.mock.calls).toEqual(early ? [] : [[true], [false]]);
+      expect(h.controller.getSnapshot().muted).toBe(false);
     });
 
     it('keeps capture without rounds on the one-argument path', async () => {

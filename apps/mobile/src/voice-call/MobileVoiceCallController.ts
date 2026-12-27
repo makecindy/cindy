@@ -1070,10 +1070,17 @@ export class MobileVoiceCallController {
       if (typeof result?.inputGeneration === 'number') {
         this.inputGeneration = result.inputGeneration;
       }
+      const audio = this.audio;
+      const resumesFirst = audio !== null && audio.captureRound === undefined;
+      if (resumesFirst && !this.micRecoveryDeferred) {
+        await audio.setCaptureMuted(false).catch(() => undefined);
+        if (!isCurrentToggle()) return;
+      }
       this.captureRound += 1;
       this.patch({ muted: false });
+      if (!isCurrentToggle()) return;
       if (this.micRecoveryDeferred) this.scheduleMicRecovery(epoch);
-      else await this.alignCapture(epoch);
+      else if (!resumesFirst) await this.alignCapture(epoch);
     } catch (error) {
       if (!isCurrentToggle()) return;
       const msg = error instanceof Error ? error.message : String(error ?? '');

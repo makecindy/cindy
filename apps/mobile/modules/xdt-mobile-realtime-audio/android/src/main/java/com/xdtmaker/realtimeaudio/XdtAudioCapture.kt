@@ -327,8 +327,12 @@ internal class XdtAudioCapture(
         val muteChanged = currentMuteState != capturedMuteState
         val crossesMute = muteChanged || staleFrames > 0
         capturedMuteState = currentMuteState
-        staleFrames = if (muteChanged) record.bufferSizeInFrames else max(0, staleFrames - framesRead)
-        if (!isActive()) break
+        staleFrames = if (muteChanged) {
+          runCatching { record.bufferSizeInFrames }.getOrDefault(Int.MAX_VALUE)
+        } else {
+          max(0, staleFrames - framesRead)
+        }
+        if (audioRecord !== record) break
 
         val currentWritten = written.get()
         val currentRead = read.get()

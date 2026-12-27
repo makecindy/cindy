@@ -6,12 +6,14 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.unmockkAll
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -20,15 +22,28 @@ class XdtAudioCaptureTest {
   private data class Read(val size: Int, val mode: Int)
   private data class Reply(val level: Int, val frames: Int)
 
-  private class Microphone(val rate: Int, capacity: Int, replyOnStop: Reply? = Reply(MUTED, rate / 100)) {
+  private class Microphone(val rate: Int, capacity: Int, replyOnStop: Reply? = Reply(MUTED, 0)) {
     private val reads = LinkedBlockingQueue<Read>()
     private val replies = LinkedBlockingQueue<Reply>()
+    private val timestampReads = LinkedBlockingQueue<Unit>()
+    @Volatile private var timestampGate: CountDownLatch? = null
+    @Volatile private var released = false
     val reader = AtomicReference<Thread>()
     val record = mockk<AudioRecord>(relaxed = true) {
       every { state } returns AudioRecord.STATE_INITIALIZED
       every { recordingState } returns AudioRecord.RECORDSTATE_RECORDING
-      every { bufferSizeInFrames } returns capacity
-      every { getTimestamp(any(), any()) } returns AudioRecord.ERROR_INVALID_OPERATION
+      every { bufferSizeInFrames } answers {
+        check(!released) { "The record was released." }
+        capacity
+      }
+      every { getTimestamp(any(), any()) } answers {
+        timestampGate?.let {
+          timestampReads.add(Unit)
+          it.await()
+        }
+        AudioRecord.ERROR_INVALID_OPERATION
+      }
+      every { release() } answers { released = true }
       every { stop() } answers { replyOnStop?.let(replies::add) }
       every { read(any<ShortArray>(), any(), any(), any()) } answers {
         reader.set(Thread.currentThread())
@@ -37,6 +52,12 @@ class XdtAudioCaptureTest {
         if (reply.frames > 0) firstArg<ShortArray>().fill(reply.level.toShort(), 0, reply.frames)
         reply.frames
       }
+    }
+
+    fun holdTimestamp(): CountDownLatch = CountDownLatch(1).also { timestampGate = it }
+
+    fun awaitTimestamp() {
+      checkNotNull(timestampReads.poll(5, TimeUnit.SECONDS)) { "The reader did not ask for a timestamp." }
     }
 
     fun awaitRead(): Read = checkNotNull(reads.poll(5, TimeUnit.SECONDS)) { "The reader did not ask for audio." }
@@ -226,6 +247,50 @@ class XdtAudioCaptureTest {
     capture.stop()
     assertLive(160, capture.drain(), 0L)
     assertTrue(errors.isEmpty())
+  }
+
+  @Test
+  fun aReaderThatOutlivesItsReleasedRecordExitsQuietly() {
+    val microphone = Microphone(16_000, 640)
+    val capture = open(microphone)
+    capture.begin(muted = true, round = 1L)
+    microphone.awaitRead()
+    val reader = microphone.reader.get()
+    val uncaught = AtomicReference<Throwable>()
+    reader.setUncaughtExceptionHandler { _, error -> uncaught.set(error) }
+    val timestamp = microphone.holdTimestamp()
+    microphone.reply(MUTED, 160)
+    microphone.awaitTimestamp()
+    capture.updateCaptureMuted(false, 2L)
+    capture.stop()
+    timestamp.countDown()
+    reader.join(5_000L)
+    assertFalse(reader.isAlive)
+    assertNull(uncaught.get())
+    assertTrue(errors.isEmpty())
+    assertTrue(capture.drain().isEmpty())
+  }
+
+  @Test
+  fun keepsTheLastFramesDeliveredWhileStopping() {
+    val microphone = Microphone(16_000, 640, replyOnStop = Reply(LIVE, 160))
+    val capture = open(microphone)
+    capture.begin()
+    microphone.deliver(LIVE, 160)
+    microphone.awaitRead()
+    capture.stop()
+    assertLive(320, capture.drain(), 0L)
+  }
+
+  @Test
+  fun dropsTheLastFramesWhenTheyCrossAMuteChange() {
+    val microphone = Microphone(16_000, 640, replyOnStop = Reply(MUTED, 160))
+    val capture = open(microphone)
+    capture.begin(muted = true, round = 1L)
+    microphone.awaitRead()
+    capture.updateCaptureMuted(false, 2L)
+    capture.stop()
+    assertTrue(capture.drain().isEmpty())
   }
 
   @Test
