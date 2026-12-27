@@ -362,8 +362,9 @@ export default {
       const topic1Row = timeline.locator('[data-bot-group-message-id="t1"]');
       const topic2Row = timeline.locator('[data-bot-group-message-id="t2"]');
       const legacyRow = timeline.locator('[data-bot-group-message-id="legacy-1"]');
+      const thread = page.locator('aside.thread-panel [data-thread-window]');
       await topic1Row.getByTestId('bot-group-topic-reply-bar').click();
-      await page.getByText('已核对 Desktop 端慢速倒计时与右侧栏选中态联动。', { exact: true }).waitFor();
+      await thread.getByText('已核对 Desktop 端慢速倒计时与右侧栏选中态联动。', { exact: true }).waitFor();
       assert.equal(await topic1Row.getByTestId('bot-group-topic-card').getAttribute('data-thread-active'), 'true');
       assert.equal(await topic2Row.getByTestId('bot-group-topic-card').getAttribute('data-thread-active'), null);
       await ui.capture('v2-active-topic');
@@ -376,7 +377,7 @@ export default {
       await page.getByTestId('bot-group-thread-locked-notice').waitFor({ state: 'detached' });
       assert.equal(await page.getByTestId('bot-group-topic-locked-badge').count(), 0);
       await legacyRow.locator('[data-thread-preview="legacy-1"]').click();
-      await page.getByText('历史普通消息下的已有话题回复仍可完整打开。', { exact: true }).waitFor();
+      await thread.getByText('历史普通消息下的已有话题回复仍可完整打开。', { exact: true }).waitFor();
       assert.equal(await legacyRow.getAttribute('data-thread-active'), 'true');
       assert.equal(await topic2Row.getByTestId('bot-group-topic-card').getAttribute('data-thread-active'), null);
       await ui.capture('v2-legacy-active');

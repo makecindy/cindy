@@ -3,6 +3,7 @@ import { useRef } from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ThreadMessageWindow } from '../ThreadMessageWindow';
+import { useProcessDisclosureScroll } from '../useProcessDisclosureScroll';
 import { InputHandoffCard } from '@/features/input-handoff/InputHandoffCard';
 
 vi.mock('react-i18next', async original => ({
@@ -62,6 +63,87 @@ it('keeps long history available while mounting only a viewport window', async (
   await vi.waitFor(() => expect(screen.getByText('reply-190')).toBeTruthy());
   expect(view.container.querySelectorAll('article').length).toBeLessThan(30);
 });
+it('holds the process row still near the end until the reader resumes following', () => {
+  const measure = new Map<Element, (height: number) => void>();
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(private readonly callback: ResizeObserverCallback) {}
+    observe(target: Element) {
+      measure.set(target, height => this.callback([{
+        target, borderBoxSize: [{ blockSize: height, inlineSize: 448 }],
+      } as unknown as ResizeObserverEntry], this as unknown as ResizeObserver));
+    }
+    unobserve(target: Element) { measure.delete(target); }
+    disconnect() {}
+  });
+  function Topic() {
+    const scroll = useRef<HTMLDivElement>(null);
+    const content = useRef<HTMLDivElement>(null);
+    const following = useRef(true);
+    const disclosure = useProcessDisclosureScroll(scroll, content, following, 48);
+    return <div ref={scroll} data-viewport="true" onClickCapture={disclosure.onClickCapture} onKeyDown={disclosure.onKeyDown}>
+      <div ref={content}><ThreadMessageWindow items={ids.map(key => ({ key }))} scrollRef={scroll} following={following}
+        sharing={false} onLocated={() => true}
+        renderItem={i => <button data-scroll-disclosure-header="">{ids[i]}</button>} /></div>
+    </div>;
+  }
+  const view = render(<Topic />);
+  const scroller = view.container.querySelector<HTMLElement>('[data-viewport]')!;
+  let height = 32_000;
+  let top = 0;
+  Object.defineProperties(scroller, {
+    scrollHeight: { get: () => height },
+    scrollTop: { get: () => top, set: (value: number) => { top = Math.min(value, height - 600); } },
+  });
+  act(() => { scroller.scrollTop = 31_400; fireEvent.scroll(scroller); });
+  const heading = screen.getByText('reply-199');
+  const resize = measure.get(heading.closest('[data-thread-window-row]')!)!;
+  fireEvent.click(heading);
+  height += 204;
+  act(() => resize(364));
+  expect(scroller.scrollTop).toBe(31_400);
+  height -= 204;
+  act(() => resize(160));
+  expect(scroller.scrollTop).toBe(31_400);
+  height += 204;
+  act(() => resize(364));
+  expect(scroller.scrollTop).toBe(31_400);
+  fireEvent.keyDown(heading, { key: 'End' });
+  expect(scroller.scrollTop).toBe(31_604);
+});
+
+it.each(['wheel', 'PageUp'])('keeps following after a fitting topic regrows before the scroll event from %s settles', action => {
+  function Topic() {
+    const scroll = useRef<HTMLDivElement>(null);
+    const content = useRef<HTMLDivElement>(null);
+    const following = useRef(true);
+    const disclosure = useProcessDisclosureScroll(scroll, content, following, 48);
+    return <div ref={scroll} data-viewport="true" onWheel={disclosure.onWheel} onKeyDown={disclosure.onKeyDown}
+      onScroll={event => { following.current = disclosure.onScroll(event); }}>
+      <div ref={content} />
+    </div>;
+  }
+  const view = render(<Topic />);
+  const scroller = view.container.querySelector<HTMLElement>('[data-viewport]')!;
+  let height = 1200;
+  let top = 600;
+  Object.defineProperties(scroller, {
+    scrollHeight: { get: () => height },
+    scrollTop: { get: () => top, set: (value: number) => { top = Math.min(value, height - 600); } },
+  });
+  fireEvent.scroll(scroller);
+  height = 600;
+  top = 0;
+  if (action === 'wheel') fireEvent.wheel(scroller, { deltaY: -80 });
+  else fireEvent.keyDown(scroller, { key: action });
+  height = 1200;
+  fireEvent.scroll(scroller);
+  expect(top).toBe(600);
+  fireEvent.keyDown(scroller, { key: 'PageUp' });
+  top = 0;
+  fireEvent.scroll(scroller);
+  expect(top).toBe(0);
+});
+
 it('reveals a loaded but unmounted focus target without loading history again', async () => {
   const onLocated = vi.fn(() => true);
   render(<List focus={{ messageId: 'reply-175', nonce: 1 }} onLocated={onLocated} />);

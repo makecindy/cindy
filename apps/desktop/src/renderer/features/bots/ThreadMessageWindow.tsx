@@ -5,6 +5,7 @@ import { findThreadMessageElement } from './BotGroupThreadViews';
 interface ThreadWindowItem { key: string; messageId?: string; keepMounted?: boolean }
 const WINDOW_THRESHOLD = 16;
 const ESTIMATED_ROW_HEIGHT = 160;
+const DISABLE_END_PINNING = -1;
 
 function measureFullWindow(container: HTMLElement | null, scroller: HTMLElement | null, items: readonly ThreadWindowItem[], scrollMargin: number) {
   const rows = container && scroller ? [...container.querySelectorAll<HTMLElement>('[data-thread-window-row]')] : [];
@@ -86,8 +87,7 @@ export function ThreadMessageWindow({ items, renderItem, scrollRef, following, s
     overscan: 4,
     enabled: virtualized,
     anchorTo: 'end',
-    followOnAppend: following.current,
-    scrollEndThreshold: 48,
+    scrollEndThreshold: DISABLE_END_PINNING,
     scrollMargin: scrollMargin ?? 0,
     rangeExtractor,
   });

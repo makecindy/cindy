@@ -185,6 +185,24 @@ describe('personal mention nearest-edge location', () => {
       expect(scroller.scrollTop).toBe(1340);
     });
 
+    it('stops the initial correction frames when a jump to the latest reply starts', () => {
+      vi.useFakeTimers();
+      let following = false;
+      const { scroller, row, overlay, write } = timeline(1200, 80);
+      expect(locateGroupMessage(scroller, row, { align: 'center', isFollowing: () => following })).toBe(true);
+      expect(scroller.scrollTop).toBe(1040);
+      vi.advanceTimersByTime(20);
+      following = true;
+      scroller.scrollTop = 1042;
+      write.mockClear();
+      vi.advanceTimersByTime(20);
+      following = false;
+      vi.advanceTimersByTime(200);
+      expect(write).not.toHaveBeenCalled();
+      expect(scroller.scrollTop).toBe(1042);
+      expect(overlay.hidden).toBe(false);
+    });
+
     it('yields to bottom following', () => {
       const { scroller, grow } = settle(() => true);
       grow(300);
