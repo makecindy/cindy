@@ -1014,32 +1014,41 @@ describe('plugin engine Worker', () => {
     expect(linkBotToCollabSession).toHaveBeenCalledWith('buddy', WORKER_SESSION_ID);
   });
 
-  it('starts a plugin companion with the current custom route effort when the saved effort is stale', async () => {
+  it.each([
+    { available: true, expectedModel: 'dsh-pro', expectedEffort: 'low' },
+    { available: false, expectedModel: 'saved-model', expectedEffort: 'medium' },
+  ])('keeps the plugin companion on ACP without stale effort when route availability is $available', async ({
+    available, expectedModel, expectedEffort,
+  }) => {
     const prepare = vi.fn(async () => ({
       token: 'team-route-receipt',
-      route: { agentKind: 'acp' as const, model: 'dsh-pro', providerId: PROVIDER, agentDeviceId: null, effort: 'low' },
+      route: available
+        ? { agentKind: 'acp' as const, model: 'dsh-pro', providerId: PROVIDER, agentDeviceId: null, effort: 'low' }
+        : undefined,
     }));
     const admit = vi.fn(({ model, effort }: { model: string; effort?: unknown }) => ({
-      model, effort: typeof effort === 'string' ? effort : '', permissionMode: 'auto',
+      model, effort: typeof effort === 'string' ? effort : 'medium', permissionMode: 'auto',
     }));
     const { deps, service } = createDeps({
       modelGroupStart: { prepare },
       admitPluginEngineWorker: admit,
       linkBotToCollabSession: vi.fn(async () => true),
       resolveBotWorkerSpec: vi.fn(async (botId: string) => ({
-        ok: true as const, botId, displayName: 'Buddy', agent: 'acp' as const, model: 'dsh-pro',
+        ok: true as const, botId, displayName: 'Buddy', agent: 'acp' as const, model: 'saved-model',
         providerId: PROVIDER, effort: 'high' as const, modelGroup: 'team-route',
       })),
     });
     const result = await service.createWorker({
       leadSessionId: 'lead-1', role: 'developer', label: 'developer', botId: 'buddy',
-      agent: 'codex', model: '', modelGroup: 'team-route', routeTaskEffort: null,
+      agent: 'acp', model: 'saved-model', providerId: PROVIDER, modelGroup: 'team-route', routeTaskEffort: null,
     });
     expect(prepare).toHaveBeenCalledExactlyOnceWith('team-route', expect.not.objectContaining({ context: expect.anything() }));
-    expect(admit).toHaveBeenCalledWith(expect.objectContaining({ providerId: PROVIDER, effort: 'low' }));
-    expect(result).toMatchObject({ ok: true, resolved: { agent: 'acp', effort: 'low' } });
+    expect(admit).toHaveBeenCalledWith(expect.objectContaining({
+      providerId: PROVIDER, model: expectedModel, effort: available ? 'low' : undefined,
+    }));
+    expect(result).toMatchObject({ ok: true, resolved: { agent: 'acp', model: expectedModel, effort: expectedEffort } });
     expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({
-      agentKind: 'acp', effort: 'low', modelGroupStart: 'team-route-receipt',
+      agentKind: 'acp', model: expectedModel, effort: expectedEffort, modelGroupStart: 'team-route-receipt',
     }));
   });
 

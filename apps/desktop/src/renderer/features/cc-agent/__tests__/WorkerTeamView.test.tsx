@@ -2142,10 +2142,7 @@ describe('team favorites', () => {
     expect(signature({ selectedRole: companion.name })).toBe(saved);
   });
 
-  it.each([
-    { modelGroup: 'src:luna', attachedSourceRoute: 'src:luna' },
-    { modelGroup: 'team-route', attachedSourceRoute: null },
-  ])('keeps a companion on the current default effort of $modelGroup', ({ modelGroup, attachedSourceRoute }) => {
+  it.each(['src:luna', 'team-route'])('keeps a companion on the current default effort of %s', (modelGroup) => {
     for (const harness of ['codex', 'acp'] as const) {
       const companion: SelectableCompanion = {
         key: 'local:routed-bot', id: 'routed-bot', kind: 'local', name: 'Routed buddy',
@@ -2183,16 +2180,17 @@ describe('team favorites', () => {
               effort: values.pluginEngine.effort ?? null,
             }
           : null,
-        attachedSourceRoute,
+        modelGroupsAllowed: true,
         usingCompanionDefaults: false,
         submitProviderId: values.providerSource,
         submitEffort: values.effort,
         currentModelSupportsFast: false,
       });
       expect(request).toMatchObject({ modelGroup, routeTaskEffort: null });
-      if (harness === 'acp' && !attachedSourceRoute) {
-        expect(values.pluginEngine).toBeNull();
-        expect(request.effort).toBeFalsy();
+      if (harness === 'acp' && modelGroup === 'team-route') {
+        expect(request).toMatchObject({ agent: 'acp', providerId: 'acp-plugin:demo:h', model: 'gpt-5.4' });
+        expect(values.pluginEngine).toMatchObject({ providerId: 'acp-plugin:demo:h', modelId: 'gpt-5.4' });
+        expect(request).not.toHaveProperty('effort');
       }
       const snapshot = snapshotWorkerTeamMember(values, companion);
       expect(snapshot).toMatchObject({ modelGroup });

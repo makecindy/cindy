@@ -411,7 +411,7 @@ export function workerCreationIssue(
   const modelReady = workerUsesCompanionDefaults(draft, companion)
     ? companion?.kind === 'local' || executionDevice?.supportsCompanionWorker === true
     : draft.pluginEngine
-      ? pluginEngineAvailable && !agentLocationUnsendable
+      ? pluginEngineAvailable && !agentLocationUnsendable && (!customModelGroup || customModelGroupAvailable)
       : customModelGroup
         ? customModelGroupAvailable
         : modelAvailable && !agentLocationUnsendable;
@@ -440,7 +440,7 @@ interface WorkerRequestContext {
   remoteDirMode: WorkerDraftValues['remoteDirMode'];
   agentLocationSelectable: boolean;
   activePluginEngine: ReturnType<typeof resolveActivePluginEngine>;
-  attachedSourceRoute: string | null;
+  modelGroupsAllowed: boolean;
   usingCompanionDefaults: boolean;
   submitProviderId: string | null;
   submitEffort?: Effort;
@@ -450,7 +450,7 @@ interface WorkerRequestContext {
 export function buildWorkerRequest(draft: WorkerDraftValues, context: WorkerRequestContext): CreateWorkerForm {
   const {
     role, botId, carrySourceContext, submittedTask, workerPermissionMode, followingPermission, project,
-    executionDevice, remoteDirMode, agentLocationSelectable, activePluginEngine, attachedSourceRoute,
+    executionDevice, remoteDirMode, agentLocationSelectable, activePluginEngine, modelGroupsAllowed,
     usingCompanionDefaults, submitProviderId, submitEffort, currentModelSupportsFast,
   } = context;
   const shared = {
@@ -473,12 +473,16 @@ export function buildWorkerRequest(draft: WorkerDraftValues, context: WorkerRequ
   const routeTaskEffort = !usingCompanionDefaults && (taskEffort === null || isModelGroupTaskEffort(taskEffort))
     ? { routeTaskEffort: taskEffort } : {};
   if (activePluginEngine) {
+    const sourceRoute = draft.modelGroup && isExpandedModelGroupId(draft.modelGroup);
+    const modelGroup = modelGroupsAllowed && (sourceRoute || (botId && !executionDevice))
+      ? draft.modelGroup : null;
+    const effort = modelGroup && !sourceRoute ? undefined : activePluginEngine.effort;
     return {
       ...shared,
       agent: 'acp',
       model: activePluginEngine.modelId,
-      ...(attachedSourceRoute ? { modelGroup: attachedSourceRoute, ...routeTaskEffort } : {}),
-      ...(activePluginEngine.effort ? { effort: activePluginEngine.effort } : {}),
+      ...(modelGroup ? { modelGroup, ...routeTaskEffort } : {}),
+      ...(effort ? { effort } : {}),
       providerId: activePluginEngine.engine.providerId,
       ...(agentLocationSelectable ? { agentDeviceId: activePluginEngine.engine.deviceId ?? null } : {}),
     };

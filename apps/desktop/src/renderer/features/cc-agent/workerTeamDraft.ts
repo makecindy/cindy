@@ -1,4 +1,3 @@
-import { isExpandedModelGroupId } from '../../../shared/modelGroups';
 import type { OrcaWorkerStatus } from '../../../shared/orca-worker-status';
 import type { OrcaWorkerPermissionMode } from '../../../shared/orca-worker-permission-mode';
 import type { CollabDraft } from '@/state/newMakerDraft';
@@ -110,12 +109,7 @@ function companionModelRoute(companion: SelectableCompanion): WorkerSavedModelRo
   const effort = primary?.effort ?? capabilities?.effort ?? '';
   const modelGroup = primary?.modelGroup ?? undefined;
   const routeEffort = modelGroup ? { routeTaskEffort: null } : {};
-  if (agent === 'acp' && providerId) {
-    if (modelGroup && !isExpandedModelGroupId(modelGroup)) {
-      return { kind: 'model-group', modelGroup, routeTaskEffort: null };
-    }
-    return { agent, providerId, model, effort, agentDeviceId, modelGroup, ...routeEffort };
-  }
+  if (agent === 'acp' && providerId) return { agent, providerId, model, effort, agentDeviceId, modelGroup, ...routeEffort };
   if (agent === 'claude-code' || agent === 'codex' || agent === 'pi') {
     return {
       agent, providerId, model, effort: effort as WorkerDraftValues['effort'], agentDeviceId, modelGroup, ...routeEffort,

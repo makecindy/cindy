@@ -2169,7 +2169,7 @@ function CreateWorkerPopoverForm({
       remoteDirMode,
       agentLocationSelectable,
       activePluginEngine,
-      attachedSourceRoute: modelGroupsAllowed ? attachedSourceRoute : null,
+      modelGroupsAllowed,
       usingCompanionDefaults,
       submitProviderId,
       submitEffort,
