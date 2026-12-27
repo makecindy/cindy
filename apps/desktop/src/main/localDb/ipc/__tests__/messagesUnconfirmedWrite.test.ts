@@ -162,6 +162,10 @@ const text = (value: string, data: object = {}, meta: Parameters<typeof onAssist
 const useTool = (toolName = 'exec') => onToolUseEvent('s1', { toolUseId: 'tool', toolName, input: {} }, null);
 const startBackgroundCommand = () =>
   onToolUseEvent('s1', { toolUseId: 'tool', toolName: 'Bash', input: { command: 'x', run_in_background: true } }, null);
+const failTask = (taskType: string) => onAgentTaskUpdateEvent('s1', {
+  provider: 'claude-code', taskType, taskId: 'job', parentToolUseId: 'tool', status: 'failed',
+  ...(taskType === 'local_agent' ? { subagentObservation: { kind: 'terminal', logicalSubagentId: 'job', parentToolUseId: 'tool' } } : {}),
+});
 const finishTool = (isError?: boolean) => {
   onToolResultFullEvent('s1', { toolUseId: 'tool', fullText: 'output', isError }, null);
   onToolResultEvent('s1', { summary: 'done', toolUseIds: ['tool'] }, null);
@@ -352,18 +356,6 @@ describe('message writes whose database reply is lost', () => {
 
   it.each([
     ['a Pi tool call', 'pi' as const, () => { useTool(); finishTool(true); }],
-    ['a subagent call', 'cc' as const, () => { useTool('Agent'); finishTool(true); }],
-    ['a background command that failed to start', 'cc' as const, () => {
-      startBackgroundCommand();
-      finishTool(true);
-    }],
-    ['a background command', 'cc' as const, () => {
-      startBackgroundCommand();
-      onToolResultFullEvent('s1', { toolUseId: 'tool', fullText: 'Command running in background with ID: job', isError: false }, null);
-      onAgentTaskUpdateEvent('s1', {
-        provider: 'claude-code', taskType: 'local_bash', taskId: 'job', parentToolUseId: 'tool', status: 'failed',
-      });
-    }],
     ['a tool result of unknown status', 'cc' as const, () => { onToolResultEvent('s1', { summary: 'done', toolUseIds: ['tool'] }, null); }],
   ])('does not store %s whose later status could be lost', async (_name, kind, produce) => {
     noteSessionAgentKind('s1', kind);
@@ -404,6 +396,39 @@ describe('message writes whose database reply is lost', () => {
       const rows = storedContents() as Array<{ role: string; content: string }>;
       expect(rows.map(row => [row.role, row.content.startsWith('{') ? JSON.parse(row.content) : row.content])).toEqual(expected);
       expect(publishedContents().map(message => [message.role, message.content])).toEqual(expected);
+    },
+  );
+
+  const longRunning: Array<[string, string, () => void]> = [
+    ['background command', 'local_bash', () => { startBackgroundCommand(); }],
+    ['subagent', 'local_agent', () => { useTool('Agent'); }],
+  ];
+  it.each(longRunning)('keeps only the call of a %s when its result and final status are lost', async (_name, taskType, start) => {
+    noteSessionAgentKind('s1', 'cc');
+    await stallWhile(() => { start(); finishTool(false); failTask(taskType); });
+    expect(storedContents()).toEqual([expect.objectContaining({ role: 'tool_use' })]);
+    expect(publishedContents()).toEqual([expect.objectContaining({ role: 'tool_use' })]);
+  });
+
+  it.each(longRunning.flatMap(([name, taskType, start]) => [1, 2, 3, 4, 5, 6].map(timeouts => [name, timeouts, taskType, start] as const)))(
+    'keeps a failed %s next to its own call when the worker recovers after %i timeouts',
+    async (_name, timeouts, taskType, start) => {
+      noteSessionAgentKind('s1', 'cc');
+      h.stalled = [];
+      onToolUseEvent('s1', { toolUseId: 'other', toolName: 'Bash', input: { command: 'y' } }, null);
+      start();
+      finishTool(true);
+      failTask(taskType);
+      for (let expired = 0; expired < timeouts; expired += 1) await expireRpc();
+      await resumeWorker();
+      await drainPersistQueue();
+      const rows = h.sqlite!.prepare('SELECT role, tool_use_id AS id, agent_meta AS meta FROM messages ORDER BY rowid')
+        .all() as Array<{ role: string; id: string; meta: string }>;
+      const ids = rows.map(row => `${row.role}:${row.id}`);
+      expect(ids.slice(0, 2)).toEqual(['tool_use:other', 'tool_use:tool']);
+      const resultStored = ids.includes('tool_result:tool');
+      expect(resultStored).toBe(timeouts <= 4);
+      if (resultStored) expect(JSON.parse(rows[1].meta)).toMatchObject({ agentTaskStatus: 'failed' });
     },
   );
 

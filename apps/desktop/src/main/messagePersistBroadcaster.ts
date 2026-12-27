@@ -868,9 +868,10 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     if (body.role === 'assistant') return settledText;
     if (body.role !== 'tool_use' && body.role !== 'tool_result') return true;
     if (getSessionDbAgentKind(sessionId) === 'pi') return false;
+    if (body.role === 'tool_use') return true;
     if (body.toolUseId && agentTaskToolUsePersistIdBySession.get(sessionId)?.has(body.toolUseId)) return false;
     if (body.toolUseId && backgroundBashToolUseIdsBySession.get(sessionId)?.has(body.toolUseId)) return false;
-    return body.role === 'tool_use' || typeof body.agentMeta?.toolResultIsError === 'boolean';
+    return typeof body.agentMeta?.toolResultIsError === 'boolean';
   }
 
   function enqueueVisibleDbMessage(
