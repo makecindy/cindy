@@ -42,6 +42,14 @@ describe('mobile message action menu', () => {
     expect(buildMobileMessageMenu({ ...options, readAction: 'stopReadAloud' })[0].id).toBe('stop-read-aloud');
   });
 
+  it('only offers a main task quote when a follow-up result is eligible', () => {
+    const common = { canAddToChat: false, canCopyLink: false, canDelete: false, canRewind: false };
+    expect(buildMobileMessageMenu(common)).toEqual([]);
+    expect(buildMobileMessageMenu({ ...common, canReturnToMain: true })).toEqual([
+      { id: 'return-to-main', label: '带回主任务', image: 'cindy-undo-2' },
+    ]);
+  });
+
   it('matches desktop order, natural language, and destructive grouping', () => {
     expect(buildMobileMessageMenu({
       canAddToChat: true,

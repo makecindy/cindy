@@ -12,6 +12,7 @@ import {
 } from '@/device-link/selfHostedRelayRouting';
 import { coldStartRelayKey } from './mobileColdStartCache';
 import { remoteSessionStore } from './remoteSessionStore';
+import type { SideChatPanelPreferences } from './sideChatSplit';
 import type { RemoteSession } from './types';
 
 export interface SideChatsCacheScope {
@@ -32,7 +33,39 @@ export interface CachedSideChatsEntry {
 
 const MAX_SIDE_CHAT_ENTRIES = 64;
 
-type StoredEntry = CachedSideChatsEntry & { deviceId: string };
+type StoredEntry = CachedSideChatsEntry & { deviceId: string; panel?: SideChatPanelPreferences };
+const panelListeners = new Set<() => void>();
+
+let pendingNotification = false;
+
+function notifyPanels() {
+  if (!panelListeners.size || pendingNotification) return;
+  pendingNotification = true;
+  queueMicrotask(() => {
+    pendingNotification = false;
+    for (const listener of panelListeners) listener();
+  });
+}
+
+export function subscribeSideChatPanel(listener: () => void) {
+  panelListeners.add(listener);
+  return () => { panelListeners.delete(listener); };
+}
+
+export function readSideChatPanel(deviceId: string, parentId: string): StoredEntry | null {
+  const scope = captureSideChatsCacheScope(deviceId);
+  if (!scope || !parentId) return null;
+  return cache.get(entryKey(scope, deviceId, parentId)) ?? null;
+}
+
+export function updateSideChatPanel(scope: SideChatsCacheScope, parentId: string, changes: Partial<SideChatPanelPreferences>) {
+  if (!parentId || !scope.deviceId || !isSideChatsCacheScopeCurrent(scope)) return;
+  const key = entryKey(scope, scope.deviceId, parentId);
+  const existing = cache.get(key) ?? {
+    deviceId: scope.deviceId, ...hydrateSideChatsFromStore(scope.deviceId, parentId), updatedAt: Date.now(),
+  };
+  setBounded(key, { ...existing, panel: { ...cache.get(key)?.panel, ...changes } });
+}
 const cache = new Map<string, StoredEntry>();
 
 let lastOwnerKey = '';
@@ -64,6 +97,7 @@ function syncScope(): void {
 
 export function clearSideChatsCache(): void {
   cache.clear();
+  notifyPanels();
 }
 
 export function captureSideChatsCacheScope(deviceId = ''): SideChatsCacheScope | null {
@@ -110,13 +144,15 @@ function entryKey(
 }
 
 function setBounded(key: string, entry: StoredEntry): void {
+  const panel = entry.panel ?? cache.get(key)?.panel;
   cache.delete(key);
-  cache.set(key, entry);
+  cache.set(key, panel ? { ...entry, panel } : entry);
   while (cache.size > MAX_SIDE_CHAT_ENTRIES) {
     const oldest = cache.keys().next().value;
     if (oldest === undefined) return;
     cache.delete(oldest);
   }
+  notifyPanels();
 }
 
 function readEntry(
@@ -283,11 +319,23 @@ export function removeCachedSideChatRow(
   if (!existing) return;
   const nextRows = existing.rows.filter((item) => item.id !== rowId);
   const nextConfirmed = existing.confirmedHostIds?.filter((id) => id !== rowId);
+  const panel = existing.panel;
+  const numbers = new Map(panel?.numbers);
+  numbers.delete(rowId);
+  const labels = new Map(panel?.labels);
+  const pinned = new Set(panel?.pinned);
+  labels.delete(rowId);
+  pinned.delete(rowId);
   setBounded(key, {
     deviceId: normalizedDevice,
     rows: nextRows,
     parent: existing.parent,
     confirmedHostIds: nextConfirmed,
+    panel: panel && {
+      ...panel, numbers, labels, pinned,
+      selectedId: panel.selectedId === rowId ? undefined : panel.selectedId,
+      pendingQuote: panel.pendingQuote?.sourceId === rowId ? undefined : panel.pendingQuote,
+    },
     count: existing.count !== undefined ? Math.max(0, nextRows.length) : undefined,
     updatedAt: Date.now(),
   });
@@ -314,6 +362,7 @@ revokedDevicesStore.subscribe(() => {
   for (const [key, entry] of cache) {
     if (revokedDevicesStore.has(entry.deviceId)) cache.delete(key);
   }
+  notifyPanels();
 });
 
 subscribeMobileAuthOwner(() => {

@@ -1,6 +1,6 @@
 import { i18n } from '@/i18n';
 
-export type MobileMessageMenuActionId = 'read-aloud' | 'stop-read-aloud' | 'side-chat' | 'add-to-chat' | 'copy-link' | 'edit' | 'rewind' | 'delete';
+export type MobileMessageMenuActionId = 'read-aloud' | 'stop-read-aloud' | 'side-chat' | 'return-to-main' | 'add-to-chat' | 'copy-link' | 'edit' | 'rewind' | 'delete';
 
 export interface MobileMessageMenuItem {
   id: MobileMessageMenuActionId;
@@ -13,6 +13,7 @@ export interface MobileMessageMenuItem {
 export function buildMobileMessageMenu(input: {
   readAction?: 'readAloud' | 'stopReadAloud';
   canSideChat?: boolean;
+  canReturnToMain?: boolean;
   canAddToChat: boolean;
   canCopyLink: boolean;
   canDelete: boolean;
@@ -26,6 +27,9 @@ export function buildMobileMessageMenu(input: {
   }
   if (input.canSideChat) {
     items.push({ id: 'side-chat', label: i18n.t('session.sideChat.ask'), image: 'cindy-message-square-plus' });
+  }
+  if (input.canReturnToMain) {
+    items.push({ id: 'return-to-main', label: i18n.t('session.sideChat.bringBack'), image: 'cindy-undo-2' });
   }
   if (input.canAddToChat) {
     items.push({ id: 'add-to-chat', label: i18n.t('session.messageMenu.addToChat'), image: 'cindy-message-square-plus' });

@@ -304,6 +304,10 @@ import {
   type SideChatCloseConfirmKind,
   type SideChatCloseOutcome,
 } from '@/session/sideChatClose';
+import { SideChatMainPane } from '@/session/SideChatMainPane';
+import { SideChatComposerRow, SideChatTabs } from '@/session/SideChatTabs';
+import { useSideChatPanel, useSideChatReturn } from '@/session/useSideChatPanel';
+import { isSideChatsCacheScopeCurrent, removeCachedSideChatRow } from '@/session/sideChatsCache';
 import { SideChatsSheet } from '@/session/SideChatsSheet';
 import { canSwitchSideChatInPlace, resolveSideChatEntry } from '@/session/sideChatEntry';
 import { useSideChatCount } from '@/session/useSideChatCount';
@@ -3551,6 +3555,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     return name && name !== deviceId ? name : null;
   })();
   const paneLayout = useSessionPaneLayout();
+  const panel = useSideChatPanel(
+    Platform.OS === 'ios' && !Platform.isPad && !paneLayout.persistent && !isDeviceAccessRevoked
+      && !shareSelectionActive && !isSharedTaskPeer(deviceId) && !sessionManagedByHost && !currentSession?.remoteHostId
+      && sideChatParent?.status !== 'deleted' && currentSession?.status !== 'deleted' && currentSession?.id === sessionId,
+    deviceId, currentSession, paneLayout.detail.width, windowDimensions.height,
+  );
   const sidebarToggle = useSessionSidebarToggleControl();
   const { selected: wallpaper } = useWallpaper();
   const blurOutsets = !paneLayout.persistent && wallpaper !== 'none' ? insets : undefined;
@@ -3559,6 +3569,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const composerRegion = keyboardControlRegion(adaptiveWindow, keyboardState.height);
   const detailViewport = useMemo(() => ({ x: paneLayout.detail.x, y: paneLayout.detail.y, width: paneLayout.detail.width, height: windowDimensions.height }),
     [paneLayout.detail.x, paneLayout.detail.y, paneLayout.detail.width, windowDimensions.height]);
+  const messageViewport = useMemo(() => ({
+    ...detailViewport, x: detailViewport.x + (panel?.offset ?? 0), width: panel?.activeWidth ?? detailViewport.width,
+  }), [detailViewport, panel?.offset, panel?.activeWidth]);
   const nativeShellLayout = useMemo(() => buildSessionNativeShellLayout({
     attachmentPickerOpen: false,
     keyboardHeight: keyboardState.height,
@@ -13124,6 +13137,59 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     sessionSubscriptionIdentity,
   ]);
 
+  const selectPanel = useStableCallback((row: RemoteSession | null, expand = false) => {
+    if (!panel || !currentSession || !messageScreenFocusedRef.current
+      || !isSideChatsCacheScopeCurrent(panel.scope, deviceId)) return;
+    if (row && (row.parentSessionId !== panel.split.parentId || !panel.tabs.some(tab => tab.row.id === row.id))) return;
+    if (expand) panel.update({ expanded: !panel.expanded });
+    if (row) {
+      if (row.id !== sessionId) openSideChat(row);
+    } else if (!panel.mainActive) {
+      const returnToParent = () => {
+        if (!messageScreenFocusedRef.current || outboxSessionAliveRef.current !== sessionId
+          || !isSideChatsCacheScopeCurrent(panel.scope, deviceId)) return;
+        panel.remember(currentSession);
+        openCollabSession(panel.split.parentId);
+      };
+      if (!deferSendNavigation(returnToParent)) returnToParent();
+    }
+  });
+  const closePanelTab = useStableCallback((row: RemoteSession) => {
+    if (!panel || !messageScreenFocusedRef.current || !isSideChatsCacheScopeCurrent(panel.scope, deviceId)
+      || row.parentSessionId !== panel.split.parentId || !panel.tabs.some(tab => tab.row.id === row.id)) return;
+    void closeSideChatSession(row).then(outcome => {
+      if (outcome === 'closed') removeCachedSideChatRow(deviceId, panel.split.parentId, row.id, panel.scope);
+    }).catch(() => {
+      if (isSideChatsCacheScopeCurrent(panel.scope, deviceId)) {
+        Alert.alert(t('session.screen.operationFailed'), t('session.sideChat.closeFailed'));
+      }
+    });
+  });
+  const resizePanel = useStableCallback((width: number) => panel?.update({ width }));
+  const canReceiveResult = Platform.OS === 'ios' && !Platform.isPad && !isDeviceAccessRevoked
+    && canUseComposer && composerDraftHydrated && !queueEditing && !messageEditing
+    && !sending && !messageEditSubmitting && liveScreensFocused && appStateActive;
+  const receiveSideChatResult = useStableCallback((quote: { text: string }) => {
+    if (!canReceiveResult || !messageScreenFocusedRef.current) return;
+    if (composerDocumentRef.current.nodes.some(node => node.type === 'quote' && node.quote.text === quote.text)) {
+      composerInputRef.current?.focus();
+      return;
+    }
+    handleQuoteSelection(quote);
+  });
+  useSideChatReturn(deviceId, sessionId, canReceiveResult, receiveSideChatResult);
+  const returnSideChatResult = useStableCallback((text: string, sourceId: string) => {
+    if (!panel || !messageScreenFocusedRef.current || !isSideChatsCacheScopeCurrent(panel.scope, deviceId)
+      || !text.trim() || sourceId !== panel.selected.row.id) return;
+    const quote = { text: truncateQuoteText(text) };
+    if (panel.mainActive) {
+      receiveSideChatResult(quote);
+      return;
+    }
+    panel.update({ expanded: false, pendingQuote: { ...quote, sourceId, createdAt: Date.now() } });
+    selectPanel(null);
+  });
+
   const closeCurrentSideChat = useCallback((onConfirmed?: () => void) => {
     if (!currentSession || !canCloseCurrentSideChat) return;
     const owner = getMobileAuthOwner();
@@ -14066,6 +14132,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           <View style={[styles.sessionChromeContent, { paddingTop: sessionHeaderTop }, companionChat && Platform.OS !== 'ios' && { backgroundColor: colors.surface }]}>
             <RenderDiagnosticBoundary name="session-header">
             {headerNode}
+            {panel && currentSession ? (
+              <SideChatTabs key={JSON.stringify([auth.accountGeneration, deviceId, panel.split.parentId])}
+                panel={panel} session={currentSession} deviceId={deviceId} onSelect={selectPanel}
+                onCreate={createPeerSideChat} onClose={closePanelTab}
+                canCreate={canUseSideChats && !sideChatEntering} online={remoteHistoryAvailable} />
+            ) : null}
 
             {!companionChat && !isSharedTaskAccessRevoked && !isSharedTaskPeer(deviceId) && !currentSession?.orcaRemoteLead && currentSession?.createdBySession ? (
               <SessionOriginBanner
@@ -14916,7 +14988,21 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           />
           {composerAnnotations.host}
         </RenderDiagnosticBoundary>
-        <View style={styles.sessionMainLayer} testID="session.mainLayer">
+        {panel && !panel.expanded && !sessionListDrawerOverlayMounted ? (
+          <SideChatMainPane key={JSON.stringify([auth.accountGeneration, deviceId, panel.scope.relayGeneration,
+            panel.mainActive ? panel.selected.row.id : panel.split.parentId])}
+            split={panel.split} parent={panel.mainActive ? currentSession : sideChatParent}
+            child={panel.mainActive ? panel.selected.row : undefined}
+            deviceId={deviceId} maker={maker} active={liveScreensFocused && appStateActive}
+            online={status === 'online' && getPresenceAvailability(deviceId) !== false}
+            left={0} top={messageListTopOverlayHeight} height={windowDimensions.height}
+            bottom={bottomOverlayHeight + (keyboardState.visible ? keyboardState.height : 0)}
+            onResize={resizePanel} onReturnToMain={canReceiveResult ? returnSideChatResult : undefined} />
+        ) : null}
+        <PaneViewportProvider value={messageViewport}>
+        <View style={[styles.sessionMainLayer, panel && {
+          marginLeft: panel.offset, marginRight: paneLayout.detail.width - panel.offset - panel.activeWidth,
+        }]} testID="session.mainLayer">
           <RenderDiagnosticBoundary name="session-messages">
           {isSharedTaskAccessRevoked ? (
             <ScrollView contentContainerStyle={{ paddingTop: messageListTopOverlayHeight + spacing.lg, paddingHorizontal: spacing.lg }}>
@@ -15021,6 +15107,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     onCopyMessageLink={copyMessageLink}
                     onAddMessageToComposer={canUseComposer ? addMessageToComposer : undefined}
                     onSideChatMessage={canUseSideChats && currentSession?.source !== 'side-chat' ? askInSideChat : undefined}
+                    onReturnToMain={panel && !panel.mainActive && !sending ? returnSideChatResult : undefined}
                     onDiagnoseError={canDiagnoseError ? handleDiagnoseError : undefined}
                     retryErrorClientId={retryErrorClientId}
                     onRetryError={retryDismissedTailError}
@@ -15190,6 +15277,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           )}
           </RenderDiagnosticBoundary>
         </View>
+        </PaneViewportProvider>
 
         {!isSharedTaskAccessRevoked && nativeComposerFrameAvailable && sessionOperationLayout.composerSlot === 'editable' && !shareSelectionActive ? (
           <DockKeyboardLift active={dockKeyboardFollow && pluginScreenFocused} restingBottom={composerDock.restingBottom} keyboardGap={composerDock.keyboardGap}
@@ -15623,7 +15711,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   />
                 </View>
               ) : null}
-              {!shareSelectionActive && currentSession?.source === 'side-chat'
+              {!panel && !shareSelectionActive && currentSession?.source === 'side-chat'
                 && currentSession.parentSessionId ? (
                 <View
                   style={[
@@ -15843,7 +15931,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   <Text style={styles.queueEditBarText}>{composerAgentAuthHint}</Text>
                 </View>
               ) : null}
-              {sideChatCount > 0 && !insideSideChat && sideChatSummaryAvailable ? (
+              {!panel && sideChatCount > 0 && !insideSideChat && sideChatSummaryAvailable ? (
                 <Pressable accessibilityRole="button" accessibilityLabel={t('session.sideChat.summary', { count: sideChatCount })}
                   accessibilityState={{ busy: sideChatEntering }}
                   onPress={enterSideChat}
@@ -15893,6 +15981,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                       <MobileVoiceCallBar mode="inline" />
                     </View>
                   ) : null}
+                  <SideChatComposerRow panel={panel} onSelect={selectPanel}>
                   <SessionComposerInput
                     split={splitComposer}
                     renderActivity={splitComposer ? renderActivity : undefined}
@@ -15960,6 +16049,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 voiceOverlayAvailableRef={voiceOverlayAvailableRef}
                 holdToTalkHybridDriver={holdToTalkHybridDriver}
                   />
+                  </SideChatComposerRow>
                 </>
                         ) : null}
             </RenderDiagnosticBoundary>

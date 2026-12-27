@@ -22,6 +22,7 @@ const ACTION_ICONS: Record<MobileMessageMenuActionId, LucideIcon> = {
   'read-aloud': Volume2,
   'stop-read-aloud': Square,
   'side-chat': MessageSquarePlus,
+  'return-to-main': Undo2,
   'add-to-chat': MessageSquarePlus,
   'copy-link': Link2,
   edit: Pencil,
