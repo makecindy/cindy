@@ -15,12 +15,21 @@ test('plugin credential logs name an unavailable encryption service without conn
   const token = 'token-sensitive-value';
   const previousLevel = process.env.LOG_LEVEL;
   delete process.env.LOG_LEVEL;
+  const openLog = t.mock.method(fs, 'createWriteStream');
   initLogger({ logDir: path.join(root, 'logs'), isPackaged: true, level: 'warn', version: 'plugin-secret-logs-fixture' });
   if (previousLevel !== undefined) process.env.LOG_LEVEL = previousLevel;
+  const logStreams = openLog.mock.calls.map((call) => call.result as fs.WriteStream);
+  openLog.mock.restore();
   flushMainLogSync({ enterSyncMode: true });
   configureHostOwner({ userDataDir: root, ownerId });
-  t.after(() => {
+  t.after(async () => {
     configureHostOwner({ userDataDir: root, ownerId: null });
+    await Promise.all(logStreams.map((stream) => new Promise<void>((resolve) => {
+      if (stream.closed) resolve();
+      else stream.once('close', () => resolve()).end();
+    })));
+  });
+  process.once('exit', () => {
     try {
       fs.rmSync(root, { recursive: true, force: true });
     } catch (error) {
@@ -34,6 +43,7 @@ test('plugin credential logs name an unavailable encryption service without conn
   } as Parameters<typeof createCredentialStore>[0]);
   const secret = createHostPluginSecrets(root, ownerId, credentials);
 
+  assert.equal(logStreams.length, 2);
   assert.equal(secret.storeGhostSecret('demo', `gitlab-token-${connectionId}`, token), false);
 
   const [, logged] = fs.readFileSync(getCurrentMainLogPath(), 'utf8').split('store ghost secret failed');

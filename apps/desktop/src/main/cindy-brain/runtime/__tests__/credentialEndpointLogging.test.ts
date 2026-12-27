@@ -29,6 +29,7 @@ function setup() {
   const warnings: Logged[] = [];
   const log = { info: vi.fn(), warn: (message: string, details?: Record<string, unknown>) => { warnings.push([message, details]); } };
   let failure: ((key: string) => Error) | null = null;
+  let writeFailure: ((key: string) => Error) | null = null;
   const check = (key: string): void => { if (failure) throw failure(key); };
   const store = createGhostSecretStore({
     ownerScoped: true,
@@ -36,7 +37,7 @@ function setup() {
     read: (key) => data.get(key) ?? null,
     readStrict: (key) => { check(key); return data.get(key) ?? null; },
     saved: (key) => { check(key); return data.has(key); },
-    write: (key, value) => { data.set(key, value); return true; },
+    write: (key, value) => { if (writeFailure) throw writeFailure(key); data.set(key, value); return true; },
     remove: (key) => { data.delete(key); return { success: true }; },
     list: () => [...data.keys()],
   }, { warn: (details, message) => { warnings.push([message, details]); } });
@@ -52,6 +53,7 @@ function setup() {
     oauth: new GhostOauthAccountManager({ vault, fetchImpl: vi.fn(), openExternal: vi.fn(), logger: log }),
     connections: new GhostConnectionManager({ vault }),
     failWith(next: (key: string) => Error) { failure = next; },
+    failWritesWith(next: (key: string) => Error) { writeFailure = next; },
     expectWarnings(expected: Logged[]) {
       expect(warnings).toEqual(expected);
       const logged = JSON.stringify(warnings);
@@ -66,6 +68,16 @@ type Setup = ReturnType<typeof setup>;
 
 const denied = (key: string): Error =>
   Object.assign(new Error(`EACCES: permission denied, open '${DIRECTORY}/${key}.enc' ${TOKEN}`), { code: 'EACCES' });
+
+const unreadable = (field: 'code' | 'message') => (key: string): Error =>
+  Object.defineProperty(new Error(), field, { get() { throw denied(key); } });
+
+function secretsRequest(h: Setup, method: string, pathname: string, body = '') {
+  return handleGhostSecretsRequest({
+    method, pathname, readBodyText: async () => body, ghostId: GHOST, userSecretKeys: ['token'],
+    vault: { ...h.vault, saved: h.store.ghostSecretSaved, tail: h.store.readGhostSecretTail }, log: h.log,
+  });
+}
 
 function seedAccount(h: Setup): void {
   h.store.storeGhostSecret(GHOST, 'acct-accounts', JSON.stringify({
@@ -154,11 +166,24 @@ describe('credential endpoint failure logs', () => {
   it('listing saved credentials logs the stage and code only', async () => {
     const h = setup();
     h.failWith(denied);
-    await expect(handleGhostSecretsRequest({
-      method: 'GET', pathname: '/secrets', readBodyText: async () => '', ghostId: GHOST, userSecretKeys: ['token'],
-      vault: { ...h.vault, saved: h.store.ghostSecretSaved, tail: h.store.readGhostSecretTail }, log: h.log,
-    })).resolves.toEqual({ status: 500 });
+    await expect(secretsRequest(h, 'GET', '/secrets')).resolves.toEqual({ status: 500 });
     h.expectWarnings([['ghost secrets 状态回查失败', { instanceKey: GHOST, stage: 'status-read', code: 'EACCES' }]]);
+  });
+
+  describe.each(['code', 'message'] as const)('when the error %s cannot be read', (field) => {
+    it('listing saved credentials returns 500 and logs UNKNOWN', async () => {
+      const h = setup();
+      h.failWith(unreadable(field));
+      await expect(secretsRequest(h, 'GET', '/secrets')).resolves.toEqual({ status: 500 });
+      h.expectWarnings([['ghost secrets 状态回查失败', { instanceKey: GHOST, stage: 'status-read', code: 'UNKNOWN' }]]);
+    });
+
+    it('saving a credential returns 500 and logs UNKNOWN once', async () => {
+      const h = setup();
+      h.failWritesWith(unreadable(field));
+      await expect(secretsRequest(h, 'PUT', '/secrets/token', `{"value":"${TOKEN}"}`)).resolves.toEqual({ status: 500 });
+      h.expectWarnings([['store ghost secret failed', { ghostId: GHOST, secretKey: 'token', stage: 'write', code: 'UNKNOWN' }]]);
+    });
   });
 
   describe('account lock', () => {

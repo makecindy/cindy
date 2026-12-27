@@ -20,10 +20,14 @@ const FIXED_MESSAGE_CODES = new Map([
 ]);
 
 export function credentialErrorCode(error: unknown): string {
-  if (!(error instanceof Error)) return 'UNKNOWN';
-  const { code } = error as NodeJS.ErrnoException;
-  if (code !== undefined && STORAGE_ERROR_CODES.has(code)) return code;
-  return FIXED_MESSAGE_CODES.get(error.message) ?? 'UNKNOWN';
+  try {
+    if (!(error instanceof Error)) return 'UNKNOWN';
+    const { code } = error as NodeJS.ErrnoException;
+    if (code !== undefined && STORAGE_ERROR_CODES.has(code)) return code;
+    return FIXED_MESSAGE_CODES.get(error.message) ?? 'UNKNOWN';
+  } catch {
+    return 'UNKNOWN';
+  }
 }
 
 function secretKeyWithoutIds(secretKey: string): string {

@@ -14,6 +14,10 @@ function failure(code?: string): Error {
   return Object.assign(new Error(`${code}: operation failed, open '${FILE}' ${TOKEN}`), code ? { code } : {});
 }
 
+function unreadableFailure(field: 'code' | 'message'): Error {
+  return Object.defineProperty(new Error(), field, { get() { throw failure('EACCES'); } });
+}
+
 function setup() {
   const data = new Map<string, string>();
   const log = { warn: vi.fn() };
@@ -70,5 +74,22 @@ describe('ghost secret store failure logs', () => {
       expect(run(h)).toEqual(result);
       expect(h.log.warn.mock.calls).toEqual([[{ ghostId: GHOST, ...details, code }, message]]);
     }
+  });
+
+  describe.each(['code', 'message'] as const)('when the error %s cannot be read', (field) => {
+    it.each<[string, (h: Setup, error: Error) => void, (h: Setup) => unknown, unknown, string, string]>([
+      ['reading returns null', (h, error) => h.io.read.mockImplementation(() => { throw error; }),
+        h => h.store.readGhostSecret(GHOST, TOKEN_KEY), null, 'read ghost secret failed', 'read'],
+      ['storing returns false', (h, error) => h.io.write.mockImplementation(() => { throw error; }),
+        h => h.store.storeGhostSecret(GHOST, TOKEN_KEY, TOKEN), false, 'store ghost secret failed', 'write'],
+      ['storing returns true once the secret itself is saved',
+        (h, error) => h.io.write.mockReturnValueOnce(true).mockImplementation(() => { throw error; }),
+        h => h.store.storeGhostSecret(GHOST, TOKEN_KEY, TOKEN), true, 'store ghost secret tail failed', 'write-tail'],
+    ])('%s and logs UNKNOWN', (_name, fail, run, result, message, stage) => {
+      const h = setup();
+      fail(h, unreadableFailure(field));
+      expect(run(h)).toBe(result);
+      expect(h.log.warn.mock.calls).toEqual([[{ ghostId: GHOST, secretKey: 'google_oauth-rt', stage, code: 'UNKNOWN' }, message]]);
+    });
   });
 });
