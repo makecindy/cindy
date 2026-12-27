@@ -3,10 +3,12 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ImportCandidate, ImportJobView } from '../../../../shared/sessionImport';
+import { toast } from '@/lib/toast';
 import { SessionImportSection } from '../SessionImportSection';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
 vi.mock('../SessionShareImportWizard', () => ({ SessionShareImportWizard: () => null }));
+vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), success: vi.fn(), info: vi.fn() } }));
 
 afterEach(() => {
   cleanup();
@@ -80,6 +82,62 @@ it('keeps the matching early terminal event on retry and ignores late running an
   expect(screen.queryByRole('progressbar')).toBeNull();
   view.unmount();
   expect(off).toHaveBeenCalledOnce();
+});
+
+it.each([true, false])('relocates with a scoped picker only in Host client mode (%s)', async hostClientMode => {
+  const view: ImportJobView = {
+    requestId: 'relocate', status: 'done', startedAt: 1, finishedAt: 2,
+    items: [{
+      key: 'gemini:example', title: 'Relocate', source: 'gemini', step: null, messagesWritten: 0,
+      status: 'action', mode: null, harness: null, issue: 'directory-unconfirmed', sessionId: 'session-1',
+    }],
+  };
+  const relocate = vi.fn(async () => ({ ok: true as const }));
+  const showOpenDirectory = vi.fn(async () => ({ success: true, path: '/picked/folder' }));
+  vi.stubGlobal('electronAPI', {
+    hostClientMode, dialog: { showOpenDirectory },
+    showOpenDirectoryDialog: vi.fn(async () => ({ canceled: false, path: '/local/folder' })),
+    localDb: { sessionImport: {
+      status: async () => view, start: vi.fn(), relocate,
+      scan: async () => ({ candidates: [], sources: [], sourceErrors: [],
+        hiddenCounts: { cindy: 0, temp: 0, internal: 0, imported: 0 } }),
+      onProgress: () => vi.fn(),
+    } },
+  });
+  render(<MemoryRouter><SessionImportSection /></MemoryRouter>);
+  await act(async () => {});
+  await act(async () => { fireEvent.click(screen.getByText('settings.sessionImport.result.chooseFolder')); });
+  if (hostClientMode) expect(showOpenDirectory).toHaveBeenCalledWith({ writableGrantScope: 'session-1' });
+  else expect(showOpenDirectory).not.toHaveBeenCalled();
+  expect(relocate).toHaveBeenCalledWith('session-1', hostClientMode ? '/picked/folder' : '/local/folder');
+});
+
+it('shows the relocate failure when the folder picker fails', async () => {
+  const view: ImportJobView = {
+    requestId: 'relocate', status: 'done', startedAt: 1, finishedAt: 2,
+    items: [{
+      key: 'gemini:example', title: 'Relocate', source: 'gemini', step: null, messagesWritten: 0,
+      status: 'action', mode: null, harness: null, issue: 'directory-unconfirmed', sessionId: 'session-1',
+    }],
+  };
+  const relocate = vi.fn(async () => ({ ok: true as const }));
+  const showOpenDirectory = vi.fn(async () => { throw new Error('picker failed'); });
+  vi.stubGlobal('electronAPI', {
+    hostClientMode: true, dialog: { showOpenDirectory },
+    localDb: { sessionImport: {
+      status: async () => view, start: vi.fn(), relocate,
+      scan: async () => ({ candidates: [], sources: [], sourceErrors: [],
+        hiddenCounts: { cindy: 0, temp: 0, internal: 0, imported: 0 } }),
+      onProgress: () => vi.fn(),
+    } },
+  });
+  vi.mocked(toast.error).mockClear();
+  render(<MemoryRouter><SessionImportSection /></MemoryRouter>);
+  await act(async () => {});
+  await act(async () => { fireEvent.click(screen.getByText('settings.sessionImport.result.chooseFolder')); });
+  expect(showOpenDirectory).toHaveBeenCalledWith({ writableGrantScope: 'session-1' });
+  expect(relocate).not.toHaveBeenCalled();
+  expect(toast.error).toHaveBeenCalledWith('settings.sessionImport.result.relocateFailed');
 });
 
 it('keeps the result when progress overtakes the running status snapshot on re-entry', async () => {

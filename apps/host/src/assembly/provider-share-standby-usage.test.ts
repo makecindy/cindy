@@ -91,10 +91,10 @@ test('the usage assembly refuses to start without a login or a port', () => {
 test('dormant: no production module loads the standby file core, usage core, receipt core or usage assembly, and nothing is registered', () => {
   const targets = ['providerShareStandbyFileCore', 'providerShareStandbyUsageCore', 'providerShareStandbyReceiptCore', 'provider-share-standby-usage'];
   const loaders = fs.readdirSync('src', { recursive: true }).map(String).filter(file => file.endsWith('.ts') &&
-    !file.endsWith('.test.ts') && targets.some(name => fs.readFileSync(path.join('src', file), 'utf8').includes(name)));
+    !file.endsWith('.test.ts') && !file.startsWith('test-support') && targets.some(name => fs.readFileSync(path.join('src', file), 'utf8').includes(name)));
   assert.deepEqual(loaders.sort(), [
     'agent/wave4/providerShareStandbyMembersCore.ts', 'agent/wave4/providerShareStandbyUsageCore.ts',
-    'assembly/provider-share-actions.ts',
+    'agent/wave4/providerShareExecutorSourcesCore.ts', 'assembly/provider-share-actions.ts', 'assembly/provider-share-executor-guest.ts',
     'assembly/provider-share-standby-file-io.ts', 'assembly/provider-share-standby-members.ts', 'assembly/provider-share-standby-usage.ts',
   ].map(file => path.normalize(file)).sort());
 });

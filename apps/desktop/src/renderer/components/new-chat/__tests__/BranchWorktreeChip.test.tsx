@@ -5,11 +5,13 @@ import {
   cleanup,
   fireEvent,
   render as rtlRender,
+  renderHook,
   screen,
   waitFor,
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BranchWorktreeChip, WorktreeChipsRow, type CheckoutBranchView } from '../WorktreeChipsRow';
+import { useCheckout } from '@/hooks/useCheckout';
 import { WorkspaceCleanupEntryRow } from '../BranchWorkspaceSubpanes';
 import type { WorkspaceClutterSummary } from '../../../../shared/worktreeWorkspaceClutter';
 import {
@@ -2864,5 +2866,178 @@ describe('worktree workspace UX (P0+P1+P2)', () => {
     fireEvent.keyDown(backBtn, { key: 'Escape' });
     const searchInput = await screen.findByRole('combobox');
     expect(document.activeElement).toBe(searchInput);
+  });
+});
+
+describe('passive refresh while a checkout action is still reading status', () => {
+  const focusWindow = () =>
+    act(async () => {
+      window.dispatchEvent(new Event('focus'));
+    });
+  const chooseBranch = async (name: string) => {
+    await openPopover();
+    await act(async () => {
+      fireEvent.click(await screen.findByRole('option', { name }));
+    });
+  };
+  const holdPreflight = (checkout: ReturnType<typeof setupCheckout>) => {
+    const preflight = Promise.withResolvers<unknown>();
+    checkout.mockImplementation(async (req) => {
+      if (req.action === 'status' && req.branch === 'feature') return preflight.promise;
+      if (req.action === 'switch') return { status: { ...checkoutStatus, current: req.branch } };
+      return { status: checkoutStatus };
+    });
+    return preflight;
+  };
+  const switches = (checkout: ReturnType<typeof setupCheckout>) =>
+    checkout.mock.calls.filter(([req]) => req.action === 'switch');
+
+  it('still switches a clean checkout after a window focus', async () => {
+    const checkout = setupCheckout();
+    const preflight = holdPreflight(checkout);
+    render(<CheckoutRow />);
+    await waitFor(() => expect(branchName()).toBe('main'));
+    await chooseBranch('feature');
+    await focusWindow();
+    await act(async () => preflight.resolve({ status: checkoutStatus }));
+
+    await waitFor(() => expect(branchName()).toBe('feature'));
+    expect(switches(checkout)).toHaveLength(1);
+    expect(mocks.toast).not.toHaveBeenCalled();
+  });
+
+  it('still opens the dirty confirmation with the preflight facts after a window focus', async () => {
+    const checkout = setupCheckout();
+    const preflight = holdPreflight(checkout);
+    render(<CheckoutRow />);
+    await waitFor(() => expect(branchName()).toBe('main'));
+    await chooseBranch('feature');
+    await focusWindow();
+    await act(async () =>
+      preflight.resolve({ status: { ...checkoutStatus, files: ['changed.txt'] } }),
+    );
+
+    expect(await screen.findByRole('button', { name: 'newChat.checkout.carryConfirm' })).toBeTruthy();
+    expect(screen.getByText(/dirtyDescription.*"count":1/)).toBeTruthy();
+    expect(switches(checkout)).toHaveLength(0);
+  });
+
+  it('still reports a failed preflight after a window focus', async () => {
+    const checkout = setupCheckout();
+    const preflight = holdPreflight(checkout);
+    render(<CheckoutRow />);
+    await waitFor(() => expect(branchName()).toBe('main'));
+    await chooseBranch('feature');
+    await focusWindow();
+    await act(async () => preflight.reject(new Error('offline')));
+
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('newChat.checkout.errors.git'));
+    expect(switches(checkout)).toHaveLength(0);
+    expect(branchName()).toBe('main');
+  });
+
+  it.each(['directory change', 'unmount'])('drops the preflight after a %s', async (kind) => {
+    const checkout = setupCheckout();
+    const preflight = holdPreflight(checkout);
+    const view = render(<CheckoutRow />);
+    await waitFor(() => expect(branchName()).toBe('main'));
+    await chooseBranch('feature');
+    await focusWindow();
+    if (kind === 'unmount') view.unmount();
+    else view.rerender(<CheckoutRow cwd="/other" />);
+    await act(async () => preflight.resolve({ status: checkoutStatus }));
+
+    expect(switches(checkout)).toHaveLength(0);
+    expect(mocks.toast).not.toHaveBeenCalled();
+  });
+
+  it('drops a preflight once a newer checkout write has started', async () => {
+    const checkout = setupCheckout();
+    const preflight = holdPreflight(checkout);
+    const view = renderHook(() => useCheckout('/repo', undefined, true));
+    await waitFor(() => expect(view.result.current.status).toBeTruthy());
+    let picked!: Promise<void>;
+    act(() => {
+      picked = view.result.current.pick('feature');
+    });
+    await act(() => view.result.current.performSwitch('other', checkoutStatus, 'carry'));
+    await act(async () => {
+      preflight.resolve({ status: checkoutStatus });
+      await picked;
+    });
+
+    expect(switches(checkout).map(([req]) => req.branch)).toEqual(['other']);
+  });
+
+  it.each(['window focus', 'session activity'])(
+    'still restores saved changes after a %s during the status read',
+    async (trigger) => {
+      const sessions = [{ id: 's1', name: 'Task', running: false }];
+      const saved = { ...checkoutStatus, sessions, stashes: [{ id: 'saved', branch: 'main' }] };
+      const gone = { ...checkoutStatus, sessions };
+      const checkout = setupCheckout(true, saved);
+      render(<CheckoutRow />);
+      await waitFor(() => expect(mocks.info).toHaveBeenCalledOnce());
+      const { action } = mocks.info.mock.calls[0][1];
+      checkout.mockResolvedValue({ status: gone });
+      await focusWindow();
+      await waitFor(() => expect(mocks.dismiss).toHaveBeenCalledWith('checkout-info-toast'));
+
+      const preflight = Promise.withResolvers<unknown>();
+      checkout.mockReturnValueOnce(preflight.promise);
+      await act(async () => action.onClick());
+      const before = checkout.mock.calls.length;
+      if (trigger === 'window focus') await focusWindow();
+      else {
+        mocks.running.set('s1', { isRunning: true });
+        act(() => mocks.activityListeners.forEach((listener) => listener()));
+      }
+      await waitFor(() => expect(checkout.mock.calls.length).toBe(before + 1));
+      await act(async () => preflight.resolve({ status: saved }));
+
+      await waitFor(() =>
+        expect(mocks.success).toHaveBeenCalledWith('newChat.checkout.restored'),
+      );
+      expect(checkout.mock.calls.filter(([req]) => req.action === 'restore')).toHaveLength(1);
+    },
+  );
+
+  it('still explains an unavailable undo after a window focus', async () => {
+    const checkout = setupCheckout();
+    let sequence = 0;
+    checkout.mockImplementation(async (req) => ({
+      status: { ...checkoutStatus, current: req.branch ?? 'main' },
+      ...(req.action === 'switch'
+        ? {
+            receipt: {
+              id: `receipt-${++sequence}`,
+              from: 'main',
+              to: req.branch,
+              strategy: 'carry',
+              hadChanges: true,
+              sessions: [],
+            },
+          }
+        : {}),
+    }));
+    const view = renderHook(() => useCheckout('/repo', undefined, true));
+    await waitFor(() => expect(view.result.current.status).toBeTruthy());
+    await act(() => view.result.current.performSwitch('feature', checkoutStatus, 'carry'));
+    await act(() => view.result.current.performSwitch('other', checkoutStatus, 'carry'));
+
+    const preflight = Promise.withResolvers<unknown>();
+    checkout.mockReturnValueOnce(preflight.promise);
+    let undone!: Promise<void>;
+    act(() => {
+      undone = view.result.current.undo('receipt-1');
+    });
+    await focusWindow();
+    await act(async () => {
+      preflight.resolve({ status: checkoutStatus });
+      await undone;
+    });
+
+    expect(mocks.toast).toHaveBeenCalledWith('newChat.checkout.errors.undoUnavailable');
+    expect(checkout.mock.calls.filter(([req]) => req.action === 'undo')).toHaveLength(0);
   });
 });

@@ -139,8 +139,10 @@ export function startGoalController(deps: StartGoalControllerDeps): GoalControll
       }
       const family = subscriptionFamilyOf(agentKind, providerId);
       if (family === 'codex' && turnError === undefined) return null;
-      if (family) {
-        const otherMachineAccount = sessionUsesOtherMachineAccount(row);
+      const otherMachineAccount = sessionUsesOtherMachineAccount(row);
+      const localCodexLimit = row && !otherMachineAccount && providerId && agentKind === 'codex'
+        && (turnError as { codexErrorInfo?: unknown } | null | undefined)?.codexErrorInfo === 'usageLimitExceeded';
+      if (family || localCodexLimit) {
         if (turnError !== undefined) {
           const fromError = readTurnUsageResetAt(turnError, Date.now(), {
             localTimeZoneTrusted: !otherMachineAccount,

@@ -490,10 +490,9 @@ function admitTreeRequest<A>(
   channel: string,
   listener: (event: IpcMainInvokeEvent, args: A) => unknown,
 ): (event: IpcMainInvokeEvent, args: A) => unknown {
-  if (options.hostClientMode !== true) return listener;
   return async (event, args) => {
     assertTrustedAppRendererEvent(event);
-    if (routesToDesktopSsh(channel, args)) {
+    if (options.hostClientMode === true && routesToDesktopSsh(channel, args)) {
       throwIpcError('UNSUPPORTED_CAPABILITY', `Capability ${channel} over SSH is not supported in host client mode`);
     }
     return listener(event, args);

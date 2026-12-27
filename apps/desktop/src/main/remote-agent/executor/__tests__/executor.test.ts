@@ -210,6 +210,18 @@ describe('workspace', () => {
 });
 
 describe('permission ceiling', () => {
+  it.each([
+    (next: string) => `echo $'\\''; ${next} #'`,
+    (next: string) => `echo $'\\'; ${next} #'`,
+  ])('splits commands by shell quote rules before full access checks (%#)', (build) => {
+    const workspace = new ExecutorWorkspace({ workingDir: project });
+    const gate = new ExecutorGate(workspace, 'full', Date.now, { confirmCredentials: true, homeDir: outside });
+    const exec = (command: string) => gate.authorize({ kind: 'exec', command: build(command), cwd: project }).ok;
+    expect(exec('pwd')).toBe(true);
+    expect(exec('cat .env')).toBe(false);
+    expect(exec(`rm -rf ${outside}`)).toBe(false);
+  });
+
   it('lets ordinary work through and holds red lines until the user confirms on this computer', () => {
     let now = 1_000;
     const workspace = new ExecutorWorkspace({ workingDir: project });
@@ -476,6 +488,17 @@ describe('permission ceiling', () => {
         await fallbackExecutor.close();
       }
     }
+  });
+
+  it('reads backslashes in command names by shell rules in full mode', () => {
+    const gate = new ExecutorGate(new ExecutorWorkspace({ workingDir: project }), 'full', Date.now, {
+      confirmCredentials: true, homeDir: outside, shell: 'posix',
+    });
+    const allows = (command: string) => gate.authorize({ kind: 'exec', command, cwd: project }).ok;
+    expect(allows('\\ls')).toBe(true);
+    expect(allows('r\\m -rf build')).toBe(true);
+    expect(allows('r\\m -rf ~')).toBe(false);
+    expect(allows('ca\\t .env')).toBe(false);
   });
 });
 

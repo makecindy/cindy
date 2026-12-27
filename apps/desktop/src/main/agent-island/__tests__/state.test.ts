@@ -43,6 +43,7 @@ import {
   setAgentIslandAppFocused,
   setAgentIslandStrings,
   setAgentIslandToolWording,
+  setAgentIslandSessionScopeDescriber,
   setAgentIslandHovered,
   setAgentIslandLayoutDragActive,
   setAgentIslandPointerZones,
@@ -1200,6 +1201,22 @@ describe('Agent Island display state', () => {
         canAllowForSession: true,
       },
     });
+  });
+
+  it('tells the island what a session approval opens', () => {
+    const state = createAgentIslandState();
+    setAgentIslandSessionScopeDescriber(state, (suggestions) => `scope:${suggestions.length}`);
+    for (const requestId of ['r1', 'r2']) {
+      applyAgentIslandInteractionRequest(state, { sessionId: 'ask', title: 'Ask' }, {
+        kind: 'permission', requestId, toolName: 'Write', input: { file_path: '/repo/a.ts' },
+        suggestions: requestId === 'r1' ? [{ destination: 'session' }, { destination: 'project' }] : [{ destination: 'project' }],
+      }, 1_000);
+    }
+    expect(buildAgentIslandDisplayState(state, 1_100).sessions[0]?.permissionAction)
+      .toEqual({ requestId: 'r1', canAllowForSession: true, sessionScope: 'scope:1' });
+    applyAgentIslandInteractionDismissed(state, 'ask', 'r1', 1_200);
+    expect(buildAgentIslandDisplayState(state, 1_300).sessions[0]?.permissionAction)
+      .toEqual({ requestId: 'r2', canAllowForSession: false });
   });
 
   it('omits session approval action when permission suggestions are not session scoped', () => {
@@ -2892,14 +2909,14 @@ describe('Agent Island display state', () => {
       input: { command: 'pnpm lint' },
     }, 1_200);
 
-    expect(buildAgentIslandDisplayState(state, 1_250).sessions[0]?.detail).toBe('运行测试 · $ pnpm test');
+    expect(buildAgentIslandDisplayState(state, 1_250).sessions[0]?.detail).toBe('$ pnpm test · 运行测试');
 
     applyAgentIslandInteractionDismissed(state, 'ask', 'r1', 1_300);
     const display = buildAgentIslandDisplayState(state, 1_350);
 
     expect(display.sessions[0]).toMatchObject({
       permissionAction: { requestId: 'r2' },
-      detail: '代码检查 · $ pnpm lint',
+      detail: '$ pnpm lint · 代码检查',
     });
   });
 
@@ -2920,7 +2937,7 @@ describe('Agent Island display state', () => {
 
     expect(display.sessions[0]).toMatchObject({
       permissionAction: { requestId: 'r1' },
-      detail: '运行测试 · $ pnpm test',
+      detail: '$ pnpm test · 运行测试',
     });
   });
 
@@ -2942,6 +2959,21 @@ describe('Agent Island display state', () => {
     const display = buildAgentIslandDisplayState(state, 1_100);
 
     expect(display.sessions[0]?.detail).toBe('Continue? (+1)');
+  });
+
+  it.each([
+    { questions: [{ question: 'Continue?' }] },
+    { description: 'Clean the build output before packaging. '.repeat(5) },
+  ])('always shows the command first on the permission card', (extra) => {
+    const state = createAgentIslandState();
+    applyAgentIslandInteractionRequest(state, { sessionId: 'ask', title: 'Ask' }, {
+      ...permissionRequest('r1'),
+      input: { command: 'rm -rf dist', ...extra },
+    }, 1_000);
+    const session = buildAgentIslandDisplayState(state, 1_100).sessions[0];
+    expect(session?.permissionAction).toMatchObject({ requestId: 'r1' });
+    expect(session?.detail).toMatch(/^\$ rm -rf dist/);
+    expect(session?.compactDetail).toMatch(/^\$ rm -rf dist/);
   });
 
   it('keeps the current permission action when an older pending permission is dismissed', () => {

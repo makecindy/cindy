@@ -5,6 +5,11 @@ sidebar:
   order: 1
 sources:
   - "apps/desktop/src/renderer/features/bots/BotDmThreadHost.tsx"
+  - "apps/desktop/src/renderer/features/bots/BotHomeComputerSetting.tsx"
+  - "apps/desktop/src/renderer/features/bots/CloudCompanionOfflineView.tsx"
+  - "apps/desktop/src/renderer/features/bots/CompanionShadowBanner.tsx"
+  - "apps/desktop/src/renderer/features/bots/RemoteBotSessionView.tsx"
+  - "apps/desktop/src/renderer/features/bots/companionHomeNotice.ts"
   - "apps/desktop/src/renderer/components/chat/MessageActionBar.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/EmptyProjectsDialog.tsx"
   - "apps/desktop/src/renderer/features/right-sidebar/plugins/review"
@@ -28,6 +33,8 @@ sources:
   - "apps/desktop/src/main/mcp-integrations/idleImWorktrees.ts"
   - "apps/desktop/src/renderer/components/chat/SystemCard.tsx"
   - "apps/desktop/src/main/maker-ipc/agentHandoff.ts"
+  - "apps/desktop/src/main/maker-ipc/chatExecutionSettlement.ts"
+  - "apps/desktop/src/main/maker-ipc/chatServerMediaCore.ts"
   - "apps/mobile/src/session/InlineQueueSection.tsx"
   - "apps/mobile/src/session/AutoContinueNotice.tsx"
   - "apps/mobile/app/sessions/new.tsx"
@@ -204,9 +211,17 @@ verifiedRevision: 1a2cafbabfe7baf03ef8898ccb6fdb80364d77a5
 
 在桌面端的任务或伙伴私聊中，当已加载至少四轮提问且左侧空间足够时，消息区左边会显示一列刻度。悬停可预览该轮内容，点击可跳到原消息。要对两类对话一起关闭刻度，请在设置中搜索「显示提问导航条」并关闭开关。
 
+## 回到旧任务时看上次进展
+
+在桌面端重新打开一个安静了至少五分钟的任务时，如果期间有实质进展，输入框上方会显示一小段「上次进展」，说明做到哪了、下一步是什么，或在等你确认什么。它由辅助模型自动生成，只显示在界面上，不会写入对话，也不会发送给 Agent。简单的一问一答不会生成。
+
+点卡片右侧的 **×** 可以关闭，同一段回顾不会再次出现。不想看到这类回顾，请在设置中搜索「显示上次进展回顾」并关闭开关。目前只支持在这台电脑上运行的普通任务。
+
 ## 查看消息从哪里发出
 
 在桌面或手机的任务里，点击消息的来源标签，可回到发出它的任务或群聊。如果消息保存了来源位置，Cindy 会滚动到原对话并高亮对应消息；没有保存位置的旧消息仍会打开来源任务或群聊。
+
+群聊分工步骤完成时，空文件和大于 100 MiB 的文件不会作为附件上传。步骤结果会列出跳过的文件名和原因，其他合格文件仍会上传。
 
 ## 把任务移到其他项目
 
@@ -244,6 +259,12 @@ verifiedRevision: 1a2cafbabfe7baf03ef8898ccb6fdb80364d77a5
 在桌面端的伙伴私聊中，把鼠标移到自己或伙伴的消息上，点击 **创建话题**。已有回复时，点击 **查看话题** 回到原来的讨论。要并行讨论另一件事，在另一条消息上创建话题。
 
 点击正文里的话题回复链接，会打开对应的话题并定位到那条回复。在话题面板里发送消息，可以接着原来的讨论聊。在私聊话题面板里点击另一条私聊或群聊回复链接时，目标回复会在新窗口打开，原来的聊天保持不变。
+
+## 更换伙伴的主力电脑
+
+在桌面端的伙伴设置中，查看或更换**主力电脑**。如果主力电脑离线，可以在伙伴对话里查看已同步的记录，点击**在这台电脑继续**，让伙伴改在本机运行。
+
+更换主力电脑后，伙伴的对话记录会跟着走。侧栏里的任务留在各自的电脑上，工作目录、连接和本机文件也留在原处。如果侧栏提示暂时读不到原电脑上的任务，仍可查看已加载的内容。要刷新这些任务，请重新连接原电脑。只想看这台电脑上的任务，可以在**任务范围**中只选**本机**。
 
 ## 置顶伙伴
 

@@ -67,6 +67,7 @@ export interface HostShareLocalPortsSources {
   catalog(): Catalog;
   pluginEngines: {
     list(): readonly PluginEngineView[];
+    listForAdmission(target: { selection: 'all'; providerId: string }): Promise<readonly PluginEngineView[]>;
     remoteUse: { isPluginEngineOfferedToGuests(providerId: string): boolean };
     remoteModelAccess: HostShareAttributionPolicyInputs['remoteModelAccess'];
   };
@@ -184,7 +185,7 @@ export function createHostProviderShareLocalPorts(sources: HostShareLocalPortsSo
       remoteModelAccess: sources.pluginEngines.remoteModelAccess,
       runHost,
       providers: { listProviders: options => sources.listProviders(options) },
-      pluginEngines: () => sources.pluginEngines.list().map(view => ({ providerId: view.providerId, name: view.name, models: view.models })),
+      pluginEngines: providerId => sources.pluginEngines.listForAdmission({ selection: 'all', providerId }),
       modelAvailable(providerId, model) {
         const provider = sources.catalog().providers.find(item => item.id === providerId);
         return Object.values(provider?.models ?? {}).some(models => models?.some(item => item.id === model && !item.disabled));
