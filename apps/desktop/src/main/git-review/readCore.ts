@@ -426,6 +426,7 @@ export function parseTarget(value: unknown): ReviewFileTarget {
     path: requireSafeGitPath(obj.path, 'target.path'),
     oldPath: readOptionalSafeGitPath(obj.oldPath, 'target.oldPath'),
     source,
+    ...(obj.expectedUntracked === undefined ? {} : { expectedUntracked: readOptionalBoolean(obj, 'expectedUntracked') }),
   };
 }
 
