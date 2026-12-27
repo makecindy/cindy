@@ -19,6 +19,8 @@ import { messages as transportMessages } from './messages.js';
 import type { BotCredentials, FeishuConnectionStatus } from './internal-types.js';
 
 const ws_SLOT = Symbol('feishu.ws');
+class DirectTopicUnavailableError extends Error {}
+
 function createWsState() {
   return {
     client: null as Lark.WSClient | null,
@@ -522,6 +524,7 @@ export async function start(
             data as RawMessageEvent,
           );
         } catch (err) {
+          if (err instanceof DirectTopicUnavailableError) throw err;
           const msg = err instanceof Error ? err.message : String(err);
           log.error('[feishu/wsClient] handleIncomingMessage threw:', msg);
         }
@@ -1091,12 +1094,12 @@ async function processClaimedMessage(
     if (isFeishuMessageId(rootId) && (!initial || directTopics())) {
       const key = 'feishu-root:' + rootId + ':' + chatId;
       const lane = [botAppId, senderOpenId, key].join(':');
-      if (initial) {
-        storage.rememberTopicRoot(lane, rootId);
-        directScope = key;
-      } else if (storage.readTopicAnchor(lane)?.id === rootId) {
-        directScope = key;
+      const route = storage.resolveDirectTopic(lane, rootId, initial);
+      if (route === 'unavailable') {
+        abandonInboundTurn(botAppId, messageId);
+        throw new DirectTopicUnavailableError('FEISHU_DIRECT_TOPIC_UNAVAILABLE');
       }
+      if (route === 'root') directScope = key;
     }
   }
 
