@@ -2706,6 +2706,7 @@ describe('control points', () => {
     const control = createRuntimePluginControl({ readSettings: () => undefined, captureOwner: () => () => true,
       screen: (...args) => gw.screenControlPoint(...args) });
     const runner = createModelRequestPayloadRunner({
+      diagnose: vi.fn(),
       control: () => control, readSettings: () => undefined, retention: createToolResultRetention(),
       rootDir: '.', readOwnerId: () => 'owner',
     });

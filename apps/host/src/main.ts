@@ -2338,6 +2338,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     const hostModelRequestPolicy = createRuntimeModelRequestProxyPolicy({
       control: () => taskPlugins.getGhostRuntimePluginControl(),
       readSettings: (sessionId) => readRuntimePluginSettings(sessionId),
+      diagnose: (stage, reason) => hostLog.info('model request plugin diagnostic', { stage, reason }),
     });
     if (codexBinary) {
       activeCodexBinaryPath = codexBinary;
