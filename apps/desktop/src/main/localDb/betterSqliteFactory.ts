@@ -126,7 +126,7 @@ export function restrictDbFilePermissions(filename: string | Buffer): void {
   const targets = [filename, ...DB_SIDECAR_SUFFIXES.map((suffix) => `${filename}${suffix}`)];
   for (const target of targets) {
     try {
-      fs.chmodSync(target, 0o600);
+      if ((fs.statSync(target).mode & 0o7777) !== 0o600) fs.chmodSync(target, 0o600);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;
       log.warn('[localDb] chmod 0600 failed', maskPath(target), err);

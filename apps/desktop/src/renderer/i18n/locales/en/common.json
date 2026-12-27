@@ -1488,7 +1488,7 @@
     "omarchyMenu": "Omarchy",
     "reconnecting": "Reconnecting…",
     "connectionTimeout": "Connection timed out. Check your network and that the computer is online, then reconnect.",
-    "lockScreenServiceRequired": "The Windows computer is locked and Lock screen control is not enabled (it needs to be re-authorized after Cindy updates or restarts). Unlock the computer first, then re-authorize Lock screen control in Cindy under Settings → Remote Connection → Remote desktop and reconnect.",
+    "lockScreenServiceRequired": "Can’t control this Windows computer right now. Try reconnecting. If the computer is locked, unlock it or check the Lock screen control permission in Cindy on that computer under Settings → Remote Connection → Remote desktop.",
     "connectionBusy": "Another device is connected to this remote desktop. Exit remote desktop on that device, then try connecting again.",
     "takeoverConnection": "Take over connection",
     "connectionBusyTakeover": "Another device is connected to this desktop. Taking over will disconnect that device.",
@@ -15696,6 +15696,7 @@
       "mention": {
         "all": "Everyone",
         "allHint": "People only",
+        "peopleOnlyNotice": "@Everyone only notifies people. Use @All buddies to wake all buddies.",
         "label": "Mention a buddy",
         "allBots": "All buddies",
         "groupBuddyTag": "Group buddy",
@@ -25298,6 +25299,7 @@
     }
   },
   "commandPalette": {
+    "issueDescription": "Send feedback to the {{appName}} team. The agent helps clarify the details and files a GitHub issue only after you confirm. Usage: /issue [initial description]",
     "buddyNewHint": "In buddy settings, use “{{restart}}” to rebuild the working context and keep your message history. For a separate discussion, choose “{{startTopic}}” from a message’s actions.",
     "viewSkillDetails": "View skill details",
     "projectSkillNotLoaded": "This Pi session hasn't loaded this project Skill. New sessions will automatically try to load it.",
@@ -26101,6 +26103,8 @@
       "remotePiSelectionInvalidOnDevice": "The selected Pi version is unavailable on {{deviceName}}. Restore a working Pi version on that computer. In the desktop app, use Settings → About → Manage Pi version. Restart {{appName}} and try again. For a cloud computer, open its Pi version management card.",
       "remoteCapabilityUnavailable": "The current server or computer does not support this action yet.",
       "scheduleRemoteAgentLocationUnsupported": "This device cannot run a scheduled task’s Agent on another device yet.",
+      "scheduleBoundModelOtherDevice": "The model chosen for this automation is on a different device from its linked session. Choose a model on the session’s device",
+      "scheduleBoundModelPluginCompanion": "This buddy runs on a plugin engine, so its automations can only use the buddy’s own model. Clear the model chosen for this automation",
       "scheduleDesktopNotificationUnsupported": "This device does not support desktop notifications yet",
       "scheduleBoundModelSelectionUnsupported": "This device cannot override the model, provider, or reasoning settings of a scheduled task linked to an existing session yet.",
       "schedulePluginEngineUnsupported": "This device cannot run automations on a plugin engine yet",
