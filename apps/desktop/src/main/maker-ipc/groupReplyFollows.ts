@@ -233,7 +233,7 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
     return thread ? reply.thread_root_id === record.questionMessageId : reply.quote?.message_id === record.questionMessageId;
   }
 
-  async function collect(record: GroupReplyFollowRecord, thread: boolean): Promise<{ replies: ProjectedReply[]; seq: string } | null> {
+  async function collect(record: GroupReplyFollowRecord, thread: boolean): Promise<{ replies: ProjectedReply[]; seq: string; hasMore: boolean } | null> {
     let seq = thread ? record.threadSeq : record.mainSeq;
     const replies: ProjectedReply[] = [];
     for (let page = 0; page < MAX_PAGES; page += 1) {
@@ -248,10 +248,10 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
       if (!read) return null;
       replies.push(...read.messages.filter(reply => isAnswer(record, reply, thread)));
       const next = laterSeq(seq, read.newestSeq);
-      if (!read.hasMore || next === seq) return { replies, seq: next };
+      if (!read.hasMore || next === seq) return { replies, seq: next, hasMore: false };
       seq = next;
     }
-    return { replies, seq };
+    return { replies, seq, hasMore: true };
   }
 
   async function deliverPending(key: string, record: GroupReplyFollowRecord, pending: GroupReplyFollowPending) {
@@ -295,12 +295,18 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
     const thread = threadRead.value;
     const main = mainRead.value;
     if (!current() || !thread || !main) return;
+    const continueMergedScan = () => {
+      if (!repeated || (!thread.hasMore && !main.hasMore) || !current()) return;
+      const latest = readAll().find(candidate => keyOf(candidate) === key);
+      if (latest && latest.createdAt === record.createdAt && !latest.pending) enqueueScan(record.groupId, key, true);
+    };
     const seen = new Set<string>();
     const replies = [...thread.replies, ...main.replies]
       .filter(reply => !seen.has(reply.id) && seen.add(reply.id))
       .sort((a, b) => (BigInt(a.seq) < BigInt(b.seq) ? -1 : BigInt(a.seq) > BigInt(b.seq) ? 1 : 0));
     if (!replies.length) {
       patch(key, latest => ({ ...latest, threadSeq: laterSeq(latest.threadSeq, thread.seq), mainSeq: laterSeq(latest.mainSeq, main.seq) }));
+      continueMergedScan();
       return;
     }
     const lastReply = replies.at(-1)!;
@@ -318,7 +324,10 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
     };
     patch(key, latest => (latest.pending ? latest : { ...latest, pending }));
     const saved = readAll().find(candidate => keyOf(candidate) === key)?.pending;
-    if (saved) await deliverPending(key, record, saved);
+    if (saved) {
+      await deliverPending(key, record, saved);
+      continueMergedScan();
+    }
   }
 
   function pump() {
@@ -344,14 +353,14 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
     }
   }
 
-  function enqueueScan(groupId: string, key: string) {
+  function enqueueScan(groupId: string, key: string, continuation = false) {
     let queue = groupQueues.get(groupId);
     if (!queue) {
       queue = new Map();
       groupQueues.set(groupId, queue);
       readyGroups.add(groupId);
     }
-    queue.set(key, { repeated: queue.has(key) });
+    queue.set(key, { repeated: continuation || queue.has(key) });
     drained ??= Promise.withResolvers<void>();
     pump();
   }
