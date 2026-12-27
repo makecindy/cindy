@@ -32,6 +32,22 @@ interface SlackTeamToolCatalog {
 }
 
 const TOOL_CATALOG_TTL_MS = 60_000;
+const SLACK_SEARCH_LIMIT = 20;
+const SLACK_LIST_LIMIT = 50;
+const SLACK_SEARCH_CHANNEL_TYPES = ['public_channel', 'private_channel'] as const;
+const SLACK_LIST_CHANNEL_TYPES = ['public_channel', 'private_channel', 'mpim', 'im'] as const;
+const SLACK_CHANNEL_ID_RE = /(?<![A-Za-z0-9_])([CDG](?=[A-Z0-9]*\d)[A-Z0-9]{7,15})(?![A-Za-z0-9_])/g;
+const SLACK_USER_ID_RE = /(?<![A-Za-z0-9_])([UW](?=[A-Z0-9]*\d)[A-Z0-9]{7,15})(?![A-Za-z0-9_])/g;
+const NON_RETRYABLE_TOOL_ERRORS = new Set([
+  'HOOK_NOT_CONNECTED',
+  'NOT_BOUND',
+  'RATE_LIMITED',
+  'TIMEOUT',
+  'TOKEN_EXPIRED',
+  'NO_USER_TOKEN',
+  'BUSY',
+  'AMBIGUOUS_TEAM',
+]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -44,6 +60,86 @@ function asString(value: unknown): string | null {
 function propNamesOf(tool: SlackMcpToolDef | undefined): Set<string> {
   const props = tool?.inputSchema?.properties;
   return new Set(props && isRecord(props) ? Object.keys(props) : []);
+}
+
+function schemaPropOf(tool: SlackMcpToolDef | undefined, propName: string): Record<string, unknown> | null {
+  const props = tool?.inputSchema?.properties;
+  if (!props || !isRecord(props)) return null;
+  const prop = props[propName];
+  return isRecord(prop) ? prop : null;
+}
+
+function isRequiredProp(tool: SlackMcpToolDef | undefined, propName: string): boolean {
+  return Array.isArray(tool?.inputSchema?.required) && tool.inputSchema.required.includes(propName);
+}
+
+function resolveSchemaLimit(tool: SlackMcpToolDef, desired: number): number {
+  const prop = schemaPropOf(tool, 'limit');
+  let limit = desired;
+  if (prop && typeof prop.maximum === 'number' && Number.isFinite(prop.maximum) && prop.maximum >= 1) {
+    limit = Math.min(limit, Math.floor(prop.maximum));
+  }
+  if (prop && typeof prop.minimum === 'number' && Number.isFinite(prop.minimum) && prop.minimum >= 1) {
+    limit = Math.max(limit, Math.ceil(prop.minimum));
+  }
+  return limit;
+}
+
+function resolveChannelTypesArg(
+  tool: SlackMcpToolDef,
+  propName: string,
+  preferred: readonly string[],
+): string | string[] | undefined {
+  if (preferred.length === 0) return undefined;
+  const prop = schemaPropOf(tool, propName);
+  if (prop?.type === 'array') {
+    const items = isRecord(prop.items) ? prop.items : null;
+    if (Array.isArray(items?.enum)) {
+      const allowed = new Set(items.enum.filter((v): v is string => typeof v === 'string'));
+      const matched = preferred.filter((v) => allowed.has(v));
+      return matched.length > 0 ? matched : undefined;
+    }
+    return [...preferred];
+  }
+  if (Array.isArray(prop?.enum)) {
+    const allowed = new Set(prop.enum.filter((v): v is string => typeof v === 'string'));
+    const joined = preferred.join(',');
+    if (allowed.has(joined)) return joined;
+    return preferred.find((v) => allowed.has(v));
+  }
+  return preferred.join(',');
+}
+
+function extractTextForLineParsing(
+  parsed: unknown,
+  fallbackText: string,
+  keys: readonly string[],
+): string {
+  if (typeof parsed === 'string' && parsed.trim()) return parsed;
+  if (isRecord(parsed)) {
+    for (const key of keys) {
+      if (typeof parsed[key] === 'string' && parsed[key].trim()) {
+        return parsed[key];
+      }
+    }
+  }
+  return fallbackText;
+}
+
+function cleanSlackLabel(raw: string): string | null {
+  const cleaned = raw
+    .trim()
+    .replace(/^[*`"'_]+|[*`"'_,|]+$/g, '')
+    .trim();
+  return cleaned.length > 0 ? cleaned : null;
+}
+
+function normalizeChannelName(raw: string | null, kind: ImOutboundTargetKind): string | null {
+  if (!raw) return null;
+  const cleaned = cleanSlackLabel(raw);
+  if (!cleaned) return null;
+  if (kind === 'channel' && !cleaned.startsWith('#')) return `#${cleaned}`;
+  return cleaned;
 }
 
 function pickProp(props: Set<string>, candidates: readonly string[]): string {
@@ -106,10 +202,11 @@ function parseSlackChannelsFromResult(
   const out: Array<{ id: string; name: string | null; kind: ImOutboundTargetKind }> = [];
   const seen = new Set<string>();
 
-  const pushChannel = (id: string, name: string | null, kind: ImOutboundTargetKind): void => {
-    if (!id || seen.has(id)) return;
+  const pushChannel = (id: string, name: string | null, kind: ImOutboundTargetKind): number => {
+    if (!id || seen.has(id)) return -1;
     seen.add(id);
-    out.push({ id, name, kind });
+    out.push({ id, name: normalizeChannelName(name, kind), kind });
+    return out.length - 1;
   };
 
   const inspectList = (items: unknown[]): void => {
@@ -125,8 +222,7 @@ function parseSlackChannelsFromResult(
         asString(item.display_name) ??
         asString(item.user_name) ??
         asString(item.user);
-      const name = rawName ? (kind === 'channel' && !rawName.startsWith('#') ? `#${rawName}` : rawName) : null;
-      pushChannel(id, name, kind);
+      pushChannel(id, rawName, kind);
     }
   };
 
@@ -140,27 +236,195 @@ function parseSlackChannelsFromResult(
     }
   }
 
-  if (out.length === 0 && text) {
-    const idRe = /\b([CDG][A-Z0-9]{8,15})\b/g;
-    const lines = text.split('\n');
+  const parseText = extractTextForLineParsing(parsed, text, [
+    'channels',
+    'results',
+    'items',
+    'conversations',
+    'result',
+    'text',
+  ]);
+
+  if (out.length === 0 && parseText) {
+    const lines = parseText.split('\n');
     let pendingName: string | null = null;
+    let lastEntryIndex = -1;
     for (const line of lines) {
-      const nameMatch = line.match(/(?:Channel Name|Name)\s*:\s*([^\n,|]+)/i);
-      if (nameMatch?.[1]) {
-        pendingName = nameMatch[1].trim();
+      const trimmed = line.trim();
+      if (!trimmed || /^[-=]{3,}$/.test(trimmed)) {
+        pendingName = null;
+        lastEntryIndex = -1;
+        continue;
       }
-      const inlineMatch = line.match(/([#@][^\s(|]+)\s*\(([CDG][A-Z0-9]{8,15})\)/);
+      const inlineMatch = line.match(
+        /([#@][^\s(|*`]+)\**\s*\(\s*`?([CDG](?=[A-Z0-9]*\d)[A-Z0-9]{7,15})`?\s*\)/,
+      );
       if (inlineMatch?.[1] && inlineMatch?.[2]) {
         const id = inlineMatch[2];
         const kind: ImOutboundTargetKind = id.startsWith('D') ? 'dm' : 'channel';
-        pushChannel(id, inlineMatch[1].trim(), kind);
+        lastEntryIndex = pushChannel(id, inlineMatch[1], kind);
         pendingName = null;
         continue;
       }
-      for (const match of line.matchAll(idRe)) {
+      const nameMatch = line.match(/(?:Channel\s+Name|Name)\**\s*:\s*\**([^\n,|]+)/i);
+      if (nameMatch?.[1]) {
+        const label = cleanSlackLabel(nameMatch[1]);
+        if (label) {
+          if (lastEntryIndex >= 0 && out[lastEntryIndex]?.name === null) {
+            out[lastEntryIndex]!.name = normalizeChannelName(label, out[lastEntryIndex]!.kind);
+          } else {
+            pendingName = label;
+          }
+        }
+      } else {
+        const headingMatch = trimmed.match(/^#{1,4}\s+(?:\d+\.\s+)?(#[^\s(|*`]+)/);
+        if (headingMatch?.[1]) {
+          pendingName = cleanSlackLabel(headingMatch[1]);
+          lastEntryIndex = -1;
+        }
+      }
+      for (const match of line.matchAll(SLACK_CHANNEL_ID_RE)) {
         const id = match[1]!;
         const kind: ImOutboundTargetKind = id.startsWith('D') ? 'dm' : 'channel';
-        pushChannel(id, pendingName, kind);
+        const idx = pushChannel(id, pendingName, kind);
+        if (idx >= 0) lastEntryIndex = idx;
+        pendingName = null;
+      }
+    }
+  }
+
+  return out;
+}
+
+function formatSlackUserName(
+  realName: string | null,
+  displayName: string | null,
+  handle: string | null,
+  email: string | null,
+): string | null {
+  const primary = realName ?? displayName;
+  const normalizedHandle = handle ? handle.replace(/^@+/, '').trim() : null;
+  if (primary && normalizedHandle && primary.toLowerCase() !== normalizedHandle.toLowerCase()) {
+    return `${primary} (@${normalizedHandle})`;
+  }
+  if (primary) return primary;
+  if (normalizedHandle) return `@${normalizedHandle}`;
+  return email;
+}
+
+function parseSlackUsersFromResult(
+  parsed: unknown,
+  text: string,
+): Array<{ id: string; name: string | null; kind: 'dm' }> {
+  const out: Array<{ id: string; name: string | null; kind: 'dm' }> = [];
+  const seen = new Set<string>();
+
+  const pushUser = (id: string, name: string | null): number => {
+    if (!id || seen.has(id)) return -1;
+    seen.add(id);
+    out.push({ id, name: name ? cleanSlackLabel(name) : null, kind: 'dm' });
+    return out.length - 1;
+  };
+
+  const inspectList = (items: unknown[]): void => {
+    for (const item of items) {
+      if (!isRecord(item) || item.deleted === true) continue;
+      const userId = asString(item.id) ?? asString(item.user_id);
+      const rawChannelId = asString(item.dm_channel_id) ?? asString(item.channel_id);
+      const dmChannelId = rawChannelId && rawChannelId.startsWith('D') ? rawChannelId : null;
+      const targetId = dmChannelId ?? userId;
+      if (!targetId) continue;
+      const profile = isRecord(item.profile) ? item.profile : null;
+      const realName =
+        asString(profile?.real_name) ??
+        asString(profile?.real_name_normalized) ??
+        asString(item.real_name);
+      const displayName =
+        asString(profile?.display_name) ??
+        asString(profile?.display_name_normalized) ??
+        asString(item.display_name);
+      const handle = asString(item.name) ?? asString(item.username);
+      const email = asString(profile?.email) ?? asString(item.email);
+      pushUser(targetId, formatSlackUserName(realName, displayName, handle, email));
+    }
+  };
+
+  if (Array.isArray(parsed)) {
+    inspectList(parsed);
+  } else if (isRecord(parsed)) {
+    for (const key of ['users', 'results', 'items', 'members']) {
+      if (Array.isArray(parsed[key])) {
+        inspectList(parsed[key] as unknown[]);
+      }
+    }
+    if (out.length === 0) {
+      const singleId = asString(parsed.id) ?? asString(parsed.user_id);
+      if (singleId && /^[UW][A-Z0-9]{7,15}$/.test(singleId)) {
+        inspectList([parsed]);
+      }
+    }
+  }
+
+  const parseText = extractTextForLineParsing(parsed, text, [
+    'users',
+    'results',
+    'items',
+    'members',
+    'result',
+    'text',
+  ]);
+
+  if (out.length === 0 && parseText) {
+    const lines = parseText.split('\n');
+    let pendingName: string | null = null;
+    let lastEntryIndex = -1;
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed || /^[-=]{3,}$/.test(trimmed)) {
+        pendingName = null;
+        lastEntryIndex = -1;
+        continue;
+      }
+      const mentionMatch = line.match(/<@([UW](?=[A-Z0-9]*\d)[A-Z0-9]{7,15})\|([^>]+)>/);
+      if (mentionMatch?.[1] && mentionMatch?.[2]) {
+        lastEntryIndex = pushUser(mentionMatch[1], mentionMatch[2]);
+        pendingName = null;
+        continue;
+      }
+      const inlineMatch = line.match(
+        /^(?:[-*•]\s+|\d+\.\s+|#{1,4}\s+|User\s*:\s*)?\**([^(\n<|*`][^(\n<|]*?)\**\s*(?:<[^>\n]+>\s*)?\(\s*`?([UW](?=[A-Z0-9]*\d)[A-Z0-9]{7,15})`?\s*\)/i,
+      );
+      if (inlineMatch?.[1] && inlineMatch?.[2]) {
+        lastEntryIndex = pushUser(inlineMatch[2], inlineMatch[1]);
+        pendingName = null;
+        continue;
+      }
+      const nameMatch = line.match(
+        /(?:Real\s+Name|Display\s+Name|Full\s+Name|Username|User\s+Name|Name)\**\s*:\s*\**([^\n,|]+)/i,
+      );
+      if (nameMatch?.[1]) {
+        const label = cleanSlackLabel(nameMatch[1]);
+        if (label) {
+          if (lastEntryIndex >= 0 && out[lastEntryIndex]?.name === null) {
+            out[lastEntryIndex]!.name = label;
+          } else if (!pendingName) {
+            pendingName = label;
+          }
+        }
+      } else {
+        const headingMatch = trimmed.match(/^#{1,4}\s+(?:\d+\.\s+)?(.+)$/);
+        if (headingMatch?.[1]) {
+          const headingLabel = cleanSlackLabel(headingMatch[1]);
+          if (headingLabel && !/^(?:search\s+results?|users?|results?)$/i.test(headingLabel)) {
+            pendingName = headingLabel;
+            lastEntryIndex = -1;
+          }
+        }
+      }
+      for (const match of line.matchAll(SLACK_USER_ID_RE)) {
+        const id = match[1]!;
+        const idx = pushUser(id, pendingName);
+        if (idx >= 0) lastEntryIndex = idx;
         pendingName = null;
       }
     }
@@ -296,6 +560,21 @@ function capabilitiesFromSlackTools(tools: Map<string, SlackMcpToolDef>): ImOutb
     pinMessage: canPin,
     readMessages: canRead,
     sendPoll: false,
+  };
+}
+
+function capabilitiesForSlackTarget(
+  base: ImOutboundTargetCapabilities,
+  chatId: string,
+): ImOutboundTargetCapabilities {
+  if (!/^[UW]/.test(chatId)) return base;
+  return {
+    ...base,
+    sendFile: false,
+    editMessage: false,
+    deleteMessage: false,
+    reactions: false,
+    pinMessage: false,
   };
 }
 
@@ -480,7 +759,50 @@ export function createSlackImOutboundHelper(deps: {
           : [{ teamId: DEFAULT_LEGACY_SCOPE, teamName: avail.binding?.slackUserName ?? null }];
 
       let anyAvailable = false;
+      let anySearchSucceeded = false;
+      let needsQueryHint = false;
       let lastError: string | undefined;
+      const searchErrors: string[] = [];
+      const rawQuery = filter.query?.trim() ?? '';
+      const channelQuery = rawQuery.replace(/^#+/, '').trim();
+      const userQuery = rawQuery.replace(/^@+/, '').trim();
+
+      const invokeChannelTool = async (
+        teamId: string,
+        tool: SlackMcpToolDef,
+        queryText: string,
+      ) => {
+        const isSearchTool = tool.name === 'slack_search_channels';
+        const props = propNamesOf(tool);
+        const queryProp = props.has('query') ? 'query' : props.has('search_term') ? 'search_term' : null;
+        const args: Record<string, unknown> = {};
+        if (queryProp && queryText) {
+          args[queryProp] = queryText;
+        }
+        if (props.has('limit')) {
+          args.limit = resolveSchemaLimit(tool, isSearchTool ? SLACK_SEARCH_LIMIT : SLACK_LIST_LIMIT);
+        }
+        const typeProp = props.has('channel_types') ? 'channel_types' : props.has('types') ? 'types' : null;
+        let optionalTypeProp: string | null = null;
+        if (typeProp) {
+          const preferred = isSearchTool ? SLACK_SEARCH_CHANNEL_TYPES : SLACK_LIST_CHANNEL_TYPES;
+          const resolvedTypes = resolveChannelTypesArg(tool, typeProp, preferred);
+          if (resolvedTypes !== undefined) {
+            args[typeProp] = resolvedTypes;
+            if (!isRequiredProp(tool, typeProp)) {
+              optionalTypeProp = typeProp;
+            }
+          }
+        }
+        let call = await invokeSlackTool(bridge, teamId, tool.name, args, assertCurrent);
+        if (!call.ok && optionalTypeProp && !NON_RETRYABLE_TOOL_ERRORS.has(call.errorCode)) {
+          const fallbackArgs = { ...args };
+          delete fallbackArgs[optionalTypeProp];
+          call = await invokeSlackTool(bridge, teamId, tool.name, fallbackArgs, assertCurrent);
+        }
+        return { call, usedQueryProp: Boolean(queryProp && queryText) };
+      };
+
       for (const binding of bindings) {
         const teamId = binding.teamId;
         const teamName = binding.teamName ?? null;
@@ -492,47 +814,120 @@ export function createSlackImOutboundHelper(deps: {
         }
         anyAvailable = true;
         const caps = capabilitiesFromSlackTools(catalog);
-        const searchTool = findTool(catalog, ['slack_search_channels', 'slack_list_channels', 'conversations_list']);
-        if (!searchTool) continue;
-        const props = propNamesOf(searchTool);
-        const searchArgs: Record<string, unknown> = {};
-        if (props.has('query')) {
-          searchArgs.query = filter.query?.trim() || ' ';
-        }
-        if (props.has('limit')) {
-          searchArgs.limit = 50;
-        }
-        if (props.has('channel_types')) {
-          searchArgs.channel_types = 'public_channel,private_channel,mpim,im';
-        } else if (props.has('types')) {
-          searchArgs.types = 'public_channel,private_channel,mpim,im';
-        }
-        const call = await invokeSlackTool(bridge, teamId, searchTool.name, searchArgs, assertCurrent);
-        if (!call.ok) continue;
-        const found = parseSlackChannelsFromResult(call.parsed, call.text);
-        for (const ch of found) {
+        const seenChatIds = new Set<string>();
+        const pushTarget = (entry: { id: string; name: string | null; kind: ImOutboundTargetKind }): void => {
+          if (!entry.id || seenChatIds.has(entry.id)) return;
+          seenChatIds.add(entry.id);
+          const targetCaps = capabilitiesForSlackTarget(caps, entry.id);
           const spec: ParsedImTargetId = {
             transport: 'official',
             channel: 'slack',
             scopeId: teamId,
-            kind: ch.kind,
-            chatId: ch.id,
+            kind: entry.kind,
+            chatId: entry.id,
             threadId: null,
           };
           targets.push({
             target_id: encodeImTargetId(spec),
             channel: 'slack',
             transport: 'official',
-            kind: ch.kind,
-            name: ch.name,
-            chat_id: ch.id,
+            kind: entry.kind,
+            name: entry.name,
+            chat_id: entry.id,
             thread_id: null,
             scope_id: teamId,
             scope_name: teamName,
-            can_send_text: caps.sendText,
-            can_send_file: caps.sendFile,
-            capabilities: caps,
+            can_send_text: targetCaps.sendText,
+            can_send_file: targetCaps.sendFile,
+            capabilities: targetCaps,
           });
+        };
+
+        const listTool = findTool(catalog, ['slack_list_user_channels', 'slack_list_channels', 'conversations_list']);
+        const searchTool = findTool(catalog, ['slack_search_channels']);
+        const userSearchTool = findTool(catalog, ['slack_search_users']);
+
+        const skipChannelForMention = rawQuery.startsWith('@') && Boolean(userSearchTool);
+        if (!skipChannelForMention) {
+          const primaryChannelTool = channelQuery ? (searchTool ?? listTool) : (listTool ?? searchTool);
+          if (primaryChannelTool) {
+            if (!channelQuery && primaryChannelTool.name === 'slack_search_channels') {
+              needsQueryHint = true;
+            } else {
+              let { call, usedQueryProp } = await invokeChannelTool(teamId, primaryChannelTool, channelQuery);
+              if (
+                !call.ok &&
+                primaryChannelTool === searchTool &&
+                listTool &&
+                !NON_RETRYABLE_TOOL_ERRORS.has(call.errorCode)
+              ) {
+                const fallback = await invokeChannelTool(teamId, listTool, channelQuery);
+                if (fallback.call.ok) {
+                  call = fallback.call;
+                  usedQueryProp = fallback.usedQueryProp;
+                }
+              }
+              if (call.ok) {
+                anySearchSucceeded = true;
+                let found = parseSlackChannelsFromResult(call.parsed, call.text);
+                if (!usedQueryProp && channelQuery) {
+                  const needle = channelQuery.toLowerCase();
+                  found = found.filter(
+                    (ch) =>
+                      ch.id.toLowerCase().includes(needle) ||
+                      (ch.name?.toLowerCase().includes(needle) ?? false),
+                  );
+                }
+                for (const ch of found) {
+                  pushTarget(ch);
+                }
+              } else {
+                searchErrors.push(`${primaryChannelTool.name}: ${call.error}`);
+              }
+            }
+          }
+        }
+
+        if (userQuery && userSearchTool && !rawQuery.startsWith('#')) {
+          const userProps = propNamesOf(userSearchTool);
+          const userQueryProp = userProps.has('query')
+            ? 'query'
+            : userProps.has('search_term')
+              ? 'search_term'
+              : null;
+          const userArgs: Record<string, unknown> = {};
+          if (userQueryProp) {
+            userArgs[userQueryProp] = userQuery;
+          }
+          if (userProps.has('limit')) {
+            userArgs.limit = resolveSchemaLimit(userSearchTool, SLACK_SEARCH_LIMIT);
+          }
+          const userCall = await invokeSlackTool(bridge, teamId, userSearchTool.name, userArgs, assertCurrent);
+          if (userCall.ok) {
+            anySearchSucceeded = true;
+            const foundUsers = parseSlackUsersFromResult(userCall.parsed, userCall.text);
+            for (const user of foundUsers) {
+              pushTarget(user);
+            }
+          } else {
+            searchErrors.push(`${userSearchTool.name}: ${userCall.error}`);
+          }
+        }
+      }
+
+      let note: string | undefined;
+      if (anyAvailable) {
+        const baseNote =
+          needsQueryHint && targets.length === 0 && searchErrors.length === 0
+            ? 'Slack requires a non-empty query to search channels or users (pass query with a channel name, person name, email, or user ID). Advanced Slack search/canvas tools remain in cindy_slack.'
+            : 'Slack targets come from workspace search; pass query to find specific channels or DMs. Advanced Slack search/canvas tools remain in cindy_slack.';
+        if (searchErrors.length > 0) {
+          const prefix = anySearchSucceeded
+            ? 'Partial Slack target search error'
+            : 'Slack target search failed';
+          note = `${prefix} (${searchErrors.join('; ')}). ${baseNote}`;
+        } else {
+          note = baseNote;
         }
       }
 
@@ -544,7 +939,7 @@ export function createSlackImOutboundHelper(deps: {
         ...(anyAvailable
           ? {
               incomplete: true,
-              note: 'Slack targets come from workspace search; pass query to find specific channels or DMs. Advanced Slack search/canvas tools remain in cindy_slack.',
+              note,
             }
           : {}),
       });
