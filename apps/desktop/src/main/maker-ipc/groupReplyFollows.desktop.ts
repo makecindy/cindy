@@ -1,4 +1,4 @@
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
 import type { GroupToolOutcome } from '@cindy/mcps';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../appSessionState.js';
 import { tryGetDbClient } from '../localDb/client/current.js';
@@ -66,6 +66,13 @@ function follows(): GroupReplyFollows | null {
   const unavailable: GroupToolOutcome = { ok: false, errorCode: 'CHAT_UNAVAILABLE', message: 'Group chat is not ready.' };
   const created = createGroupReplyFollows({
     load: () => store.read().records,
+    async activeSessionIds(ids) {
+      const db = tryGetDbClient();
+      if (!db) return undefined;
+      const rows = await db.drizzle.select({ id: sessions.id }).from(sessions)
+        .where(and(inArray(sessions.id, ids), eq(sessions.status, 'active')));
+      return new Set(rows.map(row => row.id));
+    },
     save: records => store.writePatch({ records }),
     readMessages: input => runTaskActionRequest(async () => (await host?.agentTools()?.readMessages(input)) ?? unavailable),
     deliver: input => host ? host.deliver(input) : Promise.resolve('retry'),

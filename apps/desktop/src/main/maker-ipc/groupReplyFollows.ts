@@ -77,6 +77,7 @@ export interface GroupReplyFollowsDeps {
   readMessages(input: { groupId: string; threadRootId?: string; afterSeq: string; limit: number }): Promise<GroupToolOutcome>;
   deliver(input: GroupReplyFollowDelivery): Promise<GroupReplyFollowDeliveryResult>;
   current(): boolean;
+  activeSessionIds?(ids: string[]): Promise<Set<string> | undefined>;
   now?: () => number;
   log?: { warn(message: string, meta?: Record<string, unknown>): void };
 }
@@ -358,9 +359,27 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
 
   return {
     follow,
-    reserve(): GroupReplyFollowReservation | string {
+    async reserve(): Promise<GroupReplyFollowReservation | string> {
       if (!current()) return '跟进群回复暂不可用。';
-      if (readAll().length + reservations.size >= GROUP_REPLY_FOLLOW_MAX_RECORDS) {
+      const records = readAll();
+      let count = records.length;
+      if (count + reservations.size >= GROUP_REPLY_FOLLOW_MAX_RECORDS && records.length && deps.activeSessionIds) {
+        const ids = [...new Set(records.map(record => record.sessionId))];
+        const active = await deps.activeSessionIds(ids);
+        if (!active || !current()) return '跟进群回复暂不可用。';
+        const inactive = records.filter(record => !active.has(record.sessionId));
+        if (inactive.length) {
+          write(latest => {
+            for (const record of inactive) {
+              const key = keyOf(record);
+              const saved = latest.get(key);
+              if (saved?.sessionId === record.sessionId && saved.createdAt === record.createdAt) latest.delete(key);
+            }
+          });
+        }
+        count = readAll().length;
+      }
+      if (count + reservations.size >= GROUP_REPLY_FOLLOW_MAX_RECORDS) {
         return `当前账号同时跟进的群消息已达上限（${GROUP_REPLY_FOLLOW_MAX_RECORDS} 条），请稍后再试。`;
       }
       const token = Symbol();
