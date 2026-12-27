@@ -14,6 +14,7 @@ import { getSessionProvider, hasSessionProvider, normalizeSessionProviderId, set
 import { unbindModelGroupSession } from '../model-groups/sessionBindings.js';
 import { resolveDeviceHandoffWindow, resolveRemoteProviderRoute, type DeviceProviderCatalogRead } from '../remote-agent/controller/deviceCatalog.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { resolveFinalPiSwitchWindow } from './modelSwitchGateInput.js';
 import { remoteWindowFailureMessage } from './modelSelectionDiagnosticsCore.js';
 import { projectPendingAgentSwitchIntent, rememberExplicitAgentSelection, type PendingAgentSwitchIntent } from './sessionAgentSwitchHandler.js';
 import {
@@ -216,7 +217,8 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
     const remoteTargetScope = isProviderShareAgentDeviceId(runtimeStatus.agentDeviceId)
       ? runtimeStatus.agentDeviceId
       : null;
-    const sessionContextWindowBudget = remoteTargetScope ? readSessionContextWindowBudget(sessionId) : null;
+    const verifyOwnerPiWindow = ownerWindowRebuild && agentKind === 'pi' && !!runtimeStatus.sdkSessionId;
+    const sessionContextWindowBudget = remoteTargetScope || verifyOwnerPiWindow ? readSessionContextWindowBudget(sessionId) : null;
     let resolvedShareTargetProviderId = remoteTargetScope ? targetProviderId : null;
     let rawRemoteContextWindowBudget = remoteTargetScope
       ? resolveProviderShareClientBudget({
@@ -261,6 +263,9 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
       targetContextWindow = resolveDeviceHandoffWindow(
         catalog, recheckExecutor, agentKind, model, targetProviderId, rawRemoteContextWindowBudget,
       ) ?? undefined;
+      if (verifyOwnerPiWindow && targetContextWindow !== undefined && sessionContextWindowBudget !== null) {
+        targetContextWindow = Math.min(targetContextWindow, sessionContextWindowBudget);
+      }
       const currentShareProviderId = remoteTargetScope && runtimeStatus.model
         ? (currentProviderId ?? effectiveSourceIdForModel(catalog.views, null, runtimeStatus.model, agentKind))
         : null;
@@ -348,6 +353,8 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
       rebuiltForWindow = prepared === 'rebuilt';
       if (verifyWindowOnSend && !rebuiltForWindow) live = maker.getSession(sessionId);
     }
+    const previousPiUsage = verifyOwnerPiWindow && !rebuiltForWindow ? live?.getUsageSnapshot() : undefined;
+    let switchedPiRuntime: typeof live;
     const checkFire = internalOptions.assertScheduledModelCurrent;
     const scheduledModelGuard = checkFire ? {
       assertScheduledModelCurrent: () => {
@@ -395,10 +402,12 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
         await startSelectedDeviceRuntime(sessionId, {
           agentKind, model, providerId: targetProviderId, agentDeviceId: runtimeStatus.agentDeviceId, ...runtimeAxes,
         }, assertCanApply, wireModelId);
+        if (verifyOwnerPiWindow && !rebuiltForWindow) switchedPiRuntime = maker.getSession(sessionId);
       } else if (live) {
         try {
           await live.setModel(model, { ...scheduledModelGuard, providerId: targetProviderId, remoteRuntimeAxes: runtimeAxes, remoteRuntimeWireModelId: wireModelId,
             ...(targetEffort ? { effort: targetEffort } : {}), ...remoteModelSwitchPrefs });
+          if (verifyOwnerPiWindow) switchedPiRuntime = live;
         } catch (error) {
           await withRehydrateCloseSuppressed(sessionId, () => maker.closeSessionIfCurrent(live, 'runtime-refresh'));
           throw error;
@@ -426,6 +435,45 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
           if (targetEffort && (axisOnly || agentKind === 'codex')) await live.setEffort?.(targetEffort);
           await live.setFastMode?.(targetFastMode);
         }
+        if (verifyOwnerPiWindow) switchedPiRuntime = live;
+      }
+    }
+    if (switchedPiRuntime && targetContextWindow && contextOverflowRolloverHolder) {
+      const switched = switchedPiRuntime;
+      try {
+        assertRuntimeOwnerCurrent();
+        const usage = await switched.getContextUsage();
+        assertRuntimeOwnerCurrent();
+        if (maker.getSession(sessionId) !== switched || isSessionInTurn(sessionId)) {
+          throwIpcError('PRECONDITION_FAILED', 'The Pi session changed during window verification');
+        }
+        const finalWindow = resolveFinalPiSwitchWindow(usage.maxTokens, targetContextWindow, true);
+        if (usage.model !== model || finalWindow === undefined) {
+          throwIpcError('MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN', 'Pi did not confirm the requested model and context window');
+        }
+        if (!Number.isFinite(usage.totalTokens) || usage.totalTokens < 0) {
+          throwIpcError('MODEL_CONTEXT_USAGE_UNKNOWN', 'Pi did not confirm the current context usage');
+        }
+        if (finalWindow < targetContextWindow || usage.totalTokens > (previousPiUsage?.contextTokens ?? 0)) {
+          const prepared = await contextOverflowRolloverHolder.prepareModelWindowSwitch(sessionId, {
+            contextWindow: finalWindow,
+            verifiedHandoffWindow: finalWindow,
+            minimumContextTokens: Math.max(previousPiUsage?.contextTokens ?? 0, usage.totalTokens),
+            nextInputChars: internalOptions.nextInputChars,
+            recheckTargetPressure: true,
+            confirmedTargetPressure: true,
+            assertCanCommit: () => {
+              assertRuntimeOwnerCurrent();
+              assertSharedTaskCurrent.admit();
+            },
+          });
+          if (prepared !== 'not-needed' && prepared !== 'rebuilt') {
+            throwIpcError('PRECONDITION_FAILED', 'Pi final context window could not be verified; runtime selection was not changed');
+          }
+        }
+      } catch (error) {
+        await withRehydrateCloseSuppressed(sessionId, () => maker.closeSessionIfCurrent(switched, 'runtime-refresh', { afterCurrentTurn: true }));
+        throw error;
       }
     }
     assertRuntimeOwnerCurrent();

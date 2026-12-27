@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
 import { resolveDeviceHandoffWindow, type DeviceProviderCatalogRead } from '../../remote-agent/controller/deviceCatalog';
+import { readSessionContextWindowBudget } from '../../maker-host/session-context-budget-store';
 import { clearSessionProvider } from '../../maker-host/session-provider-store';
 import { sanitizePendingManualModelChoice } from '../pendingRemoteModelChoice';
 import { testModelChoiceStore } from './helpers/modelChoiceStore';
@@ -18,7 +19,10 @@ import type { ApplySessionRuntimeSelection } from '../sessionRuntimeSelectionApp
 import { acceptSessionRuntimeMutation, clearSessionRuntimeControlState,
   getPendingSessionRuntimeMutation, getSessionRuntimeControlSnapshot, type SessionRuntimeProfile } from '../sessionRuntimeControl';
 
+vi.mock('../../maker-host/session-context-budget-store.js', () => ({ readSessionContextWindowBudget: vi.fn(() => null) }));
+
 beforeEach(() => {
+  vi.mocked(readSessionContextWindowBudget).mockReset();
   clearSessionProvider('s1');
   clearSessionRuntimeControlState('s1');
 });
@@ -32,6 +36,7 @@ function setup(
   const row = { source: null, status: 'active', orcaRole: role, agentKind: agent, model: 'old', providerId: 'provider',
     agentDeviceId: 'executor', effort: 'high', fastMode: false, remoteHostId: null, sdkSessionId: 'native', clearedAt: null };
   const runtime = { isTurnRunning: () => false, getUsageSnapshot: () => ({ contextTokens: state.tokens, contextWindow: 1000000 }),
+    getContextUsage: vi.fn(async () => ({ model: 'new', maxTokens: state.window, totalTokens: state.tokens })),
     setModel: vi.fn(), setFastMode: vi.fn(), requiresModelSwitchRebuild: vi.fn(async () => false) };
   let live: typeof runtime | undefined = cold ? undefined : runtime;
   const close = vi.fn(async () => { live = undefined; });
@@ -60,7 +65,7 @@ function setup(
   const clearProviderGroupBinding = vi.fn(async () => {});
   const bindings = {
     broadcastSessionPatched: vi.fn(),
-    maker: { getSession: () => live, closeSession: close }, agentSwitchPending: pending,
+    maker: { getSession: () => live, closeSession: close, closeSessionIfCurrent: close }, agentSwitchPending: pending,
     isSessionInTurn: () => false,
     assertAgentDeviceRouteUsable: vi.fn(async () => null), readUsableAgentDeviceCatalog: readProviders,
     resolveHandoffWindow: async () => null, contextOverflowRolloverHolder: rollover,
@@ -120,6 +125,54 @@ describe('device-link owner switching an existing Pi session on another computer
     expect(h.rebuild).not.toHaveBeenCalled();
     expect(h.close).not.toHaveBeenCalled();
   });
+
+  it('hands off before switching when the task budget is smaller than the Pi catalog window', async () => {
+    const h = setup('pi', null);
+    vi.mocked(readSessionContextWindowBudget).mockReturnValue(100_000);
+    h.state.window = 300_000;
+    h.state.tokens = 95_000;
+    const prepare = vi.spyOn(h.rollover, 'prepareModelWindowSwitch');
+    await fromPhone(() => h.stage());
+    await h.send();
+    expect(prepare).toHaveBeenCalledExactlyOnceWith('s1', expect.objectContaining({
+      contextWindow: 100_000, verifiedHandoffWindow: 100_000,
+    }));
+    expect(h.runtime.setModel).not.toHaveBeenCalled();
+    expect(h.runtime.getContextUsage).not.toHaveBeenCalled();
+    expect(h.rebuild).toHaveBeenCalledOnce();
+    expect(h.persist).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { cached: 95_000, final: 100_000 },
+    { cached: 20_000, final: 200_000 },
+  ])('uses the executor reading before committing a hot switch (final window $final)', async ({ cached, final }) => {
+    const h = setup('pi', null);
+    h.state.tokens = cached;
+    h.runtime.getContextUsage.mockResolvedValue({ model: 'new', maxTokens: final, totalTokens: final * 0.95 });
+    const prepare = vi.spyOn(h.rollover, 'prepareModelWindowSwitch');
+    await fromPhone(() => h.stage());
+    await h.send(120);
+    expect(h.runtime.setModel).toHaveBeenCalledBefore(h.runtime.getContextUsage);
+    expect(prepare).toHaveBeenLastCalledWith('s1', expect.objectContaining({
+      contextWindow: final, verifiedHandoffWindow: final, nextInputChars: 120,
+    }));
+    expect(h.rebuild).toHaveBeenCalledOnce();
+    expect(h.rebuild).toHaveBeenCalledBefore(h.persist);
+    expect(h.pending.get('s1')).toBeUndefined();
+  });
+
+  it.each([{ model: 'old', maxTokens: 300_000 }, { model: 'new', maxTokens: 0 }])(
+    'retires a switched runtime with an unverified final window (%j)', async reading => {
+      const h = setup('pi', null);
+      h.runtime.getContextUsage.mockResolvedValue({ ...reading, totalTokens: 10_000 });
+      await fromPhone(() => h.stage());
+      await expect(h.send()).rejects.toMatchObject({ code: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' });
+      expect(h.close).toHaveBeenCalledOnce();
+      expect(h.persist).not.toHaveBeenCalled();
+      expect(h.pending.get('s1')?.requiresModelReselection).toBe(true);
+    },
+  );
 
   it('rechecks a saved owner choice after restart before committing it to the session', async () => {
     const store = testModelChoiceStore(() => 'account');

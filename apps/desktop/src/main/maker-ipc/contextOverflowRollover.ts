@@ -666,6 +666,7 @@ interface ModelWindowSwitchTarget {
   contextWindow: number;
   verifiedCurrentWindow?: number | null;
   verifiedHandoffWindow?: number | null;
+  minimumContextTokens?: number;
   nextInputChars?: number;
   recheckTargetPressure?: boolean;
   rebuildFreshSwitchHandoff?: boolean;
@@ -1094,10 +1095,13 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       liveUsage && Number.isFinite(liveUsage.contextTokens) && liveUsage.contextTokens >= 0
         ? liveUsage.contextTokens
         : null;
-    const contextTokens =
+    const contextTokens = Math.max(
       liveContextTokens !== null && (liveContextTokens > 0 || persistedContextTokens === 0)
         ? liveContextTokens
-        : persistedContextTokens;
+        : persistedContextTokens,
+      typeof target.minimumContextTokens === 'number' && Number.isFinite(target.minimumContextTokens)
+        ? target.minimumContextTokens : 0,
+    );
     if (target.rebuildFreshSwitchHandoff && contextTokens !== 0) return 'unknown-context';
     const reportedCurrentWindow =
       liveUsage && Number.isFinite(liveUsage.contextWindow) && liveUsage.contextWindow > 0
