@@ -19,7 +19,7 @@ vi.mock('../../localDb/client/current', () => ({
   getCurrentDbClientSnapshot: currentDbClientMocks.getCurrentDbClientSnapshot,
 }));
 
-import { discoverTranscriptSources, refreshLocalSkillUsageAnalytics } from '../usageIndexer';
+import { discoverTranscriptSources, localSkillUsageCompletedAt, refreshLocalSkillUsageAnalytics } from '../usageIndexer';
 
 const codexThreadId = '019ed672-e5d3-70b0-a160-8bb7e8f3a0b1';
 const desktopCodexThreadId = '019ed672-e5d3-70b0-a160-8bb7e8f3a0b2';
@@ -779,6 +779,30 @@ describe('discoverTranscriptSources', () => {
       expect(readCallCount).toBe(3);
       expect(row.count).toBe(0);
       expect(activeVersion).toBe('6');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('reports completion only while the latest refresh read every transcript', async () => {
+    const root = await makeTempRoot();
+    const homeDir = path.join(root, 'home');
+    const codexHome = path.join(homeDir, '.codex');
+    await writeJsonl(path.join(codexHome, 'sessions', '2026', '06', '20', 'rollout-0000.jsonl'));
+    const db = createUsageDb();
+    let sizeBytes = 1;
+    const run = (readTranscriptFile: () => Promise<string>) => refreshLocalSkillUsageAnalytics(db, {
+      homeDir, appDataDir: path.join(root, 'roaming'), userDataDir: path.join(root, 'userData'),
+      env: { CODEX_HOME: codexHome }, nowMs,
+      statSource: async () => ({ mtimeMs: nowMs, sizeBytes: sizeBytes++ }),
+      readTranscriptFile,
+    });
+    try {
+      expect(localSkillUsageCompletedAt(db)).toBeNull();
+      await run(async () => '{}\n');
+      expect(localSkillUsageCompletedAt(db)).toEqual(expect.any(Number));
+      await run(async () => { throw new Error('unreadable'); });
+      expect(localSkillUsageCompletedAt(db)).toBeNull();
     } finally {
       db.close();
     }

@@ -1161,7 +1161,7 @@ describe('abnormal exit diagnosis guidance (issue #14800)', () => {
     expect(line).toContain('Event 2004');
   });
 
-  it.each(['win32', 'darwin'] as const)(
+  it.each(['win32', 'darwin', 'linux'] as const)(
     'initStartupDiagnostics logs platform-appropriate abnormal exit guidance on %s',
     async (platform) => {
       const markerDir = path.join(tmpDir, 'diagnostics', 'run-markers');
@@ -1197,6 +1197,9 @@ describe('abnormal exit diagnosis guidance (issue #14800)', () => {
           .map((call) => String(call[0]))
           .find((line) => line.includes('NO exit record'));
         expect(abnormalLine).toBeDefined();
+        expect(abnormalLine).not.toContain('the main event loop was hung');
+        expect(abnormalLine).toContain('failed to persist run marker');
+        expect(abnormalLine).toContain('eventLoopDelayMaxMs');
         if (platform === 'win32') {
           expect(abnormalLine).toContain('Windows WER (AppHang)');
           expect(abnormalLine).toContain('Event 2004');

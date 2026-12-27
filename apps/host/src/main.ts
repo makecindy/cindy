@@ -97,7 +97,8 @@ import { getSelectedNewMakerRoute } from '../../desktop/src/main/maker-host/newM
 import { parseTurnInboxPolicy } from '@cindy/maker-shared/live-task-priority';
 import { isModelSelectableForNewRoute, isModelVisible, type AgentKind, type ProviderView } from '@cindy/model-providers';
 import { createHostCompanionAssembly, createHostCompanionUserInput, createHostSessionReader, holdHostCompanionProfile, subscribeHostCompanionAuth } from './agent/companion-assembly.js';
-import { recoverHostCompanionInvitations, type CompanionProfileIpcPorts } from './ipc-bindings/companion-profile.js';
+import { resumeHostCompanions } from './ipc-bindings/companion-packages.js';
+import type { CompanionProfileIpcPorts } from './ipc-bindings/companion-profile.js';
 import { createHostCompanionStart } from './agent/companion-start.js';
 import { disposeBotSkillRuntimeCache } from '../../desktop/src/main/maker-ipc/botSkillRuntimeCache.js';
 import { createHostCompanionProjectNamer, type HostCompanionProfilePorts } from './agent/companion-local.js';
@@ -3023,6 +3024,8 @@ const contextRecovery = createHostContextRecoveryWiring({
   log: createLogger('context-recovery'),
   rehydrateColdPiRuntimeForWindowVerification: sessionId => runtimeSelection.rehydrateColdPiRuntimeForWindowVerification(sessionId),
 });
+const isSessionTurnPendingCompletion = (id: string): boolean => agentGraph?.maker.getSession(id)?.isTurnRunning() === true
+  || inputQueue.isTurnRunning(id) || inputQueue.isTurnRecovering(id);
 const hostAutoTitle = createHostAutoTitle({
   getAutoReview: () => agentGraph?.autoReview ?? null,
   getMaker: () => agentGraph?.maker ?? null,
@@ -3030,8 +3033,7 @@ const hostAutoTitle = createHostAutoTitle({
   profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
   hasEnabledUserMessageHookGhost: () => Boolean(plugins?.taskPlugins.hasEnabledUserMessageHookGhost()),
   drainHistories: () => inputQueue.drainHistories(),
-  isSessionTurnPendingCompletion: id => agentGraph?.maker.getSession(id)?.isTurnRunning() === true
-    || inputQueue.isTurnRunning(id) || inputQueue.isTurnRecovering(id),
+  isSessionTurnPendingCompletion,
   publish: event => eventHub.publish(event),
 });
 eventHub.subscribe(hostAutoTitle.observe);
@@ -3041,6 +3043,7 @@ const hostTaskSummary = createHostTaskSummary({
   getMaker: () => agentGraph?.maker ?? null,
   profileHoldReason: () => inputQueue.profileHoldReason(),
   profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
+  isSessionTurnPendingCompletion,
   publish: event => eventHub.publish(event),
 });
 const hostModelGroups = createHostModelGroups({
@@ -4256,6 +4259,10 @@ const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiri
   gatewayMedia: modelServices.gatewayMedia,
   admission: profileOccupancy.admission, documentScope: null, sessionControlAdmission,
   applySessionModelPreference, assertHostIpcWritable, canPublishSkillhub, companionCloudReads, companionProfilePorts,
+  companionAutomations: {
+    automationLoader: () => hostScheduler.companionAutomationLoader(),
+    automationScheduler: () => hostScheduler.companionAutomationScheduler(),
+  },
   currentGateway, eventHub, generatedImages, ghostsIpcService, hostAutoTitle, hostAuxiliaryModels,
   hostGoal, hostLog, hostModelGroups, hostProfile, hostProviderBindings, hostProviderGroups,
   hostProviderSettings, hostSessionStop, hostTaskSummary, hostWriteRefusal, inputQueue,
@@ -4300,7 +4307,7 @@ const hostRegionalIm = imRegionalProductionFor(hostAssemblyContext);
 
 function resumeCompanionInvitations(): void {
   if (runtime.state !== 'ready' || !account.authenticated || authClosed || hostWriteRefusal()) return;
-  void recoverHostCompanionInvitations(profileDir, hostAssemblyContext.companionProfile).catch(error =>
+  void resumeHostCompanions(profileDir, hostAssemblyContext.companionProfile).catch(error =>
     companionLog.warn('companion invitation recovery postponed', { error: error instanceof Error ? error.name : typeof error }));
 }
 const ipcRoute = createSkillhubHostIpcRoute({
