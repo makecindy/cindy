@@ -1,7 +1,7 @@
 import { pendingTurnEndSnapshot } from '../git-snapshot/turnEndSnapshot.js';
 import { isSilencedTurnEvent } from '../maker-ipc/turnNotificationState.js';
 import { effectiveScheduledTargetModel, hasScheduledModelOverride } from '../../shared/scheduledCompanionModel';
-import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline';
+import { parseScheduledModelBaseline, type ScheduledModelBaseline } from '../../shared/scheduledModelBaseline';
 import { scheduledBillingHold, rejectScheduledBilling, claimScheduledBillingNotice } from './billingHolds.js';
 import { isGrokBillingRejection } from '../../shared/usageLimitRecovery.js';
 import type { SessionRowSnapshot } from '../localDb/sessionDispatchSnapshot.js';
@@ -1033,13 +1033,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
   private async boundRouteTakenBack(sessionId: string, holder: EphemeralSessionHolder): Promise<boolean> {
     const route = holder.boundRoute;
     if (!route || route.sessionId !== sessionId || !this.deps.applyQueuedModelSelection) return false;
-    if (route.shared) return true;
-    const own = parseScheduledModelBaseline(route.ownModel);
-    if (!own) return false;
     const row = await this.runtime.getSessionRowSnapshot(sessionId);
-    return !!row && !row.scheduledModelBaseline && dbToMakerEngineKind(row.agentKind) === own.agentKind
-      && row.model === own.model && (row.providerId ?? null) === own.providerId
-      && (row.agentDeviceId ?? null) === (own.agentDeviceId ?? null);
+    return (route.shared || !row?.scheduledModelBaseline) && keepsOwnRoute(route, row);
   }
 
   private canDefer(schedule: Schedule, ctx: FireContext): boolean {
@@ -2177,7 +2172,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         this.runtime.getSessionRowSnapshot(sessionId),
       ]);
       let [initialMeta, initialRow] = await readBoundSession();
-      if (resolvedSelection && holder.boundRoute) holder.boundRoute.ownModel = initialRow?.scheduledModelBaseline;
+      rememberOwnRoute(holder.boundRoute, initialRow, !!resolvedSelection);
       if (initialRow?.status === 'archived' && schedule.source !== 'bot'
         && !this.runtime.isManagedScheduledTarget(initialRow)
         && !primaryHostTargetIsRemote(schedule, initialRow) && !primaryHostTargetIsRemote(schedule, resolvedSelection)) {
@@ -2462,7 +2457,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
             ]);
             meta = refreshedMeta;
             if (refreshedRow) row = refreshedRow;
-            if (holder.boundRoute) holder.boundRoute.ownModel = row.scheduledModelBaseline;
+            rememberOwnRoute(holder.boundRoute, row, true);
             if (resolvedSelection.agentKind === 'acp') {
               const pluginResult = await dispatchBoundPluginEngine(meta, row, resolvedSelection);
               if (pluginResult !== null) return pluginResult;
@@ -4228,7 +4223,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
             preSwitchLive, preSwitchStored, routingBaseline.deferredSelection.agentKind,
           );
           if (
-            (switchSource && switchSource !== preSwitchLive && !holder.boundRoute?.shared) ||
+            (switchSource && switchSource !== preSwitchLive && !(holder.boundRoute?.shared && keepsOwnRoute(holder.boundRoute, preRow))) ||
             !prePermissions ||
             enqueuedPermissions?.permissionMode !== prePermissions.permissionMode ||
             enqueuedPermissions.planMode !== prePermissions.planMode
@@ -6221,7 +6216,32 @@ interface EphemeralSessionHolder {
 interface BoundRoute {
   sessionId: string;
   shared: boolean;
-  ownModel?: string | null;
+  own?: OwnRoute;
+}
+
+type OwnRoute = Pick<ScheduledModelBaseline, 'agentKind' | 'model' | 'providerId' | 'agentDeviceId'> & { scopeId?: string };
+
+function readOwnRoute(row: SessionRowSnapshot | null): OwnRoute | undefined {
+  if (row?.scheduledModelBaseline) {
+    const saved = parseScheduledModelBaseline(row.scheduledModelBaseline);
+    return saved && !saved.pendingBotProfileVersion ? saved : undefined;
+  }
+  return row?.model
+    ? { agentKind: dbToMakerEngineKind(row.agentKind), model: row.model, providerId: row.providerId, agentDeviceId: row.agentDeviceId }
+    : undefined;
+}
+
+function rememberOwnRoute(route: BoundRoute | undefined, row: SessionRowSnapshot | null, switched: boolean): void {
+  if (route) route.own = switched && !row?.scheduledModelBaseline ? undefined : readOwnRoute(row);
+}
+
+function keepsOwnRoute({ own }: BoundRoute, row: SessionRowSnapshot | null): boolean {
+  const current = readOwnRoute(row);
+  if (!own || !current) return false;
+  return (own.scopeId !== undefined && own.scopeId === current.scopeId)
+    || (own.agentKind === current.agentKind && own.model === current.model
+      && (own.providerId ?? null) === (current.providerId ?? null)
+      && (own.agentDeviceId ?? null) === (current.agentDeviceId ?? null));
 }
 
 interface HeadlessGhostSetupTurnGuard {

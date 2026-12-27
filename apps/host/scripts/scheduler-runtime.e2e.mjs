@@ -966,6 +966,48 @@ setInterval(() => {}, 1000);
     assert.deepEqual(task.route(), task.own);
     await invoke('delete', plan.id);
   }
+  for (const other of ['no other', 'an ended', 'a waiting']) {
+    const label = `${other} automation`;
+    const task = await boundTask(`own-model-repicked-${other.replace(' ', '-')}`);
+    const catalog = providers[1].models['claude-code'];
+    providers[1].models['claude-code'] = [...catalog, { ...catalog[0], id: 'picked-model' }];
+    const release = await acquireSendToSessionLock(task.id);
+    const due = waiting(task.id, 1);
+    const plans = [await task.plan({ ...chosen('codex'), prompt: 'first plan' })];
+    await due;
+    nativeCompletionBarrier = { sessionId: task.id, resume: Promise.withResolvers() };
+    const sent = waiting(task.id, 1);
+    for (const text of ['running message', 'waiting message']) await queue.enqueue(task.id, { clientId: `${task.id}-${text}`, text }, undefined, {});
+    await sent;
+    release();
+    const inLine = async count => {
+      for (let remaining = 200; remaining > 0 && !(task.turnsOf('running message').length && queue.projection(task.id).pendingQueue.length === count); remaining--) await delay(50);
+      assert.deepEqual([task.turnsOf('running message').length, queue.projection(task.id).pendingQueue.length], [1, count], label);
+    };
+    await inLine(2);
+    if (other !== 'no other') plans.push(await task.plan({ ...chosen('claude-code'), prompt: 'second plan', ...(other === 'an ended' ? { recurring: true, intervalMs: 600 } : {}) }));
+    if (other === 'an ended') {
+      assert.deepEqual(await settledOnce(plans[1].id), ['session-running']);
+      await hostScheduler.mcp.getScheduler().update(plans[1].id, { intervalMs: 3_600_000 });
+    }
+    if (other === 'a waiting') await inLine(3);
+    await runtimeSelection.setModel(task.id, 'picked-model', 'chosen-source');
+    nativeCompletionBarrier.resume.resolve();
+    nativeCompletionBarrier = undefined;
+    assert.deepEqual(await settledOnce(plans[0].id), ['failed'], `${label}: a model the person picks stops the automation that already switched the task`);
+    assert.match((await invoke('list-runs', plans[0].id, 1))[0].errorMsg, /route changed before queued dispatch/);
+    if (other === 'a waiting') {
+      assert.deepEqual(await settledOnce(plans[1].id), ['routine-dispatch-invalidated'], 'the waiting automation comes back later');
+      await invoke('run-now', plans[1].id);
+    }
+    assert.deepEqual(turns.filter(turn => turn.sessionId === task.id).map(turn => [turn.agentKind, turn.model]), [
+      ['claude-code', 'fixture-model'], ['claude-code', 'picked-model'], ...(other === 'a waiting' ? [['claude-code', 'chosen-model']] : []),
+    ], label);
+    assert.deepEqual(await task.say('own reply'), [['claude-code', 'picked-model']]);
+    assert.deepEqual(task.route(), { ...task.own, model: 'picked-model', providerId: 'chosen-source' }, `${label}: the picked model stays`);
+    for (const plan of plans) await invoke('delete', plan.id);
+    providers[1].models['claude-code'] = catalog;
+  }
   {
     const task = await boundTask('own-model-line');
     nativeCompletionBarrier = { sessionId: task.id, resume: Promise.withResolvers() };
