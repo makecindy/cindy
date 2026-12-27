@@ -397,6 +397,7 @@ export function PeerFileTransport() {
       available.current;
     let busy = false;
     const imageProbeCooldown = createPeerTransferCooldown();
+    const slowDownloadCooldown = createPeerTransferCooldown();
     const deviceGenerations = new Map<string, object>();
     const captureDevice = (device: string) => {
       const generation = deviceGenerations.get(device);
@@ -557,7 +558,9 @@ export function PeerFileTransport() {
       const current = captureDevice(device);
       if (!current() || signal?.aborted) throw new Error("FILE_PEER_CANCELLED");
       const trace = readTrace || nextFileTrace();
+      const downloadCooldown = url !== null && !range && !preview ? slowDownloadCooldown : undefined;
       const remaining = cooldown.current.remaining(device) ||
+        downloadCooldown?.remaining(device) ||
         (image && connection?.device !== device ? imageProbeCooldown.remaining(device) : 0);
       if (remaining) {
         mobileDebugLog("debug", "files", "direct transfer skipped", {
@@ -1011,6 +1014,7 @@ export function PeerFileTransport() {
         target = undefined;
         complete = true;
         cooldown.current.success(device);
+        downloadCooldown?.success(device);
         mobileDebugLog("debug", "files", "direct transfer done", {
           trace,
           ms: Date.now() - startedAt,
@@ -1083,7 +1087,8 @@ export function PeerFileTransport() {
           return null;
         }
         if (probeTimedOut) imageProbeCooldown.fail(device);
-        else if (watchdogReason !== "slow" && step !== "open" && !(requireStream && !requireStream()))
+        else if (watchdogReason === "slow") downloadCooldown?.fail(device);
+        else if (step !== "open" && !(requireStream && !requireStream()))
           cooldown.current.fail(device);
         return null;
       } finally {

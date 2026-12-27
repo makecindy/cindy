@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AgentNetSessionLinks, type SessionHandle } from "@cindy/agent-net/portable";
 import { BACKGROUND_STOP_GRACE_MS } from "@/device-link/backgroundConnection";
 import { PeerFileTransport } from "@/device-link/peerFileTransport";
+import { createMobileMakerTransport, type RemoteInvoke } from "@/device-link/mobileMakerTransport";
 import { createMediaReadWindow } from "@/device-link/peerReadWindow";
 import { DirectLinkTransport } from "@/device-link/DirectLinkTransport";
 import { createDirectRuntimeBridge, parseFilePeerRequest, parsePeerAttachmentRef, readDeviceFile } from "@cindy/device-link";
@@ -33,7 +34,7 @@ const state = vi.hoisted(() => ({
   upload: undefined as any,
   read: undefined as any,
   download: undefined as any,
-  cache: { read: vi.fn(), store: vi.fn(), prune: vi.fn(), invalidate: vi.fn() },
+  cache: { readLatest: vi.fn(async () => null), read: vi.fn(), store: vi.fn(), prune: vi.fn(), invalidate: vi.fn() },
   deleted: vi.fn(),
   reset: undefined as any,
   commands: [] as any[],
@@ -214,7 +215,8 @@ vi.mock("@/device-link/peerFileRegistry", async (original) => {
     ...actual,
     installPeerFileDownload: (callback: any) => {
       state.download = callback;
-      return () => { state.download = undefined; };
+      const unregister = actual.installPeerFileDownload(callback);
+      return () => { state.download = undefined; unregister(); };
     },
     installPeerInvoke: (callback: any) => {
       state.read = callback;
@@ -696,6 +698,56 @@ it.each(["unknown", "timeout", "route-change", "debug-enabled"])("samples paths 
   } finally {
     controller.abort();
     await transfer.catch(() => {});
+  }
+});
+
+it("skips a second slow PDF transfer on the same device across project files and chat", async () => {
+  state.holdReceive = true;
+  const pdf = Buffer.alloc(14 * 1024 * 1024, 32);
+  pdf.write("%PDF-1.7\n");
+  const file = { size: pdf.length, mimeType: "application/pdf", version: "a".repeat(64) };
+  const normal = state.rpc.getMockImplementation()!;
+  state.rpc.mockImplementation((...args) => args[2][0].action === "open"
+    ? Promise.resolve({ ...file, ticket: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb" })
+    : normal(...args));
+  const invoke = vi.fn(async (_device, _channel, [request]) => {
+    if (request.op === "caps") return { fileRead: true };
+    if (request.op === "fileUrl") return { ok: true, url: "xdt-file://open?path=C:/project/one.pdf" };
+    if (request.op === "exportFileStart") return { ok: true, transferId: "pdf", size: file.size };
+    if (request.op === "exportFileStatus") return { ok: true, state: "done", key: "cloud/one", ...file };
+    return request.prepareOnly ? { ...file, transferRequired: true, ossKey: "" } : { ...file, ossKey: "cloud/two" };
+  });
+  const maker = createMobileMakerTransport({ deviceId: "device", invoke: invoke as RemoteInvoke });
+  const abort = new AbortController();
+  const first = maker.fileBrowser.readBytes("C:/project", "one.pdf", abort.signal);
+  await vi.advanceTimersByTimeAsync(0);
+  const receive = state.commands.find(c => c.action === "receive");
+  for (let offset = 0; offset < 15 * 4096; offset += 4096) {
+    const chunk = pdf.subarray(offset, offset + 4096).toString("base64");
+    act(() => message({ type: "write", id: `write-${offset}`, args: [receive.args[0], offset, chunk] }));
+    await vi.advanceTimersByTimeAsync(1000);
+  }
+  await expect(first).resolves.toMatchObject({ ossKey: "cloud/one" });
+  const second = maker.fetchRemoteMedia("xdt-file://open?path=C:/project/two.pdf", { stream: false, signal: abort.signal });
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(offers()).toHaveLength(1);
+    await expect(second).resolves.toMatchObject({ ossKey: "cloud/two" });
+    state.cache.read.mockResolvedValueOnce({ ...file, ossKey: "" });
+    await expect(state.download("device", "cached.pdf", undefined, 1, file)).resolves.toMatchObject({ ossKey: "" });
+    expect(offers()).toHaveLength(1);
+  } finally {
+    abort.abort();
+    await second.catch(() => {});
+  }
+  for (const device of ["other", "device"]) {
+    if (device === "device") await vi.advanceTimersByTimeAsync(30_000);
+    const controller = new AbortController();
+    const retry = state.download(device, "next.pdf", controller.signal, 1, file);
+    await vi.advanceTimersByTimeAsync(0);
+    controller.abort();
+    await expect(retry).rejects.toThrow("FILE_PEER_CANCELLED");
+    expect(offers().at(-1)?.[0]).toBe(device);
   }
 });
 
