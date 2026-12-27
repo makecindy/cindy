@@ -6680,6 +6680,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           },
           onError: (message) => {
             if (voiceStartupSeqRef.current !== startupSeq) return;
+            voiceControllerSessionRef.current = null;
+            voiceRecordingActiveRef.current = false;
+            voiceStartupInFlightRef.current = false;
+            voiceLongPressActiveRef.current = false;
+            voiceStopAfterStartRef.current = false;
+            setVoiceReleaseToSendActive(false);
             setVoiceState('error');
             setVoiceError(message);
           },
@@ -6707,7 +6713,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         voiceControllerSessionRef.current = controller;
         voiceRecordingActiveRef.current = true;
         await controller.start();
-        voiceStartupInFlightRef.current = false;
+        if (voiceStartupSeqRef.current === startupSeq) voiceStartupInFlightRef.current = false;
       };
       await startController();
       if (voiceStartupSeqRef.current !== startupSeq) {

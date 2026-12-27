@@ -2,7 +2,7 @@
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { DL_VOICE_CALL_CHANNEL } from '@cindy/device-link';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ComposerHoldToTalk, ComposerHoldToTalkOptions } from '@/session/useComposerHoldToTalk';
 
 const h = vi.hoisted(() => ({
@@ -169,8 +169,12 @@ beforeEach(() => {
   h.props = null;
 });
 
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0)) cleanup();
+});
+
 describe('iOS hold-to-talk interaction sound', () => {
-  it('reads the selected computer setting when the local cache is empty', async () => {
+  async function mountHold() {
     const store = await import('@/session/mobileVoiceInteractionSoundStore');
     store.__resetMobileVoiceInteractionSoundCacheForTests();
     store.setMobileVoiceInteractionSoundAccountScope('user-a');
@@ -184,11 +188,12 @@ describe('iOS hold-to-talk interaction sound', () => {
     };
     const driver = createMobileHybridHoldToTalkDriver({ getDeviceId: () => 'host-1', ...auth });
     const onAction = vi.fn();
+    const onHoldActiveChange = vi.fn();
     const state: { current: ComposerHoldToTalk | null } = { current: null };
     function Probe() {
       state.current = useComposerHoldToTalk({
         enabled: true,
-        onAction,
+        onAction, onHoldActiveChange,
         hybridDriver: driver,
       } as ComposerHoldToTalkOptions);
       return state.current.element as never;
@@ -198,6 +203,54 @@ describe('iOS hold-to-talk interaction sound', () => {
     cleanups.push(() => act(() => root.unmount()));
 
     expect(state.current?.available).toBe(true);
+    return { state, onAction, onHoldActiveChange };
+  }
+
+  it.each(['', '听写内容'])('closes the overlay on recognition failure and preserves "%s" without sending it', async text => {
+    const { state, onAction, onHoldActiveChange } = await mountHold();
+    const fail = async () => {
+      const first = h.createController.mock.calls[0][0] as Parameters<
+        typeof import('@/session/mobileVoiceController').createMobileVoiceControllerSession
+      >[0];
+      first.onStateChanged?.('error');
+      first.onError?.('recognition failed');
+    };
+    h.module.dismissExternalOverlay.mockClear();
+    await act(async () => {
+      h.props!.onHoldStart({ nativeEvent: { tapMode: false, sessionId: 'first' } });
+    });
+    await vi.waitFor(() => expect(h.createController).toHaveBeenCalledOnce());
+    expect(onHoldActiveChange).toHaveBeenLastCalledWith(true);
+    await act(async () => {
+      const first = h.createController.mock.calls[0][0];
+      first.onStateChanged('listening');
+      if (text) {
+        first.onDraftChanged(text);
+        first.onLiveTranscript({ settled: text, pending: '', source: 'cloud' });
+      }
+      await fail();
+    });
+    expect(h.module.dismissExternalOverlay).toHaveBeenCalledExactlyOnceWith('first');
+    expect(onHoldActiveChange).toHaveBeenLastCalledWith(false);
+    expect(state.current?.notice).toBe('failed');
+    if (text) {
+      expect(onAction).toHaveBeenCalledOnce();
+      expect(onAction.mock.calls[0][0]).toMatchObject({ type: expect.stringMatching(/^(edit|restore)$/), text });
+    } else {
+      expect(onAction).not.toHaveBeenCalled();
+    }
+    await act(async () => {
+      h.props!.onHoldStart({ nativeEvent: { tapMode: false, sessionId: 'second' } });
+    });
+    await vi.waitFor(() => expect(h.createController).toHaveBeenCalledTimes(2));
+    await act(fail);
+    expect(onHoldActiveChange).toHaveBeenLastCalledWith(true);
+    expect(h.module.dismissExternalOverlay).toHaveBeenCalledOnce();
+    expect(state.current?.notice).toBeNull();
+  });
+
+  it('reads the selected computer setting when the local cache is empty', async () => {
+    const { onAction } = await mountHold();
     await act(async () => {
       h.props!.onHoldStart({ nativeEvent: { tapMode: false, sessionId: 'hold-1' } });
     });

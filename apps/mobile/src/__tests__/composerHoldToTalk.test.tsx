@@ -489,7 +489,7 @@ it('falls back to the shared RN tap overlay on older iOS binaries without native
   expect(overlayStore.getMobileVoiceOverlaySnapshot()).toBeNull();
 });
 
-it('supports Android hold-to-talk, short press focus, zone hit-testing and tap overlay through the shared store', async () => {
+async function mountAndroidHold() {
   vi.useFakeTimers();
   bridge.platform = 'android';
   // reset-modules: load the platform-agnostic Android hook directly
@@ -524,6 +524,72 @@ it('supports Android hold-to-talk, short press focus, zone hit-testing and tap o
   await act(async () => { root.render(createElement(AndroidProbe)); });
   cleanups.push(() => act(() => root.unmount()));
 
+  return { state, overlayStore, onAction, onShortPress, start, finish };
+}
+
+const holdPoint = { nativeEvent: { pageX: 100, pageY: 700 } };
+
+async function startAndroidHold() {
+  const run = await mountAndroidHold();
+  const pan = bridge.panHandlers!;
+  await act(async () => {
+    pan.onPanResponderGrant(holdPoint);
+    vi.advanceTimersByTime(300);
+  });
+  expect(run.overlayStore.getMobileVoiceOverlaySnapshot()?.tapMode).toBe(false);
+  return { ...run, pan };
+}
+
+it.each(['onPanResponderRelease', 'onPanResponderTerminate'])(
+  'ignores late %s from a failed Android hold after a new tap recording starts',
+  async (end) => {
+    const { state, pan, start, finish, onShortPress, overlayStore } = await startAndroidHold();
+    act(() => start.mock.calls[0]![0].onFailure!('第一轮', 'failed'));
+    expect(overlayStore.getMobileVoiceOverlaySnapshot()).toBeNull();
+    await act(async () => { expect(state.current?.openTapOverlay()).toBe(true); });
+    const second = overlayStore.getMobileVoiceOverlaySnapshot()!;
+    expect(second.tapMode).toBe(true);
+
+    await act(async () => { pan[end](holdPoint); });
+    expect(finish).not.toHaveBeenCalled();
+    expect(onShortPress).not.toHaveBeenCalled();
+    expect(overlayStore.getMobileVoiceOverlaySnapshot()).toMatchObject({
+      sessionId: second.sessionId, tapMode: true, closing: false,
+    });
+    await act(async () => { overlayStore.chooseMobileVoiceOverlayAction(second.sessionId, 'edit'); });
+    expect(finish).toHaveBeenCalledWith('edit');
+  },
+);
+
+it('allows tap recording after releasing a failed Android hold without a short press', async () => {
+  const { state, pan, start, finish, onShortPress, overlayStore, onAction } = await startAndroidHold();
+  act(() => start.mock.calls[0]![0].onFailure!('第一轮', 'failed'));
+  act(() => { pan.onPanResponderRelease(holdPoint); });
+  expect(onShortPress).not.toHaveBeenCalled();
+  expect(finish).not.toHaveBeenCalled();
+  await act(async () => { expect(state.current?.openTapOverlay()).toBe(true); });
+  const second = overlayStore.getMobileVoiceOverlaySnapshot()!;
+  await act(async () => { overlayStore.chooseMobileVoiceOverlayAction(second.sessionId, 'send'); });
+  expect(finish).toHaveBeenCalledTimes(1);
+  expect(onAction).toHaveBeenCalledWith({ type: 'send', text: '安卓混合完成' });
+});
+
+it.each(['send', 'cancel'])('finishes the active Android hold once on release in the %s zone', async (zone) => {
+  const { pan, overlayStore, finish, onAction } = await startAndroidHold();
+  overlayStore.setMobileVoiceOverlayZoneRects({ cancel: { x: 40, y: 600, width: 72, height: 72 } });
+  const point = zone === 'cancel' ? { nativeEvent: { pageX: 90, pageY: 630 } } : holdPoint;
+  await act(async () => {
+    pan.onPanResponderMove(point);
+    pan.onPanResponderRelease(point);
+  });
+  expect(finish).toHaveBeenCalledTimes(1);
+  expect(finish).toHaveBeenCalledWith(zone);
+  if (zone === 'cancel') expect(onAction).not.toHaveBeenCalled();
+  else expect(onAction).toHaveBeenCalledWith({ type: 'send', text: '安卓混合完成' });
+});
+
+it('supports Android hold-to-talk, short press focus, zone hit-testing and tap overlay through the shared store', async () => {
+  const { state, overlayStore, onAction, onShortPress, start, finish } = await mountAndroidHold();
   expect(state.current?.available).toBe(true);
   expect(state.current?.tapOverlayAvailable).toBe(true);
 

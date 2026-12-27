@@ -37,6 +37,7 @@ export interface HoldToTalkOverlaySink {
     phase: 'preparing' | 'listening' | 'finishing';
   }): void;
   dismiss(): void;
+  onFailure?(text: string, notice: 'failed' | 'rateLimited'): void;
 }
 
 export interface HoldToTalkHybridDriver {
@@ -147,7 +148,7 @@ export function useComposerHoldToTalk({
   const activeHoldNotifyRef = useRef<ComposerHoldToTalkOptions['onHoldActiveChange']>(undefined);
 
   const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const holdEngagedRef = useRef(false);
+  const holdSessionIdRef = useRef<string | null>(null);
   const holdOriginRef = useRef({ x: 0, y: 0 });
   const holdMovedTooFarRef = useRef(false);
 
@@ -339,6 +340,12 @@ export function useComposerHoldToTalk({
           if (!minimizedRef.current) updateOverlay(input);
         }
       },
+      onFailure: (text, notice) => {
+        if (runSeqRef.current !== seq) return;
+        cleanupOverlayRun();
+        showNotice(notice);
+        deliverOutcome({ kind: 'interrupted', text });
+      },
       dismiss: () => {
         if (runSeqRef.current !== seq) return;
         cleanupOverlayRun();
@@ -357,7 +364,7 @@ export function useComposerHoldToTalk({
 
     return sessionId;
   }, [capture, clearNotice, deliverOutcome, draftSnapshotRef, endHold, enterMinimized, latestOverlayRef, leaveMinimized,
-    minimizedRef, readInteractionSound, release, released, resetMinimized, setKeepCardOpen, updateMinimized]);
+    minimizedRef, readInteractionSound, release, released, resetMinimized, setKeepCardOpen, showNotice, updateMinimized]);
 
   const openTapOverlay = useCallback((): boolean => {
     if (!canUseOverlay || !tapEnabled) return false;
@@ -367,11 +374,11 @@ export function useComposerHoldToTalk({
 
   const panResponder = useMemo(() => PanResponder.create({
     onStartShouldSetPanResponder: () => enabledRef.current && !voiceCallActive() && !isMobileVoiceOverlayActive(),
-    onMoveShouldSetPanResponder: () => holdEngagedRef.current,
-    onPanResponderTerminationRequest: () => !holdEngagedRef.current,
+    onMoveShouldSetPanResponder: () => holdSessionIdRef.current !== null,
+    onPanResponderTerminationRequest: () => holdSessionIdRef.current === null,
     onPanResponderGrant: (event) => {
       clearHoldTimer();
-      holdEngagedRef.current = false;
+      holdSessionIdRef.current = null;
       holdMovedTooFarRef.current = false;
       const { pageX, pageY } = event.nativeEvent;
       holdOriginRef.current = { x: pageX, y: pageY };
@@ -379,13 +386,13 @@ export function useComposerHoldToTalk({
         holdTimerRef.current = null;
         if (!enabledRef.current || holdMovedTooFarRef.current) return;
         playHaptic('commit');
-        const sessionId = beginOverlayRun(false);
-        holdEngagedRef.current = sessionId !== null;
+        holdSessionIdRef.current = beginOverlayRun(false);
       }, HOLD_PRESS_DURATION_MS);
     },
     onPanResponderMove: (event) => {
       const { pageX, pageY } = event.nativeEvent;
-      if (!holdEngagedRef.current) {
+      const sessionId = holdSessionIdRef.current;
+      if (!sessionId) {
         const distance = Math.hypot(pageX - holdOriginRef.current.x, pageY - holdOriginRef.current.y);
         if (distance > HOLD_ALLOWABLE_MOVEMENT) {
           holdMovedTooFarRef.current = true;
@@ -393,33 +400,31 @@ export function useComposerHoldToTalk({
         }
         return;
       }
-      const sessionId = activeSessionIdRef.current;
-      if (sessionId && moveMobileVoiceOverlayPointer(sessionId, pageX, pageY)) {
+      if (sessionId === activeSessionIdRef.current && moveMobileVoiceOverlayPointer(sessionId, pageX, pageY)) {
         playHaptic('selection');
       }
     },
     onPanResponderRelease: (event) => {
       clearHoldTimer();
       const { pageX, pageY } = event.nativeEvent;
-      if (!holdEngagedRef.current) {
+      const sessionId = holdSessionIdRef.current;
+      if (!sessionId) {
         const distance = Math.hypot(pageX - holdOriginRef.current.x, pageY - holdOriginRef.current.y);
         if (!holdMovedTooFarRef.current && distance <= SHORT_PRESS_MAX_MOVEMENT) {
           onShortPressRef.current?.();
         }
         return;
       }
-      holdEngagedRef.current = false;
-      const sessionId = activeSessionIdRef.current;
-      if (sessionId) {
+      holdSessionIdRef.current = null;
+      if (sessionId === activeSessionIdRef.current) {
         releaseMobileVoiceOverlayPointer(sessionId, { x: pageX, y: pageY });
       }
     },
     onPanResponderTerminate: () => {
       clearHoldTimer();
-      if (!holdEngagedRef.current) return;
-      holdEngagedRef.current = false;
-      const sessionId = activeSessionIdRef.current;
-      if (sessionId) {
+      const sessionId = holdSessionIdRef.current;
+      holdSessionIdRef.current = null;
+      if (sessionId && sessionId === activeSessionIdRef.current) {
         chooseMobileVoiceOverlayAction(sessionId, 'interrupted');
       }
     },
@@ -432,7 +437,7 @@ export function useComposerHoldToTalk({
 
   const cancelActiveRun = useCallback(() => {
     clearHoldTimer();
-    holdEngagedRef.current = false;
+    holdSessionIdRef.current = null;
     const sessionId = activeSessionIdRef.current;
     const activeDriver = activeDriverRef.current;
     activeSessionIdRef.current = null;

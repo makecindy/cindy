@@ -350,6 +350,15 @@ export function createMobileHybridHoldToTalkDriver(
               pushOverlay();
             }
           },
+          onError: (message) => {
+            if (runSeq !== seq || activeSession !== session || finishPendingKind) return;
+            const { text } = readDraft(undefined, session);
+            const rateLimited = message === i18n.t('composer.voice.rateLimited')
+              || isMobileVoiceAsrRateLimitOrConcurrencyError(message);
+            runSeq += 1;
+            resetRunState();
+            overlay.onFailure?.(text, rateLimited ? 'rateLimited' : 'failed');
+          },
           onRetainedFailedAudio: (audio) => {
             if (runSeq === seq) options.onRetainedFailedAudio?.(audio);
           },

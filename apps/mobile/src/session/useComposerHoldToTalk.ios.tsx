@@ -341,6 +341,12 @@ export function useComposerHoldToTalk({
     activeDriverRef.current = driver;
     void driver.start({
       ...overlaySink,
+      onFailure(text, notice) {
+        if (externalRunSeqRef.current !== seq) return;
+        onCleanup();
+        showNotice(notice);
+        deliverOutcome({ kind: 'interrupted', text });
+      },
       update(input) {
         if (externalRunSeqRef.current !== seq) return;
         capture(input);
@@ -355,7 +361,7 @@ export function useComposerHoldToTalk({
       onCleanup();
       deliverOutcome({ kind: 'failed', reason: 'recognition' });
     });
-  }, [capture, deliverOutcome, readInteractionSound, released]);
+  }, [capture, deliverOutcome, readInteractionSound, released, showNotice]);
 
   const finishHybridDriverRun = useCallback((
     seq: number,

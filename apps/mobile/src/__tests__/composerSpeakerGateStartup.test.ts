@@ -39,6 +39,8 @@ describe.each(['new.tsx', '[sessionId].tsx'])('%s speaker gate startup', page =>
     const prewarmed = { credential: { settings: {}, asr: {} }, voiceContext: {}, asr: { stop: vi.fn(async () => {}) } };
     const startupSeq = { current: 0 };
     const setVoiceError = vi.fn();
+    const recording = { current: false };
+    const currentController = { current: null };
     const bindings: Record<string, unknown> = {
       voiceState: 'idle', voiceIsProcessing: false,
       mobileVoiceCallStore: {
@@ -51,9 +53,9 @@ describe.each(['new.tsx', '[sessionId].tsx'])('%s speaker gate startup', page =>
       voiceStartupInFlightRef: { current: false }, voiceStartupSeqRef: startupSeq,
       voiceRetryRunSeqRef: { current: 0 },
       failedVoiceRetry: { clear: vi.fn(), retain: vi.fn() },
-      voiceStopInFlightRef: { current: false }, voiceRecordingActiveRef: { current: false },
+      voiceStopInFlightRef: { current: false }, voiceRecordingActiveRef: recording,
       voiceStopAfterStartRef: { current: false }, voiceLongPressActiveRef: { current: false },
-      voiceControllerSessionRef: { current: null }, finishVoiceRecordingRef: { current: null },
+      voiceControllerSessionRef: currentController, finishVoiceRecordingRef: { current: null },
       voiceStopGestureSelectionGuardRef: { current: false }, voiceSelectionUserOwnedRef: { current: false },
       voicePendingSelectionEchoesRef: { current: [] },
       deviceId: 'fixture-host', selectedDeviceId: 'fixture-host',
@@ -80,8 +82,33 @@ describe.each(['new.tsx', '[sessionId].tsx'])('%s speaker gate startup', page =>
       voiceDictationMarks: createComposerVoiceDictationMarks(), voiceDictationScope: () => 'fixture-task',
       NEW_SESSION_VOICE_DICTATION_SCOPE: 'new-session',
     };
-    return { run: start(bindings), createGate, createController, controller, startupSeq, finishGate, pendingGate, finishStart, prewarmed, setVoiceError };
+    return { recording, currentController, run: start(bindings), createGate, createController, controller, startupSeq, finishGate, pendingGate, finishStart, prewarmed, setVoiceError };
   }
+
+  it('can record again after a terminal error and ignores a late error from the first recording', async () => {
+    const test = setup();
+    test.finishGate(undefined);
+    await test.run();
+    expect(test.recording.current).toBe(true);
+    const first = test.createController.mock.calls[0][0] as Pick<
+      Parameters<typeof import('@/session/mobileVoiceController').createMobileVoiceControllerSession>[0],
+      'onError' | 'onStateChanged'
+    >;
+    first.onStateChanged?.('error');
+    first.onError?.('recognition failed');
+    expect(test.setVoiceError).toHaveBeenLastCalledWith('recognition failed');
+    expect(test.recording.current).toBe(false);
+    expect(test.currentController.current).toBeNull();
+    const next = { start: vi.fn(async () => {}), cancel: vi.fn(async () => {}) };
+    test.createController.mockReturnValueOnce(next);
+    await test.run();
+    expect(next.start).toHaveBeenCalledOnce();
+    first.onError?.('late failure');
+    expect(test.currentController.current).toBe(next);
+    expect(test.recording.current).toBe(true);
+    expect(test.setVoiceError).toHaveBeenLastCalledWith(null);
+    expect(next.cancel).not.toHaveBeenCalled();
+  });
 
   it('starts the first controller with pending hydration instead of waiting for it', async () => {
     const test = setup();
