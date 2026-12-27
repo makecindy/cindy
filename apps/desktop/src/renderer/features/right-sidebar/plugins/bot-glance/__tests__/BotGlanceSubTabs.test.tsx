@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { __resetInstalledGhostsStoreForTest } from '@/cindy-brain/useInstalledGhosts';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
@@ -446,4 +446,85 @@ it('preserves covered lane IDs without duplicating into the fallback card when a
   expect(listLanes).toHaveBeenCalledTimes(2);
   expect(screen.getAllByTestId('bot-glance-channel-session')).toHaveLength(1);
   expect(screen.getAllByText('自建测试群')).toHaveLength(1);
+});
+
+it('drops removed plugin connections from the covered-ID cache while mounted', async () => {
+  const listeners: Array<(payload: { connections: BotImConnectionView[]; pluginConnections?: BotImPluginConnectionView[] }) => void> = [];
+  vi.stubGlobal('electronAPI', {
+    botImConnection: {
+      list: async () => ({ connections: [], pluginConnections: [connection] }),
+      listLanes: async () => ({
+        connectionId: connection.id,
+        lanes: [
+          {
+            sessionId: 'plugin-lane-1',
+            kind: 'group',
+            chatId: 'room-1',
+            threadId: null,
+            name: '插件群聊',
+            state: 'idle',
+            lastActivityAt: Date.UTC(2026, 11, 27, 8, 0),
+            contextMessageCount: 2,
+          },
+        ],
+      }),
+      resetLane: vi.fn(),
+      onChanged: (listener: (payload: { connections: BotImConnectionView[]; pluginConnections?: BotImPluginConnectionView[] }) => void) => {
+        listeners.push(listener);
+        return () => undefined;
+      },
+    },
+    ghosts: {
+      listSync: () => ({
+        ghosts: [{
+          instanceKey: connection.pluginId,
+          enabled: true,
+          iconDataUrl: icon,
+          manifest: { id: 'test-chat', name: 'Installed plugin', imEntranceMetadata: { name: 'Installed platform name' } },
+        }],
+      }),
+      onChanged: () => () => undefined,
+    },
+  });
+  const channelTasks = [
+    {
+      session: {
+        id: 'plugin-lane-1',
+        title: '插件群聊',
+        status: 'active',
+        source: 'bot',
+        companion: { id: 'bot-1', role: 'channel', channel: 'test-chat' },
+      },
+      bucket: null,
+      status: null,
+      inboxSection: null,
+      attention: null,
+      unreadDone: false,
+      isRunning: false,
+      automatic: false,
+      activityAt: Date.UTC(2026, 11, 27, 8, 0),
+      workingPhase: null,
+      compactDetail: null,
+      startedAtMs: null,
+    },
+  ] as unknown as import('@/features/bots/useBotWorkspaceData').BotWorkspaceTaskItem[];
+  render(
+    <ConfirmDialogProvider>
+      <BotPanelChannelsTab
+        botId="bot-1"
+        botName="Cindy"
+        channelTasks={channelTasks}
+        onSelectTask={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />
+    </ConfirmDialogProvider>,
+  );
+  expect(await screen.findByText('Installed platform name')).toBeTruthy();
+  expect(await screen.findByText('插件群聊')).toBeTruthy();
+  expect(screen.queryByTestId('bot-glance-channel-session')).toBeNull();
+  act(() => {
+    for (const listener of listeners) listener({ connections: [], pluginConnections: [] });
+  });
+  expect(await screen.findByTestId('bot-glance-channel-session')).toBeTruthy();
+  expect(screen.getByText('插件群聊')).toBeTruthy();
 });

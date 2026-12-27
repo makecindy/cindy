@@ -57,7 +57,10 @@ export function CompanionChannelTasks({ deviceId, deviceName, botId, online, onO
   const caps = useRemoteCompanionQuery<Result<{ ops: string[] }>>(deviceId, REMOTE_RESOURCE_INVOKE_CHANNEL, request('caps'), { enabled: online });
   const supported = caps.value?.result?.ok && ['channels.im.list', 'channels.im.listLanes'].every(op => caps.value?.result?.value?.ops?.includes(op));
   const connections = useRemoteCompanionQuery<Result<{ connections: Connection[] }>>(deviceId, REMOTE_RESOURCE_INVOKE_CHANNEL, request('channels.im.list', botId), { enabled: online && !!supported });
-  const rows = connections.value?.result?.value?.connections?.filter(row => row.botId === botId) ?? [];
+  const rows = useMemo(
+    () => connections.value?.result?.value?.connections?.filter(row => row.botId === botId) ?? [],
+    [botId, connections.value],
+  );
   const expandedConnection = rows.find(row => row.id === expanded) ?? null;
   const lanes = useRemoteCompanionQuery<Result<LanesPayload>>(deviceId, REMOTE_RESOURCE_INVOKE_CHANNEL, request('channels.im.listLanes', botId, { id: expanded }), { enabled: online && !!supported && !!expandedConnection });
 
@@ -66,23 +69,47 @@ export function CompanionChannelTasks({ deviceId, deviceName, botId, online, onO
     setSettledByConnection({});
   }, [botId, deviceId]);
 
+  useEffect(() => {
+    const activeIds = new Set(rows.map(row => row.id));
+    setSettledByConnection(previous => {
+      const keys = Object.keys(previous);
+      if (keys.every(id => activeIds.has(id))) return previous;
+      const next: Record<string, readonly string[]> = {};
+      for (const id of keys) {
+        if (activeIds.has(id)) next[id] = previous[id];
+      }
+      return next;
+    });
+  }, [rows]);
+
   const expandedPayload = lanes.value?.result?.ok ? lanes.value.result.value : null;
+  const expandedFailed = lanes.error || lanes.value?.result?.ok === false;
   const expandedConnectionId = expandedConnection?.id ?? null;
   useEffect(() => {
-    if (!expandedConnectionId || !expandedPayload) return;
-    if (expandedPayload.connectionId && expandedPayload.connectionId !== expandedConnectionId) return;
-    const coveredIds = Array.from(new Set([
-      ...expandedPayload.lanes.map(lane => lane.sessionId),
-      ...(expandedPayload.archivedSessionIds ?? []),
-    ]));
-    setSettledByConnection(previous => {
-      const existing = previous[expandedConnectionId];
-      if (existing && existing.length === coveredIds.length && existing.every((id, index) => id === coveredIds[index])) {
-        return previous;
-      }
-      return { ...previous, [expandedConnectionId]: coveredIds };
-    });
-  }, [expandedConnectionId, expandedPayload]);
+    if (!expandedConnectionId) return;
+    if (expandedPayload) {
+      if (expandedPayload.connectionId && expandedPayload.connectionId !== expandedConnectionId) return;
+      const coveredIds = Array.from(new Set([
+        ...expandedPayload.lanes.map(lane => lane.sessionId),
+        ...(expandedPayload.archivedSessionIds ?? []),
+      ]));
+      setSettledByConnection(previous => {
+        const existing = previous[expandedConnectionId];
+        if (existing && existing.length === coveredIds.length && existing.every((id, index) => id === coveredIds[index])) {
+          return previous;
+        }
+        return { ...previous, [expandedConnectionId]: coveredIds };
+      });
+      return;
+    }
+    if (expandedFailed) {
+      setSettledByConnection(previous => (
+        Object.hasOwn(previous, expandedConnectionId)
+          ? previous
+          : { ...previous, [expandedConnectionId]: [] }
+      ));
+    }
+  }, [expandedConnectionId, expandedFailed, expandedPayload]);
 
   const channelSessionsByPlatform = useMemo(() => {
     const grouped = new Map<string, RemoteSession[]>();

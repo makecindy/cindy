@@ -216,16 +216,38 @@ export function BotPanelChannelsTab({
   const installedPlugins = useInstalledGhosts(local);
   const { payload, loading, failed, retry } = useBotImConnections(imApi, target, installedPlugins);
   const lanesSupported = botImConnectionLanesSupported(imApi);
-  const pluginConnections = local ? payload?.pluginConnections?.filter((connection) => connection.botId === botId) ?? [] : [];
+  const pluginConnections = useMemo(
+    () => (local ? payload?.pluginConnections?.filter((connection) => connection.botId === botId) ?? [] : []),
+    [botId, local, payload],
+  );
 
   const connections = useMemo(
     () => (payload?.connections ?? []).filter((conn) => conn.botId === botId),
     [payload, botId],
   );
+  const activeConnectionIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const conn of connections) {
+      if (conn.botContextId) ids.add(conn.id);
+    }
+    for (const conn of pluginConnections) ids.add(conn.id);
+    return ids;
+  }, [connections, pluginConnections]);
   const [settledLanes, setSettledLanes] = useState<Record<string, readonly string[]>>({});
   useEffect(() => {
     setSettledLanes({});
   }, [botId, target?.deviceId]);
+  useEffect(() => {
+    setSettledLanes((previous) => {
+      const keys = Object.keys(previous);
+      if (keys.every((id) => activeConnectionIds.has(id))) return previous;
+      const next: Record<string, readonly string[]> = {};
+      for (const id of keys) {
+        if (activeConnectionIds.has(id)) next[id] = previous[id];
+      }
+      return next;
+    });
+  }, [activeConnectionIds]);
   const handleLanesSettled = useCallback((connectionId: string, sessionIds: readonly string[]) => {
     setSettledLanes((previous) => {
       const existing = previous[connectionId];
@@ -240,8 +262,8 @@ export function BotPanelChannelsTab({
     const tasks = channelTasks ?? [];
     if (tasks.length === 0) return [];
     const coveredIds = new Set<string>();
-    for (const ids of Object.values(settledLanes)) {
-      for (const id of ids) coveredIds.add(id);
+    for (const id of activeConnectionIds) {
+      for (const sessionId of settledLanes[id] ?? []) coveredIds.add(sessionId);
     }
     for (const conn of connections) {
       for (const id of Object.keys(conn.archivedTaskRows ?? {})) coveredIds.add(id);
@@ -275,7 +297,7 @@ export function BotPanelChannelsTab({
         items: [...items].sort((a, b) => b.activityAt - a.activityAt),
       }))
       .sort((a, b) => (b.items[0]?.activityAt ?? 0) - (a.items[0]?.activityAt ?? 0));
-  }, [channelTasks, connections, lanesSupported, pluginConnections, settledLanes]);
+  }, [activeConnectionIds, channelTasks, connections, lanesSupported, pluginConnections, settledLanes]);
 
   const now = Date.now();
   const hasAnyChannels = connections.length > 0 || pluginConnections.length > 0 || unmappedChannelGroups.length > 0;

@@ -219,3 +219,36 @@ it('keeps multi-connection lanes scoped per connection, preserves archived lanes
   await act(async () => host.querySelectorAll('button')[3]!.click());
   expect(open).toHaveBeenCalledWith('official-lane');
 });
+
+it('settles an initial failed lane read so independent official sessions still appear', async () => {
+  h.connections = [{ id: 'conn-fail', botId: 'bot', channel: 'feishu', identity: { username: 'bot_fail' } }];
+  h.homeSessions = [
+    {
+      id: 'official-lane',
+      title: 'Official QA Group',
+      status: 'active',
+      source: 'bot',
+      deviceLinkDeviceId: 'studio',
+      updatedAt: '2026-12-27T08:00:00Z',
+      companion: { id: 'bot', role: 'channel', channel: 'feishu' },
+    },
+  ];
+  invoke.mockImplementationOnce(async () => ({ result: { ok: true, value: { ops: ['channels.im.list', 'channels.im.listLanes'] } } }));
+  invoke.mockImplementationOnce(async () => ({ result: { ok: true, value: { connections: h.connections } } }));
+  invoke.mockImplementationOnce(async () => ({ result: { ok: false, value: { lanes: [] } } }));
+  await render();
+  expect([...host.querySelectorAll('button')].map(button => button.textContent)).toEqual(['Feishu · bot_fail']);
+  await act(async () => host.querySelectorAll('button')[0]!.click());
+  expect(host.textContent).toContain(devices.companionProfile.readFailed);
+  expect([...host.querySelectorAll('button')].map(button => button.textContent)).toEqual([
+    'Feishu · bot_fail',
+    devices.resources.retry,
+    'Feishu',
+  ]);
+  await act(async () => host.querySelectorAll('button')[2]!.click());
+  expect([...host.querySelectorAll('button')].map(button => button.textContent)).toEqual([
+    'Feishu · bot_fail',
+    'Feishu',
+    'Official QA Group',
+  ]);
+});
