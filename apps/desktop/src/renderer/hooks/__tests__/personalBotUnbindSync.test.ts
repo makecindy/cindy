@@ -43,7 +43,7 @@ function dingtalkState(kind: 'connected' | 'idle', hasSecret: boolean) {
 }
 
 function installDingTalk(getState: () => Promise<ReturnType<typeof dingtalkState>>) {
-  const status = createPush<{ status: { kind: 'idle' | 'connecting' } }>();
+  const status = createPush<{ status: { kind: 'idle' | 'connecting' | 'connected'; appId?: string } }>();
   const read = vi.fn(getState);
   installElectronApi({
     dingtalkBot: {
@@ -621,6 +621,112 @@ describe('personal bot unbind reaches the settings list that stays mounted', () 
     await act(async () => { expect(await hook.result.current.connect()).toBe(true); });
     await act(async () => idle.resolve(dingtalkState('idle', false)));
     expect(hook.result.current).toMatchObject({ hasSecret: true, appKey });
+  });
+
+  it('reloads DingTalk credentials when idle becomes connecting before pending reads resolve', async () => {
+    const initial = Promise.withResolvers<ReturnType<typeof dingtalkState>>();
+    const idle = Promise.withResolvers<ReturnType<typeof dingtalkState>>();
+    const replacement = Promise.withResolvers<ReturnType<typeof dingtalkState>>();
+    const { read, status } = installDingTalk(() => replacement.promise);
+    read.mockReturnValueOnce(initial.promise).mockReturnValueOnce(idle.promise);
+    const hook = renderHook(() => useDingTalkBot());
+    expect(read).toHaveBeenCalledTimes(1);
+    await act(async () => status.emit(dingtalkIdle));
+    expect(read).toHaveBeenCalledTimes(2);
+    await act(async () => status.emit({ status: { kind: 'connecting' } }));
+    expect(read).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      initial.resolve(dingtalkState('connected', true));
+      idle.resolve(dingtalkState('connected', true));
+    });
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(3));
+    await act(async () => replacement.resolve(dingtalkState('connected', true)));
+    expect(hook.result.current).toMatchObject({ hasSecret: true, appKey: 'test-app-key', ownerUserId: 'test-owner', status: { kind: 'connecting' } });
+  });
+
+  it('does not read DingTalk again while status changes between non-idle states', async () => {
+    const { read, status } = installDingTalk(async () => dingtalkState('connected', true));
+    const hook = renderHook(() => useDingTalkBot());
+    await waitFor(() => expect(hook.result.current.hasSecret).toBe(true));
+    const idle = Promise.withResolvers<ReturnType<typeof dingtalkState>>();
+    const replacement = Promise.withResolvers<ReturnType<typeof dingtalkState>>();
+    read.mockReturnValueOnce(idle.promise).mockReturnValueOnce(replacement.promise);
+    await act(async () => status.emit(dingtalkIdle));
+    expect(read).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      status.emit({ status: { kind: 'connecting' } });
+      status.emit({ status: { kind: 'connected', appId: 'test-app-key' } });
+      status.emit({ status: { kind: 'connecting' } });
+    });
+    await act(async () => idle.resolve(dingtalkState('connected', true)));
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(3));
+    await act(async () => {
+      status.emit({ status: { kind: 'connected', appId: 'test-app-key' } });
+      status.emit({ status: { kind: 'connecting' } });
+      status.emit({ status: { kind: 'connected', appId: 'test-app-key' } });
+    });
+    expect(read).toHaveBeenCalledTimes(3);
+    await act(async () => replacement.resolve(dingtalkState('connected', true)));
+    expect(hook.result.current).toMatchObject({ hasSecret: true, appKey: 'test-app-key', ownerUserId: 'test-owner', status: { kind: 'connected' } });
+  });
+
+  it('shows DingTalk as unbound when another idle push unbinds before the replacement read resolves', async () => {
+    const { read, status } = installDingTalk(async () => dingtalkState('connected', true));
+    const hook = renderHook(() => useDingTalkBot());
+    await waitFor(() => expect(hook.result.current.hasSecret).toBe(true));
+    const idle = Promise.withResolvers<ReturnType<typeof dingtalkState>>();
+    const replacement = Promise.withResolvers<ReturnType<typeof dingtalkState>>();
+    const afterIdle = Promise.withResolvers<ReturnType<typeof dingtalkState>>();
+    read.mockReturnValueOnce(idle.promise).mockReturnValueOnce(replacement.promise).mockReturnValueOnce(afterIdle.promise);
+    await act(async () => status.emit(dingtalkIdle));
+    await act(async () => status.emit({ status: { kind: 'connecting' } }));
+    await act(async () => idle.resolve(dingtalkState('connected', true)));
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(3));
+    await act(async () => status.emit(dingtalkIdle));
+    await act(async () => replacement.resolve(dingtalkState('connected', true)));
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(4));
+    await act(async () => afterIdle.resolve(dingtalkState('idle', false)));
+    expect(hook.result.current).toMatchObject({ hasSecret: false, appKey: '', ownerUserId: '', status: { kind: 'idle' } });
+  });
+
+  it('keeps a newly saved DingTalk credential when the replacement read resolves late', async () => {
+    const { read, status } = installDingTalk(async () => dingtalkState('connected', true));
+    const appKey = 'fixture-next-key';
+    installElectronApi({ dingtalkBot: { ...window.electronAPI.dingtalkBot,
+      save: async () => ({ ...dingtalkState('connected', true), appKey }),
+    } });
+    const hook = renderHook(() => useDingTalkBot());
+    await waitFor(() => expect(hook.result.current.hasSecret).toBe(true));
+    const idle = Promise.withResolvers<ReturnType<typeof dingtalkState>>();
+    const replacement = Promise.withResolvers<ReturnType<typeof dingtalkState>>();
+    read.mockReturnValueOnce(idle.promise).mockReturnValueOnce(replacement.promise);
+    await act(async () => status.emit(dingtalkIdle));
+    await act(async () => status.emit({ status: { kind: 'connecting' } }));
+    await act(async () => idle.resolve(dingtalkState('connected', true)));
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(3));
+    act(() => {
+      hook.result.current.setAppKey(appKey);
+      hook.result.current.setAppSecret('fixture-secret');
+    });
+    await act(async () => { expect(await hook.result.current.connect()).toBe(true); });
+    await act(async () => replacement.resolve(dingtalkState('connected', true)));
+    expect(hook.result.current).toMatchObject({ hasSecret: true, appKey, ownerUserId: 'test-owner' });
+  });
+
+  it('keeps a typed DingTalk app key when the replacement read resolves', async () => {
+    const { read, status } = installDingTalk(async () => dingtalkState('connected', true));
+    const hook = renderHook(() => useDingTalkBot());
+    await waitFor(() => expect(hook.result.current.hasSecret).toBe(true));
+    const idle = Promise.withResolvers<ReturnType<typeof dingtalkState>>();
+    const replacement = Promise.withResolvers<ReturnType<typeof dingtalkState>>();
+    read.mockReturnValueOnce(idle.promise).mockReturnValueOnce(replacement.promise);
+    await act(async () => status.emit(dingtalkIdle));
+    await act(async () => status.emit({ status: { kind: 'connecting' } }));
+    await act(async () => idle.resolve(dingtalkState('connected', true)));
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(3));
+    act(() => hook.result.current.setAppKey('draft-app-key'));
+    await act(async () => replacement.resolve(dingtalkState('connected', true)));
+    expect(hook.result.current).toMatchObject({ hasSecret: true, appKey: 'draft-app-key', ownerUserId: 'test-owner' });
   });
 
   it('does not report Feishu as saved from the idle push sent midway through QR registration', async () => {

@@ -80,6 +80,7 @@ export function useDingTalkBot() {
 
   useEffect(() => {
     let lastPush: DingTalkBotTransportStatus | undefined;
+    let pendingIdleRead: number | undefined;
     const readState = async (version: number, owner = getDataOwnerGeneration()) => {
       if (!isCurrent(owner) || version !== savedStateVersionRef.current) return;
       try {
@@ -91,6 +92,16 @@ export function useDingTalkBot() {
         log.error('getState failed:', error instanceof Error ? error.message : String(error));
       }
     };
+    const refreshRead = (version: number) => {
+      pendingIdleRead = version;
+      void refresh(async (owner) => {
+        try {
+          await readState(version, owner);
+        } finally {
+          if (pendingIdleRead === version) pendingIdleRead = undefined;
+        }
+      });
+    };
     const unsubStatus = window.electronAPI.dingtalkBot.onStatusChange(({ status: next }) => {
       if (!isCurrent()) return;
       setStatus(next);
@@ -98,12 +109,14 @@ export function useDingTalkBot() {
       const wasIdle = lastPush?.kind === 'idle';
       lastPush = next;
       if (next.kind !== 'idle') {
-        if (wasIdle) savedStateVersionRef.current += 1;
+        if (wasIdle) {
+          const version = ++savedStateVersionRef.current;
+          if (pendingIdleRead !== undefined) refreshRead(version);
+        }
         return;
       }
       if (wasIdle && !mayHaveSecretRef.current) return;
-      const version = ++savedStateVersionRef.current;
-      void refresh((owner) => readState(version, owner));
+      refreshRead(++savedStateVersionRef.current);
     });
     const unsubOwner = window.electronAPI.dingtalkBot.onOwnerChange(({ ownerUserId: next }) => {
       if (!isCurrent()) return;
