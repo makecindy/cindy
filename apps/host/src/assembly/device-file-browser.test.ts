@@ -431,14 +431,21 @@ test('an upload rechecks maxBytes on the actual file, never follows redirects, a
   };
   fs.writeFileSync(path.join(w.repo, 'src', 'note.txt'), 'nested');
   if (process.platform !== 'win32') {
-    fs.symlinkSync(path.join(w.companion, 'note.txt'), path.join(w.repo, 'src\\note.txt'));
+    const literal = path.join(w.repo, 'src\\note.txt');
+    fs.symlinkSync(path.join(w.companion, 'note.txt'), literal);
     fs.symlinkSync(path.join(w.companion, 'note.txt'), path.join(w.repo, 'direct-companion.txt'));
     fs.symlinkSync(path.join(w.ssh, 'note.txt'), path.join(w.repo, 'direct-ssh.txt'));
+    await refused(call('exportFileStart', { relPath: 'src\\note.txt' }));
     await refused(call('exportFileStart', { relPath: 'direct-companion.txt' }));
     await refused(call('exportFileStart', { relPath: 'direct-ssh.txt' }));
+    fs.unlinkSync(literal);
+    fs.writeFileSync(literal, 'literal-backslash');
+    assert.equal((await send({ relPath: 'src\\note.txt' })).state, 'done');
+    assert.equal(String(remote.puts[0]?.body), 'literal-backslash');
+  } else {
+    assert.equal((await send({ relPath: 'src\\note.txt' })).state, 'done');
+    assert.equal(String(remote.puts[0]?.body), 'nested');
   }
-  assert.equal((await send({ relPath: 'src\\note.txt' })).state, 'done');
-  assert.equal(String(remote.puts[0]?.body), 'nested');
 
   const pub = path.join(w.root, 'public');
   fs.mkdirSync(pub, { recursive: true });
@@ -447,13 +454,17 @@ test('an upload rechecks maxBytes on the actual file, never follows redirects, a
   const fromRoot = path.relative(fsRoot, w.companion).split(path.sep).join('/');
   fs.mkdirSync(path.join(w.root, fromRoot), { recursive: true });
   fs.writeFileSync(path.join(w.root, fromRoot, 'open.txt'), 'visible-drive');
+  const mixed = 'team/companion/..\\..\\public\\x/../open.txt';
   for (const [relPath, expected] of [
-    ['team/companion/..\\..\\public\\x/../open.txt', 'visible'],
-    [`./${fsRoot[0] === '/' ? 'C' : fsRoot[0]}:/../${fromRoot}/open.txt`, 'visible-drive'],
-  ] as const) {
+    ...(process.platform === 'win32' ? [[mixed, 'visible'] as const] : []),
+    [`./${fsRoot[0] === '/' ? 'C' : fsRoot[0]}:/../${fromRoot}/open.txt`, 'visible-drive'] as const,
+  ]) {
     const before = remote.puts.length;
     assert.equal((await send({ workdir: w.root, relPath })).state, 'done', relPath);
     assert.equal(String(remote.puts[before]?.body), expected, relPath);
+  }
+  if (process.platform !== 'win32') {
+    await refused(call('exportFileStart', { workdir: w.root, relPath: mixed }));
   }
   await refused(call('exportFileStart', { workdir: w.root, relPath: 'team\\companion\\note.txt' }));
 
