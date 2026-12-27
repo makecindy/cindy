@@ -2036,6 +2036,9 @@ describe('Slack adapter for cindy_im', () => {
                 'Channel ID: C07890123',
                 '',
                 'Channel Name: #eng-blank-after-id',
+                'Channel ID: C08901234',
+                'Link: https://workspace.slack.com/archives/C08901234',
+                'Channel Name: #eng-dup-url',
               ].join('\n'),
             }],
           },
@@ -2078,6 +2081,15 @@ describe('Slack adapter for cindy_im', () => {
                 'Will Jones (william1)',
                 'User ID: U08901234',
                 'Real Name: Will Jones',
+                '',
+                'Username: bkerninghan',
+                'User ID: U09012345',
+                'Real Name: Brian Kernighan',
+                'User ID: U09123456',
+                'Profile: https://workspace.slack.com/team/U09123456',
+                'Real Name: Dennis Ritchie',
+                'User ID: U09234567',
+                'Real Name: Ken Thompson',
               ].join('\n'),
             }],
           },
@@ -2117,6 +2129,7 @@ describe('Slack adapter for cindy_im', () => {
       { id: 'C05678901', name: '#eng-id-first' },
       { id: 'C06789012', name: '#eng-after-id-first' },
       { id: 'C07890123', name: '#eng-blank-after-id' },
+      { id: 'C08901234', name: '#eng-dup-url' },
     ]);
 
     const userTargets: Parameters<typeof helper.listTargets>[0] = [];
@@ -2130,6 +2143,9 @@ describe('Slack adapter for cindy_im', () => {
       { id: 'U06789012', name: 'Blank Separated' },
       { id: 'U07890123', name: 'Will Jones (william1)' },
       { id: 'U08901234', name: 'Will Jones' },
+      { id: 'U09012345', name: 'Brian Kernighan' },
+      { id: 'U09123456', name: 'Dennis Ritchie' },
+      { id: 'U09234567', name: 'Ken Thompson' },
     ]);
   });
 });
