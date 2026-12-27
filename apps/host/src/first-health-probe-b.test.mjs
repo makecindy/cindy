@@ -75,8 +75,6 @@ async function sample(disableCache) {
 test('first health timing samples', { skip: process.platform !== 'win32', timeout: 16 * 60_000 }, async t => {
   const started = now();
   for (let round = 0; round === 0 || now() - started < BUDGET_MS; round++) {
-    for (const disableCache of round % 2 ? [true, false] : [false, true]) {
-      t.diagnostic('FH_SAMPLE ' + JSON.stringify(await sample(disableCache)));
-    }
+    for (const result of await Promise.all([sample(false), sample(true)])) t.diagnostic('FH_SAMPLE ' + JSON.stringify(result));
   }
 });
