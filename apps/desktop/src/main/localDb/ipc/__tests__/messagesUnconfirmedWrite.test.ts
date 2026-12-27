@@ -160,6 +160,8 @@ const none = { messages: 0, previews: 0, embeddings: 0, prRefs: 0, mediaRefs: 0 
 const text = (value: string, data: object = {}, meta: Parameters<typeof onAssistantTextEvent>[2] = null) =>
   onAssistantTextEvent('s1', { text: value, ...data }, meta);
 const useTool = (toolName = 'exec') => onToolUseEvent('s1', { toolUseId: 'tool', toolName, input: {} }, null);
+const startBackgroundCommand = () =>
+  onToolUseEvent('s1', { toolUseId: 'tool', toolName: 'Bash', input: { command: 'x', run_in_background: true } }, null);
 const finishTool = (isError?: boolean) => {
   onToolResultFullEvent('s1', { toolUseId: 'tool', fullText: 'output', isError }, null);
   onToolResultEvent('s1', { summary: 'done', toolUseIds: ['tool'] }, null);
@@ -310,6 +312,14 @@ describe('message writes whose database reply is lost', () => {
       flushAssistantBlock('s1');
       useTool();
     }],
+    ['a repeated part whose first final arrives twice', () => {
+      text('Again');
+      text('Again', { isFinal: true });
+      text('Again');
+      text('Again', { isFinal: true });
+      flushAssistantBlock('s1');
+      useTool();
+    }],
     ['a draft corrected after a question', () => {
       useTool();
       text('Old draft');
@@ -343,8 +353,12 @@ describe('message writes whose database reply is lost', () => {
   it.each([
     ['a Pi tool call', 'pi' as const, () => { useTool(); finishTool(true); }],
     ['a subagent call', 'cc' as const, () => { useTool('Agent'); finishTool(true); }],
+    ['a background command that failed to start', 'cc' as const, () => {
+      startBackgroundCommand();
+      finishTool(true);
+    }],
     ['a background command', 'cc' as const, () => {
-      onToolUseEvent('s1', { toolUseId: 'tool', toolName: 'Bash', input: { command: 'x', run_in_background: true } }, null);
+      startBackgroundCommand();
       onToolResultFullEvent('s1', { toolUseId: 'tool', fullText: 'Command running in background with ID: job', isError: false }, null);
       onAgentTaskUpdateEvent('s1', {
         provider: 'claude-code', taskType: 'local_bash', taskId: 'job', parentToolUseId: 'tool', status: 'failed',
@@ -392,6 +406,22 @@ describe('message writes whose database reply is lost', () => {
       expect(publishedContents().map(message => [message.role, message.content])).toEqual(expected);
     },
   );
+
+  it('keeps the answer when the worker recovers while the answer is still queued', async () => {
+    h.stalled = [];
+    onInteractionResolved('s1', onInteractionMessage('s1', ask), 'ask_user_question', ask, { answers: { Go: 'Yes' } });
+    await expireRpc();
+    await expireRpc();
+    await resumeWorker();
+    await drainPersistQueue();
+    const answered = expect.objectContaining({ status: 'answered', answers: { Go: 'Yes' } });
+    const rows = storedContents() as Array<{ content: string }>;
+    expect(rows.map(row => JSON.parse(row.content))).toEqual([answered]);
+    const published = publishedContents().map(message => message.content);
+    expect(published.length).toBeGreaterThan(0);
+    for (const content of published) expect(content).toEqual(answered);
+    expect(effects()).toMatchObject({ embeddings: 1, prRefs: 1 });
+  });
 
   it('writes an assistant reply without looking it up first', async () => {
     h.requests = [];

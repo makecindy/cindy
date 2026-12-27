@@ -72,7 +72,6 @@ import { snapshotTurnStallDiagnostics, type TurnStallDiagnostics } from './turnS
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { redactToolInputForUntrustedBoundary } from './toolInputRedaction.js';
 import {
-  backgroundBashResultIndicatesRunning,
   isAgentTaskToolName,
   normalizeAgentTaskTerminalStatus,
   normalizeAgentTaskUpdate,
@@ -91,11 +90,6 @@ function stripNulChars(text: string): string {
 function isBackgroundBashCall(content: unknown): boolean {
   const call = content as { toolName?: unknown; input?: { run_in_background?: unknown } | null } | null;
   return call?.toolName === 'Bash' && call.input?.run_in_background === true;
-}
-
-function isBackgroundBashReceipt(content: unknown): boolean {
-  return typeof content === 'string' &&
-    backgroundBashResultIndicatesRunning('Bash', { run_in_background: true }, content);
 }
 
 function parseBashTerminalExitCode(summary: string | undefined): string | undefined {
@@ -875,8 +869,8 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     if (body.role !== 'tool_use' && body.role !== 'tool_result') return true;
     if (getSessionDbAgentKind(sessionId) === 'pi') return false;
     if (body.toolUseId && agentTaskToolUsePersistIdBySession.get(sessionId)?.has(body.toolUseId)) return false;
-    if (body.role === 'tool_use') return !isBackgroundBashCall(body.content);
-    return typeof body.agentMeta?.toolResultIsError === 'boolean' && !isBackgroundBashReceipt(body.content);
+    if (body.toolUseId && backgroundBashToolUseIdsBySession.get(sessionId)?.has(body.toolUseId)) return false;
+    return body.role === 'tool_use' || typeof body.agentMeta?.toolResultIsError === 'boolean';
   }
 
   function enqueueVisibleDbMessage(
@@ -1097,6 +1091,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
 
   const updatableToolUsePersistIdBySession = new Map<string, Map<string, string>>();
   const agentTaskToolUsePersistIdBySession = new Map<string, Map<string, string>>();
+  const backgroundBashToolUseIdsBySession = new Map<string, Set<string>>();
   type AgentTaskHistoryPatch = { agentTaskStatus?: AgentTaskTerminalStatus; observedThinking?: string | null };
   const pendingAgentTaskMetaBySession = new Map<string, Map<string, AgentTaskHistoryPatch>>();
   const lastTaskThinkingBySession = new Map<string, Map<string, string | null>>();
@@ -1106,6 +1101,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
 
   function clearAgentTaskPersistState(sessionId: string): void {
     agentTaskToolUsePersistIdBySession.delete(sessionId);
+    backgroundBashToolUseIdsBySession.delete(sessionId);
     pendingAgentTaskMetaBySession.delete(sessionId);
     lastTaskThinkingBySession.delete(sessionId);
     agentTaskPersistScopeBySession.delete(sessionId);
@@ -1179,6 +1175,12 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     if (!pendingMeta) return agentMeta;
     pendingAgentTaskMetaBySession.get(sessionId)?.delete(toolUseId);
     return { ...(agentMeta ?? {}), ...pendingMeta };
+  }
+
+  function rememberBackgroundBash(sessionId: string, toolUseId: string, content: unknown): void {
+    if (!toolUseId || !isBackgroundBashCall(content)) return;
+    const ids = backgroundBashToolUseIdsBySession.get(sessionId) ?? new Set();
+    backgroundBashToolUseIdsBySession.set(sessionId, ids.add(toolUseId));
   }
 
   function rememberAgentTaskToolUse(
@@ -1634,6 +1636,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       const persistId = createId();
       const persistedMeta = agentTaskMetaForToolUse(sessionId, toolUseId, toolName, agentMeta);
       rememberAgentTaskToolUse(sessionId, toolUseId, toolName, persistId);
+      rememberBackgroundBash(sessionId, toolUseId, content);
       if (acpTool && toolUseId) rememberUpdatableToolUsePersistId(sessionId, toolUseId, persistId);
       enqueueVisibleDbMessage(`tool_use:${sessionId}:${persistId}`, sessionId, {
         clientId: persistId,
@@ -1679,6 +1682,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       agentMeta ?? lastAgentMetaBySession.get(sessionId) ?? null,
     );
     rememberAgentTaskToolUse(sessionId, toolUseId, toolName, persistId);
+    rememberBackgroundBash(sessionId, toolUseId, content);
     noteAssistantTranscriptUuid(sessionId, meta);
     enqueueVisibleDbMessage(`tool_use:${sessionId}:${persistId}`, sessionId, {
       clientId: persistId,
@@ -2970,7 +2974,10 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         const confirmedLength = block.confirmedLength ?? 0;
         if (finalBelongsToBlock) {
           block.confirmedLength = isFullText ? 0 : block.text.length;
-        } else if (block.text.startsWith(rawText, confirmedLength)) {
+        } else if (
+          block.text.startsWith(rawText, confirmedLength) &&
+          !block.text.slice(0, confirmedLength).includes(rawText)
+        ) {
           block.confirmedLength = confirmedLength + rawText.length;
         }
         if (finalBelongsToBlock) {
