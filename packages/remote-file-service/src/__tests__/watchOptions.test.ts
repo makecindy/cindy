@@ -547,4 +547,55 @@ describe('WorkdirWatchManager 过滤开关', () => {
       vi.useRealTimers();
     }
   });
+
+  it('部分停止重建 watcher 期间 rename 异步 lstat 完成: 保留存活消费者事件, 彻底停止后仍丢弃', async () => {
+    vi.useFakeTimers();
+    let releaseFirstLstat = () => {};
+    let releaseSecondLstat = () => {};
+    const manager = new WorkdirWatchManager((event) => emitted.push(event));
+    try {
+      await manager.start('/repo', { showIgnoredDirs: true }, 'desktop-tree');
+      await manager.start('/repo', {}, 'device-link');
+
+      h.lstatGate = new Promise<void>((resolve) => {
+        releaseFirstLstat = resolve;
+      });
+      h.created[0].cb?.('rename', 'src/new-file.ts');
+      manager.stop('/repo', 'desktop-tree');
+      await Promise.resolve();
+      await Promise.resolve();
+
+      releaseFirstLstat();
+      await Promise.resolve();
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(emitted).toContainEqual({
+        workdir: '/repo',
+        type: 'add',
+        relPath: 'src/new-file.ts',
+      });
+
+      emitted = [];
+      await manager.start('/repo', { showIgnoredDirs: true }, 'desktop-tree');
+      h.lstatGate = new Promise<void>((resolve) => {
+        releaseSecondLstat = resolve;
+      });
+      h.created.at(-1)?.cb?.('rename', 'src/stale-after-full-stop.ts');
+      manager.stop('/repo', 'desktop-tree');
+      manager.stop('/repo', 'device-link');
+      await manager.start('/repo', {}, 'fresh-consumer');
+
+      releaseSecondLstat();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(emitted).toEqual([]);
+    } finally {
+      releaseFirstLstat();
+      releaseSecondLstat();
+      manager.stopAll();
+      vi.useRealTimers();
+    }
+  });
 });
