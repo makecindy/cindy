@@ -17,6 +17,7 @@ const h = vi.hoisted(() => ({
   list: vi.fn(),
   pushListeners: new Set<(payload: { sessionId: string; message?: { clientId: string } }) => void>(),
   running: new Map(),
+  locationKey: 'default',
   jump: null as unknown,
   params: new URLSearchParams(),
   snapshots: new Map<string, unknown>(),
@@ -29,7 +30,7 @@ vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => {} },
 }));
 vi.mock('react-router-dom', () => ({
-  useLocation: () => ({ state: { searchJump: h.jump } }),
+  useLocation: () => ({ key: h.locationKey, state: { searchJump: h.jump } }),
   useSearchParams: () => [h.params, vi.fn()],
 }));
 vi.mock('@/features/right-sidebar/lib/openTopicTab', () => ({ openDmThreadTab: h.openTab }));
@@ -95,6 +96,7 @@ let restoreGeometry: (() => void) | undefined;
 
 beforeEach(() => {
   h.clearAttention.mockReset().mockResolvedValue(undefined);
+  h.locationKey = 'default';
   h.jump = null;
   h.params = new URLSearchParams();
   h.profiles = [];
@@ -661,7 +663,16 @@ it.each([true, false])('retargets replies without creating a new thread (native 
     h.jump = { kind: 'conversation-search', sessionId, messageClientId, messageId: messageClientId, messageIdKind: 'clientId' };
     await act(async () => view.rerender(host()));
     if (native) expect(h.openTab).toHaveBeenLastCalledWith(expect.objectContaining({ threadSessionId: sessionId, focusMessageId: messageClientId }));
-    else await waitFor(() => expect(view.container.querySelector(`[data-thread-session="${sessionId}"][data-focus="${messageClientId}"]`)).toBeTruthy());
+    else {
+      const target = () => view.container.querySelector(`[data-thread-session="${sessionId}"][data-focus="${messageClientId}"]`);
+      await waitFor(() => expect(target()).toBeTruthy());
+      fireEvent.click(screen.getByText('Finish jump'));
+      view.rerender(host());
+      expect(target()).toBeNull();
+      h.locationKey = 'repeat-' + messageClientId;
+      await act(async () => view.rerender(host()));
+      expect(target()).toBeTruthy();
+    }
   }
   expect(h.ensure).not.toHaveBeenCalled();
 });

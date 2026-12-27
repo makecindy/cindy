@@ -993,7 +993,7 @@ export class Session {
         const cancelled = finishCancelledBeforeDispatch();
         if (cancelled !== null) return cancelled;
       }
-      if (
+      while (
         this.pendingMcpSyncGeneration !== null
         && this.pendingMcpSyncGeneration > this.appliedMcpSyncGeneration
       ) {
