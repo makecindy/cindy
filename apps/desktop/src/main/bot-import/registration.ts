@@ -1,6 +1,7 @@
 import { BrowserWindow, ipcMain } from 'electron';
 import { COMPANION_IMPORT_BOTS_PRIMITIVE, COMPANION_IMPORT_CHUNK_PRIMITIVE, COMPANION_IMPORT_GROK_BOT_PRIMITIVE, type CompanionImportSelection, type CompanionImportSubmission } from '@cindy/maker-shared/companion-import';
 import { remoteResourceRegistry, RemoteResourceRegistryError } from '../device-link/remoteResourceRegistry.js';
+import { isHostClientMode } from '../host-client-mode.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { listCompanionImportSources, previewCompanionImport, startCompanionImport, getCompanionImportResult, readRemoteCompanionImport, submitRemoteCompanionImport, listNativeBotPackages, inviteNativeBotPackage, getGrokBotImportGuide, openGrokBotApp, pickGrokBotExportFile, importGrokBotExportText } from './host.js';
 import type { BotPackageIdentity } from '../../shared/botMarket.js';
@@ -12,6 +13,7 @@ export function registerCompanionImport(): void {
     assertTrustedAppRendererEvent(event);
     const controller = `renderer:${event.sender.id}`;
     try {
+      if (isHostClientMode()) throw new CompanionImportError('IMPORT_UNSUPPORTED');
       if (operation === 'sources') return await listCompanionImportSources(controller);
       if (operation === 'preview' && typeof input === 'string') return await previewCompanionImport(input, controller);
       if (operation === 'start') return await startCompanionImport(input as CompanionImportSelection, controller);

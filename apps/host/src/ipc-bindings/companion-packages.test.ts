@@ -112,8 +112,11 @@ async function fixture(context: TestContext) {
       automationScheduler: () => scheduler.companionAutomationScheduler(),
       credentials: () => ({
         encrypt(value: string) { state.onEncrypt?.(); return Buffer.from(Buffer.from(value).map(byte => byte ^ 0x5a)).toString('base64'); },
+      }),
+      readCredentials: () => ({
         decrypt: (value: string) => Buffer.from(Buffer.from(value, 'base64').map(byte => byte ^ 0x5a)).toString(),
       }),
+      isHandedOver: () => true,
     },
   });
   const entries = [...HOST_IPC_FAMILIES['companion-packages'], ...HOST_IPC_FAMILIES['companion-profile']];
