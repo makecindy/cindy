@@ -182,6 +182,20 @@ describe('SQLite history outline', () => {
     expect(outline('tool_result', `"target_session_id" "wake_kind" ${'x'.repeat(17_000)}`, null, true)).toBe('');
   });
 
+  it('finds markers after multibyte text and measures receipt limits in characters', () => {
+    const label = '完成😀'.repeat(3000);
+    const receipt = { target_session_id: 's', wake_kind: 'created', title: label };
+    expect(outline('tool_result', receipt)).toEqual(receipt);
+    expect(outline('tool_result', { ...receipt, title: label.repeat(2) })).toBe('');
+    for (const token of ['xdt_image_url', 'xdt-file://file', 'cindy-media://asset', 'cindy_process_media']) {
+      expect(outline('tool_result', label + token)).toBe(label + token);
+    }
+    expect(outline('tool_result', label + '<tool_use_error>')).toBe('<tool_use_error>');
+    expect(outline('tool_result', label + '<tool_use_error>', { toolResultIsError: false })).toBe('');
+    expect(outline('tool_result', label + '<tool_use_error>', null, true)).toBe('<tool_use_error>');
+    expect(outline('tool_result', label + 'cindy-media://asset', null, true)).toBe(label + 'cindy-media://asset');
+  });
+
   it('keeps document delivery metadata and file suppression without edit bodies', () => {
     const delivery = { toolName: 'cindy_mcp_call_tool', input: { server: 'documents', tool: 'render_pdf', args: { outPath: '/work/report.pdf', htmlPath: '/work/source.html' } } };
     expect(outline('tool_use', delivery)).toEqual(delivery);
