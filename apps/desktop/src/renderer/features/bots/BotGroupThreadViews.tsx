@@ -78,7 +78,7 @@ export function BotGroupThreadPreview({ message, members, onOpen, active = false
         'group/thread flex select-none items-center text-left',
         inBubble
           ? cn(
-            'bot-group-thread-in-bubble min-h-7 w-fit max-w-full gap-2 self-start rounded-lg text-13 leading-[1.54] transition-colors duration-[var(--motion-fast)]',
+            'bot-group-thread-in-bubble min-h-7 w-fit min-w-0 max-w-full flex-wrap gap-x-2 gap-y-1 self-start rounded-lg text-13 leading-[1.54] transition-colors duration-[var(--motion-fast)]',
             active
               ? 'bg-[color-mix(in_srgb,var(--focus-ring)_12%,transparent)] hover:bg-[color-mix(in_srgb,var(--focus-ring)_16%,transparent)]'
               : 'hover:bg-[var(--surface-hover-soft)]',
@@ -111,30 +111,30 @@ export function BotGroupThreadPreview({ message, members, onOpen, active = false
         'shrink-0 font-medium',
         inBubble
           ? cn(
-            'transition-colors duration-[var(--motion-fast)]',
+            'inline-flex max-w-full items-center gap-1 [overflow-wrap:anywhere] transition-colors duration-[var(--motion-fast)]',
             active ? 'text-[var(--text-primary)]' : 'text-[var(--text-secondary)] group-hover/thread:text-[var(--text-primary)] group-focus-visible/thread:text-[var(--text-primary)]',
           )
           : 'text-[var(--text-primary)] underline-offset-[3px] group-hover/thread:underline group-focus-visible/thread:underline group-active/thread:underline',
       )}>
         {t('bots.groupChat.server.replyCount', { count })}
+        {inBubble ? (
+          <ChevronRight
+            size={14}
+            strokeWidth={1.9}
+            aria-hidden
+            className={cn(
+              'shrink-0 transition-[color,transform] duration-[var(--motion-fast)]',
+              active
+                ? 'text-[var(--text-secondary)]'
+                : 'text-[var(--text-tertiary)] group-hover/thread:translate-x-0.5 group-hover/thread:text-[var(--text-secondary)] group-focus-visible/thread:text-[var(--text-secondary)]',
+            )}
+          />
+        ) : null}
       </span>
       {!inBubble && lastReplyAt !== undefined ? (
         <time className="min-w-0 truncate text-12 text-[var(--text-tertiary)]" dateTime={lastReplyIso} title={formatAbsolute(lastReplyIso)}>
           {formatBotMessageGroupTime(lastReplyAt, i18n.language)}
         </time>
-      ) : null}
-      {inBubble ? (
-        <ChevronRight
-          size={14}
-          strokeWidth={1.9}
-          aria-hidden
-          className={cn(
-            '-ml-1 shrink-0 transition-[color,transform] duration-[var(--motion-fast)]',
-            active
-              ? 'text-[var(--text-secondary)]'
-              : 'text-[var(--text-tertiary)] group-hover/thread:translate-x-0.5 group-hover/thread:text-[var(--text-secondary)] group-focus-visible/thread:text-[var(--text-secondary)]',
-          )}
-        />
       ) : null}
       {replies.length ? (
         <span id={linesId} className="sr-only">

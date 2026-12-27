@@ -91,6 +91,35 @@ export default {
         const width = main.getBoundingClientRect().width;
         return Math.abs(timeline.firstElementChild.getBoundingClientRect().width - Math.min(914, width - (width < 700 ? 40 : 100))) < 1;
       });
+      if (ui.case === 'reaction-hover') {
+        const row = timeline.locator('[data-bot-group-message-id="hover-stacked"]');
+        const more = row.getByRole('button', { name: await ui.t('chat.messageActionBar.moreActions'), exact: true });
+        if (width === 540) {
+          await page.mouse.move(0, 0);
+          await more.focus();
+          assert.equal(await row.locator('.chat-bubble-layout').getAttribute('data-narrow-toolbar'), 'side');
+        }
+        const position = await more.evaluate(async button => {
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          const pane = button.closest('main').getBoundingClientRect();
+          const box = button.getBoundingClientRect();
+          const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+          return { focused: document.activeElement === button, reachable: button.contains(hit),
+            width: box.width, offset: box.right - pane.right };
+        });
+        if (width === 400) await ui.capture('resized-actions', { locator: row });
+        assert.ok(position.focused && position.reachable && position.width > 0 && position.offset <= 1,
+          `Focused action must stay in the resized chat pane: ${JSON.stringify(position)}`);
+      }
+      if (data.threadWork || ui.case === 'thread-follow') {
+        const previews = await timeline.locator('[data-thread-variant="in-bubble"]').evaluateAll(buttons =>
+          buttons.map(button => button.scrollWidth - button.clientWidth));
+        if (width === 400 && ui.case === 'thread-follow') {
+          await ui.capture('resized-preview', { locator: timeline.locator('[data-bot-group-message-id="a1"]') });
+        }
+        assert.ok(previews.length > 0 && previews.every(overflow => overflow <= 1),
+          `Thread preview contents must fit their buttons at ${width}px: ${JSON.stringify(previews)}`);
+      }
       const geometry = await timeline.evaluate(el => {
         const main = el.closest('main'), limit = main.getBoundingClientRect();
         const violations = [...main.querySelectorAll('[data-testid="bot-group-bubble"], [data-testid="bot-group-self-bubble"], [data-testid="bot-group-plan"], [data-testid="bot-group-task"], [data-teammate-process], [data-bot-task-card], .chat-bubble-toolbar')].flatMap(node => {

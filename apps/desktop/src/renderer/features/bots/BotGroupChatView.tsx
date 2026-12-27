@@ -119,7 +119,7 @@ import {
 import { botGroupRichAnswerMentions, canMentionBotGroupMember } from '@cindy/maker-shared/botGroupPresentation';
 import { BotGroupMemberContextMenu, type BotGroupMemberContextMenuState } from './BotGroupMemberContextMenu';
 import { useBotProfiles } from './botStore';
-import { BotGroupChatModeDivider, BotGroupDateDivider, BotGroupTimelineItem, BotGroupUnreadDivider } from './BotGroupTimelineItem';
+import { BotGroupChatModeDivider, BotGroupDateDivider, BotGroupTimelineItem, BotGroupUnreadDivider, refreshGroupToolbarPlacements } from './BotGroupTimelineItem';
 import { splitBotGroupNoticeLines } from './BotGroupCapabilityNotice';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { BotGroupExternalBadge } from './BotGroupExternalBadge';
@@ -1714,7 +1714,13 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     const scroller = scrollRef.current;
     const content = contentRef.current;
     if (!ready || !scroller || !content || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(() => {
+    let lastWidth: number | undefined;
+    const observer = new ResizeObserver(entries => {
+      const width = entries.find(entry => entry.target === content)?.contentRect.width;
+      if (width !== undefined && width !== lastWidth) {
+        if (lastWidth !== undefined) refreshGroupToolbarPlacements(content);
+        lastWidth = width;
+      }
       if (!separate && stickToBottomRef.current && !prependAnchorRef.current) pinToBottom(scroller);
       setNearBottom(scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < STICK_TO_BOTTOM_PX);
     });

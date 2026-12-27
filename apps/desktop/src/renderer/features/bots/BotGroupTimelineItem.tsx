@@ -530,6 +530,14 @@ function syncNarrowToolbarPlacement(article: HTMLElement) {
   layout.dataset.narrowToolbar = layout.querySelector(':scope > .chat-bubble-author') ? 'author' : 'corner';
 }
 
+export function refreshGroupToolbarPlacements(content: HTMLElement) {
+  for (const layout of content.querySelectorAll<HTMLElement>('.chat-bubble-layout[data-narrow-toolbar]')) {
+    delete layout.dataset.narrowToolbar;
+  }
+  const active = '[data-bot-group-message-id] > article:is(:hover, :focus-within, :has(.chat-bubble-toolbar[data-open]))';
+  for (const article of content.querySelectorAll<HTMLElement>(active)) syncNarrowToolbarPlacement(article);
+}
+
 export function botGroupTaskOwned(authorBotId: string | null, members: readonly BotGroupMemberView[]): boolean {
   const author = authorBotId ? members.find((member) => member.botId === authorBotId) : undefined;
   return author !== undefined && author.isOwned !== false;
