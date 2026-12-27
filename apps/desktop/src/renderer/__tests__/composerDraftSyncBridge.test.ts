@@ -14960,4 +14960,240 @@ describe('composerDraftSyncBridge', () => {
       liveBridge.resetForTest();
     },
   );
+
+  it.each([
+    ['newer-peer-live-update', false, true, false],
+    ['newer-peer-after-clock-rollback', true, true, false],
+    ['control-older-peer-live-update', false, false, false],
+    ['control-active-unmarked-staging', false, true, true],
+  ] as const)(
+    'reconciles untouched marked replay recoveries on live Host text updates: %s',
+    async (mode, withClockRollback, peerIsNewer, activeUnmarkedStaging) => {
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      setDataOwnerGeneration(ownerId, 1);
+      const sessionKey = `untouched-recovery-live-text-${mode}`;
+      const key = ownerPrefix + sessionKey;
+      const now = Date.now();
+      const recoveryGestureAt = now;
+      const recoveryUpdatedAt = withClockRollback ? now + 60_000 : now;
+      const peerUpdatedAt = peerIsNewer ? now + 5_000 : now - 5_000;
+      const recoveryDoc = plainTextToComposerDocument('untouched recovered body');
+      const peerDoc = plainTextToComposerDocument('newer peer live body');
+
+      if (activeUnmarkedStaging) {
+        localList.mockResolvedValue({ drafts: [], revision: 0, clearedBySessionKey: {} });
+        localMutate.mockResolvedValue({ applied: true, draft: null, revision: 0 });
+        const bridge = createBridge({ isKnownLocalSession: () => true });
+        await bridge.hydrateOwner(ownerId, ownerPrefix);
+        activeText.set(sessionKey, recoveryDoc);
+        bridge.stageLocalTextEdit(sessionKey, recoveryDoc);
+        expect(localPushCb).not.toBeNull();
+        localPushCb!(
+          {
+            op: 'setText',
+            sessionKey,
+            revision: 1,
+            updatedAt: peerUpdatedAt,
+            draft: {
+              sessionKey,
+              text: 'newer peer live body',
+              richDoc: peerDoc as Record<string, unknown>,
+              richDocText: 'newer peer live body',
+              attachments: [],
+              revision: 1,
+              updatedAt: peerUpdatedAt,
+            },
+          },
+          { dataOwnerId: ownerId, ownerGeneration: 1 },
+        );
+        expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('untouched recovered body');
+        bridge.resetForTest();
+        return;
+      }
+
+      expect(writePersistedLocalComposerDraftReplay(ownerPrefix, key, {
+        v: 1,
+        text: recoveryDoc,
+        updatedAt: recoveryUpdatedAt,
+        ...(withClockRollback ? { gestureAt: recoveryGestureAt } : {}),
+        missingHostHandler: true,
+      })).toBe(true);
+
+      localList.mockResolvedValue({ drafts: [], revision: 0, clearedBySessionKey: {} });
+      const mutations: ComposerDraftMutation[] = [];
+      localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+        mutations.push(mutation);
+        if (mutation.op === 'setText') {
+          return {
+            applied: true,
+            draft: {
+              sessionKey,
+              text: mutation.text,
+              richDoc: mutation.richDoc ?? undefined,
+              richDocText: mutation.text,
+              attachments: [],
+              revision: 2,
+              updatedAt: mutation.updatedAt ?? now + 10_000,
+            },
+            revision: 2,
+          };
+        }
+        return { applied: true, draft: null, revision: 2 };
+      });
+
+      const bridge = createBridge({ isKnownLocalSession: () => true });
+      await bridge.hydrateOwner(ownerId, ownerPrefix);
+      expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('untouched recovered body');
+      expect(readMissingHostDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey)).toHaveLength(1);
+      expect(localPushCb).not.toBeNull();
+
+      localPushCb!(
+        {
+          op: 'setText',
+          sessionKey,
+          revision: 1,
+          updatedAt: peerUpdatedAt,
+          draft: {
+            sessionKey,
+            text: 'newer peer live body',
+            richDoc: peerDoc as Record<string, unknown>,
+            richDocText: 'newer peer live body',
+            attachments: [],
+            revision: 1,
+            updatedAt: peerUpdatedAt,
+          },
+        },
+        { dataOwnerId: ownerId, ownerGeneration: 1 },
+      );
+
+      const remainingReplays = readMissingHostDrafts(ownerPrefix).filter(
+        (draft) => draft.sessionId === sessionKey,
+      );
+      if (peerIsNewer) {
+        expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('newer peer live body');
+        expect(remainingReplays).toEqual([]);
+      } else {
+        expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('untouched recovered body');
+        expect(remainingReplays).toHaveLength(1);
+      }
+      expect(mutations).toEqual([]);
+      bridge.resetForTest();
+    },
+  );
+
+  it.each([
+    ['snapshot-text-newer-than-gesture', 'text', true],
+    ['snapshot-pending-clear-newer-than-gesture', 'pending-clear', true],
+    ['control-replay-gesture-newer-than-snapshot', 'text', false],
+  ] as const)(
+    'compares effective edit times when selecting recovered text against persisted remote snapshot: %s',
+    async (mode, snapshotKind, snapshotIsNewer) => {
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      setDataOwnerGeneration(ownerId, 1);
+      const targetDeviceId = 'remote-host-1';
+      const sessionKey = `rollback-snapshot-vs-replay-${mode}`;
+      const key = ownerPrefix + sessionKey;
+      const now = Date.now();
+      const replayGestureAt = snapshotIsNewer ? now - 10_000 : now + 10_000;
+      const replayOrderingAt = now + 60_000;
+      const snapshotAt = now;
+      const replayDoc = plainTextToComposerDocument('rolled-back replay body');
+      const peerDoc = plainTextToComposerDocument('newer peer snapshot body');
+
+      let hostDraft: ComposerDraftRecord | null = snapshotKind === 'text'
+        ? {
+            sessionKey,
+            text: 'newer peer snapshot body',
+            richDoc: peerDoc as Record<string, unknown>,
+            richDocText: 'newer peer snapshot body',
+            attachments: [],
+            revision: 5,
+            updatedAt: snapshotAt,
+          }
+        : null;
+
+      expect(writePersistedRemoteComposerDraft(key, {
+        v: 1,
+        deviceId: targetDeviceId,
+        sessionKey,
+        text: snapshotKind === 'text' ? peerDoc : null,
+        updatedAt: snapshotAt,
+        revision: 5,
+        ...(snapshotKind === 'pending-clear'
+          ? { pendingClear: { reason: 'manual', clearedAt: snapshotAt, baseRevision: 5 } }
+          : {}),
+      })).toBe(true);
+
+      expect(writePersistedLocalComposerDraftReplay(ownerPrefix, key, {
+        v: 1,
+        text: replayDoc,
+        updatedAt: replayOrderingAt,
+        gestureAt: replayGestureAt,
+        missingHostHandler: true,
+      })).toBe(true);
+
+      const mutations: ComposerDraftMutation[] = [];
+      remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+        if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+          return { sessionKey, draft: hostDraft, revision: hostDraft?.revision ?? 5 };
+        }
+        const mutation = args[0] as ComposerDraftMutation;
+        mutations.push(mutation);
+        if (mutation.op === 'setText') {
+          const nextRev = (hostDraft?.revision ?? 5) + 1;
+          hostDraft = {
+            sessionKey,
+            text: mutation.text,
+            richDoc: mutation.richDoc ?? undefined,
+            richDocText: mutation.text,
+            attachments: [],
+            revision: nextRev,
+            updatedAt: Math.max(snapshotAt, mutation.updatedAt ?? now),
+          };
+          return { applied: true, draft: hostDraft, revision: nextRev };
+        }
+        if (mutation.op === 'clear') {
+          hostDraft = null;
+          return { applied: true, draft: null, revision: 6, clearedAt: snapshotAt };
+        }
+        return { applied: true, draft: hostDraft, revision: hostDraft?.revision ?? 5 };
+      });
+
+      const bridge = createBridge({
+        isKnownLocalSession: () => false,
+        resolveRemoteSessionDeviceId: (sid) => (sid === sessionKey ? targetDeviceId : null),
+      });
+      await bridge.hydrateOwner(ownerId, ownerPrefix);
+      await bridge.syncRemoteDraft(targetDeviceId, sessionKey);
+      bridge.resetForTest();
+
+      const remainingReplays = readMissingHostDrafts(ownerPrefix).filter(
+        (draft) => draft.sessionId === sessionKey,
+      );
+      const setTextOps = mutations.filter(
+        (m): m is Extract<ComposerDraftMutation, { op: 'setText' }> => m.op === 'setText',
+      );
+      if (snapshotIsNewer) {
+        expect(setTextOps).toEqual([]);
+        expect(remainingReplays).toEqual([]);
+        if (snapshotKind === 'text') {
+          expect(hostDraft?.text).toBe('newer peer snapshot body');
+          expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('newer peer snapshot body');
+        } else {
+          expect(hostDraft).toBeNull();
+          expect(activeText.get(sessionKey) ?? null).toBeNull();
+        }
+      } else {
+        expect(setTextOps).toHaveLength(1);
+        expect(setTextOps[0]).toEqual(expect.objectContaining({
+          op: 'setText',
+          sessionKey,
+          text: 'rolled-back replay body',
+          baseRevision: 5,
+          updatedAt: replayGestureAt,
+        }));
+        expect(hostDraft?.text).toBe('rolled-back replay body');
+      }
+    },
+  );
 });

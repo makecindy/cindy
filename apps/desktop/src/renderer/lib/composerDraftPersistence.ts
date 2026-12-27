@@ -20,9 +20,16 @@ export interface PersistedLocalComposerDraftPendingClear {
   gestureAt?: number;
 }
 
+export interface PersistedSupersededRemoteSnapshot {
+  deviceId: string;
+  revision: number;
+  updatedAt: number;
+}
+
 interface StoredComposerDraft {
   missingHostHandler?: boolean;
   pendingClear?: PersistedLocalComposerDraftPendingClear;
+  supersededSnapshot?: PersistedSupersededRemoteSnapshot;
   v: 1;
   text: JSONContent;
   updatedAt: number;
@@ -35,6 +42,7 @@ export interface PersistedComposerDraft {
   updatedAt: number;
   gestureAt?: number;
   pendingClear?: PersistedLocalComposerDraftPendingClear;
+  supersededSnapshot?: PersistedSupersededRemoteSnapshot;
 }
 
 function storage(): Storage | null {
@@ -74,6 +82,29 @@ function parseStoredPendingClear(
   };
 }
 
+function parseStoredSupersededSnapshot(
+  rawSnapshot: unknown,
+): PersistedSupersededRemoteSnapshot | undefined {
+  if (!rawSnapshot || typeof rawSnapshot !== 'object') return undefined;
+  const candidate = rawSnapshot as Partial<PersistedSupersededRemoteSnapshot>;
+  if (
+    typeof candidate.deviceId !== 'string' ||
+    !candidate.deviceId ||
+    typeof candidate.revision !== 'number' ||
+    !Number.isFinite(candidate.revision) ||
+    candidate.revision < 0 ||
+    typeof candidate.updatedAt !== 'number' ||
+    !Number.isFinite(candidate.updatedAt)
+  ) {
+    return undefined;
+  }
+  return {
+    deviceId: candidate.deviceId,
+    revision: Math.floor(candidate.revision),
+    updatedAt: candidate.updatedAt,
+  };
+}
+
 function parseStored(raw: string): StoredComposerDraft | null {
   try {
     const parsed = JSON.parse(raw) as Partial<StoredComposerDraft> | null;
@@ -89,6 +120,7 @@ function parseStored(raw: string): StoredComposerDraft | null {
       return null;
     }
     const pendingClear = parseStoredPendingClear(parsed.pendingClear);
+    const supersededSnapshot = parseStoredSupersededSnapshot(parsed.supersededSnapshot);
     return {
       v: 1,
       text: parsed.text,
@@ -98,6 +130,7 @@ function parseStored(raw: string): StoredComposerDraft | null {
         : {}),
       ...(parsed.missingHostHandler === true ? { missingHostHandler: true } : {}),
       ...(pendingClear ? { pendingClear } : {}),
+      ...(supersededSnapshot ? { supersededSnapshot } : {}),
     };
   } catch {
     return null;
@@ -132,6 +165,7 @@ export function writePersistedComposerDraft(
     wallNow?: number;
     expected?: ReadonlyArray<{ text: JSONContent; updatedAt: number }>;
     gestureAt?: number;
+    supersededSnapshot?: PersistedSupersededRemoteSnapshot;
     onBlocked?: () => void;
   },
 ): boolean {
@@ -146,6 +180,9 @@ export function writePersistedComposerDraft(
       updatedAt: now,
       ...(replacementGuard?.gestureAt !== undefined && replacementGuard.gestureAt !== now
         ? { gestureAt: replacementGuard.gestureAt }
+        : {}),
+      ...(replacementGuard?.supersededSnapshot
+        ? { supersededSnapshot: replacementGuard.supersededSnapshot }
         : {}),
     } satisfies StoredComposerDraft);
     if (replacementGuard) {
@@ -260,6 +297,7 @@ function readStoredDrafts(ownerPrefix: string, storagePrefix: string, now: numbe
     updatedAt: draft.updatedAt,
     ...(draft.gestureAt !== undefined ? { gestureAt: draft.gestureAt } : {}),
     ...(draft.pendingClear ? { pendingClear: draft.pendingClear } : {}),
+    ...(draft.supersededSnapshot ? { supersededSnapshot: draft.supersededSnapshot } : {}),
   }));
 }
 
