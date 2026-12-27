@@ -4968,6 +4968,7 @@ assertRouteCurrent();
       inputAcceptedInNativeHistory: boolean;
       attempt: number;
       automaticRecoveryAttempted: boolean;
+      compactProxyMessage?: string;
       pendingAutomaticRecovery: { deadTurnId: string; reason: string } | null;
       timer: { kind: TurnReplayRetryPolicy['kind']; handle: ReturnType<typeof setTimeout> } | null;
       inFlight: boolean;
@@ -11505,6 +11506,11 @@ assertRouteCurrent();
       });
     }
 
+    const awaitingSummaryAfterProxyLimit = (turnId: string): boolean =>
+      !!overloadRetry?.compactProxyMessage && overloadRetry.automaticRecoveryAttempted
+      && threadModelProvider === localSummaryProvider
+      && !normalModelWorkTurnIds.has(turnId) && !completedSummaryRecoveryTurnIds.has(turnId);
+
     const retryTurnAfterAutomaticRecovery = (deadTurnId: string, reason: string): boolean => {
       const state = overloadRetry;
       if (!state || closed || state.automaticRecoveryAttempted || state.isCancelled()) return false;
@@ -11571,6 +11577,7 @@ assertRouteCurrent();
 
       state.inFlight = true;
       publishModelRequestRetry();
+      let failedForkLimit: string | undefined;
       void (async () => {
         if (summaryRecovery) {
           const previousProvider = threadModelProvider;
@@ -11585,6 +11592,14 @@ assertRouteCurrent();
               threadModelProvider = previousProvider;
               threadUsesWebSocket = previousWebSocket;
               await host.selectModelProvider?.(previousProvider);
+              if (state.compactProxyMessage) {
+                const message = error instanceof Error ? error.message : String(error);
+                const failure = classifyCodexError({ message });
+                if (!failure.reason && !failure.usageLimit && !failure.errorStatus
+                  && !isAuthRelatedErrorMessage(message) && !/\b(?:unauthorized|forbidden|permission denied|permission_error)\b/i.test(message)) {
+                  failedForkLimit = state.compactProxyMessage;
+                }
+              }
             }
             throw error;
           }
@@ -11615,7 +11630,7 @@ assertRouteCurrent();
         eventQueue.push({
           type: 'error',
           data: {
-            message: `Codex automatic recovery failed: ${String(retryError)}`,
+            message: failedForkLimit ?? `Codex automatic recovery failed: ${String(retryError)}`,
             isTerminal: true,
           },
           source: 'codex',
@@ -11761,6 +11776,9 @@ assertRouteCurrent();
       if (hasProducedOutput && !summaryRecovery && reason !== UNSUPPORTED_PERSISTED_ITEM_CONTEXT_RECOVERY) {
         return false;
       }
+      const compactMessage = summaryRecovery
+        ? classifyCodexError(error, downshiftRejection, false, false, true, true).message : undefined;
+      state.compactProxyMessage = compactMessage && codexCompactProxyLimit(compactMessage) ? compactMessage : undefined;
       state.pendingAutomaticRecovery = {
         deadTurnId,
         reason,
@@ -11876,7 +11894,7 @@ assertRouteCurrent();
       completedTurnIds.add(turn.id);
       asyncQuestionItemsByTurn.delete(turn.id);
       blockedAsyncQuestionItemsByTurn.delete(turn.id);
-      const wasCompacting = compactingTurnIds.delete(turn.id);
+      const wasCompacting = compactingTurnIds.delete(turn.id) || awaitingSummaryAfterProxyLimit(turn.id);
       normalModelWorkTurnIds.delete(turn.id);
       completedSummaryRecoveryTurnIds.delete(turn.id);
       abandonPendingCapabilitySteersForTurn(turn.id);
@@ -13681,7 +13699,8 @@ assertRouteCurrent();
         translateErrorNotification(effectiveParams, errorEventQueue, {
           rt: translatorRt,
           log,
-          compacting: compactingTurnIds.has(effectiveParams.turnId || currentTurnId || ''),
+          compacting: compactingTurnIds.has(effectiveParams.turnId || currentTurnId || '')
+            || awaitingSummaryAfterProxyLimit(effectiveParams.turnId || currentTurnId || ''),
           observedUpstreamServerError: !effectiveParams.willRetry && observedUpstreamServerError(params.threadId, params.turnId),
           observedRequestBudgetExceeded: !effectiveParams.willRetry && !isTransportError
             && observedRequestBudgetExceeded(params.threadId, params.turnId, effectiveParams.error),

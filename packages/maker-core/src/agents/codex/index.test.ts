@@ -14298,7 +14298,8 @@ describe('CodexAgent MCP thread context hooks', () => {
         if (method === 'thread/read') return { thread: { id: nativeId, modelProvider: savedProvider } };
         if (method === Method.TurnInterrupt) return {};
         return undefined;
-      }, { codexProxyActive: true, cindyRemoteCompactionProviderId: 'cindy_codex', localCompactionProviderId: 'cindy_summary',
+      }, { codexProxyActive: true, remoteCompactionProviderId: 'cindy_openai',
+        cindyRemoteCompactionProviderId: 'cindy_codex', localCompactionProviderId: 'cindy_summary',
         ...(reviewMode ? { userAgent: 'mock-codex/0.156.0' } : {}) });
       return { agent, host };
     }
@@ -14371,6 +14372,49 @@ describe('CodexAgent MCP thread context hooks', () => {
       additionalDetails: body + trailer,
       codexErrorInfo: 'other' as const,
     });
+    it.each(['fork', 'response', 'completion'] as const)(
+      'keeps the local proxy limit when OpenAI summary recovery fails at %s', async stage => {
+        const { agent, host } = setup();
+        const handle = await agent.startSession({ sessionId: 'audio-task', providerId: 'openai',
+          model: 'gpt-6.3-astra', workingDir: '/repo' });
+        const events: AgentEvent[] = [];
+        void (async () => { for await (const event of handle.events()) events.push(event); })();
+        try {
+          await handle.send({ type: 'user', content: 'Adjust vocals and verify the mix.' });
+          expect(host.request.mock.calls.find(([method]) => method === Method.ThreadStart)?.[1])
+            .toMatchObject({ modelProvider: 'cindy_openai' });
+          const original = host.request.getMockImplementation()!;
+          if (stage === 'fork') host.request.mockImplementation(async (method, params) => {
+            if (method === Method.ThreadFork) throw new Error('fork unavailable');
+            return original(method, params);
+          });
+          host.getThreadHandlers()!.itemStarted!({ threadId: nativeId, turnId: 'turn-1',
+            item: { id: 'analysis', type: 'commandExecution', command: 'analyze vocals.wav', cwd: '/repo' } });
+          compact(host);
+          const detail = (bytes: number) => `request body too large: >${bytes} bytes exceeds proxy limit of 44040192 bytes`;
+          fail(host, 'turn-1', { message: compactPrefix + detail(346732205) + trailer, codexErrorInfo: 'other' });
+          if (stage !== 'fork') {
+            await waitForExpectation(() => expect(handle.getCurrentTurnId?.()).toBe('turn-2'));
+            const threadId = 'fork-thread-id';
+            expect(host.request.mock.calls.filter(([m]) => m === Method.TurnStart)[1][1])
+              .toMatchObject({ threadId, input: [] });
+            const error = statusError(JSON.stringify({ error: { type: 'proxy_error',
+              reason: 'attachment_recovery_unavailable', message: detail(397063340) } }));
+            if (stage === 'completion') {
+              host.getThreadHandlers()!.turnCompleted!({ threadId, turn: { id: 'turn-2', status: 'failed', error } });
+            } else fail(host, 'turn-2', error, threadId);
+          }
+          const terminal = () => events.filter(e => e.type === 'error' && e.data.isTerminal);
+          await waitForExpectation(() => expect(terminal()).toHaveLength(1));
+          expect(terminal()[0].data).toMatchObject({
+            message: compactPrefix + detail(stage === 'fork' ? 346732205 : 397063340),
+          });
+          expect(handle.isTurnRunning?.()).toBe(false);
+          expect(host.request.mock.calls.filter(([m]) => m === Method.ThreadFork)).toHaveLength(1);
+          expect(host.request.mock.calls.filter(([m]) => m === Method.TurnStart)).toHaveLength(stage === 'fork' ? 1 : 2);
+        } finally { await handle.close(); }
+      },
+    );
     it.each([
       { completedOnly: false, error: splitBudgetError, observed: '>33554432', limit: '33554432' },
       { completedOnly: true, error: splitBudgetError, observed: '>33554432', limit: '33554432' },
