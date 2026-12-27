@@ -67,6 +67,8 @@ type Request = {
   cacheKey: string;
   refresh: boolean;
   credentialGeneration: number;
+  scopeGeneration: number;
+  needsGithub: boolean;
 };
 
 export function parsePullRequestQueries(value: unknown): PrStatusQuery[] {
@@ -100,10 +102,14 @@ export function createHostPullRequestReader(deps: {
 }) {
   const requests = new AsyncLocalStorage<Request>();
   let credentialGeneration = 0;
+  let scopeGeneration = 0;
+  const staleRequest = (request: Request) =>
+    request.scopeGeneration !== scopeGeneration ||
+    (request.needsGithub && request.credentialGeneration !== credentialGeneration);
   function active() {
     const request = requests.getStore();
     if (!request) throw new Error('GITHUB_READ_SCOPE_REQUIRED');
-    if (request.credentialGeneration !== credentialGeneration) throw new HostIpcOwnerScopeChangedError();
+    if (staleRequest(request)) throw new HostIpcOwnerScopeChangedError();
     request.scope.check();
     return request;
   }
@@ -131,6 +137,7 @@ export function createHostPullRequestReader(deps: {
   const transportScope = (token: string) => digest([active().scope.key, token]);
   async function run<T>(ctx: Context, github: boolean, hosts: string[], refresh: boolean, work: () => Promise<T>, allowCredentialRefresh = true) {
     const credentialGenerationAtStart = credentialGeneration;
+    const scopeGenerationAtStart = scopeGeneration;
     const scope = deps.capture(ctx, github);
     const gitlabChecks = new Map<string, () => boolean>();
     const gitlabPluginDigests = new Map<string, string>();
@@ -175,17 +182,19 @@ export function createHostPullRequestReader(deps: {
     ]);
     ctx.signal.throwIfAborted();
     scope.checkGithub();
-    if (credentialGenerationAtStart !== credentialGeneration) throw new HostIpcOwnerScopeChangedError();
+    if (scopeGenerationAtStart !== scopeGeneration || (github && credentialGenerationAtStart !== credentialGeneration))
+      throw new HostIpcOwnerScopeChangedError();
     const cacheKey = digest([scope.key, scope.held, scope.holdGeneration, token.ok ? token.token : token.reason,
       gitlab.map(([host, read]) => [host, read.ok ? read.token : read.reason])]);
     const result = await requests.run(
       { owner: ctx.owner, scope, github: token, gitlab: new Map(gitlab), gitlabChecks, gitlabPluginDigests, cacheKey, refresh,
-        credentialGeneration: credentialGenerationAtStart },
+        credentialGeneration: credentialGenerationAtStart, scopeGeneration: scopeGenerationAtStart, needsGithub: github },
       work,
     );
     ctx.signal.throwIfAborted();
     scope.checkGithub();
-    if (credentialGenerationAtStart !== credentialGeneration) throw new HostIpcOwnerScopeChangedError();
+    if (scopeGenerationAtStart !== scopeGeneration || (github && credentialGenerationAtStart !== credentialGeneration))
+      throw new HostIpcOwnerScopeChangedError();
     if ([...gitlabChecks.values()].some(isCurrent => !isCurrent())) throw new HostIpcOwnerScopeChangedError();
     return result;
   }
@@ -242,17 +251,17 @@ export function createHostPullRequestReader(deps: {
       },
     }),
   });
-  const statusServices = new Map<string, PrStatusService>();
+  const statusServices = new Map<string, { service: PrStatusService; needsGithub: boolean }>();
   function statusService() {
-    const { cacheKey } = active();
-    let service = statusServices.get(cacheKey);
-    if (!service) {
+    const { cacheKey, needsGithub } = active();
+    let entry = statusServices.get(cacheKey);
+    if (!entry) {
       const broadcaster = createPrStatusBroadcastGate((status) => {
         const req = requests.getStore();
-        if (!req || req.credentialGeneration !== credentialGeneration || req.scope.held || req.scope.isHeld?.() === true) return;
+        if (!req || staleRequest(req) || req.scope.held || req.scope.isHeld?.() === true) return;
         deps.statusChanged?.(req.owner, status);
       });
-      service = new PrStatusService({
+      const service = new PrStatusService({
         readToken: q => repoAccounts.tokenFor(q),
         recoverToken: (q, failedToken, signal) => repoAccounts.recover(q, failedToken, signal),
         readGitlabToken: async host => active().gitlab.get(host) ?? noGitlabToken,
@@ -286,7 +295,7 @@ export function createHostPullRequestReader(deps: {
         onInvalidated: () => broadcaster.reset(),
         onObserved: (query, result) => {
           const req = requests.getStore();
-          if (!req || req.credentialGeneration !== credentialGeneration || req.scope.held || req.scope.isHeld?.() === true) return;
+          if (!req || staleRequest(req) || req.scope.held || req.scope.isHeld?.() === true) return;
           try {
             req.scope.checkGithub();
             if ([...req.gitlabChecks.values()].some(isCurrent => !isCurrent())) return;
@@ -296,11 +305,12 @@ export function createHostPullRequestReader(deps: {
           broadcaster.observe(query, result);
         },
       });
+      entry = { service, needsGithub };
     }
     statusServices.delete(cacheKey);
-    statusServices.set(cacheKey, service);
+    statusServices.set(cacheKey, entry);
     if (statusServices.size > 8) statusServices.delete(statusServices.keys().next().value!);
-    return service;
+    return entry.service;
   }
   const heldJournals = new Map<string, Journal>();
   const read = new GithubReadService(async () => {
@@ -360,12 +370,23 @@ export function createHostPullRequestReader(deps: {
     };
   });
 
+  function invalidateAll(scope: boolean) {
+    if (scope) {
+      scopeGeneration += 1;
+      for (const { service } of statusServices.values()) service.invalidate();
+    } else {
+      credentialGeneration += 1;
+      for (const { service, needsGithub } of statusServices.values()) if (needsGithub) service.invalidate();
+    }
+    statusServices.clear();
+    repoAccounts.reset();
+  }
   return {
     invalidateStatuses() {
-      credentialGeneration += 1;
-      for (const service of statusServices.values()) service.invalidate();
-      statusServices.clear();
-      repoAccounts.reset();
+      invalidateAll(false);
+    },
+    invalidateScope() {
+      invalidateAll(true);
     },
     async statuses(ctx: Context, value: unknown, options: unknown, allowCredentialRefresh = true) {
       const queries = parsePullRequestQueries(value);

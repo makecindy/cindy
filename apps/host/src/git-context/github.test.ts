@@ -1563,6 +1563,68 @@ test('setup invalidation fences an in-flight pull request read before issuing re
   assert.equal(fetches, 0);
 });
 
+test('GitHub credential invalidation keeps an in-flight GitLab-only read alive', async () => {
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const reader = createHostPullRequestReader({
+    deviceId: () => 'fixture-host',
+    listGhLogins: async () => null,
+    readGhTokenForLogin: async () => null,
+    readGitlabToken: () => 'fixture-glab-token',
+    capture: () => ({
+      key: 'fixture-gitlab-scope', held: false, holdGeneration: 0,
+      check() {}, checkGithub() {}, checkWrite() {},
+      readToken: async () => ({ ok: false, reason: 'gh-not-logged-in' }),
+      fetchGithub: async () => assert.fail('unexpected GitHub fetch'),
+      fetchGitlab: () => async (url) => {
+        started.resolve();
+        await release.promise;
+        const pathname = new URL(String(url)).pathname;
+        return Response.json(pathname === '/api/graphql' ? { data: {} }
+          : { iid: 2, title: 'Unrelated MR', state: 'opened', source_branch: 'topic' });
+      },
+    }),
+  });
+  const query = { provider: 'gitlab', host: 'git.fixture.invalid', owner: 'group/sub', repo: 'project', prNumber: 2 };
+  const pending = reader.statuses({ owner: ownerA, signal: new AbortController().signal }, [query], {});
+  await started.promise;
+  reader.invalidateStatuses();
+  release.resolve();
+  const [row] = await pending;
+  assert.equal(row?.ok, true);
+  assert.equal(row?.title, 'Unrelated MR');
+});
+
+test('scope invalidation fences an in-flight GitLab-only read', async () => {
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const reader = createHostPullRequestReader({
+    deviceId: () => 'fixture-host',
+    listGhLogins: async () => null,
+    readGhTokenForLogin: async () => null,
+    readGitlabToken: () => 'fixture-glab-token',
+    capture: () => ({
+      key: 'fixture-gitlab-scope', held: false, holdGeneration: 0,
+      check() {}, checkGithub() {}, checkWrite() {},
+      readToken: async () => ({ ok: false, reason: 'gh-not-logged-in' }),
+      fetchGithub: async () => assert.fail('unexpected GitHub fetch'),
+      fetchGitlab: () => async (url) => {
+        started.resolve();
+        await release.promise;
+        const pathname = new URL(String(url)).pathname;
+        return Response.json(pathname === '/api/graphql' ? { data: {} }
+          : { iid: 2, title: 'Unrelated MR', state: 'opened', source_branch: 'topic' });
+      },
+    }),
+  });
+  const query = { provider: 'gitlab', host: 'git.fixture.invalid', owner: 'group/sub', repo: 'project', prNumber: 2 };
+  const pending = reader.statuses({ owner: ownerA, signal: new AbortController().signal }, [query], {});
+  await started.promise;
+  reader.invalidateScope();
+  release.resolve();
+  await assert.rejects(pending, HostIpcOwnerScopeChangedError);
+});
+
 test('GitLab reads fall back to glab when the optional plugin credential source throws', async t => {
   const query = { provider: 'gitlab', host: 'git.fixture.invalid', owner: 'group/sub', repo: 'project', prNumber: 2 };
   const cliToken = 'fixture-cli-token';

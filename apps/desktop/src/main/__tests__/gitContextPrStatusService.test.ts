@@ -2625,6 +2625,40 @@ describe('PR follow watch', () => {
     expect(fetchPr).not.toHaveBeenCalled();
   });
 
+  it('does not recover a 404 after invalidation changed the account generation', async () => {
+    const gate = Promise.withResolvers<void>();
+    const recoverToken = vi.fn(async () => ({ ok: true as const, token: 'ghp_alt' }));
+    const fetchPr = vi.fn(async () => {
+      await gate.promise;
+      throw Object.assign(new Error('not found'), { status: 404 });
+    });
+    const svc = new PrStatusService({ recoverToken, readToken: TOKEN_OK, fetchPr });
+    const pending = svc.getStatuses([Q]);
+    await vi.waitFor(() => expect(fetchPr).toHaveBeenCalledTimes(1));
+    svc.invalidate();
+    gate.resolve();
+    await pending;
+    expect(recoverToken).not.toHaveBeenCalled();
+    expect(fetchPr).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not recover batched 404s after invalidation changed the account generation', async () => {
+    const gate = Promise.withResolvers<void>();
+    const recoverToken = vi.fn(async () => ({ ok: true as const, token: 'ghp_alt' }));
+    const batchSpy = vi.fn(async () => {
+      await gate.promise;
+      return [{ ok: false as const, error: Object.assign(new Error('not found'), { status: 404 }) }];
+    });
+    const svc = new PrStatusService({ recoverToken, readToken: TOKEN_OK, fetchPr: vi.fn(), fetchPrBatch: batchSpy });
+    const pending = svc.getStatuses([Q, { ...Q, prNumber: 86 }]);
+    await vi.waitFor(() => expect(batchSpy).toHaveBeenCalledTimes(1));
+    svc.invalidate();
+    gate.resolve();
+    await pending;
+    expect(recoverToken).not.toHaveBeenCalled();
+    expect(batchSpy).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps a readable repository when the other repository has no credential', async () => {
     const batchSpy = vi.fn(async (_token: string, qs: readonly typeof Q[]) =>
       qs.map((q) => ({ ok: true as const, remote: remote({ head_sha: `h-${q.prNumber}` }) })),

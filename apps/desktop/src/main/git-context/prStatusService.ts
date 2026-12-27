@@ -720,10 +720,25 @@ export class PrStatusService {
           }
         }));
         signal.throwIfAborted();
+        const staleEntries = (entries: Array<{ idx: number }>) => {
+          for (const { idx } of entries) {
+            mapped[idx] = {
+              result: { ok: false, ...prStatusQuery(items[idx]!.q), reason: 'no-token' },
+            };
+          }
+        };
         await Promise.all([...recoverable].map(async ([, { token, entries }]) => {
           const { q } = items[entries[0]!.idx]!;
+          if (generation !== this.generation) {
+            staleEntries(entries);
+            return;
+          }
           const alt = await this.deps.recoverToken(q, token, signal).catch(() => null);
           if (signal.aborted) return;
+          if (generation !== this.generation) {
+            staleEntries(entries);
+            return;
+          }
           if (alt && !alt.ok) {
             for (const { idx } of entries) {
               mapped[idx] = {
@@ -909,6 +924,7 @@ export class PrStatusService {
         token,
         gitlab,
         signal,
+        generation,
         gitlab && 'authHeader' in read ? read.authHeader : undefined,
       );
       signal.throwIfAborted();
@@ -925,14 +941,17 @@ export class PrStatusService {
     token: string,
     gitlab: boolean,
     signal: AbortSignal,
+    generation: number,
     authHeader?: GitlabAuthHeader,
   ): Promise<PrRemoteState> {
     try {
       return await fetchPr(token, q, signal, authHeader);
     } catch (err) {
       if (gitlab || (err as { status?: unknown })?.status !== 404) throw err;
+      if (generation !== this.generation) throw new Error('PR_STATUS_STALE_GENERATION');
       const alt = await this.deps.recoverToken(q, token, signal).catch(() => null);
       signal.throwIfAborted();
+      if (generation !== this.generation) throw new Error('PR_STATUS_STALE_GENERATION');
       if (alt && !alt.ok) throw new RecoveryInconclusiveError('repo account recovery was inconclusive');
       if (!alt) throw err;
       return await fetchPr(alt.token, q, signal);
