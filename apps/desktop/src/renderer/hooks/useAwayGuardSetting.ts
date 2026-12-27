@@ -21,7 +21,6 @@ export function useAwayGuardSetting() {
   const [imageBusy, setImageBusy] = useState(false);
   const mounted = useRef(false);
   const generation = useRef(0);
-  // Refreshes can supersede a state snapshot without cancelling the user's image choice.
   const appearanceRevision = useRef(0);
   const supported = ['darwin', 'linux'].includes(window.electronAPI?.platform ?? '');
 
