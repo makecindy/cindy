@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, or } from 'drizzle-orm';
 import { sessions } from '../../../../desktop/src/main/localDb/schema.js';
 import { compactSessionToolResults } from '../../../../desktop/src/main/localDb/toolResultCompactionCore.js';
 import { cleanupSessionRuntimeForTerminalStatus } from '../../../../desktop/src/main/localDb/sessionRuntimeCleanup.js';
@@ -48,12 +48,24 @@ export function createRecordFinalization(sources: RecordFinalizationSources) {
       if (sources.current()?.holdGeneration !== holdGeneration) throwIpcError('PRECONDITION_FAILED', 'Record writer changed');
       lease.assertCurrent();
     }
-    async function prepare(id: string, check: Check) {
+    async function prepare(id: string, check: Check, closingParentId?: string) {
       check();
       await sources.shared.assertClosable?.(id, check);
       check();
       const resources = await readSessionWorktreeResources(db.drizzle, id);
       check();
+      if (closingParentId !== undefined && sources.busy(id)) {
+        const [linked] = await db.drizzle.select({ id: sessions.id }).from(sessions).where(and(
+          eq(sessions.id, id), eq(sessions.parentSessionId, closingParentId), eq(sessions.source, 'side-chat'),
+          eq(sessions.sideChatPromoted, true), or(eq(sessions.status, 'active'), eq(sessions.sideChatClosePending, true)),
+        )).limit(1);
+        check();
+        if (linked) {
+          recycler.assertCanStop(id, resources);
+          await sources.closeRuntime(id);
+        }
+        check();
+      }
       const checkout = recycler.prepare(id, resources, check);
       checkouts.set(id, { resources, checkout });
     }
@@ -150,7 +162,9 @@ export function createRecordFinalization(sources: RecordFinalizationSources) {
       return withSendToSessionLock(id, async () => {
         const check = () => { write(); options.beforeWrite(); };
         check();
-        await prepare(id, check);
+        const { status, archiveSideChatParentId: parentId, ...rest } = changes;
+        const closing = status === 'archived' && typeof parentId === 'string' && Object.keys(rest).length === 0;
+        await prepare(id, check, closing ? parentId : undefined);
         if (changes.status === 'deleted') {
           const children = await db.drizzle.select({ id: sessions.id }).from(sessions)
             .where(and(eq(sessions.parentSessionId, id), eq(sessions.source, 'side-chat'), eq(sessions.sideChatPromoted, false)));
