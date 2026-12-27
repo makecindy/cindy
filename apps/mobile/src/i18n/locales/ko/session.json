@@ -411,10 +411,12 @@
   "screen": {
     "taskMoved": "이 작업은 이제 {{name}}에서 계속됩니다. 여기는 읽기 전용입니다.",
     "taskMoving": "{{name}}(으)로 옮기는 중… 옮기기가 끝날 때까지 새 메시지를 받지 않습니다.",
+    "backgroundTasksRunning": "백그라운드에서 실행 중 ({{taskCount}}개)…",
     "thinking": "생각 중…",
     "replyStreaming": "생성 중…",
     "tokenCount": "{{tokens}} tok",
     "tokenCountFull": "{{tokens}} tokens",
+    "claudeTokenCountHint": "이번 턴의 캐시되지 않은 입력과 모든 출력의 합입니다. 캐시 읽기와 쓰기는 포함되지 않습니다.",
     "tokenRate": "{{rate}} tok/s",
     "currentRate": "최근 속도",
     "lastRequestRate": "최근 요청 평균",
@@ -852,6 +854,7 @@
     "modelAccessDeniedWithProvider": "현재 {{provider}} 계정에 이 모델에 대한 접근 권한이 없습니다. 모델을 전환하거나 접근 권한을 확인하세요.",
     "claudeSessionLoginMismatch": "현재 로그인으로는 이 Claude Code 작업을 재개할 수 없습니다. 처음 사용한 계정이나 API 키로 전환하거나 새 작업을 시작하세요.",
     "requestBudgetExceeded": "이 요청은 사용 가능한 예산을 초과합니다. 요청을 줄이거나 예산이 더 넉넉한 모델을 선택한 후 다시 시도하세요.",
+    "providerRateLimited": "제공자가 요청 속도를 제한하고 있습니다. 잠시 후 다시 시도하세요.",
     "providerQuotaExhausted": "모델 프로바이더 계정의 할당량 또는 잔액이 부족합니다. 프로바이더 계정을 확인하세요.",
     "providerQuotaExhaustedWithProvider": "{{provider}} 계정의 할당량 또는 잔액이 부족합니다. 계정 상태를 확인하세요.",
     "usageLimitReachedWithProvider": "{{provider}} 계정이 사용 한도에 도달했습니다"

@@ -50,6 +50,8 @@ import { findInstalledGhostByInstanceId } from '../../../shared/pluginIdentity';
 import { useTabCreationMenu } from './lib/useTabCreationMenu';
 import { openGroupThreadListTab } from './lib/openTopicTab';
 import { groupIdFromBotGroupSidebarSessionId } from '@/features/bots/botGroupSidebarSession';
+import { GroupThreadEditProvider } from '@/features/bots/BotGroupMessageEditState';
+import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   isTabPoppedOut,
   summarizeSidebarTabWindows,
@@ -741,11 +743,12 @@ export const RightSidebarShell = memo(function RightSidebarShell({
     { sessionId, installedGhosts, remoteHostId, deviceLinkDeviceId, hiddenTabIds },
     (id) => inGroup(id) && (!hostedTabIds || hostedTabIds.has(id)),
   );
+  const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const retainedHosts = useRetainedBrowserTabHosts(
     tabs
       .filter((tab) => tab.kind !== 'plugin-task')
       .filter((tab) => contentReady || pinnedTabIds.has(tab.id))
-      .filter((tab) => tab.id === activeTabId || deferredMountedTabIds.has(tab.id))
+      .filter((tab) => tab.kind === 'group-thread' || tab.id === activeTabId || deferredMountedTabIds.has(tab.id))
       .map((tab) => ({ tab, sessionId, workdir, remoteHostId, deviceLinkDeviceId })),
     inGroup,
   );
@@ -894,15 +897,24 @@ export const RightSidebarShell = memo(function RightSidebarShell({
             groupId, onGlobalTabSelected: soloMode ? handleGlobalTabSelected : undefined,
           }} />
         ) : null}
-        {bodyHosts.map((host) => (
-          <PluginBodyHost
-            key={'hostKey' in host ? String(host.hostKey) : host.tab.id}
-            {...host}
-            active={host.sessionId === sessionId && host.tab.id === activeTabId}
-            shellVisible={shellVisible}
-            t={t}
-          />
-        ))}
+        {bodyHosts.map((host) => {
+          const active = host.sessionId === sessionId && host.tab.id === activeTabId;
+          const body = (
+            <PluginBodyHost
+              key={'hostKey' in host ? String(host.hostKey) : host.tab.id}
+              {...host}
+              active={active}
+              shellVisible={shellVisible}
+              t={t}
+            />
+          );
+          if (host.tab.kind !== 'group-thread') return body;
+          return (
+            <GroupThreadEditProvider key={JSON.stringify([owner.dataOwnerId, owner.generation, host.sessionId, host.tab.id])}>
+              {active || deferredMountedTabIds.has(host.tab.id) ? body : null}
+            </GroupThreadEditProvider>
+          );
+        })}
       </div>
     </div>
   );

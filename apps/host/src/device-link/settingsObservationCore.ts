@@ -23,6 +23,7 @@ export interface SettingsObservationPorts {
   fileDigest(version: string): string | undefined;
   readonly ownership?: Pick<SettingsOwnership, 'begin' | 'handback'>;
   pidAlive?(pid: number): boolean;
+  committed?(version: string | undefined): void;
 }
 
 type Observed = Readonly<{
@@ -102,6 +103,7 @@ export function createSettingsObservation(ports: SettingsObservationPorts) {
     if (!observed) return;
     if (observed.handover) observed.handover.release(how);
     else if (how === 'normal' && observed.pid !== undefined) ports.ownership?.handback({ pid: observed.pid });
+    ports.committed?.(undefined);
   }
 
   function ended(observed: Observed): SettingsRelease {
@@ -175,9 +177,11 @@ export function createSettingsObservation(ports: SettingsObservationPorts) {
     if (message.operation === 'attest') {
       if (ports.ownership) return handOver(observed, message, ports.ownership);
       active = Object.freeze({ ...observed, attested: true, seq: message.seq, version: message.version, counts: message.counts });
+      ports.committed?.(undefined);
       return { epoch: observed.epoch, seq: message.seq };
     }
     active = Object.freeze({ ...observed, seq: message.seq, version: message.version, counts: message.counts });
+    ports.committed?.(message.version);
     return { epoch: observed.epoch, seq: message.seq };
   }
 
@@ -205,6 +209,7 @@ export function createSettingsObservation(ports: SettingsObservationPorts) {
       throw error;
     }
     active = Object.freeze({ ...pending, attested: true, seq: message.seq, version: message.version, counts: message.counts });
+    ports.committed?.(undefined);
     return { epoch: observed.epoch, seq: message.seq };
   }
 

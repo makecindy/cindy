@@ -1719,6 +1719,24 @@ describe('buildMenubarView routing tree', () => {
     expect(cell.unusedAtReset).toBe(unused ? true : undefined);
   });
 
+  it('computes the next recovery fact from the whole shared pool instead of one synthetic member', () => {
+    const accounts = Array.from({ length: 10 }, (_, index) => ({
+      state: 'ready' as const, updatedAt: NOW, balance: null,
+      windows: [{ kind: 'week' as const, remainingPercent: 20, resetsAt: NOW + (index === 0 ? DAY : 5 * DAY),
+        windowMinutes: 10_080, label: null }],
+    }));
+    const source = sharedSubscription({
+      shareId: 'recovery', memberId: 'member', providerId: 'anthropic', providerLabel: 'Claude', deviceName: 'device', hostDeviceId: 'remote',
+      owner: { displayName: 'Friend', avatarUrl: null, region: 'global' }, status: 'active', hostOnline: true, hostCapable: true,
+    }, {
+      version: 1, capabilities: { quota: true, usage: false }, status: { quota: 'ready', usage: 'disabled' }, usage: null,
+      quota: { group: true, partial: false, accounts },
+    }, NOW)!;
+    const view = buildMenubarView(input([source]));
+    expect(view.details[source.id]?.facts.find(fact => fact.label === 'Next recovery'))
+      .toMatchObject({ value: '+8% resets', sub: 'in 1 day' });
+  });
+
   it.each([
     { providerId: 'anthropic', localId: 'anthropic', family: 'claude', capacityPlan: 'max_20x' },
     { providerId: 'openai-0b90b56c', localId: 'openai', family: 'codex', capacityPlan: 'Pro' },

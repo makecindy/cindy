@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CCAgentSidebarUpper } from '../CCAgentSidebarUpper';
+import { RAIL_PANEL_CLOSE_GRACE_MS, railPanelStore } from '../sidebar/railPanelStore';
 
 const state = vi.hoisted(() => ({
   remote: [] as unknown[],
@@ -107,7 +108,12 @@ beforeEach(() => {
   }) });
   Object.assign(state, { remote: [], selection: 'all', filter: {}, inbox: {} });
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  railPanelStore.closeAll();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 describe('collapsed sidebar New button hint', () => {
   it('explains on hover and focus that a new task is regular and not assigned to a buddy', async () => {
@@ -118,5 +124,54 @@ describe('collapsed sidebar New button hint', () => {
     fireEvent.keyDown(document.body, { key: 'Tab' });
     fireEvent.focus(newButton);
     expect((await screen.findByRole('tooltip')).textContent).toBe('ccAgent.layout.newHint');
+  });
+});
+
+describe('collapsed sidebar buddies button', () => {
+  function renderBuddiesButton() {
+    vi.stubGlobal('IntersectionObserver', class {
+      observe() {}
+      disconnect() {}
+    });
+    render(<MemoryRouter initialEntries={['/cc-agent']}><CCAgentSidebarUpper /></MemoryRouter>);
+    return screen.getByRole('button', { name: 'sidebar.tabs.bots' });
+  }
+
+  it('opens the buddies panel on hover and closes it after the pointer leaves', () => {
+    vi.useFakeTimers();
+    const button = renderBuddiesButton();
+    expect(button.getAttribute('aria-expanded')).toBe('false');
+
+    fireEvent.mouseEnter(button);
+    expect(railPanelStore.getSnapshot()).toMatchObject({ openSection: 'teammates', openedViaKeyboard: false });
+    expect(button.getAttribute('aria-expanded')).toBe('true');
+
+    fireEvent.mouseLeave(button);
+    act(() => vi.advanceTimersByTime(RAIL_PANEL_CLOSE_GRACE_MS));
+    expect(railPanelStore.getSnapshot().openSection).toBeNull();
+    expect(button.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('opens from the keyboard and closes with Escape', () => {
+    const button = renderBuddiesButton();
+    fireEvent.keyDown(button, { key: 'ArrowRight' });
+    expect(railPanelStore.getSnapshot()).toMatchObject({ openSection: 'teammates', openedViaKeyboard: true });
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(railPanelStore.getSnapshot().openSection).toBeNull();
+  });
+
+  it.each([
+    ['tooltip', null],
+    ['menu', 'teammates'],
+  ])('handles Escape while a %s is still on screen', (role, openSection) => {
+    const button = renderBuddiesButton();
+    fireEvent.keyDown(button, { key: 'ArrowRight' });
+    const popper = document.createElement('div');
+    popper.setAttribute('data-radix-popper-content-wrapper', '');
+    popper.innerHTML = `<div data-state="closed"><span role="${role}"></span></div>`;
+    document.body.append(popper);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    popper.remove();
+    expect(railPanelStore.getSnapshot().openSection).toBe(openSection);
   });
 });

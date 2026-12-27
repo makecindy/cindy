@@ -385,7 +385,7 @@ export function createProviderModelFetch({ outboundFetch, deriveModelsDiscoveryU
           : await readLimitedBody(res, Math.min(spec.responseByteLimit, MAX_ERROR_BODY_BYTES));
       } catch {
       }
-      const cls = classifyProviderError({ status: res.status, bodyText });
+      const cls = classifyProviderError({ status: res.status, bodyText, isCatalogRequest: true });
       return { ok: false, code: cls.code, status: res.status, detail: cls.detail };
     }
     let json: unknown;

@@ -5,6 +5,7 @@ const INSERT_SESSION_LINK_EVENT = 'cindy-composer-insert-session-link';
 export interface InsertSessionLinkDetail {
   targetSessionId: string;
   href: string;
+  messageText?: string;
 }
 
 export function insertSessionLinkIntoComposer(detail: InsertSessionLinkDetail): void {

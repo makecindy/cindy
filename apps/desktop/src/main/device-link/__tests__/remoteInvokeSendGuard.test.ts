@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
-import { DL_REMOTE_TERMINAL_CHANNEL, DL_VOICE_CALL_CHANNEL, DeviceLinkClient, DeviceLinkError, FILE_PEER_CHANNEL, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, ProviderShareScopeChangedError, SSH_TUNNEL_CHANNEL, isBestEffortTeardownInvoke, isSshTunnelOpenInvoke, parseProviderSharePeer, providerShareHostPeer, type InvokeResultPayload } from '@cindy/device-link';
+import { DL_REMOTE_TERMINAL_CHANNEL, DL_VOICE_CALL_CHANNEL, DeviceLinkClient, DeviceLinkError, FILE_PEER_CHANNEL, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, ProviderShareScopeChangedError, SSH_TUNNEL_CHANNEL, isBestEffortTeardownInvoke, isSshTunnelOpenInvoke, isWebTunnelLinkInvoke, WEB_TUNNEL_CHANNEL, parseProviderSharePeer, providerShareHostPeer, type InvokeResultPayload } from '@cindy/device-link';
 import { routeSessionPeers, type AgentNetSessionLinks } from '@cindy/agent-net';
 import { ServerApiError } from '../../serverApiClient';
 import { ensureInvokeLinkReady, invokeWithClosedLinkRecovery, isMemberLinkInvoke, recoverMemberInboundLink, MEMBER_LINK_NOT_OPEN_MESSAGE } from '../linkRecovery';
@@ -33,7 +33,7 @@ type PeerInvoke = (peer: string, channel: string, args: unknown[]) => Promise<un
 function loadAdapters(overrides: Record<string, unknown>) {
   const epochs = overrides.openLinkCloseEpochs as Map<string, number> ?? new Map<string, number>();
   const dependencies = {
-    DeviceLinkError, ServerApiError, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, isBestEffortTeardownInvoke, isSshTunnelOpenInvoke, ensureInvokeLinkReady, invokeWithClosedLinkRecovery, isMemberLinkInvoke, recoverMemberInboundLink,
+    DeviceLinkError, ServerApiError, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, isBestEffortTeardownInvoke, isSshTunnelOpenInvoke, isWebTunnelLinkInvoke, ensureInvokeLinkReady, invokeWithClosedLinkRecovery, isMemberLinkInvoke, recoverMemberInboundLink,
     acceptedHandshakeByPeer: new Map(),
     parseProviderSharePeer, providerShareHostPeer,
     isLiveShareCatalogRead, PLUGIN_ENGINES_INVOKE,
@@ -861,7 +861,7 @@ it.each([
     const epochs = new Map<string, number>();
     let onlineWaitCount = 0;
     const dependencies = {
-      DeviceLinkError, ServerApiError, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, isBestEffortTeardownInvoke, isSshTunnelOpenInvoke, ensureInvokeLinkReady, invokeWithClosedLinkRecovery, isMemberLinkInvoke, recoverMemberInboundLink,
+      DeviceLinkError, ServerApiError, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, isBestEffortTeardownInvoke, isSshTunnelOpenInvoke, isWebTunnelLinkInvoke, ensureInvokeLinkReady, invokeWithClosedLinkRecovery, isMemberLinkInvoke, recoverMemberInboundLink,
       parseProviderSharePeer, providerShareHostPeer,
       parseProviderShareAgentDeviceId: () => null,
       findReceivedShareForExecution: () => null,
@@ -1056,7 +1056,7 @@ it.each(['revoked', 'closed', 'valid'] as const)(
     const epochs = new Map<string, number>();
     let authorized = true;
     const dependencies = {
-      DeviceLinkError, ServerApiError, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, isBestEffortTeardownInvoke, isSshTunnelOpenInvoke, ensureInvokeLinkReady, invokeWithClosedLinkRecovery, isMemberLinkInvoke, recoverMemberInboundLink,
+      DeviceLinkError, ServerApiError, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, isBestEffortTeardownInvoke, isSshTunnelOpenInvoke, isWebTunnelLinkInvoke, ensureInvokeLinkReady, invokeWithClosedLinkRecovery, isMemberLinkInvoke, recoverMemberInboundLink,
       parseProviderSharePeer, providerShareHostPeer,
       parseProviderShareAgentDeviceId: () => null,
       findReceivedShareForExecution: () => null,
@@ -1168,7 +1168,7 @@ it.each(['both-valid', 'first-revoked', 'both-revoked'] as const)(
     const epochs = new Map<string, number>();
     let waitCalls = 0;
     const dependencies = {
-      DeviceLinkError, ServerApiError, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, isBestEffortTeardownInvoke, isSshTunnelOpenInvoke, ensureInvokeLinkReady, invokeWithClosedLinkRecovery, isMemberLinkInvoke, recoverMemberInboundLink,
+      DeviceLinkError, ServerApiError, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, isBestEffortTeardownInvoke, isSshTunnelOpenInvoke, isWebTunnelLinkInvoke, ensureInvokeLinkReady, invokeWithClosedLinkRecovery, isMemberLinkInvoke, recoverMemberInboundLink,
       parseProviderSharePeer, providerShareHostPeer,
       parseProviderShareAgentDeviceId: () => null,
       findReceivedShareForExecution: () => null,
@@ -1308,7 +1308,7 @@ it.each(['open-revoked', 'invoke-revoked', 'valid'] as const)(
 
     const epochs = new Map<string, number>();
     const dependencies = {
-      DeviceLinkError, ServerApiError, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, isBestEffortTeardownInvoke, isSshTunnelOpenInvoke, ensureInvokeLinkReady, invokeWithClosedLinkRecovery, isMemberLinkInvoke, recoverMemberInboundLink,
+      DeviceLinkError, ServerApiError, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, isBestEffortTeardownInvoke, isSshTunnelOpenInvoke, isWebTunnelLinkInvoke, ensureInvokeLinkReady, invokeWithClosedLinkRecovery, isMemberLinkInvoke, recoverMemberInboundLink,
       parseProviderSharePeer, providerShareHostPeer,
       parseProviderShareAgentDeviceId: () => null,
       findReceivedShareForExecution: () => null,
@@ -1492,6 +1492,19 @@ it.each(['unlinked', 'ready', 'no listing', 'scoped', 'other invoke', 'closed du
   },
 );
 
+it('opens a control link before a web page is authorized', async () => {
+  let ready = false;
+  const openRemoteLink = vi.fn(async () => { ready = true; });
+  const reply = { ok: true as const, result: { grantId: 'grant_0123456789abcdef0' } };
+  const remoteInvoke = loadRemoteInvoke({
+    openRemoteLink,
+    client: { isLinkReady: () => ready, needsLinkRecovery: () => false, invoke: vi.fn(async () => reply) },
+  });
+  await expect(
+    remoteInvoke('host', WEB_TUNNEL_CHANNEL, [{ action: 'authorize', sessionId: 'task-1', host: 'localhost', port: 5173 }], { noResultCache: true }),
+  ).resolves.toEqual(reply);
+  expect(openRemoteLink).toHaveBeenCalledTimes(1);
+});
 it('opens a control link before SSH tunnel open on an unowned session so subsequent tunnel close succeeds', async () => {
   let ready = false;
   const openRemoteLink = vi.fn(async () => { ready = true; });

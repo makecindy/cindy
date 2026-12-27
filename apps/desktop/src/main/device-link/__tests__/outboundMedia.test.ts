@@ -29,6 +29,7 @@ import { withSharedTaskMedia } from '../sharedTaskMediaContext.js';
 import { assertSharedTaskReferences } from '../sharedTaskDispatch.js';
 import { parseAttachmentOssRef, isAttachmentOssRef } from '../../../shared/attachmentOssRef';
 import { setStructuredDiagnosticRecorder } from '../../log-upload/diagnosticSink';
+import { agentNetMediaPeerUnavailable } from '../agentNetMediaFailure';
 
 const SHA256 = 'a'.repeat(64);
 
@@ -1132,6 +1133,24 @@ describe('rewriteOutboundMedia — upload failure diagnostics', () => {
     await expect(pending).rejects.toBeDefined();
 
     expect(failures().map((event) => event.meta.reason)).toEqual(['CANCELLED_BY_SENDER', 'CANCELLED_BY_SENDER']);
+  });
+
+  it('records which peer check refused the upload after direct transfer gave up', async () => {
+    const failures = recordedFailures();
+    const direct = vi.fn(async () => null);
+    uploadLocalFile.mockRejectedValueOnce(agentNetMediaPeerUnavailable('PEER_CERT_MISSING'));
+    const file = { type: 'file', path: '/private/report.zip', name: 'report.zip', size: 150 * 1024 * 1024 };
+
+    await expect(withPeerAttachmentUpload(direct, () => withSourceFileAccessRecovery(
+      { selectFile: async () => null, assertCurrent: () => {} },
+      () => rewriteOutboundMedia('maker:send', ['session', { type: 'user', content: [file] }]),
+    ))).rejects.toThrow('AGENT_NET_MEDIA_PEER_UNAVAILABLE');
+
+    expect(direct).toHaveBeenCalledOnce();
+    expect(failures()).toEqual([expect.objectContaining({
+      code: 'UPLOAD_PEER_UNAVAILABLE',
+      meta: { service: 'media', uploadKind: 'attachment', mediaType: 'file', source: 'main', reason: 'PEER_CERT_MISSING', sizeBucket: '>100MB' },
+    })]);
   });
 
   it('tags a single upload the sender cancelled', async () => {

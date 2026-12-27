@@ -66,6 +66,7 @@ import {
   createResponsesItemIdLengthRecoveryRule,
   createInstructionsInjectionTransform,
   createInstructionsRegistry,
+  inputHasDeveloperInstructions,
   createXaiModelInputRecoveryRule,
   createXaiModelInputSanitizeTransform,
   countInlineRequestImages,
@@ -496,10 +497,14 @@ function rewriteCodexBudgetResponse(ctx: ResponseObserverCtx): ((body: Buffer) =
   return (body) => {
     const decoded = encoding === 'identity' ? body : decompressBufferSync(encoding, body);
     const response = decoded && parseJsonObject(decoded.toString('utf8'));
-    if (!isPlainObject(response?.error) || !isExplicitGatewayBudgetError(response.error)) return null;
+    if (!isPlainObject(response)) return null;
+    const nested = isPlainObject(response.error) ? response.error : null;
+    const error = nested ?? response;
+    if (!isExplicitGatewayBudgetError(error)) return null;
     const attempt = responsesAttemptByHeaders.get(ctx.requestHeaders);
     if (attempt) attempt.budgetResponse = { ...attempt.budgetResponse, normalized: true };
-    return Buffer.from(JSON.stringify({ ...response, error: { ...response.error, code: 'insufficient_quota' } }));
+    const rewritten = { ...error, code: 'insufficient_quota' };
+    return Buffer.from(JSON.stringify(nested ? { ...response, error: rewritten } : { error: rewritten }));
   };
 }
 
@@ -569,6 +574,7 @@ function subscribeCodexUpstreamCapacity(
 }
 
 const CODEX_USAGE_WS_INSPECT_MAX_BYTES = 4 * 1024 * 1024;
+const CODEX_FAILURE_WS_INSPECT_MAX_BYTES = 4 * 1024 * 1024;
 
 function observeInboundWebSocketUsage(
   headers: Readonly<Record<string, string>>,
@@ -591,7 +597,8 @@ function observeInboundWebSocketUsage(
 }
 
 function observeInboundWebSocketFailure(threadId: string, message: Buffer, recoverChild: boolean): void {
-  if (!threadId || message.length === 0 || message.length > CODEX_CAPACITY_WS_INSPECT_MAX_BYTES) return;
+  if (!threadId || message.length === 0) return;
+  if (message.length > (recoverChild ? CODEX_FAILURE_WS_INSPECT_MAX_BYTES : CODEX_CAPACITY_WS_INSPECT_MAX_BYTES)) return;
   if (
     !message.includes('"error"')
     && !message.includes('"response.failed"')
@@ -1950,14 +1957,15 @@ function prepareLocalBridgeBody(opts: PrepareLocalBridgeBodyOptions): unknown {
       : typeof existing === 'string'
         ? existing
         : '';
-    body = {
-      ...body,
-      instructions: existingText.includes(opts.instructions)
-        ? existing
-        : Array.isArray(existing)
+    const textPartSeparator = opts.bridge === 'chat' ? '' : '\n\n';
+    if (!existingText.includes(opts.instructions) && !inputHasDeveloperInstructions(body, opts.instructions, textPartSeparator)) {
+      body = {
+        ...body,
+        instructions: Array.isArray(existing)
           ? [...existing, { type: 'input_text', text: `\n\n${opts.instructions}` }]
           : [existingText, opts.instructions].filter(Boolean).join('\n\n'),
-    };
+      };
+    }
   }
   const historySafe = rewriteCrossProviderHistoryItems(body);
   if (historySafe) {

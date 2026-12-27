@@ -445,4 +445,39 @@ describe("buildConversationShareHtml 与聊天气泡同款渲染", () => {
   it("段内换行像聊天里一样保留", () => {
     expect(html).toMatch(/#xdt-content p,[^{]*\{\s*white-space: pre-wrap;/);
   });
+
+  it("导出包含 cindy-draft 文稿框的回复时保留正文并脱敏敏感凭证", () => {
+    const cleanHtml = buildConversationShareHtml({
+      allShareableIds: ["draft-clean"],
+      colors,
+      contentWidth: 390,
+      selectedMessages: [
+        {
+          clientId: "draft-clean",
+          kind: "assistant",
+          body: '前言说明。\n\n```cindy-draft title="周报" width=narrow align=justify\n第一段正文内容。\n\n第二段正文内容。\n```\n\n后记说明。',
+        },
+      ],
+    });
+    expect(cleanHtml).toContain("前言说明。");
+    expect(cleanHtml).toContain("第一段正文内容。");
+    expect(cleanHtml).toContain("第二段正文内容。");
+    expect(cleanHtml).toContain("后记说明。");
+
+    const redactedHtml = buildConversationShareHtml({
+      allShareableIds: ["draft-secret"],
+      colors,
+      contentWidth: 390,
+      selectedMessages: [
+        {
+          clientId: "draft-secret",
+          kind: "assistant",
+          body: '```cindy-draft title="周报"\n正文内容。\n\npassword: private-draft-secret\n```',
+        },
+      ],
+    });
+    expect(redactedHtml).toContain("正文内容。");
+    expect(redactedHtml).toContain("[REDACTED]");
+    expect(redactedHtml).not.toContain("private-draft-secret");
+  });
 });

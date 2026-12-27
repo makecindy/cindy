@@ -1130,7 +1130,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       }, 30000);
       let cancelled = false;
       let disposeSocket: (() => void) | undefined;
-      stop = () => { cancelled = true; disposeSocket?.(); };
+      stop = () => { cancelled = true; stop = undefined; disposeSocket?.(); };
       const current = () => !cancelled && valid() && AppState.currentState === 'active';
       void api.endpoint().then(baseUrl => {
         if (!current()) return;

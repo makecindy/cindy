@@ -1,4 +1,3 @@
-import { addAbortListener } from 'node:events';
 import type { MachineStatus } from '@cindy/device-link';
 import type { CindyMediaCatalogConfig } from '../../../desktop/src/main/cindy-brain/cindyMediaCatalog.js';
 import type { LegacyCindyMediaAction } from '../../../desktop/src/main/cindy-brain/cindyMediaCatalogConfigCore.js';
@@ -11,6 +10,7 @@ import {
   type InstalledGhost,
 } from '../../../desktop/src/shared/ghost.js';
 import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
+import { waitForMediaCatalog } from './pluginMediaCatalogWait.js';
 
 export interface HostPluginMediaCatalog {
   prepare(): Promise<unknown>;
@@ -85,13 +85,8 @@ export function createHostPluginHostRequests(ports: HostPluginHostRequestPorts):
       const catalog = ports.media(type);
       if (!catalog) return { ok: false, errorCode: 'NOT_AVAILABLE', message: '当前没有可用的媒体模型' };
       if (signal.aborted || !isLive()) throwIpcError('PERMISSION_DENIED', REQUEST_EXPIRED);
-      const prepared = catalog.prepare().catch(() => undefined);
-      const cancelled = Promise.withResolvers<void>();
-      const subscription = addAbortListener(signal, () => cancelled.resolve());
-      try {
-        await Promise.race([prepared, cancelled.promise]);
-      } finally {
-        subscription[Symbol.dispose]();
+      if (!await waitForMediaCatalog(() => catalog.prepare(), signal)) {
+        throwIpcError('PERMISSION_DENIED', REQUEST_EXPIRED);
       }
       if (signal.aborted || !isLive()) throwIpcError('PERMISSION_DENIED', REQUEST_EXPIRED);
       const stillRefused = mediaAdmission(readGhost(), mediaCapability);

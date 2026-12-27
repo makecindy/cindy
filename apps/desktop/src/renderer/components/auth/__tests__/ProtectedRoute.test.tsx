@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { cleanup, render, screen } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const authState = vi.hoisted(() => ({
@@ -19,13 +19,18 @@ vi.mock('@/contexts/AuthContext', () => ({
 
 import { ProtectedRoute } from '../ProtectedRoute';
 
-function renderAt(path: string) {
+function LoginProbe() {
+  return <div data-testid="login-page">{JSON.stringify(useLocation().state)}</div>;
+}
+
+function renderAt(pathname: string, state?: unknown) {
   return render(
-    <MemoryRouter initialEntries={[path]}>
+    <MemoryRouter initialEntries={[{ pathname, state }]}>
       <Routes>
-        <Route path="/login" element={<div data-testid="login-page" />} />
+        <Route path="/login" element={<LoginProbe />} />
         <Route element={<ProtectedRoute />}>
           <Route path="/" element={<div data-testid="app-shell" />} />
+          <Route path="/add-account" element={<div data-testid="app-shell" />} />
         </Route>
       </Routes>
     </MemoryRouter>,
@@ -88,5 +93,40 @@ describe('ProtectedRoute', () => {
     };
     renderAt('/');
     expect(screen.getByTestId('app-shell')).toBeTruthy();
+  });
+
+  describe('while adding an account closes the current one', () => {
+    const loginStateFrom = (pathname: string, state?: unknown) => {
+      authState.current = { mode: 'signed-out', isInitializing: false, dataOwnerId: null, canEnterApp: false };
+      renderAt(pathname, state);
+      return JSON.parse(screen.getByTestId('login-page').textContent!);
+    };
+
+    it.each([
+      ['/settings', '/settings'],
+      ['/settings?tab=providers', '/settings?tab=providers'],
+      ['/settings?imConn=a&tab=im-bot&plugin=b&openPanel=c#d', '/settings?tab=im-bot'],
+      ['/settings?plugin=b', '/settings'],
+      ['/settings?tab=%2F%2Fexample.com%26plugin%3Db', '/settings?tab=%2F%2Fexample.com%26plugin%3Db'],
+    ])('carries %s to login as %s', (returnTo, expected) => {
+      expect(loginStateFrom('/add-account', { returnTo })).toEqual({ returnTo: expected });
+    });
+
+    it.each([
+      '/cc-agent/previous-session',
+      '/settings/../cc-agent/previous-session',
+      '/settings-other?tab=providers',
+      '//example.com/settings',
+      'https://example.com/settings?tab=providers',
+      'settings?tab=providers',
+      42,
+      undefined,
+    ])('drops %s', (returnTo) => {
+      expect(loginStateFrom('/add-account', { returnTo })).toBeNull();
+    });
+
+    it('ignores a return route left on any other page', () => {
+      expect(loginStateFrom('/', { returnTo: '/settings?tab=providers' })).toBeNull();
+    });
   });
 });

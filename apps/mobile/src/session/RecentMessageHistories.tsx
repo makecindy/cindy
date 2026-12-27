@@ -319,6 +319,8 @@ const styles = StyleSheet.create({
   overlay: { ...StyleSheet.absoluteFill, zIndex: 40 },
 });
 
+export const messageHistoryOverlayStaysMounted = !!NativeHistorySlot || needsResidentHistoryUpgrade;
+
 export function MessageHistoryOverlay({ children, enabled = true }: { children: ReactNode; enabled?: boolean }) {
   const context = useContext(Context);
   const residentChildren = useResidentHomeListContextBridge(children);
@@ -334,7 +336,7 @@ export function MessageHistoryOverlay({ children, enabled = true }: { children: 
       deviceId: sheetParams.deviceId, sessionId: sheetParams.sideChatParentId,
     });
   useLayoutEffect(() => {
-    if (NativeHistorySlot || needsResidentHistoryUpgrade) return;
+    if (messageHistoryOverlayStaysMounted) return;
     setOverlay(owner, enabled && (focused || covered) ? <NavigationContext.Provider value={navigation}>
       <NavigationRouteContext.Provider value={route}>
         <HomePresentationFocus active={focused}>
@@ -347,5 +349,5 @@ export function MessageHistoryOverlay({ children, enabled = true }: { children: 
     </NavigationContext.Provider> : null);
   }, [setOverlay, owner, enabled, focused, covered, navigation, route, residentChildren]);
   useLayoutEffect(() => () => setOverlay(owner, null), [setOverlay, owner]);
-  return !enabled || NativeHistorySlot || needsResidentHistoryUpgrade ? children : null;
+  return !enabled || messageHistoryOverlayStaysMounted ? children : null;
 }

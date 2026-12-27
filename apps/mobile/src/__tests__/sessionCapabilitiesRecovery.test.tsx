@@ -475,6 +475,86 @@ describe('catalog hooks reconnect recovery', () => {
       resetDeviceResponsivenessTracking();
     }
   });
+
+  it('forces a targeted remote read on open/reopen when pickerOpen is independent of discoverAll', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+    vi.setSystemTime(new Date('2026-12-07T00:00:00.000Z'));
+    let version = 1;
+    const invoke = vi.fn((_deviceId: string, _channel: string, args: unknown[]) => {
+      const request = args[0] as { op?: string; agentDeviceId?: string } | undefined;
+      if (request?.op === 'locations') {
+        return Promise.resolve({ locations: [{ agentDeviceId: 'remote-peer', name: 'Remote Peer' }] });
+      }
+      const current = version++;
+      return Promise.resolve([{
+        providerId: 'acp-plugin:fixture:engine',
+        ghostId: 'fixture',
+        harnessId: 'engine',
+        name: `Fixture ${current}`,
+        availability: { state: 'available' },
+        remoteUse: { supported: true, enabled: true },
+        models: [{ id: `model-${current}`, displayName: `Model ${current}` }],
+      }]);
+    });
+    let latestModels: string[] = [];
+    function Probe({ pickerOpen, discoverAll = false }: { pickerOpen: boolean; discoverAll?: boolean }) {
+      const state = useControlledRemotePluginEngines({
+        controlledDeviceId: 'dev-host-archived',
+        enabled: true,
+        pushRefreshActive: true,
+        discoverAll,
+        pickerOpen,
+        refreshOnDiscoveryOpen: true,
+        keepDeviceIds: ['remote-peer'],
+        invoke: invoke as unknown as RemoteInvoke,
+        connectionEpoch: 1,
+      });
+      latestModels = state.engines.flatMap((engine) => engine.models.map((model) => model.id));
+      return null;
+    }
+    const readOps = () => invoke.mock.calls.map((call) => {
+      const request = (call[2] as Array<{ op?: string }> | undefined)?.[0];
+      return request?.op;
+    });
+    const flush = async () => {
+      for (let i = 0; i < 4; i += 1) {
+        await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      }
+    };
+    try {
+      await act(async () => { root!.render(createElement(Probe, { pickerOpen: false })); });
+      await flush();
+      expect(readOps()).toEqual(['read']);
+      expect(latestModels).toEqual(['model-1']);
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+      await act(async () => { root!.render(createElement(Probe, { pickerOpen: true })); });
+      await flush();
+      expect(readOps()).toEqual(['read', 'read']);
+      expect(latestModels).toEqual(['model-2']);
+
+      await act(async () => { root!.render(createElement(Probe, { pickerOpen: false })); });
+      await flush();
+      expect(readOps()).toEqual(['read', 'read']);
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      await act(async () => { root!.render(createElement(Probe, { pickerOpen: true })); });
+      await flush();
+      expect(readOps()).toEqual(['read', 'read', 'read']);
+      expect(latestModels).toEqual(['model-3']);
+
+      await act(async () => { root!.render(createElement(Probe, { pickerOpen: true, discoverAll: true })); });
+      await flush();
+      expect(readOps()).toEqual(['read', 'read', 'read', 'locations', 'read']);
+      expect(latestModels).toEqual(['model-4']);
+
+      await act(async () => { root!.render(createElement(Probe, { pickerOpen: true, discoverAll: false })); });
+      await flush();
+      expect(readOps()).toEqual(['read', 'read', 'read', 'locations', 'read']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('host capabilities recovery for plugin engine sessions', () => {
