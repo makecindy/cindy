@@ -58,7 +58,7 @@ import {
 } from '@/lib/makerChatStore';
 import { isCindyMakeCompletionMessage, isCindyMakePreparationMessage } from '@/lib/cindyMakeComposer';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { createPortal, flushSync } from 'react-dom';
+import { flushSync } from 'react-dom';
 import { GitFork } from 'lucide-react';
 import { SelectionQuoteButton } from './SelectionQuoteButton';
 import { copyChatSelection } from './chatSelectionClipboard';
@@ -87,7 +87,6 @@ import { useTranslation } from 'react-i18next';
 import { richAnswerMediaSources } from '@cindy/maker-shared/rich-answer';
 import {
   findMessageTodoInsertions,
-  getLatestMessageTodoState,
   isAgentPlanToolName,
   isPlanUserBoundary,
   isSubagentInternalMessage,
@@ -340,7 +339,7 @@ import {
   GeneratedImagesShownOutsideContext,
   type ToolMediaItem,
 } from './AgentActionRow';
-import { generatedImageStepImages } from '@cindy/maker-shared/tool-process-media';
+import { GENERATE_IMAGE_TOOL_NAME, generatedImageStepImages } from '@cindy/maker-shared/tool-process-media';
 import { CARD_EXPAND_TOGGLE_EVENT, GhostToolCard } from './GhostToolCard';
 import {
   ensureCard,
@@ -1559,6 +1558,40 @@ function artifactTimeLowerBound(times: readonly number[], value: number): number
   return low;
 }
 
+function pairRepeatedToolResults(
+  messages: readonly ChatMessage[],
+  repeatedIds: ReadonlySet<string>,
+): Map<ChatMessage, ChatMessage | undefined> {
+  const resultByToolCall = new Map<ChatMessage, ChatMessage | undefined>();
+  const activeToolCalls = new Map<string, { calls: ChatMessage[]; result?: ChatMessage }>();
+  for (const m of messages) {
+    if (!m.toolUseId || !repeatedIds.has(m.toolUseId)) continue;
+    if (m.role === 'tool_use') {
+      const previous = activeToolCalls.get(m.toolUseId);
+      const updatable = m.toolName === 'update_plan' || m.toolName === 'web_search' || m.toolName === 'sleep';
+      if (previous?.result && !updatable && !previous.calls.some((call) => call.clientId === m.clientId)) {
+        for (const call of previous.calls) resultByToolCall.set(call, previous.result);
+        activeToolCalls.set(m.toolUseId, { calls: [m] });
+        resultByToolCall.set(m, undefined);
+      } else if (previous) {
+        previous.calls.push(m);
+        if (previous.calls.some((call) => resultByToolCall.has(call))) resultByToolCall.set(m, previous.result);
+      } else {
+        activeToolCalls.set(m.toolUseId, { calls: [m] });
+      }
+    } else if (m.role === 'tool_result') {
+      const active = activeToolCalls.get(m.toolUseId);
+      if (active) {
+        active.result = m;
+        for (const call of active.calls) {
+          if (resultByToolCall.has(call)) resultByToolCall.set(call, m);
+        }
+      }
+    }
+  }
+  return resultByToolCall;
+}
+
 export function buildRenderItems(
   allMessages: ChatMessage[],
   taskUpdates?: ReadonlyMap<string, AgentTaskUpdate>,
@@ -1582,15 +1615,31 @@ export function buildRenderItems(
   items: RenderItem[];
   singleResultMap: Map<string, string>;
 } {
-  allMessages = allMessages.filter(
-    (message) =>
-      isVisibleVoiceCallMessage(message, opts?.activeVoiceCallId) &&
-      message.systemCardData?.modalOnly !== true &&
-      !(opts?.cindyMakeCompletionInComposer && isCindyMakeCompletionMessage(message)) &&
-      !isCindyMakePreparationMessage(message, opts?.cindyMakeSessionId),
-  );
-  allMessages = foldAutoResumedErrors(allMessages);
-  if (opts?.botSessionId) {
+  let filtered: ChatMessage[] | undefined;
+  let hasErrors = false;
+  let hasQuestions = false;
+  let hasBotTasks = false;
+  let hasSubagentInternalMessages = false;
+  for (let index = 0; index < allMessages.length; index++) {
+    const message = allMessages[index];
+    if (
+      !isVisibleVoiceCallMessage(message, opts?.activeVoiceCallId) ||
+      message.systemCardData?.modalOnly === true ||
+      (opts?.cindyMakeCompletionInComposer && isCindyMakeCompletionMessage(message)) ||
+      isCindyMakePreparationMessage(message, opts?.cindyMakeSessionId)
+    ) {
+      filtered ??= allMessages.slice(0, index);
+      continue;
+    }
+    filtered?.push(message);
+    if (message.role === 'error') hasErrors = true;
+    if (message.role === 'ask_user') hasQuestions = true;
+    if (message.systemCardType === 'bot-session-task') hasBotTasks = true;
+    if (!hasSubagentInternalMessages && isSubagentInternalMessage(message)) hasSubagentInternalMessages = true;
+  }
+  if (filtered) allMessages = filtered;
+  if (hasErrors) allMessages = foldAutoResumedErrors(allMessages);
+  if (hasBotTasks && opts?.botSessionId) {
     allMessages = placeBotTaskCardsAfterIntroduction(allMessages, (message) => {
       if (message.role === 'user') {
         return message.delivery !== 'steer' || message.isSyntheticTrigger ? 'boundary' : 'other';
@@ -1602,11 +1651,10 @@ export function buildRenderItems(
         : 'other';
     });
   }
-  const reorderedAsyncQuestions = placeAnsweredAskUserMessages(allMessages);
-  if (reorderedAsyncQuestions !== allMessages) {
-    allMessages = [...reorderedAsyncQuestions];
+  if (hasQuestions) {
+    const reorderedAsyncQuestions = placeAnsweredAskUserMessages(allMessages);
+    if (reorderedAsyncQuestions !== allMessages) allMessages = [...reorderedAsyncQuestions];
   }
-  const hasSubagentInternalMessages = allMessages.some(isSubagentInternalMessage);
   const originalIndexByVisible: number[] = [];
   const messages = hasSubagentInternalMessages
     ? allMessages.filter((m, idx) => {
@@ -1625,144 +1673,67 @@ export function buildRenderItems(
     return allMessages.slice(start, end);
   };
 
-  const inlineMediaUrlsByTurnStart = new Map<number, ReadonlySet<string>>();
-  const recordTurnInlineMedia = (lo: number, hi: number): void => {
-    if (hi <= lo) return;
-    const urls = new Set<string>();
-    for (const message of messages.slice(lo, hi)) {
-      if (message.role !== 'assistant' || message.systemCardType || message.isStreaming) continue;
-      const imageTargets = opts?.markdownImageTargetCache
-        ? extractCachedRenderedMarkdownImageTargets(
-            message.content,
-            opts.markdownImageTargetCache,
-            message.clientId,
-          )
-        : extractRenderedMarkdownImageTargets(message.content);
-      for (const url of imageTargets) urls.add(url);
-      for (const url of richAnswerMediaSources(message.content)) urls.add(url);
-    }
-    inlineMediaUrlsByTurnStart.set(lo, urls);
-  };
+  const inlineMediaUrlsByTurnStart = new Map<number, Set<string>>();
   let inlineTurnStart = 0;
-  for (let index = 0; index <= messages.length; index += 1) {
-    const message = messages[index];
-    const isBoundary = message ? isRenderTurnBoundary(message) : false;
-    if (isBoundary && index > inlineTurnStart) {
-      recordTurnInlineMedia(inlineTurnStart, index);
-      inlineTurnStart = index;
-    }
-    if (index === messages.length) recordTurnInlineMedia(inlineTurnStart, index);
-  }
-
-  const resultByToolUseId = new Map<string, string>();
-  const resultIsErrorByToolUseId = new Map<string, boolean>();
+  const resultByToolUseId = new Map<string, ChatMessage>();
   const resultTsByToolUseId = new Map<string, number>();
-  const resultByToolCall = new Map<ChatMessage, ChatMessage | undefined>();
-  const activeToolCalls = new Map<string, { calls: ChatMessage[]; result?: ChatMessage }>();
+  const repeatedIds = new Set<string>();
+  const trackSettledCards = Boolean(opts?.sessionId && ghostCards?.liveCards.length);
   const settledCardIds = new Set<string>();
   const toolNameByUseId = new Map<string, string>();
   const resultOfAnotherTool = (tool: ChatMessage, result: ChatMessage) => isToolResultOfAnotherTool(
     { toolUseId: tool.toolUseId ?? undefined, toolName: tool.toolName ?? '' }, result, toolNameByUseId,
   );
-  for (const m of messages) {
-    if (m.role === 'tool_use' && m.toolUseId) {
+  let hasPlanTools = false;
+  let resultsAreAdjacent = true;
+  for (let index = 0; index < messages.length; index++) {
+    const m = messages[index];
+    if (isRenderTurnBoundary(m)) inlineTurnStart = index;
+    if (m.role === 'assistant' && !m.systemCardType && !m.isStreaming) {
+      const imageTargets = opts?.markdownImageTargetCache
+        ? extractCachedRenderedMarkdownImageTargets(m.content, opts.markdownImageTargetCache, m.clientId)
+        : extractRenderedMarkdownImageTargets(m.content);
+      const richMedia = richAnswerMediaSources(m.content);
+      if (imageTargets.length || richMedia.size) {
+        const urls = inlineMediaUrlsByTurnStart.get(inlineTurnStart) ?? new Set<string>();
+        for (const url of imageTargets) urls.add(url);
+        for (const url of richMedia) urls.add(url);
+        inlineMediaUrlsByTurnStart.set(inlineTurnStart, urls);
+      }
+    }
+    if (m.role === 'tool_use') {
+      if (!hasPlanTools && isAgentPlanToolName(m.toolName)) hasPlanTools = true;
+      if (!m.toolUseId) continue;
+      if (toolNameByUseId.has(m.toolUseId)) repeatedIds.add(m.toolUseId);
       toolNameByUseId.set(m.toolUseId, m.toolName ?? '');
-      const previous = activeToolCalls.get(m.toolUseId);
-      const updatable = m.toolName === 'update_plan' || m.toolName === 'web_search' || m.toolName === 'sleep';
-      if (previous?.result && !updatable && !previous.calls.some((call) => call.clientId === m.clientId)) {
-        for (const call of previous.calls) resultByToolCall.set(call, previous.result);
-        activeToolCalls.set(m.toolUseId, { calls: [m] });
-        resultByToolCall.set(m, undefined);
-      } else if (previous) {
-        previous.calls.push(m);
-        if (previous.calls.some((call) => resultByToolCall.has(call))) resultByToolCall.set(m, previous.result);
-      } else {
-        activeToolCalls.set(m.toolUseId, { calls: [m] });
+    } else if (m.role === 'tool_result' && m.toolUseId) {
+      const previous = messages[index - 1];
+      if (previous?.role !== 'tool_use' || previous.toolUseId !== m.toolUseId) resultsAreAdjacent = false;
+      if (trackSettledCards) {
+        const cardId = extractGhostCardId(m.content);
+        if (cardId) settledCardIds.add(cardId);
       }
-    }
-    if (m.role === 'tool_result' && typeof m.toolUseId === 'string' && m.toolUseId.length > 0) {
-      const active = activeToolCalls.get(m.toolUseId);
-      if (active) {
-        active.result = m;
-        for (const call of active.calls) {
-          if (resultByToolCall.has(call)) resultByToolCall.set(call, m);
-        }
-      }
-      resultByToolUseId.set(m.toolUseId, m.content);
-      if (typeof m.toolResultIsError === 'boolean') resultIsErrorByToolUseId.set(m.toolUseId, m.toolResultIsError);
-      else resultIsErrorByToolUseId.delete(m.toolUseId);
-      const resultMs = Date.parse(m.createdAt ?? '');
-      if (Number.isFinite(resultMs)) resultTsByToolUseId.set(m.toolUseId, resultMs);
-      const cardId = extractGhostCardId(m.content);
-      if (cardId) settledCardIds.add(cardId);
     }
   }
+  const pairAdjacent = resultsAreAdjacent && !repeatedIds.size;
+  if (!pairAdjacent) {
+    for (const m of messages) {
+      if (m.role !== 'tool_result' || !m.toolUseId) continue;
+      resultByToolUseId.set(m.toolUseId, m);
+      if (m.createdAt) {
+        const resultMs = Date.parse(m.createdAt);
+        if (Number.isFinite(resultMs)) resultTsByToolUseId.set(m.toolUseId, resultMs);
+      }
+    }
+  }
+  const resultByToolCall = repeatedIds.size ? pairRepeatedToolResults(messages, repeatedIds) : undefined;
 
-  const planInsertAt = findMessageTodoInsertions(messages, {
+  const planInsertAt = hasPlanTools ? findMessageTodoInsertions(messages, {
     taskHistoryMayBeIncomplete: opts?.historyWindowIncomplete === true,
-  });
-  let needsTaskHistoryValidation = false;
-  if (opts?.historyWindowIncomplete === true) {
-    for (const insertion of planInsertAt.values()) {
-      if (insertion.source === 'task') {
-        needsTaskHistoryValidation = true;
-        break;
-      }
-    }
-  }
-  if (needsTaskHistoryValidation) {
-    const planToolUseCountAtInsertion = new Map<number, number>();
-    const toolResultsByUseId = new Map<
-      string,
-      Array<{ index: number; message: ChatMessage }>
-    >();
-    const planToolUseIds: string[] = [];
-    for (let messageIndex = 0; messageIndex < messages.length; messageIndex += 1) {
-      const message = messages[messageIndex];
-      if (message.role === 'tool_result' && typeof message.toolUseId === 'string') {
-        const results = toolResultsByUseId.get(message.toolUseId) ?? [];
-        results.push({ index: messageIndex, message });
-        toolResultsByUseId.set(message.toolUseId, results);
-      }
-      if (
-        isAgentPlanToolName(message.toolName)
-        && typeof message.toolUseId === 'string'
-        && message.toolUseId.length > 0
-      ) {
-        planToolUseIds.push(message.toolUseId);
-      }
-      if (planInsertAt.has(messageIndex)) {
-        planToolUseCountAtInsertion.set(messageIndex, planToolUseIds.length);
-      }
-    }
-
-    for (const [index, insertion] of planInsertAt) {
-      if (insertion.source !== 'task') continue;
-      const prefix = messages.slice(0, index + 1);
-      const prefixPlanToolUseIds = new Set<string>();
-      const planToolUseCount = planToolUseCountAtInsertion.get(index) ?? 0;
-      for (let planIndex = 0; planIndex < planToolUseCount; planIndex += 1) {
-        prefixPlanToolUseIds.add(planToolUseIds[planIndex]);
-      }
-      const lateResults: Array<{ index: number; message: ChatMessage }> = [];
-      for (const toolUseId of prefixPlanToolUseIds) {
-        for (const result of toolResultsByUseId.get(toolUseId) ?? []) {
-          if (result.index > index) lateResults.push(result);
-        }
-      }
-      if (lateResults.length > 1) lateResults.sort((left, right) => left.index - right.index);
-      const validationMessages = prefix;
-      for (const result of lateResults) validationMessages.push(result.message);
-      const stateAtInsertion = getLatestMessageTodoState(validationMessages, {
-        taskHistoryMayBeIncomplete: true,
-      });
-      if (!stateAtInsertion.isResolved || stateAtInsertion.latestInsertionIndex !== index) {
-        planInsertAt.delete(index);
-      }
-    }
-  }
+  }) : undefined;
 
   const isOrcaCommunicationTool = (toolName: string): boolean => {
+    if (!toolName.includes('lead')) return false;
     const normalized = toolName.replace(/^mcp__/, 'mcp:').replace(/__/g, ':');
     return (
       normalized === 'mcp:orca_worker_bridge:send_to_lead' ||
@@ -1886,13 +1857,18 @@ export function buildRenderItems(
     for (const gc of pendingTurnEndGhostCards) items.push(gc);
     pendingTurnEndGhostCards = [];
   };
+  const changesByAnchor = new Map<string, TurnChangeSetSummary[]>();
+  for (const changeSet of opts?.turnChangeSets ?? []) {
+    const anchor = changeSet.anchorClientId;
+    const group = changesByAnchor.get(anchor);
+    if (group) group.push(changeSet);
+    else changesByAnchor.set(anchor, [changeSet]);
+  }
   const flushTurnChanges = (lo: number, hi: number): void => {
     if (hi <= lo) return;
     const anchorClientId = messages[lo]?.clientId;
     if (!anchorClientId) return;
-    const changeSets = (opts?.turnChangeSets ?? []).filter(
-      (changeSet) => changeSet.anchorClientId === anchorClientId,
-    );
+    const changeSets = changesByAnchor.get(anchorClientId) ?? [];
     const exactPaths = new Set<string>();
     const pathKey = (value: string): string => {
       const normalized = value.replace(/\\/g, '/');
@@ -1948,6 +1924,7 @@ export function buildRenderItems(
           ...(replyAccess.length ? { replyAccess } : {}) });
       }
     }
+    if (!opts?.workingDir && !(opts?.botSessionId && changeSets.length)) return;
     const generatedByPath = new Map<string, GeneratedFileRef>();
     if (opts?.botSessionId) {
       for (const changeSet of changeSets) {
@@ -2060,7 +2037,7 @@ export function buildRenderItems(
       }
 
       if (isAgentPlanToolName(toolName)) {
-        const insertion = planInsertAt.get(i);
+        const insertion = planInsertAt?.get(i);
         if (insertion && insertion.todos.length >= 2) {
           flushSegment();
           items.push({
@@ -2079,16 +2056,22 @@ export function buildRenderItems(
       }
 
       const update = findTaskUpdate(taskUpdates, msg);
+      let latestResult: ChatMessage | undefined;
+      let latestResultTs: number | undefined;
+      if (pairAdjacent) {
+        const next = messages[i + 1];
+        if (next?.role === 'tool_result' && next.toolUseId && next.toolUseId === msg.toolUseId) {
+          latestResult = next;
+          latestResultTs = messageTs(next) ?? undefined;
+        }
+      } else if (msg.toolUseId) {
+        latestResult = resultByToolUseId.get(msg.toolUseId);
+        latestResultTs = resultTsByToolUseId.get(msg.toolUseId);
+      }
       if (isAgentTaskToolCall(toolName, msg, update) || isWorkflowToolName(toolName)) {
         flushSegment();
-        let result =
-          typeof msg.toolUseId === 'string' && msg.toolUseId.length > 0
-            ? resultByToolUseId.get(msg.toolUseId)
-            : undefined;
-        let resultTsMs =
-          typeof msg.toolUseId === 'string' && msg.toolUseId.length > 0
-            ? resultTsByToolUseId.get(msg.toolUseId)
-            : undefined;
+        let result = latestResult?.content;
+        let resultTsMs = latestResultTs;
         let j = i + 1;
         while (j < messages.length && messages[j].role === 'tool_result') {
           if (resultOfAnotherTool(msg, messages[j])) {
@@ -2131,16 +2114,17 @@ export function buildRenderItems(
 
       let suppressMediaForCard = false;
       let hideRowForCard = false;
-      const pairedResult = resultByToolCall.get(msg);
-      const hasOccurrenceResult = resultByToolCall.has(msg);
+      const hasOccurrenceResult = resultByToolCall?.has(msg);
+      const pairedResult = hasOccurrenceResult ? resultByToolCall?.get(msg) : latestResult;
       const mainResultTs = hasOccurrenceResult
         ? Date.parse(pairedResult?.createdAt ?? '')
-        : msg.toolUseId ? resultTsByToolUseId.get(msg.toolUseId) : undefined;
+        : latestResultTs;
       const mainResultTsMs = mainResultTs !== undefined && Number.isFinite(mainResultTs) ? mainResultTs : undefined;
       const cardToolName = msg.mcpToolName ?? toolName;
       const maybeQueueGhostCard = (result: string | undefined): void => {
+        if (!ghostCards) return;
         const namedPluginTool = isGhostStartupToolCallName(cardToolName);
-        if (!ghostCards || (!isGhostCallToolName(cardToolName) && !namedPluginTool)) return;
+        if (!isGhostCallToolName(cardToolName) && !namedPluginTool) return;
         const inp = (msg.toolInput ?? null) as Record<string, unknown> | null;
         const ghostIdFromInput = typeof inp?.ghost_id === 'string' ? inp.ghost_id : '';
         const candidateGhostId = ghostCardInstanceId(ghostIdFromInput, inp?.namespace);
@@ -2220,7 +2204,9 @@ export function buildRenderItems(
         ghostCardItemByCallId.set(live.callId, liveCardItem);
       };
       const collectResultMedia = (result: string): void => {
-        let media: ToolMediaItem[] = [...extractToolResultMedia(result), ...generatedImageStepImages(toolName, result)];
+        let media: ToolMediaItem[] = extractToolResultMedia(result);
+        if (toolName === GENERATE_IMAGE_TOOL_NAME) media.push(...generatedImageStepImages(toolName, result));
+        if (!media.length) return;
         const inlineMediaUrls = inlineMediaUrlsByTurnStart.get(turnStartIdx);
         if (inlineMediaUrls?.size) {
           media = media.filter((item) => !inlineMediaUrls.has(item.url));
@@ -2267,19 +2253,13 @@ export function buildRenderItems(
         }
         pendingSegmentMedia.push(...media);
       };
-      const mainResult =
-        hasOccurrenceResult ? pairedResult?.content : typeof msg.toolUseId === 'string' && msg.toolUseId.length > 0
-          ? resultByToolUseId.get(msg.toolUseId)
-          : undefined;
-      const mainResultIsError =
-        hasOccurrenceResult ? pairedResult?.toolResultIsError : typeof msg.toolUseId === 'string' && msg.toolUseId.length > 0
-          ? resultIsErrorByToolUseId.get(msg.toolUseId)
-          : undefined;
+      const mainResult = pairedResult?.content;
+      const mainResultIsError = pairedResult?.toolResultIsError;
       maybeQueueGhostCard(mainResult);
 
       if (!hideRowForCard) {
+        const currentCallMs = messageTs(msg);
         if (pendingToolCalls.length > 0) {
-          const currentCallMs = messageTs(msg);
           if (
             pendingSegmentEndMs !== null &&
             currentCallMs !== null &&
@@ -2289,7 +2269,7 @@ export function buildRenderItems(
           }
         }
         pendingToolCalls.push(msg);
-        notePendingSegmentEnd(messageTs(msg));
+        notePendingSegmentEnd(currentCallMs);
         if (mainResult !== undefined) {
           pendingSettledIds.add(msg.clientId);
           const resultTs = mainResultTsMs;
@@ -2300,7 +2280,7 @@ export function buildRenderItems(
         }
         if (mainResult !== undefined && !shouldHideToolResult(toolName, mainResult)) {
           pendingResultMap.set(msg.clientId, mainResult);
-          if (mainResultIsError !== undefined) pendingResultIsErrorMap.set(msg.clientId, mainResultIsError);
+          if (typeof mainResultIsError === 'boolean') pendingResultIsErrorMap.set(msg.clientId, mainResultIsError);
           if (!suppressMediaForCard) {
             collectResultMedia(mainResult);
           }
@@ -2308,7 +2288,7 @@ export function buildRenderItems(
       }
       let j = i + 1;
       while (j < messages.length && messages[j].role === 'tool_result') {
-        if (!hideRowForCard && !resultOfAnotherTool(msg, messages[j])) {
+        if (!hideRowForCard && messages[j] !== pairedResult && !resultOfAnotherTool(msg, messages[j])) {
           pendingSettledIds.add(msg.clientId);
           const adjacencyTs = Date.parse(messages[j].createdAt ?? '');
           if (Number.isFinite(adjacencyTs)) {
@@ -3327,7 +3307,7 @@ export function MessageStream({
   ownsHardwareScrollActions = true,
   onInlinePlanVisibilityChange,
 }: MessageStreamProps) {
-  const { i18n, t } = useTranslation();
+  const { t } = useTranslation();
   const pluginUi = usePluginUiMessageCandidates(sessionId);
   const tailView = sessionId ? getRemoteHistoryView(sessionId) : undefined;
   const section = readingLocation && readingLocation.tail === tailView ? readingLocation.section : null;

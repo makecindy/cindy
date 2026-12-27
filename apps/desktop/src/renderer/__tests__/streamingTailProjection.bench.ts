@@ -1,7 +1,7 @@
 import { getLatestMessageTodoState, isPlanUserBoundary } from '@cindy/maker-shared/message-render';
 import { bench, describe } from 'vitest';
 
-import { buildCachedRenderItems } from '@/components/chat/MessageStream';
+import { buildCachedRenderItems, buildRenderItems } from '@/components/chat/MessageStream';
 import { createPinnedPlanStateProjection } from '@/components/new-chat/PinnedPlanPanel';
 import {
   createStreamingMessageProjection,
@@ -96,6 +96,13 @@ function derivePlanEveryFlush(messages: readonly ChatMessage[]) {
     if (isPlanUserBoundary(messages[index])) { boundary = index; break; }
   }
   return { todoState: getLatestMessageTodoState(messages, { taskHistoryMayBeIncomplete: false }), boundary };
+}
+
+for (const turns of [50, 200, 400]) {
+  const rows = planHistory(turns);
+  bench(`incomplete Task history with ${turns} turns`, () => {
+    buildRenderItems(rows, undefined, undefined, { historyWindowIncomplete: true });
+  });
 }
 
 for (const [name, rows] of [

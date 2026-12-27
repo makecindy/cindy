@@ -491,8 +491,62 @@ export function findMessageTodoInsertions<TMessage extends MessageRenderSourceMe
   messages: readonly TMessage[],
   options: MessageRenderTodoGroupingOptions = {},
 ): Map<number, MessageRenderTodoInsertion> {
-  const keyPrefix = options.keyPrefix ?? 'todo';
   const resultByToolUseId = buildToolResultLookup(messages);
+  const insertions = groupMessageTodos(messages, resultByToolUseId, options.keyPrefix);
+  if (!options.taskHistoryMayBeIncomplete) return insertions;
+
+  let lastTaskIndex = -1;
+  for (const [index, insertion] of insertions) {
+    if (insertion.source === 'task') lastTaskIndex = Math.max(lastTaskIndex, index);
+  }
+  if (lastTaskIndex >= 0) {
+    const overlapping = taskCardsWithLaterPlanEvents(messages, insertions, lastTaskIndex);
+    scanTaskPlanWindows(messages, resultByToolUseId, lastTaskIndex, true, (index, resolved) => {
+      if (overlapping.has(index)) {
+        const window = messages.slice(0, index + 1);
+        const ids = collectAgentPlanToolUseIds(window);
+        for (let i = index + 1; i < messages.length; i++) {
+          if (isAgentPlanToolResult(messages[i], ids)) window.push(messages[i]);
+        }
+        const state = getLatestMessageTodoState(window, options);
+        resolved = state.isResolved && state.latestInsertionIndex === index;
+      }
+      if (!resolved) insertions.delete(index);
+    });
+  }
+  return insertions;
+}
+
+function taskCardsWithLaterPlanEvents(
+  messages: readonly MessageRenderSourceMessageLike[],
+  insertions: ReadonlyMap<number, MessageRenderTodoInsertion>,
+  lastTaskIndex: number,
+): Set<number> {
+  const lastEventById = new Map<string, number>();
+  const overlapping = new Set<number>();
+  for (let index = 0; index < messages.length; index++) {
+    const message = messages[index];
+    if (!isToolResultSource(message) || !isAgentPlanToolName(toolNameOf(message))) continue;
+    const id = toolUseIdOf(message);
+    if (id) lastEventById.set(id, index);
+  }
+  if (lastEventById.size === 0) return overlapping;
+  let lastEvent = -1;
+  for (let index = 0; index <= lastTaskIndex; index++) {
+    const message = messages[index];
+    if (isAgentPlanToolName(toolNameOf(message))) {
+      lastEvent = Math.max(lastEvent, lastEventById.get(toolUseIdOf(message) ?? '') ?? -1);
+    }
+    if (lastEvent > index && insertions.get(index)?.source === 'task') overlapping.add(index);
+  }
+  return overlapping;
+}
+
+function groupMessageTodos<TMessage extends MessageRenderSourceMessageLike>(
+  messages: readonly TMessage[],
+  resultByToolUseId: ReadonlyMap<string, string>,
+  keyPrefix = 'todo',
+): Map<number, MessageRenderTodoInsertion> {
   const sessions: Array<{
     todos: MessageRenderTodoItem[];
     sourceClientIds: string[];
@@ -757,7 +811,8 @@ export function getLatestMessageTodoState<TMessage extends MessageRenderSourceMe
 
   let latest: MessageRenderTodoInsertion | null = null;
   let latestIndex = -1;
-  for (const [index, insertion] of findMessageTodoInsertions(messages, options)) {
+  const resultByToolUseId = buildToolResultLookup(messages);
+  for (const [index, insertion] of groupMessageTodos(messages, resultByToolUseId, options.keyPrefix)) {
     if (index > latestIndex) {
       latestIndex = index;
       latest = insertion;
@@ -767,8 +822,9 @@ export function getLatestMessageTodoState<TMessage extends MessageRenderSourceMe
   const latestTaskWindowResolved =
     latestPlanMessage === null ||
     agentPlanSource(toolNameOf(latestPlanMessage)) !== 'task' ||
-    isTaskPlanWindowResolved(
+    scanTaskPlanWindows(
       messages,
+      resultByToolUseId,
       latestPlanIndex,
       options.taskHistoryMayBeIncomplete === true,
     );
@@ -777,7 +833,7 @@ export function getLatestMessageTodoState<TMessage extends MessageRenderSourceMe
   const latestEventClearsPlan =
     latestPlanMessage !== null &&
     (isExplicitPlanClearEvent(latestPlanMessage) ||
-      latestTaskEventClearsPlan(messages, latestPlanIndex));
+      latestTaskEventClearsPlan(messages, resultByToolUseId, latestPlanIndex));
   return {
     insertion: insertionBelongsToLatestEvent ? latest : null,
     hasPlanEvent,
@@ -978,11 +1034,11 @@ function isExplicitPlanClearEvent(message: MessageRenderSourceMessageLike): bool
 
 function latestTaskEventClearsPlan<TMessage extends MessageRenderSourceMessageLike>(
   messages: readonly TMessage[],
+  resultByToolUseId: ReadonlyMap<string, string>,
   latestPlanIndex: number,
 ): boolean {
   const latest = messages[latestPlanIndex];
   const latestToolName = toolNameOf(latest);
-  const resultByToolUseId = buildToolResultLookup(messages);
   const latestResultText = resultByToolUseId.get(toolUseIdOf(latest) ?? '');
   if (latestToolName === 'TaskList') return taskListResultClearsPlan(latestResultText);
   if (latestToolName !== 'TaskUpdate' && latestToolName !== 'TaskGet') return false;
@@ -1023,12 +1079,13 @@ function latestTaskEventClearsPlan<TMessage extends MessageRenderSourceMessageLi
   return false;
 }
 
-function isTaskPlanWindowResolved<TMessage extends MessageRenderSourceMessageLike>(
+function scanTaskPlanWindows<TMessage extends MessageRenderSourceMessageLike>(
   messages: readonly TMessage[],
+  resultByToolUseId: ReadonlyMap<string, string>,
   latestPlanIndex: number,
   hasEarlierMessages: boolean,
+  onTask?: (index: number, resolved: boolean) => void,
 ): boolean {
-  const resultByToolUseId = buildToolResultLookup(messages);
   const taskState = new Map<string, MessageRenderTodoItem>();
   const unresolvedTaskStatuses = new Map<
     string,
@@ -1131,6 +1188,7 @@ function isTaskPlanWindowResolved<TMessage extends MessageRenderSourceMessageLik
     ) {
       previousTaskTodos = [];
     }
+    onTask?.(index, currentSessionBoundaryKnown && unresolvedTaskStatuses.size === 0);
   }
 
   return currentSessionBoundaryKnown && unresolvedTaskStatuses.size === 0;
