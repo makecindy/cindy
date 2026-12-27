@@ -207,11 +207,16 @@ export default {
     await page.getByRole('option', { selected: true }).filter({ hasText: 'GPT-6 Luna' }).waitFor();
     await ui.capture('chosen-row');
     await page.locator('[data-rail-item="provider:openai"]').click();
-    assert.equal(await page.getByRole('option').filter({ hasText: 'GPT-6-LUNA' }).first().locator('[data-route-source-mark]').count(), 0);
-    await page.getByRole('option').filter({ hasText: 'GPT-6-LUNA' }).first().getByText('GPT-6-LUNA', { exact: true }).click();
+    const memberLabel = page.getByText('GPT-6-LUNA', { exact: true });
+    const memberRow = rows.filter({ has: memberLabel });
+    await memberRow.waitFor();
+    assert.equal(await memberRow.count(), 1);
+    assert.equal(await memberRow.evaluate(row => row.querySelectorAll('[data-route-source-mark]').length), 0);
+    await memberRow.locator(memberLabel).click();
     await page.waitForFunction(() => window.sourceRoutesFixture.calls.unified.length === 2);
     const member = await calls();
     assert.equal(member.unified[1].providerId, 'openai');
+    assert.equal(member.unified[1].modelId, 'gpt-6-luna');
     assert.equal(member.attached.length, 1);
     assert.equal(member.cleared, 1);
     await page.getByRole('listbox').waitFor({ state: 'hidden' });
@@ -219,7 +224,7 @@ export default {
     await trigger.click();
     await page.getByRole('listbox').waitFor();
     await page.locator('[data-rail-item="provider:openai"]').click();
-    await page.getByRole('option', { selected: true }).filter({ hasText: 'GPT-6-LUNA' }).waitFor();
+    await page.getByRole('option', { selected: true }).filter({ has: memberLabel }).waitFor();
     await ui.capture('member-only');
     await openMerged('sroute:auto:openai');
     assert.equal(await page.getByRole('option', { selected: true }).count(), 0);
