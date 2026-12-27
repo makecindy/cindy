@@ -89,6 +89,8 @@ describe('voice reply correlation', () => {
     ['https://例子。很长的域名', '/path'],
     ['https://example.org?', 'page=2'],
     ['https://example.org/a!', 'b'],
+    ['https://例子.测试/hello(world!', ')'],
+    ['https://example.org/a!(world!', ')'],
   ])('keeps speaking when a bare URL continues after %s', (start, tail) => {
     const take = startSentencePlayback();
     const prefix = '先看这里。打开 ' + start;
