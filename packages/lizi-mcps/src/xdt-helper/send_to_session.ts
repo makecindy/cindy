@@ -246,7 +246,7 @@ const describeSendToSession = (supportsRemote: boolean, supportsShared: boolean)
   "回执的 provider_device_id 是创建后实际生效的位置，创建后请核对：不是 local 时，模型用的是另一台电脑的供应商和账号额度，provider_note 说明它是继承来的还是点名的。" + (supportsRemote ? "目标电脑版本较旧时不回报该字段，provider_note 会说明位置未知，不能当作目标电脑自己的供应商。" : ""),
   "",
   ...(supportsRemote ? [
-    "【远程新建】device 选择任务与文件所在电脑；可用 list_machines、list_projects(device) 和 list_tools({name:\"send_to_session\",device}) 查看目标配置。旧版本不支持时不发出；DELIVERY_UNKNOWN / CREATED_NOT_DELIVERED 返回恢复用 target_session_id，先读该任务记录和队列，不能重复 create。不会建立 Worker、父子编排或自动回传；需要回信时用普通 send_to_session。",
+    "【远程新建】device 选择任务与文件所在电脑；可用 list_machines、list_projects(device) 和 list_tools({name:\"send_to_session\",device}) 查看目标配置。旧版本不支持时不发出。不会建立 Worker、父子编排或自动回传；需要回信时用普通 send_to_session。",
   ] : []),
   "【working_dir(仅 create 模式)】可选执行目录，缺省为选中或继承的项目目录；不绑项目时分配独立的托管目录。可以指定已有仓库、子目录或临时 worktree；必须为存在的绝对目录。它不改变已指定或继承的项目归属，也不登记项目。不绑项目且 use_worktree=true 时必须显式指定 working_dir 作为 Git 仓库。jump 模式忽略。",
   "",
@@ -273,10 +273,11 @@ const describeSendToSession = (supportsRemote: boolean, supportsShared: boolean)
   ...(supportsRemote ? [
     "- REMOTE_DEVICE_OFFLINE / REMOTE_DISABLED / REMOTE_UNAVAILABLE: 目标电脑离线、未开启远程控制或暂时连不上,消息没有发出。",
     "- REMOTE_UNSUPPORTED: 目标电脑的版本不支持接收其它电脑的任务消息，或不支持本次用到的创建参数(如 base_ref)；消息没有发出、任务没有创建，需要对方升级。",
-    "- DELIVERY_UNKNOWN: 请求已发往目标电脑但没有收到可信回执(含对方 Agent 没能启动),可能已送达。重发前先用 get_chat_history(deviceId::sessionId) 确认,避免重复。",
   ] : [
     "- REMOTE_UNSUPPORTED: 当前宿主尚不支持作为发起端在其它电脑上新建任务或发送任务消息；任务没有创建，消息没有发出，重连或升级目标电脑均无效。",
   ]),
+  "- DELIVERY_UNKNOWN: 没有收到可信回执，消息可能已送达。给已有任务发送时，先用 get_chat_history 和 list_session_queue 核对，避免重复投递。" + (supportsShared ? "共享任务按【共享任务】说明对账。" : ""),
+  "- 新建时返回 DELIVERY_UNKNOWN / CREATED_NOT_DELIVERED：任务可能已创建，首条消息投递未确认。用返回的 target_session_id 调用 get_chat_history 和 list_session_queue 核对记录和队列，不能重复 create。",
   "- RATE_LIMITED: 仅 create:触发了新建任务熔断保护（本机运行并发上限、短时/小时/单日新建频次上限或嵌套派单深度上限）。未创建新任务，不要循环重试；可继续给已有任务发消息（传 target_session_id 不受限）或向用户汇报。",
   "",
   "【重要】这不是 chat 对话工具,而是 session 间 handoff 的控制层入口。不要拿它替代普通的 user→agent 对话。",
