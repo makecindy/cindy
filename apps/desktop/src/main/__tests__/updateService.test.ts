@@ -1312,6 +1312,61 @@ describe('agent-facing managed app update check', () => {
       }
     });
 
+    it('puts an unattended confirmed install off instead of stopping a subagent that just started', async () => {
+      download.mockImplementation(async ({ targetPath }: { targetPath: string }) => {
+        fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+        fs.writeFileSync(targetPath, 'update');
+        return { path: targetPath, size: 123 };
+      });
+      const service = await freshUpdateService('darwin');
+      hasActivePiSubagentRunsSyncSpy.mockReturnValue(true);
+      const options = { expectedVersion: '0.0.65', beforeRelaunch: vi.fn(async () => true) };
+      try {
+        await expect(service.applyConfirmedAppUpdateForAgent({ ...options, unattended: true }))
+          .resolves.toMatchObject({ status: 'failed', errorCode: 'relaunch_not_started' });
+        expect(options.beforeRelaunch).toHaveBeenCalledOnce();
+        expect(stopAllPiSubagentRunsForExitSpy).not.toHaveBeenCalled();
+        expect(spawnProcess).not.toHaveBeenCalled();
+        expect(service.getUpdateStatus()).toBe('ready');
+        await expect(service.readIdleInstallBlockReasonForPeer()).resolves.toBe('recent-busy');
+      } finally {
+        hasActivePiSubagentRunsSyncSpy.mockReturnValue(false);
+        service.stopUpdateService();
+      }
+    });
+
+    it('judges a requested idle install by use of the computer, not by its automatic-update setting', async () => {
+      readAutoUpdateSettings.mockReturnValue({
+        autoRelaunchOnIdle: false,
+        autoUpdateWindow: { startHour: (new Date().getHours() + 12) % 24, durationHours: 1 },
+      });
+      powerMonitorGetSystemIdleState.mockReturnValue('idle');
+      powerMonitorGetSystemIdleTime.mockReturnValue(600);
+      const service = await freshUpdateService('darwin');
+      let busy = false;
+      const probe = vi.fn<(ignoredViewerDeviceId?: string) => boolean>(() => busy);
+      service.setUpdateAutoRelaunchBusyProbe(probe);
+      try {
+        await expect(service.readIdleInstallBlockReasonForPeer('studio')).resolves.toBeNull();
+        expect(probe).toHaveBeenLastCalledWith('studio');
+
+        service.notifyUpdateAutoRelaunchBusyStateChanged('remote');
+        await expect(service.readIdleInstallBlockReasonForPeer('studio')).resolves.toBeNull();
+
+        busy = true;
+        await expect(service.readIdleInstallBlockReasonForPeer('studio')).resolves.toBe('busy');
+        busy = false;
+        await expect(service.readIdleInstallBlockReasonForPeer('studio')).resolves.toBe('recent-busy');
+        await vi.advanceTimersByTimeAsync(60_000);
+        await expect(service.readIdleInstallBlockReasonForPeer('studio')).resolves.toBeNull();
+
+        powerMonitorGetSystemIdleTime.mockReturnValue(599);
+        await expect(service.readIdleInstallBlockReasonForPeer('studio')).resolves.toBe('user-active');
+      } finally {
+        service.stopUpdateService();
+      }
+    });
+
     it('reads and writes the existing idle auto-install switch', async () => {
       const { writeAutoRelaunchOnIdle } = await import('../auto-update-settings-store');
       const service = await freshUpdateService('darwin');
@@ -2762,6 +2817,43 @@ describe('app update forward-only policy', () => {
         expect(readInfo()).toMatchObject({ applyAttempts: applyAttempts + 1 });
       });
 
+      it('keeps the interrupted record when a background check is in flight', async () => {
+        const { service: first, request, readInfo } = await prepareColdStart('cached', 'idle');
+        await boot(first);
+        const before = readInfo();
+        const manifest = await fetchManifest();
+        let resolveManifest: ((value: unknown) => void) | undefined;
+        fetchManifest.mockImplementationOnce(() => new Promise((resolve) => { resolveManifest = resolve; }));
+        const check = first.checkForUpdate();
+        await vi.waitFor(() => expect(resolveManifest).toBeTypeOf('function'));
+        await retryWithoutConfirmedStop();
+        expect(readInfo()).toEqual(before);
+        resolveManifest?.(manifest);
+        await check;
+
+        await restart();
+        expect(request).not.toHaveBeenCalled();
+        expect(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts });
+        await expect(attemptAuto()).resolves.toMatchObject({ accepted: false });
+      });
+
+      it('abandons the in-flight check when the manual stop kept the ready patch', async () => {
+        const { service: first, request, readInfo } = await prepareColdStart('cached', 'idle');
+        await boot(first);
+        const before = readInfo();
+        const manifest = await fetchManifest();
+        let resolveManifest: ((value: unknown) => void) | undefined;
+        fetchManifest.mockImplementationOnce(() => new Promise((resolve) => { resolveManifest = resolve; }));
+        const check = first.checkForUpdate();
+        await vi.waitFor(() => expect(resolveManifest).toBeTypeOf('function'));
+        await retryWithoutConfirmedStop();
+        resolveManifest?.({ ...manifest, app: { ...manifest.app, version: '0.0.66' } });
+
+        await expect(check).resolves.toBe('idle');
+        expect(request).not.toHaveBeenCalled();
+        expect(readInfo()).toEqual(before);
+      });
+
       it('downloads a damaged archive again while keeping the interrupted record', async () => {
         const { service: first, request, readInfo } = await prepareColdStart('cached', 'idle');
         await boot(first);
@@ -2949,6 +3041,35 @@ describe('app update forward-only policy', () => {
           await expect(attemptAuto()).resolves.toMatchObject({ accepted: false });
           ipcListeners.get('update-relaunch')?.({}, 'dark');
           await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0));
+        });
+
+        it('keeps the interrupted record when a superseding download fails after the stop', async () => {
+          const { service: first, readInfo } = await prepareColdStart('cached', 'idle');
+          await boot(first);
+          const manifest = await fetchManifest();
+          fetchManifest.mockResolvedValue({ ...manifest, app: { ...manifest.app, version: '0.0.66' } });
+          const { DownloadError } = await import('../downloader/index');
+          let failDownload = () => {};
+          download.mockImplementationOnce(() => new Promise((_resolve, reject) => {
+            failDownload = () => reject(new DownloadError('NETWORK', 'offline'));
+          }));
+          const check = first.checkForUpdate();
+          await vi.waitFor(() => expect(first.getUpdateStatus()).toBe('superseding'));
+          await retryWithoutConfirmedStop();
+          expect(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts });
+          failDownload();
+          await expect(check).resolves.toBe('ready');
+          expect(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts });
+          expect(fs.readFileSync(archive(), 'utf8')).toBe('update archive');
+          await expect(attemptAuto()).resolves.toMatchObject({ accepted: false });
+
+          fetchManifest.mockResolvedValue(manifest);
+          await restart();
+          expect(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts });
+          await expect(attemptAuto()).resolves.toMatchObject({ accepted: false });
+          powerMonitorGetSystemIdleState.mockReturnValue('idle');
+          await vi.advanceTimersByTimeAsync(120_000);
+          expect(spawnProcess).not.toHaveBeenCalled();
         });
 
         it('drops the record when the archive cannot be set aside', async () => {

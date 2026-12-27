@@ -160,6 +160,11 @@ function SvgOriginalViewer({ text, title, onClose }: { text: string; title?: str
     [text, backdrop, size, info.width, info.height],
   );
   const renderer = useWebViewLifetime(html, recoveryCount);
+  const recoverRenderer = () => {
+    if (!renderer.finish()) return;
+    if (recoveryCount === 0) setRecoveryCount(1);
+    else onClose();
+  };
   const backdropLabel = t(
     backdrop === 'light' ? 'message.svg.backgroundLight' : backdrop === 'dark' ? 'message.svg.backgroundDark' : 'message.svg.backgroundChecker',
   );
@@ -208,11 +213,8 @@ function SvgOriginalViewer({ text, title, onClose }: { text: string; title?: str
           source={{ html }}
           originWhitelist={['about:*']}
           onShouldStartLoadWithRequest={(request) => request.url === 'about:blank'}
-          onRenderProcessGone={() => {
-            if (!renderer.finish()) return;
-            if (recoveryCount === 0) setRecoveryCount(1);
-            else onClose();
-          }}
+          onRenderProcessGone={recoverRenderer}
+          onContentProcessDidTerminate={recoverRenderer}
           javaScriptEnabled={false}
           allowFileAccess={false}
           allowUniversalAccessFromFileURLs={false}

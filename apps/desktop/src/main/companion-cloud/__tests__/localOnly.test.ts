@@ -501,6 +501,247 @@ describe('turning a companion\'s cloud sync off and on', () => {
     expect(await off.runtime.readOwnRoomHistory('bot_mia')).toBeNull();
   });
 
+  it('hides messages at or before the clear boundary from cloud room history and cloud search', async () => {
+    const baseMs = Date.parse('2026-08-10T00:00:00Z');
+    let clearAt = baseMs + 10_000;
+    const row = (id: string, seq: number, at: number, text: string) => ({
+      id, seq: String(seq), authorId: 'human', createdAt: new Date(at).toISOString(), content: [{ type: 'text', text }],
+    });
+    const t = setup({
+      handler: (route, method, _data, actorId) => {
+        if (route === '/preferences' && method === 'GET') {
+          return actorId === 'actor-2'
+            ? [{ key: 'companion.session-clear.v1', value: { clearedAtMs: clearAt }, revision: 1 }]
+            : [];
+        }
+        if (route.includes(`/conversations/${ROOM}/search?`)) {
+          return [row('s-new', 3, baseMs + 11_000, 'needle new'), row('s-clear', 2, baseMs + 10_000, 'needle clear'), row('s-old', 1, baseMs + 9_000, 'needle old')];
+        }
+        if (route.includes(`/conversations/${ROOM}/messages?`)) {
+          return [row('m-new', 3, baseMs + 11_000, 'new'), row('m-clear', 2, baseMs + 10_000, 'clear'), row('m-old', 1, baseMs + 9_000, 'old')];
+        }
+        if (route.includes('/conversations/room-other/search?')) {
+          return [row('o-new', 2, baseMs + 11_000, 'needle new'), row('o-old', 1, baseMs + 9_000, 'needle old')];
+        }
+        return [];
+      },
+    });
+    t.local.host.sessionClearedAt = vi.fn(async () => clearAt);
+    t.state.update('bot_mia', 'actor-1', entry => { entry.roomId = ROOM; });
+    t.actors.push({ id: 'actor-2', kind: 'bot', externalId: 'bot_other', name: 'Other', homeDeviceId: 'laptop' });
+    t.state.update('bot_other', 'actor-2', entry => { entry.roomId = 'room-other'; });
+
+    expect((await t.runtime.searchOwnRoom('bot_mia', 'needle'))?.hits.map(hit => hit.messageId)).toEqual(['s-new']);
+    expect((await t.runtime.readOwnRoomHistory('bot_mia'))?.messages.map(message => message.id)).toEqual(['m-new']);
+    expect((await t.runtime.searchLocalRooms(['bot_mia'], 'needle')).hits.map(hit => hit.messageId)).toEqual(['s-new']);
+    expect((await t.runtime.searchOtherRooms('needle', { teammateId: 'bot_other' })).hits.map(hit => hit.messageId)).toEqual(['o-new']);
+
+    clearAt = baseMs + 20_000;
+    expect((await t.runtime.readOwnRoomHistory('bot_mia'))?.messages).toEqual([]);
+  });
+
+  it.each(['TIMEOUT', 'REQUEST_TIMEOUT'])('keeps earlier visible hits when the next search page fails with %s', async code => {
+    vi.useFakeTimers();
+    const baseMs = Date.parse('2026-08-10T00:00:00Z');
+    const t = setup({
+      handler: (route, method) => {
+        if (route === '/preferences' && method === 'GET') {
+          return code === 'TIMEOUT' ? [] : [{ key: 'companion.session-clear.v1', value: { clearedAtMs: baseMs + 49 }, revision: 1 }];
+        }
+        if (!route.includes('/conversations/room-other/search?')) return [];
+        if (route.includes('before=')) {
+          if (code === 'TIMEOUT') return new Promise(() => {});
+          throw new Error(code);
+        }
+        return Array.from({ length: 50 }, (_, i) => ({
+          id: String(50 - i), seq: String(50 - i), authorId: 'human', createdAt: new Date(baseMs + 50 - i).toISOString(),
+          content: [{ type: 'text', text: 'needle' }],
+        }));
+      },
+    });
+    t.actors.push({ id: 'actor-2', kind: 'bot', externalId: 'bot_other', name: 'Other', homeDeviceId: 'laptop' });
+    t.state.update('bot_other', 'actor-2', entry => { entry.roomId = 'room-other'; });
+
+    const pending = t.runtime.searchOwnRoom('bot_other', 'needle', {}, { timeoutMs: 100 });
+    await vi.advanceTimersByTimeAsync(100);
+    const result = await pending;
+    expect(result?.failed).toEqual([{ teammateId: 'bot_other', teammateName: 'Other', code }]);
+    expect(result?.hits.map(hit => hit.messageId)).toEqual(code === 'TIMEOUT' ? Array.from({ length: 50 }, (_, i) => String(50 - i)) : ['50']);
+  });
+
+  it('bounds remote clear-boundary reads within the room search timeout and fails companions whose boundary cannot be read', async () => {
+    vi.useFakeTimers();
+    const baseMs = Date.parse('2026-08-10T00:00:00Z');
+    const row = (id: string, seq: number, at: number, text: string) => ({
+      id, seq: String(seq), authorId: 'human', createdAt: new Date(at).toISOString(), content: [{ type: 'text', text }],
+    });
+    const t = setup({
+      handler: (route, method, _data, actorId) => {
+        if (route === '/preferences' && method === 'GET') {
+          if (actorId === 'actor-slow') return new Promise(() => {});
+          if (actorId === 'actor-err') return Promise.reject(new Error('REQUEST_TIMEOUT'));
+          return [{ key: 'companion.session-clear.v1', value: { clearedAtMs: baseMs + 10_000 }, revision: 1 }];
+        }
+        if (route.includes('/conversations/room-fast/search?')) {
+          return [row('f-new', 2, baseMs + 11_000, 'needle new'), row('f-old', 1, baseMs + 9_000, 'needle old')];
+        }
+        if (route.includes('/conversations/room-slow/search?')) {
+          return [row('s-old', 1, baseMs + 9_000, 'needle slow')];
+        }
+        if (route.includes('/conversations/room-err/search?')) {
+          return [row('e-old', 1, baseMs + 9_000, 'needle err')];
+        }
+        return [];
+      },
+    });
+    t.actors.push(
+      { id: 'actor-fast', kind: 'bot', externalId: 'bot_fast', name: 'Fast', homeDeviceId: 'laptop' },
+      { id: 'actor-slow', kind: 'bot', externalId: 'bot_slow', name: 'Slow', homeDeviceId: 'laptop' },
+      { id: 'actor-err', kind: 'bot', externalId: 'bot_err', name: 'Err', homeDeviceId: 'laptop' },
+    );
+    t.state.update('bot_fast', 'actor-fast', entry => { entry.roomId = 'room-fast'; });
+    t.state.update('bot_slow', 'actor-slow', entry => { entry.roomId = 'room-slow'; });
+    t.state.update('bot_err', 'actor-err', entry => { entry.roomId = 'room-err'; });
+
+    const pending = t.runtime.searchOtherRooms('needle', { excludeBotId: 'bot_mia', timeoutMs: 250 });
+    await vi.advanceTimersByTimeAsync(250);
+    const result = await pending;
+
+    expect(result.hits.map(hit => hit.messageId)).toEqual(['f-new']);
+    expect(result.failed).toEqual(expect.arrayContaining([
+      { teammateId: 'bot_slow', teammateName: 'Slow', code: 'TIMEOUT' },
+      { teammateId: 'bot_err', teammateName: 'Err', code: 'REQUEST_TIMEOUT' },
+    ]));
+  });
+
+  it('reuses cached remote room history on snapshot paging, bounds slow clear-boundary reads, and fails closed when boundary read fails', async () => {
+    vi.useFakeTimers();
+    const baseMs = Date.parse('2026-08-10T00:00:00Z');
+    let prefMode: 'ok' | 'hang' | 'fail' = 'ok';
+    let prefReads = 0;
+    const row = (id: string, seq: number, at: number, text: string) => ({
+      id, seq: String(seq), authorId: 'human', createdAt: new Date(at).toISOString(), content: [{ type: 'text', text }],
+    });
+    const t = setup({
+      handler: (route, method) => {
+        if (route === '/preferences' && method === 'GET') {
+          prefReads += 1;
+          if (prefMode === 'fail') return Promise.reject(new Error('REQUEST_TIMEOUT'));
+          if (prefMode === 'hang') {
+            return new Promise((_, reject) => {
+              setTimeout(() => reject(new Error('REQUEST_TIMEOUT')), 15_000);
+            });
+          }
+          return [{ key: 'companion.session-clear.v1', value: { clearedAtMs: baseMs + 10_000 }, revision: 1 }];
+        }
+        if (route.includes('/conversations/room-other/messages?')) {
+          return [row('new', 2, baseMs + 11_000, 'new'), row('old', 1, baseMs + 9_000, 'old')];
+        }
+        return [];
+      },
+    });
+    t.actors.push({ id: 'actor-2', kind: 'bot', externalId: 'bot_other', name: 'Other', homeDeviceId: 'laptop' });
+    t.state.update('bot_other', 'actor-2', entry => { entry.roomId = 'room-other'; });
+
+    const first = await t.runtime.readOwnRoomHistory('bot_other');
+    expect(first).toMatchObject({ failed: null, snapshotBefore: '3' });
+    expect(first?.messages.map(m => m.id)).toEqual(['new']);
+    expect(prefReads).toBe(1);
+
+    prefMode = 'hang';
+    const cachedStart = Date.now();
+    const cached = await t.runtime.readOwnRoomHistory('bot_other', '3');
+    expect(Date.now() - cachedStart).toBe(0);
+    expect(cached).toEqual(first);
+    expect(prefReads).toBe(1);
+
+    const headPending = t.runtime.readOwnRoomHistory('bot_other');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(prefReads).toBe(1);
+    expect(await headPending).toEqual(first);
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    const expiredStart = Date.now();
+    const expiredPending = t.runtime.readOwnRoomHistory('bot_other', '3');
+    await vi.advanceTimersByTimeAsync(8_000);
+    const expiredTimedOut = await expiredPending;
+    expect(Date.now() - expiredStart).toBe(8_000);
+    expect(expiredTimedOut).toEqual({
+      messages: [],
+      incomplete: false,
+      failed: { teammateId: 'bot_other', teammateName: 'Other', code: 'TIMEOUT' },
+    });
+
+    prefMode = 'fail';
+    await vi.advanceTimersByTimeAsync(30_000);
+    const cold = setup({
+      handler: (route, method) => {
+        if (route === '/preferences' && method === 'GET') {
+          return Promise.reject(new Error('REQUEST_TIMEOUT'));
+        }
+        if (route.includes('/conversations/room-other/messages?')) {
+          return [row('new', 2, baseMs + 11_000, 'new'), row('old', 1, baseMs + 9_000, 'old')];
+        }
+        return [];
+      },
+    });
+    cold.actors.push({ id: 'actor-2', kind: 'bot', externalId: 'bot_other', name: 'Other', homeDeviceId: 'laptop' });
+    cold.state.update('bot_other', 'actor-2', entry => { entry.roomId = 'room-other'; });
+    const failedRead = await cold.runtime.readOwnRoomHistory('bot_other');
+    expect(failedRead).toEqual({
+      messages: [],
+      incomplete: false,
+      failed: { teammateId: 'bot_other', teammateName: 'Other', code: 'REQUEST_TIMEOUT' },
+    });
+  });
+
+  it.each([undefined, '3'])('rejects cached remote history after transcript observes a newer boundary (before %s)', async before => {
+    vi.useFakeTimers();
+    const baseMs = Date.parse('2026-08-10T00:00:00Z');
+    let clearAt = baseMs + 10_000;
+    let offline = false;
+    let historyCalls = 0;
+    const row = (id: string, seq: number, at: number, text: string) => ({
+      id, seq: String(seq), authorId: 'human', createdAt: new Date(at).toISOString(), content: [{ type: 'text', text }],
+    });
+    const t = setup({
+      handler: (route, method) => {
+        if (offline) throw new Error('NETWORK');
+        if (route === '/preferences' && method === 'GET') {
+          return [{ key: 'companion.session-clear.v1', value: { clearedAtMs: clearAt }, revision: 1 }];
+        }
+        if (route.includes('/conversations/room-other/messages?')) {
+          historyCalls += 1;
+          return [row('new', 2, baseMs + 11_000, 'new'), row('old', 1, baseMs + 9_000, 'old')];
+        }
+        return [];
+      },
+    });
+    t.actors.push({ id: 'actor-2', kind: 'bot', externalId: 'bot_other', name: 'Other', homeDeviceId: 'laptop' });
+    t.state.update('bot_other', 'actor-2', entry => { entry.roomId = 'room-other'; });
+
+    const first = await t.runtime.readOwnRoomHistory('bot_other');
+    expect(first?.messages.map(m => m.id)).toEqual(['new']);
+    expect(historyCalls).toBe(1);
+
+    offline = true;
+    const unchanged = await t.runtime.readOwnRoomHistory('bot_other', before);
+    expect(unchanged).toEqual(first);
+    expect(historyCalls).toBe(1);
+
+    offline = false;
+    clearAt = baseMs + 20_000;
+    await t.runtime.transcript('bot_other');
+    offline = true;
+    const stale = await t.runtime.readOwnRoomHistory('bot_other', before);
+    expect(stale?.messages).toEqual([]);
+    expect(stale?.failed?.code).toBe('NETWORK');
+    offline = false;
+    const cleared = await t.runtime.readOwnRoomHistory('bot_other', before);
+    expect(cleared?.messages).toEqual([]);
+    expect(cleared?.failed).toBeNull();
+  });
+
   it.each([false, true])('leaves a companion owned by another installation on this device untouched (clear = %s)', async clearCloud => {
     const installRecord = { installationId: 'install-b', deviceId: 'desk' };
     const profileRecord = { name: 'Mia' };

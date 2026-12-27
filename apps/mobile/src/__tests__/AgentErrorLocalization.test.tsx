@@ -108,6 +108,22 @@ it('keeps the scheduled retry visible, opens the picker without resending and di
   expect(retry).toHaveBeenCalledOnce();
 });
 
+it('recognizes wrapped and exhausted third-party quota errors and keeps the Gemini switch suggestion', async () => {
+  await i18n.changeLanguage('en');
+  const error = 'ACP session/prompt failed (-32603): Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 4h7m52s.';
+  const wait = { resumeAt: Date.now() + 36 * 3600_000 };
+  const change = vi.fn();
+  const [historical] = normalizeRemoteMessages([row(error)]);
+  expect(historical.body).toBe(i18n.t('session.tail.thirdPartyUsageLimit'));
+  expect(localizeAgentError(undefined, null, 'Third party quota exhausted')).toBe(i18n.t('session.tail.thirdPartyUsageLimit'));
+  await act(async () => root.render(<InlineQueueSection
+    projection={{ error, errorReason: 'acp-request-failed', errorRetryText: 'original', usageLimitWait: wait } as InputProjection}
+    onChangeModel={change} onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));
+  expect(host.textContent).toContain('Third-party model limit reached');
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="queue.inline.waitDetails"]')!.click());
+  expect(host.textContent).toContain(i18n.t('session.tail.geminiSwitchSuggestion'));
+});
+
 it('keeps a legacy snapshot deadline in cold history generic', async () => {
   await i18n.changeLanguage('zh-CN');
   const message = 'Snapshot operation deadline exceeded';
@@ -1156,8 +1172,9 @@ it('guides plugin-managed sign-in to the task computer without showing plugin de
 
 describe.each(SUPPORTED_LOCALES)('attachment transfer reasons in %s', locale => {
   const genericKey = 'session.remoteError.DEVICE_LINK_MEDIA_TRANSFER_FAILED';
-  const reasons = ['download_timeout', 'download_http_403', 'download_http_503', 'integrity_mismatch',
-    'peer_denied', 'peer_unavailable', 'local_storage_failed', 'source_unavailable'];
+  const reasons = ['download_timeout', 'download_empty', 'download_failed', 'download_http_403', 'download_http_503',
+    'integrity_mismatch', 'peer_denied', 'peer_cancelled', 'peer_unavailable', 'local_storage_failed',
+    'source_unavailable', 'media_backend_unavailable'];
   const failure = (reason: string) => `[DEVICE_LINK_MEDIA_TRANSFER_FAILED] Attachment transfer failed (${reason})`;
 
   it.each(reasons)('explains %s on every surface and keeps retry, dismiss and details', async reason => {

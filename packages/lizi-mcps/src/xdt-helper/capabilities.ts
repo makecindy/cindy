@@ -12,7 +12,7 @@ export interface CapabilityEntry {
 }
 
 const CROSS_DEVICE_DEV_TEST_GUIDE =
-  '【一台电脑开发、另一台电脑实机测试】按目的选方式：远程桌面适合人工看屏、登录和直接交互；远程任务（新建任务时选目标设备，或 Agent 用 send_to_session 指定 device）适合让目标电脑上的 Agent 直接执行检出、构建、测试和桌面自动操作。Windows 上自动操作默认关闭，无需额外系统权限，开启后只对新开或重启的会话生效（Claude Code 的 MCP 列表在会话启动时固定）；遇到需要用户手动登录或输入时，改走远程桌面或请用户在目标机协助。远程任务在目标机执行且不继承源端路径，结果和文件留在目标机，控制端可在对话中查看返回的远端文件/图片；源码和构建物目前必须通过目标机可访问的 Git 仓库检出或外部方式同步，不能把本机文件随消息带到另一台电脑。list_machines 只能说明电脑是否在线可达，不能确认远程桌面或自动操作是否就绪，需要到目标机任务里用本地能力/设置入口检查。';
+  '【一台电脑开发、另一台电脑实机测试】按目的选方式：远程桌面适合人工看屏、登录和直接交互；远程任务（新建任务时选目标设备，或 Agent 用 send_to_session 指定 device）适合让目标电脑上的 Agent 直接执行检出、构建、测试和桌面自动操作。Windows 上自动操作默认关闭，无需额外系统权限；新会话使用当前设置，支持自动更新的运行中会话会在空闲或下一轮时同步，不支持的会话需新建会话后生效；遇到需要用户手动登录或输入时，改走远程桌面或请用户在目标机协助。远程任务在目标机执行且不继承源端路径，结果和文件留在目标机，控制端可在对话中查看返回的远端文件/图片；源码和构建物目前必须通过目标机可访问的 Git 仓库检出或外部方式同步，不能把本机文件随消息带到另一台电脑。list_machines 只能说明电脑是否在线可达，不能确认远程桌面或自动操作是否就绪，需要到目标机任务里用本地能力/设置入口检查。';
 
 export const CAPABILITIES: readonly CapabilityEntry[] = [
   {
@@ -52,7 +52,7 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
     detail: [
       '【状态】用 get_capabilities({scope:"runtime", server:"cindy_computer"}) 查询当前任务的工具状态。按宿主返回的状态和原因说明；仅凭工具缺失无法判断开关、驱动或系统权限。工具可用时，用 cindy_computer 的 status 和 check_permissions 查看驱动及权限。不要用 osascript 按键、cliclick、CGEvent 脚本或 cua-driver CLI 代替。',
       '【设置】需要用户检查时，调用 get_settings_link(page="computer-use")，展示返回的任务电脑 Markdown 链接。位置是「设置 → 自动操作 → 自动操作电脑」（Settings → Automation → Computer automation）。若宿主无法生成链接，说明原因。由用户本人操作开关，并按 macOS 页面提示授予辅助功能和屏幕录制权限。',
-      '【开启之后】Codex 任务的工具桥会自动刷新;Claude Code 任务的 MCP 列表在任务启动时固定,开启后让用户再发一条消息或新建任务,然后用 cindy_computer 的 list_tools 确认它已出现,再继续。',
+      '【开启之后】新会话使用当前设置；支持自动更新的运行中会话会在空闲或下一轮时自动同步。开启后让用户先等当前轮结束或在空闲时自动同步；若当前会话不支持自动更新，再让用户新建会话，然后用 cindy_computer 的 list_tools 确认它已出现，再继续。',
       '【能做什么】list_windows / get_window_state 读窗口与无障碍树和截图,click / set_value / type_text / press_key / hotkey / scroll 操作目标窗口。Electron 与网页里的文本用 set_value;iOS 模拟器窗口不接受合成输入,用 xcrun simctl 或 AXe;有人正在用电脑时前台输入会被拒(USER_INPUT_ACTIVE),此时先改走后台(后台点击、菜单、set_value、文件或命令行),都不行才等待或询问;锁屏类快捷键被拒(HOTKEY_BLOCKED)。',
       CROSS_DEVICE_DEV_TEST_GUIDE,
     ].join(' '),
@@ -83,7 +83,7 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
       '【机器】cindy_helper 的顶层工具 list_machines（不经 list_tools）：看账号下所有电脑的实时 CPU、可用内存、磁盘、空闲时长和在跑任务，以及这台电脑配置的 SSH 主机；只报事实，放哪台由你决定。',
       '【原则】用户本人能做的操作(含跨电脑)，Agent 也应有对应工具；是否执行由权限档与自动审核决定。数据保存在各自的电脑上：下结论「没有 / 没人在跟」之前，先确认查的是不是只有本机。',
       '【任务】cindy_helper history 类：list_tasks(收件箱待处理/进行中/需关注/稍后处理视图及实时状态，支持 teammate_id 与 device=local|all|<deviceId>)、list_sessions / search_chat_history(device=local|all|<deviceId>)、get_chat_history(deviceId::sessionId)、get_task_digest(一件任务的 ≤2KB 摘要：状态、当前动作摘要、已持续分钟、最后的要求与回答、待答问题、错误、模型路线、runtime_generation、PR、排队数；deviceId::sessionId 只读)、list_dispatched_tasks(本任务用 send_to_session 新建的本机任务一览：阶段、闲置分钟、PR、最近一行；查看派出任务先用它，不逐个读摘要)、list_session_queue(返回队列明细并附带当前运行态，deviceId::sessionId)、list_history_devices 可跨电脑；list_workdirs 仅本机。handoff 类 send_to_session：发给既有任务可跨电脑(deviceId::sessionId)，支持的宿主也可用完整复制任务链接发给当前账号已加入的共享任务；给已有任务发消息前拿不准它在做什么或有没有排队时先查 get_task_digest（queued_count > 0 再看 list_session_queue），支持 delivery="queue"（默认排队，适合独立后续，入队回执可读时附带 queue_position / queued_count / other_queued_messages）或 delivery="steer"（纠偏/紧急补充时优先同轮插话，空闲自动启动、不支持或边界忙时安全回退排队）；新建任务用 device 选择任务电脑；支持 silent=true 静默投递（不弹窗/不亮未读绿点/不进收件箱待处理）。control 类 complete_sessions（收件箱完成：普通任务归档，置顶/自动化任务记已处理不归档）、open_session（在桌面主窗口切到目标本机或跨电脑任务，仅桌面端）、archive_sessions / unarchive_sessions / pin_sessions / unpin_sessions / snooze_sessions / delete_session / fork_session / rewind_session 以及排队消息控制、严格插话（steer_session）、优雅停止（stop_session_turn）、运行控制（control_session）、运行探针与设置（get_session_runtime / set_session_runtime，含权限档与退出智能路由）、任务上下文窗口（get_session_context_window / set_session_context_window）均支持跨电脑(deviceId::sessionId)；改名、移动、标签、当前轮次静默/恢复提醒（silence_current_turn / notify_current_turn）与项目移除仅本机；list_projects(device) 与 create/get/update_project_info 支持跨电脑。usage 类 get_subscription_usage / get_provider_usage_history / get_provider_group 均支持 device 指定同账号已授权电脑。',
-      '【定时任务】cindy_scheduler：schedule_list / get / list_runs(device=local|all|<deviceId>，list 可用 query 做文本筛选)与 schedule_update / pause / resume / delete / run_now / schedule_create(device=<deviceId>)可跨电脑；schedule_set_pre_run_hook、当前运行的通知设置仅本机；本机定时任务可用 agentDeviceId 让每次新建的任务在其它电脑或分享来的供应商上运行（schedule_list_models 查位置与模型）。',
+      '【定时任务】cindy_scheduler：schedule_list / get / list_runs(device=local|all|<deviceId>，list 默认每台电脑 10 条摘要，可用 query 筛选，按 page.nextOffset 传 offset 续查，详情用 schedule_get)与 schedule_update / pause / resume / delete / run_now / schedule_create(device=<deviceId>)可跨电脑；schedule_set_pre_run_hook、当前运行的通知设置仅本机；本机定时任务可用 agentDeviceId 让每次新建的任务在其它电脑或分享来的供应商上运行（schedule_list_models 查位置与模型）。',
       '【伙伴】cindy_helper bots 类：普通本机任务与伙伴任务均可用 list_agents（跨电脑发现伙伴，返回主对话 session_id，发消息用 send_to_session）、create_teammate（创建伙伴）、delete_teammate（永久删除本机或云端离线伙伴，须核对 confirm_name 且禁止删自身，可选 keep_local_project）、control_teammate（暂停/恢复/重启/重试邀请/云同步开关/项目仓库）、get_teammate_home / move_teammate_home（查看与更换主力电脑）、teammate_workspace_migration（本机工作区迁移）、manage_teammate_profile（读写任意本机伙伴资料/人设/模型/记忆开关/保密输入/壁纸）、manage_teammate_capabilities（读写能力/个人技能含启停与删改/关联项目）、manage_teammate_memory（查改删伙伴记忆）、manage_teammate_voice（查改伙伴音色）与 manage_teammate_channels（查改非凭证消息平台渠道绑定）；所有写删与高风险操作固定逐次确认。伙伴在自身任务中仍可沿用自省工具（get_teammate_state / update_teammate_profile / list_teammate_projects / set_teammate_project 等）。',
       `【群聊消息】cindy_helper groups 类用于已加入的多人群聊。${GROUP_MESSAGE_GUIDE} 群内向当前群发言可省略 group_id。查老对话或历史任务请用 history 类。`,
       CROSS_DEVICE_DEV_TEST_GUIDE,
@@ -137,7 +137,7 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
       '【收到的共享任务】支持的宿主可把完整「复制任务链接」作为 target_session_id，沿当前账号已加入的访客身份发送显式 message；不转发本机历史或工具，不改原任务执行配置。返回 delivery_id 与 pending/accepted 回执；结果不明时用同一目标及 delivery_id 只对账、不重发。退出、撤权或不支持时不能退回房主设备 ID、本机任务或新建。以 send_to_session 实时 schema 为准。',
       '【跨电脑】target_session_id 传 deviceId::sessionId(list_sessions 用 device 参数查到的 id)可发给另一台电脑上的既有任务,对方电脑需在线并开启远程控制。不传 target_session_id 时可用 device 在另一台电脑新建普通任务；项目、目录和默认模型在那台电脑解析。provider_device_id（兼容旧名 agent_device_id）只选模型供应商位置(取 list_available_models 的 locations[].provider_device_id;SSH 任务不支持,那台没有所需模型或连不上返回 PROVIDER_ROUTE_UNAVAILABLE,不会自动换电脑)。',
       '【硬规则】send_to_session 发给已有任务时 target_session_id 必传；不知道 id 先用 history/list_sessions 查。本机新建任务省略 project_path 继承来源归属；远程不继承本机路径，传已有项目路径切换项目，传 null 创建不绑项目的任务；可用 title 指定标题。get_current_session_id 可查询归属，control/list_projects 可选择其他项目。working_dir 只决定执行位置，不登记项目；新增或恢复项目单独用 create_project。无法确定来源归属时返回 INVALID_ARGS；成功创建返回 wake_kind=created 和 note，不等于投给既有任务。成功回执附带 sessionUrl，向用户提及该任务时直接写成 [任务标题](sessionUrl)；共享任务使用回执中的 task_link。',
-      '【失败码与投递方式】NOT_FOUND / DELETED 通常表示绑定失效,skill 应清掉绑定并回退; ARCHIVED 表示 session 已归档，在已有恢复授权时可先用 control/unarchive_sessions 恢复，再发送新消息，不能自行推翻用户归档意图; 传了 id 但目标不存在只会返 NOT_FOUND,绝不自动新建。发前拿不准目标当前在做什么或队列里是否已有待处理消息时，先调 get_task_digest（queued_count > 0 再调 list_session_queue）。jump 撞上目标正在跑 turn 时不再返 BUSY：默认 delivery="queue" 入队并返回 wake_kind=queued、queued_message_id 以及可读范围内的 queue_position / queued_count / other_queued_messages(可用 update/cancel/steer/move_session_queued_message 管理)；需要纠偏、制止做错或补充当前依赖的关键信息时传 delivery="steer" 优先同轮插话（成功返回 steered=true，空闲照常启动，不支持或输入边界忙时自动回退排队并附 steer_fallback_reason）；BUSY 仅是 create 模式的罕见兜底。',
+      '【失败码与投递方式】NOT_FOUND / DELETED 通常表示绑定失效,skill 应清掉绑定并回退; ARCHIVED 表示 session 已归档且消息没有发出（把结果发回本机派单任务时宿主会自动恢复并静默送达），在已有恢复授权时可先用 control/unarchive_sessions 恢复，再发送新消息，不能自行推翻用户归档意图; 传了 id 但目标不存在只会返 NOT_FOUND,绝不自动新建。发前拿不准目标当前在做什么或队列里是否已有待处理消息时，先调 get_task_digest（queued_count > 0 再调 list_session_queue）。jump 撞上目标正在跑 turn 时不再返 BUSY：默认 delivery="queue" 入队并返回 wake_kind=queued、queued_message_id 以及可读范围内的 queue_position / queued_count / other_queued_messages(可用 update/cancel/steer/move_session_queued_message 管理)；需要纠偏、制止做错或补充当前依赖的关键信息时传 delivery="steer" 优先同轮插话（成功返回 steered=true，空闲照常启动，不支持或输入边界忙时自动回退排队并附 steer_fallback_reason）；BUSY 仅是 create 模式的罕见兜底。',
       '【边界】它不是普通聊天入口,而是 session 间 handoff 的控制层能力;不会自动关闭当前 dispatcher session,也不会替 skill 管理绑定键的存储语义。',
     ].join(' '),
   },
@@ -165,7 +165,7 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
       '【列表】左侧主列表可按项目 / 对话 / 电脑分组。主列表标题(「全部任务 ▾」,按范围显示「本机任务」、设备名等)旁的「侧边栏显示设置」(滑杆图标,鼠标悬停标题行时出现;也可右键侧栏空白处打开)管理分组、排序、筛选与显示。',
       '【右键菜单】置顶、重命名、移动任务、复制任务链接、在新窗口打开、归档、删除;已归档任务显示「取消归档」。删除后无法恢复。',
       '【查看已归档】归档后任务从默认的「活跃」列表移除。查看方式:「侧边栏显示设置」→「任务状态」→「已归档」(只看已归档)或「全部」;处于「已归档」时设置按钮常驻并带圆点提醒。侧栏「搜索」的状态默认为「全部」,按标题或内容能直接搜到已归档任务,也可在「搜索条件」→「状态」里只看「已归档」。用户要找某个具体的已归档任务时,直接给 list_sessions / search_chat_history 结果里的 sessionUrl 链接([任务标题](sessionUrl)),用户点开即可,不必先切筛选。',
-      '【恢复】右键「取消归档」,或项目菜单「全部取消归档」;用户在桌面端打开已归档任务直接发消息,会自动取消归档回到「活跃」。agent 用 send_to_session 发给已归档任务则返回 ARCHIVED,不会自动恢复。',
+      '【恢复】右键「取消归档」,或项目菜单「全部取消归档」;用户在桌面端打开已归档任务直接发消息,会自动取消归档回到「活跃」。agent 用 send_to_session 把结果发回派单给它的本机任务时也会自动恢复,静默处理完再归档;发给其他已归档任务则返回 ARCHIVED,不会自动恢复。',
       '【归档限制】运行中、正被远程接管的任务不能归档;项目 / 对话组「全部归档」与多选归档会跳过已置顶和运行中的任务;worktree 有未提交改动时归档前自动保存 git 快照。',
       'Fork:消息操作栏「开启一个新任务」,用到该点为止的上下文创建独立新任务,原任务不变。Rewind:「回到此处」移除这条消息之后的对话记录,有 Git 保存点 / 文件 checkpoint 时可同时把工作目录文件回退到那一刻;任务运行中会先停止;远端 Claude Code 任务暂不支持。Rewind 会丢弃后续对话,确认前会提示影响范围。',
       'agent 批量整理:history 类 list_tasks 可按收件箱视图（inbox / needs_attention / working / snoozed / all）及 teammate_id 查看实时状态；control 类 complete_sessions（与收件箱「完成」一致：普通任务归档，置顶或绑定自动化任务记录已处理不归档）、open_session（在桌面主窗口切到目标本机或跨电脑任务）、rename_sessions(批量改名)、move_session(移动)、任务标签工具、archive_sessions / unarchive_sessions(每批 ≤50,把 status 在 active↔archived 间切换)、snooze_sessions(与收件箱同一「稍后处理 / 取回」:until 传时间、indefinite 或 cancel;不归档);pin_sessions / unpin_sessions（置顶 / 取消置顶，可查回 pinned）、完成、归档与稍后处理跨电脑传 deviceId::sessionId,单次限定一台电脑;改名 / 移动 / 标签仅本机。delete_session 删除明确任务；fork_session 从指定消息分叉，rewind_session 恢复指定消息前的检查点，均支持 deviceId::sessionId。删除与回退固定走逐次确认；不能删除当前调用任务。',
@@ -214,7 +214,7 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
     detail: [
       '可按 cron / 间隔重复运行,或在指定时间运行一次;常见用法是每天定时跑 AI 工单分拣或周报生成。运行以普通任务的形式进行,可从运行记录打开对应任务。',
       'GUI 入口是主界面侧边栏「自动化」,展示定时任务列表、运行记录、失败原因,可暂停 / 恢复 / 编辑 / 删除。只在所在电脑的桌面端运行着时触发(不是云端 cron)。',
-      'agent 也能通过 cindy_scheduler 工具(schedule_create / list / get / update / pause / resume / run_now / delete / list_runs,以及 schedule_list_models 查可选运行位置与模型、schedule_set_pre_run_hook 安装运行前检查脚本)自助创建和管理,GUI 与工具看到同一份数据。schedule_create 传 device 可把定时任务建在另一台电脑上；迁移已有定时任务时，先读取源定义，在目标创建并回读确认后再暂停源任务。结果不明时先查询，不能盲目重建。',
+      'agent 也能通过 cindy_scheduler 工具(schedule_create / list / get / update / pause / resume / run_now / delete / list_runs,以及 schedule_list_models 查可选运行位置与模型、schedule_set_pre_run_hook 安装运行前检查脚本)自助创建和管理,GUI 与工具看到同一份数据。schedule_list 默认分页返回摘要，按每组 page.nextOffset 续查，正文用 schedule_get。schedule_create 传 device 可把定时任务建在另一台电脑上；迁移已有定时任务时，先读取源定义，在目标创建并回读确认后再暂停源任务。结果不明时先查询，不能盲目重建。',
       '定时任务保存在各自的电脑上,工具默认只作用于本机:schedule_list / get / list_runs 传 device="all" 或某台电脑的 deviceId 可查其它在线且已开启远程控制的电脑(结果按电脑分组,没查到的电脑写明原因),update / pause / resume / delete / run_now / schedule_create 传 device 可管理那台电脑上的任务。对方版本不支持远程创建时返回 REMOTE_UNSUPPORTED。',
       '后端 SQLite 存储,有独立 Scheduler Host 进程管理生命周期。',
     ].join(' '),
@@ -339,7 +339,7 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
     key: 'file-delivery',
     title: '在对话里交付文件',
     oneLiner: '用 deliver_files 交付 PDF、文档、压缩包等原件，手机和电脑都能打开文件卡片。',
-    detail: '传 files 数组，每项提供 path 和可选的 title。一次 1–20 份，每份最多 100 MiB。用任务相对路径或绝对路径。用户可预览支持的格式、保存或分享；回复中简述内容即可。只是给用户看的图片用 media 的 import_image 放进正文，用户要保存原图时才用这里。外部 IM 发送仍使用对应渠道的工具。',
+    detail: '传 files 数组，每项提供 path 和可选的 title。用任务相对路径或绝对路径，一次 1–20 份。文件卡片引用原件，不限制文件大小，无需为了交付压缩或拆分。预览、下载和分享取决于设备与传输渠道。回复中简述内容即可。只是给用户看的图片用 media 的 import_image 放进正文，用户要保存原图时才用这里。外部 IM 发送仍使用对应渠道的工具。',
   },
   {
     key: 'ai-art',

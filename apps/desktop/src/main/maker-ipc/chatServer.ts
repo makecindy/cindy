@@ -271,6 +271,8 @@ export function withChatServer(local: BotGroupChatService, deps: BotGroupChatSer
     editPlanStep: (...args) => service().editPlanStep(...args),
     settleLaneTurn: (...args) => service().settleLaneTurn(...args),
     captureTaskReturn: (...args) => service().captureTaskReturn?.(...args) ?? null,
+    hasTaskReturnAuthorization: taskId => service().hasTaskReturnAuthorization?.(taskId) ?? false,
+    taskReturnTarget: (taskId, openerTaskId) => service().taskReturnTarget?.(taskId, openerTaskId) ?? null,
     refreshPendingInteraction: local.refreshPendingInteraction,
     dispose,
   };
@@ -386,7 +388,7 @@ function createChatServer(
     const now = Date.now();
     if (now < chatCachePruneRetryAfter) return;
     if (lastChatCachePruneAt > 0 && now - lastChatCachePruneAt < CHAT_CACHE_PRUNE_INTERVAL_MS) return;
-    chatCachePruneTimer = setTimeout(() => {
+    chatCachePruneTimer = setTimeout(() => roomOperation.exit(() => {
       chatCachePruneTimer = undefined;
       if (!deps.pruneChatHistoryCache || !selfId || !cacheCurrent() || chatCachePruneInFlight) return;
       chatCachePruneInFlight = true;
@@ -422,7 +424,7 @@ function createChatServer(
       ).finally(() => {
         chatCachePruneInFlight = false;
       });
-    }, CHAT_CACHE_PRUNE_INITIAL_DELAY_MS);
+    }), CHAT_CACHE_PRUNE_INITIAL_DELAY_MS);
     chatCachePruneTimer.unref?.();
   }
   function writableHistory(roomId: string, reader = selfId): ChatHistory | undefined {
@@ -3172,7 +3174,10 @@ function createChatServer(
       ...(shares ? { threadShareVersion: shares.version } : {}), ...(threadList ? { threads: threadList } : {}), ...(threadsSyncing ? { threadsSyncing: true } : {}), ...(threadsReady ? { threadsReady: true } : {}),
       ...(!direct && readSnapshot.reads ? { threadReadSignature: botGroupThreadReadSignature(readSnapshot.reads, readSnapshot.mentionReadIds) } : {}),
       ...(!direct ? (() => { const sig = botGroupThreadMutationSignature(s.historicalMutationCursor, s.deletedRootIds, s.historicalTailCursor); return sig ? { threadMutationSignature: sig } : {}; })() : {}),
-      ...(!summaryOnly ? groupProjection.readPosition(readSnapshot) : {}), ...(o.afterSequence !== undefined ? { forwardCursor: fullPage.length === (o.limit ?? 100) ? fullPage.at(-1)!.seq : null } : {}),
+      ...(!summaryOnly ? groupProjection.readPosition(readSnapshot) : {}), ...(o.afterSequence !== undefined ? { forwardCursor: fullPage.length === (o.limit ?? 100)
+        ? fullPage.map(message => String(message.seq)).filter(seq => /^\d+$/.test(seq))
+          .reduce<string | null>((newest, seq) => newest === null || BigInt(seq) > BigInt(newest) ? seq : newest, null)
+        : null } : {}),
       hasMoreBefore: fullPage.length === (o.limit ?? 100), plans,
       ...(assistantDeviceWaits.length ? { assistantDeviceWaits } : {}),
       round: { canStop: !!deciding || serverPlans.some(p => canStopBotGroupPlan(p, selfId, (bot, requester) => mayStopWork(s.members, bot, requester)) && ['proposed', 'running', 'waiting'].includes(p.status)) || groupWork.some(e => ['queued', 'running', 'needs_input'].includes(e.status)
@@ -4046,6 +4051,8 @@ function createChatServer(
       },
       members: roomId => api<Member[]>(`/conversations/${roomId}/members`),
     }, taskId, openerTaskId, botId),
+    hasTaskReturnAuthorization: taskId => executionCore.hasTaskReturnAuthorization(taskId),
+    taskReturnTarget: (taskId, openerTaskId) => executionCore.taskReturnTarget(taskId, openerTaskId),
     setMembers: input => safe(() => cloudRooms.setMembers(input)),
     deleteGroup: groupId => safe(() => cloudRooms.deleteGroup(groupId)),
     continueRound: groupId => safe(() => executionCore.continueRound(groupId)),

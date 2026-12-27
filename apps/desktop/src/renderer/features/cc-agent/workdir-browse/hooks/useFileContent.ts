@@ -15,6 +15,9 @@ import {
 
 const log = createLogger('useFileContent');
 
+const REREAD_RETRY_MIN_MS = 1_000;
+const REREAD_RETRY_MAX_MS = 30_000;
+
 interface FileStat {
   relPath: string;
   type: 'file' | 'directory';
@@ -26,6 +29,8 @@ interface FileReadQueue {
   readonly relPath: string;
   running: boolean;
   pending: boolean;
+  failures: number;
+  retryTimer?: ReturnType<typeof setTimeout>;
 }
 
 type PreviewTransfer = {
@@ -146,6 +151,7 @@ export function useFileContent(
   const lastReadScope = useRef<string | null>(null);
   const silentRead = useRef<(() => void) | null>(null);
   const readQueue = useRef<FileReadQueue | null>(null);
+  const initialReadRef = useRef<{ workdir: string; relPath: string; epoch: number } | null>(null);
   const preserveViewOnRead = useRef(false);
   const transferObserver = useRef<ReturnType<typeof observeFileTransferProgress> | null>(null);
   const [transfer, setTransfer] = useState<{
@@ -153,8 +159,9 @@ export function useFileContent(
   } | null>(null);
 
   useEffect(() => {
-    readQueue.current = visible && relPath ? { relPath, running: false, pending: false } : null;
+    readQueue.current = visible && relPath ? { relPath, running: false, pending: false, failures: 0 } : null;
     return () => {
+      clearTimeout(readQueue.current?.retryTimer);
       readQueue.current = null;
       transferObserver.current?.dispose();
       transferObserver.current = null;
@@ -234,6 +241,8 @@ export function useFileContent(
     const retainedVideo = resumingFile && isVideoPath(relPath)
       && (previous.content.kind === 'binary' || previous.content.kind === 'cached') ? previous.content : null;
     if (!retainedVideo) setState({ workdir, relPath, content: { kind: 'loading' } });
+    const loadToken = { workdir, relPath, epoch };
+    initialReadRef.current = loadToken;
 
     void (async () => {
       try {
@@ -363,17 +372,27 @@ export function useFileContent(
           }
         }
         if (!stale()) setState({ workdir, relPath, content: { kind: 'error', message: String(err) } });
+      } finally {
+        if (initialReadRef.current === loadToken) initialReadRef.current = null;
       }
     })();
 
     return () => {
       cancelled = true;
+      if (initialReadRef.current === loadToken) initialReadRef.current = null;
     };
   }, [workdir, relPath, remoteHostId, deviceId, contentCacheScope, refreshTick, visible, fetchRemotePreview, getWatchedContent]);
 
   useEffect(() => {
     if (!workdir) return;
     let disposed = false;
+    const retryLater = (queue: FileReadQueue) => {
+      const delay = Math.min(REREAD_RETRY_MIN_MS * 2 ** queue.failures, REREAD_RETRY_MAX_MS);
+      queue.failures++;
+      queue.retryTimer = setTimeout(() => {
+        if (readQueue.current === queue) scheduleRead();
+      }, delay);
+    };
     const reread = async (queue: FileReadQueue) => {
       if (queue.running) return;
       const isCurrent = () => !disposed && visibleRef.current && readQueue.current === queue;
@@ -389,6 +408,8 @@ export function useFileContent(
             const request = { workdir, relPath: targetRelPath, remoteHostId };
             const result = await api.readFile(request);
             if (stale()) continue;
+            const unreadable = !result.ok && result.code !== 'BINARY_FILE' && result.code !== 'OVERSIZE';
+            if (!unreadable) queue.failures = 0;
             const remote = Boolean(remoteHostId || deviceId);
             if (result.ok && (!result.data.truncated || !remote)) {
               const content = { ...result.data, kind: 'text' as const };
@@ -403,7 +424,10 @@ export function useFileContent(
               const stat = result.code === 'OVERSIZE' ? result.stat : await api.stat(request);
               if (stale()) continue;
               const hasCopy = !remote || (displayed.kind === 'cached' && !displayed.stale);
-              if (hasCopy && displayed.stat.mtimeMs === stat.mtimeMs && displayed.stat.size === stat.size) continue;
+              if (hasCopy && displayed.stat.mtimeMs === stat.mtimeMs && displayed.stat.size === stat.size) {
+                if (!queue.pending) setAwaitingVerification(false);
+                continue;
+              }
               const placeholder: FileContent = { kind: result.code === 'BINARY_FILE' ? 'binary' : 'oversize', stat };
               const content = remote
                 ? await fetchRemotePreview(
@@ -411,17 +435,26 @@ export function useFileContent(
                     displayed.kind === 'cached' ? { ...displayed, stale: true } : placeholder,
                   )
                 : placeholder;
-              if (!stale()) setState({ workdir, relPath: targetRelPath, content });
+              if (!stale()) {
+                setState({ workdir, relPath: targetRelPath, content });
+                if (!queue.pending) setAwaitingVerification(false);
+              }
               continue;
             }
 
             if (displayed.kind === 'loading' || (displayed.kind !== 'text' && result.ok && result.data.truncated)) {
               setRefreshTick(t => t + 1);
+            } else if (unreadable && displayed.kind === 'text') {
+              retryLater(queue);
             }
           } catch (err) {
             log.warn('silent re-read on change failed', err);
-            if (!stale() && stateRef.current.content.kind === 'loading') {
-              setRefreshTick(t => t + 1);
+            if (!stale()) {
+              if (stateRef.current.content.kind === 'loading') {
+                setRefreshTick(t => t + 1);
+              } else if (stateRef.current.content.kind === 'text') {
+                retryLater(queue);
+              }
             }
           }
         }
@@ -432,6 +465,7 @@ export function useFileContent(
     const scheduleRead = () => {
       const queue = readQueue.current;
       if (!queue || !visibleRef.current || disposed) return;
+      clearTimeout(queue.retryTimer);
       setAwaitingVerification(true);
       readEpoch.current++;
       if (queue.pending) return;
@@ -484,6 +518,15 @@ export function useFileContent(
   const setLocal = useCallback(
     (data: { content: string; size: number; mtimeMs: number; truncated: boolean; resolvedPath?: string }) => {
       if (!relPath) return;
+      const queue = readQueue.current;
+      const hasPendingReread = Boolean(
+        queue && queue.relPath === relPath && (queue.running || queue.pending || queue.failures > 0),
+      );
+      const hasPendingInitialLoad = Boolean(
+        initialReadRef.current &&
+        initialReadRef.current.workdir === workdir &&
+        initialReadRef.current.relPath === relPath,
+      );
       setCachedFileContent(contentCacheScope, {
         content: data.content,
         relPath,
@@ -505,6 +548,14 @@ export function useFileContent(
           resolvedPath: data.resolvedPath,
         },
       });
+      if (hasPendingReread || hasPendingInitialLoad) {
+        if (visibleRef.current && silentRead.current) {
+          silentRead.current();
+        } else {
+          readEpoch.current++;
+          setAwaitingVerification(true);
+        }
+      }
     },
     [contentCacheScope, workdir, relPath],
   );

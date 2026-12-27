@@ -2167,12 +2167,30 @@ describe('chat interaction controls', () => {
 
       const input = await screen.findByTestId('bot-group-rename-topic-input') as HTMLInputElement;
       expect(input.value).toBe('合同草稿');
+      expect(input.hasAttribute('maxlength')).toBe(false);
+      const title = '🚀'.repeat(80);
+      fireEvent.change(input, { target: { value: title + 'x' } });
+      expect(input.value).toBe(title);
+      expect(screen.getByText('80/80')).toBeTruthy();
+      fireEvent.change(input, { target: { value: '合同草稿' } });
       const saveBtn = screen.getByTestId('bot-group-rename-topic-save') as HTMLButtonElement;
       expect(saveBtn.disabled).toBe(true);
 
       fireEvent.change(input, { target: { value: '   ' } });
       expect(saveBtn.disabled).toBe(true);
       expect(screen.getByRole('alert').textContent).toBe('bots.groupChat.timeline.renameTopicEmpty');
+
+      fireEvent.compositionStart(input);
+      fireEvent.change(input, { target: { value: 'zhong' } });
+      expect(input.value).toBe('zhong');
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(input.hasAttribute('aria-invalid')).toBe(false);
+      expect(screen.getByText('5/80')).toBeTruthy();
+      expect(saveBtn.disabled).toBe(true);
+      fireEvent.compositionEnd(input, { target: { value: '中' } });
+      expect(input.value).toBe('中');
+      expect(screen.getByText('1/80')).toBeTruthy();
+      expect(saveBtn.disabled).toBe(false);
 
       fireEvent.change(input, { target: { value: '  2026-正式采购合同  ' } });
       expect(saveBtn.disabled).toBe(false);

@@ -1727,7 +1727,7 @@ function liveScreenDeps(): Pick<DesktopControllerDeps, 'liveScreens'> {
   return {
     liveScreens: {
       list: () => liveScreenSource().list(),
-      open: async (plugin, id, ended, identity) => {
+      open: async (plugin, id, ended, identity, options) => {
         const provider = liveScreenSource();
         const source = {
           open: (p: string, key: string) => provider.open(p, key, identity, { reconnect: true }),
@@ -1735,7 +1735,9 @@ function liveScreenDeps(): Pick<DesktopControllerDeps, 'liveScreens'> {
           control: (p: string, key: string, options: Parameters<typeof provider.control>[2]) => provider.control(p, key, options, identity),
           close: (p: string, key: string) => provider.close(p, key, identity),
         };
-        const listed = (await provider.list()).find(
+        const listed = (
+          await provider.list(options?.resume ? undefined : { bypassBackoffFor: plugin })
+        ).find(
           (item) => item.plugin === plugin && item.id === id && (identity === undefined || item.pluginIdentity === identity),
         );
         if (!listed) throw new Error('DESKTOP_SCREEN_NOT_FOUND');
@@ -1884,8 +1886,10 @@ const standbyRemoteDesktopRouter = createStandbyRemoteDesktopRouter({
       throw new Error('DESKTOP_HANDOFF_ENDED');
     }
   },
-  preflightScreen: async (target) => {
-    const listed = (await liveScreenSource().list()).find(
+  preflightScreen: async (target, options) => {
+    const listed = (
+      await liveScreenSource().list(options?.resume ? undefined : { bypassBackoffFor: target.plugin })
+    ).find(
       (item) =>
         item.plugin === target.plugin &&
         item.id === target.id &&

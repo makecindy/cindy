@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
 import type { ProviderView } from '@cindy/model-providers';
-import { renderHook } from '@testing-library/react';
+import { MixedBalanceProvider, useMixedBalanceLookup } from '@/components/new-chat/MixedBalance';
+import { render, renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mockState = vi.hoisted(() => ({
+  groups: {} as Record<string, unknown>,
+  groupsLoading: false,
   providers: [] as Array<Record<string, unknown>>,
   engines: [] as Array<Record<string, unknown>>,
   pools: new Map<string, unknown>(),
@@ -33,8 +36,13 @@ vi.mock('@/features/model-groups/modelGroupsClient', () => ({
     connected: true,
   }),
 }));
-vi.mock('@/features/provider-group/useLocalProviderGroups', () => ({ useLocalProviderGroups: () => ({}) }));
-vi.mock('@/hooks/usePluginEngines', () => ({ usePluginEngines: () => mockState.engines }));
+vi.mock('@/features/provider-group/useLocalProviderGroups', () => ({
+  useLocalProviderGroups: () => mockState.groups,
+  useLocalProviderGroupsState: () => ({
+    groups: mockState.groups, ready: !mockState.groupsLoading, loading: mockState.groupsLoading, failed: false,
+  }),
+}));
+vi.mock('@/hooks/usePluginEngines', () => ({ usePluginEngines: () => mockState.engines, usePluginEnginesSettled: () => true }));
 vi.mock('@/hooks/useProviders', () => ({ useProviders: () => ({ providers: mockState.providers }) }));
 vi.mock('@/hooks/useLiveQuotaForeground', () => ({ useLiveQuotaForeground: (live: boolean) => live }));
 vi.mock('@/features/model-groups/providerAccountPools', async (importOriginal) => {
@@ -80,6 +88,8 @@ import {
 import { candidateStatus, quotaResetText, wholeSourceStatus } from '../sourceAvailability';
 
 beforeEach(() => {
+  mockState.groups = {};
+  mockState.groupsLoading = false;
   mockState.providers = [];
   mockState.engines = [];
   mockState.pools = new Map();
@@ -372,6 +382,74 @@ const account = (id: string, weekUsed: number, weekResetIn: number, extra: Parti
   ...extra,
 } as unknown as SubscriptionAccountView);
 
+it.each(['group', 'pool', 'local group'])('clears a stale %s balance only after the picker has loaded the new data', (kind) => {
+  const providerId = 'anthropic';
+  const provider = { id: providerId, name: 'Anthropic', connected: true, subscriptionAccountKeys: ['a'] };
+  const config = { routes: [] };
+  const pool = (id: string) => ({ providerId, accounts: [account(id, 60, HOUR)] });
+  if (kind === 'group') {
+    mockState.providers = [provider];
+    mockState.groups = { [providerId]: { strategy: 'weighted', autoSwitch: true, members: [
+      { kind: 'local', providerId, weight: 1, limit: 4 },
+      { kind: 'device', agentDeviceId: 'pc', providerId, weight: 1, limit: 4 },
+    ] } };
+    mockState.remotePools.set(remoteAccountPoolKey({ deviceId: 'pc', providerId }), pool('b'));
+  } else {
+    if (kind === 'local group') {
+      mockState.groups = { [providerId]: { strategy: 'weighted', autoSwitch: true, members: [
+        { kind: 'local', providerId, weight: 1, limit: 4 },
+      ] } };
+    }
+    mockState.providers = [{ ...provider, subscriptionAccountKeys: ['a', 'b'] }];
+    mockState.pools.set(providerId, { providerId, accounts: [account('a', 60, HOUR), account('b', 60, HOUR)] });
+  }
+  const seen: Array<number | null> = [];
+  function Probe() {
+    seen.push(useMixedBalanceLookup()(providerId)?.left ?? null);
+    return null;
+  }
+  const picker = (enabled: boolean) => (
+    <MixedBalanceProvider config={config} enabled={enabled}><Probe /></MixedBalanceProvider>
+  );
+  let view = render(picker(true));
+  expect(seen.at(-1)).toBe(40);
+  view.rerender(picker(false));
+  seen.length = 0;
+  view.rerender(picker(true));
+  expect(seen.every(value => value === 40)).toBe(true);
+  view.rerender(picker(false));
+
+  if (kind === 'pool') {
+    mockState.providers = [{ ...provider, connected: false, subscriptionReadUnavailable: true }];
+    view.rerender(picker(true));
+    expect(seen.at(-1)).toBe(40);
+    view.unmount();
+    view = render(picker(true));
+    expect(seen.at(-1)).toBe(40);
+  }
+  if (kind === 'local group') {
+    mockState.pools.delete(providerId);
+    view.rerender(picker(true));
+    expect(seen.at(-1)).toBe(40);
+    mockState.pools.set(providerId, pool('a'));
+  } else {
+    mockState.providers = [provider];
+    mockState.groups = {};
+    mockState.groupsLoading = kind === 'group';
+  }
+  view.rerender(picker(true));
+  if (mockState.groupsLoading) {
+    expect(seen.at(-1)).toBe(40);
+    mockState.groupsLoading = false;
+    view.rerender(picker(true));
+  }
+  expect(seen.at(-1)).toBeNull();
+  view.unmount();
+  seen.length = 0;
+  render(picker(true)).unmount();
+  expect(seen.every(value => value === null)).toBe(true);
+});
+
 describe('local single-account graph display', () => {
   const local = { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.3-codex' } as const;
   const api = { ...local, providerId: 'api' };
@@ -567,6 +645,48 @@ describe('local single-account graph display', () => {
     expect(traversal.accountBalance(routeId).get(leaf.id)).toEqual({ left: 40, exhausted: false });
     expect(traversal.accountBalance(source.id).get(leaf.id)).toEqual({ left: 0, exhausted: true });
     expect(traversal.related(routeId).nodes.has(source.id)).toBe(true);
+  });
+
+  it.each([
+    [0.25, 0, 0],
+    [0, 0.25, 0],
+    [0.375, 0.125, 0.125],
+    [0.125, 0.375, 0.125],
+    [0.75, 0.625, 0.625],
+    [0.625, 0.75, 0.625],
+    [0.125, 0.75, 0.125],
+    [0.75, 0.125, 0.125],
+  ])('keeps the minimum on a referenced route for one login with %s and %s left', (here, there, expected) => {
+    const providerId = 'acp-plugin:antigravity:agy';
+    const model = 'gemini-3-flash';
+    const device = 'demo-mac';
+    const first = { agentKind: 'acp', providerId, model } as const;
+    const second = { ...first, agentDeviceId: device, model: 'google/' + model };
+    const owner = { id: 'auto:antigravity', name: 'Google Gemini', strategy: 'expiring', auto: true,
+      sources: [{ providerId }, { providerId, agentDeviceId: device }] } satisfies ModelGroupSourceRoute;
+    const child = { ...route, id: 'flash', name: 'Gemini Flash', candidates: [first, second],
+      parent: { id: owner.id, name: owner.name, model } };
+    const now = Date.now();
+    const reading = (id: string, modelId: string, left: number) => account(id, 0, HOUR, {
+      accountKey: 'plugin:agy:shared', usage: { plugin: { updatedAt: now, windows: [
+        { label: 'Gemini · weekly', models: [modelId], remainingPercent: left, windowMinutes: 10_080, resetsAt: now + HOUR * 1000 },
+      ] } },
+    });
+    const localAccount = reading('here', model, here);
+    const extra = { ...reading('extra', model, 50), accountKey: 'plugin:agy:extra' };
+    for (const localAccounts of [[localAccount], [localAccount, extra]]) {
+      const graph = buildRelationGraph({
+        ...input(localReading()),
+        userRoutes: [{ ...route, candidates: [{ ...first, merged: { id: owner.id, model } }] }],
+        providerRoutes: [{ route: owner, children: [child] }],
+        pools: new Map([[providerId, pool(providerId, ...localAccounts)]]),
+        remotePools: new Map([[device + '\u0000' + providerId, pool(providerId, reading('there', second.model, there))]]),
+      });
+      const ref = graph.groups[0]!.sources.find(node => node.merged?.id === owner.id)!;
+      const leaf = graph.accounts.find(node => node.verifiedAccountKey === 'plugin:agy:shared')!;
+      const traversal = createRelationGraphTraversal(graph.edges, graphNodes(graph));
+      expect(traversal.accountLeft(ref.id).get(leaf.id)).toBe(expected);
+    }
   });
 
   it('passes model-scoped values through references whose subgraph has no accounts column', () => {
@@ -1772,6 +1892,30 @@ it.each([
     [`account:${agyProviderId}\u0000local-1`]: expectedClaude,
     [`account:cindy-mini\u0000${agyProviderId}\u0000mini-2`]: 100,
   });
+});
+
+it('selects the lowest unrounded Gemini window regardless of model order', () => {
+  const providerId = 'acp-plugin:antigravity:agy';
+  const now = Date.now();
+  const readings = (id: string, first: number, second: number) => account(id, 0, HOUR, {
+    usage: { plugin: { updatedAt: now, windows: [first, second].map((remainingPercent, index) => ({
+      label: 'Gemini · weekly', windowMinutes: 10_080, resetsAt: now + HOUR * 1000,
+      models: [index === 0 ? 'gemini-4-neon' : 'gemini-3-flash'], remainingPercent,
+    })) } },
+  });
+  const accounts = [readings('first', 0.25, 0), readings('last', 0, 0.25), readings('positive', 0.75, 0.625)];
+  const graph = buildRelationGraph({
+    userRoutes: [], providerRoutes: [], standalone: [{ providerId, name: 'Google Gemini' }],
+    pools: new Map([[providerId, { providerId, configured: true, strategy: 'expiring', accounts }]]),
+    remotePools: new Map(), shareQuota: new Map(), providerGroups: {}, providerName: () => 'Google Gemini',
+    providerIcon: () => null, payAsYouGo: () => false, decisions: [], liveQuota: new Map(), liveNames: new Map(),
+    onOpenRoute: () => {}, providerOpener: null,
+    namesOf: () => ({ provider: undefined, modelName: 'Gemini', sourceName: 'Gemini', sourceLabel: 'Gemini', known: true, connected: true }),
+    t, locale: 'en',
+  });
+  const route = graph.groups.find(group => group.key === 'provider')!.routes[0]!;
+  expect(accounts.map(row => route.scopedLeft?.['account:' + providerId + '\u0000' + row.id])).toEqual([0, 0, 0.625]);
+  expect(route.usageCard?.windows.map(row => row.window.utilization)).toEqual([100, 100, 99.375]);
 });
 
 it('scopes Google Gemini smart provider balances, recovery waves, probes, and hover account percentages to Gemini instead of exhausted Claude and GPT', () => {

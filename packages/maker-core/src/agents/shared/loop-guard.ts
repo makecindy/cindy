@@ -83,18 +83,6 @@ function isSchedulerArgumentRejection(output: string): boolean {
   }
 }
 
-function isRepeatedIdenticalError(recent: readonly ToolLoopEvidence[]): boolean {
-  const latest = recent[recent.length - 1];
-  if (!latest) return false;
-  const latestInputFingerprint = fingerprintToolCall(latest.toolName, latest.input, null);
-  return recent.every(call =>
-    call.isError
-    && call.toolName === latest.toolName
-    && call.output === latest.output
-    && fingerprintToolCall(call.toolName, call.input, null) === latestInputFingerprint,
-  );
-}
-
 const LOOP_GUARD_EXEMPT_TOOL_NAMES = new Set([
   'TaskOutput', 'write_stdin', 'wait', 'sleep',
   'collab:wait',
@@ -199,6 +187,7 @@ export class ToolLoopGuard {
 
   private lastFullFingerprint: string | null = null;
   private consecutiveStreak = 0;
+  private consecutiveErrorStreak = 0;
   private streakResults = 0;
   private streakStartedAt = 0;
 
@@ -304,6 +293,7 @@ export class ToolLoopGuard {
     if (output === null) {
       this.lastFullFingerprint = null;
       this.consecutiveStreak = 0;
+      this.consecutiveErrorStreak = 0;
       this.streakResults = 0;
       this.streakStartedAt = 0;
       this.stableReadWindow = [];
@@ -315,14 +305,14 @@ export class ToolLoopGuard {
     if (inGrace && !burstRepeat) this.suspicionGraceResults -= 1;
     if (paced) {
       if (!READ_ONLY_TOOL_NAMES.has(toolUse.name)) this.stableReadWindow = [];
-      if (fullFingerprint !== null) this.observeStreak(fullFingerprint, false);
+      if (fullFingerprint !== null) this.observeStreak(fullFingerprint, false, isError);
       return this.finalVerdict(toolUse.name);
     }
     if (burstRepeat) {
       this.lastResultObservedValue = false;
       if (!READ_ONLY_TOOL_NAMES.has(toolUse.name)) this.stableReadWindow = [];
       if (fullFingerprint === null || fullFingerprint !== this.lastFullFingerprint) return { kind: 'ok' };
-      this.observeStreak(fullFingerprint, false);
+      this.observeStreak(fullFingerprint, false, isError);
       return this.finalVerdict(toolUse.name);
     }
     const suspect = (verdict: ToolLoopGuardVerdict, pattern: Iterable<string>): ToolLoopGuardVerdict => {
@@ -397,21 +387,20 @@ export class ToolLoopGuard {
       this.stableReadWindow = [];
     }
 
-    if (fullFingerprint !== null) this.observeStreak(fullFingerprint, true);
+    if (fullFingerprint !== null) this.observeStreak(fullFingerprint, true, isError);
     const final = this.finalVerdict(toolUse.name);
     if (final.kind === 'hard') return final;
     if (this.consecutiveStreak >= this.consecutiveLimit) {
       let repeatedInvalidArgs = false;
       let repeatedIdenticalError = false;
-      if (!inGrace && isError && output !== null && this.consecutiveLimit <= this.evidence.length) {
+      if (!inGrace && isError && output !== null) {
         const isSchedulerTool = toolUse.name === 'mcp__cindy_scheduler__call_tool'
           || toolUse.name === 'mcp:cindy_scheduler:call_tool';
-        const recentEvidence = this.evidence.slice(-this.consecutiveLimit);
+        const repeatedError = this.consecutiveErrorStreak >= this.consecutiveLimit;
         repeatedInvalidArgs = isSchedulerTool
-          && recentEvidence.every(call => call.isError)
+          && repeatedError
           && isSchedulerArgumentRejection(output);
-        repeatedIdenticalError = !isSchedulerTool
-          && isRepeatedIdenticalError(recentEvidence);
+        repeatedIdenticalError = !isSchedulerTool && repeatedError;
       }
       return suspect({
         ...(repeatedInvalidArgs ? { repeatedInvalidArgs: true as const } : {}),
@@ -476,14 +465,20 @@ export class ToolLoopGuard {
       && startedAt - previous < this.burstRepeatGapMs;
   }
 
-  private observeStreak(fingerprint: string, counted: boolean): void {
+  private observeStreak(fingerprint: string, counted: boolean, isError = false): void {
     if (fingerprint === this.lastFullFingerprint) {
-      if (counted) this.consecutiveStreak += 1;
+      if (counted) {
+        this.consecutiveStreak += 1;
+        this.consecutiveErrorStreak = isError ? this.consecutiveErrorStreak + 1 : 0;
+      } else if (!isError) {
+        this.consecutiveErrorStreak = 0;
+      }
       this.streakResults += 1;
       return;
     }
     this.lastFullFingerprint = fingerprint;
     this.consecutiveStreak = counted ? 1 : 0;
+    this.consecutiveErrorStreak = counted && isError ? 1 : 0;
     this.streakResults = 1;
     this.streakStartedAt = this.now();
   }
@@ -513,6 +508,7 @@ export class ToolLoopGuard {
   private resetPatternState(): void {
     this.lastFullFingerprint = null;
     this.consecutiveStreak = 0;
+    this.consecutiveErrorStreak = 0;
     this.streakResults = 0;
     this.streakStartedAt = 0;
     this.lastOrdinaryStartedAt = null;

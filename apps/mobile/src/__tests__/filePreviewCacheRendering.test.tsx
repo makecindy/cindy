@@ -18,7 +18,7 @@ const state = vi.hoisted(() => ({
   screenOptions: null as Record<string, unknown> | null,
   thumbUri: null as string | null,
   sessions: [{ id: 'task', workingDir: '/repo' }] as Array<{ id: string; workingDir: string }>,
-  params: { sessionId: 'task', deviceId: 'device', relPath: 'README.md' },
+  params: { sessionId: 'task', deviceId: 'device', relPath: 'README.md' } as { sessionId: string; deviceId: string; relPath: string; line?: string },
 }));
 vi.mock('react-native', async () => {
   const { createElement, forwardRef, useImperativeHandle } = await import('react');
@@ -273,6 +273,18 @@ describe('cached file preview presentation', () => {
     await focus(true);
     expect(state.download).toHaveBeenCalledTimes(2);
     expect(host.querySelector('[data-page]')?.textContent).toBe('paged content');
+  });
+
+  it('passes the route line to a paged workdir file', async () => {
+    state.renderCurrent = true;
+    state.params = { sessionId: 'task', deviceId: 'device', relPath: 'a.txt', line: '250' };
+    const stat = { size: 15 * 1024 * 1024, mtimeMs: 1, relPath: 'a.txt' };
+    state.readFile.mockResolvedValue({ ok: true, data: { ...stat, content: 'partial', truncated: true } });
+    state.download.mockResolvedValue({
+      file: { size: stat.size, uri: 'file:///cache/staged' }, count: 240, first: 'paged content',
+    });
+    await open();
+    expect(host.querySelector('[data-page]')?.getAttribute('data-initial-line')).toBe('250');
   });
 
   it('keeps the readable prefix if the full export of a truncated file fails', async () => {
@@ -530,7 +542,8 @@ describe('cached file preview presentation', () => {
 
 vi.mock('expo-file-system', () => ({ File: class {} }));
 vi.mock('@/session/PagedTextDocument', () => ({
-  PagedTextDocument: ({ pages }: { pages: { first: string } }) => <span data-page>{pages.first}</span>,
+  PagedTextDocument: ({ pages, initialLine }: { pages: { first: string }; initialLine?: number | null }) =>
+    <span data-page data-initial-line={initialLine == null ? '' : String(initialLine)}>{pages.first}</span>,
 }));
 vi.mock('@/session/TextDocumentPreview', () => ({ TextDocumentPreview: ({ text, lines }: { text?: string; lines?: readonly string[] }) => <span data-source data-lines-count={lines ? String(lines.length) : undefined}>{text}</span> }));
 vi.mock('@/session/PdfDocumentPreview', () => ({ PdfDocumentPreview: () => null }));

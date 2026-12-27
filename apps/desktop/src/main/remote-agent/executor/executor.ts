@@ -412,7 +412,7 @@ export class RemoteExecutor {
     signal?.throwIfAborted();
     await this.authorizeTool({ kind: 'write', path: target }, signal);
     signal?.throwIfAborted();
-    return this.mapToolResult(await ccWrite(target, media.bytes, this.readState, this.writeHooks, this.workspace.toAgentPath(target)));
+    return await this.mapToolResult(await ccWrite(target, media.bytes, this.readState, this.writeHooks, this.workspace.toAgentPath(target)));
   }
 
   private async authorize(action: ExecutorAction, signal?: AbortSignal): Promise<void> {
@@ -429,7 +429,7 @@ export class RemoteExecutor {
         case 'fs.read': {
           const target = this.resolvePath(str(body, 'path'));
           await this.authorize({ kind: 'read', path: target }, signal);
-          return { data: this.workspace.mapOutputForAgent(await rawReadFile(target)).toString('base64') };
+          return { data: (await this.mapOutput(await rawReadFile(target))).toString('base64') };
         }
         case 'fs.access': {
           const target = this.resolvePath(str(body, 'path'));
@@ -496,7 +496,7 @@ export class RemoteExecutor {
               ? (file: string) => this.gate.needsCredentialConsent({ kind: 'read', path: file })
               : undefined;
           const result = await piGrep(this.opts.rgPath, root, params, signal, skipFile);
-          return { ...result, text: this.workspace.mapTextForAgent(result.text) };
+          return { ...result, text: await this.mapText(result.text) };
         }
         case 'exec.run': {
           this.workspace.virtualizeDirs([this.shell.getTempDir()]);
@@ -507,24 +507,25 @@ export class RemoteExecutor {
           const timeoutMs = timeoutSeconds && timeoutSeconds > 0
             ? Math.min(timeoutSeconds, PI_BASH_MAX_TIMEOUT_SECONDS) * 1000
             : undefined;
+          let result: Awaited<ReturnType<ShellSession['runForeground']>>;
           try {
-            const result = await this.shell.runForeground(command, { cwd, timeoutMs, signal, env: this.guardedCommandEnv() });
-            return {
-              output: this.workspace.mapOutputForAgent(result.output).toString('base64'),
-              exitCode: result.exitCode,
-              ...(result.timedOut ? { timedOut: true } : {}),
-              ...(result.aborted ? { aborted: true } : {}),
-            };
+            result = await this.shell.runForeground(command, { cwd, timeoutMs, signal, env: this.guardedCommandEnv() });
           } finally {
             this.opts.capture?.noteOpaqueWrite();
           }
+          return {
+            output: (await this.mapOutput(result.output)).toString('base64'),
+            exitCode: result.exitCode,
+            ...(result.timedOut ? { timedOut: true } : {}),
+            ...(result.aborted ? { aborted: true } : {}),
+          };
         }
         default:
           throw new ExecutorRequestError('UNSUPPORTED', `unknown operation ${op}`);
       }
     } catch (error) {
       if (error instanceof ExecutorRequestError) throw error;
-      throw new ExecutorRequestError(errorCode(error), this.workspace.mapTextForAgent((error as Error)?.message ?? String(error)));
+      throw new ExecutorRequestError(errorCode(error), await this.mapText((error as Error)?.message ?? String(error)));
     }
   }
 
@@ -558,18 +559,18 @@ export class RemoteExecutor {
           const id = optionalString(args, 'bash_id') ?? optionalString(args, 'task_id') ?? optionalString(args, 'shell_id');
           if (!id) return textResult('bash_id is required.', true);
           const result = await this.shell.readBackground(id, optionalString(args, 'filter'));
-          return textResult(this.workspace.mapTextForAgent(result.text), result.isError);
+          return textResult(await this.mapText(result.text), result.isError);
         }
         case 'KillShell': {
           const id = optionalString(args, 'shell_id') ?? optionalString(args, 'task_id') ?? optionalString(args, 'bash_id');
           if (!id) return textResult('shell_id is required.', true);
           const result = this.shell.killBackground(id);
-          return textResult(this.workspace.mapTextForAgent(result.text), result.isError);
+          return textResult(await this.mapText(result.text), result.isError);
         }
         case 'Read': {
           const target = this.resolvePath(str(args, 'file_path'), this.shell.getCwd());
           await this.authorizeTool({ kind: 'read', path: target }, signal);
-          return this.mapToolResult(await ccRead(target, {
+          return await this.mapToolResult(await ccRead(target, {
             file_path: target,
             offset: optionalNumber(args, 'offset'),
             limit: optionalNumber(args, 'limit'),
@@ -588,7 +589,7 @@ export class RemoteExecutor {
           if (typeof content !== 'string') return textResult('content must be a string.', true);
           await this.authorizeTool({ kind: 'write', path: target }, signal);
           const local = this.workspace.mapContentFromAgent(content, await readExistingText(target));
-          return this.mapToolResult(await ccWrite(target, local, this.readState, this.writeHooks, this.workspace.toAgentPath(target)));
+          return await this.mapToolResult(await ccWrite(target, local, this.readState, this.writeHooks, this.workspace.toAgentPath(target)));
         }
         case 'Edit': {
           const target = this.resolvePath(str(args, 'file_path'), this.shell.getCwd());
@@ -596,7 +597,7 @@ export class RemoteExecutor {
             return textResult('old_string and new_string must be strings.', true);
           }
           await this.authorizeTool({ kind: 'write', path: target }, signal);
-          return this.mapToolResult(await ccEdit(target, {
+          return await this.mapToolResult(await ccEdit(target, {
             old_string: args.old_string,
             new_string: args.new_string,
             replace_all: args.replace_all === true,
@@ -610,7 +611,7 @@ export class RemoteExecutor {
           const editMode = args.edit_mode === 'insert' || args.edit_mode === 'delete' || args.edit_mode === 'replace'
             ? args.edit_mode : undefined;
           await this.authorizeTool({ kind: 'write', path: target }, signal);
-          return this.mapToolResult(await ccNotebookEdit(target, {
+          return await this.mapToolResult(await ccNotebookEdit(target, {
             cell_id: optionalString(args, 'cell_id'),
             new_source: args.new_source,
             cell_type: cellType,
@@ -619,16 +620,16 @@ export class RemoteExecutor {
         }
         case 'WebFetch':
           if (!this.opts.webFetch) return textResult(`Unknown tool: ${name}`, true);
-          return this.mapToolResult(await this.webFetch(this.opts.webFetch, args, signal));
+          return await this.mapToolResult(await this.webFetch(this.opts.webFetch, args, signal));
         default:
           return textResult(`Unknown tool: ${name}`, true);
       }
     } catch (error) {
-      if (error instanceof ExecutorDenied) return textResult(this.workspace.mapTextForAgent(error.message), true);
-      if (error instanceof ExecutorRequestError) return textResult(this.workspace.mapTextForAgent(error.message), true);
+      if (error instanceof ExecutorDenied) return textResult(await this.mapText(error.message), true);
+      if (error instanceof ExecutorRequestError) return textResult(await this.mapText(error.message), true);
       const code = (error as NodeJS.ErrnoException)?.code;
-      if (code === 'EACCES' || code === 'EPERM') return textResult(this.workspace.mapTextForAgent(`Permission denied: ${(error as Error).message}`), true);
-      return textResult(this.workspace.mapTextForAgent((error as Error)?.message ?? String(error)), true);
+      if (code === 'EACCES' || code === 'EPERM') return textResult(await this.mapText(`Permission denied: ${(error as Error).message}`), true);
+      return textResult(await this.mapText((error as Error)?.message ?? String(error)), true);
     }
   }
 
@@ -664,7 +665,7 @@ export class RemoteExecutor {
         ...(optionalNumber(args, 'context') !== undefined ? { context: optionalNumber(args, 'context') } : {}),
         ...(optionalNumber(args, 'limit') !== undefined ? { limit: optionalNumber(args, 'limit') } : {}),
       }, signal, skipFile);
-      return textResult(this.workspace.mapTextForAgent(result.text));
+      return textResult(await this.mapText(result.text));
     }
     if (name === 'ReadDir') {
       const target = this.resolvePath(optionalString(args, 'path') ?? '.', this.shell.getCwd());
@@ -681,11 +682,20 @@ export class RemoteExecutor {
     if (!decision.ok) throw new ExecutorDenied(decision.reason ?? 'Not allowed.');
   }
 
-  private mapToolResult(result: ToolResult): ToolResult {
+  private async mapText(text: string): Promise<string> {
+    return (await this.workspace.prepareAgentProjection()).mapTextForAgent(text);
+  }
+
+  private async mapOutput(data: Buffer): Promise<Buffer> {
+    return (await this.workspace.prepareAgentProjection()).mapOutputForAgent(data);
+  }
+
+  private async mapToolResult(result: ToolResult): Promise<ToolResult> {
+    const projection = await this.workspace.prepareAgentProjection();
     return {
       ...result,
       content: result.content.map((item) => item.type === 'text'
-        ? { ...item, text: this.workspace.mapTextForAgent(item.text) }
+        ? { ...item, text: projection.mapTextForAgent(item.text) }
         : item),
     };
   }
@@ -736,14 +746,15 @@ export class RemoteExecutor {
     const label = typeof args.description === 'string' && args.description.trim()
       ? args.description.trim()
       : undefined;
+    let result: Awaited<ReturnType<ShellSession['run']>>;
     try {
-      const result = args.run_in_background === true
+      result = args.run_in_background === true
         ? await this.shell.startBackground(command, cwd, startedEpoch, timeout, label)
         : await this.shell.run(command, cwd, timeout, signal);
-      return textResult(this.workspace.mapTextForAgent(result.text), result.isError);
     } finally {
       this.opts.capture?.noteOpaqueWrite();
     }
+    return textResult(await this.mapText(result.text), result.isError);
   }
 }
 

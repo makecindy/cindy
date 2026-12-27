@@ -310,6 +310,17 @@ private enum PermissionGuideHitTests {
                     check(texts(control.view).contains("设备控制和数据访问"), "live pane title names the control pane")
                     control.present(.drag, listName: nil)
                     check(texts(control.view).contains(GuideCopy.resolve(language).wholeMac) == modern, "whole Mac control remains gated")
+                    if modern {
+                        control.present(.drag, listName: nil, pickerVisible: true)
+                        check(texts(control.view).contains(localized.pickerDropTitle),
+                              "control file picker asks to drag the app and click Open")
+                        check(control.appRow.emphasizesDrag && control.appRow.dragEnabled,
+                              "control file picker highlights dragging")
+                        control.present(.dropping, listName: nil, pickerVisible: true)
+                        check(texts(control.view).contains(localized.pickerDropTitle),
+                              "control drag keeps the picker instructions")
+                        control.present(.drag, listName: nil)
+                    }
                     control.update(accessibilityGranted: true, screenRecordingGranted: false,
                                    draggedAccessibility: false, draggedScreenRecording: false)
                     check(control.usesAppPicker == modern, "recording follows the same OS boundary as control")

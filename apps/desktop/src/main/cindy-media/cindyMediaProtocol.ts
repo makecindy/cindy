@@ -8,6 +8,7 @@ import { readPngHdrChunks } from '../hdrAvatarToSdr';
 import * as blobStore from './blobStore.desktop';
 import * as ledger from './ledger';
 import { buildRangedFileResponse, buildRangedMediaResponse } from './rangeResponse';
+import { restrictSvg } from './svgDocument';
 import { createLogger } from '../logger';
 
 const log = createLogger('cindyMediaProtocol');
@@ -120,12 +121,12 @@ export function registerCindyMediaProtocolHandler(render = createComposerPreview
         ? await blobStore.readClientWallpaperFile(request.url)
         : await blobStore.readFile(request.url);
       if (parsed) void ledger.touchBlob(parsed.hash);
-      return buildRangedMediaResponse({
+      return restrictSvg(buildRangedMediaResponse({
         buffer,
         mimeType,
         rangeHeader: request.headers.get('range'),
         cacheControl: 'public, max-age=31536000, immutable',
-      });
+      }));
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code;
       const msg = (err as Error)?.message ?? '';
