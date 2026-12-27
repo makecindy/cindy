@@ -534,7 +534,8 @@ export function refreshGroupToolbarPlacements(content: HTMLElement) {
   for (const layout of content.querySelectorAll<HTMLElement>('.chat-bubble-layout[data-narrow-toolbar]')) {
     delete layout.dataset.narrowToolbar;
   }
-  const active = '[data-bot-group-message-id] > article:is(:hover, :focus-within, :has(.chat-bubble-toolbar[data-open]))';
+  const openToolbar = '.chat-bubble-toolbar[data-open], .chat-bubble-toolbar [aria-haspopup="menu"][aria-expanded="true"]';
+  const active = `[data-bot-group-message-id] > article:is(:hover, :focus-within, :has(${openToolbar}))`;
   for (const article of content.querySelectorAll<HTMLElement>(active)) syncNarrowToolbarPlacement(article);
 }
 

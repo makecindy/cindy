@@ -211,5 +211,32 @@ export default {
       if (geometry.card && geometry.column <= 480) assert.ok(geometry.card >= geometry.column - 39,
         `A narrow queue card must not reserve an unused toolbar gutter: ${JSON.stringify(geometry)}`);
     }
+    if (ui.case === 'read-receipts-mask') {
+      const row = timeline.locator('[data-bot-group-message-id="mk-short-sent"]');
+      const more = row.getByRole('button', { name: await ui.t('chat.messageActionBar.moreActions'), exact: true });
+      await page.mouse.move(0, 0);
+      await more.focus();
+      await more.press('Enter');
+      const menu = page.getByRole('menu');
+      await menu.waitFor();
+      await subject.evaluate(el => { el.style.width = '500px'; });
+      const placement = await row.evaluate(async el => {
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const layout = el.querySelector('.chat-bubble-layout');
+        const toolbar = layout.querySelector('.chat-bubble-toolbar');
+        const bubble = layout.querySelector('[data-testid="bot-group-self-bubble"]').getBoundingClientRect();
+        const box = toolbar.getBoundingClientRect();
+        return {
+          active: el.querySelector('article').matches(':hover, :focus-within'),
+          expanded: !!toolbar.querySelector('[aria-haspopup="menu"][aria-expanded="true"]'),
+          placement: layout.dataset.narrowToolbar,
+          fitsBeside: box.width > bubble.width && box.right <= bubble.left && box.left >= layout.getBoundingClientRect().left - 1,
+        };
+      });
+      assert.ok(await menu.evaluate(el => el.contains(el.ownerDocument.activeElement)));
+      assert.deepEqual(placement, { active: false, expanded: true, placement: 'side', fitsBeside: true });
+      await page.keyboard.press('Escape');
+      await menu.waitFor({ state: 'detached' });
+    }
   },
 };
