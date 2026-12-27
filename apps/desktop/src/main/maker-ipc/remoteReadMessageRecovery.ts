@@ -17,7 +17,7 @@ import { isFullAssistantTextBoundary } from './sessionEventStreamCore.js';
 
 type RecoveredMessage = Parameters<typeof createMessage>[1];
 type RemoteReadCursor = { runId: string; offset: number; projectionIndex?: number };
-type ExistingMessage = { clientId: string; content: unknown; remoteReadCursor?: RemoteReadCursor; hasToolOutput?: boolean };
+type ExistingMessage = { clientId: string; content: unknown; remoteReadCursor?: RemoteReadCursor; toolResultIsError?: boolean };
 type Identity = {
   clientId: string;
   role: 'assistant' | 'tool_use' | 'tool_result';
@@ -26,7 +26,8 @@ type Identity = {
 
 interface RecoveryMessagePorts {
   findMessage(identity: Identity): Promise<ExistingMessage | undefined>;
-  writeMessage(message: RecoveredMessage, existing?: ExistingMessage, cursor?: RemoteReadCursor): Promise<void>;
+  writeMessage(message: RecoveredMessage, existing?: ExistingMessage, cursor?: RemoteReadCursor,
+    toolResultIsError?: boolean | null): Promise<void>;
 }
 
 function stripNulChars(text: string): string {
@@ -44,11 +45,10 @@ async function replayRemoteReadMessages(
   agentKind: AgentKind | 'acp',
 ): Promise<RemoteRunReadCheckpoint> {
   const mapEvent = agentKind === 'acp' ? undefined : remoteAgentEventMapper(agentKind);
-  const outputClientIds = new Set<string>();
+  const hasOutputByClientId = new Map<string, boolean>();
   let assistant = checkpoint.assistant;
   for (const { offset, projectionIndex, event: wireEvent } of events) {
     const eventIdentity = projectionIndex ? `${offset}:${projectionIndex}` : offset;
-    const cursor = { runId: checkpoint.runId, offset, ...(projectionIndex ? { projectionIndex } : {}) };
     const event = projectQuietScheduledOutput(mapEvent?.(wireEvent) ?? wireEvent);
     if (!event || event.hostProjection || !event.data || typeof event.data !== 'object') continue;
     const data = event.data as Record<string, unknown>;
@@ -64,6 +64,7 @@ async function replayRemoteReadMessages(
       const stored = typeof existing?.content === 'string' ? existing.content : '';
       if (sameBlock && !existing) throw new Error('Recovered assistant message is missing');
       const persistId = existing?.clientId ?? clientId;
+      const cursor = { runId: checkpoint.runId, offset, ...(projectionIndex ? { projectionIndex } : {}) };
       const previousCursor = existing?.remoteReadCursor;
       const replayed = previousCursor?.runId === cursor.runId && (previousCursor.offset > offset
         || (previousCursor.offset === offset && (previousCursor.projectionIndex ?? 0) >= (projectionIndex ?? 0)));
@@ -103,14 +104,15 @@ async function replayRemoteReadMessages(
         : cleanRaw;
       const content = capToolResultTextForPersist(result);
       const persistId = existing?.clientId ?? clientId;
-      const hasOutput = full && /\S/.test(cleanRaw);
-      if (hasOutput) outputClientIds.add(persistId);
+      const isError = full && typeof data.isError === 'boolean' ? data.isError : undefined;
+      if (full) hasOutputByClientId.set(persistId, /\S/.test(cleanRaw));
       const keepsOutput = Array.isArray(data.toolUseIds) && data.toolUseIds.length === 1
-        && (existing?.hasToolOutput || outputClientIds.has(persistId))
+        && (hasOutputByClientId.get(persistId) ?? existing?.toolResultIsError !== undefined)
         && typeof existing?.content === 'string' && /\S/.test(existing.content);
       if (!existing || full || (!keepsOutput && typeof existing.content === 'string' && content.length > existing.content.length)) {
-        await ports.writeMessage({ role: 'tool_result', clientId: persistId, toolUseId, content, agentMeta }, existing,
-          hasOutput && !existing ? cursor : undefined);
+        await ports.writeMessage({ role: 'tool_result', clientId: persistId, toolUseId, content,
+          agentMeta: isError === undefined ? agentMeta : { ...agentMeta, toolResultIsError: isError } as AgentMeta }, existing, undefined,
+        isError ?? (full && content !== existing?.content ? null : undefined));
       }
     }
   }
@@ -152,17 +154,21 @@ export async function persistRemoteReadMessages(input: {
       const cursor = typeof remoteReadCursor?.runId === 'string' && typeof remoteReadCursor.offset === 'number'
         ? { runId: remoteReadCursor.runId, offset: remoteReadCursor.offset, projectionIndex: remoteReadCursor.projectionIndex } : undefined;
       return { clientId: row.clientId, content: messageToCamel(row).content, remoteReadCursor: cursor,
-        hasToolOutput: cursor !== undefined || typeof agentMeta?.toolResultIsError === 'boolean' };
+        toolResultIsError: typeof agentMeta?.toolResultIsError === 'boolean' ? agentMeta.toolResultIsError : undefined };
     },
-    async writeMessage(message, existing, cursor) {
+    async writeMessage(message, existing, cursor, toolResultIsError) {
       assertCommit();
       if (!existing) {
         const agentMeta = cursor ? { ...message.agentMeta, remoteReadCursor: cursor } as AgentMeta : message.agentMeta;
         await createMessage(sessionId, { ...message, agentMeta, agentKind: agentKind === 'claude-code' ? 'cc' : agentKind },
           { assertCommit, shouldBroadcast: isCurrent, expectedClearBoundaryMs: clearedAt });
-      } else if (cursor || existing.content !== message.content) {
+        return;
+      }
+      const isErrorChanged = toolResultIsError !== undefined && (toolResultIsError ?? undefined) !== existing.toolResultIsError;
+      if (cursor || isErrorChanged || existing.content !== message.content) {
         const updated = await updateMessageContent(sessionId, existing.clientId, message.content, undefined,
-          { isCurrent, assertCommit, role: message.role, remoteReadCursor: cursor });
+          { isCurrent, assertCommit, role: message.role, remoteReadCursor: cursor,
+            toolResultIsError: isErrorChanged ? toolResultIsError : undefined });
         if (!updated) throw new Error('Remote read message was superseded');
         if (isCurrent()) broadcastMessageRow(sessionId, updated);
       }

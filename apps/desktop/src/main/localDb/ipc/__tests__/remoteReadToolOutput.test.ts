@@ -2,7 +2,9 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseRemoteAgentRequest } from '@cindy/device-link';
-import type { AgentEvent } from '@cindy/maker-core';
+import type { AgentEvent, Session } from '@cindy/maker-core';
+import { buildMessageToolResultPairing } from '@cindy/maker-shared/message-normalize';
+import { resolveWorkStepState } from '@cindy/maker-shared/work-activity-projection';
 
 import { messages, sessions } from '../../schema';
 
@@ -51,9 +53,14 @@ import {
   disposePiTranslateContext,
   translatePiEvent,
 } from '../../../../../../../packages/maker-core/src/agents/pi/translator.js';
+import { mapServerMessages } from '../../../../renderer/lib/makerChatStore';
+import { projectMobileMessagePage } from '../../../device-link/mobileToolProjection';
+import { persistSessionStreamEventCore } from '../../../maker-ipc/sessionEventStreamCore';
+import { createMessagePersistence, type MessagePersistencePorts } from '../../../messagePersistBroadcaster';
 import { persistRemoteReadMessages } from '../../../maker-ipc/remoteReadMessageRecovery';
 import { createRemoteRunReader, type RemoteRunReadCheckpoint } from '../../../remote-agent/controller/readRecovery';
 import { tx } from '../../worker/opHandlers/tx';
+import { createMessage, patchMessageAgentMetaWithResult, readMessagesList, updateMessageContent } from '../messages';
 
 type CodexArgs = Parameters<typeof translateItemNotification>;
 type AgentKind = Parameters<typeof persistRemoteReadMessages>[0]['agentKind'];
@@ -132,6 +139,41 @@ const liveRow = (content: string, agentMeta: object | null) => h.sqlite!.prepare
   `INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, agent_meta, created_at)
    VALUES ('live', 'live', 's1', 'tool_result', ?, 'call', ?, 10)`,
 ).run(content, agentMeta ? JSON.stringify(agentMeta) : null);
+const outcomes = () => h.sqlite!.prepare(`SELECT content, json_extract(agent_meta, '$.toolResultIsError') AS isError,
+  json_type(agent_meta, '$.remoteReadCursor') AS cursor FROM messages WHERE role = 'tool_result' ORDER BY rowid`).all();
+const outcome = (content: string, isError: boolean | null) =>
+  ({ content, isError: isError === null ? null : Number(isError), cursor: null });
+
+async function saveLive(engine: Engine, events: AgentEvent[]) {
+  const persistence = createMessagePersistence({
+    broadcastTap: { captureDataOwnerBroadcastScope: () => null },
+    createDbMessage: createMessage, updateDbMessageContent: updateMessageContent, patchMessageAgentMetaWithResult,
+    broadcastMessageRow: () => {}, commitMessageMediaRefs: async () => {}, findVisibleToolUseMessageByAliases: async () => null,
+  } as unknown as MessagePersistencePorts);
+  for (const event of events) persistSessionStreamEventCore({
+    persistence, orcaTeamServiceForEvents: null, log: { warn: () => {} }, broadcastSubagentRunsChanged: () => {},
+  }, { id: 's1', agentKind: engine, workDir: '/work' } as unknown as Session, { event, eventAgentMeta: null });
+  await persistence.drainPersistQueue();
+}
+
+async function shownFailures() {
+  const failed = (toolResult: string | undefined, toolResultIsError: boolean | undefined) => resolveWorkStepState({
+    kind: 'tool', key: 'call', status: 'done', toolResult, toolResultIsError,
+    message: { clientId: 'call', content: '', toolName: 'exec', toolInput: { command: 'run' } },
+  }) === 'error';
+  const wire = (rows: unknown[]) => {
+    const page: Awaited<ReturnType<typeof readMessagesList>> = JSON.parse(JSON.stringify(projectMobileMessagePage(rows, {})));
+    const pairing = buildMessageToolResultPairing(page);
+    return failed(pairing.resultByToolUseId.get('call'), pairing.resultIsErrorByToolUseId.get('call'));
+  };
+  const rows = await readMessagesList('s1', {}, true);
+  const desktop = mapServerMessages(rows).find((row) => row.role === 'tool_result');
+  return {
+    desktop: failed(desktop?.content, desktop?.toolResultIsError),
+    phone: wire(rows),
+    folded: wire(await readMessagesList('s1', {}, true, true)),
+  };
+}
 const resultWrites = () => h.sqlite!.prepare("SELECT count(*) FROM write_log WHERE role = 'tool_result'").pluck().get();
 
 describe('recovered remote tool output', () => {
@@ -168,6 +210,28 @@ describe('recovered remote tool output', () => {
       expect(resultWrites()).toBe(1);
       await recover(engine, events.map((event) => [event]));
       expect(results()).toEqual([output]);
+    });
+
+    it.each(['error', '错误：', '无法访问', 'error: this text is longer than any status label'].flatMap((output) => [
+      [output, false] as const, [output, true] as const,
+    ]))('shows the reported outcome of %j when failed is %s', async (output, failed) => {
+      const events = engineEvents(engine, output, failed);
+      const saved = [outcome(failed ? `<tool_use_error>${output}</tool_use_error>` : output, failed)];
+      await recover(engine, [events]);
+      expect(outcomes()).toEqual(saved);
+      expect(await shownFailures()).toEqual({ desktop: failed, phone: failed, folded: failed });
+      expect(resultWrites()).toBe(1);
+      await recover(engine, events.map((event) => [event]));
+      expect(outcomes()).toEqual(saved);
+      expect(resultWrites()).toBe(1);
+    });
+
+    it.each([false, true])('keeps the content and outcome saved live when failed is %s', async (failed) => {
+      const events = engineEvents(engine, '错误：', failed);
+      await saveLive(engine, events);
+      await recover(engine, events.map((event) => [event]));
+      expect(outcomes()).toEqual([outcome(failed ? '<tool_use_error>错误：</tool_use_error>' : '错误：', failed)]);
+      expect(await shownFailures()).toEqual({ desktop: failed, phone: failed, folded: failed });
     });
 
     it('writes nothing when saved output is replayed', async () => {
@@ -207,6 +271,37 @@ describe('recovered remote tool output', () => {
       await recover(engine, [engineEvents(engine, 'ok')]);
       expect(results()).toEqual(['ok']);
     });
+  });
+
+  it.each([[false, true], [true, false]])('replaces outcome %s with %s in one write', async (before, after) => {
+    liveRow('ok', { model: 'm', toolResultIsError: before });
+    await recover('pi', [[fullResult('call', 'no', after), status(['call'], 'done')]]);
+    expect(outcomes()).toEqual([outcome(after ? '<tool_use_error>no</tool_use_error>' : 'no', after)]);
+    expect(h.sqlite!.prepare("SELECT json_extract(agent_meta, '$.model') FROM messages").pluck().get()).toBe('m');
+    expect(resultWrites()).toBe(2);
+  });
+
+  it('updates the outcome when the content is unchanged', async () => {
+    liveRow('error', null);
+    await recover('pi', [[fullResult('call', 'error'), status(['call'], 'done')]]);
+    expect(outcomes()).toEqual([outcome('error', false)]);
+    expect(resultWrites()).toBe(2);
+  });
+
+  it('drops an outcome that does not belong to new output', async () => {
+    liveRow('ok', { toolResultIsError: true });
+    await recover('pi', [[{ type: 'tool_result_full', data: { toolUseId: 'call', fullText: 'main' } }, status(['call'], 'completed')]]);
+    expect(outcomes()).toEqual([outcome('main', null)]);
+  });
+
+  it('does not treat a summary without an outcome as successful', async () => {
+    await recover('pi', [[status(['a'], 'done'), status(['a'], 'completed')]]);
+    expect(outcomes()).toEqual([outcome('completed', null)]);
+  });
+
+  it('shows the latest label after empty output', async () => {
+    await recover('pi', [[fullResult('a', 'ok'), status(['a'], 'done'), fullResult('a', ''), status(['a'], 'done'), status(['a'], 'completed')]]);
+    expect(outcomes()).toEqual([outcome('completed', false)]);
   });
 
   it('keeps each result when calls finish together', async () => {
