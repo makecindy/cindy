@@ -207,6 +207,7 @@ it('does not intercept narrow phones and navigates directly from a docked sideba
   act(() => drawer.queueDrawerNavigation(next)); expect(next).toHaveBeenCalledTimes(1);
 });
 
+vi.mock('react-native-reanimated', () => ({ default: {} }));
 vi.mock('expo-router', () => ({
   Stack: { Screen: () => null },
   useLocalSearchParams: () => ({}),

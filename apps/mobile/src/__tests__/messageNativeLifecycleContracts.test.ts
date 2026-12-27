@@ -191,7 +191,7 @@ it('resets identity-bound row state before a recycled cell displays another item
     expect(bubbleSource).toContain('useRecyclingState(false)');
     expect(bubbleSource).toContain('useRecyclingState<{');
     expect(bubbleSource).toContain('useRecyclingState<string | null>(null)');
-    expect(source).toContain('const [contentWidth, setContentWidth] = useRowState(0);');
+    expect(source).toContain('const [measuredBody, setMeasuredBody] = useRowState({');
     expect(source).toContain('<LegendListRowContext.Provider value>');
     for (const component of ['AttachmentStrip', 'MediaPreview', 'PendingAttachmentImage']) {
       const componentStart = source.indexOf(`function ${component}(`);
@@ -283,7 +283,7 @@ it('renders message bodies natively with in-place per-block selectable text', ()
       /\{!showTableDocument \? \(\s*<View\s+collapsable=\{false\}\s+style=\{\[\s+pinSettledWidth \? \{ width: contentWidth, maxWidth: '100%' \} : null,/,
     );
     expect(markdownBodySource).toContain(
-      "key={`${group.key}:${pinSettledWidth ? contentWidth : 'hug'}`}",
+      "const key = `${group.key}:${textWidthKey}`;",
     );
     expect(markdownBodySource).not.toContain('SelectableMarkdownWebView');
     expect(source).not.toContain('SelectableMarkdownWebView');

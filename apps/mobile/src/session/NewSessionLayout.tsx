@@ -8,6 +8,7 @@ import { useTheme } from "@/theme";
 import { WallpaperBackdrop } from "@/theme/WallpaperBackdrop";
 import { MessageHistoryOverlay } from "./RecentMessageHistories";
 import { useSessionPaneLayout } from "./ResidentHomeList";
+import { PaneBody } from "./sessionPaneMotion";
 import { SessionListDrawer } from "./SessionListDrawer";
 
 export function NewSessionLayout({
@@ -44,20 +45,15 @@ export function NewSessionLayout({
     <View style={[styles.root, { backgroundColor: colors.surface }]}>
       <WallpaperBackdrop />
       <PaneViewportProvider value={viewport}>
-        <View
-          style={[
-            styles.root,
-            pane.persistent && {
-              marginLeft: pane.detail.x,
-              marginRight: Math.max(
-                0,
-                window.width - pane.detail.x - pane.detail.width,
-              ),
-            },
-          ]}
+        <PaneBody
+          active={pane.persistent}
+          detail={pane.detail}
+          windowWidth={window.width}
+          live
+          style={styles.root}
         >
           {children}
-        </View>
+        </PaneBody>
       </PaneViewportProvider>
       <MessageHistoryOverlay enabled={false}>
         <SessionListDrawer

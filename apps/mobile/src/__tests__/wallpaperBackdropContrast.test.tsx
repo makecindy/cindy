@@ -27,6 +27,7 @@ vi.mock('@/theme', async () => ({
   useTheme: () => ({ colors: palettes[theme.mode], mode: theme.mode }),
   useThemedStyles: (make: (colors: typeof palettes.light) => unknown) => make(palettes[theme.mode]),
 }));
+vi.mock('react-native-reanimated', () => ({ default: {} }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('lucide-react-native', () => ({
   ChevronLeft: ({ color }: { color: string }) => <i data-ink={color} data-control="back" />,

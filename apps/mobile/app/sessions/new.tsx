@@ -141,7 +141,7 @@ import {
   replaceCreatedSessionRoute,
 } from '@/session/sessionDrawerNavigation';
 import { useSessionPaneLayout, useSessionSidebarToggleControl } from '@/session/ResidentHomeList';
-import { SessionSidebarToggleButton } from '@/session/SessionSidebarToggleButton';
+import { SessionSidebarToggle } from '@/session/SessionSidebarToggle';
 import { readComposerEntry, useComposerDock } from '@/session/composerMorph';
 import { useComposerPillOpen } from '@/session/useComposerPillOpen';
 import { getLocales } from 'expo-localization';
@@ -7018,11 +7018,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             />
               ) : null}
             {sidebarToggle && !systemBack ? (
-              <SessionSidebarToggleButton
-                collapsed={sidebarToggle.collapsed}
-                onPress={sidebarToggle.onToggle}
-                testID="newSession.sidebarToggle"
-              />
+              <SessionSidebarToggle toggle={sidebarToggle} testID="newSession.sidebarToggle" />
             ) : null}
             </View>
             {buildLabel ? (

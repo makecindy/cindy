@@ -8,7 +8,7 @@ import { RemoteCompanionAvatar } from '@/components/RemoteCompanionAvatar';
 import { iconSize, radius, spacing, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { CHAT_HEADER_GLYPH_STROKE, CHAT_HEADER_MARK_SIZE, ChatIdentityHeader, ChatIdentitySubtitle } from './ChatIdentityHeader';
 import { HomeHeaderGlassButton } from './HomeHeaderGlassButton';
-import type { SessionSidebarToggleState } from './SessionSidebarToggleButton';
+import type { SessionSidebarToggleState } from './sessionSidebarIntent';
 import { CompanionThreadIndex, type ProfileSession } from './CompanionThreadIndex';
 import { useRemoteCompanionQuery } from './useRemoteCompanionQuery';
 import { CompanionGlanceSheet } from './CompanionGlanceSheet';
