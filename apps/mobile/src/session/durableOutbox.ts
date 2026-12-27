@@ -75,6 +75,28 @@ export function isDurableHistoryAnchor(value: unknown): value is DurableHistoryA
     && Number.isFinite(anchor.rowid);
 }
 
+export function historySnapshotAgedOutAnchor(
+  snapshot: HistoryViewSnapshot<RemoteMessage>,
+  anchor?: Pick<RemoteMessage, 'createdAt' | 'rowid'>,
+): boolean {
+  if (!snapshot.ready || !anchor) return false;
+  const sentAt = Date.parse(anchor.createdAt);
+  if (!Number.isFinite(sentAt) || !Number.isFinite(anchor.rowid)) return false;
+  const leaves = historyViewLeaves(snapshot.items);
+  const first = leaves.find(item => item.type === 'messages' && item.messages.length > 0);
+  const oldest = first?.type === 'messages' ? first.messages[0] : undefined;
+  if (oldest) {
+    if (!Number.isFinite(oldest.rowid)) return false;
+    const oldestAt = Date.parse(oldest.createdAt);
+    return Number.isFinite(oldestAt)
+      && (sentAt < oldestAt || (sentAt === oldestAt && anchor.rowid! < oldest.rowid!));
+  }
+  const firstWork = leaves.find(
+    item => item.type === 'work' && Number.isFinite(item.summary.startedAtMs) && item.summary.startedAtMs > 0,
+  );
+  return firstWork?.type === 'work' && sentAt < firstWork.summary.startedAtMs;
+}
+
 const MAX_TIMELINE_ANCHOR_IDS_PER_SOURCE = 16;
 const MAX_LOADABLE_TIMELINE_ANCHOR_CLIENT_IDS = MAX_TIMELINE_ANCHOR_IDS_PER_SOURCE * 2;
 
