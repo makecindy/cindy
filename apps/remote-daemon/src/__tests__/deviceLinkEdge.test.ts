@@ -261,7 +261,7 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     const daemonRoot = path.join(tmpRoot, 'daemon');
     daemon = new RemoteDaemonServer({
       rootDir: daemonRoot,
-      version: '0.1.0',
+      version: '0.1.0.rabcdef012345',
       initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
       adapter,
     });
@@ -292,7 +292,7 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     const helloPromise = relay.nextFrame((e) => e.kind === 'hello');
     edge.start();
     const hello = await helloPromise;
-    expect((hello.payload as { deviceName?: string }).deviceName).toBe('MacBook-Pro');
+    expect(hello.payload).toMatchObject({ deviceName: 'MacBook-Pro', appVersion: '0.1.0' });
 
     await new Promise<void>((resolve) => {
       if (daemon!.getStatus().deviceLinkConnected) return resolve();
@@ -322,6 +322,7 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     });
     const accept = await acceptPromise;
     expect(accept.dst).toBe('viewer-iphone');
+    expect(accept.payload).toMatchObject({ appVersion: '0.1.0' });
 
     for (const agentDeviceId of ['share:fixture', null]) {
       const id = agentDeviceId ?? 'ordinary-catalog';

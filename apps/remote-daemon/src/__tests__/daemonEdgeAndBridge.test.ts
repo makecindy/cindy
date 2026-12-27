@@ -54,10 +54,10 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     vi.restoreAllMocks();
   });
 
-  it('binds a macOS supervisor restart to the attached desktop, its parent process and the idle window', async () => {
+  it.each(['1.0.0', '1.0.0.rabcdef012345'])('binds a macOS supervisor restart of release %s to the attached desktop, its parent process and the idle window', async (version) => {
     const rootDir = path.join(tmpRoot, 'mac-standby');
     const server = new RemoteDaemonServer({
-      rootDir, version: '1.0.0', disconnectGraceMs: 0,
+      rootDir, version, disconnectGraceMs: 0,
       adapter: { platform: process.platform, listDisplays: async () => [], canControl: async () => false },
       initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
     });

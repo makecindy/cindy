@@ -7,6 +7,7 @@ import { discoverRemoteDaemon, RemoteDaemonBridgeClient, waitForBridgeConnect, t
 import { REMOTE_DAEMON_UPSTREAM_SUPERSEDED } from '../../../../remote-daemon/src/protocol.js';
 import {
   assertDaemonRootOutsideAppInstall,
+  contentTaggedVersion,
   isPathInsideDirectory,
   resolveRemoteDaemonRoot,
   versionDirectoryFor,
@@ -494,7 +495,7 @@ async function replaceUnverifiableDaemon(
   } else {
     const runningVersion = activeVersion ?? endpoint.daemonVersion;
     if (version === activeVersion || version === endpoint.daemonVersion) {
-      version = `${version}.r${bundled.sha256.slice(0, 12)}`;
+      version = contentTaggedVersion(version, bundled.sha256);
     }
     await store.stageVersion({
       version,

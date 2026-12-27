@@ -30,6 +30,7 @@ import {
   type StageUpgradeRequest,
   type UpstreamToDaemonMessage,
 } from '../protocol.js';
+import { releaseVersionOf } from '../paths.js';
 import type { RemoteDaemonEdgeManager, RevokeReceipt } from './edgeManager.js';
 import type { RemoteCredentialProvider } from '../credentials/credentialProvider.js';
 import { VersionedDaemonStore } from '../upgrade/versionedStore.js';
@@ -772,7 +773,7 @@ export class RemoteDaemonServer {
       if (method === 'POST' && pathname === '/api/remote-desktop/prepare-mac-standby') {
         const { session, supervisorPid } = input;
         if (process.platform !== 'darwin' || this.upstream?.kind !== 'desktop' || !this.upstream.desktopSession ||
-            this.upstream.appVersion !== this.version || session !== this.upstream.desktopSession || supervisorPid !== process.ppid) {
+            this.upstream.appVersion !== releaseVersionOf(this.version) || session !== this.upstream.desktopSession || supervisorPid !== process.ppid) {
           return { status: 403, body: { error: 'DESKTOP_UNAVAILABLE' } };
         }
         const settings = this.getSettings();

@@ -17,7 +17,7 @@ import {
   type PushOwnerStamp,
 } from '@cindy/device-link';
 import { authenticateDaemon, DaemonApiChannel, type DaemonApiOptions, type DaemonApiResponse } from './bridgeAuth.js';
-import { buildRemoteDaemonPaths } from './paths.js';
+import { buildRemoteDaemonPaths, releaseVersionOf } from './paths.js';
 import {
   REMOTE_DAEMON_BRIDGE_PROTOCOL_VERSION,
   REMOTE_DAEMON_LOAD_VIDEO_ICE,
@@ -192,7 +192,7 @@ export class RemoteDaemonBridgeClient {
   }
 
   get matchesDesktopVersion(): boolean {
-    return this.daemonVersion === this.options.appVersion;
+    return this.daemonVersion !== null && releaseVersionOf(this.daemonVersion) === this.options.appVersion;
   }
 
   get currentRemoteDesktop(): ActiveRemoteDesktopSummary | null {
