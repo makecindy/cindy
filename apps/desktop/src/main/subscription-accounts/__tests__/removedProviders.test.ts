@@ -109,3 +109,23 @@ it('leaves an account hidden when its own connection is the one removed', async 
   await detachRemovedProviders(id => id === 'web-codex', current);
   expect(places(EXTRA)).toEqual(['web-codex']);
 });
+
+it('defers OpenAI placement repair while subscription-accounts.json is unreadable and repairs once readable', async () => {
+  await placeSubscriptionAccount('openai', EXTRA, 'key-gone');
+  const before = text(PLACEMENT);
+  writeFileSync(file('subscription-accounts.json'), '{broken');
+
+  await detachMissingProviders(new Set(['web-codex']), current);
+  expect(places(EXTRA)).toEqual(['key-gone']);
+  expect(text(PLACEMENT)).toBe(before);
+
+  await detachRemovedProviders(id => id === 'key-gone', current);
+  expect(places(EXTRA)).toEqual(['key-gone']);
+  expect(text(PLACEMENT)).toBe(before);
+
+  writeFileSync(file('subscription-accounts.json'), JSON.stringify({ bindings: {}, pools: { openai: {
+    strategy: 'weighted', accounts: [{ id: EXTRA }], legacyCodexAccounts: { 'web-codex': EXTRA },
+  } } }));
+  await detachMissingProviders(new Set(['web-codex']), current);
+  expect(places(EXTRA)).toEqual(['web-codex']);
+});

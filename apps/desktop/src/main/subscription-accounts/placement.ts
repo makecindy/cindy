@@ -344,17 +344,34 @@ export async function deleteCreatedSubscriptionProvider(providerId: string): Pro
   });
 }
 
+function openAiOwnProvider(
+  providers: PlacementFile['providers'],
+  legacyAccounts: Readonly<Record<string, string>> | null,
+  accountId: string,
+): string | undefined | null {
+  const created = Object.entries(providers)
+    .find(([, entry]) => entry.kind === 'openai' && entry.account === accountId)?.[0];
+  if (created) return created;
+  if (accountId === 'default') return 'openai';
+  if (legacyAccounts === null) return null;
+  return Object.entries(legacyAccounts).find(([, account]) => account === accountId)?.[0];
+}
+
 function openAiPlacementsWithoutRemoved(
-  accounts: PlacementFile['accounts'],
+  value: PlacementFile,
   isRemoved: (providerId: string) => boolean,
+  legacyAccounts: Readonly<Record<string, string>> | null,
 ): PlacementFile['accounts'] | null {
+  const { accounts, providers } = value;
   const next = { ...accounts };
   let changed = false;
   for (const removed of new Set(Object.values(accounts).filter(isRemoved))) {
-    const targets = Object.entries(accounts)
+    const entries = Object.entries(accounts)
       .filter(([key, providerId]) => providerId === removed && key.startsWith('openai:'))
-      .map(([key]) => ({ key, own: accountOwnProvider('openai', key.slice('openai:'.length)) }))
-      .filter(({ own }) => !own || !isRemoved(own));
+      .map(([key]) => ({ key, own: openAiOwnProvider(providers, legacyAccounts, key.slice('openai:'.length)) }));
+    if (entries.some(({ own }) => own === null)) continue;
+    const targets = entries.filter((entry): entry is { key: string; own: string | undefined } =>
+      entry.own !== null && (!entry.own || !isRemoved(entry.own)));
     const shared = targets.find(({ own }) => own)?.own ?? 'openai';
     for (const { key, own } of targets) next[key] = own ?? shared;
     changed ||= targets.length > 0;
@@ -370,11 +387,12 @@ export async function detachRemovedProviders(
   await detachApiKeyMembersOfRemovedProviders(isRemoved, assertCurrent);
   assertOwner(owner);
   file.invalidateIfChanged();
-  if (!openAiPlacementsWithoutRemoved(file.read().accounts, isRemoved)) return;
+  if (file.isUnreadable()) return;
+  if (!openAiPlacementsWithoutRemoved(file.read(), isRemoved, readOpenAiLegacyAccountsIfReadable())) return;
   await updateAtomically(({ value }) => {
     assertOwner(owner);
     assertCurrent();
-    const accounts = openAiPlacementsWithoutRemoved(value.accounts, isRemoved);
+    const accounts = openAiPlacementsWithoutRemoved(value, isRemoved, readOpenAiLegacyAccountsIfReadable());
     return accounts && { accounts };
   });
 }
