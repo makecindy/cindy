@@ -9687,6 +9687,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     assertTrusted: (event) => assertTrustedAppRendererEvent(event as Parameters<typeof assertTrustedAppRendererEvent>[0]),
     broadcast: (channel, payload) => broadcastToAllWindows(channel, payload),
     notifyRemoteChanged: () => tapWindowBroadcast(PLUGIN_ENGINES_CHANGED_CHANNEL, {}),
+    notifyRemoteBoundByokChanged: () => tapWindowBroadcast(MAKER_PUSH.PROVIDER_CHANGED, {}),
     isDeviceLinkInvoke,
     remoteUse: {
       read: pluginEngineRemoteUse,
@@ -18822,7 +18823,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       settleCompanionOwner();
       const keepLocalProject = context?.keepLocalProject === true;
       if (!context?.skipCloudRetire) {
-        void activeCompanionCloud()?.retire(botId, { keepLocalProject }).catch((error: unknown) => {
+        void activeCompanionCloud()?.retire(botId, {
+          keepLocalProject,
+          ...(context?.expectedActorId ? { expectedActorId: context.expectedActorId } : {}),
+        }).catch((error: unknown) => {
           log.warn('companion cloud retire failed', { error: error instanceof Error ? error.message.slice(0, 80) : 'UNKNOWN' });
         });
       }
@@ -24084,8 +24088,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         lastRouteChange: visibleRouteChange(id, change),
         pendingMutation:
           pendingHarnessRuntimeMutation(agentSwitchPending.get(id), control.generation, agentDeviceId)
-          ?? control.pending
-          ?? userStagedSelectionProjection(agentSwitchPending.get(id), control.generation, agentDeviceId),
+          ?? userStagedSelectionProjection(agentSwitchPending.get(id), control.generation, agentDeviceId)
+          ?? control.pending,
         routeSource: {
           kind: locationKind,
           providerDeviceId: agentDeviceId ?? 'local',

@@ -1106,3 +1106,88 @@ test('a submission stopped during upload, before commit, frees the plugin for th
   assert.equal(f.backend.uploads.length, 1);
   assert.equal(f.commits(), 1);
 });
+
+function interceptEviction(t: TestContext) {
+  const evictionCallbacks: Array<() => void> = [];
+  const evictionScheduled = Promise.withResolvers<void>();
+  const origSetTimeout = globalThis.setTimeout;
+  t.mock.method(globalThis, 'setTimeout', ((fn: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+    if (ms === 30 * 60_000 && typeof fn === 'function') {
+      evictionCallbacks.push(() => fn(...args));
+      evictionScheduled.resolve();
+      return { unref() { return this; }, ref() { return this; }, [Symbol.toPrimitive]() { return 0; } } as unknown as NodeJS.Timeout;
+    }
+    return origSetTimeout(fn, ms, ...args);
+  }) as typeof globalThis.setTimeout);
+
+  return async () => {
+    await evictionScheduled.promise;
+    assert.ok(evictionCallbacks.length >= 1, 'Expected completed submission to schedule 30-minute retention eviction');
+    for (const run of evictionCallbacks.splice(0)) run();
+  };
+}
+
+test('completed submission whose status was never polled past the 30-minute retention window does not lock out later submits', async t => {
+  const evict = interceptEviction(t);
+  const f = await createHarness(t);
+  const a = await f.openWindow();
+  const id1 = (await a.exec('plugin-contributions:prepare', { instanceId: f.instanceId })).body.result.preparedId as string;
+  assert.equal((await a.exec('plugin-contributions:submit', id1)).status, 200);
+
+  await f.waitTempEmpty();
+  await evict();
+
+  const b = await f.openWindow();
+  const id2 = (await b.exec('plugin-contributions:prepare', { instanceId: f.instanceId })).body.result.preparedId as string;
+  const retry = await b.exec('plugin-contributions:submit', id2);
+  assert.equal(retry.status, 200, JSON.stringify(retry.body));
+  assert.equal((await f.waitComplete(b, id2)).operation?.status, 'succeeded');
+  assert.equal(f.prepares(), 2);
+  assert.equal(f.commits(), 2);
+});
+
+for (const scenario of ['cancel upload', 'lost commit', 'lost prepare'] as const) {
+  test(`submission recovery after retention eviction: ${scenario}`, async t => {
+    const evict = interceptEviction(t);
+    const f = await createHarness(t);
+    const a = await f.openWindow();
+    const first = (await a.exec('plugin-contributions:prepare', { instanceId: f.instanceId })).body.result.preparedId;
+    const upload = 'PUT /dev-local/member-upload';
+    const uploading = Promise.withResolvers<void>(), response = Promise.withResolvers<unknown>();
+    if (scenario === 'cancel upload') {
+      f.backend.hooks.set(upload, () => uploading.resolve());
+      f.backend.replies.set(upload, response.promise);
+    } else {
+      f.state.afterFetch = async route => {
+        if (route.endsWith(scenario === 'lost commit' ? '/commit' : '/prepare')) throw new Error('receipt lost');
+      };
+    }
+    assert.equal((await a.exec('plugin-contributions:submit', first)).status, 200);
+    if (scenario === 'cancel upload') {
+      await uploading.promise;
+      assert.equal((await a.exec('plugin-contributions:cancel', first)).status, 200);
+      response.resolve({});
+      f.backend.hooks.delete(upload);
+      f.backend.replies.delete(upload);
+    }
+    await f.waitTempEmpty();
+    f.state.afterFetch = async () => {};
+    assert.equal((await a.retire()).status, 200);
+    await evict();
+
+    const b = await f.openWindow();
+    const next = (await b.exec('plugin-contributions:prepare', { instanceId: f.instanceId })).body.result.preparedId;
+    const retry = await b.exec('plugin-contributions:submit', next);
+    if (scenario === 'lost prepare') {
+      assert.equal(retry.body.error.code, 'PRECONDITION_FAILED');
+      assert.equal(f.prepares(), 1);
+      assert.equal(f.commits(), 0);
+      return;
+    }
+    assert.equal(retry.status, 200, JSON.stringify(retry.body));
+    assert.equal((await f.waitComplete(b, next)).operation?.status, 'succeeded');
+    assert.equal(f.prepares(), scenario === 'cancel upload' ? 2 : 1);
+    if (scenario === 'lost commit') assert.equal(f.backend.uploads.length, 1);
+    assert.equal(f.commits(), 1);
+  });
+}
