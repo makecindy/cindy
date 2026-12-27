@@ -1,4 +1,5 @@
 import { createElement, type Dispatch, type SetStateAction } from 'react';
+import { Alert } from 'react-native';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { DeviceLinkError } from '@cindy/device-link';
 import { isAutoRecoveringRemoteError } from '../device-link/remoteStatus';
@@ -1972,13 +1973,19 @@ it('cleans up a queued side chat cancellation after retry times out and the acco
   expect(enqueue).not.toHaveBeenCalled();
 });
 
-it('cleans up a confirming side chat cancellation after initial cancel timeout and account reactivation', async () => {
+it.each([
+  ['initial cancel timeout', 'failed'],
+  ['concurrent cancel', 'failed'],
+  ['concurrent cancel', 'confirming'],
+  ['concurrent cancel', 'sending'],
+] as const)(
+  'cleans up a confirming side chat cancellation after %s from %s and account reactivation', async (timing, state) => {
   const accountId = getMobileAuthOwner().accountKey;
   const item = buildOutboxItem({ clientId: 'timeout-cancel', sessionId: 'child', text: 'hello',
     permissionModeAtSend: 'ask', readyAttachments: [], claimedUploads: [] });
   await mobileDurableOutbox.add({
     version: 1, accountId, deviceId: 'pc', createdAt: 1, item, uploads: [],
-    state: 'confirming', cancelRequested: true, enqueueStarted: true,
+    state, enqueueStarted: true,
     prepared: { clientId: item.clientId } as QueuedRemoteMessage,
   });
   const row = { id: 'child', parentSessionId: 'parent', status: 'active', source: 'side-chat' } as RemoteSession;
@@ -1999,19 +2006,44 @@ it('cleans up a confirming side chat cancellation after initial cancel timeout a
     cleanup: async () => {}, discardUploads: () => {}, retryable: isAutoRecoveringRemoteError,
     describe: String, confirmationMessage: 'confirm', clearedMessage: 'cleared',
   }).run();
-  await deliver();
-  expect(cancel).toHaveBeenCalledTimes(1);
-  expect(getCurrentMobileOutboxRecords()[0]).toMatchObject({ state: 'confirming', cancelRequested: true });
-  await expect(closeMobileSideChat({
+  let actions!: ReturnType<typeof usePendingOutboxActions>;
+  function Screen() {
+    actions = usePendingOutboxActions({
+      deviceId: 'pc', deviceName: 'Computer', sessionId: item.sessionId, router: { push: vi.fn() },
+      outboxSessionAliveRef: { current: item.sessionId }, setError: vi.fn(), setQueueSelectedClientId: vi.fn(), t: i18n.t,
+    });
+    return null;
+  }
+  renderToStaticMarkup(createElement(Screen));
+  let release!: () => void;
+  disk.onSetItem = () => new Promise<void>(resolve => { release = resolve; });
+  actions.removeOutboxItem(item.clientId);
+  vi.mocked(Alert.alert).mock.calls.at(-1)![2]!.find(button => button.style === 'destructive')!.onPress!();
+  await vi.waitFor(() => expect(release).toBeDefined());
+  disk.onSetItem = undefined;
+  if (timing === 'initial cancel timeout') {
+    release();
+    await vi.waitFor(() => expect(getCurrentMobileOutboxRecords()[0].cancelRequested).toBe(true));
+    await deliver();
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(getCurrentMobileOutboxRecords()[0]).toMatchObject({ state: 'confirming', cancelRequested: true });
+  }
+  const closing = closeMobileSideChat({
     row, parentId: 'parent', shardId: 'pc', maker: { getSession: async () => row },
     readLocalSession: () => row, invokePatchMeta: async () => {}, confirm: async () => true,
     isCurrent: () => true, cancelOutbox: cancelSideChatOutboxRecords, discardPending: async () => {},
     removePendingId: async () => {}, clearDraft: vi.fn(), applyClosedStatus: vi.fn(),
-  })).resolves.toBe('closed');
-  expect(mobileDurableOutbox.getSnapshot()[0]).toMatchObject({ state: 'host-owned', cleanupOutcome: 'cancelled' });
+  });
+  if (timing === 'concurrent cancel') {
+    await new Promise<void>(resolve => setImmediate(resolve));
+    release();
+  }
+  await expect(closing).resolves.toBe('closed');
+  expect.soft(mobileDurableOutbox.getSnapshot()[0]).toMatchObject({ state: 'host-owned', cleanupOutcome: 'cancelled' });
   await deliver(true);
   await mobileDurableOutbox.activate('');
   await mobileDurableOutbox.activate(accountId);
+  await deliver(true);
   expect(getCurrentMobileOutboxRecords()).toEqual([]);
   expect(mobileDurableOutbox.getSnapshot()).toEqual([]);
   expect(enqueue).not.toHaveBeenCalled();
