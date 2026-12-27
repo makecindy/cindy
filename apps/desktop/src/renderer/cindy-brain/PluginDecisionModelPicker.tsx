@@ -25,6 +25,7 @@ import type {
   PluginDecisionModelPickerItem,
   PluginDecisionModelPickerPresentation,
 } from '../../shared/pluginModelPicker';
+import { focusPluginModelPickerOnOpen } from './pluginModelPickerFocus';
 
 const DECISION_AGENTS: readonly AgentKind[] = ['codex', 'claude-code', 'pi'];
 
@@ -594,6 +595,7 @@ export function PluginDecisionModelPickerPopover({
         />
       </PopoverAnchor>
       <PopoverContent
+        onOpenAutoFocus={focusPluginModelPickerOnOpen}
         onEscapeKeyDown={(event) => {
           event.preventDefault();
           void answer(null);

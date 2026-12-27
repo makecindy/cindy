@@ -21,6 +21,7 @@ import {
   type PluginModelPickerRequest,
   type PluginModelPickerRoute,
 } from '../../shared/pluginModelPicker';
+import { focusPluginModelPickerOnOpen } from './pluginModelPickerFocus';
 
 type MergedPickContext = { effort?: string; fastMode?: true | 'ultrafast' };
 
@@ -239,6 +240,7 @@ export function PluginModelPickerPopover({
         />
       </PopoverAnchor>
       <PopoverContent
+        onOpenAutoFocus={focusPluginModelPickerOnOpen}
         onEscapeKeyDown={(event) => {
           event.preventDefault();
           void answer(null);
