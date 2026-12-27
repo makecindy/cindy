@@ -205,6 +205,7 @@ export interface ChatExecutionRun {
   beforeFiles?: Map<string, string>;
   pauseStarted?: number;
   inTask?: boolean;
+  cardRootId?: string;
   mentionable?: { members: BotGroupMentionMember[]; teammateIds: ReadonlySet<string> };
   assistant?: true;
   unsupportedStartEffort?: 'assistant' | { roomId: string; botId: string; sourceMessageId: string; groupOverride: boolean };
@@ -796,8 +797,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     const message = formatGroupRequest({ words, heading: t('bots.groupChat.task.othersSaid'), background: others.lines });
     const visible = formatGroupRequest({ words, heading: t('bots.groupChat.task.othersSaid'), background: visibleOthers.lines });
     const speaker = s.members.find(m => m.id === source.authorId);
-    const lane = { sessionId: run.sessionId, inTask: run.inTask, clientId: run.clientId };
-    Object.assign(run, { sessionId: card.taskId, inTask: true, clientId: botGroupCardTaskClientId(execution.id, execution.epoch) });
+    const lane = { sessionId: run.sessionId, cardRootId: run.cardRootId, inTask: run.inTask, clientId: run.clientId };
+    Object.assign(run, { sessionId: card.taskId, cardRootId: rootId, inTask: true, clientId: botGroupCardTaskClientId(execution.id, execution.epoch) });
     const dispatched = await dispatchWithRestartRetry(run, { targetSessionId: card.taskId, clientId: run.clientId, message, persistedContent: visible,
       ...(attachments.length ? { attachments } : {}),
       autoReviewUserText: { kind: 'agent-request', request: { sessionId: card.taskId, clientId: run.clientId, plainBody: true, delegatedText: ownerText } },
@@ -1972,7 +1973,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       && (terminal.activeInputClientId ? r.clientId === terminal.activeInputClientId
         || !r.inTask && r.sourceClientId === terminal.activeInputClientId
         : !deps.isGroupInputLive && !r.inTask));
-    void taskCards.noteTurn(terminal, run?.inTask === true)
+    void taskCards.noteTurn(terminal, run?.cardRootId ? { roomId: run.execution.conversation_id, rootId: run.cardRootId } : false)
       .catch(error => deps.log?.warn('Group task card turn could not be noted', chatErrorDiagnostic(error)));
     if (!run) return fallback?.(terminal) ?? false;
     if (!terminal.activeInputClientId && !run.accepted) return false;
