@@ -111,6 +111,27 @@ it.each([false, true])('preserves the saved Messages opt-in only on the original
   expect(buildUserProvider(saved).routing['claude-code']?.supportsDeferredTools).toBe(replaceEndpoint ? undefined : true);
 });
 
+it('offers manual entry when the Vertex publisher list rejects the saved key', async () => {
+  const baseUrl = 'https://aiplatform.eu.rep.googleapis.com';
+  const modelsUrl = baseUrl + '/v1beta1/publishers/google/models';
+  const initial: CustomProviderConfig = { id: 'vertex', name: 'Vertex', runtimes: {
+    pi: { baseUrl, modelsUrl, wireProtocol: 'google-generative-ai', models: [{ id: 'gemini-pro', name: 'Gemini' }] },
+  } };
+  customProviderMocks.readCustomProviderKey.mockResolvedValue('test-key');
+  const transport = vi.fn<typeof fetch>(async () => new Response('Unauthorized', { status: 401 }));
+  window.electronAPI.maker.fetchProviderModels = vi.fn(input => fetchModelsThroughMain(input, transport));
+  const shown = vi.spyOn(toast, 'error');
+  try {
+    render(<ProviderConnectionDialog initial={initial} focusAgent="pi" onClose={vi.fn()} onSaved={vi.fn()} />);
+    await waitForInitialDialogFocus();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.fetch.button' })); });
+    expect(transport.mock.calls[0][0]).toBe(modelsUrl);
+    expect(shown).toHaveBeenCalledWith('settings.providers.models.vertexCatalogUnavailable');
+  } finally {
+    shown.mockRestore();
+  }
+});
+
 it('refreshes only the selected Token Rhythm runtime using that runtime stored key', async () => {
   const preset = BUNDLED_CATALOG.presets!.find(p => p.id === 'tokenrhythm')!;
   const initial: CustomProviderConfig = { id: 'tokenrhythm-saved-test', name: 'Token Rhythm', runtimes: structuredClone(preset.runtimes) };

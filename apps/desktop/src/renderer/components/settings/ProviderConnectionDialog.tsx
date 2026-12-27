@@ -74,6 +74,7 @@ import {
   firstProviderChatModel,
   providerConnectionTestRequestSignature,
   providerModelFetchRequestSignature,
+  vertexCatalogUnavailable,
   resolveProviderConnectionProbeRoute,
   restoreHydratedApiKey,
   stripCredentialHeaders,
@@ -1806,7 +1807,9 @@ export function ProviderConnectionDialog({
           } }));
         }
         showFetchError();
-        toast.error(t(`providerError.${result.code ?? 'UNKNOWN'}`));
+        toast.error(t(vertexCatalogUnavailable(rf, authMode, result.code)
+          ? 'settings.providers.models.vertexCatalogUnavailable'
+          : `providerError.${result.code ?? 'UNKNOWN'}`));
       }
     } catch (e) {
       if (

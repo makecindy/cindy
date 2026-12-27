@@ -52,6 +52,8 @@ Return to a new task, pick a model from this connection and send “Reply with O
 
 To see the latest models from another computer signed in to your account, select its provider in **Settings → Model Providers**. In **Available Models**, click **Refresh Model List**. If the refresh fails, select **Retry** in the notification.
 
+If you can chat with Google Vertex AI but can’t refresh the model list, check your API key and its permissions. You can also edit the connection and add a model ID manually.
+
 ## Check your organization’s model group quotas on desktop
 
 Sign in with your organization account and open the model selector in a new task. Click the balance or limit notice next to a model to see how much you’ve used, the limit, the remaining balance and the reset time when available.
