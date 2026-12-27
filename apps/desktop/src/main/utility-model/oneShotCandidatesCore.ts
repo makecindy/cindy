@@ -148,7 +148,16 @@ export type DedicatedAutoReviewCandidate = (typeof DEDICATED_AUTO_REVIEW_CANDIDA
 
 export type AutoReviewAuxiliaryFallback = (
   prompt: string,
-  opts: { timeoutMs: number; signal?: AbortSignal; sessionId?: string; validateResponse: (text: string) => boolean },
+  opts: {
+    timeoutMs: number;
+    signal?: AbortSignal;
+    sessionId?: string;
+    validateResponse: (text: string) => boolean;
+    retry?: {
+      shouldRetry: (result: Extract<UtilityTextResult, { ok: false }>, attempt: number) => boolean;
+      beforeRetry: () => Promise<boolean>;
+    };
+  },
 ) => Promise<UtilityTextResult>;
 
 export interface OneShotCandidatesPorts {
@@ -627,7 +636,9 @@ function createCustomAutoReviewFallback(): AutoReviewAuxiliaryFallback | undefin
   return (prompt, opts) => auxiliaryRequestContext.run({ collect: false, connectRetry: true }, async () => {
     const { systemPrompt, evidence } = splitAutoReviewPrompt(prompt);
     const attempts: UtilityTextAttempt[] = [];
-    for (const ref of chain.refs) {
+    const queue = chain.refs.map(ref => ({ ref, attempt: 1 }));
+    for (const { ref, attempt } of queue) {
+      if (attempt > 1 && !await opts.retry?.beforeRetry()) break;
       if (opts.signal?.aborted || !stillCurrent()) break;
       const parsed = parseAuxiliaryModelRef(ref);
       if (!parsed || (parsed.kind === 'catalog' && parsed.route.agentDeviceId)) continue;
@@ -671,6 +682,7 @@ function createCustomAutoReviewFallback(): AutoReviewAuxiliaryFallback | undefin
       if (opts.signal?.aborted || !stillCurrent()) break;
       if (result.ok) return result;
       attempts.push(...result.attempts);
+      if (opts.retry?.shouldRetry(result, attempt)) queue.push({ ref, attempt: attempt + 1 });
     }
     return failedChainResult(attempts);
   });

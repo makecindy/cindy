@@ -254,6 +254,10 @@ function ActiveSessionTaskMenu({
         sharedTaskId: hosted.sharedTaskId,
         title: session.title,
         hostDeviceId: session.deviceLinkDeviceId || undefined,
+        owned: hosted.ownerAccountId && hosted.hostDeviceId && hosted.sessionId === session.id
+            && (!session.deviceLinkDeviceId || hosted.hostDeviceId === session.deviceLinkDeviceId)
+          ? { ...hosted, local: !session.deviceLinkDeviceId }
+          : undefined,
       });
     else setDialog({ kind: 'manage' });
   };

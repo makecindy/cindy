@@ -121,6 +121,7 @@ export interface HostProviderRoute { anthropicBaseUrl: string; apiKey?: string |
 export type HostProviderRouteResolver = (providerId: string, agent: AgentKind) => Promise<HostProviderRoute | null>;
 
 import { createHostScheduleAgentStarter } from './scheduler-agent-starter.js';
+import { createTurnProviderCheck } from './turnProviderCore.js';
 import { isHostGroupAssigned } from './wave4/providerGroup/groupAssignedCore.js';
 import type { createHostDeviceLink } from '../device-link.js';
 
@@ -130,6 +131,7 @@ export interface HostAgentGraphOptions {
   providerConfig: HostProviderConfig;
   deviceLink?: () => ReturnType<typeof createHostDeviceLink> | null;
   readProviderGroupBinding?: Parameters<typeof createHostScheduleAgentStarter>[0]['readProviderGroupBinding'];
+  isProviderGroupTask?: (sessionId: string, providerId: string, nativeId: string | null) => boolean;
   providerGroupDevices?: Pick<import('./wave4/providerGroup/deviceDispatchCore.js').ProviderGroupDeviceDispatch, 'admitsDevice' | 'guardStarter'>;
   mcpRuntime: ReturnType<typeof createHostMcpRuntime>;
   codexRuntime?: ReturnType<typeof createHostCodexRuntime> | null;
@@ -540,12 +542,14 @@ export function createCodexLocalCliAuth(gateway: HostGateway | null | undefined,
 export function createHostMakerLifecycleHooks(
   startOptions: ReturnType<typeof createHostStartOptions>,
   options: Pick<HostAgentGraphOptions, 'deviceLink' | 'orca' | 'companion' | 'claudeProxy' | 'codexRuntime' | 'onSessionClose' | 'readSessionForRun' | 'makerMemory' | 'providerGroupDevices'> & {
+    checkTurnProvider?: ReturnType<typeof createTurnProviderCheck>;
     modelContext?: Pick<ReturnType<typeof createHostModelContext>, 'getSelectableCatalog' | 'resolveContextProviderId'>;
   },
 ) {
   return explicitPorts<MakerDeps['lifecycleHooks']>({
     beforeTurn: async (session, signal, start) => {
       if (checkSshDispatch(session.id, session)) return;
+      await options.checkTurnProvider?.(session);
       await ensureLocalTurnCheckoutReady(session, signal);
       await applyProjectDirectoriesForTurn(session, start);
     },
@@ -977,6 +981,10 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
   const capabilitiesByAgent = Object.fromEntries(
     Object.entries(agents).map(([kind, instance]) => [kind, instance.capabilities]),
   );
+  const checkTurnProvider = createTurnProviderCheck({
+    listProviderViews: options.providerConfig.currentViews,
+    isGroupTask: options.isProviderGroupTask ?? (() => false),
+  });
   const maker = new Maker(explicitPorts<MakerDeps>({
     createOneShotUsageRecorder,
     agents,
@@ -996,7 +1004,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
       disabledSkillPaths: readRuntimeDisabledSkillPaths,
       ghostRoster: options.getGhostRosterPrompt,
     })),
-    lifecycleHooks: createHostMakerLifecycleHooks(startOptions, { ...options, modelContext }),
+    lifecycleHooks: createHostMakerLifecycleHooks(startOptions, { ...options, modelContext, checkTurnProvider }),
     logger: LOGGER,
     toolLoopReviewer: autoReview.toolLoopReviewer,
     makerMemory: options.makerMemory,
@@ -1160,7 +1168,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
       }
     }
   };
-  return { getRipgrepBinaryPath: runtimeConfigs.getRipgrepBinaryPath, maker, agent, codex, pi, gatewayRestart, deferredCodexRestart: codexDeferred.service, refreshNativeMemoryAfterHold,
+  return { getRipgrepBinaryPath: runtimeConfigs.getRipgrepBinaryPath, maker, agent, codex, pi, checkTurnProvider, gatewayRestart, deferredCodexRestart: codexDeferred.service, refreshNativeMemoryAfterHold,
     applyCodexSpawnConfigChangeWithRestart: codexDeferred.applyCodexSpawnConfigChangeWithRestart,
     codexCustomProviderHostChange: codexDeferred.customProviderHostChange,
     refreshCodexMcpEnvironment: codexDeferred.refreshMcpEnvironment,

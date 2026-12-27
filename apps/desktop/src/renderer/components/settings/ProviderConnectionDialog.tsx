@@ -1545,6 +1545,15 @@ export function ProviderConnectionDialog({
     const requestHeaders = authMode === 'none' ? stripCredentialHeaders(headers) : headers;
     const requestSig = providerConnectionTestRequestSignature(probeFields, authMode);
     const savedBaseline = savedBaselineFor(agent);
+    const reuseSavedHeaders = Boolean(
+      initial?.id &&
+      savedBaseline &&
+      initial.runtimes[agent]?.headersState === 'configured' &&
+      Object.keys(requestHeaders).length === 0 &&
+      authMode === 'apiKey' &&
+      baseUrl.trim() === savedBaseline.baseUrl.trim() &&
+      modelFetchCanReuseSavedCredentials(rf, savedBaseline, authMode),
+    );
     const canSendApiKey =
       authMode !== 'apiKey' ||
       !savedBaseline ||
@@ -1575,6 +1584,10 @@ export function ProviderConnectionDialog({
           ? { kind: 'saved', providerId: initial!.id, agent }
           : {
               kind: 'adhoc',
+              ...(reuseSavedHeaders ? {
+                savedProviderId: initial!.id,
+                ...(rf.modelsUrl.trim() ? { savedModelsUrl: rf.modelsUrl.trim() } : {}),
+              } : {}),
               ...(requestId ? { requestId, ...(automatic ? { strategy: 'auto' as const } : {}) } : {}),
               spec: {
                 agent,

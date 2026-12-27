@@ -775,8 +775,11 @@ function InteractionItem({
       if (kind === 'ask_user_question') clearAskUserDraft(currentRequestId);
       if (kind === 'plan_review') clearPlanReviewDraft(currentRequestId);
       if (kind === 'issue_confirm') clearIssueConfirmDraft(currentRequestId);
-      if (kind === 'plugin_publish_confirm') clearPluginPublishDraft(currentRequestId);
-      if (optimisticDismiss) {
+      if (kind === 'plugin_publish_confirm') {
+        clearPluginPublishDraft(currentRequestId);
+        remoteSessionStore.dismissInteraction(sessionId, currentRequestId);
+      }
+      if (optimisticDismiss || kind === 'plugin_publish_confirm') {
         remoteSessionStore.settleOptimisticInteractionDismiss(sessionId, currentRequestId, { kind: 'confirmed' });
       } else if (options.resolvedRevision !== undefined) {
         remoteSessionStore.markInteractionRevisionResolved(
