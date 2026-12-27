@@ -170,6 +170,7 @@ const KNOWN_SUBSCRIPTION_FAILURE_REASONS = new Set([
 
 export interface HostSubscriptionAccountsPorts {
   isPluginEngineRemoteOffered?(providerId: string, model?: string): boolean;
+  runPluginEngineAccountCommand?: typeof runPluginEngineAccountCommand;
 }
 
 export interface HostModelCatalogPorts {
@@ -362,7 +363,7 @@ function mapSubscriptionError(error: unknown, action: string, providerId: string
     throwIpcError('SUBSCRIPTION_CODEX_PROVIDER_AUTH', 'The active Codex provider does not expose a ChatGPT account');
   }
   if (reason === 'account_mismatch') {
-    throwIpcError('SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH', 'Sign in again with the selected Claude account');
+    throwIpcError('SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH', 'Sign in again with the selected account');
   }
   if (reason === 'account_signed_in_elsewhere') {
     throwIpcError(
@@ -1173,8 +1174,9 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
 
     try {
       if (isPluginEngineProviderIdShape(command.providerId)) {
-        if (readOnly) return await readRemoteSubscription(() => runPluginEngineAccountCommand(command));
-        const result = await runPluginEngineAccountCommand(command);
+        const executePluginCommand = subPorts?.runPluginEngineAccountCommand ?? runPluginEngineAccountCommand;
+        if (readOnly) return await readRemoteSubscription(() => executePluginCommand(command));
+        const result = await executePluginCommand(command);
         assertCurrent();
         return result;
       }
