@@ -5,6 +5,9 @@ sidebar:
   order: 1
 sources:
   - "apps/desktop/src/renderer/features/bots/BotDmThreadHost.tsx"
+  - "apps/desktop/src/renderer/features/bots/BotGroupChatView.tsx"
+  - "apps/desktop/src/renderer/features/bots/BotGroupTimelineItem.tsx"
+  - "apps/desktop/src/renderer/features/bots/botGroupOutbox.ts"
   - "apps/desktop/src/renderer/components/chat/MessageActionBar.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/EmptyProjectsDialog.tsx"
   - "apps/desktop/src/renderer/features/right-sidebar/plugins/review"
