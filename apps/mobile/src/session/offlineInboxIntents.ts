@@ -378,6 +378,15 @@ function isTransientReplayError(err: unknown): boolean {
   return isOfflineInboxTransientError(err);
 }
 
+let lastSentReminderWarning = -Infinity;
+
+function warnSentReminderSaveFailed(): void {
+  const now = Date.now();
+  if (now - lastSentReminderWarning < 60_000) return;
+  lastSentReminderWarning = now;
+  console.warn('[offline-inbox] replay', { phase: 'persist-sent-reminder', code: 'STORAGE_WRITE_FAILED' });
+}
+
 function isOwnSentReminder(intent: OfflineInboxIntent, session: RemoteSession): boolean {
   return intent.sentSnoozedUntil?.includes(session.snoozedUntil ?? '') ?? false;
 }
@@ -502,7 +511,7 @@ export function replayMobileOfflineInboxIntentsForDevice(
         }
         if (decision.snoozedUntil !== null) {
           intent.sentSnoozedUntil = [...new Set([...(intent.sentSnoozedUntil ?? []), decision.snoozedUntil])];
-          void persistCurrentForUser(userId, writeEpoch).catch(() => undefined);
+          void persistCurrentForUser(userId, writeEpoch).catch(warnSentReminderSaveFailed);
         }
         try {
           const updated = await deps.patchMeta(deviceId, intent.sessionId, {
@@ -624,6 +633,7 @@ export const __testing = {
     activeUserId = '';
     writeEpoch += 1;
     writeSeq = 0;
+    lastSentReminderWarning = -Infinity;
     keyWriteSeq.clear();
     removedSentReminders.clear();
     sendingReminders.clear();

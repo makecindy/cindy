@@ -3075,6 +3075,144 @@ describe('online actions after an offline inbox decision', () => {
     expect(pending()).toBeUndefined();
   });
 
+  const wakeCases = [
+    { outcome: 'accepted', reload: false },
+    { outcome: 'rejected', reload: false },
+    { outcome: 'accepted', reload: true },
+    { outcome: 'rejected', reload: true },
+  ];
+
+  function mountWakeList() {
+    let offline = false;
+    function Probe() {
+      actions = useSessionListActions({ preferredRpcDeviceId: 'host', userId: scope[0], inboxMode: true, isDeviceOffline: () => offline });
+      return null;
+    }
+    act(() => root.render(createElement(Probe)));
+    return async (target: RemoteSession) => {
+      offline = true;
+      await act(async () => { actions.sessionSwipeControls.onComplete?.(target); });
+      expect(getMobileOfflineInboxIntent('host', target.id)?.kind).toBe('complete');
+      offline = false;
+    };
+  }
+
+  async function checkLaterReminder(changed: RemoteSession, reload: boolean) {
+    if (reload) {
+      inboxTesting.reset();
+      await hydrateMobileOfflineInboxIntents(scope[0]);
+    }
+    expect(getMobileOfflineInboxIntent('host', changed.id)?.kind).toBe('complete');
+    remoteSessionStore.setDeviceSessions('host', 'Computer', [changed]);
+    await replay(changed, true);
+    expect(patchMeta).not.toHaveBeenCalled();
+    expect(getMobileOfflineInboxIntent('host', changed.id)).toBeUndefined();
+  }
+
+  it.each(wakeCases)('ignores the phone clock when waking during a pending reminder change ($outcome, reload=$reload)', async ({ outcome, reload }) => {
+    const id = 'pending-reminder-change';
+    const now = Date.now();
+    const at = (offset: number) => new Date(now + offset).toISOString();
+    const original = { ...row, id, pinnedAt: null, snoozedAt: null, snoozedUntil: null };
+    remoteSessionStore.setDeviceSessions('host', 'Computer', [original]);
+    const read = () => remoteSessionStore.getDeviceSessions('host').find(item => item.id === id)!;
+    const change = Promise.withResolvers<RemoteSession>();
+    const wake = Promise.withResolvers<RemoteSession>();
+    const completeOffline = mountWakeList();
+    mocks.invoke.mockImplementationOnce(() => change.promise).mockImplementationOnce(() => wake.promise);
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+    try {
+      act(() => actions.sessionSwipeControls.onSnooze?.(read()));
+      act(() => actions.confirmSnooze(at(86_400_000)));
+      await act(async () => actions.handleSnoozeClosed());
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      expect(read().snoozedAt).toBe(at(0));
+      await act(async () => { actions.sessionSwipeControls.onSnooze?.(read()); });
+      expect(read().snoozedAt).toBeNull();
+      await completeOffline(read());
+      await act(async () => {
+        if (outcome === 'accepted') change.resolve({ ...original, snoozedAt: at(-30_000), snoozedUntil: at(86_400_000) });
+        else change.reject(new Error('UNSUPPORTED_CAPABILITY'));
+      });
+      expect(mocks.invoke).toHaveBeenCalledWith('host', 'local-db:sessions:patch-meta', [id, { snoozedUntil: null }], expect.anything());
+      await act(async () => { wake.reject(new Error('UNSUPPORTED_CAPABILITY')); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+      await checkLaterReminder({ ...original, snoozedAt: at(-27_000), snoozedUntil: at(172_800_000) }, reload);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(wakeCases)('isolates a wake from another computer with the same task ID ($outcome, reload=$reload)', async ({ outcome, reload }) => {
+    const id = 'same-task';
+    const now = Date.now();
+    const host = { ...row, id, pinnedAt: null, snoozedAt: new Date(now - 60_000).toISOString(), snoozedUntil: tomorrow() };
+    const other = { ...host, canonicalDeviceId: 'other', deviceLinkDeviceId: 'other', snoozedAt: new Date(now + 60_000).toISOString() };
+    remoteSessionStore.clear();
+    remoteSessionStore.setDeviceSessions('other', 'Other', [other]);
+    remoteSessionStore.setDeviceSessions('host', 'Computer', [host]);
+    const read = () => remoteSessionStore.getDeviceSessions('host').find(item => item.id === id)!;
+    expect(remoteSessionStore.getSessions().find(item => item.id === id)?.deviceLinkDeviceId).toBe('other');
+    const wake = Promise.withResolvers<RemoteSession>();
+    const completeOffline = mountWakeList();
+    mocks.invoke.mockImplementationOnce(() => wake.promise);
+    await act(async () => { actions.sessionSwipeControls.onSnooze?.(read()); });
+    expect(mocks.invoke).toHaveBeenCalledWith('host', 'local-db:sessions:patch-meta', [id, { snoozedUntil: null }], expect.anything());
+    remoteSessionStore.setDeviceSessions('other', 'Other', []);
+    expect(read().snoozedAt).toBeNull();
+    await completeOffline(read());
+    await act(async () => {
+      if (outcome === 'accepted') wake.resolve({ ...host, snoozedAt: null, snoozedUntil: null });
+      else wake.reject(new Error('UNSUPPORTED_CAPABILITY'));
+    });
+    await checkLaterReminder({
+      ...host, snoozedAt: new Date(now + 10_000).toISOString(), snoozedUntil: new Date(now + 172_800_000).toISOString(),
+    }, reload);
+  });
+
+  it('uses the selected computer for offline completion even if the other row remains first', async () => {
+    const host = { ...row, id: 'same-visible', pinnedAt: null, snoozedAt: null, snoozedUntil: null };
+    const other = { ...host, deviceLinkDeviceId: 'other', canonicalDeviceId: 'other', snoozedAt: tomorrow(), snoozedUntil: tomorrow() };
+    remoteSessionStore.clear();
+    remoteSessionStore.setDeviceSessions('other', 'Other', [other]);
+    remoteSessionStore.setDeviceSessions('host', 'Computer', [host]);
+    expect(remoteSessionStore.getSessions().find(item => item.id === host.id)?.deviceLinkDeviceId).toBe('other');
+    const completeOffline = mountWakeList();
+    await completeOffline(host);
+    expect(getMobileOfflineInboxIntent('host', host.id)?.basedOnSnoozedAt).toBeNull();
+  });
+
+  it.each(['unchanged', 'replaced'])('checks the computer reminder after a failed online wake (%s)', async mode => {
+    const id = 'wake-before-complete-' + mode;
+    const original = { ...row, id, title: 'Wake', pinnedAt: null, snoozedAt: new Date(Date.now() - 60_000).toISOString(), snoozedUntil: tomorrow() };
+    remoteSessionStore.upsertDeviceSession('host', 'Computer', original);
+    const read = () => remoteSessionStore.getSessions().find(item => item.id === id)!;
+    const wake = Promise.withResolvers<RemoteSession>();
+    let offline = false;
+    function Probe() {
+      actions = useSessionListActions({ preferredRpcDeviceId: 'host', userId: scope[0], inboxMode: true, isDeviceOffline: () => offline });
+      return null;
+    }
+    act(() => root.render(createElement(Probe)));
+    mocks.invoke.mockImplementationOnce(() => wake.promise);
+    await act(async () => { actions.sessionSwipeControls.onSnooze?.(read()); });
+    expect(read().snoozedAt).toBeNull();
+    expect(mocks.invoke).toHaveBeenCalledWith('host', 'local-db:sessions:patch-meta', [id, { snoozedUntil: null }], expect.anything());
+    offline = true;
+    await act(async () => { actions.sessionSwipeControls.onComplete?.(read()); });
+    expect(getMobileOfflineInboxIntent('host', id)?.kind).toBe('complete');
+    await act(async () => { wake.reject(new Error('UNSUPPORTED_CAPABILITY')); });
+    expect(read().snoozedAt).toBe(original.snoozedAt);
+    offline = false;
+    await replay(mode === 'unchanged' ? original : {
+      ...original, snoozedAt: new Date().toISOString(), snoozedUntil: new Date(Date.now() + 172_800_000).toISOString(),
+    });
+    if (mode === 'unchanged') expect(patchMeta).toHaveBeenCalledExactlyOnceWith('host', id, { status: 'archived' });
+    else expect(patchMeta).not.toHaveBeenCalled();
+    expect(getMobileOfflineInboxIntent('host', id)).toBeUndefined();
+  });
+
   it('checks for a computer reminder received during archive preflight', async () => {
     const cached = { ...row };
     await queueMobileOfflineInboxComplete(...scope, row);

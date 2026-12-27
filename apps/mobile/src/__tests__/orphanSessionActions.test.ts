@@ -36,7 +36,9 @@ function callback(file: string, name: string, bindings: Record<string, unknown>)
   }
   visit(source);
   if (!expression) throw new Error(`Missing production callback ${name}`);
-  const compiled = ts.transpileModule(`const fn = ${expression.getText(source)};`, {
+  const lookup = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'getSessionForWrite');
+  const compiled = ts.transpileModule(`${lookup?.getText(source) ?? ''}
+    const fn = ${expression.getText(source)};`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
   return new Function(...Object.keys(bindings), `${compiled}; return fn;`)(...Object.values(bindings));
@@ -51,6 +53,9 @@ function fixture() {
     applySessionPatch: vi.fn(), upsertDeviceSession: vi.fn(), requestReseed: vi.fn(),
     beginSessionListRemovalPreview: vi.fn(() => vi.fn()),
     getSessions: () => [session],
+    getDeviceSessions(deviceId: string) {
+      return this.getSessions().filter(row => row.deviceLinkDeviceId === deviceId || row.canonicalDeviceId === deviceId);
+    },
   };
   const release = vi.fn();
   const isLatest = vi.fn(() => true);

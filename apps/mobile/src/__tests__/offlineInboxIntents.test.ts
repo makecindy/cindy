@@ -400,16 +400,24 @@ describe('mobile offlineInboxIntents', () => {
       expect(saved()).toBe('');
     });
 
-    it('sends once when the save fails', async () => {
-      const { target, patchMeta, replay, reply } = await setup();
-      asyncStorageMock.setItem.mockImplementationOnce(async () => { throw new Error('disk full'); });
-      const running = replay();
-      await vi.waitFor(() => expect(patchMeta).toHaveBeenCalledOnce());
-      expect(patchMeta).toHaveBeenCalledWith(scope[1], scope[2], { snoozedUntil: target });
-      reply();
-      await running;
-      expect(patchMeta).toHaveBeenCalledOnce();
-      expect(pending()).toBeUndefined();
+    it('sends once per replay and warns once when saving the sent reminder repeatedly fails', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        for (let i = 0; i < 2; i++) {
+          const { target, patchMeta, replay, reply } = await setup();
+          asyncStorageMock.setItem.mockRejectedValueOnce(new Error('private failure /private/task'));
+          const running = replay();
+          await vi.waitFor(() => expect(patchMeta).toHaveBeenCalledOnce());
+          expect(patchMeta).toHaveBeenCalledWith(scope[1], scope[2], { snoozedUntil: target });
+          reply();
+          await running;
+          expect(patchMeta).toHaveBeenCalledOnce();
+          expect(pending()).toBeUndefined();
+        }
+        expect(warn).toHaveBeenCalledExactlyOnceWith('[offline-inbox] replay', { phase: 'persist-sent-reminder', code: 'STORAGE_WRITE_FAILED' });
+      } finally {
+        warn.mockRestore();
+      }
     });
 
     it('does not send when the computer already has a newer reminder', async () => {

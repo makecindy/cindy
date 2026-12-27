@@ -73,6 +73,20 @@ import type {
 } from '@/session/sessionRemovalNavigation';
 
 const SWIPE_HAPTIC_FRESH_MS = 4_000;
+const pendingWakes = new Set<{
+  owner: ReturnType<typeof getMobileAuthOwner>;
+  deviceId: string;
+  sessionId: string;
+  snoozedAt: string;
+  isLatest: () => boolean;
+}>();
+
+function getSessionForWrite(sessionId: string, { rpcDeviceId, shardId }: { rpcDeviceId: string; shardId: string }) {
+  const target = remoteSessionStore.getDeviceSessions(rpcDeviceId).find(row => row.id === sessionId);
+  if (target || shardId === rpcDeviceId) return target;
+  return remoteSessionStore.getDeviceSessions(shardId)
+    .find(row => row.id === sessionId && row.canonicalDeviceId === rpcDeviceId);
+}
 
 export function canMarkSessionUnread(
   session: RemoteSession | null | undefined,
@@ -261,9 +275,21 @@ export function useSessionListActions(options?: {
       if (animateListChange) animateListChange(commit);
       else commit();
     });
+    const canRememberWake = patch.snoozedUntil === null && !sessionPendingWrites.pendingFields(session.id)
+      .some(field => field === 'snoozedAt' || field === 'snoozedUntil');
+    let releaseWake: (() => void) | undefined;
     const applyOptimistic = () => {
       if (!write.isLatest()) return;
-      rollbackSession = remoteSessionStore.getSessions().find((s) => s.id === session.id) ?? session;
+      const current = getSessionForWrite(session.id, devices);
+      rollbackSession = current ?? session;
+      if (canRememberWake && current?.snoozedAt) {
+        const wake = {
+          owner: cacheOwner, deviceId: rpcDeviceId, sessionId: session.id,
+          snoozedAt: current.snoozedAt, isLatest: write.isLatest,
+        };
+        pendingWakes.add(wake);
+        releaseWake = () => pendingWakes.delete(wake);
+      }
       remoteSessionStore.applySessionPatch(shardId, session.id, localPatch);
       onApplied?.();
       applied = true;
@@ -393,6 +419,7 @@ export function useSessionListActions(options?: {
       throw err;
     } finally {
       releasePending();
+      releaseWake?.();
       if (finishInboxWrite) {
         await finishInboxWrite(inboxConfirmed && isMobileAuthOwnerCurrent(cacheOwner)).catch(notifyCacheWriteFailure);
       }
@@ -426,8 +453,14 @@ export function useSessionListActions(options?: {
   ): Promise<boolean> | null => {
     const devices = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
     if (!devices) return null;
-    const rawHostSession =
-      remoteSessionStore.getSessions().find((row) => row.id === session.id) ?? session;
+    const current = getSessionForWrite(session.id, devices);
+    const source = session.canonicalDeviceId || session.deviceLinkDeviceId;
+    if (!current && source && source !== devices.rpcDeviceId && kind !== 'undo-complete') return null;
+    const rawHostSession = current ?? session;
+    const wake = kind === 'complete' && !rawHostSession.snoozedAt
+      ? [...pendingWakes].find(entry => entry.sessionId === session.id && entry.deviceId === devices.rpcDeviceId
+        && isMobileAuthOwnerCurrent(entry.owner) && entry.isLatest())
+      : undefined;
     const activityAtComplete =
       kind === 'complete'
         ? remoteSessionStore.getSessionLiveActivity(session.id, devices.rpcDeviceId)
@@ -444,7 +477,7 @@ export function useSessionListActions(options?: {
                   userIdRef.current,
                   devices.rpcDeviceId,
                   session.id,
-                  rawHostSession,
+                  wake ? { ...rawHostSession, snoozedAt: wake.snoozedAt } : rawHostSession,
                   expectedCompletionToken ? { expectedCompletionToken } : undefined,
                 )
               : queueMobileOfflineInboxSnooze(
