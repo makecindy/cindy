@@ -11,6 +11,7 @@ import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-lin
 import { test, after } from 'node:test';
 import { createInterface } from 'node:readline';
 import assert from 'node:assert/strict';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT, CONTINUE_AFTER_ERROR_PROMPT, INTERRUPTED_TOOL_RESULT_GUIDANCE } from '@cindy/maker-shared/synthetic-trigger';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
@@ -49,6 +50,7 @@ import { AUTH_SESSION_KEY } from '../../../desktop/src/main/authCredentialKeys.t
 
 import { createHostHistoryReader, readMessagesList } from './history.ts';
 import { createInputQueue, holdTaskForProfile, PROFILE_HOLD_LOCK } from './input-queue.mjs';
+import { forgetKnownOrcaWorkerSession, markKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.ts';
 import { createDesktopTaskActionAuthorizer } from '../../../desktop/src/main/maker-ipc/taskActionHost.ts';
 import { bindTaskActionInput, captureTaskActionDeliveryGuard, copyLocalTaskActionDeliveryBaseline, readPersistedLocalTaskActionAuth, tagLocalTaskActionDeliveryGuard, taskActionInputGuard } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
 import { withToolCallAuthority } from '../../../../packages/lizi-mcps/src/tool-call-authority.ts';
@@ -1161,6 +1163,57 @@ test('remote task handoff inherits the target Plan intent only for plugin delega
   }
 });
 
+test('pluginTaskQueue enqueueInput and enqueueAgentInput inherit target Plan mode from the stored session', async t => {
+  const planBySession = new Map([
+    ['task-plan-on', true],
+    ['task-plan-off', false],
+    ['agent-plan-on', true],
+    ['agent-plan-off', false],
+  ]);
+  const persisted = new Map();
+  const h = createHarness({
+    readSession: async id => ({
+      id, status: 'active', agentKind: 'codex', model: 'stored-model',
+      workingDir: '/tmp', providerId: 'xd', permissionMode: 'ask',
+      planModeEnabled: planBySession.get(id) ?? false,
+    }),
+    persistQueueSnapshot: (id, snapshot) => { persisted.set(id, snapshot); return true; },
+    loadQueueSnapshot: id => persisted.get(id) ?? [],
+    getPersistedClientIds: id => {
+      const saved = persisted.get(id);
+      const items = Array.isArray(saved) ? saved : (saved?.items ?? saved?.pendingQueue ?? []);
+      return new Set(items.map(entry => entry.clientId));
+    },
+  });
+  t.after(() => h.queue.dispose());
+  h.queue.bindPluginTaskLifecycle({ onAccepted: async () => {}, onDiscarded() {}, onSettled() {} });
+  const pluginQueue = h.queue.pluginTaskQueue(() => true);
+
+  for (const [id, expected] of [['task-plan-on', true], ['task-plan-off', false]]) {
+    const receipt = await pluginQueue.enqueueInput(id, `plugin-task:${id}`, 'continue task', 'test-plugin', async () => {}, {
+      files: [], contextFiles: [], assertPending() {}, onQueueAcceptanceStarted() {},
+    });
+    assert.deepEqual(receipt, { ok: true });
+    await waitFor(() => h.maker.getSession(id)?.sendOptions.length === 1);
+    assert.equal(h.maker.getSession(id).options.planMode, expected);
+    assert.equal(h.maker.getSession(id).sendOptions.at(-1).planMode, expected);
+  }
+
+  for (const [id, expected] of [['agent-plan-on', true], ['agent-plan-off', false]]) {
+    const receipt = await pluginQueue.enqueueAgentInput(id, {
+      clientId: `plugin-agent:${id}`,
+      text: 'continue agent task',
+      persistedContent: 'continue agent task',
+      sourcePlugin: { pluginId: 'test-plugin' },
+      onQueueAcceptanceStarted() {},
+    }, async () => {});
+    assert.equal(receipt.ok, true);
+    await waitFor(() => h.maker.getSession(id)?.sendOptions.length === 1);
+    assert.equal(h.maker.getSession(id).options.planMode, expected);
+    assert.equal(h.maker.getSession(id).sendOptions.at(-1).planMode, expected);
+  }
+});
+
 test('valid App messages keep source metadata and escape native commands', async () => {
   const owner = {};
   const h = createHarness({ getOwner: () => owner, loadClearBoundary: async () => null });
@@ -1597,6 +1650,31 @@ test('input queued during a reply reaches a session that only waits for backgrou
   assert.match(steered[0], /second/);
   assert.deepEqual(session.sent, ['first']);
   assert.deepEqual(h.queue.projection('background-wait').pendingQueue, []);
+});
+
+test('input stays queued while a model switch is pending and only background tasks run', async t => {
+  const pendingSwitches = new Set(['background-switch']);
+  const h = createHarness({ hasPendingAgentSwitch: id => pendingSwitches.has(id) });
+  t.after(() => h.queue.dispose());
+  await enqueue(h, 'background-switch', { clientId: 'a', text: 'first' });
+  const session = h.maker.getSession('background-switch');
+  session.capabilities = { ...session.capabilities, sameTurnSteer: { supported: true } };
+  let awaiting = false;
+  session.isAwaitingBackgroundTasks = () => awaiting;
+  session.isTurnRunning = () => true;
+  const steered = [];
+  session.steer = async message => { awaiting = false; steered.push(message.content); return { accepted: true }; };
+  await h.queue.enqueue('background-switch', { clientId: 'b', text: 'second' });
+  awaiting = true;
+  session.emit({ type: 'done', turnContinuationId: 0 });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(steered, []);
+  assert.deepEqual(h.queue.projection('background-switch').pendingQueue.map(item => item.clientId), ['b']);
+  pendingSwitches.delete('background-switch');
+  h.queue.wakeSession('background-switch', 'pending-switch-cleared');
+  await waitFor(() => steered.length === 1);
+  assert.match(steered[0], /second/);
+  assert.deepEqual(h.queue.projection('background-switch').pendingQueue, []);
 });
 
 test('a failed tool write keeps later reply writes ordered until explicit retry', async () => {
@@ -2554,6 +2632,22 @@ test('updateContent updates queued item text and preserves metadata', async () =
   assert.deepEqual(updatedItem.files, [{ id: 'f1' }]);
   assert.equal(updatedItem.chatMessage.text, 'updated text');
   assert.equal(updatedItem.chatMessage.content, 'updated text');
+});
+
+test('queued Worker input is visible to review until the owner withdraws it', async t => {
+  const h = createHarness();
+  const id = 'queued-worker-review';
+  markKnownOrcaWorkerSession(id);
+  t.after(() => forgetKnownOrcaWorkerSession(id));
+  await enqueue(h, id, { clientId: 'active', text: 'Write a report' });
+  assert.equal(h.queue.hasQueuedWorkerUserInput(id), false);
+  await enqueue(h, id, { clientId: 'new', text: 'Only inspect' });
+  assert.equal(h.queue.hasQueuedWorkerUserInput(id), true);
+  await h.queue.updateText(id, 'new', 'Do not write any files');
+  assert.equal(h.queue.hasQueuedWorkerUserInput(id), true);
+  await h.queue.remove(id, 'new');
+  assert.equal(h.queue.hasQueuedWorkerUserInput(id), false);
+  assert.equal(h.maker.getSession(id).sent.length, 1);
 });
 
 test('updateText and move modify pending queue entries', async () => {
@@ -5446,6 +5540,8 @@ async function modelChangeRuntime(t, { agent = 'claude-code', queue = {}, log = 
     models: { [agent]: view.models[agent].map(entry => (entry.id === from ? switchModel(to) : entry)) } })); };
   const invoke = createHostService({
     setSessionModel: (...args) => selection.setModel(...args),
+    setSessionEffort: (...args) => selection.setEffort(...args),
+    setSessionFastMode: (...args) => selection.setFastMode(...args),
     getSessionAgentSwitchIntent: id => selection.readIntent(id),
   });
   const selectFromPhone = (id, model, providerId) => runDeviceLinkInvokeContext({
@@ -5559,6 +5655,39 @@ test('Host local model restart: an account boundary and a desktop hold protect t
   r.h.queue.holdForDesktop('desktop owns the profile');
   await assert.rejects(r.selection.setModel(id, 'big', 'prov-a'), { code: 'PRECONDITION_FAILED' });
   assert.equal(r.row(id).pending_model_choice, saved);
+});
+
+test('Host local model restart: an effort change after restart keeps the pending model with the new effort', async t => {
+  const r = await modelChangeRuntime(t);
+  const id = 'restart-axis';
+  await r.createTask(id);
+  for (const model of r.views.current[0].models['claude-code']) {
+    model.efforts = ['low', 'high'];
+    model.defaultEffort = 'low';
+    model.supportsFastMode = true;
+  }
+  await r.runTurn(id, 'initial');
+  const picked = await r.invoke('/api/sessions/set-model', {
+    sessionId: id, model: 'small', providerId: 'prov-a', selection: { effort: 'low', fastMode: false },
+  });
+  assert.equal(picked.body.pendingUntilSend, true);
+  await r.h.maker.closeSession(id);
+  r.restart();
+  await r.invoke('/api/sessions/set-effort', { sessionId: id, effort: 'high' });
+  await r.invoke('/api/sessions/set-fast-mode', { sessionId: id, fastMode: true });
+  const intent = (await r.invoke('/api/sessions/agent-switch-intent', { sessionId: id })).body;
+  assert.equal(intent?.model, 'small');
+  assert.equal(intent?.effort, 'high');
+  assert.equal(intent?.fastMode, true);
+  assert.equal(r.row(id).model, 'big');
+  const live = await r.runTurn(id, 'after-restart');
+  assert.equal(live.options.model, 'small');
+  assert.equal(live.options.effort, 'high');
+  assert.equal(live.options.fastMode, true);
+  assert.equal(r.row(id).model, 'small');
+  assert.equal(r.row(id).effort, 'high');
+  assert.equal(r.row(id).fast_mode, 1);
+  assert.equal(r.row(id).pending_model_choice, null);
 });
 
 test('owner dispatch rebuilds Claude and hot Pi on the host-verified window and keeps an unverifiable Pi route', async t => {
@@ -8502,6 +8631,48 @@ test('Host plain session links require a matching local device before suggesting
     assert.doesNotMatch(wire, /get_chat_history/);
     assert.match(wire, /cross-computer reading is unavailable/);
   }
+});
+
+test('Host sends its own message body only for links to this device', async t => {
+  let localDeviceId = 'host-A';
+  const h = createHarness({ getLocalDeviceId: () => localDeviceId });
+  t.after(() => h.queue.dispose());
+  const { sessions, messages } = await import('../../../desktop/src/main/localDb/schema.ts');
+  const { eq } = await import('drizzle-orm');
+  const db = unitDatabase.drizzle;
+  await db.insert(sessions).values({ id: 'quoted-source', title: 'Quoted', workingDir: '/tmp', model: 'fixture', createdAt: 1, updatedAt: 1 });
+  await db.insert(messages).values({ id: 'quoted-row', clientId: 'quoted-message', sessionId: 'quoted-source', role: 'assistant', content: 'Host body', createdAt: 100 });
+  t.after(async () => {
+    await db.delete(messages).where(eq(messages.sessionId, 'quoted-source'));
+    await db.delete(sessions).where(eq(sessions.id, 'quoted-source'));
+  });
+  let count = 0;
+  const send = async (device, captured) => {
+    const id = 'quoting-task-' + count++;
+    const href = 'cindy://session/quoted-source?message=quoted-message' + (device ? '&device=' + encodeURIComponent(device) : '');
+    const agentReferences = [{ kind: 'message', start: 0, end: href.length, href,
+      sessionId: 'quoted-source', messageClientId: 'quoted-message', ...(captured ? { text: captured } : {}) }];
+    await enqueue(h, id, { clientId: id + '-ref', text: href, agentReferences, persistedContent: JSON.stringify({ text: href, agentReferences }) });
+    const wire = h.maker.getSession(id).sent[0];
+    const saved = JSON.parse(h.persisted.find(row => row.clientId === id + '-ref').content);
+    assert.equal(saved.text, href);
+    const body = wire.match(/Content:\n(.*)\n/)[1];
+    assert.equal(saved.agentReferences[0].text ?? '(message content unavailable)', body);
+    return body;
+  };
+  const unavailable = '(message content unavailable)';
+  assert.equal(await send('host-B', 'Other body'), 'Other body');
+  assert.equal(await send('host-B'), unavailable);
+  assert.equal(await send(sharedTaskHostPeer('task-1', 'host-B'), 'Other body'), 'Other body');
+  assert.equal(await send('host-A', 'Captured body'), 'Host body');
+  assert.equal(await send(sharedTaskHostPeer('task-1', 'host-A'), 'Captured body'), 'Host body');
+  assert.equal(await send(undefined, 'Captured body'), 'Host body');
+  localDeviceId = null;
+  assert.equal(await send('host-A', 'Captured body'), unavailable);
+  localDeviceId = 'host-A';
+  await db.update(messages).set({ rewindAt: 200 }).where(eq(messages.id, 'quoted-row'));
+  assert.equal(await send('host-A', 'Captured body'), unavailable);
+  assert.equal(await send(sharedTaskHostPeer('task-1', 'host-A'), 'Captured body'), unavailable);
 });
 
 test('Host session links follow device changes while waiting on the same task', { timeout: ENQUEUE_EVENT_LIMIT_MS }, async t => {
@@ -13444,6 +13615,23 @@ test('a runtime retirement that failed after its turn is saved and published as 
   await waitFor(() => f.rows('assistant').includes(notice));
   assert.deepEqual(f.rows('assistant'), [notice]);
   assert.deepEqual(f.published.filter(event => event.type === 'text').map(event => event.data.text), [notice]);
+});
+
+test('a Claude Code helper notice is saved and published in the user\'s language', { timeout: 30_000 }, async t => {
+  bindHostUiText(() => ['zh-CN']);
+  t.after(() => configureUiText((_key, fallback) => fallback));
+  const f = await preparationFixture(t, 'helper-notice');
+  const fallback = 'cindy_helper is enabled but unavailable in this task. Task result reporting may be unavailable.';
+  f.turnEvent({ type: 'error', source: 'claude-code', data: { code: 'CINDY_EXPECTED_HELPER_UNAVAILABLE', message: fallback, isTerminal: false } });
+  f.turnEvent({ type: 'text', source: 'claude-code', standaloneText: true, data: { code: 'CINDY_EXPECTED_HELPER_UNAVAILABLE', text: fallback, isFinal: true } });
+  await f.endTurn();
+  const notice = '此任务已启用 cindy_helper，但目前不可用，任务结果可能无法回传。';
+  await waitFor(() => f.rows('assistant').includes(notice));
+  assert.deepEqual(f.rows('assistant'), [notice]);
+  const errors = f.published.filter(event => event.type === 'error');
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0].data.message, notice);
+  assert.equal(JSON.stringify(f.published).includes(fallback), false);
 });
 
 test('a runtime retirement receipt after the owner changed saves and publishes nothing', { timeout: 30_000 }, async t => {

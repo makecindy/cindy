@@ -18,6 +18,7 @@ export const PROVIDER_SHARE_PARTY_USAGE_NOTES = {
   recovery: '实例第一次被读或写时先核文件：不存在按空表；存在但读不了、不是 JSON、版本不是 1 或 rows 不是数组都按预载失败处理，实例作废，读写全部拒绝，磁盘原样保留，修好后下次访问重新恢复。不改桌面 store 的解析与格式。',
   executor: '只记本机实际执行的用量：本人（local）与分组（group，只记到别人的分组，不能是本机）由会话归因决定；设备与中继用量按捕获时绑定的控制者记，换成别的对端、本机自己或换号后都拒绝，不替别的设备代报。分享对端（来宾或属主的分享标识）一律拒绝：来宾用量只进分享用量台账，要分享与回执授权，与桌面 recordGuestUsage 的分流一致，不会在 party 文件里再记一份。',
   reports: 'acceptReport 只能由已核验设备链接与同账号的分组入站调用（7a 的 assertBeforeCommit 经 admit 传入：设备链接、同账号、控制端在线、账号戳、hold、hold 代次与分组写权），admit 必填，在入队前、事务内和替换前一刻各核一次，任一次失败都不落盘、不记序号。分组属主收到成员报量时按认证的报送设备落 reported 行，报送设备不能是本机，local 成员键的行丢弃；同一设备按序号去重：在写闸同一文件队列里核序号，不大于已应用的（含并发重复）返回 false、不再写，调用方照桌面回 committed。没有用带 key 的事务，不占用写闸回执水位。序号水位只在实例内存里，与桌面一致。合装时直接接到 7a 分组入站的 acceptReportedUsage：7a 等它返回 true（已落盘）才按已提交回执回复，失败不记序号，成员重试。桌面同步 void 的 replaceReportedUsage 不等落盘，不能拿来代替。',
+  reporter: 'reporter() 给分组上报读本机的分组行，只交已落盘的数据：写入改内存前先留一份分组行底稿，落盘期间上报的属主名单和行都取底稿，写完（committed）才读到新值；写盘失败或写权撤销则作废实例，下次从磁盘重读，所以没落盘的用量不会报出去。日期窗口沿用 store 的 groupReport。落盘后才触发通知，通知带上写入时的账号，只发给钉住同一账号的上报器：落盘那一刻边界未定也不丢通知，换号后也不会通知到新账号的上报器。上报器随后按最新数据再报；读行被拒（hold、换代、换号，或实例在落盘中途被作废）时上报器保留待报项自己重试。创建上报器要能读到属主名单，hold、边界未定、文件读不了，或同一文件还有旧实例的写入没落盘时会直接抛错，调用方须在恢复后重建，不能当作没有待报。属主视图和额度读口不变，落盘期间仍读当前实例。',
   views: 'partyUsage() 返回按当前代次与账号钉住的只读视图（同一作用域内是同一对象），读方法每次核作用域和写闸状态，写方法一律拒绝；作用域一变旧视图立即报 PRECONDITION_FAILED。current() 只在已恢复（或可同步恢复）时返回视图，给需要「可读证明」的额度判断。',
 } as const;
 
@@ -55,7 +56,7 @@ export interface SharePartyUsageSources {
   isProfileHeld(): boolean;
   open(file: string, options: { transactionCheck(): void }): Store;
   inspect(file: string): void;
-  groupUsageChanged?(ownerDeviceId: string, day: string): void;
+  groupUsageChanged?(ownerDeviceId: string, day: string, account: string): void;
 }
 
 interface Instance {
@@ -63,6 +64,7 @@ interface Instance {
   readonly file: string;
   store: Store;
   readonly reports: Map<string, number>;
+  saved: ReadonlyMap<string, ProviderGroupUsageReportRow[]> | null;
   recovered: boolean;
   dropped: boolean;
   guard: Check | null;
@@ -107,6 +109,10 @@ function usable(usage: PartyUsageRecord): boolean {
   return !!usage.kind && !!usage.providerId && !!usage.memberKey && usage.samples.length > 0;
 }
 
+function groupRows(store: Store): ReadonlyMap<string, ProviderGroupUsageReportRow[]> {
+  return new Map(store.groupOwners().map(owner => [owner, store.groupReport(owner, null)]));
+}
+
 export function createSharePartyUsage(sources: SharePartyUsageSources) {
   const { writer } = sources;
   let cache: Instance | null = null;
@@ -124,7 +130,7 @@ export function createSharePartyUsage(sources: SharePartyUsageSources) {
   function acquire(key: string, scope: PartyUsageScope): Instance {
     if (cache && cache.key === key && !cache.dropped) return cache;
     if (cache) drop(cache);
-    const instance = { key, file: scope.file, reports: new Map(), recovered: false, dropped: false, guard: null } as unknown as Instance;
+    const instance = { key, file: scope.file, reports: new Map(), saved: null, recovered: false, dropped: false, guard: null } as unknown as Instance;
     instance.store = sources.open(scope.file, { transactionCheck: () => (instance.guard ?? changed)() });
     cache = instance;
     return instance;
@@ -218,6 +224,7 @@ export function createSharePartyUsage(sources: SharePartyUsageSources) {
         let value: T | null;
         let flushing: Promise<void> | null = null;
         try {
+          instance.saved = groupRows(instance.store);
           value = mutate(instance);
           if (value !== null) flushing = instance.store.flush();
         } catch (error) {
@@ -235,6 +242,7 @@ export function createSharePartyUsage(sources: SharePartyUsageSources) {
         return value;
       } finally {
         instance.guard = null;
+        instance.saved = null;
         const left = (saves.get(scope.file) ?? 1) - 1;
         if (left > 0) saves.set(scope.file, left);
         else saves.delete(scope.file);
@@ -269,7 +277,7 @@ export function createSharePartyUsage(sources: SharePartyUsageSources) {
         const owner = usage.groupDeviceId;
         if (!owner || owner === self() || usage.memberKey === PROVIDER_GROUP_LOCAL_MEMBER_KEY) refused();
         const day = await record({ kind: 'group', deviceId: owner }, usage, { account, admit, grant: 'account' });
-        if (day) sources.groupUsageChanged?.(owner, day);
+        if (day) sources.groupUsageChanged?.(owner, day, account);
         return day;
       },
     };
@@ -313,15 +321,23 @@ export function createSharePartyUsage(sources: SharePartyUsageSources) {
       const scope = sources.scope();
       if (!scope || accountOf(scope) !== account) changed();
     };
+    const read = () => {
+      assertCurrent();
+      const store = live(currentKey() ?? changed());
+      return { store, saved: cache?.saved ?? null };
+    };
     return {
+      account,
       assertCurrent,
       owners(): string[] {
-        assertCurrent();
-        return partyUsage().groupOwners();
+        const { store, saved } = read();
+        return saved ? [...saved.keys()] : store.groupOwners();
       },
       rows(ownerDeviceId: string, sinceDay: string | null): ProviderGroupUsageReportRow[] {
-        assertCurrent();
-        return partyUsage().groupReport(ownerDeviceId, sinceDay);
+        const { store, saved } = read();
+        if (!saved) return store.groupReport(ownerDeviceId, sinceDay);
+        const days = new Set(store.groupReport(ownerDeviceId, sinceDay).map(row => row.day));
+        return (saved.get(ownerDeviceId) ?? []).filter(row => days.has(row.day));
       },
     };
   }

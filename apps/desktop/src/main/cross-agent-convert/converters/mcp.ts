@@ -62,6 +62,123 @@ async function readStrictUtf8TomlIfExists(p: string): Promise<{ raw: string; par
   return { raw, parsed: parseCodexConfigToml(raw) as Record<string, unknown> };
 }
 
+const TOML_BARE_KEY = /^[A-Za-z0-9_-]+$/;
+
+function formatTomlString(value: string): string {
+  const text = (value as string & { toWellFormed?: () => string }).toWellFormed?.() ?? value;
+  return JSON.stringify(text).replaceAll('\x7f', '\\u007f');
+}
+
+function formatTomlInlineKey(key: string): string {
+  return TOML_BARE_KEY.test(key) ? key : formatTomlString(key);
+}
+
+function formatTomlInlineValue(value: unknown): string {
+  if (typeof value === 'string') return formatTomlString(value);
+  if (typeof value === 'number') {
+    if (Number.isNaN(value)) return 'nan';
+    if (value === Infinity) return 'inf';
+    if (value === -Infinity) return '-inf';
+    if (Number.isInteger(value) && !Number.isSafeInteger(value)) return value.toFixed(1);
+    return String(value);
+  }
+  if (typeof value === 'boolean') return String(value);
+  if (Array.isArray(value)) {
+    const items = value.map((item) => {
+      if (item === null || item === undefined) throw new TypeError('cannot serialize null array item');
+      return formatTomlInlineValue(item);
+    });
+    return items.length === 0 ? '[]' : `[ ${items.join(', ')} ]`;
+  }
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    const entries = Object.keys(record)
+      .filter((key) => record[key] !== null && record[key] !== undefined)
+      .map((key) => `${formatTomlInlineKey(key)} = ${formatTomlInlineValue(record[key])}`);
+    return entries.length === 0 ? '{}' : `{ ${entries.join(', ')} }`;
+  }
+  throw new TypeError(`cannot serialize TOML value of type ${typeof value}`);
+}
+
+function skipTomlString(text: string, start: number): number {
+  const quote = text[start];
+  const triple = text.startsWith(quote.repeat(3), start);
+  let i = start + (triple ? 3 : 1);
+  while (i < text.length) {
+    const c = text[i];
+    if (quote === '"' && c === '\\') {
+      i += 2;
+      continue;
+    }
+    if (!triple) {
+      if (c === quote) return i;
+      i += 1;
+      continue;
+    }
+    if (c === quote) {
+      let run = 1;
+      while (text[i + run] === quote) run += 1;
+      if (run >= 3) return i + run - 1;
+      i += run;
+      continue;
+    }
+    i += 1;
+  }
+  return -1;
+}
+
+function findInlineTableClose(text: string, open: number): number {
+  let depth = 0;
+  for (let i = open; i < text.length; ) {
+    const c = text[i];
+    if (c === '"' || c === "'") {
+      const end = skipTomlString(text, i);
+      if (end < 0) return -1;
+      i = end + 1;
+      continue;
+    }
+    if (c === '#') {
+      while (i < text.length && text[i] !== '\n' && text[i] !== '\r') i += 1;
+      continue;
+    }
+    if (c === '{') {
+      depth += 1;
+    } else if (c === '}') {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+    i += 1;
+  }
+  return -1;
+}
+
+function insertIntoInlineMcpServers(
+  raw: string,
+  parsed: Record<string, unknown>,
+  addedServers: McpServerMap,
+): string[] {
+  const hasBom = raw.startsWith('\uFEFF');
+  const body = hasBom ? raw.slice(1) : raw;
+  const entries = Object.entries(addedServers)
+    .map(([name, server]) => `${formatTomlInlineKey(name)} = ${formatTomlInlineValue(server)}`)
+    .join(', ');
+  const hasExisting = Object.keys(extractMcpServersFromToml(parsed)).length > 0;
+  const inlineMcpServers = /(?:^|\n)[ \t]*(?:mcp_servers|"mcp_servers"|'mcp_servers')[ \t]*=[ \t]*\{/g;
+  const candidates: string[] = [];
+  for (const match of body.matchAll(inlineMcpServers)) {
+    const open = (match.index ?? 0) + match[0].length - 1;
+    const close = findInlineTableClose(body, open);
+    if (close < 0) continue;
+    let insertAt = close;
+    while (insertAt > open + 1 && (body[insertAt - 1] === ' ' || body[insertAt - 1] === '\t')) insertAt -= 1;
+    const additions = hasExisting ? [`, ${entries}`, ` ${entries}`] : [` ${entries}`];
+    for (const addition of additions) {
+      candidates.push(`${hasBom ? '\uFEFF' : ''}${body.slice(0, insertAt)}${addition}${body.slice(insertAt)}`);
+    }
+  }
+  return candidates;
+}
+
 function mergeMcpServersIntoToml(raw: string, parsed: Record<string, unknown>, addedServers: McpServerMap): string {
   const eol = raw.includes('\r\n') ? '\r\n' : '\n';
   const block = stringifyToml({ mcp_servers: addedServers }).replace(/\r?\n/g, eol);
@@ -82,7 +199,17 @@ function mergeMcpServersIntoToml(raw: string, parsed: Record<string, unknown>, a
   } catch {
     reparsed = null;
   }
-  return isDeepStrictEqual(reparsed, merged) ? appended : stringifyToml(merged);
+  if (isDeepStrictEqual(reparsed, merged)) return appended;
+  for (const candidate of insertIntoInlineMcpServers(raw, parsed, addedServers)) {
+    let candidateParsed: unknown;
+    try {
+      candidateParsed = parseCodexConfigToml(candidate);
+    } catch {
+      continue;
+    }
+    if (isDeepStrictEqual(candidateParsed, merged)) return candidate;
+  }
+  return stringifyToml(merged);
 }
 
 function extractMcpServersFromJson(json: unknown): McpServerMap {

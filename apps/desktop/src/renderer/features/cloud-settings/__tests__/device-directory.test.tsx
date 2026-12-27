@@ -96,7 +96,6 @@ function renderDevices(unified = false) {
                 cloud={cloud}
                 peerLinks={{ links: [], relayRttMs: null, takenAt: 0 }}
                 relayName="Official"
-                presentation="settings"
               />
             ) : (
               <>

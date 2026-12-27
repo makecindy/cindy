@@ -7,6 +7,7 @@ import {
   readBotGroupQuoteCard,
   readBotGroupTaskCard,
   readBotGroupThreadShareCard,
+  stripBotGroupAttachmentLinks,
 } from '../../shared/botGroupChat.js';
 
 export interface ThreadMessage {
@@ -425,13 +426,13 @@ const THREAD_PREVIEW_TEXT_MAX = 280;
 
 export function threadPreviewText(message: ThreadMessage): string {
   if (readBotGroupThreadShareCard(message)) return '';
-  const text = message.content
+  const text = stripBotGroupAttachmentLinks(message.content
     .flatMap(block => {
       if (block.type === 'media') return [];
       if (readBotGroupQuoteCard(block) || readBotGroupProcessCard(block) || readBotGroupTaskCard(block) || readBotGroupLiveTaskCard(block)) return [];
       return [botGroupOwnWords(block.text ?? block.fallback ?? '')];
     })
-    .join(' ')
+    .join(' '))
     .replace(/\[([^\]]+)\]\((?:https?:\/\/|mailto:)[^)\s]+(?:\s+"[^"]*")?\)/g, '$1')
     .replace(/\s+/g, ' ')
     .trim();

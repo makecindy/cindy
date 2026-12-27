@@ -184,6 +184,7 @@ export function RemoteDesktopToolbar(props: ComponentProps<typeof Toolbar>) {
                       flex: 1,
                       alignItems: "center",
                       justifyContent: "center",
+                      opacity: unavailable ? 0.4 : 1,
                     }}
                   >
                     <Icon

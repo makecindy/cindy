@@ -328,18 +328,18 @@ describe('structured diagnostic events', () => {
   });
 });
 
-it('keeps peak work and live holder counts within the burst metadata budget', () => {
+it('keeps every peak work measurement within the burst metadata budget', () => {
   const sink = vi.fn();
   setStructuredDiagnosticSink(sink);
   const signal = {
     code: 'JS_STALL_BURST' as const, durationMs: 2300, stallCount: 3, foregroundElapsedMs: 9000,
-    ...stallContext, storeRebuildMs: 140.4, storeNotifyMs: 0, homeBuildMs: 1030.7,
+    ...stallContext, longTaskMs: 2210.4, frameHandleMs: 140.4, messageBuildMs: 1030.7, cryptoMs: 0,
   };
   recordMobileHealth(signal, 0);
   expect(queued(sink.mock.calls[0]![0])?.meta).toEqual({
     appState: 'active', durationMs: 2300, stallCount: 3, foregroundElapsedMs: 9000,
-    heapMiBTotal: 1572, historyConsumerCount: 3, storeSubscriberCount: 24, mountedWebViewCount: 1,
-    storeRebuildMs: 140, storeNotifyMs: 0, homeBuildMs: 1031,
+    heapMiBTotal: 1572, historyConsumerCount: 3, mountedWebViewCount: 1,
+    longTaskMs: 2210, frameHandleMs: 140, messageBuildMs: 1031, cryptoMs: 0,
   });
 });
 

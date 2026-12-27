@@ -118,6 +118,48 @@ describe('loadAllCommands Learn fallback', () => {
   });
 });
 
+it('pairs forced Device Link Pi reads only within one refresh', async () => {
+  stubCommandLists({ success: true, skills: [] });
+  const invoke = vi.fn(async (_device: string, _channel: string, _args: [string, { paletteRefreshId?: string }]) =>
+    ({ success: true, commands: [], skills: [] }));
+  Object.assign(window.electronAPI, { deviceLink: { invoke } });
+  await loadAllCommands('pi', '/project', { forceReload: true }, 'task-computer');
+  await loadAllCommands('pi', '/project', { forceReload: true }, 'task-computer');
+  const ids = invoke.mock.calls.map(([, , args]) => args[1].paletteRefreshId);
+  expect(ids).toEqual([expect.any(String), ids[0], expect.any(String), ids[2]]);
+  expect(ids[0]).not.toBe(ids[2]);
+});
+
+it('returns newly installed skills when forced Pi refreshes share a queued skill read', async () => {
+  stubCommandLists({ success: true, skills: [] });
+  const installed = [skill({ name: 'first' })];
+  const inspections = new Map<string, UnifiedCommand[]>();
+  let release!: () => void;
+  const blocked = new Promise<void>((resolve) => { release = resolve; });
+  const commands = vi.fn(async (_agent: string, { paletteRefreshId }: { paletteRefreshId: string }) => {
+    inspections.set(paletteRefreshId, [...installed]);
+    return { success: true, commands: [] };
+  });
+  const skills = vi.fn(async (_agent: string, { paletteRefreshId }: { paletteRefreshId: string }) => {
+    const snapshot = inspections.get(paletteRefreshId) ?? [...installed];
+    await blocked;
+    return { success: true, skills: snapshot };
+  });
+  Object.assign(window.electronAPI.maker, { listAgentCommands: commands, listAgentSkills: skills });
+  const refresh = () => loadAllCommands('pi', '/project', { forceReload: true });
+  const first = refresh();
+  const second = refresh();
+  await vi.waitFor(() => expect(commands).toHaveBeenCalledTimes(2));
+  const added = skill({ name: 'added' });
+  installed.push(added);
+  const latest = refresh();
+  await vi.waitFor(() => expect(commands).toHaveBeenCalledTimes(3));
+  release();
+  const results = await Promise.all([first, second, latest]);
+  expect(skills).toHaveBeenCalledTimes(2);
+  expect(results[2]).toContainEqual(added);
+});
+
 describe('shared-task guest palette', () => {
   it('lists only this computer\'s Desktop commands instead of asking the host or this computer for its agent roster', async () => {
     stubCommandLists({ success: true, skills: [skill({ name: 'local-only' })] }, {

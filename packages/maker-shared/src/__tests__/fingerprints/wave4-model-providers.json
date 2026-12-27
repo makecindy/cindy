@@ -14,6 +14,7 @@
   "maker:provider:models-refresh": "097fb0c6c9f5818c",
   "maker:provider:qianfan-quota-connection": "93ab3c5fad4de4a6",
   "maker:provider:test-connection": "5c2a62a8b3dc4768",
+  "maker:provider:test-connection:v2": "62c039887f53d5b3",
   "maker:sync-provider-model-memory": "5efd50137481bc5d",
   "model-access:rotate": "bd9bfc67ade3d936",
   "model-groups:apply-switch-offer": "f9e658289b756ccc",

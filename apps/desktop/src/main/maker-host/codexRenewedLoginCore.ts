@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { createLogger } from '../../../desktop/src/main/logger.js';
-import { renameSyncWithRetry, stageExclusiveFileSync } from '../../../desktop/src/main/utils/atomicWriteFile.js';
+import { createLogger } from '../logger.js';
+import { renameSyncWithRetry, stageExclusiveFileSync } from '../utils/atomicWriteFile.js';
 
 export const CODEX_RENEWED_LOGIN_NOTES = {
   replace: 'The Host shares the Codex login file with a desktop app that may open, sign in or sign out while a renewal is in flight. '

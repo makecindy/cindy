@@ -243,6 +243,7 @@ export interface CreateWorkerPopoverProps {
   appendMemberRuntime?: WorkerTeamViewProps['existingMemberRuntime'];
   appendMemberIdentityReadOnlyReason?: string;
   appendMemberArchive?: { pending: boolean; request: (workerId: string, confirm: WorkerArchiveConfirm) => Promise<void> };
+  appendMemberOpenSession?: WorkerTeamViewProps['onOpenExistingMemberSession'];
   teamEnable?: {
     remoteFirstTeam?: boolean;
     leadName: string;
@@ -378,6 +379,7 @@ function CreateWorkerPopoverForm({
   appendTeam,
   appendTeamLimits,
   appendMemberArchive,
+  appendMemberOpenSession,
   appendMemberEdit,
   appendMemberRuntime,
   appendMemberIdentityReadOnlyReason,
@@ -696,8 +698,9 @@ function CreateWorkerPopoverForm({
   const executionDevice = executionDevices.find((d) => d.deviceId === executionDeviceId) ?? null;
   const canReadExecutionDevice = (id: string) =>
     !leadDeviceId || id === controllerDeviceId || controllerDevices?.some((device) => device.deviceId === id && device.online) === true;
-  const executionDeviceUnavailable = !!executionDeviceId
-    && (!executionDevice?.supported || !canReadExecutionDevice(executionDeviceId));
+  const sshAgentDeviceUnsupported = sshRemote === true && agentDeviceId !== null;
+  const executionDeviceUnavailable = sshAgentDeviceUnsupported
+    || (!!executionDeviceId && (!executionDevice?.supported || !canReadExecutionDevice(executionDeviceId)));
   const executionModelHostId = open && !inactiveTeamMember && executionDeviceId && !executionDeviceUnavailable
     && !executionRunsHere && executionDevice?.supportsAgentDevice ? executionDeviceId : undefined;
   const executionRouteDevices = useModelRouteDevices({
@@ -1973,7 +1976,7 @@ function CreateWorkerPopoverForm({
   );
   const restoredPluginLocationBlocked =
     pluginEngineOrigin === 'restored' && !!activePluginEngine && agentLocationUnsendable;
-  const savedModelUnavailable = prefsRestored && (
+  const savedModelUnavailable = prefsRestored && !sshAgentDeviceUnsupported && (
     remoteEffortUnavailable
     || restoredPluginEngineUnavailable
     || leadPluginEngineRestricted
@@ -2470,8 +2473,19 @@ function CreateWorkerPopoverForm({
     };
   const sshProjectUnsupported = sshRemote === true && !executionDeviceId
     && (Boolean(draft.project.target) || draft.project.worktreeChecked);
-  const sshDeviceUnsupported = sshRemote === true && Boolean(executionDeviceId);
+  const sshDeviceUnsupported = sshAgentDeviceUnsupported || (sshRemote === true && Boolean(executionDeviceId));
   const sshCompanionUnsupported = sshRemote === true && Boolean(selectedBotKey);
+  const clearSshDevice = () => {
+    let nextPluginEngine = pluginEngine;
+    if (pluginEngine?.deviceId) {
+      const { deviceId: _deviceId, ...rest } = pluginEngine;
+      nextPluginEngine = rest;
+    }
+    patchDraft({
+      executionDeviceId: null, remoteDirMode: 'dialogue', remoteDir: '', agentDeviceId: null,
+      ...(nextPluginEngine !== pluginEngine ? { pluginEngine: nextPluginEngine } : {}),
+    });
+  };
   const workerFeedback = <>
       {permissionResetError && <ErrorNotice message={t(permissionResetError)} />}
       {sshProjectUnsupported && <ErrorNotice
@@ -2482,7 +2496,7 @@ function CreateWorkerPopoverForm({
       {sshDeviceUnsupported && <ErrorNotice
         role="status"
         message={t('orca.teamView.favorites.fix.executionDevice')}
-        actions={<Button size="sm" variant="secondary" tone="quiet" onClick={() => patchDraft({ executionDeviceId: null, remoteDirMode: 'dialogue', remoteDir: '' })}>{t('orca.teamView.favorites.clearExecutionDevice')}</Button>}
+        actions={<Button size="sm" variant="secondary" tone="quiet" onClick={clearSshDevice}>{t('orca.teamView.favorites.clearExecutionDevice')}</Button>}
       />}
       {sshCompanionUnsupported && <ErrorNotice
         role="status"
@@ -2574,6 +2588,7 @@ function CreateWorkerPopoverForm({
     if ((teamEnable?.remoteFirstTeam || teamEnable?.newTask?.recheckPermissionDefaults) && !permissionState && !values.permissionChosen) return null;
     if (sshRemote === true && (
       values.executionDeviceId !== null
+      || values.agentDeviceId !== null
       || values.selectedBotKey !== null
       || unsupportedSshWorkerModel(values)
       || values.project.worktreeChecked
@@ -2826,6 +2841,8 @@ function CreateWorkerPopoverForm({
           onArchiveExistingMember={appendMemberArchive && ((workerId) => void appendMemberArchive.request(workerId, confirmDialog))}
           archivingExistingMember={appendMemberArchive?.pending}
           existingMemberHostId={leadDeviceId ?? undefined}
+          existingLeadSessionId={appendTeam ? leadSessionId : undefined}
+          onOpenExistingMemberSession={appendTeam ? appendMemberOpenSession : undefined}
           draftMemoryScope={teamDraftScope}
           onDraftChange={setTeamDraft}
           devices={teamProgress?.canvas?.devices ?? teamDevices}

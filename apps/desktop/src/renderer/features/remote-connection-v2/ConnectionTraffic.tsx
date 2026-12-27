@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { formatBytes } from '@/features/cc-agent/workdir-browse/lib/fileMeta';
+import { cn } from '@/lib/utils';
 import type { LinkTrafficSnapshot } from '../../../shared/deviceLinkIpc';
 import { ProtocolMark } from './ProtocolMark';
 import { protocolKindLabel } from './topologyPresentation';
@@ -10,14 +11,17 @@ import { protocolKindLabel } from './topologyPresentation';
 const key = 'settings.remoteControl.v2.traffic';
 const ranges = ['last5m', 'lastHour', 'lastDay'] as const;
 
-export function ConnectionTraffic({ traffic }: { traffic?: LinkTrafficSnapshot }) {
+export function ConnectionTraffic({ traffic, embedded = false }: { traffic?: LinkTrafficSnapshot; embedded?: boolean }) {
   const { t } = useTranslation();
   const [range, setRange] = useState<keyof LinkTrafficSnapshot>('last5m');
   const title = t(`${key}.title`);
   return (
-    <section aria-label={title} className="space-y-2 border-t border-[var(--settings-theme-card-border)] px-4 py-3">
+    <section
+      aria-label={title}
+      className={cn('space-y-2', !embedded && 'border-t border-[var(--settings-theme-card-border)] px-4 py-3')}
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-13 font-medium text-[var(--text-primary)]">{title}</h3>
+        {embedded ? null : <h3 className="text-13 font-medium text-[var(--text-primary)]">{title}</h3>}
         <SegmentedControl
           aria-label={t(`${key}.range`)}
           value={range}

@@ -78,6 +78,7 @@ import type { SupportedLocale } from '../../../desktop/src/shared/locale.js';
 import { installedGhostStoragePart, installedGhostPhysicalRelId, findInstalledGhostByInstanceId, findInstalledGhostByIdentity, createPluginLogicalIdentity, deliveryNamespaceFields, isOrganizationPluginNamespace, LOCAL_PLUGIN_NAMESPACE, pluginStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
 import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { getAppCapabilities } from '../../../desktop/src/main/appCapabilities.js';
+import type { HostPluginObserveDeviceLink } from './pluginObserveRemoteStatusCore.js';
 import { activeOwnerScopeKey, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionInvalidated, type ActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
 import {
   availableGhostsIn,
@@ -157,6 +158,10 @@ import { readLocalMachineStatusCore } from '../../../desktop/src/main/machines/l
 import { getCurrentDbClientSnapshot, getCurrentDbClientUserId, getDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { sniffMediaMime } from '../../../desktop/src/main/cindy-media/sniffMediaMime.js';
 import type { HostPluginPipeInteractions } from './pluginPipeQueryAssembly.js';
+import {
+  createHostPluginInvocationSlot, type HostPluginInvocationRuntimeCarrier, type HostPluginRecordedUsage,
+} from './pluginInvocationLedgerCore.js';
+import { provideHostPluginTargetReview } from '../agent/review-context.js';
 
 type InspectedPackage = Exclude<Awaited<ReturnType<GhostManager['inspect']>>, { rejection: unknown }>;
 let activeRuntimeProbe: ((id: string) => boolean) | null = null;
@@ -185,6 +190,7 @@ interface PluginRuntimeOptions {
   requestFileConfirmation: GhostGrantConfirmBridge['request'];
   invalidateFileConfirmations: GhostGrantConfirmBridge['invalidate'];
   pipeInteractions?: HostPluginPipeInteractions;
+  deviceLink?(): HostPluginObserveDeviceLink | null;
   pluginWindowPrompts?: HostPluginWindowPrompts & {
     readonly windowOpens?: HostPluginWindowOpens;
     readonly pickDialogs?: HostPluginPickDialogs;
@@ -810,6 +816,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   });
   let taskExecution: HostPluginTaskExecutionPorts | undefined;
   let pageViews: ((pluginId: string, viewId: string) => PluginPageBinding) | undefined;
+  const invocations = createHostPluginInvocationSlot();
+  let releaseTargetReview: (() => void) | undefined;
   const agentRequests = createHostPluginAgentRequests({
     getGhost: id => (current() ? getGhost(id) ?? null : null),
     userActions: cardDelivery.userActions,
@@ -833,6 +841,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     execution: () => taskExecution,
     taskControls: () => options.taskControls,
     taskWindow: () => options.pluginWindowPrompts?.taskFocus,
+    ...(options.deviceLink ? { remoteDevices: { link: options.deviceLink, canUseDeviceLink: () => getAppCapabilities().canUseDeviceLink } } : {}),
     modelRouteSources: options.modelRouteSources,
     ownerId: options.ownerId,
     ownerRoot: () => root(),
@@ -849,6 +858,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       }
     },
     interactions: () => options.pipeInteractions,
+    invocations,
     confirmCompanionAllow: (id, prompt, isCurrent) => {
       if (!options.pluginWindowPrompts?.confirmCompanionAllow) throw Object.assign(new Error('HOST_NOT_READY'), { code: 'HOST_NOT_READY' });
       return options.pluginWindowPrompts.confirmCompanionAllow(id, prompt, isCurrent);
@@ -1139,6 +1149,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       }
       routineEvents.stateChanged(id, state);
       dispatcher?.onRuntimeState(id, state); publish('ghosts:runtime-changed', { states: runtime.listStates() });
+      invocations.runtimeState(id, state);
     } });
   const runtimeProbe = (id: string) => {
     if (!current()) return false;
@@ -1200,6 +1211,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   }
   const dispatcher: HostGhostPipeDispatcher = new HostGhostPipeDispatcher({ getGhost, runtimeStateOf: id => runtime.stateOf(id),
     spawn: ghost => runtime.spawnForTool(ghost), ownerScope, onActivity: noteInteractiveActivity, log,
+    prepareUsage: invocations.prepareTool,
     sendToGhost(id, payload) {
       if (payload.type === 'tool-call') taskOrigins.sent(dispatcher, id, payload.callId);
       return sandbox.deliver(id, payload);
@@ -1452,6 +1464,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     const pause = { reason, signal: delivery.signal, cleanup: Promise.resolve<CleanupJob[]>([]), resuming: false };
     desktopPause = pause;
     options.cindyVideos?.settlement.stop();
+    invocations.invalidateReporting();
     taskOrigins.reset(false);
     track(marketInstalls.clear());
     clearDeferredRestarts();
@@ -1517,6 +1530,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
         restoring = null;
         taskOrigins.reset(true);
         options.cindyVideos?.settlement.start();
+        pipeQueries.resume();
         deviceSync.refresh();
         for (const push of recoveryCleanupPushes.splice(0)) {
           if (!isInstanceInstalled(push.id)) publish(push.channel, push.payload);
@@ -2060,6 +2074,10 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   async function dispose() {
     closed = true;
     options.cindyVideos?.settlement.stop();
+    releaseTargetReview?.();
+    const errors: unknown[] = [];
+    const finish = async (work: () => Promise<unknown>) => { try { await work(); } catch (error) { errors.push(error); } };
+    const invocationsClosed = finish(() => invocations.close());
     taskOrigins.reset(false);
     changeChecks.dispose();
     detachDeviceSync();
@@ -2086,10 +2104,9 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     }
     reconcilePluginHarnesses([]);
     fsSlot.disposeAll();
-    const errors: unknown[] = [];
-    const finish = async (work: () => Promise<unknown>) => { try { await work(); } catch (error) { errors.push(error); } };
     await finish(() => marketCleanup);
     await finish(() => retiring);
+    await invocationsClosed;
     await finish(() => githubSetup.cancel());
     await finish(() => network.disposeAll());
     await finish(() => browserExtensions.dispose());
@@ -2170,6 +2187,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     }
   }
   routineEvents.start();
+  const targetReview = { attach: () => pipeQueries.targetReview.attach() };
+  releaseTargetReview = provideHostPluginTargetReview(targetReview);
   options.cindyVideos?.settlement.start();
   return {
     noteDocumentFocus,
@@ -2225,6 +2244,9 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     isAvailableForSessionReadOnly: (id: string, roster?: readonly InstalledGhost[]) => current()
       && isGhostAvailableForSessionIn(options.manager, id, { readOnly: true, roster }),
     ownerId: options.ownerId,
+    reportRecordedUsage(usage: HostPluginRecordedUsage) {
+      if (current() && !pausedReason()) invocations.reportRecorded(usage);
+    },
     readScheduleGhosts() {
       if (!current()) return null;
       const states = options.manager.readRegisteredGhostStates();
@@ -2260,6 +2282,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     legacyPluginApprovals: () => current() ? legacyApprovals : null,
     recoverTaskWriteAccess: (...args: Parameters<typeof pipeQueries.recoverTaskWriteAccess>) =>
       pipeQueries.recoverTaskWriteAccess(...args),
+    targetReview,
+    bindInvocations: (carrier: HostPluginInvocationRuntimeCarrier) => current() && invocations.bind(carrier),
     bindTaskExecutionPorts(ports: HostPluginTaskExecutionPorts) {
       assertCurrent();
       pipeQueries.bindTaskQueue(ports);

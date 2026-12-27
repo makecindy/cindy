@@ -29,7 +29,7 @@ import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import { RemoteCompanionAvatar } from '@/components/RemoteCompanionAvatar';
 import { cloudActorForRow, cloudCompanionRows } from '@/chat/cloudCompanion';
 import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { isRemoteResourceUnread, remoteResourceCacheRevision, subscribeRemoteResourceCache } from '@/device-link/remoteResourceCache';
 import { invokeRemoteResourceAction, type HostedRemoteCollectionItem, type RemoteResourceHostTarget } from '@/device-link/remoteResources';
 import { useGuardedPush } from '@/utils/useGuardedPush';
@@ -71,6 +71,8 @@ import {
   type TeammatePinState,
 } from './teammateNavigation';
 import { botPinFallbackKey, useTeammateLocalPins } from './teammatePinStore';
+import { companionThreadRoute } from './companionThreadRoute';
+import { remoteSessionStore } from './remoteSessionStore';
 import { dedupeMigratedTeammateRows } from './companionHomeResolution';
 import { taskTeammateKey } from './teammateTaskSource';
 import {
@@ -151,7 +153,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const guardedPush = useGuardedPush();
   const push = hostPush ?? guardedPush;
   const navigation = useTeammateNavigation(push);
-  const { invoke, openLink } = useDeviceLink();
+  const { invoke, openLink } = useDeviceLinkActions();
   const focused = useIsFocused() && active;
   const { roster, groups } = shared;
   const cloud = useCloudCompanionHome(focused && visible);
@@ -442,6 +444,17 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     teammateKeyForRow: scopedTeammateKeyForRow,
     expandedTasksByKey: nestedExpandOverrides,
     onToggleTeammateTasks: toggleTeammateTasks,
+    threads: {
+      active: active && visible,
+      refreshKey,
+      onOpen(row, session, thread) {
+        if (swipeRegistry?.closeOpenRow()) return;
+        const { deviceId, deviceName } = row.host;
+        Keyboard.dismiss();
+        remoteSessionStore.upsertDeviceSession(deviceId, deviceName, session);
+        push(companionThreadRoute(deviceId, deviceName, row.item.ref.id, thread.sessionId, thread.rootSessionId, thread.rootClientId));
+      },
+    },
     onOpenTask,
   });
   const stored = local?.owner === owner ? local.collapsed : navigation.teammatesCollapsed;

@@ -97,6 +97,45 @@ export type TextPageLineStarts = {
   firstLine(index: number): Promise<number>;
 };
 
+export type TextPageLinePosition = {
+  page: number;
+  line: number;
+  row: number;
+};
+
+export async function locateTextPageLine(
+  pages: TextPreviewPages,
+  targetLine: number,
+  signal?: AbortSignal,
+): Promise<(TextPageLinePosition & { text: string; firstLine: number }) | null> {
+  if (!Number.isSafeInteger(targetLine) || targetLine <= 0) return null;
+  let firstLine = 1;
+  for (let page = 0; page < pages.count; page++) {
+    if (signal?.aborted) return null;
+    const text = page === 0 ? pages.first : await readTextPage(pages.file, page);
+    if (signal?.aborted) return null;
+    const rows = textPageRows(text);
+    let line = firstLine;
+    for (let row = 0; row < rows.length; row++) {
+      const current = rows[row]!;
+      const phantomTail = row === rows.length - 1 && current.text === '' && text.endsWith('\n');
+      if (current.continued) continue;
+      if (phantomTail) {
+        if (page === pages.count - 1 && line === targetLine) {
+          return { page, text, firstLine, line: targetLine - firstLine + 1, row };
+        }
+        continue;
+      }
+      if (line === targetLine) return { page, text, firstLine, line: targetLine - firstLine + 1, row };
+      line += 1;
+    }
+    let newlineCount = 0;
+    for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) newlineCount += 1;
+    firstLine += newlineCount;
+  }
+  return null;
+}
+
 export function createTextPageLineStarts(pages: TextPreviewPages): TextPageLineStarts {
   const newlineCounts: number[] = [];
   let queued: Promise<void> = Promise.resolve();
@@ -124,12 +163,24 @@ export function createTextPageLineStarts(pages: TextPreviewPages): TextPageLineS
   };
 }
 
-function lowerSearchParts(parts: string[]): string[] {
-  const folded = parts.map(part => part.toLocaleLowerCase());
+function foldLocaleText(text: string, contractsI: boolean): string {
+  if (contractsI && text.includes('I') && text.includes('\u0307')) {
+    return text.replace(/I(\u0334*)\u0307/g, 'i$1').toLocaleLowerCase();
+  }
+  return text.toLocaleLowerCase();
+}
+
+export function lowerSearchText(text: string): string {
+  if (!text.includes('I') || !text.includes('\u0307')) return text.toLocaleLowerCase();
+  return foldLocaleText(text, 'I\u0307'.toLocaleLowerCase() === 'i');
+}
+
+function lowerSearchParts(parts: string[], contractsI: boolean): string[] {
+  const folded = parts.map(part => foldLocaleText(part, contractsI));
   if (parts.length === 1 || parts.every((part, i) => part === folded[i])) return folded;
   if (parts.every(part => !/[^\x00-\x7f]/.test(part))) return folded;
   const marker = '\u0334';
-  const marked = parts.join(marker).toLocaleLowerCase();
+  const marked = foldLocaleText(parts.join(marker), contractsI);
   let start = 0;
   return parts.map((part, i) => {
     if (i === parts.length - 1) return marked.slice(start);
@@ -148,7 +199,8 @@ export async function searchTextPages(
   query: string,
   options: { signal?: AbortSignal; limit?: number } = {},
 ): Promise<TextPageSearchResult> {
-  const needle = query.toLocaleLowerCase();
+  const contractsI = 'I\u0307'.toLocaleLowerCase() === 'i';
+  const needle = foldLocaleText(query, contractsI);
   if (!needle) return { matches: [], truncated: false };
   const limit = options.limit ?? MAX_SEARCH_MATCHES;
   const matches: TextPageMatch[] = [];
@@ -156,7 +208,6 @@ export async function searchTextPages(
   type SearchPart = { text: string; page: number; row: number };
   let pending: SearchPart[] = [];
   let pendingContext: SearchPart | undefined;
-  const contractsI = 'I\u0307'.toLocaleLowerCase() === 'i';
   const addsDot = 'J\u0301'.toLocaleLowerCase() === 'j\u0307\u0301';
   const pendingCharacters = Math.max(query.length, needle.length) * (contractsI ? 2 : 1) + MAX_ROW_CHARACTERS;
   const checkSigma = needle.includes('σ') || needle.includes('ς');
@@ -184,7 +235,7 @@ export async function searchTextPages(
     const searchText = parts.map(part => part.text);
     if (startParts > 0) searchText[0] = prefix + searchText[0];
     if (marker) searchText.push(marker);
-    const lowered = lowerSearchParts(searchText);
+    const lowered = lowerSearchParts(searchText, contractsI);
     if (marker) lowered.pop();
     const joined = lowered.join('');
     let start = 0;
@@ -206,8 +257,8 @@ export async function searchTextPages(
       return ('AΣ' + suffix + 'A').toLocaleLowerCase()[1] === 'σ' ? undefined : '';
     }
     if (contractsI) {
-      if (('I' + suffix + '。').toLocaleLowerCase()[0] === 'i') return '\u0307';
-      return ('I' + suffix + '\u0307').toLocaleLowerCase()[0] === 'i' ? undefined : '';
+      if (foldLocaleText('I' + suffix + '。', true)[0] === 'i') return '\u0307';
+      return foldLocaleText('I' + suffix + '\u0307', true)[0] === 'i' ? undefined : '';
     }
     if (('I' + suffix).toLocaleLowerCase()[1] === '\u0307') return '\u0301';
     return ('I' + suffix + '\u0301').toLocaleLowerCase()[1] === '\u0307' ? undefined : '';
