@@ -22,6 +22,7 @@ import { applyMacOsPkillGuardEnv } from '@cindy/maker-core/macos-pkill-guard';
 import { localStartEnvironment } from './execServerEnvironment';
 import { PushTiming } from './pushTiming';
 import { applyManagedSkillOverlay, managedSkillOverlayRequest, type ManagedSkillOverlay, type ManagedSkillOverlayRequest } from './managedSkillOverlay';
+import { execServerInvocation } from './execServerInvocation';
 
 export const EXEC_SERVER_WS_PATH = '/ws/exec-server';
 const MAX_LINE_CHARS = 48 * 1024 * 1024;
@@ -85,60 +86,6 @@ interface Connection {
   batchReassembly: Map<string, BatchMetadataReassembly>;
 }
 
-function quoteArgvPart(part: string): string {
-  if (part.length === 0) return "''";
-  if (!/[\s'"$`;&|()<>]/.test(part)) return part;
-  return `'${part.replace(/'/g, `'\\''`)}'`;
-}
-
-function joinExecServerArgv(parts: readonly string[]): string {
-  return parts.map(quoteArgvPart).join(' ');
-}
-
-function execServerInvocation(argv: unknown): { command: string; shell?: CatastrophicDeleteShell } | null {
-  if (!Array.isArray(argv) || argv.length === 0 || !argv.every((part) => typeof part === 'string')) return null;
-  const parts = argv as string[];
-  if (parts.length >= 3 && /^-l?c$/.test(parts[parts.length - 2]) && /(^|[\\/])(ba|z|da|k)?sh(\.exe)?$/i.test(parts[0])) {
-    return { command: parts[parts.length - 1], shell: 'posix' };
-  }
-  if (parts.length >= 3 && /(^|[\\/])cmd(\.exe)?$/i.test(parts[0])) {
-    for (let i = 1; i < parts.length; i += 1) {
-      const part = parts[i];
-      if (!part.startsWith('/')) break;
-      if (/^\/\/?[ckr]$/i.test(part)) {
-        if (i + 1 < parts.length) {
-          const rest = parts.slice(i + 1);
-          return { command: rest.length === 1 ? rest[0] : joinExecServerArgv(rest), shell: 'cmd' };
-        }
-        break;
-      }
-    }
-  }
-  if (parts.length >= 3 && /(^|[\\/])(powershell|pwsh)(\.exe)?$/i.test(parts[0])) {
-    for (let i = 1; i < parts.length; i += 1) {
-      const part = parts[i];
-      if (/^-(?:c|command)$/i.test(part)) {
-        if (i + 1 < parts.length) {
-          const rest = parts.slice(i + 1);
-          return { command: rest.length === 1 ? rest[0] : joinExecServerArgv(rest), shell: 'powershell' };
-        }
-        break;
-      }
-      if (/^-(?:f|file|encodedcommand|enc|e)$/i.test(part)) break;
-      if (/^-(?:executionpolicy|ep|windowstyle|w|inputformat|if|outputformat|of|workingdirectory|wd|configurationname|custompipename|settingsfile)$/i.test(part)) {
-        i += 1;
-        continue;
-      }
-      if (!part.startsWith('-')) break;
-    }
-  }
-  return { command: joinExecServerArgv(parts) };
-}
-
-export function execServerCommand(argv: unknown): string | null {
-  return execServerInvocation(argv)?.command ?? null;
-}
-
 function fromFileUrl(value: unknown, base: string): string | null {
   if (typeof value !== 'string' || !value) return null;
   if (value.startsWith('file://')) {
@@ -198,8 +145,8 @@ const MAX_LOGGED_UNSUPPORTED_METHODS = 16;
 export function execServerActions(method: string, params: unknown, cwd: string): ExecutorAction[] {
   const record = params && typeof params === 'object' ? params as Record<string, unknown> : {};
   if (method === 'process/start') {
-    const invocation = execServerInvocation(record.argv);
     const processCwd = fromFileUrl(record.cwd, cwd) ?? cwd;
+    const invocation = execServerInvocation(record, processCwd, cwd);
     if (!invocation) return [{ kind: 'exec', command: '<unknown>', cwd: processCwd }];
     const defaultShell: CatastrophicDeleteShell = resolveExecutorShell().dialect === 'cmd' ? 'cmd' : 'posix';
     return [{
@@ -207,6 +154,8 @@ export function execServerActions(method: string, params: unknown, cwd: string):
       command: invocation.command,
       cwd: processCwd,
       ...(invocation.shell && invocation.shell !== defaultShell ? { shell: invocation.shell } : {}),
+      ...(invocation.program ? { program: invocation.program } : {}),
+      ...(invocation.nested ? { nested: invocation.nested } : {}),
     }];
   }
   if (!method.startsWith('fs/') || METADATA_METHODS.has(method)) return [];
