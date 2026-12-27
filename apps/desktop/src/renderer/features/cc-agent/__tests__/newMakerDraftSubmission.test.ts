@@ -265,9 +265,9 @@ function visitSession(node: ts.Node) {
 visitSession(sessionViewSource);
 function sessionExecutable(name: string) {
   if (!sessionCallbacks[name]) throw new Error(`SessionView ${name} callback missing`);
-  return ts.transpileModule(`(${sessionCallbacks[name].getText(sessionViewSource)})`, {
+  return `var worktreeCreation;\n${ts.transpileModule(`(${sessionCallbacks[name].getText(sessionViewSource)})`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
-  }).outputText;
+  }).outputText}`;
 }
 
 it('does not create a provisional task while typing a slash command', () => {
