@@ -133,6 +133,8 @@ const CROSS_APP_DESKTOP_SCRIPTS_TO_HOST_PATTERNS = Object.freeze([
 	"apps/desktop/scripts/release-regions.json",
 ]);
 
+const DESKTOP_STARTUP_WORKFLOW = ".github/workflows/packaged-desktop-startup.yml";
+
 const DESKTOP_PACKAGING_SCRIPT_PATTERNS = Object.freeze([
 	"apps/desktop/scripts/build-remote-bundles.mjs",
 	"apps/desktop/scripts/ci/**",
@@ -378,6 +380,7 @@ function isStaticOnlyPath(file) {
 		/^(?:README|CONTRIBUTING|CHANGELOG)(?:\.[^/]+)?\.md$/.test(file) ||
 		/^(?:AGENTS|CONTRIBUTORS|REVIEW|SECURITY)\.md$/.test(file) ||
 		(file !== ".github/workflows/ci.yml" &&
+			file !== DESKTOP_STARTUP_WORKFLOW &&
 			/^\.github\/workflows\/[^/]+\.ya?ml$/.test(file))
 	);
 }
@@ -548,6 +551,11 @@ export function classifyCiChanges(files, options = {}) {
 			if (deletedOrRenamedSet.has(file)) return fullCiChanges();
 			runnerFull = true;
 			for (const cwd of allGuardCwds) guardWorkspacesNeeded.add(cwd);
+			continue;
+		}
+		if (file === DESKTOP_STARTUP_WORKFLOW) {
+			desktopStartup = true;
+			runnerFull = true;
 			continue;
 		}
 		if (isChannelInventory(file)) { requireHostFull(); continue; }

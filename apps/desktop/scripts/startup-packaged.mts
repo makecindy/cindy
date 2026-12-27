@@ -183,6 +183,7 @@ try {
 } catch (error) {
   process.exitCode = 1;
   console.error(`[startup] FAIL ${(error as Error).message}`);
+  console.error(error);
 } finally {
   if (evidence.startsWith(runRoot) && process.exitCode) console.error(`[startup] evidence: ${evidence}`);
   else {

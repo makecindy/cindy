@@ -195,7 +195,8 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 	const startupWorkflow = load(fs.readFileSync(
 		new URL("../../.github/workflows/packaged-desktop-startup.yml", import.meta.url), "utf8",
 	));
-	for (const pattern of startupWorkflow.on.pull_request.paths.filter((entry) => entry.startsWith("apps/"))) {
+	assert.ok(startupWorkflow.on.pull_request.paths.includes(".github/workflows/packaged-desktop-startup.yml"));
+	for (const pattern of startupWorkflow.on.pull_request.paths) {
 		const file = pattern.replace("**", "lib.mjs").replace("*", "");
 		assert.equal(classifyCiChanges([file]).desktop_startup, true, pattern);
 	}
