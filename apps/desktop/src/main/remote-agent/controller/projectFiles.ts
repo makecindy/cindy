@@ -666,7 +666,6 @@ export async function collectInstructionImports(
   while (queue.length) {
     const importer = queue.shift()!;
     if (importer.hops >= MAX_IMPORT_HOPS) continue;
-    // Wire paths are case-sensitive even on Windows. Keep real ancestor names for imports via "..".
     const baseDir = importer.base === 'workspace' ? workingDir : configDir;
     const placementRoot = path.posix.join('/', toPosix(path.resolve(baseDir)));
     const placedDir = path.posix.join(placementRoot, importer.placedDir);
