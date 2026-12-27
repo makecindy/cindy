@@ -326,6 +326,7 @@ import {
   replacePastedTextChipWithPlainText,
   type PastedTextChipAttrs,
 } from './PastedTextChipNode';
+import { ComposerClipboardOrigin } from './ComposerClipboardOrigin';
 import { QuickStartPillMark } from './QuickStartPillMark';
 import { ToolPayloadLightbox } from '@/components/chat/ToolPayloadLightbox';
 import { Fragment, Slice, type Node as ProseMirrorNode } from '@tiptap/pm/model';
@@ -557,6 +558,7 @@ import {
   type ComposerLongPressVoiceGesture,
 } from '@/voice-input/composerLongPressGesture';
 import { COMPOSER_ATTACHMENT_MIME, composerAttachmentDropError, isComposerAttachmentDrag } from '@/lib/composerDrop';
+import { resolveOwnComposerHtml } from '@/lib/composerClipboardOrigin';
 import { COMPOSER_MENTION_MIME, decodeComposerMentionPayload } from '@/lib/composerMentionDrag';
 import { createWorkLouderCodexVoiceGesture } from '@/lib/workLouderCodexVoiceGesture';
 import { appendMentionChip } from './mentionChipInsertion';
@@ -565,7 +567,7 @@ import { readSessionProviderGroup } from '@/features/provider-group/sessionProvi
 import { providersSettingsPath } from '@/features/provider-share/providerShareNavigation';
 import { openRemoteDeviceSettings } from '@/features/cc-agent/sidebar/remoteScheduleNavigation';
 import { makerApiFor, makerApiForDevice, makerApiForSticky, subscribeRemoteCredentialSwitchOutcome } from '@/lib/makerTransport';
-import { SESSION_LINK_DROP_MIME } from '@/lib/sessionLinkDrop';
+import { readSessionLinkDrop } from '@/lib/sessionLinkDrop';
 
 const log = createLogger('ChatInput');
 const perfLog = createLogger('perf/session-switch');
@@ -2153,6 +2155,7 @@ export function ChatInput({
       MentionChipNode,
       ComposerQuoteNode,
       PastedTextChipNode,
+      ComposerClipboardOrigin,
       WindowsSelectionReplacement.configure({
         enabled: window.electronAPI.platform === 'win32',
       }),
@@ -2294,7 +2297,8 @@ export function ChatInput({
         const text = event.clipboardData?.getData('text/plain');
         const html = event.clipboardData?.getData('text/html');
 
-        if (html && htmlCarriesOwnChipMarkup(html)) return false;
+        const carriesChips = !!html && htmlCarriesOwnChipMarkup(html);
+        if (carriesChips && resolveOwnComposerHtml(html) !== null) return false;
 
         if (text && isLongPasteText(text)) {
           event.preventDefault();
@@ -2371,10 +2375,10 @@ export function ChatInput({
           }
           return true;
         }
-        return text ? handleComposerTextPaste(view, text, html, slice) : false;
+        return text ? handleComposerTextPaste(view, text, html, carriesChips ? Slice.empty : slice) : false;
       },
       handleDrop(_view, event) {
-        if (event.dataTransfer?.getData(SESSION_LINK_DROP_MIME).trim()) {
+        if (readSessionLinkDrop(event.dataTransfer)) {
           event.preventDefault();
           return true;
         }
@@ -2775,7 +2779,7 @@ export function ChatInput({
   const insertSessionLinkDrop = useCallback(
     (e: ReactDragEvent<HTMLElement>): boolean => {
       if (!editor || editor.isDestroyed) return false;
-      const href = e.dataTransfer.getData(SESSION_LINK_DROP_MIME).trim();
+      const href = readSessionLinkDrop(e.dataTransfer);
       if (!href) return false;
       const at = lastComposerSelectionFromRef.current ?? editor.state.selection.from;
       appendMentionChip(editor, pastedSessionChipAttrs({ href, label: null }), { at });
