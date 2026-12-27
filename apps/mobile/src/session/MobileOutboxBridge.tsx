@@ -481,9 +481,9 @@ export function MobileOutboxBridge() {
           ({ item }) => item.clientId === r.item.clientId,
         ) === true,
       cancel: async (r, unsentGeneration) => {
-        const apply = unsentGeneration ? bindOutboxProjection(
+        const apply = bindOutboxProjection(
           remoteSessionStore, r.item.sessionId, r.deviceId, () => connectionEpochFor(r.deviceId),
-        ) : undefined;
+        );
         const result = await invokeOwned(r)<{
           inputDeliveryCancelled?: boolean;
         } & InputProjection>(r.deviceId, "maker:input:remove", [
@@ -492,8 +492,10 @@ export function MobileOutboxBridge() {
           unsentGeneration ? { unsentInput: { action: 'delete', clientId: r.item.clientId, generation: unsentGeneration } }
             : { durableDelivery: true },
         ]);
-        if (apply && isCurrent()) apply(result);
-        return result.inputDeliveryCancelled === true;
+        const cancelled = result.inputDeliveryCancelled === true;
+        const cancelledQueue = cancelled && result.sessionId === r.item.sessionId && Array.isArray(result.pendingQueue);
+        if (isCurrent() && (unsentGeneration || cancelledQueue)) apply(result);
+        return cancelled;
       },
       history: async (r, fresh) => {
         const authority = remoteSessionStore.captureSessionMessageAuthority(
