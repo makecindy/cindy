@@ -88,6 +88,7 @@ function setup({
     code,
     credentialStoreHealth: { unavailable: false },
     stopColdStartRecovery: () => {},
+    localSessionBlock: undefined,
     coldStartAuthInFlight: null,
     readPersistedAuthSession: () => null,
     hasPotentiallyPersistedAuthCredentials: () => false,
@@ -189,6 +190,7 @@ describe('credential failure during fresh sign-in', () => {
       .mockResolvedValue({ step: 'identifier', providers: {} });
     const deps = {
       loadLoginProviders,
+      localSessionBlock: undefined,
       coldStartAuthInFlight: null,
       mapLoginProvidersLoadFailure,
       isOwnerChangeShellPending: () => false,
