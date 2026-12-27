@@ -1086,6 +1086,28 @@ describe('Cindy 记忆工具:账号级与项目两份之间的路由', () => {
     expect(projectOnly.hits.map((h) => `${h.scope}:${h.filename}`)).toEqual(['project:feedback_repo-alpha.md']);
   });
 
+  it('memory_search keeps both scopes readable while project FTS is read-only and retries on recovery', async () => {
+    expect(await call('memory_write', entry('feedback', 'one', { body: 'apple' }))).toMatchObject({ ok: true });
+    expect(databases).toHaveLength(1);
+    const project = databases[0]!;
+    expect(await call('memory_write', entry('user', 'other', { body: 'apple' }))).toMatchObject({ ok: true });
+    project.pragma('query_only = ON');
+    expect(await call('memory_write', entry('feedback', 'two', { body: 'banana' }))).toMatchObject({ ok: true });
+    expect(await call('memory_search', { query: 'apple' })).toMatchObject({
+      ok: true,
+      data: {
+        count: 2,
+        hits: expect.arrayContaining([
+          expect.objectContaining({ scope: 'project', filename: 'feedback_one.md' }),
+          expect.objectContaining({ scope: 'user', filename: 'user_other.md' }),
+        ]),
+      },
+    });
+    project.pragma('query_only = OFF');
+    expect(data(await call('memory_search', { query: 'banana' })).hits)
+      .toMatchObject([{ scope: 'project', filename: 'feedback_two.md' }]);
+  });
+
   it('memory_search preserves the store ranking with and without a scope filter', async () => {
     await call('memory_write', entry('feedback', 'full', { body: '登录' + '填充内容'.repeat(400) + '缓存' }));
     await call('memory_write', entry('feedback', 'partial', { title: '登录速查', body: '登录项' }));

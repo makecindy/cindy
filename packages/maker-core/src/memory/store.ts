@@ -49,7 +49,7 @@ export class MakerMemoryStore {
   private syncedFileStats: Map<string, { mtimeMs: number; size: number }> | null = null;
   private ftsGeneration = 0;
   private ftsStale = false;
-  private ftsRepair: Promise<void> | null = null;
+  private ftsRepair: Promise<MemoryRecord[] | undefined> | null = null;
   readonly config: MemoryConfig;
 
   constructor(private readonly deps: MakerMemoryStoreDeps) {
@@ -265,7 +265,7 @@ export class MakerMemoryStore {
   async search(query: string, opts?: SearchOptions): Promise<SearchHit[]> {
     this.assertScopeOk();
     await this.init();
-    if (this.deps.nativeFileEdits) {
+    if (this.deps.nativeFileEdits && !this.ftsStale) {
       const currentStats = await this.storage.statEntries();
       this.assertScopeOk();
       if (!this.syncedFileStats) {
@@ -294,25 +294,38 @@ export class MakerMemoryStore {
         this.syncedFileStats = currentStats;
       }
     }
-    await this.repairStaleFts();
-    const hits = await this.fts.search(query, opts);
+    const fallback = await this.repairStaleFts();
     this.assertScopeOk();
-    return hits;
+    const hits = this.fts.search(query, opts);
+    const results = fallback ? this.fts.filterUnchanged(hits, fallback) : hits;
+    this.assertScopeOk();
+    return results;
   }
 
-  private async repairStaleFts(): Promise<void> {
+  private async repairStaleFts(): Promise<MemoryRecord[] | undefined> {
     while (this.ftsStale) {
       this.ftsRepair ??= this.rebuildStaleFts().finally(() => { this.ftsRepair = null; });
-      await this.ftsRepair;
+      const fallback = await this.ftsRepair;
+      if (fallback) return fallback;
     }
   }
 
-  private async rebuildStaleFts(): Promise<void> {
+  private async rebuildStaleFts(): Promise<MemoryRecord[] | undefined> {
     const generation = this.ftsGeneration;
+    const stats = this.deps.nativeFileEdits ? await this.storage.statEntries() : null;
+    this.assertScopeOk();
     const records = await this.storage.list();
     this.assertScopeOk();
-    this.fts.rebuild(records);
-    if (this.ftsGeneration === generation) this.ftsStale = false;
+    if (this.ftsGeneration !== generation) return;
+    try {
+      this.fts.rebuild(records);
+    } catch (e) {
+      if (!(e instanceof MemoryError && e.code === 'io-error')) throw e;
+      this.logger.warn('memory fts rebuild failed, checking existing hits against shards', { code: e.code });
+      return records;
+    }
+    this.syncedFileStats = stats;
+    this.ftsStale = false;
   }
 
   private ftsUpsert(record: MemoryRecord): void {
@@ -422,7 +435,12 @@ export class MakerMemoryStore {
     }
     this.assertScopeOk();
     this.syncedFileStats = null;
-    try { this.ftsRebuild([]); } catch { }
+    try {
+      this.ftsRebuild([]);
+    } catch (e) {
+      this.markFtsStale();
+      this.logger.warn('memory fts reset failed', { code: e instanceof MemoryError ? e.code : 'unknown' });
+    }
     return { removedCount: all.length };
   }
 

@@ -168,6 +168,54 @@ describe('conditional memory mutations', () => {
     }
   });
 
+  it.each([false, true])('keeps unrelated hits during a read-only FTS deletion (nativeFileEdits=%s)', async (nativeFileEdits) => {
+    const db = new Database(':memory:');
+    const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
+    const store = new MakerMemoryStore({ storageDir: dir, absWorkdir: dir, db, logger, nativeFileEdits });
+    try {
+      await store.write({ ...seed, name: 'other', title: 'Other', description: 'Other', body: 'apple' });
+      db.pragma('query_only = ON');
+      await store.delete(filename);
+      expect(await store.search('apple')).toMatchObject([{ filename: 'user_other.md' }]);
+      expect(await store.search('Original')).toEqual([]);
+      db.pragma('query_only = OFF');
+      expect(await store.search('Original')).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('does not return an old snippet after a body edit while FTS is read-only', async () => {
+    const db = new Database(':memory:');
+    const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
+    const store = new MakerMemoryStore({ storageDir: dir, absWorkdir: dir, db, logger });
+    try {
+      await store.write({ ...seed, mode: 'update', body: 'obsolete' });
+      db.pragma('query_only = ON');
+      await store.write({ ...seed, mode: 'update', body: 'replacement' });
+      expect(await store.search('obsolete')).toEqual([]);
+      db.pragma('query_only = OFF');
+      expect(await store.search('replacement')).toMatchObject([{ filename }]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('repairs search after clearing all shards while FTS is read-only', async () => {
+    const db = new Database(':memory:');
+    const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
+    const store = new MakerMemoryStore({ storageDir: dir, absWorkdir: dir, db, logger });
+    try {
+      await store.init();
+      db.pragma('query_only = ON');
+      expect(await store.resetAll()).toEqual({ removedCount: 1 });
+      db.pragma('query_only = OFF');
+      expect(await store.search('Original')).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
   it('repairs a held FTS index again when an ordinary deletion lands during the repair', async () => {
     const db = new Database(':memory:');
     const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
