@@ -419,6 +419,95 @@ describe('protected async question reconciliation on reconnect', () => {
     agentKind: 'cc', userSendAt: null, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
   } as const;
 
+  it.each(['rejected', 'error', 'inserted', 'desktop answer', 'new history', 'other device', 'new attempt'] as const)(
+    'keeps the card closed without confirming a phone answer on session_closed (%s)', async scenario => {
+      const store = remoteSessionStore;
+      store.setDeviceSessions(DEVICE_ID, 'Computer', [session]);
+      const ask = regularQuestion();
+      if (scenario !== 'inserted') store.setMessages(SESSION_ID, [makeAskMessage('pending', { questions })]);
+      store.setPendingInteractions(SESSION_ID, [ask], { deviceId: DEVICE_ID });
+      const result = Promise.withResolvers<{ accepted: boolean }>();
+      makerMocks.resolveInteraction.mockReturnValueOnce(result.promise);
+      await act(async () => root.render(<Harness />));
+      await click('interaction.ask.option.2');
+      await click('interaction.ask.submitButton');
+      expect(currentAnswer()).toMatchObject({ status: 'answered', answers: { q1: 'Beta' } });
+      await act(async () => {
+        if (scenario === 'desktop answer') pushDesktopAnswer();
+        if (scenario === 'new history') store.setMessages(SESSION_ID, [makeAskMessage('answered', { answers: { q1: 'Alpha' } })]);
+        store.applyRemotePushPayload(scenario === 'other device' ? 'other' : DEVICE_ID, 'maker:interaction-dismissed', {
+          sessionId: SESSION_ID, requestId: REQUEST_ID, reason: 'session_closed', resolvedAs: 'deny',
+        });
+      });
+      if (scenario === 'new attempt') {
+        await act(async () => {
+          store.markDeviceOffline(DEVICE_ID);
+          store.setDeviceSessions(DEVICE_ID, 'Computer', [session]);
+          store.setPendingInteractions(SESSION_ID, [ask], { deviceId: DEVICE_ID });
+        });
+        makerMocks.resolveInteraction.mockResolvedValueOnce({ accepted: true });
+        await click('interaction.ask.option.1');
+        await click('interaction.ask.submitButton');
+        expect(makerMocks.resolveInteraction).toHaveBeenCalledTimes(2);
+      }
+      await act(async () => {
+        if (scenario === 'error') result.reject(new Error('disconnected'));
+        else result.resolve({ accepted: scenario === 'other device' });
+      });
+      expect(store.getVisiblePendingInteractions(SESSION_ID)).toEqual([]);
+      if (scenario === 'inserted') expect(currentAnswer()).toBeUndefined();
+      else if (scenario === 'other device') expect(currentAnswer()).toMatchObject({ answers: { q1: 'Beta' } });
+      else if (scenario === 'rejected' || scenario === 'error') {
+        expect(currentAnswer()).toEqual(makeAskMessage('cancelled', { questions, answers: {} }).content);
+      } else expect(currentAnswer()).toMatchObject({ status: 'answered', answers: { q1: 'Alpha' } });
+    },
+  );
+
+  it.each(['rejected', 'error', 'inserted', 'return', 'confirmed', 'new history', 'new approval'] as const)(
+    'clears only the pending plan approval on a device switch (%s)', async scenario => {
+      const store = remoteSessionStore;
+      const plan = { kind: 'plan_review', requestId: REQUEST_ID, plan: 'Read the file' };
+      const item = { request: plan, persistId: PERSIST_ID };
+      const row: RemoteMessage = { ...makeAskMessage('pending'), role: 'plan_review', content: { ...plan, status: 'pending' } };
+      store.setDeviceSessions(DEVICE_ID, 'Computer', [session]);
+      if (scenario !== 'inserted') store.setMessages(SESSION_ID, [row]);
+      store.setPendingInteractions(SESSION_ID, [item], { deviceId: DEVICE_ID });
+      const result = Promise.withResolvers<{ accepted: boolean }>();
+      makerMocks.resolveInteraction.mockReturnValueOnce(result.promise);
+      await act(async () => root.render(<Harness />));
+      await click('interaction.plan.approveButton');
+      expect(currentAnswer()).toMatchObject({ status: 'approved' });
+      expect(makerMocks.resolveInteraction).toHaveBeenCalledOnce();
+      await act(async () => {
+        if (scenario === 'confirmed') result.resolve({ accepted: true });
+        if (scenario === 'new history') store.setMessages(SESSION_ID, [{ ...row, content: { ...plan, status: 'revised' } }]);
+      });
+      await act(async () => {
+        store.setDeviceSessions(DEVICE_ID, 'Computer', []);
+        store.setDeviceSessions('other', 'Other', [session]);
+        if (scenario === 'return' || scenario === 'new approval') {
+          store.setDeviceSessions('other', 'Other', []);
+          store.setDeviceSessions(DEVICE_ID, 'Computer', [session]);
+        }
+      });
+      if (scenario === 'new approval') {
+        await act(async () => store.setPendingInteractions(SESSION_ID, [item], { deviceId: DEVICE_ID }));
+        makerMocks.resolveInteraction.mockResolvedValueOnce({ accepted: true });
+        await click('interaction.plan.approveButton');
+        expect(makerMocks.resolveInteraction).toHaveBeenCalledTimes(2);
+      }
+      await act(async () => {
+        if (scenario === 'error') result.reject(new Error('disconnected'));
+        else result.resolve({ accepted: false });
+      });
+      expect(store.getVisiblePendingInteractions(SESSION_ID)).toEqual([]);
+      if (scenario === 'inserted') expect(currentAnswer()).toBeUndefined();
+      else if (scenario === 'confirmed' || scenario === 'new approval') expect(currentAnswer()).toMatchObject({ status: 'approved' });
+      else if (scenario === 'new history') expect(currentAnswer()).toMatchObject({ status: 'revised' });
+      else expect(currentAnswer()).toEqual(row.content);
+    },
+  );
+
   it.each([
     'regular-reject', 'regular-error', 'close-reject', 'close-synthetic', 'answer-synthetic',
     'desktop answer', 'updated page', 'old device page', 'updated row', 'updated insert', 'archived', 'device changed', 'other device',

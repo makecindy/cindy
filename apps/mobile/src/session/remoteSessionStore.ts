@@ -1743,18 +1743,27 @@ function removeSessionRuntimeState(sessionId: string): void {
 }
 
 function discardInteractionResolve(key: string): boolean {
+  const changed = revertUnconfirmedPreview(key);
+  inFlightInteractionResolves.delete(key);
+  return changed;
+}
+
+function revertUnconfirmedPreview(key: string, closedQuestionId?: string): boolean {
   const flight = inFlightInteractionResolves.get(key);
   const entry = optimisticInteractionMessageRollbacks.get(key);
-  inFlightInteractionResolves.delete(key);
   optimisticInteractionMessageRollbacks.delete(key);
-  if (!flight?.question || flight.resolved || !entry || entry.answeredRemotely) return false;
+  if (!flight || flight.resolved || !entry || entry.answeredRemotely) return false;
   const rows = messages.get(entry.sessionId);
   const index = rows?.findIndex(row => row.content === entry.preview) ?? -1;
   if (!rows || index < 0) return false;
   const previous = entry.pending ?? (entry.existed ? entry.previous : undefined);
   const next = rows.slice();
-  if (previous) next[index] = { ...previous, cacheReceipt: nextHistoryCacheReceipt() };
-  else next.splice(index, 1);
+  if (previous) {
+    const content = closedQuestionId && isPendingInteractionContent(previous.content)
+      ? buildResolvedInteractionContent('ask_user_question', closedQuestionId, undefined, { dismissed: true }, previous.content)
+      : previous.content;
+    next[index] = { ...previous, content, cacheReceipt: nextHistoryCacheReceipt() };
+  } else next.splice(index, 1);
   messages.set(entry.sessionId, next);
   bumpMessageVersion(entry.sessionId);
   return true;
@@ -6750,8 +6759,12 @@ export const remoteSessionStore = {
           }
         }
         if (payload.reason === 'resolved' || payload.reason === 'superseded' || payload.reason === 'session_closed') {
-          const flight = inFlightInteractionResolves.get(interactionResolveKey(sessionId, requestId));
-          if (flight?.question) flight.resolved = true;
+          const key = interactionResolveKey(sessionId, requestId);
+          const flight = inFlightInteractionResolves.get(key);
+          if (flight?.question) {
+            if (payload.reason === 'session_closed') messageChanged = revertUnconfirmedPreview(key, requestId);
+            flight.resolved = true;
+          }
           this.confirmProtectedQuestion(sessionId, requestId);
           clearAskUserDraft(requestId);
         }
