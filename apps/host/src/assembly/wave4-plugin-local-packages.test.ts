@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -19,6 +19,7 @@ import { ghostInstallApprovalToken, type InstalledGhost } from '../../../desktop
 import { MODEL_CONNECTION_HEADER } from '../../../desktop/src/shared/officialModelPaging.js';
 import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
 import {
+  LOCAL_DATA_OWNER_ID,
   getActiveDataOwnerPushStamp,
   isAppSessionBoundaryPending,
   ownerScopedUserDataPath,
@@ -45,6 +46,8 @@ import { resolveHostRegion } from '../profile-path.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { createHostServer } from '../server.mjs';
 import { createHostService } from '../service.mjs';
+import { createHostServerApi } from '../server-api.js';
+import { createHostGithubService, type GithubHostDeps } from '../git-context/github.js';
 import { createSnapshotProcess } from '../snapshot-process.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createHostAssemblyContext } from './context.js';
@@ -134,9 +137,16 @@ function createEventWaiter<T>(signal: AbortSignal) {
   };
 }
 
-async function buildPackage(dir: string, id: string, version: string, extraCode = ''): Promise<string> {
+async function buildPackage(
+  dir: string,
+  id: string,
+  version: string,
+  extraCode = '',
+  manifestExtra: Record<string, unknown> = {},
+  fileTag = '',
+): Promise<string> {
   return writeTestCindyPackage(
-    path.join(dir, `${id}-${version}.cindy`),
+    path.join(dir, `${id}-${version}${fileTag ? `-${fileTag}` : ''}.cindy`),
     {
       schemaVersion: 3,
       minCindyVersion: '0.1.61',
@@ -148,12 +158,23 @@ async function buildPackage(dir: string, id: string, version: string, extraCode 
       agent: { tasks: true },
       network: { hosts: ['api.example.invalid'] },
       tools: [{ name: 'echo', description: 'Echo', parameters: { type: 'object' } }],
+      ...manifestExtra,
     },
-    { 'main.js': `export default "${version}${extraCode}";\n` },
+    {
+      'main.js': `export default "${version}${extraCode}";\n`,
+      ...(typeof manifestExtra.settingsHtml === 'string' ? { [manifestExtra.settingsHtml]: '<!doctype html>\n' } : {}),
+    },
   );
 }
 
-async function createFixture(context: TestContext) {
+interface FixtureGithubOptions {
+  readGithubToken?: () => Promise<string | null>;
+  githubFetch?: typeof fetch;
+  localMode?: boolean;
+  githubServiceDeps?: Partial<GithubHostDeps>;
+}
+
+async function createFixture(context: TestContext, githubOptions: FixtureGithubOptions = {}) {
   const t = lifoCleanup(context);
   const trace = Reflect.get(globalThis, Symbol.for('cindy.testSlowFs')) as { seed: number; first: number[] } | undefined;
   trace?.first.splice(0);
@@ -191,21 +212,22 @@ async function createFixture(context: TestContext) {
   assert.ok(occupancy.admission);
   t.after(occupancy.release);
 
-  const user = makeUser('fixture');
+  const user = githubOptions.localMode ? null : makeUser('fixture');
+  const ownerId = user ? user.id : LOCAL_DATA_OWNER_ID;
   configureAppDataDir(root);
-  configureHostOwner({ userDataDir: profile, ownerId: user.id });
+  configureHostOwner({ userDataDir: profile, ownerId, mode: githubOptions.localMode ? 'local' : 'cloud' });
   const layout = hostRuntimeLayout();
   configureSqliteVecExtPath(layout.sqliteVecPath);
   const db = await openOwnerDatabase({
     userDataDir: profile,
-    ownerId: user.id,
+    ownerId,
     isPackaged: false,
     drizzleDir: layout.drizzleDir,
     sqliteVecExtPath: layout.sqliteVecPath,
     admission: occupancy.admission,
   });
   const client = createDbClientForHandle(db);
-  setCurrentDbClient(client, user.id);
+  setCurrentDbClient(client, ownerId);
   t.after(() => {
     clearCurrentDbClient(client);
     db.db.close();
@@ -262,7 +284,7 @@ async function createFixture(context: TestContext) {
 
     const manager = createHostGhostManager({
       userDataDir: profile,
-      ownerId: user.id,
+      ownerId,
       trustedSeedRoots: [],
       onChanged: ghosts => {
         eventHub.publish({ type: 'plugin_push', channel: 'ghosts:changed', payload: { ghosts }, ownerStamp: readOwner() });
@@ -275,12 +297,12 @@ async function createFixture(context: TestContext) {
     });
     const runtime = await createHostPluginRuntime({
       profileDir: profile,
-      ownerId: user.id,
+      ownerId,
       manager,
       credentials,
       isProfileHeld: () => state.held,
       assertWritable: authority.assertWritable,
-      getLoginEmail: () => user.email,
+      getLoginEmail: () => user?.email ?? null,
       getSession: () => undefined,
       requestFileConfirmation: async () => ({ confirmed: false, reason: 'cancelled' }),
       invalidateFileConfirmations() {},
@@ -292,6 +314,38 @@ async function createFixture(context: TestContext) {
     });
     t.after(() => runtime.close());
 
+    const logs: unknown[][] = [];
+    const recordLog = (...args: unknown[]) => { logs.push(args); };
+    const hostLog = {
+      trace: recordLog,
+      debug: recordLog,
+      info: recordLog,
+      warn: recordLog,
+      error: recordLog,
+      fatal: recordLog,
+      child() { return this; },
+    };
+    const github = githubOptions.githubServiceDeps
+      ? createHostGithubService({
+          owner: readOwner,
+          isBoundaryPending: isAppSessionBoundaryPending,
+          profileHoldGeneration: authority.profileHoldGeneration,
+          held: () => state.held,
+          assertWritable: authority.assertWritable,
+          profileDir: profile,
+          webhookBaseUrl: () => null,
+          serverApi: createHostServerApi({
+            token: () => null,
+            locale: () => 'en',
+            refresh: async () => false,
+            invalidate: async () => {},
+          }),
+          openExternal: async () => assert.fail('unexpected openExternal'),
+          changed: () => {},
+          ...githubOptions.githubServiceDeps,
+        })
+      : undefined;
+    if (github) t.after(github.cancelBackground);
     const services = {
       plugins: runtime,
       profileDir: profile,
@@ -307,14 +361,17 @@ async function createFixture(context: TestContext) {
       inputQueue: { profileHoldGeneration: authority.profileHoldGeneration },
       runtime: { owner: readOwner().dataOwnerId },
       layout,
-      account: { realm: 'global', authenticated: true },
+      account: { realm: 'global', authenticated: Boolean(user) },
       accountUser: user,
       eventHub,
       hostWriteRefusal: () => (state.held ? 'held' : null),
       profileHolds: {},
-      hostLog: { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return this; } },
+      hostLog,
       ownerBoundary: {},
       interactionBroker,
+      ...(github ? { readGithubToken: (caller: Parameters<typeof github.readLocalToken>[0]) => github.readLocalToken(caller) } : {}),
+      ...(githubOptions.readGithubToken ? { readGithubToken: githubOptions.readGithubToken } : {}),
+      ...(githubOptions.githubFetch ? { githubFetch: githubOptions.githubFetch } : {}),
     };
 
     const source = { plugins: () => services.plugins, current: () => state.leaseCurrent };
@@ -483,11 +540,18 @@ async function createFixture(context: TestContext) {
       await new Promise<void>(resolve => server.close(() => resolve()));
     }
 
-    return { manager, runtime, published, openWindow, shutdown };
+    return { manager, runtime, published, logs, openWindow, shutdown };
   }
 
   const host = await bootHost();
-  return { root, pkgDir, state, host, bootHost };
+  return {
+    root,
+    pkgDir,
+    state,
+    host,
+    bootHost,
+    switchOwner: (ownerId: string | null) => configureHostOwner({ userDataDir: profile, ownerId }),
+  };
 }
 
 test('ghosts:inspect and ghosts:install enforce original-window consent, approved receipt, roster push and duplicate rejection', async t => {
@@ -766,4 +830,374 @@ test('tampered package, organization plugin update and Host restart enforce fail
   const staleResolve = await winFresh.resolveInstallConsent({ requestId: staleRequestId, confirmed: true });
   assert.equal(staleResolve.body.handled, false);
   assert.deepEqual(restarted.manager.listReadOnly().map(item => item.manifest.id), ['org-tool']);
+});
+
+interface MockReleaseAsset {
+  repository: string;
+  tag: string;
+  assetName: string;
+  assetId: number;
+  bytes: Buffer;
+  advertisedSha256?: string;
+}
+
+function createGithubReleaseFetch(
+  assets: () => readonly MockReleaseAsset[],
+  hooks: {
+    onRequest?: (url: string, headers: Headers) => Promise<Response | void> | Response | void;
+  } = {},
+) {
+  const seenAuth: string[] = [];
+  const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    const headers = new Headers(init?.headers);
+    const auth = headers.get('authorization');
+    if (auth) seenAuth.push(auth);
+    const intercepted = await hooks.onRequest?.(url, headers);
+    if (intercepted) return intercepted;
+
+    const listMatch = /^https:\/\/api\.github\.com\/repos\/([^/]+\/[^/]+)\/releases(?:\?.*)?$/i.exec(url);
+    if (listMatch) {
+      const repo = listMatch[1]!.toLowerCase();
+      const matching = assets().filter(item => item.repository.toLowerCase() === repo);
+      const releases = matching.map(item => {
+        const digest = item.advertisedSha256 ?? createHash('sha256').update(item.bytes).digest('hex');
+        return {
+          tag_name: item.tag,
+          draft: false,
+          prerelease: false,
+          assets: [{
+            id: item.assetId,
+            name: item.assetName,
+            state: 'uploaded',
+            size: item.bytes.byteLength,
+            digest: `sha256:${digest}`,
+          }],
+        };
+      });
+      return new Response(JSON.stringify(releases), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+
+    const assetMatch = /^https:\/\/api\.github\.com\/repos\/([^/]+\/[^/]+)\/releases\/assets\/(\d+)$/i.exec(url);
+    if (assetMatch) {
+      const repo = assetMatch[1]!.toLowerCase();
+      const assetId = Number(assetMatch[2]);
+      const hit = assets().find(item => item.repository.toLowerCase() === repo && item.assetId === assetId);
+      if (!hit) return new Response(null, { status: 404 });
+      return new Response(new Uint8Array(hit.bytes), { status: 200, headers: { 'content-type': 'application/octet-stream' } });
+    }
+
+    return new Response(null, { status: 404 });
+  }) as typeof fetch;
+
+  return { mockFetch, seenAuth };
+}
+
+test('ghosts:install-github-release and ghosts:github-release enforce consent, deliver progress to originating window only, and never leak GitHub token', async t => {
+  const secretToken = 'ghp_secret_sentinel_987654321_never_leak';
+  const repo = 'acme/gh-plugin';
+  let currentAssets: MockReleaseAsset[] = [];
+  const { mockFetch, seenAuth } = createGithubReleaseFetch(() => currentAssets);
+  const f = await createFixture(t, {
+    readGithubToken: async () => secretToken,
+    githubFetch: mockFetch,
+  });
+
+  const v1Path = await buildPackage(f.pkgDir, 'gh-demo', '1.0.0', '', { githubRelease: repo, settingsHtml: 'settings.html' });
+  const v1Bytes = await readFile(v1Path);
+  currentAssets = [{ repository: repo, tag: 'v1.0.0', assetName: 'gh-demo-1.0.0.cindy', assetId: 101, bytes: v1Bytes }];
+
+  const winA = await f.host.openWindow('main');
+  const winB = await f.host.openWindow('secondary');
+  const reqIdDecline = `install:${randomUUID()}`;
+
+  const declinedInstall = winA.call('ghosts:install-github-release', 'install', `https://github.com/${repo}`, reqIdDecline);
+  const declinePrompt = await winA.waitPrompt('ghosts:install-consent:request', p => (p.facts as { ghostId?: string } | undefined)?.ghostId === 'gh-demo');
+  assert.equal(winB.events.some(event => event.channel === 'ghosts:install-consent:request'), false);
+  assert.equal((await winA.resolveInstallConsent({ requestId: declinePrompt.requestId as string, confirmed: false })).status, 200);
+  const declineRes = await declinedInstall;
+  assert.notEqual(declineRes.status, 200);
+  assert.equal((declineRes.body.error as { code?: string })?.code, 'MUTATION_CANCELLED');
+  assert.equal(f.host.manager.listReadOnly().length, 0);
+
+  const reqIdConfirm = `install:${randomUUID()}`;
+  const pendingInstall = winA.call('ghosts:install-github-release', 'install', `https://github.com/${repo}`, reqIdConfirm);
+  const installPrompt = await winA.waitPrompt(
+    'ghosts:install-consent:request',
+    p => (p.facts as { ghostId?: string } | undefined)?.ghostId === 'gh-demo' && p.requestId !== declinePrompt.requestId,
+  );
+  assert.equal((await winA.resolveInstallConsent({ requestId: installPrompt.requestId as string, confirmed: true })).status, 200);
+  const installRes = await pendingInstall;
+  assert.equal(installRes.status, 200, JSON.stringify(installRes.body));
+  assert.deepEqual(installRes.body.result, { status: 'installed', instanceId: '_ns__local__gh-demo', version: '1.0.0' });
+  const installedId = (installRes.body.result as { instanceId: string }).instanceId;
+  assert.ok(winA.events.some(event => event.channel === 'ghosts:github-release:progress'
+    && (event.payload as { instanceId?: string })?.instanceId === reqIdConfirm));
+  assert.equal(winB.events.some(event => event.channel === 'ghosts:github-release:progress'), false);
+  assert.ok(seenAuth.includes(`Bearer ${secretToken}`));
+
+  const v2Path = await buildPackage(f.pkgDir, 'gh-demo', '2.0.0', '', {
+    githubRelease: repo,
+    settingsHtml: 'settings.html',
+    network: { hosts: ['api.example.invalid', 'updates.example.invalid'] },
+  });
+  const v2Bytes = await readFile(v2Path);
+  currentAssets = [{ repository: repo, tag: 'v2.0.0', assetName: 'gh-demo-2.0.0.cindy', assetId: 202, bytes: v2Bytes }];
+
+  const checkRes = await winA.call('ghosts:github-release', 'check', installedId);
+  assert.equal(checkRes.status, 200, JSON.stringify(checkRes.body));
+  assert.equal((checkRes.body.result as { status?: string }).status, 'available');
+  assert.equal((checkRes.body.result as { release?: { assetId?: number } }).release?.assetId, 202);
+
+  const declinedUpdate = winA.call('ghosts:github-release', 'update', installedId, 202);
+  const updateDeclinePrompt = await winA.waitPrompt(
+    'ghosts:install-consent:request',
+    p => (p.facts as { kind?: string; version?: string } | undefined)?.kind === 'update'
+      && (p.facts as { version?: string }).version === '2.0.0',
+  );
+  assert.equal((await winA.resolveInstallConsent({ requestId: updateDeclinePrompt.requestId as string, confirmed: false })).status, 200);
+  const declineUpdateRes = await declinedUpdate;
+  assert.notEqual(declineUpdateRes.status, 200);
+  assert.equal((declineUpdateRes.body.error as { code?: string })?.code, 'MUTATION_CANCELLED');
+  assert.equal(f.host.manager.listReadOnly()[0]?.manifest.version, '1.0.0');
+
+  const pendingUpdate = winA.call('ghosts:github-release', 'update', installedId, 202);
+  const updateConfirmPrompt = await winA.waitPrompt(
+    'ghosts:install-consent:request',
+    p => (p.facts as { kind?: string; version?: string } | undefined)?.kind === 'update'
+      && p.requestId !== updateDeclinePrompt.requestId,
+  );
+  assert.equal((await winA.resolveInstallConsent({ requestId: updateConfirmPrompt.requestId as string, confirmed: true })).status, 200);
+  const updateRes = await pendingUpdate;
+  assert.equal(updateRes.status, 200, JSON.stringify(updateRes.body));
+  assert.deepEqual(updateRes.body.result, { status: 'updated', version: '2.0.0' });
+  assert.equal(f.host.manager.listReadOnly()[0]?.manifest.version, '2.0.0');
+  assert.ok(winA.events.some(event => event.channel === 'ghosts:github-release:progress'
+    && (event.payload as { instanceId?: string })?.instanceId === installedId));
+
+  const serialized = JSON.stringify({
+    logs: f.host.logs,
+    winA: winA.events,
+    winB: winB.events,
+    published: f.host.published.items,
+    replies: [declineRes, installRes, checkRes, declineUpdateRes, updateRes],
+  });
+  assert.equal(serialized.includes(secretToken), false);
+});
+
+test('ghosts:install-github-release and ghosts:github-release reject mismatched SHA-256, plugin ID, version and repository origin', async t => {
+  const repo = 'acme/verify-plugin';
+  let currentAssets: MockReleaseAsset[] = [];
+  const { mockFetch } = createGithubReleaseFetch(() => currentAssets);
+  const f = await createFixture(t, {
+    readGithubToken: async () => 'ghp_verify_token_not_leaked',
+    githubFetch: mockFetch,
+  });
+  const winA = await f.host.openWindow('main');
+
+  const validV1 = await readFile(await buildPackage(f.pkgDir, 'verify-demo', '1.0.0', '', { githubRelease: repo, settingsHtml: 'settings.html' }, 'valid'));
+  const wrongIdPkg = await readFile(await buildPackage(f.pkgDir, 'impostor-id', '1.0.0', '', { githubRelease: repo, settingsHtml: 'settings.html' }, 'badid'));
+  const wrongVerPkg = await readFile(await buildPackage(f.pkgDir, 'verify-demo', '1.0.1', '', { githubRelease: repo, settingsHtml: 'settings.html' }, 'badver'));
+  const wrongRepoPkg = await readFile(await buildPackage(f.pkgDir, 'verify-demo', '1.0.0', '', { githubRelease: 'evil/other-repo', settingsHtml: 'settings.html' }, 'badrepo'));
+
+  currentAssets = [{
+    repository: repo, tag: 'v1.0.0', assetName: 'verify-demo-1.0.0.cindy', assetId: 301,
+    bytes: validV1, advertisedSha256: '0'.repeat(64),
+  }];
+  const badShaInstall = await winA.call('ghosts:install-github-release', 'install', `https://github.com/${repo}`, `install:${randomUUID()}`);
+  assert.equal(badShaInstall.status, 200);
+  assert.deepEqual(badShaInstall.body.result, { status: 'unavailable' });
+
+  for (const [assetId, bytes] of [[302, wrongIdPkg], [303, wrongVerPkg], [304, wrongRepoPkg]] as const) {
+    currentAssets = [{ repository: repo, tag: 'v1.0.0', assetName: 'verify-demo-1.0.0.cindy', assetId, bytes }];
+    const res = await winA.call('ghosts:install-github-release', 'install', `https://github.com/${repo}`, `install:${randomUUID()}`);
+    assert.notEqual(res.status, 200);
+    assert.equal((res.body.error as { code?: string })?.code, 'GHOST_FILE_INVALID');
+  }
+  assert.equal(winA.events.some(event => event.channel === 'ghosts:install-consent:request'), false);
+  assert.equal(f.host.manager.listReadOnly().length, 0);
+
+  const v1Path = await buildPackage(f.pkgDir, 'verify-demo', '1.0.0', '', { githubRelease: repo, settingsHtml: 'settings.html' });
+  const installed = await f.host.manager.install(v1Path, { namespace: 'local', uiCapabilityApproved: true });
+  assert.ok(!('rejection' in installed));
+  const verifyInstanceId = installedGhostStoragePart(installed.ghost);
+
+  const validV2 = await readFile(await buildPackage(f.pkgDir, 'verify-demo', '2.0.0', '', { githubRelease: repo, settingsHtml: 'settings.html' }, 'valid'));
+  const wrongIdV2 = await readFile(await buildPackage(f.pkgDir, 'impostor-id', '2.0.0', '', { githubRelease: repo, settingsHtml: 'settings.html' }, 'badid'));
+  const wrongVerV2 = await readFile(await buildPackage(f.pkgDir, 'verify-demo', '2.0.1', '', { githubRelease: repo, settingsHtml: 'settings.html' }, 'badver'));
+  const wrongRepoV2 = await readFile(await buildPackage(f.pkgDir, 'verify-demo', '2.0.0', '', { githubRelease: 'evil/other-repo', settingsHtml: 'settings.html' }, 'badrepo'));
+
+  currentAssets = [{
+    repository: repo, tag: 'v2.0.0', assetName: 'verify-demo-2.0.0.cindy', assetId: 401,
+    bytes: validV2, advertisedSha256: 'f'.repeat(64),
+  }];
+  const badShaUpdate = await winA.call('ghosts:github-release', 'update', verifyInstanceId, 401);
+  assert.equal(badShaUpdate.status, 200);
+  assert.deepEqual(badShaUpdate.body.result, { status: 'unavailable' });
+
+  for (const [assetId, bytes] of [[402, wrongIdV2], [403, wrongVerV2], [404, wrongRepoV2]] as const) {
+    currentAssets = [{ repository: repo, tag: 'v2.0.0', assetName: 'verify-demo-2.0.0.cindy', assetId, bytes }];
+    const res = await winA.call('ghosts:github-release', 'update', verifyInstanceId, assetId);
+    assert.notEqual(res.status, 200);
+    assert.equal((res.body.error as { code?: string })?.code, 'GHOST_FILE_INVALID');
+  }
+  assert.equal(f.host.manager.listReadOnly()[0]?.manifest.version, '1.0.0');
+});
+
+test('ghosts:install-github-release and ghosts:github-release refuse writes during hold and invalidate on owner switch', async t => {
+  const repo = 'acme/fence-plugin';
+  let currentAssets: MockReleaseAsset[] = [];
+  let seenRequests = 0;
+  let downloadReached: PromiseWithResolvers<void> | null = null;
+  let downloadGate: PromiseWithResolvers<void> | null = null;
+  const { mockFetch } = createGithubReleaseFetch(() => currentAssets, {
+    async onRequest(url) {
+      seenRequests++;
+      if (downloadGate && url.includes('/releases/assets/')) {
+        downloadReached?.resolve();
+        downloadReached = null;
+        const gate = downloadGate;
+        downloadGate = null;
+        await gate.promise;
+      }
+    },
+  });
+  const f = await createFixture(t, {
+    readGithubToken: async () => 'ghp_fence_token_secret',
+    githubFetch: mockFetch,
+  });
+  const winA = await f.host.openWindow('main');
+
+  const v1Path = await buildPackage(f.pkgDir, 'fence-demo', '1.0.0', '', { githubRelease: repo, settingsHtml: 'settings.html' });
+  const v1Bytes = await readFile(v1Path);
+  currentAssets = [{ repository: repo, tag: 'v1.0.0', assetName: 'fence-demo-1.0.0.cindy', assetId: 501, bytes: v1Bytes }];
+
+  f.state.held = true;
+  const heldInstall = await winA.call('ghosts:install-github-release', 'install', `https://github.com/${repo}`, `install:${randomUUID()}`);
+  assert.notEqual(heldInstall.status, 200);
+  assert.equal(seenRequests, 0);
+  assert.equal(f.host.manager.listReadOnly().length, 0);
+  f.state.held = false;
+
+  const midHoldInstall = winA.call('ghosts:install-github-release', 'install', `https://github.com/${repo}`, `install:${randomUUID()}`);
+  const midHoldPrompt = await winA.waitPrompt('ghosts:install-consent:request', p => (p.facts as { ghostId?: string } | undefined)?.ghostId === 'fence-demo');
+  f.state.held = true;
+  f.state.generation++;
+  f.state.held = false;
+  await winA.resolveInstallConsent({ requestId: midHoldPrompt.requestId as string, confirmed: true });
+  assert.notEqual((await midHoldInstall).status, 200);
+  assert.equal(f.host.manager.listReadOnly().length, 0);
+
+  const installed = await f.host.manager.install(v1Path, { namespace: 'local', uiCapabilityApproved: true });
+  assert.ok(!('rejection' in installed));
+  const fenceInstanceId = installedGhostStoragePart(installed.ghost);
+  const v2Bytes = await readFile(await buildPackage(f.pkgDir, 'fence-demo', '2.0.0', '', {
+    githubRelease: repo,
+    settingsHtml: 'settings.html',
+    network: { hosts: ['api.example.invalid', 'extra.example.invalid'] },
+  }));
+  currentAssets = [{ repository: repo, tag: 'v2.0.0', assetName: 'fence-demo-2.0.0.cindy', assetId: 502, bytes: v2Bytes }];
+
+  f.state.held = true;
+  assert.notEqual((await winA.call('ghosts:github-release', 'check', fenceInstanceId)).status, 200);
+  assert.notEqual((await winA.call('ghosts:github-release', 'update', fenceInstanceId, 502)).status, 200);
+  f.state.held = false;
+
+  downloadReached = Promise.withResolvers<void>();
+  const updateGate = Promise.withResolvers<void>();
+  downloadGate = updateGate;
+  const switchingUpdate = winA.call('ghosts:github-release', 'update', fenceInstanceId, 502);
+  await downloadReached.promise;
+  f.switchOwner('other-owner');
+  updateGate.resolve();
+  const switchedRes = await switchingUpdate;
+  assert.notEqual(switchedRes.status, 200);
+  assert.equal(f.host.manager.listReadOnly()[0]?.manifest.version, '1.0.0');
+  assert.equal(JSON.stringify(switchedRes).includes('ghp_fence_token_secret'), false);
+});
+
+test('ghosts:install-github-release invalidates in-flight install when owner switches mid-download', async t => {
+  const repo = 'acme/owner-switch-install';
+  let currentAssets: MockReleaseAsset[] = [];
+  const downloadReached = Promise.withResolvers<void>();
+  const downloadGate = Promise.withResolvers<void>();
+  const { mockFetch } = createGithubReleaseFetch(() => currentAssets, {
+    async onRequest(url) {
+      if (url.includes('/releases/assets/')) {
+        downloadReached.resolve();
+        await downloadGate.promise;
+      }
+    },
+  });
+  const f = await createFixture(t, {
+    readGithubToken: async () => 'ghp_owner_switch_secret',
+    githubFetch: mockFetch,
+  });
+  const winA = await f.host.openWindow('main');
+  const v1Bytes = await readFile(await buildPackage(f.pkgDir, 'switch-demo', '1.0.0', '', { githubRelease: repo, settingsHtml: 'settings.html' }));
+  currentAssets = [{ repository: repo, tag: 'v1.0.0', assetName: 'switch-demo-1.0.0.cindy', assetId: 601, bytes: v1Bytes }];
+
+  const pending = winA.call('ghosts:install-github-release', 'install', `https://github.com/${repo}`, `install:${randomUUID()}`);
+  await downloadReached.promise;
+  f.switchOwner('other-owner');
+  downloadGate.resolve();
+  const res = await pending;
+  assert.notEqual(res.status, 200);
+  assert.equal(f.host.manager.listReadOnly().length, 0);
+  assert.equal(JSON.stringify(res).includes('ghp_owner_switch_secret'), false);
+});
+
+test('local mode checks and installs public GitHub Release plugins anonymously or with gh token without reading App or plugin credentials', async t => {
+  const repo = 'acme/public-local-plugin';
+  let currentAssets: MockReleaseAsset[] = [];
+  let credentialCalls = 0;
+  let ghState: { ok: true; token: string } | { ok: false; reason: 'gh-missing' } = { ok: false, reason: 'gh-missing' };
+  const { mockFetch, seenAuth } = createGithubReleaseFetch(() => currentAssets, {
+    onRequest(url) {
+      if (url === `https://github.com/${repo}/releases/download/v1.0.0/local-pub-1.0.0.cindy`) {
+        return new Response(new Uint8Array(currentAssets[0]!.bytes), {
+          status: 200,
+          headers: { 'content-type': 'application/octet-stream' },
+        });
+      }
+    },
+  });
+  const f = await createFixture(t, {
+    localMode: true,
+    githubFetch: mockFetch,
+    githubServiceDeps: {
+      readGhToken: async () => ghState,
+      credentials: async () => {
+        credentialCalls++;
+        throw new Error('local mode must not read account App or plugin credentials');
+      },
+    },
+  });
+  const winA = await f.host.openWindow('main');
+  const v1Bytes = await readFile(await buildPackage(f.pkgDir, 'local-pub', '1.0.0', '', { githubRelease: repo, settingsHtml: 'settings.html' }));
+  currentAssets = [{ repository: repo, tag: 'v1.0.0', assetName: 'local-pub-1.0.0.cindy', assetId: 701, bytes: v1Bytes }];
+
+  const pendingInstall = winA.call('ghosts:install-github-release', 'install', `https://github.com/${repo}`, `install:${randomUUID()}`);
+  const prompt = await winA.waitPrompt('ghosts:install-consent:request', p => (p.facts as { ghostId?: string } | undefined)?.ghostId === 'local-pub');
+  assert.equal((await winA.resolveInstallConsent({ requestId: prompt.requestId as string, confirmed: true })).status, 200);
+  const installRes = await pendingInstall;
+  assert.equal(installRes.status, 200, JSON.stringify(installRes.body));
+  assert.deepEqual(installRes.body.result, { status: 'installed', instanceId: '_ns__local__local-pub', version: '1.0.0' });
+  assert.equal(seenAuth.length, 0);
+  assert.equal(credentialCalls, 0);
+
+  const anonCheck = await winA.call('ghosts:github-release', 'check', '_ns__local__local-pub');
+  assert.equal(anonCheck.status, 200, JSON.stringify(anonCheck.body));
+  assert.equal((anonCheck.body.result as { status?: string }).status, 'current');
+  assert.equal(seenAuth.length, 0);
+  assert.equal(credentialCalls, 0);
+
+  const ghToken = 'gho_local_mode_fake_token_887766';
+  ghState = { ok: true, token: ghToken };
+  const ghCheck = await winA.call('ghosts:github-release', 'check', '_ns__local__local-pub');
+  assert.equal(ghCheck.status, 200, JSON.stringify(ghCheck.body));
+  assert.equal((ghCheck.body.result as { status?: string }).status, 'current');
+  assert.ok(seenAuth.includes(`Bearer ${ghToken}`));
+  assert.equal(credentialCalls, 0);
+  assert.equal(JSON.stringify({ logs: f.host.logs, events: winA.events, ghCheck }).includes(ghToken), false);
 });

@@ -100,6 +100,7 @@ import { disposeAndroidAdb } from './mcp-integrations/android';
 import { getGhostNodeRuntimeBroker } from './cindy-brain/index';
 import { prepareRemoteDaemonForDesktopUpgrade } from './remote-daemon-bridge/index.desktop.js';
 import { cleanOldUpdateFiles } from './updateArtifacts';
+import { handOffCompletedUnread } from './agent-island/completedUnreadHandoff.js';
 import { computeHash } from './downloader/integrity';
 import { deleteMeta, partPath, readMeta } from './downloader/resume';
 import {
@@ -128,6 +129,9 @@ interface UpdateStatusPayload {
   progress?: number;
   errorCode?: string;
 }
+
+type UpdateBusyProbe = (ignoredViewerDeviceId?: string) => boolean | Promise<boolean>;
+type UpdateBusySource = 'task' | 'remote';
 
 interface PatchInfo {
   version: string;
@@ -202,10 +206,11 @@ let pendingChannelChangeHolds = 0;
 let committedChannelChangeInvalidation = false;
 let lastAutoRelaunchBlockReason: AutoRelaunchBlockReason | null = null;
 let lastBusyAtMs: number | null = null;
+let lastTaskBusyAtMs: number | null = null;
 let lastResumeAtMs: number | null = null;
 let startupUpdateCheckInProgress = false;
 let resolvedRelaunchTheme: 'light' | 'dark' = 'dark';
-let busyProbe: () => boolean | Promise<boolean> = () => false;
+let busyProbe: UpdateBusyProbe = () => false;
 let scheduledRelaunchArm: ScheduledRelaunchArm | null = null;
 let scheduledRelaunchPrompt: AbortController | null = null;
 let scheduledRelaunchPromptKey: string | null = null;
@@ -393,9 +398,9 @@ function readSystemIdleTimeSeconds(): number {
   }
 }
 
-async function hasBusyTasks(): Promise<boolean> {
+async function hasBusyTasks(ignoredViewerDeviceId?: string): Promise<boolean> {
   try {
-    return await busyProbe();
+    return await busyProbe(ignoredViewerDeviceId);
   } catch (err) {
     log.warn('auto relaunch busy probe failed; treating app as busy', {
       error: err instanceof Error ? err.message : String(err),
@@ -445,6 +450,30 @@ async function getAutoRelaunchBlockReasonForCurrentState(): Promise<AutoRelaunch
     lastResumeAtMs,
     requiresInteractiveAuth: !supportsUnattendedAppUpdate(),
     autoUpdateWindow: currentSettings.autoUpdateWindow,
+  });
+}
+
+export async function readIdleInstallBlockReasonForPeer(
+  requesterDeviceId?: string,
+): Promise<AutoRelaunchBlockReason | null> {
+  if (isSleepWorkHeld()) return 'busy';
+  if (await hasBusyTasks(requesterDeviceId)) {
+    lastTaskBusyAtMs = Date.now();
+    return 'busy';
+  }
+  if (isSleepWorkHeld()) return 'busy';
+  return getAutoRelaunchBlockReason({
+    enabled: true,
+    isDev: false,
+    status: 'ready',
+    isRelaunching: false,
+    hasBusyTasks: false,
+    idleTimeSeconds: readSystemIdleTimeSeconds(),
+    idleState: readSystemIdleState(),
+    nowMs: Date.now(),
+    lastBusyAtMs: lastTaskBusyAtMs,
+    lastResumeAtMs,
+    requiresInteractiveAuth: !supportsUnattendedAppUpdate(),
   });
 }
 
@@ -575,8 +604,9 @@ function markRecentResume(): void {
   lastResumeAtMs = Date.now();
 }
 
-function markRecentBusyActivity(): void {
+function markRecentBusyActivity(source: UpdateBusySource = 'task'): void {
   lastBusyAtMs = Date.now();
+  if (source === 'task') lastTaskBusyAtMs = lastBusyAtMs;
 }
 
 function handlePowerMonitorActivity(): void {
@@ -713,15 +743,13 @@ export function isUpdateRelaunchImminent(): boolean {
   return isRelaunching || autoRelaunchInProgress;
 }
 
-export function setUpdateAutoRelaunchBusyProbe(
-  probe: () => boolean | Promise<boolean>,
-): void {
+export function setUpdateAutoRelaunchBusyProbe(probe: UpdateBusyProbe): void {
   busyProbe = probe;
   void evaluateAutoRelaunch('busy-probe-installed');
 }
 
-export function notifyUpdateAutoRelaunchBusyStateChanged(): void {
-  markRecentBusyActivity();
+export function notifyUpdateAutoRelaunchBusyStateChanged(source?: UpdateBusySource): void {
+  markRecentBusyActivity(source);
 }
 
 export function getUpdateLockPath(): string {
@@ -1217,6 +1245,15 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
   }
 
   const manifest = manifestOverride ?? await fetchAppUpdateManifest();
+  if (
+    wasReady && (
+      currentStatus !== 'ready' || readyVersion !== previousReadyVersion
+      || readyFilePath !== previousReadyFilePath || readyChannelEpoch !== previousReadyChannelEpoch
+    )
+  ) {
+    log.info('staged patch changed while checking for updates — abandoning stale check result');
+    return 'idle';
+  }
   if (!manifest) {
     log.info('Manifest fetch failed');
     if (!wasReady) currentStatus = 'idle';
@@ -1470,12 +1507,14 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
 }
 
 function keepsInterruptedMacRecord(reason: string): boolean {
-  if (process.platform !== 'darwin' || reason !== 'subagent_reclaim_unconfirmed' || inFlightCheck || !readyFilePath
-    || getInterruptedMacApplyAttempts(readyVersion, readyChannelEpoch) === undefined) return false;
+  if (process.platform !== 'darwin' || reason !== 'subagent_reclaim_unconfirmed'
+    || !readyFilePath || getInterruptedMacApplyAttempts(readyVersion, readyChannelEpoch) === undefined) return false;
+  const superseding = currentStatus === 'superseding';
+  if (inFlightCheck !== null && currentStatus !== 'ready' && !superseding) return false;
   const patchInfo = readInterruptedMacPatch();
   return patchInfo?.version === readyVersion
     && patchInfo?.fileName === path.basename(readyFilePath)
-    && setAsideMacArchive(readyFilePath);
+    && (superseding || setAsideMacArchive(readyFilePath));
 }
 
 function handleApplyFailure(reason: string): void {
@@ -1615,6 +1654,7 @@ function forceQuit(): void {
     hostPid: process.pid,
   });
   try { getGhostNodeRuntimeBroker().destroyAll(); } catch { }
+  try { handOffCompletedUnread(); } catch { }
   for (const win of BrowserWindow.getAllWindows()) {
     try { if (!win.isDestroyed()) win.destroy(); } catch { }
   }
@@ -2343,6 +2383,7 @@ export type AgentConfirmedAppUpdateResult =
 
 export async function applyConfirmedAppUpdateForAgent(options: {
   expectedVersion?: string;
+  unattended?: boolean;
   beforeRelaunch: () => Promise<boolean>;
   beforeSpawn?: () => boolean;
 }): Promise<AgentConfirmedAppUpdateResult> {
@@ -2466,6 +2507,7 @@ export async function applyConfirmedAppUpdateForAgent(options: {
   const targetVersion = readyVersion;
   let cancelledBeforeSpawn: AgentConfirmedAppUpdateResult | null = null;
   await executeRelaunch(resolvedRelaunchTheme, {
+    ...(options.unattended ? { autoPolicy: 'idle' as const } : {}),
     shouldProceed: () => {
       cancelledBeforeSpawn = versionChanged()
         ?? (!stagedTargetMatches() ? targetNotReady : null)

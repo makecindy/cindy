@@ -1,13 +1,14 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
 import type { ResolveChatServerMedia } from '@/chat/chatServerClient';
 import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
-import { ChevronRight, CornerDownRight } from 'lucide-react-native';
+import { ChevronRight, CornerDownRight, Lock, MoreHorizontal, Pencil, Unlock } from 'lucide-react-native';
 import { Stack } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import type { BotGroupAttachment, BotGroupMessageView, BotGroupThreadShareView } from '@cindy/maker-shared/botGroupChat';
 import { Text } from '@/components/AppText';
 import { MainWindowActionButton } from '@/components/MobilePrimitives';
-import { fontWeight, iconSize, iconStroke, lineHeight, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
+import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
+import { SessionActionSheetFrame } from './SessionActionSheetFrame';
 import { ChatThreadSummary } from './ChatThreadSummary';
 import { BotGroupAvatar } from './BotGroupAvatars';
 import type { BotGroupIdentityLookup } from './BotGroupPlan';
@@ -41,18 +42,24 @@ export function BotGroupThreadEntry({ message, summary, topicExcerpt, identityFo
     accessibilityHint={threadPreview?.replies.map(reply => `${reply.authorName}: ${reply.text}`).join(' · ')} />;
 }
 
-export function BotGroupThreadFollow({ nativeHeader = false, following: saved, online, onChange, onError }: {
-  nativeHeader?: boolean; following?: boolean; online: boolean; onChange(value: boolean): Promise<boolean>; onError(error: unknown): void;
+export function BotGroupThreadFollow({ nativeHeader = false, following: saved, online, onChange, onError, onRenameTopic, onToggleLockTopic, topicLocked = false }: {
+  nativeHeader?: boolean; following?: boolean; online: boolean; onChange?: (value: boolean) => Promise<boolean>; onError(error: unknown): void;
+  onRenameTopic?: () => void; onToggleLockTopic?: () => void; topicLocked?: boolean;
 }) {
   const { t } = useTranslation();
+  const styles = useThemedStyles(makeStyles);
+  const { colors } = useTheme();
   const [chosen, setChosen] = useState<boolean | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const pendingAction = useRef<(() => void) | null>(null);
   const saving = useRef(false);
   const wanted = useRef<boolean | null>(null);
-  const following = saved === undefined ? undefined : chosen ?? saved;
+  const following = !onChange || saved === undefined ? undefined : chosen ?? saved;
   const label = t(following ? 'groupChat.thread.following' : 'groupChat.thread.follow');
   const disabled = following === undefined || !online;
+  const hasMoreActions = Boolean(onRenameTopic || onToggleLockTopic);
   const toggle = () => {
-    if (disabled) return;
+    if (disabled || !onChange) return;
     const next = !following;
     setChosen(next); wanted.current = next;
     if (saving.current) return;
@@ -67,13 +74,93 @@ export function BotGroupThreadFollow({ nativeHeader = false, following: saved, o
       }
     })();
   };
-  if (nativeHeader) return <Stack.Toolbar placement="right">
-    {following === undefined ? null : <Stack.Toolbar.Button icon={following ? 'bell.fill' : 'bell'}
-      accessibilityLabel={label} selected={following} disabled={disabled} onPress={toggle}>{label}</Stack.Toolbar.Button>}
-  </Stack.Toolbar>;
-  if (following === undefined) return null;
-  return <MainWindowActionButton density="compact" action={{ label, active: following,
-    disabled, testID: 'botGroup.thread.follow', onPress: toggle }} />;
+  const triggerMenuAction = (action: () => void) => {
+    pendingAction.current = action;
+    setMenuOpen(false);
+  };
+  if (nativeHeader) {
+    if (following === undefined && !hasMoreActions) return null;
+    return <Stack.Toolbar placement="right">
+      {following === undefined ? null : <Stack.Toolbar.Button icon={following ? 'bell.fill' : 'bell'}
+        accessibilityLabel={label} selected={following} disabled={disabled} onPress={toggle}>{label}</Stack.Toolbar.Button>}
+      {hasMoreActions ? (
+        <Stack.Toolbar.Menu icon="ellipsis" title={t('groupChat.thread.moreActions')}>
+          {onRenameTopic ? (
+            <Stack.Toolbar.MenuAction key="renameTopic" icon="pencil" disabled={!online} onPress={onRenameTopic}>
+              {t('groupChat.thread.renameTopic')}
+            </Stack.Toolbar.MenuAction>
+          ) : null}
+          {onToggleLockTopic ? (
+            <Stack.Toolbar.MenuAction key="lockTopic" icon={topicLocked ? 'lock.open' : 'lock'} disabled={!online} onPress={onToggleLockTopic}>
+              {t(topicLocked ? 'groupChat.thread.unlockTopic' : 'groupChat.thread.lockTopic')}
+            </Stack.Toolbar.MenuAction>
+          ) : null}
+        </Stack.Toolbar.Menu>
+      ) : null}
+    </Stack.Toolbar>;
+  }
+  if (following === undefined && !hasMoreActions) return null;
+  return (
+    <View style={styles.headerActions}>
+      {following !== undefined ? (
+        <MainWindowActionButton density="compact" action={{ label, active: following,
+          disabled, testID: 'botGroup.thread.follow', onPress: toggle }} />
+      ) : null}
+      {hasMoreActions ? (
+        <>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t('groupChat.thread.moreActions')}
+            disabled={!online}
+            hitSlop={spacing.xs}
+            onPress={() => setMenuOpen(true)}
+            style={({ pressed }) => [styles.moreButton, !online && styles.moreButtonDisabled, pressed && styles.moreButtonPressed]}
+            testID="botGroup.thread.moreButton"
+          >
+            <MoreHorizontal size={iconSize.md} strokeWidth={iconStroke.regular} color={online ? colors.textPrimary : colors.textTertiary} />
+          </Pressable>
+          <SessionActionSheetFrame
+            visible={menuOpen}
+            onClose={() => setMenuOpen(false)}
+            onClosed={() => {
+              const next = pendingAction.current;
+              pendingAction.current = null;
+              next?.();
+            }}
+          >
+            <View style={styles.moreSheet} testID="botGroup.thread.moreSheet">
+              {onRenameTopic ? (
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={!online}
+                  onPress={() => triggerMenuAction(onRenameTopic)}
+                  style={({ pressed }) => [styles.moreSheetItem, pressed && styles.moreSheetItemPressed]}
+                  testID="botGroup.thread.more.renameTopic"
+                >
+                  <Pencil size={iconSize.md} strokeWidth={iconStroke.regular} color={online ? colors.textPrimary : colors.textTertiary} />
+                  <Text style={styles.moreSheetLabel}>{t('groupChat.thread.renameTopic')}</Text>
+                </Pressable>
+              ) : null}
+              {onToggleLockTopic ? (
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={!online}
+                  onPress={() => triggerMenuAction(onToggleLockTopic)}
+                  style={({ pressed }) => [styles.moreSheetItem, pressed && styles.moreSheetItemPressed]}
+                  testID="botGroup.thread.more.lockTopic"
+                >
+                  {topicLocked
+                    ? <Unlock size={iconSize.md} strokeWidth={iconStroke.regular} color={online ? colors.textPrimary : colors.textTertiary} />
+                    : <Lock size={iconSize.md} strokeWidth={iconStroke.regular} color={online ? colors.textPrimary : colors.textTertiary} />}
+                  <Text style={styles.moreSheetLabel}>{t(topicLocked ? 'groupChat.thread.unlockTopic' : 'groupChat.thread.lockTopic')}</Text>
+                </Pressable>
+              ) : null}
+            </View>
+          </SessionActionSheetFrame>
+        </>
+      ) : null}
+    </View>
+  );
 }
 
 export function BotGroupThreadShare({ groupId, historyRevision, share, mentionContext, resolveMedia, resolveServerMedia, onRetry, messageKey, messageId, onOpenDiagram, interactive = true, active = true, selectable = false }: {
@@ -124,4 +211,37 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   postedEntry: { minHeight: 36, flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
   postedNote: { flexShrink: 1, fontSize: typeScale.caption, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular, color: colors.textTertiary },
   share: { gap: spacing.xs },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
+  moreButton: {
+    width: 32,
+    height: 32,
+    borderRadius: radius.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  moreButtonPressed: { backgroundColor: colors.surfaceChip },
+  moreButtonDisabled: { opacity: 0.45 },
+  moreSheet: {
+    backgroundColor: colors.surfaceElevated,
+    borderColor: colors.border,
+    borderRadius: radius.container,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+    paddingVertical: spacing.xs,
+  },
+  moreSheetItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    minHeight: 48,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.sm,
+  },
+  moreSheetItemPressed: { backgroundColor: colors.surfaceChip },
+  moreSheetLabel: {
+    color: colors.textPrimary,
+    fontSize: typeScale.body,
+    fontWeight: fontWeight.medium,
+    lineHeight: lineHeight.body,
+  },
 });

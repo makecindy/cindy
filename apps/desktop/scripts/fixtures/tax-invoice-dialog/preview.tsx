@@ -51,12 +51,17 @@ const issuedInvoice: BillingTaxInvoice = {
 
 function Preview({ ctx }: { ctx: UiPageContext }) {
   const [invoice, setInvoice] = useState<BillingTaxInvoice | null>(
-    ctx.case === 'requested' ? requestedInvoice : ctx.case === 'issued' ? issuedInvoice : null,
+    ctx.case === 'requested' ? requestedInvoice
+      : ctx.case === 'sent' ? { ...requestedInvoice, status: 'SENT' }
+      : ctx.case === 'issued' ? issuedInvoice : null,
   );
+  const order = ctx.case === 'company-overseas'
+    ? { ...orderBase, currency: 'usd', provider: 'stripe' as const }
+    : orderBase;
   return (
     <main data-ui-page-subject className="h-screen w-screen bg-[var(--surface)]">
       <TaxInvoiceDialog
-        order={{ ...orderBase, taxInvoice: invoice }}
+        order={{ ...order, taxInvoice: invoice }}
         defaultEmail="user@example.com"
         onClose={() => undefined}
         onInvoiceChange={(_id, next) => setInvoice(next)}

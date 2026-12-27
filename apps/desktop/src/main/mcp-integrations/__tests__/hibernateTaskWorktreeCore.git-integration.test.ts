@@ -63,6 +63,7 @@ import {
   ensureImWorktreeReady,
   getManagedWorktreeReadinessForSession,
   getWorktreeRestoreStatus,
+  prepareMissingWorkspaceRestore,
   restoreWorktreeForSession,
 } from '../../worktree/restore';
 import type { WorktreeMeta } from '../../worktree/types';
@@ -771,6 +772,37 @@ describe('createHibernateTaskWorktreeService', () => {
       worktreePath: target.worktreePath,
       hasSnapshot: false,
     });
+  }, 20_000);
+});
+
+describe('restoring a workspace from a card button', () => {
+  it('brings back the same branch, commits and unsaved files, and only when the workspace is missing', async () => {
+    const { worktreePath, branch } = await createRepoWorktree('card-play');
+    await insertSession('caller-card-play');
+    expect(await prepareMissingWorkspaceRestore('card-play')).toBeNull();
+    await fs.writeFile(path.join(worktreePath, 'game.json'), 'unsaved game');
+    const service = createHibernateTaskWorktreeService(makePorts());
+    expect(await service({ callerSessionId: 'caller-card-play', sessionId: 'card-play' })).toMatchObject({ ok: true, restorable: true });
+    await expect(fs.lstat(worktreePath)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    const restore = await prepareMissingWorkspaceRestore('card-play');
+    expect(restore).toBeTypeOf('function');
+    await expect(fs.lstat(worktreePath)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await Promise.all([restore!(), restore!()])).toEqual([true, true]);
+    expect(await fs.readFile(path.join(worktreePath, 'game.json'), 'utf8')).toBe('unsaved game');
+    expect(git(worktreePath, 'branch', '--show-current')).toBe(branch);
+    expect(await prepareMissingWorkspaceRestore('card-play')).toBeNull();
+  }, 20_000);
+
+  it('leaves archived, remote and ordinary folders alone', async () => {
+    for (const [id, options] of [['card-archived', { status: 'archived' }], ['card-remote', { remoteHostId: 'ssh-host' }]] as const) {
+      const { repoDir, worktreePath } = await createRepoWorktree(id, options);
+      git(repoDir, 'worktree', 'remove', '--force', worktreePath);
+      expect(await prepareMissingWorkspaceRestore(id)).toBeNull();
+    }
+    await insertSession('card-plain', { workingDir: path.join(root, 'folder-the-user-moved') });
+    expect(await prepareMissingWorkspaceRestore('card-plain')).toBeNull();
+    expect(await prepareMissingWorkspaceRestore('unknown-task')).toBeNull();
   }, 20_000);
 });
 

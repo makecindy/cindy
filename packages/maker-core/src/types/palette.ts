@@ -52,6 +52,7 @@ export interface ListAgentSkillsOptions {
   forceReload?: boolean;
   includeManagedPiPackages?: boolean;
   palettePreview?: boolean;
+  paletteRefreshId?: string;
 }
 
 export interface ListRuntimeSkillsOptions extends ListAgentSkillsOptions {

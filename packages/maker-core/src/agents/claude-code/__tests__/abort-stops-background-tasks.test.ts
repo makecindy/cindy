@@ -700,6 +700,52 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
     }
   });
 
+  it('reports a background wait only between foreground segments with a wake task still running', async () => {
+    const { agent, handle, stream } = await startSessionWithStream(undefined, { autoCollect: false });
+    const session = new Session({
+      id: 'background-wait', agentKind: 'claude-code', workDir: path.join('workspace', 'repo'),
+      handle, capabilities: agent.capabilities, logger: createNoopLogger(), turnStallMs: 0,
+    });
+    const seen: AgentEvent[] = [];
+    const waitingAtBoundary: boolean[] = [];
+    session.onEvent((event) => {
+      seen.push(event);
+      if (event.type === 'done') waitingAtBoundary.push(session.isAwaitingBackgroundTasks());
+    });
+    const boundaries = () => seen.filter((event) => event.type === 'done').length;
+    try {
+      expect(session.isAwaitingBackgroundTasks()).toBe(false);
+      await session.send('spawn background agent');
+      stream.emit(taskStarted('worker', 'local_agent'));
+      await waitFor(() => taskEvents(seen).length === 1, 'background start');
+      expect(session.isAwaitingBackgroundTasks()).toBe(false);
+      stream.emit(turnResult('waiting'));
+      await waitFor(() => boundaries() === 1, 'first boundary');
+      expect(session.isTurnRunning()).toBe(true);
+
+      await session.steer('how is it going');
+      expect(session.isAwaitingBackgroundTasks()).toBe(false);
+      stream.emit(assistantText('still working'));
+      await waitFor(() => JSON.stringify(seen).includes('still working'), 'answer');
+      expect(session.isAwaitingBackgroundTasks()).toBe(false);
+      stream.emit(turnResult('answered'));
+      await waitFor(() => boundaries() === 2, 'second boundary');
+
+      stream.emit(taskNotification('worker', 'completed'));
+      await waitFor(() => taskEvents(seen).length === 2, 'background completion');
+      expect(session.isTurnRunning()).toBe(true);
+      expect(session.isAwaitingBackgroundTasks()).toBe(false);
+      stream.emit(assistantText('all done'));
+      stream.emit(turnResult('complete'));
+      await waitFor(() => seen.filter(isProductTerminal).length === 1, 'product terminal');
+      expect(waitingAtBoundary).toEqual([true, true, false]);
+    } finally {
+      stream.end();
+      await session.close();
+    }
+    expect(session.isAwaitingBackgroundTasks()).toBe(false);
+  });
+
   it('does not deliver a waiting-turn steer when Stop wins during attachment conversion', async () => {
     const { handle, stream, events } = await startSessionWithStream();
     await handle.send({ type: 'user', content: 'background work' });
@@ -883,6 +929,48 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
       expect(handle.isTurnRunning?.()).toBe(false);
       expect(fakeQuery.stopTask).not.toHaveBeenCalled();
       expect(fakeQuery.interrupt).not.toHaveBeenCalled();
+
+      stream.end();
+      await handle.close().catch(() => undefined);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps work that resumes from a background command after the wake contract timed out', async () => {
+    vi.useFakeTimers();
+    try {
+      const { handle, stream, events, fakeQueries } = await startSessionWithStream();
+
+      await handle.send({ type: 'user', content: 'spawn background work' });
+      stream.emit(taskStarted('task-agent', 'local_agent'));
+      stream.emit(taskStarted('task-build', 'local_bash'));
+      await vi.advanceTimersByTimeAsync(0);
+      stream.emit(taskNotification('task-agent', 'completed'));
+      stream.emit(turnResult('waiting for the build'));
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(WAKE_CONTRACT_GRACE_MS + 1_000);
+      if (handle.isTurnRunning?.()) throw new Error('the wake contract should have settled the turn');
+      const settled = events.length;
+
+      stream.emit(taskNotification('task-build', 'completed'));
+      stream.emit(assistantText('the build finished, here is the report'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(handle.isTurnRunning?.()).toBe(true);
+      stream.emit(turnResult('report delivered'));
+      await vi.advanceTimersByTimeAsync(0);
+
+      const late = events.slice(settled);
+      expect(late).toContainEqual(expect.objectContaining({
+        type: 'status',
+        data: expect.objectContaining({ isRunning: true, providerInitiatedTurn: true }),
+      }));
+      expect(JSON.stringify(late.filter((event) => event.type === 'text'))).toContain('here is the report');
+      expect(late.filter(isProductTerminal)).toHaveLength(1);
+      expect(handle.isTurnRunning?.()).toBe(false);
+
+      await handle.send({ type: 'user', content: 'next message' });
+      expect(fakeQueries).toHaveLength(1);
 
       stream.end();
       await handle.close().catch(() => undefined);

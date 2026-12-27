@@ -40,7 +40,7 @@ const store = createAsyncJsonSettings<StoreShape>({
 });
 
 function canonicalize(baseRepo: string): string {
-  return path.resolve(baseRepo.trim());
+  return path.resolve(baseRepo.startsWith('/') ? baseRepo : baseRepo.trim());
 }
 
 export async function getNewMakerWorktreeBranchPreference(

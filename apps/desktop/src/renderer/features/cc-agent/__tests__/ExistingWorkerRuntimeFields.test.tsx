@@ -6,6 +6,9 @@ import { ExistingWorkerRuntimeFields, useWorkerRuntimeFields } from '../Existing
 import type { WorkerRuntimeRead, WorkerRuntimeSelection, WorkerRuntimeTarget } from '../existingWorkerRuntime';
 import type { ExistingWorkerRuntimeState } from '../useExistingWorkerRuntime';
 import type { WorkerTeamExistingMember } from '../workerTeamDraft';
+import type { ModelGroupsPickerProps } from '@/components/new-chat/ModelGroupsPickerSection';
+import { resolveModelSelectorRoutingMode } from '@/components/new-chat/modelSelectorSmartRouting';
+import type { ModelGroupsConfig } from '../../../../shared/modelGroups';
 
 const mocks = vi.hoisted(() => ({
   selector: vi.fn(),
@@ -13,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   readGroup: vi.fn(),
   readRemoteGroups: vi.fn(),
   selectable: [] as { deviceId: string; name: string; online: boolean }[],
+  groups: null as ModelGroupsConfig | null,
 }));
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -36,7 +40,7 @@ vi.mock('@/hooks/useControllableDevices', () => ({ useSelectableDevices: () => (
 vi.mock('@/hooks/usePickerPluginEngines', () => ({
   usePickerPluginEngines: () => ({ engines: [], findEngine: () => null, isDeviceSettled: () => true, readCatalogue: vi.fn() }),
 }));
-vi.mock('@/features/model-groups/modelGroupsClient', () => ({ useModelGroups: () => ({ config: null }) }));
+vi.mock('@/features/model-groups/modelGroupsClient', () => ({ useModelGroups: () => ({ config: mocks.groups }) }));
 vi.mock('@/features/model-groups/remoteModelGroups', () => ({
   useDeviceModelGroups: () => ({ config: null, read: mocks.readRemoteGroups }),
 }));
@@ -89,6 +93,7 @@ afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   mocks.selectable = [];
+  mocks.groups = null;
 });
 
 it('lists shared providers for a local member and names the selected one instead of another computer', () => {
@@ -134,4 +139,27 @@ it('keeps the remote agent picker for a selected device and skips the bound grou
   expect(props.remoteAgent?.devices).toEqual([]);
   expect(props.remoteAgent?.readProviderGroup).toBeUndefined();
   expect(props.agentDevice).toEqual({ deviceId: 'share:studio', name: null });
+});
+
+it('shows the merged route on an existing member only while the member is bound to it', () => {
+  mocks.routeDevices.mockReturnValue({ leadAgentDeviceId: 'share:studio', devices: [{ deviceId: 'share:studio', name: 'Studio share' }] });
+  mocks.groups = { routes: [{ id: 'src:sonnet', name: 'Sonnet', strategy: 'order', parent: { id: 'auto:shared', name: 'Shared' }, candidates: [
+    { agentKind: 'cc', providerId: 'shared-provider', model: 'sonnet', agentDeviceId: 'share:studio' },
+    { agentKind: 'cc', providerId: 'shared-provider', model: 'sonnet', agentDeviceId: 'share:other' },
+  ] }] };
+  const target = { sessionId: 'worker-session', deviceId: null, crossDevice: false };
+  const shownRoute = () => {
+    const { modelGroups } = mocks.selector.mock.lastCall?.[0] as { modelGroups?: ModelGroupsPickerProps };
+    expect(modelGroups?.onAttach).toBeUndefined();
+    return resolveModelSelectorRoutingMode({
+      modelGroups, hasUnifiedSelect: true, providersOverride: false, sshCatalog: false,
+      currentProviderId: 'shared-provider', modelId: 'sonnet', remoteAgentDeviceId: 'share:studio',
+    }).effectiveActive?.id ?? null;
+  };
+  const view = render(<Fields editor={editorFor(target)} />);
+  expect(shownRoute()).toBeNull();
+  view.unmount();
+  const bound = { ...selection, group: { type: 'route' as const, id: 'src:sonnet' } };
+  render(<Fields editor={{ ...editorFor(target), runtime: bound }} />);
+  expect(shownRoute()).toBe('src:sonnet');
 });

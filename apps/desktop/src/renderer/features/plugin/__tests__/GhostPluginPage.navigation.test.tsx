@@ -20,6 +20,7 @@ import {
 import { GhostPluginPage } from '../GhostPluginPage';
 import { useCatalogDevice } from '../useCatalogDevice';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { consumeContributionIntent } from '../lib/contributionIntent';
 import { marketItemSummary } from '../lib/marketDetailCache';
 import { __resetPluginInstallProgressForTest } from '../lib/pluginInstallProgress';
 import { pluginCatalogMemory, pluginCatalogOwnerKey, readLocalPluginSnapshot, resetPluginCatalogMemoryForTest } from '../lib/pluginCatalogMemory';
@@ -29,13 +30,15 @@ import { leadingSlashInvocation, loadAllCommands, rewriteAgentSkillInvocationFor
 import { toast } from '@/lib/toast';
 import { getDraft as getWorkspaceDraft, patchDraft, resetDraftWorkspaceTargets } from '@/state/newMakerDraft';
 
-const { auth, translation, pickAndUpdateGhost, catalog, detailRenders, readmeRenders, confirmDialog } = vi.hoisted(() => ({
+const { auth, translation, pickAndUpdateGhost, catalog, detailRenders, readmeRenders, confirmDialog, runningSnapshot } = vi.hoisted(() => ({
+  runningSnapshot: new Map<string, { isRunning: boolean }>(),
   readmeRenders: vi.fn(),
   detailRenders: vi.fn(),
   confirmDialog: vi.fn(),
   catalog: { device: null as { deviceId: string; name: string } | null, useRealScope: false },
   pickAndUpdateGhost: vi.fn(),
   auth: {
+    exitLocalMode: vi.fn(),
     user: { membershipKind: 'personal' },
     isAuthenticated: false,
     mode: 'local' as Parameters<typeof pluginCatalogOwnerKey>[0],
@@ -98,6 +101,9 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: confirmDialog }),
   useOptionalConfirmDialog: () => ({ confirm: confirmDialog }),
 }));
+vi.mock('@/lib/makerChatStore', () => ({
+  makerChatStore: { getRunningSnapshot: () => runningSnapshot },
+}));
 
 const detail: PluginMarketDetail = {
   pluginId: 'navigation-market-plugin',
@@ -132,10 +138,10 @@ const installedWithHistory: PluginMarketDetail = {
   namespace: null,
   installState: 'installed',
   updates: [
-    { version: detail.version, publishedAt: '2026-09-07T12:00:00Z', releaseNotes: 'Newest release notes' },
-    { version: '0.9.0', publishedAt: '2026-08-23T12:00:00Z', releaseNotes: 'Historical release notes A' },
-    { version: '0.8.0', publishedAt: '2026-07-22T12:00:00Z', releaseNotes: 'Historical release notes B' },
-    { version: '0.7.0', publishedAt: '2026-06-21T12:00:00Z', releaseNotes: 'Historical release notes C' },
+    { version: detail.version, publishedAt: new Date('2026-09-07T00:00').toISOString(), releaseNotes: 'Newest release notes' },
+    { version: '0.9.0', publishedAt: new Date('2026-08-23T23:59').toISOString(), releaseNotes: 'Historical release notes A' },
+    { version: '0.8.0', publishedAt: new Date('2026-07-22T00:00').toISOString(), releaseNotes: 'Historical release notes B' },
+    { version: '0.7.0', publishedAt: new Date('2026-06-21T23:59').toISOString(), releaseNotes: 'Historical release notes C' },
   ],
 };
 
@@ -183,6 +189,7 @@ beforeEach(() => {
   detailRenders.mockClear();
   readmeRenders.mockClear();
   confirmDialog.mockReset();
+  runningSnapshot.clear();
   catalog.device = null;
   catalog.useRealScope = false;
   auth.isAuthenticated = false;
@@ -919,6 +926,37 @@ it('updates the selected project from a scoped push without refreshing unrelated
   act(() => push({ workdirKey: '/fixture/Cindy', disabled: [detail.ghostId] }));
   expect(control.getAttribute('aria-checked')).toBe('false');
   expect(workdirPrefsSync).toHaveBeenCalledOnce();
+});
+
+it('keeps Host library actions available when a plugin is only disabled for the selected project', async () => {
+  window.electronAPI.hostClientMode = true;
+  const libraryOverview = vi.fn(async () => ({
+    supported: true, state: 'ready', reason: null, location: 'default', customCandidate: null,
+    usedBytes: 1024, fileCount: 1, diskFreeBytes: null, softLimitBytes: 1024 * 1024,
+    softLimitExceeded: false, orphaned: false, legacyLibrary: null, legacyLibraryInUse: false,
+  }));
+  const installed: InstalledGhost = {
+    manifest: { ...detail.manifest, name: 'Library Plugin', library: true },
+    dir: path.join('plugins', detail.ghostId), enabled: true,
+    approval: { state: 'approved', revision: 'library-revision' },
+  };
+  const workdirPrefsSync = vi.fn(() => ({ disabled: [detail.ghostId], workdirKey: '/fixture/Cindy' }));
+  Object.assign(window.electronAPI, { showOpenDirectoryDialog: async () => ({ canceled: false, path: '/fixture/Cindy/' }) });
+  Object.assign(window.electronAPI.ghosts, {
+    listSync: () => ({ ghosts: [installed] }), workdirPrefsSync, libraryOverview,
+  });
+  render(page('/plugins'));
+  fireEvent.keyDown(screen.getByRole('button', { name: 'settings.ghosts.remote.device' }), { key: 'ArrowDown' });
+  fireEvent.keyDown(await screen.findByRole('menuitem', { name: 'settings.ghosts.scopePicker.ariaLabel' }), { key: 'ArrowRight' });
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'settings.ghosts.scopePicker.browse' }));
+  await screen.findByText('settings.ghosts.projectBanner.desc');
+  fireEvent.click(await screen.findByText('Library Plugin'));
+  expect((await screen.findByRole('switch', { name: 'settings.ghosts.enableAria' })).getAttribute('aria-checked')).toBe('false');
+  const storage = screen.getByText('settings.ghosts.library.title').closest('details')!;
+  fireEvent.click(storage.querySelector('summary')!);
+  expect(await within(storage).findByRole('button', { name: 'settings.ghosts.library.changeLocation' })).toHaveProperty('disabled', false);
+  expect(within(storage).getByRole('button', { name: 'settings.ghosts.library.deleteData' })).toHaveProperty('disabled', false);
+  expect(libraryOverview).toHaveBeenCalledWith(detail.ghostId);
 });
 
 async function openFromCatalog() {
@@ -2709,6 +2747,67 @@ describe('plugin use details and independent author management', () => {
       enabled: true, approval: { state: 'approved', revision: 'revision' },
     };
   }
+
+  async function renderLocalPublication() {
+    auth.mode = 'local';
+    const installed = {
+      manifest: { ...detail.manifest, id: 'local-author-plugin', name: 'Local Author Plugin' },
+      dir: path.resolve('brain', 'local-author-plugin'),
+      namespace: null, namespaceState: 'confirmed', publishingSource: { kind: 'local', source: 'manual' },
+      enabled: true, approval: { state: 'approved', revision: 'revision' },
+    } as InstalledGhost;
+    window.electronAPI.ghosts.listSync = () => ({ ghosts: [installed] });
+    window.electronAPI.pluginMarket.snapshot = async () => ({
+      items: [], unavailableReason: null, customSourceNames: [], unavailableCustomSourceNames: [],
+    });
+    Object.assign(window.electronAPI, {
+      pluginContributions: {
+        list: vi.fn().mockResolvedValue({ plugins: [], nextCursor: null, queriedAt: '2026-10-15T00:00:00Z' }),
+        transfers: vi.fn().mockResolvedValue([]),
+        prepare: vi.fn(), discard: vi.fn().mockResolvedValue(undefined), submit: vi.fn(), status: vi.fn(),
+      },
+    });
+    runningSnapshot.set('session-1', { isRunning: true });
+    function LocationProbe() {
+      const location = useLocation();
+      return <output data-testid="location" data-return-to={location.state?.returnTo}>{location.pathname + location.search}</output>;
+    }
+    render(
+      <MemoryRouter initialEntries={['/plugins?ghost=' + installed.manifest.id]}>
+        <GhostPluginPage />
+        <LocationProbe />
+      </MemoryRouter>,
+    );
+    await screen.findByRole('heading', { name: 'Local Author Plugin' });
+    return screen.findByRole('button', { name: 'settings.ghosts.contribution.publishPlugin' });
+  }
+
+  it('preserves the login contribution intent on repeated local publish clicks', async () => {
+    const publish = await renderLocalPublication();
+    confirmDialog.mockResolvedValueOnce(true);
+    fireEvent.click(publish);
+    fireEvent.click(publish);
+    const location = screen.getByTestId('location');
+    await waitFor(() => expect(location.textContent).toBe('/login'));
+    expect(confirmDialog).toHaveBeenCalledOnce();
+    const target = new URL(location.dataset.returnTo!, window.location.origin);
+    expect(target.pathname).toBe('/plugins');
+    expect(target.searchParams.get('myPlugins')).toBe('1');
+    expect(consumeContributionIntent(target.searchParams.get('contributionIntent')!)?.ghostId).toBe('local-author-plugin');
+  });
+
+  it('keeps the current local plugin detail when leaving local mode is cancelled', async () => {
+    const publish = await renderLocalPublication();
+    confirmDialog.mockResolvedValueOnce(false);
+    const locationBeforeClick = screen.getByTestId('location').textContent;
+    fireEvent.click(publish);
+    await waitFor(() => expect(confirmDialog).toHaveBeenCalledOnce());
+    expect(screen.getByTestId('location').textContent).toBe(locationBeforeClick);
+    expect(screen.getByTestId('location').textContent).not.toContain('myPlugins');
+    expect(screen.getByTestId('location').textContent).not.toContain('contributionIntent');
+    expect(screen.getByRole('heading', { name: 'Local Author Plugin' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { level: 1, name: 'settings.ghosts.contribution.myPlugins' })).toBeNull();
+  });
 
   it.each([
     ['failed', 'Missing entry file: main.js\nPackage validation stopped.'],
