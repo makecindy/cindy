@@ -54,16 +54,22 @@ vi.mock('../components/settings/MyDevicesPanel', () => ({
     variant,
     focusDeviceId,
     focusRequestKey,
+    onDismissDeviceFocus,
   }: {
     variant?: string;
     focusDeviceId?: string | null;
     focusRequestKey?: string | null;
+    onDismissDeviceFocus?: (requestKey: string) => void;
   }) => (
     <div
       data-testid={`my-devices-panel-${variant ?? 'all'}`}
       data-focus-device={focusDeviceId ?? ''}
       data-focus-key={focusRequestKey ?? ''}
-    />
+    >
+      {onDismissDeviceFocus && focusRequestKey && (
+        <button type="button" onClick={() => onDismissDeviceFocus(focusRequestKey)}>close details</button>
+      )}
+    </div>
   ),
 }));
 vi.mock('../components/settings/RemoteSection', () => ({
@@ -209,9 +215,15 @@ describe('RemoteControlSection devices deep link', () => {
     const panel = () => screen.getByTestId('my-devices-panel-others');
     const firstKey = panel().getAttribute('data-focus-key');
 
+    fireEvent.click(screen.getByRole('button', { name: 'close details' }));
+    expect(panel().getAttribute('data-focus-device')).toBe('');
+    expect(panel().getAttribute('data-focus-key')).toBe('');
+    expect(devicesHeader().getAttribute('aria-expanded')).toBe('true');
+
     fireEvent.click(screen.getByRole('button', { name: 'go phone' }));
 
     await waitFor(() => expect(panel().getAttribute('data-focus-key')).not.toBe(firstKey));
+    expect(panel().getAttribute('data-focus-key')).toMatch(/^phone-1:/);
     expect(panel().getAttribute('data-focus-device')).toBe('phone-1');
   });
 

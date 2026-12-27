@@ -216,6 +216,52 @@ describe('device cards in settings', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
+  it('keeps details closed when the device list refreshes before a deep link finishes scrolling', () => {
+    vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] });
+    try {
+      const device = makeDevice('mac-online', 'Studio Mac');
+      const onDismissDeviceFocus = vi.fn();
+      const focus = { focusDeviceId: device.deviceId, focusRequestKey: 'first', onDismissDeviceFocus };
+      const { rerender } = render(cards(makeSettings([]), focus));
+      expect(screen.queryByRole('dialog')).toBeNull();
+      rerender(cards(makeSettings([device]), focus));
+      expect(screen.getByRole('dialog')).toBeTruthy();
+      const scroll = vi.fn();
+      cardOf(device.deviceId).scrollIntoView = scroll;
+      closeDetails();
+      expect(onDismissDeviceFocus).toHaveBeenCalledExactlyOnceWith('first');
+      rerender(cards(makeSettings([{ ...device }]), focus));
+      act(() => { vi.advanceTimersByTime(32); });
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(scroll).not.toHaveBeenCalled();
+
+      const next = { ...focus, focusRequestKey: 'second' };
+      rerender(cards(makeSettings([device]), next));
+      expect(screen.getByRole('dialog')).toBeTruthy();
+      act(() => { vi.advanceTimersToNextFrame(); });
+      rerender(cards(makeSettings([{ ...device }]), next));
+      act(() => { vi.advanceTimersByTime(32); });
+      expect(scroll).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ block: 'center' }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('preserves a manual selection when a deep link expands the offline list', () => {
+    const offline = Array.from({ length: 12 }, (_, index) =>
+      makeDevice(`pc-${index}`, `Offline ${String(index).padStart(2, '0')}`, { online: false }),
+    );
+    const devices = [makeDevice('mac-online', 'Studio Mac'), ...offline];
+    const focus = { focusDeviceId: 'pc-11', focusRequestKey: 'offline' };
+    const { rerender } = render(cards(makeSettings(devices), focus));
+    expect(cardOf('pc-11')).toBeTruthy();
+    expect(screen.getByRole('dialog').textContent).toContain('Offline 11');
+    closeDetails();
+    fireEvent.click(cardOf('mac-online'));
+    rerender(cards(makeSettings([...devices]), focus));
+    expect(screen.getByRole('dialog').textContent).toContain('Studio Mac');
+  });
+
   it('renames from the card menu without opening the device drawer', () => {
     const s = makeSettings([makeDevice('mac-online', 'Studio Mac')]);
     render(cards(s));

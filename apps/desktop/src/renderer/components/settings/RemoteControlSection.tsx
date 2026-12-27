@@ -110,6 +110,8 @@ export function RemoteControlSection({ children }: { children?: ReactNode }) {
     };
   }, [t]);
   const deepLink = useRemoteDevicesDeepLink();
+  const [dismissedFocusKey, setDismissedFocusKey] = useState<string | null>(null);
+  const focusDismissed = dismissedFocusKey === deepLink.focusRequestKey;
   const topologyDeepLink = { ...deepLink, focusDeviceId: null, focusRequestKey: null };
   const deviceNames = useMemo(
     () => new Map((s.devices ?? []).map((device) => [device.deviceId, device.name] as const)),
@@ -253,8 +255,9 @@ export function RemoteControlSection({ children }: { children?: ReactNode }) {
                           peerLinks={peerLinks}
                           relayName={relayName}
                           onDeviceRemoved={(deviceId) => forgetSeenDevice(dataOwnerId ?? null, deviceId)}
-                          focusDeviceId={deepLink.focusDeviceId}
-                          focusRequestKey={deepLink.focusRequestKey}
+                          focusDeviceId={focusDismissed ? null : deepLink.focusDeviceId}
+                          focusRequestKey={focusDismissed ? null : deepLink.focusRequestKey}
+                          onDismissDeviceFocus={setDismissedFocusKey}
                         />
                       </CollapsibleSubSection>
                     );

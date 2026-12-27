@@ -254,6 +254,7 @@ type MyDevicesPanelProps = {
   };
   focusDeviceId?: string | null;
   focusRequestKey?: string | null;
+  onDismissDeviceFocus?: (requestKey: string) => void;
   cloud?: MyDevicesCloudSlot;
   devicesOpen?: boolean;
   peerLinks?: PeerLinksState;
@@ -280,6 +281,7 @@ function MyDevicesPanelBody({
   selfSettings,
   focusDeviceId,
   focusRequestKey,
+  onDismissDeviceFocus,
   cloud,
   sshHosts,
   devicesOpen = true,
@@ -389,6 +391,7 @@ function MyDevicesPanelBody({
         devicesOpen={devicesOpen}
         focusDeviceId={focusDeviceId}
         focusRequestKey={focusRequestKey}
+        onDismissDeviceFocus={onDismissDeviceFocus}
         onDeviceRemoved={onDeviceRemoved}
       />
     );

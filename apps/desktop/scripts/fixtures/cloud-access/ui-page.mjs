@@ -73,7 +73,7 @@ export default {
   name: 'cloud-access',
   entry: './fixture.tsx',
   viewport: { width: 900, height: 900 },
-  real: 'RemoteControlSection, MyDevicesPanel and CloudDeviceDirectory (the cloud card ⋯ menu, CIS-only rows, no claim entry), CloudMaintenanceDialog with the embedded CloudInstanceSection and the upgrade confirmation and CloudInstanceAccessProvider',
+  real: 'RemoteControlSection, DeviceManagementCards and CloudDeviceDirectory (device details, cloud management, CIS-only cards, no claim entry), CloudMaintenanceDialog with the embedded CloudInstanceSection and the upgrade confirmation and CloudInstanceAccessProvider',
   notCovered:
     'Real CIS/authentication, the device-link directory, the relay/SSH panels and instance mutations (all forbidden here); navigation, search and the dialog draft guard have unit coverage',
   stubs: {
@@ -222,8 +222,8 @@ export const useDeviceLinkSettings=()=>({enabled:true,linkStatus:"online",connec
   async ready(page) {
     await page.waitForFunction(
       () =>
-        document.querySelector('[data-access]')?.getAttribute('data-access') ===
-        window.__uiPage.ctx.data.access,
+        globalThis.document.querySelector('[data-access]')?.getAttribute('data-access') ===
+        globalThis.__uiPage.ctx.data.access,
     );
     await page.locator(`[data-device-id="${CLOUD}"]`).first().waitFor();
   },
@@ -239,16 +239,30 @@ export const useDeviceLinkSettings=()=>({enabled:true,linkStatus:"online",connec
       await ui.capture('terminal', { locator: dialog });
       return;
     }
+    const deviceCard = id => page.locator(`[role="button"][data-device-id="${id}"]`);
+    const details = page.getByRole('dialog');
+    const closeLabel = await ui.t('remoteDevice.statusModal.drawer.close');
+    const manageLabel = await ui.t('cloudSettings.instance.manage');
+    const manage = details.getByRole('button', { name: manageLabel, exact: true });
+    const desktop = details.getByRole('button', { name: await ui.t('remoteDesktop.title'), exact: true });
+    const card = deviceCard(CLOUD);
+    const closeDetails = async () => {
+      await details.getByRole('button', { name: closeLabel, exact: true }).click();
+      await details.waitFor({ state: 'detached' });
+    };
+    if (ui.data.section) await card.click();
+    await details.waitFor();
+    if (ui.data.instances?.length) await manage.waitFor();
     assert.equal(await page.locator('main .border-dashed').count(), 0);
     if (ui.data.several) {
-      const title = (deviceId) =>
-        page.locator(`li[data-device-id="${deviceId}"] .truncate.font-medium`).first().innerText();
+      await closeDetails();
+      const title = deviceId => deviceCard(deviceId).locator('span[title]').first().innerText();
       const sole = await ui.t('cloudSettings.onboarding.defaultNameSole');
-      await page.locator(`li[data-device-id="${CLOUD}"]`).getByText(`${sole} (1)`).waitFor();
+      await card.getByText(`${sole} (1)`).waitFor();
       assert.equal(await title(CLOUD), `${sole} (1)`);
       assert.equal(await title(PENDING), `${sole} (2)`);
       assert.equal(await title(THIRD), '测试机');
-      const order = await page.locator('li[data-device-id^="cloud-device-"]').evaluateAll((rows) =>
+      const order = await page.locator('[role="button"][data-device-id^="cloud-device-"]').evaluateAll((rows) =>
         rows.map((row) => row.getAttribute('data-device-id')),
       );
       assert.ok(order.indexOf(CLOUD) < order.indexOf(PENDING), '(1) comes before (2)');
@@ -261,15 +275,17 @@ export const useDeviceLinkSettings=()=>({enabled:true,linkStatus:"online",connec
         0,
       );
       await ui.capture('several');
-      const third = page.locator(`li[data-device-id="${THIRD}"]`);
-      await third.getByRole('button', { name: await ui.t('cloudSettings.instance.manage'), exact: true }).click();
+      const third = deviceCard(THIRD);
+      await third.click();
+      await manage.click();
       await page
         .getByRole('menu')
         .getByRole('menuitem', { name: new RegExp(`^${await ui.t('cloudSettings.instance.wake')}`) })
         .click();
       await third.getByText(await ui.t('cloudSettings.instance.state.starting')).waitFor();
-      const first = page.locator(`li[data-device-id="${CLOUD}"]`);
-      await first.getByRole('button', { name: await ui.t('cloudSettings.instance.manage'), exact: true }).click();
+      await closeDetails();
+      await card.click();
+      await manage.click();
       const sleep = page
         .getByRole('menu')
         .getByRole('menuitem', { name: new RegExp(`^${await ui.t('cloudSettings.instance.sleep')}`) });
@@ -279,7 +295,8 @@ export const useDeviceLinkSettings=()=>({enabled:true,linkStatus:"online",connec
       return;
     }
     if (ui.data.capacity) {
-      await page.locator(`li[data-device-id="${CLOUD}"]`).waitFor();
+      await closeDetails();
+      await card.waitFor();
       assert.equal(
         await page.getByRole('button', { name: await ui.t('cloudSettings.onboarding.claimAnother'), exact: true }).count(),
         0,
@@ -291,8 +308,6 @@ export const useDeviceLinkSettings=()=>({enabled:true,linkStatus:"online",connec
       await ui.capture('claim-another');
       return;
     }
-    const card = page.locator(`li[data-device-id="${CLOUD}"]`);
-    const manage = card.getByRole('button', { name: await ui.t('cloudSettings.instance.manage'), exact: true });
     const openMenu = async () => {
       await manage.click();
       const menu = page.getByRole('menu');
@@ -340,39 +355,33 @@ export const useDeviceLinkSettings=()=>({enabled:true,linkStatus:"online",connec
     }
     if (ui.data.menuState) {
       const state = ui.data.menuState;
-      await card
-        .getByText(await ui.t(state === 'upgrading' ? 'cloudSettings.instance.cardUpdating' : `cloudSettings.instance.state.${state === 'asleep' ? 'asleep' : 'running'}`), { exact: false })
-        .waitFor();
+      const stateKey = state === 'upgrading'
+        ? 'cloudSettings.instance.cardUpdating'
+        : `cloudSettings.instance.state.${state === 'asleep' ? 'asleep' : 'running'}`;
+      const subtitle = card.getByText(await ui.t(stateKey), { exact: false });
+      await subtitle.waitFor();
+      assert.ok(await subtitle.evaluate(el => el.scrollWidth <= el.clientWidth && el.clientHeight <= 3 * 17), 'the status fits the card');
       assert.equal(await card.locator('[data-cloud-instance]').count(), 0);
-      const header = card.getByRole('button', { name: await ui.t('remoteDesktop.title') }).locator('..');
-      const labels = await header.locator('button').evaluateAll((buttons) => buttons.map((b) => b.getAttribute('aria-label')));
-      assert.deepEqual(labels.slice(0, 2), [await ui.t('cloudSettings.instance.manage'), await ui.t('remoteDesktop.title')]);
+      const header = details.locator('[data-cloud-header-actions]').locator('..');
+      const name = await card.locator('span[title]').first().getAttribute('title');
+      const more = await ui.t('settings.devices.actions.menuAria', { name });
+      const actions = await header.locator('button').evaluateAll(buttons => buttons.map(button => {
+        const box = button.getBoundingClientRect();
+        return { label: button.getAttribute('aria-label'), left: box.left, right: box.right, center: Math.round(box.top + box.height / 2) };
+      }));
+      assert.deepEqual(actions.map(action => action.label), [manageLabel, more, closeLabel]);
+      assert.equal(new Set(actions.map(action => action.center)).size, 1, 'actions stay on the same line');
+      for (let i = 1; i < actions.length; i++) {
+        const gap = actions[i].left - actions[i - 1].right;
+        assert.ok(Math.abs(gap - 4) <= 1, `unexpected action gap ${gap}px`);
+      }
       assert.equal(await manage.locator('.bg-\\[var\\(--status-bar-accent\\)\\]').count(), state === 'update' ? 1 : 0);
       assert.equal(await manage.locator('.animate-spinner').count(), 0);
-      const centers = await header.locator('button').evaluateAll((buttons) =>
-        buttons.map((b) => { const r = b.getBoundingClientRect(); return Math.round(r.top + r.height / 2); }));
-      assert.equal(new Set(centers).size, 1, `one line of actions: ${centers}`);
-      const title = card.locator('span.truncate').first();
-      assert.ok(await title.evaluate((el) => el.scrollWidth <= el.clientWidth), 'the card name is not cut');
-      const subtitle = card.locator('span.break-words').first();
-      assert.ok((await subtitle.boundingBox()).height <= 3 * 17, 'the subtitle wraps in at most three lines');
-      if (state === 'running' || state === 'update') {
-        const gaps = await header.evaluate((row) => {
-          const EXT = {
-            'lucide-sliders-horizontal': [2, 22], 'lucide-monitor': [1, 23], 'lucide-pencil': [1, 23],
-          };
-          const ink = [...row.querySelectorAll('button svg')].map((icon) => {
-            const name = [...icon.classList].find((c) => c in EXT);
-            const r = icon.getBoundingClientRect(), k = r.width / 24;
-            return { l: r.left + EXT[name][0] * k, r: r.left + EXT[name][1] * k };
-          });
-          return ink.slice(1).map((b, i) => Math.round((b.l - ink[i].r) * 10) / 10);
-        });
-        console.log(`SPACING menu-${state}-${ui.viewport.width}: ${gaps.join(' / ')}`);
-        for (const gap of gaps) assert.ok(Math.abs(gap - 25.2) <= 2, `glyph gaps ${gaps}`);
-      }
-      await card.scrollIntoViewIfNeeded();
-      await ui.capture('card');
+      assert.equal(await desktop.count(), state === 'running' || state === 'update' ? 1 : 0);
+      const title = card.locator('span[title] .truncate').first();
+      assert.ok(await title.evaluate(el => el.scrollWidth <= el.clientWidth), 'the card name is not cut');
+      assert.ok(await details.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'details fit the viewport');
+      await ui.capture('card', { locator: details });
       if (ui.data.menuOpen) {
         const menu = await openMenu();
         const updates = await menuItem(menu, 'cloudSettings.instance.updates');
@@ -388,28 +397,44 @@ export const useDeviceLinkSettings=()=>({enabled:true,linkStatus:"online",connec
       return;
     }
     assert.equal(await page.locator('#settings-search-target-remote-devices > button').getAttribute('aria-expanded'), 'true');
-    const remove = card.getByRole('button', { name: await ui.t('settings.devices.delete'), exact: true });
-    assert.equal(await remove.count(), 1);
-    if (!allowed) {
+    const checkDelete = async (name, managed, online) => {
+      const label = await ui.t('settings.devices.actions.menuAria', { name });
+      await details.getByRole('button', { name: label, exact: true }).click();
+      const menu = page.getByRole('menu');
+      await menu.waitFor();
+      const remove = await menuItem(menu, 'settings.devices.delete');
+      assert.equal(await remove.count(), managed ? 0 : 1);
+      if (!managed) assert.equal(await remove.getAttribute('data-disabled'), online ? '' : null);
+      await closeMenu(menu);
+    };
+    const managed = Boolean(ui.data.instances?.length);
+    await checkDelete(await card.locator('span[title]').first().getAttribute('title'), managed, !ui.data.offline);
+    if (!managed) {
       assert.equal(await manage.count(), 0);
+      await closeDetails();
+      assert.equal(await page.getByRole('button', { name: await ui.t('cloudSettings.onboarding.claim'), exact: true }).count(), 0);
+      assert.equal(await deviceCard('cloud-claim').count(), 0);
+      if (allowed) {
+        await page.waitForFunction(() => globalThis.__uiPage.ctx.data.directoryRead === true);
+        await card.waitFor();
+        assert.equal(await page.locator('[role="dialog"]').count(), 0, 'loading the cloud directory must not reopen details');
+        await ui.capture('claim');
+      }
       return;
     }
-    if (!ui.data.instances.length) {
-      assert.equal(
-        await page.getByRole('button', { name: await ui.t('cloudSettings.onboarding.claim'), exact: true }).count(),
-        0,
-      );
-      assert.equal(await page.locator('li[data-device-id="cloud-claim"]').count(), 0);
-      await ui.capture('claim');
-      return;
-    }
-    const other = page.locator('li[data-device-id="mac-mini"]');
-    assert.equal(await other.getByRole('button', { name: await ui.t('settings.devices.delete'), exact: true }).count(), 1);
-    assert.equal(await other.locator('[data-cloud-instance]').count(), 0);
+    const other = deviceCard('mac-mini');
+    await closeDetails();
+    await other.click();
+    await checkDelete('Mac mini', false, false);
+    assert.equal(await manage.count(), 0);
+    assert.equal(await details.locator('[data-cloud-instance]').count(), 0);
+    await closeDetails();
+    await card.click();
+    await manage.waitFor();
     const view = ui.data.instances[0];
     if (view.loginRequired) {
       await card.getByText(await ui.t('cloudSettings.onboarding.needsLogin')).waitFor();
-      await card.getByRole('button', { name: await ui.t('cloudSettings.onboarding.initialize'), exact: true }).waitFor();
+      await details.getByRole('button', { name: await ui.t('cloudSettings.onboarding.initialize'), exact: true }).waitFor();
       await card.scrollIntoViewIfNeeded();
       await ui.capture('card');
       const menu = await openMenu();
@@ -420,7 +445,6 @@ export const useDeviceLinkSettings=()=>({enabled:true,linkStatus:"online",connec
       await closeMenu(menu);
       return;
     }
-    await manage.waitFor();
     const settingsItem = async (reasonKey) => {
       const menu = await openMenu();
       const settings = await menuItem(menu, 'cloudSettings.onboarding.openSettings');
@@ -439,7 +463,7 @@ export const useDeviceLinkSettings=()=>({enabled:true,linkStatus:"online",connec
     }
     if (view.desiredState === 'stopped') {
       await card.getByText(await ui.t('cloudSettings.instance.state.asleep'), { exact: false }).waitFor();
-      assert.equal(await card.getByRole('button', { name: await ui.t('remoteDesktop.title') }).isDisabled(), true);
+      assert.equal(await desktop.count(), 0);
       await card.scrollIntoViewIfNeeded();
       await ui.capture('card');
       const menu = await settingsItem('cloudSettings.instance.settingsWakeFirst');
@@ -473,14 +497,16 @@ export const useDeviceLinkSettings=()=>({enabled:true,linkStatus:"online",connec
     await confirm.waitFor({ state: 'detached' });
     await dialog.getByRole('button', { name: await ui.t('cloudSettings.instance.done'), exact: true }).click();
     await dialog.waitFor({ state: 'detached' });
-    const pending = page.locator(`li[data-device-id="${PENDING}"]`);
-    await pending.getByRole('button', { name: await ui.t('cloudSettings.onboarding.initialize'), exact: true }).waitFor();
-    await pending.scrollIntoViewIfNeeded();
-    await ui.capture('cis-only');
+    await closeDetails();
+    const pending = deviceCard(PENDING);
+    await pending.click();
+    await details.getByRole('button', { name: await ui.t('cloudSettings.onboarding.initialize'), exact: true }).waitFor();
+    await ui.capture('cis-only', { locator: details });
+    await closeDetails();
     await page.locator('#settings-search-target-remote-devices > button').click();
-    assert.equal(await card.isVisible(), true);
-    assert.equal(await pending.isVisible(), true);
-    assert.equal(await page.locator('li[data-device-id="mac-mini"]').isVisible(), false);
+    await card.waitFor({ state: 'hidden' });
+    assert.equal(await pending.isVisible(), false);
+    assert.equal(await other.isVisible(), false);
     await page.locator('#settings-search-target-remote-devices').scrollIntoViewIfNeeded();
     await ui.capture('folded');
   },
