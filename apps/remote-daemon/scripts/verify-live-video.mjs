@@ -6,7 +6,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { discoverRemoteDaemon, openDaemonApi } from '../src/bridgeClient.ts';
-import { buildRemoteDaemonPaths, versionDirectoryFor } from '../src/paths.ts';
+import { buildRemoteDaemonPaths, contentTaggedVersion, versionDirectoryFor } from '../src/paths.ts';
 import { readDaemonRelease } from '../src/service/release.ts';
 import { computeDirectorySha256 } from '../src/upgrade/versionedStore.ts';
 
@@ -23,16 +23,18 @@ export async function verifyInstalledRelease(resources, root, version) {
     path.join(resources, 'release-manifest.json'), process);
   check(version === release.version, 'PACKAGE_VERSION');
   const paths = buildRemoteDaemonPaths(root);
-  const expected = versionDirectoryFor(paths, version);
+  const pointer = JSON.parse(await readFile(paths.currentPointerFile, 'utf8'));
+  const installedVersion = pointer.version;
+  check([version, contentTaggedVersion(version, release.sha256)].includes(installedVersion), 'ACTIVE_VERSION');
+  const expected = versionDirectoryFor(paths, installedVersion);
   const current = await realpath(paths.currentLink);
   check(samePath(current, await realpath(expected)), 'ACTIVE_DIRECTORY');
-  const pointer = JSON.parse(await readFile(paths.currentPointerFile, 'utf8'));
   const state = JSON.parse(await readFile(paths.upgradeStateFile, 'utf8'));
-  check(pointer.version === version && state.activeVersion === version &&
+  check(state.activeVersion === installedVersion &&
     !state.pendingCommitVersion && !state.stagedVersion, 'UPGRADE_INCOMPLETE');
   check(await computeDirectorySha256(release.sourceDir) === release.sha256, 'PACKAGE_DIGEST');
   check(await computeDirectorySha256(current) === release.sha256, 'INSTALLED_DIGEST');
-  return { current, digest: release.sha256 };
+  return { current, digest: release.sha256, installedVersion };
 }
 
 function processes(daemon, media) {
@@ -128,19 +130,19 @@ export function checkWindow(first, last, elapsedMs, intermediate = []) {
 }
 
 export async function verifyLiveVideo(resources, root, version) {
-  const { current, digest } = await verifyInstalledRelease(resources, root, version);
+  const { current, digest, installedVersion } = await verifyInstalledRelease(resources, root, version);
   const daemon = await openDaemonApi(root).catch(() => null);
   check(daemon, 'DAEMON_API');
   try {
-    return await verifyRunningVideo(daemon, { resources, root, version, current, digest });
+    return await verifyRunningVideo(daemon, { resources, root, version, installedVersion, current, digest });
   } finally {
     daemon.close();
   }
 }
 
-async function verifyRunningVideo(daemon, { resources, root, version, current, digest }) {
+async function verifyRunningVideo(daemon, { resources, root, version, installedVersion, current, digest }) {
   const { endpoint } = daemon;
-  check(endpoint.daemonVersion === version, 'ENDPOINT_VERSION');
+  check(endpoint.daemonVersion === installedVersion, 'ENDPOINT_VERSION');
   const get = async route => {
     const response = await daemon.request(route, { timeoutMs: 6000 }).catch(() => null);
     check(response?.status === 200, 'DAEMON_API');
@@ -149,7 +151,7 @@ async function verifyRunningVideo(daemon, { resources, root, version, current, d
   const sample = async () => {
     const status = await get('/api/status');
     check(status.pid === endpoint.pid && status.instanceId === endpoint.instanceId &&
-      status.daemonVersion === version && status.upgrade?.status === 'idle', 'DAEMON_CHANGED');
+      status.daemonVersion === installedVersion && status.upgrade?.status === 'idle', 'DAEMON_CHANGED');
     check(status.upstream?.attached && status.upstream.kind === 'desktop' &&
       status.upstream.appVersion === version, 'DESKTOP_ATTACHMENT');
     check(status.activeRemoteDesktop?.controlling, 'NO_ACTIVE_CONTROL_SESSION');
@@ -180,7 +182,7 @@ async function verifyRunningVideo(daemon, { resources, root, version, current, d
   check((await discoverRemoteDaemon(root))?.endpoint.instanceId === endpoint.instanceId, 'DAEMON_CHANGED');
   const after = await verifyInstalledRelease(resources, root, version);
   check(after.digest === digest && samePath(after.current, current), 'RELEASE_CHANGED');
-  return { version, digest, ...result, encoder: process.platform === 'darwin' ? 'VideoToolbox' : 'D3D11-MF' };
+  return { version, installedVersion, digest, ...result, encoder: process.platform === 'darwin' ? 'VideoToolbox' : 'D3D11-MF' };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
