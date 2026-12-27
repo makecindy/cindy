@@ -690,7 +690,9 @@
     "cameraNeeded": "須用相機以掃碼",
     "grantCamera": "許用相機",
     "openSettings": "啟系統設定",
-    "wrongCode": "此非 Cindy 登門之碼"
+    "wrongCode": "此非 Cindy 登門之碼",
+    "switchMessage": "既續，此手機將易為彼電腦所登之名籍。若非君親自於電腦發之，請罷。",
+    "switchDevice": "連結所書電腦之名（未核）：{{name}}"
   },
   "voice": {
     "sectionTitle": "聲語",
