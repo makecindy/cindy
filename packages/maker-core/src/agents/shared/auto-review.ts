@@ -8,7 +8,7 @@ import {
   dollarQuoteEnd,
   normalizeDollarQuotes,
   type ShellQuoteOptions,
-} from './shell-dollar-quotes.js';
+} from './shell-input-redirections.js';
 import {
   isDotenvCredentialPath,
   isSensitiveCredentialPath,
