@@ -15027,6 +15027,7 @@
       "doneCount_other": "已完成 {{count}}",
       "recentTasks": "近期任務",
       "silentTasks": "靜默任務",
+      "channelSessions": "訊息平台任務",
       "activeTasksHint": "查看結果不會完成任務",
       "unread": "未讀結果",
       "outputs": "輸出內容",
@@ -16800,6 +16801,7 @@
       "switchDescription": "從現在起 {{name}} 在「{{device}}」上執行，對話紀錄一起帶過去。工作目錄、連線和本機檔案留在原來的電腦上。",
       "switchAction": "換到「{{device}}」",
       "switched": "{{name}} 已換到「{{device}}」執行",
+      "taskListAfterSwitch": "更換主力電腦不會移動側邊欄裡的任務。要重新整理原電腦的任務清單，仍需連線到那台電腦。",
       "operationResultUnknown": "夥伴操作的結果尚未確認。請先更新狀態，再決定是否重試。",
       "switchConflict": "{{name}} 的主力電腦已經變了，這次沒有更換",
       "switchOffline": "連線不上，{{name}} 的主力電腦沒有變",
@@ -30558,8 +30560,7 @@
     "pickUiUnsupported": "遠端插件呼叫暫不支援在本機選擇檔案或目錄，請到插件安裝裝置操作",
     "localControlDisabled": "本機已關閉對目標電腦的遠端控制，請在目前裝置的 Cindy 設定中重新開啟。",
     "localRevoked": "本機已撤銷與目標電腦的遠端存取授權，請在目前裝置的 Cindy 設定中重新授權。"
-  }
-,
+  },
   "rendererOomRecovery": {
     "close": "關閉",
     "message": "視窗因記憶體不足已自動復原，正在執行的工作已保留。",

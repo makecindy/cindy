@@ -15027,6 +15027,7 @@
       "doneCount_other": "已畢 {{count}}",
       "recentTasks": "近日差事",
       "silentTasks": "默行差事",
+      "channelSessions": "傳訊差事",
       "activeTasksHint": "覽果不竟差事",
       "unread": "未讀之果",
       "outputs": "所出",
@@ -16800,6 +16801,7 @@
       "switchDescription": "自今 {{name}} 行於「{{device}}」，言談記錄一併攜去。工作目錄、連線與此機之卷仍留原機。",
       "switchAction": "移至「{{device}}」",
       "switched": "{{name}} 已移至「{{device}}」行事",
+      "taskListAfterSwitch": "易主機，側欄諸事不隨遷。欲更新原機之差事，仍須連其機。",
       "operationResultUnknown": "事未可確。先察同伴之狀，而後復試。",
       "switchConflict": "{{name}} 之主機已變，此番未換",
       "switchOffline": "連線不通，{{name}} 之主機未變",
@@ -30563,8 +30565,7 @@
     "pickUiUnsupported": "遠端法器呼叫暫不支援在本機選擇檔案或目錄，請到法器安裝裝置操作",
     "localControlDisabled": "本機已閉對彼電腦之遙制，請於本機 Cindy 設定復啟。",
     "localRevoked": "本機已撤與彼電腦之遙訪授命，請於本機 Cindy 設定重授。"
-  }
-,
+  },
   "rendererOomRecovery": {
     "close": "關之",
     "message": "視窗因記憶體不足已自動恢復，正在執行的工作已保留。",

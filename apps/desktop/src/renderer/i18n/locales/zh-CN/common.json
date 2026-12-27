@@ -15027,6 +15027,7 @@
       "doneCount_other": "已完成 {{count}}",
       "recentTasks": "近期任务",
       "silentTasks": "静默任务",
+      "channelSessions": "消息平台任务",
       "activeTasksHint": "查看结果不会完成任务",
       "unread": "未读结果",
       "outputs": "输出内容",
@@ -16800,6 +16801,7 @@
       "switchDescription": "从现在起 {{name}} 在「{{device}}」上运行，对话记录一起带过去。工作目录、连接和本机文件留在原来的电脑上。",
       "switchAction": "换到「{{device}}」",
       "switched": "{{name}} 已换到「{{device}}」运行",
+      "taskListAfterSwitch": "更换主力电脑不会移动侧栏里的任务。要刷新原电脑的任务列表，仍需连接那台电脑。",
       "operationResultUnknown": "伙伴操作的结果暂未确认。请先刷新状态，再决定是否重试。",
       "switchConflict": "{{name}} 的主力电脑已经变了，这次没有更换",
       "switchOffline": "连接不上，{{name}} 的主力电脑没有变",
@@ -30561,8 +30563,7 @@
     "pickUiUnsupported": "远程插件调用暂不支持在本机选择文件或目录，请到插件安装设备操作",
     "localControlDisabled": "本机已关闭对目标电脑的远程控制，请在当前设备的 Cindy 设置中重新开启。",
     "localRevoked": "本机已撤销与目标电脑的远程访问授权，请在当前设备的 Cindy 设置中重新授权。"
-  }
-,
+  },
   "rendererOomRecovery": {
     "close": "关闭",
     "message": "窗口因内存不足已自动恢复，正在运行的任务已保留。",
