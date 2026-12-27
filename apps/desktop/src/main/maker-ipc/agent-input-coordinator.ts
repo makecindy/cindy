@@ -11,6 +11,7 @@ import type { CapturedLiveQuotaRecovery } from './makerSendTransaction.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import type { ClaimedOversizedInput } from './contextOverflowRollover.js';
 import { ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
+import { applySavedAttachments, isQueuedDeviceImageInput, type SavedAttachments } from './savedAttachments.js';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 import { dispatchReplyTargetOf } from './dispatchReceipt.js';
 import { FORWARDED_REQUEST_RECEIPT, type ForwardedRequestSource, verifiedOwnerRequestText } from '../../shared/forwardedRequest.js';
@@ -448,6 +449,8 @@ export interface AgentInputSendOpts {
     onPersisting?: () => void;
     onPersisted?: (signal?: AbortSignal) => void | Promise<void>;
     onPersistFailed?: () => void;
+    attachmentsRequired?: true;
+    onAttachmentsSaved?: (saved: SavedAttachments) => void;
   };
 }
 
@@ -7738,6 +7741,8 @@ export class AgentInputCoordinator {
               retainForRetry: true,
             });
           },
+          ...(isQueuedDeviceImageInput(item) ? { attachmentsRequired: true as const } : {}),
+          onAttachmentsSaved: saved => applySavedAttachments(item, saved),
         });
       let attachedStartupRemainingMs = false;
       if (state.remoteStartupLease) {
@@ -8037,7 +8042,9 @@ export class AgentInputCoordinator {
           );
           return;
         }
-        if (head.autoResume) {
+        const keepUnfetchedInput = !this.pendingAutoResumeRecoveries.has(head.clientId)
+          && isIpcError(err) && err.code === 'DEVICE_LINK_MEDIA_TRANSFER_FAILED';
+        if (head.autoResume && !keepUnfetchedInput) {
           if (this.requeuePreservedAutoResumeIfAttemptCurrent(sessionId, latest, active, err)) {
             return;
           }

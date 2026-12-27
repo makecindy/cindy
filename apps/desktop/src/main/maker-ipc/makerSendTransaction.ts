@@ -14,6 +14,7 @@ import {
 import { PluginEngineAccountModelUnavailableError } from '../plugin-engine-accounts/accountSelectionFailure.js';
 import { messageContainsImage } from '../model-groups/applyTurnRouting.js';
 import { acceptedAttachmentReplay, type ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
+import { localizePersistedContent, localizeUserMessage, type SavedAttachments } from './savedAttachments.js';
 import { readSharedTaskReplayAuthor, type SHARED_TASK_REPLAY_AUTHOR } from './sharedTaskReplay.js';
 import {
   isIndependentSchedulerOrigin,
@@ -295,6 +296,8 @@ type MakerSendOptions = {
     onPersisting?: unknown;
     onPersisted?: unknown;
     onPersistFailed?: unknown;
+    attachmentsRequired?: unknown;
+    onAttachmentsSaved?: unknown;
     expectedClearBoundaryMs?: unknown;
     expectedInputGeneration?: unknown;
     autoResume?: unknown;
@@ -465,6 +468,7 @@ export interface MakerSendTransactionDeps {
   ) => Promise<{
     message: unknown;
     sendOpts: unknown;
+    savedAttachments?: SavedAttachments;
     cleanupAfterAcceptance?: () => void;
     cleanupBeforeAcceptance?: () => void | Promise<void>;
     cleanupLocalMaterialization?: () => void | Promise<void>;
@@ -665,6 +669,7 @@ function readPersistUserMessageOption(sendOpts: MakerSendOptions): {
   onPersisting?: () => void;
   onPersisted?: (signal?: AbortSignal) => void | Promise<void>;
   onPersistFailed?: () => void;
+  onAttachmentsSaved?: (saved: SavedAttachments) => void;
   expectedClearBoundaryMs?: number | null;
   expectedInputGeneration?: number;
 } | null {
@@ -709,6 +714,9 @@ function readPersistUserMessageOption(sendOpts: MakerSendOptions): {
       : {}),
     ...(typeof persist.onPersistFailed === 'function'
       ? { onPersistFailed: persist.onPersistFailed as () => void }
+      : {}),
+    ...(typeof persist.onAttachmentsSaved === 'function'
+      ? { onAttachmentsSaved: persist.onAttachmentsSaved as (saved: SavedAttachments) => void }
       : {}),
     ...(persist.expectedClearBoundaryMs === null ||
     (typeof persist.expectedClearBoundaryMs === 'number' &&
@@ -1911,6 +1919,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           } } : {}),
         };
       }
+      let savedAttachments: SavedAttachments | undefined;
       let cleanupAfterAcceptance: (() => void) | undefined;
       let cleanupBeforeAcceptance: (() => void | Promise<void>) | undefined;
       let cleanupLocalMaterialization: (() => void | Promise<void>) | undefined;
@@ -1933,6 +1942,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         );
         outgoingMessage = materialized.message;
         if (materialized.sendOpts !== undefined) outgoingSendOpts = materialized.sendOpts;
+        savedAttachments = materialized.savedAttachments;
         cleanupAfterAcceptance = materialized.cleanupAfterAcceptance;
         cleanupBeforeAcceptance = materialized.cleanupBeforeAcceptance;
         cleanupLocalMaterialization = materialized.cleanupLocalMaterialization;
@@ -1972,7 +1982,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       };
       let normalized: IpcUserMessage;
       try {
-        const replay = acceptedAttachmentReplay(requestedSendOpts);
+        const replay = requestedSendOpts.persistUserMessage?.attachmentsRequired === true
+          ? undefined : acceptedAttachmentReplay(requestedSendOpts);
         normalized = replay
           ? await deps.prepareSendUserMessage(sessionId, outgoingMessage, replay, peerDeviceId)
           : peerDeviceId
@@ -2238,7 +2249,12 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const additionalPersistRows = (requestedSendOpts[QUEUED_TURN_BATCH] ?? [])
         .flatMap(row => {
           const parsed = readPersistUserMessageOption({ persistUserMessage: row });
-          return parsed ? [parsed] : [];
+          if (!parsed) return [];
+          if (savedAttachments) {
+            if (typeof parsed.content === 'string') parsed.content = localizePersistedContent(parsed.content, savedAttachments);
+            parsed.agentFacingWireContent = localizeUserMessage(parsed.agentFacingWireContent, savedAttachments);
+          }
+          return [parsed];
         });
       const persistedBatchRows = new Set<string>();
       const headBatchClientId = persistUserMessage?.clientId;
@@ -2669,7 +2685,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           onAccepted: persistUserMessage
             ? async (signal) => {
               assertRetryCurrent();
-              for (const row of [persistUserMessage, ...additionalPersistRows]) {
+              const persistUserMessageRow = persistUserMessage;
+              for (const row of [persistUserMessageRow, ...additionalPersistRows]) {
                 const persistUserMessage = row;
                 const rowAuthoredText = Object.hasOwn(row, AUTO_REVIEW_SOURCE_CONTENT)
                   ? row[AUTO_REVIEW_SOURCE_CONTENT] ?? readDesktopQueueSendContext(row, so)?.rawChannelText
@@ -2773,6 +2790,9 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                 } catch (err) {
                   persistUserMessage.onPersistFailed?.();
                   throw err;
+                }
+                if (!userMessagePersisted && savedAttachments) {
+                  for (const { onAttachmentsSaved } of [persistUserMessageRow, ...additionalPersistRows]) onAttachmentsSaved?.(savedAttachments);
                 }
                 userMessagePersisted = true;
                 persistedBatchRows.add(persistUserMessage.clientId);
@@ -2986,10 +3006,11 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
               scheduledDispatch,
             );
             if (rebuilt.kind === 'failure') return rebuilt.result;
+            const useSaved = userMessagePersisted && savedAttachments;
             return dispatch(
               rebuilt.session,
-              message,
-              requestedSendOpts,
+              useSaved ? outgoingMessage : message,
+              useSaved ? outgoingSendOpts as MakerSendOptions : requestedSendOpts,
               sessionId,
               createOpts,
               dispatchProductTurn,
