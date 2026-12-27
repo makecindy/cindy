@@ -399,3 +399,19 @@ it('preserves opaque model IDs and discoveredSource so prefixed and unprefixed m
   ]);
   expect(remoteGroups[0]?.entries.map((entry) => entry.modelId)).toEqual(['chatgpt/foo', 'foo']);
 });
+
+it('positions native decision selection without a webview and cancels on Escape', async () => {
+  guest.remove();
+  render(<PluginModelPickerHost />);
+  act(() => push({
+    ...baseDecisionRequest,
+    pageAnchor: {
+      guestId: 88, rect: { x: 10, y: 12, width: 40, height: 20 }, zoomFactor: 2,
+      nativeSlot: { generation: 9, bounds: { x: 80, y: 40, width: 400, height: 240 } },
+    },
+  }));
+  const panel = await screen.findByTestId('unified-decision-panel');
+  expect(document.querySelector('[aria-hidden][style*="left: 100px"]')).not.toBeNull();
+  fireEvent.keyDown(panel, { key: 'Escape' });
+  await waitFor(() => expect(resolve).toHaveBeenCalledExactlyOnceWith(baseDecisionRequest.requestId, null));
+});

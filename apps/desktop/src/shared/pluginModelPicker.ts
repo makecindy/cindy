@@ -20,7 +20,7 @@ export interface PluginAgentModelPickerPresentation extends PluginModelPickerReq
   kind?: 'agent';
   deviceId?: string;
   remoteViewId?: string;
-  pageAnchor?: { guestId: number; rect: PluginModelPickerRect; zoomFactor?: number };
+  pageAnchor?: PluginModelPickerPageAnchor;
   clearOption?: { label: string; selected: boolean };
 }
 
@@ -77,7 +77,7 @@ export interface PluginDecisionModelPickerPresentation {
   expiresAt: number;
   deviceId?: string;
   remoteViewId?: string;
-  pageAnchor?: { guestId: number; rect: PluginModelPickerRect; zoomFactor?: number };
+  pageAnchor?: PluginModelPickerPageAnchor;
   clearOption?: { label: string; selected: boolean };
   extraOptions?: Array<{ id: string; label: string; description?: string; selected: boolean }>;
   models: PluginDecisionModelPickerItem[];
@@ -99,6 +99,24 @@ export interface PluginModelPickerRect {
   y: number;
   width: number;
   height: number;
+}
+
+export interface PluginModelPickerPageAnchor {
+  guestId: number;
+  rect: PluginModelPickerRect;
+  zoomFactor?: number;
+  nativeSlot?: { bounds: PluginModelPickerRect; generation: number };
+}
+
+export const NATIVE_PLUGIN_MODEL_PICKER_ARG = '--cindy-native-plugin-model-picker';
+export const NATIVE_PLUGIN_MODEL_PICKER_AVOIDANCE = 'ghost-page:model-picker-avoidance';
+export const NATIVE_PLUGIN_MODEL_PICKER_CONTROL = 'ghost-page:model-picker-control';
+
+export interface PluginModelPickerAvoidance {
+  callId: string;
+  requestId: string;
+  generation: number;
+  reason: 'picker-avoidance';
 }
 
 export interface PluginPageModelPickerOptions {

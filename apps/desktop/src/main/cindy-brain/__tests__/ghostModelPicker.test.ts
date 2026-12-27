@@ -90,7 +90,8 @@ describe('plugin page picker bridge', () => {
     const h = page();
     const result = h.invoke({ anchor });
     const presentation = h.push.mock.calls[0][1];
-    expect(presentation).toMatchObject({ allowRemote: true, pageAnchor: { guestId: 42, rect: anchor } });
+    expect(presentation).toMatchObject({ allowRemote: true });
+    expect(presentation.pageAnchor).toEqual({ guestId: 42, rect: anchor, zoomFactor: 1 });
     expect(h.target).not.toHaveBeenCalled();
     const selected = { ...route, agentDeviceId: 'share:demo' };
     const reply = { requestId: presentation.requestId, route: selected };
@@ -99,6 +100,12 @@ describe('plugin page picker bridge', () => {
     expect(await result).toEqual({ ok: true, route: selected });
     expect(h.guest.focus).toHaveBeenCalledOnce();
     expect(h.guest.listenerCount('did-start-navigation')).toBe(0);
+  });
+  it('does not focus the legacy guest when pushing its picker fails', async () => {
+    const h = page();
+    h.push.mockImplementationOnce(() => { throw Error('Host delivery failed'); });
+    expect(await h.invoke({ anchor })).toMatchObject({ ok: false, errorCode: 'UNAVAILABLE' });
+    expect(h.guest.focus).not.toHaveBeenCalled();
   });
   it('rejects subframes, nonfinite anchors and arbitrary IPC options without showing a picker', async () => {
     const h = page();

@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { Check } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover';
-import type { WebviewTag } from 'electron';
+import { usePluginModelPickerAnchor } from './usePluginModelPickerAnchor';
 import { ModelRouteSelectorContent } from '@/components/new-chat/ModelRouteSelector';
 import { resolveModelGroup, useModelGroups } from '@/features/model-groups/modelGroupsClient';
 import { resolveDeviceModelGroup, useDeviceModelGroups } from '@/features/model-groups/remoteModelGroups';
@@ -92,70 +92,6 @@ export function PluginModelPickerPopover({
     update(next);
     return answer(next);
   };
-  const [anchor, setAnchor] = useState<DOMRect>();
-  const answerRef = useRef(onAnswer);
-  answerRef.current = onAnswer;
-  useEffect(() => {
-    const page = request.pageAnchor!;
-    const guest = [...document.querySelectorAll('webview')].find((node) => {
-      try {
-        return (node as WebviewTag).getWebContentsId() === page.guestId;
-      } catch {
-        return false;
-      }
-    }) as WebviewTag | undefined;
-    if (!guest) {
-      void answerRef.current(null);
-      return;
-    }
-    const bounds = guest.getBoundingClientRect();
-    const { x, y, width, height } = page.rect;
-    const scale = page.zoomFactor ?? 1;
-    if (
-      !bounds.width ||
-      !bounds.height ||
-      x < 0 ||
-      y < 0 ||
-      (x + width) * scale > bounds.width + 1 ||
-      (y + height) * scale > bounds.height + 1
-    ) {
-      void answerRef.current(null);
-      return;
-    }
-    setAnchor(
-      new DOMRect(bounds.x + x * scale, bounds.y + y * scale, width * scale, height * scale),
-    );
-    (document.activeElement as HTMLElement | null)?.blur();
-    const close = () => {
-      void answerRef.current(null);
-    };
-    const observer = new ResizeObserver(() => {
-      const next = guest.getBoundingClientRect();
-      if (
-        next.width !== bounds.width ||
-        next.height !== bounds.height ||
-        next.x !== bounds.x ||
-        next.y !== bounds.y
-      )
-        close();
-    });
-    const scroll = (event: Event) => {
-      if (
-        event.target === document ||
-        event.target === window ||
-        (event.target instanceof Element && event.target.contains(guest))
-      )
-        close();
-    };
-    observer.observe(guest);
-    window.addEventListener('resize', close);
-    window.addEventListener('scroll', scroll, true);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener('resize', close);
-      window.removeEventListener('scroll', scroll, true);
-    };
-  }, [request.requestId]);
   const answer = async (value: PluginModelPickerRoute | null, options?: { cleared?: true }) => {
     if (settled.current) return true;
     const isCancel = value === null && !options?.cleared;
@@ -178,6 +114,10 @@ export function PluginModelPickerPopover({
       if (sequence === answerSequence.current) lock.current = null;
     }
   };
+  const anchor = usePluginModelPickerAnchor(request.requestId, request.pageAnchor, () => {
+    if (request.pageAnchor?.nativeSlot) void answer(null);
+    else void onAnswer(null);
+  });
   const update = (value: PluginModelPickerRoute) => {
     draftEdits.current += 1;
     draft.current = value;
@@ -222,7 +162,10 @@ export function PluginModelPickerPopover({
     <Popover
       open
       onOpenChange={(open) => {
-        if (!open) close();
+        if (!open) {
+          if (request.pageAnchor?.nativeSlot) void answer(null);
+          else close();
+        }
       }}
     >
       <PopoverAnchor asChild>
@@ -239,6 +182,8 @@ export function PluginModelPickerPopover({
         />
       </PopoverAnchor>
       <PopoverContent
+        data-plugin-model-picker={request.pageAnchor?.nativeSlot ? request.requestId : undefined}
+        onPointerDownOutside={request.pageAnchor?.nativeSlot ? (event) => event.preventDefault() : undefined}
         onEscapeKeyDown={(event) => {
           event.preventDefault();
           void answer(null);

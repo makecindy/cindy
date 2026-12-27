@@ -1,11 +1,12 @@
 import { WebContentsView, type BrowserWindow, type WebContents, type WebFrameMain } from 'electron';
+import { NATIVE_PLUGIN_MODEL_PICKER_ARG } from '../../shared/pluginModelPicker.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../appSessionState.js';
 import { trackIsolatedRenderer } from '../lifecycle.js';
 import { createLogger } from '../logger.js';
 import { createSecureWebPreferences } from '../security/secureWebPreferences.js';
 import { onWebContentsEvent } from '../webContentsEventHubCore.js';
 import type { GhostPanelNativeReservation } from './ghostPanelSlotCore.js';
-import { attachGhostPanelGuestWebContents, getGhostPanelGuestRegistry, resolveGhostWebviewAttach } from './index.js';
+import { attachGhostPageModelPicker, attachGhostPanelGuestWebContents, getGhostPanelGuestRegistry, resolveGhostWebviewAttach } from './index.js';
 import { resolvePluginSurfacePolicy, type LocalPluginSurfaceKind } from './pluginSurfacePolicy.js';
 import { pluginSurfaceRegistry } from './pluginSurfaceRegistry.desktop.js';
 import { resolveRemoteSettingsAttach } from './remotePluginSettingsController.js';
@@ -34,6 +35,7 @@ const unavailable = () => new Error('PLUGIN_SURFACE_UNAVAILABLE');
 const OPEN_TIMEOUT_MS = 15_000;
 const CLOSE_RETRY_MS = [100, 500, 1_500] as const;
 const log = createLogger('plugin-web-contents-view');
+let surfaceGeneration = 0;
 
 type Policy = NonNullable<ReturnType<typeof resolvePluginSurfacePolicy>>;
 
@@ -68,6 +70,10 @@ export async function createPluginWebContentsView(request: PluginSurfaceRequest)
   let constructing = false;
   let attaching = false;
   let attached = false;
+  let desiredVisible = false;
+  let appliedVisible: boolean | undefined;
+  let avoidance: symbol | undefined;
+  const hiddenListeners = new Set<() => void>();
   let nativeSlot: GhostPanelNativeReservation | null = null;
   let openDeadline: ReturnType<typeof setTimeout> | undefined;
   let closeRetry: ReturnType<typeof setTimeout> | undefined;
@@ -92,6 +98,33 @@ export async function createPluginWebContentsView(request: PluginSurfaceRequest)
     } catch {
       return false;
     }
+  }
+
+  function applyVisibility() {
+    const next = desiredVisible && avoidance === undefined;
+    if (!view || appliedVisible === next) return;
+    try {
+      view.setVisible(next);
+      appliedVisible = next;
+    } catch (error) {
+      appliedVisible = undefined;
+      throw error;
+    }
+  }
+
+  function setVisible(next: boolean) {
+    if (next && !isCurrent()) return;
+    const hiding = desiredVisible && !next;
+    desiredVisible = next;
+    if (hiding) {
+      for (const listener of [...hiddenListeners]) listener();
+    }
+    applyVisibility();
+  }
+
+  function isVisible() {
+    return desiredVisible && (appliedVisible === true || avoidance !== undefined) &&
+      isCurrent() && !window.isMinimized() && window.isVisible();
   }
 
   function assertCurrent() {
@@ -266,7 +299,7 @@ export async function createPluginWebContentsView(request: PluginSurfaceRequest)
           partition: policy.partition,
           webviewTag: false,
           devTools: true,
-          ...(typeof preload === 'string' ? { preload } : {}),
+          ...(typeof preload === 'string' ? { preload, additionalArguments: [NATIVE_PLUGIN_MODEL_PICKER_ARG] } : {}),
         }),
       });
       guest = view.webContents;
@@ -282,7 +315,7 @@ export async function createPluginWebContentsView(request: PluginSurfaceRequest)
     }
     assertCurrent();
     subscriptions.push(onWebContentsEvent(contents, 'render-process-gone', close));
-    view.setVisible(false);
+    applyVisibility();
     contents.setWindowOpenHandler(() => ({ action: 'deny' }));
     const entry = new URL(policy.src);
     const guardNavigation = (event: Electron.Event & { url?: string }, url: string) => {
@@ -323,11 +356,46 @@ export async function createPluginWebContentsView(request: PluginSurfaceRequest)
       if (cancellation.signal.aborted) closeContents();
     }
     assertCurrent();
+    if (policy.surfaceKind !== 'settingsRemote') {
+      const childView = view;
+      attachGhostPageModelPicker(host, contents, policy.instanceId, isCurrent, {
+        window, hostFrame: frame, generation: ++surfaceGeneration, signal: cancellation.signal,
+        getBounds: () => childView.getBounds(),
+        isVisible,
+        subscribeHidden: listener => {
+          hiddenListeners.add(listener);
+          return () => hiddenListeners.delete(listener);
+        },
+        beginAvoidance: () => {
+          if (avoidance || !isVisible() || contents.isDestroyed() || !window.isFocused()) return;
+          const wasFocused = contents.isFocused();
+          const guestFrame = contents.mainFrame;
+          const owner = Symbol();
+          avoidance = owner;
+          try {
+            applyVisibility();
+          } catch (error) {
+            avoidance = undefined;
+            if (isCurrent() && !contents.isDestroyed()) clean(applyVisibility);
+            throw error;
+          }
+          return restoreFocus => {
+            if (avoidance !== owner) return;
+            avoidance = undefined;
+            if (!isCurrent() || !desiredVisible || contents.isDestroyed()) return;
+            clean(applyVisibility);
+            if (restoreFocus && wasFocused && contents.mainFrame === guestFrame && !guestFrame.detached &&
+                isVisible() && window.isFocused()) contents.focus();
+          };
+        },
+      });
+    }
+    assertCurrent();
     await Promise.race([contents.loadURL(policy.src), canceled.promise]);
     assertCurrent();
     if (!record.markReady()) throw unavailable();
     clearTimeout(openDeadline);
-    return { view, isCurrent, close };
+    return { view, isCurrent, setVisible, close };
   } catch (error) {
     if (!cancellation.signal.aborted) close();
     else if (!guest) {

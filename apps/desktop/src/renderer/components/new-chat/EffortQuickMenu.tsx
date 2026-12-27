@@ -1,4 +1,5 @@
 import {
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -21,6 +22,7 @@ import type { Effort } from '@/lib/userPreferences.types';
 import { cn } from '@/lib/utils';
 import { effortTierColor } from '@/themes/effortTierColors';
 
+import { PluginModelPickerRequestContext } from './PluginModelPickerRequestContext';
 import { SpeedIcon } from './SpeedIcon';
 import {
   useEffortScrubGesture,
@@ -281,6 +283,7 @@ export function EffortQuickMenuPopover({
   onClose: () => void;
   children: ReactNode;
 }) {
+  const pickerRequestId = useContext(PluginModelPickerRequestContext);
   const liveScrubbingRef = useRef(scrubbing);
   liveScrubbingRef.current = scrubbing;
   const isScrubbingNow = () => Boolean(scrubbingRef?.current || liveScrubbingRef.current);
@@ -300,6 +303,7 @@ export function EffortQuickMenuPopover({
         sideOffset={6}
         collisionPadding={8}
         data-row-quick-menu
+        data-plugin-model-picker={pickerRequestId}
         aria-label={label}
         className={cn(EFFORT_QUICK_MENU_SURFACE_CLASS, className)}
         onOpenAutoFocus={(event) => {
