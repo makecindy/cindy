@@ -1164,6 +1164,11 @@
     "createTeammate": "Nouvel ami",
     "createMenu": "Nouveau",
     "awaiting": "Attend votre accord",
+    "needsResponse_one": "{{count}} tâche attend votre réponse",
+    "needsResponse_other": "{{count}} tâches attendent votre réponse",
+    "needsResponse_many": "{{count}} tâches attendent votre réponse",
+    "expandNested": "Afficher les tâches",
+    "collapseNested": "Replier les tâches",
     "taskResult": "Résultat de la tâche",
     "collapseResult": "Masquer le résultat",
     "avatarStatus": {

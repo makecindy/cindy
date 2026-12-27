@@ -41,10 +41,17 @@ import {
   inboundToggleState,
   resolveActiveConnectionIssue,
 } from './myDevicesModel';
-import { appLabel, deviceLabel, platformLabel, relativeTime, selfDeviceName } from './deviceLabels';
+import {
+  appLabel,
+  deviceLabel,
+  hardwareLabel,
+  memoryLabel,
+  platformLabel,
+  relativeTime,
+  selfDeviceName,
+} from './deviceLabels';
 import { LocalNetworkPermission } from './LocalNetworkPermission';
 import { DeviceIdentityConflictRow, useDeviceIdentityConflict } from '@/features/device-link/DeviceIdentityConflict';
-import appI18n from 'i18next';
 import type { SshDeviceHostView } from '../../../shared/sshAccess';
 import { SshDeviceHostRow } from './SshDeviceHostRow';
 import type { PeerLinksState } from '@/features/remote-connection-v2/usePeerLinks';
@@ -56,18 +63,8 @@ import {
 } from '@/features/remote-device/DeviceIconEditorDialog';
 import { DeviceManagementCards } from '@/features/remote-device/DeviceManagementCards';
 import { DeviceInstanceLabel } from '@/features/remote-device/DeviceInstanceLabel';
+import type { CloudMachineView } from '@/features/cloud-computers/cloudMachineView';
 import { deviceInstanceSuffixes, isDevelopmentDevice } from '@/features/device-link/deviceInstanceIdentity';
-
-function hardwareLabel(deviceInfo: DeviceLinkDeviceInfo | null | undefined): string | null {
-  const label = deviceInfo?.modelLabel?.trim() || deviceInfo?.cpuLabel?.trim();
-  return label || null;
-}
-
-function memoryLabel(memoryGb: number | null | undefined): string | null {
-  if (typeof memoryGb !== 'number' || !Number.isFinite(memoryGb) || memoryGb <= 0) return null;
-  const formatted = new Intl.NumberFormat(appI18n.language, { maximumFractionDigits: 1 }).format(memoryGb);
-  return `${formatted} GB`;
-}
 
 function deviceStatusLabel(
   device: DeviceLinkDeviceView,
@@ -119,6 +116,7 @@ export interface MyDevicesCloudSlot {
   headerActions?(device: DeviceLinkDeviceView): ReactNode;
   menuItems?(device: DeviceLinkDeviceView, place: DeviceMenuPlace): ReactNode;
   footer?(device: DeviceLinkDeviceView): ReactNode;
+  machine?(device: { deviceId: string; name: string }): CloudMachineView | null;
   extraRows: readonly { deviceId: string; node: ReactNode }[];
   standaloneCards?: readonly MyDevicesStandaloneCloudCard[];
   notice: string | null;
@@ -141,6 +139,7 @@ export interface MyDevicesStandaloneCloudCard {
   menuItems?: (place: DeviceMenuPlace) => ReactNode;
   extras?: ReactNode;
   footer?: ReactNode;
+  machine?: CloudMachineView;
 }
 
 function useFocusDeviceRow(
@@ -385,7 +384,6 @@ function MyDevicesPanelBody({
         s={s}
         peerLinks={peerLinks}
         relayName={relayName ?? t('settings.remoteControl.v2.relay.official')}
-        presentation="settings"
         cloud={cloud}
         sshHosts={sshHosts}
         devicesOpen={devicesOpen}

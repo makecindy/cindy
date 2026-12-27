@@ -493,6 +493,12 @@ import { LinuxPrivacyScreen } from '../linuxPrivacy';
 import { PrivacyScreen } from '../privacyScreen';
 import { ControlledOverlay } from '../controlledOverlay';
 import { isLocalPrivacyScreenActive } from '../privacyScreenPresence';
+import {
+  LIVE_SCREEN_LIST_FAILURE_BACKOFF_MAX_MS,
+  LIVE_SCREEN_LIST_TIMEOUT_SUSPEND_THRESHOLD,
+  LiveScreenHost,
+} from '../../cindy-brain/liveScreenHost';
+import type { InstalledGhost } from '../../../shared/ghost';
 import { WindowsSessionPrivacy } from '../../../../../remote-daemon/src/platform/windowsPrivacy.js';
 const event = (owner = h.owner) => ({ sender: owner, senderFrame: owner.mainFrame });
 const flush = async () => {
@@ -4632,5 +4638,81 @@ it('keeps existing multi-display video slots untouched when a third liveScreen l
     registerRemoteDesktopIpc();
     for (const res of openResponses) res.end();
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+it('recovers a suspended live screen on explicit open while keeping polls and resume blocked', async () => {
+  let nowMs = 10_000;
+  let stuck = true;
+  const ghost = (id: string) =>
+    ({
+      dir: `/plugins/${id}`,
+      enabled: true,
+      manifest: {
+        id,
+        name: `${id} name`,
+        liveScreen: true,
+        node: { entry: 'worker.cjs', protocol: 'json-rpc-stdio' },
+      },
+    }) as unknown as InstalledGhost;
+  const request = vi.fn(async (instance: string, method: string) => {
+    if (instance === 'other') {
+      return { ok: false as const, errorCode: 'TIMEOUT' as const, message: 'slow' };
+    }
+    if (method === 'liveScreen.open') {
+      return {
+        ok: true as const,
+        result: {
+          ok: true,
+          url: 'http://127.0.0.1:41234/live-screen/tok',
+          screen: { platform: 'ios', width: 390, height: 844 },
+        },
+      };
+    }
+    if (method === 'liveScreen.close') {
+      return { ok: true as const, result: { ok: true } };
+    }
+    return stuck
+      ? { ok: false as const, errorCode: 'TIMEOUT' as const, message: 'slow' }
+      : {
+          ok: true as const,
+          result: {
+            ok: true,
+            screens: [{ id: 'UDID-1', name: 'iPhone', platform: 'ios', state: 'running' }],
+          },
+        };
+  });
+  const liveScreenHost = new LiveScreenHost({
+    plugins: () => [ghost('sim'), ghost('other')],
+    request,
+    locale: () => 'zh-CN',
+    now: () => nowMs,
+  });
+
+  for (let i = 0; i < LIVE_SCREEN_LIST_TIMEOUT_SUSPEND_THRESHOLD; i += 1) {
+    expect(await liveScreenHost.list()).toEqual([]);
+    nowMs += LIVE_SCREEN_LIST_FAILURE_BACKOFF_MAX_MS;
+  }
+  const otherCallsAfterSuspend = request.mock.calls.filter(([id]) => id === 'other').length;
+  expect(otherCallsAfterSuspend).toBe(LIVE_SCREEN_LIST_TIMEOUT_SUSPEND_THRESHOLD);
+
+  registerRemoteDesktopIpc(undefined, undefined, () => liveScreenHost);
+  try {
+    stuck = false;
+    await expect(h.deps.liveScreens.open('sim', 'UDID-1', () => {}, undefined, { resume: true }))
+      .rejects.toThrow('DESKTOP_SCREEN_NOT_FOUND');
+    expect(await h.deps.liveScreens.list()).toEqual([]);
+
+    const opened = await h.deps.liveScreens.open('sim', 'UDID-1', () => {}, undefined);
+    expect(opened.screen).toMatchObject({ plugin: 'sim', id: 'UDID-1', name: 'iPhone' });
+    expect(request.mock.calls.filter(([id]) => id === 'other')).toHaveLength(
+      otherCallsAfterSuspend,
+    );
+    expect((await h.deps.liveScreens.list()).map((item: { id: string }) => item.id)).toEqual([
+      'UDID-1',
+    ]);
+  } finally {
+    await h.deps.liveScreens.close?.();
+    registerRemoteDesktopIpc();
   }
 });

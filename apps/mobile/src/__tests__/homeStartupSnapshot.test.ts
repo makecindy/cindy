@@ -19,7 +19,7 @@ import { getHomeViewSession } from '@/session/homeViewSession';
 import { buildMobileHomePresentation } from '@/session/mobileHome';
 import * as cache from '@/session/mobileHomeListCache';
 import { startBoundedStartupRead } from '@/session/mobileHomeStartup';
-import { buildInitialTeammateTaskSessions } from '@/session/readTeammateTasks';
+import { buildInitialTeammateTaskSessions, readTeammateTasks } from '@/session/readTeammateTasks';
 import { remoteSessionStore, sessionPendingWrites } from '@/session/remoteSessionStore';
 import { restoreSessionScheduleIndexEntries } from '@/session/scheduleIndex';
 import type { RemoteSessionScheduleInfo } from '@/session/sessionList';
@@ -77,7 +77,11 @@ const advance = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
 
 const ACTIVE_NONE = { format: 'active-sessions-v2', sessions: [] };
 
-async function boot(preferencesReady = true, saved: Partial<cache.HomeListSnapshot> = {}) {
+async function boot(
+  preferencesReady = true,
+  saved: Partial<cache.HomeListSnapshot> = {},
+  options: { useRealReadTeammateTasks?: boolean } = {},
+) {
   vi.useFakeTimers();
   const read = Promise.withResolvers<string | null>();
   const list = Promise.withResolvers<RemoteSession[]>();
@@ -95,16 +99,26 @@ async function boot(preferencesReady = true, saved: Partial<cache.HomeListSnapsh
   cache.prefetchCachedHomeListState(user, homeDeviceDirectoryScopeKey);
   const devices = ['a', 'b'].map(deviceId => ({ deviceId, name: deviceId, online: deviceId === 'a',
     isSelf: false, platform: 'darwin', remoteControlEnabled: true, busy: false }));
-  const directory = { devices, accountDirectory: true, partial: false, stale: false };
+  const directory: { devices: typeof devices; accountDirectory: boolean; partial: boolean; stale: boolean; encryptedOnly?: boolean } =
+    { devices, accountDirectory: true, partial: false, stale: false };
   const revokedDevices = new Set<string>();
+  const agentNetEncrypted = ref(false);
   const owner = ref(1);
   const route = ref(1);
   vi.spyOn(routing, 'getSelfHostedRelayRouteGeneration').mockImplementation(() => route.current);
   const rosterVersionRef = ref(0);
   const directoryBudgetRef = ref({ expired: false, wallUntil: Infinity, monoUntil: Infinity });
   const readDeviceList = vi.fn(async () => directory);
+  const historyQuery = Promise.withResolvers<{ ok: boolean; sessions: RemoteSession[] }>();
   const invoke = vi.fn(async (_device: string, method: string) =>
-    method === 'local-db:sessions:list' ? list.promise : method === 'maker:list-active' ? ACTIVE_NONE : null);
+    method === 'local-db:sessions:list'
+      ? list.promise
+      : method === 'maker:list-active'
+        ? ACTIVE_NONE
+        : method === 'local-db:history:query'
+          ? historyQuery.promise
+          : null);
+  const setCompleteRosterRoute = vi.fn();
   const setDisplayOrderSeed = vi.fn();
   const hydrateRemoteProjectAliases = vi.fn();
   const loadHomeRef = ref<() => void>(noop);
@@ -115,7 +129,8 @@ async function boot(preferencesReady = true, saved: Partial<cache.HomeListSnapsh
     homeCacheUserId: user, homeDeviceDirectoryScopeKey, homeRelayRouteGeneration: route.current,
     accountGeneration: 1, homeAccountGenerationRef: owner,
     getMobileAuthOwner, isMobileAuthOwnerCurrent, firstRemoteTaskPage,
-    getSelfHostedRelayRouteGeneration: routing.getSelfHostedRelayRouteGeneration, rosterVersionRef, directoryBudgetRef,
+    getSelfHostedRelayRouteGeneration: routing.getSelfHostedRelayRouteGeneration, getActiveSelfHostedRelay: routing.getActiveSelfHostedRelay, rosterVersionRef, directoryBudgetRef,
+    mobileAgentNetRequiresEncryption: () => agentNetEncrypted.current,
     deviceIdentityCacheReady: true, homeViewPreferencesHydrated: preferencesReady, homeListCacheHydrated: false,
     screenFocusedRef: ref(true), devicesRef: ref([]), deviceRosterStateRef: ref('none'),
     homeDeviceRosterPublisher: new HomeDeviceRosterPublisher(), selectedDeviceIdRef: ref(null),
@@ -130,7 +145,10 @@ async function boot(preferencesReady = true, saved: Partial<cache.HomeListSnapsh
     homeHydrateRerunTrackerRef: ref(sync.createHomeHydrateRerunTracker()), offlineReplayReadyDevicesRef: ref(new Map()),
     homeListFreshnessRef: ref({ capture: noop, markFresh: noop }), scheduleIndexDeferRegistryRef: ref({ schedule: noop }),
     subscribe: noop, getSubscriptionIdentity: () => 1, getColdStartScope: noop, putColdStartValue: noop, buildRecentWorkspaceOptions: noop,
-    remoteProjectAliasesSnapshot: noop, buildInitialTeammateTaskSessions, readTeammateTasks: async ({ sessions }: { sessions: RemoteSession[] }) => sessions,
+    remoteProjectAliasesSnapshot: noop, buildInitialTeammateTaskSessions,
+    readTeammateTasks: options.useRealReadTeammateTasks
+      ? readTeammateTasks
+      : async ({ sessions }: { sessions: RemoteSession[] }) => sessions,
     subscribeMobileOfflineInboxIntents: () => noop, hydrateMobileOfflineInboxIntents: async () => {},
     triggerOfflineInboxReplayForDevice: noop, clearMobileOfflineInboxIntentsForDevice: noop,
     clearMobilePendingRemoteReadsForDevice: noop, invalidateScheduleIndexForDevice: noop,
@@ -138,7 +156,7 @@ async function boot(preferencesReady = true, saved: Partial<cache.HomeListSnapsh
     softInvalidateDeviceMirrors: (ids: string[]) => remoteSessionStore.markDevicesOffline(ids),
     invalidateOfflineScheduleIndexFailureFor: noop, reconcileHomeDeviceSyncScope: noop, markHomeScheduleIndexDirty: noop,
     requestHomeFullReload: noop, updateDeviceConnectionState: noop, setRefreshing: noop, setDevices: noop,
-    setLastSyncedAt: noop, setHomeDirectoryRetryAttempt: noop, setDirectoryAuthoritative: noop,
+    setCompleteRosterRoute, setLastSyncedAt: noop, setHomeDirectoryRetryAttempt: noop, setDirectoryAuthoritative: noop,
     setDeviceRosterState: noop, setDeviceConnectionStates: noop, setDisplayOrderSeed, hydrateRemoteProjectAliases,
     collectHomeListSnapshot, restoreSessionScheduleIndexEntries,
     setScheduleIndex: (update: (current: ScheduleIndex) => ScheduleIndex) =>
@@ -153,11 +171,70 @@ async function boot(preferencesReady = true, saved: Partial<cache.HomeListSnapsh
   loadHomeRef.current = loadHome;
   const cancel = startup();
   const finishPreferences = () => { bindings.homeViewPreferencesHydrated = true; mount().startSilentHomeSync(); };
-  return { directory, owner, route, rosterVersionRef, directoryBudgetRef, revokedDevices, invoke, readDeviceList,
+  return { directory, agentNetEncrypted, owner, route, rosterVersionRef, directoryBudgetRef, revokedDevices, invoke, readDeviceList,
     finishPreferences, hydrateRemoteProjectAliases, commitDisplayOrder,
-    setDisplayOrderSeed, cancel, loadHome, deliver: () => read.resolve(original),
-    finish: (rows = [row('new-a', 'a')]) => list.resolve(rows) };
+    setCompleteRosterRoute, setDisplayOrderSeed, cancel, loadHome, deliver: () => read.resolve(original),
+    finish: (rows = [row('new-a', 'a')]) => list.resolve(rows),
+    finishHistory: (sessions: RemoteSession[] = []) => historyQuery.resolve({ ok: true, sessions }) };
 }
+
+it('reconciles a relay deletion marker against the active relay directory', async () => {
+  const relay = {
+    relayId: 'relay-home-marker',
+    name: 'Relay Home Marker',
+    baseUrl: 'https://relay-home-marker.example.invalid',
+    credential: null,
+    signing: null,
+  };
+  routing.setActiveSelfHostedRelay(relay);
+  try {
+    const app = await boot();
+    const scope = cache.getHomeDeviceDirectoryScopeKey(getMobileAuthOwner().accountKey);
+    await cache.removeDeletedHomeDevice(user, 'a', scope);
+    expect(cache.getHomeDeviceDeletions(scope).has('a')).toBe(true);
+    app.directory.accountDirectory = false;
+    app.directory.encryptedOnly = false;
+    app.agentNetEncrypted.current = false;
+    app.deliver();
+    await advance();
+    app.finish();
+    await advance();
+    expect(app.setCompleteRosterRoute).toHaveBeenCalledWith(app.route.current);
+    expect(cache.getHomeDeviceDeletions(scope).has('a')).toBe(false);
+  } finally {
+    routing.setActiveSelfHostedRelay(null);
+  }
+});
+
+it.each([
+  { label: 'encryptedOnly response', encryptedOnly: true, requiresEncryption: false },
+  { label: 'encryption-required mode', encryptedOnly: false, requiresEncryption: true },
+])('keeps a relay deletion marker while the relay directory is encrypted ($label)', async ({ encryptedOnly, requiresEncryption }) => {
+  const relay = {
+    relayId: `relay-home-marker-${requiresEncryption ? 'mode' : 'response'}`,
+    name: 'Relay Home Marker Encrypted',
+    baseUrl: `https://relay-home-marker-${requiresEncryption ? 'mode' : 'response'}.example.invalid`,
+    credential: null,
+    signing: null,
+  };
+  routing.setActiveSelfHostedRelay(relay);
+  try {
+    const app = await boot();
+    const scope = cache.getHomeDeviceDirectoryScopeKey(getMobileAuthOwner().accountKey);
+    await cache.removeDeletedHomeDevice(user, 'a', scope);
+    expect(cache.getHomeDeviceDeletions(scope).has('a')).toBe(true);
+    app.directory.accountDirectory = false;
+    app.directory.encryptedOnly = encryptedOnly;
+    app.agentNetEncrypted.current = requiresEncryption;
+    app.deliver();
+    await advance();
+    app.finish();
+    await advance();
+    expect(cache.getHomeDeviceDeletions(scope).has('a')).toBe(true);
+  } finally {
+    routing.setActiveSelfHostedRelay(null);
+  }
+});
 
 afterEach(async () => {
   await cache.clearCachedHomeListSnapshot();
@@ -229,6 +306,7 @@ it.each(['empty', 'deleted', 'archived', 'removed', 'disabled', 'revoked', 'unli
   await advance(2000);
   app.finish();
   await advance();
+  if (boundary === 'partial' || boundary === 'stale') expect(app.setCompleteRosterRoute).toHaveBeenLastCalledWith(null);
   if (boundary === 'empty') remoteSessionStore.setDeviceSessions('b', 'b', []);
   if (boundary === 'removed') remoteSessionStore.removeDevice('b');
   if (boundary === 'deleted' || boundary === 'archived') {
@@ -336,4 +414,26 @@ it.each(['owner', 'route'] as const)('does not collect another scope during a de
   remoteSessionStore.setDeviceSessions('c', 'c', [row('other', 'c')]);
   await advance(1200);
   expect(disk.get(key)).toBe(saved);
+});
+
+it('keeps carried teammate tasks when the relay route changes during teammate enrichment', async () => {
+  const teammateTask: RemoteSession = {
+    ...row('teammate-a', 'a'),
+    source: 'bot',
+    companion: { id: 'bot-1', role: 'routine' },
+  };
+  const app = await boot(true, { sessions: [row('old-a', 'a'), teammateTask] }, { useRealReadTeammateTasks: true });
+  app.deliver();
+  await advance(2000);
+  app.finish([row('new-a', 'a')]);
+  await advance();
+
+  expect(remoteSessionStore.getHomeSessions().map((s) => s.id).sort()).toEqual(['new-a', 'teammate-a']);
+  expect(app.invoke).toHaveBeenCalledWith('a', 'local-db:history:query', expect.anything());
+
+  app.route.current += 1;
+  app.finishHistory([]);
+  await advance();
+
+  expect(remoteSessionStore.getHomeSessions().map((s) => s.id).sort()).toEqual(['new-a', 'teammate-a']);
 });

@@ -1,7 +1,7 @@
 import type { InteractionButton, InteractionRequestPayload } from '@cindy/slack-hook-protocol';
 import type { InteractionDecision, InteractionRequest } from '@cindy/maker-core';
 import type { SharedPermission } from '../maker-ipc/sharedPermission';
-import { describePermissionAction } from '@cindy/maker-shared/interaction';
+import { describePermissionAction, isPluginInstallAlwaysAllowForge } from '@cindy/maker-shared/interaction';
 import { permissionOutcomeText } from '../im/shared/permissionPresentation';
 import { autoReviewUnavailablePromptLine, permissionPromptDescription } from '../im/shared/autoReviewUnavailablePrompt';
 import { imText } from '../im/shared/imText';
@@ -87,12 +87,15 @@ export function composeInteractionCard(req: InteractionRequest): ComposedInterac
   const inputSummary = action.kind === 'tool'
     ? summarizeInput(model.input)
     : truncate(action.preview, HOOK_PERMISSION_INPUT_SUMMARY_MAX);
+  const forgeAlwaysAllow = allowAlways.decision.kind === 'permission'
+    && isPluginInstallAlwaysAllowForge(allowAlways.decision.permissionUpdates);
   const handoff = autoReviewUnavailablePromptLine(req) !== null
     || (req.kind === 'permission' && isOneTimePermission(req))
     || (req.kind === 'permission' && !!req.metadata?.mcpApp && (req.metadata.mcpApp as { scope?: string }).scope !== 'session');
   const body = [
     permissionPromptDescription(req) ?? '',
     autoReviewUnavailablePromptLine(req) ?? '',
+    forgeAlwaysAllow ? imText('newChat.permissionPrompt.alwaysAllowForgePluginHint') : '',
     imText('imBot.text.hook.interaction.permissionTool', { tool: model.toolName }),
     inputSummary ? `\`\`\`${inputSummary}\`\`\`` : '',
   ]
@@ -105,7 +108,13 @@ export function composeInteractionCard(req: InteractionRequest): ComposedInterac
       body,
       buttons: [
         { id: 'perm:allow', label: imText('imBot.text.hook.interaction.allowOnce'), style: allowOnce.style },
-        ...(handoff ? [] : [{ id: 'perm:always', label: imText('imBot.text.hook.interaction.alwaysAllowForSession'), style: allowAlways.style }]),
+        ...(handoff ? [] : [{
+          id: 'perm:always',
+          label: imText(forgeAlwaysAllow
+            ? 'newChat.permissionPrompt.alwaysAllowForgePlugin'
+            : 'imBot.text.hook.interaction.alwaysAllowForSession'),
+          style: allowAlways.style,
+        }]),
         { id: 'perm:deny', label: imText('imBot.text.hook.interaction.deny'), style: deny.style },
       ],
     },

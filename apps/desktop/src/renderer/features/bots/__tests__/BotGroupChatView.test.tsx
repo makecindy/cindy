@@ -4467,6 +4467,25 @@ describe('BotGroupChatView', () => {
         expect(quote.parentElement!.querySelector('[data-selection-quote-body]')!.textContent).toBe('收到');
       });
 
+      it('copies a sent fragment the way it is shown, without the stored quote markers', async () => {
+        const writeText = vi.fn(async () => {});
+        const previous = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+        try {
+          mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, messages: [msg({ id: 'mine', sequence: 1,
+            isSelf: true, authorName: 'Ann', content: formatBotGroupSelectionQuotes([{ authorName: '小满', text: '@咪咪 周六 8:10 有票' }], '就这班') })] }) });
+          renderView();
+          await screen.findByTestId('bot-group-selection-quote');
+          const article = screen.getByTestId('bot-group-self-bubble').closest('article')!;
+          fireEvent.pointerDown(within(article).getByRole('button', { name: 'chat.messageActionBar.moreActions' }), { button: 0, ctrlKey: false });
+          fireEvent.click(await screen.findByRole('menuitem', { name: 'chat.messageActionBar.copy' }));
+          await waitFor(() => expect(writeText).toHaveBeenCalledWith('小满: @咪咪 周六 8:10 有票\n\n就这班'));
+        } finally {
+          if (previous) Object.defineProperty(navigator, 'clipboard', previous);
+          else delete (navigator as { clipboard?: unknown }).clipboard;
+        }
+      });
+
       it('keeps topic fragments in the topic composer', async () => {
         const group = detail({ serverBacked: true });
         mocks.thread.mockResolvedValue({ ok: true, root: msg({ id: rootId, authorName: 'Ann', content: '话题开头' }), hasMore: false,
@@ -8177,6 +8196,35 @@ it('sends a rich control without a mention when its author is a disabled group a
   renderView();
   fireEvent.click(await screen.findByRole('button', { name: 'Disabled assistant rich submit' }));
   await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledWith(expect.objectContaining({ groupId: 'g1', text: 'Pick B', mentions: { all: false, botIds: [] } })));
+});
+
+it('disables card replies in a locked thread and restores them after unlock', async () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const content = '```cindy-ui\n' + JSON.stringify({ seq: 1, version: 1, op: 'create', id: 'submit', kind: 'button', props: { label: 'Confirm schedule', send: 'Confirm my schedule' } }) + '\n```';
+  const thread = (locked: boolean) => ({
+    ok: true, root: msg({ id: 'u1', content: 'Thread root', locked }), hasMore: false,
+    replies: [msg({ id: 'lockable-thread-card', authorKind: 'bot', authorBotId: 'mimi', content })],
+  });
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true }) });
+  mocks.thread.mockResolvedValue(thread(true));
+  mocks.reply.mockResolvedValue({ ok: true, messageId: 'lockable-thread-sent' });
+  renderView();
+  fireEvent.click((await screen.findAllByRole('button', { name: 'bots.groupChat.server.startTopic' }))[0]!);
+  const panel = within(screen.getByRole('complementary'));
+  await panel.findByTestId('bot-group-thread-locked-notice');
+  const submit = () => panel.getByRole('button', { name: 'Confirm schedule' }) as HTMLButtonElement;
+  const lockedButton = await panel.findByRole('button', { name: 'Confirm schedule' }) as HTMLButtonElement;
+  await act(async () => { fireEvent.click(lockedButton); });
+  expect(mocks.reply).not.toHaveBeenCalled();
+  expect(lockedButton.disabled).toBe(true);
+
+  mocks.thread.mockResolvedValue(thread(false));
+  await act(async () => mocks.pushes.forEach(push => push({ groupId: 'g1', change: 'messages' })));
+  await waitFor(() => expect(submit().disabled).toBe(false));
+  fireEvent.click(submit());
+  await waitFor(() => expect(mocks.reply).toHaveBeenCalledTimes(1));
+  expect(mocks.reply).toHaveBeenCalledWith(expect.objectContaining({ rootId: 'u1', text: 'Confirm my schedule' }));
+  expect(mocks.sendBotGroupMessage).not.toHaveBeenCalled();
 });
 
 it('sends a rich control only to its thread and keeps the thread draft and main-share choice', async () => {
@@ -12343,4 +12391,27 @@ it.each(['standard', 'topic'] as const)('explains a group message held behind a 
   expect(faded(faded(body())!.parentElement)).toBeNull();
   expect(faded(screen.getByText('bots.groupChat.outbox.sending'))).toBe(faded(body()));
   expect(mocks.sendBotGroupMessage).not.toHaveBeenCalled();
+});
+
+it('keeps the pasted ordered list start when the document has content outside the selected list', async () => {
+  const draft = '7. first item\n8. second item\n尾注';
+  saveDraft(botGroupAttachmentScope('g1'), { attachments: [], text: botGroupDraftDoc(draft) });
+  renderView();
+  const input = await screen.findByRole('textbox') as HTMLElement & { editor: Editor };
+  const items = Array.from(input.querySelectorAll('ol > li > p'), p => p.firstChild!);
+  expect(items).toHaveLength(2);
+  const { editor } = input;
+  const firstFrom = editor.view.posAtDOM(items[0]!, 0);
+  const secondFrom = editor.view.posAtDOM(items[1]!, 0);
+  const secondTo = secondFrom + 'second item'.length;
+  act(() => { input.focus(); editor.commands.setTextSelection({ from: secondFrom, to: secondTo }); });
+  const formats = new Map<string, string>();
+  fireEvent.copy(input, { clipboardData: { clearData: () => formats.clear(), setData: (type: string, text: string) => formats.set(type, text) } });
+  expect(formats.get('text/plain')).toBe('8. second item');
+  act(() => { input.focus(); editor.commands.setTextSelection({ from: firstFrom, to: secondTo }); });
+  fireEvent.paste(input, { clipboardData: { items: [], getData: (type: string) => type === 'text/plain' ? formats.get('text/plain')! : '' } });
+  expect(input.querySelector('ol')?.getAttribute('start')).toBe('8');
+  expect(input.querySelector('ol > li')?.textContent).toBe('second item');
+  fireEvent.keyDown(input, { key: 'Enter' });
+  await waitFor(() => expect(mocks.sendBotGroupMessage.mock.calls[0]?.[0].text).toBe('8. second item\n尾注'));
 });

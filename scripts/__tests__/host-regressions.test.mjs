@@ -83,7 +83,7 @@ test('Host shards balance each platform by its own measured weights and assign n
   writeFileSync(join(cwd, 'src/node_modules/ignored.test.mjs'), "console.log('FILE src/node_modules/ignored.test.mjs')");
   const expected = {
     linux: [['src/c.test.ts'], ['src/b.test.mjs'], ['src/a.test.mjs', 'src/d.test.ts', 'src/e.test.ts', 'src/f.test.mjs', 'src/g.test.ts']],
-    darwin: [['src/c.test.ts'], ['src/b.test.mjs', 'src/g.test.ts'], ['src/a.test.mjs', 'src/d.test.ts', 'src/e.test.ts', 'src/f.test.mjs']],
+    darwin: [['src/c.test.ts'], ['src/b.test.mjs', 'src/d.test.ts', 'src/f.test.mjs'], ['src/a.test.mjs', 'src/e.test.ts', 'src/g.test.ts']],
     win32: [['src/b.test.mjs'], ['src/c.test.ts'], ['src/a.test.mjs', 'src/d.test.ts', 'src/e.test.ts', 'src/f.test.mjs', 'src/g.test.ts']],
   };
   for (const [platform, shards] of Object.entries(expected)) {
@@ -96,6 +96,23 @@ test('Host shards balance each platform by its own measured weights and assign n
       assert.deepEqual(plan(), files, `${platform} ${index + 1}/3`);
     });
   }
+});
+
+test('a Host shard starts its files alphabetically, the order its plan is timed in, however long they are', t => {
+  const cwd = fixture(t);
+  const entry = join(cwd, 'test-regressions.mts');
+  copyFileSync(runner, entry);
+  copyFileSync(shardPlan, join(cwd, 'host-shard-plan.ts'));
+  writeFileSync(join(cwd, 'host-windows-startup-mutex-tests.txt'), '');
+  writeFileSync(join(cwd, 'host-regression-durations.tsv'), 'src/a.test.mjs\t1000\nsrc/b.test.ts\t5000\nsrc/c.test.mjs\t9000\n');
+  const journal = join(cwd, 'started.txt');
+  for (const file of ['a.test.mjs', 'b.test.ts', 'c.test.mjs']) {
+    writeFileSync(join(cwd, 'src', file), `(await import('node:fs')).appendFileSync(${JSON.stringify(journal)}, '${file} ');`);
+  }
+  const result = spawnSync(process.execPath, ['--experimental-strip-types', entry, '--test-shard', '1/1', '--test-concurrency=1'], { cwd, encoding: 'utf8', env: { ...env, NODE_OPTIONS: '--experimental-strip-types' } });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual([...result.stdout.matchAll(/^Host shard file: src\/(\S+)$/gm)].map(match => match[1]), ['c.test.mjs', 'b.test.ts', 'a.test.mjs']);
+  assert.equal(readFileSync(journal, 'utf8'), 'a.test.mjs b.test.ts c.test.mjs ');
 });
 
 test('the duration plan simulates each platform with its own weights, test workers and Windows serial batch', t => {
@@ -119,8 +136,8 @@ test('the duration plan simulates each platform with its own weights, test worke
     [...match[4].matchAll(/^ {2}(\d+)\/\d+\tfiles (\d+)\tsum ([\d.]+)m\twall ([\d.]+)m$/gm)].map(row => row.slice(1).join(' ')),
   ]));
   assert.deepEqual(blocks, {
-    'ubuntu 2x3': ['1 1 9.0 9.0', '2 6 23.0 8.0'],
-    'macos 2x2': ['1 1 9.0 9.0', '2 6 17.0 9.0'],
+    'ubuntu 2x3': ['1 2 10.0 9.0', '2 5 22.0 8.0'],
+    'macos 2x2': ['1 3 12.0 9.0', '2 4 14.0 8.0'],
     'windows 3x3': ['1 1 8.0 8.0', '2 3 8.0 8.0', '3 3 10.0 7.0'],
   });
 });
@@ -183,6 +200,7 @@ test('Windows runs each startup-mutex suite once in a serial batch and balances 
   const isolated = new Set(['src/assembly/agent-termination-executor.test.ts', 'src/assembly/wave4-worker-lifecycle.test.ts']);
   const ran = [];
   const walls = [];
+  const splittable = [];
   for (const shard of shardArgs(ciHostShards.windows)) {
     const result = spawnSync(process.execPath, ['--experimental-strip-types', '--import', pathToFileURL(windows).href,
       runner, '--test-shard', shard, '--test-reporter=tap'], {
@@ -198,15 +216,18 @@ test('Windows runs each startup-mutex suite once in a serial batch and balances 
     ran.push(...files.map(({ file }) => file));
     const serial = ({ file, mode }) => isolated.has(file) || mode === '--test-concurrency=1';
     const lanes = [0, 0, 0];
-    for (const { file } of files.filter(entry => !serial(entry)).sort((a, b) => weight(b.file) - weight(a.file))) {
+    for (const { file } of files.filter(entry => !serial(entry)).sort((a, b) => a.file < b.file ? -1 : 1)) {
       lanes[lanes.indexOf(Math.min(...lanes))] += weight(file);
     }
     walls.push(Math.max(...lanes) + files.filter(serial).reduce((sum, { file }) => sum + weight(file), 0));
+    if (files.length > 1) splittable.push(walls.at(-1));
   }
   assert.equal(new Set(ran).size, ran.length);
   assert.deepEqual(ran.filter(file => listed.includes(file)).sort(), [...listed].sort());
   const mean = walls.reduce((sum, ms) => sum + ms, 0) / walls.length;
-  assert.ok(Math.max(...walls) - Math.min(...walls) <= mean / 10, walls.map(ms => Math.round(ms / 1000)).join(', '));
+  const seconds = walls.map(ms => Math.round(ms / 1000)).join(', ');
+  assert.ok(Math.max(...splittable) - Math.min(...splittable) <= mean / 10, seconds);
+  assert.equal(Math.min(...walls), Math.min(...splittable), seconds);
 });
 
 test('Host shard wrapper propagates SIGINT and SIGTERM in both directions', {
