@@ -1,5 +1,6 @@
 import type { Delegation, DelegationRequest, DeviceCertificate, DeviceView } from '@cindy/agent-net-protocol';
 import type { Transport, TransportOptions } from './types.js';
+import type { ControlPorts, SingleHopControl } from './singleHopControl.js';
 export interface SocketUplink {
   readonly kind: 'agent-net';
   readonly devices: DeviceView[];
@@ -67,6 +68,7 @@ export interface PortableSocketOptions {
     verifyCertificate(rootPublicKey: string, certificate: DeviceCertificate, now?: number): boolean;
     verifyDelegation?(rootPublicKey: string, delegation: unknown, now?: number): delegation is Delegation;
     createTransport(options: TransportOptions): Promise<Transport>;
+    createSingleHop?(ports: ControlPorts): Promise<SingleHopControl | undefined>;
     createDiscovery?(options: DiscoveryOptions): SocketDiscovery;
   };
 }
