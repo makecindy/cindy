@@ -8,7 +8,7 @@ import { VideoSitePreview } from './VideoSitePreview';
 import { youtubeVideo } from '@cindy/maker-shared/rich-answer';
 import { splitRichAnswer, richMediaSource, richMarkdown, richString, type RichNode } from '@cindy/maker-shared/rich-answer';
 import { DraftFrameCard } from './DraftFrameCard';
-import { RichAnswer } from './RichAnswer';
+import { RichAnswer, type RichMediaRenderOptions } from './RichAnswer';
 import { WorkspaceMediaSrc } from './useWorkspaceMediaPath';
 
 import { Tip } from '@/components/ui/tooltip';
@@ -711,6 +711,7 @@ function LightboxImage({
   streaming = false,
   allowLocalFileOpen = false,
   documentPreview = false,
+  useOriginalSize = false,
   insideCarousel = false,
   ...props
 }: {
@@ -721,6 +722,7 @@ function LightboxImage({
   streaming?: boolean;
   allowLocalFileOpen?: boolean;
   documentPreview?: boolean;
+  useOriginalSize?: boolean;
   insideCarousel?: boolean;
   [key: string]: unknown;
 }) {
@@ -776,7 +778,7 @@ function LightboxImage({
 
   const previewSrc = isRemoteSrc && src
     ? toRemoteMediaPreviewUrl(src)
-    : src && !documentPreview ? composerImagePreviewUrl(src) : src;
+    : src && !documentPreview && !useOriginalSize ? composerImagePreviewUrl(src) : src;
   const inlineSrc =
     isRemoteSrc && previewSrc && remoteRetry.manualRetryToken
       ? toRemoteMediaManualRetryUrl(previewSrc, remoteRetry.manualRetryToken)
@@ -1664,13 +1666,14 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
   emitSourceLines = false,
   remoteMediaOrigin: remoteMediaOriginProp,
   enableDocumentGallery = false,
+  preserveOriginalImage = false,
   insideCarousel = false,
   svgPreview = true,
   gallerySection,
   imageCaption,
   galleryMessageKey,
   onPreviewOpenChange,
-}: MarkdownRendererProps) {
+}: MarkdownRendererProps & { preserveOriginalImage?: boolean }) {
   const embeddedMediaStreaming = mediaStreaming ?? isStreaming;
   const throttledContent = content;
   const unclosedSvgBodies = useMemo(
@@ -1877,6 +1880,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
               alt={alt}
               onZoom={setLightboxSrc}
               documentPreview={enableDocumentGallery}
+              useOriginalSize={preserveOriginalImage}
               insideCarousel={insideCarousel}
               {...imageProps}
             />
@@ -1931,6 +1935,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
                       caption: imageCaption,
                     })}
                   documentPreview={enableDocumentGallery}
+                  useOriginalSize={preserveOriginalImage}
                   insideCarousel={insideCarousel}
                   {...imageProps}
                   allowLocalFileOpen={resolveMediaInWorkspace && !mediaOrigin}
@@ -2098,6 +2103,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
       embeddedMediaStreaming,
       imageCaption,
       enableDocumentGallery,
+      preserveOriginalImage,
       gallerySection,
       insideCarousel,
       onPreviewOpenChange,
@@ -2226,8 +2232,8 @@ function MessageMarkdown(incoming: MarkdownRendererProps) {
       </WorkspaceMediaSrc>
     );
   };
-  const renderMediaFor = (partKey: number) => (node: RichNode) => {
-    if (node.kind === 'image') return <MarkdownRendererBase {...props} content={richMarkdown(node) ?? ''} isStreaming={false} mediaStreaming={props.isStreaming ?? false} gallerySection={section(partKey, node.id)} imageCaption={richString(node, 'caption').trim()} />;
+  const renderMediaFor = (partKey: number) => (node: RichNode, options?: RichMediaRenderOptions) => {
+    if (node.kind === 'image') return <MarkdownRendererBase {...props} content={richMarkdown(node) ?? ''} isStreaming={false} mediaStreaming={props.isStreaming ?? false} gallerySection={section(partKey, node.id)} imageCaption={richString(node, 'caption').trim()} preserveOriginalImage={options?.preserveOriginal} />;
     const raw = richMediaSource(node);
     if (!raw) return null;
     if (node.kind === 'video' && youtubeVideo(raw)) return <VideoSitePreview src={raw} title={richString(node, 'alt', 'YouTube')} />;
