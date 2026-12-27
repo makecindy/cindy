@@ -2515,4 +2515,202 @@ describe('PR1 Desktop queue & steer isolation (1.05-C to 1.10-C)', () => {
       await dbErr.close();
     }
   });
+
+  it('persists peer steer correlation before engine handoff so crash mid-steer reconciles after restart', async () => {
+    const sid = 'worker-a';
+    const dbDirect = createSnapshotDb();
+    dbDirect.insertSession(sid);
+    try {
+      let releaseDirect!: () => void;
+      const directGate = new Promise<void>((resolve) => { releaseDirect = resolve; });
+      let directEntered!: (snapshot: AgentInputQueueSnapshotState) => void;
+      const directEnteredPromise = new Promise<AgentInputQueueSnapshotState>((resolve) => { directEntered = resolve; });
+      let directUuid: string | undefined;
+
+      const hDirect = createDesktopHarness({
+        peerCollabEnabled: true,
+        sqliteDb: dbDirect,
+        onEngineSteer: async (_payload, sendOpts) => {
+          directUuid = typeof sendOpts?.messageUuid === 'string' ? sendOpts.messageUuid : undefined;
+          directEntered(await loadAgentInputQueueSnapshotState(sid));
+          await directGate;
+        },
+      });
+      hDirect.setTurnGeneration(3);
+      await hDirect.coordinator.ensureQueueRestored(sid);
+
+      const directSteerPromise = hDirect.coordinator.steerControlInputWithOutcome(
+        sid,
+        { item: makePeerItem('peer-inflight-direct', 'direct peer steer before crash') },
+        { session: hDirect.liveSession, turnGeneration: 3 },
+      );
+      const directSnapshotAtEntry = await directEnteredPromise;
+      expect(typeof directUuid).toBe('string');
+      expect(directSnapshotAtEntry.items).toHaveLength(1);
+      expect(directSnapshotAtEntry.items[0]?.clientId).toBe('peer-inflight-direct');
+      expect(directSnapshotAtEntry.items[0]?.orcaPeerDelivery).toEqual({
+        peerRole: 'peer',
+        steerState: 'uncertain',
+        steerMessageUuid: directUuid,
+        steerSessionInstanceId: 'desktop-inst-1',
+        steerTurnGeneration: 3,
+      });
+
+      const directDeps = (hDirect.coordinator as unknown as {
+        deps: {
+          persistQueueSnapshot: () => Promise<void>;
+          awaitQueuePersistence: () => Promise<void>;
+        };
+      }).deps;
+      directDeps.persistQueueSnapshot = async () => {};
+      directDeps.awaitQueuePersistence = async () => {};
+
+      const restartedDirect = hDirect.makeCoordinator(() => true);
+      hDirect.setRunning(false);
+      await restartedDirect.ensureQueueRestored(sid);
+      expect(restartedDirect.hasUncertainPeerSteerItem(sid, 'peer-inflight-direct')).toBe(true);
+      expect(restartedDirect.isQueuePaused(sid)).toBe(false);
+
+      restartedDirect.enqueue(sid, makeQueuedItem('after-crash-normal', 'normal turn after crash'));
+      await flushAsync(40);
+      expect(hDirect.sentTurns.map((turn) => turn.clientId)).toEqual(['after-crash-normal']);
+      expect(hDirect.engineSteerCalls).toHaveLength(1);
+
+      expect(await restartedDirect.reconcileUncertainPeerSteer(sid, {
+        clientId: 'peer-inflight-direct',
+        messageUuid: 'wrong-uuid',
+        sessionInstanceId: 'desktop-inst-1',
+        turnGeneration: 3,
+        outcome: 'confirmed',
+      })).toEqual({ applied: false, reason: 'uuid-mismatch' });
+      expect(await restartedDirect.reconcileUncertainPeerSteer(sid, {
+        clientId: 'peer-inflight-direct',
+        messageUuid: directUuid,
+        sessionInstanceId: 'other-inst',
+        turnGeneration: 3,
+        outcome: 'confirmed',
+      })).toEqual({ applied: false, reason: 'instance-mismatch' });
+      expect(await restartedDirect.reconcileUncertainPeerSteer(sid, {
+        clientId: 'peer-inflight-direct',
+        messageUuid: directUuid,
+        sessionInstanceId: 'desktop-inst-1',
+        turnGeneration: 4,
+        outcome: 'confirmed',
+      })).toEqual({ applied: false, reason: 'turn-mismatch' });
+      expect(await restartedDirect.reconcileUncertainPeerSteer(sid, {
+        clientId: 'peer-inflight-direct',
+        messageUuid: directUuid,
+        sessionInstanceId: 'desktop-inst-1',
+        turnGeneration: 3,
+        outcome: 'confirmed',
+      })).toEqual({ applied: true, clientId: 'peer-inflight-direct', status: 'confirmed' });
+      expect(restartedDirect.hasUncertainPeerSteerItem(sid, 'peer-inflight-direct')).toBe(false);
+      expect(await readInputDeliveryReceipts(sid, ['peer-inflight-direct'])).toEqual([
+        { clientId: 'peer-inflight-direct', state: 'accepted' },
+      ]);
+      releaseDirect();
+      await directSteerPromise;
+    } finally {
+      await flushAsync();
+      await dbDirect.close();
+    }
+
+    const dbQueued = createSnapshotDb();
+    dbQueued.insertSession(sid);
+    try {
+      let releaseQueued!: () => void;
+      const queuedGate = new Promise<void>((resolve) => { releaseQueued = resolve; });
+      let queuedEntered!: (snapshot: AgentInputQueueSnapshotState) => void;
+      const queuedEnteredPromise = new Promise<AgentInputQueueSnapshotState>((resolve) => { queuedEntered = resolve; });
+      let queuedUuid: string | undefined;
+
+      const hQueued = createDesktopHarness({
+        peerCollabEnabled: true,
+        sqliteDb: dbQueued,
+        onEngineSteer: async (_payload, sendOpts) => {
+          queuedUuid = typeof sendOpts?.messageUuid === 'string' ? sendOpts.messageUuid : undefined;
+          queuedEntered(await loadAgentInputQueueSnapshotState(sid));
+          await queuedGate;
+        },
+      });
+      hQueued.setTurnGeneration(5);
+      await hQueued.coordinator.ensureQueueRestored(sid);
+      hQueued.coordinator.enqueue(sid, makePeerItem('peer-inflight-queued', 'queued peer steer before crash'));
+      await awaitAgentInputQueueSnapshotPersistence(sid);
+
+      const queuedSteerPromise = hQueued.coordinator.steerControlInputWithOutcome(
+        sid,
+        { queuedClientId: 'peer-inflight-queued' },
+        { session: hQueued.liveSession, turnGeneration: 5 },
+      );
+      const queuedSnapshotAtEntry = await queuedEnteredPromise;
+      expect(typeof queuedUuid).toBe('string');
+      expect(queuedSnapshotAtEntry.items[0]?.orcaPeerDelivery).toEqual({
+        peerRole: 'peer',
+        steerState: 'uncertain',
+        steerMessageUuid: queuedUuid,
+        steerSessionInstanceId: 'desktop-inst-1',
+        steerTurnGeneration: 5,
+      });
+
+      const queuedDeps = (hQueued.coordinator as unknown as {
+        deps: {
+          persistQueueSnapshot: () => Promise<void>;
+          awaitQueuePersistence: () => Promise<void>;
+        };
+      }).deps;
+      queuedDeps.persistQueueSnapshot = async () => {};
+      queuedDeps.awaitQueuePersistence = async () => {};
+
+      const restartedQueued = hQueued.makeCoordinator(() => true);
+      hQueued.setRunning(false);
+      await restartedQueued.ensureQueueRestored(sid);
+      expect(restartedQueued.hasUncertainPeerSteerItem(sid, 'peer-inflight-queued')).toBe(true);
+      expect(await restartedQueued.reconcileUncertainPeerSteer(sid, {
+        clientId: 'peer-inflight-queued',
+        messageUuid: queuedUuid,
+        sessionInstanceId: 'desktop-inst-1',
+        turnGeneration: 5,
+        outcome: 'confirmed',
+      })).toEqual({ applied: true, clientId: 'peer-inflight-queued', status: 'confirmed' });
+      releaseQueued();
+      await queuedSteerPromise;
+    } finally {
+      await flushAsync();
+      await dbQueued.close();
+    }
+
+    const dbPreFail = createSnapshotDb();
+    dbPreFail.insertSession(sid);
+    try {
+      const hPreFail = createDesktopHarness({
+        peerCollabEnabled: true,
+        sqliteDb: dbPreFail,
+      });
+      hPreFail.setTurnGeneration(2);
+      await hPreFail.coordinator.ensureQueueRestored(sid);
+      const preFailDeps = (hPreFail.coordinator as unknown as {
+        deps: {
+          persistQueueSnapshot: () => Promise<void>;
+          awaitQueuePersistence: () => Promise<void>;
+        };
+      }).deps;
+      preFailDeps.persistQueueSnapshot = async () => {
+        throw new Error('SQLITE_BUSY: snapshot write failed');
+      };
+      preFailDeps.awaitQueuePersistence = async () => {
+        throw new Error('SQLITE_BUSY: snapshot write failed');
+      };
+      expect(await hPreFail.coordinator.steerControlInputWithOutcome(
+        sid,
+        { item: makePeerItem('peer-prefail', 'should not mark uncertain before engine handoff') },
+        { session: hPreFail.liveSession, turnGeneration: 2 },
+      )).toEqual({ kind: 'fallback', reason: 'STEER_NOT_INSERTED' });
+      expect(hPreFail.engineSteerCalls).toHaveLength(0);
+      expect(hPreFail.coordinator.hasUncertainPeerSteerItem(sid, 'peer-prefail')).toBe(false);
+    } finally {
+      await flushAsync();
+      await dbPreFail.close();
+    }
+  });
 });

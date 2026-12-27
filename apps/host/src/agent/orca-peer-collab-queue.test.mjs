@@ -2262,3 +2262,97 @@ test('1.08-N: Host unifies batch recovery (preparing/unconfirmed), cold-start re
     assert.equal(/possible duplicate|already have been delivered|may have/i.test(live2Sent[0]), true);
     assert.equal(await cLive2.checkPeerDeliveryReceipt(liveCrashSid, 'real-u1'), 'accepted');
   }));
+
+test('1.08-N-crash: Host persists in-flight peer steer correlation before engine handoff and reconciles after restart', async () => {
+  await withPeerCollabFlag(true, async () => {
+    const sid = 'host-pr1-108-inflight-crash';
+    const h1 = await createHostHarness(sid);
+    const live1 = await startActiveTurn(h1, sid);
+    const coord1 = h1.coordinator();
+    await coord1.ensureQueueRestored(sid);
+    const initialGen = live1.getTurnGeneration();
+
+    let releaseSteer;
+    const steerGate = new Promise((resolve) => { releaseSteer = resolve; });
+    let steerEntered;
+    const steerEnteredPromise = new Promise((resolve) => { steerEntered = resolve; });
+    let capturedUuid;
+    let snapshotAtEntry;
+    let steerCalls = 0;
+
+    live1.steer = async (_payload, opts) => {
+      steerCalls += 1;
+      capturedUuid = opts?.messageUuid;
+      snapshotAtEntry = await loadAgentInputQueueSnapshotState(sid);
+      steerEntered();
+      await steerGate;
+    };
+
+    const steerPromise = coord1.steerControlInputWithOutcome(
+      sid,
+      { item: makePeerItem('h-peer-inflight-crash', 'host peer steer before crash') },
+      { session: live1, turnGeneration: initialGen },
+    );
+    await steerEnteredPromise;
+    assert.ok(capturedUuid);
+    assert.equal(snapshotAtEntry.items.length, 1);
+    assert.equal(snapshotAtEntry.items[0].clientId, 'h-peer-inflight-crash');
+    assert.deepEqual(snapshotAtEntry.items[0].orcaPeerDelivery, {
+      peerRole: 'peer',
+      steerState: 'uncertain',
+      steerMessageUuid: capturedUuid,
+      steerSessionInstanceId: live1.instanceId,
+      steerTurnGeneration: initialGen,
+    });
+
+    coord1.deps.persistQueueSnapshot = async () => {};
+    coord1.deps.awaitQueuePersistence = async () => {};
+
+    const h2 = await createHostHarness(sid);
+    const coord2 = h2.coordinator();
+    await coord2.ensureQueueRestored(sid);
+    assert.equal(coord2.hasUncertainPeerSteerItem(sid, 'h-peer-inflight-crash'), true);
+    assert.equal(coord2.isQueuePaused(sid), false);
+
+    coord2.enqueue(sid, makeItem('h-after-crash', 'normal work after host crash'));
+    await settleUntil(() => (h2.maker.getSession(sid)?.sent.length ?? 0) === 1, 'host-inflight-crash:normal-turn');
+    assert.deepEqual(h2.maker.getSession(sid).sent, ['normal work after host crash']);
+    assert.equal(steerCalls, 1);
+
+    assert.deepEqual(await coord2.reconcileUncertainPeerSteer(sid, {
+      clientId: 'h-peer-inflight-crash',
+      messageUuid: 'wrong-uuid',
+      sessionInstanceId: live1.instanceId,
+      turnGeneration: initialGen,
+      outcome: 'confirmed',
+    }), { applied: false, reason: 'uuid-mismatch' });
+    assert.deepEqual(await coord2.reconcileUncertainPeerSteer(sid, {
+      clientId: 'h-peer-inflight-crash',
+      messageUuid: capturedUuid,
+      sessionInstanceId: 'other-instance',
+      turnGeneration: initialGen,
+      outcome: 'confirmed',
+    }), { applied: false, reason: 'instance-mismatch' });
+    assert.deepEqual(await coord2.reconcileUncertainPeerSteer(sid, {
+      clientId: 'h-peer-inflight-crash',
+      messageUuid: capturedUuid,
+      sessionInstanceId: live1.instanceId,
+      turnGeneration: initialGen + 1,
+      outcome: 'confirmed',
+    }), { applied: false, reason: 'turn-mismatch' });
+    assert.deepEqual(await coord2.reconcileUncertainPeerSteer(sid, {
+      clientId: 'h-peer-inflight-crash',
+      messageUuid: capturedUuid,
+      sessionInstanceId: live1.instanceId,
+      turnGeneration: initialGen,
+      outcome: 'confirmed',
+    }), { applied: true, clientId: 'h-peer-inflight-crash', status: 'confirmed' });
+    assert.equal(coord2.hasUncertainPeerSteerItem(sid, 'h-peer-inflight-crash'), false);
+    assert.deepEqual(await readInputDeliveryReceipts(sid, ['h-peer-inflight-crash']), [
+      { clientId: 'h-peer-inflight-crash', state: 'accepted' },
+    ]);
+
+    releaseSteer();
+    await steerPromise;
+  });
+});

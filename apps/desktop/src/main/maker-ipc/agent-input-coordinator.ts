@@ -805,6 +805,12 @@ type AgentInputSendFailure = Extract<
   { accepted: false } | { dispatched: false }
 >;
 
+interface PeerSteerCorrelation {
+  messageUuid: string;
+  sessionInstanceId: string | null;
+  turnGeneration: number | null;
+}
+
 interface SessionInputState {
   lastUserActionAt: number | null;
   queuedRoute: Pick<AgentInputCreateOpts, 'model' | 'providerId' | 'effort' | 'fastMode'> | null;
@@ -814,6 +820,7 @@ interface SessionInputState {
   pendingCompacts: PendingCompactRequest[];
   steeringQueueClientIds: string[];
   steeringRequestTokens: Map<string, symbol>;
+  inFlightPeerSteerCorrelations: Map<string, PeerSteerCorrelation>;
   directSteeringItems: AgentInputQueuedMessage[];
   acceptedSteersByUuid: Map<
     string,
@@ -958,6 +965,7 @@ function createInitialInputState(
     pendingCompacts: [],
     steeringQueueClientIds: [],
     steeringRequestTokens: new Map(),
+    inFlightPeerSteerCorrelations: new Map(),
     directSteeringItems: [],
     acceptedSteersByUuid: new Map(),
     retractedSteerUuids: new Set(),
@@ -3646,6 +3654,16 @@ export class AgentInputCoordinator {
       state.steeringQueueClientIds.push(item.clientId);
     }
     state.steeringRequestTokens.set(item.clientId, steerRequestToken);
+    const peerSteerCorrelation: PeerSteerCorrelation | null = isOrcaPeerDeliveryItem(item)
+      ? {
+          messageUuid,
+          sessionInstanceId: readSessionInstanceId(steerRuntime),
+          turnGeneration: steerVendorTurnGeneration,
+        }
+      : null;
+    if (peerSteerCorrelation) {
+      state.inFlightPeerSteerCorrelations.set(item.clientId, peerSteerCorrelation);
+    }
     if (!steersStoredQueueItem) {
       state.directSteeringItems = [
         ...state.directSteeringItems.filter((entry) => entry.clientId !== item.clientId),
@@ -3760,6 +3778,9 @@ export class AgentInputCoordinator {
           text: verdict.text,
           originalText,
         });
+        if (peerSteerCorrelation) {
+          this.maybePersistQueueSnapshot(sessionId);
+        }
       }
     }
 
@@ -3785,6 +3806,9 @@ export class AgentInputCoordinator {
     try {
       if (requiresOrcaReportPersistence(item) && item.durableDelivery) {
         if (!this.deps.awaitQueuePersistence) throw new Error('Durable input is unavailable');
+        await this.deps.awaitQueuePersistence(sessionId);
+      }
+      if (peerSteerCorrelation && this.deps.awaitQueuePersistence) {
         await this.deps.awaitQueuePersistence(sessionId);
       }
       const referenceContexts = await this.resolveReferenceContexts(item);
@@ -6943,6 +6967,7 @@ export class AgentInputCoordinator {
     const existed = state.steeringQueueClientIds.includes(clientId);
     state.steeringQueueClientIds = state.steeringQueueClientIds.filter((id) => id !== clientId);
     state.steeringRequestTokens.delete(clientId);
+    state.inFlightPeerSteerCorrelations.delete(clientId);
     this.clearDirectSteeringItem(state, clientId);
     return existed;
   }
@@ -6956,6 +6981,7 @@ export class AgentInputCoordinator {
   private clearAllSteeringMarkers(state: SessionInputState): void {
     state.steeringQueueClientIds = [];
     state.steeringRequestTokens.clear();
+    state.inFlightPeerSteerCorrelations.clear();
     state.directSteeringItems = [];
     state.steerBlockedDrainContext = null;
   }
@@ -7040,7 +7066,19 @@ export class AgentInputCoordinator {
           sanitized.orcaReportDelivery = { ...sanitized.orcaReportDelivery, steerUnconfirmed: true };
         }
         if (isOrcaPeerDeliveryItem(item) && state.steeringQueueClientIds.includes(item.clientId)) {
-          sanitized.orcaPeerDelivery = { ...sanitized.orcaPeerDelivery, peerRole: 'peer', steerState: 'uncertain' };
+          const correlation = state.inFlightPeerSteerCorrelations.get(item.clientId);
+          sanitized.orcaPeerDelivery = {
+            ...sanitized.orcaPeerDelivery,
+            peerRole: 'peer',
+            steerState: 'uncertain',
+            ...(correlation?.messageUuid ? { steerMessageUuid: correlation.messageUuid } : {}),
+            ...(correlation?.sessionInstanceId
+              ? { steerSessionInstanceId: correlation.sessionInstanceId }
+              : {}),
+            ...(typeof correlation?.turnGeneration === 'number'
+              ? { steerTurnGeneration: correlation.turnGeneration }
+              : {}),
+          };
         }
         const localTaskActionAuth = readPersistedLocalTaskActionAuth(sessionId, item);
         if (localTaskActionAuth) sanitized.localTaskActionAuth = localTaskActionAuth;
@@ -9995,11 +10033,7 @@ export class AgentInputCoordinator {
   private isolateUncertainPeerSteer(
     state: SessionInputState,
     item: AgentInputQueuedMessage,
-    correlation: {
-      messageUuid: string;
-      sessionInstanceId: string | null;
-      turnGeneration: number | null;
-    },
+    correlation: PeerSteerCorrelation,
   ): void {
     item.orcaPeerDelivery = {
       peerRole: 'peer',
