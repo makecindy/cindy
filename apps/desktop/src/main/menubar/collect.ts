@@ -1450,11 +1450,12 @@ export function pluginEnginePoolSources(
 export function pluginEngineUsageWindows(
   usage: GhostHarnessUsage | null | undefined,
   nowMs: number,
+  options?: { includeExpired?: boolean },
 ): MenubarWindowInput[] {
   const hasResolvedModelScopes = hasResolvedPluginWindowModels(usage?.windows);
   return (usage?.windows ?? [])
     .filter((row) => !hasResolvedModelScopes || row.models?.length !== 0)
-    .filter((row) => row.resetsAt === undefined || row.resetsAt > nowMs)
+    .filter((row) => row.resetsAt === undefined || row.resetsAt > nowMs || (options?.includeExpired && Number.isFinite(row.resetsAt)))
     .map((row) => {
       const classified = pluginQuotaWindowKind(row);
       return {

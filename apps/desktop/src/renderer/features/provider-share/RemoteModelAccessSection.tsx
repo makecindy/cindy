@@ -1,5 +1,5 @@
-import { MemberBudgetEditor } from './MemberBudgetEditor';
-import { isProviderShareMemberBudget, type ProviderShareMemberBudget } from '../../../shared/providerShareBudget';
+import { MemberBudgetEditor, parseBudgetPercent, type MemberBudgetDraft } from './MemberBudgetEditor';
+import { isProviderShareMemberBudget } from '../../../shared/providerShareBudget';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { unifiedModelKeyId } from '@cindy/model-providers';
@@ -90,7 +90,7 @@ export function RemoteModelAccessDialog({ providerId, deviceId, memberId, member
   const [storedView, setView] = useState<RemoteModelAccessView | null>(null);
   const loadedOwner = useRef<ReturnType<typeof getDataOwnerGeneration> | null>(null);
   const [models, setModels] = useState<RemoteModelSelection>(null);
-  const [memberBudget, setMemberBudget] = useState<ProviderShareMemberBudget | null>(null);
+  const [budgetDraft, setBudgetDraft] = useState<MemberBudgetDraft | null>(null);
   const [search, setSearch] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -106,7 +106,7 @@ export function RemoteModelAccessDialog({ providerId, deviceId, memberId, member
       if (request !== sequence.current || !isDataOwnerGenerationCurrent(owner)) return;
       if (next?.version !== 1) { setError(key + 'needsUpdate'); return; }
       loadedOwner.current = owner;
-      setView(next); setModels(next.models); setMemberBudget(next.memberBudget ?? null); setError(null);
+      setView(next); setModels(next.models); setBudgetDraft(next.memberBudget ?? null); setError(null);
     }, (reason) => {
       if (request === sequence.current && isDataOwnerGenerationCurrent(owner)) setError(key + (isProviderManagementOutdated(reason) ? 'needsUpdate' : 'loadFailed'));
     });
@@ -120,6 +120,10 @@ export function RemoteModelAccessDialog({ providerId, deviceId, memberId, member
   const rows = modelAccessRows([...available, ...missing]).filter((model) => `${model.name} ${model.ids.join(' ')}`.toLowerCase().includes(search.toLowerCase()));
   const save = async () => {
     if (inFlight.current || !view) return;
+    const memberBudget = budgetDraft && {
+      ...budgetDraft,
+      rules: budgetDraft.rules.map(rule => ({ ...rule, maxPercent: parseBudgetPercent(rule.maxPercent) })),
+    };
     if (memberBudget && !isProviderShareMemberBudget(memberBudget)) { setError('providerShare.memberBudget.invalid'); return; }
     inFlight.current = true; setSaving(true); setError(null);
     const request = ++sequence.current;
@@ -162,7 +166,7 @@ export function RemoteModelAccessDialog({ providerId, deviceId, memberId, member
         })}
         {rows.length === 0 && <p role="status" className="p-2 text-12 leading-[1.5] text-[var(--text-secondary)]">{t(key + (view ? 'empty' : 'loading'))}</p>}
       </div>
-      {memberId && view?.budgetSupported && <MemberBudgetEditor value={memberBudget} onChange={setMemberBudget}
+      {memberId && view?.budgetSupported && <MemberBudgetEditor value={budgetDraft} onChange={setBudgetDraft}
         budgetModelIds={view.budgetModelIds} recommendationModelIds={view.recommendationModelIds}
         models={available.filter(model => providerAllows(model.id) && (models === null || models.includes(model.id)))}
         disabled={saving} canAddRules={view.budgetAvailable === true} status={view.budgetStatus} />}

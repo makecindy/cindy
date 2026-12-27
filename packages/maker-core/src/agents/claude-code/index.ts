@@ -5498,6 +5498,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           toolLoop: {
             kind: verdict.reason,
             count: verdict.count,
+            ...(verdict.invalidArgs ? { invalidArgs: verdict.invalidArgs } : {}),
           },
           loopKind: verdict.reason,
           loopCount: verdict.count,

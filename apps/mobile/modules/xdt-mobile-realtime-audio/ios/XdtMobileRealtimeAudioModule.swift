@@ -505,6 +505,9 @@ public class XdtMobileRealtimeAudioModule: Module {
       let rawIndex = (chunk["chunkIndex"] as? Int) ?? 0
       let effectiveIndex = recoveryState.chunkIndexBase + rawIndex
       chunk["chunkIndex"] = effectiveIndex
+      if emit && recoveryState.highestChunkIndex < 0 && capture.dictationStartCueEnabled {
+        chunk["startCueInputPortTypes"] = AVAudioSession.sharedInstance().currentRoute.inputs.map { $0.portType.rawValue }
+      }
       if recoveryState.recordDeliveredChunk(effectiveIndex: effectiveIndex) {
         cancelFirstChunkWatchdogLocked()
       }

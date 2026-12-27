@@ -3,7 +3,7 @@ import { constants, promises as fs, lstatSync, statSync } from 'node:fs';
 import path from 'node:path';
 
 import { checkGitReviewDispatch, GitRunError, runGit } from './gitRunner.js';
-import { readFileDiff } from './diffReader.js';
+import { LARGE_TEXT_THRESHOLD_BYTES, readFileDiff } from './diffReader.js';
 import { formatPatchForSelection, PatchFormatError } from './patchFormatter.js';
 import { readStatus } from './statusReader.js';
 import type {
@@ -373,84 +373,144 @@ function normalizedContent(content: string): string {
   return content.replace(/\s+/g, '');
 }
 
-function selectedLineKeys(diff: FileDiff, selection: DiffSelection): Array<{
-  type: DiffLine['type'];
-  lineNumber: number | null;
-  normalized: string;
-}> {
-  const keys: Array<{ type: DiffLine['type']; lineNumber: number | null; normalized: string }> = [];
-  for (const item of selection.lines) {
-    const hunk = diff.hunks.find((candidate) => candidate.index === item.hunkIndex);
-    if (!hunk) continue;
-    const selected = new Set(item.lineIndices);
-    for (const line of hunk.lines) {
-      if (!line.selectable || !selected.has(line.index)) continue;
-      keys.push({
-        type: line.type,
-        lineNumber: line.type === 'add' ? line.newLineNumber : line.oldLineNumber,
-        normalized: normalizedContent(line.content),
-      });
-    }
-  }
-  return keys;
+function splitLinesPreserveEol(text: string): { lines: string[]; hasTrailingNewline: boolean } {
+  if (!text) return { lines: [], hasTrailingNewline: false };
+  const hasTrailingNewline = text.endsWith('\n');
+  return { lines: (hasTrailingNewline ? text.slice(0, -1) : text).split('\n'), hasTrailingNewline };
 }
 
-function mapWhitespaceHiddenStageSelection(filteredDiff: FileDiff, fullDiff: FileDiff, selection: DiffSelection): DiffSelection {
-  const keys = selectedLineKeys(filteredDiff, selection);
-  if (keys.length === 0) return selection;
+function rejectHiddenWhitespaceMapping(stderr?: string): never {
+  throw new GitReviewStageError('cannot map hidden-whitespace hunk to the current diff; refresh and retry', stderr, 'stale');
+}
 
-  const matchedByHunk = new Map<number, number[]>();
-  const used = new Set<string>();
-  for (const key of keys) {
-    let matched: { hunkIndex: number; lineIndex: number } | null = null;
-    for (const hunk of fullDiff.hunks) {
-      for (const line of hunk.lines) {
-        const id = `${hunk.index}:${line.index}`;
-        if (used.has(id) || !line.selectable || line.type !== key.type) continue;
-        const lineNumber = line.type === 'add' ? line.newLineNumber : line.oldLineNumber;
-        if (lineNumber !== key.lineNumber) continue;
-        if (normalizedContent(line.content) !== key.normalized) continue;
-        matched = { hunkIndex: hunk.index, lineIndex: line.index };
-        used.add(id);
-        break;
+type PushHunkLine = (line: Omit<DiffLine, 'index'>, pick: boolean) => void;
+
+function pushSynthesizedNewlinePair(
+  pushLine: PushHunkLine,
+  line: DiffLine,
+  base: string,
+  useCr: boolean,
+  reverse: boolean,
+): void {
+  const withEol = !base.endsWith('\r') && useCr ? `${base}\r` : base;
+  const delContent = reverse ? withEol : base;
+  const addContent = reverse ? base : withEol;
+  pushLine({ ...line, type: 'delete', raw: `-${delContent}`, content: delContent, newLineNumber: null, selectable: true, noTrailingNewLine: !reverse }, true);
+  pushLine({ ...line, type: 'add', raw: `+${addContent}`, content: addContent, oldLineNumber: null, selectable: true, noTrailingNewLine: reverse }, true);
+}
+
+function remapSelectedHunks(
+  diff: FileDiff,
+  selection: DiffSelection,
+  visit: (hunk: FileDiff['hunks'][number], selected: ReadonlySet<number>, pushLine: PushHunkLine) => void,
+): { diff: FileDiff; selection: DiffSelection } {
+  const selectedByHunk = new Map(selection.lines.map((item) => [item.hunkIndex, new Set(item.lineIndices)]));
+  const nextSelectionLines: DiffSelection['lines'] = [];
+  const nextHunks = diff.hunks.map((hunk) => {
+    const selected = selectedByHunk.get(hunk.index);
+    if (!selected || selected.size === 0) return hunk;
+    const nextLines: DiffLine[] = [];
+    const nextSelectable: number[] = [];
+    const nextSelected: number[] = [];
+    const pushLine: PushHunkLine = (line, pick) => {
+      const index = nextLines.length;
+      nextLines.push({ ...line, index });
+      if (line.selectable) nextSelectable.push(index);
+      if (pick) nextSelected.push(index);
+    };
+    visit(hunk, selected, pushLine);
+    nextSelectionLines.push({ hunkIndex: hunk.index, lineIndices: nextSelected });
+    return { ...hunk, lines: nextLines, selectableLines: nextSelectable };
+  });
+  return { diff: { ...diff, hunks: nextHunks }, selection: { lines: nextSelectionLines } };
+}
+
+function hydrateWhitespaceHiddenStageDiff(
+  diff: FileDiff,
+  selection: DiffSelection,
+  oldText: string,
+): { diff: FileDiff; selection: DiffSelection } {
+  const { lines: oldLines, hasTrailingNewline } = splitLinesPreserveEol(oldText);
+  return remapSelectedHunks(diff, selection, (hunk, selected, pushLine) => {
+    for (let i = 0; i < hunk.lines.length; i += 1) {
+      const line = hunk.lines[i]!;
+      if (line.type === 'add') {
+        pushLine(line, line.selectable && selected.has(line.index));
+        continue;
       }
-      if (matched) break;
+      if (line.oldLineNumber === null || line.oldLineNumber < 1 || line.oldLineNumber > oldLines.length) {
+        rejectHiddenWhitespaceMapping();
+      }
+      const oldContent = oldLines[line.oldLineNumber - 1]!;
+      if (line.type === 'delete' ? oldContent !== line.content : normalizedContent(oldContent) !== normalizedContent(line.content)) {
+        rejectHiddenWhitespaceMapping();
+      }
+      const isOldEofNoNl = !hasTrailingNewline && line.oldLineNumber === oldLines.length;
+      if (line.type === 'delete' && line.selectable && selected.has(line.index)) {
+        pushLine({ ...line, noTrailingNewLine: isOldEofNoNl }, true);
+        continue;
+      }
+      if (isOldEofNoNl && hunk.lines.slice(i + 1).some((later) => later.type === 'add' && selected.has(later.index))) {
+        const useCr = oldLines.length > 1
+          ? oldLines[oldLines.length - 2]!.endsWith('\r')
+          : hunk.lines.some((l) => (l.type === 'context' || (l.type === 'add' && selected.has(l.index))) && l.content.endsWith('\r'));
+        pushSynthesizedNewlinePair(pushLine, line, oldContent, useCr, false);
+        continue;
+      }
+      pushLine({ ...line, raw: line.type === 'context' ? ` ${oldContent}` : line.raw, content: oldContent, noTrailingNewLine: isOldEofNoNl }, false);
     }
-    if (!matched) {
-      throw new GitReviewStageError('cannot map hidden-whitespace hunk to the current diff; refresh and retry', undefined, 'stale');
-    }
-    const lines = matchedByHunk.get(matched.hunkIndex) ?? [];
-    lines.push(matched.lineIndex);
-    matchedByHunk.set(matched.hunkIndex, lines);
-  }
+  });
+}
 
-  return {
-    lines: Array.from(matchedByHunk.entries()).map(([hunkIndex, lineIndices]) => ({
-      hunkIndex,
-      lineIndices,
-    })),
-  };
+function hydrateWhitespaceHiddenReverseDiff(
+  diff: FileDiff,
+  selection: DiffSelection,
+): { diff: FileDiff; selection: DiffSelection } {
+  return remapSelectedHunks(diff, selection, (hunk, selected, pushLine) => {
+    for (let i = 0; i < hunk.lines.length; i += 1) {
+      const line = hunk.lines[i]!;
+      if (line.type === 'context' && line.noTrailingNewLine && hunk.lines.slice(i + 1).some((later) => later.type === 'delete' && selected.has(later.index))) {
+        const prev = hunk.lines.slice(0, i).filter((l) => l.type !== 'delete').at(-1);
+        const useCr = prev ? prev.content.endsWith('\r') : hunk.lines.some((l) => l.content.endsWith('\r'));
+        pushSynthesizedNewlinePair(pushLine, line, line.content, useCr, true);
+        continue;
+      }
+      pushLine(line, line.selectable && selected.has(line.index));
+    }
+  });
 }
 
 async function resolvePatchDiffAndSelection(
   scope: ReviewScope,
-  source: 'staged' | 'unstaged',
+  _source: 'staged' | 'unstaged',
   action: ReviewStageAction,
   currentDiff: FileDiff,
   selection: DiffSelection,
   options: ReviewDiffReadOptions,
 ): Promise<{ diff: FileDiff; selection: DiffSelection }> {
-  if (!options.ignoreWhitespace || action !== 'stage') {
+  if (!options.ignoreWhitespace) return { diff: currentDiff, selection };
+  if (action !== 'stage') return hydrateWhitespaceHiddenReverseDiff(currentDiff, selection);
+  const selectedHunks = new Set(selection.lines.filter((item) => item.lineIndices.length > 0).map((item) => item.hunkIndex));
+  if (!currentDiff.hunks.some((hunk) => selectedHunks.has(hunk.index) && hunk.lines.some((line) => line.type !== 'add'))) {
     return { diff: currentDiff, selection };
   }
-
-  const fullDiff = await readCurrentDiff(scope, source, currentDiff, { ignoreWhitespace: false });
-  const forbidden = isPartialForbidden(fullDiff);
-  if (forbidden) throw new GitReviewStageError(`partial ${action} is not supported for ${forbidden} files`);
-  return {
-    diff: fullDiff,
-    selection: mapWhitespaceHiddenStageSelection(currentDiff, fullDiff, selection),
-  };
+  if (!scope.repoRoot) throw new GitReviewStageError('No git repository');
+  const oldObject = currentDiff.index.oldOid && !/^0+$/.test(currentDiff.index.oldOid)
+    ? currentDiff.index.oldOid
+    : `:0:${currentDiff.path}`;
+  try {
+    const readOptions = { cwd: scope.repoRoot, maxStdoutBytes: LARGE_TEXT_THRESHOLD_BYTES };
+    const { stdout: size } = await runGit(['cat-file', '-s', '--end-of-options', oldObject], readOptions);
+    if (!/^\d+$/.test(size.trim())) rejectHiddenWhitespaceMapping();
+    if (Number(size) > LARGE_TEXT_THRESHOLD_BYTES) {
+      throw new GitReviewStageError('partial stage is not supported for large-text files');
+    }
+    const { stdout } = await runGit(['cat-file', 'blob', '--end-of-options', oldObject], readOptions);
+    return hydrateWhitespaceHiddenStageDiff(currentDiff, selection, stdout);
+  } catch (err) {
+    if (err instanceof GitRunError) rejectHiddenWhitespaceMapping(err.stderr || err.message);
+    throw err;
+  }
 }
 
 export async function applyHunkSelection(
@@ -486,12 +546,10 @@ export async function applyHunkSelection(
   }
 
   const patchInput = await resolvePatchDiffAndSelection(scope, source, action, currentDiff, selection, options);
-  const formatDiff = action === 'unstage' && patchInput.diff.status === 'added'
-    ? { ...patchInput.diff, status: 'modified' as const }
-    : patchInput.diff;
+  const reverse = action !== 'stage';
   let patch: string;
   try {
-    patch = formatPatchForSelection(formatDiff, patchInput.selection);
+    patch = formatPatchForSelection(patchInput.diff, patchInput.selection, reverse);
   } catch (err) {
     if (err instanceof PatchFormatError) throw new GitReviewStageError(err.message);
     throw err;
@@ -499,7 +557,7 @@ export async function applyHunkSelection(
 
   const args = ['apply'];
   if (action !== 'discard') args.push('--cached');
-  if (action === 'unstage' || action === 'discard') args.push('-R');
+  if (reverse) args.push('-R');
   args.push('--unidiff-zero', '--whitespace=nowarn', '-');
   try {
     await runGit(args, { cwd: repoRoot, stdin: patch });
