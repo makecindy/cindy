@@ -1008,6 +1008,28 @@ describe('GhostFsSlot', () => {
     expect(await slot.handleFsRequest(GHOST_ID, pull)).toMatchObject({ ok: false });
   });
 
+  it('workdir:系统丢事件只要求重读一次,监听失败则一直要求', async () => {
+    const { slot, deps } = makeHarness(dataRoot, {
+      session: { workingDir: workdir, permissionMode: 'ask', planModeEnabled: false, remoteHostId: null },
+    });
+    const lifetime = new AbortController(), close = vi.fn(async () => {});
+    deps.getCallSignal = () => lifetime.signal;
+    let fail!: () => void, lose!: () => void;
+    deps.watchDirectory = async (_root, _emit, failed, lost) => { fail = failed; lose = lost; return close; };
+    const request = { type: 'fs-request', root: 'workdir', callId: 'call-1' };
+    const started = await slot.handleFsRequest(GHOST_ID, { ...request, op: 'watch' });
+    if (!started.ok || started.op !== 'watch') throw new Error('watch failed');
+    const pull = () => slot.handleFsRequest(GHOST_ID, { ...request, op: 'changes', watchId: started.watchId, cursor: 0 });
+    lose();
+    lose();
+    expect(await pull()).toMatchObject({ ok: true, resetRequired: true });
+    expect(await pull()).toMatchObject({ ok: true, resetRequired: false });
+    fail();
+    expect(await pull()).toMatchObject({ ok: true, resetRequired: true });
+    expect(await pull()).toMatchObject({ ok: true, resetRequired: true });
+    lifetime.abort();
+  });
+
   it('workdir:监听缓冲缺口明确要求重读，且取消建订阅不会留下 watcher', async () => {
     const { slot, deps } = makeHarness(dataRoot, {
       session: { workingDir: workdir, permissionMode: 'ask', planModeEnabled: false, remoteHostId: null },

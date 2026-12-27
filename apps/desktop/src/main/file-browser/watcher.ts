@@ -14,6 +14,7 @@ import type { WatchedFsEvent } from '../watcher-host/protocol.js';
 import type {
   WatcherHostSubscription,
   WatcherHostErrorHandler,
+  WatcherHostResyncHandler,
   WatcherHostEventsHandler,
 } from '../watcher-host/WatcherHostClient.js';
 
@@ -23,6 +24,7 @@ export type FileTreeEventType =
   | 'add'
   | 'change'
   | 'unlink'
+  | 'rescan'
   | 'addDir'
   | 'unlinkDir';
 
@@ -37,11 +39,12 @@ export type WatcherSubscribeFn = (
   ignore: string[],
   onEvents: WatcherHostEventsHandler,
   onError: WatcherHostErrorHandler,
+  onResync?: WatcherHostResyncHandler,
 ) => Promise<WatcherHostSubscription>;
 
-const defaultSubscribeFn: WatcherSubscribeFn = async (dir, ignore, onEvents, onError) => {
+const defaultSubscribeFn: WatcherSubscribeFn = async (dir, ignore, onEvents, onError, onResync) => {
   const { watcherHostClient } = await import('../watcher-host/index.js');
-  return watcherHostClient.subscribe(dir, ignore, onEvents, onError);
+  return watcherHostClient.subscribe(dir, ignore, onEvents, onError, onResync);
 };
 
 const STOP_GRACE_MS = 1500;
@@ -224,6 +227,10 @@ export class WatcherManager {
         },
         (message) => {
           log.error(`watcher error for ${k}: ${message}`);
+        },
+        () => {
+          if (window.isDestroyed()) return;
+          entry.onEvent({ workdir, type: 'rescan', relPath: '' });
         },
       );
     } catch (err) {

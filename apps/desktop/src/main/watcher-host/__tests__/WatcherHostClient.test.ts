@@ -277,4 +277,62 @@ describe('WatcherHostClient', () => {
     await expect(Promise.all(pendingSubscriptions)).resolves.toHaveLength(20);
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  const subIdOf = (child: FakeChild, index = 0) =>
+    (child.sent.filter((m) => m.op === 'subscribe')[index] as { subId: number }).subId;
+
+  it('asks a subscriber to reread once after a restarted host restores it, never on first subscribe', async () => {
+    const { client, children } = setup();
+    const onResync = vi.fn();
+    const goneResync = vi.fn();
+    await client.subscribe('/repo', [], vi.fn(), vi.fn(), onResync);
+    const gone = await client.subscribe('/other', [], vi.fn(), vi.fn(), goneResync);
+    expect(onResync).not.toHaveBeenCalled();
+    children[0].emitExit(1);
+    await gone.unsubscribe();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(children).toHaveLength(2);
+    expect(onResync).toHaveBeenCalledTimes(1);
+    expect(goneResync).not.toHaveBeenCalled();
+  });
+
+  it('does not ask for a reread when restoring the subscription fails', async () => {
+    const { client, children, fork } = setup();
+    const onResync = vi.fn();
+    const onError = vi.fn();
+    await client.subscribe('/repo', [], vi.fn(), onError, onResync);
+    const create = fork.getMockImplementation()!;
+    fork.mockImplementation(() => Object.assign(create(), { autoRespondOk: false }));
+    children[0].emitExit(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    const replay = children[1].sent.find((m) => m.op === 'subscribe')!;
+    children[1].emit({ kind: 'response', id: replay.id, ok: false, error: 'native refused' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onResync).not.toHaveBeenCalled();
+  });
+
+  it('logs the subscription and reason without the watched directory or raw rescan error', async () => {
+    const { client, children, log } = setup();
+    await client.subscribe('/private/watched-project', [], vi.fn());
+    const subId = subIdOf(children[0]);
+    children[0].emit({
+      kind: 'push', event: 'resync', subId,
+      message: 'Private native error: /private/watched-project must be re-scanned',
+    });
+    expect(log.warn.mock.calls).toEqual([
+      ['watcher lost events, subscriber must reread', { subId, reason: 'events-dropped' }],
+    ]);
+  });
+
+  it('routes a resync push to that subscriber only', async () => {
+    const { client, children } = setup();
+    const first = vi.fn();
+    const second = vi.fn();
+    await client.subscribe('/a', [], vi.fn(), vi.fn(), first);
+    await client.subscribe('/b', [], vi.fn(), vi.fn(), second);
+    children[0].emit({ kind: 'push', event: 'resync', subId: subIdOf(children[0], 1), message: 'must be re-scanned' });
+    expect(first).not.toHaveBeenCalled();
+    expect(second).toHaveBeenCalledTimes(1);
+  });
 });

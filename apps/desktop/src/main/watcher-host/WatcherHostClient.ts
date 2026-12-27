@@ -29,6 +29,7 @@ export interface WatcherHostSubscription {
 
 export type WatcherHostEventsHandler = (events: WatchedFsEvent[]) => void;
 export type WatcherHostErrorHandler = (message: string) => void;
+export type WatcherHostResyncHandler = () => void;
 
 interface ActiveSub {
   subId: number;
@@ -36,6 +37,7 @@ interface ActiveSub {
   ignore: string[];
   onEvents: WatcherHostEventsHandler;
   onError?: WatcherHostErrorHandler;
+  onResync?: WatcherHostResyncHandler;
 }
 
 interface PendingRpc {
@@ -73,6 +75,7 @@ export class WatcherHostClient {
     ignore: string[],
     onEvents: WatcherHostEventsHandler,
     onError?: WatcherHostErrorHandler,
+    onResync?: WatcherHostResyncHandler,
   ): Promise<WatcherHostSubscription> {
     if (this.degraded || this.disposed) {
       return { unsubscribe: async () => undefined };
@@ -84,7 +87,7 @@ export class WatcherHostClient {
     }
     const subId = this.nextSubId++;
     await this.rpc({ id: 0, op: 'subscribe', subId, dir, ignore });
-    this.subs.set(subId, { subId, dir, ignore, onEvents, onError });
+    this.subs.set(subId, { subId, dir, ignore, onEvents, onError, onResync });
     return { unsubscribe: () => this.unsubscribeById(subId) };
   }
 
@@ -205,6 +208,15 @@ export class WatcherHostClient {
         sub?.onError?.(msg.message);
         break;
       }
+      case 'resync': {
+        const sub = this.subs.get(msg.subId);
+        this.deps.log.warn('watcher lost events, subscriber must reread', {
+          subId: msg.subId,
+          reason: 'events-dropped',
+        });
+        sub?.onResync?.();
+        break;
+      }
       case 'log':
         this.deps.log[msg.level](`[watcher-host] ${msg.message}`);
         break;
@@ -316,7 +328,9 @@ export class WatcherHostClient {
         });
         sub.onError?.(message);
         if (!this.child || this.restartTimer) break;
+        continue;
       }
+      if (this.subs.has(sub.subId)) sub.onResync?.();
     }
     this.deps.log.info(`watcher host restarted, ${this.subs.size} subscription(s) restored`);
   }

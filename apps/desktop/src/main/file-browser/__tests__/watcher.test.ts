@@ -321,4 +321,20 @@ describe('WatcherManager 事件映射与过滤', () => {
     ]);
     expect(onEvent).not.toHaveBeenCalled();
   });
+
+  it('turns a resync into one rescan event and keeps other watcher errors as log only', async () => {
+    let fail!: (message: string) => void;
+    let resync!: () => void;
+    const manager = new WatcherManager(async (_dir, _ignore, _onEvents, onError, onResync) => {
+      fail = onError;
+      resync = onResync!;
+      return { unsubscribe: async () => undefined };
+    });
+    const onEvent = vi.fn();
+    await manager.start(makeWindow(), 'D:/repo', {}, onEvent);
+    fail('watcher host degraded');
+    expect(onEvent).not.toHaveBeenCalled();
+    resync();
+    expect(onEvent).toHaveBeenCalledExactlyOnceWith({ workdir: 'D:/repo', type: 'rescan', relPath: '' });
+  });
 });

@@ -43,7 +43,7 @@ export interface FsSlotDeps {
   resolvePickedDirectory?(ghostId: string, ref: string): PickedDirectory | null;
   getCallSignal?(ghostId: string, callId: string): AbortSignal | null;
   watchDirectory?(root: string, changed: (event: { path: string; type: 'create' | 'update' | 'delete' }) => void,
-    failed: () => void): Promise<() => Promise<void>>;
+    failed: () => void, lost: () => void): Promise<() => Promise<void>>;
   dataRootDir(): string;
   callInfo(callId: string): { ghostId: string; sessionId: string | null; scriptWorkdir: string | null } | null;
   inFlightCallInfo(callId: string): {
@@ -296,7 +296,7 @@ export class GhostFsSlot {
   private readonly watches = new Map<string, {
     ghostId: string; callId: string; sessionId: string | null; path: string; current(): boolean;
     sequence: number; events: GhostFsWatchRingBuffer;
-    resetRequired: boolean; close(): void;
+    resetRequired: boolean; rereadPending: boolean; close(): void;
   }>();
   private readonly workdirGrants = new Set<string>();
   private readonly inFlightRequests = new Map<string, number>();
@@ -478,9 +478,11 @@ export class GhostFsSlot {
       if (op === 'unwatch') { watcher.close(); return { ok: true, op, watchId }; }
       const cursor = req.cursor ?? 0;
       if (!Number.isSafeInteger(cursor) || (cursor as number) < 0 || (cursor as number) > watcher.sequence) return fail('cursor 无效');
+      const reread = watcher.rereadPending;
+      watcher.rereadPending = false;
       return { ok: true, op, watchId, cursor: watcher.sequence,
         events: watcher.events.since(cursor as number),
-        resetRequired: watcher.resetRequired || (cursor as number) < (watcher.events.oldestSequence() ?? 1) - 1 };
+        resetRequired: watcher.resetRequired || reread || (cursor as number) < (watcher.events.oldestSequence() ?? 1) - 1 };
     }
     const rel = req.path === undefined && (op === 'list' || op === 'watch') ? '' : req.path;
     if (rel !== '') {
@@ -518,7 +520,7 @@ export class GhostFsSlot {
       let closed = false;
       const entry = {
         ghostId, callId, sessionId, path: relPath, current: () => current() && !signal?.aborted,
-        sequence: 0, events: new GhostFsWatchRingBuffer(), resetRequired: false,
+        sequence: 0, events: new GhostFsWatchRingBuffer(), resetRequired: false, rereadPending: false,
         close: () => {
           if (closed) return;
           closed = true;
@@ -537,7 +539,7 @@ export class GhostFsSlot {
           const relative = relPath ? `${relPath}/${event.path}` : event.path;
           if (validateFsRelPath(relative)) return;
           entry.events.push({ ...event, path: relative, sequence: ++entry.sequence });
-        }, () => { entry.resetRequired = true; });
+        }, () => { entry.resetRequired = true; }, () => { entry.rereadPending = true; });
         if (closed || !entry.current()) {
           if (closed) await release(); else entry.close();
           return fail('监听建立期间调用已结束');

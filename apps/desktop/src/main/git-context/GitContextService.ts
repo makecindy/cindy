@@ -16,11 +16,12 @@ export type GitWatchSubscribeFn = (
   ignore: string[],
   onEvents: (events: WatchedFsEvent[]) => void,
   onError: (message: string) => void,
+  onResync?: () => void,
 ) => Promise<WatcherHostSubscription>;
 
-const defaultSubscribeFn: GitWatchSubscribeFn = async (dir, ignore, onEvents, onError) => {
+const defaultSubscribeFn: GitWatchSubscribeFn = async (dir, ignore, onEvents, onError, onResync) => {
   const { watcherHostClient } = await import('../watcher-host/index.js');
-  return watcherHostClient.subscribe(dir, ignore, onEvents, onError);
+  return watcherHostClient.subscribe(dir, ignore, onEvents, onError, onResync);
 };
 
 export interface GitContextSnapshot {
@@ -146,6 +147,7 @@ export class GitContextService {
         (message) => {
           log.warn('watcher error', { workdir: key, err: message });
         },
+        () => this.scheduleReread(key),
       );
       if (this.watches.get(key) !== entry) {
         await subscription.unsubscribe().catch(() => undefined);

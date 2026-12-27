@@ -87,7 +87,7 @@ export function deviceSupportsRevealIgnoredDirs(
 
 export interface FileTreeEventPayload {
   workdir: string;
-  type: 'add' | 'change' | 'unlink' | 'addDir' | 'unlinkDir';
+  type: 'add' | 'change' | 'unlink' | 'addDir' | 'unlinkDir' | 'rescan';
   relPath: string;
 }
 

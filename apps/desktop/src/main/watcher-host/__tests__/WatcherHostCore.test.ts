@@ -86,4 +86,19 @@ describe('WatcherHostCore', () => {
     expect(posted).toContainEqual({ kind: 'response', id: 4, ok: false, error: 'dir gone' });
     expect(core.size).toBe(0);
   });
+
+  it.each([
+    'Events were dropped by the FSEvents client. File system must be re-scanned.',
+    'Events were dropped by the kernel. File system must be re-scanned.',
+    'Too many events. File system must be re-scanned.',
+  ])('forwards the delivered events and asks for a reread on: %s', async (message) => {
+    const { core, posted, subscribed } = setup('darwin');
+    await core.handleRequest({ id: 1, op: 'subscribe', subId: 3, dir: '/x', ignore: [] });
+    posted.length = 0;
+    subscribed[0].cb(new Error(message), [{ type: 'create', path: '/x/a.txt' }]);
+    expect(posted).toEqual([
+      { kind: 'push', event: 'fs-events', subId: 3, events: [{ type: 'create', path: '/x/a.txt' }] },
+      { kind: 'push', event: 'resync', subId: 3, message: 'events-dropped' },
+    ]);
+  });
 });

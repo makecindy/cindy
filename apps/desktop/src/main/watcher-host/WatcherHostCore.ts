@@ -22,6 +22,8 @@ export interface WatcherHostCoreDeps {
   platform?: NodeJS.Platform;
 }
 
+const RESCAN_REQUIRED = /must be re-scanned/i;
+
 export class WatcherHostCore {
   private readonly subs = new Map<number, SubscriptionLike>();
   private readonly deps: WatcherHostCoreDeps;
@@ -61,17 +63,14 @@ export class WatcherHostCore {
     const subscription = await parcel.subscribe(
       dir,
       (err, events) => {
-        if (err) {
-          this.deps.post({
-            kind: 'push',
-            event: 'watch-error',
-            subId,
-            message: err.message ?? String(err),
-          });
+        const message = err ? err.message ?? String(err) : null;
+        if (message !== null && !RESCAN_REQUIRED.test(message)) {
+          this.deps.post({ kind: 'push', event: 'watch-error', subId, message });
           return;
         }
-        if (events.length === 0) return;
-        this.deps.post({ kind: 'push', event: 'fs-events', subId, events });
+        if (events?.length) this.deps.post({ kind: 'push', event: 'fs-events', subId, events });
+        if (message === null) return;
+        this.deps.post({ kind: 'push', event: 'resync', subId, message: 'events-dropped' });
       },
       opts,
     );
