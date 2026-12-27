@@ -38,6 +38,8 @@ const SLACK_SEARCH_CHANNEL_TYPES = ['public_channel', 'private_channel'] as cons
 const SLACK_LIST_CHANNEL_TYPES = ['public_channel', 'private_channel', 'mpim', 'im'] as const;
 const SLACK_CHANNEL_ID_RE = /(?<![A-Za-z0-9_])([CDG](?=[A-Z0-9]*\d)[A-Z0-9]{7,15})(?![A-Za-z0-9_])/g;
 const SLACK_USER_ID_RE = /(?<![A-Za-z0-9_])([UW](?=[A-Z0-9]*\d)[A-Z0-9]{7,15})(?![A-Za-z0-9_])/g;
+const CANONICAL_SLACK_CHANNEL_ID_RE = /^[CDG](?=[A-Z0-9]*\d)[A-Z0-9]{7,15}$/;
+const CANONICAL_SLACK_USER_ID_RE = /^[UW](?=[A-Z0-9]*\d)[A-Z0-9]{7,15}$/;
 const NON_RETRYABLE_TOOL_ERRORS = new Set([
   'HOOK_NOT_CONNECTED',
   'NOT_BOUND',
@@ -235,7 +237,9 @@ function parseSlackTextEntries(parseText: string, spec: SlackTextEntrySpec): voi
   for (const line of lines) {
     const trimmed = line.trim();
     if (!trimmed) {
-      activeRecord = null;
+      if (activeRecord !== null && spec.hasEntryName(activeRecord.index)) {
+        activeRecord = null;
+      }
       continue;
     }
     if (/^[-=]{3,}$/.test(trimmed)) {
@@ -372,7 +376,7 @@ function parseSlackChannelsFromResult(
     }
     if (!recognizedContainer) {
       const singleId = asString(parsed.id) ?? asString(parsed.channel_id);
-      if (singleId && /^[CDG](?=[A-Z0-9]*\d)[A-Z0-9]{7,15}$/.test(singleId)) {
+      if (singleId && CANONICAL_SLACK_CHANNEL_ID_RE.test(singleId)) {
         recognizedContainer = true;
         inspectList([parsed]);
       }
@@ -499,7 +503,7 @@ function parseSlackUsersFromResult(
     }
     if (!recognizedContainer) {
       const singleId = asString(parsed.id) ?? asString(parsed.user_id);
-      if (singleId && /^[UW](?=[A-Z0-9]*\d)[A-Z0-9]{7,15}$/.test(singleId)) {
+      if (singleId && CANONICAL_SLACK_USER_ID_RE.test(singleId)) {
         recognizedContainer = true;
         inspectList([parsed]);
       }
@@ -532,14 +536,16 @@ function parseSlackUsersFromResult(
           return { id: mentionMatch[1], name: mentionMatch[2] };
         }
         const inlineMatch = line.match(
-          /^(?:[-*•]\s+|\d+\.\s+|#{1,4}\s+|User\s*:\s*)?[*`]*([^(\n<|*`][^(\n<|*`]*?)[*`]*\s*(?:<[^>\n]+>\s*)?\(\s*[*`]*([UW](?=[A-Z0-9]*\d)[A-Z0-9]{7,15})[*`]*\s*\)/i,
+          /^(?:[-*•]\s+|\d+\.\s+|#{1,4}\s+|[Uu][Ss][Ee][Rr]\s*:\s*)?[*`]*([^(\n<|*`][^(\n<|*`]*?)[*`]*\s*(?:<[^>\n]+>\s*)?\(\s*[*`]*([UW](?=[A-Z0-9]*\d)[A-Z0-9]{7,15})[*`]*\s*\)/,
         );
-        return inlineMatch?.[1] && inlineMatch[2]
+        return inlineMatch?.[1] && inlineMatch[2] && CANONICAL_SLACK_USER_ID_RE.test(inlineMatch[2])
           ? { id: inlineMatch[2], name: inlineMatch[1] }
           : null;
       },
       matchHeading: (trimmed) => {
-        if (/\b[UW](?=[A-Z0-9]*\d)[A-Z0-9]{7,15}\b/.test(trimmed)) return null;
+        if (/(?<![A-Za-z0-9_])[UW](?=[A-Z0-9]*\d)[A-Z0-9]{7,15}(?![A-Za-z0-9_])/.test(trimmed)) {
+          return null;
+        }
         const headingMatch = trimmed.match(/^#{1,4}\s+(?:\d+\.\s+)?(.+)$/);
         if (!headingMatch?.[1]) return null;
         const headingLabel = cleanSlackLabel(headingMatch[1]);

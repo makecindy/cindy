@@ -2033,6 +2033,9 @@ describe('Slack adapter for cindy_im', () => {
                 'Name: eng-alias',
                 'Channel ID: C06789012',
                 'Channel Name: #eng-after-id-first',
+                'Channel ID: C07890123',
+                '',
+                'Channel Name: #eng-blank-after-id',
               ].join('\n'),
             }],
           },
@@ -2065,6 +2068,16 @@ describe('Slack adapter for cindy_im', () => {
                 'Username: ghopper',
                 'Real Name: Alan Turing',
                 'User ID: U05678901',
+                'User ID: U06789012',
+                '',
+                'Real Name: Blank Separated',
+                '',
+                '### Will Jones (william1)',
+                'User ID: U07890123',
+                '',
+                'Will Jones (william1)',
+                'User ID: U08901234',
+                'Real Name: Will Jones',
               ].join('\n'),
             }],
           },
@@ -2103,6 +2116,7 @@ describe('Slack adapter for cindy_im', () => {
       { id: 'C04567890', name: '#eng-inline' },
       { id: 'C05678901', name: '#eng-id-first' },
       { id: 'C06789012', name: '#eng-after-id-first' },
+      { id: 'C07890123', name: '#eng-blank-after-id' },
     ]);
 
     const userTargets: Parameters<typeof helper.listTargets>[0] = [];
@@ -2113,6 +2127,9 @@ describe('Slack adapter for cindy_im', () => {
       { id: 'U03456789', name: 'Ada Lovelace' },
       { id: 'U04567890', name: 'Grace Hopper' },
       { id: 'U05678901', name: 'Alan Turing' },
+      { id: 'U06789012', name: 'Blank Separated' },
+      { id: 'U07890123', name: 'Will Jones (william1)' },
+      { id: 'U08901234', name: 'Will Jones' },
     ]);
   });
 });
