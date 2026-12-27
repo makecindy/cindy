@@ -1133,7 +1133,8 @@ it('never serves a build read for the previous account', async () => {
     expect(await next).not.toBe(old);
   } finally {
     mocks.auth.dataOwnerId = 'owner';
-    await vi.advanceTimersByTimeAsync(30 * 60_000);
+    await vi.advanceTimersByTimeAsync(31 * 60_000);
+    getQuotaOverviewService().acquire()();
   }
 });
 
