@@ -9,6 +9,7 @@ import { CHAT_FOLDER_MIME } from '../../shared/chatFolderAttachment.js';
 import { extractChatFolder } from '../file-browser/chat-folder-transfer.js';
 import { createLogger } from '../logger.js';
 import type { QueuedAttachmentReceipt } from './queuedAttachmentOwnership.js';
+import { resolveAttachmentPeer, type AttachmentPeer } from './directAttachmentDevices.js';
 import { LEGACY_ATTACH_OSS_SCHEME, type AttachmentIntegrity, type AttachmentOssRef } from '../../shared/attachmentOssRef.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { isDangerousAttachmentName, safeAttachmentDisplayName } from '../../shared/attachmentSafety.js';
@@ -438,7 +439,7 @@ async function normalizeUserMessage(
   sessionId: string,
   msg: UserMessageShape,
   replay?: typeof ACCEPTED_ATTACHMENT_REPLAY,
-  peerDeviceId?: string,
+  peer?: AttachmentPeer,
 ): Promise<UserMessageShape> {
   if (typeof msg === 'string') return msg;
   if (typeof msg.content === 'string') return msg;
@@ -483,7 +484,7 @@ async function normalizeUserMessage(
         const dest = await ensureTempPath(sessionId, ref.mimeType ?? block.mimeType);
         try {
           const integrity = integrityForRef(ref);
-          await materializeRemoteAttachment(ref, dest, integrity, peerDeviceId);
+          await materializeRemoteAttachment(ref, dest, integrity, resolveAttachmentPeer(peer, ref.peer));
           tempFiles.push(dest);
           block.path = dest;
           if (!block.mimeType && ref.mimeType) block.mimeType = ref.mimeType;
@@ -677,7 +678,7 @@ async function materializeQueuedOssAttachmentsInternal(
   sessionId: string,
   item: unknown,
   replay?: typeof ACCEPTED_ATTACHMENT_REPLAY,
-  options?: { deferRemoteOssMaterialization?: boolean; peerDeviceId?: string; reportMissingSource?: boolean },
+  options?: { deferRemoteOssMaterialization?: boolean; peerDeviceId?: AttachmentPeer; reportMissingSource?: boolean },
 ): Promise<{
   item: unknown;
   cleanupAfterAcceptance?: () => void;
@@ -727,7 +728,7 @@ async function materializeQueuedOssAttachmentsInternal(
     }
   }
   const deferRemoteOss = options?.deferRemoteOssMaterialization === true;
-  const peerDeviceId = options?.peerDeviceId;
+  const peer = options?.peerDeviceId;
   const filesNeedMaterialize =
     files?.some((f) => {
       if (!f || typeof f !== 'object') return false;
@@ -839,7 +840,7 @@ async function materializeQueuedOssAttachmentsInternal(
     try {
       tmp = await ensureTempPath(sessionId, ref.mimeType ?? mimeHint);
       try {
-        await materializeRemoteAttachment(ref, tmp, integrityForRef(ref), peerDeviceId);
+        await materializeRemoteAttachment(ref, tmp, integrityForRef(ref), resolveAttachmentPeer(peer, ref.peer));
       } catch (error) {
         if (!isLegacyUncheckedFile(refStr, ref, mimeHint) || isIntegrityMismatch(error)) throw error;
         log.warn('legacy attachment download failed, leaving ref', { reason: attachmentFailureReason(error) });
@@ -950,7 +951,7 @@ async function materializeQueuedOssAttachmentsInternal(
 async function materializeQueuedOssAttachmentsDeferred(
   sessionId: string,
   item: unknown,
-  options?: { deferRemoteOssMaterialization?: boolean; peerDeviceId?: string; reportMissingSource?: boolean },
+  options?: { deferRemoteOssMaterialization?: boolean; peerDeviceId?: AttachmentPeer; reportMissingSource?: boolean },
 ): Promise<{
   item: unknown;
   cleanupAfterAcceptance?: () => void;
@@ -965,7 +966,7 @@ async function materializeDirectSendOssAttachments(
   sessionId: string,
   message: unknown,
   sendOpts: unknown,
-  peerDeviceId?: string,
+  peer?: AttachmentPeer,
 ): Promise<{
   message: unknown;
   sendOpts: unknown;
@@ -1024,7 +1025,7 @@ async function materializeDirectSendOssAttachments(
       ...(typeof persistedContent === 'string' ? { persistedContent } : {}),
     },
     acceptedAttachmentReplay(sendOpts),
-    { peerDeviceId },
+    { peerDeviceId: peer },
   );
   const projected = materialized.item as { files?: unknown; persistedContent?: unknown };
   const materializedFiles = Array.isArray(projected.files) ? projected.files : projectedFiles;

@@ -1,6 +1,7 @@
 import { HOST_ONLY_AGENT_PREFIX, type AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 import { canManuallyMergePair } from '../../shared/manualQueueMerge.js';
 import { sameQueueBatchDispatchOptions } from './queuedTurnBatch.js';
+import { mergeDirectAttachmentDevices } from './directAttachmentDevices.js';
 import { queuedAppMessageGuard } from '../mcp-apps/message.js';
 import { LOCAL_TASK_ACTION_INPUT_AUTH, TASK_ACTION_INPUT_GUARD } from './taskActionAuthorization.js';
 
@@ -30,6 +31,7 @@ export function mergeManualQueueContent(items: readonly AgentInputQueuedMessage[
   const text = parts.join('\n\n');
   const quotesEncoded = items.some(item => item.chatMessage.quotesEncoded);
   const content = { text, images, files: displayedFiles, ...(quotesEncoded && { quotesEncoded }) };
+  const directAttachmentDevices = mergeDirectAttachmentDevices(items);
   const chatMessage = { ...first.chatMessage, content: text, images, files: displayedFiles, quotesEncoded, retryFiles: files };
   return {
     ...first,
@@ -40,5 +42,6 @@ export function mergeManualQueueContent(items: readonly AgentInputQueuedMessage[
     files,
     persistedContent: JSON.stringify(content),
     chatMessage,
+    ...(directAttachmentDevices ? { directAttachmentDevices } : {}),
   };
 }

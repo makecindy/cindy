@@ -145,6 +145,7 @@ const MAIN_ONLY_SEND_FIELDS = [
   'toolsDisabled',
   'origin',
   'sourceDevice',
+  'directAttachmentDevices',
   'sourcePlugin',
   'sourceGroup',
   'sourceOrigin',

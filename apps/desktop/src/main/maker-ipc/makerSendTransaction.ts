@@ -109,6 +109,7 @@ import {
   DEVICE_INPUT_ORIGIN, type DeviceInputOrigin,
 } from './mobileClientPromptNote.js';
 import { buildWireMessageSourceNote, readWireSourceDevice, readWireSourcePlugin } from './messageSourceNote.js';
+import { attachmentPeer, type AttachmentPeer, type DirectAttachmentDevices } from './directAttachmentDevices.js';
 import { buildCindyMakeTaskNote } from '../cindy-make/taskNote.js';
 import { SIDE_CHAT_CONTEXT } from './sideChatContext.js';
 import type { ClassicalReplyStyleId } from '@cindy/maker-shared/classical-reply';
@@ -276,6 +277,7 @@ type MakerSendOptions = {
   classicalStyle?: string;
   fromDeviceLinkClient?: boolean;
   sourceDevice?: MessageSourceDevice;
+  directAttachmentDevices?: DirectAttachmentDevices;
   [QUEUED_TURN_BATCH]?: NonNullable<MakerSendOptions['persistUserMessage']>[];
   [QUEUED_TURN_BATCH_ATTEMPT]?: QueuedTurnBatchAttempt;
   persistUserMessage?: {
@@ -455,13 +457,13 @@ export interface MakerSendTransactionDeps {
     sessionId: string,
     message: unknown,
     replay?: typeof ACCEPTED_ATTACHMENT_REPLAY,
-    peerDeviceId?: string,
+    peer?: AttachmentPeer,
   ): Promise<IpcUserMessage>;
   materializeDirectSendOssAttachments?: (
     sessionId: string,
     message: unknown,
     sendOpts: unknown,
-    peerDeviceId?: string,
+    peer?: AttachmentPeer,
   ) => Promise<{
     message: unknown;
     sendOpts: unknown;
@@ -1923,13 +1925,16 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       let sendAccepted = false;
       let cancelCardReply: (() => void) | undefined;
       let cancelQuestionReply: (() => void) | undefined;
-      const peerDeviceId = readWireSourceDevice(requestedSendOpts.sourceDevice)?.deviceId;
+      const peer = attachmentPeer(
+        requestedSendOpts.directAttachmentDevices,
+        readWireSourceDevice(requestedSendOpts.sourceDevice)?.deviceId,
+      );
       if (deps.materializeDirectSendOssAttachments) {
         const materialized = await deps.materializeDirectSendOssAttachments(
           sessionId,
           outgoingMessage,
           outgoingSendOpts,
-          peerDeviceId,
+          peer,
         );
         outgoingMessage = materialized.message;
         if (materialized.sendOpts !== undefined) outgoingSendOpts = materialized.sendOpts;
@@ -1974,9 +1979,9 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       try {
         const replay = acceptedAttachmentReplay(requestedSendOpts);
         normalized = replay
-          ? await deps.prepareSendUserMessage(sessionId, outgoingMessage, replay, peerDeviceId)
-          : peerDeviceId
-            ? await deps.prepareSendUserMessage(sessionId, outgoingMessage, undefined, peerDeviceId)
+          ? await deps.prepareSendUserMessage(sessionId, outgoingMessage, replay, peer)
+          : peer
+            ? await deps.prepareSendUserMessage(sessionId, outgoingMessage, undefined, peer)
             : await deps.prepareSendUserMessage(sessionId, outgoingMessage);
       } catch (err) {
         await cleanupRejectedMaterialization();

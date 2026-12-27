@@ -37,7 +37,7 @@ import { isRemoteAttachmentRef, parseRemoteAttachmentRef } from '../../device-li
 import { createRemoteAttachmentCore } from '../../device-link/remoteAttachmentCore.js';
 import { createPeerAttachmentStore } from '../../device-link/peerAttachmentStoreCore.js';
 import { buildPeerAttachmentRef } from '@cindy/device-link';
-import { createHash } from 'node:crypto';
+import type { MessageSourceDevice } from '@cindy/maker-shared/message-source';
 import { createInputEditHarness, createInputEnqueueHarness } from './inputEnqueueHarness.js';
 import { buildAttachmentOssRef } from '../../../shared/attachmentOssRef.js';
 import { createAttachmentNormalizer } from '../normalizeAttachments.js';
@@ -4764,16 +4764,19 @@ describe('maker SEND transaction', () => {
     const bytes = Buffer.from('image');
     const sha256 = createHash('sha256').update(bytes).digest('hex');
     const phone = { deviceId: 'phone', name: 'Phone', platform: 'mobile' } as const;
+    const laptop = { deviceId: 'laptop', name: 'Laptop', platform: 'desktop' } as const;
 
     async function queuedPhoneImage(onTestFinished: (cleanup: () => Promise<void>) => void) {
       const root = await attachmentFs.realpath(await attachmentFs.mkdtemp(path.join(os.tmpdir(), 'cindy-edit-image-')));
       onTestFinished(() => attachmentFs.rm(root, { recursive: true, force: true, maxRetries: 3 }));
       const inbox = createPeerAttachmentStore(() => ({ root: path.join(root, 'inbox'), current: () => true }));
-      const begun = await inbox.handlePeerAttachment('phone', { op: 'begin', size: bytes.length, sha256, mimeType: 'image/png' });
-      const ticket = String((begun as { ticket: string }).ticket);
-      await inbox.handlePeerAttachment('phone', { op: 'write', ticket, offset: 0, data: bytes });
-      await inbox.handlePeerAttachment('phone', { op: 'finish', ticket });
-      const ref = buildPeerAttachmentRef({ ticket, size: bytes.length, sha256, mimeType: 'image/png' });
+      const upload = async () => {
+        const begun = await inbox.handlePeerAttachment('phone', { op: 'begin', size: bytes.length, sha256, mimeType: 'image/png' });
+        const ticket = String((begun as { ticket: string }).ticket);
+        await inbox.handlePeerAttachment('phone', { op: 'write', ticket, offset: 0, data: bytes });
+        await inbox.handlePeerAttachment('phone', { op: 'finish', ticket });
+        return { ticket, ref: buildPeerAttachmentRef({ ticket, size: bytes.length, sha256, mimeType: 'image/png' }) };
+      };
       const blobs = createBlobStore({ getUserDataDir: () => root });
       let stored = 0;
       const normalizer = createAttachmentNormalizer({
@@ -4822,34 +4825,53 @@ describe('maker SEND transaction', () => {
       });
       const transaction = createMakerSendTransaction(deps);
       let busy = true;
-      const queue = new AgentInputCoordinator({
+      let snapshot: AgentInputQueuedMessage[] = [];
+      const createQueue = (deps: Partial<ConstructorParameters<typeof AgentInputCoordinator>[0]> = {}) => new AgentInputCoordinator({
         sendToAgent: async (id, message, opts, sendOpts) =>
           (await transaction.sendToAgentAccepted(id, message, opts, sendOpts)).outcome,
         isTurnRunning: () => busy, hasPendingInteraction: () => false, getAgentKind: () => session.agentKind,
         getSdkSessionId: async () => undefined, emitProjection: vi.fn(), touchUserSend: async () => {},
         closeSessionForRebuild: vi.fn(), steerToAgent: vi.fn(), abortSession: vi.fn(), createUserMessage: vi.fn(),
+        persistQueueSnapshot: async (_id, items) => { snapshot = JSON.parse(JSON.stringify(items)); },
+        awaitQueuePersistence: async () => {},
+        ...deps,
       });
-      const images = [{ url: ref, mimeType: 'image/png', originalName: 'a.png' }];
-      const item = {
-        clientId: 'phone-image', text: 'Look', persistedContent: JSON.stringify({ text: 'Look', images }),
-        workingDir: 'C:\\repo', model: 'model', effort: 'medium', permissionMode: 'default', durableDelivery: true,
-        files: [{ id: 'image', name: 'a.png', path: ref, url: ref, ext: '.png', size: bytes.length, category: 'image', mimeType: 'image/png' }],
-        chatMessage: { clientId: 'phone-image', content: 'Look', role: 'user', images, createdAt: new Date(0).toISOString() },
-        createOpts: { agentKind: 'codex', model: 'model', workingDir: 'C:\\repo' },
-      } as AgentInputQueuedMessage;
-      await createInputEnqueueHarness(queue, { mobile: true, controllerDeviceId: 'phone', sourceDevice: phone }).enqueue({}, session.id, item);
+      const queue = createQueue();
+      const message = (clientId: string, ref: string, text = 'Look') => {
+        const images = [{ url: ref, mimeType: 'image/png', originalName: 'a.png' }];
+        return {
+          clientId, text, persistedContent: JSON.stringify({ text, images }),
+          workingDir: 'C:\\repo', model: 'model', effort: 'medium', permissionMode: 'default', durableDelivery: true,
+          files: [{ id: 'image', name: 'a.png', path: ref, url: ref, ext: '.png', size: bytes.length, category: 'image', mimeType: 'image/png' }],
+          chatMessage: { clientId, content: text, role: 'user', images, createdAt: new Date(0).toISOString() },
+          createOpts: { agentKind: 'codex', model: 'model', workingDir: 'C:\\repo' },
+        } as AgentInputQueuedMessage;
+      };
+      const enqueue = (item: AgentInputQueuedMessage, from: MessageSourceDevice = phone) => createInputEnqueueHarness(queue, {
+        mobile: from.platform === 'mobile', controllerDeviceId: from.deviceId, sourceDevice: from,
+      }).enqueue({}, session.id, item);
+      const { ref, ticket } = await upload();
+      await enqueue(message('phone-image', ref));
       const pending = () => queue.getProjection(session.id).pendingQueue[0]!;
       expect(pending().files?.[0]?.url).toBe(ref);
-      const edit = (editor?: Parameters<typeof createInputEditHarness>[1]['editor']) => createInputEditHarness(queue, {
+      const edit = (editor?: MessageSourceDevice) => createInputEditHarness(queue, {
         editor,
         materialize: normalizer.materializeQueuedOssAttachmentsDeferred as Parameters<typeof createInputEditHarness>[1]['materialize'],
       });
-      const finishTurn = async () => {
+      const finishTurn = async (target = queue) => {
         busy = false;
-        queue.onTurnEvent(session.id, 'complete');
-        await vi.waitFor(() => expect(delivered.length + (queue.getProjection(session.id).error ? 1 : 0)).toBe(1));
+        target.onTurnEvent(session.id, 'complete');
+        await vi.waitFor(() => expect(delivered.length + (target.getProjection(session.id).error ? 1 : 0)).toBe(1));
       };
-      return { sid: session.id, queue, pending, edit, finishTurn, delivered, rows };
+      return {
+        sid: session.id, queue, pending, edit, finishTurn, delivered, rows, upload, message, enqueue, ref, ticket,
+        restart: async () => {
+          const saved = snapshot;
+          const restored = createQueue({ loadQueueSnapshot: async () => saved });
+          await restored.ensureQueueRestored(session.id);
+          return restored;
+        },
+      };
     }
 
     it('delivers the untouched image', async ({ onTestFinished }) => {
@@ -4862,7 +4884,7 @@ describe('maker SEND transaction', () => {
     it.for([
       ['this computer', undefined],
       ['the same phone', phone],
-      ['another computer', { deviceId: 'laptop', name: 'Laptop', platform: 'desktop' }],
+      ['another computer', laptop],
     ] as const)('delivers the image after its text is edited on %s', async ([, editor], { onTestFinished }) => {
       const h = await queuedPhoneImage(onTestFinished);
       await h.edit(editor).updateText(h.sid, 'phone-image', 'Look closer');
@@ -4876,7 +4898,7 @@ describe('maker SEND transaction', () => {
     it.for([
       ['this computer', undefined],
       ['the same phone', phone],
-      ['another computer', { deviceId: 'laptop', name: 'Laptop', platform: 'desktop' }],
+      ['another computer', laptop],
     ] as const)('delivers the image after the message is edited in the composer on %s', async ([, editor], { onTestFinished }) => {
       const h = await queuedPhoneImage(onTestFinished);
       const current = h.pending();
@@ -4889,6 +4911,48 @@ describe('maker SEND transaction', () => {
       expect(h.queue.getProjection(h.sid).error).toBeNull();
       expect(h.delivered).toEqual([{ text: expect.stringContaining('Look closer'), images: [bytes] }]);
       expect(h.rows).toEqual([{ text: 'Look closer', sourceDevice: editor }]);
+    });
+
+    it('remembers the uploading phone across edits on several devices and a restart', async ({ onTestFinished }) => {
+      const h = await queuedPhoneImage(onTestFinished);
+      await h.edit().updateText(h.sid, 'phone-image', 'Look here');
+      await h.edit(laptop).updateText(h.sid, 'phone-image', 'Look there');
+      await h.edit().updateText(h.sid, 'phone-image', 'Look closer');
+      expect(h.pending()).not.toHaveProperty('directAttachmentDevices');
+      const restored = await h.restart();
+      await h.finishTurn(restored);
+      expect(restored.getProjection(h.sid).error).toBeNull();
+      expect(h.delivered).toEqual([{ text: expect.stringContaining('Look closer'), images: [bytes] }]);
+    });
+
+    it('delivers every image after edited phone messages are merged', async ({ onTestFinished }) => {
+      const h = await queuedPhoneImage(onTestFinished);
+      await h.enqueue(h.message('second-image', (await h.upload()).ref, 'And this'));
+      await h.edit().updateText(h.sid, 'phone-image', 'Look closer');
+      await h.edit().updateText(h.sid, 'second-image', 'And that');
+      h.queue.mergeManualQueue(h.sid, ['phone-image', 'second-image']);
+      await h.finishTurn();
+      expect(h.queue.getProjection(h.sid).error).toBeNull();
+      expect(h.delivered).toEqual([{ text: expect.stringMatching(/Look closer[\s\S]*And that/), images: [bytes, bytes] }]);
+    });
+
+    it('refuses an image another device claims to have uploaded', async ({ onTestFinished }) => {
+      const h = await queuedPhoneImage(onTestFinished);
+      h.queue.remove(h.sid, 'phone-image');
+      await h.enqueue({ ...h.message('claimed', h.ref), directAttachmentDevices: { [h.ticket]: 'phone' } }, laptop);
+      await h.edit(laptop).updateText(h.sid, 'claimed', 'Mine');
+      await h.finishTurn();
+      expect(h.queue.getProjection(h.sid).error).toEqual(expect.stringContaining('DEVICE_LINK_MEDIA_TRANSFER_FAILED'));
+      expect(h.delivered).toEqual([]);
+    });
+
+    it('refuses to add an image another device uploaded while editing', async ({ onTestFinished }) => {
+      const h = await queuedPhoneImage(onTestFinished);
+      const other = await h.upload();
+      await expect(h.edit(laptop).updateContent(h.sid, {
+        ...h.message('phone-image', other.ref, 'Swap'), directAttachmentDevices: { [other.ticket]: 'phone' },
+      })).rejects.toMatchObject({ code: 'DEVICE_LINK_MEDIA_TRANSFER_FAILED' });
+      expect(h.pending()).toMatchObject({ text: 'Look', files: [{ url: h.ref }] });
     });
   });
 

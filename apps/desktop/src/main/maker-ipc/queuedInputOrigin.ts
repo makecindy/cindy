@@ -227,6 +227,7 @@ export function stampTrustedDeviceLinkQueuedOrigin(
   else delete stamped.fromDeviceLinkClient;
   if (deviceLinkInvoke) delete stamped.bypassGhostHooks;
   delete stamped.sourceDevice;
+  delete stamped.directAttachmentDevices;
   delete stamped.sourcePlugin;
   delete stamped.agentOmitsTriggerPrefix;
   delete stamped.botTaskCoordination;

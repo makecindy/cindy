@@ -103,6 +103,7 @@ import {
 } from '../remote-agent/sendDiagnostics.js';
 import { QUEUED_MESSAGE_PROJECTION, type QueuedMessageProjection } from './queuedMessageProjection.js';
 import { mergeManualQueueContent } from './manualQueueMergeCore.js';
+import { readDirectAttachmentDevices, type DirectAttachmentDevices } from './directAttachmentDevices.js';
 import { QUEUED_TURN_BATCH, QUEUED_TURN_BATCH_ATTEMPT, type QueuedTurnBatchAttempt, QUEUE_BATCH_MAX_ITEMS, QUEUE_BATCH_MAX_CHARS, combineQueuedTurnMessages, queuedTurnBatchSource, sameQueueBatchDispatchOptions, queueBatchTextLength, queuedBatchDeliveryUncertain } from './queuedTurnBatch.js';
 import {
   AUTO_REVIEW_COMPOSER_QUOTES,
@@ -414,6 +415,7 @@ export interface AgentInputSendOpts {
   classicalStyle?: string;
   fromDeviceLinkClient?: boolean;
   sourceDevice?: AgentInputQueuedMessage['sourceDevice'];
+  directAttachmentDevices?: AgentInputQueuedMessage['directAttachmentDevices'];
   voiceDictation?: true;
   onVoiceDictationNoteApplied?: () => void;
   sourceOrigin?: AgentInputQueuedMessage['origin'];
@@ -2395,6 +2397,11 @@ export class AgentInputCoordinator {
 
   hasPendingQueueItem(sessionId: string, clientId: string): boolean {
     return this.getState(sessionId).pendingQueue.some((item) => item.clientId === clientId);
+  }
+
+  getQueuedDirectAttachmentDevices(sessionId: string, clientId: string): DirectAttachmentDevices | undefined {
+    const item = this.getState(sessionId).pendingQueue.find((entry) => entry.clientId === clientId);
+    return item && readDirectAttachmentDevices(item);
   }
 
   canDispatchImmediately(sessionId: string): boolean {
@@ -6650,6 +6657,7 @@ export class AgentInputCoordinator {
     delete projected.quietArchiveOnSilentComplete;
     delete projected.contextFiles;
     delete projected.fromDeviceLinkClient;
+    delete projected.directAttachmentDevices;
     delete projected.localRendererInput;
     delete projected.agentOmitsTriggerPrefix;
     delete projected.trustedSessionReferenceContexts;
@@ -7960,6 +7968,7 @@ export class AgentInputCoordinator {
         ...(head.classicalStyle ? { classicalStyle: head.classicalStyle } : {}),
         ...(head.fromDeviceLinkClient ? { fromDeviceLinkClient: true } : {}),
         ...(head.sourceDevice ? { sourceDevice: head.sourceDevice } : {}),
+        ...(head.directAttachmentDevices ? { directAttachmentDevices: head.directAttachmentDevices } : {}),
         persistUserMessage: persistRow(head),
         ...(items.length > 1 ? { [QUEUED_TURN_BATCH]: items.slice(1).map(persistRow), [QUEUED_TURN_BATCH_ATTEMPT]: batchAttempt } : {}),
       });

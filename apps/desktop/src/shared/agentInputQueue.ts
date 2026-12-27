@@ -322,6 +322,7 @@ export interface AgentInputQueuedMessage {
   localRendererInput?: true;
   voiceDictation?: true;
   sourceDevice?: MessageSourceDevice;
+  directAttachmentDevices?: Record<string, string>;
   sourcePlugin?: MessageSourcePlugin;
   agentOmitsTriggerPrefix?: true;
   bypassGhostHooks?: boolean;

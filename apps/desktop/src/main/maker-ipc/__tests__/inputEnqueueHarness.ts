@@ -8,6 +8,7 @@ import { throwIpcError } from '../../utils/ipcValidate.js';
 import { AgentInputCoordinator, markManualSchedulerContinuation } from '../agent-input-coordinator.desktop.js';
 import { stampTrustedDesktopQueuedOrigin, stampTrustedDeviceLinkQueuedOrigin } from '../makerSendTransaction.js';
 import { stampMobileClientOrigin } from '../mobileClientPromptNote.js';
+import { attachmentPeer, keepDirectAttachmentDevices, type AttachmentPeer } from '../directAttachmentDevices.js';
 import type { hydrateQueuedAgentReferences, MessageLinkDevice } from '../agentInputReferences.js';
 import type { CatalogModel, ModelInterfaceSnapshot } from '@cindy/model-providers';
 import { createModelImageInputUnsupportedError } from '../../../shared/inputError.js';
@@ -581,7 +582,7 @@ const compiledQueueEdit = transpileModule(source.slice(queueEditStart, queueEdit
 
 export function createInputEditHarness(coordinator: AgentInputCoordinator, options: {
   editor?: MessageSourceDevice;
-  materialize: (sid: string, item: AgentInputQueuedMessage, options?: { peerDeviceId?: string; reportMissingSource?: boolean }) => Promise<{
+  materialize: (sid: string, item: AgentInputQueuedMessage, options?: { peerDeviceId?: AttachmentPeer; reportMissingSource?: boolean }) => Promise<{
     item: unknown;
     cleanupBeforeAcceptance?: () => Promise<void>;
   }>;
@@ -599,6 +600,7 @@ export function createInputEditHarness(coordinator: AgentInputCoordinator, optio
     readDeviceLinkInvokeSourceDevice: () => editor,
     isMobileControllerInvoke: () => editor?.platform === 'mobile',
     stampTrustedDesktopQueuedOrigin, stampTrustedDeviceLinkQueuedOrigin, stampMobileClientOrigin,
+    attachmentPeer, keepDirectAttachmentDevices,
     throwIpcError,
     requireSessionId: (id: string) => id,
     requireClientId: (id: string) => id,

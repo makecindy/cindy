@@ -2136,6 +2136,7 @@ import {
   type MainOwnedInputBoundaryStamp,
 } from './mobileClientPromptNote.js';
 import { buildWireMessageSourceNote, readWireSourceDevice } from './messageSourceNote.js';
+import { attachmentPeer, keepDirectAttachmentDevices, type AttachmentPeer } from './directAttachmentDevices.js';
 import { readOrcaReportRecord } from './orcaReportRecord.js';
 import {
   readExpectedTailRecoveryId,
@@ -5620,10 +5621,10 @@ async function prepareUserMessageForAgent(
   message: unknown,
   logPrefix: 'send' | 'steer',
   replay?: Parameters<typeof normalizeUserMessage>[2],
-  peerDeviceId?: string,
+  peer?: AttachmentPeer,
 ): Promise<IpcUserMessage> {
   const msg = message as IpcUserMessage;
-  const normalized = await normalizeUserMessage(sessionId, msg, replay, peerDeviceId);
+  const normalized = await normalizeUserMessage(sessionId, msg, replay, peer);
   const sentImageUrls = imageCacheStore.collectSessionImageUrls(msg);
   if (sentImageUrls.length > 0) {
     const mark = await imageCacheStore.markFilesCommitted(sentImageUrls);
@@ -25236,8 +25237,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     captureSharedReconnectRecovery,
     markOrcaRoleIfNeeded,
     broadcastSessionCreated,
-    prepareSendUserMessage: (sessionId, message, replay, peerDeviceId) =>
-      prepareUserMessageForAgent(sessionId, message, 'send', replay, peerDeviceId),
+    prepareSendUserMessage: (sessionId, message, replay, peer) =>
+      prepareUserMessageForAgent(sessionId, message, 'send', replay, peer),
     materializeDirectSendOssAttachments,
     captureCindyLearnInvocation: createCindyLearnInvocationCapture({
       getSession: (sessionId) => maker.getSession(sessionId),
@@ -27781,6 +27782,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       normalized.origin = origin;
     }
     delete normalized.sharedTaskAuthor;
+    delete normalized.directAttachmentDevices;
     delete normalized.autoReviewUserText;
     delete normalized.botTaskCoordination;
     delete normalized.silent;
@@ -28913,11 +28915,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     editor: ReturnType<typeof readQueuedEditorProvenance>,
     previous?: AgentInputQueuedMessage,
   ): AgentInputQueuedMessage {
-    const stamped = stampTrustedDeviceLinkQueuedOrigin(
+    const stamped = keepDirectAttachmentDevices(stampTrustedDeviceLinkQueuedOrigin(
       stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, editor.isMobile), remote, { preserveSemanticOrigin: true, rendererInput: true }),
       remote,
       editor.sourceDevice,
-    );
+    ), previous);
     const rebind = getDeviceLinkInvokeContext()?.sharedTask
       ? undefined
       : taskActionInputEditGuard(sessionId, previous ?? stamped);
@@ -29009,7 +29011,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const materialized = await materializeQueuedOssAttachmentsDeferred(
         sid,
         parsed,
-        remote ? { peerDeviceId: getDeviceLinkInvokeContext()?.controllerDeviceId } : { reportMissingSource: true },
+        {
+          peerDeviceId: attachmentPeer(
+            getDeviceLinkInvokeContext()?.sharedTask ? undefined : inputCoordinator.getQueuedDirectAttachmentDevices(sid, cid),
+            remote ? getDeviceLinkInvokeContext()?.controllerDeviceId : undefined,
+          ),
+          ...(remote ? {} : { reportMissingSource: true }),
+        },
       );
       const attachmentOwnerId = registerQueuedAttachmentOwnership(
         sid,
