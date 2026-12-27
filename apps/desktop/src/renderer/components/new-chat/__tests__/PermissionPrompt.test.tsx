@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE } from '@cindy/maker-shared/interaction';
 import type { PendingPermission } from '@/lib/makerChatStore';
+import { assertSharedTaskInvoke, setSharedTaskInteractionReader, type SharedTaskPeerCapture } from '../../../../main/device-link/sharedTaskDispatch';
 import {
   PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL,
   PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE,
@@ -156,6 +157,41 @@ describe('PermissionPrompt 的会话级授权按钮', () => {
     expect(screen.getByTestId('tip-text').textContent).toBe(
       'Bash(curl:*)\nnewChat.permissionPrompt.alwaysAllowScopedHint',
     );
+  });
+
+  it('放开文件夹时在按钮和提示里写明能改哪里', () => {
+    const editRule = {
+      type: 'addRules', behavior: 'allow', destination: 'session',
+      rules: [{ toolName: 'Edit', ruleContent: '//Users/me/app/\\[id\\]/**' }],
+    };
+    render(<PermissionPrompt permission={permission([editRule])} onRespond={vi.fn()} />);
+
+    const scope = 'newChat.permissionPrompt.scopeEditFolder:{"path":"/Users/me/app/[id]"}';
+    expect(screen.getByText(`newChat.permissionPrompt.alwaysAllowScoped:${JSON.stringify({ scope })}`)).toBeTruthy();
+    expect(screen.getByTestId('tip-text').textContent).toBe(`${scope}\nnewChat.permissionPrompt.alwaysAllowScopedHint`);
+  });
+
+  it.each(['Write', 'NotebookEdit'])('共享任务协作者为 %s 点本任务总是允许后主机接受', (toolName) => {
+    const suggestions = [{
+      type: 'addRules', behavior: 'allow', destination: 'session',
+      rules: [{ toolName: 'Edit', ruleContent: '//Users/me/app/**' }],
+    }];
+    const onRespond = vi.fn();
+    render(<PermissionPrompt permission={{ ...permission(suggestions), toolName }} allowPersistentGrant={false} onRespond={onRespond} />);
+    fireEvent.click(screen.getByRole('button', { name: /alwaysAllowScoped/ }));
+    const { behavior, updatedPermissions } = onRespond.mock.calls[0]![0];
+    expect(updatedPermissions).toEqual(suggestions);
+
+    setSharedTaskInteractionReader(() => ({ sessionId: 'task', kind: 'permission', toolName, suggestions }));
+    const host = { author: { sessionId: 'task' }, isCurrent: () => true, authorize: () => true } as unknown as SharedTaskPeerCapture;
+    try {
+      expect(() => assertSharedTaskInvoke(host, {
+        channel: 'maker:resolve-interaction',
+        args: ['req-1', { kind: 'permission', behavior, permissionUpdates: updatedPermissions }],
+      })).not.toThrow();
+    } finally {
+      setSharedTaskInteractionReader(null);
+    }
   });
 
   it('授权项描述不全时不做范围声明', () => {

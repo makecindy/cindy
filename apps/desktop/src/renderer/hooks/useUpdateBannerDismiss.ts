@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { useEffect, useSyncExternalStore } from 'react';
 
 export type UpdateBannerDismissReason = 'user' | 'busy';
 
@@ -64,18 +64,69 @@ function sameBusyDefer(status: string, version: string | null): boolean {
   );
 }
 
+function downloadingVersionFromBoundKey(boundKey: string | null): string | null {
+  if (!boundKey) return null;
+  const first = boundKey.indexOf(':');
+  const second = boundKey.indexOf(':', first + 1);
+  if (first < 0 || second < 0) return null;
+  if (boundKey.slice(first + 1, second) !== 'downloading') return null;
+  const version = boundKey.slice(second + 1);
+  return version === UNVERSIONED ? null : version;
+}
+
 export function dismissUpdateBanner(currentStatus: string, currentVersion: string | null) {
   if (state.dismissed && state.reason === 'user') return;
   state = {
     ...state,
+    revealRequested: false,
+    revealBoundKey: null,
     dismissed: true,
     reason: 'user',
     dismissedStatus: currentStatus,
     dismissedVersion: currentVersion,
-    decidedVersion: state.decidedVersion,
+    decidedVersion: updateBannerDecisionVersion(currentVersion),
     pinnedByUser: false,
   };
   emit();
+}
+
+export function clearUpdateBannerReveal() {
+  const clearDownloadingDismiss = state.dismissed && state.dismissedStatus === 'downloading';
+  if (
+    !state.revealRequested
+    && state.revealBoundKey === null
+    && !state.pinnedByUser
+    && state.decidedVersion === null
+    && !clearDownloadingDismiss
+  ) return;
+  state = {
+    ...state,
+    revealRequested: false,
+    revealBoundKey: null,
+    pinnedByUser: false,
+    decidedVersion: null,
+    ...(clearDownloadingDismiss
+      ? {
+          dismissed: false,
+          reason: null,
+          dismissedStatus: null,
+          dismissedVersion: null,
+        }
+      : {}),
+  };
+  emit();
+}
+
+export function invalidateUpdateBanner(status: string, version?: string | null) {
+  if (status === 'idle' || status === 'error' || status === 'failed') {
+    clearUpdateBannerReveal();
+    return;
+  }
+  if (status !== 'downloading' || !version) return;
+  if (state.revealRequested && state.revealBoundKey === null) return;
+  const previous = downloadingVersionFromBoundKey(state.revealBoundKey)
+    ?? (state.dismissedStatus === 'downloading' ? state.dismissedVersion : state.decidedVersion);
+  if (previous && previous !== UNVERSIONED && previous !== version) clearUpdateBannerReveal();
 }
 
 export function deferUpdateBannerBecauseBusy(currentStatus: string, currentVersion: string | null) {
@@ -118,20 +169,23 @@ export function markUpdateBannerAutoShown(currentVersion: string | null) {
 
 export function restoreUpdateBanner(opts?: { pin?: boolean }) {
   if (!state.dismissed) return;
+  const pin = opts?.pin !== false;
   state = {
     ...state,
     dismissed: false,
     reason: null,
     dismissedStatus: null,
     dismissedVersion: null,
-    decidedVersion: state.decidedVersion,
-    pinnedByUser: opts?.pin !== false,
+    decidedVersion: pin
+      ? (state.decidedVersion ?? updateBannerDecisionVersion(state.dismissedVersion))
+      : state.decidedVersion,
+    pinnedByUser: pin,
   };
   emit();
 }
 
 export function requestUpdateBannerReveal() {
-  state = { ...state, revealRequested: true, revealSeq: state.revealSeq + 1 };
+  state = { ...state, revealRequested: true, revealSeq: state.revealSeq + 1, revealBoundKey: null };
   emit();
 }
 
@@ -179,20 +233,27 @@ export function resetUpdateBannerDismissStoreForTests() {
   emit();
 }
 
-export function useUpdateBannerDismiss() {
+export function useUpdateBannerDismiss(status?: string, version?: string, hydrated = true) {
+  useEffect(() => {
+    if (hydrated && status) invalidateUpdateBanner(status, version);
+  }, [hydrated, status, version]);
   const snap = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   return {
     dismissed: snap.dismissed,
     revealRequested: snap.revealRequested,
     revealSeq: snap.revealSeq,
     reason: snap.reason,
+    dismissedStatus: snap.dismissedStatus,
+    dismissedVersion: snap.dismissedVersion,
     dismiss: dismissUpdateBanner,
     restore: restoreUpdateBanner,
+    clearReveal: clearUpdateBannerReveal,
     pinnedByUser: snap.pinnedByUser,
     deferBecauseBusy: deferUpdateBannerBecauseBusy,
     markAutoShown: markUpdateBannerAutoShown,
     clearAutoDecision: clearUpdateBannerAutoDecision,
     isDecidedFor: isUpdateBannerDecidedFor,
+    isPinnedFor: isUpdateBannerPinnedFor,
     isNewUpdateAfterDismiss,
   };
 }
