@@ -181,6 +181,22 @@ export function buildBotGroupNotifyPayload(opts: {
   };
 }
 
+export function buildPluginNotifyPayload(input: {
+  key: string; self: string; phone: string; recipient: string; body: string;
+}): NotifyPayload {
+  const group = createHash('sha256').update(JSON.stringify(['plugin', input.self, input.phone, input.key]))
+    .digest('hex').slice(0, 32);
+  return {
+    category: 'session-done',
+    recipientId: input.recipient,
+    targetDeviceId: input.phone,
+    title: 'Cindy',
+    body: truncateNotificationText(input.body, NOTIFY_BODY_MAX_LENGTH),
+    deepLink: '/plugins',
+    collapseId: group,
+  };
+}
+
 function sessionDeepLink(sessionId: string, deviceId: string, teammateBotId?: string): string {
   const base = `/sessions/${encodeURIComponent(sessionId)}?deviceId=${encodeURIComponent(deviceId)}`;
   if (!teammateBotId) return base;

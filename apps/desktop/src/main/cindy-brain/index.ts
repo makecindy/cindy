@@ -5,6 +5,8 @@ import { stopRuntimeForUpdate, trackUpdateRelease } from './pluginUpdateRecovery
 import { PluginLifecycleInvalidated, PluginRetirement } from './pluginRetirement.js';
 import { clearPluginImPairingCandidates } from '../im/shared/pluginImPairingCandidates.js';
 import { relocatePluginImBindings, revokeUninstalledPluginImBindings } from '../im/shared/pluginImConnectionStoreCore.js';
+import { readPluginAlert, writePluginAlert, pluginAlertPhones } from './pluginAlertStore.js';
+import { dispatchPluginAlert, type PluginAlertSender } from './pluginAlertTargets.js';
 import { registerEmbeddedGhostSessionFocus } from './sessionFocusIpc.js';
 import { isHostClientMode } from '../host-client-mode.js';
 import {
@@ -121,10 +123,13 @@ export function presentMobilePluginTask(pluginId: string, pageId: string, taskId
   return mobilePluginPages.present(pageId, pluginId, { kind: 'task', taskId });
 }
 
-function notifyMobilePluginsChanged(): void {
+function notifyMobilePluginsChanged(pluginBadge?: { instance: string; at: number; unread: boolean }): void {
   mobilePluginPages?.invalidate();
   remotePluginManagement?.invalidate();
-  tapWindowBroadcast(REMOTE_RESOURCE_CHANGED_CHANNEL, { collectionId: PLUGIN_COLLECTION }, getSafeDataOwnerPushStamp());
+  tapWindowBroadcast(REMOTE_RESOURCE_CHANGED_CHANNEL, {
+    collectionId: PLUGIN_COLLECTION,
+    ...(pluginBadge ? { pluginBadge } : {}),
+  }, getSafeDataOwnerPushStamp());
 }
 
 async function resolveMobilePluginMedia(instanceId: string, url: string, current: () => boolean) {
@@ -4861,6 +4866,8 @@ export function sendToTrustedAppWindows(channel: string, payload: unknown): numb
   return sendGhostTrustedWindowPush(channel, payload);
 }
 
+let pluginAlertSender: PluginAlertSender | undefined;
+
 function broadcastGhostBadge(payload: {
   ghostId: string;
   unread: boolean;
@@ -4868,7 +4875,10 @@ function broadcastGhostBadge(payload: {
   at?: number;
 }): void {
   sendToTrustedAppWindows(GHOST_BADGE_CHANNEL, payload);
-  notifyMobilePluginsChanged();
+  const ghost = findGhostForInstanceId(payload.ghostId);
+  notifyMobilePluginsChanged(ghost?.enabled && ghost.manifest.badge === true && ghost.manifest.mobile && ghost.manifest.panel
+    ? { instance: installedGhostStoragePart(ghost), at: payload.at ?? Date.now(), unread: payload.unread }
+    : undefined);
 }
 
 function broadcastGhostUnreadSnapshot(): void {
@@ -4919,6 +4929,15 @@ export function getGhostBadgeSlot(): GhostBadgeSlot {
         }
       },
       broadcast: broadcastGhostBadge,
+      alertPhone: (ghost, at) => {
+        if (!pluginAlertSender) return;
+        const owner = captureDataOwnerBroadcastScope();
+        dispatchPluginAlert(ghost, at, {
+          phones: pluginAlertPhones,
+          current: () => isDataOwnerBroadcastScopeCurrent(owner),
+          send: pluginAlertSender,
+        });
+      },
       log,
     });
   }
@@ -9954,12 +9973,14 @@ const loadGitContextIpc = () => import('../git-context/ipc.js');
 
 export function registerGhostIpc(
   getHostComposerRead?: () => GhostComposerHostRead | undefined,
-  { sessionFocusDelegated = false, hostClientMode = false, hostToolReaders = {} }: {
+  { sessionFocusDelegated = false, hostClientMode = false, hostToolReaders = {}, sendPluginAlert }: {
+    sendPluginAlert?: PluginAlertSender;
     sessionFocusDelegated?: boolean;
     hostClientMode?: boolean;
     hostToolReaders?: DesktopPluginHostToolReaders;
   } = {},
 ): void {
+  pluginAlertSender = sendPluginAlert;
   warmRuntimePluginSettings();
   registerGhostCardRemoteProvider((id) => {
     const ghost = findGhostForRemotePluginIdentity(availableGhosts(), id);
@@ -10154,6 +10175,7 @@ export function registerGhostIpc(
     installShare: (snapshot, prompt, assertScope) => requireRemotePluginManagementServices().installShare(snapshot, prompt, assertScope),
   });
   mobilePluginPages = new MobilePluginPages({
+    alerts: sendPluginAlert ? { read: readPluginAlert, write: writePluginAlert } : undefined,
     answerModelPicker: (pageId, requestId, route) => getGhostModelPicker().resolve(pageId, requestId, route),
     management: remotePluginManagement,
     list: availableGhosts,

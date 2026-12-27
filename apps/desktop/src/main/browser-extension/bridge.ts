@@ -80,6 +80,7 @@ export interface BrowserExtensionClientInfo {
   browser: 'chrome' | 'edge' | 'safari';
   version: string | null;
   protocolVersion: string;
+  pageChangeWait?: true;
   connected: boolean;
   trusted: boolean;
   authenticationPending?: boolean;
@@ -140,6 +141,7 @@ interface Client {
   browser: 'chrome' | 'edge' | 'safari';
   version: string;
   installedVersion: string | null;
+  pageChangeWait?: boolean;
   seen: number;
   handshakeStartedAt: number;
   publicKey: string | null;
@@ -401,6 +403,7 @@ export class BrowserExtensionBridge {
       browser: c.browser,
       version: c.installedVersion,
       protocolVersion: c.version,
+      ...(c.pageChangeWait ? { pageChangeWait: true as const } : {}),
       connected: this.sessionReady(c) && this.live(c) && this.compatible(c.version),
       trusted: this.sessionReady(c),
       authenticationPending:
@@ -780,6 +783,7 @@ export class BrowserExtensionBridge {
         client.boot = boot;
       }
       client.installedVersion = installedVersion;
+      client.pageChangeWait = this.header(req, 'x-my-browser-change-wait') === '1';
       client.seen = this.now();
       if (keyHeader !== undefined && publicKey !== client.publicKey) {
         client.handshakeStartedAt = client.seen;

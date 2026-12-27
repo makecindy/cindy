@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { buildDomReadSource, buildPageTextFnSource, type PageText, type PageTextSpec } from '../dom-read.js';
 
+it('a metadata-only change wait never falls back to reading page contents', () => {
+  const source = buildDomReadSource({
+    kind: 'extract', extract: { changeOnlyMs: 500, multiple: true, from: '.feed', fields: { text: 'p' } },
+  });
+  expect(new Function('return (' + source + ')()')()).toEqual({
+    ok: false, error: 'CHANGE_WAIT_UNSUPPORTED', count: 0, records: [],
+  });
+});
+
 function run(spec: PageTextSpec, page: { text?: string; selectors?: Record<string, string | null>; readyState?: string } = {}): PageText {
   const element = (text: string) => ({ innerText: text, textContent: `${text}<hidden>` });
   const document = {

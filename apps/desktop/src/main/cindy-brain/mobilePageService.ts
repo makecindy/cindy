@@ -1,4 +1,5 @@
 import { PluginLifecycleInvalidated } from './pluginRetirement.js';
+import { pluginAlertKey, validAlertPhone } from './pluginAlertTargets.js';
 import { MobilePluginPreview, type MobilePreviewReader } from './mobilePreview.js';
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -87,6 +88,10 @@ interface Dependencies {
   captureController(controllerId: string): () => boolean;
   unread(id: string): { at: number; summary?: string } | null;
   clearUnread(id: string, seenAt: number): void;
+  alerts?: {
+    read(key: string, controller: string): boolean | undefined;
+    write(key: string, controller: string, enabled: boolean, assertCurrent: () => void): Promise<boolean>;
+  };
   setEnabled(id: string, enabled: boolean): Promise<void>;
   bundle(ghost: InstalledGhost, entry: string): Promise<PluginPageFile[]>;
   asset(ghost: InstalledGhost, file: PluginPageFile, offset: number): Promise<PluginPageAsset>;
@@ -839,9 +844,15 @@ export class MobilePluginPages {
             throw error;
           }
           this.pages.set(page.id, page);
+          const badgeUpdates = surface === 'panel' && ghost.manifest.badge === true;
+          const badgeAlerts = badgeUpdates && ghost.approval?.state === 'approved' && validAlertPhone(page.controller)
+            ? this.deps.alerts?.read(pluginAlertKey(id, ghostInstallApprovalToken(ghost.approval)), page.controller)
+            : undefined;
           const result: PluginPageDocument = {
             pageId: page.id,
             pluginId: installedGhostStoragePart(ghost),
+            ...(badgeUpdates ? { badgeUpdates: true as const } : {}),
+            ...(typeof badgeAlerts === 'boolean' ? { badgeAlerts } : {}),
             title: ghost.manifest.name,
             surface,
             entry,
@@ -887,6 +898,22 @@ export class MobilePluginPages {
           case 'close':
             this.close(page);
             return { effects: [] };
+          case 'badge-alerts': {
+            const alerts = this.deps.alerts;
+            if (!alerts || typeof input.enabled !== 'boolean' || !validAlertPhone(page.controller) ||
+                Object.keys(input).some(k => k !== 'pageId' && k !== 'enabled')) return fail();
+            const assertCurrent = () => {
+              const target = this.check(page);
+              if (this.pages.get(page.id) !== page || this.idleExpired(page) || !page.active ||
+                  page.sourceHidden || page.surface !== 'panel' || target.manifest.badge !== true ||
+                  target.approval?.state !== 'approved') return fail();
+            };
+            assertCurrent();
+            const key = pluginAlertKey(id, ghostInstallApprovalToken(ghost.approval));
+            const enabled = await alerts.write(key, page.controller, input.enabled, assertCurrent);
+            assertCurrent();
+            return { effects: [], result: { enabled } };
+          }
           case 'seen': {
             if (!page.active || page.sourceHidden) return fail();
             if (

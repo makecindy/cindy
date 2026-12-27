@@ -48,6 +48,7 @@
     "refresh": "重新整理驗證 QR 碼"
   },
   "runtimePlugins": {
+    "badgeAlertBody": "插件有新動態，開啟 Cindy 查看。",
     "companionPayloadTitle": "主對話插件",
     "companionDelegationPayloadTitle": "委派任務插件",
     "companionDelegationPayloadDescription": "允許選取的插件讀取並最佳化此夥伴委派的任務所傳送的模型請求。",

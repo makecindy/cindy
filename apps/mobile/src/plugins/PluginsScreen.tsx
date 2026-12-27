@@ -103,6 +103,8 @@ import { PluginDetailView } from "./PluginDetailView";
 import { PluginTaskPicker } from "./PluginTaskPicker";
 import { PluginComputerPicker } from "./PluginComputerPicker";
 import { PluginPage } from "./PluginPage";
+import type { PluginAlertControl } from "@/notifications/pluginAlertGate";
+import { PluginAlertBell } from "./PluginAlertBell";
 import { invokePlugin } from "./pluginClient";
 import { sortPluginItems } from "./pluginListOrder";
 
@@ -186,6 +188,7 @@ function PluginDirectory() {
   const toggleToken = useRef<PluginSlotToken | null>(null);
   const [taskPicker, setTaskPicker] = useState(false);
   const [pageTitle, setPageTitle] = useState("");
+  const [alertTarget, setAlertTarget] = useState<{ key: string; control: PluginAlertControl }>();
   const liveSelection = useRef({
     epoch: connectionEpoch,
     key: selected?.row.key,
@@ -300,6 +303,9 @@ function PluginDirectory() {
     }),
     [searchVisible, searchBar, t, colors.inputCaret, colors.textPrimary],
   );
+  useEffect(() => {
+    setAlertTarget(undefined);
+  }, [selected?.row.key, selected?.surface, auth.accountGeneration]);
   useEffect(() => {
     setPageTitle("");
     setSettingsNotice("");
@@ -1262,15 +1268,20 @@ function PluginDirectory() {
         }
         right={
           selected?.surface && !detailOpen ? (
-            <Pressable
-              accessibilityLabel={t("plugins.details")}
-              style={styles.info}
-              onPress={() => {
-                void showDetail(selected.row);
-              }}
-            >
-              <Info size={iconSize.md} color={colors.textPrimary} />
-            </Pressable>
+            <View style={styles.pageActions}>
+              {selected.surface === "panel" && alertTarget?.key === selected.row.key && (
+                <PluginAlertBell key={alertTarget.control.pageId} control={alertTarget.control} />
+              )}
+              <Pressable
+                accessibilityLabel={t("plugins.details")}
+                style={styles.info}
+                onPress={() => {
+                  void showDetail(selected.row);
+                }}
+              >
+                <Info size={iconSize.md} color={colors.textPrimary} />
+              </Pressable>
+            </View>
           ) : selected ? (
             Platform.OS === "ios" ? undefined : (
               <PluginManagementMenu
@@ -1362,7 +1373,10 @@ function PluginDirectory() {
                   onTask={openTask}
                   registerBack={registerBack}
                   onTitle={setPageTitle}
-                  onLoaded={() => markUsed(selected.row.key)}
+                  onLoaded={(control) => {
+                    setAlertTarget(control ? { key: selected.row.key, control } : undefined);
+                    markUsed(selected.row.key);
+                  }}
                 />
               </View>
             ) : null}
@@ -1469,6 +1483,7 @@ const makeStyles = (c: ThemeColors) =>
       justifyContent: "center",
       backgroundColor: c.surfaceChip,
     },
+    pageActions: { flexDirection: "row", alignItems: "center" },
     info: {
       width: 44,
       minHeight: 44,

@@ -48,6 +48,7 @@
     "refresh": "Refresh verification code"
   },
   "runtimePlugins": {
+    "badgeAlertBody": "A plugin has an update. Open Cindy to view it.",
     "companionPayloadTitle": "Main conversation plugins",
     "companionDelegationPayloadTitle": "Delegated session plugins",
     "companionDelegationPayloadDescription": "Allow selected plugins to read and optimize model requests in sessions this Buddy delegates.",

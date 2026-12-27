@@ -48,6 +48,7 @@
     "refresh": "刷新验证二维码"
   },
   "runtimePlugins": {
+    "badgeAlertBody": "插件有新动态，打开 Cindy 查看。",
     "companionPayloadTitle": "主对话插件",
     "companionDelegationPayloadTitle": "委派任务插件",
     "companionDelegationPayloadDescription": "允许选中的插件读取并优化该伙伴委派的任务所发送的模型请求。",

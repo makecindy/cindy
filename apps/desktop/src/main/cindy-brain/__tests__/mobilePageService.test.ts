@@ -8,7 +8,7 @@ import { parseRemoteResourceGetRequest, type PluginPageDocument } from '@cindy/d
 function setup(
   projection: Pick<
     ConstructorParameters<typeof MobilePluginPages>[0],
-    'setupAssessment' | 'runtimeState' | 'listOrder' | 'answerModelPicker' | 'readme'
+    'setupAssessment' | 'runtimeState' | 'listOrder' | 'answerModelPicker' | 'readme' | 'alerts'
   > = {},
 ) {
   let owner = 'a',
@@ -115,6 +115,30 @@ function setup(
   };
 }
 describe('mobile plugin pages', () => {
+  it('binds alerts to the requesting phone, panel, granted badge, approval and current owner', async () => {
+    const read = vi.fn(() => false);
+    const write = vi.fn(async (_key: string, _phone: string, enabled: boolean, check: () => void) => { check(); return enabled; });
+    const h = setup({alerts:{read,write}});
+    const absent = await h.open();
+    expect(absent).not.toHaveProperty('badgeAlerts');
+    await expect(h.invoke('badge-alerts', {pageId:absent.pageId, enabled:true})).rejects.toThrow();
+    h.ghost.manifest.badge = true;
+    const available = await h.open('phone-a');
+    const {pageId} = available;
+    expect(available).toMatchObject({badgeAlerts:false,badgeUpdates:true});
+    const input = {pageId,enabled:true};
+    await expect(h.invoke('badge-alerts',input,'phone-b')).rejects.toThrow();
+    await expect(h.invoke('badge-alerts',{...input,device:'phone-b'},'phone-a')).rejects.toThrow();
+    expect(write).not.toHaveBeenCalled();
+    expect((await h.invoke('badge-alerts',input,'phone-a')).result).toEqual({enabled:true});
+    expect(write).toHaveBeenCalledWith(expect.stringMatching(/^[0-9a-f]{64}$/),'phone-a',true,expect.any(Function));
+    await h.invoke('suspend',{pageId},'phone-a');
+    await expect(h.invoke('badge-alerts',input,'phone-a')).rejects.toThrow();
+    expect(write).toHaveBeenCalledTimes(1);
+    const next = await h.open('phone-a');
+    write.mockImplementationOnce(async (_k, _p, enabled, check) => { h.changeOwner(); check(); return enabled; });
+    await expect(h.invoke('badge-alerts',{pageId:next.pageId,enabled:false},'phone-a')).rejects.toThrow();
+  });
   it.each([
     { controller: 'legacy', capable: false, remoteInitial: true, localAnswer: true },
     { controller: 'source-aware', capable: true, remoteInitial: true, localAnswer: false },

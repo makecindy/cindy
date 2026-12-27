@@ -244,6 +244,8 @@ export interface PluginPageFile {
 }
 export interface PluginPageDocument {
   pageId: string;
+  badgeUpdates?: true;
+  badgeAlerts?: boolean;
   pluginId: string;
   title: string;
   surface: PluginPageSurface;

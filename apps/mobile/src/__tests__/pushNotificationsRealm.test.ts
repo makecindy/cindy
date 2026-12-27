@@ -227,6 +227,16 @@ describe('push notification realm routing', () => {
     expect(mocks.setBadgeCountAsync.mock.calls).toEqual([[6], [0]]);
   });
 
+  it.each([true,false])('only banners plugin alerts away from the plugin screen (reading=%s)',async reading=>{
+    store.set('cindy.push.enabled','1');
+    configureForegroundNotificationBehavior(route => reading && route === '/plugins');
+    const handler=mocks.setNotificationHandler.mock.calls.at(-1)![0];
+    const notice={request:{content:{data:{deepLink:'/plugins',category:'session-done'}}}};
+    expect(await handler.handleNotification(notice)).toEqual({
+      shouldShowBanner:!reading, shouldShowList:!reading, shouldPlaySound:!reading, shouldSetBadge:false,
+    });
+  });
+
   it('keeps a foreground task reminder in the tray without adding a banner', async () => {
     store.set('cindy.push.enabled', '1');
     configureForegroundNotificationBehavior();

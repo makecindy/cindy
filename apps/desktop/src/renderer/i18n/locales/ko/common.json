@@ -48,6 +48,7 @@
     "refresh": "QR 코드 새로고침"
   },
   "runtimePlugins": {
+    "badgeAlertBody": "플러그인에 새 소식이 있어요. Cindy에서 확인하세요.",
     "companionPayloadTitle": "기본 대화 플러그인",
     "companionDelegationPayloadTitle": "위임 작업 플러그인",
     "companionDelegationPayloadDescription": "선택한 플러그인이 이 동반자가 위임한 작업의 모델 요청을 읽고 최적화하도록 허용합니다.",

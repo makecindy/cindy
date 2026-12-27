@@ -465,7 +465,7 @@ export function configureForegroundNotificationBehavior(
       const stillCurrent = () => generation === pushLifecycleGeneration && current();
       const unread = enabled && stillCurrent() && !!route && !isReading(route);
       const undelivered = stillCurrent() && notification.request.content.data?.[ACTION_RESULT_DATA_KEY] === true;
-      const show = undelivered || (unread && !!route?.startsWith('/companions/groups/'));
+      const show = undelivered || (unread && (route === '/plugins' || !!route?.startsWith('/companions/groups/')));
       return { shouldShowBanner: show, shouldShowList: undelivered || unread, shouldPlaySound: show, shouldSetBadge: false };
     },
   });

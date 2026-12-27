@@ -80,6 +80,7 @@ export function parseNotificationDeepLink(data: unknown): string | null {
   const deepLink = (data as Record<string, unknown>).deepLink;
   if (typeof deepLink !== 'string') return null;
   if (deepLink.includes('://') || deepLink.startsWith('//')) return null;
+  if (deepLink === '/plugins') return '/plugins';
   if (deepLink.startsWith('/companions/groups/')) return parseBotGroupDeepLink(deepLink);
   if (!deepLink.startsWith('/sessions/')) return null;
   return deepLink;

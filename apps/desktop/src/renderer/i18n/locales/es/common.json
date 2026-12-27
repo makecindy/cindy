@@ -48,6 +48,7 @@
     "refresh": "Actualizar código QR"
   },
   "runtimePlugins": {
+    "badgeAlertBody": "Hay novedades en un complemento. Abre Cindy para verlas.",
     "companionPayloadTitle": "Complementos de la conversación principal",
     "companionDelegationPayloadTitle": "Complementos de tareas delegadas",
     "companionDelegationPayloadDescription": "Permite que los complementos seleccionados lean y optimicen las solicitudes al modelo de las tareas que delegue este amigo.",

@@ -49,7 +49,13 @@ describe('buildPushTokenRegistrationBody', () => {
 });
 
 describe('parseNotificationDeepLink', () => {
-  it('只接受 /sessions/ 前缀的应用内路径', () => {
+  it('插件通知只允许打开固定的插件列表', () => {
+    expect(parseNotificationDeepLink({deepLink:'/plugins'})).toBe('/plugins');
+    for (const path of ['/plugins/other','/plugins?deviceId=a','/plugins#another','//plugins']) {
+      expect(parseNotificationDeepLink({deepLink:path})).toBeNull();
+    }
+  });
+  it('允许 /sessions/ 前缀的应用内路径', () => {
     expect(
       parseNotificationDeepLink({ deepLink: '/sessions/s-1?deviceId=d-1' }),
     ).toBe('/sessions/s-1?deviceId=d-1');
@@ -93,6 +99,12 @@ describe('parseNotificationDeepLink', () => {
 });
 
 describe('parseNotificationResponseDeepLink', () => {
+  it('accepts the exact plugin destination on both native paths', () => {
+    for (const request of [
+      {content:{data:{deepLink:'/plugins'}}},
+      {content:{data:{}},trigger:{type:'push',payload:{body:{deepLink:'/plugins'}}}},
+    ]) expect(parseNotificationResponseDeepLink({notification:{request}})).toBe('/plugins');
+  });
   it('读取 Expo content.data 中的深链', () => {
     expect(
       parseNotificationResponseDeepLink({
