@@ -481,6 +481,12 @@
       "submitting": "方呈"
     },
     "permission": {
+      "fileCount": "凡 {{total}} 文件：",
+      "fileAdd": "增",
+      "fileUpdate": "改",
+      "fileDelete": "删",
+      "hiddenFiles": "尚有 {{hidden}} 文件未列",
+      "hiddenCharacters": "尚有 {{hidden}} 字未示",
       "titleStdin": "可向终端输入乎？",
       "titleMcpUrl": "应 {{server}} 之请",
       "highRiskTitle": "高险之授权须再确认",

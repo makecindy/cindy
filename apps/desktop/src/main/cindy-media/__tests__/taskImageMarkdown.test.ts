@@ -25,4 +25,19 @@ describe('taskImageMarkdown oversized input', () => {
       .toBe(oversized);
     expect(cpuMillisecondsSince(started)).toBeLessThan(2_500);
   });
+
+  it('keeps taskImageReferences image-only for bare-space local file links and handles repeated unclosed links linearly', () => {
+    const image = '/Users/tester/Library/Application Support/Cindy/shot.png';
+    const linkOnly =
+      `[legal-research.md](file:///Users/tester/Library/Application Support/Cindy/legal-research.md) ` +
+      `and [notes](/Users/tester/Library/Application Support/notes.md#L10-L20) ` +
+      `and ![shot](${image})`;
+    expect(taskImageReferences(linkOnly).map((ref) => ref.url)).toEqual([image]);
+
+    const repeatedUnclosed =
+      '[a](/Users/tester/Application Support/ '.repeat(1_500) + `![shot](${image})`;
+    const started = process.threadCpuUsage();
+    expect(taskImageReferences(repeatedUnclosed).map((ref) => ref.url)).toEqual([image]);
+    expect(cpuMillisecondsSince(started)).toBeLessThan(1_500);
+  });
 });

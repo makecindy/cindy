@@ -1045,6 +1045,60 @@ describe('workspace layout across updates', () => {
     expect(await run(controller, resume('task-2', 'native-child'))).toBe(expected(controller, 'task-2'));
   });
 
+  it.each([
+    { restart: false, locked: false },
+    { restart: true, locked: false },
+    { restart: false, locked: true },
+    { restart: true, locked: true },
+  ])('forks from the expanded layout after continuing a conversation (restart: $restart, locked: $locked)', async ({ restart, locked }) => {
+    const started: Started[] = [];
+    const directories: Array<string | undefined> = [];
+    const options = {
+      nativeId: 'native-source',
+      forkHosted: async (_kind: string, input: { workingDir?: string }) => {
+        directories.push(input.workingDir);
+        return { newSdkSessionId: 'native-child', uuidMap: new Map<string, string>() };
+      },
+    };
+    const remove = fsp.rm;
+    const removal = vi.spyOn(fsp, 'rm').mockImplementation(async (file, opts) => {
+      if (locked && String(file).endsWith('.json') && String(file).startsWith(path.join(runsRoot, 'workspace-layouts') + path.sep)) {
+        throw Object.assign(new Error('locked'), { code: 'EACCES' });
+      }
+      return remove(file, opts);
+    });
+    let host = makeHost(started, options);
+    try {
+      await host.handle(OWNER, { op: 'open', runId: RUN_1, agentKind: 'claude-code', payload: { json: fresh('task-1') } });
+      await waitForStarted(host, OWNER, RUN_1);
+      expect(started[0].input.shadowDir).toBe(namedDir(OWNER, 'task-1'));
+      await host.handle(OWNER, { op: 'close', runId: RUN_1, mode: 'close', reason: 'navigation' });
+      const json = {
+        ...resume('task-1', options.nativeId),
+        workspace: { workingDir: '/d'.repeat(20), platform: 'darwin', shell: 'zsh' },
+        ancestorFiles: [{ up: 15, name: 'CLAUDE.md', data: Buffer.from('rules').toString('base64') }],
+      };
+      await host.handle(OWNER, { op: 'open', runId: RUN_2, agentKind: 'claude-code', payload: { json } });
+      await waitForStarted(host, OWNER, RUN_2);
+      expect(started[1].input.shadowDir).toBe(shadowDir(OWNER, 'task-1'));
+      await host.handle(OWNER, { op: 'call', runId: RUN_2, callId: CALL_1, method: 'send',
+        payload: { json: [{ content: 'continue', attachments: [] }] } });
+      await vi.waitFor(() => expect(started[1].sends).toHaveLength(1));
+      await host.handle(OWNER, { op: 'close', runId: RUN_2, mode: 'close', reason: 'navigation' });
+      if (restart) {
+        locked = false;
+        await host.dispose();
+        host = makeHost([], options);
+      }
+      await host.handle(OWNER, { op: 'fork', sourceSessionId: 'task-1', newSessionId: 'task-2',
+        agentKind: 'claude-code', sourceSdkSessionId: options.nativeId, model: 'claude-opus', upToMessageId: 'latest' });
+      expect(directories).toEqual([started[1].input.shadowDir]);
+    } finally {
+      removal.mockRestore();
+      await host.dispose();
+    }
+  });
+
   it('forgets the directory records of a removed user', async () => {
     await run(GUEST, fresh('task-1'), 'claude-code', { nativeId: 'native-guest' });
     await run(OWNER, fresh('task-1'), 'claude-code', { nativeId: 'native-owner' });

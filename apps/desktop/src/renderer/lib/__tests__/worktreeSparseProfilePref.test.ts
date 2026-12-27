@@ -27,6 +27,11 @@ describe('worktreeSparseProfilePref', () => {
 
     writeWorktreeSparseProfilePref(null, '/repo/a', null);
     expect(readWorktreeSparseProfilePref(null, '/repo/a')).toBeNull();
+
+    writeWorktreeSparseProfilePref('remote-1', '/srv/project', 'docs-tools');
+    writeWorktreeSparseProfilePref('remote-1', '/srv/project ', 'ugc-code');
+    expect(readWorktreeSparseProfilePref('remote-1', '/srv/project')).toBe('docs-tools');
+    expect(readWorktreeSparseProfilePref('remote-1', '/srv/project ')).toBe('ugc-code');
   });
 
   it('resolves effective sparse profile respecting explicit full choice, repo default, and deleted profiles', () => {

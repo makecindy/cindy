@@ -68,9 +68,20 @@ export async function rawReadFile(absPath: string): Promise<Buffer> {
   return fsp.readFile(absPath);
 }
 
-function textOrNull(data: Buffer): string | null {
+function utf8OrNull(data: Buffer): string | null {
   const text = data.toString('utf8');
-  return data.includes(0) || !Buffer.from(text, 'utf8').equals(data) ? null : text;
+  return Buffer.from(text, 'utf8').equals(data) ? text : null;
+}
+
+function textOrNull(data: Buffer): string | null {
+  return data.includes(0) ? null : utf8OrNull(data);
+}
+
+function notUtf8Result(displayPath: string): ToolResult {
+  return textResult(
+    `Cannot edit ${displayPath}: the file is not valid UTF-8, so editing it as text would damage its contents. Use Bash with a tool that keeps the file's original encoding instead.`,
+    true,
+  );
 }
 
 export async function readExistingText(absPath: string): Promise<string | null> {
@@ -617,7 +628,8 @@ export async function ccEdit(
   }
   const problem = await readState.check(absPath);
   if (problem) return textResult(problem, true);
-  const original = await fsp.readFile(absPath, 'utf8');
+  const original = utf8OrNull(await fsp.readFile(absPath));
+  if (original === null) return notUtf8Result(displayPath);
   const crlf = original.includes('\r\n');
   const originalText = crlf ? original.replace(/\r\n/g, '\n') : original;
   const edit = mapEdit?.(oldString, newString, originalText) ?? { oldString, newString };
@@ -682,6 +694,7 @@ export async function ccNotebookEdit(
   readState: ReadStateTracker,
   hooks: FileWriteHooks,
   mapSource: (source: string, original?: string) => string = (source) => source,
+  displayPath = absPath,
 ): Promise<ToolResult> {
   if (path.extname(absPath).toLowerCase() !== '.ipynb') {
     return textResult('File must be a Jupyter notebook (.ipynb file). For editing other file types, use the Edit tool.', true);
@@ -690,7 +703,8 @@ export async function ccNotebookEdit(
   if (!stat) return textResult('Notebook file does not exist.', true);
   const problem = await readState.check(absPath);
   if (problem) return textResult(problem, true);
-  const raw = await fsp.readFile(absPath, 'utf8');
+  const raw = utf8OrNull(await fsp.readFile(absPath));
+  if (raw === null) return notUtf8Result(displayPath);
   let notebook: Notebook;
   try {
     notebook = JSON.parse(raw) as Notebook;
