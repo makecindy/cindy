@@ -3,6 +3,7 @@ import type { ProviderErrorCode } from './providerErrors.js';
 
 export interface DetectionCatalog {
   ok: boolean;
+  complete?: boolean;
   models?: DiscoveredModel[];
   code?: ProviderErrorCode;
   status?: number;

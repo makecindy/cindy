@@ -4,6 +4,7 @@ import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../
 import { withCrossProcessLock } from '../../../../desktop/src/main/device-link/crossProcessLock.js';
 import { getDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
+import type { LockedPublication } from '../../../../desktop/src/main/maker-host/override-settings-file.js';
 import { inspectSettingsJson } from '../../../../desktop/src/main/maker-host/inspect-settings-json.js';
 import { createLspSettingsOwner } from '../../../../desktop/src/main/maker-host/lspSettingsOwnerCore.js';
 import { getUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
@@ -38,7 +39,7 @@ export function createLspWriteOwner(ports: LspWritePorts) {
   const file = path.join(profile, 'lsp-mode-settings.json');
   const settings = createLspSettingsOwner(() => profile, ports.log, 'host');
 
-  return async (ctx: HostIpcHandlerContext, scope: SessionRequestScope, enabled: unknown) => {
+  return async (ctx: HostIpcHandlerContext, scope: SessionRequestScope, enabled: unknown, publishLocked?: LockedPublication) => {
     if (typeof enabled !== 'boolean') throwIpcError('INVALID_PARAMS', 'lsp mode enabled required (boolean)');
     const lease = ports.admission();
     const proof = ports.exclusive?.();
@@ -88,7 +89,11 @@ export function createLspWriteOwner(ports: LspWritePorts) {
         if (before.status !== 'ready' || before.missing !== (original === null) ||
             Object.keys(before.raw).some(key => key !== 'enabled') ||
             ('enabled' in before.raw && typeof before.raw.enabled !== 'boolean')) unavailable();
-        writer.writeLspModeEnabled(enabled, unchanged);
+        const commit = () => writer.writeLspModeEnabled(enabled, unchanged);
+        if (publishLocked) {
+          if ('enabled' in before.raw) unavailable();
+          await publishLocked(commit);
+        } else commit();
         const published = revision(file);
         const saved = settings.inspectLspModeSettings();
         if (!published || revision(file) !== published || saved.status !== 'ready' ||

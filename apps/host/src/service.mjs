@@ -1,5 +1,5 @@
 import { routeHostTerminal } from './ipc-bindings/terminal.ts';
-import { holdError } from './agent/profile-hold.ts';
+import { holdError, runHostRequest } from './agent/profile-hold.ts';
 import { clientErrorMessage } from './client-error.mjs';
 import { HOST_BROWSER_SETTINGS_ACTIONS } from '@cindy/maker-shared/host-channel-contract';
 import { readScopedHostSession } from './session-read-scope.ts';
@@ -20,7 +20,7 @@ export const HOST_PATHS_ALLOWED_WHILE_HELD = Object.freeze({
     '/api/plugin-engines/list', '/api/plugin-engines/usage',
     '/api/agents/codex-runtime-route', '/api/model-access', '/api/usage/model-pricing', '/api/usage/reference-model-pricing',
     '/api/interactions/pending', '/api/input/projection', '/api/agent-commands', '/api/agent-skills', '/api/capabilities',
-    '/api/right-sidebar-tabs/list',
+    '/api/right-sidebar-tabs/list', '/api/bots/list', '/api/bots/get',
     '/api/terminal/list-available-shells', '/api/terminal/get-default-shell-pref',
     '/api/model-groups/get', '/api/model-groups/resolve', '/api/model-groups/get-session-binding',
     '/api/model-groups/switch-offer', '/api/model-groups/decisions', '/api/model-groups/settings-read',
@@ -54,6 +54,11 @@ function inputOptions({ item, options }, context) {
 }
 
 export function createHostService(deps) {
+  const invoke = createServiceInvoke(deps);
+  return (...request) => runHostRequest(() => invoke(...request));
+}
+
+function createServiceInvoke(deps) {
   return async function invoke(pathname, body = {}, context = {}) {
     const url = { pathname };
     const held = deps.profileHold?.();
@@ -278,6 +283,12 @@ export function createHostService(deps) {
     }
     if (url.pathname === '/api/sessions/delete') {
         return { status: 200, body: await deps.deleteSession(String(body.sessionId ?? '')) };
+    }
+    if (url.pathname === '/api/bots/list') {
+        return { status: 200, body: await deps.bots.list(body) };
+    }
+    if (url.pathname === '/api/bots/get') {
+        return { status: 200, body: await deps.bots.get(body?.botId) };
     }
     if (url.pathname === '/api/sessions/get') {
         return readScopedHostSession(deps, body, context.trustedNativeClient);

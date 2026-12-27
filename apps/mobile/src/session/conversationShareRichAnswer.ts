@@ -86,7 +86,7 @@ export function conversationShareReadableBody(
   if (message.kind !== "assistant") return source;
   return splitRichAnswer(source)
     .map((part) => {
-      if (part.kind === "markdown") return part.source;
+      if (part.kind !== "rich") return part.source;
       const { doc, values, children } = shareRichDocument(
         part.source,
         message.richValues?.[part.key],

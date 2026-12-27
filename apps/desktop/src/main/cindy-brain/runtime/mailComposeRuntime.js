@@ -373,6 +373,19 @@ var cindyMail = (function () {
       return JSON.stringify(JSON.parse(value || '[]').map(a =>
         [a.key, (a.contentId || '').replace(/^<|>$/g, ''), a.filename, a.bytes]).sort());
     }
+    function removedAttachmentKeys(before, after) {
+      const original = JSON.parse(before), kept = new Set(JSON.parse(after).map(file => file.key));
+      const remaining = original.filter(file => kept.has(file.key));
+      if (remaining.length === original.length ||
+          comparable('attachmentItems', JSON.stringify(remaining)) !== comparable('attachmentItems', after)) return;
+      return new Set(original.filter(file => !kept.has(file.key)).map(file => file.key));
+    }
+    function attachmentInputBase(edit, displayed, incoming) {
+      const current = edit.fields.attachmentItems;
+      if (displayed !== current && current === edit.inputFields?.attachmentItems &&
+          displayed === draftValues(edit.readBack).attachmentItems && removedAttachmentKeys(current, incoming)) return current;
+      return displayed;
+    }
     function sameFields(a, b) {
       return Object.keys(b).every(name => comparable(name, a[name]) === comparable(name, b[name]));
     }
@@ -460,7 +473,7 @@ var cindyMail = (function () {
             throw new Error('Mail draft unavailable');
           }
           const remote = draftValues(readBack);
-          const local = { ...remote, ...Object.fromEntries(card.fields.map(f => [f.name, f.value])) };
+          const local = { ...remote, ...Object.fromEntries(card.fields.filter(f => f.name !== 'attachmentBase').map(f => [f.name, f.value])) };
           const base = card.baseValues;
           const merged = mergeFields(base, local, remote);
           const active = await mailRecords(records => {
@@ -550,6 +563,10 @@ var cindyMail = (function () {
       var values = Object.fromEntries(fields.map((f) => [f.name, f.value]));
       var key = renderOnly ? settledKey : crypto.randomUUID();
       if (!editor || (!editor.editable && !adapter.richText) || fields.some(f => typeof f.value !== 'string' || f.value.length > (f.name.endsWith('Html') ? 64000 : 16000))) return false;
+      if (adapter.richText && validBaseValues({ ...values, attachmentBase: values.attachmentItems })) {
+        const snapshot = { name: 'attachmentBase', label: 'Attachments', kind: 'hidden', value: values.attachmentItems };
+        if (JSON.stringify([...fields, snapshot]).length <= 200000) fields.push(snapshot);
+      }
       const activeEdit = mailEdits.get(key);
       const parent = quoteParent(readBack);
       const displayed = hasQuote(values);
@@ -948,12 +965,29 @@ var cindyMail = (function () {
               ...(adapter.richText ? { bodyHtml: fields.bodyHtml, quoteHtml: fields.quoteHtml } : {}) } };
           }
           const observed = draftValues(edit.readBack);
+          let attachmentConflict = false;
+          if (adapter.richText && additions.length && edit.fields.attachmentItems !== fields.attachmentItems) {
+            const removed = removedAttachmentKeys(fields.attachmentItems, edit.fields.attachmentItems);
+            if (removed && removedAttachmentKeys(observed.attachmentItems, fields.attachmentItems)) {
+              edit.fields.attachmentItems = JSON.stringify(JSON.parse(observed.attachmentItems).filter(file => !removed.has(file.key)));
+            } else if (comparable('attachmentItems', observed.attachmentItems) !== comparable('attachmentItems', fields.attachmentItems)) {
+              attachmentConflict = true;
+            }
+          }
           const lostQuote = hasQuote(fields) && (!sameParent || (fields.quote && !observed.quote) || (fields.quoteHtml && !observed.quoteHtml));
-          if (lostQuote || (clearingQuote && hasQuote(observed))) {
+          if (attachmentConflict || lostQuote || (clearingQuote && hasQuote(observed))) {
             record.fingerprint = edit.readBack.fingerprint;
             record.locator = edit.readBack.locator;
             record.state = 'draft';
             await mailRecords(records => { records[key] = record; }, key);
+            if (attachmentConflict) {
+              edit.additions = (edit.additions || []).filter(a => !additions.includes(a));
+              edit.conflictBase = fields;
+              const err = await conflictError(['attachmentItems']);
+              edit.error = err;
+              await showMailDraft({ callId: record.callId, sourceCallId }, selected, edit.readBack, err.message, key, edit.fields, true, false, undefined, () => canPublishActive() && edit.error === err);
+              return err;
+            }
             if (!quoteRepaired && sameParent && !edit.readBack.editor.quoteInBody && comparable('body', fields.body) === comparable('body', observed.body) &&
                 (!adapter.richText || comparable('bodyHtml', fields.bodyHtml) === comparable('bodyHtml', observed.bodyHtml))) {
               quoteRepaired = true;
@@ -973,7 +1007,7 @@ var cindyMail = (function () {
           }
           if (adapter.richText) {
             edit.additions = (edit.additions || []).filter(a => !additions.includes(a));
-            if (edit.fields.attachmentItems === fields.attachmentItems) edit.fields.attachmentItems = draftValues(edit.readBack).attachmentItems;
+            if (edit.fields.attachmentItems === fields.attachmentItems) edit.fields.attachmentItems = observed.attachmentItems;
             if (edit.fields.bodyHtml === fields.bodyHtml) edit.fields.bodyHtml = edit.readBack.editor.bodyHtml || '';
             if (edit.fields.quote === fields.quote) edit.fields.quoteHtml = edit.readBack.editor.quoteHtml || '';
           }
@@ -1238,11 +1272,15 @@ var cindyMail = (function () {
         !edit.sending &&
         message.formValues &&
         Object.keys(message.formValues).some(
-          (name) => message.formValues[name] !== edit.fields[name],
+          (name) => name !== 'attachmentBase' && message.formValues[name] !== edit.fields[name],
         )
       ) {
-        const incoming = { ...edit.fields, ...message.formValues };
-        const base = edit.error?.stale ? edit.conflictBase : edit.inputFields || edit.fields;
+        const { attachmentBase, ...submitted } = message.formValues;
+        const incoming = { ...edit.fields, ...submitted };
+        let base = edit.error?.stale ? edit.conflictBase : edit.inputFields || edit.fields;
+        if (adapter.richText && !edit.error?.stale && attachmentBase !== undefined) {
+          base = { ...base, attachmentItems: attachmentInputBase(edit, attachmentBase, incoming.attachmentItems) };
+        }
         const merged = mergeFields(base, incoming, edit.error?.stale ? draftValues(edit.readBack) : edit.fields);
         if (adapter.richText && incoming.quote !== base?.quote && incoming.quoteHtml === base?.quoteHtml) {
           merged.fields.quoteHtml = merged.fields.quote

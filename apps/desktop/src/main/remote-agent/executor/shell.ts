@@ -141,6 +141,93 @@ function terminate(child: ChildProcess): void {
   });
 }
 
+function siblingGitTool(shellFile: string, name: string): string | null {
+  const dir = path.dirname(shellFile);
+  for (const candidate of [path.join(dir, name), path.join(dir, '..', 'usr', 'bin', name)]) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+function runWindowsTool(file: string, args: string[], timeoutMs: number): Promise<string> {
+  return new Promise((resolve) => {
+    let output = '';
+    let done = false;
+    let child: ChildProcess;
+    const finish = (): void => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(output);
+    };
+    try { child = spawn(file, args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }); }
+    catch { resolve(''); return; }
+    child.stdout?.on('data', (chunk: Buffer) => { output += chunk.toString(); });
+    child.once('error', finish);
+    child.once('close', finish);
+    const timer = setTimeout(() => { try { child.kill(); } catch {} finish(); }, timeoutMs);
+    timer.unref?.();
+  });
+}
+
+export interface CleanupWindowsDeps {
+  readPgidFile?: () => Promise<string>;
+  resolveTool?: (name: string) => string | null;
+  runTool?: (file: string, args: string[], timeoutMs: number) => Promise<string>;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+export async function cleanupWindowsMsysGroup(child: ChildProcess, file: ScriptFile, shell: ExecutorShell, budgetMs = 1_500, deps: CleanupWindowsDeps = {}): Promise<boolean> {
+  if (process.platform !== 'win32' || shell.dialect !== 'bash') return false;
+  const now = deps.now ?? Date.now;
+  const deadline = now() + budgetMs;
+  const runTool = async (tool: string, args: string[], timeoutMs: number): Promise<string> => {
+    try { return await (deps.runTool ?? runWindowsTool)(tool, args, timeoutMs); }
+    catch { return ''; }
+  };
+  const resolveTool = deps.resolveTool ?? ((name: string) => siblingGitTool(shell.file, name));
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const remaining = (): number => Math.max(0, deadline - now());
+  const childPid = child.pid;
+  let pgid: number | undefined;
+  let bashWinPid: number | undefined;
+  const readPgid = async (): Promise<void> => {
+    try {
+      const match = /^(\d+)(?:\s+(\d+))?\s*$/.exec(await (deps.readPgidFile ? deps.readPgidFile() : fsp.readFile(path.join(file.dir, '.cindy-pgid'), 'utf8')));
+      if (match) { pgid = Number(match[1]); bashWinPid = match[2] ? Number(match[2]) : undefined; }
+    } catch {}
+  };
+  await readPgid();
+  if ((pgid === undefined || bashWinPid === undefined) && child.exitCode === null && child.signalCode === null && remaining() > 0) {
+    const waitUntil = Math.min(deadline, now() + 300);
+    while (pgid === undefined || bashWinPid === undefined) {
+      if (child.exitCode !== null || child.signalCode !== null || now() >= waitUntil || remaining() <= 0) break;
+      await sleep(Math.min(30, waitUntil - now(), remaining()));
+      await readPgid();
+    }
+  }
+  let groupValidated = false;
+  const winPids = new Set<number>();
+  const ps = resolveTool('ps.exe');
+  if (pgid !== undefined && bashWinPid !== undefined && ps && remaining() > 0) {
+    const listing = await runTool(ps, [], remaining());
+    const rows = listing.split(/\r?\n/).map((line) => /^(?:[A-Z]\s+)?(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\b/.exec(line.trim())).filter(Boolean) as RegExpExecArray[];
+    const leader = rows.find((row) => Number(row[1]) === pgid);
+    if (leader && Number(leader[4]) === bashWinPid) {
+      groupValidated = true;
+      for (const row of rows) if (Number(row[3]) === pgid) winPids.add(Number(row[4]));
+    }
+  }
+  const pids: number[] = [];
+  if (childPid !== undefined && child.exitCode === null && child.signalCode === null) pids.push(childPid);
+  if (groupValidated) for (const pid of winPids) if (!pids.includes(pid)) pids.push(pid);
+  if (pids.length && remaining() > 0) await runTool('taskkill', ['/T', '/F', ...pids.flatMap((pid) => ['/pid', String(pid)])], remaining());
+  const kill = resolveTool('kill.exe');
+  if (kill && groupValidated && remaining() > 0) await runTool(kill, ['-9', '--', `-${pgid}`], remaining());
+  return groupValidated;
+}
+
 export interface RunResult {
   output: Buffer;
   exitCode: number | null;
@@ -188,11 +275,12 @@ async function writeScriptFile(
   shell: ExecutorShell,
   cwd: string,
   body: string,
+  trackMsysGroup = false,
 ): Promise<ScriptFile> {
   const dir = await fsp.mkdtemp(path.join(baseDir, 'cindy-run-'));
   const content = shell.dialect === 'cmd'
     ? `@echo off\r\ncd /d "${cwd.replace(/"/g, '')}" || exit /b 1\r\n${body}\r\n`
-    : `cd -- ${shellQuote(cwd)} || exit 1\n${body}\n`;
+    : `${trackMsysGroup ? 'read -r __cindy_winpid < /proc/$$/winpid 2>/dev/null; printf \'%s %s\\n\' "$$" "$__cindy_winpid" > .cindy-pgid\n' : ''}cd -- ${shellQuote(cwd)} || exit 1\n${body}\n`;
   await fsp.writeFile(path.join(dir, shell.scriptName), content);
   return {
     dir,
@@ -210,7 +298,7 @@ export function runOnce(script: string, opts: RunOptions): Promise<RunResult> {
       const shell = resolveExecutorShell();
       let file: ScriptFile;
       try {
-        file = await writeScriptFile(os.tmpdir(), shell, opts.cwd, script);
+        file = await writeScriptFile(os.tmpdir(), shell, opts.cwd, script, process.platform === 'win32' && shell.dialect === 'bash');
       } catch (error) {
         reject(error);
         return;
@@ -238,34 +326,84 @@ export function runOnce(script: string, opts: RunOptions): Promise<RunResult> {
       const buffer = new OutputBuffer(RUN_MAX_OUTPUT_BYTES);
       let timedOut = false;
       let aborted = false;
+      let settled = false;
+      let stopping = false;
+      let timer: NodeJS.Timeout | undefined;
+      let fallbackTimer: NodeJS.Timeout | undefined;
+      let stopCleanup: Promise<boolean | void> | undefined;
+      let onAbort: () => void;
+      const clearTimers = (): void => {
+        if (timer) clearTimeout(timer);
+        if (fallbackTimer) clearTimeout(fallbackTimer);
+      };
       const onChunk = (chunk: Buffer) => {
+        if (settled) return;
         buffer.push(chunk);
         opts.onData?.(chunk);
       };
       child.stdout?.on('data', onChunk);
       child.stderr?.on('data', onChunk);
-      const timer = opts.timeoutMs && opts.timeoutMs > 0
+      const settle = (code: number | null): void => {
+        if (settled) return;
+        settled = true;
+        clearTimers();
+        opts.signal?.removeEventListener('abort', onAbort);
+        child.stdout?.off('data', onChunk);
+        child.stderr?.off('data', onChunk);
+        void file.cleanup();
+        resolve({ output: buffer.toBuffer(), exitCode: code, timedOut, aborted });
+      };
+      const stopChild = (): void => {
+        if (stopping || settled) return;
+        stopping = true;
+        if (timer) clearTimeout(timer);
+        opts.signal?.removeEventListener('abort', onAbort);
+        const windowsBash = process.platform === 'win32' && shell.dialect === 'bash';
+        const hardDeadline = Date.now() + KILL_GRACE_MS + 500;
+        if (windowsBash) {
+          stopCleanup = cleanupWindowsMsysGroup(child, file, shell, Math.max(0, hardDeadline - Date.now())).catch(() => false).finally(() => {
+            if (!settled) terminate(child);
+          });
+        } else {
+          terminate(child);
+          stopCleanup = Promise.resolve();
+        }
+        fallbackTimer = setTimeout(() => {
+          if (settled) return;
+          try { killTree(child, 'SIGKILL'); } catch {}
+          try { child.stdout?.destroy(); } catch {}
+          try { child.stderr?.destroy(); } catch {}
+          if (settled) return;
+          settle(child.exitCode);
+        }, KILL_GRACE_MS + 500);
+        fallbackTimer.unref?.();
+      };
+      timer = opts.timeoutMs && opts.timeoutMs > 0
         ? setTimeout(() => {
+            if (stopping || settled) return;
             timedOut = true;
-            terminate(child);
+            stopChild();
           }, opts.timeoutMs)
         : undefined;
-      const onAbort = () => {
+      onAbort = () => {
+        if (stopping || settled) return;
         aborted = true;
-        terminate(child);
+        stopChild();
       };
       opts.signal?.addEventListener('abort', onAbort, { once: true });
       child.once('error', (error) => {
-        if (timer) clearTimeout(timer);
+        if (settled) return;
+        settled = true;
+        clearTimers();
         opts.signal?.removeEventListener('abort', onAbort);
+        child.stdout?.off('data', onChunk);
+        child.stderr?.off('data', onChunk);
         void file.cleanup();
         reject(error);
       });
       child.once('close', (code) => {
-        if (timer) clearTimeout(timer);
-        opts.signal?.removeEventListener('abort', onAbort);
-        void file.cleanup();
-        resolve({ output: buffer.toBuffer(), exitCode: code, timedOut, aborted });
+        if (!stopping) settle(code);
+        else void Promise.resolve(stopCleanup).catch(() => undefined).finally(() => settle(code));
       });
     })();
   });
@@ -316,7 +454,10 @@ interface BackgroundJob {
   kind: 'work' | 'service';
   outputPath: string;
   child: ChildProcess;
-  cleanupScript: () => Promise<void>;
+  file: ScriptFile;
+  shell: ExecutorShell;
+  stopCleanup?: Promise<void>;
+  stopCleanupDone?: boolean;
   exitCode: number | null;
   done: boolean;
   exited: boolean;
@@ -331,6 +472,23 @@ interface BackgroundJob {
   terminalTaskUpdateEmitted: boolean;
   timeoutTimer?: ReturnType<typeof setTimeout>;
   timeoutFallbackTimer?: ReturnType<typeof setTimeout>;
+}
+
+function stopBackgroundChild(job: BackgroundJob): Promise<void> {
+  if (process.platform === 'win32' && job.shell.dialect === 'bash' && !job.stopCleanupDone) {
+    if (!job.stopCleanup) {
+      job.stopCleanup = cleanupWindowsMsysGroup(job.child, job.file, job.shell, KILL_GRACE_MS + 500)
+        .catch(() => false)
+        .finally(() => {
+          job.stopCleanupDone = true;
+          if (job.child.exitCode === null && job.child.signalCode === null) terminate(job.child);
+        })
+        .then(() => undefined, () => undefined);
+    }
+    return job.stopCleanup;
+  }
+  terminate(job.child);
+  return Promise.resolve();
 }
 
 export interface ShellSessionOptions {
@@ -405,7 +563,7 @@ export class ShellSession {
         if (this.opts.isAllowedCwd(next)) this.cwd = next;
         else {
           this.cwd = this.opts.workingDir;
-          resetNote = `\nShell cwd was reset to ${this.opts.workingDir}`;
+          resetNote = `\nShell working directory was outside the project and was reset to the project directory: ${this.opts.workingDir}`;
         }
       }
     } catch {
@@ -446,7 +604,7 @@ export class ShellSession {
     const body = shell.dialect === 'cmd' ? command : `eval ${shellQuote(command)} < /dev/null`;
     let file: ScriptFile;
     try {
-      file = await writeScriptFile(this.tempDir, shell, startCwd, body);
+      file = await writeScriptFile(this.tempDir, shell, startCwd, body, process.platform === 'win32' && shell.dialect === 'bash');
     } catch (error) {
       return { text: `Failed to start command: ${(error as Error).message}`, isError: true };
     }
@@ -492,7 +650,8 @@ export class ShellSession {
       kind,
       outputPath,
       child,
-      cleanupScript: file.cleanup,
+      file,
+      shell,
       exitCode: null,
       done: false,
       exited: false,
@@ -550,8 +709,12 @@ export class ShellSession {
     };
     child.once('exit', (code) => {
       job.exited = true;
-      void file.cleanup();
-      finalize(code, false);
+      const finish = (): void => {
+        void job.file.cleanup();
+        finalize(code, false);
+      };
+      if (job.stopCleanup) void job.stopCleanup.finally(finish);
+      else finish();
     });
     child.once('error', () => {
       job.exited = true;
@@ -563,7 +726,7 @@ export class ShellSession {
         job.timeoutTimer = undefined;
         if (this.closed || job.done || job.killed) return;
         job.timedOut = true;
-        terminate(job.child);
+        void stopBackgroundChild(job);
         job.timeoutFallbackTimer = setTimeout(() => {
           job.timeoutFallbackTimer = undefined;
           if (!job.exited) killTree(job.child, 'SIGKILL');
@@ -661,7 +824,7 @@ export class ShellSession {
     job.killed = true;
     job.completedObserved = true;
     this.opts.onBackgroundJobObserved?.(id);
-    terminate(job.child);
+    void stopBackgroundChild(job);
     this.syncBackgroundWork();
     this.emitBackgroundTaskUpdate(job, 'stopped');
     return { text: `Successfully killed background command ${id} (${job.command})`, isError: false };
@@ -768,6 +931,7 @@ export class ShellSession {
     this.closed = true;
     this.foregroundAbort.abort();
     this.syncBackgroundWork();
+    const stopping: Promise<void>[] = [];
     for (const job of this.jobs.values()) {
       if (job.timeoutTimer) {
         clearTimeout(job.timeoutTimer);
@@ -780,8 +944,15 @@ export class ShellSession {
       if (!job.done && !job.killed) {
         this.emitBackgroundTaskUpdate(job, 'stopped');
       }
-      if (!job.exited) terminate(job.child);
-      await job.cleanupScript();
+      if (!job.exited) {
+        stopping.push(stopBackgroundChild(job));
+      } else if (job.stopCleanup) {
+        stopping.push(job.stopCleanup);
+      }
+    }
+    await Promise.all(stopping);
+    for (const job of this.jobs.values()) {
+      await job.file.cleanup();
       await fsp.rm(job.outputPath, { force: true });
     }
     this.jobs.clear();

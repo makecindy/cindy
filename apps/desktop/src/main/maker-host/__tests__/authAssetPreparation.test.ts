@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { PreparationCache } from '../preparation-cache.js';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, promises as fs, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -15,6 +15,7 @@ const state = vi.hoisted(() => ({
   fingerprint: 'fp-1',
   readFingerprint: vi.fn(),
   projectionHome: '',
+  homeDir: '',
   logs: [] as Array<{ level: string; scope: string; warning?: unknown }>,
 }));
 vi.mock('electron', () => ({ app: { getPath: () => '', getAppPath: () => '', isPackaged: true }, safeStorage: {} }));
@@ -26,6 +27,19 @@ vi.mock('../../appSessionState.js', async (original) => ({
   isAppSessionBoundaryPending: () => state.boundary,
 }));
 vi.mock('../codex-global-plugins.js', () => ({ prepareCodexGlobalPluginsBridge: state.bridge }));
+vi.mock('../codex-global-rules.js', async (original) => {
+  const actual = await original<typeof import('../codex-global-rules.js')>();
+  return {
+    ...actual,
+    prepareCodexGlobalRulesCopy: (
+      codexHome: string,
+      opts?: { homeDir?: string; sourceCodexHome?: string },
+    ) => actual.prepareCodexGlobalRulesCopy(
+      codexHome,
+      state.homeDir && !opts?.homeDir && !opts?.sourceCodexHome ? { ...opts, homeDir: state.homeDir } : opts,
+    ),
+  };
+});
 vi.mock('../codex-global-skills.js', async (original) => ({
   ...await original<typeof import('../codex-global-skills.js')>(),
   prepareCodexGlobalSkillsLinks: state.codexLinks,
@@ -38,12 +52,13 @@ vi.mock('../shared-global-skills.js', async (original) => ({
   ...await original<typeof import('../shared-global-skills.js')>(),
   prepareSharedGlobalSkillLinks: state.links,
   sharedGlobalSkillLinksFingerprint: async () => {
-    state.readFingerprint();
+    const snapshot = state.fingerprint;
+    await state.readFingerprint();
     return state.projectionHome
       ? (await original<typeof import('../shared-global-skills.js')>()).sharedGlobalSkillLinksFingerprint({
           homeDir: state.projectionHome, isCrossAgentSyncEnabled: () => true,
         })
-      : state.fingerprint;
+      : snapshot;
   },
 }));
 vi.mock('../built-in-skills.js', async (original) => ({
@@ -79,7 +94,8 @@ beforeEach(() => {
   state.codexLinks.mockReset().mockResolvedValue({ changed: false, sources: [], warnings: [] });
   state.managedSkills = [];
   state.fingerprint = 'fp-1';
-  state.readFingerprint.mockClear();
+  state.homeDir = '';
+  state.readFingerprint.mockReset();
   state.logs = [];
 });
 
@@ -151,6 +167,104 @@ describe('asset preparation boundaries', () => {
       state.projectionHome = '';
       rmSync(home, { recursive: true, force: true });
     }
+  });
+
+  it('shares staggered requests through the first fingerprint but checks again after preparation', async () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), 'cindy-skill-overlap-'));
+    const root = path.join(home, '.agents', 'skills');
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const readdir = fs.readdir;
+    const reader = vi.spyOn(fs, 'readdir').mockImplementation(async (...args: Parameters<typeof readdir>) => {
+      if (args[0] === root) {
+        started.resolve();
+        await gate.promise;
+      }
+      return readdir(...args);
+    });
+    try {
+      state.projectionHome = home;
+      mkdirSync(root, { recursive: true });
+      state.links.mockResolvedValue({ changed: false, warnings: [], persistentWarnings: [] });
+      const adapter = new DesktopClaudeAuthAdapter();
+      const first = adapter.ensureSharedGlobalSkills();
+      await started.promise;
+      const second = adapter.ensureSharedGlobalSkills();
+      await new Promise<void>(resolve => setImmediate(resolve));
+      const readsBeforeRelease = state.readFingerprint.mock.calls.length;
+      gate.resolve();
+      await Promise.all([first, second]);
+      expect(readsBeforeRelease).toBe(1);
+      expect(state.readFingerprint).toHaveBeenCalledTimes(2);
+      expect(state.links).toHaveBeenCalledOnce();
+      await adapter.ensureSharedGlobalSkills();
+      expect(state.readFingerprint).toHaveBeenCalledTimes(3);
+    } finally {
+      gate.resolve();
+      reader.mockRestore();
+      state.projectionHome = '';
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('rechecks a warm snapshot once for all requests arriving after a change during the read', async () => {
+    state.links.mockResolvedValue({ changed: false, warnings: [], persistentWarnings: [] });
+    const adapter = new DesktopClaudeAuthAdapter();
+    await adapter.ensureSharedGlobalSkills();
+    const gate = Promise.withResolvers<void>();
+    state.readFingerprint.mockClear().mockReturnValueOnce(gate.promise);
+    const first = adapter.ensureSharedGlobalSkills();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    state.fingerprint = 'fp-2';
+    const second = adapter.ensureSharedGlobalSkills();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const third = adapter.ensureSharedGlobalSkills();
+    gate.resolve();
+    await Promise.all([first, second, third]);
+    expect(state.readFingerprint).toHaveBeenCalledTimes(3);
+    expect(state.links).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not count a verification already in progress as a check for a later change', async () => {
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    state.readFingerprint.mockReturnValueOnce(undefined).mockImplementationOnce(() => {
+      started.resolve();
+      return gate.promise;
+    });
+    state.links.mockResolvedValue({ changed: false, warnings: [], persistentWarnings: [] });
+    const adapter = new DesktopClaudeAuthAdapter();
+    const first = adapter.ensureSharedGlobalSkills();
+    await started.promise;
+    state.fingerprint = 'fp-2';
+    const second = adapter.ensureSharedGlobalSkills();
+    gate.resolve();
+    await Promise.all([first, second]);
+    expect(state.links).toHaveBeenCalledTimes(2);
+    expect(state.readFingerprint).toHaveBeenCalledTimes(4);
+  });
+
+  it('releases a failed fingerprint for retry without clearing another generation in flight', async () => {
+    const oldRead = Promise.withResolvers<void>();
+    const newRead = Promise.withResolvers<void>();
+    state.readFingerprint.mockReturnValueOnce(oldRead.promise).mockReturnValueOnce(newRead.promise);
+    state.links.mockResolvedValue({ changed: false, warnings: [], persistentWarnings: [] });
+    const adapter = new DesktopClaudeAuthAdapter();
+    const first = adapter.ensureSharedGlobalSkills();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    state.owner.generation++;
+    const next = adapter.ensureSharedGlobalSkills();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(state.readFingerprint).toHaveBeenCalledTimes(2);
+    oldRead.reject(new Error('read failed'));
+    await expect(first).rejects.toThrow('read failed');
+    const joined = adapter.ensureSharedGlobalSkills();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(state.readFingerprint).toHaveBeenCalledTimes(2);
+    newRead.reject(new Error('retry'));
+    await expect(Promise.all([next, joined])).rejects.toThrow('retry');
+    await adapter.ensureSharedGlobalSkills();
+    expect(state.links).toHaveBeenCalledOnce();
   });
 
   it('prepares oversized trees once per request without caching an unverifiable result', async () => {
@@ -350,5 +464,131 @@ describe('asset preparation boundaries', () => {
     state.owner.generation += 1;
     await adapter.ensureGlobalCodexSkillsForListing();
     expect(state.codexLinks).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('isolated OpenAI subscription account global rules', () => {
+  const accountId = 'cindy-0123456789ab-11111111-1111-4111-8111-111111111111';
+
+  function makeAccount(configDir: string, assertCurrent = vi.fn()) {
+    return {
+      id: 'cindy-0123456789ab:openai:office',
+      configDir,
+      defaultProfile: false,
+      assertCurrent,
+      readState: async () => ({ authenticated: true }),
+    };
+  }
+
+  it('copies, updates, and removes managed rules for an independent pool account', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-isolated-pool-rules-'));
+    const homeDir = path.join(root, 'home');
+    const sourceDir = path.join(homeDir, '.codex');
+    const configDir = path.join(homeDir, `.codex-${accountId}`);
+    mkdirSync(sourceDir, { recursive: true });
+    state.homeDir = homeDir;
+    writeFileSync(path.join(sourceDir, 'AGENTS.md'), 'POOL-RULES-VERSION-ONE');
+    const assertCurrent = vi.fn();
+    const account = makeAccount(configDir, assertCurrent);
+    const adapter = new DesktopCodexAuthAdapter();
+    try {
+      expect(await adapter.getAuthEnv({ nativeSubscriptionAccount: account }))
+        .toEqual({ CODEX_HOME: configDir });
+      expect(readFileSync(path.join(configDir, 'AGENTS.md'), 'utf8')).toBe('POOL-RULES-VERSION-ONE');
+      expect(existsSync(path.join(configDir, 'AGENTS.md.xdt-managed'))).toBe(true);
+      expect(assertCurrent.mock.calls.length).toBeGreaterThanOrEqual(2);
+
+      writeFileSync(path.join(sourceDir, 'AGENTS.md'), 'POOL-RULES-VERSION-TWO-UPDATED');
+      await adapter.getAuthEnv({ nativeSubscriptionAccount: account });
+      expect(readFileSync(path.join(configDir, 'AGENTS.md'), 'utf8')).toBe('POOL-RULES-VERSION-TWO-UPDATED');
+      expect(existsSync(path.join(configDir, 'AGENTS.md.xdt-managed'))).toBe(true);
+
+      rmSync(path.join(sourceDir, 'AGENTS.md'));
+      await adapter.getAuthEnv({ nativeSubscriptionAccount: account });
+      expect(existsSync(path.join(configDir, 'AGENTS.md'))).toBe(false);
+      expect(existsSync(path.join(configDir, 'AGENTS.md.xdt-managed'))).toBe(false);
+    } finally {
+      state.homeDir = '';
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('copies, updates, and removes managed AGENTS.override.md copies for an independent pool account', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-isolated-pool-override-'));
+    const homeDir = path.join(root, 'home');
+    const sourceDir = path.join(homeDir, '.codex');
+    const configDir = path.join(homeDir, `.codex-${accountId}`);
+    mkdirSync(sourceDir, { recursive: true });
+    state.homeDir = homeDir;
+    writeFileSync(path.join(sourceDir, 'AGENTS.override.md'), 'POOL-OVERRIDE-ONE');
+    const account = makeAccount(configDir);
+    const adapter = new DesktopCodexAuthAdapter();
+    try {
+      await adapter.getAuthEnv({ nativeSubscriptionAccount: account });
+      expect(readFileSync(path.join(configDir, 'AGENTS.override.md'), 'utf8')).toBe('POOL-OVERRIDE-ONE');
+      expect(existsSync(path.join(configDir, 'AGENTS.override.md.xdt-managed'))).toBe(true);
+
+      writeFileSync(path.join(sourceDir, 'AGENTS.override.md'), 'POOL-OVERRIDE-TWO-UPDATED');
+      await adapter.getAuthEnv({ nativeSubscriptionAccount: account });
+      expect(readFileSync(path.join(configDir, 'AGENTS.override.md'), 'utf8')).toBe('POOL-OVERRIDE-TWO-UPDATED');
+
+      rmSync(path.join(sourceDir, 'AGENTS.override.md'));
+      await adapter.getAuthEnv({ nativeSubscriptionAccount: account });
+      expect(existsSync(path.join(configDir, 'AGENTS.override.md'))).toBe(false);
+      expect(existsSync(path.join(configDir, 'AGENTS.override.md.xdt-managed'))).toBe(false);
+    } finally {
+      state.homeDir = '';
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps unmarked user rules in an independent pool account home', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-isolated-pool-user-rules-'));
+    const homeDir = path.join(root, 'home');
+    const sourceDir = path.join(homeDir, '.codex');
+    const configDir = path.join(homeDir, `.codex-${accountId}`);
+    mkdirSync(sourceDir, { recursive: true });
+    mkdirSync(configDir, { recursive: true });
+    state.homeDir = homeDir;
+    writeFileSync(path.join(sourceDir, 'AGENTS.md'), 'GLOBAL BASE RULES');
+    writeFileSync(path.join(sourceDir, 'AGENTS.override.md'), 'GLOBAL OVERRIDE RULES');
+    writeFileSync(path.join(configDir, 'AGENTS.md'), 'LOCAL USER BASE RULES');
+    writeFileSync(path.join(configDir, 'AGENTS.override.md'), 'LOCAL USER OVERRIDE RULES');
+    const adapter = new DesktopCodexAuthAdapter();
+    try {
+      await adapter.getAuthEnv({ nativeSubscriptionAccount: makeAccount(configDir) });
+      expect(readFileSync(path.join(configDir, 'AGENTS.md'), 'utf8')).toBe('LOCAL USER BASE RULES');
+      expect(readFileSync(path.join(configDir, 'AGENTS.override.md'), 'utf8')).toBe('LOCAL USER OVERRIDE RULES');
+      expect(existsSync(path.join(configDir, 'AGENTS.md.xdt-managed'))).toBe(false);
+      expect(existsSync(path.join(configDir, 'AGENTS.override.md.xdt-managed'))).toBe(false);
+    } finally {
+      state.homeDir = '';
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('does not write into the user Codex home or unmanaged directories', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-isolated-pool-skip-'));
+    const homeDir = path.join(root, 'home');
+    const userCodexHome = path.join(homeDir, '.codex');
+    mkdirSync(userCodexHome, { recursive: true });
+    state.homeDir = homeDir;
+    writeFileSync(path.join(userCodexHome, 'AGENTS.md'), 'USER CODEX RULES');
+    const unknownDir = path.join(root, '.codex-cindy-0123456789ab-not-a-uuid');
+    mkdirSync(unknownDir, { recursive: true });
+    const adapter = new DesktopCodexAuthAdapter();
+    try {
+      await adapter.getAuthEnv({ nativeSubscriptionAccount: makeAccount(userCodexHome) });
+      expect(readFileSync(path.join(userCodexHome, 'AGENTS.md'), 'utf8')).toBe('USER CODEX RULES');
+      expect(existsSync(path.join(userCodexHome, 'AGENTS.md.xdt-managed'))).toBe(false);
+      expect(existsSync(path.join(userCodexHome, 'AGENTS.override.md'))).toBe(false);
+
+      await adapter.getAuthEnv({ nativeSubscriptionAccount: makeAccount(unknownDir) });
+      expect(existsSync(path.join(unknownDir, 'AGENTS.md'))).toBe(false);
+      expect(existsSync(path.join(unknownDir, 'AGENTS.md.xdt-managed'))).toBe(false);
+    } finally {
+      state.homeDir = '';
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

@@ -84,7 +84,6 @@ interface RemoteTerminalSession {
   cwd: string;
   shellId: Exclude<ShellId, 'auto'>;
   shellDisplayName: string;
-  pid: number;
   cols: number;
   rows: number;
   exit: RemoteTerminalExitInfo | null;
@@ -316,7 +315,7 @@ export class RemoteTerminalHostService {
           existing.cols = req.cols;
           existing.rows = req.rows;
         }
-        return Promise.resolve(this.toOpenReply(existing, true));
+        return this.toOpenReply(existing, true);
       }
 
       const pending = this.pendingOpens.get(req.sessionId);
@@ -388,7 +387,6 @@ export class RemoteTerminalHostService {
           cwd,
           shellId: 'sh',
           shellDisplayName: 'Shell',
-          pid: 0,
           cols,
           rows,
           exit: null,
@@ -438,7 +436,6 @@ export class RemoteTerminalHostService {
           });
           session.shellId = created.shellId === 'program' ? 'sh' : created.shellId;
           session.shellDisplayName = created.shellDisplayName;
-          session.pid = created.pid;
           this.ensureSweepTimer();
           log.info('remote terminal opened', {
             safe: { sessionId, shellId: created.shellId, cols, rows },
@@ -555,7 +552,7 @@ export class RemoteTerminalHostService {
     cols: number | undefined,
     rows: number | undefined,
     sendPush: RemoteTerminalPushSender,
-  ): RemoteTerminalOpenReply {
+  ): Promise<RemoteTerminalOpenReply> {
     const session = this.requireOwnedSession(controllerDeviceId, sessionId, sendPush);
     if (!session.exit) {
       throw new Error('[REMOTE_TERMINAL_INVALID] cannot restart a running terminal session');
@@ -580,7 +577,6 @@ export class RemoteTerminalHostService {
       const restarted = this.terminalService.manager.restart(session.ptyId, session.owner);
       session.shellId = restarted.shellId === 'program' ? 'sh' : restarted.shellId;
       session.shellDisplayName = restarted.shellDisplayName;
-      session.pid = restarted.pid;
       if (cols !== undefined && rows !== undefined) {
         this.terminalService.manager.resize(session.ptyId, cols, rows);
         session.cols = cols;
@@ -780,14 +776,32 @@ export class RemoteTerminalHostService {
     }
   }
 
-  private toOpenReply(session: RemoteTerminalSession, reattached: boolean): RemoteTerminalOpenReply {
+  private async toOpenReply(session: RemoteTerminalSession, reattached: boolean): Promise<RemoteTerminalOpenReply> {
+    const { generation, sessionId, owner, ptyId } = session;
+    const deadline = Date.now() + 5000;
+    const currentPid = () => this.terminalService.manager.list(owner).find(item => item.id === ptyId)?.pid;
+    let pid = currentPid();
+    while (pid === 0 && !session.exit) {
+      if (Date.now() >= deadline) {
+        this.disposeSession(session, 'closed', false);
+        throw new Error('[REMOTE_TERMINAL_SPAWN_FAILED] terminal startup timed out');
+      }
+      await new Promise(resolve => setTimeout(resolve, 25));
+      if (this.sessions.get(sessionId) !== session || session.generation !== generation) {
+        throw new Error('[REMOTE_TERMINAL_NOT_FOUND] remote terminal session not found');
+      }
+      pid = currentPid();
+    }
+    if (pid === undefined) {
+      throw new Error('[REMOTE_TERMINAL_NOT_FOUND] remote terminal session not found');
+    }
     return {
       version: REMOTE_TERMINAL_PROTOCOL_VERSION,
       sessionId: session.sessionId,
       generation: session.generation,
       shellId: session.shellId,
       shellDisplayName: session.shellDisplayName,
-      pid: session.pid,
+      pid,
       cwd: session.cwd,
       cols: session.cols,
       rows: session.rows,

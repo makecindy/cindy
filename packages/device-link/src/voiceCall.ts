@@ -289,6 +289,7 @@ export type RemoteVoiceCallStartResult = {
   protocol: string;
   modelName: string;
   voice: string;
+  serverModel?: string;
   playInteractionSound?: boolean;
   openingGreeting?: boolean;
   submitRetainedText?: true;
@@ -321,6 +322,7 @@ export type RemoteVoiceCallWireEvent =
     }
   | { type: 'realtime-reconnecting'; attempt: number; maxAttempts: number }
   | { type: 'realtime-reconnected' }
+  | { type: 'realtime-model'; serverModel?: string }
   | { type: 'speaker-filtered' }
   | { type: 'error'; text: string }
   | { type: 'ended' };
@@ -895,6 +897,22 @@ export function parseRemoteVoiceCallPushPayload(raw: unknown): RemoteVoiceCallPu
         ...(inputGeneration !== undefined ? { inputGeneration } : {}),
         event: { type: ev.type },
       };
+    case 'realtime-model': {
+      if (ev.serverModel === undefined) {
+        return {
+          callId,
+          ...(inputGeneration !== undefined ? { inputGeneration } : {}),
+          event: { type: 'realtime-model' },
+        };
+      }
+      const serverModel = boundedNonEmptyString(ev.serverModel, 128);
+      if (!serverModel) return null;
+      return {
+        callId,
+        ...(inputGeneration !== undefined ? { inputGeneration } : {}),
+        event: { type: 'realtime-model', serverModel },
+      };
+    }
     case 'realtime-interrupt':
       if (typeof ev.throughResponse !== 'number' || !Number.isSafeInteger(ev.throughResponse))
         return null;

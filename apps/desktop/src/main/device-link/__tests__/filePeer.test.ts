@@ -101,6 +101,7 @@ import {
   tryPeerInvoke,
   tryPeerFile,
   tryUploadPeerAttachment,
+  releaseUploadedPeerAttachment,
 } from '../filePeer';
 import { readRemoteDeviceFile } from '../fileAccess';
 import { DesktopCaptureWindow } from '../../remote-desktop/captureWindow';
@@ -802,6 +803,42 @@ describe('authorized file peer source', () => {
     ]);
     expect(invoke).toHaveBeenCalledWith(peer, 'device-link:file-peer', [{ action: 'close', connection }]);
   });
+  it('releases a task-copy stream the Host rejects after setup so an immediate plugin upload to it still lands', async () => {
+    const peer = 'task-copy-then-package-host';
+    const taskConnection = 'dddddddd-dddd-dddd-dddd-dddddddddddd';
+    const packageConnection = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+    const ticket = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
+    let taskCaps = 0;
+    const invoke = vi.fn(async (_peer: string, _channel: string, [request]: unknown[]) => {
+      const { action, purpose } = request as { action: string; purpose?: string };
+      if (action === 'caps' && purpose === 'task-copy') {
+        taskCaps += 1;
+        return { ok: true, result: { version: 1, streaming: true, streamTransport: true, purpose: 'task-copy', attachments: taskCaps === 1 } };
+      }
+      if (action === 'caps') return { ok: true, result: { version: 1, streaming: true, pluginPackages: true } };
+      if (action === 'stream-open') return { ok: true, result: { connection: taskConnection } };
+      if (action === 'close') return { ok: true, result: {} };
+      return { ok: true, result: { connection: packageConnection, sdp: 'v=0' } };
+    });
+    mock.commandReply.mockImplementation(action => action === 'invoke'
+      ? JSON.stringify({ ok: true, result: { ticket } })
+      : 'v=0');
+    const bytes = Buffer.from('package fixture');
+    const mime = 'application/octet-stream';
+    setFilePeerStreamTransport(() => true);
+    try {
+      await expect(tryUploadPeerAttachment(peer, bytes, mime, invoke, undefined, undefined, 'task-copy')).resolves.toBeNull();
+      expect(invoke).toHaveBeenCalledWith(peer, 'device-link:file-peer', [{ action: 'stream-open', purpose: 'task-copy' }]);
+      expect(invoke).toHaveBeenCalledWith(peer, 'device-link:file-peer', [{ action: 'close', connection: taskConnection }]);
+      await expect(tryUploadPeerAttachment(peer, bytes, mime, invoke, undefined, undefined, 'plugin-package'))
+        .resolves.toContain(ticket);
+      expect(invoke).toHaveBeenCalledWith(peer, 'device-link:file-peer', [
+        { action: 'offer', sdp: 'v=0', purpose: 'plugin-package' },
+      ]);
+    } finally {
+      setFilePeerStreamTransport(() => false);
+    }
+  });
   it('carries a download and an upload over the Agent-Net session instead of WebRTC, with the same checks', async () => {
     const big = Buffer.alloc(700 * 1024, 7);
     big.write('start', 0);
@@ -1235,6 +1272,32 @@ describe('authorized file peer source', () => {
     ).rejects.toThrow('FILE_PEER_CANCELLED');
     expect(Date.now() - startedAt).toBeLessThan(2_000);
     await vi.waitFor(() => expect(ops().at(-1)).toBe('cancel'));
+  });
+  it('releases a finished upload over the open connection only, and only for its own scope', async () => {
+    const peer = 'release-peer';
+    const ticket = 'abababab-abab-abab-abab-abababababab';
+    const invoke = vi.fn(async (_peer: string, _channel: string, args: unknown[]) => ({
+      ok: true,
+      result: (args[0] as { action: string }).action === 'caps'
+        ? { version: 1, streaming: true, attachments: true }
+        : { connection: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', sdp: 'v=0' },
+    }));
+    const requests = () => mock.commands.filter((c) => c.action === 'invoke')
+      .map((c) => JSON.parse(c.payload).args[0].request as { op: string; ticket?: string });
+    mock.commandReply.mockImplementation((action) => action === 'invoke'
+      ? JSON.stringify({ ok: true, result: requests().at(-1)!.op === 'begin' ? { ticket } : {} }) : 'v=0');
+    const ref = (await tryUploadPeerAttachment(peer, Buffer.from('hello'), 'image/png', invoke))!;
+    expect(requests().map(({ op }) => op)).toEqual(['begin', 'write', 'finish']);
+    await releaseUploadedPeerAttachment('other-peer', ref);
+    await releaseUploadedPeerAttachment(peer, 'cindy-attach://not-a-ticket');
+    expect(requests()).toHaveLength(3);
+    await releaseUploadedPeerAttachment(peer, ref);
+    expect(requests().slice(3)).toEqual([{ op: 'cancel', ticket }]);
+    const calls = invoke.mock.calls.length;
+    stopFilePeers();
+    await releaseUploadedPeerAttachment(peer, ref);
+    expect(requests()).toHaveLength(4);
+    expect(invoke.mock.calls.slice(calls).map((call) => (call[2][0] as { action: string }).action)).not.toContain('offer');
   });
   it('returns at once when cancelled during the capability probe, with the source already closed', async () => {
     const source = path.join(directory, 'upload');

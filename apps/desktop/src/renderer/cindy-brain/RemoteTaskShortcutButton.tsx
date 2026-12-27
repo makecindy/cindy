@@ -72,7 +72,10 @@ export function RemoteTaskShortcutButton({ shortcuts, className }: {
       <Tip text={label} side="bottom">
         <DropdownMenuTrigger asChild>{button}</DropdownMenuTrigger>
       </Tip>
-      <DropdownMenuContent align="end" className="max-w-[min(320px,90vw)]">
+      <DropdownMenuContent
+        align="end"
+        className="max-h-[var(--radix-dropdown-menu-content-available-height)] max-w-[min(320px,90vw)] overflow-x-hidden overflow-y-auto"
+      >
         {items.map(item => {
           const ItemIcon = icons[item.icon];
           return (

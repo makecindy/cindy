@@ -32,7 +32,7 @@ const discordResult = object({
     object({ kind: choice('idle', 'connecting', 'connected', 'conflict', 'offline'), appId: optional(string) }),
     object({ ...discordError.properties, appId: optional(string) }),
   ] },
-  ownerUserId: nullable, lifecycleAnnouncement: { ...flag, literal: false }, saveErrorStatus: optional(discordError),
+  ownerUserId: nullable, lifecycleAnnouncement: flag, saveErrorStatus: optional(discordError),
 });
 const connection = choice('disabled', 'connecting', 'connected', 'standby', 'error');
 const bindingStates = ['none', 'pending', 'confirmed', 'denied', 'expired', 'failed', 'revoked'];

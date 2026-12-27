@@ -512,6 +512,12 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
 
   return new Promise<PreRunHookResult>((resolve, reject) => {
     let stdout = '';
+    const recheckMarker = `CINDY_RECHECK_PENDING=${input.stdinPayload.runId}`;
+    const byteMarker = Buffer.from(recheckMarker).toString('latin1');
+    let recheckMarkers = 0;
+    let markerEnd = 0;
+    let stdoutBytes = 0;
+    let stdoutLine: string | undefined = '';
     let stderr = '';
     let timedOut = false;
     let aborted = false;
@@ -547,6 +553,11 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
                 : 'failed';
       const now = Date.now();
       const safeStdout = status === 'aborted' ? '' : stdout;
+      if (stdoutLine === byteMarker) {
+        recheckMarkers++;
+        markerEnd = stdoutBytes;
+      }
+      const recheckPending = status === 'passed' && recheckMarkers === 1 && markerEnd <= OUTPUT_CAP;
       const safeStderr = status === 'aborted' ? '' : stderr;
       const safeStdoutTruncated = status === 'aborted' ? false : stdoutTruncated;
       const safeStderrTruncated = status === 'aborted' ? false : stderrTruncated;
@@ -555,13 +566,18 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
       resolve({
         status,
         ...(diagnosis && { prCheckDiagnosis: diagnosis }),
+        ...(recheckPending && { recheckPending: true as const }),
         ...(nextCheckAt !== undefined && { nextCheckAt }),
-        ...((status === 'passed' || status === 'skipped') && !safeStdoutTruncated
-          && safeStdout.split(/\r?\n/).includes('CINDY_PRECHECK_OK') ? { checkSucceeded: true as const } : {}),
+        ...(status === 'passed' || (status === 'skipped' && !safeStdoutTruncated
+          && safeStdout.split(/\r?\n/).includes('CINDY_PRECHECK_OK')) ? { checkSucceeded: true as const } : {}),
         decision: status === 'passed' ? 'run' : status === 'skipped' ? 'skip' : 'block',
         exitCode,
         durationMs: now - startedAt,
-        stdout: safeStdout,
+        stdout: status === 'passed' && recheckMarkers > 0
+          ? safeStdout.split('\n').filter((line, index, lines) => index === lines.length - 1
+              ? safeStdoutTruncated || line !== recheckMarker
+              : line !== recheckMarker && line !== `${recheckMarker}\r`).join('\n')
+          : safeStdout,
         stderr: safeStderr,
         stdoutTruncated: safeStdoutTruncated,
         stderrTruncated: safeStderrTruncated,
@@ -658,6 +674,20 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
         const text = chunk.toString('utf8');
         if (stdout.length + text.length > OUTPUT_CAP) stdoutTruncated = true;
         stdout = capAppendBase(stdout, text, OUTPUT_CAP);
+
+        const lines = chunk.toString('latin1').split('\n');
+        for (const [index, part] of lines.entries()) {
+          stdoutBytes += part.length;
+          stdoutLine = stdoutLine !== undefined && stdoutLine.length + part.length <= byteMarker.length + 1
+            ? stdoutLine + part : undefined;
+          if (index === lines.length - 1) break;
+          stdoutBytes++;
+          if (stdoutLine === byteMarker || stdoutLine === `${byteMarker}\r`) {
+            recheckMarkers++;
+            markerEnd = stdoutBytes;
+          }
+          stdoutLine = '';
+        }
       });
       child.stderr?.on('data', (chunk: Buffer) => {
         const text = chunk.toString('utf8');
@@ -692,7 +722,7 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
 
       try {
         child.stdin?.on('error', () => undefined);
-        child.stdin?.write(JSON.stringify(input.stdinPayload));
+        child.stdin?.write(JSON.stringify({ ...input.stdinPayload, recheckPendingSupported: true }));
         child.stdin?.end();
       } catch {
       }

@@ -4,6 +4,7 @@ import { readDisabledSkillPathsForListing, renameSkillWithActivation } from './a
 import { skillInstallLockKey, tryAcquireSkillInstallLock } from './installLock';
 import { acquireSharedSkillMutationLease, type SkillMutationRelease } from './sharedMutationLease';
 
+import { isUtf8 } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -86,7 +87,7 @@ export interface ProjectInput {
 }
 
 export async function scanAllSkills(
-  params: { projects?: ProjectInput[] },
+  params: { projects?: ProjectInput[]; requireComplete?: boolean },
   maker: Pick<Maker, 'listCustomizations'>,
   managedSkillRoots: readonly string[] = [],
   builtInSkills: readonly BuiltInSkillDescriptor[] = [],
@@ -103,9 +104,13 @@ export async function scanAllSkills(
     log.error('maker.listCustomizations failed', err);
     listed = { items: [], errors: [{ message: err instanceof Error ? err.message : String(err) }] };
   }
+  if (params.requireComplete && listed.errors.length) throw new Error('Incomplete Skill scan');
   let registryEntries: Awaited<ReturnType<typeof registryService.listAllInstalls>> = [];
   try { registryEntries = await registryService.listAllInstalls({ readOnly: true }); }
-  catch (err) { log.warn('registry list failed, fallback to empty:', err); }
+  catch (err) {
+    if (params.requireComplete) throw err;
+    log.warn('registry list failed, fallback to empty:', err);
+  }
   return projectSkillList({ projects, listed, registryEntries, managedSkillRoots, builtInSkills,
     disabledPaths: readDisabledSkillPathsForListing(), userDataDir: getUserDataDir(), appDataDir: getAppDataDir() });
 }
@@ -447,6 +452,14 @@ export async function writeSkillFile(params: { filePath: string; content: string
   let temporary: string | undefined;
   try {
     if (!sameEntry(resolvedFilePath, file)) throw new Error('Skill content changed; refresh and retry');
+    const existingStat = fs.statSync(resolvedFilePath);
+    if (existingStat.size > EDIT_SIZE_CAP_WRITE) {
+      return { success: false, error: `文件超过 ${Math.round(EDIT_SIZE_CAP_WRITE / 1024)} KB,请用外部编辑器` };
+    }
+    const bytes = fs.readFileSync(resolvedFilePath);
+    if (!isUtf8(bytes) || bytes.includes(0)) {
+      return { success: false, error: '文件不是 UTF-8 编码，无法保存，原文件未改动' };
+    }
     temporary = stageExclusiveFileSync(resolvedFilePath, content, Number(file.mode & 0o777n), '.xdt-tmp');
     const staged = fs.lstatSync(temporary, { bigint: true });
     assertWritable?.();

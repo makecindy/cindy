@@ -11,9 +11,11 @@ import {
 import { pickedFileNameBudget } from './pickedFiles.js';
 import { sanitizeGhostNoticeText } from './notifySlot.js';
 import { hasPluginHostToolGroupApproval } from './taskCapability.js';
+import { uiText } from '../uiText.js';
 
 export interface PickSlotDeps {
   getGhost(id: string): InstalledGhost | null;
+  isRemoteCallActive?(id: string, callId?: string): boolean;
   getMutationTarget(id: string): string | null;
   getPendingCallSignal?(ghostId: string, callId: string): AbortSignal | null;
   holdCall?(ghostId: string, callId: string, budgetMs: number): void;
@@ -59,6 +61,10 @@ export class GhostPickSlot {
     }
     const request = payload as Record<string, unknown>;
     if (request.mobilePageId !== undefined && (typeof request.mobilePageId !== 'string' || request.mobilePageId.length > 128)) return fail('INVALID_REQUEST', 'Invalid mobile page context');
+    const reqCallId = typeof request.callId === 'string' && request.callId ? request.callId : undefined;
+    if (request.mobilePageId === undefined && this.deps.isRemoteCallActive?.(ghostId, reqCallId)) {
+      return fail('UNSUPPORTED', uiText('remotePluginCall.pickUiUnsupported', '远程插件调用暂不支持在本机选择文件或目录，请到插件安装设备操作'));
+    }
     if (request.callId !== undefined && (typeof request.callId !== 'string' || !request.callId || request.callId.length > 128)) {
       return fail('INVALID_REQUEST', 'callId 必须是非空字符串');
     }

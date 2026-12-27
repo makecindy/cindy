@@ -59,6 +59,7 @@ export interface DaemonEndpointRecord {
 
 export interface ActiveRemoteDesktopSummary {
   lease: string;
+  leases?: string[];
   peer: string;
   displayId: string;
   controlling: boolean;
@@ -323,6 +324,7 @@ export type DaemonToUpstreamMessage =
       channel: string;
       payload: unknown;
       ownerStamp?: PushOwnerStamp;
+      id?: string;
     }
   | {
       type: 'remote-link-close';

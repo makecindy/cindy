@@ -14,6 +14,8 @@ import {
   parseWolRequest,
   parseWolWakeReply,
   parseWolPowerReply,
+  resolveSupportedWolPowerActions,
+  WOL_ALL_POWER_ACTIONS,
   WOL_DEFAULT_PORT,
   WOL_PROTOCOL_VERSION,
   WolRateLimiter,
@@ -114,6 +116,8 @@ export interface WolOfflineDeviceAvailability {
 export interface WolControllerStatusSnapshot {
   offlineTargets: Record<string, WolOfflineDeviceAvailability>;
   remotePowerEnabledDeviceIds: string[];
+  remotePowerDisabledDeviceIds: string[];
+  remotePowerActionsByDeviceId: Record<string, WolPowerAction[]>;
   outdatedProxyDeviceIds: string[];
 }
 
@@ -309,27 +313,33 @@ export function executeLocalPowerActionDefault(
     if (action === 'sleep') {
       command = 'pmset';
       args = ['sleepnow'];
-    } else {
+    } else if (action === 'restart') {
       command = 'osascript';
       args = ['-e', 'tell application "System Events" to restart'];
+    } else {
+      command = 'osascript';
+      args = ['-e', 'tell application "System Events" to shut down'];
     }
   } else if (platform === 'win32') {
     if (action === 'sleep') {
       command = 'rundll32.exe';
       args = ['powrprof.dll,SetSuspendState', '0,1,0'];
-    } else {
+    } else if (action === 'restart') {
       command = 'shutdown';
       args = ['/r', '/t', '0'];
+    } else {
+      command = 'shutdown';
+      args = ['/s', '/t', '0'];
     }
   } else if (platform === 'linux') {
     command = 'systemctl';
-    args = [action === 'sleep' ? 'suspend' : 'reboot'];
+    args = [action === 'sleep' ? 'suspend' : action === 'restart' ? 'reboot' : 'poweroff'];
   } else {
     return Promise.reject(new Error('[WOL_POWER_UNSUPPORTED] Remote power control is not supported on this platform'));
   }
 
   return new Promise<void>((resolve, reject) => {
-    execFile(command, args, { timeout: 10_000 }, (err) => {
+    execFile(command, args, { timeout: 10_000, windowsHide: true }, (err) => {
       if (err) {
         reject(new Error('[WOL_SEND_FAILED] Failed to trigger local power action'));
         return;
@@ -390,6 +400,13 @@ export function createWolService(ports: WolServicePorts) {
     ?? (() => os.networkInterfaces() as Record<string, readonly NetworkInterfaceEntryLike[] | undefined>);
   const sendUdpPacket = ports.sendUdpPacket ?? sendWolMagicPacketUdp;
   const executePowerAction = ports.executePowerAction ?? executeLocalPowerActionDefault;
+  const getLocalSupportedPowerActions = (): WolPowerAction[] =>
+    ports.executePowerAction
+    || process.platform === 'darwin'
+    || process.platform === 'win32'
+    || process.platform === 'linux'
+      ? [...WOL_ALL_POWER_ACTIONS]
+      : [];
   const schedulePowerAction =
     ports.schedulePowerAction
     ?? ((fn: () => void, delayMs: number) => {
@@ -983,6 +1000,7 @@ export function createWolService(ports: WolServicePorts) {
         version: WOL_PROTOCOL_VERSION,
         interfaces: getLocalInterfaces(),
         remotePowerEnabled: ports.isRemotePowerControlEnabled() === true,
+        supportedPowerActions: getLocalSupportedPowerActions(),
       };
     }
 
@@ -1007,6 +1025,7 @@ export function createWolService(ports: WolServicePorts) {
         selfSubnets,
         wakeableTargets,
         remotePowerEnabled: ports.isRemotePowerControlEnabled() === true,
+        supportedPowerActions: getLocalSupportedPowerActions(),
       };
     }
 
@@ -1022,7 +1041,7 @@ export function createWolService(ports: WolServicePorts) {
     const { accountScope } = requireAccountContext();
     const capturedAccountGen = accountGeneration;
     if (ports.isRemotePowerControlEnabled() !== true) {
-      throw new Error('[WOL_POWER_CONTROL_DISABLED] Remote sleep/restart is disabled on this computer');
+      throw new Error('[WOL_POWER_CONTROL_DISABLED] Remote power control is disabled on this computer');
     }
     const limit = rateLimiter.checkPower();
     if (!limit.allowed) {
@@ -1294,12 +1313,24 @@ export function createWolService(ports: WolServicePorts) {
     options: { probeTimeoutMs?: number; totalTimeoutMs?: number } = {},
   ): Promise<WolControllerStatusSnapshot> {
     if (disposed) {
-      return { offlineTargets: {}, remotePowerEnabledDeviceIds: [], outdatedProxyDeviceIds: [] };
+      return {
+        offlineTargets: {},
+        remotePowerEnabledDeviceIds: [],
+        remotePowerDisabledDeviceIds: [],
+        remotePowerActionsByDeviceId: {},
+        outdatedProxyDeviceIds: [],
+      };
     }
     const accountScope = observeAccountScope();
     const selfDeviceId = ports.getSelfDeviceId()?.trim();
     if (!accountScope || !selfDeviceId) {
-      return { offlineTargets: {}, remotePowerEnabledDeviceIds: [], outdatedProxyDeviceIds: [] };
+      return {
+        offlineTargets: {},
+        remotePowerEnabledDeviceIds: [],
+        remotePowerDisabledDeviceIds: [],
+        remotePowerActionsByDeviceId: {},
+        outdatedProxyDeviceIds: [],
+      };
     }
     const capturedAccountGen = accountGeneration;
     const probeTimeoutMs = options.probeTimeoutMs ?? defaultProbeTimeoutMs;
@@ -1309,7 +1340,13 @@ export function createWolService(ports: WolServicePorts) {
       ? normalizeDirectorySnapshot(providedDevices)
       : await readDirectorySnapshot();
     if (disposed || observeAccountScope() !== accountScope || accountGeneration !== capturedAccountGen) {
-      return { offlineTargets: {}, remotePowerEnabledDeviceIds: [], outdatedProxyDeviceIds: [] };
+      return {
+        offlineTargets: {},
+        remotePowerEnabledDeviceIds: [],
+        remotePowerDisabledDeviceIds: [],
+        remotePowerActionsByDeviceId: {},
+        outdatedProxyDeviceIds: [],
+      };
     }
     const offlineComputers = devices.filter(
       (d) => !d.isSelf && !d.online && !isMobilePlatform(d.platform),
@@ -1327,6 +1364,8 @@ export function createWolService(ports: WolServicePorts) {
     const proxyMap = new Map<string, string[]>();
     const outdatedProxies: string[] = [];
     const remotePowerEnabledDeviceIds: string[] = [];
+    const remotePowerDisabledDeviceIds: string[] = [];
+    const remotePowerActionsByDeviceId: Record<string, WolPowerAction[]> = {};
 
     const localInterfaces = getLocalInterfaces();
     const localWakeable = await computeLocalWakeableTargets(
@@ -1382,8 +1421,17 @@ export function createWolService(ports: WolServicePorts) {
           }
           const parsed = parseWolProbeReply(raw);
           if (!parsed) return;
-          if (parsed.remotePowerEnabled && !remotePowerEnabledDeviceIds.includes(peer.deviceId)) {
-            remotePowerEnabledDeviceIds.push(peer.deviceId);
+          const supportedActions = resolveSupportedWolPowerActions(
+            parsed.remotePowerEnabled,
+            parsed.supportedPowerActions,
+          );
+          if (parsed.remotePowerEnabled) {
+            if (!remotePowerEnabledDeviceIds.includes(peer.deviceId)) {
+              remotePowerEnabledDeviceIds.push(peer.deviceId);
+            }
+            remotePowerActionsByDeviceId[peer.deviceId] = supportedActions;
+          } else if (!remotePowerDisabledDeviceIds.includes(peer.deviceId)) {
+            remotePowerDisabledDeviceIds.push(peer.deviceId);
           }
           for (const item of parsed.wakeableTargets) {
             const list = proxyMap.get(item.deviceId) ?? [];
@@ -1413,7 +1461,13 @@ export function createWolService(ports: WolServicePorts) {
     }
 
     if (disposed || observeAccountScope() !== accountScope || accountGeneration !== capturedAccountGen) {
-      return { offlineTargets: {}, remotePowerEnabledDeviceIds: [], outdatedProxyDeviceIds: [] };
+      return {
+        offlineTargets: {},
+        remotePowerEnabledDeviceIds: [],
+        remotePowerDisabledDeviceIds: [],
+        remotePowerActionsByDeviceId: {},
+        outdatedProxyDeviceIds: [],
+      };
     }
 
     const offlineTargets: Record<string, WolOfflineDeviceAvailability> = {};
@@ -1430,6 +1484,8 @@ export function createWolService(ports: WolServicePorts) {
     return {
       offlineTargets,
       remotePowerEnabledDeviceIds,
+      remotePowerDisabledDeviceIds,
+      remotePowerActionsByDeviceId,
       outdatedProxyDeviceIds: outdatedProxies,
     };
   }

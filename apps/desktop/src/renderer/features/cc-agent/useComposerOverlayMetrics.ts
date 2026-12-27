@@ -3,7 +3,7 @@ import { flushSync } from 'react-dom';
 
 import {
   getMessageStreamIndicatorResizeTargets,
-  measureMessageStreamIndicatorClearanceOffset,
+  measureMessageStreamInsets,
 } from '@/components/chat/messageStreamIndicatorPosition';
 
 export interface ComposerOverlayMetrics {
@@ -23,10 +23,7 @@ export function useComposerOverlayMetrics(overlayEl: HTMLElement | null): Compos
     if (!overlayEl) return;
     let last: ComposerOverlayMetrics | null = null;
     const measure = (sync: boolean) => {
-      const next: ComposerOverlayMetrics = {
-        overlayHeight: overlayEl.offsetHeight,
-        bottomCenterClearanceOffset: measureMessageStreamIndicatorClearanceOffset(overlayEl),
-      };
+      const next = measureMessageStreamInsets(overlayEl);
       if (
         last &&
         last.overlayHeight === next.overlayHeight &&

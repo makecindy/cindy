@@ -23,7 +23,9 @@ function fixture(t: TestContext, system: 'win32' | 'linux') {
   const root = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), 'plugin-retire-')));
   const paths = linuxCutoverPaths(root, 'global');
   const registry = join(paths.source, '.dev-instances');
-  fs.mkdirSync(registry, { recursive: true, mode: 0o700 });
+  const staging = join(root, 'staging');
+  fs.mkdirSync(join(staging, '.dev-instances'), { recursive: true, mode: 0o700 });
+  fs.renameSync(staging, paths.source);
   if (native !== 'darwin' || system !== 'linux') fs.writeFileSync(join(paths.source, 'settings.json'), '{"synthetic":true}');
   const drizzle = join(root, 'drizzle');
   fs.mkdirSync(drizzle);
@@ -238,5 +240,36 @@ if (linux) test('linux never seals plugin rights onto a manifest substituted aft
   try {
     assert.equal(replaced, true);
     assert.equal(capturePluginTaskWriter(live.admission!, stamp), null);
+  } finally { await live.closeAfterShutdown(live.release); }
+});
+
+if (windows) test('win32 legacy admission isolates delayed registration setup from live writer events', async t => {
+  const created = new Set<string>();
+  const mkdir = fs.mkdirSync;
+  t.mock.method(fs, 'mkdirSync', (path: string, options: fs.MakeDirectoryOptions) => {
+    const result = mkdir(path, options);
+    created.add(path);
+    return result;
+  });
+  const f = fixture(t, 'win32');
+  publishWindowsTransportClose(f.paths.source, 'win32:' + randomUUID(), 'A', 7, () => {});
+  const watch = fs.watch;
+  let profileWatcher: fs.FSWatcher | undefined;
+  t.mock.method(fs, 'watch', (path: string, options: fs.WatchOptions, listener: fs.WatchListener<string | Buffer>) => {
+    const watcher = watch(path, options, listener);
+    if (path === f.paths.source) {
+      profileWatcher = watcher;
+      if (created.has(f.registry)) queueMicrotask(() => watcher.emit('change', 'rename', '.dev-instances'));
+    }
+    return watcher;
+  });
+  syncBuiltinESMExports();
+  const live = await f.admit();
+  try {
+    live.admission!.assertCurrent();
+    assert.equal(capturePluginTaskWriter(live.admission!, stamp), null);
+    assert.ok(profileWatcher);
+    profileWatcher.emit('change', 'rename', '.dev-instances');
+    assert.throws(() => live.admission!.assertCurrent(), { code: 'WRITER_STILL_RUNNING' });
   } finally { await live.closeAfterShutdown(live.release); }
 });

@@ -458,7 +458,7 @@
     },
     {
       "name": "notification_settings",
-      "value": "Notifications de session"
+      "value": "Notifications de tâches et de discussions"
     },
     {
       "name": "last_input",
@@ -1421,6 +1421,14 @@
       "value": "Entrée"
     },
     {
+      "name": "task_desktop_backspace",
+      "value": "Retour arrière"
+    },
+    {
+      "name": "task_desktop_switch_ime",
+      "value": "Changer la méthode de saisie distante"
+    },
+    {
       "name": "task_desktop_text",
       "value": "Saisir sur l’ordinateur"
     },
@@ -2342,7 +2350,15 @@
     },
     {
       "name": "feedback_push_enabled",
-      "value": "Les notifications de tâche sont activées"
+      "value": "Notifications de tâches et de discussions activées"
+    },
+    {
+      "name": "feedback_push_task_only",
+      "value": "Notifications de tâches activées. Celles des discussions sont indisponibles."
+    },
+    {
+      "name": "feedback_push_chat_only",
+      "value": "Notifications de discussions activées. Celles des tâches sont indisponibles."
     },
     {
       "name": "feedback_push_signature",

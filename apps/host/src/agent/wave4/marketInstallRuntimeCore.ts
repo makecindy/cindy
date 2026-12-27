@@ -77,6 +77,8 @@ export interface MarketInstallRuntimePorts {
   readonly onInstallSettled?: (pluginId: string | null, runtimeId: string | null) => void;
 }
 
+export type SetupMarketLifecycle = Pick<ReturnType<typeof createHostPluginLifecycle>, 'addSource' | 'installMarket'>;
+
 const silentLog: Parameters<typeof createHostPluginLifecycle>[0]['log'] = {
   info() {},
   warn() {},
@@ -92,6 +94,42 @@ function asFullRuntime(value: MarketOwnerPorts['plugins']): FullRuntime | null {
     return null;
   }
   return value as FullRuntime;
+}
+
+export type HostMarketAccessPorts = Pick<MarketOwnerPorts & MarketInstallOwnerExtras,
+  'account' | 'layout' | 'serverApi' | 'currentSessionToken' | 'urlOptions' | 'downloadFetch'>;
+
+export function createHostMarketAccess(market: HostMarketAccessPorts, endpoint: string, signal: () => AbortSignal,
+  assertLive: () => void, assertWritable: () => void) {
+  const serverRoot = endpoint.replace(/\/+$/, '');
+  const parsed = new URL(serverRoot);
+  if (parsed.username || parsed.password || parsed.search || parsed.hash
+    || (parsed.protocol !== 'https:' && (market.layout.packaged || parsed.protocol !== 'http:'
+      || !['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname)))) {
+    unavailable('Invalid plugin market endpoint');
+  }
+  const urlOptions = market.urlOptions?.() ?? (market.layout.packaged ? undefined : { developmentObjectOrigin: parsed.origin });
+  const transport = createHostPluginMarketFetcher(market.serverApi, () => serverRoot);
+  const fetcher: Fetcher = async (route, options) => {
+    const activeSignal = signal();
+    activeSignal.throwIfAborted();
+    assertLive();
+    const session = getActiveAppSession();
+    const authenticated = session.mode === 'cloud' && options.token !== null;
+    return transport(route, {
+      ...options,
+      signal: options.signal ? AbortSignal.any([activeSignal, options.signal]) : activeSignal,
+      redirect: 'error',
+      token: authenticated ? market.currentSessionToken : null,
+      skipAutoRefresh: true,
+      skipSessionInvalidation: true,
+      transientGatewayRetries: 0,
+    });
+  };
+  const api = new PluginMarketApi(fetcher, () => market.layout.version, () => serverRoot, undefined, undefined, () => urlOptions);
+  const downloadFetch: typeof fetch = market.downloadFetch
+    ?? ((url, init) => hostOutbound.outboundFetch(String(url), { ...init, credentials: 'omit', redirect: 'error' }, assertWritable));
+  return { api, endpoint: () => serverRoot, fetch: downloadFetch, urlOptions };
 }
 
 export function createMarketInstallRuntimeCore(ports: MarketInstallRuntimePorts) {
@@ -227,44 +265,11 @@ export function createMarketInstallRuntimeCore(ports: MarketInstallRuntimePorts)
   });
 
   function marketAccess(_runtime: FullRuntime, foregroundSignal: AbortSignal) {
-    const serverRoot = readEndpoint().replace(/\/+$/, '');
-    const parsed = new URL(serverRoot);
-    if (parsed.username || parsed.password || parsed.search || parsed.hash
-      || (parsed.protocol !== 'https:' && (market.layout.packaged || parsed.protocol !== 'http:'
-        || !['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname)))) {
-      unavailable('Invalid plugin market endpoint');
-    }
-    const urlOptions = market.urlOptions?.() ?? (market.layout.packaged ? undefined : { developmentObjectOrigin: parsed.origin });
-    const transport = createHostPluginMarketFetcher(market.serverApi, () => serverRoot);
     let deferredBackground = false;
-    const fetcher: Fetcher = async (route, options) => {
-      const activeSignal = deferredBackground
-        ? ownerAbort.signal
-        : AbortSignal.any([ownerAbort.signal, foregroundSignal]);
-      activeSignal.throwIfAborted();
-      assertOwnerLive();
-      const session = getActiveAppSession();
-      const authenticated = session.mode === 'cloud' && options.token !== null;
-      return transport(route, {
-        ...options,
-        signal: options.signal ? AbortSignal.any([activeSignal, options.signal]) : activeSignal,
-        redirect: 'error',
-        token: authenticated ? market.currentSessionToken : null,
-        skipAutoRefresh: true,
-        skipSessionInvalidation: true,
-        transientGatewayRetries: 0,
-      });
-    };
-    const api = new PluginMarketApi(fetcher, () => market.layout.version, () => serverRoot, undefined, undefined, () => urlOptions);
-    const downloadFetch: typeof fetch = market.downloadFetch
-      ?? ((url, init) => hostOutbound.outboundFetch(String(url), { ...init, credentials: 'omit', redirect: 'error' }, assertOwnerWritable));
-    return {
-      api,
-      endpoint: () => serverRoot,
-      fetch: downloadFetch,
-      urlOptions,
-      enterDeferredBackground() { deferredBackground = true; },
-    };
+    const access = createHostMarketAccess(market, readEndpoint(), () => deferredBackground
+      ? ownerAbort.signal
+      : AbortSignal.any([ownerAbort.signal, foregroundSignal]), assertOwnerLive, assertOwnerWritable);
+    return { ...access, enterDeferredBackground() { deferredBackground = true; } };
   }
 
   const activeAccess = new WeakMap<AbortSignal, () => void>();
@@ -418,7 +423,20 @@ export function createMarketInstallRuntimeCore(ports: MarketInstallRuntimePorts)
     }
   }
 
+  function setupLifecycle(runtime: unknown): SetupMarketLifecycle | null {
+    if (closed || runtime !== initialRuntime || !initialRuntime.current()) return null;
+    return {
+      addSource: (input, peer) => lifecycle.addSource(input, peer),
+      installMarket: (pluginId, selection, prompt, access) => ports.withWriteLock(async () => {
+        const result = await lifecycle.installMarket(pluginId, selection, prompt, access);
+        ports.onInstallSettled?.(pluginId, installedGhostStoragePart(result.ghost));
+        return result;
+      }),
+    };
+  }
+
   return {
+    setupLifecycle,
     async invoke(channel: MarketInstallRuntimeChannel, request: HostIpcHandlerContext, args: readonly unknown[]): Promise<unknown> {
       switch (channel) {
         case 'plugin-market:install': {

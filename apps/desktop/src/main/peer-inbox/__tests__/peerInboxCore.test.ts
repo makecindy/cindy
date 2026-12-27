@@ -73,6 +73,18 @@ function harness(options: { thisDevice?: string | null; deviceId?: string | null
           people: { [LIN]: { id: LIN, name: 'Lin' }, [KAI]: { id: KAI, name: 'Kai' } },
         };
       }
+      if (path.startsWith('/inbox/messages?box=all')) {
+        const query = new URLSearchParams(path.split('?')[1]);
+        const limit = Number(query.get('limit'));
+        const before = query.get('before');
+        const peer = query.get('peer');
+        const page = [...rows].reverse().filter(row => (!before || BigInt(row.seq) < BigInt(before))
+          && (!peer || row.fromId === peer || row.toId === peer)).slice(0, limit);
+        return {
+          messages: page.map(view), nextBefore: page.length === limit ? page.at(-1)?.seq : null,
+          people: { [LIN]: { id: LIN, name: 'Lin' }, [KAI]: { id: KAI, name: 'Kai' } },
+        };
+      }
       if (path.startsWith('/inbox/messages?box=out')) return { messages: [...rows].filter(row => row.fromId === ME).reverse().map(view), people: {} };
       if (path === '/inbox/contacts') return [];
       if (path.endsWith('/request')) { find(path).requestedAt = new Date(now).toISOString(); return { requested: true }; }
@@ -124,7 +136,7 @@ function harness(options: { thisDevice?: string | null; deviceId?: string | null
     warn: () => {},
   });
   return {
-    inbox, rows, calls, deliveries, add, usable,
+    inbox, rows, calls, deliveries, add, usable, settings,
     local: () => local,
     preference: () => normalizePeerInboxPreferences(preference),
     changed: () => changed,
@@ -516,15 +528,153 @@ describe('Cindy message inbox', () => {
   });
 
   it('reads stored settings defensively', () => {
-    expect(normalizePeerInboxPreferences({ arrival: 'always', hourlyCap: 99, scheduleMinutes: 7, people: { nope: { arrival: 'now' }, [LIN]: { arrival: 'scheduled' } } }))
-      .toEqual({ arrival: 'ask', scheduleMinutes: 30, hourlyCap: 20, receiveMode: 'person', people: { [LIN]: { arrival: 'scheduled' } }, deviceName: null });
+    expect(normalizePeerInboxPreferences({
+      arrival: 'always',
+      hourlyCap: 99,
+      scheduleMinutes: 7,
+      people: { nope: { arrival: 'now' }, [LIN]: { arrival: 'scheduled' } },
+    })).toEqual({
+      arrival: 'ask',
+      scheduleMinutes: 30,
+      hourlyCap: 20,
+      receiveMode: 'person',
+      people: { [LIN]: { arrival: 'scheduled' } },
+      deviceName: null,
+    });
     expect(PEER_INBOX_PREFERENCE_KEY).toBe('peerInbox.settings');
+  });
+
+  it('routes replies back to the originating non-default computer and skips them on the default computer', async () => {
+    const sentId = id(90);
+    const office = harness({
+      thisDevice: 'office',
+      deviceId: 'home',
+      usable: ['bot-session-1'],
+      local: { outbound: { [sentId]: 'bot-session-1' } },
+    });
+    office.add(LIN, 'reply to office companion', { replyToId: sentId, routeDeviceId: 'office' });
+    await office.inbox.sync();
+    expect(office.deliveries).toEqual([expect.objectContaining({
+      sessionId: 'bot-session-1',
+      continuation: true,
+      text: 'reply to office companion',
+    })]);
+    expect(office.calls.find(call => call.path.endsWith('/claim'))?.body).toEqual({});
+
+    const home = harness({ thisDevice: 'home', deviceId: 'home', preferences: { arrival: 'now' } });
+    home.add(LIN, 'reply to office companion', { replyToId: sentId, routeDeviceId: 'office' });
+    await home.inbox.sync();
+    expect(home.deliveries).toEqual([]);
+  });
+
+  it('leaves routed replies pending while receiving is off and delivers them after it is enabled', async () => {
+    const sentId = id(90);
+    const office = harness({
+      enabled: false,
+      thisDevice: 'office',
+      deviceId: 'home',
+      usable: ['bot-session-1'],
+      local: { outbound: { [sentId]: 'bot-session-1' } },
+    });
+    const reply = office.add(LIN, 'reply to office companion', { replyToId: sentId, routeDeviceId: 'office' });
+
+    await office.inbox.sync();
+    expect(office.posted('/claim')).toEqual([]);
+    expect(office.deliveries).toEqual([]);
+    expect(office.inbox.snapshot().messages[0]).toMatchObject({ id: reply.id, state: 'new' });
+
+    await office.inbox.act({ kind: 'enableHere' });
+    expect(office.deliveries).toEqual([expect.objectContaining({
+      messageId: reply.id,
+      sessionId: 'bot-session-1',
+      continuation: true,
+    })]);
+  });
+
+  it('stops tracking an active claim when another computer takes over', async () => {
+    const h = harness();
+    const message = h.add(LIN, 'handle here');
+    await h.inbox.sync();
+    await h.inbox.act({ kind: 'handle', messageId: message.id });
+    expect(h.inbox.snapshot().processing).toEqual([message.id]);
+
+    h.settings.deviceId = 'office';
+    message.claimed = false;
+    await h.inbox.sync();
+    expect(h.inbox.snapshot().processing).toEqual([]);
+  });
+
+  it('does not renew or flush a saved claim after another computer becomes the handler', async () => {
+    const messageId = id(1);
+    const settledId = id(2);
+    const clientId = `peer-inbox:${messageId}:3`;
+    const h = harness({
+      thisDevice: 'home',
+      deviceId: 'office',
+      local: {
+        claims: {
+          [messageId]: { epoch: 3, clientId, peerId: LIN, continuation: false },
+          [settledId]: {
+            epoch: 2, peerId: KAI, continuation: false,
+            settlement: { operationId: 'peer-inbox.retry', outcome: { kind: 'reply', text: 'done' } },
+          },
+        },
+        sessions: { [messageId]: 'task-1', [settledId]: 'task-2' },
+      },
+      beforeRequest: async (path, init) => {
+        if ((path.endsWith('/claim') && (init.body as { epoch?: number } | undefined)?.epoch !== undefined)
+          || path === '/inbox/messages') {
+          throw new PeerInboxError('NOT_HANDLING_DEVICE', 409);
+        }
+      },
+    });
+    h.add(LIN, 'moved to another computer', { claimed: true });
+    h.add(KAI, 'finished on the old computer', { claimed: true });
+
+    await h.inbox.sync();
+
+    expect(h.posted('/claim')).toEqual([]);
+    expect(h.posted('/inbox/messages')).toEqual([]);
+    expect(h.inbox.snapshot().processing).toEqual([]);
+    const calls = h.calls.length;
+    h.tick(250);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(h.calls.length).toBe(calls);
+  });
+
+  it('renews a saved claim on the computer its message is routed to', async () => {
+    const messageId = id(1);
+    const clientId = `peer-inbox:${messageId}:3`;
+    const h = harness({
+      thisDevice: 'office',
+      deviceId: 'home',
+      local: {
+        claims: { [messageId]: { epoch: 3, clientId, peerId: LIN, continuation: false } },
+        sessions: { [messageId]: 'task-1' },
+      },
+    });
+    h.add(LIN, 'routed reply', { claimed: true, routeDeviceId: 'office' });
+
+    await h.inbox.sync();
+
+    expect(h.posted('/claim').map(call => call.body)).toEqual([{ epoch: 3 }]);
+  });
+
+  it('queries paginated conversation history filtered to one peer', async () => {
+    const h = harness();
+    h.add(LIN, 'from lin');
+    h.add(KAI, 'from kai');
+    const page = await h.inbox.history(LIN, { limit: 15, before: '42' });
+    expect(h.calls.at(-1)?.path).toBe(`/inbox/messages?box=all&peer=${LIN}&limit=15&before=42`);
+    expect(page.messages.every(message => message.fromId === LIN || message.toId === LIN)).toBe(true);
+    expect(page.messages).toHaveLength(1);
   });
 
   it('accepts only well-formed actions from the window', () => {
     expect(parsePeerInboxAction({ kind: 'send', to: LIN, text: ' hi ' })).toEqual({ kind: 'send', to: LIN, text: ' hi ' });
     expect(parsePeerInboxAction({ kind: 'send', to: 'someone', text: 'hi' })).toBeNull();
     expect(parsePeerInboxAction({ kind: 'send', to: LIN, text: '   ' })).toBeNull();
+    expect(parsePeerInboxAction({ kind: 'handle', messageId: LIN, here: true })).toEqual({ kind: 'handle', messageId: LIN, here: true });
     expect(parsePeerInboxAction({ kind: 'preferences', patch: { hourlyCap: 21 } })).toBeNull();
     expect(parsePeerInboxAction({ kind: 'preferences', patch: { person: { id: LIN, arrival: null } } })).toEqual({ kind: 'preferences', patch: { person: { id: LIN, arrival: null } } });
     expect(parsePeerInboxAction({ kind: 'requestContact', token: 'short' })).toBeNull();

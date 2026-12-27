@@ -72,4 +72,23 @@ describe('notification avatars', () => {
     expect(metadata.width).toBeLessThanOrEqual(72);
     expect(metadata.width).toBe(metadata.height);
   });
+
+  it('targets the Agent-Net encrypted payload budget for realistic portraits instead of stopping near 2048 bytes', async () => {
+    const pixels = Buffer.alloc(256 * 256 * 3);
+    for (let y = 0; y < 256; y++) {
+      for (let x = 0; x < 256; x++) {
+        const offset = (y * 256 + x) * 3;
+        const dx = x - 128;
+        const dy = y - 128;
+        const r = Math.hypot(dx, dy);
+        pixels[offset] = Math.round(128 + 90 * Math.sin(r / 11));
+        pixels[offset + 1] = Math.round(128 + 80 * Math.cos((dx + dy) / 17));
+        pixels[offset + 2] = Math.round(128 + 70 * Math.sin((dx - dy) / 13));
+      }
+    }
+    const input = await sharp(pixels, { raw: { width: 256, height: 256, channels: 3 } }).png().toBuffer();
+    const result = await encodeNotificationAvatar(input, sharp);
+    expect(result?.kind).toBe('jpeg');
+    expect(result!.value.length).toBeLessThanOrEqual(960);
+  });
 });

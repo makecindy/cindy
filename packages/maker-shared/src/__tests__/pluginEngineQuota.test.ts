@@ -404,6 +404,62 @@ describe('pluginEngineQuota', () => {
     });
   });
 
+  it('keeps focused pool details separate while enforcing live account caps until their exact reset', () => {
+    const model = { id: 'gemini-pro' };
+    const shared = { label: 'Weekly', remainingPercent: 0, resetsAt: FIVE_HOURS_LATER };
+    const own = { label: 'Gemini Models · 5h', remainingPercent: 90, models: [model.id] };
+    const usage = { updatedAt: NOW, windows: [
+      shared, own,
+      { label: 'Gemini Models · daily', remainingPercent: 0, models: [] },
+      { label: 'Other · weekly', remainingPercent: 0, models: ['other'] },
+    ] };
+    const pools = pickPluginEngineQuotaPools(usage, NOW);
+    expect(pickActivePluginEngineQuotaPool(usage, pools, [model], model.id, NOW)).toMatchObject({
+      label: 'Gemini', remaining: 90, level: 'normal',
+      overview: { limited: true, exhaustedWindow: shared, recoveryResetsAt: FIVE_HOURS_LATER, liveWindows: [own] },
+    });
+    const after = pickPluginEngineQuotaPools(usage, FIVE_HOURS_LATER);
+    expect(matchPluginEngineQuotaPool(usage, after, model, FIVE_HOURS_LATER)).toMatchObject({
+      label: 'Gemini', remaining: 90, overview: { limited: false, recoveryResetsAt: null, liveWindows: [own] },
+    });
+  });
+
+  it('applies the default cap to legacy named pools without mixing their balances or limits', () => {
+    const shared = { label: 'Weekly', remainingPercent: 0, resetsAt: FIVE_HOURS_LATER };
+    const own = { label: 'Gemini Models · 5h', remainingPercent: 90 };
+    const other = { label: 'Claude Models · weekly', remainingPercent: 0, resetsAt: SEVEN_DAYS_LATER };
+    const usage = { updatedAt: NOW, windows: [own, shared, other] };
+    const focus = (now: number) => matchPluginEngineQuotaPool(usage, pickPluginEngineQuotaPools(usage, now), { id: 'gemini-pro' }, now);
+    expect(focus(NOW)).toMatchObject({
+      label: 'Gemini', remaining: 90, overview: { limited: true, recoveryResetsAt: FIVE_HOURS_LATER, liveWindows: [own] },
+    });
+    expect(focus(FIVE_HOURS_LATER)?.overview.limited).toBe(false);
+  });
+
+  it('keeps the shared cap visible when an unresolved model group is ineligible', () => {
+    const shared = { label: 'Weekly', remainingPercent: 0, resetsAt: SEVEN_DAYS_LATER };
+    const usage = { updatedAt: NOW, windows: [
+      shared,
+      { label: 'Gemini Models · 5h', remainingPercent: 90, models: [] },
+      { label: 'Other · 5h', remainingPercent: 60, models: ['other'] },
+    ] };
+    expect(matchPluginEngineQuotaPool(usage, pickPluginEngineQuotaPools(usage, NOW), { id: 'gemini-pro' }, NOW))
+      .toMatchObject({ id: 'default', overview: { limited: true, exhaustedWindow: shared, liveWindows: [shared] } });
+  });
+
+  it('waits for every applicable exhausted window and never guesses an unknown reset', () => {
+    const model = { id: 'gemini-pro' };
+    const own = { label: 'Gemini Models · 5h', remainingPercent: 0, models: [model.id], resetsAt: FIVE_HOURS_LATER };
+    const shared = { label: 'Account · weekly', remainingPercent: 0, resetsAt: SEVEN_DAYS_LATER };
+    const focus = (cap: PluginQuotaWindow) => {
+      const usage = { updatedAt: NOW, windows: [own, cap] };
+      return matchPluginEngineQuotaPool(usage, pickPluginEngineQuotaPools(usage, NOW), model, NOW)?.overview;
+    };
+    expect(focus(shared)).toMatchObject({ exhaustedWindow: shared, recoveryResetsAt: SEVEN_DAYS_LATER });
+    expect(focus({ ...shared, resetsAt: undefined })).toMatchObject({ limited: true, recoveryResetsAt: null });
+    expect(focus({ ...shared, remainingPercent: 40 })).toMatchObject({ exhaustedWindow: own, recoveryResetsAt: FIVE_HOURS_LATER });
+  });
+
   it('keeps account-wide caps shared when empty model scopes fall back to group labels', () => {
     const shared: PluginQuotaWindow = { label: 'Account · weekly', remainingPercent: 0, resetsAt: SEVEN_DAYS_LATER, windowMinutes: 10080 };
     const gemini: PluginQuotaWindow = { label: 'Gemini models · 5h', remainingPercent: 90, resetsAt: FIVE_HOURS_LATER, windowMinutes: 300, models: [] };
@@ -411,6 +467,9 @@ describe('pluginEngineQuota', () => {
     const matched = selectPluginWindowsForModel(windows, { id: 'gemini-4-neon' }, NOW, { strictModelMatch: true });
     expect(matched.windows).toEqual([gemini, shared]);
     expect(matched.groupName).toBe('Gemini models');
+    const usage = { updatedAt: NOW, windows };
+    expect(matchPluginEngineQuotaPool(usage, pickPluginEngineQuotaPools(usage, NOW), { id: 'gemini-4-neon' }, NOW))
+      .toMatchObject({ label: 'Gemini', overview: { limited: true, exhaustedWindow: shared, liveWindows: [gemini] } });
     const unmatched = selectPluginWindowsForModel(windows, { id: 'claude-opus-4-7' }, NOW, { strictModelMatch: true });
     expect(unmatched.windows).toEqual([shared]);
     expect(unmatched.matchedModel).toBe(false);

@@ -1,3 +1,7 @@
+export class ChatOfflineError extends Error {
+  constructor() { super('CHAT_UNAVAILABLE'); }
+}
+
 const TRANSIENT_RESET_CODES = new Set([
   'ECONNRESET',
   'EPIPE',

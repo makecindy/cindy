@@ -19,8 +19,8 @@ import {
   clipMcpToolResultText,
   isPortableAcpToolMedia,
   parseAcpMcpToolName,
+  resolveHostMcpReceipt,
   shouldAttachHostMcpProcessMedia,
-  shouldUseHostMcpReceipt,
 } from './mcp-tool-result.js';
 import {
   asNonEmptyString,
@@ -56,7 +56,7 @@ export interface AcpUpdateTranslatorOptions {
 
 export type AcpTurnOutcome =
   | { stopReason: AcpStopReason; denialSummary?: string; contextSnapshot?: Pick<UsageSnapshot, 'contextTokens' | 'contextWindow'> }
-  | { error: string; reason?: string; signals?: Record<string, unknown> };
+  | { error: string; reason?: string; signals?: Record<string, unknown>; contextSnapshot?: Pick<UsageSnapshot, 'contextTokens' | 'contextWindow'> };
 
 function clip(text: string): string {
   return clipMcpToolResultText(text, MAX_TOOL_OUTPUT_CHARS);
@@ -187,6 +187,7 @@ export class AcpUpdateTranslator {
   private planTurnId: string | undefined;
   private readonly tools = new Map<string, ToolState>();
   private readonly recentPermissionRejections = new Set<string>();
+  private readonly settledToolCalls = new Set<string>();
   private plan: AcpPlanEntry[] | null = null;
   private readonly now: () => number;
 
@@ -331,6 +332,7 @@ export class AcpUpdateTranslator {
     if (!tool || tool.settled) return [];
     tool.settled = true;
     tool.status = 'failed';
+    releaseOutput(tool);
     this.recentPermissionRejections.add(toolCallId);
     if (this.recentPermissionRejections.size > MAX_RECENT_PERMISSION_REJECTIONS) {
       this.recentPermissionRejections.delete(this.recentPermissionRejections.values().next().value!);
@@ -382,6 +384,7 @@ export class AcpUpdateTranslator {
       if (!tool.settled && carryOpen) continue;
       if (!tool.settled) this.settleTool(tool, events, interrupted ? 'interrupted' : 'done');
       this.tools.delete(toolCallId);
+      this.rememberSettledToolCall(toolCallId);
     }
     const result = this.lastText;
     this.lastText = '';
@@ -402,6 +405,7 @@ export class AcpUpdateTranslator {
           isTerminal: true,
           ...(reason ? { reason } : {}),
           ...(refusalCategory ? { refusalCategory } : {}),
+          ...(outcome.contextSnapshot && { contextSnapshot: outcome.contextSnapshot }),
         },
       });
       return events;
@@ -420,6 +424,7 @@ export class AcpUpdateTranslator {
       });
       return events;
     }
+    const autoReviewBlocked = Boolean(outcome.denialSummary);
     const denialSummary = result ? undefined : outcome.denialSummary;
     if (denialSummary) {
       events.push({ type: 'text', data: { text: denialSummary, isFinal: true, isFullText: true } });
@@ -431,6 +436,7 @@ export class AcpUpdateTranslator {
         status: outcome.stopReason === 'cancelled' ? 'cancelled' : 'completed',
         result: denialSummary ?? (outcome.stopReason === 'cancelled' ? '' : result),
         stopReason: outcome.stopReason,
+        ...(autoReviewBlocked ? { is_error: true, reason: 'MCP_APPROVAL_AUTO_BLOCKED' } : {}),
         ...receipt,
         ...timing,
         ...(outcome.contextSnapshot && { contextSnapshot: outcome.contextSnapshot }),
@@ -456,12 +462,16 @@ export class AcpUpdateTranslator {
     const events: AgentEvent[] = [];
     for (const tool of this.tools.values()) {
       if (!tool.settled) this.settleTool(tool, events, result);
+      this.rememberSettledToolCall(tool.toolCallId);
     }
     this.tools.clear();
     return events;
   }
 
   private upsertTool(fields: AcpToolCallFields, events: AgentEvent[]): ToolState {
+    if (!this.tools.has(fields.toolCallId) && this.settledToolCalls.has(fields.toolCallId)) {
+      return { ...fields, settled: true };
+    }
     this.flushText(events);
     this.checkingServiceNotice = false;
     this.closeThinking(events);
@@ -482,9 +492,9 @@ export class AcpUpdateTranslator {
       if (fields.name !== undefined) tool.name = fields.name;
       if (fields.kind !== undefined) tool.kind = fields.kind;
       if (fields.status !== undefined) tool.status = fields.status;
-      if (fields.content !== undefined) tool.content = fields.content;
+      if (fields.content !== undefined) tool.content = tool.settled ? diffTargetsOnly(fields.content) : fields.content;
       if (fields.locations !== undefined) tool.locations = fields.locations;
-      if (fields.rawOutput !== undefined) tool.rawOutput = fields.rawOutput;
+      if (!tool.settled && fields.rawOutput !== undefined) tool.rawOutput = fields.rawOutput;
       const inputChanged = fields.rawInput !== undefined && !isDeepStrictEqual(fields.rawInput, tool.rawInput);
       if (!tool.settled && (inputChanged || metadataChanged || (namingChanged && (wasMountedMcp || this.mountedMcpTool(tool))))) {
         if (inputChanged) tool.rawInput = fields.rawInput;
@@ -495,6 +505,10 @@ export class AcpUpdateTranslator {
       this.settleTool(tool, events, tool.status === 'failed' ? 'failed' : 'done');
     }
     return tool;
+  }
+
+  private rememberSettledToolCall(toolCallId: string): void {
+    this.settledToolCalls.add(toolCallId);
   }
 
   private mountedMcpTool(tool: ToolState): ReturnType<typeof parseAcpMcpToolName> {
@@ -550,10 +564,9 @@ export class AcpUpdateTranslator {
           requireExactInput: result !== 'done' || rendered.length > 0,
         });
         if (receipt) {
-          if (shouldUseHostMcpReceipt(rendered, receipt, result)) {
-            rendered = clip(receipt.fullText);
-            if (receipt.isError) isError = true;
-          }
+          const { useText, recoveredFailure } = resolveHostMcpReceipt(rendered, receipt, result);
+          if (recoveredFailure) isError = true;
+          if (useText) rendered = clip(receipt.fullText);
           if (shouldAttachHostMcpProcessMedia(processMedia.length, receipt, result)) {
             processMedia = receipt.processMedia!;
           }
@@ -571,6 +584,7 @@ export class AcpUpdateTranslator {
       },
     });
     events.push({ type: 'tool_result', data: { summary: isError ? 'failed' : 'done', toolUseIds: [tool.toolCallId] } });
+    releaseOutput(tool);
   }
 
   private flushText(events: AgentEvent[]): void {
@@ -603,4 +617,17 @@ export class AcpUpdateTranslator {
       data: { stage: 'final', blockId: block.blockId, text: block.text, durationMs: Math.max(0, this.now() - block.startedAt) },
     });
   }
+}
+
+function diffTargetsOnly(content: unknown[]): unknown[] | undefined {
+  const diffs = content.flatMap((entry) => {
+    const item = asRecord(entry);
+    return item.type === 'diff' ? [{ type: 'diff', path: item.path, oldText: item.oldText === null ? null : '' }] : [];
+  });
+  return diffs.length ? diffs : undefined;
+}
+
+function releaseOutput(tool: { content?: unknown[]; rawOutput?: unknown }): void {
+  if (tool.content) tool.content = diffTargetsOnly(tool.content);
+  delete tool.rawOutput;
 }

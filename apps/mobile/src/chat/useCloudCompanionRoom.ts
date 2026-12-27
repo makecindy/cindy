@@ -7,7 +7,7 @@ import * as Crypto from 'expo-crypto';
 import type { BotGroupAttachment } from '@cindy/maker-shared/botGroupChat';
 import { chatAccessLost, type ChatMessage } from './chatServerClient';
 import { useChatClient } from './useChatServer';
-import { peekCloudConversation, readCloudConversation, cacheCloudConversation, forgetCloudConversation, subscribeCloudConversationInvalidation } from './cloudConversationCache';
+import { peekCloudConversation, readCloudConversation, cacheCloudConversation, forgetCloudConversation, retainCloudConversationCache, subscribeCloudConversationInvalidation } from './cloudConversationCache';
 
 const sha256Hex = (text: string) => Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, text, { encoding: Crypto.CryptoEncoding.HEX });
 
@@ -35,6 +35,11 @@ export function useCloudCompanionRoom(actorId: string, name: string, enabled: bo
   const generation = useRef(0);
   const olderPending = useRef(false);
   const valid = () => api.current() && active.current === identity;
+  const activeRoomId = state.identity === identity ? state.roomId : null;
+  useEffect(() => {
+    if (!enabled || !actorId) return;
+    return retainCloudConversationCache(actorId, activeRoomId);
+  }, [actorId, activeRoomId, enabled]);
   useEffect(() => subscribeCloudConversationInvalidation(id => {
     if (id !== actorId || !valid()) return;
     generation.current++;

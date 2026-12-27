@@ -760,7 +760,7 @@ test('premature resumeAfterHold after a failed hold drain warns without replacin
       assertDrained() {},
       assertActive() {},
       assertRecovery(last) {
-        assert.equal(last?.phase, 'active');
+        assert.equal(last?.phase, 'abort');
         assert.equal(last?.epoch, 3);
         assert.equal(last?.target, f.instanceId);
       },

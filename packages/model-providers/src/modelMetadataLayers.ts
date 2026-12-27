@@ -237,6 +237,9 @@ export function resolveModelMetadata(
           .map((route) => ({ entry, route })),
       ) ?? [],
   )[0];
+  const catalogDefaults = matched && registry
+    ? registryEntryDefaults(registry, matched.entry, matched.route, agent)
+    : findBaseModel(registry, modelId)?.defaults;
   const defaults =
     matched && registry
       ? registryEntryDefaults(
@@ -247,7 +250,7 @@ export function resolveModelMetadata(
           providerDefaults,
         )
       : mergeModelMetadata(
-          findBaseModel(registry, modelId)?.defaults,
+          catalogDefaults,
           providerDefaults,
         );
   const familyDefaults = generationDefaults ?? mergeModelMetadata(
@@ -261,7 +264,14 @@ export function resolveModelMetadata(
       .map(({ entry, route }) => generationCapabilities(registryEntryDefaults(registry!, entry, route, agent))),
   );
   const inheritedLiveWindow = live?.[inheritedContextWindow] === true;
-  const currentLive = inheritedLiveWindow ? { ...live, contextWindow: undefined } : live;
+  const useCatalogEfforts = !!catalogDefaults?.efforts?.length &&
+    live?.reasoningOffEffort === "none" && live.efforts?.length === 0 &&
+    live.supportsReasoning === undefined;
+  const currentLive = inheritedLiveWindow || useCatalogEfforts ? {
+    ...live,
+    ...(inheritedLiveWindow ? { contextWindow: undefined } : {}),
+    ...(useCatalogEfforts ? { efforts: undefined, defaultEffort: undefined, reasoningOffEffort: undefined } : {}),
+  } : live;
   const result: ResolvedModelMetadata = mergeModelMetadata(
     familyDefaults,
     inheritedLiveWindow ? { contextWindow: live?.contextWindow } : undefined,
@@ -475,6 +485,7 @@ export function applyModelMetadata(
 }
 
 export interface DiscoveredModel {
+  openRouterTextOnly?: true;
   opaqueModelId?: true;
   discoverySnapshotId?: string;
   discoveredSource?: import("./modelSource.js").DiscoveredModelSource;
@@ -485,10 +496,28 @@ export interface DiscoveredModel {
   discoveredCost?: import("./types.js").ModelCost;
   discoveredMetadata?: ModelMetadata;
 }
+
+export function mergeDiscoveredModelMetadata(
+  previous: ModelMetadata | undefined,
+  incoming: ModelMetadata,
+  source: { openRouterCatalog: boolean; openRouterTextOnly?: true },
+): ModelMetadata {
+  const merged = mergeModelMetadata(previous, incoming);
+  if (previous?.mode === 'image_generation' && incoming.mode === undefined) {
+    if (source.openRouterTextOnly) delete merged.mode;
+    else if (source.openRouterCatalog && previous.modalities?.output.includes('image') &&
+        incoming.modalities?.output.length === 1 && incoming.modalities.output[0] === 'text') {
+      merged.modalities = { ...incoming.modalities, output: ['text', 'image'] };
+    }
+  }
+  return merged;
+}
+
 export function mergeDiscoveredRuntimeModels(
   existing: readonly import("./types.js").ProviderRuntimeModelConfig[],
   discovered: readonly DiscoveredModel[],
   hideNew = false,
+  openRouterCatalog = false,
 ) {
   const models = existing.map((model) => ({ ...model }));
   const added: import("./types.js").ProviderRuntimeModelConfig[] = [];
@@ -502,7 +531,9 @@ export function mergeDiscoveredRuntimeModels(
       ? { supportsUltrafastMode: model.supportsUltrafastMode === true } : {};
     const previousMetadata = index >= 0 ? models[index].discoveredMetadata : undefined;
     const incomingMetadata = pickModelMetadata(model.discoveredMetadata ?? model);
-    const discoveredMetadata = mergeModelMetadata(previousMetadata, incomingMetadata);
+    const discoveredMetadata = mergeDiscoveredModelMetadata(previousMetadata, incomingMetadata, {
+      openRouterCatalog, openRouterTextOnly: model.openRouterTextOnly,
+    });
     if (previousMetadata?.supportsReasoning !== undefined && incomingMetadata.supportsReasoning === undefined) {
       delete discoveredMetadata.supportsReasoning;
     }

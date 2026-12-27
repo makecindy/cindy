@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Ellipsis } from 'lucide-react-native';
 import { Stack, useFocusEffect } from 'expo-router';
+import { stackGestureOptions } from '@/platform/stackScreenOptions';
 import { useIsFocused } from 'expo-router/react-navigation';
 import { AppState, BackHandler, Platform, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
@@ -82,6 +83,7 @@ export function PluginSessionPage({ session, deviceId, prepareSessionRemovalAdva
   const managePlugin = useCallback(() => push('/plugins'), [push]);
   const [ready, setReady] = useState(false);
   const [foreground, setForeground] = useState(AppState.currentState === 'active');
+  const [pageForeground, setPageForeground] = useState(AppState.currentState !== 'background');
   const { status, connectionEpoch, getPresenceAvailability, subscribe, unsubscribe } = useDeviceLink(deviceId);
   const maker = useMobileMakerTransport(deviceId);
   const shared = isSharedTaskPeer(deviceId);
@@ -91,6 +93,13 @@ export function PluginSessionPage({ session, deviceId, prepareSessionRemovalAdva
   useSharedTaskAccess(deviceId, session.id, foreground);
   useEffect(() => {
     const subscription = AppState.addEventListener('change', state => setForeground(state === 'active'));
+    return () => subscription.remove();
+  }, []);
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', state => {
+      if (state === 'inactive') return;
+      setPageForeground(state !== 'background');
+    });
     return () => subscription.remove();
   }, []);
   useEffect(() => {
@@ -165,7 +174,7 @@ export function PluginSessionPage({ session, deviceId, prepareSessionRemovalAdva
   const optionsVisible = taskActions.actionSheetSession !== null;
   const renameVisible = taskActions.renameSessionTarget !== null;
   return <View style={[styles.page, { backgroundColor: colors.surface }]}>
-    {returnsToTaskList ? <Stack.Screen options={{ gestureEnabled: nativeBackMatchesHome }} /> : null}
+    {returnsToTaskList ? <Stack.Screen options={stackGestureOptions(nativeBackMatchesHome)} /> : null}
     <SimpleStackHeader title={session.title} onBack={back} rightToolbar={nativeHeader ? (
       <Stack.Toolbar placement="right"><Stack.Toolbar.Button icon="ellipsis"
         accessibilityLabel={detailsLabel} onPress={showOptions} /></Stack.Toolbar>
@@ -175,7 +184,7 @@ export function PluginSessionPage({ session, deviceId, prepareSessionRemovalAdva
       </HomeHeaderGlassButton>
     )} />
     {online
-      ? <McpAppCard pageSession key={connectionEpoch} active={focused && foreground} onPageReady={setReady}
+      ? <McpAppCard pageSession key={connectionEpoch} active={focused && pageForeground} onPageReady={setReady}
           onManagePlugin={shared ? undefined : managePlugin}
           title={session.pluginSession?.name ?? session.title} sessionId={session.id} deviceId={deviceId} clientId="session-page" />
       : <SessionEntryStatus title={session.title} copy={t('mcpApps.sessionOffline')} onBack={back} />}

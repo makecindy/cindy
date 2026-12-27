@@ -785,6 +785,36 @@ describe('durable chat history', () => {
     expect(cold.root.id).toBe(coldRoot.id);
     expect(cold.page.map(m => m.id)).toEqual([coldReply.id]);
     expect(f.store.write).toHaveBeenCalledTimes(1);
+
+    const agedRoot = { ...f.message('3'), replyCount: 1 };
+    const agedReply = { ...f.message('7'), threadRootId: agedRoot.id };
+    f.api.mockResolvedValueOnce(agedRoot);
+    await cache.message('room', agedRoot.id);
+    await cache.receive('room', { cursor: '7', changes: [{ type: 'message.created', data: { message: agedReply } }] }, '6');
+    let releaseAggregate!: () => void;
+    let releaseAgedPage!: () => void;
+    const aggregateGate = new Promise<void>(resolve => { releaseAggregate = resolve; });
+    const agedPageGate = new Promise<void>(resolve => { releaseAgedPage = resolve; });
+    started.length = 0;
+    (f.store.write as ReturnType<typeof vi.fn>).mockClear();
+    f.api.mockImplementation(async route => {
+      started.push(route);
+      if (route.endsWith(`/messages/${agedRoot.id}`)) { await aggregateGate; return { ...agedRoot, replyCount: 2 }; }
+      if (route.includes(`threadRootId=${agedRoot.id}&limit=50`)) { await agedPageGate; return [agedReply]; }
+      throw new Error(`Unexpected route: ${route}`);
+    });
+    const pendingAged = cache.thread('room', agedRoot.id, new URLSearchParams(`threadRootId=${agedRoot.id}&limit=50`));
+    await vi.waitFor(() => expect(started).toHaveLength(2));
+    expect(started.sort()).toEqual([
+      `/conversations/room/messages/${agedRoot.id}`,
+      `/conversations/room/messages?threadRootId=${agedRoot.id}&limit=50`,
+    ]);
+    releaseAggregate();
+    releaseAgedPage();
+    const aged = await pendingAged;
+    expect(aged.root.replyCount).toBe(2);
+    expect(aged.page.map(m => m.id)).toEqual([agedReply.id]);
+    expect(f.store.write).toHaveBeenCalledTimes(1);
   });
 
   it('retains cached topic pages when an existing peer leaves or changes role while reader membership stays unchanged', async () => {
@@ -895,5 +925,46 @@ describe('durable chat history', () => {
     expect(deltas[0]?.fullReplace).toBe(false);
     expect(deltas[0]?.upsertedIds).toEqual([]);
     expect(deltas[0]?.removedIds.sort()).toEqual(['old-1', 'old-2', 'old-3']);
+  });
+
+  it('releaseIdle evicts idle rooms while keeping retained and in-flight rooms and reloads evicted rooms from disk', async () => {
+    const f = fixture();
+    const cache = createChatHistory({
+      api: f.api as <T>(route: string) => Promise<T>,
+      store: f.store,
+      current: () => true,
+      newGeneration: () => 'gen-idle',
+      coalesceWrites: true,
+      maxIdleMessages: 4000,
+    });
+    f.api.mockResolvedValueOnce({ room: { id: 'room-active', kind: 'group' }, messages: [f.message('1')], reads: [], cursor: '1' });
+    f.api.mockResolvedValueOnce({ room: { id: 'room-idle', kind: 'group' }, messages: [f.message('2')], reads: [], cursor: '2' });
+    f.api.mockResolvedValueOnce({ room: { id: 'room-busy', kind: 'group' }, messages: [f.message('3')], reads: [], cursor: '3' });
+    await cache.snapshot('room-active');
+    await cache.snapshot('room-idle');
+    await cache.snapshot('room-busy');
+    expect(cache.cachedRooms().sort()).toEqual(['room-active', 'room-busy', 'room-idle']);
+
+    let releasePending!: (value: unknown) => void;
+    let markApiEntered!: () => void;
+    const apiEntered = new Promise<void>(resolve => { markApiEntered = resolve; });
+    f.api.mockImplementationOnce(() => new Promise(resolve => {
+      releasePending = resolve;
+      markApiEntered();
+    }));
+    const inFlight = cache.page('room-busy', new URLSearchParams('limit=20&before=3'));
+    await apiEntered;
+
+    expect(cache.releaseIdle(new Set(['room-active']))).toBe(1);
+    expect(cache.cachedRooms().sort()).toEqual(['room-active', 'room-busy']);
+    expect(cache.committedSnapshot('room-idle')).toBeUndefined();
+
+    releasePending([f.message('1')]);
+    await inFlight;
+    expect(cache.cachedRooms().sort()).toEqual(['room-active', 'room-busy']);
+
+    f.setBatch({ cursor: '2', changes: [] });
+    const restored = await cache.snapshot('room-idle');
+    expect(restored.messages.map(message => message.id)).toEqual(['2']);
   });
 });

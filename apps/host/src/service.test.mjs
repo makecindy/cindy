@@ -6,6 +6,7 @@ import path from 'node:path';
 
 import { createHostService, HOST_PATHS_ALLOWED_WHILE_HELD } from './service.mjs';
 import { createHostWriteAdmission } from './agent/profile-hold.ts';
+import { createBotProfilesWebReads } from './ipc-bindings/bot-profiles.ts';
 import { configureHostOwner } from './agent/claude-auth.mjs';
 import { getActiveDataOwnerPushStamp } from '../../desktop/src/main/appSessionState.ts';
 import { setBroadcastTapListener, tapWindowBroadcast } from '../../desktop/src/main/device-link/broadcast-tap.ts';
@@ -153,6 +154,21 @@ test('while held, every other path is refused, typed, before its handler runs; o
   held = null;
   await invoke('/api/sessions/set-model', { sessionId: 'task' });
   assert.ok(calls.length > 0, 'the same path runs once the profile is released');
+});
+
+test('buddy reads return Host directory profiles for the browser without device-link capabilities', async () => {
+  const seen = [];
+  const owner = { dataOwnerId: 'owner-1', ownerGeneration: 2 };
+  const botDirectory = {
+    async list(body, ctx) { seen.push(['list', body, ctx.owner]); return [{ id: 'bot-1', name: 'Mochi', dmThreadsSupported: true }]; },
+    async get(botId, ctx) { seen.push(['get', botId, ctx.owner]); return { id: botId, name: 'Mochi', dmThreadsSupported: true }; },
+    async followScopes() { return []; },
+  };
+  const invoke = createHostService({ bots: createBotProfilesWebReads({ botDirectory, owner: () => owner }) });
+  const query = { lastReadAtByBotId: { 'bot-1': 5 } };
+  assert.deepEqual(await invoke('/api/bots/list', query), { status: 200, body: [{ id: 'bot-1', name: 'Mochi' }] });
+  assert.deepEqual(await invoke('/api/bots/get', { botId: 'bot-1' }), { status: 200, body: { id: 'bot-1', name: 'Mochi' } });
+  assert.deepEqual(seen, [['list', query, owner], ['get', 'bot-1', owner]]);
 });
 
 test('a Host local smart routing save emits one shared-setter notification per account', async (t) => {

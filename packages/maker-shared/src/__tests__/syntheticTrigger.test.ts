@@ -30,6 +30,7 @@ describe('synthetic trigger detection', () => {
     expect(canContinueFailedTurn(input)).toBe(true);
     for (const patch of [{ error: null }, { retryText: 'original' }, { running: true }, { hostCanContinue: false },
       { error: '[REMOTE_LOCAL_ONLY_PROVIDER] local provider' },
+      { error: 'LAZY_CREATE_FAILED: [REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED] limit reached' },
       { error: '[DEVICE_LINK_CONTROL_DISABLED] disabled' }]) {
       expect(canContinueFailedTurn({ ...input, ...patch })).toBe(false);
     }

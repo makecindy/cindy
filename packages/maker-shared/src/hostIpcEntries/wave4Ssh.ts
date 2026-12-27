@@ -1,3 +1,4 @@
+import { sshDeviceHostsEntry } from './sshDeviceHosts.js';
 import { localSshAccessEntry } from './sshAccess.js';
 import { SSH_PROJECT_DIRECTORY_IPC } from './sshProjectDirectory.js';
 import { SSH_HOST_SNAPSHOT_SCHEMA } from './closedRemoteSshManagement.js';
@@ -93,7 +94,7 @@ export const WAVE4_SSH_IPC: readonly HostIpcEntry[] = [
     } } },
   { ...write, channel: 'maker:remote-ssh:update',
     params: hostInput({ identityFileUnchanged: { ...bool, optional: true } }), result: savedHost },
-  localSshAccessEntry,
+  localSshAccessEntry, sshDeviceHostsEntry,
   { ...write, channel: 'worktree:generate-name',
     params: [{ type: 'object', properties: { taskText: text } }],
     result: { type: 'object', properties: { name: { ...text, nullable: true } } } },

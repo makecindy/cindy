@@ -52,6 +52,7 @@ import {
   type SplitNode,
   type SplitPaneNode,
 } from './splitGroupStore';
+import { SplitPaneFocusContext } from './splitPaneFocus';
 
 const CompanionPane = lazy(() => import('../bots/CompanionSplitPane'));
 
@@ -966,19 +967,23 @@ function SplitPaneContent({
           </button>
         </div>
         <div className="min-h-0 flex-1">
-          {children ?? <CCAgentSessionView
-            sessionIdProp={viewSessionId}
-            routeOwner={isOwner}
-            compactToolbar
-            navigationMode={isOwner ? 'route-owner' : 'split-pane'}
-            onSessionNavigate={(targetSessionId, routeOwnerSessionId) =>
-              onSessionNavigate(viewSessionId, targetSessionId, routeOwnerSessionId)
-            }
-            sidebarTargetSessionId={viewSessionId}
-            disableAutofocus={!isOwner}
-            viewVisible
-            chatRealtime
-          />}
+          <SplitPaneFocusContext.Provider value={isOwner}>
+            {children ?? (
+              <CCAgentSessionView
+                sessionIdProp={viewSessionId}
+                routeOwner={isOwner}
+                compactToolbar
+                navigationMode={isOwner ? 'route-owner' : 'split-pane'}
+                onSessionNavigate={(targetSessionId, routeOwnerSessionId) =>
+                  onSessionNavigate(viewSessionId, targetSessionId, routeOwnerSessionId)
+                }
+                sidebarTargetSessionId={viewSessionId}
+                disableAutofocus={!isOwner}
+                viewVisible
+                chatRealtime
+              />
+            )}
+          </SplitPaneFocusContext.Provider>
         </div>
       </div>
     </SplitDropTarget>

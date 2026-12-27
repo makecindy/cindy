@@ -38,7 +38,7 @@ export function MessageContentOpenButton({
       style={({ pressed }) => [
         style,
         pressed && styles.pressed,
-        interactionDisabled && !busy && styles.disabled,
+        interactionDisabled && (!busy || disabled) && styles.disabled,
       ]}
       testID={testID}
     >

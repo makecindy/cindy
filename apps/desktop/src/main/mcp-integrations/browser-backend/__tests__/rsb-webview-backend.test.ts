@@ -2650,6 +2650,46 @@ describe('RsbWebviewBackend — uploads and page dialogs', () => {
       await fs.rm(root, { recursive: true, force: true });
     }
   });
+
+  it('captures downloads triggered by evaluated page scripts', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-browser-evaluate-download-'));
+    try {
+      const env = buildPageEnv({ uploadRoot: root });
+      const automation = (env.backend as unknown as {
+        automation: {
+          evaluate: (
+            tabId: string,
+            wc: WebContents,
+            request: Record<string, unknown>,
+          ) => Promise<unknown>;
+        };
+      }).automation;
+      vi.spyOn(automation, 'evaluate').mockImplementation(async () => {
+        env.downloadURL('https://example.test/evaluate-download');
+        return { started: true };
+      });
+
+      const result = await env.backend.call({
+        action: 'act',
+        targetId: 't1',
+        request: {
+          kind: 'evaluate',
+          targetId: 't1',
+          fn: 'startDownload()',
+        },
+      } as never);
+
+      expect(result.ok).toBe(true);
+      expect(result.data).toMatchObject({
+        kind: 'evaluate',
+        result: { started: true },
+        downloads: [{ state: 'completed' }],
+      });
+      await env.backend.dispose();
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('RsbWebviewBackend — network actions', () => {

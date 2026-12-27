@@ -105,7 +105,7 @@ describe('enterprise BYOK sync', () => {
     await expect(h.sync.sync()).resolves.toBe(false);
     expect(h.sync.getStatus().state).toBe('ready');
     expect(h.active()[0]?.provider.upstreamGuide).toEqual({ hint: 'Initial guide' });
-    expect(h.replace.mock.lastCall?.slice(3)).toEqual([false, false]);
+    expect(h.replace.mock.lastCall?.slice(3)).toEqual([false, false, new Set(['byok-a'])]);
     h.fetch.mockResolvedValueOnce(response('Unexpected change'));
     await expect(h.sync.sync()).resolves.toBe(false);
     expect(h.sync.getStatus().state).toBe('failed');

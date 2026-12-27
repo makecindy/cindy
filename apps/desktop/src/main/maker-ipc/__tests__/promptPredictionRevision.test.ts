@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   rows: [] as Array<{
     agentKind: string | null;
+    scheduledModelBaseline?: string | null;
     status: string | null;
     source: string | null;
     remoteHostId: string | null;
@@ -229,6 +230,55 @@ describe('prompt prediction completion revision guard', () => {
     const paidDispatch = vi.fn();
     h.afterDispatch = paidDispatch;
     await expect(predict()).resolves.toBeNull();
+    expect(paidDispatch).not.toHaveBeenCalled();
+  });
+
+  it('存在 scheduledModelBaseline 时 beforeDispatch 按投影引擎放行，基线清除致投影引擎变化后中止，投影引擎不变的基线改动仍放行', async () => {
+    const ccBaseline = JSON.stringify({
+      scopeId: 'sched-1',
+      agentKind: 'claude-code',
+      model: 'claude-sonnet',
+      providerId: 'anthropic',
+      effort: null,
+      fastMode: false,
+    });
+    const acpBaseline = JSON.stringify({
+      scopeId: 'sched-2',
+      agentKind: 'acp',
+      model: 'acp-model',
+      providerId: 'acp-plugin:dsh-acp:dsh',
+      effort: null,
+      fastMode: false,
+    });
+    h.rows = [
+      { ...VALID_ROW, agentKind: 'acp', providerId: 'acp-plugin:dsh-acp:dsh', scheduledModelBaseline: ccBaseline },
+      { ...VALID_ROW, agentKind: 'acp', providerId: 'acp-plugin:dsh-acp:dsh', scheduledModelBaseline: ccBaseline },
+    ];
+    await expect(predict('claude-code')).resolves.toBe('继续补测试');
+
+    h.dbReads = 0;
+    h.rows = [
+      { ...VALID_ROW, agentKind: 'cc', scheduledModelBaseline: acpBaseline },
+      { ...VALID_ROW, agentKind: 'cc', scheduledModelBaseline: acpBaseline },
+    ];
+    await expect(predict('acp')).resolves.toBe('继续补测试');
+
+    h.dbReads = 0;
+    const ccBaselineOtherModel = ccBaseline.replace('claude-sonnet', 'claude-opus');
+    h.rows = [
+      { ...VALID_ROW, agentKind: 'acp', providerId: 'acp-plugin:dsh-acp:dsh', scheduledModelBaseline: ccBaseline },
+      { ...VALID_ROW, agentKind: 'acp', providerId: 'acp-plugin:dsh-acp:dsh', scheduledModelBaseline: ccBaselineOtherModel },
+    ];
+    await expect(predict('claude-code')).resolves.toBe('继续补测试');
+
+    h.dbReads = 0;
+    const paidDispatch = vi.fn();
+    h.afterDispatch = paidDispatch;
+    h.rows = [
+      { ...VALID_ROW, agentKind: 'acp', providerId: 'acp-plugin:dsh-acp:dsh', scheduledModelBaseline: ccBaseline },
+      { ...VALID_ROW, agentKind: 'acp', providerId: 'acp-plugin:dsh-acp:dsh', scheduledModelBaseline: null },
+    ];
+    await expect(predict('claude-code')).resolves.toBeNull();
     expect(paidDispatch).not.toHaveBeenCalled();
   });
 

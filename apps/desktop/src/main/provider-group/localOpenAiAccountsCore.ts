@@ -1,3 +1,4 @@
+import { runDesktopProviderWork } from './writeBarrierCore.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { findCatalogModel, getModel, type AgentKind, type CatalogModel, type Provider } from '@cindy/model-providers';
 import { readProviderBillingCode, type ProviderBillingCode } from '@cindy/maker-shared/error-redaction';
@@ -230,7 +231,7 @@ export function createLocalOpenAiAccounts({ sealer, diagnostics, models }: Local
       try { credential = sealer.encryptString(scope.fingerprint).toString('base64'); }
       catch { }
     }
-    await store.updateAtomic(({ value }) => {
+    await runDesktopProviderWork(() => store.updateAtomic(({ value }) => {
       if (!scope.isCurrent()) return {};
       const matching = matchingHolds(scope, value);
       if (!hold && (testedHolds === undefined || testedHolds !== holdVersions(scope, value))) return {};
@@ -248,7 +249,7 @@ export function createLocalOpenAiAccounts({ sealer, diagnostics, models }: Local
       shouldNotify = visibleHoldCode(effectiveHold(matching)) !==
         visibleHoldCode(effectiveHold(matchingHolds(scope, next)));
       return next;
-    }, { assertWritable: scope.assertWritable });
+    }, { assertWritable: scope.assertWritable }));
     if (shouldNotify && scope.isCurrent()) notifyAccountChanged(scope.id);
     return applied && scope.isCurrent();
   }

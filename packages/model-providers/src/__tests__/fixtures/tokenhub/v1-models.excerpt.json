@@ -1,0 +1,122 @@
+{
+  "object": "list",
+  "data": [
+    {
+      "id": "hy4-flash",
+      "object": "model",
+      "name": "Hy4 flash",
+      "created": 1794787200,
+      "status": "online",
+      "context_length": 1024000,
+      "max_output_tokens": 64000
+    },
+    {
+      "id": "deepseek-v4.1-flash",
+      "object": "model",
+      "name": "DeepSeek-V4.1-Flash",
+      "created": 1790208000,
+      "status": "online",
+      "context_length": 1024000,
+      "max_output_tokens": 348000
+    },
+    {
+      "id": "deepseek/deepseek-flash",
+      "object": "model",
+      "name": "DeepSeek-V4.1-Flash-1214",
+      "created": 1797206400,
+      "status": "online",
+      "context_length": 1024000,
+      "max_output_tokens": 384000
+    },
+    {
+      "id": "seedream-image-v5.5",
+      "object": "model",
+      "name": "Seedream-Image-v5.5",
+      "created": 1794182400,
+      "status": "online"
+    },
+    {
+      "id": "minimax-image-h3-highspeed",
+      "object": "model",
+      "name": "Minimax-Image-H3-Highspeed",
+      "created": 1794268800,
+      "status": "online"
+    },
+    {
+      "id": "minimax-video-h3-max",
+      "object": "model",
+      "name": "MiniMax-Video-H3-Max",
+      "created": 1787961600,
+      "status": "online"
+    },
+    {
+      "id": "wand-vega-video-1.0-lite",
+      "object": "model",
+      "name": "WAND-Vega-Video-1.0-Lite",
+      "created": 1789516800,
+      "status": "online"
+    },
+    {
+      "id": "wand-vega-video-1.5-lite",
+      "object": "model",
+      "name": "WAND-Vega-Video-1.5-Lite",
+      "created": 1792972800,
+      "status": "online"
+    },
+    {
+      "id": "minimax-speech-2.8-hd",
+      "object": "model",
+      "name": "MiniMax-Speech-2.8-HD",
+      "created": 1769126400,
+      "status": "online"
+    },
+    {
+      "id": "hy-3d-3.6",
+      "object": "model",
+      "name": "Hy3D 3.6",
+      "created": 1795564800,
+      "status": "online"
+    },
+    {
+      "id": "kinfra-text-embedding-4b",
+      "object": "model",
+      "name": "Kinfra-Text-Embedding-4b",
+      "created": 1782835200,
+      "status": "online",
+      "context_length": 32000
+    },
+    {
+      "id": "hy-video-v1.5",
+      "object": "model",
+      "name": "Hy-Video-v1.5",
+      "created": 1767657600,
+      "status": "online",
+      "context_length": 128000
+    },
+    {
+      "id": "hy3",
+      "object": "model",
+      "name": "Hy3",
+      "created": 1783296000,
+      "status": "discontinued",
+      "context_length": 256000,
+      "max_output_tokens": 128000
+    },
+    {
+      "id": "kimi-k2.6",
+      "object": "model",
+      "name": "Kimi K2.6",
+      "created": 1776614400,
+      "status": "pre-offline",
+      "context_length": 256000,
+      "max_output_tokens": 256000
+    },
+    {
+      "id": "hy-asr-3.0-preview",
+      "object": "model",
+      "name": "Hy-ASR-3.0-preview",
+      "created": 1785801600,
+      "status": "pre-offline"
+    }
+  ]
+}

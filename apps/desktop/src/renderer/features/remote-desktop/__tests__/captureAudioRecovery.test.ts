@@ -959,6 +959,115 @@ it('reports a browser-captured stream as not kept, so the video is rebuilt', asy
   expect(h.reply).toHaveBeenLastCalledWith('swap', false);
 });
 
+async function startMutedDisplay() {
+  const h = setup();
+  const initial = media();
+  const replacement = media(false);
+  const first = Promise.withResolvers<string | null>();
+  const nativeFrame = vi.fn<(lease: string, keyframe: boolean) => Promise<string | null>>()
+    .mockReturnValueOnce(first.promise);
+  Object.assign(h.api, { nativeFrame });
+  const actual = await vi.importActual<typeof import('../nativeCaptureStream')>(
+    '../nativeCaptureStream',
+  );
+  vi.mocked(nativeCaptureStream).mockImplementation(actual.nativeCaptureStream);
+  const drawImage = vi.fn();
+  vi.stubGlobal('document', {
+    createElement: () => ({
+      getContext: () => ({ drawImage, clearRect: vi.fn() }),
+      captureStream: () => replacement,
+    }),
+  });
+  vi.stubGlobal('createImageBitmap', async () => ({ width: 800, height: 600, close: vi.fn() }));
+  h.capture.mockResolvedValueOnce(initial);
+  h.offer(true, false);
+  await flush();
+  const [peer] = h.peers;
+  peer.video.track = initial.video;
+  expect(h.reply).toHaveBeenCalledWith('offer', 'answer');
+  (initial.video as { onmute?: () => void }).onmute?.();
+  expect(nativeFrame).toHaveBeenCalledWith('lease', true);
+  return { h, initial, replacement, peer, first, nativeFrame, drawImage };
+}
+
+it.each([null, 'AA=='])('coalesces lock resets during fallback and discards the old first frame (%s)', async (stale) => {
+  const { h, initial, replacement, peer, first, nativeFrame, drawImage } = await startMutedDisplay();
+  nativeFrame.mockResolvedValueOnce('AQ==');
+  h.reset();
+  h.reset();
+  expect(nativeFrame).toHaveBeenCalledOnce();
+  first.resolve(stale);
+  await flush();
+  expect(nativeFrame.mock.calls).toEqual([['lease', true], ['lease', true]]);
+  expect(drawImage).toHaveBeenCalledOnce();
+  expect(peer.video.replaceTrack).toHaveBeenCalledOnce();
+  expect(peer.video.track).toBe(replacement.video);
+  expect(initial.video.stop).toHaveBeenCalledOnce();
+  expect(initial.sound.stop).not.toHaveBeenCalled();
+  expect(peer.audio.sender.track).toBe(initial.sound);
+  expect(peer.audio.sender.replaceTrack).not.toHaveBeenCalled();
+  expect(peer.close).not.toHaveBeenCalled();
+  expect(h.peers).toHaveLength(1);
+
+  const restored = media();
+  h.capture.mockResolvedValueOnce(restored);
+  h.restoreDisplay();
+  await flush();
+  expect(peer.video.track).toBe(restored.video);
+  expect(initial.getVideoTracks()).toEqual([restored.video]);
+  expect(peer.video.replaceTrack).toHaveBeenCalledTimes(2);
+  expect(replacement.video.stop).toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(nativeFrame).toHaveBeenCalledTimes(2);
+  expect(peer.close).not.toHaveBeenCalled();
+});
+
+it('does not retry a rejected capture permission on an overlapping reset', async () => {
+  const { h, peer, first, nativeFrame } = await startMutedDisplay();
+  h.reset();
+  first.reject(new Error('PERMISSION_DENIED'));
+  await flush();
+  expect(nativeFrame).toHaveBeenCalledOnce();
+  expect(peer.video.replaceTrack).not.toHaveBeenCalled();
+  expect(peer.close).toHaveBeenCalledOnce();
+});
+
+it.each(['stop', 'offer'])('drops a pending fallback reset on %s', async (end) => {
+  const { h, peer, first, nativeFrame } = await startMutedDisplay();
+  h.reset();
+  if (end === 'stop') h.stop();
+  else {
+    h.capture.mockResolvedValueOnce(media());
+    h.command({ op: 'offer', id: 'next', lease: 'next', sourceId: 'screen:1', sdp: 'offer' });
+    await flush();
+    expect(h.reply).toHaveBeenCalledWith('next', 'answer');
+  }
+  first.resolve(null);
+  await flush();
+  expect(nativeFrame).toHaveBeenCalledOnce();
+  expect(peer.video.replaceTrack).not.toHaveBeenCalled();
+  expect(peer.close).toHaveBeenCalledOnce();
+  if (end === 'offer') expect(h.peers[1].close).not.toHaveBeenCalled();
+});
+
+it.each(['unrelated', 'empty', 'repeated'])('bounds failed first-frame recovery after %s resets', async (reset) => {
+  const { h, peer, first, nativeFrame, initial } = await startMutedDisplay();
+  const retry = Promise.withResolvers<null>();
+  nativeFrame.mockReturnValueOnce(retry.promise);
+  if (reset === 'unrelated') {
+    h.command({ op: 'capture-reset', lease: 'other' });
+    (initial.video as { onended?: () => void }).onended?.();
+  } else h.reset();
+  first.resolve(null);
+  await flush();
+  if (reset === 'repeated') h.reset();
+  retry.resolve(null);
+  await flush();
+  expect(nativeFrame).toHaveBeenCalledTimes(reset === 'unrelated' ? 1 : 2);
+  expect(peer.video.replaceTrack).not.toHaveBeenCalled();
+  expect(peer.close).toHaveBeenCalledOnce();
+});
+
 it('falls back to native capture on lock or UAC, restores GPU capture on unlock, and can fall back again', async () => {
   const h = setup();
   const initial = media(true);

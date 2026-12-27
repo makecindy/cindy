@@ -2,7 +2,7 @@ import { isLightboxCovered, useLightboxLayerPresence } from '@/lib/lightboxLayer
 import { usePreviewFocusReturn } from './PreviewChrome';
 import { PlaintextEditor } from '@/components/markdown/PlaintextEditor';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { FocusScope } from '@radix-ui/react-focus-scope';
 import {
   PREVIEW_PANEL_CLASS,
@@ -12,6 +12,8 @@ import {
   PreviewButton as ToolbarButton,
   PreviewScrim,
 } from './PreviewChrome';
+import { ActivePreviewCollection } from './AttachmentCollectionContext';
+import { useChatSessionFile } from './ChatSessionFileContext';
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import { toast } from '@/lib/toast';
 import { createPortal } from 'react-dom';
@@ -19,6 +21,11 @@ import { Check, Copy, Minus, Pen, Plus, Maximize } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { resolveExportBackground, svgToPngBlob } from '@/lib/rasterizeToImage';
+import { blobToDataUrl } from '@/lib/annotationBurnIn';
+import { useSidebarTargetSessionId } from '@/features/cc-agent/embeddedSessionNavigation';
+import { getMediaPreviewOpenPreference } from '@/hooks/useMediaPreviewOpenPreference';
+import { MediaSidebarAction, openMediaInSidebar } from './MediaSidebarAction';
+import { useAutoOpenInSidebar, useAutoSidebarPreviewDisabled } from './SidebarPreviewAction';
 import { useCopyAsImage } from './useCopyAsImage';
 import {
   LIGHTBOX_MAX_SCALE,
@@ -36,11 +43,48 @@ import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
 interface MermaidLightboxProps {
   svg: string;
   source?: string;
+  menu?: ReactNode;
   onAnnotate?: () => void;
   onClose: () => void;
+  forceModal?: boolean;
 }
 
-export function MermaidLightbox({ svg, source, onAnnotate, onClose }: MermaidLightboxProps) {
+export function MermaidLightbox(props: MermaidLightboxProps) {
+  const collection = useContext(ActivePreviewCollection);
+  const disabled = useAutoSidebarPreviewDisabled();
+  const file = useChatSessionFile();
+  const target = useSidebarTargetSessionId(file.disableFileSidebar ? undefined : file.sessionId);
+  const suppressModal = useAutoOpenInSidebar({
+    enabled:
+      !props.forceModal &&
+      !disabled &&
+      !collection &&
+      getMediaPreviewOpenPreference() === 'sidebar' &&
+      Boolean(target),
+    open: async (isCurrent) => {
+      const blob = await svgToPngBlob(props.svg, {
+        background: resolveExportBackground(null),
+        fontFamily: window.getComputedStyle(document.body).fontFamily,
+      });
+      if (!isCurrent()) return undefined;
+      const dataUrl = await blobToDataUrl(blob);
+      if (!isCurrent()) return undefined;
+      return openMediaInSidebar({
+        target: target!,
+        kind: 'image',
+        src: dataUrl,
+        filename: 'Mermaid.png',
+        isCurrent,
+        fallbackName: 'Mermaid.png',
+      });
+    },
+    onOpened: props.onClose,
+  });
+  if (suppressModal) return null;
+  return <MermaidLightboxContent {...props} />;
+}
+
+function MermaidLightboxContent({ svg, source, menu, onAnnotate, onClose }: MermaidLightboxProps) {
   const restorePreviewFocus = usePreviewFocusReturn();
   const { t } = useTranslation();
   const [showSource, setShowSource] = useState(false);
@@ -59,11 +103,12 @@ export function MermaidLightbox({ svg, source, onAnnotate, onClose }: MermaidLig
   const cardRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<LightboxViewport>({ scale: 1, tx: 0, ty: 0 });
 
+  const exportImage = () => svgToPngBlob(svg, {
+    background: resolveExportBackground(cardRef.current),
+    fontFamily: window.getComputedStyle(cardRef.current ?? document.body).fontFamily,
+  });
   const { copiedImage, copyAsImage } = useCopyAsImage(async () => ({
-    blob: await svgToPngBlob(svg, {
-      background: resolveExportBackground(cardRef.current),
-      fontFamily: window.getComputedStyle(cardRef.current ?? document.body).fontFamily,
-    }),
+    blob: await exportImage(),
     plainText: source,
   }));
 
@@ -283,6 +328,10 @@ export function MermaidLightbox({ svg, source, onAnnotate, onClose }: MermaidLig
 
         <PreviewHeader
           name="Mermaid"
+          actions={!showSource && (
+            <MediaSidebarAction kind="image" filename="Mermaid.png"
+              resolveSrc={async () => blobToDataUrl(await exportImage())} onOpened={handleClose} />
+          )}
           onClose={handleClose}
           onSave={() => {
             const reader = new FileReader();
@@ -296,9 +345,12 @@ export function MermaidLightbox({ svg, source, onAnnotate, onClose }: MermaidLig
           }}
           menu={
             source ? (
-              <DropdownMenuItem onClick={() => setShowSource((value) => !value)}>
-                {t(showSource ? 'attachmentPreview.rendered' : 'attachmentPreview.source')}
-              </DropdownMenuItem>
+              <>
+                {menu}
+                <DropdownMenuItem onClick={() => setShowSource((value) => !value)}>
+                  {t(showSource ? 'attachmentPreview.rendered' : 'attachmentPreview.source')}
+                </DropdownMenuItem>
+              </>
             ) : undefined
           }
         />

@@ -47,14 +47,21 @@ export function deviceConnectionCardInfo(
   t: TFunction,
   row: DeviceManagementListProps['rows'][number],
   name: string,
-  { connections, liveStatuses, peerUpdates, peerUpdateSubmittingDeviceId }: Pick<DeviceManagementListProps,
-    'connections' | 'liveStatuses' | 'peerUpdates' | 'peerUpdateSubmittingDeviceId'>,
+  { connections, liveStatuses, remoteDesktopSessions, peerUpdates, peerUpdateSubmittingDeviceId }: Pick<DeviceManagementListProps,
+    'connections' | 'liveStatuses' | 'remoteDesktopSessions' | 'peerUpdates' | 'peerUpdateSubmittingDeviceId'>,
 ) {
   const { device } = row;
   const id = device.deviceId;
   const reading = device.online ? connections?.get(id) : undefined;
   const entry = device.online && row.canOpen ? liveStatuses?.get(id) : undefined;
   const live = entry?.kind === 'ready' ? entry.status : null;
+  const sessionEntry = device.online && row.canOpen ? remoteDesktopSessions?.get(id) : undefined;
+  const activeSessionCount = sessionEntry?.kind === 'ready' ? sessionEntry.sessions.length : 0;
+  const controlledLabel = activeSessionCount > 1
+    ? t('devices.management.control.controlledCount', { count: activeSessionCount })
+    : activeSessionCount === 1
+      ? t('devices.management.control.beingControlledShort')
+      : null;
   const busy = resolveLiveDeviceBusy(live, row.state === 'busy');
   const alert = live ? formatDeviceListHighLoadAlert(live, t) : null;
   const onBattery = live?.onBattery === true;
@@ -69,8 +76,11 @@ export function deviceConnectionCardInfo(
   const platform = devicePlatform(row.device.deviceId, row.device.platform);
   const platformLabel = t('devices.management.platform.' + platform);
   const status = (live && formatDeviceListLiveHeadline(live, t)) ?? deviceManagementStatusText(row);
-  const compactStatus = (live && (formatRunningTasksLabel(live.runningTasks, t) ?? formatIdleStatus(live.idleSeconds, t)))
-    ?? deviceManagementStatusText(row);
+  const runningTasksLabel = live ? formatRunningTasksLabel(live.runningTasks, t) : null;
+  const compactStatus = controlledLabel
+    ? [controlledLabel, runningTasksLabel].filter(Boolean).join(' · ')
+    : (live && (runningTasksLabel ?? formatIdleStatus(live.idleSeconds, t)))
+      ?? deviceManagementStatusText(row);
   const compactSummary = `${platformLabel} · ${compactStatus}`;
   const pathLabel = t('devices.management.connection.' + path);
   let transport = reading?.transport ? t('devices.management.transport.' + reading.transport) : '';
@@ -84,13 +94,13 @@ export function deviceConnectionCardInfo(
   const quality = t('devices.management.signal.' + grades[bars]);
   const latency = rtt === null ? t('devices.management.signal.rttUnavailable')
     : t('devices.management.signal.rtt', { value: rtt === 0 && measured ? '<1' : rtt });
-  const label = [t('devices.management.openDevice', { name }), platformLabel, status,
+  const label = [t('devices.management.openDevice', { name }), platformLabel, controlledLabel, status,
     onBattery ? t('devices.management.liveStatus.onBattery') : null, alert, pathLabel, transport,
     bars ? latency : '', quality].filter(Boolean).join(', ');
   return {
     id, platform, platformLabel, name, status, compactSummary, path, pathLabel, transport, bars, quality, latency, label,
     online: device.online, canOpen: row.canOpen, dotToken: deviceManagementDotToken(row, busy),
-    alert, onBattery, updateTarget, updating,
+    alert, onBattery, activeSessionCount, updateTarget, updating,
     devicePlatformRaw: device.platform ?? null,
     modelLabel: device.deviceInfo?.modelLabel ?? null,
     osVersion: device.deviceInfo?.osVersion ?? null,

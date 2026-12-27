@@ -19,7 +19,7 @@ import { stageHostBuiltinGhostSeeds } from '../src/runtime-layout.mjs';
 import { runtimeDependencyPlugin } from './runtime-dependency-plugin.mjs';
 
 const { releaseIdentity, stageSqliteVec, writeChecksums } = await tsImport('./host-package-release.ts', import.meta.url);
-const { HOST_PACKAGE_ENDPOINTS, HOST_PACKAGE_MAIN, HOST_PACKAGE_SHIM, isElectronPackage } = await tsImport('./host-package-inputs.ts', import.meta.url);
+const { HOST_PACKAGE_ENDPOINTS, HOST_PACKAGE_MAIN, HOST_PACKAGE_NODE_WORKERS, HOST_PACKAGE_SHIM, isElectronPackage } = await tsImport('./host-package-inputs.ts', import.meta.url);
 
 const { asciiHostEntry, hostAsciiOptions } = tsxRequire('./host-package-ascii.ts', import.meta.url);
 const { buildReviewPdfEntries } = await tsImport('./host-package-pdf.ts', import.meta.url);
@@ -289,14 +289,7 @@ try {
     }
   }
   await buildReviewPdfEntries(bin, common);
-  for (const [entry, name] of [
-    ['apps/host/src/plugins/node-worker.ts', 'node-worker.cjs'],
-    ['apps/desktop/src/main/session-import/importDirectoryProcess.ts', 'session-import-probe.cjs'],
-    ['apps/desktop/src/main/cindy-brain/libraryDbWorker.ts', 'library-worker.mjs'],
-    ['apps/desktop/src/main/cindy-brain/ghostSnapshotWorkerProcess.ts', 'snapshot-worker.cjs'],
-    ['apps/desktop/src/main/im/wechat/silkWorker.ts', 'silk-worker.mjs'],
-    ['apps/host/src/agent/pi-subagent-runner-process.cts', 'pi-subagent-runner.cjs'],
-  ]) await build({ ...common, entryPoints: [entry], outfile: path.join(bin, name), format: name.endsWith('.mjs') ? 'esm' : 'cjs' });
+  for (const [entry, name] of HOST_PACKAGE_NODE_WORKERS) await build({ ...common, entryPoints: [entry], outfile: path.join(bin, name), format: name.endsWith('.mjs') ? 'esm' : 'cjs' });
   execFileSync(process.execPath, [path.join(repo, 'packages/agent-net-core/build.mjs')], { cwd: path.join(repo, 'packages/agent-net-core'), stdio: 'inherit' });
   await build({ absWorkingDir: path.join(repo, 'packages/agent-net'), entryPoints: ['src/worker.ts'], outfile: path.join(bin, 'agent-net-worker.mjs'),
     bundle: true, platform: 'node', target: 'node22', format: 'esm', external: ['bufferutil', 'utf-8-validate'], legalComments: 'none', logLevel: 'warning',

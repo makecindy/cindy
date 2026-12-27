@@ -1,10 +1,11 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { randomBytes } from 'node:crypto';
-import { certificatePayload, type DeviceView } from '@cindy/agent-net-protocol';
+import { certificatePayload, notificationKeyPayload, type DeviceView } from '@cindy/agent-net-protocol';
 import { toBase64Url, utf8 } from '@cindy/agent-net/portable';
 import { mobileRelayAuthCrypto as crypto } from '@/device-link/relayAuthCrypto';
 import type { PreparedMobileAgentNetIdentity } from '@/device-link/agentNetIdentity';
 import { clearMobileAgentNetNotifications, clearMobileAgentNetNotificationDelivery,
+  sendMobileAgentNetNotification,
   updateMobileAgentNetNotificationTrust, mutateMobileAgentNetNotificationRegistration } from '@/device-link/agentNetNotifications';
 
 const native = vi.hoisted(() => ({ ticket: 0, config: null as any,
@@ -49,7 +50,7 @@ const body = { token: 'a'.repeat(64), provider: 'apns', appVariant: 'global', ap
 function start() {
   const self = fixture('phone'), remote = fixture('host'), guard = () => undefined;
   const sign = vi.fn(async (text: string) => toBase64Url(crypto.ed25519Sign(signerSeed, utf8(text))));
-  const command = vi.fn(async (_value: unknown) => key);
+  const command = vi.fn(async (_value: unknown): Promise<unknown> => key);
   const request = vi.fn(async () => ({ deliveryConfigured: true, notificationKeys: true }));
   const identity = { api: { base: 'https://relay.example.test', rootPublicKey: root, certificate: self.certificate,
     identity: { deviceId: 'phone' }, request }, signer: { sign, command } } as unknown as PreparedMobileAgentNetIdentity;
@@ -157,4 +158,39 @@ it.each([false, true])('forwards directory recovery to the bridge without anothe
     unsubscribe();
     inFlight.mockRestore();
   }
+});
+
+it('shortens the notification body before dropping sender.avatar when sealing hits NOTIFICATION_TOO_LARGE', async () => {
+  const { identity, remote, command, request, guard } = start();
+  const bindingPlain = { v: 2 as const, networkId: remote.certificate.networkId,
+    deviceId: remote.certificate.deviceId, encryptionKey: key.encryptionKey };
+  const recipient: DeviceView = {
+    ...remote,
+    notificationKey: {
+      ...bindingPlain,
+      signature: toBase64Url(crypto.ed25519Sign(signerSeed, utf8(notificationKeyPayload(bindingPlain)))),
+    },
+  };
+  const sealedTexts: string[] = [];
+  (identity.signer as unknown as { random: () => Promise<string> }).random = async () => 'a'.repeat(32);
+  command.mockImplementation(async (raw: unknown) => {
+    const cmd = raw as { op?: string; text?: string };
+    if (cmd.op !== 'notificationSeal' || typeof cmd.text !== 'string') return key;
+    sealedTexts.push(cmd.text);
+    if (Buffer.byteLength(cmd.text, 'utf8') + 64 > 1_889) throw new Error('NOTIFICATION_TOO_LARGE');
+    return 'sealed-ciphertext';
+  });
+  await sendMobileAgentNetNotification(identity, recipient, {
+    category: 'session-done',
+    title: 'Cindy',
+    body: '完'.repeat(240),
+    deepLink: '/sessions/s1?deviceId=host&resourceCollectionId=teammates&resourceId=bot-1&resourceKind=bot',
+    collapseId: 'c'.repeat(32),
+    sender: { id: 's'.repeat(64), avatar: { kind: 'jpeg', value: 'A'.repeat(900) } },
+  }, new AbortController().signal, guard);
+  expect(request).toHaveBeenCalledWith('POST', '/notify', { to: 'host', ciphertext: 'sealed-ciphertext' }, expect.any(Object));
+  const accepted = JSON.parse(sealedTexts.at(-1)!)[8] as { body: string; sender?: { id: string; avatar?: { kind: string; value: string } } };
+  expect(accepted.sender?.avatar).toEqual({ kind: 'jpeg', value: 'A'.repeat(900) });
+  expect(accepted.body.length).toBeGreaterThan(0);
+  expect(accepted.body.length).toBeLessThan(240);
 });

@@ -52,9 +52,12 @@ export default {
     await settle(page);
 
     await page.locator('[data-tool-input] button[aria-expanded]').first().click();
-    await page.locator('[data-orca-message] button[aria-expanded]').first().click();
+    const orcaMessage = page.locator('[data-orca-message]');
+    await orcaMessage.getByRole('button', { expanded: false }).click();
     const toolInputColor = await page.locator('[data-tool-input] pre').first().evaluate((el) => getComputedStyle(el).color);
-    const orcaColor = await page.locator('[data-orca-message] pre').first().evaluate((el) => getComputedStyle(el).color);
+    const orcaBody = orcaMessage.getByText('Lead 发给 Worker 的消息正文', { exact: true });
+    await orcaBody.waitFor({ state: 'visible' });
+    const orcaColor = await orcaBody.evaluate((el) => getComputedStyle(el).color);
     await settle(page);
     await ui.capture('expanded-text');
 

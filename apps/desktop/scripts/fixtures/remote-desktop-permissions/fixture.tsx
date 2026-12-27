@@ -26,6 +26,7 @@ void mountPage({
     permissions.permissionAppName =
       ctx.data.appName ?? (ctx.data.flow ? localized : 'CindyRemoteDaemon');
     permissions.permissionAppIcon = ctx.data.icon === false ? undefined : appIcon;
+    permissions.macSystemVersion = ctx.data.macSystemVersion;
     permissions.screenRecording = ctx.data.screenRecording ?? 'missing';
     permissions.accessibility = ctx.data.accessibility ?? 'missing';
     permissions.accessibilityChosenAppsOnly = ctx.data.chosenAppsOnly === true;

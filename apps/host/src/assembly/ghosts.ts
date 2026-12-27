@@ -10,6 +10,6 @@ export const ghostsFamily: HostFamilyAssembly = {
     ...ghostsIpcBindings(ctx),
     'ghosts:task-archive-status': ([id], caller) => readArchiveStatus(ctx, caller, id as string),
   }),
-  replyChannels: ['ghosts:task-archive-status', 'ghosts:session-focused', 'ghosts:ui-prompts', 'ghosts:models:list', 'ghosts:background-tasks:list', 'ghosts:usage-history', 'ghosts:usage-history-summary'],
+  replyChannels: ['ghosts:task-archive-status', 'ghosts:session-focused', 'ghosts:ui-prompts', 'ghosts:models:list', 'ghosts:background-tasks:list', 'ghosts:background-tasks:reveal', 'ghosts:usage-history', 'ghosts:usage-history-summary'],
   replyScope: () => captureReplyIdentity(),
 };

@@ -3,10 +3,19 @@ import type { SubagentProvider } from '@cindy/maker-shared/subagent-workspace';
 import type { ConversationSearchJump } from './conversationSearchJump.js';
 import type { DataOwnerPushStamp } from './dataOwnerPush.js';
 import type { PluginViewUsageActivation } from './pluginUsage.js';
+import type { SidebarMediaPreview } from './sidebarMediaPreview.js';
+
+export const PLUGIN_PREVIEW_SLOT_RE = /^[A-Za-z0-9._:-]{1,64}$/;
+
+export function isValidPluginPreviewSlot(value: unknown): value is string {
+  return typeof value === 'string' && PLUGIN_PREVIEW_SLOT_RE.test(value);
+}
 
 export interface RsbPluginPreview {
   instanceId: string;
   reuseExisting?: true;
+  slot?: string;
+  reload?: true;
   remoteCard?: 'relay' | 'external';
   ownerStamp: DataOwnerPushStamp;
 }
@@ -46,6 +55,7 @@ export type RsbWindowCommand =
   | { type: 'toggle-review-tab'; sessionId: string }
   | { type: 'open-web-browser'; sessionId: string; url: string; pluginPreview?: RsbPluginPreview }
   | { type: 'open-mail-preview'; sessionId: string; url: string }
+  | { type: 'open-media-preview'; sessionId: string; preview: SidebarMediaPreview }
   | { type: 'open-mail-card'; sessionId: string; callId: string }
   | {
       type: 'ensure-orca-workers-tab';

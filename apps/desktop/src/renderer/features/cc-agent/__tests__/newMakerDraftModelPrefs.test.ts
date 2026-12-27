@@ -3,7 +3,11 @@ import { resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { resolveNewMakerDraftEffort } from '../newMakerDraftModelPrefs';
+import {
+  resolveNewMakerDraftEffort,
+  savedPluginEngineIssue,
+  savedPluginEngineSelection,
+} from '../newMakerDraftModelPrefs';
 
 describe('resolveNewMakerDraftEffort', () => {
   it('uses the model recommendation for an untouched draft and keeps a saved model effort', () => {
@@ -161,5 +165,37 @@ describe('NewMakerDraftRoute 的档位校准接线', () => {
     expect(routeSource.slice(goalCreateStart, goalCreateEnd)).not.toContain(
       'draftInitialEffort !== null',
     );
+  });
+});
+
+describe('savedPluginEngineIssue', () => {
+  const remoteAcp = {
+    providerId: 'acp-plugin:antigravity:gemini',
+    modelId: 'gemini-4-neon',
+    deviceId: 'computer-b',
+  };
+
+  it('keeps an available remote ACP default active', () => {
+    expect(savedPluginEngineIssue({ selection: remoteAcp, active: true, pending: false })).toBeNull();
+  });
+
+  it('keeps the local default path when no ACP default is saved', () => {
+    expect(savedPluginEngineIssue({ selection: null, active: false, pending: false })).toBeNull();
+  });
+
+  it('reports a saved ACP source after its catalogue is unavailable', () => {
+    expect(savedPluginEngineIssue({ selection: remoteAcp, active: false, pending: false })).toBe('source');
+  });
+
+  it('waits while the catalogue is loading and clears after a manual switch', () => {
+    expect(savedPluginEngineIssue({ selection: remoteAcp, active: false, pending: true })).toBe('loading');
+    expect(savedPluginEngineIssue({ selection: null, active: false, pending: false })).toBeNull();
+  });
+
+  it('keeps the saved ACP selection visible until the catalogue resolves', () => {
+    expect(savedPluginEngineSelection({ selection: remoteAcp, active: null })).toEqual(remoteAcp);
+    expect(savedPluginEngineSelection({ selection: remoteAcp, active: { ...remoteAcp, modelId: 'resolved-model' } }))
+      .toEqual({ ...remoteAcp, modelId: 'resolved-model' });
+    expect(savedPluginEngineSelection({ selection: null, active: null })).toBeNull();
   });
 });

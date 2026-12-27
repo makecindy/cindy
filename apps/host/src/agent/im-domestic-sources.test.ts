@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -7,11 +7,14 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import Database from 'better-sqlite3';
+import type { IMMessageEvent } from '@cindy/im';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { readPersonalChannelChoice, writePersonalChannelChoice } from '../../../desktop/src/main/im/shared/personalChannelStore.js';
+import { writeImChatSettings } from '../../../desktop/src/main/im/shared/chatSettingsStore.js';
 import { createDomesticImSources, type DomesticImSources } from './im-domestic-sources.js';
 
 type Key = keyof ReturnType<typeof createDomesticImSources>['bindings'];
+type Controllers = Parameters<DomesticImSources['attach']>[0];
 const config = { botId: 'new-wecom', secret: 'synthetic-wecom' };
 const ding = { appKey: 'new-ding', appSecret: 'synthetic-ding' };
 
@@ -38,6 +41,7 @@ function fixture(t: TestContext) {
     async disconnectAndWait() { this.disconnect(); }
   }
   const sockets: EventEmitter[] = [];
+  let attached: Controllers | undefined;
   let reply: (() => boolean) | undefined;
   const assertDelivery = () => { if (!state.handed) throw new Error('not handed off'); };
   const lease = {
@@ -64,7 +68,7 @@ function fixture(t: TestContext) {
       },
       decrypt(id) { return values.get(id)!; },
     },
-    attach() { return () => { calls.detached++; }; },
+    attach(controllers) { attached = controllers; return () => { calls.detached++; }; },
     media: undefined, files: undefined,
     personalChannelChanged(name) { events.push(name); state.onChange(); },
     broadcast(key, payload) {
@@ -105,7 +109,7 @@ function fixture(t: TestContext) {
   const root = (id: string) => ownerScopedPath(profileDir, id);
   const switchAccount = (id: string) => db.prepare('UPDATE account SET dataOwnerId=?, ownerGeneration=ownerGeneration+1').run(id);
   return { source, ports, invoke, root, state, slot, bot, caller, events, calls, sockets, saved, states, switchAccount,
-    canReply: () => reply?.() };
+    attached: () => attached, canReply: () => reply?.() };
 }
 
 test('eleven real commands share their controllers, scoped storage and personal cleanup', async t => {
@@ -311,4 +315,53 @@ test('cancelling an in-flight caller releases its pending socket but not a hande
   g.caller.abort();
   assert.equal(g.calls.closes, 0);
   assert.equal(g.canReply(), false);
+});
+
+test('personal WeCom companion member admission follows the selected buddy and group switch', async t => {
+  const f = fixture(t);
+  await f.invoke('wecomBot:set-config', config);
+  const wecom = f.attached()!.wecom;
+  assert.equal(wecom.presetOwnerUserId('owner'), true);
+  const received: IMMessageEvent[] = [];
+  wecom.onMessage(event => { received.push(event); });
+  const root = f.root('A');
+  const chatId = 'wr-companion';
+  const settingsKey = (buddy: string) => `companion.${createHash('sha256')
+    .update(JSON.stringify([config.botId, buddy])).digest('hex')}`;
+  const sendGroup = async (id: string, sender: string) => {
+    f.sockets.at(-1)!.emit('message.text', {
+      body: {
+        msgid: id, aibotid: config.botId, chattype: 'group', chatid: chatId,
+        from: { userid: sender }, msgtype: 'text', text: { content: id },
+      },
+    });
+    for (let i = 0; i < 6; i += 1) await setImmediate();
+  };
+
+  writePersonalChannelChoice('wecom', { companionBotId: 'buddy-a' }, root);
+  writeImChatSettings('wecom', settingsKey('buddy-a'), chatId, { members: true }, null, root);
+  await sendGroup('member-a', 'member');
+  assert.deepEqual(received.map(event => [event.text, event.speaker?.isOwner]), [['member-a', false]]);
+
+  writeImChatSettings('wecom', settingsKey('buddy-a'), chatId, { members: false }, null, root);
+  await sendGroup('member-off', 'member');
+  assert.equal(received.length, 1);
+
+  writeImChatSettings('wecom', settingsKey('buddy-a'), chatId, { members: true }, null, root);
+  writePersonalChannelChoice('wecom', { companionBotId: 'buddy-b' }, root);
+  await sendGroup('member-other-buddy', 'member');
+  assert.equal(received.length, 1);
+
+  writeImChatSettings('wecom', settingsKey('buddy-b'), chatId, { members: true }, null, root);
+  await sendGroup('member-b', 'member');
+  assert.deepEqual(received.map(event => [event.text, event.speaker?.isOwner]), [['member-a', false], ['member-b', false]]);
+
+  writePersonalChannelChoice('wecom', { companionBotId: null }, root);
+  await sendGroup('member-no-buddy', 'member');
+  assert.equal(received.length, 2);
+
+  await sendGroup('owner-message', 'owner');
+  assert.deepEqual(received.map(event => [event.text, event.speaker?.isOwner]), [
+    ['member-a', false], ['member-b', false], ['owner-message', true],
+  ]);
 });

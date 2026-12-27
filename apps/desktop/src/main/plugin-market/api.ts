@@ -291,8 +291,9 @@ export class PluginMarketApi {
     return response;
   }
 
-  async reviews(pluginId: string, cursor: string | null, context: PluginReviewRequestContext) {
+  async reviews(pluginId: string, cursor: string | null, context: PluginReviewRequestContext, textOnly?: boolean) {
     const query = new URLSearchParams({ limit: '20' });
+    if (textOnly !== undefined) query.set('textOnly', String(textOnly));
     if (cursor) query.set('cursor', cursor);
     return parsePluginReviewsPage(await this.reviewRequest(pluginId, `?${query}`, 'GET', context));
   }
@@ -703,10 +704,14 @@ export class PluginMarketApi {
   }
 
   async reportUsageOperations(events: PluginUsageOperationInput[], context: UsageRequestContext) {
-    const payload = events.map(({ eventId, pluginId, releaseId, day, kind, installSource }) => {
+    const payload = events.map(({ eventId, pluginId, releaseId, day, kind, installSource, installAttribution }) => {
       const identity = { eventId, pluginId, releaseId, day };
       if (kind !== 'install') return { ...identity, kind };
-      if (!PLUGIN_INSTALL_SOURCES.includes(installSource))
+      if (installAttribution) {
+        const { channel, behavior, initiator, agentSource } = installAttribution;
+        return { ...identity, kind, installAttribution: { channel, behavior, initiator, ...(agentSource ? { agentSource } : {}) } };
+      }
+      if (!installSource || !PLUGIN_INSTALL_SOURCES.includes(installSource))
         throw new Error('Invalid plugin install source');
       return { ...identity, kind, installSource };
     });

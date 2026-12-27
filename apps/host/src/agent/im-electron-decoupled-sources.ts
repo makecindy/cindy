@@ -164,7 +164,9 @@ export function createHostDomesticSources(input: HostDomesticSources) {
         cancel: () => ops.cancel(strict),
         async unbind() { await ops.unbind(strict); unbound = true; },
         setCompanion: (id, allow) => ops.setCompanion(id, allow, strict),
+        setSyncDesktopReplies: enabled => ops.setSyncDesktopReplies(enabled, strict),
         resetWorkingDirectory: () => ops.resetWorkingDirectory(strict),
+        setWorkingDirectory: selected => ops.setWorkingDirectory(selected, strict),
       },
       async clearPersonalChannel(platform, account) {
         try { strict.assertCurrent(); } catch { deliver(); return; }

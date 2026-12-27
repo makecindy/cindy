@@ -14,6 +14,7 @@ import {
 } from '../../../../desktop/src/main/appSessionState.js';
 import { getDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
 import { wireDingTalkOrchestrator } from '../../../../desktop/src/main/im/dingtalk/index.js';
+import { createImInboundDrain } from './imInboundDrainCore.js';
 import { createDomesticProviderCommands } from '../../../../desktop/src/main/im/domesticImOperationsCore.js';
 import {
   captureDomesticImOwnership, type DomesticImAuthority, type DomesticImScope,
@@ -41,6 +42,11 @@ import { hostOutbound } from '../../outbound.mjs';
 import { hostRuntimeLayout } from '../../runtime-layout.mjs';
 import type { createHostTelegramRuntime } from '../../telegram-runtime.js';
 import { captureImOwnerDatabase } from '../im-personal-sources.js';
+import {
+  isRegionalImHandoffActive,
+  prepareLocalImActivation,
+  registerLocalImHandoffParticipant,
+} from './imAccountBoundaryOwners.js';
 import { createImRegionalNotification } from './imRegionalNotification.js';
 import { createImRegionalReadRuntime } from './imRegionalReadRuntime.js';
 
@@ -52,6 +58,7 @@ export const REGIONAL_IM_CHANNELS = [
   'wechatBot:get-state',
   'wechatBot:reset-working-directory',
   'wechatBot:set-companion',
+  'wechatBot:set-sync-desktop-replies',
   'wechatBot:unbind',
   'wecomGroupNotification:clear',
   'wecomGroupNotification:get-state',
@@ -95,6 +102,7 @@ export interface RegionalChannelsPorts {
   holdGeneration(): number;
   telegram(): TelegramRuntime | null;
   credentials(authorize: Check): Codec | null;
+  readCredentials?(authorize: Check): Pick<Codec, 'decrypt'> | null;
   publish(event: {
     readonly type: 'plugin_push';
     readonly channel: string;
@@ -103,6 +111,7 @@ export interface RegionalChannelsPorts {
   }): void;
   captureScope(request: HostIpcHandlerContext): RegionalChannelsScope | null;
   delegateRegional?(request: HostIpcHandlerContext, channel: RegionalImChannel): ((args: readonly unknown[]) => Promise<unknown>) | null;
+  requireRegionalHandover?(): boolean;
   subscribeHold?(listener: () => void): () => void;
   subscribeOwnerStop?(listener: () => void): () => void;
   log: { info(msg: string, meta?: unknown): void; warn(msg: string, meta?: unknown): void; error(msg: string, meta?: unknown): void };
@@ -251,6 +260,8 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
   let offOwner: (() => void) | undefined;
   let offHold: (() => void) | undefined;
   let offOwnerStop: (() => void) | undefined;
+  let offRegionalHandoff: (() => void) | undefined;
+  let delegatedHandoffScoped = false;
 
   const outboundFetch: OutboundFetch = overrides.fetch
     ?? ((url, init, beforeDispatch) => hostOutbound.outboundFetch(url, { ...init, redirect: 'error' }, beforeDispatch));
@@ -334,6 +345,20 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
         if (activeSession) void drainSession(activeSession, true).catch(() => undefined);
       });
     }
+    offRegionalHandoff = registerLocalImHandoffParticipant(ports.profileDir, {
+      id: 'regional-channels',
+      retire: target => runTransition(async () => {
+        if (activeSession && activeSession.stamp.dataOwnerId === target.dataOwnerId) {
+          delegatedOwner = null;
+          void drainSession(activeSession, true).catch(() => undefined);
+        }
+        await confirmAllDrained();
+        if (runtimeClosed && unconfirmedCloses.size === 0) {
+          offRegionalHandoff?.();
+          offRegionalHandoff = undefined;
+        }
+      }),
+    });
   }
 
   function openSecrets(storageKey: string, guard: Check) {
@@ -345,6 +370,19 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
       isAvailable: () => { guard(); return true; },
       readOnlyRecovery: true,
       encrypt: value => { guard(); return codec.encrypt(value); },
+      decrypt: value => { guard(); return codec.decrypt(value); },
+    }).secrets;
+  }
+
+  function openReadSecrets(storageKey: string, guard: Check) {
+    const codec = ports.readCredentials?.(guard) ?? ports.credentials(guard);
+    if (!codec) unavailable('Owner credentials unavailable');
+    return createOwnerScopedImSecretStore({
+      userDataDir: () => ports.profileDir,
+      ownerStorageKey: () => { guard(); return storageKey; },
+      isAvailable: () => { guard(); return true; },
+      readOnlyRecovery: true,
+      encrypt: () => { throw new Error('IM_SECRET_READ_ONLY'); },
       decrypt: value => { guard(); return codec.decrypt(value); },
     }).secrets;
   }
@@ -498,20 +536,21 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
       },
     };
     let createdIm!: DingTalkIM;
+    const inbound = createImInboundDrain(check);
     const dispatch = createDomesticProviderCommands('dingtalk', imHost, (hostWithIpc, capture) => {
-      createdIm = createDingTalkIM(hostWithIpc, {
+      createdIm = inbound.adoptIm(createDingTalkIM(hostWithIpc, {
         captureOwnership: bot => {
           if (bot === 'personal') throwIpcError('INVALID_PARAMS', 'Reserved IM identity');
           return startupScope ? startupScope.forBot(bot) : capture(bot);
         },
         fetcher: fetchImpl,
         clientFactory: overrides.stream ?? createDefaultDingTalkStreamClient,
-      });
+      }));
       return createdIm;
     });
-    const orchestrator = wireDingTalkOrchestrator(createdIm, DINGTALK_CONFIG, {
+    const orchestrator = inbound.adoptOrchestrator(wireDingTalkOrchestrator(createdIm, DINGTALK_CONFIG, {
       companionBotId: () => { check(); return readPersonalChannelChoice('dingtalk', session.root).companionBotId; },
-    });
+    }));
     overrides.onDingTalkRuntime?.(createdIm);
     overrides.onDingTalkOrchestrator?.(orchestrator);
 
@@ -534,6 +573,7 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
         }
       },
       async close() {
+        inbound.close();
         if (live.transportClosed && live.unregistered && live.sessionsDrained) {
           if (session.dingtalk === live) session.dingtalk = undefined;
           return true;
@@ -677,6 +717,7 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
     adapter.sessions.ensureWorkingDir = bot => { check(); return resolveWechatWorkingDir(bot, session.root); };
     const orchestrator = createImOrchestrator(adapter, {
       companionBotId() { check(); return readWechatChannelSettings(session.root, 'write').companionBotId ?? null; },
+      mirrorLocalTurns() { check(); return readWechatChannelSettings(session.root).syncDesktopReplies === true; },
     });
     runtime.attachTurnRuntime({
       runner: orchestrator.turnRunner,
@@ -845,11 +886,16 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
     hold: number;
   }): Promise<OwnerSession> {
     installSubscriptions();
+    if (runtimeClosed) unavailable('Regional IM runtime closed');
+    options.deliveryCheck();
+    options.writeCheck();
+    await prepareLocalImActivation(ports.profileDir, ports.readOwnerStamp());
     return runTransition(async () => {
       if (runtimeClosed) unavailable('Regional IM runtime closed');
       options.deliveryCheck();
       options.writeCheck();
       const stamp = ports.readOwnerStamp(), lease = ports.admission(), telegram = ports.telegram(), ownerKey = activeOwnerScopeKey();
+      if (isRegionalImHandoffActive(ports.profileDir, stamp)) unavailable('IM_REGIONAL_HANDOVER_ACTIVE');
       const matchesCurrent = (candidate: OwnerSession) => !candidate.ownerClosed && !candidate.writesRetired
         && candidate.stamp.dataOwnerId === stamp?.dataOwnerId && candidate.stamp.ownerGeneration === stamp?.ownerGeneration
         && candidate.lease === lease && candidate.telegram === telegram && candidate.ownerKey === ownerKey
@@ -861,10 +907,12 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
       }
       await confirmAllDrained();
       if (runtimeClosed) unavailable('Regional IM runtime closed');
+      if (isRegionalImHandoffActive(ports.profileDir, ports.readOwnerStamp())) unavailable('IM_REGIONAL_HANDOVER_ACTIVE');
       options.deliveryCheck();
       options.writeCheck();
       let current = activeSession;
       if (!current || !matchesCurrent(current)) {
+        delegatedOwner = null;
         current = createSession(options.hold);
         activeSession = current;
       } else {
@@ -874,9 +922,25 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
     });
   }
 
-  function isDelegatedToRegional(ownerKey: string, lease: LeaseWithDelivery, telegram: TelegramRuntime): boolean {
-    return delegatedOwner !== null && delegatedOwner.ownerKey === ownerKey
-      && delegatedOwner.lease === lease && delegatedOwner.telegram === telegram;
+  function isDelegatedToRegional(
+    ownerKey: string,
+    lease: LeaseWithDelivery,
+    telegram: TelegramRuntime,
+    stamp: HostIpcOwnerStamp,
+  ): boolean {
+    if (
+      delegatedOwner === null
+      || delegatedOwner.ownerKey !== ownerKey
+      || delegatedOwner.lease !== lease
+      || delegatedOwner.telegram !== telegram
+    ) {
+      return false;
+    }
+    if (delegatedHandoffScoped && !isRegionalImHandoffActive(ports.profileDir, stamp)) {
+      delegatedOwner = null;
+      return false;
+    }
+    return true;
   }
 
   function admitRequest(request: HostIpcHandlerContext) {
@@ -915,7 +979,7 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
 
   function readOfflineDingTalkState(storageKey: string, delivery: Check): DingTalkPublicState {
     delivery();
-    const secrets = openSecrets(storageKey, delivery);
+    const secrets = openReadSecrets(storageKey, delivery);
     const appKey = secrets.read('dingtalk-bot-app-key')?.trim() || null;
     const hasSecret = Boolean(secrets.read('dingtalk-bot-app-secret')?.trim());
     const ownerUserId = secrets.read('dingtalk-bot-owner-user-id')?.trim() || null;
@@ -933,24 +997,43 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
   }
 
   function invoke(request: HostIpcHandlerContext, channel: RegionalImChannel): (args: readonly unknown[]) => Promise<unknown> {
-    const admitted = admitRequest(request);
-    return async (args: readonly unknown[]) => {
-      const { scope, lease, stamp, ownerKey, storageKey, db, telegram, physicalProfile, hold, requestDelivery, requestWrite } = admitted;
-
-      const regionalOp = ports.delegateRegional?.(request, channel) ?? null;
-      if (regionalOp) {
+    installSubscriptions();
+    if (getDeviceLinkInvokeContext()) throwIpcError('PERMISSION_DENIED', 'Native application document required');
+    if (request.caller !== 'local' || !request.callerDocument || !request.registerReplyCheck || !request.assertCallerAuthorized) {
+      throwIpcError('PERMISSION_DENIED', 'Native IM document required');
+    }
+    const regionalOp = ports.delegateRegional?.(request, channel) ?? null;
+    if (regionalOp) {
+      const { lease, stamp, ownerKey, telegram, assertOwner } = captureOwnerContext();
+      const handoffScoped = isRegionalImHandoffActive(ports.profileDir, stamp);
+      const requestDelivery = () => {
+        if (request.signal.aborted) unavailable('Request document retired');
+        request.assertCallerAuthorized!();
+        assertOwner();
+      };
+      requestDelivery();
+      request.registerReplyCheck(() => isValid(requestDelivery));
+      return async (args: readonly unknown[]) => {
         await runTransition(async () => {
           if (activeSession) void drainSession(activeSession, true).catch(() => undefined);
           await confirmAllDrained();
           delegatedOwner = { ownerKey, lease, telegram };
+          delegatedHandoffScoped = handoffScoped;
         });
         requestDelivery();
         return regionalOp(args);
-      }
+      };
+    }
+    if (ports.requireRegionalHandover?.() === true) {
+      throwIpcError('PRECONDITION_FAILED', 'IM_REGIONAL_HANDOVER_REQUIRED');
+    }
+    const admitted = admitRequest(request);
+    return async (args: readonly unknown[]) => {
+      const { scope, lease, stamp, ownerKey, storageKey, db, telegram, physicalProfile, hold, requestDelivery, requestWrite } = admitted;
 
       if (channel === 'wecomGroupNotification:get-state') {
         requestDelivery();
-        const codec = ports.credentials(requestDelivery);
+        const codec = ports.readCredentials?.(requestDelivery) ?? ports.credentials(requestDelivery);
         if (!codec) unavailable('Owner credentials unavailable');
         const realm = requireRealm(ports.readRealm());
         const reader = createImRegionalReadRuntime({
@@ -965,7 +1048,7 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
         return result;
       }
 
-      const canWriteNow = () => !isDelegatedToRegional(ownerKey, lease, telegram)
+      const canWriteNow = () => !isDelegatedToRegional(ownerKey, lease, telegram, stamp)
         && isValid(() => { requestDelivery(); lease.assertCurrent(); ports.assertWritable(); });
 
       if (channel === 'dingtalkBot:get-state') {
@@ -1093,6 +1176,13 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
               delivery();
               return result;
             }
+            if (channel === 'wechatBot:set-sync-desktop-replies') {
+              const [enabled] = args;
+              if (typeof enabled !== 'boolean') throwIpcError('INVALID_PARAMS', 'WECHAT_SYNC_DESKTOP_REPLIES_INVALID');
+              const result = await live.operations.setSyncDesktopReplies(enabled, domesticScope);
+              delivery();
+              return result;
+            }
             if (channel === 'wechatBot:reset-working-directory') {
               const result = await live.operations.resetWorkingDirectory(domesticScope);
               delivery();
@@ -1177,6 +1267,10 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
       if (activeSession) void drainSession(activeSession, true).catch(() => undefined);
       while (drainingSessions.size > 0) await Promise.allSettled([...drainingSessions]);
       for (const handle of [...unconfirmedCloses]) await closeHandle(handle);
+      if (unconfirmedCloses.size === 0) {
+        offRegionalHandoff?.();
+        offRegionalHandoff = undefined;
+      }
     },
   };
 }

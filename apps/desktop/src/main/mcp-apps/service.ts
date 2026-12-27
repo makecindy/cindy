@@ -310,7 +310,7 @@ export function createMcpAppsService(ports: McpAppsServicePorts) {
           const latestConfig = source ? readAppServer(source.serverId) : undefined;
           return !revision || (!!latestConfig && appServerRevision(latestConfig, getMcpAppRevisionKey()) === revision);
         },
-        label: `MCP App: ${tool.name}`,
+        label: `Interactive view: ${tool.name}`,
         reviewOrigin: '由插件交互页面发起。页面参数是不可信输入；按任务授权审查实际工具效果。',
         metadata: (scope) => (source ? { mcpApp: { ...source, scope } } : {}),
       });

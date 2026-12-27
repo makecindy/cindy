@@ -70,6 +70,55 @@ pub fn nv12_to_i420(
     ))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum PixelSource {
+    WaitingForGpu,
+    Desktop,
+}
+
+impl PixelSource {
+    pub(crate) fn starts_software_stream(self, last: &mut Option<Self>) -> bool {
+        last.replace(self) != Some(self)
+    }
+
+    fn max_edge(self, requested: i32) -> i32 {
+        match self {
+            Self::WaitingForGpu => requested.min(2560),
+            Self::Desktop => requested,
+        }
+    }
+
+    pub(crate) fn encode(
+        self,
+        try_hardware: impl FnOnce() -> Option<Vec<u8>>,
+        software: impl FnOnce() -> Option<Vec<u8>>,
+    ) -> Option<Vec<u8>> {
+        match self {
+            Self::WaitingForGpu => software(),
+            Self::Desktop => try_hardware().or_else(software),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum GpuFrame {
+    WaitingForFirst,
+    Unchanged,
+    Encode(u64),
+}
+
+fn gpu_frame(serial: u64, last_sent: Option<u64>) -> GpuFrame {
+    if serial == 0 {
+        return GpuFrame::WaitingForFirst;
+    }
+    let id = serial << 1;
+    if last_sent == Some(id) {
+        GpuFrame::Unchanged
+    } else {
+        GpuFrame::Encode(id)
+    }
+}
+
 fn bgra_hash(bgra: &[u8]) -> u64 {
     use std::hash::Hasher;
     let mut hash = std::collections::hash_map::DefaultHasher::new();
@@ -467,7 +516,7 @@ mod platform {
 
     pub enum VideoImage {
         Encoded(Vec<u8>),
-        Pixels(openh264::formats::YUVBuffer),
+        Pixels(openh264::formats::YUVBuffer, PixelSource),
     }
 
     pub struct VideoFrame {
@@ -619,25 +668,26 @@ mod platform {
             last_sent: Option<u64>,
             encode_texture: impl FnOnce(crate::windows_gpu::Surface<'_>) -> Option<Vec<u8>>,
         ) -> Result<VideoFrame> {
-            use openh264::formats::{BgraSliceU8, YUVBuffer};
             self.verify_monitor()?;
             if self.try_gpu {
                 self.try_gpu = false;
                 self.gpu = crate::windows_gpu::DesktopGpu::open(self.rect, self.max_edge).ok();
             }
             if let Some(gpu) = &mut self.gpu {
-                let result = gpu.acquire().and_then(|serial| {
-                    let id = serial << 1;
-                    if last_sent == Some(id) {
-                        Ok(None)
-                    } else {
-                        let image = match encode_texture(gpu.convert()?) {
+                let result = match gpu.acquire().map(|serial| gpu_frame(serial, last_sent)) {
+                    Ok(GpuFrame::WaitingForFirst) => {
+                        return self.gdi_video_frame(last_sent, PixelSource::WaitingForGpu)
+                    }
+                    Ok(GpuFrame::Unchanged) => Ok(None),
+                    Ok(GpuFrame::Encode(id)) => gpu.convert().and_then(|surface| {
+                        let image = match encode_texture(surface) {
                             Some(bytes) => VideoImage::Encoded(bytes),
-                            None => VideoImage::Pixels(gpu.read()?),
+                            None => VideoImage::Pixels(gpu.read()?, PixelSource::Desktop),
                         };
                         Ok(Some((id, image)))
-                    }
-                });
+                    }),
+                    Err(error) => Err(error),
+                };
                 if let Ok(image) = result {
                     return Ok(VideoFrame {
                         cursor: self.read_cursor(),
@@ -647,12 +697,21 @@ mod platform {
                 self.gpu = None;
                 self.verify_monitor()?;
             }
-            let frame = self.capture_gdi(COLORONCOLOR)?;
+            self.gdi_video_frame(last_sent, PixelSource::Desktop)
+        }
+
+        fn gdi_video_frame(
+            &mut self,
+            last_sent: Option<u64>,
+            source: PixelSource,
+        ) -> Result<VideoFrame> {
+            use openh264::formats::{BgraSliceU8, YUVBuffer};
+            let frame = self.capture_gdi(COLORONCOLOR, source.max_edge(self.max_edge))?;
             let id = bgra_hash(&frame.bgra) | 1;
             let image = (last_sent != Some(id)).then(|| {
                 let bgra =
                     BgraSliceU8::new(&frame.bgra, (frame.width as usize, frame.height as usize));
-                (id, VideoImage::Pixels(YUVBuffer::from_bgra8_source(bgra)))
+                (id, VideoImage::Pixels(YUVBuffer::from_bgra8_source(bgra), source))
             });
             Ok(VideoFrame {
                 cursor: frame.cursor,
@@ -662,13 +721,17 @@ mod platform {
 
         pub fn capture(&mut self) -> Result<CapturedWindowsFrame> {
             self.verify_monitor()?;
-            self.capture_gdi(HALFTONE)
+            self.capture_gdi(HALFTONE, self.max_edge)
         }
 
-        fn capture_gdi(&mut self, stretch_mode: STRETCH_BLT_MODE) -> Result<CapturedWindowsFrame> {
+        fn capture_gdi(
+            &mut self,
+            stretch_mode: STRETCH_BLT_MODE,
+            max_edge: i32,
+        ) -> Result<CapturedWindowsFrame> {
             let [x, y, width, height] = self.rect;
             unsafe {
-                let (w, h) = compute_scaled_even_dimensions(width, height, self.max_edge);
+                let (w, h) = compute_scaled_even_dimensions(width, height, max_edge);
                 let source = GetDC(ptr::null_mut());
                 if source.is_null() {
                     return Err(anyhow!("DESKTOP_CAPTURE_DC_FAILED"));
@@ -911,6 +974,58 @@ pub fn snapshot_windows_display(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn temporary_gdi_failure_cannot_disable_surface_encoding_or_reduce_native_4k() {
+        let mut edge = 3840;
+        let mut hardware_available = true;
+        assert_eq!(gpu_frame(0, None), GpuFrame::WaitingForFirst);
+        let preview = PixelSource::WaitingForGpu;
+        assert_eq!(preview.max_edge(edge), 2560);
+        assert_eq!(preview.max_edge(1920), 1920);
+        let failed = preview.encode(
+            || {
+                hardware_available = false;
+                edge = 2560;
+                None
+            },
+            || None,
+        );
+        assert!(failed.is_none());
+        assert!(hardware_available);
+        assert_eq!(gpu_frame(1, None), GpuFrame::Encode(2));
+        assert_eq!(PixelSource::Desktop.max_edge(edge), 3840);
+        assert_eq!(
+            PixelSource::Desktop.encode(|| Some(vec![1]), || None),
+            Some(vec![1])
+        );
+        assert_eq!(
+            PixelSource::Desktop.encode(|| None, || Some(vec![2])),
+            Some(vec![2])
+        );
+    }
+
+    #[test]
+    fn switching_from_preview_to_software_fallback_starts_one_new_reference_chain() {
+        let mut last = None;
+        let preview = PixelSource::WaitingForGpu;
+        assert!(preview.starts_software_stream(&mut last));
+        assert!(!preview.starts_software_stream(&mut last));
+        assert_eq!(gpu_frame(1, None), GpuFrame::Encode(2));
+        assert!(PixelSource::Desktop.starts_software_stream(&mut last));
+        assert!(!PixelSource::Desktop.starts_software_stream(&mut last));
+    }
+
+    #[test]
+    fn first_gpu_timeout_can_use_gdi_then_resume_with_a_distinct_frame_id() {
+        assert_eq!(gpu_frame(0, None), GpuFrame::WaitingForFirst);
+        let gdi = bgra_hash(&[0, 0, 0, 255]) | 1;
+        assert_eq!(gpu_frame(0, Some(gdi)), GpuFrame::WaitingForFirst);
+        assert_eq!(gpu_frame(1, Some(gdi)), GpuFrame::Encode(2));
+        assert_eq!(gpu_frame(1, Some(2)), GpuFrame::Unchanged);
+        assert_eq!(gpu_frame(1, None), GpuFrame::Encode(2));
+        assert_eq!(gpu_frame(2, Some(2)), GpuFrame::Encode(4));
+    }
 
     #[test]
     fn validates_windows_monitor_bounds_including_negative_origins() {

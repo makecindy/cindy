@@ -163,6 +163,27 @@ describe('remote preview transfer', () => {
     expect(read.mock.calls[4][3]?.ifSha256).toBeUndefined();
   });
 
+  it('reuses every module of a large game on reload and loads one file past the former limit', async () => {
+    setMobileAuthOwner('large-game');
+    const sha256 = 'ef'.repeat(32);
+    const read = vi.fn<PreviewReader>(async (_, _offset, _revision, options) => options?.ifSha256
+      ? { ...part(''), sha256, notModified: true } : { ...part('run()'), sha256 });
+    const load = async () => {
+      const transfer = createPreviewTransfer(read, scope);
+      const files = await Promise.all(Array.from({ length: 200 }, (_, index) =>
+        transfer(`http://localhost:7321/${index}.js`, new AbortController().signal)));
+      return files.filter(file => file.route === 'cache').length;
+    };
+    expect(await load()).toBe(0);
+    expect(await load()).toBe(200);
+    const data = Buffer.alloc(9 * 1024 * 1024, 7);
+    const large = createPreviewTransfer(async (_, offset) => ({
+      ...part(''), base64: data.subarray(offset, offset + 49152).toString('base64'),
+      transferSize: data.length, nextOffset: offset + 49152 < data.length ? offset + 49152 : undefined,
+    }));
+    expect((await large(url, new AbortController().signal)).bytes.length).toBe(data.length);
+  });
+
   it('limits concurrent chunks across resources and assembles out-of-order replies by offset', async () => {
     const stride = 49152;
     const data = Buffer.concat([1, 2, 3, 4, 5].map(value => Buffer.alloc(stride, value)));
@@ -200,6 +221,98 @@ describe('remote preview transfer', () => {
     expect(new TextDecoder().decode((await pending).bytes)).toBe('ok');
     for (let i = 0; i < 3; i++) await expect(fetch()).rejects.toThrow('INVALID_PREVIEW_RESPONSE');
     expect(read).toHaveBeenCalledTimes(6);
+  });
+
+  it('reports speed and share of the announced game size, counting files already on the phone', async () => {
+    vi.useFakeTimers();
+    setMobileAuthOwner('progress');
+    const stride = 49152;
+    const data = Buffer.alloc(stride * 4, 1);
+    const sha256 = '12'.repeat(32);
+    const read = vi.fn<PreviewReader>(async (path, offset, _revision, options) => {
+      if (options?.ifSha256) return { ...part(''), sha256, notModified: true };
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      return { ...part(''), sha256, base64: data.subarray(offset, offset + stride).toString('base64'),
+        transferSize: data.length, nextOffset: offset + stride < data.length ? offset + stride : undefined };
+    });
+    const load = async (query: string) => {
+      native.resolveRequest.mockClear();
+      const onProgress = vi.fn();
+      const preview = await preparePluginLocalPreview('http://localhost:7321/_m/index.html' + query, read,
+        new AbortController().signal, { ...scope, onProgress });
+      native.listener!({ token: native.startOnDemand.mock.calls.at(-1)![2], id: '1', path: '_m/game.js' });
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(native.resolveRequest).toHaveBeenCalledOnce();
+      await preview.close();
+      return onProgress.mock.calls.map(([progress]) => progress);
+    };
+    const announced = await load('?cindyBytes=' + data.length * 2);
+    expect(announced.every(progress => progress.total === data.length * 2)).toBe(true);
+    expect(announced.some(progress => progress.bytesPerSecond > 0)).toBe(true);
+    expect(announced.at(-1).loaded).toBeGreaterThan(stride);
+    expect(await load('?cindyBytes=' + data.length * 2)).toEqual([
+      { name: '', loaded: data.length, total: data.length * 2, bytesPerSecond: null },
+    ]);
+    expect((await load('?cindyBytes=1')).at(-1).total).toBe(data.length);
+    expect((await load('?cindyBytes=nope')).at(-1).total).toBe(0);
+  });
+
+  it('publishes the final byte count even when chunks arrive faster than the progress interval', async () => {
+    vi.useFakeTimers();
+    setMobileAuthOwner('progress-burst');
+    const stride = 49152;
+    const data = Buffer.alloc(stride * 4, 1);
+    const read = vi.fn<PreviewReader>(async (_path, offset) => ({ ...part(''), sha256: '34'.repeat(32),
+      base64: data.subarray(offset, offset + stride).toString('base64'), transferSize: data.length,
+      nextOffset: offset + stride < data.length ? offset + stride : undefined }));
+    const onProgress = vi.fn();
+    const preview = await preparePluginLocalPreview('http://localhost:7321/_m/index.html?cindyBytes=' + data.length, read,
+      new AbortController().signal, { ...scope, onProgress });
+    native.listener!({ token: native.startOnDemand.mock.calls.at(-1)![2], id: '1', path: '_m/game.js' });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(onProgress.mock.calls.at(-1)![0]).toMatchObject({ loaded: data.length, total: data.length });
+    await preview.close();
+  });
+
+  it('counts compressed game files by their real size against the announced game size', async () => {
+    vi.useFakeTimers();
+    setMobileAuthOwner('progress-gzip');
+    const stride = 49152;
+    const noise = Buffer.alloc(60000);
+    let seed = 0x12345678;
+    for (let index = 0; index < noise.length; index++) {
+      seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5;
+      noise[index] = seed & 0xff;
+    }
+    const original = Buffer.concat([noise, Buffer.from('const video = 1;'.repeat(60000))]);
+    const compressed = gzipSync(original, { level: 3 });
+    expect(compressed.length).toBeGreaterThan(stride);
+    const sha256 = '9a'.repeat(32);
+    const read = vi.fn<PreviewReader>(async (_path, offset, _revision, options) => {
+      if (options?.ifSha256) return { ...part(''), sha256, notModified: true };
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      return { ...part(''), mime: 'text/javascript', encoding: 'gzip', sha256,
+        base64: compressed.subarray(offset, offset + stride).toString('base64'), transferSize: compressed.length,
+        nextOffset: offset + stride < compressed.length ? offset + stride : undefined };
+    });
+    const load = async () => {
+      native.resolveRequest.mockClear();
+      const onProgress = vi.fn();
+      const preview = await preparePluginLocalPreview('http://localhost:7321/_m/index.html?cindyBytes=' + original.length, read,
+        new AbortController().signal, { ...scope, onProgress });
+      native.listener!({ token: native.startOnDemand.mock.calls.at(-1)![2], id: '1', path: '_m/game.js' });
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(native.resolveRequest).toHaveBeenCalledOnce();
+      await preview.close();
+      return onProgress.mock.calls.map(([progress]) => progress);
+    };
+    const fresh = await load();
+    expect(fresh.at(-1)).toMatchObject({ loaded: original.length, total: original.length });
+    expect(fresh.at(-1).bytesPerSecond).toBeGreaterThan(0);
+    expect(fresh.at(-1).bytesPerSecond).toBeLessThan(compressed.length);
+    expect(await load()).toEqual([
+      { name: '', loaded: original.length, total: original.length, bytesPerSecond: null },
+    ]);
   });
 
   it('deduplicates overlapping requests and reports a missing startup module without disclosing a URL', async () => {

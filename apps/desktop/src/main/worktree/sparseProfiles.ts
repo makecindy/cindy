@@ -488,7 +488,7 @@ export async function applyWorktreeSparseProfile(
   };
   const { stdout } = await gitExec(['rev-parse', '--verify', 'HEAD'], worktreePath, checkoutOpts);
   const head = stdout.trim();
-  await gitExec(['read-tree', '-m', '-u', '--no-recurse-submodules', head], worktreePath, {
+  await gitExec(['read-tree', '-m', '-u', '--no-recurse-submodules', '-v', head], worktreePath, {
     ...checkoutOpts,
     enableLongPaths: true,
   });

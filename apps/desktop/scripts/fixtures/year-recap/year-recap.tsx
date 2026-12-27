@@ -106,12 +106,12 @@ void mountPage({
     ctx.case === 'entry' ? (
       <div data-recap-entries className="flex flex-col items-center gap-6 p-3">
         <YearRecapButton
-          history={sample('first-day')}
+          history={sample('default')}
           device={USAGE_DEVICE_ALL}
           refreshing={false}
           gift={{ year: 2026, remember: () => {}, hide: () => {} }}
         />
-        <YearRecapButton history={sample('default')} device={USAGE_DEVICE_ALL} refreshing={false} />
+        <YearRecapButton history={sample('first-day')} device={USAGE_DEVICE_ALL} refreshing={false} />
       </div>
     ) : (
       <YearRecapButton history={sample(ctx.case)} device={USAGE_DEVICE_ALL} refreshing={false} />

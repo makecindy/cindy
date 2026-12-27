@@ -1,12 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   aggregate,
-  festiveYear,
   parseRows,
   synchronize,
   type Reader,
   type Snapshot,
 } from '../recap/history';
+import { recapSeason } from '@cindy/maker-shared/recap-invitation';
 import { readRecapConnections, type RecapSource } from '@cindy/maker-shared/recap-connections';
 import { recapDocument } from '../recap/document';
 import { gzipSync } from 'node:zlib';
@@ -186,10 +186,10 @@ describe('mobile recap usage', () => {
     ).rejects.toThrow('Stale account');
   });
   it('offers the previous year through January 7', () => {
-    expect(festiveYear(new Date(2026, 11, 14))).toBeNull();
-    expect(festiveYear(new Date(2026, 11, 15))).toBe(2026);
-    expect(festiveYear(new Date(2027, 0, 7))).toBe(2026);
-    expect(festiveYear(new Date(2027, 0, 8))).toBeNull();
+    expect(recapSeason(new Date(2026, 11, 14))).toBeNull();
+    expect(recapSeason(new Date(2026, 11, 15))).toBe(2026);
+    expect(recapSeason(new Date(2027, 0, 7))).toBe(2026);
+    expect(recapSeason(new Date(2027, 0, 8))).toBeNull();
   });
   it('keeps model names outside HTML and disallows network calls', () => {
     const html = recapDocument('window.loadRecap=()=>{}', { model: '</script><script>bad()' }, {} as never);

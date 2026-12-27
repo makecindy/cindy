@@ -255,6 +255,130 @@ describe('answering a question from the alert', () => {
   it('reports a question that was already answered', async () => {
     await expect(run({ option: 'SQLite' }, [])).resolves.toEqual({ outcome: 'ended', sent: undefined });
   });
+
+  it('accepts a real question alert whose details were trimmed or truncated to the notify limit', async () => {
+    const longDescription = `${'a'.repeat(159)}😀tail`;
+    const truncatedDescription = 'a'.repeat(159);
+    const pending = asked({
+      question: '  Which database?  ',
+      options: [
+        { label: 'Postgres', description: `  ${longDescription}  ` },
+        { label: 'SQLite', description: '   ' },
+      ],
+    });
+    const m = maker(pending);
+    await expect(performNotificationAction({
+      ...target,
+      kind: 'question',
+      requestId: 'q-1',
+      answer: { option: 'Postgres' },
+      shownBody: 'Which database?\n1. Postgres\n2. SQLite',
+      shownOptions: ['Postgres', 'SQLite'],
+      shownDetails: [truncatedDescription, ''],
+    }, m as never, { until: 10_000, now: () => 0 })).resolves.toBe('sent');
+    expect(m.resolveInteraction).toHaveBeenCalledWith('q-1', { kind: 'ask_user_question', answers: { db: 'Postgres' } });
+
+    const tampered = maker(pending);
+    await expect(performNotificationAction({
+      ...target,
+      kind: 'question',
+      requestId: 'q-1',
+      answer: { option: 'Postgres' },
+      shownBody: 'Which database?\n1. Postgres\n2. SQLite',
+      shownOptions: ['Postgres', 'SQLite'],
+      shownDetails: ['other', ''],
+    }, tampered as never, { until: 10_000, now: () => 0 })).resolves.toBe('failed');
+    expect(tampered.resolveInteraction).not.toHaveBeenCalled();
+
+    const whitespaceOnly = asked({
+      question: 'Which database?',
+      options: [
+        { label: 'Postgres', description: '   ' },
+        { label: 'SQLite', description: '  ' },
+      ],
+    });
+    const wsMaker = maker(whitespaceOnly);
+    await expect(performNotificationAction({
+      ...target,
+      kind: 'question',
+      requestId: 'q-1',
+      answer: { option: 'SQLite' },
+      shownBody: 'Which database?\n1. Postgres\n2. SQLite',
+      shownOptions: ['Postgres', 'SQLite'],
+      shownDetails: [],
+    }, wsMaker as never, { until: 10_000, now: () => 0 })).resolves.toBe('sent');
+  });
+
+  it.each([
+    [226, 160, 'sent'],
+    [226, 140, 'sent'],
+    [200, 80, 'sent'],
+    [226, 159, 'failed'],
+  ] as const)('checks Agent-Net question length %i and body prefix %i', async (size, length, expected) => {
+    const text = '选择格式😀' + '问'.repeat(size - 5);
+    const options = ['JSON', 'YAML'];
+    const m = maker(asked({ question: text, options: options.map(label => ({ label })) }));
+    const action = { kind: 'question', requestId: 'q-1', options, question: size === 226 ? text : undefined };
+    const event = response('option:1', { deepLink: route, action }, {}, 1);
+    event.notification.request.content.body = Array.from(text).slice(0, length).join('');
+    const press = parseNotificationAction(event);
+    if (!press || press === 'invalid') throw new Error('Expected a parsed question');
+    await expect(performNotificationAction(press, m as never, { until: 10_000, now: () => 0 })).resolves.toBe(expected);
+    if (expected === 'sent') {
+      expect(m.resolveInteraction).toHaveBeenCalledWith('q-1', { kind: 'ask_user_question', answers: { db: 'YAML' } });
+    } else {
+      expect(m.resolveInteraction).not.toHaveBeenCalled();
+    }
+  });
+
+  it('accepts a text reply when the notify payload truncated a long question or omitted unofferable options', async () => {
+    const longQuestion = `Which format? ${'x'.repeat(620)}`;
+    const truncatedQuestion = longQuestion.slice(0, 600);
+    const full = `${longQuestion}\n1. JSON\n2. YAML`;
+    const longPending = asked({
+      question: longQuestion,
+      options: [{ label: 'JSON' }, { label: 'YAML' }],
+    });
+    const longMaker = maker(longPending);
+    await expect(performNotificationAction({
+      ...target,
+      kind: 'question',
+      requestId: 'q-1',
+      answer: { text: '2' },
+      shownBody: full.slice(0, 240),
+      shownQuestion: truncatedQuestion,
+      shownOptions: ['JSON', 'YAML'],
+      shownDetails: [],
+    }, longMaker as never, { until: 10_000, now: () => 0 })).resolves.toBe('sent');
+    expect(longMaker.resolveInteraction).toHaveBeenCalledWith('q-1', { kind: 'ask_user_question', answers: { db: 'YAML' } });
+
+    const nineOptions = Array.from({ length: 9 }, (_, i) => ({ label: `Option ${i + 1}` }));
+    const manyPending = asked({ question: 'Which option?', options: nineOptions });
+    const manyBody = ['Which option?', ...nineOptions.map((o, i) => `${i + 1}. ${o.label}`)].join('\n');
+    const manyMaker = maker(manyPending);
+    await expect(performNotificationAction({
+      ...target,
+      kind: 'question',
+      requestId: 'q-1',
+      answer: { text: '2' },
+      shownBody: manyBody,
+      shownOptions: [],
+      shownDetails: [],
+    }, manyMaker as never, { until: 10_000, now: () => 0 })).resolves.toBe('sent');
+    expect(manyMaker.resolveInteraction).toHaveBeenCalledWith('q-1', { kind: 'ask_user_question', answers: { db: 'Option 2' } });
+
+    const strippedMaker = maker(asked());
+    await expect(performNotificationAction({
+      ...target,
+      kind: 'question',
+      requestId: 'q-1',
+      answer: { text: '2' },
+      shownBody: 'Which database?\n1. Postgres\n2. SQLite',
+      shownOptions: [],
+      shownDetails: [],
+    }, strippedMaker as never, { until: 10_000, now: () => 0 })).resolves.toBe('failed');
+    expect(strippedMaker.resolveInteraction).not.toHaveBeenCalled();
+  });
 });
 
 describe('handleNotificationActionResponse', () => {

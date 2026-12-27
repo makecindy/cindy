@@ -4,8 +4,10 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SwipeableProps } from "@/platform/gestureHandler";
 import type { RemoteSession } from "@/session/types";
+import { mobileInteractionStyles } from "@/components/mobileInteractionStyles";
 import { SwipeableSessionRow } from "@/session/SwipeableSessionRow.ios";
 import { createSwipeRowRegistry } from "@/session/swipeRowRegistry";
+import { radius } from "@/theme/tokens";
 
 const runtime = vi.hoisted(() => ({
   rowWidth: 400,
@@ -20,6 +22,7 @@ const runtime = vi.hoisted(() => ({
   reactions: new Set<() => void>(),
   styles: [] as Array<() => Record<string, unknown>>,
   pendingOnRN: null as Array<() => void> | null,
+  pressableStyles: {} as Record<string, unknown>,
 }));
 vi.mock("react-native", () => ({
   View: ({ children, onLayout }: { children?: React.ReactNode; onLayout?: (event: { nativeEvent: { layout: { width: number } } }) => void }) => {
@@ -30,16 +33,21 @@ vi.mock("react-native", () => ({
   Pressable: ({
     children,
     onPress,
+    style,
     testID,
   }: {
     children?: React.ReactNode;
     onPress?: () => void;
+    style?: unknown;
     testID?: string;
-  }) => (
-    <button onClick={onPress} data-testid={testID}>
-      {children}
-    </button>
-  ),
+  }) => {
+    if (testID) runtime.pressableStyles[testID] = style;
+    return (
+      <button onClick={onPress} data-testid={testID}>
+        {children}
+      </button>
+    );
+  },
   StyleSheet: { create: (value: unknown) => value },
   Dimensions: { get: () => ({ width: 900 }), addEventListener: () => ({ remove() {} }) },
 }));
@@ -164,7 +172,7 @@ vi.mock("@/theme", () => ({
   iconStroke: { regular: 2 },
   textStyles: { body: { fontSize: 16, lineHeight: 22 } },
   useTheme: () => ({ colors: {} }),
-  useThemedStyles: (make: (colors: object) => unknown) => make({}),
+  useThemedStyles: (make: (colors: object) => unknown) => make({ overlay: "theme-overlay" }),
 }));
 vi.mock("@/theme/tokens", () => ({
   radius: { pill: 9999 },
@@ -211,6 +219,7 @@ beforeEach(() => {
   runtime.translation.value = 0;
   runtime.styles = [];
   runtime.pendingOnRN = null;
+  runtime.pressableStyles = {};
   controls.registry = createSwipeRowRegistry();
   vi.spyOn(controls.registry, "onRowClose");
   runtime.reactions.clear();
@@ -370,6 +379,21 @@ describe("iOS swipe runtime contracts (mocked native boundary)", () => {
     expect(host.querySelector('[data-testid="swipe.pinAction"] span')).toBeNull();
     expect(host.querySelector('[data-testid="swipe.optionsAction"] span')).toBeNull();
   });
+  it.each(["pinAction", "readAction", "optionsAction", "archiveAction"])(
+    "dims the rounded background and icon only while %s is pressed",
+    (action) => {
+      render("a");
+      beginSwipe();
+      const style = runtime.pressableStyles[`swipe.${action}`] as (state: { pressed: boolean }) => unknown[];
+      expect(style).toBeTypeOf("function");
+      const held = style({ pressed: true });
+      const released = style({ pressed: false });
+      expect(held).toContainEqual(mobileInteractionStyles.pressed);
+      expect(released).not.toContainEqual(mobileInteractionStyles.pressed);
+      expect(Object.assign({}, ...held)).toMatchObject({ backgroundColor: "theme-overlay", borderRadius: radius.pill });
+      expect(Object.assign({}, ...released)).not.toHaveProperty("backgroundColor");
+    },
+  );
   it.each([200, -200])("stretches the primary action beside the secondary one before arming via transforms only: %s", (value) => {
     render("a");
     drag(value);

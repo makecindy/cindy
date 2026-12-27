@@ -19,6 +19,7 @@ import { createBotImConnectionAdd } from '../../../desktop/src/main/im/shared/bo
 import { addBotImConnectionRecord, listBotImConnections, readBotImConnection, removeBotImConnectionRecord, secretKeyPrefixFor, updateBotImConnectionRecord } from '../../../desktop/src/main/im/shared/botImConnectionStore.js';
 import { readPersonalChannelChoice } from '../../../desktop/src/main/im/shared/personalChannelStore.js';
 import { readWechatChannelSettings, writeWechatWorkingDir } from '../../../desktop/src/main/im/wechat/channelSettings.js';
+import { normalizeWorkingDirForStorage } from '../../../desktop/src/shared/workingDir.js';
 import { createWechatMediaStaging } from '../../../desktop/src/main/im/wechat/mediaStagingCore.js';
 import { decodeWechatSilkToWav } from '../../../desktop/src/main/im/wechat/silkDecoder.js';
 import { createImPersonalBindings } from '../assembly/im-personal.js';
@@ -168,6 +169,10 @@ test('six WeChat commands use the original opener, SQLite binding, owner setting
   await invoke('wechatBot:reset-working-directory', []);
   assert.equal(readWechatChannelSettings(ownerRoot).workingDir, null);
   assert.equal(readWechatChannelSettings(ownerRoot).companionBotId, 'teammate');
+  await assert.rejects(invoke('wechatBot:set-working-directory', ['']), /WECHAT_WORKING_DIR_INVALID/);
+  await invoke('wechatBot:set-working-directory', [ownerRoot]);
+  assert.equal(readWechatChannelSettings(ownerRoot).workingDir, normalizeWorkingDirForStorage(fs.realpathSync.native(ownerRoot)));
+  await invoke('wechatBot:reset-working-directory', []);
   await invoke('wechatBot:authorize', [], screen);
   await connected;
   assert.deepEqual(state.screen, ['https://fixture.invalid/qr']);

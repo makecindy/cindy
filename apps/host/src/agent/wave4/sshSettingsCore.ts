@@ -1,4 +1,5 @@
 import { lstatSync, readFileSync, statSync } from 'node:fs';
+import { constants } from 'node:os';
 import {
   addManagedHostWithInclude,
   updateManagedHostFields,
@@ -13,6 +14,7 @@ import { isDeviceHost, type HostSnapshotWithPrefs } from '../../../../desktop/sr
 import { remoteConnectionFieldsChanged } from '../../../../desktop/src/main/remote-ssh/remoteSshReloadCore.js';
 import { captureSshConfigAdmission, normalizeAddInput } from '../../../../desktop/src/main/remote-ssh/sshDirectoryActionsCore.js';
 import { readSshHostPrefsSnapshot } from '../../../../desktop/src/main/remote-ssh/sshHostPrefsCore.js';
+import { isIpcError } from '../../../../desktop/src/shared/ipc-errors.js';
 import { requireObject, requireString, throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import { checkSshDirectoryLocation, sshDirectoryPaths, SshDirectoryWriteUnavailableError,
   type withSshDirectoryWriteLease } from '../../ssh/directory-write-lease.js';
@@ -41,7 +43,7 @@ function matchesInput(config: HostConfig, input: HostConfig) {
     config.identityFile === input.identityFile && config.authMethod === input.authMethod;
 }
 
-async function snapshot(files: ReturnType<typeof sshDirectoryPaths>, id: string) {
+export async function captureDeviceHostConfig(files: ReturnType<typeof sshDirectoryPaths>, id: string) {
   const revisions = new Map<string, string | null>();
   const includes: Guard[] = [];
   let publishedNewManagedFile = false;
@@ -114,11 +116,11 @@ export function createSshSettingsMutator(ports: SshSettingsPorts, guards: { chec
     const input = change === 'remove' ? null : normalizeAddInput(raw, { allowIdentityFileUnchanged: change === 'update' });
     const original = pool.get(id);
     const target = captureSshConfigAdmission(guards.check, () => pool.get(id));
-    const location = await checkSshDirectoryLocation(directory);
+    const location = await checkSshDirectoryLocation(directory, undefined, { allowMissingSshDir: change === 'add' });
     target();
     location.assertDeliveryCurrent();
     const { revision } = preferences();
-    const initial = await snapshot(files, id);
+    const initial = await captureDeviceHostConfig(files, id);
     target();
     let publication: Guard | undefined = target;
     const deliver = () => {
@@ -158,6 +160,16 @@ export function createSshSettingsMutator(ports: SshSettingsPorts, guards: { chec
       publication = undefined;
       try {
         if (change === 'add' && config) {
+          if (location.sshDirMissing) {
+            location.ensureSshDir(commit, error => {
+              if (error instanceof SshDirectoryWriteUnavailableError || isIpcError(error)) throw error;
+              const code = (error as NodeJS.ErrnoException | null)?.code;
+              console.warn('SSH directory mkdir failed', {
+                code: typeof code === 'string' && Object.hasOwn(constants.errno, code) ? code : 'UNKNOWN',
+              });
+              throwIpcError('SSH_CONFIG_IO_FAILED', 'The SSH directory is unavailable');
+            });
+          }
           await addManagedHostWithInclude(config, files.userConfig, files.managedConfig,
             commit, () => { locked.assertCurrent(); initial.verifyManaged(); }, initial.preparePublication);
         } else if (change === 'remove' || editConnection) {
@@ -175,7 +187,7 @@ export function createSshSettingsMutator(ports: SshSettingsPorts, guards: { chec
         throw error;
       }
       locked.assertCurrent();
-      const current = committedConfig ? await snapshot(files, id) : initial;
+      const current = committedConfig ? await captureDeviceHostConfig(files, id) : initial;
       const seen = current.host;
       if (!config ? !!seen : !seen || !matchesInput(seen, config) || (committedConfig && !seen.managedByCindy))
         throwIpcError('SSH_CONFIG_RELOAD_REQUIRED', 'The SSH alias changed while reloading');

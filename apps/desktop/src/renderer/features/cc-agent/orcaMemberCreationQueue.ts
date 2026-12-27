@@ -504,6 +504,7 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
       });
     },
     stop,
+    isStopped: () => stopReason !== null,
     reconcileUncertain,
     async confirmUncertainRemoteTeam() {
       if (!input.remoteFirstTeam || snapshot.status !== 'finished' || !canSend()

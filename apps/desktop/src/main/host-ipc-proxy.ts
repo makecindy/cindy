@@ -1,6 +1,8 @@
+import { openRouterDiscoveryCatalogUrl } from '@cindy/model-providers';
 import { invokeQuotaProxy, isQuotaChannel } from './host-window-adapters/providerQuotaProxyCore.js';
 import { invokeVaultWindow, type VaultConnection, type VaultWindow } from './vaultWindowCore.js';
 import { createPrivacyDispatch } from './privacyConsentCore.js';
+import { deviceLinkSettingsObservation, openSettingsObservation, type DesktopControlCommits } from './device-link/settingsObservationClientCore.js';
 import { stripWindowMetadata, nativeWindowPublicKeySpki, type CaptureTrafficWindowInput, type HostWindowRoles } from './hostWindowRoleCore.js';
 import {
   createHostMarketShareProxyGuard,
@@ -90,6 +92,7 @@ export interface HostIpcProxyDeps {
   readonly preconditionMessage?: () => string;
   readonly applyAuthState: (state: unknown) => void;
   readonly log?: (message: string, meta?: Record<string, unknown>) => void;
+  readonly settingsObservation?: { commits(): DesktopControlCommits | null };
 }
 
 interface CallerScope {
@@ -109,7 +112,7 @@ interface CallerScope {
 interface CallerDocument extends CallerScope { readonly id: string }
 
 type RegionalOperation = RegionalReceipt['phase'] | 'query';
-interface RegionalLink {
+export interface RegionalLink {
   control: RegionalControl;
   request(identity: RegionalIdentity, operation: RegionalOperation, id: string, epoch: number, preflight?: boolean): Promise<RegionalReceipt | null>;
   handover(identity: RegionalIdentity, gate: RegionalClientGate, id: string, epoch: number): Promise<RegionalReceipt>;
@@ -131,9 +134,11 @@ export interface HostIpcProxy {
     approve(channel: string, request: string, step: string): Promise<void>;
   }>;
   openLocalModeWindow?(document: { id: string; signal: AbortSignal }): Promise<{ instance: string; stream: string } | null>;
+  nativeSettingsObservation?(document: string): Promise<{ epoch: string } | undefined>;
   supports(entry: HostIpcEntry): Promise<boolean | null>;
   invoke(entry: HostIpcEntry, args: readonly unknown[], document?: CallerScope): Promise<unknown>;
   captureEvent(entry: HostIpcEntry, args: readonly unknown[], document?: CallerDocument): () => Promise<void>;
+  refreshOwner?(): Promise<boolean>;
   invalidate(): void;
 }
 
@@ -148,12 +153,21 @@ class ReattachNeeded extends Error {
 interface Reply { readonly status: number; readonly body: unknown }
 type NegotiatedHost = { entries: Map<string, string>; focusConfirmation?: boolean };
 
+function legacyProviderCatalogResult(input: unknown, result: unknown): unknown {
+  if (!result || typeof result !== 'object' || !('complete' in result) || result.complete !== true) return result;
+  const spec = input as { baseUrl: string; modelsUrl?: string | null };
+  const catalog = openRouterDiscoveryCatalogUrl(spec.baseUrl, spec.modelsUrl);
+  return catalog && !new URL(catalog).search ? { ...result, complete: false } : result;
+}
+
 const unsupported = (entry: HostIpcEntry) => createIpcError(
   'UNSUPPORTED_CAPABILITY', `Capability ${entry.channel} is not supported in host client mode`,
 );
 
 const PLUGIN_APPROVAL_PATHS = new Set([
+  hostIpcPath('ghosts:github-release'),
   hostIpcPath('ghosts:install'),
+  hostIpcPath('ghosts:install-github-release'),
   hostIpcPath('ghosts:update'),
   hostIpcPath('ghosts:request-task-approval'),
   hostIpcPath('ghosts:request-ui-approval'),
@@ -163,6 +177,30 @@ const SCHEDULE_V2_CHANNELS = new Set([
   'maker:schedule:create', 'maker:schedule:get', 'maker:schedule:list',
   'maker:schedule:list-runs', 'maker:schedule:list-sidebar-index-runs', 'maker:schedule:update',
 ]);
+
+const FEISHU_CHAT_SETTINGS = [
+  'maker:im-chat-settings:list',
+  'maker:im-chat-settings:set',
+  'maker:im-chat-settings:resume-members',
+];
+
+const PRICE_OVERRIDE_V2_CHANNELS = new Set([
+  'maker:model-price-override:get',
+  'maker:model-price-override:reset',
+  'maker:model-price-override:set',
+]);
+
+const CONTEXT_LIMIT_V2_CHANNELS = new Set([
+  'maker:model-compaction:set',
+  'maker:model-context-limit:get',
+  'maker:model-context-limit:reset',
+  'maker:model-context-limit:set',
+]);
+
+const SHARED_PREFS_V2_CHANNELS = [
+  'maker:hook-control:shared-prefs-get',
+  'maker:hook-control:shared-prefs-set',
+];
 
 const HOST_STOPPING = 'host_stopping';
 const STARTUP_AUTO_RESUME_SUMMARY = 'local-db:sessions:startup-auto-resume-summary';
@@ -194,7 +232,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   }
   let attaching: Promise<string | null> | null = null;
   let reattaching: Promise<string | null> | null = null;
-  let refreshing: Promise<void> | null = null;
+  let refreshing: { generation: number; instance: string | null; promise: Promise<boolean> } | null = null;
   const waitingForAcceptedWork = new Set<AbortController>();
 
   async function post(path: string, body: unknown, options: {
@@ -298,6 +336,27 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     return `${time.slice(0, 8)}-${time.slice(8)}-7${random.slice(15)}`;
   };
   const documentLeases = new Map<string, DocumentLease>();
+  const nativeObservations = new Map<string, Promise<{ epoch: string } | undefined>>();
+  function observeNativeSettings(id: string, windowSignal: AbortSignal, stream: ModelPageConnection) {
+    const source = deps.settingsObservation;
+    const key = id + '\0' + stream.id;
+    const signal = AbortSignal.any([windowSignal, stream.signal]);
+    if (!source || signal.aborted || nativeObservations.has(key)) return;
+    let commits: DesktopControlCommits | null = null;
+    try { commits = source.commits(); } catch {}
+    if (!commits) return;
+    const opening = Promise.resolve().then(() => openSettingsObservation(proxy, commits, { id, signal }, () => {
+      signal.throwIfAborted();
+      if (deps.modelConnection?.() !== stream) throw createIpcError('PRECONDITION_FAILED', 'Window connection was replaced');
+      if (deps.isOwnerBoundaryPending?.()) throw createIpcError('OWNER_CHANGED', 'Window authorization changed');
+    })).then(observation => ({ epoch: observation.epoch }), error => {
+      if (nativeObservations.get(key) === opening) nativeObservations.delete(key);
+      deps.log?.('device-link settings observation unavailable', { error: (error as { code?: string })?.code ?? 'UNAVAILABLE' });
+      return undefined;
+    });
+    nativeObservations.set(key, opening);
+    signal.addEventListener('abort', () => { if (nativeObservations.get(key) === opening) nativeObservations.delete(key); }, { once: true });
+  }
   const connectedLeases = new Map<string, DocumentLease>();
   const pendingCaptureRetires = new Map<string, PendingCaptureRetire>();
   const captureWireOpened = new WeakSet<AbortSignal>();
@@ -391,7 +450,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     if (!lease?.bindWindow || lease.signal !== signal || (lease.validUntil !== undefined && Date.now() >= lease.validUntil))
       throw createIpcError('PERMISSION_DENIED', 'Original window expired');
   }
-  function openDocument(id: string, callerSignal: AbortSignal, instance: string, owner: HostIpcOwnerView, stream?: ModelPageConnection, original = false) {
+  function openDocument(id: string, callerSignal: AbortSignal, instance: string, owner: HostIpcOwnerView, stream?: ModelPageConnection, original = false, requireBinding = false) {
     callerSignal.throwIfAborted();
     const signal = deps.windows?.documentSignal?.(id) ?? callerSignal;
     signal.throwIfAborted();
@@ -403,6 +462,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         throw createIpcError('PERMISSION_DENIED', 'Original window changed');
     }
     if (old && !old.signal.aborted && old.instance === instance && old.stream === stream && matchesHostIpcOwnerStamp(old.owner, owner)) {
+      if (requireBinding && !old.bindWindow) throw createIpcError('PERMISSION_DENIED', 'Original Host window unavailable');
       return acquireDocument(old);
     }
     if (old) finishDocument(id, 'release', leases);
@@ -424,6 +484,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       : deps.windows?.open(wireId, signal, stream, owner, born, () =>
           generation === connectionGeneration && isSameScope() && !deps.isOwnerBoundaryPending?.() && deps.readOwner().canEnterApp, id));
     const binding = bindWindow(connectionGeneration);
+    if (requireBinding && !binding) throw createIpcError('PERMISSION_DENIED', 'Original Host window unavailable');
     const isCaptureTraffic = Boolean(binding && 'kind' in binding && binding.kind === 'capture-traffic');
     if (rotateCaptureWire && !isCaptureTraffic) {
       throw createIpcError('PERMISSION_DENIED', 'Capture traffic window binding unavailable');
@@ -442,6 +503,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       const ticket = (reply.body as { result?: unknown } | null)?.result;
       if (reply.status !== 200 || typeof ticket !== 'string') throw createIpcError('PERMISSION_DENIED', 'Host cannot verify the window lifetime');
       lease.ticket = ticket;
+      if (stream && binding && !isCaptureTraffic && binding.metadata.windowRole === 'main') observeNativeSettings(id, signal, stream);
       let validUntil = lease.validUntil = born + DOCUMENT_LIFETIME_MS;
       let renewing = false;
       const stopRenewal = (allowResume: boolean) => {
@@ -604,16 +666,31 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     return load;
   }
 
-  function refreshOwner(targetInstance: string | null = instanceId): Promise<void> {
-    refreshing ??= (async () => {
+  function refreshOwner(targetInstance: string | null = instanceId): Promise<boolean> {
+    if (refreshing) return refreshing.promise;
+    const generation = connectionGeneration;
+    const entry = {
+      generation,
+      instance: targetInstance,
+      promise: Promise.resolve(false),
+    };
+    entry.promise = (async () => {
       try {
         const reply = await post('/api/auth/state', null, { timeoutMs: HOST_IPC_MANIFEST_TIMEOUT_MS, instance: targetInstance });
-        if (reply.status === 200 && reply.body && typeof reply.body === 'object') deps.applyAuthState(reply.body);
+        if (reply.status === 200 && reply.body && typeof reply.body === 'object') {
+          deps.applyAuthState(reply.body);
+          return generation === connectionGeneration && targetInstance === instanceId;
+        }
+        return false;
       } catch (error) {
         deps.log?.('Host auth state refresh failed', { reason: error instanceof Error ? error.message : 'unknown' });
+        return false;
       }
-    })().finally(() => { refreshing = null; });
-    return refreshing;
+    })().finally(() => {
+      if (refreshing === entry) refreshing = null;
+    });
+    refreshing = entry;
+    return entry.promise;
   }
 
   function reattach(): Promise<string | null> {
@@ -760,6 +837,91 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         }
       }
     }
+    if (entry.channel === 'maker:provider:test-connection' && args[0] && typeof args[0] === 'object'
+        && 'kind' in args[0] && args[0].kind === 'adhoc' && 'savedProviderId' in args[0]) {
+      const extended = findHostIpcEntry(`${entry.channel}:v2`)!;
+      if (offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
+        entry = extended;
+      } else {
+        const legacy = { ...args[0] } as Record<string, unknown>;
+        delete legacy.savedProviderId;
+        delete legacy.savedModelsUrl;
+        args = [legacy];
+      }
+    }
+    if (entry.channel === 'maker:provider:detect' || entry.channel === 'maker:provider:models-fetch') {
+      const extended = findHostIpcEntry(`${entry.channel}:v2`)!;
+      if (offered.has(extended.channel)) entry = extended;
+    }
+    if (args[0] === 'feishu' && FEISHU_CHAT_SETTINGS.includes(entry.channel)) {
+      const supportsVideo = FEISHU_CHAT_SETTINGS.every(channel => {
+        const extended = findHostIpcEntry(`${channel}:v2`);
+        return extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel);
+      });
+      if (supportsVideo) {
+        entry = findHostIpcEntry(`${entry.channel}:v2`)!;
+      } else if (entry.channel === 'maker:im-chat-settings:set' &&
+        args[2] && typeof args[2] === 'object' && 'receiveTopicVideos' in args[2]) {
+        throw unsupported(entry);
+      }
+    }
+    if (entry.channel === 'plugin-market:reviews:v3' && !offered.has(entry.channel)) {
+      entry = findHostIpcEntry('plugin-market:reviews:v2')!;
+    }
+    if (entry.channel === 'local-agent:confirmation:answer:v2' &&
+      (offered.get(entry.channel) !== hostIpcFingerprint(entry) || mismatched.has(entry.channel))) {
+      entry = findHostIpcEntry('local-agent:confirmation:answer')!;
+    }
+    if (entry.channel === 'maker:memory:tidy-status') {
+      const extended = findHostIpcEntry('maker:memory:tidy-status:v2')!;
+      if (offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) entry = extended;
+    }
+    if (entry.channel === 'maker:schedule:test-pre-run-hook') {
+      const extended = findHostIpcEntry('maker:schedule:test-pre-run-hook:v2')!;
+      if (offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) entry = extended;
+    }
+    if (PRICE_OVERRIDE_V2_CHANNELS.has(entry.channel)) {
+      const extended = findHostIpcEntry(`${entry.channel}:v2`);
+      if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
+        entry = extended;
+      } else if (entry.channel === 'maker:model-price-override:set') {
+        const quote = args[1];
+        if (quote && typeof quote === 'object' && 'timeOfUse' in quote && quote.timeOfUse !== undefined) {
+          throw unsupported(extended ?? entry);
+        }
+      }
+    }
+    if (CONTEXT_LIMIT_V2_CHANNELS.has(entry.channel)) {
+      const extended = findHostIpcEntry(`${entry.channel}:v2`);
+      if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
+        entry = extended;
+      } else {
+        const target = args[0];
+        if (target && typeof target === 'object' && 'agentDeviceId' in target && target.agentDeviceId != null && target.agentDeviceId !== '') {
+          throw unsupported(extended ?? entry);
+        }
+      }
+    }
+    if (SHARED_PREFS_V2_CHANNELS.includes(entry.channel)) {
+      const supportsSharedPrefsV2 = SHARED_PREFS_V2_CHANNELS.every(channel => {
+        const extended = findHostIpcEntry(`${channel}:v2`);
+        return extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel);
+      });
+      if (supportsSharedPrefsV2) {
+        entry = findHostIpcEntry(`${entry.channel}:v2`)!;
+      } else if (entry.channel === 'maker:hook-control:shared-prefs-set') {
+        const patch = (args[0] as { patch?: unknown } | undefined)?.patch;
+        if (patch && typeof patch === 'object' && 'worktreeMode' in patch && patch.worktreeMode !== undefined) {
+          throw unsupported(findHostIpcEntry(`${entry.channel}:v2`) ?? entry);
+        }
+      }
+    }
+    if (entry.channel === 'local-db:messages:nav-index') {
+      const extended = findHostIpcEntry('local-db:messages:nav-index:v2');
+      if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
+        entry = extended;
+      }
+    }
     if (isModelPageChannel(entry.channel) && [MODEL_PAGE, CANCEL_MODEL_PAGE].some(channel =>
       offered.get(channel) !== hostIpcFingerprint(findHostIpcEntry(channel)!) || mismatched.has(channel))) throw unsupported(entry);
     const fingerprint = hostIpcFingerprint(entry);
@@ -888,7 +1050,8 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         throw createIpcError('RESULT_UNKNOWN', 'The page changed while waiting; the run record is the source of truth');
       caller?.signal.throwIfAborted();
       try {
-        return interpret(entry, reply, instance, acceptedWork);
+        const result = interpret(entry, reply, instance, acceptedWork);
+        return entry.channel === 'maker:provider:models-fetch' ? legacyProviderCatalogResult(wireArgs[0], result) : result;
       } catch (error) {
         if (handoff) await handoff.client.recover(error, handoff.call);
         throw error;
@@ -936,7 +1099,11 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     boundaryPending: () => !!deps.isOwnerBoundaryPending?.(),
     owner: () => { const owner = deps.readOwner(); return owner.canEnterApp ? owner : null; },
   });
-  return {
+  const proxy: HostIpcProxy = {
+    async nativeSettingsObservation(document) {
+      const pending = [...nativeObservations].filter(([key]) => key.startsWith(document + '\0')).map(([, opening]) => opening);
+      return pending.length ? pending[pending.length - 1] : undefined;
+    },
     captureWindow: deps.windows?.capture,
     captureVaultConnection() {
       const generation = connectionGeneration;
@@ -1025,7 +1192,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
             target.contents.isDestroyed() || target.frame.isDestroyed() || target.frame.detached) deny();
       };
       valid();
-      const { ticket: documentTicket, binding } = await openDocument(id, signal, instance, owner, stream);
+      const { ticket: documentTicket, binding } = await openDocument(id, signal, instance, owner, stream, false, deps.windows !== undefined);
       if (binding && 'kind' in binding && binding.kind === 'capture-traffic') return deny();
       const lease = connectedLeases.get(id);
       if (!lease || lease.stream !== stream || lease.ticket !== documentTicket) return deny();
@@ -1276,6 +1443,15 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         }
       };
     },
+    async refreshOwner() {
+      const generation = connectionGeneration;
+      const targetInstance = instanceId;
+      while (refreshing && (refreshing.generation !== generation || refreshing.instance !== targetInstance)) {
+        await refreshing.promise;
+        if (connectionGeneration !== generation || instanceId !== targetInstance) return false;
+      }
+      return refreshOwner(targetInstance);
+    },
     invalidate() {
       advanceConnection();
       manifest = null;
@@ -1284,7 +1460,10 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       waitingForAcceptedWork.clear();
     },
   };
+  return proxy;
 }
+
+export const DESKTOP_MAIN_PROCESS_CHANNELS: ReadonlySet<string> = new Set([deviceLinkSettingsObservation.channel]);
 
 type RawHandle = (channel: string, listener: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown) => void;
 type RawOn = (channel: string, listener: (event: IpcMainEvent, ...args: unknown[]) => void) => void;
@@ -1303,10 +1482,11 @@ export function registerHostIpcProxies(input: {
   readonly nativeControls?: readonly HostIpcEntry[];
   readonly observeEvent?: (channel: string, event: IpcMainEvent, args: readonly unknown[]) => void;
   readonly invoke?: (event: IpcMainInvokeEvent, entry: HostIpcEntry, args: readonly unknown[], document: CallerDocument) => Promise<unknown>;
-  readonly trackWebContents?: (track: (sender: IpcMainInvokeEvent['sender']) => CallerDocument) => void;
+  readonly trackWebContents?: (track: (sender: IpcMainInvokeEvent['sender'], event?: IpcMainInvokeEvent) => CallerDocument) => void;
   readonly trackCaptureDocument?: (track: (event: IpcMainInvokeEvent, input: CaptureTrafficWindowInput) => CallerDocument) => void;
   readonly isFocusedSender?: (event: IpcMainInvokeEvent) => boolean;
   readonly aliases?: readonly HostIpcChannelAlias[];
+  readonly openGithubSignIn?: () => boolean;
 }): string[] {
   const target = input.ipcMain as typeof input.ipcMain & { __originalHandle?: RawHandle };
   const rawHandle = (target.__originalHandle ?? target.handle).bind(target);
@@ -1369,8 +1549,10 @@ export function registerHostIpcProxies(input: {
       throw new Error(`ipcMain.on is required for event entry ${entry.channel}`);
     }
   }
-  input.trackWebContents?.(sender => {
-    const { id, abort } = currentDocument(sender);
+  input.trackWebContents?.((sender, event) => {
+    const document = currentDocument(sender);
+    if (event && event.sender === sender) input.proxy.captureWindow?.(event, document);
+    const { id, abort } = document;
     return { id, signal: abort.signal };
   });
   input.trackCaptureDocument?.((event, captureInput) => {
@@ -1381,7 +1563,7 @@ export function registerHostIpcProxies(input: {
   const privacyDispatch = createPrivacyDispatch();
   const registered: string[] = [];
   for (const entry of entries) {
-    if (input.nativeControls?.includes(entry)) continue;
+    if (input.nativeControls?.includes(entry) || DESKTOP_MAIN_PROCESS_CHANNELS.has(entry.channel)) continue;
     const admit = input.admit[entry.sender];
     if (entry.ipcKind === 'event') {
       input.ipcMain.removeAllListeners?.(entry.channel);
@@ -1431,6 +1613,9 @@ export function registerHostIpcProxies(input: {
       admit(event);
       if (entry.channel === 'maker:schedule:feishu-delivery' && (args[1] !== undefined || args.length > 2)) {
         throw createIpcError('INVALID_PARAMS', 'Delivery confirmation is unavailable in Host client mode');
+      }
+      if ((entry.channel === 'ghosts:install-github-release' || entry.channel === 'ghosts:github-release') && args[0] === 'sign-in') {
+        return input.openGithubSignIn ? input.openGithubSignIn() : false;
       }
       const current = currentDocument(event.sender);
       input.proxy.captureWindow?.(event, current, entry.channel === 'setup-migration:first-run-guide');

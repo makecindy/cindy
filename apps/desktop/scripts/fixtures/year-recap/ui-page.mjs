@@ -10,7 +10,7 @@ export default {
       about: 'Yearly providers and currently connected accounts including plugin engines',
     },
     growth: { about: 'Model 1 doubles its usage while its share falls from 80% to 40%' },
-    entry: { about: 'A one-day invitation and the permanent shortcut in a narrow window' },
+    entry: { about: 'An eligible invitation and the permanent one-day shortcut in a narrow window' },
     default: { about: 'Scroll rankings, inspect a date and keep it when switching themes' },
     'first-day': { about: 'One active day, one long model name, no timeline or empty slots' },
     'three-days': { about: 'Three dates months apart, two models and no empty days' },
@@ -35,7 +35,7 @@ export default {
             return (
               el.scrollWidth <= el.clientWidth + 1 &&
               rect.left >= 0 &&
-              rect.right <= window.innerWidth
+              rect.right <= globalThis.innerWidth
             );
           }),
         );
@@ -147,6 +147,16 @@ export default {
       await ready();
       assert.equal(await dialog.getByRole('slider').count(), 0);
       await ui.capture('summary');
+      await chapter(6).click();
+      await ready();
+      assert.equal(await dialog.getByRole('slider').count(), 0);
+      await ui.capture('final');
+      await (await key('prism')).click();
+      await ready();
+      await ui.capture('prism');
+      await (await key('lanterns')).click();
+      await ready();
+      await ui.capture('lanterns');
       return;
     }
     await chapter(2).click();

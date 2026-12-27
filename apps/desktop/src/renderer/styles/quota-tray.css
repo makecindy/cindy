@@ -23,6 +23,9 @@ body { margin: 0; }
 }
 header, footer { flex: none; display: flex; align-items: center; gap: 8px; }
 header { padding: 12px 12px 4px 18px; min-height: 44px; }
+header[data-pinned=true] { -webkit-app-region: drag; user-select: none; }
+header[data-pinned=true] button { -webkit-app-region: no-drag; }
+.pin-panel { margin-left: auto; }
 header > b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 header small { font-size: 11px; }
 .wordmark { width: 40px; height: auto; display: block; }

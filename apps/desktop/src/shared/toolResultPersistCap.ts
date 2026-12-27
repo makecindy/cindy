@@ -18,11 +18,11 @@ export function compactToolCardResultWithProjection(
   projectPresentation: typeof projectToolResultPresentation,
   preservePresentation = false,
 ): string | null {
-  const presentationField = /^(?:xdt_(?:card_id|anchor_card_id|card_turn_end|image_urls?|video_urls?|audio_urls?|audio_tracks|media_produced|images_in_card|audio_in_card)|_xdt_(?:render_image|audio_tracks|model_files|actions)|cindy_process_media(?:_omitted)?)$/;
+  const presentationField = /^(?:xdt_(?:card_id|anchor_card_id|card_turn_end|delivered_files|saved_files|image_urls?|video_urls?|audio_urls?|audio_tracks|media_produced|images_in_card|audio_in_card)|_xdt_(?:render_image|audio_tracks|model_files|actions)|cindy_process_media(?:_omitted)?)$/;
   if (preservePresentation && (text.includes('cindy_process_media') || text.includes('xdt-file://'))) {
     return null;
   }
-  if (!/xdt_(?:card_id|anchor_card_id|card_turn_end|image_url|video_url|audio_url|audio_tracks|media_produced|images_in_card|audio_in_card)|_xdt_(?:render_image|audio_tracks|model_files|actions)/.test(text)) {
+  if (!/xdt_(?:card_id|anchor_card_id|card_turn_end|delivered_files|saved_files|image_url|video_url|audio_url|audio_tracks|media_produced|images_in_card|audio_in_card)|_xdt_(?:render_image|audio_tracks|model_files|actions)/.test(text)) {
     return null;
   }
   try {
@@ -50,7 +50,7 @@ export function compactToolCardResultWithProjection(
         hasReference = true;
       }
     }
-    for (const key of ['_xdt_render_image', 'xdt_images_in_card', 'xdt_audio_in_card', 'xdt_card_turn_end']) {
+    for (const key of ['ok', '_xdt_render_image', 'xdt_images_in_card', 'xdt_audio_in_card', 'xdt_card_turn_end']) {
       if (typeof source[key] === 'boolean' && add(key, source[key])) {
         hasReference = true;
       }
@@ -72,7 +72,7 @@ export function compactToolCardResultWithProjection(
 
     let remainingItems = 64;
     for (const key of [
-      'xdt_image_urls', 'xdt_video_urls', 'xdt_audio_urls', 'xdt_audio_tracks',
+      'xdt_delivered_files', 'xdt_saved_files', 'xdt_image_urls', 'xdt_video_urls', 'xdt_audio_urls', 'xdt_audio_tracks',
       '_xdt_audio_tracks', 'xdt_media_produced', '_xdt_model_files',
     ]) {
       const value = source[key];

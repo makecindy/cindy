@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   createMaintenanceWindowPickerBridge,
   isMaintenanceDirectoryPickerChannel,
+  maintenanceDirectoryPickerPurpose,
   type MaintenancePickerFrameLike,
   type MaintenancePickerSenderLike,
   type MaintenancePickerWindowLike,
@@ -59,11 +60,64 @@ function makeSimulatedWindow(id: number, url: string): {
 }
 
 describe('maintenanceWindowPickerAdapterCore', () => {
-  it('identifies only the workspace migration picker channel', () => {
+  it('identifies only the workspace target and database backup picker channels, each with its own purpose', () => {
     expect(isMaintenanceDirectoryPickerChannel('local-db:bots:workspace-migration:choose-target')).toBe(true);
-    expect(isMaintenanceDirectoryPickerChannel('local-db:maintenance:choose-backup-directory')).toBe(false);
+    expect(isMaintenanceDirectoryPickerChannel('local-db:maintenance:choose-backup-directory')).toBe(true);
     expect(isMaintenanceDirectoryPickerChannel('local-db:maintenance:schedule')).toBe(false);
     expect(isMaintenanceDirectoryPickerChannel('local-db:bots:workspace-migration:schedule')).toBe(false);
+    expect(isMaintenanceDirectoryPickerChannel('constructor')).toBe(false);
+    expect(maintenanceDirectoryPickerPurpose('local-db:bots:workspace-migration:choose-target')).toBe('workspace-migration');
+    expect(maintenanceDirectoryPickerPurpose('local-db:maintenance:choose-backup-directory')).toBe('database-backup');
+    expect(() => maintenanceDirectoryPickerPurpose('local-db:maintenance:schedule')).toThrow(/PERMISSION_DENIED|picker channel/);
+  });
+
+  it('serves a platform request only for the purpose of the window call in flight and never lends a buddy to a database backup', async () => {
+    const main = makeSimulatedWindow(303, 'https://app.cindy.local/index.html');
+    const owner = { ownerId: 'owner-a', ownerGeneration: 5 };
+    const titles: string[] = [];
+    const bridge = createMaintenanceWindowPickerBridge({
+      readOwner: () => owner,
+      isBoundaryPending: () => false,
+      resolveMainWindow: () => main.win,
+      isSecondaryWindow: () => false,
+      isTrustedWindow: () => true,
+      isMainShellUrl: (url) => url === 'https://app.cindy.local/index.html',
+      windowFromSender: (s) => (s === main.sender ? main.win : null),
+      async showOpenDialog(_win, options) {
+        titles.push(options.title);
+        return { canceled: false, filePaths: ['/tmp/chosen-backup'] };
+      },
+      resolveTitle: (purpose) => `Choose ${purpose}`,
+    });
+    const request = (purpose: string, documentId: string, extra: Record<string, unknown> = {}) => ({
+      method: 'maintenance.chooseDirectory',
+      nonce: randomUUID(),
+      purpose,
+      documentId,
+      ...owner,
+      ...extra,
+    });
+    const event = { sender: main.sender, senderFrame: main.frame };
+    const signal = new AbortController().signal;
+
+    const backupDoc = { id: 'doc-backup', signal: new AbortController().signal };
+    const backup = await bridge.withDocumentWindow(event, backupDoc, async () => {
+      await expect(bridge.handlePlatformRequest(request('workspace-migration', backupDoc.id, { botId: 'buddy-1' }), owner, signal))
+        .rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+      await expect(bridge.handlePlatformRequest(request('database-backup', backupDoc.id, { botId: 'buddy-1' }), owner, signal))
+        .rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+      return bridge.handlePlatformRequest(request('database-backup', backupDoc.id), owner, signal);
+    }, 'database-backup');
+    expect(backup).toMatchObject({ cancelled: false, directory: '/tmp/chosen-backup', windowRole: 'main' });
+
+    const workspaceDoc = { id: 'doc-workspace', signal: new AbortController().signal };
+    await bridge.withDocumentWindow(event, workspaceDoc, async () => {
+      await expect(bridge.handlePlatformRequest(request('database-backup', workspaceDoc.id), owner, signal))
+        .rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    });
+    await expect(bridge.handlePlatformRequest(request('database-backup', backupDoc.id), owner, signal))
+      .rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(titles).toEqual(['Choose database-backup']);
   });
 
   it('binds main and secondary BrowserWindows with title selection, cancel handling, and cleanup', async () => {

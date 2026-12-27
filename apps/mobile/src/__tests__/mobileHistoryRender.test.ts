@@ -510,6 +510,45 @@ describe('remote history preserves original folding', () => {
     view.setActive(false);
   });
 
+  it.each([true, false])('times only the latest work across questions and steering, live and reopened (streaming=%s)', async (streaming) => {
+    const steer = (index: number) => ({ ...row(index, 'user', 'Also check this'), agentMeta: { delivery: 'steer' } });
+    const rows = [
+      row(0, 'user', 'Work'), thought(1),
+      row(2, 'ask_user', { requestId: 'q', status: 'answered', questions: [{ question: 'Continue?' }], answers: { 'Continue?': 'Yes' } }),
+      thought(3), steer(4), steer(5), thought(6), steer(7),
+    ];
+    const { view, render } = harness(rows, streaming, true);
+    try {
+      await view.refresh();
+      const expected = [false, false, streaming];
+      expect(view.getSnapshot().items.filter(item => item.type === 'work').map(item => item.summary.isStreaming)).toEqual(expected);
+      for (const items of [buildMobileMessageRenderItems(rows, { isSessionStreaming: streaming }), render()]) {
+        expect(items.map(item => item.key)).toEqual([
+          'message-client-0', 'work-client-1', 'message-client-2', 'work-client-3',
+          'message-client-4', 'message-client-5', 'work-client-6', 'message-client-7',
+        ]);
+        expect(items.filter(item => item.type === 'work_group').map(group => group.isStreaming)).toEqual(expected);
+      }
+    } finally {
+      view.setActive(false);
+    }
+  });
+
+  it('keeps a background tool visible when steering moves the timer to later work', async () => {
+    const rows = [row(0, 'user', 'Work'), call(1, 'Bash'),
+      { ...row(2, 'user', 'Check this too'), agentMeta: { delivery: 'steer' } }, thought(3)];
+    const { view, render } = harness(rows, true, true);
+    try {
+      await view.refresh();
+      for (const items of [buildMobileMessageRenderItems(rows, { isSessionStreaming: true }), render()]) {
+        expect(items[1]).toMatchObject({ type: 'work_group', isStreaming: false, hasRunningTools: true });
+        expect(items[3]).toMatchObject({ type: 'work_group', isStreaming: true });
+      }
+    } finally {
+      view.setActive(false);
+    }
+  });
+
   it.each([false, true])('keeps steering visible while recovering work on both sides (streaming=%s)', async (streaming) => {
     const rows = [row(0, 'user', 'Work'), row(1, 'assistant', 'Before steer'), thought(2),
       { ...row(3, 'user', 'Check this too'), agentMeta: { delivery: 'steer' } },

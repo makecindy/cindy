@@ -55,7 +55,7 @@ export function createUpdateSavedScheduledAxis(ports: {
   readUsableAgentDeviceProviders: ReadUsableAgentDeviceProviders;
   updateScheduledPreference: ReturnType<typeof createUpdateScheduledPreference>;
   getDesktopProviderService: ProviderListing;
-  admitPluginEngineTarget?: (target: { providerId: string | null | undefined; model: string; effort?: unknown }) => { effort: string };
+  admitPluginEngineTarget?: (target: { providerId: string | null | undefined; model: string; effort?: unknown }) => { effort: string } | Promise<{ effort: string }>;
   admitRemotePluginEngineTarget?: (
     deviceId: string,
     target: { providerId: string | null | undefined; model: string; effort?: unknown },
@@ -92,7 +92,7 @@ export function createUpdateSavedScheduledAxis(ports: {
             ? await admitRemotePluginEngineTarget(baseline.agentDeviceId, target)
             : throwIpcError('PRECONDITION_FAILED', 'switching to a plugin engine on another computer is not available here')
           : admitPluginEngineTarget
-            ? admitPluginEngineTarget(target)
+            ? await admitPluginEngineTarget(target)
             : throwIpcError('UNSUPPORTED_CAPABILITY', 'plugin engines are not available here');
         assertCurrent();
         await updateScheduledPreference(sessionId, { effort: (admitted.effort || null) as ScheduledModelSelection['effort'] });
@@ -212,7 +212,7 @@ export function createStagePendingUserRuntimeAxis(ports: {
           ? await agentSwitchDeps.admitRemotePluginEngineTarget(targetDeviceId, target)
           : throwIpcError('PRECONDITION_FAILED', 'switching to a plugin engine on another computer is not available here')
         : agentSwitchDeps.admitPluginEngineTarget
-          ? agentSwitchDeps.admitPluginEngineTarget(target)
+          ? await agentSwitchDeps.admitPluginEngineTarget(target)
           : throwIpcError('UNSUPPORTED_CAPABILITY', 'plugin engines are not available here');
       if (patch.effort !== undefined && admitted.effort !== patch.effort) {
         throwIpcError('INVALID_PARAMS', `effort "${patch.effort}" is unavailable for model "${intent.model}"`);
@@ -283,7 +283,7 @@ export function createSetSessionEffort(ports: {
   persistSessionFields: PersistSessionFields;
   getPendingCredentialSwitchHolder: () => PendingCredentialSwitchService | null;
   updateRouteEffort: ((sessionId: string, effort: string, assertCurrent: () => void) => Promise<boolean>) | undefined;
-  rememberTaskEffort?: (sessionId: string, effort: string) => void;
+  rememberTaskEffort?: (sessionId: string, effort: string) => void | Promise<void>;
   log: Logger;
 }) {
   const {
@@ -363,17 +363,17 @@ export function createSetSessionEffort(ports: {
       if (runtimeStatus.status === 'archived') {
         await persistEffort();
         assertOwnerCurrent();
-        if (taskChoice) rememberTaskEffort?.(sessionId, effort);
+        if (taskChoice) await rememberTaskEffort?.(sessionId, effort);
         return remoteResponse;
       }
       const livePatch: SessionRuntimeAxisPatch = {
         effort: effort as SessionRuntimeProfile['effort'],
       };
       const pendingPatch = await resolvePendingRuntimeAxisPatch(sessionId, livePatch);
-      const commitEffort = () => {
+      const commitEffort = async () => {
         recordUserSessionRuntimeAxisMutation(sessionId, livePatch, pendingPatch);
         setSessionEffort(sessionId, effort);
-        if (taskChoice) rememberTaskEffort?.(sessionId, effort);
+        if (taskChoice) await rememberTaskEffort?.(sessionId, effort);
       };
       const sess = maker.getSession(sessionId);
       if (!sess) {

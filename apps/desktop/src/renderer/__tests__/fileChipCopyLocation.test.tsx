@@ -4,10 +4,14 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
+  translate: (key: string, options?: { name?: string }) =>
+    key === 'chat.media.openWithPlugin' ? 'Open with ' + options?.name : key,
   writeText: vi.fn(),
   success: vi.fn(),
   error: vi.fn(),
   getAbsPath: vi.fn(),
+  listFileOpeners: vi.fn<() => Promise<{ instanceId: string; name: string }[]>>(async () => []),
+  openWithPlugin: vi.fn(async () => true),
   openPath: vi.fn(async () => ({ success: true })),
   openFileInBrowser: vi.fn(async () => undefined),
   openDefault: vi.fn(),
@@ -26,7 +30,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({ t: mocks.translate }),
 }));
 vi.mock('@/lib/toast', () => ({ toast: { success: mocks.success, error: mocks.error } }));
 vi.mock('@/lib/chatAttachmentSave', async (importOriginal) => ({
@@ -129,6 +133,8 @@ beforeEach(() => {
   Object.defineProperty(window, 'electronAPI', {
     configurable: true,
     value: {
+      listFileOpeners: mocks.listFileOpeners,
+      openWithPlugin: mocks.openWithPlugin,
       openPath: mocks.openPath,
       openFileInBrowser: mocks.openFileInBrowser,
       showItemInFolder: mocks.reveal,
@@ -140,6 +146,40 @@ beforeEach(() => {
   });
 });
 afterEach(cleanup);
+
+describe('file link plugin actions', () => {
+  it('queries on demand and opens the resolved file in the selected plugin only', async () => {
+    mocks.listFileOpeners.mockResolvedValueOnce([
+      { instanceId: 'one', name: 'Editor' }, { instanceId: 'two', name: 'Notes' },
+    ]);
+    const absPath = '/repo/intro.md';
+    render(<FileReference location={{ absPath, line: 7 }} />);
+    expect(mocks.listFileOpeners).not.toHaveBeenCalled();
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'file reference' }));
+    const action = await screen.findByRole('menuitem', { name: 'Open with Notes' });
+    expect(mocks.listFileOpeners).toHaveBeenCalledExactlyOnceWith(absPath);
+    expect(screen.getByRole('menuitem', { name: 'Open with Editor' })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: 'chat.media.openWithApp' })).toBeTruthy();
+    fireEvent.click(action);
+    expect(mocks.openWithPlugin).toHaveBeenCalledExactlyOnceWith(absPath, 'two');
+    expect(mocks.openPath).not.toHaveBeenCalled();
+  });
+
+  it('reports a declined selection without opening the default app', async () => {
+    mocks.listFileOpeners.mockResolvedValueOnce([{ instanceId: 'writer', name: 'Writer' }]);
+    mocks.openWithPlugin.mockResolvedValueOnce(false);
+    await openMenu({ absPath: '/repo/report.docx' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Open with Writer' }));
+    await waitFor(() => expect(mocks.error).toHaveBeenCalledWith('chat.markdownRenderer.openWithAppFailed'));
+    expect(mocks.openPath).not.toHaveBeenCalled();
+  });
+
+  it('does not query local plugins for another device', async () => {
+    mocks.context.origin = { kind: 'device', deviceId: 'remote' };
+    await openMenu({ absPath: '/repo/note.md' });
+    expect(mocks.listFileOpeners).not.toHaveBeenCalled();
+  });
+});
 
 describe('file chip Copy Location action', () => {
   it.each([

@@ -1,5 +1,5 @@
 import { ErrorNotice } from '@/components/ui/error-notice';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useModelGroups } from '@/features/model-groups/modelGroupsClient';
 import type { ModelGroupSelection } from '../../../../shared/modelGroups';
@@ -27,6 +27,8 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
+import { TimezoneSelect } from './TimezoneSelect';
+import { resolveSystemTimezone } from '@cindy/maker-shared/schedule-form';
 import { useAgentCapabilities } from '@/hooks/useAgentCapabilities';
 import { useAvailableAgents } from '@/hooks/useAvailableAgents';
 import { useModelVisibilityVersion } from '@/state/modelVisibilityPrefs';
@@ -78,6 +80,7 @@ import {
   buildPreRunHook,
   canSubmitSessionBinding,
   isExplicitScheduleModelUnavailable,
+  keepsUnconfirmedSchedulePluginModel,
   missingRequiredTemplateParamLabel,
   needsBoundSessionGenerationRouteResolution,
   parsePreRunHookTimeoutMs,
@@ -182,6 +185,17 @@ interface Props {
 
 const FIELD_LABEL = 'w-[4.5rem] shrink-0 text-xs leading-[1.33] text-[var(--cmd-palette-item-meta)] dark:text-[var(--settings-section-desc)]';
 
+function FrozenWhileClosed({ open, children }: { open: boolean; children: ReactNode }) {
+  const openRef = useRef(open);
+  openRef.current = open;
+  const frozenRef = useRef<ReactNode>(null);
+  if (open) frozenRef.current = children;
+  useEffect(() => () => {
+    if (!openRef.current) frozenRef.current = null;
+  }, []);
+  return open ? children : frozenRef.current;
+}
+
 export function ScheduleFormDialog({
   open,
   onOpenChange,
@@ -243,6 +257,21 @@ export function ScheduleFormDialog({
     ? (pluginEventCandidates?.find((candidate) => isGitlabPluginId(candidate.plugin)) ?? null)
     : null;
   const { form, setField, selectModelConfiguration, selectPluginEngine, selectModelGroup, setDestination, setRunMode, selectBoundSession, applyTemplateAgentFields, reset, toInput, validate } = formApi;
+  const systemTimezone = resolveSystemTimezone();
+  const activeTimezone = form.timezone.trim() || systemTimezone;
+  const timezoneRow = (
+    <div className="flex flex-wrap items-center gap-2.5">
+      <span className={FIELD_LABEL}>
+        {t('scheduler.editor.fields.timezone')}
+      </span>
+      <TimezoneSelect
+        label={t('scheduler.editor.fields.timezone')}
+        value={activeTimezone}
+        systemTimezone={systemTimezone}
+        onValueChange={(value) => setField('timezone', value)}
+      />
+    </div>
+  );
   const runMode = deriveRunMode(form);
   const isBound = hasRealBinding(form);
   const boundSessionIds = useMemo(
@@ -305,6 +334,7 @@ export function ScheduleFormDialog({
   const hookGenInputRef = useRef<HTMLTextAreaElement | null>(null);
   const submittingRef = useRef(false);
   const hookGenSubmittingRef = useRef(false);
+  const hookGenRun = useRef<symbol | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   useEffect(() => { setSubmitError(null); }, [open, initial]);
   const showSubmitError = (error: unknown) => {
@@ -516,7 +546,8 @@ export function ScheduleFormDialog({
   const pluginEngineUnavailable = !!pluginEngineChoice
     && !hostPluginCatalogueUnknown
     && !remotePluginCatalogueUnknown
-    && !resolveActivePluginEngine(pluginEngineChoices, pluginEngineChoice, undefined, providers);
+    && !resolveActivePluginEngine(pluginEngineChoices, pluginEngineChoice, undefined, providers)
+    && (isRemoteHost || !keepsUnconfirmedSchedulePluginModel(initial, pluginEngineChoice, pluginEngineChoices));
   const schedulePluginEngines = useMemo(
     () => pluginEnginesAllowed && (pluginEngineChoices.length > 0 || remotePluginCatalogueKeys.length > 0 || !!pluginEngineChoice)
       ? {
@@ -612,7 +643,8 @@ export function ScheduleFormDialog({
   const [teammateModelReadError, setTeammateModelReadError] = useState(false);
   const initialId = initial?.id;
   useEffect(() => {
-    if (!open) return;
+    const invalidateHookGeneration = () => { hookGenRun.current = null; };
+    if (!open) return invalidateHookGeneration;
     reset(initial, initialValues ?? undefined);
     setMode('form');
     setSelectedTemplate(null);
@@ -624,6 +656,8 @@ export function ScheduleFormDialog({
     setHookGenOpen(false);
     setHookGenDesc('');
     setHookGenerating(false);
+    hookGenSubmittingRef.current = false;
+    setStoppingHookVoice(false);
     setHookGenPath(null);
     setHookGenFailure(null);
     const prefill = projectWorkingDir ?? initialWorkingDir;
@@ -631,6 +665,7 @@ export function ScheduleFormDialog({
       setField('workspaceKind', 'project');
       setField('workingDir', prefill);
     }
+    return invalidateHookGeneration;
   }, [
     open,
     initialId,
@@ -673,17 +708,21 @@ export function ScheduleFormDialog({
 
   const runHookGenerate = useCallback(async () => {
     if (hookGenerating || hookGenSubmittingRef.current) return;
+    const run = Symbol();
+    hookGenRun.current = run;
     let nextDesc = hookGenDesc;
     if (hookVoice.isBusy) {
       hookGenSubmittingRef.current = true;
       setStoppingHookVoice(true);
       try {
         const stoppedDesc = await hookVoice.stop();
-        if (stoppedDesc === null) return;
+        if (stoppedDesc === null || hookGenRun.current !== run) return;
         nextDesc = stoppedDesc;
       } finally {
-        hookGenSubmittingRef.current = false;
-        setStoppingHookVoice(false);
+        if (hookGenRun.current === run) {
+          hookGenSubmittingRef.current = false;
+          setStoppingHookVoice(false);
+        }
       }
     }
     const description = nextDesc.trim();
@@ -723,6 +762,7 @@ export function ScheduleFormDialog({
         resolveBoundSessionRoute: resolveBoundSessionRoute ? true : undefined,
         currentCommand: form.preRunHookCommand.trim() || undefined,
       });
+      if (hookGenRun.current !== run) return;
       if (!result.ok) {
         setHookGenFailure(result);
         return;
@@ -733,9 +773,9 @@ export function ScheduleFormDialog({
       setHookGenOpen(false);
       setHookGenDesc('');
     } catch (err) {
-      showHookErrorToast(err, t);
+      if (hookGenRun.current === run) showHookErrorToast(err, t);
     } finally {
-      setHookGenerating(false);
+      if (hookGenRun.current === run) setHookGenerating(false);
     }
   }, [
     hookGenDesc,
@@ -785,7 +825,7 @@ export function ScheduleFormDialog({
     if (template.name) setField('name', template.name);
     if (template.prompt !== undefined) setField('prompt', template.prompt);
     if (template.cronExpr) setField('cronExpr', template.cronExpr);
-    if (template.timezone) setField('timezone', template.timezone);
+    if (template.timezone?.trim()) setField('timezone', template.timezone.trim());
     if (template.recurring !== undefined) {
       setField('recurring', template.recurring);
       setField('manual', false);
@@ -1262,6 +1302,8 @@ export function ScheduleFormDialog({
           )}
           style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
         >
+          <FrozenWhileClosed open={open}>
+            <>
           <header
             inert={promptExpanded || undefined}
             className="flex min-h-[72px] shrink-0 items-center gap-4 pt-4 pr-4 pb-3.5 pl-6"
@@ -1722,7 +1764,7 @@ export function ScheduleFormDialog({
                       aria-label={t('scheduler.editor.trigger.label')}
                       className="flex shrink-0 flex-col gap-3 border-t border-[var(--border-default)] pt-4"
                     >
-                      <div className="flex flex-wrap items-center gap-2.5">
+                      <div className="flex min-h-[34px] flex-wrap items-center gap-2.5">
                         <span className={FIELD_LABEL}>
                           {t('scheduler.editor.trigger.label')}
                         </span>
@@ -1833,6 +1875,7 @@ export function ScheduleFormDialog({
                           </Popover>
                         )}
                       </div>
+                      {!eventMode && !form.manual && timezoneRow}
                       {webhookSettingsVisible && webhookReceiverReady && form.webhookPreset !== 'github-app' && form.webhookPreset !== 'plugin'
                         && form.webhookPreset !== 'gitlab-plugin' && form.webhookPreset !== 'gitlab-mr-poll'
                         && (!itemScope || (gitlabItemScope && !gitlabMrItem && form.gitlabItemNumber !== undefined))
@@ -2036,6 +2079,7 @@ export function ScheduleFormDialog({
                             onChangeSchedule={value => { setField('cronExpr', value.cronExpr); setField('intervalMs', value.intervalMs); }} />}
                         </div>
                       )}
+                      {eventMode && !form.manual && timezoneRow}
                       {eventMode && form.prEnabled && form.prUrl && isGithubPrTriggerUrl(form.prUrl)
                         && (form.prChange ?? 'any') !== 'any' && buildPreRunHook(form) && (
                         <p className="text-12 leading-relaxed text-[var(--text-secondary)]">
@@ -2681,6 +2725,8 @@ export function ScheduleFormDialog({
               </div>
             </div>
           )}
+            </>
+          </FrozenWhileClosed>
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

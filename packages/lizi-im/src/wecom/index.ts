@@ -64,6 +64,7 @@ import {
 import {
   MAX_MEDIA_BYTES,
   mimeTypeForFilename,
+  normalizeWecomFilename,
   stageWecomDownload,
   readWecomOutboundFile,
   resolveAllowedWecomOutboundFile,
@@ -159,6 +160,7 @@ type WecomRuntimeLease = {
 };
 export interface WecomIMOptions {
   captureOwnership?(botId: string): WecomRuntimeLease;
+  serializeRegistrationCommit?<T>(commit: () => Promise<T>): Promise<T>;
   clientFactory?: (options: WSClientOptions) => WSClient;
   now?: () => number;
   secretKeyPrefix?: string;
@@ -537,6 +539,8 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     lease?.assertCurrent();
     this.cancelRegistrationInternal();
     const runId = this.registrationRunId;
+    const pending = new AbortController();
+    this.pendingRegistration = pending;
     this.registrationLease = lease;
     const accountScope = this.host.accountScope;
     const token = accountScope ? accountScope.capture() : NO_ACCOUNT_SCOPE;
@@ -558,6 +562,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
         begin.interval,
         begin.expiresIn,
         token,
+        pending,
         lease,
       ));
       return {
@@ -583,6 +588,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     intervalSeconds: number,
     expiresInSeconds: number,
     accountToken: unknown,
+    pending: AbortController,
     lease?: WecomRuntimeLease,
   ): Promise<void> {
     const accountScope = this.host.accountScope;
@@ -603,9 +609,10 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     const httpGetJson = this.host.httpGetJson ?? defaultWecomHttpGetJson;
     const deadline = this.now() + expiresInSeconds * 1_000;
     const intervalMs = Math.max(intervalSeconds, 1) * 1_000;
+    const pollSignal = lease ? AbortSignal.any([pending.signal, lease.signal]) : pending.signal;
 
     while (this.now() < deadline && isCurrent()) {
-      await delay(intervalMs);
+      await delay(intervalMs, pollSignal);
       if (!isCurrent()) return;
 
       let poll;
@@ -633,10 +640,8 @@ export class WecomIM extends BaseIM implements RichChannelIM {
       }
       if (poll.status === "success") {
         try {
-          const pending = new AbortController();
-          this.pendingRegistration = pending;
           const registration = {
-            signal: lease ? AbortSignal.any([pending.signal, lease.signal]) : pending.signal,
+            signal: pollSignal,
             assertCurrent() {
               if (!isCurrent()) throw new Error("WECOM_REGISTRATION_CANCELLED");
             },
@@ -646,9 +651,12 @@ export class WecomIM extends BaseIM implements RichChannelIM {
               botId: poll.result.botId,
               secret: poll.result.secret,
             }, registration);
-          const state = accountScope
-            ? await accountScope.run(accountToken, apply)
-            : await apply();
+          const commit = () => {
+            if (!isCurrent()) throw new Error("WECOM_REGISTRATION_CANCELLED");
+            return accountScope ? accountScope.run(accountToken, apply) : apply();
+          };
+          const serialize = this.options.serializeRegistrationCommit;
+          const state = serialize ? await serialize(commit) : await commit();
           if (!isCurrent()) return;
           if (state.saveErrorStatus?.kind === "error") {
             broadcast({
@@ -1747,10 +1755,11 @@ export class WecomIM extends BaseIM implements RichChannelIM {
       if (!this.isCurrent(client, generation)) {
         return { ok: false, type: "file:stale", label: "文件下载已取消" };
       }
+      const normalizedName = normalizeWecomFilename(downloaded.filename);
       const originalName = safeWecomFilename(downloaded.filename);
       const classified = classifyInboundAttachment(
-        mimeTypeForFilename(originalName),
-        originalName,
+        mimeTypeForFilename(normalizedName),
+        normalizedName,
       );
       if (classified.kind !== "file") {
         if (downloaded.buffer.length > MAX_MEDIA_BYTES) {
@@ -1852,12 +1861,16 @@ export class WecomIM extends BaseIM implements RichChannelIM {
         if (!this.isCurrent(client, generation)) {
           return unsupportedPayload("video:stale", "视频下载已取消");
         }
+        const normalizedName = normalizeWecomFilename(
+          downloaded.filename,
+          ".mp4",
+        );
         const originalName = safeWecomFilename(downloaded.filename, ".mp4");
         const stored = await cacheMedia({
           integration: "wecom",
           token: `${frame.body!.msgid}:video`,
           buffer: downloaded.buffer,
-          mimeType: nativeMediaMime(originalName, "av", "video/mp4"),
+          mimeType: nativeMediaMime(normalizedName, "av", "video/mp4"),
         });
         if (!this.isCurrent(client, generation)) {
           await this.discardStagedMedia(stored.discard);
@@ -2129,8 +2142,12 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     try {
       const downloaded = await client.downloadFile(image.url, image.aeskey);
       if (!this.isCurrent(client, generation)) return null;
+      const normalizedName = normalizeWecomFilename(
+        downloaded.filename,
+        ".jpg",
+      );
       const filename = safeWecomFilename(downloaded.filename, ".jpg");
-      const mimeType = nativeMediaMime(filename, "image", "image/jpeg");
+      const mimeType = nativeMediaMime(normalizedName, "image", "image/jpeg");
       const stored = await this.host.media.cacheImage({
         integration: "wecom",
         token,
@@ -2428,10 +2445,19 @@ function clampStreamPreview(text: string): string {
   return `${chunks[0] ?? normalized.slice(0, 4_000)}\n\n…`;
 }
 
-function delay(ms: number): Promise<void> {
+function delay(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
   return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
     timer.unref?.();
+    signal?.addEventListener("abort", onAbort, { once: true });
   });
 }
 

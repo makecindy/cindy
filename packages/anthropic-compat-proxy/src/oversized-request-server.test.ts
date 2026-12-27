@@ -343,10 +343,84 @@ it.each(['format-unknown', 'error'] as const)('logs %s without changing the forw
   expect(received).toEqual(raw);
   expect(info).toHaveBeenCalledWith('request size control skipped', {
     reqId: expect.any(Number), reason, originalBytes: raw.length, imageCount: 1,
+    toolResultImageCount: 0, toolResultEncodedBytes: 0,
+    otherImageCount: 1, otherEncodedBytes: 4, totalEncodedBytes: 4,
     ...(reason === 'error' ? { errorType: 'TypeError' } : {}),
   });
   expect(JSON.stringify([info.mock.calls, warn.mock.calls])).not.toContain('bearer-secret');
   if (reason === 'format-unknown') expect(control).not.toHaveBeenCalled();
+});
+
+it.each(['/v1/responses', '/v1/responses/compact'])('logs pre-control image source stats below threshold and when trimming: %s', async endpoint => {
+  const received: Buffer[] = [];
+  const upstream = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk);
+    received.push(Buffer.concat(chunks));
+    res.end('ok');
+  });
+  const port = await listenOnAvailableLoopbackPort(upstream);
+  cleanup.push(() => new Promise(resolve => upstream.close(() => resolve())));
+  const info = vi.fn();
+  const warn = vi.fn();
+  let triggerBytes = 32 * 1024 * 1024;
+  let targetBytes = 14 * 1024 * 1024;
+  const proxy = await createAnthropicCompatProxy({
+    upstream: `http://127.0.0.1:${port}`, transformRequest: [], logger: { info, warn },
+    requestSizeController: {
+      format: () => 'responses',
+      control: (body, format, policy) => controlRequestSize(body, format,
+        { ...policy, triggerBytes, targetBytes }, async () => '/tmp/preserved-image.png'),
+    },
+  });
+  cleanup.push(() => proxy.dispose());
+  const userImage = Buffer.alloc(300, 1).toString('base64');
+  const toolImage = Buffer.alloc(600, 2).toString('base64');
+  const raw = Buffer.from(JSON.stringify({ model: 'gpt-test', input: [
+    { role: 'user', content: [
+      { type: 'input_text', text: 'secret-body-text' },
+      { type: 'input_image', image_url: `data:image/png;base64,${userImage}` },
+    ] },
+    { type: 'function_call_output', call_id: 'shot', output: [
+      { type: 'input_image', image_url: `data:image/png;base64,${toolImage}` },
+    ] },
+  ] }));
+  const stats = {
+    imageCount: 2, toolResultImageCount: 1, toolResultEncodedBytes: toolImage.length,
+    otherImageCount: 1, otherEncodedBytes: userImage.length,
+    totalEncodedBytes: userImage.length + toolImage.length,
+  };
+  const send = async () => {
+    const response = await fetch(`${proxy.url}${endpoint}`, {
+      method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer secret-header-value' }, body: raw,
+    });
+    expect(response.status).toBe(200);
+    await response.text();
+  };
+
+  await send();
+  expect(received).toEqual([raw]);
+  expect(info).toHaveBeenCalledWith('request size control skipped', {
+    reqId: expect.any(Number), reason: 'unchanged', originalBytes: raw.length, ...stats,
+  });
+
+  info.mockClear();
+  triggerBytes = raw.length - 1;
+  targetBytes = raw.length - 250;
+  await send();
+  expect(received).toHaveLength(2);
+  expect(received[1].length).toBeLessThan(raw.length);
+  expect(received[1].toString()).toContain('/tmp/preserved-image.png');
+  expect(info).toHaveBeenCalledWith('request size control applied', {
+    reqId: expect.any(Number), originalBytes: raw.length, bytes: received[1].length,
+    removedImages: expect.any(Number), reason: 'budget', elapsedMs: expect.any(Number), ...stats,
+  });
+  const logged = JSON.stringify([info.mock.calls, warn.mock.calls]);
+  expect(logged).not.toContain('secret-body-text');
+  expect(logged).not.toContain('secret-header-value');
+  expect(logged).not.toContain(userImage);
+  expect(logged).not.toContain(toolImage);
+  expect(logged).not.toContain('/tmp/preserved-image.png');
 });
 
 it.each(['anthropic', 'chat', 'responses'] as const)('reuses a learned 413 budget on the next spooled %s request', async format => {

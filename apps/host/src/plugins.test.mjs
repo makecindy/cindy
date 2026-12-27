@@ -82,17 +82,25 @@ test('closing the actual task Session ends its managed child process', async t =
   } finally { terminal.disposeScoped(); await exited; }
 });
 
+const routineEventsStub = () => ({
+  start() {}, close() {}, stateChanged() {}, isSubscribed: () => false,
+  handle: async () => ({ ok: false, message: 'Routine events are not part of this fixture' }),
+});
+
 const credentialAssembly = await Promise.all(['authorization', 'runtime'].map(async name => {
   const output = await build({ entryPoints: [fileURLToPath(new URL(`./plugins/${name}.ts`, import.meta.url))],
     bundle: false, write: false, platform: 'node', format: 'cjs', target: 'node22', logLevel: 'silent' });
   return new Function('require', 'module', 'exports', output.outputFiles[0].text);
 }));
 
+const agentRequestsStub = () => ({ invalidatePlugin() {}, userActionIssued() {}, busy: () => false, close() {} });
+
 test('headless plugin capabilities distinguish scheduler support from PR trigger support', async () => {
   const ghost = { enabled: true, manifest: { id: 'test-scheduler', agent: { hostTools: ['scheduler'] } } };
   let send;
   const noop = () => {};
   const imports = new Proxy({
+    createHostPluginAgentRequests: agentRequestsStub,
     buildGhostHostCapabilities, createCardDelivery, createGhostExecutionPipe, installedGhostStoragePart,
     createHostPluginAuthorization: () => ({ i18n: { t: key => key } }),
     createHostPluginPipeCore, createHostPluginSessionStateReader,
@@ -101,6 +109,7 @@ test('headless plugin capabilities distinguish scheduler support from PR trigger
     createPluginTaskOrigins,
     activeOwnerScopeKey: () => 'owner:1', isAppSessionBoundaryPending: () => false,
     createLogger: () => ({ warn: noop, info: noop }), hostRuntimeLayout: () => ({ packaged: false }),
+    createHostPluginRoutineEvents: routineEventsStub,
     createHeadlessPluginSandbox: options => {
       send = options.send;
       return { adapter: {}, deliver: noop };
@@ -141,6 +150,7 @@ test('Host assembly injects an existing saved credential and rejects its revoked
   const requests = [];
   const noop = () => {};
   const imports = new Proxy({
+    createHostPluginAgentRequests: agentRequestsStub,
     GhostSavedCredentialManager, GhostConnectionManager, GhostNetworkSlot, GhostOauthAccountManager,
     withGhostOauthMutationLock: async (_owner, _id, _path, run) => run(),
     installedGhostMutationTargetToken, installedGhostStoragePart,
@@ -148,6 +158,7 @@ test('Host assembly injects an existing saved credential and rejects its revoked
     activeOwnerScopeKey: () => 'owner:1', isAppSessionBoundaryPending: () => false,
     createLogger: () => ({ warn: noop, info: noop }), hostRuntimeLayout: () => ({ packaged: false }),
     createHostPluginSecrets: () => secret, createHostPluginIdentity: () => ({}),
+    createHostPluginRoutineEvents: routineEventsStub,
     createHeadlessPluginSandbox: () => ({ adapter: {}, deliver: noop }),
     hostBlobStore: {}, hostOutbound: { outboundFetch: async (_url, init) => {
       requests.push(init); return Response.json({ accepted: true });
@@ -242,6 +253,7 @@ test('while a desktop uses the profile, plugin OAuth renews and writes nothing',
   const requests = [];
   const noop = () => {};
   const imports = new Proxy({
+    createHostPluginAgentRequests: agentRequestsStub,
     GhostSavedCredentialManager, GhostConnectionManager, GhostNetworkSlot, GhostOauthAccountManager, heldCredentialError, holdCredentialFetch,
     withGhostOauthMutationLock: async (_owner, _id, _path, run) => run(),
     installedGhostMutationTargetToken, installedGhostStoragePart,
@@ -249,6 +261,7 @@ test('while a desktop uses the profile, plugin OAuth renews and writes nothing',
     activeOwnerScopeKey: () => 'owner:1', isAppSessionBoundaryPending: () => false,
     createLogger: () => ({ warn: noop, info: noop }), hostRuntimeLayout: () => ({ packaged: false }),
     createHostPluginSecrets: () => secret, createHostPluginIdentity: () => ({}),
+    createHostPluginRoutineEvents: routineEventsStub,
     createHeadlessPluginSandbox: () => ({ adapter: {}, deliver: noop }),
     hostBlobStore: {}, hostOutbound: { outboundFetch: async (url, init) => {
       requests.push(String(url));
@@ -297,10 +310,19 @@ test('page tools accept a null task without changing task-bound context', async 
   let answerStep;
   let completeTool = async () => ({ ok: true, result: { content: [{ type: 'text', text: 'delivered' }] } });
   const contexts = [], restored = [], grantDeps = [];
+  const pages = { input: null, bound: [], opened: [] };
   const session = { id: 'task', instanceId: 'instance', agentKind: 'codex', workDir: '/workspace' };
   const boundaries = {
     createMcpAppsRuntime: () => ({ setMcpAppsHost() {} }),
     createNodeMcpAppInvoker,
+    readDeviceLinkModelSelectionOrigin: () => 'owner',
+    createHostPluginPageViews: input => {
+      pages.input = input;
+      return {
+        resolve() { throw new Error('MCP_APP_SOURCE_UNAVAILABLE'); },
+        bind: async id => { pages.opened.push(id); throw new Error('PAGE_BINDER_REACHED'); },
+      };
+    },
     getCurrentDbClientSnapshot: () => undefined,
     createCustomMcpStore: () => ({}), createCustomMcpRegistry: () => ({}),
     createAppServerProxyFactory: () => () => undefined,
@@ -321,6 +343,7 @@ test('page tools accept a null task without changing task-bound context', async 
     } }),
     pluginAppResult: value => value,
     createContributionSessionGatewayPorts, liveSessionContribution,
+    createHostEnterpriseMediaGate: () => async () => ({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' }),
     createCindyGhostsMcpServer: () => ({}),
     permissionModeOrAsk: mode => mode,
     resolveGhostFsSessionSnapshot: (getSession, id, instance) => {
@@ -341,10 +364,16 @@ test('page tools accept a null task without changing task-bound context', async 
         if (held) throw Object.assign(new Error('profile held'), { code: 'PRECONDITION_FAILED' });
       },
       authorization: { i18n: {} },
+      root: (...parts) => ['/profile', ...parts].join('/'), getGhost: () => null,
+      bindPluginPageViews: resolve => { pages.bound.push(resolve); return () => {}; },
     },
     profileDir: '/unused', ownerId: 'owner', version: 'test', credentials: {}, cards: {},
     restoreSession: async id => { assert.equal(id, session.id); restored.push(id); return session; },
   });
+  assert.equal(pages.input.ledgerPath, '/profile/plugin-market/ledger.v1.json');
+  assert.equal(pages.bound.length, 1);
+  await assert.rejects(gateway.invoke('local', session.id, { op: 'open-session' }), { message: 'PAGE_BINDER_REACHED' });
+  assert.deepEqual(pages.opened, [session.id]);
   for (const sessionId of [null, session.id]) {
     const result = await runPageTool({ sessionId, instance: 'plugin', tool: 'read', assertCurrent: async () => {} },
       {}, new AbortController().signal);
@@ -358,6 +387,14 @@ test('page tools accept a null task without changing task-bound context', async 
     {}, new AbortController().signal), { code: 'PRECONDITION_FAILED' });
   assert.deepEqual(restored, [session.id], 'held page tools must stop before task restore');
   assert.equal(contexts.length, 2);
+  held = false;
+  const pageResult = await runPageTool({ sessionId: 'page-task', pluginSession: true, instance: 'plugin', tool: 'read',
+    assertCurrent: async () => {} }, {}, new AbortController().signal);
+  assert.deepEqual(pageResult, { content: [{ type: 'text', text: 'delivered' }] });
+  assert.deepEqual(restored, [session.id], 'plugin pages call tools without restoring an agent task');
+  assert.deepEqual(contexts.at(-1), { sessionId: 'page-task', agentKind: '', workingDir: '' });
+  contexts.pop();
+  held = true;
 
   await t.test('page tools preserve an uncertain outcome when a hold interrupts dispatch', async () => {
     held = false;
@@ -396,7 +433,8 @@ test('page tools accept a null task without changing task-bound context', async 
     const checks = [];
     let executor = null;
     const options = {
-      runtime: { current: () => true, assertCurrent() {}, assertPluginAvailable() {}, authorization: { i18n: {} } },
+      runtime: { current: () => true, assertCurrent() {}, assertPluginAvailable() {}, authorization: { i18n: {} },
+        root: () => '/unused', getGhost: () => null, bindPluginPageViews: () => () => {} },
       profileDir: '/unused', ownerId: 'owner', version: 'test', credentials: {}, cards: {},
       restoreSession: async () => session,
       getSession: id => (id === session.id ? session : undefined),
@@ -539,6 +577,34 @@ test('plugin environment inheritance reaches real workers and their children onl
   }
 });
 
+test('plugin engines resolve pkill to the macOS guard while plugin helpers keep the inherited PATH', { skip: process.platform !== 'darwin' }, async t => {
+  const dir = tempProfile(t);
+  const previous = process.env.PATH;
+  process.env.PATH = '/usr/bin:/bin';
+  t.after(() => { process.env.PATH = previous; });
+  const entry = path.join(dir, 'engine.cjs');
+  fs.writeFileSync(entry, String.raw`
+    const probe = require('node:child_process').spawnSync('/bin/bash',
+      ['-c', 'command -v pkill'], { encoding: 'utf8' });
+    process.stdout.write(JSON.stringify({ path: process.env.PATH, pkill: probe.stdout.trim() }));
+  `);
+  const start = createNodePluginProcessFactory(entry);
+  const run = async overrideEnv => {
+    const child = start(entry, dir, 'engine-probe', [], false, undefined, undefined, overrideEnv);
+    let output = '';
+    child.stdout.on('data', data => { output += data; });
+    await Promise.all([
+      new Promise((resolve, reject) => { child.on('exit', resolve); child.on('error', reject); }),
+      new Promise(resolve => child.stdout.once('end', resolve)),
+    ]);
+    return JSON.parse(output);
+  };
+
+  assert.match((await run({})).pkill, /\/cindy-pkill-guard-[^/]+\/bin\/pkill$/);
+  assert.equal((await run(undefined)).path, '/usr/bin:/bin');
+  assert.equal(process.env.PATH, '/usr/bin:/bin');
+});
+
 test('runs and reaps real plugin workers through the common broker', async t => {
   const dir = tempProfile(t);
   const http = createServer((request, response) => {
@@ -651,11 +717,16 @@ test('runs and reaps real plugin workers through the common broker', async t => 
   const ready = new Promise(resolve => { readyResolve = resolve; });
   const echo = new Promise(resolve => { echoResolve = resolve; });
   const terminalExits = new Map();
+  const waitForTerminalExit = pid => {
+    const pty = [...terminalExits.keys()].find(item => item.pid === pid);
+    assert.ok(pty);
+    return terminalExits.get(pty);
+  };
   const terminals = new HostTerminalService({ spawn: (...args) => {
     const pty = defaultPtySpawn(...args);
     let text = '';
     pty.onData(chunk => { text += chunk; if (text.includes('managed-ready')) readyResolve(); if (text.includes('"filtered":true')) echoResolve(); });
-    terminalExits.set(pty.pid, new Promise(resolve => pty.onExit(resolve)));
+    terminalExits.set(pty, new Promise(resolve => pty.onExit(resolve)));
     return pty;
   } });
   const owner = () => ({ dataOwnerId: 'fixture-owner', ownerGeneration: 1 });
@@ -772,13 +843,13 @@ test('runs and reaps real plugin workers through the common broker', async t => 
     assert.match(resumed.chunks.map(chunk => chunk.data).join(''), /"filtered":true/);
     assert.equal((await terminalCall('terminal_list')).jobs[0].id, terminal.job.id);
     await terminalCall('terminal_stop', { id: terminal.job.id });
-    await terminalExits.get(terminal.job.pid);
+    await waitForTerminalExit(terminal.job.pid);
     assert.equal((await terminalCall('terminal_list')).jobs[0].status, 'exited');
     await terminalCall('terminal_forget', { id: terminal.job.id });
     assert.deepEqual((await terminalCall('terminal_list')).jobs, []);
     const background = await terminalCall('terminal_start', { program: { command: process.execPath, args: [path.join(dir, 'terminal.cjs')] } });
     await broker.stopAndWait('test-node');
-    await terminalExits.get(background.job.pid);
+    await waitForTerminalExit(background.job.pid);
     assert.equal(terminals.manager.has(background.job.id), false);
     assert.throws(() => process.kill(first.result.pid, 0), { code: 'ESRCH' });
     ghost.enabled = false;

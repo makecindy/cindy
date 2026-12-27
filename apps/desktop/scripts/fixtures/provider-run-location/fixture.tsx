@@ -209,16 +209,29 @@ mountPage({
         } : {}),
       },
       ...(ctx.case === 'remote-source-quota' ? {
-        modelGroups: { get: async () => ({ routes: [], sourceRoutes: [quotaRoute] }), decisions: async () => [] },
+        modelGroups: {
+          get: async () => ({ routes: [], sourceRoutes: [quotaRoute] }),
+          decisions: async () => [],
+          set: forbid('modelGroups.set'),
+        },
       } : {}),
       providerShare: {
         command: async () => ({ ready: true, providerIds: ctx.case === 'merged-shared' ? ['openai-old'] : [] }),
         onOwnedChanged: subscription('ownedChanged'),
       },
       providerGroup: {
-        command: async (command: { action: string }) => command.action === 'list' ? {}
-          : ctx.case === 'remote-source-quota' && command.action === 'remote-view' ? { members: [] }
-          : { ready: true, providerIds: [] },
+        command: async (command: { action: string; providerId?: string; request?: { action: string; command?: { action: string } } }) => {
+          if (command.action === 'list') return {};
+          if (ctx.case !== 'remote-source-quota') return { ready: true, providerIds: [] };
+          if (command.action === 'remote-view') return { members: [] };
+          if (command.action === 'get' || (command.action === 'remote-manage'
+            && command.request?.action === 'manage-group' && command.request.command?.action === 'get')) {
+            return { providerId: command.providerId ?? 'openai', config: null, members: [] };
+          }
+          if (command.action === 'remote-manage' && command.request?.action === 'manage-share'
+            && command.request.command?.action === 'shared-provider-ids') return { ready: true, providerIds: [] };
+          return forbid(`providerGroup.command:${command.action}:${command.request?.command?.action ?? ''}`)();
+        },
         onChanged: subscription('groupChanged'),
       },
     };

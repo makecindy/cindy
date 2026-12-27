@@ -146,6 +146,7 @@ export interface TaskMigrationPorts {
   remoteInvoke: typeof import('../device-link').remoteInvoke;
   readDeviceLinkSettings: () => Pick<DeviceLinkSettings, 'remoteControlEnabled' | 'revokedControllers'>;
   tryUploadPeerAttachment: typeof import('../device-link/filePeer').tryUploadPeerAttachment;
+  taskCopyPeerPartLimit?: typeof import('../device-link/filePeer').taskCopyPeerPartLimit;
   uploadLocalFile: MediaTransfer['uploadLocalFile'];
   removeRemote: MediaTransfer['removeRemote'];
   readonly maxMediaBytes: number;
@@ -748,8 +749,11 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
     signal?: AbortSignal,
   ): Promise<MigrationFile> {
     const space = await fs.statfs(path.dirname(file));
+    const peerLimit = await ports.taskCopyPeerPartLimit?.(device, (deviceId, channel, args) =>
+      remoteInvoke(deviceId, channel, args, { preSend: scope.assertCurrent }), signal);
+    scope.assertCurrent();
     const partBytes = Math.floor(
-      Math.min(FILE_PEER_MAX_BYTES, ports.maxMediaBytes, (space.bavail * space.bsize) / 4),
+      Math.min(FILE_PEER_MAX_BYTES, ports.maxMediaBytes, (space.bavail * space.bsize) / 4, peerLimit ?? Infinity),
     );
     let completed = 0;
     return sendParts(
@@ -788,6 +792,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
         remoteInvoke(deviceId, channel, args, { preSend: scope.assertCurrent }),
       onProgress,
       signal,
+      'task-copy',
     );
     scope.assertCurrent();
     if (peer) {

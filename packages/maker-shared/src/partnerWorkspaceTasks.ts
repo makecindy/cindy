@@ -1,7 +1,9 @@
+import { isTaskListSession, type TaskListSessionIdentity } from './sessionIdentity';
 import {
   isTeammateOwnInboxTask,
   taskInboxSection,
   taskSnoozeUntil,
+  type AutoRunTiming,
   type TaskInboxSection,
   type TaskInboxState,
 } from './liveTaskPriority';
@@ -9,7 +11,7 @@ import {
 export type PartnerTaskStatus = 'awaiting' | 'error' | 'running' | 'pending' | 'snoozed' | 'done' | null;
 export type PartnerTaskBucket = TaskInboxSection;
 
-export interface PartnerTaskSessionLike extends TaskInboxState {
+export interface PartnerTaskSessionLike extends TaskInboxState, TaskListSessionIdentity {
   id: string;
   deviceLinkDeviceId?: string | null;
   orcaRole?: string | null;
@@ -37,6 +39,7 @@ export interface PartnerTaskSignals {
   projectMuted?: boolean;
   groupAssistant?: boolean;
   turnInboxPolicy?: 'silent' | 'notify';
+  autoRuns?: readonly AutoRunTiming[];
 }
 
 export interface PartnerTaskInput<T extends PartnerTaskSessionLike> {
@@ -130,6 +133,7 @@ export function classifyPartnerTaskItem<T extends PartnerTaskSessionLike>(
       quietRun: signals.quietRun,
       projectMuted: signals.projectMuted,
       turnInboxPolicy: signals.turnInboxPolicy,
+      autoRuns: signals.autoRuns,
     },
     nowMs,
   );
@@ -217,7 +221,7 @@ export function classifyPartnerTaskList<T extends PartnerTaskSessionLike>(
   const unsectioned: ClassifiedPartnerTask<T>[] = [];
 
   for (const entry of entries) {
-    if (entry.session.status === 'deleted' || entry.session.orcaRole === 'worker') continue;
+    if (entry.session.status === 'deleted' || !isTaskListSession(entry.session)) continue;
     const item = classifyPartnerTaskItem(entry, nowMs);
     if (item.bucket === 'inbox') inbox.push(item);
     else if (item.bucket === 'working') working.push(item);

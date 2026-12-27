@@ -14,6 +14,7 @@ import { publishHostEndpoint } from '../control.mjs';
 import { createEventHub } from '../events.mjs';
 import { createMaintenanceDrain } from '../maintenance-drain.js';
 import { createHostServer } from '../server.mjs';
+import { assembleHostStop } from '../assembly/host-stop.js';
 
 const profileDir = fs.realpathSync(process.env.CINDY_HOST_DATA_DIR!);
 const ownerId = process.env.CINDY_HOST_OWNER?.trim() || 'local-v1';
@@ -93,7 +94,7 @@ const server = createHostServer({
   events: createEventHub(),
   probe: () => ({ status: 'ok', service: 'cindy-host', clientProtocol: 1, instanceId, pid: process.pid }),
   readOwnerStamp,
-  requestStop: () => stop(),
+  claimStop: assembleHostStop(() => { void stop(); }, process).claimStop,
   ...runtime.serverHooks(),
 });
 await listen(server);
@@ -228,5 +229,3 @@ function stop(): void {
   setImmediate(() => process.exit(0));
 }
 
-process.once('SIGTERM', stop);
-process.once('SIGINT', stop);

@@ -60,6 +60,7 @@ afterEach(() => {
   Object.defineProperty(app, 'isPackaged', { value: true, configurable: true });
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe('MacComputerPermissionGuideNativeHost', () => {
@@ -157,6 +158,33 @@ describe('MacComputerPermissionGuideNativeHost', () => {
     expect(source).toContain('"${helperEntitlementsPath}" "{}" \\\\;');
     expect(source).not.toContain('${signBase} {} \\\\;');
     expect(source).not.toContain('"${helperEntitlementsPath}" {} \\\\;');
+  });
+
+  it.each([
+    ['27.2.9', false],
+    ['27.3', true],
+    ['27.10.0', true],
+    ['28.0', true],
+  ])('chooses the remote desktop permission guide for macOS %s', async (version, modern) => {
+    vi.stubGlobal('process', {
+      ...process, resourcesPath: process.resourcesPath, platform: 'darwin', getSystemVersion: () => version,
+    });
+    const child = createFakeChild();
+    h.spawn.mockReturnValue(child);
+    const { MacComputerPermissionGuideNativeHost } = await import(
+      '../MacComputerPermissionGuideNativeHost.js'
+    );
+    const remoteDesktopName = 'Cindy Remote Desktop';
+    const host = new MacComputerPermissionGuideNativeHost({ ...createOptions(), remoteDesktopName });
+    const bundle = '/state/CindyRemoteDaemon.app';
+    const shown = host.show(bundle, emptyState(), 'en');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.spawn.mock.calls[0][1]).toEqual([
+      bundle, 'en', remoteDesktopName, ...(modern ? ['--protection-override'] : []),
+    ]);
+    child.stdout.write('{"type":"ready"}\n');
+    await expect(shown).resolves.toBe(true);
+    host.dismiss();
   });
 
   it('starts the packaged helper and sends permission state after ready', async () => {

@@ -291,6 +291,9 @@ it.each<[string, Partial<Session>, TaskMigrationView | null, ReturnType<typeof t
   ['a waiting move', {}, move({ stage: 'preparing', waitingForTurn: true }), 'waiting'],
   ['a running move', {}, move({ stage: 'transferring', running: true }), 'moving'],
   ['an unconfirmed move', {}, move({ stage: 'transferring', confirming: true }), 'confirming'],
+  ['a refused move', {}, move({ stage: 'transferring', error: 'MIGRATION_PEER_REJECTED' }), 'interrupted'],
+  ['a full destination', {}, move({ stage: 'transferring', error: 'MIGRATION_NO_SPACE' }), 'interrupted'],
+  ['a lost receipt', {}, move({ stage: 'transferring', error: 'MIGRATION_OUTCOME_UNKNOWN' }), 'confirming'],
   ['an interrupted move', {}, move({ stage: 'preparing' }), 'interrupted'],
   ['a completed move', {}, move({ stage: 'complete' }), 'moved'],
   ['a failed move', {}, move({ stage: 'cancelled', error: 'MIGRATION_NO_SPACE' }), 'failed'],
@@ -335,6 +338,21 @@ it('lets the user keep a waiting task here', async () => {
     'taskMigration.errors.MIGRATION_KEPT_HERE',
   );
   expect(screen.queryByRole('button', { name: 'taskMove.banner.retry' })).toBeNull();
+});
+
+it('shows why a move stopped after the turn and lets the user retry or keep it here', async () => {
+  taskMigration.mockResolvedValue(move({ stage: 'preparing', waitingForTurn: true }));
+  mountBanner();
+  await advance(0);
+  taskMigration.mockResolvedValue(move({ stage: 'preparing', error: 'MIGRATION_HOST_NOT_READY' }));
+  await advance(2_000);
+  const banner = screen.getByRole('status');
+  expect(banner.textContent).toContain('taskMove.banner.interrupted(Studio)');
+  expect(banner.textContent).toContain('taskMigration.errors.MIGRATION_HOST_NOT_READY');
+  expect(screen.getByRole('button', { name: 'taskMove.banner.keepHere' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'taskMove.banner.retry' }));
+  await advance(0);
+  expect(taskMigration).toHaveBeenCalledWith(null, { action: 'retry', sessionId: 'task' });
 });
 
 it('shows progress while moving and offers cancel only while it can still stop', async () => {

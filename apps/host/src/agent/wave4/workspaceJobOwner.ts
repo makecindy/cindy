@@ -116,7 +116,7 @@ export function createWorkspaceJobOwner(ports: WorkspaceJobPorts) {
     function action(assertCurrent: () => void): Action {
       return { registration, signal, assertCurrent };
     }
-    async function restart(botId: string, committed: boolean, expected?: string) {
+    async function restart(botId: string, committed: boolean, expected?: string): Promise<boolean | 'refused'> {
       const relaunch = ports.relaunchDesktop ?? deny();
       const ready = () => {
         deliver();
@@ -128,17 +128,24 @@ export function createWorkspaceJobOwner(ports: WorkspaceJobPorts) {
         return true;
       };
       if (!ready()) return false;
-      return withWorkspaceMaintenanceLaunch(ownerRoot, async receipts => {
+      const receipt = await withWorkspaceMaintenanceLaunch(ownerRoot, async receipts => {
         const status = await workspaceMoveStatus(ownerRoot, botId);
-        if (!ready() || status.phase !== 'pending') return false;
-        const receipt = receipts.find(r => r.botId === botId) ?? deny();
-        if (expected && receipt.id !== expected) deny();
+        if (!ready() || status.phase !== 'pending') return null;
+        const pending = receipts.find(r => r.botId === botId) ?? deny();
+        if (expected && pending.id !== expected) deny();
         await assertLocalBuddy(botId, deliver);
-        if (!ready()) return false;
-        await relaunch(botId, receipt, action(() => write(botId)));
-        deliver();
-        return true;
+        return ready() ? pending : null;
       });
+      if (!receipt || !ready()) return false;
+      try {
+        await relaunch(botId, receipt, action(() => write(botId)));
+      } catch (error) {
+        if (!committed) throw error;
+        deliver();
+        return 'refused';
+      }
+      deliver();
+      return true;
     }
     return {
       async chooseTarget(botId: string, useDefault = false) {
@@ -194,9 +201,9 @@ export function createWorkspaceJobOwner(ports: WorkspaceJobPorts) {
         deliver();
         const { source, currentTarget, workspaceAvailable, startupWarning, phase, target, error, backupRemaining, backup } = raw;
         const status = { botId, source, currentTarget, workspaceAvailable, startupWarning, phase, target, error, backupRemaining, backup, canSchedule: ports.canSchedule() };
-        const relaunching = restartNow && phase === 'pending' && !!bound && await restart(botId, true, bound);
+        const launched = restartNow && phase === 'pending' && !!bound ? await restart(botId, true, bound) : false;
         deliver();
-        return { status, relaunching };
+        return launched === 'refused' ? { status, relaunching: true, restartRefused: true as const } : { status, relaunching: launched };
       },
       async restart(botId: string) {
         begin();
@@ -204,7 +211,7 @@ export function createWorkspaceJobOwner(ports: WorkspaceJobPorts) {
         if (!ports.relaunchDesktop) deny();
         const status = await workspaceMoveStatus(ownerRoot, botId);
         write(botId);
-        return { relaunching: status.phase === 'pending' && await restart(botId, false) };
+        return { relaunching: status.phase === 'pending' && (await restart(botId, false)) === true };
       },
       async startupProgress() {
         begin();

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useSyncExternalStore } from 'react';
 import * as RN from 'react-native';
 
 function accessibilityInfoApi(): typeof RN.AccessibilityInfo | undefined {
@@ -10,20 +10,39 @@ function accessibilityInfoApi(): typeof RN.AccessibilityInfo | undefined {
 }
 
 let cached: boolean | null = null;
-const initialA11y = accessibilityInfoApi();
-if (typeof initialA11y?.isReduceMotionEnabled === 'function') {
-  void initialA11y.isReduceMotionEnabled()
+const listeners = new Set<() => void>();
+
+function publish(next: boolean) {
+  if (cached === next) return;
+  cached = next;
+  listeners.forEach((listener) => listener());
+}
+
+function query(a11y: typeof RN.AccessibilityInfo) {
+  void a11y.isReduceMotionEnabled()
     .then((enabled) => {
-      cached = enabled;
+      publish(enabled);
     })
     .catch(() => {
-      cached = false;
+      publish(false);
     });
+}
+
+const initialA11y = accessibilityInfoApi();
+if (typeof initialA11y?.isReduceMotionEnabled === 'function') {
+  query(initialA11y);
 }
 if (typeof initialA11y?.addEventListener === 'function') {
   initialA11y.addEventListener('reduceMotionChanged', (enabled) => {
-    cached = enabled;
+    publish(enabled);
   });
+}
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
 }
 
 export function getCachedReduceMotionEnabled(): boolean | null {
@@ -31,30 +50,5 @@ export function getCachedReduceMotionEnabled(): boolean | null {
 }
 
 export function useReduceMotionEnabled(): boolean | null {
-  const [value, setValue] = useState<boolean | null>(cached);
-  useEffect(() => {
-    const a11y = accessibilityInfoApi();
-    if (!a11y || typeof a11y.isReduceMotionEnabled !== 'function') return;
-    let active = true;
-    void a11y.isReduceMotionEnabled()
-      .then((enabled) => {
-        cached = enabled;
-        if (active) setValue(enabled);
-      })
-      .catch(() => {
-        cached = false;
-        if (active) setValue(false);
-      });
-    const subscription = typeof a11y.addEventListener === 'function'
-      ? a11y.addEventListener('reduceMotionChanged', (enabled) => {
-        cached = enabled;
-        setValue(enabled);
-      })
-      : null;
-    return () => {
-      active = false;
-      subscription?.remove();
-    };
-  }, []);
-  return value;
+  return useSyncExternalStore(subscribe, getCachedReduceMotionEnabled, getCachedReduceMotionEnabled);
 }

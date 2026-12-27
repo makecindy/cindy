@@ -174,6 +174,16 @@ describe('ScheduleWebhookHost', () => {
     expect(saved.endpoints.s1.receipts).toHaveProperty('retry-count');
   });
 
+  it('refreshes subscriptions once for a synchronous batch of expired schedule removals', async () => {
+    await host.start();
+    const list = vi.spyOn(scheduler, 'list');
+    for (let i = 0; i < 16; i++) scheduler.emit('changed', { type: 'changed', scheduleId: String(i) });
+    await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(1));
+    scheduler.change([withTrigger]);
+    await vi.waitFor(() => expect(host.status(withTrigger)?.url).toBeTruthy());
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
   it('listens on loopback only while a schedule has the trigger', async () => {
     await host.start();
     expect(host.status({ ...withTrigger })?.url).toBeUndefined();

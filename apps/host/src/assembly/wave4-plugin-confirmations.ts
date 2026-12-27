@@ -1,3 +1,4 @@
+import { LIVE_SCREEN_REPLY_IPC } from '@cindy/maker-shared/host-ipc-registry';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { createWave4PluginConfirmationsCore } from '../agent/wave4/pluginConfirmationsCore.js';
 import type { HostIpcHandlerContext, ResultFields } from '../ipc-bindings/index.js';
@@ -23,6 +24,10 @@ function unavailable(): never {
 export const wave4PluginConfirmations = {
   family: 'wave4-plugin-confirmations',
   ports: { wave4PluginConfirmations: 'lazy' },
+  nativeInternal: ctx => ({
+    [LIVE_SCREEN_REPLY_IPC.channel]: (args, request) =>
+      ctx.wave4PluginConfirmations?.().resolveLiveScreen(request, args[0]) ?? unavailable(),
+  }),
   resultFields: {
     'forge-oidc-install:resolve-confirm': {
       result: { handled: 'required' } satisfies ResultFields<ForgeOidcConfirmResolveResult>,

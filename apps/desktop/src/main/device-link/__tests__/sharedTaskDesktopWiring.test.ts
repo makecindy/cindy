@@ -18,7 +18,7 @@ import { setHostClientMode } from '../../host-client-mode';
 import { retiredWriterPath, sharedRetirementBinder, withSharedRetirement } from '../../sharedTaskRetirementProofCore';
 import * as directLink from '../directLink';
 import { openLinkWebSocket } from '../linkWebSocket.desktop';
-import { createSqliteExclusiveFileLock, DeviceLinkOwnershipArbiter } from '../ownership';
+import { createSqliteExclusiveFileLock, DEFAULT_LOCK_RETRY_MS, DeviceLinkOwnershipArbiter } from '../ownership';
 import { bindSharedTaskCommands, registerSharedTaskIpc } from '../sharedTaskIpc';
 import {
   createDesktopSharedTaskWiring, captureDesktopSharedTaskCommand, retireDeviceLinkForSharedTasks,
@@ -29,6 +29,8 @@ const state = vi.hoisted(() => ({
   handlers: new Map<string, (event: unknown, raw: unknown) => unknown>(),
   db: { client: { query: vi.fn() }, clientEpoch: 5, userId: 'alice' },
   owner: 'alice', generation: 2, device: 'desktop', write: vi.fn(),
+  savedSettings: {} as { sharedTaskGuestDelegation?: boolean },
+  inspect: vi.fn(() => ({ status: 'ready' as const, value: state.savedSettings })),
   sender: { mainFrame: {}, send: vi.fn(), isDestroyed: vi.fn(() => false) },
   retired: new Set<unknown>(), retiring: false, receive: vi.fn((_: object, work: () => void) => work()), destroyed: vi.fn(), finish: vi.fn(),
 }));
@@ -69,7 +71,11 @@ vi.mock('../sharedTaskApi.js', () => ({
 }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: vi.fn() }));
 vi.mock('../invoke-context.js', () => ({ getDeviceLinkInvokeContext: () => null }));
-vi.mock('../settings-store.desktop.js', () => ({ readDeviceLinkSettings: () => ({}), writeDeviceLinkSetting: state.write }));
+vi.mock('../settings-store.desktop.js', () => ({
+  inspectDeviceLinkSettings: state.inspect,
+  readDeviceLinkSettings: () => state.savedSettings,
+  writeDeviceLinkSetting: state.write,
+}));
 
 const cleanup: Array<() => void> = [];
 afterEach(async () => {
@@ -80,6 +86,7 @@ afterEach(async () => {
   state.generation = 2;
   state.db.clientEpoch = 5;
   state.device = 'desktop';
+  state.savedSettings = {};
   state.handlers.clear();
   state.retiring = false;
   state.retired.clear();
@@ -123,7 +130,7 @@ function fixture(direct?: typeof import('../directLink'), linkOptions?: Partial<
     link: client, teardown, stopped, ready, online, available,
     retireDirect: direct?.retireDesktopDirectRuntime ?? (stop => stop()),
   });
-  bindSharedTaskCommands(wiring.run);
+  bindSharedTaskCommands(wiring.run, () => wiring.allowed() && arbiter.isStandby(), wiring.hasWriter);
   registerSharedTaskIpc(available, online, ready);
   wiring.start();
   cleanup.push(() => {
@@ -494,4 +501,47 @@ it('refuses retirement and retains the writer lock when a socket lacks executorC
     for (const ws of server.clients) ws.terminate();
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
+});
+
+it.each(['host', 'account'])('reports local standby if the writer is lost while %s awaits the relay', async kind => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const f = fixture();
+  const started = Promise.withResolvers<void>();
+  const relay = Promise.withResolvers<void>();
+  bindSharedTaskCommands(f.wiring.run, () => f.wiring.allowed() && f.arbiter.isStandby());
+  registerSharedTaskIpc(() => false, () => f.arbiter.isOwner(), async () => {
+    started.resolve();
+    await relay.promise;
+  });
+  const result = kind === 'host'
+    ? invoke(SHARED_TASK_HOST_CHANNEL, command)
+    : invoke(SHARED_TASK_ACCOUNT_CHANNEL, { action: 'owned' });
+  const receipt = Promise.allSettled([result]);
+  try {
+    await started.promise;
+    expect(f.arbiter.isOwner()).toBe(true);
+    expect(f.arbiter.isStandby()).toBe(false);
+    f.writer.release();
+    vi.advanceTimersByTime(DEFAULT_LOCK_RETRY_MS);
+    expect(f.arbiter.isOwner()).toBe(false);
+    expect(f.arbiter.isStandby()).toBe(true);
+    relay.resolve();
+    expect((await receipt)[0]).toMatchObject({ status: 'rejected', reason: { code: 'DEVICE_LINK_STANDBY' } });
+  } finally {
+    relay.resolve();
+    await f.arbiter.stop();
+    vi.useRealTimers();
+  }
+});
+
+it('reads the saved guest delegation setting without a writer when neither owner nor standby', async () => {
+  const f = fixture();
+  state.savedSettings = { sharedTaskGuestDelegation: true };
+  await f.arbiter.stop();
+  expect(f.arbiter.isOwner()).toBe(false);
+  expect(f.arbiter.isStandby()).toBe(false);
+  await expect(invoke(SHARED_TASK_ACCOUNT_CHANNEL, { action: 'settings' })).resolves.toEqual({ guestDelegation: true });
+  await expect(setting()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+  expect(state.write).not.toHaveBeenCalled();
+  await expect(invoke(SHARED_TASK_ACCOUNT_CHANNEL, { action: 'owned' })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
 });

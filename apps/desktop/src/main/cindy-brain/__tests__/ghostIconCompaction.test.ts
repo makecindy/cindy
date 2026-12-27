@@ -259,6 +259,47 @@ describe('ghostIconCompaction', () => {
     expect(manager.list()[0]).toMatchObject({ enabled: true, approval: { state: 'approved' } });
   });
 
+  it('projects a visible list thumbnail for a GIF with a transparent opening frame', async () => {
+    const width = 192;
+    const height = 192;
+    const frameBytes = width * height * 4;
+    const raw = Buffer.alloc(frameBytes * 2);
+    let state = 0x7193ac0d;
+    for (let i = frameBytes; i < raw.length; i += 4) {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      raw[i] = state & 0xff;
+      raw[i + 1] = (state >>> 8) & 0xff;
+      raw[i + 2] = (state >>> 16) & 0xff;
+      raw[i + 3] = 255;
+    }
+    const gif = await sharp(raw, { raw: { width, height: height * 2, channels: 4, pageHeight: height } })
+      .gif({ delay: [120, 120] }).toBuffer();
+    const original = `data:image/gif;base64,${gif.toString('base64')}`;
+    expect(original.length).toBeGreaterThan(REMOTE_PLUGIN_LIST_ICON_MAX_DATA_URL_CHARS);
+    expect(original.length).toBeLessThanOrEqual(GHOST_ICON_REMOTE_MAX_DATA_URL_CHARS);
+    expect((await sharp(gif).metadata()).pages).toBe(2);
+    const hasVisiblePixels = async (image: Buffer) => {
+      const pixels = await sharp(image).ensureAlpha().raw().toBuffer();
+      return pixels.some((alpha, index) => index % 4 === 3 && alpha > 0);
+    };
+    expect(await hasVisiblePixels(gif)).toBe(false);
+
+    const ghost = installedGhost(workDir, original);
+    const projection = createPluginResourceProjection({
+      list: () => [ghost], find: () => ghost, revision: () => 'rev-1', unread: () => null,
+      translate: (key) => key, pages: false, showLocation: false,
+    });
+    const ctx = { controllerDeviceId: 'phone' };
+    const client = { protocolVersion: 1, primitives: [] };
+    const list = await projection.list(ctx, { collectionId: 'plugins', client });
+    const thumbnail = list.items[0]?.display.avatar?.value ?? '';
+    expect(thumbnail).toMatch(/^data:image\/webp;base64,/);
+    expect(thumbnail.length).toBeLessThanOrEqual(REMOTE_PLUGIN_LIST_ICON_MAX_DATA_URL_CHARS);
+    expect(await hasVisiblePixels(Buffer.from(thumbnail.split(',')[1]!, 'base64'))).toBe(true);
+    const detail = await projection.get(ctx, { client, ref: { collectionId: 'plugins', kind: 'plugin', id: 'pstack' } });
+    expect(detail.display.avatar?.value).toBe(original);
+  });
+
   it('远程插件列表将 >16 KiB 常见大图标压为 WebP 缩略图大幅削减回包，小图标零开销透传且不干扰 portable 缓存', async () => {
     let sharpCalled = false;
     setSharpForTest((() => {

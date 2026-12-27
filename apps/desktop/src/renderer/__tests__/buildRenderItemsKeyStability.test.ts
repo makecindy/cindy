@@ -751,7 +751,7 @@ describe('buildRenderItems — key stability', () => {
     expect(cardIndex).toBeGreaterThan(changeIndex);
   });
 
-  it('keeps zero-file outside-workspace cards visible while hiding other zero-file partial cards', () => {
+  it('hides all zero-file partial change cards including outside-workspace records', () => {
     const base: TurnChangeSetSummary = {
       id: 'cs-base',
       sessionId: 's1',
@@ -799,7 +799,7 @@ describe('buildRenderItems — key stability', () => {
     const cards = items.filter(
       (item): item is Extract<RenderItem, { type: 'turn_changes' }> => item.type === 'turn_changes',
     );
-    expect(cards.map((card) => card.changeSet.id)).toEqual(['cs-escape']);
+    expect(cards).toEqual([]);
   });
 
   it('keeps opaque command artifacts as fallback chips without duplicating exact files', () => {

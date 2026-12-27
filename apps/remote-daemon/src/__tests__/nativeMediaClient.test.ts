@@ -37,6 +37,34 @@ it('reports only numeric video counters from the current running child and never
   }
 });
 
+it('requires a positive native stop reply and checks the attempt immediately before sending', async () => {
+  const child = Object.assign(new ChildProcess(), {
+    stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+    exitCode: null, signalCode: null, kill: vi.fn(),
+  });
+  vi.mocked(spawn).mockReturnValue(child);
+  const client = new NativeMediaClient({ binaryPath: process.execPath });
+  const emit = (message: object) => child.stdout.write(JSON.stringify(message) + '\n');
+  const commands: string[] = [];
+  child.stdin.on('data', (chunk: Buffer) => {
+    const command = JSON.parse(chunk.toString());
+    commands.push(command.op, command.lease);
+    emit({ type: 'reply', id: command.id, ok: true, value: commands.length === 4 });
+  });
+  try {
+    const ready = client.ensureStarted();
+    emit({ type: 'ready' });
+    await ready;
+    await expect(client.retire('stale', () => { throw new Error('obsolete'); })).rejects.toThrow('obsolete');
+    expect(commands).toEqual([]);
+    await expect(client.retire('live', vi.fn())).rejects.toThrow('DESKTOP_VIDEO_STOPPED');
+    await expect(client.retire('live', vi.fn())).resolves.toBeUndefined();
+    expect(commands).toEqual(['stop', 'live', 'stop', 'live']);
+  } finally {
+    client.dispose();
+  }
+});
+
 it('keeps fast pointer sequence numbers separate from reliable input', async () => {
   const child = Object.assign(new ChildProcess(), {
     stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),

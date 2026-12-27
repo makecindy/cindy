@@ -168,15 +168,58 @@ describe('full-screen audio attachment controls', () => {
     expect(runtime.player.seek).not.toHaveBeenCalled();
     act(() => node('audioProgress').onResponderRelease(touch(156)));
     expect(runtime.player.seek).toHaveBeenNthCalledWith(1, 75);
+    expect(node('audioElapsed').children).toBe('01:15');
+    emit('paused', { currentTime: 22, duration: 100, canSeek: true });
+    expect(node('audioElapsed').children).toBe('01:15');
     emit('paused', { currentTime: 75, duration: 100, canSeek: true });
+    expect(node('audioElapsed').children).toBe('01:15');
+    emit('playing', { currentTime: 76, duration: 100, canSeek: true });
+    expect(node('audioElapsed').children).toBe('01:16');
     act(() => node('audioProgress').onResponderGrant(touch(25)));
     act(() => node('audioProgress').onResponderRelease(touch(-10)));
     expect(runtime.player.seek).toHaveBeenNthCalledWith(2, 0);
     act(() => node('audioProgress').onResponderGrant(touch(25)));
     act(() => node('audioProgress').onResponderTerminate());
     expect(runtime.player.seek).toHaveBeenCalledTimes(2);
-    node('audioProgress').onAccessibilityAction({ nativeEvent: { actionName: 'increment' } });
-    expect(runtime.player.seek).toHaveBeenNthCalledWith(3, 85);
+    act(() => node('audioProgress').onAccessibilityAction({ nativeEvent: { actionName: 'increment' } }));
+    expect(runtime.player.seek).toHaveBeenNthCalledWith(3, 10);
+  });
+
+  it('drops the requested position when a skip button is pressed before the transport reports it', () => {
+    render();
+    act(() => node('audioProgress').onLayout({ nativeEvent: { layout: { width: 212 } } }));
+    emit('paused', { currentTime: 22, duration: 100, canSeek: true });
+    act(() => node('audioProgress').onResponderGrant(touch(156)));
+    act(() => node('audioProgress').onResponderRelease(touch(156)));
+    expect(node('audioElapsed').children).toBe('01:15');
+    act(() => node('audioForwardTen').onPress());
+    expect(runtime.player.skip.mock.calls).toEqual([[10]]);
+    expect(node('audioElapsed').children).toBe('00:22');
+    act(() => node('audioProgress').onResponderGrant(touch(156)));
+    act(() => node('audioProgress').onResponderRelease(touch(156)));
+    expect(node('audioElapsed').children).toBe('01:15');
+    act(() => node('audioBackTen').onPress());
+    expect(runtime.player.skip.mock.calls).toEqual([[10], [-10]]);
+    expect(node('audioElapsed').children).toBe('00:22');
+  });
+
+  it('drops the requested position when the transport never reports it', () => {
+    vi.useFakeTimers();
+    try {
+      render();
+      act(() => node('audioProgress').onLayout({ nativeEvent: { layout: { width: 212 } } }));
+      emit('paused', { currentTime: 22, duration: 100, canSeek: true });
+      act(() => node('audioProgress').onResponderGrant(touch(156)));
+      act(() => node('audioProgress').onResponderRelease(touch(156)));
+      expect(runtime.player.seek).toHaveBeenLastCalledWith(75);
+      expect(node('audioElapsed').children).toBe('01:15');
+      act(() => vi.advanceTimersByTime(1499));
+      expect(node('audioElapsed').children).toBe('01:15');
+      act(() => vi.advanceTimersByTime(1));
+      expect(node('audioElapsed').children).toBe('00:22');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('distinguishes file-read and playback failures, then returns to real readiness on retry', () => {
@@ -320,5 +363,35 @@ describe('full-screen audio attachment controls', () => {
     );
     expect(runtime.share).toHaveBeenCalledWith('file:///tmp/clip.webm', { mimeType: 'video/webm' });
     expect(releaseOriginal).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes an unused audio stream when unmounted before resolution settles and releases on retry and close', async () => {
+    runtime.os = 'android';
+    const closeUnused = vi.fn();
+    let resolvePending!: (value: { url: string; mimeType: string; closeUnusedStream: () => void }) => void;
+    const pendingResolve = vi.fn(() => new Promise<{ url: string; mimeType: string; closeUnusedStream: () => void }>((res) => {
+      resolvePending = res;
+    }));
+    act(() => root.render(<RemoteAttachmentPreview name="Pending.mp3" mediaKind="audio" resolve={pendingResolve} onClose={vi.fn()} />));
+    act(() => root.render(null));
+    await act(async () => {
+      resolvePending({ url: `http://127.0.0.1:41238/${'e'.repeat(43)}`, mimeType: 'audio/mpeg', closeUnusedStream: closeUnused });
+    });
+    expect(closeUnused).toHaveBeenCalledOnce();
+
+    const releaseFirst = vi.fn();
+    const releaseSecond = vi.fn();
+    const resolveLoopback = vi.fn(async (_signal: AbortSignal, force?: boolean) => force
+      ? { url: `http://127.0.0.1:41239/${'f'.repeat(43)}`, mimeType: 'audio/mpeg', protectLocalFile: () => releaseSecond }
+      : { url: `http://127.0.0.1:41238/${'e'.repeat(43)}`, mimeType: 'audio/mpeg', protectLocalFile: () => releaseFirst });
+    await act(async () => root.render(<RemoteAttachmentPreview name="Desktop.mp3" mediaKind="audio" resolve={resolveLoopback} onClose={vi.fn()} />));
+    emit('error');
+    await act(async () => node('attachmentPreviewRetry').onPress());
+    expect(releaseFirst).toHaveBeenCalledOnce();
+    expect(releaseSecond).not.toHaveBeenCalled();
+    emit('ready', { duration: 12, canSeek: true });
+    expect(node('audioToggle').disabled).toBe(false);
+    await act(async () => root.render(null));
+    expect(releaseSecond).toHaveBeenCalledOnce();
   });
 });

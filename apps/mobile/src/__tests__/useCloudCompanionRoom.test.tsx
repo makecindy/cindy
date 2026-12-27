@@ -26,7 +26,8 @@ vi.mock('@/chat/useChatServer', async () => {
 });
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { clearHistoryDisk } from '@/session/remoteHistoryDiskCache';
-import { peekCloudConversation } from '@/chat/cloudConversationCache';
+import { cacheCloudConversation, peekCloudConversation, readCloudConversation } from '@/chat/cloudConversationCache';
+import { runMemoryPressureReleasers } from '@/session/memoryPressureRegistry';
 import { useCloudCompanionRoom } from '@/chat/useCloudCompanionRoom';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -219,4 +220,45 @@ it('filters pre-clear cloud messages on reload and loadOlder, clamps before, and
   expect(result.messages.map(m => m.id)).toEqual(['m4', 'm3']);
   expect(result.before).toBeNull();
   expect(peekCloudConversation('actor')?.clearedAtMs).toBe(laterClear);
+});
+
+it('retains the mounted cloud companion cache under memory pressure while evicting idle companions and reloading from disk', async () => {
+  await cacheCloudConversation('idle-actor', {
+    roomId: '00000000-0000-4000-8000-0000000000cc',
+    before: null,
+    messages: [{
+      id: 'idle-1',
+      seq: '1',
+      authorId: 'u1',
+      author: { kind: 'human', name: 'User' } as never,
+      content: [{ type: 'text', text: 'idle message' } as never],
+      createdAt: '2026-08-10T00:00:00Z',
+    } as never],
+  });
+  h.history.mockResolvedValue({
+    messages: [{
+      id: 'active-1',
+      seq: '1',
+      authorId: 'u1',
+      author: { kind: 'human', name: 'User' },
+      content: [{ type: 'text', text: 'active message' }],
+      createdAt: '2026-08-10T00:01:00Z',
+    }],
+    before: null,
+  });
+
+  await render();
+  expect(result.status).toBe('ready');
+  expect(peekCloudConversation('actor')?.roomId).toBe(ROOM);
+  expect(peekCloudConversation('idle-actor')?.roomId).toBe('00000000-0000-4000-8000-0000000000cc');
+
+  runMemoryPressureReleasers();
+
+  expect(peekCloudConversation('actor')?.roomId).toBe(ROOM);
+  expect(peekCloudConversation('idle-actor')).toBeNull();
+  expect(result.messages.map(m => m.id)).toEqual(['active-1']);
+
+  const reloaded = await readCloudConversation('idle-actor');
+  expect(reloaded?.roomId).toBe('00000000-0000-4000-8000-0000000000cc');
+  expect(reloaded?.messages.map(m => m.id)).toEqual(['idle-1']);
 });

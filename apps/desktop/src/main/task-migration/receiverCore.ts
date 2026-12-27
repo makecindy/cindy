@@ -8,9 +8,10 @@ import { assertDiskCapacity, assertMemoryCapacity } from './resources';
 type Scope = ReturnType<typeof migrationScope> & { db: DbClient };
 export type IncomingRequest = { id: string; sourceSessionId: string };
 
-export function createTaskReceiver({ fs, getPath }: {
+export function createTaskReceiver({ fs, getPath, getSelfDeviceId }: {
   fs: typeof import('node:fs/promises');
   getPath(name: 'home' | 'temp'): string;
+  getSelfDeviceId?(): string;
 }) {
   async function projects(scope: Scope): Promise<string[]> {
     const rows = await scope.db.query<{ path: string }>(
@@ -112,7 +113,7 @@ export function createTaskReceiver({ fs, getPath }: {
       if (existing) throw new Error('MIGRATION_CANNOT_CANCEL');
     }
     const cancelled: IncomingMigration = {
-      kind: 'incoming', id: request.id, sessionId: request.id,
+      kind: 'incoming', id: request.id, sessionId: request.id, receiverDeviceId: record?.receiverDeviceId ?? getSelfDeviceId?.(),
       sourceDeviceId: peer, sourceSessionId: request.sourceSessionId,
       stage: 'cancelled', workingDir: record?.workingDir ?? scope.root,
     };

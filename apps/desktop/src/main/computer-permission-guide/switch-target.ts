@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { findSystemSettingsWindowBounds } from './placement.js';
+import { resolveCuaMcpArgs } from '../mcp-integrations/computer-mcp-args.js';
 import { adaptComputerDriverArgs, type ComputerDriverToolSchema } from '../mcp-integrations/computer-contract.js';
 
 const SYSTEM_CUA_DRIVER_APP_EXECUTABLE = path.join(
@@ -268,7 +269,7 @@ async function discardSwitchLocatorConnection(
 async function connectSwitchLocator(executable: string): Promise<SwitchLocatorConnection> {
   const transport = new StdioClientTransport({
     command: executable,
-    args: ['mcp'],
+    args: await resolveCuaMcpArgs(executable),
     stderr: 'ignore',
   });
   const client = new Client(

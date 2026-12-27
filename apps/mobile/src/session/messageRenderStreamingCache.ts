@@ -18,7 +18,11 @@ import { collectMobileMarkdownImages } from '@/session/messageMarkdown';
 import { countMobileRenderItemDiffs } from '@/session/messagePresentation';
 import type { RemoteMessage } from '@/session/types';
 import { contentToPreview } from '@/utils/contentPreview';
-import { remoteMessageCompletesTurn, remoteUserMessageIsSynthetic } from '@/session/messageNormalize';
+import {
+  assistantInlineImageUrls,
+  remoteMessageCompletesTurn,
+  remoteUserMessageIsSynthetic,
+} from '@/session/messageNormalize';
 import { readOrcaPersistedSource } from '@/session/orcaCollab';
 
 interface PrefixAsyncQuestionMetadata {
@@ -110,8 +114,12 @@ export function buildMobileStreamingRenderWindow(
     taskUpdates,
   } = input;
   const projectionKey = options.keepHiddenTurnBoundaries ? `${baseCacheKey}:hidden-turn-boundaries` : baseCacheKey;
-  const cacheKey = options.pendingQuestionIds === undefined ? projectionKey
+  const questionKey = options.pendingQuestionIds === undefined ? projectionKey
     : `${projectionKey}:questions:${JSON.stringify([...options.pendingQuestionIds].sort())}`;
+  const cacheKey = options.partialWorkBySourceId?.size
+    ? `${questionKey}:partial-work:${JSON.stringify(Array.from(options.partialWorkBySourceId,
+      ([id, range]) => [id, range.key, range.endedAtMs]))}`
+    : questionKey;
   const sessionId = options.sessionId ?? messages[0]?.sessionId ?? '';
   const trustedPreviousBoundary = trustedStreamingBoundaryPrefix({
     changedIndexes: messageStructureChangedIndexes,
@@ -709,8 +717,8 @@ function collectAssistantMarkdownImageUrls(
   for (let index = 0; index < end; index += 1) {
     const message = messages[index];
     if (message.role !== 'assistant') continue;
-    for (const image of collectMobileMarkdownImages(contentToPreview(message.content))) {
-      urls.add(image.url);
+    for (const url of assistantInlineImageUrls(message, contentToPreview(message.content))) {
+      urls.add(url);
     }
   }
   return urls;

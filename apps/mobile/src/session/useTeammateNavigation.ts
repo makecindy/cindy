@@ -26,7 +26,7 @@ export function useTeammateNavigation(hostPush?: ReturnType<typeof useGuardedPus
   const pendingAccount = useRef<number | null>(null);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const backToTaskList = useTaskListBack();
+  const backToTaskList = useTaskListBack({ instantHome: true });
   const returnHome = useCallback(() => {
     if (pendingAccount.current !== accountGeneration) backToTaskList();
   }, [accountGeneration, backToTaskList]);

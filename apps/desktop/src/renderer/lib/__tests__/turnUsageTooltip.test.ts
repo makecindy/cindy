@@ -111,6 +111,32 @@ describe('buildTurnUsageTooltipLines — 按模型成本明细', () => {
     expect(out.some((l) => l.startsWith('usageDetails.modelLine'))).toBe(true);
   });
 
+  it('combines aliases before formatting a mixed turn and counting unpriced models', () => {
+    const models = ['claude-opus-4-6', 'anthropic/claude-opus-4.6[1m]', 'claude-sonnet-4-6'];
+    const out = lines(models.map((model, index) => ({ model, costUsd: [0.006, 0.006, 1][index] })));
+    expect(out.filter(line => line.startsWith('usageDetails.modelCostLine'))).toEqual([
+      'usageDetails.modelCostLine|{"model":"Opus 4.6","cost":"$0.01"}',
+      'usageDetails.modelCostLine|{"model":"Sonnet 4.6","cost":"$1.00"}',
+    ]);
+    const details = buildTurnUsageDetails({ models, inputTokens: 24 })!;
+    expect(buildTurnUsageTooltipLines({ details, t })).toContain(
+      t('usageDetails.modelLine', { model: t('usageDetails.multipleModels', { count: 2 }) }),
+    );
+  });
+
+  it.each([
+    ['gpt-5.5', 'codex/gpt-5.5'],
+    ['gpt-5.5', 'chatgpt/gpt-5.5'],
+    ['gpt-5.5#billing=api', 'gpt-5.5#billing=subscription'],
+    ['byok-one/gpt-5.5', 'byok-two/gpt-5.5'],
+    ['claude-opus-4-6', 'claude-opus-4-6-20260101'],
+  ])('preserves separate charges for %s and %s', (first, second) => {
+    const out = lines([{ model: first, costUsd: 1 }, { model: second, costUsd: 2 }]);
+    expect(out.filter(line => line.startsWith('usageDetails.modelCostLine'))).toEqual([
+      expect.stringContaining('$1.00'), expect.stringContaining('$2.00'),
+    ]);
+  });
+
   it('无 perModelCost 字段 → 不展开', () => {
     const out = lines(undefined);
     expect(out).not.toContain('usageDetails.costBreakdownHeader');

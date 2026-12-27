@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import type { UsageSnapshot } from '../../types/events.js';
+import type { CLAUDE_SUBAGENT_PROMPT_ESTIMATE, ClaudeSubagentPromptEstimate } from './tool-lifecycle.js';
 
 export interface UsageSegment {
+  [CLAUDE_SUBAGENT_PROMPT_ESTIMATE]?: ClaudeSubagentPromptEstimate;
   id?: string;
   model?: string;
   requestModel?: string;
@@ -15,6 +17,7 @@ export interface UsageSegment {
   cacheCreate1hTokens?: number;
   reasoningTokens?: number;
   costUsd?: number;
+  requestedAt?: number;
   requestBoundaryUnknown?: true;
   complete?: boolean;
 }
@@ -68,7 +71,13 @@ export class UsageTracker {
   private confirmedStreamPrompts = new Map<string, ConfirmedPrompt>();
   private lastContextSegmentIndex = -1;
 
-  private lastApi = { input: 0, cacheRead: 0, cacheCreate: 0 };
+  private lastApi: { input: number; cacheRead: number; cacheCreate: number; beforeCompact?: true } =
+    { input: 0, cacheRead: 0, cacheCreate: 0 };
+  private contextMeasured = false;
+
+  get hasMeasuredContext(): boolean {
+    return this.contextMeasured;
+  }
 
   private contextWindow = 0;
 
@@ -129,6 +138,9 @@ export class UsageTracker {
       id: segmentId,
       model: existing.model ?? usage.model,
       priceVariant: existing.priceVariant ?? usage.priceVariant,
+      ...(existing.requestedAt !== undefined || usage.requestedAt !== undefined
+        ? { requestedAt: existing.requestedAt ?? usage.requestedAt }
+        : {}),
       inputTokens: Math.max(existing.inputTokens, usage.inputTokens),
       outputTokens: Math.max(existing.outputTokens, usage.outputTokens),
       cacheReadTokens: Math.max(existing.cacheReadTokens ?? 0, usage.cacheReadTokens ?? 0),
@@ -167,6 +179,7 @@ export class UsageTracker {
     if (input + cacheRead + cacheCreate === 0 && confirmed?.inputTokens === undefined) return;
     this.lastContextSegmentIndex = index;
     this.lastApi = { input, cacheRead, cacheCreate };
+    this.contextMeasured = true;
   }
 
   private appendUsageSegment(usage: UsageSegment, updateContext = true, confirmed?: ConfirmedPrompt): void {
@@ -244,10 +257,17 @@ export class UsageTracker {
   }
 
   setContextTokensAfterCompact(postTokens: number): void {
-    if (postTokens > 0) {
-      this.lastContextSegmentIndex = this.currentTurnSegments.length;
+    this.lastContextSegmentIndex = this.currentTurnSegments.length;
+    if (Number.isFinite(postTokens) && postTokens > 0) {
       this.lastApi = { input: postTokens, cacheRead: 0, cacheCreate: 0 };
+      this.contextMeasured = true;
+    } else {
+      this.lastApi = { ...this.lastApi, beforeCompact: true };
     }
+  }
+
+  get contextPredatesCompact(): boolean {
+    return this.lastApi.beforeCompact === true;
   }
 
   setContextWindow(window: number): void {
@@ -259,12 +279,14 @@ export class UsageTracker {
       this.contextWindow = this.contextWindow > 0
         ? Math.min(this.contextWindow, measured.contextWindow) : measured.contextWindow;
       this.lastApi = { input: measured.promptTokens, cacheRead: 0, cacheCreate: 0 };
+      this.contextMeasured = true;
       return;
     }
     if (this.contextWindow <= 0) return;
     const current = this.lastApi.input + this.lastApi.cacheRead + this.lastApi.cacheCreate;
     if (current >= this.contextWindow) return;
     this.lastApi = { input: this.contextWindow, cacheRead: 0, cacheCreate: 0 };
+    this.contextMeasured = true;
   }
 
   getTurnUsage(): {
@@ -299,13 +321,21 @@ export class UsageTracker {
       if (typeof turnUsage.costUsd === 'number') {
         this.cumulativeCostUsd = turnUsage.costUsd;
       }
+      const emptyUsage = turnUsage.inputTokens === 0 && turnUsage.outputTokens === 0 &&
+        (turnUsage.cacheReadTokens ?? 0) === 0 && (turnUsage.cacheCreateTokens ?? 0) === 0;
+      const preserveMeasuredContext = emptyUsage && this.contextMeasured &&
+        this.lastApi.input + this.lastApi.cacheRead + this.lastApi.cacheCreate > 0;
       if (
-        turnUsage.replaceLastApi ??
-        (this.lastApi.input === 0 && this.lastApi.cacheRead === 0 && this.lastApi.cacheCreate === 0)
+        (turnUsage.replaceLastApi ??
+          (this.contextPredatesCompact
+            ? turnUsage.inputTokens + cacheRead + cacheCreate > 0
+            : this.lastApi.input === 0 && this.lastApi.cacheRead === 0 && this.lastApi.cacheCreate === 0)) &&
+        !preserveMeasuredContext
       ) {
-        this.lastApi.input = turnUsage.inputTokens;
-        this.lastApi.cacheRead = cacheRead;
-        this.lastApi.cacheCreate = cacheCreate;
+        this.lastApi = { input: turnUsage.inputTokens, cacheRead, cacheCreate };
+        if (turnUsage.inputTokens + cacheRead + cacheCreate > 0 || turnUsage.outputTokens > 0) {
+          this.contextMeasured = true;
+        }
       }
       if (turnUsage.lastApiCacheCompletion) {
         this.lastApi = {
@@ -313,6 +343,7 @@ export class UsageTracker {
           cacheRead: turnUsage.lastApiCacheCompletion.cacheReadTokens,
           cacheCreate: turnUsage.lastApiCacheCompletion.cacheCreateTokens,
         };
+        this.contextMeasured = true;
       }
     }
     const snap = this.snapshot();

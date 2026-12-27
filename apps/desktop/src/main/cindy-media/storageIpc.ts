@@ -28,7 +28,7 @@ export interface StorageIpcDeps {
   clearChatAttachmentsDir?: () => Promise<void>;
   getLegacyImagesDirStats?: () => Promise<FixedDirectoryStats>;
   getChatAttachmentsDirStats?: () => Promise<FixedDirectoryStats>;
-  clearRemoteMediaMemory?: () => void;
+  clearRemoteMediaMemory?: () => void | (() => void);
 }
 
 export interface StorageScanParams {

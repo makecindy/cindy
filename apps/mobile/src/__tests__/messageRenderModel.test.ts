@@ -8,7 +8,9 @@ import {
   type MobileMessageRenderItem,
 } from '@/session/messageRenderModel';
 import { reconcileMobileMessageRenderItems } from '@/session/messageRenderReconcile';
-import { projectRunningMobileToolActivities } from '@/session/workActivityProjection';
+import { projectMobileWorkActivities, projectRunningMobileToolActivities } from '@/session/workActivityProjection';
+import { summarizeToolRowPresentation } from '@/session/messagePresentation';
+import { resolveWorkStepState } from '@cindy/maker-shared/work-activity-projection';
 import { buildAgentTaskCardModel, type AgentTaskUpdate } from '@cindy/maker-shared/agent-task';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
 import { findMobileRenderItemKeyByClientId } from '@/session/messageScroll';
@@ -187,6 +189,27 @@ describe('my questions', () => {
 });
 
 describe('messageRenderModel', () => {
+  it('shows one ordered delivery after the final message even when the same document is generated and saved', () => {
+    const receipt = (id: string, result: unknown, second: number) => message({
+      id: 'r' + id, role: 'tool_result', toolUseId: id, content: JSON.stringify(result), createdAt: at(second),
+    });
+    const a = { url: 'xdt-file://open?path=%2Fwork%2Fa%281%29.pdf', size: 50 };
+    const b = { url: 'xdt-file://open?path=%2Fwork%2Fb.xlsx', size: 100 };
+    const items = buildMobileMessageRenderItems([
+      message({ id: 'u', role: 'user', content: 'files', createdAt: at(1) }),
+      toolUse('doc', 'mcp__cindy_docs__render_pdf', {}, 2),
+      receipt('doc', { ok: true, path: '/work/a(1).pdf', bytes: 50 }, 3),
+      toolUse('plugin', 'mcp:cindy:ghost_call', {}, 4),
+      receipt('plugin', { ok: true, xdt_saved_files: [b, { url: 'xdt-file://open?path=%2Fwork%2Fc.zip' }] }, 5),
+      toolUse('delivery', 'mcp__cindy__deliver_files', {}, 6),
+      receipt('delivery', { ok: true, xdt_delivered_files: [{ ...b, title: '表格' }, a] }, 7),
+      message({ id: 'answer', role: 'assistant', content: 'done', agentMeta: { turnCompleted: true }, createdAt: at(8) }),
+    ], { isSessionStreaming: false });
+    expect(items.map(item => item.type)).toEqual(['message', 'work_group', 'message', 'tool_media']);
+    const media = expectType(items[3]!, 'tool_media');
+    expect(media.tools.flatMap(t => t.files ?? []).map(file => file.title)).toEqual(['表格', 'a(1).pdf', 'c.zip']);
+  });
+
   it('folds remote failed samples before success and retains their original records', () => {
     const messages = [
       message({ id: 'u', role: 'user', content: 'Start', createdAt: at(1) }),
@@ -331,6 +354,81 @@ describe('messageRenderModel', () => {
     expect(reconciled).toBe(first);
     expect(reconciled[0]).toBe(first[0]);
     expect(reconciled[1]).toBe(first[1]);
+  });
+
+  describe('reconciles explicit tool result status independently of the result body', () => {
+    const rows = (toolResultIsError: boolean | undefined, content: string) => [
+      message({ id: 'user', role: 'user', content: 'synthetic fixture', createdAt: at(1) }),
+      toolUse('tool', 'Read', { file_path: 'synthetic.txt' }, 2),
+      message({
+        id: 'receipt', role: 'tool_result', toolUseId: 'tool', content,
+        createdAt: at(3),
+        agentMeta: toolResultIsError === undefined ? null : { toolResultIsError },
+      }),
+      message({ id: 'assistant', role: 'assistant', content: 'done', createdAt: at(4) }),
+    ];
+    const groupFor = (items: readonly MobileMessageRenderItem[]) => expectType(items[1], 'work_group');
+    const toolFor = (items: readonly MobileMessageRenderItem[]) => expectType(groupFor(items).children[0], 'tool_group').tools[0];
+    const workState = (items: readonly MobileMessageRenderItem[]) => {
+      const step = projectMobileWorkActivities(groupFor(items).children, false).activities.find(item => item.kind === 'tool');
+      if (!step) throw new Error('Expected a projected tool activity');
+      return resolveWorkStepState(step);
+    };
+
+    it.each([
+      [undefined, true, 'ordinary payload', false, true],
+      [true, false, 'ordinary payload', true, false],
+      [undefined, false, '<tool_use_error>literal text</tool_use_error>', true, false],
+      [false, undefined, '<tool_use_error>literal text</tool_use_error>', false, true],
+      [true, undefined, 'ordinary payload', true, false],
+      [false, true, 'ordinary payload', false, true],
+    ] as const)('refreshes %s → %s for the same tool result body', (from, to, body, oldError, newError) => {
+      const before = buildMobileMessageRenderItems(rows(from, body));
+      const next = buildMobileMessageRenderItems(rows(to, body));
+      const previousTool = toolFor(before);
+      const nextTool = toolFor(next);
+      const { toolResultIsError: previousFlag, ...previousFields } = previousTool;
+      const { toolResultIsError: nextFlag, ...nextFields } = nextTool;
+      expect(previousFlag).toBe(from);
+      expect(nextFlag).toBe(to);
+      expect(nextFields).toEqual(previousFields);
+      expect(summarizeToolRowPresentation(previousTool).hasError).toBe(oldError);
+      expect(workState(before)).toBe(oldError ? 'error' : 'completed');
+
+      const reconciled = reconcileMobileMessageRenderItems(before, next);
+      const reconciledTool = toolFor(reconciled);
+      expect(reconciledTool).not.toBe(previousTool);
+      expect(reconciledTool.toolResultIsError).toBe(to);
+      expect(summarizeToolRowPresentation(reconciledTool).hasError).toBe(newError);
+      expect(workState(reconciled)).toBe(newError ? 'error' : 'completed');
+      expect(reconciled[0]).toBe(before[0]);
+    });
+
+    it.each([undefined, true, false])('reuses an equivalent tool result flag %s', flag => {
+      const before = buildMobileMessageRenderItems(rows(flag, 'same'));
+      const next = buildMobileMessageRenderItems(rows(flag, 'same'));
+      expect(reconcileMobileMessageRenderItems(before, next)).toBe(before);
+    });
+
+    it('keeps existing result body refreshes working with an unchanged explicit status', () => {
+      const before = buildMobileMessageRenderItems(rows(false, 'first'));
+      const next = buildMobileMessageRenderItems(rows(false, 'second'));
+      const reconciled = reconcileMobileMessageRenderItems(before, next);
+      expect(toolFor(reconciled)).not.toBe(toolFor(before));
+      expect(toolFor(reconciled).secondaryBody).toBe('second');
+      expect(toolFor(reconciled).toolResultIsError).toBe(false);
+      expect(summarizeToolRowPresentation(toolFor(reconciled)).hasError).toBe(false);
+    });
+
+    it('retains existing behavior when a tool result first becomes available', () => {
+      const before = buildMobileMessageRenderItems(rows(undefined, '').filter(row => row.role !== 'tool_result'));
+      const next = buildMobileMessageRenderItems(rows(false, 'new result'));
+      const reconciled = reconcileMobileMessageRenderItems(before, next);
+      expect(toolFor(reconciled)).not.toBe(toolFor(before));
+      expect(toolFor(reconciled).secondaryBody).toBe('new result');
+      expect(toolFor(reconciled).toolResultIsError).toBe(false);
+      expect(workState(reconciled)).toBe('completed');
+    });
   });
 
   it('groups consecutive tool calls and preserves matching tool_result previews', () => {

@@ -34,7 +34,7 @@ function warnRemoteCatalogReadFailure(stage: 'read-engines' | 'read-providers', 
 
 export async function resolveRemotePluginTaskRoute(route: PluginTaskRoute, deps: {
   readProviders(deviceId: string): Promise<ProviderView[]>;
-  readPluginEngines?: (deviceId: string) => Promise<readonly PluginEngineView[]>;
+  readPluginEngines?: (deviceId: string, options: { forAdmission: true }) => Promise<readonly PluginEngineView[]>;
   assertCurrent(): void;
 }): Promise<PluginTaskRoute> {
   const selection = { ...route };
@@ -45,7 +45,7 @@ export async function resolveRemotePluginTaskRoute(route: PluginTaskRoute, deps:
     }
     let engines: readonly PluginEngineView[];
     try {
-      engines = await deps.readPluginEngines(selection.agentDeviceId!);
+      engines = await deps.readPluginEngines(selection.agentDeviceId!, { forAdmission: true });
     } catch (error) {
       deps.assertCurrent();
       warnRemoteCatalogReadFailure('read-engines', error);
@@ -362,9 +362,9 @@ export interface ResolveSharedImProjectPluginRouteDeps {
     model: string;
     effort: string;
     fastMode: false;
-  }): PluginTaskRoute;
+  }): PluginTaskRoute | Promise<PluginTaskRoute>;
   readProviders(deviceId: string): Promise<ProviderView[]>;
-  readPluginEngines(deviceId: string): Promise<readonly PluginEngineView[]>;
+  readPluginEngines(deviceId: string, options: { forAdmission: true }): Promise<readonly PluginEngineView[]>;
   isRemotePluginEngineDisabled?(deviceId: string, providerId: string): boolean;
 }
 
@@ -412,7 +412,7 @@ export async function resolveSharedImProjectPluginRoute(
     }
     let route: PluginTaskRoute;
     try {
-      route = deps.admitLocalPluginEngine({
+      route = await deps.admitLocalPluginEngine({
         providerId,
         model,
         effort,

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import {
@@ -89,4 +89,36 @@ it('only groups locked rows that agree on provider, link, hint and description',
   expect(group({ ...access, upstreamGuide: { ...access.upstreamGuide, hint: 'Different' } })).toBeUndefined();
   expect(group({ ...access, upstreamGuide: { ...access.upstreamGuide, description: 'Different' } })).toBeUndefined();
   expect(group()).toBeUndefined();
+  const pluginOnly = { ...access, pluginPreparation: 'plugin-only' as const };
+  expect(getGroupedUpstreamAccess([pluginOnly, pluginOnly], row => row)?.pluginPreparation).toBe('plugin-only');
+  expect(getGroupedUpstreamAccess([pluginOnly, access], row => row)?.pluginPreparation).toBe('mixed');
+});
+
+it.each(['plugin-only', 'mixed'] as const)('shows the matching plugin expectations and refreshes without opening the application (%s)', async pluginPreparation => {
+  const openExternal = vi.fn();
+  const retryByok = vi.fn(async () => ({ state: 'ready' }));
+  vi.stubGlobal('electronAPI', { openExternal, modelAccess: { retryByok } });
+  render(<ConfirmDialogProvider><Fixture access={{ providerId: 'byok-example', applyUrl, pluginPreparation }} /></ConfirmDialogProvider>);
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Example Chat' })); });
+  const dialog = within(screen.getByRole('alertdialog'));
+  const copy = en.newChat.modelSelector.upstreamApplication;
+  const mixed = pluginPreparation === 'mixed';
+  expect(dialog.getByText(mixed ? copy.pluginPreparationMixed : copy.pluginPreparation)).toBeTruthy();
+  expect(dialog.queryByText(mixed ? copy.pluginPreparation : copy.pluginPreparationMixed)).toBeNull();
+  await act(async () => { fireEvent.click(dialog.getByRole('button', { name: 'settings.providers.byok.refresh' })); });
+  expect(retryByok).toHaveBeenCalledExactlyOnceWith();
+  expect(openExternal).not.toHaveBeenCalled();
+});
+
+it('focuses the dismiss action when the guide offers refresh without an application link', async () => {
+  const retryByok = vi.fn(async () => ({ state: 'ready' }));
+  vi.stubGlobal('electronAPI', { modelAccess: { retryByok } });
+  render(<ConfirmDialogProvider><Fixture access={{ providerId: 'byok-example', pluginPreparation: 'mixed' }} /></ConfirmDialogProvider>);
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Example Chat' })); });
+  const dialog = within(screen.getByRole('alertdialog'));
+  const dismiss = dialog.getByRole('button', { name: en.newChat.modelSelector.upstreamApplication.dismiss });
+  const refresh = dialog.getByRole('button', { name: 'settings.providers.byok.refresh' });
+  await waitFor(() => expect(document.activeElement).toBe(dismiss));
+  await act(async () => { fireEvent.click(refresh); });
+  expect(retryByok).toHaveBeenCalledOnce();
 });

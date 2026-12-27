@@ -6,6 +6,7 @@ import {
 } from '../../shared/modelGroups.js';
 import { modelGroupFitsContext } from './alignmentCore.js';
 import {
+  modelGroupCandidateHasCreditsFallback,
   modelGroupCandidateHasQuota,
   pickModelGroupCandidate,
   type ModelGroupCandidateFacts,
@@ -51,30 +52,54 @@ export function pickRecoveryCandidate(
     coolingRoutes?: readonly string[];
     manual?: boolean;
     preferBuiltIn?: boolean;
+    allowCreditsFallback?: boolean;
   },
 ): ModelGroupPick | null {
   const { now, lastPickedKey, current, context } = options;
   const cooling = new Set(options.coolingRoutes?.map(key =>
     key.startsWith('claude-code\u0000') ? key.replace('claude-code', 'cc') : key));
+  const sourceCooling = new Set(
+    route.candidates.flatMap((candidate, index) => {
+      const untilMs = facts[index]?.coolingUntilMs;
+      return typeof untilMs === 'number' && untilMs > now ? [modelGroupCandidateKey(candidate)] : [];
+    }),
+  );
   const recoveryPriority = (candidate: ModelGroupCandidate) => {
+    const key = modelGroupCandidateKey(candidate);
     const location = (candidate.agentDeviceId || undefined) === (current.agentDeviceId || undefined) ? 0 : 1;
     const preferredEngine = options.preferBuiltIn ? candidate.agentKind !== 'acp' : isSameEngine(candidate, current);
     const engine = !options.manual && !preferredEngine ? 2 : 0;
-    const cooldown = cooling.size && cooling.has(modelGroupCandidateKey(candidate)) ? 4 : 0;
-    return cooldown + engine + location;
+    const cooldown = cooling.size && cooling.has(key) ? 4 : 0;
+    const failureCooldown = sourceCooling.has(key) ? 8 : 0;
+    return failureCooldown + cooldown + engine + location;
   };
-  let eligible = route.candidates.flatMap((candidate, index) =>
-    modelGroupCandidateHasQuota(candidate, facts[index], now, route) ? [index] : []);
-  if (!eligible.length) return null;
-  const prefer = (predicate: (index: number) => boolean) => {
-    const preferred = eligible.filter(predicate);
-    if (preferred.length) eligible = preferred;
+  const isCooling = (index: number) => {
+    const untilMs = facts[index]?.coolingUntilMs;
+    return typeof untilMs === 'number' && untilMs > now;
   };
-  if (context?.hasImages) prefer(index => facts[index].acceptsImage === true);
+  const prefer = (list: number[], predicate: (index: number) => boolean) => {
+    const preferred = list.filter(predicate);
+    return preferred.length ? preferred : list;
+  };
   const { contextTokens } = options;
-  if (contextTokens && Number.isFinite(contextTokens)) {
-    prefer(index => modelGroupFitsContext(contextTokens, facts[index].contextWindow));
-  }
+  const applyPreferences = (list: number[]) => {
+    let next = list;
+    if (context?.hasImages) next = prefer(next, index => facts[index].acceptsImage === true);
+    if (contextTokens && Number.isFinite(contextTokens)) {
+      next = prefer(next, index => modelGroupFitsContext(contextTokens, facts[index].contextWindow));
+    }
+    return next;
+  };
+  const quotaEligible = applyPreferences(route.candidates.flatMap((candidate, index) =>
+    modelGroupCandidateHasQuota(candidate, facts[index], now, route) ? [index] : []));
+  const creditsEligible = options.allowCreditsFallback && !quotaEligible.some(index => !isCooling(index))
+    ? applyPreferences(route.candidates.flatMap((candidate, index) =>
+        modelGroupCandidateHasCreditsFallback(candidate, facts[index], now, route) ? [index] : []))
+    : [];
+  const eligible = creditsEligible.length
+    ? [...new Set([...quotaEligible, ...creditsEligible])]
+    : quotaEligible;
+  if (!eligible.length) return null;
   const pool = new Set(eligible);
   const candidates = route.candidates.map((candidate, index) =>
     candidate.off || pool.has(index) ? candidate : { ...candidate, off: true });
@@ -85,8 +110,10 @@ export function pickRecoveryCandidate(
     context,
     recoveryPriority,
   });
+  const chosen = picked.index !== null ? picked.trace[picked.index] : undefined;
   return picked.index !== null
-    && !('limitedUntilMs' in picked.trace[picked.index])
-    && picked.trace[picked.index].why !== 'belowReserve'
+    && chosen
+    && ((options.allowCreditsFallback && chosen.why === 'creditsFallback') || !('limitedUntilMs' in chosen))
+    && chosen.why !== 'belowReserve'
     ? picked : null;
 }

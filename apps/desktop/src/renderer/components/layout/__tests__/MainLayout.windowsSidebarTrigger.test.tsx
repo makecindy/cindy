@@ -5,6 +5,7 @@ import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes, useOut
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createDefaultLayout, type Layout } from '../../../../shared/layoutTree';
+import type { SidebarTabWindowOpenRequest } from '../../../../shared/sidebarTabWindow';
 
 const noopUnsubscribe = () => () => {};
 const emptyArray: never[] = [];
@@ -47,7 +48,14 @@ vi.mock('@/cindy-brain/useInstalledGhosts', () => ({
   readInstalledGhostsSnapshot: () => emptyArray,
 }));
 vi.mock('@/layout/PanelDragController', () => ({ PanelDragController: () => null }));
-vi.mock('@/features/right-sidebar/TabDragController', () => ({ TabDragController: () => null }));
+vi.mock('@/features/right-sidebar/TabDragController', () => ({
+  TabDragController: ({ sessionId, onPopOut }: {
+    sessionId: string | null;
+    onPopOut?: (tabId: string, point: { x: number; y: number }) => void;
+  }) => sessionId === 'popout-task'
+    ? <button type="button" onClick={() => onPopOut?.('preview-tab', { x: 30, y: 40 })}>Pop out preview</button>
+    : null,
+}));
 vi.mock('@/features/right-sidebar/RightSidebarShell', () => ({ RightSidebarShell: () => null }));
 vi.mock('@/features/right-sidebar/tabGroupPanes', () => ({ useTabGroupPanes: () => false }));
 vi.mock('@/features/right-sidebar/plugins/orca-workers/OrcaWorkersAttentionIcon', () => ({
@@ -205,6 +213,7 @@ import { MainLayout } from '../MainLayout';
 import { InvisibleWindowDragStrip } from '../windowDrag';
 import { _resetRsbWindowStateForTests } from '@/lib/rightSidebarWindowState';
 import { __resetRsbFractionMigrationForTests } from '@/hooks/useRightSidebarResize';
+import { _resetStore, ensureHydrated, patchTabState } from '@/features/right-sidebar/store';
 
 interface OutletContextShape {
   setRightSidebarSessionId: (id: string | null) => void;
@@ -309,6 +318,7 @@ function installElectronApi(platform: 'win32' | 'darwin', layout: Layout = creat
       close: vi.fn(async () => {}),
     },
     sidebarTabWindow: {
+      open: vi.fn(async (_request: SidebarTabWindowOpenRequest) => {}),
       getState: vi.fn(async () => ({})),
       onStateChanged: vi.fn(noopUnsubscribe),
       onCommand: vi.fn(noopUnsubscribe),
@@ -335,7 +345,7 @@ async function mountDraftRoute(opts: {
   deviceLinkDeviceId?: string;
   sessionId?: string;
 }) {
-  installElectronApi(opts.platform, opts.layout);
+  const api = installElectronApi(opts.platform, opts.layout);
   const view = render(
     <MemoryRouter initialEntries={['/cc-agent/new']}>
       <Routes>
@@ -349,16 +359,59 @@ async function mountDraftRoute(opts: {
     </MemoryRouter>,
   );
   const trigger = await screen.findByTestId('right-sidebar-fixed-trigger');
-  return { view, trigger };
+  return { view, trigger, api };
 }
 
 afterEach(() => {
   cleanup();
+  _resetStore();
   _resetRsbWindowStateForTests();
   __resetRsbFractionMigrationForTests();
   localStorage.clear();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
+});
+
+it.each(['saved', 'rejected'] as const)('opens a persisted preview only after its queued URL update is %s', async (result) => {
+  const { api } = await mountDraftRoute({ platform: 'win32', sessionId: 'popout-task' });
+  const sessionId = 'popout-task';
+  const initialUrl = 'http://localhost:8792/initial';
+  const nextUrl = 'http://localhost:8792/updated';
+  let savedUrl = initialUrl;
+  let unblock!: () => void;
+  const barrier = new Promise<void>((resolve) => { unblock = resolve; });
+  window.electronAPI.localDb = {
+    rightSidebarTabs: {
+      list: async () => ({
+        tabs: [{ id: 'preview-tab', kind: 'web-browser', state: { url: savedUrl } }],
+        activeTabId: 'preview-tab',
+      }),
+      upsert: async ({ id, state }: { id: string; state: { url: string } }) => {
+        await barrier;
+        if (id !== 'preview-tab') return;
+        if (result === 'rejected') throw new Error('preview write rejected');
+        savedUrl = state.url;
+      },
+    },
+  } as unknown as Window['electronAPI']['localDb'];
+  await act(() => ensureHydrated(sessionId));
+  const observedUrls: string[] = [];
+  api.sidebarTabWindow.open.mockImplementation(async () => { observedUrls.push(savedUrl); });
+  const settled = Promise.allSettled([patchTabState(sessionId, 'preview-tab', () => ({ url: nextUrl }))]);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Pop out preview' }));
+  expect(api.sidebarTabWindow.open).not.toHaveBeenCalled();
+  await act(async () => {
+    unblock();
+    await settled;
+  });
+
+  await waitFor(() => expect(api.sidebarTabWindow.open).toHaveBeenCalledWith(expect.objectContaining({
+    sessionId,
+    tabId: 'preview-tab',
+    handoff: null,
+  })));
+  expect(observedUrls).toEqual([result === 'saved' ? nextUrl : initialUrl]);
 });
 
 describe('MainLayout Windows new-chat right-sidebar fixed trigger DOM order', () => {

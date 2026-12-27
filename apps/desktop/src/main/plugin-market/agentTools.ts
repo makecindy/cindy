@@ -1,4 +1,5 @@
 import type { GhostInstallConsentPrompt } from '../cindy-brain/ghostInstallConsent.js';
+import type { PluginAgentSource } from '@cindy/plugin-protocol';
 import type { PluginMarketService } from './service.js';
 import type { PluginMarketItem } from '../../shared/pluginMarket.js';
 import { catalogItem } from './agentCatalogItem.js';
@@ -18,11 +19,11 @@ interface InstalledState {
   ghost?: Pick<InstalledGhost, 'manifest' | 'namespace' | 'namespaceState' | 'approval' | 'enabled'>;
 }
 
-interface MarketSelection { pluginId: string; releaseId: string }
+interface MarketSelection { pluginId: string; releaseId: string; source?: PluginAgentSource }
 interface UpdateTarget { ghostId: string; namespace: string | null }
 
 export interface PluginMarketAgentDeps {
-  market: Pick<PluginMarketService, 'query' | 'detail' | 'install'>;
+  market: Pick<PluginMarketService, 'query' | 'detail' | 'install'> & Partial<Pick<PluginMarketService, 'captureInstallationReporter'>>;
   installedState(ghostId: string, namespace?: string | null, scope?: PluginMarketItem['scope']): InstalledState;
   loadedVersion?(ghost: InstalledGhost, current: () => boolean): string | null | Promise<string | null>;
   captureRead(): () => void;
@@ -65,6 +66,7 @@ export function createPluginMarketAgentTools(deps: PluginMarketAgentDeps) {
         const authority = deps.captureInstall(signal);
         release = authority.release;
         authority.assertCurrent();
+        const installReporter = deps.market.captureInstallationReporter?.() ?? null;
         const detail = await deps.market.detail(request.pluginId, { usage: 'none' });
         authority.assertCurrent();
         if (detail.releaseId !== request.releaseId ||
@@ -104,7 +106,8 @@ export function createPluginMarketAgentTools(deps: PluginMarketAgentDeps) {
             allowSourceReplacement: false,
           },
           { consent: { prompt: authority.consentPrompt(detail.author), initiator: 'agent' }, assertCurrent,
-            installSource: 'agent_recommendation' },
+            installReporter, ...(!target ? { installSource: 'agent_recommendation' } : {}),
+            ...(!target && installReporter ? { agentSource: request.source ?? 'unknown' } : {}) },
         );
         const loadedVersion = previous ? await deps.loadedVersion?.(result.ghost, () => {
           try { authority.assertCurrent(); return true; } catch { return false; }

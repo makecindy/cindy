@@ -391,7 +391,6 @@ export function createResponsesChatHandler(
       });
       const reader = upstream.body.getReader();
       const decoder = new TextDecoder();
-      let buffer = '';
       let streamFailed = false;
       let seq = 0;
       let terminalEvent: Record<string, unknown> | undefined;
@@ -441,26 +440,52 @@ export function createResponsesChatHandler(
         for (const output of translator.push(event)) emit(output);
         return false;
       };
+      let lineTail = '';
+      let trailingCR = false;
+      let dataLines: string[] = [];
+      let dataChars = 0;
+      const dispatchData = (): boolean => {
+        if (!dataLines.length) return false;
+        const payload = dataLines.join('\n').trim();
+        dataLines = [];
+        dataChars = 0;
+        return parseDataPayload(payload);
+      };
+      const acceptLine = (line: string): boolean => {
+        if (!line) return dispatchData();
+        if (line !== 'data' && !line.startsWith('data:')) return false;
+        const value = line.slice(line[5] === ' ' ? 6 : 5);
+        dataChars += (dataLines.length ? 1 : 0) + value.length;
+        if (dataChars > MAX_SSE_BUFFER_CHARS) throw new Error('upstream SSE event exceeds 1 MiB');
+        dataLines.push(value);
+        return false;
+      };
+      const acceptText = (text: string): boolean => {
+        if (!text) return false;
+        let start = trailingCR && text[0] === '\n' ? 1 : 0;
+        trailingCR = text.endsWith('\r');
+        const endings = /\r\n?|\n/g;
+        endings.lastIndex = start;
+        let end: RegExpExecArray | null;
+        while ((end = endings.exec(text)) !== null) {
+          if (lineTail.length + end.index - start > MAX_SSE_BUFFER_CHARS) throw new Error('upstream SSE line exceeds 1 MiB');
+          const line = lineTail + text.slice(start, end.index);
+          lineTail = '';
+          if (acceptLine(line)) return true;
+          start = endings.lastIndex;
+        }
+        if (lineTail.length + text.length - start > MAX_SSE_BUFFER_CHARS) throw new Error('upstream SSE line exceeds 1 MiB');
+        lineTail += text.slice(start);
+        return false;
+      };
       let upstreamErrored = false;
       try {
-        readLoop: for (;;) {
+        for (;;) {
           const { done, value } = await reader.read();
           if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          let start = 0;
-          let newline: number;
-          while ((newline = buffer.indexOf('\n', start)) >= 0) {
-            const line = buffer.slice(start, newline).replace(/\r$/, '');
-            start = newline + 1;
-            if (!line.startsWith('data:')) continue;
-            if (parseDataPayload(line.slice(5).trim())) {
-              upstreamErrored = true;
-              break readLoop;
-            }
-          }
-          if (start > 0) buffer = buffer.slice(start);
-          if (buffer.length > MAX_SSE_BUFFER_CHARS) {
-            throw new Error('upstream SSE line exceeds 1 MiB');
+          if (acceptText(decoder.decode(value, { stream: true }))) {
+            upstreamErrored = true;
+            break;
           }
         }
         if (upstreamErrored) {
@@ -470,13 +495,8 @@ export function createResponsesChatHandler(
           } catch {
           }
         } else {
-          buffer += decoder.decode();
-          if (buffer.trim()) {
-            for (const line of buffer.split(/\r?\n/)) {
-              if (!line.startsWith('data:')) continue;
-              if (parseDataPayload(line.slice(5).trim())) break;
-            }
-          }
+          acceptText(decoder.decode());
+          if (!lineTail || !acceptLine(lineTail)) dispatchData();
         }
       } catch (error) {
         if (!abort.signal.aborted) {

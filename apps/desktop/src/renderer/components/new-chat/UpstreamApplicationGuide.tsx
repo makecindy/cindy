@@ -1,33 +1,49 @@
-import type { CatalogModel } from '@cindy/model-providers';
+import type { CatalogModel, ProviderView } from '@cindy/model-providers';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provider';
+import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 
 export interface UpstreamApplication {
   providerId: string;
   applyUrl?: string;
   upstreamGuide?: CatalogModel['upstreamGuide'];
+  pluginPreparation?: 'plugin-only' | 'mixed';
 }
 
-type UpstreamApplicationModel = Pick<CatalogModel, 'availability' | 'upstreamGuide'> & {
-  upstreamAccess?: { applyUrl?: string };
-};
+type UpstreamApplicationModel = Pick<CatalogModel, 'availability' | 'upstreamAccess' | 'upstreamGuide'>;
 
-export function upstreamApplicationForModel(providerId: string, model?: UpstreamApplicationModel): UpstreamApplication | undefined {
-  if (model?.availability !== 'requires_payment' || !model.upstreamAccess) return undefined;
-  return { providerId, applyUrl: model.upstreamAccess.applyUrl, upstreamGuide: model.upstreamGuide };
+export function upstreamApplicationForModel(
+  providerId: string,
+  model?: UpstreamApplicationModel,
+  pluginPreparation?: UpstreamApplication['pluginPreparation'],
+): UpstreamApplication | undefined {
+  if (model?.availability !== 'requires_payment' || model.upstreamAccess?.state !== 'requires_application') return undefined;
+  return { providerId, applyUrl: model.upstreamAccess.applyUrl, upstreamGuide: model.upstreamGuide, pluginPreparation };
 }
 
-export function getGroupedUpstreamAccess<T>(rows: readonly T[], accessOf: (row: T) => UpstreamApplication | undefined) {
-  const first = rows[0] === undefined ? undefined : accessOf(rows[0]);
+export function upstreamPluginPreparation(provider: ProviderView | undefined, modelIds: readonly string[]) {
+  if (!provider?.byokPluginEngine) return undefined;
+  const boundModels = provider.byokPluginModels?.filter(model => modelIds.includes(model.id));
+  if (!boundModels?.length) return undefined;
+  return boundModels.every(model => model.byokPluginOnly === true)
+    && !Object.values(provider.models).some(models => models?.some(model => modelIds.includes(model.id))) ? 'plugin-only' : 'mixed';
+}
+
+export function getGroupedUpstreamAccess<T>(rows: readonly T[], accessOf: (row: T) => UpstreamApplication | undefined): UpstreamApplication | undefined {
+  const accesses = rows.map(accessOf);
+  const first = accesses[0];
   if (!first) return undefined;
-  return rows.every(row => {
-    const access = accessOf(row);
+  if (!accesses.every(access => {
     return access?.providerId === first.providerId && access.applyUrl === first.applyUrl
       && access.upstreamGuide?.hint === first.upstreamGuide?.hint
       && access.upstreamGuide?.description === first.upstreamGuide?.description;
-  }) ? first : undefined;
+  })) return undefined;
+  const pluginPreparation = accesses.some(access => access?.pluginPreparation)
+    ? accesses.every(access => access?.pluginPreparation === 'plugin-only') ? 'plugin-only' : 'mixed'
+    : undefined;
+  return { ...first, pluginPreparation };
 }
 
 function getApplyUrl(value?: string) {
@@ -46,23 +62,46 @@ export function useUpstreamApplicationDialog() {
     const description = customDescription || (applyUrl
       ? t('newChat.modelSelector.upstreamApplication.description', { model })
       : t('newChat.modelSelector.upstreamApplication.descriptionNoLink', { model }));
-    void dialog.confirm({
+    const preparation = access.pluginPreparation === 'mixed'
+      ? t('newChat.modelSelector.upstreamApplication.pluginPreparationMixed')
+      : access.pluginPreparation === 'plugin-only'
+        ? t('newChat.modelSelector.upstreamApplication.pluginPreparation') : undefined;
+    const options = {
       title: t(customDescription ? 'newChat.modelSelector.upstreamApplication.customTitle' : 'newChat.modelSelector.upstreamApplication.title'),
       description,
       ...(customDescription ? {
         textClassName: 'whitespace-pre-line break-words [overflow-wrap:anywhere]',
+      } : {}),
+      ...(customDescription || preparation ? {
         content: <div className="space-y-1 break-words text-12 text-[var(--text-secondary)] [overflow-wrap:anywhere]">
-          <p>{t('newChat.modelSelector.upstreamApplication.provider', { provider })}</p>
-          {applyUrl && <p>{t('newChat.modelSelector.upstreamApplication.destination', { domain: applyUrl.hostname })}</p>}
+          {customDescription && <>
+            <p>{t('newChat.modelSelector.upstreamApplication.provider', { provider })}</p>
+            {applyUrl && <p>{t('newChat.modelSelector.upstreamApplication.destination', { domain: applyUrl.hostname })}</p>}
+          </>}
+          {preparation && <p className={customDescription ? 'pt-2' : undefined}>{preparation}</p>}
         </div>,
       } : {}),
       confirmText: t(applyUrl
         ? 'newChat.modelSelector.upstreamApplication.action'
         : 'newChat.modelSelector.upstreamApplication.dismiss'),
       ...(applyUrl ? { cancelText: t('newChat.modelSelector.upstreamApplication.dismiss') } : { showCancel: false, autoFocusConfirm: true }),
-    }).then(accepted => {
-      if (accepted && applyUrl && access.applyUrl) void window.electronAPI.openExternal(access.applyUrl);
-    });
+    };
+    const openApplication = () => {
+      if (applyUrl && access.applyUrl) void window.electronAPI.openExternal(access.applyUrl);
+    };
+    if (preparation && window.electronAPI?.modelAccess?.retryByok) {
+      void dialog.confirmThree({ ...options, tertiaryText: t('settings.providers.byok.refresh') }).then(async result => {
+        if (result === 'confirm') openApplication();
+        if (result !== 'tertiary') return;
+        try {
+          const status = await window.electronAPI.modelAccess.retryByok();
+          if (status.state !== 'failed') return;
+        } catch {}
+        toast.error(t('settings.providers.byok.refreshFailed'));
+      });
+    } else {
+      void dialog.confirm(options).then(accepted => { if (accepted) openApplication(); });
+    }
   };
 }
 

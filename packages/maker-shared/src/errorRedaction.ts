@@ -337,6 +337,13 @@ export function isAcpPluginUpdateInterruption(message: string, reason?: unknown)
 const ACP_TRANSIENT_EXECUTOR_STEP_ERROR_RE =
   /\bagent executor error:\s*expected tool step at index \d+,\s*got CORTEX_STEP_TYPE_UNSPECIFIED\b/;
 
+const ACP_UNREADABLE_MEDIA_REJECTION_RE =
+  /^(?:agent executor error: )?(?:generating and executing: )?INVALID_ARGUMENT \(code 400\): Unable to process input: the file or media data is empty, corrupted, or malformed\.?$/i;
+
+export function isAcpUnreadableMediaRejectionMessage(message: string): boolean {
+  return ACP_UNREADABLE_MEDIA_REJECTION_RE.test(message);
+}
+
 export function isAcpTransientExecutorStepErrorMessage(message: string, reason?: unknown): boolean {
   if (typeof reason === 'string' && reason.length > 0 && reason !== 'acp-request-failed') {
     return false;
@@ -477,12 +484,22 @@ const BILLING_CODES = [
   'project_spend_limit_exceeded',
   'organization_usage_limit_exceeded',
   'insufficient_quota',
+  'budget_exceeded',
+  'insufficient_balance_error',
 ] as const;
 export type ProviderBillingCode = typeof BILLING_CODES[number] | 'payment_required';
 const billingCodes: ReadonlySet<string> = new Set(BILLING_CODES);
 type ProviderAccountLimitCode = ProviderBillingCode | 'rate_limit_exceeded';
 
 export function readProviderAccountLimitCode(status: number | undefined, body: string): ProviderAccountLimitCode | undefined {
+  return parseProviderAccountLimitCode(status, body, true);
+}
+
+function parseProviderAccountLimitCode(
+  status: number | undefined,
+  body: string,
+  allowPartial: boolean,
+): ProviderAccountLimitCode | undefined {
   if (status === 402) return 'payment_required';
   if (status !== undefined && status !== 429) return undefined;
   let code: unknown;
@@ -494,12 +511,14 @@ export function readProviderAccountLimitCode(status: number | undefined, body: s
     code = error?.code;
     type = error?.type;
   } catch {
+    if (!allowPartial) return undefined;
     code = /(?:^|[\s,{])"code"\s*:\s*"([a-z_]+)"/.exec(body)?.[1];
     type = /(?:^|[\s,{])"type"\s*:\s*"([a-z_]+)"/.exec(body)?.[1];
   }
-  if (typeof code === 'string' && billingCodes.has(code)) return code as ProviderBillingCode;
   if (code === 'rate_limit_exceeded') return code;
-  return type === 'insufficient_quota' ? 'insufficient_quota' : undefined;
+  if (type === 'budget_exceeded' || type === 'insufficient_balance_error') return type;
+  if (typeof code === 'string' && billingCodes.has(code)) return code as ProviderBillingCode;
+  return type === 'insufficient_quota' ? type : undefined;
 }
 
 export function readProviderBillingCode(status: number | undefined, body: string): ProviderBillingCode | undefined {
@@ -523,6 +542,30 @@ const DETERMINISTIC_USAGE_EXHAUSTION_PATTERNS = [
 
 export function matchesDeterministicUsageExhaustionText(input: string): boolean {
   return DETERMINISTIC_USAGE_EXHAUSTION_PATTERNS.some((pattern) => pattern.test(input));
+}
+
+const PROVIDER_STATUS_RE =
+  /(?:^\s*|\bHTTP(?:\/\d(?:\.\d)?)?\s+|\b(?:API error|status(?: code)?)\s*(?:[:(]\s*)?)([45]\d{2})\b/i;
+
+export function classifyProviderLimitMessage(
+  message: string,
+  paymentRequired: boolean,
+): 'RATE_LIMITED' | 'QUOTA_EXCEEDED' | undefined {
+  if (paymentRequired) return 'QUOTA_EXCEEDED';
+  if (message.includes('rate_limit_exceeded')) {
+    const start = message.indexOf('{');
+    const end = message.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      const prefix = message.slice(0, start);
+      const reported = PROVIDER_STATUS_RE.exec(prefix)?.[1] ?? PROVIDER_STATUS_RE.exec(message.slice(end + 1))?.[1];
+      const status = reported ? Number(reported) : undefined;
+      if ((status !== undefined || !prefix.trim())
+        && parseProviderAccountLimitCode(status, message.slice(start, end + 1), false) === 'rate_limit_exceeded') {
+        return 'RATE_LIMITED';
+      }
+    }
+  }
+  return matchesDeterministicUsageExhaustionText(message) ? 'QUOTA_EXCEEDED' : undefined;
 }
 
 const ACCOUNT_USAGE_LIMIT_REACHED_PATTERNS = [
@@ -799,6 +842,7 @@ export function requiresAgentErrorConfigurationChange(message: string): boolean 
     || code === 'REMOTE_LOCAL_ONLY_PROVIDER'
     || code === 'REMOTE_CODEX_SOURCE_UNSUPPORTED'
     || code === 'DEVICE_LINK_CONTROL_DISABLED'
+    || code === 'REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED'
     || code === 'REMOTE_AGENT_RESUME_UNAVAILABLE';
 }
 

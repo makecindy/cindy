@@ -24,6 +24,7 @@ pub struct DesktopGpu {
     output: ID3D11VideoProcessorOutputView,
     readback: ID3D11Texture2D,
     serial: u64,
+    acquire_timeout_ms: u32,
 }
 
 impl DesktopGpu {
@@ -74,6 +75,7 @@ impl DesktopGpu {
             output,
             readback,
             serial: 0,
+            acquire_timeout_ms: 16,
         })
     }
 
@@ -81,12 +83,12 @@ impl DesktopGpu {
         let p = &self.pipeline;
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut resource = None;
-        let timeout = if self.serial == 0 { 100 } else { 2 };
+        let timeout = std::mem::replace(&mut self.acquire_timeout_ms, 2);
         match unsafe {
             p.duplication
                 .AcquireNextFrame(timeout, &mut info, &mut resource)
         } {
-            Err(error) if error.code() == DXGI_ERROR_WAIT_TIMEOUT && self.serial != 0 => {
+            Err(error) if error.code() == DXGI_ERROR_WAIT_TIMEOUT => {
                 return Ok(self.serial)
             }
             result => result?,

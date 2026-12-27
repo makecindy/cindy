@@ -333,6 +333,34 @@ describe('buildUnifiedListSections', () => {
     ]);
   });
 
+  it('供应商内缺少排序值时按设置页同一规则排名称和版本,不把新型号压到末尾', () => {
+    const entries = [
+      entryOf({ providerId: 'qwen-token', modelId: 'qwen3.8-max', displayName: 'Qwen3.8-Max', sortOrder: 1 }),
+      entryOf({ providerId: 'qwen-token', modelId: 'qwen3.8-flash', displayName: 'Qwen3.8-Flash', sortOrder: 2 }),
+      entryOf({ providerId: 'qwen-token', modelId: 'qwen4-max', displayName: 'Qwen4-Max' }),
+      entryOf({ providerId: 'qwen-token', modelId: 'deepseek-v4.1-flash-1214', displayName: 'DeepSeek-V4.1-Flash-1214' }),
+    ];
+    const sections = buildUnifiedListSections({ entries, favorites: [], query: '', rail: { kind: 'all' } });
+    expect(sections[0].rows.map((row) => row.entry.modelId)).toEqual([
+      'deepseek-v4.1-flash-1214',
+      'qwen4-max',
+      'qwen3.8-max',
+      'qwen3.8-flash',
+    ]);
+    const unweighted = buildUnifiedListSections({
+      entries: entries.map(({ sortOrder: _sortOrder, ...entry }) => entry),
+      favorites: [],
+      query: '',
+      rail: { kind: 'all' },
+    });
+    expect(unweighted[0].rows.map((row) => row.entry.modelId)).toEqual([
+      'deepseek-v4.1-flash-1214',
+      'qwen4-max',
+      'qwen3.8-max',
+      'qwen3.8-flash',
+    ]);
+  });
+
   it('传 providerOrder 时组间按设置页拖动序排,未收录供应商按首见序追加', () => {
     const xdModel = entryOf({
       providerId: 'xd',

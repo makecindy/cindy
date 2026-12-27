@@ -4,7 +4,7 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { TableMessageDocument as TableView, TableDocumentRowContext, useTableDocumentList } from '@/session/TableMessageDocument';
 import { MessageHistoryActive } from '@/session/messageHistoryActivity';
-import { RichContentContext } from '@/session/richContentContext';
+import { RichContentContext, useMessageRichContentLifecycle } from '@/session/richContentContext';
 import { RichContentRuntime } from '@/session/richContentRuntime';
 import { SelectionQuoteContext } from '@/session/selectionQuote';
 import { parseMobileMarkdown } from '@/session/messageMarkdown';
@@ -14,22 +14,31 @@ import { type ReadingScale, lightColors } from '@/theme/tokens';
 import { buildTableMessageContent, parseTableMessageObservation, supportsTableMessageDocument, tableMessageCss,
   TABLE_MESSAGE_SHELL, tableMessageUpdateScript, type TableMessageDocument } from '@/session/tableMessageHtml';
 
-const native = vi.hoisted(() => ({ props: null as any, layout: null as any, height: 0, live: 0,
+const native = vi.hoisted(() => ({ props: null as any, layout: null as any, layouts: [] as ((event: any) => void)[],
+  height: 0, live: 0, mounts: 0, appState: 'active' as 'active' | 'background',
+  onAppStateChange: undefined as ((state: 'active' | 'background' | 'inactive') => void) | undefined,
   fontScale: 1, inject: vi.fn(), open: vi.fn(), pin: vi.fn(), quote: vi.fn(), side: vi.fn() }));
 vi.mock('react-native', () => ({
   View: (props: any) => {
     if (props.testID === 'message.tableTextDocument') {
-      native.layout = props.onLayout; native.height = props.style.height;
+      native.layout = props.onLayout; native.layouts.push(props.onLayout); native.height = props.style.height;
     }
     return props.children;
   }, StyleSheet: { hairlineWidth: 1 },
+  AppState: {
+    get currentState() { return native.appState; },
+    addEventListener: (_event: string, callback: typeof native.onAppStateChange) => {
+      native.onAppStateChange = callback;
+      return { remove: () => { if (native.onAppStateChange === callback) native.onAppStateChange = undefined; } };
+    },
+  },
 }));
 vi.mock('react-native-webview', async () => {
   const { forwardRef, useEffect, useImperativeHandle } = await import('react');
   return { WebView: forwardRef((props: any, ref) => {
   native.props = props;
   useImperativeHandle(ref, () => ({ injectJavaScript: native.inject }));
-  useEffect(() => { native.live++; return () => { native.live--; }; }, []);
+  useEffect(() => { native.live++; native.mounts++; return () => { native.live--; }; }, []);
   return null;
 }) }; });
 vi.mock('@/theme', async () => {
@@ -219,6 +228,8 @@ describe('actual message carrier lifecycle', () => {
   const context = { commitQuote: native.quote, askInSideChat: native.side };
   beforeEach(() => {
     vi.useFakeTimers(); native.fontScale = 1;
+    native.appState = 'active'; native.onAppStateChange = undefined; native.layouts = [];
+    native.mounts = 0; native.live = 0;
     native.inject.mockClear(); native.open.mockClear(); native.pin.mockClear(); native.quote.mockClear();
     ready.mockClear(); fail.mockClear();
     runtime = new RichContentRuntime(); root = createRoot(document.createElement('div'));
@@ -240,6 +251,28 @@ describe('actual message carrier lifecycle', () => {
     return JSON.parse(script.slice(script.indexOf('?.(') + 3, -7)) as TableMessageDocument;
   };
   const load = () => { act(() => native.props.onLoadEnd()); return payload(); };
+  type CompanionRow = { key: string; visible: boolean };
+  function CompanionTableHistory({ historyActive = true, rows }: { historyActive?: boolean; rows: CompanionRow[] }) {
+    useMessageRichContentLifecycle(runtime, historyActive, true);
+    return createElement(MessageHistoryActive.Provider, { value: historyActive },
+      createElement(ReadingScaleContext.Provider, { value: 'md' as ReadingScale },
+        createElement(RichContentContext.Provider, { value: runtime },
+          createElement(SelectionQuoteContext.Provider, { value: context },
+            ...rows.map(row => createElement(TableDocumentRowContext.Provider, { key: row.key,
+              value: { key: row.key, visible: row.visible, pin: native.pin } },
+              createElement(TableView, { text: source, blocks: parseMobileMarkdown(source), layout,
+                documentKey: row.key, selectable: true, initialHeight: 120, onReadyChange: ready, onFailure: fail })))))));
+  }
+  const renderCompanion = (rows: CompanionRow[], historyActive = true) => {
+    native.layouts = [];
+    act(() => root.render(createElement(CompanionTableHistory, { historyActive, rows })));
+  };
+  const layoutCompanion = () => {
+    act(() => { for (const onLayout of [...native.layouts]) onLayout({ nativeEvent: { layout: { width: 360 } } }); });
+  };
+  const changeNativeAppState = (next: typeof native.appState) => {
+    act(() => { native.appState = next; native.onAppStateChange?.(next); });
+  };
   const send = (value: unknown, props = native.props) => act(() => props.onMessage({ nativeEvent: { data: JSON.stringify(value) } }));
   it('registers first/revised link actions, rejects stale height and quote, and applies the AppText font cap', () => {
     draw(); let current = load();
@@ -338,5 +371,80 @@ describe('actual message carrier lifecycle', () => {
     drawWithHistoryActive(false);
     expect(native.live).toBe(0);
     expect(native.pin).toHaveBeenLastCalledWith('row', false, expect.any(String));
+  });
+  it('pauses companion table admission in background and keeps the mounted table across later background transitions', () => {
+    native.appState = 'background';
+    renderCompanion([{ key: 'row-a', visible: true }]);
+    layoutCompanion();
+    act(() => vi.advanceTimersByTime(500));
+    expect(native.mounts).toBe(0);
+    expect(native.live).toBe(0);
+    expect(native.onAppStateChange).toEqual(expect.any(Function));
+    changeNativeAppState('active');
+    act(() => vi.advanceTimersByTime(39));
+    expect(native.mounts).toBe(0);
+    act(() => vi.advanceTimersByTime(1));
+    expect(native.mounts).toBe(1);
+    expect(native.live).toBe(1);
+    const mounted = native.props;
+    changeNativeAppState('background');
+    act(() => vi.advanceTimersByTime(500));
+    expect(native.mounts).toBe(1);
+    expect(native.live).toBe(1);
+    expect(native.props).toBe(mounted);
+    changeNativeAppState('active');
+    act(() => vi.advanceTimersByTime(500));
+    expect(native.mounts).toBe(1);
+    expect(native.live).toBe(1);
+    expect(native.props).toBe(mounted);
+  });
+  it('cancels waiting companion tables and promotes released slots only after returning to foreground', () => {
+    const rows = (visible: string[]) => ['row-a', 'row-b', 'row-c', 'row-d']
+      .map(key => ({ key, visible: visible.includes(key) }));
+    renderCompanion(rows(['row-a', 'row-b', 'row-c', 'row-d']));
+    layoutCompanion();
+    act(() => vi.advanceTimersByTime(40));
+    expect(native.mounts).toBe(1);
+    expect(native.live).toBe(1);
+    act(() => vi.advanceTimersByTime(100));
+    expect(native.mounts).toBe(2);
+    expect(native.live).toBe(2);
+    act(() => vi.advanceTimersByTime(500));
+    expect(native.mounts).toBe(2);
+    expect(native.onAppStateChange).toEqual(expect.any(Function));
+    changeNativeAppState('background');
+    renderCompanion(rows(['row-b', 'row-d']));
+    act(() => vi.advanceTimersByTime(500));
+    expect(native.mounts).toBe(2);
+    expect(native.live).toBe(1);
+    changeNativeAppState('active');
+    act(() => vi.advanceTimersByTime(39));
+    expect(native.mounts).toBe(2);
+    act(() => vi.advanceTimersByTime(1));
+    expect(native.mounts).toBe(3);
+    expect(native.live).toBe(2);
+    act(() => vi.advanceTimersByTime(500));
+    expect(native.mounts).toBe(3);
+    expect(native.live).toBe(2);
+  });
+  it('discards pending companion table work when history becomes inactive', () => {
+    native.appState = 'background';
+    renderCompanion([{ key: 'row-a', visible: true }]);
+    layoutCompanion();
+    act(() => vi.advanceTimersByTime(500));
+    expect(native.mounts).toBe(0);
+    expect(native.onAppStateChange).toEqual(expect.any(Function));
+    renderCompanion([{ key: 'row-a', visible: true }], false);
+    expect(native.onAppStateChange).toBeUndefined();
+    native.appState = 'active';
+    act(() => vi.advanceTimersByTime(500));
+    expect(native.mounts).toBe(0);
+    renderCompanion([{ key: 'row-a', visible: true }]);
+    layoutCompanion();
+    act(() => vi.advanceTimersByTime(39));
+    expect(native.mounts).toBe(0);
+    act(() => vi.advanceTimersByTime(1));
+    expect(native.mounts).toBe(1);
+    expect(native.live).toBe(1);
   });
 });

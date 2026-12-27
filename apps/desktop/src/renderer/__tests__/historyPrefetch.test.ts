@@ -121,6 +121,7 @@ describe('wheel history intent', () => {
         unpinAutoFollowForUserUpIntent: unpin,
         pinAutoFollowForUserDownIntent: vi.fn(),
         triggerUserIntentFill: fill,
+        followingRef: { current: null },
       };
       const start = source.indexOf('    const onWheel = (event: WheelEvent) => {');
       const end = source.indexOf('    const onTouchStart =', start);

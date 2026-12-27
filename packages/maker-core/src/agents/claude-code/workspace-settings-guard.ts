@@ -125,7 +125,20 @@ async function realpathOrSelf(p: string): Promise<string> {
   }
 }
 
-async function findCanonicalGitRoot(start: string): Promise<string | null> {
+const canonicalGitRootInFlight = new Map<string, Promise<string | null>>();
+const workspaceSettingsFilesInFlight = new Map<string, Promise<string[]>>();
+
+function normalizeCachePath(p: string): string {
+  const resolved = path.resolve(p);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+export function __clearCanonicalGitRootCacheForTests(): void {
+  canonicalGitRootInFlight.clear();
+  workspaceSettingsFilesInFlight.clear();
+}
+
+async function resolveCanonicalGitRootUncached(start: string): Promise<string | null> {
   let dir = start;
   for (;;) {
     const marker = path.join(dir, '.git');
@@ -149,18 +162,50 @@ async function findCanonicalGitRoot(start: string): Promise<string | null> {
   }
 }
 
-export async function workspaceSettingsFiles(workingDir: string): Promise<string[]> {
-  const cwd = path.resolve(workingDir);
+async function findCanonicalGitRoot(start: string): Promise<string | null> {
+  const resolvedStart = path.resolve(start);
+  const cacheKey = normalizeCachePath(resolvedStart);
+  const pending = canonicalGitRootInFlight.get(cacheKey);
+  if (pending) return await pending;
+  const run = resolveCanonicalGitRootUncached(resolvedStart);
+  canonicalGitRootInFlight.set(cacheKey, run);
+  try {
+    return await run;
+  } finally {
+    if (canonicalGitRootInFlight.get(cacheKey) === run) {
+      canonicalGitRootInFlight.delete(cacheKey);
+    }
+  }
+}
+
+async function resolveWorkspaceSettingsFilesUncached(cwd: string): Promise<string[]> {
   const real = await realpathOrSelf(cwd);
+  const starts = [...new Set([cwd, real])];
   const files: string[] = [];
-  for (const dir of new Set([cwd, real])) {
+  for (const dir of starts) {
     files.push(path.join(dir, '.claude', 'settings.json'), path.join(dir, '.claude', 'settings.local.json'));
   }
-  for (const start of new Set([cwd, real])) {
-    const gitRoot = await findCanonicalGitRoot(start);
+  const gitRoots = await Promise.all(starts.map((start) => findCanonicalGitRoot(start)));
+  for (const gitRoot of gitRoots) {
     if (gitRoot) files.push(path.join(gitRoot, '.claude', 'settings.local.json'));
   }
   return [...new Set(files)];
+}
+
+export async function workspaceSettingsFiles(workingDir: string): Promise<string[]> {
+  const cwd = path.resolve(workingDir);
+  const cacheKey = normalizeCachePath(cwd);
+  const pending = workspaceSettingsFilesInFlight.get(cacheKey);
+  if (pending) return [...(await pending)];
+  const run = resolveWorkspaceSettingsFilesUncached(cwd);
+  workspaceSettingsFilesInFlight.set(cacheKey, run);
+  try {
+    return [...(await run)];
+  } finally {
+    if (workspaceSettingsFilesInFlight.get(cacheKey) === run) {
+      workspaceSettingsFilesInFlight.delete(cacheKey);
+    }
+  }
 }
 
 export async function findWorkspaceSettingsOverride(workingDir: string): Promise<WorkspaceSettingsOverride | null> {

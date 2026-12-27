@@ -20,7 +20,7 @@ export function createHostTaskRuntimePlugins({
 }: {
   getMaker(): Pick<Maker, 'getSession' | 'createSession' | 'closeSession'>;
   pluginHost: PluginHost;
-  selection: Pick<RuntimeSelection, 'readSessionRuntimeProfiles' | 'applyPluginRoute'>;
+  selection: Pick<RuntimeSelection, 'readSessionRuntimeProfiles' | 'applyPluginRoute' | 'getPendingSwitchIntent'>;
   publish(event: Record<string, unknown>): void;
   log: Pick<Logger, 'info'>;
   readClaudeApiKey?(): string | null;
@@ -34,6 +34,7 @@ export function createHostTaskRuntimePlugins({
   const turnGuard = new AsyncLocalStorage<() => void>();
   const prepare = createPrepareTaskRuntimePluginTurn({
     maker, runtimePluginControl, readSessionRuntimeProfiles: selection.readSessionRuntimeProfiles,
+    readPendingSelection: sessionId => selection.getPendingSwitchIntent(sessionId),
     isPluginModelRouteAvailableNow: pluginHost.isPluginModelRouteAvailableNow, log, readClaudeApiKey,
     applyRoute(id, route, assertVerdict) {
       const assertTurn = turnGuard.getStore();

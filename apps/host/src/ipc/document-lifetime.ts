@@ -50,11 +50,13 @@ type Scope = { stream?: Stream; document: string; instance: string; owner: HostI
 const deny = (): never => { throwIpcError('PERMISSION_DENIED', 'The window document or directory selection is no longer authorized'); };
 const regionalTickets = new WeakMap<object, (original: Stream, ticket: unknown, instance: string, stamp: HostIpcOwnerStamp) => string>();
 const contexts = new WeakMap<object, {
+  scope: Scope;
   binding?: AnyWindowBinding;
   isCaptureRetiring?: () => boolean;
   documentId: string;
   streamId?: string;
   signal: AbortSignal;
+  endedNormally(): boolean;
   check(): void;
   capture(sessionId: string, retained: readonly ProjectRootIdentity[]): {
     assertCurrent(): void;
@@ -81,6 +83,12 @@ export function getHostCaptureTrafficBinding(context: object): {
   return { binding: life.binding, isRetiring: () => life.isCaptureRetiring?.() === true };
 }
 
+export function hostDocumentEnding(context: object): () => boolean {
+  const life = contexts.get(context) ?? deny();
+  life.check();
+  return life.endedNormally;
+}
+
 export function requireHostWindowDocument(context: object) {
   const life = contexts.get(context) ?? deny();
   life.check();
@@ -90,10 +98,38 @@ export function requireHostWindowDocument(context: object) {
   return Object.freeze({ documentId: life.documentId, streamId, signal: life.signal, ...binding });
 }
 
+export function captureMediaWindow(context: object) {
+  const { scope, check } = contexts.get(context) ?? deny();
+  const { connectionGeneration } = requireHostWindowBinding(context);
+  const stream = scope.stream;
+  if (!stream?.windowKey || !stream.windowSignal || stream.windowSignal.aborted) return deny();
+  return { instanceId: scope.instance, documentId: scope.document, streamId: stream.id,
+    connectionGeneration, key: stream.windowKey, signal: stream.windowSignal, check };
+}
+
 export function getHostDocumentLifetime(context: object) {
   const life = contexts.get(context) ?? deny();
   life.check();
   return life.signal;
+}
+
+type MainWindowWatch = Readonly<{ instance: string; listener: () => void }>;
+const mainWindowWatches = new Set<MainWindowWatch>();
+const mainWindowInstances = new Set<string>();
+
+function mainWindowConnected(instance: string, watches: Iterable<MainWindowWatch> = [...mainWindowWatches]) {
+  mainWindowInstances.add(instance);
+  for (const watch of watches) {
+    if (watch.instance !== instance || !mainWindowWatches.has(watch)) continue;
+    try { watch.listener(); } catch {}
+  }
+}
+
+export function onHostMainWindowConnected(instance: string, listener: () => void): () => void {
+  const watch = { instance, listener };
+  mainWindowWatches.add(watch);
+  if (mainWindowInstances.has(instance)) mainWindowConnected(instance, [watch]);
+  return () => { mainWindowWatches.delete(watch); };
 }
 
 const nativeWindows = new WeakMap<object, { ticket: string; key: KeyObject }>();
@@ -272,7 +308,7 @@ export function createHostDocumentRegistry(now = Date.now) {
   type Document = {
     document: string; created: number; born: number; ticket: string; abort: AbortController; expires: number; timer?: NodeJS.Timeout;
     pending?: () => boolean; instance: string; windowBinding?: AnyWindowBinding; captureRetiring?: boolean;
-    closeReason?: 'explicit' | 'expired' | 'stream-closed'; stream?: Stream; used: Map<string, number>;
+    closeReason?: 'explicit' | 'expired' | 'stream-closed'; streamOutlived?: boolean; stream?: Stream; used: Map<string, number>;
   };
   const trackDocument = createMediaRoster();
   const active = new Map<string, Document>();
@@ -294,6 +330,7 @@ export function createHostDocumentRegistry(now = Date.now) {
     retired.set(id, created);
     if (life) {
       life.closeReason = reason;
+      life.streamOutlived = !!life.stream && !life.stream.signal.aborted;
       if (life.stream && isCaptureTrafficWindowBinding(life.windowBinding)) {
         retiredCaptureTickets.set(id, { stream: life.stream, instance: life.instance, ticket: life.ticket });
       }
@@ -404,6 +441,7 @@ export function createHostDocumentRegistry(now = Date.now) {
         }
       }, { once: true, signal: next.abort.signal });
       arm(id, next, born + DOCUMENT_LIFETIME_MS);
+      if (windowBinding?.windowRole === 'main' && !isCaptureTrafficWindowBinding(windowBinding)) mainWindowConnected(scope.instance);
       return next.ticket;
     },
     bind(context: object, scope: Scope, ticket: unknown, checkOwner: () => boolean, writable: boolean, args: unknown[], packet?: unknown, reply?: ReplyTransport) {
@@ -427,11 +465,13 @@ export function createHostDocumentRegistry(now = Date.now) {
       }
       let captured = false;
       contexts.set(context, {
+        scope,
         binding: life.windowBinding,
         documentId: life.document,
         streamId: life.stream?.id,
         isCaptureRetiring: isCaptureTrafficWindowBinding(life.windowBinding) ? () => life.captureRetiring === true : undefined,
         signal: life.abort.signal,
+        endedNormally: () => life.abort.signal.aborted && life.closeReason === 'explicit' && life.streamOutlived === true,
         check,
         capture(sessionId, retained) {
         check();

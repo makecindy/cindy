@@ -2,8 +2,16 @@ import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 
 const sessionWrites = new Map<string, number | 'handover'>();
 
+function sessionWriteKey(sessionId: string) {
+  return `${getCurrentDbClientSnapshot()?.clientEpoch}:${sessionId}`;
+}
+
+export function isSessionClearInProgress(sessionId: string): boolean {
+  return typeof sessionWrites.get(sessionWriteKey(sessionId)) === 'number';
+}
+
 export function tryBeginSessionWrite(sessionId: string, operation: 'clear' | 'handover') {
-  const key = `${getCurrentDbClientSnapshot()?.clientEpoch}:${sessionId}`;
+  const key = sessionWriteKey(sessionId);
   const current = sessionWrites.get(key);
   if (current === 'handover' || (operation === 'handover' && current !== undefined)) return null;
   sessionWrites.set(key, operation === 'handover' ? operation : (current ?? 0) + 1);

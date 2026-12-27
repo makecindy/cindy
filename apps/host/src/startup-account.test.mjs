@@ -88,6 +88,12 @@ function testAccountReader(deps) {
   });
 }
 
+const maintenanceChecks = new Map();
+function maintenanceCheckFor(ownerId) {
+  if (!maintenanceChecks.has(ownerId)) maintenanceChecks.set(ownerId, async () => {});
+  return maintenanceChecks.get(ownerId);
+}
+
 function setup(overrides = {}) {
   const opens = [];
   const steps = [];
@@ -105,6 +111,12 @@ function setup(overrides = {}) {
     getActiveAppSession: () => ({ mode: 'cloud', dataOwnerId: null, generation: 0 }),
     acquireHostRuntimeLease: () => ({ held: true, release() {} }),
     profileOccupancy: { admission: null },
+    maintenanceSupervision: {
+      openDatabasePorts: (ownerId) => {
+        steps.push(`maintenance-ports:${ownerId}`);
+        return { checkMaintenance: maintenanceCheckFor(ownerId) };
+      },
+    },
     createDesktopScanner: () => async () => [], hostLog: { info() {} }, OwnerDatabaseError, HostProfileInUseError,
     imClaimPersistence: () => ({ recover() {} }),
     HostAccountMismatchError, HostSignInRequiredError,
@@ -192,7 +204,8 @@ test('matching owner authentication proceeds to its own database', async () => {
   assert.equal(h.opens.length, 1);
   assert.equal(h.opens[0].ownerId, 'account-b');
   assert.equal(h.opens[0].admission, admission);
-  assert.deepEqual(h.steps, ['owner:account-b', 'boundary:account-b', 'open']);
+  assert.equal(h.opens[0].checkMaintenance, maintenanceCheckFor('account-b'));
+  assert.deepEqual(h.steps, ['owner:account-b', 'boundary:account-b', 'maintenance-ports:account-b', 'open']);
 });
 
 test('an explicit owner cannot open private data without a verified login', async () => {

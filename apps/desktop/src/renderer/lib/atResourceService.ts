@@ -3,6 +3,7 @@ import { getDataOwnerGeneration, type DataOwnerGeneration } from '@/contexts/dat
 import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import type { Session } from '@/lib/ccAgent.types';
 import { buildSessionDeepLink, strictEncodeURIComponent } from '@/lib/deepLink';
+import { normalizeSearchText } from '@cindy/maker-shared/search-text';
 import {
   conversationSearchTitle,
   type ConversationSearchResponse,
@@ -32,6 +33,7 @@ export interface AtResourceItem {
   iconDataUrl?: string;
   _nameLower?: string;
   _relPathLower?: string;
+  _storedLower?: { name: string; relPath: string };
 }
 
 export interface ScanResult {
@@ -160,6 +162,20 @@ function normalizedBrowserPageTitle(value: string): string {
 type RawWorkspaceScan = Awaited<ReturnType<typeof window.electronAPI.maker.scanAtResources>>;
 type RawContextScan = Awaited<ReturnType<typeof window.electronAPI.maker.listAtContext>>;
 
+export function resourceSearchKeys(
+  name: string,
+  relPath: string,
+): Pick<AtResourceItem, '_nameLower' | '_relPathLower' | '_storedLower'> {
+  const stored = { name: name.toLowerCase(), relPath: relPath.toLowerCase() };
+  const _nameLower = normalizeSearchText(name);
+  const _relPathLower = normalizeSearchText(relPath);
+  return {
+    _nameLower,
+    _relPathLower,
+    ...(stored.name !== _nameLower || stored.relPath !== _relPathLower ? { _storedLower: stored } : {}),
+  };
+}
+
 function normalizeWorkspaceResources(res: RawWorkspaceScan | null): AtResourceItem[] {
   const agents: AtResourceItem[] = [];
   const files: AtResourceItem[] = [];
@@ -172,8 +188,7 @@ function normalizeWorkspaceResources(res: RawWorkspaceScan | null): AtResourceIt
     agents.push({
       type: 'agent', name: item.name, relPath: item.relPath,
       description: item.description,
-      _nameLower: item.name.toLowerCase(),
-      _relPathLower: item.relPath.toLowerCase(),
+      ...resourceSearchKeys(item.name, item.relPath),
     });
   }
   for (const item of res?.items ?? []) {
@@ -185,14 +200,12 @@ function normalizeWorkspaceResources(res: RawWorkspaceScan | null): AtResourceIt
       }
       files.push({
         type: 'file', name: item.name, relPath: item.relPath,
-        _nameLower: item.name.toLowerCase(),
-        _relPathLower: item.relPath.toLowerCase(),
+        ...resourceSearchKeys(item.name, item.relPath),
       });
     } else if (item.type === 'dir') {
       dirs.push({
         type: 'dir', name: item.name, relPath: item.relPath,
-        _nameLower: item.name.toLowerCase(),
-        _relPathLower: item.relPath.toLowerCase(),
+        ...resourceSearchKeys(item.name, item.relPath),
       });
     }
   }
@@ -211,8 +224,7 @@ function normalizeContextResources(contextResult: RawContextScan | null): AtReso
       name: tab.title,
       relPath,
       description: tab.url,
-      _nameLower: tab.title.toLowerCase(),
-      _relPathLower: `${tab.url} ${tab.tabId}`.toLowerCase(),
+      ...resourceSearchKeys(tab.title, `${tab.url} ${tab.tabId}`),
     });
   }
   const seenDesktopWindows = new Set<string>();
@@ -234,8 +246,10 @@ function normalizeContextResources(contextResult: RawContextScan | null): AtReso
       name: appWindow.title,
       relPath,
       description: appWindow.appName,
-      _nameLower: appWindow.title.toLowerCase(),
-      _relPathLower: `${appWindow.appName} ${appWindow.pid} ${appWindow.windowId}`.toLowerCase(),
+      ...resourceSearchKeys(
+        appWindow.title,
+        `${appWindow.appName} ${appWindow.pid} ${appWindow.windowId}`,
+      ),
     });
   }
   return contextual;
@@ -265,9 +279,10 @@ function normalizeHistoricalTaskResources(
       name: title,
       relPath,
       ...(description ? { description } : {}),
-      _nameLower: title.toLowerCase(),
-      _relPathLower: `${title} ${description} ${oneLineText(session.workingDir, 2_000)}`
-        .toLowerCase(),
+      ...resourceSearchKeys(
+        title,
+        `${title} ${description} ${oneLineText(session.workingDir, 2_000)}`,
+      ),
     });
   }
   return historicalTasks;
@@ -292,9 +307,10 @@ function normalizeHistoricalTaskSearchResources(
       name: title,
       relPath: buildSessionDeepLink(taskId, { deviceId }),
       ...(description ? { description } : {}),
-      _nameLower: title.toLowerCase(),
-      _relPathLower: `${title} ${description} ${oneLineText(session.workingDir, 2_000)}`
-        .toLowerCase(),
+      ...resourceSearchKeys(
+        title,
+        `${title} ${description} ${oneLineText(session.workingDir, 2_000)}`,
+      ),
     });
   }
   return historicalTasks;
@@ -509,9 +525,17 @@ export function scoreAtResourceItem(item: AtResourceItem, q: string): number {
 
 function scoreItem(item: AtResourceItem, q: string): number {
   if (!q) return 1;
-  const name = item._nameLower ?? item.name.toLowerCase();
-  const rel = item._relPathLower ?? item.relPath.toLowerCase();
+  const score = scoreText(
+    item._nameLower ?? normalizeSearchText(item.name),
+    item._relPathLower ?? normalizeSearchText(item.relPath),
+    q,
+  );
+  return item._storedLower
+    ? Math.max(score, scoreText(item._storedLower.name, item._storedLower.relPath, q))
+    : score;
+}
 
+function scoreText(name: string, rel: string, q: string): number {
   if (name.startsWith(q)) return 1000 - name.length;
   if (name.includes(q)) return 500 - name.length;
 
@@ -599,7 +623,7 @@ export function filterAtResources(
   query: string,
   limit?: number,
 ): AtResourceItem[] {
-  const q = query.trim().toLowerCase();
+  const q = normalizeSearchText(query.trim());
   const resultLimit = limit ?? (
     q ? AT_MENTION_SEARCH_RESULT_LIMIT : EMPTY_QUERY_RESULT_LIMIT
   );

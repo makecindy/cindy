@@ -115,27 +115,36 @@ function paceState(
   windows: readonly ProviderGroupMemberQuota[] | null,
   now: number,
   creditExpiries: readonly number[] = [],
+  headroomWindows: readonly ProviderGroupMemberQuota[] | null = windows,
 ) {
   const pace = windows ? paceOf(windows, now, creditExpiries) : null;
   return {
     urgency: pace?.urgency ?? null, quota: pace?.window ?? null,
-    headroom: windows && windows.length > 0 ? Math.max(0, 100 - Math.max(...windows.map((w) => w.usedPercent))) : null,
+    headroom: headroomWindows && headroomWindows.length > 0
+      ? Math.max(0, 100 - Math.max(...headroomWindows.map((w) => w.usedPercent)))
+      : null,
   };
+}
+
+function isShortWindowMs(windowMs: number): boolean {
+  return windowMs > 0 && windowMs <= FIVE_HOURS_MS;
 }
 
 export function quotaWindowsScheduleState(windows: readonly ProviderGroupMemberQuota[], now: number) {
   const live = windows.filter((w) => w.resetAtMs === null || w.resetAtMs > now);
   const full = live.filter((w) => w.usedPercent >= 100);
-  const long = live.filter((w) => w.windowMs > FIVE_HOURS_MS);
-  const paced = long.length > 0 ? long : live;
+  const long = live.filter((w) => !isShortWindowMs(w.windowMs));
+  const timedLong = long.filter((w) => w.windowMs > 0);
+  const paced = timedLong.length > 0 ? timedLong : long.length > 0 ? long : live;
+  const headroomWindows = long.length > 0 ? long : live;
   const minWindowLeft = tightestLeft(live.map((w) => liveWindowLeft(w.usedPercent, w.resetAtMs, now)));
   return {
     limited: full.length > 0,
     resetAtMs: full.length > 0 && full.every((w) => w.resetAtMs !== null) ? Math.max(...full.map((w) => w.resetAtMs!)) : null,
-    fiveHourTight: live.some((w) => w.windowMs <= FIVE_HOURS_MS && fiveHourTight(w.usedPercent, w.resetAtMs, now)),
-    fiveHourLeft: tightestLeft(live.filter((w) => w.windowMs <= FIVE_HOURS_MS).map((w) => fiveHourLeft(w.usedPercent, w.resetAtMs, now))),
+    fiveHourTight: live.some((w) => isShortWindowMs(w.windowMs) && fiveHourTight(w.usedPercent, w.resetAtMs, now)),
+    fiveHourLeft: tightestLeft(live.filter((w) => isShortWindowMs(w.windowMs)).map((w) => fiveHourLeft(w.usedPercent, w.resetAtMs, now))),
     ...(minWindowLeft !== null ? { minWindowLeft } : {}),
-    ...paceState(paced.length > 0 ? paced : null, now),
+    ...paceState(paced.length > 0 ? paced : null, now, [], headroomWindows.length > 0 ? headroomWindows : null),
   };
 }
 

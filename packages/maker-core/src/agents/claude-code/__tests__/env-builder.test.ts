@@ -5,6 +5,7 @@ import type { AgentRuntimeConfig } from '../../../interfaces/runtime-config.js';
 import {
   EXPLORE_INHERIT_CAP_DISABLE_ENV,
   SENSITIVE_ANTHROPIC_ENV_KEYS,
+  applyClaudeContextWindow,
   applyClaudeEntrypoint,
   applyExploreInheritCapEnv,
   applySubagentModelEnv,
@@ -629,35 +630,58 @@ describe('buildClaudeEnv', () => {
       restore('NODE_DEBUG', origNodeDebug);
     });
 
-    it('injects ANTHROPIC_LOG=debug (full request incl. headers) + NODE_DEBUG when toggle on', async () => {
+    it('enables NODE_DEBUG without ANTHROPIC_LOG when toggle on', async () => {
       process.env.XDT_CC_DEBUG_NET = '1';
       delete process.env.ANTHROPIC_LOG;
       delete process.env.NODE_DEBUG;
 
       const env = await buildClaudeEnv(createAuthAdapter(), {});
 
-      expect(env.ANTHROPIC_LOG).toBe('debug');
+      expect(env).not.toHaveProperty('ANTHROPIC_LOG');
       expect(env.NODE_DEBUG).toBe('http,https,net,tls');
     });
 
-    it('does NOT inject ANTHROPIC_LOG / NODE_DEBUG when toggle off (env deleted)', async () => {
+    it('does not inject NODE_DEBUG when toggle off', async () => {
       delete process.env.XDT_CC_DEBUG_NET;
       delete process.env.ANTHROPIC_LOG;
       delete process.env.NODE_DEBUG;
 
       const env = await buildClaudeEnv(createAuthAdapter(), {});
 
-      expect(env.ANTHROPIC_LOG).toBeUndefined();
+      expect(env).not.toHaveProperty('ANTHROPIC_LOG');
       expect(env.NODE_DEBUG).toBeUndefined();
     });
 
-    it('respects an explicit ANTHROPIC_LOG override (escape hatch to降噪) when toggle on', async () => {
-      process.env.XDT_CC_DEBUG_NET = '1';
-      process.env.ANTHROPIC_LOG = 'info';
+    it.each([
+      { toggle: '1', mode: 'local' },
+      { toggle: undefined, mode: 'local' },
+      { toggle: '1', mode: 'remote' },
+    ] as const)(
+      'keeps SDK request logs off the stream-json stdout (toggle=$toggle, mode=$mode)',
+      async ({ toggle, mode }) => {
+        restore('XDT_CC_DEBUG_NET', toggle);
+        process.env.ANTHROPIC_LOG = 'debug';
 
-      const env = await buildClaudeEnv(createAuthAdapter(), {});
+        const env = await buildClaudeEnv(
+          createAuthAdapter(),
+          { behaviorFlags: { ANTHROPIC_LOG: 'info' } },
+          { mode },
+        );
 
-      expect(env.ANTHROPIC_LOG).toBe('info');
+        expect(env).not.toHaveProperty('ANTHROPIC_LOG');
+      },
+    );
+
+    it('removes differently cased ANTHROPIC_LOG names as well', async () => {
+      process.env.anthropic_log = 'debug';
+
+      try {
+        const env = await buildClaudeEnv(createAuthAdapter(), { behaviorFlags: { Anthropic_Log: 'info' } });
+
+        expect(Object.keys(env).filter((key) => key.toUpperCase() === 'ANTHROPIC_LOG')).toEqual([]);
+      } finally {
+        delete process.env.anthropic_log;
+      }
     });
   });
 
@@ -866,6 +890,162 @@ describe('buildClaudeEnv', () => {
       expect(env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST).toBe('1');
     });
   });
+
+  describe('parallel async env resolution', () => {
+    it('starts resolveClaudeToolSearch, resolveLocalEndpoint, and getAuthEnv concurrently', async () => {
+      const started: string[] = [];
+      let releaseToolSearch!: (value: string) => void;
+      let releaseEndpoint!: (value: string) => void;
+      let releaseAuthEnv!: (value: Record<string, string>) => void;
+      let releaseBarrier!: () => void;
+      const allStarted = new Promise<void>((resolve) => {
+        releaseBarrier = resolve;
+      });
+      const markStarted = (name: string) => {
+        started.push(name);
+        if (started.length === 3) releaseBarrier();
+      };
+
+      const config: AgentRuntimeConfig = {
+        resolveClaudeToolSearch: vi.fn(
+          () =>
+            new Promise<string>((resolve) => {
+              releaseToolSearch = resolve;
+              markStarted('toolSearch');
+            }),
+        ),
+        resolveLocalEndpoint: vi.fn(
+          () =>
+            new Promise<string>((resolve) => {
+              releaseEndpoint = resolve;
+              markStarted('endpoint');
+            }),
+        ),
+      };
+      const auth: AuthAdapter = {
+        ...createAuthAdapter(),
+        getAuthEnv: vi.fn(
+          () =>
+            new Promise<Record<string, string>>((resolve) => {
+              releaseAuthEnv = resolve;
+              markStarted('authEnv');
+            }),
+        ),
+      };
+
+      const pending = buildClaudeEnv(auth, config, {
+        mode: 'local',
+        credentialMode: 'gateway-key',
+      });
+      await allStarted;
+      expect(started).toEqual(['toolSearch', 'endpoint', 'authEnv']);
+
+      releaseAuthEnv({ ANTHROPIC_API_KEY: 'sk-parallel' });
+      releaseEndpoint('http://127.0.0.1:43210');
+      releaseToolSearch('auto:5');
+
+      const env = await pending;
+      expect(env.ENABLE_TOOL_SEARCH).toBe('auto:5');
+      expect(env.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:43210');
+      expect(env.ANTHROPIC_API_KEY).toBe('sk-parallel');
+    });
+
+    it('reuses preResolvedLocalEndpoint for local non-native spawns without invoking resolveLocalEndpoint again', async () => {
+      const resolveLocalEndpoint = vi.fn(async () => 'http://127.0.0.1:9999');
+      const config: AgentRuntimeConfig = {
+        endpoint: 'https://fallback.invalid',
+        remoteEndpoint: 'https://remote.invalid',
+        resolveLocalEndpoint,
+      };
+
+      const localEnv = await buildClaudeEnv(
+        createAuthAdapter({ ANTHROPIC_API_KEY: 'sk-local' }),
+        config,
+        {
+          mode: 'local',
+          credentialMode: 'provider-oauth',
+          preResolvedLocalEndpoint: 'http://127.0.0.1:54321',
+        },
+      );
+      expect(localEnv.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:54321');
+      expect(resolveLocalEndpoint).not.toHaveBeenCalled();
+
+      const nativeEnv = await buildClaudeEnv(createAuthAdapter({}), config, {
+        mode: 'local',
+        nativeCliAuth: true,
+        preResolvedLocalEndpoint: 'http://127.0.0.1:54321',
+      });
+      expect(nativeEnv.ANTHROPIC_BASE_URL).toBeUndefined();
+      expect(resolveLocalEndpoint).not.toHaveBeenCalled();
+
+      const remoteEnv = await buildClaudeEnv(createAuthAdapter({}), config, {
+        mode: 'remote',
+        preResolvedLocalEndpoint: 'http://127.0.0.1:54321',
+      });
+      expect(remoteEnv.ANTHROPIC_BASE_URL).toBe('https://remote.invalid');
+      expect(resolveLocalEndpoint).not.toHaveBeenCalled();
+    });
+
+    it('preserves deterministic error precedence (toolSearch -> endpoint -> authEnv) without unhandled rejections', async () => {
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown) => {
+        unhandled.push(reason);
+      };
+      process.on('unhandledRejection', onUnhandled);
+      try {
+        const endpointErr = new Error('endpoint failed');
+        const authErr = new Error('auth failed');
+        let rejectEndpoint!: (reason: unknown) => void;
+        let rejectAuth!: (reason: unknown) => void;
+
+        const pending1 = buildClaudeEnv(
+          {
+            ...createAuthAdapter(),
+            getAuthEnv: () =>
+              new Promise((_, reject) => {
+                rejectAuth = reject;
+              }),
+          },
+          {
+            resolveLocalEndpoint: () =>
+              new Promise((_, reject) => {
+                rejectEndpoint = reject;
+              }),
+          },
+          { mode: 'local' },
+        );
+        await Promise.resolve();
+        rejectAuth(authErr);
+        await Promise.resolve();
+        rejectEndpoint(endpointErr);
+        await expect(pending1).rejects.toBe(endpointErr);
+
+        const toolErr = new Error('toolSearch sync failure');
+        const pending2 = buildClaudeEnv(
+          {
+            ...createAuthAdapter(),
+            getAuthEnv: async () => {
+              throw authErr;
+            },
+          },
+          {
+            resolveClaudeToolSearch: () => {
+              throw toolErr;
+            },
+            resolveLocalEndpoint: async () => {
+              throw endpointErr;
+            },
+          },
+          { mode: 'local' },
+        );
+        await expect(pending2).rejects.toBe(toolErr);
+        await Promise.resolve();
+        expect(unhandled).toEqual([]);
+      } finally {
+        process.off('unhandledRejection', onUnhandled);
+      }
+    });
+  });
 });
 
 describe('applySubagentModelEnv', () => {
@@ -897,5 +1077,38 @@ describe('applySubagentModelEnv', () => {
     expect(env.CLAUDE_CODE_SUBAGENT_MODEL).toBe('xai/grok-4.5');
     applySubagentModelEnv(env, null);
     expect('CLAUDE_CODE_SUBAGENT_MODEL' in env).toBe(false);
+  });
+});
+
+describe('applyClaudeContextWindow', () => {
+  it('omits CLAUDE_AUTOCOMPACT_PCT_OVERRIDE for engine-native default on windows >= 100K', () => {
+    const env: Record<string, string> = { CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '80' };
+    applyClaudeContextWindow(env, 400_000, undefined);
+    expect(env.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe('400000');
+    expect(env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE).toBeUndefined();
+
+    const env1m: Record<string, string> = { CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '90' };
+    applyClaudeContextWindow(env1m, 1_000_000, undefined);
+    expect(env1m.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe('1000000');
+    expect(env1m.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE).toBeUndefined();
+  });
+
+  it('scales CLAUDE_AUTOCOMPACT_PCT_OVERRIDE below Claude 100K floor even in engine-native mode', () => {
+    const env: Record<string, string> = {};
+    applyClaudeContextWindow(env, 50_000, undefined);
+    expect(env.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe('50000');
+    expect(env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE).toBe('50');
+  });
+
+  it('applies explicit custom percentage on >= 100K windows and scales it below 100K', () => {
+    const env400k: Record<string, string> = {};
+    applyClaudeContextWindow(env400k, 400_000, 80);
+    expect(env400k.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe('400000');
+    expect(env400k.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE).toBe('80');
+
+    const env50k: Record<string, string> = {};
+    applyClaudeContextWindow(env50k, 50_000, 80);
+    expect(env50k.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe('50000');
+    expect(env50k.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE).toBe('40');
   });
 });

@@ -27,6 +27,33 @@ interface Binding {
   response?: ServerResponse;
 }
 
+export type StartupJobCancelOutcome = 'cancelled' | 'not-cancellable' | 'not-running';
+
+export interface StartupJobCancel<TScope> {
+  readonly path: string;
+  run(scope: TScope, jobId: string): StartupJobCancelOutcome;
+}
+
+const STARTUP_JOB_ID = /^[A-Za-z0-9-]{1,128}$/;
+
+async function readCancelBody(req: IncomingMessage): Promise<{ jobId: string; owner: string; generation: number } | null> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += (chunk as Buffer).length;
+    if (size > 1024) return null;
+    chunks.push(chunk as Buffer);
+  }
+  let body: unknown;
+  try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return null; }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+  const { jobId, owner, generation } = body as Record<string, unknown>;
+  if (Object.keys(body).sort().join(',') !== 'generation,jobId,owner') return null;
+  if (typeof jobId !== 'string' || !STARTUP_JOB_ID.test(jobId)) return null;
+  if (typeof owner !== 'string' || !owner || !Number.isSafeInteger(generation)) return null;
+  return { jobId, owner, generation: generation as number };
+}
+
 const VALID_PHASES = new Set(['preparing', 'copying', 'verifying', 'switching', 'cleaning']);
 
 export function normalizeWorkspaceStartupProgress(
@@ -59,6 +86,7 @@ export function createStartupProgressChannel<
   readonly subscribe: (listener: () => void) => () => void;
   readonly captureReader: (scope: TScope) => () => TProgress | null;
   readonly normalize?: (value: TProgress | null) => TProgress | null;
+  readonly cancel?: StartupJobCancel<TScope>;
 }) {
   let opener: { scope: TScope; current: () => boolean } | undefined;
   const producer = new AsyncLocalStorage<object>();
@@ -100,7 +128,8 @@ export function createStartupProgressChannel<
   return {
     finish,
     matches(pathname: string, headers: IncomingMessage['headers']) {
-      return pathname === options.route.path || pathname === options.route.bind || headers[options.route.header] !== undefined;
+      return pathname === options.route.path || pathname === options.route.bind
+        || (options.cancel !== undefined && pathname === options.cancel.path) || headers[options.route.header] !== undefined;
     },
     async open<T>(scope: TScope, current: () => boolean, run: () => Promise<T>): Promise<T> {
       finish(false);
@@ -166,7 +195,23 @@ export function createStartupProgressChannel<
         });
       }
       const binding = typeof handle === 'string' ? bindings.get(handle) : undefined;
-      if (!opener || !binding || binding.challenge !== challenge || pathname !== options.route.path) return reply(403);
+      const cancel = options.cancel !== undefined && pathname === options.cancel.path ? options.cancel : undefined;
+      if (!opener || !binding || binding.challenge !== challenge || (pathname !== options.route.path && !cancel)) return reply(403);
+      if (cancel) {
+        if (req.method !== 'POST') return reply(403);
+        const active = opener;
+        const body = await readCancelBody(req);
+        if (res.destroyed) return;
+        if (opener !== active || !active.current()) return reply(403);
+        if (!body || body.owner !== active.scope.owner || body.generation !== active.scope.generation) return reply(403);
+        const outcome = cancel.run(active.scope, body.jobId);
+        if (outcome === 'not-running') return reply(409, { error: 'PRECONDITION_FAILED' });
+        if (outcome === 'cancelled') {
+          read = options.captureReader(active.scope);
+          publish(false);
+        }
+        return reply(200, { cancelled: outcome === 'cancelled' });
+      }
       if (req.method === 'POST') return reply(200, frame(false));
       if (req.method !== 'GET' || binding.response) return reply(403);
       binding.response = res;

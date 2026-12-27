@@ -5,6 +5,7 @@ import ts from 'typescript';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import { buildGhostToolsJson, expandGhostCommand } from '@cindy/maker-shared/ghost-command';
 import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
+import { setActiveSelfHostedRelay } from '@/device-link/selfHostedRelayRouting';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import {
   clearComposerPluginCache,
@@ -17,6 +18,18 @@ import {
 import type { QueuedRemoteMessage } from '@/session/types';
 import type { DurableOutboxRecord } from '@/session/durableOutbox';
 import { endOutboxBackgroundSend } from '@/session/outboxBackgroundSend';
+
+const disk = vi.hoisted(() => ({ contents: undefined as string | undefined }));
+vi.mock('expo-file-system', () => ({
+  Paths: { cache: '/cache' },
+  File: class {
+    get exists() { return disk.contents !== undefined; }
+    get size() { return Buffer.byteLength(disk.contents ?? ''); }
+    async text() { return disk.contents ?? ''; }
+    write(value: string) { disk.contents = value; }
+    delete() { disk.contents = undefined; }
+  },
+}));
 
 const bridgeSource = ts.createSourceFile('MobileOutboxBridge.tsx', readFileSync(resolve(
   process.cwd(), 'src/session/MobileOutboxBridge.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -63,6 +76,76 @@ afterEach(() => {
   clearComposerPluginCache();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+describe('composer icon disk cache', () => {
+  const iconRef = 'a'.repeat(32);
+  const iconDataUrl = 'data:image/png;base64,ICON';
+  const relay = {
+    relayId: 'test', name: 'Test', baseUrl: 'https://relay.example.test',
+    credential: null, signing: null,
+  };
+
+  async function seed() {
+    setMobileAuthOwner('disk-owner');
+    await harness([{ ...plugin, iconRef, iconDataUrl }]).maker.listComposerPlugins('/project');
+    clearComposerPluginCache();
+  }
+
+  afterEach(async () => {
+    setActiveSelfHostedRelay(null);
+    setMobileAuthOwner(null);
+    await vi.waitFor(() => expect(disk.contents).toBeUndefined());
+  });
+
+  it('advertises persisted icons after a cold start and resolves reference-only responses', async () => {
+    await seed();
+    const { maker, invoke } = harness([{ ...plugin, iconRef }]);
+    expect(await maker.listComposerPlugins('/project')).toEqual([{ ...plugin, iconRef, iconDataUrl }]);
+    expect(invoke).toHaveBeenCalledWith('task-host', 'ghosts:composer-list',
+      ['/project', { iconRefs: 1, knownIcons: [iconRef] }]);
+  });
+
+  it.each(['account', 'relay', 'logout', 'device revocation', 'corrupt', 'oversized'] as const)(
+    'falls back to a full response after %s',
+    async (reason) => {
+      await seed();
+      expect(disk.contents).toBeDefined();
+      if (reason === 'account') setMobileAuthOwner('another-owner');
+      if (reason === 'relay') setActiveSelfHostedRelay(relay);
+      if (reason === 'logout') setMobileAuthOwner(null);
+      if (reason === 'device revocation') evictComposerPluginCacheForDevice('task-host');
+      if (reason === 'corrupt') disk.contents = '{';
+      if (reason === 'oversized') disk.contents = 'a'.repeat(9 * 1024 * 1024);
+      const { maker, invoke } = harness();
+      await maker.listComposerPlugins('/project');
+      expect(invoke).toHaveBeenCalledWith('task-host', 'ghosts:composer-list', ['/project', { iconRefs: 1 }]);
+      await vi.waitFor(() => expect(disk.contents).toBeUndefined());
+    },
+  );
+
+  it('hydrates icons persisted for a restored self-hosted relay', async () => {
+    setActiveSelfHostedRelay(relay);
+    await seed();
+    const { maker, invoke } = harness([{ ...plugin, iconRef }]);
+    expect((await maker.listComposerPlugins('/project'))[0]?.iconDataUrl).toBe(iconDataUrl);
+    expect(invoke).toHaveBeenCalledWith('task-host', 'ghosts:composer-list',
+      ['/project', { iconRefs: 1, knownIcons: [iconRef] }]);
+  });
+
+  it('keeps an oversized icon usable in the response without persisting it', async () => {
+    setMobileAuthOwner('disk-owner');
+    const oversized = { ...plugin, iconRef, iconDataUrl: iconDataUrl + 'A'.repeat(1024 * 1024) };
+    expect(await harness([oversized]).maker.listComposerPlugins('/project')).toEqual([oversized]);
+    expect(disk.contents).toBeUndefined();
+  });
+
+  it('does not advertise icons cached for another device', async () => {
+    await seed();
+    const { maker, invoke } = harness([plugin], 'another-host');
+    await maker.listComposerPlugins('/project');
+    expect(invoke).toHaveBeenCalledWith('another-host', 'ghosts:composer-list', ['/project', { iconRefs: 1 }]);
+  });
 });
 
 describe('actual durable outbox plugin delivery', () => {

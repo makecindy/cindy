@@ -320,4 +320,30 @@ describe('WorktreeRestoreBanner', () => {
     mountBanner();
     expect(await screen.findByTestId('worktree-restore-banner')).toBeTruthy();
   });
+
+  it('cancels deferred status check on rapid session switch and falls back when rAF is paused in background windows', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal('requestAnimationFrame', vi.fn(() => 99));
+      vi.stubGlobal('cancelAnimationFrame', vi.fn());
+
+      const view = render(banner('rapid-s1'));
+      expect(mocks.restoreStatus).not.toHaveBeenCalled();
+
+      view.rerender(banner('rapid-s2'));
+      expect(mocks.restoreStatus).not.toHaveBeenCalled();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(32);
+      });
+      expect(mocks.restoreStatus).toHaveBeenCalledTimes(1);
+      expect(mocks.restoreStatus).toHaveBeenCalledWith('rapid-s2');
+      expect(screen.getByTestId('worktree-restore-banner')).toBeTruthy();
+      expect(mocks.addSessionAttention).toHaveBeenCalledWith('rapid-s2', 'error');
+      view.unmount();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
 });

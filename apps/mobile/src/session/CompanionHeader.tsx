@@ -8,6 +8,7 @@ import { RemoteCompanionAvatar } from '@/components/RemoteCompanionAvatar';
 import { iconSize, radius, spacing, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { CHAT_HEADER_GLYPH_STROKE, CHAT_HEADER_MARK_SIZE, ChatIdentityHeader, ChatIdentitySubtitle } from './ChatIdentityHeader';
 import { HomeHeaderGlassButton } from './HomeHeaderGlassButton';
+import type { SessionSidebarToggleState } from './SessionSidebarToggleButton';
 import { CompanionThreadIndex, type ProfileSession } from './CompanionThreadIndex';
 import { useRemoteCompanionQuery } from './useRemoteCompanionQuery';
 import { CompanionGlanceSheet } from './CompanionGlanceSheet';
@@ -23,6 +24,7 @@ const PRESENCE_DOT = 6;
 
 export function CompanionHeader(props: {
   nativeHeader?: boolean;
+  sidebarToggle?: SessionSidebarToggleState;
   topicsEnabled?: boolean;
   resource: RemoteResource; deviceId: string; deviceName: string; online: boolean;
   avatarOnline?: boolean;
@@ -36,7 +38,7 @@ export function CompanionHeader(props: {
   return <CompanionHeaderContent key={accountGeneration} {...props} />;
 }
 
-function CompanionHeaderContent({ nativeHeader, topicsEnabled = false, resource, deviceId, deviceName, online, avatarOnline = online, working = false, sessionId, onSearch, onBack, settingsRequest, beginDeletion }: Parameters<typeof CompanionHeader>[0]) {
+function CompanionHeaderContent({ nativeHeader, sidebarToggle, topicsEnabled = false, resource, deviceId, deviceName, online, avatarOnline = online, working = false, sessionId, onSearch, onBack, settingsRequest, beginDeletion }: Parameters<typeof CompanionHeader>[0]) {
   const { t, i18n } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -75,7 +77,7 @@ function CompanionHeaderContent({ nativeHeader, topicsEnabled = false, resource,
     <ChatIdentitySubtitle>{subtitleText}</ChatIdentitySubtitle>
   </View>;
   return <>
-    <ChatIdentityHeader testIDPrefix="companion" routeOwnsBackdrop nativeHeader={nativeHeader}
+    <ChatIdentityHeader testIDPrefix="companion" routeOwnsBackdrop nativeHeader={nativeHeader} sidebarToggle={sidebarToggle}
       mark={<>
         <RemoteCompanionAvatar avatar={resource.display.avatar} name={name} deviceId={deviceId} online={avatarOnline} size={CHAT_HEADER_MARK_SIZE} framed />
         <CompanionPresenceRing active={working} width={1.5} />

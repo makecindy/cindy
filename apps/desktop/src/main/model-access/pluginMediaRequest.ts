@@ -25,6 +25,7 @@ export interface PluginMediaRequestContext {
   sessionId?: string;
   isCurrent(): boolean;
   resolveAudio(hash: string): Promise<string | undefined>;
+  writeFence?: () => void;
 }
 
 interface Dependencies {
@@ -242,6 +243,7 @@ export function createPluginMediaRequester(deps: Dependencies) {
       if (operation === 'image.generate' || operation === 'video.generate') {
         if (!context.isCurrent() || !deps.allowsModel(model, operation)) return denied();
         billing = await deps.prepareBilling({ model, sessionId: context.sessionId,
+          ...(context.writeFence ? { preSend: context.writeFence } : {}),
           ...(settlementObserver && operation === 'video.generate' && pollGuide ? {
             onVideoFinal: async (projection, target) => {
               finalBilling.projection = projection;

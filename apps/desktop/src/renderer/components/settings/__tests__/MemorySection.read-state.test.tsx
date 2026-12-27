@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -32,7 +31,7 @@ function mount(read: ReadMemorySettings) {
       },
     },
   } });
-  render(<MemoryRouter><ConfirmDialogProvider><MemorySection /></ConfirmDialogProvider></MemoryRouter>);
+  render(<ConfirmDialogProvider><MemorySection openEntries={vi.fn()} /></ConfirmDialogProvider>);
   return () => listeners.forEach(listener => listener({
     section: 'memory', ownerStamp: { dataOwnerId: 'memory-fixture', ownerGeneration: 17 },
   }));

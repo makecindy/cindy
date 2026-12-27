@@ -324,6 +324,20 @@ describe('createPendingWriteTracker', () => {
     release();
   });
 
+  it('compares array fields by element value so matching extraDirs echoes do not trigger reseed', () => {
+    const tracker = createPendingWriteTracker();
+    const release = tracker.track('s1', ['extraDirs']);
+    expect(tracker.filterPatch('s1', { extraDirs: ['/a', '/b'] }, { extraDirs: ['/a', '/b'] })).toEqual({});
+    expect(tracker.consumeMaskedPush('s1', ['extraDirs'])).toBe(false);
+    tracker.noteMaskedValue('s1', 'extraDirs', ['/a', '/b'], ['/a', '/b']);
+    expect(tracker.consumeMaskedPush('s1', ['extraDirs'])).toBe(false);
+    expect(tracker.filterPatch('s1', { extraDirs: ['/a', '/c'] }, { extraDirs: ['/a', '/b'] })).toEqual({});
+    expect(tracker.consumeMaskedPush('s1', ['extraDirs'])).toBe(true);
+    tracker.noteMaskedValue('s1', 'extraDirs', ['/a'], ['/a', '/b']);
+    expect(tracker.consumeMaskedPush('s1', ['extraDirs'])).toBe(true);
+    release();
+  });
+
   it('遮蔽标记随计数归零清除,不污染下一笔写;无遮蔽时 consume 为 false', () => {
     const tracker = createPendingWriteTracker();
     const r1 = tracker.track('s1', ['title']);

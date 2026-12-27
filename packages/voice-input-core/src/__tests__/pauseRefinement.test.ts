@@ -98,6 +98,7 @@ function setup(
     submitted,
     applied,
     events,
+    emit: (value: AsrEvent) => event(value),
     say,
     finish,
   };
@@ -233,6 +234,23 @@ describe("long dictation sentence boundaries", () => {
 });
 
 describe("pause refinement", () => {
+  it("keeps the preview tail visible across refinement and out of partial fallback", async () => {
+    const h = setup();
+    await h.controller.start();
+    h.emit({ type: "partial", text: "第一句。第二句", submissionText: "第一句。", at: Date.now() });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(h.requests.map(request => request.text)).toEqual(["第一句。"]);
+    await h.finish(0, "第一句话。");
+    expect(h.drafts.mock.calls.at(-1)?.[0]).toBe("第一句话。第二句");
+    const stopping = h.controller.stop();
+    await vi.advanceTimersByTimeAsync(500);
+    await stopping;
+    expect(h.submitted).toHaveBeenCalledExactlyOnceWith(
+      "第一句话。",
+      expect.objectContaining({ basedOnText: "第一句。" }),
+    );
+  });
+
   it("starts at the later quiet deadline between watchdog ticks and clears it on cancel", async () => {
     const h = setup();
     await h.controller.start();

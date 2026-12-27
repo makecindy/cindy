@@ -30,6 +30,15 @@ function referenceQuery(db: Database.Database): string {
     + `FROM sessions${hasRemote ? ' WHERE remote_host_id IS NULL' : ''}`;
 }
 
+export function isHostLeaseDatabaseName(name: string): boolean {
+  return name === 'cindy-host-service.lock.db'
+    || (name.startsWith('cindy-host-runtime-') && name.endsWith('.lock.db'));
+}
+
+export function isVerifiedHostLeaseSchema(db: { prepare(sql: string): { get(): unknown } }): boolean {
+  return !db.prepare("SELECT 1 FROM sqlite_schema WHERE NOT (type = 'table' AND name = 'ownership_lock') LIMIT 1").get();
+}
+
 export function scanWorktreeReferenceFiles(
   filesystem: typeof fs,
   paths: typeof path,
@@ -37,10 +46,13 @@ export function scanWorktreeReferenceFiles(
   read: (file: string, isCurrent: boolean) => void,
 ): void {
   const root = paths.dirname(currentPath);
+  const currentName = paths.basename(currentPath);
   const list = () => filesystem.readdirSync(root).filter((name) => /^(?:cindy|xdt)-.+\.db$/.test(name));
   const names = list();
-  if (!names.includes(paths.basename(currentPath))) throw new Error('unknown task database layout');
+  if (!names.includes(currentName)) throw new Error('unknown task database layout');
   const sources = new Map<string, fs.BigIntStats>();
+  const isEmptyHostLeaseFile = (name: string, stat: fs.BigIntStats) =>
+    name !== currentName && stat.size === 0n && isHostLeaseDatabaseName(name);
   const checkEmpty = (file: string, stat: fs.BigIntStats) => {
     filesystem.accessSync(file, filesystem.constants.R_OK);
     if (file === currentPath || !stat.ino || stat.nlink !== 1n
@@ -52,6 +64,7 @@ export function scanWorktreeReferenceFiles(
     const file = paths.join(root, name);
     const stat = filesystem.lstatSync(file, { bigint: true });
     if (!stat.isFile()) throw new Error('task database is not a regular file');
+    if (isEmptyHostLeaseFile(name, stat)) continue;
     sources.set(file, stat);
     if (stat.size === 0n) checkEmpty(file, stat);
   }
@@ -59,7 +72,14 @@ export function scanWorktreeReferenceFiles(
     if (stat.size !== 0n) read(file, file === currentPath);
   }
   const after = list();
-  if (after.length !== names.length || after.some((name) => !sources.has(paths.join(root, name)))) {
+  const isExpectedScanEntry = (name: string) => {
+    if (sources.has(paths.join(root, name))) return true;
+    if (!isHostLeaseDatabaseName(name) || name === currentName) return false;
+    const stat = filesystem.lstatSync(paths.join(root, name), { bigint: true, throwIfNoEntry: false });
+    return !stat || stat.size === 0n;
+  };
+  if (after.some((name) => !isExpectedScanEntry(name))
+    || [...sources.keys()].some((file) => !after.includes(paths.basename(file)))) {
     throw new Error('task database catalog changed during scan');
   }
   for (const [file, before] of sources) {
@@ -98,6 +118,7 @@ export function readLocalWorktreeReferences(
         readonly: true, fileMustExist: true, ...(nativeBinding ? { nativeBinding } : {}),
       });
       const source = db;
+      if (!isCurrent && isHostLeaseDatabaseName(path.basename(file)) && isVerifiedHostLeaseSchema(source)) return;
       const references = source.transaction(() => source.prepare(referenceQuery(source)).all())() as Omit<LocalWorktreeReference, 'currentDatabase'>[];
       rows.push(...references.map((row) => ({ ...row, currentDatabase: isCurrent })));
     } catch (error) {

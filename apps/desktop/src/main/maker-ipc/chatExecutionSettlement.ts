@@ -150,7 +150,13 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
     let result = await attempt();
     if (!result.ok && contentRefusal(action, result.error) && pending.autoQuote && Array.isArray(payload.content)
       && payload.content.includes(pending.autoQuote)) {
-      reportRefusal(run, action, result.error, payload.content, 1);
+      if (run.replyQuote?.accepts) {
+        deps.log?.warn('Group reply quote refused', {
+          action, downgrade: 'drop-quote', ...chatErrorDiagnostic(result.error), blocks: contentShapes(payload.content),
+        });
+      } else {
+        reportRefusal(run, action, result.error, payload.content, 1);
+      }
       payload.content = payload.content.filter(block => block !== pending.autoQuote);
       result = await attempt();
     }
@@ -352,7 +358,9 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
               if (ordinaryReply) {
                 pending.fileReply ??= await prepareChatReplyFiles(text, run.sessionId, assertCurrent,
                   !terminal.resultText.trim() ? terminal.resultMessageClientId : undefined,
-                  allowFileUploads, allowFileUploads ? run.workingDir : null);
+                  allowFileUploads, allowFileUploads ? run.workingDir : null,
+                  allowFileUploads && terminal.resultMessageClientId
+                    ? { input: run.clientId, reply: terminal.resultMessageClientId } : undefined);
                 const hasReplyFiles = pending.fileReply.attachments.length > 0;
                 if (!pending.reply && hasReplyFiles) await validateUpload();
                 pending.reply ??= { sourceText: text, ...await prepareChatReplyImages(pending.fileReply.inlineLinkedText ?? pending.fileReply.text, run.sessionId, assertCurrent,
@@ -435,15 +443,18 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
           pending.payload = terminal.outcome === 'error' ? { detail: botGroupRuntimeFailureDetail(terminal.failureCode ?? 'RUNTIME_ERROR') }
             : { ...(!hasPublicContent ? {} : {
               ...(() => {
-                const named = !noReplyText && run.mentionable?.length ? resolveBotGroupMentions(contentText, { members: run.mentionable, allLabels: [] }).botIds.filter(target => target !== run.execution.bot_id) : [];
+                const roster = run.mentionable;
+                const named = !noReplyText && roster ? resolveBotGroupMentions(contentText, { members: roster.members, allLabels: [] })
+                  .botIds.filter(target => roster.teammateIds.has(target)) : [];
                 return named.length ? { mentions: named } : {};
               })(),
               content: [...textBlocks, ...files, ...taskBlocks, processBlock] }),
               ...(ports.singleSpeaker || run.execution.mask_owner_id ? {} : { continueDiscussion: !run.plan && !noReplyText }) };
           const blocks = pending.payload.content;
           if (!pending.cancelled && run.replyQuote && Array.isArray(blocks) && !readBotGroupQuote(blocks)) {
-            const { messageId, members, multiple } = run.replyQuote;
-            const quote = await quoteSnapshot(run.execution.conversation_id, messageId, Promise.resolve(members), false).catch(() => undefined);
+            const { messageId, members, multiple, accepts } = run.replyQuote;
+            const quote = await quoteSnapshot(run.execution.conversation_id, messageId, Promise.resolve(members),
+              false, undefined, accepts).catch(() => undefined);
             if (quote) {
               if (multiple) {
                 const body = blocks.find(block => block.type === 'text');
@@ -467,6 +478,11 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
         if (!pending.settled) {
           const response = await settleRun(run, action, pending);
           pending.settled = { response };
+          if (action === 'complete' && pending.payload && !('content' in pending.payload) && run.noReplyReason) {
+            deps.log?.info?.('Group execution completed without a reply', {
+              stage: 'settlement', reason: run.noReplyReason,
+            });
+          }
           if (action === 'complete' && run.attachedTasks) run.attachedTasks.completeReceipt = pending.settled;
         }
         if (!current() || running.get(run.execution.id) !== run || run.settlement !== pending) return;
@@ -475,6 +491,9 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
         if (run.attachedTasks) await attachPublicTasks(run, pending, run.attachedTasks);
         if (!current() || running.get(run.execution.id) !== run || run.settlement !== pending) return;
         run.lifecycle.markSettled();
+        if (action === 'complete' && run.assistant && run.sessionId) {
+          void Promise.resolve(deps.onGroupAssistantReplyDelivered?.(run.sessionId)).catch(() => undefined);
+        }
         if (pending.cancelled || pending.terminal.outcome === 'error') textProgress.delete(run.sessionId);
         else if (run.textProgress) {
           const runtime = laneContext(run.sessionId);

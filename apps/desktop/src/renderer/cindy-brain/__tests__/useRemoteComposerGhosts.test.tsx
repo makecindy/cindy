@@ -255,5 +255,15 @@ describe('remote composer plugins', () => {
       [refCached, refNew],
       { [refNew]: newDataUrl },
     );
+
+    putPluginIcons.mockClear();
+    invoke.mockResolvedValueOnce([
+      { manifest: { id: 'cached-plug', name: 'Cached' }, enabled: true, iconRef: refCached },
+      { manifest: { id: 'new-plug', name: 'New' }, enabled: true, iconRef: refNew },
+    ]);
+    const second = renderHook(() => useRemoteComposerGhosts('persisted-dev', '/repo-2', false, 0));
+    await waitFor(() => expect(second.result.current.ghosts).toHaveLength(2));
+    expect(second.result.current.ghosts[1]?.iconDataUrl).toBe(newDataUrl);
+    expect(putPluginIcons).not.toHaveBeenCalled();
   });
 });

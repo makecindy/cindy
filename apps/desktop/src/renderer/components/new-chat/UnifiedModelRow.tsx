@@ -120,7 +120,7 @@ export function UnifiedModelRow({
   onStar?: () => void;
   onRevealForKeyboard: (anchor: UnifiedAnchor, element: HTMLElement) => void;
   priceDisplay?: UnifiedRowPriceDisplay;
-  groupQuota?: Omit<ComponentProps<typeof ByokGroupQuota>, 'providers' | 'measurementOnly'> | undefined;
+  groupQuota?: Omit<ComponentProps<typeof ByokGroupQuota>, 'providers' | 'rowSource' | 'measurementOnly'> | undefined;
   configurationEnabled?: boolean | 'harness';
   customizable?: boolean;
   upstreamApplication?: { access: UpstreamApplication; grouped: boolean };
@@ -463,7 +463,12 @@ export function UnifiedModelRow({
           {displayName}
         </span>
         {groupQuota && !paymentRequired && !entry.upstreamAccess && !selectionUnavailable
-          && (!interactionDisabled || measurementOnly) && <ByokGroupQuota {...groupQuota} providers={providers} measurementOnly={measurementOnly} />}
+          && (!interactionDisabled || measurementOnly) && <ByokGroupQuota
+            {...groupQuota}
+            providers={providers}
+            rowSource={{ providerId: entry.providerId, modelId: wireModelId }}
+            measurementOnly={measurementOnly}
+          />}
         {!narrowLayout && price}
         {narrowLayout ? (
           <>

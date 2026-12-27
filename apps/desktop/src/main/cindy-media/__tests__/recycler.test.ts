@@ -9,6 +9,9 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { LedgerDb } from '../ledger';
+import { createBlobStore } from '../blobStore';
+import { touchMediaInvocationBlobs } from '../mediaInvocationStore.js';
+import type { DbClient } from '../../localDb/client/DbClient.js';
 
 let tmpUserData = '';
 
@@ -275,6 +278,40 @@ describe('reconcile(对账:只报不删)', () => {
 });
 
 describe('cleanupTmpFiles(.tmp 残留)', () => {
+  function staleFile() {
+    const dir = path.join(tmpUserData, 'cindy-media', 'blobs', 'ab');
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, '.tmp-old');
+    fs.writeFileSync(file, 'stale', { flag: 'wx' });
+    fs.utimesSync(file, 1, 1);
+    return file;
+  }
+
+  it.each([false, true])('does not count a file lost after the age check (pinned=%s)', async pinnedMaintenance => {
+    const store = createBlobStore({ getUserDataDir: () => tmpUserData, pinnedMaintenance });
+    const file = staleFile();
+    const stat = fsp.stat.bind(fsp);
+    const probe = vi.spyOn(fsp, 'stat').mockImplementationOnce(async (...args: Parameters<typeof fsp.stat>) => {
+      const observed = await stat(...args);
+      if (args[0] === file) fs.unlinkSync(file);
+      return observed;
+    });
+    try {
+      expect(await store.cleanupTmpFiles(recycler.TMP_FILE_MAX_AGE_MS)).toEqual({ removed: 0, skipped: 1, freedBytes: 0 });
+      expect(fs.existsSync(file)).toBe(false);
+    } finally { probe.mockRestore(); }
+  });
+
+  it.each([false, true])('counts only the last link after a refused cleanup (pinned=%s)', async pinnedMaintenance => {
+    const store = createBlobStore({ getUserDataDir: () => tmpUserData, pinnedMaintenance });
+    const file = staleFile();
+    fs.linkSync(file, path.join(path.dirname(file), '.tmp-other'));
+    const refuse = () => { throw new Error('Protection changed'); };
+    expect(await store.cleanupTmpFiles(recycler.TMP_FILE_MAX_AGE_MS, 'blobs', refuse))
+      .toEqual({ removed: 0, skipped: 2, freedBytes: 0 });
+    expect(await store.cleanupTmpFiles(recycler.TMP_FILE_MAX_AGE_MS)).toEqual({ removed: 2, skipped: 0, freedBytes: 5 });
+  });
+
   it('只删超龄的 .tmp-*,新的留给在途写入', async () => {
     const seeded = await seedBlob('tmp-host');
     const dir = path.dirname(blobPath(seeded.hash, seeded.ext));
@@ -285,8 +322,8 @@ describe('cleanupTmpFiles(.tmp 残留)', () => {
     const past = new Date(Date.now() - 48 * 60 * 60 * 1000);
     fs.utimesSync(oldTmp, past, past);
 
-    const removed = await blobStore.cleanupTmpFiles(recycler.TMP_FILE_MAX_AGE_MS);
-    expect(removed).toBe(1);
+    const result = await blobStore.cleanupTmpFiles(recycler.TMP_FILE_MAX_AGE_MS);
+    expect(result).toEqual({ removed: 1, skipped: 0, freedBytes: 1 });
     expect(fs.existsSync(oldTmp)).toBe(false);
     expect(fs.existsSync(newTmp)).toBe(true);
   });
@@ -665,4 +702,74 @@ it('retains a replacement physical blob root at the same profile path', async ()
     fs.rmSync(physical, { force: true, recursive: true });
     fs.renameSync(original, physical);
   }
+});
+
+it('protects pending media invocation receipt blobs past 72h until completed', async () => {
+  const bytes = 'deferred provider buffer image';
+  const entry = await seedBlob(bytes, { ageMs: OLD });
+  const raw = (db as unknown as { session: { client: Database.Database } }).session.client;
+  raw.exec(`
+    CREATE TABLE media_invocations (
+      id TEXT PRIMARY KEY,
+      owner TEXT NOT NULL,
+      model_id TEXT NOT NULL,
+      capability TEXT NOT NULL,
+      guide_revision TEXT NOT NULL,
+      guide_json TEXT NOT NULL,
+      state TEXT NOT NULL,
+      task_id TEXT,
+      response_json TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    )
+  `);
+  const blobUrl = `cindy-media://blobs/${entry.hash}${entry.ext}`;
+  raw.prepare(
+    `INSERT INTO media_invocations (
+       id, owner, model_id, capability, guide_revision, guide_json,
+       state, task_id, response_json, created_at, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    'inv-deferred-1',
+    'cn:user-1',
+    'provider-img',
+    'image.generate',
+    'rev-1',
+    '{}',
+    'pending',
+    null,
+    JSON.stringify({ xdt_image_urls: [blobUrl] }),
+    Date.now() - OLD,
+    Date.now() - OLD,
+  );
+
+  expect((await recycler.scanZeroRef({ live: new Set() }, db)).hashes).not.toContain(entry.hash);
+  expect(await recycler.deleteZeroRefBlobs({ hashes: [entry.hash], live: new Set() }, db)).toEqual({
+    deleted: 0,
+    freedBytes: 0,
+    skipped: 1,
+  });
+  expect(await ledger.getBlobInfo(entry.hash, db)).not.toBeNull();
+  expect(fs.readFileSync(blobPath(entry.hash, entry.ext), 'utf8')).toBe(bytes);
+
+  const dbClient = {
+    exec: async (sqlText: string, params: unknown[] = [], preSend?: () => void) => {
+      preSend?.();
+      const result = raw.prepare(sqlText).run(...params);
+      return { changes: result.changes };
+    },
+  } as unknown as DbClient;
+  expect(await touchMediaInvocationBlobs(['f'.repeat(64)], dbClient)).toBe(false);
+  expect(await touchMediaInvocationBlobs([entry.hash], dbClient)).toBe(true);
+  raw.prepare("UPDATE media_invocations SET state = 'complete' WHERE id = ?").run('inv-deferred-1');
+
+  expect(await ledger.getBlobInfo(entry.hash, db)).not.toBeNull();
+  expect((await recycler.scanZeroRef({ live: new Set() }, db)).hashes).not.toContain(entry.hash);
+
+  raw.prepare('UPDATE media_blobs SET last_access_at = ? WHERE hash = ?').run(Date.now() - OLD, entry.hash);
+  expect((await recycler.scanZeroRef({ live: new Set() }, db)).hashes).toContain(entry.hash);
+  expect(await recycler.deleteZeroRefBlobs({ hashes: [entry.hash], live: new Set() }, db)).toMatchObject({
+    deleted: 1,
+    skipped: 0,
+  });
 });

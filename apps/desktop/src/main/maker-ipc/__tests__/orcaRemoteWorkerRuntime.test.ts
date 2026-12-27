@@ -478,6 +478,34 @@ describe('orca remote worker runtime', () => {
     expect(runtime.hasPendingReport('proxy-1')).toBe(true);
   });
 
+  it('lists the Lead of a remote Worker only while its turn runs on a reachable computer', async () => {
+    const { runtime, state } = setup();
+    await runtime.dispatch({ proxySessionId: 'proxy-1', rawContent: '转写', clientId: 'c-1' });
+    expect(runtime.runningLeadSessionIds()).toEqual([]);
+    state.running = true;
+    await runtime.pollNow();
+    expect(runtime.runningLeadSessionIds()).toEqual(['lead-1']);
+    state.offline = true;
+    await runtime.pollNow();
+    expect(runtime.runningLeadSessionIds()).toEqual([]);
+    state.offline = false;
+    state.running = false;
+    await runtime.pollNow();
+    expect(runtime.runningLeadSessionIds()).toEqual([]);
+  });
+
+  it('refreshes the Lead when a remote Worker is removed while its turn runs', async () => {
+    const { runtime, deps, state } = setup();
+    await runtime.dispatch({ proxySessionId: 'proxy-1', rawContent: '转写', clientId: 'c-1' });
+    state.running = true;
+    await runtime.pollNow();
+    const seen: string[][] = [];
+    vi.mocked(deps.onWorkerStateChanged).mockReset().mockImplementation(() => { seen.push(runtime.runningLeadSessionIds()); });
+    runtime.untrack('proxy-1');
+    expect(deps.onWorkerStateChanged).toHaveBeenCalledExactlyOnceWith('lead-1');
+    expect(seen).toEqual([[]]);
+  });
+
   it('reports the turn start once and the final reply once after the message was consumed', async () => {
     const { runtime, deps, state } = setup();
     await runtime.dispatch({ proxySessionId: 'proxy-1', rawContent: '转写', clientId: 'c-1' });
@@ -1025,6 +1053,14 @@ describe('orca remote worker runtime', () => {
     expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:input:enqueue')).toHaveLength(1);
     expect(state.enqueued).toHaveLength(0);
     expect(runtime.hasPendingReport('proxy-1')).toBe(true);
+  });
+
+  it('keeps the plugin engine kind when the Lead hands work to a plugin engine Worker on another computer', async () => {
+    const { runtime, state, invoke } = setup({ agentKind: 'acp' });
+    await expect(runtime.dispatch({ proxySessionId: 'proxy-1', rawContent: 'x', clientId: 'c-1' }))
+      .resolves.toMatchObject({ ok: true, agentKind: 'acp' });
+    expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:input:enqueue')).toHaveLength(1);
+    expect(state.enqueued[0]).toMatchObject({ createOpts: { agentKind: 'acp' } });
   });
 
   const kinds = ['cc', 'codex', 'pi'] as const;

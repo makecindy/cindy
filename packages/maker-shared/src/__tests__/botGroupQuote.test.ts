@@ -171,4 +171,13 @@ describe('resolveBotGroupQuote', () => {
   it('never resolves into a Thread reply with the same id', () => {
     expect(resolveBotGroupQuote(quote(), [message({ threadRootId: OTHER, content: 'thread' })]).state).toBe('snapshot');
   });
+
+  it('resolves from an indexed message map identically to an array', () => {
+    const live = message({ content: 'mapped edit', authorName: 'Cindy' });
+    const reply = message({ threadRootId: OTHER, content: 'mapped reply' });
+    expect(resolveBotGroupQuote(quote({ excerpt: 'old' }), new Map([[live.id, live]])))
+      .toEqual({ state: 'live', authorName: 'Cindy', excerpt: 'mapped edit', attachmentCount: 0, attachmentName: null });
+    expect(resolveBotGroupQuote(quote(), new Map([[reply.id, reply]]), OTHER)).toMatchObject({ state: 'live', excerpt: 'mapped reply' });
+    expect(resolveBotGroupQuote(quote(), new Map([[reply.id, reply]])).state).toBe('snapshot');
+  });
 });

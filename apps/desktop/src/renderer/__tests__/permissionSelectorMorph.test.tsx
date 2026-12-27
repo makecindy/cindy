@@ -381,3 +381,23 @@ describe('PermissionSelector shortcut highlight', () => {
     expect(trigger.className).not.toContain('ring-[var(--focus-ring)]');
   });
 });
+
+it('shows the snapshot limits while allowing permission changes and clears them after checkout', async () => {
+  const { onChange, rerender } = renderSelector({ permissionMode: 'bypassPermissions', readOnlySnapshot: true });
+  const status = 'newChat.permissionSelector.readOnlySnapshot';
+  const description = 'newChat.permissionSelector.readOnlySnapshotDescription';
+  expect(screen.getByText(status)).toBeTruthy();
+
+  fireEvent.click(getTrigger());
+  await screen.findByRole('listbox');
+  expect(screen.getByText(description)).toBeTruthy();
+  fireEvent.click(screen.getByRole('option', { name: '默认权限' }));
+  expect(onChange).toHaveBeenCalledWith('ask');
+  expect(screen.getByText(status)).toBeTruthy();
+
+  rerender(<PermissionSelector permissionMode="ask" onPermissionModeChange={onChange} />);
+  expect(screen.queryByText(status)).toBeNull();
+  fireEvent.click(getTrigger());
+  await screen.findByRole('listbox');
+  expect(screen.queryByText(description)).toBeNull();
+});

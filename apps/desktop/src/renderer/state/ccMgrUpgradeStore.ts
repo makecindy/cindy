@@ -1,3 +1,9 @@
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
+} from '../contexts/dataOwnerGeneration';
+
 interface PendingUpgrade {
   currentVersion: string;
   availableVersion: string;
@@ -39,6 +45,12 @@ function setState(hostId: string, next: PendingUpgrade | null, agent?: 'cc' | 'p
   notify();
 }
 
+function clearState(): void {
+  if (state.size === 0) return;
+  state.clear();
+  notify();
+}
+
 export function subscribeCcMgrUpgradeStore(listener: () => void): () => void {
   listeners.add(listener);
   return () => {
@@ -52,10 +64,35 @@ export function getCcMgrUpgradeSnapshot(hostId: string, agent: 'cc' | 'pi' = 'cc
 
 export function installCcMgrUpgradeListener(): () => void {
   let disposed = false;
-  const changedDuringSnapshot = new Set<string>();
-  let snapshotPending = true;
+  const ownerScoped = window.electronAPI?.hostClientMode === true;
+  let epoch = 0;
+  let changedDuringSnapshot = new Set<string>();
+  let snapshotPending = false;
+  const isCurrent = (capturedEpoch: number, owner: ReturnType<typeof getDataOwnerGeneration>) =>
+    !disposed && capturedEpoch === epoch && (!ownerScoped || isDataOwnerGenerationCurrent(owner));
+  const loadSnapshot = () => {
+    const capturedEpoch = ++epoch;
+    const owner = getDataOwnerGeneration();
+    const changed = new Set<string>();
+    changedDuringSnapshot = changed;
+    snapshotPending = true;
+    void window.electronAPI.remoteSsh.ccMgrListPendingUpgrades()
+      .then(({ pending }) => {
+        if (!isCurrent(capturedEpoch, owner)) return;
+        for (const p of pending) {
+          if (changed.has(hostAgentKey(p.hostId, p.agent))) continue;
+          setState(p.hostId, { currentVersion: p.currentVersion, availableVersion: p.availableVersion, agent: p.agent });
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (capturedEpoch !== epoch) return;
+        snapshotPending = false;
+        changed.clear();
+      });
+  };
   const unsubscribe = window.electronAPI.remoteSsh.onCcMgrUpgradeAvailable((payload) => {
-    if (disposed) return;
+    if (disposed || (ownerScoped && !getDataOwnerGeneration().dataOwnerId)) return;
     if (snapshotPending) changedDuringSnapshot.add(hostAgentKey(payload.hostId, payload.agent));
     setState(
       payload.hostId,
@@ -63,23 +100,25 @@ export function installCcMgrUpgradeListener(): () => void {
       payload.agent,
     );
   });
+  const unsubscribeOwner = ownerScoped
+    ? subscribeDataOwnerGeneration(() => {
+        if (disposed) return;
+        clearState();
+        if (getDataOwnerGeneration().dataOwnerId) loadSnapshot();
+        else {
+          epoch += 1;
+          snapshotPending = false;
+          changedDuringSnapshot.clear();
+        }
+      })
+    : undefined;
 
-  void window.electronAPI.remoteSsh.ccMgrListPendingUpgrades()
-    .then(({ pending }) => {
-      if (disposed) return;
-      for (const p of pending) {
-        if (changedDuringSnapshot.has(hostAgentKey(p.hostId, p.agent))) continue;
-        setState(p.hostId, { currentVersion: p.currentVersion, availableVersion: p.availableVersion, agent: p.agent });
-      }
-    })
-    .catch(() => {})
-    .finally(() => {
-      snapshotPending = false;
-      changedDuringSnapshot.clear();
-    });
+  if (!ownerScoped || getDataOwnerGeneration().dataOwnerId) loadSnapshot();
 
   return () => {
     disposed = true;
+    epoch += 1;
+    unsubscribeOwner?.();
     unsubscribe();
   };
 }

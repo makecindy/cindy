@@ -7,13 +7,18 @@ import {
   REMOTE_RESOURCE_PROTOCOL_VERSION,
   type RemoteResource,
 } from '@cindy/device-link';
-import { normalizeGhostCardTaskShortcut, type GhostCardTaskShortcut } from '@cindy/maker-shared/ghost-card-action';
+import {
+  createTaskShortcutPeerCooldown,
+  normalizeGhostCardTaskShortcut,
+  type GhostCardTaskShortcut,
+} from '@cindy/maker-shared/ghost-card-action';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { isWindowShown, subscribeWindowShown } from '@/hooks/useWindowVisible';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
+import { extractIpcError } from '@/utils/ipcError';
 import { GHOST_CARD_ACTION_ID_RE } from '../../shared/ghost';
 import { retainRemoteCardSession } from './ghostCardStore';
 
@@ -26,6 +31,129 @@ export interface RemoteTaskShortcut {
   actionId: string;
   label: string;
   icon: GhostCardTaskShortcut['icon'];
+}
+
+const MAX_TRACKED_PEERS = 128;
+const taskShortcutCooldown = createTaskShortcutPeerCooldown(REMOTE_RESOURCE_GET_CHANNEL, {
+  maxEntries: MAX_TRACKED_PEERS,
+});
+const peerEpochs = new Map<string, number>();
+const knownPeerVersions = new Map<string, string>();
+const reopenListeners = new Set<(deviceId: string) => void>();
+let epochCounter = 0;
+let evictedEpochFloor = 0;
+let observedDeviceLink: unknown = undefined;
+let detachLinkWatch: (() => void) | null = null;
+
+function getPeerEpoch(deviceId: string): number {
+  return peerEpochs.get(deviceId) ?? evictedEpochFloor;
+}
+
+function bumpPeerEpoch(deviceId: string): void {
+  if (!deviceId) return;
+  epochCounter += 1;
+  peerEpochs.delete(deviceId);
+  peerEpochs.set(deviceId, epochCounter);
+  while (peerEpochs.size > MAX_TRACKED_PEERS) {
+    const oldest = peerEpochs.entries().next().value;
+    if (!oldest) break;
+    evictedEpochFloor = Math.max(evictedEpochFloor, oldest[1]);
+    peerEpochs.delete(oldest[0]);
+  }
+  taskShortcutCooldown.clearDevice(deviceId);
+}
+
+function resetAllPeers(): void {
+  epochCounter += 1;
+  evictedEpochFloor = epochCounter;
+  peerEpochs.clear();
+  knownPeerVersions.clear();
+  taskShortcutCooldown.clear();
+}
+
+function rememberPeerVersion(deviceId: string, version: string): string | undefined {
+  const prev = knownPeerVersions.get(deviceId);
+  knownPeerVersions.delete(deviceId);
+  knownPeerVersions.set(deviceId, version);
+  while (knownPeerVersions.size > MAX_TRACKED_PEERS) {
+    const oldest = knownPeerVersions.keys().next().value;
+    if (oldest === undefined) break;
+    knownPeerVersions.delete(oldest);
+  }
+  return prev;
+}
+
+function syncPeerLinkWatch(api: NonNullable<Window['electronAPI']>['deviceLink'] | undefined): void {
+  if (api === observedDeviceLink) return;
+  detachLinkWatch?.();
+  detachLinkWatch = null;
+  observedDeviceLink = api;
+  resetAllPeers();
+  if (!api) return;
+  const offs = [
+    api.onPeerLinkReopened?.((event) => {
+      if (observedDeviceLink !== api) return;
+      bumpPeerEpoch(event.deviceId);
+      for (const listener of [...reopenListeners]) listener(event.deviceId);
+    }),
+    api.onPeerLinkReset?.((event) => {
+      if (observedDeviceLink !== api) return;
+      knownPeerVersions.delete(event.deviceId);
+      bumpPeerEpoch(event.deviceId);
+    }),
+    api.onAccessRevoked?.((event) => {
+      if (observedDeviceLink !== api) return;
+      knownPeerVersions.delete(event.deviceId);
+      bumpPeerEpoch(event.deviceId);
+    }),
+    api.onControlTargetChanged?.((event) => {
+      if (observedDeviceLink !== api) return;
+      knownPeerVersions.delete(event.deviceId);
+      bumpPeerEpoch(event.deviceId);
+    }),
+    api.onPresenceChanged?.((presence) => {
+      if (observedDeviceLink !== api) return;
+      if (!presence.online || presence.remoteControlEnabled === false) {
+        knownPeerVersions.delete(presence.deviceId);
+        bumpPeerEpoch(presence.deviceId);
+        return;
+      }
+      if (typeof presence.appVersion === 'string' && presence.appVersion) {
+        const prev = rememberPeerVersion(presence.deviceId, presence.appVersion);
+        if (prev !== undefined && prev !== presence.appVersion) {
+          bumpPeerEpoch(presence.deviceId);
+          for (const listener of [...reopenListeners]) listener(presence.deviceId);
+        }
+      }
+    }),
+    api.onStatusChanged?.((payload) => {
+      if (observedDeviceLink !== api) return;
+      if (payload?.status !== 'online') resetAllPeers();
+    }),
+    api.onOwnershipChanged?.(() => {
+      if (observedDeviceLink !== api) return;
+      resetAllPeers();
+    }),
+  ];
+  detachLinkWatch = () => {
+    for (const off of offs) off?.();
+  };
+}
+
+subscribeDataOwnerGeneration(() => {
+  resetAllPeers();
+});
+
+export function __resetRemoteTaskShortcutsForTest(): void {
+  detachLinkWatch?.();
+  detachLinkWatch = null;
+  observedDeviceLink = undefined;
+  reopenListeners.clear();
+  peerEpochs.clear();
+  knownPeerVersions.clear();
+  epochCounter = 0;
+  evictedEpochFloor = 0;
+  taskShortcutCooldown.clear();
 }
 
 function shortcuts(raw: unknown, deviceId: string, sessionId: string): RemoteTaskShortcut[] {
@@ -73,7 +201,10 @@ export function useRemoteTaskShortcuts(deviceId: string | null, sessionId: strin
 
   useEffect(() => {
     if (!enabled || !deviceId || !sessionId) return;
-    const api = window.electronAPI.deviceLink;
+    const api = typeof window !== 'undefined' ? window.electronAPI?.deviceLink : undefined;
+    if (!api?.invoke || !api.onRemotePush) return;
+    syncPeerLinkWatch(api);
+    const ownerScope = JSON.stringify([owner.dataOwnerId, owner.generation]);
     const release = retainRemoteCardSession(deviceId, sessionId);
     let disposed = false;
     let reading = false;
@@ -82,27 +213,36 @@ export function useRemoteTaskShortcuts(deviceId: string | null, sessionId: strin
     const isCurrent = () => !disposed && isDataOwnerGenerationCurrent(owner) && isWindowShown();
     const read = async () => {
       timer = undefined;
-      if (!isCurrent()) return;
+      const requestEpoch = getPeerEpoch(deviceId);
+      const cooldownScope = { ownerScope, deviceId, epoch: requestEpoch };
+      if (!isCurrent() || taskShortcutCooldown.active(cooldownScope)) return;
       reading = true;
       dirty = false;
+      const cooldownSince = taskShortcutCooldown.begin();
       try {
         const result = await api.invoke(deviceId, REMOTE_RESOURCE_GET_CHANNEL, [{
           client: { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: ['plugin-card-actions'] },
           ref: { collectionId: 'plugin-results', kind: 'card', id: sessionId },
           query: 'task-shortcuts',
         }]);
-        if (!isCurrent() || dirty) return;
+        if (!isCurrent() || getPeerEpoch(deviceId) !== requestEpoch || dirty) return;
+        taskShortcutCooldown.clearScope(cooldownScope);
         const items = shortcuts(result, deviceId, sessionId);
         setSnapshot(items.length ? { scope, items, isCurrent, refresh } : undefined);
-      } catch {
-        if (isCurrent() && !dirty) setSnapshot(undefined);
+      } catch (error) {
+        if (!isDataOwnerGenerationCurrent(owner) || getPeerEpoch(deviceId) !== requestEpoch) return;
+        const missed = taskShortcutCooldown.recordMiss(cooldownScope, extractIpcError(error), Date.now(), cooldownSince);
+        if (!disposed && (missed || (isWindowShown() && !dirty))) setSnapshot(undefined);
       } finally {
         reading = false;
-        if (dirty) refresh();
+        if (dirty) {
+          dirty = false;
+          refresh();
+        }
       }
     };
     const refresh = () => {
-      if (!isCurrent()) return;
+      if (!isCurrent() || taskShortcutCooldown.active({ ownerScope, deviceId, epoch: getPeerEpoch(deviceId) })) return;
       if (reading) dirty = true;
       else if (!timer) timer = setTimeout(read, 150);
     };
@@ -120,16 +260,17 @@ export function useRemoteTaskShortcuts(deviceId: string | null, sessionId: strin
         } catch { return false; }
       })) refresh();
     });
-    const offReopened = api.onPeerLinkReopened?.(event => {
-      if (event.deviceId === deviceId) refresh();
-    });
+    const onReopened = (reopenedDeviceId: string) => {
+      if (reopenedDeviceId === deviceId) refresh();
+    };
+    reopenListeners.add(onReopened);
     const offShown = subscribeWindowShown(shown => { if (shown) refresh(); });
     void read();
     return () => {
       disposed = true;
       clearTimeout(timer);
       off();
-      offReopened?.();
+      reopenListeners.delete(onReopened);
       offShown();
       release();
     };

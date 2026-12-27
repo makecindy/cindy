@@ -107,7 +107,7 @@ export async function applyScheduledBaselineSelection(input: {
           model,
           effort: atomicSelection?.effort,
         })
-      : agentSwitchDeps.admitPluginEngineTarget!({
+      : await agentSwitchDeps.admitPluginEngineTarget!({
           providerId: baseline.providerId,
           model,
           effort: atomicSelection?.effort,

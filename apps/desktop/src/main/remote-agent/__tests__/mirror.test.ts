@@ -24,8 +24,10 @@ import { RemoteAgentPoller, RemoteAgentRunClient } from '../controller/runClient
 import { EXEC_SERVER_NOT_FOUND_CODE } from '../host/execServerShortcut';
 import { createRemoteAgentHost, mirrorSegments, type HostedStartInput } from '../host/runHost';
 import { createProviderShareMemberPurger, hostedStartOptions } from '../host/service';
+import { createWorkspaceLayoutStore } from '../host/workspaceLayout';
 import { ExecutorWorkspace } from '../executor/workspace';
 import { managedSkillDigest } from '../managedSkillDigest';
+import { LEGACY_WORKSPACE_SEGMENTS, NAMED_WORKSPACE_LEVELS, namedWorkspaceSegments, twinWorkspaceDir } from '../workspaceNames';
 import { MAX_ANCESTOR_LEVELS, MAX_MANAGED_SKILLS, decodeOpenPayload } from '../wire';
 
 const RG = path.resolve(__dirname, '../../../../../ripgrep-bin', `${process.platform}-${process.arch}`, process.platform === 'win32' ? 'rg.exe' : 'rg');
@@ -43,6 +45,22 @@ afterEach(() => {
 function write(file: string, content: string): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, content);
+}
+
+function pathAtDepth(depth: number): string {
+  let current = root;
+  for (let index = 0; ; index += 1) {
+    let probe = path.resolve(current);
+    let levels = 0;
+    for (;;) {
+      const parent = path.dirname(probe);
+      if (parent === probe) break;
+      probe = parent;
+      levels += 1;
+    }
+    if (levels >= depth) return current;
+    current = path.join(current, `d${index}`);
+  }
 }
 
 it('propagates strict standby cleanup failure without an owner usage-ledger entry', async () => {
@@ -219,6 +237,74 @@ describe('shadowAliases', () => {
       expect(workspace.contains(workspace.resolve(native.join(previous, suffix, '..', 'outside.txt')))).toBe(false);
     }
     expect(workspace.resolve(workspace.toAgentPath(path.join(project, 'src', 'index.ts')))).toBe(path.join(project, 'src', 'index.ts'));
+  });
+
+  it.each(['/runs', 'C:\\runs'])('reads history from both directory layouts whichever one %s uses now', async (runs) => {
+    const native = runs.startsWith('C:') ? path.win32 : path.posix;
+    const project = path.join(root, 'team', 'project');
+    const skill = path.join(root, 'skills', 's1');
+    write(path.join(project, 'src', 'index.ts'), 'original file');
+    write(path.join(root, 'team', 'shared.md'), 'team file');
+    write(path.join(skill, 'SKILL.md'), 'skill file');
+    const controllerKey = '0123456789abcdef';
+    const roots = ['task-child', 'task-other'].map((id) => native.join(runs, 'workspaces', controllerKey, id, 'fs'));
+    const legacy = (mirrorRoot: string) => native.join(mirrorRoot, 'workspace', ...LEGACY_WORKSPACE_SEGMENTS);
+    const named = (mirrorRoot: string) => native.join(mirrorRoot, 'workspace', ...namedWorkspaceSegments(controllerKey));
+    const open = (...connections: string[]) => {
+      const workspace = new ExecutorWorkspace({ workingDir: project });
+      for (const shadowDir of connections) {
+        workspace.addAliases(shadowAliases({ shadowDir, mirrorRoot: roots[0], virtualWorkspace: true, previousMirrorRoots: [roots[1]] },
+          project, [{ relative: '.claude/skills/s1', local: skill }]));
+        workspace.setVirtualRoot(roots[0], [roots[1]]);
+      }
+      return { workspace, current: connections.at(-1)! };
+    };
+    const [p, n] = [legacy(roots[0]), named(roots[0])];
+    const layouts = [open(p), open(n), open(n, p), open(p, n), open(n, p, n)];
+    for (const { workspace } of layouts) {
+      for (const dir of roots.flatMap((mirrorRoot) => [legacy(mirrorRoot), named(mirrorRoot)])) {
+        const read = (...parts: string[]) => fs.readFileSync(workspace.resolve(native.join(dir, ...parts)), 'utf8');
+        expect(read('src', 'index.ts')).toBe('original file');
+        expect(read('..', 'shared.md')).toBe('team file');
+        expect(read('.claude', 'skills', 's1', 'SKILL.md')).toBe('skill file');
+        expect(workspace.contains(workspace.resolve(native.join(dir, '..', 'shared.md')))).toBe(false);
+      }
+    }
+    const slashed = (value: string) => value.replaceAll('\\', '/');
+    for (const { workspace, current } of layouts) {
+      const projection = await workspace.prepareAgentProjection();
+      const expected: Array<[string, string]> = [
+        [path.join(project, 'src', 'index.ts'), native.join(current, 'src', 'index.ts')],
+        [path.join(root, 'team', 'shared.md'), native.join(current, '..', 'shared.md')],
+        [path.join(skill, 'SKILL.md'), native.join(current, '.claude', 'skills', 's1', 'SKILL.md')],
+      ];
+      for (const [local, remote] of expected) {
+        for (const view of [workspace, projection]) {
+          expect(slashed(view.toAgentPath(local))).toBe(slashed(remote));
+          expect(slashed(view.mapTextForAgent(`see ${local} now`))).toBe(`see ${slashed(remote)} now`);
+        }
+      }
+      expect(workspace.virtualizeDirs([project]).map(slashed)).toEqual([slashed(current)]);
+    }
+  });
+
+  it.each(['/runs', 'C:\\runs'])('never maps the shared workspace container for projects deeper than the shorter layout from %s', (runs) => {
+    const native = runs.startsWith('C:') ? path.win32 : path.posix;
+    const project = pathAtDepth(16);
+    write(path.join(project, 'probe.txt'), 'deep probe');
+    const controllerKey = createHash('sha256').update('deep-task-controller').digest('hex').slice(0, 16);
+    const mirrorRoot = native.join(runs, 'workspaces', controllerKey, 'deep-task', 'fs');
+    const legacy = native.join(mirrorRoot, 'workspace', ...LEGACY_WORKSPACE_SEGMENTS);
+    const named = native.join(mirrorRoot, 'workspace', ...namedWorkspaceSegments(controllerKey));
+    for (const shadowDir of [legacy, named]) {
+      const workspace = new ExecutorWorkspace({ workingDir: project });
+      workspace.setAliases(shadowAliases({ shadowDir, mirrorRoot, virtualWorkspace: true }, project, []));
+      workspace.setVirtualRoot(mirrorRoot);
+      expect(fs.readFileSync(workspace.resolve(native.join(shadowDir, 'probe.txt')), 'utf8')).toBe('deep probe');
+      const sibling = native.join(mirrorRoot, 'workspace', 'another-task', 'other.txt');
+      expect(workspace.localPathFromAgent(sibling)).toBeNull();
+      expect(() => workspace.resolve(sibling)).toThrow(/does not map to a directory/);
+    }
   });
 
   it('only maps the shadow itself when the other computer did not mirror the path', () => {
@@ -873,7 +959,7 @@ describe('shadow on the other computer', () => {
     const read = (file: string) => fs.readFileSync(file, 'utf8');
     expect(input.shadowDir.startsWith(`${input.mirrorRoot}${path.sep}`)).toBe(true);
     expect(input.shadowDir).not.toContain(project);
-    expect(path.relative(input.mirrorRoot, input.shadowDir).split(path.sep)).toHaveLength(MAX_ANCESTOR_LEVELS + 1);
+    expect(path.relative(input.mirrorRoot, input.shadowDir).split(path.sep)).toHaveLength(NAMED_WORKSPACE_LEVELS + 1);
     expect(read(path.join(input.shadowDir, 'CLAUDE.md'))).toBe('project rules');
     expect(read(path.join(path.dirname(input.shadowDir), 'AGENTS.md'))).toBe('team rules');
     expect(read(path.join(path.dirname(path.dirname(input.shadowDir)), 'CLAUDE.md'))).toBe('work rules');
@@ -1046,6 +1132,285 @@ describe('shadow on the other computer', () => {
       ws.close();
       await handle.close({ reason: 'navigation' });
       host.dispose();
+    }
+  });
+
+  it.each([
+    { direction: 'upgrade', resumeSessionId: undefined, expectLegacyActive: false },
+    { direction: 'downgrade', resumeSessionId: 'native-before-update', expectLegacyActive: true },
+  ])('forwards historical twin workspace lookups over /ws/exec-server across $direction', async ({ direction, resumeSessionId, expectLegacyActive }) => {
+    const project = path.join(root, 'work', 'proj');
+    write(path.join(project, 'hello.txt'), 'hello twin');
+    write(path.join(project, 'src', 'entry.ts'), 'export const ok = true;\n');
+    write(path.join(root, 'work', 'shared.md'), 'shared parent\n');
+    const inputs: HostedStartInput[] = [];
+    let stop!: () => void;
+    const stopped = new Promise<void>((resolve) => { stop = resolve; });
+    const host = createRemoteAgentHost({
+      isAgentAvailable: () => true,
+      startHosted: async (input) => {
+        inputs.push(input);
+        return {
+          ...idleHandle(input),
+          async close() { stop(); },
+          events: () => ({
+            [Symbol.asyncIterator]: (): AsyncIterator<AgentEvent> => ({
+              next: async () => {
+                await stopped;
+                return { done: true, value: undefined };
+              },
+            }),
+          }),
+        };
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot: path.join(root, 'host'),
+    });
+    const forwarded = new Set<number>();
+    const handle = await startRemoteAgentSession('claude-code', {
+      sessionId: `twin-lookups-${direction}`,
+      workingDir: project,
+      model: 'claude-opus',
+      permissionMode: 'default',
+      ...(resumeSessionId ? { resumeSessionId } : {}),
+    }, {
+      invoke: async (args) => {
+        const request = JSON.parse(JSON.stringify(args[0])) as { op: string };
+        if (request.op === 'push') return {};
+        const result = JSON.parse(JSON.stringify(await host.handle('controller-1', request) ?? null)) as { runs?: Array<{ data?: string }> } | null;
+        for (const run of request.op === 'poll' ? result?.runs ?? [] : []) {
+          for (const line of Buffer.from(run.data ?? '', 'base64').toString('utf8').split('\n').filter(Boolean)) {
+            const item = JSON.parse(line) as { t?: string; kind?: string; data?: string };
+            if (item.t === 'ws' && item.kind === 'message' && item.data) forwarded.add((JSON.parse(item.data) as { id: number }).id);
+          }
+        }
+        return result;
+      },
+      rgPath: RG,
+      prepareMcp: async () => ({ servers: new Map(), dispose() {} }),
+      collectProjectFiles: async () => [],
+      collectAncestorMarkers,
+      isGitRepo: async () => false,
+      newId: randomUUID,
+    });
+    const [input] = inputs;
+    const activeIsLegacy = path.relative(path.join(input.mirrorRoot, 'workspace'), input.shadowDir).split(path.sep).every((seg) => seg === 'p');
+    expect(activeIsLegacy).toBe(expectLegacyActive);
+    const twinDirRaw = twinWorkspaceDir(input.shadowDir, input.mirrorRoot);
+    expect(twinDirRaw).not.toBeNull();
+    const twinDir = path.resolve(twinDirRaw!);
+    const mapped = new ExecutorWorkspace({
+      workingDir: project,
+      aliases: shadowAliases({ ...input, virtualWorkspace: true }, project, []),
+    });
+    let twinTop = twinDir;
+    while (mapped.localPathFromAgent(path.dirname(twinTop)) !== null && path.dirname(twinTop) !== twinTop) twinTop = path.dirname(twinTop);
+    const twinPadded = path.dirname(twinTop);
+    expect(twinPadded.startsWith(path.join(input.mirrorRoot, 'workspace'))).toBe(true);
+    expect(fs.readFileSync(mapped.resolve(path.join(twinDir, 'hello.txt')), 'utf8')).toBe('hello twin');
+    expect(fs.readFileSync(mapped.resolve(path.join(path.dirname(twinDir), 'shared.md')), 'utf8')).toBe('shared parent\n');
+    expect(mapped.localPathFromAgent(path.join(twinPadded, '.git'))).toBeNull();
+
+    const messages: Array<{ id: number; payload: object; local: boolean }> = [
+      { id: 1, payload: { id: 1, method: 'fs/readFile', params: { path: pathToFileURL(path.join(twinDir, 'hello.txt')).href } }, local: false },
+      { id: 2, payload: { id: 2, method: 'fs/getMetadata', params: { path: pathToFileURL(path.join(twinDir, 'hello.txt')).href } }, local: false },
+      { id: 3, payload: { id: 3, method: 'fs/canonicalize', params: { path: pathToFileURL(path.join(twinDir, 'hello.txt')).href } }, local: false },
+      { id: 4, payload: { id: 4, method: 'fs/readDirectory', params: { path: pathToFileURL(path.join(twinDir, 'src')).href } }, local: false },
+      { id: 5, payload: { id: 5, method: 'fs/getMetadata', params: { path: pathToFileURL(path.join(path.dirname(twinDir), 'shared.md')).href } }, local: false },
+      { id: 6, payload: { id: 6, method: 'fs/getMetadata', params: { path: pathToFileURL(path.join(twinTop, 'not-a-marker')).href } }, local: false },
+      {
+        id: 7,
+        payload: {
+          id: 7,
+          method: 'fs/getMetadataBatch',
+          params: {
+            paths: [
+              pathToFileURL(path.join(twinPadded, '.git')).href,
+              pathToFileURL(path.join(twinDir, 'hello.txt')).href,
+            ],
+          },
+        },
+        local: false,
+      },
+      { id: 8, payload: { id: 8, method: 'fs/getMetadata', params: { path: pathToFileURL(path.join(twinPadded, '.git')).href } }, local: true },
+      { id: 9, payload: { id: 9, method: 'fs/readFile', params: { path: pathToFileURL(path.join(twinPadded, 'nope.txt')).href } }, local: true },
+      { id: 10, payload: { id: 10, method: 'fs/getMetadata', params: { path: pathToFileURL(path.join(input.mirrorRoot, 'workspace', '.git')).href } }, local: true },
+      {
+        id: 11,
+        payload: {
+          id: 11,
+          method: 'fs/getMetadataBatch',
+          params: {
+            paths: [
+              pathToFileURL(path.join(twinPadded, '.git')).href,
+              pathToFileURL(path.join(input.mirrorRoot, 'workspace', '.git')).href,
+            ],
+          },
+        },
+        local: true,
+      },
+    ];
+    const ws = new WebSocket(`${input.tunnel.url.replace(/^http/, 'ws')}/ws/exec-server`, { headers: { authorization: `Bearer ${input.tunnel.token}` } });
+    const replies = new Map<number, { error?: { code?: number }; result?: { results?: Array<{ Err?: { code?: number } }> } }>();
+    ws.on('message', (data) => {
+      const message = JSON.parse(String(data)) as { id: number; error?: { code?: number }; result?: { results?: Array<{ Err?: { code?: number } }> } };
+      replies.set(message.id, message);
+    });
+    await once(ws, 'open');
+    try {
+      for (const item of messages) ws.send(JSON.stringify(item.payload));
+      const localIds = messages.filter((item) => item.local).map((item) => item.id);
+      const forwardedIds = messages.filter((item) => !item.local).map((item) => item.id);
+      await vi.waitFor(() => {
+        expect([...replies.keys()].sort((a, b) => a - b)).toEqual(localIds);
+        expect([...forwarded].sort((a, b) => a - b)).toEqual(forwardedIds);
+      });
+      for (const id of [8, 9, 10]) expect(replies.get(id)?.error?.code).toBe(EXEC_SERVER_NOT_FOUND_CODE);
+      expect(replies.get(11)?.result?.results?.every((entry) => entry.Err?.code === EXEC_SERVER_NOT_FOUND_CODE)).toBe(true);
+    } finally {
+      ws.close();
+      await handle.close({ reason: 'navigation' });
+      host.dispose();
+    }
+  });
+
+  it.each([
+    { active: 'named' as const, levels: NAMED_WORKSPACE_LEVELS },
+    { active: 'legacy' as const, levels: LEGACY_WORKSPACE_SEGMENTS.length },
+  ])('shortcuts lookups outside the workspace layout of a deep project with a $active active directory', async ({ active, levels }) => {
+    const outer = path.join(root, 'outer');
+    const project = Array.from({ length: levels }, (_, index) => `d${index}`)
+      .reduce((dir, name) => path.join(dir, name), outer);
+    const ancestorNote = path.join(outer, 'shared', 'notes.md');
+    write(path.join(project, 'probe.txt'), 'deep probe');
+    write(path.join(project, 'CLAUDE.md'), `project rules\nsee ${ancestorNote}\n`);
+    write(path.join(project, '.claude', 'rules', 'imports.md'), `@${path.join(outer, 'd0', 'mapped-import.md')}\n@${path.join(outer, 'imported.md')}\n`);
+    write(path.join(outer, 'd0', 'CLAUDE.md'), 'mapped ancestor\n');
+    write(path.join(outer, 'CLAUDE.md'), 'container ancestor\n');
+    write(path.join(outer, 'd0', 'mapped-import.md'), 'mapped import\n');
+    write(path.join(outer, 'imported.md'), 'container import\n');
+    const controllerKey = createHash('sha256').update('controller-1').digest('hex').slice(0, 16);
+    if (active === 'named') {
+      const store = createWorkspaceLayoutStore(path.join(root, 'host', 'workspace-layouts'), () => {});
+      await store.record(controllerKey, ['sdk-1'], namedWorkspaceSegments(controllerKey));
+      await store.flush();
+    }
+    const inputs: HostedStartInput[] = [];
+    let stop!: () => void;
+    const stopped = new Promise<void>((resolve) => { stop = resolve; });
+    const host = createRemoteAgentHost({
+      isAgentAvailable: () => true,
+      startHosted: async (input) => {
+        inputs.push(input);
+        return {
+          ...idleHandle(input),
+          async close() { stop(); },
+          events: () => ({
+            [Symbol.asyncIterator]: (): AsyncIterator<AgentEvent> => ({
+              next: async () => {
+                await stopped;
+                return { done: true, value: undefined };
+              },
+            }),
+          }),
+        };
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot: path.join(root, 'host'),
+    });
+    const forwarded = new Set<number>();
+    const handle = await startRemoteAgentSession('claude-code', {
+      sessionId: `deep-workspace-lookups-${active}`,
+      workingDir: project,
+      model: 'claude-opus',
+      userPrompt: `inspect ${ancestorNote}`,
+      permissionMode: 'default',
+      ...(active === 'named' ? { resumeSessionId: 'sdk-1' } : {}),
+    }, {
+      invoke: async (args) => {
+        const request = JSON.parse(JSON.stringify(args[0])) as { op: string };
+        if (request.op === 'push') return {};
+        const result = JSON.parse(JSON.stringify(await host.handle('controller-1', request) ?? null)) as { runs?: Array<{ data?: string }> } | null;
+        for (const run of request.op === 'poll' ? result?.runs ?? [] : []) {
+          for (const line of Buffer.from(run.data ?? '', 'base64').toString('utf8').split('\n').filter(Boolean)) {
+            const item = JSON.parse(line) as { t?: string; kind?: string; data?: string };
+            if (item.t === 'ws' && item.kind === 'message' && item.data) forwarded.add((JSON.parse(item.data) as { id: number }).id);
+          }
+        }
+        return result;
+      },
+      rgPath: RG,
+      prepareMcp: async () => ({ servers: new Map(), dispose() {} }),
+      collectProjectFiles: collectProjectInstructionFiles,
+      collectAncestorFiles: collectAncestorInstructionFiles,
+      collectImports: collectInstructionImports,
+      collectPersonal: async () => ({
+        personal: { instructions: `personal at ${ancestorNote}`, files: [] },
+        roots: [],
+      }),
+      collectAncestorMarkers,
+      isGitRepo: async () => false,
+      newId: randomUUID,
+    });
+    const [input] = inputs;
+    const up = (from: string, count: number): string => {
+      let dir = from;
+      for (let index = 0; index < count; index += 1) dir = path.dirname(dir);
+      return dir;
+    };
+    const containerDir = path.join(input.mirrorRoot, 'workspace');
+    const activeSegments = path.relative(containerDir, input.shadowDir).split(path.sep);
+    expect(activeSegments).toHaveLength(levels);
+    expect(fs.readFileSync(path.join(input.shadowDir, 'CLAUDE.md'), 'utf8')).toBe(`project rules\nsee ${ancestorNote}\n`);
+    expect(input.personalInstructions).toBe(`personal at ${ancestorNote}`);
+    expect(input.options.userPrompt).toBe(`inspect ${ancestorNote}`);
+    const mappedAncestorDir = up(input.shadowDir, levels - 1);
+    expect(mappedAncestorDir).toBe(path.join(containerDir, activeSegments[0]!));
+    expect(fs.readFileSync(path.join(mappedAncestorDir, 'CLAUDE.md'), 'utf8')).toBe('mapped ancestor\n');
+    expect(fs.readFileSync(path.join(mappedAncestorDir, 'mapped-import.md'), 'utf8')).toBe('mapped import\n');
+    expect(fs.existsSync(path.join(containerDir, 'CLAUDE.md'))).toBe(false);
+    expect(fs.existsSync(path.join(containerDir, 'imported.md'))).toBe(false);
+    const twinDir = path.resolve(twinWorkspaceDir(input.shadowDir, input.mirrorRoot)!);
+    const sibling = path.join(containerDir, 'another-task', 'other.txt');
+    const requests: Array<{ id: number; method: string; target?: string; targets?: string[]; local: boolean }> = [
+      { id: 1, method: 'fs/getMetadata', target: path.join(input.shadowDir, 'probe.txt'), local: false },
+      { id: 2, method: 'fs/getMetadata', target: path.join(mappedAncestorDir, 'CLAUDE.md'), local: false },
+      { id: 3, method: 'fs/getMetadata', target: path.join(twinDir, 'hello.txt'), local: false },
+      { id: 4, method: 'fs/getMetadata', target: sibling, local: true },
+      { id: 5, method: 'fs/getMetadata', target: containerDir, local: true },
+      { id: 6, method: 'fs/readFile', target: path.join(containerDir, '.git'), local: true },
+      { id: 7, method: 'fs/getMetadataBatch', targets: [sibling, path.join(containerDir, 'nope.txt')], local: true },
+    ];
+    const ws = new WebSocket(`${input.tunnel.url.replace(/^http/, 'ws')}/ws/exec-server`, { headers: { authorization: `Bearer ${input.tunnel.token}` } });
+    const replies = new Map<number, { error?: { code?: number }; result?: { results?: Array<{ Err?: { code?: number } }> } }>();
+    ws.on('message', (data) => {
+      const message = JSON.parse(String(data)) as { id: number; error?: { code?: number }; result?: { results?: Array<{ Err?: { code?: number } }> } };
+      replies.set(message.id, message);
+    });
+    await once(ws, 'open');
+    try {
+      for (const request of requests) {
+        const payload = request.method === 'fs/getMetadataBatch'
+          ? { id: request.id, method: request.method, params: { paths: request.targets!.map((target) => pathToFileURL(target).href) } }
+          : { id: request.id, method: request.method, params: { path: pathToFileURL(request.target!).href } };
+        ws.send(JSON.stringify(payload));
+      }
+      const localIds = requests.filter((request) => request.local).map((request) => request.id);
+      const forwardedIds = requests.filter((request) => !request.local).map((request) => request.id);
+      await vi.waitFor(() => {
+        expect([...replies.keys()].sort((a, b) => a - b)).toEqual(localIds);
+        expect([...forwarded].sort((a, b) => a - b)).toEqual(forwardedIds);
+      });
+      for (const id of localIds.filter((id) => id !== 7)) expect(replies.get(id)?.error?.code).toBe(EXEC_SERVER_NOT_FOUND_CODE);
+      expect(replies.get(7)?.result?.results?.every((entry) => entry.Err?.code === EXEC_SERVER_NOT_FOUND_CODE)).toBe(true);
+    } finally {
+      ws.close();
+      await handle.close({ reason: 'navigation' });
+      await host.dispose();
     }
   });
 

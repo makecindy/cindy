@@ -572,7 +572,7 @@ async function run() {
         source: {
           type: "base64",
           media_type: "image/png",
-          data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lN8AAAAASUVORK5CYII=",
+          data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC",
         },
       },
     ]);
@@ -849,7 +849,7 @@ async function smokeManager({ bundle, root, cwd }) {
       protocolVersion: 5,
       clientId: "isolated-smoke",
     });
-    assert.equal(hello.managerVersion, "0.0.11");
+    assert.equal(hello.managerVersion, "0.0.12");
     const sessionId = randomUUID();
     await request("query/start", {
       sessionId,

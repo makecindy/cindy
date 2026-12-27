@@ -397,7 +397,12 @@ if [ "$AGENT_KIND" = "claude-code" ]; then
     done
     stale_nfs="$(find "$package_root" -name '.nfs*' -print 2>/dev/null | awk 'NR == 1 { first = $0 } END { if (first != "") print first }')"
     if [ "$force" != "1" ] && [ -z "$stale_temp" ] && [ -z "$stale_nfs" ]; then return 1; fi
-    if [ -n "$stale_nfs" ]; then QUARANTINE_HAS_NFS=1; fi
+    if [ -n "$stale_nfs" ]; then
+      if [ "$QUARANTINE_HAS_NFS" != "1" ]; then
+        emit "INSTALL_LOG stale .nfs files detected in the remote runtime directory: on an NFS home directory, an old process still holding binaries can leave .nfs files and cause directory rename conflicts during upgrade; when possible, deploy the runtime directory on a local disk"
+      fi
+      QUARANTINE_HAS_NFS=1
+    fi
     if [ -z "$QUARANTINE_ROOT" ]; then
       candidate="$INSTALL_DIR/.anthropic-ai-retired-$$"
       while [ -e "$candidate" ]; do

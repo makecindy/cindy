@@ -52,7 +52,7 @@ function normalizeNativeCatalog(catalog: CodexModelCatalog): CodexModelCatalog {
 export function nativeCodexFallbackModel(slug: string, instructions = nativeFallbackPrompt) {
   return {
     slug, display_name: slug, description: null, supported_reasoning_levels: [],
-    shell_type: 'unified_exec', visibility: 'none', supported_in_api: true, priority: 99,
+    shell_type: 'unified_exec', visibility: 'none', supported_in_api: true, priority: 99, tool_mode: 'code_mode_only',
     base_instructions: nativeInstructions(instructions).replace(
       /^- Use the `apply_patch` tool to edit files[^\r\n]*/m,
       '- Follow the current tool declarations for file edits. Use `tools.apply_patch` inside the execution tool only when declared there, or call a declared standalone `apply_patch` tool directly, using its declared input format. If no patch tool is declared, the shell command `apply_patch` may still be available through the declared shell tool; pass the patch text as its input. Otherwise use available file-editing tools or shell commands. Do not call undeclared tools or guess their argument format.',

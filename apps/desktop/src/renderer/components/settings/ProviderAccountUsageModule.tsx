@@ -1,4 +1,5 @@
 import { isMiniMaxPlanProvider } from '../../../shared/minimaxPlanUsage';
+import { isVercelGatewayProvider } from '../../../shared/vercelGatewayUsage';
 import { isCopilotUsageProvider } from '../../../shared/copilotUsage';
 import { useState } from 'react';
 import { PROVIDER_ACCOUNT_USAGE_AGENTS, isZhipuCodingPlanRoute, type ProviderAccountUsageError, type ProviderAccountUsageSnapshot } from '../../../shared/providerAccountUsage';
@@ -23,7 +24,7 @@ import { isStepFunPlanProvider } from '../../../shared/stepFunPlanUsage';
 import { useProviderAccountUsage } from '../../hooks/useProviderAccountUsage';
 import { Button } from '../ui/button';
 import { QuotaHoverCard } from '../status/QuotaHoverCard';
-import { buildMiniMaxPlanUsageCard, buildCopilotUsageCard, buildBailianCodingUsageCard, buildBailianPersonalUsageCard, buildQianfanPersonalUsageCard, buildCommandCodeUsageCard, buildDeepSeekUsageCard, buildMimoTokenPlanUsageCard, buildZhipuUsageCard, buildKimiUsageCard, buildOpenCodeGoUsageCard, buildStepFunPlanUsageCard } from '../status/usageCardModel';
+import { buildMiniMaxPlanUsageCard, buildCopilotUsageCard, buildBailianCodingUsageCard, buildBailianPersonalUsageCard, buildQianfanPersonalUsageCard, buildCommandCodeUsageCard, buildDeepSeekUsageCard, buildMimoTokenPlanUsageCard, buildZhipuUsageCard, buildKimiUsageCard, buildOpenCodeGoUsageCard, buildStepFunPlanUsageCard, buildVercelGatewayUsageCard } from '../status/usageCardModel';
 import { useProvidersPageApi } from './providersPageApi';
 
 function selectUsageCard(provider: ProviderView | undefined, local: boolean, canConnectQianfan: boolean, agent?: AgentKind) {
@@ -34,6 +35,7 @@ function selectUsageCard(provider: ProviderView | undefined, local: boolean, can
   if (local && isBailianPersonalProviderView(provider, agent)) return 'bailian';
   if (local && isMimoTokenPlanProviderView(provider, agent)) return 'mimo';
   if (local && isMiniMaxPlanProvider(provider, agent)) return 'minimax';
+  if (local && isVercelGatewayProvider(provider, agent)) return 'vercel';
   for (const runtime of agent ? [agent] : PROVIDER_ACCOUNT_USAGE_AGENTS) {
     if (!provider?.routing[runtime] || provider.routing[runtime]?.disabled) continue;
     if (isKimiCodingProviderView(provider, runtime)) return 'kimi';
@@ -58,6 +60,7 @@ const CARD_FOR_USAGE_KIND = {
   'opencode-go-quota': 'opencodeGo',
   'command-code-quota': 'commandCode',
   'deepseek-balance': 'deepSeek',
+  'vercel-gateway-credits': 'vercel',
   'zhipu-coding-plan-quota': 'zhipu',
 } as const satisfies Record<ProviderAccountUsageSnapshot['kind'], string>;
 
@@ -92,6 +95,8 @@ function ProviderAccountUsageContent({ provider, reader, showProviderName = fals
   const opencodeGo = card === 'opencodeGo';
   const commandCode = card === 'commandCode';
   const deepSeek = card === 'deepSeek';
+  const vercel = card === 'vercel';
+  const balanceCard = deepSeek || vercel;
   const [bailianBusy, setBailianBusy] = useState(false);
   const [bailianFailure, setBailianFailure] = useState<ProviderAccountUsageError | null>(null);
   async function setBailianConnection(action: 'connect' | 'confirm' | 'disconnect', confirmationId?: string) {
@@ -126,11 +131,13 @@ function ProviderAccountUsageContent({ provider, reader, showProviderName = fals
   const dashboardAgent = PROVIDER_ACCOUNT_USAGE_AGENTS.find(agent => card && selectUsageCard(provider, !reader, canConnectQianfan, agent) === card);
   const dashboardUrl = usage.result?.dashboardUrl ?? (dashboardAgent ? getProviderAccountUsageDashboardUrlView(provider, dashboardAgent) : undefined);
   if (!card) return null;
-  if (minimax && usage.result?.status === 'unsupported') return null;
+  if ((minimax || vercel) && usage.result?.status === 'unsupported') return null;
   const snapshot = usage.result?.status === 'ready' ? usage.result.snapshot : null;
-  const deepSeekFetchedAt = deepSeek && snapshot?.kind === 'deepseek-balance' ? new Date(snapshot.fetchedAt) : null;
-  const showDeepSeekRefreshError = deepSeek && usage.result?.status === 'ready'
+  const balanceFetchedAt = snapshot && (snapshot.kind === 'deepseek-balance' || snapshot.kind === 'vercel-gateway-credits') ? new Date(snapshot.fetchedAt) : null;
+  const showBalanceRefreshError = balanceCard && usage.result?.status === 'ready'
     && usage.result.stale && usage.result.error !== undefined;
+  const showBalanceRefresh = deepSeek || usage.result?.status === 'unavailable'
+    || (usage.result?.status === 'ready' && usage.result.stale);
   const codingBinding = usage.result?.bailianCodingBinding;
   const codingError = bailianFailure ?? (usage.result?.status === 'unavailable' ? usage.result.error : null);
   const qianfanError = qianfanFailure ?? (usage.result?.status === 'unavailable' ? usage.result.error : null);
@@ -171,6 +178,8 @@ function ProviderAccountUsageContent({ provider, reader, showProviderName = fals
     ? buildStepFunPlanUsageCard(snapshot?.kind === 'stepfun-plan-quota' ? snapshot : null, t, locale)
     : commandCode
     ? buildCommandCodeUsageCard(snapshot?.kind === 'command-code-quota' ? snapshot : null, t, Date.now(), locale)
+    : vercel
+    ? buildVercelGatewayUsageCard(snapshot?.kind === 'vercel-gateway-credits' ? snapshot : null, t, Date.now(), locale)
     : deepSeek
     ? buildDeepSeekUsageCard(snapshot?.kind === 'deepseek-balance' ? snapshot : null, t, locale)
     : buildZhipuUsageCard(snapshot?.kind === 'zhipu-coding-plan-quota' ? snapshot : null, t);
@@ -199,8 +208,8 @@ function ProviderAccountUsageContent({ provider, reader, showProviderName = fals
       <QuotaHoverCard
         variant="embedded"
         account={account}
-        dashboardLabel={minimax ? undefined : copilot ? t('providerAccountUsage.copilot.dashboard') : qianfan ? t('todaySpend.openProxyUsage') : bailian || bailianCoding ? t('providerAccountUsage.bailian.dashboard') : opencodeGo || commandCode ? undefined : mimo ? t('providerAccountUsage.mimo.usage') : kimi ? t('providerAccountUsage.kimi.usage') : stepFun ? 'Step Plan' : deepSeek ? t('providerAccountUsage.openDashboard') : t('providerAccountUsage.zhipuCodingPlan.usage')}
-        onOpenDashboard={!minimax && !opencodeGo && !commandCode && dashboardUrl ? () => void pageApi.openExternal(dashboardUrl) : undefined}
+        dashboardLabel={minimax || vercel ? undefined : copilot ? t('providerAccountUsage.copilot.dashboard') : qianfan ? t('todaySpend.openProxyUsage') : bailian || bailianCoding ? t('providerAccountUsage.bailian.dashboard') : opencodeGo || commandCode ? undefined : mimo ? t('providerAccountUsage.mimo.usage') : kimi ? t('providerAccountUsage.kimi.usage') : stepFun ? 'Step Plan' : deepSeek ? t('providerAccountUsage.openDashboard') : t('providerAccountUsage.zhipuCodingPlan.usage')}
+        onOpenDashboard={!minimax && !vercel && !opencodeGo && !commandCode && dashboardUrl ? () => void pageApi.openExternal(dashboardUrl) : undefined}
       >
         {qianfan && <div className="flex flex-wrap items-center gap-2 px-4 pb-2">
           {snapshot && <p className="w-full text-xs text-muted-foreground">{t('providerAccountUsage.qianfan.note')}</p>}
@@ -220,27 +229,29 @@ function ProviderAccountUsageContent({ provider, reader, showProviderName = fals
               <Button data-settings-search-action="Disconnect the Bailian account quota session after a failed read" variant="secondary" tone="quiet" size="sm" disabled={bailianBusy} onClick={() => void setBailianConnection('disconnect')}>{t('providerAccountUsage.bailian.disconnect')}</Button>}
           </>}
         </div>}
-        {deepSeek && usage.supported && (
+        {balanceCard && usage.supported && (deepSeek || usage.result) && (
           <div className="flex flex-wrap items-center gap-2 px-4 pb-2">
-            <Button
-              data-settings-search-action="Refresh the connected DeepSeek account balance"
-              variant="secondary"
-              tone="quiet"
-              size="sm"
-              disabled={usage.busy}
-              onClick={usage.refresh}
-            >
-              {t('providerAccountUsage.deepSeek.refresh')}
-            </Button>
+            {showBalanceRefresh && (
+              <Button
+                data-settings-search-action="Refresh the connected DeepSeek or Vercel AI Gateway balance"
+                variant="secondary"
+                tone="quiet"
+                size="sm"
+                disabled={usage.busy}
+                onClick={usage.refresh}
+              >
+                {t('providerAccountUsage.deepSeek.refresh')}
+              </Button>
+            )}
             <div role="status" className="text-xs text-muted-foreground">
-              {deepSeekFetchedAt && (
-                <time dateTime={deepSeekFetchedAt.toISOString()} className="tabular-nums">
+              {balanceFetchedAt && (
+                <time dateTime={balanceFetchedAt.toISOString()} className="tabular-nums">
                   {t('providerAccountUsage.deepSeek.lastSuccessfulRead', {
-                    time: new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'medium' }).format(deepSeekFetchedAt),
+                    time: new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'medium' }).format(balanceFetchedAt),
                   })}
                 </time>
               )}
-              {showDeepSeekRefreshError && <div>{t('providerAccountUsage.deepSeek.refreshFailed')}</div>}
+              {showBalanceRefreshError && <div>{t('providerAccountUsage.deepSeek.refreshFailed')}</div>}
             </div>
           </div>
         )}

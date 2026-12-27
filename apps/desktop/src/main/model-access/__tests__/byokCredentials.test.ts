@@ -1,6 +1,8 @@
+import type { ByokProvider } from '@cindy/model-providers';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import {
+  boundByokModelsForRecord,
   readByokCredential,
   readByokInferenceBase,
   isInstalledByokProvider,
@@ -51,6 +53,21 @@ describe('BYOK live credential readers', () => {
         orgName: 'Acme',
       }),
     ).toBe(true);
+  });
+
+  it('returns an explicit empty model allowlist for an upstream-locked binding even with an independent installation', () => {
+    const pluginEngine = { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Droid' } as const;
+    const supplier: ByokProvider = { id: 'byok-a', name: 'Locked', connectionRevision: 1, pluginEngine,
+      upstreamAccess: { state: 'requires_application', reason: 'revoked' },
+      models: [{ id: 'sonnet', name: 'Sonnet', mode: 'chat', agents: [], perAgent: {},
+        pluginEngine: { wireProtocol: 'anthropic-messages' } }],
+    };
+    const record = { pluginId: pluginEngine.pluginId, ghostId: pluginEngine.ghostId };
+    const directory = { organizationId: 'org-a', live: true, authoritative: true,
+      providers: [supplier, { ...supplier, id: 'byok-b', upstreamAccess: undefined }] };
+    expect(boundByokModelsForRecord(record, directory)).toEqual({ 'byok-a': [], 'byok-b': ['sonnet'] });
+    expect(boundByokModelsForRecord(record, { ...directory, providers: [supplier] })).toEqual({ 'byok-a': [] });
+    expect(boundByokModelsForRecord(record, { ...directory, live: false })).toEqual({ 'byok-a': [], 'byok-b': [] });
   });
 
   it('does not require a chat engine to read the image key', () => {

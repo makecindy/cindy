@@ -1,3 +1,4 @@
+import { isHostClientMode } from '../host-client-mode.js';
 import { BrowserWindow, ipcMain } from 'electron';
 import {
   SSH_ACCESS_CHANGED_CHANNEL,
@@ -44,6 +45,7 @@ export async function hasReadyDeviceSshAlias(): Promise<boolean> {
 }
 
 export function registerSshAccessIpc(): void {
+  if (isHostClientMode()) return;
   ipcMain.handle(SSH_ACCESS_IPC_CHANNEL, (event, raw: unknown) => {
     const document = captureLocalSshDocument(event, assertTrustedAppRendererEvent);
     return handleSshAccessRequest(currentSshAccessTarget(), raw, () => assertSshDocument(document));

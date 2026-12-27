@@ -2,6 +2,7 @@ import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js
 import {
   createPersonalImConnectionsRuntime,
   type PersonalImConnectionChannel,
+  type PersonalImConnectionsOverrides,
 } from '../../agent/wave4/personalImConnectionsCore.js';
 import type { HostAssemblySources } from '../context.js';
 import type { ImServices } from './im.js';
@@ -20,7 +21,7 @@ export type Wave4ImPairingServices = Pick<
   | 'taskWriteAdmission'
 > & Pick<ImServices, 'telegram'>;
 
-export function wireWave4ImPairing(ports: Wave4ImPairingServices) {
+export function wireWave4ImPairing(ports: Wave4ImPairingServices, overrides?: PersonalImConnectionsOverrides) {
   let personal: ReturnType<typeof createPersonalImConnectionsRuntime> | undefined;
   const runtime = () => personal ??= createPersonalImConnectionsRuntime({
     profileDir: ports.profileDir,
@@ -48,7 +49,7 @@ export function wireWave4ImPairing(ports: Wave4ImPairingServices) {
       ? ports.ownerBoundary.onStop(listener)
       : () => undefined,
     log: ports.hostLog,
-  });
+  }, overrides);
 
   return {
     captureImPairing(request, name) {

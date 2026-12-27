@@ -24,7 +24,7 @@ declare module './family-ports.js' {
 const commands = [
   'plugin-market:consume-removal-notice', 'plugin-market:install', 'plugin-market:install-local-share',
   'plugin-market:snapshot', 'plugin-market:query', 'plugin-market:lookup', 'plugin-market:recommendations',
-  'plugin-market:detail', 'plugin-market:review-target', 'plugin-market:reviews', 'plugin-market:my-review',
+  'plugin-market:detail', 'plugin-market:review-target', 'plugin-market:reviews', 'plugin-market:reviews:v2', 'plugin-market:reviews:v3', 'plugin-market:my-review',
   'plugin-market:put-my-review', 'plugin-market:local-icons', 'plugin-market:local-share-detail',
   'plugin-market:prepare-share', 'plugin-market:prepare-local-share', 'plugin-market:release-local-share',
 ] as const;
@@ -60,7 +60,7 @@ const snapshot = {
   'result.items[]': item, ...itemFields('result.items[]'),
 };
 type Sort = NonNullable<PluginMarketPage['sorts']>[number];
-type Review = PluginReviewsPage['items'][number];
+type Review = Omit<PluginReviewsPage['items'][number], 'isMine'>;
 const author = { label: 'required', avatarUrl: 'required' } satisfies ResultFields<Review['author']>;
 const review = {
   id: 'required', anonymous: 'required', stars: 'required', text: 'required', version: 'required', createdAt: 'required',
@@ -109,7 +109,7 @@ const installedGhostFields = {
   approvedCindyModelActions: 'optional', approvedHarnesses: 'optional', approvedByokModelRelay: 'optional',
   deferredDownloadHosts: 'optional', approvedRuntimeDefaultOn: 'optional', approvedComposerPet: 'optional',
   approvedFileOpenerExtensions: 'optional', checksCapabilityApproved: 'optional',
-} as const satisfies ResultFields<InstalledGhost>;
+} as const satisfies ResultFields<Omit<InstalledGhost, 'approvedMessageActions'>>;
 const marketInstallResultFields = {
   'plugin-market:install': {
     result: { ghost: 'required', deferred: 'optional' } satisfies ResultFields<PluginMarketInstallResult>,
@@ -126,6 +126,14 @@ const marketInstallResultFields = {
     'result.ghost.approval|2': approvalInvalidFields,
   },
 } as const;
+
+function marketInstallReply(value: unknown) {
+  if (!value || typeof value !== 'object' || !('ghost' in value)) return value;
+  const { ghost } = value;
+  if (!ghost || typeof ghost !== 'object' || !('approvedMessageActions' in ghost)) return value;
+  const { approvedMessageActions: _grant, ...installed } = ghost;
+  return { ...value, ghost: installed };
+}
 
 export const wave4MarketFamily = {
   family: 'wave4-market',
@@ -163,8 +171,17 @@ export const wave4MarketFamily = {
         canReadOwnReview: 'optional' } satisfies ResultFields<PluginReviewTarget>,
     },
     'plugin-market:reviews': {
-      result: { items: 'required', nextCursor: 'required', summary: 'required' } satisfies ResultFields<PluginReviewsPage>,
+      result: { items: 'required', nextCursor: 'required', summary: 'required' } satisfies ResultFields<Omit<PluginReviewsPage, 'textCount'>>,
       'result.items[]': review, 'result.items[].author': author, ...summary,
+    },
+    'plugin-market:reviews:v2': {
+      result: { items: 'required', nextCursor: 'required', summary: 'required', textCount: 'optional' } satisfies ResultFields<PluginReviewsPage>,
+      'result.items[]': review, 'result.items[].author': author, ...summary,
+    },
+    'plugin-market:reviews:v3': {
+      result: { items: 'required', nextCursor: 'required', summary: 'required', textCount: 'optional' } satisfies ResultFields<PluginReviewsPage>,
+      'result.items[]': { ...review, isMine: 'optional' } satisfies ResultFields<PluginReviewsPage['items'][number]>,
+      'result.items[].author': author, ...summary,
     },
     'plugin-market:my-review': {
       result: { review: 'required', authorPreview: 'required' } satisfies ResultFields<MyPluginReviewResponse>,
@@ -217,12 +234,12 @@ export const wave4MarketFamily = {
       'plugin-market:install': (args, request) => {
         if (getDeviceLinkInvokeContext()) throwIpcError('PERMISSION_DENIED', 'Native window required');
         getHostDocumentLifetime(request);
-        return ctx.captureMarketOperation(request, 'plugin-market:install')(args);
+        return ctx.captureMarketOperation(request, 'plugin-market:install')(args).then(marketInstallReply);
       },
       'plugin-market:install-local-share': (args, request) => {
         if (getDeviceLinkInvokeContext()) throwIpcError('PERMISSION_DENIED', 'Native window required');
         getHostDocumentLifetime(request);
-        return ctx.captureMarketOperation(request, 'plugin-market:install-local-share')(args);
+        return ctx.captureMarketOperation(request, 'plugin-market:install-local-share')(args).then(marketInstallReply);
       },
       'plugin-market:list-sources': (args, request) => {
         if (getDeviceLinkInvokeContext()) throwIpcError('PERMISSION_DENIED', 'Native window required');

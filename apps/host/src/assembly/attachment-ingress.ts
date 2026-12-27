@@ -22,5 +22,5 @@ export function bindAttachmentIngress(ports: Parameters<typeof createAttachmentC
   const bindings: Record<string, HostIpcBinding> = {};
   for (const channel of attachmentChannels) bindings[channel] = ([input], request) => ingest(channel, input, request);
   for (const channel of cleanupChannels) bindings[channel] = ([input], request) => cleanup.cleanup(channel, input, request);
-  return { bindings, report: cleanup.report };
+  return { bindings, report: cleanup.report, captureOutbox: cleanup.captureOutbox };
 }

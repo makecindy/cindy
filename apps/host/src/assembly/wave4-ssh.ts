@@ -11,6 +11,7 @@ import type { Wave4SshServices, wireWave4Ssh } from './wiring/wave4-ssh.js';
 
 declare module './family-ports.js' {
   interface HostFamilySources {
+    readonly wave4SshDeviceHosts: HostIpcBinding;
     readonly wave4SshDirectories: ReturnType<typeof wireWave4Ssh>['wave4SshDirectories'];
     readonly wave4SshRead: ReturnType<typeof wireWave4Ssh>['wave4SshRead'];
     readonly wave4SshKeyActions: ReturnType<typeof wireWave4Ssh>['wave4SshKeyActions'];
@@ -18,6 +19,7 @@ declare module './family-ports.js' {
   }
 }
 
+const deviceHosts = 'ssh-device-hosts:request';
 const access = 'ssh-access:request';
 const [stat, list, mkdir] = SSH_DIRECTORY_LEASE_CHANNELS;
 const draftGit = 'git-context:get-for-ssh-draft';
@@ -34,8 +36,11 @@ const keyActionResult = {
 
 export const wave4SshAssembly = {
   family: 'wave4-ssh',
-  ports: { wave4SshDirectories: 'lazy', wave4SshOwner: 'lazy', wave4SshRead: 'lazy', wave4SshKeyActions: 'lazy' },
+  ports: { wave4SshDeviceHosts: 'lazy', wave4SshDirectories: 'lazy', wave4SshOwner: 'lazy', wave4SshRead: 'lazy', wave4SshKeyActions: 'lazy' },
   resultFields: {
+    [deviceHosts]: { 'result[]': {
+      deviceId: 'required', alias: 'required', hostId: 'required', state: 'required', reason: 'required', blocked: 'required',
+    } },
     [access]: sshAccessFields,
     [stat]: {
       'result|0': { selection: 'required' },
@@ -105,6 +110,7 @@ export const wave4SshAssembly = {
       return dispatch(args, req);
     };
     return {
+      [deviceHosts]: (args, request) => ctx.wave4SshDeviceHosts(args, request),
       [access]: bind(access),
       [stat]: directory(stat), [list]: directory(list), [mkdir]: directory(mkdir),
       [draftGit]: bind(draftGit), [dismiss]: bind(dismiss), [generate]: bind(generate),

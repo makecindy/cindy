@@ -106,6 +106,8 @@ export const WAVE4_DEVICE_OPS_IPC = [
   { ...write, channel: 'setup-migration:first-run-guide', timeoutMs: 420_000, params: [object({ ticket, recheck: flag, pendingOnly: flag })], result: guide },
   { ...write, channel: 'setup-migration:preview', timeoutMs: 180_000, params: [preview], result: object({ planId: ticket }) },
   { ...read, channel: 'setup-migration:sources', params: [], result: array(source) },
+  { ...write, awaitsAcceptedWork: true, channel: 'task-copy:request', timeoutMs: 3_600_000,
+    params: [{ ...deviceId, nullable: true }, { type: 'json' }], result: { type: 'json' } },
   { ...write, channel: 'task-export-directory:reset', params: [], result: object({ path: nullable, exists: bool, unreadable: bool }) },
   { ...write, awaitsAcceptedWork: true, channel: 'task-management:request', params: [archiveRequest], result: archiveResult },
 ] as const satisfies readonly HostIpcEntry[];

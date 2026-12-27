@@ -9,9 +9,20 @@ import { Tip } from '@/components/ui/tooltip';
 import { BotAvatar } from '@/features/bots/BotAvatar';
 import { cn } from '@/lib/utils';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import {
+  getRemoteSessionActivity,
+  useRemoteSessionActivity,
+} from '@/features/device-link/remoteSessionActivityStore';
 import { isAgentIslandSupported } from '@/hooks/useAgentIslandSettings';
 import { useAgentCapabilities } from '@/hooks/useAgentCapabilities';
+import { useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
+import {
+  clearSessionAttention,
+  getSessionAttentionKind,
+  registerActiveViewedSession,
+  useSessionAttentionKind,
+} from '@/lib/sessionAttentionStore';
 import { CCAgentSessionView } from './CCAgentSessionView';
 import { CreateWorkerPopover, type WorkerLeadModelDefault } from './CreateWorkerPopover';
 import { EditWorkerPopover } from './EditWorkerPopover';
@@ -76,6 +87,30 @@ function sameVisibleSessionPayload(
   if (a === b) return true;
   if (!Array.isArray(a) || !Array.isArray(b)) return false;
   return a.length === b.length && a.every((value, index) => value === b[index]);
+}
+
+function useViewedWorkerSessionAttention(
+  sessionId: string | null,
+  deviceId: string | undefined,
+  visible: boolean,
+): void {
+  const localAttentionKind = useSessionAttentionKind(deviceId ? '' : sessionId ?? '');
+  const remoteActivity = useRemoteSessionActivity(deviceId ? sessionId ?? '' : '', deviceId);
+  useEffect(() => {
+    if (!visible || !sessionId) return;
+    return registerActiveViewedSession(sessionId, deviceId);
+  }, [deviceId, sessionId, visible]);
+  useEffect(() => {
+    if (!visible || !sessionId) return;
+    if (deviceId) {
+      const activity = getRemoteSessionActivity(sessionId, deviceId);
+      if (activity?.phase !== 'completed' || activity.attention !== true) return;
+      clearSessionAttention(sessionId, { intent: 'passive', deviceId });
+      return;
+    }
+    if (getSessionAttentionKind(sessionId) !== 'done') return;
+    clearSessionAttention(sessionId, { intent: 'passive' });
+  }, [deviceId, localAttentionKind, remoteActivity, sessionId, visible]);
 }
 
 export function OrcaWorkerPanel({
@@ -171,6 +206,28 @@ export function OrcaWorkerPanel({
     typeof deviceId === 'string' ? deviceId : null,
     workers.filter((worker) => !worker.executionDevice && worker.sessionId).map((worker) => worker.sessionId),
     workerSessionId && !remoteDevice ? workerSessionId : null,
+  );
+  const fallbackWorkerDeviceId = typeof deviceId === 'string' ? deviceId : undefined;
+  const localDeviceId = useCurrentAuthDeviceId();
+  const resolvedPrimaryDeviceId = remoteDevice?.deviceId ?? fallbackWorkerDeviceId;
+  const viewedPrimarySessionId =
+    workerSessionId && workerSessionId !== leadSessionId
+      ? remoteDevice?.remoteSessionId ?? workerSessionId
+      : null;
+  useViewedWorkerSessionAttention(
+    viewedPrimarySessionId,
+    resolvedPrimaryDeviceId === localDeviceId ? undefined : resolvedPrimaryDeviceId,
+    workerConversationVisible && workerSessionId !== null && (remoteDevice !== undefined || workerOriginReady),
+  );
+  const resolvedSecondaryDeviceId = secondaryRemoteDevice?.deviceId ?? fallbackWorkerDeviceId;
+  const viewedSecondarySessionId =
+    secondaryWorker && secondaryWorker.sessionId !== leadSessionId
+      ? secondaryRemoteDevice?.remoteSessionId ?? secondaryWorker.sessionId
+      : null;
+  useViewedWorkerSessionAttention(
+    viewedSecondarySessionId,
+    resolvedSecondaryDeviceId === localDeviceId ? undefined : resolvedSecondaryDeviceId,
+    workerConversationVisible && secondaryWorker !== null,
   );
 
   const editingRemote = typeof deviceId === 'string';

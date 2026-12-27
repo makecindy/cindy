@@ -101,6 +101,14 @@ export class DesktopFileSource {
   }
 }
 
+function numberedDropName(name: string, ext: string, n: number): string {
+  const suffix = ` (${n})`;
+  const budget = 255 - suffix.length;
+  const prefix = (limit: number) => name.slice(0, Math.max(0, limit)).replace(/[\uD800-\uDBFF]$/u, '');
+  const stem = prefix(Math.min(name.length, budget) - ext.length);
+  return stem ? stem + suffix + ext : prefix(budget) + suffix;
+}
+
 export class DesktopFileSink {
   private index = 0;
   private written = 0;
@@ -226,7 +234,7 @@ export class DesktopFileSink {
       const ext = entry.size === null ? '' : path.extname(name);
       for (let n = 1; ; n++) {
         check();
-        const out = path.join(dest, n === 1 ? name : name.slice(0, name.length - ext.length) + ' (' + n + ')' + ext);
+        const out = path.join(dest, n === 1 ? name : numberedDropName(name, ext, n));
         try {
           if (entry.size === null) {
             await mkdir(out, { mode: 0o700 });

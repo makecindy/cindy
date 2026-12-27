@@ -30,8 +30,16 @@ export function registerImChatSource(channel: ImChatSettingsChannel, source: ImC
   sources.set(channel, source);
 }
 
+export function unregisterImChatSource(channel: ImChatSettingsChannel, source: ImChatSource): void {
+  if (sources.get(channel) === source) sources.delete(channel);
+}
+
 export function imChatSource(channel: ImChatSettingsChannel): ImChatSource | null {
   return sources.get(channel) ?? null;
+}
+
+export function imChatEntriesOfWindow(rows: ReadonlyArray<{ chatId: string; chatName: string | null }>): ImChatEntry[] {
+  return rows.map((row) => ({ chatId: row.chatId, name: row.chatName?.trim() || null, avatarUrl: null, kind: 'group' }));
 }
 
 function nameFromTitle(title: string | null): string | null {

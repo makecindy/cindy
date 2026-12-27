@@ -1,3 +1,4 @@
+import { GROUP_THREAD_LINK_SOURCE, parseGroupThreadLink } from '../../shared/groupThreadLink';
 import {
   DEEP_LINK_URL_PREFIX,
   DEEP_LINK_SCHEME_RE_GROUP,
@@ -45,6 +46,8 @@ export function buildProjectDeepLink(workingDir: string): string {
   return `${URL_PREFIX}project/${strictEncodeURIComponent(workingDir)}`;
 }
 
+export { parseGroupThreadLink };
+
 export const SESSION_DEEP_LINK_RE_SOURCE =
   `${DEEP_LINK_SCHEME_RE_GROUP}:\\/\\/session\\/[A-Za-z0-9%~_-]+(?:\\?[A-Za-z0-9%&=~._-]*)?`;
 
@@ -83,6 +86,9 @@ export interface SessionDeepLinkTarget {
   messageClientId: string | null;
   deviceId: string | null;
 }
+
+export const MESSAGE_LINK_SOURCE =
+  `(?:${SESSION_DEEP_LINK_RE_SOURCE}|${GROUP_THREAD_LINK_SOURCE}(?![a-zA-Z0-9_~%/?#&=+-]))`;
 
 export function parseSessionDeepLinkHref(href: string): SessionDeepLinkTarget | null {
   const rest = stripDeepLinkPathPrefix(href, 'session/');

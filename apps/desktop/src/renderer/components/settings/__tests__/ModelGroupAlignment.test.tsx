@@ -55,6 +55,88 @@ async function openAlignment(props: Partial<React.ComponentProps<typeof ModelGro
   return { api, entry, dialog };
 }
 
+describe('alignment background refresh', () => {
+  it('revalidates on open and after session patches without dimming the entry or dialog', async () => {
+    const opening = Promise.withResolvers<ModelGroupAlignmentPlanView>();
+    const background = Promise.withResolvers<ModelGroupAlignmentPlanView>();
+    const api = { alignmentPlan: vi.fn().mockResolvedValueOnce(plan)
+      .mockReturnValueOnce(opening.promise).mockReturnValueOnce(background.promise) };
+    let patch: ((value: { patch: { lastActivityAt: number } }) => void) | undefined;
+    vi.stubGlobal('electronAPI', { modelGroups: api, localDb: { sessionsPush: {
+      onPatched: (listen: typeof patch) => { patch = listen; return () => { patch = undefined; }; },
+    } } });
+    render(<MemoryRouter><ModelGroupAlignment routeId="route" strategy="weighted" revision={{}} sourceLabels={new Map()} /></MemoryRouter>);
+    const entry = await screen.findByRole<HTMLButtonElement>('button', { name: `${key}.entry` });
+    fireEvent.click(entry);
+    const dialog = await screen.findByRole('dialog');
+    const body = dialog.querySelector('.alignment-plan-body')!;
+    const apply = within(dialog).getByRole<HTMLButtonElement>('button', { name: `${key}.apply` });
+    const expectInteractive = () => {
+      expect(entry.disabled).toBe(false);
+      expect(apply.disabled).toBe(false);
+      expect(body.hasAttribute('inert')).toBe(false);
+      expect(body.classList.contains('opacity-60')).toBe(false);
+    };
+    expectInteractive();
+    await act(async () => opening.resolve(structuredClone(plan)));
+    expect(api.alignmentPlan).toHaveBeenCalledTimes(2);
+    vi.useFakeTimers();
+    try {
+      act(() => patch?.({ patch: { lastActivityAt: 2 } }));
+      act(() => vi.advanceTimersByTime(999));
+      expect(api.alignmentPlan).toHaveBeenCalledTimes(2);
+      act(() => vi.advanceTimersByTime(1));
+      expect(api.alignmentPlan).toHaveBeenCalledTimes(3);
+      expectInteractive();
+      await act(async () => background.resolve({ ...plan, details: { ...plan.details!, proposed: [{ ...task, title: 'Updated task' }] } }));
+      expect(within(dialog).getByText('Updated task')).toBeTruthy();
+      expectInteractive();
+
+      api.alignmentPlan.mockRejectedValueOnce(new Error('background refresh failed'));
+      act(() => patch?.({ patch: { lastActivityAt: 3 } }));
+      await act(async () => { vi.advanceTimersByTime(1000); });
+      expect(within(dialog).queryByRole('alert')).toBeNull();
+      expect(within(dialog).getByText('Updated task')).toBeTruthy();
+      expectInteractive();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('retains the plan across equivalent route snapshots and blocks actions after a weight or switch change', async () => {
+    const api = { alignmentPlan: vi.fn().mockResolvedValue(plan) };
+    vi.stubGlobal('electronAPI', { modelGroups: api });
+    const revision = {
+      strategy: 'weighted', name: 'First name', sources: [{ providerId: 'openai', weight: 1 }],
+    };
+    const component = (current: object) => <MemoryRouter><ModelGroupAlignment routeId="route" strategy="weighted"
+      revision={current} sourceLabels={new Map()} /></MemoryRouter>;
+    const view = render(component(revision));
+    const entry = await screen.findByRole<HTMLButtonElement>('button', { name: `${key}.entry` });
+    fireEvent.click(entry);
+    await waitFor(() => expect(entry.disabled).toBe(false));
+    const dialog = within(await screen.findByRole('dialog'));
+    const apply = dialog.getByRole<HTMLButtonElement>('button', { name: `${key}.apply` });
+    const reads = api.alignmentPlan.mock.calls.length;
+    view.rerender(component({ ...structuredClone(revision), name: 'New name', hidden: true, stoppedModels: [] }));
+    expect(api.alignmentPlan).toHaveBeenCalledTimes(reads);
+    expect(apply.disabled).toBe(false);
+
+    const changed = Promise.withResolvers<ModelGroupAlignmentPlanView>();
+    api.alignmentPlan.mockReturnValueOnce(changed.promise);
+    view.rerender(component({ ...revision, sources: [{ providerId: 'openai', weight: 2 }] }));
+    expect(api.alignmentPlan).toHaveBeenCalledTimes(reads + 1);
+    expect(apply.disabled).toBe(true);
+    await act(async () => changed.reject(new Error('refresh failed')));
+    expect(dialog.getByRole('button', { name: 'commonUi.retry' })).toBeTruthy();
+    expect(apply.disabled).toBe(true);
+
+    view.rerender(component({ ...revision, sources: [{ providerId: 'openai', weight: 2, off: true }] }));
+    await waitFor(() => expect(apply.disabled).toBe(false));
+    expect(api.alignmentPlan).toHaveBeenCalledTimes(reads + 2);
+  });
+});
+
 describe('alignment plan refresh recovery', () => {
   it('only rereads the plan when retrying a failed refresh after applying', async () => {
     const { api, dialog } = await openAlignment();

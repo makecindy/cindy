@@ -129,6 +129,7 @@ vi.mock('expo-sharing', () => ({ shareAsync: vi.fn() }));
 vi.mock('react-native-webview', () => ({ WebView: () => null }));
 vi.mock('expo-file-system', () => ({ File: class { exists = false; } }));
 vi.mock('@/session/ModelDocumentPreview', () => ({ ModelDocumentPreview: () => null }));
+vi.mock('@/session/PagedTextDocument', () => ({ PagedTextDocument: () => null }));
 vi.mock('@/session/DiagramDocumentPreview', () => ({ DiagramDocumentPreview: () => null }));
 vi.mock('@/session/TextDocumentPreview', () => ({ TextDocumentPreview: () => null }));
 vi.mock('@/session/PdfDocumentPreview', () => ({ PdfDocumentPreview: () => null }));

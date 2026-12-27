@@ -68,4 +68,14 @@ export interface WorkspaceMigrationScheduleInput {
 export interface WorkspaceMigrationScheduleResult {
   status: WorkspaceMigrationStatus;
   relaunching: boolean;
+  restartAttempt?: string;
+}
+
+export interface WorkspaceMigrationRestartResult {
+  relaunching: boolean;
+  restartAttempt?: string;
+}
+
+export interface WorkspaceMigrationRestartOutcomeResult {
+  outcome: 'accepted' | 'refused';
 }
