@@ -8,7 +8,7 @@ import { throwIpcError } from '../../utils/ipcValidate.js';
 import { AgentInputCoordinator, markManualSchedulerContinuation } from '../agent-input-coordinator.desktop.js';
 import { stampTrustedDesktopQueuedOrigin, stampTrustedDeviceLinkQueuedOrigin } from '../makerSendTransaction.js';
 import { stampMobileClientOrigin } from '../mobileClientPromptNote.js';
-import { attachmentPeer, keepDirectAttachmentDevices, type AttachmentPeer } from '../directAttachmentDevices.js';
+import { attachmentPeer, type AttachmentPeer } from '../directAttachmentDevices.js';
 import type { hydrateQueuedAgentReferences, MessageLinkDevice } from '../agentInputReferences.js';
 import type { CatalogModel, ModelInterfaceSnapshot } from '@cindy/model-providers';
 import { createModelImageInputUnsupportedError } from '../../../shared/inputError.js';
@@ -600,7 +600,7 @@ export function createInputEditHarness(coordinator: AgentInputCoordinator, optio
     readDeviceLinkInvokeSourceDevice: () => editor,
     isMobileControllerInvoke: () => editor?.platform === 'mobile',
     stampTrustedDesktopQueuedOrigin, stampTrustedDeviceLinkQueuedOrigin, stampMobileClientOrigin,
-    attachmentPeer, keepDirectAttachmentDevices,
+    attachmentPeer,
     throwIpcError,
     requireSessionId: (id: string) => id,
     requireClientId: (id: string) => id,

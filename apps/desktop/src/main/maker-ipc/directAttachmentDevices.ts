@@ -23,17 +23,16 @@ export function readDirectAttachmentDevices(item: DirectAttachmentSource): Direc
   return devices.length > 0 ? Object.fromEntries(devices) : undefined;
 }
 
-export function keepDirectAttachmentDevices(
-  edited: AgentInputQueuedMessage,
+export function keptDirectAttachmentDevices(
+  item: Pick<AgentInputQueuedMessage, 'files'>,
   previous: DirectAttachmentSource | undefined,
-): AgentInputQueuedMessage {
-  const { directAttachmentDevices: _stale, ...item } = edited;
+): DirectAttachmentDevices | undefined {
   const uploaded = previous && readDirectAttachmentDevices(previous);
   const kept = directTickets(item).flatMap(ticket => {
     const device = recordedDevice(uploaded, ticket);
     return device ? [[ticket, device] as const] : [];
   });
-  return kept.length > 0 ? { ...item, directAttachmentDevices: Object.fromEntries(kept) } : item;
+  return kept.length > 0 ? Object.fromEntries(kept) : undefined;
 }
 
 export function mergeDirectAttachmentDevices(items: readonly DirectAttachmentSource[]): DirectAttachmentDevices | undefined {

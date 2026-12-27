@@ -13,6 +13,7 @@ import {
 import { extractPlainText, type UserReplayTarget } from './agentHandoff.js';
 import { isDeviceInputSource, type DeviceInputOrigin } from './mobileClientPromptNote.js';
 import { currentAutoReviewResourceIntent, readAutoReviewUserText } from './autoReviewUserIntent.js';
+import { keptDirectAttachmentDevices } from './directAttachmentDevices.js';
 
 export function isAutomaticInputReplay(item: AgentInputQueuedMessage): boolean {
   return item.autoResume === true && !!item.retrySourceClientId && item.originalSyntheticTrigger !== 'continue';
@@ -221,17 +222,20 @@ export function stampTrustedDeviceLinkQueuedOrigin(
   item: AgentInputQueuedMessage,
   deviceLinkInvoke: boolean,
   sourceDevice?: MessageSourceDevice,
+  edited?: AgentInputQueuedMessage,
 ): AgentInputQueuedMessage {
   const stamped = { ...item };
   if (deviceLinkInvoke) stamped.fromDeviceLinkClient = true;
   else delete stamped.fromDeviceLinkClient;
   if (deviceLinkInvoke) delete stamped.bypassGhostHooks;
   delete stamped.sourceDevice;
-  delete stamped.directAttachmentDevices;
   delete stamped.sourcePlugin;
   delete stamped.agentOmitsTriggerPrefix;
   delete stamped.botTaskCoordination;
   if (deviceLinkInvoke && sourceDevice) stamped.sourceDevice = { ...sourceDevice };
+  const devices = keptDirectAttachmentDevices(stamped, edited);
+  if (devices) stamped.directAttachmentDevices = devices;
+  else delete stamped.directAttachmentDevices;
   return stamped;
 }
 

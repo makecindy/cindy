@@ -2136,7 +2136,7 @@ import {
   type MainOwnedInputBoundaryStamp,
 } from './mobileClientPromptNote.js';
 import { buildWireMessageSourceNote, readWireSourceDevice } from './messageSourceNote.js';
-import { attachmentPeer, keepDirectAttachmentDevices, type AttachmentPeer } from './directAttachmentDevices.js';
+import { attachmentPeer, type AttachmentPeer } from './directAttachmentDevices.js';
 import { readOrcaReportRecord } from './orcaReportRecord.js';
 import {
   readExpectedTailRecoveryId,
@@ -28915,11 +28915,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     editor: ReturnType<typeof readQueuedEditorProvenance>,
     previous?: AgentInputQueuedMessage,
   ): AgentInputQueuedMessage {
-    const stamped = keepDirectAttachmentDevices(stampTrustedDeviceLinkQueuedOrigin(
+    const stamped = stampTrustedDeviceLinkQueuedOrigin(
       stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, editor.isMobile), remote, { preserveSemanticOrigin: true, rendererInput: true }),
       remote,
       editor.sourceDevice,
-    ), previous);
+      previous,
+    );
     const rebind = getDeviceLinkInvokeContext()?.sharedTask
       ? undefined
       : taskActionInputEditGuard(sessionId, previous ?? stamped);
